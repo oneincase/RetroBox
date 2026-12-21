@@ -285,7 +285,6 @@ impl MetadataQueue {
         }
     }
 
-
     pub fn enabled(&self) -> bool {
         self.client.is_some()
     }
@@ -309,7 +308,11 @@ impl MetadataQueue {
             let workers = Arc::clone(&self.workers);
             std::thread::spawn(move || {
                 loop {
-                    let entry = match entry_receiver.lock().unwrap().recv_timeout(Duration::from_secs(2)) {
+                    let entry = match entry_receiver
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(2))
+                    {
                         Ok(entry) => entry,
                         Err(_) => break, // 空闲超时退出，线程数回落
                     };
@@ -341,7 +344,8 @@ impl MetadataQueue {
                 workers.fetch_sub(1, Ordering::SeqCst);
             });
         } else {
-            self.workers.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            self.workers
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -522,8 +526,8 @@ impl AutoCoverProvider {
                     };
                     let _ = std::fs::create_dir_all(&self.xml_cache_dir);
                     let temp = cache_path.with_extension("tmp");
-                    let _ =
-                        std::fs::write(&temp, &bytes).and_then(|_| std::fs::rename(&temp, &cache_path));
+                    let _ = std::fs::write(&temp, &bytes)
+                        .and_then(|_| std::fs::rename(&temp, &cache_path));
                     bytes.to_vec()
                 }
             };
@@ -880,8 +884,14 @@ mod tests {
 	<description>Metal Slug - Super Vehicle-001</description>
 </game>"#;
         let map = parse_mame_titles(xml);
-        assert_eq!(map.get("1943").map(String::as_str), Some("1943 - The Battle of Midway (US)"));
-        assert_eq!(map.get("mslug").map(String::as_str), Some("Metal Slug - Super Vehicle-001"));
+        assert_eq!(
+            map.get("1943").map(String::as_str),
+            Some("1943 - The Battle of Midway (US)")
+        );
+        assert_eq!(
+            map.get("mslug").map(String::as_str),
+            Some("Metal Slug - Super Vehicle-001")
+        );
         assert!(map.get("missing").is_none());
     }
 
@@ -897,10 +907,8 @@ mod tests {
     #[test]
     fn auto_provider_maps_arcade_titles_and_console_urls() {
         let dir = std::env::temp_dir().join(format!("retrobox-auto-{}", std::process::id()));
-        let provider = AutoCoverProvider::new(&dir).with_test_bases(
-            "unused".into(),
-            "https://thumbs.test".into(),
-        );
+        let provider = AutoCoverProvider::new(&dir)
+            .with_test_bases("unused".into(), "https://thumbs.test".into());
         let map = parse_mame_titles(
             "<game name=\"1943\"><description>1943 - The Battle of Midway (US)</description></game>",
         );
@@ -910,7 +918,10 @@ mod tests {
         arcade.platform = "arcade".into();
         arcade.title = "1943".into();
         let record = provider.record(&arcade).unwrap().unwrap();
-        assert_eq!(record.title.as_deref(), Some("1943 - The Battle of Midway (US)"));
+        assert_eq!(
+            record.title.as_deref(),
+            Some("1943 - The Battle of Midway (US)")
+        );
         assert_eq!(
             record.cover_url.as_deref(),
             Some("https://thumbs.test/MAME/master/Named_Boxarts/1943%20-%20The%20Battle%20of%20Midway%20%28US%29.png")

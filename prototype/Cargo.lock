@@ -4807,6 +4807,7 @@ dependencies = [
  "chrono",
  "cpal",
  "gilrs",
+ "image",
  "jni 0.21.1",
  "keyring",
  "libloading 0.8.9",

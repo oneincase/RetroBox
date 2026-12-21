@@ -161,7 +161,10 @@ fn apply_metadata_to_models(
     cover_path: &Option<PathBuf>,
 ) {
     let update_row = |model: &ModelRc<LibraryGame>, mirror: &mut Vec<LibraryGame>| {
-        if let Some(index) = mirror.iter().position(|item| item.game_id.as_str() == game_id) {
+        if let Some(index) = mirror
+            .iter()
+            .position(|item| item.game_id.as_str() == game_id)
+        {
             let mut row = mirror[index].clone();
             if let Some(new_title) = title {
                 row.title = new_title.clone().into();
@@ -379,6 +382,16 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = catalog.scan_and_upsert(path);
         let _ = catalog.mark_played(id);
     }
+    let chips: Vec<PlatformChip> = std::iter::once(PlatformChip {
+        id: "all".into(),
+        label: "".into(), // slint 侧按 id 渲染双语「全部」
+    })
+    .chain(platforms::PROFILES.iter().map(|profile| PlatformChip {
+        id: profile.id.into(),
+        label: profile.display_name.into(),
+    }))
+    .collect();
+    ui.set_platform_chips(ModelRc::new(VecModel::from(chips)));
     ui.set_pairing_status(if store.get(pairing::KEY).ok().flatten().is_some() {
         "paired".into()
     } else {
@@ -412,14 +425,19 @@ fn main() -> Result<(), slint::PlatformError> {
         let engine = Arc::clone(&engine);
         move |page| {
             if let Some(ui) = ui_handle.upgrade() {
-                if page == "favorites" {
-                    ui.set_library_favorites_only(true);
-                    ui.set_current_page("library".into());
-                    refresh_library(&ui, &library, &engine, &ui.get_library_query());
-                } else {
-                    ui.set_current_page(page);
+                match page.as_str() {
+                    "favorites" => {
+                        ui.set_library_favorites_only(true);
+                        ui.set_library_platform("all".into());
+                    }
+                    "library" => {
+                        ui.set_library_favorites_only(false);
+                    }
+                    _ => {}
                 }
+                ui.set_current_page(page);
                 ui.set_pause_open(false);
+                refresh_library(&ui, &library, &engine, &ui.get_library_query());
             }
         }
     });
@@ -607,7 +625,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 let _ = ui_handle.upgrade_in_event_loop(move |ui| {
                     ui.set_library_status(format!("scanned-{added}").into());
-                    refresh_library(&ui, &library_for_scan, &engine_for_scan, &ui.get_library_query());
+                    refresh_library(
+                        &ui,
+                        &library_for_scan,
+                        &engine_for_scan,
+                        &ui.get_library_query(),
+                    );
                 });
             });
         }
@@ -824,10 +847,12 @@ fn main() -> Result<(), slint::PlatformError> {
                         cover_path,
                     } => {
                         // apply_metadata 不落盘；本轮结束后一次性保存
-                        let changed = library
-                            .lock()
-                            .unwrap()
-                            .apply_metadata(&game_id, title.clone(), platform, cover_path.clone());
+                        let changed = library.lock().unwrap().apply_metadata(
+                            &game_id,
+                            title.clone(),
+                            platform,
+                            cover_path.clone(),
+                        );
                         if changed {
                             save_needed = true;
                             applied.push((game_id, title, cover_path));

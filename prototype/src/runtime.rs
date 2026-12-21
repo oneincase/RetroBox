@@ -389,7 +389,9 @@ impl InputPoller {
     pub fn ui_gamepad_actions(&mut self) -> Vec<&'static str> {
         use gilrs::{Axis, EventType};
         const REPEAT: std::time::Duration = std::time::Duration::from_millis(180);
-        let Some(gilrs) = &mut self.gilrs else { return Vec::new() };
+        let Some(gilrs) = &mut self.gilrs else {
+            return Vec::new();
+        };
         let now = std::time::Instant::now();
         let mut actions: Vec<&'static str> = Vec::new();
         while let Some(event) = gilrs.next_event() {
@@ -413,7 +415,11 @@ impl InputPoller {
                         (Axis::LeftStickY, v) if v >= 0.5 => Some("down"),
                         _ => None,
                     };
-                    let axis_tag = if axis == Axis::LeftStickX { "stick-x" } else { "stick-y" };
+                    let axis_tag = if axis == Axis::LeftStickX {
+                        "stick-x"
+                    } else {
+                        "stick-y"
+                    };
                     match direction {
                         Some(action) if self.ui_stick_dir != Some(axis_tag) => {
                             self.ui_repeat.insert(action, now);

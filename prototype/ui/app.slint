@@ -250,12 +250,13 @@ component HeaderPill inherits Rectangle {
     in property <bool> active: false;
     in property <bool> focused: false;
     callback clicked;
+    width: 108px;
     HorizontalLayout { alignment: center;
-        Rectangle { width: parent.height - 12px; height: parent.height - 12px; y: 6px; border-radius: 9999px; background: root.active ? Theme.accent : transparent;
+        Rectangle { width: parent.height - 12px; height: parent.height - 12px; border-radius: 9999px; background: root.active ? Theme.accent : transparent;
             Text { text: root.active ? "●" : ""; color: white; font-size: 8px; horizontal-alignment: center; vertical-alignment: center; }
         }
-        Text { text: root.label; color: root.active ? Theme.text-primary : Theme.text-secondary; font-size: Theme.font-body; font-weight: root.active ? 700 : 500; vertical-alignment: center; }
-        Rectangle { width: 10px; }
+        Text { text: root.label; color: root.active ? Theme.text-primary : Theme.text-secondary; font-size: Theme.font-body; font-weight: 600; vertical-alignment: center; }
+        Rectangle { width: 6px; }
     }
     background: root.active ? Theme.bg-surface-hover : root.focused ? Theme.bg-surface-hover : transparent;
     border-radius: Theme.radius-chip;
@@ -319,8 +320,8 @@ component SettingsRow inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    width: 1280px;
-    height: 720px;
+    preferred-width: 1280px;
+    preferred-height: 720px;
     title: "RetroBox";
     background: Theme.bg-canvas;
     forward-focus: keyboard-focus;
@@ -726,7 +727,7 @@ export component AppWindow inherits Window {
 
         // 一级导航胶囊（居中）
         header-focus := Rectangle {
-            x: (parent.width - 430px) / 2; y: 11px; width: 430px; height: 42px;
+            x: (parent.width - 420px) / 2; y: 11px; width: 420px; height: 42px;
             border-radius: Theme.radius-chip;
             background: Theme.bg-surface;
             border-width: 1px; border-color: ui-zone == 0 && !drawer-open ? Theme.focus-ring : Theme.border-subtle;
@@ -827,7 +828,7 @@ export component AppWindow inherits Window {
 
                 Text { x: 0; y: 0; text: hero-box.hero.title; color: Theme.text-primary; font-size: Theme.font-game; font-weight: 800; }
                 HorizontalLayout {
-                    x: 0; y: 40px; height: 24px; spacing: 10px;
+                    x: 0; y: 40px; width: 720px; height: 24px; alignment: start; spacing: 10px;
                     Rectangle { width: 92px; height: 24px; border-radius: 6px; background: #FF455E33; border-width: 1px; border-color: #FF455E66;
                         Text { text: hero-box.hero.platform; color: #FF8A96; font-size: Theme.font-meta; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
                     }
@@ -835,7 +836,7 @@ export component AppWindow inherits Window {
                     if hero-box.hero.save-count > 0 : Text { height: 24px; text: hero-box.hero.save-count + tx(" save states", " 个即时存档"); color: Theme.text-secondary; font-size: Theme.font-small; vertical-alignment: center; }
                 }
                 HorizontalLayout {
-                    x: 0; y: 78px; height: 44px; spacing: 12px;
+                    x: 0; y: 78px; width: 720px; height: 44px; alignment: start; spacing: 12px;
                     PillButton { label: "[A] " + tx("Play", "继续游戏"); accent: true; width: 148px;
                         clicked => { root.launch-library-game(hero-box.hero.game-id); } }
                     if hero-box.hero.save-count > 0 : PillButton { label: "[X] " + tx("Load state", "读取即时存档"); width: 168px;
@@ -891,11 +892,11 @@ export component AppWindow inherits Window {
                         height: parent.height; spacing: 10px;
                         Rectangle {
                             width: 96px; height: 42px; border-radius: Theme.radius-chip;
-                            background: ui-zone == 1 && ui-index == 0 ? Theme.bg-surface-hover : Theme.bg-surface;
-                            border-width: 2px; border-color: ui-zone == 1 && ui-index == 0 ? Theme.focus-ring : library-platform == "all" ? Theme.focus-ring : Theme.border-subtle;
+                            background: ui-zone == 1 && ui-index == 0 ? Theme.bg-surface-hover : library-platform == "all" && !library-favorites-only ? #FF455EE6 : Theme.bg-surface;
+                            border-width: 2px; border-color: ui-zone == 1 && ui-index == 0 ? Theme.focus-ring : library-platform == "all" && !library-favorites-only ? #FF455E : Theme.border-subtle;
                             drop-shadow-blur: ui-zone == 1 && ui-index == 0 ? 18px : 0;
                             drop-shadow-color: ui-zone == 1 && ui-index == 0 ? #FFFFFF47 : transparent;
-                            Text { text: tx("All", "全部"); color: library-platform == "all" ? Theme.focus-ring : Theme.text-secondary; font-size: Theme.font-body; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { text: tx("All", "全部"); color: library-platform == "all" && !library-favorites-only ? Theme.focus-ring : Theme.text-secondary; font-size: Theme.font-body; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                             TouchArea { clicked => { root.set-library-platform("all"); } mouse-cursor: pointer; }
                         }
                         for chip[i] in root.platform-chips : Rectangle {
