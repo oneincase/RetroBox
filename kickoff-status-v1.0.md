@@ -2,6 +2,8 @@
 
 ## 街机核心支持（2026-12-22 完成）
 
+- **画面旋转已支持**：竖屏街机游戏经 SET_ROTATION（命令号 1，逆时针 90 度步进）
+  转正显示（1943/19XX 竖屏、WOF 横屏实测方向全部正确）。
 - 平台从七个扩展到八个：新增 `arcade`（FBNeo 默认核心 + mame2003_plus 备选）。
 - 街机 ROM 为 MAME 命名 zip/7z 归档，平台表归档校验器识别两种魔数；用户 772 个
   .7z 游戏集（/Volumes/bit2t/oldgame/街机）经 FBNeo 实测 19xx/altbeast/3wonders/
