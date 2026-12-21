@@ -114,18 +114,42 @@ thread_local! {
 const GRID_WINDOW_ROWS: usize = 14;
 
 /// 计算并应用可见行窗口（绝对定位，窗口滑动无跳变）。
+/// 窗口起点：把焦点行保持在窗口中部偏上，参数边界安全（可单测）。
+fn grid_window_start(total: i32, focus_row: i32) -> usize {
+    if total <= GRID_WINDOW_ROWS as i32 {
+        return 0;
+    }
+    let max_start = total - GRID_WINDOW_ROWS as i32;
+    (focus_row - 2).clamp(0, max_start) as usize
+}
+
 fn apply_grid_window(ui: &AppWindow, rows: &[LibraryGameRow], focus_row: i32) {
     let total = rows.len() as i32;
-    let max_start = (total - GRID_WINDOW_ROWS as i32).max(0);
-    let start = focus_row.clamp(0, max_start.max(0) - 2).max(0).min(max_start);
-    let start = if total <= GRID_WINDOW_ROWS as i32 { 0 } else { start };
-    let end = (start + GRID_WINDOW_ROWS as i32).min(total);
-    ui.set_grid_window_start(start);
+    let start = grid_window_start(total, focus_row);
+    let end = (start + GRID_WINDOW_ROWS).min(total as usize);
+    ui.set_grid_window_start(start as i32);
     let window: Vec<LibraryGameRow> = rows
-        .get(start as usize..end as usize)
+        .get(start..end)
         .unwrap_or(&[])
         .to_vec();
     ui.set_grid_window_rows(ModelRc::new(VecModel::from(window)));
+}
+
+#[test]
+fn grid_window_start_is_always_in_bounds() {
+    // 0 行 / 少于窗口 / 恰好一屏 / 超长列表 + 焦点越界，全部不得 panic 且界内
+    for total in [0i32, 1, 3, 14, 15, 16, 522] {
+        for focus in [-5i32, 0, 1, 2, 3, 10, 50, 1000] {
+            let start = grid_window_start(total, focus);
+            assert!(start <= (total - GRID_WINDOW_ROWS as i32).max(0) as usize);
+        }
+    }
+    assert_eq!(grid_window_start(0, 0), 0);
+    assert_eq!(grid_window_start(3, 2), 0);
+    assert_eq!(grid_window_start(15, 0), 0);
+    assert_eq!(grid_window_start(15, 14), 1);
+    assert_eq!(grid_window_start(522, 0), 0);
+    assert_eq!(grid_window_start(522, 100), 98);
 }
 
 /// 焦点行 / 滚动位置变化 → 重算窗口（仅 14 行模型重建，UI 线程 ~1ms）。
