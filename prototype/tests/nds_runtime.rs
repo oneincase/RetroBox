@@ -2,20 +2,24 @@
 
 #[path = "../src/libretro.rs"]
 mod libretro;
+#[path = "../src/platforms.rs"]
+mod platforms;
 
-use libretro::LibretroNesCore;
+use libretro::LibretroCore;
+use platforms::{profile_for, resolve_core_path};
 use std::env;
 
 #[test]
-#[ignore = "requires RETROBOX_NDS_CORE and RETROBOX_NDS_ROM pointing to a legal NDS file"]
+#[ignore = "requires RETROBOX_NDS_ROM pointing to a legal NDS file (core resolves from prototype/macos)"]
 fn real_melonds_runs_video_audio_and_state() {
-    let core_path = env::var("RETROBOX_NDS_CORE").expect("set RETROBOX_NDS_CORE");
+    let profile = profile_for("nds").unwrap();
+    let core_path = resolve_core_path(profile).expect("set RETROBOX_NDS_CORE or bundle the core");
     let rom_path = env::var("RETROBOX_NDS_ROM").expect("set RETROBOX_NDS_ROM");
     if let Some(dir) = env::var_os("RETROBOX_BIOS_DIR") {
         libretro::set_system_directory(dir).unwrap();
     }
-    let mut core = unsafe { LibretroNesCore::load_nds(core_path) }.expect("load NDS core");
-    unsafe { core.load_nds_rom(&rom_path) }.expect("load NDS ROM");
+    let mut core = unsafe { LibretroCore::load(core_path, profile) }.expect("load NDS core");
+    unsafe { core.load_rom(&rom_path) }.expect("load NDS ROM");
 
     let mut first = None;
     let mut changed = false;

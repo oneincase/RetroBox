@@ -2,13 +2,12 @@
 
 #[path = "../src/libretro.rs"]
 mod libretro;
+#[path = "../src/platforms.rs"]
+mod platforms;
 
-use libretro::LibretroNesCore;
-use std::{
-    env, fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use libretro::LibretroCore;
+use platforms::{profile_for, resolve_core_path};
+use std::{env, fs, path::PathBuf, time::SystemTime, time::UNIX_EPOCH};
 
 fn temp_path(name: &str) -> PathBuf {
     env::temp_dir().join(format!(
@@ -23,9 +22,10 @@ fn temp_path(name: &str) -> PathBuf {
 #[test]
 #[ignore = "requires RETROBOX_NES_CORE and RETROBOX_NES_ROM pointing to user-provided legal files"]
 fn real_fceumm_runs_frame_and_round_trips_state() {
-    let core_path = env::var("RETROBOX_NES_CORE").expect("set RETROBOX_NES_CORE");
+    let profile = profile_for("nes").unwrap();
+    let core_path = resolve_core_path(profile).expect("set RETROBOX_NES_CORE or bundle the core");
     let rom_path = env::var("RETROBOX_NES_ROM").expect("set RETROBOX_NES_ROM");
-    let mut core = unsafe { LibretroNesCore::load(core_path) }.expect("load NES core");
+    let mut core = unsafe { LibretroCore::load(core_path, profile) }.expect("load NES core");
     unsafe { core.load_rom(&rom_path) }.expect("load NES ROM");
     core.set_input(1 << 8);
     let (frame, audio) = unsafe { core.run_frame() };

@@ -1,0 +1,113 @@
+#![allow(dead_code)]
+
+//! S 级平台多核心集成测试（EMU-004）。每个平台需要：
+//! - 核心 dylib：环境变量 RETROBOX_<P>_CORE，或 prototype/macos/ 下的默认核心
+//! - 合法 ROM：环境变量 RETROBOX_<P>_ROM（用户自备或开源 homebrew 测试 ROM）
+//! 未设置环境时保持 ignored，与 nes/nds_runtime 的门控模式一致。
+
+#[path = "../src/libretro.rs"]
+mod libretro;
+#[path = "../src/platforms.rs"]
+mod platforms;
+
+use libretro::LibretroCore;
+use platforms::{profile_for, resolve_core_path};
+use std::{env, path::PathBuf, sync::Mutex};
+
+/// Libretro 前端回调是进程级全局状态，同一时刻只能有一个活跃核心运行帧；
+/// 集成测试必须串行执行。
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// 通用平台冒烟：加载核心与 ROM，校验 av_info 时序、帧输出、音频输出和
+/// 即时存档往返。
+fn run_platform_smoke(platform_id: &str, frames: usize) {
+    let _serial_guard = SERIAL.lock().unwrap();
+    let profile = profile_for(platform_id).expect("platform profile exists");
+    let core_path = resolve_core_path(profile).unwrap_or_else(|| {
+        panic!(
+            "core missing: set {} or place {} in prototype/macos",
+            profile.core_env_var, profile.default_core_file
+        )
+    });
+    let rom_path = PathBuf::from(env::var(profile.rom_env_var).unwrap_or_else(|_| {
+        panic!(
+            "ROM missing: set {} to a legally owned {} ROM",
+            profile.rom_env_var, profile.display_name
+        )
+    }));
+    if let Some(dir) = env::var_os("RETROBOX_BIOS_DIR") {
+        libretro::set_system_directory(dir).unwrap();
+    }
+
+    let mut core = unsafe { LibretroCore::load(core_path, profile) }.expect("load core");
+    unsafe { core.load_rom(&rom_path) }.expect("load ROM");
+
+    // retro_get_system_av_info 驱动采样率与帧率，不得缺失
+    let av = core.av_info().expect("core reports retro_system_av_info");
+    assert!(
+        av.fps >= profile.expected_fps.0 && av.fps <= profile.expected_fps.1,
+        "{} fps {} outside expected range {:?}",
+        profile.id,
+        av.fps,
+        profile.expected_fps
+    );
+    assert!(
+        av.sample_rate >= 8000.0,
+        "implausible sample rate {}",
+        av.sample_rate
+    );
+    assert!(av.base_width > 0 && av.base_height > 0, "empty geometry");
+
+    let mut frames_seen = 0;
+    let mut audio_frames = 0usize;
+    for i in 0..frames {
+        core.set_input(if i == 0 { 1 << 3 } else { 0 }); // start 键触发标题画面推进
+        let (frame, audio) = unsafe { core.run_frame() };
+        if let Some(frame) = frame {
+            assert!(frame.width > 0 && frame.height > 0);
+            assert!(frame.pixels.len() >= frame.pitch * frame.height as usize);
+            frames_seen += 1;
+        }
+        audio_frames += audio.samples.len() / 2;
+    }
+    assert!(
+        frames_seen >= frames / 2,
+        "core produced too few frames: {frames_seen}/{frames}"
+    );
+    assert!(audio_frames > 0, "core produced no audio");
+
+    let state = unsafe { core.serialize_state() }.expect("serialize save state");
+    assert!(!state.is_empty(), "empty save state");
+    unsafe { core.unserialize_state(&state) }.expect("restore save state");
+    unsafe { core.unload_rom() };
+}
+
+#[test]
+#[ignore = "requires RETROBOX_GB_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
+fn gambatte_boots_gb_and_round_trips_state() {
+    run_platform_smoke("gb", 120);
+}
+
+#[test]
+#[ignore = "requires RETROBOX_GBA_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
+fn mgba_boots_gba_and_round_trips_state() {
+    run_platform_smoke("gba", 120);
+}
+
+#[test]
+#[ignore = "requires RETROBOX_SNES_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
+fn snes9x_boots_snes_and_round_trips_state() {
+    run_platform_smoke("snes", 120);
+}
+
+#[test]
+#[ignore = "requires RETROBOX_MD_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
+fn genesis_plus_gx_boots_megadrive_and_round_trips_state() {
+    run_platform_smoke("megadrive", 120);
+}
+
+#[test]
+#[ignore = "requires RETROBOX_PCE_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
+fn beetle_pce_boots_pce_and_round_trips_state() {
+    run_platform_smoke("pce", 120);
+}

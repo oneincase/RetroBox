@@ -10,3 +10,9 @@
 
 # 打包产物
 *.dmg
+
+# 核心源码克隆目录（编译产物用，不入库）
+/cores-src/
+
+# 本地测试 ROM（不入库）
+/.retrobox-test-roms/

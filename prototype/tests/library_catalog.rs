@@ -1,5 +1,7 @@
 #[path = "../src/library.rs"]
 mod library;
+#[path = "../src/platforms.rs"]
+mod platforms;
 
 use library::GameLibrary;
 use std::{
