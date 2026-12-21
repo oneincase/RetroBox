@@ -20,7 +20,7 @@ use libretro::{set_system_directory, LibretroCore};
 use metadata::{MetadataQueue, MetadataResult};
 use platforms::{PlatformProfile, PROFILES};
 use runtime::{choose_rom, Runtime};
-use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
     env,
@@ -101,6 +101,16 @@ fn recent_save_counts(
     counts
 }
 
+/// 已发布到 UI 的行数据镜像（library 网格 + 最近游玩）。
+/// 封面到达时按 game_id 增量更新单行，避免全量重建模型卡顿 UI。
+/// 仅在 UI 线程访问（drain 与 refresh 都在 UI 线程），故用 thread_local。
+thread_local! {
+    static PUBLISHED_LIBRARY: std::cell::RefCell<Vec<LibraryGame>> =
+        std::cell::RefCell::new(Vec::new());
+    static PUBLISHED_RECENT: std::cell::RefCell<Vec<LibraryGame>> =
+        std::cell::RefCell::new(Vec::new());
+}
+
 fn refresh_library(
     ui: &AppWindow,
     library: &Arc<Mutex<GameLibrary>>,
@@ -114,24 +124,21 @@ fn refresh_library(
         ui.get_library_favorites_only(),
         false,
     );
-    let mut save_counts = std::collections::HashMap::new();
-    ui.set_library_games(ModelRc::new(VecModel::from(library_items(
-        &entries,
-        &save_counts,
-    ))));
     let recent = library_guard
         .filter("", None, false, true)
         .into_iter()
         .take(6)
         .collect::<Vec<_>>();
+    let all = library_guard.entries().to_vec();
     drop(library_guard);
-    save_counts = recent_save_counts(engine, &recent);
-    ui.set_recent_games(ModelRc::new(VecModel::from(library_items(
-        &recent,
-        &save_counts,
-    ))));
+    let save_counts = recent_save_counts(engine, &recent);
+    let games = library_items(&entries, &std::collections::HashMap::new());
+    let recent_items = library_items(&recent, &save_counts);
+    ui.set_library_games(ModelRc::new(VecModel::from(games.clone())));
+    ui.set_recent_games(ModelRc::new(VecModel::from(recent_items.clone())));
+    PUBLISHED_LIBRARY.with(|mirror| *mirror.borrow_mut() = games);
+    PUBLISHED_RECENT.with(|mirror| *mirror.borrow_mut() = recent_items);
     // 首页“按平台进入”：真实平台与数量
-    let all = library.lock().unwrap().entries().to_vec();
     let cards: Vec<PlatformCard> = platforms::PROFILES
         .iter()
         .filter_map(|profile| {
@@ -144,6 +151,36 @@ fn refresh_library(
         })
         .collect();
     ui.set_platform_cards(ModelRc::new(VecModel::from(cards)));
+}
+
+/// 单行增量更新：封面/标题到达时只替换受影响的一行（UI 线程 ~1ms）。
+fn apply_metadata_to_models(
+    ui: &AppWindow,
+    game_id: &str,
+    title: &Option<String>,
+    cover_path: &Option<PathBuf>,
+) {
+    let update_row = |model: &ModelRc<LibraryGame>, mirror: &mut Vec<LibraryGame>| {
+        if let Some(index) = mirror.iter().position(|item| item.game_id.as_str() == game_id) {
+            let mut row = mirror[index].clone();
+            if let Some(new_title) = title {
+                row.title = new_title.clone().into();
+            }
+            if let Some(path) = cover_path {
+                row.cover = Image::load_from_path(path).unwrap_or_default();
+            }
+            mirror[index] = row.clone();
+            model.set_row_data(index, row);
+        }
+    };
+    PUBLISHED_LIBRARY.with(|mirror| {
+        let library_model = ui.get_library_games();
+        update_row(&library_model, &mut mirror.borrow_mut());
+    });
+    PUBLISHED_RECENT.with(|mirror| {
+        let recent_model = ui.get_recent_games();
+        update_row(&recent_model, &mut mirror.borrow_mut());
+    });
 }
 
 fn apply_bios_report(ui: &AppWindow, report: &BiosReport) {
@@ -762,23 +799,22 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut frame: u64 = 0;
         move || {
             frame += 1;
-            {
-                let ui = ui_handle.upgrade().unwrap();
-                if ui.get_current_page() != "playing" && !ui.get_pause_open() {
-                    // 手柄驱动界面导航（游戏页由运行循环消费手柄事件，避免双触发）
-                    let actions: Vec<&'static str> = runtime.borrow_mut().input.ui_gamepad_actions();
-                    for action in actions {
-                        ui.invoke_ui_action(action.into());
-                    }
-                }
-                if frame % 64 == 0 {
-                    // 每秒：时钟 / 手柄连接状态 / 相对时间基准
-                    ui.set_clock_text(now_hhmm().into());
-                    ui.set_now_unix(now_unix());
-                    ui.set_gamepad_connected(runtime.borrow().input.has_gamepad());
+            let ui = ui_handle.upgrade().unwrap();
+            if ui.get_current_page() != "playing" && !ui.get_pause_open() {
+                // 手柄驱动界面导航（游戏页由运行循环消费手柄事件，避免双触发）
+                let actions: Vec<&'static str> = runtime.borrow_mut().input.ui_gamepad_actions();
+                for action in actions {
+                    ui.invoke_ui_action(action.into());
                 }
             }
-            let mut metadata_changed = false;
+            if frame % 64 == 0 {
+                // 每秒：时钟 / 手柄连接状态 / 相对时间基准
+                ui.set_clock_text(now_hhmm().into());
+                ui.set_now_unix(now_unix());
+                ui.set_gamepad_connected(runtime.borrow().input.has_gamepad());
+            }
+            let mut save_needed = false;
+            let mut applied: Vec<(String, Option<String>, Option<PathBuf>)> = Vec::new();
             for result in metadata_queue.drain() {
                 match result {
                     MetadataResult::Applied {
@@ -787,11 +823,15 @@ fn main() -> Result<(), slint::PlatformError> {
                         platform,
                         cover_path,
                     } => {
-                        let _ = library
+                        // apply_metadata 不落盘；本轮结束后一次性保存
+                        let changed = library
                             .lock()
                             .unwrap()
-                            .apply_metadata(&game_id, title, platform, cover_path);
-                        metadata_changed = true;
+                            .apply_metadata(&game_id, title.clone(), platform, cover_path.clone());
+                        if changed {
+                            save_needed = true;
+                            applied.push((game_id, title, cover_path));
+                        }
                     }
                     MetadataResult::Failed {
                         game_id: _,
@@ -799,15 +839,17 @@ fn main() -> Result<(), slint::PlatformError> {
                     } => {}
                 }
             }
-            if let Some(ui) = ui_handle.upgrade() {
-                if ui.get_current_page() == "playing" && !ui.get_pause_open() {
-                    let image = runtime.borrow_mut().tick().ok().flatten();
-                    if let Some(image) = image {
-                        ui.set_game_frame(image);
-                    }
+            if save_needed {
+                let _ = library.lock().unwrap().save();
+                // 单行增量更新（每个封面 ~1ms），不做全量模型重建
+                for (game_id, title, cover_path) in applied {
+                    apply_metadata_to_models(&ui, &game_id, &title, &cover_path);
                 }
-                if metadata_changed {
-                    refresh_library(&ui, &library, &engine, &ui.get_library_query());
+            }
+            if ui.get_current_page() == "playing" && !ui.get_pause_open() {
+                let image = runtime.borrow_mut().tick().ok().flatten();
+                if let Some(image) = image {
+                    ui.set_game_frame(image);
                 }
             }
         }

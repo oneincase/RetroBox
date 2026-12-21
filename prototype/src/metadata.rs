@@ -233,11 +233,17 @@ pub enum MetadataResult {
     },
 }
 
+/// 元数据工作线程上限：封堵“每游戏一线程”的线程爆炸（数百 ROM 扫描时）。
+const MAX_METADATA_WORKERS: usize = 4;
+
 #[derive(Clone)]
 pub struct MetadataQueue {
     client: Option<MetadataClient>,
     sender: mpsc::Sender<MetadataResult>,
     receiver: Arc<Mutex<mpsc::Receiver<MetadataResult>>>,
+    entry_sender: mpsc::Sender<GameEntry>,
+    entry_receiver: Arc<Mutex<mpsc::Receiver<GameEntry>>>,
+    workers: Arc<std::sync::atomic::AtomicUsize>,
     cache_dir: PathBuf,
 }
 
@@ -267,10 +273,14 @@ impl MetadataQueue {
             }
         };
         let (sender, receiver) = mpsc::channel();
+        let (entry_sender, entry_receiver) = mpsc::channel();
         Self {
             client,
             sender,
             receiver: Arc::new(Mutex::new(receiver)),
+            entry_sender,
+            entry_receiver: Arc::new(Mutex::new(entry_receiver)),
+            workers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             cache_dir,
         }
     }
@@ -288,34 +298,51 @@ impl MetadataQueue {
         if client.auto.is_some() && entry.cover_path.is_some() {
             return;
         }
-        let sender = self.sender.clone();
-        let cache_dir = self.cache_dir.clone();
-        std::thread::spawn(move || {
-            let result = match client.lookup(&entry) {
-                Ok(Some(record)) => {
-                    let cover_path = record.cover_url.as_deref().and_then(|url| {
-                        download_cover(&client, url, &cache_dir, &entry.sha256).ok()
-                    });
-                    MetadataResult::Applied {
-                        game_id: entry.id,
-                        title: record.title,
-                        platform: record.platform,
-                        cover_path,
-                    }
+        let _ = self.entry_sender.send(entry);
+        // 懒生成工作线程，总数不超过 MAX_METADATA_WORKERS
+        use std::sync::atomic::Ordering;
+        if self.workers.fetch_add(1, Ordering::SeqCst) < MAX_METADATA_WORKERS {
+            let client = client.clone();
+            let sender = self.sender.clone();
+            let cache_dir = self.cache_dir.clone();
+            let entry_receiver = Arc::clone(&self.entry_receiver);
+            let workers = Arc::clone(&self.workers);
+            std::thread::spawn(move || {
+                loop {
+                    let entry = match entry_receiver.lock().unwrap().recv_timeout(Duration::from_secs(2)) {
+                        Ok(entry) => entry,
+                        Err(_) => break, // 空闲超时退出，线程数回落
+                    };
+                    let result = match client.lookup(&entry) {
+                        Ok(Some(record)) => {
+                            let cover_path = record.cover_url.as_deref().and_then(|url| {
+                                download_cover(&client, url, &cache_dir, &entry.sha256).ok()
+                            });
+                            MetadataResult::Applied {
+                                game_id: entry.id,
+                                title: record.title,
+                                platform: record.platform,
+                                cover_path,
+                            }
+                        }
+                        Ok(None) => MetadataResult::Applied {
+                            game_id: entry.id,
+                            title: None,
+                            platform: None,
+                            cover_path: None,
+                        },
+                        Err(error) => MetadataResult::Failed {
+                            game_id: entry.id,
+                            error,
+                        },
+                    };
+                    let _ = sender.send(result);
                 }
-                Ok(None) => MetadataResult::Applied {
-                    game_id: entry.id,
-                    title: None,
-                    platform: None,
-                    cover_path: None,
-                },
-                Err(error) => MetadataResult::Failed {
-                    game_id: entry.id,
-                    error,
-                },
-            };
-            let _ = sender.send(result);
-        });
+                workers.fetch_sub(1, Ordering::SeqCst);
+            });
+        } else {
+            self.workers.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     pub fn drain(&self) -> Vec<MetadataResult> {
@@ -886,7 +913,7 @@ mod tests {
         assert_eq!(record.title.as_deref(), Some("1943 - The Battle of Midway (US)"));
         assert_eq!(
             record.cover_url.as_deref(),
-            Some("https://thumbs.test/MAME/Named_Boxarts/1943%20-%20The%20Battle%20of%20Midway%20%28US%29.png")
+            Some("https://thumbs.test/MAME/master/Named_Boxarts/1943%20-%20The%20Battle%20of%20Midway%20%28US%29.png")
         );
 
         let mut gba = test_entry("auto-gba");
@@ -896,7 +923,7 @@ mod tests {
         assert_eq!(record.title, None);
         assert_eq!(
             record.cover_url.as_deref(),
-            Some("https://thumbs.test/Nintendo_-_Game_Boy_Advance/Named_Boxarts/Test%20Game.png")
+            Some("https://thumbs.test/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/Test%20Game.png")
         );
         let _ = std::fs::remove_dir_all(dir);
     }

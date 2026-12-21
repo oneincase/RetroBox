@@ -126,6 +126,8 @@ impl GameLibrary {
         self.save()
     }
 
+    /// 应用在线元数据（不落盘；调用方批量 save，避免 UI 线程高频写文件）。
+    /// 返回是否有实际变更。
     #[allow(dead_code)]
     pub fn apply_metadata(
         &mut self,
@@ -133,22 +135,29 @@ impl GameLibrary {
         title: Option<String>,
         platform: Option<String>,
         cover_path: Option<PathBuf>,
-    ) -> io::Result<()> {
-        let entry = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.id == game_id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "game not found"))?;
+    ) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == game_id) else {
+            return false;
+        };
+        let mut changed = false;
         if let Some(title) = title.filter(|value| !value.trim().is_empty()) {
-            entry.title = title;
+            if entry.title != title {
+                entry.title = title;
+                changed = true;
+            }
         }
         if let Some(platform) = platform.filter(|value| !value.trim().is_empty()) {
-            entry.platform = platform.to_ascii_lowercase();
+            let normalized = platform.to_ascii_lowercase();
+            if entry.platform != normalized {
+                entry.platform = normalized;
+                changed = true;
+            }
         }
-        if cover_path.is_some() {
+        if cover_path.is_some() && entry.cover_path != cover_path {
             entry.cover_path = cover_path;
+            changed = true;
         }
-        self.save()
+        changed
     }
 
     pub fn scan_and_upsert(&mut self, root: impl AsRef<Path>) -> io::Result<usize> {
@@ -399,9 +408,7 @@ mod tests {
             .unwrap()
             .exists());
         let original = library.entries()[0].clone();
-        library
-            .apply_metadata(&original.id, None, None, None)
-            .unwrap();
+        assert!(!library.apply_metadata(&original.id, None, None, None));
         assert_eq!(library.entries()[0].cover_path, original.cover_path);
         assert_eq!(library.entries()[0].title, original.title);
         let favorite_id = library.entries()[0].id.clone();
