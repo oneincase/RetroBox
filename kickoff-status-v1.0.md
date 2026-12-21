@@ -1,5 +1,16 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3.6 点击递归栈溢出修复（2026-12-22，macOS 崩溃报告定位）
+
+- 用户点 GBA 闪退，macOS .ips 崩溃报告栈实锤：show_load_error 无限
+  递归——点击卡片 → launch-library-game 失败 → set_load_error 属性
+  同步级联 → 点击回调再次同步触发 → launch → 失败 → set……直至
+  主线程栈溢出 abort。
+- 修复：show_load_error 改为 invoke_from_event_loop 异步投递属性
+  （同步 set 的属性级联不再嵌套在点击调用栈内，结构上杜绝递归）+
+  同文本 1 秒幂等去重；横幅依旧 3 秒自动消失。
+- cargo test 85 通过 0 失败。
+
 ## v0.3.5 栈溢出闪退修复（2026-12-22）
 
 - 根因：窗口模型每次无条件 set 新 ModelRc → 触发卡片重实例化 →
