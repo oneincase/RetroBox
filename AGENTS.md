@@ -1,0 +1,60 @@
+# RetroBox（openemu-plus）Agent 工作规范
+
+Rust + Slint 跨平台复古游戏模拟器。可运行基线在 `prototype/`，规划与状态文档在仓库根目录。在本仓库工作时必须遵守以下规则。
+
+## 提交规范
+
+### 提交信息格式
+
+```text
+类型(范围): 中文主题
+
+正文：说明动机、变更要点与验证结果
+```
+
+- 类型取值：`feat` / `fix` / `refactor` / `test` / `docs` / `chore` / `perf` / `build`
+- 范围使用 backlog 模块名：`sync`、`ui`、`lib`、`emu`、`save`、`plat`、`qa`、`ops`、`crypto`、`credentials`、`metadata`、`pairing`
+- 涉及 backlog 任务时在正文中引用任务 ID（如 `SYNC-009`）
+- 示例：`feat(sync): SYNC-009 设备移除与密钥轮换`
+
+### 提交粒度
+
+- 一个 backlog 任务（或一个完整逻辑单元）对应一次提交，不把多个任务混入同一提交
+- 代码变更与其对应的文档更新放在同一个提交内
+- 提交前 `git status` 必须干净，不残留未跟踪产物
+
+### 提交前验证
+
+- 修改 `prototype/` 后必须运行 `cargo test`，默认测试全部通过才可提交
+- 提交信息正文记录实际验证结果（通过/失败/忽略数量）
+- 需要指定环境的测试（NES/NDS 核心、macOS 钥匙串）保持 `ignored` 状态，不得为了凑通过数而删除或篡改
+- 文档中引用的测试数字必须来自当次实际运行，不得照抄历史数字
+
+### 版本控制边界（禁止入库）
+
+- 任何 ROM、商业 BIOS、真实密钥、配对码、密码、令牌
+- 构建产物：`target/`、`*.dmg`、`*.dylib`（已由 `.gitignore` 排除，不要用 `-f` 强制添加）
+- 允许入库的二进制仅限：界面原型设计图（`ui-prototype-*.png`）与 `prototype/macos/freebios/`（开源 BIOS，许可文本随附同目录）
+
+## 文档同步规范
+
+### 状态文档随代码演进
+
+- `kickoff-status-v1.0.md` 是唯一进度状态文档：每完成或验收一项能力，必须在同一次提交中更新它
+- 完成项写入对应章节，新增待办写入"待完成"列表
+- 能力描述必须有对应测试或验收记录支撑，禁止把未验证内容写成已完成（沿用计划文档"不能把原型描述为生产能力"的审计纪律）
+
+### 变更与文档的对应关系
+
+| 变更内容 | 必须同步更新的文档 |
+|---|---|
+| 新功能/新能力 | `kickoff-status-v1.0.md` + `final-development-plan-v1.0.md` 第 7 节差距表 |
+| backlog 任务完成 | `final-development-backlog-v1.0.md`（`.md` 与 `.csv` 两个版本同步改） |
+| 同步/安全行为变化 | `sync-design-v1.0.md` 的已实现章节 |
+| 界面结构变化 | `slint-component-spec-v0.2.md` / `ui-audit-and-optimization-v0.2.md` |
+| 核心接入或许可变化 | `prototype/NES_CORE.md` / `prototype/macos/THIRD_PARTY.md` |
+
+### 文档版本纪律
+
+- 文档文件名带版本号（如 v1.0、v0.2）；结构性修订时递增版本另存新文件，不覆写旧版本
+- 新版本文档必须继承旧版本的全部仍有效的约束，只做增量修改
