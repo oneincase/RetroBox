@@ -338,6 +338,9 @@ pub struct InputPoller {
     pending: u16,
     stylus: Option<(i16, i16)>,
     tap: Option<(i16, i16)>,
+    /// 界面导航：按住的手柄动作 → 上次触发时间（连发节流 180ms）
+    ui_repeat: std::collections::HashMap<&'static str, std::time::Instant>,
+    ui_stick_dir: Option<&'static str>,
 }
 
 impl InputPoller {
@@ -349,7 +352,113 @@ impl InputPoller {
             pending: 0,
             stylus: None,
             tap: None,
+            ui_repeat: std::collections::HashMap::new(),
+            ui_stick_dir: None,
         }
+    }
+
+    /// 手柄是否连接（设置页状态徽章）。
+    pub fn has_gamepad(&self) -> bool {
+        self.gilrs
+            .as_ref()
+            .map(|gilrs| gilrs.gamepads().next().is_some())
+            .unwrap_or(false)
+    }
+
+    fn ui_button_action(button: Button) -> Option<&'static str> {
+        match button {
+            Button::South => Some("confirm"),
+            Button::East => Some("back"),
+            Button::West => Some("secondary"),
+            Button::North => Some("tertiary"),
+            Button::LeftTrigger => Some("shoulder-left"),
+            Button::RightTrigger => Some("shoulder-right"),
+            Button::LeftTrigger2 => Some("trigger-left"),
+            Button::RightTrigger2 => Some("trigger-right"),
+            Button::Start => Some("menu"),
+            Button::DPadUp => Some("up"),
+            Button::DPadDown => Some("down"),
+            Button::DPadLeft => Some("left"),
+            Button::DPadRight => Some("right"),
+            _ => None,
+        }
+    }
+
+    /// 界面导航手柄动作（仅在非游戏页调用；游戏页由 tick 消费同一事件队列）。
+    /// 含 180ms 连发节流。
+    pub fn ui_gamepad_actions(&mut self) -> Vec<&'static str> {
+        use gilrs::{Axis, EventType};
+        const REPEAT: std::time::Duration = std::time::Duration::from_millis(180);
+        let Some(gilrs) = &mut self.gilrs else { return Vec::new() };
+        let now = std::time::Instant::now();
+        let mut actions: Vec<&'static str> = Vec::new();
+        while let Some(event) = gilrs.next_event() {
+            match event.event {
+                EventType::ButtonPressed(button, _) => {
+                    if let Some(action) = Self::ui_button_action(button) {
+                        self.ui_repeat.insert(action, now);
+                        actions.push(action);
+                    }
+                }
+                EventType::ButtonReleased(button, _) => {
+                    if let Some(action) = Self::ui_button_action(button) {
+                        self.ui_repeat.remove(action);
+                    }
+                }
+                EventType::AxisChanged(axis, value, _) => {
+                    let direction = match (axis, value) {
+                        (Axis::LeftStickX, v) if v <= -0.5 => Some("left"),
+                        (Axis::LeftStickX, v) if v >= 0.5 => Some("right"),
+                        (Axis::LeftStickY, v) if v <= -0.5 => Some("up"),
+                        (Axis::LeftStickY, v) if v >= 0.5 => Some("down"),
+                        _ => None,
+                    };
+                    let axis_tag = if axis == Axis::LeftStickX { "stick-x" } else { "stick-y" };
+                    match direction {
+                        Some(action) if self.ui_stick_dir != Some(axis_tag) => {
+                            self.ui_repeat.insert(action, now);
+                            actions.push(action);
+                        }
+                        Some(_) => {}
+                        None => {}
+                    }
+                    if direction.is_none() || direction != self.ui_stick_dir {
+                        if direction.is_none() {
+                            // 归中：清除对应方向的连发
+                            let tag = axis_tag;
+                            self.ui_repeat.retain(|action, _| match (tag, *action) {
+                                ("stick-x", "left") | ("stick-x", "right") => false,
+                                ("stick-y", "up") | ("stick-y", "down") => false,
+                                _ => true,
+                            });
+                        }
+                        self.ui_stick_dir = match direction {
+                            Some(action) => Some(match action {
+                                "left" | "right" => "stick-x",
+                                _ => "stick-y",
+                            }),
+                            None => None,
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+        if actions.is_empty() {
+            // 连发：按住方向每 180ms 重发
+            let mut due: Option<&'static str> = None;
+            for (action, last) in self.ui_repeat.iter() {
+                if now.duration_since(*last) >= REPEAT {
+                    due = Some(action);
+                    break;
+                }
+            }
+            if let Some(action) = due {
+                self.ui_repeat.insert(action, now);
+                actions.push(action);
+            }
+        }
+        actions
     }
 
     pub fn clear_desktop(&mut self) {
@@ -617,6 +726,8 @@ mod desktop_tests {
             pending: 0,
             stylus: None,
             tap: None,
+            ui_repeat: std::collections::HashMap::new(),
+            ui_stick_dir: None,
         };
         input.set_keyboard_key("J", true);
         input.set_keyboard_key("j", false);

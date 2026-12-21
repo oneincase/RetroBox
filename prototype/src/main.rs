@@ -50,7 +50,10 @@ fn display_game_title(path: impl AsRef<std::path::Path>) -> String {
         .to_owned()
 }
 
-fn library_items(entries: &[library::GameEntry]) -> Vec<LibraryGame> {
+fn library_items(
+    entries: &[library::GameEntry],
+    save_counts: &std::collections::HashMap<String, i32>,
+) -> Vec<LibraryGame> {
     entries
         .iter()
         .map(|entry| {
@@ -67,26 +70,127 @@ fn library_items(entries: &[library::GameEntry]) -> Vec<LibraryGame> {
                 art_color: Color::from_rgb_u8(digest[0], digest[1], digest[2]),
                 cover,
                 favorite: entry.favorite,
+                last_played_at: entry.last_played_at as i32,
+                save_count: save_counts.get(&entry.id).copied().unwrap_or(0),
             }
         })
         .collect()
 }
 
-fn refresh_library(ui: &AppWindow, library: &Arc<Mutex<GameLibrary>>, query: &str) {
+fn recent_save_counts(
+    engine: &Arc<Mutex<Engine>>,
+    entries: &[library::GameEntry],
+) -> std::collections::HashMap<String, i32> {
+    let mut counts = std::collections::HashMap::new();
+    for entry in entries.iter().take(8) {
+        let mut count = 0;
+        for slot in [0u32, 1, 2, AUTO_SLOT] {
+            if engine
+                .lock()
+                .unwrap()
+                .load_local(&entry.id, slot)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                count += 1;
+            }
+        }
+        counts.insert(entry.id.clone(), count);
+    }
+    counts
+}
+
+fn refresh_library(
+    ui: &AppWindow,
+    library: &Arc<Mutex<GameLibrary>>,
+    engine: &Arc<Mutex<Engine>>,
+    query: &str,
+) {
     let library_guard = library.lock().unwrap();
     let entries = library_guard.filter(
         query,
         Some(ui.get_library_platform().as_str()),
         ui.get_library_favorites_only(),
-        ui.get_library_recent_first(),
+        false,
     );
-    ui.set_library_games(ModelRc::new(VecModel::from(library_items(&entries))));
+    let mut save_counts = std::collections::HashMap::new();
+    ui.set_library_games(ModelRc::new(VecModel::from(library_items(
+        &entries,
+        &save_counts,
+    ))));
     let recent = library_guard
         .filter("", None, false, true)
         .into_iter()
-        .take(4)
+        .take(6)
         .collect::<Vec<_>>();
-    ui.set_recent_games(ModelRc::new(VecModel::from(library_items(&recent))));
+    drop(library_guard);
+    save_counts = recent_save_counts(engine, &recent);
+    ui.set_recent_games(ModelRc::new(VecModel::from(library_items(
+        &recent,
+        &save_counts,
+    ))));
+    // 首页“按平台进入”：真实平台与数量
+    let all = library.lock().unwrap().entries().to_vec();
+    let cards: Vec<PlatformCard> = platforms::PROFILES
+        .iter()
+        .filter_map(|profile| {
+            let count = all.iter().filter(|e| e.platform == profile.id).count() as i32;
+            (count > 0).then(|| PlatformCard {
+                id: profile.id.into(),
+                label: profile.display_name.into(),
+                count: count.into(),
+            })
+        })
+        .collect();
+    ui.set_platform_cards(ModelRc::new(VecModel::from(cards)));
+}
+
+fn apply_bios_report(ui: &AppWindow, report: &BiosReport) {
+    ui.set_bios_status(report.summary().into());
+    ui.set_bios_path(report.directory.to_string_lossy().into_owned().into());
+    ui.set_bios_complete(report.is_complete());
+    ui.set_bios_ok_count(
+        report
+            .files
+            .iter()
+            .filter(|f| matches!(f.status, bios::BiosFileStatus::Valid { .. }))
+            .count() as i32,
+    );
+    let files: Vec<BiosFileInfo> = report
+        .files
+        .iter()
+        .map(|file| {
+            let (detail, ok) = match &file.status {
+                bios::BiosFileStatus::Valid { sha256, bytes } => {
+                    (format!("{} bytes · sha256 {}", bytes, &sha256[..16]), true)
+                }
+                bios::BiosFileStatus::Missing => ("missing".to_owned(), false),
+                bios::BiosFileStatus::InvalidSize { actual, expected } => {
+                    (format!("{actual} bytes · expected {expected:?}"), false)
+                }
+            };
+            BiosFileInfo {
+                name: file.name.into(),
+                detail: detail.into(),
+                ok,
+            }
+        })
+        .collect();
+    ui.set_bios_files(ModelRc::new(VecModel::from(files)));
+}
+
+fn now_hhmm() -> String {
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    format!("{:02}:{:02}", now.hour(), now.minute())
+}
+
+fn now_unix() -> i32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i32)
+        .unwrap_or(0)
 }
 
 fn default_data_dir() -> PathBuf {
@@ -243,9 +347,8 @@ fn main() -> Result<(), slint::PlatformError> {
     } else {
         "unpaired".into()
     });
-    ui.set_bios_status(bios_report.summary().into());
-    ui.set_bios_detail(bios_report.details().into());
-    refresh_library(&ui, &library, "");
+    apply_bios_report(&ui, &bios_report);
+    refresh_library(&ui, &library, &engine, "");
     if !runtime.borrow().has_game() {
         if let Some(entry) = library
             .lock()
@@ -262,12 +365,13 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_navigate({
         let ui_handle = ui.as_weak();
         let library = Arc::clone(&library);
+        let engine = Arc::clone(&engine);
         move |page| {
             if let Some(ui) = ui_handle.upgrade() {
                 if page == "favorites" {
                     ui.set_library_favorites_only(true);
                     ui.set_current_page("library".into());
-                    refresh_library(&ui, &library, &ui.get_library_query());
+                    refresh_library(&ui, &library, &engine, &ui.get_library_query());
                 } else {
                     ui.set_current_page(page);
                 }
@@ -347,6 +451,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let runtime = Rc::clone(&runtime);
         let library = Arc::clone(&library);
         let bios_dir = bios_dir.clone();
+        let engine = Arc::clone(&engine);
         move || {
             let Some(path) = choose_rom() else {
                 return;
@@ -379,7 +484,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_current_game_platform(
                         platforms::display_for(&runtime.borrow().platform).into(),
                     );
-                    refresh_library(&ui, &library, &ui.get_library_query());
+                    refresh_library(&ui, &library, &engine, &ui.get_library_query());
                     ui.set_state_message("".into());
                     ui.set_sync_status("idle".into());
                     ui.set_current_page("playing".into());
@@ -403,8 +508,7 @@ fn main() -> Result<(), slint::PlatformError> {
             {
                 let report = BiosReport::inspect(&path);
                 if let Some(ui) = ui_handle.upgrade() {
-                    ui.set_bios_status(report.summary().into());
-                    ui.set_bios_detail(report.details().into());
+                    apply_bios_report(&ui, &report);
                 }
             }
         }
@@ -414,6 +518,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_handle = ui.as_weak();
         let library = Arc::clone(&library);
         let metadata_queue_for_scan = metadata_queue.clone();
+        let engine = Arc::clone(&engine);
         move || {
             // 文件对话框在 UI 线程弹出；读盘与哈希移入后台线程，
             // 库锁按文件短暂持有，界面保持可交互并显示进度
@@ -422,9 +527,13 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             if let Some(ui) = ui_handle.upgrade() {
                 ui.set_library_status("scanning-0".into());
+                ui.set_scan_active(true);
+                ui.set_scan_done(0);
+                ui.set_scan_total(0);
             }
             let ui_handle = ui_handle.clone();
             let library_for_scan = Arc::clone(&library);
+            let engine_for_scan = Arc::clone(&engine);
             let metadata_queue_for_scan = metadata_queue_for_scan.clone();
             std::thread::spawn(move || {
                 let files = GameLibrary::collect_rom_paths(&path);
@@ -441,6 +550,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     if done % 20 == 0 || done == total {
                         let _ = ui_handle.upgrade_in_event_loop(move |ui| {
                             ui.set_library_status(format!("scanning-{done}-{total}").into());
+                            ui.set_scan_done(done as i32);
+                            ui.set_scan_total(total as i32);
                         });
                     }
                 }
@@ -452,7 +563,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 let _ = ui_handle.upgrade_in_event_loop(move |ui| {
                     ui.set_library_status(format!("scanned-{added}").into());
-                    refresh_library(&ui, &library_for_scan, &ui.get_library_query());
+                    refresh_library(&ui, &library_for_scan, &engine_for_scan, &ui.get_library_query());
                 });
             });
         }
@@ -461,10 +572,11 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_search_library({
         let ui_handle = ui.as_weak();
         let library = Arc::clone(&library);
+        let engine = Arc::clone(&engine);
         move |query| {
             if let Some(ui) = ui_handle.upgrade() {
                 ui.set_library_query(query.clone());
-                refresh_library(&ui, &library, query.as_str());
+                refresh_library(&ui, &library, &engine, query.as_str());
             }
         }
     });
@@ -472,32 +584,11 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_set_library_platform({
         let ui_handle = ui.as_weak();
         let library = Arc::clone(&library);
+        let engine = Arc::clone(&engine);
         move |platform| {
             if let Some(ui) = ui_handle.upgrade() {
                 ui.set_library_platform(platform.clone());
-                refresh_library(&ui, &library, &ui.get_library_query());
-            }
-        }
-    });
-
-    ui.on_toggle_library_favorites({
-        let ui_handle = ui.as_weak();
-        let library = Arc::clone(&library);
-        move || {
-            if let Some(ui) = ui_handle.upgrade() {
-                ui.set_library_favorites_only(!ui.get_library_favorites_only());
-                refresh_library(&ui, &library, &ui.get_library_query());
-            }
-        }
-    });
-
-    ui.on_toggle_library_recent({
-        let ui_handle = ui.as_weak();
-        let library = Arc::clone(&library);
-        move || {
-            if let Some(ui) = ui_handle.upgrade() {
-                ui.set_library_recent_first(!ui.get_library_recent_first());
-                refresh_library(&ui, &library, &ui.get_library_query());
+                refresh_library(&ui, &library, &engine, &ui.get_library_query());
             }
         }
     });
@@ -505,10 +596,11 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_toggle_library_favorite({
         let ui_handle = ui.as_weak();
         let library = Arc::clone(&library);
+        let engine = Arc::clone(&engine);
         move |game_id| {
             let _ = library.lock().unwrap().toggle_favorite(game_id.as_str());
             if let Some(ui) = ui_handle.upgrade() {
-                refresh_library(&ui, &library, &ui.get_library_query());
+                refresh_library(&ui, &library, &engine, &ui.get_library_query());
             }
         }
     });
@@ -517,6 +609,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_handle = ui.as_weak();
         let runtime = Rc::clone(&runtime);
         let library = Arc::clone(&library);
+        let engine = Arc::clone(&engine);
         move |game_id| {
             let entry = library
                 .lock()
@@ -544,11 +637,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         );
                     }
                     let _ = library.lock().unwrap().mark_played(&game_id);
-                    refresh_library(&ui_handle.upgrade().unwrap(), &library, "");
+                    refresh_library(&ui_handle.upgrade().unwrap(), &library, &engine, "");
                 }
                 if loaded {
                     if let Some(ui) = ui_handle.upgrade() {
-                        refresh_library(&ui, &library, &ui.get_library_query());
+                        refresh_library(&ui, &library, &engine, &ui.get_library_query());
                         ui.set_state_message("".into());
                         ui.set_sync_status("idle".into());
                         ui.set_current_page("playing".into());
@@ -659,7 +752,25 @@ fn main() -> Result<(), slint::PlatformError> {
         let runtime = Rc::clone(&runtime);
         let library = Arc::clone(&library);
         let metadata_queue = metadata_queue.clone();
+        let mut frame: u64 = 0;
         move || {
+            frame += 1;
+            {
+                let ui = ui_handle.upgrade().unwrap();
+                if ui.get_current_page() != "playing" && !ui.get_pause_open() {
+                    // 手柄驱动界面导航（游戏页由运行循环消费手柄事件，避免双触发）
+                    let actions: Vec<&'static str> = runtime.borrow_mut().input.ui_gamepad_actions();
+                    for action in actions {
+                        ui.invoke_ui_action(action.into());
+                    }
+                }
+                if frame % 64 == 0 {
+                    // 每秒：时钟 / 手柄连接状态 / 相对时间基准
+                    ui.set_clock_text(now_hhmm().into());
+                    ui.set_now_unix(now_unix());
+                    ui.set_gamepad_connected(runtime.borrow().input.has_gamepad());
+                }
+            }
             let mut metadata_changed = false;
             for result in metadata_queue.drain() {
                 match result {
@@ -689,7 +800,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
                 if metadata_changed {
-                    refresh_library(&ui, &library, &ui.get_library_query());
+                    refresh_library(&ui, &library, &engine, &ui.get_library_query());
                 }
             }
         }
