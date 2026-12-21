@@ -1,11 +1,12 @@
 #![allow(dead_code)]
 
-use crate::libretro::{LibretroNesCore, VideoFrame};
+use crate::libretro::{LibretroCore, PixelFormat, VideoFrame};
+use crate::platforms;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use gilrs::{Button, EventType, Gilrs};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -37,7 +38,7 @@ impl WgpuVideo {
     }
 
     pub fn upload(&mut self, frame: &VideoFrame) -> Result<Image, String> {
-        let rgba = xrgb8888_to_rgba(frame);
+        let rgba = frame_to_rgba(frame);
         if self.texture.is_none() || self.width != frame.width || self.height != frame.height {
             self.texture = Some(self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("retrobox-nes-frame"),
@@ -85,6 +86,14 @@ fn image_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Image {
     Image::from_rgba8(pixels)
 }
 
+/// 把核心帧转换为 RGBA。格式由核心经 SET_PIXEL_FORMAT 协商，逐帧跟随。
+pub fn frame_to_rgba(frame: &VideoFrame) -> Vec<u8> {
+    match frame.format {
+        PixelFormat::Xrgb8888 => xrgb8888_to_rgba(frame),
+        PixelFormat::Rgb565 => rgb565_to_rgba(frame),
+    }
+}
+
 fn xrgb8888_to_rgba(frame: &VideoFrame) -> Vec<u8> {
     let mut output = vec![0u8; frame.width as usize * frame.height as usize * 4];
     for y in 0..frame.height as usize {
@@ -94,6 +103,34 @@ fn xrgb8888_to_rgba(frame: &VideoFrame) -> Vec<u8> {
         for (src, dst) in source.chunks_exact(4).zip(destination.chunks_exact_mut(4)) {
             dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
         }
+    }
+    output
+}
+
+fn rgb565_to_rgba(frame: &VideoFrame) -> Vec<u8> {
+    let stride = frame.width as usize * 2;
+    let mut output = vec![0u8; frame.width as usize * frame.height as usize * 4];
+    for y in 0..frame.height as usize {
+        let row = y * frame.pitch;
+        let destination =
+            &mut output[y * frame.width as usize * 4..(y + 1) * frame.width as usize * 4];
+        for (index, dst) in destination.chunks_exact_mut(4).enumerate() {
+            let offset = row + index * 2;
+            if offset + 1 >= frame.pixels.len() {
+                break;
+            }
+            let pixel = u16::from_le_bytes([frame.pixels[offset], frame.pixels[offset + 1]]);
+            let red = ((pixel >> 11) & 0x1F) as u8;
+            let green = ((pixel >> 5) & 0x3F) as u8;
+            let blue = (pixel & 0x1F) as u8;
+            dst.copy_from_slice(&[
+                (red << 3) | (red >> 2),
+                (green << 2) | (green >> 4),
+                (blue << 3) | (blue >> 2),
+                255,
+            ]);
+        }
+        let _ = stride;
     }
     output
 }
@@ -351,85 +388,101 @@ fn button_bit(button: Button) -> u16 {
     }
 }
 
-pub fn choose_nes_rom() -> Option<PathBuf> {
+pub fn choose_rom() -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .add_filter("NES / NDS ROM", &["nes", "fds", "unf", "unif", "nds"])
+        .add_filter("Supported ROM", platforms::SUPPORTED_EXTENSIONS)
         .pick_file()
 }
 
 pub struct Runtime {
-    pub nes_core: Option<LibretroNesCore>,
-    pub parked_nds: Option<String>,
-    pub nds_core: Option<LibretroNesCore>,
+    /// 已加载的平台核心，按平台 id 缓存；首次用到该平台时惰性创建。
+    pub cores: HashMap<String, LibretroCore>,
+    /// 卸载会崩溃的核心（melonDS）在退出游戏时驻留：(平台, 游戏 id)。
+    pub parked: Option<(String, String)>,
     pub active_game_id: Option<String>,
     pub platform: String,
     pub video: Option<WgpuVideo>,
     pub audio: AudioOutput,
     pub input: InputPoller,
+    pub loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>,
 }
 
 impl Runtime {
+    pub fn new(loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>) -> Self {
+        Self {
+            cores: HashMap::new(),
+            parked: None,
+            active_game_id: None,
+            platform: "nes".into(),
+            video: WgpuVideo::new().ok(),
+            audio: AudioOutput::new(),
+            input: InputPoller::new(),
+            loader,
+        }
+    }
+
     pub fn has_game(&self) -> bool {
         self.active_game_id.is_some()
+    }
+
+    pub fn platform_profile(&self) -> Option<&'static platforms::PlatformProfile> {
+        platforms::profile_for(&self.platform)
+    }
+
+    fn ensure_core(&mut self, platform_id: &str) -> Result<&mut LibretroCore, String> {
+        if !self.cores.contains_key(platform_id) {
+            let profile = platforms::profile_for(platform_id)
+                .ok_or_else(|| format!("unsupported platform: {platform_id}"))?;
+            let core = (self.loader)(profile)?;
+            self.cores.insert(platform_id.to_owned(), core);
+        }
+        self.cores
+            .get_mut(platform_id)
+            .ok_or_else(|| "core slot missing".to_owned())
     }
 
     pub fn load_rom(
         &mut self,
         path: impl AsRef<std::path::Path>,
+        platform_id: &str,
         game_id: String,
     ) -> Result<(), String> {
-        let core = self
-            .nes_core
-            .as_mut()
-            .ok_or_else(|| "NES core is not configured".to_owned())?;
-        if self.platform == "nes" {
-            self.active_game_id = None;
-        }
-        unsafe { core.load_rom(path) }?;
-        self.platform = "nes".into();
-        self.active_game_id = Some(game_id);
-        Ok(())
-    }
-
-    pub fn load_nds_rom(
-        &mut self,
-        path: impl AsRef<std::path::Path>,
-        game_id: String,
-    ) -> Result<(), String> {
-        if self.parked_nds.as_ref() == Some(&game_id) {
-            self.platform = "nds".into();
-            self.active_game_id = self.parked_nds.take();
+        let profile = platforms::profile_for(platform_id)
+            .ok_or_else(|| format!("unsupported platform: {platform_id}"))?;
+        // 驻留会话恢复（melonDS 无法安全 unload，同游戏直接复位继续）
+        if self.parked.as_ref() == Some(&(profile.id.to_owned(), game_id.clone())) {
+            let (_, id) = self.parked.take().unwrap();
+            self.platform = profile.id.to_owned();
+            self.active_game_id = Some(id);
             self.restart();
             return Ok(());
         }
-        self.parked_nds = None;
-        let core = self
-            .nds_core
-            .as_mut()
-            .ok_or_else(|| "NDS core is not configured".to_owned())?;
-        if self.platform == "nds" {
+        self.parked = None;
+        if self.platform == profile.id {
             self.active_game_id = None;
         }
-        unsafe { core.load_nds_rom(path) }?;
-        self.platform = "nds".into();
+        let core = self.ensure_core(profile.id)?;
+        unsafe { core.load_rom(path)? };
+        self.platform = profile.id.to_owned();
         self.active_game_id = Some(game_id);
         Ok(())
     }
 
     pub fn unload_game(&mut self) {
-        // melonDS currently aborts inside retro_unload_game on macOS after a
-        // running frame. Keep its session alive until the process exits. A
-        // subsequent load_nds_rom call still unloads the previous cartridge
-        // before loading the next one.
-        if self.platform != "nds" {
-            if let Some(core) = self.nes_core.as_mut() {
+        let parked_unload = self
+            .platform_profile()
+            .is_some_and(|profile| profile.parked_unload);
+        if let Some(id) = self.active_game_id.take() {
+            if parked_unload {
+                // melonDS currently aborts inside retro_unload_game on macOS
+                // after a running frame. Keep its session alive until the
+                // process exits; reloading the same game resumes via restart.
+                self.parked = Some((self.platform.clone(), id));
+            } else if let Some(core) = self.cores.get_mut(&self.platform) {
                 unsafe {
                     core.unload_rom();
                 }
             }
-        }
-        if self.platform == "nds" {
-            self.parked_nds = self.active_game_id.take();
         }
         self.active_game_id = None;
     }
@@ -448,13 +501,13 @@ impl Runtime {
     }
     pub fn load_state(&self, bytes: &[u8]) -> Result<(), String> {
         self.active_core()
-            .ok_or_else(|| "NES core is not configured".to_owned())
+            .ok_or_else(|| "core is not configured".to_owned())
             .and_then(|core| unsafe { core.unserialize_state(bytes) })
     }
 
     pub fn serialize_state(&self) -> Result<Vec<u8>, String> {
         self.active_core()
-            .ok_or_else(|| "Libretro core is not configured".to_owned())
+            .ok_or_else(|| "core is not configured".to_owned())
             .and_then(|core| unsafe { core.serialize_state() })
     }
 
@@ -462,11 +515,8 @@ impl Runtime {
         self.active_core().is_some()
     }
 
-    fn active_core(&self) -> Option<&LibretroNesCore> {
-        match self.platform.as_str() {
-            "nds" => self.nds_core.as_ref(),
-            _ => self.nes_core.as_ref(),
-        }
+    fn active_core(&self) -> Option<&LibretroCore> {
+        self.cores.get(&self.platform)
     }
 
     pub fn tick(&mut self) -> Result<Option<Image>, String> {
@@ -481,17 +531,20 @@ impl Runtime {
         core.set_input(buttons);
         core.set_pointer(point);
         let (frame, audio) = unsafe { core.run_frame() };
-        self.audio.push(
-            &audio.samples,
-            if self.platform == "nds" {
-                32768.0
-            } else {
-                44100.0
-            },
-        );
+        // 音频采样率来自核心报告的 av_info，缺失时回退到平台档案常量
+        let rate = core
+            .av_info()
+            .map(|info| info.sample_rate)
+            .filter(|rate| *rate >= 4000.0)
+            .unwrap_or_else(|| {
+                self.platform_profile()
+                    .map(|profile| profile.fallback_sample_rate)
+                    .unwrap_or(44100.0)
+            });
+        self.audio.push(&audio.samples, rate);
         frame
             .map(|frame| {
-                let rgba = xrgb8888_to_rgba(&frame);
+                let rgba = frame_to_rgba(&frame);
                 if let Some(video) = self.video.as_mut() {
                     match video.upload(&frame) {
                         Ok(image) => Ok(image),

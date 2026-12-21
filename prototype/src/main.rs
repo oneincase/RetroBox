@@ -8,6 +8,7 @@ mod library;
 mod libretro;
 mod metadata;
 mod pairing;
+mod platforms;
 mod runtime;
 mod sync;
 
@@ -15,9 +16,10 @@ use bios::BiosReport;
 
 use credentials::{CredentialStore, NativeCredentialStore};
 use library::GameLibrary;
-use libretro::{set_system_directory, LibretroNesCore};
+use libretro::{set_system_directory, LibretroCore};
 use metadata::{MetadataQueue, MetadataResult};
-use runtime::{choose_nes_rom, AudioOutput, InputPoller, Runtime, WgpuVideo};
+use platforms::{PlatformProfile, PROFILES};
+use runtime::{choose_rom, Runtime};
 use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
@@ -61,7 +63,7 @@ fn library_items(entries: &[library::GameEntry]) -> Vec<LibraryGame> {
             LibraryGame {
                 game_id: entry.id.clone().into(),
                 title: entry.title.clone().into(),
-                platform: entry.platform.to_uppercase().into(),
+                platform: platforms::display_for(&entry.platform).into(),
                 art_color: Color::from_rgb_u8(digest[0], digest[1], digest[2]),
                 cover,
                 favorite: entry.favorite,
@@ -99,28 +101,12 @@ fn default_data_dir() -> PathBuf {
         .join(".retrobox-data")
 }
 
-fn bundled_nes_core() -> Option<PathBuf> {
-    if let Ok(path) = env::var("RETROBOX_NES_CORE") {
-        return Some(PathBuf::from(path));
-    }
-    let executable = env::current_exe().ok()?;
-    let resources = executable
-        .parent()?
-        .parent()?
-        .join("Resources/fceumm_libretro.dylib");
-    resources.exists().then_some(resources)
-}
-
-fn bundled_nds_core() -> Option<PathBuf> {
-    if let Ok(path) = env::var("RETROBOX_NDS_CORE") {
-        return Some(PathBuf::from(path));
-    }
-    let executable = env::current_exe().ok()?;
-    let resources = executable
-        .parent()?
-        .parent()?
-        .join("Resources/melonds_libretro.dylib");
-    resources.exists().then_some(resources)
+/// 惰性核心加载器：按平台档案解析核心路径（环境变量 → App Resources → 开发仓
+/// prototype/macos/），首次用到该平台时才加载，缺失不再阻断启动。
+fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, String> {
+    let path = platforms::resolve_core_path(profile)
+        .ok_or_else(|| format!("core dylib not found: {}", profile.default_core_file))?;
+    unsafe { LibretroCore::load(path, profile) }
 }
 
 fn seed_bundled_bios(destination: &std::path::Path) {
@@ -209,51 +195,48 @@ fn main() -> Result<(), slint::PlatformError> {
             metadata_queue.enqueue(entry);
         }
     }
-    let runtime = Rc::new(RefCell::new(Runtime {
-        video: WgpuVideo::new().ok(),
-        audio: AudioOutput::new(),
-        input: InputPoller::new(),
-        active_game_id: None,
-        parked_nds: None,
-        platform: "nes".into(),
-        nes_core: bundled_nes_core()
-            .map(|path| unsafe { LibretroNesCore::load(path).expect("cannot load NES core") }),
-        nds_core: bundled_nds_core()
-            .map(|path| unsafe { LibretroNesCore::load_nds(path).expect("cannot load NDS core") }),
-    }));
-    if let Ok(rom_path) = env::var("RETROBOX_NDS_ROM") {
-        if bios_report.is_bootable() {
-            let hash = GameLibrary::hash_file(&rom_path).expect("cannot hash RETROBOX_NDS_ROM");
-            runtime
-                .borrow_mut()
-                .load_nds_rom(&rom_path, format!("nds-{:.16}", hash))
-                .expect("cannot load RETROBOX_NDS_ROM");
-            ui.set_current_game_title(display_game_title(&rom_path).into());
-            ui.set_current_game_platform("NDS".into());
-            ui.set_state_message("".into());
-            ui.set_sync_status("idle".into());
-            ui.set_current_page("playing".into());
-        } else {
-            ui.set_library_status("NDS BIOS/固件缺失，请先到设置页配置".into());
+    let runtime = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    // 启动环境引导：按平台档案遍历 RETROBOX_<PLATFORM>_ROM，加载失败不阻断启动
+    let mut boot_rom_path: Option<String> = None;
+    for profile in PROFILES {
+        let Ok(rom_path) = env::var(profile.rom_env_var) else {
+            continue;
+        };
+        if profile.needs_bios && !bios_report.is_bootable() {
+            ui.set_library_status(
+                format!("{} BIOS/固件缺失，请先到设置页配置", profile.display_name).into(),
+            );
+            continue;
         }
-    } else if let Ok(rom_path) = env::var("RETROBOX_NES_ROM") {
-        let hash = GameLibrary::hash_file(&rom_path).expect("cannot hash RETROBOX_NES_ROM");
-        runtime
-            .borrow_mut()
-            .load_rom(&rom_path, format!("nes-{:.16}", hash))
-            .expect("cannot load RETROBOX_NES_ROM");
-        ui.set_current_game_title(display_game_title(&rom_path).into());
-        ui.set_current_game_platform("NES".into());
-        ui.set_state_message("".into());
-        ui.set_sync_status("idle".into());
-        ui.set_current_page("playing".into());
+        let hash = GameLibrary::hash_file(&rom_path)
+            .unwrap_or_else(|error| panic!("cannot hash {}: {error}", profile.rom_env_var));
+        let result = runtime.borrow_mut().load_rom(
+            &rom_path,
+            profile.id,
+            format!("{}-{:.16}", profile.id, hash),
+        );
+        match result {
+            Ok(()) => {
+                boot_rom_path = Some(rom_path.clone());
+                ui.set_current_game_title(display_game_title(&rom_path).into());
+                ui.set_current_game_platform(profile.display_name.into());
+                ui.set_state_message("".into());
+                ui.set_sync_status("idle".into());
+                ui.set_current_page("playing".into());
+                break;
+            }
+            Err(error) => {
+                ui.set_library_status(format!("Load failed: {error}").into());
+            }
+        }
     }
-    if let Some(id) = runtime.borrow().active_game_id.as_ref() {
-        if let Ok(path) = env::var("RETROBOX_NDS_ROM").or_else(|_| env::var("RETROBOX_NES_ROM")) {
-            let mut catalog = library.lock().unwrap();
-            let _ = catalog.scan_and_upsert(path);
-            let _ = catalog.mark_played(id);
-        }
+    if let (Some(id), Some(path)) = (
+        runtime.borrow().active_game_id.as_ref(),
+        boot_rom_path.as_deref(),
+    ) {
+        let mut catalog = library.lock().unwrap();
+        let _ = catalog.scan_and_upsert(path);
+        let _ = catalog.mark_played(id);
     }
     ui.set_pairing_status(if store.get(pairing::KEY).ok().flatten().is_some() {
         "paired".into()
@@ -272,7 +255,7 @@ fn main() -> Result<(), slint::PlatformError> {
             .next()
         {
             ui.set_current_game_title(entry.title.into());
-            ui.set_current_game_platform(entry.platform.to_uppercase().into());
+            ui.set_current_game_platform(platforms::display_for(&entry.platform).into());
         }
     }
 
@@ -365,27 +348,24 @@ fn main() -> Result<(), slint::PlatformError> {
         let library = Arc::clone(&library);
         let bios_dir = bios_dir.clone();
         move || {
-            let Some(path) = choose_nes_rom() else {
+            let Some(path) = choose_rom() else {
                 return;
             };
-            let is_nds = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("nds"));
-            let result = GameLibrary::hash_file(&path).and_then(|hash| {
-                if is_nds && !BiosReport::inspect(&bios_dir).is_bootable() {
-                    return Err(std::io::Error::other(
-                        "NDS BIOS/firmware missing. Configure it in Settings first",
-                    ));
-                }
-                let game_id = format!("{}-{:.16}", if is_nds { "nds" } else { "nes" }, hash);
-                let result = if is_nds {
-                    runtime.borrow_mut().load_nds_rom(&path, game_id)
-                } else {
-                    runtime.borrow_mut().load_rom(&path, game_id)
-                };
-                result.map_err(std::io::Error::other)
-            });
+            let result = match platforms::profile_for_path(&path) {
+                Some(profile) => GameLibrary::hash_file(&path).and_then(|hash| {
+                    if profile.needs_bios && !BiosReport::inspect(&bios_dir).is_bootable() {
+                        return Err(std::io::Error::other(format!(
+                            "{} BIOS/firmware missing. Configure it in Settings first",
+                            profile.display_name
+                        )));
+                    }
+                    runtime
+                        .borrow_mut()
+                        .load_rom(&path, profile.id, format!("{}-{:.16}", profile.id, hash))
+                        .map_err(std::io::Error::other)
+                }),
+                None => Err(std::io::Error::other("unsupported ROM file type")),
+            };
             if result.is_ok() {
                 let mut catalog = library.lock().unwrap();
                 let _ = catalog.scan_and_upsert(&path);
@@ -396,7 +376,9 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_handle.upgrade() {
                 if result.is_ok() {
                     ui.set_current_game_title(display_game_title(&path).into());
-                    ui.set_current_game_platform(if is_nds { "NDS" } else { "NES" }.into());
+                    ui.set_current_game_platform(
+                        platforms::display_for(&runtime.borrow().platform).into(),
+                    );
                     refresh_library(&ui, &library, &ui.get_library_query());
                     ui.set_state_message("".into());
                     ui.set_sync_status("idle".into());
@@ -521,18 +503,21 @@ fn main() -> Result<(), slint::PlatformError> {
                 .cloned();
             if let Some(entry) = entry {
                 let game_id = entry.id.clone();
-                let load_result = if entry.platform == "nds" {
-                    runtime
-                        .borrow_mut()
-                        .load_nds_rom(&entry.path, game_id.clone())
-                } else {
-                    runtime.borrow_mut().load_rom(&entry.path, game_id.clone())
+                let load_result = match platforms::profile_for(&entry.platform) {
+                    Some(profile) => {
+                        runtime
+                            .borrow_mut()
+                            .load_rom(&entry.path, profile.id, game_id.clone())
+                    }
+                    None => Err(format!("unsupported platform: {}", entry.platform)),
                 };
                 let loaded = load_result.is_ok();
                 if loaded {
                     if let Some(ui) = ui_handle.upgrade() {
                         ui.set_current_game_title(entry.title.clone().into());
-                        ui.set_current_game_platform(entry.platform.to_uppercase().into());
+                        ui.set_current_game_platform(
+                            platforms::display_for(&entry.platform).into(),
+                        );
                     }
                     let _ = library.lock().unwrap().mark_played(&game_id);
                     refresh_library(&ui_handle.upgrade().unwrap(), &library, "");

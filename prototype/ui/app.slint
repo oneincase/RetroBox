@@ -238,20 +238,27 @@ export component AppWindow inherits Window {
                 clicked => { root.launch-library-game(game.game-id); }
                 favorite-clicked => { root.toggle-library-favorite(game.game-id); }
             }
-            if root.recent-games.length == 0 : Text { x: 0px; y: 390px; text: tx("Your library is empty. Open a NES or NDS ROM to get started.", "游戏库为空，请打开一个 NES 或 NDS ROM 开始。"); color: #8fa8d6; font-size: 15px; }
+            if root.recent-games.length == 0 : Text { x: 0px; y: 390px; text: tx("Your library is empty. Open a ROM file or scan a folder to get started.", "游戏库为空，请打开一个 ROM 文件或扫描文件夹开始。"); color: #8fa8d6; font-size: 15px; }
         }
 
         if current-page == "library" : Rectangle {
             x: 30px; y: 26px; width: parent.width - 60px; height: parent.height - 52px; background: transparent;
             Text { x: 0px; y: 0px; text: tx("Library", "游戏库"); color: #fff7ed; font-size: 28px; font-weight: 700; }
             TextInput { x: parent.width - 410px; y: 0px; width: 190px; height: 40px; text: root.library-query; edited => { root.search-library(self.text); } }
-            FocusButton { x: parent.width - 225px; y: 0px; label: tx("Open NES / NDS ROM", "打开 NES / NDS ROM"); compact: true; clicked => { root.choose-rom(); } }
+            FocusButton { x: parent.width - 225px; y: 0px; label: tx("Open ROM", "打开 ROM"); compact: true; clicked => { root.choose-rom(); } }
             FocusButton { x: parent.width - 615px; y: 0px; label: tx("Scan ROM Folder", "扫描 ROM 文件夹"); compact: true; clicked => { root.scan-library(); } }
             Text { x: 0px; y: 92px; text: library-status; color: #4fe7e9; font-size: 12px; }
             FocusButton { x: 0px; y: 52px; label: tx("All Platforms", "全部平台"); compact: true; selected: library-platform == "all" && !library-favorites-only; clicked => { root.set-library-platform("all"); } }
-            FocusButton { x: 146px; y: 52px; label: "NES"; compact: true; selected: library-platform == "nes"; clicked => { root.set-library-platform("nes"); } }
-            FocusButton { x: 292px; y: 52px; label: "NDS"; compact: true; selected: library-platform == "nds"; clicked => { root.set-library-platform("nds"); } }
-            FocusButton { x: 438px; y: 52px; label: tx("Favorites", "收藏"); compact: true; selected: library-favorites-only; clicked => { root.toggle-library-favorites(); } }
+            for chip[i] in [
+                { id: "nes", label: "NES" }, { id: "gb", label: "GB" }, { id: "gba", label: "GBA" },
+                { id: "snes", label: "SNES" }, { id: "nds", label: "NDS" }, { id: "megadrive", label: "MD" },
+                { id: "pce", label: "PCE" },
+            ] : FocusButton {
+                x: 146px + i * 95px; y: 52px; label: chip.label; compact: true;
+                selected: library-platform == chip.id && !library-favorites-only;
+                clicked => { root.set-library-platform(chip.id); }
+            }
+            FocusButton { x: 811px; y: 52px; label: tx("Favorites", "收藏"); compact: true; selected: library-favorites-only; clicked => { root.toggle-library-favorites(); } }
             Flickable {
                 x: 0px; y: 122px; width: 640px; height: parent.height - 150px;
                 content-height: 228px * ((root.library-games.length + 2) / 3);
