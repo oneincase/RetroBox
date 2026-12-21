@@ -1,5 +1,27 @@
 # RetroBox 开工状态 v1.0
 
+## 街机核心支持（2026-12-22 完成）
+
+- 平台从七个扩展到八个：新增 `arcade`（FBNeo 默认核心 + mame2003_plus 备选）。
+- 街机 ROM 为 MAME 命名 zip/7z 归档，平台表归档校验器识别两种魔数；用户 772 个
+  .7z 游戏集（/Volumes/bit2t/oldgame/街机）经 FBNeo 实测 19xx/altbeast/3wonders/
+  wof 四个游戏全链路通过（加载→av_info→帧→音频→即时存档往返）。
+- 修复前端三个真实缺陷（全部为多核心通用问题）：
+  1. **Libretro 命令号错误**：GET_VARIABLE_UPDATE/SET_CORE_OPTIONS/GET_CORE_OPTIONS_VERSION
+     等常量与 libretro.h 权威值不符（34→17、55→53、58→52、98→67）。旧代码把
+     34 号命令误当 GET_VARIABLE_UPDATE 回写，实际写入了另一个命令的只读指针
+     （snes9x SIGBUS 的真正根因）；GET_CAN_DUPE 恢复写 true（Gambatte 视为硬性要求）。
+  2. **核心选项框架缺失**：实现 GET_CORE_OPTIONS_VERSION + SET_CORE_OPTIONS_V2/V1
+     注册应答（存默认值供 GET_VARIABLE），mame2003 等把全部行为参数挂在核心选项
+     上的核心不再零初始化（修复其 sample_rate=0 无声）。
+  3. **日志接口缺失**：mame2003 存在不带判空的 log_cb 调用，GET_LOG_INTERFACE
+     返回 false 会跳空指针崩溃。新增 C shim（src/log_shim.c + build.rs，Rust 无法
+     定义可变参数 extern 函数），核心日志现输出到 stderr 便于调试。
+- mame2003_plus_libretro.dylib 构建成功（zip-only，作 .zip romset 备选核心）；
+  FBNeo 构建成功（zip+7z，默认核心）。
+- 验证：默认 cargo test 72 通过 / 0 失败；八平台真实核心集成测试全绿
+  （含 NES 回归与街机双核心）；GB/GBA/SNES/MD/PCE 开源 ROM 回归通过。
+
 ## 多核心适配（EMU-004，2026-12-21 完成）
 
 - 平台从 NES、NDS 扩展到七个 S 级平台：新增 GB/GBC（Gambatte）、GBA（mGBA）、

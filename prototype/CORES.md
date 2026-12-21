@@ -15,6 +15,16 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 | SNES | `snes` | snes9x_libretro.dylib | `RETROBOX_SNES_CORE` | 非商业自定义（本项目非商用，允许分发） |
 | Mega Drive | `megadrive` | genesis_plus_gx_libretro.dylib | `RETROBOX_MD_CORE` | 非商业自定义（本项目非商用，允许分发） |
 | PC Engine | `pce` | mednafen_pce_libretro.dylib | `RETROBOX_PCE_CORE` | GPL-2.0 |
+| 街机 | `arcade` | fbneo_libretro.dylib | `RETROBOX_ARCADE_CORE` | FBNeo 自有许可（非商业） |
+
+街机平台说明：
+- ROM 为 MAME 命名的 zip/7z 归档（如 `19xx.7z`），具体游戏由核心按 CRC 匹配，
+  无法识别的归档会在启动时被核心拒绝。
+- 默认核心 FBNeo 支持 zip 与 7z；备选核心 mame2003_plus（`macos/mame2003_plus_libretro.dylib`，
+  覆盖更全的老 MAME 0.78 romset）**仅支持 zip**，用
+  `RETROBOX_ARCADE_CORE=/path/to/mame2003_plus_libretro.dylib` 切换。
+- Neo Geo 游戏需要 `neogeo.zip` BIOS 集：放入游戏目录或 BIOS 目录。
+- 核心选项默认值（采样率、跳帧等）由前端自动注册应答，无需手动配置。
 
 核心动态库由用户自行构建或提供，应用不内置 ROM，也不下载未经授权的游戏文件。
 核心路径解析顺序：环境变量 → 打包 App 的 `Resources/` → 开发仓 `prototype/macos/`。
