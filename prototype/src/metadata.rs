@@ -6,8 +6,9 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex},
+    sync::{mpsc, Arc, Mutex, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -34,6 +35,8 @@ pub struct MetadataClient {
     next_request: Arc<Mutex<Instant>>,
     cache_dir: Option<PathBuf>,
     cache_ttl: Duration,
+    /// 内置自动封面源（未配置自建元数据服务时的零配置模式）
+    pub auto: Option<AutoCoverProvider>,
 }
 
 impl MetadataClient {
@@ -51,6 +54,7 @@ impl MetadataClient {
             next_request: Arc::new(Mutex::new(Instant::now())),
             cache_dir: None,
             cache_ttl: Duration::from_secs(7 * 24 * 3600),
+            auto: None,
         })
     }
 
@@ -111,6 +115,14 @@ impl MetadataClient {
             .as_ref()?
             .join(format!("metadata-{}.json", entry.sha256));
         let envelope: CacheEnvelope = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        // 自愈：旧版本自动模式生成的封面 URL 缺少 /master 分支段（404），视为过期
+        if self.auto.is_some() {
+            if let Some(url) = &envelope.record.as_ref()?.cover_url {
+                if !url.contains("/master/") {
+                    return None;
+                }
+            }
+        }
         let age = now_seconds().saturating_sub(envelope.fetched_at);
         (age <= self.cache_ttl.as_secs()).then_some(envelope.record)
     }
@@ -145,6 +157,12 @@ impl MetadataClient {
     pub fn lookup(&self, entry: &GameEntry) -> Result<Option<MetadataRecord>, String> {
         if let Some(cached) = self.cached(entry) {
             return Ok(cached);
+        }
+        if let Some(provider) = &self.auto {
+            // 零配置模式：URL 由平台与标题推导，随后经同一限速/重试通道下载
+            let record = provider.record(entry)?;
+            self.save_cache(entry, record.clone());
+            return Ok(record);
         }
         let mut last_error = String::new();
         for attempt in 0..self.retries {
@@ -226,9 +244,28 @@ pub struct MetadataQueue {
 impl MetadataQueue {
     pub fn from_env(cache_dir: impl Into<PathBuf>) -> Self {
         let cache_dir = cache_dir.into();
-        let client = std::env::var("RETROBOX_METADATA_URL")
-            .ok()
-            .and_then(|url| MetadataClient::from_env(url, cache_dir.clone()).ok());
+        let client = match std::env::var("RETROBOX_METADATA_URL") {
+            Ok(url) => MetadataClient::from_env(url, cache_dir.clone()).ok(),
+            Err(_) => {
+                // 零配置自动封面：RETROBOX_METADATA_AUTO=off 可关闭
+                if std::env::var("RETROBOX_METADATA_AUTO").as_deref() == Ok("off") {
+                    None
+                } else {
+                    MetadataClient::new("auto://").ok().map(|mut client| {
+                        client.rate_interval = Duration::from_millis(
+                            std::env::var("RETROBOX_METADATA_RATE_MS")
+                                .ok()
+                                .and_then(|value| value.parse().ok())
+                                .unwrap_or(250),
+                        );
+                        client.cache_ttl = Duration::from_secs(7 * 24 * 3600);
+                        client.cache_dir = Some(cache_dir.clone());
+                        client.auto = Some(AutoCoverProvider::new(cache_dir.clone()));
+                        client
+                    })
+                }
+            }
+        };
         let (sender, receiver) = mpsc::channel();
         Self {
             client,
@@ -238,6 +275,7 @@ impl MetadataQueue {
         }
     }
 
+
     pub fn enabled(&self) -> bool {
         self.client.is_some()
     }
@@ -246,6 +284,10 @@ impl MetadataQueue {
         let Some(client) = self.client.clone() else {
             return;
         };
+        // 自动模式不覆盖用户已有的旁路封面
+        if client.auto.is_some() && entry.cover_path.is_some() {
+            return;
+        }
         let sender = self.sender.clone();
         let cache_dir = self.cache_dir.clone();
         std::thread::spawn(move || {
@@ -325,6 +367,180 @@ fn download_cover(
         }
     }
     Err(last_error)
+}
+
+// ───────── 内置自动封面源（零配置，公共 libretro 缩略图仓库） ─────────
+
+const AUTO_MAME_XML_URL: &str = "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/mame/MAME%202003-Plus%20XML.xml";
+const AUTO_THUMB_BASE: &str = "https://raw.githubusercontent.com/libretro-thumbnails";
+
+/// libretro 缩略图仓库的平台子目录（"/" 在仓库名中写作 "_"）。
+fn auto_thumbnail_repo(platform: &str) -> Option<&'static str> {
+    match platform {
+        "nes" => Some("Nintendo_-_Nintendo_Entertainment_System"),
+        "gb" => Some("Nintendo_-_Game_Boy"),
+        "gba" => Some("Nintendo_-_Game_Boy_Advance"),
+        "snes" => Some("Nintendo_-_Super_Nintendo_Entertainment_System"),
+        "nds" => Some("Nintendo_-_Nintendo_DS"),
+        "megadrive" => Some("Sega_-_Mega_Drive_-_Genesis"),
+        "pce" => Some("NEC_-_PC_Engine_-_TurboGrafx_16"),
+        // 街机走 MAME rom 名 → 全名映射
+        _ => None,
+    }
+}
+
+/// GitHub raw 路径编码：保留字母数字与 .-_~，其余按字节百分号编码。
+fn percent_encode_path(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' | b'~' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+/// 解析 MAME dat XML（`<game name="rom">` + `<description>全名</description>`）。
+fn parse_mame_titles(xml: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let needle = "<game name=\"";
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find(needle) {
+        let name_start = cursor + offset + needle.len();
+        let Some(name_end) = xml[name_start..].find('"') else {
+            break;
+        };
+        let name = &xml[name_start..name_start + name_end];
+        let rest = &xml[name_start + name_end..];
+        if let Some(desc_offset) = rest.find("<description>") {
+            let value_start = desc_offset + "<description>".len();
+            if let Some(desc_end) = rest[value_start..].find("</description>") {
+                if !name.is_empty() {
+                    map.insert(
+                        name.to_owned(),
+                        rest[value_start..value_start + desc_end].to_owned(),
+                    );
+                }
+            }
+        }
+        cursor = name_start + name_end;
+    }
+    map
+}
+
+#[derive(Clone)]
+pub struct AutoCoverProvider {
+    mame_titles: Arc<OnceLock<HashMap<String, String>>>,
+    xml_cache_dir: PathBuf,
+    xml_url: String,
+    thumb_base: String,
+    client: Client,
+}
+
+impl AutoCoverProvider {
+    pub fn new(xml_cache_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            mame_titles: Arc::new(OnceLock::new()),
+            xml_cache_dir: xml_cache_dir.into(),
+            xml_url: AUTO_MAME_XML_URL.to_owned(),
+            thumb_base: AUTO_THUMB_BASE.to_owned(),
+            client: Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| Client::new()),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn with_test_bases(mut self, xml_url: String, thumb_base: String) -> Self {
+        self.xml_url = xml_url;
+        self.thumb_base = thumb_base;
+        self
+    }
+
+    /// MAME rom 名 → 全名映射；首次使用时下载 XML 到数据目录并常驻内存。
+    fn mame_map(&self) -> Result<&HashMap<String, String>, String> {
+        // get_or_init 保证并发线程只下载/解析一次；失败缓存空映射（下次启动重试）
+        let map = self.mame_titles.get_or_init(|| {
+            let cache_path = self.xml_cache_dir.join("mame-titles.xml");
+            let xml = match std::fs::read(&cache_path) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    let mut last_error = String::new();
+                    let mut bytes = None;
+                    for attempt in 0..3 {
+                        match self.client.get(&self.xml_url).send() {
+                            Ok(response) if response.status().is_success() => {
+                                match response.bytes() {
+                                    Ok(data) => {
+                                        bytes = Some(data);
+                                        break;
+                                    }
+                                    Err(error) => last_error = error.to_string(),
+                                }
+                            }
+                            Ok(response) => {
+                                last_error = format!("mame xml returned {}", response.status())
+                            }
+                            Err(error) => last_error = error.to_string(),
+                        }
+                        std::thread::sleep(Duration::from_millis(200 * (attempt as u64 + 1)));
+                    }
+                    let Some(bytes) = bytes else {
+                        eprintln!("RetroBox auto covers: MAME title map unavailable: {last_error}");
+                        return HashMap::new();
+                    };
+                    let _ = std::fs::create_dir_all(&self.xml_cache_dir);
+                    let temp = cache_path.with_extension("tmp");
+                    let _ =
+                        std::fs::write(&temp, &bytes).and_then(|_| std::fs::rename(&temp, &cache_path));
+                    bytes.to_vec()
+                }
+            };
+            parse_mame_titles(&String::from_utf8_lossy(&xml))
+        });
+        if map.is_empty() {
+            return Err("mame title map unavailable (download failed offline?)".into());
+        }
+        Ok(map)
+    }
+
+    /// 推导一个游戏的封面 URL 与（街机）真实全名。
+    fn record(&self, entry: &GameEntry) -> Result<Option<MetadataRecord>, String> {
+        if entry.platform == "arcade" {
+            let map = self.mame_map()?;
+            let Some(description) = map.get(entry.title.as_str()) else {
+                return Ok(None);
+            };
+            let url = format!(
+                "{}/MAME/master/Named_Boxarts/{}.png",
+                self.thumb_base,
+                percent_encode_path(description)
+            );
+            return Ok(Some(MetadataRecord {
+                title: Some(description.clone()),
+                platform: None,
+                cover_url: Some(url),
+            }));
+        }
+        let Some(repo) = auto_thumbnail_repo(&entry.platform) else {
+            return Ok(None);
+        };
+        let url = format!(
+            "{}/{}/master/Named_Boxarts/{}.png",
+            self.thumb_base,
+            repo,
+            percent_encode_path(&entry.title)
+        );
+        Ok(Some(MetadataRecord {
+            title: None,
+            platform: None,
+            cover_url: Some(url),
+        }))
+    }
 }
 
 fn parse_record(value: &Value) -> Option<MetadataRecord> {
@@ -625,6 +841,64 @@ mod tests {
         let _ = client.lookup(&second);
         assert!(started.elapsed() >= Duration::from_millis(20));
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn parses_mame_dat_xml_titles() {
+        let xml = r#"<?xml version="1.0"?>
+<game name="1943">
+	<description>1943 - The Battle of Midway (US)</description>
+</game>
+<game name="mslug">
+	<description>Metal Slug - Super Vehicle-001</description>
+</game>"#;
+        let map = parse_mame_titles(xml);
+        assert_eq!(map.get("1943").map(String::as_str), Some("1943 - The Battle of Midway (US)"));
+        assert_eq!(map.get("mslug").map(String::as_str), Some("Metal Slug - Super Vehicle-001"));
+        assert!(map.get("missing").is_none());
+    }
+
+    #[test]
+    fn percent_encodes_thumbnail_paths() {
+        assert_eq!(
+            percent_encode_path("Metal Slug - Super Vehicle-001"),
+            "Metal%20Slug%20-%20Super%20Vehicle-001"
+        );
+        assert_eq!(percent_encode_path("1943 (US)"), "1943%20%28US%29");
+    }
+
+    #[test]
+    fn auto_provider_maps_arcade_titles_and_console_urls() {
+        let dir = std::env::temp_dir().join(format!("retrobox-auto-{}", std::process::id()));
+        let provider = AutoCoverProvider::new(&dir).with_test_bases(
+            "unused".into(),
+            "https://thumbs.test".into(),
+        );
+        let map = parse_mame_titles(
+            "<game name=\"1943\"><description>1943 - The Battle of Midway (US)</description></game>",
+        );
+        let _ = provider.mame_titles.set(map);
+
+        let mut arcade = test_entry("auto-arcade");
+        arcade.platform = "arcade".into();
+        arcade.title = "1943".into();
+        let record = provider.record(&arcade).unwrap().unwrap();
+        assert_eq!(record.title.as_deref(), Some("1943 - The Battle of Midway (US)"));
+        assert_eq!(
+            record.cover_url.as_deref(),
+            Some("https://thumbs.test/MAME/Named_Boxarts/1943%20-%20The%20Battle%20of%20Midway%20%28US%29.png")
+        );
+
+        let mut gba = test_entry("auto-gba");
+        gba.platform = "gba".into();
+        gba.title = "Test Game".into();
+        let record = provider.record(&gba).unwrap().unwrap();
+        assert_eq!(record.title, None);
+        assert_eq!(
+            record.cover_url.as_deref(),
+            Some("https://thumbs.test/Nintendo_-_Game_Boy_Advance/Named_Boxarts/Test%20Game.png")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn test_entry(id: &str) -> GameEntry {

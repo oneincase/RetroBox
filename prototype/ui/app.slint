@@ -351,6 +351,7 @@ export component AppWindow inherits Window {
     in-out property <string> library-platform: "all";
     in-out property <bool> library-favorites-only: false;
     in property <bool> scan-active: false;
+    in property <string> cover-mode: "off";
     in property <int> scan-done: 0;
     in property <int> scan-total: 0;
     in property <bool> gamepad-connected: false;
@@ -439,7 +440,7 @@ export component AppWindow inherits Window {
     }
     pure function detail-focus-count() -> int {
         if (settings-category == 0) { return 1; }            // 语言切换
-        if (settings-category == 1) { return 2; }            // 扫描 / 打开 ROM
+        if (settings-category == 1) { return 3; }            // 扫描 / 打开 ROM / 自动封面
         if (settings-category == 2) { return 1; }            // 立即同步
         if (settings-category == 3) { return 2; }            // 生成配对码 / 配对按钮
         if (settings-category == 4) { return bios-detail-open ? 2 : 1; }  // 选择文件夹 (+查看校验)

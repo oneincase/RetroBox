@@ -112,6 +112,18 @@ macOS 完整验收可以使用：
 
 ## 在线元数据服务
 
+## 自动在线封面（零配置）
+
+未配置 `RETROBOX_METADATA_URL` 时，封面抓取默认走内置公共源：街机游戏经
+libretro-database 的 MAME 2003-Plus XML（rom 名 → 全名映射，首次使用自动下载
+到 cover-cache 并常驻内存）把 rom 名转成全名，再从 libretro-thumbnails
+仓库抓取盒图；GB/GBC/GBA/SNES/NES/MD/PCE/NDS 按文件名直接尝试对应平台
+仓库。抓取以 250ms 限速后台进行（约每分钟 240 个），不会阻塞界面；
+已有旁路封面文件的游戏不会被覆盖；抓取失败不重写本地数据。
+`RETROBOX_METADATA_AUTO=off` 可整体关闭，`RETROBOX_METADATA_RATE_MS`
+可调限速。街机游戏的全名标题（如 "1943 - The Battle of Midway (US)"）
+会随封面一并写入游戏库。
+
 设置 `RETROBOX_METADATA_URL` 后，应用会后台请求以下形式的 HTTP JSON 服务：
 
 ```json

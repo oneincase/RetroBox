@@ -348,6 +348,13 @@ fn main() -> Result<(), slint::PlatformError> {
         "unpaired".into()
     });
     apply_bios_report(&ui, &bios_report);
+    ui.set_cover_mode(if std::env::var("RETROBOX_METADATA_URL").is_ok() {
+        "custom".into()
+    } else if std::env::var("RETROBOX_METADATA_AUTO").as_deref() == Ok("off") {
+        "off".into()
+    } else {
+        "auto".into()
+    });
     refresh_library(&ui, &library, &engine, "");
     if !runtime.borrow().has_game() {
         if let Some(entry) = library
