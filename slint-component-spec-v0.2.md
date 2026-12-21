@@ -1,0 +1,298 @@
+# v0.2 Slint 原型实现规格
+
+## 1. 原型范围
+
+当前工程位于 `prototype/`，目标是验证页面状态、双语切换、主流程和多端存档同步入口。它不包含真实模拟器核心、ROM 扫描、账号服务或云端传输，所有数据都是演示状态。
+
+运行方式：
+
+```bash
+cd prototype
+cargo run
+```
+
+构建验证：
+
+```bash
+cd prototype
+cargo check
+```
+
+## 2. 组件树
+
+```text
+AppWindow
+├── NavigationItem × 4
+├── FocusButton
+├── GameCard
+├── HomePage
+│   ├── ContinueCard
+│   ├── StatusSummary
+│   └── RecentGamesRow
+├── LibraryPage
+│   ├── FilterBar
+│   ├── GameGrid
+│   └── SelectedGamePanel
+├── PlayingPage
+│   ├── GameViewport
+│   └── PauseOverlay
+└── SettingsPage
+    ├── PreferenceButtons
+    └── SyncStatusCard
+```
+
+原型工程当前为了便于快速运行，将页面组合在 `ui/app.slint` 中。正式实现时应拆成 `components/` 和 `pages/` 两层文件。
+
+## 3. 可复用组件契约
+
+### FocusButton
+
+属性：
+
+- `label: string`
+- `selected: bool`
+- `compact: bool`
+
+回调：
+
+- `clicked`
+
+实现约束：
+
+- 所有主操作都使用该组件或具有相同焦点契约的组件。
+- `selected` 同时影响背景、描边和尺寸，不能只改变颜色。
+- 桌面最小高度 40 px，移动端触摸目标至少 44 pt。
+
+### GameCard
+
+属性：
+
+- `title: string`
+- `platform: string`
+- `art-color: color`，正式版替换为图片源
+- `selected: bool`
+
+回调：
+
+- `clicked`
+
+实现约束：
+
+- 封面图不得包含界面文字。
+- 选中卡片必须有明显外描边。
+- 卡片点击只负责选择或发出启动意图，业务层决定是否启动。
+
+### NavigationItem
+
+属性：
+
+- `label: string`
+- `glyph: string`
+- `active: bool`
+
+回调：
+
+- `clicked`
+
+实现约束：
+
+- active 状态不得只依赖颜色。
+- 键盘和手柄焦点顺序与视觉顺序一致。
+
+### SyncStatusCard
+
+正式组件建议属性：
+
+```text
+status: enum { local-only, syncing, synced, conflict, failed }
+last-sync-time: string
+device-name: string
+pending-count: int
+```
+
+回调：
+
+- `sync-now`
+- `open-conflicts`
+- `use-local-only`
+
+当前原型先使用 `sync-status: string` 模拟 `synced` 状态。
+
+## 4. 页面状态机
+
+### AppWindow 状态
+
+```text
+current-page = home | library | favorites | settings | playing
+pause-open = false | true
+language = en | zh
+sync-status = synced | syncing | conflict | failed
+```
+
+### 首页
+
+```text
+home.empty
+home.scanning
+home.ready
+home.scan-failed
+```
+
+当前原型展示 `home.ready`。正式接入游戏库后，首页必须根据扫描状态切换主卡片：
+
+- `empty` 显示导入游戏
+- `scanning` 显示进度和取消
+- `ready` 显示继续游戏
+- `scan-failed` 显示原因和重试
+
+### 游戏运行
+
+```text
+playing.running
+playing.paused
+playing.save-confirm
+playing.exit-confirm
+```
+
+暂停菜单不能直接销毁游戏会话。退出前要让业务层判断是否有未同步或未保存变化。
+
+### 存档同步
+
+```text
+sync.local-only
+sync.queued
+sync.syncing
+sync.synced
+sync.conflict
+sync.failed
+```
+
+用户在 `conflict` 状态下必须选择：保留本地、使用云端、另存副本。覆盖前先生成备份。
+
+## 5. 页面交互流程
+
+### 流程 A，首次启动
+
+```text
+启动
+ → 检查本地库
+ → 无库时进入 home.empty
+ → 点击导入游戏
+ → 授权文件夹
+ → 显示 home.scanning
+ → 完成后进入 home.ready
+```
+
+### 流程 B，继续游戏
+
+```text
+首页
+ → 选中继续游戏
+ → 检查本地存档和云端状态
+ → 无冲突直接启动
+ → 有云端新版本显示存档选择对话框
+ → 进入 playing.running
+```
+
+### 流程 C，暂停和保存
+
+```text
+playing.running
+ → 菜单键
+ → playing.paused
+ → 保存即时存档
+ → 本地原子写入
+ → 加入同步队列
+ → 返回 playing.running
+```
+
+### 流程 D，同步冲突
+
+```text
+启动游戏
+ → 发现云端与本地都更新
+ → SaveConflictDialog
+ → 保留本地 / 使用云端 / 另存副本
+ → 生成备份
+ → 更新 sync-status
+ → 继续启动
+```
+
+### 流程 E，中英文切换
+
+```text
+任意页面
+ → 点击语言按钮
+ → is-english 切换
+ → 所有 tx(en, zh) 文案立即刷新
+ → 保留当前页面和焦点
+```
+
+正式版不建议在每个控件内手写 `tx()`。应由 Rust 提供当前语言和词条模型，Slint 只绑定已经本地化的字符串。
+
+## 6. 双语实现方案
+
+### 原型阶段
+
+当前使用 Slint 函数：
+
+```slint
+function tx(en: string, zh: string) -> string {
+    return is-english ? en : zh;
+}
+```
+
+优点是无需引入外部资源即可验证布局和切换。缺点是文案与组件耦合，不能满足正式翻译流程。
+
+### 正式实现
+
+建议使用 Rust 侧词条表：
+
+```rust
+struct TranslationCatalog {
+    language: Language,
+    entries: HashMap<String, SharedString>,
+}
+```
+
+组件只接收：
+
+```slint
+in property <string> title;
+```
+
+要求：
+
+- 中文和英文都要有完整词条。
+- 文案不得嵌入图片。
+- 语言切换后保留页面、焦点和滚动位置。
+- 字体由平台提供，必要时为中文设置字体回退链。
+- 需要为长中文、英文长词和数字混排做最小宽度测试。
+
+## 7. 多端同步在界面的落点
+
+| 位置 | 展示内容 | 操作 |
+|---|---|---|
+| 首页顶部状态 | 云端已同步、同步中、存在冲突 | 点击进入同步设置 |
+| 游戏详情 | 单游戏存档状态和最近同步时间 | 立即同步、查看冲突 |
+| 启动前 | 云端版本较新或冲突 | 使用云端、保留本地、稍后处理 |
+| 暂停菜单 | 当前存档槽位和同步队列状态 | 保存并同步 |
+| 设置页 | 账号、设备、最近同步、同步方式 | 立即同步、仅本地、设备管理 |
+
+## 8. 直接实现顺序
+
+1. 把 `ui/app.slint` 拆成 `components/` 和 `pages/`。
+2. 先完成 UI-006、UI-007、UI-008，再接入真实游戏库。
+3. 把首页四种状态接到 `GameLibraryState`。
+4. 把 `sync-status` 字符串替换为枚举和 `SyncStatusCard`。
+5. 添加 `SaveConflictDialog`，再实现本地文件夹 provider。
+6. 将 `tx()` 替换成 Rust 词条表。
+7. 为 1280×720 桌面和移动横屏分别建立截图回归。
+
+## 9. 当前原型的明确限制
+
+- 游戏封面使用颜色块和符号占位，不接真实图片。
+- 模拟器画面使用占位矩形，不接 wgpu 视频帧。
+- “立即同步”只改变本地演示状态，不执行网络操作。
+- 收藏页和搜索按钮是交互占位，尚未实现数据过滤。
+- 当前工程只用 `cargo check` 验证编译，尚未接入 CI 和真实设备构建。

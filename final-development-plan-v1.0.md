@@ -1,0 +1,184 @@
+# RetroBox 跨平台复古游戏模拟器
+## 最终计划评审与改进版 v1.0
+
+## 1. 评审结论
+
+项目继续采用 Rust 应用核心、Slint 界面、可插拔模拟器核心和 Provider 同步架构。上一阶段原型已经证明以下链路可以编译和运行：
+
+- Slint 桌面界面、中文英文切换和页面状态
+- 本地存档原子写入
+- LocalFolderProvider
+- 存档哈希、加密封装和冲突处理
+- WebDAV Provider 的 HTTP 请求路径
+- 局域网首次配对码和共享密钥派生
+- 冲突、加密和配对码单元测试
+
+最终评审将项目状态定义为“同步和界面原型完成，产品化安全能力和真实模拟器核心仍需继续开发”。不能把当前原型描述为已经具备完整生产同步服务或完整模拟器能力。
+
+## 2. 最终产品边界
+
+### 首发目标
+
+- Windows、macOS、Linux、Android、iOS
+- NES、SNES、GB、GBC、GBA、Mega Drive、PCE、部分街机和 PS1
+- 本地 ROM 导入、游戏库、手柄、触摸、即时存档、基础滤镜
+- 本地文件夹同步和 WebDAV 同步
+- 端到端加密存档
+- 中文和英文界面
+
+### 暂不承诺
+
+- Switch、PS2、Wii、PS3 等高复杂度主机
+- Wi-Fi 自动发现和点对点局域网同步
+- 多人联机
+- ROM 或 BIOS 商店
+- 云端托管 ROM
+
+## 3. 审计后的架构
+
+```text
+Slint UI
+  ├── HomePage
+  ├── LibraryPage
+  ├── GameDetailPage
+  ├── PlayingPage
+  ├── PauseOverlay
+  └── SyncStatusCard
+
+Rust application core
+  ├── GameLibrary
+  ├── SaveManager
+  ├── TranslationCatalog
+  ├── InputRouter
+  └── SyncEngine
+
+Sync layer
+  ├── LocalFolderProvider
+  ├── WebDavProvider
+  ├── SyncProvider trait
+  ├── ConflictResolver
+  └── EnvelopeKey encryption
+
+Platform layer
+  ├── Window and file access
+  ├── Audio and input
+  ├── Signing and packaging
+  └── Keychain or secure credential storage
+
+Emulator cores
+  ├── Libretro Adapter
+  └── Native Rust Core Adapter
+```
+
+## 4. 关键改进决策
+
+### 4.1 同步
+
+- Wi-Fi 先作为 WebDAV 的网络环境使用。用户配置局域网 WebDAV URL 即可同步。
+- 首次配对使用局域网配对码，不依赖真实账号服务。
+- 配对码为 6 位数字，有效期 5 分钟。配对成功后双方派生同一存档加密密钥。
+- 不把 Wi-Fi 自动发现放进首发同步承诺，避免引入广播、权限和网络安全问题。
+- `SyncProvider` 继续作为唯一同步抽象，后续可增加 WebDAV、S3 和局域网 Provider。
+- 存档必须绑定 `game_id`、ROM 哈希、平台、核心、槽位和内容哈希。
+- 冲突覆盖前必须创建备份。
+
+### 4.2 安全
+
+- 当前原型使用 Argon2id 派生密钥和 ChaCha20-Poly1305 加密存档。
+- 生产版禁止使用默认同步密码，密码必须来自系统 Keychain、Android Keystore 或 iOS Keychain。
+- WebDAV 生产环境强制 HTTPS。局域网 HTTP 仅用于开发或用户明确接受的自托管场景。
+- 配对码和派生密钥不能写入日志。
+- 配对状态必须保存到系统 Keychain、Android Keystore 或 iOS Keychain。
+- 正式版必须支持设备移除、密钥轮换和配对码重复使用保护。
+
+### 4.3 界面
+
+- 首页支持已有游戏、空库、扫描中和扫描失败四种状态。
+- 所有主流程支持手柄焦点，不依赖鼠标。
+- 桌面和移动横屏共享组件语义，使用不同布局。
+- 文字必须由 Slint 组件渲染，不能固化在图片中。
+- 同步状态出现在首页、游戏详情、启动前和设置页。
+- 冲突弹窗提供保留本地、使用云端、稍后处理。
+
+### 4.4 核心和平台
+
+- 桌面端优先使用成熟 Libretro 核心。
+- 移动端核心以静态链接或构建时打包为主。
+- iOS 的 JIT、动态加载和商店分发单独验证。
+- 高复杂度平台必须按独立项目评估，不能阻塞 S 级平台发布。
+
+## 5. 最终开发阶段
+
+| 阶段 | 目标 | 主要交付 | 退出条件 |
+|---|---|---|---|
+| F0 原型收敛 | 固定界面、同步接口和存档格式 | Slint 页面、双语、Provider、冲突和加密测试 | `cargo test` 通过，界面主流程可演示 |
+| F1 桌面 MVP | 交付三桌面平台和 S 级核心 | 游戏库、核心适配、存档、输入、滤镜、打包 | 三平台安装和回归通过，P0 缺陷清零 |
+| F2 本地同步 | 让用户在本地或 Wi-Fi WebDAV 中同步 | LocalFolderProvider、WebDavProvider、冲突和备份 | 两台设备使用同一 WebDAV 目录完成上传、下载和冲突恢复 |
+| F3 配对与安全 | 完善局域网配对和安全存储 | 配对码、密钥存储、设备移除、密钥轮换 | 配对安全评审通过，密钥不落明文 |
+| F4 移动 MVP | Android 和 iOS 真实设备 | 触摸、蓝牙手柄、移动存档和分发 | 真机完成导入、运行、存档、同步和恢复 |
+| F5 发布候选 | 完成质量和发布准备 | CI、签名、崩溃报告、隐私、许可证包 | P0/P1 缺陷清零，发布清单完整 |
+| F6 A 级扩展 | 增加 N64、Dreamcast、PSP、DS | 逐平台核心、性能和兼容性 | 每个平台独立达到性能和授权门槛 |
+
+## 6. 最终验收门槛
+
+### 功能
+
+- 用户可以导入 ROM、启动游戏、暂停、保存即时存档和退出。
+- 用户可以在中文和英文之间切换，当前页面和焦点保持不变。
+- 本地存档损坏时不会覆盖有效备份。
+- 同一 WebDAV 目录可被两台设备读取和写入。
+- 两台设备同时修改时进入冲突流程，不能静默覆盖。
+- 移除设备后，客户端不能继续使用旧的配对密钥同步。
+
+### 性能
+
+- S 级平台连续运行 10 分钟，音频无明显爆音。
+- 同步操作不阻塞 UI 线程。
+- 大文件上传有进度和失败重试策略。
+- 移动端连续运行 30 分钟没有异常发热或后台恢复失败。
+
+### 安全
+
+- 存档在上传前加密，服务端不能直接读取内容。
+- 设备密钥来自系统安全存储。
+- HTTPS 证书错误不能被静默忽略。
+- 日志不包含 ROM、BIOS、配对码、密钥或明文存档。
+
+## 7. 当前实现与差距
+
+| 能力 | 当前状态 | 下一步 |
+|---|---|---|
+| Slint 双语界面 | 已完成原型 | 拆分为正式页面和组件文件 |
+| 本地存档 | 已完成原型 | 接入真实模拟器序列化接口 |
+| 冲突处理 | 已完成并有测试 | 增加多槽位和版本历史 |
+| 端到端加密 | 已完成原型 | 接入系统 Keychain/Keystore |
+| WebDAV Provider | 已接入代码路径 | 增加真实 HTTP 集成测试和断点续传 |
+| 局域网配对 | 已实现本地配对码原型 | 接入系统安全存储、配对码过期和设备移除 UI |
+| 设备移除 | 尚未完成 | 增加本地配对记录删除和密钥轮换 |
+| Wi-Fi | 可使用局域网 WebDAV URL | 后续评估自动发现和点对点协议 |
+| 模拟器核心 | 已接入 Libretro NES、ROM 扫描入库、动态游戏卡片、搜索、封面缓存、在线元数据队列、服务适配器、鉴权、限流、TTL 缓存、桌面/iOS 凭据存储和 Android Keystore JNI 桥接、macOS App 打包、平台识别、收藏/最近排序、动态主页、wgpu 视频上传、cpal 音频输出、运行循环、手柄轮询和即时存档读写 | 补 macOS 签名/notarize、Android 真机自动化和 Rust 原生核心 |
+
+## 8. 发布前必须补齐的事项
+
+1. 配对密钥的系统安全存储和密钥轮换。
+2. 配对码过期、重复使用和设备移除测试。
+3. WebDAV 真实服务集成测试。
+4. 模拟器核心的合法分发和许可证清单。
+5. ROM 哈希与存档绑定的迁移策略。
+6. 网络中断、重复上传、半写入和冲突恢复测试。
+7. Windows、macOS、Linux、Android、iOS 发布构建。
+8. 中文字体回退、长文本和可访问性回归。
+
+## 9. 最终基线文件
+
+- `prototype/` 是当前可运行实现基线。
+- `kickoff-status-v1.0.md` 记录已开工的垂直切片和下一批任务。
+- `slint-component-spec-v0.2.md` 是界面组件和状态规格。
+- `ui-audit-and-optimization-v0.2.md` 是界面审计记录。
+- `sync-design-v1.0.md` 是同步和安全设计。
+- `final-development-backlog-v1.0.md` 是最终任务清单。
+- `final-development-backlog-v1.0.csv` 是可导入项目管理工具的版本。
+
+## 10. 评审后的结论
+
+建议继续推进 F1 桌面 MVP，同时将 F2 本地同步作为并行工作流。局域网配对和移动端分发不应在没有安全存储、配对过期策略和真实设备测试之前进入发布阶段。当前原型适合作为工程基线和交互演示，不能直接作为生产同步客户端发布。

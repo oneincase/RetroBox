@@ -1,0 +1,136 @@
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    thread,
+};
+
+fn server(responses: Vec<(&'static str, u16, Vec<u8>)>) -> (String, thread::JoinHandle<Vec<u8>>) {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        let mut uploaded = vec![];
+        for (expected, status, body) in responses {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut headers = String::new();
+            while reader.read_line(&mut headers).unwrap() > 0 && !headers.ends_with("\r\n\r\n") {}
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.contains(expected), "{headers}");
+            assert!(headers.contains("authorization: basic "));
+            if let Some(size) = headers
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+            {
+                uploaded.resize(size.parse().unwrap(), 0);
+                reader.read_exact(&mut uploaded).unwrap();
+            }
+            write!(stream,"HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\nETag: \"v1\"\r\n\r\n",body.len()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+        uploaded
+    });
+    (url, worker)
+}
+fn client(root: &std::path::Path, url: &str, key: &str) -> SyncEngine<WebDavProvider> {
+    SyncEngine::new(WebDavProvider::new(root, url, "test".into(), "pw".into(), key.into()).unwrap())
+}
+fn temp() -> PathBuf {
+    std::env::temp_dir().join(format!("rb-dav-{}", rand::random::<u64>()))
+}
+
+#[test]
+fn two_clients_transfer_encrypted_save() {
+    let root = temp();
+    let data = std::env::var_os("RETROBOX_SYNC_FIXTURE")
+        .map(|p| fs::read(p).unwrap())
+        .unwrap_or_else(|| b"private\nsave\0payload".to_vec());
+    let a = SaveArtifact::new("nds-test", "nds", "core", 0, data);
+    let (url, worker) = server(vec![
+        ("get /nds-test_slot0.sav", 404, vec![]),
+        ("if-none-match: *", 201, vec![]),
+    ]);
+    let host = client(&root.join("a"), &url, "shared");
+    host.save_local(&a).unwrap();
+    assert_eq!(host.sync("nds-test", 0, None).unwrap(), SyncStatus::Synced);
+    let body = worker.join().unwrap();
+    assert!(body.starts_with(b"RBX1"));
+    assert!(!body.windows(12).any(|w| w == b"private\nsave"));
+    let (url, worker) = server(vec![("get ", 200, body.clone()), ("get ", 200, body)]);
+    let peer = root.join("b");
+    assert!(matches!(
+        client(&peer, &url, "wrong").sync("nds-test", 0, None),
+        Err(SyncError::Crypto(_))
+    ));
+    let peer = client(&peer, &url, "shared");
+    assert!(peer.load_local("nds-test", 0).unwrap().is_none());
+    assert_eq!(peer.sync("nds-test", 0, None).unwrap(), SyncStatus::Synced);
+    assert_eq!(
+        peer.load_local("nds-test", 0).unwrap().unwrap().bytes,
+        a.bytes
+    );
+    worker.join().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn stale_decision_auth_failure_and_offline_preserve_local() {
+    let root = temp();
+    let remote = |v| {
+        EnvelopeKey::from_password("shared")
+            .encrypt(&encode_artifact(&SaveArtifact::new(
+                "game",
+                "nds",
+                "core",
+                0,
+                vec![v],
+            )))
+            .unwrap()
+    };
+    let (url, worker) = server(vec![
+        ("get ", 401, vec![]),
+        ("get ", 200, remote(2)),
+        ("get ", 200, remote(3)),
+        ("get ", 200, remote(3)),
+        ("get ", 200, remote(3)),
+        ("if-match: \"v1\"", 412, vec![]),
+        ("get ", 200, remote(3)),
+        ("get ", 200, remote(3)),
+    ]);
+    let engine = client(&root, &url, "shared");
+    engine
+        .save_local(&SaveArtifact::new("game", "nds", "core", 0, vec![1]))
+        .unwrap();
+    let run = |choice| engine.sync("game", 0, choice);
+    assert!(matches!(run(None), Err(SyncError::Unauthorized)));
+    for _ in 0..2 {
+        assert_eq!(run(None).unwrap(), SyncStatus::Conflict);
+        assert!(matches!(
+            run(Some(ConflictChoice::KeepLocal)),
+            Err(SyncError::Changed)
+        ));
+        assert_eq!(engine.load_local("game", 0).unwrap().unwrap().bytes, [1]);
+    }
+    assert_eq!(run(None).unwrap(), SyncStatus::Conflict);
+    assert_eq!(
+        run(Some(ConflictChoice::UseRemote)).unwrap(),
+        SyncStatus::Synced
+    );
+    worker.join().unwrap();
+    assert!(matches!(run(None), Err(SyncError::Network(_))));
+    assert_eq!(engine.load_local("game", 0).unwrap().unwrap().bytes, [3]);
+    assert_eq!(fs::read(root.join("backups/game_slot0.sav")).unwrap(), [1]);
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn unsafe_settings_rejected() {
+    for (url, key) in [
+        ("http://192.168.1.12", "x"),
+        ("https://example.com", ""),
+        ("https://example.com", "prototype-change-me"),
+    ] {
+        assert!(
+            WebDavProvider::new(temp(), url, String::new(), String::new(), key.into()).is_err()
+        );
+    }
+}

@@ -1,0 +1,12 @@
+# 构建产物
+/prototype/target/
+/.retrobox-data/
+
+# 系统垃圾文件
+.DS_Store
+
+# 第三方预编译核心动态库（由用户按 NES_CORE.md 自行构建提供）
+*.dylib
+
+# 打包产物
+*.dmg
