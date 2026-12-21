@@ -53,19 +53,20 @@ fn runtime_smoke_dumps_frames_for_provided_platforms() {
         assert!(!audio.samples.is_empty(), "{}: no audio output", profile.id);
         assert!(core.av_info().is_some(), "{}: av_info missing", profile.id);
 
-        let rgba = runtime::frame_to_rgba(&frame);
-        let mut ppm = format!("P6\n{} {}\n255\n", frame.width, frame.height).into_bytes();
+        let (rgba, width, height) = runtime::frame_to_rgba(&frame);
+        let mut ppm = format!("P6\n{} {}\n255\n", width, height).into_bytes();
         for pixel in rgba.chunks_exact(4) {
             ppm.extend_from_slice(&[pixel[0], pixel[1], pixel[2]]);
         }
         let out = PathBuf::from(format!("target/runtime-smoke/{}.ppm", profile.id));
         std::fs::write(&out, &ppm).unwrap();
         println!(
-            "{}: {} frames rendered, frame {}x{}, dump {}",
+            "{}: {} frames rendered, frame {}x{} (rotation {}), dump {}",
             profile.id,
             rendered,
-            frame.width,
-            frame.height,
+            width,
+            height,
+            frame.rotation,
             out.display()
         );
         checked += 1;

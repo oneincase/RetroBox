@@ -29,6 +29,9 @@ const ENV_GET_LOG_INTERFACE: u32 = 27;
 const ENV_SET_CORE_OPTIONS: u32 = 53;
 const ENV_SET_CORE_OPTIONS_V2: u32 = 67;
 const ENV_GET_CORE_OPTIONS_VERSION: u32 = 52;
+/// 请求前端旋转显示：0/1/2/3 = 0/90/180/270 度逆时针（libretro.h 权威定义）。
+/// 街机竖屏游戏（CPS1 射击等）在核心内部横躺渲染，靠该命令告知纠正方向。
+const ENV_SET_ROTATION: u32 = 1;
 
 /// retro_log_printf_t：核心侧可变参数日志回调类型。
 type LogPrintfFn = unsafe extern "C" fn(u32, *const c_char, ...);
@@ -85,6 +88,8 @@ pub struct VideoFrame {
     pub height: u32,
     pub pitch: usize,
     pub format: PixelFormat,
+    /// SET_ROTATION 报告的显示旋转（0-3，逆时针 90 度步进），由前端转正后显示
+    pub rotation: u32,
     pub pixels: Vec<u8>,
 }
 #[derive(Debug)]
@@ -216,6 +221,8 @@ struct CallbackState {
 static CALLBACKS: OnceLock<Mutex<CallbackState>> = OnceLock::new();
 static SYSTEM_DIRECTORY: OnceLock<Mutex<CString>> = OnceLock::new();
 static PIXEL_FORMAT: Mutex<u32> = Mutex::new(PIXEL_XRGB8888);
+/// SET_ROTATION 报告的显示旋转（0-3）。逐帧打戳到 VideoFrame，由显示层转正。
+static ROTATION: Mutex<u32> = Mutex::new(0);
 /// 核心选项表（GET_VARIABLE）。全局共享：同一时刻只有一个活跃核心在消费选项，
 /// 每次核心加载时按平台档案重置。选项 CString 常驻，保证回调返回的指针有效。
 static CORE_OPTIONS: OnceLock<Mutex<HashMap<String, CString>>> = OnceLock::new();
@@ -341,6 +348,11 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
         },
         // 声明支持 V2 选项协议；核心据此决定注册方式，
         // 不应答则核心直接跳过选项注册（mame2003 音频参数因此零初始化）
+        // 记录核心请求的显示旋转（街机竖屏游戏必需）；显示层负责转正画面
+        ENV_SET_ROTATION if !data.is_null() => {
+            *ROTATION.lock().unwrap() = data.cast::<u32>().read() & 3;
+            true
+        }
         ENV_GET_CORE_OPTIONS_VERSION if !data.is_null() => {
             data.cast::<u32>().write(2);
             true
@@ -367,6 +379,7 @@ unsafe extern "C" fn video_refresh(data: *const c_void, width: u32, height: u32,
         PIXEL_RGB565 => PixelFormat::Rgb565,
         _ => PixelFormat::Xrgb8888,
     };
+    let rotation = *ROTATION.lock().unwrap();
     let pixels =
         std::slice::from_raw_parts(data.cast::<u8>(), pitch.saturating_mul(height as usize))
             .to_vec();
@@ -375,6 +388,7 @@ unsafe extern "C" fn video_refresh(data: *const c_void, width: u32, height: u32,
         height,
         pitch,
         format,
+        rotation,
         pixels,
     });
 }
@@ -525,6 +539,7 @@ impl LibretroCore {
         // 先种入平台预置选项，再注册环境回调——核心会在 retro_set_environment
         // 期间注册选项默认值（不覆盖已有预置键），随后 init 生效
         *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
+        *ROTATION.lock().unwrap() = 0;
         seed_core_options(profile);
         set_environment(environment);
         set_video(video_refresh);

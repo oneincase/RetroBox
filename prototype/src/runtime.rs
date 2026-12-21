@@ -37,14 +37,13 @@ impl WgpuVideo {
         })
     }
 
-    pub fn upload(&mut self, frame: &VideoFrame) -> Result<Image, String> {
-        let rgba = frame_to_rgba(frame);
-        if self.texture.is_none() || self.width != frame.width || self.height != frame.height {
+    pub fn upload(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<Image, String> {
+        if self.texture.is_none() || self.width != width || self.height != height {
             self.texture = Some(self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("retrobox-nes-frame"),
                 size: wgpu::Extent3d {
-                    width: frame.width,
-                    height: frame.height,
+                    width,
+                    height,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -54,8 +53,8 @@ impl WgpuVideo {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             }));
-            self.width = frame.width;
-            self.height = frame.height;
+            self.width = width;
+            self.height = height;
         }
         self.queue.write_texture(
             wgpu::ImageCopyTexture {
@@ -64,19 +63,19 @@ impl WgpuVideo {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &rgba,
+            rgba,
             wgpu::ImageDataLayout {
                 offset: 0,
-                bytes_per_row: Some(4 * frame.width),
-                rows_per_image: Some(frame.height),
+                bytes_per_row: Some(4 * width),
+                rows_per_image: Some(height),
             },
             wgpu::Extent3d {
-                width: frame.width,
-                height: frame.height,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
-        Ok(image_from_rgba(frame.width, frame.height, &rgba))
+        Ok(image_from_rgba(width, height, rgba))
     }
 }
 
@@ -86,11 +85,55 @@ fn image_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Image {
     Image::from_rgba8(pixels)
 }
 
-/// 把核心帧转换为 RGBA。格式由核心经 SET_PIXEL_FORMAT 协商，逐帧跟随。
-pub fn frame_to_rgba(frame: &VideoFrame) -> Vec<u8> {
-    match frame.format {
+/// 把核心帧转换为 RGBA 并按 SET_ROTATION 转正，返回（像素, 宽, 高）。
+/// 竖屏街机游戏（CPS1 射击等）在核心内部横躺渲染，旋转值逐帧跟随核心报告。
+pub fn frame_to_rgba(frame: &VideoFrame) -> (Vec<u8>, u32, u32) {
+    let mut rgba = match frame.format {
         PixelFormat::Xrgb8888 => xrgb8888_to_rgba(frame),
         PixelFormat::Rgb565 => rgb565_to_rgba(frame),
+    };
+    rotate_rgba(&mut rgba, frame.width, frame.height, frame.rotation)
+}
+
+/// 逆时针旋转 RGBA 缓冲 rotation × 90 度，返回旋转后的缓冲与尺寸。
+fn rotate_rgba(rgba: &mut Vec<u8>, width: u32, height: u32, rotation: u32) -> (Vec<u8>, u32, u32) {
+    let (w, h) = (width as usize, height as usize);
+    match rotation & 3 {
+        0 => (std::mem::take(rgba), width, height),
+        1 => {
+            // 90° CCW：新尺寸 h×w；out[W-1-x][y] = in[y][x]
+            let mut output = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let source = (y * w + x) * 4;
+                    let target = ((w - 1 - x) * h + y) * 4;
+                    output[target..target + 4].copy_from_slice(&rgba[source..source + 4]);
+                }
+            }
+            (output, height, width)
+        }
+        2 => {
+            // 180°：out[H-1-y][W-1-x] = in[y][x]（按像素交换，不能按字节 reverse）
+            let mut output = vec![0u8; w * h * 4];
+            for index in 0..w * h {
+                let source = index * 4;
+                let target = (w * h - 1 - index) * 4;
+                output[target..target + 4].copy_from_slice(&rgba[source..source + 4]);
+            }
+            (output, width, height)
+        }
+        _ => {
+            // 270° CCW（= 90° CW）：out[x][H-1-y] = in[y][x]
+            let mut output = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let source = (y * w + x) * 4;
+                    let target = (x * h + (h - 1 - y)) * 4;
+                    output[target..target + 4].copy_from_slice(&rgba[source..source + 4]);
+                }
+            }
+            (output, height, width)
+        }
     }
 }
 
@@ -544,18 +587,18 @@ impl Runtime {
         self.audio.push(&audio.samples, rate);
         frame
             .map(|frame| {
-                let rgba = frame_to_rgba(&frame);
+                let (rgba, width, height) = frame_to_rgba(&frame);
                 if let Some(video) = self.video.as_mut() {
-                    match video.upload(&frame) {
+                    match video.upload(&rgba, width, height) {
                         Ok(image) => Ok(image),
                         Err(error) => {
                             eprintln!("RetroBox wgpu upload failed, using Slint fallback: {error}");
-                            Ok(image_from_rgba(frame.width, frame.height, &rgba))
+                            Ok(image_from_rgba(width, height, &rgba))
                         }
                     }
                 } else {
                     eprintln!("RetroBox wgpu unavailable, using Slint video fallback");
-                    Ok(image_from_rgba(frame.width, frame.height, &rgba))
+                    Ok(image_from_rgba(width, height, &rgba))
                 }
             })
             .transpose()
@@ -591,6 +634,41 @@ mod desktop_tests {
         input.clear_desktop();
         assert_eq!(input.poll(), 0);
     }
+}
+
+#[test]
+fn rotates_rgba_counter_clockwise_per_rotation_value() {
+    // 2×2 图：[A B / C D]，每像素 4 字节
+    let pixel = |index: u8| [index, 0, 0, 255];
+    let mut rgba: Vec<u8> = [1u8, 2, 3, 4].iter().flat_map(|p| pixel(*p)).collect();
+    let (w, h) = (2u32, 2u32);
+
+    // 90° CCW：[B D / A C]
+    let (out, nw, nh) = rotate_rgba(&mut rgba.clone(), w, h, 1);
+    assert_eq!((nw, nh), (2, 2));
+    let at = |buf: &[u8], row: usize, col: usize| buf[(row * 2 + col) * 4];
+    assert_eq!(at(&out, 0, 0), 2);
+    assert_eq!(at(&out, 0, 1), 4);
+    assert_eq!(at(&out, 1, 0), 1);
+    assert_eq!(at(&out, 1, 1), 3);
+
+    // 180°：[D C / B A]
+    let (out, _, _) = rotate_rgba(&mut rgba.clone(), w, h, 2);
+    assert_eq!(at(&out, 0, 0), 4);
+    assert_eq!(at(&out, 1, 1), 1);
+
+    // 270° CCW（=90° CW）：[C A / D B]
+    let (out, nw, nh) = rotate_rgba(&mut rgba.clone(), w, h, 3);
+    assert_eq!((nw, nh), (2, 2));
+    assert_eq!(at(&out, 0, 0), 3);
+    assert_eq!(at(&out, 0, 1), 1);
+    assert_eq!(at(&out, 1, 0), 4);
+    assert_eq!(at(&out, 1, 1), 2);
+
+    // 0°：原样
+    let (out, nw, nh) = rotate_rgba(&mut rgba.clone(), w, h, 0);
+    assert_eq!((nw, nh), (2, 2));
+    assert_eq!(at(&out, 0, 0), 1);
 }
 
 #[test]
