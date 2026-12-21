@@ -10,20 +10,29 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/retrobox-prototype "$APP/Contents/MacOS/retrobox-prototype"
 cp macos/Info.plist "$APP/Contents/Info.plist"
 cp macos/RetroBox.entitlements "$APP/Contents/Resources/RetroBox.entitlements"
-CORE_SOURCE="${RETROBOX_NES_CORE_SOURCE:-$ROOT/macos/fceumm_libretro.dylib}"
-if [[ -f "$CORE_SOURCE" ]]; then
-  cp "$CORE_SOURCE" "$APP/Contents/Resources/fceumm_libretro.dylib"
-  chmod +x "$APP/Contents/Resources/fceumm_libretro.dylib"
-else
-  echo "Warning: no bundled NES core at $CORE_SOURCE. Set RETROBOX_NES_CORE_SOURCE to include one." >&2
-fi
-NDS_CORE_SOURCE="${RETROBOX_NDS_CORE_SOURCE:-$ROOT/macos/melonds_libretro.dylib}"
-if [[ -f "$NDS_CORE_SOURCE" ]]; then
-  cp "$NDS_CORE_SOURCE" "$APP/Contents/Resources/melonds_libretro.dylib"
-  chmod +x "$APP/Contents/Resources/melonds_libretro.dylib"
-else
-  echo "Warning: no bundled NDS core at $NDS_CORE_SOURCE. Set RETROBOX_NDS_CORE_SOURCE to include one." >&2
-fi
+# 打包全部平台核心：默认取 macos/ 下的预编译 dylib，可用 RETROBOX_<P>_CORE_SOURCE 覆盖。
+# 核心由 scripts/build-cores.sh 从上游源码编译（见 THIRD_PARTY.md 许可证清单）。
+CORES=(
+  "NES:fceumm_libretro.dylib"
+  "NDS:melonds_libretro.dylib"
+  "GB:gambatte_libretro.dylib"
+  "GBA:mgba_libretro.dylib"
+  "SNES:snes9x_libretro.dylib"
+  "MD:genesis_plus_gx_libretro.dylib"
+  "PCE:mednafen_pce_libretro.dylib"
+)
+for entry in "${CORES[@]}"; do
+  platform="${entry%%:*}"
+  dylib="${entry#*:}"
+  override_var="RETROBOX_${platform}_CORE_SOURCE"
+  source_path="${!override_var:-$ROOT/macos/$dylib}"
+  if [[ -f "$source_path" ]]; then
+    cp "$source_path" "$APP/Contents/Resources/$dylib"
+    chmod +x "$APP/Contents/Resources/$dylib"
+  else
+    echo "Warning: no bundled $platform core at $source_path. Set $override_var to include one." >&2
+  fi
+done
 if [[ -d "$ROOT/macos/freebios" ]]; then
   mkdir -p "$APP/Contents/Resources/bios"
   cp "$ROOT/macos/freebios/bios7.bin" "$APP/Contents/Resources/bios/bios7.bin"

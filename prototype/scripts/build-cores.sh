@@ -1,0 +1,84 @@
+#!/bin/bash
+# 从 libretro 上游源码编译 S 级平台核心（macOS arm64）。
+# 用法：scripts/build-cores.sh [核心名...]（默认全部）
+# 产物放入 prototype/macos/（该目录已被 .gitignore 排除，不入库）。
+# 源码克隆到仓库根目录 cores-src/（同样不入库）。
+#
+# 各核心构建方式：
+#   gambatte        make -f Makefile.libretro platform=osx
+#   snes9x          make -C libretro platform=osx
+#   genesis_plus_gx make -f Makefile.libretro platform=osx
+#   beetle_pce      make platform=osx（克隆后需修补 zlib K&R 定义）
+#   mgba            cmake -DBUILD_LIBRETRO=ON（上游已移除 Makefile 构建）
+set -u
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+SRC="$ROOT/cores-src"
+OUT="$ROOT/prototype/macos"
+JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+mkdir -p "$SRC" "$OUT"
+
+declare -a CORES=(
+  "gambatte|https://github.com/libretro/Gambatte-libretro.git|gambatte_libretro.dylib"
+  "mgba|https://github.com/libretro/mgba.git|mgba_libretro.dylib"
+  "snes9x|https://github.com/libretro/snes9x.git|snes9x_libretro.dylib"
+  "genesis_plus_gx|https://github.com/libretro/Genesis-Plus-GX.git|genesis_plus_gx_libretro.dylib"
+  "beetle_pce|https://github.com/libretro/beetle-pce-libretro.git|mednafen_pce_libretro.dylib"
+)
+
+WANT=("$@")
+if [ ${#WANT[@]} -eq 0 ]; then
+  WANT=($(for c in "${CORES[@]}"; do echo "${c%%|*}"; done))
+fi
+
+FAILED=()
+for entry in "${CORES[@]}"; do
+  IFS='|' read -r name repo dylib <<<"$entry"
+  skip=true
+  for w in "${WANT[@]}"; do [ "$w" = "$name" ] && skip=false; done
+  $skip && continue
+
+  echo "=== [$name] clone: $repo"
+  if [ ! -d "$SRC/$name" ]; then
+    git clone --depth 1 "$repo" "$SRC/$name" || { FAILED+=("$name(clone)"); continue; }
+  fi
+
+  case "$name" in
+    gambatte|genesis_plus_gx)
+      echo "=== [$name] build (make)"
+      (cd "$SRC/$name" && make -f Makefile.libretro platform=osx ARCH=arm64 -j"$JOBS") ;;
+    snes9x)
+      echo "=== [$name] build (make -C libretro)"
+      (cd "$SRC/$name" && make -C libretro platform=osx ARCH=arm64 -j"$JOBS") ;;
+    beetle_pce)
+      echo "=== [$name] patch zlib (K&R 定义与 fdopen 宏冲突，新版 Xcode clang 已移除)"
+      sed -i '' -e 's/const char \* ZEXPORT zError(err)/const char * ZEXPORT zError(int err)/' \
+                -e '/^const char \* ZEXPORT zError(int err)$/{n;/^    int err;$/d;}' \
+        "$SRC/$name/deps/zlib-1.2.11/zutil.c"
+      sed -i '' 's/^#      ifndef fdopen$/#      if 0 \/* patched: collides with macOS SDK fdopen declaration *\//' \
+        "$SRC/$name/deps/zlib-1.2.11/zutil.h"
+      echo "=== [$name] build (make)"
+      (cd "$SRC/$name" && make platform=osx ARCH=arm64 -j"$JOBS") ;;
+    mgba)
+      echo "=== [$name] build (cmake BUILD_LIBRETRO)"
+      cmake -S "$SRC/$name" -B "$SRC/$name/build-libretro" \
+        -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF \
+        -DBUILD_TESTS=OFF -DBUILD_EXAMPLE=OFF -DBUILD_PYTHON=OFF -DBUILD_SUITE=OFF \
+        -DBUILD_TOOLS=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 >/dev/null \
+        && cmake --build "$SRC/$name/build-libretro" -j"$JOBS" ;;
+  esac || { echo "=== [$name] FAILED: build error" >&2; FAILED+=("$name(build)"); continue; }
+
+  found="$(find "$SRC/$name" -name "$dylib" -not -path "*/.git/*" 2>/dev/null | head -1)"
+  if [ -n "$found" ]; then
+    cp "$found" "$OUT/$dylib"
+    echo "=== [$name] OK -> $OUT/$dylib"
+  else
+    echo "=== [$name] FAILED: built but $dylib not found" >&2
+    FAILED+=("$name(locate)")
+  fi
+done
+
+if [ ${#FAILED[@]} -gt 0 ]; then
+  echo "FAILURES: ${FAILED[*]}" >&2
+  exit 1
+fi
+echo "ALL CORES BUILT"

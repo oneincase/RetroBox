@@ -75,14 +75,16 @@ cargo run
 
 调试时可设置 RETROBOX_SYNC_PASSWORD 覆盖配对密钥，设置后暂停新配对。HTTP 仅限本机回环测试。服务需支持条件写入，覆盖已有远端版本需要强 ETag。若收到版本变化提示，请重新同步后再选择。单个加密文件上限为 64 MiB。远端可见游戏标识、槽位和文件大小。
 
-## NES 核心试运行
+## 多平台核心试运行
 
-原型不会捆绑 ROM 或核心动态库。准备合法 ROM 和自行构建的 FCEUmm 核心后，可使用 `RETROBOX_NES_CORE` 与 `RETROBOX_NES_ROM` 启动真实 NES 核心。未设置时仍使用 DemoCore。
+原型不会捆绑 ROM 或核心动态库。当前支持 NES、NDS、GB/GBC、GBA、SNES、Mega Drive
+和 PC Engine 七个平台，核心接入、环境变量与构建方法见 `CORES.md`；核心可用
+`scripts/build-cores.sh` 从上游源码编译。
 
-也可以只设置核心路径，启动后在“游戏库”点击“打开 NES ROM”选择合法文件：
+也可以只设置核心路径，启动后在“游戏库”点击“打开 ROM”选择合法文件：
 
 ```bash
-RETROBOX_NES_CORE=/path/to/fceumm_libretro.dylib cargo run
+RETROBOX_GB_CORE=/path/to/gambatte_libretro.dylib cargo run
 ```
 
 运行循环每 16ms 调用一次 `retro_run`。视频帧同时上传到 wgpu 纹理并转换为 Slint 图像，音频样本进入 cpal 输出队列，gilrs 读取手柄按钮并映射到 NES Joypad。
