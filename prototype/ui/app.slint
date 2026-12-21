@@ -577,7 +577,7 @@ export component AppWindow inherits Window {
             activate-tertiary(ui-zone, ui-index);
         }
         if (current-page == "library" || current-page == "favorites") && ui-zone == 2 {
-            apply-grid-window(Math.floor(ui-index / root.grid-cols));
+            grid-focus-row(Math.floor(ui-index / root.grid-cols));
         }
     }
     pure function zone-max() -> int {
@@ -685,6 +685,9 @@ export component AppWindow inherits Window {
     changed current-page => {
         root.clear-controls();
         bios-detail-open = false;
+        if (current-page == "library" || current-page == "favorites") {
+            root.grid-focus-row(Math.floor(ui-index / root.grid-cols));
+        }
         if (current-page == "playing") {
             keyboard-focus.focus();
             drawer-open = false;
@@ -980,12 +983,12 @@ export component AppWindow inherits Window {
                 y: current-page == "library" ? 66px : 10px;
                 width: parent.width; height: parent.height - self.y;
                 content-height: grid-total-rows * 312px;
-                content-y: grid-content-y;
+                content-y <=> root.grid-content-y;
                 changed content-y => {
                     root.grid-viewport-changed(self.content-y / 1px);
                 }
                 for row in root.grid-window-rows : Rectangle {
-                    y: (row.row-index - root.grid-window-start) * 312px;
+                    y: row.row-index * 312px;
                     width: parent.width; height: 312px;
                     // 居中：行内左右留白随列数与窗口宽计算
                     property <length> row-margin: Math.max(0px, (parent.width - (root.grid-cols * (Theme.grid-card-w + 12px) - 12px)) / 2);

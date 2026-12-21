@@ -148,7 +148,12 @@ fn grid_window_start(total: i32, focus_row: i32) -> usize {
 static GRID_WINDOW_UPDATING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-fn apply_grid_window(ui: &AppWindow, rows: &[LibraryGameRow], focus_row: i32) {
+fn apply_grid_window(
+    ui: &AppWindow,
+    rows: &[LibraryGameRow],
+    focus_row: i32,
+    scroll_to_focus: bool,
+) {
     use std::sync::atomic::Ordering;
     // 重入保护：set 模型会同步触发 content-y changed → 本函数；
     // 无此守卫会形成 apply → 重实例化 → changed → apply 的无限递归（栈溢出）
@@ -195,14 +200,7 @@ fn grid_window_start_is_always_in_bounds() {
 }
 
 /// 焦点行 / 滚动位置变化 → 重算窗口（仅 14 行模型重建，UI 线程 ~1ms）。
-fn grid_window_changed(ui: &AppWindow, focus_row: i32) {
-    use std::sync::atomic::Ordering;
-    if GRID_WINDOW_UPDATING.load(Ordering::SeqCst) {
-        return;
-    }
-    let rows = FULL_GRID_ROWS.with(|mirror| mirror.borrow().clone());
-    apply_grid_window(ui, &rows, focus_row);
-}
+
 
 /// 把扁平条目按每行 cols 个分块（列数随窗口宽度自适应）。
 fn chunk_rows_n(items: Vec<LibraryGame>, cols: usize) -> Vec<LibraryGameRow> {
@@ -392,7 +390,7 @@ fn refresh_library(
             let game_rows = chunk_rows_n(items.clone(), cols);
             GRID_FLAT.with(|mirror| *mirror.borrow_mut() = items);
             ui.set_grid_total_rows(game_rows.len() as i32);
-            apply_grid_window(&ui, &game_rows, focus_row);
+            apply_grid_window(&ui, &game_rows, focus_row, false);
             FULL_GRID_ROWS.with(|mirror| *mirror.borrow_mut() = game_rows);
             ui.set_recent_games(ModelRc::new(VecModel::from(recent_items.clone())));
             PUBLISHED_RECENT.with(|mirror| *mirror.borrow_mut() = recent_items);
@@ -971,7 +969,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else {
                     (ui.get_grid_window_start() + 2).min(flat.len() as i32 - 1)
                 };
-                apply_grid_window(&ui, &rows, focus_row);
+                apply_grid_window(&ui, &rows, focus_row, false);
                 FULL_GRID_ROWS.with(|mirror| *mirror.borrow_mut() = rows);
             }
         }
@@ -981,7 +979,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_handle = ui.as_weak();
         move |row| {
             if let Some(ui) = ui_handle.upgrade() {
-                grid_window_changed(&ui, row);
+                let rows = FULL_GRID_ROWS.with(|mirror| mirror.borrow().clone());
+                apply_grid_window(&ui, &rows, row, true);
             }
         }
     });
@@ -990,7 +989,8 @@ fn main() -> Result<(), slint::PlatformError> {
         move |content_y| {
             if let Some(ui) = ui_handle.upgrade() {
                 let first_row = (content_y / 312.0).floor() as i32;
-                grid_window_changed(&ui, first_row);
+                let rows = FULL_GRID_ROWS.with(|mirror| mirror.borrow().clone());
+                apply_grid_window(&ui, &rows, first_row, false);
             }
         }
     });
