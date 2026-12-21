@@ -143,16 +143,36 @@ fn grid_window_start(total: i32, focus_row: i32) -> usize {
     (focus_row - 2).clamp(0, max_start) as usize
 }
 
+static GRID_WINDOW_UPDATING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn apply_grid_window(ui: &AppWindow, rows: &[LibraryGameRow], focus_row: i32) {
+    use std::sync::atomic::Ordering;
+    // 重入保护：set 模型会同步触发 content-y changed → 本函数；
+    // 无此守卫会形成 apply → 重实例化 → changed → apply 的无限递归（栈溢出）
+    if GRID_WINDOW_UPDATING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let total = rows.len() as i32;
     let start = grid_window_start(total, focus_row);
     let end = (start + GRID_WINDOW_ROWS).min(total as usize);
-    ui.set_grid_window_start(start as i32);
-    let window: Vec<LibraryGameRow> = rows
-        .get(start..end)
-        .unwrap_or(&[])
-        .to_vec();
-    ui.set_grid_window_rows(ModelRc::new(VecModel::from(window)));
+    let window: Vec<LibraryGameRow> = rows.get(start..end).unwrap_or(&[]).to_vec();
+
+    // 内容与当前窗口一致时跳过模型替换（换模型 = 全部卡片重实例化）
+    let current: Vec<String> = (0..ui.get_grid_window_rows().row_count())
+        .filter_map(|i| ui.get_grid_window_rows().row_data(i))
+        .map(|row| row.games.iter().map(|g| g.game_id.as_str().to_owned()).collect::<Vec<_>>())
+        .flatten()
+        .collect();
+    let next: Vec<String> = window
+        .iter()
+        .flat_map(|row| row.games.iter().map(|g| g.game_id.as_str().to_owned()))
+        .collect();
+    if current != next {
+        ui.set_grid_window_start(start as i32);
+        ui.set_grid_window_rows(ModelRc::new(VecModel::from(window)));
+    }
+    GRID_WINDOW_UPDATING.store(false, Ordering::SeqCst);
 }
 
 #[test]
@@ -174,6 +194,10 @@ fn grid_window_start_is_always_in_bounds() {
 
 /// 焦点行 / 滚动位置变化 → 重算窗口（仅 14 行模型重建，UI 线程 ~1ms）。
 fn grid_window_changed(ui: &AppWindow, focus_row: i32) {
+    use std::sync::atomic::Ordering;
+    if GRID_WINDOW_UPDATING.load(Ordering::SeqCst) {
+        return;
+    }
     let rows = FULL_GRID_ROWS.with(|mirror| mirror.borrow().clone());
     apply_grid_window(ui, &rows, focus_row);
 }
