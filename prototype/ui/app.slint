@@ -338,6 +338,9 @@ component SettingsRow inherits Rectangle {
 export component AppWindow inherits Window {
     preferred-width: 1280px;
     preferred-height: 720px;
+    min-width: 1000px;
+    min-height: 620px;
+    changed width => { root.grid-rechunk(self.width / 1px); }
     title: "RetroBox";
     background: Theme.bg-canvas;
     forward-focus: keyboard-focus;
@@ -364,9 +367,11 @@ export component AppWindow inherits Window {
     in-out property <[LibraryGame]> library-games: [];
     in-out property <[LibraryGameRow]> grid-window-rows: [];
     in property <int> grid-total-rows: 0;
+    in-out property <int> grid-cols: 5;
     in-out property <int> grid-window-start: 0;
     in-out property <length> grid-content-y: 0px;
     callback grid-viewport-changed(float);
+    callback grid-rechunk(float);
     callback grid-focus-row(int);
     // 焦点/滚动统一请求 Rust 重算窗口（窗口模型仅 14 行，实例化恒定小开销）
     function apply-grid-window(row: int) {
@@ -572,7 +577,7 @@ export component AppWindow inherits Window {
             activate-tertiary(ui-zone, ui-index);
         }
         if (current-page == "library" || current-page == "favorites") && ui-zone == 2 {
-            apply-grid-window(Math.floor(ui-index / 5));
+            apply-grid-window(Math.floor(ui-index / root.grid-cols));
         }
     }
     pure function zone-max() -> int {
@@ -825,17 +830,25 @@ export component AppWindow inherits Window {
         clip: true;
 
 
-        // ── 首页 ──
+        // ── 首页（内容超出时可垂直滚动） ──
         if current-page == "home" : Rectangle {
             x: 32px; y: 8px; width: parent.width - 64px; height: parent.height - 8px;
             background: transparent;
 
+            Flickable {
+                width: parent.width; height: parent.height;
+                content-height: 620px;
+
             Text { x: 0; y: 6px; text: tx("Recently Played", "最近游玩"); color: Theme.text-primary; font-size: 18px; font-weight: 800; letter-spacing: 1px; }
 
-            // 轮播卡片行
+            // 轮播卡片行（水平滚动）
+            Flickable {
+                x: 0; y: 38px; width: parent.width; height: 306px;
+                content-width: Math.max(parent.width, recent-games.length * (Theme.grid-card-w + 14px));
+
             for game[i] in root.recent-games : Rectangle {
                 x: i * (Theme.grid-card-w + 14px);
-                y: 38px;
+                y: 0px;
                 width: Theme.grid-card-w; height: 296px;
                 property <bool> is-focused: ui-zone == 1 && ui-index == i;
                 GameCard {
@@ -850,6 +863,8 @@ export component AppWindow inherits Window {
                 x: 0; y: 120px;
                 text: tx("Your library is empty. Scan a ROM folder to get started.", "游戏库为空，扫描一个 ROM 文件夹开始。");
                 color: Theme.text-secondary; font-size: Theme.font-body;
+            }
+
             }
 
             // 焦点联动 Hero 信息区
@@ -877,8 +892,11 @@ export component AppWindow inherits Window {
             }
 
             Text { x: 0; y: 492px; text: tx("By Platform", "按平台进入"); color: Theme.text-primary; font-size: 16px; font-weight: 800; }
+            Flickable {
+                x: 0; y: 522px; width: parent.width; height: 96px;
+                content-width: Math.max(parent.width, platform-cards.length * 276px);
             for card[i] in root.platform-cards : Rectangle {
-                x: i * (262px + 14px); y: 522px;
+                x: i * (262px + 14px); y: 0px;
                 width: 262px; height: 86px;
                 border-radius: Theme.radius-card;
                 background: ui-zone == 3 && ui-index == i ? Theme.bg-surface-hover : Theme.bg-surface;
@@ -902,6 +920,8 @@ export component AppWindow inherits Window {
                 Text { x: 76px; y: 46px; text: card.count + tx(" games", " 款游戏"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
                 TouchArea { clicked => { root.set-library-platform(card.id); root.navigate("library"); ui-zone = 2; ui-index = 0; } mouse-cursor: pointer; }
             }
+            }
+        }
         }
 
         // ── 游戏库 / 收藏 ──
@@ -967,11 +987,13 @@ export component AppWindow inherits Window {
                 for row in root.grid-window-rows : Rectangle {
                     y: (row.row-index - root.grid-window-start) * 312px;
                     width: parent.width; height: 312px;
+                    // 居中：行内左右留白随列数与窗口宽计算
+                    property <length> row-margin: Math.max(0px, (parent.width - (root.grid-cols * (Theme.grid-card-w + 12px) - 12px)) / 2);
                     for game[i] in row.games : GameCard {
-                        x: i * (Theme.grid-card-w + 12px);
+                        x: row-margin + i * (Theme.grid-card-w + 12px);
                         title: game.title; platform: game.platform; art-color: game.art-color;
                         cover: game.cover; favorite: game.favorite;
-                        focused: ui-zone == 2 && ui-index == row.row-index * 5 + i;
+                        focused: ui-zone == 2 && ui-index == row.row-index * root.grid-cols + i;
                         clicked => { root.launch-library-game(game.game-id); }
                         favorite-clicked => { root.toggle-library-favorite(game.game-id); }
                     }

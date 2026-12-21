@@ -125,6 +125,8 @@ fn recent_save_counts(
 /// 封面到达时按 game_id 增量更新单行，避免全量重建模型卡顿 UI。
 /// 仅在 UI 线程访问（drain 与 refresh 都在 UI 线程），故用 thread_local。
 thread_local! {
+    static GRID_FLAT: std::cell::RefCell<Vec<LibraryGame>> =
+        std::cell::RefCell::new(Vec::new());
     static FULL_GRID_ROWS: std::cell::RefCell<Vec<LibraryGameRow>> =
         std::cell::RefCell::new(Vec::new());
     static PUBLISHED_RECENT: std::cell::RefCell<Vec<LibraryGame>> =
@@ -202,16 +204,21 @@ fn grid_window_changed(ui: &AppWindow, focus_row: i32) {
     apply_grid_window(ui, &rows, focus_row);
 }
 
-/// 把扁平条目按每行 5 个分块（与 slint 网格列数一致）。
-fn chunk_rows(items: Vec<LibraryGame>) -> Vec<LibraryGameRow> {
+/// 把扁平条目按每行 cols 个分块（列数随窗口宽度自适应）。
+fn chunk_rows_n(items: Vec<LibraryGame>, cols: usize) -> Vec<LibraryGameRow> {
+    let cols = cols.max(1);
     items
-        .chunks(5)
+        .chunks(cols)
         .enumerate()
         .map(|(row_index, chunk)| LibraryGameRow {
             row_index: row_index as i32,
             games: ModelRc::new(VecModel::from(chunk.to_vec())),
         })
         .collect()
+}
+
+fn chunk_rows(items: Vec<LibraryGame>) -> Vec<LibraryGameRow> {
+    chunk_rows_n(items, 5)
 }
 
 static REFRESH_IN_FLIGHT: std::sync::atomic::AtomicBool =
@@ -381,7 +388,9 @@ fn refresh_library(
             }
             let items: Vec<LibraryGame> = rows.iter().map(to_item).collect();
             let recent_items: Vec<LibraryGame> = recent_rows.iter().map(to_item).collect();
-            let game_rows = chunk_rows(items);
+            let cols = ui.get_grid_cols().max(1) as usize;
+            let game_rows = chunk_rows_n(items.clone(), cols);
+            GRID_FLAT.with(|mirror| *mirror.borrow_mut() = items);
             ui.set_grid_total_rows(game_rows.len() as i32);
             apply_grid_window(&ui, &game_rows, focus_row);
             FULL_GRID_ROWS.with(|mirror| *mirror.borrow_mut() = game_rows);
@@ -941,6 +950,29 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = ui_handle.upgrade() {
                 ui.set_library_query(query.clone());
                 refresh_library(&ui, &library, &engine, query.as_str());
+            }
+        }
+    });
+
+    ui.on_grid_rechunk({
+        let ui_handle = ui.as_weak();
+        move |width| {
+            if let Some(ui) = ui_handle.upgrade() {
+                let cols = ((width - 64.0 + 12.0) / 224.0).floor().clamp(3.0, 12.0) as i32;
+                if ui.get_grid_cols() == cols {
+                    return;
+                }
+                ui.set_grid_cols(cols);
+                let flat = GRID_FLAT.with(|mirror| mirror.borrow().clone());
+                let rows = chunk_rows_n(flat.clone(), cols as usize);
+                ui.set_grid_total_rows(rows.len() as i32);
+                let focus_row = if flat.is_empty() {
+                    0
+                } else {
+                    (ui.get_grid_window_start() + 2).min(flat.len() as i32 - 1)
+                };
+                apply_grid_window(&ui, &rows, focus_row);
+                FULL_GRID_ROWS.with(|mirror| *mirror.borrow_mut() = rows);
             }
         }
     });
