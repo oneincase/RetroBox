@@ -1,4 +1,4 @@
-import { Button, ScrollView, LineEdit } from "std-widgets.slint";
+import { Button, ScrollView, LineEdit, ListView } from "std-widgets.slint";
 
 // ───────────────────────── 数据模型（Rust 同步填充） ─────────────────────────
 
@@ -11,6 +11,11 @@ export struct LibraryGame {
     favorite: bool,
     last-played-at: int,   // unix 秒；0 = 从未游玩
     save-count: int,       // 真实探测的本机即时存档数（槽位 1-3 + 自动存档）
+}
+
+export struct LibraryGameRow {
+    row-index: int,
+    games: [LibraryGame],
 }
 
 export struct PlatformChip {
@@ -346,6 +351,17 @@ export component AppWindow inherits Window {
     in-out property <string> current-game-platform: "";
     in-out property <string> library-query: "";
     in-out property <[LibraryGame]> library-games: [];
+    in-out property <[LibraryGameRow]> grid-window-rows: [];
+    in property <int> grid-total-rows: 0;
+    in-out property <int> grid-window-start: 0;
+    in-out property <length> grid-content-y: 0px;
+    callback grid-viewport-changed(float);
+    callback grid-focus-row(int);
+    // 焦点/滚动统一请求 Rust 重算窗口（窗口模型仅 14 行，实例化恒定小开销）
+    function apply-grid-window(row: int) {
+        grid-request-window(row);
+    }
+    callback grid-request-window(int);
     in-out property <[LibraryGame]> recent-games: [];
     in-out property <[PlatformCard]> platform-cards: [];
     in-out property <[PlatformChip]> platform-chips: [];
@@ -542,6 +558,9 @@ export component AppWindow inherits Window {
             activate-secondary(ui-zone, ui-index);
         } else if (action == "tertiary") {
             activate-tertiary(ui-zone, ui-index);
+        }
+        if (current-page == "library" || current-page == "favorites") && ui-zone == 2 {
+            apply-grid-window(Math.floor(ui-index / 5));
         }
     }
     pure function zone-max() -> int {
@@ -923,31 +942,36 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // 全宽网格
+            // 全宽网格：窗口化虚拟滚动（仅实例化视口±2行；焦点/滚动自动补窗）
             Flickable {
                 y: current-page == "library" ? 66px : 10px;
                 width: parent.width; height: parent.height - self.y;
-                content-height: 312px * Math.max(1, Math.ceil((library-games.length + grid-cols() - 1) / grid-cols()));
-                // 焦点行自动滚入视口
-                content-y: grid-viewport-y(self.height);
-                for game[i] in root.library-games : GameCard {
-                    x: Math.mod(i, grid-cols()) * (Theme.grid-card-w + 12px);
-                    y: Math.floor(i / grid-cols()) * 312px;
-                    title: game.title; platform: game.platform; art-color: game.art-color;
-                    cover: game.cover; favorite: game.favorite;
-                    focused: ui-zone == 2 && ui-index == i;
-                    clicked => { root.launch-library-game(game.game-id); }
-                    favorite-clicked => { root.toggle-library-favorite(game.game-id); }
+                content-height: grid-total-rows * 312px;
+                content-y: grid-content-y;
+                changed content-y => {
+                    root.grid-viewport-changed(self.content-y / 1px);
+                }
+                for row in root.grid-window-rows : Rectangle {
+                    y: (row.row-index - root.grid-window-start) * 312px;
+                    width: parent.width; height: 312px;
+                    for game[i] in row.games : GameCard {
+                        x: i * (Theme.grid-card-w + 12px);
+                        title: game.title; platform: game.platform; art-color: game.art-color;
+                        cover: game.cover; favorite: game.favorite;
+                        focused: ui-zone == 2 && ui-index == row.row-index * 5 + i;
+                        clicked => { root.launch-library-game(game.game-id); }
+                        favorite-clicked => { root.toggle-library-favorite(game.game-id); }
+                    }
                 }
             }
-            if library-games.length == 0 && current-page == "favorites" : Rectangle {
+            if grid-total-rows == 0 && current-page == "favorites" : Rectangle {
                 x: 0; y: 40px; width: parent.width; height: 200px; background: transparent;
                 Text { y: 30px; width: parent.width; text: tx("No favorites yet", "还没有收藏的游戏"); color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; horizontal-alignment: center; }
                 Text { y: 90px; width: parent.width; text: tx("Press Y on any game to add it here.", "在任意游戏上按 Y 即可收藏到这里。"); color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center; }
                 PillButton { y: 130px; x: (parent.width - 200px)/2; label: "[A] " + tx("Browse library", "去游戏库逛逛"); accent: true; width: 200px;
                     clicked => { root.navigate("library"); } }
             }
-            if library-games.length == 0 && current-page == "library" : Text {
+            if grid-total-rows == 0 && current-page == "library" : Text {
                 x: 0; y: 60px; width: parent.width;
                 text: tx("No games here yet. Scan a ROM folder from the Menu.", "这里还没有游戏，用 Menu 菜单扫描 ROM 文件夹。");
                 color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center;
@@ -1303,16 +1327,6 @@ export component AppWindow inherits Window {
     }
 
     // ── 纯函数工具 ──
-    pure function grid-cols() -> int {
-        return Math.max(3, Math.floor((root.width - 64px + 12px) / (Theme.grid-card-w + 12px)));
-    }
-    pure function grid-viewport-y(visible: length) -> length {
-        let row = Math.floor(ui-index / grid-cols());
-        let content = 312px * Math.max(1, Math.ceil((library-games.length + grid-cols() - 1) / grid-cols()));
-        let target = row * 312px - (visible - 296px) / 2;
-        let max-scroll = Math.max(0, content - visible);
-        return Math.max(0px, Math.min(target, max-scroll));
-    }
     pure function chip-viewport-x() -> length {
         let target = ui-index * 108px - 300px;
         return Math.max(0px, Math.min(target, platform-chips.length * 108px + 128px - 0px));

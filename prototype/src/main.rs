@@ -24,9 +24,9 @@ use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecMode
 use std::{
     cell::RefCell,
     env,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use sync::{
@@ -105,10 +105,93 @@ fn recent_save_counts(
 /// 封面到达时按 game_id 增量更新单行，避免全量重建模型卡顿 UI。
 /// 仅在 UI 线程访问（drain 与 refresh 都在 UI 线程），故用 thread_local。
 thread_local! {
-    static PUBLISHED_LIBRARY: std::cell::RefCell<Vec<LibraryGame>> =
+    static FULL_GRID_ROWS: std::cell::RefCell<Vec<LibraryGameRow>> =
         std::cell::RefCell::new(Vec::new());
     static PUBLISHED_RECENT: std::cell::RefCell<Vec<LibraryGame>> =
         std::cell::RefCell::new(Vec::new());
+}
+
+const GRID_WINDOW_ROWS: usize = 14;
+
+/// 计算并应用可见行窗口（绝对定位，窗口滑动无跳变）。
+fn apply_grid_window(ui: &AppWindow, rows: &[LibraryGameRow], focus_row: i32) {
+    let total = rows.len() as i32;
+    let max_start = (total - GRID_WINDOW_ROWS as i32).max(0);
+    let start = focus_row.clamp(0, max_start.max(0) - 2).max(0).min(max_start);
+    let start = if total <= GRID_WINDOW_ROWS as i32 { 0 } else { start };
+    let end = (start + GRID_WINDOW_ROWS as i32).min(total);
+    ui.set_grid_window_start(start);
+    let window: Vec<LibraryGameRow> = rows
+        .get(start as usize..end as usize)
+        .unwrap_or(&[])
+        .to_vec();
+    ui.set_grid_window_rows(ModelRc::new(VecModel::from(window)));
+}
+
+/// 焦点行 / 滚动位置变化 → 重算窗口（仅 14 行模型重建，UI 线程 ~1ms）。
+fn grid_window_changed(ui: &AppWindow, focus_row: i32) {
+    let rows = FULL_GRID_ROWS.with(|mirror| mirror.borrow().clone());
+    apply_grid_window(ui, &rows, focus_row);
+}
+
+/// 把扁平条目按每行 5 个分块（与 slint 网格列数一致）。
+fn chunk_rows(items: Vec<LibraryGame>) -> Vec<LibraryGameRow> {
+    items
+        .chunks(5)
+        .enumerate()
+        .map(|(row_index, chunk)| LibraryGameRow {
+            row_index: row_index as i32,
+            games: ModelRc::new(VecModel::from(chunk.to_vec())),
+        })
+        .collect()
+}
+
+static REFRESH_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static REFRESH_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 封面解码缓存：按路径复用已解码缓冲（与 UI 模型共享同一份像素，无额外内存）。
+static COVER_BUFFER_CACHE: OnceLock<Mutex<std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>>> =
+    OnceLock::new();
+fn cover_cache() -> &'static Mutex<std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>> {
+    COVER_BUFFER_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 单行数据（后台线程解码产物，SharedPixelBuffer 可跨线程）。
+struct GameRowData {
+    game_id: String,
+    title: String,
+    platform: String,
+    rgb: [u8; 3],
+    buffer: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    favorite: bool,
+    last_played_at: i32,
+    save_count: i32,
+}
+
+/// 解码封面并在后台线程缩放到 320 宽，带全局缓存（同路径只解码一次）。
+fn decode_cover_buffer(path: Option<&Path>) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+    use image::GenericImageView;
+    let path = path?;
+    let key = path.to_string_lossy().into_owned();
+    if let Some(buffer) = cover_cache().lock().unwrap().get(&key) {
+        return Some(buffer.clone());
+    }
+    let img = image::open(path).ok()?;
+    let img = if img.width() > 320 {
+        img.resize(320, u32::MAX, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgba = img.to_rgba8();
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(rgba.width(), rgba.height());
+    buffer.make_mut_bytes().copy_from_slice(rgba.as_raw());
+    cover_cache()
+        .lock()
+        .unwrap()
+        .insert(key, buffer.clone());
+    Some(buffer)
 }
 
 fn refresh_library(
@@ -117,40 +200,140 @@ fn refresh_library(
     engine: &Arc<Mutex<Engine>>,
     query: &str,
 ) {
-    let library_guard = library.lock().unwrap();
-    let entries = library_guard.filter(
-        query,
-        Some(ui.get_library_platform().as_str()),
-        ui.get_library_favorites_only(),
-        false,
-    );
-    let recent = library_guard
-        .filter("", None, false, true)
-        .into_iter()
-        .take(6)
-        .collect::<Vec<_>>();
-    let all = library_guard.entries().to_vec();
-    drop(library_guard);
-    let save_counts = recent_save_counts(engine, &recent);
-    let games = library_items(&entries, &std::collections::HashMap::new());
-    let recent_items = library_items(&recent, &save_counts);
-    ui.set_library_games(ModelRc::new(VecModel::from(games.clone())));
-    ui.set_recent_games(ModelRc::new(VecModel::from(recent_items.clone())));
-    PUBLISHED_LIBRARY.with(|mirror| *mirror.borrow_mut() = games);
-    PUBLISHED_RECENT.with(|mirror| *mirror.borrow_mut() = recent_items);
-    // 首页“按平台进入”：真实平台与数量
-    let cards: Vec<PlatformCard> = platforms::PROFILES
-        .iter()
-        .filter_map(|profile| {
-            let count = all.iter().filter(|e| e.platform == profile.id).count() as i32;
-            (count > 0).then(|| PlatformCard {
-                id: profile.id.into(),
-                label: profile.display_name.into(),
-                count: count.into(),
-            })
-        })
-        .collect();
-    ui.set_platform_cards(ModelRc::new(VecModel::from(cards)));
+    use std::sync::atomic::Ordering;
+    if REFRESH_IN_FLIGHT.load(Ordering::SeqCst) {
+        REFRESH_PENDING.store(true, Ordering::SeqCst);
+        return;
+    }
+    REFRESH_IN_FLIGHT.store(true, Ordering::SeqCst);
+
+    // UI 属性只能在 UI 线程读取，取值后移交后台线程
+    let platform_filter = ui.get_library_platform().to_string();
+    let favorites_only = ui.get_library_favorites_only();
+    let query = query.to_owned();
+    let focus_row = if ui.get_current_page().as_str() == "library"
+        || ui.get_current_page().as_str() == "favorites"
+    {
+        ui.get_grid_window_start() + 2
+    } else {
+        0
+    };
+    let ui_handle = ui.as_weak();
+    let library = Arc::clone(library);
+    let engine = Arc::clone(engine);
+    std::thread::spawn(move || {
+        let build_started = std::time::Instant::now();
+        let (rows, recent_rows, cards) = {
+            let library_guard = library.lock().unwrap();
+            let entries =
+                library_guard.filter(&query, Some(&platform_filter), favorites_only, false);
+            let recent = library_guard
+                .filter("", None, false, true)
+                .into_iter()
+                .take(6)
+                .collect::<Vec<_>>();
+            let all = library_guard.entries().to_vec();
+            drop(library_guard);
+            let save_counts = recent_save_counts(&engine, &recent);
+            let to_row = |entry: &library::GameEntry, save_count: i32| {
+                let digest = entry.sha256.as_bytes();
+                GameRowData {
+                    game_id: entry.id.clone(),
+                    title: entry.title.clone(),
+                    platform: platforms::display_for(&entry.platform),
+                    rgb: [digest[0], digest[1], digest[2]],
+                    buffer: decode_cover_buffer(entry.cover_path.as_deref()),
+                    favorite: entry.favorite,
+                    last_played_at: entry.last_played_at as i32,
+                    save_count,
+                }
+            };
+            // 4 路并行解码（冷缓存约 5-7 秒，命中缓存后毫秒级；全程不碰 UI 线程）
+            let rows: Vec<GameRowData> = if entries.len() < 32 {
+                entries.iter().map(|e| to_row(e, 0)).collect()
+            } else {
+                use std::thread;
+                let chunk_size = entries.len().div_ceil(4);
+                thread::scope(|scope| {
+                    let handles: Vec<_> = entries
+                        .chunks(chunk_size)
+                        .map(|chunk| {
+                            scope
+                                .spawn(|| chunk.iter().map(|e| to_row(e, 0)).collect::<Vec<_>>())
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .flat_map(|handle| handle.join().unwrap())
+                        .collect()
+                })
+            };
+            let recent_rows: Vec<GameRowData> = recent
+                .iter()
+                .map(|e| {
+                    let count = save_counts.get(&e.id).copied().unwrap_or(0);
+                    to_row(e, count)
+                })
+                .collect();
+            let cards: Vec<PlatformCard> = platforms::PROFILES
+                .iter()
+                .filter_map(|profile| {
+                    let count = all.iter().filter(|e| e.platform == profile.id).count() as i32;
+                    (count > 0).then(|| PlatformCard {
+                        id: profile.id.into(),
+                        label: profile.display_name.into(),
+                        count: count.into(),
+                    })
+                })
+                .collect();
+            (rows, recent_rows, cards)
+        };
+        eprintln!(
+            "[nav-timing] background build done in {:?} ({} rows)",
+            build_started.elapsed(),
+            rows.len()
+        );
+        let _ = ui_handle.upgrade_in_event_loop(move |ui| {
+            let ui_started = std::time::Instant::now();
+            fn to_item(row: &GameRowData) -> LibraryGame {
+                LibraryGame {
+                    game_id: row.game_id.clone().into(),
+                    title: row.title.clone().into(),
+                    platform: row.platform.clone().into(),
+                    art_color: Color::from_rgb_u8(row.rgb[0], row.rgb[1], row.rgb[2]),
+                    cover: row
+                        .buffer
+                        .clone()
+                        .map(slint::Image::from_rgba8)
+                        .unwrap_or_default(),
+                    favorite: row.favorite,
+                    last_played_at: row.last_played_at,
+                    save_count: row.save_count,
+                }
+            }
+            let items: Vec<LibraryGame> = rows.iter().map(to_item).collect();
+            let recent_items: Vec<LibraryGame> = recent_rows.iter().map(to_item).collect();
+            let game_rows = chunk_rows(items);
+            ui.set_grid_total_rows(game_rows.len() as i32);
+            apply_grid_window(&ui, &game_rows, focus_row);
+            FULL_GRID_ROWS.with(|mirror| *mirror.borrow_mut() = game_rows);
+            ui.set_recent_games(ModelRc::new(VecModel::from(recent_items.clone())));
+            PUBLISHED_RECENT.with(|mirror| *mirror.borrow_mut() = recent_items);
+            ui.set_platform_cards(ModelRc::new(VecModel::from(cards)));
+            eprintln!(
+                "[nav-timing] ui apply cost {:?}",
+                ui_started.elapsed()
+            );
+            use std::sync::atomic::Ordering;
+            REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
+            // 进行中又有新请求（如封面批量到达）：UI 线程补跑一次
+            if REFRESH_PENDING.swap(false, Ordering::SeqCst) {
+                let library = Arc::clone(&library);
+                let engine = Arc::clone(&engine);
+                refresh_library(&ui, &library, &engine, &ui.get_library_query());
+            }
+        });
+    });
 }
 
 /// 单行增量更新：封面/标题到达时只替换受影响的一行（UI 线程 ~1ms）。
@@ -176,9 +359,41 @@ fn apply_metadata_to_models(
             model.set_row_data(index, row);
         }
     };
-    PUBLISHED_LIBRARY.with(|mirror| {
-        let library_model = ui.get_library_games();
-        update_row(&library_model, &mut mirror.borrow_mut());
+    FULL_GRID_ROWS.with(|full| {
+        let rows_model = ui.get_grid_window_rows();
+        let mut rows_mirror = full.borrow().clone();
+        let window_start = ui.get_grid_window_start();
+        if let Some(index) = rows_mirror
+            .iter()
+            .position(|row| row.games.iter().any(|item| item.game_id.as_str() == game_id))
+        {
+            let mut row = rows_mirror[index].clone();
+            let model = row.games.clone();
+            let mut games: Vec<LibraryGame> = (0..model.row_count())
+                .filter_map(|i| model.row_data(i))
+                .collect();
+            if let Some(game_index) = games
+                .iter()
+                .position(|item| item.game_id.as_str() == game_id)
+            {
+                let mut game = games[game_index].clone();
+                if let Some(new_title) = title {
+                    game.title = new_title.clone().into();
+                }
+                if let Some(path) = cover_path {
+                    game.cover = Image::load_from_path(path).unwrap_or_default();
+                }
+                games[game_index] = game;
+                row.games = ModelRc::new(VecModel::from(games));
+                rows_mirror[index] = row.clone();
+                // 行在当前窗口内 → 增量刷新该行
+                let window_start_us = window_start.max(0) as usize;
+                if (index as usize) >= window_start_us && (index as usize) < window_start_us + GRID_WINDOW_ROWS {
+                    rows_model.set_row_data(index as usize - window_start_us, row);
+                }
+            }
+        }
+        *full.borrow_mut() = rows_mirror;
     });
     PUBLISHED_RECENT.with(|mirror| {
         let recent_model = ui.get_recent_games();
@@ -435,9 +650,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     _ => {}
                 }
-                ui.set_current_page(page);
+                let nav_started = std::time::Instant::now();
+                ui.set_current_page(page.clone());
                 ui.set_pause_open(false);
                 refresh_library(&ui, &library, &engine, &ui.get_library_query());
+                eprintln!("[nav-timing] navigate to {page} handler cost {:?}", nav_started.elapsed());
             }
         }
     });
@@ -648,6 +865,24 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    ui.on_grid_focus_row({
+        let ui_handle = ui.as_weak();
+        move |row| {
+            if let Some(ui) = ui_handle.upgrade() {
+                grid_window_changed(&ui, row);
+            }
+        }
+    });
+    ui.on_grid_viewport_changed({
+        let ui_handle = ui.as_weak();
+        move |content_y| {
+            if let Some(ui) = ui_handle.upgrade() {
+                let first_row = (content_y / 312.0).floor() as i32;
+                grid_window_changed(&ui, first_row);
+            }
+        }
+    });
+
     ui.on_set_library_platform({
         let ui_handle = ui.as_weak();
         let library = Arc::clone(&library);
@@ -829,6 +1064,18 @@ fn main() -> Result<(), slint::PlatformError> {
                 for action in actions {
                     ui.invoke_ui_action(action.into());
                 }
+            }
+            if std::env::var("RETROBOX_UI_AUTO_CYCLE").as_deref() == Ok("1")
+                && frame % 300 == 0
+            {
+                let next = match ui.get_current_page().as_str() {
+                    "home" => "library",
+                    "library" => "favorites",
+                    "favorites" => "settings",
+                    _ => "home",
+                };
+                eprintln!("[nav-timing] auto-cycle -> {next}");
+                ui.invoke_navigate(next.into());
             }
             if frame % 64 == 0 {
                 // 每秒：时钟 / 手柄连接状态 / 相对时间基准
