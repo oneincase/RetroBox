@@ -38,6 +38,17 @@ slint::include_modules!();
 
 type Engine = SyncEngine<Box<dyn SyncProvider + Send + Sync>>;
 
+static LOAD_ERROR_SINCE: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+
+/// 显示启动失败横幅（3 秒后由定时器自动清除）。
+fn show_load_error(ui: &AppWindow, text: &str) {
+    show_load_error(&ui, &text);
+    *LOAD_ERROR_SINCE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap() = Some(std::time::Instant::now());
+}
+
 /// 启动失败的可读文案：文件不存在给出明确指引，其余透出核心错误。
 fn launch_error_text(error: &str) -> String {
     if error.contains("No such file or directory") {
@@ -812,7 +823,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_current_page("playing".into());
                 } else if let Err(error) = result {
                     let text = launch_error_text(&error.to_string());
-                    ui.set_load_error(text.into());
+                    show_load_error(&ui, &text);
                     ui.set_library_status(format!("Load failed: {error}").into());
                 }
             }
@@ -995,7 +1006,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 } else if let (Some(ui), Err(error)) = (ui_handle.upgrade(), load_result) {
                     let text = launch_error_text(&error);
-                    ui.set_load_error(text.into());
+                    show_load_error(&ui, &text);
                     ui.set_library_status(format!("Load failed: {error}").into());
                 }
             }

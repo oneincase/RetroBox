@@ -255,20 +255,31 @@ component HeaderPill inherits Rectangle {
     in property <bool> active: false;
     in property <bool> focused: false;
     callback clicked;
-    width: 110px;
-    HorizontalLayout { alignment: center;
-        Rectangle { width: parent.height - 12px; height: parent.height - 12px; border-radius: 9999px; background: root.active ? Theme.accent : transparent;
-            Text { text: root.active ? "●" : ""; color: white; font-size: 8px; horizontal-alignment: center; vertical-alignment: center; }
-        }
-        Text { text: root.label; color: root.active ? Theme.text-primary : Theme.text-secondary; font-size: Theme.font-body; font-weight: 600; vertical-alignment: center; }
-        Rectangle { width: 6px; }
-    }
-    background: root.active ? Theme.bg-surface-hover : root.focused ? Theme.bg-surface-hover : transparent;
+    width: 110px; height: 32px;
     border-radius: Theme.radius-chip;
-    border-width: 2px; border-color: root.focused ? Theme.focus-ring : transparent;
+    // 选中 = 亮白胶囊 + 深色文字 + 红点；未选中 = 透明底 + 次级文字
+    background: root.active ? Theme.focus-ring : root.focused ? Theme.bg-surface-hover : Theme.bg-surface;
+    border-width: 1px; border-color: root.focused && !root.active ? Theme.focus-ring : Theme.border-subtle;
     drop-shadow-blur: root.focused ? 18px : 0;
     drop-shadow-color: root.focused ? #FFFFFF47 : transparent;
     animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    // 红点绝对定位，垂直居中
+    Rectangle {
+        x: 14px; y: (parent.height - 8px)/2; width: 8px; height: 8px;
+        border-radius: 9999px; background: Theme.accent;
+        visible: root.active;
+    }
+    Text {
+        x: root.active ? 28px : 0;
+        width: parent.width - (root.active ? 28px : 0px);
+        height: parent.height;
+        text: root.label;
+        color: root.active ? #0A0E18 : Theme.text-secondary;
+        font-size: Theme.font-body;
+        font-weight: 600;
+        horizontal-alignment: root.active ? TextHorizontalAlignment.left : center;
+        vertical-alignment: center;
+    }
     TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 
@@ -762,8 +773,8 @@ export component AppWindow inherits Window {
                     Text { text: "LB"; color: ui-zone == 0 && !drawer-open ? Theme.focus-ring : Theme.text-tertiary; font-size: Theme.font-meta; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 HeaderPill { label: tx("Home", "首页"); active: current-page == "home"; focused: ui-zone == 0 && !drawer-open && ui-index == 0; clicked => { root.navigate("home"); } }
-                HeaderPill { label: tx("Library", "游戏库"); active: current-page == "library" || current-page == "favorites"; focused: ui-zone == 0 && !drawer-open && ui-index == 1; clicked => { root.navigate("library"); } }
-                HeaderPill { label: tx("Favorites", "收藏"); active: false; focused: ui-zone == 0 && !drawer-open && ui-index == 2; clicked => { root.navigate("favorites"); } }
+                HeaderPill { label: tx("Library", "游戏库"); active: current-page == "library"; focused: ui-zone == 0 && !drawer-open && ui-index == 1; clicked => { root.navigate("library"); } }
+                HeaderPill { label: tx("Favorites", "收藏"); active: current-page == "favorites"; focused: ui-zone == 0 && !drawer-open && ui-index == 2; clicked => { root.navigate("favorites"); } }
                 Rectangle { width: 30px;
                     Text { text: "RB"; color: ui-zone == 0 && !drawer-open ? Theme.focus-ring : Theme.text-tertiary; font-size: Theme.font-meta; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                 }
@@ -1022,7 +1033,12 @@ export component AppWindow inherits Window {
 
             Text { x: 0; y: 6px; text: tx("Settings", "设置"); color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; }
 
-            // 左侧分类导航（26%）
+            // 双栏布局：结构化保证左右顶对齐（不再依赖手工坐标）
+            HorizontalLayout {
+                y: 60px; width: parent.width; height: parent.height - 60px; spacing: 24px;
+                VerticalLayout {
+                    width: parent.width * 0.26;
+                    alignment: start; spacing: 10px;
             for cat[i] in [
                 { label: tx("General & Language", "常规与语言") },
                 { label: tx("Library & ROM", "游戏库与 ROM") },
@@ -1031,8 +1047,7 @@ export component AppWindow inherits Window {
                 { label: tx("BIOS & Firmware", "BIOS 与固件") },
                 { label: tx("Controller & Keys", "手柄与按键") },
             ] : Rectangle {
-                x: 0; y: 60px + i * 66px;
-                width: parent.width * 0.26; height: 56px;
+                height: 56px;
                 border-radius: 12px;
                 background: settings-category == i ? Theme.bg-surface-hover : Theme.bg-surface;
                 border-width: 2px;
@@ -1043,16 +1058,15 @@ export component AppWindow inherits Window {
                 Text { x: 18px; text: cat.label; color: settings-category == i ? Theme.text-primary : Theme.text-secondary; font-size: Theme.font-body; font-weight: 600; vertical-alignment: center; }
                 TouchArea { clicked => { settings-category = i; ui-zone = 1; ui-index = i; } mouse-cursor: pointer; }
             }
-
-            // 右侧详情区（74%），卡片宽度严格对齐
+                }
+            // 右侧详情区（74%）
             Rectangle {
-                x: parent.width * 0.26 + 24px; y: 60px;
-                width: parent.width * 0.74 - 24px; height: parent.height - 60px;
+                width: parent.width * 0.74 - 24px; height: parent.height;
                 background: transparent;
 
                 // 常规与语言
                 if settings-category == 0 : SettingsCard {
-                    card-height: parent.height - 60px;
+                    card-height: parent.height;
                     title: tx("General & Language", "常规与语言");
                     SettingsRow {
                         row-width: parent.width - 40px;
@@ -1066,7 +1080,7 @@ export component AppWindow inherits Window {
 
                 // 游戏库与 ROM
                 if settings-category == 1 : SettingsCard {
-                    card-height: parent.height - 60px;
+                    card-height: parent.height;
                     title: tx("Library & ROM", "游戏库与 ROM");
                     SettingsRow {
                         row-width: parent.width - 40px;
@@ -1089,7 +1103,7 @@ export component AppWindow inherits Window {
 
                 // 存档与云同步
                 if settings-category == 2 : SettingsCard {
-                    card-height: parent.height - 60px;
+                    card-height: parent.height;
                     title: tx("Saves & Cloud Sync", "存档与云同步");
                     SettingsRow {
                         row-width: parent.width - 40px;
@@ -1116,7 +1130,7 @@ export component AppWindow inherits Window {
 
                 // 局域网配对
                 if settings-category == 3 : SettingsCard {
-                    card-height: parent.height - 60px;
+                    card-height: parent.height;
                     title: tx("LAN Pairing", "局域网配对");
                     Text {
                         x: 20px; y: 64px; width: parent.width - 40px;
@@ -1183,7 +1197,7 @@ export component AppWindow inherits Window {
 
                 // BIOS 与固件
                 if settings-category == 4 : SettingsCard {
-                    card-height: parent.height - 60px;
+                    card-height: parent.height;
                     title: tx("BIOS & Firmware", "BIOS 与固件");
                     SettingsRow {
                         row-width: parent.width - 40px;
@@ -1217,7 +1231,7 @@ export component AppWindow inherits Window {
 
                 // 手柄与按键
                 if settings-category == 5 : SettingsCard {
-                    card-height: parent.height - 60px;
+                    card-height: parent.height;
                     title: tx("Controller & Keys", "手柄与按键");
                     SettingsRow {
                         row-width: parent.width - 40px;
@@ -1238,6 +1252,7 @@ export component AppWindow inherits Window {
                         Text { x: 16px; y: 192px; text: tx("Gamepad UI: D-pad/stick move · A confirm · B back · X/Y shortcuts · LB/RB pages · LT/RT platform · Start menu", "手柄界面：十字/摇杆移动 · A 确认 · B 返回 · X/Y 快捷 · LB/RB 切页 · LT/RT 平台 · Start 菜单"); color: Theme.text-secondary; font-size: Theme.font-small; wrap: word-wrap; }
                     }
                 }
+            }
             }
         }
 
