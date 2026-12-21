@@ -148,7 +148,7 @@ Emulator cores
 
 | 能力 | 当前状态 | 下一步 |
 |---|---|---|
-| Slint 双语界面 | 已完成原型 | 拆分为正式页面和组件文件 |
+| 界面 | Steam 大屏模式 v0.3 已落地（顶部导航/虚拟化网格/手柄焦点引擎/Menu 抽屉/错误横幅），Slint 单文件已超 1200 行 | 拆分为正式页面和组件文件；窗口自适应已支持（最小 1000×620） |
 | 本地存档 | 已完成原型 | 接入真实模拟器序列化接口 |
 | 冲突处理 | 已完成并有测试 | 增加多槽位和版本历史 |
 | 端到端加密 | 已完成原型 | 接入系统 Keychain/Keystore |
@@ -156,7 +156,7 @@ Emulator cores
 | 局域网配对 | 已实现本地配对码原型 | 接入系统安全存储、配对码过期和设备移除 UI |
 | 设备移除 | 尚未完成 | 增加本地配对记录删除和密钥轮换 |
 | Wi-Fi | 可使用局域网 WebDAV URL | 后续评估自动发现和点对点协议 |
-| 模拟器核心 | 八个平台已接入真实 Libretro 核心（NES/FCEUmm、NDS/melonDS、GB/GBC/Gambatte、GBA/mGBA、SNES/Snes9x、MD/Genesis Plus GX、PCE/Beetle PCE、街机/FBNeo+mame2003p 备选），平台差异收敛到 platforms.rs 档案表，已接 av_info 时序、RGB565/XRGB8888 帧格式、惰性核心加载、核心选项注册应答与日志接口；另有 ROM 扫描入库、动态游戏卡片、搜索、封面缓存、在线元数据队列、服务适配器、鉴权、限流、TTL 缓存、桌面/iOS 凭据存储和 Android Keystore JNI 桥接、macOS App 打包、平台识别、收藏/最近排序、动态主页、wgpu 视频上传、cpal 音频输出、运行循环、手柄轮询和即时存档读写 | 补 SRAM 电池存档（retro_get_memory）、macOS 签名/notarize、Android 真机自动化和 Rust 原生核心；项目 GPL-3.0 非商业定位下 Snes9x/GPGX/FBNeo/mame2003p 许可允许分发，商业发行需替换 |
+| 模拟器核心 | 八个平台已接入真实 Libretro 核心（NES/FCEUmm、NDS/melonDS、GB/GBC/Gambatte、GBA/mGBA、SNES/Snes9x、MD/Genesis Plus GX、PCE/Beetle PCE、街机/FBNeo+mame2003p 备选），平台差异收敛到 platforms.rs 档案表；启动急切加载全部核心（会话中途 dlopen 有 dyld 互插风险）；已接 av_info 时序、RGB565/XRGB8888 帧格式、核心选项注册应答与日志接口、SET_ROTATION 竖屏转正；另有 ROM 扫描入库、动态游戏卡片、搜索、封面缓存、全平台自动封面（MAME XML + No-Intro DAT 哈希匹配）、在线元数据队列、鉴权限流 TTL 缓存、桌面/iOS 凭据存储和 Android Keystore JNI 桥接、macOS App 打包、收藏/最近排序、动态主页、wgpu 视频上传、cpal 音频输出、运行循环、手柄轮询和即时存档读写 | 补 SRAM 电池存档（retro_get_memory）、macOS 签名/notarize、Android 真机自动化和 Rust 原生核心；GPL-3.0 非商业定位下 Snes9x/GPGX/FBNeo/mame2003p 许可允许分发，商业发行需替换 |
 
 ## 8. 发布前必须补齐的事项
 
