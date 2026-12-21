@@ -38,6 +38,15 @@ slint::include_modules!();
 
 type Engine = SyncEngine<Box<dyn SyncProvider + Send + Sync>>;
 
+/// 启动失败的可读文案：文件不存在给出明确指引，其余透出核心错误。
+fn launch_error_text(error: &str) -> String {
+    if error.contains("No such file or directory") {
+        "ROM 文件不存在，可能已被移动、删除或所在磁盘未挂载".to_owned()
+    } else {
+        error.to_owned()
+    }
+}
+
 fn status_name(status: SyncStatus) -> SharedString {
     status.as_str().into()
 }
@@ -493,14 +502,23 @@ fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, String>
 }
 
 fn seed_bundled_bios(destination: &std::path::Path) {
-    let Some(executable) = env::current_exe().ok() else {
-        return;
-    };
-    let source = executable
-        .parent()
-        .and_then(|path| path.parent())
-        .map(|path| path.join("Resources/bios"));
-    let Some(source) = source else { return };
+    // 源优先级：打包 App 的 Resources/bios → 开发仓 prototype/macos/freebios
+    // （cargo run 没有 Resources 目录，此前开发模式永远不播种，NDS 无法启动）
+    let mut source = None;
+    if let Ok(executable) = env::current_exe() {
+        let candidate = executable
+            .parent()
+            .and_then(|path| path.parent())
+            .map(|path| path.join("Resources/bios"));
+        if let Some(candidate) = candidate {
+            if candidate.exists() {
+                source = Some(candidate);
+            }
+        }
+    }
+    let source = source.unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("macos/freebios")
+    });
     for name in ["bios7.bin", "bios9.bin", "README.txt"] {
         let from = source.join(name);
         let to = destination.join(name);
@@ -621,15 +639,15 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = catalog.scan_and_upsert(path);
         let _ = catalog.mark_played(id);
     }
-    let chips: Vec<PlatformChip> = std::iter::once(PlatformChip {
-        id: "all".into(),
-        label: "".into(), // slint 侧按 id 渲染双语「全部」
-    })
-    .chain(platforms::PROFILES.iter().map(|profile| PlatformChip {
-        id: profile.id.into(),
-        label: profile.display_name.into(),
-    }))
-    .collect();
+    // 「全部」由 slint 静态芯片渲染，模型只含真实平台（此前空标签条目
+    // 会渲染出空白芯片）
+    let chips: Vec<PlatformChip> = platforms::PROFILES
+        .iter()
+        .map(|profile| PlatformChip {
+            id: profile.id.into(),
+            label: profile.display_name.into(),
+        })
+        .collect();
     ui.set_platform_chips(ModelRc::new(VecModel::from(chips)));
     ui.set_pairing_status(if store.get(pairing::KEY).ok().flatten().is_some() {
         "paired".into()
@@ -783,6 +801,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             if let Some(ui) = ui_handle.upgrade() {
                 if result.is_ok() {
+                    ui.set_load_error("".into());
                     ui.set_current_game_title(display_game_title(&path).into());
                     ui.set_current_game_platform(
                         platforms::display_for(&runtime.borrow().platform).into(),
@@ -792,6 +811,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_sync_status("idle".into());
                     ui.set_current_page("playing".into());
                 } else if let Err(error) = result {
+                    let text = launch_error_text(&error.to_string());
+                    ui.set_load_error(text.into());
                     ui.set_library_status(format!("Load failed: {error}").into());
                 }
             }
@@ -973,6 +994,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         ui.set_current_page("playing".into());
                     }
                 } else if let (Some(ui), Err(error)) = (ui_handle.upgrade(), load_result) {
+                    let text = launch_error_text(&error);
+                    ui.set_load_error(text.into());
                     ui.set_library_status(format!("Load failed: {error}").into());
                 }
             }

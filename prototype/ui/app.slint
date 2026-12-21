@@ -255,7 +255,7 @@ component HeaderPill inherits Rectangle {
     in property <bool> active: false;
     in property <bool> focused: false;
     callback clicked;
-    width: 108px;
+    width: 110px;
     HorizontalLayout { alignment: center;
         Rectangle { width: parent.height - 12px; height: parent.height - 12px; border-radius: 9999px; background: root.active ? Theme.accent : transparent;
             Text { text: root.active ? "●" : ""; color: white; font-size: 8px; horizontal-alignment: center; vertical-alignment: center; }
@@ -369,6 +369,7 @@ export component AppWindow inherits Window {
     in-out property <bool> library-favorites-only: false;
     in property <bool> scan-active: false;
     in property <string> cover-mode: "off";
+    in-out property <string> load-error: "";
     in property <int> scan-done: 0;
     in property <int> scan-total: 0;
     in property <bool> gamepad-connected: false;
@@ -732,21 +733,21 @@ export component AppWindow inherits Window {
         border-width: 0;
         Rectangle { y: 63px; width: parent.width; height: 1px; background: Theme.border-subtle; }
 
-        // 品牌区
-        HorizontalLayout {
-            x: 28px; y: 0; height: parent.height; width: 220px;
-            alignment: start; spacing: 8px;
-            Rectangle {
-                width: 34px; height: 34px; border-radius: 9px;
-                background: @linear-gradient(135deg, #FF455E 0%, #FF8A5E 100%);
-                Text { text: "R"; color: white; font-size: 19px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            Text { text: "RETROBOX"; color: Theme.text-primary; font-size: 17px; font-weight: 800; letter-spacing: 3px; vertical-alignment: center; }
+        // 品牌区（绝对定位保证竖直居中）
+        Rectangle {
+            x: 28px; y: (parent.height - 34px)/2; width: 34px; height: 34px; border-radius: 9px;
+            background: @linear-gradient(135deg, #FF455E 0%, #FF8A5E 100%);
+            Text { text: "R"; color: white; font-size: 19px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Text {
+            x: 72px; y: (parent.height - 24px)/2; height: 24px;
+            text: "RETROBOX"; color: Theme.text-primary; font-size: 17px; font-weight: 800;
+            letter-spacing: 3px; vertical-alignment: center;
         }
 
         // 一级导航胶囊（居中）
         header-focus := Rectangle {
-            x: (parent.width - 420px) / 2; y: 11px; width: 420px; height: 42px;
+            x: (parent.width - 426px) / 2; y: 11px; width: 426px; height: 42px;
             border-radius: Theme.radius-chip;
             background: Theme.bg-surface;
             border-width: 1px; border-color: ui-zone == 0 && !drawer-open ? Theme.focus-ring : Theme.border-subtle;
@@ -755,15 +756,15 @@ export component AppWindow inherits Window {
 
             HorizontalLayout {
                 x: 6px; y: 5px; width: parent.width - 12px; height: parent.height - 10px;
-                spacing: 6px;
+                spacing: 4px;
                 Rectangle {
-                    width: 34px;
+                    width: 30px;
                     Text { text: "LB"; color: ui-zone == 0 && !drawer-open ? Theme.focus-ring : Theme.text-tertiary; font-size: Theme.font-meta; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 HeaderPill { label: tx("Home", "首页"); active: current-page == "home"; focused: ui-zone == 0 && !drawer-open && ui-index == 0; clicked => { root.navigate("home"); } }
                 HeaderPill { label: tx("Library", "游戏库"); active: current-page == "library" || current-page == "favorites"; focused: ui-zone == 0 && !drawer-open && ui-index == 1; clicked => { root.navigate("library"); } }
                 HeaderPill { label: tx("Favorites", "收藏"); active: false; focused: ui-zone == 0 && !drawer-open && ui-index == 2; clicked => { root.navigate("favorites"); } }
-                Rectangle { width: 34px;
+                Rectangle { width: 30px;
                     Text { text: "RB"; color: ui-zone == 0 && !drawer-open ? Theme.focus-ring : Theme.text-tertiary; font-size: Theme.font-meta; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
@@ -771,24 +772,24 @@ export component AppWindow inherits Window {
 
         // 右侧状态区
         HorizontalLayout {
-            x: parent.width - 430px; y: 0; width: 402px; height: parent.height;
+            x: parent.width - 430px; y: 15px; width: 402px; height: 34px;
             alignment: end; spacing: 10px;
 
             if scan-active : Rectangle {
-                y: (parent.height - 34px)/2; width: 168px; height: 34px;
+                width: 168px; height: 34px;
                 border-radius: Theme.radius-chip; background: Theme.bg-surface;
                 border-width: 1px; border-color: Theme.status-info;
                 Text { x: 12px; text: tx("Scanning ", "扫描中 ") + scan-done + " / " + scan-total; color: Theme.status-info; font-size: Theme.font-small; font-weight: 600; vertical-alignment: center; }
                 Text { x: 146px; text: "…"; color: Theme.status-info; font-size: Theme.font-small; vertical-alignment: center; }
             }
             Rectangle {
-                y: (parent.height - 34px)/2; width: 104px; height: 34px;
+                width: 104px; height: 34px;
                 border-radius: Theme.radius-chip; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
-                Rectangle { x: 12px; y: (parent.height - 8px)/2; width: 8px; height: 8px; border-radius: 9999px; background: sync-pill-color(); }
+                Rectangle { x: 12px; y: 13px; width: 8px; height: 8px; border-radius: 9999px; background: sync-pill-color(); }
                 Text { x: 26px; text: sync-pill-text(); color: Theme.text-secondary; font-size: Theme.font-small; vertical-alignment: center; }
             }
             Rectangle {
-                y: (parent.height - 34px)/2; width: 40px; height: 34px;
+                width: 40px; height: 34px;
                 border-radius: 10px; background: Theme.bg-surface; border-width: 1px;
                 border-color: gamepad-connected ? Theme.status-ok : Theme.border-subtle;
                 Text { text: "🎮"; color: gamepad-connected ? Theme.status-ok : Theme.text-tertiary; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; }
@@ -799,7 +800,7 @@ export component AppWindow inherits Window {
                 clicked => { root.navigate("settings"); }
             }
             Rectangle {
-                y: (parent.height - 34px)/2; width: 56px; height: 34px;
+                width: 56px; height: 34px;
                 border-radius: 10px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
                 Text { text: clock-text; color: Theme.text-secondary; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
             }
@@ -811,6 +812,22 @@ export component AppWindow inherits Window {
         x: 0; y: 64px; width: parent.width; height: parent.height - 108px;
         background: transparent;
         clip: true;
+
+        // 启动失败横幅：错误不再被吞掉
+        if load-error != "" : Rectangle {
+            x: 24px; y: 8px; width: parent.width - 48px; height: 48px;
+            border-radius: 12px;
+            background: #3B1212E6;
+            border-width: 1px; border-color: Theme.status-warn;
+            Rectangle { x: 16px; y: (parent.height - 8px)/2; width: 8px; height: 8px; border-radius: 9999px; background: Theme.status-warn; }
+            Text { x: 36px; text: load-error; color: #FFC9A3; font-size: Theme.font-body; font-weight: 600; vertical-alignment: center; }
+            Rectangle {
+                x: parent.width - 36px; y: (parent.height - 24px)/2; width: 24px; height: 24px;
+                border-radius: 9999px; background: Theme.bg-surface-hover;
+                Text { text: "×"; color: Theme.text-secondary; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { load-error = ""; } mouse-cursor: pointer; }
+            }
+        }
 
         // ── 首页 ──
         if current-page == "home" : Rectangle {

@@ -51,9 +51,16 @@ fn valid_gb_rom(rom: &[u8]) -> bool {
     rom.len() >= 0x134 && rom[0x104..0x134] == GB_LOGO
 }
 
-/// 弱校验：无可靠魔数的平台（GBA/SNES/MD/PCE）只排除明显不是 ROM 的文件。
+/// 归档魔数（zip/7z）——家用机平台出现即说明是改名压缩包，不是 ROM。
+fn looks_like_archive(rom: &[u8]) -> bool {
+    rom.starts_with(&[0x50, 0x4B]) // "PK"
+        || rom.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) // "7z¼¯'"
+}
+
+/// 弱校验：无可靠魔数的平台（GBA/SNES/MD/PCE）只排除明显不是 ROM 的文件
+/// （过小、归档改名）。
 fn valid_weak_rom(rom: &[u8]) -> bool {
-    rom.len() >= 4096
+    rom.len() >= 4096 && !looks_like_archive(rom)
 }
 
 /// 街机 ROM 是按 MAME 命名组织的 zip/7z 归档，具体游戏由核心按 CRC 匹配；
@@ -295,6 +302,10 @@ mod tests {
 
         assert!(!valid_weak_rom(&vec![0u8; 4096 - 1]));
         assert!(valid_weak_rom(&vec![0u8; 4096]));
+        // 改名 zip 不再通过家用机弱校验
+        let mut renamed_zip = b"PK\x03\x04".to_vec();
+        renamed_zip.resize(8192, 0);
+        assert!(!valid_weak_rom(&renamed_zip));
 
         // 街机归档：zip 与 7z 魔数有效，其余拒绝
         let mut zip = vec![0x50u8, 0x4B, 0x03, 0x04];
