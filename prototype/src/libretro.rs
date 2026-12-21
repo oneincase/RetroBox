@@ -24,7 +24,24 @@ struct Variable {
 }
 const DEVICE_JOYPAD: u32 = 1;
 const ENV_GET_CAN_DUPE: u32 = 3;
-const ENV_GET_VARIABLE_UPDATE: u32 = 34;
+const ENV_GET_VARIABLE_UPDATE: u32 = 17;
+const ENV_GET_LOG_INTERFACE: u32 = 27;
+const ENV_SET_CORE_OPTIONS: u32 = 53;
+const ENV_SET_CORE_OPTIONS_V2: u32 = 67;
+const ENV_GET_CORE_OPTIONS_VERSION: u32 = 52;
+
+/// retro_log_printf_t：核心侧可变参数日志回调类型。
+type LogPrintfFn = unsafe extern "C" fn(u32, *const c_char, ...);
+/// struct retro_log_callback
+#[repr(C)]
+struct LogCallback {
+    log: Option<LogPrintfFn>,
+    level: u32,
+}
+// C shim（见 src/log_shim.c 与 build.rs），Rust 无法定义可变参数 extern 函数。
+unsafe extern "C" {
+    fn retrobox_log_shim(level: u32, fmt: *const c_char, ...);
+}
 
 #[repr(C)]
 struct SystemInfo {
@@ -109,6 +126,86 @@ type SerializeFn = unsafe extern "C" fn(*mut c_void, usize) -> bool;
 type UnserializeFn = unsafe extern "C" fn(*const c_void, usize) -> bool;
 type GetAvInfoFn = unsafe extern "C" fn(*mut SystemAvInfo);
 
+/// struct retro_core_option_value
+#[repr(C)]
+struct CoreOptionValue {
+    value: *const c_char,
+    label: *const c_char,
+}
+/// struct retro_core_option_definition（SET_CORE_OPTIONS V1 元素）
+#[repr(C)]
+struct CoreOptionDefinition {
+    key: *const c_char,
+    desc: *const c_char,
+    info: *const c_char,
+    values: [CoreOptionValue; 128],
+    default_value: *const c_char,
+}
+/// struct retro_core_option_v2_definition（SET_CORE_OPTIONS_V2 元素）
+#[repr(C)]
+struct CoreOptionV2Definition {
+    key: *const c_char,
+    desc: *const c_char,
+    desc_categorized: *const c_char,
+    info: *const c_char,
+    info_categorized: *const c_char,
+    category_key: *const c_char,
+    values: [CoreOptionValue; 128],
+    default_value: *const c_char,
+}
+/// struct retro_core_options_v2
+#[repr(C)]
+struct CoreOptionsV2 {
+    categories: *const c_void,
+    definitions: *const CoreOptionV2Definition,
+}
+
+/// 写入单个选项默认值；已存在的键（平台预置或用户设置）不被覆盖。
+/// 指针立即复制为 CString，核心内存可能在注册后被移动。
+unsafe fn store_single_option(key: *const c_char, default: *const c_char) {
+    if key.is_null() || default.is_null() {
+        return;
+    }
+    let (Ok(key), Ok(value)) = (
+        CStr::from_ptr(key).to_str(),
+        CStr::from_ptr(default).to_str(),
+    ) else {
+        return;
+    };
+    let mut map = options().lock().unwrap();
+    if !map.contains_key(key) {
+        if let Ok(value) = CString::new(value) {
+            map.insert(key.to_owned(), value);
+        }
+    }
+}
+
+/// 遍历 V2 选项定义数组（以 NULL key 结束），存下默认值。
+unsafe fn store_v2_option_defaults(mut definitions: *const CoreOptionV2Definition) -> bool {
+    loop {
+        let key = (*definitions).key;
+        if key.is_null() {
+            break;
+        }
+        store_single_option(key, (*definitions).default_value);
+        definitions = definitions.add(1);
+    }
+    true
+}
+
+/// 遍历 V1 选项定义数组。
+unsafe fn store_v1_option_defaults(mut definitions: *const CoreOptionDefinition) -> bool {
+    loop {
+        let key = (*definitions).key;
+        if key.is_null() {
+            break;
+        }
+        store_single_option(key, (*definitions).default_value);
+        definitions = definitions.add(1);
+    }
+    true
+}
+
 #[derive(Default, Debug)]
 struct CallbackState {
     frame: Option<VideoFrame>,
@@ -139,6 +236,16 @@ pub fn set_core_option(key: &str, value: &str) -> Result<(), String> {
         .map_err(|_| "core options lock poisoned".to_owned())?
         .insert(key.to_owned(), value);
     Ok(())
+}
+
+/// 当前核心选项表快照（诊断用：确认核心注册的默认值是否生效）。
+pub fn core_options_snapshot() -> Vec<(String, String)> {
+    options()
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.to_string_lossy().into_owned()))
+        .collect()
 }
 
 /// 按平台档案重置选项表。当前只有 melonDS 需要预置核心选项。
@@ -190,13 +297,15 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             var.value = value;
             true
         }
-        // 前端允许核心选择帧复制（我们按值复制帧）
+        // 允许核心选择帧复制。必须回写 true——Gambatte 等核心视 dupe 支持
+        // 为硬性要求（返回 false 会拒绝运行）。实测写指针安全：历史上崩溃
+        // 的真实原因是命令号写错（34≠GET_VARIABLE_UPDATE），误写其它命令
+        // 的只读指针
         ENV_GET_CAN_DUPE if !data.is_null() => {
             data.cast::<bool>().write(true);
             true
         }
-        // 前端不支持运行中变更核心选项，也从不回写该指针——某些核心传入的
-        // data 指针不可写（snes9x 实测 SIGBUS），语义上 false 即“无可报告更新”
+        // 前端不支持运行中变更核心选项，同样不回写指针
         ENV_GET_VARIABLE_UPDATE => false,
         ENV_SET_PIXEL_FORMAT => {
             if data.is_null() {
@@ -207,6 +316,33 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
                 return false;
             }
             *PIXEL_FORMAT.lock().unwrap() = requested;
+            true
+        }
+        // 提供核心日志函数：mame2003 等核心存在不带判空的 log_cb 调用，
+        // 不提供日志接口会在 retro_load_game 中跳转空指针（实测 SIGSEGV）
+        ENV_GET_LOG_INTERFACE if !data.is_null() => {
+            let callback = &mut *data.cast::<LogCallback>();
+            callback.log = Some(retrobox_log_shim);
+            callback.level = 0; // DEBUG：不过滤核心日志
+            true
+        }
+        // 核心注册选项表（含默认值）：存下默认值供 GET_VARIABLE 应答。
+        // mame2003 等核心的全部行为参数都来自这里，不应答会导致音频等
+        // 子系统保持零初始化（实测 sample_rate=0 无声）
+        ENV_SET_CORE_OPTIONS_V2 if !data.is_null() => {
+            let options_v2 = &*data.cast::<CoreOptionsV2>();
+            if options_v2.definitions.is_null() {
+                return false;
+            }
+            unsafe { store_v2_option_defaults(options_v2.definitions) }
+        }
+        ENV_SET_CORE_OPTIONS if !data.is_null() => unsafe {
+            store_v1_option_defaults(data.cast::<CoreOptionDefinition>())
+        },
+        // 声明支持 V2 选项协议；核心据此决定注册方式，
+        // 不应答则核心直接跳过选项注册（mame2003 音频参数因此零初始化）
+        ENV_GET_CORE_OPTIONS_VERSION if !data.is_null() => {
+            data.cast::<u32>().write(2);
             true
         }
         ENV_GET_SYSTEM_DIRECTORY | ENV_GET_SAVE_DIRECTORY => {
@@ -386,14 +522,16 @@ impl LibretroCore {
             .get(b"retro_get_system_av_info\0")
             .ok()
             .map(|symbol| *symbol);
+        // 先种入平台预置选项，再注册环境回调——核心会在 retro_set_environment
+        // 期间注册选项默认值（不覆盖已有预置键），随后 init 生效
+        *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
+        seed_core_options(profile);
         set_environment(environment);
         set_video(video_refresh);
         set_audio(audio_sample);
         set_audio_batch(audio_sample_batch);
         set_poll(input_poll);
         set_state(input_state);
-        *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
-        seed_core_options(profile);
         init();
         let fallback_extension = profile.extensions.first().copied().unwrap_or("rom");
         Ok(Self {
@@ -558,12 +696,12 @@ mod frontend_tests {
     }
 
     #[test]
-    fn env_reports_can_dupe_and_rejects_variable_update() {
+    fn env_never_writes_core_pointers_for_dupe_and_update() {
+        // 允许复制：回写 true（Gambatte 等核心视为硬性要求）
         let mut dupe = false;
         assert!(unsafe { environment(ENV_GET_CAN_DUPE, std::ptr::addr_of_mut!(dupe).cast()) });
         assert!(dupe);
-        // 前端不支持运行时选项变更：直接返回 false，不回写核心传入的指针
-        // （snes9x 传入的指针不可写，写入会 SIGBUS）
+        // 选项更新：返回 false 且绝不回写指针
         let mut update = true;
         assert!(!unsafe {
             environment(
