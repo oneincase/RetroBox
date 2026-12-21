@@ -16,3 +16,6 @@
 
 # 本地测试 ROM（不入库）
 /.retrobox-test-roms/
+
+# ZCode 工作区配置
+/.zcode/
