@@ -1,3 +1,4 @@
+use crate::platforms;
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
@@ -156,10 +157,14 @@ impl GameLibrary {
         let mut added = 0;
         for path in files {
             let bytes = fs::read(&path)?;
-            let platform = platform_for(&path);
-            if platform == "nes" && (bytes.len() < 16 || &bytes[..4] != b"NES\x1a") {
+            let Some(profile) = platforms::profile_for_path(&path) else {
+                continue;
+            };
+            // 头校验按平台档案分发：NES iNES 魔数、GB logo，其余弱校验
+            if !(profile.validator)(&bytes) {
                 continue;
             }
+            let platform = profile.id;
             let sha256 = hash_bytes(&bytes);
             let id = format!("{platform}-{:.16}", sha256);
             let metadata = fs::metadata(&path)?;
@@ -258,7 +263,7 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
         return Ok(());
     }
     if root.is_file() {
-        if matches!(platform_for(root), "nes" | "nds") {
+        if platforms::profile_for_path(root).is_some() {
             output.push(root.to_owned());
         }
         return Ok(());
@@ -267,13 +272,7 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
         let path = item?.path();
         if path.is_dir() {
             collect_roms(&path, output)?;
-        } else if matches!(
-            path.extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .as_deref(),
-            Some("nes" | "fds" | "unf" | "unif" | "nds")
-        ) {
+        } else if platforms::profile_for_path(&path).is_some() {
             output.push(path);
         }
     }
@@ -299,20 +298,9 @@ fn now_seconds() -> u64 {
 }
 
 fn platform_for(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("nes" | "fds" | "unf" | "unif") => "nes",
-        Some("nds") => "nds",
-        Some("gb" | "gbc") => "gb",
-        Some("gba") => "gba",
-        Some("smc" | "sfc") => "snes",
-        Some("md" | "gen" | "bin") => "megadrive",
-        _ => "unknown",
-    }
+    platforms::profile_for_path(path)
+        .map(|profile| profile.id)
+        .unwrap_or("unknown")
 }
 
 fn hash_bytes(bytes: &[u8]) -> String {
