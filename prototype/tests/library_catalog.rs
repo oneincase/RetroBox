@@ -76,3 +76,21 @@ fn nds_single_open_and_folder_scan_share_id() {
     assert_eq!(lib.filter("", Some("nds"), false, true)[0].id, id);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[ignore = "maintenance: scan real rom folder and prune stale entries"]
+fn maintenance_refresh_real_library() {
+    let home = std::env::var("HOME").unwrap();
+    let data_dir = std::path::PathBuf::from(home).join("Library/Application Support/RetroBox");
+    let mut library = GameLibrary::open(data_dir.join("library.tsv")).unwrap();
+    let before = library.entries().len();
+    let scanned = library
+        .scan_and_upsert("/Volumes/bit2t/oldgame/gba")
+        .unwrap();
+    let pruned = library.prune_missing();
+    library.save().unwrap();
+    println!("before={before} scanned_new={scanned} pruned_missing={pruned} after={}", library.entries().len());
+    for entry in library.entries() {
+        println!("  {} | {} | {}", entry.platform, entry.title, entry.path.display());
+    }
+}

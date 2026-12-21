@@ -42,6 +42,6 @@ fn probe_user_launches() {
     if let Some(dir) = std::env::var_os("RETROBOX_BIOS_DIR") {
         libretro::set_system_directory(dir).unwrap();
     }
-    probe("gba", "/Volumes/bit2t/oldgame/gba/宝可梦 绿宝石.gba");
-    probe("nds", "/Volumes/bit2t/02 动作角色扮演ARPG(Action RPG)/Z 炸弹人1(日)(ARPG).nds");
+    probe("gba", "/Volumes/bit2t/oldgame/gba/精灵宝可梦+绿宝石.gba");
+    probe("nds", "/Volumes/bit2t/oldgame/nds/Z 炸弹人1(日)(ARPG).nds");
 }

@@ -174,6 +174,14 @@ impl GameLibrary {
         Ok(added)
     }
 
+    /// 清理失效条目：ROM 文件已不存在的记录被移除，返回清理数量。
+    /// 用于外部盘换文件/卸载后的库维护；重新扫描会重新收录有效文件。
+    pub fn prune_missing(&mut self) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.path.exists());
+        before - self.entries.len()
+    }
+
     /// 递归收集目录下所有受支持平台的 ROM 路径（纯文件系统遍历，无库状态）。
     pub fn collect_rom_paths(root: impl AsRef<Path>) -> Vec<PathBuf> {
         let mut files = Vec::new();
