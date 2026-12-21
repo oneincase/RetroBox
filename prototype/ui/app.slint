@@ -813,21 +813,6 @@ export component AppWindow inherits Window {
         background: transparent;
         clip: true;
 
-        // 启动失败横幅：错误不再被吞掉
-        if load-error != "" : Rectangle {
-            x: 24px; y: 8px; width: parent.width - 48px; height: 48px;
-            border-radius: 12px;
-            background: #3B1212E6;
-            border-width: 1px; border-color: Theme.status-warn;
-            Rectangle { x: 16px; y: (parent.height - 8px)/2; width: 8px; height: 8px; border-radius: 9999px; background: Theme.status-warn; }
-            Text { x: 36px; text: load-error; color: #FFC9A3; font-size: Theme.font-body; font-weight: 600; vertical-alignment: center; }
-            Rectangle {
-                x: parent.width - 36px; y: (parent.height - 24px)/2; width: 24px; height: 24px;
-                border-radius: 9999px; background: Theme.bg-surface-hover;
-                Text { text: "×"; color: Theme.text-secondary; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { clicked => { load-error = ""; } mouse-cursor: pointer; }
-            }
-        }
 
         // ── 首页 ──
         if current-page == "home" : Rectangle {
@@ -1285,6 +1270,23 @@ export component AppWindow inherits Window {
                     TouchArea { clicked => { drawer-activate(i); } mouse-cursor: pointer; }
                 }
                 Text { x: 16px; y: parent.height - 40px; text: tx("Esc / B to close", "Esc / B 关闭"); color: Theme.text-tertiary; font-size: Theme.font-meta; }
+            }
+        }
+
+        // 启动失败横幅：置于内容区最上层（Slint 按声明顺序叠放）
+        // 启动失败横幅：错误不再被吞掉
+        if load-error != "" : Rectangle {
+            x: 24px; y: 8px; width: parent.width - 48px; height: 48px;
+            border-radius: 12px;
+            background: #3B1212E6;
+            border-width: 1px; border-color: Theme.status-warn;
+            Rectangle { x: 16px; y: (parent.height - 8px)/2; width: 8px; height: 8px; border-radius: 9999px; background: Theme.status-warn; }
+            Text { x: 36px; text: load-error; color: #FFC9A3; font-size: Theme.font-body; font-weight: 600; vertical-alignment: center; }
+            Rectangle {
+                x: parent.width - 36px; y: (parent.height - 24px)/2; width: 24px; height: 24px;
+                border-radius: 9999px; background: Theme.bg-surface-hover;
+                Text { text: "×"; color: Theme.text-secondary; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { load-error = ""; } mouse-cursor: pointer; }
             }
         }
     }
