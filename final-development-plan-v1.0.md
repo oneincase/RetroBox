@@ -156,7 +156,7 @@ Emulator cores
 | 局域网配对 | 已实现本地配对码原型 | 接入系统安全存储、配对码过期和设备移除 UI |
 | 设备移除 | 尚未完成 | 增加本地配对记录删除和密钥轮换 |
 | Wi-Fi | 可使用局域网 WebDAV URL | 后续评估自动发现和点对点协议 |
-| 模拟器核心 | 已接入 Libretro NES、ROM 扫描入库、动态游戏卡片、搜索、封面缓存、在线元数据队列、服务适配器、鉴权、限流、TTL 缓存、桌面/iOS 凭据存储和 Android Keystore JNI 桥接、macOS App 打包、平台识别、收藏/最近排序、动态主页、wgpu 视频上传、cpal 音频输出、运行循环、手柄轮询和即时存档读写 | 补 macOS 签名/notarize、Android 真机自动化和 Rust 原生核心 |
+| 模拟器核心 | 七个 S 级平台已接入真实 Libretro 核心（NES/FCEUmm、NDS/melonDS、GB/GBC/Gambatte、GBA/mGBA、SNES/Snes9x、MD/Genesis Plus GX、PCE/Beetle PCE），平台差异收敛到 platforms.rs 档案表，已接 av_info 时序、RGB565/XRGB8888 帧格式、惰性核心加载；另有 ROM 扫描入库、动态游戏卡片、搜索、封面缓存、在线元数据队列、服务适配器、鉴权、限流、TTL 缓存、桌面/iOS 凭据存储和 Android Keystore JNI 桥接、macOS App 打包、平台识别、收藏/最近排序、动态主页、wgpu 视频上传、cpal 音频输出、运行循环、手柄轮询和即时存档读写 | 补 SRAM 电池存档（retro_get_memory）、macOS 签名/notarize、Android 真机自动化和 Rust 原生核心；Snes9x/GPGX 非商业许可为 LEGAL-001 待决项 |
 
 ## 8. 发布前必须补齐的事项
 

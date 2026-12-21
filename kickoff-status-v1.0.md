@@ -1,5 +1,25 @@
 # RetroBox 开工状态 v1.0
 
+## 多核心适配（EMU-004，2026-12-21 完成）
+
+- 平台从 NES、NDS 扩展到七个 S 级平台：新增 GB/GBC（Gambatte）、GBA（mGBA）、
+  SNES（Snes9x）、Mega Drive（Genesis Plus GX）、PC Engine（Beetle PCE）。
+- 平台差异收敛到 `src/platforms.rs` 平台档案表：扩展名、默认核心、环境变量、
+  ROM 头校验、采样率回退和能力标志的单一事实来源。
+- 适配器平台无关化并接入 `retro_get_system_av_info`：音频采样率不再硬编码，
+  帧格式支持 XRGB8888 与 RGB565（snes9x 实际输出 RGB565）。
+- 核心改为惰性加载（环境变量 → App Resources → 开发仓 prototype/macos/），
+  启动时缺失核心不再阻断。
+- `scripts/build-cores.sh` 可从上游源码编译全部核心（含 zlib 与新版 clang 的
+  兼容补丁）；`build-macos.sh` 打包全部核心；许可证矩阵入册 THIRD_PARTY.md，
+  Snes9x 与 Genesis Plus GX 的非商业许可标注为 LEGAL-001 发布前待决项。
+- 验证：默认 `cargo test` 72 通过 / 0 失败；GB/GBA/SNES/MD/PCE 五个新平台以
+  开源 homebrew ROM（240p/144p Test Suite、Space Rescue Squad Demo、gentest、
+  PCEngine_TestRoms）跑通真实核心集成测试并导出渲染帧人工确认；NES 以开源
+  MDFourier ROM 回归通过；六平台画面几何全部正确（GB 160×144、GBA 240×160、
+  SNES 256×224 等），无花屏。melonDS 真机回归待用户 ROM 就位后执行
+  （need_fullpath 改为按 ABI 规范只传路径）。
+
 ## 已完成的第一条垂直切片
 
 - 新增 `EmulatorCore` 统一接口
@@ -30,4 +50,6 @@
 1. 在两台实体 Mac 上完成局域网配对、真实 WebDAV 同步和冲突恢复验收。
 2. 实现 SYNC-009 设备移除与密钥轮换，并提供旧密文迁移流程。
 3. 补充移动平台凭据存储、配对和运行时真机验收。
-4. 完善手柄映射和运行循环时钟，继续拆分 Slint 页面组件。
+4. 完善手柄映射和运行循环时钟（音频时钟驱动 pacing，AUDIO-003），继续拆分 Slint 页面组件。
+5. SRAM 电池存档（retro_get_memory，建议新增 SAVE-004）：GB/GBA 用户预期卡带存档持久化，当前只有即时存档。
+6. melonDS 真机回归（适配器 need_fullpath 行为变更后，用用户自有 NDS ROM 复跑 nds_runtime）。
