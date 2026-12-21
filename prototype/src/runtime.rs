@@ -555,6 +555,8 @@ pub fn choose_rom() -> Option<PathBuf> {
 pub struct Runtime {
     /// 已加载的平台核心，按平台 id 缓存；首次用到该平台时惰性创建。
     pub cores: HashMap<String, LibretroCore>,
+    /// 每平台当前已装载的游戏 id（unload 后移除；驻留会话保留）。
+    pub loaded_games: HashMap<String, String>,
     /// 卸载会崩溃的核心（melonDS）在退出游戏时驻留：(平台, 游戏 id)。
     pub parked: Option<(String, String)>,
     pub active_game_id: Option<String>,
@@ -569,6 +571,7 @@ impl Runtime {
     pub fn new(loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>) -> Self {
         Self {
             cores: HashMap::new(),
+            loaded_games: HashMap::new(),
             parked: None,
             active_game_id: None,
             platform: "nes".into(),
@@ -616,11 +619,28 @@ impl Runtime {
             return Ok(());
         }
         self.parked = None;
+        // 不可安全重载的核心（melonDS 换卡/二次加载会在 SRAM 存档句柄上
+        // 段错误，实测崩溃栈 SRAMManager::Setup→fwrite(NULL)）：同一核心
+        // 已装载其它游戏时拒绝并提示，绝不把新卡带塞进活着的核心
+        if profile.parked_unload {
+            let differs = self
+                .loaded_games
+                .get(profile.id)
+                .is_some_and(|loaded_id| loaded_id != game_id.as_str());
+            if differs {
+                return Err(format!(
+                    "{} 核心限制：一次运行只能装载一个游戏。要运行其它 {} 游戏，请完全退出应用后重新启动再选择。",
+                    profile.display_name, profile.display_name
+                ));
+            }
+        }
         if self.platform == profile.id {
             self.active_game_id = None;
         }
         let core = self.ensure_core(profile.id)?;
         unsafe { core.load_rom(path)? };
+        self.loaded_games
+            .insert(profile.id.to_owned(), game_id.clone());
         self.platform = profile.id.to_owned();
         self.active_game_id = Some(game_id);
         Ok(())
@@ -640,6 +660,7 @@ impl Runtime {
                 unsafe {
                     core.unload_rom();
                 }
+                self.loaded_games.remove(&self.platform);
             }
         }
         self.active_game_id = None;

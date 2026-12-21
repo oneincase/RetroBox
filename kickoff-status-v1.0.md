@@ -1,5 +1,17 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3.7 melonDS 换卡崩溃防护（2026-12-22）
+
+- 用户换 NDS ROM 后点击新游戏闪退，崩溃报告栈定位：
+  NDSCart_SRAMManager::Setup→fwrite(NULL)——新卡带（不同 game_id）
+  被重复加载进活着的 melonDS 核心，其内部存档文件句柄失效。
+- 修复：Runtime 增加每平台已装载游戏追踪；parked_unload 核心
+  （melonDS）已装载其它游戏时，换卡请求拒绝并以错误横幅提示
+  （需重启应用再选其它 NDS 游戏），同游戏驻留续玩不受影响。
+- 卸载时同步清装载记录（非驻留平台）。cargo test 85 通过 0 失败。
+- 诚实的限制：melonDS 核心无法安全卸载/换卡是上游缺陷（进程内
+  核心无法隔离崩溃），彻底解决需评估核心进程外化，已属后续架构项。
+
 ## v0.3.6 点击递归栈溢出修复（2026-12-22，macOS 崩溃报告定位）
 
 - 用户点 GBA 闪退，macOS .ips 崩溃报告栈实锤：show_load_error 无限
