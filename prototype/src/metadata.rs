@@ -2,6 +2,7 @@ use crate::{
     credentials::{default_store, CredentialStore},
     library::GameEntry,
 };
+use md5::Md5;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -574,6 +575,157 @@ impl AutoCoverProvider {
     }
 }
 
+// ───────── 家用机 No-Intro DAT 哈希映射（md5 → 规范全名） ─────────
+
+const AUTO_NOINTRO_BASE: &str =
+    "https://raw.githubusercontent.com/libretro-database/master/metadat/no-intro";
+
+/// 家用机平台的 No-Intro DAT（按 md5 把用户 ROM 映射到规范全名）。
+/// gb 额外尝试 GBC DAT；nes 额外尝试 FDS。
+fn auto_nointro_dats(platform: &str) -> &'static [&'static str] {
+    match platform {
+        "nes" => &[
+            "Nintendo - Nintendo Entertainment System",
+            "Nintendo - Family Computer Disk System",
+        ],
+        "gb" => &["Nintendo - Game Boy", "Nintendo - Game Boy Color"],
+        "gba" => &["Nintendo - Game Boy Advance"],
+        "snes" => &["Nintendo - Super Nintendo Entertainment System"],
+        "nds" => &["Nintendo - Nintendo DS"],
+        "megadrive" => &["Sega - Mega Drive - Genesis"],
+        "pce" => &["NEC - PC Engine - TurboGrafx 16"],
+        _ => &[],
+    }
+}
+
+/// 解析 clrmamepro DAT：每个 game 的全名与其 rom 的 md5 → 全名映射。
+fn parse_nointro_dat(xml: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let game_marker = "game (";
+    let mut cursor = 0;
+    while let Some(offset) = xml[cursor..].find(game_marker) {
+        let block_start = cursor + offset;
+        let Some(block_end) = xml[block_start..].find("\n)") else {
+            break;
+        };
+        let block = &xml[block_start..block_start + block_end];
+        cursor = block_start + block_end;
+        // game 全名：`name "` 后到下一个 `"`
+        let Some(name_offset) = block.find("name \"") else {
+            continue;
+        };
+        let value_start = name_offset + "name \"".len();
+        let Some(value_end) = block[value_start..].find('"') else {
+            continue;
+        };
+        let game_name = block[value_start..value_start + value_end].to_owned();
+        // 每个 rom 的 md5（32 位十六进制）→ 全名
+        for segment in block.split(" md5 ") {
+            let rest = segment.trim_start();
+            let Some(hex) = rest.get(..32) else {
+                continue;
+            };
+            if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                map.insert(hex.to_ascii_lowercase(), game_name.clone());
+            }
+        }
+    }
+    map
+}
+
+fn md5_hex(bytes: &[u8]) -> String {
+    use md5::Digest as _;
+    let mut hasher = Md5::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn md5_of_file(path: &Path) -> Option<String> {
+    Some(md5_hex(&std::fs::read(path).ok()?))
+}
+
+// provider 内的 DAT 缓存（md5 → 全名，按平台 DAT 名）
+static NOINTRO_MAPS: OnceLock<Mutex<HashMap<String, HashMap<String, String>>>> =
+    OnceLock::new();
+
+fn nointro_cache() -> &'static Mutex<HashMap<String, HashMap<String, String>>> {
+    NOINTRO_MAPS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+impl AutoCoverProvider {
+    /// 下载（带本地缓存）并解析平台 DAT，返回 md5 → 全名映射。
+    fn nointro_map(&self, dat_name: &str) -> Result<HashMap<String, String>, String> {
+        if let Some(map) = nointro_cache().lock().unwrap().get(dat_name) {
+            return Ok(map.clone());
+        }
+        let url = format!(
+            "{}/{}.dat",
+            AUTO_NOINTRO_BASE,
+            percent_encode_path(dat_name)
+        );
+        let cache_path = self
+            .xml_cache_dir
+            .join(format!("nointro-{}.dat", percent_encode_path(dat_name)));
+        let xml = match std::fs::read(&cache_path) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let mut last_error = String::new();
+                let mut bytes = None;
+                for attempt in 0..3 {
+                    match self.client.get(&url).send() {
+                        Ok(response) if response.status().is_success() => {
+                            match response.bytes() {
+                                Ok(data) => {
+                                    bytes = Some(data);
+                                    break;
+                                }
+                                Err(error) => last_error = error.to_string(),
+                            }
+                        }
+                        Ok(response) => {
+                            last_error = format!("nointro dat returned {}", response.status())
+                        }
+                        Err(error) => last_error = error.to_string(),
+                    }
+                    std::thread::sleep(Duration::from_millis(200 * (attempt as u64 + 1)));
+                }
+                let Some(bytes) = bytes else {
+                    return Err(last_error);
+                };
+                let _ = std::fs::create_dir_all(&self.xml_cache_dir);
+                let temp = cache_path.with_extension("tmp");
+                let _ = std::fs::write(&temp, &bytes)
+                    .and_then(|_| std::fs::rename(&temp, &cache_path));
+                bytes.to_vec()
+            }
+        };
+        let map = parse_nointro_dat(&String::from_utf8_lossy(&xml));
+        nointro_cache()
+            .lock()
+            .unwrap()
+            .insert(dat_name.to_owned(), map.clone());
+        Ok(map)
+    }
+
+    /// 哈希查找：依次尝试平台候选 DAT，命中返回规范全名。
+    fn nointro_title(&self, platform: &str, path: &Path) -> Option<String> {
+        let dat_names = auto_nointro_dats(platform);
+        if dat_names.is_empty() {
+            return None;
+        }
+        let md5 = md5_of_file(path)?;
+        for dat_name in dat_names {
+            if let Ok(map) = self.nointro_map(dat_name) {
+                if let Some(name) = map.get(&md5).or_else(|| map.get(&md5.to_uppercase())) {
+                    return Some(name.clone());
+                }
+            }
+        }
+        None
+    }
+}
+
 fn parse_record(value: &Value) -> Option<MetadataRecord> {
     let object = value
         .as_array()
@@ -937,6 +1089,33 @@ mod tests {
             Some("https://thumbs.test/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/Test%20Game.png")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parses_nointro_dat_md5_to_names() {
+        let dat = concat!(
+            "clrmamepro (\n",
+            "\tname \"Nintendo - Game Boy Advance\"\n",
+            ")\n\n",
+            "game (\n",
+            "\tname \"Pok\u{e9}mon Emerald Version (Japan)\"\n",
+            "\trom ( name \"Pokemon Emerald (Japan).gba\" size 16777216 crc 12345678 md5 ABCDEF0123456789ABCDEF0123456789 )\n",
+            ")\n\n",
+            "game (\n",
+            "\tname \"Tetris (World)\"\n",
+            "\trom ( name \"Tetris (World).gba\" size 1048576 crc 87654321 md5 0123456789abcdef0123456789ABCDEF )\n",
+            ")"
+        );
+        let map = parse_nointro_dat(dat);
+        assert_eq!(map.len(), 2);
+        assert_eq!(
+            map.get("abcdef0123456789abcdef0123456789").map(String::as_str),
+            Some("Pok\u{e9}mon Emerald Version (Japan)")
+        );
+        assert_eq!(
+            map.get("0123456789abcdef0123456789abcdef").map(String::as_str),
+            Some("Tetris (World)")
+        );
     }
 
     fn test_entry(id: &str) -> GameEntry {

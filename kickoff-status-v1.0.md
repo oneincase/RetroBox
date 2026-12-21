@@ -1,5 +1,18 @@
 # RetroBox 开工状态 v1.0
 
+## v0.4.0 全平台自动封面（2026-12-22）
+
+- 家用机平台自动封面升级为**哈希匹配**：ROM 文件 md5 → libretro-database
+  的 No-Intro DAT（按平台懒下载：GBA 1MB / NES 3.2MB / SNES 0.9MB /
+  MD 0.8MB / PCE 0.1MB / NDS 约 20MB，本地缓存常驻）→ 规范全名 →
+  libretro-thumbnails 盒图，并写回真实全名标题。gb 额外尝试 GBC DAT、
+  nes 额外尝试 FDS DAT。
+- 分层策略：哈希查 DAT（原版 dump 命中率高）→ 文件名直试 → 兜底卡带；
+  未命中不写任何数据（下次启动重试）。md5 新增 md-5 crate。
+- 已知边界：汉化/魔改 ROM 的哈希不在 No-Intro 原版 DAT 中（如实不命中，
+  显示兜底卡带）；街机（MAME XML 映射）与哈希命中的原版家用机 ROM
+  均自动获取。cargo test 86 通过 0 失败（+1 DAT 解析单测）。
+
 ## v0.3.8 自适应布局与收藏完善（2026-12-22）
 
 - 窗口最小尺寸 1000×620（Window min-width/min-height）。
