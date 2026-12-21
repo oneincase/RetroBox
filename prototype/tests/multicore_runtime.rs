@@ -51,8 +51,10 @@ fn run_platform_smoke(platform_id: &str, frames: usize) {
         av.fps,
         profile.expected_fps
     );
+    // mame2003 等核心不通过 av_info 报采样率（返回 0），运行循环会用
+    // 平台档案回退值，此处只拒绝明确的坏值
     assert!(
-        av.sample_rate >= 8000.0,
+        av.sample_rate == 0.0 || av.sample_rate >= 8000.0,
         "implausible sample rate {}",
         av.sample_rate
     );
@@ -110,4 +112,10 @@ fn genesis_plus_gx_boots_megadrive_and_round_trips_state() {
 #[ignore = "requires RETROBOX_PCE_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
 fn beetle_pce_boots_pce_and_round_trips_state() {
     run_platform_smoke("pce", 120);
+}
+
+#[test]
+#[ignore = "requires RETROBOX_ARCADE_ROM (MAME-named zip/7z owned by the user); core resolves from prototype/macos"]
+fn fbneo_boots_arcade_and_round_trips_state() {
+    run_platform_smoke("arcade", 180);
 }

@@ -252,13 +252,13 @@ export component AppWindow inherits Window {
             for chip[i] in [
                 { id: "nes", label: "NES" }, { id: "gb", label: "GB" }, { id: "gba", label: "GBA" },
                 { id: "snes", label: "SNES" }, { id: "nds", label: "NDS" }, { id: "megadrive", label: "MD" },
-                { id: "pce", label: "PCE" },
+                { id: "pce", label: "PCE" }, { id: "arcade", label: "ARCADE" },
             ] : FocusButton {
                 x: 146px + i * 95px; y: 52px; label: chip.label; compact: true;
                 selected: library-platform == chip.id && !library-favorites-only;
                 clicked => { root.set-library-platform(chip.id); }
             }
-            FocusButton { x: 811px; y: 52px; label: tx("Favorites", "收藏"); compact: true; selected: library-favorites-only; clicked => { root.toggle-library-favorites(); } }
+            FocusButton { x: 906px; y: 52px; label: tx("Favorites", "收藏"); compact: true; selected: library-favorites-only; clicked => { root.toggle-library-favorites(); } }
             Flickable {
                 x: 0px; y: 122px; width: 640px; height: parent.height - 150px;
                 content-height: 228px * ((root.library-games.length + 2) / 3);

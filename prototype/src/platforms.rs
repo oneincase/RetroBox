@@ -56,6 +56,14 @@ fn valid_weak_rom(rom: &[u8]) -> bool {
     rom.len() >= 4096
 }
 
+/// 街机 ROM 是按 MAME 命名组织的 zip/7z 归档，具体游戏由核心按 CRC 匹配；
+/// 这里只校验归档魔数，排除误扫的普通压缩包之外的文件。
+fn valid_archive_rom(rom: &[u8]) -> bool {
+    const ZIP_MAGIC: [u8; 4] = [0x50, 0x4B, 0x03, 0x04]; // "PK\x03\x04"
+    const SEVENZIP_MAGIC: [u8; 6] = [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]; // "7z¼¯'"
+    rom.len() >= 4096 && (rom.starts_with(&ZIP_MAGIC) || rom.starts_with(&SEVENZIP_MAGIC))
+}
+
 /// NDS 头校验复杂（扩展区偏移不定），沿用“不校验、交给核心拒绝”的既有行为。
 fn valid_nds_rom(_rom: &[u8]) -> bool {
     true
@@ -160,11 +168,26 @@ pub const PROFILES: &[PlatformProfile] = &[
         parked_unload: false,
         validator: valid_weak_rom,
     },
+    PlatformProfile {
+        id: "arcade",
+        display_name: "ARCADE",
+        extensions: &["zip", "7z"],
+        default_core_file: "fbneo_libretro.dylib",
+        core_env_var: "RETROBOX_ARCADE_CORE",
+        rom_env_var: "RETROBOX_ARCADE_ROM",
+        fallback_sample_rate: 48000.0,
+        expected_fps: (53.0, 62.5),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_archive_rom,
+    },
 ];
 
 /// 所有支持平台接受收集的 ROM 扩展名。
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "nes", "fds", "unf", "unif", "nds", "gb", "gbc", "gba", "smc", "sfc", "md", "gen", "pce",
+    "zip", "7z",
 ];
 
 pub fn profile_for(platform: &str) -> Option<&'static PlatformProfile> {
@@ -220,10 +243,19 @@ mod tests {
 
     #[test]
     fn profiles_cover_all_s_tier_platforms() {
-        for id in ["nes", "nds", "gb", "gba", "snes", "megadrive", "pce"] {
+        for id in [
+            "nes",
+            "nds",
+            "gb",
+            "gba",
+            "snes",
+            "megadrive",
+            "pce",
+            "arcade",
+        ] {
             assert!(profile_for(id).is_some(), "missing profile: {id}");
         }
-        assert_eq!(PROFILES.len(), 7);
+        assert_eq!(PROFILES.len(), 8);
     }
 
     #[test]
@@ -236,13 +268,15 @@ mod tests {
             ("游戏.smc", "snes"),
             ("游戏.gen", "megadrive"),
             ("游戏.pce", "pce"),
+            ("19xx.7z", "arcade"),
+            ("mslug.zip", "arcade"),
         ] {
             let profile = profile_for_path(Path::new(name)).expect(name);
             assert_eq!(profile.id, expected, "{name}");
         }
-        // .bin 无可靠归属，不识别为任何平台
+        // .bin 无可靠归属，不识别为任何平台；zip/7z 归属街机（见上）
         assert!(profile_for_path(Path::new("游戏.bin")).is_none());
-        assert!(profile_for_path(Path::new("rom.zip")).is_none());
+        assert!(profile_for_path(Path::new("backup.rar")).is_none());
     }
 
     #[test]
@@ -261,6 +295,18 @@ mod tests {
 
         assert!(!valid_weak_rom(&vec![0u8; 4096 - 1]));
         assert!(valid_weak_rom(&vec![0u8; 4096]));
+
+        // 街机归档：zip 与 7z 魔数有效，其余拒绝
+        let mut zip = vec![0x50u8, 0x4B, 0x03, 0x04];
+        zip.resize(4096, 0);
+        assert!(valid_archive_rom(&zip));
+        let mut sevenzip = vec![0x37u8, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
+        sevenzip.resize(4096, 0);
+        assert!(valid_archive_rom(&sevenzip));
+        let mut not_archive = b"GIF89a".to_vec();
+        not_archive.resize(4096, 0);
+        assert!(!valid_archive_rom(&not_archive));
+        assert!(!valid_archive_rom(&zip[..4096 - 1]));
     }
 
     #[test]

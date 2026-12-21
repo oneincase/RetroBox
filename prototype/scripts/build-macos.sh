@@ -20,6 +20,8 @@ CORES=(
   "SNES:snes9x_libretro.dylib"
   "MD:genesis_plus_gx_libretro.dylib"
   "PCE:mednafen_pce_libretro.dylib"
+  "ARCADE:fbneo_libretro.dylib"
+  "ARCADE:mame2003_plus_libretro.dylib"
 )
 for entry in "${CORES[@]}"; do
   platform="${entry%%:*}"

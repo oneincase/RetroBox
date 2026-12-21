@@ -23,6 +23,8 @@ declare -a CORES=(
   "snes9x|https://github.com/libretro/snes9x.git|snes9x_libretro.dylib"
   "genesis_plus_gx|https://github.com/libretro/Genesis-Plus-GX.git|genesis_plus_gx_libretro.dylib"
   "beetle_pce|https://github.com/libretro/beetle-pce-libretro.git|mednafen_pce_libretro.dylib"
+  "fbneo|https://github.com/libretro/FBNeo.git|fbneo_libretro.dylib"
+  "mame2003p|https://github.com/libretro/mame2003-plus-libretro.git|mame2003_plus_libretro.dylib"
 )
 
 WANT=("$@")
@@ -56,6 +58,15 @@ for entry in "${CORES[@]}"; do
         "$SRC/$name/deps/zlib-1.2.11/zutil.c"
       sed -i '' 's/^#      ifndef fdopen$/#      if 0 \/* patched: collides with macOS SDK fdopen declaration *\//' \
         "$SRC/$name/deps/zlib-1.2.11/zutil.h"
+      echo "=== [$name] build (make)"
+      (cd "$SRC/$name" && make platform=osx ARCH=arm64 -j"$JOBS") ;;
+    fbneo)
+      echo "=== [$name] build (make -C src/burner/libretro)"
+      (cd "$SRC/$name" && make -C src/burner/libretro platform=osx ARCH=arm64 -j"$JOBS") ;;
+    mame2003p)
+      echo "=== [$name] patch zlib fdopen macro (同 beetle_pce 问题)"
+      sed -i '' 's/^#      ifndef fdopen$/#      if 0 \/* patched: collides with macOS SDK fdopen declaration *\//' \
+        "$SRC/$name/src/lib/zlib/zutil.h"
       echo "=== [$name] build (make)"
       (cd "$SRC/$name" && make platform=osx ARCH=arm64 -j"$JOBS") ;;
     mgba)
