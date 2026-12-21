@@ -19,3 +19,9 @@
 
 # ZCode 工作区配置
 /.zcode/
+
+# 核心运行时产物（mame2003p/fbneo 在工作目录写出的配置与存档）
+/prototype/cfg/
+/prototype/fbneo/
+/prototype/mame2003-plus/
+/prototype/nvram/
