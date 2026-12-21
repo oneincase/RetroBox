@@ -11,8 +11,10 @@
 - 核心改为惰性加载（环境变量 → App Resources → 开发仓 prototype/macos/），
   启动时缺失核心不再阻断。
 - `scripts/build-cores.sh` 可从上游源码编译全部核心（含 zlib 与新版 clang 的
-  兼容补丁）；`build-macos.sh` 打包全部核心；许可证矩阵入册 THIRD_PARTY.md，
-  Snes9x 与 Genesis Plus GX 的非商业许可标注为 LEGAL-001 发布前待决项。
+  兼容补丁）；`build-macos.sh` 打包全部核心；许可证矩阵入册 THIRD_PARTY.md。
+- 项目以 GPL-3.0 开源（根目录 LICENSE、README），定位非商业：应用源码不含
+  核心代码，核心由用户从上游自行构建；Snes9x 与 Genesis Plus GX 的非商业
+  许可允许本项目分发（LEGAL-001 已按非商业定位解决，商业发行需换核心）。
 - 验证：默认 `cargo test` 72 通过 / 0 失败；GB/GBA/SNES/MD/PCE 五个新平台以
   开源 homebrew ROM（240p/144p Test Suite、Space Rescue Squad Demo、gentest、
   PCEngine_TestRoms）跑通真实核心集成测试并导出渲染帧人工确认；NES 以开源

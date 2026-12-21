@@ -14,9 +14,11 @@ All emulator cores are built from official upstream sources (`scripts/build-core
 | Genesis Plus GX | Mega Drive | libretro/Genesis-Plus-GX | custom (non-commercial) | upstream LICENSE.txt | **non-commercial** — see LEGAL-001 |
 | Beetle PCE | PC Engine | libretro/beetle-pce-libretro | GPL-2.0 | upstream COPYING | freely redistributable |
 
-## LEGAL-001 open decisions before public release
+## License position (LEGAL-001 resolution)
 
-1. Snes9x and Genesis Plus GX licenses forbid commercial redistribution. For a commercial release, replace them (e.g. bsnes, GPLv3, for SNES) or obtain permission. Personal and non-commercial distribution is within the license terms.
+RetroBox is GPL-3.0 licensed and stays non-commercial. The application source contains no emulator core code: cores are separate third-party components that users build from upstream (`scripts/build-cores.sh`) and load at runtime.
+
+1. Snes9x and Genesis Plus GX licenses permit non-commercial redistribution, which matches this project's positioning. A commercial release would require replacing those cores (e.g. bsnes, GPLv3, for SNES) or obtaining permission.
 2. Each release must ship the full license text of every bundled core and record the upstream commit the binaries were built from.
 
 ## Bundled BIOS

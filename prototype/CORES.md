@@ -12,8 +12,8 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 | NDS | `nds` | melonds_libretro.dylib | `RETROBOX_NDS_CORE` | GPL-3.0 |
 | GB / GBC | `gb` | gambatte_libretro.dylib | `RETROBOX_GB_CORE` | GPL-2.0 |
 | GBA | `gba` | mgba_libretro.dylib | `RETROBOX_GBA_CORE` | MPL-2.0 |
-| SNES | `snes` | snes9x_libretro.dylib | `RETROBOX_SNES_CORE` | 非商业自定义（LEGAL-001） |
-| Mega Drive | `megadrive` | genesis_plus_gx_libretro.dylib | `RETROBOX_MD_CORE` | 非商业自定义（LEGAL-001） |
+| SNES | `snes` | snes9x_libretro.dylib | `RETROBOX_SNES_CORE` | 非商业自定义（本项目非商用，允许分发） |
+| Mega Drive | `megadrive` | genesis_plus_gx_libretro.dylib | `RETROBOX_MD_CORE` | 非商业自定义（本项目非商用，允许分发） |
 | PC Engine | `pce` | mednafen_pce_libretro.dylib | `RETROBOX_PCE_CORE` | GPL-2.0 |
 
 核心动态库由用户自行构建或提供，应用不内置 ROM，也不下载未经授权的游戏文件。
