@@ -152,56 +152,95 @@ impl GameLibrary {
     }
 
     pub fn scan_and_upsert(&mut self, root: impl AsRef<Path>) -> io::Result<usize> {
-        let mut files = Vec::new();
-        collect_roms(root.as_ref(), &mut files)?;
+        let files = Self::collect_rom_paths(root.as_ref());
         let mut added = 0;
         for path in files {
-            let bytes = fs::read(&path)?;
-            let Some(profile) = platforms::profile_for_path(&path) else {
-                continue;
-            };
-            // 头校验按平台档案分发：NES iNES 魔数、GB logo，其余弱校验
-            if !(profile.validator)(&bytes) {
-                continue;
-            }
-            let platform = profile.id;
-            let sha256 = hash_bytes(&bytes);
-            let id = format!("{platform}-{:.16}", sha256);
-            let metadata = fs::metadata(&path)?;
-            let modified_at = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs());
-            let previous = self.entries.iter().find(|item| item.id == id);
-            let cover_path =
-                find_cover(&path).and_then(|source| self.cache_cover(&source, &sha256).ok());
-            let entry = GameEntry {
-                id: id.clone(),
-                title: previous.map(|e| e.title.clone()).unwrap_or_else(|| {
-                    path.file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Game")
-                        .to_owned()
-                }),
-                platform: platform.into(),
-                path: path.clone(),
-                sha256,
-                size: metadata.len(),
-                modified_at,
-                cover_path: cover_path.or_else(|| previous.and_then(|e| e.cover_path.clone())),
-                favorite: previous.is_some_and(|item| item.favorite),
-                last_played_at: previous.map_or(0, |item| item.last_played_at),
-            };
-            if let Some(existing) = self.entries.iter_mut().find(|item| item.id == id) {
-                *existing = entry;
-            } else {
-                self.entries.push(entry);
-                added += 1;
+            if let Some(entry) = Self::build_entry(&path) {
+                if self.upsert_entry(entry) {
+                    added += 1;
+                }
             }
         }
         self.save()?;
         Ok(added)
+    }
+
+    /// 递归收集目录下所有受支持平台的 ROM 路径（纯文件系统遍历，无库状态）。
+    pub fn collect_rom_paths(root: impl AsRef<Path>) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let _ = collect_roms(root.as_ref(), &mut files);
+        files
+    }
+
+    /// 读取单个 ROM 并生成库条目。耗时 IO 与 SHA-256 都在这里，不含库状态，
+    /// 可在后台线程调用；无效 ROM 返回 None。封面字段是同目录旁路文件的
+    /// 原始路径，由 [`GameLibrary::upsert_entry`] 缓存。
+    pub fn build_entry(path: &Path) -> Option<GameEntry> {
+        let bytes = fs::read(path).ok()?;
+        let profile = platforms::profile_for_path(path)?;
+        if !(profile.validator)(&bytes) {
+            return None;
+        }
+        let sha256 = hash_bytes(&bytes);
+        let id = format!("{}-{:.16}", profile.id, sha256);
+        let metadata = fs::metadata(path).ok()?;
+        let modified_at = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        Some(GameEntry {
+            id,
+            title: path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Game")
+                .to_owned(),
+            platform: profile.id.to_owned(),
+            path: path.to_path_buf(),
+            sha256,
+            size: metadata.len(),
+            modified_at,
+            cover_path: find_cover(path),
+            favorite: false,
+            last_played_at: 0,
+        })
+    }
+
+    /// 合并条目进库（保留已有标题、收藏和最近游玩状态；封面优先用已有缓存，
+    /// 其次缓存同目录新出现的旁路文件），返回是否为新游戏。
+    /// 调用方负责在扫描结束后调用 [`GameLibrary::save`]。
+    pub fn upsert_entry(&mut self, mut entry: GameEntry) -> bool {
+        let previous = self
+            .entries
+            .iter()
+            .find(|item| item.id == entry.id)
+            .cloned();
+        match previous {
+            Some(previous) => {
+                entry.title = previous.title;
+                entry.favorite = previous.favorite;
+                entry.last_played_at = previous.last_played_at;
+                entry.cover_path = previous.cover_path.or_else(|| {
+                    entry
+                        .cover_path
+                        .take()
+                        .and_then(|source| self.cache_cover(&source, &entry.sha256).ok())
+                });
+            }
+            None => {
+                if let Some(source) = entry.cover_path.take() {
+                    entry.cover_path = self.cache_cover(&source, &entry.sha256).ok();
+                }
+            }
+        }
+        if let Some(existing) = self.entries.iter_mut().find(|item| item.id == entry.id) {
+            *existing = entry;
+            false
+        } else {
+            self.entries.push(entry);
+            true
+        }
     }
 
     pub fn save(&self) -> io::Result<()> {

@@ -415,22 +415,46 @@ fn main() -> Result<(), slint::PlatformError> {
         let library = Arc::clone(&library);
         let metadata_queue_for_scan = metadata_queue.clone();
         move || {
+            // 文件对话框在 UI 线程弹出；读盘与哈希移入后台线程，
+            // 库锁按文件短暂持有，界面保持可交互并显示进度
             let Some(path) = rfd::FileDialog::new().pick_folder() else {
                 return;
             };
-            let scan_result = library.lock().unwrap().scan_and_upsert(path);
-            let status = scan_result.map(|count| {
+            if let Some(ui) = ui_handle.upgrade() {
+                ui.set_library_status("scanning-0".into());
+            }
+            let ui_handle = ui_handle.clone();
+            let library_for_scan = Arc::clone(&library);
+            let metadata_queue_for_scan = metadata_queue_for_scan.clone();
+            std::thread::spawn(move || {
+                let files = GameLibrary::collect_rom_paths(&path);
+                let total = files.len();
+                let mut added = 0;
+                for (index, file) in files.iter().enumerate() {
+                    let Some(entry) = GameLibrary::build_entry(file) else {
+                        continue;
+                    };
+                    if library_for_scan.lock().unwrap().upsert_entry(entry) {
+                        added += 1;
+                    }
+                    let done = index + 1;
+                    if done % 20 == 0 || done == total {
+                        let _ = ui_handle.upgrade_in_event_loop(move |ui| {
+                            ui.set_library_status(format!("scanning-{done}-{total}").into());
+                        });
+                    }
+                }
+                let _ = library_for_scan.lock().unwrap().save();
                 if metadata_queue_for_scan.enabled() {
-                    for entry in library.lock().unwrap().entries().iter().cloned() {
+                    for entry in library_for_scan.lock().unwrap().entries().iter().cloned() {
                         metadata_queue_for_scan.enqueue(entry);
                     }
                 }
-                format!("scanned-{count}")
+                let _ = ui_handle.upgrade_in_event_loop(move |ui| {
+                    ui.set_library_status(format!("scanned-{added}").into());
+                    refresh_library(&ui, &library_for_scan, &ui.get_library_query());
+                });
             });
-            if let Some(ui) = ui_handle.upgrade() {
-                ui.set_library_status(status.unwrap_or_else(|_| "scan-failed".into()).into());
-                refresh_library(&ui, &library, &ui.get_library_query());
-            }
         }
     });
 
