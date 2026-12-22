@@ -1,5 +1,13 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.20 建立 retrobox-video：Vulkan 画面管线（阶段 C，2026-12-22）
+
+- 新增 `crates/retrobox-video`：`vulkan_context.rs`（libretro Vulkan ABI C 结构与协商）、`vulkan_frame.rs`（帧格式转换）、`vulkan_frontend.rs`（统一前端生命周期）、`vulkan_platform/`（loader 探测，macOS 子模块随迁）。四者代码逐行保留，仅依赖 ash；与 libretro/runtime 零交叉引用（libretro 字样仅存在于注释）。
+- 与映射表的差异：`vulkan_platform/` 原计划迁 retrobox-platform，因与前端生命周期强耦合（LoaderError/LoadedLoader/TEST_LOCK 被 vulkan_frontend 直接使用），先留在 video crate 内聚，避免 video→platform 边外依赖；`TEST_LOCK` 由 `#[cfg(test)] pub(crate)` 改为无条件 pub（跨 crate shim 与单元测试共享同进程锁，语义不变）。
+- prototype 侧 `vulkan_context.rs`/`vulkan_frame.rs`/`vulkan_frontend.rs`/`vulkan_platform/mod.rs` 改为 shim，7 个集成测试的 `#[path]` 引用方式不变；ash 移至 prototype 的 dev-dependencies（仅 vulkan_acceptance 直接断言 `ash::vk` 句柄）；孤儿文件 `vulkan_platform/macos.rs` 删除。
+- graphics.rs（wgpu compute 滤镜）依赖 bin 作用域（`use super::*` + ui_io），按计划留在 prototype，待阶段 D UI 拆分时迁移；wgpu/pollster 依赖随之保留。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 192 通过 / 0 失败 / 30 忽略。对账：12 个 Vulkan 单元测试此前经 `#[path]` 在 8 个测试目标各重复运行（8×12=96），现仅在 retrobox-video 运行一次（+12），唯一测试集合不变，ignored 37→30 同理。另发现 retrobox-sync 的 `previous_generation_and_slots_are_independent` 偶发失败（纳秒时间戳临时目录撞名的既有测试隔离缺陷，与本次迁移无关，12 次单独运行复现 2 次），下一提交单独修复。
+
 ## v0.5.19 建立 retrobox-sync：同步引擎、加密与配对（阶段 B 完成，2026-12-22）
 
 - 新增 `crates/retrobox-sync`：`sync.rs`（SyncEngine/冲突处理/WebDAV/本地 provider + 内嵌 webdav_tests 子模块）、`crypto.rs`（EnvelopeKey：argon2 派生 + chacha20poly1305）、`pairing.rs`（SPAKE2 配对码）。三者代码逐行保留，仅调整跨 crate 导入：pairing 改用 `retrobox_domain::credentials::CredentialStore` 端口，其密钥回环测试经 dev-dependency 使用 `retrobox_platform` 的真实 NativeCredentialStore，测试语义未改。

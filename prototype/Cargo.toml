@@ -14,6 +14,8 @@ retrobox-library = { path = "../crates/retrobox-library" }
 retrobox-platform = { path = "../crates/retrobox-platform" }
 # 同步引擎、加密与配对（阶段 B 拆分）
 retrobox-sync = { path = "../crates/retrobox-sync" }
+# Vulkan 画面管线（阶段 C 拆分）
+retrobox-video = { path = "../crates/retrobox-video" }
 slint = "1.13"
 sha2 = "0.10"
 rand = "0.8"
@@ -27,11 +29,8 @@ rfd = "0.14"
 gilrs = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ash = "0.38"
 
-# 阶段 B 迁移说明：keyring/jni 已随凭据与 BIOS 巡检迁至 retrobox-platform；
-# reqwest/md-5/argon2/chacha20poly1305/spake2 已随 sync/crypto/pairing
-# 迁至 retrobox-sync（剩余依赖供模拟器、图形与 UI 使用，阶段 C/D 迁移）。
+# ash 已随 Vulkan 模块迁至 retrobox-video（阶段 C）
 
 [build-dependencies]
 slint-build = "1.13"
@@ -40,3 +39,5 @@ slint-build = "1.13"
 
 [dev-dependencies]
 i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
+# vulkan_acceptance 验收测试直接断言 ash::vk 句柄
+ash = "0.38"

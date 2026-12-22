@@ -1,0 +1,9 @@
+[package]
+name = "retrobox-video"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0"
+
+[dependencies]
+# Vulkan ABI 结构与 loader（ash 绑定）
+ash = "0.38"
