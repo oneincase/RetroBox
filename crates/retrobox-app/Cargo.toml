@@ -5,6 +5,10 @@ edition = "2021"
 license = "GPL-3.0"
 
 [dependencies]
-# 依赖方向锚定：应用组合根允许依赖领域层（ARC-001）。
-# 应用入口 main.rs、startup/composition 组装逻辑在后续阶段迁入。
+# 依赖方向锚定（ARC-001 sketch：app → 全部服务）：
 retrobox-domain = { path = "../retrobox-domain" }
+retrobox-library = { path = "../retrobox-library" }
+retrobox-sync = { path = "../retrobox-sync" }
+retrobox-platform = { path = "../retrobox-platform" }
+retrobox-emulator = { path = "../retrobox-emulator" }
+# retrobox-ui / retrobox-save 待入口与存档管理迁移后接入

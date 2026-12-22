@@ -13,6 +13,7 @@ mod runtime;
 mod sim_thread;
 mod sync;
 mod ui_io;
+mod view_model;
 mod vulkan_context;
 mod vulkan_frame;
 mod vulkan_frontend;
@@ -26,6 +27,10 @@ use libretro::{set_system_directory, LibretroCore};
 use metadata::{MetadataQueue, MetadataResult};
 use platforms::{PlatformProfile, PROFILES, SUPPORTED_EXTENSIONS};
 use runtime::Runtime;
+// view_model 的 UI 状态 helpers 经 glob 回到根作用域（graphics/ui_io 的
+// use super::* 解析保持不变）
+use view_model::*;
+use retrobox_app::app_context::load_platform_core;
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
@@ -45,23 +50,6 @@ use retrobox_ui::*;
 
 type Engine = SyncEngine<Box<dyn SyncProvider + Send + Sync>>;
 
-fn show_load_error(ui: &AppWindow, text: &str) {
-    ui.set_load_error(text.into());
-}
-
-/// 启动失败的可读文案：文件不存在给出明确指引，其余透出核心错误。
-fn launch_error_text(error: &str) -> String {
-    if error.contains("No such file or directory") {
-        "ROM 文件不存在，可能已被移动、删除或所在磁盘未挂载".to_owned()
-    } else {
-        error.to_owned()
-    }
-}
-
-fn status_name(status: SyncStatus) -> SharedString {
-    status.as_str().into()
-}
-
 /// ROM 文件选择对话框（应用交互关切；rfd 不进入运行时 crate，阶段 D/ARC-003）。
 fn choose_rom() -> Option<std::path::PathBuf> {
     rfd::FileDialog::new()
@@ -69,51 +57,9 @@ fn choose_rom() -> Option<std::path::PathBuf> {
         .pick_file()
 }
 
-fn display_game_title(path: impl AsRef<std::path::Path>) -> String {
-    path.as_ref()
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .unwrap_or("Unknown Game")
-        .to_owned()
-}
-
-fn recent_save_counts(
-    engine: &Arc<Mutex<Engine>>,
-    entries: &[library::GameEntry],
-) -> std::collections::HashMap<String, (i32, bool)> {
-    let mut counts = std::collections::HashMap::new();
-    for entry in entries.iter().take(8) {
-        let mut count = 0;
-        let mut has_auto = false;
-        for slot in [0u32, 1, 2, AUTO_SLOT] {
-            if engine
-                .lock()
-                .unwrap()
-                .load_local(&entry.id, slot)
-                .ok()
-                .flatten()
-                .is_some()
-            {
-                count += 1;
-                has_auto |= slot == AUTO_SLOT;
-            }
-        }
-        counts.insert(entry.id.clone(), (count, has_auto));
-    }
-    counts
-}
-
-const GRID_WINDOW_ROWS: usize = 14;
-
-/// 计算并应用可见行窗口（绝对定位，窗口滑动无跳变）。
-/// 窗口起点：把焦点行保持在窗口中部偏上，参数边界安全（可单测）。
-fn grid_window_start(total: i32, focus_row: i32) -> usize {
-    if total <= GRID_WINDOW_ROWS as i32 {
-        return 0;
-    }
-    let max_start = total - GRID_WINDOW_ROWS as i32;
-    (focus_row - 2).clamp(0, max_start) as usize
-}
+// show_load_error/launch_error_text/status_name/display_game_title/
+// recent_save_counts/GRID_WINDOW_ROWS/grid_window_start/now_hhmm/now_unix
+// 已迁至 view_model.rs（阶段 D 拆分），经 `use view_model::*;` 保持根作用域可见。
 
 thread_local! {
     static GRID_WINDOW_UPDATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -195,23 +141,6 @@ fn rebuild_grid(ui: &AppWindow) {
         (-ui.get_grid_content_y() / ui.get_grid_step()).floor() as i32,
         true,
     );
-}
-
-#[test]
-fn grid_window_start_is_always_in_bounds() {
-    // 0 行 / 少于窗口 / 恰好一屏 / 超长列表 + 焦点越界，全部不得 panic 且界内
-    for total in [0i32, 1, 3, 14, 15, 16, 522] {
-        for focus in [-5i32, 0, 1, 2, 3, 10, 50, 1000] {
-            let start = grid_window_start(total, focus);
-            assert!(start <= (total - GRID_WINDOW_ROWS as i32).max(0) as usize);
-        }
-    }
-    assert_eq!(grid_window_start(0, 0), 0);
-    assert_eq!(grid_window_start(3, 2), 0);
-    assert_eq!(grid_window_start(15, 0), 0);
-    assert_eq!(grid_window_start(15, 14), 1);
-    assert_eq!(grid_window_start(522, 0), 0);
-    assert_eq!(grid_window_start(522, 100), 98);
 }
 
 /// 焦点行 / 滚动位置变化 → 重算窗口（仅 14 行模型重建，UI 线程 ~1ms）。
@@ -556,66 +485,8 @@ fn apply_bios_report(ui: &AppWindow, report: &BiosReport) {
     ui.set_bios_files(ModelRc::new(VecModel::from(files)));
 }
 
-fn now_hhmm() -> String {
-    use chrono::Timelike;
-    let now = chrono::Local::now();
-    format!("{:02}:{:02}", now.hour(), now.minute())
-}
-
-fn now_unix() -> i32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i32)
-        .unwrap_or(0)
-}
-
-fn default_data_dir() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = env::var("HOME") {
-            return PathBuf::from(home).join("Library/Application Support/RetroBox");
-        }
-    }
-    env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join(".retrobox-data")
-}
-
-/// 惰性核心加载器：按平台档案解析核心路径（环境变量 → App Resources → 开发仓
-/// platforms/macos/），首次用到该平台时才加载，缺失不再阻断启动。
-fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, String> {
-    let path = platforms::resolve_core_path(profile)
-        .ok_or_else(|| format!("core dylib not found: {}", profile.default_core_file))?;
-    unsafe { LibretroCore::load(path, profile) }
-}
-
-fn seed_bundled_bios(destination: &std::path::Path) {
-    // 源优先级：打包 App 的 Resources/bios → 开发仓 platforms/macos/freebios
-    // （cargo run 没有 Resources 目录，此前开发模式永远不播种，NDS 无法启动）
-    let mut source = None;
-    if let Ok(executable) = env::current_exe() {
-        let candidate = executable
-            .parent()
-            .and_then(|path| path.parent())
-            .map(|path| path.join("Resources/bios"));
-        if let Some(candidate) = candidate {
-            if candidate.exists() {
-                source = Some(candidate);
-            }
-        }
-    }
-    let source =
-        source.unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../platforms/macos/freebios")
-        });
-    for name in ["bios7.bin", "bios9.bin", "README.txt"] {
-        let from = source.join(name);
-        let to = destination.join(name);
-        if !to.exists() {
-            let _ = std::fs::copy(from, to);
-        }
-    }
-}
+// default_data_dir/load_platform_core/seed_bundled_bios 已迁至
+// retrobox-app::app_context（组合根，阶段 D 拆分）。
 
 // 自动存档槽位号已下沉领域层（retrobox-domain::save）
 use retrobox_domain::save::AUTO_SLOT;
@@ -633,28 +504,19 @@ fn main() -> Result<(), slint::PlatformError> {
     // 阶段 1：启动时探测 Vulkan loader / instance / 物理设备并写诊断日志。
     // 没有 Vulkan 时返回 "Vulkan unavailable"，应用仍正常启动（软件回退）。
     let _vulkan_status = vulkan_frontend::startup_probe();
-    let root = env::var("RETROBOX_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| default_data_dir());
-    let bios_config = root.join("bios-directory.txt");
-    let bios_dir = env::var("RETROBOX_BIOS_DIR")
-        .map(PathBuf::from)
-        .or_else(|_| {
-            std::fs::read_to_string(&bios_config)
-                .ok()
-                .map(|path| PathBuf::from(path.trim()))
-                .ok_or(())
-        })
-        .unwrap_or_else(|_| root.join("bios"));
-    std::fs::create_dir_all(&bios_dir).expect("cannot create BIOS directory");
-    seed_bundled_bios(&bios_dir);
-    let _ = std::fs::write(&bios_config, bios_dir.to_string_lossy().as_bytes());
-    set_system_directory(&bios_dir).expect("cannot configure BIOS directory");
-    let bios_report = BiosReport::inspect(&bios_dir);
-    let store = NativeCredentialStore::new(
-        "com.retrobox.sync",
-        env::var("RETROBOX_DEVICE_ID").unwrap_or_else(|_| root.to_string_lossy().into_owned()),
-    );
+        // 服务装配（数据目录/BIOS/凭据/引擎/库/元数据队列/运行时）已收编至
+    // retrobox-app::AppContext::assemble（组合根，阶段 D 拆分）。
+    let retrobox_app::AppContext {
+        root,
+        bios_dir,
+        bios_config,
+        bios_report,
+        store,
+        engine,
+        library,
+        metadata_queue,
+        runtime,
+    } = retrobox_app::AppContext::assemble();
     ui.set_webdav(env::var_os("RETROBOX_WEBDAV_URL").is_some());
     let provider: Box<dyn SyncProvider + Send + Sync> =
         Box::new(LocalFolderProvider::new(&root).expect("cannot initialize local save provider"));

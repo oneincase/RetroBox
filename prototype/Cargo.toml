@@ -19,6 +19,8 @@ retrobox-video = { path = "../crates/retrobox-video" }
 retrobox-emulator = { path = "../crates/retrobox-emulator" }
 # Slint UI 定义与生成类型（阶段 D 拆分）
 retrobox-ui = { path = "../crates/retrobox-ui" }
+# 应用组合根：AppContext::assemble 装配全部服务（阶段 D 拆分）
+retrobox-app = { path = "../crates/retrobox-app" }
 slint = "1.13"
 sha2 = "0.10"
 rand = "0.8"

@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.28 retrobox-app 组合根接管服务装配；main.rs 拆出 view_model（阶段 D，2026-12-22）
+
+- **retrobox-app 从占位 crate 变为真实组合根**：新增 `app_context.rs`，`AppContext::assemble()` 收编 main() 的服务装配段（数据目录、BIOS 目录解析与播种、libretro 系统目录、凭据存储、同步引擎、游戏库、元数据队列初始入队、运行时构造），代码逐行保留；`default_data_dir`/`load_platform_core`/`seed_bundled_bios` 平台胶水随迁（开发目录锚点改为 crate 自身 `../platforms/macos`，与 prototype 侧锚点等价解析）；`load_platform_core` 导出供运行时重建路径与 ui_tests 使用；`bios_config`（BIOS 目录选择持久化文件）纳入上下文供选择回调回写。
+- **main.rs 拆出 `view_model.rs`**（102 行）：`show_load_error`/`launch_error_text`/`status_name`/`display_game_title`/`recent_save_counts`/`GRID_WINDOW_ROWS`/`grid_window_start`（含边界单测）/`now_hhmm`/`now_unix` 纯 helpers，经 `use view_model::*;` 保持根作用域可见，graphics/ui_io 的 `use super::*` 解析不变。main.rs 1450→1312 行；回调装配（bindings.rs）与库渲染 helpers 的进一步拆分留待后续增量。
+- 依赖方向达成：retrobox-app 依赖 domain/library/sync/platform/emulator（ARC-001 sketch 的 app→全部服务边），prototype 应用入口经 `AppContext::assemble()` 取用服务，不再自带装配细节。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 96 通过 / 0 失败 / 30 忽略，与上一提交一致（网格窗口单测随 view_model 留在主测试二进制）。
+
 ## v0.5.27 Slint 结构拆分：theme/models/components 目录化（阶段 D 第二步，2026-12-22）
 
 - `components.slint`（259 行）按计划布局拆为 `ui/theme.slint`（Design Tokens global）+ `ui/components/` 八个单组件文件（icon/key_cap/pill_button/cover_fallback/game_card/header_pill/settings_card/settings_row）；组件互依赖以文件导入显式化（game_card→cover_fallback、settings_row→pill_button），其余仅依赖 Theme。

@@ -1,0 +1,102 @@
+//! UI 可见状态的纯 helpers（阶段 D 拆分）：文案、状态名、存档计数、
+//! 网格窗口数学与时间格式化。不承载回调装配与磁盘 IO（封面/网格模型
+//! 更新仍在 bindings 侧）。
+
+use super::*;
+
+pub fn show_load_error(ui: &AppWindow, text: &str) {
+    ui.set_load_error(text.into());
+}
+
+/// 启动失败的可读文案：文件不存在给出明确指引，其余透出核心错误。
+pub fn launch_error_text(error: &str) -> String {
+    if error.contains("No such file or directory") {
+        "ROM 文件不存在，可能已被移动、删除或所在磁盘未挂载".to_owned()
+    } else {
+        error.to_owned()
+    }
+}
+
+pub fn status_name(status: SyncStatus) -> SharedString {
+    status.as_str().into()
+}
+
+pub fn display_game_title(path: impl AsRef<std::path::Path>) -> String {
+    path.as_ref()
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Unknown Game")
+        .to_owned()
+}
+
+pub fn recent_save_counts(
+    engine: &Arc<Mutex<Engine>>,
+    entries: &[library::GameEntry],
+) -> std::collections::HashMap<String, (i32, bool)> {
+    let mut counts = std::collections::HashMap::new();
+    for entry in entries.iter().take(8) {
+        let mut count = 0;
+        let mut has_auto = false;
+        for slot in [0u32, 1, 2, AUTO_SLOT] {
+            if engine
+                .lock()
+                .unwrap()
+                .load_local(&entry.id, slot)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                count += 1;
+                has_auto |= slot == AUTO_SLOT;
+            }
+        }
+        counts.insert(entry.id.clone(), (count, has_auto));
+    }
+    counts
+}
+
+pub const GRID_WINDOW_ROWS: usize = 14;
+
+/// 计算可见行窗口起点：把焦点行保持在窗口中部偏上，参数边界安全（可单测）。
+pub fn grid_window_start(total: i32, focus_row: i32) -> usize {
+    if total <= GRID_WINDOW_ROWS as i32 {
+        return 0;
+    }
+    let max_start = total - GRID_WINDOW_ROWS as i32;
+    (focus_row - 2).clamp(0, max_start) as usize
+}
+
+pub fn now_hhmm() -> String {
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    format!("{:02}:{:02}", now.hour(), now.minute())
+}
+
+pub fn now_unix() -> i32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i32)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_window_start_is_always_in_bounds() {
+        // 0 行 / 少于窗口 / 恰好一屏 / 超长列表 + 焦点越界，全部不得 panic 且界内
+        for total in [0i32, 1, 3, 14, 15, 16, 522] {
+            for focus in [-5i32, 0, 1, 2, 3, 10, 50, 1000] {
+                let start = grid_window_start(total, focus);
+                assert!(start <= (total - GRID_WINDOW_ROWS as i32).max(0) as usize);
+            }
+        }
+        assert_eq!(grid_window_start(0, 0), 0);
+        assert_eq!(grid_window_start(3, 2), 0);
+        assert_eq!(grid_window_start(15, 0), 0);
+        assert_eq!(grid_window_start(15, 14), 1);
+        assert_eq!(grid_window_start(522, 0), 0);
+        assert_eq!(grid_window_start(522, 100), 98);
+    }
+}

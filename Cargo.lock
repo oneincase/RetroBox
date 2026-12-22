@@ -4813,6 +4813,10 @@ name = "retrobox-app"
 version = "0.1.0"
 dependencies = [
  "retrobox-domain",
+ "retrobox-emulator",
+ "retrobox-library",
+ "retrobox-platform",
+ "retrobox-sync",
 ]
 
 [[package]]
@@ -4865,6 +4869,7 @@ dependencies = [
  "i-slint-backend-testing",
  "image",
  "rand 0.8.8",
+ "retrobox-app",
  "retrobox-domain",
  "retrobox-emulator",
  "retrobox-library",
