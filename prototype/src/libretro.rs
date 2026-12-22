@@ -937,6 +937,15 @@ impl LibretroCore {
         let audio = AudioChunk {
             samples: std::mem::take(&mut state.audio_samples),
         };
+        if hw_frame.is_none() && state.frame.is_none() && hw_render_requested() {
+            // PPSSPP 的 BootState::Booting 阶段（等 shader cache 的后台 pipeline
+            // 编译）不会出帧；调用方会立刻再来一帧。主线程若紧循环轮询会把
+            // pool worker / 编译线程饿住（实测暖 vkshadercache 时 0/600 帧，
+            // 每帧让出 1ms 即可通过）。这里在「没出帧」的轮询里让出 CPU。
+            drop(state);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            return (None, audio);
+        }
         if let Some(frame) = state.frame.take() {
             return (Some(frame), audio);
         }
@@ -970,6 +979,13 @@ impl LibretroCore {
                     }),
                     audio,
                 );
+            }
+            // HW 帧但回读不出图（如 PPSSPP BootState::Booting 的 SwapBuffers 路径：
+            // 没有 set_image）→ 调用方会立刻再来一帧。主线程紧循环轮询会把后台
+            // pipeline 编译线程饿住（实测暖 vkshadercache 时 0/600 帧；每帧让出
+            // 1ms 即可恢复）。让出 CPU 给 worker。
+            if hw_render_requested() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
         (None, audio)

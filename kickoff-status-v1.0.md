@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.4 Vulkan 阶段 3 遗留修复：暖 vkshadercache 卡启动（根因：主线程紧循环饿死后台编译线程）
+
+- 根因（sample 采样定位）：PPSSPP 预热 shader cache 时，`Creating 6 pipelines from cache` 后 `PipelinesPending()` 一直为 true（boot 停在 `BootState::Booting`）。此时 `retro_run` 的 boot 轮询（`retro_input(); ctx->SwapBuffers(); return;`）不出图，我们调用方（计时器 / 测试帧循环）立刻再来一帧 → 主线程 tight loop 占满 CPU，`PoolW` 的 `CreateMultiPipelinesTask → vkCreateGraphicsPipelines → SPIRV→MSL(spirv_cross)` 这些后台线程几乎拿不到调度（采样里 460 份中仅 10 份在跑，其余在 cond wait）。冷缓存时 shader 编译走 `DEDICATED_THREAD`（新建线程被调度）而恰好能跑完。
+- 修复（`libretro.rs` 的 `run_frame`）：当「拿到 HW 帧但 `readback_current` 没图可回读」（boot 轮询期的 `SwapBuffers`，没有 `set_image`）或「这一帧什么都没产出」且 `hw_render_requested()` 时，sleep 1ms 让出 CPU 给 worker。整帧正常出图后不再触发（不影响每帧开销）。
+- 验证：暖 cache 连续 3 次 `ppsspp_boots` 通过（1.4s 内，此前 600 帧 0/600 帧、SIGSEGV）；删 cache 冷启动也通过；默认 `cargo test` 250 通过、0 失败、22 忽略。临时 RB_SLOW 调试开关已移除。
+
 ## v0.5.3 Vulkan 前端阶段 2+3：libretro Vulkan ABI 接入与 image 回读
 
 - `vulkan_context.rs`：libretro Vulkan ABI 的 C 结构（`retro_hw_render_callback`、`retro_hw_render_interface_vulkan` VERSION 5、context negotiation VERSION 2、`retro_vulkan_image`、`retro_vulkan_context`）。与 clang 编译的同布局 C 结构交叉验证了 size/offset（64 / 136 字节，字段偏移一致）。
@@ -9,7 +15,7 @@
 - 关键发现（PPSSPP libretro Vulkan）：a) 必须处理 `SET_CORE_OPTIONS_V2_INTL (68)`，否则拿不到任何选项默认值 → `iInternalResolution=0` → av_info 几何为 0；b) 必须走 negotiation 的 create_device，前端自己建 device 会让 PPSSPP 的 `vk` 为空 → ContextReset 内崩溃；c) PPSSPP 的 `retro_unload_game` 自己完成 Vulkan 清理并置空 `Libretro::ctx`，前端之后再调 `context_destroy` 会崩（已改为不回调）；d) Vulkan 下 boot 要走 shader cache 后台编译（Booting 态只 SwapBuffers 不出图），600 帧才完成启动。
 - 验收（macOS arm64，本机 MoltenVK + Apple M5，真实 PSP ROM《奥特格斗进化0》）：`ppsspp_boots_psp_and_round_trips_state`（ignored，手动跑）通过 —— 600 帧里 529 帧成功回读（480×270），即时存档往返、`unload_rom` 不再崩溃；导出一帧 RGBA 看是 Bandai/Banpresto 启动 logo（色块 7252 种，非空白）。默认 `cargo test` 250 通过、0 失败、22 忽略。
 - 未做：阶段 4 后台模拟线程/Vulkan worker、阶段 5-7；Windows/Linux/Android/iOS 未验收；未做持续 validation 检查（未装 Vulkan validation layers）。
-- ⚠ 已知问题：暖 `vkshadercache` 时 boot 卡在 Booting（见待完成第 9 条）；上述验收是在删掉该 cache 的冷启动下测的。
+- 暖 `vkshadercache` 卡启动的已知问题已在 v0.5.4 修复（上述验收最初在删掉 cache 的冷启动下测得；修复后 cold / warm 均通过）。
 
 ## v0.5.1 补：大镜像 env 引导与 PSP 软件回退选项
 
@@ -305,7 +311,7 @@
 ## 待完成
 
 8. **Vulkan 前端阶段 4（未开工）**：后台模拟线程、Vulkan worker、有界 frame queue、frame pacing——把同步 retro_run 与 GPU 等待从 UI 线程拆出（main.rs 定时器 / runtime / graphics / NDS 子进程路径的线程模型重构）。阶段 5-7（iOS 生命周期、零拷贝、多平台打包）也未开始。
-9. **Vulkan 暖 shader cache 卡启动（已知问题，待查）**：`~/Library/Application Support/RetroBox/bios/PSP/SYSTEM/CACHE/<DISCID>.vkshadercache` 存在时，PPSSPP 日志出现 "Creating 6 pipelines from cache (1x MSAA)" / "Loaded Vulkan pipeline cache" / "GPU_Vulkan::InitDeviceObjects" 之后不再出帧（boot 停在 Booting，PipelinesPending 不归零），`ppsspp_boots` 600 帧 0 帧回读；把该 cache 文件移走后同一流程通过。冷启动（无 cache）不受影响。待查是 PPSSPP 的 from-cache pipeline 任务调度还是前端（sync index / device / queue 回调）与它的交互问题；临时规避：删掉该 cache 文件。
+9. ~~Vulkan 暖 shader cache 卡启动~~ —— 已在 v0.5.4 修复（主线程紧循环饿死后台 pipeline 编译线程；run_frame 轮询期让出 1ms）。
 10. Vulkan 阶段 1-3 只做了 macOS arm64 的本机验收（MoltenVK + Apple M5）：Windows/Linux/Android/iOS 未验收；未装 Vulkan validation layers 做持续 validation 检查。
 
 - 着色器计划 GFX-001 至 GFX-004 已交付（v0.5.0），剩余 GFX-005：在 Libretro 适配器记录 melonDS 实际注册的核心选项，探测内部 3D 渲染倍率与双屏帧带宽，逐档验证后开放内部倍率（禁止猜测倍率键名）。
