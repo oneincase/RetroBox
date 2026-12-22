@@ -8,6 +8,14 @@
 mod libretro;
 #[path = "../src/platforms.rs"]
 mod platforms;
+#[path = "../src/vulkan_context.rs"]
+mod vulkan_context;
+#[path = "../src/vulkan_frontend.rs"]
+mod vulkan_frontend;
+#[path = "../src/vulkan_frame.rs"]
+mod vulkan_frame;
+#[path = "../src/vulkan_platform/mod.rs"]
+mod vulkan_platform;
 #[path = "../src/runtime.rs"]
 mod runtime;
 

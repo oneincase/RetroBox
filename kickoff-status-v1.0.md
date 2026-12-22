@@ -1,10 +1,20 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.3 Vulkan 前端阶段 2+3：libretro Vulkan ABI 接入与 image 回读
+
+- `vulkan_context.rs`：libretro Vulkan ABI 的 C 结构（`retro_hw_render_callback`、`retro_hw_render_interface_vulkan` VERSION 5、context negotiation VERSION 2、`retro_vulkan_image`、`retro_vulkan_context`）。与 clang 编译的同布局 C 结构交叉验证了 size/offset（64 / 136 字节，字段偏移一致）。
+- `libretro.rs`：`ENV_SET_HW_RENDER`（只接受 `RETRO_HW_CONTEXT_VULKAN`，其它返回 false）、`ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE`、`ENV_GET_PREFERRED_HW_RENDER`、`ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT`、`ENV_GET_HW_RENDER_INTERFACE`（context_reset 之前门控为 false）；`video_refresh` 识别 `RETRO_HW_FRAME_BUFFER_VALID` 与 dupe(null)；PSP 选项预置按计划 §10 改为 `ppsspp_backend=vulkan` + `ppsspp_auto_frameskip=disabled`（回退时 auto/enabled，`RETROBOX_PSP_BACKEND` 可覆盖）。
+- `vulkan_frontend.rs`：context negotiation 的 `create_device` 回调建 device（PPSSPP 的 VulkanContext 由它建立），填 `retro_hw_render_interface_vulkan` 全部回调（set_image/get_sync_index/get_sync_index_mask/set_command_buffers/wait_sync_index/lock_queue/unlock_queue/set_signal_semaphore）与 proc address；`advance_sync_index` 每帧轮转 4 个 in-flight 槽位。
+- `vulkan_frame.rs` 阶段 3：`set_image` 记下 `retro_vulkan_image`；`readback()` 做 layout transition → `vkCmdCopyImageToBuffer` → fence → map staging → RGBA（BGRA→RGBA 交换 + alpha 255，否则 Slint 全透明）；dupe 帧沿用上一帧回读。`PixelFormat::Rgba8` 让 `frame_to_rgba` 直通。
+- 关键发现（PPSSPP libretro Vulkan）：a) 必须处理 `SET_CORE_OPTIONS_V2_INTL (68)`，否则拿不到任何选项默认值 → `iInternalResolution=0` → av_info 几何为 0；b) 必须走 negotiation 的 create_device，前端自己建 device 会让 PPSSPP 的 `vk` 为空 → ContextReset 内崩溃；c) PPSSPP 的 `retro_unload_game` 自己完成 Vulkan 清理并置空 `Libretro::ctx`，前端之后再调 `context_destroy` 会崩（已改为不回调）；d) Vulkan 下 boot 要走 shader cache 后台编译（Booting 态只 SwapBuffers 不出图），600 帧才完成启动。
+- 验收（macOS arm64，本机 MoltenVK + Apple M5，真实 PSP ROM《奥特格斗进化0》）：`ppsspp_boots_psp_and_round_trips_state`（ignored，手动跑）通过 —— 600 帧里 529 帧成功回读（480×270），即时存档往返、`unload_rom` 不再崩溃；导出一帧 RGBA 看是 Bandai/Banpresto 启动 logo（色块 7252 种，非空白）。默认 `cargo test` 250 通过、0 失败、22 忽略。
+- 未做：阶段 4 后台模拟线程/Vulkan worker、阶段 5-7；Windows/Linux/Android/iOS 未验收；未做持续 validation 检查（未装 Vulkan validation layers）。
+
 ## v0.5.1 补：大镜像 env 引导与 PSP 软件回退选项
 
 - `runtime.rs` 的 `RETROBOX_<PLATFORM>_ROM` 环境变量引导改走 `read_launch_bytes()`：超过 `LAZY_ROM_LIMIT`（128 MiB）的大镜像不再 `std::fs::read` 整读，交给 need_fullpath 核心按路径读取（与 v0.5.1 的懒加载路径对齐）。
 - `libretro.rs` 的 PSP 核心选项预置 `ppsspp_auto_frameskip = enabled`：当前前端 PPSSPP 走软件渲染，自动跳帧保证高负载时输入仍响应（Vulkan backend 生效后按计划 §10 改回 disabled）。
-- 新增单测 `large_environment_boot_uses_path_loading`、`psp_seeds_auto_frameskip_for_software_fallback`。默认 `cargo test` 135 通过、0 失败、22 忽略。
+- 新增单测 `large_environment_boot_uses_path_loading`、`psp_seeds_auto_frameskip_for_software_fallback`（后端在 v0.5.3 改成 `psp_backend_defaults_follow_vulkan_availability`）。默认 `cargo test` 135 通过、0 失败、22 忽略。
 
 ## v0.5.2 Vulkan 前端阶段 1：loader 与能力探测
 

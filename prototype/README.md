@@ -94,17 +94,26 @@ RETROBOX_GB_CORE=/path/to/gambatte_libretro.dylib cargo run
 画面比例/整数倍率/采样/扫描线等在暂停菜单「画面与着色器」面板调节；音频样本进入
 cpal 输出队列，gilrs 读取手柄按钮并映射到 NES Joypad。
 
-## Vulkan 前端（阶段 1：loader 与能力探测）
+## Vulkan 前端（阶段 1-3：loader 探测、libretro Vulkan ABI、image 回读）
 
 `src/vulkan_platform/` 收拢平台差异，统一 loader 搜索顺序为
 `RETROBOX_VULKAN_LIBRARY` → 平台默认 loader → Apple 平台的 MoltenVK
 （macOS 的 App Bundle 内路径与 Homebrew 路径见 `vulkan-moltenvk-frontend-plan-v1.0.md` §6.1）。
 `src/vulkan_frontend.rs` 的 `startup_probe()` 在启动时创建 instance（macOS 启用
-`VK_KHR_surface` + `VK_EXT_metal_surface`）、枚举 physical device 并打印诊断日志：
-loader 路径、instance API 版本、设备名、vendor/device id、driver 版本、queue family
-与 compute/transfer 能力。没有 Vulkan 时输出 `Vulkan unavailable`，应用照常启动。
+`VK_KHR_surface` + `VK_EXT_metal_surface`）、枚举 physical device 并打印诊断日志。
+没有 Vulkan 时输出 `Vulkan unavailable`，应用照常启动。
 
-本阶段只有探测，尚未接入 libretro Vulkan ABI 与图像回读（计划 §13 阶段 2-4）。
+阶段 2：`src/vulkan_context.rs` 定义 libretro Vulkan ABI 的 C 结构；`libretro.rs` 处理
+`SET_HW_RENDER`（仅 `RETRO_HW_CONTEXT_VULKAN`）/`SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE`/
+`GET_PREFERRED_HW_RENDER`/`GET_HW_RENDER_INTERFACE`；`video_refresh` 识别
+`RETRO_HW_FRAME_BUFFER_VALID` 与 dupe。PSP 的 `ppsspp_backend` 预置为 `vulkan`
+（`RETROBOX_PSP_BACKEND` 可覆盖；无 Vulkan 时 auto 回退），`ppsspp_auto_frameskip`
+随之 disabled。context 协商时调用核心的 `create_device` 回调建 device。
+阶段 3：`src/vulkan_frame.rs` 的 `readback()` 把 `set_image` 交来的 image 做 layout
+transition → `vkCmdCopyImageToBuffer` → fence → staging → RGBA（BGRA 交换 + alpha 255）；
+`PixelFormat::Rgba8` 让显示管线直通。
+
+本阶段尚未做阶段 4 的后台模拟线程 / Vulkan worker，也未做 iOS 生命周期、零拷贝与多平台打包。
 
 ## NES 运行时集成测试
 

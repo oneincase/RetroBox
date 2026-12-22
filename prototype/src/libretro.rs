@@ -28,10 +28,19 @@ const ENV_GET_VARIABLE_UPDATE: u32 = 17;
 const ENV_GET_LOG_INTERFACE: u32 = 27;
 const ENV_SET_CORE_OPTIONS: u32 = 53;
 const ENV_SET_CORE_OPTIONS_V2: u32 = 67;
+const ENV_SET_CORE_OPTIONS_V2_INTL: u32 = 68;
 const ENV_GET_CORE_OPTIONS_VERSION: u32 = 52;
 /// 请求前端旋转显示：0/1/2/3 = 0/90/180/270 度逆时针（libretro.h 权威定义）。
 /// 街机竖屏游戏（CPS1 射击等）在核心内部横躺渲染，靠该命令告知纠正方向。
 const ENV_SET_ROTATION: u32 = 1;
+
+/// Vulkan hardware render 相关环境命令（libretro.h）。
+/// 41/43/73 均带 RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000) 位。
+const ENV_SET_HW_RENDER: u32 = 14;
+const ENV_GET_HW_RENDER_INTERFACE: u32 = 41 | 0x10000;
+const ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE: u32 = 43 | 0x10000;
+const ENV_GET_PREFERRED_HW_RENDER: u32 = 56;
+const ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: u32 = 73 | 0x10000;
 
 /// retro_log_printf_t：核心侧可变参数日志回调类型。
 type LogPrintfFn = unsafe extern "C" fn(u32, *const c_char, ...);
@@ -79,6 +88,8 @@ struct SystemAvInfo {
 pub enum PixelFormat {
     Xrgb8888,
     Rgb565,
+    /// 已经是 RGBA8888（Vulkan 回读输出，阶段 3）。
+    Rgba8,
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +175,14 @@ struct CoreOptionsV2 {
     definitions: *const CoreOptionV2Definition,
 }
 
+/// struct retro_core_options_v2_intl（SET_CORE_OPTIONS_V2_INTL，68）。
+/// 我们只读 `us` 的默认值（`local` 是翻译，不参与默认值）。
+#[repr(C)]
+struct CoreOptionsV2Intl {
+    us: *const CoreOptionsV2,
+    local: *const CoreOptionsV2,
+}
+
 /// 写入单个选项默认值；已存在的键（平台预置或用户设置）不被覆盖。
 /// 指针立即复制为 CString，核心内存可能在注册后被移动。
 unsafe fn store_single_option(key: *const c_char, default: *const c_char) {
@@ -210,12 +229,28 @@ unsafe fn store_v1_option_defaults(mut definitions: *const CoreOptionDefinition)
     true
 }
 
+/// 硬件渲染帧的占位记录：像素不在 CPU 侧，由 Vulkan 回读（阶段 3）填充。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HwFrame {
+    pub width: u32,
+    pub height: u32,
+    pub duped: bool,
+}
+
 #[derive(Default, Debug)]
 struct CallbackState {
     frame: Option<VideoFrame>,
     audio_samples: Vec<i16>,
     input: u16,
     pointer: Option<(i16, i16)>,
+    hw_frame: Option<HwFrame>,
+    /// 最近一次 HW 帧回读的 RGBA（dupe 帧复用）。
+    last_hw_rgba: Option<(Vec<u8>, u32, u32)>,
+}
+
+/// `RETRO_HW_FRAME_BUFFER_VALID` == (void*)-1。
+fn hw_frame_buffer_valid(data: *const c_void) -> bool {
+    data == crate::vulkan_context::RETRO_HW_FRAME_BUFFER_VALID
 }
 static CALLBACKS: OnceLock<Mutex<CallbackState>> = OnceLock::new();
 static SYSTEM_DIRECTORY: OnceLock<Mutex<CString>> = OnceLock::new();
@@ -225,6 +260,45 @@ static ROTATION: Mutex<u32> = Mutex::new(0);
 /// 核心选项表（GET_VARIABLE）。全局共享：同一时刻只有一个活跃核心在消费选项，
 /// 每次核心加载时按平台档案重置。选项 CString 常驻，保证回调返回的指针有效。
 static CORE_OPTIONS: OnceLock<Mutex<HashMap<String, CString>>> = OnceLock::new();
+
+/// Vulkan hardware render 状态（阶段 2）：
+/// 核心通过 SET_HW_RENDER 提出请求，前端保存它的回调与（可选）协商接口。
+/// 实际的 Vulkan 前端对象在 `vulkan_frontend` 模块的全局槽位里。
+static HW_RENDER: Mutex<Option<crate::vulkan_context::RetroHwRenderCallback>> = Mutex::new(None);
+/// 核心提供的 context negotiation 接口（已复制，v1 字段有效）。
+static HW_NEGOTIATION: Mutex<Option<crate::vulkan_context::RetroHwRenderContextNegotiationInterfaceVulkan>> =
+    Mutex::new(None);
+/// 前端是否已经向核心提供了 Vulkan 接口（GET_HW_RENDER_INTERFACE 可答）。
+static VULKAN_INTERFACE_READY: Mutex<bool> = Mutex::new(false);
+
+/// 当前核心是否请求了 Vulkan hardware render。
+pub fn hw_render_requested() -> bool {
+    HW_RENDER
+        .lock()
+        .map(|state| {
+            state
+                .as_ref()
+                .is_some_and(|cb| cb.context_type == crate::vulkan_context::RETRO_HW_CONTEXT_VULKAN)
+        })
+        .unwrap_or(false)
+}
+
+/// 取核心注册的 context 回调（context_reset / context_destroy）。
+pub fn hw_render_callback() -> Option<crate::vulkan_context::RetroHwRenderCallback> {
+    HW_RENDER.lock().ok().and_then(|state| *state)
+}
+
+/// 核心的 negotiation 接口（若提供）。
+pub fn hw_render_negotiation() -> Option<crate::vulkan_context::RetroHwRenderContextNegotiationInterfaceVulkan> {
+    HW_NEGOTIATION.lock().ok().and_then(|state| *state)
+}
+
+/// 清除 hw render 请求状态（核心卸载 / 回退软件渲染时调用）。
+pub fn clear_hw_render() {
+    *HW_RENDER.lock().unwrap() = None;
+    *HW_NEGOTIATION.lock().unwrap() = None;
+    *VULKAN_INTERFACE_READY.lock().unwrap() = false;
+}
 
 fn callbacks() -> &'static Mutex<CallbackState> {
     CALLBACKS.get_or_init(|| Mutex::new(CallbackState::default()))
@@ -268,11 +342,29 @@ fn seed_core_options(profile: &PlatformProfile) {
             }
         }
     } else if profile.id == "psp" {
-        // PPSSPP falls back to software rendering in the current frontend.
-        // Automatic frame skipping keeps input responsive when rendering misses
-        // the 60 Hz deadline.
-        if let Ok(value) = CString::new("enabled") {
-            map.insert("ppsspp_auto_frameskip".to_owned(), value);
+        // 计划 §10：PPSSPP 初始配置 ppsspp_backend=vulkan / auto_frameskip=disabled。
+        // Vulkan context 创建失败时回退软件 backend（seed 决定首配，失败在
+        // start_hw_render 处理并重载核心）。
+        let vulkan = crate::vulkan_frontend::vulkan_usable();
+        // RETROBOX_PSP_BACKEND 可显式强制（计划 §12）。
+        let forced = std::env::var("RETROBOX_PSP_BACKEND").unwrap_or_default();
+        let backend = if !forced.trim().is_empty() {
+            forced.trim().to_owned()
+        } else if vulkan {
+            "vulkan".to_owned()
+        } else {
+            "auto".to_owned()
+        };
+        for (key, value) in [
+            ("ppsspp_backend", backend.as_str()),
+            (
+                "ppsspp_auto_frameskip",
+                if backend == "vulkan" { "disabled" } else { "enabled" },
+            ),
+        ] {
+            if let Ok(value) = CString::new(value) {
+                map.insert(key.to_owned(), value);
+            }
         }
     }
 }
@@ -343,6 +435,19 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
         // 核心注册选项表（含默认值）：存下默认值供 GET_VARIABLE 应答。
         // mame2003 等核心的全部行为参数都来自这里，不应答会导致音频等
         // 子系统保持零初始化（实测 sample_rate=0 无声）
+        // PPSSPP 走 V2_INTL（GET_CORE_OPTIONS_VERSION=2 时优先）：不处理就
+        // 拿不到任何选项默认值（iInternalResolution=0 → av_info 几何为 0）。
+        ENV_SET_CORE_OPTIONS_V2_INTL if !data.is_null() => {
+            let intl = &*data.cast::<CoreOptionsV2Intl>();
+            if intl.us.is_null() {
+                return false;
+            }
+            let us = &*intl.us;
+            if us.definitions.is_null() {
+                return false;
+            }
+            unsafe { store_v2_option_defaults(us.definitions) }
+        }
         ENV_SET_CORE_OPTIONS_V2 if !data.is_null() => {
             let options_v2 = &*data.cast::<CoreOptionsV2>();
             if options_v2.definitions.is_null() {
@@ -375,11 +480,77 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             data.cast::<*const c_char>().write(path.as_ptr());
             true
         }
+        // ---- 阶段 2：libretro Vulkan ABI --------------------------------
+        // 核心请求硬件渲染（libretro.h: 必须在 retro_load_game 中调用）。
+        // 我们只支持 Vulkan context：其它类型（OpenGL 等）不识别。
+        ENV_SET_HW_RENDER if !data.is_null() => {
+            let requested = data.cast::<crate::vulkan_context::RetroHwRenderCallback>().read();
+            if requested.context_type != crate::vulkan_context::RETRO_HW_CONTEXT_VULKAN {
+                *HW_RENDER.lock().unwrap() = None;
+                return false;
+            }
+            *HW_RENDER.lock().unwrap() = Some(requested);
+            true
+        }
+        // 核心提供 context negotiation 接口（v1 字段有效）。
+        ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE if !data.is_null() => {
+            let negotiation =
+                data.cast::<crate::vulkan_context::RetroHwRenderContextNegotiationInterfaceVulkan>()
+                    .read();
+            *HW_NEGOTIATION.lock().unwrap() = Some(negotiation);
+            true
+        }
+        // 前端偏好：Vulkan（只有在 Vulkan 可用时才应答和回写）。
+        ENV_GET_PREFERRED_HW_RENDER if !data.is_null() => {
+            data.cast::<u32>()
+                .write(crate::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
+            crate::vulkan_frontend::vulkan_available()
+        }
+        // 声明支持 negotiation 接口版本 1（v1 字段，不支持 v2）。
+        ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT if !data.is_null() => {
+            data.cast::<u32>()
+                .write(crate::vulkan_context::RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION);
+            true
+        }
+        // 核心在 context_reset 之后取 Vulkan render interface。
+        ENV_GET_HW_RENDER_INTERFACE if !data.is_null() => {
+            let ready = *VULKAN_INTERFACE_READY.lock().unwrap();
+            if !ready {
+                return false;
+            }
+            let Some(interface) = crate::vulkan_frontend::interface_pointer() else {
+                return false;
+            };
+            data.cast::<*const c_void>().write(interface);
+            true
+        }
         _ => false,
     }
 }
 unsafe extern "C" fn video_refresh(data: *const c_void, width: u32, height: u32, pitch: usize) {
-    if data.is_null() || width == 0 || height == 0 {
+    // 硬件渲染（Vulkan）：核心传 RETRO_HW_FRAME_BUFFER_VALID 表示「使用最近
+    // 一次 set_image 交付的 image」；NULL 表示帧复制（dupe）。两者都不能被
+    // 当作软件像素缓冲解引用。
+    if hw_frame_buffer_valid(data) {
+        callbacks().lock().unwrap().hw_frame = Some(HwFrame {
+            width,
+            height,
+            duped: false,
+        });
+        return;
+    }
+    if data.is_null() {
+        // dupe：重复上一帧。HW 模式下记录一个 duped 标记，显示层沿用上一帧。
+        if hw_render_requested() {
+            callbacks().lock().unwrap().hw_frame = Some(HwFrame {
+                width,
+                height,
+                duped: true,
+            });
+        }
+        return;
+    }
+    if width == 0 || height == 0 {
         return;
     }
     let format = match *PIXEL_FORMAT.lock().unwrap() {
@@ -652,6 +823,14 @@ impl LibretroCore {
             return Err("Libretro core rejected the ROM".into());
         }
         self.game_loaded = true;
+        // 阶段 2：核心在 retro_load_game 中通过 SET_HW_RENDER 请求了 Vulkan
+        // context → 创建 device 并调核心的 context_reset。
+        if let Err(error) = unsafe { self.start_hw_render() } {
+            unsafe { (self.unload_game)() };
+            self.game_loaded = false;
+            clear_hw_render();
+            return Err(error);
+        }
         self.video_settings = (*PIXEL_FORMAT.lock().unwrap(), *ROTATION.lock().unwrap());
         if let Some(get_av_info) = self.get_av_info {
             let mut info = SystemAvInfo {
@@ -688,9 +867,53 @@ impl LibretroCore {
     pub unsafe fn unload_rom(&mut self) {
         if self.game_loaded {
             (self.unload_game)();
+            self.stop_hw_render();
             self.game_loaded = false;
             self.av_info = None;
         }
+    }
+
+    /// 核心在 retro_load_game 中请求了 Vulkan context 时，创建前端 device 并
+    /// 调用核心的 context_reset 回调（计划 §7 的顺序 3-4）。
+    pub unsafe fn start_hw_render(&mut self) -> Result<(), String> {
+        if !hw_render_requested() {
+            return Ok(());
+        }
+        // 核心给了 context negotiation 接口时，按 libretro Vulkan 协商流程
+        // 让核心的 create_device 回调建 device（PPSSPP 的 VulkanContext 由此建立）。
+        let negotiation = hw_render_negotiation();
+        match crate::vulkan_frontend::new_with_negotiation(0b1111, negotiation) {
+            Ok(frontend) => {
+                crate::vulkan_frontend::install(frontend);
+                *VULKAN_INTERFACE_READY.lock().unwrap() = true;
+                if let Some(name) = crate::vulkan_frontend::installed_device_name() {
+                    eprintln!("[vulkan] GPU Vulkan context ready on {name}");
+                }
+            }
+            Err(error) => {
+                eprintln!("[vulkan] context 创建失败，回退软件渲染: {error}");
+                clear_hw_render();
+                return Err(format!("Vulkan context 创建失败: {error}"));
+            }
+        }
+        if let Some(callback) = hw_render_callback() {
+            if let Some(context_reset) = callback.context_reset {
+                context_reset();
+            }
+        }
+        Ok(())
+    }
+
+    /// 卸载 / 失败回退时释放前端持有的 Vulkan 对象。
+    ///
+    /// 注意：PPSSPP 的 `retro_unload_game` 自己已完成 Vulkan 清理（delete ctx →
+    /// ShutdownAPI → vk->DestroyDevice / DestroyInstance），而且会把 `Libretro::ctx`
+    /// 置空。之后再调核心的 `context_destroy` 回调会解引用空 ctx（实测 SIGSEGV），
+    /// 所以这里不再回调 context_destroy，只释放前端自己的 device / instance。
+    pub unsafe fn stop_hw_render(&mut self) {
+        *VULKAN_INTERFACE_READY.lock().unwrap() = false;
+        crate::vulkan_frontend::take_frontend();
+        clear_hw_render();
     }
     pub fn set_pointer(&self, point: Option<(i16, i16)>) {
         callbacks().lock().unwrap().pointer = point;
@@ -701,16 +924,61 @@ impl LibretroCore {
     pub unsafe fn run_frame(&self) -> (Option<VideoFrame>, AudioChunk) {
         let mut state = callbacks().lock().unwrap();
         state.frame = None;
+        state.hw_frame = None;
         state.audio_samples.clear();
         drop(state);
+        // 阶段 3：HW 帧 → 每帧在 retro_run 前把 sync index 推进到下一个槽位。
+        if hw_render_requested() {
+            crate::vulkan_frontend::advance_sync_index();
+        }
         (self.run)();
         let mut state = callbacks().lock().unwrap();
-        (
-            state.frame.take(),
-            AudioChunk {
-                samples: std::mem::take(&mut state.audio_samples),
-            },
-        )
+        let hw_frame = state.hw_frame.take();
+        let audio = AudioChunk {
+            samples: std::mem::take(&mut state.audio_samples),
+        };
+        if let Some(frame) = state.frame.take() {
+            return (Some(frame), audio);
+        }
+        // HW 帧：Vulkan 回读为 RGBA。dupe（重复上一帧）时沿用最近一次的回读结果。
+        if let Some(hw) = hw_frame {
+            if hw.duped {
+                let last = state.last_hw_rgba.clone();
+                if let Some((rgba, w, h)) = last {
+                    return (
+                        Some(VideoFrame {
+                            width: w,
+                            height: h,
+                            pitch: w as usize * 4,
+                            format: PixelFormat::Rgba8,
+                            rotation: *ROTATION.lock().unwrap(),
+                            pixels: rgba,
+                        }),
+                        audio,
+                    );
+                }
+            } else if let Some(rb) = crate::vulkan_frontend::readback_current(hw.width, hw.height) {
+                state.last_hw_rgba = Some((rb.rgba.clone(), rb.width, rb.height));
+                return (
+                    Some(VideoFrame {
+                        width: rb.width,
+                        height: rb.height,
+                        pitch: rb.width as usize * 4,
+                        format: PixelFormat::Rgba8,
+                        rotation: *ROTATION.lock().unwrap(),
+                        pixels: rb.rgba,
+                    }),
+                    audio,
+                );
+            }
+        }
+        (None, audio)
+    }
+
+    /// 阶段 2：上一帧 run_frame 是否收到了 HW 帧（RETRO_HW_FRAME_BUFFER_VALID）。
+    /// 阶段 3 的 Vulkan image 回读消费这个标记。
+    pub fn take_hw_frame(&self) -> Option<HwFrame> {
+        callbacks().lock().unwrap().hw_frame.take()
     }
     pub unsafe fn restart(&self) {
         (self.reset)();
@@ -738,6 +1006,7 @@ impl Drop for LibretroCore {
     fn drop(&mut self) {
         unsafe {
             if self.game_loaded {
+                self.stop_hw_render();
                 (self.unload_game)();
             }
             (self.deinit)();
@@ -750,8 +1019,17 @@ mod frontend_tests {
     use crate::platforms;
 
     use super::*;
+
+    /// 这些测试共享 CORE_OPTIONS / HW_RENDER / CALLBACKS 等进程级全局状态，
+    /// 并行跑会互相踩（seed_core_options 会清空整张 options 表）。串行化。
+    static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn globals_guard() -> std::sync::MutexGuard<'static, ()> {
+        GLOBALS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
     #[test]
     fn log_interface_writes_only_one_function_pointer() {
+        let _guard = globals_guard();
         // 模拟 C 端栈上的 retro_log_callback 及其紧邻的非零数据。
         #[repr(C)]
         struct CoreBuffer {
@@ -775,6 +1053,7 @@ mod frontend_tests {
 
     #[test]
     fn ds_boot_and_touch_options() {
+        let _guard = globals_guard();
         seed_core_options(platforms::profile_for("nds").unwrap());
         for (key, expected) in [
             (c"melonds_boot_directly", c"enabled"),
@@ -791,19 +1070,41 @@ mod frontend_tests {
     }
 
     #[test]
-    fn psp_seeds_auto_frameskip_for_software_fallback() {
-        seed_core_options(platforms::profile_for("psp").unwrap());
-        let mut var = Variable {
-            key: c"ppsspp_auto_frameskip".as_ptr(),
-            value: std::ptr::null(),
+    fn psp_backend_defaults_follow_vulkan_availability() {
+        let _guard = globals_guard();
+        // vulkan_usable() 会 probe()（触碰 loader）——与 vulkan 测试共用同一把锁。
+        let _vk = crate::vulkan_platform::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let get = |key: &CStr| -> String {
+            let mut var = Variable {
+                key: key.as_ptr(),
+                value: std::ptr::null(),
+            };
+            assert!(unsafe { environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(var).cast()) });
+            assert!(!var.value.is_null());
+            unsafe { CStr::from_ptr(var.value) }.to_string_lossy().into_owned()
         };
-        assert!(unsafe { environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(var).cast()) });
-        assert!(!var.value.is_null());
-        assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"enabled");
+        std::env::remove_var("RETROBOX_PSP_BACKEND");
+        seed_core_options(platforms::profile_for("psp").unwrap());
+        if crate::vulkan_frontend::vulkan_usable() {
+            // 计划 §10：Vulkan 可用时 backend=vulkan 且关闭自动跳帧。
+            assert_eq!(get(c"ppsspp_backend"), "vulkan");
+            assert_eq!(get(c"ppsspp_auto_frameskip"), "disabled");
+        } else {
+            // 无 Vulkan：软件回退路径，自动跳帧保持输入响应。
+            assert_eq!(get(c"ppsspp_auto_frameskip"), "enabled");
+        }
+        // RETROBOX_PSP_BACKEND 的显式覆盖（§12）。
+        std::env::set_var("RETROBOX_PSP_BACKEND", "auto");
+        seed_core_options(platforms::profile_for("psp").unwrap());
+        assert_eq!(get(c"ppsspp_backend"), "auto");
+        assert_eq!(get(c"ppsspp_auto_frameskip"), "enabled");
+        std::env::remove_var("RETROBOX_PSP_BACKEND");
+        clear_hw_render();
     }
 
     #[test]
     fn env_never_writes_core_pointers_for_dupe_and_update() {
+        let _guard = globals_guard();
         // 允许复制：回写 true（Gambatte 等核心视为硬性要求）
         let mut dupe = false;
         assert!(unsafe { environment(ENV_GET_CAN_DUPE, std::ptr::addr_of_mut!(dupe).cast()) });
@@ -821,6 +1122,7 @@ mod frontend_tests {
 
     #[test]
     fn accepts_xrgb8888_and_rgb565_but_nothing_else() {
+        let _guard = globals_guard();
         for (format, expected) in [
             (PIXEL_XRGB8888, PixelFormat::Xrgb8888),
             (PIXEL_RGB565, PixelFormat::Rgb565),
@@ -847,4 +1149,59 @@ mod frontend_tests {
             )
         });
     }
+
+    #[test]
+    fn set_hw_render_accepts_vulkan_and_rejects_other_contexts() {
+        let _guard = globals_guard();
+        use crate::vulkan_context::{RetroHwRenderCallback, RETRO_HW_CONTEXT_VULKAN};
+        let mut cb = RetroHwRenderCallback::default();
+        cb.context_type = RETRO_HW_CONTEXT_VULKAN;
+        assert!(unsafe { environment(ENV_SET_HW_RENDER, std::ptr::addr_of_mut!(cb).cast()) });
+        assert!(hw_render_requested());
+        // 别的 context 类型（如 OpenGL=1）不识别
+        let mut gl = RetroHwRenderCallback::default();
+        gl.context_type = 1;
+        assert!(!unsafe { environment(ENV_SET_HW_RENDER, std::ptr::addr_of_mut!(gl).cast()) });
+        assert!(!hw_render_requested());
+        clear_hw_render();
+    }
+
+    #[test]
+    fn hw_render_interface_is_gated_until_context_reset() {
+        let _guard = globals_guard();
+        clear_hw_render();
+        let mut interface: *const c_void = 0x1 as *const c_void;
+        assert!(!unsafe {
+            environment(ENV_GET_HW_RENDER_INTERFACE, std::ptr::addr_of_mut!(interface).cast())
+        });
+        assert!(interface.is_null() || interface == 0x1 as *const c_void);
+    }
+
+    #[test]
+    fn preferred_hw_render_writes_vulkan_type() {
+        let _guard = globals_guard();
+        let mut preferred = 0u32;
+        let _ = unsafe {
+            environment(ENV_GET_PREFERRED_HW_RENDER, std::ptr::addr_of_mut!(preferred).cast())
+        };
+        assert_eq!(preferred, crate::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
+    }
+
+    #[test]
+    fn hw_frame_buffer_valid_is_recognised_and_dupe_does_not_panic() {
+        let _guard = globals_guard();
+        use crate::vulkan_context::{RetroHwRenderCallback, RETRO_HW_CONTEXT_VULKAN};
+        let mut cb = RetroHwRenderCallback::default();
+        cb.context_type = RETRO_HW_CONTEXT_VULKAN;
+        assert!(unsafe { environment(ENV_SET_HW_RENDER, std::ptr::addr_of_mut!(cb).cast()) });
+        let valid = crate::vulkan_context::RETRO_HW_FRAME_BUFFER_VALID;
+        unsafe { video_refresh(valid, 480, 272, 0) };
+        let frame = callbacks().lock().unwrap().hw_frame.take().expect("hw frame recorded");
+        assert_eq!((frame.width, frame.height), (480, 272));
+        assert!(!frame.duped);
+        unsafe { video_refresh(std::ptr::null(), 0, 0, 0) };
+        let frame = callbacks().lock().unwrap().hw_frame.take().expect("dupe frame recorded");
+        assert!(frame.duped);
+    }
+
 }

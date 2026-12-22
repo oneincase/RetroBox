@@ -23,6 +23,7 @@ pub fn frame_to_rgba(frame: &VideoFrame) -> (Vec<u8>, u32, u32) {
     let mut rgba = match frame.format {
         PixelFormat::Xrgb8888 => xrgb8888_to_rgba(frame),
         PixelFormat::Rgb565 => rgb565_to_rgba(frame),
+        PixelFormat::Rgba8 => frame.pixels.clone(),
     };
     rotate_rgba(&mut rgba, frame.width, frame.height, frame.rotation)
 }

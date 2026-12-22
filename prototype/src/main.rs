@@ -13,6 +13,8 @@ mod platforms;
 mod runtime;
 mod sync;
 mod ui_io;
+mod vulkan_context;
+mod vulkan_frame;
 mod vulkan_frontend;
 mod vulkan_platform;
 

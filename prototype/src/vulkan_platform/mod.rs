@@ -9,6 +9,10 @@
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+/// 测试共享锁：多个测试并发 dlopen/dlclose MoltenVK + 建 instance 会互相踩。
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 一个成功的 loader 加载结果。
 pub struct LoadedLoader {
     /// 实际加载的路径（诊断日志用）。
@@ -91,24 +95,6 @@ pub fn load_vulkan_loader() -> Result<LoadedLoader, LoaderError> {
     }
 }
 
-/// 分阶段只做「loader 可加载性」探测（阶段 1 的兼容性入口，不做 instance 创建）。
-pub fn probe_loader() -> Result<String, LoaderError> {
-    let loaded = load_vulkan_loader()?;
-    let version = unsafe { loaded.entry.try_enumerate_instance_version() }
-        .map_err(|e| LoaderError {
-            stage: "instance_version",
-            reason: format!("vkEnumerateInstanceVersion 失败: {e:?}"),
-        })?
-        .unwrap_or(ash::vk::make_api_version(0, 1, 0, 0));
-    Ok(format!(
-        "{} (Vulkan {}.{}.{})",
-        loaded.path,
-        ash::vk::api_version_major(version),
-        ash::vk::api_version_minor(version),
-        ash::vk::api_version_patch(version)
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +118,7 @@ mod tests {
 
     #[test]
     fn explicit_env_override_wins_over_platform_defaults() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         // 不修改进程环境：只检查路径拼接规则。环境覆盖时 names 首选完整路径。
         let explicit = std::env::var("RETROBOX_VULKAN_LIBRARY").unwrap_or_default();
         if explicit.trim().is_empty() {

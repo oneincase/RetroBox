@@ -9,6 +9,14 @@
 mod libretro;
 #[path = "../src/platforms.rs"]
 mod platforms;
+#[path = "../src/vulkan_context.rs"]
+mod vulkan_context;
+#[path = "../src/vulkan_frontend.rs"]
+mod vulkan_frontend;
+#[path = "../src/vulkan_frame.rs"]
+mod vulkan_frame;
+#[path = "../src/vulkan_platform/mod.rs"]
+mod vulkan_platform;
 
 use libretro::LibretroCore;
 use platforms::{profile_for, resolve_core_path};
@@ -129,7 +137,9 @@ fn pcsx_rearmed_boots_ps1_and_round_trips_state() {
 #[test]
 #[ignore = "requires RETROBOX_PSP_ROM (.iso/.cso/.pbp owned by the user) and PPSSPP assets in the BIOS dir; core resolves from prototype/macos"]
 fn ppsspp_boots_psp_and_round_trips_state() {
-    run_platform_smoke("psp", 120);
+    // Vulkan backend 下 PPSSPP 要走过 shader cache 后台编译（BootState::Booting），
+    // 120 帧内到不了完整出图；600 帧足够完成启动并跑一段游戏帧（实测 529 帧出图）。
+    run_platform_smoke("psp", 600);
 }
 
 #[test]
