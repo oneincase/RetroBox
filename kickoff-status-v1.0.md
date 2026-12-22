@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.14 大型 NGC 引导扫描移出 UI 线程
+
+- 修复环境变量自动启动 GameCube 时，UI 主线程同步执行 1.4GB ISO 的 SHA-256 扫描，导致 macOS 在 `GameLibrary::scan_and_upsert -> sha256::compress256` 崩溃的问题。
+- 启动后的游戏库登记和最近游玩状态改由 `UiIo` 后台任务完成，避免大型镜像阻塞或压垮 UI 线程。
+- 实测使用《塞尔达传说：风之杖》真实 ISO 和 Dolphin 核心，修复版启动 30 秒进程保持存活，完成 Dolphin 引导与 Vulkan 初始化，没有新增崩溃报告。
+- 验证：`cargo test` 主测试二进制 83 通过、0 失败、4 忽略，各集成测试套件均无失败。
+
 ## v0.5.13 异步启动回调借用冲突修复
 
 - 修复游戏启动完成回调与 16ms 运行定时器重入时触发 `panic_already_borrowed`，导致 macOS 主线程 `abort()` 闪退的问题。

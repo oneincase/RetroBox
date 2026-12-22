@@ -700,14 +700,13 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     }
-    if let (Some(id), Some(path)) = (
-        runtime.borrow().active_game_id.as_ref(),
-        boot_rom_path.as_deref(),
-    ) {
-        let mut catalog = library.lock().unwrap();
-        let _ = catalog.scan_and_upsert(path);
-        let _ = catalog.mark_played(id);
-    }
+    // 大型引导镜像的哈希和目录写入必须离开 UI 线程。这里先保存任务参数，
+    // 等 UiIo 建立后异步更新库，避免启动时同步扫描整个 ISO 导致界面卡死或崩溃。
+    let boot_catalog_update = runtime
+        .borrow()
+        .active_game_id
+        .clone()
+        .zip(boot_rom_path.clone());
     // 「全部」由 slint 静态芯片渲染，模型只含真实平台（此前空标签条目
     // 会渲染出空白芯片）
     let chips: Vec<PlatformChip> = platforms::PROFILES
@@ -751,6 +750,17 @@ fn main() -> Result<(), slint::PlatformError> {
         library: library.clone(),
         engine: engine.clone(),
     };
+    if let Some((id, path)) = boot_catalog_update {
+        let library = library.clone();
+        io.run(
+            move || {
+                let mut catalog = library.lock().unwrap();
+                let _ = catalog.scan_and_upsert(&path);
+                let _ = catalog.mark_played(&id);
+            },
+            |_, _, _| {},
+        );
+    }
     if let Some(path) = isolated_boot {
         session.launch(&ui, ui_io::LaunchSource::File(path), -1);
     }
