@@ -281,18 +281,27 @@ const RETRO_HW_CONTEXT_OPENGLES3: u32 = 4;
 /// 应答：GL 系核心应答 OpenGL Core，Vulkan 系核心应答 Vulkan）。
 static CURRENT_PROFILE: Mutex<String> = Mutex::new(String::new());
 
-/// 3DS 实验路径（RETROBOX_3DS_BACKEND=vulkan）：让 Citra 走 Vulkan 渲染
-/// （MoltenVK），绕开 macOS OpenGL 4.1 对 GLSL 430 的限制。需补丁版
-/// citra_libretro.dylib（恢复 citra_graphics_api 选项 + 无 surface 的 swapchain）。
-/// 默认 false：沿用应用层前置拦截。
+/// 3DS 后端：Citra 走 Vulkan 渲染（MoltenVK），绕开 macOS OpenGL 4.1 对
+/// GLSL 430 的限制。需补丁版 citra_libretro.dylib（恢复 citra_graphics_api
+/// 选项 + 无 surface 的 swapchain）。macOS 上**默认开启**（补丁版核心已随仓）；
+/// 设 `RETROBOX_3DS_BACKEND=opengl`（或 off/0/false）可显式退回旧的 GL 路径
+/// （macOS 上会被应用层前置拦截并提示）。
 static FORCE_VULKAN_3DS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// 环境是否显式要求 3DS 走 Vulkan 实验路径。
+fn three_ds_vulkan_from_env(value: Option<&str>) -> bool {
+    match value {
+        Some(v) if !v.trim().is_empty() => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "opengl" | "gl" | "off" | "0" | "false"
+        ),
+        _ => cfg!(target_os = "macos"),
+    }
+}
+
+/// 3DS 是否走 Vulkan 后端（macOS 默认 true；可用环境变量显式关闭）。
 pub fn three_ds_vulkan_requested() -> bool {
-    std::env::var("RETROBOX_3DS_BACKEND")
-        .map(|v| v.trim().eq_ignore_ascii_case("vulkan"))
-        .unwrap_or(false)
+    three_ds_vulkan_from_env(std::env::var("RETROBOX_3DS_BACKEND").ok().as_deref())
 }
 
 fn hw_context_is_gl_profile() -> bool {
@@ -1101,6 +1110,9 @@ impl LibretroCore {
             meta: std::ptr::null(),
         };
         if !(self.load_game)(&game) {
+            if FORCE_VULKAN_3DS.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("3DS Vulkan 初始化失败：核心未接受 Vulkan 后端（需要补丁版 citra_libretro.dylib，支持 citra_graphics_api 选项）".into());
+            }
             return Err("Libretro core rejected the ROM".into());
         }
         self.game_loaded = true;
@@ -1428,6 +1440,16 @@ mod frontend_tests {
     /// 这些测试共享 CORE_OPTIONS / HW_RENDER / CALLBACKS 等进程级全局状态，
     /// 并行跑会互相踩（seed_core_options 会清空整张 options 表）。串行化。
     static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 3DS 后端默认：macOS 走 Vulkan；显式 opengl/off 退回。
+    #[test]
+    fn three_ds_backend_defaults_to_vulkan_on_macos_and_can_opt_out() {
+        assert_eq!(three_ds_vulkan_from_env(None), cfg!(target_os = "macos"));
+        assert!(three_ds_vulkan_from_env(Some("vulkan")));
+        assert!(!three_ds_vulkan_from_env(Some("opengl")));
+        assert!(!three_ds_vulkan_from_env(Some("off")));
+        assert_eq!(three_ds_vulkan_from_env(Some("  ")), cfg!(target_os = "macos"));
+    }
 
     /// libretro.h 的 enum retro_hw_context_type ABI 数字（v0.5.43 前
     /// OPENGL_CORE 与 OPENGLES3 写反过）。

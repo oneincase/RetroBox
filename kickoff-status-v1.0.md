@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.44 3DS Vulkan 默认开启（2026-12-23）
+
+- 实机：库里的 3DS 仍显示旧的“3DS 暂不可用”拦截提示（v0.5.43 的 Vulkan 开关需要显式环境变量）。补丁版 Citra 已随仓 → **macOS 上 3DS 默认走 Vulkan**（`three_ds_vulkan_from_env`：未设变量默认 true；`RETROBOX_3DS_BACKEND=opengl|gl|off|0|false` 才退回旧 GL 路径并被前置拦截提示）。
+- 用了未打补丁的旧 citra 核心时：3DS Vulkan 路径下 SET_HW_RENDER 拒绝 GL → load_game false → 明确错误“3DS Vulkan 初始化失败：核心未接受 Vulkan 后端（需要补丁版 citra_libretro.dylib，支持 citra_graphics_api 选项）”。
+- 补单测（默认/显式退回解析）；`cargo test --workspace` 105 通过 / 0 失败 / 30 忽略。
+
 ## v0.5.43 3DS Vulkan 转译实验路径（按 3ds-macos-translation-plan-v1.0 实施，2026-12-23）
 
 - **核心（cores-src/citra-libretro @ ffd1281b，源码不入库；补丁 prototype/scripts/citra-libretro-macos-vulkan.patch，构建脚本 prototype/scripts/build-citra-vulkan.sh）**：
