@@ -16,6 +16,27 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 | Mega Drive | `megadrive` | genesis_plus_gx_libretro.dylib | `RETROBOX_MD_CORE` | 非商业自定义（本项目非商用，允许分发） |
 | PC Engine | `pce` | mednafen_pce_libretro.dylib | `RETROBOX_PCE_CORE` | GPL-2.0 |
 | 街机 | `arcade` | fbneo_libretro.dylib | `RETROBOX_ARCADE_CORE` | FBNeo 自有许可（非商业） |
+| PS1 | `ps1` | pcsx_rearmed_libretro.dylib | `RETROBOX_PS1_CORE` | GPL-3.0 |
+| PSP | `psp` | ppsspp_libretro.dylib | `RETROBOX_PSP_CORE` | GPL-2.0+ |
+| 3DS（实验性） | `3ds` | citra_libretro.dylib | `RETROBOX_3DS_CORE` | GPL-2.0（需自备 fork 核心） |
+
+## 光盘镜像平台（PS1 / PSP / 3DS）
+
+- 大镜像懒加载：超过 `platforms::LAZY_ROM_LIMIT`（128 MiB）的文件不再整读进内存。
+  扫描和启动改用流式 SHA-256，need_fullpath 核心（melonDS/PCSX-ReARMed/PPSSPP/
+  Citra fork 均在此列）只接收路径，校验用文件头（前 1 MiB）。
+- 扩展名归属：`.cue/.img/.mdf/.ecm/.chd` → PS1，`.iso/.cso/.pbp/.elf` → PSP，
+  `.3ds/.cci/.cxi` → 3DS。`.iso` 让给了 PSP——PS1 光盘镜像请转成 cue+bin 或
+  chd；`.bin` 无可靠归属、不参与识别（cue 引用的 bin 不单独入库）。
+- **PS1**：默认核心 PCSX-ReARMed 可无 BIOS 启动（HLE），放 `scph*.bin` 到 BIOS
+  目录可提升兼容性；cue 文件须与引用的 bin 同目录。
+- **PSP**：PPSSPP 核心必须提供官方 assets（含 flash0 字体）：把 PPSSPP 的
+  `assets/` 目录放到 **BIOS 目录下的 `PPSSPP/assets`**，缺失时启动会被核心拒绝。
+  即时存档体积较大（数十 MB）。性能重，建议 release 构建运行。
+- **3DS（实验性）**：libretro 官方已不再分发 Citra 核心（2024 年下架）。需自备
+  fork 核心 dylib（Azah / Lime3DS / Mandarine 等）并用 `RETROBOX_3DS_CORE=路径`
+  指向，默认文件名按 `citra_libretro.dylib` 查找；还需从实机 dump 的系统文件
+  （AES 密钥、shared fonts）放在 BIOS 目录。未做任何真机验收。
 
 街机平台说明：
 - ROM 为 MAME 命名的 zip/7z 归档（如 `19xx.7z`），具体游戏由核心按 CRC 匹配，

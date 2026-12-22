@@ -10,6 +10,9 @@
 #   genesis_plus_gx make -f Makefile.libretro platform=osx
 #   beetle_pce      make platform=osx（克隆后需修补 zlib K&R 定义）
 #   mgba            cmake -DBUILD_LIBRETRO=ON（上游已移除 Makefile 构建）
+#   pcsx_rearmed    make -f Makefile.libretro platform=osx
+#   ppsspp          cmake -DLIBRETRO=ON（需先拉 submodule，含平台预编译 ffmpeg）
+#   3DS 无配方：libretro 官方已不再分发 Citra 核心，需自备 fork（见 CORES.md）
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/cores-src"
@@ -25,6 +28,8 @@ declare -a CORES=(
   "beetle_pce|https://github.com/libretro/beetle-pce-libretro.git|mednafen_pce_libretro.dylib"
   "fbneo|https://github.com/libretro/FBNeo.git|fbneo_libretro.dylib"
   "mame2003p|https://github.com/libretro/mame2003-plus-libretro.git|mame2003_plus_libretro.dylib"
+  "pcsx_rearmed|https://github.com/libretro/pcsx_rearmed.git|pcsx_rearmed_libretro.dylib"
+  "ppsspp|https://github.com/libretro/ppsspp.git|ppsspp_libretro.dylib"
 )
 
 WANT=("$@")
@@ -75,6 +80,17 @@ for entry in "${CORES[@]}"; do
         -DBUILD_LIBRETRO=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF \
         -DBUILD_TESTS=OFF -DBUILD_EXAMPLE=OFF -DBUILD_PYTHON=OFF -DBUILD_SUITE=OFF \
         -DBUILD_TOOLS=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 >/dev/null \
+        && cmake --build "$SRC/$name/build-libretro" -j"$JOBS" ;;
+    pcsx_rearmed)
+      echo "=== [$name] build (make -f Makefile.libretro)"
+      (cd "$SRC/$name" && make -f Makefile.libretro platform=osx ARCH=arm64 -j"$JOBS") ;;
+    ppsspp)
+      # submodule 含平台预编译 ffmpeg，首次拉取较慢（约数百 MB）。
+      echo "=== [$name] submodules（预编译 ffmpeg，首次较慢）"
+      (cd "$SRC/$name" && git submodule update --init --depth 1)
+      echo "=== [$name] build (cmake LIBRETRO=ON)"
+      cmake -S "$SRC/$name" -B "$SRC/$name/build-libretro" \
+        -DLIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 >/dev/null \
         && cmake --build "$SRC/$name/build-libretro" -j"$JOBS" ;;
   esac || { echo "=== [$name] FAILED: build error" >&2; FAILED+=("$name(build)"); continue; }
 

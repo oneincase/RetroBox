@@ -573,8 +573,16 @@ impl LibretroCore {
     }
 
     /// 读取平台档案校验 ROM 后交给核心。校验失败的文件不会被送入核心。
+    /// 超过 LAZY_ROM_LIMIT 的大镜像不整读，交给 need_fullpath 核心按路径访问。
     pub unsafe fn load_rom(&mut self, path: impl AsRef<Path>) -> Result<(), String> {
-        let bytes = std::fs::read(path.as_ref()).map_err(|e| e.to_string())?;
+        let size = std::fs::metadata(path.as_ref())
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        let bytes = if size > crate::platforms::LAZY_ROM_LIMIT {
+            Vec::new()
+        } else {
+            std::fs::read(path.as_ref()).map_err(|e| e.to_string())?
+        };
         self.load_prepared(path, bytes)
     }
 
@@ -589,9 +597,32 @@ impl LibretroCore {
             self.av_info = None;
         }
         self.activate_video();
-        self.rom = bytes;
-        if !(self.validator)(&self.rom) {
-            return Err("invalid ROM header".into());
+        if self.need_fullpath {
+            // need_fullpath 核心（melonDS / PPSSPP / PCSX-ReARMed 等）按规范只提供
+            // 路径：镜像不驻留内存，校验用传入字节（小文件）或文件头（懒读路径）。
+            let head = if bytes.is_empty() {
+                use std::io::Read;
+                let mut file = std::fs::File::open(path.as_ref()).map_err(|e| e.to_string())?;
+                let mut head = Vec::new();
+                file.take(crate::platforms::ROM_HEAD_BYTES)
+                    .read_to_end(&mut head)
+                    .map_err(|e| e.to_string())?;
+                head
+            } else {
+                bytes
+            };
+            if !(self.validator)(&head) {
+                return Err("invalid ROM header".into());
+            }
+            self.rom = Vec::new();
+        } else {
+            if bytes.is_empty() {
+                return Err("该核心需要整读 ROM，文件可能超过懒读上限或为空".into());
+            }
+            self.rom = bytes;
+            if !(self.validator)(&self.rom) {
+                return Err("invalid ROM header".into());
+            }
         }
         self.rom_path = CString::new(path.as_ref().to_string_lossy().as_bytes())
             .map_err(|_| "ROM path contains NUL".to_owned())?;

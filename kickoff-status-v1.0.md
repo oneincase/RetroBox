@@ -1,5 +1,25 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.1 光盘镜像平台扩展（PS1 / PSP / 3DS）
+
+- `platforms.rs` 新增三个平台档案（id `ps1`/`psp`/`3ds`）：PS1 默认核心 PCSX-ReARMed
+  （GPL-3.0，HLE 可无 BIOS 启动）、PSP 默认核心 PPSSPP（GPL-2.0+，需在 BIOS 目录
+  `PPSSPP/assets` 放置官方 assets 含 flash0 字体）、3DS 实验性（libretro 官方 2024 年
+  下架 Citra 核心后无稳定分发，需自备 fork dylib 并用 `RETROBOX_3DS_CORE` 指向）。
+  扩展名归属：`.cue/.img/.mdf/.ecm/.chd` → PS1，`.iso/.cso/.pbp/.elf` → PSP，
+  `.3ds/.cci/.cxi` → 3DS；`.iso` 让给 PSP（PS1 镜像请转 cue/chd），`.bin` 仍不识别。
+- 大镜像懒加载（本次核心工作）：PSP/3DS 镜像可达 1-4 GB，原有启动链路会把整个文件
+  读进内存再做哈希。现在超过 `LAZY_ROM_LIMIT`（128 MiB）的文件：扫描与启动均改为
+  1 MiB 分块流式 SHA-256，校验只用文件头（前 1 MiB），need_fullpath 核心
+  （melonDS/PCSX-ReARMed/PPSSPP/Citra fork）只接收路径、镜像不驻留内存
+  （`libretro.rs` load_prepared/load_rom 与 `ui_io.rs` 启动链路同步改造）。
+- 本地环境：从 libretro buildbot（nightly/apple/osx/arm64）下载 pcsx_rearmed 与
+  ppsspp 核心 dylib 到 `prototype/macos/`（不入库），PPSSPP assets 安装到 BIOS 目录。
+  `scripts/build-cores.sh` 增加两个源码构建配方（ppsspp 需拉 submodule）。
+- 默认 `cargo test` 122 通过、0 失败、22 忽略（macOS arm64），新增档案/校验器/扩展名
+  归属单测与三个平台的 env 门控冒烟用例。真实游戏（PS1 cue/chd、PSP iso、3DS）未做
+  真机验收，PPSSPP 性能与即时存档体积待测。
+
 ## v0.5.0 画面管线与着色器（GFX-001 至 GFX-004）
 
 - 统一显示管线 `prototype/src/graphics.rs`：本地核心帧与 NDS 独立进程帧共用同一条路径（`pending_picture` 队列 + 工作线程处理 + 事件循环回投）。分层画面配置（单游戏 > 平台 > 全局默认；`display-v1.json` 版本化文件，临时文件原子替换，损坏回退默认并保留原文件）。按[着色器与高清倍率支持计划](./shader-and-hd-scaling-plan-v1.0.md) §3 的 1-3 步交付：画面比例、整数缩放、采样、滤镜与暂停预览已入原型。

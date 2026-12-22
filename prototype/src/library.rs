@@ -204,9 +204,26 @@ impl GameLibrary {
     /// 读取单个 ROM 并生成库条目。耗时 IO 与 SHA-256 都在这里，不含库状态，
     /// 可在后台线程调用；无效 ROM 返回 None。封面字段是同目录旁路文件的
     /// 原始路径，由 [`GameLibrary::upsert_entry`] 缓存。
+    /// 超过 [`platforms::LAZY_ROM_LIMIT`] 的大镜像（PSP/PS1/3DS 可达数 GB）只读
+    /// 校验头并流式哈希，不再整读进内存。
     pub fn build_entry(path: &Path) -> Option<GameEntry> {
-        let bytes = fs::read(path).ok()?;
-        Self::entry_from_bytes(path, &bytes)
+        let profile = platforms::profile_for_path(path)?;
+        let size = fs::metadata(path).ok()?.len();
+        let lazy = size > platforms::LAZY_ROM_LIMIT;
+        let head = if lazy {
+            rom_head(path).ok()?
+        } else {
+            fs::read(path).ok()?
+        };
+        if !(profile.validator)(&head) {
+            return None;
+        }
+        let sha256 = if lazy {
+            stream_hash(path).ok()?
+        } else {
+            hash_bytes(&head)
+        };
+        Self::entry_from_parts(path, profile, sha256)
     }
 
     pub fn entry_from_bytes(path: &Path, bytes: &[u8]) -> Option<GameEntry> {
@@ -214,7 +231,14 @@ impl GameLibrary {
         if !(profile.validator)(bytes) {
             return None;
         }
-        let sha256 = hash_bytes(bytes);
+        Self::entry_from_parts(path, profile, hash_bytes(bytes))
+    }
+
+    fn entry_from_parts(
+        path: &Path,
+        profile: &platforms::PlatformProfile,
+        sha256: String,
+    ) -> Option<GameEntry> {
         let id = format!("{}-{:.16}", profile.id, sha256);
         let metadata = fs::metadata(path).ok()?;
         let modified_at = metadata
@@ -308,7 +332,7 @@ impl GameLibrary {
 
     #[allow(dead_code)]
     pub fn hash_file(path: impl AsRef<Path>) -> io::Result<String> {
-        Ok(hash_bytes(&fs::read(path)?))
+        stream_hash(path.as_ref())
     }
 
     fn cache_cover(&self, source: &Path, hash: &str) -> io::Result<PathBuf> {
@@ -380,6 +404,31 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+/// 只读文件前 1 MiB（校验头用途；各平台魔数均位于文件头部）。
+fn rom_head(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut head = Vec::new();
+    file.take(platforms::ROM_HEAD_BYTES).read_to_end(&mut head)?;
+    Ok(head)
+}
+
+/// 分块流式 SHA-256：大镜像（PSP/PS1/3DS）不再整读进内存。
+fn stream_hash(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&chunk[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 fn escape(value: &str) -> String {
     value

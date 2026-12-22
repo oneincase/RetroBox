@@ -54,6 +54,9 @@ export component Icon inherits Rectangle {
           : root.name == "NDS" ? "M4 2H20V11H4Z M4 13H20V22H4Z M8 5H16V8H8Z M8 16H16V19H8Z"
           : root.name == "GB" ? "M5 2H19V19L16 22H5Z M8 5H16V11H8Z M8 16H12M10 14V18M14 16H16"
           : root.name == "GBA" ? "M2 8Q12 1 22 8V16Q12 23 2 16Z M8 8H16V16H8Z M4 12H6 M18 12H20"
+          : root.name == "PS1" ? "M20 12A8 8 0 1 1 4 12A8 8 0 1 1 20 12 M13 12A1 1 0 1 1 11 12A1 1 0 1 1 13 12 M12 4C16 4 19 7 19.5 10.5"
+          : root.name == "PSP" ? "M3 8H21V16H3Z M6 12H9 M7.5 10.5V13.5 M15.5 11H15.6 M17.5 13H17.6"
+          : root.name == "3DS" ? "M6 2H18V8H6Z M4 10H20V20H4Z M8 15H16 M12 4.5V5.5"
           : "";
     }
     if name == "logo" || name == "pad" : Path {

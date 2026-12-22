@@ -119,3 +119,21 @@ fn beetle_pce_boots_pce_and_round_trips_state() {
 fn fbneo_boots_arcade_and_round_trips_state() {
     run_platform_smoke("arcade", 180);
 }
+
+#[test]
+#[ignore = "requires RETROBOX_PS1_ROM (.cue/.chd owned by the user); core resolves from prototype/macos"]
+fn pcsx_rearmed_boots_ps1_and_round_trips_state() {
+    run_platform_smoke("ps1", 120);
+}
+
+#[test]
+#[ignore = "requires RETROBOX_PSP_ROM (.iso/.cso/.pbp owned by the user) and PPSSPP assets in the BIOS dir; core resolves from prototype/macos"]
+fn ppsspp_boots_psp_and_round_trips_state() {
+    run_platform_smoke("psp", 120);
+}
+
+#[test]
+#[ignore = "requires RETROBOX_3DS_ROM and a user-supplied Citra-fork core (libretro no longer distributes one)"]
+fn citra_fork_boots_3ds_and_round_trips_state() {
+    run_platform_smoke("3ds", 120);
+}

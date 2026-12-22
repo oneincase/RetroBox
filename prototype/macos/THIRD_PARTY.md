@@ -15,6 +15,9 @@ All emulator cores are built from official upstream sources (`scripts/build-core
 | Beetle PCE | PC Engine | libretro/beetle-pce-libretro | GPL-2.0 | upstream COPYING | freely redistributable |
 | FBNeo | Arcade | libretro/FBNeo | FBNeo custom license (non-commercial) | upstream LICENSE.md → src/license.txt | non-commercial redistribution permitted |
 | MAME 2003 Plus | Arcade (alt, zip-only) | libretro/mame2003-plus-libretro | MAME 2003-Plus custom license (non-commercial) | upstream LICENSE.md | non-commercial redistribution permitted |
+| PCSX-ReARMed | PS1 | libretro/pcsx_rearmed | GPL-3.0 | upstream COPYING | freely redistributable |
+| PPSSPP | PSP | libretro/ppsspp | GPL-2.0-or-later | upstream LICENSE | freely redistributable; core requires the separate PPSSPP `assets/` (fonts, ini) placed by the user under `PPSSPP/assets` in the BIOS directory |
+| Citra fork (Azah / Lime3DS / Mandarine) | 3DS (experimental) | user-supplied fork | GPL-2.0 | upstream COPYING | libretro no longer distributes a 3DS core (Citra takedown, 2024); the dylib is built or obtained by the user and is never bundled |
 
 ## License position (LEGAL-001 resolution)
 

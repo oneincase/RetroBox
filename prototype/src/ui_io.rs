@@ -139,6 +139,10 @@ impl Session {
                 let read = |path: &Path| {
                     std::fs::read(path).map_err(|e| launch_error_text(&e.to_string()))
                 };
+                let changed =
+                    || "文件已变更，请重新扫描 / Game changed, rescan the folder".to_owned();
+                // 大镜像（PSP/PS1/3DS，超过 LAZY_ROM_LIMIT）流式校验哈希、不整读进
+                // 内存：bytes 为空时由 need_fullpath 核心按路径加载。
                 let (entry, bytes) = match source {
                     LaunchSource::Library(id) => {
                         let entry = catalog
@@ -149,18 +153,39 @@ impl Session {
                             .find(|e| e.id == id)
                             .cloned()
                             .ok_or("Game missing")?;
-                        let bytes = read(&entry.path)?;
-                        if library::hash_bytes(&bytes) != entry.sha256 {
-                            return Err("文件已变更，请重新扫描 / Game changed, rescan the folder"
-                                .to_owned());
-                        }
+                        let size = std::fs::metadata(&entry.path)
+                            .map_err(|e| launch_error_text(&e.to_string()))?
+                            .len();
+                        let bytes = if size > platforms::LAZY_ROM_LIMIT {
+                            let hash = GameLibrary::hash_file(&entry.path)
+                                .map_err(|e| launch_error_text(&e.to_string()))?;
+                            if hash != entry.sha256 {
+                                return Err(changed());
+                            }
+                            Vec::new()
+                        } else {
+                            let bytes = read(&entry.path)?;
+                            if library::hash_bytes(&bytes) != entry.sha256 {
+                                return Err(changed());
+                            }
+                            bytes
+                        };
                         (entry, bytes)
                     }
                     LaunchSource::File(path) => {
-                        let bytes = read(&path)?;
-                        let entry = GameLibrary::entry_from_bytes(&path, &bytes)
-                            .ok_or("Invalid ROM / 无效的游戏文件")?;
-                        (entry, bytes)
+                        let size = std::fs::metadata(&path)
+                            .map_err(|e| launch_error_text(&e.to_string()))?
+                            .len();
+                        if size > platforms::LAZY_ROM_LIMIT {
+                            let entry = GameLibrary::build_entry(&path)
+                                .ok_or("Invalid ROM / 无效的游戏文件")?;
+                            (entry, Vec::new())
+                        } else {
+                            let bytes = read(&path)?;
+                            let entry = GameLibrary::entry_from_bytes(&path, &bytes)
+                                .ok_or("Invalid ROM / 无效的游戏文件")?;
+                            (entry, bytes)
+                        }
                     }
                 };
                 let state = if slot < 0 {

@@ -76,6 +76,38 @@ fn valid_nds_rom(_rom: &[u8]) -> bool {
     true
 }
 
+/// PS1：cue 是小文本（引用 bin），chd 有 MComprHD 魔数；iso/img/mdf 弱校验
+/// 交给核心拒绝。注意 `.bin` 无可靠归属（会被其他平台的镜像引用），不参与识别。
+fn valid_psx_rom(rom: &[u8]) -> bool {
+    if looks_like_archive(rom) {
+        return false;
+    }
+    if rom.starts_with(b"MComprHD") {
+        return true; // chd
+    }
+    let head = &rom[..rom.len().min(64)];
+    let ascii = head.iter().all(|b| (0x20..=0x7e).contains(b) || matches!(b, b'\n' | b'\r' | b'\t'));
+    if ascii && (head.windows(4).any(|w| w == b"FILE") || head.windows(5).any(|w| w == b"TRACK")) {
+        return true; // cue
+    }
+    rom.len() >= 4096
+}
+
+/// PSP：CSO 有 CISO 魔数，PBP 有 `\0PBP` 魔数，ISO 弱校验交给核心拒绝。
+fn valid_psp_rom(rom: &[u8]) -> bool {
+    if looks_like_archive(rom) {
+        return false;
+    }
+    rom.starts_with(b"CISO") || rom.starts_with(b"\0PBP") || rom.len() >= 4096
+}
+
+/// 光盘/卡带镜像平台（PSP、PS1、3DS）的懒读上限：超过则不整读进内存，
+/// 哈希走流式校验、加载按 need_fullpath 只传路径（平台档案仍是单一事实来源）。
+pub const LAZY_ROM_LIMIT: u64 = 128 * 1024 * 1024;
+
+/// 校验头读取长度：各平台魔数（NES/GB 头、PBP/CISO/CHD/NCSD、cue 文本）都在文件头部。
+pub const ROM_HEAD_BYTES: u64 = 1024 * 1024;
+
 pub const PROFILES: &[PlatformProfile] = &[
     PlatformProfile {
         id: "nes",
@@ -189,12 +221,57 @@ pub const PROFILES: &[PlatformProfile] = &[
         parked_unload: false,
         validator: valid_archive_rom,
     },
+    PlatformProfile {
+        id: "ps1",
+        display_name: "PS1",
+        // cue 引用的 bin 不单独入库；.iso 让给 PSP（PS1 光盘镜像请转 cue/chd）
+        extensions: &["cue", "img", "mdf", "ecm", "chd"],
+        default_core_file: "pcsx_rearmed_libretro.dylib",
+        core_env_var: "RETROBOX_PS1_CORE",
+        rom_env_var: "RETROBOX_PS1_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (58.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_psx_rom,
+    },
+    PlatformProfile {
+        id: "psp",
+        display_name: "PSP",
+        extensions: &["iso", "cso", "pbp", "elf"],
+        default_core_file: "ppsspp_libretro.dylib",
+        core_env_var: "RETROBOX_PSP_CORE",
+        rom_env_var: "RETROBOX_PSP_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (55.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_psp_rom,
+    },
+    PlatformProfile {
+        id: "3ds",
+        display_name: "3DS",
+        // 实验性：libretro 官方不再分发 Citra 核心，需用户自备 fork（Azah/Lime3DS 等）
+        extensions: &["3ds", "cci", "cxi"],
+        default_core_file: "citra_libretro.dylib",
+        core_env_var: "RETROBOX_3DS_CORE",
+        rom_env_var: "RETROBOX_3DS_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (25.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_weak_rom,
+    },
 ];
 
 /// 所有支持平台接受收集的 ROM 扩展名。
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "nes", "fds", "unf", "unif", "nds", "gb", "gbc", "gba", "smc", "sfc", "md", "gen", "pce",
-    "zip", "7z",
+    "zip", "7z", "cue", "img", "mdf", "ecm", "chd", "iso", "cso", "pbp", "elf", "3ds", "cci",
+    "cxi",
 ];
 
 pub fn profile_for(platform: &str) -> Option<&'static PlatformProfile> {
@@ -259,10 +336,13 @@ mod tests {
             "megadrive",
             "pce",
             "arcade",
+            "ps1",
+            "psp",
+            "3ds",
         ] {
             assert!(profile_for(id).is_some(), "missing profile: {id}");
         }
-        assert_eq!(PROFILES.len(), 8);
+        assert_eq!(PROFILES.len(), 11);
     }
 
     #[test]
@@ -277,6 +357,12 @@ mod tests {
             ("游戏.pce", "pce"),
             ("19xx.7z", "arcade"),
             ("mslug.zip", "arcade"),
+            ("游戏.cue", "ps1"),
+            ("游戏.chd", "ps1"),
+            ("游戏.iso", "psp"),
+            ("游戏.cso", "psp"),
+            ("游戏.pbp", "psp"),
+            ("游戏.cci", "3ds"),
         ] {
             let profile = profile_for_path(Path::new(name)).expect(name);
             assert_eq!(profile.id, expected, "{name}");
@@ -284,6 +370,30 @@ mod tests {
         // .bin 无可靠归属，不识别为任何平台；zip/7z 归属街机（见上）
         assert!(profile_for_path(Path::new("游戏.bin")).is_none());
         assert!(profile_for_path(Path::new("backup.rar")).is_none());
+    }
+
+    #[test]
+    fn ps1_and_psp_validators_accept_images_reject_junk() {
+        let cue = b"FILE \"game.bin\" BINARY\n  TRACK 01 MODE2/2352\n  INDEX 01 00:00:00\n";
+        assert!(valid_psx_rom(cue));
+        let mut chd = b"MComprHDv5".to_vec();
+        chd.resize(4096, 0);
+        assert!(valid_psx_rom(&chd));
+        let mut iso = vec![0u8; 4096];
+        iso[..11].copy_from_slice(b"PLAYSTATION");
+        assert!(valid_psx_rom(&iso));
+        assert!(!valid_psx_rom(&{
+            let mut zip = vec![0x50, 0x4B, 0x03, 0x04];
+            zip.resize(4096, 0);
+            zip
+        }));
+        let mut cso = b"CISO".to_vec();
+        cso.resize(4096, 0);
+        assert!(valid_psp_rom(&cso));
+        let mut pbp = b"\0PBP".to_vec();
+        pbp.resize(4096, 0);
+        assert!(valid_psp_rom(&pbp));
+        assert!(!valid_psp_rom(b"tiny"));
     }
 
     #[test]
