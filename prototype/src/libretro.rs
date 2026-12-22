@@ -407,18 +407,20 @@ fn seed_core_options(profile: &PlatformProfile) {
             }
         }
     } else if profile.id == "psp" {
-        // 计划 §10：PPSSPP 初始配置 ppsspp_backend=vulkan / auto_frameskip=disabled。
-        // Vulkan context 创建失败时回退软件 backend（seed 决定首配，失败在
-        // start_hw_render 处理并重载核心）。
-        let vulkan = crate::vulkan_frontend::vulkan_usable();
-        // RETROBOX_PSP_BACKEND 可显式强制（计划 §12）。
+        // PPSSPP 实际读取的是 ppsspp_rendering_mode。默认使用软件渲染，
+        // 避免仅有 Vulkan loader 但 presentation 不可用时 retro_run 永久等待。
+        // RETROBOX_PSP_BACKEND=vulkan 可显式启用 Vulkan。
         let forced = std::env::var("RETROBOX_PSP_BACKEND").unwrap_or_default();
         let backend = if !forced.trim().is_empty() {
             forced.trim().to_owned()
-        } else if vulkan {
-            "vulkan".to_owned()
         } else {
-            "auto".to_owned()
+            "software".to_owned()
+        };
+        let rendering_mode = match backend.as_str() {
+            "vulkan" => "Vulkan",
+            "opengl" => "OpenGL",
+            "auto" => "None",
+            _ => "None",
         };
         let internal_resolution = std::env::var("RETROBOX_PSP_INTERNAL_RESOLUTION")
             .ok()
@@ -429,8 +431,9 @@ fn seed_core_options(profile: &PlatformProfile) {
             ("ppsspp_backend", backend.as_str()),
             (
                 "ppsspp_auto_frameskip",
-                if backend == "vulkan" { "disabled" } else { "enabled" },
+                if rendering_mode == "Vulkan" { "disabled" } else { "enabled" },
             ),
+            ("ppsspp_rendering_mode", rendering_mode),
         ] {
             if let Ok(value) = CString::new(value) {
                 map.insert(key.to_owned(), value);
@@ -1170,8 +1173,6 @@ mod frontend_tests {
     #[test]
     fn psp_backend_defaults_follow_vulkan_availability() {
         let _guard = globals_guard();
-        // vulkan_usable() 会 probe()（触碰 loader）——与 vulkan 测试共用同一把锁。
-        let _vk = crate::vulkan_platform::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let get = |key: &CStr| -> String {
             let mut var = Variable {
                 key: key.as_ptr(),
@@ -1183,19 +1184,15 @@ mod frontend_tests {
         };
         std::env::remove_var("RETROBOX_PSP_BACKEND");
         seed_core_options(platforms::profile_for("psp").unwrap());
-        if crate::vulkan_frontend::vulkan_usable() {
-            // 计划 §10：Vulkan 可用时 backend=vulkan 且关闭自动跳帧。
-            assert_eq!(get(c"ppsspp_backend"), "vulkan");
-            assert_eq!(get(c"ppsspp_auto_frameskip"), "disabled");
-        } else {
-            // 无 Vulkan：软件回退路径，自动跳帧保持输入响应。
-            assert_eq!(get(c"ppsspp_auto_frameskip"), "enabled");
-        }
-        // RETROBOX_PSP_BACKEND 的显式覆盖（§12）。
-        std::env::set_var("RETROBOX_PSP_BACKEND", "auto");
-        seed_core_options(platforms::profile_for("psp").unwrap());
-        assert_eq!(get(c"ppsspp_backend"), "auto");
+        assert_eq!(get(c"ppsspp_backend"), "software");
+        assert_eq!(get(c"ppsspp_rendering_mode"), "None");
         assert_eq!(get(c"ppsspp_auto_frameskip"), "enabled");
+        // RETROBOX_PSP_BACKEND 的显式覆盖（§12）。
+        std::env::set_var("RETROBOX_PSP_BACKEND", "vulkan");
+        seed_core_options(platforms::profile_for("psp").unwrap());
+        assert_eq!(get(c"ppsspp_backend"), "vulkan");
+        assert_eq!(get(c"ppsspp_rendering_mode"), "Vulkan");
+        assert_eq!(get(c"ppsspp_auto_frameskip"), "disabled");
         std::env::remove_var("RETROBOX_PSP_BACKEND");
         clear_hw_render();
     }

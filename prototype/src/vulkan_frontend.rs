@@ -280,7 +280,8 @@ pub fn startup_probe() -> &'static str {
 }
 
 /// 启动探测是否发现了可用的 Vulkan 设备。`seed_core_options` 用它决定
-/// PPSSPP 初始 backend（计划 §10：vulkan，失败则软件回退）。
+/// Vulkan 探测结果仅用于显式硬件渲染路径。PPSSPP 默认由 libretro.rs 使用软件渲染，
+/// 只有 `RETROBOX_PSP_BACKEND=vulkan` 时才走这里的上下文创建。
 pub fn vulkan_usable() -> bool {
     static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *USABLE.get_or_init(|| match probe() {

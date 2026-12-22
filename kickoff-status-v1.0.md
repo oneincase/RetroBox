@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.12 PSP Vulkan 卡死回退
+
+- 修复 PPSSPP 使用自定义 `ppsspp_backend` 名称导致实际 `ppsspp_rendering_mode` 未生效的问题。
+- PSP 默认使用软件渲染，避免 Vulkan presentation 阻塞 `retro_run`；只有显式设置
+  `RETROBOX_PSP_BACKEND=vulkan` 时才启用 Vulkan。
+- 新增回归断言覆盖默认软件模式和显式 Vulkan 模式。
+
 ## v0.5.11 新增平台：GameCube（Dolphin libretro）
 
 - 核心 `dolphin_libretro.dylib`（`libretro/dolphin`，`dolphin-emu` 2609.0.200+e322f66d9c，arm64）从
@@ -89,7 +96,7 @@
 ## v0.5.3 Vulkan 前端阶段 2+3：libretro Vulkan ABI 接入与 image 回读
 
 - `vulkan_context.rs`：libretro Vulkan ABI 的 C 结构（`retro_hw_render_callback`、`retro_hw_render_interface_vulkan` VERSION 5、context negotiation VERSION 2、`retro_vulkan_image`、`retro_vulkan_context`）。与 clang 编译的同布局 C 结构交叉验证了 size/offset（64 / 136 字节，字段偏移一致）。
-- `libretro.rs`：`ENV_SET_HW_RENDER`（只接受 `RETRO_HW_CONTEXT_VULKAN`，其它返回 false）、`ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE`、`ENV_GET_PREFERRED_HW_RENDER`、`ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT`、`ENV_GET_HW_RENDER_INTERFACE`（context_reset 之前门控为 false）；`video_refresh` 识别 `RETRO_HW_FRAME_BUFFER_VALID` 与 dupe(null)；PSP 选项预置按计划 §10 改为 `ppsspp_backend=vulkan` + `ppsspp_auto_frameskip=disabled`（回退时 auto/enabled，`RETROBOX_PSP_BACKEND` 可覆盖）。
+- `libretro.rs`：`ENV_SET_HW_RENDER`（只接受 `RETRO_HW_CONTEXT_VULKAN`，其它返回 false）、`ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE`、`ENV_GET_PREFERRED_HW_RENDER`、`ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT`、`ENV_GET_HW_RENDER_INTERFACE`（context_reset 之前门控为 false）；`video_refresh` 识别 `RETRO_HW_FRAME_BUFFER_VALID` 与 dupe(null)；PSP 默认使用软件渲染，`RETROBOX_PSP_BACKEND=vulkan` 时才启用 Vulkan。
 - `vulkan_frontend.rs`：context negotiation 的 `create_device` 回调建 device（PPSSPP 的 VulkanContext 由它建立），填 `retro_hw_render_interface_vulkan` 全部回调（set_image/get_sync_index/get_sync_index_mask/set_command_buffers/wait_sync_index/lock_queue/unlock_queue/set_signal_semaphore）与 proc address；`advance_sync_index` 每帧轮转 4 个 in-flight 槽位。
 - `vulkan_frame.rs` 阶段 3：`set_image` 记下 `retro_vulkan_image`；`readback()` 做 layout transition → `vkCmdCopyImageToBuffer` → fence → map staging → RGBA（BGRA→RGBA 交换 + alpha 255，否则 Slint 全透明）；dupe 帧沿用上一帧回读。`PixelFormat::Rgba8` 让 `frame_to_rgba` 直通。
 - 关键发现（PPSSPP libretro Vulkan）：a) 必须处理 `SET_CORE_OPTIONS_V2_INTL (68)`，否则拿不到任何选项默认值 → `iInternalResolution=0` → av_info 几何为 0；b) 必须走 negotiation 的 create_device，前端自己建 device 会让 PPSSPP 的 `vk` 为空 → ContextReset 内崩溃；c) PPSSPP 的 `retro_unload_game` 自己完成 Vulkan 清理并置空 `Libretro::ctx`，前端之后再调 `context_destroy` 会崩（已改为不回调）；d) Vulkan 下 boot 要走 shader cache 后台编译（Booting 态只 SwapBuffers 不出图），600 帧才完成启动。
