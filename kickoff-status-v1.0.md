@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.1 补：大镜像 env 引导与 PSP 软件回退选项
+
+- `runtime.rs` 的 `RETROBOX_<PLATFORM>_ROM` 环境变量引导改走 `read_launch_bytes()`：超过 `LAZY_ROM_LIMIT`（128 MiB）的大镜像不再 `std::fs::read` 整读，交给 need_fullpath 核心按路径读取（与 v0.5.1 的懒加载路径对齐）。
+- `libretro.rs` 的 PSP 核心选项预置 `ppsspp_auto_frameskip = enabled`：当前前端 PPSSPP 走软件渲染，自动跳帧保证高负载时输入仍响应（Vulkan backend 生效后按计划 §10 改回 disabled）。
+- 新增单测 `large_environment_boot_uses_path_loading`、`psp_seeds_auto_frameskip_for_software_fallback`。默认 `cargo test` 135 通过、0 失败、22 忽略。
+
 ## v0.5.2 Vulkan 前端阶段 1：loader 与能力探测
 
 - 按 [Vulkan 与 MoltenVK 前端后端实施计划](./vulkan-moltenvk-frontend-plan-v1.0.md) §13 阶段 1 交付：新增 `ash = "0.38"` 依赖；`vulkan_platform` 模块收拢平台差异（统一 loader 搜索顺序 `RETROBOX_VULKAN_LIBRARY` → 平台默认 loader → Apple 的 MoltenVK，macOS 路径见 §6.1）；`vulkan_frontend::probe()` 创建 instance（macOS 启用 `VK_KHR_surface` + `VK_EXT_metal_surface`，实例创建带 `ENUMERATE_PORTABILITY_KHR` 标志）并枚举 physical device，打印 loader 路径、instance API 版本、设备名、vendor/device id、driver 版本、queue family 与 compute/transfer 能力；`startup_probe()` 在 `main` 启动时调用，无 Vulkan 时返回 `Vulkan unavailable`，应用照常启动。

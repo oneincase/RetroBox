@@ -7,7 +7,7 @@ use gilrs::{Button, EventType, Gilrs};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{
     collections::{HashMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -478,6 +478,17 @@ pub fn choose_rom() -> Option<PathBuf> {
         .pick_file()
 }
 
+/// Prepare a ROM for environment-variable boot without eagerly loading large images.
+fn read_launch_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let size = std::fs::metadata(path)
+        .map_err(|error| error.to_string())?
+        .len();
+    if size > platforms::LAZY_ROM_LIMIT {
+        return Ok(Vec::new());
+    }
+    std::fs::read(path).map_err(|error| error.to_string())
+}
+
 #[path = "core_process.rs"]
 pub mod core_process;
 
@@ -560,7 +571,7 @@ impl Runtime {
         platform_id: &str,
         game_id: String,
     ) -> Result<(), String> {
-        let bytes = std::fs::read(path.as_ref()).map_err(|e| e.to_string())?;
+        let bytes = read_launch_bytes(path.as_ref())?;
         self.load_prepared(path, platform_id, game_id, bytes)
     }
 
@@ -704,6 +715,23 @@ impl Runtime {
 #[cfg(test)]
 mod desktop_tests {
     use super::*;
+
+    #[test]
+    fn large_environment_boot_uses_path_loading() {
+        let path = std::env::temp_dir().join(format!(
+            "retrobox-large-boot-{}",
+            std::process::id()
+        ));
+        let file = std::fs::File::create(&path).expect("create sparse ROM");
+        file.set_len(platforms::LAZY_ROM_LIMIT + 1)
+            .expect("size sparse ROM");
+
+        let bytes = read_launch_bytes(&path).expect("prepare launch ROM");
+        assert!(bytes.is_empty(), "large boot must not read the whole ROM");
+
+        std::fs::remove_file(path).expect("remove sparse ROM");
+    }
+
     #[test]
     fn quick_input_survives_one_frame_and_clears() {
         assert!(!pause_chord(button_bit(Button::Start), Button::Start));

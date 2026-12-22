@@ -267,6 +267,13 @@ fn seed_core_options(profile: &PlatformProfile) {
                 map.insert(key.to_owned(), value);
             }
         }
+    } else if profile.id == "psp" {
+        // PPSSPP falls back to software rendering in the current frontend.
+        // Automatic frame skipping keeps input responsive when rendering misses
+        // the 60 Hz deadline.
+        if let Ok(value) = CString::new("enabled") {
+            map.insert("ppsspp_auto_frameskip".to_owned(), value);
+        }
     }
 }
 
@@ -781,6 +788,18 @@ mod frontend_tests {
             assert!(!var.value.is_null());
             assert_eq!(unsafe { CStr::from_ptr(var.value) }, expected);
         }
+    }
+
+    #[test]
+    fn psp_seeds_auto_frameskip_for_software_fallback() {
+        seed_core_options(platforms::profile_for("psp").unwrap());
+        let mut var = Variable {
+            key: c"ppsspp_auto_frameskip".as_ptr(),
+            value: std::ptr::null(),
+        };
+        assert!(unsafe { environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(var).cast()) });
+        assert!(!var.value.is_null());
+        assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"enabled");
     }
 
     #[test]
