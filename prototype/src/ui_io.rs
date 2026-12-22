@@ -1,6 +1,7 @@
 //! 串行处理本地文件任务。独立核心的所有进程通信也在本线程串行执行。
 use super::*;
 use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type Completion = Box<dyn FnOnce(&AppWindow, &Rc<RefCell<Runtime>>) + Send>;
 type Job = Box<dyn FnOnce() -> Completion + Send>;
@@ -13,10 +14,35 @@ impl UiIo {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (completed, replies) = mpsc::channel::<Completion>();
         let weak = ui.as_weak();
+        let pending = Rc::new(RefCell::new(None::<Completion>));
+        let retry_scheduled = Arc::new(AtomicBool::new(false));
+        let pending_for_ui = Rc::clone(&pending);
+        let retry_for_ui = Arc::clone(&retry_scheduled);
+        let weak_for_retry = weak.clone();
         ui.on_complete_io(move || {
-            if let (Some(ui), Ok(reply)) = (weak.upgrade(), replies.try_recv()) {
-                reply(&ui, &runtime);
+            let Some(ui) = weak.upgrade() else { return };
+            let reply = pending_for_ui
+                .borrow_mut()
+                .take()
+                .or_else(|| replies.try_recv().ok());
+            let Some(reply) = reply else { return };
+            // The 16ms display timer can be re-entered while a worker completion
+            // is delivered. Never panic on a RefCell collision. Keep the reply
+            // and retry after the timer callback releases Runtime.
+            if runtime.try_borrow().is_err() {
+                *pending_for_ui.borrow_mut() = Some(reply);
+                if !retry_for_ui.swap(true, Ordering::AcqRel) {
+                    let weak = weak_for_retry.clone();
+                    let retry = Arc::clone(&retry_for_ui);
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        retry.store(false, Ordering::Release);
+                        let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_complete_io());
+                    });
+                }
+                return;
             }
+            reply(&ui, &runtime);
         });
         let weak = ui.as_weak();
         std::thread::spawn(move || {

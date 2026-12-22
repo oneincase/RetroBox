@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.13 异步启动回调借用冲突修复
+
+- 修复游戏启动完成回调与 16ms 运行定时器重入时触发 `panic_already_borrowed`，导致 macOS 主线程 `abort()` 闪退的问题。
+- `UiIo` 检测到 `Runtime` 正在使用时保留完成消息，并延迟重试，不再让 Slint 主线程因为 `RefCell` 借用冲突退出。
+- 验证：`cargo test` 全部通过，主测试二进制 83 通过、0 失败、4 忽略，各集成测试套件通过。
+
 ## v0.5.12 PSP Vulkan 卡死回退
 
 - 修复 PPSSPP 使用自定义 `ppsspp_backend` 名称导致实际 `ppsspp_rendering_mode` 未生效的问题。
