@@ -770,16 +770,29 @@ export component AppWindow inherits Window {
 
         if current-page == "library" || current-page == "favorites" : Rectangle {
             if current-page == "library" && !show-search : Rectangle {
-                y: 8px; height: 42px; width: (platform-chips.length + 1) * 72px + 18px;
+                property <length> expanded-chip-width: 126px;
+                property <length> compact-chip-width: 24px;
+                property <length> stack-step: 20px;
+                // The active platform keeps its full label. Other platforms form
+                // a compact rising stack so a large platform list stays readable.
+                y: 8px; height: 42px;
+                width: chip-index == 0
+                    ? 3px + expanded-chip-width + platform-chips.length * stack-step + 6px
+                    : 3px + compact-chip-width + expanded-chip-width + Math.max(0, platform-chips.length - 1) * stack-step + 6px;
                 border-radius: 24px; background: #09172899;
                 KeyCap { x: -42px; label: "LT"; }
                 KeyCap { x: parent.width + 14px; label: "RT"; }
-                HeaderPill { x: 3px; width: 72px; filter: true; label: tx("All","全部");
+                HeaderPill { x: 3px; width: chip-index == 0 ? expanded-chip-width : compact-chip-width; filter: true; compact: chip-index != 0; label: tx("All","全部");
                     focused: ui-zone == 1 && ui-index == 0; active: library-platform == "all";
                     clicked => { set-library-platform("all"); } }
                 for chip[i] in platform-chips : HeaderPill {
-                    x: 75px + i * 72px;
-                    width: chip.id == "arcade" ? 84px : 72px; label: chip.label; filter: true;
+                    x: chip-index == 0
+                        ? 3px + expanded-chip-width + i * stack-step
+                        : chip-index == i + 1 ? 3px : 3px + compact-chip-width + expanded-chip-width + (i < chip-index - 1 ? i : i - 1) * stack-step;
+                    y: chip-index == i + 1 ? 3px : 10px - Math.mod(i < chip-index - 1 ? i : i - 1, 6) * 2px;
+                    width: chip-index == i + 1 ? expanded-chip-width : compact-chip-width;
+                    height: chip-index == i + 1 ? 36px : 28px;
+                    compact: chip-index != i + 1; label: chip.label; filter: true;
                     active: library-platform == chip.id; focused: ui-zone == 1 && ui-index == i + 1;
                     clicked => { set-library-platform(chip.id); }
                 }
