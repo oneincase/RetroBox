@@ -769,7 +769,10 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             }
             data.cast::<u32>()
                 .write(retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
-            retrobox_video::vulkan_frontend::vulkan_available()
+            // 必须返回 true：Dolphin 的 Video::Init 是「if (environ_cb(GET_PREFERRED_HW_RENDER))
+            // 才采用偏好值」，false 会回落到 OpenGL。加载期前端尚未创建
+            // （vulkan_available() == false），不能拿它当返回值。
+            true
         }
         // 声明支持 negotiation 接口版本 1（v1 字段，不支持 v2）。
         ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT if !data.is_null() => {
@@ -1234,7 +1237,10 @@ impl LibretroCore {
             // 的 Vulkan swapchain 构造即取接口并调用回调）→ 先放开准入；
             // new_with_negotiation 会在调用 create_device 之前把接口装进全局槽位。
             *VULKAN_INTERFACE_READY.lock().unwrap() = true;
-            match retrobox_video::vulkan_frontend::new_with_negotiation(0b1111, negotiation) {
+            // GC（Dolphin 的 Vulkan 后端）需要非空 surface 才建 libretro swapchain；
+            // 其余 Vulkan 核心（PPSSPP 等）仍传 null surface 保持原行为。
+            let want_surface = CURRENT_PROFILE.lock().map(|p| p.as_str() == "gc").unwrap_or(false);
+            match retrobox_video::vulkan_frontend::new_with_negotiation(0b1111, negotiation, want_surface) {
                 Ok(()) => {
                     if let Some(name) = retrobox_video::vulkan_frontend::installed_device_name() {
                         eprintln!("[vulkan] GPU Vulkan context ready on {name}");

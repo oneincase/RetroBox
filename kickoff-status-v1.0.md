@@ -1,5 +1,18 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.46 GameCube（Dolphin）接入 Vulkan 后端（2026-12-23）
+
+- 动机：GC 之前走 GL 前端。Dolphin libretro dylib 自带 Vulkan 后端（libretro/dolphin fork，negotiation v2 结构），接入已有 Vulkan 前端。
+- 改动：
+  - **GET_PREFERRED_HW_RENDER 答 Vulkan 时返回 true**（原来返回 `vulkan_available()`，加载期必经 false → Dolphin 的 `Video::Init` 只在 env 回调返回 true 时才采用偏好值，否则回落到 OpenGL——这是 GC 之前走 OGL 的原因）。
+  - `new_with_negotiation` 加 `want_surface` 参数：GC 时用 objc runtime 建不依附 NSView 的 **CAMetalLayer**（`[CAMetalLayer layer]`，drawableSize 640×480），经 `ash::ext::metal_surface` 建 VkSurfaceKHR 传给协商 `create_device`。Dolphin 的 `Video_InitializeBackend` 要求非空 surface（null 会跳过 swapchain → VKGfx 进 headless 分支不出帧）。
+  - 回读新增 **VK_FORMAT_A2B10G10R10_UNORM_PACK32** 支持（Dolphin 交换链格式）：10-bit 打包 → RGBA8（R 低 10 位 / G 10-19 / B 20-29，alpha 置 255）+ 单测。
+- 验证（CUA 实机，风之杖）：
+  - 日志 `Using GFX backend: Vulkan`，画面 640×528 标题画面正常；
+  - Esc 暂停 → 保存到槽位 1 → “已保存到槽位 1” ✓；自动存档并退出 → 回首页“已自动存档”，未崩 ✓；
+  - `cargo test --workspace` 106 通过 / 0 失败 / 30 忽略。
+- 其他平台行为不变：N64/PS1 仍走 GL；PSP 默认软件路径（HW_RENDER_ALLOWED=false）同前；3DS 默认 Vulkan 同前。
+
 ## v0.5.45 3DS 实机推进与 Citra 模拟层崩溃记录（2026-12-23）
 
 - **死或生 多重维度**：默认 Vulkan 路径启动 → 昵称告知 → “Use the current User Name…? Yes/No” 对话框（J 确认有效）→ “Activating StreetPass…” 后模拟 CPU `unmapped Read32 @0x320 … PC 0` 刷屏（CEC/StreetPass 存档路径缺失相关）。

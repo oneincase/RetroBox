@@ -55,6 +55,21 @@ pub fn bgra_to_rgba_in_place(pixels: &mut [u8]) {
     }
 }
 
+/// Dolphin 的 Vulkan 交换链用 `VK_FORMAT_A2B10G10R10_UNORM_PACK32`（32 位字：
+/// 低 10 位 R、10-19 G、20-29 B、30-31 A）。转成 RGBA8（10→8 位右移 2，alpha 强制 255）。
+pub fn a2b10g10r10_to_rgba_in_place(pixels: &mut [u8]) {
+    for chunk in pixels.chunks_exact_mut(4) {
+        let v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let r = ((v & 0x3ff) >> 2) as u8;
+        let g = (((v >> 10) & 0x3ff) >> 2) as u8;
+        let b = (((v >> 20) & 0x3ff) >> 2) as u8;
+        chunk[0] = r;
+        chunk[1] = g;
+        chunk[2] = b;
+        chunk[3] = 255;
+    }
+}
+
 /// 已经是 RGBA 的路径也强制 alpha = 255。
 pub fn force_opaque(pixels: &mut [u8]) {
     for chunk in pixels.chunks_exact_mut(4) {
@@ -86,6 +101,15 @@ mod tests {
         assert_eq!(format_layout(vk::Format::R8G8B8A8_SRGB), Some((4, false)));
         assert_eq!(format_layout(vk::Format::R16G16B16A16_SFLOAT), None);
         assert_eq!(format_layout(vk::Format::UNDEFINED), None);
+    }
+
+    #[test]
+    fn a2b10g10r10_converts_to_rgba8() {
+        // R=0x3ff, G=0x200, B=0x000, A=0x3
+        let v: u32 = 0x3ff | (0x200 << 10) | (0x000 << 20) | (0x3 << 30);
+        let mut px = v.to_le_bytes().to_vec();
+        a2b10g10r10_to_rgba_in_place(&mut px);
+        assert_eq!(px, vec![0xff, 0x80, 0x00, 0xff]);
     }
 
     #[test]

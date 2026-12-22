@@ -572,6 +572,71 @@ pub fn readback_current(width: u32, height: u32) -> Option<crate::vulkan_frame::
 }
 
 
+/// 为协商 create_device 造一个不依附 NSView 的 MoltenVK Metal surface（macOS）。
+///
+/// **仅 GC（Dolphin libretro 的 Vulkan 后端）需要**：它的 libretro swapchain 虽用
+/// 拦截的 vkCreateSwapchainKHR，但初始化时仍查询 surface 能力，且传入 VK_NULL_HANDLE
+/// 会让 Video_InitializeBackend 跳过 swapchain 创建 → VKGfx 进入 headless 分支
+/// 永不出帧。CAMetalLayer 用 objc runtime 直接 [CAMetalLayer layer] 创建（不挂到
+/// 任何 view / NSWindow，不影响 Slint 窗口）。
+#[cfg(target_os = "macos")]
+fn create_metal_surface_for(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+) -> Option<ash::vk::SurfaceKHR> {
+    use std::ffi::{c_char, c_void, CString};
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+        fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
+    }
+    unsafe {
+        // 确保 QuartzCore 已加载（CAMetalLayer 定义在那里）。
+        let framework =
+            CString::new("/System/Library/Frameworks/QuartzCore.framework/QuartzCore").ok()?;
+        dlopen(framework.as_ptr(), 1 /* RTLD_LAZY */);
+        let cls = objc_getClass(c"CAMetalLayer".as_ptr());
+        if cls.is_null() {
+            eprintln!("[vulkan] CAMetalLayer class not found");
+            return None;
+        }
+        let sel = sel_registerName(c"layer".as_ptr());
+        let send: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        let layer = send(cls, sel);
+        if layer.is_null() {
+            eprintln!("[vulkan] CAMetalLayer layer == null");
+            return None;
+        }
+        #[repr(C)]
+        struct CGSize {
+            width: f64,
+            height: f64,
+        }
+        let set_size_sel = sel_registerName(c"setDrawableSize:".as_ptr());
+        let send_size: extern "C" fn(*mut c_void, *mut c_void, CGSize) =
+            std::mem::transmute(objc_msgSend as *const ());
+        send_size(layer, set_size_sel, CGSize { width: 640.0, height: 480.0 });
+
+        let ext = ash::ext::metal_surface::Instance::new(entry, instance);
+        let info = ash::vk::MetalSurfaceCreateInfoEXT {
+            p_layer: layer as *const ash::vk::CAMetalLayer,
+            ..Default::default()
+        };
+        match ext.create_metal_surface(&info, None) {
+            Ok(surface) => {
+                eprintln!("[vulkan] headless CAMetalLayer Metal surface created for negotiation");
+                Some(surface)
+            }
+            Err(e) => {
+                eprintln!("[vulkan] vkCreateMetalSurfaceEXT failed: {e:?}");
+                None
+            }
+        }
+    }
+}
+
 /// 通过核心的 context negotiation 接口创建 frontend（PPSSPP 走这条路）。
 ///
 /// libretro Vulkan 协商流程（libretro_vulkan.h）：
@@ -582,6 +647,7 @@ pub fn readback_current(width: u32, height: u32) -> Option<crate::vulkan_frame::
 pub fn new_with_negotiation(
     sync_mask: u32,
     negotiation: Option<crate::vulkan_context::RetroHwRenderContextNegotiationInterfaceVulkan>,
+    want_surface: bool,
 ) -> Result<(), FrontendError> {
     let Some(negotiation) = negotiation else {
         // 无协商接口：回退到前端自建设备的普通路径。
@@ -708,13 +774,29 @@ pub fn new_with_negotiation(
         .unwrap_or_else(|_| "<unnamed>".to_owned());
     install(build_frontend(create_device()?, sync_mask));
 
+    // Dolphin（GC）的 Vulkan 后端要求非空 VkSurfaceKHR：它的 libretro swapchain 通过
+    // 拦截 vkCreateSwapchainKHR 实现，但创建前会查询 surface 能力。我们无窗口，用
+    // 不依附 NSView 的 CAMetalLayer 造一个 MoltenVK Metal surface 交给协商。
+    // PPSSPP 等其它核心不传 surface（want_surface=false），保持原有行为。
+    #[cfg(target_os = "macos")]
+    let negotiation_surface = if want_surface {
+        create_metal_surface_for(&entry, &instance).unwrap_or(ash::vk::SurfaceKHR::null())
+    } else {
+        ash::vk::SurfaceKHR::null()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let negotiation_surface = {
+        let _ = want_surface;
+        ash::vk::SurfaceKHR::null()
+    };
+
     let mut section = crate::vulkan_context::RetroVulkanContext::default();
     let ok = unsafe {
         create_device_cb(
             &mut section,
             instance.handle(),
             gpu,
-            ash::vk::SurfaceKHR::null(),
+            negotiation_surface,
             Some(entry.static_fn().get_instance_proc_addr),
             std::ptr::null(),
             0,
@@ -1012,9 +1094,19 @@ impl VulkanFrontend {
         let device = &self.dev.device;
 
         let format = image.create_info.format;
-        let Some((_bpp, bgra)) = crate::vulkan_frame::format_layout(format) else {
-            eprintln!("[vulkan] unsupported image format {:?}", format);
-            return None;
+        // Dolphin（GC）的 Vulkan 交换链是 A2B10G10R10_UNORM_PACK32（10-bit 打包）；
+        // 其余核心走 format_layout 的 RGBA8/BGRA8。
+        let is_a2b10 = format == ash::vk::Format::A2B10G10R10_UNORM_PACK32;
+        let (_bpp, bgra) = if is_a2b10 {
+            (4u8, false)
+        } else {
+            match crate::vulkan_frame::format_layout(format) {
+                Some(v) => v,
+                None => {
+                    eprintln!("[vulkan] unsupported image format {:?}", format);
+                    return None;
+                }
+            }
         };
         let raw_image = image.create_info.image;
         if raw_image == ash::vk::Image::null() {
@@ -1144,7 +1236,9 @@ impl VulkanFrontend {
         let ptr = device.map_memory(memory, 0, need, ash::vk::MemoryMapFlags::empty()).ok()?;
         let mut rgba = std::slice::from_raw_parts(ptr as *const u8, need as usize).to_vec();
         device.unmap_memory(memory);
-        if bgra {
+        if is_a2b10 {
+            crate::vulkan_frame::a2b10g10r10_to_rgba_in_place(&mut rgba);
+        } else if bgra {
             crate::vulkan_frame::bgra_to_rgba_in_place(&mut rgba);
         } else {
             crate::vulkan_frame::force_opaque(&mut rgba);
