@@ -624,30 +624,17 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             );
             if gl_requested {
                 // OpenGL 系核心（mupen64plus-next / Citra / PCSX enhanced）：
-                // 建立前端 headless GL context（retrobox-video::gl_frontend），
-                // 并按核心请求回填 proc address / framebuffer 回调。
-                match retrobox_video::gl_frontend::create(
-                    requested.context_type == RETRO_HW_CONTEXT_OPENGL_CORE
-                        || requested.context_type == RETRO_HW_CONTEXT_OPENGLES3,
-                    requested.depth,
-                    requested.stencil,
-                    requested.version_major,
-                    requested.version_minor,
-                ) {
-                    Ok(frontend) => {
-                        let mut callback = requested;
-                        retrobox_video::gl_frontend::fill_gl_callback(&mut callback);
-                        // 视频读取在 hw render 请求应答前就绪（FBO 尺寸按 av_info 更新）
-                        *HW_RENDER.lock().unwrap() = Some(callback);
-                        retrobox_video::gl_frontend::install(frontend);
-                        true
-                    }
-                    Err(error) => {
-                        eprintln!("[gl] context 创建失败，回退软件渲染: {error}");
-                        *HW_RENDER.lock().unwrap() = None;
-                        return false;
-                    }
-                }
+                // 按 libretro 规范，前端必须**就地回填**核心传入的
+                // retro_hw_render_callback（get_proc_address /
+                // get_current_framebuffer）——核心（glsm_state_setup）直接
+                // 调用 hw_render.get_current_framebuffer，不写回会空指针崩溃。
+                // 真正的 GL context 在 start_hw_render 创建（load_game 返回后）。
+                let mut callback = requested;
+                retrobox_video::gl_frontend::fill_gl_callback(&mut callback);
+                data.cast::<retrobox_video::vulkan_context::RetroHwRenderCallback>()
+                    .write(callback);
+                *HW_RENDER.lock().unwrap() = Some(callback);
+                true
             } else if requested.context_type != retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN {
                 *HW_RENDER.lock().unwrap() = None;
                 return false;

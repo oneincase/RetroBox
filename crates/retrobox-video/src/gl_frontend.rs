@@ -26,8 +26,10 @@ type CGLPixelFormatObj = *mut c_void;
 const K_CGL_PFA_OPENGL_PROFILE: u32 = 99;
 /// kCGLOGLPVersion_Legacy（GL 2.1）
 const K_CGL_OGLP_LEGACY: u32 = 0x1000;
-/// kCGLOGLPVersion_3_2_Core（macOS 上实际提供 4.1 core）
-const K_CGL_OGLP_3_2_CORE: u32 = 0x2000;
+/// kCGLOGLPVersion_3_2_Core（macOS 上实际提供 4.1 core）。
+/// 注意不是 0x2000：正确值来自 OpenGL/OpenGL.h（早先 0x2000 是笔误，
+/// 导致本机 core profile 请求报 kCGLBadAttribute）。
+const K_CGL_OGLP_3_2_CORE: u32 = 0x3200;
 
 #[link(name = "OpenGL", kind = "framework")]
 unsafe extern "C" {
@@ -42,6 +44,7 @@ unsafe extern "C" {
     fn CGLReleasePixelFormat(pix: CGLPixelFormatObj);
     fn CGLReleaseContext(ctx: CGLContextObj);
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlopen(filename: *const c_char, flag: i32) -> *mut c_void;
 }
 
 /// RTLD_DEFAULT（macOS）
@@ -269,13 +272,33 @@ pub fn make_current() {
     });
 }
 
-/// 前端 get_proc_address 实现：OpenGL.framework 已链接，dlsym 即可达
-/// （RetroArch macOS 前端同法）。
+/// 前端 get_proc_address 实现：对 OpenGL.framework 句柄 dlsym（dlopen
+/// 幂等）；拿不到再退 RTLD_DEFAULT（RetroArch macOS 前端同法）。
 pub fn get_proc_address(name: *const c_char) -> *mut c_void {
     if name.is_null() {
         return std::ptr::null_mut();
     }
-    unsafe { dlsym(RTLD_DEFAULT, name) }
+    unsafe {
+        let handle = opengl_framework_handle();
+        if !handle.is_null() {
+            let sym = dlsym(handle, name);
+            if !sym.is_null() {
+                return sym;
+            }
+        }
+        dlsym(RTLD_DEFAULT, name)
+    }
+}
+
+/// OpenGL.framework 的 dlopen 句柄（进程内单例句柄，RTLD_LAZY|RTLD_GLOBAL）。
+fn opengl_framework_handle() -> *mut c_void {
+    use std::sync::OnceLock;
+    static HANDLE: OnceLock<usize> = OnceLock::new();
+    let raw = *HANDLE.get_or_init(|| unsafe {
+        let path = c"/System/Library/Frameworks/OpenGL.framework/OpenGL";
+        dlopen(path.as_ptr(), 0x1 | 0x100) as usize
+    });
+    raw as *mut c_void
 }
 
 // ---- FBO 与回读 --------------------------------------------------------
@@ -378,10 +401,10 @@ pub fn read_pixels(framebuffer: u32, width: u32, height: u32) -> Option<Vec<u8>>
     let stride = width as usize * 4;
     let rows = height as usize;
     for row in 0..rows / 2 {
-        let (a, b) = pixels.split_at_mut(stride * (rows - row));
-        let top = &mut a[row * stride..(row + 1) * stride];
-        let bottom = &mut b[..stride];
-        top.swap_with_slice(bottom);
+        let top_start = row * stride;
+        let bottom_start = (rows - 1 - row) * stride;
+        let (a, b) = pixels.split_at_mut(bottom_start);
+        a[top_start..top_start + stride].swap_with_slice(&mut b[..stride]);
     }
     Some(pixels)
 }
