@@ -323,13 +323,19 @@ pub fn set_core_option(key: &str, value: &str) -> Result<(), String> {
 /// 更新支持内部渲染倍率的核心选项。当前 PPSSPP 使用 `ppsspp_internal_resolution`，
 /// 值为 `1x` 到 `8x`。返回 false 表示该平台没有已知的内部倍率选项。
 pub fn set_internal_resolution(platform: &str, scale: u32) -> Result<bool, String> {
-    let key = match platform {
-        "psp" => "ppsspp_internal_resolution",
-        _ => return Ok(false),
-    };
+    let Some(key) = internal_resolution_option(platform) else { return Ok(false) };
     let scale = scale.clamp(1, 8);
     set_core_option(key, &format!("{scale}x"))?;
     Ok(true)
+}
+
+/// 已确认支持可调内部渲染倍率的核心 option key。melonDS bundled core
+/// 只提供屏幕布局和间距选项，没有内部分辨率倍率，因此有意不列入此表。
+pub fn internal_resolution_option(platform: &str) -> Option<&'static str> {
+    match platform {
+        "psp" => Some("ppsspp_internal_resolution"),
+        _ => None,
+    }
 }
 
 /// 当前核心选项表快照（诊断用：确认核心注册的默认值是否生效）。

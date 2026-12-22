@@ -45,6 +45,7 @@ fn psp_rom() -> Option<String> {
 
 /// 阶段 1 验收：macOS 能识别 MoltenVK（loader 路径含 MoltenVK，且有 physical device）。
 #[test]
+#[ignore = "requires macOS MoltenVK and a physical Vulkan device"]
 fn stage1_macos_detects_moltenvk() {
     let _g = accept_guard();
     let probe = match vulkan_frontend::probe() {

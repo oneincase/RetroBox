@@ -145,7 +145,9 @@ impl Display{
             match (o.linear,en){(true,true)=>"Bilinear",(true,false)=>"双线性",(false,true)=>"Nearest",_=>"最近邻"}.into(),
             effects[o.effect as usize].into(),format!("{}%",o.strength),
             if p=="nds"{if en{"Locked"}else{"双屏锁定"}.into()}else{format!("{} px",o.crop)},
-            format!("{}× · {}", o.internal, if en{"core"}else{"核心"}),
+            if crate::libretro::internal_resolution_option(p).is_some() {
+                format!("{}× · {}", o.internal, if en{"core"}else{"核心"})
+            } else if en { "Unsupported by core".to_owned() } else { "核心未提供".to_owned() },
             match (self.draft.entries.contains_key(&self.scope),en){(true,true)=>"Reset",(true,false)=>"重置此层",(false,true)=>"Default",_=>"已继承默认"}.into()];
         ui.set_gfx_values(Rc::new(VecModel::from(values.into_iter().map(SharedString::from).collect::<Vec<_>>())).into());
     }
@@ -163,6 +165,7 @@ impl Display{
             1..=8=>{
                 let p=self.platform(rt).to_owned();
                 if p=="nds" && matches!(row,2|7){return;}
+                if row == 8 && crate::libretro::internal_resolution_option(&p).is_none() { return; }
                 let mut o=self.draft.effective(&self.scope,&p);
                 o.adjust(row,d);
                 self.draft.entries.insert(self.scope.clone(),o);
