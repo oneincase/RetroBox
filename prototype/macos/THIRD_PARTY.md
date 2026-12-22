@@ -26,3 +26,5 @@ RetroBox is GPL-3.0 licensed and stays non-commercial. The application source co
 ## Bundled BIOS
 
 `freebios/bios7.bin` and `freebios/bios9.bin` are the custom NDS ARM7/ARM9 BIOS replacement by Gilead Kutnick (BSD-2-Clause, not derived from Nintendo's BIOS). The full license text ships alongside in `freebios/README.txt`.
+
+The macOS desktop frontend runs the existing melonDS dylib in a dedicated child process for each game session. This uses the same executable and adds no bundled core or firmware.

@@ -18,5 +18,7 @@
 
 ## 开发文档
 
+[着色器与高清倍率支持计划](./shader-and-hd-scaling-plan-v1.0.md)
+
 规划、任务清单与状态文档见仓库根目录（`final-development-plan-v1.0.md` 等），
 运行与构建说明见 `prototype/README.md`。

@@ -11,6 +11,7 @@ mod pairing;
 mod platforms;
 mod runtime;
 mod sync;
+mod ui_io;
 
 use bios::BiosReport;
 
@@ -38,15 +39,8 @@ slint::include_modules!();
 
 type Engine = SyncEngine<Box<dyn SyncProvider + Send + Sync>>;
 
-static LOAD_ERROR_SINCE: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
-
-/// 显示启动失败横幅（3 秒后由定时器自动清除）。
 fn show_load_error(ui: &AppWindow, text: &str) {
-    show_load_error(&ui, &text);
-    *LOAD_ERROR_SINCE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap() = Some(std::time::Instant::now());
+    ui.set_load_error(text.into());
 }
 
 /// 启动失败的可读文案：文件不存在给出明确指引，其余透出核心错误。
@@ -70,40 +64,14 @@ fn display_game_title(path: impl AsRef<std::path::Path>) -> String {
         .to_owned()
 }
 
-fn library_items(
-    entries: &[library::GameEntry],
-    save_counts: &std::collections::HashMap<String, i32>,
-) -> Vec<LibraryGame> {
-    entries
-        .iter()
-        .map(|entry| {
-            let digest = entry.sha256.as_bytes();
-            let cover = entry
-                .cover_path
-                .as_ref()
-                .and_then(|path| Image::load_from_path(path).ok())
-                .unwrap_or_default();
-            LibraryGame {
-                game_id: entry.id.clone().into(),
-                title: entry.title.clone().into(),
-                platform: platforms::display_for(&entry.platform).into(),
-                art_color: Color::from_rgb_u8(digest[0], digest[1], digest[2]),
-                cover,
-                favorite: entry.favorite,
-                last_played_at: entry.last_played_at as i32,
-                save_count: save_counts.get(&entry.id).copied().unwrap_or(0),
-            }
-        })
-        .collect()
-}
-
 fn recent_save_counts(
     engine: &Arc<Mutex<Engine>>,
     entries: &[library::GameEntry],
-) -> std::collections::HashMap<String, i32> {
+) -> std::collections::HashMap<String, (i32, bool)> {
     let mut counts = std::collections::HashMap::new();
     for entry in entries.iter().take(8) {
         let mut count = 0;
+        let mut has_auto = false;
         for slot in [0u32, 1, 2, AUTO_SLOT] {
             if engine
                 .lock()
@@ -114,23 +82,12 @@ fn recent_save_counts(
                 .is_some()
             {
                 count += 1;
+                has_auto |= slot == AUTO_SLOT;
             }
         }
-        counts.insert(entry.id.clone(), count);
+        counts.insert(entry.id.clone(), (count, has_auto));
     }
     counts
-}
-
-/// 已发布到 UI 的行数据镜像（library 网格 + 最近游玩）。
-/// 封面到达时按 game_id 增量更新单行，避免全量重建模型卡顿 UI。
-/// 仅在 UI 线程访问（drain 与 refresh 都在 UI 线程），故用 thread_local。
-thread_local! {
-    static GRID_FLAT: std::cell::RefCell<Vec<LibraryGame>> =
-        std::cell::RefCell::new(Vec::new());
-    static FULL_GRID_ROWS: std::cell::RefCell<Vec<LibraryGameRow>> =
-        std::cell::RefCell::new(Vec::new());
-    static PUBLISHED_RECENT: std::cell::RefCell<Vec<LibraryGame>> =
-        std::cell::RefCell::new(Vec::new());
 }
 
 const GRID_WINDOW_ROWS: usize = 14;
@@ -145,41 +102,86 @@ fn grid_window_start(total: i32, focus_row: i32) -> usize {
     (focus_row - 2).clamp(0, max_start) as usize
 }
 
-static GRID_WINDOW_UPDATING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static GRID_WINDOW_UPDATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // 索引与扁平模型同时发布，后台封面回投无需逐项读取整个 Slint 模型。
+    static GRID_INDEX: RefCell<std::collections::HashMap<String, usize>> = RefCell::default();
+}
 
-fn apply_grid_window(
-    ui: &AppWindow,
-    rows: &[LibraryGameRow],
-    focus_row: i32,
-    scroll_to_focus: bool,
-) {
-    use std::sync::atomic::Ordering;
-    // 重入保护：set 模型会同步触发 content-y changed → 本函数；
-    // 无此守卫会形成 apply → 重实例化 → changed → apply 的无限递归（栈溢出）
-    if GRID_WINDOW_UPDATING.swap(true, Ordering::SeqCst) {
+// 仅为视口构造行。扁平模型同时服务键盘、手柄和卡片。
+fn apply_grid_window(ui: &AppWindow, focus_row: i32, force: bool) {
+    let total = ui.get_grid_total_rows();
+    let start = grid_window_start(total, focus_row);
+    if (!force && ui.get_grid_window_start() == start as i32) || GRID_WINDOW_UPDATING.replace(true)
+    {
         return;
     }
-    let total = rows.len() as i32;
-    let start = grid_window_start(total, focus_row);
+    let cols = ui.get_grid_cols().max(1) as usize;
+    let model = ui.get_library_games();
     let end = (start + GRID_WINDOW_ROWS).min(total as usize);
-    let window: Vec<LibraryGameRow> = rows.get(start..end).unwrap_or(&[]).to_vec();
+    let rows = (start..end)
+        .map(|row| {
+            let games = (row * cols..((row + 1) * cols).min(model.row_count()))
+                .filter_map(|i| model.row_data(i))
+                .collect::<Vec<_>>();
+            LibraryGameRow {
+                row_index: row as i32,
+                games: ModelRc::new(VecModel::from(games)),
+            }
+        })
+        .collect::<Vec<_>>();
+    ui.set_grid_window_start(start as i32);
+    ui.set_grid_window_rows(ModelRc::new(VecModel::from(rows)));
+    GRID_WINDOW_UPDATING.set(false);
+}
 
-    // 内容与当前窗口一致时跳过模型替换（换模型 = 全部卡片重实例化）
-    let current: Vec<String> = (0..ui.get_grid_window_rows().row_count())
-        .filter_map(|i| ui.get_grid_window_rows().row_data(i))
-        .map(|row| row.games.iter().map(|g| g.game_id.as_str().to_owned()).collect::<Vec<_>>())
-        .flatten()
-        .collect();
-    let next: Vec<String> = window
-        .iter()
-        .flat_map(|row| row.games.iter().map(|g| g.game_id.as_str().to_owned()))
-        .collect();
-    if current != next {
-        ui.set_grid_window_start(start as i32);
-        ui.set_grid_window_rows(ModelRc::new(VecModel::from(window)));
-    }
-    GRID_WINDOW_UPDATING.store(false, Ordering::SeqCst);
+fn bind_grid(ui: &AppWindow) {
+    ui.on_grid_rechunk({
+        let ui_handle = ui.as_weak();
+        move |width| {
+            if let Some(ui) = ui_handle.upgrade() {
+                let cols = (width / 256.0).round().clamp(3.0, 12.0) as i32;
+                if ui.get_grid_cols() == cols {
+                    return;
+                }
+                ui.set_grid_cols(cols);
+                rebuild_grid(&ui);
+                if ui.get_ui_zone() == 2
+                    && matches!(ui.get_current_page().as_str(), "library" | "favorites")
+                {
+                    ui.invoke_follow_grid();
+                }
+            }
+        }
+    });
+
+    ui.on_grid_focus_row({
+        let weak = ui.as_weak();
+        move |row| {
+            if let Some(ui) = weak.upgrade() {
+                apply_grid_window(&ui, row, false);
+            }
+        }
+    });
+    ui.on_grid_viewport_changed({
+        let weak = ui.as_weak();
+        move |y| {
+            if let Some(ui) = weak.upgrade() {
+                apply_grid_window(&ui, (y / ui.get_grid_step()).floor() as i32, false);
+            }
+        }
+    });
+}
+
+fn rebuild_grid(ui: &AppWindow) {
+    let cols = ui.get_grid_cols().max(1) as usize;
+    let total = ui.get_library_games().row_count().div_ceil(cols);
+    ui.set_grid_total_rows(total as i32);
+    apply_grid_window(
+        ui,
+        (-ui.get_grid_content_y() / ui.get_grid_step()).floor() as i32,
+        true,
+    );
 }
 
 #[test]
@@ -201,33 +203,16 @@ fn grid_window_start_is_always_in_bounds() {
 
 /// 焦点行 / 滚动位置变化 → 重算窗口（仅 14 行模型重建，UI 线程 ~1ms）。
 
-
-/// 把扁平条目按每行 cols 个分块（列数随窗口宽度自适应）。
-fn chunk_rows_n(items: Vec<LibraryGame>, cols: usize) -> Vec<LibraryGameRow> {
-    let cols = cols.max(1);
-    items
-        .chunks(cols)
-        .enumerate()
-        .map(|(row_index, chunk)| LibraryGameRow {
-            row_index: row_index as i32,
-            games: ModelRc::new(VecModel::from(chunk.to_vec())),
-        })
-        .collect()
-}
-
-fn chunk_rows(items: Vec<LibraryGame>) -> Vec<LibraryGameRow> {
-    chunk_rows_n(items, 5)
-}
-
-static REFRESH_IN_FLIGHT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-static REFRESH_PENDING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static REFRESH_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static REFRESH_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 封面解码缓存：按路径复用已解码缓冲（与 UI 模型共享同一份像素，无额外内存）。
-static COVER_BUFFER_CACHE: OnceLock<Mutex<std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>>> =
-    OnceLock::new();
-fn cover_cache() -> &'static Mutex<std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>> {
+static COVER_BUFFER_CACHE: OnceLock<
+    Mutex<std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>>,
+> = OnceLock::new();
+fn cover_cache(
+) -> &'static Mutex<std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>>
+{
     COVER_BUFFER_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -238,14 +223,37 @@ struct GameRowData {
     platform: String,
     rgb: [u8; 3],
     buffer: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    backdrop: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
     favorite: bool,
     last_played_at: i32,
     save_count: i32,
+    has_auto: bool,
+}
+
+// 只为首页轮播生成低分辨率背景，缩小后再柔化，避免在事件循环处理像素。
+fn backdrop(
+    cover: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    let image =
+        image::RgbaImage::from_raw(cover.width(), cover.height(), cover.as_bytes().to_vec())
+            .unwrap();
+    // 裁掉海报四周的印刷白边，背景统一为宽屏比例。
+    let width = (image.width() * 92 / 100).max(1);
+    let height = (image.height() * 92 / 100).max(1);
+    let inner = image::imageops::crop_imm(
+        &image,
+        (image.width() - width) / 2,
+        (image.height() - height) / 2,
+        width,
+        height,
+    );
+    let scaled = image::imageops::thumbnail(&inner.to_image(), 320, 192);
+    let blurred = image::imageops::blur(&scaled, 1.7);
+    slint::SharedPixelBuffer::clone_from_slice(blurred.as_raw(), 320, 192)
 }
 
 /// 解码封面并在后台线程缩放到 320 宽，带全局缓存（同路径只解码一次）。
 fn decode_cover_buffer(path: Option<&Path>) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
-    use image::GenericImageView;
     let path = path?;
     let key = path.to_string_lossy().into_owned();
     if let Some(buffer) = cover_cache().lock().unwrap().get(&key) {
@@ -258,12 +266,10 @@ fn decode_cover_buffer(path: Option<&Path>) -> Option<slint::SharedPixelBuffer<s
         img
     };
     let rgba = img.to_rgba8();
-    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(rgba.width(), rgba.height());
+    let mut buffer =
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(rgba.width(), rgba.height());
     buffer.make_mut_bytes().copy_from_slice(rgba.as_raw());
-    cover_cache()
-        .lock()
-        .unwrap()
-        .insert(key, buffer.clone());
+    cover_cache().lock().unwrap().insert(key, buffer.clone());
     Some(buffer)
 }
 
@@ -279,18 +285,21 @@ fn refresh_library(
         return;
     }
     REFRESH_IN_FLIGHT.store(true, Ordering::SeqCst);
+    ui.set_library_loading(true);
 
     // UI 属性只能在 UI 线程读取，取值后移交后台线程
-    let platform_filter = ui.get_library_platform().to_string();
     let favorites_only = ui.get_library_favorites_only();
-    let query = query.to_owned();
-    let focus_row = if ui.get_current_page().as_str() == "library"
-        || ui.get_current_page().as_str() == "favorites"
-    {
-        ui.get_grid_window_start() + 2
+    let platform_filter = if favorites_only {
+        "all".to_string()
     } else {
-        0
+        ui.get_library_platform().to_string()
     };
+    let query = if favorites_only {
+        String::new()
+    } else {
+        query.to_owned()
+    };
+    let recent_sort = ui.get_recent_sort();
     let ui_handle = ui.as_weak();
     let library = Arc::clone(library);
     let engine = Arc::clone(engine);
@@ -299,7 +308,7 @@ fn refresh_library(
         let (rows, recent_rows, cards) = {
             let library_guard = library.lock().unwrap();
             let entries =
-                library_guard.filter(&query, Some(&platform_filter), favorites_only, false);
+                library_guard.filter(&query, Some(&platform_filter), favorites_only, recent_sort);
             let recent = library_guard
                 .filter("", None, false, true)
                 .into_iter()
@@ -308,7 +317,9 @@ fn refresh_library(
             let all = library_guard.entries().to_vec();
             drop(library_guard);
             let save_counts = recent_save_counts(&engine, &recent);
-            let to_row = |entry: &library::GameEntry, save_count: i32| {
+            let to_row = |entry: &library::GameEntry| {
+                let (save_count, has_auto) =
+                    save_counts.get(&entry.id).copied().unwrap_or_default();
                 let digest = entry.sha256.as_bytes();
                 GameRowData {
                     game_id: entry.id.clone(),
@@ -316,14 +327,16 @@ fn refresh_library(
                     platform: platforms::display_for(&entry.platform),
                     rgb: [digest[0], digest[1], digest[2]],
                     buffer: decode_cover_buffer(entry.cover_path.as_deref()),
+                    backdrop: None,
                     favorite: entry.favorite,
                     last_played_at: entry.last_played_at as i32,
                     save_count,
+                    has_auto,
                 }
             };
             // 4 路并行解码（冷缓存约 5-7 秒，命中缓存后毫秒级；全程不碰 UI 线程）
             let rows: Vec<GameRowData> = if entries.len() < 32 {
-                entries.iter().map(|e| to_row(e, 0)).collect()
+                entries.iter().map(|e| to_row(e)).collect()
             } else {
                 use std::thread;
                 let chunk_size = entries.len().div_ceil(4);
@@ -331,8 +344,7 @@ fn refresh_library(
                     let handles: Vec<_> = entries
                         .chunks(chunk_size)
                         .map(|chunk| {
-                            scope
-                                .spawn(|| chunk.iter().map(|e| to_row(e, 0)).collect::<Vec<_>>())
+                            scope.spawn(|| chunk.iter().map(|e| to_row(e)).collect::<Vec<_>>())
                         })
                         .collect();
                     handles
@@ -344,8 +356,9 @@ fn refresh_library(
             let recent_rows: Vec<GameRowData> = recent
                 .iter()
                 .map(|e| {
-                    let count = save_counts.get(&e.id).copied().unwrap_or(0);
-                    to_row(e, count)
+                    let mut row = to_row(e);
+                    row.backdrop = row.buffer.as_ref().map(backdrop);
+                    row
                 })
                 .collect();
             let cards: Vec<PlatformCard> = platforms::PROFILES
@@ -366,7 +379,21 @@ fn refresh_library(
             build_started.elapsed(),
             rows.len()
         );
+        let fallback = recent_rows
+            .iter()
+            .find_map(|r| r.backdrop.clone())
+            .or_else(|| rows.iter().find_map(|r| r.buffer.as_ref()).map(backdrop));
+        let indices = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (row.game_id.clone(), i))
+            .collect();
         let _ = ui_handle.upgrade_in_event_loop(move |ui| {
+            if REFRESH_PENDING.swap(false, Ordering::SeqCst) {
+                REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
+                refresh_library(&ui, &library, &engine, &ui.get_library_query());
+                return;
+            }
             let ui_started = std::time::Instant::now();
             fn to_item(row: &GameRowData) -> LibraryGame {
                 LibraryGame {
@@ -374,6 +401,11 @@ fn refresh_library(
                     title: row.title.clone().into(),
                     platform: row.platform.clone().into(),
                     art_color: Color::from_rgb_u8(row.rgb[0], row.rgb[1], row.rgb[2]),
+                    backdrop: row
+                        .backdrop
+                        .clone()
+                        .map(slint::Image::from_rgba8)
+                        .unwrap_or_default(),
                     cover: row
                         .buffer
                         .clone()
@@ -382,104 +414,105 @@ fn refresh_library(
                     favorite: row.favorite,
                     last_played_at: row.last_played_at,
                     save_count: row.save_count,
+                    has_auto: row.has_auto,
                 }
             }
             let items: Vec<LibraryGame> = rows.iter().map(to_item).collect();
             let recent_items: Vec<LibraryGame> = recent_rows.iter().map(to_item).collect();
-            let cols = ui.get_grid_cols().max(1) as usize;
-            let game_rows = chunk_rows_n(items.clone(), cols);
-            GRID_FLAT.with(|mirror| *mirror.borrow_mut() = items);
-            ui.set_grid_total_rows(game_rows.len() as i32);
-            apply_grid_window(&ui, &game_rows, focus_row, false);
-            FULL_GRID_ROWS.with(|mirror| *mirror.borrow_mut() = game_rows);
-            ui.set_recent_games(ModelRc::new(VecModel::from(recent_items.clone())));
-            PUBLISHED_RECENT.with(|mirror| *mirror.borrow_mut() = recent_items);
+            let old_index = ui.get_grid_index().max(0) as usize;
+            let restoring = !ui.get_anchor_id().is_empty();
+            let old_id = ui
+                .get_library_games()
+                .row_data(old_index)
+                .map(|g| g.game_id)
+                .unwrap_or_else(|| ui.get_anchor_id());
+            let index = items
+                .iter()
+                .position(|g| g.game_id == old_id)
+                .unwrap_or_else(|| old_index.min(items.len().saturating_sub(1)))
+                as i32;
+            ui.set_anchor_id("".into());
+            ui.set_grid_index(index);
+            if matches!(ui.get_current_page().as_str(), "library" | "favorites")
+                && ui.get_ui_zone() == 2
+            {
+                ui.set_ui_index(index);
+            }
+            GRID_INDEX.replace(indices);
+            ui.set_library_games(ModelRc::new(VecModel::from(items)));
+            rebuild_grid(&ui);
+            let hero = ui
+                .get_recent_games()
+                .row_data(ui.get_hero_index().max(0) as usize);
+            let hero_index = hero
+                .and_then(|game| recent_items.iter().position(|g| g.game_id == game.game_id))
+                .unwrap_or(0) as i32;
+            ui.set_hero_index(hero_index);
+            if ui.get_current_page() == "home" && ui.get_ui_zone() == 1 {
+                ui.set_ui_index(hero_index);
+            }
+            ui.set_recent_games(ModelRc::new(VecModel::from(recent_items)));
             ui.set_platform_cards(ModelRc::new(VecModel::from(cards)));
-            eprintln!(
-                "[nav-timing] ui apply cost {:?}",
-                ui_started.elapsed()
-            );
+            if let Some(pixels) = fallback {
+                ui.set_fallback_background(slint::Image::from_rgba8(pixels));
+            }
+            ui.set_library_loading(false);
+            if (restoring || index as usize != old_index)
+                && ui.get_ui_zone() == 2
+                && matches!(ui.get_current_page().as_str(), "library" | "favorites")
+            {
+                ui.invoke_follow_grid();
+            }
+            eprintln!("[nav-timing] ui apply cost {:?}", ui_started.elapsed());
             use std::sync::atomic::Ordering;
             REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
-            // 进行中又有新请求（如封面批量到达）：UI 线程补跑一次
-            if REFRESH_PENDING.swap(false, Ordering::SeqCst) {
-                let library = Arc::clone(&library);
-                let engine = Arc::clone(&engine);
-                refresh_library(&ui, &library, &engine, &ui.get_library_query());
-            }
         });
     });
 }
 
-/// 单行增量更新：封面/标题到达时只替换受影响的一行（UI 线程 ~1ms）。
-fn apply_metadata_to_models(
-    ui: &AppWindow,
-    game_id: &str,
-    title: &Option<String>,
-    cover_path: &Option<PathBuf>,
-) {
-    let update_row = |model: &ModelRc<LibraryGame>, mirror: &mut Vec<LibraryGame>| {
-        if let Some(index) = mirror
-            .iter()
-            .position(|item| item.game_id.as_str() == game_id)
-        {
-            let mut row = mirror[index].clone();
-            if let Some(new_title) = title {
-                row.title = new_title.clone().into();
-            }
-            if let Some(path) = cover_path {
-                row.cover = Image::load_from_path(path).unwrap_or_default();
-            }
-            mirror[index] = row.clone();
-            model.set_row_data(index, row);
+fn update_game(ui: &AppWindow, id: &str, update: impl Fn(&mut LibraryGame)) {
+    for (grid, model) in [
+        (true, ui.get_library_games()),
+        (false, ui.get_recent_games()),
+    ] {
+        let index = if grid {
+            GRID_INDEX.with_borrow(|map| map.get(id).copied())
+        } else {
+            model.iter().position(|item| item.game_id == id)
+        };
+        let Some(index) = index else {
+            continue;
+        };
+        let Some(mut item) = model.row_data(index) else {
+            continue;
+        };
+        if item.game_id != id {
+            continue;
         }
-    };
-    FULL_GRID_ROWS.with(|full| {
-        let rows_model = ui.get_grid_window_rows();
-        let mut rows_mirror = full.borrow().clone();
-        let window_start = ui.get_grid_window_start();
-        if let Some(index) = rows_mirror
-            .iter()
-            .position(|row| row.games.iter().any(|item| item.game_id.as_str() == game_id))
-        {
-            let mut row = rows_mirror[index].clone();
-            let model = row.games.clone();
-            let mut games: Vec<LibraryGame> = (0..model.row_count())
-                .filter_map(|i| model.row_data(i))
-                .collect();
-            if let Some(game_index) = games
-                .iter()
-                .position(|item| item.game_id.as_str() == game_id)
-            {
-                let mut game = games[game_index].clone();
-                if let Some(new_title) = title {
-                    game.title = new_title.clone().into();
-                }
-                if let Some(path) = cover_path {
-                    game.cover = Image::load_from_path(path).unwrap_or_default();
-                }
-                games[game_index] = game;
-                row.games = ModelRc::new(VecModel::from(games));
-                rows_mirror[index] = row.clone();
-                // 行在当前窗口内 → 增量刷新该行
-                let window_start_us = window_start.max(0) as usize;
-                if (index as usize) >= window_start_us && (index as usize) < window_start_us + GRID_WINDOW_ROWS {
-                    rows_model.set_row_data(index as usize - window_start_us, row);
+        update(&mut item);
+        model.set_row_data(index, item.clone());
+        if grid {
+            let cols = ui.get_grid_cols().max(1) as usize;
+            let row = index / cols;
+            if let Some(offset) = row.checked_sub(ui.get_grid_window_start() as usize) {
+                if let Some(visible) = ui.get_grid_window_rows().row_data(offset) {
+                    visible.games.set_row_data(index % cols, item);
                 }
             }
         }
-        *full.borrow_mut() = rows_mirror;
-    });
-    PUBLISHED_RECENT.with(|mirror| {
-        let recent_model = ui.get_recent_games();
-        update_row(&recent_model, &mut mirror.borrow_mut());
-    });
+    }
+    let mut detail = ui.get_detail();
+    if ui.get_detail_open() && detail.game_id == id {
+        update(&mut detail);
+        ui.set_detail(detail);
+    }
 }
 
 fn apply_bios_report(ui: &AppWindow, report: &BiosReport) {
     ui.set_bios_status(report.summary().into());
     ui.set_bios_path(report.directory.to_string_lossy().into_owned().into());
     ui.set_bios_complete(report.is_complete());
+    ui.set_bios_bootable(report.is_bootable());
     ui.set_bios_ok_count(
         report
             .files
@@ -558,9 +591,8 @@ fn seed_bundled_bios(destination: &std::path::Path) {
             }
         }
     }
-    let source = source.unwrap_or_else(|| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("macos/freebios")
-    });
+    let source =
+        source.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("macos/freebios"));
     for name in ["bios7.bin", "bios9.bin", "README.txt"] {
         let from = source.join(name);
         let to = destination.join(name);
@@ -572,36 +604,15 @@ fn seed_bundled_bios(destination: &std::path::Path) {
 
 const AUTO_SLOT: u32 = 99;
 
-fn save_progress(rt: &Runtime, engine: &Engine, slot: u32) -> Result<(), &'static str> {
-    let id = rt.active_game_id.as_deref().ok_or("no-game")?;
-    let bytes = rt.serialize_state().map_err(|_| "save-error")?;
-    let artifact = SaveArtifact::new(
-        id,
-        &rt.platform,
-        rt.identity().ok_or("no-game")?,
-        slot,
-        bytes,
-    );
-    engine.save_local(&artifact).map_err(|_| "save-error")
-}
-
-fn restore_progress(rt: &Runtime, engine: &Engine, slot: u32) -> Result<(), &'static str> {
-    let id = rt.active_game_id.as_deref().ok_or("no-game")?;
-    let state = engine
-        .load_local(id, slot)
-        .map_err(|_| "invalid")?
-        .ok_or("empty")?;
-    if state.platform != rt.platform
-        || (state.core_id != "libretro-core" && Some(state.core_id.as_str()) != rt.identity())
-    {
-        return Err("incompatible");
-    }
-    rt.load_state(&state.bytes).map_err(|_| "incompatible")?;
-    rt.audio.flush();
-    Ok(())
-}
-
 fn main() -> Result<(), slint::PlatformError> {
+    #[cfg(unix)]
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(runtime::core_process::FLAG)) {
+        if let Err(error) = runtime::core_process::worker() {
+            eprintln!("NDS worker: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let ui = AppWindow::new()?;
     let root = env::var("RETROBOX_DATA_DIR")
         .map(PathBuf::from)
@@ -641,6 +652,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let runtime = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
     // 启动环境引导：按平台档案遍历 RETROBOX_<PLATFORM>_ROM，加载失败不阻断启动
     let mut boot_rom_path: Option<String> = None;
+    let mut isolated_boot = None;
     for profile in PROFILES {
         let Ok(rom_path) = env::var(profile.rom_env_var) else {
             continue;
@@ -650,6 +662,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 format!("{} BIOS/固件缺失，请先到设置页配置", profile.display_name).into(),
             );
             continue;
+        }
+        if cfg!(unix) && profile.id == "nds" {
+            isolated_boot = Some(PathBuf::from(rom_path));
+            break;
         }
         let hash = GameLibrary::hash_file(&rom_path)
             .unwrap_or_else(|error| panic!("cannot hash {}: {error}", profile.rom_env_var));
@@ -718,27 +734,56 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
+    let io = ui_io::UiIo::new(&ui, runtime.clone());
+    let session = ui_io::Session {
+        io: io.clone(),
+        library: library.clone(),
+        engine: engine.clone(),
+    };
+    if let Some(path) = isolated_boot {
+        session.launch(&ui, ui_io::LaunchSource::File(path), -1);
+    }
     ui.on_navigate({
         let ui_handle = ui.as_weak();
         let library = Arc::clone(&library);
         let engine = Arc::clone(&engine);
         move |page| {
             if let Some(ui) = ui_handle.upgrade() {
-                match page.as_str() {
-                    "favorites" => {
-                        ui.set_library_favorites_only(true);
-                        ui.set_library_platform("all".into());
-                    }
-                    "library" => {
-                        ui.set_library_favorites_only(false);
-                    }
-                    _ => {}
+                if page == "settings" && ui.get_current_page() != "settings" {
+                    ui.set_before_settings(ui.get_current_page());
+                }
+                let favorites = page == "favorites";
+                let refresh = matches!(page.as_str(), "favorites" | "library")
+                    && favorites != ui.get_library_favorites_only();
+                if refresh {
+                    ui.set_library_favorites_only(favorites);
+                    let previous = ui.get_grid_index();
+                    let y = ui.get_grid_content_y();
+                    let id = ui
+                        .get_library_games()
+                        .row_data(previous.max(0) as usize)
+                        .map(|g| g.game_id)
+                        .unwrap_or_else(|| ui.get_anchor_id());
+                    ui.set_grid_index(ui.get_other_grid_index());
+                    ui.set_grid_content_y(ui.get_other_grid_y());
+                    ui.set_anchor_id(ui.get_other_anchor_id());
+                    ui.set_other_anchor_id(id);
+                    ui.set_other_grid_index(previous);
+                    ui.set_other_grid_y(y);
+                    GRID_INDEX.with_borrow_mut(|map| map.clear());
+                    ui.set_library_games(ModelRc::default());
+                    rebuild_grid(&ui);
                 }
                 let nav_started = std::time::Instant::now();
                 ui.set_current_page(page.clone());
                 ui.set_pause_open(false);
-                refresh_library(&ui, &library, &engine, &ui.get_library_query());
-                eprintln!("[nav-timing] navigate to {page} handler cost {:?}", nav_started.elapsed());
+                if refresh {
+                    refresh_library(&ui, &library, &engine, &ui.get_library_query());
+                }
+                eprintln!(
+                    "[nav-timing] navigate to {page} handler cost {:?}",
+                    nav_started.elapsed()
+                );
             }
         }
     });
@@ -770,227 +815,176 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    ui.on_launch_game({
+    ui.on_start_game({
         let weak = ui.as_weak();
-        let runtime = runtime.clone();
-        let library = library.clone();
-        let engine = engine.clone();
-        move || {
+        let session = session.clone();
+        move |id, slot| {
             if let Some(ui) = weak.upgrade() {
-                if runtime.borrow().has_game() {
-                    ui.set_current_page("playing".into());
-                    return;
-                }
-                let latest = library
-                    .lock()
-                    .unwrap()
-                    .filter("", None, false, true)
-                    .into_iter()
-                    .next();
-                ui.set_current_page("library".into());
-                if let Some(entry) = latest {
-                    ui.invoke_launch_library_game(entry.id.into());
-                    if runtime.borrow().has_game() {
-                        match restore_progress(
-                            &runtime.borrow(),
-                            &engine.lock().unwrap(),
-                            AUTO_SLOT,
-                        ) {
-                            Ok(()) => ui.set_state_message("auto-loaded".into()),
-                            Err("empty") => (),
-                            Err(err) => {
-                                ui.set_state_message(err.into());
-                                ui.set_pause_open(true);
-                            }
-                        }
-                    }
-                }
+                session.launch(&ui, ui_io::LaunchSource::Library(id.to_string()), slot);
             }
         }
     });
-
     ui.on_choose_rom({
-        let ui_handle = ui.as_weak();
-        let runtime = Rc::clone(&runtime);
-        let library = Arc::clone(&library);
-        let bios_dir = bios_dir.clone();
-        let engine = Arc::clone(&engine);
+        let weak = ui.as_weak();
+        let session = session.clone();
         move || {
-            let Some(path) = choose_rom() else {
-                return;
-            };
-            let result = match platforms::profile_for_path(&path) {
-                Some(profile) => GameLibrary::hash_file(&path).and_then(|hash| {
-                    if profile.needs_bios && !BiosReport::inspect(&bios_dir).is_bootable() {
-                        return Err(std::io::Error::other(format!(
-                            "{} BIOS/firmware missing. Configure it in Settings first",
-                            profile.display_name
-                        )));
-                    }
-                    runtime
-                        .borrow_mut()
-                        .load_rom(&path, profile.id, format!("{}-{:.16}", profile.id, hash))
-                        .map_err(std::io::Error::other)
-                }),
-                None => Err(std::io::Error::other("unsupported ROM file type")),
-            };
-            if result.is_ok() {
-                let mut catalog = library.lock().unwrap();
-                let _ = catalog.scan_and_upsert(&path);
-                if let Some(id) = runtime.borrow().active_game_id.as_ref() {
-                    let _ = catalog.mark_played(id);
-                }
-            }
-            if let Some(ui) = ui_handle.upgrade() {
-                if result.is_ok() {
-                    ui.set_load_error("".into());
-                    ui.set_current_game_title(display_game_title(&path).into());
-                    ui.set_current_game_platform(
-                        platforms::display_for(&runtime.borrow().platform).into(),
-                    );
-                    refresh_library(&ui, &library, &engine, &ui.get_library_query());
-                    ui.set_state_message("".into());
-                    ui.set_sync_status("idle".into());
-                    ui.set_current_page("playing".into());
-                } else if let Err(error) = result {
-                    let text = launch_error_text(&error.to_string());
-                    show_load_error(&ui, &text);
-                    ui.set_library_status(format!("Load failed: {error}").into());
-                }
+            if let (Some(ui), Some(path)) = (weak.upgrade(), choose_rom()) {
+                session.launch(&ui, ui_io::LaunchSource::File(path), -1);
             }
         }
     });
 
     ui.on_choose_bios({
-        let ui_handle = ui.as_weak();
-        let bios_config = bios_config.clone();
+        let io = io.clone();
         move || {
             let Some(path) = rfd::FileDialog::new().pick_folder() else {
                 return;
             };
-            if std::fs::create_dir_all(&path).is_ok()
-                && std::fs::write(&bios_config, path.to_string_lossy().as_bytes()).is_ok()
-                && set_system_directory(&path).is_ok()
-            {
-                let report = BiosReport::inspect(&path);
-                if let Some(ui) = ui_handle.upgrade() {
-                    apply_bios_report(&ui, &report);
-                }
-            }
+            let config = bios_config.clone();
+            io.run(
+                move || {
+                    std::fs::write(config, path.to_string_lossy().as_bytes()).ok()?;
+                    Some((BiosReport::inspect(&path), path))
+                },
+                |ui, _, result| match result {
+                    Some((report, path)) if set_system_directory(&path).is_ok() => {
+                        apply_bios_report(ui, &report)
+                    }
+                    _ => show_load_error(ui, "BIOS 目录配置失败 / BIOS configuration failed"),
+                },
+            );
         }
     });
 
     ui.on_scan_library({
-        let ui_handle = ui.as_weak();
-        let library = Arc::clone(&library);
-        let metadata_queue_for_scan = metadata_queue.clone();
-        let engine = Arc::clone(&engine);
+        let weak = ui.as_weak();
+        let session = session.clone();
+        let metadata = metadata_queue.clone();
         move || {
-            // 文件对话框在 UI 线程弹出；读盘与哈希移入后台线程，
-            // 库锁按文件短暂持有，界面保持可交互并显示进度
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_scan_active() {
+                return;
+            }
             let Some(path) = rfd::FileDialog::new().pick_folder() else {
                 return;
             };
-            if let Some(ui) = ui_handle.upgrade() {
-                ui.set_library_status("scanning-0".into());
-                ui.set_scan_active(true);
-                ui.set_scan_done(0);
-                ui.set_scan_total(0);
-            }
-            let ui_handle = ui_handle.clone();
-            let library_for_scan = Arc::clone(&library);
-            let engine_for_scan = Arc::clone(&engine);
-            let metadata_queue_for_scan = metadata_queue_for_scan.clone();
+            ui.set_scan_active(true);
+            ui.set_scan_done(0);
+            ui.set_scan_total(0);
+            ui.set_library_status(
+                if ui.get_is_english() {
+                    "Scanning…"
+                } else {
+                    "正在扫描…"
+                }
+                .into(),
+            );
+            let (weak, session, metadata) = (weak.clone(), session.clone(), metadata.clone());
             std::thread::spawn(move || {
-                let files = GameLibrary::collect_rom_paths(&path);
-                let total = files.len();
-                let mut added = 0;
-                for (index, file) in files.iter().enumerate() {
-                    let Some(entry) = GameLibrary::build_entry(file) else {
-                        continue;
+                let result = (|| -> std::io::Result<_> {
+                    let files = GameLibrary::try_collect_rom_paths(&path)?;
+                    let total = files.len();
+                    let (mut added, mut skipped) = (0, 0);
+                    for (index, file) in files.iter().enumerate() {
+                        if let Some(entry) = GameLibrary::build_entry(file) {
+                            if session.library.lock().unwrap().upsert_entry(entry) {
+                                added += 1;
+                            }
+                        } else {
+                            skipped += 1;
+                        }
+                        let done = index + 1;
+                        if done % 20 == 0 || done == total {
+                            let _ = weak.upgrade_in_event_loop(move |ui| {
+                                ui.set_scan_done(done as i32);
+                                ui.set_scan_total(total as i32);
+                            });
+                        }
+                    }
+                    session.library.lock().unwrap().save()?;
+                    if metadata.enabled() {
+                        let entries = session.library.lock().unwrap().entries().to_vec();
+                        for entry in entries {
+                            metadata.enqueue(entry);
+                        }
+                    }
+                    Ok((added, skipped))
+                })();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_scan_active(false);
+                    let message = match result {
+                        Ok((added, skipped)) => {
+                            refresh_library(
+                                &ui,
+                                &session.library,
+                                &session.engine,
+                                &ui.get_library_query(),
+                            );
+                            if ui.get_is_english() {
+                                format!("Added {added} games · Skipped {skipped}")
+                            } else {
+                                format!("扫描完成 · 新增 {added} 款 · 跳过 {skipped} 款")
+                            }
+                        }
+                        Err(err) => {
+                            let text = if ui.get_is_english() {
+                                format!("Scan failed · Retry: {err}")
+                            } else {
+                                format!("扫描失败，请重试 · {err}")
+                            };
+                            show_load_error(&ui, &text);
+                            text
+                        }
                     };
-                    if library_for_scan.lock().unwrap().upsert_entry(entry) {
-                        added += 1;
-                    }
-                    let done = index + 1;
-                    if done % 20 == 0 || done == total {
-                        let _ = ui_handle.upgrade_in_event_loop(move |ui| {
-                            ui.set_library_status(format!("scanning-{done}-{total}").into());
-                            ui.set_scan_done(done as i32);
-                            ui.set_scan_total(total as i32);
-                        });
-                    }
-                }
-                let _ = library_for_scan.lock().unwrap().save();
-                if metadata_queue_for_scan.enabled() {
-                    for entry in library_for_scan.lock().unwrap().entries().iter().cloned() {
-                        metadata_queue_for_scan.enqueue(entry);
-                    }
-                }
-                let _ = ui_handle.upgrade_in_event_loop(move |ui| {
-                    ui.set_library_status(format!("scanned-{added}").into());
-                    refresh_library(
-                        &ui,
-                        &library_for_scan,
-                        &engine_for_scan,
-                        &ui.get_library_query(),
-                    );
+                    ui.set_library_status(message.clone().into());
+                    ui.set_toast(message.into());
                 });
             });
         }
     });
 
     ui.on_search_library({
-        let ui_handle = ui.as_weak();
-        let library = Arc::clone(&library);
-        let engine = Arc::clone(&engine);
+        let weak = ui.as_weak();
+        let session = session.clone();
+        let debounce = slint::Timer::default();
         move |query| {
-            if let Some(ui) = ui_handle.upgrade() {
-                ui.set_library_query(query.clone());
-                refresh_library(&ui, &library, &engine, query.as_str());
+            if let Some(ui) = weak.upgrade() {
+                ui.set_library_loading(true);
+                ui.set_library_query(query);
+                ui.invoke_reset_grid();
+                let (weak, session) = (weak.clone(), session.clone());
+                debounce.start(
+                    slint::TimerMode::SingleShot,
+                    Duration::from_millis(160),
+                    move || {
+                        if let Some(ui) = weak.upgrade() {
+                            refresh_library(
+                                &ui,
+                                &session.library,
+                                &session.engine,
+                                &ui.get_library_query(),
+                            );
+                        }
+                    },
+                );
             }
         }
     });
 
-    ui.on_grid_rechunk({
-        let ui_handle = ui.as_weak();
-        move |width| {
-            if let Some(ui) = ui_handle.upgrade() {
-                let cols = ((width - 64.0 + 12.0) / 224.0).floor().clamp(3.0, 12.0) as i32;
-                if ui.get_grid_cols() == cols {
-                    return;
-                }
-                ui.set_grid_cols(cols);
-                let flat = GRID_FLAT.with(|mirror| mirror.borrow().clone());
-                let rows = chunk_rows_n(flat.clone(), cols as usize);
-                ui.set_grid_total_rows(rows.len() as i32);
-                let focus_row = if flat.is_empty() {
-                    0
-                } else {
-                    (ui.get_grid_window_start() + 2).min(flat.len() as i32 - 1)
-                };
-                apply_grid_window(&ui, &rows, focus_row, false);
-                FULL_GRID_ROWS.with(|mirror| *mirror.borrow_mut() = rows);
-            }
-        }
-    });
-
-    ui.on_grid_focus_row({
-        let ui_handle = ui.as_weak();
-        move |row| {
-            if let Some(ui) = ui_handle.upgrade() {
-                let rows = FULL_GRID_ROWS.with(|mirror| mirror.borrow().clone());
-                apply_grid_window(&ui, &rows, row, true);
-            }
-        }
-    });
-    ui.on_grid_viewport_changed({
-        let ui_handle = ui.as_weak();
-        move |content_y| {
-            if let Some(ui) = ui_handle.upgrade() {
-                let first_row = (content_y / 312.0).floor() as i32;
-                let rows = FULL_GRID_ROWS.with(|mirror| mirror.borrow().clone());
-                apply_grid_window(&ui, &rows, first_row, false);
+    bind_grid(&ui);
+    ui.on_sort_library({
+        let weak = ui.as_weak();
+        let session = session.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_recent_sort(!ui.get_recent_sort());
+                ui.invoke_reset_grid();
+                refresh_library(
+                    &ui,
+                    &session.library,
+                    &session.engine,
+                    &ui.get_library_query(),
+                );
             }
         }
     });
@@ -1001,6 +995,13 @@ fn main() -> Result<(), slint::PlatformError> {
         let engine = Arc::clone(&engine);
         move |platform| {
             if let Some(ui) = ui_handle.upgrade() {
+                ui.invoke_reset_grid();
+                ui.set_chip_index(
+                    ui.get_platform_chips()
+                        .iter()
+                        .position(|chip| chip.id == platform)
+                        .map_or(0, |i| i as i32 + 1),
+                );
                 ui.set_library_platform(platform.clone());
                 refresh_library(&ui, &library, &engine, &ui.get_library_query());
             }
@@ -1008,64 +1009,41 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     ui.on_toggle_library_favorite({
-        let ui_handle = ui.as_weak();
-        let library = Arc::clone(&library);
-        let engine = Arc::clone(&engine);
-        move |game_id| {
-            let _ = library.lock().unwrap().toggle_favorite(game_id.as_str());
-            if let Some(ui) = ui_handle.upgrade() {
-                refresh_library(&ui, &library, &engine, &ui.get_library_query());
-            }
-        }
-    });
-
-    ui.on_launch_library_game({
-        let ui_handle = ui.as_weak();
-        let runtime = Rc::clone(&runtime);
-        let library = Arc::clone(&library);
-        let engine = Arc::clone(&engine);
-        move |game_id| {
-            let entry = library
-                .lock()
-                .unwrap()
-                .entries()
-                .iter()
-                .find(|entry| entry.id == game_id.as_str())
-                .cloned();
-            if let Some(entry) = entry {
-                let game_id = entry.id.clone();
-                let load_result = match platforms::profile_for(&entry.platform) {
-                    Some(profile) => {
-                        runtime
-                            .borrow_mut()
-                            .load_rom(&entry.path, profile.id, game_id.clone())
-                    }
-                    None => Err(format!("unsupported platform: {}", entry.platform)),
-                };
-                let loaded = load_result.is_ok();
-                if loaded {
-                    if let Some(ui) = ui_handle.upgrade() {
-                        ui.set_current_game_title(entry.title.clone().into());
-                        ui.set_current_game_platform(
-                            platforms::display_for(&entry.platform).into(),
+        let session = session.clone();
+        move |id| {
+            let (catalog, session) = (session.library.clone(), session.clone());
+            let id = id.to_string();
+            session.io.clone().run(
+                {
+                    let id = id.clone();
+                    move || catalog.lock().unwrap().toggle_favorite(&id)
+                },
+                move |ui, _, result| match result {
+                    Ok(favorite) => {
+                        update_game(ui, &id, |game| game.favorite = favorite);
+                        ui.set_toast(
+                            match (ui.get_is_english(), favorite) {
+                                (true, true) => "Added to favorites",
+                                (true, false) => "Removed from favorites",
+                                (false, true) => "已加入收藏",
+                                (false, false) => "已取消收藏",
+                            }
+                            .into(),
                         );
+                        if ui.get_library_favorites_only()
+                            || REFRESH_IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst)
+                        {
+                            refresh_library(
+                                ui,
+                                &session.library,
+                                &session.engine,
+                                &ui.get_library_query(),
+                            );
+                        }
                     }
-                    let _ = library.lock().unwrap().mark_played(&game_id);
-                    refresh_library(&ui_handle.upgrade().unwrap(), &library, &engine, "");
-                }
-                if loaded {
-                    if let Some(ui) = ui_handle.upgrade() {
-                        refresh_library(&ui, &library, &engine, &ui.get_library_query());
-                        ui.set_state_message("".into());
-                        ui.set_sync_status("idle".into());
-                        ui.set_current_page("playing".into());
-                    }
-                } else if let (Some(ui), Err(error)) = (ui_handle.upgrade(), load_result) {
-                    let text = launch_error_text(&error);
-                    show_load_error(&ui, &text);
-                    ui.set_library_status(format!("Load failed: {error}").into());
-                }
-            }
+                    Err(_) => show_load_error(ui, "收藏保存失败 / Favorite write failed"),
+                },
+            );
         }
     });
 
@@ -1090,74 +1068,61 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     ui.on_save_state({
-        let weak = ui.as_weak();
-        let runtime = runtime.clone();
-        let engine = engine.clone();
+        let (weak, runtime, session) = (ui.as_weak(), runtime.clone(), session.clone());
         move || {
             if let Some(ui) = weak.upgrade() {
-                let slot = ui.get_slot() as u32;
-                let result = save_progress(&runtime.borrow(), &engine.lock().unwrap(), slot);
-                ui.set_state_message(result.err().unwrap_or("saved").into());
-                ui.set_sync_status(status_name(if result.is_ok() {
-                    SyncStatus::LocalOnly
-                } else {
-                    SyncStatus::Failed
-                }));
+                session.save(&ui, &runtime.borrow(), false);
             }
         }
     });
     ui.on_load_state({
-        let weak = ui.as_weak();
-        let runtime = runtime.clone();
-        let engine = engine.clone();
+        let (weak, runtime, session) = (ui.as_weak(), runtime.clone(), session.clone());
         move |auto| {
             if let Some(ui) = weak.upgrade() {
-                let slot = if auto {
-                    AUTO_SLOT
-                } else {
-                    ui.get_slot() as u32
-                };
-                let result = restore_progress(&runtime.borrow(), &engine.lock().unwrap(), slot);
-                ui.set_state_message(
-                    result
-                        .err()
-                        .unwrap_or(if auto { "auto-loaded" } else { "loaded" })
-                        .into(),
-                );
-                if result.is_ok() {
-                    ui.set_pause_open(false);
-                }
+                session.load(&ui, &runtime.borrow(), auto);
             }
         }
     });
     ui.on_restart_game({
+        let io = io.clone();
         let weak = ui.as_weak();
         let runtime = runtime.clone();
         move || {
             if let Some(ui) = weak.upgrade() {
-                runtime.borrow_mut().restart();
+                if ui.get_busy() { return; }
+                if let Some(remote) = runtime.borrow().remote.clone() {
+                    ui.set_busy(true);
+                    io.run(move || remote.restore(None), |ui, rt, result| {
+                        ui.set_busy(false);
+                        if result.is_ok() {
+                            rt.borrow().audio.flush();
+                            rt.borrow_mut().input.clear_desktop();
+                            ui.set_pause_open(false);
+                            ui.set_state_message("".into());
+                        } else {
+                            ui.set_state_message("incompatible".into());
+                        }
+                    });
+                    return;
+                }
+                if let Err(error) = runtime.borrow_mut().restart() {
+                    ui.set_state_message(error.into());
+                    return;
+                }
                 ui.set_pause_open(false);
                 ui.set_state_message("".into());
             }
         }
     });
     ui.on_exit_game({
-        let weak = ui.as_weak();
-        let runtime = runtime.clone();
-        let engine = engine.clone();
+        let (weak, runtime, session) = (ui.as_weak(), runtime.clone(), session.clone());
         move |skip_save| {
             if let Some(ui) = weak.upgrade() {
-                if !skip_save
-                    && save_progress(&runtime.borrow(), &engine.lock().unwrap(), AUTO_SLOT).is_err()
-                {
-                    ui.set_state_message("exit-error".into());
-                    return;
+                if skip_save {
+                    session.leave(&ui, &runtime, false);
+                } else {
+                    session.save(&ui, &runtime.borrow(), true);
                 }
-                runtime.borrow_mut().unload_game();
-                ui.set_pause_open(false);
-                ui.set_current_page("home".into());
-                ui.set_sync_status("idle".into());
-                ui.set_state_message(if skip_save { "" } else { "auto-saved" }.into());
             }
         }
     });
@@ -1168,20 +1133,33 @@ fn main() -> Result<(), slint::PlatformError> {
         let runtime = Rc::clone(&runtime);
         let library = Arc::clone(&library);
         let metadata_queue = metadata_queue.clone();
+        let session = session.clone();
         let mut frame: u64 = 0;
+        let mut notice = (SharedString::default(), SharedString::default());
+        let mut shown = std::time::Instant::now();
+        let metadata_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
         move || {
             frame += 1;
             let ui = ui_handle.upgrade().unwrap();
-            if ui.get_current_page() != "playing" && !ui.get_pause_open() {
+            let current = (ui.get_load_error(), ui.get_toast());
+            if current != notice {
+                notice = current;
+                shown = std::time::Instant::now();
+            }
+            if shown.elapsed() > Duration::from_secs(4)
+                && (!notice.0.is_empty() || !notice.1.is_empty())
+            {
+                ui.set_load_error("".into());
+                ui.set_toast("".into());
+            }
+            if ui.get_current_page() != "playing" || ui.get_pause_open() {
                 // 手柄驱动界面导航（游戏页由运行循环消费手柄事件，避免双触发）
                 let actions: Vec<&'static str> = runtime.borrow_mut().input.ui_gamepad_actions();
                 for action in actions {
                     ui.invoke_ui_action(action.into());
                 }
             }
-            if std::env::var("RETROBOX_UI_AUTO_CYCLE").as_deref() == Ok("1")
-                && frame % 300 == 0
-            {
+            if std::env::var("RETROBOX_UI_AUTO_CYCLE").as_deref() == Ok("1") && frame % 300 == 0 {
                 let next = match ui.get_current_page().as_str() {
                     "home" => "library",
                     "library" => "favorites",
@@ -1197,43 +1175,90 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_now_unix(now_unix());
                 ui.set_gamepad_connected(runtime.borrow().input.has_gamepad());
             }
-            let mut save_needed = false;
-            let mut applied: Vec<(String, Option<String>, Option<PathBuf>)> = Vec::new();
-            for result in metadata_queue.drain() {
-                match result {
-                    MetadataResult::Applied {
-                        game_id,
-                        title,
-                        platform,
-                        cover_path,
-                    } => {
-                        // apply_metadata 不落盘；本轮结束后一次性保存
-                        let changed = library.lock().unwrap().apply_metadata(
-                            &game_id,
-                            title.clone(),
-                            platform,
-                            cover_path.clone(),
-                        );
-                        if changed {
-                            save_needed = true;
-                            applied.push((game_id, title, cover_path));
-                        }
-                    }
-                    MetadataResult::Failed {
-                        game_id: _,
-                        error: _,
-                    } => {}
-                }
-            }
-            if save_needed {
-                let _ = library.lock().unwrap().save();
-                // 单行增量更新（每个封面 ~1ms），不做全量模型重建
-                for (game_id, title, cover_path) in applied {
-                    apply_metadata_to_models(&ui, &game_id, &title, &cover_path);
+            use std::sync::atomic::Ordering;
+            if frame % 12 == 0
+                && !metadata_active.load(Ordering::SeqCst)
+                && !REFRESH_IN_FLIGHT.load(Ordering::SeqCst)
+            {
+                let results = metadata_queue.drain_batch(12);
+                if !results.is_empty() {
+                    let (library, active) = (library.clone(), metadata_active.clone());
+                    active.store(true, Ordering::SeqCst);
+                    io.run(
+                        move || {
+                            let mut changes = Vec::new();
+                            for result in results {
+                                if let MetadataResult::Applied {
+                                    game_id,
+                                    title,
+                                    platform,
+                                    cover_path,
+                                } = result
+                                {
+                                    if library.lock().unwrap().apply_metadata(
+                                        &game_id,
+                                        title.clone(),
+                                        platform.clone(),
+                                        cover_path.clone(),
+                                    ) {
+                                        let pixels = decode_cover_buffer(cover_path.as_deref());
+                                        let background = pixels.as_ref().map(backdrop);
+                                        changes
+                                            .push((game_id, title, platform, pixels, background));
+                                    }
+                                }
+                            }
+                            let saved =
+                                changes.is_empty() || library.lock().unwrap().save().is_ok();
+                            (changes, saved)
+                        },
+                        move |ui, _, (changes, saved)| {
+                            active.store(false, Ordering::SeqCst);
+                            if !saved {
+                                show_load_error(ui, "封面索引保存失败 / Index write failed");
+                            }
+                            if !changes.is_empty() && REFRESH_IN_FLIGHT.load(Ordering::SeqCst) {
+                                REFRESH_PENDING.store(true, Ordering::SeqCst);
+                            }
+                            for (id, title, platform, pixels, background) in changes {
+                                let background = background.map(slint::Image::from_rgba8);
+                                if ui.get_fallback_background().size().width == 0 {
+                                    if let Some(image) = &background {
+                                        ui.set_fallback_background(image.clone());
+                                    }
+                                }
+                                let image = pixels.map(slint::Image::from_rgba8);
+                                update_game(ui, &id, |item| {
+                                    if let Some(title) = &title {
+                                        item.title = title.clone().into();
+                                    }
+                                    if let Some(platform) = &platform {
+                                        item.platform = platforms::display_for(platform).into();
+                                    }
+                                    if let Some(image) = &image {
+                                        item.cover = image.clone();
+                                    }
+                                    if let Some(background) = &background {
+                                        item.backdrop = background.clone();
+                                    }
+                                });
+                            }
+                        },
+                    );
                 }
             }
             if ui.get_current_page() == "playing" && !ui.get_pause_open() {
-                let image = runtime.borrow_mut().tick().ok().flatten();
+                if ui.get_busy() { return; }
+                let image = if runtime.borrow().remote.is_some() {
+                    session.remote_frame(&mut runtime.borrow_mut());
+                    None
+                } else {
+                    runtime.borrow_mut().tick().ok().flatten()
+                };
+                let pause = runtime.borrow_mut().input.take_pause_request();
+                if pause {
+                    ui.invoke_toggle_pause();
+                }
                 if let Some(image) = image {
                     ui.set_game_frame(image);
                 }
@@ -1347,7 +1372,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 };
                 *cancel.borrow_mut() = Some(invite.cancelled.clone());
-                ui.set_pairing_code(format!("{}   ·   {}", invite.address, invite.code).into());
+                ui.set_local_address(invite.address.to_string().into());
+                ui.set_pairing_code(invite.code.to_string().into());
                 ui.set_pairing_status("waiting".into());
                 Some(invite)
             } else {
@@ -1362,6 +1388,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     _ => Err("invalid"),
                 };
                 let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_local_address("".into());
                     ui.set_pairing_code("".into());
                     ui.set_pairing_status(result.err().unwrap_or("paired").into());
                 });
@@ -1376,3 +1403,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     ui.run()
 }
+
+#[cfg(test)]
+mod ui_tests;
+

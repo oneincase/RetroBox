@@ -75,3 +75,85 @@ fn runtime_smoke_dumps_frames_for_provided_platforms() {
 }
 
 use std::sync::Mutex;
+
+#[test]
+#[ignore = "requires melonDS, SNES, test ROMs and a temporary RETROBOX_BIOS_DIR"]
+fn nds_reopen_after_switch() {
+    let _guard = SERIAL.lock().unwrap();
+    let bios = std::env::var_os("RETROBOX_BIOS_DIR").unwrap();
+    crate::libretro::set_system_directory(bios).unwrap();
+    let mut rt = Runtime::new(|profile| {
+        let path = platforms::resolve_core_path(profile).ok_or("missing core")?;
+        unsafe { libretro::LibretroCore::load(path, profile) }
+    });
+    let nds = PathBuf::from(std::env::var_os("RETROBOX_NDS_ROM").unwrap());
+    let snes = PathBuf::from(std::env::var_os("RETROBOX_SNES_ROM").unwrap());
+    for _ in 0..4 {
+        rt.load_rom(&nds, "nds", "first".into()).unwrap();
+        let frame = |rt: &Runtime| {
+            let core = rt.cores.get(&rt.platform).unwrap();
+            for _ in 0..60 {
+                unsafe { core.run_frame() };
+            }
+            let frame = (0..60)
+                .find_map(|_| unsafe { core.run_frame() }.0)
+                .expect("missing video");
+            if rt.platform == "nds" {
+                assert_eq!((frame.width, frame.height), (256, 384));
+                assert_eq!(frame.format, libretro::PixelFormat::Xrgb8888);
+                assert_eq!(frame.rotation, 0);
+            }
+        };
+        frame(&rt);
+        let state = rt.serialize_state().unwrap();
+        rt.restart().unwrap();
+        frame(&rt);
+        rt.load_state(&state).unwrap();
+        frame(&rt);
+        rt.unload_game();
+        assert!(rt.load_rom(&nds, "nds", "other".into()).is_err());
+        assert!(!rt.has_game());
+        rt.load_rom(&snes, "snes", "snes".into()).unwrap();
+        frame(&rt);
+        rt.unload_game();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires two NDS test ROMs and a temporary RETROBOX_BIOS_DIR"]
+fn nds_process_switch() {
+    use runtime::core_process::Remote;
+    let bios = PathBuf::from(env::var_os("RETROBOX_BIOS_DIR").unwrap());
+    let a = PathBuf::from(env::var_os("RETROBOX_NDS_ROM").unwrap());
+    let b = PathBuf::from(env::var_os("RETROBOX_NDS_SECOND").unwrap());
+    assert_ne!(a, b);
+    let start = |rom: &PathBuf| {
+        Remote::start(env!("CARGO_BIN_EXE_retrobox-prototype").as_ref(), rom, &bios).unwrap()
+    };
+    let play = |core: &Remote| {
+        let mut audio = false;
+        let mut frames = 0;
+        for i in 0..120 {
+            let out = core.frame(if i == 30 { 8 } else { 0 }, (i == 40).then_some((1, 12000))).unwrap();
+            audio |= !out.audio.is_empty();
+            if let Some((pixels, w, h)) = out.image {
+                assert_eq!((w, h, pixels.len()), (256, 384, 256 * 384 * 4));
+                frames += 1;
+            }
+        }
+        assert!(audio && frames > 60);
+    };
+    let first = start(&a);
+    play(&first);
+    let state = first.save().unwrap();
+    drop(first);
+    let next = start(&b);
+    play(&next);
+    next.restore(None).unwrap();
+    play(&next);
+    drop(next);
+    let resumed = start(&a);
+    resumed.restore(Some(&state)).unwrap();
+    play(&resumed);
+}

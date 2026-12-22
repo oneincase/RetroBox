@@ -79,7 +79,7 @@ impl WgpuVideo {
     }
 }
 
-fn image_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Image {
+pub fn image_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Image {
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
     pixels.make_mut_bytes().copy_from_slice(rgba);
     Image::from_rgba8(pixels)
@@ -340,7 +340,7 @@ pub struct InputPoller {
     tap: Option<(i16, i16)>,
     /// 界面导航：按住的手柄动作 → 上次触发时间（连发节流 180ms）
     ui_repeat: std::collections::HashMap<&'static str, std::time::Instant>,
-    ui_stick_dir: Option<&'static str>,
+    pause_requested: bool,
 }
 
 impl InputPoller {
@@ -353,7 +353,7 @@ impl InputPoller {
             stylus: None,
             tap: None,
             ui_repeat: std::collections::HashMap::new(),
-            ui_stick_dir: None,
+            pause_requested: false,
         }
     }
 
@@ -384,7 +384,7 @@ impl InputPoller {
         }
     }
 
-    /// 界面导航手柄动作（仅在非游戏页调用；游戏页由 tick 消费同一事件队列）。
+    /// 界面导航手柄动作（在非游戏页和暂停时调用；游戏页由 tick 消费同一事件队列）。
     /// 含 180ms 连发节流。
     pub fn ui_gamepad_actions(&mut self) -> Vec<&'static str> {
         use gilrs::{Axis, EventType};
@@ -398,7 +398,9 @@ impl InputPoller {
             match event.event {
                 EventType::ButtonPressed(button, _) => {
                     if let Some(action) = Self::ui_button_action(button) {
-                        self.ui_repeat.insert(action, now);
+                        if matches!(action, "left" | "right" | "up" | "down") {
+                            self.ui_repeat.insert(action, now);
+                        }
                         actions.push(action);
                     }
                 }
@@ -408,45 +410,21 @@ impl InputPoller {
                     }
                 }
                 EventType::AxisChanged(axis, value, _) => {
-                    let direction = match (axis, value) {
-                        (Axis::LeftStickX, v) if v <= -0.5 => Some("left"),
-                        (Axis::LeftStickX, v) if v >= 0.5 => Some("right"),
-                        (Axis::LeftStickY, v) if v <= -0.5 => Some("up"),
-                        (Axis::LeftStickY, v) if v >= 0.5 => Some("down"),
-                        _ => None,
+                    let (negative, positive) = match axis {
+                        Axis::LeftStickX => ("left", "right"),
+                        Axis::LeftStickY => ("down", "up"),
+                        _ => continue,
                     };
-                    let axis_tag = if axis == Axis::LeftStickX {
-                        "stick-x"
-                    } else {
-                        "stick-y"
-                    };
-                    match direction {
-                        Some(action) if self.ui_stick_dir != Some(axis_tag) => {
-                            self.ui_repeat.insert(action, now);
+                    for (action, held) in [(negative, value <= -0.5), (positive, value >= 0.5)] {
+                        if !held {
+                            self.ui_repeat.remove(action);
+                        } else if let std::collections::hash_map::Entry::Vacant(entry) = self.ui_repeat.entry(action) {
+                            entry.insert(now);
                             actions.push(action);
                         }
-                        Some(_) => {}
-                        None => {}
-                    }
-                    if direction.is_none() || direction != self.ui_stick_dir {
-                        if direction.is_none() {
-                            // 归中：清除对应方向的连发
-                            let tag = axis_tag;
-                            self.ui_repeat.retain(|action, _| match (tag, *action) {
-                                ("stick-x", "left") | ("stick-x", "right") => false,
-                                ("stick-y", "up") | ("stick-y", "down") => false,
-                                _ => true,
-                            });
-                        }
-                        self.ui_stick_dir = match direction {
-                            Some(action) => Some(match action {
-                                "left" | "right" => "stick-x",
-                                _ => "stick-y",
-                            }),
-                            None => None,
-                        };
                     }
                 }
+                EventType::Disconnected => self.ui_repeat.clear(),
                 _ => {}
             }
         }
@@ -467,7 +445,14 @@ impl InputPoller {
         actions
     }
 
+    pub fn take_pause_request(&mut self) -> bool {
+        std::mem::take(&mut self.pause_requested)
+    }
+
     pub fn clear_desktop(&mut self) {
+        self.ui_repeat.clear();
+        self.buttons = 0;
+        self.pause_requested = false;
         self.keyboard = 0;
         self.pending = 0;
         self.stylus = None;
@@ -518,6 +503,10 @@ impl InputPoller {
             while let Some(event) = gilrs.next_event() {
                 if let EventType::ButtonPressed(button, _) = event.event {
                     self.buttons |= button_bit(button);
+                    if pause_chord(self.buttons, button) {
+                        self.pause_requested = true;
+                        self.buttons &= !(button_bit(Button::Select) | button_bit(Button::Start));
+                    }
                 }
                 if let EventType::ButtonReleased(button, _) = event.event {
                     self.buttons &= !button_bit(button);
@@ -526,6 +515,11 @@ impl InputPoller {
         }
         self.buttons | self.keyboard | std::mem::take(&mut self.pending)
     }
+}
+
+fn pause_chord(buttons: u16, pressed: Button) -> bool {
+    let chord = button_bit(Button::Select) | button_bit(Button::Start);
+    pressed == Button::Mode || buttons & chord == chord
 }
 
 fn button_bit(button: Button) -> u16 {
@@ -552,13 +546,18 @@ pub fn choose_rom() -> Option<PathBuf> {
         .pick_file()
 }
 
+#[path = "core_process.rs"]
+pub mod core_process;
+
 pub struct Runtime {
+    pub remote: Option<Arc<core_process::Remote>>,
+    pub frame_pending: bool,
     /// 已加载的平台核心，按平台 id 缓存；首次用到该平台时惰性创建。
     pub cores: HashMap<String, LibretroCore>,
     /// 每平台当前已装载的游戏 id（unload 后移除；驻留会话保留）。
     pub loaded_games: HashMap<String, String>,
-    /// 卸载会崩溃的核心（melonDS）在退出游戏时驻留：(平台, 游戏 id)。
-    pub parked: Option<(String, String)>,
+    // melonDS 的 retro_reset 也会重新装卡，重启时改用首次装卡后的内存快照。
+    boot_states: HashMap<String, Vec<u8>>,
     pub active_game_id: Option<String>,
     pub platform: String,
     pub video: Option<WgpuVideo>,
@@ -567,12 +566,27 @@ pub struct Runtime {
     pub loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>,
 }
 
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // 应用退出时也不能调用驻留核心的 retro_unload_game。
+        for (id, core) in self.cores.drain() {
+            if platforms::profile_for(&id).is_some_and(|p| p.parked_unload)
+                && self.loaded_games.contains_key(&id)
+            {
+                std::mem::forget(core);
+            }
+        }
+    }
+}
+
 impl Runtime {
     pub fn new(loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>) -> Self {
         Self {
+            remote: None,
+            frame_pending: false,
             cores: HashMap::new(),
             loaded_games: HashMap::new(),
-            parked: None,
+            boot_states: HashMap::new(),
             active_game_id: None,
             platform: "nes".into(),
             video: WgpuVideo::new().ok(),
@@ -580,6 +594,10 @@ impl Runtime {
             input: InputPoller::new(),
             loader,
         }
+    }
+
+    pub fn next_input(&mut self) -> (u16, Option<(i16, i16)>) {
+        (self.input.poll(), self.input.tap.take().or(self.input.stylus))
     }
 
     pub fn has_game(&self) -> bool {
@@ -608,37 +626,46 @@ impl Runtime {
         platform_id: &str,
         game_id: String,
     ) -> Result<(), String> {
+        let bytes = std::fs::read(path.as_ref()).map_err(|e| e.to_string())?;
+        self.load_prepared(path, platform_id, game_id, bytes)
+    }
+
+    pub fn load_prepared(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+        platform_id: &str,
+        game_id: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
         let profile = platforms::profile_for(platform_id)
             .ok_or_else(|| format!("unsupported platform: {platform_id}"))?;
-        // 驻留会话恢复（melonDS 无法安全 unload，同游戏直接复位继续）
-        if self.parked.as_ref() == Some(&(profile.id.to_owned(), game_id.clone())) {
-            let (_, id) = self.parked.take().unwrap();
-            self.platform = profile.id.to_owned();
-            self.active_game_id = Some(id);
-            self.restart();
-            return Ok(());
-        }
-        self.parked = None;
-        // 不可安全重载的核心（melonDS 换卡/二次加载会在 SRAM 存档句柄上
-        // 段错误，实测崩溃栈 SRAMManager::Setup→fwrite(NULL)）：同一核心
-        // 已装载其它游戏时拒绝并提示，绝不把新卡带塞进活着的核心
+        // 已装卡状态随核心保留，切换平台、拒绝换卡都不能丢失它。
         if profile.parked_unload {
-            let differs = self
-                .loaded_games
-                .get(profile.id)
-                .is_some_and(|loaded_id| loaded_id != game_id.as_str());
-            if differs {
-                return Err(format!(
-                    "{} 核心限制：一次运行只能装载一个游戏。要运行其它 {} 游戏，请完全退出应用后重新启动再选择。",
-                    profile.display_name, profile.display_name
-                ));
+            if let Some(loaded) = self.loaded_games.get(profile.id) {
+                if loaded != &game_id {
+                    return Err(format!(
+                        "{} 核心限制：更换游戏前请完全退出应用后重新启动。",
+                        profile.display_name
+                    ));
+                }
+                self.restore_boot(profile.id)?;
+                self.input.clear_desktop();
+                self.audio.flush();
+                self.platform = profile.id.to_owned();
+                self.active_game_id = Some(game_id);
+                return Ok(());
             }
         }
         if self.platform == profile.id {
             self.active_game_id = None;
         }
         let core = self.ensure_core(profile.id)?;
-        unsafe { core.load_rom(path)? };
+        unsafe { core.load_prepared(path, bytes)? };
+        if profile.parked_unload {
+            if let Ok(state) = unsafe { core.serialize_state() } {
+                self.boot_states.insert(profile.id.to_owned(), state);
+            }
+        }
         self.loaded_games
             .insert(profile.id.to_owned(), game_id.clone());
         self.platform = profile.id.to_owned();
@@ -650,33 +677,39 @@ impl Runtime {
         let parked_unload = self
             .platform_profile()
             .is_some_and(|profile| profile.parked_unload);
-        if let Some(id) = self.active_game_id.take() {
-            if parked_unload {
-                // melonDS currently aborts inside retro_unload_game on macOS
-                // after a running frame. Keep its session alive until the
-                // process exits; reloading the same game resumes via restart.
-                self.parked = Some((self.platform.clone(), id));
-            } else if let Some(core) = self.cores.get_mut(&self.platform) {
-                unsafe {
-                    core.unload_rom();
-                }
+        if self.active_game_id.take().is_some() && !parked_unload {
+            if let Some(core) = self.cores.get_mut(&self.platform) {
+                unsafe { core.unload_rom() };
                 self.loaded_games.remove(&self.platform);
             }
         }
-        self.active_game_id = None;
+    }
+
+    fn restore_boot(&self, platform: &str) -> Result<(), String> {
+        let error = "核心无法恢复初始状态，请重新启动应用";
+        let core = self.cores.get(platform).ok_or(error)?;
+        let state = self.boot_states.get(platform).ok_or(error)?;
+        unsafe { core.unserialize_state(state) }.map_err(|_| error.to_owned())?;
+        core.activate_video();
+        Ok(())
     }
 
     pub fn identity(&self) -> Option<&str> {
-        self.active_core().map(|c| c.identity.as_str())
+        self.remote.as_ref().map(|c| c.identity.as_str())
+            .or_else(|| self.active_core().map(|c| c.identity.as_str()))
     }
-    pub fn restart(&mut self) {
+    pub fn restart(&mut self) -> Result<(), String> {
         if self.has_game() {
             self.input.clear_desktop();
             self.audio.flush();
+            if self.platform_profile().is_some_and(|p| p.parked_unload) {
+                return self.restore_boot(&self.platform);
+            }
             if let Some(core) = self.active_core() {
                 unsafe { core.restart() };
             }
         }
+        Ok(())
     }
     pub fn load_state(&self, bytes: &[u8]) -> Result<(), String> {
         self.active_core()
@@ -691,7 +724,7 @@ impl Runtime {
     }
 
     pub fn has_libretro_core(&self) -> bool {
-        self.active_core().is_some()
+        self.remote.is_some() || self.active_core().is_some()
     }
 
     fn active_core(&self) -> Option<&LibretroCore> {
@@ -746,6 +779,9 @@ mod desktop_tests {
     use super::*;
     #[test]
     fn quick_input_survives_one_frame_and_clears() {
+        assert!(!pause_chord(button_bit(Button::Start), Button::Start));
+        assert!(pause_chord(button_bit(Button::Start) | button_bit(Button::Select), Button::Select));
+        assert!(pause_chord(0, Button::Mode));
         let mut input = InputPoller {
             gilrs: None,
             buttons: 0,
@@ -754,8 +790,14 @@ mod desktop_tests {
             stylus: None,
             tap: None,
             ui_repeat: std::collections::HashMap::new(),
-            ui_stick_dir: None,
+            pause_requested: false,
         };
+        for (key, bit) in [("enter", 3), ("q", 10), ("e", 11), ("x", 0)] {
+            input.set_keyboard_key(key, true);
+            assert_eq!(input.poll(), 1 << bit);
+            input.set_keyboard_key(key, false);
+            assert_eq!(input.poll(), 0);
+        }
         input.set_keyboard_key("J", true);
         input.set_keyboard_key("j", false);
         assert_eq!(input.poll(), 1 << 8);

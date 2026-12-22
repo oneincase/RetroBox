@@ -1,4 +1,5 @@
-import { Button, ScrollView, LineEdit, ListView } from "std-widgets.slint";
+import { Theme, Icon, KeyCap, PillButton, CoverFallback, GameCard, HeaderPill, SettingsCard, SettingsRow } from "components.slint";
+
 
 // ───────────────────────── 数据模型（Rust 同步填充） ─────────────────────────
 
@@ -8,8 +9,10 @@ export struct LibraryGame {
     platform: string,
     art-color: color,
     cover: image,
+    backdrop: image,
     favorite: bool,
     last-played-at: int,   // unix 秒；0 = 从未游玩
+    has-auto: bool,
     save-count: int,       // 真实探测的本机即时存档数（槽位 1-3 + 自动存档）
 }
 
@@ -35,312 +38,15 @@ export struct BiosFileInfo {
     ok: bool,
 }
 
-// ───────────────────────── Design Tokens ─────────────────────────
-
-export global Theme {
-    // 背景与表面（暗色客厅大屏）
-    out property <color> bg-canvas: #0A0E18;
-    out property <color> bg-surface: #161E2E;
-    out property <color> bg-surface-hover: #222E46;
-    out property <color> border-subtle: #FFFFFF14;
-    out property <color> scrim: #050A14CC;
-
-    // 强调与语义
-    out property <color> accent: #FF455E;
-    out property <color> focus-ring: #FFFFFF;
-    out property <color> text-primary: #F5F7FC;
-    out property <color> text-secondary: #98A9CB;
-    out property <color> text-tertiary: #61739A;
-    out property <color> status-ok: #22C55E;
-    out property <color> status-warn: #F59E0B;
-    out property <color> status-info: #38BDF8;
-
-    // 字号
-    out property <length> font-title: 28px;
-    out property <length> font-game: 22px;
-    out property <length> font-body: 15px;
-    out property <length> font-small: 13px;
-    out property <length> font-meta: 12px;
-
-    // 圆角与网格
-    out property <length> radius-card: 14px;
-    out property <length> grid-card-w: 212px;
-    out property <length> radius-chip: 9999px;
-}
-
-// ───────────────────────── 通用小组件 ─────────────────────────
-
-// 焦点态边框 + 外发光 + 微放大（150ms）
-component FocusGlow inherits Rectangle {
-    in property <bool> focused: false;
-    border-color: root.focused ? Theme.focus-ring : transparent;
-    border-width: root.focused ? 2px : 0px;
-    drop-shadow-blur: root.focused ? 18px : 0;
-    drop-shadow-color: root.focused ? #FFFFFF47 : transparent;
-    drop-shadow-offset-y: 0px;
-    animate border-color { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-}
-
-component PillButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> selected: false;
-    in property <bool> focused: false;
-    in property <bool> accent: false;
-    callback clicked;
-
-    height: 42px;
-    width: 120px;
-    border-radius: Theme.radius-chip;
-    background: root.accent ? Theme.accent
-        : root.selected ? Theme.focus-ring
-        : root.focused ? Theme.bg-surface-hover : Theme.bg-surface;
-    border-width: 1px;
-    border-color: root.focused && !root.selected && !root.accent ? Theme.focus-ring : Theme.border-subtle;
-    drop-shadow-blur: root.focused ? 18px : 0;
-    drop-shadow-color: root.focused ? #FFFFFF47 : transparent;
-    animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-
-    Text {
-        text: root.label;
-        color: root.accent || root.selected ? (root.accent ? #FFFFFF : #0A0E18) : Theme.text-primary;
-        font-size: Theme.font-body;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    TouchArea {
-        clicked => { root.clicked(); }
-        mouse-cursor: pointer;
-    }
-}
-
-
-// 无封面兜底：复古卡带/基板轮廓 + 平台渐变 + 标题 + 平台徽章
-component CoverFallback inherits Rectangle {
-    in property <string> title;
-    in property <string> platform;
-
-    background: @linear-gradient(180deg,
-            root.platform == "ARCADE" ? #2B1A3E : root.platform == "NES" ? #3A1B24
-            : root.platform == "GB" ? #274022 : root.platform == "GBA" ? #33254D
-            : root.platform == "SNES" ? #1E3A5F : root.platform == "NDS" ? #4A3A2A
-            : root.platform == "MD" ? #1F4A3A : root.platform == "PCE" ? #4A1F30 : #1E2A44  0%,
-            root.platform == "ARCADE" ? #12182B : root.platform == "NES" ? #191024
-            : root.platform == "GB" ? #14251A : root.platform == "GBA" ? #1B1530
-            : root.platform == "SNES" ? #12253F : root.platform == "NDS" ? #2B2118
-            : root.platform == "MD" ? #122A22 : root.platform == "PCE" ? #2B1220 : #101828  100%);
-
-    // 卡带/基板轮廓
-    Path {
-        width: 60%;
-        height: 52%;
-        x: (parent.width - self.width) / 2;
-        y: parent.height * 0.16;
-        fill: #FFFFFF14;
-        stroke: #FFFFFF2E;
-        stroke-width: 1.5px;
-        viewbox-width: 100;
-        viewbox-height: 74;
-        commands: root.platform == "ARCADE"
-            ? "M 8 12 L 92 12 L 92 62 L 8 62 Z M 22 26 L 78 26 L 78 48 L 22 48 Z"
-            : root.platform == "GB" || root.platform == "GBA"
-            ? "M 30 6 L 70 6 L 70 68 L 30 68 Z M 40 16 L 60 16 L 60 34 L 40 34 Z"
-            : root.platform == "NDS"
-            ? "M 14 8 L 86 8 L 86 66 L 14 66 Z M 20 14 L 80 14 L 80 40 L 20 40 Z"
-            : "M 10 22 L 90 22 L 90 52 L 74 52 L 74 64 L 26 64 L 26 52 L 10 52 Z M 40 32 L 60 32 L 60 44 L 40 44 Z";
-    }
-    Text {
-        x: 10px; width: parent.width - 20px;
-        y: parent.height * 0.58;
-        text: root.title;
-        color: Theme.text-primary;
-        font-size: 17px;
-        font-weight: 700;
-        horizontal-alignment: center;
-        overflow: elide;
-    }
-    Text {
-        x: 10px;
-        y: parent.height - 30px;
-        width: parent.width - 20px;
-        text: root.platform;
-        color: Theme.text-tertiary;
-        font-size: Theme.font-meta;
-        font-weight: 700;
-        horizontal-alignment: center;
-        letter-spacing: 3px;
-    }
-}
-
-// 游戏卡：封面或兜底 + 名称 + 平台角标 + 收藏星标
-component GameCard inherits Rectangle {
-    in property <string> title;
-    in property <string> platform;
-    in property <color> art-color;
-    in property <bool> focused: false;
-    in property <image> cover;
-    in property <bool> favorite: false;
-    callback clicked;
-    callback favorite-clicked;
-
-    width: Theme.grid-card-w;
-    height: 296px;
-    border-radius: Theme.radius-card;
-    background: Theme.bg-surface;
-    border-width: 1px;
-    border-color: Theme.border-subtle;
-
-    FocusGlow {
-        focused: root.focused;
-        border-radius: Theme.radius-card;
-    }
-
-    Rectangle {
-        x: 10px; y: 10px;
-        width: parent.width - 20px; height: 198px;
-        border-radius: 10px;
-        clip: true;
-        if root.cover.width == 0 : CoverFallback { title: root.title; platform: root.platform; }
-        if root.cover.width != 0 : Image {
-            source: root.cover;
-            width: parent.width; height: parent.height;
-            image-fit: ImageFit.cover;
-        }
-    }
-    Text {
-        x: 14px; y: 216px;
-        width: parent.width - 28px;
-        text: root.title;
-        color: Theme.text-primary;
-        font-size: 16px;
-        font-weight: 700;
-        overflow: elide;
-    }
-    Text {
-        x: 14px; y: 246px;
-        text: root.platform;
-        color: Theme.text-tertiary;
-        font-size: Theme.font-meta;
-        font-weight: 700;
-        letter-spacing: 2px;
-    }
-    Rectangle {
-        x: parent.width - 40px; y: 18px;
-        width: 28px; height: 28px;
-        border-radius: 9999px;
-        background: root.favorite ? #F59E0BE6 : #0A0E18B3;
-        Text {
-            text: root.favorite ? "★" : "☆";
-            color: root.favorite ? #0A0E18 : Theme.text-secondary;
-            font-size: 16px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        TouchArea {
-            clicked => { root.favorite-clicked(); }
-            mouse-cursor: pointer;
-        }
-    }
-    TouchArea {
-        clicked => { root.clicked(); }
-        mouse-cursor: pointer;
-    }
-}
-
-// 网格卡片宽度（全局引用）
-
-// 顶部导航胶囊
-component HeaderPill inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> focused: false;
-    callback clicked;
-    width: 110px; height: 32px;
-    border-radius: Theme.radius-chip;
-    // 选中 = 亮白胶囊 + 深色文字 + 红点；未选中 = 透明底 + 次级文字
-    background: root.active ? Theme.focus-ring : root.focused ? Theme.bg-surface-hover : Theme.bg-surface;
-    border-width: 1px; border-color: root.focused && !root.active ? Theme.focus-ring : Theme.border-subtle;
-    drop-shadow-blur: root.focused ? 18px : 0;
-    drop-shadow-color: root.focused ? #FFFFFF47 : transparent;
-    animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-    // 红点绝对定位，垂直居中
-    Rectangle {
-        x: 14px; y: (parent.height - 8px)/2; width: 8px; height: 8px;
-        border-radius: 9999px; background: Theme.accent;
-        visible: root.active;
-    }
-    Text {
-        x: root.active ? 28px : 0;
-        width: parent.width - (root.active ? 28px : 0px);
-        height: parent.height;
-        text: root.label;
-        color: root.active ? #0A0E18 : Theme.text-secondary;
-        font-size: Theme.font-body;
-        font-weight: 600;
-        horizontal-alignment: root.active ? TextHorizontalAlignment.left : center;
-        vertical-alignment: center;
-    }
-    TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
-}
-
-// 设置卡片（统一宽度与内边距）
-component SettingsCard inherits Rectangle {
-    in property <string> title;
-    in property <length> card-height;
-    background: Theme.bg-surface;
-    border-radius: Theme.radius-card;
-    border-width: 1px; border-color: Theme.border-subtle;
-    height: root.card-height;
-    Text { x: 20px; y: 18px; text: root.title; color: Theme.text-primary; font-size: 19px; font-weight: 800; }
-    Rectangle { x: 20px; y: 52px; width: parent.width - 40px; height: 1px; background: Theme.border-subtle; }
-}
-
-// 设置行（全宽可聚焦列表行）
-component SettingsRow inherits Rectangle {
-    in property <string> label;
-    in property <string> detail;
-    in property <string> status-text: "";
-    in property <color> status-color: Theme.text-tertiary;
-    in property <string> action-label;
-    in property <bool> focused: false;
-    callback clicked;
-
-    x: 20px;
-    in property <int> row-index: 0;
-    in property <length> row-width: 600px;
-    y: 76px + (self.row-index * 84px);
-    width: root.row-width;
-    height: 76px;
-    border-radius: 12px;
-    background: root.focused ? Theme.bg-surface-hover : Theme.bg-canvas;
-    border-width: 2px; border-color: root.focused ? Theme.focus-ring : Theme.border-subtle;
-    drop-shadow-blur: root.focused ? 18px : 0;
-    drop-shadow-color: root.focused ? #FFFFFF47 : transparent;
-    animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
-
-    Text { x: 18px; y: 12px; text: root.label; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700; overflow: elide; width: parent.width - 260px; }
-    Text { x: 18px; y: 40px; width: parent.width - 260px; text: root.detail; color: Theme.text-tertiary; font-size: Theme.font-meta; overflow: elide; }
-    if root.status-text != "" : Rectangle {
-        x: parent.width - 240px; y: (parent.height - 28px)/2; width: 120px; height: 28px;
-        border-radius: Theme.radius-chip; background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
-        Rectangle { x: 10px; y: (parent.height - 6px)/2; width: 6px; height: 6px; border-radius: 9999px; background: root.status-color; }
-        Text { x: 22px; text: root.status-text; color: root.status-color; font-size: Theme.font-meta; font-weight: 600; vertical-alignment: center; }
-    }
-    if root.action-label != "" : PillButton {
-        x: parent.width - 104px; y: (parent.height - 38px)/2;
-        label: root.action-label; width: 88px; height: 38px;
-        focused: root.focused;
-        clicked => { root.clicked(); }
-    }
-    TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
-}
-
 export component AppWindow inherits Window {
     preferred-width: 1280px;
     preferred-height: 720px;
     min-width: 1000px;
     min-height: 620px;
     changed width => { root.grid-rechunk(self.width / 1px); }
+    changed height => {
+        if (current-page == "library" || current-page == "favorites") && ui-zone == 2 { follow-grid(); }
+    }
     title: "RetroBox";
     background: Theme.bg-canvas;
     forward-focus: keyboard-focus;
@@ -353,13 +59,18 @@ export component AppWindow inherits Window {
     in-out property <int> slot: 0;
     in-out property <string> state-message;
     in-out property <string> pairing-status: "unpaired";
+    in property <string> local-address;
+    in-out property <bool> manual-open;
     in-out property <string> pairing-code: "------";
     in-out property <image> game-frame;
+    in property <image> fallback-background;
+    private property <image> background-art: recent-games.length > 0 && recent-games[selected-recent].backdrop.width > 0 ? recent-games[selected-recent].backdrop : fallback-background;
     in-out property <string> library-status: "";
     in-out property <string> bios-status: "";
     in property <string> bios-path;
     in property <[BiosFileInfo]> bios-files;
     in property <bool> bios-complete;
+    in property <bool> bios-bootable;
     in property <int> bios-ok-count;
     in-out property <string> current-game-title: "";
     in-out property <string> current-game-platform: "";
@@ -368,16 +79,21 @@ export component AppWindow inherits Window {
     in-out property <[LibraryGameRow]> grid-window-rows: [];
     in property <int> grid-total-rows: 0;
     in-out property <int> grid-cols: 5;
+    private property <length> gutter: root.width / 24;
+    private property <length> header-h: Math.min(112px, root.height * 0.132);
+    private property <length> footer-h: Math.min(64px, root.height * 0.074);
+    private property <length> filter-h: current-page == "library" ? 76px : 10px;
+    out property <length> grid-step: Math.max(196px, Math.min(320px, (root.height - header-h - footer-h - filter-h) / 2));
+    private property <length> cell-w: (root.width - 2 * gutter + 20px) / grid-cols;
+    private property <int> selected-recent: Math.min(hero-index, Math.max(0, recent-games.length - 1));
+    private property <bool> show-search: current-page == "library" && (text-edit-active || library-query != "");
+    in-out property <string> before-settings: "home";
     in-out property <int> grid-window-start: 0;
     in-out property <length> grid-content-y: 0px;
     callback grid-viewport-changed(float);
     callback grid-rechunk(float);
     callback grid-focus-row(int);
-    // 焦点/滚动统一请求 Rust 重算窗口（窗口模型仅 14 行，实例化恒定小开销）
-    function apply-grid-window(row: int) {
-        grid-request-window(row);
-    }
-    callback grid-request-window(int);
+
     in-out property <[LibraryGame]> recent-games: [];
     in-out property <[PlatformCard]> platform-cards: [];
     in-out property <[PlatformChip]> platform-chips: [];
@@ -401,12 +117,77 @@ export component AppWindow inherits Window {
     in-out property <bool> text-edit-active: false;
     in-out property <string> pairing-host: "";
     in-out property <string> pairing-pin: "";
-    in-out property <string> search-query: "";
+    in-out property <bool> library-loading: false;
 
     callback navigate(string);
     callback toggle-language;
-    callback launch-game;
-    callback launch-hero-save;
+    in-out property <bool> busy;
+    in-out property <bool> recent-sort;
+    in-out property <int> hero-index;
+    in-out property <int> grid-index;
+    in-out property <int> other-grid-index;
+    in-out property <length> other-grid-y;
+    in-out property <string> anchor-id;
+    in-out property <string> other-anchor-id;
+    in-out property <int> chip-index;
+    in-out property <int> menu-index;
+    in-out property <bool> detail-open;
+    in-out property <LibraryGame> detail;
+    in-out property <int> pending-action: -1;
+    in-out property <string> toast;
+    in-out property <string> return-page: "home";
+    in-out property <bool> pad-input;
+    callback complete-io;
+    callback start-game(string, int);
+    callback sort-library;
+    function launch-library-game(id: string) { if !library-loading || current-page == "home" { start-game(id, 99); } }
+    function open-detail(game: LibraryGame) {
+        focus-home();
+        detail = game; menu-index = 0; detail-open = true;
+    }
+    function select-action(n: int) {
+        if busy { return; }
+        menu-index = n;
+        if detail-open {
+            if n == 0 { start-game(detail.game-id, 99); }
+            if n == 1 { start-game(detail.game-id, -1); }
+            if n == 2 { slot = Math.mod(slot + 1, 3); }
+            if n == 3 { start-game(detail.game-id, slot); }
+            if n == 4 { toggle-library-favorite(detail.game-id); detail-open = false; }
+            if n == 5 { detail-open = false; }
+        } else if pause-open {
+            if n == 0 { toggle-pause(); }
+            if n == 1 { slot = Math.mod(slot + 1, 3); }
+            if n == 2 || n == 3 || n == 4 || n == 5 || n == 7 { pending-action = n; }
+            if n == 6 { exit-game(false); }
+        }
+    }
+    function confirm-action() {
+        let n = pending-action;
+        pending-action = -1;
+        if n == 2 { save-state(); }
+        if n == 3 || n == 4 { load-state(n == 4); }
+        if n == 5 { restart-game(); }
+        if n == 7 { exit-game(true); }
+    }
+    changed pause-open => { menu-index = 0; pending-action = -1; clear-controls(); }
+    public function follow-grid() {
+        grid-index = ui-index;
+        let row = Math.floor(ui-index / grid-cols);
+        let view = root.height - header-h - footer-h - filter-h;
+        // Flickable 的 content-y 是内容原点，向下浏览时为负。
+        grid-content-y = -Math.max(0px, Math.min(row * grid-step, Math.max(-grid-content-y, (row + 1) * grid-step - view)));
+        grid-focus-row(row);
+    }
+    public function reset-grid() {
+        grid-content-y = 0px; grid-index = 0; anchor-id = "";
+        if ui-zone == 2 { ui-index = 0; }
+    }
+    function search-now() {
+        if current-page != "library" { navigate("library"); }
+        text-edit-active = true;
+        search-box.focus();
+    }
     callback toggle-pause;
     callback save-state;
     callback sync-now;
@@ -422,12 +203,12 @@ export component AppWindow inherits Window {
     callback restart-game;
     callback exit-game(bool);
     callback search-library(string);
-    callback launch-library-game(string);
+
     callback keyboard-input(string, bool);
     callback toggle-library-favorite(string);
     callback set-library-platform(string);
     callback ui-action(string);
-    ui-action(action) => { root.nav(action); }
+    ui-action(action) => { pad-input = true; root.nav(action); }
     callback clear-controls();
 
     callback stylus(float, float, bool);
@@ -464,7 +245,7 @@ export component AppWindow inherits Window {
                 : zone == 2 ? library-games.length : 0;
         }
         if (current-page == "favorites") {
-            return zone == 1 ? library-games.length : 0;
+            return zone == 2 ? library-games.length : 0;
         }
         if (current-page == "settings") {
             return zone == 1 ? 6
@@ -474,10 +255,10 @@ export component AppWindow inherits Window {
     }
     pure function detail-focus-count() -> int {
         if (settings-category == 0) { return 1; }            // 语言切换
-        if (settings-category == 1) { return 3; }            // 扫描 / 打开 ROM / 自动封面
+        if (settings-category == 1) { return 2; }            // 扫描 / 打开 ROM
         if (settings-category == 2) { return 1; }            // 立即同步
-        if (settings-category == 3) { return 2; }            // 生成配对码 / 配对按钮
-        if (settings-category == 4) { return bios-detail-open ? 2 : 1; }  // 选择文件夹 (+查看校验)
+        if (settings-category == 3) { return 3; }            // 生成配对码 / 配对按钮
+        if (settings-category == 4) { return 2; }  // 选择文件夹 (+查看校验)
         return 1;                                            // 手柄与按键（刷新状态）
     }
 
@@ -490,61 +271,65 @@ export component AppWindow inherits Window {
             k == Key.Escape ? "back" : k == Key.Backspace ? "backspace" :
             k == Key.Q ? "shoulder-left" : k == Key.E ? "shoulder-right" :
             k == Key.X || k == Key.F ? "secondary" :
-            k == Key.V ? "tertiary" :
+            k == Key.V || k == Key.Y ? "tertiary" :
             k == Key.C ? "search" :
             k == Key.M ? "menu" :
             k == Key.Digit1 ? "trigger-left" : k == Key.Digit2 ? "trigger-right" : k;
     }
 
+    pure function game-key(k: string) -> string {
+        return k == Key.Return ? "enter" : k == Key.Backspace ? "backspace" :
+            k == Key.UpArrow ? "up" : k == Key.DownArrow ? "down" :
+            k == Key.LeftArrow ? "left" : k == Key.RightArrow ? "right" : k;
+    }
     keyboard-focus := FocusScope {
         focus-lost(reason) => { root.clear-controls(); }
         key-pressed(event) => {
-            if (current-page == "playing") {
-                if (sync-status == "conflict") { return reject; }
-                if (event.text == Key.Escape) {
-                    if (!event.repeat) { root.toggle-pause(); }
-                } else if (!pause-open && !event.repeat) { root.keyboard-input(root.key-name(event.text), true); }
-                accept
-            } else {
-                // 文本编辑中：仅 Escape 退出编辑，其余按键交给输入框
-                if (event.text == Key.Escape) {
-                    if (!event.repeat) { root.nav("back"); }
-                    accept
-                } else {
-                    if (event.text == Key.Return && text-edit-active) {
-                        focus-home();
-                        accept
-                    } else if (event.repeat) {
-                        root.nav(root.key-name(event.text));
-                        accept
-                    } else if (text-edit-active) {
-                        reject
-                    } else {
-                        root.nav(root.key-name(event.text));
-                        accept
-                    }
+            pad-input = false;
+            if busy { return accept; }
+            if current-page == "playing" && !pause-open {
+                if !event.repeat {
+                    if event.text == Key.Escape { toggle-pause(); }
+                    else { keyboard-input(game-key(event.text), true); }
                 }
+            } else if !event.repeat || event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                nav(key-name(event.text));
             }
+            accept
         }
         key-released(event) => {
-            if (current-page == "playing") {
-                if (sync-status != "conflict") { root.keyboard-input(root.key-name(event.text), false); }
-                accept
-            } else { reject }
+            if current-page == "playing" && !pause-open { keyboard-input(game-key(event.text), false); }
+            accept
         }
     }
-
-    // ── 焦点导航统一分发（键盘与手柄共用） ──
     function nav(action: string) {
-        if (current-page == "playing") { return; }
+        if busy || sync-status == "syncing" || sync-status == "conflict" { return; }
+        if pending-action >= 0 {
+            if action == "back" { pending-action = -1; }
+            else if action == "confirm" { confirm-action(); }
+            return;
+        }
+        if pause-open || detail-open {
+            if action == "back" || action == "menu" {
+                if pause-open { toggle-pause(); } else { detail-open = false; }
+            } else if action == "up" { menu-index = menu-index == 8 && state-message != "exit-error" ? 6 : Math.max(0, menu-index - 1); }
+            else if action == "down" { menu-index = menu-index == 6 && state-message != "exit-error" ? 8 : Math.min(detail-open ? 5 : 8, menu-index + 1); }
+            else if action == "left" || action == "right" {
+                slot = Math.mod(slot + (action == "left" ? 2 : 1), 3);
+                menu-index = detail-open ? 2 : 1;
+            } else if action == "confirm" { select-action(menu-index); }
+            return;
+        }
+        if current-page == "playing" { return; }
         if (text-edit-active && action != "back" && action != "menu") { return; }
         if (action == "menu") {
+            focus-home();
             drawer-open = !drawer-open;
             ui-zone = 0; ui-index = 0;
             return;
         }
         if (drawer-open) {
-            if (action == "back") { drawer-open = false; }
+            if (action == "back") { drawer-open = false; ui-index = 0; }
             else if (action == "up") { ui-index = Math.max(0, ui-index - 1); }
             else if (action == "down") { ui-index = Math.min(4, ui-index + 1); }
             else if (action == "confirm") { drawer-activate(ui-index); }
@@ -554,8 +339,56 @@ export component AppWindow inherits Window {
         if (action == "shoulder-right") { page-at(1); return; }
         if (action == "trigger-left") { chip-step(-1); return; }
         if (action == "trigger-right") { chip-step(1); return; }
-        if (action == "search") { current-page = "library"; navigate("library"); ui-zone = 1; ui-index = platform-chips.length; return; }
-
+        if action == "search" { search-now(); return; }
+        if current-page == "library" || current-page == "favorites" {
+            if library-loading && ui-zone == 2 && (action == "confirm" || action == "secondary" || action == "tertiary") { return; }
+            if ui-zone == 2 {
+                if action == "up" && ui-index < grid-cols && show-search { search-now(); return; }
+                if action == "up" && ui-index < grid-cols {
+                    ui-zone = current-page == "favorites" ? 0 : 1;
+                    ui-index = ui-zone == 0 ? 2 : chip-index;
+                    return;
+                }
+                if library-games.length == 0 && action == "confirm" {
+                    if current-page == "favorites" { navigate("library"); }
+                    else if library-query != "" || library-platform != "all" { clear-filter(); }
+                    else { scan-library(); }
+                    return;
+                }
+                if action == "down" || action == "up" || action == "left" || action == "right" {
+                    let next = action == "up" ? ui-index - grid-cols :
+                        action == "down" ? (Math.floor(ui-index / grid-cols + 1) * grid-cols < library-games.length ? ui-index + grid-cols : ui-index) :
+                        action == "left" ? ui-index - 1 : ui-index + 1;
+                    ui-index = Math.max(0, Math.min(library-games.length - 1, next));
+                    follow-grid(); return;
+                }
+            } else if action == "down" && (ui-zone == 1 || current-page == "favorites") {
+                ui-zone = 2; ui-index = grid-index; follow-grid(); return;
+            }
+            if action == "secondary" && ui-zone == 1 { sort-library(); return; }
+        }
+        if current-page == "settings" && ui-zone > 0 {
+            if action == "back" && settings-category == 3 && manual-open { manual-open = false; focus-home(); return; }
+            if action == "secondary" && ui-zone == 1 { settings-secondary(0); return; }
+            if action == "back" || action == "left" {
+                if ui-zone == 2 { ui-zone = 1; ui-index = settings-category; return; }
+            }
+            if action == "right" && ui-zone == 1 { activate(1, ui-index); return; }
+            if action == "up" && ui-index > 0 { ui-index -= 1; return; }
+            if action == "up" && ui-zone == 1 { return; }
+            if action == "down" { ui-index = Math.min(zone-count(ui-zone) - 1, ui-index + 1); return; }
+        }
+        if current-page == "home" && (action == "up" || action == "down") {
+            if recent-games.length == 0 { ui-zone = action == "up" ? 0 : 1; ui-index = 0; return; }
+            if action == "up" { ui-zone = Math.max(0, ui-zone - 1); }
+            else { ui-zone = Math.min(3, ui-zone + 1); }
+            ui-index = ui-zone == 1 ? hero-index : 0;
+            return;
+        }
+        if current-page == "home" && ui-zone == 2 && recent-games.length > 0 && (action == "left" || action == "right") {
+            ui-index = 1 - ui-index; return;
+        }
+        if current-page == "settings" && ui-zone == 0 && action == "down" { ui-zone = 1; ui-index = settings-category; return; }
         if (action == "up") {
             if (ui-zone > 0) { ui-zone -= 1; ui-index = 0; }
         } else if (action == "down") {
@@ -568,7 +401,7 @@ export component AppWindow inherits Window {
             activate(ui-zone, ui-index);
         } else if (action == "back") {
             if (text-edit-active) { focus-home(); }
-            else if (current-page == "settings") { navigate("home"); }
+            else if (current-page == "settings") { navigate(before-settings); }
             else if (current-page != "home") { navigate("home"); }
             else { navigate("library"); }
         } else if (action == "secondary") {
@@ -576,14 +409,13 @@ export component AppWindow inherits Window {
         } else if (action == "tertiary") {
             activate-tertiary(ui-zone, ui-index);
         }
-        if (current-page == "library" || current-page == "favorites") && ui-zone == 2 {
-            grid-focus-row(Math.floor(ui-index / root.grid-cols));
-        }
+        if current-page == "home" && ui-zone == 1 && (action == "left" || action == "right") { hero-index = ui-index; }
+        if current-page == "library" && ui-zone == 1 && (action == "left" || action == "right") { chip-index = ui-index; }
     }
     pure function zone-max() -> int {
         if (current-page == "home") { return 3; }
         if (current-page == "library") { return 2; }
-        if (current-page == "favorites") { return 1; }
+        if (current-page == "favorites") { return 2; }
         if (current-page == "settings") { return 2; }
         return 0;
     }
@@ -595,14 +427,17 @@ export component AppWindow inherits Window {
         } else {
             navigate(current-page == "home" ? "library" : current-page == "library" ? "favorites" : "home");
         }
-        ui-zone = 1; ui-index = 0;
+    }
+    function clear-filter() {
+        library-query = ""; chip-index = 0;
+        set-library-platform("all");
     }
     function chip-step(direction: int) {
         if (current-page != "library" && current-page != "favorites") { return; }
-        current-page = "library";
-        navigate("library");
+        if current-page != "library" { navigate("library"); }
         ui-zone = 1;
-        ui-index = Math.max(0, Math.min(platform-chips.length, ui-index + direction));
+        chip-index = Math.max(0, Math.min(platform-chips.length, chip-index + direction));
+        ui-index = chip-index;
         set-library-platform(ui-index == 0 ? "all" : platform-chips[ui-index - 1].id);
     }
 
@@ -610,21 +445,22 @@ export component AppWindow inherits Window {
         if (drawer-open) { drawer-activate(index); return; }
         if (zone == 0) {
             navigate(index == 0 ? "home" : index == 1 ? "library" : index == 2 ? "favorites" : "settings");
-            ui-zone = 1; ui-index = 0;
             return;
         }
         if (current-page == "home" && zone == 1) {
-            if (index < recent-games.length) { launch-library-game(recent-games[index].game-id); }
+            if (index < recent-games.length) { launch-library-game(recent-games[index].game-id); } else { scan-library(); }
         } else if (current-page == "home" && zone == 2) {
-            launch-game();
+            if index == 1 && hero-index < recent-games.length { open-detail(recent-games[hero-index]); }
+            else if hero-index < recent-games.length { launch-library-game(recent-games[hero-index].game-id); }
+            else { scan-library(); }
         } else if (current-page == "home" && zone == 3) {
             if (index < platform-cards.length) {
-                set-library-platform(platform-cards[index].id);
                 navigate("library");
+                library-query = ""; set-library-platform(platform-cards[index].id);
                 ui-zone = 2; ui-index = 0;
             }
         } else if (current-page == "library" && zone == 1) {
-            if (index < platform-chips.length) { set-library-platform(index == 0 ? "all" : platform-chips[index - 1].id); }
+            if (index <= platform-chips.length) { set-library-platform(index == 0 ? "all" : platform-chips[index - 1].id); }
             else { focus-home(); }
         } else if ((current-page == "library" || current-page == "favorites") && zone == 2) {
             if (index < library-games.length) { launch-library-game(library-games[index].game-id); }
@@ -639,12 +475,11 @@ export component AppWindow inherits Window {
     function activate-secondary(zone: int, index: int) {
         if (drawer-open) { drawer-activate(index); return; }
         if (current-page == "home" && zone == 1) {
-            // 游戏卡：X = 详情（读取即时存档即继续并自动恢复）
-            if (index < recent-games.length) { launch-library-game(recent-games[index].game-id); }
+            if index < recent-games.length { open-detail(recent-games[index]); }
         } else if (current-page == "home" && zone == 2) {
-            launch-hero-save();
+            if recent-games.length > 0 { open-detail(recent-games[hero-index]); }
         } else if ((current-page == "library" || current-page == "favorites") && zone == 2) {
-            if (index < library-games.length) { launch-library-game(library-games[index].game-id); }
+            if index < library-games.length { open-detail(library-games[index]); }
         } else if (current-page == "settings" && zone == 2) {
             settings-secondary(index);
         }
@@ -653,8 +488,8 @@ export component AppWindow inherits Window {
         if (drawer-open) { return; }
         if ((current-page == "library" || current-page == "favorites") && zone == 2) {
             if (index < library-games.length) { toggle-library-favorite(library-games[index].game-id); }
-        } else if (current-page == "home" && zone == 1) {
-            if (index < recent-games.length) { toggle-library-favorite(recent-games[index].game-id); }
+        } else if current-page == "home" && (zone == 1 || zone == 2) {
+            if hero-index < recent-games.length { toggle-library-favorite(recent-games[hero-index].game-id); }
         }
     }
     function settings-activate(index: int) {
@@ -662,15 +497,17 @@ export component AppWindow inherits Window {
         else if (settings-category == 1 && index == 0) { scan-library(); }
         else if (settings-category == 1 && index == 1) { choose-rom(); }
         else if (settings-category == 2 && index == 0) { sync-now(); }
-        else if (settings-category == 3 && index == 0) { create-pairing(); }
+        else if (settings-category == 3 && index == 0) { if pairing-status == "waiting" { cancel-pairing(); } else { create-pairing(); } }
         else if (settings-category == 3 && index == 1) {
-            accept-pairing(pairing-host, pairing-pin);
+            if !manual-open { manual-open = true; }
+            else if pairing-host != "" && pairing-pin != "" { accept-pairing(pairing-host, pairing-pin); }
         }
+        else if (settings-category == 3 && index == 2) { choose-bios(); }
         else if (settings-category == 4 && index == 0) { choose-bios(); }
         else if (settings-category == 4 && index == 1) { bios-detail-open = !bios-detail-open; }
     }
     function settings-secondary(index: int) {
-        if (settings-category == 3 && index == 0) { create-pairing(); }
+        if (settings-category == 3) { if pairing-status == "waiting" { cancel-pairing(); } else { create-pairing(); } }
         else if (settings-category == 4) { bios-detail-open = !bios-detail-open; }
     }
     function drawer-activate(index: int) {
@@ -682,19 +519,15 @@ export component AppWindow inherits Window {
         // index == 4：版本信息，仅展示
     }
 
+    changed settings-category => { manual-open = false; focus-home(); }
     changed current-page => {
+        manual-open = false;
         root.clear-controls();
         bios-detail-open = false;
-        if (current-page == "library" || current-page == "favorites") {
-            root.grid-focus-row(Math.floor(ui-index / root.grid-cols));
-        }
-        if (current-page == "playing") {
-            keyboard-focus.focus();
-            drawer-open = false;
-        } else {
-            ui-zone = 1;
-            ui-index = 0;
-        }
+        drawer-open = false; detail-open = false;
+        if current-page != "library" || !text-edit-active { focus-home(); }
+        ui-zone = current-page == "favorites" || current-page == "library" ? 2 : 1;
+        ui-index = ui-zone == 2 ? grid-index : current-page == "home" ? hero-index : current-page == "settings" ? settings-category : 0;
     }
 
     // 相对时间（真实 last_played_at + Rust 每秒刷新的 now-unix）
@@ -722,297 +555,247 @@ export component AppWindow inherits Window {
 
     // ── 底部按键提示 ──
     pure function hint-text() -> string {
-        if (drawer-open) { return tx("↑↓ Select · A Confirm · B Close", "↑↓ 选择 · A 确认 · B 关闭"); }
-        if (current-page == "home") {
-            return tx("LB/RB Switch · A Play · X Load state · Y Favorite · Menu More",
-                "LB/RB 切换分类 · A 开始游戏 · X 读取存档 · Y 收藏 · Menu 更多");
+        if drawer-open { return tx("↑↓ Select · Enter / A Confirm · Esc / B Close", "↑↓ 选择 · Enter / A 确认 · Esc / B 关闭"); }
+        if current-page == "home" && recent-games.length == 0 {
+            return tx("Enter / A Scan folder · M / Start Menu", "Enter / A 扫描文件夹 · M / Start 菜单");
         }
-        if (current-page == "library") {
-            return tx("LT/RT Platform · A Play · Y Favorite · Q/E Page · Menu More",
-                "LT/RT 切换平台 · A 开始游戏 · Y 收藏 · Q/E 切页 · Menu 更多");
-        }
-        if (current-page == "favorites") {
-            return tx("A Play · Y Remove favorite · B Back",
-                "A 开始游戏 · Y 取消收藏 · B 返回");
+        if current-page != "settings" {
+            if current-page == "library" && ui-zone == 1 {
+                return tx("← → Platform · X Sort · ↓ Browse · C Search", "← → 平台 · X 排序 · ↓ 浏览 · C 搜索");
+            }
+            return pad-input ? tx("A Play · X Details · Y Favorite · LB/RB Page · Start Menu", "A 游玩 · X 详情 · Y 收藏 · LB/RB 切页 · Start 菜单")
+                : tx("Enter Play · X Details · V Favorite · C Search · Q/E Page · M Menu", "Enter 游玩 · X 详情 · V 收藏 · C 搜索 · Q/E 切页 · M 菜单");
         }
         if (current-page == "settings") {
-            return tx("↑↓ Move · A Confirm · X Refresh · B Back",
-                "↑↓ 移动 · A 确认 · X 刷新/查看 · B 返回");
+            return tx("↑↓ Move · Enter / A Select · Esc / B Back",
+                "↑↓ 移动 · Enter / A 选择 · Esc / B 返回");
         }
         return "";
     }
 
     // ─────────── 布局：顶部导航 + 内容 + 底部提示 ───────────
 
-    // 顶部导航栏（64px）
-    Rectangle {
-        x: 0; y: 0; width: parent.width; height: 64px;
-        background: Theme.bg-surface;
-        opacity: 1.0;
-        border-width: 0;
-        Rectangle { y: 63px; width: parent.width; height: 1px; background: Theme.border-subtle; }
-
-        // 品牌区（绝对定位保证竖直居中）
-        Rectangle {
-            x: 28px; y: (parent.height - 34px)/2; width: 34px; height: 34px; border-radius: 9px;
-            background: @linear-gradient(135deg, #FF455E 0%, #FF8A5E 100%);
-            Text { text: "R"; color: white; font-size: 19px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+    if current-page != "playing" : Rectangle {
+        background: @linear-gradient(145deg, #0F1D31, #365D77 42%, #0A101E 85%);
+        if background-art.width > 0 : Image {
+            source: background-art;
+            width: parent.width; height: parent.height; image-fit: cover; opacity: 0.78;
         }
-        Text {
-            x: 72px; y: (parent.height - 24px)/2; height: 24px;
-            text: "RETROBOX"; color: Theme.text-primary; font-size: 17px; font-weight: 800;
-            letter-spacing: 3px; vertical-alignment: center;
+        Rectangle { background: @linear-gradient(90deg, #080F1DB3, #1C48643D 48%, #080C17A8); }
+        Rectangle { background: @linear-gradient(180deg, #0B142595, #25577555 24%, #10263B6B 44%, #090C17E0 76%, #090B14); }
+    }
+
+    if current-page != "playing" : Rectangle {
+        x: gutter; y: 0; width: root.width - 2 * gutter; height: header-h;
+        if current-page != "settings" : HorizontalLayout {
+            x: 0; y: (parent.height - 36px)/2; height: 36px; alignment: start; spacing: 9px;
+            Icon { name: "logo"; width: 34px; height: 34px; }
+            Text { text: "RETROBOX"; color: white; font-size: 22px; font-weight: 900; letter-spacing: 1px; vertical-alignment: center; }
         }
-
-        // 一级导航胶囊（居中）
-        header-focus := Rectangle {
-            x: (parent.width - 426px) / 2; y: 11px; width: 426px; height: 42px;
-            border-radius: Theme.radius-chip;
-            background: Theme.bg-surface;
-            border-width: 1px; border-color: ui-zone == 0 && !drawer-open ? Theme.focus-ring : Theme.border-subtle;
-            drop-shadow-blur: ui-zone == 0 ? 16px : 0;
-            drop-shadow-color: ui-zone == 0 ? #FFFFFF33 : transparent;
-
-            HorizontalLayout {
-                x: 6px; y: 5px; width: parent.width - 12px; height: parent.height - 10px;
-                spacing: 4px;
-                Rectangle {
-                    width: 30px;
-                    Text { text: "LB"; color: ui-zone == 0 && !drawer-open ? Theme.focus-ring : Theme.text-tertiary; font-size: Theme.font-meta; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                }
-                HeaderPill { label: tx("Home", "首页"); active: current-page == "home"; focused: ui-zone == 0 && !drawer-open && ui-index == 0; clicked => { root.navigate("home"); } }
-                HeaderPill { label: tx("Library", "游戏库"); active: current-page == "library"; focused: ui-zone == 0 && !drawer-open && ui-index == 1; clicked => { root.navigate("library"); } }
-                HeaderPill { label: tx("Favorites", "收藏"); active: current-page == "favorites"; focused: ui-zone == 0 && !drawer-open && ui-index == 2; clicked => { root.navigate("favorites"); } }
-                Rectangle { width: 30px;
-                    Text { text: "RB"; color: ui-zone == 0 && !drawer-open ? Theme.focus-ring : Theme.text-tertiary; font-size: Theme.font-meta; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                }
+        if current-page == "settings" : Rectangle {
+            x: 0; width: 260px;
+            Icon { name: "back"; x: 0; ink: Theme.text-secondary; }
+            Text { x: 42px; text: tx("Settings", "设置"); font-size: 26px; color: white; font-weight: 800; vertical-alignment: center; }
+            Rectangle { x: is-english ? 164px : 110px; width: 100px; height: 24px; border-radius: 6px; background: Theme.glass; border-width: 1px; border-color: Theme.border-subtle;
+                Text { text: "RETROBOX"; color: Theme.text-secondary; font-size: 12px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { navigate(before-settings); } }
+        }
+        if current-page != "settings" : Rectangle {
+            width: 240px; height: 42px; border-radius: 24px; background: #08142599;
+            KeyCap { x: -44px; label: "LB"; }
+            KeyCap { x: parent.width + 16px; label: "RB"; }
+            for tab[i] in [{id:"home", label:tx("Home","首页")}, {id:"library", label:tx("Library","游戏库")}, {id:"favorites", label:tx("Favorites","收藏")}] : HeaderPill {
+                x: 3px + i * 78px; y: 3px; width: 78px; label: tab.label;
+                active: current-page == tab.id; focused: ui-zone == 0 && !drawer-open && ui-index == i;
+                clicked => { focus-home(); navigate(tab.id); }
             }
         }
-
-        // 右侧状态区
         HorizontalLayout {
-            x: parent.width - 430px; y: 15px; width: 402px; height: 34px;
-            alignment: end; spacing: 10px;
-
-            if scan-active : Rectangle {
-                width: 168px; height: 34px;
-                border-radius: Theme.radius-chip; background: Theme.bg-surface;
-                border-width: 1px; border-color: Theme.status-info;
-                Text { x: 12px; text: tx("Scanning ", "扫描中 ") + scan-done + " / " + scan-total; color: Theme.status-info; font-size: Theme.font-small; font-weight: 600; vertical-alignment: center; }
-                Text { x: 146px; text: "…"; color: Theme.status-info; font-size: Theme.font-small; vertical-alignment: center; }
+            x: parent.width - self.width; width: self.preferred-width; height: 36px; spacing: 16px;
+            if scan-active : Text { text: scan-done + "/" + scan-total; color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
+            Rectangle { width: 26px; Icon { name: "search"; width: 21px; height: 21px; }
+                TouchArea { mouse-cursor: pointer; clicked => { search-now(); } }
             }
+            if !scan-active || root.width > 1260px : Rectangle {
+                width: 103px; height: 34px; border-radius: 18px; background: Theme.glass;
+                border-width: 1px; border-color: Theme.border-subtle;
+                Icon { name: "cloud"; x: 9px; width: 20px; height: 20px; ink: sync-pill-color(); }
+                Text { x: 34px; text: sync-pill-text(); color: Theme.text-primary; font-size: 13px; font-weight: 650; vertical-alignment: center; }
+            }
+            if root.width >= 1110px : Icon { name: "pad"; ink: gamepad-connected ? white : #A0B3C6; }
             Rectangle {
-                width: 104px; height: 34px;
-                border-radius: Theme.radius-chip; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
-                Rectangle { x: 12px; y: 13px; width: 8px; height: 8px; border-radius: 9999px; background: sync-pill-color(); }
-                Text { x: 26px; text: sync-pill-text(); color: Theme.text-secondary; font-size: Theme.font-small; vertical-alignment: center; }
+                width: 32px; height: 32px; border-radius: 10px; border-color: white; border-width: ui-zone == 0 && ui-index == 3 ? 2px : 0px;
+                Icon { name: "gear"; width: 21px; height: 21px; }
+                TouchArea { mouse-cursor: pointer; clicked => { if current-page != "settings" { before-settings = current-page; focus-home(); navigate("settings"); } else { navigate(before-settings); } } }
             }
-            Rectangle {
-                width: 40px; height: 34px;
-                border-radius: 10px; background: Theme.bg-surface; border-width: 1px;
-                border-color: gamepad-connected ? Theme.status-ok : Theme.border-subtle;
-                Text { text: "🎮"; color: gamepad-connected ? Theme.status-ok : Theme.text-tertiary; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            PillButton {
-                label: tx("Settings", "设置"); width: 76px; height: 34px;
-                focused: ui-zone == 0 && !drawer-open && ui-index == 3;
-                clicked => { root.navigate("settings"); }
-            }
-            Rectangle {
-                width: 56px; height: 34px;
-                border-radius: 10px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
-                Text { text: clock-text; color: Theme.text-secondary; font-size: Theme.font-small; horizontal-alignment: center; vertical-alignment: center; }
-            }
+            Text { text: clock-text; color: white; font-size: 18px; vertical-alignment: center; }
         }
+    }
+    search-shell := Rectangle {
+        visible: show-search && !drawer-open && !detail-open;
+        x: (root.width - self.width)/2; y: header-h + 8px; width: 540px; height: 42px;
+        border-radius: 20px; border-width: 1px; border-color: search-box.has-focus ? Theme.focus-ring : Theme.border-subtle;
+        background: #0B192DD9;
+        if library-query == "" : Text { x: 16px; text: tx("Search games", "搜索游戏"); color: Theme.text-secondary; vertical-alignment: center; }
+        Text { x: parent.width - 80px; text: library-games.length + "   ×"; color: Theme.text-secondary; vertical-alignment: center; }
+        TouchArea { x: parent.width - 88px; width: 88px; mouse-cursor: pointer; clicked => { focus-home(); library-query = ""; search-library(""); } }
+    }
+    search-box := TextInput {
+        visible: search-shell.visible;
+        x: search-shell.x + 16px; y: search-shell.y; width: search-shell.width - 110px; height: 42px;
+        color: Theme.text-primary; vertical-alignment: center; single-line: true; font-size: 15px;
+        key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+        text <=> root.library-query;
+        changed has-focus => { text-edit-active = self.has-focus; }
+        edited => { root.search-library(self.text); }
+        accepted => { focus-home(); ui-zone = 2; ui-index = 0; }
     }
 
     // ── 内容区 ──
     Rectangle {
-        x: 0; y: 64px; width: parent.width; height: parent.height - 108px;
+        x: 0; y: current-page == "playing" ? 0px : header-h; width: parent.width; height: current-page == "playing" ? parent.height : parent.height - header-h - footer-h;
         background: transparent;
         clip: true;
 
 
-        // ── 首页（内容超出时可垂直滚动） ──
-        if current-page == "home" : Rectangle {
-            x: 32px; y: 8px; width: parent.width - 64px; height: parent.height - 8px;
-            background: transparent;
-
-            Flickable {
-                width: parent.width; height: parent.height;
-                content-height: 620px;
-
-            Text { x: 0; y: 6px; text: tx("Recently Played", "最近游玩"); color: Theme.text-primary; font-size: 18px; font-weight: 800; letter-spacing: 1px; }
-
-            // 轮播卡片行（水平滚动）
-            Flickable {
-                x: 0; y: 38px; width: parent.width; height: 306px;
-                content-width: Math.max(parent.width, recent-games.length * (Theme.grid-card-w + 14px));
-
-            for game[i] in root.recent-games : Rectangle {
-                x: i * (Theme.grid-card-w + 14px);
-                y: 0px;
-                width: Theme.grid-card-w; height: 296px;
-                property <bool> is-focused: ui-zone == 1 && ui-index == i;
-                GameCard {
-                    title: game.title; platform: game.platform; art-color: game.art-color;
-                    cover: game.cover; favorite: game.favorite;
-                    focused: parent.is-focused;
-                    clicked => { root.launch-library-game(game.game-id); }
-                    favorite-clicked => { root.toggle-library-favorite(game.game-id); }
-                }
-            }
-            if recent-games.length == 0 : Text {
-                x: 0; y: 120px;
-                text: tx("Your library is empty. Scan a ROM folder to get started.", "游戏库为空，扫描一个 ROM 文件夹开始。");
-                color: Theme.text-secondary; font-size: Theme.font-body;
-            }
-
-            }
-
-            // 焦点联动 Hero 信息区
-            if recent-games.length > 0 : hero-box := Rectangle {
-                x: 0; y: 348px; width: parent.width; height: 128px;
-                background: transparent;
-                property <LibraryGame> hero: recent-games[Math.min(ui-index, recent-games.length - 1)];
-
-                Text { x: 0; y: 0; text: hero-box.hero.title; color: Theme.text-primary; font-size: Theme.font-game; font-weight: 800; }
-                HorizontalLayout {
-                    x: 0; y: 40px; width: 720px; height: 24px; alignment: start; spacing: 10px;
-                    Rectangle { width: 92px; height: 24px; border-radius: 6px; background: #FF455E33; border-width: 1px; border-color: #FF455E66;
-                        Text { text: hero-box.hero.platform; color: #FF8A96; font-size: Theme.font-meta; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
-                    }
-                    if hero-box.hero.last-played-at > 0 : Text { height: 24px; text: tx("Last played ", "上次游玩 ") + root.relative-time(hero-box.hero.last-played-at); color: Theme.status-info; font-size: Theme.font-small; vertical-alignment: center; }
-                    if hero-box.hero.save-count > 0 : Text { height: 24px; text: hero-box.hero.save-count + tx(" save states", " 个即时存档"); color: Theme.text-secondary; font-size: Theme.font-small; vertical-alignment: center; }
-                }
-                HorizontalLayout {
-                    x: 0; y: 78px; width: 720px; height: 44px; alignment: start; spacing: 12px;
-                    PillButton { label: "[A] " + tx("Play", "继续游戏"); accent: true; width: 148px;
-                        clicked => { root.launch-library-game(hero-box.hero.game-id); } }
-                    if hero-box.hero.save-count > 0 : PillButton { label: "[X] " + tx("Load state", "读取即时存档"); width: 168px;
-                        clicked => { root.launch-hero-save(); } }
-                }
-            }
-
-            Text { x: 0; y: 492px; text: tx("By Platform", "按平台进入"); color: Theme.text-primary; font-size: 16px; font-weight: 800; }
-            Flickable {
-                x: 0; y: 522px; width: parent.width; height: 96px;
-                content-width: Math.max(parent.width, platform-cards.length * 276px);
-            for card[i] in root.platform-cards : Rectangle {
-                x: i * (262px + 14px); y: 0px;
-                width: 262px; height: 86px;
-                border-radius: Theme.radius-card;
-                background: ui-zone == 3 && ui-index == i ? Theme.bg-surface-hover : Theme.bg-surface;
-                border-width: 2px; border-color: ui-zone == 3 && ui-index == i ? Theme.focus-ring : Theme.border-subtle;
-                drop-shadow-blur: ui-zone == 3 && ui-index == i ? 18px : 0;
-                drop-shadow-color: ui-zone == 3 && ui-index == i ? #FFFFFF47 : transparent;
-                Rectangle {
-                    x: 18px; y: (parent.height - 44px)/2; width: 44px; height: 44px; border-radius: 11px;
-                    background: @linear-gradient(180deg,
-            card.label == "ARCADE" ? #2B1A3E : card.label == "NES" ? #3A1B24
-            : card.label == "GB" ? #274022 : card.label == "GBA" ? #33254D
-            : card.label == "SNES" ? #1E3A5F : card.label == "NDS" ? #4A3A2A
-            : card.label == "MD" ? #1F4A3A : card.label == "PCE" ? #4A1F30 : #1E2A44  0%,
-            card.label == "ARCADE" ? #12182B : card.label == "NES" ? #191024
-            : card.label == "GB" ? #14251A : card.label == "GBA" ? #1B1530
-            : card.label == "SNES" ? #12253F : card.label == "NDS" ? #2B2118
-            : card.label == "MD" ? #122A22 : card.label == "PCE" ? #2B1220 : #101828  100%);
-                    Text { text: card.label; color: Theme.text-secondary; font-size: 10px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; letter-spacing: 1px; }
-                }
-                Text { x: 76px; y: 16px; text: card.label; color: Theme.text-primary; font-size: 17px; font-weight: 800; vertical-alignment: center; }
-                Text { x: 76px; y: 46px; text: card.count + tx(" games", " 款游戏"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                TouchArea { clicked => { root.set-library-platform(card.id); root.navigate("library"); ui-zone = 2; ui-index = 0; } mouse-cursor: pointer; }
-            }
-            }
-        }
-        }
-
-        // ── 游戏库 / 收藏 ──
-        if current-page == "library" || current-page == "favorites" : Rectangle {
-            x: 32px; y: 8px; width: parent.width - 64px; height: parent.height - 8px;
-            background: transparent;
-
-            // 平台筛选胶囊栏（居中可滚动；收藏页隐藏）
-            if current-page == "library" : Rectangle {
-                x: 0; y: 4px; width: parent.width; height: 52px;
-                // LT/RT 提示
-                Text { x: 0; y: (parent.height - 20px)/2; text: "LT"; color: ui-zone == 1 ? Theme.focus-ring : Theme.text-tertiary; font-size: Theme.font-meta; font-weight: 700; vertical-alignment: center; }
-                Text { x: parent.width - 26px; y: (parent.height - 20px)/2; text: "RT"; color: ui-zone == 1 ? Theme.focus-ring : Theme.text-tertiary; font-size: Theme.font-meta; font-weight: 700; vertical-alignment: center; }
+        // 首页轮播。焦点卡占据较宽的槽位，其余卡片随焦点让位。
+        if current-page == "home" : home-page := Rectangle {
+            x: 0; width: parent.width; height: parent.height;
+            property <length> track: self.height * 0.38;
+            property <length> normal: Math.min(root.width * 0.224, track * 1.44);
+            property <length> large: Math.min(root.width * 0.30, track * 1.9);
+            property <length> pitch: normal + 20px;
+            property <LibraryGame> hero: recent-games[selected-recent];
+            if recent-games.length > 0 : Rectangle {
+                Icon { x: gutter; y: 13px; name: "pad"; }
+                Text { x: gutter + 32px; y: 12px; text: recent-games[0].last-played-at > 0 ? tx("Recently played", "最近游玩") : tx("Your games", "我的游戏"); color: white; font-size: 20px; font-weight: 750; }
                 Flickable {
-                    x: 36px; width: parent.width - 72px; height: parent.height;
-                    content-width: platform-chips.length * 108px + 128px;
-                    // 焦点芯片平滑居中
-                    content-x: chip-viewport-x();
-                    HorizontalLayout {
-                        height: parent.height; spacing: 10px;
-                        Rectangle {
-                            width: 96px; height: 42px; border-radius: Theme.radius-chip;
-                            background: ui-zone == 1 && ui-index == 0 ? Theme.bg-surface-hover : library-platform == "all" && !library-favorites-only ? #FF455EE6 : Theme.bg-surface;
-                            border-width: 2px; border-color: ui-zone == 1 && ui-index == 0 ? Theme.focus-ring : library-platform == "all" && !library-favorites-only ? #FF455E : Theme.border-subtle;
-                            drop-shadow-blur: ui-zone == 1 && ui-index == 0 ? 18px : 0;
-                            drop-shadow-color: ui-zone == 1 && ui-index == 0 ? #FFFFFF47 : transparent;
-                            Text { text: tx("All", "全部"); color: library-platform == "all" && !library-favorites-only ? Theme.focus-ring : Theme.text-secondary; font-size: Theme.font-body; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { clicked => { root.set-library-platform("all"); } mouse-cursor: pointer; }
+                    x: 0; y: parent.height * 0.074; width: parent.width; height: home-page.track + 12px;
+                    content-width: Math.max(self.width, gutter * 2 + (recent-games.length - 1) * home-page.pitch + home-page.large);
+                    content-x: -Math.min(self.content-width - self.width, selected-recent * home-page.pitch);
+                    for game[i] in root.recent-games : GameCard {
+                        x: gutter + i * home-page.pitch + (i > selected-recent ? home-page.large - home-page.normal : 0px);
+                        y: (parent.height - self.height)/2; width: self.expanded ? home-page.large : home-page.normal;
+                        height: home-page.track - (self.expanded ? 16px : 30px);
+                        animate x, width, height { duration: 155ms; easing: ease-out; }
+                        title: game.title; platform: game.platform; cover: game.cover; favorite: game.favorite;
+                        recent: true; expanded: i == selected-recent;
+                        focused: self.expanded && ui-zone == 1 && !drawer-open;
+                        clicked => {
+                            if i == selected-recent { launch-library-game(game.game-id); }
+                            else { ui-zone = 1; ui-index = i; hero-index = i; }
                         }
-                        for chip[i] in root.platform-chips : Rectangle {
-                            width: 96px; height: 42px; border-radius: Theme.radius-chip;
-                            property <bool> is-selected: library-platform == chip.id;
-                            property <bool> is-focused: ui-zone == 1 && ui-index == i + 1;
-                            background: is-focused ? Theme.bg-surface-hover : is-selected ? #FF455EE6 : Theme.bg-surface;
-                            border-width: 2px;
-                            border-color: is-focused ? Theme.focus-ring : is-selected ? #FF455E : Theme.border-subtle;
-                            drop-shadow-blur: is-focused ? 18px : 0;
-                            drop-shadow-color: is-focused ? #FFFFFF47 : transparent;
-                            Text { text: chip.label; color: is-selected ? #FFFFFF : Theme.text-secondary; font-size: Theme.font-body; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea { clicked => { root.set-library-platform(chip.id); } mouse-cursor: pointer; }
-                        }
-                        // 搜索入口（分区内最后一位）
-                        LineEdit {
-                            width: 180px; height: 42px;
-                            placeholder-text: tx("Search (C)", "搜索 (C)");
-                            text <=> root.library-query;
-                            edited(text) => { root.search-library(text); text-edit-active = true; }
-                            accepted(text) => { root.search-library(text); focus-home(); }
-                        }
+                        details => { hero-index = i; ui-zone = 1; ui-index = i; open-detail(game); }
+                        favorite-clicked => { toggle-library-favorite(game.game-id); }
+                    }
+                }
+                Text { x: gutter; y: parent.height * 0.47; width: parent.width - 2 * gutter; overflow: elide;
+                    text: home-page.hero.title; color: white; font-size: Math.min(38px, parent.height * 0.06); font-weight: 800; }
+                Text { x: gutter; y: parent.height * 0.55; color: #60BDEF; font-size: 16px;
+                    text: home-page.hero.platform + (home-page.hero.last-played-at > 0 ? "  ·  " + tx("Last played ", "上次游玩 ") + relative-time(home-page.hero.last-played-at) : "") + (home-page.hero.save-count > 0 ? "  ·  " + home-page.hero.save-count + tx(" saves", " 个即时存档") : ""); }
+                Text { x: gutter; y: parent.height * 0.60; color: Theme.text-secondary; font-size: 14px;
+                    text: home-page.hero.has-auto ? tx("Auto save available", "可从自动存档继续") : home-page.hero.last-played-at == 0 ? tx("Not played yet", "尚未游玩") : ""; }
+                HorizontalLayout {
+                    x: gutter; y: parent.height * 0.66; width: 410px; height: 46px; spacing: 16px; alignment: start;
+                    for action[i] in [home-page.hero.has-auto ? tx("Continue","继续游戏") : tx("Play","开始游戏"), tx("Details & saves","详情与存档")] : Rectangle {
+                        width: i == 0 ? 148px : 184px; height: 46px; border-radius: 24px;
+                        background: i == 0 ? Theme.accent : #9BB6D32B;
+                        border-width: ui-zone == 2 && ui-index == i ? 2px : 1px;
+                        border-color: ui-zone == 2 && ui-index == i ? white : Theme.border-subtle;
+                        drop-shadow-blur: i == 0 ? 22px : 0px; drop-shadow-color: #FF405B61;
+                        KeyCap { x: 21px; label: i == 0 ? "A" : "X"; background: i == 0 ? white : #AABCD0; }
+                        Text { x: 51px; text: action; color: white; font-size: 17px; font-weight: 700; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { if i == 0 { launch-library-game(home-page.hero.game-id); } else { open-detail(home-page.hero); } } }
                     }
                 }
             }
+            if recent-games.length == 0 && library-loading : Text { y: 140px; width: parent.width; horizontal-alignment: center; text: tx("Loading games…", "正在加载游戏…"); color: Theme.text-secondary; }
+            if recent-games.length == 0 && !library-loading : Rectangle {
+                x: gutter; y: 46px; width: parent.width - 2 * gutter; height: 300px; border-radius: 18px;
+                background: @linear-gradient(135deg, #232D47, #151C2E);
+                Text { x: 36px; y: 56px; text: scan-active ? tx("Scanning games…", "正在扫描游戏…") : tx("Build your library", "添加你的第一款游戏"); color: Theme.text-primary; font-size: 28px; font-weight: 800; }
+                Text { x: 36px; y: 110px; width: parent.width - 72px; overflow: elide; text: library-status != "" ? library-status : tx("Select a folder containing your ROM files.", "选择存放 ROM 的文件夹，游戏会按平台自动归类。"); color: Theme.text-secondary; }
+                PillButton { x: 36px; y: 182px; width: 200px; accent: true; label: scan-active ? tx("Scanning…", "扫描中…") : tx("Scan folder", "扫描游戏文件夹"); clicked => { scan-library(); } }
+            }
 
-            // 全宽网格：窗口化虚拟滚动（仅实例化视口±2行；焦点/滚动自动补窗）
-            Flickable {
-                y: current-page == "library" ? 66px : 10px;
-                width: parent.width; height: parent.height - self.y;
-                content-height: grid-total-rows * 312px;
-                content-y <=> root.grid-content-y;
-                changed content-y => {
-                    root.grid-viewport-changed(self.content-y / 1px);
+            if platform-cards.length > 0 : Text { x: gutter; y: parent.height * 0.792; text: tx("By platform", "按平台进入"); color: white; font-size: 19px; font-weight: 750; }
+            if platform-cards.length > 0 : systems := Flickable {
+                x: 0; y: parent.height * 0.85; width: parent.width; height: parent.height * 0.15;
+                property <length> step: (root.width - 2 * gutter + 20px) / 4;
+                content-width: Math.max(self.width, 2 * gutter + platform-cards.length * step - 20px);
+                content-x: ui-zone == 3 ? -Math.max(0px, (ui-index - 3) * step) : 0px;
+                for card[i] in root.platform-cards : Rectangle {
+                    x: gutter + i * systems.step; y: 3px; width: systems.step - 20px; height: parent.height - 5px;
+                    border-radius: 13px; border-width: ui-zone == 3 && ui-index == i ? 2px : 1px;
+                    border-color: ui-zone == 3 && ui-index == i ? white : #FFFFFF32;
+                    background: @linear-gradient(135deg, #53668355, #879FB445 78%, #596C8055);
+                    Icon { x: 19px; width: 42px; height: 42px; ink: Theme.text-secondary;
+                        name: card.label == "ARCADE" || card.label == "GB" || card.label == "GBA" || card.label == "NDS" ? card.label : "pad"; }
+                    Text { x: 77px; y: (parent.height - 44px)/2; text: card.label; color: white; font-size: 18px; font-weight: 700; }
+                    Text { x: 77px; y: (parent.height - 44px)/2 + 26px; text: card.count + tx(" games", " 款游戏"); color: Theme.text-secondary; font-size: 14px; }
+                    TouchArea { clicked => { root.navigate("library"); library-query = ""; root.set-library-platform(card.id); ui-zone = 2; ui-index = 0; } mouse-cursor: pointer; }
                 }
+            }
+        }
+
+        if current-page == "library" || current-page == "favorites" : Rectangle {
+            if current-page == "library" && !show-search : Rectangle {
+                y: 8px; height: 42px; width: (platform-chips.length + 1) * 72px + 18px;
+                border-radius: 24px; background: #09172899;
+                KeyCap { x: -42px; label: "LT"; }
+                KeyCap { x: parent.width + 14px; label: "RT"; }
+                HeaderPill { x: 3px; width: 72px; filter: true; label: tx("All","全部");
+                    focused: ui-zone == 1 && ui-index == 0; active: library-platform == "all";
+                    clicked => { set-library-platform("all"); } }
+                for chip[i] in platform-chips : HeaderPill {
+                    x: 75px + i * 72px;
+                    width: chip.id == "arcade" ? 84px : 72px; label: chip.label; filter: true;
+                    active: library-platform == chip.id; focused: ui-zone == 1 && ui-index == i + 1;
+                    clicked => { set-library-platform(chip.id); }
+                }
+            }
+            if current-page == "library" && !show-search : Rectangle {
+                x: parent.width - gutter - 96px; y: 12px; width: 96px; height: 34px;
+                Text { width: parent.width; text: (recent-sort ? tx("Recent","最近") : tx("Title","名称")) + " · " + library-games.length; color: Theme.text-secondary; font-size: 13px; horizontal-alignment: right; vertical-alignment: center; }
+                TouchArea { clicked => { sort-library(); } mouse-cursor: pointer; }
+            }
+            Flickable {
+                y: filter-h; width: parent.width; height: parent.height - self.y;
+                content-height: grid-total-rows * root.grid-step;
+                content-y <=> root.grid-content-y;
+                changed content-y => { root.grid-viewport-changed(-self.content-y / 1px); }
                 for row in root.grid-window-rows : Rectangle {
-                    y: row.row-index * 312px;
-                    width: parent.width; height: 312px;
-                    // 居中：行内左右留白随列数与窗口宽计算
-                    property <length> row-margin: Math.max(0px, (parent.width - (root.grid-cols * (Theme.grid-card-w + 12px) - 12px)) / 2);
+                    y: row.row-index * grid-step; width: root.width; height: grid-step;
                     for game[i] in row.games : GameCard {
-                        x: row-margin + i * (Theme.grid-card-w + 12px);
-                        title: game.title; platform: game.platform; art-color: game.art-color;
+                        x: gutter + i * cell-w; y: 9px; width: cell-w - 20px; height: grid-step - 20px;
+                        title: game.title; platform: game.platform;
                         cover: game.cover; favorite: game.favorite;
                         focused: ui-zone == 2 && ui-index == row.row-index * root.grid-cols + i;
-                        clicked => { root.launch-library-game(game.game-id); }
+                        clicked => { grid-index = row.row-index * root.grid-cols + i; root.launch-library-game(game.game-id); }
+                        details => { grid-index = row.row-index * root.grid-cols + i; ui-zone = 2; ui-index = grid-index; open-detail(game); }
                         favorite-clicked => { root.toggle-library-favorite(game.game-id); }
                     }
                 }
             }
-            if grid-total-rows == 0 && current-page == "favorites" : Rectangle {
+            if library-loading && grid-total-rows == 0 : Text {
+                y: 148px; width: parent.width; text: tx("Loading games…", "正在加载游戏…"); color: Theme.text-secondary; horizontal-alignment: center;
+            }
+            if !library-loading && grid-total-rows == 0 && current-page == "favorites" : Rectangle {
                 x: 0; y: 40px; width: parent.width; height: 200px; background: transparent;
                 Text { y: 30px; width: parent.width; text: tx("No favorites yet", "还没有收藏的游戏"); color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; horizontal-alignment: center; }
                 Text { y: 90px; width: parent.width; text: tx("Press Y on any game to add it here.", "在任意游戏上按 Y 即可收藏到这里。"); color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center; }
                 PillButton { y: 130px; x: (parent.width - 200px)/2; label: "[A] " + tx("Browse library", "去游戏库逛逛"); accent: true; width: 200px;
                     clicked => { root.navigate("library"); } }
             }
-            if grid-total-rows == 0 && current-page == "library" : Text {
-                x: 0; y: 60px; width: parent.width;
-                text: tx("No games here yet. Scan a ROM folder from the Menu.", "这里还没有游戏，用 Menu 菜单扫描 ROM 文件夹。");
-                color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center;
+            if !library-loading && grid-total-rows == 0 && current-page == "library" : Rectangle {
+                y: 110px; width: parent.width; height: 170px;
+                property <bool> filtered: library-query != "" || library-platform != "all";
+                Text { width: parent.width; horizontal-alignment: center; text: parent.filtered ? tx("No matching games", "没有匹配的游戏") : tx("Your library is empty", "游戏库为空"); color: Theme.text-primary; font-size: 22px; }
+                PillButton { y: 62px; x: (parent.width - self.width)/2; width: 180px; accent: true;
+                    label: parent.filtered ? tx("Clear filters", "清除筛选") : tx("Scan folder", "扫描文件夹");
+                    clicked => { if parent.filtered { clear-filter(); } else { scan-library(); } }
+                }
             }
         }
 
@@ -1020,8 +803,8 @@ export component AppWindow inherits Window {
         if current-page == "playing" : Rectangle {
             x: 0; y: 0; width: parent.width; height: parent.height;
             background: #050B18;
-            Text { x: 24px; y: 14px; text: root.current-game-title == "" ? tx("No game loaded", "未加载游戏") : root.current-game-title; color: Theme.text-primary; font-size: 18px; font-weight: 700; }
-            Text { x: parent.width - 470px; y: 16px; text: tx("Arrows   J / K = A / B   Enter = Start   Esc = Pause", "方向键移动   J / K 确认 / 返回   回车开始   Esc 暂停"); color: Theme.text-secondary; font-size: Theme.font-small; }
+            Text { x: 24px; y: 14px; width: parent.width - 516px; overflow: elide; text: root.current-game-title == "" ? tx("No game loaded", "未加载游戏") : root.current-game-title; color: Theme.text-primary; font-size: 18px; font-weight: 700; }
+            Text { x: parent.width - 470px; y: 16px; text: pad-input ? tx("Select + Start   Pause", "Select + Start   暂停") : tx("Arrows   J / K = A / B   Enter = Start   Esc = Pause", "方向键移动   J / K 确认 / 返回   回车开始   Esc 暂停"); color: Theme.text-secondary; font-size: Theme.font-small; }
             Rectangle { x: 24px; y: 50px; width: parent.width - 48px; height: parent.height - 76px; border-radius: 12px; background: #080E1C;
                 Image { source: root.game-frame; width: parent.width; height: parent.height; image-fit: contain; }
                 if root.current-game-platform == "NDS" && !root.pause-open : TouchArea {
@@ -1051,19 +834,14 @@ export component AppWindow inherits Window {
             TouchArea { clicked => { root.toggle-pause(); } mouse-cursor: pointer; }
         }
 
-        // ── 设置（SteamOS 双栏） ──
+        // 设置页使用独立返回栏，分类列与右侧面板顶对齐。
         if current-page == "settings" : Rectangle {
-            x: 32px; y: 8px; width: parent.width - 64px; height: parent.height - 8px;
-            background: transparent;
-
-            Text { x: 0; y: 6px; text: tx("Settings", "设置"); color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; }
-
-            // 双栏布局：结构化保证左右顶对齐（不再依赖手工坐标）
+            x: gutter; y: 8px; width: parent.width - gutter * 2; height: parent.height - 12px;
             HorizontalLayout {
-                y: 60px; width: parent.width; height: parent.height - 60px; spacing: 24px;
+                y: 0; width: parent.width; height: parent.height; spacing: 42px;
                 VerticalLayout {
-                    width: parent.width * 0.26;
-                    alignment: start; spacing: 10px;
+                    width: parent.width * 0.276;
+                    alignment: start; spacing: 11px;
             for cat[i] in [
                 { label: tx("General & Language", "常规与语言") },
                 { label: tx("Library & ROM", "游戏库与 ROM") },
@@ -1072,21 +850,22 @@ export component AppWindow inherits Window {
                 { label: tx("BIOS & Firmware", "BIOS 与固件") },
                 { label: tx("Controller & Keys", "手柄与按键") },
             ] : Rectangle {
-                height: 56px;
-                border-radius: 12px;
-                background: settings-category == i ? Theme.bg-surface-hover : Theme.bg-surface;
-                border-width: 2px;
-                border-color: ui-zone == 1 && ui-index == i ? Theme.focus-ring : settings-category == i ? Theme.focus-ring : Theme.border-subtle;
-                drop-shadow-blur: ui-zone == 1 && ui-index == i ? 18px : 0;
-                drop-shadow-color: ui-zone == 1 && ui-index == i ? #FFFFFF47 : transparent;
-                Rectangle { x: 0; width: 4px; height: parent.height; background: settings-category == i ? Theme.accent : transparent; }
-                Text { x: 18px; text: cat.label; color: settings-category == i ? Theme.text-primary : Theme.text-secondary; font-size: Theme.font-body; font-weight: 600; vertical-alignment: center; }
+                height: min(56px, (root.height - 244px) / 7); border-radius: 13px;
+                background: settings-category == i ? #E6F0FA : Theme.glass;
+                border-width: ui-zone == 1 && ui-index == i ? 2px : 1px;
+                border-color: (ui-zone == 1 && ui-index == i) || settings-category == i ? white : #FFFFFF33;
+                drop-shadow-blur: settings-category == i ? 18px : 0;
+                drop-shadow-color: settings-category == i ? #CCE6FF55 : transparent;
+                animate background { duration: 140ms; }
+                if settings-category == i : Rectangle { x: -10px; width: 4px; height: 32px; border-radius: 3px; background: #E3F1FF; }
+                Icon { x: 17px; name: ["gear","folder","cloud","network","chip","pad","gear"][i]; ink: settings-category == i ? #4B6481 : #B8C8DC; }
+                Text { x: 56px; width: parent.width - 64px; overflow: elide; text: cat.label; color: settings-category == i ? #102137 : white; font-size: is-english ? 16px : 18px; font-weight: 650; vertical-alignment: center; }
                 TouchArea { clicked => { settings-category = i; ui-zone = 1; ui-index = i; } mouse-cursor: pointer; }
             }
                 }
             // 右侧详情区（74%）
             Rectangle {
-                width: parent.width * 0.74 - 24px; height: parent.height;
+                width: parent.width * 0.724 - 42px; height: parent.height;
                 background: transparent;
 
                 // 常规与语言
@@ -1154,8 +933,9 @@ export component AppWindow inherits Window {
                 }
 
                 // 局域网配对
-                if settings-category == 3 : SettingsCard {
-                    card-height: parent.height;
+                if settings-category == 3 : Rectangle {
+                    SettingsCard {
+                    y: 0px; width: parent.width; card-height: parent.height * (manual-open ? 0.225 : 0.365);
                     title: tx("LAN Pairing", "局域网配对");
                     Text {
                         x: 20px; y: 64px; width: parent.width - 40px;
@@ -1174,49 +954,69 @@ export component AppWindow inherits Window {
                             tx("Create a code here, or pair to another device by IP.", "在本机生成配对码，或通过 IP 连接另一台设备。");
                         color: Theme.text-secondary; font-size: Theme.font-body;
                     }
-
-                    // 本机配对码（独立卡片区域，严格流式布局）
+                    if !manual-open : Rectangle {
+                        x: 20px; y: parent.height - 76px; width: parent.width - 40px; height: 72px;
+                        Rectangle { y: 0; height: 1px; background: Theme.border-subtle; }
+                        Icon { x: 0; name: "network"; width: 28px; height: 28px; ink: Theme.text-secondary; }
+                        Text { x: 46px; y: 12px; font-size: 17px; font-weight: 650; color: white; text: tx("This device", "本机"); }
+                        Text { x: 46px; y: 39px; font-size: 14px; color: Theme.text-secondary;
+                            text: pairing-status == "waiting" ? local-address : tx("Both devices must be on the same LAN.", "两台设备需在同一局域网内。"); }
+                    }
+                    }
                     Rectangle {
-                        x: 20px; y: 128px; width: parent.width - 40px; height: 118px;
-                        border-radius: 12px; background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
-                        Text { x: 16px; y: 12px; text: tx("This device code", "本机配对码"); color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700; }
-                        Text { x: 16px; y: 38px; text: pairing-status == "waiting" ? pairing-code : "·  ·  ·  ·  ·  ·"; color: pairing-status == "waiting" ? Theme.status-info : Theme.text-tertiary; font-size: 30px; font-weight: 800; letter-spacing: 10px; }
-                        PillButton { x: parent.width - 128px; y: 38px; label: pairing-status == "waiting" ? tx("Cancel", "取消") : tx("Create [X]", "生成 [X]"); width: 104px; height: 38px;
-                            focused: ui-zone == 2 && ui-index == 0;
-                            clicked => { if (pairing-status == "waiting") { root.cancel-pairing(); } else { root.create-pairing(); } } }
+                        y: parent.height * (manual-open ? 0.25 : 0.39); width: parent.width; height: parent.height * 0.27;
+                        border-radius: 14px; background: Theme.glass; border-width: 1px; border-color: #FFFFFF33;
+                        Text { x: 21px; y: 15px; text: tx("Local pairing code", "本机配对码"); color: white; font-size: 18px; font-weight: 700; }
+                        Text { x: 21px; y: 42px; text: manual-open && pairing-status == "waiting" ? local-address : tx("Single use · Expires in 5 minutes", "在其他设备输入此码，5 分钟内有效"); color: Theme.text-secondary; font-size: 14px; }
+                        Text { x: 21px; y: parent.height - 58px; text: pairing-status == "waiting" ? pairing-code : "– – –  – – –"; color: white; font-size: 34px; font-weight: 800; letter-spacing: 5px; }
+                        PillButton { x: parent.width - 150px; y: parent.height - 64px; label: pairing-status == "waiting" ? tx("Cancel  X", "取消  X") : tx("Create  X", "生成配对码  X"); width: 128px; height: 42px; border-radius: 11px;
+                            accent: ui-zone == 2 && ui-index == 0; focused: ui-zone == 2 && ui-index == 0;
+                            clicked => { settings-activate(0); } }
                     }
 
-                    // 手动 IP 配对（独立卡片区域）
                     Rectangle {
-                        x: 20px; y: 262px; width: parent.width - 40px; height: 150px;
-                        border-radius: 12px; background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
-                        Text { x: 16px; y: 12px; text: tx("Pair by IP address", "手动输入 IP 地址配对"); color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700; }
-                        HorizontalLayout {
-                            x: 16px; y: 48px; width: parent.width - 32px; height: 44px; spacing: 12px;
-                            LineEdit {
-                                width: 220px; height: 44px;
-                                placeholder-text: tx("Host IPv4", "主机 IPv4 地址");
-                                text <=> root.pairing-host;
-                                edited => { text-edit-active = true; }
-                                accepted => { focus-home(); }
+                        y: parent.height * (manual-open ? 0.545 : 0.685); width: parent.width; height: parent.height * (manual-open ? 0.27 : 0.13);
+                        border-radius: 14px; background: Theme.glass; border-width: 1px;
+                        border-color: ui-zone == 2 && ui-index == 1 ? white : #FFFFFF33;
+                        Text { x: 21px; y: manual-open ? 12px : (parent.height - 23px)/2; text: tx("Pair by IP address", "手动输入 IP 地址配对"); color: white; font-size: 18px; font-weight: 700; }
+                        Text { x: parent.width - 38px; y: manual-open ? 5px : (parent.height - 37px)/2; text: manual-open ? "−" : "›"; font-size: 28px; color: Theme.text-secondary; }
+                        TouchArea { height: manual-open ? 42px : parent.height; y: 0; mouse-cursor: pointer;
+                            clicked => { focus-home(); ui-zone = 2; ui-index = 1; manual-open = !manual-open; } }
+                        if manual-open : HorizontalLayout {
+                            x: 21px; y: 44px; width: parent.width - 42px; height: 44px; spacing: 12px;
+                            for field[i] in [tx("Host IPv4","主机 IPv4 地址"), tx("6-digit code","六位配对码")] : Rectangle {
+                                horizontal-stretch: 1; height: 44px; border-radius: 10px;
+                                background: #0A172895; border-width: 1px; border-color: input.has-focus ? white : Theme.border-subtle;
+                                if input.text == "" : Text { x: 13px; text: field; color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
+                                input := TextInput {
+                                    x: 12px; width: parent.width - 24px; height: parent.height;
+                                    single-line: true; color: white; font-size: 16px; vertical-alignment: center;
+                                    text: i == 0 ? pairing-host : pairing-pin;
+                                    edited => { if i == 0 { pairing-host = self.text; } else { pairing-pin = self.text; } }
+                                    changed has-focus => { text-edit-active = self.has-focus; }
+                                    key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+                                    accepted => { focus-home(); }
+                                }
                             }
-                            LineEdit {
-                                width: 150px; height: 44px;
-                                placeholder-text: tx("6-digit code", "六位配对码");
-                                text <=> root.pairing-pin;
-                                edited => { text-edit-active = true; }
-                                accepted => { focus-home(); }
-                            }
-                            PillButton { label: tx("Pair", "配对"); accent: true; width: 104px; height: 44px;
-                                focused: ui-zone == 2 && ui-index == 2;
-                                clicked => { root.accept-pairing(root.pairing-host, root.pairing-pin); } }
+                            PillButton { label: tx("Pair", "配对"); accent: true; width: 104px; height: 44px; border-radius: 11px;
+                                focused: ui-zone == 2 && ui-index == 1;
+                                clicked => { focus-home(); settings-activate(1); } }
                         }
-                        Text { x: 16px; y: 106px; text: tx("Both devices must be on the same LAN.", "两台设备需在同一局域网内。"); color: Theme.text-tertiary; font-size: Theme.font-meta; }
+                        if manual-open : Text { x: 21px; y: parent.height - 29px; text: tx("Both devices must be on the same LAN.", "两台设备需在同一局域网内。"); color: Theme.text-secondary; font-size: 13px; }
                     }
 
-                    // 说明文本置于底部，避免遮挡
-                    Rectangle { x: 20px; y: 428px; width: parent.width - 40px; height: 44px; background: transparent;
-                        Text { y: 10px; text: tx("The code expires in 5 minutes and can be used once.", "配对码 5 分钟内有效，仅可使用一次。"); color: Theme.text-tertiary; font-size: Theme.font-meta; }
+                    Rectangle {
+                        y: parent.height * 0.84; width: parent.width; height: parent.height * 0.16;
+                        border-radius: 14px; background: Theme.glass; border-width: 1px; border-color: #FFFFFF33;
+                        Text { x: 21px; y: (parent.height - 47px)/2; text: tx("NDS BIOS / Firmware","NDS BIOS / 固件"); font-size: 18px; font-weight: 700; color: white; }
+                        Text { x: 21px; y: (parent.height - 47px)/2 + 28px; text: tx("Files required by the NDS core", "NDS 核心所需固件状态"); font-size: 14px; color: Theme.text-secondary; }
+                        Rectangle { x: parent.width - 282px; width: 125px; height: 32px; border-radius: 16px;
+                            background: bios-complete ? #24B77D26 : #E6A54122;
+                            Text { text: (bios-complete ? tx("Complete", "完整") : tx("Incomplete","不完整")) + " (" + bios-ok-count + "/3)";
+                                color: bios-complete ? #60DCA9 : #F8CA87; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        PillButton { x: parent.width - 144px; width: 122px; border-radius: 11px; focused: ui-zone == 2 && ui-index == 2;
+                            label: tx("Choose folder","选择文件夹"); clicked => { choose-bios(); } }
                     }
                 }
 
@@ -1297,7 +1097,7 @@ export component AppWindow inherits Window {
                     { label: tx("Open single ROM", "打开单个 ROM") },
                     { label: is-english ? "切换到中文" : "Switch to English" },
                     { label: tx("Settings", "设置") },
-                    { label: tx("RetroBox v0.2 (GPL-3.0)", "RetroBox v0.2（GPL-3.0）") },
+                    { label: "RetroBox · GPL-3.0" },
                 ] : Rectangle {
                     x: 16px; y: 76px + i * 58px;
                     width: parent.width - 32px; height: 48px;
@@ -1331,17 +1131,29 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ── 底部按键提示栏（44px） ──
+    // ── 底部按键提示栏 ──
     if current-page != "playing" : Rectangle {
-        y: parent.height - 44px; width: parent.width; height: 44px;
-        background: Theme.bg-surface;
-        Rectangle { width: parent.width; height: 1px; background: Theme.border-subtle; }
-        Text {
-            text: root.hint-text();
-            color: Theme.text-secondary;
-            font-size: Theme.font-small;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        y: parent.height - footer-h; width: parent.width; height: footer-h;
+        background: @linear-gradient(90deg, #111725EF, #223142E0, #0E1422EE);
+        Rectangle { y: 0; width: parent.width; height: 1px; background: Theme.border-subtle; }
+        if drawer-open || (current-page == "home" && recent-games.length == 0) || (current-page == "library" && ui-zone == 1) : Text {
+            text: root.hint-text(); color: Theme.text-secondary; font-size: 15px; horizontal-alignment: center; vertical-alignment: center;
+        }
+        if !drawer-open && !(current-page == "home" && recent-games.length == 0) && !(current-page == "library" && ui-zone == 1) : HorizontalLayout {
+            alignment: center; spacing: 16px; height: 22px;
+            for hint[i] in (current-page == "settings" ? [
+                { k:"A", t:tx("Confirm","确认") }, { k:"X", t:settings-category == 3 ? tx("Pairing code","配对码") : settings-category == 4 ? tx("Check files","查看校验") : "" }, { k:"B", t:tx("Back","返回") }
+            ] : [
+                { k:pad-input ? "LB" : "Q", t:tx("Switch","切换分类") }, { k:pad-input ? "A" : "↵", t:tx("Play","开始游戏") }, { k:"X", t:tx("Details & saves","详情与存档") },
+                { k:"Y", t:tx("Favorite","收藏") }, { k:pad-input ? "≡" : "M", t:tx("Menu","菜单") }
+            ]) : HorizontalLayout {
+                spacing: 8px;
+                if hint.t != "" && i > 0 : Text { text: "·  "; color: #7791AA; font-size: 18px; vertical-alignment: center; }
+                if hint.t != "" : KeyCap { label: hint.k; }
+                if hint.k == "LB" : KeyCap { label: "RB"; }
+                if hint.k == "Q" : KeyCap { label: "E"; }
+                if hint.t != "" : Text { text: hint.t; color: Theme.text-secondary; font-size: 15px; vertical-alignment: center; }
+            }
         }
     }
 
@@ -1361,33 +1173,69 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ── 暂停抽屉（游戏内，保留原布局） ──
-    if pause-open : Rectangle {
-        x: 0px; y: 0px; width: parent.width; height: parent.height; background: Theme.scrim; TouchArea {}
-        Rectangle { x: parent.width - 360px; y: 0px; width: 360px; height: parent.height; background: #101D38; border-color: Theme.border-subtle; border-width: 1px;
-            Text { x: 28px; y: 32px; text: tx("Paused", "已暂停"); color: Theme.text-primary; font-size: 26px; font-weight: 700; }
-            Text { x: 28px; y: 80px; width: 304px; text: root.current-game-title; overflow: elide; color: #A2B5D8; }
-            PillButton { x: 28px; y: 116px; label: tx("Resume", "继续游戏"); selected: true; clicked => { root.toggle-pause(); } }
-            Text { x: 28px; y: 196px; text: tx("Manual slots", "即时存档槽位"); color: #A2B5D8; }
-            for n in 3 : Rectangle {
-                x: 28px + n * 100px; y: 226px; width: 92px; height: 38px; border-radius: 9px;
-                background: root.slot == n ? Theme.status-info : #22385B;
-                Text { text: "0" + (n + 1); color: root.slot == n ? #081526 : #fff; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { clicked => { root.slot = n; } }
+    // 游戏详情和暂停菜单共享动作与焦点顺序。
+    property <length> menu-offset: detail-open || pause-open ? 0px : 64px;
+    animate menu-offset { duration: 175ms; easing: ease-out; }
+    if detail-open || pause-open : Rectangle {
+        background: Theme.scrim;
+        TouchArea { clicked => { if detail-open { detail-open = false; } } }
+        Rectangle {
+            x: parent.width - self.width + menu-offset; width: 380px; height: parent.height;
+            background: Theme.bg-surface;
+            TouchArea {}
+            Text { x: 24px; y: 20px; color: Theme.text-secondary; font-size: 14px;
+                text: detail-open ? tx("GAME DETAILS", "游戏详情") + "  /  " + detail.platform : tx("PAUSED", "已暂停") + "  /  " + current-game-platform; }
+            Text { x: 24px; y: 46px; width: 332px; overflow: elide; color: Theme.text-primary; font-size: 21px; font-weight: 800; text: detail-open ? detail.title : current-game-title; }
+            if detail-open : Rectangle {
+                x: 24px; y: 90px; height: 104px; width: 332px; background: Theme.bg-canvas; border-radius: 12px;
+                if detail.cover.width > 0 : Image { x: 8px; y: 8px; width: 84px; height: 88px; source: detail.cover; image-fit: contain; }
+                if detail.cover.width == 0 : CoverFallback { x: 8px; y: 8px; width: 84px; height: 88px; title: ""; platform: detail.platform; }
+                Text { x: 106px; y: 26px; color: Theme.text-primary; text: detail.last-played-at > 0 ? relative-time(detail.last-played-at) : tx("Not played yet", "尚未游玩"); }
+                Text { x: 106px; y: 57px; color: Theme.text-secondary; text: tx("Manual slots 01 – 03", "手动槽位 01 – 03"); }
             }
-            PillButton { x: 28px; y: 278px; label: tx("Save", "保存"); clicked => { root.save-state(); } }
-            PillButton { x: 188px; y: 278px; label: tx("Load", "读取"); clicked => { root.load-state(false); } }
-            Text { x: 28px; y: 332px; width: 310px; color: Theme.status-warn; font-size: 14px; text: root.state-label(); }
-            PillButton { x: 28px; y: 376px; label: tx("Restore auto save", "读取自动存档"); clicked => { root.load-state(true); } }
-            PillButton { x: 28px; y: 442px; label: tx("Restart", "重启游戏"); clicked => { root.restart-game(); } }
-            PillButton { x: 28px; y: 508px; label: tx("Save and exit", "自动存档并退出"); clicked => { root.exit-game(false); } }
-            if root.state-message == "exit-error" : PillButton { x: 28px; y: 574px; label: tx("Exit without saving", "放弃存档并退出"); clicked => { root.exit-game(true); } }
+            if pause-open : Text { x: 24px; y: 80px; width: 332px; height: 44px; wrap: word-wrap; color: Theme.status-warn; text: state-label(); }
+            for item[i] in (detail-open ? [
+                tx("Play / continue", "开始或继续游戏"), tx("Start fresh", "从头开始"),
+                tx("◀   Slot 0", "◀   手动槽位 0") + (slot + 1) + "   ▶", tx("Load slot", "读取选中槽位"),
+                detail.favorite ? tx("Remove favorite", "取消收藏") : tx("Favorite", "加入收藏"), tx("Close", "关闭")
+            ] : [
+                tx("Resume", "继续游戏"), tx("◀   Slot 0", "◀   手动槽位 0") + (slot + 1) + "   ▶",
+                tx("Save slot", "保存到选中槽位"), tx("Load slot", "读取选中槽位"),
+                tx("Restore auto save", "读取自动存档"), tx("Restart", "重启游戏"),
+                tx("Save and exit", "自动存档并退出"), tx("Exit without saving", "放弃存档并退出")
+            ]) : PillButton {
+                visible: i != 7 || state-message == "exit-error";
+                x: 24px; y: (detail-open ? 212px : 132px) + i * 53px; width: 332px; height: 44px;
+                label: item; selected: menu-index == i;
+                clicked => { select-action(i); }
+            }
+            Text { x: 24px; y: parent.height - 42px; color: Theme.text-secondary; font-size: 13px;
+                text: tx("← → Slot    Enter / A Select    Esc / B Back", "← → 槽位    Enter / A 确认    Esc / B 返回"); }
         }
+    }
+    if pending-action >= 0 : Rectangle {
+        background: Theme.scrim; TouchArea {}
+        Rectangle {
+            width: 470px; height: 176px; border-radius: 18px; background: Theme.bg-surface;
+            Text { x: 24px; y: 32px; width: 422px; wrap: word-wrap; color: Theme.text-primary;
+                text: pending-action == 2 ? tx("Write to slot ", "写入槽位 ") + (slot + 1) + tx(" and replace any existing save?", " 并覆盖已有存档？")
+                    : pending-action == 7 ? tx("Exit without saving?", "放弃当前进度并退出？") : pending-action == 5 ? tx("Discard progress and restart?", "放弃当前进度并重启？") : tx("Replace current progress with this save?", "用所选存档替换当前进度？"); }
+            PillButton { x: 24px; y: 104px; width: 194px; label: tx("Cancel (Esc)", "取消 (Esc)"); clicked => { pending-action = -1; } }
+            PillButton { x: 248px; y: 104px; width: 194px; accent: true; label: tx("Confirm (Enter)", "确认 (Enter)"); clicked => { confirm-action(); } }
+        }
+    }
+    if toast != "" && !pause-open && !detail-open : Rectangle {
+        y: parent.height - 110px; width: 360px; height: 46px; border-radius: 14px; background: #20334BF5;
+        Text { text: toast; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    if busy : Rectangle {
+        background: Theme.scrim; TouchArea {}
+        Text { text: tx("Loading…", "处理中…"); color: Theme.text-primary; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
     }
 
     // ── 纯函数工具 ──
     pure function chip-viewport-x() -> length {
-        let target = ui-index * 108px - 300px;
+        let target = chip-index * 106px - 300px;
         return Math.max(0px, Math.min(target, platform-chips.length * 108px + 128px - 0px));
     }
 }

@@ -31,3 +31,26 @@ fn app_context_load_all_cores() {
     }
     eprintln!("[done] all cores loaded with fbneo alive");
 }
+
+#[test]
+#[ignore = "requires SNES and FBNeo cores and RETROBOX_SNES_ROM / RETROBOX_ARCADE_ROM"]
+fn snes_to_fbneo() {
+    libretro::set_system_directory(std::env::current_dir().unwrap()).unwrap();
+    let load = |id: &str| {
+        let profile = profile_for(id).unwrap();
+        let path = resolve_core_path(profile).expect("missing core");
+        let mut core = unsafe { LibretroCore::load(path, profile) }.unwrap();
+        let rom = std::env::var_os(profile.rom_env_var).expect("missing test ROM");
+        unsafe { core.load_rom(rom) }.unwrap();
+        assert!(
+            (0..60).any(|_| unsafe { core.run_frame() }.0.is_some()),
+            "{id}: no video"
+        );
+        core
+    };
+    let mut snes = load("snes");
+    assert!(!unsafe { snes.serialize_state() }.unwrap().is_empty());
+    unsafe { snes.unload_rom() };
+    // 与应用一致，退出游戏后仍保留 SNES 核心。
+    let _arcade = load("arcade");
+}

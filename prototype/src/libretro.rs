@@ -39,7 +39,6 @@ type LogPrintfFn = unsafe extern "C" fn(u32, *const c_char, ...);
 #[repr(C)]
 struct LogCallback {
     log: Option<LogPrintfFn>,
-    level: u32,
 }
 // C shim（见 src/log_shim.c 与 build.rs），Rust 无法定义可变参数 extern 函数。
 unsafe extern "C" {
@@ -328,9 +327,10 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
         // 提供核心日志函数：mame2003 等核心存在不带判空的 log_cb 调用，
         // 不提供日志接口会在 retro_load_game 中跳转空指针（实测 SIGSEGV）
         ENV_GET_LOG_INTERFACE if !data.is_null() => {
-            let callback = &mut *data.cast::<LogCallback>();
-            callback.log = Some(retrobox_log_shim);
-            callback.level = 0; // DEBUG：不过滤核心日志
+            // libretro.h 只为函数指针分配空间，日志级别是调用参数。
+            data.cast::<LogCallback>().write(LogCallback {
+                log: Some(retrobox_log_shim),
+            });
             true
         }
         // 核心注册选项表（含默认值）：存下默认值供 GET_VARIABLE 应答。
@@ -443,6 +443,7 @@ pub struct LibretroCore {
     rom: Vec<u8>,
     rom_path: CString,
     game_loaded: bool,
+    video_settings: (u32, u32),
     validator: crate::platforms::RomValidator,
     need_fullpath: bool,
     av_info: Option<AvInfo>,
@@ -564,6 +565,7 @@ impl LibretroCore {
             rom: Vec::new(),
             rom_path: CString::new(format!("legal-rom.{fallback_extension}")).unwrap(),
             game_loaded: false,
+            video_settings: (*PIXEL_FORMAT.lock().unwrap(), *ROTATION.lock().unwrap()),
             validator: profile.validator,
             need_fullpath: info.need_fullpath,
             av_info: None,
@@ -572,12 +574,22 @@ impl LibretroCore {
 
     /// 读取平台档案校验 ROM 后交给核心。校验失败的文件不会被送入核心。
     pub unsafe fn load_rom(&mut self, path: impl AsRef<Path>) -> Result<(), String> {
+        let bytes = std::fs::read(path.as_ref()).map_err(|e| e.to_string())?;
+        self.load_prepared(path, bytes)
+    }
+
+    pub unsafe fn load_prepared(
+        &mut self,
+        path: impl AsRef<Path>,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
         if self.game_loaded {
             (self.unload_game)();
             self.game_loaded = false;
             self.av_info = None;
         }
-        self.rom = std::fs::read(path.as_ref()).map_err(|e| e.to_string())?;
+        self.activate_video();
+        self.rom = bytes;
         if !(self.validator)(&self.rom) {
             return Err("invalid ROM header".into());
         }
@@ -602,6 +614,7 @@ impl LibretroCore {
             return Err("Libretro core rejected the ROM".into());
         }
         self.game_loaded = true;
+        self.video_settings = (*PIXEL_FORMAT.lock().unwrap(), *ROTATION.lock().unwrap());
         if let Some(get_av_info) = self.get_av_info {
             let mut info = SystemAvInfo {
                 base_width: 0,
@@ -628,6 +641,12 @@ impl LibretroCore {
     pub fn av_info(&self) -> Option<AvInfo> {
         self.av_info
     }
+    // Libretro 的回调不携带核心实例，切回驻留核心时还原其显示参数。
+    pub fn activate_video(&self) {
+        *PIXEL_FORMAT.lock().unwrap() = self.video_settings.0;
+        *ROTATION.lock().unwrap() = self.video_settings.1;
+    }
+
     pub unsafe fn unload_rom(&mut self) {
         if self.game_loaded {
             (self.unload_game)();
@@ -693,6 +712,29 @@ mod frontend_tests {
     use crate::platforms;
 
     use super::*;
+    #[test]
+    fn log_interface_writes_only_one_function_pointer() {
+        // 模拟 C 端栈上的 retro_log_callback 及其紧邻的非零数据。
+        #[repr(C)]
+        struct CoreBuffer {
+            log: Option<LogPrintfFn>,
+            guard: usize,
+        }
+        let mut buffer = CoreBuffer {
+            log: None,
+            guard: usize::MAX,
+        };
+        assert!(unsafe {
+            environment(ENV_GET_LOG_INTERFACE, std::ptr::addr_of_mut!(buffer).cast())
+        });
+        assert!(buffer.log.is_some());
+        assert_eq!(buffer.guard, usize::MAX);
+        assert_eq!(
+            std::mem::size_of::<LogCallback>(),
+            std::mem::size_of::<LogPrintfFn>()
+        );
+    }
+
     #[test]
     fn ds_boot_and_touch_options() {
         seed_core_options(platforms::profile_for("nds").unwrap());

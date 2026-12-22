@@ -112,7 +112,12 @@ impl GameLibrary {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "game not found"))?;
         entry.favorite = !entry.favorite;
         let favorite = entry.favorite;
-        self.save()?;
+        if let Err(err) = self.save() {
+            if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == game_id) {
+                entry.favorite = !favorite;
+            }
+            return Err(err);
+        }
         Ok(favorite)
     }
 
@@ -183,6 +188,13 @@ impl GameLibrary {
     }
 
     /// 递归收集目录下所有受支持平台的 ROM 路径（纯文件系统遍历，无库状态）。
+    pub fn try_collect_rom_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
+        fs::metadata(root)?;
+        let mut files = Vec::new();
+        collect_roms(root, &mut files)?;
+        Ok(files)
+    }
+
     pub fn collect_rom_paths(root: impl AsRef<Path>) -> Vec<PathBuf> {
         let mut files = Vec::new();
         let _ = collect_roms(root.as_ref(), &mut files);
@@ -194,11 +206,15 @@ impl GameLibrary {
     /// 原始路径，由 [`GameLibrary::upsert_entry`] 缓存。
     pub fn build_entry(path: &Path) -> Option<GameEntry> {
         let bytes = fs::read(path).ok()?;
+        Self::entry_from_bytes(path, &bytes)
+    }
+
+    pub fn entry_from_bytes(path: &Path, bytes: &[u8]) -> Option<GameEntry> {
         let profile = platforms::profile_for_path(path)?;
-        if !(profile.validator)(&bytes) {
+        if !(profile.validator)(bytes) {
             return None;
         }
-        let sha256 = hash_bytes(&bytes);
+        let sha256 = hash_bytes(bytes);
         let id = format!("{}-{:.16}", profile.id, sha256);
         let metadata = fs::metadata(path).ok()?;
         let modified_at = metadata
@@ -325,8 +341,9 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
         return Ok(());
     }
     for item in fs::read_dir(root)? {
-        let path = item?.path();
-        if path.is_dir() {
+        let item = item?;
+        let path = item.path();
+        if item.file_type()?.is_dir() {
             collect_roms(&path, output)?;
         } else if platforms::profile_for_path(&path).is_some() {
             output.push(path);
@@ -359,7 +376,7 @@ fn platform_for(path: &Path) -> &'static str {
         .unwrap_or("unknown")
 }
 
-fn hash_bytes(bytes: &[u8]) -> String {
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
@@ -380,16 +397,32 @@ fn unescape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
     fn temp_dir() -> PathBuf {
         std::env::temp_dir().join(format!(
-            "retrobox-library-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            "retrobox-library-{}-{}",
+            std::process::id(),
+            rand::random::<u128>()
         ))
     }
+    #[test]
+    fn missing_scan_root_and_failed_favorite_write_are_recoverable() {
+        let root = temp_dir();
+        assert!(GameLibrary::try_collect_rom_paths(&root).is_err());
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("test.nes");
+        let mut bytes = b"NES\x1a".to_vec();
+        bytes.resize(16 + 16 * 1024, 0);
+        fs::write(&path, &bytes).unwrap();
+        let entry = GameLibrary::entry_from_bytes(&path, &bytes).unwrap();
+        assert_eq!(GameLibrary::build_entry(&path).unwrap(), entry);
+        let mut catalog = GameLibrary::open(root.join("index.tsv")).unwrap();
+        catalog.upsert_entry(entry.clone());
+        fs::create_dir(root.join("index.tsv")).unwrap();
+        assert!(catalog.toggle_favorite(&entry.id).is_err());
+        assert!(!catalog.entries()[0].favorite);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn scans_valid_nes_and_persists_index() {
         let root = temp_dir();

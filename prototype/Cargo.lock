@@ -4817,6 +4817,7 @@ dependencies = [
  "chrono",
  "cpal",
  "gilrs",
+ "i-slint-backend-testing",
  "image",
  "jni 0.21.1",
  "keyring",

@@ -351,8 +351,12 @@ impl MetadataQueue {
     }
 
     pub fn drain(&self) -> Vec<MetadataResult> {
+        self.drain_batch(usize::MAX)
+    }
+
+    pub fn drain_batch(&self, limit: usize) -> Vec<MetadataResult> {
         let receiver = self.receiver.lock().unwrap();
-        std::iter::from_fn(|| receiver.try_recv().ok()).collect()
+        std::iter::from_fn(|| receiver.try_recv().ok()).take(limit).collect()
     }
 }
 
