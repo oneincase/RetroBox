@@ -95,6 +95,20 @@ fn valid_psx_rom(rom: &[u8]) -> bool {
 }
 
 /// PSP：CSO 有 CISO 魔数，PBP 有 `\0PBP` 魔数，ISO 弱校验交给核心拒绝。
+/// 检测 PS1/PS2 光盘镜像：ISO9660 PVD（offset 0x8000）的
+/// system_identifier 以 "PLAYSTATION" 开头（PSP 镜像为 "PSP GAME"）。
+/// 读不出或特征不匹配返回 false。
+fn sniff_playstation_iso(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 0x8030];
+    if file.read_exact(&mut buf).is_err() {
+        return false;
+    }
+    &buf[0x8000..0x8005] == b"CD001" && buf[0x8008..0x8013].starts_with(b"PLAYSTATION")
+}
+
 fn valid_psp_rom(rom: &[u8]) -> bool {
     if looks_like_archive(rom) {
         return false;
@@ -515,6 +529,13 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
                 return Some(profile);
             }
         }
+        // PS1/PS2 光盘镜像（PVD system_identifier 以 "PLAYSTATION" 开头，
+        // PSP 镜像为 "PSP GAME"）不受支持：不兜底归 PSP——实测 PS2 镜像
+        // （生化危机4.iso）被误归 PSP 后传给 PPSSPP，核心拒绝加载并触发
+        // 上游 SEGV（2026-12-23 用户实测）。
+        if sniff_playstation_iso(path) {
+            return None;
+        }
     }
     // 光盘扩展名（cue/chd/ccd/toc/m3u）被多个光盘平台共享：先按盘内系统魔数消歧。
     if shared_disc_extension(&extension) {
@@ -774,6 +795,30 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert!(valid_gamecube_rom(&header));
         assert!(!valid_gamecube_rom(b"tiny"));
+    }
+
+    #[test]
+    fn playstation_iso_is_not_fallback_to_psp() {
+        // PS2 镜像（PVD system_id "PLAYSTATION…"，实测生化危机4.iso）：
+        // 不在支持平台内，不得兜底归 PSP——否则传给 PPSSPP 触发上游 SEGV
+        let dir = std::env::temp_dir().join(format!("retrobox-ps2-sniff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ps2 = vec![0u8; 0x8030];
+        ps2[0x8000..0x8005].copy_from_slice(b"CD001");
+        ps2[0x8008..0x8013].copy_from_slice(b"PLAYSTATION");
+        let ps2_path = dir.join("ps2game.iso");
+        std::fs::write(&ps2_path, &ps2).unwrap();
+        assert!(profile_for_path(&ps2_path).is_none(), "PS2 镜像不应识别为任何平台");
+
+        // PSP 镜像（system_id "PSP GAME"）：保持 PSP 归属
+        let mut psp = vec![0u8; 0x8030];
+        psp[0x8000..0x8005].copy_from_slice(b"CD001");
+        psp[0x8008..0x8010].copy_from_slice(b"PSP GAME");
+        let psp_path = dir.join("pspgame.iso");
+        std::fs::write(&psp_path, &psp).unwrap();
+        assert_eq!(profile_for_path(&psp_path).map(|p| p.id), Some("psp"));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
