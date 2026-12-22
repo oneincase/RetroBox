@@ -49,6 +49,29 @@ fn vk_result(code: ash::vk::Result) -> String {
     format!("{code:?}")
 }
 
+/// 计划 §12：`RETROBOX_VULKAN_VALIDATION=1` 时启用 Khronos validation layer。
+/// 返回要启用的 layer 名字（CString 由调用方持有到 create_instance 之后）。
+fn validation_layer() -> Option<&'static str> {
+    let on = std::env::var("RETROBOX_VULKAN_VALIDATION")
+        .map(|v| matches!(v.as_str(), "1" | "true" | "on" | "yes"))
+        .unwrap_or(false);
+    if on {
+        Some("VK_LAYER_KHRONOS_validation")
+    } else {
+        None
+    }
+}
+
+/// 构造要启用的 instance layer 名字（CString 数组，指针需存活到 create_instance）。
+fn validation_layer_ptrs() -> (Vec<std::ffi::CString>, Vec<*const std::ffi::c_char>) {
+    let cnames: Vec<std::ffi::CString> = validation_layer()
+        .into_iter()
+        .map(|n| std::ffi::CString::new(n).unwrap())
+        .collect();
+    let ptrs: Vec<*const std::ffi::c_char> = cnames.iter().map(|n| n.as_ptr()).collect();
+    (cnames, ptrs)
+}
+
 /// Vulkan 启动探测结果：可用于诊断日志，也可供设备选择复用。
 #[derive(Debug, Clone)]
 pub struct Probe {
@@ -109,10 +132,13 @@ pub fn probe() -> Result<Probe, FrontendError> {
     #[cfg(not(target_os = "macos"))]
     let flags = ash::vk::InstanceCreateFlags::empty();
 
+    let (_layer_names, layer_ptrs) = validation_layer_ptrs();
     let create_info = ash::vk::InstanceCreateInfo {
         p_application_info: &app_info,
         enabled_extension_count: extension_ptrs.len() as u32,
         pp_enabled_extension_names: extension_ptrs.as_ptr(),
+        enabled_layer_count: layer_ptrs.len() as u32,
+        pp_enabled_layer_names: layer_ptrs.as_ptr(),
         flags,
         ..Default::default()
     };
@@ -319,10 +345,13 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
     let flags = vulkan_platform::macos::INSTANCE_FLAGS;
     #[cfg(not(target_os = "macos"))]
     let flags = ash::vk::InstanceCreateFlags::empty();
+    let (_layer_names, layer_ptrs) = validation_layer_ptrs();
     let create_info = ash::vk::InstanceCreateInfo {
         p_application_info: &app_info,
         enabled_extension_count: enabled_ptrs.len() as u32,
         pp_enabled_extension_names: enabled_ptrs.as_ptr(),
+        enabled_layer_count: layer_ptrs.len() as u32,
+        pp_enabled_layer_names: layer_ptrs.as_ptr(),
         flags,
         ..Default::default()
     };
@@ -537,7 +566,18 @@ pub fn new_with_negotiation(
     if let Some(core_app) = core_app {
         let app = unsafe { &*core_app };
         if app.api_version != 0 {
-            app_info.api_version = app.api_version;
+            // libretro_vulkan.h：前端可以 bump apiVersion。PPSSPP 的 GetApplicationInfo
+            // 报 1.0.0，但它会调 1.1 才有的 vkGetPhysicalDeviceProperties2（validation
+            // 报 UNASSIGNED-API-Version-Violation）→ 至少 1.1。
+            let core_v = app.api_version;
+            let min = ash::vk::make_api_version(0, 1, 1, 0);
+            app_info.api_version = if ash::vk::api_version_major(core_v) < 1
+                || (ash::vk::api_version_major(core_v) == 1 && ash::vk::api_version_minor(core_v) < 1)
+            {
+                min
+            } else {
+                core_v
+            };
         }
     }
 
@@ -571,10 +611,13 @@ pub fn new_with_negotiation(
     let flags = vulkan_platform::macos::INSTANCE_FLAGS;
     #[cfg(not(target_os = "macos"))]
     let flags = ash::vk::InstanceCreateFlags::empty();
+    let (_layer_names, layer_ptrs) = validation_layer_ptrs();
     let create_info = ash::vk::InstanceCreateInfo {
         p_application_info: &app_info,
         enabled_extension_count: enabled_ptrs.len() as u32,
         pp_enabled_extension_names: enabled_ptrs.as_ptr(),
+        enabled_layer_count: layer_ptrs.len() as u32,
+        pp_enabled_layer_names: layer_ptrs.as_ptr(),
         flags,
         ..Default::default()
     };
@@ -1018,6 +1061,25 @@ fn reader_slot_in_flight(reader: &std::cell::RefCell<crate::vulkan_frame::FrameR
 
 impl Drop for VulkanFrontend {
     fn drop(&mut self) {
+        // validation 层会报「vkDestroyDevice: N leaked objects」——先释放回读
+        // 槽位（command pool / fence / staging buffer+memory）再销毁 device。
+        let device = &self.dev.device;
+        for slot in self.reader.borrow().slots.iter() {
+            unsafe {
+                if slot.staging_buffer != ash::vk::Buffer::null() {
+                    device.destroy_buffer(slot.staging_buffer, None);
+                }
+                if slot.staging_memory != ash::vk::DeviceMemory::null() {
+                    device.free_memory(slot.staging_memory, None);
+                }
+                if slot.fence != ash::vk::Fence::null() {
+                    device.destroy_fence(slot.fence, None);
+                }
+                if slot.command_pool != ash::vk::CommandPool::null() {
+                    device.destroy_command_pool(slot.command_pool, None);
+                }
+            }
+        }
         unsafe { self.dev.device.destroy_device(None) };
         unsafe { self.dev.instance.destroy_instance(None) };
     }

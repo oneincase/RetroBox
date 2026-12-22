@@ -35,6 +35,9 @@ pub const INSTANCE_EXTENSIONS: &[&str] = &[
     "VK_KHR_surface",
     "VK_EXT_metal_surface",
     "VK_KHR_portability_enumeration",
+    // validation 层发现：PPSSPP 的 create_device 会启用依赖它的 device 扩展
+    // (VK_KHR_present_id / VK_EXT_provoking_vertex)。启用它。
+    "VK_KHR_get_physical_device_properties2",
 ];
 
 /// 创建 instance 的 flag：portability enumeration 允许枚举未通过官方认证的
