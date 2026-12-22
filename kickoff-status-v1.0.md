@@ -6,6 +6,10 @@
 - **根因定位**：`retrobox-video::vulkan_frontend` 的帧回读在 UI tick 线程用 `dev.queue` 提交 `vkCmdCopyImageToBuffer`——而该队列正是交给 PPSSPP 的渲染队列，PPSSPP 内部渲染线程并发提交同一 VkQueue，违反 Vulkan 规范（create_device 仅创建 `queue_count: 1`），队列命令流竞争导致 steps 列表损坏。
 - **修复**：`create_device` 检查队列族容量，族内 ≥2 条 queue 时创建第二条专供 readback（Apple M5 族 0 满足）；仅一条 queue 的设备退化为共用并提示（保持旧行为）。readback 提交前 `queue_wait_idle` 主队列，同步核心渲染完成，消除 image 状态竞争窗口。协商回调构造点（核心自建设备/队列时）退化为共用并提示。
 - 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 99 通过 / 0 失败 / 30 忽略；修复后以 `RETROBOX_PSP_BACKEND=vulkan` 启动由用户实测战神（结果待用户确认后回写本条）。
+- **实机结果补充（用户裁决）**：PSP 软件渲染稳定但性能不可玩；Vulkan 路径在三种配置 + 两份独立构建（本地 hrydgard master 1ddfe7da、libretro CI 161d8cfd）上全部同栈 SEGV。队列隔离修复未消除崩溃——崩溃发生在 PPSSPP 初始化序列（readback 尚未参与），排除前端队列因素。
+- **上游定性**：崩溃栈与 PPSSPP issue #21055（hrydgard 维护的上游崩溃汇总，milestone 2.0）收录的 `VulkanQueueRunner::RunSteps` SEGV 完全一致，同 issue 中相关崩溃集中在战神系列重度使用的 framebuffer copy 路径，作者自述 "keeps coming back, I can't figure it out" 并承认需要补越界检查——**PPSSPP 上游已知未修复缺陷**，前端无法修复。构建源为 hrydgard master 滚动版（12-21 合并），v0.5.6 验收时用的是更早的 dylib。
+- **PPSSPP assets 修正**（附带发现）：用户数据目录中 assets 被装在 `PPSSPP/assets/` 子目录而核心在 `PPSSPP/` 根查找，已上移——compat.ini / ppge_atlas.zim 现可读取，PPGe 字体初始化成功。
+- **当前可用性**：PSP 默认软件渲染（稳定，性能上限低）；Vulkan 为实验路径，战神等 framebuffer copy 密集游戏会触发上游缺陷，等 PPSSPP 2.0 里程碑修复后更新 dylib 即可恢复（无需改前端代码）。
 
 ## v0.5.29 PSP 默认软件渲染的前端准入落实（实机回归修复，2026-12-23）
 
