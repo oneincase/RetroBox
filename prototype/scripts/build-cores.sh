@@ -17,7 +17,7 @@
 #   parallel-dc     make platform=osx arch=arm（注意是小写 arch=arm：Apple silicon）
 #   picodrive       make -f Makefile.libretro platform=osx ARCHFLAGS="-arch arm64"（需 submodule）
 #   dolphin         cmake -DLIBRETRO=ON（Dolphin 体量大；本项目用的是 buildbot 的 osx/arm64 预编译）
-#   3DS 无配方：libretro 官方已不再分发 Citra 核心，需自备 fork（见 CORES.md）
+#   3DS `citra-libretro`（Vulkan 实验路径）无自动配方；用 scripts/build-citra-vulkan.sh + scripts/citra-libretro-macos-vulkan.patch（见 kickoff v0.5.43）
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/cores-src"

@@ -107,9 +107,13 @@ pub fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, Str
     // 3DS（Citra libretro）：GL 前端已实现（GL 4.1 core），但 Citra 的 shader
     // 生成硬编码 #version 430 core（需 OpenGL 4.3），macOS OpenGL 上限 4.1 →
     // 核心断言 abort 整个进程（SIGTRAP，2026-12-23 实测）。前置拦截，避免崩。
-    if profile.id == "3ds" {
+    // 实验路径：RETROBOX_3DS_BACKEND=vulkan 时放行（Citra Vulkan → MoltenVK），
+    // 需要补丁版核心（见 3ds-macos-translation-plan-v1.0.md）；默认仍拦截。
+    if profile.id == "3ds" && !retrobox_emulator::libretro::three_ds_vulkan_requested() {
         return Err(
-            "3DS 暂不可用：Citra 核心的 shader 需要 OpenGL 4.3（GLSL 430），macOS 仅支持 OpenGL 4.1".into(),
+            "3DS 暂不可用：默认需要 OpenGL 4.3（GLSL 430），macOS 仅支持 OpenGL 4.1。\
+可设 RETROBOX_3DS_BACKEND=vulkan 走实验 Vulkan 路径（需补丁版 Citra 核心）"
+                .into(),
         );
     }
     let path = resolve_core_path_in(profile, &dev_core_dir())

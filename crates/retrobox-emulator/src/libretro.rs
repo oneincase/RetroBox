@@ -270,21 +270,38 @@ static CORE_OPTIONS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// 放行，保留实验路径。
 static HW_RENDER_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// libretro.h 的 hw context 类型（部分）。
+/// libretro.h 的 hw context 类型（与 libretro.h 的 enum retro_hw_context_type
+/// 一致：OPENGL_CORE=3、OPENGLES3=4——v0.5.43 前两者写反，见 kickoff）。
 const RETRO_HW_CONTEXT_OPENGL: u32 = 1;
 const RETRO_HW_CONTEXT_OPENGLES2: u32 = 2;
-const RETRO_HW_CONTEXT_OPENGLES3: u32 = 3;
-const RETRO_HW_CONTEXT_OPENGL_CORE: u32 = 4;
+const RETRO_HW_CONTEXT_OPENGL_CORE: u32 = 3;
+const RETRO_HW_CONTEXT_OPENGLES3: u32 = 4;
 
 /// 当前正在加载/运行的核心平台 id（GET_PREFERRED_HW_RENDER 按核心图形栈
 /// 应答：GL 系核心应答 OpenGL Core，Vulkan 系核心应答 Vulkan）。
 static CURRENT_PROFILE: Mutex<String> = Mutex::new(String::new());
 
+/// 3DS 实验路径（RETROBOX_3DS_BACKEND=vulkan）：让 Citra 走 Vulkan 渲染
+/// （MoltenVK），绕开 macOS OpenGL 4.1 对 GLSL 430 的限制。需补丁版
+/// citra_libretro.dylib（恢复 citra_graphics_api 选项 + 无 surface 的 swapchain）。
+/// 默认 false：沿用应用层前置拦截。
+static FORCE_VULKAN_3DS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 环境是否显式要求 3DS 走 Vulkan 实验路径。
+pub fn three_ds_vulkan_requested() -> bool {
+    std::env::var("RETROBOX_3DS_BACKEND")
+        .map(|v| v.trim().eq_ignore_ascii_case("vulkan"))
+        .unwrap_or(false)
+}
+
 fn hw_context_is_gl_profile() -> bool {
-    matches!(
-        CURRENT_PROFILE.lock().unwrap().as_str(),
-        "n64" | "3ds" | "ps1"
-    )
+    match CURRENT_PROFILE.lock().unwrap().as_str() {
+        // 3DS 实验路径下改答 Vulkan；默认仍按 GL 系核心应答。
+        "3ds" => !FORCE_VULKAN_3DS.load(std::sync::atomic::Ordering::Relaxed),
+        "n64" | "ps1" => true,
+        _ => false,
+    }
 }
 
 /// Vulkan hardware render 状态（阶段 2）：
@@ -436,6 +453,15 @@ fn seed_core_options(profile: &PlatformProfile) {
     // 每次 load 重置 hw render 准入：默认放行（各平台现状不变），PSP 分支
     // 按渲染模式收紧（见 HW_RENDER_ALLOWED 注释）。
     HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
+    FORCE_VULKAN_3DS.store(false, std::sync::atomic::Ordering::Relaxed);
+    if profile.id == "3ds" && three_ds_vulkan_requested() {
+        // 3DS 实验路径：加载前显式把 Citra 的图形 API 固定为 Vulkan（运行中
+        // 不热切换）。核心需要补丁版才能读到 citra_graphics_api 变量。
+        FORCE_VULKAN_3DS.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(value) = CString::new("Vulkan") {
+            map.insert("citra_graphics_api".to_owned(), value);
+        }
+    }
     if profile.id == "nds" {
         // melonDS 经 parked_unload 驻留核心，与 GL context 生命周期交互未
         // 验证；保持软件渲染（已实测稳定）。GL 系准入仅对 n64/3ds/ps1 开放。
@@ -680,6 +706,16 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
                     | RETRO_HW_CONTEXT_OPENGLES3
                     | RETRO_HW_CONTEXT_OPENGL_CORE
             );
+            if gl_requested && FORCE_VULKAN_3DS.load(std::sync::atomic::Ordering::Relaxed) {
+                // 3DS 实验路径只接受 Vulkan：核心若仍按 GL 请求（例如用了未打补丁
+                // 的核心，citra_graphics_api 被忽略），明确拒绝而不是伪装成 Vulkan。
+                eprintln!(
+                    "[vulkan] 3DS 实验路径拒绝 OpenGL 请求（context_type={}）：核心需要补丁版 citra_libretro.dylib",
+                    requested.context_type
+                );
+                *HW_RENDER.lock().unwrap() = None;
+                return false;
+            }
             if gl_requested {
                 // OpenGL 系核心（mupen64plus-next / Citra / PCSX enhanced）：
                 // 按 libretro 规范，前端必须**就地回填**核心传入的
@@ -1182,16 +1218,18 @@ impl LibretroCore {
             // 核心给了 context negotiation 接口时，按 libretro Vulkan 协商流程
             // 让核心的 create_device 回调建 device（PPSSPP 的 VulkanContext 由此建立）。
             let negotiation = hw_render_negotiation();
+            // 核心的 create_device 回调内部就可能 GET_HW_RENDER_INTERFACE（Citra
+            // 的 Vulkan swapchain 构造即取接口并调用回调）→ 先放开准入；
+            // new_with_negotiation 会在调用 create_device 之前把接口装进全局槽位。
+            *VULKAN_INTERFACE_READY.lock().unwrap() = true;
             match retrobox_video::vulkan_frontend::new_with_negotiation(0b1111, negotiation) {
-                Ok(frontend) => {
-                    retrobox_video::vulkan_frontend::install(frontend);
-                    *VULKAN_INTERFACE_READY.lock().unwrap() = true;
+                Ok(()) => {
                     if let Some(name) = retrobox_video::vulkan_frontend::installed_device_name() {
                         eprintln!("[vulkan] GPU Vulkan context ready on {name}");
                     }
                 }
                 Err(error) => {
-                    eprintln!("[vulkan] context 创建失败，回退软件渲染: {error}");
+                    eprintln!("[vulkan] context 创建失败: {error}");
                     clear_hw_render();
                     return Err(format!("Vulkan context 创建失败: {error}"));
                 }
@@ -1390,6 +1428,17 @@ mod frontend_tests {
     /// 这些测试共享 CORE_OPTIONS / HW_RENDER / CALLBACKS 等进程级全局状态，
     /// 并行跑会互相踩（seed_core_options 会清空整张 options 表）。串行化。
     static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// libretro.h 的 enum retro_hw_context_type ABI 数字（v0.5.43 前
+    /// OPENGL_CORE 与 OPENGLES3 写反过）。
+    #[test]
+    fn hw_context_enum_matches_libretro_abi() {
+        assert_eq!(RETRO_HW_CONTEXT_OPENGL, 1);
+        assert_eq!(RETRO_HW_CONTEXT_OPENGLES2, 2);
+        assert_eq!(RETRO_HW_CONTEXT_OPENGL_CORE, 3);
+        assert_eq!(RETRO_HW_CONTEXT_OPENGLES3, 4);
+        assert_eq!(retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN, 6);
+    }
 
     fn globals_guard() -> std::sync::MutexGuard<'static, ()> {
         GLOBALS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())

@@ -1,0 +1,174 @@
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+index d9bd3ff..fee6987 100644
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -129,7 +129,7 @@ void LibRetro::OnConfigureEnvironment() {
+     }
+ 
+     retro_variable values[] = {
+-        //{"citra_graphics_api", "Graphics API; Auto|Vulkan|OpenGL"},
++        {"citra_graphics_api", "Graphics API; Auto|Vulkan|OpenGL"},
+         {"citra_use_cpu_jit", "Enable CPU JIT; enabled|disabled"},
+         {"citra_cpu_scale", cpuScale.c_str()},
+         {"citra_use_shader_jit", "Enable shader JIT; enabled|disabled"},
+@@ -252,7 +252,7 @@ void UpdateSettings() {
+         Settings::values.cpu_clock_percentage = scale;
+     }
+ 
+-    auto graphicsApi = std::string("OpenGL");//LibRetro::FetchVariable("citra_graphics_api", "Auto");
++    auto graphicsApi = LibRetro::FetchVariable("citra_graphics_api", "Auto");
+     if (graphicsApi == "Auto") {
+         Settings::values.graphics_api = LibRetro::GetPrefferedHWRenderer();
+     } else if (graphicsApi == "Vulkan") {
+diff --git a/src/citra_libretro/vulkan/vk_swapchain.cpp b/src/citra_libretro/vulkan/vk_swapchain.cpp
+index 03e1c06..64952a2 100644
+--- a/src/citra_libretro/vulkan/vk_swapchain.cpp
++++ b/src/citra_libretro/vulkan/vk_swapchain.cpp
+@@ -195,6 +195,13 @@ void Swapchain::Present() {
+ }
+ 
+ void Swapchain::FindPresentFormat() {
++    // RetroBox（headless 前端）：create_device 传 VK_NULL_HANDLE surface。
++    // 没有窗口 surface 时不能调 surface 查询（MoltenVK 会失败），用固定格式。
++    if (!surface) {
++        surface_format.format = vk::Format::eR8G8B8A8Unorm;
++        surface_format.colorSpace = vk::ColorSpaceKHR::eSrgbNonlinear;
++        return;
++    }
+     const auto formats = instance.GetPhysicalDevice().getSurfaceFormatsKHR(surface);
+ 
+     // If there is a single undefined surface format, the device doesn't care, so we'll just use
+@@ -221,6 +228,10 @@ void Swapchain::FindPresentFormat() {
+ }
+ 
+ void Swapchain::SetPresentMode() {
++    if (!surface) {
++        present_mode = vk::PresentModeKHR::eFifo;
++        return;
++    }
+     const auto modes = instance.GetPhysicalDevice().getSurfacePresentModesKHR(surface);
+     const bool use_vsync = Settings::values.use_vsync_new.GetValue();
+     const auto find_mode = [&modes](vk::PresentModeKHR requested) {
+@@ -260,6 +271,15 @@ void Swapchain::SetPresentMode() {
+ }
+ 
+ void Swapchain::SetSurfaceProperties() {
++    if (!surface) {
++        // headless：没有 surface 能力可查，直接用窗口尺寸（image_count 会在
++        // SetupImages 里按前端 get_sync_index_mask 重算）。
++        extent = vk::Extent2D{width, height};
++        image_count = 3;
++        transform = vk::SurfaceTransformFlagBitsKHR::eIdentity;
++        composite_alpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
++        return;
++    }
+     const vk::SurfaceCapabilitiesKHR capabilities =
+         instance.GetPhysicalDevice().getSurfaceCapabilitiesKHR(surface);
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
+index a38a04b..c2f3093 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.cpp
++++ b/src/video_core/renderer_vulkan/vk_instance.cpp
+@@ -136,7 +136,10 @@ std::string GetReadableVersion(u32 version) {
+ } // Anonymous namespace
+ 
+ Instance::Instance(Core::TelemetrySession& telemetry, VkInstance vk_instance_, VkPhysicalDevice gpu)
+-    : instance{vk_instance_}, physical_device{gpu},
++    // libretro 路径：instance/device 由前端协商提供，但 SetMoltenVkConfig 仍要用
++    // library（vkGetMoltenVKConfigurationMVK 等）→ 必须同样 OpenLibrary()，否则
++    // library 是空 shared_ptr → library->GetSymbol 崩溃（2026-12-23 实测）。
++    : library{OpenLibrary()}, instance{vk_instance_}, physical_device{gpu},
+       properties{physical_device.getProperties()},
+       available_extensions{GetSupportedExtensions(physical_device)}
+ {
+@@ -187,6 +190,12 @@ Instance::Instance(Core::TelemetrySession& telemetry, Frontend::EmuWindow& windo
+ 
+ Instance::~Instance() {
+     vmaDestroyAllocator(allocator);
++    // RetroBox：libretro 路径的 VkInstance 由前端（协商）提供、VkDevice 也由前端
++    // 持有 ash handle —— 所有权都归前端，核心析构时不能销毁（否则核心先销毁前端
++    // 仍在用的 handle → 前端随后再销毁=双重释放；实测 ~Instance() 崩溃）。在
++    // 成员析构之前 release，成员值置空使其 unique 析构跳过 destroy。
++    (void)instance.release();
++    (void)device.release();
+ }
+ 
+ const FormatTraits& Instance::GetTraits(VideoCore::PixelFormat pixel_format) const {
+diff --git a/src/video_core/renderer_vulkan/vk_platform.cpp b/src/video_core/renderer_vulkan/vk_platform.cpp
+index 9bb6514..ff09a93 100644
+--- a/src/video_core/renderer_vulkan/vk_platform.cpp
++++ b/src/video_core/renderer_vulkan/vk_platform.cpp
+@@ -14,6 +14,7 @@
+ #define VK_USE_PLATFORM_XLIB_KHR
+ #endif
+ 
++#include <cstdlib>
+ #include <memory>
+ #include <vector>
+ #include <boost/container/static_vector.hpp>
+@@ -113,6 +114,26 @@ std::shared_ptr<Common::DynamicLibrary> OpenLibrary(
+         const std::string mvk_filename = Common::DynamicLibrary::GetLibraryName("MoltenVK");
+         void(library->Load(mvk_filename));
+     }
++    if (!library->IsLoaded()) {
++        // RetroBox：没有 DYLD_LIBRARY_PATH 时按名字 dlopen 找不到时，用绝对候选路径
++        // （与前端 vulkan_platform 的 search_paths 一致）；否则 library 句柄为空，
++        // SetMoltenVkConfig 里 dlsym(NULL,...) 会崩（2026-12-23 实测）。
++        if (const char* env = std::getenv("RETROBOX_VULKAN_LIBRARY")) {
++            if (env[0] != '\0') {
++                void(library->Load(env));
++            }
++        }
++        const char* candidates[] = {
++            "/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib",
++            "/opt/homebrew/lib/libMoltenVK.dylib",
++            "/usr/local/opt/molten-vk/lib/libMoltenVK.dylib",
++            "/usr/local/lib/libMoltenVK.dylib",
++            nullptr,
++        };
++        for (int i = 0; !library->IsLoaded() && candidates[i] != nullptr; ++i) {
++            void(library->Load(candidates[i]));
++        }
++    }
+ #else
+     std::string filename = Common::DynamicLibrary::GetLibraryName("vulkan", 1);
+     LOG_DEBUG(Render_Vulkan, "Trying Vulkan library: {}", filename);
+diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
+index 5d3c0ae..cd9b2f9 100644
+--- a/src/video_core/renderer_vulkan/vk_present_window.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
+@@ -420,7 +420,11 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
+         .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+         .dstAccessMask = vk::AccessFlagBits::eMemoryRead,
+         .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+-        .newLayout = vk::ImageLayout::ePresentSrcKHR,
++        // RetroBox：libretro 版 Swapchain 不走 vkQueuePresentKHR，image 不会进入
++        // PRESENT_SRC；必须保持与 retro_image.image_layout 声明一致（SHADER_READ_ONLY），
++        // 前端回读时按声明的旧布局做 barrier。若留 PRESENT_SRC，前端 barrier 的
++        // oldLayout 不匹配 → 读回全黑/设备错误（2026-12-23 实测）。
++        .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+         .image = swapchain_image,
+@@ -454,14 +458,17 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
+ 
+     cmdbuf.end();
+ 
+-    static constexpr std::array<vk::PipelineStageFlags, 2> wait_stage_masks = {
+-        vk::PipelineStageFlagBits::eColorAttachmentOutput,
++    // RetroBox：libretro 版 Swapchain（citra_libretro/vulkan/vk_swapchain.cpp）的
++    // AcquireNextImage 只是读前端 sync index，不会像 vkAcquireNextImageKHR 那样
++    // signal image_acquired 信号量；把 image_acquired 放进 wait 列表会让 GPU 提交
++    // 永远等不到信号 → MasterSemaphoreTimeline::Wait 死等（2026-12-23 实测）。
++    // 只等 scheduler 的 render_ready 即可。
++    static constexpr std::array<vk::PipelineStageFlags, 1> wait_stage_masks = {
+         vk::PipelineStageFlagBits::eAllGraphics,
+     };
+ 
+     const vk::Semaphore present_ready = swapchain.GetPresentReadySemaphore();
+-    const vk::Semaphore image_acquired = swapchain.GetImageAcquiredSemaphore();
+-    const std::array wait_semaphores = {image_acquired, frame->render_ready};
++    const std::array wait_semaphores = {frame->render_ready};
+ 
+     vk::SubmitInfo submit_info = {
+         .waitSemaphoreCount = static_cast<u32>(wait_semaphores.size()),

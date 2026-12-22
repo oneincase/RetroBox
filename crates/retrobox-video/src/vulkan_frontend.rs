@@ -582,13 +582,15 @@ pub fn readback_current(width: u32, height: u32) -> Option<crate::vulkan_frame::
 pub fn new_with_negotiation(
     sync_mask: u32,
     negotiation: Option<crate::vulkan_context::RetroHwRenderContextNegotiationInterfaceVulkan>,
-) -> Result<Box<VulkanFrontend>, FrontendError> {
+) -> Result<(), FrontendError> {
     let Some(negotiation) = negotiation else {
         // 无协商接口：回退到前端自建设备的普通路径。
-        return VulkanFrontend::new(sync_mask);
+        install(VulkanFrontend::new(sync_mask)?);
+        return Ok(());
     };
     let Some(create_device_cb) = negotiation.create_device else {
-        return VulkanFrontend::new(sync_mask);
+        install(VulkanFrontend::new(sync_mask)?);
+        return Ok(());
     };
 
     let loaded = vulkan_platform::load_vulkan_loader().map_err(FrontendError::from)?;
@@ -691,6 +693,21 @@ pub fn new_with_negotiation(
         });
     }
 
+    // ---- 早接接口 --------------------------------------------------------
+    // 核心的 create_device 回调内部就可能 GET_HW_RENDER_INTERFACE 并立即读接口
+    // （Citra：Vulkan 渲染器构造 → PresentWindow → Swapchain 构造函数缓存接口并
+    // 调 get_sync_index_mask）。所以先把一个「临时前端」（前端自建的 device 占位）
+    // 装入全局槽位，让接口指针在 create_device 期间就可用；成功后把协商得到的
+    // device/queue 换进**同一个** Box（地址不变，核心缓存的接口指针继续有效），
+    // 并销毁临时 device。注意不能给 ash::Device::load 传 null device —— 它会立刻
+    // 调 vkGetDeviceProcAddr(null) → MoltenVK 崩（2026-12-23 实测）。
+    let early_props = unsafe { instance.get_physical_device_properties(gpu) };
+    let early_name = early_props
+        .device_name_as_c_str()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "<unnamed>".to_owned());
+    install(build_frontend(create_device()?, sync_mask));
+
     let mut section = crate::vulkan_context::RetroVulkanContext::default();
     let ok = unsafe {
         create_device_cb(
@@ -707,6 +724,8 @@ pub fn new_with_negotiation(
         )
     };
     if !ok || section.device == ash::vk::Device::null() {
+        // 撤掉早装的半成品（Drop 不会 destroy instance —— ash Instance 无 Drop）。
+        let _ = take_frontend();
         unsafe { destroy_instance_if_available(&entry, &instance) };
         return Err(FrontendError {
             stage: "negotiation_create_device",
@@ -714,23 +733,51 @@ pub fn new_with_negotiation(
         });
     }
 
-    // 设备由协商回调创建：用 ash::Device::load 包住它（不重复创建）。
-    let device = unsafe { ash::Device::load(instance.fp_v1_0(), section.device) };
-
-    let frontend = build_frontend(
-        VulkanDevice {
-            instance,
-            entry,
-            physical_device: if section.gpu == ash::vk::PhysicalDevice::null() { gpu } else { section.gpu },
-            device,
-            queue: section.queue,
-            readback_queue: section.queue,
-            queue_family_index: section.queue_family_index,
-            device_name: String::new(),
-        },
-        sync_mask,
-    );
-    Ok(frontend)
+    // 设备由协商回调创建：用 ash::Device::load 包住它（不重复创建），换掉占位的
+    // 临时前端 device（同一个前端 Box，接口地址不变）。
+    {
+        let mut guard = FRONTEND.lock().unwrap();
+        let Some(frontend) = guard.0.as_mut() else {
+            unsafe { destroy_instance_if_available(&entry, &instance) };
+            return Err(FrontendError {
+                stage: "negotiation_create_device",
+                reason: "早装的前端对象丢失".to_owned(),
+            });
+        };
+        let negotiated_device = unsafe { ash::Device::load(instance.fp_v1_0(), section.device) };
+        let old_dev = std::mem::replace(
+            &mut frontend.dev,
+            VulkanDevice {
+                instance: instance.clone(),
+                entry: entry.clone(),
+                physical_device: if section.gpu == ash::vk::PhysicalDevice::null() {
+                    gpu
+                } else {
+                    section.gpu
+                },
+                device: negotiated_device,
+                queue: section.queue,
+                readback_queue: section.queue,
+                queue_family_index: section.queue_family_index,
+                device_name: early_name,
+            },
+        );
+        // 销毁占位用的临时 device/instance（ash 无 Drop，需手动）。
+        unsafe {
+            old_dev.device.destroy_device(None);
+            old_dev.instance.destroy_instance(None);
+        }
+        frontend.interface.instance = frontend.dev.instance.handle();
+        frontend.interface.gpu = frontend.dev.physical_device;
+        frontend.interface.device = section.device;
+        frontend.interface.queue = section.queue;
+        frontend.interface.queue_index = section.queue_family_index;
+        frontend.interface.get_device_proc_addr =
+            Some(frontend.dev.instance.fp_v1_0().get_device_proc_addr);
+        frontend.interface.get_instance_proc_addr =
+            Some(frontend.dev.entry.static_fn().get_instance_proc_addr);
+    }
+    Ok(())
 }
 
 fn build_frontend(dev: VulkanDevice, sync_mask: u32) -> Box<VulkanFrontend> {

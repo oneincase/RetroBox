@@ -1,5 +1,23 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.43 3DS Vulkan 转译实验路径（按 3ds-macos-translation-plan-v1.0 实施，2026-12-23）
+
+- **核心（cores-src/citra-libretro @ ffd1281b，源码不入库；补丁 prototype/scripts/citra-libretro-macos-vulkan.patch，构建脚本 prototype/scripts/build-citra-vulkan.sh）**：
+  - 恢复 `citra_graphics_api` 选项注册与读取（原硬编码 `std::string("OpenGL")`，注释掉了变量读取）；默认仍 Auto→按前端偏好。
+  - headless 前端：`surface == VK_NULL_HANDLE` 时 Swapchain 不走 `getSurfaceFormats/PresentModes/CapabilitiesKHR`（固定 RGBA8/Fifo/窗口尺寸）。
+  - libretro present 路径修复：`CopyToSwapchain` submit 只等 `frame->render_ready`（libretro 版 `AcquireNextImage` 不 signal `image_acquired` → 原 GPU 提交永远等不到，`MasterSemaphoreTimeline::Wait` 自旋）；post_barrier 的 newLayout 改 `eShaderReadOnlyOptimal` 与 `retro_image.image_layout` 声明一致（否则回读全黑）。
+  - `Vulkan::Instance` libretro 构造器：`library{OpenLibrary()}`（此前空 shared_ptr → `SetMoltenVkConfig` `dlsym(NULL)` 崩）；`OpenLibrary` 按名 dlopen 失败时按绝对候选路径找 MoltenVK（同前端 search_paths）；析构里 `release()` instance/device（所有权归前端 ash，避免双重销毁 SEGV）。
+  - 构建：cmake Ninja + `-DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DENABLE_OPT=OFF -DUSE_SYSTEM_MOLTENVK=ON`，嵌套子模块；dylib 装 platforms/macos（install_name_tool 改 `@loader_path/libMoltenVK.dylib` + ad-hoc 签名）。
+- **前端**：
+  - **libretro.h enum 修正**：`OPENGL_CORE=3` / `OPENGLES3=4`（此前写反）；补 ABI 数字断言测试。N64/PS1/GC 走 GL 分支的行为不变。
+  - **RETROBOX_3DS_BACKEND=vulkan 实验开关**：seed `citra_graphics_api=Vulkan`；`GET_PREFERRED_HW_RENDER` 答 Vulkan；3DS 实验路径下 GL 请求被拒（返回 false，不伪装 Vulkan）；`app_context::load_platform_core` 默认仍拦截 3DS，仅开关开启时放行（提示里给出开关）。
+  - **Vulkan 协商早接接口**：`new_with_negotiation` 改为自行安装；调 `create_device` 前先用前端自建 device 的“临时前端”装入全局槽位（接口指针/句柄稳定），成功后把协商 device/queue 换进同一 Box 并销毁临时设备（不能给 `ash::Device::load` 传 null：会立刻 `vkGetDeviceProcAddr(null)` → MoltenVK 崩）；`start_hw_render` 先置 `VULKAN_INTERFACE_READY`。否则 Citra 在 create_device 内的 Swapchain 构造取不到接口。
+- **验证**：
+  - headless probe（死或生 多重维度.cci）：load Ok → 300 帧（前 ~84 帧启动黑屏，之后 RGB 非零帧 ~225929 像素）→ 抓帧为 400×480 “Checking save data…” → unload Ok，exit 0。
+  - 实机（CUA）：`RETROBOX_3DS_BACKEND=vulkan` + 死或生 自动加载 → 窗口显示 400×480 “Activating StreetPass…”（Vulkan 在 GUI 生效）。
+  - `cargo test --workspace` 104 通过 / 0 失败 / 30 忽略。
+- **已知限制**：该游戏启动到 StreetPass/CEC 后模拟 CPU 出现 `unmapped Read32 … PC 0`（Citra 用户目录 nand/sdmc 的 CEC 存档缺失相关，属模拟层待查）；触摸/双屏规范 300 帧验收未做；Citra 许可（GPLv2+）发布前核对；默认 3DS 仍被拦截。
+
 ## v0.5.42 N64 黑屏修复（上游 GLideN64 macOS core profile 缺陷，2026-12-23）
 
 - **根因（上游 mupen64plus-libretro-nx PR #664 “Fix macOS build and GLideN64 black screen”，Davey-Hughes，未合并）**：GLideN64 `BufferedDrawer` 无条件 `enableVertexAttribArray(rectAttrib::barycoords, true)`，但只在 `_glinfo.coverage` 为真时 `glVertexAttribPointer` 给它设指针（双源混合被禁后 coverage 恒 false）→ 每次矩形绘制（含最终拷贝到前端 framebuffer 的那次）带一个“已启用但无 buffer”的 attribute → **Apple core profile 驱动拒绝，GL_INVALID_OPERATION（正是我们定位到的 0x502）** → 黑屏。此前定位到的 FBO/常量等缺陷都是真问题但不是最后瓶颈。
