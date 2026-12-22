@@ -167,13 +167,22 @@ pub fn create(
     version_major: u32,
     version_minor: u32,
 ) -> Result<Box<GlFrontend>, String> {
+    // 本机实测（2026-12-23）：Core profile（0x2000/0x4000）请求被 CGL 以
+    // kCGLBadAttribute(10000) 拒绝，仅 Legacy（GL 2.1）可用——按需降级。
     let profile = if core_profile { K_CGL_OGLP_3_2_CORE } else { K_CGL_OGLP_LEGACY };
-    let attribs: [u32; 3] = [K_CGL_PFA_OPENGL_PROFILE, profile, 0];
     let mut pix: CGLPixelFormatObj = std::ptr::null_mut();
     let mut npix: i32 = 0;
-    let err = unsafe { CGLChoosePixelFormat(attribs.as_ptr(), &mut pix, &mut npix) };
+    let attribs: [u32; 3] = [K_CGL_PFA_OPENGL_PROFILE, profile, 0];
+    let mut err = unsafe { CGLChoosePixelFormat(attribs.as_ptr(), &mut pix, &mut npix) };
     if err != 0 || pix.is_null() {
-        return Err(format!("CGLChoosePixelFormat 失败: {err}"));
+        eprintln!(
+            "[gl] CGL profile {profile:#x} 不可用（err={err}），降级 Legacy GL 2.1"
+        );
+        let fallback: [u32; 3] = [K_CGL_PFA_OPENGL_PROFILE, K_CGL_OGLP_LEGACY, 0];
+        err = unsafe { CGLChoosePixelFormat(fallback.as_ptr(), &mut pix, &mut npix) };
+        if err != 0 || pix.is_null() {
+            return Err(format!("CGLChoosePixelFormat 失败: {err}"));
+        }
     }
     let mut ctx: CGLContextObj = std::ptr::null_mut();
     let err = unsafe { CGLCreateContext(pix, std::ptr::null_mut(), &mut ctx) };

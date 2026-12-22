@@ -581,6 +581,45 @@ fn sniff_disc_magic(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// cue 的 TRACK 01 是否为 AUDIO（PCE-CD SuperCD 镜像的典型形态：
+/// 音频轨在前、数据轨在后；PS1 镜像首轨为 MODE1/2352 数据）。
+fn cue_first_track_is_audio(text: &str) -> bool {
+    let track = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("TRACK 01") || l.starts_with("TRACK 1 "));
+    track.is_some_and(|t| t.contains("AUDIO"))
+}
+
+/// 在文件前 `limit` 字节内分块搜索字节序列（控制内存；O(n) 短路比较）。
+fn file_contains(path: &Path, needle: &[u8], limit: u64) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let chunk_size = 1024 * 1024usize;
+    let mut pos: u64 = 0;
+    let mut carry: Vec<u8> = Vec::new();
+    while pos < limit {
+        let mut chunk = vec![0u8; chunk_size];
+        let n = match std::io::Read::read(&mut file, &mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        chunk.truncate(n);
+        let mut hay = std::mem::take(&mut carry);
+        hay.extend_from_slice(&chunk);
+        if hay.windows(needle.len()).any(|w| w == needle) {
+            return true;
+        }
+        // 保留跨块边界的尾部（needle 长度 - 1）
+        let keep = needle.len().saturating_sub(1).min(hay.len());
+        carry = hay.split_off(hay.len() - keep);
+        pos += n as u64;
+    }
+    false
+}
+
 fn sniff_disc_platform(path: &Path) -> Option<&'static str> {
     let ext = path
         .extension()
@@ -603,7 +642,18 @@ fn sniff_disc_platform(path: &Path) -> Option<&'static str> {
             let child = dir.join(file);
             let mut buf = [0u8; 4096];
             let n = std::fs::File::open(&child).ok()?.read(&mut buf).ok()?;
-            sniff_disc_magic(&buf[..n])
+            if let Some(id) = sniff_disc_magic(&buf[..n]) {
+                return Some(id);
+            }
+            // PCE-CD SuperCD 镜像无 ISO9660 PVD（首轨为音频，系统卡数据在盘
+            // 前部），特征为 "PC Engine CD-ROM SYSTEM" 字符串（实测 Ys IV，
+            // 2026-12-23）。此前此类 cue 兜底归 PS1，PCSX 拒绝加载。
+            if cue_first_track_is_audio(&text)
+                && file_contains(&child, b"PC Engine CD-ROM SYSTEM", 16 * 1024 * 1024)
+            {
+                return Some("pce");
+            }
+            None
         }
         "ccd" => {
             // CloneCD .ccd 文本里有 File= 指向 .img/.bin
@@ -818,6 +868,41 @@ mod tests {
         std::fs::write(&psp_path, &psp).unwrap();
         assert_eq!(profile_for_path(&psp_path).map(|p| p.id), Some("psp"));
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pce_cd_supercd_cue_identified_as_pce() {
+        let dir = std::env::temp_dir().join(format!("retrobox-pce-sniff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // bin：首部音频区（无 magic）+ 16MB 内含 PCE 系统卡特征
+        let mut bin = vec![0u8; 0x1000];
+        let marker_off = 0x80e080usize.min(16 * 1024 * 1024 - 64);
+        let mut bin2 = vec![0u8; marker_off + 64];
+        bin2[..bin.len()].copy_from_slice(&bin);
+        let marker = b"PC Engine CD-ROM SYSTEM";
+        bin2[marker_off..marker_off + marker.len()].copy_from_slice(marker);
+        let bin_path = dir.join("ys4.bin");
+        std::fs::write(&bin_path, &bin2).unwrap();
+        let cue = concat!(
+            r#"FILE "ys4.bin" WAVE"#,
+            "\n",
+            r#"  TRACK 01 AUDIO"#,
+            "\n",
+            r#"    INDEX 01 00:02:00"#,
+            "\n",
+            r#"  TRACK 02 MODE1/2352"#,
+            "\n",
+            r#"    INDEX 01 00:49:65"#,
+            "\n"
+        );
+        let cue_path = dir.join("ys4.cue");
+        std::fs::write(&cue_path, cue).unwrap();
+        assert_eq!(
+            sniff_disc_platform(&cue_path),
+            Some("pce"),
+            "PCE-CD SuperCD 镜像应识别为 pce"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
