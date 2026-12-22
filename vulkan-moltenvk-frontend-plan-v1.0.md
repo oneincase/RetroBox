@@ -392,7 +392,7 @@ RETROBOX_PSP_BACKEND
 - 软件回退原因
 - 设备丢失原因
 
-MoltenVK 二进制不直接提交到仓库。构建脚本负责复制，许可证随 `prototype/macos/THIRD_PARTY.md` 和 `ios/THIRD_PARTY.md` 维护。
+MoltenVK 二进制不直接提交到仓库。构建脚本负责复制，许可证随 `platforms/macos/THIRD_PARTY.md` 和 `ios/THIRD_PARTY.md` 维护。
 
 ## 13. 实施阶段与验收标准
 
@@ -586,7 +586,7 @@ Windows、Linux、Android：
 
 - `kickoff-status-v1.0.md`
 - `final-development-plan-v1.0.md` 第 7 节差距表
-- `prototype/macos/THIRD_PARTY.md`
+- `platforms/macos/THIRD_PARTY.md`
 - 新增的 `ios/THIRD_PARTY.md`
 - `prototype/README.md`
 

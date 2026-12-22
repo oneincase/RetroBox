@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 //! S 级平台多核心集成测试（EMU-004）。每个平台需要：
-//! - 核心 dylib：环境变量 RETROBOX_<P>_CORE，或 prototype/macos/ 下的默认核心
+//! - 核心 dylib：环境变量 RETROBOX_<P>_CORE，或 platforms/macos/ 下的默认核心
 //! - 合法 ROM：环境变量 RETROBOX_<P>_ROM（用户自备或开源 homebrew 测试 ROM）
 //! 未设置环境时保持 ignored，与 nes/nds_runtime 的门控模式一致。
 
@@ -33,7 +33,7 @@ fn run_platform_smoke(platform_id: &str, frames: usize) {
     let profile = profile_for(platform_id).expect("platform profile exists");
     let core_path = resolve_core_path(profile).unwrap_or_else(|| {
         panic!(
-            "core missing: set {} or place {} in prototype/macos",
+            "core missing: set {} or place {} in platforms/macos",
             profile.core_env_var, profile.default_core_file
         )
     });
@@ -93,49 +93,49 @@ fn run_platform_smoke(platform_id: &str, frames: usize) {
 }
 
 #[test]
-#[ignore = "requires RETROBOX_GB_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
+#[ignore = "requires RETROBOX_GB_ROM (e.g. open-source homebrew); core resolves from platforms/macos"]
 fn gambatte_boots_gb_and_round_trips_state() {
     run_platform_smoke("gb", 120);
 }
 
 #[test]
-#[ignore = "requires RETROBOX_GBA_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
+#[ignore = "requires RETROBOX_GBA_ROM (e.g. open-source homebrew); core resolves from platforms/macos"]
 fn mgba_boots_gba_and_round_trips_state() {
     run_platform_smoke("gba", 120);
 }
 
 #[test]
-#[ignore = "requires RETROBOX_SNES_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
+#[ignore = "requires RETROBOX_SNES_ROM (e.g. open-source homebrew); core resolves from platforms/macos"]
 fn snes9x_boots_snes_and_round_trips_state() {
     run_platform_smoke("snes", 120);
 }
 
 #[test]
-#[ignore = "requires RETROBOX_MD_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
+#[ignore = "requires RETROBOX_MD_ROM (e.g. open-source homebrew); core resolves from platforms/macos"]
 fn genesis_plus_gx_boots_megadrive_and_round_trips_state() {
     run_platform_smoke("megadrive", 120);
 }
 
 #[test]
-#[ignore = "requires RETROBOX_PCE_ROM (e.g. open-source homebrew); core resolves from prototype/macos"]
+#[ignore = "requires RETROBOX_PCE_ROM (e.g. open-source homebrew); core resolves from platforms/macos"]
 fn beetle_pce_boots_pce_and_round_trips_state() {
     run_platform_smoke("pce", 120);
 }
 
 #[test]
-#[ignore = "requires RETROBOX_ARCADE_ROM (MAME-named zip/7z owned by the user); core resolves from prototype/macos"]
+#[ignore = "requires RETROBOX_ARCADE_ROM (MAME-named zip/7z owned by the user); core resolves from platforms/macos"]
 fn fbneo_boots_arcade_and_round_trips_state() {
     run_platform_smoke("arcade", 180);
 }
 
 #[test]
-#[ignore = "requires RETROBOX_PS1_ROM (.cue/.chd owned by the user); core resolves from prototype/macos"]
+#[ignore = "requires RETROBOX_PS1_ROM (.cue/.chd owned by the user); core resolves from platforms/macos"]
 fn pcsx_rearmed_boots_ps1_and_round_trips_state() {
     run_platform_smoke("ps1", 120);
 }
 
 #[test]
-#[ignore = "requires RETROBOX_PSP_ROM (.iso/.cso/.pbp owned by the user) and PPSSPP assets in the BIOS dir; core resolves from prototype/macos"]
+#[ignore = "requires RETROBOX_PSP_ROM (.iso/.cso/.pbp owned by the user) and PPSSPP assets in the BIOS dir; core resolves from platforms/macos"]
 fn ppsspp_boots_psp_and_round_trips_state() {
     // Vulkan backend 下 PPSSPP 要走过 shader cache 后台编译（BootState::Booting），
     // 120 帧内到不了完整出图；600 帧足够完成启动并跑一段游戏帧（实测 529 帧出图）。

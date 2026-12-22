@@ -235,7 +235,7 @@ fn runtime_sim_thread_delivers_frames() {
 
 /// 新接入平台的核心能否被 LibretroCore::load 成功加载（扩展名与 profile 有交集）。
 #[test]
-#[ignore = "loads each new core dylib from prototype/macos (no ROM needed)"]
+#[ignore = "loads each new core dylib from platforms/macos (no ROM needed)"]
 fn new_platform_cores_load_and_match_profile_extensions() {
     for id in [
         "sms", "gg", "atari2600", "wonderswan", "ngp", "pcfx", "segacd", "32x", "saturn",

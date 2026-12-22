@@ -92,7 +92,7 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 - 核心选项默认值（采样率、跳帧等）由前端自动注册应答，无需手动配置。
 
 核心动态库由用户自行构建或提供，应用不内置 ROM，也不下载未经授权的游戏文件。
-核心路径解析顺序：环境变量 → 打包 App 的 `Resources/` → 开发仓 `prototype/macos/`。
+核心路径解析顺序：环境变量 → 打包 App 的 `Resources/` → 开发仓 `platforms/macos/`。
 
 ## 从源码构建核心
 
@@ -102,7 +102,7 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 ```
 
 脚本克隆上游仓库到仓库根目录 `cores-src/`（不入库），编译 macOS arm64 动态库并
-复制到 `prototype/macos/`。beetle_pce 构建时会自动修补捆绑 zlib 与新版 Xcode clang
+复制到 `platforms/macos/`。beetle_pce 构建时会自动修补捆绑 zlib 与新版 Xcode clang
 的 K&R/fdopen 兼容问题；mgba 使用 CMake `-DBUILD_LIBRETRO=ON` 构建。
 
 ## 启动真实核心
@@ -115,7 +115,7 @@ RETROBOX_GB_ROM=/path/to/owned-game.gb \
 cargo run
 ```
 
-只设置 `RETROBOX_<平台>_ROM` 而核心已在 `prototype/macos/` 或 App Resources 中时，
+只设置 `RETROBOX_<平台>_ROM` 而核心已在 `platforms/macos/` 或 App Resources 中时，
 无需设置核心环境变量。加载失败只显示状态信息，不再阻断应用启动。
 
 启动时应用按平台档案校验 ROM（NES iNES 魔数、GB 任天堂 logo，其余弱校验后交核心

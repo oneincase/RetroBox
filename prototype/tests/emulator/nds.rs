@@ -18,7 +18,7 @@ use platforms::{profile_for, resolve_core_path};
 use std::env;
 
 #[test]
-#[ignore = "requires RETROBOX_NDS_ROM pointing to a legal NDS file (core resolves from prototype/macos)"]
+#[ignore = "requires RETROBOX_NDS_ROM pointing to a legal NDS file (core resolves from platforms/macos)"]
 fn real_melonds_runs_video_audio_and_state() {
     let profile = profile_for("nds").unwrap();
     let core_path = resolve_core_path(profile).expect("set RETROBOX_NDS_CORE or bundle the core");

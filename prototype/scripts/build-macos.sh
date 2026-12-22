@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"          # prototype/
+WORKSPACE="$(cd "$ROOT/.." && pwd)"               # 仓库根（workspace target 所在）
 cd "$ROOT"
 cargo build --release
-APP="$ROOT/target/RetroBox.app"
+APP="$WORKSPACE/target/RetroBox.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/retrobox-prototype "$APP/Contents/MacOS/retrobox-prototype"
-cp macos/Info.plist "$APP/Contents/Info.plist"
-cp macos/RetroBox.entitlements "$APP/Contents/Resources/RetroBox.entitlements"
+cp "$WORKSPACE/target/release/retrobox-prototype" "$APP/Contents/MacOS/retrobox-prototype"
+cp "$WORKSPACE/platforms/macos/Info.plist" "$APP/Contents/Info.plist"
+cp "$WORKSPACE/platforms/macos/RetroBox.entitlements" "$APP/Contents/Resources/RetroBox.entitlements"
 # 打包全部平台核心：默认取 macos/ 下的预编译 dylib，可用 RETROBOX_<P>_CORE_SOURCE 覆盖。
 # 核心由 scripts/build-cores.sh 从上游源码编译（见 THIRD_PARTY.md 许可证清单）。
 CORES=(
@@ -39,7 +40,7 @@ for entry in "${CORES[@]}"; do
   platform="${entry%%:*}"
   dylib="${entry#*:}"
   override_var="RETROBOX_${platform}_CORE_SOURCE"
-  source_path="${!override_var:-$ROOT/macos/$dylib}"
+  source_path="${!override_var:-$WORKSPACE/platforms/macos/$dylib}"
   if [[ -f "$source_path" ]]; then
     cp "$source_path" "$APP/Contents/Resources/$dylib"
     chmod +x "$APP/Contents/Resources/$dylib"
@@ -47,11 +48,11 @@ for entry in "${CORES[@]}"; do
     echo "Warning: no bundled $platform core at $source_path. Set $override_var to include one." >&2
   fi
 done
-if [[ -d "$ROOT/macos/freebios" ]]; then
+if [[ -d "$WORKSPACE/platforms/macos/freebios" ]]; then
   mkdir -p "$APP/Contents/Resources/bios"
-  cp "$ROOT/macos/freebios/bios7.bin" "$APP/Contents/Resources/bios/bios7.bin"
-  cp "$ROOT/macos/freebios/bios9.bin" "$APP/Contents/Resources/bios/bios9.bin"
-  cp "$ROOT/macos/freebios/README.txt" "$APP/Contents/Resources/bios/README.txt"
+  cp "$WORKSPACE/platforms/macos/freebios/bios7.bin" "$APP/Contents/Resources/bios/bios7.bin"
+  cp "$WORKSPACE/platforms/macos/freebios/bios9.bin" "$APP/Contents/Resources/bios/bios9.bin"
+  cp "$WORKSPACE/platforms/macos/freebios/README.txt" "$APP/Contents/Resources/bios/README.txt"
 fi
 chmod +x "$APP/Contents/MacOS/retrobox-prototype"
 echo "Built $APP"

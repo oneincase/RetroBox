@@ -1,7 +1,7 @@
 #!/bin/bash
 # 从 libretro 上游源码编译 S 级平台核心（macOS arm64）。
 # 用法：scripts/build-cores.sh [核心名...]（默认全部）
-# 产物放入 prototype/macos/（该目录已被 .gitignore 排除，不入库）。
+# 产物放入 platforms/macos/（*.dylib 已被 .gitignore 排除，不入库）。
 # 源码克隆到仓库根目录 cores-src/（同样不入库）。
 #
 # 各核心构建方式：
@@ -21,7 +21,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/cores-src"
-OUT="$ROOT/prototype/macos"
+OUT="$ROOT/../platforms/macos"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 mkdir -p "$SRC" "$OUT"
 

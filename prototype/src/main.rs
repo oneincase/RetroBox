@@ -575,7 +575,7 @@ fn default_data_dir() -> PathBuf {
 }
 
 /// 惰性核心加载器：按平台档案解析核心路径（环境变量 → App Resources → 开发仓
-/// prototype/macos/），首次用到该平台时才加载，缺失不再阻断启动。
+/// platforms/macos/），首次用到该平台时才加载，缺失不再阻断启动。
 fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, String> {
     let path = platforms::resolve_core_path(profile)
         .ok_or_else(|| format!("core dylib not found: {}", profile.default_core_file))?;
@@ -583,7 +583,7 @@ fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, String>
 }
 
 fn seed_bundled_bios(destination: &std::path::Path) {
-    // 源优先级：打包 App 的 Resources/bios → 开发仓 prototype/macos/freebios
+    // 源优先级：打包 App 的 Resources/bios → 开发仓 platforms/macos/freebios
     // （cargo run 没有 Resources 目录，此前开发模式永远不播种，NDS 无法启动）
     let mut source = None;
     if let Ok(executable) = env::current_exe() {
@@ -598,7 +598,9 @@ fn seed_bundled_bios(destination: &std::path::Path) {
         }
     }
     let source =
-        source.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("macos/freebios"));
+        source.unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../platforms/macos/freebios")
+        });
     for name in ["bios7.bin", "bios9.bin", "README.txt"] {
         let from = source.join(name);
         let to = destination.join(name);

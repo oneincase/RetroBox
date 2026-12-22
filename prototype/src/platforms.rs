@@ -5,21 +5,21 @@
 //! `#[path = "../src/platforms.rs"] mod platforms;` 继续按原模块名引用。
 //!
 //! `resolve_core_path` 依赖 `env!("CARGO_MANIFEST_DIR")` 定位开发仓的
-//! `prototype/macos/` 核心目录，属于平台基础设施而非领域数据，因此保留
+//! 开发仓 `platforms/macos/` 核心目录，属于平台基础设施而非领域数据，因此保留
 //! 在 prototype crate；后续随平台适配层迁往 `retrobox-platform`。
 
 pub use retrobox_domain::platform::*;
 
 use std::path::{Path, PathBuf};
 
-/// 核心动态库解析顺序：环境变量 → 打包 App 的 Resources/ → 开发仓的 prototype/macos/。
+/// 核心动态库解析顺序：环境变量 → 打包 App 的 Resources/ → 开发仓的 platforms/macos/。
 /// 纯逻辑在 `retrobox_domain::platform::resolve_core_path_in`；本包装以
 /// `env!("CARGO_MANIFEST_DIR")` 锚定 prototype 的开发核心目录（shim 与
 /// `#[path]` 集成测试的语义与迁移前一致）。
 pub fn resolve_core_path(profile: &PlatformProfile) -> Option<PathBuf> {
     retrobox_domain::platform::resolve_core_path_in(
         profile,
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("macos"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../platforms/macos"),
     )
 }
 
@@ -37,9 +37,9 @@ mod tests {
             PathBuf::from("/tmp/override-core.dylib")
         );
         std::env::remove_var(profile.core_env_var);
-        // 开发仓回退：prototype/macos/ 下存在捆绑核心时可用
+        // 开发仓回退：platforms/macos/ 下存在捆绑核心时可用
         let dev = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("macos")
+            .join("../platforms/macos")
             .join(profile.default_core_file);
         if dev.exists() {
             assert_eq!(resolve_core_path(profile).unwrap(), dev);

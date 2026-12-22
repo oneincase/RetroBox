@@ -1,5 +1,13 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.24 平台资源目录分离：prototype/macos、android → platforms/（阶段 E 完成，2026-12-22）
+
+- `prototype/macos/`（打包资源 + 开源 freebios + 20 个本地构建 dylib）与 `prototype/android/`（自包含 gradle Keystore 桥工程）git mv 至 `platforms/`；dylib 继续由全局 `*.dylib` 规则排除，freebios 随 git mv 保持入库。
+- 代码锚点同步（4 处）：prototype shim `resolve_core_path` 与 main.rs freebios 播种改指 `CARGO_MANIFEST_DIR/../platforms/macos`；retrobox-emulator core_process 改指 `../../platforms/macos`；`retrobox_domain::platform` 文档注释保留历史来源说明。
+- 脚本修复：`build-cores.sh` 产物目录改 `platforms/macos`；`build-macos.sh` 除目录引用外，**顺带修复 workspace 迁移遗漏**——target 已移至仓库根，脚本改用 `$WORKSPACE/target/release/...`（此前该脚本在 workspace 下会找不到二进制）。
+- 文档同步：AGENTS.md（freebios 入库边界 + 文档对应表）、CORES.md、根 README、vulkan-moltenvk 计划的路径引用；测试注释与断言文案同步。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 96 通过 / 0 失败 / 30 忽略，与上一提交逐目标一致；`core_resolution_prefers_env_over_bundled` 单测在新锚点下确认 dylib 可解析。打包脚本改动以静态审查为准（完整 .app 打包验证待 release 构建时执行）。
+
 ## v0.5.23 集成测试按能力归档（阶段 E 第一步，2026-12-22）
 
 - `prototype/tests/` 平铺 10 个集成测试按能力归入子目录：`library/catalog.rs`、`emulator/{nes,nds,multicore,smoke,vulkan,launch_probe}.rs`、`platform/{macos_keychain,android_credentials}.rs`、`ui/app_context.rs`（git mv 保留历史）。

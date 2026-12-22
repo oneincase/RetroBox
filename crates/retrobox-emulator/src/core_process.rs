@@ -178,9 +178,9 @@ pub fn worker() -> io::Result<()> {
         .map_err(io::Error::other)?;
     let profile = platforms::profile_for("nds").unwrap();
     // 开发目录锚点：本 crate 位于 workspace 的 crates/ 下，向上两级回到
-    // 仓库根再进 prototype/macos，与迁移前 env!(CARGO_MANIFEST_DIR)/macos
-    // 解析到同一目录；打包运行走上面的 Resources 分支，不依赖此回退。
-    let dev_core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prototype/macos");
+    // 仓库根再进 platforms/macos（平台资源目录，阶段 E 自 prototype/macos
+    // 迁入）；打包运行走上面的 Resources 分支，不依赖此回退。
+    let dev_core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../platforms/macos");
     let path = retrobox_domain::platform::resolve_core_path_in(profile, &dev_core_dir)
         .ok_or_else(invalid)?;
     // 无论正常退出还是协议错误都不能走不安全的卸卡/析构路径。

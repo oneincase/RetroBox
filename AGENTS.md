@@ -34,7 +34,7 @@ Rust + Slint 跨平台复古游戏模拟器。可运行基线在 `prototype/`，
 
 - 任何 ROM、商业 BIOS、真实密钥、配对码、密码、令牌
 - 构建产物：`target/`、`*.dmg`、`*.dylib`（已由 `.gitignore` 排除，不要用 `-f` 强制添加）
-- 允许入库的二进制仅限：界面原型设计图（`ui-prototype-*.png`）与 `prototype/macos/freebios/`（开源 BIOS，许可文本随附同目录）
+- 允许入库的二进制仅限：界面原型设计图（`ui-prototype-*.png`）与 `platforms/macos/freebios/`（开源 BIOS，许可文本随附同目录）
 
 ## UI 线程纪律（硬性红线）
 
@@ -63,7 +63,7 @@ Slint 的 UI 线程只允许：属性读写、轻量逻辑、单条 UI 更新。
 | backlog 任务完成 | `final-development-backlog-v1.0.md`（`.md` 与 `.csv` 两个版本同步改） |
 | 同步/安全行为变化 | `sync-design-v1.0.md` 的已实现章节 |
 | 界面结构变化 | `slint-component-spec-v0.2.md` / `ui-audit-and-optimization-v0.2.md` |
-| 核心接入或许可变化 | `prototype/NES_CORE.md` / `prototype/macos/THIRD_PARTY.md` |
+| 核心接入或许可变化 | `prototype/NES_CORE.md` / `platforms/macos/THIRD_PARTY.md` |
 
 ### 文档版本纪律
 
