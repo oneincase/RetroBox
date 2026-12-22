@@ -4864,7 +4864,6 @@ dependencies = [
  "chrono",
  "i-slint-backend-testing",
  "image",
- "pollster",
  "rand 0.8.8",
  "retrobox-domain",
  "retrobox-emulator",
@@ -4878,7 +4877,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "slint",
- "wgpu 0.20.1",
 ]
 
 [[package]]
@@ -4914,6 +4912,10 @@ name = "retrobox-video"
 version = "0.1.0"
 dependencies = [
  "ash 0.38.0+1.3.281",
+ "pollster",
+ "serde",
+ "serde_json",
+ "wgpu 0.20.1",
 ]
 
 [[package]]

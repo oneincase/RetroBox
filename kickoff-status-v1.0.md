@@ -1,5 +1,14 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.26 graphics 拆分：显示管线核心迁 retrobox-video，UI 胶水实现留应用层（阶段 D，2026-12-22）
+
+- 按依赖边界切分原 `prototype/src/graphics.rs`（480 行）：
+  - **retrobox-video::graphics**（UI 无关核心，代码逐行保留）：`Options`/`Profiles`（画面配置模型与分层优先级）、`viewport`（几何视口）、`Job`/`Output`（滤镜任务）、`test_card`、`gpu`（wgpu compute + CPU 同式回退 worker，`display.wgsl` 随迁）；新增 `spawn_worker()`/`cpu_render()` 库 API。可见性提升为库 API，逻辑零改动；3 个配置/几何测试 + 5 个滤镜测试随迁。
+  - **prototype/src/graphics.rs**（465→约 240 行 UI 胶水）：`Display`/`bind`（面板回调）、每 tick `update`（属性写入 + 队列出队，UI 线程纪律不变）、`image_from_rgba`。`Display::new` 改用 `graphics::spawn_worker()`。
+- prototype 移除 wgpu/pollster 依赖（计算核心已随迁）；serde/serde_json 保留（配置读写仍在 bind）。
+- 依赖方向达成：video crate（ash/serde/wgpu/pollster）不依赖 Slint；应用层只消费管线 API 并做 Slint 呈现。`VideoSurface` 的完整管线接线（替代 show() 直发路径）待后续增量，本提交先完成结构迁移。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 96 通过 / 0 失败 / 30 忽略，总数不变——8 个管线测试（7 通过 + 1 忽略）从主二进制**纯迁移**到 retrobox-video（bin 15/2→8/1，video 12/1→20/2），无去重项；ui_tests 的 render_for_test 验收路径（经 cpu_render）全部通过。
+
 ## v0.5.25 ARC-002/003 稳定接口落地：emulator 移除 slint/rfd 过渡依赖（2026-12-22）
 
 - 按 ARC-003 交付三端口定义（均不依赖 Slint 具体类型）：

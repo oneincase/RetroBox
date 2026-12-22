@@ -6,6 +6,7 @@
 //! （`vulkan_platform` 原计划放 retrobox-platform，因与前端生命周期强耦合
 //! 先留在本 crate，见 kickoff-status v0.5.20）。
 
+pub mod graphics;
 pub mod surface;
 pub mod vulkan_context;
 

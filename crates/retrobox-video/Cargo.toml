@@ -7,3 +7,8 @@ license = "GPL-3.0"
 [dependencies]
 # Vulkan ABI 结构与 loader（ash 绑定）
 ash = "0.38"
+# 显示管线核心（阶段 D 自 prototype 切分）：配置序列化与 wgpu compute 滤镜
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wgpu = "0.20"
+pollster = "0.3"
