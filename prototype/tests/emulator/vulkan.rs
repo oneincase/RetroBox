@@ -215,7 +215,7 @@ fn stage4_ui_thread_never_runs_retro_run_sync() {
     let mut max_tick = std::time::Duration::ZERO;
     for _ in 0..4000 {
         let t0 = std::time::Instant::now();
-        let got = rt.tick().unwrap();
+        let got = rt.tick_frame().unwrap();
         let dt = t0.elapsed();
         if dt > max_tick { max_tick = dt; }
         if got.is_some() { rendered += 1; }
@@ -267,7 +267,7 @@ fn stage4_soak_10min_stability() {
     let mut last_log = std::time::Instant::now();
     while start.elapsed() < total {
         let t0 = std::time::Instant::now();
-        let got = rt.tick().unwrap();
+        let got = rt.tick_frame().unwrap();
         let dt = t0.elapsed();
         max_tick = max_tick.max(dt);
         tick_count += 1;

@@ -4,18 +4,11 @@ use crate::libretro::{LibretroCore, PixelFormat, VideoFrame};
 use retrobox_domain::platform as platforms;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use gilrs::{Button, EventType, Gilrs};
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{
     collections::{HashMap, VecDeque},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
 };
-
-pub fn image_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Image {
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
-    pixels.make_mut_bytes().copy_from_slice(rgba);
-    Image::from_rgba8(pixels)
-}
 
 /// 把核心帧转换为 RGBA 并按 SET_ROTATION 转正，返回（像素, 宽, 高）。
 /// 竖屏街机游戏（CPS1 射击等）在核心内部横躺渲染，旋转值逐帧跟随核心报告。
@@ -473,11 +466,8 @@ fn button_bit(button: Button) -> u16 {
     }
 }
 
-pub fn choose_rom() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .add_filter("Supported ROM", platforms::SUPPORTED_EXTENSIONS)
-        .pick_file()
-}
+// choose_rom（rfd 文件对话框）已迁至应用层 prototype/src/main.rs——
+// 文件选择是应用交互关切，不属于运行时（阶段 D 拆分，ARC-003）。
 
 /// Prepare a ROM for environment-variable boot without eagerly loading large images.
 fn read_launch_bytes(path: &Path) -> Result<Vec<u8>, String> {
@@ -733,8 +723,15 @@ impl Runtime {
         }
     }
 
-    pub fn tick(&mut self) -> Result<Option<Image>, String> {
-        Ok(self.tick_raw()?.map(|(rgba,w,h)| image_from_rgba(w,h,&rgba)))
+    /// 稳定接口出口（ARC-003）：返回 RGBA 呈现帧，Slint 转换由应用层完成。
+    /// （`retrobox_video::VideoFrame` 全限定引用，避免与本 crate 的
+    /// `libretro::VideoFrame` 原始核心帧混淆。）
+    pub fn tick_frame(&mut self) -> Result<Option<retrobox_video::VideoFrame>, String> {
+        Ok(self.tick_raw()?.map(|(rgba, w, h)| retrobox_video::VideoFrame {
+            width: w,
+            height: h,
+            rgba,
+        }))
     }
 
     /// 阶段 4：UI 线程的每 tick 入口。

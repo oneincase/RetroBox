@@ -4831,8 +4831,6 @@ dependencies = [
  "libloading 0.8.9",
  "retrobox-domain",
  "retrobox-video",
- "rfd",
- "slint",
 ]
 
 [[package]]

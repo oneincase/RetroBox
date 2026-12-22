@@ -47,7 +47,7 @@ fn runtime_smoke_dumps_frames_for_provided_platforms() {
 
         let mut rendered = 0;
         for _ in 0..120 {
-            if rt.tick().unwrap().is_some() {
+            if rt.tick_frame().unwrap().is_some() {
                 rendered += 1;
             }
         }
@@ -199,7 +199,7 @@ fn runtime_sim_thread_delivers_frames() {
         // 给 sim 线程一些时间（它是 paced 的）
         for _ in 0..2400 {
             let t0 = std::time::Instant::now();
-            let got = rt.tick().unwrap();
+            let got = rt.tick_frame().unwrap();
             let dt = t0.elapsed();
             if dt > max_tick {
                 max_tick = dt;

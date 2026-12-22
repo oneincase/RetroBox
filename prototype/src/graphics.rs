@@ -1,4 +1,14 @@
 //! Common display path for local software frames and the NDS worker.
+
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+
+/// RGBA → Slint 图像（应用层转换；运行时已改交 `retrobox_video::VideoFrame`，
+/// 见 runtime::tick_frame，ARC-003）。
+fn image_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Image {
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+    pixels.make_mut_bytes().copy_from_slice(rgba);
+    Image::from_rgba8(pixels)
+}
 use super::*;
 use std::{collections::BTreeMap,sync::mpsc};
 use serde::{Deserialize,Serialize};
@@ -194,7 +204,7 @@ impl Display{
 
     /// 把一帧（原始缓冲或处理结果）发布到界面：图像 + 目标尺寸 + 采样模式。
     fn show(&self,ui:&AppWindow,rgba:&[u8],bw:u32,bh:u32,dw:u32,dh:u32,linear:bool){
-        ui.set_game_frame(runtime::image_from_rgba(bw,bh,rgba));
+        ui.set_game_frame(image_from_rgba(bw,bh,rgba));
         ui.set_display_w(dw as f32);
         ui.set_display_h(dh as f32);
         ui.set_gfx_nearest(!linear);

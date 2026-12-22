@@ -1,5 +1,17 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.25 ARC-002/003 稳定接口落地：emulator 移除 slint/rfd 过渡依赖（2026-12-22）
+
+- 按 ARC-003 交付三端口定义（均不依赖 Slint 具体类型）：
+  - `retrobox-video::surface`：`VideoFrame`（RGBA8 呈现帧）、`VideoError`、`trait VideoSurface::submit_frame`；类型在 crate 根重导出。
+  - `retrobox-domain::input`：`InputSnapshot`/`TouchPoint` + `trait InputBackend::poll`（计划领域层 sketch 的 input.rs）。
+  - `retrobox-platform::audio`：`AudioError` + `trait AudioSink::push_samples`。
+- `Runtime` 新增 `tick_frame() -> Result<Option<retrobox_video::VideoFrame>, String>`（与既有 `tick_raw` 裸元组并存；全限定类型名避免与 `libretro::VideoFrame` 原始核心帧混淆）；删除无调用方的 slint 版 `tick()`。
+- `image_from_rgba`（RGBA→Slint 图像）迁至应用层 `prototype/src/graphics.rs`；`choose_rom`（rfd 对话框）迁至 `prototype/src/main.rs`——文件选择是应用交互关切，不属于运行时。
+- **retrobox-emulator 移除 slint/rfd 过渡依赖**（v0.5.21 记录的两项过渡清零）；runtime_smoke/vulkan 验收测试的 4 处 `rt.tick()` 调用点改 `tick_frame()`。
+- `InputBackend` 暂由运行时的 `InputPoller` 保留具体实现（其触摸状态由 `tick_raw` 单独消费，trait 化会改变消费顺序），接线随平台适配层拆分统一处理；`VideoSurface` 的管线侧实现随 graphics 解耦（下一提交）落地。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 96 通过 / 0 失败 / 30 忽略，与上一提交逐目标一致。
+
 ## v0.5.24 平台资源目录分离：prototype/macos、android → platforms/（阶段 E 完成，2026-12-22）
 
 - `prototype/macos/`（打包资源 + 开源 freebios + 20 个本地构建 dylib）与 `prototype/android/`（自包含 gradle Keystore 桥工程）git mv 至 `platforms/`；dylib 继续由全局 `*.dylib` 规则排除，freebios 随 git mv 保持入库。

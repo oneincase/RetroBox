@@ -10,8 +10,5 @@ retrobox-video = { path = "../retrobox-video" }
 libloading = "0.8"
 cpal = "0.15"
 gilrs = "0.10"
-# 过渡依赖：runtime.rs 的帧输出仍直接构造 slint::Image/Rgba8Pixel，
-# 待 VideoSurface 稳定接口（ARC-003）落地后移除，见 kickoff-status v0.5.21。
-slint = "1.13"
-# 过渡依赖：runtime::choose_rom 的 ROM 文件对话框
-rfd = "0.14"
+# slint/rfd 过渡依赖已移除（ARC-003：帧经 retrobox_video::VideoFrame 交
+# 应用层转换，choose_rom 回归应用层），见 kickoff-status v0.5.25。

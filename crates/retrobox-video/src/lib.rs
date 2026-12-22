@@ -6,7 +6,11 @@
 //! （`vulkan_platform` 原计划放 retrobox-platform，因与前端生命周期强耦合
 //! 先留在本 crate，见 kickoff-status v0.5.20）。
 
+pub mod surface;
 pub mod vulkan_context;
+
+// 稳定接口类型在 crate 根重导出（ARC-003）：retrobox_video::VideoFrame 等。
+pub use surface::{VideoError, VideoFrame, VideoSurface};
 pub mod vulkan_frame;
 pub mod vulkan_frontend;
 pub mod vulkan_platform;

@@ -5,5 +5,6 @@
 //! 平台相关代码按 `macos/`、`android/` 等子模块组织。
 
 pub mod android;
+pub mod audio;
 pub mod bios;
 pub mod credentials;

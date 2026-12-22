@@ -24,8 +24,8 @@ use credentials::{default_store, CredentialStore, NativeCredentialStore};
 use library::GameLibrary;
 use libretro::{set_system_directory, LibretroCore};
 use metadata::{MetadataQueue, MetadataResult};
-use platforms::{PlatformProfile, PROFILES};
-use runtime::{choose_rom, Runtime};
+use platforms::{PlatformProfile, PROFILES, SUPPORTED_EXTENSIONS};
+use runtime::Runtime;
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
@@ -60,6 +60,13 @@ fn launch_error_text(error: &str) -> String {
 
 fn status_name(status: SyncStatus) -> SharedString {
     status.as_str().into()
+}
+
+/// ROM 文件选择对话框（应用交互关切；rfd 不进入运行时 crate，阶段 D/ARC-003）。
+fn choose_rom() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("Supported ROM", SUPPORTED_EXTENSIONS)
+        .pick_file()
 }
 
 fn display_game_title(path: impl AsRef<std::path::Path>) -> String {

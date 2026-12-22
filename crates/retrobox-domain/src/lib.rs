@@ -6,5 +6,6 @@
 //! - 对外接口优先使用明确的数据结构，不暴露内部实现。
 
 pub mod credentials;
+pub mod input;
 pub mod platform;
 pub mod save;
