@@ -1,0 +1,35 @@
+import { Theme } from "../theme.slint";
+
+export component Icon inherits Rectangle {
+    in property <string> name;
+    in property <color> ink: Theme.text-primary;
+    width: 24px; height: 24px;
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.ink; stroke-width: root.width * 0.083;
+        stroke-line-cap: round;
+        commands: root.name == "search" ? "M16 16L22 22 M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10"
+          : root.name == "back" ? "M21 12H3M12 3L3 12L12 21"
+          : root.name == "network" ? "M9 2H15V7H9Z M12 7V12M5 17V12H19V17 M2 17H8V22H2Z M16 17H22V22H16Z"
+          : root.name == "chip" ? "M5 5H19V19H5Z M9 9H15V15H9Z M8 2V5M12 2V5M16 2V5 M2 8H5M2 12H5M2 16H5 M19 8H22M19 12H22M19 16H22 M8 19V22M12 19V22M16 19V22"
+          : root.name == "gear" ? "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12 M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12 M12 0V4M12 20V24M0 12H4M20 12H24M3 3L6 6M18 18L21 21M3 21L6 18M18 6L21 3"
+          : root.name == "cloud" ? "M6 19C0 19 0 10 6 10C7 2 18 2 19 10C25 11 24 19 19 19Z M9 13L11 15L16 10"
+          : root.name == "folder" ? "M2 6Q2 4 4 4H9L12 7H20Q22 7 22 9V18Q22 20 20 20H4Q2 20 2 18Z M2 10H22"
+          : root.name == "ARCADE" ? "M5 2H19L18 14L20 19H4L6 14Z M8 6H16V12H8Z M3 22H21 M8 16H10 M14 16H16"
+          : root.name == "NDS" ? "M4 2H20V11H4Z M4 13H20V22H4Z M8 5H16V8H8Z M8 16H16V19H8Z"
+          : root.name == "GB" ? "M5 2H19V19L16 22H5Z M8 5H16V11H8Z M8 16H12M10 14V18M14 16H16"
+          : root.name == "GBA" ? "M2 8Q12 1 22 8V16Q12 23 2 16Z M8 8H16V16H8Z M4 12H6 M18 12H20"
+          : root.name == "PS1" ? "M20 12A8 8 0 1 1 4 12A8 8 0 1 1 20 12 M13 12A1 1 0 1 1 11 12A1 1 0 1 1 13 12 M12 4C16 4 19 7 19.5 10.5"
+          : root.name == "PSP" ? "M3 8H21V16H3Z M6 12H9 M7.5 10.5V13.5 M15.5 11H15.6 M17.5 13H17.6"
+          : root.name == "3DS" ? "M6 2H18V8H6Z M4 10H20V20H4Z M8 15H16 M12 4.5V5.5"
+          : "";
+    }
+    if name == "logo" || name == "pad" : Path {
+        width: parent.width; height: parent.height; viewbox-width: 24; viewbox-height: 24;
+        fill: root.ink; fill-rule: evenodd;
+        commands: root.name == "logo" ? "M5 3H19L23 13H1Z M1 14H23V19Q23 21 21 21H3Q1 21 1 19Z M4 17V18H14V17Z M18 16V19H20V16Z"
+        : "M6 5H18Q21 5 22 11L23 18Q23 22 19 20L15 16H9L5 20Q1 22 1 18L2 11Q3 5 6 5Z M6 8V10H4V12H6V14H8V12H10V10H8V8Z M15 11A1.3 1.3 0 1 0 15 13.6A1.3 1.3 0 1 0 15 11 M18 8A1.3 1.3 0 1 0 18 10.6A1.3 1.3 0 1 0 18 8";
+    }
+}
+

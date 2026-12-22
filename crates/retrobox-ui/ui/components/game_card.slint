@@ -1,0 +1,69 @@
+import { Theme } from "../theme.slint";
+import { CoverFallback } from "cover_fallback.slint";
+
+export component GameCard inherits Rectangle {
+    in property <string> title;
+    in property <string> platform;
+    in property <bool> focused;
+    in property <bool> recent;
+    in property <bool> expanded;
+    in property <image> cover;
+    in property <bool> favorite;
+    callback clicked;
+    callback favorite-clicked;
+    callback details;
+
+    property <length> caption: expanded ? 0px : recent ? 42px : 59px;
+    property <length> halo: focused ? 5px : 0px;
+    Rectangle {
+        x: -root.halo; y: -root.halo; width: root.width + 2 * root.halo; height: root.height + 2 * root.halo;
+        border-radius: 18px; border-width: root.focused ? 2.5px : 0px;
+        border-color: root.focused ? #FFFFFF : transparent;
+        drop-shadow-color: root.focused ? #DCE9FF75 : transparent;
+        drop-shadow-blur: root.focused ? 21px : 0px;
+        animate border-color { duration: 120ms; }
+    }
+    Rectangle {
+        width: root.width; height: root.height; clip: true; border-radius: 14px;
+        background: @linear-gradient(135deg, #57738D80, #20293AD9);
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height - root.caption; clip: true;
+            if root.cover.width == 0 : CoverFallback { platform: root.platform; }
+            if root.cover.width > 0 : Image {
+                source: root.cover; image-fit: ImageFit.cover;
+                width: parent.width * 1.06;
+                height: Math.max(parent.height, self.width * root.cover.height / Math.max(1, root.cover.width));
+                x: (parent.width - self.width)/2;
+                y: (parent.height - self.height) * 0.06;
+            }
+        }
+        if !root.expanded : Rectangle {
+            y: root.height - root.caption; width: root.width; height: root.caption;
+            background: #1D263580;
+            Text { x: 13px; y: 9px; width: parent.width - 48px; overflow: elide; text: root.title; color: Theme.text-primary; font-size: 17px; font-weight: 650; }
+            if !root.recent : Text { x: 13px; y: 34px; text: root.platform; color: Theme.text-secondary; font-size: 13px; }
+        }
+        Rectangle {
+            x: parent.width - self.width - 10px; y: 10px; height: 25px; width: badge.preferred-width + 16px;
+            background: #0C172998; border-radius: 6px; border-width: 1px; border-color: #FFFFFF36;
+            badge := Text { text: root.platform; color: #F3F6FC; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+    border-radius: 14px; border-width: 1px; border-color: #FFFFFF33;
+    body := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+    Rectangle {
+        x: 9px; y: 9px; width: 32px; height: 32px;
+        opacity: root.favorite || body.has-hover || star.has-hover ? 1 : 0;
+        background: #10192ACA; border-radius: 16px;
+        Text { text: root.favorite ? "★" : "☆"; color: root.favorite ? #FFD374 : white; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
+        star := TouchArea { clicked => { root.favorite-clicked(); } mouse-cursor: pointer; }
+    }
+    Rectangle {
+        x: parent.width - 42px; y: parent.height - 40px; width: 40px; height: 38px;
+        opacity: body.has-hover || more.has-hover ? 1 : 0;
+        background: #152033C0; border-radius: 13px;
+        Text { text: "•••"; color: white; horizontal-alignment: center; vertical-alignment: center; }
+        more := TouchArea { clicked => { root.details(); } mouse-cursor: pointer; }
+    }
+}
+

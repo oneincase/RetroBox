@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.27 Slint 结构拆分：theme/models/components 目录化（阶段 D 第二步，2026-12-22）
+
+- `components.slint`（259 行）按计划布局拆为 `ui/theme.slint`（Design Tokens global）+ `ui/components/` 八个单组件文件（icon/key_cap/pill_button/cover_fallback/game_card/header_pill/settings_card/settings_row）；组件互依赖以文件导入显式化（game_card→cover_fallback、settings_row→pill_button），其余仅依赖 Theme。
+- app.slint（1345 行）的数据模型 5 个 struct（LibraryGame/LibraryGameRow/PlatformChip/PlatformCard/BiosFileInfo）抽至 `ui/models.slint`，导入行更新为逐文件导入；生成类型名不变，Rust 绑定零改动。
+- **页面拆分（pages/home|library|game_detail|playing|settings + overlays）暂缓并记录约束**：AppWindow 根部的焦点引擎直接持有页面内部元素句柄（`search-box.focus()`、`grid-focus-row`、`follow-grid` 操作页面内滚动状态），跨文件抽取需把焦点引擎改为经属性/公共函数与页面通信，并逐区复核手柄/键盘焦点导航——必须配合实机交互回归进行，不宜在无交互验证环境下盲改（ui_tests 覆盖导航回归但非全焦点路径）。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 96 通过 / 0 失败 / 30 忽略，与上一提交一致（UI 交互测试完整实例化拆分后的 AppWindow 并执行导航，验证组件化无损）。
+
 ## v0.5.26 graphics 拆分：显示管线核心迁 retrobox-video，UI 胶水实现留应用层（阶段 D，2026-12-22）
 
 - 按依赖边界切分原 `prototype/src/graphics.rs`（480 行）：

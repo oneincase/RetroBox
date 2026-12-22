@@ -1,0 +1,17 @@
+import { Theme } from "../theme.slint";
+
+export component CoverFallback inherits Rectangle {
+    in property <string> title;
+    in property <string> platform;
+    background: @linear-gradient(155deg, #28364A, #111827);
+    Path {
+        x: parent.width * 0.27; y: parent.height * 0.22;
+        width: parent.width * 0.46; height: parent.height * 0.56;
+        viewbox-width: 100; viewbox-height: 80;
+        fill: #30405766; stroke: #586F8999; stroke-width: 2px;
+        commands: root.platform == "ARCADE"
+            ? "M3 5H97V69H86V76H14V69H3Z M13 16H44V46H13Z M54 16H86V46H54Z M20 10V16M28 10V16M36 10V16M61 10V16M70 10V16M78 10V16M20 46V52M28 46V52M36 46V52M61 46V52M70 46V52M78 46V52 M15 60H85"
+            : "M5 3H95V60H87V77H13V60H5Z M34 4V76 M15 12H30 M15 19H30 M15 26H30 M15 33H30 M15 40H30 M15 47H30 M15 54H30 M54 61H68L61 70Z";
+    }
+}
+

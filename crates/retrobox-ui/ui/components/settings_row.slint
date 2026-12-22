@@ -1,0 +1,41 @@
+import { Theme } from "../theme.slint";
+import { PillButton } from "pill_button.slint";
+
+export component SettingsRow inherits Rectangle {
+    in property <string> label;
+    in property <string> detail;
+    in property <string> status-text: "";
+    in property <color> status-color: Theme.text-tertiary;
+    in property <string> action-label;
+    in property <bool> focused: false;
+    callback clicked;
+
+    x: 20px;
+    in property <int> row-index: 0;
+    in property <length> row-width: 600px;
+    y: 76px + (self.row-index * 84px);
+    width: root.row-width;
+    height: 76px;
+    border-radius: 12px;
+    background: root.focused ? #FFFFFF23 : #101C2E55;
+    border-width: 2px; border-color: root.focused ? Theme.focus-ring : Theme.border-subtle;
+    drop-shadow-blur: root.focused ? 18px : 0;
+    drop-shadow-color: root.focused ? #FFFFFF47 : transparent;
+    animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+    Text { x: 18px; y: 12px; text: root.label; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700; overflow: elide; width: parent.width - 260px; }
+    Text { x: 18px; y: 40px; width: parent.width - 260px; text: root.detail; color: Theme.text-tertiary; font-size: Theme.font-meta; overflow: elide; }
+    if root.status-text != "" : Rectangle {
+        x: parent.width - 240px; y: (parent.height - 28px)/2; width: 120px; height: 28px;
+        border-radius: Theme.radius-chip; background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
+        Rectangle { x: 10px; y: (parent.height - 6px)/2; width: 6px; height: 6px; border-radius: 9999px; background: root.status-color; }
+        Text { x: 22px; text: root.status-text; color: root.status-color; font-size: Theme.font-meta; font-weight: 600; vertical-alignment: center; }
+    }
+    if root.action-label != "" : PillButton {
+        x: parent.width - 104px; y: (parent.height - 38px)/2;
+        label: root.action-label; width: 88px; height: 38px;
+        focused: root.focused;
+        clicked => { root.clicked(); }
+    }
+    TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}

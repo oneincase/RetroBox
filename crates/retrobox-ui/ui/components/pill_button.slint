@@ -1,0 +1,36 @@
+import { Theme } from "../theme.slint";
+
+export component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    in property <bool> focused: false;
+    in property <bool> accent: false;
+    callback clicked;
+
+    height: 42px;
+    width: 120px;
+    border-radius: Theme.radius-chip;
+    background: root.accent ? Theme.accent
+        : root.selected ? Theme.focus-ring
+        : root.focused || button-touch.has-hover ? Theme.bg-surface-hover : Theme.bg-surface;
+    border-width: root.focused ? 2px : 1px;
+    border-color: root.focused && !root.selected ? Theme.focus-ring : Theme.border-subtle;
+    drop-shadow-blur: root.focused ? 18px : 0;
+    drop-shadow-color: root.focused ? #FFFFFF47 : transparent;
+    animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+    Text {
+        text: root.label;
+        color: root.accent || root.selected ? (root.accent ? #FFFFFF : #0A0E18) : Theme.text-primary;
+        font-size: Theme.font-body;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    button-touch := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+}
+
+
