@@ -1,5 +1,14 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.21 建立 retrobox-emulator：核心生命周期与 libretro 适配器（阶段 C 完成，2026-12-22）
+
+- 新增 `crates/retrobox-emulator`：`libretro.rs`（ABI/加载/回调/帧格式/核心选项/日志）、`runtime.rs`（Runtime/音频/输入/帧输出，`core_process.rs` 作为其子模块随迁，NDS 独立进程协议不变）、`sim_thread.rs`（后台模拟线程 + 有界 frame queue）。依赖 retrobox-domain、retrobox-video、libloading、cpal、gilrs；**过渡依赖 slint**（runtime 帧输出直接构造 `slint::Image`/`Rgba8Pixel`，待 ARC-002/003 稳定接口落地后移除）与 **rfd**（choose_rom 文件对话框）。
+- 发现并处理两处跨 crate 引用（均在计划依赖图允许的 emulator→video 边上）：libretro.rs 引用 `vulkan_context`（HW_RENDER 回调结构）与 `vulkan_frontend`（能力探测）各 15/8 处，改为 `retrobox_video::` 全路径。
+- **日志垫片随迁**：`log_shim.c`（C 可变参数 retro_log_printf_t 垫片）与 build.rs 编译逻辑从 prototype 迁入本 crate；首次全量链接暴露 `_retrobox_log_shim` 未定义符号，垫片编译入 emulator 后经依赖链向 prototype 二进制传播；prototype/build.rs 只保留 Slint 编译。
+- **resolve_core_path 参数化下沉**：纯路径逻辑迁至 `retrobox_domain::platform::resolve_core_path_in(profile, dev_core_dir)`（环境变量 → App Resources → 调用方开发目录）；prototype shim 以 `CARGO_MANIFEST_DIR/macos` 锚定（main/测试语义不变），emulator 的 core_process 以 `CARGO_MANIFEST_DIR/../../prototype/macos` 锚定（workspace 布局假设已在代码注释说明，打包运行走 Resources 分支不受影响）。
+- prototype 侧 `runtime.rs`/`libretro.rs`/`sim_thread.rs` 改为 shim，7 个集成测试的 `#[path]` 引用不变；prototype 移除 libloading/cpal/gilrs 依赖。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 96 通过 / 0 失败 / 30 忽略。对账：18 个模拟器单元测试此前经 `#[path]` 在 8 个测试目标重复 114 份（3 目标 18 份 + 5 目标 12 份），现仅在 retrobox-emulator 运行一次（+18），唯一测试集合与 ignored 分布逐套件一致。阶段 C 完成：模拟器运行时与 Vulkan 管线均已独立成 crate；`graphics.rs`（wgpu compute，依赖 bin 作用域）按计划留待阶段 D。
+
 ## v0.5.20 建立 retrobox-video：Vulkan 画面管线（阶段 C，2026-12-22）
 
 - 新增 `crates/retrobox-video`：`vulkan_context.rs`（libretro Vulkan ABI C 结构与协商）、`vulkan_frame.rs`（帧格式转换）、`vulkan_frontend.rs`（统一前端生命周期）、`vulkan_platform/`（loader 探测，macOS 子模块随迁）。四者代码逐行保留，仅依赖 ash；与 libretro/runtime 零交叉引用（libretro 字样仅存在于注释）。

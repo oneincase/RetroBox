@@ -1,0 +1,223 @@
+//! 阶段 4：后台模拟线程（计划 §11）。
+//!
+//! UI 线程不再同步调用 `retro_run`：把一个已加载的核心交给 `SimThread`，
+//! 它在一个专用线程里循环 `run_frame`（含 Vulkan 回读），把完成的帧
+//! 通过**有界** frame queue 交给 UI 线程；UI 每 tick 只 `try_recv`。
+//!
+//! - frame queue：容量 2~4；满时丢弃最旧帧（不阻塞模拟线程）
+//! - frame pacing：按核心报告的 fps 用 sleep 对齐（音频样本随帧发出）
+//! - 输入通过 channel 送入（UI 线程不会被核心调用阻塞）
+
+use crate::libretro::LibretroCore;
+use std::collections::VecDeque;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// UI → 模拟线程的命令。
+pub enum SimCmd {
+    /// 本帧的输入（按钮位掩码、指针/触笔位置）。
+    Input(u16, Option<(i16, i16)>),
+    /// 请求退出模拟线程。
+    Quit,
+}
+
+/// 模拟线程 → UI 的一帧（RGBA 已转好，音频随帧带过来）。
+pub struct SimFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub aspect: f32,
+    pub audio: Vec<i16>,
+    pub sample_rate: f64,
+}
+
+pub struct SimThread {
+    cmd_tx: Sender<SimCmd>,
+    /// 有界 frame queue（共享 VecDeque；见 `sim_loop` 的 capacity 逻辑）。
+    frames: Arc<Mutex<VecDeque<SimFrame>>>,
+    /// 模拟线程累计产出的帧数（诊断/pacing 验收用，不受 UI 取帧频率影响）。
+    produced: Arc<AtomicU64>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl SimThread {
+    /// 启动模拟线程。`core` 是 UI 侧共享的同一份（`Arc<Mutex<..>>`），
+    /// 模拟线程与 UI 线程通过这把锁互斥（UI 只在存档/读档/重启等短暂操作时拿它）。
+    /// `frame_queue` 是 frame queue 的容量（>=1）。
+    pub fn spawn(core: Arc<Mutex<LibretroCore>>, frame_queue: usize) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel::<SimCmd>();
+        let frames = Arc::new(Mutex::new(VecDeque::<SimFrame>::new()));
+        let capacity = frame_queue.max(1);
+        let thread_frames = Arc::clone(&frames);
+        let produced = Arc::new(AtomicU64::new(0));
+        let thread_produced = Arc::clone(&produced);
+        let join = thread::Builder::new()
+            .name("retrobox-sim".to_owned())
+            .spawn(move || sim_loop(core, cmd_rx, thread_frames, thread_produced, capacity))
+            .expect("spawn sim thread");
+        SimThread {
+            cmd_tx,
+            frames,
+            produced,
+            join: Mutex::new(Some(join)),
+        }
+    }
+
+    pub fn send_input(&self, buttons: u16, point: Option<(i16, i16)>) {
+        let _ = self.cmd_tx.send(SimCmd::Input(buttons, point));
+    }
+
+    /// UI tick 调用：非阻塞地取「当时最新」的一帧（较旧的帧被丢弃）。
+    pub fn try_frame(&self) -> Option<SimFrame> {
+        let mut q = self.frames.lock().unwrap();
+        q.pop_back()
+    }
+
+    /// 模拟线程累计产出的帧数（诊断用）。
+    #[allow(dead_code)] // 验收/诊断用（独立测试 crate 会读到）
+    pub fn produced_frames(&self) -> u64 {
+        self.produced.load(Ordering::Relaxed)
+    }
+
+    /// 停止模拟线程并等待它退出（发 Quit 并 join）。
+    pub fn stop(&self) {
+        let _ = self.cmd_tx.send(SimCmd::Quit);
+        if let Some(join) = self.join.lock().unwrap().take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for SimThread {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// 模拟线程主循环：收输入 → run_frame → 回读 → 有界入队 → pacing。
+fn sim_loop(
+    core: Arc<Mutex<LibretroCore>>,
+    cmd_rx: Receiver<SimCmd>,
+    frames: Arc<Mutex<VecDeque<SimFrame>>>,
+    produced: Arc<AtomicU64>,
+    capacity: usize,
+) {
+    let av = core.lock().unwrap().av_info();
+    let fps = av
+        .map(|a| a.fps)
+        .filter(|f| *f > 1.0 && *f < 1000.0)
+        .unwrap_or(60.0);
+    let rate = av.map(|a| a.sample_rate).unwrap_or(44100.0);
+    let aspect = av.map_or(0.0, |a| a.aspect_ratio);
+    let frame_time = Duration::from_secs_f64(1.0 / fps);
+
+    let mut buttons: u16 = 0;
+    let mut point: Option<(i16, i16)> = None;
+    let mut next_deadline = Instant::now();
+
+    loop {
+        // 1) 收命令（非阻塞）：拿到最新输入；收到 Quit 就退出。
+        loop {
+            match cmd_rx.try_recv() {
+                Ok(SimCmd::Input(b, p)) => {
+                    buttons = b;
+                    point = p;
+                }
+                Ok(SimCmd::Quit) => return,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            }
+        }
+
+        // 2) 跑一帧（含 Vulkan 回读）。
+        let (frame_opt, audio) = {
+            let core = core.lock().unwrap();
+            core.set_input(buttons);
+            core.set_pointer(point);
+            unsafe { core.run_frame() }
+        };
+        if let Some(vf) = frame_opt {
+            produced.fetch_add(1, Ordering::Relaxed);
+            let (rgba, w, h) = crate::runtime::frame_to_rgba(&vf);
+            let mut q = frames.lock().unwrap();
+            push_bounded(&mut q, SimFrame {
+                width: w,
+                height: h,
+                rgba,
+                aspect: if vf.rotation % 2 == 1 && aspect > 0.0 {
+                    1.0 / aspect
+                } else {
+                    aspect
+                },
+                audio: audio.samples,
+                sample_rate: rate,
+            }, capacity);
+        }
+
+        // 3) frame pacing：按 deadline 排程（sleep 大头 + 最后 1ms 自旋补准）。
+        // macOS 的 std::thread::sleep 会典型 oversleep 2-8ms —— 纯 sleep(16.68ms)
+        // 实测只有 ~46fps。deadline 累积会让误差被下一轮吞掉；末尾自旋补齐精度。
+        next_deadline += frame_time;
+        let now = Instant::now();
+        if next_deadline > now {
+            let wait = next_deadline - now;
+            let spin = Duration::from_millis(1);
+            if wait > spin {
+                thread::sleep(wait - spin);
+            }
+            while Instant::now() < next_deadline {
+                std::hint::spin_loop();
+            }
+        } else {
+            // 落后了：重置 deadline，不追帧（不要累积积压）。
+            next_deadline = now;
+        }
+    }
+}
+
+/// 有界 frame queue 入队：超过 capacity 丢最旧的帧。
+fn push_bounded(queue: &mut VecDeque<SimFrame>, frame: SimFrame, capacity: usize) {
+    queue.push_back(frame);
+    while queue.len() > capacity {
+        queue.pop_front();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(tag: u32) -> SimFrame {
+        SimFrame {
+            width: 1,
+            height: 1,
+            rgba: vec![tag as u8; 4],
+            aspect: 1.0,
+            audio: vec![],
+            sample_rate: 44100.0,
+        }
+    }
+
+    #[test]
+    fn frame_queue_is_capped_and_drops_oldest() {
+        let mut q = VecDeque::new();
+        for i in 0..5 {
+            push_bounded(&mut q, frame(i), 3);
+        }
+        assert_eq!(q.len(), 3);
+        // 最旧的 0/1 被丢弃，剩 2,3,4
+        assert_eq!(q.front().unwrap().rgba[0], 2);
+        assert_eq!(q.back().unwrap().rgba[0], 4);
+    }
+
+    #[test]
+    fn frame_queue_keeps_all_below_capacity() {
+        let mut q = VecDeque::new();
+        push_bounded(&mut q, frame(7), 4);
+        push_bounded(&mut q, frame(8), 4);
+        assert_eq!(q.len(), 2);
+    }
+}

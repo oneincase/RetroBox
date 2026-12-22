@@ -13,24 +13,14 @@ pub use retrobox_domain::platform::*;
 use std::path::{Path, PathBuf};
 
 /// 核心动态库解析顺序：环境变量 → 打包 App 的 Resources/ → 开发仓的 prototype/macos/。
+/// 纯逻辑在 `retrobox_domain::platform::resolve_core_path_in`；本包装以
+/// `env!("CARGO_MANIFEST_DIR")` 锚定 prototype 的开发核心目录（shim 与
+/// `#[path]` 集成测试的语义与迁移前一致）。
 pub fn resolve_core_path(profile: &PlatformProfile) -> Option<PathBuf> {
-    if let Ok(path) = std::env::var(profile.core_env_var) {
-        return Some(PathBuf::from(path));
-    }
-    if let Ok(executable) = std::env::current_exe() {
-        let resources = executable
-            .parent()?
-            .parent()?
-            .join("Resources")
-            .join(profile.default_core_file);
-        if resources.exists() {
-            return Some(resources);
-        }
-    }
-    let dev = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("macos")
-        .join(profile.default_core_file);
-    dev.exists().then_some(dev)
+    retrobox_domain::platform::resolve_core_path_in(
+        profile,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("macos"),
+    )
 }
 
 #[cfg(test)]

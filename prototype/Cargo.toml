@@ -16,19 +16,20 @@ retrobox-platform = { path = "../crates/retrobox-platform" }
 retrobox-sync = { path = "../crates/retrobox-sync" }
 # Vulkan 画面管线（阶段 C 拆分）
 retrobox-video = { path = "../crates/retrobox-video" }
+# 模拟器运行时（阶段 C 拆分）
+retrobox-emulator = { path = "../crates/retrobox-emulator" }
 slint = "1.13"
 sha2 = "0.10"
 rand = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-libloading = "0.8"
 wgpu = "0.20"
 pollster = "0.3"
-cpal = "0.15"
 rfd = "0.14"
-gilrs = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# libloading/cpal/gilrs 已随模拟器运行时迁至 retrobox-emulator（阶段 C）
 
 # ash 已随 Vulkan 模块迁至 retrobox-video（阶段 C）
 

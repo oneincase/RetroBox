@@ -4,7 +4,7 @@
 //! 新增 S 级平台时只需扩充 `PROFILES`，扫描、启动和核心加载自动跟随。
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub type RomValidator = fn(&[u8]) -> bool;
 
@@ -652,6 +652,31 @@ pub fn display_for(platform: &str) -> String {
     profile_for(platform)
         .map(|profile| profile.display_name.to_owned())
         .unwrap_or_else(|| platform.to_ascii_uppercase())
+}
+
+/// 核心动态库解析顺序：环境变量 → 打包 App 的 Resources/ → 调用方给定的
+/// 开发目录。原为 prototype 的 `resolve_core_path`（CARGO_MANIFEST_DIR 锚定
+/// prototype/macos）；拆分后由各调用方传入自己的开发目录锚点，纯路径逻辑
+/// 下沉领域层（ARC-003 阶段拆分，行为逐行保留）。
+pub fn resolve_core_path_in(
+    profile: &PlatformProfile,
+    dev_core_dir: &Path,
+) -> Option<PathBuf> {
+    if let Ok(path) = std::env::var(profile.core_env_var) {
+        return Some(PathBuf::from(path));
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        let resources = executable
+            .parent()?
+            .parent()?
+            .join("Resources")
+            .join(profile.default_core_file);
+        if resources.exists() {
+            return Some(resources);
+        }
+    }
+    let dev = dev_core_dir.join(profile.default_core_file);
+    dev.exists().then_some(dev)
 }
 
 #[cfg(test)]

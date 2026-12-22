@@ -1,5 +1,6 @@
 //! 一次装卡一个进程。控制通道与核心自己的 stdout/stderr 分离。
 //! 所有父进程请求在 UiIo 的串行工作线程上执行。
+use retrobox_domain::platform as platforms;
 use std::{
     io::{self, Read, Write},
     path::Path,
@@ -175,8 +176,13 @@ pub fn worker() -> io::Result<()> {
     let rom = args.next().ok_or_else(invalid)?;
     crate::libretro::set_system_directory(args.next().ok_or_else(invalid)?)
         .map_err(io::Error::other)?;
-    let profile = crate::platforms::profile_for("nds").unwrap();
-    let path = crate::platforms::resolve_core_path(profile).ok_or_else(invalid)?;
+    let profile = platforms::profile_for("nds").unwrap();
+    // 开发目录锚点：本 crate 位于 workspace 的 crates/ 下，向上两级回到
+    // 仓库根再进 prototype/macos，与迁移前 env!(CARGO_MANIFEST_DIR)/macos
+    // 解析到同一目录；打包运行走上面的 Resources 分支，不依赖此回退。
+    let dev_core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prototype/macos");
+    let path = retrobox_domain::platform::resolve_core_path_in(profile, &dev_core_dir)
+        .ok_or_else(invalid)?;
     // 无论正常退出还是协议错误都不能走不安全的卸卡/析构路径。
     let mut core = std::mem::ManuallyDrop::new(
         unsafe { crate::libretro::LibretroCore::load(path, profile) }.map_err(io::Error::other)?,
