@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.45 3DS 实机推进与 Citra 模拟层崩溃记录（2026-12-23）
+
+- **死或生 多重维度**：默认 Vulkan 路径启动 → 昵称告知 → “Use the current User Name…? Yes/No” 对话框（J 确认有效）→ “Activating StreetPass…” 后模拟 CPU `unmapped Read32 @0x320 … PC 0` 刷屏（CEC/StreetPass 存档路径缺失相关）。
+- **生化危机启示录汉化版**：约 11.6s 模拟时间触发 Citra `video_core/rasterizer_cache/rasterizer_cache.h:1243 ASSERT_MSG(surface.IsRegionValid(interval), "Region owner has invalid regions")` → SIGTRAP 133 整进程退出。尝试把该断言改为容错（日志 warning + 跳过 interval 并从 dirty_regions 清除）：随后立即在 `core/memory.cpp:708`（`RasterizerMarkRegionCached` 的 UNREACHABLE）崩 → 页状态已不一致，容错无益，**已撤回**（dylib 恢复为与 `prototype/scripts/citra-libretro-macos-vulkan.patch` 一致的版本）。
+- 结论：Vulkan 图形转译层已验证出图（DOA 连续推进到 StreetPass、RE 启动）；上述崩溃属 Citra 模拟层缺陷（libretro/citra fork @ ffd1281b 已是上游 HEAD，无更新版本）。后续需升级核心源码或移植上游修复；触摸/双屏 300 帧规范验收仍未做。
+
 ## v0.5.44 3DS Vulkan 默认开启（2026-12-23）
 
 - 实机：库里的 3DS 仍显示旧的“3DS 暂不可用”拦截提示（v0.5.43 的 Vulkan 开关需要显式环境变量）。补丁版 Citra 已随仓 → **macOS 上 3DS 默认走 Vulkan**（`three_ds_vulkan_from_env`：未设变量默认 true；`RETROBOX_3DS_BACKEND=opengl|gl|off|0|false` 才退回旧 GL 路径并被前置拦截提示）。
