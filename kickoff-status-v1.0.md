@@ -525,11 +525,11 @@
 
 ## 待完成
 
-0. **workspace 改造剩余项（v0.5.15-23 之后）**：
-   - 阶段 D 剩余：`app.slint` 页面拆分（pages/home|library|game_detail|playing|settings + overlays/pause_overlay|conflict_dialog）；Rust 侧 `bindings.rs`/`view_model.rs` 提取（`ui_io.rs` 边界已就位）；`graphics.rs` 迁往 retrobox-video（现依赖 bin 作用域 `use super::*` + ui_io，需先解耦）。
-   - 阶段 E 剩余：`prototype/macos`、`prototype/android` 平台资源分离到 `platforms/`——涉及打包脚本路径、`resolve_core_path` 开发目录锚点（prototype shim 与 retrobox-emulator core_process 两处）、`.gitignore` 的 freebios 许可例外，需单独阶段并以真实 macOS 打包验证，本阶段未动。
-   - ARC-002/003：`VideoSurface`/`AudioSink`/`InputBackend` 稳定接口落地后，移除 retrobox-emulator 的 slint/rfd 过渡依赖。
-   - 组合根接管：`retrobox-app` 承接 `prototype/src/main.rs`（startup/composition/app_context 拆分）。
+0. **workspace 改造收尾后的剩余增量（v0.5.24-28 已完成平台目录分离、稳定接口、graphics 拆分、组合根接管）**：
+   - `app.slint` 页面拆分（pages/overlays）：**前置约束**——AppWindow 根部焦点引擎直接持有页面内部元素句柄（`search-box.focus()`、`grid-focus-row`、`follow-grid`），需先重构为经属性/公共函数与页面通信，并逐区复核手柄/键盘焦点导航（实机交互回归）。
+   - `bindings.rs` 提取：main() 内约 800 行回调装配仍留应用入口（涉及约 8 个共享句柄的闭包穿参），`view_model.rs`/`ui_io.rs`/`retrobox-app::app_context` 边界已就位。
+   - `VideoSurface` 管线侧完整接线：graphics 的 show() 直发路径改经 submit_frame（接口已定义于 retrobox-video::surface）。
+   - 应用入口迁移：bin 移至 retrobox-app 并适配打包脚本（build-macos.sh 的 target/二进制名），随"移动端和发布构建适配"阶段进行；cpal/gilrs 音频输入实现随平台层拆分迁 retrobox-platform 并实现 AudioSink/InputBackend。
 
 8. ~~Vulkan 前端阶段 4~~ —— 已在 v0.5.5 交付（后台模拟线程 / 有界 frame queue / pacing）。阶段 5-7（iOS 生命周期、零拷贝、多平台打包）仍未开始。
 9. ~~Vulkan 暖 shader cache 卡启动~~ —— 已在 v0.5.4 修复（主线程紧循环饿死后台 pipeline 编译线程；run_frame 轮询期让出 1ms）。
