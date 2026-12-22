@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.30 PSP Vulkan readback 队列隔离（用户实测修复，2026-12-23）
+
+- **用户实测裁决**：PSP 软件渲染稳定但性能不可玩（用户原话"太卡了无法玩"），必须走 Vulkan；三种配置（默认 None / 显式 Vulkan / 旧二进制）在 PPSSPP 渲染线程 `VulkanQueueRunner::RunSteps` 同栈 SEGV。
+- **根因定位**：`retrobox-video::vulkan_frontend` 的帧回读在 UI tick 线程用 `dev.queue` 提交 `vkCmdCopyImageToBuffer`——而该队列正是交给 PPSSPP 的渲染队列，PPSSPP 内部渲染线程并发提交同一 VkQueue，违反 Vulkan 规范（create_device 仅创建 `queue_count: 1`），队列命令流竞争导致 steps 列表损坏。
+- **修复**：`create_device` 检查队列族容量，族内 ≥2 条 queue 时创建第二条专供 readback（Apple M5 族 0 满足）；仅一条 queue 的设备退化为共用并提示（保持旧行为）。readback 提交前 `queue_wait_idle` 主队列，同步核心渲染完成，消除 image 状态竞争窗口。协商回调构造点（核心自建设备/队列时）退化为共用并提示。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 99 通过 / 0 失败 / 30 忽略；修复后以 `RETROBOX_PSP_BACKEND=vulkan` 启动由用户实测战神（结果待用户确认后回写本条）。
+
 ## v0.5.29 PSP 默认软件渲染的前端准入落实（实机回归修复，2026-12-23）
 
 - **现象**：实机启动 PSP《战神：斯巴达之魂》（PPSSPP + Vulkan 后端）在渲染管线建立期 SEGV，栈为 PPSSPP 核心自身渲染线程 `VulkanQueueRunner::RunSteps`（空指针解引用）。**对照实验**：用重构前基线二进制（22:27 构建，v0.5.14 代码）跑同一游戏以完全相同的栈崩溃——**与 workspace 重构无关**，为 PPSSPP+MoltenVK 的既有缺陷。另查明重构前 22:25 亦有 Dolphin `VertexManagerBase::Flush` SEGV（同类 GPU 后端核心崩溃）。

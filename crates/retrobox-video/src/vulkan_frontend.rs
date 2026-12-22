@@ -306,7 +306,13 @@ pub struct VulkanDevice {
     pub entry: ash::Entry,
     pub physical_device: ash::vk::PhysicalDevice,
     pub device: ash::Device,
+    /// 交给核心（PPSSPP 等 hw render 核心）的渲染队列。
     pub queue: ash::vk::Queue,
+    /// 前端 readback 专用队列：与核心渲染队列分离，避免 UI 线程的
+    /// vkQueueSubmit 与核心渲染线程并发提交同一 VkQueue（Vulkan 规范
+    /// 违规，实测在 PPSSPP+MoltenVK 上触发 VulkanQueueRunner::RunSteps
+    /// SEGV；队列族仅一条 queue 时退化为与主队列共用，见 create_device）。
+    pub readback_queue: ash::vk::Queue,
     pub queue_family_index: u32,
     pub device_name: String,
 }
@@ -399,16 +405,16 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
     let mut chosen = None;
     for physical in physicals {
         let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
-        if let Some((index, _)) = families
+        if let Some((index, fam)) = families
             .iter()
             .enumerate()
             .find(|(_, fam)| fam.queue_flags.contains(ash::vk::QueueFlags::GRAPHICS))
         {
-            chosen = Some((physical, index as u32));
+            chosen = Some((physical, index as u32, fam.queue_count));
             break;
         }
     }
-    let Some((physical_device, queue_family_index)) = chosen else {
+    let Some((physical_device, queue_family_index, family_queue_count)) = chosen else {
         unsafe { destroy_instance_if_available(&entry, &instance) };
         return Err(FrontendError {
             stage: "physical_device",
@@ -449,11 +455,17 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
     let device_enabled_ptrs: Vec<*const std::ffi::c_char> =
         device_enabled_c.iter().map(|n| n.as_ptr()).collect();
 
-    let priority = 1.0f32;
+    // readback 独立队列：族内至少两条 queue 时各占一条（规范要求同族
+    // 并发提交必须分 queue）；只有一条时退化为共用（沿用旧行为并提示）。
+    let readback_queue_index: u32 = if family_queue_count >= 2 { 1 } else { 0 };
+    if readback_queue_index == 0 {
+        eprintln!("[vulkan] 队列族仅有一条 queue，readback 与核心渲染共用（并发风险）");
+    }
+    let priorities = [1.0f32, 1.0f32];
     let queue_info = ash::vk::DeviceQueueCreateInfo {
         queue_family_index,
-        queue_count: 1,
-        p_queue_priorities: &priority,
+        queue_count: readback_queue_index + 1,
+        p_queue_priorities: priorities.as_ptr(),
         ..Default::default()
     };
     let device_create = ash::vk::DeviceCreateInfo {
@@ -474,6 +486,7 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
         }
     };
     let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
+    let readback_queue = unsafe { device.get_device_queue(queue_family_index, readback_queue_index) };
 
     Ok(VulkanDevice {
         instance,
@@ -481,6 +494,7 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
         physical_device,
         device,
         queue,
+        readback_queue,
         queue_family_index,
         device_name,
     })
@@ -710,6 +724,7 @@ pub fn new_with_negotiation(
             physical_device: if section.gpu == ash::vk::PhysicalDevice::null() { gpu } else { section.gpu },
             device,
             queue: section.queue,
+            readback_queue: section.queue,
             queue_family_index: section.queue_family_index,
             device_name: String::new(),
         },
@@ -1056,7 +1071,13 @@ impl VulkanFrontend {
             p_command_buffers: &cb,
             ..Default::default()
         };
-        if let Err(e) = device.queue_submit(self.dev.queue, &[submit], fence) {
+        // 同步：等核心渲染队列 idle，保证目标 image 的渲染提交全部完成，
+        // 避免 readback 与核心渲染线程并发访问同一 image / queue。
+        if let Err(e) = device.queue_wait_idle(self.dev.queue) {
+            eprintln!("[vulkan] queue_wait_idle before readback failed: {e:?}");
+            return None;
+        }
+        if let Err(e) = device.queue_submit(self.dev.readback_queue, &[submit], fence) {
             eprintln!("[vulkan] queue_submit readback failed: {e:?}");
             return None;
         }
