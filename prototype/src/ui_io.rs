@@ -107,8 +107,8 @@ impl Session {
                 match result {
                     Ok(out) => {
                         rt.audio.push(&out.audio, remote.rate);
-                        if let Some((rgba, w, h)) = out.image {
-                            ui.set_game_frame(runtime::image_from_rgba(w, h, &rgba));
+                        if out.image.is_some() {
+                            rt.pending_picture = out.image;
                         }
                     }
                     Err(error) => {

@@ -4,6 +4,7 @@ mod credentials;
 mod crypto;
 #[cfg(test)]
 mod emulator;
+mod graphics;
 mod library;
 mod libretro;
 mod metadata;
@@ -21,7 +22,7 @@ use libretro::{set_system_directory, LibretroCore};
 use metadata::{MetadataQueue, MetadataResult};
 use platforms::{PlatformProfile, PROFILES};
 use runtime::{choose_rom, Runtime};
-use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
     env,
@@ -1127,6 +1128,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    let display = graphics::bind(&ui, &io, runtime.clone(), root.join("display-v1.json"));
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), {
         let ui_handle = ui.as_weak();
@@ -1247,22 +1249,22 @@ fn main() -> Result<(), slint::PlatformError> {
                     );
                 }
             }
-            if ui.get_current_page() == "playing" && !ui.get_pause_open() {
-                if ui.get_busy() { return; }
+            if ui.get_current_page() == "playing" && !ui.get_pause_open() && !ui.get_busy() {
                 let image = if runtime.borrow().remote.is_some() {
                     session.remote_frame(&mut runtime.borrow_mut());
                     None
                 } else {
-                    runtime.borrow_mut().tick().ok().flatten()
+                    runtime.borrow_mut().tick_raw().ok().flatten()
                 };
                 let pause = runtime.borrow_mut().input.take_pause_request();
                 if pause {
                     ui.invoke_toggle_pause();
                 }
                 if let Some(image) = image {
-                    ui.set_game_frame(image);
+                    runtime.borrow_mut().pending_picture = Some(image);
                 }
             }
+            display.borrow_mut().update(&ui, &mut runtime.borrow_mut());
         }
     });
 

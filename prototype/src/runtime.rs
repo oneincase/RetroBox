@@ -11,74 +11,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub struct WgpuVideo {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    texture: Option<wgpu::Texture>,
-    width: u32,
-    height: u32,
-}
-
-impl WgpuVideo {
-    pub fn new() -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .ok_or_else(|| "no compatible wgpu adapter found".to_owned())?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
-                .map_err(|e| e.to_string())?;
-        Ok(Self {
-            device,
-            queue,
-            texture: None,
-            width: 0,
-            height: 0,
-        })
-    }
-
-    pub fn upload(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<Image, String> {
-        if self.texture.is_none() || self.width != width || self.height != height {
-            self.texture = Some(self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("retrobox-nes-frame"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            }));
-            self.width = width;
-            self.height = height;
-        }
-        self.queue.write_texture(
-            wgpu::ImageCopyTexture {
-                texture: self.texture.as_ref().unwrap(),
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            rgba,
-            wgpu::ImageDataLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * width),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        Ok(image_from_rgba(width, height, rgba))
-    }
-}
-
 pub fn image_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Image {
     let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
     pixels.make_mut_bytes().copy_from_slice(rgba);
@@ -560,7 +492,8 @@ pub struct Runtime {
     boot_states: HashMap<String, Vec<u8>>,
     pub active_game_id: Option<String>,
     pub platform: String,
-    pub video: Option<WgpuVideo>,
+    pub pending_picture: Option<(Vec<u8>,u32,u32)>,
+    pub display_aspect: f32,
     pub audio: AudioOutput,
     pub input: InputPoller,
     pub loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>,
@@ -589,7 +522,8 @@ impl Runtime {
             boot_states: HashMap::new(),
             active_game_id: None,
             platform: "nes".into(),
-            video: WgpuVideo::new().ok(),
+            pending_picture: None,
+            display_aspect: 0.,
             audio: AudioOutput::new(),
             input: InputPoller::new(),
             loader,
@@ -674,6 +608,8 @@ impl Runtime {
     }
 
     pub fn unload_game(&mut self) {
+        self.pending_picture = None;
+        self.display_aspect = 0.;
         let parked_unload = self
             .platform_profile()
             .is_some_and(|profile| profile.parked_unload);
@@ -732,6 +668,9 @@ impl Runtime {
     }
 
     pub fn tick(&mut self) -> Result<Option<Image>, String> {
+        Ok(self.tick_raw()?.map(|(rgba,w,h)| image_from_rgba(w,h,&rgba)))
+    }
+    pub fn tick_raw(&mut self) -> Result<Option<(Vec<u8>,u32,u32)>, String> {
         if !self.has_game() {
             return Ok(None);
         }
@@ -753,24 +692,12 @@ impl Runtime {
                     .map(|profile| profile.fallback_sample_rate)
                     .unwrap_or(44100.0)
             });
+        let aspect = core.av_info().map_or(0., |info| info.aspect_ratio);
         self.audio.push(&audio.samples, rate);
-        frame
-            .map(|frame| {
-                let (rgba, width, height) = frame_to_rgba(&frame);
-                if let Some(video) = self.video.as_mut() {
-                    match video.upload(&rgba, width, height) {
-                        Ok(image) => Ok(image),
-                        Err(error) => {
-                            eprintln!("RetroBox wgpu upload failed, using Slint fallback: {error}");
-                            Ok(image_from_rgba(width, height, &rgba))
-                        }
-                    }
-                } else {
-                    eprintln!("RetroBox wgpu unavailable, using Slint video fallback");
-                    Ok(image_from_rgba(width, height, &rgba))
-                }
-            })
-            .transpose()
+        Ok(frame.map(|frame| {
+            self.display_aspect = if frame.rotation % 2 == 1 && aspect > 0. { 1. / aspect } else { aspect };
+            frame_to_rgba(&frame)
+        }))
     }
 }
 

@@ -251,6 +251,80 @@ fn pointer_targets_do_not_fall_through_to_launch() {
     assert_eq!(clicked.borrow().as_slice(), &["id-0", "launched"]);
 }
 
+/// GFX-001/002/004 验收：处理结果经 game-frame 显示路径可见（截图断言），
+/// 无滤镜基线与关闭后恢复原图一致，扫描线在 2× 下逐行压暗。
+#[test]
+fn picture_pipeline_shows_baseline_inversion_and_scanline() {
+    let ui = window();
+    ui.set_current_page("playing".into());
+    settle();
+    let (w, h) = (32u32, 32u32);
+    let source: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(
+        (0..w * h)
+            .flat_map(|i| {
+                let v = (i % w) as u8 * 7;
+                [v, 255 - v, (v / 2) + 40, 255]
+            })
+            .collect(),
+    );
+    let show = |ui: &AppWindow, rgba: &[u8], bw: u32, bh: u32, dw: u32, dh: u32, nearest: bool| {
+        let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(bw, bh);
+        buf.make_mut_bytes().copy_from_slice(rgba);
+        ui.set_game_frame(slint::Image::from_rgba8(buf));
+        ui.set_display_w(dw as f32);
+        ui.set_display_h(dh as f32);
+        ui.set_gfx_nearest(nearest);
+        settle();
+    };
+    // 显示矩形：内容区 (24,50,w-48,h-76) 内居中；测试后端 scale = 1
+    let rect = |ui: &AppWindow, dw: f32, dh: f32| {
+        let size = ui.window().size();
+        let x = 24. + (size.width as f32 - 48. - dw) / 2.;
+        let y = 50. + (size.height as f32 - 76. - dh) / 2.;
+        (x as usize, y as usize)
+    };
+    show(&ui, &source, w, h, w, h, true);
+    let baseline = ui.window().take_snapshot().unwrap();
+    let pw = baseline.width() as usize;
+    let (bx, by) = rect(&ui, w as f32, h as f32);
+    let sample = |px: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, x: usize, y: usize| {
+        let p = px.as_slice()[y * pw + x];
+        (p.r, p.g, p.b)
+    };
+    // 无滤镜基线：1:1 最近邻逐像素等于源
+    for (i, j) in [(2usize, 3usize), (17, 9), (30, 31)] {
+        let s = (i as u32 * w + j as u32) as usize * 4;
+        assert_eq!(sample(&baseline, bx + j, by + i), (source[s], source[s + 1], source[s + 2]));
+    }
+    // 着色器反色（GFX-001 验收：窗口截图可见反色）
+    let inverted = graphics::render_for_test(source.clone(), [w, h, w, h, 99, 100, 0, 0]).unwrap();
+    show(&ui, &inverted, w, h, w, h, true);
+    let snapshot = ui.window().take_snapshot().unwrap();
+    for (i, j) in [(2usize, 3usize), (17, 9)] {
+        let s = (i as u32 * w + j as u32) as usize * 4;
+        assert_eq!(
+            sample(&snapshot, bx + j, by + i),
+            (255 - source[s], 255 - source[s + 1], 255 - source[s + 2]),
+            "截图应显示反色"
+        );
+    }
+    // 关闭后恢复原图：整帧像素与基线一致
+    show(&ui, &source, w, h, w, h, true);
+    let restored = ui.window().take_snapshot().unwrap();
+    assert_eq!(restored.as_bytes(), baseline.as_bytes());
+    // 扫描线 2×：同一源行块内，暗行严格亮于… 亮行严格暗于原色
+    let (dw, dh) = (64u32, 64u32);
+    let scanline = graphics::render_for_test(source.clone(), [w, h, dw, dh, 1, 100, 0, 0]).unwrap();
+    show(&ui, &scanline, dw, dh, dw, dh, true);
+    let scanned = ui.window().take_snapshot().unwrap();
+    let (sx, sy) = rect(&ui, dw as f32, dh as f32);
+    let column = 16usize; // 显示列 16 → 2× 后对应源列 8 → r = 56
+    let bright = sample(&scanned, sx + column, sy + 0).0;
+    let dark = sample(&scanned, sx + column, sy + 1).0;
+    assert_eq!(bright, 56, "2× 下首行应保持源色");
+    assert!(dark < bright, "扫描线应压暗块内第二行（{dark} < {bright}）");
+}
+
 // 可选的本地预览。只读指定的索引与缓存，绝不打开 ROM 或联网。
 #[test]
 fn desktop_reference_screens() {

@@ -1,0 +1,251 @@
+use super::{Job, Output};
+use std::sync::mpsc;
+use wgpu::*;
+
+struct Buffers {
+    size: [u64; 2],
+    input: Buffer,
+    output: Buffer,
+    read: Buffer,
+    params: Buffer,
+    bind: BindGroup,
+}
+
+pub(super) struct Renderer {
+    device: Device,
+    queue: Queue,
+    pipeline: ComputePipeline,
+    buffers: Option<Buffers>,
+}
+
+impl Renderer {
+    fn new() -> Result<Self,String> {
+        let adapter = pollster::block_on(Instance::default().request_adapter(&RequestAdapterOptions::default())).ok_or("no GPU")?;
+        let (device,queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default(),None)).map_err(|e|e.to_string())?;
+        device.push_error_scope(ErrorFilter::Validation);
+        let shader = device.create_shader_module(include_wgsl!("display.wgsl"));
+        let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("RetroBox display"), layout:None, module:&shader,
+            entry_point:"main", compilation_options:Default::default(),
+        });
+        if let Some(e)=pollster::block_on(device.pop_error_scope()){return Err(e.to_string());}
+        Ok(Self{device,queue,pipeline,buffers:None})
+    }
+    fn allocate(&self, size:[u64;2]) -> Buffers {
+        let make=|size,usage|self.device.create_buffer(&BufferDescriptor{label:None,size,usage,mapped_at_creation:false});
+        let input=make(size[0],BufferUsages::STORAGE|BufferUsages::COPY_DST);
+        let output=make(size[1],BufferUsages::STORAGE|BufferUsages::COPY_SRC);
+        let read=make(size[1],BufferUsages::MAP_READ|BufferUsages::COPY_DST);
+        let params=make(32,BufferUsages::UNIFORM|BufferUsages::COPY_DST);
+        let bind=self.device.create_bind_group(&BindGroupDescriptor{
+            label:None,layout:&self.pipeline.get_bind_group_layout(0),
+            entries:&[
+                BindGroupEntry{binding:0,resource:input.as_entire_binding()},
+                BindGroupEntry{binding:1,resource:output.as_entire_binding()},
+                BindGroupEntry{binding:2,resource:params.as_entire_binding()},
+            ],
+        });
+        Buffers{size,input,output,read,params,bind}
+    }
+    fn render(&mut self,job:&Job)->Result<Vec<u8>,String>{
+        let [sw,sh,w,h,..]=job.params;
+        let size=[sw as u64*sh as u64*4,w as u64*h as u64*4];
+        if size.iter().any(|&n|n==0||n>self.device.limits().max_storage_buffer_binding_size as u64) || job.data.len() as u64!=size[0]{return Err("invalid frame size".into());}
+        if self.buffers.as_ref().map(|b|b.size)!=Some(size){self.buffers=Some(self.allocate(size));}
+        let b=self.buffers.as_ref().unwrap();
+        self.queue.write_buffer(&b.input,0,&job.data);
+        let bytes:Vec<_>=job.params.iter().flat_map(|v|v.to_le_bytes()).collect();
+        self.queue.write_buffer(&b.params,0,&bytes);
+        let mut encoder=self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass=encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0,&b.bind,&[]);
+            pass.dispatch_workgroups(w.div_ceil(8),h.div_ceil(8),1);
+        }
+        encoder.copy_buffer_to_buffer(&b.output,0,&b.read,0,size[1]);
+        self.queue.submit([encoder.finish()]);
+        let slice=b.read.slice(..);
+        let (tx,rx)=mpsc::channel();
+        slice.map_async(MapMode::Read,move|r|{let _=tx.send(r);});
+        // 仅专用渲染线程等待映射，UI 不等待 GPU。
+        self.device.poll(Maintain::Wait);
+        rx.recv().map_err(|e|e.to_string())?.map_err(|e|e.to_string())?;
+        let result=slice.get_mapped_range().to_vec();
+        b.read.unmap();
+        Ok(result)
+    }
+}
+
+pub(super) fn worker(input:mpsc::Receiver<Job>,out:mpsc::SyncSender<Output>){
+    let mut gpu=std::panic::catch_unwind(Renderer::new).ok().and_then(|r|r.map_err(|e|eprintln!("Display GPU: {e}")).ok());
+    for job in input {
+        let mut from_gpu=false;
+        let pixels = match gpu.as_mut() {
+            Some(g) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||g.render(&job))).ok().and_then(Result::ok) {
+                Some(pixels) => { from_gpu=true; Some(pixels) }
+                None => { gpu=None; cpu::render(&job) }
+            },
+            None => cpu::render(&job),
+        };
+        if out.send(Output{job,pixels,gpu:from_gpu}).is_err(){break;}
+    }
+}
+
+/// 纯 CPU 回退路径：与 display.wgsl 逐项同式（最近邻/双线性、裁剪、四种滤镜），
+/// 保证 GPU 不可用时观感一致、验收断言两路通用。
+pub(crate) mod cpu {
+    use super::Job;
+
+    fn smooth(edge0:f32,edge1:f32,x:f32)->f32{
+        let t=((x-edge0)/(edge1-edge0)).clamp(0.,1.);
+        t*t*(3.-2.*t)
+    }
+
+    pub(crate) fn render(job:&Job)->Option<Vec<u8>>{
+        let [sw,sh,w,h,mode,strength,linear,crop]=job.params;
+        if sw==0||sh==0||w==0||h==0||w>4096||h>4096||job.data.len()!=sw as usize*sh as usize*4{return None;}
+        let visible=[(sw.saturating_sub(2*crop)).max(1) as f32,(sh.saturating_sub(2*crop)).max(1) as f32];
+        let (w,h)=(w as usize,h as usize);
+        let data=job.data.as_slice();
+        let amount=strength as f32*0.01*smooth(1.,2.,h as f32/visible[1]);
+        let linear=linear!=0;
+        let at=|px:i32,py:i32,ch:usize|->f32{
+            let q=(py.clamp(0,sh as i32-1) as usize*sw as usize+px.clamp(0,sw as i32-1) as usize)*4+ch;
+            data[q] as f32/255.
+        };
+        let mut out=vec![0u8;w*h*4];
+        for idy in 0..h{
+            for idx in 0..w{
+                let uv=[(idx as f32+0.5)/w as f32,(idy as f32+0.5)/h as f32];
+                let xy=[uv[0]*visible[0]+crop as f32,uv[1]*visible[1]+crop as f32];
+                let mut c=[0f32;3];
+                for (ch,cch) in c.iter_mut().enumerate(){
+                    *cch=if linear{
+                        let base=[(xy[0]-0.5).floor(),(xy[1]-0.5).floor()];
+                        let f=[xy[0]-0.5-base[0],xy[1]-0.5-base[1]];
+                        let a=at(base[0] as i32,base[1] as i32,ch);
+                        let b=at(base[0] as i32+1,base[1] as i32,ch);
+                        let e=at(base[0] as i32,base[1] as i32+1,ch);
+                        let d=at(base[0] as i32+1,base[1] as i32+1,ch);
+                        a*(1.-f[0])*(1.-f[1])+b*f[0]*(1.-f[1])+e*(1.-f[0])*f[1]+d*f[0]*f[1]
+                    }else{
+                        at(xy[0] as i32,xy[1] as i32,ch)
+                    };
+                }
+                let scale=[w as f32/visible[0],h as f32/visible[1]];
+                let fract_xy=[xy[0]-xy[0].floor(),xy[1]-xy[1].floor()];
+                if mode==1{
+                    let f=1.-amount*smooth(0.48,1.,fract_xy[1]);
+                    c.iter_mut().for_each(|v|*v*=f);
+                }else if mode==2{
+                    // CRT：波束 + 暗角近似（CPU 回退不做桶形失真）+ 孔径格栅
+                    let beam=0.5+0.5*(6.2831853*xy[1]).cos();
+                    let duv=[uv[0]-0.5,uv[1]-0.5];
+                    let corner=duv[0]*duv[0]+duv[1]*duv[1];
+                    for (k,v) in c.iter_mut().enumerate(){
+                        let mask=0.5+0.5*(2.094395*(idx as f32-k as f32)).cos();
+                        *v*=(1.-amount*(0.55*beam+0.45*corner))*(1.-0.20*amount*(1.-mask));
+                    }
+                }else if mode==3{
+                    let edge=[(fract_xy[0]*2.-1.).abs(),(fract_xy[1]*2.-1.).abs()];
+                    let f=1.-amount*smooth(0.55,1.,edge[0].max(edge[1]))*smooth(1.5,3.,scale[0].min(scale[1]));
+                    c.iter_mut().for_each(|v|*v*=f);
+                }else if mode==99{
+                    c.iter_mut().for_each(|v|*v=1.-*v);
+                }
+                let at=(idy*w+idx)*4;
+                out[at..at+3].iter_mut().zip(c).for_each(|(o,v)|*o=(v*255.).round() as u8);
+                out[at+3]=255;
+            }
+        }
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::sync::Arc;
+
+    fn frame(w:u32,h:u32)->Arc<Vec<u8>>{
+        Arc::new((0..w*h).flat_map(|i|{
+            let v=(i%w) as u8*8;
+            [v,255-v,(v/2) as u8,255]
+        }).collect())
+    }
+
+    #[test]
+    fn cpu_matches_wgsl_invert_and_identity(){
+        // mode 99（GFX-001 反色验收）与 mode 0（无滤镜基线）必须与 GPU 逐字节一致
+        let job=Job{data:vec![42,80,160,255,255,255,255,255].into(),params:[2,1,2,1,99,100,0,0],generation:0};
+        assert_eq!(cpu::render(&job).unwrap(),vec![213,175,95,255,0,0,0,255]);
+        let job=Job{data:vec![42,80,160,255].into(),params:[1,1,1,1,0,100,0,0],generation:0};
+        assert_eq!(cpu::render(&job).unwrap(),vec![42,80,160,255]);
+    }
+
+    #[test]
+    fn cpu_scanline_scales_with_strength_and_fades_below_2x(){
+        let plain_in=frame(8,8);
+        // 2× 整数、强度 100%：源行块的下半行压暗（fract(xy.y) ≥ 0.48 触发）
+        let bright=cpu::render(&Job{data:plain_in.clone(),params:[8,8,16,16,0,0,0,0],generation:0}).unwrap();
+        let job=Job{data:plain_in,params:[8,8,16,16,1,100,0,0],generation:0};
+        let out=cpu::render(&job).unwrap();
+        for y in 0..16usize{
+            let row=&out[y*16*4..(y+1)*16*4];
+            if y%2==0{
+                assert_eq!(&row[16..19],&bright[y*16*4+16..y*16*4+19],"row {y} 未压暗应保持原色");
+            }else{
+                assert!(row[16]<bright[y*16*4+16],"row {y} 应被压暗（列 4 非黑像素）");
+            }
+        }
+        // 强度 0 与 mode 0 相同
+        let zero=cpu::render(&Job{data:frame(8,8),params:[8,8,16,16,1,0,0,0],generation:0}).unwrap();
+        assert_eq!(zero,bright);
+    }
+
+    #[test]
+    fn cpu_crop_shrinks_visible_region(){
+        // 4 px 对称裁剪：可见区 24×24，输出 8×8 时等效于源 (4..28) 的最近邻采样
+        let job=Job{data:frame(32,32).as_ref().clone().into(),params:[32,32,8,8,0,0,0,4],generation:0};
+        let out=cpu::render(&job).unwrap();
+        // 输出 (0,0) 对应 uv(0.0625,0.0625) → 源坐标 4+0.0625*24 ≈ 5.5 → 采样 (5,5)
+        let q=(5*32+5)*4;
+        let src=&frame(32,32)[q..q+3];
+        assert_eq!(&out[..3],src);
+    }
+
+    #[test]
+    fn worker_emits_pixels_via_gpu_or_cpu_fallback(){
+        let (tx,jobs)=mpsc::sync_channel(1);
+        let (results,rx)=mpsc::sync_channel(1);
+        std::thread::spawn(move||worker(jobs,results));
+        let params=[16,16,32,32,99,100,0,0];
+        tx.send(Job{data:frame(16,16),params,generation:1}).unwrap();
+        let out=rx.recv_timeout(std::time::Duration::from_secs(15)).expect("worker output");
+        let pixels=out.pixels.expect("回退或 GPU 至少一条路径产出");
+        assert_eq!(pixels.len(),32*32*4);
+        assert_eq!(pixels[0],255); // frame(16,16) 首像素 [0,255,0] 反色
+        assert_eq!(pixels[1],0);
+    }
+
+    #[test]
+    #[ignore="requires compute-capable GPU"]
+    fn gpu_display_effects(){
+        let mut gpu=Renderer::new().unwrap();
+        let mut job=Job{data:vec![42,80,160,255,255,255,255,255].into(),params:[2,1,8,4,99,100,0,0],generation:0};
+        assert_eq!(&gpu.render(&job).unwrap()[..4], &[213,175,95,255]);
+        job.params[4]=0;
+        let plain=gpu.render(&job).unwrap();
+        for n in 1..=3{
+            job.params[4]=n;
+            assert_ne!(plain,gpu.render(&job).unwrap());
+            job.params[5]=0;
+            assert_eq!(plain,gpu.render(&job).unwrap());
+            job.params[5]=100;
+        }
+        job.params[4]=0;
+        job.params[6]=1;
+        assert_ne!(plain,gpu.render(&job).unwrap());
+    }
+}
