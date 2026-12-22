@@ -1041,6 +1041,13 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut shown = std::time::Instant::now();
         let metadata_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
         move || {
+            // 重入保护：另一个 UI 回调可能仍持有 Runtime 的 RefCell 借用
+            // （如 Dolphin 等大核心加载/序列化在完成回调里持有 borrow_mut
+            // 期间，16ms tick 被重入）。跳过本轮，下一轮再试，避免
+            // "RefCell already borrowed" panic（2026-12-23 实测）。
+            if runtime.try_borrow().is_err() {
+                return;
+            }
             frame += 1;
             let ui = ui_handle.upgrade().unwrap();
             let current = (ui.get_load_error(), ui.get_toast());

@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.38 定时器重入保护（Dolphin 加载期间 RefCell already borrowed，2026-12-23）
+
+- **实机**：GL 前端让此前不可加载的 GameCube（Dolphin，`Using GFX backend: OGL`）进入慢加载。加载在 UI 完成回调里 `runtime.borrow_mut().load_prepared(...)` 同步执行并**持续持有 RefCell 借用**（Dolphin 启动约秒级，期间持续输出 core 日志）；16ms 显示定时器重入并 `runtime.borrow_mut()` → `panic: RefCell already borrowed`（main.rs:1059）→ 二次 panic abort（exit 134）。
+- **修复**：定时器回调入口加 `if runtime.try_borrow().is_err() { return; }`——另一个 UI 回调持有 Runtime 借用时跳过本轮 tick，16ms 后下一轮继续。与 UiIo::new 已有的 complete_io try_borrow 重试机制同一思路。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 102 通过 / 0 失败 / 30 忽略。实机由用户复测 GC 启动。
+
 ## v0.5.37 存档崩溃修复（co_switch 线程 GL context）与黑屏问题定位（2026-12-23）
 
 - **实机复现 + lldb 抓栈**（CUA 自动按键驱动真实 app，lldb `-k bt`）：
