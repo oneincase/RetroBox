@@ -486,6 +486,9 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
                 return Some(profile);
             }
         }
+        // 无法读取或识别盘内数据时沿用 PS1 的历史默认归属，
+        // 避免 PROFILES 顺序把普通 cue/chd 误判成 PC-FX。
+        return profile_for("ps1");
     }
     profile_for_extension(&extension)
 }
@@ -548,11 +551,16 @@ fn sniff_disc_platform(path: &Path) -> Option<&'static str> {
             // CloneCD .ccd 文本里有 File= 指向 .img/.bin
             let text = std::fs::read_to_string(path).ok()?;
             let file = text.lines().find_map(|l| {
-                let lower = l.to_ascii_lowercase();
-                lower
-                    .strip_prefix("file=")
-                    .or_else(|| lower.strip_prefix("image="))
-                    .map(|s| s.trim().to_owned())
+                let trimmed = l.trim();
+                let lower = trimmed.to_ascii_lowercase();
+                let value = if lower.starts_with("file=") {
+                    &trimmed[5..]
+                } else if lower.starts_with("image=") {
+                    &trimmed[6..]
+                } else {
+                    return None;
+                };
+                Some(value.trim().trim_matches('"').to_owned())
             })?;
             let child = dir.join(file);
             let mut buf = [0u8; 4096];
@@ -671,8 +679,12 @@ mod tests {
             let profile = profile_for_path(Path::new(name)).unwrap_or_else(|| panic!("{name}"));
             assert_eq!(profile.id, id, "{name}");
         }
-        // 共享光盘扩展名没有可嗅探的内容时退回第一个认领者（ps1）
+        // 扩展名 API 保持 PS1 作为共享光盘扩展名的默认归属
         assert_eq!(profile_for_extension("cue").unwrap().id, "ps1");
+        let fallback = std::env::temp_dir().join(format!("retrobox-disc-fallback-{}.cue", std::process::id()));
+        std::fs::write(&fallback, "FILE \"Missing.BIN\" BINARY\n").unwrap();
+        assert_eq!(profile_for_path(&fallback).unwrap().id, "ps1");
+        std::fs::remove_file(fallback).ok();
     }
 
     #[test]
@@ -695,6 +707,20 @@ mod tests {
             assert_eq!(profile.id, expected, "sniff {:?}", String::from_utf8_lossy(magic));
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ccd_sniff_preserves_case_sensitive_track_filename() {
+        let dir = std::env::temp_dir().join(format!("retrobox-ccd-sniff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("Track01.BIN");
+        let mut buf = vec![0u8; 4096];
+        buf[..15].copy_from_slice(b"SEGA SEGASATURN");
+        std::fs::write(&img, buf).unwrap();
+        let ccd = dir.join("game.ccd");
+        std::fs::write(&ccd, "FILE=Track01.BIN\n").unwrap();
+        assert_eq!(profile_for_path(&ccd).unwrap().id, "saturn");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

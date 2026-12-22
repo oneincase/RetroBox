@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.9 代码审计与共享光盘识别修复
+
+- 修复共享光盘扩展名在无法嗅探时按档案顺序误判为 PC-FX 的问题，统一回退 PS1。
+- 修复 CloneCD `.ccd` 解析把轨道文件名转成小写的问题，支持 macOS 大小写敏感路径。
+- 新增未识别光盘回退和大小写敏感 `.ccd` 回归测试。
+- 本次 `cargo test` 全部通过，主测试二进制为 81 通过、0 失败、4 忽略。
+
 ## v0.5.8 新增 11 个平台：SMS/GG、Atari 2600、WonderSwan、NGP、PC-FX、Sega CD、32X、Saturn、Dreamcast、N64
 
 - `platforms.rs` 新增 11 个 `PlatformProfile`（合计 22 个）：`sms`、`gg`、`atari2600`（stella2014）、
