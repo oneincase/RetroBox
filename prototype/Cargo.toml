@@ -36,6 +36,48 @@ serde_json = "1"
 
 # profile 配置已上收至 workspace 根 Cargo.toml（ARC-001）
 
+# 集成测试按能力归档（阶段 E）：子目录测试目标需显式声明，
+# 目标名与迁移前保持一致，便于 CI 与 --test 过滤。
+[[test]]
+name = "app_context_load"
+path = "tests/ui/app_context.rs"
+
+[[test]]
+name = "android_credentials"
+path = "tests/platform/android_credentials.rs"
+
+[[test]]
+name = "launch_probe"
+path = "tests/emulator/launch_probe.rs"
+
+[[test]]
+name = "library_catalog"
+path = "tests/library/catalog.rs"
+
+[[test]]
+name = "macos_keychain"
+path = "tests/platform/macos_keychain.rs"
+
+[[test]]
+name = "multicore_runtime"
+path = "tests/emulator/multicore.rs"
+
+[[test]]
+name = "nds_runtime"
+path = "tests/emulator/nds.rs"
+
+[[test]]
+name = "nes_runtime"
+path = "tests/emulator/nes.rs"
+
+[[test]]
+name = "runtime_smoke"
+path = "tests/emulator/smoke.rs"
+
+[[test]]
+name = "vulkan_acceptance"
+path = "tests/emulator/vulkan.rs"
+
 [dev-dependencies]
 i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
 # vulkan_acceptance 验收测试直接断言 ash::vk 句柄

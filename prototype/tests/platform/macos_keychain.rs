@@ -1,6 +1,6 @@
 #![cfg(target_os = "macos")]
 
-#[path = "../src/credentials.rs"]
+#[path = "../../src/credentials.rs"]
 mod credentials;
 
 use credentials::{CredentialStore, NativeCredentialStore};

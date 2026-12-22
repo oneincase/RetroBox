@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.23 集成测试按能力归档（阶段 E 第一步，2026-12-22）
+
+- `prototype/tests/` 平铺 10 个集成测试按能力归入子目录：`library/catalog.rs`、`emulator/{nes,nds,multicore,smoke,vulkan,launch_probe}.rs`、`platform/{macos_keychain,android_credentials}.rs`、`ui/app_context.rs`（git mv 保留历史）。
+- 子目录测试目标在 Cargo.toml 以 `[[test]]` 显式声明，**目标名与迁移前完全一致**（library_catalog/nes_runtime/...），`--test` 过滤与 CI 调用不受影响；`#[path]` 内联相对路径 `../src/` → `../../src/` 同步修正。
+- 验证：`cargo test --workspace` 96 通过 / 0 失败 / 30 忽略，与上一提交逐目标完全一致（仅目录迁移，无测试内容变更）。
+
 ## v0.5.22 建立 retrobox-ui：Slint 定义与生成类型独立（阶段 D 第一步，2026-12-22）
 
 - 新增 `crates/retrobox-ui`：`ui/app.slint`（1345 行，单 AppWindow）与 `ui/components.slint`（8 个共享组件）原样迁入，build.rs 仅做 slint-build 编译，`slint::include_modules!()` 在本 crate 生成 AppWindow/全局类型。
@@ -475,6 +481,12 @@
 - 《炸弹人1》和《王国之心 358/2 天》的存档分别完成加密传输和字节比对。使用原始存档恢复后各运行 300 帧，音频峰值分别为 15424 和 14240。最新版 GUI 截图确认《炸弹人1》进入标题画面。
 
 ## 待完成
+
+0. **workspace 改造剩余项（v0.5.15-23 之后）**：
+   - 阶段 D 剩余：`app.slint` 页面拆分（pages/home|library|game_detail|playing|settings + overlays/pause_overlay|conflict_dialog）；Rust 侧 `bindings.rs`/`view_model.rs` 提取（`ui_io.rs` 边界已就位）；`graphics.rs` 迁往 retrobox-video（现依赖 bin 作用域 `use super::*` + ui_io，需先解耦）。
+   - 阶段 E 剩余：`prototype/macos`、`prototype/android` 平台资源分离到 `platforms/`——涉及打包脚本路径、`resolve_core_path` 开发目录锚点（prototype shim 与 retrobox-emulator core_process 两处）、`.gitignore` 的 freebios 许可例外，需单独阶段并以真实 macOS 打包验证，本阶段未动。
+   - ARC-002/003：`VideoSurface`/`AudioSink`/`InputBackend` 稳定接口落地后，移除 retrobox-emulator 的 slint/rfd 过渡依赖。
+   - 组合根接管：`retrobox-app` 承接 `prototype/src/main.rs`（startup/composition/app_context 拆分）。
 
 8. ~~Vulkan 前端阶段 4~~ —— 已在 v0.5.5 交付（后台模拟线程 / 有界 frame queue / pacing）。阶段 5-7（iOS 生命周期、零拷贝、多平台打包）仍未开始。
 9. ~~Vulkan 暖 shader cache 卡启动~~ —— 已在 v0.5.4 修复（主线程紧循环饿死后台 pipeline 编译线程；run_frame 轮询期让出 1ms）。

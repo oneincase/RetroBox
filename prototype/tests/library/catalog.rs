@@ -1,6 +1,6 @@
-#[path = "../src/library.rs"]
+#[path = "../../src/library.rs"]
 mod library;
-#[path = "../src/platforms.rs"]
+#[path = "../../src/platforms.rs"]
 mod platforms;
 
 use library::GameLibrary;

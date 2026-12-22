@@ -5,17 +5,17 @@
 //! - 合法 ROM：环境变量 RETROBOX_<P>_ROM（用户自备或开源 homebrew 测试 ROM）
 //! 未设置环境时保持 ignored，与 nes/nds_runtime 的门控模式一致。
 
-#[path = "../src/libretro.rs"]
+#[path = "../../src/libretro.rs"]
 mod libretro;
-#[path = "../src/platforms.rs"]
+#[path = "../../src/platforms.rs"]
 mod platforms;
-#[path = "../src/vulkan_context.rs"]
+#[path = "../../src/vulkan_context.rs"]
 mod vulkan_context;
-#[path = "../src/vulkan_frontend.rs"]
+#[path = "../../src/vulkan_frontend.rs"]
 mod vulkan_frontend;
-#[path = "../src/vulkan_frame.rs"]
+#[path = "../../src/vulkan_frame.rs"]
 mod vulkan_frame;
-#[path = "../src/vulkan_platform/mod.rs"]
+#[path = "../../src/vulkan_platform/mod.rs"]
 mod vulkan_platform;
 
 use libretro::LibretroCore;
