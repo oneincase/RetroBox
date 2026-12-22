@@ -232,3 +232,22 @@ fn runtime_sim_thread_delivers_frames() {
     }
     assert!(checked > 0, "no ROM env set");
 }
+
+/// 新接入平台的核心能否被 LibretroCore::load 成功加载（扩展名与 profile 有交集）。
+#[test]
+#[ignore = "loads each new core dylib from prototype/macos (no ROM needed)"]
+fn new_platform_cores_load_and_match_profile_extensions() {
+    for id in [
+        "sms", "gg", "atari2600", "wonderswan", "ngp", "pcfx", "segacd", "32x", "saturn",
+        "dreamcast", "n64",
+    ] {
+        let profile = platforms::profile_for(id).unwrap_or_else(|| panic!("missing profile {id}"));
+        let path = platforms::resolve_core_path(profile)
+            .unwrap_or_else(|| panic!("{id}: core dylib missing ({})", profile.default_core_file));
+        let core = unsafe { libretro::LibretroCore::load(&path, profile) }
+            .unwrap_or_else(|e| panic!("{id}: load core: {e}"));
+        eprintln!("[accept] {id} -> {} loaded as {}", path.display(), core.identity);
+    }
+    // mupen64plus 会在 cwd 写 Mupen64plus/mupen64plus.ini 缓存；清掉避免测试残留。
+    let _ = std::fs::remove_dir_all("Mupen64plus");
+}

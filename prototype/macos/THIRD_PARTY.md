@@ -18,6 +18,15 @@ All emulator cores are built from official upstream sources (`scripts/build-core
 | PCSX-ReARMed | PS1 | libretro/pcsx_rearmed | GPL-3.0 | upstream COPYING | freely redistributable |
 | PPSSPP | PSP | libretro/ppsspp | GPL-2.0-or-later | upstream LICENSE | freely redistributable; core requires the separate PPSSPP `assets/` (fonts, ini) placed by the user under `PPSSPP/assets` in the BIOS directory |
 | Citra fork (Azah / Lime3DS / Mandarine) | 3DS (experimental) | user-supplied fork | GPL-2.0 | upstream COPYING | libretro no longer distributes a 3DS core (Citra takedown, 2024); the dylib is built or obtained by the user and is never bundled |
+| Beetle WonderSwan | WonderSwan / SwanCrystal | libretro/beetle-wswan-libretro | GPL-2.0 | upstream COPYING | freely redistributable |
+| Beetle NeoPop | Neo Geo Pocket / Color | libretro/beetle-ngp-libretro | GPL-2.0 | upstream COPYING | freely redistributable |
+| Beetle PC-FX | PC-FX | libretro/beetle-pcfx-libretro | GPL-2.0 | upstream COPYING | freely redistributable; needs `pcfx.rom` BIOS |
+| Beetle Saturn | Sega Saturn | libretro/beetle-saturn-libretro | GPL-2.0 | upstream COPYING | freely redistributable; needs Saturn BIOS |
+| Stella 2014 | Atari 2600 | libretro/stella2014-libretro | GPL-2.0 | stella/license.txt | freely redistributable |
+| Mupen64Plus-Next | N64 | libretro/mupen64plus-libretro-nx | GPL-2.0 | upstream LICENSE | freely redistributable |
+| ParaLLEl DC (Flycast fork) | Dreamcast | libretro/parallel-dc | GPL-2.0 | upstream LICENSE | freely redistributable; needs Dreamcast BIOS |
+| PicoDrive | Sega 32X | libretro/picodrive | PicoDrive custom (non-commercial) | upstream COPYING | **non-commercial** redistribution only |
+| Genesis Plus GX（同上，v0.5.8 起兼作 SMS / Game Gear / Sega CD 核心） | SMS / GG / Sega CD | libretro/Genesis-Plus-GX | custom (non-commercial) | upstream LICENSE.txt | **non-commercial** — see LEGAL-001 |
 
 ## License position (LEGAL-001 resolution)
 

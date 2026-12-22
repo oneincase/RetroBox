@@ -1,5 +1,27 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.8 新增 11 个平台：SMS/GG、Atari 2600、WonderSwan、NGP、PC-FX、Sega CD、32X、Saturn、Dreamcast、N64
+
+- `platforms.rs` 新增 11 个 `PlatformProfile`（合计 22 个）：`sms`、`gg`、`atari2600`（stella2014）、
+  `wonderswan`（beetle-wswan）、`ngp`（beetle-ngp）、`pcfx`（beetle-pcfx，需 pcfx.rom）、
+  `segacd`（genesis_plus_gx，需 CD BIOS）、`32x`（picodrive）、`saturn`（beetle-saturn，需 BIOS）、
+  `dreamcast`（parallel-dc，需 BIOS）、`n64`（mupen64plus-next）。SMS/GG 复用 genesis_plus_gx。
+- **共享光盘扩展名消歧**：`.cue/.chd/.ccd/.toc/.m3u` 被 ps1/saturn/pcfx/segacd/dreamcast 共同认领，
+  `profile_for_path` 先读盘内数据轨前 4 KiB 的魔数：`SEGADISCSYSTEM`→segacd、`SEGA SEGASATURN`→saturn、
+  `SEGA SEGAKATANA`→dreamcast、`PLAYSTATION`→ps1，无匹配回退 ps1（`.chd` 仍归 PS1，无廉价魔数）。
+  新增校验器 `valid_disc_rom`、`valid_n64_rom`（字节序魔数）、`valid_dreamcast_rom`；SUPPORTED_EXTENSIONS 增 22 个扩展名。
+- **内部分辨率**：N64 用 `mupen64plus-43screensize`（1×–8×：320x240…2560x1920）；
+  Dreamcast 用 `reicast_internal_resolution`（1x/2x/4x/8x）。其余新平台核心（SMS/GG/2600/WS/NGP/PC-FX/
+  SegaCD/32X/Saturn）未提供内部倍率选项，`internal_resolution_capability` 返回 None（界面「核心未提供」）。
+- **构建**：从 GitHub 源码编出 8 个 macOS arm64 核心 dylib 放 `prototype/macos/`（不入库）：
+  mednafen_wswan/ngp/pcfx/saturn、stella2014、mupen64plus_next、parallel_dc、picodrive。
+  踩坑记录已写入 `scripts/build-cores.sh`：mupen64plus-next 需修补 libpng `fp.h` 与 zlib K&R/fdopen；
+  parallel-dc 的 Makefile 用小写 `arch=arm`（Apple silicon）；picodrive 需 submodule（libpicofe 等）。
+  构建产物全部 `file` 确认 arm64；`new_platform_cores_load_and_match_profile_extensions`（ignored）实测 11 个平台核心均能 `LibretroCore::load` 成功。
+- 文档：`CORES.md`（核心矩阵 + v0.5.8 说明）、`macos/THIRD_PARTY.md`（新核心许可证）、README、plan §7 差距表。
+- 默认 `cargo test` 331 通过、0 失败、37 忽略。**未验收**：无新平台的真实 ROM（本机无 SMS/GG/2600/WS/NGP/PC-FX/SegaCD/32X/Saturn/DC/N64 ROM），
+  未做真机出帧/存档/音频；共享扩展名嗅探只覆盖 cue/m3u/ccd/toc。
+
 ## v0.5.7 GPU 优先与核心内部倍率
 
 - `prototype/src/graphics/gpu.rs` 保持 GPU compute 优先，初始化或处理失败时自动切换 CPU 同式回退，UI 线程只出队结果。

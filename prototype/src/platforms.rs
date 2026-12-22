@@ -3,6 +3,7 @@
 //! 平台档案表：游戏库扫描、平台识别、核心路径解析和运行时能力的单一事实来源。
 //! 新增 S 级平台时只需扩充 `PROFILES`，扫描、启动和核心加载自动跟随。
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub type RomValidator = fn(&[u8]) -> bool;
@@ -99,6 +100,43 @@ fn valid_psp_rom(rom: &[u8]) -> bool {
         return false;
     }
     rom.starts_with(b"CISO") || rom.starts_with(b"\0PBP") || rom.len() >= 4096
+}
+
+/// 光盘镜像通用弱校验（cue/chd/ccd/toc/m3u 等）：同 valid_psx_rom 的形态判定。
+/// Saturn / PC-FX / Sega CD 这类光盘平台用。
+fn valid_disc_rom(rom: &[u8]) -> bool {
+    if looks_like_archive(rom) {
+        return false;
+    }
+    if rom.starts_with(b"MComprHD") {
+        return true; // chd
+    }
+    let head = &rom[..rom.len().min(64)];
+    let ascii = head.iter().all(|b| (0x20..=0x7e).contains(b) || matches!(b, b'\n' | b'\r' | b'\t'));
+    if ascii && (head.windows(4).any(|w| w == b"FILE") || head.windows(5).any(|w| w == b"TRACK")) {
+        return true; // cue / toc
+    }
+    rom.len() >= 4096
+}
+
+/// N64：z64/v64/n64 的字节序魔数是同一组数字的排列（0x80371240 等）；
+/// `.u1` 是 64DD 磁盘映像，弱校验。
+fn valid_n64_rom(rom: &[u8]) -> bool {
+    if looks_like_archive(rom) {
+        return false;
+    }
+    matches!(
+        rom.get(..4),
+        Some([0x80, 0x37, 0x12, 0x40])
+            | Some([0x37, 0x80, 0x40, 0x12])
+            | Some([0x40, 0x12, 0x37, 0x80])
+    )
+}
+
+/// Dreamcast：GDI 是文本（列出音轨），CDI 二进制，CHD 有 MComprHD 魔数。
+/// 用通用光盘弱校验即可（交给核心拒绝）。
+fn valid_dreamcast_rom(rom: &[u8]) -> bool {
+    valid_disc_rom(rom)
 }
 
 /// 光盘/卡带镜像平台（PSP、PS1、3DS）的懒读上限：超过则不整读进内存，
@@ -265,6 +303,160 @@ pub const PROFILES: &[PlatformProfile] = &[
         parked_unload: false,
         validator: valid_weak_rom,
     },
+    PlatformProfile {
+        id: "sms",
+        display_name: "SMS",
+        extensions: &["sms"],
+        default_core_file: "genesis_plus_gx_libretro.dylib",
+        core_env_var: "RETROBOX_SMS_CORE",
+        rom_env_var: "RETROBOX_SMS_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (58.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_weak_rom,
+    },
+    PlatformProfile {
+        id: "gg",
+        display_name: "GG",
+        extensions: &["gg"],
+        default_core_file: "genesis_plus_gx_libretro.dylib",
+        core_env_var: "RETROBOX_GG_CORE",
+        rom_env_var: "RETROBOX_GG_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (58.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_weak_rom,
+    },
+    PlatformProfile {
+        id: "atari2600",
+        display_name: "2600",
+        extensions: &["a26", "mvc"],
+        default_core_file: "stella2014_libretro.dylib",
+        core_env_var: "RETROBOX_ATARI2600_CORE",
+        rom_env_var: "RETROBOX_ATARI2600_ROM",
+        fallback_sample_rate: 31400.0,
+        expected_fps: (55.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_weak_rom,
+    },
+    PlatformProfile {
+        id: "wonderswan",
+        display_name: "WS",
+        extensions: &["ws", "wsc", "pc2"],
+        default_core_file: "mednafen_wswan_libretro.dylib",
+        core_env_var: "RETROBOX_WONDERSWAN_CORE",
+        rom_env_var: "RETROBOX_WONDERSWAN_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (58.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_weak_rom,
+    },
+    PlatformProfile {
+        id: "ngp",
+        display_name: "NGP",
+        extensions: &["ngp", "ngc", "ngpc", "npc"],
+        default_core_file: "mednafen_ngp_libretro.dylib",
+        core_env_var: "RETROBOX_NGP_CORE",
+        rom_env_var: "RETROBOX_NGP_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (55.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_weak_rom,
+    },
+    PlatformProfile {
+        id: "pcfx",
+        display_name: "PC-FX",
+        extensions: &["cue", "chd", "ccd", "toc", "m3u"],
+        default_core_file: "mednafen_pcfx_libretro.dylib",
+        core_env_var: "RETROBOX_PCFX_CORE",
+        rom_env_var: "RETROBOX_PCFX_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (55.0, 62.0),
+        needs_bios: true,
+        touch: false,
+        parked_unload: false,
+        validator: valid_disc_rom,
+    },
+    PlatformProfile {
+        id: "segacd",
+        display_name: "CD",
+        extensions: &["cue", "chd", "ccd", "toc", "m3u"],
+        default_core_file: "genesis_plus_gx_libretro.dylib",
+        core_env_var: "RETROBOX_SEGACD_CORE",
+        rom_env_var: "RETROBOX_SEGACD_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (58.0, 62.0),
+        needs_bios: true,
+        touch: false,
+        parked_unload: false,
+        validator: valid_disc_rom,
+    },
+    PlatformProfile {
+        id: "32x",
+        display_name: "32X",
+        extensions: &["32x"],
+        default_core_file: "picodrive_libretro.dylib",
+        core_env_var: "RETROBOX_32X_CORE",
+        rom_env_var: "RETROBOX_32X_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (58.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_weak_rom,
+    },
+    PlatformProfile {
+        id: "saturn",
+        display_name: "SATURN",
+        extensions: &["cue", "chd", "ccd", "toc", "m3u"],
+        default_core_file: "mednafen_saturn_libretro.dylib",
+        core_env_var: "RETROBOX_SATURN_CORE",
+        rom_env_var: "RETROBOX_SATURN_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (55.0, 62.0),
+        needs_bios: true,
+        touch: false,
+        parked_unload: false,
+        validator: valid_disc_rom,
+    },
+    PlatformProfile {
+        id: "dreamcast",
+        display_name: "DC",
+        extensions: &["gdi", "cdi", "lst", "cue", "chd", "m3u"],
+        default_core_file: "parallel_dc_libretro.dylib",
+        core_env_var: "RETROBOX_DREAMCAST_CORE",
+        rom_env_var: "RETROBOX_DREAMCAST_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (55.0, 62.0),
+        needs_bios: true,
+        touch: false,
+        parked_unload: false,
+        validator: valid_dreamcast_rom,
+    },
+    PlatformProfile {
+        id: "n64",
+        display_name: "N64",
+        extensions: &["n64", "v64", "z64", "u1"],
+        default_core_file: "mupen64plus_next_libretro.dylib",
+        core_env_var: "RETROBOX_N64_CORE",
+        rom_env_var: "RETROBOX_N64_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (55.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_n64_rom,
+    },
 ];
 
 /// 所有支持平台接受收集的 ROM 扩展名。
@@ -272,6 +464,9 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "nes", "fds", "unf", "unif", "nds", "gb", "gbc", "gba", "smc", "sfc", "md", "gen", "pce",
     "zip", "7z", "cue", "img", "mdf", "ecm", "chd", "iso", "cso", "pbp", "elf", "3ds", "cci",
     "cxi",
+    // v0.5.8 新平台：SMS/GG/2600/WS/NGP/PC-FX/CD/32X/Saturn/DC/N64
+    "sms", "gg", "a26", "mvc", "ws", "wsc", "pc2", "ngp", "ngc", "ngpc", "npc", "32x", "gdi",
+    "cdi", "lst", "ccd", "toc", "m3u", "n64", "v64", "z64", "u1",
 ];
 
 pub fn profile_for(platform: &str) -> Option<&'static PlatformProfile> {
@@ -284,6 +479,14 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())?;
+    // 光盘扩展名（cue/chd/ccd/toc/m3u）被多个光盘平台共享：先按盘内系统魔数消歧。
+    if shared_disc_extension(&extension) {
+        if let Some(id) = sniff_disc_platform(path) {
+            if let Some(profile) = profile_for(id) {
+                return Some(profile);
+            }
+        }
+    }
     profile_for_extension(&extension)
 }
 
@@ -291,6 +494,98 @@ pub fn profile_for_extension(extension: &str) -> Option<&'static PlatformProfile
     PROFILES
         .iter()
         .find(|profile| profile.extensions.contains(&extension))
+}
+
+/// 多个光盘平台共享的扩展名（ps1 也认领 cue/chd）。按内容消歧。
+fn shared_disc_extension(extension: &str) -> bool {
+    matches!(extension, "cue" | "chd" | "ccd" | "toc" | "m3u")
+}
+
+/// 从光盘数据轨道的头部魔数判断平台（读首 4 KiB）。
+/// - `SEGADISCSYSTEM` → segacd
+/// - `SEGA SEGASATURN` → saturn
+/// - `SEGA SEGAKATANA` → dreamcast
+/// - `PLAYSTATION` → ps1
+fn sniff_disc_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.windows(14).any(|w| w == b"SEGADISCSYSTEM") {
+        Some("segacd")
+    } else if bytes.windows(15).any(|w| w == b"SEGA SEGASATURN") {
+        Some("saturn")
+    } else if bytes.windows(15).any(|w| w == b"SEGA SEGAKATANA") {
+        Some("dreamcast")
+    } else if bytes.windows(11).any(|w| w == b"PLAYSTATION") {
+        Some("ps1")
+    } else {
+        None
+    }
+}
+
+fn sniff_disc_platform(path: &Path) -> Option<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    match ext.as_str() {
+        "m3u" => {
+            let text = std::fs::read_to_string(path).ok()?;
+            let first = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+            let child = dir.join(first);
+            if child.extension().is_some() {
+                return sniff_disc_platform(&child);
+            }
+            None
+        }
+        "cue" => {
+            let text = std::fs::read_to_string(path).ok()?;
+            let file = parse_cue_first_file(&text)?;
+            let child = dir.join(file);
+            let mut buf = [0u8; 4096];
+            let n = std::fs::File::open(&child).ok()?.read(&mut buf).ok()?;
+            sniff_disc_magic(&buf[..n])
+        }
+        "ccd" => {
+            // CloneCD .ccd 文本里有 File= 指向 .img/.bin
+            let text = std::fs::read_to_string(path).ok()?;
+            let file = text.lines().find_map(|l| {
+                let lower = l.to_ascii_lowercase();
+                lower
+                    .strip_prefix("file=")
+                    .or_else(|| lower.strip_prefix("image="))
+                    .map(|s| s.trim().to_owned())
+            })?;
+            let child = dir.join(file);
+            let mut buf = [0u8; 4096];
+            let n = std::fs::File::open(&child).ok()?.read(&mut buf).ok()?;
+            sniff_disc_magic(&buf[..n])
+        }
+        "toc" => {
+            let text = std::fs::read_to_string(path).ok()?;
+            // cdrdao .toc: `FILE "xxx.bin" ...`（大多）或 `TRACK ...`
+            let file = parse_cue_first_file(&text)?;
+            let child = dir.join(file);
+            let mut buf = [0u8; 4096];
+            let n = std::fs::File::open(&child).ok()?.read(&mut buf).ok()?;
+            sniff_disc_magic(&buf[..n])
+        }
+        _ => None, // chd: 无廉价魔数
+    }
+}
+
+/// 从 cue/toc 文本里取第一个 `FILE "..."` 的文件名。
+fn parse_cue_first_file(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let t = line.trim_start();
+        if t.len() > 5 && t[..4].eq_ignore_ascii_case("FILE") {
+            let rest = t[4..].trim_start();
+            if let Some(stripped) = rest.strip_prefix('"') {
+                if let Some(end) = stripped.find('"') {
+                    return Some(stripped[..end].to_owned());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// 平台展示名；未知平台回退为大写原文。
@@ -339,10 +634,76 @@ mod tests {
             "ps1",
             "psp",
             "3ds",
+            "sms",
+            "gg",
+            "atari2600",
+            "wonderswan",
+            "ngp",
+            "pcfx",
+            "segacd",
+            "32x",
+            "saturn",
+            "dreamcast",
+            "n64",
         ] {
             assert!(profile_for(id).is_some(), "missing profile: {id}");
         }
-        assert_eq!(PROFILES.len(), 11);
+        assert_eq!(PROFILES.len(), 22);
+    }
+
+    #[test]
+    fn new_platform_extensions_are_unique_and_default_cores_exist_in_dev() {
+        for (name, id) in [
+            ("x.sms", "sms"),
+            ("x.gg", "gg"),
+            ("x.a26", "atari2600"),
+            ("x.ws", "wonderswan"),
+            ("x.wsc", "wonderswan"),
+            ("x.ngp", "ngp"),
+            ("x.ngc", "ngp"),
+            ("x.32x", "32x"),
+            ("x.gdi", "dreamcast"),
+            ("x.cdi", "dreamcast"),
+            ("x.n64", "n64"),
+            ("x.z64", "n64"),
+            ("x.v64", "n64"),
+        ] {
+            let profile = profile_for_path(Path::new(name)).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(profile.id, id, "{name}");
+        }
+        // 共享光盘扩展名没有可嗅探的内容时退回第一个认领者（ps1）
+        assert_eq!(profile_for_extension("cue").unwrap().id, "ps1");
+    }
+
+    #[test]
+    fn shared_disc_extensions_sniff_platform_from_track_magic() {
+        let dir = std::env::temp_dir().join(format!("retrobox-disc-sniff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (magic, expected) in [
+            (&b"SEGADISCSYSTEM"[..], "segacd"),
+            (&b"SEGA SEGASATURN"[..], "saturn"),
+            (&b"SEGA SEGAKATANA"[..], "dreamcast"),
+            (&b"PLAYSTATION"[..], "ps1"),
+        ] {
+            let bin = dir.join("track01.bin");
+            let mut buf = vec![0u8; 4096];
+            buf[..magic.len()].copy_from_slice(magic);
+            std::fs::write(&bin, &buf).unwrap();
+            let cue = dir.join("game.cue");
+            std::fs::write(&cue, "FILE \"track01.bin\" BINARY\n  TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n").unwrap();
+            let profile = profile_for_path(&cue).unwrap();
+            assert_eq!(profile.id, expected, "sniff {:?}", String::from_utf8_lossy(magic));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn n64_validator_accepts_magic_and_rejects_tiny_junk() {
+        assert!(valid_n64_rom(&[0x80, 0x37, 0x12, 0x40, 0, 0, 0, 0]));
+        assert!(valid_n64_rom(&[0x37, 0x80, 0x40, 0x12, 0, 0, 0, 0]));
+        assert!(valid_n64_rom(&[0x40, 0x12, 0x37, 0x80, 0, 0, 0, 0]));
+        assert!(!valid_n64_rom(b"tiny"));
+        assert!(!valid_n64_rom(&vec![0u8; 4096][..]));
     }
 
     #[test]

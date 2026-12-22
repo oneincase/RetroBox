@@ -334,6 +334,15 @@ const PCE_VALUES: [&str; 3] = ["auto", "lores", "hires"];
 const PCE_LABELS: [&str; 3] = ["Auto", "Low resolution", "High resolution"];
 const MAME_VALUES: [&str; 6] = ["original", "640x480", "1024x768", "1280x960", "1440x1080", "1600x1200"];
 const MAME_LABELS: [&str; 6] = ["Original", "640×480", "1024×768", "1280×960", "1440×1080", "1600×1200"];
+/// N64（mupen64plus-next，GLideN64）：`mupen64plus-43screensize` 的渲染视口尺寸，
+/// 每档 = 原生 320×240 的整数倍。取 1×–8× 共 8 档（与界面的 internal 上限 8 对齐）。
+const N64_VALUES: [&str; 8] = [
+    "320x240", "640x480", "960x720", "1280x960", "1600x1200", "1920x1440", "2240x1680", "2560x1920",
+];
+const N64_LABELS: [&str; 8] = ["1× (320×240)", "2× (640×480)", "3× (960×720)", "4× (1280×960)", "5× (1600×1200)", "6× (1920×1440)", "7× (2240×1680)", "8× (2560×1920)"];
+/// Dreamcast（parallel-dc / flycast 派生）：`reicast_internal_resolution` 1x/2x/4x/8x。
+const DC_VALUES: [&str; 4] = ["1x", "2x", "4x", "8x"];
+const DC_LABELS: [&str; 4] = ["1× (640×480)", "2× (1280×960)", "4× (2560×1920)", "8× (5120×3840)"];
 
 /// 返回已核对过的核心内部渲染选项。MAME 选项只作用于 vector 游戏。
 pub fn internal_resolution_capability(platform: &str) -> Option<InternalResolutionCapability> {
@@ -342,6 +351,8 @@ pub fn internal_resolution_capability(platform: &str) -> Option<InternalResoluti
         "ps1" => Some(InternalResolutionCapability { key: "pcsx_rearmed_scale_hires", values: &BOOL_VALUES, labels: &BOOL_LABELS }),
         "pce" => Some(InternalResolutionCapability { key: "pce_scaling", values: &PCE_VALUES, labels: &PCE_LABELS }),
         "arcade" => Some(InternalResolutionCapability { key: "mame2003-plus_vector_resolution", values: &MAME_VALUES, labels: &MAME_LABELS }),
+        "n64" => Some(InternalResolutionCapability { key: "mupen64plus-43screensize", values: &N64_VALUES, labels: &N64_LABELS }),
+        "dreamcast" => Some(InternalResolutionCapability { key: "reicast_internal_resolution", values: &DC_VALUES, labels: &DC_LABELS }),
         _ => None,
     }
 }
@@ -1211,6 +1222,37 @@ mod frontend_tests {
         assert_eq!(snapshot.get("pcsx_rearmed_scale_hires"), Some(&"enabled".to_owned()));
         assert_eq!(internal_resolution_capability("pce").unwrap().values, &["auto", "lores", "hires"]);
         assert_eq!(internal_resolution_capability("arcade").unwrap().values[2], "1024x768");
+        // set_internal_resolution 会置 CORE_OPTIONS_DIRTY；清掉以免影响下一个测试。
+        let _ = unsafe { environment(ENV_GET_VARIABLE_UPDATE, std::ptr::null_mut()) };
+    }
+
+    #[test]
+    fn new_platform_internal_resolution_capabilities() {
+        let _guard = globals_guard();
+        // N64：mupen64plus-43screensize 的 1×–8× 档
+        assert_eq!(internal_resolution_option("n64"), Some("mupen64plus-43screensize"));
+        let cap = internal_resolution_capability("n64").unwrap();
+        assert_eq!(cap.values.len(), 8);
+        assert_eq!(cap.values[0], "320x240");
+        assert_eq!(cap.values[7], "2560x1920");
+        seed_core_options(platforms::profile_for("n64").unwrap());
+        assert!(set_internal_resolution("n64", 4).unwrap());
+        let snapshot = core_options_snapshot().into_iter().collect::<HashMap<_, _>>();
+        assert_eq!(snapshot.get("mupen64plus-43screensize"), Some(&"1280x960".to_owned()));
+        // Dreamcast：reicast_internal_resolution 1x/2x/4x/8x
+        assert_eq!(internal_resolution_option("dreamcast"), Some("reicast_internal_resolution"));
+        let cap = internal_resolution_capability("dreamcast").unwrap();
+        assert_eq!(cap.values, &["1x", "2x", "4x", "8x"]);
+        seed_core_options(platforms::profile_for("dreamcast").unwrap());
+        assert!(set_internal_resolution("dreamcast", 3).unwrap());
+        let snapshot = core_options_snapshot().into_iter().collect::<HashMap<_, _>>();
+        assert_eq!(snapshot.get("reicast_internal_resolution"), Some(&"4x".to_owned()));
+        // 其余新平台（SMS/GG/2600/WS/NGP/PC-FX/CD/32X/Saturn）没有内部分辨率选项
+        for platform in ["sms", "gg", "atari2600", "wonderswan", "ngp", "pcfx", "segacd", "32x", "saturn"] {
+            assert_eq!(internal_resolution_option(platform), None, "{platform}");
+        }
+        // 清掉 set_core_option 留下的 dirty 标志（其他测试依赖其为 false 的初值）
+        assert!(unsafe { environment(ENV_GET_VARIABLE_UPDATE, std::ptr::null_mut()) });
     }
 
     #[test]

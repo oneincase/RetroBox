@@ -12,6 +12,10 @@
 #   mgba            cmake -DBUILD_LIBRETRO=ON（上游已移除 Makefile 构建）
 #   pcsx_rearmed    make -f Makefile.libretro platform=osx
 #   ppsspp          cmake -DLIBRETRO=ON（需先拉 submodule，含平台预编译 ffmpeg）
+#   beetle_wswan / beetle-ngp / beetle-pcfx / beetle-saturn / stella2014   make platform=osx ARCH=arm64
+#   mupen64plus-nx  make platform=osx ARCH=arm64（先修 libpng fp.h 与 zlib K&R/fdopen）
+#   parallel-dc     make platform=osx arch=arm（注意是小写 arch=arm：Apple silicon）
+#   picodrive       make -f Makefile.libretro platform=osx ARCHFLAGS="-arch arm64"（需 submodule）
 #   3DS 无配方：libretro 官方已不再分发 Citra 核心，需自备 fork（见 CORES.md）
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -30,6 +34,14 @@ declare -a CORES=(
   "mame2003p|https://github.com/libretro/mame2003-plus-libretro.git|mame2003_plus_libretro.dylib"
   "pcsx_rearmed|https://github.com/libretro/pcsx_rearmed.git|pcsx_rearmed_libretro.dylib"
   "ppsspp|https://github.com/libretro/ppsspp.git|ppsspp_libretro.dylib"
+  "beetle_wswan|https://github.com/libretro/beetle-wswan-libretro.git|mednafen_wswan_libretro.dylib"
+  "beetle-ngp-libretro|https://github.com/libretro/beetle-ngp-libretro.git|mednafen_ngp_libretro.dylib"
+  "beetle-pcfx-libretro|https://github.com/libretro/beetle-pcfx-libretro.git|mednafen_pcfx_libretro.dylib"
+  "beetle-saturn-libretro|https://github.com/libretro/beetle-saturn-libretro.git|mednafen_saturn_libretro.dylib"
+  "stella2014-libretro|https://github.com/libretro/stella2014-libretro.git|stella2014_libretro.dylib"
+  "mupen64plus-libretro-nx|https://github.com/libretro/mupen64plus-libretro-nx.git|mupen64plus_next_libretro.dylib"
+  "parallel-dc|https://github.com/libretro/parallel-dc.git|parallel_dc_libretro.dylib"
+  "picodrive|https://github.com/libretro/picodrive.git|picodrive_libretro.dylib"
 )
 
 WANT=("$@")
@@ -92,6 +104,28 @@ for entry in "${CORES[@]}"; do
       cmake -S "$SRC/$name" -B "$SRC/$name/build-libretro" \
         -DLIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 >/dev/null \
         && cmake --build "$SRC/$name/build-libretro" -j"$JOBS" ;;
+    beetle_wswan|beetle-ngp-libretro|beetle-pcfx-libretro|beetle-saturn-libretro|stella2014-libretro)
+      echo "=== [$name] build (make)"
+      (cd "$SRC/$name" && make -j"$JOBS" platform=osx ARCH=arm64) ;;
+    mupen64plus-libretro-nx)
+      echo "=== [$name] patch libpng fp.h + zlib K&R/fdopen (新版 macOS SDK 已移除)"
+      sed -i '' 's/defined(THINK_C) || defined(__SC__) || defined(TARGET_OS_MAC)/defined(THINK_C) || defined(__SC__)/' \
+        "$SRC/$name/custom/dependencies/libpng/pngpriv.h"
+      sed -i '' -e 's/const char \* ZEXPORT zError(err)/const char * ZEXPORT zError(int err)/' \
+                -e '/^const char \* ZEXPORT zError(int err)$/{n;/^    int err;$/d;}' \
+        "$SRC/$name/custom/dependencies/libzlib/zutil.c"
+      sed -i '' 's/^#      ifndef fdopen$/#      if 0 \/* patched: collides with macOS SDK fdopen declaration *\//' \
+        "$SRC/$name/custom/dependencies/libzlib/zutil.h"
+      echo "=== [$name] build (make)"
+      (cd "$SRC/$name" && make -j"$JOBS" platform=osx ARCH=arm64) ;;
+    parallel-dc)
+      echo "=== [$name] build (make, arch=arm → Apple silicon)"
+      (cd "$SRC/$name" && make -j"$JOBS" platform=osx arch=arm) ;;
+    picodrive)
+      echo "=== [$name] submodules (libpicofe/cyclone/libchdr)"
+      (cd "$SRC/$name" && git submodule update --init --depth 1)
+      echo "=== [$name] build (make -f Makefile.libretro)"
+      (cd "$SRC/$name" && make -f Makefile.libretro -j"$JOBS" platform=osx ARCHFLAGS="-arch arm64") ;;
   esac || { echo "=== [$name] FAILED: build error" >&2; FAILED+=("$name(build)"); continue; }
 
   found="$(find "$SRC/$name" -name "$dylib" -not -path "*/.git/*" 2>/dev/null | head -1)"

@@ -19,6 +19,37 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 | PS1 | `ps1` | pcsx_rearmed_libretro.dylib | `RETROBOX_PS1_CORE` | GPL-3.0 |
 | PSP | `psp` | ppsspp_libretro.dylib | `RETROBOX_PSP_CORE` | GPL-2.0+ |
 | 3DS（实验性） | `3ds` | citra_libretro.dylib | `RETROBOX_3DS_CORE` | GPL-2.0（需自备 fork 核心） |
+| SMS | `sms` | genesis_plus_gx_libretro.dylib | `RETROBOX_SMS_CORE` | 非商业自定义（同 Mega Drive） |
+| Game Gear | `gg` | genesis_plus_gx_libretro.dylib | `RETROBOX_GG_CORE` | 非商业自定义 |
+| Atari 2600 | `atari2600` | stella2014_libretro.dylib | `RETROBOX_ATARI2600_CORE` | GPL-2.0 |
+| WonderSwan | `wonderswan` | mednafen_wswan_libretro.dylib | `RETROBOX_WONDERSWAN_CORE` | GPL-2.0 |
+| Neo Geo Pocket | `ngp` | mednafen_ngp_libretro.dylib | `RETROBOX_NGP_CORE` | GPL-2.0 |
+| PC-FX | `pcfx` | mednafen_pcfx_libretro.dylib | `RETROBOX_PCFX_CORE` | GPL-2.0（需 `pcfx.rom`） |
+| Sega CD | `segacd` | genesis_plus_gx_libretro.dylib | `RETROBOX_SEGACD_CORE` | 非商业自定义（需 CD BIOS） |
+| Sega 32X | `32x` | picodrive_libretro.dylib | `RETROBOX_32X_CORE` | PicoDrive 非商业自定义 |
+| Saturn | `saturn` | mednafen_saturn_libretro.dylib | `RETROBOX_SATURN_CORE` | GPL-2.0（需 Saturn BIOS） |
+| Dreamcast | `dreamcast` | parallel_dc_libretro.dylib | `RETROBOX_DREAMCAST_CORE` | GPL-2.0（需 Dreamcast BIOS） |
+| N64 | `n64` | mupen64plus_next_libretro.dylib | `RETROBOX_N64_CORE` | GPL-2.0 |
+
+## v0.5.8 新增平台说明
+
+- **共享光盘扩展名消歧**：`.cue/.chd/.ccd/.toc/.m3u` 同时被 PS1 / Saturn / PC-FX / Sega CD /
+  Dreamcast 认领。`platforms::profile_for_path` 会先读盘内数据轨的前 4 KiB 魔数：
+  `SEGADISCSYSTEM`→segacd、`SEGA SEGASATURN`→saturn、`SEGA SEGAKATANA`→dreamcast、
+  `PLAYSTATION`→ps1；找不到时退回第一个认领者（PS1）。`.chd` 无廉价魔数，默认仍归 PS1。
+- **SMS / Game Gear**：用 Genesis Plus GX（与 Mega Drive 同一核心）。`.sms` / `.gg` 扩展名。
+- **Atari 2600**：Stella 2014，`.a26` / `.mvc`。
+- **WonderSwan**：Beetle WonderSwan，`.ws` / `.wsc` / `.pc2`。
+- **Neo Geo Pocket**：Beetle NeoPop，`.ngp` / `.ngc` / `.ngpc` / `.npc`。
+- **PC-FX**：Beetle PC-FX，需 BIOS 目录放 `pcfx.rom`。
+- **Sega CD**：Genesis Plus GX，需 BIOS（`bios_CD_U/E/J.bin`）。
+- **Sega 32X**：PicoDrive，`.32x`。
+- **Saturn**：Beetle Saturn，需 BIOS（`sega_101.bin` / `mpr-17933.bin`）。
+- **Dreamcast**：ParaLLEl DC（Flycast 派生），`.gdi` / `.cdi` / `.lst`，需 Dreamcast BIOS。
+- **N64**：Mupen64Plus-Next，`.n64` / `.v64` / `.z64` / `.u1`。
+- **内部分辨率**：N64 用 `mupen64plus-43screensize`（1×–8×：320x240…2560x1920），
+  Dreamcast 用 `reicast_internal_resolution`（1x/2x/4x/8x）。其余新平台核心未提供内部倍率选项
+  （`internal_resolution_capability` 返回 None，界面显示「核心未提供」）。
 
 ## 光盘镜像平台（PS1 / PSP / 3DS）
 
