@@ -9,6 +9,7 @@
 - 关键发现（PPSSPP libretro Vulkan）：a) 必须处理 `SET_CORE_OPTIONS_V2_INTL (68)`，否则拿不到任何选项默认值 → `iInternalResolution=0` → av_info 几何为 0；b) 必须走 negotiation 的 create_device，前端自己建 device 会让 PPSSPP 的 `vk` 为空 → ContextReset 内崩溃；c) PPSSPP 的 `retro_unload_game` 自己完成 Vulkan 清理并置空 `Libretro::ctx`，前端之后再调 `context_destroy` 会崩（已改为不回调）；d) Vulkan 下 boot 要走 shader cache 后台编译（Booting 态只 SwapBuffers 不出图），600 帧才完成启动。
 - 验收（macOS arm64，本机 MoltenVK + Apple M5，真实 PSP ROM《奥特格斗进化0》）：`ppsspp_boots_psp_and_round_trips_state`（ignored，手动跑）通过 —— 600 帧里 529 帧成功回读（480×270），即时存档往返、`unload_rom` 不再崩溃；导出一帧 RGBA 看是 Bandai/Banpresto 启动 logo（色块 7252 种，非空白）。默认 `cargo test` 250 通过、0 失败、22 忽略。
 - 未做：阶段 4 后台模拟线程/Vulkan worker、阶段 5-7；Windows/Linux/Android/iOS 未验收；未做持续 validation 检查（未装 Vulkan validation layers）。
+- ⚠ 已知问题：暖 `vkshadercache` 时 boot 卡在 Booting（见待完成第 9 条）；上述验收是在删掉该 cache 的冷启动下测的。
 
 ## v0.5.1 补：大镜像 env 引导与 PSP 软件回退选项
 
@@ -302,6 +303,10 @@
 - 《炸弹人1》和《王国之心 358/2 天》的存档分别完成加密传输和字节比对。使用原始存档恢复后各运行 300 帧，音频峰值分别为 15424 和 14240。最新版 GUI 截图确认《炸弹人1》进入标题画面。
 
 ## 待完成
+
+8. **Vulkan 前端阶段 4（未开工）**：后台模拟线程、Vulkan worker、有界 frame queue、frame pacing——把同步 retro_run 与 GPU 等待从 UI 线程拆出（main.rs 定时器 / runtime / graphics / NDS 子进程路径的线程模型重构）。阶段 5-7（iOS 生命周期、零拷贝、多平台打包）也未开始。
+9. **Vulkan 暖 shader cache 卡启动（已知问题，待查）**：`~/Library/Application Support/RetroBox/bios/PSP/SYSTEM/CACHE/<DISCID>.vkshadercache` 存在时，PPSSPP 日志出现 "Creating 6 pipelines from cache (1x MSAA)" / "Loaded Vulkan pipeline cache" / "GPU_Vulkan::InitDeviceObjects" 之后不再出帧（boot 停在 Booting，PipelinesPending 不归零），`ppsspp_boots` 600 帧 0 帧回读；把该 cache 文件移走后同一流程通过。冷启动（无 cache）不受影响。待查是 PPSSPP 的 from-cache pipeline 任务调度还是前端（sync index / device / queue 回调）与它的交互问题；临时规避：删掉该 cache 文件。
+10. Vulkan 阶段 1-3 只做了 macOS arm64 的本机验收（MoltenVK + Apple M5）：Windows/Linux/Android/iOS 未验收；未装 Vulkan validation layers 做持续 validation 检查。
 
 - 着色器计划 GFX-001 至 GFX-004 已交付（v0.5.0），剩余 GFX-005：在 Libretro 适配器记录 melonDS 实际注册的核心选项，探测内部 3D 渲染倍率与双屏帧带宽，逐档验证后开放内部倍率（禁止猜测倍率键名）。
 - 画面管线按计划 §5 做真机验收：同一台验收机分别以原生/显示滤镜/内部倍率各跑 10 分钟，记录帧耗时 P95、内存峰值与音画漂移；全屏、Retina、手柄完成设置流程回归；确认单游戏设置互不影响。
