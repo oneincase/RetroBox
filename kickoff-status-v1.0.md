@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.41 PCE-CD cue 校验修复（invalid ROM header，2026-12-23）
+
+- **实机**：PCE 库点开报 `invalid ROM header`。排查：PCE 档案校验器是 `valid_weak_rom`（要求 ≥4096 字节且非归档）；PCE-CD 的 `.cue` 只有 1-2KB（实测 Ys IV 的 cue 1365 字节）→ 被拒。（PCE 改为识别 cue 后暴露：此前这类 cue 兜底归 PS1 走的是 valid_psx_rom 的 cue 分支。）
+- **修复**：新增 `valid_pce_rom`：≥4KB 的 HuCard ROM 通过，或 ASCII cue 文本（首 64 字节含 `FILE`/`TRACK`，同 valid_psx_rom 的 cue 判定）通过；归档/小垃圾仍拒绝。`pce` 档案 validator 改用它。
+- **headless 验证**：mednafen_pce 核心 `load_rom(Ys IV ... .cue, 1365 字节)` → `Ok(())`；BIOS `.pce`（262144 字节）此前即可加载（库内也会显示 [BIOS]/syscard 条目——属用户目录里的 BIOS 文件被扫描为 PCE 条目，非本次报错源）。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 103 通过 / 0 失败 / 30 忽略（+1 PCE 校验测试）。
+
 ## v0.5.40 GameCube 出画面；保存退出后空白屏修复（CGL current context 守卫，2026-12-23）
 
 - **实机确认（用户截图 + 本地 CUA 复现）**：GameCube《塞尔达传说：风之杖》经 GL 前端（Dolphin OGL 后端）正常出画面。Dolphin 警告缺 ARB_buffer_storage 等扩展（性能降级、shader 警告），但画面正常。

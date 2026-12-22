@@ -94,6 +94,23 @@ fn valid_psx_rom(rom: &[u8]) -> bool {
     rom.len() >= 4096
 }
 
+/// PCE：HuCard ROM（≥4KB 弱校验）或 PCE-CD 的 cue 文本。
+/// PCE-CD 的 .cue 只有 1-2KB，不能套用 valid_weak_rom（会被判
+/// "invalid ROM header"，2026-12-23 实测 Ys IV 的 cue 1365 字节）。
+fn valid_pce_rom(rom: &[u8]) -> bool {
+    if valid_weak_rom(rom) {
+        return true;
+    }
+    if looks_like_archive(rom) {
+        return false;
+    }
+    let head = &rom[..rom.len().min(64)];
+    let ascii = head
+        .iter()
+        .all(|b| (0x20..=0x7e).contains(b) || matches!(b, b'\n' | b'\r' | b'\t'));
+    ascii && (head.windows(4).any(|w| w == b"FILE") || head.windows(5).any(|w| w == b"TRACK"))
+}
+
 /// PSP：CSO 有 CISO 魔数，PBP 有 `\0PBP` 魔数，ISO 弱校验交给核心拒绝。
 /// 检测 PS1/PS2 光盘镜像：ISO9660 PVD（offset 0x8000）的
 /// system_identifier 以 "PLAYSTATION" 开头（PSP 镜像为 "PSP GAME"）。
@@ -269,7 +286,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         needs_bios: false,
         touch: false,
         parked_unload: false,
-        validator: valid_weak_rom,
+        validator: valid_pce_rom,
     },
     PlatformProfile {
         id: "arcade",
@@ -948,6 +965,19 @@ mod tests {
         assert_eq!(profile_for_path(&psp_path).map(|p| p.id), Some("psp"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pce_validator_accepts_hucard_and_pce_cd_cue() {
+        // HuCard ROM：≥4KB 弱校验通过
+        assert!(valid_pce_rom(&vec![0u8; 4096]));
+        // PCE-CD 的 cue 只有 1-2KB（实测 Ys IV 1365 字节）：必须接受
+        let cue = b"FILE \"game.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n";
+        assert!(valid_pce_rom(cue));
+        // 小垃圾仍拒绝
+        assert!(!valid_pce_rom(b"tiny"));
+        // 归档仍拒绝
+        assert!(!valid_pce_rom(b"PK\x03\x04xxxxxxxx"));
     }
 
     #[test]
