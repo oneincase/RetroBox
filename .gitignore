@@ -1,4 +1,5 @@
-# 构建产物
+# 构建产物（workspace 根 target 与历史 prototype/target）
+/target/
 /prototype/target/
 /.retrobox-data/
 

@@ -6,6 +6,8 @@ license = "GPL-3.0"
 build = "build.rs"
 
 [dependencies]
+# 领域层（ARC-001）：平台档案等稳定类型已迁至 retrobox-domain
+retrobox-domain = { path = "../crates/retrobox-domain" }
 slint = "1.13"
 sha2 = "0.10"
 md-5 = "0.10"
@@ -36,13 +38,7 @@ jni = "0.21"
 [build-dependencies]
 slint-build = "1.13"
 
-# UI 属性求值与 500+ 卡片实例化在纯 debug 下慢一个量级：依赖全优化，
-# 本 crate 轻优化（编译时间几乎不变，运行时显著变快）
-[profile.dev]
-opt-level = 1
-
-[profile.dev.package."*"]
-opt-level = 3
+# profile 配置已上收至 workspace 根 Cargo.toml（ARC-001）
 
 [dev-dependencies]
 i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }

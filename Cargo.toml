@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "prototype",
+    "crates/retrobox-domain",
+    "crates/retrobox-app",
+]
+
+# 与 prototype 原有配置一致：依赖全优化，workspace 成员 crate 轻优化。
+# （profile 只在 workspace 根生效，已从 prototype/Cargo.toml 上收。）
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

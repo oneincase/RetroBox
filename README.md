@@ -16,6 +16,15 @@
   如未来需要商业发行，必须替换这两个核心或取得授权。
 - 用户需自行确认 ROM、BIOS 及相关游戏内容的合法来源。
 
+## 仓库结构
+
+- `prototype/` — 当前可运行实现基线（Slint 桌面原型，构建与测试入口）
+- `crates/retrobox-domain/` — 领域层：平台档案等稳定类型与纯函数（不依赖 UI/图形/网络）
+- `crates/retrobox-app/` — 应用组合根占位（应用入口在后续重构阶段迁入）
+
+仓库根目录是 Cargo workspace；`cargo check --workspace`、`cargo test --workspace`
+作用于全部成员。workspace 改造计划见各阶段状态记录（`kickoff-status-v1.0.md`）。
+
 ## 开发文档
 
 [着色器与高清倍率支持计划](./shader-and-hd-scaling-plan-v1.0.md)

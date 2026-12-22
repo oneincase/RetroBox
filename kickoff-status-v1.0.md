@@ -1,5 +1,15 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.15 建立 Cargo workspace 与领域 crate（ARC-001，2026-12-22）
+
+- 仓库根目录建立 Cargo workspace（`resolver = "2"`），`prototype` 保留为现有可运行 package；`[profile.dev]` 优化配置从 `prototype/Cargo.toml` 上收至 workspace 根，行为不变。
+- 新增零依赖领域 crate `crates/retrobox-domain`：`prototype/src/platforms.rs` 的平台档案表与纯函数（`PROFILES`、扩展名识别、ROM 头校验、光盘轨道嗅探）原样迁入 `retrobox-domain::platform`。
+- `prototype/src/platforms.rs` 改为同名 shim 模块（`pub use retrobox_domain::platform::*;`）：`main.rs` 的 `mod platforms;` 与 8 个集成测试的 `#[path = "../src/platforms.rs"]` 引用方式不变，调用方零改动。
+- `resolve_core_path` 因依赖 `env!("CARGO_MANIFEST_DIR")` 定位开发仓 `prototype/macos/` 核心目录（迁到其他 crate 会改变路径语义），属平台基础设施，保留在 prototype，后续随平台适配层迁往 `retrobox-platform`。
+- 新增 `crates/retrobox-app` 组合根占位 crate（依赖方向锚定 app→domain）；应用入口 `main.rs` 在后续阶段（ARC-004 及之后）迁入。
+- `prototype/Cargo.lock` 由 workspace 根 `Cargo.lock` 取代；`.gitignore` 增加根级 `/target/`（workspace 构建目录移至仓库根）。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 0 失败、279 通过、37 忽略。改造前基线为 351 通过 / 37 忽略：platforms.rs 的 9 个纯函数测试此前经 `#[path]` 内联在 9 个测试目标（主二进制 + 8 个集成套件）各重复运行一份（9×9=81），现在只在 `retrobox-domain` 运行一次（+9），核心路径解析测试仍留在 prototype 单元测试；去重后唯一测试集合不变，ignored 数量逐套件一致。
+
 ## v0.5.14 大型 NGC 引导扫描移出 UI 线程
 
 - 修复环境变量自动启动 GameCube 时，UI 主线程同步执行 1.4GB ISO 的 SHA-256 扫描，导致 macOS 在 `GameLibrary::scan_and_upsert -> sha256::compress256` 崩溃的问题。
