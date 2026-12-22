@@ -320,22 +320,48 @@ pub fn set_core_option(key: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 更新支持内部渲染倍率的核心选项。当前 PPSSPP 使用 `ppsspp_internal_resolution`，
-/// 值为 `1x` 到 `8x`。返回 false 表示该平台没有已知的内部倍率选项。
+pub struct InternalResolutionCapability {
+    pub key: &'static str,
+    pub values: &'static [&'static str],
+    pub labels: &'static [&'static str],
+}
+
+const PSP_INTERNAL: [&str; 8] = ["1x", "2x", "3x", "4x", "5x", "6x", "7x", "8x"];
+const PSP_LABELS: [&str; 8] = ["1×", "2×", "3×", "4×", "5×", "6×", "7×", "8×"];
+const BOOL_VALUES: [&str; 2] = ["disabled", "enabled"];
+const BOOL_LABELS: [&str; 2] = ["Native", "Enhanced 2×"];
+const PCE_VALUES: [&str; 3] = ["auto", "lores", "hires"];
+const PCE_LABELS: [&str; 3] = ["Auto", "Low resolution", "High resolution"];
+const MAME_VALUES: [&str; 6] = ["original", "640x480", "1024x768", "1280x960", "1440x1080", "1600x1200"];
+const MAME_LABELS: [&str; 6] = ["Original", "640×480", "1024×768", "1280×960", "1440×1080", "1600×1200"];
+
+/// 返回已核对过的核心内部渲染选项。MAME 选项只作用于 vector 游戏。
+pub fn internal_resolution_capability(platform: &str) -> Option<InternalResolutionCapability> {
+    match platform {
+        "psp" => Some(InternalResolutionCapability { key: "ppsspp_internal_resolution", values: &PSP_INTERNAL, labels: &PSP_LABELS }),
+        "ps1" => Some(InternalResolutionCapability { key: "pcsx_rearmed_scale_hires", values: &BOOL_VALUES, labels: &BOOL_LABELS }),
+        "pce" => Some(InternalResolutionCapability { key: "pce_scaling", values: &PCE_VALUES, labels: &PCE_LABELS }),
+        "arcade" => Some(InternalResolutionCapability { key: "mame2003-plus_vector_resolution", values: &MAME_VALUES, labels: &MAME_LABELS }),
+        _ => None,
+    }
+}
+
+/// 更新支持内部渲染选项的核心。返回 false 表示该平台没有已知选项。
 pub fn set_internal_resolution(platform: &str, scale: u32) -> Result<bool, String> {
-    let Some(key) = internal_resolution_option(platform) else { return Ok(false) };
-    let scale = scale.clamp(1, 8);
-    set_core_option(key, &format!("{scale}x"))?;
+    let Some(capability) = internal_resolution_capability(platform) else { return Ok(false) };
+    let index = match platform {
+        "psp" => scale.saturating_sub(1),
+        _ => scale.saturating_sub(1),
+    } as usize;
+    let value = capability.values.get(index).copied().unwrap_or(capability.values[0]);
+    set_core_option(capability.key, value)?;
     Ok(true)
 }
 
 /// 已确认支持可调内部渲染倍率的核心 option key。melonDS bundled core
 /// 只提供屏幕布局和间距选项，没有内部分辨率倍率，因此有意不列入此表。
 pub fn internal_resolution_option(platform: &str) -> Option<&'static str> {
-    match platform {
-        "psp" => Some("ppsspp_internal_resolution"),
-        _ => None,
-    }
+    internal_resolution_capability(platform).map(|capability| capability.key)
 }
 
 /// 当前核心选项表快照（诊断用：确认核心注册的默认值是否生效）。
@@ -1170,6 +1196,21 @@ mod frontend_tests {
         assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"6x");
         assert!(!set_internal_resolution("nes", 4).unwrap());
         std::env::remove_var("RETROBOX_PSP_INTERNAL_RESOLUTION");
+    }
+
+    #[test]
+    fn internal_resolution_capabilities_use_real_core_values() {
+        let _guard = globals_guard();
+        assert_eq!(internal_resolution_option("ps1"), Some("pcsx_rearmed_scale_hires"));
+        assert_eq!(internal_resolution_option("pce"), Some("pce_scaling"));
+        assert_eq!(internal_resolution_option("arcade"), Some("mame2003-plus_vector_resolution"));
+        assert_eq!(internal_resolution_option("nds"), None);
+        seed_core_options(platforms::profile_for("ps1").unwrap());
+        assert!(set_internal_resolution("ps1", 2).unwrap());
+        let snapshot = core_options_snapshot().into_iter().collect::<HashMap<_, _>>();
+        assert_eq!(snapshot.get("pcsx_rearmed_scale_hires"), Some(&"enabled".to_owned()));
+        assert_eq!(internal_resolution_capability("pce").unwrap().values, &["auto", "lores", "hires"]);
+        assert_eq!(internal_resolution_capability("arcade").unwrap().values[2], "1024x768");
     }
 
     #[test]

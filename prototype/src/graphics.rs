@@ -28,7 +28,7 @@ impl Options {
             (1,false,0)=>0,(0,true,0)=>1,(1,false,1)=>2,(_,_,2)=>3,(_,_,3)=>4,_=>5
         }
     }
-    fn adjust(&mut self,row:i32,d:i32){
+    fn adjust(&mut self,row:i32,d:i32,internal_count:u32){
         let cycle=|n:u32,count:i32|(n as i32+d).rem_euclid(count) as u32;
         match row {
             1=>{
@@ -44,7 +44,7 @@ impl Options {
             5=>self.effect=cycle(self.effect,4),
             6=>self.strength=(self.strength as i32+d*5).clamp(0,100) as u32,
             7=>self.crop=cycle(self.crop/2,5)*2,
-            8=>self.internal=cycle(self.internal.saturating_sub(1),8)+1,
+            8=>self.internal=cycle(self.internal.saturating_sub(1),internal_count.max(1) as i32)+1,
             _=>{}
         }
     }
@@ -140,13 +140,17 @@ impl Display{
         let presets=if en{["Pixel","Soft","Arcade","CRT","LCD","Custom"]}else{["清晰像素","柔和平滑","街机扫描线","CRT 显像管","LCD 网格","自定义"]};
         let ratio=if en{["Original","Core","4:3"]}else{["原始比例","核心推荐","4:3"]};
         let effects=if en{["Off","Scanlines","CRT","LCD"]}else{["关闭","扫描线","CRT 显像管","LCD 网格"]};
+        let internal = crate::libretro::internal_resolution_capability(p).map(|cap| {
+            let index = o.internal.saturating_sub(1) as usize % cap.labels.len();
+            cap.labels[index].to_owned()
+        });
         let values:Vec<String>=vec![scope.into(),presets[o.preset()].into(),ratio[o.aspect as usize].into(),
             match o.zoom{0=>if en{"Fit"}else{"适应窗口"}.into(),1=>if en{"Integer"}else{"自动整数"}.into(),n=>format!("{}×",n-1)},
             match (o.linear,en){(true,true)=>"Bilinear",(true,false)=>"双线性",(false,true)=>"Nearest",_=>"最近邻"}.into(),
             effects[o.effect as usize].into(),format!("{}%",o.strength),
             if p=="nds"{if en{"Locked"}else{"双屏锁定"}.into()}else{format!("{} px",o.crop)},
-            if crate::libretro::internal_resolution_option(p).is_some() {
-                format!("{}× · {}", o.internal, if en{"core"}else{"核心"})
+            if let Some(label) = internal {
+                format!("{} · {}", label, if en{"core"}else{"核心"})
             } else if en { "Unsupported by core".to_owned() } else { "核心未提供".to_owned() },
             match (self.draft.entries.contains_key(&self.scope),en){(true,true)=>"Reset",(true,false)=>"重置此层",(false,true)=>"Default",_=>"已继承默认"}.into()];
         ui.set_gfx_values(Rc::new(VecModel::from(values.into_iter().map(SharedString::from).collect::<Vec<_>>())).into());
@@ -167,7 +171,9 @@ impl Display{
                 if p=="nds" && matches!(row,2|7){return;}
                 if row == 8 && crate::libretro::internal_resolution_option(&p).is_none() { return; }
                 let mut o=self.draft.effective(&self.scope,&p);
-                o.adjust(row,d);
+                let internal_count = crate::libretro::internal_resolution_capability(&p)
+                    .map(|cap| cap.values.len() as u32).unwrap_or(1);
+                o.adjust(row,d,internal_count);
                 self.draft.entries.insert(self.scope.clone(),o);
                 if row == 8 {
                     let _ = crate::libretro::set_internal_resolution(&p, o.internal);
@@ -422,20 +428,20 @@ mod tests {
         assert_eq!((o.aspect,o.crop),(0,0));
         assert_eq!(Options{effect:9,strength:255,zoom:99,..Default::default()}.normalize(false).strength,100);
         let mut o = Options::default();
-        o.adjust(3,-1); // 倍率循环（0=适应 → 7）
+        o.adjust(3,-1,8); // 倍率循环（0=适应 → 7）
         assert_eq!(o.zoom,7);
-        o.adjust(3,1);
+        o.adjust(3,1,8);
         assert_eq!(o.zoom,0);
-        o.adjust(2,1);
+        o.adjust(2,1,8);
         assert_eq!(o.aspect,1);
-        o.adjust(4,1);
+        o.adjust(4,1,8);
         assert!(!o.linear); // 默认双线性（柔和平滑基线），切换后为最近邻
-        o.adjust(6,-2);
+        o.adjust(6,-2,8);
         assert_eq!(o.strength,40);
         // 预设轮转：默认（柔和平滑）→ 下一档街机扫描线（强度 50）
         let mut o = Options::default();
         assert_eq!(o.preset(),1);
-        o.adjust(1,1);
+        o.adjust(1,1,8);
         assert_eq!((o.zoom,o.linear,o.effect,o.strength),(1,false,1,50));
     }
 
