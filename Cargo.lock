@@ -4873,13 +4873,13 @@ dependencies = [
  "retrobox-library",
  "retrobox-platform",
  "retrobox-sync",
+ "retrobox-ui",
  "retrobox-video",
  "rfd",
  "serde",
  "serde_json",
  "sha2",
  "slint",
- "slint-build",
  "wgpu 0.20.1",
 ]
 
@@ -4901,6 +4901,14 @@ dependencies = [
  "retrobox-domain",
  "retrobox-platform",
  "spake2",
+]
+
+[[package]]
+name = "retrobox-ui"
+version = "0.1.0"
+dependencies = [
+ "slint",
+ "slint-build",
 ]
 
 [[package]]

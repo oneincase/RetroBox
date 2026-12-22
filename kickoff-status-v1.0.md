@@ -1,5 +1,13 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.22 建立 retrobox-ui：Slint 定义与生成类型独立（阶段 D 第一步，2026-12-22）
+
+- 新增 `crates/retrobox-ui`：`ui/app.slint`（1345 行，单 AppWindow）与 `ui/components.slint`（8 个共享组件）原样迁入，build.rs 仅做 slint-build 编译，`slint::include_modules!()` 在本 crate 生成 AppWindow/全局类型。
+- prototype 的 `slint::include_modules!()` 改为 `use retrobox_ui::*;`，全部绑定代码、`ui_io.rs` 后台任务回投与 `graphics.rs` 留在应用层；prototype/build.rs 与 `build =` 声明移除（Slint 编译已迁出）。
+- 依赖方向成立：retrobox-ui 不依赖任何业务 crate（仅 slint）；应用层依赖 UI 定义。UI 线程纪律未变：文件扫描/哈希/网络/图片解码仍在后台线程经 `upgrade_in_event_loop` 回投。
+- 页面拆分（home/library/game_detail/playing/settings + overlays）与 Rust 侧 bindings/view_model 提取为后续增量（见"待完成"）。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 96 通过 / 0 失败 / 30 忽略，与上一提交完全一致（无测试迁移；bin 的 15 个 UI 交互测试在软件渲染器下实例化 retrobox_ui::AppWindow 全部通过，验证生成类型迁移无损）。
+
 ## v0.5.21 建立 retrobox-emulator：核心生命周期与 libretro 适配器（阶段 C 完成，2026-12-22）
 
 - 新增 `crates/retrobox-emulator`：`libretro.rs`（ABI/加载/回调/帧格式/核心选项/日志）、`runtime.rs`（Runtime/音频/输入/帧输出，`core_process.rs` 作为其子模块随迁，NDS 独立进程协议不变）、`sim_thread.rs`（后台模拟线程 + 有界 frame queue）。依赖 retrobox-domain、retrobox-video、libloading、cpal、gilrs；**过渡依赖 slint**（runtime 帧输出直接构造 `slint::Image`/`Rgba8Pixel`，待 ARC-002/003 稳定接口落地后移除）与 **rfd**（choose_rom 文件对话框）。

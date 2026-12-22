@@ -40,7 +40,8 @@ use sync::{
     WebDavProvider,
 };
 
-slint::include_modules!();
+// Slint 生成的类型（AppWindow/全局）已迁至 retrobox-ui（阶段 D 拆分）
+use retrobox_ui::*;
 
 type Engine = SyncEngine<Box<dyn SyncProvider + Send + Sync>>;
 

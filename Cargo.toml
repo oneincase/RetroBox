@@ -9,6 +9,7 @@ members = [
     "crates/retrobox-video",
     "crates/retrobox-emulator",
     "crates/retrobox-platform",
+    "crates/retrobox-ui",
     "crates/retrobox-app",
 ]
 
