@@ -35,7 +35,7 @@ RETROBOX_DATA_DIR=/path/to/shared-folder cargo run
 - 中英文界面切换
 - 同步、加密、配对和核心状态回归测试
 - 真实 Libretro NES 核心适配器，见 [NES_CORE.md](NES_CORE.md)
-- wgpu 视频纹理上传、cpal 音频输出、NES ROM 文件选择、60Hz 运行循环和 gilrs 手柄输入
+- 统一画面管线（wgpu compute 滤镜 + CPU 回退 + 暂停实时预览）、cpal 音频输出、ROM 文件选择、60Hz 运行循环和 gilrs 手柄输入
 - NES ROM 扫描、SHA-256 入库、真实游戏启动/退出和即时存档读取
 - 可滚动游戏库卡片、标题/平台搜索和同名 `.png`、`.jpg`、`.jpeg`、`.webp` 封面发现
 - 封面缓存、收藏状态、最近游玩时间和平台筛选/最近排序
@@ -77,9 +77,11 @@ cargo run
 
 ## 多平台核心试运行
 
-原型不会捆绑 ROM 或核心动态库。当前支持 NES、NDS、GB/GBC、GBA、SNES、Mega Drive
-和 PC Engine 七个平台，核心接入、环境变量与构建方法见 `CORES.md`；核心可用
-`scripts/build-cores.sh` 从上游源码编译。
+原型不会捆绑 ROM 或核心动态库。当前支持 NES、NDS、GB/GBC、GBA、SNES、Mega Drive、
+PC Engine、街机、PS1、PSP 和 3DS（实验性，需自备 fork 核心）十一个平台，核心接入、
+环境变量与构建方法见 `CORES.md`；核心可用 `scripts/build-cores.sh` 从上游源码编译。
+光盘镜像平台（PS1/PSP/3DS）的大镜像走懒加载：流式哈希 + need_fullpath 核心按路径读取，
+镜像不整读进内存（上限与魔数校验见 `src/platforms.rs`）。
 
 也可以只设置核心路径，启动后在“游戏库”点击“打开 ROM”选择合法文件：
 
@@ -87,7 +89,10 @@ cargo run
 RETROBOX_GB_CORE=/path/to/gambatte_libretro.dylib cargo run
 ```
 
-运行循环每 16ms 调用一次 `retro_run`。视频帧同时上传到 wgpu 纹理并转换为 Slint 图像，音频样本进入 cpal 输出队列，gilrs 读取手柄按钮并映射到 NES Joypad。
+运行循环每 16ms 调用一次 `retro_run`。视频帧交给统一画面管线（`src/graphics.rs`）：
+无滤镜基线直接进 Slint，开滤镜时由 wgpu compute 离屏处理 + CPU 回退生成显示帧，
+画面比例/整数倍率/采样/扫描线等在暂停菜单「画面与着色器」面板调节；音频样本进入
+cpal 输出队列，gilrs 读取手柄按钮并映射到 NES Joypad。
 
 ## NES 运行时集成测试
 

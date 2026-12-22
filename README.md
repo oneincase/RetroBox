@@ -2,7 +2,7 @@
 
 跨平台复古游戏模拟器（Windows / macOS / Linux / Android / iOS），基于 Rust 与 Slint。
 
-- 支持平台：NES、NDS、GB/GBC、GBA、SNES、Mega Drive、PC Engine
+- 支持平台：NES、NDS、GB/GBC、GBA、SNES、Mega Drive、PC Engine、街机、PS1、PSP、3DS（实验性）
 - 端到端加密存档同步：WebDAV / 本地文件夹 / 局域网配对码
 - 模拟器核心：平台无关 Libretro 动态核心，由用户从上游源码自行构建（见 `prototype/CORES.md` 与 `prototype/scripts/build-cores.sh`），应用不内置 ROM，也不下载未经授权的游戏文件
 

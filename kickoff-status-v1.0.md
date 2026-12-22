@@ -281,7 +281,8 @@
 
 ## 待完成
 
-- 按[着色器与高清倍率支持计划](./shader-and-hd-scaling-plan-v1.0.md)推进 GFX-001 至 GFX-005。优先打通最终显示、整数缩放和滤镜预览，另行验证 NDS 内部渲染倍率。
+- 着色器计划 GFX-001 至 GFX-004 已交付（v0.5.0），剩余 GFX-005：在 Libretro 适配器记录 melonDS 实际注册的核心选项，探测内部 3D 渲染倍率与双屏帧带宽，逐档验证后开放内部倍率（禁止猜测倍率键名）。
+- 画面管线按计划 §5 做真机验收：同一台验收机分别以原生/显示滤镜/内部倍率各跑 10 分钟，记录帧耗时 P95、内存峰值与音画漂移；全屏、Retina、手柄完成设置流程回归；确认单游戏设置互不影响。
 
 - 用实体手柄和用户自有游戏复核启动、暂停、手动存读、自动退出与继续，复测扫描失败重试。对大库冷启动、连续滚动和封面更新实测帧耗时。
 - 核对跨平台换卡崩溃。提交 1d1aeb1 描述预加载，实际仅加入探针，当前 Runtime::ensure_core 仍会按需加载。需单独回归街机会话后切换平台。
@@ -291,4 +292,5 @@
 3. 补充移动平台凭据存储、配对和运行时真机验收。
 4. 完善手柄映射和运行循环时钟（音频时钟驱动 pacing，AUDIO-003），继续拆分 Slint 页面组件。
 5. SRAM 电池存档（retro_get_memory，建议新增 SAVE-004）：GB/GBA 用户预期卡带存档持久化，当前只有即时存档。
-6. melonDS 真机回归（适配器 need_fullpath 行为变更后，用用户自有 NDS ROM 复跑 nds_runtime）。
+6. need_fullpath 懒加载（v0.5.1）真机回归：用用户自有 NDS ROM 复跑 nds_runtime，再用合法 PS1 cue/chd 与 PSP iso 复跑新平台冒烟（ multicore_runtime 已备 ignored 用例）。
+7. PS1/PSP/3DS 真机验收：PCSX-ReARMed 无 BIOS 启动与 cue/bin 配对、PPSSPP 性能与即时存档体积（assets 已装到 BIOS 目录）、3DS 自备 fork 核心加载路径；PSP 建议用 release 构建复测。
