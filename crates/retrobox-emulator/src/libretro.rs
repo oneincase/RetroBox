@@ -270,6 +270,23 @@ static CORE_OPTIONS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// 放行，保留实验路径。
 static HW_RENDER_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+/// libretro.h 的 hw context 类型（部分）。
+const RETRO_HW_CONTEXT_OPENGL: u32 = 1;
+const RETRO_HW_CONTEXT_OPENGLES2: u32 = 2;
+const RETRO_HW_CONTEXT_OPENGLES3: u32 = 3;
+const RETRO_HW_CONTEXT_OPENGL_CORE: u32 = 4;
+
+/// 当前正在加载/运行的核心平台 id（GET_PREFERRED_HW_RENDER 按核心图形栈
+/// 应答：GL 系核心应答 OpenGL Core，Vulkan 系核心应答 Vulkan）。
+static CURRENT_PROFILE: Mutex<String> = Mutex::new(String::new());
+
+fn hw_context_is_gl_profile() -> bool {
+    matches!(
+        CURRENT_PROFILE.lock().unwrap().as_str(),
+        "n64" | "3ds" | "ps1"
+    )
+}
+
 /// Vulkan hardware render 状态（阶段 2）：
 /// 核心通过 SET_HW_RENDER 提出请求，前端保存它的回调与（可选）协商接口。
 /// 实际的 Vulkan 前端对象在 `vulkan_frontend` 模块的全局槽位里。
@@ -281,14 +298,25 @@ static HW_NEGOTIATION: Mutex<Option<retrobox_video::vulkan_context::RetroHwRende
 static VULKAN_INTERFACE_READY: Mutex<bool> = Mutex::new(false);
 
 /// 当前核心是否请求了 Vulkan hardware render。
+/// 当前 hw render 请求是否为 OpenGL 系（前端以 gl_frontend 应答）。
+pub fn hw_render_is_gl() -> bool {
+    matches!(
+        hw_render_callback().map(|cb| cb.context_type),
+        Some(
+            RETRO_HW_CONTEXT_OPENGL
+                | RETRO_HW_CONTEXT_OPENGLES2
+                | RETRO_HW_CONTEXT_OPENGLES3
+                | RETRO_HW_CONTEXT_OPENGL_CORE
+        )
+    )
+}
+
 pub fn hw_render_requested() -> bool {
+    // 不限定后端类型：Vulkan 与 OpenGL 系核心（v0.5.33 GL 前端）的 hw
+    // render 请求都算"已请求"，分流由 start_hw_render / run_frame 处理。
     HW_RENDER
         .lock()
-        .map(|state| {
-            state
-                .as_ref()
-                .is_some_and(|cb| cb.context_type == retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN)
-        })
+        .map(|state| state.as_ref().is_some())
         .unwrap_or(false)
 }
 
@@ -409,6 +437,9 @@ fn seed_core_options(profile: &PlatformProfile) {
     // 按渲染模式收紧（见 HW_RENDER_ALLOWED 注释）。
     HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
     if profile.id == "nds" {
+        // melonDS 经 parked_unload 驻留核心，与 GL context 生命周期交互未
+        // 验证；保持软件渲染（已实测稳定）。GL 系准入仅对 n64/3ds/ps1 开放。
+        HW_RENDER_ALLOWED.store(false, std::sync::atomic::Ordering::Relaxed);
         for (key, value) in [
             ("melonds_boot_directly", "enabled"),
             ("melonds_touch_mode", "Touch"),
@@ -584,12 +615,46 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
                 return false;
             }
             let requested = data.cast::<retrobox_video::vulkan_context::RetroHwRenderCallback>().read();
-            if requested.context_type != retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN {
+            let gl_requested = matches!(
+                requested.context_type,
+                RETRO_HW_CONTEXT_OPENGL
+                    | RETRO_HW_CONTEXT_OPENGLES2
+                    | RETRO_HW_CONTEXT_OPENGLES3
+                    | RETRO_HW_CONTEXT_OPENGL_CORE
+            );
+            if gl_requested {
+                // OpenGL 系核心（mupen64plus-next / Citra / PCSX enhanced）：
+                // 建立前端 headless GL context（retrobox-video::gl_frontend），
+                // 并按核心请求回填 proc address / framebuffer 回调。
+                match retrobox_video::gl_frontend::create(
+                    requested.context_type == RETRO_HW_CONTEXT_OPENGL_CORE
+                        || requested.context_type == RETRO_HW_CONTEXT_OPENGLES3,
+                    requested.depth,
+                    requested.stencil,
+                    requested.version_major,
+                    requested.version_minor,
+                ) {
+                    Ok(frontend) => {
+                        let mut callback = requested;
+                        retrobox_video::gl_frontend::fill_gl_callback(&mut callback);
+                        // 视频读取在 hw render 请求应答前就绪（FBO 尺寸按 av_info 更新）
+                        *HW_RENDER.lock().unwrap() = Some(callback);
+                        retrobox_video::gl_frontend::install(frontend);
+                        true
+                    }
+                    Err(error) => {
+                        eprintln!("[gl] context 创建失败，回退软件渲染: {error}");
+                        *HW_RENDER.lock().unwrap() = None;
+                        return false;
+                    }
+                }
+            } else if requested.context_type != retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN {
                 *HW_RENDER.lock().unwrap() = None;
                 return false;
+            } else {
+                *HW_RENDER.lock().unwrap() = Some(requested);
+                true
             }
-            *HW_RENDER.lock().unwrap() = Some(requested);
-            true
         }
         // 核心提供 context negotiation 接口（v1 字段有效）。
         ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE if !data.is_null() => {
@@ -599,12 +664,18 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             *HW_NEGOTIATION.lock().unwrap() = Some(negotiation);
             true
         }
-        // 前端偏好：Vulkan（只有在 Vulkan 可用且 hw render 准入放行时才应答；
-        // PSP 默认软件渲染，见 HW_RENDER_ALLOWED 注释）。
+        // 前端偏好：按当前核心的图形栈应答——GL 系核心（mupen64plus-next/
+        // Citra/PCSX enhanced）应答 OpenGL Core，Vulkan 系核心（PPSSPP/
+        // ParaLLEl DC）应答 Vulkan。PSP 默认软件渲染时既不应答（见
+        // HW_RENDER_ALLOWED 注释）。
         ENV_GET_PREFERRED_HW_RENDER if !data.is_null() => {
             if !HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
                 data.cast::<u32>().write(0);
                 return false;
+            }
+            if hw_context_is_gl_profile() {
+                data.cast::<u32>().write(RETRO_HW_CONTEXT_OPENGL_CORE);
+                return true;
             }
             data.cast::<u32>()
                 .write(retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
@@ -829,6 +900,7 @@ impl LibretroCore {
         // 期间注册选项默认值（不覆盖已有预置键），随后 init 生效
         *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
         *ROTATION.lock().unwrap() = 0;
+        *CURRENT_PROFILE.lock().unwrap() = profile.id.to_owned();
         seed_core_options(profile);
         set_environment(environment);
         set_video(video_refresh);
@@ -989,21 +1061,55 @@ impl LibretroCore {
         if !hw_render_requested() {
             return Ok(());
         }
-        // 核心给了 context negotiation 接口时，按 libretro Vulkan 协商流程
-        // 让核心的 create_device 回调建 device（PPSSPP 的 VulkanContext 由此建立）。
-        let negotiation = hw_render_negotiation();
-        match retrobox_video::vulkan_frontend::new_with_negotiation(0b1111, negotiation) {
-            Ok(frontend) => {
-                retrobox_video::vulkan_frontend::install(frontend);
-                *VULKAN_INTERFACE_READY.lock().unwrap() = true;
-                if let Some(name) = retrobox_video::vulkan_frontend::installed_device_name() {
-                    eprintln!("[vulkan] GPU Vulkan context ready on {name}");
+        if hw_render_is_gl() {
+            // GL 系核心（mupen64plus-next / Citra / PCSX enhanced）：headless
+            // CGL context + 前端 FBO（尺寸按 av_info，几何变化由 video_refresh
+            // 的实际尺寸自适应重建）。
+            let Some(callback) = hw_render_callback() else {
+                return Ok(());
+            };
+            let (w, h) = self
+                .av_info
+                .as_ref()
+                .map(|info| (info.base_width.max(1), info.base_height.max(1)))
+                .unwrap_or((320, 240));
+            let core_profile = matches!(
+                callback.context_type,
+                RETRO_HW_CONTEXT_OPENGL_CORE | RETRO_HW_CONTEXT_OPENGLES3
+            );
+            let frontend = retrobox_video::gl_frontend::create(
+                core_profile,
+                callback.depth,
+                callback.stencil,
+                callback.version_major,
+                callback.version_minor,
+            )?;
+            retrobox_video::gl_frontend::install(frontend);
+            retrobox_video::gl_frontend::make_current();
+            retrobox_video::gl_frontend::request_fbo_size(
+                w,
+                h,
+                callback.depth,
+                callback.stencil,
+            );
+            eprintln!("[gl] OpenGL hw render context ready (FBO {w}x{h})");
+        } else {
+            // 核心给了 context negotiation 接口时，按 libretro Vulkan 协商流程
+            // 让核心的 create_device 回调建 device（PPSSPP 的 VulkanContext 由此建立）。
+            let negotiation = hw_render_negotiation();
+            match retrobox_video::vulkan_frontend::new_with_negotiation(0b1111, negotiation) {
+                Ok(frontend) => {
+                    retrobox_video::vulkan_frontend::install(frontend);
+                    *VULKAN_INTERFACE_READY.lock().unwrap() = true;
+                    if let Some(name) = retrobox_video::vulkan_frontend::installed_device_name() {
+                        eprintln!("[vulkan] GPU Vulkan context ready on {name}");
+                    }
                 }
-            }
-            Err(error) => {
-                eprintln!("[vulkan] context 创建失败，回退软件渲染: {error}");
-                clear_hw_render();
-                return Err(format!("Vulkan context 创建失败: {error}"));
+                Err(error) => {
+                    eprintln!("[vulkan] context 创建失败，回退软件渲染: {error}");
+                    clear_hw_render();
+                    return Err(format!("Vulkan context 创建失败: {error}"));
+                }
             }
         }
         if let Some(callback) = hw_render_callback() {
@@ -1021,8 +1127,12 @@ impl LibretroCore {
     /// 置空。之后再调核心的 `context_destroy` 回调会解引用空 ctx（实测 SIGSEGV），
     /// 所以这里不再回调 context_destroy，只释放前端自己的 device / instance。
     pub unsafe fn stop_hw_render(&mut self) {
-        *VULKAN_INTERFACE_READY.lock().unwrap() = false;
-        retrobox_video::vulkan_frontend::take_frontend();
+        if hw_render_is_gl() {
+            retrobox_video::gl_frontend::take_frontend_and_teardown();
+        } else {
+            *VULKAN_INTERFACE_READY.lock().unwrap() = false;
+            retrobox_video::vulkan_frontend::take_frontend();
+        }
         clear_hw_render();
     }
     pub fn set_pointer(&self, point: Option<(i16, i16)>) {
@@ -1038,7 +1148,10 @@ impl LibretroCore {
         state.audio_samples.clear();
         drop(state);
         // 阶段 3：HW 帧 → 每帧在 retro_run 前把 sync index 推进到下一个槽位。
-        if hw_render_requested() {
+        // GL 前端：先让 headless context 在模拟线程生效。
+        if hw_render_is_gl() {
+            retrobox_video::gl_frontend::make_current();
+        } else if hw_render_requested() {
             retrobox_video::vulkan_frontend::advance_sync_index();
         }
         (self.run)();
@@ -1076,6 +1189,24 @@ impl LibretroCore {
                         audio,
                     );
                 }
+            } else if hw_render_is_gl() {
+                let Some(rgba) =
+                    retrobox_video::gl_frontend::read_pixels(0, hw.width, hw.height)
+                else {
+                    return (None, audio);
+                };
+                state.last_hw_rgba = Some((rgba.clone(), hw.width, hw.height));
+                return (
+                    Some(VideoFrame {
+                        width: hw.width,
+                        height: hw.height,
+                        pitch: hw.width as usize * 4,
+                        format: PixelFormat::Rgba8,
+                        rotation: *ROTATION.lock().unwrap(),
+                        pixels: rgba,
+                    }),
+                    audio,
+                );
             } else if let Some(rb) = retrobox_video::vulkan_frontend::readback_current(hw.width, hw.height) {
                 state.last_hw_rgba = Some((rb.rgba.clone(), rb.width, rb.height));
                 return (
@@ -1346,17 +1477,24 @@ mod frontend_tests {
     #[test]
     fn set_hw_render_accepts_vulkan_and_rejects_other_contexts() {
         let _guard = globals_guard();
+        HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
         use retrobox_video::vulkan_context::{RetroHwRenderCallback, RETRO_HW_CONTEXT_VULKAN};
         let mut cb = RetroHwRenderCallback::default();
         cb.context_type = RETRO_HW_CONTEXT_VULKAN;
         assert!(unsafe { environment(ENV_SET_HW_RENDER, std::ptr::addr_of_mut!(cb).cast()) });
         assert!(hw_render_requested());
-        // 别的 context 类型（如 OpenGL=1）不识别
+        // GL 系 context（OpenGL=1 / OpenGL Core=4）自 v0.5.33 起被接受
         let mut gl = RetroHwRenderCallback::default();
         gl.context_type = 1;
-        assert!(!unsafe { environment(ENV_SET_HW_RENDER, std::ptr::addr_of_mut!(gl).cast()) });
+        assert!(unsafe { environment(ENV_SET_HW_RENDER, std::ptr::addr_of_mut!(gl).cast()) });
+        assert!(hw_render_requested());
+        // 未知 context 类型仍拒绝
+        let mut unknown = RetroHwRenderCallback::default();
+        unknown.context_type = 99;
+        assert!(!unsafe { environment(ENV_SET_HW_RENDER, std::ptr::addr_of_mut!(unknown).cast()) });
         assert!(!hw_render_requested());
         clear_hw_render();
+        retrobox_video::gl_frontend::take_frontend_and_teardown();
     }
 
     #[test]
@@ -1416,6 +1554,7 @@ mod frontend_tests {
     #[test]
     fn hw_frame_buffer_valid_is_recognised_and_dupe_does_not_panic() {
         let _guard = globals_guard();
+        HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
         use retrobox_video::vulkan_context::{RetroHwRenderCallback, RETRO_HW_CONTEXT_VULKAN};
         let mut cb = RetroHwRenderCallback::default();
         cb.context_type = RETRO_HW_CONTEXT_VULKAN;

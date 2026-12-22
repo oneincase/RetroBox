@@ -104,30 +104,6 @@ fn dev_core_dir() -> PathBuf {
 /// 惰性核心加载器：按平台档案解析核心路径（环境变量 → App Resources →
 /// 开发仓 platforms/macos/），首次用到该平台时才加载，缺失不阻断启动。
 pub fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, String> {
-    // 3DS（Citra libretro）需要 OpenGL 硬件渲染前端；retrobox-video 仅实现
-    // Vulkan hw render，核心请求 SET_HW_RENDER（OpenGL）被拒后以"拒绝 ROM"
-    // 失败（2026-12-23 实测，kickoff v0.5.31）。前端补齐 GL 支持前明确提示。
-    if profile.id == "3ds" {
-        return Err(
-            "3DS 暂不可用：Citra 核心需要 OpenGL 硬件渲染前端，当前前端仅支持 Vulkan".into(),
-        );
-    }
-    // mupen64plus-next 同为 OpenGL 系核心（实测 core 日志
-    // "libretro frontend doesn't have OpenGL support" ×3 → 加载失败），
-    // 前端补齐 GL hw render 前明确提示（2026-12-23 实测，kickoff 问题清单）。
-    if profile.id == "n64" {
-        return Err(
-            "N64 暂不可用：mupen64plus-next 核心需要 OpenGL 硬件渲染前端，当前前端仅支持 Vulkan".into(),
-        );
-    }
-    // mupen64plus-next 同为 OpenGL 系核心（实测 core 日志
-    // "libretro frontend doesn't have OpenGL support" ×3 → 加载失败），
-    // 前端补齐 GL hw render 前明确提示（2026-12-23 实测，kickoff 问题清单）。
-    if profile.id == "n64" {
-        return Err(
-            "N64 暂不可用：mupen64plus-next 核心需要 OpenGL 硬件渲染前端，当前前端仅支持 Vulkan".into(),
-        );
-    }
     let path = resolve_core_path_in(profile, &dev_core_dir())
         .ok_or_else(|| format!("core dylib not found: {}", profile.default_core_file))?;
     unsafe { LibretroCore::load(path, profile) }
@@ -185,26 +161,6 @@ mod tests {
                 "GC 核心应可经开发目录锚点解析"
             );
         }
-    }
-
-    #[test]
-    fn n64_platform_reports_gl_frontend_gap() {
-        let profile = retrobox_domain::platform::profile_for("n64").unwrap();
-        let error = match load_platform_core(profile) {
-            Err(error) => error,
-            Ok(_) => panic!("N64 应在 GL 前端缺口检查处失败"),
-        };
-        assert!(error.contains("OpenGL"), "N64 错误提示应说明 GL 前端缺口: {error}");
-    }
-
-    #[test]
-    fn citra_platform_reports_gl_frontend_gap() {
-        let profile = retrobox_domain::platform::profile_for("3ds").unwrap();
-        let error = match load_platform_core(profile) {
-            Err(error) => error,
-            Ok(_) => panic!("3DS 应在 GL 前端缺口检查处失败"),
-        };
-        assert!(error.contains("OpenGL"), "3DS 错误提示应说明 GL 前端缺口: {error}");
     }
 
     #[test]
