@@ -1,5 +1,23 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.35 GL 前端实机修复与 N64 headless 出帧（2026-12-23，补记）
+
+> 注：v0.5.31–v0.5.35 的条目此前因脚本断言失败未写入，现补记汇总。
+
+- **v0.5.31 3DS 定性**：libretro Citra 加载成功但 `Failed to set HW renderer`（OpenGL 系核心，前端仅 Vulkan）→ 前置明确提示。
+- **v0.5.32 N64 定性**：mupen64plus-next 同为 GL 系核心，core 日志"libretro frontend doesn't have OpenGL support"→ 前置明确提示。
+- **v0.5.33 OpenGL hw render 前端落地**：`retrobox-video::gl_frontend`（CGL headless context + FBO + glReadPixels 回读）；`SET_HW_RENDER` 接受 OpenGL/GLES2/GLES3/OpenGL Core；`GET_PREFERRED_HW_RENDER` 按核心图形栈应答；`hw_render_requested` 语义修正（原硬编码限定 Vulkan）；NDS 保守保持软件渲染。
+- **v0.5.34**：CGL core profile 失败降级 legacy（当时误判常量）、PCE-CD SuperCD cue 识别（首轨 AUDIO + "PC Engine CD-ROM SYSTEM" 特征，Ys IV 两条记录 ps1→pce 修正）、MoltenVK 单副本（loader 优先开发仓 platforms/macos 副本）。
+- **v0.5.35 GL 三处缺陷修复**：
+  1. `SET_HW_RENDER` 未把回填的 `get_proc_address`/`get_current_framebuffer` **就地写回核心结构体**（libretro 规范）→ glsm_state_setup 空指针 SEGV。已 write-back。
+  2. GL core profile 常量笔误 `0x2000` → 正确 `0x3200`（kCGLOGLPVersion_3_2_Core）；本机可正常创建 Core 4.1 context。
+  3. `read_pixels` 行翻转切片索引错误 → Rust panic。已修。
+  另：`get_proc_address` 先 dlopen(OpenGL.framework) 句柄再 dlsym。
+- **headless 实测（probe，mupen64plus-next + 动物森林 .z64）**：load_rom OK → GL 4.1 Core → **180/180 帧有效像素 640×480** → unload OK。
+- **3DS（Citra）**：GL 4.1 context 创建成功，但 Citra shader 要求 **GLSL 430（GL 4.3）**，macOS OpenGL 上限 4.1 → 断言中止。需支持 GL 3.3/4.1 的 Citra/Azahar libretro 构建。
+- **PS1 实机发现**：`/Volumes/bit2t/oldgame/ps1/生化危机3.zip`（zip 内 .cue+.bin）被 `.zip→arcade` 规则误分类为 arcade（`arcade-91f3...`）入库——非 PS1 核心问题，待 zip 内容嗅探识别。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 101 通过 / 0 失败 / 30 忽略。
+
 ## v0.5.30 PSP Vulkan readback 队列隔离（用户实测修复，2026-12-23）
 
 - **用户实测裁决**：PSP 软件渲染稳定但性能不可玩（用户原话"太卡了无法玩"），必须走 Vulkan；三种配置（默认 None / 显式 Vulkan / 旧二进制）在 PPSSPP 渲染线程 `VulkanQueueRunner::RunSteps` 同栈 SEGV。
@@ -545,9 +563,10 @@
 ## 待完成
 
 0. **实机测试问题清单（2026-12-23 用户实测开始）**：
-   - [排查中] **N64 游戏无法启动**（toast "Libretro core rejected the ROM"，4 个游戏全部失败：动物森林/塞尔达马祖拉/魔力面具/恶魔城默示录外传）。核心 `mupen64plus_next_libretro.dylib` 为 12-22 17:21 重建批次（与当晚 Dolphin SEGV 同批）。用户提示 BIOS/ROM 位于 NAS `/Volumes/bit2t/RetroBIOS`。
+   - [已修复·headless 通过，待实机确认] **N64 无法启动**：GL 前端已实现并修三处缺陷；headless probe 180/180 帧 640×480。实机由用户复测。
    - [已定性·上游] PSP Vulkan SEGV：PPSSPP issue #21055 同栈，libretro CI 构建同崩，等上游 2.0.x 修复（见 v0.5.30）。默认已回退软件渲染（稳定但性能受限，用户裁决不可玩）。
-   - [已定性·架构缺口] 3DS 暂不可用：libretro Citra 需要 OpenGL hw render 前端（见 v0.5.31）。社区出现 Azahar libretro port 生态（同为 GL 系），恢复路径为前端补 OpenGL 支持。
+   - [已定性·待解] **3DS**：GL 前端已可用，但 libretro Citra 的 shader 要求 GLSL 430（GL 4.3），macOS OpenGL 上限 4.1 → 断言中止。需支持 GL 3.3/4.1 的 Citra/Azahar libretro 构建。
+   - [待修] **PS1 生化危机3.zip 被归为 arcade**（zip 内 .cue+.bin，`.zip→arcade` 规则）——需 zip 内容嗅探识别为 PS1。
    - [已修] PSP 默认软件渲染前端准入（v0.5.29）；PS1/PS2 镜像不再兜底归 PSP（857f683）；PPSSPP assets 布局修正；Citra 用户目录实证 bios/Citra/。
    - [遗留增量] app.slint 页面拆分（焦点引擎前置约束）；bindings.rs 提取；VideoSurface 管线接线；应用入口与打包迁移。
 0. **workspace 改造收尾后的剩余增量（v0.5.24-28 已完成平台目录分离、稳定接口、graphics 拆分、组合根接管）**：

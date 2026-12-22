@@ -26,3 +26,6 @@
 /prototype/fbneo/
 /prototype/mame2003-plus/
 /prototype/nvram/
+
+# mupen64plus 核心运行时配置/shaders 缓存产物（不归属仓库）
+Mupen64plus/
