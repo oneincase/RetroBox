@@ -260,7 +260,10 @@ pub fn take_frontend_and_teardown() {
             if f.depth_stencil_rb != 0 {
                 glDeleteRenderbuffers(1, &f.depth_stencil_rb);
             }
-            CGLSetCurrentContext(previous);
+            // 若 previous 就是即将释放的我们自己（调用方刚把 ours 设为
+            // current 且原 current 也是 ours），不能恢复它，置空。
+            let restore = if previous == f.ctx { std::ptr::null_mut() } else { previous };
+            CGLSetCurrentContext(restore);
             CGLReleaseContext(f.ctx);
             f.ctx = std::ptr::null_mut();
         }
@@ -280,6 +283,23 @@ pub fn make_current() {
     frontend_ref(|f| f.ctx).inspect(|ctx| unsafe {
         CGLSetCurrentContext(*ctx);
     });
+}
+
+/// 当前线程的 CGL current context（原始指针数值，便于外部比较/恢复）。
+pub fn cgl_current() -> usize {
+    unsafe { CGLGetCurrentContext() as usize }
+}
+
+/// 设置当前线程的 CGL current context（0 = 置空）。
+pub fn cgl_set(ctx: usize) {
+    unsafe {
+        CGLSetCurrentContext(ctx as CGLContextObj);
+    }
+}
+
+/// 当前前端 GL context 的指针数值（0 表示无）。
+pub fn frontend_ctx_address() -> usize {
+    frontend_ref(|f| f.ctx as usize).unwrap_or(0)
 }
 
 /// 借助 Drop 恢复调用前的 CGL current context。

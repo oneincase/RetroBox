@@ -118,6 +118,22 @@ for entry in "${CORES[@]}"; do
         "$SRC/$name/custom/dependencies/libzlib/zutil.c"
       sed -i '' 's/^#      ifndef fdopen$/#      if 0 \/* patched: collides with macOS SDK fdopen declaration *\//' \
         "$SRC/$name/custom/dependencies/libzlib/zutil.h"
+      echo "=== [$name] patch GLideN64 BufferedDrawer barycoords（macOS core profile 黑屏；上游 PR #664）"
+      python3 - "$SRC/$name/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp" <<'PATCHEOF'
+import io, sys
+p = sys.argv[1]
+s = io.open(p, encoding="utf-8", newline="").read()
+old = "\tm_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);\n"
+if old in s and "if (_glinfo.coverage) {\n\t\tm_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);" not in s:
+    s = s.replace(old, "", 1)
+    old2 = "\tif (_glinfo.coverage)\n"
+    i = s.find(old2)
+    if i >= 0:
+        j = s.find("\n", i + len(old2))
+        line = s[i + len(old2):j]
+        s = s[:i] + "\tif (_glinfo.coverage) {\n\t\tm_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);\n" + line + "\n\t}\n" + s[j + 1:]
+    io.open(p, "w", encoding="utf-8", newline="").write(s)
+PATCHEOF
       echo "=== [$name] build (make)"
       (cd "$SRC/$name" && make -j"$JOBS" platform=osx ARCH=arm64) ;;
     parallel-dc)
@@ -142,6 +158,9 @@ for entry in "${CORES[@]}"; do
   found="$(find "$SRC/$name" -name "$dylib" -not -path "*/.git/*" 2>/dev/null | head -1)"
   if [ -n "$found" ]; then
     cp "$found" "$OUT/$dylib"
+    # 重编的 dylib 在 Apple silicon 上必须有效（ad-hoc）签名，否则 dlopen 时
+    # 被 dyld 以 SIGKILL (Code Signature Invalid) 拒绝（2026-12-23 mupen 实测）。
+    codesign -f -s - "$OUT/$dylib" >/dev/null 2>&1 || true
     echo "=== [$name] OK -> $OUT/$dylib"
   else
     echo "=== [$name] FAILED: built but $dylib not found" >&2

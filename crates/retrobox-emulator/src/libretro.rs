@@ -1111,15 +1111,30 @@ impl LibretroCore {
 
     pub unsafe fn unload_rom(&mut self) {
         if self.game_loaded {
-            // 卸载可能走核心的 GL 清理（Dolphin 等）；用守卫临时设我们的
-            // context current，结束恢复原 context（Slint 的 GL 上下文）。
-            let _gl_guard = if hw_render_is_gl() {
-                Some(retrobox_video::gl_frontend::make_current_guard())
+            // 卸载可能走核心的 GL 清理（Dolphin 等）：临时把我们的 context
+            // 设为 current。不能用 make_current_guard —— teardown 会释放该
+            // context，guard 的 Drop 若把它恢复回去就是悬垂指针（2026-12-23
+            // headless probe unload 时 SEGV 定位）。这里手动保存/恢复，并跳过
+            // 已被释放的 context。
+            let gl = hw_render_is_gl();
+            let prev = retrobox_video::gl_frontend::cgl_current();
+            let ours = if gl {
+                retrobox_video::gl_frontend::frontend_ctx_address()
             } else {
-                None
+                0
             };
+            if gl {
+                retrobox_video::gl_frontend::make_current();
+            }
             (self.unload_game)();
             self.stop_hw_render();
+            if gl {
+                if prev != 0 && prev != ours {
+                    retrobox_video::gl_frontend::cgl_set(prev);
+                } else {
+                    retrobox_video::gl_frontend::cgl_set(0);
+                }
+            }
             self.game_loaded = false;
             self.av_info = None;
         }

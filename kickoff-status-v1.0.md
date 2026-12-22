@@ -1,5 +1,15 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.42 N64 黑屏修复（上游 GLideN64 macOS core profile 缺陷，2026-12-23）
+
+- **根因（上游 mupen64plus-libretro-nx PR #664 “Fix macOS build and GLideN64 black screen”，Davey-Hughes，未合并）**：GLideN64 `BufferedDrawer` 无条件 `enableVertexAttribArray(rectAttrib::barycoords, true)`，但只在 `_glinfo.coverage` 为真时 `glVertexAttribPointer` 给它设指针（双源混合被禁后 coverage 恒 false）→ 每次矩形绘制（含最终拷贝到前端 framebuffer 的那次）带一个“已启用但无 buffer”的 attribute → **Apple core profile 驱动拒绝，GL_INVALID_OPERATION（正是我们定位到的 0x502）** → 黑屏。此前定位到的 FBO/常量等缺陷都是真问题但不是最后瓶颈。
+- **修复**：把 `enableVertexAttribArray(rectAttrib::barycoords, true)` 挪进 `if (_glinfo.coverage) { ... }` 块内与指针设置一起（同 PR 的 hunk）。改 `cores-src/mupen64plus-libretro-nx/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp`，`make -j8 platform=osx ARCH=arm64` 重编 `mupen64plus_next_libretro.dylib` → 复制到 `platforms/macos/`。
+  - **重编的 dylib 必须 ad-hoc 签名**：`codesign -f -s - platforms/macos/mupen64plus_next_libretro.dylib`，否则 dyld 以 SIGKILL（Code Signature Invalid，崩溃栈在 dlopen/dyld）拒绝加载。
+  - `prototype/scripts/build-cores.sh` 的 mupen 分支加入该 patch（python heredoc）并给所有复制出的 dylib 统一 `codesign -f -s -`，保证从源头重建不丢修复。
+- **验证（headless，动物森林 z64）**：90 帧，前 87 帧全零 → 修后 frame 87-89 非零字节 1,185,000 / 1,228,800（≈96%）；导出帧为 iQue 开机 logo 画面（正常显示）。
+- **另一处真实修复（本轮 headless 复现出的回归）**：新版 `unload_rom` 用 `make_current_guard` 时，保存的 previous 可能正是即将被释放的自家 context → guard Drop 恢复悬垂 context → unload 时 SEGV。改为 `unload_rom` 手动保存/恢复且跳过已释放的 context；`take_frontend_and_teardown` 当 previous == f.ctx 时恢复为 null（不恢复即将 release 的 context）。
+- 测试：`cargo test --workspace` 103 通过 / 0 失败 / 30 忽略。
+
 ## v0.5.41 PCE-CD cue 校验修复（invalid ROM header，2026-12-23）
 
 - **实机**：PCE 库点开报 `invalid ROM header`。排查：PCE 档案校验器是 `valid_weak_rom`（要求 ≥4096 字节且非归档）；PCE-CD 的 `.cue` 只有 1-2KB（实测 Ys IV 的 cue 1365 字节）→ 被拒。（PCE 改为识别 cue 后暴露：此前这类 cue 兜底归 PS1 走的是 valid_psx_rom 的 cue 分支。）
