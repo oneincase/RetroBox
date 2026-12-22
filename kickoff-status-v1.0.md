@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.39 实机多平台回归：PS1 恢复，3DS 恢复前置拦截（2026-12-23）
+
+- **用户实机日志确认已恢复**：PS1 生化危机3.zip（UI 路径经 Runtime::load_prepared 解包 → PCSX）正常启动运行（`Paused Some("ps1-91f3...")`，多轮音频帧 69989/110733/828734）；NES/NDS/GBA/SNES/PCE/街机（FBNeo）/PSP（软件模式）全部正常。N64 仍能加载运行但黑屏（见 v0.5.37）。
+- **3DS 崩溃防呆**：Citra libretro 在 GL 4.1 context 下仍硬编码 `#version 430 core`（GLSL 430 需 OpenGL 4.3，macOS 上限 4.1）→ 断言失败 `assert() abort`（SIGTRAP 133，进程整体崩）。已在 `load_platform_core` 前置拦截并给出明确提示（"Citra 核心的 shader 需要 OpenGL 4.3，macOS 仅支持 OpenGL 4.1"），不再允许点击即崩。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 102 通过 / 0 失败 / 30 忽略。
+
 ## v0.5.38 定时器重入保护（Dolphin 加载期间 RefCell already borrowed，2026-12-23）
 
 - **实机**：GL 前端让此前不可加载的 GameCube（Dolphin，`Using GFX backend: OGL`）进入慢加载。加载在 UI 完成回调里 `runtime.borrow_mut().load_prepared(...)` 同步执行并**持续持有 RefCell 借用**（Dolphin 启动约秒级，期间持续输出 core 日志）；16ms 显示定时器重入并 `runtime.borrow_mut()` → `panic: RefCell already borrowed`（main.rs:1059）→ 二次 panic abort（exit 134）。
