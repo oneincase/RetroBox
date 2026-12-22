@@ -5,3 +5,5 @@ edition = "2021"
 license = "GPL-3.0"
 
 [dependencies]
+# 存档工件完整性哈希（SaveArtifact::new / hash_bytes）
+sha2 = "0.10"

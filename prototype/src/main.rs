@@ -608,7 +608,8 @@ fn seed_bundled_bios(destination: &std::path::Path) {
     }
 }
 
-const AUTO_SLOT: u32 = 99;
+// 自动存档槽位号已下沉领域层（retrobox-domain::save）
+use retrobox_domain::save::AUTO_SLOT;
 
 fn main() -> Result<(), slint::PlatformError> {
     #[cfg(unix)]

@@ -1,0 +1,10 @@
+[package]
+name = "retrobox-save"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0"
+
+[dependencies]
+# 依赖方向锚定：存档管理允许依赖领域层。
+# 存档工件类型当前在 retrobox-domain::save（SaveArtifact / AUTO_SLOT）。
+retrobox-domain = { path = "../retrobox-domain" }

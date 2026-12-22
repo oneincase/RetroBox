@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.17 存档工件类型下沉领域层并建立 retrobox-save 占位（阶段 B，2026-12-22）
+
+- 新增领域模块 `retrobox-domain::save`：`SaveArtifact`（含 sidecar 元数据格式与 SHA-256 完整性哈希）、`AUTO_SLOT` 常量、`hash_bytes`/`now_seconds` 辅助函数从 sync.rs/main.rs 迁入；`metadata()` 由私有改为 pub（本地/远端 provider 跨 crate 写 sidecar 所需）。domain 新增 sha2 依赖（纯 Rust 哈希库，不违反领域层边界）。
+- `retrobox-save` crate 建立占位（依赖锚定 save→domain）：工件类型当前在领域层，本地/远端存储仍在同步 provider；槽位管理、SRAM 电池存档（retro_get_memory）与迁移逻辑待模拟器运行时拆分（阶段 C）后落位 manager/slots/battery/migration。
+- `sync.rs` 通过 `pub use retrobox_domain::save::SaveArtifact` 重导出，`main.rs`/`ui_io.rs` 的 `sync::SaveArtifact` 引用路径不变；`main.rs` 的本地 `AUTO_SLOT` 常量改为领域层导入。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 277 通过 / 0 失败 / 37 忽略（相对上一提交 +1 为新增的工件元数据格式守护测试；既有测试数量与分布不变）。
+
 ## v0.5.16 拆分游戏库与元数据服务（阶段 B，2026-12-22）
 
 - 新增 `crates/retrobox-library`：`library.rs` 原样迁入 `catalog.rs`（GameEntry/GameLibrary/TSV 目录与扫描哈希）、`metadata.rs` 原样迁入 `metadata.rs`（在线元数据队列 + No-Intro/MAME 自动封面）。依赖收敛为 retrobox-domain、sha2、md-5、rand、reqwest、serde/serde_json；`metadata.rs` 中的 "image" 只是 JSON 字段名，未引入 image crate。

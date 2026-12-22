@@ -4818,6 +4818,9 @@ dependencies = [
 [[package]]
 name = "retrobox-domain"
 version = "0.1.0"
+dependencies = [
+ "sha2",
+]
 
 [[package]]
 name = "retrobox-library"
@@ -4861,6 +4864,13 @@ dependencies = [
  "slint-build",
  "spake2",
  "wgpu 0.20.1",
+]
+
+[[package]]
+name = "retrobox-save"
+version = "0.1.0"
+dependencies = [
+ "retrobox-domain",
 ]
 
 [[package]]

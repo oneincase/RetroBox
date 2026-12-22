@@ -1,11 +1,7 @@
 use crate::crypto::EnvelopeKey;
 use reqwest::blocking::Client;
-use sha2::{Digest, Sha256};
-use std::{
-    fs, io,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use retrobox_domain::save::hash_bytes;
+use std::{fs, io, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncStatus {
@@ -28,42 +24,9 @@ impl SyncStatus {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct SaveArtifact {
-    pub game_id: String,
-    pub platform: String,
-    pub core_id: String,
-    pub slot: u32,
-    pub content_hash: String,
-    pub updated_at: u64,
-    pub bytes: Vec<u8>,
-}
-
-impl SaveArtifact {
-    pub fn new(game_id: &str, platform: &str, core_id: &str, slot: u32, bytes: Vec<u8>) -> Self {
-        Self {
-            game_id: game_id.to_owned(),
-            platform: platform.to_owned(),
-            core_id: core_id.to_owned(),
-            slot,
-            content_hash: hash_bytes(&bytes),
-            updated_at: now_seconds(),
-            bytes,
-        }
-    }
-
-    fn metadata(&self) -> String {
-        format!(
-            "game_id={}\nplatform={}\ncore_id={}\nslot={}\ncontent_hash={}\nupdated_at={}\n",
-            self.game_id,
-            self.platform,
-            self.core_id,
-            self.slot,
-            self.content_hash,
-            self.updated_at
-        )
-    }
-}
+// SaveArtifact 工件类型已下沉至领域层（retrobox-domain::save），此处重导出
+// 保持 `sync::SaveArtifact` 引用路径不变。
+pub use retrobox_domain::save::SaveArtifact;
 
 #[derive(Debug)]
 pub enum SyncError {
@@ -541,19 +504,6 @@ fn parse_metadata(text: &str) -> std::collections::HashMap<String, String> {
         .filter_map(|line| line.split_once('='))
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect()
-}
-
-fn hash_bytes(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
-}
-
-fn now_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 #[cfg(test)]
