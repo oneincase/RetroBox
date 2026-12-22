@@ -1,5 +1,17 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.37 存档崩溃修复（co_switch 线程 GL context）与黑屏问题定位（2026-12-23）
+
+- **实机复现 + lldb 抓栈**（CUA 自动按键驱动真实 app，lldb `-k bt`）：
+  - **存档/读档崩溃（已修）**：N64 暂停后保存到槽位 → SEGV，栈在 `_platform_memmove` ← GLideN64 `BufferedDrawer::_updateTrianglesBuffers` ← … ← `retro_run`（主线程）。根因：mupen64plus-next 的 `retro_serialize/unserialize` 用 co_switch 在**调用线程**（UI 线程）上执行模拟循环迭代并触发 GL 绘制，而 CGL context 的 current 是线程局部的（加载在 ui_io 线程、run 在 sim 线程）→ 无 current context 时 GL 调用失败崩溃。修复：`LibretroCore::serialize_state/unserialize_state/restart` 在 GL 前端启用时先 `gl_frontend::make_current()`。CUA 实测：N64 存档×2 / 读档 全部成功，app 不再崩溃。
+  - **PS1 zip 走 UI 路径仍失败（已修）**：zip 解包此前只在 `LibretroCore::load_rom`，UI 走 `Runtime::load_prepared`；已把解包下沉到 `Runtime::load_prepared`（覆盖 load_rom 与 UI 两条路径）。
+  - **N64 黑屏（调查中，未解决）**：加载/运行正常（headless 300/300 帧，640×480）但读出像素全零。逐层排除并已修的真实缺陷：
+    1. `GL_TEXTURE_MAG_FILTER` 常量笔误 0x2600 → 0x2800（0x2600 是 GL_NEAREST）。
+    2. `GL_DEPTH24_STENCIL8` 常量笔误 0x88F4 → 0x88F0 → 之前 renderbufferStorage INVALID_ENUM → FBO INCOMPLETE_ATTACHMENT(0x8cd6)；修复后 FBO complete(0x8cd5)，可写（手动 glClear 红色可读出）。
+    3. CGL headless context 无 drawable，核心（GLideN64）绑定 framebuffer 0 不可渲染 → `get_proc_address` 拦截 `glBindFramebuffer` 把 0 重定向到前端 FBO；回读前按核心实际几何（640×480，而非 av_info 的 320×240）重建 FBO。
+    4. 仍黑屏：诊断包装显示核心帧内有 `glUseProgram` → GL_INVALID_OPERATION(0x502)（shader program 无效，疑似 GLSL 编译/链接失败；GL_VERSION 4.1 Metal / GLSL 4.10，理论支持 #version 410 core）。存在未决：GLideN64 在 macOS CGL core 4.1 下的 shader program 创建失败原因待查（可能 GL 状态/扩展/VAO 相关）。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 102 通过 / 0 失败 / 30 忽略。实机：存档/读档崩溃已修；N64 仍黑屏；PS1 zip UI 路径待重测。
+
 ## v0.5.36 PS1 整盘 zip 支持与 3DS GLSL 限制确认（2026-12-23）
 
 - **PS1 实机问题定位**：`/Volumes/bit2t/oldgame/ps1/生化危机3.zip`（zip 内 .cue MODE2/2352 + .bin）被 `.zip→arcade` 规则误分类为 arcade 入库。修复：

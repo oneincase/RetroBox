@@ -499,7 +499,7 @@ fn seed_core_options(profile: &PlatformProfile) {
 /// retain the pointer returned by the environment callback.
 /// 把含 .cue 的整盘 zip 解包到临时缓存目录，返回解出的 .cue 路径。
 /// 缓存目录：<temp>/retrobox-zip-disc/<文件名>-<大小>/（已存在则复用）。
-fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     let stem = path
         .file_stem()
@@ -1301,9 +1301,20 @@ impl LibretroCore {
         callbacks().lock().unwrap().hw_frame.take()
     }
     pub unsafe fn restart(&self) {
+        // 部分核心（mupen64plus-next）的 reset/serialize/unserialize 用
+        // coroutine 的 co_switch 在调用线程上执行模拟循环迭代（可能触发
+        // GL 绘制）：GL 前端的 CGL context 是线程局部 current，必须先在
+        // 调用线程 make_current，否则核心在无 current context 的线程上
+        // 调 GL → 空指针崩溃（2026-12-23 实测存读档 SEGV，kickoff v0.5.37）。
+        if hw_render_is_gl() {
+            retrobox_video::gl_frontend::make_current();
+        }
         (self.reset)();
     }
     pub unsafe fn serialize_state(&self) -> Result<Vec<u8>, String> {
+        if hw_render_is_gl() {
+            retrobox_video::gl_frontend::make_current();
+        }
         let size = (self.serialize_size)();
         if size == 0 {
             return Err("Core does not support save states".into());
@@ -1315,6 +1326,9 @@ impl LibretroCore {
         Ok(data)
     }
     pub unsafe fn unserialize_state(&self, data: &[u8]) -> Result<(), String> {
+        if hw_render_is_gl() {
+            retrobox_video::gl_frontend::make_current();
+        }
         if !(self.unserialize)(data.as_ptr().cast(), data.len()) {
             Err("Libretro unserialization failed".into())
         } else {

@@ -89,6 +89,13 @@ unsafe extern "C" {
         texture: u32,
         level: i32,
     );
+    fn glCheckFramebufferStatus(target: u32) -> u32;
+    fn glGetError() -> u32;
+    fn glGetString(name: u32) -> *const c_char;
+    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    fn glClear(mask: u32);
+    fn glFinish();
+    fn glGetIntegerv(pname: u32, data: *mut i32);
     fn glReadPixels(
         x: i32,
         y: i32,
@@ -105,13 +112,13 @@ const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
 const GL_RENDERBUFFER: u32 = 0x8D41;
 const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
 const GL_DEPTH_STENCIL_ATTACHMENT: u32 = 0x821A;
-const GL_DEPTH24_STENCIL8: u32 = 0x88F4;
+const GL_DEPTH24_STENCIL8: u32 = 0x88F0;
 const GL_RGBA8: u32 = 0x8058;
 const GL_RGBA: u32 = 0x1908;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_TEXTURE_2D: u32 = 0xDE1;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
-const GL_TEXTURE_MAG_FILTER: u32 = 0x2600;
+const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 const GL_NEAREST: u32 = 0x2600;
 
 // ---- 前端对象 ----------------------------------------------------------
@@ -278,6 +285,15 @@ pub fn get_proc_address(name: *const c_char) -> *mut c_void {
     if name.is_null() {
         return std::ptr::null_mut();
     }
+    // GLideN64（mupen64plus-next）用函数指针直接调真实 GL，绘制到默认
+    // framebuffer 0。我们的是无 drawable 的 CGL headless context，FBO 0 不
+    // 可渲染 → 画面全黑（2026-12-23 实测）。拦截 glBindFramebuffer：把 0
+    // 重定向到前端 FBO（与 RetroArch 有窗口 drawable 的语义对齐）。
+    if let Ok(name_str) = unsafe { CStr::from_ptr(name).to_str() } {
+        if matches!(name_str, "glBindFramebuffer" | "glBindFramebufferEXT") {
+            return bind_framebuffer_redirect as *const c_void as *mut c_void;
+        }
+    }
     unsafe {
         let handle = opengl_framework_handle();
         if !handle.is_null() {
@@ -288,6 +304,17 @@ pub fn get_proc_address(name: *const c_char) -> *mut c_void {
         }
         dlsym(RTLD_DEFAULT, name)
     }
+}
+
+/// glBindFramebuffer 的拦截实现：framebuffer 0（默认帧缓冲）映射为前端 FBO。
+unsafe extern "C" fn bind_framebuffer_redirect(target: u32, framebuffer: u32) {
+    let real = if framebuffer == 0 {
+        // 取前端当前 FBO（无锁死风险：绑定调用来自核心渲染线程，不在持有槽锁时）。
+        frontend_ref(|f| f.framebuffer).unwrap_or(0)
+    } else {
+        framebuffer
+    };
+    glBindFramebuffer(target, real);
 }
 
 /// OpenGL.framework 的 dlopen 句柄（进程内单例句柄，RTLD_LAZY|RTLD_GLOBAL）。
@@ -374,6 +401,12 @@ unsafe extern "C" {
 pub fn read_pixels(framebuffer: u32, width: u32, height: u32) -> Option<Vec<u8>> {
     if width == 0 || height == 0 {
         return None;
+    }
+    // 核心实际几何（video_cb 报告的 640x480）可能大于 av_info 初始几何
+    // （320x240）：回读前按实际尺寸重建/放大前端 FBO，否则读越界/抓到旧尺寸。
+    if framebuffer == 0 {
+        let (depth, stencil) = frontend_ref(|f| (f.depth, f.stencil)).unwrap_or((false, false));
+        ensure_fbo(width, height, depth, stencil);
     }
     let fb = if framebuffer == 0 {
         frontend_ref(|f| f.framebuffer).unwrap_or(0)

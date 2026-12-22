@@ -587,6 +587,19 @@ impl Runtime {
     ) -> Result<(), String> {
         let profile = platforms::profile_for(platform_id)
             .ok_or_else(|| format!("unsupported platform: {platform_id}"))?;
+        // PS1 整盘 zip（内含 .cue/.bin）：解包到缓存目录，以解出的 .cue 交核心
+        // （PCSX-ReARMed 不能直接读 zip 内光盘内容）。UI 路径经 load_prepared
+        // 直达，所以解包放在这里（load_rom 也会流经）。
+        let path_ref = path.as_ref();
+        let extracted = if path_ref
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            crate::libretro::extract_zip_disc(path_ref).ok()
+        } else {
+            None
+        };
+        let path = extracted.as_deref().unwrap_or(path_ref);
         // 已装卡状态随核心保留，切换平台、拒绝换卡都不能丢失它。
         if profile.parked_unload {
             if let Some(loaded) = self.loaded_games.get(profile.id) {
