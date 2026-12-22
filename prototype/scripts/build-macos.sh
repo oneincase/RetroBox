@@ -22,6 +22,17 @@ CORES=(
   "PCE:mednafen_pce_libretro.dylib"
   "ARCADE:fbneo_libretro.dylib"
   "ARCADE:mame2003_plus_libretro.dylib"
+  # PS1/PSP 与 v0.5.8 新平台（SMS/GG/Sega CD 复用 genesis_plus_gx，不另加）
+  "PS1:pcsx_rearmed_libretro.dylib"
+  "PSP:ppsspp_libretro.dylib"
+  "ATARI2600:stella2014_libretro.dylib"
+  "WONDERSWAN:mednafen_wswan_libretro.dylib"
+  "NGP:mednafen_ngp_libretro.dylib"
+  "PCFX:mednafen_pcfx_libretro.dylib"
+  "32X:picodrive_libretro.dylib"
+  "SATURN:mednafen_saturn_libretro.dylib"
+  "DREAMCAST:parallel_dc_libretro.dylib"
+  "N64:mupen64plus_next_libretro.dylib"
 )
 for entry in "${CORES[@]}"; do
   platform="${entry%%:*}"
