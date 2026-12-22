@@ -6,10 +6,12 @@ license = "GPL-3.0"
 build = "build.rs"
 
 [dependencies]
-# 领域层（ARC-001）：平台档案、凭据端口等稳定类型
+# 领域层（ARC-001）：平台档案、凭据端口、存档工件等稳定类型
 retrobox-domain = { path = "../crates/retrobox-domain" }
 # 游戏库与元数据服务（阶段 B 拆分）
 retrobox-library = { path = "../crates/retrobox-library" }
+# 平台适配：凭据存储、BIOS 巡检（阶段 B 拆分）
+retrobox-platform = { path = "../crates/retrobox-platform" }
 slint = "1.13"
 sha2 = "0.10"
 md-5 = "0.10"
@@ -27,15 +29,11 @@ rfd = "0.14"
 gilrs = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-keyring = "3"
 spake2 = "0.4"
 ash = "0.38"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", features = ["apple-native"] }
-
-[target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
+# keyring/jni 已随凭据与 BIOS 巡检迁至 retrobox-platform（阶段 B）
+# md-5/argon2/chacha20poly1305/spake2 将随 sync 模块迁移移除（阶段 B 下一提交）
 
 [build-dependencies]
 slint-build = "1.13"

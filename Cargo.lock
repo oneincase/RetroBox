@@ -4836,6 +4836,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "retrobox-platform"
+version = "0.1.0"
+dependencies = [
+ "jni 0.21.1",
+ "keyring",
+ "retrobox-domain",
+ "sha2",
+]
+
+[[package]]
 name = "retrobox-prototype"
 version = "0.1.0"
 dependencies = [
@@ -4847,8 +4857,6 @@ dependencies = [
  "gilrs",
  "i-slint-backend-testing",
  "image",
- "jni 0.21.1",
- "keyring",
  "libloading 0.8.9",
  "md-5",
  "pollster",
@@ -4856,6 +4864,7 @@ dependencies = [
  "reqwest",
  "retrobox-domain",
  "retrobox-library",
+ "retrobox-platform",
  "rfd",
  "serde",
  "serde_json",

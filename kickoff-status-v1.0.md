@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.18 建立 retrobox-platform：凭据、Android Keystore 与 BIOS 巡检（阶段 B，2026-12-22）
+
+- 新增 `crates/retrobox-platform`：`credentials.rs`（NativeCredentialStore/EnvironmentCredentialStore/default_store，实现代码逐行保留）、`android/credentials.rs`（AndroidKeystoreStore，`#![cfg(target_os = "android")]` 保持）、`bios.rs`（BIOS 大小/SHA-256 巡检，无路径敏感宏，整体迁移）。keyring/jni 依赖随实现迁入该 crate。
+- 与计划推荐顺序的差异：平台 crate 先于 sync crate 建立——pairing.rs 的密钥回环测试使用真实 NativeCredentialStore，需要 retrobox-sync 以 dev-dependency 引用平台实现，为不篡改测试语义而调整顺序。
+- prototype 侧 `credentials.rs`/`android_credentials.rs`/`bios.rs` 改为同名 shim（pub use 重导出），`mod` 声明与 `tests/macos_keychain.rs` 的 `#[path]` 引用方式不变；prototype 移除 keyring（含 macOS apple-native feature）与 jni 依赖。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 276 通过 / 0 失败 / 37 忽略。相对上一提交 277：credentials 环境变量回退测试此前经 `#[path]` 在 macos_keychain 套件重复运行一份，现仅在 retrobox-platform 运行一次（凭据 1 + BIOS 1 共 2 个单元测试从主二进制迁入该 crate）；唯一测试集合不变，ignored 数量逐套件一致。
+
 ## v0.5.17 存档工件类型下沉领域层并建立 retrobox-save 占位（阶段 B，2026-12-22）
 
 - 新增领域模块 `retrobox-domain::save`：`SaveArtifact`（含 sidecar 元数据格式与 SHA-256 完整性哈希）、`AUTO_SLOT` 常量、`hash_bytes`/`now_seconds` 辅助函数从 sync.rs/main.rs 迁入；`metadata()` 由私有改为 pub（本地/远端 provider 跨 crate 写 sidecar 所需）。domain 新增 sha2 依赖（纯 Rust 哈希库，不违反领域层边界）。

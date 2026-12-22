@@ -1,0 +1,18 @@
+[package]
+name = "retrobox-platform"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0"
+
+[dependencies]
+# 领域端口（CredentialStore trait）与存档类型
+retrobox-domain = { path = "../retrobox-domain" }
+# BIOS 文件校验哈希
+sha2 = "0.10"
+keyring = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
