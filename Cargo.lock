@@ -4820,6 +4820,19 @@ name = "retrobox-domain"
 version = "0.1.0"
 
 [[package]]
+name = "retrobox-library"
+version = "0.1.0"
+dependencies = [
+ "md-5",
+ "rand 0.8.8",
+ "reqwest",
+ "retrobox-domain",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "retrobox-prototype"
 version = "0.1.0"
 dependencies = [
@@ -4839,6 +4852,7 @@ dependencies = [
  "rand 0.8.8",
  "reqwest",
  "retrobox-domain",
+ "retrobox-library",
  "rfd",
  "serde",
  "serde_json",

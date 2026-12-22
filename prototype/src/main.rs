@@ -21,7 +21,7 @@ mod vulkan_platform;
 
 use bios::BiosReport;
 
-use credentials::{CredentialStore, NativeCredentialStore};
+use credentials::{default_store, CredentialStore, NativeCredentialStore};
 use library::GameLibrary;
 use libretro::{set_system_directory, LibretroCore};
 use metadata::{MetadataQueue, MetadataResult};
@@ -652,7 +652,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let library = Arc::new(Mutex::new(
         GameLibrary::open(root.join("library.tsv")).expect("cannot open game library"),
     ));
-    let metadata_queue = MetadataQueue::from_env(root.join("cover-cache"));
+    // 凭据经 CredentialStore 端口注入元数据服务（实现留 prototype，后续迁 retrobox-platform）
+    let metadata_queue = MetadataQueue::from_env(root.join("cover-cache"), &default_store());
     if metadata_queue.enabled() {
         for entry in library.lock().unwrap().entries().iter().cloned() {
             metadata_queue.enqueue(entry);

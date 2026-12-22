@@ -5,4 +5,5 @@
 //! - 上层（library / save / sync / emulator / platform / ui / app）依赖本 crate；
 //! - 对外接口优先使用明确的数据结构，不暴露内部实现。
 
+pub mod credentials;
 pub mod platform;

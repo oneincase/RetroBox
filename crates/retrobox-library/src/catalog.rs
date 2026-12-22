@@ -1,0 +1,558 @@
+use retrobox_domain::platform as platforms;
+use sha2::{Digest, Sha256};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameEntry {
+    pub id: String,
+    pub title: String,
+    pub platform: String,
+    pub path: PathBuf,
+    pub sha256: String,
+    pub size: u64,
+    pub modified_at: u64,
+    pub cover_path: Option<PathBuf>,
+    pub favorite: bool,
+    pub last_played_at: u64,
+}
+
+pub struct GameLibrary {
+    index_path: PathBuf,
+    entries: Vec<GameEntry>,
+}
+
+impl GameLibrary {
+    pub fn open(index_path: impl Into<PathBuf>) -> io::Result<Self> {
+        let index_path = index_path.into();
+        let mut entries = Vec::new();
+        if index_path.exists() {
+            for line in fs::read_to_string(&index_path)?.lines() {
+                let fields: Vec<_> = line.split('\t').collect();
+                if fields.len() >= 7 {
+                    entries.push(GameEntry {
+                        id: fields[0].to_owned(),
+                        title: fields[1].to_owned(),
+                        platform: fields[2].to_owned(),
+                        path: PathBuf::from(unescape(fields[3])),
+                        sha256: fields[4].to_owned(),
+                        size: fields[5].parse().unwrap_or(0),
+                        modified_at: fields[6].parse().unwrap_or(0),
+                        cover_path: fields
+                            .get(7)
+                            .filter(|value| !value.is_empty())
+                            .map(|value| PathBuf::from(unescape(value))),
+                        favorite: fields.get(8).is_some_and(|value| *value == "1"),
+                        last_played_at: fields
+                            .get(9)
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(0),
+                    });
+                }
+            }
+        }
+        Ok(Self {
+            index_path,
+            entries,
+        })
+    }
+
+    pub fn entries(&self) -> &[GameEntry] {
+        &self.entries
+    }
+
+    #[allow(dead_code)]
+    pub fn search(&self, query: &str) -> Vec<GameEntry> {
+        self.filter(query, None, false, false)
+    }
+
+    pub fn filter(
+        &self,
+        query: &str,
+        platform: Option<&str>,
+        favorites_only: bool,
+        recent_first: bool,
+    ) -> Vec<GameEntry> {
+        let query = query.trim().to_ascii_lowercase();
+        let mut entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                let query_match = query.split_whitespace().all(|part| {
+                    entry.title.to_ascii_lowercase().contains(part)
+                        || entry.platform.contains(part)
+                        || entry.id.contains(part)
+                });
+                query_match
+                    && platform.is_none_or(|value| value == "all" || entry.platform == value)
+                    && (!favorites_only || entry.favorite)
+            })
+            .cloned()
+            .collect();
+        if recent_first {
+            entries.sort_by(|a, b| {
+                b.last_played_at
+                    .cmp(&a.last_played_at)
+                    .then_with(|| a.title.cmp(&b.title))
+            });
+        } else {
+            entries.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        }
+        entries
+    }
+
+    pub fn toggle_favorite(&mut self, game_id: &str) -> io::Result<bool> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == game_id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "game not found"))?;
+        entry.favorite = !entry.favorite;
+        let favorite = entry.favorite;
+        if let Err(err) = self.save() {
+            if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == game_id) {
+                entry.favorite = !favorite;
+            }
+            return Err(err);
+        }
+        Ok(favorite)
+    }
+
+    pub fn mark_played(&mut self, game_id: &str) -> io::Result<()> {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == game_id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "game not found"))?;
+        entry.last_played_at = now_seconds();
+        self.save()
+    }
+
+    /// 应用在线元数据（不落盘；调用方批量 save，避免 UI 线程高频写文件）。
+    /// 返回是否有实际变更。
+    #[allow(dead_code)]
+    pub fn apply_metadata(
+        &mut self,
+        game_id: &str,
+        title: Option<String>,
+        platform: Option<String>,
+        cover_path: Option<PathBuf>,
+    ) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == game_id) else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(title) = title.filter(|value| !value.trim().is_empty()) {
+            if entry.title != title {
+                entry.title = title;
+                changed = true;
+            }
+        }
+        if let Some(platform) = platform.filter(|value| !value.trim().is_empty()) {
+            let normalized = platform.to_ascii_lowercase();
+            if entry.platform != normalized {
+                entry.platform = normalized;
+                changed = true;
+            }
+        }
+        if cover_path.is_some() && entry.cover_path != cover_path {
+            entry.cover_path = cover_path;
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn scan_and_upsert(&mut self, root: impl AsRef<Path>) -> io::Result<usize> {
+        let files = Self::collect_rom_paths(root.as_ref());
+        let mut added = 0;
+        for path in files {
+            if let Some(entry) = Self::build_entry(&path) {
+                if self.upsert_entry(entry) {
+                    added += 1;
+                }
+            }
+        }
+        self.save()?;
+        Ok(added)
+    }
+
+    /// 清理失效条目：ROM 文件已不存在的记录被移除，返回清理数量。
+    /// 用于外部盘换文件/卸载后的库维护；重新扫描会重新收录有效文件。
+    pub fn prune_missing(&mut self) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.path.exists());
+        before - self.entries.len()
+    }
+
+    /// 递归收集目录下所有受支持平台的 ROM 路径（纯文件系统遍历，无库状态）。
+    pub fn try_collect_rom_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
+        fs::metadata(root)?;
+        let mut files = Vec::new();
+        collect_roms(root, &mut files)?;
+        Ok(files)
+    }
+
+    pub fn collect_rom_paths(root: impl AsRef<Path>) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let _ = collect_roms(root.as_ref(), &mut files);
+        files
+    }
+
+    /// 读取单个 ROM 并生成库条目。耗时 IO 与 SHA-256 都在这里，不含库状态，
+    /// 可在后台线程调用；无效 ROM 返回 None。封面字段是同目录旁路文件的
+    /// 原始路径，由 [`GameLibrary::upsert_entry`] 缓存。
+    /// 超过 [`platforms::LAZY_ROM_LIMIT`] 的大镜像（PSP/PS1/3DS 可达数 GB）只读
+    /// 校验头并流式哈希，不再整读进内存。
+    pub fn build_entry(path: &Path) -> Option<GameEntry> {
+        let profile = platforms::profile_for_path(path)?;
+        let size = fs::metadata(path).ok()?.len();
+        let lazy = size > platforms::LAZY_ROM_LIMIT;
+        let head = if lazy {
+            rom_head(path).ok()?
+        } else {
+            fs::read(path).ok()?
+        };
+        if !(profile.validator)(&head) {
+            return None;
+        }
+        let sha256 = if lazy {
+            stream_hash(path).ok()?
+        } else {
+            hash_bytes(&head)
+        };
+        Self::entry_from_parts(path, profile, sha256)
+    }
+
+    pub fn entry_from_bytes(path: &Path, bytes: &[u8]) -> Option<GameEntry> {
+        let profile = platforms::profile_for_path(path)?;
+        if !(profile.validator)(bytes) {
+            return None;
+        }
+        Self::entry_from_parts(path, profile, hash_bytes(bytes))
+    }
+
+    fn entry_from_parts(
+        path: &Path,
+        profile: &platforms::PlatformProfile,
+        sha256: String,
+    ) -> Option<GameEntry> {
+        let id = format!("{}-{:.16}", profile.id, sha256);
+        let metadata = fs::metadata(path).ok()?;
+        let modified_at = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        Some(GameEntry {
+            id,
+            title: path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Game")
+                .to_owned(),
+            platform: profile.id.to_owned(),
+            path: path.to_path_buf(),
+            sha256,
+            size: metadata.len(),
+            modified_at,
+            cover_path: find_cover(path),
+            favorite: false,
+            last_played_at: 0,
+        })
+    }
+
+    /// 合并条目进库（保留已有标题、收藏和最近游玩状态；封面优先用已有缓存，
+    /// 其次缓存同目录新出现的旁路文件），返回是否为新游戏。
+    /// 调用方负责在扫描结束后调用 [`GameLibrary::save`]。
+    pub fn upsert_entry(&mut self, mut entry: GameEntry) -> bool {
+        let previous = self
+            .entries
+            .iter()
+            .find(|item| item.id == entry.id)
+            .or_else(|| self.entries.iter().find(|item| item.path == entry.path))
+            .cloned();
+        let migrated = previous
+            .as_ref()
+            .is_some_and(|item| item.id != entry.id);
+        match previous {
+            Some(previous) => {
+                entry.title = previous.title;
+                entry.favorite = previous.favorite;
+                entry.last_played_at = previous.last_played_at;
+                entry.cover_path = previous.cover_path.or_else(|| {
+                    entry
+                        .cover_path
+                        .take()
+                        .and_then(|source| self.cache_cover(&source, &entry.sha256).ok())
+                });
+            }
+            None => {
+                if let Some(source) = entry.cover_path.take() {
+                    entry.cover_path = self.cache_cover(&source, &entry.sha256).ok();
+                }
+            }
+        }
+        // A platform detector update can change the ID while the ROM path stays
+        // the same. Remove the stale classification before writing the new one.
+        self.entries
+            .retain(|item| item.path != entry.path || item.id == entry.id);
+        if let Some(existing) = self.entries.iter_mut().find(|item| item.id == entry.id) {
+            *existing = entry;
+            migrated
+        } else {
+            self.entries.push(entry);
+            true
+        }
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        if let Some(parent) = self.index_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut text = String::new();
+        for entry in &self.entries {
+            text.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                entry.id,
+                escape(&entry.title),
+                entry.platform,
+                escape(&entry.path.to_string_lossy()),
+                entry.sha256,
+                entry.size,
+                entry.modified_at,
+                entry
+                    .cover_path
+                    .as_ref()
+                    .map(|path| escape(&path.to_string_lossy()))
+                    .unwrap_or_default(),
+                if entry.favorite { "1" } else { "0" },
+                entry.last_played_at
+            ));
+        }
+        let temp = self.index_path.with_extension("tmp");
+        fs::write(&temp, text)?;
+        fs::rename(temp, &self.index_path)?;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn hash_file(path: impl AsRef<Path>) -> io::Result<String> {
+        stream_hash(path.as_ref())
+    }
+
+    fn cache_cover(&self, source: &Path, hash: &str) -> io::Result<PathBuf> {
+        let extension = source
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("img");
+        let cache_dir = self
+            .index_path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("cover-cache");
+        fs::create_dir_all(&cache_dir)?;
+        let cached = cache_dir.join(format!("{hash}.{extension}"));
+        if !cached.exists() {
+            fs::copy(source, &cached)?;
+        }
+        Ok(cached)
+    }
+}
+
+fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
+    if !root.exists() {
+        return Ok(());
+    }
+    if root.is_file() {
+        if platforms::profile_for_path(root).is_some() {
+            output.push(root.to_owned());
+        }
+        return Ok(());
+    }
+    for item in fs::read_dir(root)? {
+        let item = item?;
+        let path = item.path();
+        if item.file_type()?.is_dir() {
+            collect_roms(&path, output)?;
+        } else if platforms::profile_for_path(&path).is_some() {
+            output.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn find_cover(rom: &Path) -> Option<PathBuf> {
+    let stem = rom.file_stem()?.to_str()?;
+    for extension in ["png", "jpg", "jpeg", "webp"] {
+        let candidate = rom.with_file_name(format!("{stem}.{extension}"));
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn platform_for(path: &Path) -> &'static str {
+    platforms::profile_for_path(path)
+        .map(|profile| profile.id)
+        .unwrap_or("unknown")
+}
+
+/// 字节流 SHA-256（原型期由 prototype/ui_io 复用；后续并入 hashing 模块）。
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+/// 只读文件前 1 MiB（校验头用途；各平台魔数均位于文件头部）。
+fn rom_head(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut head = Vec::new();
+    file.take(platforms::ROM_HEAD_BYTES).read_to_end(&mut head)?;
+    Ok(head)
+}
+
+/// 分块流式 SHA-256：大镜像（PSP/PS1/3DS）不再整读进内存。
+fn stream_hash(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&chunk[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+fn escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n")
+}
+fn unescape(value: &str) -> String {
+    value
+        .replace("\\n", "\n")
+        .replace("\\t", "\t")
+        .replace("\\\\", "\\")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "retrobox-library-{}-{}",
+            std::process::id(),
+            rand::random::<u128>()
+        ))
+    }
+    #[test]
+    fn missing_scan_root_and_failed_favorite_write_are_recoverable() {
+        let root = temp_dir();
+        assert!(GameLibrary::try_collect_rom_paths(&root).is_err());
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("test.nes");
+        let mut bytes = b"NES\x1a".to_vec();
+        bytes.resize(16 + 16 * 1024, 0);
+        fs::write(&path, &bytes).unwrap();
+        let entry = GameLibrary::entry_from_bytes(&path, &bytes).unwrap();
+        assert_eq!(GameLibrary::build_entry(&path).unwrap(), entry);
+        let mut catalog = GameLibrary::open(root.join("index.tsv")).unwrap();
+        catalog.upsert_entry(entry.clone());
+        fs::create_dir(root.join("index.tsv")).unwrap();
+        assert!(catalog.toggle_favorite(&entry.id).is_err());
+        assert!(!catalog.entries()[0].favorite);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scans_valid_nes_and_persists_index() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        let mut rom = b"NES\x1a".to_vec();
+        rom.resize(16 + 16 * 1024, 0);
+        fs::write(root.join("合法游戏.nes"), rom).unwrap();
+        fs::write(root.join("合法游戏.png"), b"cover").unwrap();
+        let mut second_rom = b"NES\x1a".to_vec();
+        second_rom.resize(16 + 16 * 1024, 1);
+        fs::write(root.join("Another Game.nes"), second_rom).unwrap();
+        fs::write(root.join("bad.nes"), b"bad").unwrap();
+        let index = root.join("library.tsv");
+        let mut library = GameLibrary::open(&index).unwrap();
+        assert_eq!(library.scan_and_upsert(&root).unwrap(), 2);
+        assert_eq!(library.entries().len(), 2);
+        assert!(library
+            .entries()
+            .iter()
+            .find(|entry| entry.title == "合法游戏")
+            .unwrap()
+            .cover_path
+            .as_ref()
+            .unwrap()
+            .exists());
+        let original = library.entries()[0].clone();
+        assert!(!library.apply_metadata(&original.id, None, None, None));
+        assert_eq!(library.entries()[0].cover_path, original.cover_path);
+        assert_eq!(library.entries()[0].title, original.title);
+        let favorite_id = library.entries()[0].id.clone();
+        library.toggle_favorite(&favorite_id).unwrap();
+        library.entries[0].last_played_at = 10;
+        library.entries[1].last_played_at = 20;
+        library.save().unwrap();
+        assert_eq!(
+            library.filter("game", Some("nes"), false, true)[0].title,
+            "Another Game"
+        );
+        assert_eq!(library.filter("", None, true, false).len(), 1);
+        let reloaded = GameLibrary::open(index).unwrap();
+        assert_eq!(reloaded.entries().len(), 2);
+        assert_eq!(reloaded.search("合法").len(), 1);
+        assert!(reloaded.entries().iter().any(|entry| entry.favorite));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rescanning_same_path_migrates_changed_platform_id() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("zelda.iso");
+        let mut bytes = vec![0u8; 0x20];
+        bytes[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+        bytes.resize(8192, 0);
+        fs::write(&path, &bytes).unwrap();
+
+        let gc = GameLibrary::entry_from_bytes(&path, &bytes).unwrap();
+        assert_eq!(gc.platform, "gc");
+        let mut old = gc.clone();
+        old.id = format!("psp-{:.16}", gc.sha256);
+        old.platform = "psp".to_owned();
+        old.title = "保留标题".to_owned();
+        old.favorite = true;
+
+        let mut catalog = GameLibrary::open(root.join("index.tsv")).unwrap();
+        assert!(catalog.upsert_entry(old));
+        assert!(catalog.upsert_entry(gc.clone()));
+        assert_eq!(catalog.entries().len(), 1);
+        assert_eq!(catalog.entries()[0].id, gc.id);
+        assert_eq!(catalog.entries()[0].platform, "gc");
+        assert_eq!(catalog.entries()[0].title, "保留标题");
+        assert!(catalog.entries()[0].favorite);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

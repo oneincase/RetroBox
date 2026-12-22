@@ -1,5 +1,14 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.16 拆分游戏库与元数据服务（阶段 B，2026-12-22）
+
+- 新增 `crates/retrobox-library`：`library.rs` 原样迁入 `catalog.rs`（GameEntry/GameLibrary/TSV 目录与扫描哈希）、`metadata.rs` 原样迁入 `metadata.rs`（在线元数据队列 + No-Intro/MAME 自动封面）。依赖收敛为 retrobox-domain、sha2、md-5、rand、reqwest、serde/serde_json；`metadata.rs` 中的 "image" 只是 JSON 字段名，未引入 image crate。
+- `CredentialStore` trait 下沉为领域端口 `retrobox-domain::credentials`；`migrate_from_environment` 从 NativeCredentialStore 固有方法改为 trait 提供方法（逻辑逐行保留）。Keychain/环境变量实现与 `default_store()` 仍留在 prototype（后续迁 retrobox-platform）。
+- `MetadataClient::from_env` / `MetadataQueue::from_env` 新增 `&dyn CredentialStore` 注入参数，`main.rs` 组装处传 `&default_store()`——retrobox-library 不再依赖具体凭据实现，符合依赖边界（library→domain）。
+- `catalog::hash_bytes` 从 pub(crate) 改为 pub（prototype/ui_io 校验文件内容时复用）。
+- `prototype/src/library.rs`、`prototype/src/metadata.rs` 改为同名 shim（pub use 重导出），`mod` 声明与 `tests/library_catalog.rs` 的 `#[path]` 引用方式不变。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 276 通过 / 0 失败 / 37 忽略。相对上一提交 279：library.rs 的 3 个内部单元测试此前经 `#[path]` 在 library_catalog 集成套件重复运行一份，现仅在 retrobox-library 运行一次（16 个 library+metadata 单元测试从主二进制迁入该 crate）；唯一测试集合不变，ignored 数量逐套件一致。backlog 无本次完成任务（结构性重构，不新增能力），故 md/csv 无改动。
+
 ## v0.5.15 建立 Cargo workspace 与领域 crate（ARC-001，2026-12-22）
 
 - 仓库根目录建立 Cargo workspace（`resolver = "2"`），`prototype` 保留为现有可运行 package；`[profile.dev]` 优化配置从 `prototype/Cargo.toml` 上收至 workspace 根，行为不变。

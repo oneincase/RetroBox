@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "prototype",
     "crates/retrobox-domain",
+    "crates/retrobox-library",
     "crates/retrobox-app",
 ]
 

@@ -6,8 +6,10 @@ license = "GPL-3.0"
 build = "build.rs"
 
 [dependencies]
-# 领域层（ARC-001）：平台档案等稳定类型已迁至 retrobox-domain
+# 领域层（ARC-001）：平台档案、凭据端口等稳定类型
 retrobox-domain = { path = "../crates/retrobox-domain" }
+# 游戏库与元数据服务（阶段 B 拆分）
+retrobox-library = { path = "../crates/retrobox-library" }
 slint = "1.13"
 sha2 = "0.10"
 md-5 = "0.10"

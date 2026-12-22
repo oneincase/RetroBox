@@ -1,11 +1,10 @@
+//! `CredentialStore` 端口已迁至 `retrobox-domain::credentials`（领域接口，
+//! 服务层只依赖 trait）。平台实现（Keychain / 环境变量回退）保留在
+//! prototype，后续随平台适配层迁往 `retrobox-platform`。
+
 use std::env;
 
-#[allow(dead_code)]
-pub trait CredentialStore: Send + Sync {
-    fn get(&self, key: &str) -> Result<Option<String>, String>;
-    fn set(&self, key: &str, value: &str) -> Result<(), String>;
-    fn delete(&self, key: &str) -> Result<(), String>;
-}
+pub use retrobox_domain::credentials::CredentialStore;
 
 #[derive(Clone, Debug)]
 pub struct NativeCredentialStore {
@@ -18,15 +17,6 @@ impl NativeCredentialStore {
         Self {
             service: service.into(),
             account: account.into(),
-        }
-    }
-
-    pub fn migrate_from_environment(&self, key: &str) {
-        if self.get(key).ok().flatten().is_some() {
-            return;
-        }
-        if let Ok(value) = env::var(format!("RETROBOX_METADATA_{}", key.to_ascii_uppercase())) {
-            let _ = self.set(key, &value);
         }
     }
 }
