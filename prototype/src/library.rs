@@ -272,7 +272,11 @@ impl GameLibrary {
             .entries
             .iter()
             .find(|item| item.id == entry.id)
+            .or_else(|| self.entries.iter().find(|item| item.path == entry.path))
             .cloned();
+        let migrated = previous
+            .as_ref()
+            .is_some_and(|item| item.id != entry.id);
         match previous {
             Some(previous) => {
                 entry.title = previous.title;
@@ -291,9 +295,13 @@ impl GameLibrary {
                 }
             }
         }
+        // A platform detector update can change the ID while the ROM path stays
+        // the same. Remove the stale classification before writing the new one.
+        self.entries
+            .retain(|item| item.path != entry.path || item.id == entry.id);
         if let Some(existing) = self.entries.iter_mut().find(|item| item.id == entry.id) {
             *existing = entry;
-            false
+            migrated
         } else {
             self.entries.push(entry);
             true
@@ -516,5 +524,34 @@ mod tests {
         assert_eq!(reloaded.search("合法").len(), 1);
         assert!(reloaded.entries().iter().any(|entry| entry.favorite));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rescanning_same_path_migrates_changed_platform_id() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("zelda.iso");
+        let mut bytes = vec![0u8; 0x20];
+        bytes[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+        bytes.resize(8192, 0);
+        fs::write(&path, &bytes).unwrap();
+
+        let gc = GameLibrary::entry_from_bytes(&path, &bytes).unwrap();
+        assert_eq!(gc.platform, "gc");
+        let mut old = gc.clone();
+        old.id = format!("psp-{:.16}", gc.sha256);
+        old.platform = "psp".to_owned();
+        old.title = "保留标题".to_owned();
+        old.favorite = true;
+
+        let mut catalog = GameLibrary::open(root.join("index.tsv")).unwrap();
+        assert!(catalog.upsert_entry(old));
+        assert!(catalog.upsert_entry(gc.clone()));
+        assert_eq!(catalog.entries().len(), 1);
+        assert_eq!(catalog.entries()[0].id, gc.id);
+        assert_eq!(catalog.entries()[0].platform, "gc");
+        assert_eq!(catalog.entries()[0].title, "保留标题");
+        assert!(catalog.entries()[0].favorite);
+        fs::remove_dir_all(root).unwrap();
     }
 }
