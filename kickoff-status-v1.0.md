@@ -1,5 +1,14 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.40 GameCube 出画面；保存退出后空白屏修复（CGL current context 守卫，2026-12-23）
+
+- **实机确认（用户截图 + 本地 CUA 复现）**：GameCube《塞尔达传说：风之杖》经 GL 前端（Dolphin OGL 后端）正常出画面。Dolphin 警告缺 ARB_buffer_storage 等扩展（性能降级、shader 警告），但画面正常。
+- **问题：保存退出后界面空白（进程未崩溃）**。诊断：timer 持续运行、page/busy/library 状态全部正常（page="home" busy=false library_games=758）、按键仍能改变页面（Q → favorites），但窗口整屏空白 → 渲染层问题。
+- **根因**：Slint 在 macOS 上默认用 **femtovg（OpenGL）** 渲染 UI，主线程有自己的 current GL context；我们为实现 N64 存档在 UI 线程调用 `gl_frontend::make_current()`，把线程的 current context 换成了 headless CGL context → Slint 的渲染上下文被顶掉 → 整屏空白。
+- **修复**：`gl_frontend::make_current_guard()` — 记录调用前的 `CGLGetCurrentContext()`，设我们的 context 为 current，Drop 时恢复原 context。应用于 `restart` / `serialize_state` / `unserialize_state` / `run_frame` / `unload_rom`；`take_frontend_and_teardown` 也改为先保存 previous，glDelete 后恢复 previous 再 release（不再无条件 `CGLSetCurrentContext(null)`）。
+- **验证**：CUA 复现 GC（风之杖）→ Esc 暂停 → 自动存档并退出 → 回到首页正常渲染（显示“已自动存档”、最近游玩 GC）；`cargo test --workspace` 102 通过 / 0 失败 / 30 忽略。
+- 遗留：N64 仍黑屏（glUseProgram → INVALID_OPERATION，shader program 无效，见 v0.5.37）；3DS 前置拦截（GLSL430）。
+
 ## v0.5.39 实机多平台回归：PS1 恢复，3DS 恢复前置拦截（2026-12-23）
 
 - **用户实机日志确认已恢复**：PS1 生化危机3.zip（UI 路径经 Runtime::load_prepared 解包 → PCSX）正常启动运行（`Paused Some("ps1-91f3...")`，多轮音频帧 69989/110733/828734）；NES/NDS/GBA/SNES/PCE/街机（FBNeo）/PSP（软件模式）全部正常。N64 仍能加载运行但黑屏（见 v0.5.37）。

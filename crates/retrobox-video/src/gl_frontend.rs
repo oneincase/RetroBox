@@ -41,6 +41,7 @@ unsafe extern "C" {
     fn CGLCreateContext(pix: CGLPixelFormatObj, share: CGLContextObj, ctx: *mut CGLContextObj)
         -> i32;
     fn CGLSetCurrentContext(ctx: CGLContextObj) -> bool;
+    fn CGLGetCurrentContext() -> CGLContextObj;
     fn CGLReleasePixelFormat(pix: CGLPixelFormatObj);
     fn CGLReleaseContext(ctx: CGLContextObj);
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
@@ -247,7 +248,9 @@ pub fn current_framebuffer() -> u32 {
 /// 释放前端持有的 GL 资源（unload / 回退时调用）。
 pub fn take_frontend_and_teardown() {
     if let Some(mut f) = take_frontend() {
+        let previous = unsafe { CGLGetCurrentContext() };
         unsafe {
+            CGLSetCurrentContext(f.ctx);
             if f.framebuffer != 0 {
                 glDeleteFramebuffers(1, &f.framebuffer);
             }
@@ -257,7 +260,7 @@ pub fn take_frontend_and_teardown() {
             if f.depth_stencil_rb != 0 {
                 glDeleteRenderbuffers(1, &f.depth_stencil_rb);
             }
-            CGLSetCurrentContext(std::ptr::null_mut());
+            CGLSetCurrentContext(previous);
             CGLReleaseContext(f.ctx);
             f.ctx = std::ptr::null_mut();
         }
@@ -277,6 +280,31 @@ pub fn make_current() {
     frontend_ref(|f| f.ctx).inspect(|ctx| unsafe {
         CGLSetCurrentContext(*ctx);
     });
+}
+
+/// 借助 Drop 恢复调用前的 CGL current context。
+///
+/// Slint（femtovg）在 macOS 上用 OpenGL 渲染 UI，有自己的 current context；
+/// 在 UI 线程上调用核心（存档、卸载等）时把我们的 headless context 设为
+/// current，必须在使用完恢复原 context，否则 Slint 的渲染上下文被顶掉，
+/// 界面整屏空白（2026-12-23 实测）。
+pub struct CurrentContextGuard {
+    previous: CGLContextObj,
+}
+
+impl Drop for CurrentContextGuard {
+    fn drop(&mut self) {
+        unsafe {
+            CGLSetCurrentContext(self.previous);
+        }
+    }
+}
+
+/// 把我们的 headless GL context 设为该线程 current，并返回恢复守卫。
+pub fn make_current_guard() -> CurrentContextGuard {
+    let previous = unsafe { CGLGetCurrentContext() };
+    make_current();
+    CurrentContextGuard { previous }
 }
 
 /// 前端 get_proc_address 实现：对 OpenGL.framework 句柄 dlsym（dlopen

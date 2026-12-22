@@ -1111,6 +1111,13 @@ impl LibretroCore {
 
     pub unsafe fn unload_rom(&mut self) {
         if self.game_loaded {
+            // 卸载可能走核心的 GL 清理（Dolphin 等）；用守卫临时设我们的
+            // context current，结束恢复原 context（Slint 的 GL 上下文）。
+            let _gl_guard = if hw_render_is_gl() {
+                Some(retrobox_video::gl_frontend::make_current_guard())
+            } else {
+                None
+            };
             (self.unload_game)();
             self.stop_hw_render();
             self.game_loaded = false;
@@ -1212,9 +1219,12 @@ impl LibretroCore {
         drop(state);
         // 阶段 3：HW 帧 → 每帧在 retro_run 前把 sync index 推进到下一个槽位。
         // GL 前端：先让 headless context 在模拟线程生效。
-        if hw_render_is_gl() {
-            retrobox_video::gl_frontend::make_current();
-        } else if hw_render_requested() {
+        let _gl_guard = if hw_render_is_gl() {
+            Some(retrobox_video::gl_frontend::make_current_guard())
+        } else {
+            None
+        };
+        if !hw_render_is_gl() && hw_render_requested() {
             retrobox_video::vulkan_frontend::advance_sync_index();
         }
         (self.run)();
@@ -1306,15 +1316,19 @@ impl LibretroCore {
         // GL 绘制）：GL 前端的 CGL context 是线程局部 current，必须先在
         // 调用线程 make_current，否则核心在无 current context 的线程上
         // 调 GL → 空指针崩溃（2026-12-23 实测存读档 SEGV，kickoff v0.5.37）。
-        if hw_render_is_gl() {
-            retrobox_video::gl_frontend::make_current();
-        }
+        let _gl_guard = if hw_render_is_gl() {
+            Some(retrobox_video::gl_frontend::make_current_guard())
+        } else {
+            None
+        };
         (self.reset)();
     }
     pub unsafe fn serialize_state(&self) -> Result<Vec<u8>, String> {
-        if hw_render_is_gl() {
-            retrobox_video::gl_frontend::make_current();
-        }
+        let _gl_guard = if hw_render_is_gl() {
+            Some(retrobox_video::gl_frontend::make_current_guard())
+        } else {
+            None
+        };
         let size = (self.serialize_size)();
         if size == 0 {
             return Err("Core does not support save states".into());
@@ -1326,9 +1340,11 @@ impl LibretroCore {
         Ok(data)
     }
     pub unsafe fn unserialize_state(&self, data: &[u8]) -> Result<(), String> {
-        if hw_render_is_gl() {
-            retrobox_video::gl_frontend::make_current();
-        }
+        let _gl_guard = if hw_render_is_gl() {
+            Some(retrobox_video::gl_frontend::make_current_guard())
+        } else {
+            None
+        };
         if !(self.unserialize)(data.as_ptr().cast(), data.len()) {
             Err("Libretro unserialization failed".into())
         } else {
