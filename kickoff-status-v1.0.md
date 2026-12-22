@@ -544,6 +544,12 @@
 
 ## 待完成
 
+0. **实机测试问题清单（2026-12-23 用户实测开始）**：
+   - [排查中] **N64 游戏无法启动**（toast "Libretro core rejected the ROM"，4 个游戏全部失败：动物森林/塞尔达马祖拉/魔力面具/恶魔城默示录外传）。核心 `mupen64plus_next_libretro.dylib` 为 12-22 17:21 重建批次（与当晚 Dolphin SEGV 同批）。用户提示 BIOS/ROM 位于 NAS `/Volumes/bit2t/RetroBIOS`。
+   - [已定性·上游] PSP Vulkan SEGV：PPSSPP issue #21055 同栈，libretro CI 构建同崩，等上游 2.0.x 修复（见 v0.5.30）。默认已回退软件渲染（稳定但性能受限，用户裁决不可玩）。
+   - [已定性·架构缺口] 3DS 暂不可用：libretro Citra 需要 OpenGL hw render 前端（见 v0.5.31）。社区出现 Azahar libretro port 生态（同为 GL 系），恢复路径为前端补 OpenGL 支持。
+   - [已修] PSP 默认软件渲染前端准入（v0.5.29）；PS1/PS2 镜像不再兜底归 PSP（857f683）；PPSSPP assets 布局修正；Citra 用户目录实证 bios/Citra/。
+   - [遗留增量] app.slint 页面拆分（焦点引擎前置约束）；bindings.rs 提取；VideoSurface 管线接线；应用入口与打包迁移。
 0. **workspace 改造收尾后的剩余增量（v0.5.24-28 已完成平台目录分离、稳定接口、graphics 拆分、组合根接管）**：
    - `app.slint` 页面拆分（pages/overlays）：**前置约束**——AppWindow 根部焦点引擎直接持有页面内部元素句柄（`search-box.focus()`、`grid-focus-row`、`follow-grid`），需先重构为经属性/公共函数与页面通信，并逐区复核手柄/键盘焦点导航（实机交互回归）。
    - `bindings.rs` 提取：main() 内约 800 行回调装配仍留应用入口（涉及约 8 个共享句柄的闭包穿参），`view_model.rs`/`ui_io.rs`/`retrobox-app::app_context` 边界已就位。

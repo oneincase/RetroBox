@@ -112,6 +112,22 @@ pub fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, Str
             "3DS 暂不可用：Citra 核心需要 OpenGL 硬件渲染前端，当前前端仅支持 Vulkan".into(),
         );
     }
+    // mupen64plus-next 同为 OpenGL 系核心（实测 core 日志
+    // "libretro frontend doesn't have OpenGL support" ×3 → 加载失败），
+    // 前端补齐 GL hw render 前明确提示（2026-12-23 实测，kickoff 问题清单）。
+    if profile.id == "n64" {
+        return Err(
+            "N64 暂不可用：mupen64plus-next 核心需要 OpenGL 硬件渲染前端，当前前端仅支持 Vulkan".into(),
+        );
+    }
+    // mupen64plus-next 同为 OpenGL 系核心（实测 core 日志
+    // "libretro frontend doesn't have OpenGL support" ×3 → 加载失败），
+    // 前端补齐 GL hw render 前明确提示（2026-12-23 实测，kickoff 问题清单）。
+    if profile.id == "n64" {
+        return Err(
+            "N64 暂不可用：mupen64plus-next 核心需要 OpenGL 硬件渲染前端，当前前端仅支持 Vulkan".into(),
+        );
+    }
     let path = resolve_core_path_in(profile, &dev_core_dir())
         .ok_or_else(|| format!("core dylib not found: {}", profile.default_core_file))?;
     unsafe { LibretroCore::load(path, profile) }
@@ -169,6 +185,16 @@ mod tests {
                 "GC 核心应可经开发目录锚点解析"
             );
         }
+    }
+
+    #[test]
+    fn n64_platform_reports_gl_frontend_gap() {
+        let profile = retrobox_domain::platform::profile_for("n64").unwrap();
+        let error = match load_platform_core(profile) {
+            Err(error) => error,
+            Ok(_) => panic!("N64 应在 GL 前端缺口检查处失败"),
+        };
+        assert!(error.contains("OpenGL"), "N64 错误提示应说明 GL 前端缺口: {error}");
     }
 
     #[test]
