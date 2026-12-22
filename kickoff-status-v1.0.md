@@ -1,5 +1,16 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.6 Vulkan 前端阶段 1-4 macOS 验收
+
+- 新增 [Vulkan 前端 macOS 验收记录 v1.0](./vulkan-acceptance-macos-v1.0.md) 与 `prototype/tests/vulkan_acceptance.rs`（阶段 1 两项默认跑；阶段 2/3/4 + 10 分钟 soak 为 ignored，需 `RETROBOX_PSP_ROM`）。
+- 阶段 1：macOS 识别 MoltenVK（loader `/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib`，instance API 1.4.357，Apple M5，queue 0，compute+transfer）；loader 缺失时干净错误（不 panic）。
+- 阶段 2：PPSSPP 请求 Vulkan context；interface 字段齐全（device/queue/proc address）；context reset + destroy 不崩。
+- 阶段 3：600 帧中 598 帧回读，480×270 `Rgba8` / 518400 字节，6726 种颜色（非空白），alpha 全 255；600 帧累计 439936 音频采样；存档往返通过（`ppsspp_boots`）。
+- 阶段 4：`start_sim` 后 tick 只送输入 + `try_frame`，200 帧全由 sim 线程产出，单次 tick 最大 232µs–301µs；10 分钟 soak：产出 35956 帧 (59.93 fps)、UI 取到 33150、max_tick 4.09ms、max_gap 73ms、RSS 158672→104112KB。
+- 验收中修掉的三类问题（见验收记录）：① validation layer 下 3 个 real error —— instance 扩展补 `VK_KHR_get_physical_device_properties2`；`apiVersion` 至少 bump 1.1；`VulkanFrontend::drop` 释放回读槽位（12 leaked objects）。② `sim_thread` pacing：`thread::sleep` 在 macOS oversleep 导致 46fps → 改 deadline + 最后 1ms 自旋，re-test 59.93 fps。③ acceptance 测试并发走 vulkan `TEST_LOCK`。
+- 新增 `RETROBOX_VULKAN_VALIDATION`（v0.5.6），validation 层下阶段 2-4（含 soak）0 Validation Error。
+- 默认 `cargo test` 289 通过、0 失败、27 忽略。**仍未验收**：iOS / Windows / Linux / Android；UI 主观流程；手柄级输入。
+
 ## v0.5.5 Vulkan 前端阶段 4：后台模拟线程与有界 frame queue
 
 - 新增 `prototype/src/sim_thread.rs`：`SimThread::{spawn, send_input, try_frame, stop}`。专用线程（`retrobox-sim`）循环「收输入 → `run_frame`（含 Vulkan 回读）→ 有界 frame queue → frame pacing（按 av_info.fps sleep）」。frame queue 是 `Arc<Mutex<VecDeque<SimFrame>>>`，容量 `FRAME_QUEUE_CAPACITY=3`，超限丢最旧帧（`push_bounded` 有单测）。
@@ -321,7 +332,7 @@
 
 8. ~~Vulkan 前端阶段 4~~ —— 已在 v0.5.5 交付（后台模拟线程 / 有界 frame queue / pacing）。阶段 5-7（iOS 生命周期、零拷贝、多平台打包）仍未开始。
 9. ~~Vulkan 暖 shader cache 卡启动~~ —— 已在 v0.5.4 修复（主线程紧循环饿死后台 pipeline 编译线程；run_frame 轮询期让出 1ms）。
-10. Vulkan 阶段 1-3 只做了 macOS arm64 的本机验收（MoltenVK + Apple M5）：Windows/Linux/Android/iOS 未验收；未装 Vulkan validation layers 做持续 validation 检查。
+10. ~~Vulkan 阶段 1-3 macOS 验收~~ —— 已在 v0.5.6 完成阶段 1-4 的 macOS arm64 验收（含 validation layer 0 error、10 分钟 soak），见 vulkan-acceptance-macos-v1.0.md。**仍待**：iOS / Windows / Linux / Android 未验收（阶段 5-7 未开始）；UI 主观流程与手柄级输入未做；cpal `audio_audible` 在长跑里停住的既有现象待查（`AudioOutput`，与 Vulkan 无关）。
 
 - 着色器计划 GFX-001 至 GFX-004 已交付（v0.5.0），剩余 GFX-005：在 Libretro 适配器记录 melonDS 实际注册的核心选项，探测内部 3D 渲染倍率与双屏帧带宽，逐档验证后开放内部倍率（禁止猜测倍率键名）。
 - 画面管线按计划 §5 做真机验收：同一台验收机分别以原生/显示滤镜/内部倍率各跑 10 分钟，记录帧耗时 P95、内存峰值与音画漂移；全屏、Retina、手柄完成设置流程回归；确认单游戏设置互不影响。

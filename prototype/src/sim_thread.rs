@@ -11,6 +11,7 @@
 use crate::libretro::LibretroCore;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -37,6 +38,8 @@ pub struct SimThread {
     cmd_tx: Sender<SimCmd>,
     /// 有界 frame queue（共享 VecDeque；见 `sim_loop` 的 capacity 逻辑）。
     frames: Arc<Mutex<VecDeque<SimFrame>>>,
+    /// 模拟线程累计产出的帧数（诊断/pacing 验收用，不受 UI 取帧频率影响）。
+    produced: Arc<AtomicU64>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -49,13 +52,16 @@ impl SimThread {
         let frames = Arc::new(Mutex::new(VecDeque::<SimFrame>::new()));
         let capacity = frame_queue.max(1);
         let thread_frames = Arc::clone(&frames);
+        let produced = Arc::new(AtomicU64::new(0));
+        let thread_produced = Arc::clone(&produced);
         let join = thread::Builder::new()
             .name("retrobox-sim".to_owned())
-            .spawn(move || sim_loop(core, cmd_rx, thread_frames, capacity))
+            .spawn(move || sim_loop(core, cmd_rx, thread_frames, thread_produced, capacity))
             .expect("spawn sim thread");
         SimThread {
             cmd_tx,
             frames,
+            produced,
             join: Mutex::new(Some(join)),
         }
     }
@@ -68,6 +74,12 @@ impl SimThread {
     pub fn try_frame(&self) -> Option<SimFrame> {
         let mut q = self.frames.lock().unwrap();
         q.pop_back()
+    }
+
+    /// 模拟线程累计产出的帧数（诊断用）。
+    #[allow(dead_code)] // 验收/诊断用（独立测试 crate 会读到）
+    pub fn produced_frames(&self) -> u64 {
+        self.produced.load(Ordering::Relaxed)
     }
 
     /// 停止模拟线程并等待它退出（发 Quit 并 join）。
@@ -90,6 +102,7 @@ fn sim_loop(
     core: Arc<Mutex<LibretroCore>>,
     cmd_rx: Receiver<SimCmd>,
     frames: Arc<Mutex<VecDeque<SimFrame>>>,
+    produced: Arc<AtomicU64>,
     capacity: usize,
 ) {
     let av = core.lock().unwrap().av_info();
@@ -103,7 +116,7 @@ fn sim_loop(
 
     let mut buttons: u16 = 0;
     let mut point: Option<(i16, i16)> = None;
-    let mut last_tick = Instant::now();
+    let mut next_deadline = Instant::now();
 
     loop {
         // 1) 收命令（非阻塞）：拿到最新输入；收到 Quit 就退出。
@@ -127,6 +140,7 @@ fn sim_loop(
             unsafe { core.run_frame() }
         };
         if let Some(vf) = frame_opt {
+            produced.fetch_add(1, Ordering::Relaxed);
             let (rgba, w, h) = crate::runtime::frame_to_rgba(&vf);
             let mut q = frames.lock().unwrap();
             push_bounded(&mut q, SimFrame {
@@ -143,12 +157,24 @@ fn sim_loop(
             }, capacity);
         }
 
-        // 3) frame pacing：按核心 fps 的目标时长 sleep。
-        let elapsed = last_tick.elapsed();
-        if elapsed < frame_time {
-            thread::sleep(frame_time - elapsed);
+        // 3) frame pacing：按 deadline 排程（sleep 大头 + 最后 1ms 自旋补准）。
+        // macOS 的 std::thread::sleep 会典型 oversleep 2-8ms —— 纯 sleep(16.68ms)
+        // 实测只有 ~46fps。deadline 累积会让误差被下一轮吞掉；末尾自旋补齐精度。
+        next_deadline += frame_time;
+        let now = Instant::now();
+        if next_deadline > now {
+            let wait = next_deadline - now;
+            let spin = Duration::from_millis(1);
+            if wait > spin {
+                thread::sleep(wait - spin);
+            }
+            while Instant::now() < next_deadline {
+                std::hint::spin_loop();
+            }
+        } else {
+            // 落后了：重置 deadline，不追帧（不要累积积压）。
+            next_deadline = now;
         }
-        last_tick = Instant::now();
     }
 }
 
