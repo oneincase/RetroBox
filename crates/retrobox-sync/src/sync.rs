@@ -1,0 +1,612 @@
+use crate::crypto::EnvelopeKey;
+use reqwest::blocking::Client;
+use retrobox_domain::save::hash_bytes;
+use std::{fs, io, path::PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncStatus {
+    LocalOnly,
+    Syncing,
+    Synced,
+    Conflict,
+    Failed,
+}
+
+impl SyncStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::LocalOnly => "local-only",
+            Self::Syncing => "syncing",
+            Self::Synced => "synced",
+            Self::Conflict => "conflict",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+// SaveArtifact 工件类型已下沉至领域层（retrobox-domain::save），此处重导出
+// 保持 `sync::SaveArtifact` 引用路径不变。
+pub use retrobox_domain::save::SaveArtifact;
+
+#[derive(Debug)]
+pub enum SyncError {
+    Io(io::Error),
+    Network(String),
+    Crypto(String),
+    Changed,
+    Unauthorized,
+}
+
+impl From<io::Error> for SyncError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl std::fmt::Display for SyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(err) => write!(f, "{err}"),
+            Self::Network(err) => write!(f, "{err}"),
+            Self::Crypto(err) => write!(f, "{err}"),
+            Self::Changed => write!(f, "save changed or missing strong ETag"),
+            Self::Unauthorized => write!(f, "sync device is revoked or unauthorized"),
+        }
+    }
+}
+
+impl std::error::Error for SyncError {}
+
+pub trait SyncProvider {
+    fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError>;
+    fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError>;
+    fn write_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError>;
+    fn write_remote(&self, artifact: &SaveArtifact) -> Result<(), SyncError>;
+    fn backup_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError>;
+}
+
+#[derive(Clone, Debug)]
+pub struct LocalFolderProvider {
+    root: PathBuf,
+}
+
+impl LocalFolderProvider {
+    pub fn new(root: impl Into<PathBuf>) -> Result<Self, SyncError> {
+        let provider = Self { root: root.into() };
+        fs::create_dir_all(provider.local_dir())?;
+        fs::create_dir_all(provider.remote_dir())?;
+        fs::create_dir_all(provider.backup_dir())?;
+        Ok(provider)
+    }
+
+    fn local_dir(&self) -> PathBuf {
+        self.root.join("local")
+    }
+    fn remote_dir(&self) -> PathBuf {
+        self.root.join("remote")
+    }
+    fn backup_dir(&self) -> PathBuf {
+        self.root.join("backups")
+    }
+    fn stem(game_id: &str, slot: u32) -> String {
+        format!("{}_slot{}", game_id, slot)
+    }
+    fn read_from(
+        &self,
+        dir: PathBuf,
+        game_id: &str,
+        slot: u32,
+    ) -> Result<Option<SaveArtifact>, SyncError> {
+        let stem = Self::stem(game_id, slot);
+        let data_path = dir.join(format!("{stem}.sav"));
+        let meta_path = dir.join(format!("{stem}.meta"));
+        if !data_path.exists() && !meta_path.exists() {
+            return Ok(None);
+        }
+        let bytes = fs::read(data_path)?;
+        let meta = fs::read_to_string(meta_path)?;
+        let fields = parse_metadata(&meta);
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid save or mismatched metadata",
+            )
+        };
+        let field = |key: &str| fields.get(key).map(String::as_str).ok_or_else(invalid);
+        if field("game_id")? != game_id || field("slot")? != slot.to_string() || bytes.is_empty() {
+            return Err(invalid().into());
+        }
+        let mut artifact =
+            SaveArtifact::new(game_id, field("platform")?, field("core_id")?, slot, bytes);
+        if field("content_hash")? != artifact.content_hash {
+            return Err(invalid().into());
+        }
+        artifact.updated_at = field("updated_at")?.parse().map_err(|_| invalid())?;
+        Ok(Some(artifact))
+    }
+    fn write_to(&self, dir: PathBuf, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        fs::create_dir_all(&dir)?;
+        if artifact.bytes.is_empty() || hash_bytes(&artifact.bytes) != artifact.content_hash {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid save").into());
+        }
+        let stem = Self::stem(&artifact.game_id, artifact.slot);
+        let tmp_data = dir.join(format!("{stem}.sav.tmp"));
+        let tmp_meta = dir.join(format!("{stem}.meta.tmp"));
+        fs::write(&tmp_data, &artifact.bytes)?;
+        fs::write(&tmp_meta, artifact.metadata())?;
+        fs::rename(tmp_data, dir.join(format!("{stem}.sav")))?;
+        fs::rename(tmp_meta, dir.join(format!("{stem}.meta")))?;
+        Ok(())
+    }
+}
+
+impl SyncProvider for LocalFolderProvider {
+    fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
+        self.read_from(self.local_dir(), game_id, slot)
+    }
+    fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
+        self.read_from(self.remote_dir(), game_id, slot)
+    }
+    fn write_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        if let Some(previous) = self.read_local(&artifact.game_id, artifact.slot)? {
+            if previous.content_hash != artifact.content_hash {
+                // Keep one previous generation per slot, including its original metadata.
+                self.write_to(self.backup_dir(), &previous)?;
+            }
+        }
+        self.write_to(self.local_dir(), artifact)
+    }
+    fn write_remote(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        self.write_to(self.remote_dir(), artifact)
+    }
+    fn backup_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        let backup = self.backup_dir().join(format!(
+            "{}_{}_{}_{}.sav",
+            artifact.game_id, artifact.slot, artifact.updated_at, artifact.content_hash
+        ));
+        fs::write(backup, &artifact.bytes)?;
+        Ok(())
+    }
+}
+
+pub enum ConflictChoice {
+    KeepLocal,
+    UseRemote,
+}
+
+enum Revision {
+    Missing,
+    Present(reqwest::header::HeaderValue),
+}
+pub struct WebDavProvider {
+    local: LocalFolderProvider,
+    client: Client,
+    base_url: String,
+    username: String,
+    password: String,
+    revision: std::sync::Mutex<Option<(String, Revision)>>,
+    encryption: EnvelopeKey,
+}
+
+impl WebDavProvider {
+    pub fn new(
+        local_root: impl Into<PathBuf>,
+        base_url: impl Into<String>,
+        username: String,
+        password: String,
+        encryption_password: String,
+    ) -> Result<Self, SyncError> {
+        let url = reqwest::Url::parse(&base_url.into())
+            .map_err(|_| SyncError::Network("invalid URL".into()))?;
+        let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
+        if !(url.scheme() == "https" || (loopback && url.scheme() == "http"))
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || encryption_password.trim().is_empty()
+            || encryption_password == "prototype-change-me"
+        {
+            return Err(SyncError::Network("invalid WebDAV settings".into()));
+        }
+        Ok(Self {
+            revision: Default::default(),
+            local: LocalFolderProvider::new(local_root)?,
+            client: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(|e| SyncError::Network(e.to_string()))?,
+            base_url: url.as_str().trim_end_matches('/').to_owned(),
+            username,
+            password,
+            encryption: EnvelopeKey::from_password(encryption_password),
+        })
+    }
+    fn remote_url(&self, game_id: &str, slot: u32) -> String {
+        format!("{}/{}_slot{}.sav", self.base_url, game_id, slot)
+    }
+    fn auth_request(
+        &self,
+        request: reqwest::blocking::RequestBuilder,
+    ) -> Result<reqwest::blocking::RequestBuilder, SyncError> {
+        if !self.username.is_empty() {
+            Ok(request.basic_auth(&self.username, Some(&self.password)))
+        } else {
+            Ok(request)
+        }
+    }
+    fn read_remote_http(
+        &self,
+        game_id: &str,
+        slot: u32,
+    ) -> Result<Option<SaveArtifact>, SyncError> {
+        let url = self.remote_url(game_id, slot);
+        *self.revision.lock().unwrap() = None;
+        let response = self
+            .auth_request(self.client.get(&url))?
+            .send()
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            *self.revision.lock().unwrap() = Some((url, Revision::Missing));
+            return Ok(None);
+        }
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            || response.status() == reqwest::StatusCode::FORBIDDEN
+        {
+            return Err(SyncError::Unauthorized);
+        }
+        if !response.status().is_success() {
+            return Err(SyncError::Network(format!(
+                "WebDAV GET failed: {}",
+                response.status()
+            )));
+        }
+        let tag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .filter(|tag| {
+                let bytes = tag.as_bytes();
+                bytes.len() >= 2
+                    && bytes.starts_with(b"\"")
+                    && bytes.ends_with(b"\"")
+                    && !bytes[1..bytes.len() - 1].contains(&b'"')
+            })
+            .cloned();
+        const LIMIT: u64 = 64 * 1024 * 1024;
+        use std::io::Read;
+        let mut encrypted = Vec::new();
+        response
+            .take(LIMIT + 1)
+            .read_to_end(&mut encrypted)
+            .map_err(|_| SyncError::Network("download failed".into()))?;
+        if encrypted.len() as u64 > LIMIT {
+            return Err(SyncError::Network("save too large".into()));
+        }
+        let decoded = self
+            .encryption
+            .decrypt(&encrypted)
+            .map_err(SyncError::Crypto)?;
+        let artifact = decode_artifact(&decoded)?;
+        if let Some(tag) = tag {
+            *self.revision.lock().unwrap() = Some((url, Revision::Present(tag)));
+        }
+        Ok(Some(artifact))
+    }
+    fn write_remote_http(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        let encrypted = self
+            .encryption
+            .encrypt(&encode_artifact(artifact))
+            .map_err(SyncError::Crypto)?;
+        if encrypted.len() > 64 * 1024 * 1024 {
+            return Err(SyncError::Network("save too large".into()));
+        }
+        let url = self.remote_url(&artifact.game_id, artifact.slot);
+        let (_, revision) = self
+            .revision
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|(id, _)| id == &url)
+            .ok_or(SyncError::Changed)?;
+        let request = self.client.put(url).body(encrypted);
+        let request = match revision {
+            Revision::Missing => request.header(reqwest::header::IF_NONE_MATCH, "*"),
+            Revision::Present(tag) => request.header(reqwest::header::IF_MATCH, tag),
+        };
+        let response = self
+            .auth_request(request)?
+            .send()
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            || response.status() == reqwest::StatusCode::FORBIDDEN
+        {
+            return Err(SyncError::Unauthorized);
+        }
+        if response.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Err(SyncError::Changed);
+        }
+        if !matches!(response.status().as_u16(), 200 | 201 | 204) {
+            return Err(SyncError::Network(format!(
+                "WebDAV PUT failed: {}",
+                response.status()
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl SyncProvider for WebDavProvider {
+    fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
+        self.local.read_local(game_id, slot)
+    }
+    fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
+        self.read_remote_http(game_id, slot)
+    }
+    fn write_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        self.local.write_local(artifact)
+    }
+    fn write_remote(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        self.write_remote_http(artifact)
+    }
+    fn backup_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        self.local.backup_local(artifact)
+    }
+}
+
+impl<T: SyncProvider + ?Sized> SyncProvider for Box<T> {
+    fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
+        (**self).read_local(game_id, slot)
+    }
+    fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
+        (**self).read_remote(game_id, slot)
+    }
+    fn write_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        (**self).write_local(artifact)
+    }
+    fn write_remote(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        (**self).write_remote(artifact)
+    }
+    fn backup_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        (**self).backup_local(artifact)
+    }
+}
+
+fn encode_artifact(artifact: &SaveArtifact) -> Vec<u8> {
+    let header = format!(
+        "{}\n{}\n{}\n{}\n{}\n",
+        artifact.game_id, artifact.platform, artifact.core_id, artifact.slot, artifact.updated_at
+    );
+    let mut bytes = header.into_bytes();
+    bytes.extend_from_slice(&artifact.bytes);
+    bytes
+}
+
+fn decode_artifact(bytes: &[u8]) -> Result<SaveArtifact, SyncError> {
+    let mut split = bytes.splitn(6, |byte| *byte == b'\n');
+    let text = |part: Option<&[u8]>| {
+        part.ok_or_else(|| SyncError::Crypto("invalid artifact".into()))
+            .and_then(|v| {
+                String::from_utf8(v.to_vec())
+                    .map_err(|_| SyncError::Crypto("invalid artifact text".into()))
+            })
+    };
+    let game_id = text(split.next())?;
+    let platform = text(split.next())?;
+    let core_id = text(split.next())?;
+    let slot = text(split.next())?
+        .parse()
+        .map_err(|_| SyncError::Crypto("invalid slot".into()))?;
+    let updated_at = text(split.next())?
+        .parse()
+        .map_err(|_| SyncError::Crypto("invalid timestamp".into()))?;
+    let payload = split.next().unwrap_or_default().to_vec();
+    Ok(SaveArtifact {
+        game_id,
+        platform,
+        core_id,
+        slot,
+        content_hash: hash_bytes(&payload),
+        updated_at,
+        bytes: payload,
+    })
+}
+
+pub struct SyncEngine<P: SyncProvider> {
+    provider: P,
+    conflict: std::sync::Mutex<Option<(String, u32, String, String)>>,
+}
+
+impl<P: SyncProvider> SyncEngine<P> {
+    pub fn new(provider: P) -> Self {
+        Self {
+            provider,
+            conflict: Default::default(),
+        }
+    }
+    pub fn save_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        self.provider.write_local(artifact)
+    }
+
+    pub fn load_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
+        self.provider.read_local(game_id, slot)
+    }
+    pub fn sync(
+        &self,
+        game_id: &str,
+        slot: u32,
+        choice: Option<ConflictChoice>,
+    ) -> Result<SyncStatus, SyncError> {
+        let previous = self.conflict.lock().unwrap().take();
+        let local = self.provider.read_local(game_id, slot)?;
+        let remote = self.provider.read_remote(game_id, slot)?;
+        if let Some(r) = &remote {
+            if r.game_id != game_id
+                || r.slot != slot
+                || r.bytes.is_empty()
+                || local
+                    .as_ref()
+                    .is_some_and(|l| l.platform != r.platform || l.core_id != r.core_id)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "incompatible remote state",
+                )
+                .into());
+            }
+        }
+        let snapshot = local.as_ref().zip(remote.as_ref()).map(|(l, r)| {
+            (
+                game_id.to_owned(),
+                slot,
+                l.content_hash.clone(),
+                r.content_hash.clone(),
+            )
+        });
+        if choice.is_some() && (previous.is_none() || previous != snapshot) {
+            return Err(SyncError::Changed);
+        }
+        match (local, remote) {
+            (None, None) => Ok(SyncStatus::LocalOnly),
+            (Some(local), None) => {
+                self.provider.write_remote(&local)?;
+                Ok(SyncStatus::Synced)
+            }
+            (None, Some(remote)) => {
+                self.provider.write_local(&remote)?;
+                Ok(SyncStatus::Synced)
+            }
+            (Some(local), Some(remote)) if local.content_hash == remote.content_hash => {
+                Ok(SyncStatus::Synced)
+            }
+            (Some(local), Some(remote)) => match choice {
+                None => {
+                    *self.conflict.lock().unwrap() = snapshot;
+                    Ok(SyncStatus::Conflict)
+                }
+                Some(ConflictChoice::KeepLocal) => {
+                    self.provider.backup_local(&remote)?;
+                    self.provider.write_remote(&local)?;
+                    Ok(SyncStatus::Synced)
+                }
+                Some(ConflictChoice::UseRemote) => {
+                    self.provider.write_local(&remote)?;
+                    Ok(SyncStatus::Synced)
+                }
+            },
+        }
+    }
+}
+
+fn parse_metadata(text: &str) -> std::collections::HashMap<String, String> {
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "retrobox-sync-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn previous_generation_and_slots_are_independent() {
+        let root = temp_root();
+        let p = LocalFolderProvider::new(&root).unwrap();
+        for (slot, byte) in [(0, 1), (1, 2), (99, 3), (0, 4)] {
+            p.write_local(&SaveArtifact::new(
+                "nds-test",
+                "nds",
+                "core",
+                slot,
+                vec![byte],
+            ))
+            .unwrap();
+        }
+        for (slot, byte) in [(0, 4), (1, 2), (99, 3)] {
+            assert_eq!(
+                p.read_local("nds-test", slot).unwrap().unwrap().bytes,
+                [byte]
+            );
+        }
+        assert_eq!(
+            p.read_from(p.backup_dir(), "nds-test", 0)
+                .unwrap()
+                .unwrap()
+                .bytes,
+            [1]
+        );
+        assert!(p.read_local("nds-other", 0).unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn corruption_blocks_load_overwrite_and_upload() {
+        let root = temp_root();
+        let engine = SyncEngine::new(LocalFolderProvider::new(&root).unwrap());
+        let a = SaveArtifact::new("nds-test", "nds", "core", 2, vec![1]);
+        engine.save_local(&a).unwrap();
+        fs::write(root.join("local/nds-test_slot2.sav"), [2]).unwrap();
+        assert!(engine.load_local("nds-test", 2).is_err());
+        assert!(engine.save_local(&a).is_err());
+        assert!(engine.sync("nds-test", 2, None).is_err());
+        assert!(engine
+            .provider
+            .read_remote("nds-test", 2)
+            .unwrap()
+            .is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn local_save_uploads_to_remote() {
+        let root = temp_root();
+        let provider = LocalFolderProvider::new(&root).unwrap();
+        let engine = SyncEngine::new(provider);
+        let artifact = SaveArtifact::new("test-game", "snes", "test-core", 0, b"local".to_vec());
+        engine.save_local(&artifact).unwrap();
+        assert_eq!(
+            engine.sync("test-game", 0, None).unwrap(),
+            SyncStatus::Synced
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn divergent_versions_require_choice() {
+        let root = temp_root();
+        let provider = LocalFolderProvider::new(&root).unwrap();
+        let engine = SyncEngine::new(provider);
+        let local = SaveArtifact::new("test-game", "snes", "test-core", 0, b"local".to_vec());
+        let remote = SaveArtifact::new("test-game", "snes", "test-core", 0, b"remote".to_vec());
+        engine.save_local(&local).unwrap();
+        engine.provider.write_remote(&remote).unwrap();
+        assert_eq!(
+            engine.sync("test-game", 0, None).unwrap(),
+            SyncStatus::Conflict
+        );
+        assert_eq!(
+            engine
+                .sync("test-game", 0, Some(ConflictChoice::KeepLocal))
+                .unwrap(),
+            SyncStatus::Synced
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+#[path = "webdav_tests.rs"]
+mod webdav_tests;

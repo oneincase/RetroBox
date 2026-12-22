@@ -12,16 +12,14 @@ retrobox-domain = { path = "../crates/retrobox-domain" }
 retrobox-library = { path = "../crates/retrobox-library" }
 # 平台适配：凭据存储、BIOS 巡检（阶段 B 拆分）
 retrobox-platform = { path = "../crates/retrobox-platform" }
+# 同步引擎、加密与配对（阶段 B 拆分）
+retrobox-sync = { path = "../crates/retrobox-sync" }
 slint = "1.13"
 sha2 = "0.10"
-md-5 = "0.10"
-argon2 = "0.5"
-chacha20poly1305 = "0.10"
 rand = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 libloading = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 wgpu = "0.20"
 pollster = "0.3"
 cpal = "0.15"
@@ -29,11 +27,11 @@ rfd = "0.14"
 gilrs = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-spake2 = "0.4"
 ash = "0.38"
 
-# keyring/jni 已随凭据与 BIOS 巡检迁至 retrobox-platform（阶段 B）
-# md-5/argon2/chacha20poly1305/spake2 将随 sync 模块迁移移除（阶段 B 下一提交）
+# 阶段 B 迁移说明：keyring/jni 已随凭据与 BIOS 巡检迁至 retrobox-platform；
+# reqwest/md-5/argon2/chacha20poly1305/spake2 已随 sync/crypto/pairing
+# 迁至 retrobox-sync（剩余依赖供模拟器、图形与 UI 使用，阶段 C/D 迁移）。
 
 [build-dependencies]
 slint-build = "1.13"

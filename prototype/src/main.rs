@@ -1,7 +1,6 @@
 mod android_credentials;
 mod bios;
 mod credentials;
-mod crypto;
 #[cfg(test)]
 mod emulator;
 mod graphics;

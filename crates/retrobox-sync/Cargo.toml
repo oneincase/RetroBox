@@ -1,0 +1,17 @@
+[package]
+name = "retrobox-sync"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0"
+
+[dependencies]
+retrobox-domain = { path = "../retrobox-domain" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+spake2 = "0.4"
+
+[dev-dependencies]
+# pairing 密钥回环测试使用真实系统钥匙串实现
+retrobox-platform = { path = "../retrobox-platform" }

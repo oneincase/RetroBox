@@ -148,7 +148,7 @@ Emulator cores
 
 | 能力 | 当前状态 | 下一步 |
 |---|---|---|
-| 工程结构 | 仓库根已建立 Cargo workspace（ARC-001，kickoff-status v0.5.15-18）：零依赖领域 crate `retrobox-domain`（平台档案表、`CredentialStore` 凭据端口、`SaveArtifact`/槽位语义）、游戏库服务 `retrobox-library`（catalog + metadata，v0.5.16）、`retrobox-save` 占位（v0.5.17）、平台适配 `retrobox-platform`（凭据/Android Keystore/BIOS 巡检，v0.5.18）、组合根占位 `retrobox-app`，`prototype` 保留为可运行基线并通过 shim 复用服务；元数据凭据改为端口注入；`cargo check/test --workspace` 通过。后续按依赖边界（UI←app←services←domain←platform/emulator）逐阶段拆分 sync/emulator/video/ui | 继续拆分同步、加密与配对模块；模拟器运行时拆分；UI 页面拆分；集成测试按能力归档 |
+| 工程结构 | 仓库根已建立 Cargo workspace，阶段 B 完成（kickoff-status v0.5.15-19）：领域 crate `retrobox-domain`（平台档案、凭据端口、存档工件）、`retrobox-library`（游戏库+元数据）、`retrobox-save`（占位，工件类型在领域层）、`retrobox-sync`（同步/加密/配对，v0.5.19）、`retrobox-platform`（凭据/Keystore/BIOS）、`retrobox-app` 占位；`prototype` 保留模拟器、图形与 UI 并通过 shim 复用服务；元数据凭据改为端口注入；`cargo check/test --workspace` 通过。待拆：模拟器运行时（阶段 C）、Vulkan/图形（阶段 C）、Slint UI（阶段 D）、测试归档与平台目录（阶段 E） | 拆分模拟器运行时与 Vulkan 图形管线；Slint UI 页面拆分；集成测试按能力归档 |
 | 界面 | 桌面原型已接入横向最近游玩轮播、封面背景、游戏库与收藏二维导航、分组设置面板、详情与暂停抽屉。共享组件在 `prototype/ui/components.slint`，本地文件任务在 `prototype/src/ui_io.rs` | 用实体手柄和用户自有游戏验收完整流程，继续拆分页面并测试大库帧耗时 |
 | 画面管线 | 统一显示路径（本地核心与 NDS 子进程共用）+ 分层画面配置（单游戏/平台/全局）+ 扫描线/CRT/LCD 滤镜 + 画面比例与整数倍率 + 暂停实时预览已入原型（GFX-001 至 GFX-004，详见 kickoff-status v0.5.0）；GPU compute 优先、CPU 同式回退双路径；PSP/PPSSPP、PCSX-ReARMed、Beetle PCE 和 MAME 2003-Plus vector 内部分辨率 option 已接入画面设置 | 按着色器计划 §5 做真实核心 10 分钟性能基线与全屏回归；继续探测 melonDS 等核心的实际内部倍率选项 |
 | 本地存档 | 原型使用核心序列化接口，手动槽位 01–03 和自动槽位独立，文件读写在后台执行 | 验收跨会话恢复、空槽和磁盘失败 |

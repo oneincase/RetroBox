@@ -5,6 +5,7 @@ members = [
     "crates/retrobox-domain",
     "crates/retrobox-library",
     "crates/retrobox-save",
+    "crates/retrobox-sync",
     "crates/retrobox-platform",
     "crates/retrobox-app",
 ]

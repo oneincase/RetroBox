@@ -1,5 +1,13 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.19 建立 retrobox-sync：同步引擎、加密与配对（阶段 B 完成，2026-12-22）
+
+- 新增 `crates/retrobox-sync`：`sync.rs`（SyncEngine/冲突处理/WebDAV/本地 provider + 内嵌 webdav_tests 子模块）、`crypto.rs`（EnvelopeKey：argon2 派生 + chacha20poly1305）、`pairing.rs`（SPAKE2 配对码）。三者代码逐行保留，仅调整跨 crate 导入：pairing 改用 `retrobox_domain::credentials::CredentialStore` 端口，其密钥回环测试经 dev-dependency 使用 `retrobox_platform` 的真实 NativeCredentialStore，测试语义未改。
+- 存档工件类型共享领域层 `retrobox_domain::save::SaveArtifact`（sync.rs 重导出保持调用方路径不变）；provider 的 sidecar 写入使用领域层 `metadata()`。
+- prototype 侧 `sync.rs`/`pairing.rs` 改为同名 shim；`crypto.rs` 无外部引用，随迁删除（`mod crypto;` 移除）；`webdav_tests.rs` 作为 sync.rs 子模块随迁。prototype 移除 reqwest/md-5/argon2/chacha20poly1305/spake2 依赖。
+- 至此阶段 B 完成：领域类型（domain）、游戏库/元数据（library）、存档模型（save 占位）、同步/加密/配对（sync）、平台凭据与 BIOS（platform）均已独立成 crate，prototype 保留模拟器、图形与 UI（阶段 C/D 拆分）。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 276 通过 / 0 失败 / 37 忽略，与上一提交完全一致（sync/crypto/pairing/webdav 的 11 通过 + 1 忽略单元测试从主二进制原样迁入 retrobox-sync，无重复运行项）。
+
 ## v0.5.18 建立 retrobox-platform：凭据、Android Keystore 与 BIOS 巡检（阶段 B，2026-12-22）
 
 - 新增 `crates/retrobox-platform`：`credentials.rs`（NativeCredentialStore/EnvironmentCredentialStore/default_store，实现代码逐行保留）、`android/credentials.rs`（AndroidKeystoreStore，`#![cfg(target_os = "android")]` 保持）、`bios.rs`（BIOS 大小/SHA-256 巡检，无路径敏感宏，整体迁移）。keyring/jni 依赖随实现迁入该 crate。
