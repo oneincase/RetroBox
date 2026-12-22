@@ -343,6 +343,13 @@ const N64_LABELS: [&str; 8] = ["1× (320×240)", "2× (640×480)", "3× (960×72
 /// Dreamcast（parallel-dc / flycast 派生）：`reicast_internal_resolution` 1x/2x/4x/8x。
 const DC_VALUES: [&str; 4] = ["1x", "2x", "4x", "8x"];
 const DC_LABELS: [&str; 4] = ["1× (640×480)", "2× (1280×960)", "4× (2560×1920)", "8× (5120×3840)"];
+/// GameCube（dolphin-emu libretro）：`dolphin_efb_scale` = EFB 内部渲染倍率，
+/// 原生 640×528 的整数倍；核心提供 1–12，这里取与界面 internal 上限 8 对齐的 1–8。
+const GC_VALUES: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
+const GC_LABELS: [&str; 8] = [
+    "1× (640×528)", "2× (1280×1056)", "3× (1920×1584)", "4× (2560×2112)",
+    "5× (3200×2640)", "6× (3840×3168)", "7× (4480×3696)", "8× (5120×4224)",
+];
 
 /// 返回已核对过的核心内部渲染选项。MAME 选项只作用于 vector 游戏。
 pub fn internal_resolution_capability(platform: &str) -> Option<InternalResolutionCapability> {
@@ -353,6 +360,7 @@ pub fn internal_resolution_capability(platform: &str) -> Option<InternalResoluti
         "arcade" => Some(InternalResolutionCapability { key: "mame2003-plus_vector_resolution", values: &MAME_VALUES, labels: &MAME_LABELS }),
         "n64" => Some(InternalResolutionCapability { key: "mupen64plus-43screensize", values: &N64_VALUES, labels: &N64_LABELS }),
         "dreamcast" => Some(InternalResolutionCapability { key: "reicast_internal_resolution", values: &DC_VALUES, labels: &DC_LABELS }),
+        "gc" => Some(InternalResolutionCapability { key: "dolphin_efb_scale", values: &GC_VALUES, labels: &GC_LABELS }),
         _ => None,
     }
 }
@@ -1247,6 +1255,14 @@ mod frontend_tests {
         assert!(set_internal_resolution("dreamcast", 3).unwrap());
         let snapshot = core_options_snapshot().into_iter().collect::<HashMap<_, _>>();
         assert_eq!(snapshot.get("reicast_internal_resolution"), Some(&"4x".to_owned()));
+        // GameCube：dolphin_efb_scale 1–8（界面 internal 上限 8）
+        assert_eq!(internal_resolution_option("gc"), Some("dolphin_efb_scale"));
+        let cap = internal_resolution_capability("gc").unwrap();
+        assert_eq!(cap.values, &["1", "2", "3", "4", "5", "6", "7", "8"]);
+        seed_core_options(platforms::profile_for("gc").unwrap());
+        assert!(set_internal_resolution("gc", 3).unwrap());
+        let snapshot = core_options_snapshot().into_iter().collect::<HashMap<_, _>>();
+        assert_eq!(snapshot.get("dolphin_efb_scale"), Some(&"3".to_owned()));
         // 其余新平台（SMS/GG/2600/WS/NGP/PC-FX/CD/32X/Saturn）没有内部分辨率选项
         for platform in ["sms", "gg", "atari2600", "wonderswan", "ngp", "pcfx", "segacd", "32x", "saturn"] {
             assert_eq!(internal_resolution_option(platform), None, "{platform}");

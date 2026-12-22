@@ -33,6 +33,7 @@ CORES=(
   "SATURN:mednafen_saturn_libretro.dylib"
   "DREAMCAST:parallel_dc_libretro.dylib"
   "N64:mupen64plus_next_libretro.dylib"
+  "GC:dolphin_libretro.dylib"
 )
 for entry in "${CORES[@]}"; do
   platform="${entry%%:*}"

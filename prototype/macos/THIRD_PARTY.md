@@ -27,6 +27,7 @@ All emulator cores are built from official upstream sources (`scripts/build-core
 | ParaLLEl DC (Flycast fork) | Dreamcast | libretro/parallel-dc | GPL-2.0 | upstream LICENSE | freely redistributable; needs Dreamcast BIOS |
 | PicoDrive | Sega 32X | libretro/picodrive | PicoDrive custom (non-commercial) | upstream COPYING | **non-commercial** redistribution only |
 | Genesis Plus GX（同上，v0.5.8 起兼作 SMS / Game Gear / Sega CD 核心） | SMS / GG / Sega CD | libretro/Genesis-Plus-GX | custom (non-commercial) | upstream LICENSE.txt | **non-commercial** — see LEGAL-001 |
+| Dolphin | GameCube (core also supports Wii) | libretro/dolphin | GPL-2.0-or-later | upstream COPYING | freely redistributable; obtained from libretro buildbot nightly osx/arm64 |
 
 ## License position (LEGAL-001 resolution)
 

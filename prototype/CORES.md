@@ -30,6 +30,7 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 | Saturn | `saturn` | mednafen_saturn_libretro.dylib | `RETROBOX_SATURN_CORE` | GPL-2.0（需 Saturn BIOS） |
 | Dreamcast | `dreamcast` | parallel_dc_libretro.dylib | `RETROBOX_DREAMCAST_CORE` | GPL-2.0（需 Dreamcast BIOS） |
 | N64 | `n64` | mupen64plus_next_libretro.dylib | `RETROBOX_N64_CORE` | GPL-2.0 |
+| GameCube | `gc` | dolphin_libretro.dylib | `RETROBOX_GC_CORE` | GPL-2.0+ |
 
 ## v0.5.8 新增平台说明
 
@@ -50,6 +51,18 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 - **内部分辨率**：N64 用 `mupen64plus-43screensize`（1×–8×：320x240…2560x1920），
   Dreamcast 用 `reicast_internal_resolution`（1x/2x/4x/8x）。其余新平台核心未提供内部倍率选项
   （`internal_resolution_capability` 返回 None，界面显示「核心未提供」）。
+
+## v0.5.9 新增平台：GameCube（Dolphin libretro）
+
+- 核心：`dolphin_libretro.dylib`（libretro/dolphin，`dolphin-emu` 2609.0.200+e322f66d9c），
+  从 libretro buildbot（nightly/apple/osx/arm64）取得。`need_fullpath=true`。
+- 平台 id `gc`，扩展名：`.iso`、`.gcm`、`.rvz`、`.ciso`、`.wia`、`.gcz`、`.wbfs`、`.tgc`、`.dol`。
+- **`.iso` 与 PSP 共用**：`profile_for_path` 先读盘头 0x1C 的 GameCube 魔数（大端 `0xC2339F3D`，
+  同 Dolphin `GAMECUBE_DISC_MAGIC`）；命中→`gc`，否则回退原 PSP 归属（`.iso` 仍按 PSP 处理）。
+  Dolphin 也支持 Wii（Wii 魔数在 0x18 = `0x5D1C9EA3`），但这里只注册了 GameCube，Wii 盘不会误判为 gc。
+- **内部分辨率**：`dolphin_efb_scale`（原生 640×528 的整数倍）取 1–8 档（界面 internal 上限 8）。
+- 不需要 BIOS；采样率回退 48000，fps 55–62。
+- 构建：`scripts/build-cores.sh dolphin`（CMake，`-DLIBRETRO=ON`）；也可从 buildbot 直接取 zip。
 
 ## 光盘镜像平台（PS1 / PSP / 3DS）
 

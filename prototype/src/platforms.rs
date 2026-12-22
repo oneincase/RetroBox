@@ -139,6 +139,18 @@ fn valid_dreamcast_rom(rom: &[u8]) -> bool {
     valid_disc_rom(rom)
 }
 
+/// GameCube 盘头魔数（Dolphin DiscUtils::GAMECUBE_DISC_MAGIC）：偏移 0x1C，大端 u32。
+/// 也接受其它 GC 镜像格式（rvz/wia/gcz/wbfs/ciso/tgc/dol）的弱校验。
+fn valid_gamecube_rom(rom: &[u8]) -> bool {
+    if looks_like_archive(rom) {
+        return false;
+    }
+    if rom.len() >= 0x20 && rom[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
+        return true; // GameCube GCM/ISO
+    }
+    valid_weak_rom(rom)
+}
+
 /// 光盘/卡带镜像平台（PSP、PS1、3DS）的懒读上限：超过则不整读进内存，
 /// 哈希走流式校验、加载按 need_fullpath 只传路径（平台档案仍是单一事实来源）。
 pub const LAZY_ROM_LIMIT: u64 = 128 * 1024 * 1024;
@@ -457,6 +469,21 @@ pub const PROFILES: &[PlatformProfile] = &[
         parked_unload: false,
         validator: valid_n64_rom,
     },
+    PlatformProfile {
+        id: "gc",
+        display_name: "GC",
+        // Dolphin 支持 GC 与 Wii；这里只注册 GameCube。`.iso` 与 PSP 冲突，见 profile_for_path 的魔数消歧。
+        extensions: &["iso", "gcm", "rvz", "ciso", "wia", "gcz", "wbfs", "tgc", "dol"],
+        default_core_file: "dolphin_libretro.dylib",
+        core_env_var: "RETROBOX_GC_CORE",
+        rom_env_var: "RETROBOX_GC_ROM",
+        fallback_sample_rate: 48000.0,
+        expected_fps: (55.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_gamecube_rom,
+    },
 ];
 
 /// 所有支持平台接受收集的 ROM 扩展名。
@@ -467,6 +494,8 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     // v0.5.8 新平台：SMS/GG/2600/WS/NGP/PC-FX/CD/32X/Saturn/DC/N64
     "sms", "gg", "a26", "mvc", "ws", "wsc", "pc2", "ngp", "ngc", "ngpc", "npc", "32x", "gdi",
     "cdi", "lst", "ccd", "toc", "m3u", "n64", "v64", "z64", "u1",
+    // v0.5.9 GameCube（Dolphin）：.iso 与 PSP 共用（见消歧）
+    "gcm", "rvz", "ciso", "wia", "gcz", "wbfs", "tgc", "dol",
 ];
 
 pub fn profile_for(platform: &str) -> Option<&'static PlatformProfile> {
@@ -479,6 +508,14 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())?;
+    // GameCube 的 .iso 与 PSP 共用扩展名：按 GC 盘头魔数（0x1C）消歧，不命中回退 PSP 归属。
+    if extension == "iso" {
+        if let Some(id) = sniff_gamecube_iso(path) {
+            if let Some(profile) = profile_for(id) {
+                return Some(profile);
+            }
+        }
+    }
     // 光盘扩展名（cue/chd/ccd/toc/m3u）被多个光盘平台共享：先按盘内系统魔数消歧。
     if shared_disc_extension(&extension) {
         if let Some(id) = sniff_disc_platform(path) {
@@ -576,7 +613,21 @@ fn sniff_disc_platform(path: &Path) -> Option<&'static str> {
             let n = std::fs::File::open(&child).ok()?.read(&mut buf).ok()?;
             sniff_disc_magic(&buf[..n])
         }
+        // GameCube（Dolphin）盘镜像：.iso 靠魔数，其余 GC 专有格式直接归 gc。
+        "iso" => sniff_gamecube_iso(path),
+        "gcm" | "rvz" | "ciso" | "wia" | "gcz" | "wbfs" | "tgc" | "dol" => Some("gc"),
         _ => None, // chd: 无廉价魔数
+    }
+}
+
+/// 读 .iso 盘头 0x20 字节：0x1C 处的 GameCube 魔数（大端 0xC2339F3D）命中 → "gc"。
+fn sniff_gamecube_iso(path: &Path) -> Option<&'static str> {
+    let mut buf = [0u8; 0x20];
+    let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
+    if n >= 0x20 && buf[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
+        Some("gc")
+    } else {
+        None
     }
 }
 
@@ -653,10 +704,11 @@ mod tests {
             "saturn",
             "dreamcast",
             "n64",
+            "gc",
         ] {
             assert!(profile_for(id).is_some(), "missing profile: {id}");
         }
-        assert_eq!(PROFILES.len(), 22);
+        assert_eq!(PROFILES.len(), 23);
     }
 
     #[test]
@@ -685,6 +737,39 @@ mod tests {
         std::fs::write(&fallback, "FILE \"Missing.BIN\" BINARY\n").unwrap();
         assert_eq!(profile_for_path(&fallback).unwrap().id, "ps1");
         std::fs::remove_file(fallback).ok();
+    }
+
+    #[test]
+    fn gamecube_extensions_and_iso_disambiguation() {
+        for (name, id) in [
+            ("x.gcm", "gc"),
+            ("x.rvz", "gc"),
+            ("x.ciso", "gc"),
+            ("x.wia", "gc"),
+            ("x.gcz", "gc"),
+            ("x.wbfs", "gc"),
+            ("x.tgc", "gc"),
+        ] {
+            let profile = profile_for_path(Path::new(name)).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(profile.id, id, "{name}");
+        }
+        // .iso 归属：GameCube 魔数命中→gc；否则维持 PSP 归属。
+        let dir = std::env::temp_dir().join(format!("retrobox-gc-iso-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gc = dir.join("gc.iso");
+        let mut header = vec![0u8; 0x20];
+        header[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+        header.resize(8192, 0);
+        std::fs::write(&gc, &header).unwrap();
+        assert_eq!(profile_for_path(&gc).unwrap().id, "gc");
+        let psp = dir.join("psp.iso");
+        let mut other = vec![0u8; 8192];
+        other[..4].copy_from_slice(&[0x00, 0xFF, 0xFF, 0x01]);
+        std::fs::write(&psp, &other).unwrap();
+        assert_eq!(profile_for_path(&psp).unwrap().id, "psp");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(valid_gamecube_rom(&header));
+        assert!(!valid_gamecube_rom(b"tiny"));
     }
 
     #[test]

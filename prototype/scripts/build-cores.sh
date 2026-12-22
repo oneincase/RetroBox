@@ -16,6 +16,7 @@
 #   mupen64plus-nx  make platform=osx ARCH=arm64（先修 libpng fp.h 与 zlib K&R/fdopen）
 #   parallel-dc     make platform=osx arch=arm（注意是小写 arch=arm：Apple silicon）
 #   picodrive       make -f Makefile.libretro platform=osx ARCHFLAGS="-arch arm64"（需 submodule）
+#   dolphin         cmake -DLIBRETRO=ON（Dolphin 体量大；本项目用的是 buildbot 的 osx/arm64 预编译）
 #   3DS 无配方：libretro 官方已不再分发 Citra 核心，需自备 fork（见 CORES.md）
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -42,6 +43,7 @@ declare -a CORES=(
   "mupen64plus-libretro-nx|https://github.com/libretro/mupen64plus-libretro-nx.git|mupen64plus_next_libretro.dylib"
   "parallel-dc|https://github.com/libretro/parallel-dc.git|parallel_dc_libretro.dylib"
   "picodrive|https://github.com/libretro/picodrive.git|picodrive_libretro.dylib"
+  "dolphin|https://github.com/libretro/dolphin.git|dolphin_libretro.dylib"
 )
 
 WANT=("$@")
@@ -126,6 +128,15 @@ for entry in "${CORES[@]}"; do
       (cd "$SRC/$name" && git submodule update --init --depth 1)
       echo "=== [$name] build (make -f Makefile.libretro)"
       (cd "$SRC/$name" && make -f Makefile.libretro -j"$JOBS" platform=osx ARCHFLAGS="-arch arm64") ;;
+    dolphin)
+      echo "=== [$name] submodules（Dolphin 外部依赖，首次很慢）"
+      (cd "$SRC/$name" && git submodule update --init --depth 1)
+      echo "=== [$name] build (cmake LIBRETRO=ON；Dolphin 体量大，耗时/占盘都很高)"
+      cmake -S "$SRC/$name" -B "$SRC/$name/build-libretro" \
+        -DLIBRETRO=ON -DENABLE_QT=OFF -DENABLE_NOGUI=OFF -DENABLE_TESTS=OFF \
+        -DENABLE_AUTOUPDATE=OFF -DENABLE_ANALYTICS=OFF -DENABLE_LLVM=OFF \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 >/dev/null \
+        && cmake --build "$SRC/$name/build-libretro" -j"$JOBS" ;;
   esac || { echo "=== [$name] FAILED: build error" >&2; FAILED+=("$name(build)"); continue; }
 
   found="$(find "$SRC/$name" -name "$dylib" -not -path "*/.git/*" 2>/dev/null | head -1)"

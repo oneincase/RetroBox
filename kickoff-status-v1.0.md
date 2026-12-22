@@ -1,5 +1,22 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.11 新增平台：GameCube（Dolphin libretro）
+
+- 核心 `dolphin_libretro.dylib`（`libretro/dolphin`，`dolphin-emu` 2609.0.200+e322f66d9c，arm64）从
+  libretro buildbot（nightly/apple/osx/arm64）取得，放入 `prototype/macos/`（不入库）；`need_fullpath=true`。
+- `platforms.rs` 新增 `gc` 档案（合计 23 个）：display `GC`，扩展名 `iso/gcm/rvz/ciso/wia/gcz/wbfs/tgc/dol`，
+  默认核心 `dolphin_libretro.dylib`，环境变量 `RETROBOX_GC_CORE` / `RETROBOX_GC_ROM`，采样率回退 48000，
+  fps 55–62，不需要 BIOS。新增 `valid_gamecube_rom`（0x1C 魔数 `0xC2339F3D`，其余 GC 格式弱校验）。
+- **`.iso` 与 PSP 共用**：`profile_for_path` 先读盘头 0x1C 的 GameCube 魔数（同 Dolphin `GAMECUBE_DISC_MAGIC`）→ 命中归
+  `gc`，否则回退原 PSP 归属；`sniff_disc_platform` 的 m3u 递归与 gc 专有格式也走 gc。Dolphin 也支持 Wii
+  （0x18 魔数 `0x5D1C9EA3`），这里只注册 GameCube，Wii 盘不会误判成 gc。
+- **内部分辨率**：`dolphin_efb_scale`（原生 640×528 的整数倍）取 1–8 档（与界面 internal 上限 8 对齐）。
+- 脚本：`build-cores.sh` 增加 `dolphin` 配方（cmake `-DLIBRETRO=ON`）；`build-macos.sh` 打包清单加 `GC:dolphin_libretro.dylib`。
+- 文档：CORES.md（核心矩阵 + v0.5.9 说明）、THIRD_PARTY.md（Dolphin GPL-2.0-or-later）、README、plan §7。
+- 测试：`gamecube_extensions_and_iso_disambiguation`、内部倍率断言；`new_platform_cores_load_and_match_profile_extensions`
+  （ignored）实测 `gc` 核心可 `LibretroCore::load`（`dolphin-emu@2609.0.200+e322f66d9c`）。默认 `cargo test` 结果见提交正文。
+- 未验收：本机无 GameCube ROM，未做真机出帧/音频/存档；`.iso` 的 GC 魔数消歧只有单元测试（合成头部）。
+
 ## v0.5.10 游戏库平台筛选条收纳布局
 
 - 平台筛选条改为当前选中平台显示完整名称，其余平台以小尺寸标签向上斜向叠放，平台数量增加时不再把标签压缩成一行难以识别的文字。

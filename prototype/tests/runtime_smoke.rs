@@ -239,7 +239,7 @@ fn runtime_sim_thread_delivers_frames() {
 fn new_platform_cores_load_and_match_profile_extensions() {
     for id in [
         "sms", "gg", "atari2600", "wonderswan", "ngp", "pcfx", "segacd", "32x", "saturn",
-        "dreamcast", "n64",
+        "dreamcast", "n64", "gc",
     ] {
         let profile = platforms::profile_for(id).unwrap_or_else(|| panic!("missing profile {id}"));
         let path = platforms::resolve_core_path(profile)
