@@ -627,6 +627,12 @@ pub struct LibretroCore {
     av_info: Option<AvInfo>,
 }
 
+// 阶段 4：`LibretroCore` 会被移入后台模拟线程（`sim_thread.rs`）。
+// 它的内部全是 DLL 句柄 / 函数指针 / 普通数据；libretro 回调本身是进程级
+// 全局状态，所以「同一时刻只有一个线程碰它」由所有权保证（移入线程后
+// 只能回到 UI 线程时 join 结束），不需要 Sync 的并发访问。
+unsafe impl Send for LibretroCore {}
+
 impl LibretroCore {
     /// 加载核心并校验它声明支持该平台的扩展名。
     pub unsafe fn load(path: impl AsRef<Path>, profile: &PlatformProfile) -> Result<Self, String> {
@@ -1022,8 +1028,10 @@ impl Drop for LibretroCore {
     fn drop(&mut self) {
         unsafe {
             if self.game_loaded {
-                self.stop_hw_render();
+                // 与 unload_rom 相同顺序：先核心 unload（PPSSPP 自己完成 Vulkan
+                // 清理），再释放前端 device/instance。
                 (self.unload_game)();
+                self.stop_hw_render();
             }
             (self.deinit)();
         }

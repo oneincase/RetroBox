@@ -11,6 +11,7 @@ mod metadata;
 mod pairing;
 mod platforms;
 mod runtime;
+mod sim_thread;
 mod sync;
 mod ui_io;
 mod vulkan_context;
@@ -690,6 +691,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 ui.set_state_message("".into());
                 ui.set_sync_status("idle".into());
                 ui.set_current_page("playing".into());
+                // 阶段 4：env 引导启动后进入后台模拟线程。
+                runtime.borrow_mut().start_sim();
                 break;
             }
             Err(error) => {
@@ -1060,7 +1063,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let ui_handle = ui.as_weak();
         move || {
             if let Some(ui) = ui_handle.upgrade() {
-                if !ui.get_pause_open() {
+                let opening = !ui.get_pause_open();
+                if opening {
                     let rt = runtime.borrow();
                     rt.audio.flush();
                     eprintln!(
@@ -1068,9 +1072,15 @@ fn main() -> Result<(), slint::PlatformError> {
                         rt.active_game_id,
                         rt.audio.audible_frames()
                     );
+                    drop(rt);
+                    // 阶段 4：暂停 → 停后台模拟线程（UI 线程不再驱动 retro_run）。
+                    runtime.borrow_mut().stop_sim();
+                } else {
+                    // 恢复 → 重新起后台模拟线程。
+                    runtime.borrow_mut().start_sim();
                 }
                 ui.set_state_message("".into());
-                ui.set_pause_open(!ui.get_pause_open());
+                ui.set_pause_open(opening);
             }
         }
     });
@@ -1257,6 +1267,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             }
             if ui.get_current_page() == "playing" && !ui.get_pause_open() && !ui.get_busy() {
+                runtime.borrow_mut().ensure_sim();
                 let image = if runtime.borrow().remote.is_some() {
                     session.remote_frame(&mut runtime.borrow_mut());
                     None

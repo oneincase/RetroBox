@@ -1,5 +1,14 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.5 Vulkan 前端阶段 4：后台模拟线程与有界 frame queue
+
+- 新增 `prototype/src/sim_thread.rs`：`SimThread::{spawn, send_input, try_frame, stop}`。专用线程（`retrobox-sim`）循环「收输入 → `run_frame`（含 Vulkan 回读）→ 有界 frame queue → frame pacing（按 av_info.fps sleep）」。frame queue 是 `Arc<Mutex<VecDeque<SimFrame>>>`，容量 `FRAME_QUEUE_CAPACITY=3`，超限丢最旧帧（`push_bounded` 有单测）。
+- `runtime.rs`：`Runtime.cores` 改为 `HashMap<String, Arc<Mutex<LibretroCore>>>`（sim 线程与 UI 线程共用同一把锁，UI 只在存档/读档/重启等短暂操作时拿）。新字段 `pub sim: Option<SimThread>` 与 `start_sim` / `stop_sim` / `ensure_sim`。`tick_raw()`：有 sim 时只 `send_input` + `try_frame`（不调 `retro_run`、不等 GPU）；没 sim 时保留原同步路径（单测的 `tick()` 不受影响）。`identity()` 返回 `Option<String>`。
+- `main.rs`：timer 的「可游玩」分支先 `ensure_sim()`（覆盖暂停恢复、重启、读档成功等路径）；`on_toggle_pause` 暂停时 `stop_sim`、恢复时 `start_sim`；env 引导启动成功与 `ui_io.rs` launch 成功各 `start_sim()`。`ui_io.rs` / `graphics.rs` 的 `identity()` 调用适配。
+- `libretro.rs`：`unsafe impl Send for LibretroCore`；修 `LibretroCore::drop` 的 teardown 顺序（先 `unload_game` 后 `stop_hw_render`，与 unload_rom 一致；此前 Drop 走旧顺序会在 PPSSPP 卸游戏时崩——被测出并修复）。
+- 测试：`tests/runtime_smoke.rs` 新增 ignored 的 `runtime_sim_thread_delivers_frames`（真实 PSP ROM）：start_sim → tick 收到帧（>10 帧）→ 单次 `tick()` 最长时间 < 20ms（UI 线程不阻塞）→ 边跑 sim 边 `serialize_state` 成功 → stop_sim。实测通过（1.9s）。另加 `sim_thread` 的 frame queue 单测 2 项。
+- 默认 `cargo test` 254 通过、0 失败、23 忽略。**验收未覆盖**：UI 响应性真机主观验证、音频/画面长时间稳定性（10 分钟）、暂停/恢复的界面流程手动回归。
+
 ## v0.5.4 Vulkan 阶段 3 遗留修复：暖 vkshadercache 卡启动（根因：主线程紧循环饿死后台编译线程）
 
 - 根因（sample 采样定位）：PPSSPP 预热 shader cache 时，`Creating 6 pipelines from cache` 后 `PipelinesPending()` 一直为 true（boot 停在 `BootState::Booting`）。此时 `retro_run` 的 boot 轮询（`retro_input(); ctx->SwapBuffers(); return;`）不出图，我们调用方（计时器 / 测试帧循环）立刻再来一帧 → 主线程 tight loop 占满 CPU，`PoolW` 的 `CreateMultiPipelinesTask → vkCreateGraphicsPipelines → SPIRV→MSL(spirv_cross)` 这些后台线程几乎拿不到调度（采样里 460 份中仅 10 份在跑，其余在 cond wait）。冷缓存时 shader 编译走 `DEDICATED_THREAD`（新建线程被调度）而恰好能跑完。
@@ -310,7 +319,7 @@
 
 ## 待完成
 
-8. **Vulkan 前端阶段 4（未开工）**：后台模拟线程、Vulkan worker、有界 frame queue、frame pacing——把同步 retro_run 与 GPU 等待从 UI 线程拆出（main.rs 定时器 / runtime / graphics / NDS 子进程路径的线程模型重构）。阶段 5-7（iOS 生命周期、零拷贝、多平台打包）也未开始。
+8. ~~Vulkan 前端阶段 4~~ —— 已在 v0.5.5 交付（后台模拟线程 / 有界 frame queue / pacing）。阶段 5-7（iOS 生命周期、零拷贝、多平台打包）仍未开始。
 9. ~~Vulkan 暖 shader cache 卡启动~~ —— 已在 v0.5.4 修复（主线程紧循环饿死后台 pipeline 编译线程；run_frame 轮询期让出 1ms）。
 10. Vulkan 阶段 1-3 只做了 macOS arm64 的本机验收（MoltenVK + Apple M5）：Windows/Linux/Android/iOS 未验收；未装 Vulkan validation layers 做持续 validation 检查。
 

@@ -57,7 +57,7 @@ pub struct Session {
 fn restore(rt: &Runtime, state: SaveArtifact) -> Result<(), &'static str> {
     if rt.active_game_id.as_ref() != Some(&state.game_id)
         || state.platform != rt.platform
-        || (state.core_id != "libretro-core" && Some(state.core_id.as_str()) != rt.identity())
+        || (state.core_id != "libretro-core" && Some(state.core_id.as_str()) != rt.identity().as_deref())
     {
         return Err("incompatible");
     }
@@ -254,6 +254,8 @@ impl Session {
                 ui.set_current_page("playing".into());
                 ui.set_sync_status("idle".into());
                 ui.set_state_message("".into());
+                // 阶段 4：本地核心走后台模拟线程（UI 线程不再同步 retro_run）。
+                runtime.borrow_mut().start_sim();
                 if let Some(result) = restored {
                     match result {
                         Ok(()) => ui.set_state_message(

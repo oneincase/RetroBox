@@ -94,7 +94,7 @@ RETROBOX_GB_CORE=/path/to/gambatte_libretro.dylib cargo run
 画面比例/整数倍率/采样/扫描线等在暂停菜单「画面与着色器」面板调节；音频样本进入
 cpal 输出队列，gilrs 读取手柄按钮并映射到 NES Joypad。
 
-## Vulkan 前端（阶段 1-3：loader 探测、libretro Vulkan ABI、image 回读）
+## Vulkan 前端（阶段 1-4：loader 探测、libretro Vulkan ABI、image 回读、后台模拟线程）
 
 `src/vulkan_platform/` 收拢平台差异，统一 loader 搜索顺序为
 `RETROBOX_VULKAN_LIBRARY` → 平台默认 loader → Apple 平台的 MoltenVK
@@ -113,7 +113,9 @@ cpal 输出队列，gilrs 读取手柄按钮并映射到 NES Joypad。
 transition → `vkCmdCopyImageToBuffer` → fence → staging → RGBA（BGRA 交换 + alpha 255）；
 `PixelFormat::Rgba8` 让显示管线直通。
 
-本阶段尚未做阶段 4 的后台模拟线程 / Vulkan worker，也未做 iOS 生命周期、零拷贝与多平台打包。
+阶段 4：`src/sim_thread.rs` 的后台模拟线程把 `retro_run`（含 Vulkan 回读）从 UI 线程移走——`Runtime::start_sim()` 后，`tick_raw()` 只送输入并 `try_frame()` 取帧（有界 frame queue，容量 3，超限丢最旧帧；按 av_info.fps pacing）。暂停时 `stop_sim`、恢复时 `start_sim`。
+
+尚未做：iOS 生命周期、零拷贝与多平台打包（计划 §13 阶段 5-7）。
 
 ## NES 运行时集成测试
 

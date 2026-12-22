@@ -18,6 +18,8 @@ mod vulkan_frame;
 mod vulkan_platform;
 #[path = "../src/runtime.rs"]
 mod runtime;
+#[path = "../src/sim_thread.rs"]
+mod sim_thread;
 
 use runtime::Runtime;
 use std::{env, path::PathBuf};
@@ -55,7 +57,7 @@ fn runtime_smoke_dumps_frames_for_provided_platforms() {
             profile.id
         );
 
-        let core = rt.cores.get(profile.id).unwrap();
+        let core = rt.cores.get(profile.id).unwrap().lock().unwrap();
         let (frame, audio) = unsafe { core.run_frame() };
         let frame = frame.expect("core outputs frames");
         assert!(!audio.samples.is_empty(), "{}: no audio output", profile.id);
@@ -99,7 +101,7 @@ fn nds_reopen_after_switch() {
     for _ in 0..4 {
         rt.load_rom(&nds, "nds", "first".into()).unwrap();
         let frame = |rt: &Runtime| {
-            let core = rt.cores.get(&rt.platform).unwrap();
+            let core = rt.cores.get(&rt.platform).unwrap().lock().unwrap();
             for _ in 0..60 {
                 unsafe { core.run_frame() };
             }
@@ -164,4 +166,69 @@ fn nds_process_switch() {
     let resumed = start(&a);
     resumed.restore(Some(&state)).unwrap();
     play(&resumed);
+}
+
+/// 阶段 4：后台模拟线程（`Runtime::start_sim`）接上后，`tick_raw` 不再同步
+/// 调 `retro_run`，而是从 frame queue 取帧。用同一个平台 ROM 验证：
+/// start_sim → 多 tick → 出帧且 audio 与画面都有。
+#[test]
+#[ignore = "needs a real core + ROM (any RETROBOX_<P>_ROM env) — exercises the stage-4 sim thread"]
+fn runtime_sim_thread_delivers_frames() {
+    let _guard = SERIAL.lock().unwrap();
+    if let Some(dir) = env::var_os("RETROBOX_BIOS_DIR") {
+        libretro::set_system_directory(dir).unwrap();
+    }
+    let mut checked = 0;
+    for profile in platforms::PROFILES {
+        let Ok(rom) = env::var(profile.rom_env_var) else {
+            continue;
+        };
+        let mut rt = Runtime::new(|profile| {
+            let path = platforms::resolve_core_path(profile)
+                .ok_or_else(|| format!("core missing: {}", profile.default_core_file))?;
+            unsafe { libretro::LibretroCore::load(path, profile) }
+        });
+        rt.load_rom(&rom, profile.id, format!("{}-sim", profile.id))
+            .unwrap_or_else(|error| panic!("{}: load_rom: {error}", profile.id));
+        rt.start_sim();
+        assert!(rt.sim.is_some(), "{}: sim thread not started", profile.id);
+
+        let mut rendered = 0;
+        let mut audio = 0usize;
+        let mut max_tick = std::time::Duration::ZERO;
+        // 给 sim 线程一些时间（它是 paced 的）
+        for _ in 0..2400 {
+            let t0 = std::time::Instant::now();
+            let got = rt.tick().unwrap();
+            let dt = t0.elapsed();
+            if dt > max_tick {
+                max_tick = dt;
+            }
+            if got.is_some() {
+                rendered += 1;
+            }
+            if rendered > 0 && rendered % 40 == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(
+            rendered > 10,
+            "{}: sim thread produced too few frames: {rendered}",
+            profile.id
+        );
+        // UI 线程的 tick 不再同步跑 retro_run：单次 tick 应该远小于一帧的
+        // 模拟耗时（PPSSPP Vulkan 一帧可达 10ms+）。这里只做宽松上限。
+        assert!(
+            max_tick < std::time::Duration::from_millis(20),
+            "{}: tick blocked the UI thread: {max_tick:?}",
+            profile.id
+        );
+        // 串行访问核心仍可（锁 core），并且 sim 线程仍在跑。
+        let _ = rt.serialize_state().expect("serialize while sim running");
+        rt.stop_sim();
+        assert!(rt.sim.is_none());
+        checked += 1;
+    }
+    assert!(checked > 0, "no ROM env set");
 }

@@ -117,7 +117,7 @@ fn test_card()->Picture{
 }
 
 fn game_key(rt:&Runtime)->String{
-    format!("game/{}/{}/{}",rt.platform,rt.identity().unwrap_or(""),rt.active_game_id.as_deref().unwrap_or(""))
+    format!("game/{}/{}/{}",rt.platform,rt.identity().as_deref().unwrap_or(""),rt.active_game_id.as_deref().unwrap_or(""))
 }
 
 impl Display{

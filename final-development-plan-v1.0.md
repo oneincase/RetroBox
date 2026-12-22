@@ -158,7 +158,7 @@ Emulator cores
 | 设备移除 | 尚未完成 | 增加本地配对记录删除和密钥轮换 |
 | Wi-Fi | 可使用局域网 WebDAV URL | 后续评估自动发现和点对点协议 |
 | 模拟器核心 | 十一个平台已接入真实 Libretro 核心（NES/FCEUmm、NDS/melonDS、GB/GBC/Gambatte、GBA/mGBA、SNES/Snes9x、MD/Genesis Plus GX、PCE/Beetle PCE、街机/FBNeo+mame2003p 备选、PS1/PCSX-ReARMed、PSP/PPSSPP、3DS/Citra fork 实验性需自备核心），平台差异收敛到 platforms.rs 档案表；光盘镜像平台（PS1/PSP/3DS）走大镜像懒加载——流式 SHA-256、need_fullpath 核心只接收路径、镜像不驻留内存；macOS 桌面 NDS 每次启动独立核心进程，保存退出后回收，可直接换游戏，其他核心按需加载；已接 av_info 时序、RGB565/XRGB8888 帧格式、核心选项注册应答与日志接口、SET_ROTATION 竖屏转正；另有 ROM 扫描入库、动态游戏卡片、搜索、封面缓存、全平台自动封面（MAME XML + No-Intro DAT 哈希匹配）、在线元数据队列、鉴权限流 TTL 缓存、桌面/iOS 凭据存储和 Android Keystore JNI 桥接、macOS App 打包、收藏/最近排序、动态主页、统一画面管线（wgpu compute 滤镜 + CPU 回退 + 暂停画面设置面板）、cpal 音频输出、运行循环、手柄轮询和即时存档读写 | 补 SRAM 电池存档（retro_get_memory）、macOS 签名/notarize、Android 真机自动化和 Rust 原生核心；PS1/PSP/3DS 真机验收未做（PPSSPP 性能、即时存档体积、3DS fork 兼容）；GPL-3.0 非商业定位下 Snes9x/GPGX/FBNeo/mame2003p 许可允许分发，商业发行需替换 |
-| Vulkan 前端后端 | 阶段 1-3 已交付（详见 kickoff-status v0.5.2 / v0.5.3）：ash 0.38、loader 探测、libretro Vulkan ABI（SET_HW_RENDER / GET_HW_RENDER_INTERFACE / context negotiation create_device）、Vulkan image 回读（set_image → barrier → copy → fence → RGBA）；macOS 实测 MoltenVK + Apple M5，PPSSPP 真实 PSP ROM 600 帧出图 529 帧 | 阶段 4：后台模拟线程、Vulkan worker、frame queue / pacing；阶段 5-7：iOS 生命周期、零拷贝与多平台打包 |
+| Vulkan 前端后端 | 阶段 1-4 已交付（详见 kickoff-status v0.5.2 / v0.5.3 / v0.5.4 / v0.5.5）：ash 0.38、loader 探测、libretro Vulkan ABI、Vulkan image 回读；阶段 4 后台模拟线程（sim_thread.rs）+ 有界 frame queue + frame pacing，`tick_raw` 不再同步 retro_run；暖 vkshadercache 卡启动已修。macOS 实测 MoltenVK + Apple M5，PPSSPP 真实 PSP ROM | 阶段 5-7：iOS 生命周期、零拷贝与多平台打包；UI 响应性/音频·画面长时间稳定性的真机验收 |
 
 ## 8. 发布前必须补齐的事项
 

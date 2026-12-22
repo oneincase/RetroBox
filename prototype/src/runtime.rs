@@ -497,7 +497,7 @@ pub struct Runtime {
     pub remote: Option<Arc<core_process::Remote>>,
     pub frame_pending: bool,
     /// 已加载的平台核心，按平台 id 缓存；首次用到该平台时惰性创建。
-    pub cores: HashMap<String, LibretroCore>,
+    pub cores: HashMap<String, std::sync::Arc<Mutex<LibretroCore>>>,
     /// 每平台当前已装载的游戏 id（unload 后移除；驻留会话保留）。
     pub loaded_games: HashMap<String, String>,
     // melonDS 的 retro_reset 也会重新装卡，重启时改用首次装卡后的内存快照。
@@ -509,15 +509,22 @@ pub struct Runtime {
     pub audio: AudioOutput,
     pub input: InputPoller,
     pub loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>,
+    /// 阶段 4：后台模拟线程（有活跃游戏时存在）。UI 线程不再同步 retro_run。
+    pub sim: Option<crate::sim_thread::SimThread>,
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
         // 应用退出时也不能调用驻留核心的 retro_unload_game。
+        // 先停后台模拟线程，否则它可能还在锁里跑 run_frame。
+        if let Some(sim) = self.sim.take() {
+            sim.stop();
+        }
         for (id, core) in self.cores.drain() {
             if platforms::profile_for(&id).is_some_and(|p| p.parked_unload)
                 && self.loaded_games.contains_key(&id)
             {
+                // 驻留核心：不解 Arc 也不 drop（保持原有 std::mem::forget 语义）。
                 std::mem::forget(core);
             }
         }
@@ -539,6 +546,7 @@ impl Runtime {
             audio: AudioOutput::new(),
             input: InputPoller::new(),
             loader,
+            sim: None,
         }
     }
 
@@ -554,15 +562,19 @@ impl Runtime {
         platforms::profile_for(&self.platform)
     }
 
-    fn ensure_core(&mut self, platform_id: &str) -> Result<&mut LibretroCore, String> {
+    fn ensure_core(&mut self, platform_id: &str) -> Result<std::sync::Arc<Mutex<LibretroCore>>, String> {
         if !self.cores.contains_key(platform_id) {
             let profile = platforms::profile_for(platform_id)
                 .ok_or_else(|| format!("unsupported platform: {platform_id}"))?;
             let core = (self.loader)(profile)?;
-            self.cores.insert(platform_id.to_owned(), core);
+            self.cores.insert(
+                platform_id.to_owned(),
+                std::sync::Arc::new(Mutex::new(core)),
+            );
         }
         self.cores
-            .get_mut(platform_id)
+            .get(platform_id)
+            .cloned()
             .ok_or_else(|| "core slot missing".to_owned())
     }
 
@@ -606,9 +618,9 @@ impl Runtime {
             self.active_game_id = None;
         }
         let core = self.ensure_core(profile.id)?;
-        unsafe { core.load_prepared(path, bytes)? };
+        unsafe { core.lock().unwrap().load_prepared(path, bytes)? };
         if profile.parked_unload {
-            if let Ok(state) = unsafe { core.serialize_state() } {
+            if let Ok(state) = unsafe { core.lock().unwrap().serialize_state() } {
                 self.boot_states.insert(profile.id.to_owned(), state);
             }
         }
@@ -626,8 +638,12 @@ impl Runtime {
             .platform_profile()
             .is_some_and(|profile| profile.parked_unload);
         if self.active_game_id.take().is_some() && !parked_unload {
-            if let Some(core) = self.cores.get_mut(&self.platform) {
-                unsafe { core.unload_rom() };
+            // 停掉后台模拟线程（它持有核心的 Arc），再在 UI 线程 unload。
+            if let Some(sim) = self.sim.take() {
+                sim.stop();
+            }
+            if let Some(core) = self.cores.get(&self.platform) {
+                unsafe { core.lock().unwrap().unload_rom() };
                 self.loaded_games.remove(&self.platform);
             }
         }
@@ -637,14 +653,20 @@ impl Runtime {
         let error = "核心无法恢复初始状态，请重新启动应用";
         let core = self.cores.get(platform).ok_or(error)?;
         let state = self.boot_states.get(platform).ok_or(error)?;
+        let core = core.lock().unwrap();
         unsafe { core.unserialize_state(state) }.map_err(|_| error.to_owned())?;
         core.activate_video();
         Ok(())
     }
 
-    pub fn identity(&self) -> Option<&str> {
-        self.remote.as_ref().map(|c| c.identity.as_str())
-            .or_else(|| self.active_core().map(|c| c.identity.as_str()))
+    pub fn identity(&self) -> Option<String> {
+        self.remote
+            .as_ref()
+            .map(|c| c.identity.clone())
+            .or_else(|| {
+                self.active_core()
+                    .map(|c| c.lock().unwrap().identity.clone())
+            })
     }
     pub fn restart(&mut self) -> Result<(), String> {
         if self.has_game() {
@@ -653,44 +675,93 @@ impl Runtime {
             if self.platform_profile().is_some_and(|p| p.parked_unload) {
                 return self.restore_boot(&self.platform);
             }
-            if let Some(core) = self.active_core() {
-                unsafe { core.restart() };
+            if let Some(core) = self.cores.get(&self.platform) {
+                unsafe { core.lock().unwrap().restart() };
             }
         }
         Ok(())
     }
     pub fn load_state(&self, bytes: &[u8]) -> Result<(), String> {
-        self.active_core()
-            .ok_or_else(|| "core is not configured".to_owned())
-            .and_then(|core| unsafe { core.unserialize_state(bytes) })
+        let core = self
+            .cores
+            .get(&self.platform)
+            .ok_or_else(|| "core is not configured".to_owned())?;
+        let core = core.lock().unwrap();
+        unsafe { core.unserialize_state(bytes) }
     }
 
     pub fn serialize_state(&self) -> Result<Vec<u8>, String> {
-        self.active_core()
-            .ok_or_else(|| "core is not configured".to_owned())
-            .and_then(|core| unsafe { core.serialize_state() })
+        let core = self
+            .cores
+            .get(&self.platform)
+            .ok_or_else(|| "core is not configured".to_owned())?;
+        let core = core.lock().unwrap();
+        unsafe { core.serialize_state() }
     }
 
     pub fn has_libretro_core(&self) -> bool {
-        self.remote.is_some() || self.active_core().is_some()
+        self.remote.is_some() || self.cores.contains_key(&self.platform)
     }
 
-    fn active_core(&self) -> Option<&LibretroCore> {
-        self.cores.get(&self.platform)
+    fn active_core(&self) -> Option<std::sync::Arc<Mutex<LibretroCore>>> {
+        self.cores.get(&self.platform).cloned()
+    }
+
+    /// 阶段 4：主计时器每次进入「可游玩」状态时调用——没 sim 就起一个。
+    /// （覆盖「暂停后恢复、重启游戏、读档成功」等路径）
+    pub fn ensure_sim(&mut self) {
+        if self.has_game() && self.remote.is_none() && self.sim.is_none() {
+            self.start_sim();
+        }
+    }
+
+    /// 阶段 4：启动后台模拟线程（有活跃本地游戏时）。已启动则不动。
+    pub fn start_sim(&mut self) {
+        if self.sim.is_some() || self.remote.is_some() || !self.has_game() {
+            return;
+        }
+        let Some(core) = self.cores.get(&self.platform).cloned() else {
+            return;
+        };
+        self.sim = Some(crate::sim_thread::SimThread::spawn(core, FRAME_QUEUE_CAPACITY));
+    }
+
+    /// 阶段 4：停止后台模拟线程（暂停 / 退出游戏 / 切换时）。
+    pub fn stop_sim(&mut self) {
+        if let Some(sim) = self.sim.take() {
+            sim.stop();
+        }
     }
 
     pub fn tick(&mut self) -> Result<Option<Image>, String> {
         Ok(self.tick_raw()?.map(|(rgba,w,h)| image_from_rgba(w,h,&rgba)))
     }
+
+    /// 阶段 4：UI 线程的每 tick 入口。
+    ///
+    /// 有后台模拟线程时：只把输入送进去（非阻塞 channel），再非阻塞取回最新
+    /// 已完成的一帧（`try_frame`）——**不调用 retro_run，不等 GPU**。
+    /// 没有 sim 线程（旧路径 / 单测里的同步加载）时，保持原来的同步 tick。
     pub fn tick_raw(&mut self) -> Result<Option<(Vec<u8>,u32,u32)>, String> {
         if !self.has_game() {
             return Ok(None);
         }
         let buttons = self.input.poll();
         let point = self.input.tap.take().or(self.input.stylus);
+        if let Some(sim) = &self.sim {
+            sim.send_input(buttons, point);
+            let mut picture = None;
+            while let Some(frame) = sim.try_frame() {
+                self.audio.push(&frame.audio, frame.sample_rate);
+                self.display_aspect = frame.aspect;
+                picture = Some((frame.rgba, frame.width, frame.height));
+            }
+            return Ok(picture);
+        }
         let Some(core) = self.active_core() else {
             return Ok(None);
         };
+        let core = core.lock().unwrap();
         core.set_input(buttons);
         core.set_pointer(point);
         let (frame, audio) = unsafe { core.run_frame() };
@@ -712,6 +783,9 @@ impl Runtime {
         }))
     }
 }
+
+/// 阶段 4：frame queue 的容量（帧）。
+const FRAME_QUEUE_CAPACITY: usize = 3;
 
 #[cfg(test)]
 mod desktop_tests {
