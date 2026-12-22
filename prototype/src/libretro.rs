@@ -260,6 +260,7 @@ static ROTATION: Mutex<u32> = Mutex::new(0);
 /// 核心选项表（GET_VARIABLE）。全局共享：同一时刻只有一个活跃核心在消费选项，
 /// 每次核心加载时按平台档案重置。选项 CString 常驻，保证回调返回的指针有效。
 static CORE_OPTIONS: OnceLock<Mutex<HashMap<String, CString>>> = OnceLock::new();
+static CORE_OPTIONS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Vulkan hardware render 状态（阶段 2）：
 /// 核心通过 SET_HW_RENDER 提出请求，前端保存它的回调与（可选）协商接口。
@@ -315,7 +316,20 @@ pub fn set_core_option(key: &str, value: &str) -> Result<(), String> {
         .lock()
         .map_err(|_| "core options lock poisoned".to_owned())?
         .insert(key.to_owned(), value);
+    CORE_OPTIONS_DIRTY.store(true, std::sync::atomic::Ordering::Release);
     Ok(())
+}
+
+/// 更新支持内部渲染倍率的核心选项。当前 PPSSPP 使用 `ppsspp_internal_resolution`，
+/// 值为 `1x` 到 `8x`。返回 false 表示该平台没有已知的内部倍率选项。
+pub fn set_internal_resolution(platform: &str, scale: u32) -> Result<bool, String> {
+    let key = match platform {
+        "psp" => "ppsspp_internal_resolution",
+        _ => return Ok(false),
+    };
+    let scale = scale.clamp(1, 8);
+    set_core_option(key, &format!("{scale}x"))?;
+    Ok(true)
 }
 
 /// 当前核心选项表快照（诊断用：确认核心注册的默认值是否生效）。
@@ -328,7 +342,7 @@ pub fn core_options_snapshot() -> Vec<(String, String)> {
         .collect()
 }
 
-/// 按平台档案重置选项表。当前只有 melonDS 需要预置核心选项。
+/// 按平台档案重置选项表。平台预置值在核心注册默认值之前写入，保证首配可控。
 fn seed_core_options(profile: &PlatformProfile) {
     let mut map = options().lock().unwrap();
     map.clear();
@@ -355,6 +369,11 @@ fn seed_core_options(profile: &PlatformProfile) {
         } else {
             "auto".to_owned()
         };
+        let internal_resolution = std::env::var("RETROBOX_PSP_INTERNAL_RESOLUTION")
+            .ok()
+            .and_then(|value| value.trim().trim_end_matches('x').parse::<u32>().ok())
+            .map(|scale| scale.clamp(1, 8))
+            .unwrap_or(1);
         for (key, value) in [
             ("ppsspp_backend", backend.as_str()),
             (
@@ -366,7 +385,11 @@ fn seed_core_options(profile: &PlatformProfile) {
                 map.insert(key.to_owned(), value);
             }
         }
+        if let Ok(value) = CString::new(format!("{internal_resolution}x")) {
+            map.insert("ppsspp_internal_resolution".to_owned(), value);
+        }
     }
+    CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
 }
 
 /// Sets the Libretro system directory used for BIOS and firmware lookup.
@@ -410,8 +433,8 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             data.cast::<bool>().write(true);
             true
         }
-        // 前端不支持运行中变更核心选项，同样不回写指针
-        ENV_GET_VARIABLE_UPDATE => false,
+        // 选项变更通过 dirty 标志通知核心，避免在 UI 线程直接调用核心。
+        ENV_GET_VARIABLE_UPDATE => CORE_OPTIONS_DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel),
         ENV_SET_PIXEL_FORMAT => {
             if data.is_null() {
                 return false;
@@ -1124,6 +1147,23 @@ mod frontend_tests {
         assert_eq!(get(c"ppsspp_auto_frameskip"), "enabled");
         std::env::remove_var("RETROBOX_PSP_BACKEND");
         clear_hw_render();
+    }
+
+    #[test]
+    fn psp_internal_resolution_is_seeded_and_updates_core_variable() {
+        let _guard = globals_guard();
+        std::env::set_var("RETROBOX_PSP_INTERNAL_RESOLUTION", "3x");
+        seed_core_options(platforms::profile_for("psp").unwrap());
+        let mut var = Variable { key: c"ppsspp_internal_resolution".as_ptr(), value: std::ptr::null() };
+        assert!(unsafe { environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(var).cast()) });
+        assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"3x");
+        assert!(set_internal_resolution("psp", 6).unwrap());
+        assert!(unsafe { environment(ENV_GET_VARIABLE_UPDATE, std::ptr::null_mut()) });
+        let mut var = Variable { key: c"ppsspp_internal_resolution".as_ptr(), value: std::ptr::null() };
+        assert!(unsafe { environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(var).cast()) });
+        assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"6x");
+        assert!(!set_internal_resolution("nes", 4).unwrap());
+        std::env::remove_var("RETROBOX_PSP_INTERNAL_RESOLUTION");
     }
 
     #[test]

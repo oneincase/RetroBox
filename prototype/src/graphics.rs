@@ -8,10 +8,10 @@ mod gpu;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize,Deserialize)]
 #[serde(default)]
 struct Options {
-    aspect:u32, zoom:u32, linear:bool, effect:u32, strength:u32, crop:u32,
+    aspect:u32, zoom:u32, linear:bool, effect:u32, strength:u32, crop:u32, internal:u32,
 }
 impl Default for Options {
-    fn default()->Self{Self{aspect:0,zoom:0,linear:true,effect:0,strength:50,crop:0}}
+    fn default()->Self{Self{aspect:0,zoom:0,linear:true,effect:0,strength:50,crop:0,internal:1}}
 }
 impl Options {
     fn normalize(mut self,nds:bool)->Self{
@@ -20,6 +20,7 @@ impl Options {
         self.effect=self.effect.min(3);
         self.strength=self.strength.min(100);
         self.crop=if nds{0}else{self.crop.min(8)};
+        self.internal=self.internal.clamp(1,8);
         self
     }
     fn preset(self)->usize {
@@ -43,6 +44,7 @@ impl Options {
             5=>self.effect=cycle(self.effect,4),
             6=>self.strength=(self.strength as i32+d*5).clamp(0,100) as u32,
             7=>self.crop=cycle(self.crop/2,5)*2,
+            8=>self.internal=cycle(self.internal.saturating_sub(1),8)+1,
             _=>{}
         }
     }
@@ -143,7 +145,7 @@ impl Display{
             match (o.linear,en){(true,true)=>"Bilinear",(true,false)=>"双线性",(false,true)=>"Nearest",_=>"最近邻"}.into(),
             effects[o.effect as usize].into(),format!("{}%",o.strength),
             if p=="nds"{if en{"Locked"}else{"双屏锁定"}.into()}else{format!("{} px",o.crop)},
-            if en{"1× · Native only"}else{"1× · 仅原生"}.into(),
+            format!("{}× · {}", o.internal, if en{"core"}else{"核心"}),
             match (self.draft.entries.contains_key(&self.scope),en){(true,true)=>"Reset",(true,false)=>"重置此层",(false,true)=>"Default",_=>"已继承默认"}.into()];
         ui.set_gfx_values(Rc::new(VecModel::from(values.into_iter().map(SharedString::from).collect::<Vec<_>>())).into());
     }
@@ -158,12 +160,15 @@ impl Display{
                 self.scope=scopes[(i as i32+d).rem_euclid(scopes.len() as i32) as usize].clone();
             }
             9=>{self.draft.entries.remove(&self.scope);}
-            1..=7=>{
-                let p=self.platform(rt);
+            1..=8=>{
+                let p=self.platform(rt).to_owned();
                 if p=="nds" && matches!(row,2|7){return;}
-                let mut o=self.draft.effective(&self.scope,p);
+                let mut o=self.draft.effective(&self.scope,&p);
                 o.adjust(row,d);
                 self.draft.entries.insert(self.scope.clone(),o);
+                if row == 8 {
+                    let _ = crate::libretro::set_internal_resolution(&p, o.internal);
+                }
             }
             _=>{}
         }

@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.7 GPU 优先与核心内部倍率
+
+- `prototype/src/graphics/gpu.rs` 保持 GPU compute 优先，初始化或处理失败时自动切换 CPU 同式回退，UI 线程只出队结果。
+- `prototype/src/libretro.rs` 为 PSP/PPSSPP 预置 `ppsspp_internal_resolution`，支持 `1x` 到 `8x`，并通过 `RETROBOX_PSP_INTERNAL_RESOLUTION` 设置启动默认值。画面面板的“内部渲染”项可更新该选项，`GET_VARIABLE_UPDATE` 以 dirty 标志通知核心。
+- 新增回归测试覆盖 PSP 倍率设置、运行中选项更新和未知平台不误写。
+- 本次 `cargo test` 首个测试二进制为 76 通过、0 失败、3 忽略。`tests/app_context_load.rs` 的既有 Vulkan 设备测试在当前无可用 Vulkan loader/设备环境中触发 ash 的不可展开 panic，故完整测试进程未能完成。
+
 ## v0.5.6 Vulkan 前端阶段 1-4 macOS 验收
 
 - 新增 [Vulkan 前端 macOS 验收记录 v1.0](./vulkan-acceptance-macos-v1.0.md) 与 `prototype/tests/vulkan_acceptance.rs`（阶段 1 两项默认跑；阶段 2/3/4 + 10 分钟 soak 为 ignored，需 `RETROBOX_PSP_ROM`）。
