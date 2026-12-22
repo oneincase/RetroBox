@@ -13,6 +13,8 @@ mod platforms;
 mod runtime;
 mod sync;
 mod ui_io;
+mod vulkan_frontend;
+mod vulkan_platform;
 
 use bios::BiosReport;
 
@@ -615,6 +617,9 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     let ui = AppWindow::new()?;
+    // 阶段 1：启动时探测 Vulkan loader / instance / 物理设备并写诊断日志。
+    // 没有 Vulkan 时返回 "Vulkan unavailable"，应用仍正常启动（软件回退）。
+    let _vulkan_status = vulkan_frontend::startup_probe();
     let root = env::var("RETROBOX_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| default_data_dir());

@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.2 Vulkan 前端阶段 1：loader 与能力探测
+
+- 按 [Vulkan 与 MoltenVK 前端后端实施计划](./vulkan-moltenvk-frontend-plan-v1.0.md) §13 阶段 1 交付：新增 `ash = "0.38"` 依赖；`vulkan_platform` 模块收拢平台差异（统一 loader 搜索顺序 `RETROBOX_VULKAN_LIBRARY` → 平台默认 loader → Apple 的 MoltenVK，macOS 路径见 §6.1）；`vulkan_frontend::probe()` 创建 instance（macOS 启用 `VK_KHR_surface` + `VK_EXT_metal_surface`，实例创建带 `ENUMERATE_PORTABILITY_KHR` 标志）并枚举 physical device，打印 loader 路径、instance API 版本、设备名、vendor/device id、driver 版本、queue family 与 compute/transfer 能力；`startup_probe()` 在 `main` 启动时调用，无 Vulkan 时返回 `Vulkan unavailable`，应用照常启动。
+- macOS arm64 实测（本机）：loader 为 Homebrew MoltenVK（`/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib`），instance API 1.4.357，设备 Apple M5（vendor 0x106b，api 1.1.357，queue family 0，compute + transfer）。本机 MoltenVK 未导出 `VK_KHR_portability_enumeration` 扩展名，故按可用扩展过滤启用列表（该标志本身已在 InstanceCreateInfo 中传入）。
+- 默认 `cargo test` 126 通过、0 失败、22 忽略（较 v0.5.1 的 122 通过 +4：`vulkan_frontend` 2 项、`vulkan_platform` 2 项）。Windows / Linux / Android / iOS 未做真机验收。
+
 ## v0.5.1 光盘镜像平台扩展（PS1 / PSP / 3DS）
 
 - `platforms.rs` 新增三个平台档案（id `ps1`/`psp`/`3ds`）：PS1 默认核心 PCSX-ReARMed

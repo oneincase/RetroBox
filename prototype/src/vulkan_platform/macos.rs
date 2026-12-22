@@ -1,0 +1,46 @@
+//! macOS 平台差异：MoltenVK loader 路径、instance 扩展、Apple GPU 偏好。
+
+/// macOS 的 MoltenVK 搜索路径（计划 §6.1），按优先级排序。
+///
+/// 除了计划列出的四条，还追加 Homebrew 的通用 `lib` 目录（`/opt/homebrew/lib`）
+/// 作为最后兜底，因为本机 MoltenVK 就是通过该目录提供的。
+pub fn search_paths() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(exe) = std::env::current_exe().ok() {
+        // .../App.app/Contents/MacOS/retrobox -> .../App.app/Contents/Frameworks
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            out.push(
+                contents
+                    .join("Frameworks/libMoltenVK.dylib")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            out.push(
+                contents
+                    .join("Resources/libMoltenVK.dylib")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    out.push("/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib".to_owned());
+    out.push("/usr/local/opt/molten-vk/lib/libMoltenVK.dylib".to_owned());
+    out.push("/opt/homebrew/lib/libMoltenVK.dylib".to_owned());
+    out.push("/usr/local/lib/libMoltenVK.dylib".to_owned());
+    out
+}
+
+/// macOS 需要启用的 instance 扩展（计划 §8.1）。
+pub const INSTANCE_EXTENSIONS: &[&str] = &[
+    "VK_KHR_surface",
+    "VK_EXT_metal_surface",
+    "VK_KHR_portability_enumeration",
+];
+
+/// 创建 instance 的 flag：portability enumeration 允许枚举未通过官方认证的
+/// 设备/扩展（MoltenVK 必需）。
+pub const INSTANCE_FLAGS: ash::vk::InstanceCreateFlags =
+    ash::vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR;
+
+/// 设备级扩展：MoltenVK 作为 portability subset 实现方要求启用。
+pub const DEVICE_EXTENSIONS: &[&str] = &["VK_KHR_portability_subset"];

@@ -94,6 +94,18 @@ RETROBOX_GB_CORE=/path/to/gambatte_libretro.dylib cargo run
 画面比例/整数倍率/采样/扫描线等在暂停菜单「画面与着色器」面板调节；音频样本进入
 cpal 输出队列，gilrs 读取手柄按钮并映射到 NES Joypad。
 
+## Vulkan 前端（阶段 1：loader 与能力探测）
+
+`src/vulkan_platform/` 收拢平台差异，统一 loader 搜索顺序为
+`RETROBOX_VULKAN_LIBRARY` → 平台默认 loader → Apple 平台的 MoltenVK
+（macOS 的 App Bundle 内路径与 Homebrew 路径见 `vulkan-moltenvk-frontend-plan-v1.0.md` §6.1）。
+`src/vulkan_frontend.rs` 的 `startup_probe()` 在启动时创建 instance（macOS 启用
+`VK_KHR_surface` + `VK_EXT_metal_surface`）、枚举 physical device 并打印诊断日志：
+loader 路径、instance API 版本、设备名、vendor/device id、driver 版本、queue family
+与 compute/transfer 能力。没有 Vulkan 时输出 `Vulkan unavailable`，应用照常启动。
+
+本阶段只有探测，尚未接入 libretro Vulkan ABI 与图像回读（计划 §13 阶段 2-4）。
+
 ## NES 运行时集成测试
 
 默认测试覆盖 ROM 扫描和库索引持久化。提供真实核心与合法测试 ROM 后，可执行被标记为 ignored 的真实核心测试：
