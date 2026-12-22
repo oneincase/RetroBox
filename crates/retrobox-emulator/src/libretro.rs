@@ -262,6 +262,14 @@ static ROTATION: Mutex<u32> = Mutex::new(0);
 static CORE_OPTIONS: OnceLock<Mutex<HashMap<String, CString>>> = OnceLock::new();
 static CORE_OPTIONS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// hw render 准入开关（v0.5.12 意图的前端落实，2026-12-23 实测修复）：
+/// PSP 默认软件渲染——此前仅 seed 了 ppsspp_rendering_mode 变量，但前端
+/// 仍无条件应答 GET_PREFERRED_HW_RENDER=Vulkan，PPSSPP 据此请求硬件渲染
+/// 踩中 MoltenVK 上 VulkanQueueRunner::RunSteps 的既有 SEGV（新旧二进制
+/// 同栈复现，见 kickoff v0.5.29）。显式 RETROBOX_PSP_BACKEND=vulkan 时
+/// 放行，保留实验路径。
+static HW_RENDER_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// Vulkan hardware render 状态（阶段 2）：
 /// 核心通过 SET_HW_RENDER 提出请求，前端保存它的回调与（可选）协商接口。
 /// 实际的 Vulkan 前端对象在 `vulkan_frontend` 模块的全局槽位里。
@@ -397,6 +405,9 @@ pub fn core_options_snapshot() -> Vec<(String, String)> {
 fn seed_core_options(profile: &PlatformProfile) {
     let mut map = options().lock().unwrap();
     map.clear();
+    // 每次 load 重置 hw render 准入：默认放行（各平台现状不变），PSP 分支
+    // 按渲染模式收紧（见 HW_RENDER_ALLOWED 注释）。
+    HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
     if profile.id == "nds" {
         for (key, value) in [
             ("melonds_boot_directly", "enabled"),
@@ -422,6 +433,12 @@ fn seed_core_options(profile: &PlatformProfile) {
             "auto" => "None",
             _ => "None",
         };
+        // 前端准入开关与变量 seed 同源（见 HW_RENDER_ALLOWED 注释）：
+        // 仅显式 vulkan 时放行 PSP 的硬件渲染请求。
+        HW_RENDER_ALLOWED.store(
+            rendering_mode == "Vulkan",
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let internal_resolution = std::env::var("RETROBOX_PSP_INTERNAL_RESOLUTION")
             .ok()
             .and_then(|value| value.trim().trim_end_matches('x').parse::<u32>().ok())
@@ -561,6 +578,11 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
         // 核心请求硬件渲染（libretro.h: 必须在 retro_load_game 中调用）。
         // 我们只支持 Vulkan context：其它类型（OpenGL 等）不识别。
         ENV_SET_HW_RENDER if !data.is_null() => {
+            if !HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
+                // 拒绝请求：PPSSPP 等核心按规范回退软件渲染
+                *HW_RENDER.lock().unwrap() = None;
+                return false;
+            }
             let requested = data.cast::<retrobox_video::vulkan_context::RetroHwRenderCallback>().read();
             if requested.context_type != retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN {
                 *HW_RENDER.lock().unwrap() = None;
@@ -577,8 +599,13 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             *HW_NEGOTIATION.lock().unwrap() = Some(negotiation);
             true
         }
-        // 前端偏好：Vulkan（只有在 Vulkan 可用时才应答和回写）。
+        // 前端偏好：Vulkan（只有在 Vulkan 可用且 hw render 准入放行时才应答；
+        // PSP 默认软件渲染，见 HW_RENDER_ALLOWED 注释）。
         ENV_GET_PREFERRED_HW_RENDER if !data.is_null() => {
+            if !HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
+                data.cast::<u32>().write(0);
+                return false;
+            }
             data.cast::<u32>()
                 .write(retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
             retrobox_video::vulkan_frontend::vulkan_available()
@@ -1346,11 +1373,44 @@ mod frontend_tests {
     #[test]
     fn preferred_hw_render_writes_vulkan_type() {
         let _guard = globals_guard();
+        HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut preferred = 0u32;
         let _ = unsafe {
             environment(ENV_GET_PREFERRED_HW_RENDER, std::ptr::addr_of_mut!(preferred).cast())
         };
         assert_eq!(preferred, retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
+    }
+
+    #[test]
+    fn psp_software_default_denies_hw_render_and_explicit_vulkan_allows() {
+        let _guard = globals_guard();
+        seed_core_options(platforms::profile_for("psp").unwrap());
+        // 默认软件渲染：前端不声明 preferred hw render，核心请求被拒绝
+        assert!(!HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed));
+        let mut preferred = 0u32;
+        let answered = unsafe {
+            environment(ENV_GET_PREFERRED_HW_RENDER, std::ptr::addr_of_mut!(preferred).cast())
+        };
+        assert!(!answered, "PSP 默认不应声明 preferred hw render");
+        assert_eq!(preferred, 0);
+        let mut cb = retrobox_video::vulkan_context::RetroHwRenderCallback::default();
+        cb.context_type = retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN;
+        assert!(unsafe { environment(ENV_SET_HW_RENDER, std::ptr::addr_of_mut!(cb).cast()) } == false);
+
+        // 显式 RETROBOX_PSP_BACKEND=vulkan：恢复准入（实验路径，保留）
+        std::env::set_var("RETROBOX_PSP_BACKEND", "vulkan");
+        seed_core_options(platforms::profile_for("psp").unwrap());
+        std::env::remove_var("RETROBOX_PSP_BACKEND");
+        assert!(HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed));
+        let answered = unsafe {
+            environment(ENV_GET_PREFERRED_HW_RENDER, std::ptr::addr_of_mut!(preferred).cast())
+        };
+        assert_eq!(preferred, retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
+        assert!(answered || !retrobox_video::vulkan_frontend::vulkan_available());
+
+        // 非 PSP 平台不受影响（每次 load 重置为放行）
+        seed_core_options(platforms::profile_for("nes").unwrap());
+        assert!(HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]

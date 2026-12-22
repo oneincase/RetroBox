@@ -107,8 +107,11 @@ cpal 输出队列，gilrs 读取手柄按钮并映射到 NES Joypad。
 阶段 2：`src/vulkan_context.rs` 定义 libretro Vulkan ABI 的 C 结构；`libretro.rs` 处理
 `SET_HW_RENDER`（仅 `RETRO_HW_CONTEXT_VULKAN`）/`SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE`/
 `GET_PREFERRED_HW_RENDER`/`GET_HW_RENDER_INTERFACE`；`video_refresh` 识别
-`RETRO_HW_FRAME_BUFFER_VALID` 与 dupe。PSP 默认使用软件渲染，避免 Vulkan
-presentation 不可用时 `retro_run` 阻塞。设置 `RETROBOX_PSP_BACKEND=vulkan` 可显式启用 Vulkan，
+`RETRO_HW_FRAME_BUFFER_VALID` 与 dupe。PSP 默认使用软件渲染（前端准入开关强制：
+不声明 preferred hw render 并拒绝核心的 SET_HW_RENDER 请求，落实 v0.5.12 意图；
+此前变量 seed 未生效，PPSSPP 仍走 Vulkan 并在 MoltenVK 上触发
+`VulkanQueueRunner::RunSteps` SEGV，见 kickoff v0.5.29）。设置
+`RETROBOX_PSP_BACKEND=vulkan` 可显式启用 Vulkan（实验路径，已知崩溃风险），
 `ppsspp_auto_frameskip`
 随之 disabled。context 协商时调用核心的 `create_device` 回调建 device。
 阶段 3：`src/vulkan_frame.rs` 的 `readback()` 把 `set_image` 交来的 image 做 layout

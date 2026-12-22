@@ -1,5 +1,13 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.29 PSP 默认软件渲染的前端准入落实（实机回归修复，2026-12-23）
+
+- **现象**：实机启动 PSP《战神：斯巴达之魂》（PPSSPP + Vulkan 后端）在渲染管线建立期 SEGV，栈为 PPSSPP 核心自身渲染线程 `VulkanQueueRunner::RunSteps`（空指针解引用）。**对照实验**：用重构前基线二进制（22:27 构建，v0.5.14 代码）跑同一游戏以完全相同的栈崩溃——**与 workspace 重构无关**，为 PPSSPP+MoltenVK 的既有缺陷。另查明重构前 22:25 亦有 Dolphin `VertexManagerBase::Flush` SEGV（同类 GPU 后端核心崩溃）。
+- **根因**：v0.5.12 把 PSP 默认改为软件渲染的意图只在核心变量 seed 层落实（`ppsspp_rendering_mode=None`），但前端仍无条件应答 `GET_PREFERRED_HW_RENDER=Vulkan`，PPSSPP 见声明即请求 SET_HW_RENDER 硬件渲染——"默认软件"从未实际生效。
+- **修复**（前端准入开关 `HW_RENDER_ALLOWED`）：每次 load 重置为放行；PSP seed 时按渲染模式收紧——默认（含 `auto`）不声明 preferred hw render（写 0 + false）并拒绝 SET_HW_RENDER 请求，PPSSPP 按 libretro 规范回退软件渲染；显式 `RETROBOX_PSP_BACKEND=vulkan` 时完全放行（实验路径，已知崩溃风险保留）。NDS 子进程等其余平台不受影响（默认放行）。
+- **崩洞留档**：PPSSPP Vulkan 在 MoltenVK 上的 SEGV 属核心/驱动层问题，作为实验路径的已知风险记录在案；上游修复前 PSP 建议使用默认软件模式。
+- 验证：`cargo test --workspace` 99 通过 / 0 失败 / 30 忽略（+1 为 `psp_software_default_denies_hw_render_and_explicit_vulkan_allows`：默认拒绝 preferred/SET_HW_RENDER、显式 vulkan 放行、非 PSP 平台不受影响三项断言）；修复后应用重启由用户实测 PSP 软件渲染路径。
+
 ## v0.5.28 retrobox-app 组合根接管服务装配；main.rs 拆出 view_model（阶段 D，2026-12-22）
 
 - **retrobox-app 从占位 crate 变为真实组合根**：新增 `app_context.rs`，`AppContext::assemble()` 收编 main() 的服务装配段（数据目录、BIOS 目录解析与播种、libretro 系统目录、凭据存储、同步引擎、游戏库、元数据队列初始入队、运行时构造），代码逐行保留；`default_data_dir`/`load_platform_core`/`seed_bundled_bios` 平台胶水随迁（开发目录锚点改为 crate 自身 `../platforms/macos`，与 prototype 侧锚点等价解析）；`load_platform_core` 导出供运行时重建路径与 ui_tests 使用；`bios_config`（BIOS 目录选择持久化文件）纳入上下文供选择回调回写。
