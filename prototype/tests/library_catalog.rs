@@ -11,8 +11,13 @@ use std::{
 };
 
 fn temp_dir() -> PathBuf {
+    // 纳秒时间戳在 macOS 上可能同刻起跑撞名（与 sync 测试同款缺陷），
+    // 追加分内递增序号保证唯一。
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!(
-        "retrobox-catalog-integration-{}",
+        "retrobox-catalog-integration-{}-{seq}",
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

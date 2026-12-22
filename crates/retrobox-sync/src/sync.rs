@@ -512,8 +512,13 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_root() -> PathBuf {
+        // 纳秒时间戳在 macOS 上可能同刻起跑撞名（两测试互删目录导致
+        // 偶发 NotFound），追加分内递增序号保证唯一。
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!(
-            "retrobox-sync-test-{}",
+            "retrobox-sync-test-{}-{seq}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
