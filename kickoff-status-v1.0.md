@@ -1,5 +1,15 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.36 PS1 整盘 zip 支持与 3DS GLSL 限制确认（2026-12-23）
+
+- **PS1 实机问题定位**：`/Volumes/bit2t/oldgame/ps1/生化危机3.zip`（zip 内 .cue MODE2/2352 + .bin）被 `.zip→arcade` 规则误分类为 arcade 入库。修复：
+  - `profile_for_path` 增加 zip 中央目录文件名嗅探（`.cue/.chd/.ccd/.toc/.m3u` 条目 → ps1；普通 arcade zip 不受影响），带最小 zip 结构单测。
+  - `LibretroCore::load_rom`：含 .cue 的 zip 解包到 `<temp>/retrobox-zip-disc/<stem>-<size>/` 缓存目录，以解出的 .cue 作为实际路径交核心（PCSX-ReARMed 不能直接读 zip 内光盘内容，实测 `invalid CD image`）；zip 跳过字节头校验（PK 魔数非 ROM 头，平台识别层已确认）。
+  - 用户库中生化危机3条目（arcade→ps1）修正。
+- **PS1 实测（headless probe，pcsx_rearmed + 生化危机3.zip）**：解包 → `Loaded CD Image: ...cue[+cue] (722035776 bytes)` → `load_rom OK` → 出帧（640×480）→ unload OK。
+- **3DS（Citra）**：Azahar libretro fork 同样固定 `#version 430 core`（desktop GL），macOS OpenGL 上限 4.1 → 不可用。属上游核心的 GL 版本要求，非前端可解；需支持 GL 3.3/4.1 的 fork 或补丁版构建（后续调研）。
+- 验证：`cargo check --workspace --all-targets` 0 错误；`cargo test --workspace` 102 通过 / 0 失败 / 30 忽略（+1 zip 嗅探测试）；git 误入库的 Mupen64plus/ 运行产物已清理并 .gitignore。
+
 ## v0.5.35 GL 前端实机修复与 N64 headless 出帧（2026-12-23，补记）
 
 > 注：v0.5.31–v0.5.35 的条目此前因脚本断言失败未写入，现补记汇总。

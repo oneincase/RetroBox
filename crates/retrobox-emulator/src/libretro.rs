@@ -497,6 +497,64 @@ fn seed_core_options(profile: &PlatformProfile) {
 /// Sets the Libretro system directory used for BIOS and firmware lookup.
 /// The CString is kept alive for the lifetime of the process because cores may
 /// retain the pointer returned by the environment callback.
+/// 把含 .cue 的整盘 zip 解包到临时缓存目录，返回解出的 .cue 路径。
+/// 缓存目录：<temp>/retrobox-zip-disc/<文件名>-<大小>/（已存在则复用）。
+fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("disc");
+    let cache = std::env::temp_dir()
+        .join("retrobox-zip-disc")
+        .join(format!("{}-{}", stem, meta.len()));
+    let mut cue_path: Option<PathBuf> = None;
+    if cache.exists() {
+        if let Ok(entries) = std::fs::read_dir(&cache) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
+                    cue_path = Some(p);
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(found) = cue_path {
+        return Ok(found);
+    }
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
+        // 只取盘映像条目（cue/bin/img/mdf/chd/sub）；忽略嵌套目录（扁平化）。
+        let name = entry
+            .name()
+            .rsplit('/')
+            .next()
+            .unwrap_or("entry")
+            .to_owned();
+        let lower = name.to_ascii_lowercase();
+        let keep = [".cue", ".bin", ".img", ".mdf", ".chd", ".sub"]
+            .iter()
+            .any(|ext| lower.ends_with(ext));
+        if !keep {
+            continue;
+        }
+        let out_path = cache.join(&name);
+        let mut out = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        if lower.ends_with(".cue") {
+            cue_path = Some(out_path);
+        }
+    }
+    cue_path.ok_or_else(|| "zip 内没有 .cue 光盘描述文件".to_owned())
+}
+
 pub fn set_system_directory(path: impl Into<PathBuf>) -> Result<(), String> {
     let path = path.into();
     let value = CString::new(path.to_string_lossy().as_bytes())
@@ -922,13 +980,24 @@ impl LibretroCore {
     /// 读取平台档案校验 ROM 后交给核心。校验失败的文件不会被送入核心。
     /// 超过 LAZY_ROM_LIMIT 的大镜像不整读，交给 need_fullpath 核心按路径访问。
     pub unsafe fn load_rom(&mut self, path: impl AsRef<Path>) -> Result<(), String> {
-        let size = std::fs::metadata(path.as_ref())
-            .map(|meta| meta.len())
-            .unwrap_or(0);
+        // PS1 整盘 zip（内含 .cue/.bin）：PCSX-ReARMed 不支持直接读 zip 内
+        // 光盘内容（实测 invalid CD image），先解包到缓存目录，以解出的 .cue
+        // 作为实际 ROM 路径交核心（2026-12-23）。
+        let path = path.as_ref();
+        let extracted = if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            extract_zip_disc(path).ok()
+        } else {
+            None
+        };
+        let path = extracted.as_deref().unwrap_or(path);
+        let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
         let bytes = if size > platforms::LAZY_ROM_LIMIT {
             Vec::new()
         } else {
-            std::fs::read(path.as_ref()).map_err(|e| e.to_string())?
+            std::fs::read(path).map_err(|e| e.to_string())?
         };
         self.load_prepared(path, bytes)
     }
@@ -958,7 +1027,14 @@ impl LibretroCore {
             } else {
                 bytes
             };
-            if !(self.validator)(&head) {
+            // zip 归档（PS1 整盘 zip：内含 .cue/.bin）：平台识别层已按
+            // 中央目录嗅探确认平台，字节头校验（PK 魔数）不适用于压缩容器，
+            // 跳过校验交核心裁决（2026-12-23 实测 生化危机3.zip）。
+            let is_zip = path
+                .as_ref()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+            if !is_zip && !(self.validator)(&head) {
                 return Err("invalid ROM header".into());
             }
             self.rom = Vec::new();

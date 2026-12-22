@@ -537,6 +537,14 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
             return None;
         }
     }
+    // zip 归档默认归街机（zip/7z 扩展在 arcade 档案）；但整盘打包的 PS1
+    // 镜像常被压成 zip（内含 .cue/.bin，实测 生化危机3.zip）。有 .cue/.chd
+    // 等光盘描述文件即识别为 PS1，不进街机核心。
+    if extension == "zip" {
+        if sniff_zip_disc(path) {
+            return profile_for("ps1");
+        }
+    }
     // 光盘扩展名（cue/chd/ccd/toc/m3u）被多个光盘平台共享：先按盘内系统魔数消歧。
     if shared_disc_extension(&extension) {
         if let Some(id) = sniff_disc_platform(path) {
@@ -616,6 +624,77 @@ fn file_contains(path: &Path, needle: &[u8], limit: u64) -> bool {
         let keep = needle.len().saturating_sub(1).min(hay.len());
         carry = hay.split_off(hay.len() - keep);
         pos += n as u64;
+    }
+    false
+}
+
+/// zip 中央目录里是否含光盘描述文件（.cue/.chd/.ccd/.toc/.m3u）。
+/// 只读 EOCD + 中央目录的文件名区（不读数据、不依赖压缩库）：整盘 PS1
+/// 镜像 zip 的典型特征是 .cue + .bin 两个条目。
+fn sniff_zip_disc(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < 22 {
+        return false;
+    }
+    // EOCD 固定 22 字节 + 最多 65535 注释；从文件尾向前找 0x06054b50。
+    let tail_len = (len.min(65536 + 22)) as usize;
+    let mut tail = vec![0u8; tail_len];
+    if file.seek(SeekFrom::Start(len - tail_len as u64)).is_err() {
+        return false;
+    }
+    if file.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    let mut eocd = None;
+    for i in (0..tail.len().saturating_sub(3)).rev() {
+        if tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            eocd = Some(i);
+            break;
+        }
+    }
+    let Some(i) = eocd else {
+        return false;
+    };
+    let cd_size = u32::from_le_bytes([tail[i + 12], tail[i + 13], tail[i + 14], tail[i + 15]]) as usize;
+    let cd_offset = u32::from_le_bytes([tail[i + 16], tail[i + 17], tail[i + 18], tail[i + 19]]) as u64;
+    let total = u16::from_le_bytes([tail[i + 10], tail[i + 11]]);
+    if cd_size == 0 || total == 0 {
+        return false;
+    }
+    // 中央目录通常紧跟 EOCD 之前；直接读它（限制 4MB 防病态归档）。
+    let read_len = cd_size.min(4 * 1024 * 1024);
+    let mut cd = vec![0u8; read_len];
+    if file.seek(SeekFrom::Start(cd_offset)).is_err() {
+        return false;
+    }
+    if file.read_exact(&mut cd).is_err() {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut seen = 0u16;
+    while pos + 46 <= cd.len() && seen < total {
+        if cd[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
+            break;
+        }
+        let name_len = u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]) as usize;
+        let name_end = pos + 46 + name_len;
+        if name_end > cd.len() {
+            break;
+        }
+        let name = String::from_utf8_lossy(&cd[pos + 46..name_end]).to_ascii_lowercase();
+        if [".cue", ".chd", ".ccd", ".toc", ".m3u"].iter().any(|ext| name.ends_with(ext)) {
+            return true;
+        }
+        pos = name_end + extra_len + comment_len;
+        seen += 1;
     }
     false
 }
@@ -868,6 +947,67 @@ mod tests {
         std::fs::write(&psp_path, &psp).unwrap();
         assert_eq!(profile_for_path(&psp_path).map(|p| p.id), Some("psp"));
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ps1_zip_archive_is_classified_as_ps1() {
+        // 用最小 zip 结构（local header + central directory + EOCD）验证
+        // 中央目录文件名嗅探：含 .cue → PS1；普通 arcade zip 仍归 arcade。
+        fn make_zip(name: &str) -> Vec<u8> {
+            let nb = name.as_bytes();
+            let mut local = vec![0x50, 0x4b, 0x03, 0x04];
+            local.extend_from_slice(&20u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(nb);
+            let cd_offset = local.len() as u32;
+            let mut cd = vec![0x50, 0x4b, 0x01, 0x02];
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(nb);
+            let mut eocd = vec![0x50, 0x4b, 0x05, 0x06];
+            eocd.extend_from_slice(&0u16.to_le_bytes());
+            eocd.extend_from_slice(&0u16.to_le_bytes());
+            eocd.extend_from_slice(&1u16.to_le_bytes());
+            eocd.extend_from_slice(&1u16.to_le_bytes());
+            eocd.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+            eocd.extend_from_slice(&cd_offset.to_le_bytes());
+            eocd.extend_from_slice(&0u16.to_le_bytes());
+            let mut out = local;
+            out.extend_from_slice(&cd);
+            out.extend_from_slice(&eocd);
+            out
+        }
+        let dir = std::env::temp_dir().join(format!("retrobox-zip-sniff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ps1_zip = dir.join("re3.zip");
+        std::fs::write(&ps1_zip, make_zip("Biohazard 3.cue")).unwrap();
+        assert_eq!(profile_for_path(&ps1_zip).map(|p| p.id), Some("ps1"));
+        let arcade_zip = dir.join("mslug.zip");
+        std::fs::write(&arcade_zip, make_zip("201-p1.bin")).unwrap();
+        assert_eq!(profile_for_path(&arcade_zip).map(|p| p.id), Some("arcade"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
