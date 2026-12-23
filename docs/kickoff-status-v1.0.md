@@ -1,5 +1,22 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.98 3DS / Dreamcast 独立核心进程隔离、退出防卡死与单一 MoltenVK 路径（2026-12-24）
+
+- **3DS 纳入 `--retrobox-core-worker` 独立子进程隔离（[`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：
+  - 现场采样阻塞实例确认：`citra_libretro.dylib` 在父进程内加载后会常驻 `Dynarmic::Backend::MachHandler::MessagePump` 进程级 Mach 异常监听线程，并与 unbundled `@loader_path/libMoltenVK.dylib` 同时引入第二份 MoltenVK 镜像，导致进程退出/切核心进入 `TX` 僵死状态。
+  - 新增 `core_process::uses_isolated_worker` 统一路由 `nds` / `dreamcast` / `3ds` 走 `--retrobox-core-worker` 独立核心子进程；子进程加载 `3ds` 时先校验 `three_ds_vulkan_requested()` 并在 `load_rom` 后自动关闭 `citra_use_hw_shaders`；远程握手补充透传真实 `fps` 与 `supports_save_state`，每帧补充透传旋转后 `aspect`，补齐 `Runtime::core_fps()` / `supports_save_state()`。
+- **Dreamcast / Worker 退出防卡死修复（[`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`main.rs`](../crates/retrobox-app/src/main.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：
+  - `main.rs` 的 worker 入口改调 `core_process::exit_worker`（Unix 下走 POSIX `_exit`），彻底绕过已 `dlopen` 核心（Flycast / Citra / melonDS）在 `atexit` / `__cxa_finalize` 阶段的 C++ 全局析构死锁与僵死。
+  - `Remote::drop` 写入 `QUIT` 后立即 `shutdown(Shutdown::Both)` 关闭双向套接字，并将优雅退场等待窗口收敛为 `150ms`（2ms 步进轮询）随后 `kill()` + `wait()` 回收子进程，避免阻塞 `UiIo` 串行工作线程。
+  - `on_exit_game` 与 `Session::leave` 增加 `ui.get_busy()` 防重入保护；点击游玩页顶栏快捷保存退出后若存档失败且暂停页未开，自动打开暂停面板以显示 `"exit-error"` 与「直接退出（不存档）」入口；worker 错误文案按平台名动态提示。
+- **单一 `libMoltenVK.dylib` 动态库统一（[`build-macos.sh`](../prototype/scripts/build-macos.sh) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：
+  - `build-macos.sh` 打包时在 `Contents/Resources/libMoltenVK.dylib` 建立指向 `../Frameworks/libMoltenVK.dylib` 的符号链接，与打包核心的 `@loader_path` 共享唯一二进制；
+  - `Remote::start` 新增 `resolve_sidecar_vulkan_library_in`，若子进程将加载的核心旁存在同目录 `libMoltenVK.dylib`（如未打包核心 `platforms/macos/citra_libretro.dylib` 旁边的 `libMoltenVK.dylib`）且未显式覆盖 `RETROBOX_VULKAN_LIBRARY`，自动向子进程注入该路径，避免与 `.app/Contents/Frameworks/libMoltenVK.dylib` 双份加载冲突。
+- 验证：
+  - `python3 prototype/scripts/check-docs.py`：0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 cargo test --workspace --quiet`：**148 通过 / 0 失败 / 38 忽略**（新增 `isolated_worker_routing_covers_nds_dreamcast_and_3ds` 与 `sidecar_vulkan_library_prefers_bundled_resources_and_dev_fallback` 2 项单测；保留全部 38 项 `ignored` 测试）。
+
 ## v0.5.97 顶部拖拽、3DS 防冻结、横屏默认铺满与快速保存退出（2026-12-24）
 
 - **无边框顶栏拖拽修复（[`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：

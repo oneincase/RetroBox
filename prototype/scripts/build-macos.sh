@@ -54,10 +54,12 @@ for entry in "${CORES[@]}"; do
     echo "Warning: no bundled $platform core at $source_path. Set $override_var to include one." >&2
   fi
 done
-# PPSSPP and the frontend both look in Contents/Frameworks first.
+# PPSSPP and the frontend both look in Contents/Frameworks first; symlink in
+# Resources shares the exact same binary with cores linked to @loader_path.
 if [[ -f "$WORKSPACE/platforms/macos/libMoltenVK.dylib" ]]; then
-  mkdir -p "$APP/Contents/Frameworks"
+  mkdir -p "$APP/Contents/Frameworks" "$APP/Contents/Resources"
   cp "$WORKSPACE/platforms/macos/libMoltenVK.dylib" "$APP/Contents/Frameworks/"
+  ln -sf ../Frameworks/libMoltenVK.dylib "$APP/Contents/Resources/libMoltenVK.dylib"
   cp "$WORKSPACE/platforms/macos/MoltenVK-LICENSE" "$APP/Contents/Resources/"
 fi
 if [[ -d "$WORKSPACE/platforms/macos/freebios" ]]; then

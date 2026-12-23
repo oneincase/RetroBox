@@ -157,15 +157,19 @@ impl Session {
                 match result {
                     Ok(out) => {
                         rt.audio.push(&out.audio, remote.rate);
+                        if out.aspect > 0.0 {
+                            rt.display_aspect = out.aspect;
+                        }
                         if out.image.is_some() {
                             rt.pending_picture = out.image;
                         }
                     }
                     Err(error) => {
+                        let display = platforms::display_for(&rt.platform);
                         drop(rt);
-                        eprintln!("NDS worker stopped: {error}");
+                        eprintln!("{display} worker stopped: {error}");
                         session.leave(ui, runtime, false);
-                        show_load_error(ui, "NDS 核心已退出，原有即时存档保留");
+                        show_load_error(ui, &format!("{display} 核心已退出，原有即时存档保留"));
                     }
                 }
             },
@@ -257,9 +261,7 @@ impl Session {
                     return Err("请在设置中配置 BIOS / Configure BIOS in Settings".into());
                 }
                 let sram_bytes = std::fs::read(sram_file(&sram_dir, &entry.id)).ok();
-                let remote = if cfg!(unix)
-                    && matches!(entry.platform.as_str(), "nds" | "dreamcast")
-                {
+                let remote = if runtime::core_process::uses_isolated_worker(&entry.platform) {
                     let exe = env::current_exe().map_err(|e| e.to_string())?;
                     #[cfg(test)]
                     let exe = env::var_os("RETROBOX_TEST_BINARY").map(PathBuf::from).unwrap_or(exe);
@@ -526,6 +528,9 @@ impl Session {
                 if !saved {
                     ui.set_state_message(failure.into());
                     ui.set_sync_status(status_name(SyncStatus::Failed));
+                    if exit && !ui.get_pause_open() {
+                        ui.set_pause_open(true);
+                    }
                 } else if exit {
                     session.leave(ui, runtime, true);
                 } else {
@@ -540,6 +545,9 @@ impl Session {
     }
 
     pub fn leave(&self, ui: &AppWindow, runtime: &Rc<RefCell<Runtime>>, saved: bool) {
+        if ui.get_busy() {
+            return;
+        }
         let remote = runtime.borrow_mut().remote.take();
         if let Some(core) = remote {
             ui.set_busy(true);

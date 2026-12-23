@@ -922,15 +922,14 @@ impl Runtime {
         self.cores.get(&self.platform).cloned()
     }
 
-    /// 当前核心是否支持即时存档。远程子进程核心（NDS / Dreamcast worker）
-    /// 按支持处理（其 save() 失败时退出流程会回退为直接退出）。无游戏时
-    /// 返回 false。
+    /// 当前核心是否支持即时存档。远程子进程核心（NDS / Dreamcast / 3DS worker）
+    /// 由握手回报是否支持即时存档；无游戏时返回 false。
     pub fn supports_save_state(&self) -> bool {
         if !self.has_game() {
             return false;
         }
-        if self.remote.is_some() {
-            return true;
+        if let Some(remote) = &self.remote {
+            return remote.supports_save_state;
         }
         self.supports_save_state_cache
     }
@@ -943,6 +942,9 @@ impl Runtime {
     /// 性能监控：核心报告的标称帧率（av_info.fps）；使用加载时缓存，避免
     /// UI 线程每秒阻塞等待 sim 线程的 `core.lock()`。
     pub fn core_fps(&self) -> Option<f64> {
+        if let Some(remote) = &self.remote {
+            return remote.fps;
+        }
         if let Some(fps) = self.nominal_fps_cache {
             return Some(fps);
         }

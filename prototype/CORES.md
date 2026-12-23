@@ -84,8 +84,8 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   下找不到 BIOS；宿主已迁到 `/Users/oneincase/retrobox-bios`）。
   **换游戏 = 全新进程**：Flycast 进程内二次 load 会 abort 整个 App（2026-12-23
   实测 `fatal runtime error: Rust cannot catch foreign exceptions`）→
-  Dreamcast 与 NDS 同走 `--retrobox-core-worker` 独立核心进程（一次装卡一个
-  进程、退出即回收，换游戏等于全新打开；不驻留内存）。
+  Dreamcast 与 NDS、3DS 同走 `--retrobox-core-worker` 独立核心进程（一次装卡一个
+  进程、退出直接 `_exit` 回收跳过 C++ `atexit` 析构；不驻留内存）。
 - **N64**：Mupen64Plus-Next，`.n64` / `.v64` / `.z64` / `.u1`。
 - **内部分辨率**：N64 用 `mupen64plus-43screensize`（1×–8×：320x240…2560x1920），
   Dreamcast 用 `reicast_internal_resolution`（1x/2x/4x/8x）。其余新平台核心未提供内部倍率选项
@@ -145,7 +145,7 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 - **3DS（实验性）**：libretro 官方已不再分发 Citra 核心（2024 年下架）。需自备
   fork 核心 dylib（Azah / Lime3DS / Mandarine 等）并用 `RETROBOX_3DS_CORE=路径`
   指向，默认文件名按 `citra_libretro.dylib` 查找；还需从实机 dump 的系统文件
-  （AES 密钥、shared fonts）放在 BIOS 目录。macOS Vulkan 路径可用 `bash prototype/scripts/build-citra-vulkan.sh` 从仓库根目录构建实验核心。
+  （AES 密钥、shared fonts）放在 BIOS 目录。macOS Vulkan 路径可用 `bash prototype/scripts/build-citra-vulkan.sh` 从仓库根目录构建实验核心；桌面端已纳入 `--retrobox-core-worker` 独立核心进程（自动隔离 `Dynarmic::MachHandler` 并向子进程注入核心同目录 `libMoltenVK.dylib`，保证仅加载一份 MoltenVK）。
   **首次启动向导（游戏自带，如《死或生 多重维度》）**：昵称提示 → 是否用主机
   用户名做昵称 → **StreetPass 问句必须按 B 选 No** → 是否建 Extra Data（Yes）
   → **SpotPass 问句按 B 选 No** → 进入游戏。StreetPass 答 Yes 会卡在
@@ -268,6 +268,6 @@ Test Suite 等），自有游戏 ROM 由用户提供。
 各核心均为独立开源模拟器核心（许可证见 [`../platforms/macos/THIRD_PARTY.md`](../platforms/macos/THIRD_PARTY.md)）。用户需自行确认
 ROM、BIOS（若核心需要）和相关内容的合法来源。项目只提供加载用户指定文件的接口。
 
-## NDS 桌面会话
+## 独立核心子进程会话（NDS / Dreamcast / 3DS）
 
-macOS 桌面端启动同一可执行文件的 `--retrobox-core-worker` 模式，通过继承的本地套接字传输按键、触摸、画面、音频和即时存档。该模式由前端管理。自动即时存档成功或用户确认放弃后才回收子进程，下一款游戏重新初始化。保存失败可在暂停页重试。进程内运行时仍禁止 melonDS 换卡。卡带 SRAM 持久化与即时存档是两条独立路径。
+macOS 桌面端对 NDS（melonDS）、Dreamcast（Flycast / parallel-dc）与 3DS（Citra）统一启动同一可执行文件的 `--retrobox-core-worker` 模式，通过继承的本地套接字传输按键、触摸、画面（含 Aspect）、音频和即时存档，并在需要时由父进程注入核心同目录 `libMoltenVK.dylib`（保证进程内单一 MoltenVK 镜像）。worker 退出时以 `_exit` 绕过 C++ 全局析构防止卡死，父进程确认存档成功或用户确认放弃后立即关闭通道并回收子进程。进程内运行时仍禁止不安全核心换卡。卡带 SRAM 持久化与即时存档是两条独立路径。

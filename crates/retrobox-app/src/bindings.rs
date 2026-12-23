@@ -274,7 +274,7 @@ fn boot_from_env(
             );
             continue;
         }
-        if (cfg!(unix) && matches!(profile.id, "nds" | "dreamcast")) || profile.id == "psp" {
+        if retrobox_emulator::runtime::core_process::uses_isolated_worker(profile.id) || profile.id == "psp" {
             isolated_boot = Some(PathBuf::from(rom_path));
             break;
         }
@@ -1624,6 +1624,9 @@ fn bind_gameplay_actions(
         let (weak, runtime, session) = (ui.as_weak(), runtime.clone(), session.clone());
         move |skip_save| {
             if let Some(ui) = weak.upgrade() {
+                if ui.get_busy() {
+                    return;
+                }
                 let supported = runtime.borrow().supports_save_state();
                 if skip_save || !supported {
                     session.leave(&ui, &runtime, false);

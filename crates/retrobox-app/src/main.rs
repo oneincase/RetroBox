@@ -44,11 +44,14 @@ fn choose_rom() -> Option<PathBuf> {
 fn main() -> Result<(), slint::PlatformError> {
     #[cfg(unix)]
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(runtime::core_process::FLAG)) {
-        if let Err(error) = runtime::core_process::worker() {
-            eprintln!("core worker: {error}");
-            std::process::exit(1);
-        }
-        return Ok(());
+        let code = match runtime::core_process::worker() {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("core worker: {error}");
+                1
+            }
+        };
+        runtime::core_process::exit_worker(code);
     }
     let ui = AppWindow::new()?;
     // 阶段 1：启动时探测 Vulkan loader / instance / 物理设备并写诊断日志。
