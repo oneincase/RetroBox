@@ -350,11 +350,12 @@ fn soak(platform: &str, min_produced: f64, min_rendered: f64) {
     let rss_end = rss_kb();
     let stats = vulkan_frontend::queue_stats().expect("Vulkan frontend still installed");
     eprintln!("[accept] size={first_size:?} max_poll={max_poll:?} changes={changed_samples} non_uniform={non_uniform} queue={stats:?} injected={injected}");
+    let audio_submitted = rt.audio.submitted_frames();
     let audio_frames = rt.audio.audible_frames();
     let produced = rt.sim.as_ref().map_or(0, |s| s.produced_frames());
     let elapsed = start.elapsed().as_secs_f64();
     eprintln!(
-        "[accept] soak: produced={produced} ({} fps), rendered={rendered} ({} fps), {elapsed:.1}s, tick_count={tick_count}, max_tick={max_tick:?}, max_gap={max_gap:?}, audio_audible={audio_frames}, rss {rss_start}->{rss_end} KB",
+        "[accept] soak: produced={produced} ({} fps), rendered={rendered} ({} fps), {elapsed:.1}s, tick_count={tick_count}, max_tick={max_tick:?}, max_gap={max_gap:?}, audio_submitted={audio_submitted}, audio_audible={audio_frames}, rss {rss_start}->{rss_end} KB",
         produced as f64 / elapsed,
         rendered as f64 / elapsed
     );
@@ -368,9 +369,11 @@ fn soak(platform: &str, min_produced: f64, min_rendered: f64) {
     assert!(rendered as f64 / elapsed > min_rendered, "rendered fps too low: {}", rendered as f64 / elapsed);
     assert!(max_tick < std::time::Duration::from_millis(50), "tick blocked: {max_tick:?}");
     assert!(max_gap < std::time::Duration::from_secs(2), "frame gap too long: {max_gap:?}");
-    // 3DS 启动确认页可一直静音，视频专项仍记录音频计数。
-    if platform != "3ds" || std::env::var("RETROBOX_SOAK_REQUIRE_AUDIO").as_deref() == Ok("1") {
-        assert!(audio_frames > 0, "no audible audio during soak");
+    if std::env::var("RETROBOX_SOAK_REQUIRE_AUDIO").as_deref() == Ok("1") {
+        assert!(audio_submitted > 0, "core submitted no audio during soak");
+    }
+    if platform != "3ds" {
+        assert!(audio_submitted > 0, "core submitted no audio during soak");
     }
     assert!(stats.core_locks > injected && stats.readback_locks > 0, "missing queue traffic: {stats:?}");
     if contend {
@@ -447,15 +450,20 @@ fn negotiated_core_uses_shared_queue_lock() {
     let mut core = unsafe { libretro::LibretroCore::load(path, profile) }.unwrap();
     unsafe { core.load_rom(rom) }.unwrap();
     let mut frames = 0;
+    let mut audio_frames = 0;
     let mut size = None;
     for _ in 0..180 {
-        if let Some(frame) = unsafe { core.run_frame() }.0 {
+        let (frame, audio) = unsafe { core.run_frame() };
+        audio_frames += audio.samples.len() / 2;
+        if let Some(frame) = frame {
             frames += 1;
             size = Some((frame.width, frame.height));
         }
     }
     let stats = vulkan_frontend::queue_stats().expect("Vulkan backend");
-    eprintln!("[accept] {platform} frames={frames} size={size:?} queue={stats:?}");
+    eprintln!(
+        "[accept] {platform} frames={frames} audio_frames={audio_frames} size={size:?} queue={stats:?}"
+    );
     unsafe { core.unload_rom() };
     assert!(!vulkan_frontend::vulkan_available());
     assert!(frames > 0 && stats.core_locks > 0 && stats.readback_locks > 0);

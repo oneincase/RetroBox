@@ -7,7 +7,10 @@ use gilrs::{Button, EventType, Gilrs};
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
 };
 
 /// 把核心帧转换为 RGBA 并按 SET_ROTATION 转正，返回（像素, 宽, 高）。
@@ -136,6 +139,7 @@ impl StereoQueue {
 pub struct AudioOutput {
     queue: Arc<Mutex<StereoQueue>>,
     _stream: Option<cpal::Stream>,
+    submitted_frames: AtomicUsize,
 }
 
 impl AudioOutput {
@@ -152,10 +156,13 @@ impl AudioOutput {
         Self {
             queue,
             _stream: stream,
+            submitted_frames: AtomicUsize::new(0),
         }
     }
 
     pub fn push(&self, samples: &[i16], rate: f64) {
+        self.submitted_frames
+            .fetch_add(samples.len() / 2, Ordering::Relaxed);
         let mut queue = self.queue.lock().unwrap();
         if queue.rate != rate {
             *queue = StereoQueue {
@@ -175,6 +182,11 @@ impl AudioOutput {
         queue.frames.clear();
         queue.phase = 0.0;
     }
+    /// Stereo frames accepted from the core, independent of output hardware playback.
+    pub fn submitted_frames(&self) -> usize {
+        self.submitted_frames.load(Ordering::Relaxed)
+    }
+
     pub fn audible_frames(&self) -> usize {
         self.queue.lock().unwrap().audible
     }

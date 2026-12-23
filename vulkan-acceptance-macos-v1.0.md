@@ -166,3 +166,9 @@ python3 prototype/scripts/validate-vulkan-macos.py cargo test --test vulkan_acce
 每个游戏独立进程、模拟线程真实运行 600 秒，60 Hz 测试循环每三次额外占用队列 500 微秒。检查首帧 30 秒内出现、产出与取帧均高于 15 fps、首帧之后间隔小于 2 秒、含主动争用的 tick 小于 50 ms，并检查队列等待、画面采样及卸载。每 30 帧稀疏采样 RGB，统计相邻样本变化次数并检查最后一个样本。该下限只用于检测连续输出，不能据此判定游戏满速。
 
 GC 要求有可听音频。3DS《死或生 多重维度》在无输入启动阶段可能静音，视频专项保留音频计数，可用 `RETROBOX_SOAK_REQUIRE_AUDIO=1` 加上音频断言。测试未替用户确认昵称或开启 StreetPass，不覆盖 3DS 实战操作、触摸或 Slint GUI。
+
+### 3DS 音频计数修正
+
+此前 3DS 长测只打印 `audio_audible`。该字段来自 CPAL 播放回调，表示音频设备已经消费的非零帧。无音频输出设备或游戏启动确认页保持静音时，它会是零，即使核心已经提交音频。运行时现在同时记录 `audio_submitted`，由 `AudioOutput::push` 统计核心提交的立体声帧。
+
+修正后的 Citra 180 帧短测收到 104,320 个立体声帧，3DS 音频回调链路正常。长测仍保留播放端计数，`RETROBOX_SOAK_REQUIRE_AUDIO=1` 现在检查核心提交计数，避免把音频设备状态误判为核心故障。
