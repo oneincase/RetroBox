@@ -242,9 +242,9 @@ fn pointer_targets_do_not_fall_through_to_launch() {
             .dispatch_event(WindowEvent::PointerReleased { position, button });
         settle();
     };
-    click(78., 205.);
+    click(78., 174.);
     assert_eq!(clicked.borrow().as_slice(), &["id-0"]);
-    click(249., 387.);
+    click(249., 372.);
     assert!(ui.get_detail_open());
     assert_eq!(ui.get_detail().game_id, "id-0");
     click(140., 200.);
@@ -393,7 +393,7 @@ fn desktop_reference_screens() {
     ui.set_library_platform("arcade".into());
     snapshot(&ui, "preview-library");
     assert_eq!(ui.get_grid_cols(), 5);
-    assert!((ui.get_grid_step() - 248.).abs() < 2.);
+    assert!((ui.get_grid_step() - 264.).abs() < 2.);
     ui.set_current_page("settings".into());
     ui.set_settings_category(3);
     settle();
@@ -441,6 +441,7 @@ fn nds_save_exit_switch_and_resume() {
         io: ui_io::UiIo::new(&ui, rt.clone()),
         engine: Arc::new(Mutex::new(Engine::new(Box::new(provider)))),
         library: Arc::new(Mutex::new(GameLibrary::open(root.join("library.tsv")).unwrap())),
+        sram_dir: root.join("sram"),
     };
     let settle = || {
         let timer = slint::Timer::default();
@@ -567,4 +568,398 @@ fn psp_quality_panel_routes_controls_and_cancel_discards_draft() {
     assert!(!ui.get_gfx_open());
     assert!(rt.borrow().display_profiles.entries.is_empty());
     assert!(!path.exists());
+}
+
+#[test]
+fn frameless_header_double_click_maximize_top_right_controls_and_exit_confirm() {
+    use slint::platform::PointerEventButton;
+    let ui = window();
+    let requested = Rc::new(std::cell::Cell::new(0));
+    let confirmed = Rc::new(RefCell::new(Vec::new()));
+    let cancelled = Rc::new(std::cell::Cell::new(0));
+    ui.on_request_app_exit({
+        let ui_weak = ui.as_weak();
+        let requested = requested.clone();
+        move || {
+            requested.set(requested.get() + 1);
+            let ui = ui_weak.unwrap();
+            ui.set_app_exit_has_game(true);
+            ui.set_app_exit_can_save(true);
+            ui.set_app_exit_focus(2);
+            ui.set_app_exit_confirm_open(true);
+        }
+    });
+    ui.on_confirm_app_exit({
+        let confirmed = confirmed.clone();
+        let ui_weak = ui.as_weak();
+        move |save_first| {
+            confirmed.borrow_mut().push(save_first);
+            ui_weak.unwrap().set_app_exit_confirm_open(false);
+        }
+    });
+    ui.on_cancel_app_exit({
+        let cancelled = cancelled.clone();
+        let ui_weak = ui.as_weak();
+        move || {
+            cancelled.set(cancelled.get() + 1);
+            ui_weak.unwrap().set_app_exit_confirm_open(false);
+        }
+    });
+
+    let click = |x, y| {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        settle();
+    };
+    // 双击顶栏空白区切换最大化
+    assert!(!ui.window().is_maximized());
+    click(340., 32.);
+    click(340., 32.);
+    assert!(ui.window().is_maximized());
+    // 点击右上角最大化/还原按钮还原
+    click(1205., 32.);
+    assert!(!ui.window().is_maximized());
+    // 点击右上角退出图标打开确认退出弹框，支持手柄/键盘选焦、取消与自动存档退出
+    click(1249., 32.);
+    assert_eq!(requested.get(), 1);
+    assert!(ui.get_app_exit_confirm_open());
+    assert_eq!(ui.get_app_exit_focus(), 2);
+    ui.invoke_ui_action("left".into());
+    assert_eq!(ui.get_app_exit_focus(), 1);
+    ui.invoke_ui_action("back".into());
+    assert_eq!(cancelled.get(), 1);
+    assert!(!ui.get_app_exit_confirm_open());
+
+    click(1249., 32.);
+    assert!(ui.get_app_exit_confirm_open());
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(*confirmed.borrow(), vec![true]);
+}
+
+#[test]
+fn p0_focus_fixes_cover_conflict_drawer_bios_and_manual_pairing() {
+    let ui = window();
+    let choices = Rc::new(RefCell::new(Vec::new()));
+    ui.on_resolve_conflict({
+        let choices = choices.clone();
+        let weak = ui.as_weak();
+        move |choice| {
+            choices.borrow_mut().push(choice.to_string());
+            weak.unwrap().set_sync_status("synced".into());
+        }
+    });
+    // 1) 冲突弹窗完全可用方向键与确认/返回控制
+    ui.set_sync_status("conflict".into());
+    settle();
+    assert_eq!(ui.get_conflict_focus(), 0);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_conflict_focus(), 1);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(*choices.borrow(), vec!["remote"]);
+    assert_eq!(ui.get_sync_status(), "synced");
+
+    // 2) 抽屉共 5 项（含关于与开源许可），关闭后恢复进入前的焦点
+    ui.set_current_page("home".into());
+    ui.set_recent_games(games(3));
+    ui.set_ui_zone(1);
+    ui.set_ui_index(2);
+    ui.invoke_ui_action("menu".into());
+    assert!(ui.get_drawer_open());
+    for _ in 0..10 {
+        ui.invoke_ui_action("down".into());
+    }
+    assert_eq!(ui.get_ui_index(), 4);
+    ui.invoke_ui_action("confirm".into());
+    assert!(!ui.get_drawer_open());
+    assert!(ui.get_about_open());
+    assert_eq!((ui.get_ui_zone(), ui.get_ui_index()), (1, 2));
+    ui.invoke_ui_action("back".into());
+    assert!(!ui.get_about_open());
+
+    // 3) 设置页 BIOS 列表支持上下焦点与滚动，且顶部按上可回到返回栏
+    let bios: Vec<BiosFileInfo> = (0..18)
+        .map(|i| BiosFileInfo {
+            name: format!("bios_{i}.bin").into(),
+            detail: "ok".into(),
+            ok: true,
+            platform: "PS1".into(),
+            required: false,
+        })
+        .collect();
+    ui.set_bios_files(ModelRc::new(VecModel::from(bios)));
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(4);
+    settle();
+    ui.invoke_ui_action("up".into());
+    ui.invoke_ui_action("up".into());
+    ui.invoke_ui_action("up".into());
+    ui.invoke_ui_action("up".into());
+    ui.invoke_ui_action("up".into());
+    assert_eq!((ui.get_ui_zone(), ui.get_ui_index()), (0, 0));
+    ui.invoke_ui_action("down".into());
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!((ui.get_ui_zone(), ui.get_ui_index()), (2, 0));
+    for _ in 0..24 {
+        ui.invoke_ui_action("down".into());
+    }
+    assert_eq!(ui.get_ui_index(), 20);
+    assert_eq!(ui.get_ui_zone(), 2);
+
+    // 4) 手动 IP 配对展开后焦点可步进到 IP、PIN 与 配对按钮
+    ui.set_settings_category(3);
+    ui.set_ui_zone(2);
+    ui.set_ui_index(1);
+    ui.invoke_ui_action("confirm".into());
+    assert!(ui.get_manual_open());
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_ui_index(), 2);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_ui_index(), 3);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_ui_index(), 4);
+}
+
+#[test]
+fn p1_search_chips_sort_coexist_and_detail_slot_tools() {
+    let ui = window();
+    ui.set_library_games(games(12));
+    ui.set_platform_chips(ModelRc::new(VecModel::from(vec![
+        PlatformChip {
+            id: "gba".into(),
+            label: "GBA".into(),
+        },
+        PlatformChip {
+            id: "nes".into(),
+            label: "NES".into(),
+        },
+    ])));
+    rebuild_grid(&ui);
+    ui.set_current_page("library".into());
+    ui.set_library_query("星".into());
+    settle();
+
+    let sorted = Rc::new(std::cell::Cell::new(0));
+    ui.on_sort_library({
+        let weak = ui.as_weak();
+        let sorted = sorted.clone();
+        move || {
+            let ui = weak.unwrap();
+            ui.set_sort_mode((ui.get_sort_mode() + 1) % 3);
+            sorted.set(sorted.get() + 1);
+        }
+    });
+    // 点击搜索状态下的排序按钮（平台筛选条与排序按钮不被搜索框遮挡）
+    let click_sort = slint::LogicalPosition::new(1165., 93.);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: click_sort,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: click_sort,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    settle();
+    assert_eq!(sorted.get(), 1);
+    assert_eq!(ui.get_sort_mode(), 1);
+
+    // 焦点快捷键切换排序也正常生效
+    ui.set_ui_zone(1);
+    ui.invoke_ui_action("secondary".into());
+    assert_eq!(sorted.get(), 2);
+    assert_eq!(ui.get_sort_mode(), 2);
+    ui.set_library_query("".into());
+
+    // 详情弹层：槽位元数据读取 + 删除槽位 + 改名回调
+    let inspected = Rc::new(RefCell::new(Vec::new()));
+    let deleted = Rc::new(std::cell::Cell::new(0));
+    let renamed = Rc::new(RefCell::new(String::new()));
+    ui.on_inspect_slots_for({
+        let inspected = inspected.clone();
+        move |id| inspected.borrow_mut().push(id.to_string())
+    });
+    ui.on_delete_selected_slot({
+        let deleted = deleted.clone();
+        move || deleted.set(deleted.get() + 1)
+    });
+    ui.on_rename_game_prompt({
+        let renamed = renamed.clone();
+        move |name| *renamed.borrow_mut() = name.to_string()
+    });
+    ui.set_save_slots(ModelRc::new(VecModel::from(vec![
+        SaveSlotInfo {
+            slot: 0,
+            label: "Slot 01".into(),
+            exists: true,
+            detail: "12-23 18:00 · 64 KB · fceumm".into(),
+            core_id: "fceumm".into(),
+        },
+    ])));
+    ui.set_ui_zone(2);
+    ui.set_ui_index(0);
+    ui.invoke_ui_action("secondary".into());
+    assert!(ui.get_detail_open());
+    assert_eq!(*inspected.borrow(), vec!["id-0"]);
+    ui.invoke_delete_selected_slot();
+    ui.invoke_rename_game_prompt("新标题".into());
+    assert_eq!(deleted.get(), 1);
+    assert_eq!(*renamed.borrow(), "新标题");
+}
+
+#[test]
+fn p2_playing_hud_virtual_pad_and_core_options_navigation() {
+    use retrobox_ui::CoreOptionItem;
+    let ui = window();
+    ui.set_current_page("playing".into());
+    ui.set_current_game_title("Chrono Trigger".into());
+    ui.set_current_game_platform("SNES".into());
+    ui.set_touch_controls(true);
+    settle();
+
+    let vpad_events = Rc::new(RefCell::new(Vec::new()));
+    let speed_cycles = Rc::new(std::cell::Cell::new(0));
+    let shots = Rc::new(std::cell::Cell::new(0));
+    ui.on_virtual_input({
+        let vpad_events = vpad_events.clone();
+        move |bit, down| vpad_events.borrow_mut().push((bit, down))
+    });
+    ui.on_cycle_speed({
+        let weak = ui.as_weak();
+        let speed_cycles = speed_cycles.clone();
+        move || {
+            speed_cycles.set(speed_cycles.get() + 1);
+            let ui = weak.unwrap();
+            ui.set_fast_forward(if ui.get_fast_forward() == 1 { 2 } else { 1 });
+        }
+    });
+    ui.on_take_screenshot({
+        let shots = shots.clone();
+        move || shots.set(shots.get() + 1)
+    });
+
+    ui.invoke_virtual_input(8, true);
+    ui.invoke_virtual_input(8, false);
+    ui.invoke_cycle_speed();
+    ui.invoke_take_screenshot();
+    assert_eq!(*vpad_events.borrow(), vec![(8, true), (8, false)]);
+    assert_eq!(speed_cycles.get(), 1);
+    assert_eq!(ui.get_fast_forward(), 2);
+    assert_eq!(shots.get(), 1);
+
+    // 核心选项浮层键盘导航与步进回调
+    let stepped = Rc::new(RefCell::new(Vec::new()));
+    let reset_calls = Rc::new(std::cell::Cell::new(0));
+    ui.on_step_core_option({
+        let stepped = stepped.clone();
+        move |key, delta| stepped.borrow_mut().push((key.to_string(), delta))
+    });
+    ui.on_reset_core_options({
+        let reset_calls = reset_calls.clone();
+        move || reset_calls.set(reset_calls.get() + 1)
+    });
+    ui.set_core_options(ModelRc::new(VecModel::from(vec![
+        CoreOptionItem {
+            key: "snes_region".into(),
+            desc: "Region".into(),
+            info: "Console region".into(),
+            current_value: "auto".into(),
+            current_label: "Auto".into(),
+            choices_text: "Auto / NTSC / PAL".into(),
+        },
+        CoreOptionItem {
+            key: "snes_blend".into(),
+            desc: "Color Blend".into(),
+            info: "".into(),
+            current_value: "enabled".into(),
+            current_label: "Enabled".into(),
+            choices_text: "Enabled / Disabled".into(),
+        },
+    ])));
+    ui.set_core_options_index(0);
+    ui.set_core_options_open(true);
+    settle();
+
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_core_options_index(), 1);
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("secondary".into());
+    assert_eq!(*stepped.borrow(), vec![("snes_blend".to_owned(), 1)]);
+    assert_eq!(reset_calls.get(), 1);
+    ui.invoke_ui_action("back".into());
+    assert!(!ui.get_core_options_open());
+}
+
+#[test]
+fn p3_settings_key_capture_and_preferences_wiring() {
+    let ui = window();
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(0);
+    settle();
+    ui.set_ui_zone(2);
+
+    let vol_steps = Rc::new(RefCell::new(Vec::new()));
+    let motion_toggles = Rc::new(std::cell::Cell::new(0));
+    let prompt_steps = Rc::new(RefCell::new(Vec::new()));
+    let captured = Rc::new(RefCell::new(Vec::new()));
+    ui.on_step_volume({
+        let vol_steps = vol_steps.clone();
+        move |d| vol_steps.borrow_mut().push(d)
+    });
+    ui.on_toggle_reduce_motion({
+        let weak = ui.as_weak();
+        let motion_toggles = motion_toggles.clone();
+        move || {
+            motion_toggles.set(motion_toggles.get() + 1);
+            let ui = weak.unwrap();
+            ui.set_reduce_motion(!ui.get_reduce_motion());
+        }
+    });
+    ui.on_cycle_prompt_style({
+        let prompt_steps = prompt_steps.clone();
+        move |d| prompt_steps.borrow_mut().push(d)
+    });
+    ui.on_capture_key({
+        let weak = ui.as_weak();
+        let captured = captured.clone();
+        move |raw| {
+            let ui = weak.unwrap();
+            let action = ui.get_capturing_action().to_string();
+            ui.set_capturing_action("".into());
+            if let Some(mapped) = bindings::normalize_slint_key_name(raw.as_str()) {
+                captured.borrow_mut().push((action, mapped));
+            }
+        }
+    });
+
+    // 常规与音频：减弱动效 + 主音量 ←/→
+    ui.set_ui_index(2);
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert_eq!(motion_toggles.get(), 1);
+    assert!(ui.get_reduce_motion());
+    assert!(ui.global::<retrobox_ui::Theme>().get_reduce_motion());
+
+    ui.set_ui_index(3);
+    ui.invoke_ui_action("left".into());
+    ui.invoke_ui_action("right".into());
+    assert_eq!(*vol_steps.borrow(), vec![-10, 10]);
+
+    // 手柄与按键：按键提示风格切换 + 改键捕获拦截下一个按键
+    ui.set_settings_category(5);
+    ui.set_ui_zone(2);
+    ui.set_ui_index(1);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(*prompt_steps.borrow(), vec![1]);
+
+    ui.set_capturing_action("a".into());
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "z".into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: "z".into() });
+    settle();
+    assert_eq!(ui.get_capturing_action(), "");
+    assert_eq!(*captured.borrow(), vec![("a".to_owned(), "z".to_owned())]);
 }

@@ -1,7 +1,7 @@
 import { Theme } from "../theme.slint";
 import { PillButton } from "../components/pill_button.slint";
 import { CoverFallback } from "../components/cover_fallback.slint";
-import { LibraryGame } from "../models.slint";
+import { LibraryGame, SaveSlotInfo } from "../models.slint";
 import { UiText } from "../state/helpers.slint";
 
 export component DetailPauseOverlay inherits Rectangle {
@@ -9,78 +9,190 @@ export component DetailPauseOverlay inherits Rectangle {
     in property <int> now-unix;
     in-out property <bool> detail-open;
     in property <bool> pause-open;
+    in property <bool> can-save-state: true;
     in property <length> menu-offset;
     in property <LibraryGame> detail;
+    in property <[SaveSlotInfo]> save-slots: [];
     in property <string> current-game-title;
     in property <string> current-game-platform;
     in property <string> state-message;
     in property <int> slot;
     in property <int> menu-index;
     in-out property <int> pending-action;
+    in-out property <int> confirm-focus: 1;
+    in property <bool> muted: false;
+    in property <int> volume: 100;
+    in property <int> fast-forward: 1;
+    in property <int> disc-index: 0;
+    in property <int> disc-total: 0;
 
     callback select-action(int);
     callback confirm-action();
+    callback delete-selected-slot();
+    callback open-core-options();
+    callback open-game-graphics();
+    callback pick-custom-cover();
+    callback rename-game-prompt(string);
+    callback open-rom-folder();
+    callback remove-from-library();
+    callback toggle-mute();
+    callback step-volume(int);
+    callback cycle-speed();
+    callback take-screenshot();
+    callback cycle-disc();
+
+    property <SaveSlotInfo> selected-slot-info: slot < save-slots.length
+        ? save-slots[slot]
+        : { slot: slot, label: "Slot 0" + (slot + 1), exists: false, detail: "", core-id: "" };
+    property <bool> rename-editing: false;
+    property <string> rename-draft: "";
+
+    changed detail-open => { rename-editing = false; }
 
     if detail-open || pause-open : Rectangle {
         background: Theme.scrim;
         TouchArea { clicked => { if detail-open { detail-open = false; } } }
         Rectangle {
-            x: parent.width - self.width + menu-offset; width: 380px; height: parent.height;
+            x: parent.width - self.width + menu-offset; width: 400px; height: parent.height;
             background: Theme.bg-surface;
+            border-width: 1px; border-color: Theme.border-subtle;
             TouchArea {}
             Text {
-                x: 24px; y: 20px; color: Theme.text-secondary; font-size: 14px;
+                x: 24px; y: 18px; color: Theme.text-secondary; font-size: Theme.font-small; font-weight: 600;
                 text: detail-open
                     ? UiText.tx(is-english, "GAME DETAILS", "游戏详情") + "  /  " + detail.platform
                     : UiText.tx(is-english, "PAUSED", "已暂停") + "  /  " + current-game-platform;
             }
             Text {
-                x: 24px; y: 46px; width: 332px; overflow: elide;
-                color: Theme.text-primary; font-size: 21px; font-weight: 800;
+                x: 24px; y: 42px; width: 352px; overflow: elide;
+                color: Theme.text-primary; font-size: 20px; font-weight: 800;
                 text: detail-open ? detail.title : current-game-title;
             }
             if detail-open : Rectangle {
-                x: 24px; y: 90px; height: 104px; width: 332px; background: Theme.bg-canvas; border-radius: 12px;
-                if detail.cover.width > 0 : Image { x: 8px; y: 8px; width: 84px; height: 88px; source: detail.cover; image-fit: contain; }
-                if detail.cover.width == 0 : CoverFallback { x: 8px; y: 8px; width: 84px; height: 88px; title: ""; platform: detail.platform; }
+                x: 24px; y: 80px; height: 100px; width: 352px; background: Theme.bg-canvas; border-radius: 12px;
+                border-width: 1px; border-color: Theme.border-subtle;
+                if detail.cover.width > 0 : Image {
+                    x: 8px; y: 8px; width: 84px; height: 84px; source: detail.cover; image-fit: contain;
+                    image-rendering: detail.cover.width <= 64 ? ImageRendering.pixelated : ImageRendering.smooth;
+                }
+                if detail.cover.width == 0 : CoverFallback {
+                    x: 8px; y: 8px; width: 84px; height: 84px;
+                    title: detail.title; platform: detail.platform; art-color: detail.art-color;
+                }
                 Text {
-                    x: 106px; y: 26px; color: Theme.text-primary;
+                    x: 104px; y: 14px; width: 236px; overflow: elide; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 600;
                     text: detail.last-played-at > 0 ? UiText.relative-time(is-english, now-unix, detail.last-played-at) : UiText.tx(is-english, "Not played yet", "尚未游玩");
                 }
-                Text { x: 106px; y: 57px; color: Theme.text-secondary; text: UiText.tx(is-english, "Manual slots 01 – 03", "手动槽位 01 – 03"); }
+                Text {
+                    x: 104px; y: 42px; width: 236px; overflow: elide;
+                    color: selected-slot-info.exists ? Theme.status-ok : Theme.text-tertiary; font-size: Theme.font-small;
+                    text: selected-slot-info.exists
+                        ? UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + " · " + selected-slot-info.detail
+                        : UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + UiText.tx(is-english, " · Empty", " · 空槽位");
+                }
+                Text {
+                    x: 104px; y: 68px; width: 236px; overflow: elide;
+                    color: detail.bios-missing ? Theme.status-warn : Theme.text-secondary; font-size: Theme.font-meta;
+                    text: detail.bios-missing
+                        ? UiText.tx(is-english, "Required BIOS missing", "缺少必需 BIOS / 固件")
+                        : (detail.has-auto ? UiText.tx(is-english, "Auto save ready", "自动存档就绪") : UiText.tx(is-english, "Total saves: ", "本机存档数: ") + detail.save-count);
+                }
             }
             if pause-open : Text {
-                x: 24px; y: 80px; width: 332px; height: 44px; wrap: word-wrap;
-                color: Theme.status-warn; text: UiText.state-label(is-english, state-message, slot);
+                x: 24px; y: 74px; width: 352px; height: 40px; wrap: word-wrap; font-size: Theme.font-small;
+                color: state-message == "saved" || state-message == "loaded" || state-message == "auto-loaded" ? Theme.status-ok : Theme.status-warn;
+                text: !can-save-state && state-message == ""
+                    ? UiText.tx(is-english, "Save states are unsupported on this platform", "当前平台不支持即时存档")
+                    : state-message == "" && selected-slot-info.exists
+                        ? UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + " · " + selected-slot-info.detail
+                    : UiText.state-label(is-english, state-message, slot);
             }
+
+            // ── 主操作列表（0..5 详情 / 0..8 暂停：索引顺序保持向后兼容） ──
             for item[i] in (detail-open ? [
                 UiText.tx(is-english, "Play / continue", "开始或继续游戏"),
                 UiText.tx(is-english, "Start fresh", "从头开始"),
-                UiText.tx(is-english, "◀   Slot 0", "◀   手动槽位 0") + (slot + 1) + "   ▶",
+                UiText.tx(is-english, "◀   Slot 0", "◀   手动槽位 0") + (slot + 1) + (selected-slot-info.exists ? " ●" : " ○") + "   ▶",
                 UiText.tx(is-english, "Load slot", "读取选中槽位"),
                 detail.favorite ? UiText.tx(is-english, "Remove favorite", "取消收藏") : UiText.tx(is-english, "Favorite", "加入收藏"),
                 UiText.tx(is-english, "Close", "关闭")
             ] : [
                 UiText.tx(is-english, "Resume", "继续游戏"),
-                UiText.tx(is-english, "◀   Slot 0", "◀   手动槽位 0") + (slot + 1) + "   ▶",
+                UiText.tx(is-english, "◀   Slot 0", "◀   手动槽位 0") + (slot + 1) + (selected-slot-info.exists ? " ●" : " ○") + "   ▶",
                 UiText.tx(is-english, "Save slot", "保存到选中槽位"),
                 UiText.tx(is-english, "Load slot", "读取选中槽位"),
                 UiText.tx(is-english, "Restore auto save", "读取自动存档"),
                 UiText.tx(is-english, "Restart", "重启游戏"),
-                UiText.tx(is-english, "Save and exit", "自动存档并退出"),
+                can-save-state ? UiText.tx(is-english, "Save and exit", "自动存档并退出") : UiText.tx(is-english, "Exit game", "退出游戏"),
                 UiText.tx(is-english, "Exit without saving", "放弃存档并退出"),
                 UiText.tx(is-english, "Display & Shaders", "画面与着色器")
             ]) : PillButton {
-                visible: i != 7 || state-message == "exit-error";
+                property <bool> slot-disabled: pause-open && !can-save-state && i >= 1 && i <= 4;
+                visible: (i != 7 || state-message == "exit-error") && !slot-disabled;
                 x: 24px;
-                y: detail-open ? 212px + i * 53px : 132px + (i == 8 && state-message != "exit-error" ? 7 : i) * min(53px, (root.height - 182px) / 9);
-                width: 332px; height: 42px;
+                y: detail-open ? 192px + i * 48px : 118px + (
+                    !can-save-state && i >= 5
+                        ? (i == 8 ? 3 : i - 4)
+                        : (i == 8 && state-message != "exit-error" ? 7 : i)
+                ) * min(48px, (root.height - 234px) / 9);
+                width: 352px; height: 40px;
                 label: item; selected: menu-index == i;
                 clicked => { select-action(i); }
             }
+
+            // ── 详情页扩展工具行（封面/改名/删槽位/显示/文件夹/移除） ──
+            if detail-open && !rename-editing : VerticalLayout {
+                x: 24px; y: parent.height - 134px; width: 352px; height: 84px; spacing: 8px;
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Display", "画面"); clicked => { root.open-game-graphics(); } }
+                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Cover", "换封面"); clicked => { root.pick-custom-cover(); } }
+                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Rename", "改名"); clicked => { rename-draft = detail.title; rename-editing = true; } }
+                }
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Del slot", "删槽位"); clicked => { root.delete-selected-slot(); } }
+                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Folder", "目录"); clicked => { root.open-rom-folder(); } }
+                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Remove", "移出库"); clicked => { root.remove-from-library(); } }
+                }
+            }
+            if detail-open && rename-editing : HorizontalLayout {
+                x: 24px; y: parent.height - 104px; width: 352px; height: 42px; spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1; height: 40px; border-radius: 10px;
+                    background: Theme.bg-input; border-width: 1px; border-color: Theme.focus-ring;
+                    TextInput {
+                        x: 10px; width: parent.width - 20px; height: parent.height;
+                        color: Theme.text-primary; font-size: Theme.font-body; vertical-alignment: center; single-line: true;
+                        text <=> rename-draft;
+                        accepted => { rename-editing = false; root.rename-game-prompt(rename-draft); }
+                    }
+                }
+                PillButton { width: 84px; height: 40px; accent: true; label: UiText.tx(is-english, "Save", "保存"); clicked => { rename-editing = false; root.rename-game-prompt(rename-draft); } }
+            }
+
+            // ── 暂停页快捷扩展工具栏（音量/静音/快进/截图/核心选项/多碟换盘） ──
+            if pause-open : VerticalLayout {
+                x: 24px; y: parent.height - 134px; width: 352px; height: 84px; spacing: 8px;
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    PillButton { horizontal-stretch: 1; height: 36px; label: muted ? UiText.tx(is-english, "Unmute", "取消静音") : UiText.tx(is-english, "Vol ", "音量 ") + volume + "%"; clicked => { root.toggle-mute(); } }
+                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Speed ", "倍速 ") + fast-forward + "×"; clicked => { root.cycle-speed(); } }
+                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Shot", "截图"); clicked => { root.take-screenshot(); } }
+                }
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Core Options", "核心选项"); clicked => { root.open-core-options(); } }
+                    if can-save-state : PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Del slot", "删槽位"); clicked => { root.delete-selected-slot(); } }
+                    if disc-total > 1 : PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Disc ", "换碟 ") + (disc-index + 1) + "/" + disc-total; clicked => { root.cycle-disc(); } }
+                }
+            }
+
             Text {
-                x: 24px; y: parent.height - 42px; color: Theme.text-secondary; font-size: 13px;
-                text: UiText.tx(is-english, "← → Slot    Enter / A Select    Esc / B Back", "← → 槽位    Enter / A 确认    Esc / B 返回");
+                x: 24px; y: parent.height - 38px; color: Theme.text-secondary; font-size: 13px;
+                text: detail-open || can-save-state
+                    ? UiText.tx(is-english, "← → Slot    Enter / A Select    Esc / B Back", "← → 槽位    Enter / A 确认    Esc / B 返回")
+                    : UiText.tx(is-english, "↑ ↓ Move    Enter / A Select    Esc / B Back", "↑ ↓ 选择    Enter / A 确认    Esc / B 返回");
             }
         }
     }
@@ -88,7 +200,10 @@ export component DetailPauseOverlay inherits Rectangle {
     if pending-action >= 0 : Rectangle {
         background: Theme.scrim; TouchArea {}
         Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
             width: 470px; height: 176px; border-radius: 18px; background: Theme.bg-surface;
+            border-width: 1px; border-color: Theme.border-subtle;
             Text {
                 x: 24px; y: 32px; width: 422px; wrap: word-wrap; color: Theme.text-primary;
                 text: pending-action == 2
@@ -97,8 +212,18 @@ export component DetailPauseOverlay inherits Rectangle {
                     : pending-action == 5 ? UiText.tx(is-english, "Discard progress and restart?", "放弃当前进度并重启？")
                     : UiText.tx(is-english, "Replace current progress with this save?", "用所选存档替换当前进度？");
             }
-            PillButton { x: 24px; y: 104px; width: 194px; label: UiText.tx(is-english, "Cancel (Esc)", "取消 (Esc)"); clicked => { pending-action = -1; } }
-            PillButton { x: 248px; y: 104px; width: 194px; accent: true; label: UiText.tx(is-english, "Confirm (Enter)", "确认 (Enter)"); clicked => { confirm-action(); } }
+            PillButton {
+                x: 24px; y: 104px; width: 194px;
+                label: UiText.tx(is-english, "Cancel (Esc)", "取消 (Esc)");
+                focused: confirm-focus == 0;
+                clicked => { pending-action = -1; }
+            }
+            PillButton {
+                x: 248px; y: 104px; width: 194px; accent: true;
+                label: UiText.tx(is-english, "Confirm (Enter)", "确认 (Enter)");
+                focused: confirm-focus == 1;
+                clicked => { confirm-action(); }
+            }
         }
     }
 }

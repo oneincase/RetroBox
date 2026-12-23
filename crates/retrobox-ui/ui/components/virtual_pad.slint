@@ -1,0 +1,76 @@
+import { Theme } from "../theme.slint";
+
+component VirtualPadButton inherits Rectangle {
+    in property <string> label;
+    in property <int> bit;
+    in property <float> pad-opacity: 0.75;
+    in property <bool> circular: true;
+    callback button-event(int, bool);
+
+    width: 48px; height: 48px;
+    border-radius: circular ? self.width / 2 : 10px;
+    background: ta.pressed ? #FF455E99 : #101A2C99;
+    border-width: 1.5px;
+    border-color: ta.pressed ? Theme.focus-ring : #FFFFFF44;
+    opacity: root.pad-opacity;
+
+    Text {
+        text: root.label;
+        color: Theme.text-primary; font-size: 14px; font-weight: 800;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    ta := TouchArea {
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down {
+                root.button-event(root.bit, true);
+            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                root.button-event(root.bit, false);
+            }
+        }
+    }
+}
+
+export component VirtualPad inherits Rectangle {
+    in property <float> pad-opacity: 0.75;
+    callback button-event(int, bool);
+
+    background: transparent;
+
+    // 肩键 L / R
+    VirtualPadButton {
+        x: 24px; y: 56px; width: 82px; height: 44px; circular: false;
+        label: "L"; bit: 10; pad-opacity: root.pad-opacity;
+        button-event(b, d) => { root.button-event(b, d); }
+    }
+    VirtualPadButton {
+        x: parent.width - 106px; y: 56px; width: 82px; height: 44px; circular: false;
+        label: "R"; bit: 11; pad-opacity: root.pad-opacity;
+        button-event(b, d) => { root.button-event(b, d); }
+    }
+
+    // 左侧十字方向键（≥44px 热区）
+    Rectangle {
+        x: 24px; y: parent.height - 196px; width: 156px; height: 156px;
+        VirtualPadButton { x: 54px; y: 0px; circular: false; label: "▲"; bit: 4; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+        VirtualPadButton { x: 54px; y: 108px; circular: false; label: "▼"; bit: 5; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+        VirtualPadButton { x: 0px; y: 54px; circular: false; label: "◀"; bit: 6; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+        VirtualPadButton { x: 108px; y: 54px; circular: false; label: "▶"; bit: 7; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+    }
+
+    // 右侧动作键 ABXY
+    Rectangle {
+        x: parent.width - 180px; y: parent.height - 196px; width: 156px; height: 156px;
+        VirtualPadButton { x: 54px; y: 0px; label: "Y"; bit: 1; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+        VirtualPadButton { x: 54px; y: 108px; label: "A"; bit: 8; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+        VirtualPadButton { x: 0px; y: 54px; label: "X"; bit: 9; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+        VirtualPadButton { x: 108px; y: 54px; label: "B"; bit: 0; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+    }
+
+    // 底部 Select / Start
+    HorizontalLayout {
+        x: (parent.width - self.width) / 2; y: parent.height - 62px;
+        width: 196px; height: 44px; spacing: 24px;
+        VirtualPadButton { width: 86px; height: 44px; circular: false; label: "SELECT"; bit: 2; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+        VirtualPadButton { width: 86px; height: 44px; circular: false; label: "START"; bit: 3; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+    }
+}

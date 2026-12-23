@@ -1,8 +1,12 @@
 import { Theme } from "theme.slint";
+export { Theme }
 import { Icon } from "components/icon.slint";
 import { KeyCap } from "components/key_cap.slint";
 import { HeaderPill } from "components/header_pill.slint";
-import { LibraryGame, LibraryGameRow, PlatformChip, PlatformCard, BiosFileInfo } from "models.slint";
+import {
+    LibraryGame, LibraryGameRow, PlatformChip, PlatformCard, BiosFileInfo,
+    SaveSlotInfo, CoreOptionItem, SyncBackupItem, RomFolderItem, KeyBindingItem
+} from "models.slint";
 import { UiText } from "state/helpers.slint";
 import { HomePage } from "pages/home_page.slint";
 import { LibraryPage } from "pages/library_page.slint";
@@ -12,18 +16,23 @@ import { DrawerOverlay } from "pages/drawer_overlay.slint";
 import { DetailPauseOverlay } from "pages/detail_pause_overlay.slint";
 import { GfxOverlay } from "pages/gfx_overlay.slint";
 import { SyncOverlays } from "pages/sync_overlays.slint";
+import { ExitConfirmOverlay } from "pages/exit_confirm_overlay.slint";
+import { CoreOptionsOverlay } from "pages/core_options_overlay.slint";
+import { AboutOverlay } from "pages/about_overlay.slint";
 
 export component AppWindow inherits Window {
     preferred-width: 1280px;
     preferred-height: 720px;
-    min-width: 1000px;
-    min-height: 620px;
+    min-width: 760px;
+    min-height: 480px;
+    no-frame: true;
+    resize-border-width: root.maximized || root.full-screen ? 0px : 6px;
+    background: transparent;
     changed width => { root.grid-rechunk(self.width / 1px); }
     changed height => {
         if (current-page == "library" || current-page == "favorites") && ui-zone == 2 { follow-grid(); }
     }
     title: "RetroBox";
-    background: Theme.bg-canvas;
     forward-focus: keyboard-focus;
 
     // ── 数据与状态（Rust 绑定契约） ──
@@ -33,12 +42,14 @@ export component AppWindow inherits Window {
     in property <string> perf-text: "";
     in-out property <bool> pause-open: false;
     in-out property <string> sync-status: "idle";
+    in-out property <int> conflict-focus: 0;
     in-out property <int> slot: 0;
     in-out property <string> state-message;
     in-out property <string> pairing-status: "unpaired";
     in property <string> local-address;
     in-out property <bool> manual-open;
     in-out property <string> pairing-code: "------";
+    in-out property <int> pairing-seconds-left: 0;
     in-out property <image> game-frame;
     in-out property <bool> gfx-open;
     in-out property <bool> gfx-original;
@@ -71,16 +82,17 @@ export component AppWindow inherits Window {
     in property <int> bios-total;
     in-out property <string> current-game-title: "";
     in-out property <string> current-game-platform: "";
+    in-out property <bool> current-can-save-state: true;
     in-out property <string> library-query: "";
     in-out property <[LibraryGame]> library-games: [];
     in-out property <[LibraryGameRow]> grid-window-rows: [];
     in property <int> grid-total-rows: 0;
     in-out property <int> grid-cols: 5;
     private property <length> gutter: root.width / 24;
-    private property <length> header-h: Math.min(112px, root.height * 0.132);
-    private property <length> footer-h: Math.min(64px, root.height * 0.074);
-    private property <length> filter-h: current-page == "library" ? 76px : 10px;
-    out property <length> grid-step: Math.max(196px, Math.min(320px, (root.height - header-h - footer-h - filter-h) / 2));
+    private property <length> header-h: 64px;
+    private property <length> footer-h: 52px;
+    private property <length> filter-h: current-page == "library" ? (show-search ? 114px : 76px) : 10px;
+    out property <length> grid-step: Math.max(196px, Math.min(320px, (root.height - header-h - footer-h - (current-page == "library" ? 76px : 10px)) / 2));
     private property <length> cell-w: (root.width - 2 * gutter + 20px) / grid-cols;
     private property <int> selected-recent: Math.min(hero-index, Math.max(0, recent-games.length - 1));
     private property <bool> show-search: current-page == "library" && (text-edit-active || library-query != "");
@@ -97,29 +109,121 @@ export component AppWindow inherits Window {
     in-out property <string> library-platform: "all";
     in-out property <bool> library-favorites-only: false;
     in property <bool> scan-active: false;
-    in property <string> cover-mode: "off";
+    in property <string> cover-mode: "auto";
+    in-out property <string> metadata-url: "";
+    in-out property <string> metadata-token: "";
+    in-out property <[RomFolderItem]> rom-folders: [];
     in-out property <string> load-error: "";
     in property <int> scan-done: 0;
     in property <int> scan-total: 0;
     in property <bool> gamepad-connected: false;
+    in property <string> gamepad-name: "";
     in property <int> now-unix: 0;
     in property <string> clock-text: "";
+
+    // ── P1–P3：音频/HUD/核心选项/多碟/按键/WebDAV 扩展状态 ──
+    in-out property <bool> reduce-motion: false;
+    changed reduce-motion => { Theme.reduce-motion = self.reduce-motion; }
+    in-out property <bool> audio-muted: false;
+    in-out property <int> audio-volume: 100;
+    in-out property <int> fast-forward: 1;
+    in-out property <int> disc-index: 0;
+    in-out property <int> disc-total: 0;
+    in-out property <bool> touch-controls: false;
+    in-out property <int> touch-opacity: 75;
+    in-out property <[SaveSlotInfo]> save-slots: [];
+    in-out property <bool> core-options-open: false;
+    in-out property <[CoreOptionItem]> core-options: [];
+    in-out property <int> core-options-index: 0;
+    in-out property <bool> about-open: false;
+    in-out property <string> sync-mode: "local";
+    in-out property <string> local-sync-dir: "";
+    in-out property <string> webdav-url: "";
+    in-out property <string> webdav-user: "";
+    in-out property <string> webdav-password: "";
+    in-out property <string> sync-passphrase: "";
+    in-out property <string> batch-sync-summary: "";
+    in-out property <[SyncBackupItem]> sync-backups: [];
+    in-out property <int> bios-filter-mode: 0;
+    in-out property <string> key-prompt-style: "auto";
+    in-out property <int> analog-deadzone: 35;
+    in-out property <bool> rumble-enabled: true;
+    in-out property <[KeyBindingItem]> key-bindings: [];
+    in-out property <string> capturing-action: "";
+
+    callback virtual-input(int, bool);
+    callback toggle-reduce-motion();
+    callback toggle-mute();
+    callback step-volume(int);
+    callback cycle-speed();
+    callback take-screenshot();
+    callback cycle-disc();
+    callback inspect-slots-for(string);
+    callback delete-selected-slot();
+    callback open-core-options();
+    callback step-core-option(string, int);
+    callback reset-core-options();
+    callback open-game-graphics();
+    callback pick-custom-cover();
+    callback rename-game-prompt(string);
+    callback open-rom-folder();
+    callback remove-from-library();
+    callback cycle-cover-mode(int);
+    callback apply-metadata-config(string, string);
+    callback fetch-missing-covers();
+    callback clean-library();
+    callback rescan-rom-folder(string);
+    callback remove-rom-folder(string);
+    callback toggle-sync-mode();
+    callback choose-local-sync-dir();
+    callback save-webdav-config(string, string, string, string);
+    callback test-webdav();
+    callback sync-all-saves();
+    callback restore-backup(string);
+    callback rotate-pairing-key();
+    callback unpair-device();
+    callback open-bios-folder();
+    callback cycle-bios-filter(int);
+    callback cycle-prompt-style(int);
+    callback step-deadzone(int);
+    callback toggle-rumble();
+    callback toggle-touch-controls();
+    callback step-touch-opacity(int);
+    callback reset-key-bindings();
+    callback start-key-capture(string);
+    callback capture-key(string);
+    callback reset-all-display();
+
+    // ── 窗口退出确认状态 ──
+    in-out property <bool> app-exit-confirm-open: false;
+    in-out property <bool> app-exit-has-game: false;
+    in-out property <bool> app-exit-can-save: false;
+    in-out property <bool> app-exit-save-failed: false;
+    in-out property <int> app-exit-focus: 1;
+    callback request-app-exit();
+    callback confirm-app-exit(bool);
+    callback cancel-app-exit();
 
     // ── UI 焦点引擎状态 ──
     in-out property <int> ui-zone: 1;
     in-out property <int> ui-index: 0;
     in-out property <int> settings-category: 0;
     in-out property <bool> drawer-open: false;
+    in-out property <int> drawer-return-zone: 1;
+    in-out property <int> drawer-return-index: 0;
     in-out property <bool> text-edit-active: false;
     in-out property <string> pairing-host: "";
     in-out property <string> pairing-pin: "";
+    in-out property <int> pairing-focus-request: -1;
     in-out property <bool> library-loading: false;
+    property <length> menu-offset: detail-open || pause-open ? 0px : 64px;
+    animate menu-offset { duration: Theme.anim-normal; easing: ease-out; }
 
     callback navigate(string);
     callback toggle-language;
     callback toggle-perf;
     in-out property <bool> busy;
-    in-out property <bool> recent-sort;
+    in-out property <int> sort-mode: 0;
     in-out property <int> hero-index;
     in-out property <int> grid-index;
     in-out property <int> other-grid-index;
@@ -131,6 +235,7 @@ export component AppWindow inherits Window {
     in-out property <bool> detail-open;
     in-out property <LibraryGame> detail;
     in-out property <int> pending-action: -1;
+    in-out property <int> confirm-focus: 1;
     in-out property <string> toast;
     in-out property <string> return-page: "home";
     in-out property <bool> pad-input;
@@ -141,9 +246,23 @@ export component AppWindow inherits Window {
     function open-detail(game: LibraryGame) {
         focus-home();
         detail = game; menu-index = 0; detail-open = true;
+        inspect-slots-for(game.game-id);
+    }
+    function open-settings-at(cat: int) {
+        if current-page != "settings" { before-settings = current-page; }
+        focus-home();
+        settings-category = cat;
+        navigate("settings");
+        ui-zone = 1; ui-index = cat;
+    }
+    function close-drawer-restore() {
+        drawer-open = false;
+        ui-zone = drawer-return-zone;
+        ui-index = drawer-return-index;
     }
     function select-action(n: int) {
         if busy { return; }
+        if pause-open && !current-can-save-state && n >= 1 && n <= 4 { return; }
         menu-index = n;
         if detail-open {
             if n == 0 { start-game(detail.game-id, 99); }
@@ -155,8 +274,8 @@ export component AppWindow inherits Window {
         } else if pause-open {
             if n == 0 { toggle-pause(); }
             if n == 1 { slot = Math.mod(slot + 1, 3); }
-            if n == 2 || n == 3 || n == 4 || n == 5 || n == 7 { pending-action = n; }
-            if n == 6 { exit-game(false); }
+            if n == 2 || n == 3 || n == 4 || n == 5 || n == 7 { confirm-focus = 1; pending-action = n; }
+            if n == 6 { exit-game(!current-can-save-state); }
             if n == 8 { open-graphics(); }
         }
     }
@@ -168,7 +287,8 @@ export component AppWindow inherits Window {
         if n == 5 { restart-game(); }
         if n == 7 { exit-game(true); }
     }
-    changed pause-open => { menu-index = 0; pending-action = -1; clear-controls(); }
+    changed pause-open => { menu-index = 0; pending-action = -1; confirm-focus = 1; clear-controls(); }
+    changed sync-status => { if sync-status == "conflict" { conflict-focus = 0; } }
     public function follow-grid() {
         grid-index = ui-index;
         let row = Math.floor(ui-index / grid-cols);
@@ -214,10 +334,10 @@ export component AppWindow inherits Window {
     // ── 焦点引擎：分区计数与移动 ──
     pure function zone-count(zone: int) -> int {
         if (drawer-open) { return zone == 0 ? 5 : 0; }
-        if (zone == 0) { return 4; }
+        if (zone == 0) { return current-page == "settings" ? 1 : 7; }
         if (current-page == "home") {
             return zone == 1 ? recent-games.length
-                : zone == 2 ? 1
+                : zone == 2 ? 2
                 : zone == 3 ? platform-cards.length : 0;
         }
         if (current-page == "library") {
@@ -234,12 +354,13 @@ export component AppWindow inherits Window {
         return 0;
     }
     pure function detail-focus-count() -> int {
-        if (settings-category == 0) { return 2; }
-        if (settings-category == 1) { return 2; }
-        if (settings-category == 2) { return 1; }
-        if (settings-category == 3) { return 2; }
-        if (settings-category == 4) { return 1; }
-        return 1;
+        if (settings-category == 0) { return 6; }
+        if (settings-category == 1) { return 5 + rom-folders.length; }
+        if (settings-category == 2) { return 4 + sync-backups.length; }
+        if (settings-category == 3) { return manual-open ? 7 : 4; }
+        if (settings-category == 4) { return 3 + bios-files.length; }
+        if (settings-category == 5) { return 7 + key-bindings.length; }
+        return 2;
     }
 
     function focus-home() { keyboard-focus.focus(); text-edit-active = false; }
@@ -267,8 +388,14 @@ export component AppWindow inherits Window {
         key-pressed(event) => {
             pad-input = false;
             if busy { return accept; }
-            if gfx-open && event.text == Key.X { gfx-original = true; return accept; }
-            if current-page == "playing" && !pause-open {
+            if capturing-action != "" {
+                if !event.repeat {
+                    if event.text == Key.Escape { capturing-action = ""; }
+                    else { capture-key(event.text); }
+                }
+                return accept;
+            }
+            if current-page == "playing" && !pause-open && !gfx-open && !core-options-open && !app-exit-confirm-open {
                 if !event.repeat {
                     if event.text == Key.Escape { toggle-pause(); }
                     else { keyboard-input(game-key(event.text), true); }
@@ -279,13 +406,51 @@ export component AppWindow inherits Window {
             accept
         }
         key-released(event) => {
-            if gfx-open && event.text == Key.X { gfx-original = false; return accept; }
-            if current-page == "playing" && !pause-open { keyboard-input(game-key(event.text), false); }
+            if current-page == "playing" && !pause-open && !gfx-open && !core-options-open && !app-exit-confirm-open { keyboard-input(game-key(event.text), false); }
             accept
         }
     }
     function nav(action: string) {
-        if busy || sync-status == "syncing" || sync-status == "conflict" { return; }
+        if busy { return; }
+        if about-open {
+            if action == "back" || action == "menu" || action == "confirm" { about-open = false; }
+            return;
+        }
+        if core-options-open {
+            if action == "back" || action == "menu" { core-options-open = false; }
+            else if action == "up" { core-options-index = Math.max(0, core-options-index - 1); }
+            else if action == "down" { core-options-index = Math.min(Math.max(0, core-options.length - 1), core-options-index + 1); }
+            else if (action == "left" || action == "right") && core-options-index < core-options.length {
+                step-core-option(core-options[core-options-index].key, action == "left" ? -1 : 1);
+            } else if action == "secondary" {
+                reset-core-options();
+            }
+            return;
+        }
+        if app-exit-confirm-open {
+            let max-opt = app-exit-has-game && app-exit-can-save && !app-exit-save-failed ? 2 : 1;
+            if action == "back" || action == "menu" { cancel-app-exit(); }
+            else if action == "left" || action == "up" { app-exit-focus = Math.max(0, app-exit-focus - 1); }
+            else if action == "right" || action == "down" { app-exit-focus = Math.min(max-opt, app-exit-focus + 1); }
+            else if action == "confirm" {
+                if app-exit-focus == 0 { cancel-app-exit(); }
+                else if max-opt == 2 && app-exit-focus == 2 { confirm-app-exit(true); }
+                else { confirm-app-exit(false); }
+            }
+            return;
+        }
+        if sync-status == "syncing" { return; }
+        if sync-status == "conflict" {
+            if action == "left" || action == "up" { conflict-focus = Math.mod(conflict-focus + 2, 3); }
+            else if action == "right" || action == "down" { conflict-focus = Math.mod(conflict-focus + 1, 3); }
+            else if action == "back" { sync-status = "idle"; }
+            else if action == "confirm" {
+                if conflict-focus == 0 { resolve-conflict("local"); }
+                else if conflict-focus == 1 { resolve-conflict("remote"); }
+                else { sync-status = "idle"; }
+            }
+            return;
+        }
         if gfx-open {
             if action == "back" || action == "menu" { graphics(12,0); }
             else if action == "confirm" { graphics(11,0); }
@@ -297,17 +462,36 @@ export component AppWindow inherits Window {
         }
         if pending-action >= 0 {
             if action == "back" { pending-action = -1; }
-            else if action == "confirm" { confirm-action(); }
+            else if action == "left" || action == "right" { confirm-focus = 1 - confirm-focus; }
+            else if action == "confirm" {
+                if confirm-focus == 1 { confirm-action(); } else { pending-action = -1; }
+            }
             return;
         }
         if pause-open || detail-open {
             if action == "back" || action == "menu" {
                 if pause-open { toggle-pause(); } else { detail-open = false; }
-            } else if action == "up" { menu-index = menu-index == 8 && state-message != "exit-error" ? 6 : Math.max(0, menu-index - 1); }
-            else if action == "down" { menu-index = menu-index == 6 && state-message != "exit-error" ? 8 : Math.min(detail-open ? 5 : 8, menu-index + 1); }
-            else if action == "left" || action == "right" {
-                slot = Math.mod(slot + (action == "left" ? 2 : 1), 3);
-                menu-index = detail-open ? 2 : 1;
+            } else if action == "up" {
+                if pause-open && !current-can-save-state {
+                    menu-index = menu-index == 8 && state-message != "exit-error" ? 6
+                        : menu-index == 5 ? 0
+                        : Math.max(0, menu-index - 1);
+                } else {
+                    menu-index = menu-index == 8 && state-message != "exit-error" ? 6 : Math.max(0, menu-index - 1);
+                }
+            } else if action == "down" {
+                if pause-open && !current-can-save-state {
+                    menu-index = menu-index == 0 ? 5
+                        : menu-index == 6 && state-message != "exit-error" ? 8
+                        : Math.min(8, menu-index + 1);
+                } else {
+                    menu-index = menu-index == 6 && state-message != "exit-error" ? 8 : Math.min(detail-open ? 5 : 8, menu-index + 1);
+                }
+            } else if action == "left" || action == "right" {
+                if detail-open || current-can-save-state {
+                    slot = Math.mod(slot + (action == "left" ? 2 : 1), 3);
+                    menu-index = detail-open ? 2 : 1;
+                }
             } else if action == "confirm" { select-action(menu-index); }
             return;
         }
@@ -315,12 +499,18 @@ export component AppWindow inherits Window {
         if (text-edit-active && action != "back" && action != "menu") { return; }
         if (action == "menu") {
             focus-home();
-            drawer-open = !drawer-open;
-            ui-zone = 0; ui-index = 0;
+            if drawer-open {
+                close-drawer-restore();
+            } else {
+                drawer-return-zone = ui-zone;
+                drawer-return-index = ui-index;
+                drawer-open = true;
+                ui-zone = 0; ui-index = 0;
+            }
             return;
         }
         if (drawer-open) {
-            if (action == "back") { drawer-open = false; ui-index = 0; }
+            if (action == "back") { close-drawer-restore(); }
             else if (action == "up") { ui-index = Math.max(0, ui-index - 1); }
             else if (action == "down") { ui-index = Math.min(4, ui-index + 1); }
             else if (action == "confirm") { drawer-activate(ui-index); }
@@ -359,14 +549,33 @@ export component AppWindow inherits Window {
             if action == "secondary" && ui-zone == 1 { sort-library(); return; }
         }
         if current-page == "settings" && ui-zone > 0 {
-            if action == "back" && settings-category == 3 && manual-open { manual-open = false; focus-home(); return; }
+            if action == "back" && settings-category == 3 && manual-open { manual-open = false; ui-index = 1; focus-home(); return; }
             if action == "secondary" && ui-zone == 1 { settings-secondary(0); return; }
-            if action == "back" || action == "left" {
-                if ui-zone == 2 { ui-zone = 1; ui-index = settings-category; return; }
+            if action == "back" || (action == "left" && ui-zone == 2 && (settings-category != 3 || ui-index <= 1)
+                && !(settings-category == 0 && ui-index == 3)
+                && !(settings-category == 1 && ui-index == 2)
+                && !(settings-category == 4 && ui-index == 2)
+                && !(settings-category == 5 && (ui-index == 1 || ui-index == 2 || ui-index == 5))) {
+                ui-zone = 1; ui-index = settings-category; return;
+            }
+            if ui-zone == 2 && (action == "left" || action == "right") {
+                let d = action == "left" ? -1 : 1;
+                if settings-category == 0 && ui-index == 3 { step-volume(d * 10); return; }
+                if settings-category == 1 && ui-index == 2 { cycle-cover-mode(d); return; }
+                if settings-category == 4 && ui-index == 2 { cycle-bios-filter(d); return; }
+                if settings-category == 5 && ui-index == 1 { cycle-prompt-style(d); return; }
+                if settings-category == 5 && ui-index == 2 { step-deadzone(d * 5); return; }
+                if settings-category == 5 && ui-index == 5 { step-touch-opacity(d * 10); return; }
+            }
+            if action == "left" && ui-zone == 2 && settings-category == 3 && manual-open && ui-index >= 2 && ui-index <= 4 {
+                ui-index = Math.max(2, ui-index - 1); return;
+            }
+            if action == "right" && ui-zone == 2 && settings-category == 3 && manual-open && ui-index >= 2 && ui-index <= 4 {
+                ui-index = Math.min(4, ui-index + 1); return;
             }
             if action == "right" && ui-zone == 1 { activate(1, ui-index); return; }
             if action == "up" && ui-index > 0 { ui-index -= 1; return; }
-            if action == "up" && ui-zone == 1 { return; }
+            if action == "up" && ui-zone == 1 { ui-zone = 0; ui-index = 0; return; }
             if action == "down" { ui-index = Math.min(zone-count(ui-zone) - 1, ui-index + 1); return; }
         }
         if current-page == "home" && (action == "up" || action == "down") {
@@ -434,7 +643,12 @@ export component AppWindow inherits Window {
     function activate(zone: int, index: int) {
         if (drawer-open) { drawer-activate(index); return; }
         if (zone == 0) {
-            navigate(index == 0 ? "home" : index == 1 ? "library" : index == 2 ? "favorites" : "settings");
+            if current-page == "settings" { navigate(before-settings); return; }
+            if index <= 2 { navigate(index == 0 ? "home" : index == 1 ? "library" : "favorites"); }
+            else if index == 3 { search-now(); }
+            else if index == 4 { open-settings-at(2); }
+            else if index == 5 { open-settings-at(5); }
+            else { open-settings-at(0); }
             return;
         }
         if (current-page == "home" && zone == 1) {
@@ -482,28 +696,62 @@ export component AppWindow inherits Window {
         }
     }
     function settings-activate(index: int) {
-        if settings-category == 6 { open-graphics(); return; }
-        if (settings-category == 0 && index == 0) { toggle-language(); }
-        else if (settings-category == 0 && index == 1) { toggle-perf(); }
-        else if (settings-category == 1 && index == 0) { scan-library(); }
-        else if (settings-category == 1 && index == 1) { choose-rom(); }
-        else if (settings-category == 2 && index == 0) { sync-now(); }
-        else if (settings-category == 3 && index == 0) { if pairing-status == "waiting" { cancel-pairing(); } else { create-pairing(); } }
-        else if (settings-category == 3 && index == 1) {
-            if !manual-open { manual-open = true; }
-            else if pairing-host != "" && pairing-pin != "" { accept-pairing(pairing-host, pairing-pin); }
+        if settings-category == 6 {
+            if index == 1 { reset-all-display(); } else { open-graphics(); }
+            return;
         }
-        else if (settings-category == 4 && index == 0) { choose-bios(); }
+        if settings-category == 0 {
+            if index == 0 { toggle-language(); }
+            else if index == 1 { toggle-perf(); }
+            else if index == 2 { toggle-reduce-motion(); }
+            else if index == 3 { step-volume(10); }
+            else if index == 4 { toggle-mute(); }
+            else if index == 5 { about-open = true; }
+        } else if settings-category == 1 {
+            if index == 0 { scan-library(); }
+            else if index == 1 { choose-rom(); }
+            else if index == 2 { cycle-cover-mode(1); }
+            else if index == 3 { fetch-missing-covers(); }
+            else if index == 4 { clean-library(); }
+            else if index >= 5 && index - 5 < rom-folders.length { rescan-rom-folder(rom-folders[index - 5].path); }
+        } else if settings-category == 2 {
+            if index == 0 { toggle-sync-mode(); }
+            else if index == 1 { choose-local-sync-dir(); }
+            else if index == 2 { sync-all-saves(); }
+            else if index == 3 { sync-now(); }
+            else if index >= 4 && index - 4 < sync-backups.length { restore-backup(sync-backups[index - 4].file-name); }
+        } else if settings-category == 3 {
+            if index == 0 { if pairing-status == "waiting" { cancel-pairing(); } else { create-pairing(); } }
+            else if index == 1 { manual-open = !manual-open; }
+            else if index == 2 { pairing-focus-request = 0; }
+            else if index == 3 { pairing-focus-request = 1; }
+            else if index == 4 { accept-pairing(pairing-host, pairing-pin); }
+            else if (manual-open && index == 5) || (!manual-open && index == 2) { rotate-pairing-key(); }
+            else if (manual-open && index == 6) || (!manual-open && index == 3) { unpair-device(); }
+        } else if settings-category == 4 {
+            if index == 0 { choose-bios(); }
+            else if index == 1 { open-bios-folder(); }
+            else if index == 2 { cycle-bios-filter(1); }
+        } else if settings-category == 5 {
+            if index == 1 { cycle-prompt-style(1); }
+            else if index == 2 { step-deadzone(5); }
+            else if index == 3 { toggle-rumble(); }
+            else if index == 4 { toggle-touch-controls(); }
+            else if index == 5 { step-touch-opacity(10); }
+            else if index == 6 { reset-key-bindings(); }
+            else if index >= 7 && index - 7 < key-bindings.length { start-key-capture(key-bindings[index - 7].action); }
+        }
     }
     function settings-secondary(index: int) {
         if (settings-category == 3) { if pairing-status == "waiting" { cancel-pairing(); } else { create-pairing(); } }
     }
     function drawer-activate(index: int) {
-        drawer-open = false;
+        close-drawer-restore();
         if (index == 0) { scan-library(); }
         else if (index == 1) { choose-rom(); }
         else if (index == 2) { toggle-language(); }
-        else if (index == 3) { navigate("settings"); ui-zone = 1; ui-index = 0; }
+        else if (index == 3) { open-settings-at(0); }
+        else if (index == 4) { about-open = true; }
     }
 
     changed settings-category => { manual-open = false; focus-home(); }
@@ -534,256 +782,434 @@ export component AppWindow inherits Window {
         return "";
     }
 
-    // ─────────── 布局：顶部导航 + 内容 + 底部提示 ───────────
-
-    if current-page != "playing" : Rectangle {
-        background: @linear-gradient(145deg, #0F1D31, #365D77 42%, #0A101E 85%);
-        if background-art.width > 0 : Image {
-            source: background-art;
-            width: parent.width; height: parent.height; image-fit: cover; opacity: 0.78;
-        }
-        Rectangle { background: @linear-gradient(90deg, #080F1DB3, #1C48643D 48%, #080C17A8); }
-        Rectangle { background: @linear-gradient(180deg, #0B142595, #25577555 24%, #10263B6B 44%, #090C17E0 76%, #090B14); }
-    }
-
-    if current-page != "playing" : Rectangle {
-        x: gutter; y: 0; width: root.width - 2 * gutter; height: header-h;
-        if current-page != "settings" : HorizontalLayout {
-            x: 0; y: (parent.height - 36px)/2; height: 36px; alignment: start; spacing: 9px;
-            Icon { name: "logo"; width: 34px; height: 34px; }
-            Text { text: "RETROBOX"; color: white; font-size: 22px; font-weight: 900; letter-spacing: 1px; vertical-alignment: center; }
-        }
-        if current-page == "settings" : Rectangle {
-            x: 0; width: 260px;
-            Icon { name: "back"; x: 0; ink: Theme.text-secondary; }
-            Text { x: 42px; text: tx("Settings", "设置"); font-size: 26px; color: white; font-weight: 800; vertical-alignment: center; }
-            Rectangle { x: is-english ? 164px : 110px; width: 100px; height: 24px; border-radius: 6px; background: Theme.glass; border-width: 1px; border-color: Theme.border-subtle;
-                Text { text: "RETROBOX"; color: Theme.text-secondary; font-size: 12px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            TouchArea { mouse-cursor: pointer; clicked => { navigate(before-settings); } }
-        }
-        if current-page != "settings" : Rectangle {
-            width: 240px; height: 42px; border-radius: 24px; background: #08142599;
-            KeyCap { x: -44px; label: "LB"; }
-            KeyCap { x: parent.width + 16px; label: "RB"; }
-            for tab[i] in [{id:"home", label:tx("Home","首页")}, {id:"library", label:tx("Library","游戏库")}, {id:"favorites", label:tx("Favorites","收藏")}] : HeaderPill {
-                x: 3px + i * 78px; y: 3px; width: 78px; label: tab.label;
-                active: current-page == tab.id; focused: ui-zone == 0 && !drawer-open && ui-index == i;
-                clicked => { focus-home(); navigate(tab.id); }
-            }
-        }
-        HorizontalLayout {
-            x: parent.width - self.width; width: self.preferred-width; height: 36px; spacing: 16px;
-            y: (parent.height - self.height) / 2;
-            if scan-active : Text { text: scan-done + "/" + scan-total; height: 36px; color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
-            Rectangle { width: 26px; height: 36px;
-                Icon { name: "search"; y: (parent.height - self.height) / 2; width: 21px; height: 21px; }
-                TouchArea { mouse-cursor: pointer; clicked => { search-now(); } }
-            }
-            if !scan-active || root.width > 1260px : Rectangle {
-                width: 103px; height: 36px;
-                Rectangle { y: 1px; width: parent.width; height: 34px; border-radius: 18px; background: Theme.glass;
-                    border-width: 1px; border-color: Theme.border-subtle;
-                    Icon { name: "cloud"; x: 9px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; ink: UiText.sync-pill-color(sync-status); }
-                    Text { x: 34px; height: parent.height; text: UiText.sync-pill-text(is-english, sync-status); color: Theme.text-primary; font-size: 13px; font-weight: 650; vertical-alignment: center; }
-                }
-            }
-            if root.width >= 1110px : Rectangle { width: 24px; height: 36px;
-                Icon { name: "pad"; y: (parent.height - self.height) / 2; width: 24px; height: 24px; ink: gamepad-connected ? white : #A0B3C6; }
-            }
-            Rectangle { width: 32px; height: 36px;
-                Rectangle { y: 2px; width: 32px; height: 32px; border-radius: 10px; border-color: white; border-width: ui-zone == 0 && ui-index == 3 ? 2px : 0px;
-                    Icon { name: "gear"; y: (parent.height - self.height) / 2; width: 21px; height: 21px; }
-                    TouchArea { mouse-cursor: pointer; clicked => { if current-page != "settings" { before-settings = current-page; focus-home(); navigate("settings"); } else { navigate(before-settings); } } }
-                }
-            }
-            Text { text: clock-text; height: 36px; color: white; font-size: 18px; vertical-alignment: center; }
-        }
-    }
-    search-shell := Rectangle {
-        visible: show-search && !drawer-open && !detail-open;
-        x: (root.width - self.width)/2; y: header-h + 8px; width: 540px; height: 42px;
-        border-radius: 20px; border-width: 1px; border-color: search-box.has-focus ? Theme.focus-ring : Theme.border-subtle;
-        background: #0B192DD9;
-        if library-query == "" : Text { x: 16px; text: tx("Search games", "搜索游戏"); color: Theme.text-secondary; vertical-alignment: center; }
-        Text { x: parent.width - 80px; text: library-games.length + "   ×"; color: Theme.text-secondary; vertical-alignment: center; }
-        TouchArea { x: parent.width - 88px; width: 88px; mouse-cursor: pointer; clicked => { focus-home(); library-query = ""; search-library(""); } }
-    }
-    search-box := TextInput {
-        visible: search-shell.visible;
-        x: search-shell.x + 16px; y: search-shell.y; width: search-shell.width - 110px; height: 42px;
-        color: Theme.text-primary; vertical-alignment: center; single-line: true; font-size: 15px;
-        key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
-        text <=> root.library-query;
-        changed has-focus => { text-edit-active = self.has-focus; }
-        edited => { root.search-library(self.text); }
-        accepted => { focus-home(); ui-zone = 2; ui-index = 0; }
-    }
-
-    // ── 内容区 ──
+    // ─────────── 无边框圆角主壳层 ───────────
     Rectangle {
-        x: 0; y: current-page == "playing" ? 0px : header-h; width: parent.width; height: current-page == "playing" ? parent.height : parent.height - header-h - footer-h;
-        background: transparent;
+        width: parent.width; height: parent.height;
+        border-radius: root.maximized || root.full-screen ? 0px : 14px;
         clip: true;
+        background: Theme.bg-canvas;
 
-        if current-page == "home" : HomePage {
-            width: parent.width; height: parent.height;
-            is-english: root.is-english; now-unix: root.now-unix; win-width: root.width; gutter: root.gutter;
-            recent-games: root.recent-games; platform-cards: root.platform-cards;
-            selected-recent: root.selected-recent; hero-index <=> root.hero-index;
-            ui-zone <=> root.ui-zone; ui-index <=> root.ui-index;
-            drawer-open: root.drawer-open; library-loading: root.library-loading;
-            scan-active: root.scan-active; library-status: root.library-status;
-            launch-game(id) => { root.launch-library-game(id); }
-            open-detail(g) => { root.open-detail(g); }
-            toggle-favorite(id) => { root.toggle-library-favorite(id); }
-            scan-library => { root.scan-library(); }
-            open-platform(id) => {
-                root.navigate("library");
-                root.library-query = "";
-                root.set-library-platform(id);
-                root.ui-zone = 2; root.ui-index = 0;
+        if current-page != "playing" : Rectangle {
+            background: @linear-gradient(145deg, #0F1D31, #365D77 42%, #0A101E 85%);
+            if background-art.width > 0 : Image {
+                source: background-art;
+                width: parent.width; height: parent.height; image-fit: cover; opacity: 0.78;
+            }
+            Rectangle { background: @linear-gradient(90deg, #080F1DB3, #1C48643D 48%, #080C17A8); }
+            Rectangle { background: @linear-gradient(180deg, #0B142595, #25577555 24%, #10263B6B 44%, #090C17E0 76%, #090B14); }
+        }
+
+        // ── 无菜单栏自定义顶栏（可拖拽 + 双击空白处最大化 + 右上角极简2键） ──
+        if current-page != "playing" : Rectangle {
+            x: 0; y: 0; width: parent.width; height: header-h;
+            WindowMoveArea {
+                width: parent.width; height: parent.height;
+                TouchArea {
+                    double-clicked => { root.maximized = !root.maximized; }
+                }
+            }
+            Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #FFFFFF14; }
+
+            if current-page != "settings" : HorizontalLayout {
+                x: gutter; y: (parent.height - 34px) / 2; height: 34px; alignment: start; spacing: 9px;
+                Icon { name: "logo"; width: 32px; height: 32px; }
+                Text { text: "RETROBOX"; color: white; font-size: 20px; font-weight: 900; letter-spacing: 1px; vertical-alignment: center; }
+            }
+            if current-page == "settings" : Rectangle {
+                x: gutter; y: (parent.height - 38px) / 2; width: settings-hdr.preferred-width + 16px; height: 38px;
+                border-radius: 10px;
+                border-width: ui-zone == 0 ? 2px : 0px;
+                border-color: Theme.focus-ring;
+                background: back-touch.has-hover ? #FFFFFF1A : transparent;
+                settings-hdr := HorizontalLayout {
+                    x: 8px; height: parent.height; spacing: 10px; alignment: start;
+                    Icon { y: (parent.height - self.height) / 2; name: "back"; width: 22px; height: 22px; ink: Theme.text-secondary; }
+                    Text { text: tx("Settings", "设置"); font-size: 22px; color: white; font-weight: 800; vertical-alignment: center; }
+                    Rectangle {
+                        y: (parent.height - self.height) / 2; width: 92px; height: 24px; border-radius: 6px;
+                        background: Theme.glass; border-width: 1px; border-color: Theme.border-subtle;
+                        Text { text: "RETROBOX"; color: Theme.text-secondary; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                back-touch := TouchArea { mouse-cursor: pointer; clicked => { navigate(before-settings); } }
+            }
+
+            if current-page != "settings" : Rectangle {
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                width: 240px; height: 42px; border-radius: 24px; background: #08142599;
+                TouchArea {}
+                KeyCap { x: -44px; y: (parent.height - self.height) / 2; label: UiText.prompt-cap(key-prompt-style, pad-input, "lb"); }
+                KeyCap { x: parent.width + 16px; y: (parent.height - self.height) / 2; label: UiText.prompt-cap(key-prompt-style, pad-input, "rb"); }
+                for tab[i] in [{id:"home", label:tx("Home","首页")}, {id:"library", label:tx("Library","游戏库")}, {id:"favorites", label:tx("Favorites","收藏")}] : HeaderPill {
+                    x: 3px + i * 78px; y: 3px; width: 78px; label: tab.label;
+                    active: current-page == tab.id; focused: ui-zone == 0 && !drawer-open && ui-index == i;
+                    clicked => { focus-home(); navigate(tab.id); }
+                }
+            }
+
+            // 右侧工具状态区 + 分割线 + 右上角极简 2 键（最大化 / 退出）
+            HorizontalLayout {
+                x: parent.width - self.width - 14px;
+                y: (parent.height - 36px) / 2;
+                width: self.preferred-width; height: 36px; spacing: 10px;
+                if scan-active : Text {
+                    text: scan-done + "/" + scan-total; height: 36px;
+                    color: Theme.text-secondary; font-size: 13px; vertical-alignment: center;
+                }
+                if current-page != "settings" : Rectangle {
+                    width: 32px; height: 34px; y: 1px; border-radius: 10px;
+                    border-width: ui-zone == 0 && !drawer-open && ui-index == 3 ? 2px : 0px; border-color: Theme.focus-ring;
+                    background: search-btn.has-hover ? #FFFFFF1F : transparent;
+                    Icon { x: 6px; y: 7px; name: "search"; width: 20px; height: 20px; }
+                    search-btn := TouchArea { mouse-cursor: pointer; clicked => { search-now(); } }
+                }
+                if current-page != "settings" && (!scan-active || root.width > 1220px) : Rectangle {
+                    width: 104px; height: 34px; y: 1px; border-radius: 17px; background: Theme.glass;
+                    border-width: ui-zone == 0 && !drawer-open && ui-index == 4 ? 2px : 1px;
+                    border-color: ui-zone == 0 && !drawer-open && ui-index == 4 ? Theme.focus-ring : Theme.border-subtle;
+                    Icon { name: UiText.sync-cloud-icon(sync-status); x: 9px; y: 7px; width: 20px; height: 20px; ink: UiText.sync-pill-color(sync-status); }
+                    Text { x: 34px; width: parent.width - 42px; overflow: elide; height: parent.height; text: UiText.sync-pill-text(is-english, sync-status); color: Theme.text-primary; font-size: 13px; font-weight: 650; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { open-settings-at(2); } }
+                }
+                if current-page != "settings" && root.width >= 1080px : Rectangle {
+                    width: 32px; height: 34px; y: 1px; border-radius: 10px;
+                    border-width: ui-zone == 0 && !drawer-open && ui-index == 5 ? 2px : 0px; border-color: Theme.focus-ring;
+                    background: pad-btn.has-hover ? #FFFFFF1F : transparent;
+                    Icon { x: 5px; y: 6px; name: "pad"; width: 22px; height: 22px; ink: gamepad-connected ? white : #A0B3C6; }
+                    pad-btn := TouchArea { mouse-cursor: pointer; clicked => { open-settings-at(5); } }
+                }
+                if current-page != "settings" : Rectangle {
+                    width: 32px; height: 34px; y: 1px; border-radius: 10px;
+                    border-width: ui-zone == 0 && !drawer-open && ui-index == 6 ? 2px : 0px; border-color: Theme.focus-ring;
+                    background: gear-btn.has-hover ? #FFFFFF1F : transparent;
+                    Icon { x: 6px; y: 7px; name: "gear"; width: 20px; height: 20px; }
+                    gear-btn := TouchArea { mouse-cursor: pointer; clicked => { open-settings-at(0); } }
+                }
+                Text { text: clock-text; height: 36px; color: white; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                Rectangle { y: 9px; width: 1px; height: 18px; background: Theme.border-subtle; }
+                Rectangle {
+                    width: 34px; height: 34px; y: 1px; border-radius: 10px;
+                    background: max-ctrl.has-hover ? #FFFFFF24 : transparent;
+                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: root.maximized || root.full-screen ? "win-restore" : "win-maximize"; }
+                    max-ctrl := TouchArea { mouse-cursor: pointer; clicked => { root.maximized = !root.maximized; } }
+                }
+                Rectangle {
+                    width: 34px; height: 34px; y: 1px; border-radius: 10px;
+                    background: close-ctrl.has-hover ? #E11D48 : transparent;
+                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "win-close"; }
+                    close-ctrl := TouchArea { mouse-cursor: pointer; clicked => { root.request-app-exit(); } }
+                }
             }
         }
 
-        if current-page == "library" || current-page == "favorites" : LibraryPage {
-            width: parent.width; height: parent.height;
-            current-page: root.current-page; is-english: root.is-english; show-search: root.show-search;
-            gutter: root.gutter; filter-h: root.filter-h; grid-step: root.grid-step; cell-w: root.cell-w;
-            grid-total-rows: root.grid-total-rows; grid-cols: root.grid-cols;
-            grid-content-y <=> root.grid-content-y; grid-index <=> root.grid-index;
-            ui-zone <=> root.ui-zone; ui-index <=> root.ui-index; chip-index: root.chip-index;
-            library-platform: root.library-platform; library-query: root.library-query;
-            recent-sort: root.recent-sort; library-loading: root.library-loading;
-            platform-chips: root.platform-chips; library-games: root.library-games;
-            grid-window-rows: root.grid-window-rows;
-            grid-viewport-changed(y) => { root.grid-viewport-changed(y); }
-            set-library-platform(p) => { root.set-library-platform(p); }
-            sort-library => { root.sort-library(); }
-            launch-game(id) => { root.launch-library-game(id); }
-            open-detail(g) => { root.open-detail(g); }
-            toggle-favorite(id) => { root.toggle-library-favorite(id); }
-            browse-library => { root.navigate("library"); }
-            clear-filter => { root.clear-filter(); }
-            scan-library => { root.scan-library(); }
+        search-shell := Rectangle {
+            visible: show-search && !drawer-open && !detail-open;
+            x: (root.width - self.width)/2; y: header-h + 58px; width: 540px; height: 42px;
+            border-radius: 20px; border-width: 1px; border-color: search-box.has-focus ? Theme.focus-ring : Theme.border-subtle;
+            background: #0B192DD9;
+            TouchArea { x: 0; width: parent.width - 88px; mouse-cursor: text; clicked => { search-box.focus(); } }
+            if library-query == "" : Text { x: 16px; text: tx("Search games", "搜索游戏"); color: Theme.text-secondary; vertical-alignment: center; }
+            Text { x: parent.width - 80px; text: library-games.length + "   ×"; color: Theme.text-secondary; vertical-alignment: center; }
+            TouchArea { x: parent.width - 88px; width: 88px; mouse-cursor: pointer; clicked => { focus-home(); library-query = ""; search-library(""); } }
+        }
+        search-box := TextInput {
+            visible: search-shell.visible;
+            x: search-shell.x + 16px; y: search-shell.y; width: search-shell.width - 110px; height: 42px;
+            color: Theme.text-primary; vertical-alignment: center; single-line: true; font-size: 15px;
+            key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+            text <=> root.library-query;
+            changed has-focus => { text-edit-active = self.has-focus; }
+            edited => { root.search-library(self.text); }
+            accepted => { focus-home(); ui-zone = 2; ui-index = 0; }
         }
 
-        if current-page == "playing" : PlayingPage {
-            width: parent.width; height: parent.height;
-            game-frame: root.game-frame; display-w: root.display-w; display-h: root.display-h;
-            gfx-nearest: root.gfx-nearest; current-game-platform: root.current-game-platform;
-            pause-open: root.pause-open; perf-enabled: root.perf-enabled; perf-text: root.perf-text;
-            stylus(x, y, down) => { root.stylus(x, y, down); }
-            focus-game => { keyboard-focus.focus(); }
-        }
+        // ── 内容区 ──
+        Rectangle {
+            x: 0; y: current-page == "playing" ? 0px : header-h; width: parent.width; height: current-page == "playing" ? parent.height : parent.height - header-h - footer-h;
+            background: transparent;
+            clip: true;
 
-        if current-page == "settings" : SettingsPage {
-            x: gutter; y: 8px; width: parent.width - gutter * 2; height: parent.height - 12px;
-            is-english: root.is-english; win-height: root.height;
-            settings-category <=> root.settings-category; ui-zone <=> root.ui-zone; ui-index <=> root.ui-index;
-            manual-open <=> root.manual-open; text-edit-active <=> root.text-edit-active;
-            pairing-host <=> root.pairing-host; pairing-pin <=> root.pairing-pin;
-            perf-enabled: root.perf-enabled; library-status: root.library-status;
-            slot: root.slot; webdav: root.webdav; sync-status: root.sync-status;
-            pairing-status: root.pairing-status; local-address: root.local-address; pairing-code: root.pairing-code;
-            bios-path: root.bios-path; bios-complete: root.bios-complete;
-            bios-ok-count: root.bios-ok-count; bios-total: root.bios-total; bios-files: root.bios-files;
-            gamepad-connected: root.gamepad-connected;
-            open-graphics => { root.open-graphics(); }
-            toggle-language => { root.toggle-language(); }
-            toggle-perf => { root.toggle-perf(); }
-            scan-library => { root.scan-library(); }
-            choose-rom => { root.choose-rom(); }
-            sync-now => { root.sync-now(); }
-            choose-bios => { root.choose-bios(); }
-            settings-activate(i) => { root.settings-activate(i); }
-            focus-home => { root.focus-home(); }
-        }
+            if current-page == "home" : HomePage {
+                width: parent.width; height: parent.height;
+                is-english: root.is-english; now-unix: root.now-unix; win-width: root.width; gutter: root.gutter;
+                key-prompt-style: root.key-prompt-style; pad-input: root.pad-input;
+                recent-games: root.recent-games; platform-cards: root.platform-cards;
+                selected-recent: root.selected-recent; hero-index <=> root.hero-index;
+                ui-zone <=> root.ui-zone; ui-index <=> root.ui-index;
+                drawer-open: root.drawer-open; library-loading: root.library-loading;
+                scan-active: root.scan-active; library-status: root.library-status;
+                launch-game(id) => { root.launch-library-game(id); }
+                open-detail(g) => { root.open-detail(g); }
+                toggle-favorite(id) => { root.toggle-library-favorite(id); }
+                scan-library => { root.scan-library(); }
+                choose-rom => { root.choose-rom(); }
+                open-platform(id) => {
+                    root.navigate("library");
+                    root.library-query = "";
+                    root.set-library-platform(id);
+                    root.ui-zone = 2; root.ui-index = 0;
+                }
+            }
 
-        if drawer-open : DrawerOverlay {
-            width: parent.width; height: parent.height;
-            is-english: root.is-english; ui-index: root.ui-index;
-            close-drawer => { root.drawer-open = false; }
-            activate-item(i) => { root.drawer-activate(i); }
-        }
+            if current-page == "library" || current-page == "favorites" : LibraryPage {
+                width: parent.width; height: parent.height;
+                current-page: root.current-page; is-english: root.is-english; show-search: root.show-search;
+                gutter: root.gutter; filter-h: root.filter-h; grid-step: root.grid-step; cell-w: root.cell-w;
+                grid-total-rows: root.grid-total-rows; grid-cols: root.grid-cols;
+                grid-content-y <=> root.grid-content-y; grid-index <=> root.grid-index;
+                ui-zone <=> root.ui-zone; ui-index <=> root.ui-index; chip-index: root.chip-index;
+                library-platform: root.library-platform; library-query: root.library-query;
+                sort-mode: root.sort-mode; library-loading: root.library-loading;
+                platform-chips: root.platform-chips; library-games: root.library-games;
+                grid-window-rows: root.grid-window-rows;
+                grid-viewport-changed(y) => { root.grid-viewport-changed(y); }
+                set-library-platform(p) => { root.set-library-platform(p); }
+                sort-library => { root.sort-library(); }
+                launch-game(id) => { root.launch-library-game(id); }
+                open-detail(g) => { root.open-detail(g); }
+                toggle-favorite(id) => { root.toggle-library-favorite(id); }
+                browse-library => { root.navigate("library"); }
+                clear-filter => { root.clear-filter(); }
+                scan-library => { root.scan-library(); }
+            }
 
-        if load-error != "" : Rectangle {
-            x: 24px; y: 8px; width: parent.width - 48px; height: 48px;
-            border-radius: 12px; background: #3B1212E6; border-width: 1px; border-color: Theme.status-warn;
-            Rectangle { x: 16px; y: (parent.height - 8px)/2; width: 8px; height: 8px; border-radius: 9999px; background: Theme.status-warn; }
-            Text { x: 36px; text: load-error; color: #FFC9A3; font-size: Theme.font-body; font-weight: 600; vertical-alignment: center; }
-            Rectangle {
-                x: parent.width - 36px; y: (parent.height - 24px)/2; width: 24px; height: 24px;
-                border-radius: 9999px; background: Theme.bg-surface-hover;
-                Text { text: "×"; color: Theme.text-secondary; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { clicked => { load-error = ""; } mouse-cursor: pointer; }
+            if current-page == "playing" : PlayingPage {
+                width: parent.width; height: parent.height;
+                is-english: root.is-english;
+                game-frame: root.game-frame; display-w: root.display-w; display-h: root.display-h;
+                gfx-nearest: root.gfx-nearest;
+                current-game-title: root.current-game-title;
+                current-game-platform: root.current-game-platform;
+                pause-open: root.pause-open; perf-enabled: root.perf-enabled; perf-text: root.perf-text;
+                maximized: root.maximized; full-screen: root.full-screen;
+                muted: root.audio-muted; fast-forward: root.fast-forward;
+                touch-controls: root.touch-controls; touch-opacity: root.touch-opacity / 100.0;
+                stylus(x, y, down) => { root.stylus(x, y, down); }
+                virtual-input(bit, down) => { root.virtual-input(bit, down); }
+                focus-game => { keyboard-focus.focus(); }
+                toggle-pause => { root.toggle-pause(); }
+                toggle-mute => { root.toggle-mute(); }
+                cycle-speed => { root.cycle-speed(); }
+                take-screenshot => { root.take-screenshot(); }
+                toggle-maximize => { root.maximized = !root.maximized; }
+                request-app-exit => { root.request-app-exit(); }
+            }
+
+            if current-page == "settings" : SettingsPage {
+                x: gutter; y: 8px; width: parent.width - gutter * 2; height: parent.height - 12px;
+                is-english: root.is-english; win-height: root.height;
+                settings-category <=> root.settings-category; ui-zone <=> root.ui-zone; ui-index <=> root.ui-index;
+                manual-open <=> root.manual-open; text-edit-active <=> root.text-edit-active;
+                pairing-host <=> root.pairing-host; pairing-pin <=> root.pairing-pin;
+                pairing-focus-request <=> root.pairing-focus-request;
+                perf-enabled: root.perf-enabled; reduce-motion: root.reduce-motion;
+                audio-volume: root.audio-volume; audio-muted: root.audio-muted;
+                library-status: root.library-status; cover-mode: root.cover-mode;
+                metadata-url <=> root.metadata-url; metadata-token <=> root.metadata-token;
+                rom-folders: root.rom-folders;
+                slot: root.slot; webdav: root.webdav;
+                sync-mode: root.sync-mode; local-sync-dir: root.local-sync-dir;
+                webdav-url <=> root.webdav-url; webdav-user <=> root.webdav-user;
+                webdav-password <=> root.webdav-password; sync-passphrase <=> root.sync-passphrase;
+                sync-status: root.sync-status; batch-sync-summary: root.batch-sync-summary;
+                sync-backups: root.sync-backups;
+                pairing-status: root.pairing-status; local-address: root.local-address; pairing-code: root.pairing-code;
+                pairing-seconds-left: root.pairing-seconds-left;
+                bios-path: root.bios-path; bios-complete: root.bios-complete;
+                bios-ok-count: root.bios-ok-count; bios-total: root.bios-total;
+                bios-filter-mode: root.bios-filter-mode; bios-files: root.bios-files;
+                gamepad-connected: root.gamepad-connected; gamepad-name: root.gamepad-name;
+                key-prompt-style: root.key-prompt-style; analog-deadzone: root.analog-deadzone;
+                rumble-enabled: root.rumble-enabled; touch-controls: root.touch-controls;
+                touch-opacity: root.touch-opacity; key-bindings: root.key-bindings;
+                capturing-action: root.capturing-action;
+                open-graphics => { root.open-graphics(); }
+                reset-all-display => { root.reset-all-display(); }
+                toggle-language => { root.toggle-language(); }
+                toggle-perf => { root.toggle-perf(); }
+                toggle-reduce-motion => { root.toggle-reduce-motion(); }
+                step-volume(d) => { root.step-volume(d); }
+                toggle-mute => { root.toggle-mute(); }
+                open-about => { root.about-open = true; }
+                scan-library => { root.scan-library(); }
+                choose-rom => { root.choose-rom(); }
+                cycle-cover-mode(d) => { root.cycle-cover-mode(d); }
+                apply-metadata-config(u, t) => { root.apply-metadata-config(u, t); }
+                fetch-missing-covers => { root.fetch-missing-covers(); }
+                clean-library => { root.clean-library(); }
+                rescan-rom-folder(p) => { root.rescan-rom-folder(p); }
+                remove-rom-folder(p) => { root.remove-rom-folder(p); }
+                toggle-sync-mode => { root.toggle-sync-mode(); }
+                choose-local-sync-dir => { root.choose-local-sync-dir(); }
+                save-webdav-config(u, usr, pw, pp) => { root.save-webdav-config(u, usr, pw, pp); }
+                test-webdav => { root.test-webdav(); }
+                sync-all-saves => { root.sync-all-saves(); }
+                sync-now => { root.sync-now(); }
+                restore-backup(f) => { root.restore-backup(f); }
+                rotate-pairing-key => { root.rotate-pairing-key(); }
+                unpair-device => { root.unpair-device(); }
+                choose-bios => { root.choose-bios(); }
+                open-bios-folder => { root.open-bios-folder(); }
+                cycle-bios-filter(d) => { root.cycle-bios-filter(d); }
+                cycle-prompt-style(d) => { root.cycle-prompt-style(d); }
+                step-deadzone(d) => { root.step-deadzone(d); }
+                toggle-rumble => { root.toggle-rumble(); }
+                toggle-touch-controls => { root.toggle-touch-controls(); }
+                step-touch-opacity(d) => { root.step-touch-opacity(d); }
+                reset-key-bindings => { root.reset-key-bindings(); }
+                start-key-capture(a) => { root.start-key-capture(a); }
+                settings-activate(i) => { root.settings-activate(i); }
+                focus-home => { root.focus-home(); }
+            }
+
+            if drawer-open : DrawerOverlay {
+                width: parent.width; height: parent.height;
+                is-english: root.is-english; ui-index: root.ui-index;
+                close-drawer => { root.close-drawer-restore(); }
+                activate-item(i) => { root.drawer-activate(i); }
+            }
+
+            if load-error != "" : Rectangle {
+                x: 24px; y: 8px; width: parent.width - 48px; height: 48px;
+                border-radius: 12px; background: #3B1212E6; border-width: 1px; border-color: Theme.status-warn;
+                Rectangle { x: 16px; y: (parent.height - 8px)/2; width: 8px; height: 8px; border-radius: 9999px; background: Theme.status-warn; }
+                Text { x: 36px; text: load-error; color: #FFC9A3; font-size: Theme.font-body; font-weight: 600; vertical-alignment: center; }
+                Rectangle {
+                    x: parent.width - 36px; y: (parent.height - 24px)/2; width: 24px; height: 24px;
+                    border-radius: 9999px; background: Theme.bg-surface-hover;
+                    Text { text: "×"; color: Theme.text-secondary; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { load-error = ""; } mouse-cursor: pointer; }
+                }
             }
         }
-    }
 
-    // ── 底部按键提示栏 ──
-    if current-page != "playing" : Rectangle {
-        y: parent.height - footer-h; width: parent.width; height: footer-h;
-        background: @linear-gradient(90deg, #111725EF, #223142E0, #0E1422EE);
-        Rectangle { y: 0; width: parent.width; height: 1px; background: Theme.border-subtle; }
-        if drawer-open || (current-page == "home" && recent-games.length == 0) || (current-page == "library" && ui-zone == 1) : Text {
-            text: root.hint-text(); color: Theme.text-secondary; font-size: 15px; horizontal-alignment: center; vertical-alignment: center;
-        }
-        if !drawer-open && !(current-page == "home" && recent-games.length == 0) && !(current-page == "library" && ui-zone == 1) : HorizontalLayout {
-            alignment: center; spacing: 16px; height: 22px;
-            for hint[i] in (current-page == "settings" ? [
-                { k:"A", t:tx("Confirm","确认") }, { k:"X", t:settings-category == 3 ? tx("Pairing code","配对码") : "" }, { k:"B", t:tx("Back","返回") }
-            ] : [
-                { k:pad-input ? "LB" : "Q", t:tx("Switch","切换分类") }, { k:pad-input ? "A" : "↵", t:tx("Play","开始游戏") }, { k:"X", t:tx("Details & saves","详情与存档") },
-                { k:"Y", t:tx("Favorite","收藏") }, { k:pad-input ? "≡" : "M", t:tx("Menu","菜单") }
-            ]) : HorizontalLayout {
-                spacing: 8px;
-                if hint.t != "" && i > 0 : Text { text: "·  "; color: #7791AA; font-size: 18px; vertical-alignment: center; }
-                if hint.t != "" : KeyCap { label: hint.k; }
-                if hint.k == "LB" : KeyCap { label: "RB"; }
-                if hint.k == "Q" : KeyCap { label: "E"; }
-                if hint.t != "" : Text { text: hint.t; color: Theme.text-secondary; font-size: 15px; vertical-alignment: center; }
+        // ── 底部按键提示栏 ──
+        if current-page != "playing" : Rectangle {
+            y: parent.height - footer-h; width: parent.width; height: footer-h;
+            background: @linear-gradient(90deg, #111725EF, #223142E0, #0E1422EE);
+            Rectangle { y: 0; width: parent.width; height: 1px; background: Theme.border-subtle; }
+            if drawer-open || (current-page == "home" && recent-games.length == 0) || (current-page == "library" && ui-zone == 1) : Text {
+                text: root.hint-text(); color: Theme.text-secondary; font-size: 15px; horizontal-alignment: center; vertical-alignment: center;
+            }
+            if !drawer-open && !(current-page == "home" && recent-games.length == 0) && !(current-page == "library" && ui-zone == 1) : HorizontalLayout {
+                alignment: center; spacing: 16px; height: 22px;
+                for hint[i] in (current-page == "settings" ? [
+                    { k:UiText.prompt-cap(key-prompt-style, pad-input, "confirm"), pair:"", t:tx("Confirm","确认") },
+                    { k:UiText.prompt-cap(key-prompt-style, pad-input, "secondary"), pair:"", t:settings-category == 3 ? tx("Pairing code","配对码") : "" },
+                    { k:UiText.prompt-cap(key-prompt-style, pad-input, "back"), pair:"", t:tx("Back","返回") }
+                ] : [
+                    { k:UiText.prompt-cap(key-prompt-style, pad-input, "lb"), pair:UiText.prompt-cap(key-prompt-style, pad-input, "rb"), t:tx("Switch","切换分类") },
+                    { k:UiText.prompt-cap(key-prompt-style, pad-input, "confirm"), pair:"", t:tx("Play","开始游戏") },
+                    { k:UiText.prompt-cap(key-prompt-style, pad-input, "secondary"), pair:"", t:tx("Details & saves","详情与存档") },
+                    { k:UiText.prompt-cap(key-prompt-style, pad-input, "tertiary"), pair:"", t:tx("Favorite","收藏") },
+                    { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("Menu","菜单") }
+                ]) : HorizontalLayout {
+                    spacing: 8px;
+                    if hint.t != "" && i > 0 : Text { text: "·  "; color: #7791AA; font-size: 18px; vertical-alignment: center; }
+                    if hint.t != "" : KeyCap { label: hint.k; }
+                    if hint.pair != "" : KeyCap { label: hint.pair; }
+                    if hint.t != "" : Text { text: hint.t; color: Theme.text-secondary; font-size: 15px; vertical-alignment: center; }
+                }
             }
         }
-    }
 
-    SyncOverlays {
-        width: parent.width; height: parent.height;
-        is-english: root.is-english; webdav: root.webdav; sync-status <=> root.sync-status;
-        resolve-conflict(c) => { root.resolve-conflict(c); }
-    }
+        SyncOverlays {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english; webdav: root.webdav;
+            sync-status <=> root.sync-status; conflict-focus <=> root.conflict-focus;
+            resolve-conflict(c) => { root.resolve-conflict(c); }
+        }
 
-    property <length> menu-offset: detail-open || pause-open ? 0px : 64px;
-    animate menu-offset { duration: 175ms; easing: ease-out; }
-    DetailPauseOverlay {
-        width: parent.width; height: parent.height;
-        is-english: root.is-english; now-unix: root.now-unix;
-        detail-open <=> root.detail-open; pause-open: root.pause-open;
-        menu-offset: root.menu-offset; detail: root.detail;
-        current-game-title: root.current-game-title; current-game-platform: root.current-game-platform;
-        state-message: root.state-message; slot: root.slot; menu-index: root.menu-index;
-        pending-action <=> root.pending-action;
-        select-action(n) => { root.select-action(n); }
-        confirm-action => { root.confirm-action(); }
-    }
+        DetailPauseOverlay {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english; now-unix: root.now-unix;
+            detail-open <=> root.detail-open; pause-open: root.pause-open;
+            can-save-state: root.current-can-save-state;
+            menu-offset: root.menu-offset; detail: root.detail;
+            save-slots: root.save-slots;
+            current-game-title: root.current-game-title; current-game-platform: root.current-game-platform;
+            state-message: root.state-message; slot: root.slot; menu-index: root.menu-index;
+            pending-action <=> root.pending-action; confirm-focus <=> root.confirm-focus;
+            muted: root.audio-muted; volume: root.audio-volume; fast-forward: root.fast-forward;
+            disc-index: root.disc-index; disc-total: root.disc-total;
+            select-action(n) => { root.select-action(n); }
+            confirm-action => { root.confirm-action(); }
+            delete-selected-slot => { root.delete-selected-slot(); }
+            open-core-options => { root.open-core-options(); }
+            open-game-graphics => { root.open-game-graphics(); }
+            pick-custom-cover => { root.pick-custom-cover(); }
+            rename-game-prompt(t) => { root.rename-game-prompt(t); }
+            open-rom-folder => { root.open-rom-folder(); }
+            remove-from-library => { root.remove-from-library(); }
+            toggle-mute => { root.toggle-mute(); }
+            step-volume(d) => { root.step-volume(d); }
+            cycle-speed => { root.cycle-speed(); }
+            take-screenshot => { root.take-screenshot(); }
+            cycle-disc => { root.cycle-disc(); }
+        }
 
-    if gfx-open : GfxOverlay {
-        width: parent.width; height: parent.height;
-        is-english: root.is-english; game-frame: root.game-frame;
-        canvas-w: root.canvas-w; canvas-h: root.canvas-h;
-        display-w: root.display-w; display-h: root.display-h;
-        gfx-nearest: root.gfx-nearest; gfx-info: root.gfx-info; gfx-values: root.gfx-values;
-        gfx-index <=> root.gfx-index; gfx-original <=> root.gfx-original;
-        graphics(c, d) => { root.graphics(c, d); }
-        adjust-graphics(i, d) => { root.adjust-graphics(i, d); }
-    }
+        if gfx-open : GfxOverlay {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english; game-frame: root.game-frame;
+            canvas-w: root.canvas-w; canvas-h: root.canvas-h;
+            display-w: root.display-w; display-h: root.display-h;
+            gfx-nearest: root.gfx-nearest; gfx-info: root.gfx-info; gfx-values: root.gfx-values;
+            gfx-index <=> root.gfx-index; gfx-original <=> root.gfx-original;
+            graphics(c, d) => { root.graphics(c, d); }
+            adjust-graphics(i, d) => { root.adjust-graphics(i, d); }
+        }
 
-    if toast != "" && !pause-open && !detail-open : Rectangle {
-        y: parent.height - 110px; width: 360px; height: 46px; border-radius: 14px; background: #20334BF5;
-        Text { text: toast; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
-    }
-    if busy : Rectangle {
-        background: Theme.scrim; TouchArea {}
-        Text { text: tx("Loading…", "处理中…"); color: Theme.text-primary; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
+        CoreOptionsOverlay {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english;
+            open <=> root.core-options-open;
+            options: root.core-options;
+            selected-index <=> root.core-options-index;
+            step-option(k, d) => { root.step-core-option(k, d); }
+            reset-options => { root.reset-core-options(); }
+            close => { root.core-options-open = false; }
+        }
+
+        AboutOverlay {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english;
+            open <=> root.about-open;
+            close => { root.about-open = false; }
+        }
+
+        ExitConfirmOverlay {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english;
+            open: root.app-exit-confirm-open;
+            has-game: root.app-exit-has-game;
+            can-save-state: root.app-exit-can-save;
+            work-in-progress: root.scan-active || root.sync-status == "syncing";
+            save-failed: root.app-exit-save-failed;
+            game-title: root.current-game-title;
+            focus-index <=> root.app-exit-focus;
+            cancel => { root.cancel-app-exit(); }
+            exit-direct => { root.confirm-app-exit(false); }
+            exit-with-save => { root.confirm-app-exit(true); }
+        }
+
+        if toast != "" && !pause-open && !detail-open : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 110px; width: 360px; height: 46px; border-radius: 14px; background: #20334BF5;
+            border-width: 1px; border-color: Theme.border-subtle;
+            Text { text: toast; color: Theme.text-primary; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        if busy : Rectangle {
+            background: Theme.scrim; TouchArea {}
+            Text { text: tx("Loading…", "处理中…"); color: Theme.text-primary; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
+        }
+
+        // 无边框圆角窗口外框微描边（不拦截点击）
+        if !root.maximized && !root.full-screen : Rectangle {
+            width: parent.width; height: parent.height;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: #FFFFFF22;
+            background: transparent;
+        }
     }
 }

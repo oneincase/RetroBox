@@ -298,6 +298,63 @@ impl GameLibrary {
         before - self.entries.len()
     }
 
+    /// 从游戏库中移除单条记录（不删除磁盘上的 ROM 文件）。
+    pub fn remove_entry(&mut self, game_id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.id != game_id);
+        self.entries.len() < before
+    }
+
+    /// 重命名单条记录标题并持久化索引。
+    pub fn rename_entry(&mut self, game_id: &str, new_title: &str) -> io::Result<bool> {
+        let trimmed = new_title.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let Some(entry) = self.entries.iter_mut().find(|e| e.id == game_id) else {
+            return Ok(false);
+        };
+        if entry.title == trimmed {
+            return Ok(false);
+        }
+        entry.title = trimmed.to_owned();
+        self.save()?;
+        Ok(true)
+    }
+
+    /// 为单款游戏设置自定义封面（复制到 cover-cache 并持久化），传 None 则清除封面。
+    pub fn set_custom_cover(
+        &mut self,
+        game_id: &str,
+        cover_source: Option<&Path>,
+    ) -> io::Result<Option<PathBuf>> {
+        let Some(idx) = self.entries.iter().position(|e| e.id == game_id) else {
+            return Ok(None);
+        };
+        let cached = match cover_source {
+            Some(source) => {
+                let sha = self.entries[idx].sha256.clone();
+                let ext = source
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or("img");
+                let cache_dir = self
+                    .index_path
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("cover-cache");
+                fs::create_dir_all(&cache_dir)?;
+                let target = cache_dir.join(format!("{sha}.custom.{ext}"));
+                fs::copy(source, &target)?;
+                Some(target)
+            }
+            None => None,
+        };
+        self.entries[idx].cover_path = cached.clone();
+        self.save()?;
+        Ok(cached)
+    }
+
     /// 递归收集目录下所有受支持平台的 ROM 路径（纯文件系统遍历，无库状态）。
     pub fn try_collect_rom_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
         fs::metadata(root)?;

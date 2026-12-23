@@ -1,11 +1,28 @@
 //! 核心选项表（GET_VARIABLE / SET_CORE_OPTIONS*）与各平台图形能力配置。
 
-use super::ffi::{CoreOptionDefinition, CoreOptionV2Definition};
+use super::ffi::{CoreOptionDefinition, CoreOptionV2Definition, CoreOptionValue};
 use retrobox_domain::platform::PlatformProfile;
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
+
+/// 核心选项元数据（供 UI 核心选项面板展示与切换）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreOptionEntry {
+    pub key: String,
+    pub desc: String,
+    pub info: String,
+    pub values: Vec<(String, String)>,
+    pub default_value: String,
+    pub current_value: String,
+}
+
+static CORE_OPTION_DEFS: OnceLock<Mutex<Vec<CoreOptionEntry>>> = OnceLock::new();
+
+fn option_defs() -> &'static Mutex<Vec<CoreOptionEntry>> {
+    CORE_OPTION_DEFS.get_or_init(|| Mutex::new(Vec::new()))
+}
 
 /// 核心选项表（GET_VARIABLE）。全局共享：同一时刻只有一个活跃核心在消费选项，
 /// 每次核心加载时按平台档案重置。选项 CString 常驻，保证回调返回的指针有效。
@@ -53,27 +70,75 @@ pub(super) fn hw_context_is_gl_profile() -> bool {
     }
 }
 
-/// 写入单个选项默认值；已存在的键（平台预置或用户设置）不被覆盖。
-/// 指针立即复制为 CString，核心内存可能在注册后被移动。
-unsafe fn store_single_option(key: *const c_char, default: *const c_char) {
+/// 写入单个选项默认值并记录元数据定义；已存在的键（平台预置或用户设置）不被覆盖。
+/// 指针立即复制为拥有字符串，核心内存可能在注册后被移动。
+unsafe fn store_single_option(
+    key: *const c_char,
+    desc: *const c_char,
+    info: *const c_char,
+    values: &[CoreOptionValue],
+    default: *const c_char,
+) {
     if key.is_null() || default.is_null() {
         return;
     }
-    let (Ok(key), Ok(value)) = (
+    let (Ok(key), Ok(default_str)) = (
         CStr::from_ptr(key).to_str(),
         CStr::from_ptr(default).to_str(),
     ) else {
         return;
     };
-    let mut map = options().lock().unwrap();
-    if !map.contains_key(key) {
-        if let Ok(value) = CString::new(value) {
-            map.insert(key.to_owned(), value);
+    let desc_str = if !desc.is_null() {
+        CStr::from_ptr(desc).to_str().unwrap_or(key).to_owned()
+    } else {
+        key.to_owned()
+    };
+    let info_str = if !info.is_null() {
+        CStr::from_ptr(info).to_str().unwrap_or("").to_owned()
+    } else {
+        String::new()
+    };
+    let mut choices = Vec::new();
+    for item in values {
+        if item.value.is_null() {
+            break;
         }
+        if let Ok(val) = CStr::from_ptr(item.value).to_str() {
+            let lbl = if !item.label.is_null() {
+                CStr::from_ptr(item.label).to_str().unwrap_or(val)
+            } else {
+                val
+            };
+            choices.push((val.to_owned(), lbl.to_owned()));
+        }
+    }
+    let current = {
+        let mut map = options().lock().unwrap();
+        if !map.contains_key(key) {
+            if let Ok(value) = CString::new(default_str) {
+                map.insert(key.to_owned(), value);
+            }
+            default_str.to_owned()
+        } else {
+            map.get(key)
+                .map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_else(|| default_str.to_owned())
+        }
+    };
+    let mut defs = option_defs().lock().unwrap();
+    if !defs.iter().any(|d| d.key == key) {
+        defs.push(CoreOptionEntry {
+            key: key.to_owned(),
+            desc: desc_str,
+            info: info_str,
+            values: choices,
+            default_value: default_str.to_owned(),
+            current_value: current,
+        });
     }
 }
 
-/// 遍历 V2 选项定义数组（以 NULL key 结束），存下默认值。
+/// 遍历 V2 选项定义数组（以 NULL key 结束），存下默认值与元数据。
 pub(super) unsafe fn store_v2_option_defaults(
     mut definitions: *const CoreOptionV2Definition,
 ) -> bool {
@@ -82,7 +147,13 @@ pub(super) unsafe fn store_v2_option_defaults(
         if key.is_null() {
             break;
         }
-        store_single_option(key, (*definitions).default_value);
+        store_single_option(
+            key,
+            (*definitions).desc,
+            (*definitions).info,
+            &(*definitions).values,
+            (*definitions).default_value,
+        );
         definitions = definitions.add(1);
     }
     true
@@ -95,10 +166,43 @@ pub(super) unsafe fn store_v1_option_defaults(mut definitions: *const CoreOption
         if key.is_null() {
             break;
         }
-        store_single_option(key, (*definitions).default_value);
+        store_single_option(
+            key,
+            (*definitions).desc,
+            (*definitions).info,
+            &(*definitions).values,
+            (*definitions).default_value,
+        );
         definitions = definitions.add(1);
     }
     true
+}
+
+/// 读取当前已注册的核心选项完整定义与当前值（供 UI 动态核心选项面板渲染）。
+pub fn core_option_entries() -> Vec<CoreOptionEntry> {
+    let map = options().lock().unwrap();
+    let defs = option_defs().lock().unwrap();
+    defs.iter()
+        .map(|entry| {
+            let mut item = entry.clone();
+            if let Some(val) = map.get(&entry.key) {
+                item.current_value = val.to_string_lossy().into_owned();
+            }
+            item
+        })
+        .collect()
+}
+
+/// 恢复所有已注册核心选项为各自默认值。
+pub fn reset_core_options() {
+    let defs = option_defs().lock().unwrap().clone();
+    let mut map = options().lock().unwrap();
+    for entry in defs {
+        if let Ok(v) = CString::new(entry.default_value.as_str()) {
+            map.insert(entry.key, v);
+        }
+    }
+    CORE_OPTIONS_DIRTY.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// 写入核心选项（GET_VARIABLE 应答）。值为 UTF-8。
@@ -318,6 +422,7 @@ pub(super) fn apply_psp_options(
 
 /// 按平台档案重置选项表。平台预置值在核心注册默认值之前写入，保证首配可控。
 pub(super) fn seed_core_options(profile: &PlatformProfile) {
+    option_defs().lock().unwrap().clear();
     let mut map = options().lock().unwrap();
     map.clear();
     // 每次 load 重置 hw render 准入：默认放行（各平台现状不变），PSP 分支

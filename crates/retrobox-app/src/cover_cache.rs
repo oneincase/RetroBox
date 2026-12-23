@@ -1,7 +1,7 @@
 //! 封面缩略图与首页背景高斯模糊的后台解码与进程内缓存。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::Path,
     sync::{Mutex, OnceLock},
 };
@@ -18,15 +18,33 @@ pub(crate) struct GameRowData {
     pub(crate) last_played_at: i32,
     pub(crate) save_count: i32,
     pub(crate) has_auto: bool,
+    pub(crate) bios_missing: bool,
 }
 
-/// 封面解码缓存：按路径复用已解码缓冲（与 UI 模型共享同一份像素）。
-static COVER_BUFFER_CACHE: OnceLock<
-    Mutex<HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>>,
-> = OnceLock::new();
+/// 封面解码缓存上限：按路径复用已解码缓冲（与 UI 模型共享同一份像素），超出后 FIFO 淘汰。
+const COVER_CACHE_LIMIT: usize = 320;
+struct BoundedCoverCache {
+    map: HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    order: VecDeque<String>,
+}
+static COVER_BUFFER_CACHE: OnceLock<Mutex<BoundedCoverCache>> = OnceLock::new();
 
-fn cover_cache() -> &'static Mutex<HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>> {
-    COVER_BUFFER_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn cover_cache() -> &'static Mutex<BoundedCoverCache> {
+    COVER_BUFFER_CACHE.get_or_init(|| {
+        Mutex::new(BoundedCoverCache {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        })
+    })
+}
+
+pub(crate) fn invalidate_cover_cache(path: &Path) {
+    let key = path.to_string_lossy().into_owned();
+    let mut cache = cover_cache().lock().unwrap();
+    if cache.map.remove(&key).is_some() {
+        cache.order.retain(|k| k != &key);
+    }
+    backdrop_cache().lock().unwrap().clear();
 }
 
 /// backdrop 模糊缓冲缓存：按 (封面路径, 修改时间戳) 缓存并限制上限（最多 64 条）。
@@ -97,7 +115,7 @@ pub(crate) fn decode_cover_buffer(
 ) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
     let path = path?;
     let key = path.to_string_lossy().into_owned();
-    if let Some(buffer) = cover_cache().lock().unwrap().get(&key) {
+    if let Some(buffer) = cover_cache().lock().unwrap().map.get(&key) {
         return Some(buffer.clone());
     }
     let img = image::open(path).ok()?;
@@ -110,6 +128,15 @@ pub(crate) fn decode_cover_buffer(
     let mut buffer =
         slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(rgba.width(), rgba.height());
     buffer.make_mut_bytes().copy_from_slice(rgba.as_raw());
-    cover_cache().lock().unwrap().insert(key, buffer.clone());
+    let mut cache = cover_cache().lock().unwrap();
+    if !cache.map.contains_key(&key) {
+        while cache.order.len() >= COVER_CACHE_LIMIT {
+            if let Some(oldest) = cache.order.pop_front() {
+                cache.map.remove(&oldest);
+            }
+        }
+        cache.order.push_back(key.clone());
+    }
+    cache.map.insert(key, buffer.clone());
     Some(buffer)
 }

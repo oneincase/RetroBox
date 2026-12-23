@@ -30,6 +30,53 @@ export global UiText {
             : Theme.status-warn;
     }
 
+    pure public function sync-cloud-icon(sync-status: string) -> string {
+        return sync-status == "synced" ? "cloud-ok"
+            : sync-status == "syncing" ? "cloud-sync"
+            : sync-status == "conflict" ? "cloud-warn"
+            : sync-status == "failed" || sync-status == "network" || sync-status == "auth" || sync-status == "decrypt" || sync-status == "config"
+                ? "cloud-err"
+            : "cloud-idle";
+    }
+
+    pure public function prompt-cap(style: string, pad-input: bool, logical: string) -> string {
+        let mode = style == "auto" ? (pad-input ? "xbox" : "keyboard") : style;
+        if mode == "keyboard" {
+            return logical == "confirm" ? "↵"
+                : logical == "back" ? "Esc"
+                : logical == "secondary" ? "X"
+                : logical == "tertiary" ? "V"
+                : logical == "lb" ? "Q"
+                : logical == "rb" ? "E"
+                : logical == "menu" ? "M" : logical;
+        }
+        if mode == "ps" {
+            return logical == "confirm" ? "✕"
+                : logical == "back" ? "○"
+                : logical == "secondary" ? "□"
+                : logical == "tertiary" ? "△"
+                : logical == "lb" ? "L1"
+                : logical == "rb" ? "R1"
+                : logical == "menu" ? "≡" : logical;
+        }
+        if mode == "switch" {
+            return logical == "confirm" ? "B"
+                : logical == "back" ? "A"
+                : logical == "secondary" ? "Y"
+                : logical == "tertiary" ? "X"
+                : logical == "lb" ? "L"
+                : logical == "rb" ? "R"
+                : logical == "menu" ? "+" : logical;
+        }
+        return logical == "confirm" ? "A"
+            : logical == "back" ? "B"
+            : logical == "secondary" ? "X"
+            : logical == "tertiary" ? "Y"
+            : logical == "lb" ? "LB"
+            : logical == "rb" ? "RB"
+            : logical == "menu" ? "≡" : logical;
+    }
+
     pure public function state-label(is-english: bool, state-message: string, slot: int) -> string {
         return state-message == "saved" ? tx(is-english, "Saved to slot ", "已保存到槽位 ") + (slot + 1) :
             state-message == "loaded" ? tx(is-english, "State restored", "已读取即时存档") :

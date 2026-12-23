@@ -134,8 +134,9 @@ trait SyncProvider {
 - Argon2id 密码派生
 - ChaCha20-Poly1305 加密存档封装
 - 服务端只保存加密后的对象内容
-- `PairingManager` 生成、校验和过期配对码
+- `PairingManager` 生成、校验和过期配对码（含 UI 5 分钟倒计时及手动 IPv4 + 6 位数字 PIN 校验）
 - 配对码派生的共享加密密钥
 - WebDAV Provider 的加密编码路径、配对和冲突回归测试
+- v0.5.96 新增：`WebDavProvider::test_connection` 与设置页 HTTPS WebDAV 表单配置（密码与加密口令入系统钥匙串，不落明文 JSON）、`SyncEngine::{list_local_slots, list_backups, restore_backup}` 支持设置页全库批量同步与备份列表恢复、`pairing::{unpair, rotate_key}`（SYNC-009）支持本机设备移除与密钥轮换及冲突弹窗三选一键盘/手柄焦点操作
 
-当前方案不依赖真实账号服务。正式版仍需将配对密钥保存到系统 Keychain/Keystore，并增加配对码过期、重复使用和设备移除策略。
+当前方案不依赖真实账号服务。两台物理设备的实机配对互联、自托管 HTTPS WebDAV 长期回归及旧密文迁移向导仍待实机验收与补全。

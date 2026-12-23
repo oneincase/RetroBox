@@ -1,10 +1,10 @@
 //! Libretro 前端全局回调（视频刷新、音频采样、输入轮询、硬件渲染状态与异常标记）。
 
 use super::ffi::{
-    HwFrame, KeyboardCallbackFn, PixelFormat, RetroFrameTimeCallback, VideoFrame, DEVICE_ANALOG,
-    DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD, DEVICE_POINTER, PIXEL_RGB565, PIXEL_XRGB8888,
-    RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3,
-    RETRO_HW_CONTEXT_OPENGL_CORE,
+    HwFrame, KeyboardCallbackFn, PixelFormat, RetroDiskControlCallback, RetroFrameTimeCallback,
+    VideoFrame, DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD, DEVICE_POINTER,
+    PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2,
+    RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
 };
 use std::ffi::{c_char, c_void, CString};
 use std::path::PathBuf;
@@ -59,6 +59,49 @@ fn hw_frame_buffer_valid(data: *const c_void) -> bool {
 static CALLBACKS: OnceLock<Mutex<CallbackState>> = OnceLock::new();
 pub(super) static KEYBOARD_CALLBACK: Mutex<Option<KeyboardCallbackFn>> = Mutex::new(None);
 pub(super) static FRAME_TIME_CALLBACK: Mutex<Option<RetroFrameTimeCallback>> = Mutex::new(None);
+pub(super) static DISK_CONTROL: Mutex<Option<RetroDiskControlCallback>> = Mutex::new(None);
+
+/// 当前已注册的多碟光盘状态（当前盘序号, 总盘数）；非多碟或未注册时为 None。
+pub fn disc_status() -> Option<(u32, u32)> {
+    let dc = (*DISK_CONTROL.lock().ok()?)?;
+    let get_num = dc.get_num_images?;
+    let get_idx = dc.get_image_index?;
+    let num = unsafe { get_num() };
+    if num <= 1 {
+        return None;
+    }
+    let idx = unsafe { get_idx() };
+    Some((idx.min(num.saturating_sub(1)), num))
+}
+
+/// 切换多碟光盘镜像索引（自动弹出托盘 -> 换碟 -> 关托盘）。
+pub fn set_disc_index(index: u32) -> Result<(), String> {
+    let dc = (*DISK_CONTROL.lock().unwrap())
+        .ok_or_else(|| "当前核心未注册换碟接口".to_owned())?;
+    let (Some(set_eject), Some(get_eject), Some(set_idx), Some(get_num)) = (
+        dc.set_eject_state,
+        dc.get_eject_state,
+        dc.set_image_index,
+        dc.get_num_images,
+    ) else {
+        return Err("换碟接口不完整".to_owned());
+    };
+    let num = unsafe { get_num() };
+    if index >= num {
+        return Err("目标光盘索引越界".to_owned());
+    }
+    unsafe {
+        if !get_eject() && !set_eject(true) {
+            return Err("无法打开虚拟光驱托盘".to_owned());
+        }
+        if !set_idx(index) {
+            let _ = set_eject(false);
+            return Err("切换光盘镜像失败".to_owned());
+        }
+        let _ = set_eject(false);
+    }
+    Ok(())
+}
 
 pub(super) static SYSTEM_DIRECTORY: OnceLock<Mutex<CString>> = OnceLock::new();
 pub(super) static PIXEL_FORMAT: Mutex<u32> = Mutex::new(PIXEL_XRGB8888);

@@ -323,12 +323,121 @@ impl Display{
         self.dirty_labels = true;
     }
 
-    /// B 取消：草稿回滚到已提交配置并关闭面板。
-    fn cancel(&mut self,ui:&AppWindow){
+    /// B 取消：草稿回滚到已提交配置并关闭面板；若运行中曾试调核心内部分辨率，一并还原。
+    fn cancel(&mut self,ui:&AppWindow,rt:&Runtime){
         self.draft = self.profiles.clone();
+        if rt.has_game() && rt.platform != "psp" {
+            let committed = self.profiles.effective(&game_key(rt), &rt.platform);
+            let _ = retrobox_emulator::libretro::set_internal_resolution(&rt.platform, committed.internal);
+        }
         ui.set_gfx_open(false);
         ui.set_gfx_original(false);
         self.dirty = true;
+    }
+
+    /// 全局恢复默认画质与过滤配置并异步持久化。
+    pub(crate) fn reset_all(&mut self, _ui: &AppWindow, rt: &mut Runtime) {
+        self.profiles = Profiles::default();
+        self.draft = Profiles::default();
+        rt.display_profiles = Arc::new(self.profiles.clone());
+        if rt.has_game() && rt.platform != "psp" {
+            let committed = self.profiles.effective(&game_key(rt), &rt.platform);
+            let _ = retrobox_emulator::libretro::set_internal_resolution(&rt.platform, committed.internal);
+        }
+        let (profiles, path) = (self.profiles.clone(), self.path.clone());
+        if let Some(io) = &self.io {
+            io.run(
+                move || profiles.write(&path).is_ok(),
+                move |ui, _, saved| {
+                    ui.set_toast(
+                        if saved {
+                            if ui.get_is_english() { "All display settings reset" } else { "已重置全部画面与着色器配置" }
+                        } else if ui.get_is_english() {
+                            "Failed to reset display config"
+                        } else {
+                            "画面配置重置写入失败"
+                        }
+                        .into(),
+                    );
+                },
+            );
+        }
+        self.dirty = true;
+        self.dirty_labels = true;
+        self.repaint = true;
+    }
+
+    /// 截取当前渲染帧（优先滤镜后，否则源帧）并异步保存到 `<root>/screenshots/`。
+    pub(crate) fn save_screenshot(
+        &self,
+        game_id: Option<&str>,
+        root: &Path,
+        io: &UiIo,
+        ui: &AppWindow,
+    ) {
+        let frame = self
+            .processed
+            .as_ref()
+            .map(|(data, [w, h], _)| (Arc::clone(data), *w, *h))
+            .or_else(|| {
+                self.last
+                    .as_ref()
+                    .map(|(data, w, h)| (Arc::clone(data), *w, *h))
+            });
+        let Some((rgba, w, h)) = frame else {
+            ui.set_toast(
+                if ui.get_is_english() {
+                    "No frame available for screenshot"
+                } else {
+                    "当前暂无可保存的画面"
+                }
+                .into(),
+            );
+            return;
+        };
+        let safe_id: String = game_id
+            .unwrap_or("capture")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let file_name = format!("{safe_id}-{}.png", now_unix());
+        let dir = root.join("screenshots");
+        let target = dir.join(&file_name);
+        io.run(
+            move || {
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                image::save_buffer_with_format(
+                    &target,
+                    &rgba,
+                    w,
+                    h,
+                    image::ColorType::Rgba8,
+                    image::ImageFormat::Png,
+                )
+                .map_err(|e| e.to_string())
+            },
+            move |ui, _, result| {
+                ui.set_toast(
+                    match result {
+                        Ok(()) => {
+                            if ui.get_is_english() {
+                                format!("Saved screenshot: {file_name}")
+                            } else {
+                                format!("已保存截图：{file_name}")
+                            }
+                        }
+                        Err(_) => {
+                            if ui.get_is_english() {
+                                "Screenshot failed".into()
+                            } else {
+                                "截图保存失败".into()
+                            }
+                        }
+                    }
+                    .into(),
+                );
+            },
+        );
     }
 }
 
@@ -354,7 +463,7 @@ pub fn bind(ui:&AppWindow,io:&UiIo,runtime:Rc<RefCell<Runtime>>,path:PathBuf)->R
             let mut gfx = display.borrow_mut();
             match row {
                 11 => gfx.apply(&ui,&mut rt.borrow_mut()),
-                12 => gfx.cancel(&ui),
+                12 => gfx.cancel(&ui,&rt.borrow()),
                 10 => {
                     // 首次打开且尚无画面时用内置测试卡预览（不读 ROM、不联网）
                     if gfx.last.is_none() { gfx.last = Some(gfx.sample.clone()); }

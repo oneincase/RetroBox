@@ -17,9 +17,10 @@ export component PillButton inherits Rectangle {
     border-color: root.focused && !root.selected ? Theme.focus-ring : Theme.border-subtle;
     drop-shadow-blur: root.focused ? 18px : 0;
     drop-shadow-color: root.focused ? #FFFFFF47 : transparent;
-    animate background { duration: 150ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate background { duration: Theme.anim-fast; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
 
     Text {
+        width: parent.width - 16px; x: 8px; overflow: elide;
         text: root.label;
         color: root.accent || root.selected ? (root.accent ? #FFFFFF : #0A0E18) : Theme.text-primary;
         font-size: Theme.font-body;
@@ -32,5 +33,3 @@ export component PillButton inherits Rectangle {
         mouse-cursor: pointer;
     }
 }
-
-

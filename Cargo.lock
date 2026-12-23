@@ -4847,6 +4847,7 @@ dependencies = [
  "retrobox-ui",
  "retrobox-video",
  "rfd",
+ "serde",
  "serde_json",
  "slint",
 ]

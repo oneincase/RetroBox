@@ -17,10 +17,13 @@ pub(super) const DEVICE_JOYPAD: u32 = 1;
 pub(super) const ENV_GET_CAN_DUPE: u32 = 3;
 pub(super) const ENV_GET_VARIABLE_UPDATE: u32 = 17;
 pub(super) const ENV_GET_LOG_INTERFACE: u32 = 27;
+pub(super) const ENV_GET_CORE_OPTIONS_VERSION: u32 = 52;
 pub(super) const ENV_SET_CORE_OPTIONS: u32 = 53;
 pub(super) const ENV_SET_CORE_OPTIONS_V2: u32 = 67;
 pub(super) const ENV_SET_CORE_OPTIONS_V2_INTL: u32 = 68;
-pub(super) const ENV_GET_CORE_OPTIONS_VERSION: u32 = 52;
+pub(super) const ENV_SET_DISK_CONTROL_INTERFACE: u32 = 13;
+pub(super) const ENV_SET_DISK_CONTROL_EXT_INTERFACE: u32 = 58;
+pub(super) const RETRO_MEMORY_SAVE_RAM: u32 = 0;
 /// 请求前端旋转显示：0/1/2/3 = 0/90/180/270 度逆时针（libretro.h 权威定义）。
 /// 街机竖屏游戏（CPS1 射击等）在核心内部横躺渲染，靠该命令告知纠正方向。
 pub(super) const ENV_SET_ROTATION: u32 = 1;
@@ -158,6 +161,26 @@ pub(super) type SerializeFn = unsafe extern "C" fn(*mut c_void, usize) -> bool;
 pub(super) type UnserializeFn = unsafe extern "C" fn(*const c_void, usize) -> bool;
 pub(super) type GetAvInfoFn = unsafe extern "C" fn(*mut SystemAvInfo);
 pub(super) type SetControllerPortDeviceFn = unsafe extern "C" fn(u32, u32);
+pub(super) type GetMemoryDataFn = unsafe extern "C" fn(u32) -> *mut c_void;
+pub(super) type GetMemorySizeFn = unsafe extern "C" fn(u32) -> usize;
+
+pub(super) type SetEjectStateFn = unsafe extern "C" fn(bool) -> bool;
+pub(super) type GetEjectStateFn = unsafe extern "C" fn() -> bool;
+pub(super) type GetImageIndexFn = unsafe extern "C" fn() -> u32;
+pub(super) type SetImageIndexFn = unsafe extern "C" fn(u32) -> bool;
+pub(super) type GetNumImagesFn = unsafe extern "C" fn() -> u32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct RetroDiskControlCallback {
+    pub(super) set_eject_state: Option<SetEjectStateFn>,
+    pub(super) get_eject_state: Option<GetEjectStateFn>,
+    pub(super) get_image_index: Option<GetImageIndexFn>,
+    pub(super) set_image_index: Option<SetImageIndexFn>,
+    pub(super) get_num_images: Option<GetNumImagesFn>,
+    pub(super) replace_image_index: Option<unsafe extern "C" fn()>,
+    pub(super) add_image_index: Option<unsafe extern "C" fn()>,
+}
 
 // C++ 异常守卫（src/run_guard.cpp）：核心的 retro_run 可能抛 C++ 异常
 // （Citra Vulkan device lost → vk::DeviceLostError），跨 FFI 未捕获会 terminate

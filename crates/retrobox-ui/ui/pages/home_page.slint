@@ -11,6 +11,8 @@ export component HomePage inherits Rectangle {
     in property <int> now-unix;
     in property <length> win-width;
     in property <length> gutter;
+    in property <string> key-prompt-style: "auto";
+    in property <bool> pad-input: false;
     in property <[LibraryGame]> recent-games;
     in property <[PlatformCard]> platform-cards;
     in property <int> selected-recent;
@@ -21,39 +23,52 @@ export component HomePage inherits Rectangle {
     in property <bool> library-loading;
     in property <bool> scan-active;
     in property <string> library-status;
+    in-out property <length> platform-scroll-x: 0px;
 
     callback launch-game(string);
     callback open-detail(LibraryGame);
     callback toggle-favorite(string);
     callback scan-library();
+    callback choose-rom();
     callback open-platform(string);
 
-    property <length> track: self.height * 0.38;
+    property <length> track: Math.max(150px, self.height * 0.37);
     property <length> normal: Math.min(win-width * 0.224, track * 1.44);
     property <length> large: Math.min(win-width * 0.30, track * 1.9);
     property <length> pitch: normal + 20px;
     property <LibraryGame> hero: recent-games[selected-recent];
+    property <length> sys-step: Math.max(156px, (win-width - 2 * gutter + 20px) / (win-width < 920px ? 3 : 4));
+    property <length> sys-content-w: Math.max(self.width, 2 * gutter + platform-cards.length * sys-step - 20px);
+
+    changed ui-index => {
+        if ui-zone == 3 && platform-cards.length > 0 {
+            let visible-cols = win-width < 920px ? 3 : 4;
+            let max-s = Math.max(0px, sys-content-w - self.width);
+            platform-scroll-x = -Math.max(0px, Math.min(max-s, (ui-index - visible-cols + 1) * sys-step));
+        }
+    }
 
     if recent-games.length > 0 : Rectangle {
-        Icon { x: gutter; y: 13px; name: "pad"; }
+        Icon { x: gutter; y: 12px; width: 22px; height: 22px; name: "pad"; }
         Text {
-            x: gutter + 32px; y: 12px;
+            x: gutter + 30px; y: 11px;
             text: recent-games[0].last-played-at > 0
                 ? UiText.tx(is-english, "Recently played", "最近游玩")
                 : UiText.tx(is-english, "Your games", "我的游戏");
-            color: white; font-size: 20px; font-weight: 750;
+            color: Theme.text-primary; font-size: Theme.font-headline; font-weight: 750;
         }
         Flickable {
-            x: 0; y: parent.height * 0.074; width: parent.width; height: root.track + 12px;
+            x: 0; y: parent.height * 0.072; width: parent.width; height: root.track + 12px;
             content-width: Math.max(self.width, gutter * 2 + (recent-games.length - 1) * root.pitch + root.large);
             content-x: -Math.min(self.content-width - self.width, selected-recent * root.pitch);
             for game[i] in root.recent-games : GameCard {
                 x: gutter + i * root.pitch + (i > selected-recent ? root.large - root.normal : 0px);
                 y: (parent.height - self.height) / 2;
                 width: self.expanded ? root.large : root.normal;
-                height: root.track - (self.expanded ? 16px : 30px);
-                animate x, width, height { duration: 155ms; easing: ease-out; }
-                title: game.title; platform: game.platform; cover: game.cover; favorite: game.favorite;
+                height: root.track - (self.expanded ? 14px : 28px);
+                animate x, width, height { duration: Theme.anim-fast; easing: ease-out; }
+                title: game.title; platform: game.platform; art-color: game.art-color;
+                cover: game.cover; favorite: game.favorite; bios-missing: game.bios-missing;
                 recent: true; expanded: i == selected-recent;
                 focused: self.expanded && ui-zone == 1 && !drawer-open;
                 clicked => {
@@ -65,34 +80,39 @@ export component HomePage inherits Rectangle {
             }
         }
         Text {
-            x: gutter; y: parent.height * 0.47; width: parent.width - 2 * gutter; overflow: elide;
-            text: root.hero.title; color: white; font-size: Math.min(38px, parent.height * 0.06); font-weight: 800;
+            x: gutter; y: parent.height * 0.465; width: parent.width - 2 * gutter; overflow: elide;
+            text: root.hero.title; color: Theme.text-primary; font-size: Math.min(36px, Math.max(22px, parent.height * 0.058)); font-weight: 800;
         }
         Text {
-            x: gutter; y: parent.height * 0.55; color: #60BDEF; font-size: 16px;
+            x: gutter; y: parent.height * 0.545; width: parent.width - 2 * gutter; overflow: elide;
+            color: Theme.status-info; font-size: 15px;
             text: root.hero.platform
                 + (root.hero.last-played-at > 0 ? "  ·  " + UiText.tx(is-english, "Last played ", "上次游玩 ") + UiText.relative-time(is-english, now-unix, root.hero.last-played-at) : "")
-                + (root.hero.save-count > 0 ? "  ·  " + root.hero.save-count + UiText.tx(is-english, " saves", " 个即时存档") : "");
+                + (root.hero.save-count > 0 ? "  ·  " + root.hero.save-count + UiText.tx(is-english, " saves", " 个即时存档") : "")
+                + (root.hero.bios-missing ? "  ·  " + UiText.tx(is-english, "BIOS required", "缺少必需 BIOS") : "");
         }
         Text {
-            x: gutter; y: parent.height * 0.60; color: Theme.text-secondary; font-size: 14px;
+            x: gutter; y: parent.height * 0.595; color: Theme.text-secondary; font-size: 14px;
             text: root.hero.has-auto ? UiText.tx(is-english, "Auto save available", "可从自动存档继续")
                 : root.hero.last-played-at == 0 ? UiText.tx(is-english, "Not played yet", "尚未游玩") : "";
         }
         HorizontalLayout {
-            x: gutter; y: parent.height * 0.66; width: 410px; height: 46px; spacing: 16px; alignment: start;
+            x: gutter; y: parent.height * 0.655; width: 420px; height: 46px; spacing: 14px; alignment: start;
             for action[i] in [
                 root.hero.has-auto ? UiText.tx(is-english, "Continue", "继续游戏") : UiText.tx(is-english, "Play", "开始游戏"),
                 UiText.tx(is-english, "Details & saves", "详情与存档")
             ] : Rectangle {
-                width: i == 0 ? 148px : 184px; height: 46px; border-radius: 24px;
-                background: i == 0 ? Theme.accent : #9BB6D32B;
+                width: i == 0 ? 156px : 188px; height: 46px; border-radius: 23px;
+                background: i == 0
+                    ? (act-ta.has-hover ? Theme.accent-hover : Theme.accent)
+                    : (act-ta.has-hover ? #9BB6D345 : #9BB6D32B);
                 border-width: ui-zone == 2 && ui-index == i ? 2px : 1px;
-                border-color: ui-zone == 2 && ui-index == i ? white : Theme.border-subtle;
-                drop-shadow-blur: i == 0 ? 22px : 0px; drop-shadow-color: #FF405B61;
-                KeyCap { x: 21px; label: i == 0 ? "A" : "X"; background: i == 0 ? white : #AABCD0; }
-                Text { x: 51px; text: action; color: white; font-size: 17px; font-weight: 700; vertical-alignment: center; }
-                TouchArea { mouse-cursor: pointer; clicked => { if i == 0 { launch-game(root.hero.game-id); } else { open-detail(root.hero); } } }
+                border-color: ui-zone == 2 && ui-index == i ? Theme.focus-ring : Theme.border-subtle;
+                drop-shadow-blur: i == 0 ? 20px : 0px; drop-shadow-color: #FF405B61;
+                animate background { duration: Theme.anim-fast; }
+                KeyCap { x: 18px; y: 12px; label: UiText.prompt-cap(key-prompt-style, pad-input, i == 0 ? "confirm" : "secondary"); background: i == 0 ? white : #AABCD0; }
+                Text { x: 48px; width: parent.width - 58px; overflow: elide; text: action; color: white; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+                act-ta := TouchArea { mouse-cursor: pointer; clicked => { if i == 0 { launch-game(root.hero.game-id); } else { open-detail(root.hero); } } }
             }
         }
     }
@@ -103,46 +123,71 @@ export component HomePage inherits Rectangle {
     }
 
     if recent-games.length == 0 && !library-loading : Rectangle {
-        x: gutter; y: 46px; width: parent.width - 2 * gutter; height: 300px; border-radius: 18px;
+        x: gutter; y: 40px; width: parent.width - 2 * gutter; height: 280px; border-radius: 18px;
         background: @linear-gradient(135deg, #232D47, #151C2E);
+        border-width: 1px; border-color: Theme.border-subtle;
         Text {
-            x: 36px; y: 56px;
+            x: 36px; y: 48px;
             text: scan-active ? UiText.tx(is-english, "Scanning games…", "正在扫描游戏…") : UiText.tx(is-english, "Build your library", "添加你的第一款游戏");
-            color: Theme.text-primary; font-size: 28px; font-weight: 800;
+            color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800;
         }
         Text {
-            x: 36px; y: 110px; width: parent.width - 72px; overflow: elide;
-            text: library-status != "" ? library-status : UiText.tx(is-english, "Select a folder containing your ROM files.", "选择存放 ROM 的文件夹，游戏会按平台自动归类。");
-            color: Theme.text-secondary;
+            x: 36px; y: 100px; width: parent.width - 72px; wrap: word-wrap;
+            text: library-status != "" ? library-status : UiText.tx(is-english, "Select a folder containing your ROM files, or open a single ROM directly.", "选择存放 ROM 的文件夹自动按 26 个平台归类，或直接打开单个 ROM 游玩。");
+            color: Theme.text-secondary; font-size: Theme.font-body;
         }
-        PillButton {
-            x: 36px; y: 182px; width: 200px; accent: true;
-            label: scan-active ? UiText.tx(is-english, "Scanning…", "扫描中…") : UiText.tx(is-english, "Scan folder", "扫描游戏文件夹");
-            clicked => { scan-library(); }
+        HorizontalLayout {
+            x: 36px; y: 182px; width: 420px; height: 44px; spacing: 14px;
+            PillButton {
+                width: 200px; accent: true; focused: ui-zone == 1;
+                label: scan-active ? UiText.tx(is-english, "Scanning…", "扫描中…") : UiText.tx(is-english, "Scan folder", "扫描游戏文件夹");
+                clicked => { scan-library(); }
+            }
+            PillButton {
+                width: 176px;
+                label: UiText.tx(is-english, "Open single ROM", "打开单个 ROM");
+                clicked => { choose-rom(); }
+            }
         }
     }
 
     if platform-cards.length > 0 : Text {
-        x: gutter; y: parent.height * 0.792;
-        text: UiText.tx(is-english, "By platform", "按平台进入"); color: white; font-size: 19px; font-weight: 750;
+        x: gutter; y: parent.height * 0.785;
+        text: UiText.tx(is-english, "By platform", "按平台进入"); color: Theme.text-primary; font-size: 18px; font-weight: 750;
     }
     if platform-cards.length > 0 : systems := Flickable {
-        x: 0; y: parent.height * 0.85; width: parent.width; height: parent.height * 0.15;
-        property <length> step: (win-width - 2 * gutter + 20px) / 4;
-        content-width: Math.max(self.width, 2 * gutter + platform-cards.length * step - 20px);
-        content-x: ui-zone == 3 ? -Math.max(0px, (ui-index - 3) * step) : 0px;
+        x: 0; y: parent.height * 0.84; width: parent.width; height: Math.max(66px, parent.height * 0.155);
+        content-width: root.sys-content-w;
+        content-x <=> root.platform-scroll-x;
         for card[i] in root.platform-cards : Rectangle {
-            x: gutter + i * systems.step; y: 3px; width: systems.step - 20px; height: parent.height - 5px;
+            x: gutter + i * root.sys-step; y: 3px; width: root.sys-step - 20px; height: parent.height - 6px;
             border-radius: 13px; border-width: ui-zone == 3 && ui-index == i ? 2px : 1px;
-            border-color: ui-zone == 3 && ui-index == i ? white : #FFFFFF32;
-            background: @linear-gradient(135deg, #53668355, #879FB445 78%, #596C8055);
+            border-color: ui-zone == 3 && ui-index == i ? Theme.focus-ring : #FFFFFF32;
+            background: plat-ta.has-hover
+                ? @linear-gradient(135deg, #62789A70, #97B0C860)
+                : @linear-gradient(135deg, #53668355, #879FB445 78%, #596C8055);
             Icon {
-                x: 19px; width: 42px; height: 42px; ink: Theme.text-secondary;
-                name: card.label == "ARCADE" || card.label == "GB" || card.label == "GBA" || card.label == "NDS" || card.label == "PS1" || card.label == "PSP" || card.label == "3DS" ? card.label : "pad";
+                x: 16px; y: (parent.height - self.height) / 2; width: 38px; height: 38px;
+                ink: Theme.text-primary; name: card.label;
             }
-            Text { x: 77px; y: (parent.height - 44px) / 2; text: card.label; color: white; font-size: 18px; font-weight: 700; }
-            Text { x: 77px; y: (parent.height - 44px) / 2 + 26px; text: card.count + UiText.tx(is-english, " games", " 款游戏"); color: Theme.text-secondary; font-size: 14px; }
-            TouchArea { clicked => { open-platform(card.id); } mouse-cursor: pointer; }
+            Text { x: 66px; y: (parent.height - 42px) / 2; width: parent.width - 74px; overflow: elide; text: card.label; color: Theme.text-primary; font-size: 17px; font-weight: 700; }
+            Text { x: 66px; y: (parent.height - 42px) / 2 + 24px; width: parent.width - 74px; overflow: elide; text: card.count + UiText.tx(is-english, " games", " 款"); color: Theme.text-secondary; font-size: 13px; }
+            plat-ta := TouchArea { clicked => { open-platform(card.id); } mouse-cursor: pointer; }
         }
+    }
+    if platform-cards.length > 4 && root.platform-scroll-x < -2px : Rectangle {
+        x: 6px; y: parent.height * 0.84 + 14px; width: 32px; height: 36px; border-radius: 18px;
+        background: #0A1120CC; border-width: 1px; border-color: Theme.border-subtle;
+        Icon { x: 6px; y: 8px; width: 20px; height: 20px; name: "chevron-left"; }
+        TouchArea { mouse-cursor: pointer; clicked => { root.platform-scroll-x = Math.min(0px, root.platform-scroll-x + root.sys-step * 2); } }
+    }
+    if platform-cards.length > 4 && root.platform-scroll-x > root.width - root.sys-content-w + 2px : Rectangle {
+        x: parent.width - 38px; y: parent.height * 0.84 + 14px; width: 32px; height: 36px; border-radius: 18px;
+        background: #0A1120CC; border-width: 1px; border-color: Theme.border-subtle;
+        Icon { x: 6px; y: 8px; width: 20px; height: 20px; name: "chevron-right"; }
+        TouchArea { mouse-cursor: pointer; clicked => {
+            let max-s = Math.max(0px, root.sys-content-w - root.width);
+            root.platform-scroll-x = Math.max(-max-s, root.platform-scroll-x - root.sys-step * 2);
+        } }
     }
 }

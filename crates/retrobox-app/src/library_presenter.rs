@@ -3,9 +3,32 @@
 use super::*;
 use std::{
     cell::RefCell,
-    collections::HashMap,
-    sync::atomic::{AtomicBool, Ordering},
+    collections::{HashMap, HashSet},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
 };
+
+static MISSING_BIOS_PLATFORMS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn missing_bios_set() -> &'static Mutex<HashSet<String>> {
+    MISSING_BIOS_PLATFORMS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub(crate) fn update_bios_missing(report: &BiosReport) {
+    let mut set = missing_bios_set().lock().unwrap();
+    set.clear();
+    for profile in platforms::PROFILES {
+        if profile.needs_bios && !report.is_platform_ready(profile.id) {
+            set.insert(profile.id.to_owned());
+        }
+    }
+}
+
+pub(crate) fn is_platform_bios_missing(platform: &str) -> bool {
+    missing_bios_set().lock().unwrap().contains(platform)
+}
 
 thread_local! {
     static GRID_WINDOW_UPDATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -113,7 +136,66 @@ fn to_library_item(row: &GameRowData) -> LibraryGame {
         last_played_at: row.last_played_at,
         save_count: row.save_count,
         has_auto: row.has_auto,
+        bios_missing: row.bios_missing,
     }
+}
+
+fn format_slot_detail(updated_at: u64, size_bytes: u64, core_id: &str) -> String {
+    let time = chrono::DateTime::from_timestamp(updated_at as i64, 0)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
+        .unwrap_or_default();
+    let size = if size_bytes >= 1024 * 1024 {
+        format!("{:.1} MB", size_bytes as f64 / (1024.0 * 1024.0))
+    } else if size_bytes >= 1024 {
+        format!("{} KB", size_bytes / 1024)
+    } else {
+        format!("{size_bytes} B")
+    };
+    if core_id.is_empty() {
+        format!("{time} · {size}")
+    } else {
+        format!("{time} · {size} · {core_id}")
+    }
+}
+
+pub(crate) fn inspect_slots_into_ui(
+    ui: &AppWindow,
+    engine: &Arc<Mutex<Engine>>,
+    game_id: String,
+) {
+    let weak = ui.as_weak();
+    let engine = Arc::clone(engine);
+    std::thread::spawn(move || {
+        let details = {
+            let guard = engine.lock().unwrap();
+            retrobox_save::inspect_game_slots(&*guard, &game_id)
+        };
+        let slots: Vec<SaveSlotInfo> = (0u32..3)
+            .map(|idx| {
+                let d = details.iter().find(|s| s.slot == idx);
+                match d {
+                    Some(info) if info.exists => SaveSlotInfo {
+                        slot: idx as i32,
+                        label: format!("Slot {:02}", idx + 1).into(),
+                        exists: true,
+                        detail: format_slot_detail(info.updated_at, info.size_bytes, &info.core_id)
+                            .into(),
+                        core_id: info.core_id.clone().into(),
+                    },
+                    _ => SaveSlotInfo {
+                        slot: idx as i32,
+                        label: format!("Slot {:02}", idx + 1).into(),
+                        exists: false,
+                        detail: "".into(),
+                        core_id: "".into(),
+                    },
+                }
+            })
+            .collect();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_save_slots(ModelRc::new(VecModel::from(slots)));
+        });
+    });
 }
 
 pub(crate) fn refresh_library(
@@ -141,16 +223,24 @@ pub(crate) fn refresh_library(
     } else {
         query.to_owned()
     };
-    let recent_sort = ui.get_recent_sort();
+    let sort_mode = ui.get_sort_mode();
     let ui_handle = ui.as_weak();
     let library = Arc::clone(library);
     let engine = Arc::clone(engine);
+    let missing_bios = missing_bios_set().lock().unwrap().clone();
     std::thread::spawn(move || {
         let build_started = std::time::Instant::now();
-        let (rows, recent_rows, cards, fallback) = {
+        let (rows, recent_rows, cards, chips, fallback) = {
             let library_guard = library.lock().unwrap();
-            let entries =
-                library_guard.filter(&query, Some(&platform_filter), favorites_only, recent_sort);
+            let mut entries =
+                library_guard.filter(&query, Some(&platform_filter), favorites_only, sort_mode == 1);
+            if sort_mode == 2 {
+                entries.sort_by(|a, b| {
+                    a.platform
+                        .cmp(&b.platform)
+                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                });
+            }
             let recent = library_guard
                 .filter("", None, false, true)
                 .into_iter()
@@ -186,6 +276,7 @@ pub(crate) fn refresh_library(
                     last_played_at: entry.last_played_at as i32,
                     save_count,
                     has_auto,
+                    bios_missing: missing_bios.contains(&entry.platform),
                 }
             };
             // 4 路并行解码（冷缓存约 5-7 秒，命中缓存后毫秒级；全程不碰 UI 线程）
@@ -236,7 +327,28 @@ pub(crate) fn refresh_library(
                             .map(|b| backdrop_cached(e.cover_path.as_deref(), b))
                     })
                 });
-            (rows, recent_rows, cards, fallback)
+            let chips: Vec<PlatformChip> = {
+                let active: Vec<PlatformChip> = platforms::PROFILES
+                    .iter()
+                    .filter(|profile| counts.get(profile.id).copied().unwrap_or(0) > 0)
+                    .map(|profile| PlatformChip {
+                        id: profile.id.into(),
+                        label: profile.display_name.into(),
+                    })
+                    .collect();
+                if active.is_empty() {
+                    platforms::PROFILES
+                        .iter()
+                        .map(|profile| PlatformChip {
+                            id: profile.id.into(),
+                            label: profile.display_name.into(),
+                        })
+                        .collect()
+                } else {
+                    active
+                }
+            };
+            (rows, recent_rows, cards, chips, fallback)
         };
         eprintln!(
             "[nav-timing] background build done in {:?} ({} rows)",
@@ -291,6 +403,13 @@ pub(crate) fn refresh_library(
             }
             ui.set_recent_games(ModelRc::new(VecModel::from(recent_items)));
             ui.set_platform_cards(ModelRc::new(VecModel::from(cards)));
+            let active_plat = ui.get_library_platform();
+            let chip_pos = chips
+                .iter()
+                .position(|c| c.id == active_plat)
+                .map_or(0, |i| i as i32 + 1);
+            ui.set_platform_chips(ModelRc::new(VecModel::from(chips)));
+            ui.set_chip_index(chip_pos);
             if let Some(pixels) = fallback {
                 ui.set_fallback_background(slint::Image::from_rgba8(pixels));
             }

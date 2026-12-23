@@ -1,0 +1,329 @@
+//! 应用非机密偏好设置（`<root>/app-prefs-v1.json` 原子读写）与密钥库衔接。
+//!
+//! 机密凭据（WebDAV 密码、端到端加密口令、元数据 Bearer Token）一律存放在
+//! 系统钥匙串 / `CredentialStore`，永不写入 JSON 文件。
+
+use retrobox_domain::credentials::CredentialStore;
+use retrobox_sync::pairing;
+use retrobox_sync::sync::{LocalFolderProvider, SyncProvider, WebDavProvider};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub(crate) const SECRET_WEBDAV_PASSWORD: &str = "webdav-password";
+pub(crate) const SECRET_SYNC_PASSPHRASE: &str = "sync-passphrase";
+pub(crate) const SECRET_METADATA_TOKEN: &str = "token";
+
+fn default_true() -> bool {
+    true
+}
+fn default_volume() -> u32 {
+    100
+}
+fn default_cover_mode() -> String {
+    "auto".into()
+}
+fn default_sync_mode() -> String {
+    "local".into()
+}
+fn default_prompt_style() -> String {
+    "auto".into()
+}
+fn default_deadzone() -> u32 {
+    35
+}
+fn default_touch_opacity() -> u32 {
+    75
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct AppPrefs {
+    pub(crate) language_en: bool,
+    pub(crate) perf_monitor: bool,
+    pub(crate) reduce_motion: bool,
+    #[serde(default = "default_volume")]
+    pub(crate) volume: u32,
+    pub(crate) muted: bool,
+    pub(crate) rom_folders: Vec<PathBuf>,
+    #[serde(default = "default_cover_mode")]
+    pub(crate) cover_mode: String,
+    pub(crate) metadata_url: String,
+    #[serde(default = "default_sync_mode")]
+    pub(crate) sync_mode: String,
+    pub(crate) local_sync_dir: Option<PathBuf>,
+    pub(crate) webdav_url: String,
+    pub(crate) webdav_user: String,
+    pub(crate) bios_filter_mode: i32,
+    #[serde(default = "default_prompt_style")]
+    pub(crate) key_prompt_style: String,
+    #[serde(default = "default_deadzone")]
+    pub(crate) analog_deadzone: u32,
+    #[serde(default = "default_true")]
+    pub(crate) rumble_enabled: bool,
+    pub(crate) touch_controls: bool,
+    #[serde(default = "default_touch_opacity")]
+    pub(crate) touch_opacity: u32,
+    pub(crate) custom_keys: BTreeMap<String, String>,
+}
+
+impl Default for AppPrefs {
+    fn default() -> Self {
+        Self {
+            language_en: false,
+            perf_monitor: false,
+            reduce_motion: false,
+            volume: default_volume(),
+            muted: false,
+            rom_folders: Vec::new(),
+            cover_mode: default_cover_mode(),
+            metadata_url: String::new(),
+            sync_mode: default_sync_mode(),
+            local_sync_dir: None,
+            webdav_url: String::new(),
+            webdav_user: String::new(),
+            bios_filter_mode: 0,
+            key_prompt_style: default_prompt_style(),
+            analog_deadzone: default_deadzone(),
+            rumble_enabled: true,
+            touch_controls: false,
+            touch_opacity: default_touch_opacity(),
+            custom_keys: BTreeMap::new(),
+        }
+    }
+}
+
+impl AppPrefs {
+    pub(crate) fn path(root: &Path) -> PathBuf {
+        root.join("app-prefs-v1.json")
+    }
+
+    pub(crate) fn load(root: &Path) -> Self {
+        let path = Self::path(root);
+        let mut prefs: Self = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        if !path.exists() {
+            if let Ok(raw) = fs::read_to_string(root.join("perf-monitor.txt")) {
+                prefs.perf_monitor = raw.trim() == "1";
+            }
+        }
+        prefs.volume = prefs.volume.min(100);
+        prefs.analog_deadzone = prefs.analog_deadzone.clamp(5, 80);
+        prefs.touch_opacity = prefs.touch_opacity.clamp(20, 100);
+        if !matches!(prefs.cover_mode.as_str(), "auto" | "custom" | "off") {
+            prefs.cover_mode = default_cover_mode();
+        }
+        if !matches!(prefs.sync_mode.as_str(), "local" | "webdav") {
+            prefs.sync_mode = default_sync_mode();
+        }
+        if !matches!(
+            prefs.key_prompt_style.as_str(),
+            "auto" | "xbox" | "ps" | "switch" | "keyboard"
+        ) {
+            prefs.key_prompt_style = default_prompt_style();
+        }
+        prefs
+    }
+
+    pub(crate) fn save_atomic(&self, root: &Path) -> Result<(), String> {
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let target = Self::path(root);
+        let tmp = root.join(format!("app-prefs-v1.tmp.{}", std::process::id()));
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &target).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            e.to_string()
+        })?;
+        Ok(())
+    }
+
+    pub(crate) fn save_async(&self, root: PathBuf) {
+        let snapshot = self.clone();
+        std::thread::spawn(move || {
+            let _ = snapshot.save_atomic(&root);
+        });
+    }
+
+    pub(crate) fn add_rom_folder(&mut self, folder: PathBuf) {
+        let normalized = folder.canonicalize().unwrap_or(folder);
+        if !self
+            .rom_folders
+            .iter()
+            .any(|p| p.canonicalize().unwrap_or_else(|_| p.clone()) == normalized)
+        {
+            self.rom_folders.push(normalized);
+        }
+    }
+
+    pub(crate) fn remove_rom_folder(&mut self, folder: &Path) {
+        let normalized = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        self.rom_folders
+            .retain(|p| p.canonicalize().unwrap_or_else(|_| p.clone()) != normalized && p != folder);
+    }
+}
+
+/// 根据环境覆盖、应用偏好与密钥库构造同步后端。
+pub(crate) fn build_sync_provider(
+    default_root: &Path,
+    prefs: &AppPrefs,
+    store: &dyn CredentialStore,
+) -> Result<Box<dyn SyncProvider + Send + Sync>, &'static str> {
+    let local_root = prefs
+        .local_sync_dir
+        .as_deref()
+        .unwrap_or(default_root)
+        .to_path_buf();
+    if let Ok(url) = env::var("RETROBOX_WEBDAV_URL") {
+        let passphrase = match env::var("RETROBOX_SYNC_PASSWORD") {
+            Ok(v) => v,
+            Err(_) => store
+                .get(pairing::KEY)
+                .map_err(|_| "storage")?
+                .ok_or("key")?,
+        };
+        return Ok(Box::new(
+            WebDavProvider::new(
+                local_root,
+                url,
+                env::var("RETROBOX_WEBDAV_USER").unwrap_or_default(),
+                env::var("RETROBOX_WEBDAV_PASSWORD").unwrap_or_default(),
+                passphrase,
+            )
+            .map_err(|_| "config")?,
+        ));
+    }
+
+    if prefs.sync_mode == "webdav" {
+        if prefs.webdav_url.trim().is_empty() {
+            return Err("config");
+        }
+        let password = match env::var("RETROBOX_WEBDAV_PASSWORD") {
+            Ok(v) => v,
+            Err(_) => store
+                .get(SECRET_WEBDAV_PASSWORD)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        };
+        let passphrase = match env::var("RETROBOX_SYNC_PASSWORD") {
+            Ok(v) if !v.trim().is_empty() => v,
+            _ => store
+                .get(SECRET_SYNC_PASSPHRASE)
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| store.get(pairing::KEY).ok().flatten())
+                .ok_or("key")?,
+        };
+        return Ok(Box::new(
+            WebDavProvider::new(
+                local_root,
+                prefs.webdav_url.trim(),
+                prefs.webdav_user.trim().to_owned(),
+                password,
+                passphrase,
+            )
+            .map_err(|_| "config")?,
+        ));
+    }
+
+    Ok(Box::new(
+        LocalFolderProvider::new(local_root).map_err(|_| "failed")?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct MemStore(Mutex<HashMap<String, String>>);
+
+    impl CredentialStore for MemStore {
+        fn get(&self, key: &str) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        fn set(&self, key: &str, value: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(key.to_owned(), value.to_owned());
+            Ok(())
+        }
+        fn delete(&self, key: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn roundtrip_atomic_save_and_load_preserves_fields_without_secrets() {
+        let dir = std::env::temp_dir().join(format!(
+            "retrobox-prefs-test-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let mut prefs = AppPrefs {
+            language_en: true,
+            reduce_motion: true,
+            volume: 80,
+            muted: true,
+            cover_mode: "custom".into(),
+            metadata_url: "https://meta.example.com".into(),
+            sync_mode: "webdav".into(),
+            webdav_url: "https://dav.example.com".into(),
+            webdav_user: "alice".into(),
+            key_prompt_style: "ps".into(),
+            analog_deadzone: 25,
+            touch_controls: true,
+            touch_opacity: 60,
+            ..Default::default()
+        };
+        prefs.custom_keys.insert("up".into(), "w".into());
+        prefs.save_atomic(&dir).unwrap();
+
+        let raw = fs::read_to_string(AppPrefs::path(&dir)).unwrap();
+        assert!(!raw.contains("webdav_password"));
+        assert!(!raw.contains("sync_passphrase"));
+        assert!(!raw.contains("metadata_token"));
+
+        let loaded = AppPrefs::load(&dir);
+        assert_eq!(loaded, prefs);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn add_and_remove_rom_folder_deduplicates_paths() {
+        let mut prefs = AppPrefs::default();
+        let a = std::env::temp_dir();
+        prefs.add_rom_folder(a.clone());
+        prefs.add_rom_folder(a.clone());
+        assert_eq!(prefs.rom_folders.len(), 1);
+        prefs.remove_rom_folder(&a);
+        assert!(prefs.rom_folders.is_empty());
+    }
+
+    #[test]
+    fn build_sync_provider_selects_local_or_requires_key_for_webdav() {
+        let dir = std::env::temp_dir().join(format!(
+            "retrobox-prefs-sync-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let store = MemStore::default();
+        let mut prefs = AppPrefs::default();
+        assert!(build_sync_provider(&dir, &prefs, &store).is_ok());
+
+        prefs.sync_mode = "webdav".into();
+        prefs.webdav_url = "https://dav.example.com".into();
+        assert_eq!(build_sync_provider(&dir, &prefs, &store).err(), Some("key"));
+
+        store.set(SECRET_SYNC_PASSPHRASE, "my-strong-secret").unwrap();
+        assert!(build_sync_provider(&dir, &prefs, &store).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

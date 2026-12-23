@@ -79,6 +79,31 @@ pub struct Session {
     pub io: UiIo,
     pub library: Arc<Mutex<GameLibrary>>,
     pub engine: Arc<Mutex<Engine>>,
+    pub sram_dir: PathBuf,
+}
+
+fn sram_file(dir: &Path, game_id: &str) -> PathBuf {
+    let clean: String = game_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    dir.join(format!("{clean}.srm"))
+}
+
+fn write_sram_atomic(dir: &Path, game_id: &str, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let target = sram_file(dir, game_id);
+    let tmp = dir.join(format!("{game_id}.srm.tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &target);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 fn restore(rt: &Runtime, state: SaveArtifact) -> Result<(), &'static str> {
@@ -160,6 +185,7 @@ impl Session {
         let imported = matches!(source, LaunchSource::File(_));
         let bios = PathBuf::from(ui.get_bios_path().as_str());
         let bootable = ui.get_bios_bootable();
+        let sram_dir = self.sram_dir.clone();
         self.io.run(
             move || {
                 let read = |path: &Path| {
@@ -219,11 +245,17 @@ impl Session {
                     &entry.id,
                     slot,
                 )?;
+                let bios_missing = if entry.platform == "nds" {
+                    !bootable
+                } else {
+                    is_platform_bios_missing(&entry.platform)
+                };
                 if platforms::profile_for(&entry.platform).is_some_and(|p| p.needs_bios)
-                    && !bootable
+                    && bios_missing
                 {
                     return Err("请在设置中配置 BIOS / Configure BIOS in Settings".into());
                 }
+                let sram_bytes = std::fs::read(sram_file(&sram_dir, &entry.id)).ok();
                 let remote = if cfg!(unix)
                     && matches!(entry.platform.as_str(), "nds" | "dreamcast")
                 {
@@ -251,12 +283,12 @@ impl Session {
                 } else {
                     None
                 };
-                Ok::<_, String>((entry, bytes, state, remote, psp))
+                Ok::<_, String>((entry, bytes, state, sram_bytes, remote, psp))
             },
             move |ui, runtime, result| {
                 ui.set_busy(false);
                 ui.set_detail_open(false);
-                let result = result.and_then(|(entry, bytes, state, remote, psp)| {
+                let result = result.and_then(|(entry, bytes, state, sram_bytes, remote, psp)| {
                     let restored = if let Some((core, restored)) = remote {
                         let mut rt = runtime.borrow_mut();
                         rt.platform = entry.platform.clone();
@@ -274,7 +306,13 @@ impl Session {
                             entry.id.clone(),
                             bytes,
                         )?;
-                        state.map(|state| restore(&runtime.borrow(), state))
+                        let restored = state.map(|state| restore(&runtime.borrow(), state));
+                        if restored.is_none() {
+                            if let Some(sram) = sram_bytes {
+                                let _ = runtime.borrow().restore_sram(&sram);
+                            }
+                        }
+                        restored
                     };
                     Ok((entry, restored))
                 });
@@ -288,6 +326,15 @@ impl Session {
                 ui.set_game_frame(slint::Image::default());
                 ui.set_current_game_title(entry.title.clone().into());
                 ui.set_current_game_platform(platforms::display_for(&entry.platform).into());
+                ui.set_current_can_save_state(runtime.borrow().supports_save_state());
+                if let Some((idx, total)) = retrobox_emulator::libretro::disc_status() {
+                    ui.set_disc_index(idx as i32);
+                    ui.set_disc_total(total as i32);
+                } else {
+                    ui.set_disc_index(0);
+                    ui.set_disc_total(0);
+                }
+                inspect_slots_into_ui(ui, &session.engine, entry.id.clone());
                 ui.set_return_page(ui.get_current_page());
                 ui.set_current_page("playing".into());
                 ui.set_sync_status("idle".into());
@@ -361,7 +408,17 @@ impl Session {
                 match result.and_then(|s| s.map_or(Ok(()), |state| restore(&rt.borrow(), state))) {
                     Ok(()) => {
                         rt.borrow().audio.flush();
-                        ui.set_state_message(if auto { "auto-loaded" } else { "loaded" }.into());
+                        let msg = if auto { "auto-loaded" } else { "loaded" };
+                        ui.set_state_message(msg.into());
+                        ui.set_toast(
+                            match (ui.get_is_english(), auto) {
+                                (true, true) => "Auto save restored",
+                                (true, false) => "State restored",
+                                (false, true) => "已恢复退出时的进度",
+                                (false, false) => "已读取即时存档",
+                            }
+                            .into(),
+                        );
                         ui.set_pause_open(false);
                     }
                     Err(e) => ui.set_state_message(e.into()),
@@ -371,13 +428,34 @@ impl Session {
     }
 
     pub fn save(&self, ui: &AppWindow, rt: &Runtime, exit: bool) {
+        self.save_with(ui, rt, exit, false, None);
+    }
+
+    /// 退出整个应用前的自动存档（复用后台存档链路，避免与退出游戏逻辑重复）。
+    pub fn save_for_app_exit(
+        &self,
+        ui: &AppWindow,
+        rt: &Runtime,
+        done: impl FnOnce(&AppWindow, &Rc<RefCell<Runtime>>, bool) + Send + 'static,
+    ) {
+        self.save_with(ui, rt, true, true, Some(Box::new(done)));
+    }
+
+    fn save_with(
+        &self,
+        ui: &AppWindow,
+        rt: &Runtime,
+        exit: bool,
+        quit_app: bool,
+        on_done: Option<Box<dyn FnOnce(&AppWindow, &Rc<RefCell<Runtime>>, bool) + Send>>,
+    ) {
         if ui.get_busy() {
             return;
         }
         // 核心不支持即时存档（retro_serialize_size == 0，如 ruffle / FreeJ2ME）：
         // 退出由 on_exit_game 直接 leave，不产生 exit-error 阻塞；手动存档提示。
         if !rt.supports_save_state() {
-            if !exit {
+            if !exit && !quit_app {
                 ui.set_state_message("unsupported".into());
             }
             return;
@@ -385,7 +463,9 @@ impl Session {
         let slot = retrobox_save::resolve_slot(exit, ui.get_slot());
         let failure = if exit { "exit-error" } else { "save-error" };
         let (Some(id), Some(core)) = (rt.active_game_id.clone(), rt.identity()) else {
-            ui.set_state_message(failure.into());
+            if !quit_app {
+                ui.set_state_message(failure.into());
+            }
             return;
         };
         let remote = rt.remote.clone();
@@ -400,7 +480,7 @@ impl Session {
         self.io.run(
             move || {
                 let Some(bytes) = local.or_else(|| remote?.save().ok()) else {
-                    return false;
+                    return None;
                 };
                 retrobox_save::save_local_slot(
                     &engine.lock().unwrap(),
@@ -410,16 +490,25 @@ impl Session {
                     slot,
                     bytes,
                 )
-                .is_ok()
+                .map(|_| id)
+                .ok()
             },
-            move |ui, runtime, saved| {
+            move |ui, runtime, saved_id| {
                 ui.set_busy(false);
+                let saved = saved_id.is_some();
+                if let Some(cb) = on_done {
+                    cb(ui, runtime, saved);
+                    return;
+                }
                 if !saved {
                     ui.set_state_message(failure.into());
                     ui.set_sync_status(status_name(SyncStatus::Failed));
                 } else if exit {
                     session.leave(ui, runtime, true);
                 } else {
+                    if let Some(id) = saved_id {
+                        inspect_slots_into_ui(ui, &session.engine, id);
+                    }
                     ui.set_state_message("saved".into());
                     ui.set_sync_status(status_name(SyncStatus::LocalOnly));
                 }
@@ -444,11 +533,72 @@ impl Session {
         }
     }
 
+    /// 退出整个 App 前的安全核心卸载（保存电池 SRAM、回收子进程并停止模拟线程）。
+    pub fn shutdown_active_game(
+        &self,
+        ui: &AppWindow,
+        runtime: &Rc<RefCell<Runtime>>,
+        done: impl FnOnce(&AppWindow) + Send + 'static,
+    ) {
+        let sram_pair = {
+            let rt_b = runtime.borrow();
+            rt_b.active_game_id.clone().zip(rt_b.sram_snapshot())
+        };
+        let remote = runtime.borrow_mut().remote.take();
+        let sram_dir = self.sram_dir.clone();
+        if let Some(core) = remote {
+            ui.set_busy(true);
+            self.io.run(
+                move || {
+                    if let Some((id, bytes)) = sram_pair {
+                        write_sram_atomic(&sram_dir, &id, &bytes);
+                    }
+                    drop(core);
+                },
+                move |ui, runtime, ()| {
+                    ui.set_busy(false);
+                    runtime.borrow_mut().unload_game();
+                    runtime.borrow_mut().input.clear_desktop();
+                    runtime.borrow().audio.flush();
+                    done(ui);
+                },
+            );
+        } else {
+            if let Some((id, bytes)) = sram_pair {
+                self.io.run(
+                    move || write_sram_atomic(&sram_dir, &id, &bytes),
+                    move |ui, runtime, ()| {
+                        runtime.borrow_mut().unload_game();
+                        runtime.borrow_mut().input.clear_desktop();
+                        runtime.borrow().audio.flush();
+                        done(ui);
+                    },
+                );
+                return;
+            }
+            runtime.borrow_mut().unload_game();
+            runtime.borrow_mut().input.clear_desktop();
+            runtime.borrow().audio.flush();
+            done(ui);
+        }
+    }
+
     fn finish_leave(&self, ui: &AppWindow, runtime: &Rc<RefCell<Runtime>>, saved: bool) {
+        let sram_pair = {
+            let rt_b = runtime.borrow();
+            rt_b.active_game_id.clone().zip(rt_b.sram_snapshot())
+        };
+        let sram_dir = self.sram_dir.clone();
+        if let Some((id, bytes)) = sram_pair {
+            self.io.run(move || write_sram_atomic(&sram_dir, &id, &bytes), |_, _, _| {});
+        }
         runtime.borrow_mut().unload_game();
         runtime.borrow_mut().input.clear_desktop();
         runtime.borrow().audio.flush();
         ui.set_game_frame(slint::Image::default());
+        ui.set_current_can_save_state(true);
+        ui.set_disc_index(0);
+        ui.set_disc_total(0);
         ui.set_pause_open(false);
         ui.set_current_page(ui.get_return_page());
         ui.set_sync_status("idle".into());

@@ -237,13 +237,28 @@ const MAX_METADATA_WORKERS: usize = 4;
 
 #[derive(Clone)]
 pub struct MetadataQueue {
-    client: Option<MetadataClient>,
+    client: Arc<Mutex<Option<MetadataClient>>>,
     sender: mpsc::Sender<MetadataResult>,
     receiver: Arc<Mutex<mpsc::Receiver<MetadataResult>>>,
     entry_sender: mpsc::Sender<GameEntry>,
     entry_receiver: Arc<Mutex<mpsc::Receiver<GameEntry>>>,
     workers: Arc<std::sync::atomic::AtomicUsize>,
     cache_dir: PathBuf,
+}
+
+fn build_auto_client(cache_dir: &Path) -> Option<MetadataClient> {
+    MetadataClient::new("auto://").ok().map(|mut client| {
+        client.rate_interval = Duration::from_millis(
+            std::env::var("RETROBOX_METADATA_RATE_MS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(250),
+        );
+        client.cache_ttl = Duration::from_secs(7 * 24 * 3600);
+        client.cache_dir = Some(cache_dir.to_path_buf());
+        client.auto = Some(AutoCoverProvider::new(cache_dir.to_path_buf()));
+        client
+    })
 }
 
 impl MetadataQueue {
@@ -256,25 +271,14 @@ impl MetadataQueue {
                 if std::env::var("RETROBOX_METADATA_AUTO").as_deref() == Ok("off") {
                     None
                 } else {
-                    MetadataClient::new("auto://").ok().map(|mut client| {
-                        client.rate_interval = Duration::from_millis(
-                            std::env::var("RETROBOX_METADATA_RATE_MS")
-                                .ok()
-                                .and_then(|value| value.parse().ok())
-                                .unwrap_or(250),
-                        );
-                        client.cache_ttl = Duration::from_secs(7 * 24 * 3600);
-                        client.cache_dir = Some(cache_dir.clone());
-                        client.auto = Some(AutoCoverProvider::new(cache_dir.clone()));
-                        client
-                    })
+                    build_auto_client(&cache_dir)
                 }
             }
         };
         let (sender, receiver) = mpsc::channel();
         let (entry_sender, entry_receiver) = mpsc::channel();
         Self {
-            client,
+            client: Arc::new(Mutex::new(client)),
             sender,
             receiver: Arc::new(Mutex::new(receiver)),
             entry_sender,
@@ -284,12 +288,26 @@ impl MetadataQueue {
         }
     }
 
+    /// 运行时切换封面模式（"off" / "auto" / "custom"）与自定义服务地址/凭据。
+    pub fn reconfigure(&self, mode: &str, custom_url: &str, credentials: &dyn CredentialStore) {
+        let next = match mode {
+            "off" => None,
+            "custom" if !custom_url.trim().is_empty() => {
+                MetadataClient::from_env(custom_url.trim(), self.cache_dir.clone(), credentials)
+                    .ok()
+            }
+            "auto" => build_auto_client(&self.cache_dir),
+            _ => None,
+        };
+        *self.client.lock().unwrap() = next;
+    }
+
     pub fn enabled(&self) -> bool {
-        self.client.is_some()
+        self.client.lock().unwrap().is_some()
     }
 
     pub fn enqueue(&self, entry: GameEntry) {
-        let Some(client) = self.client.clone() else {
+        let Some(client) = self.client.lock().unwrap().clone() else {
             return;
         };
         // 自动模式不覆盖用户已有的旁路封面

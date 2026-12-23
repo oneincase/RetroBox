@@ -5,10 +5,10 @@ use retrobox_domain::platform as platforms;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use gilrs::{Button, EventType, Gilrs};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::Path,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         Arc, Mutex,
     },
 };
@@ -138,6 +138,8 @@ impl StereoQueue {
 
 pub struct AudioOutput {
     queue: Arc<Mutex<StereoQueue>>,
+    volume: Arc<AtomicU32>,
+    muted: Arc<AtomicBool>,
     _stream: Option<cpal::Stream>,
     submitted_frames: AtomicUsize,
 }
@@ -145,9 +147,15 @@ pub struct AudioOutput {
 impl AudioOutput {
     pub fn new() -> Self {
         let queue = Arc::new(Mutex::new(StereoQueue::default()));
-        let stream = build_audio_stream(Arc::clone(&queue))
-            .map_err(|e| eprintln!("Audio init failed: {e}"))
-            .ok();
+        let volume = Arc::new(AtomicU32::new(100));
+        let muted = Arc::new(AtomicBool::new(false));
+        let stream = build_audio_stream(
+            Arc::clone(&queue),
+            Arc::clone(&volume),
+            Arc::clone(&muted),
+        )
+        .map_err(|e| eprintln!("Audio init failed: {e}"))
+        .ok();
         if let Some(stream) = &stream {
             if let Err(e) = stream.play() {
                 eprintln!("Audio playback failed: {e}");
@@ -155,9 +163,27 @@ impl AudioOutput {
         }
         Self {
             queue,
+            volume,
+            muted,
             _stream: stream,
             submitted_frames: AtomicUsize::new(0),
         }
+    }
+
+    pub fn set_volume(&self, pct: u32) {
+        self.volume.store(pct.min(100), Ordering::Relaxed);
+    }
+
+    pub fn volume(&self) -> u32 {
+        self.volume.load(Ordering::Relaxed)
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
     }
 
     pub fn push(&self, samples: &[i16], rate: f64) {
@@ -192,7 +218,11 @@ impl AudioOutput {
     }
 }
 
-fn build_audio_stream(queue: Arc<Mutex<StereoQueue>>) -> Result<cpal::Stream, String> {
+fn build_audio_stream(
+    queue: Arc<Mutex<StereoQueue>>,
+    volume: Arc<AtomicU32>,
+    muted: Arc<AtomicBool>,
+) -> Result<cpal::Stream, String> {
     let host = cpal::default_host();
     let device = host
         .default_output_device()
@@ -205,7 +235,9 @@ fn build_audio_stream(queue: Arc<Mutex<StereoQueue>>) -> Result<cpal::Stream, St
         cpal::SampleFormat::F32 => device
             .build_output_stream(
                 &config.into(),
-                move |data: &mut [f32], _| fill_audio(data, channels, &queue, output_rate),
+                move |data: &mut [f32], _| {
+                    fill_audio(data, channels, &queue, output_rate, &volume, &muted)
+                },
                 error,
                 None,
             )
@@ -213,7 +245,9 @@ fn build_audio_stream(queue: Arc<Mutex<StereoQueue>>) -> Result<cpal::Stream, St
         cpal::SampleFormat::I16 => device
             .build_output_stream(
                 &config.into(),
-                move |data: &mut [i16], _| fill_audio(data, channels, &queue, output_rate),
+                move |data: &mut [i16], _| {
+                    fill_audio(data, channels, &queue, output_rate, &volume, &muted)
+                },
                 error,
                 None,
             )
@@ -221,7 +255,9 @@ fn build_audio_stream(queue: Arc<Mutex<StereoQueue>>) -> Result<cpal::Stream, St
         cpal::SampleFormat::U16 => device
             .build_output_stream(
                 &config.into(),
-                move |data: &mut [u16], _| fill_audio(data, channels, &queue, output_rate),
+                move |data: &mut [u16], _| {
+                    fill_audio(data, channels, &queue, output_rate, &volume, &muted)
+                },
                 error,
                 None,
             )
@@ -235,16 +271,24 @@ fn fill_audio<T: cpal::SizedSample + FromI16>(
     channels: usize,
     queue: &Arc<Mutex<StereoQueue>>,
     output_rate: f64,
+    volume: &AtomicU32,
+    muted: &AtomicBool,
 ) {
+    let gain = if muted.load(Ordering::Relaxed) {
+        0
+    } else {
+        volume.load(Ordering::Relaxed).min(100) as i32
+    };
     let mut queue = queue.lock().unwrap();
     for frame in data.chunks_mut(channels) {
         let pair = queue.next_frame(output_rate);
         for (i, output) in frame.iter_mut().enumerate() {
-            let value = if channels == 1 {
-                ((pair[0] as i32 + pair[1] as i32) / 2) as i16
+            let raw = if channels == 1 {
+                (pair[0] as i32 + pair[1] as i32) / 2
             } else {
-                pair.get(i).copied().unwrap_or(0)
+                pair.get(i).copied().unwrap_or(0) as i32
             };
+            let value = (raw * gain / 100) as i16;
             *output = T::from_i16(value);
         }
     }
@@ -273,12 +317,15 @@ pub struct InputPoller {
     gilrs: Option<Gilrs>,
     buttons: u16,
     keyboard: u16,
+    virtual_buttons: u16,
     pending: u16,
     stylus: Option<(i16, i16)>,
     tap: Option<(i16, i16)>,
     /// 界面导航：按住的手柄动作 → 上次触发时间（连发节流 180ms）
     ui_repeat: std::collections::HashMap<&'static str, std::time::Instant>,
     pause_requested: bool,
+    deadzone: f32,
+    custom_keys: BTreeMap<String, String>,
 }
 
 impl InputPoller {
@@ -287,11 +334,34 @@ impl InputPoller {
             gilrs: Gilrs::new().ok(),
             buttons: 0,
             keyboard: 0,
+            virtual_buttons: 0,
             pending: 0,
             stylus: None,
             tap: None,
             ui_repeat: std::collections::HashMap::new(),
             pause_requested: false,
+            deadzone: 0.35,
+            custom_keys: BTreeMap::new(),
+        }
+    }
+
+    pub fn set_deadzone(&mut self, pct: u32) {
+        self.deadzone = (pct.clamp(10, 80) as f32) / 100.0;
+    }
+
+    pub fn set_custom_keys(&mut self, keys: BTreeMap<String, String>) {
+        self.custom_keys = keys;
+    }
+
+    pub fn set_virtual_button(&mut self, bit: u8, pressed: bool) {
+        if bit < 16 {
+            let mask = 1u16 << bit;
+            if pressed {
+                self.virtual_buttons |= mask;
+                self.pending |= mask;
+            } else {
+                self.virtual_buttons &= !mask;
+            }
         }
     }
 
@@ -301,6 +371,13 @@ impl InputPoller {
             .as_ref()
             .map(|gilrs| gilrs.gamepads().next().is_some())
             .unwrap_or(false)
+    }
+
+    /// 首个已连接手柄名称（设置页与提示展示）。
+    pub fn gamepad_name(&self) -> Option<String> {
+        self.gilrs
+            .as_ref()
+            .and_then(|gilrs| gilrs.gamepads().next().map(|(_, pad)| pad.name().to_owned()))
     }
 
     fn ui_button_action(button: Button) -> Option<&'static str> {
@@ -353,7 +430,8 @@ impl InputPoller {
                         Axis::LeftStickY => ("down", "up"),
                         _ => continue,
                     };
-                    for (action, held) in [(negative, value <= -0.5), (positive, value >= 0.5)] {
+                    let dz = self.deadzone.max(0.2);
+                    for (action, held) in [(negative, value <= -dz), (positive, value >= dz)] {
                         if !held {
                             self.ui_repeat.remove(action);
                         } else if let std::collections::hash_map::Entry::Vacant(entry) = self.ui_repeat.entry(action) {
@@ -392,6 +470,7 @@ impl InputPoller {
         self.buttons = 0;
         self.pause_requested = false;
         self.keyboard = 0;
+        self.virtual_buttons = 0;
         self.pending = 0;
         self.stylus = None;
         self.tap = None;
@@ -421,7 +500,7 @@ impl InputPoller {
     /// 同时把键盘事件派发给核心注册的 keyboard callback（ruffle 的 Flash
     /// 按键只认这个回调；J2ME 数字/字符键也走它；未注册时 no-op）。
     pub fn set_keyboard_key_for(&mut self, platform: &str, key: &str, pressed: bool) {
-        let bit = crate::keymap::default_bit(platform, key)
+        let bit = crate::keymap::resolve_bit(platform, key, &self.custom_keys)
             .map(|b| 1u16 << b)
             .unwrap_or(0);
         if pressed {
@@ -447,7 +526,7 @@ impl InputPoller {
                 }
             }
         }
-        self.buttons | self.keyboard | std::mem::take(&mut self.pending)
+        self.buttons | self.keyboard | self.virtual_buttons | std::mem::take(&mut self.pending)
     }
 }
 
@@ -517,6 +596,7 @@ pub struct Runtime {
     pub loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>,
     /// 阶段 4：后台模拟线程（有活跃游戏时存在）。UI 线程不再同步 retro_run。
     pub sim: Option<crate::sim_thread::SimThread>,
+    speed: u32,
 }
 
 impl Drop for Runtime {
@@ -556,7 +636,35 @@ impl Runtime {
             input: InputPoller::new(),
             loader,
             sim: None,
+            speed: 1,
         }
+    }
+
+    pub fn set_speed(&mut self, speed: u32) {
+        self.speed = speed.clamp(1, 4);
+        if let Some(sim) = &self.sim {
+            sim.set_speed(self.speed);
+        }
+    }
+
+    pub fn speed(&self) -> u32 {
+        self.speed
+    }
+
+    pub fn sram_snapshot(&self) -> Option<Vec<u8>> {
+        let core = self.active_core()?;
+        let guard = core.lock().ok()?;
+        unsafe { guard.sram_snapshot() }
+    }
+
+    pub fn restore_sram(&self, data: &[u8]) -> bool {
+        let Some(core) = self.active_core() else {
+            return false;
+        };
+        let Ok(guard) = core.lock() else {
+            return false;
+        };
+        unsafe { guard.restore_sram(data) }
     }
 
     pub fn next_input(&mut self) -> (u16, Option<(i16, i16)>) {
@@ -835,7 +943,9 @@ impl Runtime {
         let Some(core) = self.cores.get(&self.platform).cloned() else {
             return;
         };
-        self.sim = Some(crate::sim_thread::SimThread::spawn(core, FRAME_QUEUE_CAPACITY));
+        let sim = crate::sim_thread::SimThread::spawn(core, FRAME_QUEUE_CAPACITY);
+        sim.set_speed(self.speed);
+        self.sim = Some(sim);
     }
 
     /// 阶段 4：停止后台模拟线程（暂停 / 退出游戏 / 切换时）。
@@ -939,11 +1049,14 @@ mod desktop_tests {
             gilrs: None,
             buttons: 0,
             keyboard: 0,
+            virtual_buttons: 0,
             pending: 0,
             stylus: None,
             tap: None,
             ui_repeat: std::collections::HashMap::new(),
             pause_requested: false,
+            deadzone: 0.35,
+            custom_keys: BTreeMap::new(),
         };
         for (key, bit) in [("enter", 3), ("q", 10), ("e", 11), ("x", 0)] {
             input.set_keyboard_key(key, true);
@@ -1024,11 +1137,14 @@ fn platform_key_defaults_and_unsupported_save_state() {
         gilrs: None,
         buttons: 0,
         keyboard: 0,
+        virtual_buttons: 0,
         pending: 0,
         stylus: None,
         tap: None,
         ui_repeat: std::collections::HashMap::new(),
         pause_requested: false,
+        deadzone: 0.35,
+        custom_keys: BTreeMap::new(),
     };
     // PS2 平台专属：1 = L2（bit 12）
     input.set_keyboard_key_for("ps2", "1", true);

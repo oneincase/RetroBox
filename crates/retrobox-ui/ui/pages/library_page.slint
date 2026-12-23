@@ -1,4 +1,5 @@
 import { Theme } from "../theme.slint";
+import { Icon } from "../components/icon.slint";
 import { KeyCap } from "../components/key_cap.slint";
 import { PillButton } from "../components/pill_button.slint";
 import { GameCard } from "../components/game_card.slint";
@@ -23,7 +24,7 @@ export component LibraryPage inherits Rectangle {
     in property <int> chip-index;
     in property <string> library-platform;
     in property <string> library-query;
-    in property <bool> recent-sort;
+    in property <int> sort-mode: 0; // 0: 标题, 1: 最近游玩, 2: 平台
     in property <bool> library-loading;
     in property <[PlatformChip]> platform-chips;
     in property <[LibraryGame]> library-games;
@@ -39,9 +40,10 @@ export component LibraryPage inherits Rectangle {
     callback clear-filter();
     callback scan-library();
 
-    if current-page == "library" && !show-search : strip-shell := Rectangle {
+    // 平台筛选条与排序按钮在搜索时也保持可见，支持“平台 + 关键词 + 排序”组合检索
+    if current-page == "library" : strip-shell := Rectangle {
         x: gutter + 36px; y: 8px; height: 42px;
-        width: Math.max(120px, root.width - 2 * gutter - 176px);
+        width: Math.max(120px, root.width - 2 * gutter - 208px);
         border-radius: 24px; background: #09172899;
         property <length> pill-height: 36px;
         property <length> all-chip-width: 104px;
@@ -98,14 +100,21 @@ export component LibraryPage inherits Rectangle {
         }
     }
 
-    if current-page == "library" && !show-search : Rectangle {
-        x: parent.width - gutter - 96px; y: 12px; width: 96px; height: 34px;
+    if current-page == "library" : Rectangle {
+        x: parent.width - gutter - 122px; y: 11px; width: 122px; height: 36px;
+        border-radius: 18px;
+        background: sort-ta.has-hover ? Theme.bg-surface-hover : Theme.glass;
+        border-width: 1px; border-color: Theme.border-subtle;
+        Icon { x: 10px; y: 9px; width: 18px; height: 18px; name: "sort"; ink: Theme.text-secondary; }
         Text {
-            width: parent.width;
-            text: (recent-sort ? UiText.tx(is-english, "Recent", "最近") : UiText.tx(is-english, "Title", "名称")) + " · " + library-games.length;
-            color: Theme.text-secondary; font-size: 13px; horizontal-alignment: right; vertical-alignment: center;
+            x: 32px; width: parent.width - 42px; height: parent.height;
+            text: (sort-mode == 1 ? UiText.tx(is-english, "Recent", "最近")
+                : sort-mode == 2 ? UiText.tx(is-english, "System", "平台")
+                : UiText.tx(is-english, "Title", "名称")) + " · " + library-games.length;
+            color: Theme.text-primary; font-size: 13px; font-weight: 600;
+            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
-        TouchArea { clicked => { sort-library(); } mouse-cursor: pointer; }
+        sort-ta := TouchArea { clicked => { sort-library(); } mouse-cursor: pointer; }
     }
 
     Flickable {
@@ -117,8 +126,8 @@ export component LibraryPage inherits Rectangle {
             y: row.row-index * grid-step; width: root.width; height: grid-step;
             for game[i] in row.games : GameCard {
                 x: gutter + i * cell-w; y: 9px; width: cell-w - 20px; height: grid-step - 20px;
-                title: game.title; platform: game.platform;
-                cover: game.cover; favorite: game.favorite;
+                title: game.title; platform: game.platform; art-color: game.art-color;
+                cover: game.cover; favorite: game.favorite; bios-missing: game.bios-missing;
                 focused: ui-zone == 2 && ui-index == row.row-index * root.grid-cols + i;
                 clicked => { grid-index = row.row-index * root.grid-cols + i; root.launch-game(game.game-id); }
                 details => { grid-index = row.row-index * root.grid-cols + i; ui-zone = 2; ui-index = grid-index; open-detail(game); }
@@ -147,21 +156,21 @@ export component LibraryPage inherits Rectangle {
         }
         PillButton {
             y: 130px; x: (parent.width - 200px) / 2;
-            label: "[A] " + UiText.tx(is-english, "Browse library", "去游戏库逛逛"); accent: true; width: 200px;
+            label: UiText.tx(is-english, "Browse library", "去游戏库逛逛"); accent: true; focused: true; width: 200px;
             clicked => { browse-library(); }
         }
     }
 
     if !library-loading && grid-total-rows == 0 && current-page == "library" : Rectangle {
-        y: 110px; width: parent.width; height: 170px;
+        y: 120px; width: parent.width; height: 170px;
         property <bool> filtered: library-query != "" || library-platform != "all";
         Text {
             width: parent.width; horizontal-alignment: center;
             text: parent.filtered ? UiText.tx(is-english, "No matching games", "没有匹配的游戏") : UiText.tx(is-english, "Your library is empty", "游戏库为空");
-            color: Theme.text-primary; font-size: 22px;
+            color: Theme.text-primary; font-size: 22px; font-weight: 700;
         }
         PillButton {
-            y: 62px; x: (parent.width - self.width) / 2; width: 180px; accent: true;
+            y: 62px; x: (parent.width - self.width) / 2; width: 180px; accent: true; focused: true;
             label: parent.filtered ? UiText.tx(is-english, "Clear filters", "清除筛选") : UiText.tx(is-english, "Scan folder", "扫描文件夹");
             clicked => { if parent.filtered { clear-filter(); } else { scan-library(); } }
         }

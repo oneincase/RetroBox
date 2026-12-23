@@ -3,8 +3,47 @@ import { Icon } from "../components/icon.slint";
 import { PillButton } from "../components/pill_button.slint";
 import { SettingsCard } from "../components/settings_card.slint";
 import { SettingsRow } from "../components/settings_row.slint";
-import { BiosFileInfo } from "../models.slint";
+import { BiosFileInfo, KeyBindingItem, RomFolderItem, SyncBackupItem } from "../models.slint";
 import { UiText } from "../state/helpers.slint";
+
+component InlineSettingsRow inherits Rectangle {
+    in property <string> label;
+    in property <string> detail;
+    in property <string> status-text: "";
+    in property <color> status-color: Theme.text-tertiary;
+    in property <string> action-label: "";
+    in property <bool> focused: false;
+    in property <bool> accent: false;
+    callback clicked;
+
+    height: 70px;
+    border-radius: 12px;
+    background: root.focused ? #FFFFFF23 : #101C2E55;
+    border-width: 2px; border-color: root.focused ? Theme.focus-ring : Theme.border-subtle;
+    drop-shadow-blur: root.focused ? 16px : 0;
+    drop-shadow-color: root.focused ? #FFFFFF47 : transparent;
+    animate background { duration: Theme.anim-fast; }
+
+    property <bool> has-status: root.status-text != "";
+    property <bool> has-action: root.action-label != "";
+    property <length> right-reserve: (has-status ? 132px : 0px) + (has-action ? 116px : 0px) + 28px;
+
+    Text { x: 16px; y: 12px; width: Math.max(100px, parent.width - right-reserve); text: root.label; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700; overflow: elide; }
+    Text { x: 16px; y: 38px; width: Math.max(100px, parent.width - right-reserve); text: root.detail; color: Theme.text-tertiary; font-size: Theme.font-meta; overflow: elide; }
+    if root.has-status : Rectangle {
+        x: parent.width - (root.has-action ? 248px : 142px); y: (parent.height - 28px)/2; width: 126px; height: 28px;
+        border-radius: Theme.radius-chip; background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
+        Rectangle { x: 10px; y: (parent.height - 6px)/2; width: 6px; height: 6px; border-radius: 9999px; background: root.status-color; }
+        Text { x: 22px; width: parent.width - 30px; overflow: elide; text: root.status-text; color: root.status-color; font-size: Theme.font-meta; font-weight: 600; vertical-alignment: center; }
+    }
+    if root.has-action : PillButton {
+        x: parent.width - 112px; y: (parent.height - 36px)/2;
+        label: root.action-label; width: 98px; height: 36px;
+        focused: root.focused; accent: root.accent;
+        clicked => { root.clicked(); }
+    }
+    TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
 
 export component SettingsPage inherits Rectangle {
     in property <bool> is-english;
@@ -17,272 +56,601 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> pairing-host;
     in-out property <string> pairing-pin;
 
+    // 常规 / 音频
     in property <bool> perf-enabled;
+    in property <bool> reduce-motion: false;
+    in property <int> audio-volume: 100;
+    in property <bool> audio-muted: false;
+
+    // 库与封面元数据
     in property <string> library-status;
+    in property <string> cover-mode: "auto";
+    in-out property <string> metadata-url: "";
+    in-out property <string> metadata-token: "";
+    in property <[RomFolderItem]> rom-folders: [];
+
+    // 同步与备份
     in property <int> slot;
     in property <bool> webdav;
+    in property <string> sync-mode: "local";
+    in property <string> local-sync-dir: "";
+    in-out property <string> webdav-url: "";
+    in-out property <string> webdav-user: "";
+    in-out property <string> webdav-password: "";
+    in-out property <string> sync-passphrase: "";
     in property <string> sync-status;
+    in property <string> batch-sync-summary: "";
+    in property <[SyncBackupItem]> sync-backups: [];
+
+    // 配对
     in property <string> pairing-status;
     in property <string> local-address;
     in property <string> pairing-code;
+    in property <int> pairing-seconds-left: 0;
+
+    // BIOS
     in property <string> bios-path;
     in property <bool> bios-complete;
     in property <int> bios-ok-count;
     in property <int> bios-total;
+    in property <int> bios-filter-mode: 0; // 0: 全部, 1: 仅缺失, 2: 库内已拥有平台
     in property <[BiosFileInfo]> bios-files;
+
+    // 手柄与输入
     in property <bool> gamepad-connected;
+    in property <string> gamepad-name: "";
+    in property <string> key-prompt-style: "auto";
+    in property <int> analog-deadzone: 35;
+    in property <bool> rumble-enabled: true;
+    in property <bool> touch-controls: false;
+    in property <int> touch-opacity: 75;
+    in property <[KeyBindingItem]> key-bindings: [];
+    in property <string> capturing-action: "";
+
+    in-out property <int> pairing-focus-request: -1;
+    in-out property <length> firmware-scroll-y: 0px;
+    in-out property <length> cat-scroll-y: 0px;
 
     callback open-graphics();
+    callback reset-all-display();
     callback toggle-language();
     callback toggle-perf();
+    callback toggle-reduce-motion();
+    callback step-volume(int);
+    callback toggle-mute();
+    callback open-about();
     callback scan-library();
     callback choose-rom();
+    callback cycle-cover-mode(int);
+    callback apply-metadata-config(string, string);
+    callback fetch-missing-covers();
+    callback clean-library();
+    callback rescan-rom-folder(string);
+    callback remove-rom-folder(string);
+    callback toggle-sync-mode();
+    callback choose-local-sync-dir();
+    callback save-webdav-config(string, string, string, string);
+    callback test-webdav();
+    callback sync-all-saves();
     callback sync-now();
+    callback restore-backup(string);
+    callback rotate-pairing-key();
+    callback unpair-device();
     callback choose-bios();
+    callback open-bios-folder();
+    callback cycle-bios-filter(int);
+    callback cycle-prompt-style(int);
+    callback step-deadzone(int);
+    callback toggle-rumble();
+    callback toggle-touch-controls();
+    callback step-touch-opacity(int);
+    callback reset-key-bindings();
+    callback start-key-capture(string);
     callback settings-activate(int);
     callback focus-home();
 
+    changed settings-category => { cat-scroll-y = 0px; firmware-scroll-y = 0px; }
+
+    changed ui-index => {
+        if settings-category == 4 && ui-zone == 2 && ui-index >= 3 {
+            let row = ui-index - 3;
+            let row-y = 6px + row * 52px;
+            let view-h = Math.max(46px, self.height - 256px);
+            let cur = -root.firmware-scroll-y;
+            let target = row-y < cur ? row-y
+                : (row-y + 46px > cur + view-h ? row-y + 46px - view-h : cur);
+            let content-h = Math.max(view-h, 8px + root.bios-files.length * 52px);
+            let max-scroll = Math.max(0px, content-h - view-h);
+            root.firmware-scroll-y = -Math.max(0px, Math.min(max-scroll, target));
+        }
+    }
+
+    changed pairing-focus-request => {
+        if settings-category == 3 && pairing-focus-request == 0 {
+            pairing-focus-request = -1;
+            host-input.focus();
+        } else if settings-category == 3 && pairing-focus-request == 1 {
+            pairing-focus-request = -1;
+            pin-input.focus();
+        }
+    }
+
     HorizontalLayout {
-        y: 0; width: parent.width; height: parent.height; spacing: 42px;
+        y: 0; width: parent.width; height: parent.height; spacing: 32px;
         VerticalLayout {
-            width: parent.width * 0.276;
-            alignment: start; spacing: 11px;
+            width: parent.width * 0.27;
+            alignment: start; spacing: 10px;
             for cat[i] in [
-                { label: UiText.tx(is-english, "General & Language", "常规与语言") },
-                { label: UiText.tx(is-english, "Library & ROM", "游戏库与 ROM") },
-                { label: UiText.tx(is-english, "Saves & Cloud Sync", "存档与云同步") },
-                { label: UiText.tx(is-english, "LAN Pairing", "局域网配对") },
-                { label: UiText.tx(is-english, "BIOS & Firmware", "BIOS 与固件") },
-                { label: UiText.tx(is-english, "Controller & Keys", "手柄与按键") },
-                { label: UiText.tx(is-english, "Display & Shaders", "画面与着色器") },
+                { label: UiText.tx(is-english, "General & Audio", "常规与音频"), icon: "gear" },
+                { label: UiText.tx(is-english, "Library & Covers", "游戏库与封面"), icon: "folder" },
+                { label: UiText.tx(is-english, "Saves & Cloud Sync", "存档与云同步"), icon: "cloud-ok" },
+                { label: UiText.tx(is-english, "LAN Pairing", "局域网配对"), icon: "network" },
+                { label: UiText.tx(is-english, "BIOS & Firmware", "BIOS 与固件"), icon: "chip" },
+                { label: UiText.tx(is-english, "Controller & Keys", "手柄与按键"), icon: "pad" },
+                { label: UiText.tx(is-english, "Display & Shaders", "画面与着色器"), icon: "shader" },
             ] : Rectangle {
-                height: min(56px, (win-height - 244px) / 7); border-radius: 13px;
+                height: min(56px, (win-height - 204px) / 7); border-radius: 13px;
                 background: settings-category == i ? #E6F0FA : Theme.glass;
                 border-width: ui-zone == 1 && ui-index == i ? 2px : 1px;
                 border-color: (ui-zone == 1 && ui-index == i) || settings-category == i ? white : #FFFFFF33;
                 drop-shadow-blur: settings-category == i ? 18px : 0;
                 drop-shadow-color: settings-category == i ? #CCE6FF55 : transparent;
-                animate background { duration: 140ms; }
+                animate background { duration: Theme.anim-fast; }
                 if settings-category == i : Rectangle { x: -10px; width: 4px; height: 32px; border-radius: 3px; background: #E3F1FF; }
-                Icon { x: 17px; name: ["gear","folder","cloud","network","chip","pad","gear"][i]; ink: settings-category == i ? #4B6481 : #B8C8DC; }
+                Icon { x: 16px; y: (parent.height - self.height) / 2; width: 22px; height: 22px; name: cat.icon; ink: settings-category == i ? #4B6481 : #B8C8DC; }
                 Text {
-                    x: 56px; width: parent.width - 64px; overflow: elide; text: cat.label;
+                    x: 52px; width: parent.width - 60px; overflow: elide; text: cat.label;
                     color: settings-category == i ? #102137 : white;
-                    font-size: is-english ? 16px : 18px; font-weight: 650; vertical-alignment: center;
+                    font-size: is-english ? 15px : 17px; font-weight: 650; vertical-alignment: center;
                 }
                 TouchArea { clicked => { settings-category = i; ui-zone = 1; ui-index = i; } mouse-cursor: pointer; }
             }
         }
 
         Rectangle {
-            width: parent.width * 0.724 - 42px; height: parent.height;
+            width: parent.width * 0.73 - 32px; height: parent.height;
             background: transparent;
 
-            if settings-category == 6 : SettingsCard {
-                card-height: parent.height;
-                title: UiText.tx(is-english, "Display & Shaders", "画面与着色器");
-                SettingsRow {
-                    row-width: parent.width - 40px;
-                    label: UiText.tx(is-english, "Video presets", "显示预设");
-                    detail: UiText.tx(is-english, "Scale, sampling and effects", "倍率、采样与滤镜 · 全局或分平台");
-                    action-label: UiText.tx(is-english, "Preview", "预览与调整");
-                    focused: ui-zone == 2;
-                    clicked => { root.open-graphics(); }
-                }
-            }
-
+            // ── 0. 常规与音频 ──
             if settings-category == 0 : SettingsCard {
-                card-height: parent.height;
-                title: UiText.tx(is-english, "General & Language", "常规与语言");
-                SettingsRow {
-                    row-width: parent.width - 40px;
-                    label: UiText.tx(is-english, "Language", "界面语言");
-                    detail: is-english ? "English" : "中文";
-                    action-label: is-english ? "切换到中文" : "Switch to English";
-                    focused: ui-zone == 2 && ui-index == 0;
-                    clicked => { root.toggle-language(); }
-                }
-                SettingsRow {
-                    row-width: parent.width - 40px;
-                    row-index: 1;
-                    label: UiText.tx(is-english, "Performance monitor", "性能监控");
-                    detail: perf-enabled
-                        ? UiText.tx(is-english, "Overlay: FPS · frame time · speed · CPU", "浮层：FPS · 帧时间 · 速度 · CPU")
-                        : UiText.tx(is-english, "Hidden while playing. Show live FPS and frame time.", "游戏中不显示。开启后实时显示 FPS 与帧时间。");
-                    status-text: perf-enabled ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
-                    status-color: perf-enabled ? Theme.status-ok : Theme.text-tertiary;
-                    action-label: perf-enabled ? UiText.tx(is-english, "Turn off", "关闭") : UiText.tx(is-english, "Turn on", "开启");
-                    focused: ui-zone == 2 && ui-index == 1;
-                    clicked => { root.toggle-perf(); }
+                width: parent.width; card-height: parent.height;
+                title: UiText.tx(is-english, "General & Audio", "常规与音频");
+                Flickable {
+                    x: 20px; y: 66px; width: parent.width - 40px; height: parent.height - 80px;
+                    content-width: self.width; content-height: Math.max(self.height, 6 * 78px);
+                    VerticalLayout {
+                        width: parent.width; spacing: 8px; alignment: start;
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Language", "界面语言");
+                            detail: is-english ? "English" : "中文";
+                            action-label: is-english ? "切换到中文" : "English";
+                            focused: ui-zone == 2 && ui-index == 0;
+                            clicked => { root.toggle-language(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Performance monitor", "性能监控");
+                            detail: perf-enabled ? UiText.tx(is-english, "Overlay: FPS · frame time · speed · CPU", "浮层：FPS · 帧时间 · 速度 · CPU") : UiText.tx(is-english, "Show live FPS and frame time while playing", "游戏中实时显示 FPS 与帧时间");
+                            status-text: perf-enabled ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
+                            status-color: perf-enabled ? Theme.status-ok : Theme.text-tertiary;
+                            action-label: perf-enabled ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
+                            focused: ui-zone == 2 && ui-index == 1;
+                            clicked => { root.toggle-perf(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Reduce motion", "减少动效");
+                            detail: UiText.tx(is-english, "Disable transition animations across cards and drawers", "关闭卡片缩放与抽屉滑入过渡动画");
+                            status-text: reduce-motion ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
+                            status-color: reduce-motion ? Theme.status-ok : Theme.text-tertiary;
+                            action-label: reduce-motion ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
+                            focused: ui-zone == 2 && ui-index == 2;
+                            clicked => { root.toggle-reduce-motion(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Master volume", "主音量");
+                            detail: UiText.tx(is-english, "Adjust emulator audio output level (← →)", "调节模拟器全局音频输出音量（← →）");
+                            status-text: audio-volume + "%";
+                            status-color: audio-muted ? Theme.text-tertiary : Theme.status-info;
+                            action-label: "‹  " + audio-volume + "%  ›";
+                            focused: ui-zone == 2 && ui-index == 3;
+                            clicked => { root.step-volume(10); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Mute audio", "静音切换");
+                            detail: UiText.tx(is-english, "Silence game audio without changing volume level", "静音游戏音频，保留原音量设定");
+                            status-text: audio-muted ? UiText.tx(is-english, "Muted", "已静音") : UiText.tx(is-english, "Active", "正常");
+                            status-color: audio-muted ? Theme.status-warn : Theme.status-ok;
+                            action-label: audio-muted ? UiText.tx(is-english, "Unmute", "恢复") : UiText.tx(is-english, "Mute", "静音");
+                            focused: ui-zone == 2 && ui-index == 4;
+                            clicked => { root.toggle-mute(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "About & Open-Source Licenses", "关于与第三方开源许可");
+                            detail: "RetroBox · GPL-3.0 · Libretro Cores & Attribution";
+                            action-label: UiText.tx(is-english, "View", "查看");
+                            focused: ui-zone == 2 && ui-index == 5;
+                            clicked => { root.open-about(); }
+                        }
+                    }
                 }
             }
 
+            // ── 1. 游戏库与封面 ──
             if settings-category == 1 : SettingsCard {
-                card-height: parent.height;
-                title: UiText.tx(is-english, "Library & ROM", "游戏库与 ROM");
-                SettingsRow {
-                    row-width: parent.width - 40px;
-                    label: UiText.tx(is-english, "Scan ROM folder", "扫描 ROM 文件夹");
-                    detail: library-status == "" ? UiText.tx(is-english, "Add games from a folder", "从文件夹导入游戏") : library-status;
-                    action-label: UiText.tx(is-english, "Scan", "扫描");
-                    focused: ui-zone == 2 && ui-index == 0;
-                    clicked => { root.scan-library(); }
-                }
-                SettingsRow {
-                    row-width: parent.width - 40px;
-                    label: UiText.tx(is-english, "Open single ROM", "打开单个 ROM");
-                    detail: UiText.tx(is-english, "Pick one ROM file to play right now", "选择一个 ROM 文件立即游玩");
-                    action-label: UiText.tx(is-english, "Open", "打开");
-                    row-index: 1;
-                    focused: ui-zone == 2 && ui-index == 1;
-                    clicked => { root.choose-rom(); }
+                width: parent.width; card-height: parent.height;
+                title: UiText.tx(is-english, "Library & Covers", "游戏库与封面");
+                Flickable {
+                    x: 20px; y: 66px; width: parent.width - 40px; height: parent.height - 80px;
+                    content-width: self.width;
+                    content-height: Math.max(self.height, 490px + rom-folders.length * 64px);
+                    VerticalLayout {
+                        width: parent.width; spacing: 8px; alignment: start;
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Scan ROM folder", "扫描 ROM 文件夹");
+                            detail: library-status == "" ? UiText.tx(is-english, "Import games and remember folder", "选择文件夹导入游戏并记住目录") : library-status;
+                            action-label: UiText.tx(is-english, "Scan", "扫描");
+                            focused: ui-zone == 2 && ui-index == 0;
+                            clicked => { root.scan-library(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Open single ROM", "打开单个 ROM");
+                            detail: UiText.tx(is-english, "Pick one ROM file to play right now", "选择一个 ROM 文件立即游玩");
+                            action-label: UiText.tx(is-english, "Open", "打开");
+                            focused: ui-zone == 2 && ui-index == 1;
+                            clicked => { root.choose-rom(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Online cover metadata", "在线封面与元数据");
+                            detail: cover-mode == "custom" ? UiText.tx(is-english, "Custom metadata service URL", "使用自定义元数据服务")
+                                : cover-mode == "off" ? UiText.tx(is-english, "Offline only (local sidecar & embedded covers)", "仅离线（同目录封面与内嵌图标）")
+                                : UiText.tx(is-english, "Auto (No-Intro DAT + MAME XML + libretro-thumbnails)", "自动模式（No-Intro + MAME + libretro 缩略图）");
+                            status-text: cover-mode == "auto" ? UiText.tx(is-english, "Auto", "自动") : cover-mode == "custom" ? UiText.tx(is-english, "Custom", "自定义") : UiText.tx(is-english, "Off", "关闭");
+                            status-color: cover-mode == "off" ? Theme.text-tertiary : Theme.status-info;
+                            action-label: UiText.tx(is-english, "Switch", "切换");
+                            focused: ui-zone == 2 && ui-index == 2;
+                            clicked => { root.cycle-cover-mode(1); }
+                        }
+                        if cover-mode == "custom" : Rectangle {
+                            height: 54px; border-radius: 12px; background: #101C2E55; border-width: 1px; border-color: Theme.border-subtle;
+                            HorizontalLayout {
+                                padding: 8px; spacing: 8px;
+                                Rectangle {
+                                    horizontal-stretch: 2; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
+                                    if root.metadata-url == "" : Text { x: 10px; text: UiText.tx(is-english, "Metadata service URL (https://…)", "元数据服务地址 (https://…)"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                    TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center; text <=> root.metadata-url; changed has-focus => { text-edit-active = self.has-focus; } }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
+                                    if root.metadata-token == "" : Text { x: 10px; text: UiText.tx(is-english, "Bearer Token", "鉴权 Token"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                    TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center; text <=> root.metadata-token; changed has-focus => { text-edit-active = self.has-focus; } }
+                                }
+                                PillButton { width: 88px; height: 38px; accent: true; label: UiText.tx(is-english, "Apply", "应用"); clicked => { focus-home(); root.apply-metadata-config(root.metadata-url, root.metadata-token); } }
+                            }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Fetch missing covers", "补全缺失封面");
+                            detail: UiText.tx(is-english, "Queue library games without covers for lookup", "将库中缺少封面的游戏加入后台元数据队列");
+                            action-label: UiText.tx(is-english, "Fetch", "立即补全");
+                            focused: ui-zone == 2 && ui-index == 3;
+                            clicked => { root.fetch-missing-covers(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Library maintenance", "游戏库清理维护");
+                            detail: UiText.tx(is-english, "Remove missing ROM paths and stray BIOS entries", "清理失效 ROM 路径与误扫入库的 BIOS 条目");
+                            action-label: UiText.tx(is-english, "Clean", "一键清理");
+                            focused: ui-zone == 2 && ui-index == 4;
+                            clicked => { root.clean-library(); }
+                        }
+                        if rom-folders.length > 0 : Text {
+                            text: UiText.tx(is-english, "Remembered ROM folders", "已添加的 ROM 目录");
+                            color: Theme.text-tertiary; font-size: Theme.font-meta;
+                        }
+                        for folder[i] in rom-folders : Rectangle {
+                            height: 54px; border-radius: 10px; background: #0E1A2C88;
+                            border-width: ui-zone == 2 && ui-index == 5 + i ? 2px : 1px;
+                            border-color: ui-zone == 2 && ui-index == 5 + i ? Theme.focus-ring : Theme.border-subtle;
+                            Text { x: 14px; y: 6px; width: parent.width - 196px; overflow: elide; text: folder.name; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 600; }
+                            Text { x: 14px; y: 28px; width: parent.width - 196px; overflow: elide; text: folder.path; color: Theme.text-tertiary; font-size: Theme.font-meta; }
+                            PillButton { x: parent.width - 174px; y: 9px; width: 78px; height: 34px; label: UiText.tx(is-english, "Scan", "重扫"); clicked => { root.rescan-rom-folder(folder.path); } }
+                            PillButton { x: parent.width - 88px; y: 9px; width: 78px; height: 34px; label: UiText.tx(is-english, "Remove", "移除"); clicked => { root.remove-rom-folder(folder.path); } }
+                        }
+                    }
                 }
             }
 
+            // ── 2. 存档与云同步 ──
             if settings-category == 2 : SettingsCard {
-                card-height: parent.height;
+                width: parent.width; card-height: parent.height;
                 title: UiText.tx(is-english, "Saves & Cloud Sync", "存档与云同步");
-                SettingsRow {
-                    row-width: parent.width - 40px;
-                    label: UiText.tx(is-english, "Save sync · Slot ", "存档同步 · 槽位 ") + (root.slot + 1);
-                    detail: webdav ? UiText.tx(is-english, "WebDAV · Encrypted saves", "WebDAV · 加密存档") : UiText.tx(is-english, "Local folder only · WebDAV not configured", "仅本机文件夹 · 尚未配置 WebDAV");
-                    status-text:
-                        sync-status == "synced" ? (webdav ? UiText.tx(is-english, "Synced", "已同步") : UiText.tx(is-english, "Folder synced", "已同步")) :
-                        sync-status == "no-game" ? UiText.tx(is-english, "Open a game first", "请先打开游戏") :
-                        sync-status == "idle" ? UiText.tx(is-english, "Not synced", "尚未同步") :
-                        sync-status == "local-only" ? UiText.tx(is-english, "No synced save in this slot", "该槽位尚未同步") :
-                        sync-status == "auth" ? UiText.tx(is-english, "Check credentials", "检查凭据") :
-                        sync-status == "decrypt" ? UiText.tx(is-english, "Decrypt failed", "解密失败") :
-                        sync-status == "key" ? UiText.tx(is-english, "Pair first", "请先配对") :
-                        sync-status == "changed" ? UiText.tx(is-english, "Changed, retry", "有更新，请重试") :
-                        sync-status == "config" ? UiText.tx(is-english, "Check URL", "检查地址") :
-                        sync-status == "network" ? UiText.tx(is-english, "Network error", "网络错误") :
-                        sync-status == "syncing" ? UiText.tx(is-english, "Syncing…", "同步中") : UiText.tx(is-english, "Failed", "失败");
-                    status-color: sync-status == "synced" ? Theme.status-ok : sync-status == "syncing" ? Theme.status-info : sync-status == "idle" || sync-status == "local-only" || sync-status == "no-game" ? Theme.text-tertiary : Theme.status-warn;
-                    action-label: UiText.tx(is-english, "Sync Now", "立即同步");
-                    focused: ui-zone == 2 && ui-index == 0;
-                    clicked => { root.sync-now(); }
+                Flickable {
+                    x: 20px; y: 66px; width: parent.width - 40px; height: parent.height - 80px;
+                    content-width: self.width;
+                    content-height: Math.max(self.height, (sync-mode == "webdav" ? 590px : 390px) + sync-backups.length * 60px);
+                    VerticalLayout {
+                        width: parent.width; spacing: 8px; alignment: start;
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Sync backend", "同步方式");
+                            detail: sync-mode == "webdav" ? UiText.tx(is-english, "WebDAV · End-to-end encrypted saves", "WebDAV · 端到端加密云端存档") : UiText.tx(is-english, "Local folder sync · Safe offline backups", "本机同步目录 · 支持冲突检查与本地备份");
+                            status-text: sync-mode == "webdav" ? "WebDAV" : UiText.tx(is-english, "Local", "本机目录");
+                            status-color: Theme.status-info;
+                            action-label: UiText.tx(is-english, "Switch", "切换");
+                            focused: ui-zone == 2 && ui-index == 0;
+                            clicked => { root.toggle-sync-mode(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Local sync folder", "本地同步根目录");
+                            detail: local-sync-dir != "" ? local-sync-dir : UiText.tx(is-english, "Default RetroBox data folder", "默认使用 RetroBox 数据目录");
+                            action-label: UiText.tx(is-english, "Choose", "选择目录");
+                            focused: ui-zone == 2 && ui-index == 1;
+                            clicked => { root.choose-local-sync-dir(); }
+                        }
+                        if sync-mode == "webdav" : Rectangle {
+                            height: 158px; border-radius: 12px; background: #101C2E55; border-width: 1px; border-color: Theme.border-subtle;
+                            VerticalLayout {
+                                padding: 10px; spacing: 8px;
+                                HorizontalLayout {
+                                    height: 38px; spacing: 8px;
+                                    Rectangle {
+                                        horizontal-stretch: 2; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
+                                        if root.webdav-url == "" : Text { x: 10px; text: UiText.tx(is-english, "WebDAV HTTPS URL", "WebDAV HTTPS 地址"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center; text <=> root.webdav-url; changed has-focus => { text-edit-active = self.has-focus; } }
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
+                                        if root.webdav-user == "" : Text { x: 10px; text: UiText.tx(is-english, "Username", "用户名"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center; text <=> root.webdav-user; changed has-focus => { text-edit-active = self.has-focus; } }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    height: 38px; spacing: 8px;
+                                    Rectangle {
+                                        horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
+                                        if root.webdav-password == "" : Text { x: 10px; text: UiText.tx(is-english, "WebDAV Password (Keychain)", "WebDAV 密码（存钥匙串）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; input-type: password; vertical-alignment: center; text <=> root.webdav-password; changed has-focus => { text-edit-active = self.has-focus; } }
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
+                                        if root.sync-passphrase == "" : Text { x: 10px; text: UiText.tx(is-english, "Encryption Passphrase (optional if paired)", "加密口令（已配对可留空）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; input-type: password; vertical-alignment: center; text <=> root.sync-passphrase; changed has-focus => { text-edit-active = self.has-focus; } }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    height: 36px; spacing: 10px; alignment: end;
+                                    PillButton { width: 120px; height: 36px; label: UiText.tx(is-english, "Test", "测试连接"); clicked => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); root.test-webdav(); } }
+                                    PillButton { width: 120px; height: 36px; accent: true; label: UiText.tx(is-english, "Save", "保存配置"); clicked => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); } }
+                                }
+                            }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Sync all saves now", "全库存档一键同步");
+                            detail: batch-sync-summary != "" ? batch-sync-summary : UiText.tx(is-english, "Sync every local save slot in background without launching a game", "无需打开游戏，后台批量同步所有已有本地存档");
+                            status-text: UiText.sync-pill-text(is-english, sync-status);
+                            status-color: UiText.sync-pill-color(sync-status);
+                            action-label: UiText.tx(is-english, "Sync All", "全部同步");
+                            focused: ui-zone == 2 && ui-index == 2;
+                            clicked => { root.sync-all-saves(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Sync active slot · Slot ", "同步当前游戏 · 槽位 ") + (root.slot + 1);
+                            detail: UiText.tx(is-english, "Sync only the currently running game slot", "仅同步当前正在游玩游戏的选中槽位");
+                            action-label: UiText.tx(is-english, "Sync Slot", "同步当前");
+                            focused: ui-zone == 2 && ui-index == 3;
+                            clicked => { root.sync-now(); }
+                        }
+                        if sync-backups.length > 0 : Text {
+                            text: UiText.tx(is-english, "Local conflict & overwrite backups", "本地历史备份（可恢复）");
+                            color: Theme.text-tertiary; font-size: Theme.font-meta;
+                        }
+                        for bk[i] in sync-backups : Rectangle {
+                            height: 52px; border-radius: 10px; background: #0E1A2C88;
+                            border-width: ui-zone == 2 && ui-index == 4 + i ? 2px : 1px;
+                            border-color: ui-zone == 2 && ui-index == 4 + i ? Theme.focus-ring : Theme.border-subtle;
+                            Text { x: 14px; y: 6px; width: parent.width - 116px; overflow: elide; text: bk.label; color: Theme.text-primary; font-size: Theme.font-small; font-weight: 700; }
+                            Text { x: 14px; y: 27px; width: parent.width - 116px; overflow: elide; text: bk.detail; color: Theme.text-tertiary; font-size: Theme.font-meta; }
+                            PillButton { x: parent.width - 96px; y: 8px; width: 84px; height: 34px; label: UiText.tx(is-english, "Restore", "恢复"); clicked => { root.restore-backup(bk.file-name); } }
+                        }
+                    }
                 }
             }
 
-            if settings-category == 3 : Rectangle {
-                SettingsCard {
-                    y: 0px; width: parent.width; card-height: parent.height * (manual-open ? 0.225 : 0.365);
-                    title: UiText.tx(is-english, "LAN Pairing", "局域网配对");
+            // ── 3. 局域网配对与安全（含解绑与密钥轮换） ──
+            VerticalLayout {
+                visible: settings-category == 3;
+                width: parent.width; height: parent.height; spacing: 12px; alignment: start;
+                Rectangle {
+                    width: parent.width;
+                    height: manual-open ? 112px : 162px;
+                    background: Theme.glass;
+                    border-radius: Theme.radius-card;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    Text { x: 20px; y: 14px; text: UiText.tx(is-english, "LAN Pairing & Key Security", "局域网配对与密钥安全"); color: Theme.text-primary; font-size: 19px; font-weight: 800; }
+                    Rectangle { x: 20px; y: 46px; width: parent.width - 40px; height: 1px; background: Theme.border-subtle; }
                     Text {
-                        x: 20px; y: 64px; width: parent.width - 40px;
+                        x: 20px; y: 54px; width: parent.width - 40px;
                         wrap: word-wrap;
                         text:
                             pairing-status == "paired" ? UiText.tx(is-english, "Sync key saved in Keychain", "同步密钥已保存到钥匙串") :
                             pairing-status == "waiting" ? UiText.tx(is-english, "Enter this IP and code on the other device within 5 minutes", "请在 5 分钟内在另一台设备输入下方地址和一次性配对码") :
                             pairing-status == "joining" ? UiText.tx(is-english, "Connecting…", "正在连接…") :
                             pairing-status == "cancelled" ? UiText.tx(is-english, "Invitation cancelled", "已取消本次邀请") :
+                            pairing-status == "unpaired" ? UiText.tx(is-english, "Not paired yet. Create a code or pair by IP.", "尚未配对，可生成配对码或输入另一台设备 IP。") :
+                            pairing-status == "rotated" ? UiText.tx(is-english, "Encryption key rotated. Re-pair other devices.", "已生成新加密密钥，请在其他设备重新配对。") :
                             pairing-status == "expired" ? UiText.tx(is-english, "Code expired. Create a new one.", "配对码已过期，请重新生成") :
-                            pairing-status == "invalid" ? UiText.tx(is-english, "Pairing failed. Check IP and create a new code.", "配对失败，请核对地址并重新生成配对码") :
+                            pairing-status == "invalid" ? UiText.tx(is-english, "Invalid IP or 6-digit code. Check and retry.", "IP 或 6 位配对码无效，请核对后重试") :
                             pairing-status == "different" ? UiText.tx(is-english, "Existing key differs. Kept your original key.", "密钥不同，已保留原有密钥") :
                             pairing-status == "storage" ? UiText.tx(is-english, "Keychain unavailable", "钥匙串不可用") :
                             pairing-status == "override" ? UiText.tx(is-english, "Manual sync password is active", "正在使用手动配置的同步密码") :
                             pairing-status == "network" ? UiText.tx(is-english, "Check your LAN connection and permissions", "请检查局域网连接和访问权限") :
                             UiText.tx(is-english, "Create a code here, or pair to another device by IP.", "在本机生成配对码，或通过 IP 连接另一台设备。");
-                        color: Theme.text-secondary; font-size: Theme.font-body;
+                        color: pairing-status == "invalid" || pairing-status == "expired" || pairing-status == "network" ? Theme.status-warn : Theme.text-secondary;
+                        font-size: Theme.font-body;
                     }
                     if !manual-open : Rectangle {
-                        x: 20px; y: parent.height - 76px; width: parent.width - 40px; height: 72px;
-                        Rectangle { y: 0; height: 1px; background: Theme.border-subtle; }
-                        Icon { x: 0; name: "network"; width: 28px; height: 28px; ink: Theme.text-secondary; }
-                        Text { x: 46px; y: 12px; font-size: 17px; font-weight: 650; color: white; text: UiText.tx(is-english, "This device", "本机"); }
+                        x: 20px; y: parent.height - 62px; width: parent.width - 40px; height: 58px;
+                        Rectangle { y: 0; height: 1px; width: parent.width; background: Theme.border-subtle; }
+                        Icon { x: 0; y: 15px; name: "network"; width: 26px; height: 26px; ink: Theme.text-secondary; }
+                        Text { x: 42px; y: 8px; font-size: 16px; font-weight: 650; color: white; text: UiText.tx(is-english, "This device", "本机"); }
                         Text {
-                            x: 46px; y: 39px; font-size: 14px; color: Theme.text-secondary;
+                            x: 42px; y: 32px; font-size: 13px; color: Theme.text-secondary;
                             text: pairing-status == "waiting" ? local-address : UiText.tx(is-english, "Both devices must be on the same LAN.", "两台设备需在同一局域网内。");
                         }
                     }
                 }
                 Rectangle {
-                    y: parent.height * (manual-open ? 0.25 : 0.39); width: parent.width; height: parent.height * 0.27;
-                    border-radius: 14px; background: Theme.glass; border-width: 1px; border-color: #FFFFFF33;
-                    Text { x: 21px; y: 15px; text: UiText.tx(is-english, "Local pairing code", "本机配对码"); color: white; font-size: 18px; font-weight: 700; }
+                    width: parent.width; height: 122px;
+                    border-radius: 14px; background: Theme.glass;
+                    border-width: ui-zone == 2 && ui-index == 0 ? 2px : 1px;
+                    border-color: ui-zone == 2 && ui-index == 0 ? Theme.focus-ring : #FFFFFF33;
+                    Text { x: 21px; y: 12px; text: UiText.tx(is-english, "Local pairing code", "本机配对码"); color: white; font-size: 17px; font-weight: 700; }
                     Text {
-                        x: 21px; y: 42px;
-                        text: manual-open && pairing-status == "waiting" ? local-address : UiText.tx(is-english, "Single use · Expires in 5 minutes", "在其他设备输入此码，5 分钟内有效");
-                        color: Theme.text-secondary; font-size: 14px;
+                        x: 21px; y: 36px;
+                        text: pairing-status == "waiting"
+                            ? (manual-open ? local-address + " · " : "") + Math.floor(pairing-seconds-left / 60) + ":" + (Math.mod(pairing-seconds-left, 60) < 10 ? "0" : "") + Math.mod(pairing-seconds-left, 60)
+                            : UiText.tx(is-english, "Single use · Expires in 5 minutes", "在其他设备输入此码，5 分钟内有效");
+                        color: pairing-status == "waiting" ? Theme.status-info : Theme.text-secondary;
+                        font-size: 13px;
                     }
-                    Text { x: 21px; y: parent.height - 58px; text: pairing-status == "waiting" ? pairing-code : "– – –  – – –"; color: white; font-size: 34px; font-weight: 800; letter-spacing: 5px; }
+                    Text { x: 21px; y: parent.height - 52px; text: pairing-status == "waiting" ? pairing-code : "– – –  – – –"; color: white; font-size: 30px; font-weight: 800; letter-spacing: 5px; }
                     PillButton {
-                        x: parent.width - 150px; y: parent.height - 64px;
+                        x: parent.width - 150px; y: parent.height - 54px;
                         label: pairing-status == "waiting" ? UiText.tx(is-english, "Cancel  X", "取消  X") : UiText.tx(is-english, "Create  X", "生成配对码  X");
-                        width: 128px; height: 42px; border-radius: 11px;
+                        width: 128px; height: 40px; border-radius: 11px;
                         accent: ui-zone == 2 && ui-index == 0; focused: ui-zone == 2 && ui-index == 0;
-                        clicked => { settings-activate(0); }
+                        clicked => { ui-zone = 2; ui-index = 0; settings-activate(0); }
                     }
                 }
 
                 Rectangle {
-                    y: parent.height * (manual-open ? 0.545 : 0.685); width: parent.width; height: parent.height * (manual-open ? 0.27 : 0.13);
-                    border-radius: 14px; background: Theme.glass; border-width: 1px;
+                    width: parent.width; height: manual-open ? 126px : 52px;
+                    border-radius: 14px; background: Theme.glass;
+                    border-width: ui-zone == 2 && ui-index == 1 ? 2px : 1px;
                     border-color: ui-zone == 2 && ui-index == 1 ? white : #FFFFFF33;
-                    Text { x: 21px; y: manual-open ? 12px : (parent.height - 23px) / 2; text: UiText.tx(is-english, "Pair by IP address", "手动输入 IP 地址配对"); color: white; font-size: 18px; font-weight: 700; }
-                    Text { x: parent.width - 38px; y: manual-open ? 5px : (parent.height - 37px) / 2; text: manual-open ? "−" : "›"; font-size: 28px; color: Theme.text-secondary; }
+                    Text { x: 21px; y: manual-open ? 10px : (parent.height - 22px) / 2; text: UiText.tx(is-english, "Pair by IP address", "手动输入 IP 地址配对"); color: white; font-size: 17px; font-weight: 700; }
+                    Text { x: parent.width - 38px; y: manual-open ? 4px : (parent.height - 32px) / 2; text: manual-open ? "−" : "›"; font-size: 24px; color: Theme.text-secondary; }
                     TouchArea {
-                        height: manual-open ? 42px : parent.height; y: 0; mouse-cursor: pointer;
+                        height: manual-open ? 40px : parent.height; y: 0; mouse-cursor: pointer;
                         clicked => { focus-home(); ui-zone = 2; ui-index = 1; manual-open = !manual-open; }
                     }
-                    if manual-open : HorizontalLayout {
-                        x: 21px; y: 44px; width: parent.width - 42px; height: 44px; spacing: 12px;
-                        for field[i] in [UiText.tx(is-english, "Host IPv4", "主机 IPv4 地址"), UiText.tx(is-english, "6-digit code", "六位配对码")] : Rectangle {
-                            horizontal-stretch: 1; height: 44px; border-radius: 10px;
-                            background: #0A172895; border-width: 1px; border-color: input.has-focus ? white : Theme.border-subtle;
-                            if input.text == "" : Text { x: 13px; text: field; color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
-                            input := TextInput {
-                                x: 12px; width: parent.width - 24px; height: parent.height;
-                                single-line: true; color: white; font-size: 16px; vertical-alignment: center;
-                                text: i == 0 ? pairing-host : pairing-pin;
-                                edited => { if i == 0 { pairing-host = self.text; } else { pairing-pin = self.text; } }
-                                changed has-focus => { text-edit-active = self.has-focus; }
-                                key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
-                                accepted => { focus-home(); }
+                    Rectangle {
+                        visible: manual-open;
+                        x: 21px; y: 42px; width: parent.width - 42px; height: 44px;
+                        HorizontalLayout {
+                            width: parent.width; height: parent.height; spacing: 12px;
+                            Rectangle {
+                                horizontal-stretch: 1; height: 44px; border-radius: 10px;
+                                background: #0A172895;
+                                border-width: host-input.has-focus || (ui-zone == 2 && ui-index == 2) ? 2px : 1px;
+                                border-color: host-input.has-focus || (ui-zone == 2 && ui-index == 2) ? white : Theme.border-subtle;
+                                if host-input.text == "" : Text { x: 13px; text: UiText.tx(is-english, "Host IPv4", "主机 IPv4 地址"); color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
+                                host-input := TextInput {
+                                    x: 12px; width: parent.width - 24px; height: parent.height;
+                                    single-line: true; color: white; font-size: 16px; vertical-alignment: center;
+                                    text <=> root.pairing-host;
+                                    changed has-focus => {
+                                        text-edit-active = self.has-focus || pin-input.has-focus;
+                                        if self.has-focus { ui-zone = 2; ui-index = 2; }
+                                    }
+                                    key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+                                    accepted => { ui-zone = 2; ui-index = 3; pin-input.focus(); }
+                                }
                             }
-                        }
-                        PillButton {
-                            label: UiText.tx(is-english, "Pair", "配对"); accent: true; width: 104px; height: 44px; border-radius: 11px;
-                            focused: ui-zone == 2 && ui-index == 1;
-                            clicked => { focus-home(); settings-activate(1); }
+                            Rectangle {
+                                horizontal-stretch: 1; height: 44px; border-radius: 10px;
+                                background: #0A172895;
+                                border-width: pin-input.has-focus || (ui-zone == 2 && ui-index == 3) ? 2px : 1px;
+                                border-color: pin-input.has-focus || (ui-zone == 2 && ui-index == 3) ? white : Theme.border-subtle;
+                                if pin-input.text == "" : Text { x: 13px; text: UiText.tx(is-english, "6-digit code", "六位配对码"); color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
+                                pin-input := TextInput {
+                                    x: 12px; width: parent.width - 24px; height: parent.height;
+                                    single-line: true; color: white; font-size: 16px; vertical-alignment: center;
+                                    text <=> root.pairing-pin;
+                                    changed has-focus => {
+                                        text-edit-active = host-input.has-focus || self.has-focus;
+                                        if self.has-focus { ui-zone = 2; ui-index = 3; }
+                                    }
+                                    key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+                                    accepted => { focus-home(); ui-zone = 2; ui-index = 4; settings-activate(1); }
+                                }
+                            }
+                            PillButton {
+                                label: UiText.tx(is-english, "Pair", "配对"); accent: true; width: 104px; height: 44px; border-radius: 11px;
+                                focused: ui-zone == 2 && ui-index == 4;
+                                clicked => { focus-home(); ui-zone = 2; ui-index = 4; settings-activate(1); }
+                            }
                         }
                     }
                     if manual-open : Text {
-                        x: 21px; y: parent.height - 29px;
+                        x: 21px; y: parent.height - 26px;
                         text: UiText.tx(is-english, "Both devices must be on the same LAN.", "两台设备需在同一局域网内。");
-                        color: Theme.text-secondary; font-size: 13px;
+                        color: Theme.text-secondary; font-size: 12px;
+                    }
+                }
+
+                HorizontalLayout {
+                    width: parent.width; height: 42px; spacing: 12px;
+                    PillButton {
+                        horizontal-stretch: 1; height: 42px;
+                        label: UiText.tx(is-english, "Rotate sync key", "轮换加密密钥");
+                        focused: ui-zone == 2 && ((manual-open && ui-index == 5) || (!manual-open && ui-index == 2));
+                        clicked => { root.rotate-pairing-key(); }
+                    }
+                    PillButton {
+                        horizontal-stretch: 1; height: 42px;
+                        label: UiText.tx(is-english, "Unpair / Remove device", "解除本机配对");
+                        focused: ui-zone == 2 && ((manual-open && ui-index == 6) || (!manual-open && ui-index == 3));
+                        clicked => { root.unpair-device(); }
                     }
                 }
             }
 
+            // ── 4. 全平台 BIOS / 固件 ──
             if settings-category == 4 : SettingsCard {
-                card-height: parent.height;
-                title: UiText.tx(is-english, "BIOS & Firmware", "BIOS 与固件");
-                SettingsRow {
-                    row-width: parent.width - 40px;
-                    label: UiText.tx(is-english, "NDS BIOS / Firmware", "NDS BIOS / 固件");
+                width: parent.width; card-height: parent.height;
+                title: UiText.tx(is-english, "All Platforms BIOS & Firmware", "全平台 BIOS 与固件");
+                InlineSettingsRow {
+                    x: 20px; y: 66px; width: parent.width - 40px;
+                    label: UiText.tx(is-english, "All Platforms BIOS / Firmware", "全平台 BIOS / 固件目录");
                     detail: bios-path;
                     status-text: bios-complete
                         ? UiText.tx(is-english, "Complete", "完整") + " (" + bios-ok-count + "/" + bios-total + ")"
                         : UiText.tx(is-english, "Incomplete", "不完整") + " (" + bios-ok-count + "/" + bios-total + ")";
                     status-color: bios-complete ? Theme.status-ok : Theme.status-warn;
-                    action-label: UiText.tx(is-english, "Choose Folder", "选择文件夹");
+                    action-label: UiText.tx(is-english, "Choose", "选择目录");
                     focused: ui-zone == 2 && ui-index == 0;
                     clicked => { root.choose-bios(); }
                 }
+                HorizontalLayout {
+                    x: 20px; y: 146px; width: parent.width - 40px; height: 34px; spacing: 10px;
+                    PillButton {
+                        horizontal-stretch: 1; height: 34px;
+                        label: UiText.tx(is-english, "Open folder", "打开目录");
+                        focused: ui-zone == 2 && ui-index == 1;
+                        clicked => { root.open-bios-folder(); }
+                    }
+                    PillButton {
+                        horizontal-stretch: 1; height: 34px;
+                        label: bios-filter-mode == 1 ? UiText.tx(is-english, "Filter: Missing", "筛选：仅缺失")
+                            : bios-filter-mode == 2 ? UiText.tx(is-english, "Filter: Owned", "筛选：已拥有平台")
+                            : UiText.tx(is-english, "Filter: All", "筛选：全部平台");
+                        focused: ui-zone == 2 && ui-index == 2;
+                        clicked => { root.cycle-bios-filter(1); }
+                    }
+                }
                 Text {
-                    x: 24px; y: 156px;
-                    text: UiText.tx(is-english, "Matched BIOS / firmware — all platforms", "当前匹配的 BIOS / 固件 —— 全部平台");
+                    x: 24px; y: 190px;
+                    text: UiText.tx(is-english, "Matched BIOS / firmware — ↑↓ scroll", "匹配的 BIOS / 固件明细（↑↓ 可滚动查看）");
                     color: Theme.text-tertiary; font-size: Theme.font-meta;
                 }
                 firmware-list := Flickable {
-                    x: 20px; y: 182px; width: parent.width - 40px; height: parent.height - 196px;
+                    x: 20px; y: 214px; width: parent.width - 40px; height: Math.max(80px, parent.height - 228px);
                     content-width: self.width;
                     content-height: Math.max(self.height, 8px + root.bios-files.length * 52px);
+                    content-y <=> root.firmware-scroll-y;
                     for file[i] in root.bios-files : Rectangle {
                         y: 6px + i * 52px; width: firmware-list.width; height: 46px;
-                        border-radius: 10px; background: #0E1A2C88;
+                        border-radius: 10px;
+                        background: ui-zone == 2 && ui-index == i + 3 ? #FFFFFF20 : #0E1A2C88;
+                        border-width: ui-zone == 2 && ui-index == i + 3 ? 1.5px : 0px;
+                        border-color: Theme.focus-ring;
                         Rectangle { x: 8px; y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 9999px; background: file.ok ? Theme.status-ok : Theme.status-warn; }
                         Text {
                             x: 24px; y: 4px;
@@ -290,32 +658,122 @@ export component SettingsPage inherits Rectangle {
                             color: file.ok ? Theme.status-ok : Theme.status-warn; font-size: Theme.font-body; font-weight: 700;
                         }
                         Text { x: 24px; y: 25px; width: parent.width - 36px; text: file.detail; color: Theme.text-secondary; font-size: Theme.font-meta; overflow: elide; }
+                        TouchArea { clicked => { ui-zone = 2; ui-index = i + 3; } }
                     }
                 }
             }
 
+            // ── 5. 手柄与按键 ──
             if settings-category == 5 : SettingsCard {
-                card-height: parent.height;
-                title: UiText.tx(is-english, "Controller & Keys", "手柄与按键");
-                SettingsRow {
-                    row-width: parent.width - 40px;
-                    label: UiText.tx(is-english, "Gamepad", "手柄");
-                    detail: gamepad-connected
-                        ? UiText.tx(is-english, "Connected — UI and games share the pad", "已连接 — 界面与游戏共用手柄")
-                        : UiText.tx(is-english, "No gamepad detected. Keyboard works too.", "未检测到手柄。键盘同样可用。");
-                    status-text: gamepad-connected ? UiText.tx(is-english, "Connected", "已连接") : UiText.tx(is-english, "Not connected", "未连接");
-                    status-color: gamepad-connected ? Theme.status-ok : Theme.text-tertiary;
-                    action-label: "";
-                    focused: ui-zone == 2 && ui-index == 0;
-                    clicked => { }
+                width: parent.width; card-height: parent.height;
+                title: UiText.tx(is-english, "Controller, Keys & Touch", "手柄、按键与虚拟触控");
+                Flickable {
+                    x: 20px; y: 66px; width: parent.width - 40px; height: parent.height - 80px;
+                    content-width: self.width;
+                    content-height: Math.max(self.height, 560px + key-bindings.length * 46px);
+                    VerticalLayout {
+                        width: parent.width; spacing: 8px; alignment: start;
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Gamepad", "手柄");
+                            detail: gamepad-connected
+                                ? (gamepad-name != "" ? gamepad-name + UiText.tx(is-english, " — ready", " — 已连接就绪") : UiText.tx(is-english, "Connected — UI and games share the pad", "已连接 — 界面与游戏共用手柄"))
+                                : UiText.tx(is-english, "No gamepad detected. Keyboard works too.", "未检测到手柄，键盘同样可用");
+                            status-text: gamepad-connected ? UiText.tx(is-english, "Connected", "已连接") : UiText.tx(is-english, "None", "未连接");
+                            status-color: gamepad-connected ? Theme.status-ok : Theme.text-tertiary;
+                            focused: ui-zone == 2 && ui-index == 0;
+                            clicked => { }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Button prompt glyphs", "按键提示风格");
+                            detail: UiText.tx(is-english, "Adapt footer & action key caps to your controller", "切换底部与按钮提示图标风格（自动 / Xbox / PS / Switch / 键盘）");
+                            status-text: key-prompt-style;
+                            status-color: Theme.status-info;
+                            action-label: UiText.tx(is-english, "Cycle", "切换");
+                            focused: ui-zone == 2 && ui-index == 1;
+                            clicked => { root.cycle-prompt-style(1); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Analog deadzone", "摇杆死区");
+                            detail: UiText.tx(is-english, "Adjust left stick threshold for UI & games", "调整摇杆触发阈值（← →）");
+                            status-text: analog-deadzone + "%";
+                            status-color: Theme.status-info;
+                            action-label: "‹  " + analog-deadzone + "%  ›";
+                            focused: ui-zone == 2 && ui-index == 2;
+                            clicked => { root.step-deadzone(5); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Rumble feedback", "手柄振动");
+                            detail: UiText.tx(is-english, "Enable force feedback when supported by device & core", "核心与设备支持时触发振动反馈");
+                            status-text: rumble-enabled ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
+                            status-color: rumble-enabled ? Theme.status-ok : Theme.text-tertiary;
+                            action-label: rumble-enabled ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
+                            focused: ui-zone == 2 && ui-index == 3;
+                            clicked => { root.toggle-rumble(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Virtual touch controller", "虚拟触屏手柄");
+                            detail: UiText.tx(is-english, "Show D-pad, ABXY & L/R overlay during gameplay", "游戏中显示半透明虚拟按键（适配平板与触屏）");
+                            status-text: touch-controls ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
+                            status-color: touch-controls ? Theme.status-ok : Theme.text-tertiary;
+                            action-label: touch-controls ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
+                            focused: ui-zone == 2 && ui-index == 4;
+                            clicked => { root.toggle-touch-controls(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Touch overlay opacity", "虚拟按键透明度");
+                            detail: UiText.tx(is-english, "Adjust transparency of on-screen controls", "调节游戏内虚拟按键不透明度（← →）");
+                            status-text: touch-opacity + "%";
+                            status-color: Theme.status-info;
+                            action-label: "‹  " + touch-opacity + "%  ›";
+                            focused: ui-zone == 2 && ui-index == 5;
+                            clicked => { root.step-touch-opacity(10); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Keyboard bindings", "自定义键盘按键映射");
+                            detail: UiText.tx(is-english, "Click any action below and press a key to rebind", "点击下方动作后按下新按键即可改键");
+                            action-label: UiText.tx(is-english, "Reset all", "恢复默认");
+                            focused: ui-zone == 2 && ui-index == 6;
+                            clicked => { root.reset-key-bindings(); }
+                        }
+                        for kb[i] in key-bindings : Rectangle {
+                            height: 40px; border-radius: 10px;
+                            background: capturing-action == kb.action ? #FF455E33 : (ui-zone == 2 && ui-index == 7 + i ? #FFFFFF1E : #0E1A2C88);
+                            border-width: capturing-action == kb.action || (ui-zone == 2 && ui-index == 7 + i) ? 1.5px : 1px;
+                            border-color: capturing-action == kb.action ? Theme.accent : (ui-zone == 2 && ui-index == 7 + i ? Theme.focus-ring : Theme.border-subtle);
+                            Text { x: 14px; text: kb.label; color: Theme.text-primary; font-size: Theme.font-small; font-weight: 700; vertical-alignment: center; }
+                            Text {
+                                x: parent.width - 170px; width: 154px; horizontal-alignment: right; vertical-alignment: center;
+                                text: capturing-action == kb.action ? UiText.tx(is-english, "Press a key…", "请按新按键…") : kb.key-name;
+                                color: capturing-action == kb.action ? Theme.accent : Theme.status-info;
+                                font-size: Theme.font-small; font-weight: 700;
+                            }
+                            TouchArea { mouse-cursor: pointer; clicked => { ui-zone = 2; ui-index = 7 + i; root.start-key-capture(kb.action); } }
+                        }
+                    }
                 }
-                Rectangle {
-                    x: 20px; y: 148px; width: parent.width - 40px; height: 264px;
-                    border-radius: 12px; background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
-                    Text { x: 16px; y: 12px; text: UiText.tx(is-english, "Key map (game)", "按键映射（游戏内）"); color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700; }
-                    Text { x: 16px; y: 44px; text: UiText.tx(is-english, "Arrows/WASD D-pad · J/Z or K/X = B/A · U/I = X/Y · Q/E = L/R · Enter = Start · Backspace = Select · 1/2 = L2/R2 · 3/4 = L3/R3 (PS/N64/DC/GC) · Esc = pause", "方向键/WASD 十字键 · J/Z 或 K/X = B/A · U/I = X/Y · Q/E = L/R · 回车 = Start · 退格 = Select · 1/2 = L2/R2 · 3/4 = L3/R3（PS/N64/DC/GC）· Esc 暂停"); color: Theme.text-secondary; font-size: Theme.font-small; wrap: word-wrap; }
-                    Text { x: 16px; y: 118px; text: UiText.tx(is-english, "UI: arrows move · Enter confirm · Esc back · Q/E pages · 1/2 platform · C search · Y favorite · M menu", "界面：方向移动 · 回车确认 · Esc 返回 · Q/E 切页 · 1/2 平台 · C 搜索 · Y 收藏 · M 菜单"); color: Theme.text-secondary; font-size: Theme.font-small; wrap: word-wrap; }
-                    Text { x: 16px; y: 192px; text: UiText.tx(is-english, "Gamepad UI: D-pad/stick move · A confirm · B back · X/Y shortcuts · LB/RB pages · LT/RT platform · Start menu", "手柄界面：十字/摇杆移动 · A 确认 · B 返回 · X/Y 快捷 · LB/RB 切页 · LT/RT 平台 · Start 菜单"); color: Theme.text-secondary; font-size: Theme.font-small; wrap: word-wrap; }
+            }
+
+            // ── 6. 画面与着色器 ──
+            if settings-category == 6 : SettingsCard {
+                width: parent.width; card-height: parent.height;
+                title: UiText.tx(is-english, "Display & Shaders", "画面与着色器");
+                VerticalLayout {
+                    x: 20px; y: 66px; width: parent.width - 40px; spacing: 8px; alignment: start;
+                    InlineSettingsRow {
+                        label: UiText.tx(is-english, "Video presets", "显示预设与实时预览");
+                        detail: UiText.tx(is-english, "Scale, sampling and effects · Global or per-platform", "倍率、采样与 CRT/LCD 滤镜 · 支持按平台或单游戏覆盖");
+                        action-label: UiText.tx(is-english, "Preview", "预览与调整");
+                        focused: ui-zone == 2 && ui-index == 0;
+                        accent: true;
+                        clicked => { root.open-graphics(); }
+                    }
+                    InlineSettingsRow {
+                        label: UiText.tx(is-english, "Reset display overrides", "重置所有画面覆盖");
+                        detail: UiText.tx(is-english, "Restore global, platform and per-game presets to defaults", "清空所有自定义画质覆盖并恢复平台预设");
+                        action-label: UiText.tx(is-english, "Reset", "全部重置");
+                        focused: ui-zone == 2 && ui-index == 1;
+                        clicked => { root.reset-all-display(); }
+                    }
                 }
             }
         }

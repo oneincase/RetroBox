@@ -1,17 +1,49 @@
 import { Theme } from "../theme.slint";
+import { PlatformIcon } from "platform_icon.slint";
 
 export component CoverFallback inherits Rectangle {
     in property <string> title;
     in property <string> platform;
-    background: @linear-gradient(155deg, #28364A, #111827);
+    in property <color> art-color: #3A4B62;
+
+    property <bool> is-disc:
+        platform == "PS1" || platform == "PS2" || platform == "DC"
+        || platform == "GC" || platform == "SATURN" || platform == "CD" || platform == "PC-FX";
+    property <bool> is-handheld:
+        platform == "GB" || platform == "GBA" || platform == "NDS"
+        || platform == "3DS" || platform == "PSP" || platform == "WS"
+        || platform == "NGP" || platform == "FLASH" || platform == "JAVA";
+
+    background: @linear-gradient(150deg, root.art-color.darker(0.35), Theme.bg-elevated 78%);
+
+    // 媒体形态微水印背景轮廓
     Path {
-        x: parent.width * 0.27; y: parent.height * 0.22;
-        width: parent.width * 0.46; height: parent.height * 0.56;
+        x: parent.width * 0.25; y: parent.height * 0.16;
+        width: parent.width * 0.50; height: parent.height * 0.60;
         viewbox-width: 100; viewbox-height: 80;
-        fill: #30405766; stroke: #586F8999; stroke-width: 2px;
+        fill: #FFFFFF0A; stroke: #FFFFFF26; stroke-width: 1.8px;
         commands: root.platform == "ARCADE"
-            ? "M3 5H97V69H86V76H14V69H3Z M13 16H44V46H13Z M54 16H86V46H54Z M20 10V16M28 10V16M36 10V16M61 10V16M70 10V16M78 10V16M20 46V52M28 46V52M36 46V52M61 46V52M70 46V52M78 46V52 M15 60H85"
-            : "M5 3H95V60H87V77H13V60H5Z M34 4V76 M15 12H30 M15 19H30 M15 26H30 M15 33H30 M15 40H30 M15 47H30 M15 54H30 M54 61H68L61 70Z";
+            ? "M8 6H92V68H82V75H18V68H8Z M16 15H84V47H16Z M22 57H36 M62 56A3 3 0 1 0 62 56.1 M74 56A3 3 0 1 0 74 56.1"
+          : root.is-disc
+            ? "M50 8A32 32 0 1 1 49.9 8 M50 32A8 8 0 1 1 49.9 32 M50 14A26 26 0 0 1 74 34"
+          : root.is-handheld
+            ? "M14 14H86V66H14Z M28 22H72V54H28Z M18 36H24M21 33V39 M78 35A2 2 0 1 0 78 35.1 M78 43A2 2 0 1 0 78 43.1"
+            : "M10 4H90V58H82V74H18V58H10Z M34 4V74 M17 14H28 M17 22H28 M17 30H28 M55 59H67L61 68Z";
+    }
+
+    PlatformIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 - 8px;
+        width: Math.min(36px, parent.width * 0.24);
+        height: self.width;
+        platform: root.platform;
+        ink: #FFFFFFA0;
+    }
+
+    if root.title != "" : Text {
+        x: 12px; y: parent.height - 28px; width: parent.width - 24px;
+        text: root.title;
+        color: #FFFFFF90; font-size: Theme.font-meta; font-weight: 700;
+        horizontal-alignment: center; overflow: elide;
     }
 }
-

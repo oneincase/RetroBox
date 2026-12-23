@@ -1,5 +1,20 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.96 无边框极简双键窗口与 UI 全流程补全（P0–P3，2026-12-24）
+
+- **P0 无边框圆角窗口、极简双键与退出确认**：
+  - [`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint)：采用无系统菜单栏无边框透明窗口设计（`no-frame: true`、`background: transparent`、`14px` 圆角窗口与 `0px` 最大化/全屏圆角切换），顶栏支持拖拽移动（`WindowMoveArea`）、双击空白处切换最大化/还原，右上角仅保留「最大化/还原」与「关闭退出」极简 2 键；桌面最小尺寸放宽至 `760×480`。
+  - [`crates/retrobox-ui/ui/pages/exit_confirm_overlay.slint`](../crates/retrobox-ui/ui/pages/exit_confirm_overlay.slint) + [`crates/retrobox-app/src/bindings.rs`](../crates/retrobox-app/src/bindings.rs)：拦截右上角关闭与系统 `close_requested` 弹出退出确认浮层（空闲 / 扫描与同步进行中 / 游戏中支持自动存档退出 / 不支持即时存档平台 / 自动存档失败重试与强退），支持键盘与手柄方向键导航；[`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) 新增 `save_for_app_exit` 与 `shutdown_active_game` 安全卸载流程。
+  - 修复 P0 焦点与交互问题：`SyncOverlays` 冲突弹窗键盘/手柄 `conflict-focus`（0..2）选择；`SettingsPage` 手动 IP 配对 IPv4 + 6 位数字 PIN 校验、5 分钟倒计时递减与手柄名前端展示；`Graphics` 取消时还原核心内部分辨率；游戏库平台芯片仅展示有游戏平台（空库回退全平台）。
+- **P1/P2/P3 视觉体系、核心运行控制、完整设置与持久化**：
+  - **UI 组件与视觉体系（`crates/retrobox-ui/ui/`）**：新增 `PlatformIcon` 26 平台矢量轮廓图标、完整语义 Icon 与 5 态同步云图标、3 种列表排序模式（名称 / 最近游玩 / 平台）、库搜索栏与筛选条不遮挡共存、`LibraryGame.bios-missing` 标识、`Theme.reduce-motion` 无障碍减弱动效与 `UiText.prompt-cap` 按键提示风格切换（Auto / Xbox / PS / Switch / Keyboard）。
+  - **游玩与核心控制（`retrobox-emulator` + `ui_io.rs` + `graphics.rs`）**：游戏页悬停显示 32px 隐藏交互带 + 极简 2 键（并可触发静音、倍速 `1×/2×/4×`、截图保存到 `screenshots/`），新增 [`VirtualPad`](../crates/retrobox-ui/ui/components/virtual_pad.slint) 半透明虚拟触控手柄、[`CoreOptionsOverlay`](../crates/retrobox-ui/ui/pages/core_options_overlay.slint) 核心选项动态读取与重置、多碟切换（`disc_status` / `set_disc_index`）以及 [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) 电池 SRAM（`.srm`）启动载入与退出原子保存。
+  - **存档与库管理工具（`retrobox-save` + `retrobox-library` + `bindings.rs`）**：详情与暂停面板展示手动槽位时间/体积/核心元数据并支持删槽位、详情自定义封面（刷新有界 `COVER_BUFFER_CACHE`）、改名、打开 ROM 目录、移出库；设置 1/2/3/4/5/6 全 7 类完整接入 [`AppPrefs`](../crates/retrobox-app/src/prefs.rs)（`app-prefs-v1.json` 原子保存，机密凭据仅走 `NativeCredentialStore` 钥匙串），包含主音量/静音、在线元数据（自动/自定义/关闭）与补全队列、ROM 记忆目录、一键库清理、WebDAV HTTPS 表单+连接测试+全库批量同步+备份恢复（`retrobox-sync`）、设备解绑与 `rotate_key`（`SYNC-009`）、BIOS 目录打开与 3 态筛选、摇杆死区与键盘改键捕获（`normalize_slint_key_name`）、[`AboutOverlay`](../crates/retrobox-ui/ui/pages/about_overlay.slint) 许可归属及画面全量重置。
+- 验证：
+  - `python3 prototype/scripts/check-docs.py`：0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 cargo test --workspace`：**143 通过 / 0 失败 / 38 忽略**（新增无头 UI 测试 `p1_search_chips_sort_coexist_and_detail_slot_tools`、`p2_playing_hud_virtual_pad_and_core_options_navigation`、`p3_settings_key_capture_and_preferences_wiring`、`frameless_header_double_click_maximize_top_right_controls_and_exit_confirm`、`p0_focus_fixes_cover_conflict_drawer_bios_and_manual_pairing`，`AppPrefs` 3 项、`retrobox-sync` key 轮换/解绑 1 项与 `retrobox-save` 槽位检查/删除 1 项单测；保留全部 38 项真机/核心 `ignored` 测试；未手动启动桌面 GUI 软件实测交互）。
+
 ## v0.5.95 结构优化 Phase 6：工程质量门禁固化（2026-12-24）
 
 - 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)
@@ -1674,9 +1689,9 @@
 - 核对跨平台换卡崩溃。提交 1d1aeb1 描述预加载，实际仅加入探针，当前 Runtime::ensure_core 仍会按需加载。需单独回归街机会话后切换平台。
 
 1. 在两台实体 Mac 上完成局域网配对、真实 WebDAV 同步和冲突恢复验收。
-2. 实现 SYNC-009 设备移除与密钥轮换，并提供旧密文迁移流程。
+2. [已接入·单测通过，待两台真机复测] 实现 SYNC-009 设备移除与密钥轮换（`pairing::unpair` / `rotate_key` 已接入设置页与单测）；提供旧密文迁移流程。
 3. 补充移动平台凭据存储、配对和运行时真机验收。
-4. 完善手柄映射和运行循环时钟（音频时钟驱动 pacing，AUDIO-003），继续拆分 Slint 页面组件。
-5. SRAM 电池存档（retro_get_memory，建议新增 SAVE-004）：GB/GBA 用户预期卡带存档持久化，当前只有即时存档。
+4. [部分已接入] 键盘改键/摇杆死区/虚拟触控板（`VirtualPad`）与音频音量静音已在后端与 UI 接入（AUDIO-003 音频时钟驱动 pacing 仍待实现）。
+5. [已接入·待真机 ROM 验证] SRAM 电池存档（`retro_get_memory` 导出 `sram_snapshot` / `restore_sram` 与 `<root>/sram/*.srm` 启动恢复/退出原子写盘已在 `ui_io.rs` 接入，实机 GB/GBA 长时间运行待用户验收）。
 6. need_fullpath 懒加载（v0.5.1）真机回归：用用户自有 NDS ROM 复跑 nds_runtime，再用合法 PS1 cue/chd 与 PSP iso 复跑新平台冒烟（ multicore_runtime 已备 ignored 用例）。
 7. PS1/PSP/3DS 真机验收：PCSX-ReARMed 无 BIOS 启动与 cue/bin 配对、PPSSPP 性能与即时存档体积（assets 已装到 BIOS 目录）、3DS 自备 fork 核心加载路径；PSP 建议用 release 构建复测。

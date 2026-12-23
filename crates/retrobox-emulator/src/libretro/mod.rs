@@ -8,16 +8,18 @@ mod options;
 mod vfs;
 
 pub use callbacks::{
-    clear_hw_render, core_lost, hw_render_callback, hw_render_is_gl, hw_render_negotiation,
-    hw_render_requested, retrobox_note_core_log, send_keyboard_event, set_system_directory,
+    clear_hw_render, core_lost, disc_status, hw_render_callback, hw_render_is_gl,
+    hw_render_negotiation, hw_render_requested, retrobox_note_core_log, send_keyboard_event,
+    set_disc_index, set_system_directory,
 };
 pub use core::LibretroCore;
 pub(crate) use core::extract_zip_disc;
 pub use ffi::{AudioChunk, AvInfo, HwFrame, PixelFormat, VideoFrame};
 pub use options::{
-    core_options_snapshot, internal_resolution_capability, internal_resolution_option,
-    set_core_option, set_internal_resolution, three_ds_vulkan_requested,
-    InternalResolutionCapability, PSP_AF, PSP_MSAA, PSP_UPSCALE,
+    core_option_entries, core_options_snapshot, internal_resolution_capability,
+    internal_resolution_option, reset_core_options, set_core_option, set_internal_resolution,
+    three_ds_vulkan_requested, CoreOptionEntry, InternalResolutionCapability, PSP_AF, PSP_MSAA,
+    PSP_UPSCALE,
 };
 
 #[cfg(test)]

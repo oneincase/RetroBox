@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 pub enum SimCmd {
     /// 本帧的输入（按钮位掩码、指针/触笔位置）。
     Input(u16, Option<(i16, i16)>),
+    /// 调节快进倍速（1× / 2× / 4×）。
+    SetSpeed(u32),
     /// 请求退出模拟线程。
     Quit,
 }
@@ -76,6 +78,10 @@ impl SimThread {
         let _ = self.cmd_tx.send(SimCmd::Input(buttons, point));
     }
 
+    pub fn set_speed(&self, speed: u32) {
+        let _ = self.cmd_tx.send(SimCmd::SetSpeed(speed.clamp(1, 4)));
+    }
+
     /// UI tick 调用：非阻塞地取「当时最新」的一帧（较旧的帧被丢弃）。
     pub fn try_frame(&self) -> Option<SimFrame> {
         let mut q = self.frames.lock().unwrap();
@@ -128,6 +134,7 @@ fn sim_loop(
 
     let mut buttons: u16 = 0;
     let mut point: Option<(i16, i16)> = None;
+    let mut speed: u32 = 1;
     let mut next_deadline = Instant::now();
 
     loop {
@@ -137,6 +144,9 @@ fn sim_loop(
                 Ok(SimCmd::Input(b, p)) => {
                     buttons = b;
                     point = p;
+                }
+                Ok(SimCmd::SetSpeed(s)) => {
+                    speed = s.clamp(1, 4);
                 }
                 Ok(SimCmd::Quit) => return,
                 Err(TryRecvError::Empty) => break,
@@ -190,10 +200,8 @@ fn sim_loop(
             }, capacity);
         }
 
-        // 3) frame pacing：按 deadline 排程（sleep 大头 + 最后 1ms 自旋补准）。
-        // macOS 的 std::thread::sleep 会典型 oversleep 2-8ms —— 纯 sleep(16.68ms)
-        // 实测只有 ~46fps。deadline 累积会让误差被下一轮吞掉；末尾自旋补齐精度。
-        next_deadline += frame_time;
+        // 3) frame pacing：按 deadline 排程（支持 1×/2×/4× 快进；最后 1ms 自旋补准）。
+        next_deadline += frame_time / speed.max(1);
         let now = Instant::now();
         if next_deadline > now {
             let wait = next_deadline - now;

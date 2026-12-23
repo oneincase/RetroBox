@@ -57,12 +57,49 @@ impl std::fmt::Display for SyncError {
 
 impl std::error::Error for SyncError {}
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalSlotRef {
+    pub game_id: String,
+    pub slot: u32,
+    pub updated_at: u64,
+    pub size_bytes: u64,
+    pub core_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupEntry {
+    pub file_name: String,
+    pub game_id: String,
+    pub slot: u32,
+    pub updated_at: u64,
+    pub size_bytes: u64,
+}
+
 pub trait SyncProvider {
     fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError>;
     /// 轻量存在性探测（只 stat 文件，不读内容/不校验哈希）。
     /// 用于列表页的存档计数展示，避免每次搜索都读+哈希全部存档。
     fn has_local(&self, _game_id: &str, _slot: u32) -> bool {
         false
+    }
+    /// 轻量读取槽位元数据与体积（不读存档字节）。
+    fn local_slot_info(&self, _game_id: &str, _slot: u32) -> Option<LocalSlotRef> {
+        None
+    }
+    fn delete_local(&self, _game_id: &str, _slot: u32) -> Result<bool, SyncError> {
+        Ok(false)
+    }
+    fn list_local_slots(&self) -> Vec<LocalSlotRef> {
+        Vec::new()
+    }
+    fn list_backups(&self) -> Vec<BackupEntry> {
+        Vec::new()
+    }
+    fn restore_backup(&self, _file_name: &str) -> Result<SaveArtifact, SyncError> {
+        Err(SyncError::Io(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "backup restore unsupported",
+        )))
     }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError>;
     fn write_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError>;
@@ -154,6 +191,148 @@ impl SyncProvider for LocalFolderProvider {
         let dir = self.local_dir();
         dir.join(format!("{stem}.sav")).exists()
             && dir.join(format!("{stem}.meta")).exists()
+    }
+    fn local_slot_info(&self, game_id: &str, slot: u32) -> Option<LocalSlotRef> {
+        let stem = Self::stem(game_id, slot);
+        let dir = self.local_dir();
+        let data_path = dir.join(format!("{stem}.sav"));
+        let meta_path = dir.join(format!("{stem}.meta"));
+        let size_bytes = fs::metadata(&data_path).ok()?.len();
+        let meta = fs::read_to_string(&meta_path).ok()?;
+        let fields = parse_metadata(&meta);
+        Some(LocalSlotRef {
+            game_id: fields.get("game_id")?.clone(),
+            slot: fields.get("slot")?.parse().ok()?,
+            updated_at: fields.get("updated_at")?.parse().ok()?,
+            size_bytes,
+            core_id: fields.get("core_id").cloned().unwrap_or_default(),
+        })
+    }
+    fn delete_local(&self, game_id: &str, slot: u32) -> Result<bool, SyncError> {
+        let stem = Self::stem(game_id, slot);
+        let dir = self.local_dir();
+        let mut removed = false;
+        for ext in ["sav", "meta"] {
+            let path = dir.join(format!("{stem}.{ext}"));
+            if path.exists() {
+                fs::remove_file(path)?;
+                removed = true;
+            }
+        }
+        Ok(removed)
+    }
+    fn list_local_slots(&self) -> Vec<LocalSlotRef> {
+        let Ok(entries) = fs::read_dir(self.local_dir()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("meta") {
+                continue;
+            }
+            let Ok(meta) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let fields = parse_metadata(&meta);
+            let Some(game_id) = fields.get("game_id").cloned() else {
+                continue;
+            };
+            let Ok(slot) = fields
+                .get("slot")
+                .map(String::as_str)
+                .unwrap_or("")
+                .parse::<u32>()
+            else {
+                continue;
+            };
+            let updated_at = fields
+                .get("updated_at")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let size_bytes = fs::metadata(path.with_extension("sav"))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let core_id = fields.get("core_id").cloned().unwrap_or_default();
+            out.push(LocalSlotRef {
+                game_id,
+                slot,
+                updated_at,
+                size_bytes,
+                core_id,
+            });
+        }
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out
+    }
+    fn list_backups(&self) -> Vec<BackupEntry> {
+        let Ok(entries) = fs::read_dir(self.backup_dir()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("meta") {
+                continue;
+            }
+            let Ok(meta) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let fields = parse_metadata(&meta);
+            let Some(game_id) = fields.get("game_id").cloned() else {
+                continue;
+            };
+            let Ok(slot) = fields
+                .get("slot")
+                .map(String::as_str)
+                .unwrap_or("")
+                .parse::<u32>()
+            else {
+                continue;
+            };
+            let updated_at = fields
+                .get("updated_at")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let sav_path = path.with_extension("sav");
+            if !sav_path.exists() {
+                continue;
+            }
+            let size_bytes = fs::metadata(&sav_path).map(|m| m.len()).unwrap_or(0);
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            out.push(BackupEntry {
+                file_name: stem.to_owned(),
+                game_id,
+                slot,
+                updated_at,
+                size_bytes,
+            });
+        }
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out
+    }
+    fn restore_backup(&self, file_name: &str) -> Result<SaveArtifact, SyncError> {
+        let dir = self.backup_dir();
+        let sav_path = dir.join(format!("{file_name}.sav"));
+        let meta_path = dir.join(format!("{file_name}.meta"));
+        let bytes = fs::read(&sav_path)?;
+        let meta = fs::read_to_string(&meta_path)?;
+        let fields = parse_metadata(&meta);
+        let invalid = || {
+            io::Error::new(io::ErrorKind::InvalidData, "invalid backup save")
+        };
+        let field = |k: &str| fields.get(k).map(String::as_str).ok_or_else(invalid);
+        let game_id = field("game_id")?;
+        let slot: u32 = field("slot")?.parse().map_err(|_| invalid())?;
+        let mut artifact = SaveArtifact::new(game_id, field("platform")?, field("core_id")?, slot, bytes);
+        if field("content_hash")? != artifact.content_hash {
+            return Err(invalid().into());
+        }
+        artifact.updated_at = field("updated_at")?.parse().map_err(|_| invalid())?;
+        self.write_local(&artifact)?;
+        Ok(artifact)
     }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         self.read_from(self.remote_dir(), game_id, slot)
@@ -346,6 +525,26 @@ impl WebDavProvider {
         }
         Ok(())
     }
+
+    pub fn test_connection(&self) -> Result<(), SyncError> {
+        let probe = format!("{}/.retrobox_probe_missing", self.base_url);
+        let response = self
+            .auth_request(self.client.get(&probe))?
+            .send()
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            || response.status() == reqwest::StatusCode::FORBIDDEN
+        {
+            return Err(SyncError::Unauthorized);
+        }
+        if response.status().is_success() || response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Err(SyncError::Network(format!(
+            "WebDAV returned {}",
+            response.status()
+        )))
+    }
 }
 
 impl SyncProvider for WebDavProvider {
@@ -354,6 +553,21 @@ impl SyncProvider for WebDavProvider {
     }
     fn has_local(&self, game_id: &str, slot: u32) -> bool {
         self.local.has_local(game_id, slot)
+    }
+    fn local_slot_info(&self, game_id: &str, slot: u32) -> Option<LocalSlotRef> {
+        self.local.local_slot_info(game_id, slot)
+    }
+    fn delete_local(&self, game_id: &str, slot: u32) -> Result<bool, SyncError> {
+        self.local.delete_local(game_id, slot)
+    }
+    fn list_local_slots(&self) -> Vec<LocalSlotRef> {
+        self.local.list_local_slots()
+    }
+    fn list_backups(&self) -> Vec<BackupEntry> {
+        self.local.list_backups()
+    }
+    fn restore_backup(&self, file_name: &str) -> Result<SaveArtifact, SyncError> {
+        self.local.restore_backup(file_name)
     }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         self.read_remote_http(game_id, slot)
@@ -375,6 +589,21 @@ impl<T: SyncProvider + ?Sized> SyncProvider for Box<T> {
     }
     fn has_local(&self, game_id: &str, slot: u32) -> bool {
         (**self).has_local(game_id, slot)
+    }
+    fn local_slot_info(&self, game_id: &str, slot: u32) -> Option<LocalSlotRef> {
+        (**self).local_slot_info(game_id, slot)
+    }
+    fn delete_local(&self, game_id: &str, slot: u32) -> Result<bool, SyncError> {
+        (**self).delete_local(game_id, slot)
+    }
+    fn list_local_slots(&self) -> Vec<LocalSlotRef> {
+        (**self).list_local_slots()
+    }
+    fn list_backups(&self) -> Vec<BackupEntry> {
+        (**self).list_backups()
+    }
+    fn restore_backup(&self, file_name: &str) -> Result<SaveArtifact, SyncError> {
+        (**self).restore_backup(file_name)
     }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         (**self).read_remote(game_id, slot)
@@ -452,6 +681,21 @@ impl<P: SyncProvider> SyncEngine<P> {
     /// 轻量存在性探测（不读内容）。列表计数展示用。
     pub fn has_local(&self, game_id: &str, slot: u32) -> bool {
         self.provider.has_local(game_id, slot)
+    }
+    pub fn local_slot_info(&self, game_id: &str, slot: u32) -> Option<LocalSlotRef> {
+        self.provider.local_slot_info(game_id, slot)
+    }
+    pub fn delete_local(&self, game_id: &str, slot: u32) -> Result<bool, SyncError> {
+        self.provider.delete_local(game_id, slot)
+    }
+    pub fn list_local_slots(&self) -> Vec<LocalSlotRef> {
+        self.provider.list_local_slots()
+    }
+    pub fn list_backups(&self) -> Vec<BackupEntry> {
+        self.provider.list_backups()
+    }
+    pub fn restore_backup(&self, file_name: &str) -> Result<SaveArtifact, SyncError> {
+        self.provider.restore_backup(file_name)
     }
     pub fn sync(
         &self,

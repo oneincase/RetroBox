@@ -17,6 +17,51 @@ pub struct SaveAvailability {
     pub has_auto: bool,
 }
 
+/// 单个存档槽位的轻量元数据摘要（供详情页与暂停菜单展示）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlotDetail {
+    pub slot: u32,
+    pub exists: bool,
+    pub updated_at: u64,
+    pub size_bytes: u64,
+    pub core_id: String,
+}
+
+/// 探测单个游戏在全部槽位（0-2 + 自动 99）上的元数据详情。
+pub fn inspect_game_slots<P: SyncProvider>(
+    engine: &SyncEngine<P>,
+    game_id: &str,
+) -> Vec<SlotDetail> {
+    ALL_SLOTS
+        .iter()
+        .map(|&slot| match engine.local_slot_info(game_id, slot) {
+            Some(info) => SlotDetail {
+                slot,
+                exists: true,
+                updated_at: info.updated_at,
+                size_bytes: info.size_bytes,
+                core_id: info.core_id,
+            },
+            None => SlotDetail {
+                slot,
+                exists: engine.has_local(game_id, slot),
+                updated_at: 0,
+                size_bytes: 0,
+                core_id: String::new(),
+            },
+        })
+        .collect()
+}
+
+/// 删除单个本地槽位存档。
+pub fn delete_local_slot<P: SyncProvider>(
+    engine: &SyncEngine<P>,
+    game_id: &str,
+    slot: u32,
+) -> Result<bool, retrobox_sync::sync::SyncError> {
+    engine.delete_local(game_id, slot)
+}
+
 /// 判断传入的槽位号是否为手动槽位（0-2）。
 pub fn is_manual_slot(slot: i32) -> bool {
     (0..3).contains(&slot)
@@ -109,6 +154,38 @@ mod tests {
             })
         );
         assert_eq!(counts.get("g2"), Some(&SaveAvailability::default()));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn inspect_and_delete_game_slots_with_backups() {
+        let root = temp_dir("inspect");
+        let provider = LocalFolderProvider::new(&root).unwrap();
+        let engine = SyncEngine::new(provider);
+        engine
+            .save_local(&SaveArtifact::new("g1", "nes", "fceumm", 1, vec![1, 2, 3]))
+            .unwrap();
+        // 覆盖写入同一槽位应产生一份备份
+        engine
+            .save_local(&SaveArtifact::new("g1", "nes", "fceumm", 1, vec![4, 5, 6, 7]))
+            .unwrap();
+
+        let details = inspect_game_slots(&engine, "g1");
+        assert_eq!(details.len(), 4);
+        assert!(!details[0].exists);
+        assert!(details[1].exists);
+        assert_eq!(details[1].size_bytes, 4);
+        assert_eq!(details[1].core_id, "fceumm");
+
+        let backups = engine.list_backups();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].size_bytes, 3);
+        let restored = engine.restore_backup(&backups[0].file_name).unwrap();
+        assert_eq!(restored.bytes, vec![1, 2, 3]);
+
+        assert!(delete_local_slot(&engine, "g1", 1).unwrap());
+        assert!(!inspect_game_slots(&engine, "g1")[1].exists);
 
         let _ = std::fs::remove_dir_all(root);
     }

@@ -11,9 +11,7 @@ export component HeaderPill inherits Rectangle {
     background: active ? (filter ? Theme.accent : white) : pointer-area.has-hover ? #FFFFFF22 : transparent;
     border-width: focused ? 2px : 0px; border-color: white;
     drop-shadow-blur: active ? 14px : 0px; drop-shadow-color: active ? #FFFFFF35 : transparent;
-    animate background { duration: 140ms; }
-    Text { width: root.width; text: root.label; color: root.active ? (root.filter ? white : #0A1223) : Theme.text-secondary; font-size: 17px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+    animate background { duration: Theme.anim-fast; }
+    Text { width: root.width - 8px; x: 4px; text: root.label; color: root.active ? (root.filter ? white : #0A1223) : Theme.text-secondary; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
     pointer-area := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
-
-// 设置卡片（统一宽度与内边距）

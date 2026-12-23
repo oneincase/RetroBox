@@ -1,0 +1,124 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "../components/icon.slint";
+import { PillButton } from "../components/pill_button.slint";
+import { CoreOptionItem } from "../models.slint";
+import { UiText } from "../state/helpers.slint";
+
+export component CoreOptionsOverlay inherits Rectangle {
+    in property <bool> is-english;
+    in-out property <bool> open;
+    in property <[CoreOptionItem]> options;
+    in-out property <int> selected-index: 0;
+    in-out property <length> scroll-y: 0px;
+
+    callback step-option(string, int);
+    callback reset-options();
+    callback close();
+
+    changed selected-index => {
+        if open && options.length > 0 {
+            let row-y = selected-index * 68px;
+            let view-h = Math.max(64px, root.height - 230px);
+            let cur = -scroll-y;
+            let target = row-y < cur ? row-y
+                : (row-y + 62px > cur + view-h ? row-y + 62px - view-h : cur);
+            let max-s = Math.max(0px, options.length * 68px - view-h);
+            scroll-y = -Math.max(0px, Math.min(max-s, target));
+        }
+    }
+
+    if open : Rectangle {
+        width: parent.width; height: parent.height;
+        background: Theme.scrim;
+        TouchArea { clicked => { root.close(); } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Math.min(720px, parent.width - 80px);
+            height: Math.min(560px, parent.height - 72px);
+            border-radius: 18px;
+            background: Theme.bg-surface;
+            border-width: 1px; border-color: Theme.border-subtle;
+            TouchArea {}
+
+            Text {
+                x: 24px; y: 20px;
+                text: UiText.tx(is-english, "Core Options", "核心高级选项");
+                color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800;
+            }
+            Rectangle {
+                x: parent.width - 56px; y: 18px; width: 36px; height: 36px; border-radius: 10px;
+                background: close-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                Icon { x: 8px; y: 8px; width: 20px; height: 20px; name: "win-close"; }
+                close-ta := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+            }
+            Rectangle { x: 24px; y: 66px; width: parent.width - 48px; height: 1px; background: Theme.border-subtle; }
+
+            if options.length == 0 : Text {
+                x: 24px; y: 140px; width: parent.width - 48px;
+                text: UiText.tx(is-english, "Start a game first, or this core registers no options.", "请先启动一款游戏（部分核心未注册可调选项）。");
+                color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center;
+            }
+
+            if options.length > 0 : Flickable {
+                x: 24px; y: 78px; width: parent.width - 48px; height: parent.height - 154px;
+                content-width: self.width;
+                content-height: Math.max(self.height, options.length * 68px);
+                content-y <=> root.scroll-y;
+                for opt[i] in options : Rectangle {
+                    y: i * 68px; width: parent.width; height: 60px;
+                    border-radius: 12px;
+                    background: selected-index == i ? #FFFFFF22 : Theme.bg-elevated;
+                    border-width: selected-index == i ? 2px : 1px;
+                    border-color: selected-index == i ? Theme.focus-ring : Theme.border-subtle;
+                    Text {
+                        x: 14px; y: 8px; width: parent.width - 230px; overflow: elide;
+                        text: opt.desc; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700;
+                    }
+                    Text {
+                        x: 14px; y: 34px; width: parent.width - 230px; overflow: elide;
+                        text: opt.info != "" ? opt.info : opt.key;
+                        color: Theme.text-tertiary; font-size: Theme.font-meta;
+                    }
+                    Rectangle {
+                        x: parent.width - 208px; y: 12px; width: 194px; height: 36px;
+                        border-radius: 9px; background: Theme.bg-input;
+                        border-width: 1px; border-color: Theme.border-subtle;
+                        Text {
+                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            text: "‹  " + opt.current-label + "  ›";
+                            color: Theme.status-info; font-size: Theme.font-small; font-weight: 600;
+                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            selected-index = i;
+                            root.step-option(opt.key, self.mouse-x < self.width * 0.68 ? -1 : 1);
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                x: 24px; y: parent.height - 62px; width: parent.width - 48px; height: 42px; spacing: 12px; alignment: space-between;
+                Text {
+                    text: UiText.tx(is-english, "↑↓ Select · ← → Change · Esc / B Close", "↑↓ 选择 · ← → 调节 · Esc / B 关闭");
+                    color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    PillButton {
+                        width: 148px; label: UiText.tx(is-english, "Reset defaults", "恢复默认");
+                        clicked => { root.reset-options(); }
+                    }
+                    PillButton {
+                        width: 112px; accent: true; label: UiText.tx(is-english, "Close", "关闭");
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+        }
+    }
+}

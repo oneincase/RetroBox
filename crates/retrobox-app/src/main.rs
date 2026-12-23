@@ -4,6 +4,7 @@ mod bindings;
 mod cover_cache;
 mod graphics;
 mod library_presenter;
+mod prefs;
 mod ui_io;
 mod view_model;
 

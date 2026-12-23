@@ -37,6 +37,26 @@ pub fn platform_extra_keys(platform: &str) -> &'static [(&'static str, u8)] {
     }
 }
 
+/// 可自定义的按键动作表（动作 id, Joypad 位, 默认主按键）。
+pub const ACTION_DEFAULTS: &[(&str, u8, &str)] = &[
+    ("up", 4, "up"),
+    ("down", 5, "down"),
+    ("left", 6, "left"),
+    ("right", 7, "right"),
+    ("a", 8, "j"),
+    ("b", 0, "k"),
+    ("x", 9, "u"),
+    ("y", 1, "i"),
+    ("l", 10, "q"),
+    ("r", 11, "e"),
+    ("start", 3, "enter"),
+    ("select", 2, "backspace"),
+    ("l2", 12, "1"),
+    ("r2", 13, "2"),
+    ("l3", 14, "3"),
+    ("r3", 15, "4"),
+];
+
 /// 平台默认：该键对应的 Joypad 位（0..15）。None 表示不是手柄按键
 ///（仍作为 keyboard callback 事件派发给核心，如 J2ME 的数字键）。
 pub fn default_bit(platform: &str, key: &str) -> Option<u8> {
@@ -48,6 +68,36 @@ pub fn default_bit(platform: &str, key: &str) -> Option<u8> {
         .iter()
         .find(|(name, _)| *name == lower)
         .map(|(_, bit)| *bit)
+}
+
+/// 带自定义键位覆盖的映射查询：`overrides` 为 `action_id -> 键名`。
+pub fn resolve_bit(
+    platform: &str,
+    key: &str,
+    overrides: &std::collections::BTreeMap<String, String>,
+) -> Option<u8> {
+    let lower = key.to_ascii_lowercase();
+    for (action, bit, _) in ACTION_DEFAULTS {
+        if let Some(bound) = overrides.get(*action) {
+            if bound.eq_ignore_ascii_case(&lower) {
+                return Some(*bit);
+            }
+        }
+    }
+    // 若某个默认键已被用户改绑到其他动作，则不再触发原默认动作
+    if let Some(bit) = default_bit(platform, &lower) {
+        let action_for_bit = ACTION_DEFAULTS
+            .iter()
+            .find(|(_, b, _)| *b == bit)
+            .map(|(a, _, _)| *a);
+        if let Some(action) = action_for_bit {
+            if overrides.contains_key(action) {
+                return None;
+            }
+        }
+        return Some(bit);
+    }
+    None
 }
 
 #[cfg(test)]

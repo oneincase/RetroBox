@@ -134,6 +134,22 @@ fn connect(address: SocketAddrV4, code: &str, store: &dyn CredentialStore) -> Re
     send(&mut stream, &session, b"stored-v2")
 }
 
+/// 移除本机配对记录（SYNC-009：解绑后本地不再保留旧配对密钥）。
+pub fn unpair(store: &dyn CredentialStore) -> std::result::Result<(), String> {
+    store.delete(KEY)
+}
+
+/// 轮换配对/加密密钥（SYNC-009：丢弃旧密钥并写入新的 256-bit 随机密钥）。
+pub fn rotate_key(store: &dyn CredentialStore) -> std::result::Result<String, String> {
+    let key = format!(
+        "{:032x}{:032x}",
+        rand::random::<u128>(),
+        rand::random::<u128>()
+    );
+    store.set(KEY, &key)?;
+    Ok(key)
+}
+
 fn exchange(stream: &mut TcpStream, code: &str, host: bool) -> Result<EnvelopeKey> {
     stream
         .set_read_timeout(Some(TIMEOUT))
@@ -190,7 +206,8 @@ mod tests {
             Ok(())
         }
         fn delete(&self, _: &str) -> std::result::Result<(), String> {
-            unreachable!()
+            *self.0.lock().unwrap() = None;
+            Ok(())
         }
     }
     #[test]
@@ -234,6 +251,22 @@ mod tests {
         store.set(KEY, "old").unwrap();
         assert_eq!(invite.serve(&store), Err("cancelled"));
         assert_eq!(store.get(KEY).unwrap().as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn unpair_and_rotate_key_update_credential_store() {
+        let store = Store::default();
+        let first = rotate_key(&store).unwrap();
+        assert_eq!(first.len(), 64);
+        assert_eq!(store.get(KEY).unwrap().as_deref(), Some(first.as_str()));
+
+        let second = rotate_key(&store).unwrap();
+        assert_eq!(second.len(), 64);
+        assert_ne!(first, second);
+        assert_eq!(store.get(KEY).unwrap().as_deref(), Some(second.as_str()));
+
+        unpair(&store).unwrap();
+        assert_eq!(store.get(KEY).unwrap(), None);
     }
 
     #[cfg(target_os = "macos")]

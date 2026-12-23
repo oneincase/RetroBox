@@ -3,17 +3,17 @@
 use super::callbacks::{
     audio_sample, audio_sample_batch, callbacks, clear_hw_render, hw_render_callback,
     hw_render_is_gl, hw_render_negotiation, hw_render_requested, input_poll, input_state,
-    video_refresh, CORE_LOST, FRAME_TIME_CALLBACK, PIXEL_FORMAT, ROTATION, VULKAN_INTERFACE_READY,
+    video_refresh, CORE_LOST, DISK_CONTROL, FRAME_TIME_CALLBACK, PIXEL_FORMAT, ROTATION,
+    VULKAN_INTERFACE_READY,
 };
 use super::env::environment;
 use super::ffi::{
     retrobox_run_guarded, ApiVersionFn, AudioChunk, AvInfo, DeinitFn, GameInfo, GetAvInfoFn,
-    GetSystemInfoFn, HwFrame, InitFn, LoadGameFn, PixelFormat, RunFn, SerializeFn,
-    SerializeSizeFn,
-    SetAudioBatchFn, SetAudioFn, SetControllerPortDeviceFn, SetEnvironmentFn, SetInputPollFn,
-    SetInputStateFn, SetVideoFn, SystemAvInfo, SystemInfo, UnloadGameFn, UnserializeFn,
-    VideoFrame, API_VERSION, DEVICE_JOYPAD, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGLES3,
-    RETRO_HW_CONTEXT_OPENGL_CORE,
+    GetMemoryDataFn, GetMemorySizeFn, GetSystemInfoFn, HwFrame, InitFn, LoadGameFn, PixelFormat,
+    RunFn, SerializeFn, SerializeSizeFn, SetAudioBatchFn, SetAudioFn, SetControllerPortDeviceFn,
+    SetEnvironmentFn, SetInputPollFn, SetInputStateFn, SetVideoFn, SystemAvInfo, SystemInfo,
+    UnloadGameFn, UnserializeFn, VideoFrame, API_VERSION, DEVICE_JOYPAD, PIXEL_XRGB8888,
+    RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_MEMORY_SAVE_RAM,
 };
 use super::options::{
     apply_psp_options, options, seed_core_options, set_psp_backend, CORE_OPTIONS_DIRTY,
@@ -107,6 +107,8 @@ pub struct LibretroCore {
     need_fullpath: bool,
     av_info: Option<AvInfo>,
     set_controller_port: Option<SetControllerPortDeviceFn>,
+    get_memory_data: Option<GetMemoryDataFn>,
+    get_memory_size: Option<GetMemorySizeFn>,
     init: InitFn,
     java_started: bool,
 }
@@ -211,11 +213,20 @@ impl LibretroCore {
             .get(b"retro_set_controller_port_device\0")
             .ok()
             .map(|symbol| *symbol);
+        let get_memory_data: Option<GetMemoryDataFn> = library
+            .get(b"retro_get_memory_data\0")
+            .ok()
+            .map(|symbol| *symbol);
+        let get_memory_size: Option<GetMemorySizeFn> = library
+            .get(b"retro_get_memory_size\0")
+            .ok()
+            .map(|symbol| *symbol);
         // 先种入平台预置选项，再注册环境回调——核心会在 retro_set_environment
         // 期间注册选项默认值（不覆盖已有预置键），随后 init 生效
         *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
         *ROTATION.lock().unwrap() = 0;
         *FRAME_TIME_CALLBACK.lock().unwrap() = None;
+        *DISK_CONTROL.lock().unwrap() = None;
         *CURRENT_PROFILE.lock().unwrap() = profile.id.to_owned();
         seed_core_options(profile);
         set_environment(environment);
@@ -239,6 +250,8 @@ impl LibretroCore {
             load_game,
             get_av_info,
             set_controller_port,
+            get_memory_data,
+            get_memory_size,
             init,
             java_started: false,
             rom: Vec::new(),
@@ -677,6 +690,35 @@ impl LibretroCore {
         } else {
             Ok(())
         }
+    }
+
+    /// 读取核心 SRAM（电池存档，RETRO_MEMORY_SAVE_RAM）。未支持或为空返回 None。
+    pub unsafe fn sram_snapshot(&self) -> Option<Vec<u8>> {
+        let (Some(get_data), Some(get_size)) = (self.get_memory_data, self.get_memory_size) else {
+            return None;
+        };
+        let size = get_size(RETRO_MEMORY_SAVE_RAM);
+        let ptr = get_data(RETRO_MEMORY_SAVE_RAM);
+        if size == 0 || ptr.is_null() {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(ptr.cast::<u8>(), size).to_vec())
+    }
+
+    /// 恢复核心 SRAM 字节缓冲（返回是否实际写入）。
+    pub unsafe fn restore_sram(&self, data: &[u8]) -> bool {
+        let (Some(get_data), Some(get_size)) = (self.get_memory_data, self.get_memory_size) else {
+            return false;
+        };
+        let size = get_size(RETRO_MEMORY_SAVE_RAM);
+        let ptr = get_data(RETRO_MEMORY_SAVE_RAM);
+        if size == 0 || ptr.is_null() || data.is_empty() {
+            return false;
+        }
+        let copy_len = size.min(data.len());
+        std::slice::from_raw_parts_mut(ptr.cast::<u8>(), copy_len)
+            .copy_from_slice(&data[..copy_len]);
+        true
     }
 }
 

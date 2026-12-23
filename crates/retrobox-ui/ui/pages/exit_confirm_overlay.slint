@@ -1,0 +1,100 @@
+import { Theme } from "../theme.slint";
+import { PillButton } from "../components/pill_button.slint";
+import { UiText } from "../state/helpers.slint";
+
+export component ExitConfirmOverlay inherits Rectangle {
+    in property <bool> is-english;
+    in property <bool> open;
+    in property <bool> has-game;
+    in property <bool> can-save-state;
+    in property <bool> work-in-progress;
+    in property <bool> save-failed;
+    in property <string> game-title;
+    in-out property <int> focus-index: 1;
+
+    callback cancel();
+    callback exit-direct();
+    callback exit-with-save();
+
+    if root.open : Rectangle {
+        width: parent.width; height: parent.height;
+        background: Theme.scrim;
+        TouchArea { clicked => { root.cancel(); } }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: root.has-game && root.can-save-state && !root.save-failed ? 548px : 448px;
+            height: root.has-game && root.game-title != "" ? 228px : 196px;
+            border-radius: 18px;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: root.save-failed || root.work-in-progress ? Theme.status-warn : Theme.border-subtle;
+            drop-shadow-blur: 32px;
+            drop-shadow-color: #00000088;
+            TouchArea {}
+
+            Text {
+                x: 28px; y: 24px; width: parent.width - 56px;
+                color: Theme.text-primary; font-size: 22px; font-weight: 800;
+                text: root.save-failed
+                    ? UiText.tx(is-english, "Auto save failed", "自动存档失败")
+                    : root.has-game && root.can-save-state
+                        ? UiText.tx(is-english, "Save & exit RetroBox?", "退出游戏并关闭应用？")
+                    : root.work-in-progress
+                        ? UiText.tx(is-english, "Task in progress", "仍有任务在进行")
+                        : UiText.tx(is-english, "Exit RetroBox?", "退出 RetroBox？");
+            }
+            if root.has-game && root.game-title != "" : Text {
+                x: 28px; y: 58px; width: parent.width - 56px; overflow: elide;
+                color: Theme.status-info; font-size: Theme.font-small; font-weight: 600;
+                text: root.game-title;
+            }
+            Text {
+                x: 28px;
+                y: root.has-game && root.game-title != "" ? 86px : 64px;
+                width: parent.width - 56px; wrap: word-wrap;
+                color: Theme.text-secondary; font-size: Theme.font-body;
+                text: root.save-failed
+                    ? UiText.tx(is-english, "Could not write the auto save. Exit anyway without saving?", "无法写入自动存档，是否放弃进度直接退出？")
+                    : root.has-game && root.can-save-state
+                        ? UiText.tx(is-english, "Save your progress to the auto slot before closing the app.", "关闭前可自动保存当前进度，下次启动继续游玩。")
+                    : root.has-game
+                        ? UiText.tx(is-english, "This platform does not support save states. Unsaved progress will be lost.", "当前平台不支持即时存档，退出将丢失未保存的进度。")
+                    : root.work-in-progress
+                        ? UiText.tx(is-english, "Scanning or save sync is running. Closing now will cancel it.", "正在扫描游戏库或同步存档，现在退出将中断当前操作。")
+                        : UiText.tx(is-english, "Are you sure you want to close RetroBox?", "确定要退出 RetroBox 吗？");
+            }
+
+            HorizontalLayout {
+                x: 28px; y: parent.height - 66px; width: parent.width - 56px; height: 42px;
+                spacing: 12px; alignment: end;
+                PillButton {
+                    width: 128px;
+                    label: UiText.tx(is-english, "Cancel (Esc)", "取消 (Esc)");
+                    focused: root.focus-index == 0;
+                    clicked => { root.cancel(); }
+                }
+                if root.has-game && root.can-save-state && !root.save-failed : PillButton {
+                    width: 152px;
+                    label: UiText.tx(is-english, "Exit directly", "直接退出");
+                    focused: root.focus-index == 1;
+                    clicked => { root.exit-direct(); }
+                }
+                if root.has-game && root.can-save-state && !root.save-failed : PillButton {
+                    width: 188px;
+                    accent: true;
+                    label: UiText.tx(is-english, "Save & exit", "自动存档并退出");
+                    focused: root.focus-index == 2;
+                    clicked => { root.exit-with-save(); }
+                }
+                if !root.has-game || !root.can-save-state || root.save-failed : PillButton {
+                    width: 148px;
+                    accent: true;
+                    label: UiText.tx(is-english, "Exit (Enter)", "确认退出");
+                    focused: root.focus-index == 1;
+                    clicked => { root.exit-direct(); }
+                }
+            }
+        }
+    }
+}

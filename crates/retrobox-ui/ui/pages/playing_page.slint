@@ -1,17 +1,44 @@
 import { Theme } from "../theme.slint";
+import { Icon } from "../components/icon.slint";
+import { VirtualPad } from "../components/virtual_pad.slint";
+import { UiText } from "../state/helpers.slint";
 
 export component PlayingPage inherits Rectangle {
+    in property <bool> is-english;
     in property <image> game-frame;
     in property <float> display-w;
     in property <float> display-h;
     in property <bool> gfx-nearest;
+    in property <string> current-game-title;
     in property <string> current-game-platform;
     in property <bool> pause-open;
     in property <bool> perf-enabled;
     in property <string> perf-text;
+    in property <bool> maximized;
+    in property <bool> full-screen;
+    in property <bool> muted: false;
+    in property <int> fast-forward: 1;
+    in property <bool> touch-controls: false;
+    in property <float> touch-opacity: 0.75;
 
     callback stylus(float, float, bool);
+    callback virtual-input(int, bool);
     callback focus-game();
+    callback toggle-pause();
+    callback toggle-mute();
+    callback cycle-speed();
+    callback take-screenshot();
+    callback toggle-maximize();
+    callback request-app-exit();
+
+    property <bool> strip-visible: top-zone.has-hover
+        || pause-btn.has-hover
+        || mute-btn.has-hover
+        || speed-btn.has-hover
+        || shot-btn.has-hover
+        || max-btn.has-hover
+        || close-btn.has-hover
+        || pause-open;
 
     background: #000000;
     Rectangle {
@@ -43,12 +70,93 @@ export component PlayingPage inherits Rectangle {
             }
         }
     }
+
+    if root.touch-controls && !root.pause-open : VirtualPad {
+        width: parent.width; height: parent.height;
+        pad-opacity: root.touch-opacity;
+        button-event(bit, down) => {
+            root.focus-game();
+            root.virtual-input(bit, down);
+        }
+    }
+
     if root.perf-enabled && root.perf-text != "" : Rectangle {
-        x: 16px; y: 14px; width: perf-label.preferred-width + 24px; height: 30px;
+        x: 16px; y: root.strip-visible ? 54px : 14px;
+        width: perf-label.preferred-width + 24px; height: 30px;
         border-radius: 10px; background: #081425C8; border-width: 1px; border-color: #FFFFFF26;
+        animate y { duration: Theme.anim-fast; }
         perf-label := Text {
             x: 12px; y: 0; height: parent.height; text: root.perf-text;
-            color: Theme.status-info; font-size: 13px; font-weight: 600; vertical-alignment: center;
+            color: Theme.status-info; font-size: Theme.font-small; font-weight: 600; vertical-alignment: center;
+        }
+    }
+
+    // 无顶部菜单栏：顶部常驻 32px 隐形拖拽/双击最大化带，悬停滑出 HUD 与右上角极简 2 键
+    Rectangle {
+        x: 0; y: 0; width: parent.width; height: root.strip-visible ? 44px : 32px;
+        background: root.strip-visible ? #08101ED9 : transparent;
+        animate background { duration: Theme.anim-fast; }
+        WindowMoveArea {
+            width: parent.width; height: parent.height;
+            top-zone := TouchArea {
+                double-clicked => { root.toggle-maximize(); }
+            }
+        }
+        Rectangle {
+            visible: root.strip-visible;
+            width: parent.width; height: parent.height;
+            Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border-subtle; }
+            HorizontalLayout {
+                x: 12px; y: 5px; width: self.preferred-width; height: 34px; spacing: 8px;
+                Rectangle {
+                    width: pause-label.preferred-width + 40px; height: 34px; border-radius: 17px;
+                    background: pause-btn.has-hover ? #FFFFFF28 : #FFFFFF14;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    Icon { x: 10px; y: 8px; width: 18px; height: 18px; name: "pause"; }
+                    pause-label := Text { x: 32px; height: parent.height; text: UiText.tx(is-english, "Menu", "菜单"); color: Theme.text-primary; font-size: Theme.font-small; font-weight: 600; vertical-alignment: center; }
+                    pause-btn := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-pause(); } }
+                }
+                Rectangle {
+                    width: 34px; height: 34px; border-radius: 10px;
+                    background: mute-btn.has-hover ? #FFFFFF24 : #FFFFFF12;
+                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: root.muted ? "mute" : "volume"; ink: root.muted ? Theme.status-warn : Theme.text-primary; }
+                    mute-btn := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-mute(); } }
+                }
+                Rectangle {
+                    width: 56px; height: 34px; border-radius: 10px;
+                    background: speed-btn.has-hover ? #FFFFFF24 : #FFFFFF12;
+                    Icon { x: 7px; y: 8px; width: 16px; height: 16px; name: "fast-forward"; ink: root.fast-forward > 1 ? Theme.status-info : Theme.text-primary; }
+                    Text { x: 26px; height: parent.height; text: root.fast-forward + "×"; color: root.fast-forward > 1 ? Theme.status-info : Theme.text-primary; font-size: Theme.font-meta; font-weight: 700; vertical-alignment: center; }
+                    speed-btn := TouchArea { mouse-cursor: pointer; clicked => { root.cycle-speed(); } }
+                }
+                Rectangle {
+                    width: 34px; height: 34px; border-radius: 10px;
+                    background: shot-btn.has-hover ? #FFFFFF24 : #FFFFFF12;
+                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "camera"; }
+                    shot-btn := TouchArea { mouse-cursor: pointer; clicked => { root.take-screenshot(); } }
+                }
+            }
+            Text {
+                x: 260px; width: Math.max(80px, parent.width - 370px); height: parent.height;
+                text: root.current-game-title + (root.current-game-platform != "" ? "  ·  " + root.current-game-platform : "");
+                color: Theme.text-secondary; font-size: Theme.font-small; font-weight: 600;
+                horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+            }
+            HorizontalLayout {
+                x: parent.width - 82px; y: 5px; width: 72px; height: 34px; spacing: 4px;
+                Rectangle {
+                    width: 34px; height: 34px; border-radius: 10px;
+                    background: max-btn.has-hover ? #FFFFFF24 : transparent;
+                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: root.maximized || root.full-screen ? "win-restore" : "win-maximize"; }
+                    max-btn := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-maximize(); } }
+                }
+                Rectangle {
+                    width: 34px; height: 34px; border-radius: 10px;
+                    background: close-btn.has-hover ? Theme.bg-danger : transparent;
+                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "win-close"; }
+                    close-btn := TouchArea { mouse-cursor: pointer; clicked => { root.request-app-exit(); } }
+                }
+            }
         }
     }
 }

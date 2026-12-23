@@ -1,0 +1,42 @@
+import { Theme } from "../theme.slint";
+
+// 全 26 个支持平台的专属矢量轮廓图标（24×24 viewBox）
+export component PlatformIcon inherits Rectangle {
+    in property <string> platform;
+    in property <color> ink: Theme.text-primary;
+    width: 24px; height: 24px;
+
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.ink; stroke-width: root.width * 0.08;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: root.platform == "NES" ? "M2 7H22V17H2Z M6 10V14M4 12H8 M10.5 13H13.5 M16 12A1 1 0 1 0 16 14A1 1 0 1 0 16 12 M19 12A1 1 0 1 0 19 14A1 1 0 1 0 19 12"
+          : root.platform == "SNES" ? "M6 7H18Q22 7 22 12Q22 17 18 17L15 15H9L6 17Q2 17 2 12Q2 7 6 7Z M6 10V14M4 12H8 M16.5 10A0.8 0.8 0 1 0 16.5 11.6 M16.5 12.8A0.8 0.8 0 1 0 16.5 14.4 M14.8 11.4A0.8 0.8 0 1 0 14.8 13 M18.2 11.4A0.8 0.8 0 1 0 18.2 13"
+          : root.platform == "MD" ? "M5 7Q12 4 19 7Q22 11 21 16Q18 19 15 16H9Q6 19 3 16Q2 11 5 7Z M6 12A2 2 0 1 0 6 12.1 M14 12H14.1 M16.5 11H16.6 M19 10H19.1"
+          : root.platform == "PCE" ? "M3 4H21V20H3Z M7 8H17V12H7Z M6 16H11 M14 16H18"
+          : root.platform == "ARCADE" ? "M5 2H19L18 14L20 19H4L6 14Z M8 6H16V12H8Z M3 22H21 M8 16H10 M14 16H16"
+          : root.platform == "NDS" ? "M4 2H20V11H4Z M4 13H20V22H4Z M8 5H16V8H8Z M8 16H16V19H8Z"
+          : root.platform == "3DS" ? "M3 2H21V10H3Z M5 12H19V22H5Z M6 4.5H18V8H6Z M8 15H16V19H8Z"
+          : root.platform == "GB" ? "M5 2H19V19L16 22H5Z M8 5H16V11H8Z M8 16H12M10 14V18M15 16H15.1M17 14.5H17.1"
+          : root.platform == "GBA" ? "M2 8Q12 2 22 8V16Q12 22 2 16Z M8 8H16V16H8Z M4 12H6 M18 12H20"
+          : root.platform == "PS1" ? "M20 12A8 8 0 1 1 4 12A8 8 0 1 1 20 12 M13 12A1 1 0 1 1 11 12A1 1 0 1 1 13 12 M12 4C16 4 19 7 19.5 10.5"
+          : root.platform == "PS2" ? "M7 2H17V22H7Z M10 2V22 M13 6H15 M13 18H15"
+          : root.platform == "PSP" ? "M3 7H21Q23 7 23 12Q23 17 21 17H3Q1 17 1 12Q1 7 3 7Z M7 8H17V16H7Z M4 12H6 M18.5 11H18.6 M19.5 12.5H19.6"
+          : root.platform == "SMS" ? "M2 8H22V17H2Z M5 11H12V14H5Z M15 11H19V14H15Z"
+          : root.platform == "GG" ? "M2 7Q12 4 22 7Q23 12 22 17Q12 20 2 17Q1 12 2 7Z M8 9H16V15H8Z M4.5 12H6 M18 11.5H18.1 M19.5 13H19.6"
+          : root.platform == "2600" ? "M4 14H20V21H4Z M12 14V4 M10 4H14 M7 17H9"
+          : root.platform == "WS" ? "M6 2H18V22H6Z M9 5H15V13H9Z M8 17H11 M13 17H16"
+          : root.platform == "NGP" ? "M3 7H21V17H3Z M8 9H16V15H8Z M5.5 12A1 1 0 1 0 5.5 12.1 M18.5 11H18.6 M18.5 13.5H18.6"
+          : root.platform == "PC-FX" ? "M7 2H17L19 22H5Z M9 6H15 M9 10H15 M12 15V19"
+          : root.platform == "CD" ? "M2 8H14V18H2Z M14 10H22V18H14Z M18 14A2 2 0 1 0 18 14.1"
+          : root.platform == "32X" ? "M5 12H19V20H5Z M7 5H17L19 12H5Z M9 8H15"
+          : root.platform == "SATURN" ? "M20 12A8 8 0 1 1 4 12A8 8 0 1 1 20 12 M4 12H20 M12 4V20"
+          : root.platform == "DC" ? "M12 12C12 10 14 10 14 12C14 15 9 15 9 11C9 7 16 7 16 12C16 18 6 18 6 11C6 4 19 4 19 13"
+          : root.platform == "N64" ? "M3 8Q12 4 21 8L19 18L15 14L12 20L9 14L5 18Z M12 11A1.5 1.5 0 1 0 12 11.1 M6.5 10.5H8.5 M16 10H16.1 M17.5 11.5H17.6"
+          : root.platform == "GC" ? "M12 3L20 7.5V16.5L12 21L4 16.5V7.5Z M12 3V12M4 7.5L12 12L20 7.5 M12 12V21"
+          : root.platform == "FLASH" ? "M13 2L5 13H12L11 22L19 11H12Z"
+          : root.platform == "JAVA" ? "M5 10H16V16Q16 20 10.5 20Q5 20 5 16Z M16 11H18Q20 11 20 13Q20 15 18 15H16 M4 22H17 M8 4V7M12 3V7"
+          : "M6 6H18V18H6Z";
+    }
+}
