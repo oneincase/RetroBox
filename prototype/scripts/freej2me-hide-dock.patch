@@ -1,0 +1,12 @@
+--- a/src/libretro/freej2me_libretro.c
++++ b/src/libretro/freej2me_libretro.c
+@@ -499,7 +499,8 @@
+ 			strcpy(javaExe, "java");
+ #endif
+ 	}
+-	char *params[] = { javaExe, "-jar", outPath, resArg[0], resArg[1], rotateArg, phoneArg, fpsArg, soundArg, NULL };
++	/* macOS: java 以 AWT 应用启动会出现在 Dock；-Dapple.awt.UIElement=true 隐藏 Dock 图标 */
++	char *params[] = { javaExe, "-Dapple.awt.UIElement=true", "-jar", outPath, resArg[0], resArg[1], rotateArg, phoneArg, fpsArg, soundArg, NULL };
+ 
+ 	log_fn(RETRO_LOG_INFO, "Passing params: %s | %s | %s | %s | %s | %s \n", *(params+3),
+ 		*(params+4), *(params+5), *(params+6), *(params+7), *(params+8));

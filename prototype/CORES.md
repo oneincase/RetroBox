@@ -186,6 +186,9 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   对 `java` 平台做了 `deinit` → `init` 重建 java 进程与管道。
   **验证结果（2026-12-23）**：斩妖伏魔录3 出画面可按键，退出后进斩妖伏魔录4
   正常且有声音。
+  **Dock 图标**（v0.5.59）：java 子进程以 AWT 应用启动会在 macOS Dock 出现
+  Java 图标 → `freej2me-hide-dock.patch` 在 C 桥的 java 启动参数 `-jar` 前
+  插入 `-Dapple.awt.UIElement=true` 隐藏 Dock 图标。
 - GB / GBC 由既有 `gb` 档案（Gambatte）覆盖，本次无变更。
 
 ## 从源码构建核心

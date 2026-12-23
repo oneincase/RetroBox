@@ -194,6 +194,8 @@ PATCHEOF
       (cd "$SRC/$name" && git apply "$ROOT/scripts/freej2me-macos.patch")
       echo "=== [$name] patch JDK9+ 类加载兼容 + 中文路径 UTF-8 还原"
       (cd "$SRC/$name" && git apply "$ROOT/scripts/freej2me-jdk9-compat.patch")
+      echo "=== [$name] patch 隐藏 java 子进程的 Dock 图标（-Dapple.awt.UIElement=true）"
+      (cd "$SRC/$name" && git apply "$ROOT/scripts/freej2me-hide-dock.patch")
       echo "=== [$name] build dylib (make -C src/libretro)"
       (cd "$SRC/$name/src/libretro" && make platform=osx ARCH=arm64 -j"$JOBS")
       echo "=== [$name] build jar (ant；必须用 JDK 11 口径编译，class 55 才能跑在 11 运行时)"

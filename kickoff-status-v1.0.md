@@ -1,5 +1,16 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.59 J2ME 隐藏 java 子进程的 Dock 图标（2026-12-23）
+
+- 现象：启动 Java（J2ME）游戏后 macOS Dock 多出 Java 图标（java 子进程以
+  AWT 应用启动，系统把它当作 GUI 应用）。
+- 修复：`freej2me-hide-dock.patch`——FreeJ2ME C 桥的 java 启动参数在
+  `-jar` 前插入 `-Dapple.awt.UIElement=true`（AWT 不显示 Dock 图标），
+  重新构建 freej2me_libretro.dylib 并重签；build-cores.sh freej2me 配方
+  增加该补丁。
+- 验证：补丁对干净上游 apply-check 通过；`cargo test` 116 通过、0 失败、
+  38 忽略。App 实测待用户确认 Dock 不再出现 Java 图标。
+
 ## v0.5.58 Flash 游戏卡「加载中」：navigator 异步 executor + 键盘回调派发（2026-12-23）
 
 - 现象：拳皇18_fixed.swf 出加载画面后永远停在「游戏加载中…」/「游戏载入中，请稍候…」。
