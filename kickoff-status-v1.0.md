@@ -1,5 +1,24 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.74 3DS 慢帧时 UI 线程被核心锁卡住 + 标题画面内存飙高线索（2026-12-23）
+
+- 现象：3DS《死或生 多重维度》过完首启向导到「Press START」后，浮层 5.7 FPS
+  · 176.4 ms · 9% 且数字 16 秒不变（UI 计时器停摆）、Esc 无响应；随后内存
+  飙高（菜单栏 RAM 74% → 94%），用户强制退出。
+- `sample 61628` 证据：主线程 `Display::update → game_key → Runtime::identity
+  → Mutex::lock → __psynch_mutexwait`，等 sim 线程持有的核心锁；sim 线程
+  正在 `Vulkan::RasterizerVulkan::Draw → SyncTextureUnits → GetTextureSurface`
+  （3DS Vulkan 单帧可能 >1s）。
+- 修复：`Runtime` 增 `identity_cache: Option<String>`（load_prepared 写入、
+  unload_game 清空），`identity()` 优先缓存 → 每 tick 的 game_key 不再锁
+  核心 Mutex。
+- 未解决：3DS Vulkan 在标题画面极慢（5.7 FPS）且内存涨（RAM 74%→94%），
+  日志刷 `Unimplemented reinterpretation D16 -> RG8`（Citra Reinterpret 直接
+  return false）。怀疑 Citra Vulkan 泄漏/异常路径，未定位。
+- 后续：想用「自动存档继续」跳过首启向导（向导每次启动都会出现，Extra Data
+  已建也不记）—— 走到标题时被上面问题卡住，未完成。
+- 验证：`cargo test` 124 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.73 3DS《死或生 多重维度》闪退：Citra Vulkan device lost → C++ 异常守卫（2026-12-23）
 
 - 现象：3DS 运行到约 162s 闪退（SIGABRT / Abort trap: 6）。

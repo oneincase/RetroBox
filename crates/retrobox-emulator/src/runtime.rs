@@ -496,6 +496,10 @@ type SharedCore = Arc<Mutex<LibretroCore>>;
 pub struct Runtime {
     pub display_profiles: Arc<retrobox_video::graphics::Profiles>,
     psp_identity: Option<String>,
+    /// 加载后不变的 identity 缓存：`Display::update` 每 tick 都要算 game key，
+    /// 之前每次 `identity()` 都去锁核心的 Mutex；sim 线程在慢帧（3DS Vulkan
+    /// ~176ms/帧）里持锁时，UI 线程会被卡住（今天实测 3DS 标题画面 UI 冻结）。
+    identity_cache: Option<String>,
     pub remote: Option<Arc<core_process::Remote>>,
     pub frame_pending: bool,
     /// 已加载的平台核心，按平台 id 缓存；首次用到该平台时惰性创建。
@@ -545,6 +549,7 @@ impl Runtime {
             platform: "nes".into(),
             display_profiles: Arc::default(),
             psp_identity: None,
+            identity_cache: None,
             pending_picture: None,
             display_aspect: 0.,
             audio: AudioOutput::new(),
@@ -683,6 +688,7 @@ impl Runtime {
         // 平台默认画质：把内部分辨率倍率应用到核心（用户未覆盖时走
         // platform_default；单游戏/平台/全局 profile 优先）。
         let identity = core.lock().map(|c| c.identity.clone()).unwrap_or_default();
+        self.identity_cache = Some(identity.clone());
         let key = format!("game/{}/{}/{}", profile.id, identity, game_id);
         let options = self.display_profiles.effective(&key, profile.id);
         let _ = crate::libretro::set_internal_resolution(profile.id, options.internal);
@@ -699,6 +705,7 @@ impl Runtime {
     }
 
     pub fn unload_game(&mut self) {
+        self.identity_cache = None;
         self.pending_picture = None;
         self.display_aspect = 0.;
         let parked_unload = self
@@ -730,13 +737,14 @@ impl Runtime {
         if self.platform == "psp" && self.psp_identity.is_some() {
             return self.psp_identity.clone();
         }
-        self.remote
-            .as_ref()
-            .map(|c| c.identity.clone())
-            .or_else(|| {
-                self.active_core()
-                    .map(|c| c.lock().unwrap().identity.clone())
-            })
+        if let Some(remote) = self.remote.as_ref() {
+            return Some(remote.identity.clone());
+        }
+        if let Some(cached) = &self.identity_cache {
+            return Some(cached.clone());
+        }
+        self.active_core()
+            .map(|c| c.lock().unwrap().identity.clone())
     }
     pub fn restart(&mut self) -> Result<(), String> {
         if self.has_game() {
