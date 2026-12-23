@@ -1,5 +1,31 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.79 同进程切换 3DS 游戏闪退：retro_unload_game 复位 Vulkan 设备状态（2026-12-23）
+
+- 用户报告另一个 3DS 测试 app 闪退。崩溃报告
+  `retrobox-prototype-2026-12-23-221958.ips`：主线程
+  `retro_unserialize → context_reset → recreate_vulkan_renderer_if_needed →
+  RendererVulkan(emu_instance->vk_instance, vk_gpu) → Vulkan::Instance →
+  vkGetPhysicalDeviceFeatures2 → MVKPhysicalDevice::getFeatures` SIGSEGV。
+- 复现：同进程启动 3DS《生化危机启示录》→ 暂停「自动存档并退出」→ 首页
+  选《死或生 多重维度》→ Enter → 再次 SIGSEGV（报告 22:27:02，栈为
+  `vkGetPhysicalDeviceProperties`）。
+- 根因：`retro_unload_game` → `Core::System::Shutdown()`；Rust 侧
+  `unload_rom → stop_hw_render → vulkan_frontend::take_frontend()` 的 Drop
+  会 `vkDestroyDevice` + `vkDestroyInstance`。但 Citra 的 `emu_instance->hw_setup`
+  仍为 true 且 `vk_instance`/`vk_gpu` 指向已销毁对象 → 下一次 `retro_load_game`
+  跳过 `SetHWRenderer`/`vk_create_device` 全流程 → `context_reset` 用悬垂
+  vk_gpu 重建 `Vulkan::Instance` → SIGSEGV。
+- 修复：新补丁 `citra-libretro-reload3ds.patch`（`build-citra-vulkan.sh`
+  清单第 8 层）：`retro_unload_game` 里复位 `emu_instance->hw_setup = false`、
+  `vk_instance = VK_NULL_HANDLE`、`vk_gpu = VK_NULL_HANDLE` 并
+  `VideoCore::g_renderer.reset()`，让下一次 `retro_load_game` 完整重新协商。
+  （曾试过只改 `context_destroy` 不 reset renderer —— 无效，已弃用。）
+- 验证：同进程 生化危机启示录 → 自动存档退出 → 首页 → DOA → 恢复自动存档 →
+  正常进入 DOA 画面，`60.0 FPS · 16.7 ms · 100% · CPU 24%`，进程存活 2:07
+  无崩溃；从干净 HEAD 八层补丁重建通过；`cargo test` 124 通过 / 0 失败 /
+  38 忽略。
+
 ## v0.5.78 3DS Vulkan device lost 根治：关闭 Citra 硬件着色器（2026-12-23）
 
 - 根因（终于定位）：macOS Apple Silicon 上 Citra 硬件着色器（`citra_use_hw_shaders=enabled`）

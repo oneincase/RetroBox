@@ -1,0 +1,23 @@
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+index 2233448..481b231 100644
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -798,6 +798,18 @@ bool retro_load_game(const struct retro_game_info* info) {
+ void retro_unload_game() {
+     LOG_DEBUG(Frontend, "Unloading game...");
+     Core::System::GetInstance().Shutdown();
++    // RetroBox: 卸载后前端会 destroy_device/destroy_instance（VulkanFrontend::
++    // Drop），但 emu_instance 的 vk_instance/vk_gpu 与 hw_setup 仍指向已销毁的
++    // 对象。同进程再加载另一 3DS 游戏时（hw_setup=true → 不再 SetHWRenderer →
++    // 不再 vk_create_device）→ context_reset → recreate_vulkan_renderer_if_needed
++    // → RendererVulkan(已销毁 vk_gpu) → vkGetPhysicalDeviceProperties SIGSEGV
++    // （2026-12-23 实测）。复位使下一次 retro_load_game 完整重新协商。
++    emu_instance->hw_setup = false;
++    emu_instance->vk_instance = VK_NULL_HANDLE;
++    emu_instance->vk_gpu = VK_NULL_HANDLE;
++    if (VideoCore::g_renderer != nullptr) {
++        VideoCore::g_renderer.reset();
++    }
+ }
+ 
+ unsigned retro_get_region() {
