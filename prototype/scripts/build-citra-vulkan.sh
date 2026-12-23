@@ -1,9 +1,9 @@
 #!/bin/bash
 # 构建 3DS 实验路径（Vulkan / MoltenVK）的补丁版 Citra libretro（macOS arm64）。
 # 上游 libretro/citra 固定在 ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3，补丁见
-# 同目录 citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost}.patch
+# 同目录 citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8}.patch
 # （macOS 转译方案 v1.0 + 存档恢复延迟重建修复 v0.5.50 + VulkanWorker
-# device lost 异常捕获 v0.5.75）。
+# device lost 异常捕获 v0.5.75 + D16→RG8 转换/device lost 优雅返回 v0.5.77）。
 # 产物 platforms/macos/citra_libretro.dylib（@loader_path/libMoltenVK.dylib + ad-hoc 签名）。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -19,10 +19,10 @@ cd "$SRC"
 git submodule update --init --recursive --depth 1
 # 最后的验证修复会改写首个补丁的 present 提交代码，因此先检查末层。
 patch_dir="$ROOT/prototype/scripts"
-if git apply --reverse --check "$patch_dir/citra-libretro-devicelost.patch" >/dev/null 2>&1; then
+if git apply --reverse --check "$patch_dir/citra-libretro-d16rg8.patch" >/dev/null 2>&1; then
   echo "=== citra: Vulkan patches already applied"
 else
-  for name in macos-vulkan queue validation savestate devicelost; do
+  for name in macos-vulkan queue validation savestate devicelost d16rg8; do
     patch="$patch_dir/citra-libretro-$name.patch"
     if git apply --reverse --check "$patch" >/dev/null 2>&1; then
       echo "=== citra: $name already applied"

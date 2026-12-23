@@ -1,5 +1,25 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.77 实现 Citra Vulkan D16→RG8 重解释转换 + device lost 优雅返回（2026-12-23）
+
+- 新补丁 `citra-libretro-d16rg8.patch`（`build-citra-vulkan.sh` 清单加 d16rg8，最后一层）：
+  - 新 compute shader `host_shaders/format_reinterpreter/vulkan_d16_to_rg8.comp`：
+    D16Unorm 深度数值 → RGBA8 输出 R=高字节、G=低字节、B=0、A=255（与
+    `Common::Color::DecodeRG8` 的 HILO8 布局一致；Vulkan 里 RG8 存为 RGBA8）。
+  - `BlitHelper::ConvertD16ToRG8`（照 ConvertDS24S8ToRGBA8：descriptor 0=depth、
+    1 复用 depth（D16 无 stencil，shader 不读）、2=dest；pre/post barrier 用
+    eDepth aspect；dispatch extent/8），构造/析构/对象名注册。
+  - `TextureRuntime::Reinterpret` 新分支 `D16 && RG8 → ConvertD16ToRG8`。
+  - device lost 不再 `UNREACHABLE()`：`vk_present_window::CopyToSwapchain` 与
+    `vk_master_semaphore` 两处 `SubmitWork` 的 catch 改为 LOG_CRITICAL + return
+    （日志含 device lost → Rust 置 CORE_LOST → 自动暂停）。
+  - 从 HEAD 干净状态应用 6 层补丁 + 全量重建成功（255 targets）。
+- 验证：`ConvertD16ToRG8: src 256x400 dst 256x512 extent 256x400` 出现；
+  `Unimplemented reinterpretation` 计数 0。~36.5s 仍 OOM→device lost（说明该
+  重解释缺失不是 OOM 根因），但不再崩：自动暂停 + 提示，进程存活。
+- 仍未解决：OOM 本身（IOAccelerator 12GB）。
+- `cargo test` 124 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.76 3DS Vulkan device lost 根因缩窄：Metal OOM ← D16→RG8 reinterpret 失败后的回退路径（2026-12-23）
 
 - device lost 的真面目（MoltenVK INFO 日志 + `MVK_CONFIG_LOG_LEVEL=3`）：

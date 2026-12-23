@@ -1,0 +1,309 @@
+diff --git a/src/video_core/host_shaders/CMakeLists.txt b/src/video_core/host_shaders/CMakeLists.txt
+index f3d8441..6e82285 100644
+--- a/src/video_core/host_shaders/CMakeLists.txt
++++ b/src/video_core/host_shaders/CMakeLists.txt
+@@ -5,6 +5,7 @@
+ set(SHADER_FILES
+     format_reinterpreter/d24s8_to_rgba8.frag
+     format_reinterpreter/rgba4_to_rgb5a1.frag
++    format_reinterpreter/vulkan_d16_to_rg8.comp
+     format_reinterpreter/vulkan_d24s8_to_rgba8.comp
+     texture_filtering/bicubic.frag
+     texture_filtering/refine.frag
+diff --git a/src/video_core/host_shaders/format_reinterpreter/vulkan_d16_to_rg8.comp b/src/video_core/host_shaders/format_reinterpreter/vulkan_d16_to_rg8.comp
+new file mode 100644
+index 0000000..eb2e19e
+--- /dev/null
++++ b/src/video_core/host_shaders/format_reinterpreter/vulkan_d16_to_rg8.comp
+@@ -0,0 +1,31 @@
++// Copyright 2023 Citra Emulator Project
++// Licensed under GPLv2 or any later version
++// Refer to the license.txt file included.
++//
++// RetroBox: D16 → RG8 (HILO8) reinterpretation.
++// Guest memory is a 16-bit depth value; reading the same memory as RG8 gives
++// RG8 HILO8: bytes[0] → G, bytes[1] → R (see Common::Color::DecodeRG8).
++// Vulkan stores RG8 as RGBA8, so write R=depth high byte, G=depth low byte,
++// B=0, A=255 to match the decoded value.
++
++#version 450 core
++#extension GL_EXT_samplerless_texture_functions : require
++
++layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
++layout(set = 0, binding = 0) uniform highp texture2D depth;
++layout(set = 0, binding = 2, rgba8) uniform highp writeonly image2D color;
++
++layout(push_constant, std140) uniform ComputeInfo {
++    mediump ivec2 src_offset;
++    mediump ivec2 dst_offset;
++    mediump ivec2 extent;
++};
++
++void main() {
++    ivec2 src_coord = src_offset + ivec2(gl_GlobalInvocationID.xy);
++    ivec2 dst_coord = dst_offset + ivec2(gl_GlobalInvocationID.xy);
++    highp uint depth_val = uint(round(texelFetch(depth, src_coord, 0).x * 65535.0));
++    highp vec4 out_val =
++        vec4(float(depth_val >> 8u), float(depth_val & 0xFFu), 0.0, 255.0) / 255.0;
++    imageStore(color, dst_coord, out_val);
++}
+diff --git a/src/video_core/renderer_vulkan/vk_blit_helper.cpp b/src/video_core/renderer_vulkan/vk_blit_helper.cpp
+index 4af2f0a..878753d 100644
+--- a/src/video_core/renderer_vulkan/vk_blit_helper.cpp
++++ b/src/video_core/renderer_vulkan/vk_blit_helper.cpp
+@@ -10,6 +10,7 @@
+ #include "video_core/renderer_vulkan/vk_shader_util.h"
+ #include "video_core/renderer_vulkan/vk_texture_runtime.h"
+ 
++#include "video_core/host_shaders/format_reinterpreter/vulkan_d16_to_rg8_comp_spv.h"
+ #include "video_core/host_shaders/format_reinterpreter/vulkan_d24s8_to_rgba8_comp_spv.h"
+ #include "video_core/host_shaders/full_screen_triangle_vert_spv.h"
+ #include "video_core/host_shaders/vulkan_blit_depth_stencil_frag_spv.h"
+@@ -191,9 +192,11 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_, Descrip
+           device.createPipelineLayout(PipelineLayoutCreateInfo(&two_textures_provider.Layout()))},
+       full_screen_vert{CompileSPV(FULL_SCREEN_TRIANGLE_VERT_SPV, device)},
+       d24s8_to_rgba8_comp{CompileSPV(VULKAN_D24S8_TO_RGBA8_COMP_SPV, device)},
++      d16_to_rg8_comp{CompileSPV(VULKAN_D16_TO_RG8_COMP_SPV, device)},
+       depth_to_buffer_comp{CompileSPV(VULKAN_DEPTH_TO_BUFFER_COMP_SPV, device)},
+       blit_depth_stencil_frag{CompileSPV(VULKAN_BLIT_DEPTH_STENCIL_FRAG_SPV, device)},
+       d24s8_to_rgba8_pipeline{MakeComputePipeline(d24s8_to_rgba8_comp, compute_pipeline_layout)},
++      d16_to_rg8_pipeline{MakeComputePipeline(d16_to_rg8_comp, compute_pipeline_layout)},
+       depth_to_buffer_pipeline{
+           MakeComputePipeline(depth_to_buffer_comp, compute_buffer_pipeline_layout)},
+       depth_blit_pipeline{MakeDepthStencilBlitPipeline()},
+@@ -208,9 +211,11 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_, Descrip
+                       "BlitHelper: two_textures_pipeline_layout");
+         SetObjectName(device, full_screen_vert, "BlitHelper: full_screen_vert");
+         SetObjectName(device, d24s8_to_rgba8_comp, "BlitHelper: d24s8_to_rgba8_comp");
++        SetObjectName(device, d16_to_rg8_comp, "BlitHelper: d16_to_rg8_comp");
+         SetObjectName(device, depth_to_buffer_comp, "BlitHelper: depth_to_buffer_comp");
+         SetObjectName(device, blit_depth_stencil_frag, "BlitHelper: blit_depth_stencil_frag");
+         SetObjectName(device, d24s8_to_rgba8_pipeline, "BlitHelper: d24s8_to_rgba8_pipeline");
++        SetObjectName(device, d16_to_rg8_pipeline, "BlitHelper: d16_to_rg8_pipeline");
+         SetObjectName(device, depth_to_buffer_pipeline, "BlitHelper: depth_to_buffer_pipeline");
+         if (depth_blit_pipeline) {
+             SetObjectName(device, depth_blit_pipeline, "BlitHelper: depth_blit_pipeline");
+@@ -226,10 +231,12 @@ BlitHelper::~BlitHelper() {
+     device.destroyPipelineLayout(two_textures_pipeline_layout);
+     device.destroyShaderModule(full_screen_vert);
+     device.destroyShaderModule(d24s8_to_rgba8_comp);
++    device.destroyShaderModule(d16_to_rg8_comp);
+     device.destroyShaderModule(depth_to_buffer_comp);
+     device.destroyShaderModule(blit_depth_stencil_frag);
+     device.destroyPipeline(depth_to_buffer_pipeline);
+     device.destroyPipeline(d24s8_to_rgba8_pipeline);
++    device.destroyPipeline(d16_to_rg8_pipeline);
+     device.destroyPipeline(depth_blit_pipeline);
+     device.destroySampler(linear_sampler);
+     device.destroySampler(nearest_sampler);
+@@ -436,6 +443,125 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
+     return true;
+ }
+ 
++bool BlitHelper::ConvertD16ToRG8(Surface& source, Surface& dest,
++                                      const VideoCore::TextureCopy& copy) {
++    LOG_INFO(Render_Vulkan, "ConvertD16ToRG8: src {}x{} dst {}x{} extent {}x{}",
++             source.GetScaledWidth(), source.GetScaledHeight(), dest.GetScaledWidth(),
++             dest.GetScaledHeight(), copy.extent.width, copy.extent.height);
++    std::array<DescriptorData, 3> textures{};
++    textures[0].image_info = vk::DescriptorImageInfo{
++        .imageView = source.DepthView(),
++        .imageLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal,
++    };
++    // D16 has no stencil plane: reuse the depth view for binding 1 (shader ignores it).
++    textures[1].image_info = textures[0].image_info;
++    textures[2].image_info = vk::DescriptorImageInfo{
++        .imageView = dest.ImageView(),
++        .imageLayout = vk::ImageLayout::eGeneral,
++    };
++
++    const auto descriptor_set = compute_provider.Acquire(textures);
++
++    renderpass_cache.EndRendering();
++    scheduler.Record([this, descriptor_set, copy, src_image = source.Image(),
++                      dst_image = dest.Image()](vk::CommandBuffer cmdbuf) {
++        const std::array pre_barriers = {
++            vk::ImageMemoryBarrier{
++                .srcAccessMask = vk::AccessFlagBits::eDepthStencilAttachmentWrite,
++                .dstAccessMask = vk::AccessFlagBits::eShaderRead,
++                .oldLayout = vk::ImageLayout::eGeneral,
++                .newLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal,
++                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .image = src_image,
++                .subresourceRange{
++                    .aspectMask = vk::ImageAspectFlagBits::eDepth,
++                    .baseMipLevel = 0,
++                    .levelCount = VK_REMAINING_MIP_LEVELS,
++                    .baseArrayLayer = 0,
++                    .layerCount = VK_REMAINING_ARRAY_LAYERS,
++                },
++            },
++            vk::ImageMemoryBarrier{
++                .srcAccessMask = vk::AccessFlagBits::eNone,
++                .dstAccessMask = vk::AccessFlagBits::eShaderWrite,
++                .oldLayout = vk::ImageLayout::eUndefined,
++                .newLayout = vk::ImageLayout::eGeneral,
++                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .image = dst_image,
++                .subresourceRange{
++                    .aspectMask = vk::ImageAspectFlagBits::eColor,
++                    .baseMipLevel = 0,
++                    .levelCount = VK_REMAINING_MIP_LEVELS,
++                    .baseArrayLayer = 0,
++                    .layerCount = VK_REMAINING_ARRAY_LAYERS,
++                },
++            },
++        };
++        const std::array post_barriers = {
++            vk::ImageMemoryBarrier{
++                .srcAccessMask = vk::AccessFlagBits::eShaderRead,
++                .dstAccessMask = vk::AccessFlagBits::eDepthStencilAttachmentWrite |
++                                 vk::AccessFlagBits::eDepthStencilAttachmentRead,
++                .oldLayout = vk::ImageLayout::eDepthStencilReadOnlyOptimal,
++                .newLayout = vk::ImageLayout::eGeneral,
++                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .image = src_image,
++                .subresourceRange{
++                    .aspectMask = vk::ImageAspectFlagBits::eDepth,
++                    .baseMipLevel = 0,
++                    .levelCount = VK_REMAINING_MIP_LEVELS,
++                    .baseArrayLayer = 0,
++                    .layerCount = VK_REMAINING_ARRAY_LAYERS,
++                },
++            },
++            vk::ImageMemoryBarrier{
++                .srcAccessMask = vk::AccessFlagBits::eShaderWrite,
++                .dstAccessMask = vk::AccessFlagBits::eTransferRead,
++                .oldLayout = vk::ImageLayout::eGeneral,
++                .newLayout = vk::ImageLayout::eGeneral,
++                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                .image = dst_image,
++                .subresourceRange{
++                    .aspectMask = vk::ImageAspectFlagBits::eColor,
++                    .baseMipLevel = 0,
++                    .levelCount = VK_REMAINING_MIP_LEVELS,
++                    .baseArrayLayer = 0,
++                    .layerCount = VK_REMAINING_ARRAY_LAYERS,
++                },
++            }};
++        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eEarlyFragmentTests |
++                                   vk::PipelineStageFlagBits::eLateFragmentTests,
++                               vk::PipelineStageFlagBits::eComputeShader,
++                               vk::DependencyFlagBits::eByRegion, {}, {}, pre_barriers);
++
++        cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute, compute_pipeline_layout, 0,
++                                  descriptor_set, {});
++        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, d16_to_rg8_pipeline);
++
++        const ComputeInfo info = {
++            .src_offset = Common::Vec2i{static_cast<int>(copy.src_offset.x),
++                                        static_cast<int>(copy.src_offset.y)},
++            .dst_offset = Common::Vec2i{static_cast<int>(copy.dst_offset.x),
++                                        static_cast<int>(copy.dst_offset.y)},
++        };
++        cmdbuf.pushConstants(compute_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
++                             sizeof(info), &info);
++
++        cmdbuf.dispatch(copy.extent.width / 8, copy.extent.height / 8, 1);
++
++        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
++                               vk::PipelineStageFlagBits::eEarlyFragmentTests |
++                                   vk::PipelineStageFlagBits::eLateFragmentTests |
++                                   vk::PipelineStageFlagBits::eTransfer,
++                               vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
++    });
++    return true;
++}
++
+ bool BlitHelper::DepthToBuffer(Surface& source, vk::Buffer buffer,
+                                const VideoCore::BufferTextureCopy& copy) {
+     std::array<DescriptorData, 3> textures{};
+diff --git a/src/video_core/renderer_vulkan/vk_blit_helper.h b/src/video_core/renderer_vulkan/vk_blit_helper.h
+index 8060a22..b5ff18e 100644
+--- a/src/video_core/renderer_vulkan/vk_blit_helper.h
++++ b/src/video_core/renderer_vulkan/vk_blit_helper.h
+@@ -31,6 +31,8 @@ public:
+ 
+     bool ConvertDS24S8ToRGBA8(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
+ 
++    bool ConvertD16ToRG8(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
++
+     bool DepthToBuffer(Surface& source, vk::Buffer buffer,
+                        const VideoCore::BufferTextureCopy& copy);
+ 
+@@ -55,10 +57,12 @@ private:
+ 
+     vk::ShaderModule full_screen_vert;
+     vk::ShaderModule d24s8_to_rgba8_comp;
++    vk::ShaderModule d16_to_rg8_comp;
+     vk::ShaderModule depth_to_buffer_comp;
+     vk::ShaderModule blit_depth_stencil_frag;
+ 
+     vk::Pipeline d24s8_to_rgba8_pipeline;
++    vk::Pipeline d16_to_rg8_pipeline;
+     vk::Pipeline depth_to_buffer_pipeline;
+     vk::Pipeline depth_blit_pipeline;
+     vk::Sampler linear_sampler;
+diff --git a/src/video_core/renderer_vulkan/vk_master_semaphore.cpp b/src/video_core/renderer_vulkan/vk_master_semaphore.cpp
+index 776f293..ab4fd93 100644
+--- a/src/video_core/renderer_vulkan/vk_master_semaphore.cpp
++++ b/src/video_core/renderer_vulkan/vk_master_semaphore.cpp
+@@ -101,7 +101,7 @@ void MasterSemaphoreTimeline::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
+         instance.GetGraphicsQueue().submit(submit_info);
+     } catch (vk::DeviceLostError& err) {
+         LOG_CRITICAL(Render_Vulkan, "Device lost during submit: {}", err.what());
+-        UNREACHABLE();
++        return;
+     }
+ }
+ 
+@@ -156,7 +156,7 @@ void MasterSemaphoreFence::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore wa
+         instance.GetGraphicsQueue().submit(submit_info, *fence);
+     } catch (vk::DeviceLostError& err) {
+         LOG_CRITICAL(Render_Vulkan, "Device lost during submit: {}", err.what());
+-        UNREACHABLE();
++        return;
+     }
+ 
+     std::scoped_lock lock{wait_mutex};
+diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
+index d57363d..33d3301 100644
+--- a/src/video_core/renderer_vulkan/vk_present_window.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
+@@ -487,8 +487,10 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
+         LibRetro::Vulkan::QueueGuard queue_guard;
+         graphics_queue.submit(submit_info, frame->present_done);
+     } catch (vk::DeviceLostError& err) {
++        // RetroBox: 不 UNREACHABLE（会 abort 整个进程）。日志里带 "device lost"，
++        // Rust 前端日志回调会置 CORE_LOST → 自动暂停提示。
+         LOG_CRITICAL(Render_Vulkan, "Device lost during present submit: {}", err.what());
+-        UNREACHABLE();
++        return;
+     }
+ 
+     swapchain.Present();
+diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
+index ab15bf9..42f339b 100644
+--- a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
++++ b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
+@@ -188,7 +188,6 @@ Handle MakeHandle(const Instance* instance, u32 width, u32 height, u32 levels, T
+         LOG_CRITICAL(Render_Vulkan, "Failed allocating image with error {}", result);
+         UNREACHABLE();
+     }
+-
+     const vk::Image image{unsafe_image};
+     const vk::ImageViewCreateInfo view_info = {
+         .image = image,
+@@ -295,6 +294,8 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
+ 
+     if (src_format == PixelFormat::D24S8 && dst_format == PixelFormat::RGBA8) {
+         blit_helper.ConvertDS24S8ToRGBA8(source, dest, copy);
++    } else if (src_format == PixelFormat::D16 && dst_format == PixelFormat::RG8) {
++        blit_helper.ConvertD16ToRG8(source, dest, copy);
+     } else {
+         LOG_WARNING(Render_Vulkan, "Unimplemented reinterpretation {} -> {}",
+                     VideoCore::PixelFormatAsString(src_format),
