@@ -88,7 +88,15 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   `.chd` 无廉价魔数维持 PS1 默认归属，PS2 镜像请用 `.iso` 或 cue+bin。
   **必须自备 PS2 BIOS**（用户 dump，核心从 system 目录的 pcsx2/bios 读取），
   无 BIOS 由核心拒绝加载（前端不拦——现有 BIOS 巡检是 melonDS 专用，
-  `needs_bios` 保持 false）。体量与 Dolphin 同级，建议 release 构建；
+  `needs_bios` 保持 false）。
+  **BIOS 格式要求（2026-12-23 实测教训）**：PCSX2 的 BIOS 判定
+  （`LoadBiosVersion`）从文件 offset 0 开始逐 16 字节记录扫描 romdir 表并
+  按表累计偏移读 ROMVER——标准 dump（BIOS Dumper 等工具输出）的 romdir 表
+  位于文件开头。Abdess/retrobios 合集的 PS2 文件（`ps2-*.bin`、
+  `SCPH-*.bin`）offset 0 是 MIPS 引导代码、全文件无自洽 romdir 表，90 个
+  4MB BIN 均无法通过 PCSX2 判定（内容是真实 BIOS，ROMVER 字符串可检出，
+  但布局不被识别）——**不要从该合集取 PS2 BIOS**；PS1 的
+  `scph5500/5501/5502` 不受影响。体量与 Dolphin 同级，建议 release 构建；
   真实核心实机冒烟尚未验收（门控测试 `pcsx2_boots_ps2_and_round_trips_state`
   保持 ignored）。**识别修复后需重新扫描游戏库**：旧扫描入库的 psp 条目会
   在重扫时按路径迁移为 ps2（upsert 按路径清除旧分类）。

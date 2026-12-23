@@ -1,5 +1,29 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.54 PS2 BIOS 排障：Abdess 合集格式不兼容（2026-12-23）
+
+- 现象：用户放入 BIOS 后点启动仍报 `Could not find any valid PS2 BIOS File
+  in ".../pcsx2/bios"`（核心日志无上游的 "Searching for a BIOS image"）。
+- 排查：对 Abdess/retrobios 合集（用户提供的 `/Volumes/bit2t/RetroBIOS`，
+  SHA1 与官网清单一致）的 90 个 4MB PS2 BIN 逐一做布局分析：
+  - offset 0 是 MIPS 引导代码（`lui $k0,0xbfc0` 等），而非 romdir 表；
+  - 全文件用多种标准（表自洽 / ROMDIR 自引用 / RESET→ROMDIR 链含 ROMVER）
+    扫描均无符合 PCSX2 `LoadBiosVersion` 判定（从 offset 0 逐 16 字节记录
+    读表、按累计偏移取 ROMVER）的自洽 romdir 表；
+  - `ROMVER` 字符串（如 `0220JC20060905` + "System ROM Version 5.0"）可
+    检出，证明文件是真实 BIOS 内容，但**布局不是模拟器 dump 格式**
+    （romdir 表未落在文件头，数据排布与表偏移不对应）。
+- 结论与行动：该合集的 PS2 BIOS 对 PCSX2 不可用，不做无把握的格式转换；
+  文档（CORES.md）如实记录格式教训，标注"不要从该合集取 PS2 BIOS"。
+  需要 PS2 BIOS 时应使用标准来源：PS2 自制软件 BIOS Dumper 从自有主机
+  dump（输出即 PCSX2 兼容格式）或其它确认兼容的 dump。合集里的 PS1 BIOS
+  （scph5500/5501/5502）与 PS1 核心不受影响。
+- 另查证：`libretro/pcsx2` 仓库已 404（libretro-super 配方为历史遗留），
+  buildbot 的 pcsx2 dylib 无源码对照；Ruffle 上游消失与 flashem=VTech
+  的结论维持 v0.5.53 不变。
+- 验证：`cargo test` 115 通过、0 失败、38 忽略。PS2 实机启动继续阻塞在
+  BIOS 来源（待用户提供标准格式 dump）。
+
 ## v0.5.53 PS2 / J2ME 核心装机；Flash 核心上游查证（2026-12-23）
 
 - 背景：用户在 UI 看到"core dylib not found: pcsx2_libretro.dylib"（识别
