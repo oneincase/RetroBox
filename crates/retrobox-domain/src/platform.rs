@@ -123,7 +123,10 @@ fn sniff_playstation_iso(path: &Path) -> bool {
     if file.read_exact(&mut buf).is_err() {
         return false;
     }
-    &buf[0x8000..0x8005] == b"CD001" && buf[0x8008..0x8013].starts_with(b"PLAYSTATION")
+    // ISO9660 PVD 布局：类型(1) + "CD001"(5) + 版本(1) + 保留(1) + system_id(32)，
+    // "CD001" 在 0x8001、system_id 在 0x8008。v0.5.37 曾把 CD001 判定写在
+    // 0x8000（读到类型字节），恒为 false，导致 PLAYSTATION 镜像兜底归 PSP。
+    &buf[0x8001..0x8006] == b"CD001" && buf[0x8008..0x8013].starts_with(b"PLAYSTATION")
 }
 
 fn valid_psp_rom(rom: &[u8]) -> bool {
@@ -182,22 +185,89 @@ fn valid_gamecube_rom(rom: &[u8]) -> bool {
     valid_weak_rom(rom)
 }
 
-/// PS2 镜像头部标记（纯函数，嗅探与校验器共用）：ISO9660 PVD（0x8000）的
-/// system_identifier 以 "PLAYSTATION" 开头（PS1/PS2 共同特征），且给定头部
-/// 范围内存在 SYSTEM.CNF 的 "BOOT2" 引导行——PS2 独有；PS1 的 SYSTEM.CNF
-/// 是 "BOOT ="。SYSTEM.CNF 位于盘面前部（常见 LBA < 1000），校验头
-/// （ROM_HEAD_BYTES = 1 MiB）通常能覆盖。
-fn ps2_iso_marker(bytes: &[u8]) -> bool {
+/// ISO9660 PVD（0x8000）的 system_identifier 以 "PLAYSTATION" 开头。
+/// PS1/PS2 共同特征（PSP 镜像为 "PSP GAME"），只证明是 PlayStation 光盘。
+fn playstation_pvd(bytes: &[u8]) -> bool {
     bytes.len() >= 0x8013
-        && bytes[0x8000..0x8005] == *b"CD001"
+        && bytes[0x8001..0x8006] == *b"CD001"
         && bytes[0x8008..0x8013].starts_with(b"PLAYSTATION")
-        && bytes.windows(5).any(|w| w == b"BOOT2")
 }
 
-/// PS2 校验器：与归属嗅探共用 ps2_iso_marker，避免"嗅探判 ps2、校验拒绝"
-/// 的不一致（bin/iso 同一逻辑）。改名压缩包仍拒绝。
+/// ISO9660 目录记录遍历：在目录数据里按名字（不含 ";1" 版本号）找记录，
+/// 返回其数据区 LBA。记录不跨扇区，首字节 0 表示本扇区余量已尽。
+fn dir_entry_lba(dir: &[u8], name: &[u8]) -> Option<u64> {
+    const SECTOR: usize = 2048;
+    let mut pos = 0usize;
+    while pos < dir.len() {
+        let len = dir[pos] as usize;
+        if len == 0 {
+            let next = (pos / SECTOR + 1) * SECTOR;
+            if next >= dir.len() {
+                break;
+            }
+            pos = next;
+            continue;
+        }
+        if pos + len > dir.len() {
+            break;
+        }
+        let name_len = dir[pos + 32] as usize;
+        if name_len > 0 && pos + 33 + name_len <= pos + len {
+            let entry = &dir[pos + 33..pos + 33 + name_len];
+            let base = entry.split(|&b| b == b';').next().unwrap_or(entry);
+            if base.eq_ignore_ascii_case(name) {
+                return Some(u32::from_le_bytes([
+                    dir[pos + 2],
+                    dir[pos + 3],
+                    dir[pos + 4],
+                    dir[pos + 5],
+                ]) as u64);
+            }
+        }
+        pos += len;
+    }
+    None
+}
+
+/// PS2 校验器：PVD 必须是 PLAYSTATION，且头部窗口内出现任一 PS2 特征。
+/// 头部窗口（ROM_HEAD_BYTES = 1 MiB）无法保证覆盖 SYSTEM.CNF 数据（实测
+/// 生化危机4.iso 的 SYSTEM.CNF 在盘尾，重排布局），所以校验接受三个特征
+/// 之一，与归属嗅探（精确解析）互补，避免"嗅探判 ps2、校验拒绝"的不一致：
+/// a) "BOOT2" 字符串——常规布局 SYSTEM.CNF 就在头部；
+/// b) 根目录扇区落在头部内且能解析出 SYSTEM.CNF 记录名（数据区虽远，
+///    但根目录紧跟 PVD，通常 LBA < 300）；
+/// c) "cdrom0:\" 路径特征——PS2 独有（PS1 用 "cdrom:"）。
+/// 改名压缩包仍拒绝。
 fn valid_ps2_rom(rom: &[u8]) -> bool {
-    !looks_like_archive(rom) && ps2_iso_marker(rom)
+    if looks_like_archive(rom) || !playstation_pvd(rom) {
+        return false;
+    }
+    if rom.windows(5).any(|w| w == b"BOOT2") {
+        return true;
+    }
+    if head_root_has_system_cnf(rom) {
+        return true;
+    }
+    rom.windows(8).any(|w| w == b"cdrom0:\\")
+}
+
+/// head 覆盖根目录首扇区时，解析其中是否含 SYSTEM.CNF 记录名。
+fn head_root_has_system_cnf(bytes: &[u8]) -> bool {
+    const PVD: usize = 0x8000;
+    let Some(rec) = bytes.get(PVD + 156..PVD + 156 + 34) else {
+        return false;
+    };
+    let root_lba = u32::from_le_bytes([rec[2], rec[3], rec[4], rec[5]]) as usize;
+    let root_size = u32::from_le_bytes([rec[10], rec[11], rec[12], rec[13]]) as usize;
+    if root_lba == 0 || root_size == 0 {
+        return false;
+    }
+    let start = root_lba * 2048;
+    if start >= bytes.len() {
+        return false;
+    }
+    let len = root_size.min(bytes.len() - start).min(2048 * 8);
+    dir_entry_lba(&bytes[start..start + len], b"SYSTEM.CNF").is_some()
 }
 
 /// Flash（SWF）：FWS 未压缩 / CWS zlib / ZWS LZMA，第 4 字节是版本号。
@@ -888,17 +958,50 @@ fn sniff_gamecube_iso(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// 读 .iso 校验头（ROM_HEAD_BYTES = 1 MiB）做 PS2 标记判定（PVD + BOOT2）。
-/// 与 valid_ps2_rom 共用 ps2_iso_marker，保证"归属嗅探"和"入库校验"一致。
+/// 读 .iso 精确判定 PS2（三步 seek，每步 ≤ 16 KiB，与镜像布局无关）：
+/// PVD `PLAYSTATION` → 根目录记录遍历找 `SYSTEM.CNF` → 内容含 `BOOT2`。
+/// 不能再用头部窗口找 BOOT2：实测生化危机4.iso（SLPM_662.13，重排布局）
+/// 的 SYSTEM.CNF 数据在盘尾 LBA 2151788（≈4.1 GiB），头部 1 MiB 内没有
+/// BOOT2 字符串（2026-12-23 用户实测）。PS1 的 SYSTEM.CNF 是 "BOOT ="，
+/// 不会命中，仍被 sniff_playstation_iso 拒绝兜底。
 fn sniff_ps2_iso(path: &Path) -> bool {
-    let Ok(file) = std::fs::File::open(path) else {
+    use std::io::{Seek, SeekFrom};
+    const PVD: usize = 0x8000;
+    const SECTOR: u64 = 2048;
+    let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
-    let mut head = Vec::new();
-    (file.take(ROM_HEAD_BYTES))
-        .read_to_end(&mut head)
-        .is_ok()
-        && ps2_iso_marker(&head)
+    let mut pvd = [0u8; PVD + 190]; // PVD 到根目录记录（offset 156+34）为止
+    if file.read_exact(&mut pvd).is_err() {
+        return false;
+    }
+    if !playstation_pvd(&pvd) {
+        return false;
+    }
+    let rec = &pvd[PVD + 156..PVD + 156 + 34];
+    let root_lba = u32::from_le_bytes([rec[2], rec[3], rec[4], rec[5]]) as u64;
+    let root_size = u32::from_le_bytes([rec[10], rec[11], rec[12], rec[13]]) as usize;
+    if root_lba == 0 || root_size == 0 {
+        return false;
+    }
+    // 根目录通常 1-2 扇区；读前 8 扇区，SYSTEM.CNF 记录总在其内
+    let dir_len = root_size.clamp(SECTOR as usize, 8 * SECTOR as usize);
+    let mut dir = vec![0u8; dir_len];
+    if file.seek(SeekFrom::Start(root_lba * SECTOR)).is_err() {
+        return false;
+    }
+    if file.read(&mut dir).is_err() {
+        return false;
+    }
+    let Some(cnf_lba) = dir_entry_lba(&dir, b"SYSTEM.CNF") else {
+        return false;
+    };
+    let mut cnf = [0u8; 512];
+    if file.seek(SeekFrom::Start(cnf_lba * SECTOR)).is_err() {
+        return false;
+    }
+    let n = file.read(&mut cnf).unwrap_or(0);
+    cnf[..n].windows(5).any(|w| w == b"BOOT2")
 }
 
 /// 从 cue/toc 文本里取第一个 `FILE "..."` 的文件名。
@@ -1050,32 +1153,72 @@ mod tests {
         assert!(!valid_gamecube_rom(b"tiny"));
     }
 
+    /// 构造最小 PS2/PS1 形态 ISO：PVD（0x8000）+ 根目录记录（LBA 18）→
+    /// 根目录扇区含 `SYSTEM.CNF;1` 记录 → SYSTEM.CNF 数据扇区（LBA 由
+    /// `cnf_lba` 控制）。真实重排镜像（实测生化危机4.iso）的 SYSTEM.CNF
+    /// 数据在数百万 LBA 的盘尾，远超 1 MiB 校验头——测试用大 LBA 模拟。
+    fn make_iso_with_system_cnf(boot_line: &[u8], cnf_lba: u32) -> Vec<u8> {
+        const SECTOR: usize = 2048;
+        let mut iso = vec![0u8; 31 * SECTOR.max(1) * (cnf_lba as usize + 2).max(31)];
+        let pvd = 16 * SECTOR; // 0x8000
+        // 真实 PVD 布局：类型(1) + "CD001"(5) + 版本(1) + 保留(1) + system_id
+        iso[pvd] = 1;
+        iso[pvd + 1..pvd + 6].copy_from_slice(b"CD001");
+        iso[pvd + 8..pvd + 19].copy_from_slice(b"PLAYSTATION");
+        // PVD 里的根目录记录：LBA 18，size 2048
+        let rec = pvd + 156;
+        iso[rec] = 34;
+        iso[rec + 2..rec + 6].copy_from_slice(&18u32.to_le_bytes());
+        iso[rec + 10..rec + 14].copy_from_slice(&2048u32.to_le_bytes());
+        // 根目录扇区：一条 SYSTEM.CNF;1 文件记录
+        let root = 18 * SECTOR;
+        let name = b"SYSTEM.CNF;1";
+        iso[root] = (33 + name.len()) as u8;
+        iso[root + 2..root + 6].copy_from_slice(&cnf_lba.to_le_bytes());
+        iso[root + 10..root + 14].copy_from_slice(&(boot_line.len() as u32).to_le_bytes());
+        iso[root + 32] = name.len() as u8;
+        iso[root + 33..root + 33 + name.len()].copy_from_slice(name);
+        // SYSTEM.CNF 数据
+        let cnf = cnf_lba as usize * SECTOR;
+        iso[cnf..cnf + boot_line.len()].copy_from_slice(boot_line);
+        iso
+    }
+
     #[test]
     fn playstation_iso_sniffs_ps2_and_still_rejects_ps1() {
-        // PS2 镜像（PVD system_id "PLAYSTATION…" + SYSTEM.CNF BOOT2，
-        // 实测生化危机4.iso）：v0.5.44 起归 PS2，不再兜底归 PSP——
-        // 历史上误归 PSP 后传给 PPSSPP 触发上游 SEGV
+        // PS2 镜像（PVD "PLAYSTATION…" + SYSTEM.CNF BOOT2）：归 ps2，
+        // 不再兜底归 PSP——历史上误归 PSP 后传给 PPSSPP 触发上游 SEGV
         let dir = std::env::temp_dir().join(format!("retrobox-ps2-sniff-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut ps2 = vec![0u8; 0x8030];
-        ps2[0x8000..0x8005].copy_from_slice(b"CD001");
-        ps2[0x8008..0x8013].copy_from_slice(b"PLAYSTATION");
-        let boot = b"BOOT2 = cdrom0:\\SLUS_210.61;1\nVER = 1.00\nVMODE = NTSC\n";
-        ps2.extend_from_slice(boot);
+        let boot2 = b"BOOT2 = cdrom0:\\SLPM_662.13;1\r\nVER = 1.02\r\nVMODE = NTSC\r\n";
+        let boot1 = b"BOOT = cdrom:\\SCUS_941.63;1\r\nTMLD = 20001020\r\n";
+
+        // 常规布局：SYSTEM.CNF 在盘前（LBA 30，1 MiB 校验头内）
         let ps2_path = dir.join("ps2game.iso");
-        std::fs::write(&ps2_path, &ps2).unwrap();
+        std::fs::write(&ps2_path, make_iso_with_system_cnf(boot2, 30)).unwrap();
         assert_eq!(
             profile_for_path(&ps2_path).map(|p| p.id),
             Some("ps2"),
-            "PS2 镜像应识别为 ps2"
+            "常规布局 PS2 镜像应识别为 ps2"
         );
+
+        // 重排布局（实测生化危机4.iso，SLPM_662.13）：SYSTEM.CNF 数据在
+        // LBA 6000（≈12 MiB，远超 1 MiB 校验头，头部无 BOOT2 字符串），
+        // 精确目录解析必须仍命中——此前头部窗口版在这里漏判
+        let far_path = dir.join("ps2far.iso");
+        std::fs::write(&far_path, make_iso_with_system_cnf(boot2, 6000)).unwrap();
+        assert_eq!(
+            profile_for_path(&far_path).map(|p| p.id),
+            Some("ps2"),
+            "SYSTEM.CNF 在盘尾的重排布局应识别为 ps2"
+        );
+        // 校验器对重排布局也放行（根目录扇区在头部内，可解析出记录名）
+        assert!(valid_ps2_rom(&make_iso_with_system_cnf(boot2, 6000)[..1024 * 1024]));
+
         // PS1 镜像（PLAYSTATION PVD，SYSTEM.CNF 是 BOOT 无 BOOT2）：仍不支持，
         // 不得兜底归 PSP（PS1 光盘请转 cue/chd，见 ps1 档案注释）
-        let mut ps1 = ps2.clone();
-        let off = ps1.len() - boot.len();
-        ps1[off..off + b"BOOT2".len()].copy_from_slice(b"BOOT ");
         let ps1_path = dir.join("ps1game.iso");
-        std::fs::write(&ps1_path, &ps1).unwrap();
+        std::fs::write(&ps1_path, make_iso_with_system_cnf(boot1, 30)).unwrap();
         assert!(
             profile_for_path(&ps1_path).is_none(),
             "PS1 镜像仍不应识别为任何平台"
@@ -1083,7 +1226,8 @@ mod tests {
 
         // PSP 镜像（system_id "PSP GAME"）：保持 PSP 归属
         let mut psp = vec![0u8; 0x8030];
-        psp[0x8000..0x8005].copy_from_slice(b"CD001");
+        psp[0x8000] = 1;
+        psp[0x8001..0x8006].copy_from_slice(b"CD001");
         psp[0x8008..0x8010].copy_from_slice(b"PSP GAME");
         let psp_path = dir.join("pspgame.iso");
         std::fs::write(&psp_path, &psp).unwrap();
@@ -1099,7 +1243,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut bin = vec![0u8; 0x10000];
         // ISO9660 PVD（0x8000）+ SYSTEM.CNF 的 BOOT2 行，都在头部 4 KiB 之外
-        bin[0x8000..0x8005].copy_from_slice(b"CD001");
+        bin[0x8000] = 1;
+        bin[0x8001..0x8006].copy_from_slice(b"CD001");
         bin[0x8008..0x8013].copy_from_slice(b"PLAYSTATION");
         let boot = b"BOOT2 = cdrom0:\\X.ILB;1\n";
         bin[0x8100..0x8100 + boot.len()].copy_from_slice(boot);
@@ -1119,9 +1264,11 @@ mod tests {
 
     #[test]
     fn ps2_flash_jar_validators_gate_junk() {
-        // PS2：PVD + BOOT2 通过；缺 BOOT2（PS1 形态）与归档拒绝
+        // PS2：PVD + 头部特征（BOOT2/cdrom0:\）任一通过；
+        // 只有 PVD 无任何特征与归档拒绝（入口归属嗅探已在 profile_for_path 先行）
         let mut ps2 = vec![0u8; 0x8030];
-        ps2[0x8000..0x8005].copy_from_slice(b"CD001");
+        ps2[0x8000] = 1;
+        ps2[0x8001..0x8006].copy_from_slice(b"CD001");
         ps2[0x8008..0x8013].copy_from_slice(b"PLAYSTATION");
         assert!(!valid_ps2_rom(&ps2), "无 BOOT2 不是 PS2");
         ps2.extend_from_slice(b"BOOT2 = cdrom0:\\SLES_001.11;1\n");
@@ -1335,21 +1482,6 @@ mod tests {
         // .bin 无可靠归属，不识别为任何平台；zip/7z 归属街机（见上）
         assert!(profile_for_path(Path::new("游戏.bin")).is_none());
         assert!(profile_for_path(Path::new("backup.rar")).is_none());
-    }
-
-    #[test]
-    fn ps2_iso_takes_priority_over_psp_by_boot2() {
-        // 真实 PS2 镜像体积超过懒读上限也能入库：校验器只看头部 1 MiB
-        let dir = std::env::temp_dir().join(format!("retrobox-ps2-entry-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut ps2 = vec![0u8; 0x9000];
-        ps2[0x8000..0x8005].copy_from_slice(b"CD001");
-        ps2[0x8008..0x8013].copy_from_slice(b"PLAYSTATION");
-        ps2.extend_from_slice(b"BOOT2 = cdrom0:\\SLPM_661.51;1\n");
-        let path = dir.join("big.iso");
-        std::fs::write(&path, &ps2).unwrap();
-        assert_eq!(profile_for_path(&path).map(|p| p.id), Some("ps2"));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

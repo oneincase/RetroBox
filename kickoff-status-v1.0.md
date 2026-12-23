@@ -1,5 +1,35 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.52 PS2 镜像识别修复：PVD off-by-one + 重排布局（2026-12-23）
+
+- 现象：用户实测生化危机4.iso（PS2 游戏，SLPM_662.13）在游戏库被识别为 PSP。
+- 根因一（v0.5.37 遗留，`sniff_playstation_iso`）：ISO9660 PVD 的 `CD001`
+  签名在 **0x8001**（类型字节占 0x8000），代码却判定 `buf[0x8000..0x8005]`
+  （读到 `\x01CD00`），**恒为 false**——"PLAYSTATION 镜像不兜底归 PSP"的
+  历史修复从未实际生效，所有 PS1/PS2 光盘 iso 一直 fallthrough 归 PSP
+  （v0.5.37 的 kickoff 记录与真实行为不符，本次更正）。单测镜像构造把
+  CD001 也写在 0x8000，与实现同错位、自洽通过，掩盖了缺陷。
+- 根因二（v0.5.51 新增 `sniff_ps2_iso`）：先按"头部 1 MiB 内找 `BOOT2`"
+  实现，而用户的生化危机4.iso 是重排布局——根目录 LBA 261 正常，但
+  SYSTEM.CNF 数据在盘尾 LBA 2151788（≈4.1 GiB），头部窗口内没有 BOOT2。
+- 修复（`retrobox-domain::platform`）：
+  - `CD001` 判定改 `0x8001..0x8006`（`sniff_playstation_iso` 与新增的
+    `playstation_pvd` 同步修正）；测试镜像构造改为真实 PVD 布局。
+  - `sniff_ps2_iso` 改为精确解析：PVD `PLAYSTATION` → 根目录记录（PVD
+    offset 156）遍历目录扇区找 `SYSTEM.CNF`（共享 `dir_entry_lba`）→
+    读其内容判 `BOOT2`。三步 seek 每步 ≤16 KiB，与镜像布局无关。
+  - `valid_ps2_rom`（校验头 1 MiB）接受三个特征之一：`BOOT2` 字符串 /
+    根目录扇区在头部内可解析出 SYSTEM.CNF 记录 / PS2 独有的 `cdrom0:\`
+    路径特征，与精确嗅探互补，避免"嗅探判 ps2、校验拒绝"不一致。
+  - cue+bin 分支维持盘前部 16 MiB 内搜 `BOOT2`（raw2352 目录解析另行处理）。
+- 验证：用户真实镜像逐扇区复刻算法验证通过（PVD → LBA 261 根目录 →
+  LBA 2151788 SYSTEM.CNF → `BOOT2 = cdrom0:\SLPM_662.13;1` → ps2；校验器
+  头部特征 b 同过）。单测重造为标准 ISO 结构并新增"SYSTEM.CNF 在盘尾"
+  布局用例（旧窗口版在该用例必败）。`cargo test` 115 通过、0 失败、
+  38 忽略。PS1 镜像（`BOOT =` 无 BOOT2）仍拒绝兜底。
+- 用户侧操作：重新构建并重启应用后**重新扫描游戏库**——旧 psp 条目按路径
+  迁移为 ps2（upsert 既有行为）；PS2 运行还需自备 BIOS 放 pcsx2/bios。
+
 ## v0.5.51 PS2 / Flash / J2ME 核心接入（2026-12-23）
 
 - 需求：添加 GB、GBC、PS2、Flash、Java 等核心支持。GB/GBC 已由 v0.5.8 的 `gb`

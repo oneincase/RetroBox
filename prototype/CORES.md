@@ -77,14 +77,21 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   chd；`.bin` 无可靠归属、不参与识别（cue 引用的 bin 不单独入库）。
 - **PS1**：默认核心 PCSX-ReARMed 可无 BIOS 启动（HLE），放 `scph*.bin` 到 BIOS
   目录可提升兼容性；cue 文件须与引用的 bin 同目录。
-- **PS2**（v0.5.51）：PCSX2 libretro。`.iso` 与 PSP/GC 共用扩展名，消歧顺序
-  GC 盘头魔数 → PS2（ISO9660 PVD `PLAYSTATION` + 头部 SYSTEM.CNF `BOOT2` 行）
-  → PS1 拒绝 → PSP；cue+bin 在盘前部 16 MiB 内搜 `BOOT2` 识别。`.chd` 无廉价
-  魔数维持 PS1 默认归属，PS2 镜像请用 `.iso` 或 cue+bin。**必须自备 PS2 BIOS**
-  （用户 dump，核心从 system 目录的 pcsx2/bios 读取），无 BIOS 由核心拒绝加载
-  （前端不拦——现有 BIOS 巡检是 melonDS 专用，`needs_bios` 保持 false）。
-  体量与 Dolphin 同级，建议 release 构建；真实核心实机冒烟尚未验收（门控测试
-  `pcsx2_boots_ps2_and_round_trips_state` 保持 ignored）。
+- **PS2**（v0.5.51，v0.5.52 修复识别）：PCSX2 libretro。`.iso` 与 PSP/GC 共用
+  扩展名，消歧顺序 GC 盘头魔数 → PS2（ISO9660 PVD `PLAYSTATION` + 精确解析
+  根目录定位 SYSTEM.CNF、内容含 `BOOT2`）→ PS1 拒绝 → PSP。v0.5.52 起 PS2
+  嗅探不再依赖头部窗口找 BOOT2——实测生化危机4.iso（SLPM_662.13，重排布局）
+  的 SYSTEM.CNF 在盘尾 LBA 2151788，头部 1 MiB 内没有 BOOT2；同时修正 PVD
+  `CD001` 判定的 off-by-one（此前写在 0x8000，读到类型字节恒为 false，
+  PLAYSTATION 镜像因此一直兜底归 PSP，v0.5.37 的"不归 PSP"修复实际未生效）。
+  cue+bin 仍在盘前部 16 MiB 内搜 `BOOT2` 识别（raw2352 目录解析另行处理）。
+  `.chd` 无廉价魔数维持 PS1 默认归属，PS2 镜像请用 `.iso` 或 cue+bin。
+  **必须自备 PS2 BIOS**（用户 dump，核心从 system 目录的 pcsx2/bios 读取），
+  无 BIOS 由核心拒绝加载（前端不拦——现有 BIOS 巡检是 melonDS 专用，
+  `needs_bios` 保持 false）。体量与 Dolphin 同级，建议 release 构建；
+  真实核心实机冒烟尚未验收（门控测试 `pcsx2_boots_ps2_and_round_trips_state`
+  保持 ignored）。**识别修复后需重新扫描游戏库**：旧扫描入库的 psp 条目会
+  在重扫时按路径迁移为 ps2（upsert 按路径清除旧分类）。
 - **PSP**：PPSSPP 核心必须提供官方 assets（含 flash0 字体）：把 PPSSPP 的
   `assets/` 目录放到 **BIOS 目录下的 `PPSSPP/assets`**，缺失时启动会被核心拒绝。
   即时存档体积较大（数十 MB）。性能重，建议 release 构建运行。
@@ -111,10 +118,9 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 
 ## v0.5.51 新增平台：PS2 / Flash / J2ME
 
-- **PS2（PCSX2 libretro，GPL-3.0）**：平台 id `ps2`，扩展名仅 `.iso`（按 BOOT2
-  消歧，见光盘镜像平台一节）。校验头 1 MiB 内复用同一 `BOOT2` 标记
-  （`ps2_iso_marker`），归属嗅探与入库校验同源。采样率回退 48000，fps 容忍
-  25–62（PCSX2 libretro 慢启动）。
+- **PS2（PCSX2 libretro，GPL-3.0）**：平台 id `ps2`，扩展名仅 `.iso`（按
+  SYSTEM.CNF 消歧，见光盘镜像平台一节；v0.5.52 修正识别）。采样率回退
+  48000，fps 容忍 25–62（PCSX2 libretro 慢启动）。
 - **Flash（Ruffle libretro，MIT / Apache-2.0）**：平台 id `flash`，扩展名 `.swf`。
   校验器认 FWS（未压缩）/ CWS（zlib）/ ZWS（LZMA）签名 + 版本号 ≥1；SWF 可以
   只有几百字节（小动画），不适用 4 KiB 下限。帧率随内容 12–60 fps。Ruffle 的
