@@ -56,7 +56,7 @@ impl Display{
         let o=self.draft.effective(&self.scope,p).normalize(p=="nds");
         let scope=if self.scope=="*"{if en{"Global".to_owned()}else{"全局默认".to_owned()}}else if self.scope.starts_with("game/"){if en{"This game".to_owned()}else{"当前游戏".to_owned()}}else{platforms::display_for(p)};
         let presets=if en{["Pixel","Soft","Arcade","CRT","LCD","Custom"]}else{["清晰像素","柔和平滑","街机扫描线","CRT 显像管","LCD 网格","自定义"]};
-        let ratio=if en{["Original","Core","4:3"]}else{["原始比例","核心推荐","4:3"]};
+        let ratio=if en{["Original","Core","4:3","Stretch","Wide Fill"]}else{["原始比例","核心推荐","4:3","拉伸铺满","横屏铺满"]};
         let effects=if en{["Off","Scanlines","CRT","LCD"]}else{["关闭","扫描线","CRT 显像管","LCD 网格"]};
         let internal = retrobox_emulator::libretro::internal_resolution_capability(p).map(|cap| {
             let index = o.internal.saturating_sub(1) as usize % cap.labels.len();

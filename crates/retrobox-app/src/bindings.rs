@@ -1635,6 +1635,146 @@ fn bind_gameplay_actions(
     });
 }
 
+#[derive(Default)]
+struct DragState {
+    active: bool,
+    start_win_logical: Option<(f64, f64)>,
+    start_cursor_pt: Option<(f64, f64)>,
+    used_os_cursor: bool,
+    last_delta_logical: Option<(f64, f64)>,
+}
+
+pub(crate) fn compute_drag_target_logical(
+    start_win_logical: (f64, f64),
+    start_cursor_pt: Option<(f64, f64)>,
+    cur_cursor_pt: Option<(f64, f64)>,
+    used_os_cursor: &mut bool,
+    last_delta_logical: &mut Option<(f64, f64)>,
+    cur_win_logical: (f64, f64),
+    dx: f64,
+    dy: f64,
+) -> Option<(f64, f64)> {
+    if let (Some(start_pt), Some(cur_pt)) = (start_cursor_pt, cur_cursor_pt) {
+        let gx = cur_pt.0 - start_pt.0;
+        let gy = cur_pt.1 - start_pt.1;
+        if *used_os_cursor || gx.abs() >= 0.25 || gy.abs() >= 0.25 {
+            *used_os_cursor = true;
+            return Some((start_win_logical.0 + gx, start_win_logical.1 + gy));
+        }
+    }
+    if !dx.is_finite() || !dy.is_finite() || *last_delta_logical == Some((dx, dy)) {
+        return None;
+    }
+    *last_delta_logical = Some((dx, dy));
+    Some((cur_win_logical.0 + dx, cur_win_logical.1 + dy))
+}
+
+pub(crate) fn bind_window_drag_controls(ui: &AppWindow) {
+    #[cfg(target_os = "macos")]
+    mod mac_cursor {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        pub struct CGPoint {
+            pub x: f64,
+            pub y: f64,
+        }
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGEventCreate(source: *const std::ffi::c_void) -> *const std::ffi::c_void;
+            fn CGEventGetLocation(event: *const std::ffi::c_void) -> CGPoint;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFRelease(cf: *const std::ffi::c_void);
+        }
+        pub fn global_cursor_points() -> Option<(f64, f64)> {
+            unsafe {
+                let ev = CGEventCreate(std::ptr::null());
+                if ev.is_null() {
+                    return None;
+                }
+                let pt = CGEventGetLocation(ev);
+                CFRelease(ev);
+                (pt.x.is_finite() && pt.y.is_finite()).then_some((pt.x, pt.y))
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    mod mac_cursor {
+        pub fn global_cursor_points() -> Option<(f64, f64)> {
+            None
+        }
+    }
+
+    let state = Rc::new(RefCell::new(DragState::default()));
+
+    ui.on_begin_window_drag({
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.window().is_maximized() || ui.window().is_fullscreen() {
+                *state.borrow_mut() = DragState::default();
+                return;
+            }
+            let scale = (ui.window().scale_factor() as f64).max(1.0);
+            let pos = ui.window().position();
+            *state.borrow_mut() = DragState {
+                active: true,
+                start_win_logical: Some((pos.x as f64 / scale, pos.y as f64 / scale)),
+                start_cursor_pt: mac_cursor::global_cursor_points(),
+                used_os_cursor: false,
+                last_delta_logical: None,
+            };
+        }
+    });
+
+    ui.on_step_window_drag({
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        move |dx, dy| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut s = state.borrow_mut();
+            if !s.active {
+                return;
+            }
+            let Some(start_win) = s.start_win_logical else {
+                return;
+            };
+            let start_pt = s.start_cursor_pt;
+            let cur_pt = mac_cursor::global_cursor_points();
+            let scale = (ui.window().scale_factor() as f64).max(1.0);
+            let cur = ui.window().position();
+            let cur_win = (cur.x as f64 / scale, cur.y as f64 / scale);
+            let mut used_os = s.used_os_cursor;
+            let mut last_delta = s.last_delta_logical;
+            let target = compute_drag_target_logical(
+                start_win,
+                start_pt,
+                cur_pt,
+                &mut used_os,
+                &mut last_delta,
+                cur_win,
+                dx as f64,
+                dy as f64,
+            );
+            s.used_os_cursor = used_os;
+            s.last_delta_logical = last_delta;
+            if let Some((tx, ty)) = target {
+                ui.window()
+                    .set_position(slint::LogicalPosition::new(tx as f32, ty as f32));
+            }
+        }
+    });
+
+    ui.on_end_window_drag({
+        let state = Rc::clone(&state);
+        move || {
+            *state.borrow_mut() = DragState::default();
+        }
+    });
+}
+
 fn bind_window_exit_controls(
     ui: &AppWindow,
     runtime: &Rc<RefCell<Runtime>>,
@@ -2610,6 +2750,7 @@ pub(crate) fn run(
     );
     bind_library_actions(&ui, &session, &metadata_queue, &prefs, &root);
     bind_gameplay_actions(&ui, &runtime, &display, &io, &root, &session);
+    bind_window_drag_controls(&ui);
     bind_window_exit_controls(&ui, &runtime, &session);
     bind_sync_and_pairing(&ui, &runtime, &engine, &store, &root, &prefs, &pairing_deadline);
     let _timer = start_main_loop(

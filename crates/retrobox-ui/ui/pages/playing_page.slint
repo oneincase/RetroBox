@@ -11,6 +11,7 @@ export component PlayingPage inherits Rectangle {
     in property <bool> gfx-nearest;
     in property <string> current-game-title;
     in property <string> current-game-platform;
+    in property <bool> can-save-state: true;
     in property <bool> pause-open;
     in property <bool> perf-enabled;
     in property <string> perf-text;
@@ -28,14 +29,19 @@ export component PlayingPage inherits Rectangle {
     callback toggle-mute();
     callback cycle-speed();
     callback take-screenshot();
+    callback save-and-exit-game();
     callback toggle-maximize();
     callback request-app-exit();
+    callback begin-window-drag();
+    callback step-window-drag(float, float);
+    callback end-window-drag();
 
     property <bool> strip-visible: top-zone.has-hover
         || pause-btn.has-hover
         || mute-btn.has-hover
         || speed-btn.has-hover
         || shot-btn.has-hover
+        || save-exit-btn.has-hover
         || max-btn.has-hover
         || close-btn.has-hover
         || pause-open;
@@ -91,16 +97,38 @@ export component PlayingPage inherits Rectangle {
         }
     }
 
-    // 无顶部菜单栏：顶部常驻 32px 隐形拖拽/双击最大化带，悬停滑出 HUD 与右上角极简 2 键
+    // 无顶部菜单栏：顶部常驻 32px 隐形拖拽/双击最大化带，悬停滑出 HUD 与右上角快速保存退出 + 极简 2 键
     Rectangle {
         x: 0; y: 0; width: parent.width; height: root.strip-visible ? 44px : 32px;
         background: root.strip-visible ? #08101ED9 : transparent;
         animate background { duration: Theme.anim-fast; }
-        WindowMoveArea {
+        top-zone := TouchArea {
             width: parent.width; height: parent.height;
-            top-zone := TouchArea {
-                double-clicked => { root.toggle-maximize(); }
+            property <length> press-x;
+            property <length> press-y;
+            property <bool> dragging: false;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    self.press-x = self.mouse-x;
+                    self.press-y = self.mouse-y;
+                    self.dragging = false;
+                    root.begin-window-drag();
+                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                    self.dragging = false;
+                    root.end-window-drag();
+                }
             }
+            moved => {
+                if (self.pressed) {
+                    if (!self.dragging && (Math.abs((self.mouse-x - self.press-x) / 1px) > 3 || Math.abs((self.mouse-y - self.press-y) / 1px) > 3)) {
+                        self.dragging = true;
+                    }
+                    if (self.dragging) {
+                        root.step-window-drag((self.mouse-x - self.press-x) / 1px, (self.mouse-y - self.press-y) / 1px);
+                    }
+                }
+            }
+            double-clicked => { root.toggle-maximize(); }
         }
         Rectangle {
             visible: root.strip-visible;
@@ -137,13 +165,24 @@ export component PlayingPage inherits Rectangle {
                 }
             }
             Text {
-                x: 260px; width: Math.max(80px, parent.width - 370px); height: parent.height;
+                x: 260px; width: Math.max(80px, parent.width - 420px); height: parent.height;
                 text: root.current-game-title + (root.current-game-platform != "" ? "  ·  " + root.current-game-platform : "");
                 color: Theme.text-secondary; font-size: Theme.font-small; font-weight: 600;
                 horizontal-alignment: center; vertical-alignment: center; overflow: elide;
             }
             HorizontalLayout {
-                x: parent.width - 82px; y: 5px; width: 72px; height: 34px; spacing: 4px;
+                x: parent.width - 131px; y: 5px; width: 121px; height: 34px; spacing: 6px;
+                Rectangle {
+                    width: 34px; height: 34px; border-radius: 10px;
+                    background: save-exit-btn.has-hover ? #FFFFFF28 : #FFFFFF14;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "save-exit"; }
+                    save-exit-btn := TouchArea { mouse-cursor: pointer; clicked => { root.save-and-exit-game(); } }
+                }
+                Rectangle {
+                    width: 1px; height: 34px; background: transparent;
+                    Rectangle { y: 8px; width: 1px; height: 18px; background: Theme.border-subtle; }
+                }
                 Rectangle {
                     width: 34px; height: 34px; border-radius: 10px;
                     background: max-btn.has-hover ? #FFFFFF24 : transparent;
@@ -157,6 +196,19 @@ export component PlayingPage inherits Rectangle {
                     close-btn := TouchArea { mouse-cursor: pointer; clicked => { root.request-app-exit(); } }
                 }
             }
+        }
+    }
+
+    if save-exit-btn.has-hover && !root.pause-open : Rectangle {
+        x: parent.width - self.width - 48px; y: 50px;
+        width: save-exit-tip.preferred-width + 20px; height: 28px;
+        border-radius: 8px; background: #081425E6; border-width: 1px; border-color: Theme.border-subtle;
+        save-exit-tip := Text {
+            x: 10px; height: parent.height;
+            text: UiText.tx(root.is-english,
+                root.can-save-state ? "Save & Exit Game" : "Exit Game",
+                root.can-save-state ? "保存并退出游戏" : "退出当前游戏");
+            color: Theme.text-primary; font-size: Theme.font-small; font-weight: 600; vertical-alignment: center;
         }
     }
 }

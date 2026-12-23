@@ -182,6 +182,7 @@ impl Session {
         let engine = self.engine.clone();
         let session = self.clone();
         let load_psp = rt.psp_loader();
+        let load_local = rt.local_loader();
         let imported = matches!(source, LaunchSource::File(_));
         let bios = PathBuf::from(ui.get_bios_path().as_str());
         let bootable = ui.get_bios_bootable();
@@ -278,17 +279,44 @@ impl Session {
                     None
                 };
                 let mut bytes = bytes;
-                let psp = if entry.platform == "psp" {
+                let psp = if remote.is_none() && entry.platform == "psp" {
                     Some(load_psp(&entry.path, &entry.id, std::mem::take(&mut bytes))?)
                 } else {
                     None
                 };
-                Ok::<_, String>((entry, bytes, state, sram_bytes, remote, psp))
+                let local = if remote.is_none() && entry.platform != "psp" {
+                    let prepared = load_local(
+                        &entry.path,
+                        &entry.platform,
+                        entry.id.clone(),
+                        std::mem::take(&mut bytes),
+                    )?;
+                    let restored = state.as_ref().map(|s| {
+                        retrobox_save::validate_state_compatibility(
+                            s,
+                            &entry.id,
+                            &entry.platform,
+                            Some(&prepared.identity),
+                        )?;
+                        prepared
+                            .unserialize_state(&s.bytes)
+                            .map_err(|_| "incompatible")
+                    });
+                    if restored.is_none() {
+                        if let Some(sram) = &sram_bytes {
+                            let _ = prepared.restore_sram(sram);
+                        }
+                    }
+                    Some((prepared, restored))
+                } else {
+                    None
+                };
+                Ok::<_, String>((entry, state, sram_bytes, remote, psp, local))
             },
             move |ui, runtime, result| {
                 ui.set_busy(false);
                 ui.set_detail_open(false);
-                let result = result.and_then(|(entry, bytes, state, sram_bytes, remote, psp)| {
+                let result = result.and_then(|(entry, state, _sram_bytes, remote, psp, local)| {
                     let restored = if let Some((core, restored)) = remote {
                         let mut rt = runtime.borrow_mut();
                         rt.platform = entry.platform.clone();
@@ -299,20 +327,15 @@ impl Session {
                     } else if let Some(loaded) = psp {
                         runtime.borrow_mut().attach_psp(loaded, entry.id.clone());
                         state.map(|state| restore(&runtime.borrow(), state))
-                    } else {
-                        runtime.borrow_mut().load_prepared(
-                            &entry.path,
-                            &entry.platform,
-                            entry.id.clone(),
-                            bytes,
-                        )?;
-                        let restored = state.map(|state| restore(&runtime.borrow(), state));
-                        if restored.is_none() {
-                            if let Some(sram) = sram_bytes {
-                                let _ = runtime.borrow().restore_sram(&sram);
-                            }
+                    } else if let Some((prepared, restored)) = local {
+                        let mut rt = runtime.borrow_mut();
+                        rt.attach_local(prepared);
+                        if matches!(restored, Some(Ok(()))) {
+                            rt.audio.flush();
                         }
                         restored
+                    } else {
+                        None
                     };
                     Ok((entry, restored))
                 });

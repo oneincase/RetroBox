@@ -327,6 +327,9 @@ export component AppWindow inherits Window {
     ui-action(action) => { pad-input = true; root.nav(action); }
     callback clear-controls();
     callback stylus(float, float, bool);
+    callback begin-window-drag();
+    callback step-window-drag(float, float);
+    callback end-window-drag();
 
     function tx(en: string, zh: string) -> string { return UiText.tx(is-english, en, zh); }
     changed slot => { state-message = ""; sync-status = "idle"; }
@@ -786,8 +789,8 @@ export component AppWindow inherits Window {
     Rectangle {
         width: parent.width; height: parent.height;
         border-radius: root.maximized || root.full-screen ? 0px : 14px;
-        clip: true;
-        background: Theme.bg-canvas;
+        clip: !root.maximized && !root.full-screen && current-page != "playing";
+        background: current-page == "playing" ? #000000 : Theme.bg-canvas;
 
         if current-page != "playing" : Rectangle {
             background: @linear-gradient(145deg, #0F1D31, #365D77 42%, #0A101E 85%);
@@ -802,11 +805,33 @@ export component AppWindow inherits Window {
         // ── 无菜单栏自定义顶栏（可拖拽 + 双击空白处最大化 + 右上角极简2键） ──
         if current-page != "playing" : Rectangle {
             x: 0; y: 0; width: parent.width; height: header-h;
-            WindowMoveArea {
+            TouchArea {
                 width: parent.width; height: parent.height;
-                TouchArea {
-                    double-clicked => { root.maximized = !root.maximized; }
+                property <length> press-x;
+                property <length> press-y;
+                property <bool> dragging: false;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        self.press-x = self.mouse-x;
+                        self.press-y = self.mouse-y;
+                        self.dragging = false;
+                        root.begin-window-drag();
+                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                        self.dragging = false;
+                        root.end-window-drag();
+                    }
                 }
+                moved => {
+                    if (self.pressed) {
+                        if (!self.dragging && (Math.abs((self.mouse-x - self.press-x) / 1px) > 3 || Math.abs((self.mouse-y - self.press-y) / 1px) > 3)) {
+                            self.dragging = true;
+                        }
+                        if (self.dragging) {
+                            root.step-window-drag((self.mouse-x - self.press-x) / 1px, (self.mouse-y - self.press-y) / 1px);
+                        }
+                    }
+                }
+                double-clicked => { root.maximized = !root.maximized; }
             }
             Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #FFFFFF14; }
 
@@ -927,7 +952,7 @@ export component AppWindow inherits Window {
         Rectangle {
             x: 0; y: current-page == "playing" ? 0px : header-h; width: parent.width; height: current-page == "playing" ? parent.height : parent.height - header-h - footer-h;
             background: transparent;
-            clip: true;
+            clip: current-page != "playing";
 
             if current-page == "home" : HomePage {
                 width: parent.width; height: parent.height;
@@ -980,6 +1005,7 @@ export component AppWindow inherits Window {
                 gfx-nearest: root.gfx-nearest;
                 current-game-title: root.current-game-title;
                 current-game-platform: root.current-game-platform;
+                can-save-state: root.current-can-save-state;
                 pause-open: root.pause-open; perf-enabled: root.perf-enabled; perf-text: root.perf-text;
                 maximized: root.maximized; full-screen: root.full-screen;
                 muted: root.audio-muted; fast-forward: root.fast-forward;
@@ -991,8 +1017,12 @@ export component AppWindow inherits Window {
                 toggle-mute => { root.toggle-mute(); }
                 cycle-speed => { root.cycle-speed(); }
                 take-screenshot => { root.take-screenshot(); }
+                save-and-exit-game => { if !root.busy { root.exit-game(!root.current-can-save-state); } }
                 toggle-maximize => { root.maximized = !root.maximized; }
                 request-app-exit => { root.request-app-exit(); }
+                begin-window-drag => { root.begin-window-drag(); }
+                step-window-drag(dx, dy) => { root.step-window-drag(dx, dy); }
+                end-window-drag => { root.end-window-drag(); }
             }
 
             if current-page == "settings" : SettingsPage {

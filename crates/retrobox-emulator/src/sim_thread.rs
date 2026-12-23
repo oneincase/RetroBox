@@ -213,8 +213,9 @@ fn sim_loop(
                 std::hint::spin_loop();
             }
         } else {
-            // 落后了：重置 deadline，不追帧（不要累积积压）。
+            // 落后了：重置 deadline，不追帧（不要累积积压），并让出时间片避免饥饿 UI/主线程等 core 锁。
             next_deadline = now;
+            thread::yield_now();
         }
     }
 }

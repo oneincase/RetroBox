@@ -1,5 +1,23 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.97 顶部拖拽、3DS 防冻结、横屏默认铺满与快速保存退出（2026-12-24）
+
+- **无边框顶栏拖拽修复（[`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：
+  - 排查发现 `i-slint-backend-winit` 在 macOS 无边框窗口与高频 `DisplayLink` 定时器下，`WindowMoveArea` 内嵌 `TouchArea` 会抢占指针事件并导致 `performWindowDragWithEvent:` 丢失，造成顶部无法拖动窗口。
+  - 改为顶栏 `TouchArea` 在左键移动超过 `3px` 时触发 `begin-window-drag` / `step-window-drag` / `end-window-drag`（保留 `double-clicked` 双击最大化），在 macOS 上结合 `CoreGraphics` `CGEventGetLocation` 全局坐标（含无头测试相对位移回退）通过 `ui.window().set_position(...)` 平滑移动窗口，消除回环抖动。
+- **3DS 启动与运行防卡死修复（[`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs) / [`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - 修复 `Runtime::core_fps()`、`supports_save_state()` 与 `identity()` 在性能监控开启或运行中反复等待 `sim` 线程 `core.lock()` 的阻塞路径，改为加载时缓存并仅用 `try_lock()` 回退；`sim_thread` 落后帧时 `yield_now()` 让出锁争用机会。
+  - 新增 `Runtime::local_loader()` 与 `PreparedLocalGame` / `attach_local`，将本地核心（含 3DS `citra_libretro`、PS1、N64 等）的动态库加载、ROM 装载与即时/电池存档恢复统一切入后台串口工作线程，彻底消除启动期 UI 主线程冻结。
+  - 3DS 核心加载前（`seed_core_options`）即预置 `citra_use_hw_shaders = disabled`；游玩页期间关闭 `AppWindow` 外壳与内容区 `clip` 剪裁，消除每帧全屏 FemtoVG 离屏层 FBO 复制开销。
+- **横屏游戏默认拉伸铺满（[`crates/retrobox-video/src/graphics.rs`](../crates/retrobox-video/src/graphics.rs) / [`crates/retrobox-app/src/graphics.rs`](../crates/retrobox-app/src/graphics.rs)）**：
+  - 新增比例档位 `3: 拉伸铺满 (Stretch)` 与 `4: 横屏铺满 (Wide Fill)`（`w > h` 自动拉伸铺满窗口，竖屏游戏 `w <= h` 与双屏机种仍保持原始比例）；全量单屏/横屏平台默认切换为 `横屏铺满`（`NDS`/`3DS` 保持 `原始比例`）。
+- **游玩页快速保存退出图标（[`icon.slint`](../crates/retrobox-ui/ui/components/icon.slint) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - 在 `PlayingPage` 顶部隐藏悬停栏右侧、最大化与关闭窗口按钮左侧（`1px` 分隔线隔开）添加 `save-exit` 图标按钮及悬停提示条，支持即时存档的核心点击直接自动保存并退出至主页/游戏库，不支持核心安全直接退出。
+- 验证：
+  - `python3 prototype/scripts/check-docs.py`：0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 cargo test --workspace --quiet`：**146 通过 / 0 失败 / 38 忽略**（新增 `viewport_supports_stretch_and_landscape_wide_fill`、`cached_core_caps_avoid_mutex_and_reset_on_unload`、`top_bar_drag_and_playing_save_exit_controls` 3 项单测；保留全部 38 项 `ignored` 测试；尚待用户实机交互复测）。
+
 ## v0.5.96 无边框极简双键窗口与 UI 全流程补全（P0–P3，2026-12-24）
 
 - **P0 无边框圆角窗口、极简双键与退出确认**：

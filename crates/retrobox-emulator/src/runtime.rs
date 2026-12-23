@@ -579,6 +579,8 @@ pub struct Runtime {
     /// 之前每次 `identity()` 都去锁核心的 Mutex；sim 线程在慢帧（3DS Vulkan
     /// ~176ms/帧）里持锁时，UI 线程会被卡住（今天实测 3DS 标题画面 UI 冻结）。
     identity_cache: Option<String>,
+    nominal_fps_cache: Option<f64>,
+    supports_save_state_cache: bool,
     pub remote: Option<Arc<core_process::Remote>>,
     pub frame_pending: bool,
     /// 已加载的平台核心，按平台 id 缓存；首次用到该平台时惰性创建。
@@ -630,6 +632,8 @@ impl Runtime {
             display_profiles: Arc::default(),
             psp_identity: None,
             identity_cache: None,
+            nominal_fps_cache: None,
+            supports_save_state_cache: false,
             pending_picture: None,
             display_aspect: 0.,
             audio: AudioOutput::new(),
@@ -718,11 +722,68 @@ impl Runtime {
 
     pub fn attach_psp(&mut self, loaded: (SharedCore, String), game_id: String) {
         let (core, identity) = loaded;
-        self.psp_identity = Some(identity);
+        self.psp_identity = Some(identity.clone());
+        self.identity_cache = Some(identity);
+        if let Ok(guard) = core.lock() {
+            self.refresh_core_caps_from_guard(&guard);
+        }
         self.cores.insert("psp".into(), core);
         self.loaded_games.insert("psp".into(), game_id.clone());
         self.platform = "psp".into();
         self.active_game_id = Some(game_id);
+    }
+
+    fn refresh_core_caps_from_guard(&mut self, guard: &LibretroCore) {
+        self.identity_cache = Some(guard.identity.clone());
+        self.nominal_fps_cache = guard
+            .av_info()
+            .map(|info| info.fps)
+            .filter(|fps| *fps > 1.0 && *fps < 1000.0);
+        self.supports_save_state_cache = unsafe { guard.supports_save_state() };
+    }
+
+    /// Capture only sendable state so the serial IO worker can load heavy cores
+    /// (such as 3DS / PS1 / N64) off the Slint UI main thread.
+    pub fn local_loader(
+        &self,
+    ) -> impl FnOnce(&Path, &str, String, Vec<u8>) -> Result<PreparedLocalGame, String> + Send + 'static
+    {
+        let cores = self.cores.clone();
+        let loaded_games = self.loaded_games.clone();
+        let boot_states = self.boot_states.clone();
+        let loader = self.loader;
+        let profiles = self.display_profiles.clone();
+        move |path, platform_id, game_id, bytes| {
+            prepare_local_on_slots(
+                &cores,
+                &loaded_games,
+                &boot_states,
+                loader,
+                &profiles,
+                path,
+                platform_id,
+                game_id,
+                bytes,
+            )
+        }
+    }
+
+    pub fn attach_local(&mut self, prepared: PreparedLocalGame) {
+        self.cores.insert(prepared.platform.clone(), prepared.core);
+        self.identity_cache = Some(prepared.identity);
+        self.nominal_fps_cache = prepared.nominal_fps;
+        self.supports_save_state_cache = prepared.supports_save_state;
+        if let Some(boot_state) = prepared.boot_state {
+            self.boot_states.insert(prepared.platform.clone(), boot_state);
+        }
+        self.loaded_games
+            .insert(prepared.platform.clone(), prepared.game_id.clone());
+        if prepared.restore_boot_only {
+            self.input.clear_desktop();
+            self.audio.flush();
+        }
+        self.platform = prepared.platform;
+        self.active_game_id = Some(prepared.game_id);
     }
 
     /// 当前平台的默认键盘键位（基线 + 平台专属键）。
@@ -758,70 +819,28 @@ impl Runtime {
             self.attach_psp(loaded, game_id);
             return Ok(());
         }
-        // PS1 整盘 zip（内含 .cue/.bin）：解包到缓存目录，以解出的 .cue 交核心
-        // （PCSX-ReARMed 不能直接读 zip 内光盘内容）。UI 路径经 load_prepared
-        // 直达，所以解包放在这里（load_rom 也会流经）。
-        let path_ref = path.as_ref();
-        let extracted = if path_ref
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-        {
-            crate::libretro::extract_zip_disc(path_ref).ok()
-        } else {
-            None
-        };
-        let path = extracted.as_deref().unwrap_or(path_ref);
-        // 已装卡状态随核心保留，切换平台、拒绝换卡都不能丢失它。
-        if profile.parked_unload {
-            if let Some(loaded) = self.loaded_games.get(profile.id) {
-                if loaded != &game_id {
-                    return Err(format!(
-                        "{} 核心限制：更换游戏前请完全退出应用后重新启动。",
-                        profile.display_name
-                    ));
-                }
-                self.restore_boot(profile.id)?;
-                self.input.clear_desktop();
-                self.audio.flush();
-                self.platform = profile.id.to_owned();
-                self.active_game_id = Some(game_id);
-                return Ok(());
-            }
-        }
-        if self.platform == profile.id {
+        if self.platform == profile.id && !profile.parked_unload {
             self.active_game_id = None;
         }
-        let core = self.ensure_core(profile.id)?;
-        unsafe { core.lock().unwrap().load_prepared(path, bytes)? };
-        // 平台默认画质：把内部分辨率倍率应用到核心（用户未覆盖时走
-        // platform_default；单游戏/平台/全局 profile 优先）。
-        let identity = core.lock().map(|c| c.identity.clone()).unwrap_or_default();
-        self.identity_cache = Some(identity.clone());
-        let key = format!("game/{}/{}/{}", profile.id, identity, game_id);
-        let options = self.display_profiles.effective(&key, profile.id);
-        let _ = crate::libretro::set_internal_resolution(profile.id, options.internal);
-        // 3DS（Citra Vulkan / MoltenVK）：硬件着色器在 macOS Apple Silicon 上
-        // 会在特定场景（如《死或生 多重维度》标题）触发 Metal 128MB IOAccelerator
-        // 资源块爆发 → wired 12-18GB → kIOGPUCommandBufferCallbackErrorOutOfMemory
-        // / device lost（2026-12-23 实测 ~30s 必现）。关闭硬件着色器走软件着色器
-        // 后 72s footprint 恒定 2.1GB、59.8 FPS / 100%，OOM 消失。
-        if profile.id == "3ds" {
-            let _ = crate::libretro::set_core_option("citra_use_hw_shaders", "disabled");
-        }
-        if profile.parked_unload {
-            if let Ok(state) = unsafe { core.lock().unwrap().serialize_state() } {
-                self.boot_states.insert(profile.id.to_owned(), state);
-            }
-        }
-        self.loaded_games
-            .insert(profile.id.to_owned(), game_id.clone());
-        self.platform = profile.id.to_owned();
-        self.active_game_id = Some(game_id);
+        let prepared = prepare_local_on_slots(
+            &self.cores,
+            &self.loaded_games,
+            &self.boot_states,
+            self.loader,
+            &self.display_profiles,
+            path.as_ref(),
+            platform_id,
+            game_id,
+            bytes,
+        )?;
+        self.attach_local(prepared);
         Ok(())
     }
 
     pub fn unload_game(&mut self) {
         self.identity_cache = None;
+        self.nominal_fps_cache = None;
+        self.supports_save_state_cache = false;
         self.pending_picture = None;
         self.display_aspect = 0.;
         let parked_unload = self
@@ -839,13 +858,14 @@ impl Runtime {
         }
     }
 
-    fn restore_boot(&self, platform: &str) -> Result<(), String> {
+    fn restore_boot(&mut self, platform: &str) -> Result<(), String> {
         let error = "核心无法恢复初始状态，请重新启动应用";
-        let core = self.cores.get(platform).ok_or(error)?;
+        let core = self.cores.get(platform).cloned().ok_or(error)?;
         let state = self.boot_states.get(platform).ok_or(error)?;
-        let core = core.lock().unwrap();
-        unsafe { core.unserialize_state(state) }.map_err(|_| error.to_owned())?;
-        core.activate_video();
+        let guard = core.lock().unwrap();
+        unsafe { guard.unserialize_state(state) }.map_err(|_| error.to_owned())?;
+        guard.activate_video();
+        self.refresh_core_caps_from_guard(&guard);
         Ok(())
     }
 
@@ -860,14 +880,15 @@ impl Runtime {
             return Some(cached.clone());
         }
         self.active_core()
-            .map(|c| c.lock().unwrap().identity.clone())
+            .and_then(|c| c.try_lock().ok().map(|c| c.identity.clone()))
     }
     pub fn restart(&mut self) -> Result<(), String> {
         if self.has_game() {
             self.input.clear_desktop();
             self.audio.flush();
             if self.platform_profile().is_some_and(|p| p.parked_unload) {
-                return self.restore_boot(&self.platform);
+                let platform = self.platform.clone();
+                return self.restore_boot(&platform);
             }
             if let Some(core) = self.cores.get(&self.platform) {
                 unsafe { core.lock().unwrap().restart() };
@@ -911,8 +932,7 @@ impl Runtime {
         if self.remote.is_some() {
             return true;
         }
-        self.active_core()
-             .is_some_and(|c| c.lock().map(|c| unsafe { c.supports_save_state() }).unwrap_or(false))
+        self.supports_save_state_cache
     }
 
     /// 当前核心是否已因 C++ 异常（如 Vulkan device lost）失效：前端应暂停并提示。
@@ -920,10 +940,14 @@ impl Runtime {
         crate::libretro::core_lost()
     }
 
-    /// 性能监控：核心报告的标称帧率（av_info.fps）；未加载或值非法返回 None。
+    /// 性能监控：核心报告的标称帧率（av_info.fps）；使用加载时缓存，避免
+    /// UI 线程每秒阻塞等待 sim 线程的 `core.lock()`。
     pub fn core_fps(&self) -> Option<f64> {
+        if let Some(fps) = self.nominal_fps_cache {
+            return Some(fps);
+        }
         let core = self.active_core()?;
-        let fps = core.lock().ok()?.av_info()?.fps;
+        let fps = core.try_lock().ok()?.av_info()?.fps;
         (fps > 1.0 && fps < 1000.0).then_some(fps)
     }
 
@@ -1019,6 +1043,130 @@ impl Runtime {
 
 /// 阶段 4：frame queue 的容量（帧）。
 const FRAME_QUEUE_CAPACITY: usize = 3;
+
+/// Off-thread local core load result consumed by `Runtime::attach_local`.
+pub struct PreparedLocalGame {
+    platform: String,
+    game_id: String,
+    core: SharedCore,
+    pub identity: String,
+    nominal_fps: Option<f64>,
+    supports_save_state: bool,
+    boot_state: Option<Vec<u8>>,
+    restore_boot_only: bool,
+}
+
+impl PreparedLocalGame {
+    pub fn unserialize_state(&self, bytes: &[u8]) -> Result<(), String> {
+        let guard = self.core.lock().map_err(|_| "core lock poisoned".to_owned())?;
+        unsafe { guard.unserialize_state(bytes) }
+    }
+
+    pub fn restore_sram(&self, data: &[u8]) -> bool {
+        let Ok(guard) = self.core.lock() else {
+            return false;
+        };
+        unsafe { guard.restore_sram(data) }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_local_on_slots(
+    cores: &HashMap<String, SharedCore>,
+    loaded_games: &HashMap<String, String>,
+    boot_states: &HashMap<String, Vec<u8>>,
+    loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>,
+    profiles: &retrobox_video::graphics::Profiles,
+    path_ref: &Path,
+    platform_id: &str,
+    game_id: String,
+    bytes: Vec<u8>,
+) -> Result<PreparedLocalGame, String> {
+    let profile = platforms::profile_for(platform_id)
+        .ok_or_else(|| format!("unsupported platform: {platform_id}"))?;
+    let extracted = if path_ref
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        crate::libretro::extract_zip_disc(path_ref).ok()
+    } else {
+        None
+    };
+    let path = extracted.as_deref().unwrap_or(path_ref);
+    // 已装卡状态随核心保留，切换平台、拒绝换卡都不能丢失它。
+    if profile.parked_unload {
+        if let Some(loaded) = loaded_games.get(profile.id) {
+            if loaded != &game_id {
+                return Err(format!(
+                    "{} 核心限制：更换游戏前请完全退出应用后重新启动。",
+                    profile.display_name
+                ));
+            }
+            let error = "核心无法恢复初始状态，请重新启动应用";
+            let core = cores.get(profile.id).cloned().ok_or(error)?;
+            let state = boot_states.get(profile.id).ok_or(error)?;
+            let guard = core.lock().map_err(|_| error.to_owned())?;
+            unsafe { guard.unserialize_state(state) }.map_err(|_| error.to_owned())?;
+            guard.activate_video();
+            let identity = guard.identity.clone();
+            let nominal_fps = guard
+                .av_info()
+                .map(|info| info.fps)
+                .filter(|fps| *fps > 1.0 && *fps < 1000.0);
+            let supports_save_state = unsafe { guard.supports_save_state() };
+            drop(guard);
+            return Ok(PreparedLocalGame {
+                platform: profile.id.to_owned(),
+                game_id,
+                core,
+                identity,
+                nominal_fps,
+                supports_save_state,
+                boot_state: None,
+                restore_boot_only: true,
+            });
+        }
+    }
+    let core = match cores.get(profile.id).cloned() {
+        Some(existing) => existing,
+        None => Arc::new(Mutex::new(loader(profile)?)),
+    };
+    unsafe { core.lock().unwrap().load_prepared(path, bytes)? };
+    let (identity, nominal_fps, supports_save_state) = {
+        let guard = core.lock().map_err(|_| "core lock poisoned".to_owned())?;
+        (
+            guard.identity.clone(),
+            guard
+                .av_info()
+                .map(|info| info.fps)
+                .filter(|fps| *fps > 1.0 && *fps < 1000.0),
+            unsafe { guard.supports_save_state() },
+        )
+    };
+    let key = format!("game/{}/{}/{}", profile.id, identity, game_id);
+    let options = profiles.effective(&key, profile.id);
+    let _ = crate::libretro::set_internal_resolution(profile.id, options.internal);
+    // 3DS（Citra Vulkan / MoltenVK）：硬件着色器在 macOS Apple Silicon 上
+    // 会在特定场景触发 OOM / device lost；关闭硬件着色器走软件着色器。
+    if profile.id == "3ds" {
+        let _ = crate::libretro::set_core_option("citra_use_hw_shaders", "disabled");
+    }
+    let boot_state = if profile.parked_unload {
+        unsafe { core.lock().unwrap().serialize_state() }.ok()
+    } else {
+        None
+    };
+    Ok(PreparedLocalGame {
+        platform: profile.id.to_owned(),
+        game_id,
+        core,
+        identity,
+        nominal_fps,
+        supports_save_state,
+        boot_state,
+        restore_boot_only: false,
+    })
+}
 
 #[cfg(test)]
 mod desktop_tests {
@@ -1159,5 +1307,24 @@ fn platform_key_defaults_and_unsupported_save_state() {
 
     // 无游戏时 Runtime 报告不支持即时存档（退出流程走直接退出分支）
     let rt = Runtime::new(|_| Err("no core".into()));
+    assert!(!rt.supports_save_state());
+}
+
+#[test]
+fn cached_core_caps_avoid_mutex_and_reset_on_unload() {
+    let mut rt = Runtime::new(|_| Err("no core".into()));
+    rt.active_game_id = Some("g1".into());
+    rt.identity_cache = Some("Citra".into());
+    rt.nominal_fps_cache = Some(59.83);
+    rt.supports_save_state_cache = true;
+
+    assert_eq!(rt.identity().as_deref(), Some("Citra"));
+    assert_eq!(rt.core_fps(), Some(59.83));
+    assert!(rt.supports_save_state());
+
+    rt.unload_game();
+    assert!(!rt.has_game());
+    assert_eq!(rt.identity(), None);
+    assert_eq!(rt.core_fps(), None);
     assert!(!rt.supports_save_state());
 }

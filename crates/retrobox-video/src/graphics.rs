@@ -19,7 +19,7 @@ impl Default for Options {
 }
 impl Options {
     pub fn normalize(mut self,nds:bool)->Self{
-        self.aspect=if nds{0}else{self.aspect.min(2)};
+        self.aspect=if nds{0}else{self.aspect.min(4)};
         self.zoom=self.zoom.min(7);
         self.effect=self.effect.min(3);
         self.strength=self.strength.min(100);
@@ -45,7 +45,7 @@ impl Options {
                 self.effect=i.saturating_sub(1);
                 self.strength=if i==3{65}else{50};
             }
-            2=>self.aspect=cycle(self.aspect,3),
+            2=>self.aspect=cycle(self.aspect,5),
             3=>self.zoom=cycle(self.zoom,8),
             4=>self.linear=!self.linear,
             5=>self.effect=cycle(self.effect,4),
@@ -67,14 +67,16 @@ pub fn platform_default(platform:&str)->Options{
     let mut o=Options::default();
     match platform {
         // 掌机像素屏
-        "gb" | "gba" | "wonderswan" | "ngp" => { o.linear=false; o.zoom=1; o.effect=3; o.strength=55; }
-        // 经典家用机 / 街机
+        "gb" | "gba" | "wonderswan" | "ngp" => { o.aspect=4; o.linear=false; o.zoom=1; o.effect=3; o.strength=55; }
+        // 经典家用机 / 街机（横屏默认铺满，竖屏 TATE 保持比例）
         "nes" | "snes" | "megadrive" | "pce" | "sms" | "gg" | "segacd" | "32x"
-        | "saturn" | "pcfx" | "atari2600" | "arcade" => { o.linear=false; o.effect=2; o.strength=50; }
+        | "saturn" | "pcfx" | "atari2600" | "arcade" => { o.aspect=4; o.linear=false; o.effect=2; o.strength=50; }
         // 3D 主机/掌机：无滤镜，内部倍率 2×
-        "ps1" | "psp" | "n64" | "dreamcast" | "gc" => { o.internal=2; }
-        "ps2" | "3ds" | "nds" | "flash" | "java" => {}
-        _ => {}
+        "ps1" | "psp" | "n64" | "dreamcast" | "gc" => { o.aspect=4; o.internal=2; }
+        "ps2" | "flash" | "java" => { o.aspect=4; }
+        // 双屏掌机默认保持原始比例
+        "3ds" | "nds" => {}
+        _ => { o.aspect=4; }
     }
     o
 }
@@ -95,6 +97,9 @@ impl Profiles {
 pub fn viewport(src:[u32;2],area:[u32;2],o:Options,aspect:f32)->[u32;2]{
     let w=src[0].saturating_sub(2*o.crop).max(1) as f32;
     let h=src[1].saturating_sub(2*o.crop).max(1) as f32;
+    if o.aspect==3 || (o.aspect==4 && w>h) {
+        return [area[0].max(1), area[1].max(1)];
+    }
     let base=match o.aspect{
         1 if aspect.is_finite() && aspect>0.=>h*aspect,
         2=>h*4./3.,
@@ -247,14 +252,37 @@ mod tests {
     fn platform_default_presets_cover_handheld_console_3d() {
         use super::platform_default;
         let gb = platform_default("gb");
-        assert_eq!((gb.linear, gb.zoom, gb.effect), (false, 1, 3));
+        assert_eq!((gb.aspect, gb.linear, gb.zoom, gb.effect), (4, false, 1, 3));
         let nes = platform_default("nes");
-        assert_eq!((nes.linear, nes.effect), (false, 2));
+        assert_eq!((nes.aspect, nes.linear, nes.effect), (4, false, 2));
         let ps1 = platform_default("ps1");
-        assert_eq!((ps1.internal, ps1.effect), (2, 0));
-        assert_eq!(platform_default("flash"), Options::default());
+        assert_eq!((ps1.aspect, ps1.internal, ps1.effect), (4, 2, 0));
+        assert_eq!(platform_default("3ds"), Options::default());
+        assert_eq!(platform_default("nds"), Options::default());
+        assert_eq!(platform_default("flash").aspect, 4);
         // effective 在无任何覆盖时落平台默认
         let p = Profiles::default();
         assert_eq!(p.effective("game/gb/x/y", "gb").effect, 3);
+        assert_eq!(p.effective("game/nes/x/y", "nes").aspect, 4);
+    }
+
+    #[test]
+    fn viewport_supports_stretch_and_landscape_wide_fill() {
+        // aspect = 3: 强制拉伸铺满任何画面
+        let stretch = Options { aspect: 3, zoom: 1, ..Default::default() };
+        assert_eq!(viewport([256, 240], [1280, 720], stretch, 0.), [1280, 720]);
+        assert_eq!(viewport([400, 480], [1280, 720], stretch, 0.), [1280, 720]);
+        // aspect = 4 (横屏铺满): 横屏画面铺满，竖屏画面(如竖屏街机/3DS/NDS)保持比例
+        let wide_fit = Options { aspect: 4, zoom: 0, ..Default::default() };
+        assert_eq!(viewport([256, 240], [1280, 720], wide_fit, 0.), [1280, 720]);
+        assert_eq!(viewport([480, 272], [1280, 720], wide_fit, 0.), [1280, 720]);
+        // 竖屏街机 240x256 -> 不拉伸，按比例 fit
+        assert_eq!(viewport([240, 256], [1280, 720], wide_fit, 0.), [675, 720]);
+        // 3DS 400x480 -> w <= h 保持比例不拉伸
+        assert_eq!(viewport([400, 480], [1280, 720], wide_fit, 0.), [600, 720]);
+        // 开启整数缩放时，竖屏仍按整数倍放大而不拉伸
+        let wide_int = Options { aspect: 4, zoom: 1, ..Default::default() };
+        assert_eq!(viewport([480, 272], [1280, 720], wide_int, 0.), [1280, 720]);
+        assert_eq!(viewport([400, 480], [1280, 720], wide_int, 0.), [400, 480]);
     }
 }

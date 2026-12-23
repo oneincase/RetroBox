@@ -963,3 +963,147 @@ fn p3_settings_key_capture_and_preferences_wiring() {
     assert_eq!(ui.get_capturing_action(), "");
     assert_eq!(*captured.borrow(), vec![("a".to_owned(), "z".to_owned())]);
 }
+
+#[test]
+fn top_bar_drag_and_playing_save_exit_controls() {
+    use slint::LogicalPosition;
+    use std::cell::{Cell, RefCell};
+
+    // 1) Pure drag math: OS global cursor (immune to feedback) and synthetic fallback.
+    let mut used_os = false;
+    let mut last_delta = None;
+    assert_eq!(
+        bindings::compute_drag_target_logical(
+            (100.0, 80.0),
+            Some((300.0, 120.0)),
+            Some((345.0, 150.0)),
+            &mut used_os,
+            &mut last_delta,
+            (100.0, 80.0),
+            0.0,
+            0.0,
+        ),
+        Some((145.0, 110.0))
+    );
+    assert!(used_os);
+    // Returning OS cursor back to start snaps cleanly to original window position.
+    assert_eq!(
+        bindings::compute_drag_target_logical(
+            (100.0, 80.0),
+            Some((300.0, 120.0)),
+            Some((300.0, 120.0)),
+            &mut used_os,
+            &mut last_delta,
+            (145.0, 110.0),
+            0.0,
+            0.0,
+        ),
+        Some((100.0, 80.0))
+    );
+    // Headless synthetic fallback when OS cursor did not move.
+    let mut used_fallback = false;
+    let mut fallback_delta = None;
+    assert_eq!(
+        bindings::compute_drag_target_logical(
+            (100.0, 80.0),
+            None,
+            None,
+            &mut used_fallback,
+            &mut fallback_delta,
+            (100.0, 80.0),
+            20.0,
+            12.0,
+        ),
+        Some((120.0, 92.0))
+    );
+
+    // 2) Top-bar TouchArea drag callbacks & double-click threshold on Home + PlayingPage.
+    let ui = window();
+    let begins = Rc::new(Cell::new(0u32));
+    let ends = Rc::new(Cell::new(0u32));
+    let steps = Rc::new(RefCell::new(Vec::<(f32, f32)>::new()));
+    ui.on_begin_window_drag({
+        let begins = Rc::clone(&begins);
+        move || begins.set(begins.get() + 1)
+    });
+    ui.on_step_window_drag({
+        let steps = Rc::clone(&steps);
+        move |dx, dy| steps.borrow_mut().push((dx, dy))
+    });
+    ui.on_end_window_drag({
+        let ends = Rc::clone(&ends);
+        move || ends.set(ends.get() + 1)
+    });
+
+    let move_drag = |from: (f32, f32), to: (f32, f32)| {
+        let p0 = LogicalPosition::new(from.0, from.1);
+        let p1 = LogicalPosition::new(to.0, to.1);
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: p0,
+            button: slint::platform::PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: p1 });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: p1,
+            button: slint::platform::PointerEventButton::Left,
+        });
+        settle();
+    };
+
+    // Movement <= 3px does NOT trigger drag steps, preserving double-click maximize.
+    move_drag((340.0, 32.0), (341.5, 33.0));
+    assert_eq!(begins.get(), 1);
+    assert!(steps.borrow().is_empty());
+    assert_eq!(ends.get(), 1);
+
+    // Movement > 3px on Home header drags cleanly.
+    move_drag((340.0, 32.0), (370.0, 48.0));
+    assert_eq!(begins.get(), 2);
+    assert_eq!(*steps.borrow(), vec![(30.0, 16.0)]);
+    assert_eq!(ends.get(), 2);
+
+    // Switching to PlayingPage: top 32px strip drags cleanly & Save+Exit button saves when supported.
+    ui.set_current_page("playing".into());
+    ui.set_current_can_save_state(true);
+    settle();
+    steps.borrow_mut().clear();
+    move_drag((420.0, 16.0), (448.0, 26.0));
+    assert_eq!(begins.get(), 3);
+    assert_eq!(*steps.borrow(), vec![(28.0, 10.0)]);
+    assert_eq!(ends.get(), 3);
+
+    let exits = Rc::new(RefCell::new(Vec::<bool>::new()));
+    ui.on_exit_game({
+        let exits = Rc::clone(&exits);
+        move |skip_save| exits.borrow_mut().push(skip_save)
+    });
+    // Hover top strip so save-exit button becomes visible, then click Save & Exit icon (x ~ 1166, y ~ 22).
+    let strip_hover = LogicalPosition::new(500.0, 16.0);
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: strip_hover });
+    settle();
+    let save_exit_pos = LogicalPosition::new(1166.0, 22.0);
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: save_exit_pos });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: save_exit_pos,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: save_exit_pos,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    settle();
+    ui.set_current_can_save_state(false);
+    settle();
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: save_exit_pos,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: save_exit_pos,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    settle();
+    assert_eq!(*exits.borrow(), vec![false, true]);
+}

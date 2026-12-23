@@ -429,12 +429,17 @@ pub(super) fn seed_core_options(profile: &PlatformProfile) {
     // 按渲染模式收紧（见 HW_RENDER_ALLOWED 注释）。
     HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
     FORCE_VULKAN_3DS.store(false, std::sync::atomic::Ordering::Relaxed);
-    if profile.id == "3ds" && three_ds_vulkan_requested() {
-        // 3DS 实验路径：加载前显式把 Citra 的图形 API 固定为 Vulkan（运行中
-        // 不热切换）。核心需要补丁版才能读到 citra_graphics_api 变量。
-        FORCE_VULKAN_3DS.store(true, std::sync::atomic::Ordering::Relaxed);
-        if let Ok(value) = CString::new("Vulkan") {
-            map.insert("citra_graphics_api".to_owned(), value);
+    if profile.id == "3ds" {
+        if let Ok(value) = CString::new("disabled") {
+            map.insert("citra_use_hw_shaders".to_owned(), value);
+        }
+        if three_ds_vulkan_requested() {
+            // 3DS 实验路径：加载前显式把 Citra 的图形 API 固定为 Vulkan（运行中
+            // 不热切换）。核心需要补丁版才能读到 citra_graphics_api 变量。
+            FORCE_VULKAN_3DS.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(value) = CString::new("Vulkan") {
+                map.insert("citra_graphics_api".to_owned(), value);
+            }
         }
     }
     if profile.id == "nds" {

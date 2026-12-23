@@ -1,14 +1,15 @@
 # RetroBox Slint UI 组件与外壳规格 v0.3
 
-> 本文档对应 v0.5.96 实施完成的 `crates/retrobox-ui/ui/` 新版无边框圆角与极简双键 UI 体系（与历史早期原型文档独立）。
+> 本文档对应 v0.5.96–v0.5.97 实施完成的 `crates/retrobox-ui/ui/` 新版无边框圆角与极简双键 UI 体系（与历史早期原型文档独立）。
 
 ## 1. 窗口外壳与无菜单栏交互
 
 - `AppWindow`（[`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint)）：
   - `no-frame: true`、`background: transparent`、`resize-border-width: root.maximized || root.full-screen ? 0px : 6px`
-  - 外壳剪裁圆角：`root.maximized || root.full-screen ? 0px : 14px`，桌面建议尺寸 `1280×720`，最小尺寸 `760×480`
-  - 非游玩页顶栏（`64px`）与游玩页隐藏悬停带（`32px` → 悬停 `44px`）均挂载 `WindowMoveArea` + `double-clicked => root.maximized` 双击切换最大化
-  - 右上角固定极简 **2 键**：**最大化/还原**（`win-maximize` / `win-restore`）与 **退出确认**（`win-close` → `request-app-exit()`），不设置最小化按钮
+  - 外壳剪裁圆角：`root.maximized || root.full-screen ? 0px : 14px`，桌面建议尺寸 `1280×720`，最小尺寸 `760×480`；游玩页激活时关闭外壳与内容区 `clip`，避免全屏离屏 FBO 层开销
+  - 非游玩页顶栏（`64px`）与游玩页隐藏悬停带（`32px` → 悬停 `44px`）均挂载顶栏 `TouchArea` 拖拽手势（超过 `3px` 触发 `begin-window-drag` / `step-window-drag` / `end-window-drag`，保留 `double-clicked => root.maximized` 双击切换最大化）
+  - 非游玩页右上角固定极简 **2 键**：**最大化/还原**（`win-maximize` / `win-restore`）与 **退出确认**（`win-close` → `request-app-exit()`），不设置最小化按钮
+  - 游玩页顶栏（[`pages/playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint)）右上角在 **最大化/还原** 与 **退出确认** 左侧（`1px` 分隔线隔开）增设当前游戏 **快速保存并退出** 图标按钮（`save-exit`，带悬停文字提示，支持即时存档核心自动保存后退出，不支持核心直接退出）
 
 ## 2. 主题令牌与辅助模块
 
