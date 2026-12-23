@@ -138,6 +138,22 @@ type DeinitFn = unsafe extern "C" fn();
 type LoadGameFn = unsafe extern "C" fn(*const GameInfo) -> bool;
 type UnloadGameFn = unsafe extern "C" fn();
 type RunFn = unsafe extern "C" fn();
+
+// C++ 异常守卫（src/run_guard.cpp）：核心的 retro_run 可能抛 C++ 异常
+// （Citra Vulkan device lost → vk::DeviceLostError），跨 FFI 未捕获会 terminate
+// 整个进程。守卫用 C++ try/catch 捕获并返回 0。
+extern "C" {
+    fn retrobox_run_guarded(run: RunFn) -> std::ffi::c_int;
+}
+
+/// 核心的 retro_run 是否因未捕获的 C++ 异常而失效；置位后不再调用该核心，
+/// 重新装载游戏时清零。
+static CORE_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 当前核心是否已因 C++ 异常（如 Vulkan device lost）失效。
+pub fn core_lost() -> bool {
+    CORE_LOST.load(std::sync::atomic::Ordering::Relaxed)
+}
 type SerializeSizeFn = unsafe extern "C" fn() -> usize;
 type SerializeFn = unsafe extern "C" fn(*mut c_void, usize) -> bool;
 type UnserializeFn = unsafe extern "C" fn(*const c_void, usize) -> bool;
@@ -1210,6 +1226,8 @@ impl LibretroCore {
         if self.game_loaded {
             self.unload_rom();
         }
+        // 新一次装载：清除上一局可能留下的「核心失效」标记。
+        CORE_LOST.store(false, std::sync::atomic::Ordering::Relaxed);
         // FreeJ2ME 的 retro_unload_game 只 kill 掉 java 子进程，管道与
         // booted/frameRequested 等全局状态残留；二次 retro_load_game 仍向
         // 已死的旧管道写数据 → java 端收不到游戏 → 黑屏 + 静默死亡
@@ -1499,7 +1517,17 @@ impl LibretroCore {
                 f(cb.reference);
             }
         }
-        (self.run)();
+        // C++ 异常守卫（见 run_guard.cpp）：捕获 Citra Vulkan 的 device lost 等
+        // C++ 异常 → 标记核心失效、返回空帧；前端检测到后暂停并提示，
+        // 不再整个 App SIGABRT。
+        if CORE_LOST.load(std::sync::atomic::Ordering::Relaxed) {
+            return (None, AudioChunk { samples: Vec::new() });
+        }
+        if retrobox_run_guarded(self.run) == 0 {
+            CORE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("[core] retro_run threw a C++ exception (Vulkan device lost?) — core marked lost");
+            return (None, AudioChunk { samples: Vec::new() });
+        }
         let mut state = callbacks().lock().unwrap();
         let hw_frame = state.hw_frame.take();
         let audio = AudioChunk {

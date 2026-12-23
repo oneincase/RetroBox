@@ -791,6 +791,11 @@ impl Runtime {
              .is_some_and(|c| c.lock().map(|c| unsafe { c.supports_save_state() }).unwrap_or(false))
     }
 
+    /// 当前核心是否已因 C++ 异常（如 Vulkan device lost）失效：前端应暂停并提示。
+    pub fn core_lost(&self) -> bool {
+        crate::libretro::core_lost()
+    }
+
     /// 性能监控：核心报告的标称帧率（av_info.fps）；未加载或值非法返回 None。
     pub fn core_fps(&self) -> Option<f64> {
         let core = self.active_core()?;

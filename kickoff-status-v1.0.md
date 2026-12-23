@@ -1,5 +1,28 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.73 3DS《死或生 多重维度》闪退：Citra Vulkan device lost → C++ 异常守卫（2026-12-23）
+
+- 现象：3DS 运行到约 162s 闪退（SIGABRT / Abort trap: 6）。
+- 崩溃报告（retrobox-prototype-2026-12-23-201121.ips）：触发线程 retrobox-sim，
+  栈 `citra_libretro.dylib Vulkan::Surface::Download → RasterizerCache::FlushRegion`；
+  libc++abi `terminating due to uncaught exception of type vk::DeviceLostError:
+  vk::Device::getSemaphoreCounterValueKHR: ErrorDeviceLost`。日志先有
+  `Unimplemented reinterpretation D16 -> RG8` → `[vulkan] queue_wait_idle
+  before readback failed: ERROR_DEVICE_LOST` → `Device lost during submit` →
+  `Unreachable code!`。
+- 根因：Citra Vulkan 后端（MoltenVK）device lost 抛 vk::DeviceLostError；该
+  C++ 异常跨 Rust FFI 未被捕获 → std::terminate → 整个 App 崩。
+- 修复：新增 `crates/retrobox-emulator/src/run_guard.cpp`（C++ `try/catch(...)`
+  包住 retro_run，返回 0=抛了异常；Rust `catch_unwind` 抓不到外来 C++ 异常）；
+  build.rs 用 c++ 编译并链接 `-lc++`；`LibretroCore::run_frame` 改调
+  `retrobox_run_guarded`，捕获后置 `CORE_LOST`（`libretro::core_lost()`）、
+  返回空帧；`Runtime::core_lost()`；main 计时器检测到 → `state_message =
+  "core-lost"` + `invoke_toggle_pause()`；Slint 新增文案「核心异常中止（如
+  Vulkan device lost），请重新启动游戏」；load 新游戏时清标记。
+- 说明：device lost 本身是 Citra Vulkan 在 MoltenVK 上的稳定性问题（不改核心
+  不可修）；现在不再闪退——自动暂停并提示，用户重新启动游戏即可（可读自动档）。
+- 验证：`cargo test` 124 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.72 3DS《死或生 多重维度》首次启动向导说明（2026-12-23）
 
 - 用户反馈「3ds为什么不是直接进入游戏」：截图停在游戏自带的首次启动向导

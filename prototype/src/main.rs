@@ -1240,6 +1240,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 perf_delivered += 1;
             }
             display.borrow_mut().update(&ui, &mut runtime.borrow_mut());
+            // 核心异常失效（C++ 异常被 run_guard 捕获，如 3DS Vulkan device lost）：
+            // 自动暂停并提示，而不是整个 App 闪退（2026-12-23 DOA 实测 SIGABRT）。
+            if runtime.borrow().core_lost()
+                && ui.get_current_page() == "playing"
+                && !ui.get_pause_open()
+                && !ui.get_busy()
+            {
+                ui.set_state_message("core-lost".into());
+                ui.invoke_toggle_pause();
+            }
             // ── 性能监控浮层（设置 › 常规与语言 › 性能监控） ──
             if ui.get_perf_enabled()
                 && ui.get_current_page() == "playing"
