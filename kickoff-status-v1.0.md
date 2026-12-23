@@ -1,5 +1,29 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.76 3DS Vulkan device lost 根因缩窄：Metal OOM ← D16→RG8 reinterpret 失败后的回退路径（2026-12-23）
+
+- device lost 的真面目（MoltenVK INFO 日志 + `MVK_CONFIG_LOG_LEVEL=3`）：
+  `[mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: Lost VkDevice after MTLCommandBuffer
+  "vkQueueSubmit …" execution failed (code 8): Insufficient Memory
+  (kIOGPUCommandBufferCallbackErrorOutOfMemory)` —— **金属 OOM，不是随机的驱动丢设备**。
+- 内存数字：进程 footprint 13 GB，其中 **IOAccelerator (graphics) 12 GB**（146 个
+  128 MB region）；vm_stat 在 device lost 一刻 wired 3.3→11→13.5 GB、free 3.4 GB→60 MB
+  （单步暴增）。增长过程 ps RSS 1.4→1.7 GB（但 footprint 在 33s 前一直 2.3 GB —— 口径差异）。
+- 触发点：`Unimplemented reinterpretation D16 -> RG8 (src 256x400 dst 256x512
+  copy 256x400 lvl 0)` → Citra Vulkan `Reinterpret` 返回 false → `ValidateSurface`
+  回退 `FlushRegion → DownloadSurface → Surface::Download → scheduler->Finish()
+  → MasterSemaphoreTimeline::Wait → vkWaitSemaphores` **永久阻塞**（sample 实证：
+  sim 线程卡在 condvar，VulkanWorker 空闲）。
+- 已排除：VMA heap usage 仅 39 MB / images 80 张 8 MB / pipeline 64 个 / command
+  pool 只 grow 了 2 次(0→8) / descriptor pool 未溢出 / wgpu 显示滤镜（zoom=2 走
+  基线路径后照样涨）/ ResourcePool 正常。
+- 试过 `MVK_CONFIG_RESUME_LOST_DEVICE=1`：MoltenVK 打 "Resumed VkDevice after … OOM"
+  反复出现，仍有 page fault —— 不解决。
+- 下一步：(1) 在 Citra Vulkan 实现 D16→RG8 的转换（OpenGL 后端也没实现 —— 上游缺），
+  不再走失败回退；或 (2) 查回退路径里 12 GB 的 128 MB 块是谁分的（需给
+  DownloadSurface/FindStaging 的尺寸加日志）。
+- 诊断：cores-src 里有临时日志（ResourcePool grow / VMA images+heap budgets /
+  Pipeline created / reinterpret extent），未入补丁；`display-v1.json` 已恢复原样。
 ## v0.5.75 3DS device lost 也在 VulkanWorker 线程抛 → Citra 补丁 + 日志检测（2026-12-23）
 
 - v0.5.73 的 retro_run C++ 守卫上线后，3DS DOA 仍闪退（20:25 崩溃报告）。
