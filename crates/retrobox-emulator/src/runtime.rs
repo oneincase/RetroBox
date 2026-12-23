@@ -851,8 +851,12 @@ impl Runtime {
             let mut picture = None;
             while let Some(frame) = sim.try_frame() {
                 self.audio.push(&frame.audio, frame.sample_rate);
-                self.display_aspect = frame.aspect;
-                picture = Some((frame.rgba, frame.width, frame.height));
+                // width/height=0：音频专用帧（核心重复帧时的音频，如 PCSX-ReARMed
+                // video_cb(NULL)），不当作新的画面。
+                if frame.width > 0 && frame.height > 0 {
+                    self.display_aspect = frame.aspect;
+                    picture = Some((frame.rgba, frame.width, frame.height));
+                }
             }
             return Ok(picture);
         }

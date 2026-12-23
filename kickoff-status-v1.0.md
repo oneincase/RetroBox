@@ -1,5 +1,24 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.71 修复 PS1 爆音：重复帧（video_cb(NULL)）的音频被丢弃（2026-12-23）
+
+- 现象用户：PS1《生化危机3》声音严重爆音。
+- 根因：PCSX-ReARMed 的 `retro_run` 在重复帧（vout 未脏）时调用
+  `video_cb(NULL, ...)` → 我们的 `LibretroCore::run_frame()` 返回
+  `(None, audio)`；而 `sim_loop` 只在 `if let Some(vf) = frame_opt` 时才把
+  这一轮的 audio 放进 SimFrame → **这些轮次的音频被丢弃**。实测（临时打点）：
+  标题画面 61 calls/s、video_frames 0~1/s、core audio 44834 帧/s → 几乎全部
+  被丢；30fps 的 gameplay 也丢一半 → 爆音/断续。
+- 修复：`sim_loop` 在无新视频帧时也发「音频专用」SimFrame（width/height=0,
+  rgba 空）；`Runtime::tick_raw` 收到 width==0 的帧只 push 音频、不换画面
+  （display_aspect 也不更新）。
+- 附带：性能监控 FPS 改数 `SimThread::tick_count()`（retro_run 调用次数）
+  而不是 produced video frames → PS1 显示 60.0 FPS · 100%（此前 30 FPS ·
+  50% 是只数新视频帧的误报）。
+- 验证：修复后每 4s `audio.submitted_frames` +176,400 = 44100 帧/s；浮层
+  `60.0 FPS · 16.7 ms · 100% · CPU 27%`；`cargo test` 124 通过 / 0 失败 /
+  38 忽略。
+
 ## v0.5.70 街机画面缩在左上：显示尺寸自愈守卫（2026-12-23）
 
 - 现象：街机《恐龙快打》(dino) 用户截图中同一角色选择画面只占窗口左上约

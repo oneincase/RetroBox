@@ -40,6 +40,9 @@ pub struct SimThread {
     frames: Arc<Mutex<VecDeque<SimFrame>>>,
     /// 模拟线程累计产出的帧数（诊断/pacing 验收用，不受 UI 取帧频率影响）。
     produced: Arc<AtomicU64>,
+    /// 模拟线程累计的 retro_run 调用次数（性能监控的 FPS：真实模拟速率；
+    /// 新视频帧数会因核心重复帧 video_cb(NULL) 而偏低）。
+    ticks: Arc<AtomicU64>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -54,14 +57,17 @@ impl SimThread {
         let thread_frames = Arc::clone(&frames);
         let produced = Arc::new(AtomicU64::new(0));
         let thread_produced = Arc::clone(&produced);
+        let ticks = Arc::new(AtomicU64::new(0));
+        let thread_ticks = Arc::clone(&ticks);
         let join = thread::Builder::new()
             .name("retrobox-sim".to_owned())
-            .spawn(move || sim_loop(core, cmd_rx, thread_frames, thread_produced, capacity))
+            .spawn(move || sim_loop(core, cmd_rx, thread_frames, thread_produced, thread_ticks, capacity))
             .expect("spawn sim thread");
         SimThread {
             cmd_tx,
             frames,
             produced,
+            ticks,
             join: Mutex::new(Some(join)),
         }
     }
@@ -80,6 +86,11 @@ impl SimThread {
     #[allow(dead_code)] // 验收/诊断用（独立测试 crate 会读到）
     pub fn produced_frames(&self) -> u64 {
         self.produced.load(Ordering::Relaxed)
+    }
+
+    /// 累计 retro_run 调用次数（每秒约=核心标称 fps）。性能监控 FPS 用。
+    pub fn tick_count(&self) -> u64 {
+        self.ticks.load(Ordering::Relaxed)
     }
 
     /// 停止模拟线程并等待它退出（发 Quit 并 join）。
@@ -103,6 +114,7 @@ fn sim_loop(
     cmd_rx: Receiver<SimCmd>,
     frames: Arc<Mutex<VecDeque<SimFrame>>>,
     produced: Arc<AtomicU64>,
+    ticks: Arc<AtomicU64>,
     capacity: usize,
 ) {
     let av = core.lock().unwrap().av_info();
@@ -133,6 +145,7 @@ fn sim_loop(
         }
 
         // 2) 跑一帧（含 Vulkan 回读）。
+        ticks.fetch_add(1, Ordering::Relaxed);
         let (frame_opt, audio) = {
             let core = core.lock().unwrap();
             core.set_input(buttons);
@@ -157,6 +170,21 @@ fn sim_loop(
                 } else {
                     aspect
                 },
+                audio: audio.samples,
+                sample_rate: rate,
+            }, capacity);
+        } else if !audio.samples.is_empty() {
+            // 无新视频帧（PCSX-ReARMed 等核心用 video_cb(NULL) 表示重复帧 /
+            // duped frame）：这一轮的音频仍要送给 UI。之前只在 Some(frame) 时
+            // 附带 audio → 重复帧的音频被丢掉 → PS1 爆音（2026-12-23 实测
+            // 标题画面 60 calls/s 只有 0~1 个 video frame，44100 帧/秒音频全丢）。
+            // width/height=0 表示音频专用帧；tick_raw 不把它当画面。
+            let mut q = frames.lock().unwrap();
+            push_bounded(&mut q, SimFrame {
+                width: 0,
+                height: 0,
+                rgba: Vec::new(),
+                aspect,
                 audio: audio.samples,
                 sample_rate: rate,
             }, capacity);

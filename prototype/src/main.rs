@@ -1252,7 +1252,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     let (frames, core_fps) = {
                         let rt = runtime.borrow();
                         let frames = match &rt.sim {
-                            Some(sim) => sim.produced_frames(),
+                            Some(sim) => sim.tick_count(),
                             None => perf_delivered,
                         };
                         (frames, rt.core_fps())
