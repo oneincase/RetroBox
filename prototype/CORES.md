@@ -146,6 +146,11 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   fork 核心 dylib（Azah / Lime3DS / Mandarine 等）并用 `RETROBOX_3DS_CORE=路径`
   指向，默认文件名按 `citra_libretro.dylib` 查找；还需从实机 dump 的系统文件
   （AES 密钥、shared fonts）放在 BIOS 目录。macOS Vulkan 路径可用 `bash prototype/scripts/build-citra-vulkan.sh` 从仓库根目录构建实验核心。
+  **首次启动向导（游戏自带，如《死或生 多重维度》）**：昵称提示 → 是否用主机
+  用户名做昵称 → **StreetPass 问句必须按 B 选 No** → 是否建 Extra Data（Yes）
+  → **SpotPass 问句按 B 选 No** → 进入游戏。StreetPass 答 Yes 会卡在
+  「Activating StreetPass…」（Citra 未实现；日志 NWM_UDS Network isn't
+  initialised + unmapped Read32 @ … PC 0x00000000），只能强杀重来。
   已有旧版核心也需重建，以启用共享队列锁、修复呈现信号量复用并释放交换链图像。验证命令见 [macOS Vulkan 验收记录](../vulkan-acceptance-macos-v1.0.md#moltenvk-142-验证层兼容性与多核心回归)。
 
 街机平台说明：

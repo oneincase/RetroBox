@@ -1,5 +1,27 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.72 3DS《死或生 多重维度》首次启动向导说明（2026-12-23）
+
+- 用户反馈「3ds为什么不是直接进入游戏」：截图停在游戏自带的首次启动向导
+  （昵称提示），不是 Citra / 前端 bug。A=J 键、B=K 键，实测流程：
+  1. "Your nickname could be displayed…" → A(OK)
+  2. "Use the current User Name as your nickname…?" → A(Yes) 或 B(No)
+  3. "Activate StreetPass for DEAD OR ALIVE Dimensions?" → **按 B(No)**
+     （界面默认高亮 Yes，直接按 A 会掉坑）
+  4. "Do you want to create Extra Data?" → A(Yes)（建 SD 附加数据）
+  5. "Extra Data created" → A
+  6. "Do you want to activate SpotPass?" → **按 B(No)**
+  7. "You can change … in the Options Menu." → A → TECMO KOEI logo → 游戏画面
+- 若 StreetPass 答 Yes：核心卡在 "Activating StreetPass…" 并循环
+  `unmapped Read32 @ 0x00032964 … at PC 0x00000000`（日志有 NWM_UDS
+  "Network isn't initialised"）→ 只能强杀重来。Citra 未实现 StreetPass
+  （社区已知 DOA Dimensions 不要开 StreetPass/SpotPass，否则冻结）。
+- 处理：按上述流程走完向导（已建 Extra Data），游戏进入开场；不需改代码。
+  CORES.md 3DS 段补记这个向导。
+- 另记：连跑多次后旧 app 进程变成 `TX` 态杀不掉且各留一个窗口 → `System Events
+  first process whose name is ...` 会选到僵尸实例、键盘全送错窗口；用
+  `first process whose unix id is <pid>` 前置正确实例即可。
+
 ## v0.5.71 修复 PS1 爆音：重复帧（video_cb(NULL)）的音频被丢弃（2026-12-23）
 
 - 现象用户：PS1《生化危机3》声音严重爆音。
