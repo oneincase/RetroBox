@@ -1,5 +1,22 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.86 代码审阅修复：模糊匹配多词首、去重标题留存与死代码清理（2026-12-24）
+
+- 针对 v0.5.82–v0.5.84 审阅发现的 `retrobox-library` 问题修复：
+  - **模糊搜索多词首尝试（`catalog.rs`）**：`fuzzy_match_score` 改为遍历
+    `needle` 首字符在 `haystack` 的全部词首候选并取最低分（解决前置同首字母
+    干扰词导致漏匹配或次优打分）；同步修正 `substring_match_score` /
+    `fuzzy_match_score` 注释与既有单测一致（`0 = 标题开头`）。
+  - **扫描去重标题留存与正则边界（`catalog.rs`）**：`upsert_entry` 将旧 `(1)`
+    标题清理改写到 `entry.title`（避免被后续 `*existing = entry` 覆写），并在扫到
+    `X(1)` 提前返回时同步清理已存干净路径上的遗留 `(1)` 标题；抽共享
+    `strip_numbered_duplicate` / `is_numbered_title_of` 限定 1~2 位数字括号后缀
+    （排除 `()` 与 `(1993)` 年份误判）；移除未使用的 `platform_for`。
+  - **死代码与冗余依赖清理**：移除 `cover_extract.rs` 残留的 `encode_png`
+    及 `retrobox-library/Cargo.toml` 中不再使用的 `png` 依赖（`Cargo.lock` 同步）。
+- 验证：新增 1 条单测（`upsert_entry_cleans_legacy_numbered_title_even_with_clean_path`），
+  `cargo test --workspace` 136 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.85 代码审阅修复：has_local 转发补齐（2026-12-24）
 
 - 针对 v0.5.84 审阅发现的 `SyncProvider::has_local` 回归修复：

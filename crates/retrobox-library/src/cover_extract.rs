@@ -20,19 +20,6 @@ pub fn extract_cover(platform: &str, rom: &Path) -> Option<Vec<u8>> {
     }
 }
 
-/// 把 RGBA8 像素编码成 PNG 字节。
-fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut out, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().ok()?;
-        writer.write_image_data(rgba).ok()?;
-    }
-    Some(out)
-}
-
 /// PSP：ISO9660 目录记录 `ICON0.PNG`。扫描前若干 MB 找到该目录记录并读 LBA/size。
 fn extract_psp(rom: &Path) -> Option<Vec<u8>> {
     let mut f = std::fs::File::open(rom).ok()?;

@@ -4863,7 +4863,6 @@ name = "retrobox-library"
 version = "0.1.0"
 dependencies = [
  "md-5",
- "png",
  "rand 0.8.8",
  "reqwest",
  "retrobox-domain",

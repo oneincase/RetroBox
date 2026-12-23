@@ -20,15 +20,22 @@ pub struct GameEntry {
     pub last_played_at: u64,
 }
 
-/// 子串匹配打分：从词首开始 0，其它位置 1；不匹配 None。
+/// 子串匹配打分：标题开头（前缀）0，其它位置 1；不匹配 None。
 pub fn substring_match_score(needle: &str, haystack: &str) -> Option<u32> {
     haystack
         .find(needle)
         .map(|pos| if pos == 0 { 0 } else { 1 })
 }
 
+fn is_word_start(haystack: &str, idx: usize) -> bool {
+    haystack[..idx]
+        .chars()
+        .next_back()
+        .is_none_or(|p| !p.is_alphanumeric())
+}
+
 /// 模糊匹配：needle 的字符按顺序出现在 haystack 中（子序列）。
-/// 返回相关性分（越低越好）：0 = 从词首开始的子串；1 = 任意位置子串；
+/// 返回相关性分（越低越好）：0 = 标题开头子串；1 = 任意位置子串；
 /// 2 = 词边界开头（每个字符落在词首）；3 = 普通子序列。
 pub fn fuzzy_match_score(needle: &str, haystack: &str) -> Option<u32> {
     if needle.is_empty() {
@@ -40,29 +47,43 @@ pub fn fuzzy_match_score(needle: &str, haystack: &str) -> Option<u32> {
     // 子序列：needle 的每个字符按顺序在 haystack 中出现。
     // 为降低噪声，要求 needle 的第一个字符必须是「词首」（标题开头，或前一
     // 字符是空格/标点），否则 "ysiv" 会匹配到 "...Joystick..." 之类。
+    // 遍历所有词首候选位置取最优分，避免前面出现同首字母干扰词时漏掉后面的命中。
     let first = needle.chars().next()?;
-    let start = haystack.char_indices().find(|(i, c)| {
-        *c == first && haystack[..*i].chars().next_back().is_none_or(|p| !p.is_alphanumeric())
-    })?;
-    let mut rest = &haystack[start.0..];
-    let mut last_end = start.0;
-    let mut all_word_start = true;
-    for c in needle.chars() {
-        let idx = rest.find(c)?;
-        let abs = start.0 + (haystack[start.0..].len() - rest.len()) + idx;
-        if !haystack[..abs].chars().next_back().is_none_or(|p| !p.is_alphanumeric()) {
-            all_word_start = false;
+    let max_span = needle.len() * 3 + 6;
+    let mut best: Option<u32> = None;
+    for (start_idx, ch) in haystack.char_indices() {
+        if ch != first || !is_word_start(haystack, start_idx) {
+            continue;
         }
-        last_end = abs + c.len_utf8();
-        rest = &rest[idx + c.len_utf8()..];
+        let mut cursor = start_idx;
+        let mut all_word_start = true;
+        let mut matched = true;
+        for c in needle.chars() {
+            let Some(rel) = haystack[cursor..].find(c) else {
+                matched = false;
+                break;
+            };
+            let abs = cursor + rel;
+            if !is_word_start(haystack, abs) {
+                all_word_start = false;
+            }
+            let next_cursor = abs + c.len_utf8();
+            if next_cursor - start_idx > max_span {
+                matched = false;
+                break;
+            }
+            cursor = next_cursor;
+        }
+        if matched {
+            // 每个字符都落在词首（"dead or alive" 的 d-o-a）比普通子序列更相关。
+            let score = if all_word_start { 2 } else { 3 };
+            best = Some(best.map_or(score, |prev| prev.min(score)));
+            if best == Some(2) {
+                break;
+            }
+        }
     }
-    // 匹配跨度太大（跳太多字符）视为噪声，丢弃。
-    let span = last_end - start.0;
-    if span > needle.len() * 3 + 6 {
-        return None;
-    }
-    // 每个字符都落在词首（"dead or alive" 的 d-o-a）比普通子序列更相关。
-    Some(if all_word_start { 2 } else { 3 })
+    best
 }
 
 pub struct GameLibrary {
@@ -400,20 +421,14 @@ impl GameLibrary {
         self.entries
             .retain(|item| item.path != entry.path || item.id == entry.id);
         if let Some(existing) = self.entries.iter_mut().find(|item| item.id == entry.id) {
-            // 若现存 title 只是当前 path stem 的 "(1)" 变体（历史去重留下的），改回 stem。
-            if let Some(stem) = entry.path.file_stem().and_then(|s| s.to_str()) {
-                let t = existing.title.as_str();
-                if t != stem
-                    && t.starts_with(stem)
-                    && t[stem.len()..].trim_start_matches([' ', '(']).chars().all(|c| c.is_ascii_digit() || c == ')')
-                    && t.len() > stem.len()
-                {
-                    existing.title = stem.to_owned();
-                }
-            }
             // 重复文件（同 sha 同 id，如 X.cue 与 X(1).cue 同内容）：优先保留
             // 文件名不带 " (1)" 后缀的那条（v0.5.83：之前随机留下带 (1) 的）。
             if is_numbered_duplicate(&entry.path) && !is_numbered_duplicate(&existing.path) {
+                if let Some(clean_stem) = existing.path.file_stem().and_then(|s| s.to_str()) {
+                    if is_numbered_title_of(&existing.title, clean_stem) {
+                        existing.title = clean_stem.to_owned();
+                    }
+                }
                 return migrated;
             }
             // 旧路径是带 (1) 的重复名而这次是好名 → 用新 stem 当 title（别沿用旧 (1) 名）。
@@ -424,6 +439,12 @@ impl GameLibrary {
                     .and_then(|s| s.to_str())
                     .unwrap_or(&entry.title)
                     .to_owned();
+            } else if let Some(stem) = entry.path.file_stem().and_then(|s| s.to_str()) {
+                // 若现存 title 只是当前 path stem 的 "(1)" 变体（历史去重留下的），
+                // 改回干净 stem（改在 entry.title 上以免被下面的 *existing = entry 覆写）。
+                if is_numbered_title_of(&entry.title, stem) {
+                    entry.title = stem.to_owned();
+                }
             }
             *existing = entry;
             migrated
@@ -533,13 +554,34 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
+/// 若名称以 Windows 复制生成的重复序号后缀（如 " (1)" 或 "(1)"，1~2 位数字）结尾，
+/// 返回去掉后缀与分隔空格后的基名。
+fn strip_numbered_duplicate(s: &str) -> Option<&str> {
+    let inner = s.strip_suffix(')')?;
+    let (base, digits) = inner.rsplit_once('(')?;
+    if (1..=2).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit()) {
+        Some(base.trim_end_matches(' '))
+    } else {
+        None
+    }
+}
+
+fn is_numbered_title_of(title: &str, stem: &str) -> bool {
+    let mut cur = title;
+    while let Some(base) = strip_numbered_duplicate(cur) {
+        if base == stem {
+            return true;
+        }
+        cur = base;
+    }
+    false
+}
+
 /// 文件名是否带 " (1)" 之类的重复后缀（Windows 复制产物）。
 fn is_numbered_duplicate(path: &Path) -> bool {
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    // "X (1)"（英文名，带空格）与 "X(1)"（中文名，不带空格）都算。
-    stem.ends_with(')') && stem.rsplit_once('(').is_some_and(|(_, n)| {
-        !n.is_empty() && n.trim_end_matches(')').chars().all(|c| c.is_ascii_digit())
-    })
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| strip_numbered_duplicate(stem).is_some())
 }
 
 /// BIOS 文件（不是游戏）：不扫描进游戏库。
@@ -552,7 +594,7 @@ pub fn is_bios_file(path: &Path) -> bool {
         .unwrap_or_default()
         .trim();
     let lower = stem.to_ascii_lowercase();
-    if lower.starts_with("[bios]") || lower.starts_with("bios") && lower.contains("system") {
+    if lower.starts_with("[bios]") || (lower.starts_with("bios") && lower.contains("system")) {
         return true;
     }
     if lower == "syscard3" || lower == "syscard2" || lower == "syscard1" || lower == "syscard" {
@@ -580,12 +622,6 @@ fn now_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-
-fn platform_for(path: &Path) -> &'static str {
-    platforms::profile_for_path(path)
-        .map(|profile| profile.id)
-        .unwrap_or("unknown")
 }
 
 /// 字节流 SHA-256（原型期由 prototype/ui_io 复用；后续并入 hashing 模块）。
@@ -643,6 +679,15 @@ mod tests {
         assert_eq!(substring_match_score("ys", "ys iv"), Some(0));
         assert_eq!(substring_match_score("iv", "ys iv"), Some(1));
         assert_eq!(substring_match_score("zz", "ys iv"), None);
+        // 前面有同首字母干扰词时仍应找到后面的词首命中 / 更优词首命中
+        assert_eq!(
+            fuzzy_match_score("ysiv", "yakuza zero special: ys iv"),
+            Some(3)
+        );
+        assert_eq!(
+            fuzzy_match_score("doa", "doomsday: dead or alive"),
+            Some(2)
+        );
     }
 
     #[test]
@@ -679,6 +724,41 @@ mod tests {
         assert!(is_numbered_duplicate(Path::new("/x/foo (1).png")));
         assert!(!is_numbered_duplicate(Path::new("/x/Ys IV The Dawn of Ys CN.cue")));
         assert!(is_numbered_duplicate(Path::new("/x/foo (1) (2).cue")));
+        assert!(!is_numbered_duplicate(Path::new("/x/Game ().cue")));
+        assert!(!is_numbered_duplicate(Path::new("/x/Doom (1993).cue")));
+    }
+
+    #[test]
+    fn upsert_entry_cleans_legacy_numbered_title_even_with_clean_path() {
+        let mut catalog = GameLibrary::open(temp_dir().join("index.tsv")).unwrap();
+        let clean = |title: &str, path: &str| GameEntry {
+            id: "pce-same".into(),
+            title: title.into(),
+            platform: "pce".into(),
+            path: PathBuf::from(path),
+            sha256: "abc123".into(),
+            size: 0,
+            modified_at: 0,
+            cover_path: None,
+            favorite: false,
+            last_played_at: 0,
+        };
+        // 既有条目路径已干净但 title 仍带 (1)
+        catalog.upsert_entry(clean("Ys IV(1)", "/x/Ys IV.cue"));
+        // 再次扫描干净路径不应被 *existing = entry 覆写回 "Ys IV(1)"
+        catalog.upsert_entry(clean("Ys IV", "/x/Ys IV.cue"));
+        assert_eq!(catalog.entries()[0].title, "Ys IV");
+
+        // 即使再次扫到 X(1).cue，干净条目上的旧 (1) 标题也应顺便清理且路径保持干净
+        catalog.entries[0].title = "Ys IV (1)".into();
+        catalog.upsert_entry(clean("Ys IV (1)", "/x/Ys IV (1).cue"));
+        assert_eq!(catalog.entries()[0].path, PathBuf::from("/x/Ys IV.cue"));
+        assert_eq!(catalog.entries()[0].title, "Ys IV");
+
+        // 非 "(1)" 形态的合法标题（如续作数字）不应被误改
+        catalog.entries[0].title = "Ys IV 2".into();
+        catalog.upsert_entry(clean("Ys IV", "/x/Ys IV.cue"));
+        assert_eq!(catalog.entries()[0].title, "Ys IV 2");
     }
 
     #[test]
