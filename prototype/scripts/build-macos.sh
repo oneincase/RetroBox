@@ -17,8 +17,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$WORKSPACE/target/$profile/retrobox-prototype" "$APP/Contents/MacOS/retrobox-prototype"
 cp "$WORKSPACE/platforms/macos/Info.plist" "$APP/Contents/Info.plist"
 cp "$WORKSPACE/platforms/macos/RetroBox.entitlements" "$APP/Contents/Resources/RetroBox.entitlements"
-# 打包全部平台核心：默认取 macos/ 下的预编译 dylib，可用 RETROBOX_<P>_CORE_SOURCE 覆盖。
-# 核心由 scripts/build-cores.sh 从上游源码编译（见 THIRD_PARTY.md 许可证清单）。
+# 打包全部平台核心：默认取 platforms/macos/ 下的预编译 dylib，可用 RETROBOX_<P>_CORE_SOURCE 覆盖。
+# 核心由 prototype/scripts/build-cores.sh 从上游源码编译（见 platforms/macos/THIRD_PARTY.md 许可证清单）。
 CORES=(
   "NES:fceumm_libretro.dylib"
   "NDS:melonds_libretro.dylib"

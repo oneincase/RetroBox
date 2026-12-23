@@ -58,7 +58,7 @@ def validation_env(work):
     if not driver.exists():
         driver = prefix / "lib/libMoltenVK.dylib"
     if not loader.exists() or not driver.exists():
-        sys.exit("Missing Vulkan loader or MoltenVK. See vulkan-acceptance-macos-v1.0.md")
+        sys.exit("Missing Vulkan loader or MoltenVK. See docs/vulkan-acceptance-macos-v1.0.md")
     lib = work / LAYER
     with tarfile.open(bottle(work)) as archive:
         lib.write_bytes(archive.extractfile(f"{PACKAGE}/lib/{LAYER}").read())

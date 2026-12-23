@@ -17,23 +17,23 @@
 #   parallel-dc     make platform=osx arch=arm（注意是小写 arch=arm：Apple silicon）
 #   picodrive       make -f Makefile.libretro platform=osx ARCHFLAGS="-arch arm64"（需 submodule）
 #   dolphin         cmake -DLIBRETRO=ON（Dolphin 体量大；本项目用的是 buildbot 的 osx/arm64 预编译）
-#   3DS `citra-libretro`（Vulkan 实验路径）无自动配方；用 scripts/build-citra-vulkan.sh + scripts/citra-libretro-macos-vulkan.patch（见 kickoff v0.5.43）
+#   3DS `citra-libretro`（Vulkan 实验路径）无自动配方；用 prototype/scripts/build-citra-vulkan.sh + prototype/scripts/citra-libretro-macos-vulkan.patch（见 docs/kickoff-status-v1.0.md v0.5.43）
 #   pcsx2           cmake -DLIBRETRO=ON（libretro/pcsx2 fork；体量大，失败时参考
 #                   buildbot ps2_build.sh 或直接取 nightly/apple/osx-arm64 预编译）
 #   ruffle          社区 libretro 端口 JesseTG/ruffle_libretro：先打
 #                   ruffle-libretro-wgpu-core-vulkan.patch（wgpu 0.16 的
 #                   wgpu-core 需显式开 vulkan feature），cargo build --release，
-#                   再用 fix-macho-string-align.py 修 macOS 27 ld 的 LINKEDIT
+#                   再用 prototype/scripts/fix-macho-string-align.py 修 macOS 27 ld 的 LINKEDIT
 #                   string pool 对齐（否则 dyld 拒绝加载）并 ad-hoc 签名
 #   freej2me        补丁 + make + ant（上游 hex007/freej2me；macOS 需
-#                   scripts/freej2me-macos.patch——上游 POSIX 分支写成
+#                   prototype/scripts/freej2me-macos.patch——上游 POSIX 分支写成
 #                   `#ifdef __linux__`，macOS 全部落空；dylib 只是 C 桥，
 #                   运行时还需 ant 产出的 freej2me-lr.jar 放 BIOS 目录，
 #                   并要求 PATH 上有 JDK 8+ 的 java）
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/cores-src"
-OUT="$ROOT/../platforms/macos"
+OUT="$ROOT/platforms/macos"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 mkdir -p "$SRC" "$OUT"
 
@@ -178,24 +178,24 @@ PATCHEOF
         && cmake --build "$SRC/$name/build-libretro" -j"$JOBS" ;;
     ruffle)
       echo "=== [$name] patch wgpu-core vulkan feature（wgpu 0.16 未启用 Vulkan HalApi）"
-      (cd "$SRC/$name" && git apply "$ROOT/scripts/ruffle-libretro-wgpu-core-vulkan.patch")
+      (cd "$SRC/$name" && git apply "$ROOT/prototype/scripts/ruffle-libretro-wgpu-core-vulkan.patch")
       echo "=== [$name] patch navigator（fetch/loadXML 的 async executor 驱动）"
-      (cd "$SRC/$name" && git apply "$ROOT/scripts/ruffle-libretro-navigator.patch")
+      (cd "$SRC/$name" && git apply "$ROOT/prototype/scripts/ruffle-libretro-navigator.patch")
       echo "=== [$name] build (cargo build --release，需 Rust 工具链)"
       (cd "$SRC/$name" && cargo build --release)
       echo "=== [$name] fix Mach-O LINKEDIT string pool alignment（macOS 27 ld bug）+ re-sign"
-      python3 "$ROOT/scripts/fix-macho-string-align.py" "$SRC/$name/target/release/libruffle_libretro.dylib"
+      python3 "$ROOT/prototype/scripts/fix-macho-string-align.py" "$SRC/$name/target/release/libruffle_libretro.dylib"
       codesign -f -s - "$SRC/$name/target/release/libruffle_libretro.dylib"
       # cargo 产物名带 lib 前缀，统一改名后再由通用拷出逻辑拾取
       mkdir -p "$SRC/$name/dist"
       cp "$SRC/$name/target/release/libruffle_libretro.dylib" "$SRC/$name/dist/ruffle_libretro.dylib" ;;
     freej2me)
       echo "=== [$name] patch macOS 平台分支（#ifdef __linux__ → 兼容 __APPLE__）"
-      (cd "$SRC/$name" && git apply "$ROOT/scripts/freej2me-macos.patch")
+      (cd "$SRC/$name" && git apply "$ROOT/prototype/scripts/freej2me-macos.patch")
       echo "=== [$name] patch JDK9+ 类加载兼容 + 中文路径 UTF-8 还原"
-      (cd "$SRC/$name" && git apply "$ROOT/scripts/freej2me-jdk9-compat.patch")
+      (cd "$SRC/$name" && git apply "$ROOT/prototype/scripts/freej2me-jdk9-compat.patch")
       echo "=== [$name] patch 隐藏 java 子进程的 Dock 图标（-Dapple.awt.UIElement=true）"
-      (cd "$SRC/$name" && git apply "$ROOT/scripts/freej2me-hide-dock.patch")
+      (cd "$SRC/$name" && git apply "$ROOT/prototype/scripts/freej2me-hide-dock.patch")
       echo "=== [$name] build dylib (make -C src/libretro)"
       (cd "$SRC/$name/src/libretro" && make platform=osx ARCH=arm64 -j"$JOBS")
       echo "=== [$name] build jar (ant；必须用 JDK 11 口径编译，class 55 才能跑在 11 运行时)"
