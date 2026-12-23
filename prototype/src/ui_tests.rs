@@ -276,11 +276,11 @@ fn picture_pipeline_shows_baseline_inversion_and_scanline() {
         ui.set_gfx_nearest(nearest);
         settle();
     };
-    // 显示矩形：内容区 (24,50,w-48,h-76) 内居中；测试后端 scale = 1
+    // 显示矩形：沉浸式下内容区即整窗 (0,0,w,h) 内居中；测试后端 scale = 1
     let rect = |ui: &AppWindow, dw: f32, dh: f32| {
         let size = ui.window().size();
-        let x = 24. + (size.width as f32 - 48. - dw) / 2.;
-        let y = 50. + (size.height as f32 - 76. - dh) / 2.;
+        let x = (size.width as f32 - dw) / 2.;
+        let y = (size.height as f32 - dh) / 2.;
         (x as usize, y as usize)
     };
     show(&ui, &source, w, h, w, h, true);

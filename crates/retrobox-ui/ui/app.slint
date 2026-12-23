@@ -47,8 +47,10 @@ export component AppWindow inherits Window {
     in property <float> display-w;
     in property <float> display-h;
     in property <bool> gfx-nearest;
-    out property <float> canvas-w: root.width / 1px - (gfx-open ? 480 : 48);
-    out property <float> canvas-h: root.height / 1px - (gfx-open ? 194 : 76);
+    // 游戏中沉浸式：画面铺满整窗（不再给标题/提示/菜单键留边）；画面设置
+    // 面板打开时仍留右侧面板与底部操作区的空间。
+    out property <float> canvas-w: root.width / 1px - (gfx-open ? 480 : (current-page == "playing" ? 0 : 48));
+    out property <float> canvas-h: root.height / 1px - (gfx-open ? 194 : (current-page == "playing" ? 0 : 76));
     callback graphics(int,int);
     function open-graphics() {
         focus-home();
@@ -857,15 +859,11 @@ export component AppWindow inherits Window {
             }
         }
 
-        // ── 游戏中（沉浸全屏，无顶栏底栏） ──
+        // ── 游戏中（沉浸式：只有游戏画面，不常驻显示任何文字 / 按钮 / 信息） ──
         if current-page == "playing" : Rectangle {
             x: 0; y: 0; width: parent.width; height: parent.height;
-            background: #050B18;
-            Text { x: 24px; y: 14px; width: parent.width - 516px; overflow: elide; text: root.current-game-title == "" ? tx("No game loaded", "未加载游戏") : root.current-game-title; color: Theme.text-primary; font-size: 18px; font-weight: 700; }
-            Text { x: parent.width - 470px; y: 16px; text: pad-input ? tx("Select + Start   Pause", "Select + Start   暂停") : tx("Arrows   J / K = A / B   Enter = Start   Esc = Pause", "方向键移动   J / K 确认 / 返回   回车开始   Esc 暂停"); color: Theme.text-secondary; font-size: Theme.font-small; }
-            // 顶部信息行：核心输出尺寸、实际显示倍率与内部倍率（计划 §2）
-            Text { x: parent.width - 470px; y: 36px; text: root.gfx-info; color: Theme.text-tertiary; font-size: Theme.font-meta; }
-            Rectangle { x: 24px; y: 50px; width: parent.width - 48px; height: parent.height - 76px; border-radius: 12px; background: #080E1C;
+            background: #000000;
+            Rectangle { x: 0; y: 0; width: parent.width; height: parent.height; background: #000000;
                 picture := Image {
                     source: root.game-frame; width: root.display-w * 1px; height: root.display-h * 1px;
                     x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
@@ -890,13 +888,8 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.state-message == "loaded" || root.state-message == "auto-loaded" : Text { x: 30px; y: parent.height - 54px; color: Theme.status-info; text: root.state-label(); }
-        }
-        if current-page == "playing" : Rectangle {
-            x: parent.width - 150px; y: parent.height - 62px; width: 126px; height: 42px;
-            border-radius: Theme.radius-chip; background: Theme.accent;
-            Text { text: tx("Menu", "菜单"); color: white; font-size: Theme.font-body; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { clicked => { root.toggle-pause(); } mouse-cursor: pointer; }
+            // 暂停/菜单入口：Esc（键盘）或 Start+Select 手柄和弦 → pause-open 遮罩。
+            // 常驻的「菜单」按钮与标题/按键提示/尺寸信息都移除，保持纯净画面。
         }
 
         // 设置页使用独立返回栏，分类列与右侧面板顶对齐。
