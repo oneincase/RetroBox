@@ -247,6 +247,22 @@ impl Display{
             self.last_area = area;
             self.dirty = true;
         }
+        // 自愈守卫：显示尺寸必须始终等于 (画布, 选项, 源尺寸, 核心宽高比) 的
+        // viewport 结果。任一变化如果漏了 dirty（窗口/画布切换、aspect 迟到
+        // 等），下一 tick 主动重算（用户 2026-12-23 报告：街机画面停在旧尺寸
+        // 缩在左上）。正常时 expected == params，无额外重发。
+        if !self.dirty {
+            if let Some((_, w, h)) = &self.last {
+                let nds = rt.platform == "nds";
+                let scope = self.render_scope(rt);
+                let platform = if rt.has_game() { rt.platform.as_str() } else { self.platform(rt) };
+                let o = self.draft.effective(&scope, platform).normalize(nds);
+                let expected = graphics::viewport([*w, *h], area, o, rt.display_aspect);
+                if expected != [self.params[2], self.params[3]] {
+                    self.dirty = true;
+                }
+            }
+        }
         while let Ok(out) = self.rx.try_recv() {
             self.accept_output(out);
         }
