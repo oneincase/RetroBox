@@ -4,6 +4,20 @@
 `src/platforms.rs` 的 `PlatformProfile` 表：扩展名、默认核心文件、环境变量、
 ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在这里维护。
 
+## 平台默认键位与画面预设（v0.5.60）
+
+- **按键**（`retrobox-emulator::keymap`）：通用基线 方向/WASD、J/Z=A、
+  K/X=B、U=X、I=Y、Q=L、E=R、回车=Start、退格=Select；PS 系/现代手柄平台
+  （ps1/ps2/psp/3ds/saturn/dreamcast/gc/pcfx/n64）追加 1=L2、2=R2、
+  3=L3、4=R3（N64：L2=Z 触发、R2=C 键模式）。J2ME 的数字 0–9/*/# 与
+  Flash 的字符键经 keyboard callback 派发。
+- **画质/着色器默认**（`retrobox-video::graphics::platform_default`）：
+  掌机（gb/gba/wonderswan/ngp）= 最近邻 + 整数缩放 + LCD 网格；
+  经典家用机/街机（nes/snes/megadrive/pce/sms/gg/segacd/32x/saturn/pcfx/
+  atari2600/arcade）= 最近邻 + CRT 显像管；3D 主机（ps1/psp/n64/dreamcast/
+  gc）= 关闭滤镜 + 内部倍率 2×；其余保持默认。用户在任何作用域（单游戏/
+  平台/全局）的覆盖仍优先于平台默认。
+
 ## 首发核心矩阵
 
 | 平台 | id | 核心 dylib | 环境变量 | 许可证 |

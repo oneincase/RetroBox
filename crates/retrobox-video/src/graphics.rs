@@ -60,11 +60,30 @@ impl Options {
     }
 }
 
+/// 各平台默认画质与着色器预设（用户未覆盖时的兜底）——「逐个平台适配」：
+/// 掌机给像素清晰 + LCD 网格；经典家用机/街机给 CRT 显像管；3D 主机默认
+/// 关闭滤镜并提升内部渲染倍率（核心支持内部分辨率时生效）。
+pub fn platform_default(platform:&str)->Options{
+    let mut o=Options::default();
+    match platform {
+        // 掌机像素屏
+        "gb" | "gba" | "wonderswan" | "ngp" => { o.linear=false; o.zoom=1; o.effect=3; o.strength=55; }
+        // 经典家用机 / 街机
+        "nes" | "snes" | "megadrive" | "pce" | "sms" | "gg" | "segacd" | "32x"
+        | "saturn" | "pcfx" | "atari2600" | "arcade" => { o.linear=false; o.effect=2; o.strength=50; }
+        // 3D 主机/掌机：无滤镜，内部倍率 2×
+        "ps1" | "psp" | "n64" | "dreamcast" | "gc" => { o.internal=2; }
+        "ps2" | "3ds" | "nds" | "flash" | "java" => {}
+        _ => {}
+    }
+    o
+}
+
 #[derive(Clone,Default,Serialize,Deserialize)]
 pub struct Profiles{ pub entries:BTreeMap<String,Options> }
 impl Profiles {
     pub fn effective(&self,scope:&str,platform:&str)->Options{
-        [scope,platform,"*"].into_iter().find_map(|key|self.entries.get(key)).copied().unwrap_or_default().normalize(platform=="nds")
+        [scope,platform,"*"].into_iter().find_map(|key|self.entries.get(key)).copied().unwrap_or_else(||platform_default(platform)).normalize(platform=="nds")
     }
     pub fn write(&self,path:&Path)->std::io::Result<()>{
         let tmp=path.with_extension("json.tmp");
@@ -208,7 +227,8 @@ mod tests {
         // 优先级：单游戏 > 平台 > 全局默认
         assert_eq!(p.effective("game/nes/core/h1","nes").effect,2);
         assert_eq!(p.effective("game/nes/core/h2","nes").effect,1);
-        assert_eq!(p.effective("game/nes/core/h2","gb").effect,0);
+        // 未覆盖时落平台默认：GB 是 LCD 网格（3），不再一律 Off
+        assert_eq!(p.effective("game/nes/core/h2","gb").effect,3);
         // 版本化文件 + 临时文件原子替换 + 回读
         let dir = std::env::temp_dir().join(format!("retrobox-display-test-{}",std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -221,5 +241,20 @@ mod tests {
         std::fs::write(&path,b"{broken").unwrap();
         assert!(serde_json::from_slice::<Profiles>(&std::fs::read(&path).unwrap()).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn platform_default_presets_cover_handheld_console_3d() {
+        use super::platform_default;
+        let gb = platform_default("gb");
+        assert_eq!((gb.linear, gb.zoom, gb.effect), (false, 1, 3));
+        let nes = platform_default("nes");
+        assert_eq!((nes.linear, nes.effect), (false, 2));
+        let ps1 = platform_default("ps1");
+        assert_eq!((ps1.internal, ps1.effect), (2, 0));
+        assert_eq!(platform_default("flash"), Options::default());
+        // effective 在无任何覆盖时落平台默认
+        let p = Profiles::default();
+        assert_eq!(p.effective("game/gb/x/y", "gb").effect, 3);
     }
 }

@@ -414,32 +414,23 @@ impl InputPoller {
     /// controller. This makes the NDS boot menu and games usable without a
     /// physical gamepad.
     pub fn set_keyboard_key(&mut self, key: &str, pressed: bool) {
-        let bit = match key.to_ascii_lowercase().as_str() {
-            "up" | "w" => 1 << 4,
-            "down" | "s" => 1 << 5,
-            "left" | "a" => 1 << 6,
-            "right" | "d" => 1 << 7,
-            "j" | "z" => 1 << 8,
-            "k" | "x" => 1 << 0,
-            "u" => 1 << 9,
-            "i" => 1 << 1,
-            "q" => 1 << 10,
-            "e" => 1 << 11,
-            "enter" => 1 << 3,
-            "backspace" => 1 << 2,
-            _ => 0,
-        };
+        self.set_keyboard_key_for("", key, pressed);
+    }
+
+    /// 平台感知的默认键盘键位：基线 + 平台专属键（见 `keymap` 模块）。
+    /// 同时把键盘事件派发给核心注册的 keyboard callback（ruffle 的 Flash
+    /// 按键只认这个回调；J2ME 数字/字符键也走它；未注册时 no-op）。
+    pub fn set_keyboard_key_for(&mut self, platform: &str, key: &str, pressed: bool) {
+        let bit = crate::keymap::default_bit(platform, key)
+            .map(|b| 1u16 << b)
+            .unwrap_or(0);
         if pressed {
             self.keyboard |= bit;
             self.pending |= bit;
         } else {
             self.keyboard &= !bit;
         }
-        // 同时把键盘事件派发给核心注册的键盘回调（ruffle 的 Flash 按键只认
-        // 这个回调；未注册时 no-op，不影响其它核心）。
-        if bit != 0 {
-            crate::libretro::send_keyboard_event(pressed, key);
-        }
+        crate::libretro::send_keyboard_event(pressed, key);
     }
     pub fn poll(&mut self) -> u16 {
         if let Some(gilrs) = &mut self.gilrs {
@@ -621,6 +612,12 @@ impl Runtime {
         self.active_game_id = Some(game_id);
     }
 
+    /// 当前平台的默认键盘键位（基线 + 平台专属键）。
+    pub fn set_keyboard_key(&mut self, key: &str, pressed: bool) {
+        let platform = self.platform.clone();
+        self.input.set_keyboard_key_for(&platform, key, pressed);
+    }
+
     pub fn load_rom(
         &mut self,
         path: impl AsRef<std::path::Path>,
@@ -683,6 +680,12 @@ impl Runtime {
         }
         let core = self.ensure_core(profile.id)?;
         unsafe { core.lock().unwrap().load_prepared(path, bytes)? };
+        // 平台默认画质：把内部分辨率倍率应用到核心（用户未覆盖时走
+        // platform_default；单游戏/平台/全局 profile 优先）。
+        let identity = core.lock().map(|c| c.identity.clone()).unwrap_or_default();
+        let key = format!("game/{}/{}/{}", profile.id, identity, game_id);
+        let options = self.display_profiles.effective(&key, profile.id);
+        let _ = crate::libretro::set_internal_resolution(profile.id, options.internal);
         if profile.parked_unload {
             if let Ok(state) = unsafe { core.lock().unwrap().serialize_state() } {
                 self.boot_states.insert(profile.id.to_owned(), state);

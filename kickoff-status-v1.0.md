@@ -1,5 +1,35 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.60 平台专属默认键位 + 画质/着色器预设（2026-12-23）
+
+- 需求：逐个给平台核心做专属默认按键映射、画质和着色器设置适配。
+- **平台专属键位**（新模块 `retrobox-emulator::keymap`）：
+  - 通用基线（所有平台）：方向/WASD、J/Z=A、K/X=B、U=X、I=Y、Q=L、E=R、
+    回车=Start、退格=Select。
+  - 平台附加键：PS 系/现代手柄平台（ps1/ps2/psp/3ds/saturn/dreamcast/gc/
+    pcfx/n64）新增 1=L2、2=R2、3=L3、4=R3（N64：L2=Z 触发、R2=C 键模式，
+    核心默认 cbutton 映射）；无 L2/R2 概念的平台不抢数字键。
+  - `InputPoller::set_keyboard_key_for(platform, key, pressed)` 平台感知；
+    `Runtime::set_keyboard_key` 用当前 platform（main.rs 键盘回调改走它）。
+    键盘事件改为**所有键**都派发 keyboard callback（原来只派发 joypad
+    位非零的键）→ J2ME 的数字 0–9、*、#、q/w/e/r 等能到核心。
+  - Slint 按键说明文字补充 L2/R2/L3/R3 与 X/Y 标注。
+- **画质 + 着色器预设**（`retrobox-video::graphics::platform_default`，
+  `Profiles::effective` 无任何覆盖时的新兜底）：
+  - 掌机（gb/gba/wonderswan/ngp）：最近邻 + 整数缩放 + LCD 网格（effect=3,
+    strength=55）。
+  - 经典家用机/街机（nes/snes/megadrive/pce/sms/gg/segacd/32x/saturn/pcfx/
+    atari2600/arcade）：最近邻 + CRT 显像管（effect=2, strength=50）。
+  - 3D 主机（ps1/psp/n64/dreamcast/gc）：关闭滤镜 + 内部倍率 2×。
+  - ps2/3ds/nds/flash/java 维持默认（linear 双线性、effect 0）。
+  - `Runtime::load_prepared` 载入后按 `game/{platform}/{identity}/{game_id}`
+    作用域 effective 的 internal 值调用 `set_internal_resolution`（PSP 原
+    走 psp_loader 的 display options，仍一致）。
+- 验证：`cargo test` 119 通过、0 失败、38 忽略（新增 keymap 2 个单测 + 
+  platform_default 预设单测；调整 graphics 旧测试中「gb 未覆盖时 effect=0」
+  为 3，体现新的平台默认）。
+- 未做：玩家自定义键位编辑 UI（目前是平台默认 + 既有画面设置面板可改）。
+
 ## v0.5.59 J2ME 隐藏 java 子进程的 Dock 图标（2026-12-23）
 
 - 现象：启动 Java（J2ME）游戏后 macOS Dock 多出 Java 图标（java 子进程以

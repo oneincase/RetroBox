@@ -703,10 +703,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_keyboard_input({
         let runtime = Rc::clone(&runtime);
         move |key, pressed| {
-            runtime
-                .borrow_mut()
-                .input
-                .set_keyboard_key(key.as_str(), pressed);
+            runtime.borrow_mut().set_keyboard_key(key.as_str(), pressed);
         }
     });
 

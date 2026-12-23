@@ -5,6 +5,7 @@
 //! 来自 retrobox-video；`VideoSurface`/`AudioSink` 稳定接口（ARC-002/003）
 //! 后续在本 crate 定义，消除对 Slint 类型的过渡依赖。
 
+pub mod keymap;
 pub mod libretro;
 pub mod runtime;
 pub mod sim_thread;
