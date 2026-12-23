@@ -17,6 +17,8 @@ const PIXEL_XRGB8888: u32 = 1;
 const PIXEL_RGB565: u32 = 2;
 const ENV_GET_VARIABLE: u32 = 15;
 const DEVICE_POINTER: u32 = 6;
+const DEVICE_ANALOG: u32 = 5;
+const DEVICE_ID_JOYPAD_MASK: u32 = 256;
 #[repr(C)]
 struct Variable {
     key: *const c_char,
@@ -140,6 +142,7 @@ type SerializeSizeFn = unsafe extern "C" fn() -> usize;
 type SerializeFn = unsafe extern "C" fn(*mut c_void, usize) -> bool;
 type UnserializeFn = unsafe extern "C" fn(*const c_void, usize) -> bool;
 type GetAvInfoFn = unsafe extern "C" fn(*mut SystemAvInfo);
+type SetControllerPortDeviceFn = unsafe extern "C" fn(u32, u32);
 
 /// struct retro_core_option_value
 #[repr(C)]
@@ -867,10 +870,41 @@ unsafe extern "C" fn input_state(port: u32, device: u32, _index: u32, id: u32) -
             _ => 0,
         };
     }
-    if port != 0 || device != DEVICE_JOYPAD || id >= 16 {
+    if port != 0 {
         return 0;
     }
-    ((callbacks().lock().unwrap().input >> id) & 1) as i16
+    let buttons = callbacks().lock().unwrap().input;
+    match device {
+        DEVICE_JOYPAD => {
+            if id == DEVICE_ID_JOYPAD_MASK {
+                // 批量查询：返回完整按钮位掩码（PCSX2 libretro 实测用此模式）
+                buttons as i16
+            } else if id < 16 {
+                ((buttons >> id) & 1) as i16
+            } else {
+                0
+            }
+        }
+        DEVICE_ANALOG => {
+            // 桌面键位没有摇杆行程，把方向键映射为左摇杆满行程，
+            // 按钮模拟值（index 2）映射为按键压力；右摇杆居中
+            let pressed = |bit: u32| -> i16 {
+                if buttons & (1 << bit) != 0 {
+                    i16::MAX
+                } else {
+                    0
+                }
+            };
+            match (_index, id) {
+                (0, 0) => pressed(7).saturating_sub(pressed(6)), // 左摇杆 X：右-左
+                (0, 1) => pressed(5).saturating_sub(pressed(4)), // 左摇杆 Y：下-上
+                (1, _) => 0,                                     // 右摇杆居中
+                (2, id) if id < 16 => pressed(id),               // 按钮模拟压力
+                _ => 0,
+            }
+        }
+        _ => 0,
+    }
 }
 
 /// 平台无关的 Libretro 动态核心。加载时按平台档案校验扩展名与 ROM，
@@ -896,6 +930,7 @@ pub struct LibretroCore {
     validator: platforms::RomValidator,
     need_fullpath: bool,
     av_info: Option<AvInfo>,
+    set_controller_port: Option<SetControllerPortDeviceFn>,
 }
 
 // 阶段 4：`LibretroCore` 会被移入后台模拟线程（`sim_thread.rs`）。
@@ -992,6 +1027,12 @@ impl LibretroCore {
             .get(b"retro_get_system_av_info\0")
             .ok()
             .map(|symbol| *symbol);
+        // 可选符号：部分移植核心（PCSX2 libretro 等）依赖前端显式声明
+        // 控制器类型，缺失符号时按核心默认处理
+        let set_controller_port: Option<SetControllerPortDeviceFn> = library
+            .get(b"retro_set_controller_port_device\0")
+            .ok()
+            .map(|symbol| *symbol);
         // 先种入平台预置选项，再注册环境回调——核心会在 retro_set_environment
         // 期间注册选项默认值（不覆盖已有预置键），随后 init 生效
         *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
@@ -1018,6 +1059,7 @@ impl LibretroCore {
             unserialize,
             load_game,
             get_av_info,
+            set_controller_port,
             rom: Vec::new(),
             rom_path: CString::new(format!("legal-rom.{fallback_extension}")).unwrap(),
             game_loaded: false,
@@ -1184,6 +1226,12 @@ impl LibretroCore {
                 fps: info.fps,
                 sample_rate: info.sample_rate,
             });
+        }
+        // 显式声明玩家 1 为标准 Joypad：部分移植核心（PCSX2 libretro 等）
+        // 在未收到 retro_set_controller_port_device 前保持未初始化设备类型，
+        // input_state 查询落空导致按键无反应（2026-12-23 PS2 实测）
+        if let Some(set_controller_port) = self.set_controller_port {
+            set_controller_port(0, DEVICE_JOYPAD);
         }
         Ok(())
     }
