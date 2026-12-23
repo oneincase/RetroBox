@@ -794,7 +794,7 @@ export component AppWindow inherits Window {
                 // 两端渐隐提示仍可滚动；只有该方向还有隐藏标签时才显示。
                 Rectangle {
                     visible: strip.content-x < -0.5px;
-                    width: 56px; height: parent.height; border-radius: 24px;
+                    x: 0px; width: 56px; height: parent.height; border-radius: 24px;
                     background: @linear-gradient(90deg, #091728F2 0%, #09172800 100%);
                 }
                 Rectangle {
