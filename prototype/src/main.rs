@@ -453,22 +453,29 @@ fn update_game(ui: &AppWindow, id: &str, update: impl Fn(&mut LibraryGame)) {
 fn apply_bios_report(ui: &AppWindow, report: &BiosReport) {
     ui.set_bios_status(report.summary().into());
     ui.set_bios_path(report.directory.to_string_lossy().into_owned().into());
+    let (ok, total) = report.required_counts();
     ui.set_bios_complete(report.is_complete());
-    ui.set_bios_bootable(report.is_bootable());
-    ui.set_bios_ok_count(
-        report
-            .files
-            .iter()
-            .filter(|f| matches!(f.status, bios::BiosFileStatus::Valid { .. }))
-            .count() as i32,
-    );
+    ui.set_bios_bootable(report.is_platform_ready("nds"));
+    ui.set_bios_ok_count(ok as i32);
+    ui.set_bios_total(total as i32);
     let files: Vec<BiosFileInfo> = report
         .files
         .iter()
         .map(|file| {
             let (detail, ok) = match &file.status {
                 bios::BiosFileStatus::Valid { sha256, bytes } => {
-                    (format!("{} bytes · sha256 {}", bytes, &sha256[..16]), true)
+                    if sha256.is_empty() {
+                        (format!("{bytes} items · folder"), true)
+                    } else {
+                        (
+                            format!(
+                                "{} bytes · sha256 {}",
+                                bytes,
+                                &sha256[..16.min(sha256.len())]
+                            ),
+                            true,
+                        )
+                    }
                 }
                 bios::BiosFileStatus::Missing => ("missing".to_owned(), false),
                 bios::BiosFileStatus::InvalidSize { actual, expected } => {
@@ -479,6 +486,8 @@ fn apply_bios_report(ui: &AppWindow, report: &BiosReport) {
                 name: file.name.into(),
                 detail: detail.into(),
                 ok,
+                platform: file.display_name.into(),
+                required: file.required,
             }
         })
         .collect();
@@ -539,7 +548,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let Ok(rom_path) = env::var(profile.rom_env_var) else {
             continue;
         };
-        if profile.needs_bios && !bios_report.is_bootable() {
+        if profile.needs_bios && !bios_report.is_platform_ready(profile.id) {
             ui.set_library_status(
                 format!("{} BIOS/固件缺失，请先到设置页配置", profile.display_name).into(),
             );

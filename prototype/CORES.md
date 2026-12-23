@@ -4,6 +4,20 @@
 `src/platforms.rs` 的 `PlatformProfile` 表：扩展名、默认核心文件、环境变量、
 ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在这里维护。
 
+## 全平台 BIOS / 固件巡检（v0.5.63）
+
+- 需求表 `retrobox_platform::bios::PLATFORM_BIOS`（26 平台全列，与
+  `PROFILES` 一一对应）。必需：NDS（bios7/bios9/firmware）、PSP
+  （PPSSPP/assets）、3DS（3DS/aes_keys.txt + 3DS/sysdata）、PC-FX
+  （pcfx.rom）、Sega CD（bios_CD_U/E/J.bin）、Saturn（sega_101.bin /
+  mpr-17933.bin）、Dreamcast（dc/dc_boot.bin + dc/dc_flash.bin）、
+  PS2（pcsx2/bios）。可选：NES disksys.rom、GBA gba_bios.bin、PCE
+  syscard3.pce、ARCADE neogeo.zip、PS1 scph5500/5501/5502.bin。
+- 匹配：文件名+大小（空 sizes = 任意非空）、目录型=存在且非空、路径
+  大小写不敏感。`BiosReport::search` 按全平台命中数取最多目录（≤4 层）。
+- 设置 › BIOS 与固件：可滚动的全平台匹配列表 + ok/total 徽标；
+  启动门控 `needs_bios` 用 `is_platform_ready(profile.id)`。
+
 ## 平台默认键位与画面预设（v0.5.60）
 
 - **按键**（`retrobox-emulator::keymap`）：通用基线 方向/WASD、J/Z=A、

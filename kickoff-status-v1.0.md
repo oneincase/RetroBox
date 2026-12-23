@@ -1,5 +1,33 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.63 BIOS 与固件面板覆盖全部平台（2026-12-23）
+
+- 需求：BIOS 与固件不能只查 NDS，要支持目前所有平台。
+- `retrobox-platform::bios` 重写为全平台需求表 `PLATFORM_BIOS`（26 个平台 id
+  全列，单测断言与 `PROFILES` 一一对应）：
+  - **必需**：nds（bios7.bin 16K / bios9.bin 4K / firmware.bin 256 或 512K）、
+    psp（PPSSPP/assets 目录）、3ds（3DS/aes_keys.txt + 3DS/sysdata）、
+    pcfx（pcfx.rom 1M）、segacd（bios_CD_U/E/J.bin 128K 任一）、
+    saturn（sega_101.bin / mpr-17933.bin 512K）、dreamcast（dc/dc_boot.bin +
+    dc/dc_flash.bin）、ps2（pcsx2/bios 目录非空）。
+  - **可选**：nes disksys.rom、gba gba_bios.bin、pce syscard3.pce、
+    arcade neogeo.zip、ps1 scph5500/5501/5502.bin。
+  - 其余（gb/snes/megadrive/sms/gg/atari2600/wonderswan/ngp/32x/n64/gc/
+    flash/java）无 BIOS/固件需求。
+  - 候选路径大小写不敏感（BIOS_CD_E.bin 也能匹配 bios_CD_E.bin，区分大小写
+    卷也落到实际文件名）；目录型需求 = 存在且非空；文件型按名字+大小。
+- `BiosReport::inspect` 巡检所有平台；`is_platform_ready(platform)` 逐平台
+  就绪（只看必需项）；`is_complete` = 所有平台必需项；`required_counts()`。
+  启动门控 `needs_bios` 改用 `is_platform_ready(profile.id)`（原来误用
+  NDS 专用的 is_bootable）。
+- `BiosReport::search` 评分改成全平台需求命中数（递归 ≤4 层）。
+- UI：BIOS 与固件面板列表改为可滚动的全平台列表（每行 平台 · 名称 [可选] +
+  状态详情）；新增 `bios-total` 属性，状态徽标 ok/total；`BiosFileInfo` 增加
+  platform/required 字段。
+- 验证：真实 `/Users/oneincase/retrobox-bios` 巡检 → **12/12 必需项就绪**
+  （NDS/PSP/3DS/PS2/PS1/DC/Saturn/PC-FX/SegaCD 等）；`cargo test` 123 通过 /
+  0 失败 / 38 忽略（新增全平台覆盖、大小写不敏感检测、目录型需求测试）。
+
 ## v0.5.62 设置：移除局域网配对里的 NDS BIOS 卡片；BIOS 与固件常显匹配列表 + 自动搜索（2026-12-23）
 
 - 局域网配对（设置分类 3）：删除多余的「NDS BIOS / 固件」卡片；可聚焦项从
