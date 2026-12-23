@@ -11,4 +11,5 @@ retrobox-library = { path = "../retrobox-library" }
 retrobox-sync = { path = "../retrobox-sync" }
 retrobox-platform = { path = "../retrobox-platform" }
 retrobox-emulator = { path = "../retrobox-emulator" }
-# retrobox-ui / retrobox-save 待入口与存档管理迁移后接入
+retrobox-save = { path = "../retrobox-save" }
+# retrobox-ui 待入口迁移后接入

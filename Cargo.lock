@@ -4836,6 +4836,7 @@ dependencies = [
  "retrobox-emulator",
  "retrobox-library",
  "retrobox-platform",
+ "retrobox-save",
  "retrobox-sync",
 ]
 
@@ -4897,6 +4898,7 @@ dependencies = [
  "retrobox-emulator",
  "retrobox-library",
  "retrobox-platform",
+ "retrobox-save",
  "retrobox-sync",
  "retrobox-ui",
  "retrobox-video",
@@ -4912,6 +4914,7 @@ name = "retrobox-save"
 version = "0.1.0"
 dependencies = [
  "retrobox-domain",
+ "retrobox-sync",
 ]
 
 [[package]]

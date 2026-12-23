@@ -33,23 +33,12 @@ pub fn recent_save_counts(
     engine: &Arc<Mutex<Engine>>,
     entries: &[library::GameEntry],
 ) -> std::collections::HashMap<String, (i32, bool)> {
-    let mut counts = std::collections::HashMap::new();
-    for entry in entries.iter().take(8) {
-        let mut count = 0;
-        let mut has_auto = false;
-        for slot in [0u32, 1, 2, AUTO_SLOT] {
-            // 用存在性探测（stat）而不是 load_local（读文件 + SHA-256 校验）：
-            // 每次 refresh 对 recent 8 个游戏 × 4 槽位全量读取大存档曾是
-            // 搜索/导航固定 ~265ms 成本的主要来源（2026-12-24 实测）。
-            let exists = engine.lock().unwrap().has_local(&entry.id, slot);
-            if exists {
-                count += 1;
-                has_auto |= slot == AUTO_SLOT;
-            }
-        }
-        counts.insert(entry.id.clone(), (count, has_auto));
-    }
-    counts
+    // 底层通过 `has_local`（只 stat 文件）探测槽位，避免读文件与 SHA-256 校验开销。
+    let guard = engine.lock().unwrap();
+    retrobox_save::collect_save_counts(&guard, entries.iter().take(8).map(|e| e.id.as_str()))
+        .into_iter()
+        .map(|(id, avail)| (id, (avail.count, avail.has_auto)))
+        .collect()
 }
 
 pub const GRID_WINDOW_ROWS: usize = 14;

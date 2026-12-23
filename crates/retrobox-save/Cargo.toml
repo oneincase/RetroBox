@@ -5,6 +5,6 @@ edition = "2021"
 license = "GPL-3.0"
 
 [dependencies]
-# 依赖方向锚定：存档管理允许依赖领域层。
-# 存档工件类型当前在 retrobox-domain::save（SaveArtifact / AUTO_SLOT）。
+# 依赖方向锚定：存档管理允许依赖领域层与同步引擎抽象（ARC-001）。
 retrobox-domain = { path = "../retrobox-domain" }
+retrobox-sync = { path = "../retrobox-sync" }

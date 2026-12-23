@@ -82,12 +82,14 @@ pub struct Session {
 }
 
 fn restore(rt: &Runtime, state: SaveArtifact) -> Result<(), &'static str> {
-    if rt.active_game_id.as_ref() != Some(&state.game_id)
-        || state.platform != rt.platform
-        || (state.core_id != "libretro-core" && Some(state.core_id.as_str()) != rt.identity().as_deref())
-    {
-        return Err("incompatible");
-    }
+    let expected_game = rt.active_game_id.as_deref().unwrap_or("");
+    let identity = rt.identity();
+    retrobox_save::validate_state_compatibility(
+        &state,
+        expected_game,
+        &rt.platform,
+        identity.as_deref(),
+    )?;
     rt.load_state(&state.bytes).map_err(|_| "incompatible")?;
     rt.audio.flush();
     Ok(())
@@ -101,14 +103,10 @@ pub enum LaunchSource {
 fn restore_remote(
     remote: &runtime::core_process::Remote,
     id: &str,
+    platform: &str,
     state: &SaveArtifact,
 ) -> Result<(), &'static str> {
-    if state.game_id != id
-        || state.platform != "nds"
-        || (state.core_id != "libretro-core" && state.core_id != remote.identity)
-    {
-        return Err("incompatible");
-    }
+    retrobox_save::validate_state_compatibility(state, id, platform, Some(&remote.identity))?;
     remote
         .restore(Some(&state.bytes))
         .map_err(|_| "incompatible")
@@ -216,18 +214,11 @@ impl Session {
                         }
                     }
                 };
-                let state = if slot < 0 {
-                    None
-                } else {
-                    engine
-                        .lock()
-                        .unwrap()
-                        .load_local(&entry.id, slot as u32)
-                        .map_err(|_| "Cannot read save / 无法读取存档")?
-                };
-                if (0..3).contains(&slot) && state.is_none() {
-                    return Err("Empty slot / 此槽位暂无存档".to_owned());
-                }
+                let state = retrobox_save::probe_launch_slot(
+                    &engine.lock().unwrap(),
+                    &entry.id,
+                    slot,
+                )?;
                 if platforms::profile_for(&entry.platform).is_some_and(|p| p.needs_bios)
                     && !bootable
                 {
@@ -247,7 +238,9 @@ impl Session {
                         &entry.platform,
                     )
                     .map_err(|e| format!("{display} 核心启动失败：{e}"))?;
-                    let restored = state.as_ref().map(|s| restore_remote(&core, &entry.id, s));
+                    let restored = state
+                        .as_ref()
+                        .map(|s| restore_remote(&core, &entry.id, &entry.platform, s));
                     Some((Arc::new(core), restored))
                 } else {
                     None
@@ -349,29 +342,19 @@ impl Session {
             return;
         };
         let remote = runtime.remote.clone();
-        let slot = if auto {
-            AUTO_SLOT
-        } else {
-            ui.get_slot() as u32
-        };
+        let platform = runtime.platform.clone();
+        let slot = retrobox_save::resolve_slot(auto, ui.get_slot());
         let engine = self.engine.clone();
         ui.set_busy(true);
         self.io.run(
             move || {
-                engine
-                    .lock()
-                    .unwrap()
-                    .load_local(&id, slot)
-                    .map_err(|_| "invalid")
-                    .and_then(|s| s.ok_or("empty"))
-                    .and_then(|state| {
-                        if let Some(core) = remote {
-                            restore_remote(&core, &id, &state)?;
-                            Ok(None)
-                        } else {
-                            Ok(Some(state))
-                        }
-                    })
+                let state = retrobox_save::load_local_slot(&engine.lock().unwrap(), &id, slot)?;
+                if let Some(core) = remote {
+                    restore_remote(&core, &id, &platform, &state)?;
+                    Ok(None)
+                } else {
+                    Ok(Some(state))
+                }
             },
             move |ui, rt, result| {
                 ui.set_busy(false);
@@ -399,11 +382,7 @@ impl Session {
             }
             return;
         }
-        let slot = if exit {
-            AUTO_SLOT
-        } else {
-            ui.get_slot() as u32
-        };
+        let slot = retrobox_save::resolve_slot(exit, ui.get_slot());
         let failure = if exit { "exit-error" } else { "save-error" };
         let (Some(id), Some(core)) = (rt.active_game_id.clone(), rt.identity()) else {
             ui.set_state_message(failure.into());
@@ -423,8 +402,15 @@ impl Session {
                 let Some(bytes) = local.or_else(|| remote?.save().ok()) else {
                     return false;
                 };
-                let artifact = SaveArtifact::new(&id, &platform, &core, slot, bytes);
-                engine.lock().unwrap().save_local(&artifact).is_ok()
+                retrobox_save::save_local_slot(
+                    &engine.lock().unwrap(),
+                    &id,
+                    &platform,
+                    &core,
+                    slot,
+                    bytes,
+                )
+                .is_ok()
             },
             move |ui, runtime, saved| {
                 ui.set_busy(false);

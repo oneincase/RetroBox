@@ -124,13 +124,14 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
   2. `app.slint`（1,363 → 789 行）保持 `AppWindow` 全部公开属性/回调签名与键盘/手柄焦点引擎不变。
 - **验收**：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet` 136 通过 / 0 失败 / 38 忽略（`ui_tests` 24 项全绿）。
 
-### Phase 3：落位 `retrobox-save` 与清除 `prototype/src/` 垫片
+### Phase 3：落位 `retrobox-save` 与清除 `prototype/src/` 垫片（进行中：Phase 3a 已完成 — v0.5.91）
 
-- **改动**：
-  1. 实装 `crates/retrobox-save`：将槽位编号约定、即时存档封装/元数据读写、与 `SyncEngine` 的桥接（当前分散在 `ui_io.rs` 和 `main.rs` 的 `AppSession::save/load`）迁入 `retrobox-save`。
+- **已完成（Phase 3a）**：
+  1. 实装 `crates/retrobox-save`（`slots.rs` 槽位策略/统计与 `manager.rs` 读/写档与兼容性校验），接入 `retrobox-app` 与 `prototype/src/{ui_io,view_model}.rs`（4 项单测通过）。
+- **待完成改动（Phase 3b）**：
   2. 把 `prototype/src/platforms.rs` 的 `resolve_core_path` 统一收编到 `retrobox-platform` / `retrobox-app`（单一开发目录锚点）。
   3. 修改 `prototype/tests/{emulator,library,platform,ui}/*.rs`，移除 `#[path = "../../src/..."]` 垫片引用，改为直接 `use retrobox_*::...`。
-  4. 删除 `prototype/src/` 中已无外部引用的 15 个转发垫片文件。
+  4. 删除 `prototype/src/` 中已无外部引用的 15 个转发垫片文件及失效 `emulator.rs` 演示存根。
 - **验收**：`cargo test --workspace` 全绿，垫片相关的 `unused import` 警告归零。
 
 ### Phase 4：大模块内部切分与死代码清偿

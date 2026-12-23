@@ -1,5 +1,18 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.91 结构优化 Phase 3a：落位 crates/retrobox-save 存档管理服务（2026-12-24）
+
+- 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)
+  Phase 3 实装 `crates/retrobox-save`，消除原先空占位 crate 并将散落在
+  `prototype/src/{ui_io,view_model}.rs` 的槽位语义与读/写档前置逻辑收归领域服务：
+  - `crates/retrobox-save/src/slots.rs`：`MANUAL_SLOTS`/`ALL_SLOTS`、`SaveAvailability`、
+    `is_manual_slot`、`resolve_slot`、`probe_game_saves` 与 `collect_save_counts`。
+  - `crates/retrobox-save/src/manager.rs`：`validate_state_compatibility`（统一本地与独立子进程核心的 game/platform/core 兼容性校验）、`probe_launch_slot`、`load_local_slot` 与 `save_local_slot`。
+  - `crates/retrobox-app/Cargo.toml`、`prototype/Cargo.toml` 与
+    `prototype/src/{ui_io,view_model}.rs` 接入 `retrobox-save`。
+- 验证：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet`
+  140 通过 / 0 失败 / 38 忽略（含 `retrobox-save` 4 项新增单测）。
+
 ## v0.5.90 结构优化 Phase 2：拆分 crates/retrobox-ui/ui/app.slint（2026-12-24）
 
 - 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)

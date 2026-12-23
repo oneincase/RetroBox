@@ -1,7 +1,12 @@
-//! RetroBox 存档管理：槽位策略、即时存档/电池存档（SRAM）读写与存档迁移。
-//!
-//! 当前状态（阶段 B 占位）：存档工件领域类型在 `retrobox-domain::save`，
-//! 本地/远端工件存储位于同步引擎的 provider（`retrobox-sync`，后续提交迁入）。
-//! 待 `retrobox-emulator` 拆分出核心生命周期后，槽位管理与 SRAM 电池存档
-//! （retro_get_memory）逻辑将落位到本 crate 的 `manager.rs`、`slots.rs`、
-//! `battery.rs` 与 `migration.rs`。
+//! 存档管理服务：槽位策略、存在性统计、读档兼容性校验与本地持久化。
+
+pub mod manager;
+pub mod slots;
+
+pub use manager::{
+    load_local_slot, probe_launch_slot, save_local_slot, validate_state_compatibility,
+};
+pub use slots::{
+    ALL_SLOTS, MANUAL_SLOTS, SaveAvailability, collect_save_counts, is_manual_slot,
+    probe_game_saves, resolve_slot,
+};
