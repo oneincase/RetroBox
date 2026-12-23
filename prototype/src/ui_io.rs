@@ -232,12 +232,20 @@ impl Session {
                 {
                     return Err("请在设置中配置 BIOS / Configure BIOS in Settings".into());
                 }
-                let remote = if cfg!(unix) && entry.platform == "nds" {
+                let remote = if cfg!(unix)
+                    && matches!(entry.platform.as_str(), "nds" | "dreamcast")
+                {
                     let exe = env::current_exe().map_err(|e| e.to_string())?;
                     #[cfg(test)]
                     let exe = env::var_os("RETROBOX_TEST_BINARY").map(PathBuf::from).unwrap_or(exe);
-                    let core = runtime::core_process::Remote::start(&exe, &entry.path, &bios)
-                        .map_err(|e| format!("NDS 核心启动失败：{e}"))?;
+                    let display = platforms::display_for(&entry.platform);
+                    let core = runtime::core_process::Remote::start(
+                        &exe,
+                        &entry.path,
+                        &bios,
+                        &entry.platform,
+                    )
+                    .map_err(|e| format!("{display} 核心启动失败：{e}"))?;
                     let restored = state.as_ref().map(|s| restore_remote(&core, &entry.id, s));
                     Some((Arc::new(core), restored))
                 } else {

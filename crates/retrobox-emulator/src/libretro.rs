@@ -931,6 +931,8 @@ pub struct LibretroCore {
     need_fullpath: bool,
     av_info: Option<AvInfo>,
     set_controller_port: Option<SetControllerPortDeviceFn>,
+    init: InitFn,
+    java_started: bool,
 }
 
 // 阶段 4：`LibretroCore` 会被移入后台模拟线程（`sim_thread.rs`）。
@@ -1060,6 +1062,8 @@ impl LibretroCore {
             load_game,
             get_av_info,
             set_controller_port,
+            init,
+            java_started: false,
             rom: Vec::new(),
             rom_path: CString::new(format!("legal-rom.{fallback_extension}")).unwrap(),
             game_loaded: false,
@@ -1114,6 +1118,16 @@ impl LibretroCore {
         if self.game_loaded {
             self.unload_rom();
         }
+        // FreeJ2ME 的 retro_unload_game 只 kill 掉 java 子进程，管道与
+        // booted/frameRequested 等全局状态残留；二次 retro_load_game 仍向
+        // 已死的旧管道写数据 → java 端收不到游戏 → 黑屏 + 静默死亡
+        // （2026-12-23 实测）。换游戏时 deinit → init 重建 java 进程与管道。
+        if self.profile_id == "java" && self.java_started {
+            (self.deinit)();
+            (self.init)();
+            self.java_started = false;
+        }
+        self.java_started = true;
         // 缓存核心重新装卡时恢复本平台的全局回调状态和注册默认值。
         let mut current = CURRENT_PROFILE.lock().unwrap();
         if *current != self.profile_id {

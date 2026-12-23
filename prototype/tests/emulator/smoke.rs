@@ -139,7 +139,13 @@ fn nds_process_switch() {
     let b = PathBuf::from(env::var_os("RETROBOX_NDS_SECOND").unwrap());
     assert_ne!(a, b);
     let start = |rom: &PathBuf| {
-        Remote::start(env!("CARGO_BIN_EXE_retrobox-prototype").as_ref(), rom, &bios).unwrap()
+        Remote::start(
+            env!("CARGO_BIN_EXE_retrobox-prototype").as_ref(),
+            rom,
+            &bios,
+            "nds",
+        )
+        .unwrap()
     };
     let play = |core: &Remote| {
         let mut audio = false;

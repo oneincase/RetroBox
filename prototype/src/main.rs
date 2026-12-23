@@ -495,7 +495,7 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(unix)]
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(runtime::core_process::FLAG)) {
         if let Err(error) = runtime::core_process::worker() {
-            eprintln!("NDS worker: {error}");
+            eprintln!("core worker: {error}");
             std::process::exit(1);
         }
         return Ok(());
@@ -545,7 +545,7 @@ fn main() -> Result<(), slint::PlatformError> {
             );
             continue;
         }
-        if (cfg!(unix) && profile.id == "nds") || profile.id == "psp" {
+        if (cfg!(unix) && matches!(profile.id, "nds" | "dreamcast")) || profile.id == "psp" {
             isolated_boot = Some(PathBuf::from(rom_path));
             break;
         }

@@ -60,7 +60,7 @@ pub struct Remote {
 
 impl Remote {
     #[cfg(unix)]
-    pub fn start(exe: &Path, rom: &Path, bios: &Path) -> io::Result<Self> {
+    pub fn start(exe: &Path, rom: &Path, bios: &Path, platform: &str) -> io::Result<Self> {
         use std::{
             os::fd::OwnedFd,
             process::{Command, Stdio},
@@ -72,6 +72,7 @@ impl Remote {
             .arg(FLAG)
             .arg(rom)
             .arg(bios)
+            .arg(platform)
             .stdin(Stdio::from(OwnedFd::from(client)))
             .spawn()?;
         let mut remote = Self {
@@ -176,7 +177,11 @@ pub fn worker() -> io::Result<()> {
     let rom = args.next().ok_or_else(invalid)?;
     crate::libretro::set_system_directory(args.next().ok_or_else(invalid)?)
         .map_err(io::Error::other)?;
-    let profile = platforms::profile_for("nds").unwrap();
+    // 一次装卡一个进程适用于任何「卸载/重载不安全」的核心（melonDS、
+    // Flycast 等）；平台 id 由前端随启动参数传入。
+    let platform = args.next().ok_or_else(invalid)?;
+    let platform = platform.to_string_lossy().into_owned();
+    let profile = platforms::profile_for(&platform).ok_or_else(invalid)?;
     // 开发目录锚点：本 crate 位于 workspace 的 crates/ 下，向上两级回到
     // 仓库根再进 platforms/macos（平台资源目录，阶段 E 自 prototype/macos
     // 迁入）；打包运行走上面的 Resources 分支，不依赖此回退。

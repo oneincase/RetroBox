@@ -586,6 +586,10 @@ pub const PROFILES: &[PlatformProfile] = &[
         expected_fps: (55.0, 62.0),
         needs_bios: true,
         touch: false,
+        // Flycast（C++）卸载/重载时全局状态不一致，进程内换游戏会以异常
+        // 穿透 abort 整个 App（2026-12-23 实测）。桌面端与 NDS 同走
+        // --retrobox-core-worker 独立进程：一次装卡一个进程，退出即回收，
+        // 换游戏等于全新进程，进程内卸载路径不再触达（parked 保持 false）。
         parked_unload: false,
         validator: valid_dreamcast_rom,
     },
