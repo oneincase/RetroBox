@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.50 3DS 存档恢复 MoltenVK 崩溃修复（2026-12-23）
+
+- 现象：3DS 游戏读取即时存档时整进程 SIGSEGV，两份崩溃报告（macOS DiagnosticReports）同栈：`retro_unserialize` → `System::LoadStateBuffer` → `System::serialize`（Shutdown+Init 重建）→ `RendererVulkan::BuildPipelines` → `vkCreateGraphicsPipelines` → MoltenVK `MVKPipeline::MVKPipeline` 访问 `0x30` 无效地址。
+- 根因：`EmuWindow_LibRetro::ShouldDeferRendererInit` 首次初始化后返回 false，存档恢复的重建走普通 3 参数构造自建 VkInstance（headless 下日志 `Presentation not supported on this platform`），与前端 `vk_create_device` 协商的 device/surface 脱节；普通构造的渲染器在 MoltenVK 上访问失效对象崩溃。
+- 修复（`prototype/scripts/citra-libretro-savestate.patch`，构建脚本补丁链第 4 层）：libretro 下渲染器初始化永远走延迟路径（删除 firstInit）；`vk_create_device` 保存协商 `VkInstance`/`VkPhysicalDevice`；新增 `recreate_vulkan_renderer_if_needed` 用协商对象重建；`retro_unserialize` 成功后调 `context_reset()` 补全渲染器与上下文；`System::serialize` 尾部 `g_renderer->Sync()` 加空指针保护。
+- 验证：核心重建部署成功（`build-citra-vulkan.sh`）；`cargo test --workspace` 113 通过、0 失败、35 忽略；实机 3DS 读档往返验收待用户确认后回填。
+
 ## v0.5.49 Vulkan 共享队列同步（2026-12-23）
 
 - 核心提交与前端回读共用 FIFO 队列锁。回调独立保存图像和同步索引，避免等待队列时反向获取前端锁。回读提交失败自动解锁，确认 fence 完成后才复用回读资源。Citra 实验核心需用新版脚本重建，覆盖调度、呈现与设备空闲等待。
