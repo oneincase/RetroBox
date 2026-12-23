@@ -378,6 +378,7 @@ mod frontend_tests {
     #[test]
     fn set_hw_render_accepts_vulkan_and_rejects_other_contexts() {
         let _guard = globals_guard();
+        seed_core_options(platforms::profile_for("nes").unwrap());
         HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
         use retrobox_video::vulkan_context::{RetroHwRenderCallback, RETRO_HW_CONTEXT_VULKAN};
         let mut cb = RetroHwRenderCallback::default();
@@ -566,5 +567,6 @@ mod frontend_tests {
             .expect("v0 variable recorded in option defs");
         assert_eq!(cache_entry.current_value, "disabled");
         assert_eq!(cache_entry.values.len(), 2);
+        seed_core_options(platforms::profile_for("nes").unwrap());
     }
 }

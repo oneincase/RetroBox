@@ -1,5 +1,27 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.100 通用画质增强抽象层（超分 / 插帧）与 macOS MetalFX / 光流后端落地（2026-12-24）
+
+- **架构设计方案（[`video-enhancement-abstraction-plan-v1.0.md`](./video-enhancement-abstraction-plan-v1.0.md)）**：
+  - 定义覆盖 **macOS / Windows / Linux / iOS / Android / HarmonyOS（鸿蒙 `target_env = "ohos"`）** 的 5 阶段增强管线（源帧去重 → 超分辨率 → 插帧 → 复古显示掩膜 → 呈现调度）、`EnhancementBackend` / `SuperResPass` / `FrameInterpPass` / `PlatformEnhancementHost` 顶层契约、零拷贝与回退双通路，以及六端独立实现蓝图。
+- **顶层抽象层与通用 `wgpu`/CPU 兜底（`crates/retrobox-video/src/enhance/`）**：
+  - 新增 [`caps.rs`](../crates/retrobox-video/src/enhance/caps.rs)、[`options.rs`](../crates/retrobox-video/src/enhance/options.rs)（`EnhanceOptions` 保持 `Copy` 与历史 `display-v1.json` 向后兼容）、[`resource.rs`](../crates/retrobox-video/src/enhance/resource.rs)、[`traits.rs`](../crates/retrobox-video/src/enhance/traits.rs)、[`registry.rs`](../crates/retrobox-video/src/enhance/registry.rs)、[`pipeline.rs`](../crates/retrobox-video/src/enhance/pipeline.rs)（含重复帧 SR 结果复用缓存）、[`cadence.rs`](../crates/retrobox-video/src/enhance/cadence.rs)（O(4096) 抖动网格防漏检指纹去重与 20/24/30/60Hz 相位调度）、[`scene_cut.rs`](../crates/retrobox-video/src/enhance/scene_cut.rs)（16×16 Luma SAD 突变与 `reset_epoch` 历史重置）、[`thermal.rs`](../crates/retrobox-video/src/enhance/thermal.rs)（4 档 20s 滞回热降级）。
+  - 新增 [`portable/`](../crates/retrobox-video/src/enhance/portable/mod.rs)（[`enhance.wgsl`](../crates/retrobox-video/src/enhance/portable/enhance.wgsl) 2D 像素边缘超分 / EASU-RCAS 空间超分 / 双向块匹配 MCFI 插帧 + [`cpu.rs`](../crates/retrobox-video/src/enhance/portable/cpu.rs) CPU 兜底）；[`graphics.rs`](../crates/retrobox-video/src/graphics.rs) 新增 `EnhanceJob` / `EnhanceOutput`、`apply_retro_mask_in_place`（Stage 3 复古掩膜后置）及 `spawn_enhance_worker` 独立后台增强线程。
+- **macOS 原生后端实现（[`macos/mod.rs`](../crates/retrobox-video/src/enhance/macos/mod.rs) / [`apple_bridge.m`](../crates/retrobox-video/src/enhance/macos/apple_bridge.m) / [`build.rs`](../crates/retrobox-video/build.rs)）**：
+  - `MetalFX.framework` 通过 `dlopen` + `NSClassFromString` 动态弱加载并加 `@available` 守卫，支持 `MTLFXSpatialScaler`（私有存储工作纹理 + RCAS 锐化后处理）与 `MTLFXFrameInterpolatorDescriptor` 能力探测，不可用或 2D 像素模式时自动切换 Metal Compute `pixel_art_sr` / `easu_spatial_sr`。
+  - 实现 Metal Compute 双向光流插帧（`mcfi_optical_flow`，含 NDS/3DS `DualScreen` 分屏 `split_y_px` 防越界钳位与双缓冲异步帧上传）。
+  - `MacosEnhancementHost` 通过 CoreGraphics 探测主屏最大刷新率（支持 ProMotion 120Hz）及 `NSProcessInfo` 热状态 / 低电量模式。
+- **模拟器时序与 UI 链路集成（[`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs) / [`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`crates/retrobox-app/src/graphics.rs`](../crates/retrobox-app/src/graphics.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`gfx_overlay.slint`](../crates/retrobox-ui/ui/pages/gfx_overlay.slint)）**：
+  - `SimFrame` 与 `FrameMeta` 传递 `frame_seq`、`pts_ns`、`speed_multiplier` 与 `reset_epoch`（覆盖本地及独立进程核心读档/重启/切碟重置）；`AudioOutput` 与核心步进保持原生频率不变。
+  - `Display` 接入 `spawn_enhance_worker` 与时间节拍插帧队列，并在高刷插帧激活时动态将主循环 Slint 定时器切至 `8ms`；`GfxOverlay` 扩展「超分辨率 / 锐化增强 / 流畅插帧」三项控制（非 PSP 13 行、PSP 16 行）及 `gfx-info` 增强状态徽章。
+- **测试隔离修复（[`libretro/mod.rs`](../crates/retrobox-emulator/src/libretro/mod.rs)）**：
+  - 合并验证时发现 `set_variables_v0_registers_defaults_and_preserves_3ds_seeds` 未在末尾还原全局 `ACTIVE_PLATFORM`，导致并发测试 `set_hw_render_accepts_vulkan_and_rejects_other_contexts` 偶发落入 `3ds` 分支失败；补充首尾重置 `nes` 上下文后全工作区并行稳定通过。
+- **待续**：Windows / Linux / iOS / Android / HarmonyOS 平台独立后端实现、通路 A 原生表面零拷贝 Underlay 呈现、桌面实机长跑及主观画质/高刷流畅度验收。
+- 验证：
+  - `python3 prototype/scripts/check-docs.py`：21 份 Markdown 0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 cargo test --workspace --quiet`：**157 通过 / 0 失败 / 38 忽略**（新增抽象层/wgpu/macOS MetalFX 单测 5 项、`Display` 调度单测 2 项、`ui_tests` 增强面板回归 1 项；保留全部 38 项 `ignored` 测试；尚待真机交互游玩复测）。
+
 ## v0.5.99 3DS 启动着色器缓存卡顿根治与大体积存档 IPC 超时放宽（2026-12-24）
 
 - **Citra V0 环境变量与磁盘 Pipeline Cache 启动冻结修复（[`ffi.rs`](../crates/retrobox-emulator/src/libretro/ffi.rs) / [`env.rs`](../crates/retrobox-emulator/src/libretro/env.rs) / [`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs)）**：

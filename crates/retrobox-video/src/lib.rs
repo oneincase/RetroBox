@@ -8,6 +8,7 @@
 //! （`vulkan_platform` 原计划放 retrobox-platform，因与前端生命周期强耦合
 //! 先留在本 crate，见 docs/kickoff-status-v1.0.md v0.5.20）。
 
+pub mod enhance;
 pub mod gl_frontend;
 pub mod graphics;
 pub mod surface;

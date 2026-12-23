@@ -4,9 +4,17 @@
 //! GPU/CPU worker 与其测试）已迁至 `retrobox_video::graphics`；本文件只保留
 //! Slint 属性发布、画面设置面板回调与 UI 线程纪律下的每 tick 更新。
 
-use retrobox_video::graphics::{self, Job, Options, Output, Picture, Profiles};
+use retrobox_video::enhance::{
+    content_class_for_platform, EnhanceTier, EnhancementTelemetry, FrameGenMode, FrameMeta,
+    SuperResMode,
+};
+use retrobox_video::graphics::{
+    self, EnhanceJob, EnhanceOutput, Options, Picture, Profiles,
+};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use std::collections::VecDeque;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use ui_io::UiIo;
 
 /// RGBA → Slint 图像（应用层转换；运行时已改交 `retrobox_video::VideoFrame`，
@@ -19,15 +27,32 @@ fn image_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Image {
 use super::*;
 
 pub struct Display {
-    tx:mpsc::SyncSender<Job>,rx:mpsc::Receiver<Output>,
-    profiles:Profiles, draft:Profiles, scope:String,
-    current:String,last:Option<Picture>, sample:Picture,
-    params:[u32;8],generation:u64,dirty:bool,fallback:bool,
-    path:PathBuf, io:Option<UiIo>,
+    tx: mpsc::SyncSender<EnhanceJob>,
+    rx: mpsc::Receiver<EnhanceOutput>,
+    profiles: Profiles,
+    draft: Profiles,
+    scope: String,
+    current: String,
+    last: Option<Picture>,
+    last_meta: Option<FrameMeta>,
+    sample: Picture,
+    params: [u32; 8],
+    generation: u64,
+    dirty: bool,
+    fallback: bool,
+    path: PathBuf,
+    io: Option<UiIo>,
     /// 已应用的最大结果代（丢弃过期帧）；processed 为最近一次处理输出。
-    applied:u64, processed:Option<(Arc<Vec<u8>>,[u32;2],bool)>,
-    shown_original:bool, repaint:bool, hint:bool,
-    last_area:[u32;2], lang:bool, dirty_labels:bool,
+    applied: u64,
+    processed: Option<(Arc<Vec<u8>>, [u32; 2], bool)>,
+    paced_queue: VecDeque<(Instant, Arc<Vec<u8>>, [u32; 2], bool)>,
+    telemetry: Option<EnhancementTelemetry>,
+    shown_original: bool,
+    repaint: bool,
+    hint: bool,
+    last_area: [u32; 2],
+    lang: bool,
+    dirty_labels: bool,
 }
 
 fn game_key(rt:&Runtime)->String{
@@ -44,8 +69,42 @@ fn psp_surface(src: [u32; 2], dst: [u32; 2], density: f32) -> [u32; 2] {
 
 impl Display{
     fn new()->Self{
-        let (tx,rx)=graphics::spawn_worker();
-        Self{tx,rx,profiles:Profiles::default(),draft:Profiles::default(),scope:"*".into(),current:String::new(),last:None,sample:graphics::test_card(),params:[0;8],generation:0,dirty:true,fallback:false,path:PathBuf::new(),io:None,applied:0,processed:None,shown_original:false,repaint:true,hint:false,last_area:[0,0],lang:false,dirty_labels:true}
+        let (tx,rx)=graphics::spawn_enhance_worker();
+        Self{
+            tx,
+            rx,
+            profiles:Profiles::default(),
+            draft:Profiles::default(),
+            scope:"*".into(),
+            current:String::new(),
+            last:None,
+            last_meta:None,
+            sample:graphics::test_card(),
+            params:[0;8],
+            generation:0,
+            dirty:true,
+            fallback:false,
+            path:PathBuf::new(),
+            io:None,
+            applied:0,
+            processed:None,
+            paced_queue:VecDeque::new(),
+            telemetry:None,
+            shown_original:false,
+            repaint:true,
+            hint:false,
+            last_area:[0,0],
+            lang:false,
+            dirty_labels:true,
+        }
+    }
+
+    pub(crate) fn wants_high_refresh_tick(&self) -> bool {
+        self.telemetry.as_ref().is_some_and(|t| {
+            t.effective_fg != FrameGenMode::Off
+                && t.display_max_hz >= 90.0
+                && t.interp_factor >= 2
+        })
     }
     fn platform<'a>(&'a self,rt:&'a Runtime)->&'a str{
         if self.scope.starts_with("game/"){&rt.platform}else{&self.scope}
@@ -62,6 +121,26 @@ impl Display{
             let index = o.internal.saturating_sub(1) as usize % cap.labels.len();
             cap.labels[index].to_owned()
         });
+        let sr_label = match (o.enhance.super_res, en) {
+            (SuperResMode::Auto, true) => "Auto",
+            (SuperResMode::Auto, false) => "智能自动",
+            (SuperResMode::Off, true) => "Off",
+            (SuperResMode::Off, false) => "关闭",
+            (SuperResMode::PixelArt, true) => "Pixel Art",
+            (SuperResMode::PixelArt, false) => "像素边缘",
+            (SuperResMode::Spatial, true) => "Spatial SR",
+            (SuperResMode::Spatial, false) => "空间超分",
+            (SuperResMode::Quality, true) => "Quality SR",
+            (SuperResMode::Quality, false) => "高画质超分",
+        };
+        let fg_label = match (o.enhance.frame_gen, en) {
+            (FrameGenMode::Off, true) => "Off",
+            (FrameGenMode::Off, false) => "关闭",
+            (FrameGenMode::Fixed2x, true) => "2× Interp",
+            (FrameGenMode::Fixed2x, false) => "2× 插帧",
+            (FrameGenMode::MatchDisplayHz, true) => "Auto Hz",
+            (FrameGenMode::MatchDisplayHz, false) => "匹配高刷",
+        };
         let mut values:Vec<String>=vec![scope.into(),presets[o.preset()].into(),ratio[o.aspect as usize].into(),
             match o.zoom{0=>if en{"Fit"}else{"适应窗口"}.into(),1=>if en{"Integer"}else{"自动整数"}.into(),n=>format!("{}×",n-1)},
             match (o.linear,en){(true,true)=>"Bilinear",(true,false)=>"双线性",(false,true)=>"Nearest",_=>"最近邻"}.into(),
@@ -74,6 +153,9 @@ impl Display{
                 };
                 format!("{label} · {kind}")
             } else if en { "Unsupported by core".to_owned() } else { "核心未提供".to_owned() },
+            sr_label.into(),
+            format!("{}%", o.enhance.sharpness),
+            fg_label.into(),
             match (self.draft.entries.contains_key(&self.scope),en){(true,true)=>"Reset",(true,false)=>"重置此层",(false,true)=>"Default",_=>"已继承默认"}.into()];
         if p == "psp" {
             use retrobox_emulator::libretro::{PSP_AF, PSP_MSAA, PSP_UPSCALE};
@@ -100,9 +182,9 @@ impl Display{
                 self.scope=scopes[(i as i32+d).rem_euclid(scopes.len() as i32) as usize].clone();
             }
             9=>{self.draft.entries.remove(&self.scope);}
-            1..=8 | 13..=15=>{
+            1..=8 | 13..=18=>{
                 let p=self.platform(rt).to_owned();
-                if row >= 13 && p != "psp" { return; }
+                if (13..=15).contains(&row) && p != "psp" { return; }
                 if p=="nds" && matches!(row,2|7){return;}
                 if row == 8 && retrobox_emulator::libretro::internal_resolution_option(&p).is_none() { return; }
                 let mut o=self.draft.effective(&self.scope,&p);
@@ -140,26 +222,43 @@ impl Display{
         self.generation += 1;
         self.applied = self.generation;
         self.processed = None;
+        self.paced_queue.clear();
+        self.telemetry = None;
         self.fallback = false;
     }
 
-    fn accept_output(&mut self, out: Output) {
+    fn accept_output(&mut self, out: EnhanceOutput) {
         if out.job.generation <= self.applied { return; }
-        let Some(pixels) = out.pixels else { return };
+        if out.frames.is_empty() { return; }
         self.applied = out.job.generation;
         self.fallback = !out.gpu;
-        let [_,_,dw,dh,_,_,linear,_] = out.job.params;
-        self.processed = Some((Arc::new(pixels),[dw,dh],linear != 0));
+        let [_,_,_,_,_,_,linear,_] = out.job.params;
+        let linear = linear != 0;
+        self.paced_queue.clear();
+
+        let first = &out.frames[0];
+        self.processed = Some((Arc::clone(&first.rgba),[first.width,first.height],linear));
+        if out.frames.len() > 1 {
+            let interval = Duration::from_secs_f64(1.0 / f64::from(out.telemetry.source_fps.max(15.0)));
+            let now = Instant::now();
+            let base_alpha = first.alpha;
+            for frame in &out.frames[1..] {
+                let delay = interval.mul_f32((frame.alpha - base_alpha).clamp(0.0, 1.0));
+                self.paced_queue.push_back((now + delay, Arc::clone(&frame.rgba), [frame.width, frame.height], linear));
+            }
+        }
+        self.telemetry = Some(out.telemetry);
         self.repaint = true;
     }
 
-    /// 计算几何并发送处理任务；无滤镜且 1:1 时直接走零处理基线路径。
+    /// 计算几何并发送处理任务；无滤镜且无增强且 1:1 时直接走零处理基线路径。
     fn send(&mut self,ui:&AppWindow,rt:&Runtime){
         let Some((data,w,h)) = self.last.clone() else { return };
         let nds = rt.platform == "nds";
         let scope = self.render_scope(rt);
         let platform = if rt.has_game() { rt.platform.as_str() } else { self.platform(rt) };
         let o = self.draft.effective(&scope,platform).normalize(nds);
+        let content_class = content_class_for_platform(platform, w, h);
         let area = [(ui.get_canvas_w().max(1.)) as u32,(ui.get_canvas_h().max(1.)) as u32];
         let dst = graphics::viewport([w,h],area,o,rt.display_aspect);
         // 固定倍率放不下时提示实际倍率（计划 §1）；scale 按高度折算，与 viewport 同式
@@ -169,7 +268,7 @@ impl Display{
         let surface = if rt.platform == "psp" && rt.has_game() {
             psp_surface([w,h], dst, ui.window().scale_factor())
         } else { dst };
-        if o.effect==0 && o.crop==0 && surface==[w,h] {
+        if o.effect==0 && o.crop==0 && surface==[w,h] && o.enhance.frame_gen == FrameGenMode::Off {
             // 无滤镜基线：跳过处理线程，源帧直接交由 Slint 缩放
             self.invalidate_output();
             self.processed = Some((data,[w,h],o.linear));
@@ -179,7 +278,26 @@ impl Display{
         self.generation += 1;
         let mut params = self.params;
         params[2..4].copy_from_slice(&surface);
-        let job = Job{data,params,generation:self.generation};
+        let meta = self.last_meta.clone().unwrap_or_else(|| FrameMeta {
+            frame_seq: self.generation,
+            reset_epoch: rt.current_reset_epoch(),
+            pts_ns: self.generation * 16_666_667,
+            nominal_fps: rt.core_fps().unwrap_or(60.0) as f32,
+            speed_multiplier: rt.speed(),
+            content_class,
+            aspect_ratio: rt.display_aspect,
+            crop_px: o.crop,
+            aux_depth: None,
+            aux_motion_vectors: None,
+        });
+        let job = EnhanceJob {
+            data,
+            meta,
+            params,
+            enhance: o.enhance,
+            bypass_enhance: ui.get_gfx_original(),
+            generation: self.generation,
+        };
         if self.tx.try_send(job).is_err() {
             // 处理线程忙：保留 dirty，下一帧重发（过载丢帧，符合计划 §4.1.4）
             self.dirty = true;
@@ -187,7 +305,7 @@ impl Display{
         }
     }
 
-    /// 顶部信息行：实际核心输出、逻辑显示倍率和 PSP 后端。
+    /// 顶部信息行：实际核心输出、逻辑显示倍率、PSP 后端及激活的超分/插帧遥测。
     fn refresh_info(&mut self,ui:&AppWindow,rt:&Runtime){
         let [w,h,_,dh,effect,_,_,_] = self.params;
         if w == 0 { return; }
@@ -209,20 +327,50 @@ impl Display{
             else if retrobox_emulator::libretro::hw_render_requested() { "Vulkan · " }
             else if en { "Software (1×) · " } else { "软件 (1×) · " }
         } else { "" };
-        let info = if en {
-            format!("{backend}Source {w}×{h} · Display {mult_s}{hint}{back}")
+        let enh_badge = if let Some(t) = &self.telemetry {
+            let sr = match t.active_sr_backend {
+                "apple.metalfx" => "MetalFX",
+                "apple.metal_pixel_art" => "Metal PixelArt",
+                "apple.metal_easu" => "Metal EASU",
+                "portable.wgpu" => "wgpu SR",
+                "portable.cpu" => "CPU SR",
+                _ => "",
+            };
+            let fg = if t.effective_fg != FrameGenMode::Off && t.interp_factor >= 2 {
+                format!(" · {}×FG ({:.0}Hz)", t.interp_factor, t.display_max_hz)
+            } else {
+                String::new()
+            };
+            let thermal = if t.thermal_tier != EnhanceTier::Full {
+                if en { " · Thermal Adapt" } else { " · 热控降档" }
+            } else {
+                ""
+            };
+            if sr.is_empty() && fg.is_empty() {
+                String::new()
+            } else if sr.is_empty() {
+                format!("{fg}{thermal}")
+            } else {
+                format!(" · {sr}{fg}{thermal}")
+            }
         } else {
-            format!("{backend}源 {w}×{h} · 显示 {mult_s}{hint}{back}")
+            String::new()
+        };
+        let info = if en {
+            format!("{backend}Source {w}×{h} · Display {mult_s}{enh_badge}{hint}{back}")
+        } else {
+            format!("{backend}源 {w}×{h} · 显示 {mult_s}{enh_badge}{hint}{back}")
         };
         if ui.get_gfx_info().as_str() != info { ui.set_gfx_info(info.into()); }
     }
 
-    /// 每个计时器 tick（UI 线程）调用：取走新帧、轮询处理结果、刷新界面属性。
+    /// 每个计时器 tick（UI 线程）调用：取走新帧、轮询处理结果、投递到期插帧并刷新界面属性。
     /// 只做属性写入与队列出队，处理在线程完成（UI 线程纪律）。
     pub fn update(&mut self,ui:&AppWindow,rt:&mut Runtime){
         if !rt.has_game() && !self.current.is_empty() {
             self.current.clear();
             self.last = None;
+            self.last_meta = None;
             self.params = [0; 8];
             self.invalidate_output();
             ui.set_gfx_info("".into());
@@ -235,6 +383,7 @@ impl Display{
                 self.invalidate_output();
             }
             self.last = Some((Arc::new(rgba),w,h));
+            self.last_meta = rt.pending_frame_meta.take();
             self.dirty = true;
         }
         let lang = ui.get_is_english();
@@ -265,6 +414,19 @@ impl Display{
         }
         while let Ok(out) = self.rx.try_recv() {
             self.accept_output(out);
+        }
+        let now = Instant::now();
+        let mut due_frame = None;
+        while let Some((due, _, _, _)) = self.paced_queue.front() {
+            if *due <= now {
+                due_frame = self.paced_queue.pop_front();
+            } else {
+                break;
+            }
+        }
+        if let Some((_, rgba, dst, linear)) = due_frame {
+            self.processed = Some((rgba, dst, linear));
+            self.repaint = true;
         }
         if self.dirty { self.dirty = false; self.send(ui,rt); }
         if ui.get_gfx_open() && self.dirty_labels {
@@ -479,12 +641,19 @@ pub fn bind(ui:&AppWindow,io:&UiIo,runtime:Rc<RefCell<Runtime>>,path:PathBuf)->R
 
 #[cfg(test)]
 pub(crate) fn render_for_test(data:Arc<Vec<u8>>,params:[u32;8])->Option<Vec<u8>>{
-    graphics::cpu_render(&Job{data,params,generation:1})
+    graphics::cpu_render(&graphics::Job{data,params,generation:1})
 }
 
 #[cfg(test)]
-pub(crate) fn job_for_test(data:Arc<Vec<u8>>,params:[u32;8])->Job{
-    Job{data,params,generation:1}
+pub(crate) fn job_for_test(data:Arc<Vec<u8>>,params:[u32;8])->EnhanceJob{
+    EnhanceJob{
+        data,
+        meta:FrameMeta::default(),
+        params,
+        enhance:Default::default(),
+        bypass_enhance:false,
+        generation:1,
+    }
 }
 
 
@@ -500,9 +669,15 @@ fn psp_retina_keeps_native_detail_without_upscaling() {
 #[test]
 fn late_filter_output_cannot_replace_a_new_session_or_native_frame() {
     let mut display = Display::new();
-    let result = |generation| Output {
-        job: Job { generation, ..job_for_test(Arc::new(vec![0; 4]), [1,1,1,1,0,0,0,0]) },
-        pixels: Some(vec![0; 4]),
+    let result = |generation| EnhanceOutput {
+        job: EnhanceJob { generation, ..job_for_test(Arc::new(vec![0; 4]), [1,1,1,1,0,0,0,0]) },
+        frames: vec![retrobox_video::enhance::ScheduledFrame {
+            alpha: 1.0,
+            rgba: Arc::new(vec![0; 4]),
+            width: 1,
+            height: 1,
+        }],
+        telemetry: EnhancementTelemetry::default(),
         gpu: false,
     };
     display.generation = 5;
@@ -511,4 +686,41 @@ fn late_filter_output_cannot_replace_a_new_session_or_native_frame() {
     assert!(display.processed.is_none() && !display.fallback);
     display.accept_output(result(7));
     assert!(display.processed.is_some() && display.fallback);
+}
+
+#[test]
+fn interpolated_frames_schedule_into_pacing_queue_and_trigger_high_refresh() {
+    let mut display = Display::new();
+    let telemetry = EnhancementTelemetry {
+        active_sr_backend: "apple.metalfx",
+        active_fg_backend: "apple.mcfi",
+        effective_sr: SuperResMode::Spatial,
+        effective_fg: FrameGenMode::MatchDisplayHz,
+        source_fps: 60.0,
+        display_max_hz: 120.0,
+        interp_factor: 2,
+        ..Default::default()
+    };
+    display.accept_output(EnhanceOutput {
+        job: EnhanceJob { generation: 1, ..job_for_test(Arc::new(vec![0; 4]), [1,1,2,2,0,0,1,0]) },
+        frames: vec![
+            retrobox_video::enhance::ScheduledFrame {
+                alpha: 0.5,
+                rgba: Arc::new(vec![10; 16]),
+                width: 2,
+                height: 2,
+            },
+            retrobox_video::enhance::ScheduledFrame {
+                alpha: 1.0,
+                rgba: Arc::new(vec![20; 16]),
+                width: 2,
+                height: 2,
+            },
+        ],
+        telemetry,
+        gpu: true,
+    });
+    assert!(display.wants_high_refresh_tick());
+    assert_eq!(display.paced_queue.len(), 1);
+    assert_eq!(display.processed.as_ref().unwrap().0[0], 10);
 }

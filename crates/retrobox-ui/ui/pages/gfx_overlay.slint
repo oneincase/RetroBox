@@ -38,7 +38,7 @@ export component GfxOverlay inherits Rectangle {
     }
     Text {
         x: 220px; y: parent.height - 54px; width: Math.max(140px, parent.width - 670px); overflow: elide; color: Theme.text-secondary; font-size: 14px;
-        text: gfx-values.length == 13
+        text: gfx-values.length == 16
             ? UiText.tx(is-english, "Reopen game for PSP changes", "PSP 画质设置在重新打开游戏后生效")
             : UiText.tx(is-english, "↑ ↓  Select      ← →  Adjust", "↑ ↓  选择项目      ← →  调整参数");
     }
@@ -46,8 +46,9 @@ export component GfxOverlay inherits Rectangle {
         x: parent.width - 432px; width: 412px; y: 20px; height: parent.height - 40px;
         border-radius: 20px; border-width: 1px; border-color: Theme.border-subtle; background: Theme.bg-surface;
         for value[i] in gfx-values : Rectangle {
+            property <int> enh-idx: gfx-values.length == 16 ? i - 12 : i - 9;
             property <string> title: i == gfx-values.length - 1 ? UiText.tx(is-english, "Reset", "恢复继承") :
-                [
+                i < 9 ? [
                     UiText.tx(is-english, "Save to", "应用范围"),
                     UiText.tx(is-english, "Preset", "预设"),
                     UiText.tx(is-english, "Aspect", "画面比例"),
@@ -56,19 +57,25 @@ export component GfxOverlay inherits Rectangle {
                     UiText.tx(is-english, "Shader", "着色器"),
                     UiText.tx(is-english, "Strength", "滤镜强度"),
                     UiText.tx(is-english, "Crop", "裁剪边缘"),
-                    UiText.tx(is-english, "Internal", "内部渲染"),
+                    UiText.tx(is-english, "Internal", "内部渲染")
+                ][i] :
+                (gfx-values.length == 16 && i < 12) ? [
                     UiText.tx(is-english, "Anisotropy", "各向异性过滤"),
                     UiText.tx(is-english, "xBRZ", "纹理放大"),
                     UiText.tx(is-english, "MSAA", "多重采样抗锯齿")
-                ][i];
-            x: 12px; width: parent.width - 24px; y: 12px + i * ((parent.height - 92px) / gfx-values.length);
-            height: Math.max(28px, ((parent.height - 92px) / gfx-values.length) - 4px); border-radius: 10px;
+                ][i - 9] : [
+                    UiText.tx(is-english, "Super Res", "超分辨率"),
+                    UiText.tx(is-english, "Sharpness", "锐化增强"),
+                    UiText.tx(is-english, "Frame Gen", "流畅插帧")
+                ][enh-idx];
+            x: 12px; width: parent.width - 24px; y: 10px + i * ((parent.height - 84px) / gfx-values.length);
+            height: Math.max(20px, ((parent.height - 84px) / gfx-values.length) - 2px); border-radius: 8px;
             background: gfx-index == i ? #E5EFFD : #FFFFFF08;
-            Text { x: 14px; text: parent.title; color: gfx-index == i ? #16283F : Theme.text-primary; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+            Text { x: 14px; text: parent.title; color: gfx-index == i ? #16283F : Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
             Text {
                 x: 132px; width: parent.width - 146px;
                 text: "‹   " + value + "   ›";
-                color: gfx-index == i ? #183857 : Theme.status-info; font-size: 14px; font-weight: 600;
+                color: gfx-index == i ? #183857 : Theme.status-info; font-size: 13px; font-weight: 600;
                 horizontal-alignment: right; vertical-alignment: center; overflow: elide;
             }
             TouchArea { mouse-cursor: pointer; clicked => { gfx-index = i; root.adjust-graphics(i, self.mouse-x < self.width * 0.57 ? -1 : 1); } }

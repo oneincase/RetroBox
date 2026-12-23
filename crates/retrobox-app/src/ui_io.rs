@@ -325,6 +325,7 @@ impl Session {
                         rt.active_game_id = Some(entry.id.clone());
                         rt.remote = Some(core);
                         rt.frame_pending = false;
+                        rt.bump_reset_epoch();
                         restored
                     } else if let Some(loaded) = psp {
                         runtime.borrow_mut().attach_psp(loaded, entry.id.clone());
@@ -432,7 +433,9 @@ impl Session {
                 ui.set_busy(false);
                 match result.and_then(|s| s.map_or(Ok(()), |state| restore(&rt.borrow(), state))) {
                     Ok(()) => {
-                        rt.borrow().audio.flush();
+                        let rt_b = rt.borrow();
+                        rt_b.audio.flush();
+                        rt_b.bump_reset_epoch();
                         let msg = if auto { "auto-loaded" } else { "loaded" };
                         ui.set_state_message(msg.into());
                         ui.set_toast(
