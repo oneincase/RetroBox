@@ -6,4 +6,5 @@
 //! `CredentialStore` 端口注入，不依赖具体平台实现。
 
 pub mod catalog;
+pub mod cover_extract;
 pub mod metadata;

@@ -1,5 +1,23 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.80 ROM 内嵌封面提取（NDS / 3DS / PSP / Java）（2026-12-23）
+
+- 需求：库内 465 条无封面，检查哪些可从 ROM 自身提取。调查见
+  `rom-cover-extract-survey-v1.0.md`。
+- 实现 `crates/retrobox-library/src/cover_extract.rs`：
+  - NDS：header 0x68 bannerOffset → banner 0x20 的 32×32 4bpp icon + 0x220 16 色 palette
+    （bit15 alpha 或 index 0 透明）→ PNG
+  - 3DS：NCSD 分区 → NCCH(exefs offset@0x1A0) → ExeFS 目录 `icon` → SMDH
+    0x24C0 48×48 RGB565 → PNG
+  - PSP：ISO9660 目录记录 `ICON0.PNG`（LBA×2048）→ 原样 PNG
+  - Java：jar 内 `icon.png` / `i.png`（zip crate 解 deflate）→ 原样 PNG
+- `catalog.rs::upsert_entry`：无封面时 `extract_embedded_cover` 写入
+  `cover-cache/<sha>.embedded.png` 并记 cover_path（幂等；旧路径文件已
+  不存在视同 None 重新提取）。
+- 依赖 retrobox-library 增 png 0.18 / zip 4。
+- 实测：对库内 40 个无封面候选 40/40 提取成功；已写入 cover-cache，
+  library.tsv 封面 304 → 344；`cargo test` 127 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.79 同进程切换 3DS 游戏闪退：retro_unload_game 复位 Vulkan 设备状态（2026-12-23）
 
 - 用户报告另一个 3DS 测试 app 闪退。崩溃报告

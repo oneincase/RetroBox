@@ -282,7 +282,9 @@ impl GameLibrary {
                 entry.title = previous.title;
                 entry.favorite = previous.favorite;
                 entry.last_played_at = previous.last_played_at;
-                entry.cover_path = previous.cover_path.or_else(|| {
+                // 旧路径文件已不存在时视同无封面（再走内嵌提取找回）。
+                let previous_cover = previous.cover_path.filter(|p| p.exists());
+                entry.cover_path = previous_cover.or_else(|| {
                     entry
                         .cover_path
                         .take()
@@ -294,6 +296,11 @@ impl GameLibrary {
                     entry.cover_path = self.cache_cover(&source, &entry.sha256).ok();
                 }
             }
+        }
+        // 没有任何封面（旁路文件/在线缓存都没有）时，尝试从 ROM 内嵌资源
+        // 提取（NDS banner icon / 3DS SMDH / PSP ICON0.PNG / Java icon.png）。
+        if entry.cover_path.is_none() {
+            entry.cover_path = self.extract_embedded_cover(&entry.platform, &entry.path, &entry.sha256);
         }
         // A platform detector update can change the ID while the ROM path stays
         // the same. Remove the stale classification before writing the new one.
@@ -341,6 +348,27 @@ impl GameLibrary {
     #[allow(dead_code)]
     pub fn hash_file(path: impl AsRef<Path>) -> io::Result<String> {
         stream_hash(path.as_ref())
+    }
+
+    /// 从 ROM 内嵌资源提取封面（见 [`crate::cover_extract`]），写入
+    /// `<root>/cover-cache/<sha>.embedded.png` 并返回该路径。
+    /// 已存在时直接复用（扫描幂等）。非支持平台/提取失败返回 None。
+    fn extract_embedded_cover(&self, platform: &str, rom: &Path, hash: &str) -> Option<PathBuf> {
+        let cache_dir = self
+            .index_path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("cover-cache");
+        let cached = cache_dir.join(format!("{hash}.embedded.png"));
+        if cached.exists() {
+            return Some(cached);
+        }
+        let png = crate::cover_extract::extract_cover(platform, rom)?;
+        fs::create_dir_all(&cache_dir).ok()?;
+        let temp = cached.with_extension("png.tmp");
+        fs::write(&temp, &png).ok()?;
+        fs::rename(&temp, &cached).ok()?;
+        Some(cached)
     }
 
     fn cache_cover(&self, source: &Path, hash: &str) -> io::Result<PathBuf> {
