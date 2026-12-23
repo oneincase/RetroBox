@@ -165,6 +165,38 @@ pub type RetroVulkanCreateDeviceFn = unsafe extern "C" fn(
 /// `retro_vulkan_destroy_device_t`。
 pub type RetroVulkanDestroyDeviceFn = unsafe extern "C" fn();
 
+/// `retro_vulkan_create_instance_wrapper_t`（v2 negotiation）。
+/// 核心通过它请求前端创建 VkInstance（前端可合并自己的实例扩展/flag）。
+pub type RetroVulkanCreateInstanceWrapperFn = unsafe extern "C" fn(
+    opaque: *mut std::ffi::c_void,
+    create_info: *const vk::InstanceCreateInfo,
+) -> vk::Instance;
+/// `retro_vulkan_create_instance_t`（v2 negotiation）。由前端调用，核心内部
+/// 调 create_instance_wrapper 得到 instance 后返回。
+pub type RetroVulkanCreateInstanceFn = unsafe extern "C" fn(
+    get_instance_proc_addr: Option<vk::PFN_vkGetInstanceProcAddr>,
+    app: *const vk::ApplicationInfo<'static>,
+    create_instance_wrapper: RetroVulkanCreateInstanceWrapperFn,
+    opaque: *mut std::ffi::c_void,
+) -> vk::Instance;
+/// `retro_vulkan_create_device_wrapper_t`（v2 negotiation）。
+pub type RetroVulkanCreateDeviceWrapperFn = unsafe extern "C" fn(
+    gpu: vk::PhysicalDevice,
+    opaque: *mut std::ffi::c_void,
+    create_info: *const vk::DeviceCreateInfo,
+) -> vk::Device;
+/// `retro_vulkan_create_device2_t`（v2 negotiation）。v2 下前端调用它（优先于
+/// v1 的 create_device，后者在只实现 v2 的核心上恒 return false）。
+pub type RetroVulkanCreateDevice2Fn = unsafe extern "C" fn(
+    context: *mut RetroVulkanContext,
+    instance: vk::Instance,
+    gpu: vk::PhysicalDevice,
+    surface: vk::SurfaceKHR,
+    get_instance_proc_addr: Option<vk::PFN_vkGetInstanceProcAddr>,
+    create_device_wrapper: RetroVulkanCreateDeviceWrapperFn,
+    opaque: *mut std::ffi::c_void,
+) -> bool;
+
 /// `struct retro_vulkan_context`。
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -179,8 +211,8 @@ pub struct RetroVulkanContext {
 
 /// `struct retro_hw_render_context_negotiation_interface_vulkan`（VERSION 2）。
 ///
-/// 我们只读 v1 字段（create_device / destroy_device），v2 字段
-/// （create_instance / create_device2）由前端保留为 null 并声明只支持 v1。
+/// 前端按 v2 支持：优先使用 core 的 create_instance/create_device2（ruffle
+/// 只实现 v2），v1 核心走 create_device 兼容路径。
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RetroHwRenderContextNegotiationInterfaceVulkan {
@@ -190,8 +222,8 @@ pub struct RetroHwRenderContextNegotiationInterfaceVulkan {
     pub create_device: Option<RetroVulkanCreateDeviceFn>,
     pub destroy_device: Option<RetroVulkanDestroyDeviceFn>,
     // v2 only（v1 时由前端忽略）
-    pub create_instance: *const std::ffi::c_void,
-    pub create_device2: *const std::ffi::c_void,
+    pub create_instance: Option<RetroVulkanCreateInstanceFn>,
+    pub create_device2: Option<RetroVulkanCreateDevice2Fn>,
 }
 
 // 仅在前端单线程持有、用 Mutex 串行化：raw pointer 字段没有 Send。
@@ -206,8 +238,8 @@ impl RetroHwRenderContextNegotiationInterfaceVulkan {
             get_application_info: None,
             create_device: None,
             destroy_device: None,
-            create_instance: std::ptr::null(),
-            create_device2: std::ptr::null(),
+            create_instance: None,
+            create_device2: None,
         }
     }
 }

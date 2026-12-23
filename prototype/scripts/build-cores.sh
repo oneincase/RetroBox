@@ -20,8 +20,11 @@
 #   3DS `citra-libretro`（Vulkan 实验路径）无自动配方；用 scripts/build-citra-vulkan.sh + scripts/citra-libretro-macos-vulkan.patch（见 kickoff v0.5.43）
 #   pcsx2           cmake -DLIBRETRO=ON（libretro/pcsx2 fork；体量大，失败时参考
 #                   buildbot ps2_build.sh 或直接取 nightly/apple/osx-arm64 预编译）
-#   ruffle          cargo build --release -p ruffle_libretro（需 Rust 工具链；
-#                   产物 target/release/libruffle_libretro.dylib 改名拷出）
+#   ruffle          社区 libretro 端口 JesseTG/ruffle_libretro：先打
+#                   ruffle-libretro-wgpu-core-vulkan.patch（wgpu 0.16 的
+#                   wgpu-core 需显式开 vulkan feature），cargo build --release，
+#                   再用 fix-macho-string-align.py 修 macOS 27 ld 的 LINKEDIT
+#                   string pool 对齐（否则 dyld 拒绝加载）并 ad-hoc 签名
 #   freej2me        补丁 + make + ant（上游 hex007/freej2me；macOS 需
 #                   scripts/freej2me-macos.patch——上游 POSIX 分支写成
 #                   `#ifdef __linux__`，macOS 全部落空；dylib 只是 C 桥，
@@ -54,7 +57,7 @@ declare -a CORES=(
   "picodrive|https://github.com/libretro/picodrive.git|picodrive_libretro.dylib"
   "dolphin|https://github.com/libretro/dolphin.git|dolphin_libretro.dylib"
   "pcsx2|https://github.com/libretro/pcsx2.git|pcsx2_libretro.dylib"
-  "ruffle|https://github.com/libretro/Ruffle.git|ruffle_libretro.dylib"
+  "ruffle|https://github.com/JesseTG/ruffle_libretro.git|ruffle_libretro.dylib"
   "freej2me|https://github.com/hex007/freej2me.git|freej2me_libretro.dylib"
 )
 
@@ -174,8 +177,13 @@ PATCHEOF
         -DCMAKE_DISABLE_FIND_PACKAGE_Qt5=TRUE >/dev/null \
         && cmake --build "$SRC/$name/build-libretro" -j"$JOBS" ;;
     ruffle)
-      echo "=== [$name] build (cargo -p ruffle_libretro，需 Rust 工具链)"
-      (cd "$SRC/$name" && cargo build --release -p ruffle_libretro)
+      echo "=== [$name] patch wgpu-core vulkan feature（wgpu 0.16 未启用 Vulkan HalApi）"
+      (cd "$SRC/$name" && git apply "$ROOT/scripts/ruffle-libretro-wgpu-core-vulkan.patch")
+      echo "=== [$name] build (cargo build --release，需 Rust 工具链)"
+      (cd "$SRC/$name" && cargo build --release)
+      echo "=== [$name] fix Mach-O LINKEDIT string pool alignment（macOS 27 ld bug）+ re-sign"
+      python3 "$ROOT/scripts/fix-macho-string-align.py" "$SRC/$name/target/release/libruffle_libretro.dylib"
+      codesign -f -s - "$SRC/$name/target/release/libruffle_libretro.dylib"
       # cargo 产物名带 lib 前缀，统一改名后再由通用拷出逻辑拾取
       mkdir -p "$SRC/$name/dist"
       cp "$SRC/$name/target/release/libruffle_libretro.dylib" "$SRC/$name/dist/ruffle_libretro.dylib" ;;

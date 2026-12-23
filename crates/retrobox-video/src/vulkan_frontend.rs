@@ -755,6 +755,13 @@ pub fn new_with_negotiation(
         install(VulkanFrontend::new(sync_mask)?);
         return Ok(());
     };
+    // v2 协商：核心提供 create_instance/create_device2（ruffle 等只实现 v2）。
+    if negotiation.interface_version >= 2
+        && negotiation.create_instance.is_some()
+        && negotiation.create_device2.is_some()
+    {
+        return new_with_negotiation_v2(sync_mask, negotiation, want_surface);
+    }
     let Some(create_device_cb) = negotiation.create_device else {
         install(VulkanFrontend::new(sync_mask)?);
         return Ok(());
@@ -954,6 +961,263 @@ pub fn new_with_negotiation(
             },
         );
         // 销毁占位用的临时 device/instance（ash 无 Drop，需手动）。
+        unsafe {
+            old_dev.device.destroy_device(None);
+            old_dev.instance.destroy_instance(None);
+        }
+        frontend.interface.instance = frontend.dev.instance.handle();
+        frontend.interface.gpu = frontend.dev.physical_device;
+        frontend.interface.device = section.device;
+        frontend.interface.queue = section.queue;
+        frontend.interface.queue_index = section.queue_family_index;
+        frontend.interface.get_device_proc_addr =
+            Some(frontend.dev.instance.fp_v1_0().get_device_proc_addr);
+        frontend.interface.get_instance_proc_addr =
+            Some(frontend.dev.entry.static_fn().get_instance_proc_addr);
+    }
+    Ok(())
+}
+
+
+// ---- v2 Vulkan context negotiation（create_instance / create_device2）----
+//
+// 部分核心（ruffle_libretro 等）只实现 v2 回调：v1 的 create_device 恒
+// return false（"create_device is not supported due to its inability to
+// specify instance extensions"）。v2 下由核心自己创建 VkInstance/VkDevice，
+// 前端通过 wrapper 提供创建入口并把自己的必需实例扩展/flag 合并进
+// create_info（见 libretro_vulkan.h）。
+
+struct V2NegotiationCtx {
+    entry: ash::Entry,
+    instance: ash::vk::Instance,
+}
+
+/// 核心调 create_instance_wrapper 时，用核心给的 create_info 造 VkInstance；
+/// 合并前端在 macOS 必需的实例扩展（portability enumeration 等）与 flag。
+unsafe extern "C" fn v2_create_instance_wrapper(
+    opaque: *mut std::ffi::c_void,
+    create_info: *const ash::vk::InstanceCreateInfo,
+) -> ash::vk::Instance {
+    use std::ffi::{CStr, CString};
+    if create_info.is_null() || opaque.is_null() {
+        return ash::vk::Instance::null();
+    }
+    let ctx = &*(opaque as *const V2NegotiationCtx);
+    let ci = &*create_info;
+    let mut names: Vec<*const std::ffi::c_char> = Vec::new();
+    let mut owned: Vec<CString> = Vec::new();
+    if !ci.pp_enabled_extension_names.is_null() {
+        for i in 0..ci.enabled_extension_count as usize {
+            names.push(*ci.pp_enabled_extension_names.add(i));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let available = ctx
+            .entry
+            .enumerate_instance_extension_properties(None)
+            .unwrap_or_default();
+        let available_names: Vec<String> = available
+            .iter()
+            .map(|p| {
+                p.extension_name_as_c_str()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        for wanted in vulkan_platform::macos::INSTANCE_EXTENSIONS {
+            let already = names
+                .iter()
+                .any(|p| CStr::from_ptr(*p).to_str().map(|s| s == *wanted).unwrap_or(false));
+            if !already && available_names.iter().any(|n| n == wanted) {
+                if let Ok(c) = CString::new(*wanted) {
+                    names.push(c.as_ptr());
+                    owned.push(c);
+                }
+            }
+        }
+    }
+    let mut merged = *ci;
+    merged.enabled_extension_count = names.len() as u32;
+    merged.pp_enabled_extension_names = if names.is_empty() {
+        std::ptr::null()
+    } else {
+        names.as_ptr()
+    };
+    #[cfg(target_os = "macos")]
+    {
+        merged.flags |= vulkan_platform::macos::INSTANCE_FLAGS;
+    }
+    let _ = &owned;
+    match ctx.entry.create_instance(&merged, None) {
+        Ok(inst) => inst.handle(),
+        Err(e) => {
+            eprintln!("[vulkan] v2 create_instance_wrapper failed: {e:?}");
+            ash::vk::Instance::null()
+        }
+    }
+}
+
+/// 核心调 create_device_wrapper 时，用实例函数指针创建 VkDevice。
+unsafe extern "C" fn v2_create_device_wrapper(
+    gpu: ash::vk::PhysicalDevice,
+    opaque: *mut std::ffi::c_void,
+    create_info: *const ash::vk::DeviceCreateInfo,
+) -> ash::vk::Device {
+    if create_info.is_null() || opaque.is_null() {
+        return ash::vk::Device::null();
+    }
+    let ctx = &*(opaque as *const V2NegotiationCtx);
+    let instance = ash::Instance::load(ctx.entry.static_fn(), ctx.instance);
+    match instance.create_device(gpu, &*create_info, None) {
+        Ok(dev) => dev.handle(),
+        Err(e) => {
+            eprintln!("[vulkan] v2 create_device2 wrapper failed: {e:?}");
+            ash::vk::Device::null()
+        }
+    }
+}
+
+/// v2 negotiation 路径：create_instance → 枚举 gpu → create_device2 → 换 frontend。
+fn new_with_negotiation_v2(
+    sync_mask: u32,
+    negotiation: crate::vulkan_context::RetroHwRenderContextNegotiationInterfaceVulkan,
+    want_surface: bool,
+) -> Result<(), FrontendError> {
+    use std::ffi::c_void;
+    let Some(create_instance_cb) = negotiation.create_instance else {
+        return Err(FrontendError {
+            stage: "negotiation_create_instance",
+            reason: "核心未提供 create_instance 回调".to_owned(),
+        });
+    };
+    let Some(create_device2_cb) = negotiation.create_device2 else {
+        return Err(FrontendError {
+            stage: "negotiation_create_device2",
+            reason: "核心未提供 create_device2 回调".to_owned(),
+        });
+    };
+
+    let loaded = vulkan_platform::load_vulkan_loader().map_err(FrontendError::from)?;
+    let entry = loaded.entry;
+
+    let mut ctx = Box::new(V2NegotiationCtx {
+        entry: entry.clone(),
+        instance: ash::vk::Instance::null(),
+    });
+    let opaque = (&mut *ctx as *mut V2NegotiationCtx).cast::<c_void>();
+
+    let core_app = negotiation
+        .get_application_info
+        .map(|get| unsafe { get() })
+        .filter(|p| !p.is_null());
+
+    let instance = unsafe {
+        (create_instance_cb)(
+            Some(entry.static_fn().get_instance_proc_addr),
+            core_app.map(|p| p as *const _).unwrap_or(std::ptr::null()),
+            v2_create_instance_wrapper,
+            opaque,
+        )
+    };
+    if instance == ash::vk::Instance::null() {
+        return Err(FrontendError {
+            stage: "negotiation_create_instance",
+            reason: "核心的 create_instance 协商回调失败".to_owned(),
+        });
+    }
+    ctx.instance = instance;
+
+    let ash_instance = unsafe { ash::Instance::load(entry.static_fn(), instance) };
+    let physicals = unsafe { ash_instance.enumerate_physical_devices() }.map_err(|e| FrontendError {
+        stage: "v2_physical_devices",
+        reason: format!("vkEnumeratePhysicalDevices 失败: {}", vk_result(e)),
+    })?;
+    let gpu = physicals.first().copied().unwrap_or(ash::vk::PhysicalDevice::null());
+    if gpu == ash::vk::PhysicalDevice::null() {
+        unsafe { ash_instance.destroy_instance(None) };
+        return Err(FrontendError {
+            stage: "v2_physical_device",
+            reason: "没有物理设备".to_owned(),
+        });
+    }
+
+    let early_props = unsafe { ash_instance.get_physical_device_properties(gpu) };
+    let early_name = early_props
+        .device_name_as_c_str()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "<unnamed>".to_owned());
+    // 早接接口：核心的 create_device2 可能立即 GET_HW_RENDER_INTERFACE（Citra 同款）。
+    install(build_frontend(create_device()?, sync_mask));
+
+    #[cfg(target_os = "macos")]
+    let negotiation_surface = if want_surface {
+        create_metal_surface_for(&entry, &ash_instance).unwrap_or(ash::vk::SurfaceKHR::null())
+    } else {
+        ash::vk::SurfaceKHR::null()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let negotiation_surface = {
+        let _ = want_surface;
+        ash::vk::SurfaceKHR::null()
+    };
+
+    let mut section = crate::vulkan_context::RetroVulkanContext::default();
+    let ok = unsafe {
+        (create_device2_cb)(
+            &mut section,
+            instance,
+            gpu,
+            negotiation_surface,
+            Some(entry.static_fn().get_instance_proc_addr),
+            v2_create_device_wrapper,
+            opaque,
+        )
+    };
+    if !ok || section.device == ash::vk::Device::null() {
+        let _ = take_frontend();
+        unsafe {
+            destroy_negotiation_surface(&entry, &ash_instance, negotiation_surface);
+            ash_instance.destroy_instance(None);
+        }
+        return Err(FrontendError {
+            stage: "negotiation_create_device2",
+            reason: "核心的 create_device2 协商回调失败".to_owned(),
+        });
+    }
+
+    {
+        let mut guard = FRONTEND.lock().unwrap();
+        let Some(frontend) = guard.0.as_mut() else {
+            unsafe {
+                ash::Device::load(ash_instance.fp_v1_0(), section.device).destroy_device(None);
+                destroy_negotiation_surface(&entry, &ash_instance, negotiation_surface);
+                ash_instance.destroy_instance(None);
+            }
+            return Err(FrontendError {
+                stage: "negotiation_create_device2",
+                reason: "早装的前端对象丢失".to_owned(),
+            });
+        };
+        let negotiated_device = unsafe { ash::Device::load(ash_instance.fp_v1_0(), section.device) };
+        frontend.negotiation_surface = negotiation_surface;
+        let old_dev = std::mem::replace(
+            &mut frontend.dev,
+            VulkanDevice {
+                instance: ash_instance,
+                entry: entry.clone(),
+                physical_device: if section.gpu == ash::vk::PhysicalDevice::null() {
+                    gpu
+                } else {
+                    section.gpu
+                },
+                device: negotiated_device,
+                queue: section.queue,
+                readback_queue: section.queue,
+                queue_family_index: section.queue_family_index,
+                device_name: early_name,
+            },
+        );
         unsafe {
             old_dev.device.destroy_device(None);
             old_dev.instance.destroy_instance(None);

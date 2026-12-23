@@ -1,5 +1,54 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.57 Flash（Ruffle）跑通：核心构建 + 前端 VFS / 帧时长 / v2 Vulkan 协商（2026-12-23）
+
+- 背景：用户要求准备 Flash 核心并推进真实游戏测试。libretro buildbot 无
+  ruffle；找到社区 libretro 端口 `JesseTG/ruffle_libretro`（2023-05 最后
+  commit，Ruffle rev 7830a82）。
+- **核心构建**（Rust 1.97 / Xcode 27）：
+  - `Cargo.toml` 给 wgpu-core 加 `vulkan`+`gles` feature（wgpu 0.16 的
+    HalApi for Vulkan 不满足，8 个编译错误）；补丁入库为
+    `scripts/ruffle-libretro-wgpu-core-vulkan.patch`。
+  - 产物 dlopen 被 dyld 拒："mis-aligned LINKEDIT string pool"
+    （LC_SYMTAB.stroff %8 == 4，Xcode 27 ld 的布局 bug）。新增
+    `scripts/fix-macho-string-align.py`：在 string pool 前插 4 字节 0，
+    ≥ 插入点的 load command 偏移字段 +4；code signature 需 16 对齐 → 在
+    其前补 padding 并把 ≥ 该点的字段同步后移；`__LINKEDIT` filesize 同步；
+    最后 `codesign -f -s -` 重签 → dlopen OK。
+  - `build-cores.sh` 的 ruffle 配方改为 JesseTG 仓库 + 上述补丁/修对齐/重签。
+- **前端为 ruffle 补齐**（retrobox-emulator::libretro + retrobox-video）：
+  - VFS v3：ruffle 在 set_environment 强制要求 GET_VFS_INTERFACE（缺了
+    panic）→ 实现全套 VFS（open/close/size/tell/seek/read/write/flush/
+    remove/rename/truncate/stat/mkdir/opendir/readdir/dirent_*/closedir）
+    映射到 std::fs。
+  - `SET_FRAME_TIME_CALLBACK(21)`：此前只返回 true 不调；现在保存并在每帧
+    run() 前调 `callback(reference)`——rust-libretro 的 on_run delta 来自它，
+    不调则 ruffle 不 tick（0 帧）。
+  - `SET_INPUT_DESCRIPTORS(11)`、`SET_KEYBOARD_CALLBACK(12)`、
+    `SET_SUPPORT_NO_GAME(18)`、`SET_CONTROLLER_INFO(35)`、
+    `GET_INPUT_BITMASKS(65587)` 接受并（键盘回调）保存。
+  - Vulkan negotiation v2：ruffle 只实现 `create_instance` /
+    `create_device2`（v1 create_device 恒 false）。vulkan_frontend 新增
+    `new_with_negotiation_v2`（create_instance → 枚举 gpu → 早接接口 →
+    create_device2 → 替换 frontend）；vulkan_context 补 v2 回调类型。
+  - 修正 `GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT`：data 是
+    `retro_hw_render_context_negotiation_interface {interface_type@0,
+    interface_version@4}`；原来把 version 写到 offset 0（并留 version=0）
+    → ruffle 报 "frontend only supports version 0"。现在写 offset 4。
+- **测试**：
+  - 合成 12fps 最小 SWF 可加载，25/120 帧（12fps×2s@60Hz≈24 帧，行为
+    正常）；合成 60fps 1000 帧 SWF 通过 ruffle 冒烟（120 帧 + 音频）。
+  - ruffle 无即时存档（retro_serialize_size=0）：flash 门控测试改走
+    `run_platform_smoke_opts(..., false)` 关闭往返，其它平台不变。
+  - 用户真实游戏「拳皇18.swf」：CWS 压缩流在文件尾被截断（zlib
+    incomplete deflate stream；声明 42762108 字节、实际解出 42762126 但
+    未到 EOF）→ 原文件无法加载。把已解压部分重建为 FWS 的
+    `拳皇18_fixed.swf`（同目录）可加载并跑通 120 帧冒烟。
+  - `cargo test` 116 通过、0 失败、38 忽略；release App 以
+    `RETROBOX_FLASH_ROM=拳皇18_fixed.swf` 启动，ruffle Vulkan 协商成功、
+    持续 submit_frame/render（日志）。
+- 未做：完整可玩性（受截断文件所限）、Flash 即时存档。
+
 ## v0.5.56 游戏库平台分类条恢复完整标签与横向滚动（2026-12-23）
 
 - 现象：v0.5.10 的收纳布局把非选中平台压成 24px 宽、10px 字号并斜向叠放，

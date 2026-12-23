@@ -256,6 +256,25 @@ fn hw_frame_buffer_valid(data: *const c_void) -> bool {
     data == retrobox_video::vulkan_context::RETRO_HW_FRAME_BUFFER_VALID
 }
 static CALLBACKS: OnceLock<Mutex<CallbackState>> = OnceLock::new();
+/// 核心请求的键盘回调（RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK）。
+/// 目前只保存、不主动派发（ruffle 等核心在 load_game 里要求非空应答）。
+type KeyboardCallbackFn = unsafe extern "C" fn(bool, u32, u32, u16);
+#[repr(C)]
+struct RetroKeyboardCallback {
+    callback: Option<KeyboardCallbackFn>,
+}
+static KEYBOARD_CALLBACK: Mutex<Option<KeyboardCallbackFn>> = Mutex::new(None);
+/// 核心设置的帧时长回调（SET_FRAME_TIME_CALLBACK=21）。前端每帧调
+/// `callback(reference)` 上报一帧的微秒数——rust-libretro 的 retro_run delta
+/// 由此而来；不调则 delta=None，ruffle 的 on_run 不 tick（画面 0 帧）。
+type FrameTimeCallbackFn = unsafe extern "C" fn(i64);
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RetroFrameTimeCallback {
+    callback: Option<FrameTimeCallbackFn>,
+    reference: i64,
+}
+static FRAME_TIME_CALLBACK: Mutex<Option<RetroFrameTimeCallback>> = Mutex::new(None);
 static SYSTEM_DIRECTORY: OnceLock<Mutex<CString>> = OnceLock::new();
 static PIXEL_FORMAT: Mutex<u32> = Mutex::new(PIXEL_XRGB8888);
 /// SET_ROTATION 报告的显示旋转（0-3）。逐帧打戳到 VideoFrame，由显示层转正。
@@ -691,6 +710,38 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             data.cast::<u32>().write(2);
             true
         }
+        // 帧时间回调：核心在 load_game 期间设（ruffle 会 ?-返回失败）。
+        // 必须保存并在每帧 run 前调用（见 run_frame），否则依赖 delta 的
+        // 核心（ruffle）不会 tick。
+        21 if !data.is_null() => {
+            let cb = data.cast::<RetroFrameTimeCallback>().read();
+            *FRAME_TIME_CALLBACK.lock().unwrap() = Some(cb);
+            true
+        }
+        // RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS（11）：前端接受输入描述（仅展示用）
+        11 => true,
+        // RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK（12）：保存并接受
+        12 if !data.is_null() => {
+            let cb = data.cast::<RetroKeyboardCallback>().read();
+            *KEYBOARD_CALLBACK.lock().unwrap() = cb.callback;
+            true
+        }
+        // RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME（18）
+        18 => true,
+        // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO（35）
+        35 => true,
+        // RETRO_ENVIRONMENT_GET_INPUT_BITMASKS（65587）：我们支持 JOYPAD_MASK 查询
+        65587 => true,
+        // Ruffle libretro 在 set_environment 时强制要求 VFS v3（缺了直接 panic）
+        ENV_GET_VFS_INTERFACE if !data.is_null() => {
+            let info = &mut *data.cast::<retro_vfs_interface_info>();
+            if info.required_interface_version > 3 {
+                return false;
+            }
+            info.iface = &VFS_INTERFACE as *const RetroVfsInterface;
+            info.required_interface_version = 3;
+            true
+        }
         ENV_GET_SYSTEM_DIRECTORY | ENV_GET_SAVE_DIRECTORY => {
             if data.is_null() {
                 return false;
@@ -778,9 +829,14 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             // （vulkan_available() == false），不能拿它当返回值。
             true
         }
-        // 声明支持 negotiation 接口版本 1（v1 字段，不支持 v2）。
+        // libretro.h：data 是 struct retro_hw_render_context_negotiation_interface
+        // { interface_type, interface_version }——核心在 offset 0 放 interface_type，
+        // 前端只回填 offset 4 的 interface_version。此前把 version 写到了 offset 0
+        // （覆盖 interface_type、version 仍是 0），ruffle 因此报 "frontend only
+        // supports version 0" 拒绝加载（2026-12-23 实测）。
         ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT if !data.is_null() => {
             data.cast::<u32>()
+                .add(1)
                 .write(retrobox_video::vulkan_context::RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION);
             true
         }
@@ -1039,6 +1095,7 @@ impl LibretroCore {
         // 期间注册选项默认值（不覆盖已有预置键），随后 init 生效
         *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
         *ROTATION.lock().unwrap() = 0;
+        *FRAME_TIME_CALLBACK.lock().unwrap() = None;
         *CURRENT_PROFILE.lock().unwrap() = profile.id.to_owned();
         seed_core_options(profile);
         set_environment(environment);
@@ -1399,6 +1456,14 @@ impl LibretroCore {
         if !hw_render_is_gl() && hw_render_requested() {
             retrobox_video::vulkan_frontend::advance_sync_index();
         }
+        // 每帧上报帧时长（SET_FRAME_TIME_CALLBACK）：rust-libretro 的
+        // retro_run delta 来自此回调；不调用则 ruffle 等核心不 tick。
+        let frame_time = *FRAME_TIME_CALLBACK.lock().unwrap();
+        if let Some(cb) = frame_time {
+            if let Some(f) = cb.callback {
+                f(cb.reference);
+            }
+        }
         (self.run)();
         let mut state = callbacks().lock().unwrap();
         let hw_frame = state.hw_frame.take();
@@ -1542,6 +1607,307 @@ impl Drop for LibretroCore {
             (self.deinit)();
         }
     }
+}
+
+
+// ---- libretro VFS interface（RETRO_ENVIRONMENT_GET_VFS_INTERFACE = 65581）----
+// Ruffle libretro 在 retro_set_environment 里强制要求 VFS v3（缺失就 panic：
+// "RETRO_ENVIRONMENT_GET_VFS_INTERFACE failed"）。这里把它映射到 std::fs，
+// 只实现 ruffle storage 实际用到的操作（open/close/size/tell/seek/read/
+// write/flush/remove/rename/truncate/stat/mkdir/opendir/readdir/...）。
+//
+// 句柄布局：Box<retro_vfs_file_handle> 显式 cast 成 *mut retro_vfs_file_handle
+// （FFI 的 opaque 类型仅用于类型区分）。
+const ENV_GET_VFS_INTERFACE: u32 = 65581;
+const VFS_ACCESS_READ: u32 = 1;
+const VFS_ACCESS_WRITE: u32 = 2;
+const VFS_ACCESS_READ_WRITE: u32 = 3;
+const VFS_ACCESS_UPDATE_EXISTING: u32 = 4;
+const VFS_STAT_IS_VALID: u32 = 1;
+const VFS_STAT_IS_DIRECTORY: u32 = 2;
+
+pub struct VfsFile {
+    file: std::fs::File,
+    path: CString,
+}
+pub struct VfsDir {
+    entries: Vec<(String, bool)>,
+    cursor: usize,
+    last_name: CString,
+}
+
+unsafe fn vfs_file<'a>(h: *mut retro_vfs_file_handle) -> Option<&'a mut VfsFile> {
+    (h as *mut VfsFile).as_mut()
+}
+unsafe fn vfs_dir<'a>(h: *mut retro_vfs_dir_handle) -> Option<&'a mut VfsDir> {
+    (h as *mut VfsDir).as_mut()
+}
+unsafe fn cpath(p: *const c_char) -> Option<std::path::PathBuf> {
+    if p.is_null() {
+        return None;
+    }
+    Some(std::path::PathBuf::from(std::ffi::OsStr::new(
+        CStr::from_ptr(p).to_str().ok()?,
+    )))
+}
+
+unsafe extern "C" fn vfs_get_path(h: *mut retro_vfs_file_handle) -> *const c_char {
+    match vfs_file(h) {
+        Some(f) => f.path.as_ptr(),
+        None => std::ptr::null(),
+    }
+}
+unsafe extern "C" fn vfs_open(
+    path: *const c_char,
+    mode: u32,
+    _hints: u32,
+) -> *mut retro_vfs_file_handle {
+    let Some(p) = cpath(path) else { return std::ptr::null_mut() };
+    let mut opts = std::fs::OpenOptions::new();
+    match mode & (VFS_ACCESS_READ | VFS_ACCESS_WRITE) {
+        VFS_ACCESS_READ => {
+            opts.read(true);
+        }
+        VFS_ACCESS_WRITE => {
+            opts.write(true);
+            if mode & VFS_ACCESS_UPDATE_EXISTING == 0 {
+                opts.truncate(true).create(true);
+            }
+        }
+        VFS_ACCESS_READ_WRITE => {
+            opts.read(true).write(true);
+            if mode & VFS_ACCESS_UPDATE_EXISTING == 0 {
+                opts.create(true);
+            }
+        }
+        _ => return std::ptr::null_mut(),
+    }
+    match opts.open(&p) {
+        Ok(file) => Box::into_raw(Box::new(VfsFile {
+            file,
+            path: CString::new(p.to_string_lossy().as_bytes()).unwrap_or_default(),
+        })) as *mut retro_vfs_file_handle,
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+unsafe extern "C" fn vfs_close(h: *mut retro_vfs_file_handle) -> std::ffi::c_int {
+    if h.is_null() {
+        return -1;
+    }
+    drop(Box::from_raw(h as *mut VfsFile));
+    0
+}
+unsafe extern "C" fn vfs_size(h: *mut retro_vfs_file_handle) -> i64 {
+    vfs_file(h)
+        .and_then(|f| f.file.metadata().ok())
+        .map(|m| m.len() as i64)
+        .unwrap_or(-1)
+}
+unsafe extern "C" fn vfs_tell(h: *mut retro_vfs_file_handle) -> i64 {
+    use std::io::Seek;
+    vfs_file(h)
+        .and_then(|f| f.file.stream_position().ok())
+        .map(|p| p as i64)
+        .unwrap_or(-1)
+}
+unsafe extern "C" fn vfs_seek(h: *mut retro_vfs_file_handle, offset: i64, whence: std::ffi::c_int) -> i64 {
+    use std::io::{Seek, SeekFrom};
+    let Some(f) = vfs_file(h) else { return -1 };
+    let pos = match whence {
+        0 => SeekFrom::Start(offset as u64),
+        1 => SeekFrom::Current(offset),
+        2 => SeekFrom::End(offset),
+        _ => return -1,
+    };
+    match f.file.seek(pos) {
+        Ok(p) => p as i64,
+        Err(_) => -1,
+    }
+}
+unsafe extern "C" fn vfs_read(
+    h: *mut retro_vfs_file_handle,
+    buf: *mut c_void,
+    len: u64,
+) -> i64 {
+    use std::io::Read;
+    let Some(f) = vfs_file(h) else { return -1 };
+    if buf.is_null() {
+        return -1;
+    }
+    let slice = std::slice::from_raw_parts_mut(buf as *mut u8, len as usize);
+    match f.file.read(slice) {
+        Ok(n) => n as i64,
+        Err(_) => -1,
+    }
+}
+unsafe extern "C" fn vfs_write(
+    h: *mut retro_vfs_file_handle,
+    buf: *const c_void,
+    len: u64,
+) -> i64 {
+    use std::io::Write;
+    let Some(f) = vfs_file(h) else { return -1 };
+    if buf.is_null() {
+        return -1;
+    }
+    let slice = std::slice::from_raw_parts(buf as *const u8, len as usize);
+    match f.file.write(slice) {
+        Ok(n) => n as i64,
+        Err(_) => -1,
+    }
+}
+unsafe extern "C" fn vfs_flush(h: *mut retro_vfs_file_handle) -> std::ffi::c_int {
+    use std::io::Write;
+    match vfs_file(h).and_then(|f| f.file.flush().ok()) {
+        Some(_) => 0,
+        None => -1,
+    }
+}
+unsafe extern "C" fn vfs_remove(path: *const c_char) -> std::ffi::c_int {
+    match cpath(path).map(|p| std::fs::remove_file(p)) {
+        Some(Ok(_)) => 0,
+        _ => -1,
+    }
+}
+unsafe extern "C" fn vfs_rename(a: *const c_char, b: *const c_char) -> std::ffi::c_int {
+    match (cpath(a), cpath(b)) {
+        (Some(a), Some(b)) => match std::fs::rename(a, b) {
+            Ok(_) => 0,
+            Err(_) => -1,
+        },
+        _ => -1,
+    }
+}
+unsafe extern "C" fn vfs_truncate(h: *mut retro_vfs_file_handle, len: i64) -> i64 {
+    let Some(f) = vfs_file(h) else { return -1 };
+    match f.file.set_len(len as u64) {
+        Ok(_) => 0,
+        Err(_) => -1,
+    }
+}
+unsafe extern "C" fn vfs_stat(path: *const c_char, size: *mut i32) -> std::ffi::c_int {
+    let Some(p) = cpath(path) else { return 0 };
+    let Ok(meta) = std::fs::metadata(&p) else { return 0 };
+    if !size.is_null() {
+        *size = meta.len() as i32;
+    }
+    let mut flags = VFS_STAT_IS_VALID as std::ffi::c_int;
+    if meta.is_dir() {
+        flags |= VFS_STAT_IS_DIRECTORY as std::ffi::c_int;
+    }
+    flags
+}
+unsafe extern "C" fn vfs_mkdir(dir: *const c_char) -> std::ffi::c_int {
+    let Some(p) = cpath(dir) else { return -1 };
+    if p.is_dir() {
+        return -2;
+    }
+    match std::fs::create_dir(&p) {
+        Ok(_) => 0,
+        Err(_) => -1,
+    }
+}
+unsafe extern "C" fn vfs_opendir(
+    dir: *const c_char,
+    _include_hidden: bool,
+) -> *mut retro_vfs_dir_handle {
+    let Some(p) = cpath(dir) else { return std::ptr::null_mut() };
+    let Ok(rd) = std::fs::read_dir(&p) else { return std::ptr::null_mut() };
+    let mut entries: Vec<(String, bool)> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.file_type().map(|t| t.is_dir()).unwrap_or(false)))
+        .collect();
+    entries.sort();
+    Box::into_raw(Box::new(VfsDir { entries, cursor: 0, last_name: CString::default() }))
+        as *mut retro_vfs_dir_handle
+}
+unsafe extern "C" fn vfs_readdir(h: *mut retro_vfs_dir_handle) -> bool {
+    let Some(d) = vfs_dir(h) else { return false };
+    if d.cursor >= d.entries.len() {
+        return false;
+    }
+    d.last_name = CString::new(d.entries[d.cursor].0.as_bytes()).unwrap_or_default();
+    d.cursor += 1;
+    true
+}
+unsafe extern "C" fn vfs_dirent_get_name(h: *mut retro_vfs_dir_handle) -> *const c_char {
+    match vfs_dir(h) {
+        Some(d) => d.last_name.as_ptr(),
+        None => std::ptr::null(),
+    }
+}
+unsafe extern "C" fn vfs_dirent_is_dir(h: *mut retro_vfs_dir_handle) -> bool {
+    match vfs_dir(h) {
+        Some(d) if d.cursor > 0 && d.cursor <= d.entries.len() => d.entries[d.cursor - 1].1,
+        _ => false,
+    }
+}
+unsafe extern "C" fn vfs_closedir(h: *mut retro_vfs_dir_handle) -> std::ffi::c_int {
+    if h.is_null() {
+        return -1;
+    }
+    drop(Box::from_raw(h as *mut VfsDir));
+    0
+}
+
+#[repr(C)]
+pub struct RetroVfsInterface {
+    get_path: Option<unsafe extern "C" fn(*mut retro_vfs_file_handle) -> *const c_char>,
+    open: Option<unsafe extern "C" fn(*const c_char, u32, u32) -> *mut retro_vfs_file_handle>,
+    close: Option<unsafe extern "C" fn(*mut retro_vfs_file_handle) -> std::ffi::c_int>,
+    size: Option<unsafe extern "C" fn(*mut retro_vfs_file_handle) -> i64>,
+    tell: Option<unsafe extern "C" fn(*mut retro_vfs_file_handle) -> i64>,
+    seek: Option<unsafe extern "C" fn(*mut retro_vfs_file_handle, i64, std::ffi::c_int) -> i64>,
+    read: Option<unsafe extern "C" fn(*mut retro_vfs_file_handle, *mut c_void, u64) -> i64>,
+    write: Option<unsafe extern "C" fn(*mut retro_vfs_file_handle, *const c_void, u64) -> i64>,
+    flush: Option<unsafe extern "C" fn(*mut retro_vfs_file_handle) -> std::ffi::c_int>,
+    remove: Option<unsafe extern "C" fn(*const c_char) -> std::ffi::c_int>,
+    rename: Option<unsafe extern "C" fn(*const c_char, *const c_char) -> std::ffi::c_int>,
+    truncate: Option<unsafe extern "C" fn(*mut retro_vfs_file_handle, i64) -> i64>,
+    stat: Option<unsafe extern "C" fn(*const c_char, *mut i32) -> std::ffi::c_int>,
+    mkdir: Option<unsafe extern "C" fn(*const c_char) -> std::ffi::c_int>,
+    opendir: Option<unsafe extern "C" fn(*const c_char, bool) -> *mut retro_vfs_dir_handle>,
+    readdir: Option<unsafe extern "C" fn(*mut retro_vfs_dir_handle) -> bool>,
+    dirent_get_name: Option<unsafe extern "C" fn(*mut retro_vfs_dir_handle) -> *const c_char>,
+    dirent_is_dir: Option<unsafe extern "C" fn(*mut retro_vfs_dir_handle) -> bool>,
+    closedir: Option<unsafe extern "C" fn(*mut retro_vfs_dir_handle) -> std::ffi::c_int>,
+}
+
+static VFS_INTERFACE: RetroVfsInterface = RetroVfsInterface {
+    get_path: Some(vfs_get_path),
+    open: Some(vfs_open),
+    close: Some(vfs_close),
+    size: Some(vfs_size),
+    tell: Some(vfs_tell),
+    seek: Some(vfs_seek),
+    read: Some(vfs_read),
+    write: Some(vfs_write),
+    flush: Some(vfs_flush),
+    remove: Some(vfs_remove),
+    rename: Some(vfs_rename),
+    truncate: Some(vfs_truncate),
+    stat: Some(vfs_stat),
+    mkdir: Some(vfs_mkdir),
+    opendir: Some(vfs_opendir),
+    readdir: Some(vfs_readdir),
+    dirent_get_name: Some(vfs_dirent_get_name),
+    dirent_is_dir: Some(vfs_dirent_is_dir),
+    closedir: Some(vfs_closedir),
+};
+
+#[repr(C)]
+pub struct retro_vfs_interface_info {
+    required_interface_version: u32,
+    iface: *const RetroVfsInterface,
+}
+
+#[repr(C)]
+pub struct retro_vfs_file_handle {
+    _unused: [u8; 0],
+}
+#[repr(C)]
+pub struct retro_vfs_dir_handle {
+    _unused: [u8; 0],
 }
 
 #[cfg(test)]

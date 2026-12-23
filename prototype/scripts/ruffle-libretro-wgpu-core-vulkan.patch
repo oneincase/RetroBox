@@ -1,0 +1,13 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 8503582..538a4fe 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -35,7 +35,7 @@ tracy-client-sys = {version = "0.20.0", features = ["manual-lifetime", "delayed-
+ url = "2.3.1"
+ webbrowser = "0.8.2"
+ wgpu = { version = "0.16", features = [ "angle", "expose-ids" ] }
+-wgpu-core = { version = "0.16" }
++wgpu-core = { version = "0.16", features = ["vulkan", "gles"] }
+ wgpu-hal = { version = "0.16", features = ["gles", "vulkan"] }
+ wgpu-types = { version = "0.16" }
+ 

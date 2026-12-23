@@ -141,11 +141,24 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   校验器认 FWS（未压缩）/ CWS（zlib）/ ZWS（LZMA）签名 + 版本号 ≥1；SWF 可以
   只有几百字节（小动画），不适用 4 KiB 下限。帧率随内容 12–60 fps。Ruffle 的
   兼容目标是 Flash Player 11 及更早（AS1/2/3）的 SWF 内容。
-  **核心当前无上游分发**（2026-12-23 查证）：libretro org 的 Ruffle fork 已
-  不存在（404），libretro buildbot 从未出过 ruffle 包，buildbot 上的
-  `flashem` 是 VTech V.Flash 模拟器、与 Flash 无关。需要 SWF 运行时请自备
-  `ruffle_libretro.dylib`（放 `platforms/macos/` 或用 `RETROBOX_FLASH_CORE`
-  指向）；平台档案、扩展名与校验已就绪，拿到核心即可用。
+  **核心**：社区 libretro 端口 `JesseTG/ruffle_libretro`（2023 年代码，
+  Ruffle rev 7830a82）；libretro buildbot 从未出过 ruffle 包（buildbot 上的
+  `flashem` 是 VTech V.Flash 模拟器、与 Flash 无关）。构建：`build-cores.sh
+  ruffle` —— 先打 `scripts/ruffle-libretro-wgpu-core-vulkan.patch`（wgpu 0.16
+  的 wgpu-core 需显式开 vulkan feature），`cargo build --release` 后用
+  `scripts/fix-macho-string-align.py` 修 macOS 27 ld 的 `LC_SYMTAB.stroff`
+  非 8 对齐（dyld 会以 "mis-aligned LINKEDIT string pool" 拒载）并重新
+  ad-hoc 签名。
+  **前端要求（2026-12-23 为 ruffle 补齐）**：核心在 set_environment 强制
+  要求 VFS v3（缺了 panic）→ 前端把 `GET_VFS_INTERFACE` 映射到 std::fs；
+  `SET_FRAME_TIME_CALLBACK` 必须**每帧调用**（rust-libretro 的 on_run delta
+  来自它，不调则 0 帧）；Vulkan 协商走 v2（`create_instance` /
+  `create_device2`，ruffle 的 v1 `create_device` 恒 false）；negotiation
+  support 查询的 interface_version 要写回 struct 的 offset 4。
+  **已知**：ruffle `retro_serialize_size` 返回 0 → 无即时存档；静音 SWF 会
+  提交空音频样本。实测游戏「拳皇18.swf」的 CWS 压缩流在文件尾被截断
+  （zlib incomplete）→ 需完整文件；把解压部分重建为 FWS 的
+  `拳皇18_fixed.swf` 可加载运行（120 帧冒烟通过）。
 - **J2ME（FreeJ2ME，GPL-3.0 + ObjectWeb ASM）**：平台 id `java`，扩展名
   `.jar`（zip 容器，`PK` 魔数 + 4 KiB 下限）。上游是
   `hex007/freej2me`（非 libretro org）；**dylib 只是 C 桥**，运行时由核心

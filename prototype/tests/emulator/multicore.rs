@@ -29,6 +29,12 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// 通用平台冒烟：加载核心与 ROM，校验 av_info 时序、帧输出、音频输出和
 /// 即时存档往返。
 fn run_platform_smoke(platform_id: &str, frames: usize) {
+    run_platform_smoke_opts(platform_id, frames, true);
+}
+
+/// 同 [`run_platform_smoke`]，但可由调用方关闭即时存档往返（ruffle 等
+/// 核心不实现 serialize_state，retro_serialize_size 返回 0）。
+fn run_platform_smoke_opts(platform_id: &str, frames: usize, round_trip_state: bool) {
     let _serial_guard = SERIAL.lock().unwrap();
     let profile = profile_for(platform_id).expect("platform profile exists");
     let core_path = resolve_core_path(profile).unwrap_or_else(|| {
@@ -86,9 +92,11 @@ fn run_platform_smoke(platform_id: &str, frames: usize) {
     );
     assert!(audio_frames > 0, "core produced no audio");
 
-    let state = unsafe { core.serialize_state() }.expect("serialize save state");
-    assert!(!state.is_empty(), "empty save state");
-    unsafe { core.unserialize_state(&state) }.expect("restore save state");
+    if round_trip_state {
+        let state = unsafe { core.serialize_state() }.expect("serialize save state");
+        assert!(!state.is_empty(), "empty save state");
+        unsafe { core.unserialize_state(&state) }.expect("restore save state");
+    }
     unsafe { core.unload_rom() };
 }
 
@@ -158,7 +166,8 @@ fn pcsx2_boots_ps2_and_round_trips_state() {
 #[test]
 #[ignore = "requires RETROBOX_FLASH_ROM (.swf owned by the user); core resolves from platforms/macos"]
 fn ruffle_boots_flash_and_round_trips_state() {
-    run_platform_smoke("flash", 120);
+    // ruffle 没有实现 retro_serialize_size（返回 0）→ 不做存档往返
+    run_platform_smoke_opts("flash", 120, false);
 }
 
 #[test]
