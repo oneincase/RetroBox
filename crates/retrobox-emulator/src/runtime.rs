@@ -777,6 +777,20 @@ impl Runtime {
         self.cores.get(&self.platform).cloned()
     }
 
+    /// 当前核心是否支持即时存档。远程子进程核心（NDS / Dreamcast worker）
+    /// 按支持处理（其 save() 失败时退出流程会回退为直接退出）。无游戏时
+    /// 返回 false。
+    pub fn supports_save_state(&self) -> bool {
+        if !self.has_game() {
+            return false;
+        }
+        if self.remote.is_some() {
+            return true;
+        }
+        self.active_core()
+             .is_some_and(|c| c.lock().map(|c| unsafe { c.supports_save_state() }).unwrap_or(false))
+    }
+
     /// 阶段 4：主计时器每次进入「可游玩」状态时调用——没 sim 就起一个。
     /// （覆盖「暂停后恢复、重启游戏、读档成功」等路径）
     pub fn ensure_sim(&mut self) {
@@ -970,4 +984,32 @@ fn resamples_stereo_without_merging_channels() {
     }
     assert!((2..=3).contains(&q.frames.len()));
     assert_eq!(q.audible, 48000);
+}
+
+#[test]
+fn platform_key_defaults_and_unsupported_save_state() {
+    let mut input = InputPoller {
+        gilrs: None,
+        buttons: 0,
+        keyboard: 0,
+        pending: 0,
+        stylus: None,
+        tap: None,
+        ui_repeat: std::collections::HashMap::new(),
+        pause_requested: false,
+    };
+    // PS2 平台专属：1 = L2（bit 12）
+    input.set_keyboard_key_for("ps2", "1", true);
+    assert_eq!(input.poll(), 1 << 12);
+    input.set_keyboard_key_for("ps2", "1", false);
+    assert_eq!(input.poll(), 0);
+    // NES 没有 L2 概念，数字键不应映射到 joypad 位
+    input.set_keyboard_key_for("nes", "1", true);
+    assert_eq!(input.poll(), 0);
+    input.set_keyboard_key_for("nes", "1", false);
+    input.clear_desktop();
+
+    // 无游戏时 Runtime 报告不支持即时存档（退出流程走直接退出分支）
+    let rt = Runtime::new(|_| Err("no core".into()));
+    assert!(!rt.supports_save_state());
 }

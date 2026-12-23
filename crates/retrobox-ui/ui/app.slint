@@ -221,6 +221,7 @@ export component AppWindow inherits Window {
             state-message == "incompatible" ? tx("Incompatible core or save", "核心版本或存档不兼容") :
             state-message == "save-error" ? tx("Save failed. Check storage.", "保存失败，请检查存储空间或原存档") :
             state-message == "exit-error" ? tx("Auto save failed. Game paused.", "自动存档失败，游戏已保留") :
+            state-message == "unsupported" ? tx("This core does not support save states", "此核心不支持即时存档") :
             state-message == "no-game" ? tx("Open a game first", "请先打开游戏") : "";
     }
 

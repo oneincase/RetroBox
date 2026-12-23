@@ -1019,7 +1019,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let (weak, runtime, session) = (ui.as_weak(), runtime.clone(), session.clone());
         move |skip_save| {
             if let Some(ui) = weak.upgrade() {
-                if skip_save {
+                let supported = runtime.borrow().supports_save_state();
+                if skip_save || !supported {
+                    // 显式放弃存档，或核心不支持即时存档（ruffle / FreeJ2ME）：
+                    // 直接退出，不显示 exit-error、不阻塞在暂停页。
                     session.leave(&ui, &runtime, false);
                 } else {
                     session.save(&ui, &runtime.borrow(), true);

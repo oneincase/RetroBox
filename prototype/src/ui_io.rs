@@ -340,6 +340,10 @@ impl Session {
         if ui.get_busy() {
             return;
         }
+        if !runtime.supports_save_state() {
+            ui.set_state_message("unsupported".into());
+            return;
+        }
         let Some(id) = runtime.active_game_id.clone() else {
             return;
         };
@@ -384,6 +388,14 @@ impl Session {
 
     pub fn save(&self, ui: &AppWindow, rt: &Runtime, exit: bool) {
         if ui.get_busy() {
+            return;
+        }
+        // 核心不支持即时存档（retro_serialize_size == 0，如 ruffle / FreeJ2ME）：
+        // 退出由 on_exit_game 直接 leave，不产生 exit-error 阻塞；手动存档提示。
+        if !rt.supports_save_state() {
+            if !exit {
+                ui.set_state_message("unsupported".into());
+            }
             return;
         }
         let slot = if exit {

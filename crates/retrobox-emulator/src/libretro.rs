@@ -1601,6 +1601,13 @@ impl LibretroCore {
         };
         (self.reset)();
     }
+    /// 核心是否支持即时存档（`retro_serialize_size() > 0`）。ruffle（Flash）
+    /// 与 FreeJ2ME 返回 0：退出游戏时不尝试存档、直接退出；手动存档/读档
+    /// 提示"核心不支持即时存档"。
+    pub unsafe fn supports_save_state(&self) -> bool {
+        (self.serialize_size)() > 0
+    }
+
     pub unsafe fn serialize_state(&self) -> Result<Vec<u8>, String> {
         let _gl_guard = if hw_render_is_gl() {
             Some(retrobox_video::gl_frontend::make_current_guard())

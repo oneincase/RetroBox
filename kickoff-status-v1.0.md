@@ -1,5 +1,20 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.61 即时存档核心适配：退出默认存档，不支持的核心直接退出（2026-12-23）
+
+- 需求：「即时存档核心适配，游戏退出默认存档，不支持的直接退出」。
+- 核心能力检测：`LibretroCore::supports_save_state()`（`retro_serialize_size() > 0`），
+  `Runtime::supports_save_state()`（无游戏 false；NDS/Dreamcast 远程 worker 核心
+  按支持处理）。ruffle（Flash）与 FreeJ2ME 的 serialize_size 返回 0 → 不支持。
+- 退出流程（`on_exit_game`）：核心支持即时存档 → 照旧自动存 AUTO_SLOT(99)
+  后离开；**不支持** → 直接 `leave` 退出，不产生 `exit-error`、不再阻塞在
+  暂停页（此前 ruffle/FreeJ2ME 退出会显示「自动存档失败，游戏已保留」且
+  出不去）。「放弃存档并退出」路径不变。
+- 手动存档/读档：核心不支持时 → `state-message = "unsupported"`，Slint 新增
+  文案「此核心不支持即时存档」（不再显示含糊的 save-error / invalid）。
+- 验证：`cargo test` 120 通过 / 0 失败 / 38 忽略（新增单测覆盖 PS2 专属键位
+  1=L2 与无游戏时 supports_save_state=false）。
+
 ## v0.5.60 平台专属默认键位 + 画质/着色器预设（2026-12-23）
 
 - 需求：逐个给平台核心做专属默认按键映射、画质和着色器设置适配。
