@@ -1,0 +1,344 @@
+//! RetroBox 通用画质增强顶层抽象层（超分 / 插帧）。
+//!
+//! 本模块提供跨 macOS / Windows / Linux / iOS / Android / HarmonyOS（鸿蒙）
+//! 的统一渲染管线抽象、能力协商、节律去重、场景切变检测、滞回热控与通用
+//! `wgpu`/CPU 兜底；各平台原生加速（如 macOS MetalFX + Metal 光流）独立实现并
+//! 注册进 `BackendRegistry`。
+
+pub mod cadence;
+pub mod caps;
+pub mod options;
+pub mod pipeline;
+pub mod portable;
+pub mod registry;
+pub mod resource;
+pub mod scene_cut;
+pub mod thermal;
+pub mod traits;
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+pub use cadence::{fingerprint_rgba, interpolation_phases, CadenceDecision, CadenceTracker};
+pub use caps::{
+    EnhancementCaps, PlatformLifecycleEvent, PowerMode, RefreshRange, TargetPlatform, ThermalLevel,
+};
+pub use options::{
+    content_class_for_platform, platform_default_enhance, BackendPreference, ContentClass,
+    EnhanceOptions, FrameGenMode, LatencyPolicy, SuperResMode, SuperResQuality, ThermalPolicy,
+};
+pub use pipeline::{EnhancedFrameSet, EnhancementPipeline, EnhancementTelemetry, ScheduledFrame};
+pub use registry::BackendRegistry;
+pub use resource::{
+    FrameInterpInputSpec, FrameMeta, FramePayload, FrameTarget, NativeTextureHandle, PassMetrics,
+    PixelLayout, PlatformWindowBinding, SuperResInputSpec, SyncContract,
+};
+pub use scene_cut::{SceneCutDetector, SceneCutResult};
+pub use thermal::{EnhanceTier, ThermalGovernor};
+pub use traits::{
+    DefaultPlatformHost, EnhanceError, EnhancementBackend, FrameInterpPass, NativePresenter,
+    PlatformEnhancementHost, SuperResPass,
+};
+
+use std::sync::Arc;
+
+/// 按当前运行平台装配默认的 `BackendRegistry`（原生优先、wgpu 通用兜底、CPU 安全基线）。
+pub fn build_default_registry() -> BackendRegistry {
+    #[cfg(target_os = "macos")]
+    let host: Arc<dyn PlatformEnhancementHost> = Arc::new(macos::MacosEnhancementHost::new());
+    #[cfg(not(target_os = "macos"))]
+    let host: Arc<dyn PlatformEnhancementHost> = Arc::new(traits::DefaultPlatformHost::default());
+
+    let mut registry = BackendRegistry::new(host);
+    #[cfg(target_os = "macos")]
+    registry.register(Arc::new(macos::MacosEnhancementBackend::new()));
+    registry.register(Arc::new(portable::PortableWgpuBackend::new()));
+    registry.register(Arc::new(portable::PortableCpuBackend));
+    registry
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_moving_box(w: u32, h: u32, box_x: i32, box_y: i32) -> Arc<Vec<u8>> {
+        let mut rgba = vec![24u8; w as usize * h as usize * 4];
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let idx = (y as usize * w as usize + x as usize) * 4;
+                rgba[idx + 3] = 255;
+                if (x - box_x).abs() <= 4 && (y - box_y).abs() <= 4 {
+                    rgba[idx] = 240;
+                    rgba[idx + 1] = 220;
+                    rgba[idx + 2] = 60;
+                }
+            }
+        }
+        Arc::new(rgba)
+    }
+
+    fn centroid_x(rgba: &[u8], w: u32, h: u32) -> f32 {
+        let mut sum_x = 0.0f64;
+        let mut sum_w = 0.0f64;
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y as usize * w as usize + x as usize) * 4;
+                let lum = rgba[idx] as f64;
+                if lum > 100.0 {
+                    sum_x += x as f64 * lum;
+                    sum_w += lum;
+                }
+            }
+        }
+        if sum_w > 0.0 {
+            (sum_x / sum_w) as f32
+        } else {
+            0.0
+        }
+    }
+
+    #[test]
+    fn cadence_suppresses_duplicates_and_computes_display_phases() {
+        let mut tracker = CadenceTracker::new();
+        let f0 = synthetic_moving_box(64, 64, 16, 32);
+        let f1 = synthetic_moving_box(64, 64, 20, 32);
+
+        let d0 = tracker.observe(&f0, 64, 64, 0, 1, 60.0);
+        assert!(matches!(d0, CadenceDecision::UniqueKeyframe { epoch_reset: true, .. }));
+
+        // 模拟 30fps 内容跑在 60Hz 核心循环中的重复帧
+        let d0_dup = tracker.observe(&f0, 64, 64, 16_666_667, 1, 60.0);
+        assert!(matches!(d0_dup, CadenceDecision::DuplicateFrame { dup_streak: 1, .. }));
+
+        for i in 1..=6 {
+            let src = if i % 2 == 0 { &f0 } else { &f1 };
+            let _ = tracker.observe(src, 64, 64, (i as u64) * 33_333_333, 1, 60.0);
+        }
+        let fps = tracker.effective_fps();
+        assert!(fps < 45.0, "expected ~30fps effective cadence, got {fps}");
+
+        assert_eq!(interpolation_phases(30.0, 60.0, FrameGenMode::MatchDisplayHz), vec![0.5]);
+        assert_eq!(
+            interpolation_phases(30.0, 120.0, FrameGenMode::MatchDisplayHz),
+            vec![0.25, 0.5, 0.75]
+        );
+        assert!(interpolation_phases(60.0, 60.0, FrameGenMode::MatchDisplayHz).is_empty());
+        assert_eq!(interpolation_phases(60.0, 60.0, FrameGenMode::Fixed2x), vec![0.5]);
+    }
+
+    #[test]
+    fn scene_cut_and_thermal_governor_hysteresis() {
+        let mut sc = SceneCutDetector::new();
+        let dark = Arc::new(vec![20u8; 64 * 64 * 4]);
+        let bright = Arc::new(vec![230u8; 64 * 64 * 4]);
+        assert!(sc.check(&dark, 64, 64, 1).is_cut);
+        assert!(!sc.check(&dark, 64, 64, 1).is_cut);
+        assert!(sc.check(&bright, 64, 64, 1).is_cut);
+        // 读档/切游戏变更 reset_epoch 必须立即触发切变重置
+        assert!(sc.check(&bright, 64, 64, 2).is_cut);
+
+        let mut gov = ThermalGovernor::new(20_000);
+        assert_eq!(
+            gov.evaluate(ThermalLevel::Nominal, PowerMode::Plugged, ThermalPolicy::AutoAdapt, 0.5, 1_000),
+            EnhanceTier::Full
+        );
+        assert_eq!(
+            gov.evaluate(ThermalLevel::Serious, PowerMode::Plugged, ThermalPolicy::AutoAdapt, 0.5, 2_000),
+            EnhanceTier::Lightweight
+        );
+        // 冷却未满 20s 不可提前升档
+        assert_eq!(
+            gov.evaluate(ThermalLevel::Nominal, PowerMode::Plugged, ThermalPolicy::AutoAdapt, 0.2, 10_000),
+            EnhanceTier::Lightweight
+        );
+        // 满 20s 后逐步恢复一级
+        assert_eq!(
+            gov.evaluate(ThermalLevel::Nominal, PowerMode::Plugged, ThermalPolicy::AutoAdapt, 0.2, 23_000),
+            EnhanceTier::SrOnly
+        );
+    }
+
+    #[test]
+    fn pipeline_cpu_sr_and_mcfi_interpolates_motion_cleanly() {
+        let mut registry = BackendRegistry::with_default_host();
+        registry.register(Arc::new(portable::PortableCpuBackend));
+        let mut pipe = EnhancementPipeline::new(registry);
+
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::Spatial,
+            quality: SuperResQuality::TargetOutput,
+            sharpness: 30,
+            frame_gen: FrameGenMode::Fixed2x,
+            latency_policy: LatencyPolicy::Standard,
+            thermal_policy: ThermalPolicy::Locked,
+            backend: BackendPreference::PortableCpu,
+        };
+
+        let f0 = FramePayload::from_rgba(synthetic_moving_box(64, 64, 20, 32), 64, 64);
+        let f1 = FramePayload::from_rgba(synthetic_moving_box(64, 64, 26, 32), 64, 64);
+
+        let m0 = FrameMeta {
+            frame_seq: 1,
+            reset_epoch: 1,
+            pts_ns: 0,
+            nominal_fps: 30.0,
+            speed_multiplier: 1,
+            content_class: ContentClass::Render3D,
+            ..Default::default()
+        };
+        let out0 = pipe.process_frame(&f0, &m0, [128, 128], opts, false);
+        assert_eq!(out0.frames.len(), 1);
+        assert_eq!((out0.frames[0].width, out0.frames[0].height), (128, 128));
+
+        let m1 = FrameMeta {
+            frame_seq: 2,
+            pts_ns: 33_333_333,
+            ..m0.clone()
+        };
+        let out1 = pipe.process_frame(&f1, &m1, [128, 128], opts, false);
+        assert_eq!(out1.frames.len(), 2);
+        assert!((out1.frames[0].alpha - 0.5).abs() < 0.01);
+        assert!((out1.frames[1].alpha - 1.0).abs() < 0.01);
+
+        let cx_mid = centroid_x(&out1.frames[0].rgba, 128, 128);
+        let cx_curr = centroid_x(&out1.frames[1].rgba, 128, 128);
+        // 64→128 放大 2× 后，x=20..26 对应质心约在 40..52，中间帧应落在 [42, 50]
+        assert!(
+            (42.0..=50.0).contains(&cx_mid) && cx_mid < cx_curr,
+            "unexpected interpolated centroid cx_mid={cx_mid}, cx_curr={cx_curr}"
+        );
+
+        // 快进模式下必须自动旁路插帧
+        let m_ff = FrameMeta {
+            frame_seq: 3,
+            pts_ns: 50_000_000,
+            speed_multiplier: 2,
+            ..m0
+        };
+        let out_ff = pipe.process_frame(&f0, &m_ff, [128, 128], opts, false);
+        assert_eq!(out_ff.frames.len(), 1);
+        assert_eq!(out_ff.telemetry.effective_fg, FrameGenMode::Off);
+    }
+
+    #[test]
+    fn old_display_options_json_deserializes_with_default_enhance() {
+        let legacy: crate::graphics::Options =
+            serde_json::from_str(r#"{"aspect":4,"linear":false,"effect":2,"strength":50}"#).unwrap();
+        assert_eq!(legacy.aspect, 4);
+        assert_eq!(legacy.enhance, EnhanceOptions::default());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_metal_and_metalfx_pipeline_executes_on_gpu() {
+        let reg = build_default_registry();
+        let caps = reg.available_caps();
+        assert!(
+            caps.iter().any(|c| c.backend_id == "apple.metalfx"),
+            "macOS Metal backend should register: {caps:?}"
+        );
+        let host = reg.host();
+        let refresh = host.display_refresh_range();
+        assert!(refresh.max_hz >= 24.0 && refresh.max_hz <= 360.0);
+
+        let mut pipe = EnhancementPipeline::new(reg);
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::Spatial,
+            quality: SuperResQuality::TargetOutput,
+            sharpness: 40,
+            frame_gen: FrameGenMode::Fixed2x,
+            latency_policy: LatencyPolicy::Standard,
+            thermal_policy: ThermalPolicy::Locked,
+            backend: BackendPreference::PlatformNative,
+        };
+
+        let f0 = FramePayload::from_rgba(synthetic_moving_box(160, 144, 40, 72), 160, 144);
+        let f1 = FramePayload::from_rgba(synthetic_moving_box(160, 144, 48, 72), 160, 144);
+
+        let m0 = FrameMeta {
+            frame_seq: 1,
+            reset_epoch: 1,
+            pts_ns: 0,
+            nominal_fps: 60.0,
+            speed_multiplier: 1,
+            content_class: ContentClass::Render3D,
+            ..Default::default()
+        };
+        let out0 = pipe.process_frame(&f0, &m0, [320, 288], opts, false);
+        assert_eq!(out0.frames.len(), 1);
+        assert!(
+            matches!(
+                out0.telemetry.active_sr_backend,
+                "apple.metalfx" | "apple.metal_easu"
+            ),
+            "unexpected macOS SR backend: {}",
+            out0.telemetry.active_sr_backend
+        );
+        assert!(out0.telemetry.used_gpu);
+
+        let m1 = FrameMeta {
+            frame_seq: 2,
+            pts_ns: 16_666_667,
+            ..m0
+        };
+        let out1 = pipe.process_frame(&f1, &m1, [320, 288], opts, false);
+        assert_eq!(out1.frames.len(), 2);
+        assert_eq!(out1.telemetry.active_fg_backend, "apple.mcfi");
+        let cx_mid = centroid_x(&out1.frames[0].rgba, 320, 288);
+        let cx_curr = centroid_x(&out1.frames[1].rgba, 320, 288);
+        // 160→320 放大 2× 后，40→80 与 48→96 的中心约在 88
+        assert!(
+            (82.0..=94.0).contains(&cx_mid) && cx_mid < cx_curr,
+            "Metal MCFI centroid unexpected: cx_mid={cx_mid}, cx_curr={cx_curr}"
+        );
+        eprintln!(
+            "[macOS GPU test] SR={}, FG={}, sr={}us, fg={}us, refresh_max={}Hz",
+            out1.telemetry.active_sr_backend,
+            out1.telemetry.active_fg_backend,
+            out1.telemetry.last_sr_us,
+            out1.telemetry.last_fg_us,
+            out1.telemetry.display_max_hz
+        );
+    }
+
+    #[test]
+    fn portable_wgpu_pipeline_executes_upscale_and_mcfi() {
+        let mut registry = BackendRegistry::with_default_host();
+        registry.register(Arc::new(portable::PortableWgpuBackend::new()));
+        if registry.available_caps().is_empty() {
+            // 无可用 wgpu adapter（无头容器）时跳过 GPU 路径
+            return;
+        }
+        let mut pipe = EnhancementPipeline::new(registry);
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::PixelArt,
+            quality: SuperResQuality::TargetOutput,
+            sharpness: 35,
+            frame_gen: FrameGenMode::Fixed2x,
+            latency_policy: LatencyPolicy::Standard,
+            thermal_policy: ThermalPolicy::Locked,
+            backend: BackendPreference::PortableGpu,
+        };
+        let f0 = FramePayload::from_rgba(synthetic_moving_box(160, 144, 40, 72), 160, 144);
+        let f1 = FramePayload::from_rgba(synthetic_moving_box(160, 144, 48, 72), 160, 144);
+        let m0 = FrameMeta {
+            frame_seq: 1,
+            reset_epoch: 1,
+            pts_ns: 0,
+            nominal_fps: 60.0,
+            speed_multiplier: 1,
+            content_class: ContentClass::Pixel2D,
+            ..Default::default()
+        };
+        let _ = pipe.process_frame(&f0, &m0, [320, 288], opts, false);
+        let m1 = FrameMeta {
+            frame_seq: 2,
+            pts_ns: 16_666_667,
+            ..m0
+        };
+        let out1 = pipe.process_frame(&f1, &m1, [320, 288], opts, false);
+        assert_eq!(out1.frames.len(), 2);
+        assert_eq!(out1.telemetry.active_sr_backend, "portable.wgpu");
+        assert_eq!(out1.telemetry.active_fg_backend, "portable.wgpu");
+    }
+}

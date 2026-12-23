@@ -26,7 +26,7 @@ pub enum SimCmd {
     Quit,
 }
 
-/// 模拟线程 → UI 的一帧（RGBA 已转好，音频随帧带过来）。
+/// 模拟线程 → UI 的一帧（RGBA 已转好，音频随帧带过来，附带单调序号与时间戳供画质增强去重/插帧）。
 pub struct SimFrame {
     pub width: u32,
     pub height: u32,
@@ -34,6 +34,9 @@ pub struct SimFrame {
     pub aspect: f32,
     pub audio: Vec<i16>,
     pub sample_rate: f64,
+    pub frame_seq: u64,
+    pub pts_ns: u64,
+    pub speed_multiplier: u32,
 }
 
 pub struct SimThread {
@@ -135,6 +138,7 @@ fn sim_loop(
     let mut buttons: u16 = 0;
     let mut point: Option<(i16, i16)> = None;
     let mut speed: u32 = 1;
+    let mut frame_seq: u64 = 0;
     let mut next_deadline = Instant::now();
 
     loop {
@@ -155,7 +159,8 @@ fn sim_loop(
         }
 
         // 2) 跑一帧（含 Vulkan 回读）。
-        ticks.fetch_add(1, Ordering::Relaxed);
+        let tick_idx = ticks.fetch_add(1, Ordering::Relaxed) + 1;
+        let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
         let (frame_opt, audio) = {
             let core = core.lock().unwrap();
             core.set_input(buttons);
@@ -164,6 +169,7 @@ fn sim_loop(
         };
         if let Some(vf) = frame_opt {
             produced.fetch_add(1, Ordering::Relaxed);
+            frame_seq = frame_seq.wrapping_add(1);
             // A PSP 8× frame is ~32 MiB. Move the readback buffer into the queue.
             let (rgba, w, h) = if vf.rotation == 0 && vf.format == crate::libretro::PixelFormat::Rgba8 {
                 (vf.pixels, vf.width, vf.height)
@@ -182,6 +188,9 @@ fn sim_loop(
                 },
                 audio: audio.samples,
                 sample_rate: rate,
+                frame_seq,
+                pts_ns,
+                speed_multiplier: speed,
             }, capacity);
         } else if !audio.samples.is_empty() {
             // 无新视频帧（PCSX-ReARMed 等核心用 video_cb(NULL) 表示重复帧 /
@@ -197,6 +206,9 @@ fn sim_loop(
                 aspect,
                 audio: audio.samples,
                 sample_rate: rate,
+                frame_seq,
+                pts_ns,
+                speed_multiplier: speed,
             }, capacity);
         }
 
@@ -240,6 +252,9 @@ mod tests {
             aspect: 1.0,
             audio: vec![],
             sample_rate: 44100.0,
+            frame_seq: u64::from(tag),
+            pts_ns: u64::from(tag) * 16_666_667,
+            speed_multiplier: 1,
         }
     }
 

@@ -553,10 +553,10 @@ fn psp_quality_panel_routes_controls_and_cancel_discards_draft() {
     ui.set_gfx_open(true);
     ui.invoke_graphics(10, 0);
     for _ in 0..=PROFILES.len() {
-        if ui.get_gfx_values().row_count() == 13 { break; }
+        if ui.get_gfx_values().row_count() == 16 { break; }
         ui.invoke_graphics(0, 1);
     }
-    assert_eq!(ui.get_gfx_values().row_count(), 13);
+    assert_eq!(ui.get_gfx_values().row_count(), 16);
     for (index, expected) in [(9, "8x"), (10, "2x"), (11, "x2")] {
         ui.set_gfx_index(index);
         ui.invoke_ui_action(if index == 9 { "left" } else { "right" }.into());
@@ -568,6 +568,39 @@ fn psp_quality_panel_routes_controls_and_cancel_discards_draft() {
     assert!(!ui.get_gfx_open());
     assert!(rt.borrow().display_profiles.entries.is_empty());
     assert!(!path.exists());
+}
+
+#[test]
+fn enhance_panel_controls_super_res_sharpness_and_frame_gen() {
+    use retrobox_video::enhance::{FrameGenMode, SuperResMode};
+    use slint::Model;
+    let ui = window();
+    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let io = ui_io::UiIo::new(&ui, rt.clone());
+    let path = std::env::temp_dir().join(format!("retrobox-enh-{}.json", rand::random::<u64>()));
+    let _display = graphics::bind(&ui, &io, rt.clone(), path.clone());
+    ui.set_gfx_open(true);
+    ui.invoke_graphics(10, 0);
+    assert_eq!(ui.get_gfx_values().row_count(), 13);
+
+    // 9: Super Res (Auto -> PixelArt), 10: Sharpness (35% -> 40%), 11: Frame Gen (Off -> 2x)
+    ui.set_gfx_index(9);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_gfx_values().row_data(9).unwrap(), "像素边缘");
+    ui.set_gfx_index(10);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_gfx_values().row_data(10).unwrap(), "40%");
+    ui.set_gfx_index(11);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_gfx_values().row_data(11).unwrap(), "2× 插帧");
+
+    ui.invoke_graphics(11, 0);
+    assert!(!ui.get_gfx_open());
+    let effective = rt.borrow().display_profiles.effective("*", "nes");
+    assert_eq!(effective.enhance.super_res, SuperResMode::PixelArt);
+    assert_eq!(effective.enhance.sharpness, 40);
+    assert_eq!(effective.enhance.frame_gen, FrameGenMode::Fixed2x);
+    std::fs::remove_file(path).ok();
 }
 
 #[test]

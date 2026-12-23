@@ -1246,6 +1246,7 @@ fn bind_gameplay_actions(
 
     ui.on_cycle_disc({
         let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
         move || {
             let Some(ui) = ui_handle.upgrade() else { return };
             let Some((cur, total)) = disc_status() else {
@@ -1262,6 +1263,7 @@ fn bind_gameplay_actions(
             let next = (cur + 1) % total.max(1);
             match set_disc_index(next) {
                 Ok(()) => {
+                    runtime.borrow().bump_reset_epoch();
                     ui.set_disc_index(next as i32);
                     ui.set_disc_total(total as i32);
                     ui.set_toast(
@@ -2381,8 +2383,10 @@ fn start_main_loop(
     io: ui_io::UiIo,
     display: Rc<RefCell<graphics::Display>>,
     pairing_deadline: Arc<Mutex<Option<std::time::Instant>>>,
-) -> slint::Timer {
-    let timer = slint::Timer::default();
+) -> Rc<slint::Timer> {
+    let timer = Rc::new(slint::Timer::default());
+    let timer_weak = Rc::downgrade(&timer);
+    let mut current_interval_ms = 16u64;
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), {
         let ui_handle = ui.as_weak();
         let mut frame: u64 = 0;
@@ -2545,6 +2549,22 @@ fn start_main_loop(
                 perf_delivered += 1;
             }
             display.borrow_mut().update(&ui, &mut runtime.borrow_mut());
+            let desired_interval_ms = if ui.get_current_page() == "playing"
+                && !ui.get_pause_open()
+                && !ui.get_app_exit_confirm_open()
+                && !ui.get_busy()
+                && display.borrow().wants_high_refresh_tick()
+            {
+                8
+            } else {
+                16
+            };
+            if desired_interval_ms != current_interval_ms {
+                current_interval_ms = desired_interval_ms;
+                if let Some(t) = timer_weak.upgrade() {
+                    t.set_interval(Duration::from_millis(desired_interval_ms));
+                }
+            }
             if runtime.borrow().core_lost()
                 && ui.get_current_page() == "playing"
                 && !ui.get_pause_open()

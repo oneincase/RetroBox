@@ -57,7 +57,13 @@ export component AppWindow inherits Window {
     in property <[string]> gfx-values;
     in property <string> gfx-info;
     function adjust-graphics(index: int, delta: int) {
-        graphics(index == gfx-values.length - 1 ? 9 : index >= 9 ? index + 4 : index, delta);
+        graphics(
+            index == gfx-values.length - 1 ? 9
+            : index < 9 ? index
+            : gfx-values.length == 16 ? index + 4
+            : index + 7,
+            delta
+        );
     }
     in property <float> display-w;
     in property <float> display-h;

@@ -13,9 +13,10 @@ pub struct Options {
     pub aspect:u32, pub zoom:u32, pub linear:bool, pub effect:u32, pub strength:u32, pub crop:u32, pub internal:u32,
     // PSP option indices. Old display-v1 profiles inherit PPSSPP defaults.
     pub anisotropy:u32, pub upscale:u32, pub msaa:u32,
+    pub enhance: crate::enhance::EnhanceOptions,
 }
 impl Default for Options {
-    fn default()->Self{Self{aspect:0,zoom:0,linear:true,effect:0,strength:50,crop:0,internal:1,anisotropy:4,upscale:0,msaa:0}}
+    fn default()->Self{Self{aspect:0,zoom:0,linear:true,effect:0,strength:50,crop:0,internal:1,anisotropy:4,upscale:0,msaa:0,enhance:crate::enhance::EnhanceOptions::default()}}
 }
 impl Options {
     pub fn normalize(mut self,nds:bool)->Self{
@@ -28,6 +29,7 @@ impl Options {
         self.anisotropy=self.anisotropy.min(4);
         self.upscale=self.upscale.min(4);
         self.msaa=self.msaa.min(3);
+        self.enhance=self.enhance.normalize();
         self
     }
     pub fn preset(self)->usize {
@@ -55,6 +57,9 @@ impl Options {
             13=>self.anisotropy=cycle(self.anisotropy,5),
             14=>self.upscale=cycle(self.upscale,5),
             15=>self.msaa=cycle(self.msaa,4),
+            16=>self.enhance.cycle_super_res(d),
+            17=>self.enhance.sharpness=(self.enhance.sharpness as i32+d*5).clamp(0,100) as u32,
+            18=>self.enhance.cycle_frame_gen(d),
             _=>{}
         }
     }
@@ -117,6 +122,205 @@ pub struct Job{ pub data:Arc<Vec<u8>>, pub params:[u32;8], pub generation:u64 }
 #[derive(Clone)]
 pub struct Output{ pub job:Job, pub pixels:Option<Vec<u8>>, pub gpu:bool }
 pub type Picture=(Arc<Vec<u8>>,u32,u32);
+
+/// 结合画质增强（Stage 1 超分 + Stage 2 插帧）与复古显示滤镜（Stage 3）的统一后台任务。
+#[derive(Clone)]
+pub struct EnhanceJob {
+    pub data: Arc<Vec<u8>>,
+    pub meta: crate::enhance::FrameMeta,
+    pub params: [u32; 8], // [src_w, src_h, dst_w, dst_h, effect, strength, linear, crop]
+    pub enhance: crate::enhance::EnhanceOptions,
+    pub bypass_enhance: bool,
+    pub generation: u64,
+}
+
+#[derive(Clone)]
+pub struct EnhanceOutput {
+    pub job: EnhanceJob,
+    pub frames: Vec<crate::enhance::ScheduledFrame>,
+    pub telemetry: crate::enhance::EnhancementTelemetry,
+    pub gpu: bool,
+}
+
+/// 裁剪 RGBA8 缓冲的对称边距，返回可见区像素与尺寸。
+pub fn crop_rgba_bytes(data: &Arc<Vec<u8>>, w: u32, h: u32, crop: u32) -> (Arc<Vec<u8>>, u32, u32) {
+    if crop == 0 || w <= 2 * crop || h <= 2 * crop || data.len() != w as usize * h as usize * 4 {
+        return (Arc::clone(data), w, h);
+    }
+    let vw = w - 2 * crop;
+    let vh = h - 2 * crop;
+    let mut out = vec![0u8; vw as usize * vh as usize * 4];
+    for row in 0..vh as usize {
+        let src_start = ((row + crop as usize) * w as usize + crop as usize) * 4;
+        let dst_start = row * vw as usize * 4;
+        out[dst_start..dst_start + vw as usize * 4]
+            .copy_from_slice(&data[src_start..src_start + vw as usize * 4]);
+    }
+    (Arc::new(out), vw, vh)
+}
+
+#[inline]
+fn smoothstep_scalar(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Stage 3 复古显示掩膜（在超分与插帧之后执行，确保扫描线/LCD 网格保持锐利静止且不干扰光流）。
+pub fn apply_retro_mask_in_place(
+    rgba: &mut [u8],
+    vis_w: u32,
+    vis_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    effect: u32,
+    strength: u32,
+) {
+    if effect == 0 || strength == 0 || vis_w == 0 || vis_h == 0 || dst_w == 0 || dst_h == 0 {
+        return;
+    }
+    if rgba.len() < dst_w as usize * dst_h as usize * 4 {
+        return;
+    }
+    let scale_x = dst_w as f32 / vis_w as f32;
+    let scale_y = dst_h as f32 / vis_h as f32;
+    let amount = strength.min(100) as f32 * 0.01 * smoothstep_scalar(1.0, 2.0, scale_y);
+    if amount <= 0.0001 {
+        return;
+    }
+    let (dw, dh) = (dst_w as usize, dst_h as usize);
+    for y in 0..dh {
+        let uv_y = (y as f32 + 0.5) / dst_h as f32;
+        let xy_y = uv_y * vis_h as f32;
+        let fract_y = xy_y - xy_y.floor();
+        let row_offset = y * dw * 4;
+        if effect == 1 {
+            let f = 1.0 - amount * smoothstep_scalar(0.48, 1.0, fract_y);
+            for x in 0..dw {
+                let p = row_offset + x * 4;
+                for c in 0..3 {
+                    rgba[p + c] = (f32::from(rgba[p + c]) * f).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        } else if effect == 2 {
+            let beam = 0.5 + 0.5 * (6.283_185_3_f32 * xy_y).cos();
+            let duv_y = uv_y - 0.5;
+            for x in 0..dw {
+                let uv_x = (x as f32 + 0.5) / dst_w as f32;
+                let duv_x = uv_x - 0.5;
+                let corner = duv_x * duv_x + duv_y * duv_y;
+                let p = row_offset + x * 4;
+                for k in 0..3 {
+                    let mask = 0.5 + 0.5 * (2.094_395_f32 * (x as f32 - k as f32)).cos();
+                    let factor =
+                        (1.0 - amount * (0.55 * beam + 0.45 * corner)) * (1.0 - 0.20 * amount * (1.0 - mask));
+                    rgba[p + k] = (f32::from(rgba[p + k]) * factor).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        } else if effect == 3 {
+            let edge_y = (fract_y * 2.0 - 1.0).abs();
+            let scale_gate = smoothstep_scalar(1.5, 3.0, scale_x.min(scale_y));
+            if scale_gate <= 0.0001 {
+                continue;
+            }
+            for x in 0..dw {
+                let uv_x = (x as f32 + 0.5) / dst_w as f32;
+                let xy_x = uv_x * vis_w as f32;
+                let fract_x = xy_x - xy_x.floor();
+                let edge_x = (fract_x * 2.0 - 1.0).abs();
+                let f = 1.0 - amount * smoothstep_scalar(0.55, 1.0, edge_x.max(edge_y)) * scale_gate;
+                let p = row_offset + x * 4;
+                for c in 0..3 {
+                    rgba[p + c] = (f32::from(rgba[p + c]) * f).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
+/// 启动含超分/插帧编排的增强工作线程（UI 线程只做 try_send/try_recv）。
+pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::sync::mpsc::Receiver<EnhanceOutput>) {
+    let (tx, jobs) = std::sync::mpsc::sync_channel::<EnhanceJob>(1);
+    let (out_tx, rx) = std::sync::mpsc::sync_channel::<EnhanceOutput>(1);
+    std::thread::Builder::new()
+        .name("retrobox-enhance".to_owned())
+        .spawn(move || {
+            let mut pipeline =
+                crate::enhance::EnhancementPipeline::new(crate::enhance::build_default_registry());
+            let (legacy_tx, legacy_rx) = spawn_worker();
+            for job in jobs {
+                let [sw, sh, dw, dh, effect, strength, _linear, crop] = job.params;
+                let use_baseline_only = job.bypass_enhance
+                    || (job.enhance.super_res == crate::enhance::SuperResMode::Off
+                        && job.enhance.frame_gen == crate::enhance::FrameGenMode::Off);
+                if use_baseline_only {
+                    pipeline.reset_all_history();
+                    let legacy_job = Job {
+                        data: Arc::clone(&job.data),
+                        params: job.params,
+                        generation: job.generation,
+                    };
+                    if legacy_tx.send(legacy_job).is_ok() {
+                        if let Ok(out) = legacy_rx.recv() {
+                            if let Some(pixels) = out.pixels {
+                                let frame = crate::enhance::ScheduledFrame {
+                                    alpha: 1.0,
+                                    rgba: Arc::new(pixels),
+                                    width: dw,
+                                    height: dh,
+                                };
+                                let mut telemetry = crate::enhance::EnhancementTelemetry::default();
+                                telemetry.used_gpu = out.gpu;
+                                telemetry.source_fps = job.meta.nominal_fps;
+                                let _ = out_tx.send(EnhanceOutput {
+                                    job,
+                                    frames: vec![frame],
+                                    telemetry,
+                                    gpu: out.gpu,
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                let (cropped, vw, vh) = crop_rgba_bytes(&job.data, sw, sh, crop);
+                let mut meta = job.meta.clone();
+                meta.crop_px = 0;
+                let payload = crate::enhance::FramePayload::from_rgba(cropped, vw, vh);
+                let mut result =
+                    pipeline.process_frame(&payload, &meta, [dw, dh], job.enhance, false);
+                if effect > 0 && effect <= 3 {
+                    for frame in &mut result.frames {
+                        let mut buf = (*frame.rgba).clone();
+                        apply_retro_mask_in_place(
+                            &mut buf,
+                            vw,
+                            vh,
+                            frame.width,
+                            frame.height,
+                            effect,
+                            strength,
+                        );
+                        frame.rgba = Arc::new(buf);
+                    }
+                }
+                let gpu = result.telemetry.used_gpu;
+                if out_tx
+                    .send(EnhanceOutput {
+                        job,
+                        frames: result.frames,
+                        telemetry: result.telemetry,
+                        gpu,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .expect("spawn retrobox-enhance thread");
+    (tx, rx)
+}
 
 /// 内置测试卡（不读 ROM、不联网），供画面设置面板预览。
 pub fn test_card()->Picture{

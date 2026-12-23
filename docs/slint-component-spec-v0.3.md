@@ -33,4 +33,4 @@
 | `pages/settings_page.slint` | `SettingsPage` | 7 大分类完整设置（常规与音频、库与封面/记忆目录、WebDAV 云同步与备份恢复、局域网配对与密钥安全、全平台 BIOS 巡检与筛选、手柄/触控与键盘改键捕获、画面预设与一键重置） |
 | `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（5 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可） |
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |
-| `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放与 3D 渲染分辨率预览 |
+| `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率预览（非 PSP 13 行 / PSP 16 行） |

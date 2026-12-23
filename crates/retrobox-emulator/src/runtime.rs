@@ -592,6 +592,7 @@ pub struct Runtime {
     pub active_game_id: Option<String>,
     pub platform: String,
     pub pending_picture: Option<(Vec<u8>,u32,u32)>,
+    pub pending_frame_meta: Option<retrobox_video::enhance::FrameMeta>,
     pub display_aspect: f32,
     pub audio: AudioOutput,
     pub input: InputPoller,
@@ -599,6 +600,8 @@ pub struct Runtime {
     /// 阶段 4：后台模拟线程（有活跃游戏时存在）。UI 线程不再同步 retro_run。
     pub sim: Option<crate::sim_thread::SimThread>,
     speed: u32,
+    reset_epoch: std::sync::atomic::AtomicU64,
+    sync_frame_seq: u64,
 }
 
 impl Drop for Runtime {
@@ -635,13 +638,27 @@ impl Runtime {
             nominal_fps_cache: None,
             supports_save_state_cache: false,
             pending_picture: None,
+            pending_frame_meta: None,
             display_aspect: 0.,
             audio: AudioOutput::new(),
             input: InputPoller::new(),
             loader,
             sim: None,
             speed: 1,
+            reset_epoch: std::sync::atomic::AtomicU64::new(1),
+            sync_frame_seq: 0,
         }
+    }
+
+    /// 递增场景/历史重置纪元（读档、切游戏、重启、多碟切换时调用，防止插帧鬼影）。
+    pub fn bump_reset_epoch(&self) {
+        self.reset_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn current_reset_epoch(&self) -> u64 {
+        self.reset_epoch
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn set_speed(&mut self, speed: u32) {
@@ -731,6 +748,7 @@ impl Runtime {
         self.loaded_games.insert("psp".into(), game_id.clone());
         self.platform = "psp".into();
         self.active_game_id = Some(game_id);
+        self.bump_reset_epoch();
     }
 
     fn refresh_core_caps_from_guard(&mut self, guard: &LibretroCore) {
@@ -784,6 +802,7 @@ impl Runtime {
         }
         self.platform = prepared.platform;
         self.active_game_id = Some(prepared.game_id);
+        self.bump_reset_epoch();
     }
 
     /// 当前平台的默认键盘键位（基线 + 平台专属键）。
@@ -842,7 +861,9 @@ impl Runtime {
         self.nominal_fps_cache = None;
         self.supports_save_state_cache = false;
         self.pending_picture = None;
+        self.pending_frame_meta = None;
         self.display_aspect = 0.;
+        self.bump_reset_epoch();
         let parked_unload = self
             .platform_profile()
             .is_some_and(|profile| profile.parked_unload);
@@ -866,6 +887,7 @@ impl Runtime {
         unsafe { guard.unserialize_state(state) }.map_err(|_| error.to_owned())?;
         guard.activate_video();
         self.refresh_core_caps_from_guard(&guard);
+        self.bump_reset_epoch();
         Ok(())
     }
 
@@ -893,6 +915,7 @@ impl Runtime {
             if let Some(core) = self.cores.get(&self.platform) {
                 unsafe { core.lock().unwrap().restart() };
             }
+            self.bump_reset_epoch();
         }
         Ok(())
     }
@@ -902,7 +925,11 @@ impl Runtime {
             .get(&self.platform)
             .ok_or_else(|| "core is not configured".to_owned())?;
         let core = core.lock().unwrap();
-        unsafe { core.unserialize_state(bytes) }
+        let res = unsafe { core.unserialize_state(bytes) };
+        if res.is_ok() {
+            self.bump_reset_epoch();
+        }
+        res
     }
 
     pub fn serialize_state(&self) -> Result<Vec<u8>, String> {
@@ -1004,12 +1031,30 @@ impl Runtime {
         if let Some(sim) = &self.sim {
             sim.send_input(buttons, point);
             let mut picture = None;
+            let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
+            let reset_epoch = self.current_reset_epoch();
             while let Some(frame) = sim.try_frame() {
                 self.audio.push(&frame.audio, frame.sample_rate);
                 // width/height=0：音频专用帧（核心重复帧时的音频，如 PCSX-ReARMed
                 // video_cb(NULL)），不当作新的画面。
                 if frame.width > 0 && frame.height > 0 {
                     self.display_aspect = frame.aspect;
+                    self.pending_frame_meta = Some(retrobox_video::enhance::FrameMeta {
+                        frame_seq: frame.frame_seq,
+                        reset_epoch,
+                        pts_ns: frame.pts_ns,
+                        nominal_fps,
+                        speed_multiplier: frame.speed_multiplier,
+                        content_class: retrobox_video::enhance::content_class_for_platform(
+                            &self.platform,
+                            frame.width,
+                            frame.height,
+                        ),
+                        aspect_ratio: frame.aspect,
+                        crop_px: 0,
+                        aux_depth: None,
+                        aux_motion_vectors: None,
+                    });
                     picture = Some((frame.rgba, frame.width, frame.height));
                 }
             }
@@ -1033,10 +1078,35 @@ impl Runtime {
                     .unwrap_or(44100.0)
             });
         let aspect = core.av_info().map_or(0., |info| info.aspect_ratio);
+        let nominal_fps = core
+            .av_info()
+            .map(|info| info.fps)
+            .filter(|fps| *fps > 1.0 && *fps < 1000.0)
+            .unwrap_or(60.0) as f32;
         self.audio.push(&audio.samples, rate);
+        let reset_epoch = self.current_reset_epoch();
         Ok(frame.map(|frame| {
             self.display_aspect = if frame.rotation % 2 == 1 && aspect > 0. { 1. / aspect } else { aspect };
-            frame_to_rgba(&frame)
+            let (rgba, w, h) = frame_to_rgba(&frame);
+            self.sync_frame_seq = self.sync_frame_seq.wrapping_add(1);
+            let pts_ns = ((self.sync_frame_seq as f64) * (1_000_000_000.0 / f64::from(nominal_fps))) as u64;
+            self.pending_frame_meta = Some(retrobox_video::enhance::FrameMeta {
+                frame_seq: self.sync_frame_seq,
+                reset_epoch,
+                pts_ns,
+                nominal_fps,
+                speed_multiplier: self.speed,
+                content_class: retrobox_video::enhance::content_class_for_platform(
+                    &self.platform,
+                    w,
+                    h,
+                ),
+                aspect_ratio: self.display_aspect,
+                crop_px: 0,
+                aux_depth: None,
+                aux_motion_vectors: None,
+            });
+            (rgba, w, h)
         }))
     }
 }
