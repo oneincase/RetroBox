@@ -1,5 +1,26 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.83 PCE 扫描修正：BIOS 不再当游戏 + 重复 cue 保留干净名（2026-12-24）
+
+- 用户反馈「pce 扫描不对」：PCE 列表 4 条里有 2 条是 BIOS
+  （`[BIOS]Super CD-ROM System (CN) (3.0_v2).pce`、`syscard3`），
+  两个 Ys IV cue 名还带 `(1)`。
+- 根因：
+  - BIOS 文件（.pce 扩展名）被 `profile_for_path` 当 PCE 游戏扫描进库。
+  - 两个目录各有 X.cue 与 X(1).cue（字节相同 → sha 相同 → 同 id），
+    upsert 后留下的名字随机（此前留下带 (1) 的）。
+- 修复（crates/retrobox-library/src/catalog.rs）：
+  - 新增 `is_bios_file(path)`：`[BIOS]` 前缀 / syscard1-3 名 / bios 目录下；
+    `build_entry` 与 `collect_roms` 均跳过（bios 目录整个跳过）。
+  - 新增 `is_numbered_duplicate(path)`（兼容中文名无空格的 `X(1)`）：
+    同 id 时优先保留不带 (1) 的 path；若旧路径是 numbered 而新 path 干净，
+    用新 stem 作 title。新 `prune_bios_entries()` 清旧库遗留。
+- 数据清理（用户库）：prune_missing 删 2 条失效（syscard3、BS-X BIOS）、
+  prune_bios_entries 删 1 条 [BIOS]…；rescan pce-cd 后 PCE 剩 2 条
+  （Ys IV The Dawn of Ys CN / … CN Ai Voice，均无 (1)）；库 769 → 766。
+- 验证：`cargo test` 130 通过 / 0 失败 / 38 忽略（新增 3 测）；截图确认 PCE 页
+  2 条（名称·2）。
+
 ## v0.5.82 内嵌封面只保留 PSP 和 Java（NDS/3DS 图标太小，用户裁决移除）（2026-12-23）
 
 - 用户反馈 v0.5.81 的 NDS/3DS 小图标（32×32 / 48×48）放大后仍太糊，

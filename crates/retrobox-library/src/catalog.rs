@@ -187,6 +187,14 @@ impl GameLibrary {
         before - self.entries.len()
     }
 
+    /// 清理被误扫描进库的 BIOS 条目（[BIOS] 前缀 / syscard3 / bios 目录）。
+    /// v0.5.83 起 build_entry 已拒绝 BIOS；此方法清旧库里的遗留。
+    pub fn prune_bios_entries(&mut self) -> usize {
+        let before = self.entries.len();
+        self.entries.retain(|entry| !is_bios_file(&entry.path));
+        before - self.entries.len()
+    }
+
     /// 递归收集目录下所有受支持平台的 ROM 路径（纯文件系统遍历，无库状态）。
     pub fn try_collect_rom_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
         fs::metadata(root)?;
@@ -207,6 +215,9 @@ impl GameLibrary {
     /// 超过 [`platforms::LAZY_ROM_LIMIT`] 的大镜像（PSP/PS1/3DS 可达数 GB）只读
     /// 校验头并流式哈希，不再整读进内存。
     pub fn build_entry(path: &Path) -> Option<GameEntry> {
+        if is_bios_file(path) {
+            return None;
+        }
         let profile = platforms::profile_for_path(path)?;
         let size = fs::metadata(path).ok()?.len();
         let lazy = size > platforms::LAZY_ROM_LIMIT;
@@ -307,6 +318,31 @@ impl GameLibrary {
         self.entries
             .retain(|item| item.path != entry.path || item.id == entry.id);
         if let Some(existing) = self.entries.iter_mut().find(|item| item.id == entry.id) {
+            // 若现存 title 只是当前 path stem 的 "(1)" 变体（历史去重留下的），改回 stem。
+            if let Some(stem) = entry.path.file_stem().and_then(|s| s.to_str()) {
+                let t = existing.title.as_str();
+                if t != stem
+                    && t.starts_with(stem)
+                    && t[stem.len()..].trim_start_matches([' ', '(']).chars().all(|c| c.is_ascii_digit() || c == ')')
+                    && t.len() > stem.len()
+                {
+                    existing.title = stem.to_owned();
+                }
+            }
+            // 重复文件（同 sha 同 id，如 X.cue 与 X(1).cue 同内容）：优先保留
+            // 文件名不带 " (1)" 后缀的那条（v0.5.83：之前随机留下带 (1) 的）。
+            if is_numbered_duplicate(&entry.path) && !is_numbered_duplicate(&existing.path) {
+                return migrated;
+            }
+            // 旧路径是带 (1) 的重复名而这次是好名 → 用新 stem 当 title（别沿用旧 (1) 名）。
+            if is_numbered_duplicate(&existing.path) && !is_numbered_duplicate(&entry.path) {
+                entry.title = entry
+                    .path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&entry.title)
+                    .to_owned();
+            }
             *existing = entry;
             migrated
         } else {
@@ -395,7 +431,7 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
         return Ok(());
     }
     if root.is_file() {
-        if platforms::profile_for_path(root).is_some() {
+        if platforms::profile_for_path(root).is_some() && !is_bios_file(root) {
             output.push(root.to_owned());
         }
         return Ok(());
@@ -404,12 +440,46 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
         let item = item?;
         let path = item.path();
         if item.file_type()?.is_dir() {
+            if path.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("bios")) {
+                continue; // BIOS 目录不是游戏
+            }
             collect_roms(&path, output)?;
-        } else if platforms::profile_for_path(&path).is_some() {
+        } else if platforms::profile_for_path(&path).is_some() && !is_bios_file(&path) {
             output.push(path);
         }
     }
     Ok(())
+}
+
+/// 文件名是否带 " (1)" 之类的重复后缀（Windows 复制产物）。
+fn is_numbered_duplicate(path: &Path) -> bool {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    // "X (1)"（英文名，带空格）与 "X(1)"（中文名，不带空格）都算。
+    stem.ends_with(')') && stem.rsplit_once('(').is_some_and(|(_, n)| {
+        !n.is_empty() && n.trim_end_matches(')').chars().all(|c| c.is_ascii_digit())
+    })
+}
+
+/// BIOS 文件（不是游戏）：不扫描进游戏库。
+/// 判据：文件名以 `[BIOS]` 开头（英文）、stem 是 sycard/syscard3 之类的
+/// PCE CD 系统卡；或位于名为 `bios` 的目录下。
+pub fn is_bios_file(path: &Path) -> bool {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .trim();
+    let lower = stem.to_ascii_lowercase();
+    if lower.starts_with("[bios]") || lower.starts_with("bios") && lower.contains("system") {
+        return true;
+    }
+    if lower == "syscard3" || lower == "syscard2" || lower == "syscard1" || lower == "syscard" {
+        return true;
+    }
+    // 位于 bios 目录下（任何层级名为 bios 的目录）
+    path.parent().map(|p| p.to_string_lossy().to_ascii_lowercase()).is_some_and(|p| {
+        p.split(std::path::MAIN_SEPARATOR).any(|seg| seg == "bios")
+    })
 }
 
 fn find_cover(rom: &Path) -> Option<PathBuf> {
@@ -483,6 +553,43 @@ fn unescape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bios_files_are_not_scanned_as_games() {
+        assert!(is_bios_file(Path::new("/x/[BIOS]Super CD-ROM System (CN) (3.0_v2).pce")));
+        assert!(is_bios_file(Path::new("/x/syscard3.pce")));
+        assert!(is_bios_file(Path::new("/x/bios/scph5500.bin")));
+        assert!(!is_bios_file(Path::new("/x/Ys IV The Dawn of Ys CN.cue")));
+    }
+
+    #[test]
+    fn numbered_duplicate_prefers_the_clean_name() {
+        assert!(is_numbered_duplicate(Path::new("/x/Ys IV The Dawn of Ys CN(1).cue")));
+        assert!(is_numbered_duplicate(Path::new("/x/foo (1).png")));
+        assert!(!is_numbered_duplicate(Path::new("/x/Ys IV The Dawn of Ys CN.cue")));
+        assert!(is_numbered_duplicate(Path::new("/x/foo (1) (2).cue")));
+    }
+
+    #[test]
+    fn prune_bios_entries_removes_only_bios() {
+        let mut catalog = GameLibrary::open(temp_dir().join("index.tsv")).unwrap();
+        let mk = |path: &str| GameEntry {
+            id: format!("id-{}", path.len()),
+            title: path.to_owned(),
+            platform: "pce".into(),
+            path: PathBuf::from(path),
+            sha256: String::new(),
+            size: 0,
+            modified_at: 0,
+            cover_path: None,
+            favorite: false,
+            last_played_at: 0,
+        };
+        catalog.upsert_entry(mk("/x/[BIOS]Super CD-ROM System.pce"));
+        catalog.upsert_entry(mk("/x/Ys IV The Dawn of Ys CN.cue"));
+        assert_eq!(catalog.prune_bios_entries(), 1);
+        assert_eq!(catalog.entries().len(), 1);
+    }
+
     fn temp_dir() -> PathBuf {
         std::env::temp_dir().join(format!(
             "retrobox-library-{}-{}",
