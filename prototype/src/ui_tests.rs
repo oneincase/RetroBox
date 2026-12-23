@@ -486,6 +486,60 @@ fn nds_save_exit_switch_and_resume() {
 
 
 #[test]
+fn platform_strip_reveals_focused_and_selected_chip() {
+    let ui = window();
+    ui.set_library_games(games(12));
+    ui.set_platform_chips(ModelRc::new(VecModel::from(
+        PROFILES
+            .iter()
+            .map(|p| PlatformChip {
+                id: p.id.into(),
+                label: p.display_name.into(),
+            })
+            .collect::<Vec<_>>(),
+    )));
+    rebuild_grid(&ui);
+    ui.set_current_page("library".into());
+    settle();
+    assert_eq!((ui.get_ui_zone(), ui.get_chip_index()), (2, 0));
+    // 从网格向上进入平台条后，方向键沿平台移动。
+    ui.invoke_ui_action("up".into());
+    settle();
+    snapshot(&ui, "platform-strip-start");
+    assert_eq!((ui.get_ui_zone(), ui.get_ui_index()), (1, 0));
+
+    for _ in 0..10 {
+        ui.invoke_ui_action("right".into());
+        settle();
+    }
+    assert_eq!(
+        (ui.get_ui_zone(), ui.get_ui_index(), ui.get_chip_index()),
+        (1, 10, 10)
+    );
+    snapshot(&ui, "platform-strip-middle");
+
+    // 末尾平台保持选中后离开再进入游戏库：重新创建的筛选条也要定位到该标签。
+    ui.set_library_platform("java".into());
+    ui.set_chip_index(PROFILES.len() as i32);
+    ui.invoke_ui_action("back".into());
+    settle();
+    ui.set_current_page("library".into());
+    settle();
+    snapshot(&ui, "platform-strip-return");
+
+    // 窄窗口英文界面：最长的平台名不得被省略号截断。
+    ui.set_library_platform("nes".into());
+    ui.set_chip_index(1);
+    ui.invoke_ui_action("up".into());
+    settle();
+    assert_eq!((ui.get_ui_zone(), ui.get_ui_index()), (1, 1));
+    ui.set_is_english(true);
+    ui.window().set_size(slint::PhysicalSize::new(1000, 620));
+    settle();
+    snapshot(&ui, "platform-strip-english-small");
+}
+
+#[test]
 fn psp_quality_panel_routes_controls_and_cancel_discards_draft() {
     use slint::Model;
     let ui = window();

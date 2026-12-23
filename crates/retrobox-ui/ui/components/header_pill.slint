@@ -5,7 +5,6 @@ export component HeaderPill inherits Rectangle {
     in property <bool> active;
     in property <bool> focused;
     in property <bool> filter;
-    in property <bool> compact: false;
     callback clicked;
     width: 76px; height: 36px;
     border-radius: 20px;
@@ -13,7 +12,7 @@ export component HeaderPill inherits Rectangle {
     border-width: focused ? 2px : 0px; border-color: white;
     drop-shadow-blur: active ? 14px : 0px; drop-shadow-color: active ? #FFFFFF35 : transparent;
     animate background { duration: 140ms; }
-    Text { x: root.compact ? 3px : 0px; width: root.width - (root.compact ? 6px : 0px); text: root.label; color: root.active ? (root.filter ? white : #0A1223) : Theme.text-secondary; font-size: root.compact ? 10px : 17px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+    Text { width: root.width; text: root.label; color: root.active ? (root.filter ? white : #0A1223) : Theme.text-secondary; font-size: 17px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
     pointer-area := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
 }
 

@@ -745,32 +745,65 @@ export component AppWindow inherits Window {
         }
 
         if current-page == "library" || current-page == "favorites" : Rectangle {
-            if current-page == "library" && !show-search : Rectangle {
-                property <length> expanded-chip-width: 126px;
-                property <length> compact-chip-width: 24px;
-                property <length> stack-step: 20px;
-                // The active platform keeps its full label. Other platforms form
-                // a compact rising stack so a large platform list stays readable.
-                y: 8px; height: 42px;
-                width: chip-index == 0
-                    ? 3px + expanded-chip-width + platform-chips.length * stack-step + 6px
-                    : 3px + compact-chip-width + expanded-chip-width + Math.max(0, platform-chips.length - 1) * stack-step + 6px;
+            if current-page == "library" && !show-search : strip-shell := Rectangle {
+                // 平台筛选条：单行横向排列，每个标签保留完整名称；超出宽度时
+                // 随焦点自动滚动，鼠标也可拖拽或使用滚轮浏览。
+                x: gutter; y: 8px; height: 42px;
+                // 右侧为「名称 · N」排序入口和 RT 徽标预留空间。
+                width: root.width - 2 * gutter - 150px;
                 border-radius: 24px; background: #09172899;
-                KeyCap { x: -42px; label: "LT"; }
-                KeyCap { x: parent.width + 14px; label: "RT"; }
-                HeaderPill { x: 3px; width: chip-index == 0 ? expanded-chip-width : compact-chip-width; filter: true; compact: chip-index != 0; label: tx("All","全部");
-                    focused: ui-zone == 1 && ui-index == 0; active: library-platform == "all";
-                    clicked => { set-library-platform("all"); } }
-                for chip[i] in platform-chips : HeaderPill {
-                    x: chip-index == 0
-                        ? 3px + expanded-chip-width + i * stack-step
-                        : chip-index == i + 1 ? 3px : 3px + compact-chip-width + expanded-chip-width + (i < chip-index - 1 ? i : i - 1) * stack-step;
-                    y: chip-index == i + 1 ? 3px : 10px - Math.mod(i < chip-index - 1 ? i : i - 1, 6) * 2px;
-                    width: chip-index == i + 1 ? expanded-chip-width : compact-chip-width;
-                    height: chip-index == i + 1 ? 36px : 28px;
-                    compact: chip-index != i + 1; label: chip.label; filter: true;
-                    active: library-platform == chip.id; focused: ui-zone == 1 && ui-index == i + 1;
-                    clicked => { set-library-platform(chip.id); }
+                property <length> pill-height: 36px;
+                property <length> all-chip-width: 104px;
+                property <length> chip-width: 88px;
+                property <length> chip-gap: 8px;
+                property <length> strip-inset: 4px;
+                property <length> strip-content-width: strip-inset * 2 + all-chip-width + platform-chips.length * (chip-width + chip-gap);
+                property <int> focused-chip: chip-index;
+                pure function chip-offset-into-view(index: int) -> length {
+                    let chip-x = index == 0
+                        ? strip-inset
+                        : strip-inset + all-chip-width + chip-gap + (index - 1) * (chip-width + chip-gap);
+                    let chip-w = index == 0 ? all-chip-width : chip-width;
+                    // 焦点标签居中（贴近两端时收敛到边界），同时露出相邻平台。
+                    let centered = chip-x + (chip-w - self.width) / 2;
+                    let max-offset = Math.max(0px, strip-content-width - self.width);
+                    return Math.max(0px, Math.min(max-offset, centered));
+                }
+                function reveal-focused-chip(animated: bool) {
+                    strip.scroll-to({ x: self.chip-offset-into-view(self.focused-chip), y: 0px },
+                        animated ? ScrollBehavior.smooth : ScrollBehavior.instant);
+                }
+                changed focused-chip => { self.reveal-focused-chip(true); }
+                KeyCap { x: -44px; y: (parent.height - self.height) / 2; label: "LT"; }
+                KeyCap { x: parent.width + 14px; y: (parent.height - self.height) / 2; label: "RT"; }
+                strip := Flickable {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    content-width: strip-shell.strip-content-width;
+                    content-height: parent.height;
+                    // 首次创建（进入游戏库）时定位到已保留的焦点标签；之后窗口尺寸变化也要保持可见。
+                    init => { strip-shell.reveal-focused-chip(false); }
+                    changed width => { strip-shell.reveal-focused-chip(false); }
+                    HeaderPill { x: strip-shell.strip-inset; y: 3px; width: strip-shell.all-chip-width; height: strip-shell.pill-height; filter: true; label: tx("All","全部");
+                        focused: ui-zone == 1 && ui-index == 0; active: library-platform == "all";
+                        clicked => { set-library-platform("all"); } }
+                    for chip[i] in platform-chips : HeaderPill {
+                        x: strip-shell.strip-inset + strip-shell.all-chip-width + strip-shell.chip-gap + i * (strip-shell.chip-width + strip-shell.chip-gap);
+                        y: 3px; width: strip-shell.chip-width; height: strip-shell.pill-height;
+                        label: chip.label; filter: true;
+                        active: library-platform == chip.id; focused: ui-zone == 1 && ui-index == i + 1;
+                        clicked => { set-library-platform(chip.id); }
+                    }
+                }
+                // 两端渐隐提示仍可滚动；只有该方向还有隐藏标签时才显示。
+                Rectangle {
+                    visible: strip.content-x < -0.5px;
+                    width: 44px; height: parent.height; border-radius: 24px;
+                    background: @linear-gradient(90deg, #09172899 0%, #09172800 100%);
+                }
+                Rectangle {
+                    visible: strip.content-x > strip.width - strip-shell.strip-content-width + 0.5px;
+                    x: parent.width - self.width; width: 44px; height: parent.height; border-radius: 24px;
+                    background: @linear-gradient(90deg, #09172800 0%, #09172899 100%);
                 }
             }
             if current-page == "library" && !show-search : Rectangle {
@@ -1316,9 +1349,4 @@ export component AppWindow inherits Window {
     }
 
     // ── 纯函数工具 ──
-    pure function chip-viewport-x() -> length {
-        let target = chip-index * 106px - 300px;
-        return Math.max(0px, Math.min(target, platform-chips.length * 108px + 128px - 0px));
-    }
 }
-
