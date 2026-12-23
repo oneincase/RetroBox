@@ -744,9 +744,10 @@ export component AppWindow inherits Window {
             if current-page == "library" && !show-search : strip-shell := Rectangle {
                 // 平台筛选条：单行横向排列，每个标签保留完整名称；超出宽度时
                 // 随焦点自动滚动，鼠标也可拖拽或使用滚轮浏览。
-                x: gutter; y: 8px; height: 42px;
-                // 右侧为「名称 · N」排序入口和 RT 徽标预留空间。
-                width: root.width - 2 * gutter - 150px;
+                // 布局：gutter | LT(28) | 8 | 胶囊条(自适应) | 8 | RT(28) | 8 | 排序(96) | gutter
+                // LT/RT 也在留白内，不再用负 x 伸出窗口被裁掉。
+                x: gutter + 36px; y: 8px; height: 42px;
+                width: Math.max(120px, root.width - 2 * gutter - 176px);
                 border-radius: 24px; background: #09172899;
                 property <length> pill-height: 36px;
                 property <length> all-chip-width: 104px;
@@ -770,8 +771,8 @@ export component AppWindow inherits Window {
                         animated ? ScrollBehavior.smooth : ScrollBehavior.instant);
                 }
                 changed focused-chip => { self.reveal-focused-chip(true); }
-                KeyCap { x: -44px; y: (parent.height - self.height) / 2; label: "LT"; }
-                KeyCap { x: parent.width + 14px; y: (parent.height - self.height) / 2; label: "RT"; }
+                KeyCap { x: -36px; y: (parent.height - self.height) / 2; label: "LT"; }
+                KeyCap { x: parent.width + 8px; y: (parent.height - self.height) / 2; label: "RT"; }
                 strip := Flickable {
                     x: 0; y: 0; width: parent.width; height: parent.height;
                     content-width: strip-shell.strip-content-width;
@@ -793,13 +794,13 @@ export component AppWindow inherits Window {
                 // 两端渐隐提示仍可滚动；只有该方向还有隐藏标签时才显示。
                 Rectangle {
                     visible: strip.content-x < -0.5px;
-                    width: 44px; height: parent.height; border-radius: 24px;
-                    background: @linear-gradient(90deg, #09172899 0%, #09172800 100%);
+                    width: 56px; height: parent.height; border-radius: 24px;
+                    background: @linear-gradient(90deg, #091728F2 0%, #09172800 100%);
                 }
                 Rectangle {
                     visible: strip.content-x > strip.width - strip-shell.strip-content-width + 0.5px;
-                    x: parent.width - self.width; width: 44px; height: parent.height; border-radius: 24px;
-                    background: @linear-gradient(90deg, #09172800 0%, #09172899 100%);
+                    x: parent.width - self.width; width: 56px; height: parent.height; border-radius: 24px;
+                    background: @linear-gradient(90deg, #09172800 0%, #091728F2 100%);
                 }
             }
             if current-page == "library" && !show-search : Rectangle {
