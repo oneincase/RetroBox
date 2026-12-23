@@ -1,5 +1,37 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.53 PS2 / J2ME 核心装机；Flash 核心上游查证（2026-12-23）
+
+- 背景：用户在 UI 看到"core dylib not found: pcsx2_libretro.dylib"（识别
+  修复后 v0.5.51 声明的三个新平台里，PS2 立即可玩性只差核心本体）。
+- **PS2**：从 libretro buildbot nightly（apple/osx/arm64）取预编译
+  `pcsx2_libretro.dylib`（10.4 MB，Mach-O arm64，与 Dolphin 同先例），放入
+  `platforms/macos/` 并 ad-hoc 签名（Apple silicon 必签，否则 dlopen 被
+  SIGKILL）。核心按启动游戏时解析路径，运行中的应用直接拾取，无需重启。
+- **J2ME**：上游更正为 `hex007/freej2me`（此前误写 libretro/freej2me，该
+  仓库不存在；libretro-super recipes 同指向 hex007）。源码构建成功：
+  - dylib：`make -C src/libretro platform=osx ARCH=arm64`，产物 125 KB
+    （C 桥）。上游把 POSIX 分支全部写成 `#ifdef __linux__`，macOS 落空
+    （extraneous brace / write_to_pipe 未定义）——这也是 buildbot 从不出
+    osx 包的原因；新增 `scripts/freej2me-macos.patch`（8 处改为
+    `defined(__linux__) || defined(__APPLE__)`）修复。
+  - jar：`ant` 产出 `build/freej2me-lr.jar`（本机 brew 装 ant 1.10.18），
+    已复制到用户 BIOS 目录 `~/Library/Application Support/RetroBox/bios/`；
+    PATH 上 java（JDK 21）跑 jar 验证通过。
+  - 架构：dylib 只是 C 桥，运行时由核心 spawn `java -jar freej2me-lr.jar`
+    子进程——jar 属运行时必需品而非可选 BIOS。
+- **Flash**：查证后不接核心。buildbot 的 `flashem` 实为 VTech V.Flash /
+  V.Smile 模拟器（strings 验证：Boot ROM `70004.bin/vflash_us.bin`），与
+  Adobe Flash 无关；Ruffle 的 libretro 端口上游已消失（libretro/Ruffle
+  404、buildbot 从无 ruffle 包、libretro-super 无 recipe）。flash 平台档案
+  与 SWF 校验保留，核心标注为用户自备；THIRD_PARTY.md / CORES.md 如实更新
+  （Ruffle 行加"无上游分发"说明，FreeJ2ME 行更正上游与 jar 依赖）。
+- 构建：`build-cores.sh` 的 freej2me 配方更正（hex007 仓库 + macos 补丁 +
+  `-C src/libretro` make + ant jar + 部署提示）。补丁文件
+  `scripts/freej2me-macos.patch` 入库。
+- 验证：`cargo test` 115 通过、0 失败、38 忽略（本轮无 Rust 行为变更，仅
+  构建配方与文档）。PS2 实机启动、J2ME MIDlet 运行仍待用户提供内容验收。
+
 ## v0.5.52 PS2 镜像识别修复：PVD off-by-one + 重排布局（2026-12-23）
 
 - 现象：用户实测生化危机4.iso（PS2 游戏，SLPM_662.13）在游戏库被识别为 PSP。

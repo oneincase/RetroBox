@@ -22,7 +22,11 @@
 #                   buildbot ps2_build.sh 或直接取 nightly/apple/osx-arm64 预编译）
 #   ruffle          cargo build --release -p ruffle_libretro（需 Rust 工具链；
 #                   产物 target/release/libruffle_libretro.dylib 改名拷出）
-#   freej2me        make（需 JDK 8+：javac 编译 MIDP 实现后再链 libretro 桥）
+#   freej2me        补丁 + make + ant（上游 hex007/freej2me；macOS 需
+#                   scripts/freej2me-macos.patch——上游 POSIX 分支写成
+#                   `#ifdef __linux__`，macOS 全部落空；dylib 只是 C 桥，
+#                   运行时还需 ant 产出的 freej2me-lr.jar 放 BIOS 目录，
+#                   并要求 PATH 上有 JDK 8+ 的 java）
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/cores-src"
@@ -51,7 +55,7 @@ declare -a CORES=(
   "dolphin|https://github.com/libretro/dolphin.git|dolphin_libretro.dylib"
   "pcsx2|https://github.com/libretro/pcsx2.git|pcsx2_libretro.dylib"
   "ruffle|https://github.com/libretro/Ruffle.git|ruffle_libretro.dylib"
-  "freej2me|https://github.com/libretro/freej2me.git|freej2me_libretro.dylib"
+  "freej2me|https://github.com/hex007/freej2me.git|freej2me_libretro.dylib"
 )
 
 WANT=("$@")
@@ -176,8 +180,14 @@ PATCHEOF
       mkdir -p "$SRC/$name/dist"
       cp "$SRC/$name/target/release/libruffle_libretro.dylib" "$SRC/$name/dist/ruffle_libretro.dylib" ;;
     freej2me)
-      echo "=== [$name] build (make，需 JDK 8+)"
-      (cd "$SRC/$name" && make -j"$JOBS" platform=osx ARCH=arm64) ;;
+      echo "=== [$name] patch macOS 平台分支（#ifdef __linux__ → 兼容 __APPLE__）"
+      (cd "$SRC/$name" && git apply "$ROOT/scripts/freej2me-macos.patch")
+      echo "=== [$name] build dylib (make -C src/libretro)"
+      (cd "$SRC/$name/src/libretro" && make platform=osx ARCH=arm64 -j"$JOBS")
+      echo "=== [$name] build jar (ant，需 JDK 8+；产物 build/freej2me-lr.jar)"
+      (cd "$SRC/$name" && ant)
+      echo "=== [$name] 提示：请把 $SRC/$name/build/freej2me-lr.jar 复制到 BIOS（system）目录"
+      ;;
   esac || { echo "=== [$name] FAILED: build error" >&2; FAILED+=("$name(build)"); continue; }
 
   found="$(find "$SRC/$name" -name "$dylib" -not -path "*/.git/*" 2>/dev/null | head -1)"

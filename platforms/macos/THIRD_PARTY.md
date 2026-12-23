@@ -36,9 +36,9 @@ The macOS validation script uses [Khronos Vulkan Validation Layers](https://gith
 | PicoDrive | Sega 32X | libretro/picodrive | PicoDrive custom (non-commercial) | upstream COPYING | **non-commercial** redistribution only |
 | Genesis Plus GX（同上，v0.5.8 起兼作 SMS / Game Gear / Sega CD 核心） | SMS / GG / Sega CD | libretro/Genesis-Plus-GX | custom (non-commercial) | upstream LICENSE.txt | **non-commercial** — see LEGAL-001 |
 | Dolphin | GameCube (core also supports Wii) | libretro/dolphin | GPL-2.0-or-later | upstream COPYING | freely redistributable; obtained from libretro buildbot nightly osx/arm64 |
-| PCSX2 | PS2 | libretro/pcsx2 | GPL-3.0 | upstream COPYING | freely redistributable; needs a user-dumped PS2 BIOS under `pcsx2/bios` in the system directory |
-| Ruffle | Flash (SWF) | libretro/Ruffle | MIT OR Apache-2.0 | upstream LICENSE | freely redistributable |
-| FreeJ2ME | J2ME | libretro/freej2me | GPL-3.0 | upstream COPYING | freely redistributable; core needs a system JDK 8+ runtime at execution |
+| PCSX2 | PS2 | libretro/pcsx2 | GPL-3.0 | upstream COPYING | freely redistributable; needs a user-dumped PS2 BIOS under `pcsx2/bios` in the system directory; macOS dylib currently obtained from libretro buildbot nightly osx/arm64 |
+| Ruffle | Flash (SWF) | ruffle-rs/Ruffle (libretro port) | MIT OR Apache-2.0 | upstream LICENSE | freely redistributable **but no upstream distributes a libretro build** (libretro/Ruffle fork removed, buildbot never shipped one); the dylib must be built or obtained by the user and is never bundled |
+| FreeJ2ME | J2ME | hex007/freej2me | GPL-3.0 (with ObjectWeb ASM exception) | upstream LICENSE | freely redistributable; the dylib is a C bridge that launches `java -jar freej2me-lr.jar` from the system directory, so a JDK 8+ `java` on PATH and the jar (built by `build-cores.sh` via ant, applied with `freej2me-macos.patch` on macOS) are user-provided |
 
 ## License position (LEGAL-001 resolution)
 

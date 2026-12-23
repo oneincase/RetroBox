@@ -121,13 +121,24 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 - **PS2（PCSX2 libretro，GPL-3.0）**：平台 id `ps2`，扩展名仅 `.iso`（按
   SYSTEM.CNF 消歧，见光盘镜像平台一节；v0.5.52 修正识别）。采样率回退
   48000，fps 容忍 25–62（PCSX2 libretro 慢启动）。
-- **Flash（Ruffle libretro，MIT / Apache-2.0）**：平台 id `flash`，扩展名 `.swf`。
+- **Flash（Ruffle，MIT / Apache-2.0）**：平台 id `flash`，扩展名 `.swf`。
   校验器认 FWS（未压缩）/ CWS（zlib）/ ZWS（LZMA）签名 + 版本号 ≥1；SWF 可以
   只有几百字节（小动画），不适用 4 KiB 下限。帧率随内容 12–60 fps。Ruffle 的
   兼容目标是 Flash Player 11 及更早（AS1/2/3）的 SWF 内容。
-- **J2ME（FreeJ2ME，GPL-3.0）**：平台 id `java`，扩展名 `.jar`（zip 容器，
-  `PK` 魔数 + 4 KiB 下限）。核心自带 J2ME 运行时，但执行 MIDlet 需要系统
-  JDK 8+ 运行环境；缺失时由核心报错，前端不拦截。
+  **核心当前无上游分发**（2026-12-23 查证）：libretro org 的 Ruffle fork 已
+  不存在（404），libretro buildbot 从未出过 ruffle 包，buildbot 上的
+  `flashem` 是 VTech V.Flash 模拟器、与 Flash 无关。需要 SWF 运行时请自备
+  `ruffle_libretro.dylib`（放 `platforms/macos/` 或用 `RETROBOX_FLASH_CORE`
+  指向）；平台档案、扩展名与校验已就绪，拿到核心即可用。
+- **J2ME（FreeJ2ME，GPL-3.0 + ObjectWeb ASM）**：平台 id `java`，扩展名
+  `.jar`（zip 容器，`PK` 魔数 + 4 KiB 下限）。上游是
+  `hex007/freej2me`（非 libretro org）；**dylib 只是 C 桥**，运行时由核心
+  启动 `java -jar freej2me-lr.jar` 子进程：需要（1）`build-cores.sh freej2me`
+  用 ant 产出 `freej2me-lr.jar` 并复制到 **BIOS（system）目录**；（2）PATH 上
+  有 JDK 8+ 的 `java`（或在 system 目录 `freej2me_system/` 放捆绑 JRE）。
+  缺 jar / java 时由核心报错，前端不拦截。macOS 构建需要
+  `scripts/freej2me-macos.patch`（上游 POSIX 分支写成 `#ifdef __linux__`，
+  macOS 全部落空——这也是 buildbot 从不出 osx 包的原因）。
 - GB / GBC 由既有 `gb` 档案（Gambatte）覆盖，本次无变更。
 
 ## 从源码构建核心
