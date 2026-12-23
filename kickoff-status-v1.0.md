@@ -1,5 +1,23 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.69 游戏性能监控开关（2026-12-23）
+
+- 设置 › 常规与语言 新增第二行「性能监控」：状态 开/关 + 「开启/关闭」按钮，
+  点击或键盘 Enter 切换；持久化在 `<root>/performance-monitor.txt`（"1"/"0"，
+  默认关）。
+- 开启后游戏中**左上角**出现半透明小条：`59.9 FPS · 16.7 ms · 100% · CPU 56%`
+- FPS = 模拟线程 `produced_frames()` 增量 / 时间窗口（无 sim 的远程 worker /
+  同步路径改用交付帧计数）；`%` = FPS / 核心 `av_info.fps` 标称帧率；
+  `CPU` = `getrusage(RUSAGE_SELF)` 的 CPU 时间 / 墙钟 × 100（含全部线程）。
+- 每 ~0.5s 刷新一次；暂停/离开游戏自动重置采样基线（不把暂停时间算进窗口）；
+  关闭时不绘制任何浮层——沉浸式默认仍无任何常驻 UI。
+- 代码：`Runtime::core_fps()`；main.rs timer 采样；prototype 新增 `libc` 依赖
+  （getrusage）；Slint `perf-enabled` / `perf-text` 属性 + `toggle-perf` 回调；
+  `detail-focus-count` category 0 → 2（语言 + 性能监控）。
+- 验证：release 实测开关行（开/关切换，文件 1→0）+ 街机 1943kai 浮层
+  `59.9 FPS · 16.7 ms · 100% · CPU 56%`；`cargo test` 124 通过 / 0 失败 /
+  38 忽略。
+
 ## v0.5.68 修复 PSP ISO 卡黑屏：VFS seek 返回值语义（2026-12-23）
 
 - 现象：启动 PSP《奥特曼 格斗进化0》(奥特格斗进化0 本体.iso) 后停在纯黑

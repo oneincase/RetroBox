@@ -27,6 +27,8 @@ rand = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 rfd = "0.14"
+# 性能监控浮层：getrusage 读进程 CPU 时间
+libc = "0.2"
 
 # wgpu/pollster 已随显示管线核心迁至 retrobox-video（阶段 D 拆分）
 serde = { version = "1", features = ["derive"] }

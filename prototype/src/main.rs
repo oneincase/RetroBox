@@ -450,6 +450,21 @@ fn update_game(ui: &AppWindow, id: &str, update: impl Fn(&mut LibraryGame)) {
     }
 }
 
+/// 进程累计 CPU 时间（秒）——性能监控浮层用 getrusage(RUSAGE_SELF)。
+fn process_cpu_seconds() -> f64 {
+    unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_SELF, &mut usage) == 0 {
+            usage.ru_utime.tv_sec as f64
+                + usage.ru_utime.tv_usec as f64 / 1e6
+                + usage.ru_stime.tv_sec as f64
+                + usage.ru_stime.tv_usec as f64 / 1e6
+        } else {
+            0.0
+        }
+    }
+}
+
 fn apply_bios_report(ui: &AppWindow, report: &BiosReport) {
     ui.set_bios_status(report.summary().into());
     ui.set_bios_path(report.directory.to_string_lossy().into_owned().into());
@@ -628,6 +643,13 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let io = ui_io::UiIo::new(&ui, runtime.clone());
     let display = graphics::bind(&ui, &io, runtime.clone(), root.join("display-v1.json"));
+    // 性能监控开关持久化：<root>/performance-monitor.txt（"1"/"0"），默认关闭。
+    let perf_config = root.join("performance-monitor.txt");
+    ui.set_perf_enabled(
+        std::fs::read_to_string(&perf_config)
+            .map(|v| v.trim() == "1")
+            .unwrap_or(false),
+    );
     let session = ui_io::Session {
         io: io.clone(),
         library: library.clone(),
@@ -697,6 +719,22 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(ui) = ui_handle.upgrade() {
                 ui.set_is_english(!ui.get_is_english());
+            }
+        }
+    });
+
+    ui.on_toggle_perf({
+        let ui_handle = ui.as_weak();
+        let path = perf_config.clone();
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                let on = !ui.get_perf_enabled();
+                ui.set_perf_enabled(on);
+                // 一行开关文件（轻量，点击时直写）；读取在启动时一次。
+                let _ = std::fs::write(&path, if on { "1" } else { "0" });
+                if !on {
+                    ui.set_perf_text("".into());
+                }
             }
         }
     });
@@ -1054,6 +1092,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut frame: u64 = 0;
         let mut notice = (SharedString::default(), SharedString::default());
         let mut shown = std::time::Instant::now();
+        // 性能监控采样状态：每 ~0.5s 刷新一次左上角浮层文字。
+        let mut perf_at = std::time::Instant::now();
+        let mut perf_frames: Option<u64> = None;
+        let mut perf_cpu = process_cpu_seconds();
+        let mut perf_delivered = 0u64;
+        let mut perf_shown = String::new();
         let metadata_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
         move || {
             // 重入保护：另一个 UI 回调可能仍持有 Runtime 的 RefCell 借用
@@ -1183,11 +1227,64 @@ fn main() -> Result<(), slint::PlatformError> {
                 if pause {
                     ui.invoke_toggle_pause();
                 }
+                if image.is_some() && runtime.borrow().sim.is_none() {
+                    perf_delivered += 1;
+                }
                 if let Some(image) = image {
                     runtime.borrow_mut().pending_picture = Some(image);
                 }
             }
+            // 远程核心（NDS/DC worker）帧经回调写入 pending_picture；在 display
+            // 取走前计数（本地 sim 用 sim.produced_frames，不看这里）。
+            if runtime.borrow().remote.is_some() && runtime.borrow().pending_picture.is_some() {
+                perf_delivered += 1;
+            }
             display.borrow_mut().update(&ui, &mut runtime.borrow_mut());
+            // ── 性能监控浮层（设置 › 常规与语言 › 性能监控） ──
+            if ui.get_perf_enabled()
+                && ui.get_current_page() == "playing"
+                && !ui.get_pause_open()
+                && !ui.get_busy()
+            {
+                let now = std::time::Instant::now();
+                let elapsed = now.duration_since(perf_at).as_secs_f64();
+                if elapsed >= 0.5 {
+                    let (frames, core_fps) = {
+                        let rt = runtime.borrow();
+                        let frames = match &rt.sim {
+                            Some(sim) => sim.produced_frames(),
+                            None => perf_delivered,
+                        };
+                        (frames, rt.core_fps())
+                    };
+                    let cpu_now = process_cpu_seconds();
+                    if let Some(prev) = perf_frames {
+                        let fps = frames.saturating_sub(prev) as f64 / elapsed;
+                        let cpu = ((cpu_now - perf_cpu) / elapsed * 100.0).max(0.0);
+                        let mut text = if fps > 0.0 {
+                            format!("{fps:.1} FPS · {:.1} ms", 1000.0 / fps)
+                        } else {
+                            "0 FPS · -- ms".to_owned()
+                        };
+                        if let Some(nominal) = core_fps {
+                            text.push_str(&format!(" · {:.0}%", fps / nominal * 100.0));
+                        }
+                        text.push_str(&format!(" · CPU {cpu:.0}%"));
+                        if text != perf_shown {
+                            perf_shown = text.clone();
+                            ui.set_perf_text(text.into());
+                        }
+                    }
+                    perf_frames = Some(frames);
+                    perf_at = now;
+                    perf_cpu = cpu_now;
+                }
+            } else {
+                // 不在游戏中/暂停：重置采样基线，避免把暂停时间算进 FPS 窗口。
+                perf_at = std::time::Instant::now();
+                perf_frames = None;
+                perf_cpu = process_cpu_seconds();
+            }
         }
     });
 

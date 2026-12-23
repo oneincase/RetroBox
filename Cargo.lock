@@ -4889,6 +4889,7 @@ dependencies = [
  "chrono",
  "i-slint-backend-testing",
  "image",
+ "libc",
  "rand 0.8.8",
  "retrobox-app",
  "retrobox-domain",

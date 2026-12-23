@@ -791,6 +791,13 @@ impl Runtime {
              .is_some_and(|c| c.lock().map(|c| unsafe { c.supports_save_state() }).unwrap_or(false))
     }
 
+    /// 性能监控：核心报告的标称帧率（av_info.fps）；未加载或值非法返回 None。
+    pub fn core_fps(&self) -> Option<f64> {
+        let core = self.active_core()?;
+        let fps = core.lock().ok()?.av_info()?.fps;
+        (fps > 1.0 && fps < 1000.0).then_some(fps)
+    }
+
     /// 阶段 4：主计时器每次进入「可游玩」状态时调用——没 sim 就起一个。
     /// （覆盖「暂停后恢复、重启游戏、读档成功」等路径）
     pub fn ensure_sim(&mut self) {

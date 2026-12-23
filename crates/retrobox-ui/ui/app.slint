@@ -26,6 +26,9 @@ export component AppWindow inherits Window {
     // ── 数据与状态（Rust 绑定） ──
     in-out property <string> current-page: "home";
     in-out property <bool> is-english: false;
+    // 性能监控开关（设置 › 常规与语言）与游戏中浮层文字
+    in-out property <bool> perf-enabled: false;
+    in property <string> perf-text: "";
     in-out property <bool> pause-open: false;
     in-out property <string> sync-status: "idle";
     in-out property <int> slot: 0;
@@ -115,6 +118,7 @@ export component AppWindow inherits Window {
 
     callback navigate(string);
     callback toggle-language;
+    callback toggle-perf;
     in-out property <bool> busy;
     in-out property <bool> recent-sort;
     in-out property <int> hero-index;
@@ -250,7 +254,7 @@ export component AppWindow inherits Window {
         return 0;
     }
     pure function detail-focus-count() -> int {
-        if (settings-category == 0) { return 1; }            // 语言切换
+        if (settings-category == 0) { return 2; }            // 语言切换 + 性能监控开关
         if (settings-category == 1) { return 2; }            // 扫描 / 打开 ROM
         if (settings-category == 2) { return 1; }            // 立即同步
         if (settings-category == 3) { return 2; }            // 生成配对码 / 手动 IP 配对
@@ -501,6 +505,7 @@ export component AppWindow inherits Window {
     function settings-activate(index: int) {
         if settings-category == 6 { open-graphics(); return; }
         if (settings-category == 0 && index == 0) { toggle-language(); }
+        else if (settings-category == 0 && index == 1) { toggle-perf(); }
         else if (settings-category == 1 && index == 0) { scan-library(); }
         else if (settings-category == 1 && index == 1) { choose-rom(); }
         else if (settings-category == 2 && index == 0) { sync-now(); }
@@ -888,6 +893,15 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+            // 性能监控浮层（仅「设置 › 性能监控」开启时显示，左上角小条）
+            if root.perf-enabled && root.perf-text != "" : Rectangle {
+                x: 16px; y: 14px; width: perf-label.preferred-width + 24px; height: 30px;
+                border-radius: 10px; background: #081425C8; border-width: 1px; border-color: #FFFFFF26;
+                perf-label := Text {
+                    x: 12px; y: 0; height: parent.height; text: root.perf-text;
+                    color: Theme.status-info; font-size: 13px; font-weight: 600; vertical-alignment: center;
+                }
+            }
             // 暂停/菜单入口：Esc（键盘）或 Start+Select 手柄和弦 → pause-open 遮罩。
             // 常驻的「菜单」按钮与标题/按键提示/尺寸信息都移除，保持纯净画面。
         }
@@ -950,6 +964,17 @@ export component AppWindow inherits Window {
                         action-label: is-english ? "切换到中文" : "Switch to English";
                         focused: ui-zone == 2 && ui-index == 0;
                         clicked => { root.toggle-language(); }
+                    }
+                    SettingsRow {
+                        row-width: parent.width - 40px;
+                        row-index: 1;
+                        label: tx("Performance monitor", "性能监控");
+                        detail: perf-enabled ? tx("Overlay: FPS · frame time · speed · CPU", "浮层：FPS · 帧时间 · 速度 · CPU") : tx("Hidden while playing. Show live FPS and frame time.", "游戏中不显示。开启后实时显示 FPS 与帧时间。");
+                        status-text: perf-enabled ? tx("On", "开") : tx("Off", "关");
+                        status-color: perf-enabled ? Theme.status-ok : Theme.text-tertiary;
+                        action-label: perf-enabled ? tx("Turn off", "关闭") : tx("Turn on", "开启");
+                        focused: ui-zone == 2 && ui-index == 1;
+                        clicked => { root.toggle-perf(); }
                     }
                 }
 
