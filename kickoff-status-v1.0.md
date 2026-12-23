@@ -1,5 +1,32 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.75 3DS device lost 也在 VulkanWorker 线程抛 → Citra 补丁 + 日志检测（2026-12-23）
+
+- v0.5.73 的 retro_run C++ 守卫上线后，3DS DOA 仍闪退（20:25 崩溃报告）。
+  该报告触发线程 **VulkanWorker**：`Vulkan::MasterSemaphoreTimeline::Refresh →
+  ResourcePool::CommitResource → Scheduler::AllocateWorkerCommandBuffers →
+  Scheduler::WorkerThread` → `__cxa_throw` → terminate。异常不在 retro_run
+  调用栈里，try/catch 守卫抓不到。
+- 修复：
+  - 新 Citra 补丁 `prototype/scripts/citra-libretro-devicelost.patch`：
+    `Scheduler::WorkerThread` 的 while 体包 try/catch，catch(...) 记
+    `LOG_CRITICAL(Render_Vulkan, "VulkanWorker exception, worker stopping: {}")`
+    并 return。`build-citra-vulkan.sh` 补丁清单加 devicelost，增量 ninja
+    重建 citra_libretro.dylib 成功。
+  - `log_shim.c` 改为 vsnprintf 进 buffer 后交 `retrobox_note_core_log`
+    （libretro.rs `#[no_mangle]`）：日志含 "device lost"/"devicelost"/
+    "vulkanworker exception" → 置 CORE_LOST（worker 线程异常也走这里）。
+  - 修 `on_toggle_pause` 无条件 `set_state_message("")` 清掉提示的问题：
+    state_message 为 "core-lost" 时保留。
+- 实测：重跑 DOA，~50s device lost → 这次在 retro_run 线程被守卫抓到 →
+  自动暂停；暂停菜单显示橙色「核心异常中止（如 Vulkan device lost），请重新
+  启动游戏」；进程存活（RSS 263 MB），不再 SIGABRT。worker 线程路径已打补丁
+  （本轮未复现 worker 崩溃，未验证该分支实际触发）。
+- 仍未解决：3DS Vulkan device lost 在 DOA 上高频复现（约 40~70s）；根因
+  （MoltenVK timeline semaphore / 未实现 D16→RG8 重解释）未定位。本轮 RSS
+  稳定 ~250-263 MB；v0.5.74 的 RAM 74%→94% 增长未再复现。
+- 验证：`cargo test` 124 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.74 3DS 慢帧时 UI 线程被核心锁卡住 + 标题画面内存飙高线索（2026-12-23）
 
 - 现象：3DS《死或生 多重维度》过完首启向导到「Press START」后，浮层 5.7 FPS

@@ -1,0 +1,41 @@
+diff --git a/src/video_core/renderer_vulkan/vk_scheduler.cpp b/src/video_core/renderer_vulkan/vk_scheduler.cpp
+index 315fe0e..862112a 100644
+--- a/src/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/src/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -2,8 +2,10 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+ 
++#include <exception>
+ #include <mutex>
+ #include <utility>
++#include "common/logging/log.h"
+ #include "common/microprofile.h"
+ #include "common/settings.h"
+ #include "common/thread.h"
+@@ -122,6 +124,7 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
+     }};
+ 
+     while (!stop_token.stop_requested()) {
++        try {
+         std::unique_ptr<CommandChunk> work;
+ 
+         {
+@@ -157,6 +160,17 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
+             // Recycle the chunk back to the reserve.
+             chunk_reserve.emplace_back(std::move(work));
+         }
++        } catch (const std::exception& e) {
++            // RetroBox: vk::DeviceLostError（Citra Vulkan / MoltenVK）原本在
++            // VulkanWorker 线程无人接住 → std::terminate → SIGABRT。捕获后记
++            // critical 日志并让 worker 退出（Rust 前端日志回调看到
++            // "VulkanWorker exception" 会置 CORE_LOST → 自动暂停并提示）。
++            LOG_CRITICAL(Render_Vulkan, "VulkanWorker exception, worker stopping: {}", e.what());
++            return;
++        } catch (...) {
++            LOG_CRITICAL(Render_Vulkan, "VulkanWorker unknown exception, worker stopping");
++            return;
++        }
+     }
+ }
+ 

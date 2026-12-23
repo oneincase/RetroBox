@@ -154,6 +154,26 @@ static CORE_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 pub fn core_lost() -> bool {
     CORE_LOST.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+/// C 日志垫片（log_shim.c）把每条核心日志文本交过来：Citra 的 VulkanWorker
+/// 线程 device lost 被补丁 catch 后只打 critical 日志（不经过 retro_run 的
+/// 异常守卫 — 它在 worker 线程抛，守卫抓不到），这里据此置 CORE_LOST。
+#[no_mangle]
+pub extern "C" fn retrobox_note_core_log(text: *const std::ffi::c_char) {
+    if text.is_null() {
+        return;
+    }
+    let Ok(message) = (unsafe { std::ffi::CStr::from_ptr(text) }).to_str() else {
+        return;
+    };
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("device lost")
+        || lower.contains("devicelost")
+        || lower.contains("vulkanworker exception")
+    {
+        CORE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 type SerializeSizeFn = unsafe extern "C" fn() -> usize;
 type SerializeFn = unsafe extern "C" fn(*mut c_void, usize) -> bool;
 type UnserializeFn = unsafe extern "C" fn(*const c_void, usize) -> bool;

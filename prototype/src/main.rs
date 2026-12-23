@@ -1013,7 +1013,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     // 恢复 → 重新起后台模拟线程。
                     runtime.borrow_mut().start_sim();
                 }
-                ui.set_state_message("".into());
+                // core-lost：核心异常失效触发的自动暂停要保留提示文案，
+                // 不能被暂停回调清掉（v0.5.75 实测：暂停后看不到提示）。
+                if ui.get_state_message() != "core-lost" {
+                    ui.set_state_message("".into());
+                }
                 ui.set_pause_open(opening);
             }
         }
