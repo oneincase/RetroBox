@@ -1,5 +1,22 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.62 设置：移除局域网配对里的 NDS BIOS 卡片；BIOS 与固件常显匹配列表 + 自动搜索（2026-12-23）
+
+- 局域网配对（设置分类 3）：删除多余的「NDS BIOS / 固件」卡片；可聚焦项从
+  3 变 2（本机配对码 / 手动 IP 配对），zone 计数与 settings-activate 的
+  index==2 分支一并移除。
+- BIOS 与固件（设置分类 4）：面板常显「当前匹配的固件」列表 ——
+  bios7.bin / bios9.bin / firmware.bin 的字节数 + sha 前缀与 ok 状态色，
+  不再藏在「校验详情」开关后；移除 bios-detail-open 状态与 X=查看校验
+  的底部提示，分类 4 只剩「选择文件夹」一项。
+- 自动搜索匹配：`BiosReport::search(root)` 递归扫描所选文件夹（最多 4 层），
+  文件名+大小都对才算匹配（bios7 16 KiB / bios9 4 KiB / firmware 256 或
+  512 KiB），取匹配数最多的目录 inspect（都没匹配上回退所选目录本身）。
+  choose-bios：搜索 → 把匹配到的目录写入 bios-directory.txt →
+  set_system_directory → apply_bios_report。
+- 验证：`cargo test` 121 通过 / 0 失败 / 38 忽略（新增 search 单测：嵌套匹配、
+  错误大小干扰、空目录回退）。
+
 ## v0.5.61 即时存档核心适配：退出默认存档，不支持的核心直接退出（2026-12-23）
 
 - 需求：「即时存档核心适配，游戏退出默认存档，不支持的直接退出」。

@@ -737,11 +737,15 @@ fn main() -> Result<(), slint::PlatformError> {
             let config = bios_config.clone();
             io.run(
                 move || {
-                    std::fs::write(config, path.to_string_lossy().as_bytes()).ok()?;
-                    Some((BiosReport::inspect(&path), path))
+                    // 自动搜索匹配：在所选文件夹（含子目录）里按名字+大小找
+                    // bios7.bin / bios9.bin / firmware.bin，取匹配最多的目录，
+                    // 并把该目录写回 bios-directory.txt。
+                    let report = BiosReport::search(&path);
+                    std::fs::write(&config, report.directory.to_string_lossy().as_bytes()).ok()?;
+                    Some(report)
                 },
                 |ui, _, result| match result {
-                    Some((report, path)) if set_system_directory(&path).is_ok() => {
+                    Some(report) if set_system_directory(&report.directory).is_ok() => {
                         apply_bios_report(ui, &report)
                     }
                     _ => show_load_error(ui, "BIOS 目录配置失败 / BIOS configuration failed"),

@@ -35,7 +35,46 @@ const REQUIRED: &[(&str, &[u64])] = &[
     ("firmware.bin", &[256 * 1024, 512 * 1024]),
 ];
 
+/// 一个目录里按「文件名 + 期望大小」匹配上的固件数量。
+fn matched_count(directory: &Path) -> usize {
+    REQUIRED
+        .iter()
+        .filter(|(name, sizes)| {
+            fs::metadata(directory.join(name))
+                .map(|meta| sizes.contains(&meta.len()))
+                .unwrap_or(false)
+        })
+        .count()
+}
+
 impl BiosReport {
+    /// 从用户选择的文件夹开始自动搜索匹配的 BIOS/固件（含子目录，最多 4 层）：
+    /// 文件名 + 大小都对（bios7.bin 16 KiB、bios9.bin 4 KiB、firmware.bin
+    /// 256/512 KiB）才算匹配；取匹配数量最多的目录做 inspect，一个都没匹配上
+    /// 就检查所选目录本身。
+    pub fn search(root: impl AsRef<Path>) -> Self {
+        let root = root.as_ref();
+        let mut best = (matched_count(root), root.to_path_buf());
+        let mut queue = std::collections::VecDeque::from([(root.to_path_buf(), 0usize)]);
+        while let Some((dir, depth)) = queue.pop_front() {
+            if depth >= 4 || best.0 == REQUIRED.len() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let count = matched_count(&path);
+                    if count > best.0 || (count == best.0 && count > 0 && path < best.1) {
+                        best = (count, path.clone());
+                    }
+                    queue.push_back((path, depth + 1));
+                }
+            }
+        }
+        Self::inspect(best.1)
+    }
+
     pub fn inspect(directory: impl AsRef<Path>) -> Self {
         let directory = directory.as_ref().to_path_buf();
         let files = REQUIRED
@@ -134,6 +173,34 @@ fn hex_sha256(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn search_finds_best_nested_match_and_falls_back_to_root() {
+        let dir = std::env::temp_dir().join(format!(
+            "retrobox-bios-search-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let nested = dir.join("firmware").join("nds");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("bios7.bin"), vec![0u8; 16 * 1024]).unwrap();
+        fs::write(nested.join("bios9.bin"), vec![0u8; 4 * 1024]).unwrap();
+        fs::write(nested.join("firmware.bin"), vec![0u8; 256 * 1024]).unwrap();
+        // 旁边放一个同名但大小错误的干扰文件，不得算匹配
+        fs::write(dir.join("bios7.bin"), [0u8; 3]).unwrap();
+        let report = BiosReport::search(&dir);
+        assert_eq!(report.directory, nested);
+        assert!(report.is_complete());
+        // 空目录：回退到所选目录本身（全部 Missing）
+        let empty = dir.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let report = BiosReport::search(&empty);
+        assert_eq!(report.directory, empty);
+        assert!(!report.is_complete());
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn reports_missing_and_invalid_files() {
