@@ -592,6 +592,8 @@ pub struct VulkanFrontend {
     pub dev: VulkanDevice,
     pub interface: RetroHwRenderInterfaceVulkan,
     callbacks: Box<Callbacks>,
+    // 前端创建的协商 surface 由前端持有，生命周期跨越核心的 device 使用期。
+    negotiation_surface: ash::vk::SurfaceKHR,
     /// 回读槽位（command buffer / fence / staging）。
     pub reader: std::cell::RefCell<crate::vulkan_frame::FrameReader>,
     /// 是否已经创建回读槽位的设备资源。
@@ -723,6 +725,16 @@ fn create_metal_surface_for(
                 None
             }
         }
+    }
+}
+
+unsafe fn destroy_negotiation_surface(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+    surface: ash::vk::SurfaceKHR,
+) {
+    if surface != ash::vk::SurfaceKHR::null() {
+        ash::khr::surface::Instance::new(entry, instance).destroy_surface(surface, None);
     }
 }
 
@@ -897,7 +909,10 @@ pub fn new_with_negotiation(
     if !ok || section.device == ash::vk::Device::null() {
         // 撤掉早装的半成品（Drop 不会 destroy instance —— ash Instance 无 Drop）。
         let _ = take_frontend();
-        unsafe { destroy_instance_if_available(&entry, &instance) };
+        unsafe {
+            destroy_negotiation_surface(&entry, &instance, negotiation_surface);
+            destroy_instance_if_available(&entry, &instance);
+        }
         return Err(FrontendError {
             stage: "negotiation_create_device",
             reason: "核心的 create_device 协商回调失败".to_owned(),
@@ -909,13 +924,18 @@ pub fn new_with_negotiation(
     {
         let mut guard = FRONTEND.lock().unwrap();
         let Some(frontend) = guard.0.as_mut() else {
-            unsafe { destroy_instance_if_available(&entry, &instance) };
+            unsafe {
+                ash::Device::load(instance.fp_v1_0(), section.device).destroy_device(None);
+                destroy_negotiation_surface(&entry, &instance, negotiation_surface);
+                destroy_instance_if_available(&entry, &instance);
+            }
             return Err(FrontendError {
                 stage: "negotiation_create_device",
                 reason: "早装的前端对象丢失".to_owned(),
             });
         };
         let negotiated_device = unsafe { ash::Device::load(instance.fp_v1_0(), section.device) };
+        frontend.negotiation_surface = negotiation_surface;
         let old_dev = std::mem::replace(
             &mut frontend.dev,
             VulkanDevice {
@@ -975,6 +995,7 @@ fn build_frontend(dev: VulkanDevice, sync_mask: u32) -> Box<VulkanFrontend> {
             set_signal_semaphore: Some(set_signal_semaphore_cb),
         },
         callbacks: Box::new(Callbacks::new(sync_mask)),
+        negotiation_surface: ash::vk::SurfaceKHR::null(),
         reader: std::cell::RefCell::new(crate::vulkan_frame::FrameReader::new(0)),
         reader_ready: std::cell::Cell::new(false),
     });
@@ -1342,7 +1363,10 @@ impl Drop for VulkanFrontend {
             }
         }
         unsafe { self.dev.device.destroy_device(None) };
-        unsafe { self.dev.instance.destroy_instance(None) };
+        unsafe {
+            destroy_negotiation_surface(&self.dev.entry, &self.dev.instance, self.negotiation_surface);
+            self.dev.instance.destroy_instance(None);
+        }
     }
 }
 

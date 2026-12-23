@@ -1,7 +1,7 @@
 //! Vulkan 前端阶段 1-4 的 macOS 验收检查（计划 §13）。
 //!
 //! 默认跑阶段 1 的纯探测项（无需 ROM）；阶段 2-4 的检查需要真实 PSP ROM
-//! 与 PPSSPP assets，标 `#[ignore]` / 环境变量门控。
+//! 与 PPSSPP assets，或对应的 3DS / GC 核心与 ROM，标 `#[ignore]` / 环境变量门控。
 
 #![allow(dead_code)]
 
@@ -231,16 +231,30 @@ fn stage4_ui_thread_never_runs_retro_run_sync() {
 }
 
 
-/// 阶段 4 验收：音频和画面保持稳定（10 分钟 soak）。
-///
-/// 用真实 PSP ROM + 后台模拟线程跑 600 秒：统计出帧数、帧耗时（tick 侧）、
-/// 音频样本数、RSS 起止。判定：平均出帧 fps ≥ 50（60fps 目标）、无长时间停帧、
-/// tick 最大耗时 < 50ms。
+/// 每个平台单独启动一个进程，持续 600 秒。
 #[test]
 #[ignore = "10-minute soak; needs RETROBOX_PSP_ROM + RETROBOX_BIOS_DIR"]
 fn stage4_soak_10min_stability() {
+    soak("psp", 55.0, 45.0);
+}
+
+#[test]
+#[ignore = "10-minute soak; needs Citra, 3DS ROM and system files"]
+fn citra_video_soak_10min() {
+    soak("3ds", 15.0, 15.0);
+}
+
+#[test]
+#[ignore = "10-minute soak; needs Dolphin, GC ROM and system files"]
+fn dolphin_soak_10min() {
+    soak("gc", 15.0, 15.0);
+}
+
+// 3DS / GC 可能只发布部分模拟帧。下限只检测持续出帧，不代表满速。
+fn soak(platform: &str, min_produced: f64, min_rendered: f64) {
     let _g = accept_guard();
-    let Some(rom) = psp_rom() else { panic!("RETROBOX_PSP_ROM not set") };
+    let profile = platforms::profile_for(platform).unwrap();
+    let rom = std::env::var_os(profile.rom_env_var).expect(profile.rom_env_var);
     if let Some(dir) = std::env::var_os("RETROBOX_BIOS_DIR") {
         libretro::set_system_directory(dir).unwrap();
     }
@@ -248,7 +262,7 @@ fn stage4_soak_10min_stability() {
         let path = platforms::resolve_core_path(profile).ok_or_else(|| "core missing".to_string())?;
         unsafe { libretro::LibretroCore::load(path, profile) }
     });
-    rt.load_rom(&rom, "psp", "accept-soak".to_string()).expect("load");
+    rt.load_rom(&rom, platform, format!("accept-soak-{platform}")).expect("load");
     assert!(vulkan_frontend::vulkan_available(), "soak requires Vulkan");
     // 可选的竞争线程，不提交 GPU 工作，在模拟线程之外占用同一队列。在启动模拟线程
     // 前复制接口，直到 stop_sim 和核心卸载前一直有效。
@@ -269,6 +283,10 @@ fn stage4_soak_10min_stability() {
     let mut max_gap = std::time::Duration::ZERO;
     let rss_start = rss_kb();
     let mut first_size = None;
+    let mut last_sample = Vec::new();
+    let mut changed_samples = 0;
+    let mut non_uniform = false;
+    let mut max_poll = std::time::Duration::ZERO;
 
     // 模拟 UI 的 60Hz 计时器：按 deadline 排程（sleep 到下一 tick 的目标时刻），
     // 避免 sleep(16ms) 实际 ~19ms 造成的假性低帧率。
@@ -278,6 +296,7 @@ fn stage4_soak_10min_stability() {
     while start.elapsed() < total {
         let t0 = std::time::Instant::now();
         let got = rt.tick_frame().unwrap();
+        max_poll = max_poll.max(t0.elapsed());
         if contend && tick_count % 3 == 0 {
             unsafe { lock(iface.handle) };
             std::thread::sleep(std::time::Duration::from_micros(500));
@@ -288,7 +307,23 @@ fn stage4_soak_10min_stability() {
         max_tick = max_tick.max(dt);
         tick_count += 1;
         if let Some(frame) = got {
+            if rendered == 0 && platform != "psp" {
+                eprintln!("[soak] {platform} first frame after {:?}", start.elapsed());
+                assert!(start.elapsed().as_secs() < 30, "startup too slow");
+                last_frame_at = std::time::Instant::now();
+            }
             first_size.get_or_insert((frame.width, frame.height));
+            if platform != "psp" && rendered % 30 == 0 {
+                // 每 30 帧稀疏取 RGB，排除纯色输出和全程重复同一帧。
+                let sample: Vec<_> = frame.rgba.chunks_exact(4).step_by(251)
+                    .map(|px| [px[0], px[1], px[2]])
+                    .collect();
+                non_uniform = sample.windows(2).any(|pair| pair[0] != pair[1]);
+                if !last_sample.is_empty() && sample != last_sample {
+                    changed_samples += 1;
+                }
+                last_sample = sample;
+            }
             rendered += 1;
             let gap = last_frame_at.elapsed();
             if gap > max_gap { max_gap = gap; }
@@ -301,7 +336,7 @@ fn stage4_soak_10min_stability() {
         next_deadline += period;
         if last_log.elapsed() >= std::time::Duration::from_secs(60) {
             last_log = std::time::Instant::now();
-            eprintln!("[soak] size={first_size:?} queue={:?} rss={} KB max_gap={max_gap:?}",
+            eprintln!("[soak] size={first_size:?} max_poll={max_poll:?} changes={changed_samples} non_uniform={non_uniform} queue={:?} rss={} KB max_gap={max_gap:?}",
                       vulkan_frontend::queue_stats(), rss_kb());
             eprintln!(
                 "[soak] t={:.0}s rendered={rendered} produced={} max_tick={max_tick:?} audible={}",
@@ -314,7 +349,7 @@ fn stage4_soak_10min_stability() {
     max_gap = max_gap.max(last_frame_at.elapsed());
     let rss_end = rss_kb();
     let stats = vulkan_frontend::queue_stats().expect("Vulkan frontend still installed");
-    eprintln!("[accept] size={first_size:?} queue={stats:?} injected={injected}");
+    eprintln!("[accept] size={first_size:?} max_poll={max_poll:?} changes={changed_samples} non_uniform={non_uniform} queue={stats:?} injected={injected}");
     let audio_frames = rt.audio.audible_frames();
     let produced = rt.sim.as_ref().map_or(0, |s| s.produced_frames());
     let elapsed = start.elapsed().as_secs_f64();
@@ -323,19 +358,24 @@ fn stage4_soak_10min_stability() {
         produced as f64 / elapsed,
         rendered as f64 / elapsed
     );
-    // 核心产帧率（sim 线程 paced 到 av_info.fps=59.94）：应接近 60。
-    assert!(produced as f64 / elapsed > 55.0, "sim produced fps too low: {}", produced as f64 / elapsed);
-    assert!(rendered as f64 / elapsed > 45.0, "rendered fps too low: {}", rendered as f64 / elapsed);
+    rt.stop_sim();
+    rt.unload_game();
+    assert!(!vulkan_frontend::vulkan_available());
+    if platform != "psp" {
+        assert!(non_uniform && changed_samples > 0, "empty or repeated video output");
+    }
+    assert!(produced as f64 / elapsed > min_produced, "sim produced fps too low: {}", produced as f64 / elapsed);
+    assert!(rendered as f64 / elapsed > min_rendered, "rendered fps too low: {}", rendered as f64 / elapsed);
     assert!(max_tick < std::time::Duration::from_millis(50), "tick blocked: {max_tick:?}");
     assert!(max_gap < std::time::Duration::from_secs(2), "frame gap too long: {max_gap:?}");
-    assert!(audio_frames > 0, "no audible audio during soak");
+    // 3DS 启动确认页可一直静音，视频专项仍记录音频计数。
+    if platform != "3ds" || std::env::var("RETROBOX_SOAK_REQUIRE_AUDIO").as_deref() == Ok("1") {
+        assert!(audio_frames > 0, "no audible audio during soak");
+    }
     assert!(stats.core_locks > injected && stats.readback_locks > 0, "missing queue traffic: {stats:?}");
     if contend {
         assert!(stats.readback_waits > 0, "readback never contended");
     }
-    rt.stop_sim();
-    rt.unload_game();
-    assert!(!vulkan_frontend::vulkan_available());
 }
 
 fn rss_kb() -> u64 {

@@ -1,0 +1,68 @@
+--- a/src/video_core/renderer_vulkan/vk_instance.cpp
++++ b/src/video_core/renderer_vulkan/vk_instance.cpp
+@@ -708,7 +708,7 @@
+     if (!tooling_info) {
+         return;
+     }
+-    const auto tools = physical_device.getToolProperties();
++    const auto tools = physical_device.getToolPropertiesEXT();
+     for (const vk::PhysicalDeviceToolProperties& tool : tools) {
+         const std::string_view name = tool.name;
+         LOG_INFO(Render_Vulkan, "Attached debugging tool: {}", name);
+--- a/src/video_core/renderer_vulkan/vk_present_window.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
+@@ -467,10 +467,10 @@
+     // 永远等不到信号 → MasterSemaphoreTimeline::Wait 死等（2026-12-23 实测）。
+     // 只等 scheduler 的 render_ready 即可。
+     static constexpr std::array<vk::PipelineStageFlags, 1> wait_stage_masks = {
+-        vk::PipelineStageFlagBits::eAllGraphics,
+-    };
+-
+-    const vk::Semaphore present_ready = swapchain.GetPresentReadySemaphore();
++        vk::PipelineStageFlagBits::eAllCommands,
++    };
++
++    // Headless Present publishes the image directly. No WSI wait consumes present_ready.
+     const std::array wait_semaphores = {frame->render_ready};
+
+     vk::SubmitInfo submit_info = {
+@@ -479,8 +479,6 @@
+         .pWaitDstStageMask = wait_stage_masks.data(),
+         .commandBufferCount = 1u,
+         .pCommandBuffers = &cmdbuf,
+-        .signalSemaphoreCount = 1,
+-        .pSignalSemaphores = &present_ready,
+     };
+
+     std::scoped_lock submit_lock{scheduler.submit_mutex};
+--- a/src/citra_libretro/vulkan/vk_swapchain.cpp
++++ b/src/citra_libretro/vulkan/vk_swapchain.cpp
+@@ -329,6 +329,17 @@
+         device.destroySemaphore(image_acquired[i]);
+         device.destroySemaphore(present_ready[i]);
+     }
++    // These headless images are allocated by Create, not owned by a WSI swapchain.
++    for (u32 i = 0; i < chain.count; ++i) {
++        auto& image = chain.images[i];
++        device.destroyImageView(image.retro_image.image_view);
++        device.destroyImage(image.handle);
++        device.freeMemory(image.memory);
++        image = {};
++    }
++    chain.count = 0;
++    images.clear();
++    frame_index = image_index = image_count = 0;
+     image_acquired.clear();
+     present_ready.clear();
+ }
+--- a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
++++ b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
+@@ -709,5 +709,8 @@
+         return;
+     }
+
++    // Include attachment accesses even before the first FramebufferView() call.
++    is_framebuffer = static_cast<bool>(traits.usage & (vk::ImageUsageFlagBits::eColorAttachment |
++                                                      vk::ImageUsageFlagBits::eDepthStencilAttachment));
+     const bool is_mutable = pixel_format == VideoCore::PixelFormat::RGBA8;
+     const vk::Format format = traits.native;

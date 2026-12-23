@@ -162,7 +162,7 @@ Emulator cores
 | 3DS Vulkan 转译（实验） | v0.5.43 起按 `3ds-macos-translation-plan-v1.0.md` 落地：补丁版 Citra libretro（恢复 citra_graphics_api、headless swapchain、present 信号量/布局/所有权修复）+ RetroBox Vulkan 协商早接接口 + `RETROBOX_3DS_BACKEND=vulkan` 开关 + libretro.h enum 修正（OPENGL_CORE=3/OPENGLES3=4）。实测 headless 300 帧、GUI 显示 400×480 启动画面 | 自备可运行 3DS 内容的完整 300 帧验收（含触摸/双屏）、StreetPass/CEC 等模拟层问题、Citra GPLv2+ 许可核对 |
 | PSP 画质 | v0.5.47 在 macOS 默认探测 Vulkan，PPSSPP 1–8×、AF、xBRZ、MSAA 按配置启动。实测 8× 回读、重开切换及存档往返。v0.5.49 通过 8× 共享队列争用 10 分钟测试 | 高画质组合性能与跨机型回归 |
 | GameCube Vulkan 后端 | v0.5.46：Dolphin libretro 的 Vulkan 后端接入（GET_PREFERRED_HW_RENDER 返回 true、headless CAMetalLayer Metal surface 协商、A2B10G10R10 回读）；实机风之杖 Vulkan 标题画面/存档/退出正常 | 其它 GC 游戏回归、性能对比 |
-| Vulkan 前端后端 | 阶段 1-4 已交付（详见 kickoff-status v0.5.2 / v0.5.3 / v0.5.4 / v0.5.5）：ash 0.38、loader 探测、libretro Vulkan ABI、Vulkan image 回读；阶段 4 后台模拟线程（sim_thread.rs）+ 有界 frame queue + frame pacing，`tick_raw` 不再同步 retro_run；暖 vkshadercache 卡启动已修。macOS 实测 MoltenVK + Apple M5，PPSSPP 真实 PSP ROM。v0.5.49 将核心提交与回读纳入同一队列锁，验证双线程 4,000 次同队列提交及补丁版 Citra、Dolphin 出帧与卸载 | 验证层与 portability subset 扩展兼容性、3DS/GC 长测。阶段 5-7：iOS 生命周期、零拷贝与多平台打包；UI 响应性/音频·画面长时间稳定性的真机验收 |
+| Vulkan 前端后端 | 阶段 1-4 已交付（详见 kickoff-status v0.5.2 / v0.5.3 / v0.5.4 / v0.5.5）：ash 0.38、loader 探测、libretro Vulkan ABI、Vulkan image 回读；阶段 4 后台模拟线程（sim_thread.rs）+ 有界 frame queue + frame pacing，`tick_raw` 不再同步 retro_run；暖 vkshadercache 卡启动已修。macOS 实测 MoltenVK + Apple M5，PPSSPP 真实 PSP ROM。v0.5.49 将核心提交与回读纳入同一队列锁，验证双线程 4,000 次同队列提交及补丁版 Citra、Dolphin 出帧与卸载 | 已补充兼容验证脚本，3DS/GC 各完成 600 秒压力测试。阶段 5-7：iOS 生命周期、零拷贝与多平台打包；UI 响应性/音频·画面长时间稳定性的真机验收 |
 
 ## 8. 发布前必须补齐的事项
 
