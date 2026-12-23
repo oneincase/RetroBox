@@ -468,6 +468,7 @@ fn parse_mame_titles(xml: &str) -> HashMap<String, String> {
 #[derive(Clone)]
 pub struct AutoCoverProvider {
     mame_titles: Arc<OnceLock<HashMap<String, String>>>,
+    nointro_titles: Arc<Mutex<HashMap<String, HashMap<String, String>>>>,
     xml_cache_dir: PathBuf,
     xml_url: String,
     thumb_base: String,
@@ -478,6 +479,7 @@ impl AutoCoverProvider {
     pub fn new(xml_cache_dir: impl Into<PathBuf>) -> Self {
         Self {
             mame_titles: Arc::new(OnceLock::new()),
+            nointro_titles: Arc::new(Mutex::new(HashMap::new())),
             xml_cache_dir: xml_cache_dir.into(),
             xml_url: AUTO_MAME_XML_URL.to_owned(),
             thumb_base: AUTO_THUMB_BASE.to_owned(),
@@ -563,14 +565,16 @@ impl AutoCoverProvider {
         let Some(repo) = auto_thumbnail_repo(&entry.platform) else {
             return Ok(None);
         };
+        let matched = self.nointro_title(&entry.platform, &entry.path);
+        let title_for_thumb = matched.as_deref().unwrap_or(&entry.title);
         let url = format!(
             "{}/{}/master/Named_Boxarts/{}.png",
             self.thumb_base,
             repo,
-            percent_encode_path(&entry.title)
+            percent_encode_path(title_for_thumb)
         );
         Ok(Some(MetadataRecord {
-            title: None,
+            title: matched,
             platform: None,
             cover_url: Some(url),
         }))
@@ -635,30 +639,28 @@ fn parse_nointro_dat(xml: &str) -> HashMap<String, String> {
     map
 }
 
-fn md5_hex(bytes: &[u8]) -> String {
-    use md5::Digest as _;
-    let mut hasher = Md5::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
+/// 流式计算文件 MD5 小写十六进制摘要（恒定内存，不整读大镜像）。
 fn md5_of_file(path: &Path) -> Option<String> {
-    Some(md5_hex(&std::fs::read(path).ok()?))
-}
-
-// provider 内的 DAT 缓存（md5 → 全名，按平台 DAT 名）
-static NOINTRO_MAPS: OnceLock<Mutex<HashMap<String, HashMap<String, String>>>> =
-    OnceLock::new();
-
-fn nointro_cache() -> &'static Mutex<HashMap<String, HashMap<String, String>>> {
-    NOINTRO_MAPS.get_or_init(|| Mutex::new(HashMap::new()))
+    use md5::Digest as _;
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Md5::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 impl AutoCoverProvider {
     /// 下载（带本地缓存）并解析平台 DAT，返回 md5 → 全名映射。
     fn nointro_map(&self, dat_name: &str) -> Result<HashMap<String, String>, String> {
-        if let Some(map) = nointro_cache().lock().unwrap().get(dat_name) {
+        if let Some(map) = self.nointro_titles.lock().unwrap().get(dat_name) {
             return Ok(map.clone());
         }
         let url = format!(
@@ -703,7 +705,7 @@ impl AutoCoverProvider {
             }
         };
         let map = parse_nointro_dat(&String::from_utf8_lossy(&xml));
-        nointro_cache()
+        self.nointro_titles
             .lock()
             .unwrap()
             .insert(dat_name.to_owned(), map.clone());
@@ -1118,6 +1120,45 @@ mod tests {
             map.get("0123456789abcdef0123456789abcdef").map(String::as_str),
             Some("Tetris (World)")
         );
+    }
+
+    #[test]
+    fn auto_provider_uses_cached_nointro_dat_for_console_title_and_cover() {
+        let dir = std::env::temp_dir().join(format!(
+            "retrobox-auto-nointro-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rom_path = dir.join("poke_cn.gba");
+        std::fs::write(&rom_path, b"gba-emerald-rom-bytes").unwrap();
+        let md5 = md5_of_file(&rom_path).unwrap();
+        let dat = format!(
+            "game (\n\tname \"Pok\u{e9}mon Emerald Version (Japan)\"\n\trom ( name \"poke.gba\" md5 {md5} )\n)\n"
+        );
+        let cache_name = format!(
+            "nointro-{}.dat",
+            percent_encode_path("Nintendo - Game Boy Advance")
+        );
+        std::fs::write(dir.join(cache_name), dat).unwrap();
+
+        let provider = AutoCoverProvider::new(&dir)
+            .with_test_bases("unused".into(), "https://thumbs.test".into());
+        let mut entry = test_entry("auto-gba-hash");
+        entry.platform = "gba".into();
+        entry.title = "poke_cn".into();
+        entry.path = rom_path;
+
+        let record = provider.record(&entry).unwrap().unwrap();
+        assert_eq!(
+            record.title.as_deref(),
+            Some("Pok\u{e9}mon Emerald Version (Japan)")
+        );
+        assert_eq!(
+            record.cover_url.as_deref(),
+            Some("https://thumbs.test/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/Pok%C3%A9mon%20Emerald%20Version%20%28Japan%29.png")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn test_entry(id: &str) -> GameEntry {

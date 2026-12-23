@@ -1,0 +1,529 @@
+//! Vulkan 前端生命周期、全局槽位管理与帧回读管线（阶段 3/4）。
+
+use super::device::{create_device, VulkanDevice};
+use super::instance::FrontendError;
+use super::negotiation::destroy_negotiation_surface;
+use super::queue_lock::{
+    get_sync_index_cb, get_sync_index_mask_cb, lock_queue_cb, set_command_buffers_cb,
+    set_image_cb, set_signal_semaphore_cb, unlock_queue_cb, wait_sync_index_cb, Callbacks,
+    QueueStats,
+};
+use crate::vulkan_context::{
+    RetroHwRenderInterfaceVulkan, RETRO_HW_RENDER_INTERFACE_VULKAN,
+    RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION,
+};
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
+
+/// interface 和回调状态分别保持地址稳定，核心停止使用接口后才能卸载。
+pub struct VulkanFrontend {
+    pub dev: VulkanDevice,
+    pub interface: RetroHwRenderInterfaceVulkan,
+    pub(super) callbacks: Box<Callbacks>,
+    // 前端创建的协商 surface 由前端持有，生命周期跨越核心的 device 使用期。
+    pub(super) negotiation_surface: ash::vk::SurfaceKHR,
+    /// 回读槽位（command buffer / fence / staging）。
+    pub reader: std::cell::RefCell<crate::vulkan_frame::FrameReader>,
+    /// 是否已经创建回读槽位的设备资源。
+    reader_ready: std::cell::Cell<bool>,
+}
+
+// 前端生命周期和回读入口。队列回调只使用接口自带的 handle。
+pub struct FrontendSlot(pub Option<Box<VulkanFrontend>>);
+unsafe impl Send for FrontendSlot {}
+pub(super) static FRONTEND: Mutex<FrontendSlot> = Mutex::new(FrontendSlot(None));
+
+pub fn install(frontend: Box<VulkanFrontend>) {
+    FRONTEND.lock().unwrap().0 = Some(frontend);
+}
+
+pub fn take_frontend() -> Option<Box<VulkanFrontend>> {
+    FRONTEND.lock().unwrap().0.take()
+}
+
+/// 返回当前已安装的 libretro Vulkan interface 的稳定指针（指向 Box 内）。
+pub fn interface_pointer() -> Option<*const std::ffi::c_void> {
+    let guard = FRONTEND.lock().ok()?;
+    let frontend = guard.0.as_ref()?;
+    Some((&frontend.interface as *const RetroHwRenderInterfaceVulkan).cast::<std::ffi::c_void>())
+}
+
+/// 已安装前端的设备名（启动诊断日志用）。
+pub fn installed_device_name() -> Option<String> {
+    FRONTEND
+        .lock()
+        .ok()
+        .and_then(|g| g.0.as_ref().map(|f| f.dev.device_name.clone()))
+}
+
+/// 当前是否有可用的 Vulkan 前端（已成功创建并安装）。
+pub fn vulkan_available() -> bool {
+    FRONTEND.lock().map(|g| g.0.is_some()).unwrap_or(false)
+}
+
+/// 已安装前端的队列统计。压测时区分真实核心回调与前端回读。
+pub fn queue_stats() -> Option<QueueStats> {
+    let guard = FRONTEND.lock().ok()?;
+    let frontend = guard.0.as_ref()?;
+    frontend.callbacks.queue.stats()
+}
+
+/// 推进到下一帧的 sync index（在 `retro_run` 前调用）。返回该帧的 index。
+pub fn advance_sync_index() -> u32 {
+    let guard = FRONTEND.lock().unwrap();
+    let Some(frontend) = guard.0.as_ref() else {
+        return 0;
+    };
+    unsafe { frontend.ensure_reader_ready() };
+    let count = frontend.reader.borrow().slots.len().max(1) as u32;
+    let index = &frontend.callbacks.sync_index;
+    let next = (index.load(Ordering::Relaxed) + 1) % count;
+    index.store(next, Ordering::Release);
+    next
+}
+
+/// 对当前帧 `set_image` 交来的 image 做回读（`retro_run` 之后调用）。
+pub fn readback_current(width: u32, height: u32) -> Option<crate::vulkan_frame::ReadbackFrame> {
+    let guard = FRONTEND.lock().unwrap();
+    let frontend = guard.0.as_ref()?;
+    unsafe { frontend.readback(width, height) }
+}
+
+pub(super) fn build_frontend(dev: VulkanDevice, sync_mask: u32) -> Box<VulkanFrontend> {
+    let mut frontend = Box::new(VulkanFrontend {
+        dev,
+        interface: RetroHwRenderInterfaceVulkan {
+            interface_type: RETRO_HW_RENDER_INTERFACE_VULKAN,
+            interface_version: RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION,
+            handle: std::ptr::null_mut(),
+            instance: ash::vk::Instance::null(),
+            gpu: ash::vk::PhysicalDevice::null(),
+            device: ash::vk::Device::null(),
+            get_device_proc_addr: None,
+            get_instance_proc_addr: None,
+            queue: ash::vk::Queue::null(),
+            queue_index: 0,
+            set_image: Some(set_image_cb),
+            get_sync_index: Some(get_sync_index_cb),
+            get_sync_index_mask: Some(get_sync_index_mask_cb),
+            set_command_buffers: Some(set_command_buffers_cb),
+            wait_sync_index: Some(wait_sync_index_cb),
+            lock_queue: Some(lock_queue_cb),
+            unlock_queue: Some(unlock_queue_cb),
+            set_signal_semaphore: Some(set_signal_semaphore_cb),
+        },
+        callbacks: Box::new(Callbacks::new(sync_mask)),
+        negotiation_surface: ash::vk::SurfaceKHR::null(),
+        reader: std::cell::RefCell::new(crate::vulkan_frame::FrameReader::new(0)),
+        reader_ready: std::cell::Cell::new(false),
+    });
+    frontend.interface.handle = std::ptr::from_ref(&*frontend.callbacks).cast_mut().cast();
+    frontend.interface.instance = frontend.dev.instance.handle();
+    frontend.interface.gpu = frontend.dev.physical_device;
+    frontend.interface.device = frontend.dev.device.handle();
+    frontend.interface.queue = frontend.dev.queue;
+    frontend.interface.queue_index = frontend.dev.queue_family_index;
+    frontend.interface.get_instance_proc_addr =
+        Some(frontend.dev.entry.static_fn().get_instance_proc_addr);
+    frontend.interface.get_device_proc_addr =
+        Some(frontend.dev.instance.fp_v1_0().get_device_proc_addr);
+    frontend
+}
+
+impl VulkanFrontend {
+    /// 创建 device 并把 interface 字段填好。`sync_mask` 是阶段 3/4 帧槽位
+    /// 数量的位掩码（如 4 帧 in-flight → 0b1111）。
+    pub fn new(sync_mask: u32) -> Result<Box<Self>, FrontendError> {
+        Ok(build_frontend(create_device()?, sync_mask))
+    }
+
+    /// 阶段 3：初始化回读槽位（按 sync_mask 的位数建 n 个槽位）。
+    pub unsafe fn ensure_reader_ready(&self) {
+        if self.reader_ready.get() {
+            return;
+        }
+        let count = (self.callbacks.sync_mask.count_ones() as usize).max(1);
+        let device = &self.dev.device;
+        let mut slots = Vec::with_capacity(count);
+        for _ in 0..count {
+            let pool = match device.create_command_pool(
+                &ash::vk::CommandPoolCreateInfo {
+                    queue_family_index: self.dev.queue_family_index,
+                    flags: ash::vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
+                    ..Default::default()
+                },
+                None,
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("[vulkan] create_command_pool failed: {e:?}");
+                    return;
+                }
+            };
+            let cbs = device
+                .allocate_command_buffers(&ash::vk::CommandBufferAllocateInfo {
+                    command_pool: pool,
+                    level: ash::vk::CommandBufferLevel::PRIMARY,
+                    command_buffer_count: 1,
+                    ..Default::default()
+                })
+                .unwrap_or_default();
+            let cb = cbs.first().copied().unwrap_or(ash::vk::CommandBuffer::null());
+            let fence = device
+                .create_fence(&ash::vk::FenceCreateInfo::default(), None)
+                .unwrap_or(ash::vk::Fence::null());
+            slots.push(crate::vulkan_frame::FrameSlot {
+                command_pool: pool,
+                command_buffer: cb,
+                fence,
+                staging_buffer: ash::vk::Buffer::null(),
+                staging_memory: ash::vk::DeviceMemory::null(),
+                staging_size: 0,
+                width: 0,
+                height: 0,
+                in_flight: false,
+            });
+        }
+        *self.reader.borrow_mut() = crate::vulkan_frame::FrameReader { slots };
+        self.reader_ready.set(true);
+    }
+
+    /// 确保 slot 的 staging buffer 能容纳 `bytes` 大小。
+    unsafe fn ensure_staging(&self, slot_index: usize, bytes: ash::vk::DeviceSize) {
+        let need = bytes.max(16);
+        {
+            let reader = self.reader.borrow();
+            if reader.slots[slot_index].staging_size >= need {
+                return;
+            }
+        }
+        let device = &self.dev.device;
+        let buffer = match device.create_buffer(
+            &ash::vk::BufferCreateInfo {
+                size: need,
+                usage: ash::vk::BufferUsageFlags::TRANSFER_DST,
+                sharing_mode: ash::vk::SharingMode::EXCLUSIVE,
+                ..Default::default()
+            },
+            None,
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[vulkan] create staging buffer failed: {e:?}");
+                return;
+            }
+        };
+        let req = device.get_buffer_memory_requirements(buffer);
+        let mem_props = self
+            .dev
+            .instance
+            .get_physical_device_memory_properties(self.dev.physical_device);
+        let mut found = None;
+        for i in 0..mem_props.memory_type_count as usize {
+            let ty = mem_props.memory_types[i];
+            if req.memory_type_bits & (1 << i) != 0
+                && ty.property_flags.contains(
+                    ash::vk::MemoryPropertyFlags::HOST_VISIBLE
+                        | ash::vk::MemoryPropertyFlags::HOST_COHERENT,
+                )
+            {
+                found = Some(i as u32);
+                break;
+            }
+        }
+        let Some(mem_index) = found else {
+            device.destroy_buffer(buffer, None);
+            eprintln!("[vulkan] no host-visible memory type for staging");
+            return;
+        };
+        let memory = match device.allocate_memory(
+            &ash::vk::MemoryAllocateInfo {
+                allocation_size: req.size,
+                memory_type_index: mem_index,
+                ..Default::default()
+            },
+            None,
+        ) {
+            Ok(m) => m,
+            Err(e) => {
+                device.destroy_buffer(buffer, None);
+                eprintln!("[vulkan] allocate staging memory failed: {e:?}");
+                return;
+            }
+        };
+        if let Err(e) = device.bind_buffer_memory(buffer, memory, 0) {
+            device.destroy_buffer(buffer, None);
+            device.free_memory(memory, None);
+            eprintln!("[vulkan] bind staging memory failed: {e:?}");
+            return;
+        }
+        let mut reader = self.reader.borrow_mut();
+        // 调用方已等待旧槽位的 fence。容量取缓冲区的逻辑长度，不能用对齐后的分配大小。
+        let slot = &mut reader.slots[slot_index];
+        if slot.staging_buffer != ash::vk::Buffer::null() {
+            device.destroy_buffer(slot.staging_buffer, None);
+            device.free_memory(slot.staging_memory, None);
+        }
+        slot.staging_buffer = buffer;
+        slot.staging_memory = memory;
+        slot.staging_size = need;
+    }
+
+    /// 阶段 3：把核心最近一次 set_image 的图像读回为 RGBA。
+    ///
+    /// 返回 None 表示没有可读回的 image 或读回失败（失败只记日志）。
+    pub unsafe fn readback(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Option<crate::vulkan_frame::ReadbackFrame> {
+        let image = self.callbacks.image.lock().ok()?.take()?;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        self.ensure_reader_ready();
+        let count = self.reader.borrow().slots.len();
+        let slot_index = (self.callbacks.sync_index.load(Ordering::Acquire) as usize)
+            .checked_rem(count)?;
+        let need = (width as u64).checked_mul(height as u64)?.checked_mul(4)?;
+        if reader_slot_in_flight(&self.reader, slot_index) {
+            let fence = self.reader.borrow().slots[slot_index].fence;
+            self.dev
+                .device
+                .wait_for_fences(&[fence], true, u64::MAX)
+                .ok()?;
+            self.reader.borrow_mut().slots[slot_index].in_flight = false;
+        }
+        self.ensure_staging(slot_index, need);
+        if self.reader.borrow().slots[slot_index].staging_size < need {
+            return None;
+        }
+
+        let device = &self.dev.device;
+        let format = image.format;
+        // Dolphin（GC）的 Vulkan 交换链是 A2B10G10R10_UNORM_PACK32（10-bit 打包）；
+        // 其余核心走 format_layout 的 RGBA8/BGRA8。
+        let is_a2b10 = format == ash::vk::Format::A2B10G10R10_UNORM_PACK32;
+        let (_bpp, bgra) = if is_a2b10 {
+            (4u8, false)
+        } else {
+            match crate::vulkan_frame::format_layout(format) {
+                Some(v) => v,
+                None => {
+                    eprintln!("[vulkan] unsupported image format {:?}", format);
+                    return None;
+                }
+            }
+        };
+        let raw_image = image.image;
+        if raw_image == ash::vk::Image::null() {
+            return None;
+        }
+        let (pool, cb, fence, staging) = {
+            let reader = self.reader.borrow();
+            let slot = &reader.slots[slot_index];
+            (
+                slot.command_pool,
+                slot.command_buffer,
+                slot.fence,
+                slot.staging_buffer,
+            )
+        };
+        if staging == ash::vk::Buffer::null()
+            || cb == ash::vk::CommandBuffer::null()
+            || fence == ash::vk::Fence::null()
+        {
+            return None;
+        }
+        device.reset_fences(&[fence]).ok()?;
+        device
+            .reset_command_pool(pool, ash::vk::CommandPoolResetFlags::empty())
+            .ok()?;
+        let begin = ash::vk::CommandBufferBeginInfo::default();
+        if device.begin_command_buffer(cb, &begin).is_err() {
+            return None;
+        }
+
+        // 1) image layout → TRANSFER_SRC_OPTIMAL
+        let barrier_src = ash::vk::ImageMemoryBarrier {
+            s_type: ash::vk::StructureType::IMAGE_MEMORY_BARRIER,
+            src_access_mask: ash::vk::AccessFlags::MEMORY_READ
+                | ash::vk::AccessFlags::SHADER_READ
+                | ash::vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            dst_access_mask: ash::vk::AccessFlags::TRANSFER_READ,
+            old_layout: image.layout,
+            new_layout: ash::vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            src_queue_family_index: self.dev.queue_family_index,
+            dst_queue_family_index: self.dev.queue_family_index,
+            image: raw_image,
+            subresource_range: ash::vk::ImageSubresourceRange {
+                aspect_mask: ash::vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: 1,
+            },
+            ..Default::default()
+        };
+        device.cmd_pipeline_barrier(
+            cb,
+            ash::vk::PipelineStageFlags::ALL_COMMANDS,
+            ash::vk::PipelineStageFlags::TRANSFER,
+            ash::vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &[barrier_src],
+        );
+        // 2) copy → staging
+        let region = ash::vk::BufferImageCopy {
+            buffer_offset: 0,
+            buffer_row_length: 0,
+            buffer_image_height: 0,
+            image_subresource: ash::vk::ImageSubresourceLayers {
+                aspect_mask: ash::vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            },
+            image_offset: ash::vk::Offset3D { x: 0, y: 0, z: 0 },
+            image_extent: ash::vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            },
+        };
+        device.cmd_copy_image_to_buffer(
+            cb,
+            raw_image,
+            ash::vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            staging,
+            &[region],
+        );
+        // 3) 恢复 image 到核心原来的 layout
+        let barrier_dst = ash::vk::ImageMemoryBarrier {
+            old_layout: ash::vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            new_layout: image.layout,
+            src_access_mask: ash::vk::AccessFlags::TRANSFER_READ,
+            dst_access_mask: ash::vk::AccessFlags::MEMORY_READ
+                | ash::vk::AccessFlags::SHADER_READ
+                | ash::vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            ..barrier_src
+        };
+        device.cmd_pipeline_barrier(
+            cb,
+            ash::vk::PipelineStageFlags::TRANSFER,
+            ash::vk::PipelineStageFlags::ALL_COMMANDS,
+            ash::vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &[barrier_dst],
+        );
+        if device.end_command_buffer(cb).is_err() {
+            return None;
+        }
+        let submit = ash::vk::SubmitInfo {
+            command_buffer_count: 1,
+            p_command_buffers: &cb,
+            ..Default::default()
+        };
+        // vkQueueWaitIdle 本身也需要主机侧互斥。连续保护等待与提交，
+        // 让核心不能在两者之间插入工作。共享队列提交后靠队列内的
+        // barrier 排序；独立队列需等复制完成后才能让核心复用图像。
+        let queue = self.callbacks.queue.readback();
+        if let Err(e) = device.queue_wait_idle(self.dev.queue) {
+            eprintln!("[vulkan] queue_wait_idle before readback failed: {e:?}");
+            return None;
+        }
+        if let Err(e) = device.queue_submit(self.dev.readback_queue, &[submit], fence) {
+            eprintln!("[vulkan] queue_submit readback failed: {e:?}");
+            return None;
+        }
+        self.reader.borrow_mut().slots[slot_index].in_flight = true;
+        let separate_queue = (self.dev.queue != self.dev.readback_queue).then_some(queue);
+        let completed = device.wait_for_fences(&[fence], true, u64::MAX);
+        drop(separate_queue);
+        if let Err(e) = completed {
+            eprintln!("[vulkan] readback fence failed: {e:?}");
+            return None;
+        }
+        {
+            let mut reader = self.reader.borrow_mut();
+            reader.slots[slot_index].in_flight = false;
+            reader.slots[slot_index].width = width;
+            reader.slots[slot_index].height = height;
+        }
+
+        // 4) 读 staging memory（host coherent）
+        let memory = {
+            let reader = self.reader.borrow();
+            reader.slots[slot_index].staging_memory
+        };
+        let ptr = device
+            .map_memory(memory, 0, need, ash::vk::MemoryMapFlags::empty())
+            .ok()?;
+        let mut rgba = std::slice::from_raw_parts(ptr as *const u8, need as usize).to_vec();
+        device.unmap_memory(memory);
+        if is_a2b10 {
+            crate::vulkan_frame::a2b10g10r10_to_rgba_in_place(&mut rgba);
+        } else if bgra {
+            crate::vulkan_frame::bgra_to_rgba_in_place(&mut rgba);
+        } else {
+            crate::vulkan_frame::force_opaque(&mut rgba);
+        }
+        Some(crate::vulkan_frame::ReadbackFrame {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+fn reader_slot_in_flight(
+    reader: &std::cell::RefCell<crate::vulkan_frame::FrameReader>,
+    index: usize,
+) -> bool {
+    reader
+        .borrow()
+        .slots
+        .get(index)
+        .map(|s| s.in_flight)
+        .unwrap_or(false)
+}
+
+impl Drop for VulkanFrontend {
+    fn drop(&mut self) {
+        // 核心卸载并停止回调后才进入 Drop，等最后一次提交结束再释放资源。
+        let _queue = self.callbacks.queue.readback();
+        unsafe {
+            let _ = self.dev.device.device_wait_idle();
+        }
+        // validation 层会报「vkDestroyDevice: N leaked objects」——先释放回读
+        // 槽位（command pool / fence / staging buffer+memory）再销毁 device。
+        let device = &self.dev.device;
+        for slot in self.reader.borrow().slots.iter() {
+            unsafe {
+                if slot.staging_buffer != ash::vk::Buffer::null() {
+                    device.destroy_buffer(slot.staging_buffer, None);
+                }
+                if slot.staging_memory != ash::vk::DeviceMemory::null() {
+                    device.free_memory(slot.staging_memory, None);
+                }
+                if slot.fence != ash::vk::Fence::null() {
+                    device.destroy_fence(slot.fence, None);
+                }
+                if slot.command_pool != ash::vk::CommandPool::null() {
+                    device.destroy_command_pool(slot.command_pool, None);
+                }
+            }
+        }
+        unsafe { self.dev.device.destroy_device(None) };
+        unsafe {
+            destroy_negotiation_surface(
+                &self.dev.entry,
+                &self.dev.instance,
+                self.negotiation_surface,
+            );
+            self.dev.instance.destroy_instance(None);
+        }
+    }
+}

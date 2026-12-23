@@ -1,5 +1,22 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.93 结构优化 Phase 4：三大核心模块内部切分与死代码清零（2026-12-24）
+
+- 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)
+  Phase 4 完成剩余千行单文件的职责拆解与全 workspace 编译警告清零：
+  - **`retrobox-domain::platform`（1,548 行）**：拆分为
+    `platform/{mod,profiles,validators,disc,resolve}.rs`（消除顶部 `#![allow(dead_code)]`，修复 `mut bin` 警告）。
+  - **`retrobox-video`**：`vulkan_frontend.rs`（1,882 行）拆分为
+    `vulkan_frontend/{mod,instance,device,queue_lock,negotiation,readback}.rs`，
+    抽取 `create_configured_instance` 与 `install_negotiated_device` 消除三处实例创建和两处设备替换重复；清理 `gl_frontend.rs` 7 项未用 C FFI 声明与 `mut frontend` 警告。
+  - **`retrobox-emulator::libretro`（2,378 行）**：拆分为
+    `libretro/{mod,ffi,options,callbacks,vfs,env,core}.rs`（仅 `ffi.rs` 保留 C ABI 结构体布局所需的局部 `#[allow(dead_code)]`），清理 `core.rs` 与 `runtime.rs` 未使用 `mut` 警告。
+  - **`retrobox-library::metadata` 与 `catalog`**：将原已实现但未接入的 `nointro_title`
+    MD5 DAT 哈希查找正式接入 `AutoCoverProvider::record`（并将 `md5_of_file` 改为 64 KiB 流式读取避免大镜像整读、`nointro_titles` 收归实例作用域），新增
+    `auto_provider_uses_cached_nointro_dat_for_console_title_and_cover` 单测，清理 `catalog.rs` `mut file` 警告。
+- 验证：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet` 0 警告、
+  133 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.92 结构优化 Phase 3b：收口核心解析与清除 prototype 垫片（2026-12-24）
 
 - 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)

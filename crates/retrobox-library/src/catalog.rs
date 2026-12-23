@@ -634,7 +634,7 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
 /// 只读文件前 1 MiB（校验头用途；各平台魔数均位于文件头部）。
 fn rom_head(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Read;
-    let mut file = fs::File::open(path)?;
+    let file = fs::File::open(path)?;
     let mut head = Vec::new();
     file.take(platforms::ROM_HEAD_BYTES).read_to_end(&mut head)?;
     Ok(head)

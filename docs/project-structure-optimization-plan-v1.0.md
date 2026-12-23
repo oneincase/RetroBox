@@ -134,14 +134,14 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
 - **验收**：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet` 132 通过 / 0 失败 / 38 忽略（垫片重复测试收敛至单次执行）。
 - **验收**：`cargo test --workspace` 全绿，垫片相关的 `unused import` 警告归零。
 
-### Phase 4：大模块内部切分与死代码清偿
+### Phase 4：大模块内部切分与死代码清偿（已完成 — v0.5.93）
 
-- **改动**：
-  1. `crates/retrobox-emulator/src/libretro.rs`（2,378 行）拆为 `libretro/{mod.rs, ffi.rs, callbacks.rs, env.rs, vfs.rs, core.rs}`。
-  2. `crates/retrobox-video/src/vulkan_frontend.rs`（1,882 行）拆为 `vulkan_frontend/{mod.rs, instance.rs, device.rs, negotiation.rs, readback.rs, queue_lock.rs}`。
+- **已完成改动**：
+  1. `crates/retrobox-emulator/src/libretro.rs`（2,378 行）拆为 `libretro/{mod.rs, ffi.rs, callbacks.rs, options.rs, env.rs, vfs.rs, core.rs}`。
+  2. `crates/retrobox-video/src/vulkan_frontend.rs`（1,882 行）拆为 `vulkan_frontend/{mod.rs, instance.rs, device.rs, negotiation.rs, readback.rs, queue_lock.rs}`，同步清理重复 instance/设备替换代码。
   3. `crates/retrobox-domain/src/platform.rs`（1,548 行）拆为 `platform/{mod.rs, profiles.rs, validators.rs, disc.rs, resolve.rs}`。
-  4. 清理 `crates/retrobox-library/src/metadata.rs` 未接入的 `nointro_*` 死代码（或接入并补充测试）以及 `crates/retrobox-video/src/gl_frontend.rs` 死代码警告。
-- **验收**：每个 crate 编译零 warnings；`retrobox-video` 队列并发测试与 `retrobox-domain` 26 平台校验/消歧单测全绿。
+  4. 将 `crates/retrobox-library/src/metadata.rs` 的 `nointro_title`（64 KiB 流式 MD5 + 实例内 cache）接入 `AutoCoverProvider::record` 并补充单测，清零 `gl_frontend.rs`、`catalog.rs`、`runtime.rs` 等全 workspace 编译警告。
+- **验收**：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet` 全 workspace 0 警告、133 通过 / 0 失败 / 38 忽略。
 
 ### Phase 5：桌面入口迁入 `crates/retrobox-app` 与打包切换
 

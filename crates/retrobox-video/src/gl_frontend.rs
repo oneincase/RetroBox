@@ -90,13 +90,6 @@ unsafe extern "C" {
         texture: u32,
         level: i32,
     );
-    fn glCheckFramebufferStatus(target: u32) -> u32;
-    fn glGetError() -> u32;
-    fn glGetString(name: u32) -> *const c_char;
-    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
-    fn glClear(mask: u32);
-    fn glFinish();
-    fn glGetIntegerv(pname: u32, data: *mut i32);
     fn glReadPixels(
         x: i32,
         y: i32,
@@ -203,7 +196,7 @@ pub fn create(
     }
     unsafe { CGLSetCurrentContext(ctx) };
 
-    let mut frontend = Box::new(GlFrontend {
+    let frontend = Box::new(GlFrontend {
         ctx,
         framebuffer: 0,
         framebuffer_storage: 0,

@@ -1,0 +1,238 @@
+//! Libretro `retro_environment` C 回调分发器。
+
+use super::callbacks::{
+    FRAME_TIME_CALLBACK, HW_NEGOTIATION, HW_RENDER, KEYBOARD_CALLBACK, PIXEL_FORMAT, ROTATION,
+    SYSTEM_DIRECTORY, VULKAN_INTERFACE_READY,
+};
+use super::ffi::{
+    retrobox_log_shim, CoreOptionDefinition, CoreOptionsV2, CoreOptionsV2Intl, LogCallback,
+    RetroFrameTimeCallback, RetroKeyboardCallback, Variable, ENV_GET_CAN_DUPE,
+    ENV_GET_CORE_OPTIONS_VERSION, ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT,
+    ENV_GET_HW_RENDER_INTERFACE, ENV_GET_LOG_INTERFACE, ENV_GET_PREFERRED_HW_RENDER,
+    ENV_GET_SAVE_DIRECTORY, ENV_GET_SYSTEM_DIRECTORY, ENV_GET_VARIABLE, ENV_GET_VARIABLE_UPDATE,
+    ENV_SET_CORE_OPTIONS, ENV_SET_CORE_OPTIONS_V2, ENV_SET_CORE_OPTIONS_V2_INTL,
+    ENV_SET_HW_RENDER, ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, ENV_SET_PIXEL_FORMAT,
+    ENV_SET_ROTATION, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL,
+    RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
+};
+use super::options::{
+    hw_context_is_gl_profile, options, store_v1_option_defaults, store_v2_option_defaults,
+    CORE_OPTIONS_DIRTY, FORCE_VULKAN_3DS, HW_RENDER_ALLOWED,
+};
+use super::vfs::{retro_vfs_interface_info, RetroVfsInterface, ENV_GET_VFS_INTERFACE, VFS_INTERFACE};
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::sync::Mutex;
+
+pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
+    match command {
+        ENV_GET_VARIABLE if !data.is_null() => {
+            let var = &mut *data.cast::<Variable>();
+            var.value = std::ptr::null();
+            if var.key.is_null() {
+                return false;
+            }
+            let key = CStr::from_ptr(var.key).to_bytes();
+            let map = options().lock().unwrap();
+            let Some(value) = map
+                .get(String::from_utf8_lossy(key).as_ref())
+                .map(|value| value.as_ptr())
+            else {
+                return false;
+            };
+            var.value = value;
+            true
+        }
+        // 允许核心选择帧复制。必须回写 true——Gambatte 等核心视 dupe 支持
+        // 为硬性要求（返回 false 会拒绝运行）。
+        ENV_GET_CAN_DUPE if !data.is_null() => {
+            data.cast::<bool>().write(true);
+            true
+        }
+        // 选项变更通过 dirty 标志通知核心，避免在 UI 线程直接调用核心。
+        // libretro.h §GET_VARIABLE_UPDATE: return support, write the change bit
+        // through bool*. Never consume pending changes on an invalid query.
+        ENV_GET_VARIABLE_UPDATE if !data.is_null() => {
+            let changed = CORE_OPTIONS_DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel);
+            data.cast::<bool>().write(changed);
+            true
+        }
+        ENV_SET_PIXEL_FORMAT => {
+            if data.is_null() {
+                return false;
+            }
+            let requested = data.cast::<u32>().read();
+            if requested != PIXEL_XRGB8888 && requested != PIXEL_RGB565 {
+                return false;
+            }
+            *PIXEL_FORMAT.lock().unwrap() = requested;
+            true
+        }
+        // 提供核心日志函数：mame2003 等核心存在不带判空的 log_cb 调用，
+        // 不提供日志接口会在 retro_load_game 中跳转空指针（实测 SIGSEGV）
+        ENV_GET_LOG_INTERFACE if !data.is_null() => {
+            // libretro.h 只为函数指针分配空间，日志级别是调用参数。
+            data.cast::<LogCallback>().write(LogCallback {
+                log: Some(retrobox_log_shim),
+            });
+            true
+        }
+        // 核心注册选项表（含默认值）：存下默认值供 GET_VARIABLE 应答。
+        ENV_SET_CORE_OPTIONS_V2_INTL if !data.is_null() => {
+            let intl = &*data.cast::<CoreOptionsV2Intl>();
+            if intl.us.is_null() {
+                return false;
+            }
+            let us = &*intl.us;
+            if us.definitions.is_null() {
+                return false;
+            }
+            unsafe { store_v2_option_defaults(us.definitions) }
+        }
+        ENV_SET_CORE_OPTIONS_V2 if !data.is_null() => {
+            let options_v2 = &*data.cast::<CoreOptionsV2>();
+            if options_v2.definitions.is_null() {
+                return false;
+            }
+            unsafe { store_v2_option_defaults(options_v2.definitions) }
+        }
+        ENV_SET_CORE_OPTIONS if !data.is_null() => unsafe {
+            store_v1_option_defaults(data.cast::<CoreOptionDefinition>())
+        },
+        // 记录核心请求的显示旋转（街机竖屏游戏必需）；显示层负责转正画面
+        ENV_SET_ROTATION if !data.is_null() => {
+            *ROTATION.lock().unwrap() = data.cast::<u32>().read() & 3;
+            true
+        }
+        ENV_GET_CORE_OPTIONS_VERSION if !data.is_null() => {
+            data.cast::<u32>().write(2);
+            true
+        }
+        // 帧时间回调：核心在 load_game 期间设（ruffle 会 ?-返回失败）。
+        // 必须保存并在每帧 run 前调用（见 run_frame），否则依赖 delta 的核心（ruffle）不会 tick。
+        21 if !data.is_null() => {
+            let cb = data.cast::<RetroFrameTimeCallback>().read();
+            *FRAME_TIME_CALLBACK.lock().unwrap() = Some(cb);
+            true
+        }
+        // RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS（11）
+        11 => true,
+        // RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK（12）
+        12 if !data.is_null() => {
+            let cb = data.cast::<RetroKeyboardCallback>().read();
+            *KEYBOARD_CALLBACK.lock().unwrap() = cb.callback;
+            true
+        }
+        // RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME（18）
+        18 => true,
+        // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO（35）
+        35 => true,
+        // RETRO_ENVIRONMENT_GET_INPUT_BITMASKS（65587）：我们支持 JOYPAD_MASK 查询
+        65587 => true,
+        // Ruffle libretro 在 set_environment 时强制要求 VFS v3（缺了直接 panic）
+        ENV_GET_VFS_INTERFACE if !data.is_null() => {
+            let info = &mut *data.cast::<retro_vfs_interface_info>();
+            if info.required_interface_version > 3 {
+                return false;
+            }
+            info.iface = &VFS_INTERFACE as *const RetroVfsInterface;
+            info.required_interface_version = 3;
+            true
+        }
+        ENV_GET_SYSTEM_DIRECTORY | ENV_GET_SAVE_DIRECTORY => {
+            if data.is_null() {
+                return false;
+            }
+            let path = SYSTEM_DIRECTORY
+                .get_or_init(|| Mutex::new(CString::new(".").unwrap()))
+                .lock()
+                .unwrap();
+            data.cast::<*const c_char>().write(path.as_ptr());
+            true
+        }
+        // ---- 阶段 2：libretro Vulkan ABI --------------------------------
+        ENV_SET_HW_RENDER if !data.is_null() => {
+            if !HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
+                // 拒绝请求：PPSSPP 等核心按规范回退软件渲染
+                *HW_RENDER.lock().unwrap() = None;
+                return false;
+            }
+            let requested = data
+                .cast::<retrobox_video::vulkan_context::RetroHwRenderCallback>()
+                .read();
+            let gl_requested = matches!(
+                requested.context_type,
+                RETRO_HW_CONTEXT_OPENGL
+                    | RETRO_HW_CONTEXT_OPENGLES2
+                    | RETRO_HW_CONTEXT_OPENGLES3
+                    | RETRO_HW_CONTEXT_OPENGL_CORE
+            );
+            if gl_requested && FORCE_VULKAN_3DS.load(std::sync::atomic::Ordering::Relaxed) {
+                // 3DS 实验路径只接受 Vulkan：核心若仍按 GL 请求（未打补丁的核心），明确拒绝。
+                eprintln!(
+                    "[vulkan] 3DS 实验路径拒绝 OpenGL 请求（context_type={}）：核心需要补丁版 citra_libretro.dylib",
+                    requested.context_type
+                );
+                *HW_RENDER.lock().unwrap() = None;
+                return false;
+            }
+            if gl_requested {
+                // OpenGL 系核心（mupen64plus-next / Citra / PCSX enhanced）：
+                // 按 libretro 规范就地回填核心传入的 retro_hw_render_callback。
+                let mut callback = requested;
+                retrobox_video::gl_frontend::fill_gl_callback(&mut callback);
+                data.cast::<retrobox_video::vulkan_context::RetroHwRenderCallback>()
+                    .write(callback);
+                *HW_RENDER.lock().unwrap() = Some(callback);
+                true
+            } else if requested.context_type
+                != retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN
+            {
+                *HW_RENDER.lock().unwrap() = None;
+                return false;
+            } else {
+                *HW_RENDER.lock().unwrap() = Some(requested);
+                true
+            }
+        }
+        ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE if !data.is_null() => {
+            let negotiation = data
+                .cast::<retrobox_video::vulkan_context::RetroHwRenderContextNegotiationInterfaceVulkan>()
+                .read();
+            *HW_NEGOTIATION.lock().unwrap() = Some(negotiation);
+            true
+        }
+        ENV_GET_PREFERRED_HW_RENDER if !data.is_null() => {
+            if !HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
+                data.cast::<u32>().write(0);
+                return false;
+            }
+            if hw_context_is_gl_profile() {
+                data.cast::<u32>().write(RETRO_HW_CONTEXT_OPENGL_CORE);
+                return true;
+            }
+            data.cast::<u32>()
+                .write(retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
+            true
+        }
+        // libretro.h：data 是 struct retro_hw_render_context_negotiation_interface
+        // { interface_type, interface_version }——前端只回填 offset 4 的 interface_version。
+        ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT if !data.is_null() => {
+            data.cast::<u32>()
+                .add(1)
+                .write(retrobox_video::vulkan_context::RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION);
+            true
+        }
+        ENV_GET_HW_RENDER_INTERFACE if !data.is_null() => {
+            let ready = *VULKAN_INTERFACE_READY.lock().unwrap();
+            if !ready {
+                return false;
+            }
+            let Some(interface) = retrobox_video::vulkan_frontend::interface_pointer() else {
+                return false;
+            };
+            data.cast::<*const c_void>().write(interface);
+            true
+        }
+        _ => false,
+    }
+}

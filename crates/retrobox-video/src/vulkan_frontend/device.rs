@@ -1,0 +1,138 @@
+//! Vulkan logical device 与队列选择。
+
+use super::instance::{
+    create_configured_instance, destroy_instance_if_available, instance_function_available,
+    vk_result, FrontendError,
+};
+use crate::vulkan_platform;
+
+/// 设备创建结果：logical device、queue 与队列族索引。
+pub struct VulkanDevice {
+    pub instance: ash::Instance,
+    pub entry: ash::Entry,
+    pub physical_device: ash::vk::PhysicalDevice,
+    pub device: ash::Device,
+    /// 交给核心（PPSSPP 等 hw render 核心）的渲染队列。
+    pub queue: ash::vk::Queue,
+    /// 同族独立队列或核心协商提供的共享队列。两条路径均会访问渲染队列。
+    pub readback_queue: ash::vk::Queue,
+    pub queue_family_index: u32,
+    pub device_name: String,
+}
+
+/// 选择并创建 logical device（阶段 2 的验收路径）。
+///
+/// - 选中首个有 GRAPHICS 队列族的物理设备（macOS 上通常是 Apple GPU）
+/// - 启用 `VK_KHR_portability_subset`（MoltenVK 必需）
+/// - 请求一个 GRAPHICS queue
+pub fn create_device() -> Result<VulkanDevice, FrontendError> {
+    let loaded = vulkan_platform::load_vulkan_loader().map_err(FrontendError::from)?;
+    let entry = loaded.entry;
+    let (instance, _) =
+        create_configured_instance(&entry, ash::vk::make_api_version(0, 1, 1, 0))?;
+
+    if !unsafe { instance_function_available(&entry, &instance, c"vkEnumeratePhysicalDevices") } {
+        unsafe { destroy_instance_if_available(&entry, &instance) };
+        return Err(FrontendError {
+            stage: "physical_devices",
+            reason: "Vulkan loader 未提供 vkEnumeratePhysicalDevices".to_owned(),
+        });
+    }
+    let physicals = unsafe { instance.enumerate_physical_devices() }.map_err(|e| FrontendError {
+        stage: "physical_devices",
+        reason: format!("vkEnumeratePhysicalDevices 失败: {}", vk_result(e)),
+    })?;
+    let mut chosen = None;
+    for physical in physicals {
+        let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
+        if let Some((index, fam)) = families
+            .iter()
+            .enumerate()
+            .find(|(_, fam)| fam.queue_flags.contains(ash::vk::QueueFlags::GRAPHICS))
+        {
+            chosen = Some((physical, index as u32, fam.queue_count));
+            break;
+        }
+    }
+    let Some((physical_device, queue_family_index, family_queue_count)) = chosen else {
+        unsafe { destroy_instance_if_available(&entry, &instance) };
+        return Err(FrontendError {
+            stage: "physical_device",
+            reason: "没有带 GRAPHICS 队列族的物理设备".to_owned(),
+        });
+    };
+
+    let props = unsafe { instance.get_physical_device_properties(physical_device) };
+    let device_name = props
+        .device_name_as_c_str()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "<unnamed>".to_owned());
+
+    // 设备扩展：先枚举可用扩展再按需启用（MoltenVK 的 portability subset）。
+    let device_exts =
+        unsafe { instance.enumerate_device_extension_properties(physical_device) }
+            .unwrap_or_default();
+    let device_ext_names: Vec<String> = device_exts
+        .iter()
+        .map(|p| {
+            p.extension_name_as_c_str()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut device_enabled: Vec<String> = Vec::new();
+    #[cfg(target_os = "macos")]
+    for wanted in vulkan_platform::macos::DEVICE_EXTENSIONS {
+        if device_ext_names.iter().any(|n| n == wanted) {
+            device_enabled.push((*wanted).to_owned());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = &device_ext_names;
+    let device_enabled_c: Vec<std::ffi::CString> = device_enabled
+        .iter()
+        .map(|n| std::ffi::CString::new(n.as_str()).unwrap())
+        .collect();
+    let device_enabled_ptrs: Vec<*const std::ffi::c_char> =
+        device_enabled_c.iter().map(|n| n.as_ptr()).collect();
+
+    let readback_queue_index: u32 = if family_queue_count >= 2 { 1 } else { 0 };
+    let priorities = [1.0f32, 1.0f32];
+    let queue_info = ash::vk::DeviceQueueCreateInfo {
+        queue_family_index,
+        queue_count: readback_queue_index + 1,
+        p_queue_priorities: priorities.as_ptr(),
+        ..Default::default()
+    };
+    let device_create = ash::vk::DeviceCreateInfo {
+        queue_create_info_count: 1,
+        p_queue_create_infos: &queue_info,
+        enabled_extension_count: device_enabled_ptrs.len() as u32,
+        pp_enabled_extension_names: device_enabled_ptrs.as_ptr(),
+        ..Default::default()
+    };
+    let device = match unsafe { instance.create_device(physical_device, &device_create, None) } {
+        Ok(device) => device,
+        Err(e) => {
+            unsafe { destroy_instance_if_available(&entry, &instance) };
+            return Err(FrontendError {
+                stage: "device",
+                reason: format!("vkCreateDevice 失败: {}", vk_result(e)),
+            });
+        }
+    };
+    let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
+    let readback_queue =
+        unsafe { device.get_device_queue(queue_family_index, readback_queue_index) };
+
+    Ok(VulkanDevice {
+        instance,
+        entry,
+        physical_device,
+        device,
+        queue,
+        readback_queue,
+        queue_family_index,
+        device_name,
+    })
+}

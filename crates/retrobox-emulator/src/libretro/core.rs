@@ -1,0 +1,693 @@
+//! `LibretroCore` 动态库加载器、ROM 装载、硬件渲染上下文启停与帧执行。
+
+use super::callbacks::{
+    audio_sample, audio_sample_batch, callbacks, clear_hw_render, hw_render_callback,
+    hw_render_is_gl, hw_render_negotiation, hw_render_requested, input_poll, input_state,
+    video_refresh, CORE_LOST, FRAME_TIME_CALLBACK, PIXEL_FORMAT, ROTATION, VULKAN_INTERFACE_READY,
+};
+use super::env::environment;
+use super::ffi::{
+    retrobox_run_guarded, ApiVersionFn, AudioChunk, AvInfo, DeinitFn, GameInfo, GetAvInfoFn,
+    GetSystemInfoFn, HwFrame, InitFn, LoadGameFn, PixelFormat, RunFn, SerializeFn,
+    SerializeSizeFn,
+    SetAudioBatchFn, SetAudioFn, SetControllerPortDeviceFn, SetEnvironmentFn, SetInputPollFn,
+    SetInputStateFn, SetVideoFn, SystemAvInfo, SystemInfo, UnloadGameFn, UnserializeFn,
+    VideoFrame, API_VERSION, DEVICE_JOYPAD, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGLES3,
+    RETRO_HW_CONTEXT_OPENGL_CORE,
+};
+use super::options::{
+    apply_psp_options, options, seed_core_options, set_psp_backend, CORE_OPTIONS_DIRTY,
+    CURRENT_PROFILE, FORCE_VULKAN_3DS,
+};
+use libloading::{Library, Symbol};
+use retrobox_domain::platform::{self as platforms, PlatformProfile};
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
+use std::path::{Path, PathBuf};
+
+/// 把含 .cue 的整盘 zip 解包到临时缓存目录，返回解出的 .cue 路径。
+/// 缓存目录：<temp>/retrobox-zip-disc/<文件名>-<大小>/（已存在则复用）。
+pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("disc");
+    let cache = std::env::temp_dir()
+        .join("retrobox-zip-disc")
+        .join(format!("{}-{}", stem, meta.len()));
+    let mut cue_path: Option<PathBuf> = None;
+    if cache.exists() {
+        if let Ok(entries) = std::fs::read_dir(&cache) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
+                    cue_path = Some(p);
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(found) = cue_path {
+        return Ok(found);
+    }
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
+        // 只取盘映像条目（cue/bin/img/mdf/chd/sub）；忽略嵌套目录（扁平化）。
+        let name = entry
+            .name()
+            .rsplit('/')
+            .next()
+            .unwrap_or("entry")
+            .to_owned();
+        let lower = name.to_ascii_lowercase();
+        let keep = [".cue", ".bin", ".img", ".mdf", ".chd", ".sub"]
+            .iter()
+            .any(|ext| lower.ends_with(ext));
+        if !keep {
+            continue;
+        }
+        let out_path = cache.join(&name);
+        let mut out = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        if lower.ends_with(".cue") {
+            cue_path = Some(out_path);
+        }
+    }
+    cue_path.ok_or_else(|| "zip 内没有 .cue 光盘描述文件".to_owned())
+}
+
+/// 平台无关的 Libretro 动态核心。加载时按平台档案校验扩展名与 ROM，
+/// 加载 ROM 后读取 retro_get_system_av_info 供运行循环对齐采样率和帧率。
+pub struct LibretroCore {
+    _library: Library,
+    deinit: DeinitFn,
+    unload_game: UnloadGameFn,
+    run: RunFn,
+    reset: RunFn,
+    pub identity: String,
+    serialize_size: SerializeSizeFn,
+    serialize: SerializeFn,
+    unserialize: UnserializeFn,
+    load_game: LoadGameFn,
+    get_av_info: Option<GetAvInfoFn>,
+    rom: Vec<u8>,
+    rom_path: CString,
+    game_loaded: bool,
+    video_settings: (u32, u32),
+    profile_id: String,
+    initial_options: HashMap<String, CString>,
+    validator: platforms::RomValidator,
+    need_fullpath: bool,
+    av_info: Option<AvInfo>,
+    set_controller_port: Option<SetControllerPortDeviceFn>,
+    init: InitFn,
+    java_started: bool,
+}
+
+// 阶段 4：`LibretroCore` 会被移入后台模拟线程（`sim_thread.rs`）。
+// 它的内部全是 DLL 句柄 / 函数指针 / 普通数据；libretro 回调本身是进程级
+// 全局状态，所以「同一时刻只有一个线程碰它」由所有权保证（移入线程后
+// 只能回到 UI 线程时 join 结束），不需要 Sync 的并发访问。
+unsafe impl Send for LibretroCore {}
+
+impl LibretroCore {
+    /// 加载核心并校验它声明支持该平台的扩展名。
+    pub unsafe fn load(path: impl AsRef<Path>, profile: &PlatformProfile) -> Result<Self, String> {
+        let library = Library::new(path.as_ref()).map_err(|e| e.to_string())?;
+        let api: Symbol<ApiVersionFn> = library
+            .get(b"retro_api_version\0")
+            .map_err(|e| e.to_string())?;
+        if api() != API_VERSION {
+            return Err("unsupported Libretro API version".into());
+        }
+        let get_info: Symbol<GetSystemInfoFn> = library
+            .get(b"retro_get_system_info\0")
+            .map_err(|e| e.to_string())?;
+        let mut info = SystemInfo {
+            library_name: std::ptr::null(),
+            library_version: std::ptr::null(),
+            valid_extensions: std::ptr::null(),
+            need_fullpath: false,
+            block_extract: false,
+            api_version: 0,
+        };
+        get_info(&mut info);
+        let extensions = if info.valid_extensions.is_null() {
+            String::new()
+        } else {
+            CStr::from_ptr(info.valid_extensions)
+                .to_string_lossy()
+                .to_string()
+        };
+        let overlaps = extensions
+            .split('|')
+            .any(|extension| profile.extensions.contains(&extension));
+        if !overlaps {
+            return Err(format!(
+                "core does not advertise {} support: {extensions}",
+                profile.id
+            ));
+        }
+        let identity = if info.library_name.is_null() || info.library_version.is_null() {
+            format!("libretro-{}", profile.id)
+        } else {
+            format!(
+                "{}@{}",
+                CStr::from_ptr(info.library_name).to_string_lossy(),
+                CStr::from_ptr(info.library_version).to_string_lossy()
+            )
+        };
+        let reset: RunFn = *library.get(b"retro_reset\0").map_err(|e| e.to_string())?;
+        let set_environment: SetEnvironmentFn = *library
+            .get(b"retro_set_environment\0")
+            .map_err(|e| e.to_string())?;
+        let set_video: SetVideoFn = *library
+            .get(b"retro_set_video_refresh\0")
+            .map_err(|e| e.to_string())?;
+        let set_audio: SetAudioFn = *library
+            .get(b"retro_set_audio_sample\0")
+            .map_err(|e| e.to_string())?;
+        let set_audio_batch: SetAudioBatchFn = *library
+            .get(b"retro_set_audio_sample_batch\0")
+            .map_err(|e| e.to_string())?;
+        let set_poll: SetInputPollFn = *library
+            .get(b"retro_set_input_poll\0")
+            .map_err(|e| e.to_string())?;
+        let set_state: SetInputStateFn = *library
+            .get(b"retro_set_input_state\0")
+            .map_err(|e| e.to_string())?;
+        let init: InitFn = *library.get(b"retro_init\0").map_err(|e| e.to_string())?;
+        let deinit: DeinitFn = *library.get(b"retro_deinit\0").map_err(|e| e.to_string())?;
+        let unload_game: UnloadGameFn = *library
+            .get(b"retro_unload_game\0")
+            .map_err(|e| e.to_string())?;
+        let run: RunFn = *library.get(b"retro_run\0").map_err(|e| e.to_string())?;
+        let serialize_size: SerializeSizeFn = *library
+            .get(b"retro_serialize_size\0")
+            .map_err(|e| e.to_string())?;
+        let serialize: SerializeFn = *library
+            .get(b"retro_serialize\0")
+            .map_err(|e| e.to_string())?;
+        let unserialize: UnserializeFn = *library
+            .get(b"retro_unserialize\0")
+            .map_err(|e| e.to_string())?;
+        let load_game: LoadGameFn = *library
+            .get(b"retro_load_game\0")
+            .map_err(|e| e.to_string())?;
+        let get_av_info: Option<GetAvInfoFn> = library
+            .get(b"retro_get_system_av_info\0")
+            .ok()
+            .map(|symbol| *symbol);
+        // 可选符号：部分移植核心（PCSX2 libretro 等）依赖前端显式声明
+        // 控制器类型，缺失符号时按核心默认处理
+        let set_controller_port: Option<SetControllerPortDeviceFn> = library
+            .get(b"retro_set_controller_port_device\0")
+            .ok()
+            .map(|symbol| *symbol);
+        // 先种入平台预置选项，再注册环境回调——核心会在 retro_set_environment
+        // 期间注册选项默认值（不覆盖已有预置键），随后 init 生效
+        *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
+        *ROTATION.lock().unwrap() = 0;
+        *FRAME_TIME_CALLBACK.lock().unwrap() = None;
+        *CURRENT_PROFILE.lock().unwrap() = profile.id.to_owned();
+        seed_core_options(profile);
+        set_environment(environment);
+        set_video(video_refresh);
+        set_audio(audio_sample);
+        set_audio_batch(audio_sample_batch);
+        set_poll(input_poll);
+        set_state(input_state);
+        init();
+        let fallback_extension = profile.extensions.first().copied().unwrap_or("rom");
+        Ok(Self {
+            _library: library,
+            deinit,
+            unload_game,
+            run,
+            reset,
+            identity,
+            serialize_size,
+            serialize,
+            unserialize,
+            load_game,
+            get_av_info,
+            set_controller_port,
+            init,
+            java_started: false,
+            rom: Vec::new(),
+            rom_path: CString::new(format!("legal-rom.{fallback_extension}")).unwrap(),
+            game_loaded: false,
+            profile_id: profile.id.to_owned(),
+            initial_options: options().lock().unwrap().clone(),
+            video_settings: (*PIXEL_FORMAT.lock().unwrap(), *ROTATION.lock().unwrap()),
+            validator: profile.validator,
+            need_fullpath: info.need_fullpath,
+            av_info: None,
+        })
+    }
+
+    /// 读取平台档案校验 ROM 后交给核心。校验失败的文件不会被送入核心。
+    /// 超过 LAZY_ROM_LIMIT 的大镜像不整读，交给 need_fullpath 核心按路径访问。
+    pub unsafe fn load_rom(&mut self, path: impl AsRef<Path>) -> Result<(), String> {
+        let path = path.as_ref();
+        let extracted = if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            extract_zip_disc(path).ok()
+        } else {
+            None
+        };
+        let path = extracted.as_deref().unwrap_or(path);
+        let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        let bytes = if size > platforms::LAZY_ROM_LIMIT {
+            Vec::new()
+        } else {
+            std::fs::read(path).map_err(|e| e.to_string())?
+        };
+        self.load_prepared(path, bytes)
+    }
+
+    pub unsafe fn load_prepared(
+        &mut self,
+        path: impl AsRef<Path>,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        self.load_with_display(path, bytes, Default::default())
+    }
+
+    pub(crate) unsafe fn load_with_display(
+        &mut self,
+        path: impl AsRef<Path>,
+        bytes: Vec<u8>,
+        display: retrobox_video::graphics::Options,
+    ) -> Result<(), String> {
+        if self.game_loaded {
+            self.unload_rom();
+        }
+        CORE_LOST.store(false, std::sync::atomic::Ordering::Relaxed);
+        // FreeJ2ME 换游戏时 deinit → init 重建 java 进程与管道。
+        if self.profile_id == "java" && self.java_started {
+            (self.deinit)();
+            (self.init)();
+            self.java_started = false;
+        }
+        self.java_started = true;
+        let mut current = CURRENT_PROFILE.lock().unwrap();
+        if *current != self.profile_id {
+            *current = self.profile_id.clone();
+            seed_core_options(platforms::profile_for(&self.profile_id).unwrap());
+            let mut map = options().lock().unwrap();
+            for (key, value) in &self.initial_options {
+                map.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        drop(current);
+        if self.profile_id == "psp" {
+            let backend = std::env::var("RETROBOX_PSP_BACKEND").unwrap_or_default();
+            let vulkan = match backend.trim() {
+                "vulkan" => true,
+                "" | "auto" if cfg!(target_os = "macos") => {
+                    retrobox_video::vulkan_frontend::probe().is_ok_and(|p| !p.devices.is_empty())
+                }
+                _ => false,
+            };
+            let mut map = options().lock().unwrap();
+            set_psp_backend(&mut map, vulkan);
+            apply_psp_options(&mut map, display);
+            CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
+        }
+        self.activate_video();
+        if self.need_fullpath {
+            let head = if bytes.is_empty() {
+                use std::io::Read;
+                let file = std::fs::File::open(path.as_ref()).map_err(|e| e.to_string())?;
+                let mut head = Vec::new();
+                file.take(platforms::ROM_HEAD_BYTES)
+                    .read_to_end(&mut head)
+                    .map_err(|e| e.to_string())?;
+                head
+            } else {
+                bytes
+            };
+            let is_zip = path
+                .as_ref()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+            if !is_zip && !(self.validator)(&head) {
+                return Err("invalid ROM header".into());
+            }
+            self.rom = Vec::new();
+        } else {
+            if bytes.is_empty() {
+                return Err("该核心需要整读 ROM，文件可能超过懒读上限或为空".into());
+            }
+            self.rom = bytes;
+            if !(self.validator)(&self.rom) {
+                return Err("invalid ROM header".into());
+            }
+        }
+        self.rom_path = CString::new(path.as_ref().to_string_lossy().as_bytes())
+            .map_err(|_| "ROM path contains NUL".to_owned())?;
+        let game = GameInfo {
+            path: self.rom_path.as_ptr(),
+            data: if self.need_fullpath {
+                std::ptr::null()
+            } else {
+                self.rom.as_ptr().cast()
+            },
+            size: if self.need_fullpath {
+                0
+            } else {
+                self.rom.len()
+            },
+            meta: std::ptr::null(),
+        };
+        if !(self.load_game)(&game) {
+            if FORCE_VULKAN_3DS.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("3DS Vulkan 初始化失败：核心未接受 Vulkan 后端（需要补丁版 citra_libretro.dylib，支持 citra_graphics_api 选项）".into());
+            }
+            return Err("Libretro core rejected the ROM".into());
+        }
+        self.game_loaded = true;
+        if let Err(error) = unsafe { self.start_hw_render() } {
+            unsafe { (self.unload_game)() };
+            self.game_loaded = false;
+            clear_hw_render();
+            return Err(error);
+        }
+        self.video_settings = (*PIXEL_FORMAT.lock().unwrap(), *ROTATION.lock().unwrap());
+        if let Some(get_av_info) = self.get_av_info {
+            let mut info = SystemAvInfo {
+                base_width: 0,
+                base_height: 0,
+                max_width: 0,
+                max_height: 0,
+                aspect_ratio: 0.0,
+                fps: 0.0,
+                sample_rate: 0.0,
+            };
+            get_av_info(&mut info);
+            self.av_info = Some(AvInfo {
+                base_width: info.base_width,
+                base_height: info.base_height,
+                aspect_ratio: info.aspect_ratio,
+                fps: info.fps,
+                sample_rate: info.sample_rate,
+            });
+        }
+        if let Some(set_controller_port) = self.set_controller_port {
+            set_controller_port(0, DEVICE_JOYPAD);
+        }
+        Ok(())
+    }
+
+    /// 加载 ROM 后的核心时序与几何信息；核心未提供时返回 None。
+    pub fn av_info(&self) -> Option<AvInfo> {
+        self.av_info
+    }
+
+    // Libretro 的回调不携带核心实例，切回驻留核心时还原其显示参数。
+    pub fn activate_video(&self) {
+        *PIXEL_FORMAT.lock().unwrap() = self.video_settings.0;
+        *ROTATION.lock().unwrap() = self.video_settings.1;
+    }
+
+    pub unsafe fn unload_rom(&mut self) {
+        if self.game_loaded {
+            let gl = hw_render_is_gl();
+            let prev = retrobox_video::gl_frontend::cgl_current();
+            let ours = if gl {
+                retrobox_video::gl_frontend::frontend_ctx_address()
+            } else {
+                0
+            };
+            if gl {
+                retrobox_video::gl_frontend::make_current();
+            }
+            (self.unload_game)();
+            self.stop_hw_render();
+            if gl {
+                if prev != 0 && prev != ours {
+                    retrobox_video::gl_frontend::cgl_set(prev);
+                } else {
+                    retrobox_video::gl_frontend::cgl_set(0);
+                }
+            }
+            self.game_loaded = false;
+            self.av_info = None;
+        }
+    }
+
+    /// 核心在 retro_load_game 中请求了硬件渲染 context 时，创建前端并调 context_reset。
+    pub unsafe fn start_hw_render(&mut self) -> Result<(), String> {
+        if !hw_render_requested() {
+            return Ok(());
+        }
+        if hw_render_is_gl() {
+            let Some(callback) = hw_render_callback() else {
+                return Ok(());
+            };
+            let (w, h) = self
+                .av_info
+                .as_ref()
+                .map(|info| (info.base_width.max(1), info.base_height.max(1)))
+                .unwrap_or((320, 240));
+            let core_profile = matches!(
+                callback.context_type,
+                RETRO_HW_CONTEXT_OPENGL_CORE | RETRO_HW_CONTEXT_OPENGLES3
+            );
+            let frontend = retrobox_video::gl_frontend::create(
+                core_profile,
+                callback.depth,
+                callback.stencil,
+                callback.version_major,
+                callback.version_minor,
+            )?;
+            retrobox_video::gl_frontend::install(frontend);
+            retrobox_video::gl_frontend::make_current();
+            retrobox_video::gl_frontend::request_fbo_size(w, h, callback.depth, callback.stencil);
+            eprintln!("[gl] OpenGL hw render context ready (FBO {w}x{h})");
+        } else {
+            let negotiation = hw_render_negotiation();
+            *VULKAN_INTERFACE_READY.lock().unwrap() = true;
+            let want_surface = CURRENT_PROFILE
+                .lock()
+                .map(|p| p.as_str() == "gc")
+                .unwrap_or(false);
+            match retrobox_video::vulkan_frontend::new_with_negotiation(
+                0b1111,
+                negotiation,
+                want_surface,
+            ) {
+                Ok(()) => {
+                    if let Some(name) = retrobox_video::vulkan_frontend::installed_device_name() {
+                        eprintln!("[vulkan] GPU Vulkan context ready on {name}");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("[vulkan] context 创建失败: {error}");
+                    clear_hw_render();
+                    return Err(format!("Vulkan context 创建失败: {error}"));
+                }
+            }
+        }
+        if let Some(callback) = hw_render_callback() {
+            if let Some(context_reset) = callback.context_reset {
+                context_reset();
+            }
+        }
+        Ok(())
+    }
+
+    /// 卸载 / 失败回退时释放前端持有的硬件渲染对象。
+    pub unsafe fn stop_hw_render(&mut self) {
+        if hw_render_is_gl() {
+            retrobox_video::gl_frontend::take_frontend_and_teardown();
+        } else {
+            *VULKAN_INTERFACE_READY.lock().unwrap() = false;
+            retrobox_video::vulkan_frontend::take_frontend();
+        }
+        clear_hw_render();
+        callbacks().lock().unwrap().last_hw_rgba = None;
+    }
+
+    pub fn set_pointer(&self, point: Option<(i16, i16)>) {
+        callbacks().lock().unwrap().pointer = point;
+    }
+
+    pub fn set_input(&self, buttons: u16) {
+        callbacks().lock().unwrap().input = buttons;
+    }
+
+    pub unsafe fn run_frame(&self) -> (Option<VideoFrame>, AudioChunk) {
+        let mut state = callbacks().lock().unwrap();
+        state.frame = None;
+        state.hw_frame = None;
+        state.audio_samples.clear();
+        drop(state);
+        let _gl_guard = if hw_render_is_gl() {
+            Some(retrobox_video::gl_frontend::make_current_guard())
+        } else {
+            None
+        };
+        if !hw_render_is_gl() && hw_render_requested() {
+            retrobox_video::vulkan_frontend::advance_sync_index();
+        }
+        let frame_time = *FRAME_TIME_CALLBACK.lock().unwrap();
+        if let Some(cb) = frame_time {
+            if let Some(f) = cb.callback {
+                f(cb.reference);
+            }
+        }
+        if CORE_LOST.load(std::sync::atomic::Ordering::Relaxed) {
+            return (None, AudioChunk { samples: Vec::new() });
+        }
+        if retrobox_run_guarded(self.run) == 0 {
+            CORE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+            eprintln!(
+                "[core] retro_run threw a C++ exception (Vulkan device lost?) — core marked lost"
+            );
+            return (None, AudioChunk { samples: Vec::new() });
+        }
+        let mut state = callbacks().lock().unwrap();
+        let hw_frame = state.hw_frame.take();
+        let audio = AudioChunk {
+            samples: std::mem::take(&mut state.audio_samples),
+        };
+        if hw_frame.is_none() && state.frame.is_none() && hw_render_requested() {
+            drop(state);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            return (None, audio);
+        }
+        if let Some(frame) = state.frame.take() {
+            drop(state);
+            if self.profile_id == "psp" && audio.samples.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            return (Some(frame), audio);
+        }
+        if let Some(hw) = hw_frame {
+            if hw.duped {
+                let last = state.last_hw_rgba.clone();
+                if let Some((rgba, w, h)) = last {
+                    return (
+                        Some(VideoFrame {
+                            width: w,
+                            height: h,
+                            pitch: w as usize * 4,
+                            format: PixelFormat::Rgba8,
+                            rotation: *ROTATION.lock().unwrap(),
+                            pixels: rgba,
+                        }),
+                        audio,
+                    );
+                }
+            } else if hw_render_is_gl() {
+                let Some(rgba) = retrobox_video::gl_frontend::read_pixels(0, hw.width, hw.height)
+                else {
+                    return (None, audio);
+                };
+                state.last_hw_rgba = Some((rgba.clone(), hw.width, hw.height));
+                return (
+                    Some(VideoFrame {
+                        width: hw.width,
+                        height: hw.height,
+                        pitch: hw.width as usize * 4,
+                        format: PixelFormat::Rgba8,
+                        rotation: *ROTATION.lock().unwrap(),
+                        pixels: rgba,
+                    }),
+                    audio,
+                );
+            } else if let Some(rb) =
+                retrobox_video::vulkan_frontend::readback_current(hw.width, hw.height)
+            {
+                state.last_hw_rgba = Some((rb.rgba.clone(), rb.width, rb.height));
+                return (
+                    Some(VideoFrame {
+                        width: rb.width,
+                        height: rb.height,
+                        pitch: rb.width as usize * 4,
+                        format: PixelFormat::Rgba8,
+                        rotation: *ROTATION.lock().unwrap(),
+                        pixels: rb.rgba,
+                    }),
+                    audio,
+                );
+            }
+            if hw_render_requested() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        (None, audio)
+    }
+
+    /// 阶段 2：上一帧 run_frame 是否收到了 HW 帧（RETRO_HW_FRAME_BUFFER_VALID）。
+    pub fn take_hw_frame(&self) -> Option<HwFrame> {
+        callbacks().lock().unwrap().hw_frame.take()
+    }
+
+    pub unsafe fn restart(&self) {
+        let _gl_guard = if hw_render_is_gl() {
+            Some(retrobox_video::gl_frontend::make_current_guard())
+        } else {
+            None
+        };
+        (self.reset)();
+    }
+
+    /// 核心是否支持即时存档（`retro_serialize_size() > 0`）。
+    pub unsafe fn supports_save_state(&self) -> bool {
+        (self.serialize_size)() > 0
+    }
+
+    pub unsafe fn serialize_state(&self) -> Result<Vec<u8>, String> {
+        let _gl_guard = if hw_render_is_gl() {
+            Some(retrobox_video::gl_frontend::make_current_guard())
+        } else {
+            None
+        };
+        let size = (self.serialize_size)();
+        if size == 0 {
+            return Err("Core does not support save states".into());
+        }
+        let mut data = vec![0u8; size];
+        if !(self.serialize)(data.as_mut_ptr().cast(), data.len()) {
+            return Err("Libretro serialization failed".into());
+        }
+        Ok(data)
+    }
+
+    pub unsafe fn unserialize_state(&self, data: &[u8]) -> Result<(), String> {
+        let _gl_guard = if hw_render_is_gl() {
+            Some(retrobox_video::gl_frontend::make_current_guard())
+        } else {
+            None
+        };
+        if !(self.unserialize)(data.as_ptr().cast(), data.len()) {
+            Err("Libretro unserialization failed".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for LibretroCore {
+    fn drop(&mut self) {
+        unsafe {
+            if self.game_loaded {
+                (self.unload_game)();
+                self.stop_hw_render();
+            }
+            (self.deinit)();
+        }
+    }
+}

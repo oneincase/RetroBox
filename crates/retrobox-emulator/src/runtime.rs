@@ -973,7 +973,7 @@ mod desktop_tests {
 fn rotates_rgba_counter_clockwise_per_rotation_value() {
     // 2×2 图：[A B / C D]，每像素 4 字节
     let pixel = |index: u8| [index, 0, 0, 255];
-    let mut rgba: Vec<u8> = [1u8, 2, 3, 4].iter().flat_map(|p| pixel(*p)).collect();
+    let rgba: Vec<u8> = [1u8, 2, 3, 4].iter().flat_map(|p| pixel(*p)).collect();
     let (w, h) = (2u32, 2u32);
 
     // 90° CCW：[B D / A C]

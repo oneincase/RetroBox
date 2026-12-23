@@ -1,0 +1,311 @@
+//! 光盘镜像与压缩光盘归属嗅探（ISO9660 PVD、cue/ccd/toc、zip 中央目录等）。
+
+use super::validators::{dir_entry_lba, playstation_pvd};
+use std::io::Read;
+use std::path::Path;
+
+/// 多个光盘平台共享的扩展名（ps1 也认领 cue/chd）。按内容消歧。
+pub(super) fn shared_disc_extension(extension: &str) -> bool {
+    matches!(extension, "cue" | "chd" | "ccd" | "toc" | "m3u")
+}
+
+/// 检测 PS1/PS2 光盘镜像：ISO9660 PVD（offset 0x8000）的
+/// system_identifier 以 "PLAYSTATION" 开头（PSP 镜像为 "PSP GAME"）。
+/// 读不出或特征不匹配返回 false。
+pub(super) fn sniff_playstation_iso(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 0x8030];
+    if file.read_exact(&mut buf).is_err() {
+        return false;
+    }
+    // ISO9660 PVD 布局：类型(1) + "CD001"(5) + 版本(1) + 保留(1) + system_id(32)，
+    // "CD001" 在 0x8001、system_id 在 0x8008。v0.5.37 曾把 CD001 判定写在
+    // 0x8000（读到类型字节），恒为 false，导致 PLAYSTATION 镜像兜底归 PSP。
+    &buf[0x8001..0x8006] == b"CD001" && buf[0x8008..0x8013].starts_with(b"PLAYSTATION")
+}
+
+/// 从光盘数据轨道的头部魔数判断平台（读首 4 KiB）。
+/// - `SEGADISCSYSTEM` → segacd
+/// - `SEGA SEGASATURN` → saturn
+/// - `SEGA SEGAKATANA` → dreamcast
+/// - `PLAYSTATION` → ps1
+fn sniff_disc_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.windows(14).any(|w| w == b"SEGADISCSYSTEM") {
+        Some("segacd")
+    } else if bytes.windows(15).any(|w| w == b"SEGA SEGASATURN") {
+        Some("saturn")
+    } else if bytes.windows(15).any(|w| w == b"SEGA SEGAKATANA") {
+        Some("dreamcast")
+    } else if bytes.windows(11).any(|w| w == b"PLAYSTATION") {
+        Some("ps1")
+    } else {
+        None
+    }
+}
+
+/// cue 的 TRACK 01 是否为 AUDIO（PCE-CD SuperCD 镜像的典型形态：
+/// 音频轨在前、数据轨在后；PS1 镜像首轨为 MODE1/2352 数据）。
+fn cue_first_track_is_audio(text: &str) -> bool {
+    let track = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("TRACK 01") || l.starts_with("TRACK 1 "));
+    track.is_some_and(|t| t.contains("AUDIO"))
+}
+
+/// 在文件前 `limit` 字节内分块搜索字节序列（控制内存；O(n) 短路比较）。
+fn file_contains(path: &Path, needle: &[u8], limit: u64) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let chunk_size = 1024 * 1024usize;
+    let mut pos: u64 = 0;
+    let mut carry: Vec<u8> = Vec::new();
+    while pos < limit {
+        let mut chunk = vec![0u8; chunk_size];
+        let n = match Read::read(&mut file, &mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        chunk.truncate(n);
+        let mut hay = std::mem::take(&mut carry);
+        hay.extend_from_slice(&chunk);
+        if hay.windows(needle.len()).any(|w| w == needle) {
+            return true;
+        }
+        // 保留跨块边界的尾部（needle 长度 - 1）
+        let keep = needle.len().saturating_sub(1).min(hay.len());
+        carry = hay.split_off(hay.len() - keep);
+        pos += n as u64;
+    }
+    false
+}
+
+/// zip 中央目录里是否含光盘描述文件（.cue/.chd/.ccd/.toc/.m3u）。
+/// 只读 EOCD + 中央目录的文件名区（不读数据、不依赖压缩库）：整盘 PS1
+/// 镜像 zip 的典型特征是 .cue + .bin 两个条目。
+pub(super) fn sniff_zip_disc(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < 22 {
+        return false;
+    }
+    // EOCD 固定 22 字节 + 最多 65535 注释；从文件尾向前找 0x06054b50。
+    let tail_len = (len.min(65536 + 22)) as usize;
+    let mut tail = vec![0u8; tail_len];
+    if file.seek(SeekFrom::Start(len - tail_len as u64)).is_err() {
+        return false;
+    }
+    if file.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    let mut eocd = None;
+    for i in (0..tail.len().saturating_sub(3)).rev() {
+        if tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            eocd = Some(i);
+            break;
+        }
+    }
+    let Some(i) = eocd else {
+        return false;
+    };
+    let cd_size =
+        u32::from_le_bytes([tail[i + 12], tail[i + 13], tail[i + 14], tail[i + 15]]) as usize;
+    let cd_offset =
+        u32::from_le_bytes([tail[i + 16], tail[i + 17], tail[i + 18], tail[i + 19]]) as u64;
+    let total = u16::from_le_bytes([tail[i + 10], tail[i + 11]]);
+    if cd_size == 0 || total == 0 {
+        return false;
+    }
+    // 中央目录通常紧跟 EOCD 之前；直接读它（限制 4MB 防病态归档）。
+    let read_len = cd_size.min(4 * 1024 * 1024);
+    let mut cd = vec![0u8; read_len];
+    if file.seek(SeekFrom::Start(cd_offset)).is_err() {
+        return false;
+    }
+    if file.read_exact(&mut cd).is_err() {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut seen = 0u16;
+    while pos + 46 <= cd.len() && seen < total {
+        if cd[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
+            break;
+        }
+        let name_len = u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]) as usize;
+        let name_end = pos + 46 + name_len;
+        if name_end > cd.len() {
+            break;
+        }
+        let name = String::from_utf8_lossy(&cd[pos + 46..name_end]).to_ascii_lowercase();
+        if [".cue", ".chd", ".ccd", ".toc", ".m3u"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+        {
+            return true;
+        }
+        pos = name_end + extra_len + comment_len;
+        seen += 1;
+    }
+    false
+}
+
+pub(super) fn sniff_disc_platform(path: &Path) -> Option<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    match ext.as_str() {
+        "m3u" => {
+            let text = std::fs::read_to_string(path).ok()?;
+            let first = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+            let child = dir.join(first);
+            if child.extension().is_some() {
+                return sniff_disc_platform(&child);
+            }
+            None
+        }
+        "cue" => {
+            let text = std::fs::read_to_string(path).ok()?;
+            let file = parse_cue_first_file(&text)?;
+            let child = dir.join(file);
+            let mut buf = [0u8; 4096];
+            let n = std::fs::File::open(&child).ok()?.read(&mut buf).ok()?;
+            if let Some(id) = sniff_disc_magic(&buf[..n]) {
+                return Some(id);
+            }
+            // PCE-CD SuperCD 镜像无 ISO9660 PVD（首轨为音频，系统卡数据在盘
+            // 前部），特征为 "PC Engine CD-ROM SYSTEM" 字符串（实测 Ys IV，
+            // 2026-12-23）。此前此类 cue 兜底归 PS1，PCSX 拒绝加载。
+            if cue_first_track_is_audio(&text)
+                && file_contains(&child, b"PC Engine CD-ROM SYSTEM", 16 * 1024 * 1024)
+            {
+                return Some("pce");
+            }
+            // PS2 光盘（cue+bin）：PVD 与 SYSTEM.CNF 都在头部 4 KiB 之外，
+            // 用盘前部（16 MiB 内）的 BOOT2 引导行识别（PS1 的 SYSTEM.CNF
+            // 是 "BOOT ="，不会命中）。
+            if file_contains(&child, b"BOOT2", 16 * 1024 * 1024) {
+                return Some("ps2");
+            }
+            None
+        }
+        "ccd" => {
+            // CloneCD .ccd 文本里有 File= 指向 .img/.bin
+            let text = std::fs::read_to_string(path).ok()?;
+            let file = text.lines().find_map(|l| {
+                let trimmed = l.trim();
+                let lower = trimmed.to_ascii_lowercase();
+                let value = if lower.starts_with("file=") {
+                    &trimmed[5..]
+                } else if lower.starts_with("image=") {
+                    &trimmed[6..]
+                } else {
+                    return None;
+                };
+                Some(value.trim().trim_matches('"').to_owned())
+            })?;
+            let child = dir.join(file);
+            let mut buf = [0u8; 4096];
+            let n = std::fs::File::open(&child).ok()?.read(&mut buf).ok()?;
+            sniff_disc_magic(&buf[..n])
+        }
+        "toc" => {
+            let text = std::fs::read_to_string(path).ok()?;
+            // cdrdao .toc: `FILE "xxx.bin" ...`（大多）或 `TRACK ...`
+            let file = parse_cue_first_file(&text)?;
+            let child = dir.join(file);
+            let mut buf = [0u8; 4096];
+            let n = std::fs::File::open(&child).ok()?.read(&mut buf).ok()?;
+            sniff_disc_magic(&buf[..n])
+        }
+        // GameCube（Dolphin）盘镜像：.iso 靠魔数，其余 GC 专有格式直接归 gc。
+        "iso" => sniff_gamecube_iso(path),
+        "gcm" | "rvz" | "ciso" | "wia" | "gcz" | "wbfs" | "tgc" | "dol" => Some("gc"),
+        _ => None, // chd: 无廉价魔数
+    }
+}
+
+/// 读 .iso 盘头 0x20 字节：0x1C 处的 GameCube 魔数（大端 0xC2339F3D）命中 → "gc"。
+pub(super) fn sniff_gamecube_iso(path: &Path) -> Option<&'static str> {
+    let mut buf = [0u8; 0x20];
+    let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
+    if n >= 0x20 && buf[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
+        Some("gc")
+    } else {
+        None
+    }
+}
+
+/// 读 .iso 精确判定 PS2（三步 seek，每步 ≤ 16 KiB，与镜像布局无关）：
+/// PVD `PLAYSTATION` → 根目录记录遍历找 `SYSTEM.CNF` → 内容含 `BOOT2`。
+/// 不能再用头部窗口找 BOOT2：实测生化危机4.iso（SLPM_662.13，重排布局）
+/// 的 SYSTEM.CNF 数据在盘尾 LBA 2151788（≈4.1 GiB），头部 1 MiB 内没有
+/// BOOT2 字符串（2026-12-23 用户实测）。PS1 的 SYSTEM.CNF 是 "BOOT ="，
+/// 不会命中，仍被 sniff_playstation_iso 拒绝兜底。
+pub(super) fn sniff_ps2_iso(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    const PVD: usize = 0x8000;
+    const SECTOR: u64 = 2048;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut pvd = [0u8; PVD + 190]; // PVD 到根目录记录（offset 156+34）为止
+    if file.read_exact(&mut pvd).is_err() {
+        return false;
+    }
+    if !playstation_pvd(&pvd) {
+        return false;
+    }
+    let rec = &pvd[PVD + 156..PVD + 156 + 34];
+    let root_lba = u32::from_le_bytes([rec[2], rec[3], rec[4], rec[5]]) as u64;
+    let root_size = u32::from_le_bytes([rec[10], rec[11], rec[12], rec[13]]) as usize;
+    if root_lba == 0 || root_size == 0 {
+        return false;
+    }
+    // 根目录通常 1-2 扇区；读前 8 扇区，SYSTEM.CNF 记录总在其内
+    let dir_len = root_size.clamp(SECTOR as usize, 8 * SECTOR as usize);
+    let mut dir = vec![0u8; dir_len];
+    if file.seek(SeekFrom::Start(root_lba * SECTOR)).is_err() {
+        return false;
+    }
+    if file.read(&mut dir).is_err() {
+        return false;
+    }
+    let Some(cnf_lba) = dir_entry_lba(&dir, b"SYSTEM.CNF") else {
+        return false;
+    };
+    let mut cnf = [0u8; 512];
+    if file.seek(SeekFrom::Start(cnf_lba * SECTOR)).is_err() {
+        return false;
+    }
+    let n = file.read(&mut cnf).unwrap_or(0);
+    cnf[..n].windows(5).any(|w| w == b"BOOT2")
+}
+
+/// 从 cue/toc 文本里取第一个 `FILE "..."` 的文件名。
+fn parse_cue_first_file(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let t = line.trim_start();
+        if t.len() > 5 && t[..4].eq_ignore_ascii_case("FILE") {
+            let rest = t[4..].trim_start();
+            if let Some(stripped) = rest.strip_prefix('"') {
+                if let Some(end) = stripped.find('"') {
+                    return Some(stripped[..end].to_owned());
+                }
+            }
+        }
+    }
+    None
+}
