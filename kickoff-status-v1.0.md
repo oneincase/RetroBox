@@ -1,5 +1,23 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.68 修复 PSP ISO 卡黑屏：VFS seek 返回值语义（2026-12-23）
+
+- 现象：启动 PSP《奥特曼 格斗进化0》(奥特格斗进化0 本体.iso) 后停在纯黑
+  沉浸式游戏页，App 无响应感（用户「怎么卡住了」）。
+- 日志：PPSSPP `CPU_Init didn't recognize file: ...iso. File is too small to
+  read the header.` → 加载失败但核心仍报 load 成功 → 黑屏。
+- 根因：v0.5.57 为 ruffle 加的前端 VFS 里 `vfs_seek` 成功返回**新位置**。
+  RetroArch VFS 实现（de-facto 约定）成功返回 **0**；PPSSPP 的 filestream
+  包装写 `filestream_seek(...) != 0 ? -1 : 0` → 把成功当失败 →
+  `File::GetFileSize()` 用 seek(END) 得错 → filesize_=0 →
+  "File is too small to read the header."。ISO 本身合法（0x8001 CD001、
+  0x8008 PSP GAME、463MB）。
+- 修复：`vfs_seek` 成功返回 0（位置查询走 vfs_tell），注释说明约定；新增
+  单测 `vfs_seek_returns_zero_on_success_and_tell_tracks_position`。
+- 验证：release 用 RETROBOX_PSP_ROM 重启该 iso → PPSSPP 正常加载
+  disc0:/PSP_GAME 模块，出现《奥特曼 格斗进化0》标题画面（STORY MODE）；
+  `cargo test` 124 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.67 游戏页沉浸式：播放时只显示游戏画面（2026-12-23）
 
 - 需求：游戏页做成沉浸式设计，除游戏画面外不常驻显示任何内容。

@@ -1762,7 +1762,12 @@ unsafe extern "C" fn vfs_seek(h: *mut retro_vfs_file_handle, offset: i64, whence
         _ => return -1,
     };
     match f.file.seek(pos) {
-        Ok(p) => p as i64,
+        // 成功必须返回 0 —— 这是 RetroArch VFS 实现的实际约定（libretro.h 注释
+        // 写"返回新位置"与事实不符）。PPSSPP 的 filestream 包装用
+        // `filestream_seek(...) != 0 ? -1 : 0` 判失败；返回新位置会让它以为
+        // seek 失败 → File::GetFileSize 得 0 → "File is too small to read the
+        // header."，PSP ISO 无法启动（2026-12-23 实测）。位置查询走 vfs_tell。
+        Ok(_) => 0,
         Err(_) => -1,
     }
 }
@@ -2296,6 +2301,30 @@ mod frontend_tests {
         unsafe { video_refresh(std::ptr::null(), 0, 0, 0) };
         let frame = callbacks().lock().unwrap().hw_frame.take().expect("dupe frame recorded");
         assert!(frame.duped);
+    }
+
+
+    /// VFS seek 成功必须返回 0（RetroArch 的实现约定；libretro.h 注释的"返回
+    /// 新位置"与事实不符）。返回新位置会让 PPSSPP 的 filestream 包装以为 seek
+    /// 失败 → GetFileSize=0 → "File is too small to read the header."。
+    #[test]
+    fn vfs_seek_returns_zero_on_success_and_tell_tracks_position() {
+        let path = std::env::temp_dir().join(format!("retrobox-vfs-seek-{}.bin", std::process::id()));
+        std::fs::write(&path, [0u8; 64]).unwrap();
+        let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
+        unsafe {
+            let h = vfs_open(c.as_ptr(), VFS_ACCESS_READ, 0);
+            assert!(!h.is_null());
+            assert_eq!(vfs_seek(h, 0, 2), 0);
+            assert_eq!(vfs_tell(h), 64);
+            assert_eq!(vfs_seek(h, 8, 0), 0);
+            assert_eq!(vfs_tell(h), 8);
+            assert_eq!(vfs_seek(h, 4, 1), 0);
+            assert_eq!(vfs_tell(h), 12);
+            assert_eq!(vfs_seek(h, -1, 0), -1);
+            vfs_close(h);
+        }
+        let _ = std::fs::remove_file(path);
     }
 
 }
