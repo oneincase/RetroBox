@@ -31,6 +31,9 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 | Dreamcast | `dreamcast` | parallel_dc_libretro.dylib | `RETROBOX_DREAMCAST_CORE` | GPL-2.0（需 Dreamcast BIOS） |
 | N64 | `n64` | mupen64plus_next_libretro.dylib | `RETROBOX_N64_CORE` | GPL-2.0 |
 | GameCube | `gc` | dolphin_libretro.dylib | `RETROBOX_GC_CORE` | GPL-2.0+ |
+| PS2 | `ps2` | pcsx2_libretro.dylib | `RETROBOX_PS2_CORE` | GPL-3.0 |
+| Flash | `flash` | ruffle_libretro.dylib | `RETROBOX_FLASH_CORE` | MIT / Apache-2.0 |
+| J2ME | `java` | freej2me_libretro.dylib | `RETROBOX_JAVA_CORE` | GPL-3.0 |
 
 ## v0.5.8 新增平台说明
 
@@ -74,6 +77,14 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   chd；`.bin` 无可靠归属、不参与识别（cue 引用的 bin 不单独入库）。
 - **PS1**：默认核心 PCSX-ReARMed 可无 BIOS 启动（HLE），放 `scph*.bin` 到 BIOS
   目录可提升兼容性；cue 文件须与引用的 bin 同目录。
+- **PS2**（v0.5.51）：PCSX2 libretro。`.iso` 与 PSP/GC 共用扩展名，消歧顺序
+  GC 盘头魔数 → PS2（ISO9660 PVD `PLAYSTATION` + 头部 SYSTEM.CNF `BOOT2` 行）
+  → PS1 拒绝 → PSP；cue+bin 在盘前部 16 MiB 内搜 `BOOT2` 识别。`.chd` 无廉价
+  魔数维持 PS1 默认归属，PS2 镜像请用 `.iso` 或 cue+bin。**必须自备 PS2 BIOS**
+  （用户 dump，核心从 system 目录的 pcsx2/bios 读取），无 BIOS 由核心拒绝加载
+  （前端不拦——现有 BIOS 巡检是 melonDS 专用，`needs_bios` 保持 false）。
+  体量与 Dolphin 同级，建议 release 构建；真实核心实机冒烟尚未验收（门控测试
+  `pcsx2_boots_ps2_and_round_trips_state` 保持 ignored）。
 - **PSP**：PPSSPP 核心必须提供官方 assets（含 flash0 字体）：把 PPSSPP 的
   `assets/` 目录放到 **BIOS 目录下的 `PPSSPP/assets`**，缺失时启动会被核心拒绝。
   即时存档体积较大（数十 MB）。性能重，建议 release 构建运行。
@@ -98,6 +109,21 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 核心动态库由用户自行构建或提供，应用不内置 ROM，也不下载未经授权的游戏文件。
 核心路径解析顺序：环境变量 → 打包 App 的 `Resources/` → 开发仓 `platforms/macos/`。
 
+## v0.5.51 新增平台：PS2 / Flash / J2ME
+
+- **PS2（PCSX2 libretro，GPL-3.0）**：平台 id `ps2`，扩展名仅 `.iso`（按 BOOT2
+  消歧，见光盘镜像平台一节）。校验头 1 MiB 内复用同一 `BOOT2` 标记
+  （`ps2_iso_marker`），归属嗅探与入库校验同源。采样率回退 48000，fps 容忍
+  25–62（PCSX2 libretro 慢启动）。
+- **Flash（Ruffle libretro，MIT / Apache-2.0）**：平台 id `flash`，扩展名 `.swf`。
+  校验器认 FWS（未压缩）/ CWS（zlib）/ ZWS（LZMA）签名 + 版本号 ≥1；SWF 可以
+  只有几百字节（小动画），不适用 4 KiB 下限。帧率随内容 12–60 fps。Ruffle 的
+  兼容目标是 Flash Player 11 及更早（AS1/2/3）的 SWF 内容。
+- **J2ME（FreeJ2ME，GPL-3.0）**：平台 id `java`，扩展名 `.jar`（zip 容器，
+  `PK` 魔数 + 4 KiB 下限）。核心自带 J2ME 运行时，但执行 MIDlet 需要系统
+  JDK 8+ 运行环境；缺失时由核心报错，前端不拦截。
+- GB / GBC 由既有 `gb` 档案（Gambatte）覆盖，本次无变更。
+
 ## 从源码构建核心
 
 ```bash
@@ -108,6 +134,10 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 脚本克隆上游仓库到仓库根目录 `cores-src/`（不入库），编译 macOS arm64 动态库并
 复制到 `platforms/macos/`。beetle_pce 构建时会自动修补捆绑 zlib 与新版 Xcode clang
 的 K&R/fdopen 兼容问题；mgba 使用 CMake `-DBUILD_LIBRETRO=ON` 构建。
+PCSX2 走 CMake `-DLIBRETRO=ON`（体量与 Dolphin 同级，失败时参考 buildbot
+ps2_build.sh 或直接取 buildbot 预编译）；Ruffle 走 `cargo build --release
+-p ruffle_libretro`（需 Rust 工具链）；FreeJ2ME 走 `make`（需 JDK 8+，先 javac
+编译 MIDP 实现再链 libretro 桥）。
 
 ## 启动真实核心
 

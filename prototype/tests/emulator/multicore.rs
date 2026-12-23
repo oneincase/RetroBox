@@ -147,3 +147,22 @@ fn ppsspp_boots_psp_and_round_trips_state() {
 fn citra_fork_boots_3ds_and_round_trips_state() {
     run_platform_smoke("3ds", 120);
 }
+
+#[test]
+#[ignore = "requires RETROBOX_PS2_ROM (.iso owned by the user) and a PS2 BIOS in the core's system dir; core resolves from platforms/macos"]
+fn pcsx2_boots_ps2_and_round_trips_state() {
+    // PCSX2 硬件后端要走编译管线，600 帧与 PSP 同级容忍启动耗时
+    run_platform_smoke("ps2", 600);
+}
+
+#[test]
+#[ignore = "requires RETROBOX_FLASH_ROM (.swf owned by the user); core resolves from platforms/macos"]
+fn ruffle_boots_flash_and_round_trips_state() {
+    run_platform_smoke("flash", 120);
+}
+
+#[test]
+#[ignore = "requires RETROBOX_JAVA_ROM (.jar owned by the user) and a system JDK runtime for FreeJ2ME; core resolves from platforms/macos"]
+fn freej2me_boots_java_and_round_trips_state() {
+    run_platform_smoke("java", 120);
+}

@@ -18,6 +18,11 @@
 #   picodrive       make -f Makefile.libretro platform=osx ARCHFLAGS="-arch arm64"（需 submodule）
 #   dolphin         cmake -DLIBRETRO=ON（Dolphin 体量大；本项目用的是 buildbot 的 osx/arm64 预编译）
 #   3DS `citra-libretro`（Vulkan 实验路径）无自动配方；用 scripts/build-citra-vulkan.sh + scripts/citra-libretro-macos-vulkan.patch（见 kickoff v0.5.43）
+#   pcsx2           cmake -DLIBRETRO=ON（libretro/pcsx2 fork；体量大，失败时参考
+#                   buildbot ps2_build.sh 或直接取 nightly/apple/osx-arm64 预编译）
+#   ruffle          cargo build --release -p ruffle_libretro（需 Rust 工具链；
+#                   产物 target/release/libruffle_libretro.dylib 改名拷出）
+#   freej2me        make（需 JDK 8+：javac 编译 MIDP 实现后再链 libretro 桥）
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$ROOT/cores-src"
@@ -44,6 +49,9 @@ declare -a CORES=(
   "parallel-dc|https://github.com/libretro/parallel-dc.git|parallel_dc_libretro.dylib"
   "picodrive|https://github.com/libretro/picodrive.git|picodrive_libretro.dylib"
   "dolphin|https://github.com/libretro/dolphin.git|dolphin_libretro.dylib"
+  "pcsx2|https://github.com/libretro/pcsx2.git|pcsx2_libretro.dylib"
+  "ruffle|https://github.com/libretro/Ruffle.git|ruffle_libretro.dylib"
+  "freej2me|https://github.com/libretro/freej2me.git|freej2me_libretro.dylib"
 )
 
 WANT=("$@")
@@ -153,6 +161,23 @@ PATCHEOF
         -DENABLE_AUTOUPDATE=OFF -DENABLE_ANALYTICS=OFF -DENABLE_LLVM=OFF \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 >/dev/null \
         && cmake --build "$SRC/$name/build-libretro" -j"$JOBS" ;;
+    pcsx2)
+      echo "=== [$name] submodules（PCSX2 外部依赖，首次较慢）"
+      (cd "$SRC/$name" && git submodule update --init --depth 1)
+      echo "=== [$name] build (cmake LIBRETRO=ON；体量与 Dolphin 同级)"
+      cmake -S "$SRC/$name" -B "$SRC/$name/build-libretro" \
+        -DLIBRETRO=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+        -DCMAKE_DISABLE_FIND_PACKAGE_Qt5=TRUE >/dev/null \
+        && cmake --build "$SRC/$name/build-libretro" -j"$JOBS" ;;
+    ruffle)
+      echo "=== [$name] build (cargo -p ruffle_libretro，需 Rust 工具链)"
+      (cd "$SRC/$name" && cargo build --release -p ruffle_libretro)
+      # cargo 产物名带 lib 前缀，统一改名后再由通用拷出逻辑拾取
+      mkdir -p "$SRC/$name/dist"
+      cp "$SRC/$name/target/release/libruffle_libretro.dylib" "$SRC/$name/dist/ruffle_libretro.dylib" ;;
+    freej2me)
+      echo "=== [$name] build (make，需 JDK 8+)"
+      (cd "$SRC/$name" && make -j"$JOBS" platform=osx ARCH=arm64) ;;
   esac || { echo "=== [$name] FAILED: build error" >&2; FAILED+=("$name(build)"); continue; }
 
   found="$(find "$SRC/$name" -name "$dylib" -not -path "*/.git/*" 2>/dev/null | head -1)"

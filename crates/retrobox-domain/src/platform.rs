@@ -182,6 +182,39 @@ fn valid_gamecube_rom(rom: &[u8]) -> bool {
     valid_weak_rom(rom)
 }
 
+/// PS2 镜像头部标记（纯函数，嗅探与校验器共用）：ISO9660 PVD（0x8000）的
+/// system_identifier 以 "PLAYSTATION" 开头（PS1/PS2 共同特征），且给定头部
+/// 范围内存在 SYSTEM.CNF 的 "BOOT2" 引导行——PS2 独有；PS1 的 SYSTEM.CNF
+/// 是 "BOOT ="。SYSTEM.CNF 位于盘面前部（常见 LBA < 1000），校验头
+/// （ROM_HEAD_BYTES = 1 MiB）通常能覆盖。
+fn ps2_iso_marker(bytes: &[u8]) -> bool {
+    bytes.len() >= 0x8013
+        && bytes[0x8000..0x8005] == *b"CD001"
+        && bytes[0x8008..0x8013].starts_with(b"PLAYSTATION")
+        && bytes.windows(5).any(|w| w == b"BOOT2")
+}
+
+/// PS2 校验器：与归属嗅探共用 ps2_iso_marker，避免"嗅探判 ps2、校验拒绝"
+/// 的不一致（bin/iso 同一逻辑）。改名压缩包仍拒绝。
+fn valid_ps2_rom(rom: &[u8]) -> bool {
+    !looks_like_archive(rom) && ps2_iso_marker(rom)
+}
+
+/// Flash（SWF）：FWS 未压缩 / CWS zlib / ZWS LZMA，第 4 字节是版本号。
+/// SWF 可以只有几百字节（小动画），不适用 4 KiB 下限。
+fn valid_swf_rom(rom: &[u8]) -> bool {
+    rom.len() >= 8
+        && rom[3] >= 1
+        && matches!(rom[0], b'F' | b'C' | b'Z')
+        && &rom[1..3] == b"WS"
+}
+
+/// J2ME（jar）：jar 即 zip 容器（PK\x03\x04）。MIDlet 套件远大于 4 KiB，
+/// 用下限排除误扫的小文件；套件内部结构交 FreeJ2ME 核心裁决。
+fn valid_jar_rom(rom: &[u8]) -> bool {
+    rom.len() >= 4096 && rom.starts_with(&[0x50, 0x4B, 0x03, 0x04])
+}
+
 /// 光盘/卡带镜像平台（PSP、PS1、3DS）的懒读上限：超过则不整读进内存，
 /// 哈希走流式校验、加载按 need_fullpath 只传路径（平台档案仍是单一事实来源）。
 pub const LAZY_ROM_LIMIT: u64 = 128 * 1024 * 1024;
@@ -515,6 +548,52 @@ pub const PROFILES: &[PlatformProfile] = &[
         parked_unload: false,
         validator: valid_gamecube_rom,
     },
+    PlatformProfile {
+        id: "ps2",
+        display_name: "PS2",
+        // `.iso` 与 PSP/GC 共用：profile_for_path 按盘内 BOOT2 消歧；
+        // `.chd` 无廉价魔数维持 PS1 默认归属，PS2 镜像请用 iso 或 cue+bin。
+        // PCSX2 无 BIOS 由核心自行拒绝加载；不能置 needs_bios=true——
+        // 现有 BIOS 巡检（bios7/bios9）是 melonDS 专用，会误拦 PS2。
+        extensions: &["iso"],
+        default_core_file: "pcsx2_libretro.dylib",
+        core_env_var: "RETROBOX_PS2_CORE",
+        rom_env_var: "RETROBOX_PS2_ROM",
+        fallback_sample_rate: 48000.0,
+        expected_fps: (25.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_ps2_rom,
+    },
+    PlatformProfile {
+        id: "flash",
+        display_name: "FLASH",
+        extensions: &["swf"],
+        default_core_file: "ruffle_libretro.dylib",
+        core_env_var: "RETROBOX_FLASH_CORE",
+        rom_env_var: "RETROBOX_FLASH_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (12.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_swf_rom,
+    },
+    PlatformProfile {
+        id: "java",
+        display_name: "JAVA",
+        extensions: &["jar"],
+        default_core_file: "freej2me_libretro.dylib",
+        core_env_var: "RETROBOX_JAVA_CORE",
+        rom_env_var: "RETROBOX_JAVA_ROM",
+        fallback_sample_rate: 44100.0,
+        expected_fps: (25.0, 62.0),
+        needs_bios: false,
+        touch: false,
+        parked_unload: false,
+        validator: valid_jar_rom,
+    },
 ];
 
 /// 所有支持平台接受收集的 ROM 扩展名。
@@ -527,6 +606,8 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "cdi", "lst", "ccd", "toc", "m3u", "n64", "v64", "z64", "u1",
     // v0.5.9 GameCube（Dolphin）：.iso 与 PSP 共用（见消歧）
     "gcm", "rvz", "ciso", "wia", "gcz", "wbfs", "tgc", "dol",
+    // v0.5.44 PS2（.iso 与 PSP/GC 共用，按 BOOT2 消歧）/ Flash（SWF）/ J2ME（jar）
+    "swf", "jar",
 ];
 
 pub fn profile_for(platform: &str) -> Option<&'static PlatformProfile> {
@@ -546,10 +627,13 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
                 return Some(profile);
             }
         }
-        // PS1/PS2 光盘镜像（PVD system_identifier 以 "PLAYSTATION" 开头，
-        // PSP 镜像为 "PSP GAME"）不受支持：不兜底归 PSP——实测 PS2 镜像
-        // （生化危机4.iso）被误归 PSP 后传给 PPSSPP，核心拒绝加载并触发
-        // 上游 SEGV（2026-12-23 用户实测）。
+        // PS2 光盘镜像（PLAYSTATION PVD + SYSTEM.CNF BOOT2）→ ps2；
+        // PS1 光盘镜像（PLAYSTATION 但无 BOOT2）不受支持：不兜底归 PSP——
+        // 实测 PS1/PS2 镜像（生化危机3/4.iso）被误归 PSP 后传给 PPSSPP，
+        // 核心拒绝加载并触发上游 SEGV（2026-12-23 用户实测）。
+        if sniff_ps2_iso(path) {
+            return profile_for("ps2");
+        }
         if sniff_playstation_iso(path) {
             return None;
         }
@@ -749,6 +833,12 @@ fn sniff_disc_platform(path: &Path) -> Option<&'static str> {
             {
                 return Some("pce");
             }
+            // PS2 光盘（cue+bin）：PVD 与 SYSTEM.CNF 都在头部 4 KiB 之外，
+            // 用盘前部（16 MiB 内）的 BOOT2 引导行识别（PS1 的 SYSTEM.CNF
+            // 是 "BOOT ="，不会命中）。
+            if file_contains(&child, b"BOOT2", 16 * 1024 * 1024) {
+                return Some("ps2");
+            }
             None
         }
         "ccd" => {
@@ -796,6 +886,19 @@ fn sniff_gamecube_iso(path: &Path) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// 读 .iso 校验头（ROM_HEAD_BYTES = 1 MiB）做 PS2 标记判定（PVD + BOOT2）。
+/// 与 valid_ps2_rom 共用 ps2_iso_marker，保证"归属嗅探"和"入库校验"一致。
+fn sniff_ps2_iso(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = Vec::new();
+    (file.take(ROM_HEAD_BYTES))
+        .read_to_end(&mut head)
+        .is_ok()
+        && ps2_iso_marker(&head)
 }
 
 /// 从 cue/toc 文本里取第一个 `FILE "..."` 的文件名。
@@ -876,10 +979,14 @@ mod tests {
             "dreamcast",
             "n64",
             "gc",
+            // v0.5.44：PS2 / Flash / J2ME
+            "ps2",
+            "flash",
+            "java",
         ] {
             assert!(profile_for(id).is_some(), "missing profile: {id}");
         }
-        assert_eq!(PROFILES.len(), 23);
+        assert_eq!(PROFILES.len(), 26);
     }
 
     #[test]
@@ -944,17 +1051,35 @@ mod tests {
     }
 
     #[test]
-    fn playstation_iso_is_not_fallback_to_psp() {
-        // PS2 镜像（PVD system_id "PLAYSTATION…"，实测生化危机4.iso）：
-        // 不在支持平台内，不得兜底归 PSP——否则传给 PPSSPP 触发上游 SEGV
+    fn playstation_iso_sniffs_ps2_and_still_rejects_ps1() {
+        // PS2 镜像（PVD system_id "PLAYSTATION…" + SYSTEM.CNF BOOT2，
+        // 实测生化危机4.iso）：v0.5.44 起归 PS2，不再兜底归 PSP——
+        // 历史上误归 PSP 后传给 PPSSPP 触发上游 SEGV
         let dir = std::env::temp_dir().join(format!("retrobox-ps2-sniff-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut ps2 = vec![0u8; 0x8030];
         ps2[0x8000..0x8005].copy_from_slice(b"CD001");
         ps2[0x8008..0x8013].copy_from_slice(b"PLAYSTATION");
+        let boot = b"BOOT2 = cdrom0:\\SLUS_210.61;1\nVER = 1.00\nVMODE = NTSC\n";
+        ps2.extend_from_slice(boot);
         let ps2_path = dir.join("ps2game.iso");
         std::fs::write(&ps2_path, &ps2).unwrap();
-        assert!(profile_for_path(&ps2_path).is_none(), "PS2 镜像不应识别为任何平台");
+        assert_eq!(
+            profile_for_path(&ps2_path).map(|p| p.id),
+            Some("ps2"),
+            "PS2 镜像应识别为 ps2"
+        );
+        // PS1 镜像（PLAYSTATION PVD，SYSTEM.CNF 是 BOOT 无 BOOT2）：仍不支持，
+        // 不得兜底归 PSP（PS1 光盘请转 cue/chd，见 ps1 档案注释）
+        let mut ps1 = ps2.clone();
+        let off = ps1.len() - boot.len();
+        ps1[off..off + b"BOOT2".len()].copy_from_slice(b"BOOT ");
+        let ps1_path = dir.join("ps1game.iso");
+        std::fs::write(&ps1_path, &ps1).unwrap();
+        assert!(
+            profile_for_path(&ps1_path).is_none(),
+            "PS1 镜像仍不应识别为任何平台"
+        );
 
         // PSP 镜像（system_id "PSP GAME"）：保持 PSP 归属
         let mut psp = vec![0u8; 0x8030];
@@ -965,6 +1090,67 @@ mod tests {
         assert_eq!(profile_for_path(&psp_path).map(|p| p.id), Some("psp"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ps2_cue_bin_sniffed_by_boot2_marker() {
+        // PS2 cue+bin：PVD/BOOT2 都在 4 KiB 之外，cue 嗅探需读盘前部
+        let dir = std::env::temp_dir().join(format!("retrobox-ps2-cue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bin = vec![0u8; 0x10000];
+        // ISO9660 PVD（0x8000）+ SYSTEM.CNF 的 BOOT2 行，都在头部 4 KiB 之外
+        bin[0x8000..0x8005].copy_from_slice(b"CD001");
+        bin[0x8008..0x8013].copy_from_slice(b"PLAYSTATION");
+        let boot = b"BOOT2 = cdrom0:\\X.ILB;1\n";
+        bin[0x8100..0x8100 + boot.len()].copy_from_slice(boot);
+        let bin_path = dir.join("track01.bin");
+        std::fs::write(&bin_path, &bin).unwrap();
+        let cue = dir.join("game.cue");
+        std::fs::write(
+            &cue,
+            "FILE \"track01.bin\" BINARY\n  TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        assert_eq!(sniff_disc_platform(&cue), Some("ps2"));
+        // 校验器对整读 bin 同样接受（cue 平台识别与 build_entry 校验一致）
+        assert!(valid_ps2_rom(&bin));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ps2_flash_jar_validators_gate_junk() {
+        // PS2：PVD + BOOT2 通过；缺 BOOT2（PS1 形态）与归档拒绝
+        let mut ps2 = vec![0u8; 0x8030];
+        ps2[0x8000..0x8005].copy_from_slice(b"CD001");
+        ps2[0x8008..0x8013].copy_from_slice(b"PLAYSTATION");
+        assert!(!valid_ps2_rom(&ps2), "无 BOOT2 不是 PS2");
+        ps2.extend_from_slice(b"BOOT2 = cdrom0:\\SLES_001.11;1\n");
+        assert!(valid_ps2_rom(&ps2));
+        ps2[..4].copy_from_slice(&[0x50, 0x4B, 0x03, 0x04]);
+        assert!(!valid_ps2_rom(&ps2), "改名 zip 拒绝");
+
+        // Flash：FWS/CWS/ZWS 魔数 + 版本号；垃圾与短文件拒绝
+        let mut fws = b"FWS".to_vec();
+        fws.push(6);
+        fws.resize(64, 0);
+        assert!(valid_swf_rom(&fws));
+        fws[0] = b'C';
+        assert!(valid_swf_rom(&fws));
+        fws[0] = b'Z';
+        assert!(valid_swf_rom(&fws));
+        fws[0] = b'X';
+        assert!(!valid_swf_rom(&fws));
+        assert!(!valid_swf_rom(b"CWS"));
+        assert!(!valid_swf_rom(b"GWS\x06tail"));
+
+        // J2ME：zip 容器（jar），小文件拒绝
+        let mut jar = vec![0x50, 0x4B, 0x03, 0x04];
+        jar.resize(8192, 0);
+        assert!(valid_jar_rom(&jar));
+        assert!(!valid_jar_rom(&jar[..4096 - 1]));
+        let mut tiny = jar.clone();
+        tiny.truncate(2048);
+        assert!(!valid_jar_rom(&tiny));
     }
 
     #[test]
@@ -1139,6 +1325,9 @@ mod tests {
             ("游戏.cso", "psp"),
             ("游戏.pbp", "psp"),
             ("游戏.cci", "3ds"),
+            ("游戏.swf", "flash"),
+            ("游戏.jar", "java"),
+            ("游戏.SWF", "flash"),
         ] {
             let profile = profile_for_path(Path::new(name)).expect(name);
             assert_eq!(profile.id, expected, "{name}");
@@ -1146,6 +1335,21 @@ mod tests {
         // .bin 无可靠归属，不识别为任何平台；zip/7z 归属街机（见上）
         assert!(profile_for_path(Path::new("游戏.bin")).is_none());
         assert!(profile_for_path(Path::new("backup.rar")).is_none());
+    }
+
+    #[test]
+    fn ps2_iso_takes_priority_over_psp_by_boot2() {
+        // 真实 PS2 镜像体积超过懒读上限也能入库：校验器只看头部 1 MiB
+        let dir = std::env::temp_dir().join(format!("retrobox-ps2-entry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ps2 = vec![0u8; 0x9000];
+        ps2[0x8000..0x8005].copy_from_slice(b"CD001");
+        ps2[0x8008..0x8013].copy_from_slice(b"PLAYSTATION");
+        ps2.extend_from_slice(b"BOOT2 = cdrom0:\\SLPM_661.51;1\n");
+        let path = dir.join("big.iso");
+        std::fs::write(&path, &ps2).unwrap();
+        assert_eq!(profile_for_path(&path).map(|p| p.id), Some("ps2"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
