@@ -1,5 +1,18 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.82 内嵌封面只保留 PSP 和 Java（NDS/3DS 图标太小，用户裁决移除）（2026-12-23）
+
+- 用户反馈 v0.5.81 的 NDS/3DS 小图标（32×32 / 48×48）放大后仍太糊，
+  裁决「只保留 PSP 和 Java 的」内嵌封面。
+- `cover_extract.rs`：移除 extract_nds / extract_3ds / rgba_from_rgb565，
+  dispatch 只剩 psp / java；文档与测试同步（nds/3ds 现在返回 None）。
+- 数据清理：删除 35 个 nds/3ds 的 cover-cache/*.embedded.png，并把
+  library.tsv 中对应 cover_path 清空 → 封面 344 → 309（304 原有 + 2 PSP + 3 Java）。
+- `game_card.slint` 的小图 contain+pixelated 分支保留（Java 42×42 仍用得上；
+  PSP 144×80 走正常 cover）。
+- 验证：`cargo test` 127 通过 / 0 失败 / 38 忽略；库内 embedded 文件仅剩
+  psp 2 / java 3。
+
 ## v0.5.81 内嵌封面小图标不再拉伸糊（NDS 32×32 等按像素风 contain）（2026-12-23）
 
 - 用户反馈：NDS 列表里 ROM 内嵌图标「太糊」——32×32 的 NDS icon 被
