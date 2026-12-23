@@ -1,5 +1,57 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.55 实机验收一轮修复：PS2 输入 / DC 独立进程 / J2ME 跑通（2026-12-23）
+
+- **PS2 输入修复**（`retrobox-emulator::libretro`）：实测 logs 显示 PCSX2
+  libretro 用两种此前不处理的方式查询输入——`device=1 id=256`
+  （`RETRO_DEVICE_ID_JOYPAD_MASK` 批量掩码查询）与 `device=5`
+  （`RETRO_DEVICE_ANALOG` 摇杆查询）；以前 `id>=16` 返回 0、ANALOG 不处理 →
+  按键全无。`input_state` 现已实现：JOYPAD_MASK 返回完整 16 位按钮掩码；
+  ANALOG 把方向键映射为左摇杆满行程（右-左 / 下-上）、按钮模拟压力
+  `i16::MAX`。另补 `retro_set_controller_port_device(0, JOYPAD)`（可选符号，
+  缺失时跳过）——核心在收到显式控制器声明前 input 查询落空。
+  验证：PS2 实机可选菜单、能移动（用户确认"ps2 目前正常"）。
+- **Dreamcast 换游戏闪退修复**：Flycast（C++）进程内二次 `retro_load_game`
+  以 `fatal runtime error: Rust cannot catch foreign exceptions` 整 App
+  abort（2026-12-23 实测第一 DC 游戏退出后进第二个即闪退）。按用户要求
+  **不驻留内存**：Dreamcast 改为与 NDS 同走 `--retrobox-core-worker` 独立
+  核心进程（`core_process::Remote::start` 增平台参数，worker 平台 id 由
+  启动参数传入而不再硬编码 "nds"）；一次装卡一个进程、退出即回收、换游戏
+  等于全新进程。ui_io 的 remote 分支与 main.rs env-boot 分支
+  `matches!(platform, "nds" | "dreamcast")`。
+- **Dreamcast BIOS 路径**：Flycast 从 `<system>/dc/` 读 BIOS（`dc_boot.bin`
+  等），此前放在 system 根目录 → `Unable to find bios` 退到 reios 硬跑
+  商业游戏 → `EXC_BAD_ACCESS`。已把 BIOS 放进 `dc/` 子目录（用户侧文件
+  操作，代码无改）。**识别空格路径**：老核心的目录遍历有空格路径缺陷
+  （`.../Application Support/RetroBox/bios` 下找不到 BIOS，迁到无空格
+  路径 `/Users/oneincase/retrobox-bios` 后正常）——已把 BIOS 目录迁到
+  无空格路径并更新 `bios-directory.txt`。
+- **J2ME（FreeJ2ME）整条跑通链**（`prototype/scripts/freej2me-jdk9-compat.patch`
+  + 已有 `freej2me-macos.patch`）：
+  - JDK 9+ 类加载兼容：`MIDletLoader.loadClass(String)` 重写在 JDK 9+
+    委派模型下不再被调 → 改为 `protected findClass` 重写 + 调用点
+    `Class.forName(name, true, this)`；catch 由 `return null` 改为抛
+    `ClassNotFoundException`。
+  - **中文路径乱码**：C 桥按 UTF-8 字节经管道发路径，Java 端逐字节
+    `(char)` 拼成 Latin-1 乱码（`æ%C2%96©…`）→ `findResource` 返回 null
+    → className 为 null → NPE。`Libretro.java` 的 case 10 游戏路径与
+    case 11 存档路径都改为 `new String(bytes, ISO_8859_1)` → UTF-8 还原。
+  - 运行时：把本机 JDK 11 打成 `retrobox-bios/freej2me_system/jre.tar.gz`
+    （核心 bundled_jre 自动解压优先使用）；jar 用 JDK 11 重新编译
+    （class 55，此前 JDK 21 编译的 65 与 JDK 11 运行时 UnsupportedClassVersionError）。
+  - **换游戏重新 init**：FreeJ2ME 的 `retro_unload_game` 只 kill java 子
+    进程，管道/booted 全局残留 → 第二次 `retro_load_game` 向死管道写 →
+    java 收不到游戏、静默死亡黑屏。`load_with_display` 在 profile=="java"
+    且此前已 start 时 `deinit()` → `init()` 重建 java 进程与管道。
+    （结构体新增 `init: InitFn` 与 `java_started: bool` 字段。）
+  - 验证：斩妖伏魔录3 出画面、可按键；退出后再进斩妖伏魔录4 正常且**有声音**
+    （v0.5.53 的 JDK21→11 排查链见本段之前的记录）。
+- 验证：`cargo test` 115 通过、0 失败、38 忽略（本轮仅 Rust 行为改动的
+  两处：input_state 与 java re-init；另见下）。`smoke.rs` 的
+  `Remote::start` 调用点已同步加 `"nds"` 参数。
+- 未做：Flash 核心仍无上游分发（用户自备）；PS2/DC/J2ME 真实核心门控冒烟
+  仍为 ignored（本轮由用户实机确认，未固化进自动测试）。
+
 ## v0.5.54 PS2 BIOS 排障：Abdess 合集格式不兼容（2026-12-23）
 
 - 现象：用户放入 BIOS 后点启动仍报 `Could not find any valid PS2 BIOS File

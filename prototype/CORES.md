@@ -50,6 +50,14 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 - **Sega 32X**：PicoDrive，`.32x`。
 - **Saturn**：Beetle Saturn，需 BIOS（`sega_101.bin` / `mpr-17933.bin`）。
 - **Dreamcast**：ParaLLEl DC（Flycast 派生），`.gdi` / `.cdi` / `.lst`，需 Dreamcast BIOS。
+  BIOS 放 **`<BIOS 目录>/dc/`**（`dc_boot.bin`、`dc_flash.bin` 等）；放错位置
+  核心会退到 reios 硬跑商业游戏 → `EXC_BAD_ACCESS`。
+  BIOS 目录路径不能含空格（老核心目录遍历缺陷：`Application Support/...`
+  下找不到 BIOS；宿主已迁到 `/Users/oneincase/retrobox-bios`）。
+  **换游戏 = 全新进程**：Flycast 进程内二次 load 会 abort 整个 App（2026-12-23
+  实测 `fatal runtime error: Rust cannot catch foreign exceptions`）→
+  Dreamcast 与 NDS 同走 `--retrobox-core-worker` 独立核心进程（一次装卡一个
+  进程、退出即回收，换游戏等于全新打开；不驻留内存）。
 - **N64**：Mupen64Plus-Next，`.n64` / `.v64` / `.z64` / `.u1`。
 - **内部分辨率**：N64 用 `mupen64plus-43screensize`（1×–8×：320x240…2560x1920），
   Dreamcast 用 `reicast_internal_resolution`（1x/2x/4x/8x）。其余新平台核心未提供内部倍率选项
@@ -142,11 +150,21 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   `.jar`（zip 容器，`PK` 魔数 + 4 KiB 下限）。上游是
   `hex007/freej2me`（非 libretro org）；**dylib 只是 C 桥**，运行时由核心
   启动 `java -jar freej2me-lr.jar` 子进程：需要（1）`build-cores.sh freej2me`
-  用 ant 产出 `freej2me-lr.jar` 并复制到 **BIOS（system）目录**；（2）PATH 上
-  有 JDK 8+ 的 `java`（或在 system 目录 `freej2me_system/` 放捆绑 JRE）。
+  用 ant 产出 `freej2me-lr.jar` 并复制到 **BIOS（system）目录**；（2）
+  `freej2me_system/jre.tar.gz`（核心自动解压的捆绑 JRE）或 PATH 上有 JDK 8+。
   缺 jar / java 时由核心报错，前端不拦截。macOS 构建需要
   `scripts/freej2me-macos.patch`（上游 POSIX 分支写成 `#ifdef __linux__`，
-  macOS 全部落空——这也是 buildbot 从不出 osx 包的原因）。
+  macOS 全部落空——这也是 buildbot 从不出 osx 包的原因）+
+  `scripts/freej2me-jdk9-compat.patch`（JDK 9+ `MIDletLoader.findClass` 类加载
+  兼容；中文路径 UTF-8 字节串 ISO-8859-1→UTF-8 还原——C 桥经管道发 UTF-8
+  字节，Java 端逐字节 `(char)` 会成乱码导致 className 为 null → NPE）。
+  **运行时必须用 JDK 11 兼容的 jar**（JDK 21 编译的 class 65 与 JDK 11 运行时
+  报 UnsupportedClassVersionError）：用 `JAVA_HOME=<jdk11> ant` 重编。
+  **换游戏**：FreeJ2ME 的 `retro_unload_game` 只 kill java 子进程、管道残留，
+  第二次 `retro_load_game` 会向死管道写 → 黑屏。App 在 `load_with_display`
+  对 `java` 平台做了 `deinit` → `init` 重建 java 进程与管道。
+  **验证结果（2026-12-23）**：斩妖伏魔录3 出画面可按键，退出后进斩妖伏魔录4
+  正常且有声音。
 - GB / GBC 由既有 `gb` 档案（Gambatte）覆盖，本次无变更。
 
 ## 从源码构建核心

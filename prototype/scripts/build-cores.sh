@@ -182,11 +182,15 @@ PATCHEOF
     freej2me)
       echo "=== [$name] patch macOS 平台分支（#ifdef __linux__ → 兼容 __APPLE__）"
       (cd "$SRC/$name" && git apply "$ROOT/scripts/freej2me-macos.patch")
+      echo "=== [$name] patch JDK9+ 类加载兼容 + 中文路径 UTF-8 还原"
+      (cd "$SRC/$name" && git apply "$ROOT/scripts/freej2me-jdk9-compat.patch")
       echo "=== [$name] build dylib (make -C src/libretro)"
       (cd "$SRC/$name/src/libretro" && make platform=osx ARCH=arm64 -j"$JOBS")
-      echo "=== [$name] build jar (ant，需 JDK 8+；产物 build/freej2me-lr.jar)"
+      echo "=== [$name] build jar (ant；必须用 JDK 11 口径编译，class 55 才能跑在 11 运行时)"
+      echo "        用法：JAVA_HOME=<jdk11> PATH=<jdk11>/bin:\$PATH ant"
       (cd "$SRC/$name" && ant)
-      echo "=== [$name] 提示：请把 $SRC/$name/build/freej2me-lr.jar 复制到 BIOS（system）目录"
+      echo "=== [$name] 提示：请把 $SRC/$name/build/freej2me-lr.jar 复制到 BIOS（system）目录，"
+      echo "        并把 JDK 11 打包为 <system>/freej2me_system/jre.tar.gz 供 bundled_jre 自动解压"
       ;;
   esac || { echo "=== [$name] FAILED: build error" >&2; FAILED+=("$name(build)"); continue; }
 

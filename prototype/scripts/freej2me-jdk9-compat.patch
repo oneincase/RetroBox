@@ -1,0 +1,80 @@
+diff --git a/src/org/recompile/freej2me/Libretro.java b/src/org/recompile/freej2me/Libretro.java
+index 0810c5c..de1017c 100644
+--- a/src/org/recompile/freej2me/Libretro.java
++++ b/src/org/recompile/freej2me/Libretro.java
+@@ -252,7 +252,9 @@ public class Libretro
+ 										bin = System.in.read();
+ 										path.append((char)bin);
+ 									}
+-									url = (new File(path.toString())).toURI().toURL();
++													/* C side sends UTF-8 bytes; StringBuilder stored them as ISO-8859-1 chars */
++									String gamePath = new String(path.toString().getBytes(java.nio.charset.StandardCharsets.ISO_8859_1), java.nio.charset.StandardCharsets.UTF_8);
++									url = (new File(gamePath)).toURI().toURL();
+ 									if(Mobile.getPlatform().loadJar(url.toString()))
+ 									{
+ 										// Check config
+@@ -295,7 +297,7 @@ public class Libretro
+ 										bin = System.in.read();
+ 										path.append((char)bin);
+ 									}
+-									Mobile.getPlatform().dataPath = path.toString();
++									Mobile.getPlatform().dataPath = new String(path.toString().getBytes(java.nio.charset.StandardCharsets.ISO_8859_1), java.nio.charset.StandardCharsets.UTF_8);
+ 								break;
+ 
+ 								case 13:
+diff --git a/src/org/recompile/mobile/MIDletLoader.java b/src/org/recompile/mobile/MIDletLoader.java
+index ff3400b..527bc3a 100644
+--- a/src/org/recompile/mobile/MIDletLoader.java
++++ b/src/org/recompile/mobile/MIDletLoader.java
+@@ -105,7 +105,7 @@ public class MIDletLoader extends URLClassLoader
+ 
+ 		try
+ 		{
+-			mainClass = loadClass(className, true);
++			mainClass = Class.forName(className, true, this);
+ 
+ 			Constructor constructor;
+ 			constructor = mainClass.getConstructor();
+@@ -140,7 +140,7 @@ public class MIDletLoader extends URLClassLoader
+ 						throw e;
+ 					}
+ 
+-					mainClass = loadClass(mainClass.getName(), true);
++					mainClass = Class.forName(mainClass.getName(), true, this);
+ 				}
+ 			}
+ 		}
+@@ -357,7 +357,7 @@ public class MIDletLoader extends URLClassLoader
+ 	}
+ 
+ 
+-	public Class loadClass(String name) throws ClassNotFoundException
++	protected Class findClass(String name) throws ClassNotFoundException
+ 	{
+ 		InputStream stream;
+ 		String resource;
+@@ -371,7 +371,7 @@ public class MIDletLoader extends URLClassLoader
+ 			name.startsWith("com.siemens") || name.startsWith("org.recompile")
+ 			)
+ 		{
+-			return loadClass(name, true);
++			throw new ClassNotFoundException(name);
+ 		}
+ 
+ 		try
+@@ -382,10 +382,14 @@ public class MIDletLoader extends URLClassLoader
+ 			code = instrument(stream);
+ 			return defineClass(name, code, 0, code.length);
+ 		}
++		catch (ClassNotFoundException e)
++		{
++			throw e;
++		}
+ 		catch (Exception e)
+ 		{
+ 			System.out.println("Error Adapting Class "+name);
+-			return null;
++			throw new ClassNotFoundException(name, e);
+ 		}
+ 
+ 	}
