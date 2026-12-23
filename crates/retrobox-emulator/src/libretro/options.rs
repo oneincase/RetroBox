@@ -1,6 +1,6 @@
 //! 核心选项表（GET_VARIABLE / SET_CORE_OPTIONS*）与各平台图形能力配置。
 
-use super::ffi::{CoreOptionDefinition, CoreOptionV2Definition, CoreOptionValue};
+use super::ffi::{CoreOptionDefinition, CoreOptionV2Definition, CoreOptionValue, Variable};
 use retrobox_domain::platform::PlatformProfile;
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
@@ -72,6 +72,39 @@ pub(super) fn hw_context_is_gl_profile() -> bool {
 
 /// 写入单个选项默认值并记录元数据定义；已存在的键（平台预置或用户设置）不被覆盖。
 /// 指针立即复制为拥有字符串，核心内存可能在注册后被移动。
+fn record_core_option(
+    key: &str,
+    desc: String,
+    info: String,
+    choices: Vec<(String, String)>,
+    default_str: &str,
+) {
+    let current = {
+        let mut map = options().lock().unwrap();
+        if !map.contains_key(key) {
+            if let Ok(value) = CString::new(default_str) {
+                map.insert(key.to_owned(), value);
+            }
+            default_str.to_owned()
+        } else {
+            map.get(key)
+                .map(|v| v.to_string_lossy().into_owned())
+                .unwrap_or_else(|| default_str.to_owned())
+        }
+    };
+    let mut defs = option_defs().lock().unwrap();
+    if !defs.iter().any(|d| d.key == key) {
+        defs.push(CoreOptionEntry {
+            key: key.to_owned(),
+            desc,
+            info,
+            values: choices,
+            default_value: default_str.to_owned(),
+            current_value: current,
+        });
+    }
+}
+
 unsafe fn store_single_option(
     key: *const c_char,
     desc: *const c_char,
@@ -112,30 +145,51 @@ unsafe fn store_single_option(
             choices.push((val.to_owned(), lbl.to_owned()));
         }
     }
-    let current = {
-        let mut map = options().lock().unwrap();
-        if !map.contains_key(key) {
-            if let Ok(value) = CString::new(default_str) {
-                map.insert(key.to_owned(), value);
-            }
-            default_str.to_owned()
-        } else {
-            map.get(key)
-                .map(|v| v.to_string_lossy().into_owned())
-                .unwrap_or_else(|| default_str.to_owned())
-        }
+    record_core_option(key, desc_str, info_str, choices, default_str);
+}
+
+pub(super) fn parse_v0_variable_spec(
+    key: &str,
+    spec: &str,
+) -> Option<(String, Vec<(String, String)>, String)> {
+    let (desc_raw, rest) = spec.split_once(';')?;
+    let choices: Vec<(String, String)> = rest
+        .trim()
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| (s.to_owned(), s.to_owned()))
+        .collect();
+    let default_str = choices.first()?.0.clone();
+    let desc = match desc_raw.trim() {
+        "" => key.to_owned(),
+        d => d.to_owned(),
     };
-    let mut defs = option_defs().lock().unwrap();
-    if !defs.iter().any(|d| d.key == key) {
-        defs.push(CoreOptionEntry {
-            key: key.to_owned(),
-            desc: desc_str,
-            info: info_str,
-            values: choices,
-            default_value: default_str.to_owned(),
-            current_value: current,
-        });
+    Some((desc, choices, default_str))
+}
+
+/// 遍历旧版 V0 `retro_variable` 选项数组（`SET_VARIABLES = 16`），解析
+/// `"描述; 选项1|选项2|..."` 写入默认值与元数据（Citra 等核心使用该版本）。
+pub(super) unsafe fn store_v0_variables(mut vars: *const Variable) -> bool {
+    loop {
+        let key_ptr = (*vars).key;
+        if key_ptr.is_null() {
+            break;
+        }
+        let val_ptr = (*vars).value;
+        if !val_ptr.is_null() {
+            if let (Ok(key), Ok(spec)) = (
+                CStr::from_ptr(key_ptr).to_str(),
+                CStr::from_ptr(val_ptr).to_str(),
+            ) {
+                if let Some((desc, choices, default_str)) = parse_v0_variable_spec(key, spec) {
+                    record_core_option(key, desc, String::new(), choices, &default_str);
+                }
+            }
+        }
+        vars = vars.add(1);
     }
+    true
 }
 
 /// 遍历 V2 选项定义数组（以 NULL key 结束），存下默认值与元数据。
@@ -430,8 +484,15 @@ pub(super) fn seed_core_options(profile: &PlatformProfile) {
     HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
     FORCE_VULKAN_3DS.store(false, std::sync::atomic::Ordering::Relaxed);
     if profile.id == "3ds" {
-        if let Ok(value) = CString::new("disabled") {
-            map.insert("citra_use_hw_shaders".to_owned(), value);
+        for (key, value) in [
+            ("citra_use_hw_shaders", "disabled"),
+            // Citra 磁盘 Vulkan pipeline cache 在 load_rom 阶段同步编译全部
+            // 缓存管线，会把 MoltenVK 启动拖到 12-20+ 秒；默认关闭以避免启动冻结。
+            ("citra_use_hw_shader_cache", "disabled"),
+        ] {
+            if let Ok(value) = CString::new(value) {
+                map.insert(key.to_owned(), value);
+            }
         }
         if three_ds_vulkan_requested() {
             // 3DS 实验路径：加载前显式把 Citra 的图形 API 固定为 Vulkan（运行中

@@ -1,5 +1,18 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.99 3DS 启动着色器缓存卡顿根治与大体积存档 IPC 超时放宽（2026-12-24）
+
+- **Citra V0 环境变量与磁盘 Pipeline Cache 启动冻结修复（[`ffi.rs`](../crates/retrobox-emulator/src/libretro/ffi.rs) / [`env.rs`](../crates/retrobox-emulator/src/libretro/env.rs) / [`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs)）**：
+  - 实机采样 `PID 70445` 与 `3ds` worker 发现：`citra_libretro.dylib` 使用旧版 `RETRO_ENVIRONMENT_SET_VARIABLES`（16）声明选项，此前 `env.rs` 未处理该命令，导致 `citra_use_hw_shader_cache` 等变量获取失败并回落默认 `enabled`。启动时 Citra 在 `Vulkan::PipelineCache::LoadDiskCache()` 同步调用 `vkCreatePipelineCache` 编译 `7.89 MB` 磁盘缓存（耗时 `11.5–20+s`），直接阻塞 `UiIo` / `busy` 锁定界面并触发 `Remote::start` 超时回收。
+  - 在 [`env.rs`](../crates/retrobox-emulator/src/libretro/env.rs) / [`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs) 实现 `ENV_SET_VARIABLES`（`store_v0_variables` 解析 `"描述; 选项1|选项2"` 并复用共享 `record_core_option` 保留预置选项），并在 `seed_core_options` 对 `3ds` 预置 `citra_use_hw_shader_cache = disabled`。
+  - 使用完整 `RetroBox.app` worker 实测真实 3DS 游戏《死或生 多重维度》（`.cci`）+ `15 MB` 自动存档：握手从 `11.5–20+s` 降为 `0.43–1.90s`，`LOAD` 15MB 即时存档 `0.21s`，`SAVE` `1.25s`，退出 `_exit` `0.039s`。
+- **Dreamcast 大体积即时存档传输保护（[`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：
+  - 实测 Dreamcast《破茧先锋》即时存档达 `30.3 MB`、`SAVE` 耗时 `7.46s`（退场 `_exit` `0.005s`）；将 `boot` 快照过滤空数组，并将 `Remote::save` / `Remote::restore` 的阻塞读超时通过共享 `with_transfer_timeout` 放宽至 `30s`（结束后恢复每帧 `10s`），防止大体积存档在 10s 阈值处误超时中断。
+- 验证：
+  - `python3 prototype/scripts/check-docs.py`：0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 cargo test --workspace --quiet`：**149 通过 / 0 失败 / 38 忽略**（新增 `set_variables_v0_registers_defaults_and_preserves_3ds_seeds`；保留全部 38 项 `ignored` 测试）。
+
 ## v0.5.98 3DS / Dreamcast 独立核心进程隔离、退出防卡死与单一 MoltenVK 路径（2026-12-24）
 
 - **3DS 纳入 `--retrobox-core-worker` 独立子进程隔离（[`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：

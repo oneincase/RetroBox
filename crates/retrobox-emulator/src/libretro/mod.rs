@@ -496,4 +496,75 @@ mod frontend_tests {
         assert!(frame.duped);
         let _ = HW_RENDER.lock().unwrap().take();
     }
+
+    #[test]
+    fn set_variables_v0_registers_defaults_and_preserves_3ds_seeds() {
+        let _guard = globals_guard();
+        let profile = platforms::profile_for("3ds").unwrap();
+        seed_core_options(profile);
+
+        let k_cache = std::ffi::CString::new("citra_use_hw_shader_cache").unwrap();
+        let v_cache =
+            std::ffi::CString::new("Save hardware shader cache to disk; enabled|disabled").unwrap();
+        let k_layout = std::ffi::CString::new("citra_layout_option").unwrap();
+        let v_layout = std::ffi::CString::new(
+            "Screen layout positioning; Default Top-Bottom Screen|Side by Side",
+        )
+        .unwrap();
+        let vars = [
+            super::ffi::Variable {
+                key: k_cache.as_ptr(),
+                value: v_cache.as_ptr(),
+            },
+            super::ffi::Variable {
+                key: k_layout.as_ptr(),
+                value: v_layout.as_ptr(),
+            },
+            super::ffi::Variable {
+                key: std::ptr::null(),
+                value: std::ptr::null(),
+            },
+        ];
+        assert!(unsafe {
+            environment(super::ffi::ENV_SET_VARIABLES, vars.as_ptr().cast_mut().cast())
+        });
+
+        let snapshot = core_options_snapshot()
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        assert_eq!(
+            snapshot.get("citra_use_hw_shaders"),
+            Some(&"disabled".to_owned())
+        );
+        assert_eq!(
+            snapshot.get("citra_use_hw_shader_cache"),
+            Some(&"disabled".to_owned())
+        );
+        assert_eq!(
+            snapshot.get("citra_layout_option"),
+            Some(&"Default Top-Bottom Screen".to_owned())
+        );
+
+        let mut query = super::ffi::Variable {
+            key: k_cache.as_ptr(),
+            value: std::ptr::null(),
+        };
+        assert!(unsafe {
+            environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(query).cast())
+        });
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(query.value) }
+                .to_str()
+                .unwrap(),
+            "disabled"
+        );
+
+        let entries = core_option_entries();
+        let cache_entry = entries
+            .iter()
+            .find(|e| e.key == "citra_use_hw_shader_cache")
+            .expect("v0 variable recorded in option defs");
+        assert_eq!(cache_entry.current_value, "disabled");
+        assert_eq!(cache_entry.values.len(), 2);
+    }
 }

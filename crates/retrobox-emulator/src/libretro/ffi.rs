@@ -10,6 +10,7 @@ pub(super) const ENV_GET_SAVE_DIRECTORY: u32 = 31;
 pub(super) const PIXEL_XRGB8888: u32 = 1;
 pub(super) const PIXEL_RGB565: u32 = 2;
 pub(super) const ENV_GET_VARIABLE: u32 = 15;
+pub(super) const ENV_SET_VARIABLES: u32 = 16;
 pub(super) const DEVICE_POINTER: u32 = 6;
 pub(super) const DEVICE_ANALOG: u32 = 5;
 pub(super) const DEVICE_ID_JOYPAD_MASK: u32 = 256;

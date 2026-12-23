@@ -171,10 +171,21 @@ impl Remote {
     pub fn start(_: &Path, _: &Path, _: &Path, _: &str) -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    fn with_transfer_timeout<T>(
+        stream: &mut Stream,
+        op: impl FnOnce(&mut Stream) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+        let res = op(stream);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        res
+    }
     pub fn save(&self) -> io::Result<Vec<u8>> {
         let mut stream = self.channel.lock().unwrap();
-        stream.write_all(&[SAVE])?;
-        let bytes = receive(&mut *stream, LIMIT)?;
+        let bytes = Self::with_transfer_timeout(&mut stream, |s| {
+            s.write_all(&[SAVE])?;
+            receive(&mut *s, LIMIT)
+        })?;
         if bytes.is_empty() {
             return Err(invalid());
         }
@@ -182,18 +193,21 @@ impl Remote {
     }
     pub fn restore(&self, state: Option<&[u8]>) -> io::Result<()> {
         let mut stream = self.channel.lock().unwrap();
-        if let Some(data) = state {
-            if data.is_empty() || data.len() > LIMIT {
-                return Err(invalid());
+        let result = Self::with_transfer_timeout(&mut stream, |s| {
+            if let Some(data) = state {
+                if data.is_empty() || data.len() > LIMIT {
+                    return Err(invalid());
+                }
+                s.write_all(&[LOAD])?;
+                send(&mut *s, data)?;
+            } else {
+                s.write_all(&[RESET])?;
             }
-            stream.write_all(&[LOAD])?;
-            send(&mut *stream, data)?;
-        } else {
-            stream.write_all(&[RESET])?;
-        }
-        let mut result = [0];
-        stream.read_exact(&mut result)?;
-        if result[0] != 1 {
+            let mut result = [0];
+            s.read_exact(&mut result)?;
+            Ok(result[0])
+        })?;
+        if result != 1 {
             return Err(invalid());
         }
         Ok(())
@@ -291,7 +305,9 @@ pub fn worker() -> io::Result<()> {
     }
     let supports_save = unsafe { core.supports_save_state() };
     let boot = if supports_save {
-        unsafe { core.serialize_state() }.ok()
+        unsafe { core.serialize_state() }
+            .ok()
+            .filter(|bytes| !bytes.is_empty())
     } else {
         None
     };

@@ -14,12 +14,12 @@ use super::ffi::{
     ENV_SET_CORE_OPTIONS_V2, ENV_SET_CORE_OPTIONS_V2_INTL, ENV_SET_DISK_CONTROL_EXT_INTERFACE,
     ENV_SET_DISK_CONTROL_INTERFACE, ENV_SET_HW_RENDER,
     ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, ENV_SET_PIXEL_FORMAT, ENV_SET_ROTATION,
-    PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2,
-    RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
+    ENV_SET_VARIABLES, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL,
+    RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
 };
 use super::options::{
-    hw_context_is_gl_profile, options, store_v1_option_defaults, store_v2_option_defaults,
-    CORE_OPTIONS_DIRTY, FORCE_VULKAN_3DS, HW_RENDER_ALLOWED,
+    hw_context_is_gl_profile, options, store_v0_variables, store_v1_option_defaults,
+    store_v2_option_defaults, CORE_OPTIONS_DIRTY, FORCE_VULKAN_3DS, HW_RENDER_ALLOWED,
 };
 use super::vfs::{retro_vfs_interface_info, RetroVfsInterface, ENV_GET_VFS_INTERFACE, VFS_INTERFACE};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -99,6 +99,9 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
         }
         ENV_SET_CORE_OPTIONS if !data.is_null() => unsafe {
             store_v1_option_defaults(data.cast::<CoreOptionDefinition>())
+        },
+        ENV_SET_VARIABLES if !data.is_null() => unsafe {
+            store_v0_variables(data.cast::<Variable>())
         },
         // 记录核心请求的显示旋转（街机竖屏游戏必需）；显示层负责转正画面
         ENV_SET_ROTATION if !data.is_null() => {
