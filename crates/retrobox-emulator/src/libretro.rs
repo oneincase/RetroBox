@@ -624,7 +624,13 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
             true
         }
         // 选项变更通过 dirty 标志通知核心，避免在 UI 线程直接调用核心。
-        ENV_GET_VARIABLE_UPDATE => CORE_OPTIONS_DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel),
+        // libretro.h §GET_VARIABLE_UPDATE: return support, write the change bit
+        // through bool*. Never consume pending changes on an invalid query.
+        ENV_GET_VARIABLE_UPDATE if !data.is_null() => {
+            let changed = CORE_OPTIONS_DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel);
+            data.cast::<bool>().write(changed);
+            true
+        }
         ENV_SET_PIXEL_FORMAT => {
             if data.is_null() {
                 return false;
@@ -1609,7 +1615,7 @@ mod frontend_tests {
         assert!(unsafe { environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(var).cast()) });
         assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"1440x816");
         assert!(set_internal_resolution("psp", 6).unwrap());
-        assert!(unsafe { environment(ENV_GET_VARIABLE_UPDATE, std::ptr::null_mut()) });
+        assert!(poll_variable_update());
         let mut var = Variable { key: c"ppsspp_internal_resolution".as_ptr(), value: std::ptr::null() };
         assert!(unsafe { environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(var).cast()) });
         assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"2880x1632");
@@ -1631,7 +1637,7 @@ mod frontend_tests {
         assert_eq!(internal_resolution_capability("pce").unwrap().values, &["auto", "lores", "hires"]);
         assert_eq!(internal_resolution_capability("arcade").unwrap().values[2], "1024x768");
         // set_internal_resolution 会置 CORE_OPTIONS_DIRTY；清掉以免影响下一个测试。
-        let _ = unsafe { environment(ENV_GET_VARIABLE_UPDATE, std::ptr::null_mut()) };
+        assert!(poll_variable_update());
     }
 
     #[test]
@@ -1668,25 +1674,32 @@ mod frontend_tests {
             assert_eq!(internal_resolution_option(platform), None, "{platform}");
         }
         // 清掉 set_core_option 留下的 dirty 标志（其他测试依赖其为 false 的初值）
-        assert!(unsafe { environment(ENV_GET_VARIABLE_UPDATE, std::ptr::null_mut()) });
+        assert!(poll_variable_update());
+    }
+
+    fn poll_variable_update() -> bool {
+        let mut changed = false;
+        assert!(unsafe {
+            environment(ENV_GET_VARIABLE_UPDATE, std::ptr::addr_of_mut!(changed).cast())
+        });
+        changed
     }
 
     #[test]
-    fn env_never_writes_core_pointers_for_dupe_and_update() {
+    fn env_reports_dupe_and_writes_update_flag_once() {
         let _guard = globals_guard();
-        // 允许复制：回写 true（Gambatte 等核心视为硬性要求）
         let mut dupe = false;
         assert!(unsafe { environment(ENV_GET_CAN_DUPE, std::ptr::addr_of_mut!(dupe).cast()) });
         assert!(dupe);
-        // 选项更新：返回 false 且绝不回写指针
-        let mut update = true;
-        assert!(!unsafe {
-            environment(
-                ENV_GET_VARIABLE_UPDATE,
-                std::ptr::addr_of_mut!(update).cast(),
-            )
+
+        set_core_option("retrobox_test_option", "enabled").unwrap();
+        assert!(!unsafe { environment(ENV_GET_VARIABLE_UPDATE, std::ptr::null_mut()) });
+        assert!(poll_variable_update());
+        let mut changed = true;
+        assert!(unsafe {
+            environment(ENV_GET_VARIABLE_UPDATE, std::ptr::addr_of_mut!(changed).cast())
         });
-        assert!(update, "callback must not write the caller's pointer");
+        assert!(!changed);
     }
 
     #[test]
