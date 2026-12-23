@@ -1,3 +1,5 @@
+#![deny(warnings)]
+
 //! RetroBox 模拟器运行时：libretro ABI 适配、核心生命周期、后台模拟
 //! 线程（有界 frame queue）与独立核心子进程（NDS 换卡）。
 //!

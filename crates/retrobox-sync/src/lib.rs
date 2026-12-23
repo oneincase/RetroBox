@@ -1,3 +1,5 @@
+#![deny(warnings)]
+
 //! RetroBox 存档同步：端到端加密（EnvelopeKey）、同步引擎与冲突处理、
 //! WebDAV / 本地文件夹 provider、局域网配对码（SPAKE2）。
 //!

@@ -1,3 +1,5 @@
+#![deny(warnings)]
+
 mod bindings;
 mod cover_cache;
 mod graphics;

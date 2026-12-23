@@ -1,3 +1,5 @@
+#![deny(warnings)]
+
 //! 存档管理服务：槽位策略、存在性统计、读档兼容性校验与本地持久化。
 
 pub mod manager;

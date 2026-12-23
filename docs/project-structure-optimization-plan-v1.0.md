@@ -152,11 +152,12 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
   3. 同步更新 `platforms/macos/Info.plist`、`prototype/scripts/{build-macos,run-macos,test-macos,verify-macos-rom,verify-macos-nds}.sh`、`README.md`、`AGENTS.md`、`platforms/macos/README.md` 与 `prototype/*.md`。
 - **验收**：`CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh` 全流程通过（`cargo check` 0 警告、`cargo test` 133 通过 / 0 失败 / 38 忽略、`target/RetroBox.app` release 构建与 `plutil -lint` 均通过）。
 
-### Phase 6：工程质量门禁固化
+### Phase 6：工程质量门禁固化（已完成 — v0.5.95）
 
-- **改动**：
-  1. 逐步为无警告 crate 在 `lib.rs` / CI 启用 `#![deny(warnings)]`（或 `cargo clippy --workspace --all-targets -- -D warnings`）。
-  2. 增加轻量链接检查脚本（校验 `docs/` 与 `README.md`、`AGENTS.md` 中的相对路径存在性），防止引用漂移复发。
+- **已完成改动**：
+  1. 在全部 9 个 workspace crate 根（`lib.rs` 与 `retrobox-app/src/main.rs`）启用 `#![deny(warnings)]`，并在 `prototype/scripts/test-macos.sh` 固化 `RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`。
+  2. 新增 `prototype/scripts/check-docs.py` 校验 `docs/`、`README.md`、`AGENTS.md`、`prototype/*.md` 与 `platforms/**/*.md` 相对路径链接及图片存在性，并串联进 `test-macos.sh`。
+- **验收**：`check-docs.py` 19 份文档 0 断链；`CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh` 全流程通过（`cargo check` 0 警告、`cargo test` 133 通过 / 0 失败 / 38 忽略、`RetroBox.app` release 构建 OK）。
 
 ---
 

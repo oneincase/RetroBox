@@ -1,3 +1,5 @@
+#![deny(warnings)]
+
 //! RetroBox 游戏库服务：本地游戏目录扫描、SHA-256 索引、TSV 目录持久化、
 //! 在线元数据队列与自动封面（No-Intro DAT / MAME XML 哈希匹配）。
 //!

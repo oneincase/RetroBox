@@ -1,3 +1,5 @@
+#![deny(warnings)]
+
 //! RetroBox 画面管线：libretro Vulkan ABI 结构与协商上下文、帧格式转换、
 //! 统一 Vulkan 前端生命周期、平台 Vulkan loader 探测。
 //!

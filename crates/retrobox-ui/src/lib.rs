@@ -1,3 +1,5 @@
+#![deny(warnings)]
+
 //! RetroBox Slint UI：页面、组件与生成的类型（AppWindow / 全局单例）。
 //!
 //! 目录结构（Phase 2 拆分完成）：`ui/app.slint` 保留 `AppWindow` 契约、

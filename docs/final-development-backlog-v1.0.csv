@@ -1,5 +1,5 @@
 ID,优先级,任务,负责人,依赖,工期,交付物,验收标准
-ARC-001,P0,建立 Cargo workspace 和模块边界,"TL, BE",无,2 天,工作区、crate 清单、README 已完成（workspace 根配置、retrobox-domain/retrobox-app 骨架、prototype shim 复用，详见 kickoff-status v0.5.15）,`cargo check --workspace` 通过，模块依赖无循环
+ARC-001,P0,建立 Cargo workspace 和模块边界,"TL, BE",无,2 天,工作区、crate 清单、README 已完成（9 个 workspace crate 收口、retrobox-save 与 retrobox-app 桌面入口已落位、deny(warnings) 与 check-docs.py 门禁启用，详见 kickoff-status v0.5.95）,`cargo check --workspace` 通过，模块依赖无循环
 ARC-002,P0,定义 EmulatorCore trait 和版本策略,"TL, BE",ARC-001,3 天,Rust 接口、版本说明、示例实现,Libretro 和原生核心均能实现接口，接口有版本兼容规则
 ARC-003,P0,定义 VideoSurface、AudioSink、InputBackend 接口,"TL, GFX, AUDIO",ARC-001,4 天,平台抽象接口,桌面和移动端均可提供实现，接口不依赖具体 UI 框架
 ARC-004,P0,建立核心许可证和分发清单,"LEGAL, TL",无,4 天,`core-manifest`、许可证记录,每个候选核心有许可证、来源、修改和分发结论

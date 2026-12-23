@@ -1,3 +1,5 @@
+#![deny(warnings)]
+
 //! RetroBox 平台适配层：凭据存储（系统钥匙串/Keystore）、BIOS 文件巡检，
 //! 以及后续的音频、输入、窗口等平台实现。
 //!

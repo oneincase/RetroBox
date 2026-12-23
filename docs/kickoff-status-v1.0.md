@@ -1,5 +1,26 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.95 结构优化 Phase 6：工程质量门禁固化（2026-12-24）
+
+- 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)
+  Phase 6 完成全工作区质量门禁与文档一致性守卫：
+  - **严格无警告门禁**：在全部 9 个 workspace crate 根（`crates/retrobox-{domain,library,save,sync,platform,video,emulator,ui,app}/src/lib.rs`
+    与 `crates/retrobox-app/src/main.rs`）启用 `#![deny(warnings)]`；CI/冒烟脚本
+    `prototype/scripts/test-macos.sh` 固化 `RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`。
+  - **文档相对链接校验器**：新增
+    [`prototype/scripts/check-docs.py`](../prototype/scripts/check-docs.py)（跳过 fenced code
+    block，校验 `README.md`、`AGENTS.md`、`docs/*.md`、`prototype/*.md` 与
+    `platforms/**/*.md` 中全部 Markdown 链接及图片相对路径存在性），并接入
+    `prototype/scripts/test-macos.sh` 前置执行。
+  - **收尾同步文档**：更新 `docs/project-structure-optimization-plan-v1.0.md`（Phase 0–6 全部收口）、`docs/final-development-plan-v1.0.md` §7 与 `docs/final-development-backlog-v1.0.{md,csv}` (`ARC-001`)。
+- 验证：
+  - `python3 prototype/scripts/check-docs.py`：19 份 Markdown 文档 0 断链。
+  - `bash -n prototype/scripts/*.sh`、`python3 -m py_compile prototype/scripts/*.py` 通过。
+  - `CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh`：
+    `RUSTFLAGS="-D warnings" cargo check --workspace --all-targets` 0 警告、
+    `cargo test --workspace --quiet` 133 通过 / 0 失败 / 38 忽略、
+    `release RetroBox.app` 构建与 `Info.plist` 校验全部通过（`macOS smoke test passed`）。
+
 ## v0.5.94 结构优化 Phase 5：桌面入口迁入 crates/retrobox-app 与打包切换（2026-12-24）
 
 - 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)
