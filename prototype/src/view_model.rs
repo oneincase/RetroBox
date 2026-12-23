@@ -96,4 +96,56 @@ mod tests {
         assert_eq!(grid_window_start(522, 0), 0);
         assert_eq!(grid_window_start(522, 100), 98);
     }
+
+    #[test]
+    fn recent_save_counts_detects_slots_via_boxed_engine() {
+        let root = std::env::temp_dir().join(format!(
+            "retrobox-vm-test-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let provider: Box<dyn SyncProvider + Send + Sync> =
+            Box::new(LocalFolderProvider::new(&root).unwrap());
+        let engine = Arc::new(Mutex::new(SyncEngine::new(provider)));
+        engine
+            .lock()
+            .unwrap()
+            .save_local(&SaveArtifact::new("g1", "nes", "fceumm", 0, vec![1]))
+            .unwrap();
+        engine
+            .lock()
+            .unwrap()
+            .save_local(&SaveArtifact::new("g1", "nes", "fceumm", AUTO_SLOT, vec![2]))
+            .unwrap();
+        let entries = vec![
+            library::GameEntry {
+                id: "g1".into(),
+                title: "Game 1".into(),
+                platform: "nes".into(),
+                path: std::path::PathBuf::from("g1.nes"),
+                sha256: "0000".into(),
+                size: 0,
+                modified_at: 0,
+                cover_path: None,
+                favorite: false,
+                last_played_at: 10,
+            },
+            library::GameEntry {
+                id: "g2".into(),
+                title: "Game 2".into(),
+                platform: "nes".into(),
+                path: std::path::PathBuf::from("g2.nes"),
+                sha256: "0000".into(),
+                size: 0,
+                modified_at: 0,
+                cover_path: None,
+                favorite: false,
+                last_played_at: 5,
+            },
+        ];
+        let counts = recent_save_counts(&engine, &entries);
+        assert_eq!(counts.get("g1"), Some(&(2, true)));
+        assert_eq!(counts.get("g2"), Some(&(0, false)));
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

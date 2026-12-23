@@ -61,7 +61,7 @@ pub trait SyncProvider {
     fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError>;
     /// 轻量存在性探测（只 stat 文件，不读内容/不校验哈希）。
     /// 用于列表页的存档计数展示，避免每次搜索都读+哈希全部存档。
-    fn has_local(&self, game_id: &str, slot: u32) -> bool {
+    fn has_local(&self, _game_id: &str, _slot: u32) -> bool {
         false
     }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError>;
@@ -153,7 +153,7 @@ impl SyncProvider for LocalFolderProvider {
         let stem = Self::stem(game_id, slot);
         let dir = self.local_dir();
         dir.join(format!("{stem}.sav")).exists()
-            || dir.join(format!("{stem}.meta")).exists()
+            && dir.join(format!("{stem}.meta")).exists()
     }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         self.read_from(self.remote_dir(), game_id, slot)
@@ -352,6 +352,9 @@ impl SyncProvider for WebDavProvider {
     fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         self.local.read_local(game_id, slot)
     }
+    fn has_local(&self, game_id: &str, slot: u32) -> bool {
+        self.local.has_local(game_id, slot)
+    }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         self.read_remote_http(game_id, slot)
     }
@@ -369,6 +372,9 @@ impl SyncProvider for WebDavProvider {
 impl<T: SyncProvider + ?Sized> SyncProvider for Box<T> {
     fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         (**self).read_local(game_id, slot)
+    }
+    fn has_local(&self, game_id: &str, slot: u32) -> bool {
+        (**self).has_local(game_id, slot)
     }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         (**self).read_remote(game_id, slot)
@@ -624,6 +630,30 @@ mod tests {
             SyncStatus::Synced
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn has_local_forwards_through_boxed_provider_and_requires_sav_and_meta() {
+        let root = temp_root();
+        let provider: Box<dyn SyncProvider + Send + Sync> =
+            Box::new(LocalFolderProvider::new(&root).unwrap());
+        let engine = SyncEngine::new(provider);
+        assert!(!engine.has_local("nds-test", 0));
+
+        // 只有孤立 .sav（缺少 .meta）时 read_local 会失败，has_local 同样不应误判为存在。
+        fs::write(root.join("local/nds-test_slot2.sav"), [1]).unwrap();
+        assert!(!engine.has_local("nds-test", 2));
+
+        engine
+            .save_local(&SaveArtifact::new("nds-test", "nds", "core", 0, vec![1]))
+            .unwrap();
+        engine
+            .save_local(&SaveArtifact::new("nds-test", "nds", "core", 99, vec![2]))
+            .unwrap();
+        assert!(engine.has_local("nds-test", 0));
+        assert!(engine.has_local("nds-test", 99));
+        assert!(!engine.has_local("nds-test", 1));
+        let _ = fs::remove_dir_all(root);
     }
 }
 

@@ -1,5 +1,19 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.85 代码审阅修复：has_local 转发补齐（2026-12-24）
+
+- 针对 v0.5.84 审阅发现的 `SyncProvider::has_local` 回归修复：
+  - `Box<T>` 与 `WebDavProvider` 补齐 `SyncProvider::has_local` 转发
+    （此前 `Engine = SyncEngine<Box<dyn SyncProvider + Send + Sync>>` 落入默认
+    `false`，导致 `recent_save_counts` 恒返回 `(0, false)`，首页存档计数与自动
+    存档角标失效）。
+  - `LocalFolderProvider::has_local` 改为 `.sav` 与 `.meta` 同时存在（`&&`）才
+    计为存在，与 `read_from` 保持一致；默认签名参数加下划线消除未使用变量警告。
+- 验证：新增 3 条单测（`retrobox-sync` 2 条：`Box<dyn SyncProvider>` 与
+  `WebDavProvider` 的 `has_local` 转发及半写入判定；`retrobox-prototype` 1 条：
+  `recent_save_counts` 经装箱引擎统计）；清理旧目录缓存后 `cargo test --workspace`
+  135 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.84 搜索支持模糊匹配 + 库查询性能优化（2026-12-24）
 
 - 用户需求：游戏数量多起来后查询/搜索会慢，要优化建议并落地；搜索要支持模糊。

@@ -134,3 +134,27 @@ fn unsafe_settings_rejected() {
         );
     }
 }
+
+#[test]
+fn webdav_has_local_forwards_without_network_through_box() {
+    let root = temp();
+    // 使用不可达本地端口：验证 has_local 仅 stat 本地文件而不发起 HTTP 请求。
+    let provider: Box<dyn SyncProvider + Send + Sync> = Box::new(
+        WebDavProvider::new(
+            &root,
+            "https://127.0.0.1:1",
+            String::new(),
+            String::new(),
+            "shared".into(),
+        )
+        .unwrap(),
+    );
+    let engine = SyncEngine::new(provider);
+    assert!(!engine.has_local("nds-test", 0));
+    engine
+        .save_local(&SaveArtifact::new("nds-test", "nds", "core", 0, vec![1]))
+        .unwrap();
+    assert!(engine.has_local("nds-test", 0));
+    assert!(!engine.has_local("nds-test", 1));
+    let _ = fs::remove_dir_all(root);
+}
