@@ -38,14 +38,11 @@ pub fn recent_save_counts(
         let mut count = 0;
         let mut has_auto = false;
         for slot in [0u32, 1, 2, AUTO_SLOT] {
-            if engine
-                .lock()
-                .unwrap()
-                .load_local(&entry.id, slot)
-                .ok()
-                .flatten()
-                .is_some()
-            {
+            // 用存在性探测（stat）而不是 load_local（读文件 + SHA-256 校验）：
+            // 每次 refresh 对 recent 8 个游戏 × 4 槽位全量读取大存档曾是
+            // 搜索/导航固定 ~265ms 成本的主要来源（2026-12-24 实测）。
+            let exists = engine.lock().unwrap().has_local(&entry.id, slot);
+            if exists {
                 count += 1;
                 has_auto |= slot == AUTO_SLOT;
             }

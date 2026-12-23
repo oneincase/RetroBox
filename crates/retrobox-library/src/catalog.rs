@@ -20,6 +20,51 @@ pub struct GameEntry {
     pub last_played_at: u64,
 }
 
+/// 子串匹配打分：从词首开始 0，其它位置 1；不匹配 None。
+pub fn substring_match_score(needle: &str, haystack: &str) -> Option<u32> {
+    haystack
+        .find(needle)
+        .map(|pos| if pos == 0 { 0 } else { 1 })
+}
+
+/// 模糊匹配：needle 的字符按顺序出现在 haystack 中（子序列）。
+/// 返回相关性分（越低越好）：0 = 从词首开始的子串；1 = 任意位置子串；
+/// 2 = 词边界开头（每个字符落在词首）；3 = 普通子序列。
+pub fn fuzzy_match_score(needle: &str, haystack: &str) -> Option<u32> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if let Some(pos) = haystack.find(needle) {
+        return Some(if pos == 0 { 0 } else { 1 });
+    }
+    // 子序列：needle 的每个字符按顺序在 haystack 中出现。
+    // 为降低噪声，要求 needle 的第一个字符必须是「词首」（标题开头，或前一
+    // 字符是空格/标点），否则 "ysiv" 会匹配到 "...Joystick..." 之类。
+    let first = needle.chars().next()?;
+    let start = haystack.char_indices().find(|(i, c)| {
+        *c == first && haystack[..*i].chars().next_back().is_none_or(|p| !p.is_alphanumeric())
+    })?;
+    let mut rest = &haystack[start.0..];
+    let mut last_end = start.0;
+    let mut all_word_start = true;
+    for c in needle.chars() {
+        let idx = rest.find(c)?;
+        let abs = start.0 + (haystack[start.0..].len() - rest.len()) + idx;
+        if !haystack[..abs].chars().next_back().is_none_or(|p| !p.is_alphanumeric()) {
+            all_word_start = false;
+        }
+        last_end = abs + c.len_utf8();
+        rest = &rest[idx + c.len_utf8()..];
+    }
+    // 匹配跨度太大（跳太多字符）视为噪声，丢弃。
+    let span = last_end - start.0;
+    if span > needle.len() * 3 + 6 {
+        return None;
+    }
+    // 每个字符都落在词首（"dead or alive" 的 d-o-a）比普通子序列更相关。
+    Some(if all_word_start { 2 } else { 3 })
+}
+
 pub struct GameLibrary {
     index_path: PathBuf,
     entries: Vec<GameEntry>,
@@ -77,31 +122,68 @@ impl GameLibrary {
         recent_first: bool,
     ) -> Vec<GameEntry> {
         let query = query.trim().to_ascii_lowercase();
-        let mut entries: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|entry| {
-                let query_match = query.split_whitespace().all(|part| {
-                    entry.title.to_ascii_lowercase().contains(part)
-                        || entry.platform.contains(part)
-                        || entry.id.contains(part)
-                });
-                query_match
-                    && platform.is_none_or(|value| value == "all" || entry.platform == value)
-                    && (!favorites_only || entry.favorite)
-            })
-            .cloned()
-            .collect();
+        let parts: Vec<&str> = query.split_whitespace().collect();
+
+        // 逐条打分（越小的 score 越相关）；未命中的条目直接排除。
+        // 模糊匹配 = 按顺序的子序列匹配（如 "ysiv" 命中 "Ys IV …"）。
+        // 两阶段：先只用「子串」匹配；如果没有任何子串命中，再放宽到子序列
+        // 模糊匹配（否则 "ysiv" 的子序列会匹配一堆无关标题，噪声太大）。
+        let collect = |fuzzy: bool| -> Vec<(u32, &GameEntry)> {
+            let mut scored: Vec<(u32, &GameEntry)> = Vec::new();
+            for entry in &self.entries {
+                if !platform.is_none_or(|value| value == "all" || entry.platform == value) {
+                    continue;
+                }
+                if favorites_only && !entry.favorite {
+                    continue;
+                }
+                let title_lower = entry.title.to_ascii_lowercase();
+                let mut total: u32 = 0;
+                let mut ok = true;
+                for part in &parts {
+                    let score = if fuzzy {
+                        fuzzy_match_score(part, &title_lower)
+                            .or_else(|| fuzzy_match_score(part, &entry.platform))
+                            .or_else(|| fuzzy_match_score(part, &entry.id))
+                    } else {
+                        substring_match_score(part, &title_lower)
+                            .or_else(|| substring_match_score(part, &entry.platform))
+                            .or_else(|| substring_match_score(part, &entry.id))
+                    };
+                    match score {
+                        Some(score) => total += score,
+                        None => { ok = false; break; }
+                    }
+                }
+                if ok {
+                    scored.push((total, entry));
+                }
+            }
+            scored
+        };
+        let mut scored = collect(false);
+        if scored.is_empty() && !parts.is_empty() {
+            scored = collect(true);
+        }
         if recent_first {
-            entries.sort_by(|a, b| {
+            // 最近游玩优先：先按 last_played_at 降序，同分再按相关度和标题。
+            scored.sort_by(|(sa, a), (sb, b)| {
                 b.last_played_at
                     .cmp(&a.last_played_at)
+                    .then_with(|| sa.cmp(sb))
                     .then_with(|| a.title.cmp(&b.title))
             });
         } else {
-            entries.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+            // 相关度优先（精确子串 → 前缀 → 子序列），同分按标题。
+            // 用小写副本作 key，避免每次比较都重新分配字符串。
+            let mut keyed: Vec<(u32, String, &GameEntry)> = scored
+                .into_iter()
+                .map(|(s, e)| (s, e.title.to_lowercase(), e))
+                .collect();
+            keyed.sort_by(|(sa, ta, _), (sb, tb, _)| sa.cmp(sb).then_with(|| ta.cmp(tb)));
+            return keyed.into_iter().map(|(_, _, e)| e.clone()).collect();
         }
-        entries
+        scored.into_iter().map(|(_, e)| e.clone()).collect()
     }
 
     pub fn toggle_favorite(&mut self, game_id: &str) -> io::Result<bool> {
@@ -553,6 +635,36 @@ fn unescape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fuzzy_subsequence_matches_when_substring_misses() {
+        assert_eq!(fuzzy_match_score("ysiv", "ys iv the dawn of ys"), Some(3));
+        assert_eq!(fuzzy_match_score("ysiv", "cabal joystick"), None); // 首字符不在词首
+        assert_eq!(fuzzy_match_score("doa", "dead or alive ++"), Some(2)); // 词首子序列
+        assert_eq!(substring_match_score("ys", "ys iv"), Some(0));
+        assert_eq!(substring_match_score("iv", "ys iv"), Some(1));
+        assert_eq!(substring_match_score("zz", "ys iv"), None);
+    }
+
+    #[test]
+    fn filter_falls_back_to_fuzzy_only_without_substring_hits() {
+        let mut lib = GameLibrary {
+            index_path: PathBuf::from("/tmp/none"),
+            entries: vec![],
+        };
+        let mk = |t: &str| GameEntry {
+            id: format!("id-{t}"), title: t.to_owned(), platform: "pce".into(),
+            path: PathBuf::from(t), sha256: String::new(), size: 0, modified_at: 0,
+            cover_path: None, favorite: false, last_played_at: 0,
+        };
+        lib.entries.push(mk("Ys IV The Dawn of Ys CN"));
+        lib.entries.push(mk("Dead Or Alive ++"));
+        lib.entries.push(mk("Cabal Joystick"));
+        assert_eq!(lib.filter("ysiv", None, false, false).len(), 1);
+        assert_eq!(lib.filter("ysiv", None, false, false)[0].title, "Ys IV The Dawn of Ys CN");
+        // 有子串命中时不出 fuzzy 噪声
+        assert_eq!(lib.filter("dead", None, false, false).len(), 1);
+    }
+
     #[test]
     fn bios_files_are_not_scanned_as_games() {
         assert!(is_bios_file(Path::new("/x/[BIOS]Super CD-ROM System (CN) (3.0_v2).pce")));

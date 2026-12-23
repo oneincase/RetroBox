@@ -194,6 +194,35 @@ fn backdrop(
     slint::SharedPixelBuffer::clone_from_slice(blurred.as_raw(), 320, 192)
 }
 
+/// backdrop 模糊缓冲缓存：按封面路径缓存（同路径只算一次）。
+/// 每次 refresh 都给 recent 6 条重算 320×192 高斯模糊曾占 ~265ms 固定成本。
+static BACKDROP_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>>,
+> = std::sync::OnceLock::new();
+fn backdrop_cache(
+) -> &'static std::sync::Mutex<
+    std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+> {
+    BACKDROP_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 带缓存的 backdrop：key 为 cover path（None 时回退到按像素缓冲特征）。
+fn backdrop_cached(
+    path: Option<&Path>,
+    cover: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    if let Some(path) = path {
+        let key = path.to_string_lossy().into_owned();
+        if let Some(hit) = backdrop_cache().lock().unwrap().get(&key) {
+            return hit.clone();
+        }
+        let result = backdrop(cover);
+        backdrop_cache().lock().unwrap().insert(key, result.clone());
+        return result;
+    }
+    backdrop(cover)
+}
+
 /// 解码封面并在后台线程缩放到 320 宽，带全局缓存（同路径只解码一次）。
 fn decode_cover_buffer(path: Option<&Path>) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
     let path = path?;
@@ -256,7 +285,14 @@ fn refresh_library(
                 .into_iter()
                 .take(6)
                 .collect::<Vec<_>>();
-            let all = library_guard.entries().to_vec();
+            // 平台计数直接借用 entries，不再 clone 整表（键用 owned 便于 drop）。
+            let counts: std::collections::HashMap<String, i32> = {
+                let mut m = std::collections::HashMap::new();
+                for e in library_guard.entries() {
+                    *m.entry(e.platform.clone()).or_insert(0) += 1;
+                }
+                m
+            };
             drop(library_guard);
             let save_counts = recent_save_counts(&engine, &recent);
             let to_row = |entry: &library::GameEntry| {
@@ -299,14 +335,17 @@ fn refresh_library(
                 .iter()
                 .map(|e| {
                     let mut row = to_row(e);
-                    row.backdrop = row.buffer.as_ref().map(backdrop);
+                    row.backdrop = row
+                        .buffer
+                        .as_ref()
+                        .map(|b| backdrop_cached(e.cover_path.as_deref(), b));
                     row
                 })
                 .collect();
             let cards: Vec<PlatformCard> = platforms::PROFILES
                 .iter()
                 .filter_map(|profile| {
-                    let count = all.iter().filter(|e| e.platform == profile.id).count() as i32;
+                    let count = counts.get(profile.id).copied().unwrap_or(0);
                     (count > 0).then(|| PlatformCard {
                         id: profile.id.into(),
                         label: profile.display_name.into(),

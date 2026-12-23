@@ -1,5 +1,29 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.84 搜索支持模糊匹配 + 库查询性能优化（2026-12-24）
+
+- 用户需求：游戏数量多起来后查询/搜索会慢，要优化建议并落地；搜索要支持模糊。
+- 实测基线（766 条）：`filter` 本身 <1ms（release）；refresh 的 **~265ms 固定
+  成本来自 `recent_save_counts`**——每次刷新对 recent 8 个游戏 × 4 槽位做
+  `load_local`（读整个 .sav + SHA-256 校验），搜索每个词都重算。
+- 修复：
+  - **模糊搜索**（`catalog.rs`）：`filter` 改两阶段——先只用子串匹配（评分：
+    词首 0 / 其它 1）；若无任何子串命中，放宽到「子序列模糊匹配」（评分：
+    词首子序列 2，普通 3；要求首字符在词首、且匹配跨度 ≤ len×3+6 降噪）。
+    排序按相关度（score 升序）再按标题。新增 `fuzzy_match_score` /
+    `substring_match_score`。效果实测：`ysiv` → Ys IV 两条；`doa` →
+    "Dead Or Alive ++" 排第一；`supermario` → 4 条 Mario。
+  - **性能**：
+    - `SyncProvider` 新增 `has_local`（默认 false；LocalFolderProvider 覆盖为
+      stat 文件存在性），`SyncEngine::has_local` 直通；
+      `recent_save_counts` 改用 `has_local`（不读存档/不算哈希）。
+    - `refresh_library`：平台卡片计数不再 `entries().to_vec()` clone 整表，
+      改单遍 HashMap 计数；排序相关度分支预先算小写 key（不再每次比较分配）。
+    - backdrop 加路径缓存（实测 backdrop 仅 1.5-2.4ms，非瓶颈，缓存保留）。
+- 数据：766 条。filter 冷热均 <200µs；冷启动 refresh 735→468ms（-267ms，
+  即去掉 32 次存档读+哈希），搜索不再重复该成本。
+- 验证：`cargo test` 132 通过 / 0 失败 / 38 忽略（新增 fuzzy 2 测）。
+
 ## v0.5.83 PCE 扫描修正：BIOS 不再当游戏 + 重复 cue 保留干净名（2026-12-24）
 
 - 用户反馈「pce 扫描不对」：PCE 列表 4 条里有 2 条是 BIOS

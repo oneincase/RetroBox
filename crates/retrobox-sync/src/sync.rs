@@ -59,6 +59,11 @@ impl std::error::Error for SyncError {}
 
 pub trait SyncProvider {
     fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError>;
+    /// 轻量存在性探测（只 stat 文件，不读内容/不校验哈希）。
+    /// 用于列表页的存档计数展示，避免每次搜索都读+哈希全部存档。
+    fn has_local(&self, game_id: &str, slot: u32) -> bool {
+        false
+    }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError>;
     fn write_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError>;
     fn write_remote(&self, artifact: &SaveArtifact) -> Result<(), SyncError>;
@@ -143,6 +148,12 @@ impl LocalFolderProvider {
 impl SyncProvider for LocalFolderProvider {
     fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         self.read_from(self.local_dir(), game_id, slot)
+    }
+    fn has_local(&self, game_id: &str, slot: u32) -> bool {
+        let stem = Self::stem(game_id, slot);
+        let dir = self.local_dir();
+        dir.join(format!("{stem}.sav")).exists()
+            || dir.join(format!("{stem}.meta")).exists()
     }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         self.read_from(self.remote_dir(), game_id, slot)
@@ -431,6 +442,10 @@ impl<P: SyncProvider> SyncEngine<P> {
 
     pub fn load_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         self.provider.read_local(game_id, slot)
+    }
+    /// 轻量存在性探测（不读内容）。列表计数展示用。
+    pub fn has_local(&self, game_id: &str, slot: u32) -> bool {
+        self.provider.has_local(game_id, slot)
     }
     pub fn sync(
         &self,
