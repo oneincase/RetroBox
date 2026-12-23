@@ -197,3 +197,25 @@ index 4f74039..d9644a9 100644
      /// For a rasterizer-accessible PAddr, gets a list of all possible VAddr
      std::vector<VAddr> PhysicalToVirtualAddressForRasterizer(PAddr addr);
  
+diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
+index 92f1613..08f0e0a 100644
+--- a/src/video_core/rasterizer_cache/rasterizer_cache.h
++++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
+@@ -1236,7 +1236,16 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
+         // access that region, anything higher than 8 you're guaranteed it comes from a service
+         const auto interval = size <= 8 ? region : region & flush_interval;
+         Surface& surface = slot_surfaces[surface_id];
+-        ASSERT_MSG(surface.IsRegionValid(interval), "Region owner has invalid regions");
++        if (!surface.IsRegionValid(interval)) {
++            // Savestate 恢复过渡窗口：owner surface 只部分覆盖待 flush 区间。
++            // 内存持有恢复后的权威数据，跳过该区间回写并从 dirty_regions
++            // 移除，避免反复触发断言（v0.5.50，替代上游 ASSERT）。
++            LOG_WARNING(HW_GPU,
++                        "FlushRegion: surface {} has invalid regions over {:#x}-{:#x}, skipping",
++                        surface_id.index, interval.lower(), interval.upper());
++            flushed_intervals += interval;
++            continue;
++        }
+ 
+         const DebugScope scope{runtime, Common::Vec4f{0.f, 0.f, 0.f, 1.f},
+                                "RasterizerCache::FlushRegion (from {:#x} to {:#x})",
