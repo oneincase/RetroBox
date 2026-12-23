@@ -171,6 +171,7 @@ fn stage3_readback_produces_a_real_picture() {
             last = Some(frame);
         }
     }
+    eprintln!("[accept] queue: {:?}", vulkan_frontend::queue_stats());
     eprintln!("[accept] frames={got}/600 audio_samples={audio_frames}");
     assert!(got > 100, "too few readback frames: {got}/600");
     assert!(audio_frames > 0, "no audio produced in 600 frames");
@@ -248,6 +249,15 @@ fn stage4_soak_10min_stability() {
         unsafe { libretro::LibretroCore::load(path, profile) }
     });
     rt.load_rom(&rom, "psp", "accept-soak".to_string()).expect("load");
+    assert!(vulkan_frontend::vulkan_available(), "soak requires Vulkan");
+    // 可选的竞争线程，不提交 GPU 工作，在模拟线程之外占用同一队列。在启动模拟线程
+    // 前复制接口，直到 stop_sim 和核心卸载前一直有效。
+    let contend = std::env::var("RETROBOX_SOAK_CONTEND").as_deref() == Ok("1");
+    let ptr = vulkan_frontend::interface_pointer().unwrap();
+    let iface = unsafe { *ptr.cast::<vulkan_context::RetroHwRenderInterfaceVulkan>() };
+    let lock = iface.lock_queue.unwrap();
+    let unlock = iface.unlock_queue.unwrap();
+    let mut injected = 0u64;
     rt.start_sim();
 
     let total = std::time::Duration::from_secs(600);
@@ -255,10 +265,10 @@ fn stage4_soak_10min_stability() {
     let mut rendered = 0usize;
     let mut max_tick = std::time::Duration::ZERO;
     let mut tick_count = 0usize;
-    let mut audio_frames = 0usize;
     let mut last_frame_at = std::time::Instant::now();
     let mut max_gap = std::time::Duration::ZERO;
     let rss_start = rss_kb();
+    let mut first_size = None;
 
     // 模拟 UI 的 60Hz 计时器：按 deadline 排程（sleep 到下一 tick 的目标时刻），
     // 避免 sleep(16ms) 实际 ~19ms 造成的假性低帧率。
@@ -268,10 +278,17 @@ fn stage4_soak_10min_stability() {
     while start.elapsed() < total {
         let t0 = std::time::Instant::now();
         let got = rt.tick_frame().unwrap();
+        if contend && tick_count % 3 == 0 {
+            unsafe { lock(iface.handle) };
+            std::thread::sleep(std::time::Duration::from_micros(500));
+            unsafe { unlock(iface.handle) };
+            injected += 1;
+        }
         let dt = t0.elapsed();
         max_tick = max_tick.max(dt);
         tick_count += 1;
-        if got.is_some() {
+        if let Some(frame) = got {
+            first_size.get_or_insert((frame.width, frame.height));
             rendered += 1;
             let gap = last_frame_at.elapsed();
             if gap > max_gap { max_gap = gap; }
@@ -282,8 +299,10 @@ fn stage4_soak_10min_stability() {
             std::thread::sleep(next_deadline - now);
         }
         next_deadline += period;
-        if last_log.elapsed() >= std::time::Duration::from_secs(120) {
+        if last_log.elapsed() >= std::time::Duration::from_secs(60) {
             last_log = std::time::Instant::now();
+            eprintln!("[soak] size={first_size:?} queue={:?} rss={} KB max_gap={max_gap:?}",
+                      vulkan_frontend::queue_stats(), rss_kb());
             eprintln!(
                 "[soak] t={:.0}s rendered={rendered} produced={} max_tick={max_tick:?} audible={}",
                 start.elapsed().as_secs_f64(),
@@ -292,8 +311,11 @@ fn stage4_soak_10min_stability() {
             );
         }
     }
+    max_gap = max_gap.max(last_frame_at.elapsed());
     let rss_end = rss_kb();
-    audio_frames = rt.audio.audible_frames();
+    let stats = vulkan_frontend::queue_stats().expect("Vulkan frontend still installed");
+    eprintln!("[accept] size={first_size:?} queue={stats:?} injected={injected}");
+    let audio_frames = rt.audio.audible_frames();
     let produced = rt.sim.as_ref().map_or(0, |s| s.produced_frames());
     let elapsed = start.elapsed().as_secs_f64();
     eprintln!(
@@ -307,7 +329,13 @@ fn stage4_soak_10min_stability() {
     assert!(max_tick < std::time::Duration::from_millis(50), "tick blocked: {max_tick:?}");
     assert!(max_gap < std::time::Duration::from_secs(2), "frame gap too long: {max_gap:?}");
     assert!(audio_frames > 0, "no audible audio during soak");
+    assert!(stats.core_locks > injected && stats.readback_locks > 0, "missing queue traffic: {stats:?}");
+    if contend {
+        assert!(stats.readback_waits > 0, "readback never contended");
+    }
     rt.stop_sim();
+    rt.unload_game();
+    assert!(!vulkan_frontend::vulkan_available());
 }
 
 fn rss_kb() -> u64 {
@@ -363,4 +391,32 @@ fn psp_reopen_uses_saved_quality_and_actual_output_size() {
             key, Options { internal: 2, anisotropy: 3, upscale: 1, msaa: 1, ..Default::default() },
         );
     }
+}
+
+/// Verify that a negotiated core really invokes the paired queue callbacks.
+/// Run one platform per process since libretro callbacks are global.
+#[test]
+#[ignore = "needs RETROBOX_QUEUE_PLATFORM, a Vulkan libretro core, assets and a user ROM"]
+fn negotiated_core_uses_shared_queue_lock() {
+    let _g = accept_guard();
+    let platform = std::env::var("RETROBOX_QUEUE_PLATFORM").unwrap();
+    let profile = platforms::profile_for(&platform).unwrap();
+    let path = platforms::resolve_core_path(profile).unwrap();
+    let rom = std::env::var_os(profile.rom_env_var).unwrap();
+    libretro::set_system_directory(std::env::var_os("RETROBOX_BIOS_DIR").unwrap()).unwrap();
+    let mut core = unsafe { libretro::LibretroCore::load(path, profile) }.unwrap();
+    unsafe { core.load_rom(rom) }.unwrap();
+    let mut frames = 0;
+    let mut size = None;
+    for _ in 0..180 {
+        if let Some(frame) = unsafe { core.run_frame() }.0 {
+            frames += 1;
+            size = Some((frame.width, frame.height));
+        }
+    }
+    let stats = vulkan_frontend::queue_stats().expect("Vulkan backend");
+    eprintln!("[accept] {platform} frames={frames} size={size:?} queue={stats:?}");
+    unsafe { core.unload_rom() };
+    assert!(!vulkan_frontend::vulkan_available());
+    assert!(frames > 0 && stats.core_locks > 0 && stats.readback_locks > 0);
 }

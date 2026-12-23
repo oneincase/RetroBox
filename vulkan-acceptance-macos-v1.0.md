@@ -106,3 +106,30 @@ produced 35962（59.94fps）/ max_tick 1.16ms / max_gap 41.7ms / **0 Validation 
 - UI 界面主观验收（点击暂停/恢复、存档界面流程）；输入的手柄级主观验收。
 - validation 下的 10 分钟长跑（本次 validation 只跑了阶段 2-4 的短时用例，0 error）。
 - 暖 shader cache 的 validation 长跑。
+
+## 共享队列并发回归（2026-12-23）
+
+在 Apple M5 上分别检查主机线程互斥、真实 VkQueue 提交、核心接入及长时间回读。以下命令从仓库根目录运行，需先配置对应核心、用户自备游戏和 BIOS 目录。验证层测试使用系统 Vulkan loader、MoltenVK ICD 和 Khronos validation layer，长测直接加载 MoltenVK。
+
+```bash
+cargo test -p retrobox-video queue_callbacks_serialize
+RETROBOX_VULKAN_VALIDATION=1 VK_LAYER_VALIDATE_SYNC=1 RETROBOX_VULKAN_LIBRARY=/opt/homebrew/lib/libvulkan.dylib \
+  cargo test -p retrobox-video shared_queue_submission_stress -- --ignored --nocapture
+RETROBOX_QUEUE_PLATFORM=3ds RETROBOX_3DS_BACKEND=vulkan cargo test --test vulkan_acceptance negotiated_core_uses -- --ignored --nocapture
+RETROBOX_QUEUE_PLATFORM=gc cargo test --test vulkan_acceptance negotiated_core_uses -- --ignored --nocapture
+RETROBOX_PSP_BACKEND=vulkan RETROBOX_PSP_INTERNAL_RESOLUTION=8 RETROBOX_SOAK_CONTEND=1 \
+  cargo test --test vulkan_acceptance stage4_soak_10min_stability -- --ignored --nocapture
+```
+
+- 3 个核心线程与 1 个回读线程共进入临界区 8,000 次，未观察到重叠。另测回读出错后解锁，以及持锁期间发布图像。
+- 真实设备上两个线程共用同一个 VkQueue，各使用独立 fence，分别发出 2,000 次空提交。核心侧与回读侧分别等待 1,932 和 131 次。验证层未报错，出现一次无法识别 `VK_KHR_portability_subset` 的警告。
+- 另用验证层跑 PPSSPP 2× 实图回读，600 次循环取到 463 帧，960×540。没有队列线程或同步错误。设备创建时有 2 条扩展警告及 1 条 `VUID-VkDeviceCreateInfo-pNext-pNext`，涉及结构类型 1000163000。本机安装的 1.4.370 注册表将 `VK_KHR_portability_subset` 标为 disabled，MoltenVK 报告 API 1.4.357。扩展兼容性仍待复验。
+- 每个核心单独运行 180 次循环并卸载。重建的 Citra《死或生 多重维度》回读 134 帧（400×480），核心加锁 474 次、回读加锁 134 次，分别等待 19 和 36 次。Dolphin《风之杖》回读 173 帧（640×528），核心加锁 175 次、回读加锁 173 次，双方未发生等待。两者卸载后均确认前端已移除。安装到本地核心目录后复测 Citra，180 次循环回读 169 帧，回读等待 12 次。
+
+### PSP 8× 争用长测
+
+《战神 斯巴达之魂》，模拟线程运行真实核心，测试线程模拟 60 Hz 取帧，每三次 tick 通过核心接口额外持锁 500 微秒。核心侧计数包含注入的竞争，回读侧等待计数独立。最长 tick 包含主动等待时间。测试不覆盖 Slint 显示与真实输入。
+
+- 600.0 秒通过原有阈值并完成卸载。首帧 3840×2160，模拟线程产出 34,162 帧（56.94 fps），测试线程取到 32,389 帧（53.98 fps），最长 tick 33.79 ms，最长帧间隔 314.77 ms，可听音频计数 26,450,686。
+- 核心侧加锁 80,337 次（含 12,000 次注入），其中 5,947 次等待。回读侧加锁 34,163 次，其中 26 次等待。运行中采样时模拟线程仍在产帧。
+- RSS 启动时 153,760 KiB，第 1 分钟 473,120 KiB，第 5 分钟 309,680 KiB，结束时 311,040 KiB。后五分钟增加 1,360 KiB。

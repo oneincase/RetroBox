@@ -6,6 +6,8 @@ All emulator cores are built from official upstream sources (`scripts/build-core
 
 When present, `libMoltenVK.dylib` is copied into `Contents/Frameworks` so the frontend and PPSSPP use the same loader. The local build uses Homebrew MoltenVK 1.4.2 from [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK). Its Apache-2.0 license is included as `Contents/Resources/MoltenVK-LICENSE`.
 
+The optional macOS Citra build uses libretro/citra at `ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3`. The build script applies `citra-libretro-macos-vulkan.patch` and then `citra-libretro-queue.patch` from `prototype/scripts/` to synchronize submissions with frontend readback. The experimental core is built separately.
+
 ## Cores
 
 | Core | Platform | Upstream | License | License file | Distribution notes |

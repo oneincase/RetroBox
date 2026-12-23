@@ -1,0 +1,140 @@
+--- a/src/citra_libretro/vulkan/vk_swapchain.h
++++ b/src/citra_libretro/vulkan/vk_swapchain.h
+@@ -11,6 +11,16 @@
+
+ namespace LibRetro {
+ namespace Vulkan {
++
++// Pair every host queue access with the frontend, including error paths.
++class QueueGuard {
++public:
++    static bool Initialize();
++    QueueGuard();
++    ~QueueGuard();
++    QueueGuard(const QueueGuard&) = delete;
++    QueueGuard& operator=(const QueueGuard&) = delete;
++};
+
+ class Swapchain {
+ public:
+--- a/src/citra_libretro/vulkan/vk_swapchain.cpp
++++ b/src/citra_libretro/vulkan/vk_swapchain.cpp
+@@ -14,6 +14,20 @@
+ namespace Vulkan {
+
+ static const retro_hw_render_interface_vulkan* vulkan;
++
++// Called before creating the scheduler, while the frontend interface is stable.
++bool QueueGuard::Initialize() {
++    vulkan = LibRetro::GetHWRenderInterfaceVulkan();
++    return vulkan && vulkan->lock_queue && vulkan->unlock_queue;
++}
++
++QueueGuard::QueueGuard() {
++    vulkan->lock_queue(vulkan->handle);
++}
++
++QueueGuard::~QueueGuard() {
++    vulkan->unlock_queue(vulkan->handle);
++}
+
+ #define VULKAN_MAX_SWAPCHAIN_IMAGES 8
+ struct VkSwapchainKHR_T
+@@ -33,7 +47,6 @@
+
+ Swapchain::Swapchain(const ::Vulkan::Instance& instance_, u32 width, u32 height, vk::SurfaceKHR surface_)
+     : instance{instance_}, surface{surface_} {
+-    vulkan = LibRetro::GetHWRenderInterfaceVulkan();
+     FindPresentFormat();
+     Create(width, height, surface);
+ }
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -23,6 +23,7 @@
+ #include "citra_libretro/core_settings.h"
+ #include "citra_libretro/environment.h"
+ #include "citra_libretro/input/input_factory.h"
++#include "citra_libretro/vulkan/vk_swapchain.h"
+
+ #include "common/logging/backend.h"
+ #include "common/logging/filter.h"
+@@ -631,6 +632,9 @@
+     unsigned num_required_device_layers,
+     const VkPhysicalDeviceFeatures *required_features)
+ {
++    if (!LibRetro::Vulkan::QueueGuard::Initialize()) {
++        return false;
++    }
+     emu_instance->emu_window->vkSurface = surface;
+
+     VULKAN_HPP_DEFAULT_DISPATCHER.init(get_instance_proc_addr);
+--- a/src/video_core/renderer_vulkan/vk_master_semaphore.cpp
++++ b/src/video_core/renderer_vulkan/vk_master_semaphore.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+
+ #include <limits>
++#include "citra_libretro/vulkan/vk_swapchain.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_master_semaphore.h"
+ #include "video_core/renderer_vulkan/vk_scheduler.h"
+@@ -96,6 +97,7 @@
+     };
+
+     try {
++        LibRetro::Vulkan::QueueGuard queue_guard;
+         instance.GetGraphicsQueue().submit(submit_info);
+     } catch (vk::DeviceLostError& err) {
+         LOG_CRITICAL(Render_Vulkan, "Device lost during submit: {}", err.what());
+@@ -150,6 +152,7 @@
+
+     vk::UniqueFence fence{GetFreeFence()};
+     try {
++        LibRetro::Vulkan::QueueGuard queue_guard;
+         instance.GetGraphicsQueue().submit(submit_info, *fence);
+     } catch (vk::DeviceLostError& err) {
+         LOG_CRITICAL(Render_Vulkan, "Device lost during submit: {}", err.what());
+--- a/src/video_core/renderer_vulkan/vk_present_window.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
+@@ -354,7 +354,10 @@
+         }
+ #endif
+         std::scoped_lock submit_lock{scheduler.submit_mutex};
+-        graphics_queue.waitIdle();
++        {
++            LibRetro::Vulkan::QueueGuard queue_guard;
++            graphics_queue.waitIdle();
++        }
+         swapchain.Create(frame->width, frame->height, surface);
+     };
+
+@@ -483,6 +486,7 @@
+     std::scoped_lock submit_lock{scheduler.submit_mutex};
+
+     try {
++        LibRetro::Vulkan::QueueGuard queue_guard;
+         graphics_queue.submit(submit_info, frame->present_done);
+     } catch (vk::DeviceLostError& err) {
+         LOG_CRITICAL(Render_Vulkan, "Device lost during present submit: {}", err.what());
+--- a/src/video_core/renderer_vulkan/renderer_vulkan.cpp
++++ b/src/video_core/renderer_vulkan/renderer_vulkan.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+
++#include "citra_libretro/vulkan/vk_swapchain.h"
+ #include "common/assert.h"
+ #include "common/logging/log.h"
+ #include "common/memory_detect.h"
+@@ -113,7 +114,10 @@
+ RendererVulkan::~RendererVulkan() {
+     vk::Device device = instance.GetDevice();
+     scheduler.Finish();
+-    device.waitIdle();
++    {
++        LibRetro::Vulkan::QueueGuard queue_guard;
++        device.waitIdle();
++    }
+
+     device.destroyShaderModule(present_vertex_shader);
+     for (u32 i = 0; i < PRESENT_PIPELINES; i++) {

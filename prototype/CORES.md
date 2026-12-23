@@ -83,7 +83,8 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 - **3DS（实验性）**：libretro 官方已不再分发 Citra 核心（2024 年下架）。需自备
   fork 核心 dylib（Azah / Lime3DS / Mandarine 等）并用 `RETROBOX_3DS_CORE=路径`
   指向，默认文件名按 `citra_libretro.dylib` 查找；还需从实机 dump 的系统文件
-  （AES 密钥、shared fonts）放在 BIOS 目录。未做任何真机验收。
+  （AES 密钥、shared fonts）放在 BIOS 目录。macOS Vulkan 路径可用 `bash prototype/scripts/build-citra-vulkan.sh` 从仓库根目录构建实验核心。
+  已有旧版核心也需重建，让调度和呈现线程通过前端的共享队列锁提交。已验证短时出帧与卸载。
 
 街机平台说明：
 - ROM 为 MAME 命名的 zip/7z 归档（如 `19xx.7z`），具体游戏由核心按 CRC 匹配，
