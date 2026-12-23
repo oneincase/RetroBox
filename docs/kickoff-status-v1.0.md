@@ -1,5 +1,27 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.92 结构优化 Phase 3b：收口核心解析与清除 prototype 垫片（2026-12-24）
+
+- 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)
+  Phase 3 收尾清理：
+  - **统一核心/BIOS 开发目录锚点**：新增
+    `crates/retrobox-platform/src/cores.rs`（`dev_core_dir`、`dev_freebios_dir`、
+    `resolve_core_path` 与 2 项归并单测），`crates/retrobox-app/src/app_context.rs`
+    与所有集成测试统一调用，消除 `prototype` 与 `retrobox-app` 的双份解析包装。
+  - **清理集成测试 `#[path]` 耦合**：更新 `prototype/tests/{emulator,library,platform,ui}/*.rs`
+    全部 8 个集成测试文件改为直接 `use retrobox_*::...`；同步清理 `launch_probe.rs`
+    未用 `PathBuf` 导入与 `smoke.rs` 未使用 `mut audio` 变量警告。
+  - **删除 15 个转发垫片与 `DemoCore` 存根**：删除
+    `prototype/src/{android_credentials,bios,credentials,library,libretro,metadata,pairing,platforms,runtime,sim_thread,sync,vulkan_context,vulkan_frame,vulkan_frontend,emulator}.rs`
+    与 `prototype/src/vulkan_platform/mod.rs`；`prototype/src/{main,bindings,graphics,view_model,ui_tests}.rs`
+    直连各 workspace crate，`prototype` 与 `retrobox-app`/`retrobox-platform`/`retrobox-save`
+    编译警告全部清零；更新 `prototype/{README,NES_CORE}.md` 历史 `DemoCore` 描述。
+- 验证：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet`
+  132 通过 / 0 失败 / 38 忽略（对账：`#[path]` 移除后原先随 `platforms.rs`
+  在各测试二进制重复编译 9 次的 `core_resolution_prefers_env_over_bundled`
+  收敛到 `retrobox-platform::cores` 统一执行，叠加清理孤立 `DemoCore` 1 项，
+  总唯一测试覆盖只增不减）。
+
 ## v0.5.91 结构优化 Phase 3a：落位 crates/retrobox-save 存档管理服务（2026-12-24）
 
 - 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)

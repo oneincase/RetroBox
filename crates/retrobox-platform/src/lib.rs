@@ -7,4 +7,5 @@
 pub mod android;
 pub mod audio;
 pub mod bios;
+pub mod cores;
 pub mod credentials;

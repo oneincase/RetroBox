@@ -5,30 +5,17 @@
 
 #![allow(dead_code)]
 
-#[path = "../../src/libretro.rs"]
-mod libretro;
-#[path = "../../src/platforms.rs"]
-mod platforms;
-#[path = "../../src/runtime.rs"]
-mod runtime;
-#[path = "../../src/sim_thread.rs"]
-mod sim_thread;
-#[path = "../../src/vulkan_context.rs"]
-mod vulkan_context;
-#[path = "../../src/vulkan_frontend.rs"]
-mod vulkan_frontend;
-#[path = "../../src/vulkan_frame.rs"]
-mod vulkan_frame;
-#[path = "../../src/vulkan_platform/mod.rs"]
-mod vulkan_platform;
+use retrobox_domain::platform as platforms;
+use retrobox_emulator::{libretro, runtime};
+use retrobox_platform::cores::resolve_core_path;
+use retrobox_video::{vulkan_context, vulkan_frontend, vulkan_platform};
 
 use std::sync::Mutex;
 
 /// 进程级 libretro / Vulkan 测试串行。
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// 同时拿 libretro 的 SERIAL 与 vulkan 测试的共享锁（vulkan_platform::TEST_LOCK）——
-/// 本二进制里还编译了 vulkan_frontend 等的单元测试，它们用 TEST_LOCK。
+/// 同时拿 libretro 的 SERIAL 与 vulkan 测试的共享锁（vulkan_platform::TEST_LOCK）。
 fn accept_guard() -> (std::sync::MutexGuard<'static, ()>, std::sync::MutexGuard<'static, ()>) {
     let s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let v = vulkan_platform::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -111,7 +98,7 @@ fn stage2_ppsspp_vulkan_context_lifecycle() {
         libretro::set_system_directory(dir).unwrap();
     }
     let profile = platforms::profile_for("psp").unwrap();
-    let core_path = platforms::resolve_core_path(profile).expect("ppsspp core present");
+    let core_path = resolve_core_path(profile).expect("ppsspp core present");
     let mut core = unsafe { libretro::LibretroCore::load(core_path, profile) }.expect("load core");
     unsafe { core.load_rom(&rom) }.expect("load rom");
 
@@ -156,7 +143,7 @@ fn stage3_readback_produces_a_real_picture() {
         libretro::set_system_directory(dir).unwrap();
     }
     let profile = platforms::profile_for("psp").unwrap();
-    let core_path = platforms::resolve_core_path(profile).expect("ppsspp core present");
+    let core_path = resolve_core_path(profile).expect("ppsspp core present");
     let mut core = unsafe { libretro::LibretroCore::load(core_path, profile) }.expect("load core");
     unsafe { core.load_rom(&rom) }.expect("load rom");
 
@@ -205,7 +192,7 @@ fn stage4_ui_thread_never_runs_retro_run_sync() {
         libretro::set_system_directory(dir).unwrap();
     }
     let mut rt = runtime::Runtime::new(|profile| {
-        let path = platforms::resolve_core_path(profile).ok_or_else(|| "core missing".to_string())?;
+        let path = resolve_core_path(profile).ok_or_else(|| "core missing".to_string())?;
         unsafe { libretro::LibretroCore::load(path, profile) }
     });
     rt.load_rom(&rom, "psp", "accept-stage4".to_string()).expect("load");
@@ -259,7 +246,7 @@ fn soak(platform: &str, min_produced: f64, min_rendered: f64) {
         libretro::set_system_directory(dir).unwrap();
     }
     let mut rt = runtime::Runtime::new(|profile| {
-        let path = platforms::resolve_core_path(profile).ok_or_else(|| "core missing".to_string())?;
+        let path = resolve_core_path(profile).ok_or_else(|| "core missing".to_string())?;
         unsafe { libretro::LibretroCore::load(path, profile) }
     });
     rt.load_rom(&rom, platform, format!("accept-soak-{platform}")).expect("load");
@@ -402,7 +389,7 @@ fn psp_reopen_uses_saved_quality_and_actual_output_size() {
     let rom = psp_rom().expect("RETROBOX_PSP_ROM");
     libretro::set_system_directory(std::env::var_os("RETROBOX_BIOS_DIR").unwrap()).unwrap();
     let mut rt = runtime::Runtime::new(|profile| {
-        let path = platforms::resolve_core_path(profile).ok_or("missing core")?;
+        let path = resolve_core_path(profile).ok_or("missing core")?;
         unsafe { libretro::LibretroCore::load(path, profile) }
     });
     let game = "psp-quality";
@@ -444,7 +431,7 @@ fn negotiated_core_uses_shared_queue_lock() {
     let _g = accept_guard();
     let platform = std::env::var("RETROBOX_QUEUE_PLATFORM").unwrap();
     let profile = platforms::profile_for(&platform).unwrap();
-    let path = platforms::resolve_core_path(profile).unwrap();
+    let path = resolve_core_path(profile).unwrap();
     let rom = std::env::var_os(profile.rom_env_var).unwrap();
     libretro::set_system_directory(std::env::var_os("RETROBOX_BIOS_DIR").unwrap()).unwrap();
     let mut core = unsafe { libretro::LibretroCore::load(path, profile) }.unwrap();

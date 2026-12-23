@@ -6,18 +6,19 @@
 //! （向上两级到仓库根）与迁移前 prototype 侧锚点解析到同一目录；打包
 //! 运行走 App Resources 分支，不依赖开发目录回退。
 
-use retrobox_domain::platform::{resolve_core_path_in, PlatformProfile};
+use retrobox_domain::platform::PlatformProfile;
 use retrobox_emulator::libretro::{set_system_directory, LibretroCore};
 use retrobox_emulator::runtime::Runtime;
 use retrobox_library::catalog::GameLibrary;
 use retrobox_library::metadata::MetadataQueue;
 use retrobox_platform::bios::BiosReport;
+use retrobox_platform::cores::{dev_freebios_dir, resolve_core_path};
 use retrobox_platform::credentials::{default_store, NativeCredentialStore};
 use retrobox_sync::sync::{LocalFolderProvider, SyncEngine, SyncProvider};
 use std::{
     cell::RefCell,
     env,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -95,12 +96,6 @@ fn default_data_dir() -> PathBuf {
         .join(".retrobox-data")
 }
 
-/// 开发目录锚点：`crates/retrobox-app/../../platforms/macos`（打包运行走
-/// Resources 分支）。注意必须向上两级：上一级是 crates/，不是仓库根。
-fn dev_core_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../platforms/macos")
-}
-
 /// 惰性核心加载器：按平台档案解析核心路径（环境变量 → App Resources →
 /// 开发仓 platforms/macos/），首次用到该平台时才加载，缺失不阻断启动。
 pub fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, String> {
@@ -114,7 +109,7 @@ pub fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, Str
                 .into(),
         );
     }
-    let path = resolve_core_path_in(profile, &dev_core_dir())
+    let path = resolve_core_path(profile)
         .ok_or_else(|| format!("core dylib not found: {}", profile.default_core_file))?;
     unsafe { LibretroCore::load(path, profile) }
 }
@@ -134,10 +129,7 @@ fn seed_bundled_bios(destination: &std::path::Path) {
             }
         }
     }
-    let source = source
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../platforms/macos/freebios")
-        });
+    let source = source.unwrap_or_else(dev_freebios_dir);
     for name in ["bios7.bin", "bios9.bin", "README.txt"] {
         let from = source.join(name);
         let to = destination.join(name);
@@ -150,6 +142,7 @@ fn seed_bundled_bios(destination: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use retrobox_platform::cores::dev_core_dir;
 
     /// 防回归：dev_core_dir 必须指向仓库根的 platforms/macos（曾错写一级
     /// `../` 解析到 crates/platforms/，所有平台核心回退全断，GC 启动报
@@ -164,7 +157,7 @@ mod tests {
         );
         let profile = retrobox_domain::platform::profile_for("gc").unwrap();
         if dev.join(profile.default_core_file).exists() {
-            let resolved = resolve_core_path_in(profile, &dev);
+            let resolved = resolve_core_path(profile);
             assert_eq!(
                 resolved.as_deref(),
                 Some(dev.join(profile.default_core_file).as_path()),
@@ -176,8 +169,7 @@ mod tests {
     #[test]
     fn freebios_seed_source_exists_in_dev_workspace() {
         // freebios 随仓库入库；锚点错误时播种源不存在，NDS 开发模式无法启动
-        let freebios = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../platforms/macos/freebios");
+        let freebios = dev_freebios_dir();
         assert!(freebios.join("bios7.bin").exists(), "freebios 锚点失效: {}", freebios.display());
     }
 }

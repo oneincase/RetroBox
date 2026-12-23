@@ -58,7 +58,7 @@ impl Display{
         let presets=if en{["Pixel","Soft","Arcade","CRT","LCD","Custom"]}else{["清晰像素","柔和平滑","街机扫描线","CRT 显像管","LCD 网格","自定义"]};
         let ratio=if en{["Original","Core","4:3"]}else{["原始比例","核心推荐","4:3"]};
         let effects=if en{["Off","Scanlines","CRT","LCD"]}else{["关闭","扫描线","CRT 显像管","LCD 网格"]};
-        let internal = crate::libretro::internal_resolution_capability(p).map(|cap| {
+        let internal = retrobox_emulator::libretro::internal_resolution_capability(p).map(|cap| {
             let index = o.internal.saturating_sub(1) as usize % cap.labels.len();
             cap.labels[index].to_owned()
         });
@@ -76,7 +76,7 @@ impl Display{
             } else if en { "Unsupported by core".to_owned() } else { "核心未提供".to_owned() },
             match (self.draft.entries.contains_key(&self.scope),en){(true,true)=>"Reset",(true,false)=>"重置此层",(false,true)=>"Default",_=>"已继承默认"}.into()];
         if p == "psp" {
-            use crate::libretro::{PSP_AF, PSP_MSAA, PSP_UPSCALE};
+            use retrobox_emulator::libretro::{PSP_AF, PSP_MSAA, PSP_UPSCALE};
             let off = if en { "Off" } else { "关闭" };
             let label = |choices: &[&str], index: u32| {
                 if index == 0 { off.to_owned() } else { choices[index as usize].to_owned() }
@@ -104,14 +104,14 @@ impl Display{
                 let p=self.platform(rt).to_owned();
                 if row >= 13 && p != "psp" { return; }
                 if p=="nds" && matches!(row,2|7){return;}
-                if row == 8 && crate::libretro::internal_resolution_option(&p).is_none() { return; }
+                if row == 8 && retrobox_emulator::libretro::internal_resolution_option(&p).is_none() { return; }
                 let mut o=self.draft.effective(&self.scope,&p);
-                let internal_count = crate::libretro::internal_resolution_capability(&p)
+                let internal_count = retrobox_emulator::libretro::internal_resolution_capability(&p)
                     .map(|cap| cap.values.len() as u32).unwrap_or(1);
                 o.adjust(row,d,internal_count);
                 self.draft.entries.insert(self.scope.clone(),o);
                 if row == 8 && p != "psp" {
-                    let _ = crate::libretro::set_internal_resolution(&p, o.internal);
+                    let _ = retrobox_emulator::libretro::set_internal_resolution(&p, o.internal);
                 }
             }
             _=>{}
@@ -205,8 +205,8 @@ impl Display{
             if en {" · CPU fallback approximates CRT/LCD"} else {" · CPU 回退近似 CRT/LCD"}
         } else { "" };
         let backend = if rt.platform == "psp" && rt.has_game() && self.current == game_key(rt) {
-            if crate::libretro::hw_render_is_gl() { "OpenGL · " }
-            else if crate::libretro::hw_render_requested() { "Vulkan · " }
+            if retrobox_emulator::libretro::hw_render_is_gl() { "OpenGL · " }
+            else if retrobox_emulator::libretro::hw_render_requested() { "Vulkan · " }
             else if en { "Software (1×) · " } else { "软件 (1×) · " }
         } else { "" };
         let info = if en {

@@ -1,7 +1,9 @@
 //! Slint UI 回调装配、环境引导、同步/配对动作与 16ms 主循环。
 
 use super::*;
-use crate::sync::{ConflictChoice, LocalFolderProvider, SyncProvider, SyncStatus, WebDavProvider};
+use retrobox_sync::sync::{
+    ConflictChoice, LocalFolderProvider, SyncProvider, SyncStatus, WebDavProvider,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 进程累计 CPU 时间（秒）——性能监控浮层用 `getrusage(RUSAGE_SELF)`。

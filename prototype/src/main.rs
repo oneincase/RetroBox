@@ -1,38 +1,24 @@
-mod android_credentials;
 mod bindings;
-mod bios;
 mod cover_cache;
-mod credentials;
-#[cfg(test)]
-mod emulator;
 mod graphics;
-mod library;
 mod library_presenter;
-mod libretro;
-mod metadata;
-mod pairing;
-mod platforms;
-mod runtime;
-mod sim_thread;
-mod sync;
 mod ui_io;
 mod view_model;
-mod vulkan_context;
-mod vulkan_frame;
-mod vulkan_frontend;
-mod vulkan_platform;
 
-use bios::BiosReport;
 use cover_cache::*;
-use credentials::CredentialStore;
-use library::GameLibrary;
 use library_presenter::*;
-use libretro::set_system_directory;
-use metadata::{MetadataQueue, MetadataResult};
-use platforms::{PROFILES, SUPPORTED_EXTENSIONS};
+use retrobox_domain::platform::{self as platforms, PROFILES, SUPPORTED_EXTENSIONS};
 use retrobox_domain::save::AUTO_SLOT;
+use retrobox_emulator::libretro::set_system_directory;
+use retrobox_emulator::runtime::{self, Runtime};
+use retrobox_library::catalog::{self as library, GameLibrary};
+use retrobox_library::metadata::{MetadataQueue, MetadataResult};
+use retrobox_platform::bios::{self, BiosReport};
+use retrobox_platform::credentials::{self, CredentialStore};
+use retrobox_sync::pairing;
+use retrobox_sync::sync::{self, SyncEngine, SyncProvider, SyncStatus};
 use retrobox_ui::*;
-use runtime::Runtime;
+use retrobox_video::vulkan_frontend;
 use slint::{Color, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
@@ -42,7 +28,6 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use sync::{SyncEngine, SyncProvider, SyncStatus};
 use view_model::*;
 
 type Engine = SyncEngine<Box<dyn SyncProvider + Send + Sync>>;

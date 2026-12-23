@@ -48,7 +48,7 @@ RETROBOX_DATA_DIR=/path/to/shared-folder cargo run
 
 - `remote/` 是共享文件夹的本地模拟，不是网络服务
 - 没有账号服务、S3 Provider、系统安全存储或 Wi-Fi 自动发现
-- 未设置 NES 核心环境变量时，存档内容仍是 DemoCore 演示数据
+- 未提供或未配置对应核心动态库时，无法启动真实游戏核心
 - 未加载 ROM 时 UI 使用占位游戏封面和画面
 
 ## WebDAV / Wi-Fi 配置

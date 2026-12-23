@@ -4,23 +4,9 @@
 //! Runtime（惰性核心加载 → av_info 采样率 → 帧转换）运行 120 帧并把最终帧
 //! 导出为 target/runtime-smoke/<平台>.ppm，供转 PNG 人工确认渲染。
 
-#[path = "../../src/libretro.rs"]
-mod libretro;
-#[path = "../../src/platforms.rs"]
-mod platforms;
-#[path = "../../src/vulkan_context.rs"]
-mod vulkan_context;
-#[path = "../../src/vulkan_frontend.rs"]
-mod vulkan_frontend;
-#[path = "../../src/vulkan_frame.rs"]
-mod vulkan_frame;
-#[path = "../../src/vulkan_platform/mod.rs"]
-mod vulkan_platform;
-#[path = "../../src/runtime.rs"]
-mod runtime;
-#[path = "../../src/sim_thread.rs"]
-mod sim_thread;
-
+use retrobox_domain::platform as platforms;
+use retrobox_emulator::{libretro, runtime};
+use retrobox_platform::cores::resolve_core_path;
 use runtime::Runtime;
 use std::{env, path::PathBuf};
 
@@ -38,7 +24,7 @@ fn runtime_smoke_dumps_frames_for_provided_platforms() {
             continue;
         };
         let mut rt = Runtime::new(|profile| {
-            let path = platforms::resolve_core_path(profile)
+            let path = resolve_core_path(profile)
                 .ok_or_else(|| format!("core missing: {}", profile.default_core_file))?;
             unsafe { libretro::LibretroCore::load(path, profile) }
         });
@@ -91,9 +77,9 @@ use std::sync::Mutex;
 fn nds_reopen_after_switch() {
     let _guard = SERIAL.lock().unwrap();
     let bios = std::env::var_os("RETROBOX_BIOS_DIR").unwrap();
-    crate::libretro::set_system_directory(bios).unwrap();
+    libretro::set_system_directory(bios).unwrap();
     let mut rt = Runtime::new(|profile| {
-        let path = platforms::resolve_core_path(profile).ok_or("missing core")?;
+        let path = resolve_core_path(profile).ok_or("missing core")?;
         unsafe { libretro::LibretroCore::load(path, profile) }
     });
     let nds = PathBuf::from(std::env::var_os("RETROBOX_NDS_ROM").unwrap());
@@ -190,7 +176,7 @@ fn runtime_sim_thread_delivers_frames() {
             continue;
         };
         let mut rt = Runtime::new(|profile| {
-            let path = platforms::resolve_core_path(profile)
+            let path = resolve_core_path(profile)
                 .ok_or_else(|| format!("core missing: {}", profile.default_core_file))?;
             unsafe { libretro::LibretroCore::load(path, profile) }
         });
@@ -200,7 +186,6 @@ fn runtime_sim_thread_delivers_frames() {
         assert!(rt.sim.is_some(), "{}: sim thread not started", profile.id);
 
         let mut rendered = 0;
-        let mut audio = 0usize;
         let mut max_tick = std::time::Duration::ZERO;
         // 给 sim 线程一些时间（它是 paced 的）
         for _ in 0..2400 {
@@ -248,7 +233,7 @@ fn new_platform_cores_load_and_match_profile_extensions() {
         "dreamcast", "n64", "gc",
     ] {
         let profile = platforms::profile_for(id).unwrap_or_else(|| panic!("missing profile {id}"));
-        let path = platforms::resolve_core_path(profile)
+        let path = resolve_core_path(profile)
             .unwrap_or_else(|| panic!("{id}: core dylib missing ({})", profile.default_core_file));
         let core = unsafe { libretro::LibretroCore::load(&path, profile) }
             .unwrap_or_else(|e| panic!("{id}: load core: {e}"));

@@ -1,9 +1,6 @@
 #![cfg(target_os = "macos")]
 
-#[path = "../../src/credentials.rs"]
-mod credentials;
-
-use credentials::{CredentialStore, NativeCredentialStore};
+use retrobox_platform::credentials::{CredentialStore, NativeCredentialStore};
 
 #[test]
 #[ignore = "requires an interactive macOS Keychain session"]

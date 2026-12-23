@@ -26,7 +26,7 @@ RETROBOX_NES_ROM=/path/to/owned-game.nes \
 cargo run
 ```
 
-启动时会校验 Libretro API 版本和 `nes` 扩展名，读取 ROM 的 iNES 头，调用 `retro_load_game`，并注册视频、音频和输入回调。运行循环会调用 `retro_run`，将视频帧上传到 wgpu，并把音频样本交给 cpal 输出。点击界面的即时存档时，已加载的核心会调用 `retro_serialize`。未设置核心路径时，原型继续使用内置 DemoCore，便于界面和同步功能开发。
+启动时会校验 Libretro API 版本和 `nes` 扩展名，读取 ROM 的 iNES 头，调用 `retro_load_game`，并注册视频、音频和输入回调。运行循环会调用 `retro_run`，将视频帧上传到 wgpu，并把音频样本交给 cpal 输出。点击界面的即时存档时，已加载的核心会调用 `retro_serialize`（早期的内置 `DemoCore` 演示存根已随 workspace 架构收口清理）。
 
 ## 当前 ABI 范围
 

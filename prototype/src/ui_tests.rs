@@ -2,7 +2,7 @@ use super::*;
 use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
 use retrobox_app::app_context::load_platform_core;
 use slint::platform::{Key, WindowEvent};
-use sync::LocalFolderProvider;
+use retrobox_sync::sync::LocalFolderProvider;
 
 fn window() -> AppWindow {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {

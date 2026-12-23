@@ -68,7 +68,8 @@ pub fn now_unix() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sync::{LocalFolderProvider, SaveArtifact};
+    use retrobox_domain::save::SaveArtifact;
+    use retrobox_sync::sync::LocalFolderProvider;
 
     #[test]
     fn grid_window_start_is_always_in_bounds() {

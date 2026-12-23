@@ -1,20 +1,8 @@
 #![allow(dead_code)]
 
-#[path = "../../src/libretro.rs"]
-mod libretro;
-#[path = "../../src/platforms.rs"]
-mod platforms;
-#[path = "../../src/vulkan_context.rs"]
-mod vulkan_context;
-#[path = "../../src/vulkan_frontend.rs"]
-mod vulkan_frontend;
-#[path = "../../src/vulkan_frame.rs"]
-mod vulkan_frame;
-#[path = "../../src/vulkan_platform/mod.rs"]
-mod vulkan_platform;
-
-use libretro::LibretroCore;
-use platforms::{profile_for, resolve_core_path};
+use retrobox_domain::platform::profile_for;
+use retrobox_emulator::libretro::{self, LibretroCore};
+use retrobox_platform::cores::resolve_core_path;
 use std::env;
 
 #[test]
