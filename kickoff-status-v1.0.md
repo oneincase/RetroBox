@@ -1,5 +1,18 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.66 顶部右上角元素对齐同一水平线（2026-12-23）
+
+- 现象（截图框选）：搜索 / 同步状态 / 手柄 / 齿轮 / 时间 高低不一。
+- 根因：右上 `HorizontalLayout` 只有 height:36px、没有 y，children 固定高度
+  （26/34/21/32/文本）在跨轴顶对齐；Slint 的 layout `alignment` 只管主轴。
+  另外整排没设 y 也没垂直居中到 header-h。
+- 修复：整排 `y: (parent.height - self.height)/2`；每个子项改成 36px 高容器，
+  内部内容用 `y: (parent.height - self.height)/2` 或 `height:36px +
+  vertical-alignment: center` 居中（同步胶囊在外层 36 里 y:1 放 34 的胶囊，
+  齿轮同理 y:2 + 32）。
+- 验证：release 实测像素中心：搜索 292 / 同步 292 / 手柄 294 / 齿轮 292 /
+  时间 293（2x 截图，±1 逻辑像素内）；`cargo test` 123 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.65 平台筛选条聚焦胶囊上的暗色遮罩：左渐隐矩形缺 x（2026-12-23）
 
 - 现象（截图框选 MD）：选中/聚焦的胶囊上叠着一块 ~56px 宽的暗色渐变遮罩，

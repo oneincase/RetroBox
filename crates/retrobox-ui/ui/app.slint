@@ -613,24 +613,34 @@ export component AppWindow inherits Window {
             }
         }
         HorizontalLayout {
+            // 整排垂直居中于 header-h；每个子项都是 36px 高容器并在内部垂直居中——
+            // 布局的 alignment 只管主轴，跨轴不居中（之前搜索/同步/手柄/齿轮/时间
+            // 按各自高度顶对齐，中心线高低不一）。
             x: parent.width - self.width; width: self.preferred-width; height: 36px; spacing: 16px;
-            if scan-active : Text { text: scan-done + "/" + scan-total; color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
-            Rectangle { width: 26px; Icon { name: "search"; width: 21px; height: 21px; }
+            y: (parent.height - self.height) / 2;
+            if scan-active : Text { text: scan-done + "/" + scan-total; height: 36px; color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
+            Rectangle { width: 26px; height: 36px;
+                Icon { name: "search"; y: (parent.height - self.height) / 2; width: 21px; height: 21px; }
                 TouchArea { mouse-cursor: pointer; clicked => { search-now(); } }
             }
             if !scan-active || root.width > 1260px : Rectangle {
-                width: 103px; height: 34px; border-radius: 18px; background: Theme.glass;
-                border-width: 1px; border-color: Theme.border-subtle;
-                Icon { name: "cloud"; x: 9px; width: 20px; height: 20px; ink: sync-pill-color(); }
-                Text { x: 34px; text: sync-pill-text(); color: Theme.text-primary; font-size: 13px; font-weight: 650; vertical-alignment: center; }
+                width: 103px; height: 36px;
+                Rectangle { y: 1px; width: parent.width; height: 34px; border-radius: 18px; background: Theme.glass;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    Icon { name: "cloud"; x: 9px; y: (parent.height - self.height) / 2; width: 20px; height: 20px; ink: sync-pill-color(); }
+                    Text { x: 34px; height: parent.height; text: sync-pill-text(); color: Theme.text-primary; font-size: 13px; font-weight: 650; vertical-alignment: center; }
+                }
             }
-            if root.width >= 1110px : Icon { name: "pad"; ink: gamepad-connected ? white : #A0B3C6; }
-            Rectangle {
-                width: 32px; height: 32px; border-radius: 10px; border-color: white; border-width: ui-zone == 0 && ui-index == 3 ? 2px : 0px;
-                Icon { name: "gear"; width: 21px; height: 21px; }
-                TouchArea { mouse-cursor: pointer; clicked => { if current-page != "settings" { before-settings = current-page; focus-home(); navigate("settings"); } else { navigate(before-settings); } } }
+            if root.width >= 1110px : Rectangle { width: 24px; height: 36px;
+                Icon { name: "pad"; y: (parent.height - self.height) / 2; width: 24px; height: 24px; ink: gamepad-connected ? white : #A0B3C6; }
             }
-            Text { text: clock-text; color: white; font-size: 18px; vertical-alignment: center; }
+            Rectangle { width: 32px; height: 36px;
+                Rectangle { y: 2px; width: 32px; height: 32px; border-radius: 10px; border-color: white; border-width: ui-zone == 0 && ui-index == 3 ? 2px : 0px;
+                    Icon { name: "gear"; y: (parent.height - self.height) / 2; width: 21px; height: 21px; }
+                    TouchArea { mouse-cursor: pointer; clicked => { if current-page != "settings" { before-settings = current-page; focus-home(); navigate("settings"); } else { navigate(before-settings); } } }
+                }
+            }
+            Text { text: clock-text; height: 36px; color: white; font-size: 18px; vertical-alignment: center; }
         }
     }
     search-shell := Rectangle {
