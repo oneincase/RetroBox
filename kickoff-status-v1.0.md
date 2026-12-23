@@ -37,8 +37,9 @@
 - 根因：`EmuWindow_LibRetro::ShouldDeferRendererInit` 首次初始化后返回 false，存档恢复的重建走普通 3 参数构造自建 VkInstance（headless 下日志 `Presentation not supported on this platform`），与前端 `vk_create_device` 协商的 device/surface 脱节；普通构造的渲染器在 MoltenVK 上访问失效对象崩溃。
 - 修复（`prototype/scripts/citra-libretro-savestate.patch`，构建脚本补丁链第 4 层）：libretro 下渲染器初始化永远走延迟路径（删除 firstInit）；`vk_create_device` 保存协商 `VkInstance`/`VkPhysicalDevice`；新增 `recreate_vulkan_renderer_if_needed` 用协商对象重建；`retro_unserialize` 成功后调 `context_reset()` 补全渲染器与上下文；`System::serialize` 尾部 `g_renderer->Sync()` 加空指针保护。
 - 验证（第一阶段）：核心重建部署成功；`cargo test --workspace` 113 通过、0 失败、35 忽略；实机读档确认存档恢复不再 SIGSEGV——重建走协商对象（不再出现 `Presentation not supported`），游戏开始运行。但模拟一开跑即触发 Citra `core/memory.cpp` `RasterizerMarkRegionCached` 的 `UNREACHABLE`（SIGTRAP）：恢复的页表/marker 标记"GPU 已缓存"，而延迟路径新建的 rasterizer cache 为空，首次 `RegisterSurface` 重复 mark 已缓存页触发断言。
-- 追加修复：`RasterizerMarkRegionCached` 的页状态切换幂等化——已是目标状态（重复 mark / 重复 unmark）时记录警告并跳过，marker、页表与 cache 向一致收敛，不再中断进程（区别于 v0.5.45 撤回的容错：本次错位源是恢复路径的已知窗口，幂等后状态自然对齐）。
-- 验证（第二阶段）：核心重建部署成功；实机 3DS 读档往返验收待用户确认后回填。
+- 追加修复：`RasterizerMarkRegionCached` 的页状态切换幂等化——已是目标状态（重复 mark / 重复 unmark）时记录警告并跳过，marker、页表与 cache 向一致收敛，不再中断进程（区别于 v0.5.45 撤回的容错：本次错位源是恢复路径的已知窗口，幂等后状态自然对齐）。幂等化后实机读档推进到 6.26s，再触发 rasterizer cache 深层断言 `Region owner has invalid regions`（v0.5.45 同族）：恢复快照的 marker/页表"已缓存"标记与重建后 cache 的 `cached_pages`/`dirty_regions`/surface 归属多处联动错位。
+- 治本修复：新增 `MemorySystem::RasterizerResetCachedPages()`——读档反序列化完成后、重建渲染器之前，把所有进程页表的 `RasterizerCachedMemory` 页转回 `Memory`（恢复指针）并清空 `cache_marker`，页状态统一为"无 GPU 缓存"冷启动起点；随后 `context_reset()` 重建渲染器按需重新 mark，三份状态从头保持一致。
+- 验证（第三阶段）：核心重建部署成功（全量重链 246 目标）；实机 3DS 读档往返验收待用户确认后回填。
 
 ## v0.5.49 Vulkan 共享队列同步（2026-12-23）
 
