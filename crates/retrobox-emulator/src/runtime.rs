@@ -692,6 +692,14 @@ impl Runtime {
         let key = format!("game/{}/{}/{}", profile.id, identity, game_id);
         let options = self.display_profiles.effective(&key, profile.id);
         let _ = crate::libretro::set_internal_resolution(profile.id, options.internal);
+        // 3DS（Citra Vulkan / MoltenVK）：硬件着色器在 macOS Apple Silicon 上
+        // 会在特定场景（如《死或生 多重维度》标题）触发 Metal 128MB IOAccelerator
+        // 资源块爆发 → wired 12-18GB → kIOGPUCommandBufferCallbackErrorOutOfMemory
+        // / device lost（2026-12-23 实测 ~30s 必现）。关闭硬件着色器走软件着色器
+        // 后 72s footprint 恒定 2.1GB、59.8 FPS / 100%，OOM 消失。
+        if profile.id == "3ds" {
+            let _ = crate::libretro::set_core_option("citra_use_hw_shaders", "disabled");
+        }
         if profile.parked_unload {
             if let Ok(state) = unsafe { core.lock().unwrap().serialize_state() } {
                 self.boot_states.insert(profile.id.to_owned(), state);

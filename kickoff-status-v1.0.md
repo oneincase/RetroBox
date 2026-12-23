@@ -1,5 +1,30 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.78 3DS Vulkan device lost 根治：关闭 Citra 硬件着色器（2026-12-23）
+
+- 根因（终于定位）：macOS Apple Silicon 上 Citra 硬件着色器（`citra_use_hw_shaders=enabled`）
+  在《死或生 多重维度》标题画面触发 Metal 驱动级资源爆发：`vmmap` 显示 5 秒内
+  `IOAccelerator (graphics)` 128MB `PURGE=N` region 从 8 个暴涨到 156 个（+19GB），
+  footprint 2.3GB → 12-18GB → `kIOGPUCommandBufferCallbackErrorOutOfMemory` →
+  `vk::DeviceLostError`。
+- 排除项（逐项实测）：VMA heap usage 仅 39MB / images 80 张 8MB / pipeline <64 /
+  command pool 8 / descriptor pool 1 / swapchain 4 张 768KB / 自身 wgpu 显示滤镜 /
+  前端 Vulkan readback（RETROBOX_NO_READBACK 禁用后仍 OOM）/ 提交队列积压
+  （present 与 worker 双 waitIdle 均无效）/ MoltenVK 配置（USE_MTLHEAP、
+  SYNCHRONOUS_QUEUE_SUBMITS、MAX_ACTIVE_METAL_COMMAND_BUFFERS_PER_QUEUE、
+  RESUME_LOST_DEVICE 全无效）/ 重复加载的 libMoltenVK（统一 realpath 后仍 OOM）。
+- 修复：
+  - `Runtime::load_prepared` 对 3ds 默认注册 `citra_use_hw_shaders=disabled`
+    （走软件着色器，仍使用 Vulkan 后端与 D16→RG8 转换）。
+  - 新 Citra 补丁 `citra-libretro-swshaders.patch`：软件着色器路径下
+    `RasterizerCache::UnmarkPages` 的 `ASSERT(count >= 0)` 改记 warning 容错
+    （缓存页计数诊断断言，不是内存错误；上游会直接 abort）。
+  - `build-citra-vulkan.sh` 补丁清单加 swshaders；从干净 HEAD 七层补丁重建成功。
+- 验证：不带任何实验 env 启动 DOA，连续 84s footprint 2096→2132MB 稳定，
+  RSS 1.41→1.90GB，无 OOM / 无断言 / 无 device lost；画面正常，浮层
+  `59.8 FPS · 16.7 ms · 100% · CPU 35%`（此前 1.1~5.7 FPS / 13GB OOM）。
+  `cargo test` 124 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.77 实现 Citra Vulkan D16→RG8 重解释转换 + device lost 优雅返回（2026-12-23）
 
 - 新补丁 `citra-libretro-d16rg8.patch`（`build-citra-vulkan.sh` 清单加 d16rg8，最后一层）：
