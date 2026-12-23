@@ -23,7 +23,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// 同步引擎类型（与 prototype 应用层的 `Engine` 别名同型）。
+/// 同步引擎类型（应用层与组合根共用）。
 pub type Engine = SyncEngine<Box<dyn SyncProvider + Send + Sync>>;
 
 /// 组装完成的应用服务集合。字段与应用层一一对应，按需解构。

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$ROOT/../target/RetroBox.app/Contents/MacOS/retrobox-prototype"
+BIN="$ROOT/../target/RetroBox.app/Contents/MacOS/retrobox"
 if [[ ! -x "$BIN" ]]; then
   "$ROOT/scripts/build-macos.sh"
 fi

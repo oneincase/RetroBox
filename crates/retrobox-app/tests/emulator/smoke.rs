@@ -126,7 +126,7 @@ fn nds_process_switch() {
     assert_ne!(a, b);
     let start = |rom: &PathBuf| {
         Remote::start(
-            env!("CARGO_BIN_EXE_retrobox-prototype").as_ref(),
+            env!("CARGO_BIN_EXE_retrobox").as_ref(),
             rom,
             &bios,
             "nds",

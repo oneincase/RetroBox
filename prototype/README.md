@@ -1,17 +1,19 @@
-# RetroBox Slint Prototype
+# RetroBox 桌面客户端说明
 
-这是一个可运行的 Rust + Slint 原型，用于验证跨平台复古游戏模拟器的界面、双语切换和本地存档同步流程。
+这是一个可运行的 Rust + Slint 跨平台复古游戏模拟器（入口已迁至 `crates/retrobox-app/`），支持界面交互、双语切换和本地/WebDAV 端到端加密存档同步流程。
 
 ## 运行
 
+在仓库根目录执行：
+
 ```bash
-cargo run
+cargo run -p retrobox-app --bin retrobox
 ```
 
-指定同步目录：
+指定数据目录：
 
 ```bash
-RETROBOX_DATA_DIR=/path/to/shared-folder cargo run
+RETROBOX_DATA_DIR=/path/to/shared-folder cargo run -p retrobox-app --bin retrobox
 ```
 
 默认目录是当前工作目录下的 `.retrobox-data/`，结构如下：

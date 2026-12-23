@@ -3,18 +3,18 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"          # prototype/
 WORKSPACE="$(cd "$ROOT/.." && pwd)"               # 仓库根（workspace target 所在）
-cd "$ROOT"
+cd "$WORKSPACE"
 if [[ "${1:-}" == "--debug" ]]; then
-  cargo build
+  cargo build -p retrobox-app --bin retrobox
   profile=debug
 else
-  cargo build --release
+  cargo build --release -p retrobox-app --bin retrobox
   profile=release
 fi
 APP="$WORKSPACE/target/RetroBox.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$WORKSPACE/target/$profile/retrobox-prototype" "$APP/Contents/MacOS/retrobox-prototype"
+cp "$WORKSPACE/target/$profile/retrobox" "$APP/Contents/MacOS/retrobox"
 cp "$WORKSPACE/platforms/macos/Info.plist" "$APP/Contents/Info.plist"
 cp "$WORKSPACE/platforms/macos/RetroBox.entitlements" "$APP/Contents/Resources/RetroBox.entitlements"
 # 打包全部平台核心：默认取 platforms/macos/ 下的预编译 dylib，可用 RETROBOX_<P>_CORE_SOURCE 覆盖。
@@ -66,5 +66,5 @@ if [[ -d "$WORKSPACE/platforms/macos/freebios" ]]; then
   cp "$WORKSPACE/platforms/macos/freebios/bios9.bin" "$APP/Contents/Resources/bios/bios9.bin"
   cp "$WORKSPACE/platforms/macos/freebios/README.txt" "$APP/Contents/Resources/bios/README.txt"
 fi
-chmod +x "$APP/Contents/MacOS/retrobox-prototype"
+chmod +x "$APP/Contents/MacOS/retrobox"
 echo "Built $APP"

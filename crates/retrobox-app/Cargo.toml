@@ -4,12 +4,68 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0"
 
+[[bin]]
+name = "retrobox"
+path = "src/main.rs"
+
 [dependencies]
-# 依赖方向锚定（ARC-001 sketch：app → 全部服务）：
+# 依赖方向锚定（ARC-001：app → 全部服务）：
 retrobox-domain = { path = "../retrobox-domain" }
 retrobox-library = { path = "../retrobox-library" }
 retrobox-sync = { path = "../retrobox-sync" }
 retrobox-platform = { path = "../retrobox-platform" }
 retrobox-emulator = { path = "../retrobox-emulator" }
 retrobox-save = { path = "../retrobox-save" }
-# retrobox-ui 待入口迁移后接入
+retrobox-video = { path = "../retrobox-video" }
+retrobox-ui = { path = "../retrobox-ui" }
+slint = "1.13"
+rand = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rfd = "0.14"
+libc = "0.2"
+serde_json = "1"
+
+[dev-dependencies]
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
+ash = "0.38"
+
+[[test]]
+name = "app_context_load"
+path = "tests/ui/app_context.rs"
+
+[[test]]
+name = "android_credentials"
+path = "tests/platform/android_credentials.rs"
+
+[[test]]
+name = "launch_probe"
+path = "tests/emulator/launch_probe.rs"
+
+[[test]]
+name = "library_catalog"
+path = "tests/library/catalog.rs"
+
+[[test]]
+name = "macos_keychain"
+path = "tests/platform/macos_keychain.rs"
+
+[[test]]
+name = "multicore_runtime"
+path = "tests/emulator/multicore.rs"
+
+[[test]]
+name = "nds_runtime"
+path = "tests/emulator/nds.rs"
+
+[[test]]
+name = "nes_runtime"
+path = "tests/emulator/nes.rs"
+
+[[test]]
+name = "runtime_smoke"
+path = "tests/emulator/smoke.rs"
+
+[[test]]
+name = "vulkan_acceptance"
+path = "tests/emulator/vulkan.rs"

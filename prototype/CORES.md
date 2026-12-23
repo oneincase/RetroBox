@@ -258,8 +258,8 @@ cargo run
 
 ## 集成测试
 
-`prototype/tests/emulator/multicore.rs`（`--test multicore_runtime`）对每个平台做真实核心冒烟（加载 → av_info → 帧 →
-音频 → 即时存档往返），环境变量 `RETROBOX_<P>_ROM` 门控；`prototype/tests/emulator/smoke.rs`（`--test runtime_smoke`）
+`crates/retrobox-app/tests/emulator/multicore.rs`（`--test multicore_runtime`）对每个平台做真实核心冒烟（加载 → av_info → 帧 →
+音频 → 即时存档往返），环境变量 `RETROBOX_<P>_ROM` 门控；`crates/retrobox-app/tests/emulator/smoke.rs`（`--test runtime_smoke`）
 经真实 Runtime 全链路运行并导出画面帧。开源测试 ROM 来源见仓库文档（240p/144p
 Test Suite 等），自有游戏 ROM 由用户提供。
 

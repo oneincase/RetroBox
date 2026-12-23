@@ -4832,12 +4832,23 @@ dependencies = [
 name = "retrobox-app"
 version = "0.1.0"
 dependencies = [
+ "ash 0.38.0+1.3.281",
+ "chrono",
+ "i-slint-backend-testing",
+ "image",
+ "libc",
+ "rand 0.8.8",
  "retrobox-domain",
  "retrobox-emulator",
  "retrobox-library",
  "retrobox-platform",
  "retrobox-save",
  "retrobox-sync",
+ "retrobox-ui",
+ "retrobox-video",
+ "rfd",
+ "serde_json",
+ "slint",
 ]
 
 [[package]]
@@ -4881,32 +4892,6 @@ dependencies = [
  "keyring",
  "retrobox-domain",
  "sha2",
-]
-
-[[package]]
-name = "retrobox-prototype"
-version = "0.1.0"
-dependencies = [
- "ash 0.38.0+1.3.281",
- "chrono",
- "i-slint-backend-testing",
- "image",
- "libc",
- "rand 0.8.8",
- "retrobox-app",
- "retrobox-domain",
- "retrobox-emulator",
- "retrobox-library",
- "retrobox-platform",
- "retrobox-save",
- "retrobox-sync",
- "retrobox-ui",
- "retrobox-video",
- "rfd",
- "serde",
- "serde_json",
- "sha2",
- "slint",
 ]
 
 [[package]]

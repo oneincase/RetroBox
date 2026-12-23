@@ -7,6 +7,7 @@ mod view_model;
 
 use cover_cache::*;
 use library_presenter::*;
+use retrobox_app::{AppContext, Engine};
 use retrobox_domain::platform::{self as platforms, PROFILES, SUPPORTED_EXTENSIONS};
 use retrobox_domain::save::AUTO_SLOT;
 use retrobox_emulator::libretro::set_system_directory;
@@ -16,7 +17,7 @@ use retrobox_library::metadata::{MetadataQueue, MetadataResult};
 use retrobox_platform::bios::{self, BiosReport};
 use retrobox_platform::credentials::{self, CredentialStore};
 use retrobox_sync::pairing;
-use retrobox_sync::sync::{self, SyncEngine, SyncProvider, SyncStatus};
+use retrobox_sync::sync::{self, SyncStatus};
 use retrobox_ui::*;
 use retrobox_video::vulkan_frontend;
 use slint::{Color, Model, ModelRc, SharedString, VecModel};
@@ -29,8 +30,6 @@ use std::{
     time::Duration,
 };
 use view_model::*;
-
-type Engine = SyncEngine<Box<dyn SyncProvider + Send + Sync>>;
 
 /// ROM 文件选择对话框（应用交互关切；rfd 不进入运行时 crate，阶段 D/ARC-003）。
 fn choose_rom() -> Option<PathBuf> {
@@ -52,7 +51,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // 阶段 1：启动时探测 Vulkan loader / instance / 物理设备并写诊断日志。
     let _vulkan_status = vulkan_frontend::startup_probe();
     // 服务装配（数据目录/BIOS/凭据/引擎/库/元数据队列/运行时）统一由组合根完成。
-    let ctx = retrobox_app::AppContext::assemble();
+    let ctx = AppContext::assemble();
     bindings::run(ui, ctx)
 }
 

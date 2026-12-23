@@ -12,5 +12,5 @@ CORE="$WORKSPACE/target/RetroBox.app/Contents/Resources/fceumm_libretro.dylib"
 if [[ ! -f "$CORE" ]]; then "$ROOT/scripts/build-macos.sh"; fi
 cd "$WORKSPACE"
 RETROBOX_NES_CORE="$CORE" RETROBOX_NES_ROM="$ROM" \
-  cargo test -p retrobox-prototype --test nes_runtime -- --ignored --nocapture
+  cargo test -p retrobox-app --test nes_runtime -- --ignored --nocapture
 echo "Real NES core verification passed for $ROM"

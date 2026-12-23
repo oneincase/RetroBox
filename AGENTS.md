@@ -1,6 +1,6 @@
 # RetroBox（openemu-plus）Agent 工作规范
 
-Rust + Slint 跨平台复古游戏模拟器。可运行基线在 `prototype/`，规划、设计与状态文档在 `docs/`。在本仓库工作时必须遵守以下规则。
+Rust + Slint 跨平台复古游戏模拟器。桌面应用与集成测试在 `crates/retrobox-app/`（其余服务 crate 在 `crates/`），核心/打包脚本在 `prototype/scripts/`，规划、设计与状态文档在 `docs/`。在本仓库工作时必须遵守以下规则。
 
 ## 提交规范
 
@@ -25,7 +25,7 @@ Rust + Slint 跨平台复古游戏模拟器。可运行基线在 `prototype/`，
 
 ### 提交前验证
 
-- 修改 `prototype/` 后必须运行 `cargo test`，默认测试全部通过才可提交
+- 修改 `crates/` 或构建脚本后必须运行 `cargo test`，默认测试全部通过才可提交
 - 提交信息正文记录实际验证结果（通过/失败/忽略数量）
 - 需要指定环境的测试（NES/NDS 核心、macOS 钥匙串）保持 `ignored` 状态，不得为了凑通过数而删除或篡改
 - 文档中引用的测试数字必须来自当次实际运行，不得照抄历史数字

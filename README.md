@@ -20,14 +20,14 @@
 
 - `crates/retrobox-domain/` — 领域层：26 平台档案、ROM 校验/消歧、凭据端口与存档工件
 - `crates/retrobox-library/` — 游戏库目录、SHA-256 扫描、内嵌封面提取与在线元数据队列
-- `crates/retrobox-save/` — 存档管理模块（当前占位，规划见 `docs/project-structure-optimization-plan-v1.0.md`）
+- `crates/retrobox-save/` — 存档管理服务：槽位策略（手动 0–2 / 自动 99）、存在性探测与读档兼容性校验
 - `crates/retrobox-sync/` — 存档同步引擎（LocalFolder / WebDAV）、端到端加密与 SPAKE2 配对
-- `crates/retrobox-platform/` — 平台适配：全平台 BIOS 巡检、Keychain / Android Keystore 凭据
+- `crates/retrobox-platform/` — 平台适配：全平台 BIOS 巡检、核心开发目录解析、Keychain / Android Keystore 凭据
 - `crates/retrobox-video/` — Vulkan ABI/前端/帧回读、显示管线与 wgpu compute 着色器滤镜
 - `crates/retrobox-emulator/` — Libretro 加载器、Runtime、后台模拟线程与独立核心子进程
-- `crates/retrobox-ui/` — Slint 界面定义与组件（`ui/app.slint`、`ui/components/`）
-- `crates/retrobox-app/` — 应用组合根（`AppContext::assemble`）
-- `prototype/` — 当前桌面可执行入口、UI 绑定、打包脚本与集成测试（迁移计划见 `docs/`）
+- `crates/retrobox-ui/` — Slint 界面定义、页面/浮层模块与组件（`ui/`）
+- `crates/retrobox-app/` — 桌面应用入口（`retrobox` 二进制）、组合根（`AppContext::assemble`）、UI 绑定与集成测试
+- `prototype/` — 核心源码编译脚本/补丁与 macOS 打包脚本（`scripts/`）及核心接入说明（`CORES.md`、`NES_CORE.md`）
 - `platforms/` — macOS / Android 平台配置、打包资源与开源 `freebios/`
 - `docs/` — 架构规划、任务清单、设计规格、验收报告与进度状态文档
 

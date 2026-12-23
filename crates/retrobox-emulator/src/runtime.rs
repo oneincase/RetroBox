@@ -474,7 +474,7 @@ fn button_bit(button: Button) -> u16 {
     }
 }
 
-// choose_rom（rfd 文件对话框）已迁至应用层 prototype/src/main.rs——
+// choose_rom（rfd 文件对话框）已迁至应用层 crates/retrobox-app/src/main.rs——
 // 文件选择是应用交互关切，不属于运行时（阶段 D 拆分，ARC-003）。
 
 /// Prepare a ROM for environment-variable boot without eagerly loading large images.

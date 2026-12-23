@@ -1,5 +1,27 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.94 结构优化 Phase 5：桌面入口迁入 crates/retrobox-app 与打包切换（2026-12-24）
+
+- 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)
+  Phase 5 将原 `prototype` Rust crate 与集成测试全量收编至 `crates/retrobox-app`：
+  - **二进制入口与模块迁入**：`git mv` 将
+    `{main,bindings,cover_cache,graphics,library_presenter,ui_io,view_model,ui_tests}.rs`
+    迁入 `crates/retrobox-app/src/`，输出二进制名统一为 `retrobox`；删除
+    `prototype/src/main.rs` 原先剩余的 `type Engine` 别名并复用
+    `retrobox_app::{AppContext, Engine}`。
+  - **集成测试归口**：10 个集成测试目标（`emulator/`、`library/`、`platform/`、
+    `ui/`）随 `[[test]]` 声明迁至 `crates/retrobox-app/tests/`，更新
+    `smoke.rs` 为 `env!("CARGO_BIN_EXE_retrobox")`、`app_context.rs` 测试
+    ROM 相对路径为 `../../.retrobox-test-roms/srs-demo.sfc`。
+  - **退役 `retrobox-prototype` crate**：从根 `Cargo.toml` 移除 `"prototype"`
+    成员并移除 `prototype/Cargo.toml`；保留 `prototype/scripts/`（构建/打包脚本与核心补丁）及 `prototype/{CORES,NES_CORE,README}.md`。
+  - **macOS 打包与文档同步**：更新 `platforms/macos/Info.plist`（`CFBundleExecutable=retrobox`）、
+    `prototype/scripts/{build-macos,run-macos,test-macos,verify-macos-rom,verify-macos-nds}.sh`、
+    `README.md`、`AGENTS.md`、`platforms/macos/README.md` 与 `prototype/*.md`。
+- 验证：`CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh` 全流程通过——
+  `cargo check --workspace --all-targets` 0 警告、`cargo test --workspace --quiet`
+  133 通过 / 0 失败 / 38 忽略、release `RetroBox.app` 生成且 `Info.plist` 校验 OK（`macOS smoke test passed`）。
+
 ## v0.5.93 结构优化 Phase 4：三大核心模块内部切分与死代码清零（2026-12-24）
 
 - 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)

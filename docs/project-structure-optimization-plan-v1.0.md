@@ -143,13 +143,14 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
   4. 将 `crates/retrobox-library/src/metadata.rs` 的 `nointro_title`（64 KiB 流式 MD5 + 实例内 cache）接入 `AutoCoverProvider::record` 并补充单测，清零 `gl_frontend.rs`、`catalog.rs`、`runtime.rs` 等全 workspace 编译警告。
 - **验收**：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet` 全 workspace 0 警告、133 通过 / 0 失败 / 38 忽略。
 
-### Phase 5：桌面入口迁入 `crates/retrobox-app` 与打包切换
+### Phase 5：桌面入口迁入 `crates/retrobox-app` 与打包切换（已完成 — v0.5.94）
 
-- **改动**：
-  1. 将 Phase 1 拆出的 `bindings`、`session`、`graphics`、`ui_io`、`view_model` 与二进制入口迁入 `crates/retrobox-app`（输出二进制名 `retrobox` 或平滑切换 `retrobox-prototype` 别名）。
-  2. 将 `prototype/tests/` 中仍依赖 UI 窗口的 `ui_tests` 迁入 `crates/retrobox-app/tests/`。
-  3. 同步更新 `prototype/scripts/{build-macos,run-macos,package-dmg,test-macos}.sh` 中的 binary 与 crate 路径，评估归档或移除空的 `prototype/`。
-- **验收**：`prototype/scripts/test-macos.sh` 全流程通过，macOS `.app` / `.dmg` 启动与核心发现正常。
+- **已完成改动**：
+  1. 将 `{main,bindings,cover_cache,graphics,library_presenter,ui_io,view_model,ui_tests}.rs`
+     与全部 10 个集成测试经 `git mv` 迁入 `crates/retrobox-app/`，二进制名收口为 `retrobox`，复用 `retrobox_app::{AppContext, Engine}`。
+  2. 退役 `prototype/Cargo.toml` 并从根 `Cargo.toml` 移除 `"prototype"` 成员；保留 `prototype/scripts/` 核心构建/打包脚本及 `{CORES,NES_CORE,README}.md`。
+  3. 同步更新 `platforms/macos/Info.plist`、`prototype/scripts/{build-macos,run-macos,test-macos,verify-macos-rom,verify-macos-nds}.sh`、`README.md`、`AGENTS.md`、`platforms/macos/README.md` 与 `prototype/*.md`。
+- **验收**：`CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh` 全流程通过（`cargo check` 0 警告、`cargo test` 133 通过 / 0 失败 / 38 忽略、`target/RetroBox.app` release 构建与 `plutil -lint` 均通过）。
 
 ### Phase 6：工程质量门禁固化
 

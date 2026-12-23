@@ -15,7 +15,7 @@ fn app_context_load_all_cores() {
     let fb_path = resolve_core_path(fb).unwrap();
     eprintln!("[1] load fbneo");
     let mut fb = unsafe { LibretroCore::load(&fb_path, fb) }.unwrap();
-    let rom = PathBuf::from("../.retrobox-test-roms/srs-demo.sfc");
+    let rom = PathBuf::from("../../.retrobox-test-roms/srs-demo.sfc");
     unsafe { fb.load_rom(&rom) }.ok();
     let _ = unsafe { fb.run_frame() };
     eprintln!("[2] fbneo running, identity={}", fb.identity);

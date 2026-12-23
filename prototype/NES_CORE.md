@@ -18,12 +18,12 @@ make -f Makefile
 
 macOS 测试包会自动从 `RetroBox.app/Contents/Resources/fceumm_libretro.dylib` 发现 FCEUmm。自定义核心可以设置 `RETROBOX_NES_CORE` 覆盖内置路径。
 
-准备自己拥有合法使用权的 iNES ROM 后，在 `prototype` 目录执行：
+准备自己拥有合法使用权的 iNES ROM 后，在仓库根目录执行：
 
 ```bash
 RETROBOX_NES_CORE=/path/to/fceumm_libretro.dylib \
 RETROBOX_NES_ROM=/path/to/owned-game.nes \
-cargo run
+cargo run -p retrobox-app --bin retrobox
 ```
 
 启动时会校验 Libretro API 版本和 `nes` 扩展名，读取 ROM 的 iNES 头，调用 `retro_load_game`，并注册视频、音频和输入回调。运行循环会调用 `retro_run`，将视频帧上传到 wgpu，并把音频样本交给 cpal 输出。点击界面的即时存档时，已加载的核心会调用 `retro_serialize`（早期的内置 `DemoCore` 演示存根已随 workspace 架构收口清理）。
