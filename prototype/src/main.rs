@@ -545,7 +545,7 @@ fn main() -> Result<(), slint::PlatformError> {
             );
             continue;
         }
-        if cfg!(unix) && profile.id == "nds" {
+        if (cfg!(unix) && profile.id == "nds") || profile.id == "psp" {
             isolated_boot = Some(PathBuf::from(rom_path));
             break;
         }
@@ -618,6 +618,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let io = ui_io::UiIo::new(&ui, runtime.clone());
+    let display = graphics::bind(&ui, &io, runtime.clone(), root.join("display-v1.json"));
     let session = ui_io::Session {
         io: io.clone(),
         library: library.clone(),
@@ -635,7 +636,7 @@ fn main() -> Result<(), slint::PlatformError> {
         );
     }
     if let Some(path) = isolated_boot {
-        session.launch(&ui, ui_io::LaunchSource::File(path), -1);
+        session.launch(&ui, &runtime.borrow(), ui_io::LaunchSource::File(path), -1);
     }
     ui.on_navigate({
         let ui_handle = ui.as_weak();
@@ -710,20 +711,22 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     ui.on_start_game({
+        let runtime = runtime.clone();
         let weak = ui.as_weak();
         let session = session.clone();
         move |id, slot| {
             if let Some(ui) = weak.upgrade() {
-                session.launch(&ui, ui_io::LaunchSource::Library(id.to_string()), slot);
+                session.launch(&ui, &runtime.borrow(), ui_io::LaunchSource::Library(id.to_string()), slot);
             }
         }
     });
     ui.on_choose_rom({
+        let runtime = runtime.clone();
         let weak = ui.as_weak();
         let session = session.clone();
         move || {
             if let (Some(ui), Some(path)) = (weak.upgrade(), choose_rom()) {
-                session.launch(&ui, ui_io::LaunchSource::File(path), -1);
+                session.launch(&ui, &runtime.borrow(), ui_io::LaunchSource::File(path), -1);
             }
         }
     });
@@ -1028,7 +1031,6 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    let display = graphics::bind(&ui, &io, runtime.clone(), root.join("display-v1.json"));
     let timer = slint::Timer::default();
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), {
         let ui_handle = ui.as_weak();

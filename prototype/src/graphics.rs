@@ -34,6 +34,14 @@ fn game_key(rt:&Runtime)->String{
     format!("game/{}/{}/{}",rt.platform,rt.identity().as_deref().unwrap_or(""),rt.active_game_id.as_deref().unwrap_or(""))
 }
 
+// Slint layout uses logical pixels. Keep PSP detail up to the physical
+// display size without oversampling the source or changing the viewport.
+fn psp_surface(src: [u32; 2], dst: [u32; 2], density: f32) -> [u32; 2] {
+    let factor = density.min(src[0] as f32 / dst[0] as f32)
+        .min(src[1] as f32 / dst[1] as f32).max(1.);
+    dst.map(|v| (v as f32 * factor).round() as u32)
+}
+
 impl Display{
     fn new()->Self{
         let (tx,rx)=graphics::spawn_worker();
@@ -54,15 +62,31 @@ impl Display{
             let index = o.internal.saturating_sub(1) as usize % cap.labels.len();
             cap.labels[index].to_owned()
         });
-        let values:Vec<String>=vec![scope.into(),presets[o.preset()].into(),ratio[o.aspect as usize].into(),
+        let mut values:Vec<String>=vec![scope.into(),presets[o.preset()].into(),ratio[o.aspect as usize].into(),
             match o.zoom{0=>if en{"Fit"}else{"适应窗口"}.into(),1=>if en{"Integer"}else{"自动整数"}.into(),n=>format!("{}×",n-1)},
             match (o.linear,en){(true,true)=>"Bilinear",(true,false)=>"双线性",(false,true)=>"Nearest",_=>"最近邻"}.into(),
             effects[o.effect as usize].into(),format!("{}%",o.strength),
             if p=="nds"{if en{"Locked"}else{"双屏锁定"}.into()}else{format!("{} px",o.crop)},
             if let Some(label) = internal {
-                format!("{} · {}", label, if en{"core"}else{"核心"})
+                let kind = match (p, en) {
+                    ("psp", true) => "target", ("psp", false) => "目标",
+                    (_, true) => "core", (_, false) => "核心",
+                };
+                format!("{label} · {kind}")
             } else if en { "Unsupported by core".to_owned() } else { "核心未提供".to_owned() },
             match (self.draft.entries.contains_key(&self.scope),en){(true,true)=>"Reset",(true,false)=>"重置此层",(false,true)=>"Default",_=>"已继承默认"}.into()];
+        if p == "psp" {
+            use crate::libretro::{PSP_AF, PSP_MSAA, PSP_UPSCALE};
+            let off = if en { "Off" } else { "关闭" };
+            let label = |choices: &[&str], index: u32| {
+                if index == 0 { off.to_owned() } else { choices[index as usize].to_owned() }
+            };
+            values.splice(9..9, [
+                label(&PSP_AF, o.anisotropy),
+                label(&PSP_UPSCALE, o.upscale),
+                label(&PSP_MSAA, o.msaa),
+            ]);
+        }
         ui.set_gfx_values(Rc::new(VecModel::from(values.into_iter().map(SharedString::from).collect::<Vec<_>>())).into());
     }
     fn edit(&mut self,ui:&AppWindow,rt:&Runtime,row:i32,d:i32){
@@ -76,8 +100,9 @@ impl Display{
                 self.scope=scopes[(i as i32+d).rem_euclid(scopes.len() as i32) as usize].clone();
             }
             9=>{self.draft.entries.remove(&self.scope);}
-            1..=8=>{
+            1..=8 | 13..=15=>{
                 let p=self.platform(rt).to_owned();
+                if row >= 13 && p != "psp" { return; }
                 if p=="nds" && matches!(row,2|7){return;}
                 if row == 8 && crate::libretro::internal_resolution_option(&p).is_none() { return; }
                 let mut o=self.draft.effective(&self.scope,&p);
@@ -85,7 +110,7 @@ impl Display{
                     .map(|cap| cap.values.len() as u32).unwrap_or(1);
                 o.adjust(row,d,internal_count);
                 self.draft.entries.insert(self.scope.clone(),o);
-                if row == 8 {
+                if row == 8 && p != "psp" {
                     let _ = crate::libretro::set_internal_resolution(&p, o.internal);
                 }
             }
@@ -110,27 +135,51 @@ impl Display{
         ui.set_gfx_nearest(!linear);
     }
 
+    // 已出队的工作也可能仍在 GPU 上运行。抬高代号下限，拒绝迟到结果。
+    fn invalidate_output(&mut self) {
+        self.generation += 1;
+        self.applied = self.generation;
+        self.processed = None;
+        self.fallback = false;
+    }
+
+    fn accept_output(&mut self, out: Output) {
+        if out.job.generation <= self.applied { return; }
+        let Some(pixels) = out.pixels else { return };
+        self.applied = out.job.generation;
+        self.fallback = !out.gpu;
+        let [_,_,dw,dh,_,_,linear,_] = out.job.params;
+        self.processed = Some((Arc::new(pixels),[dw,dh],linear != 0));
+        self.repaint = true;
+    }
+
     /// 计算几何并发送处理任务；无滤镜且 1:1 时直接走零处理基线路径。
     fn send(&mut self,ui:&AppWindow,rt:&Runtime){
         let Some((data,w,h)) = self.last.clone() else { return };
         let nds = rt.platform == "nds";
         let scope = self.render_scope(rt);
-        let o = self.draft.effective(&scope,self.platform(rt)).normalize(nds);
+        let platform = if rt.has_game() { rt.platform.as_str() } else { self.platform(rt) };
+        let o = self.draft.effective(&scope,platform).normalize(nds);
         let area = [(ui.get_canvas_w().max(1.)) as u32,(ui.get_canvas_h().max(1.)) as u32];
         let dst = graphics::viewport([w,h],area,o,rt.display_aspect);
         // 固定倍率放不下时提示实际倍率（计划 §1）；scale 按高度折算，与 viewport 同式
         let visible_h = h.saturating_sub(2*o.crop).max(1) as f32;
         self.hint = o.zoom >= 2 && dst[1] as f32 / visible_h < (o.zoom - 1) as f32 - 0.001;
         self.params = [w,h,dst[0],dst[1],o.effect,o.strength,o.linear as u32,o.crop];
-        if o.effect==0 && o.crop==0 && dst==[w,h] {
+        let surface = if rt.platform == "psp" && rt.has_game() {
+            psp_surface([w,h], dst, ui.window().scale_factor())
+        } else { dst };
+        if o.effect==0 && o.crop==0 && surface==[w,h] {
             // 无滤镜基线：跳过处理线程，源帧直接交由 Slint 缩放
-            self.applied = self.generation;
+            self.invalidate_output();
             self.processed = Some((data,[w,h],o.linear));
             self.repaint = true;
             return;
         }
         self.generation += 1;
-        let job = Job{data,params:self.params,generation:self.generation};
+        let mut params = self.params;
+        params[2..4].copy_from_slice(&surface);
+        let job = Job{data,params,generation:self.generation};
         if self.tx.try_send(job).is_err() {
             // 处理线程忙：保留 dirty，下一帧重发（过载丢帧，符合计划 §4.1.4）
             self.dirty = true;
@@ -138,8 +187,8 @@ impl Display{
         }
     }
 
-    /// 顶部信息行：核心输出尺寸、实际显示倍率、内部倍率与降级提示。
-    fn refresh_info(&mut self,ui:&AppWindow){
+    /// 顶部信息行：实际核心输出、逻辑显示倍率和 PSP 后端。
+    fn refresh_info(&mut self,ui:&AppWindow,rt:&Runtime){
         let [w,h,_,dh,effect,_,_,_] = self.params;
         if w == 0 { return; }
         let en = ui.get_is_english();
@@ -155,10 +204,15 @@ impl Display{
         let back = if self.fallback && effect >= 2 {
             if en {" · CPU fallback approximates CRT/LCD"} else {" · CPU 回退近似 CRT/LCD"}
         } else { "" };
+        let backend = if rt.platform == "psp" && rt.has_game() && self.current == game_key(rt) {
+            if crate::libretro::hw_render_is_gl() { "OpenGL · " }
+            else if crate::libretro::hw_render_requested() { "Vulkan · " }
+            else if en { "Software (1×) · " } else { "软件 (1×) · " }
+        } else { "" };
         let info = if en {
-            format!("Source {w}×{h} · Display {mult_s} · Internal 1×{hint}{back}")
+            format!("{backend}Source {w}×{h} · Display {mult_s}{hint}{back}")
         } else {
-            format!("源 {w}×{h} · 显示 {mult_s} · 内部 1×{hint}{back}")
+            format!("{backend}源 {w}×{h} · 显示 {mult_s}{hint}{back}")
         };
         if ui.get_gfx_info().as_str() != info { ui.set_gfx_info(info.into()); }
     }
@@ -166,13 +220,19 @@ impl Display{
     /// 每个计时器 tick（UI 线程）调用：取走新帧、轮询处理结果、刷新界面属性。
     /// 只做属性写入与队列出队，处理在线程完成（UI 线程纪律）。
     pub fn update(&mut self,ui:&AppWindow,rt:&mut Runtime){
+        if !rt.has_game() && !self.current.is_empty() {
+            self.current.clear();
+            self.last = None;
+            self.params = [0; 8];
+            self.invalidate_output();
+            ui.set_gfx_info("".into());
+        }
         if let Some((rgba,w,h)) = rt.pending_picture.take() {
             let key = game_key(rt);
             if self.current != key {
                 // 换游戏：上一游戏未取回的处理结果全部作废
                 self.current = key;
-                self.applied = 0;
-                while self.rx.try_recv().is_ok() {}
+                self.invalidate_output();
             }
             self.last = Some((Arc::new(rgba),w,h));
             self.dirty = true;
@@ -188,20 +248,14 @@ impl Display{
             self.dirty = true;
         }
         while let Ok(out) = self.rx.try_recv() {
-            self.fallback = !out.gpu;
-            if out.job.generation >= self.applied && out.pixels.is_some() {
-                self.applied = out.job.generation;
-                let [_,_,dw,dh,_,_,linear,_] = out.job.params;
-                self.processed = Some((Arc::new(out.pixels.unwrap()),[dw,dh],linear != 0));
-                self.repaint = true;
-            }
+            self.accept_output(out);
         }
         if self.dirty { self.dirty = false; self.send(ui,rt); }
         if ui.get_gfx_open() && self.dirty_labels {
             self.dirty_labels = false;
             self.labels(ui,rt);
         }
-        self.refresh_info(ui);
+        self.refresh_info(ui,rt);
         let want_original = ui.get_gfx_original();
         if want_original != self.shown_original {
             self.shown_original = want_original;
@@ -216,13 +270,23 @@ impl Display{
                     self.show(ui,data,*w,*h,dw,dh,linear != 0);
                 }
             } else if let Some((pixels,dst,linear)) = &self.processed {
-                self.show(ui,pixels,dst[0],dst[1],dst[0],dst[1],*linear);
+                self.show(ui,pixels,dst[0],dst[1],self.params[2],self.params[3],*linear);
             }
         }
     }
 
     /// A 应用：草稿提交为本层覆盖并异步落盘（失败保留内存值并提示重试）。
-    fn apply(&mut self,ui:&AppWindow){
+    fn apply(&mut self,ui:&AppWindow,rt:&mut Runtime){
+        if rt.platform == "psp" && rt.has_game() {
+            let key = game_key(rt);
+            let quality = |o: Options| (o.internal, o.anisotropy, o.upscale, o.msaa);
+            if quality(self.profiles.effective(&key,"psp")) != quality(self.draft.effective(&key,"psp")) {
+                ui.set_toast(if ui.get_is_english() {
+                    "Reopen the game to apply PSP settings"
+                } else { "请退出并重新打开游戏以应用 PSP 画质设置" }.into());
+            }
+        }
+        rt.display_profiles = Arc::new(self.draft.clone());
         self.profiles = self.draft.clone();
         let (profiles,path) = (self.profiles.clone(),self.path.clone());
         if let Some(io) = &self.io {
@@ -263,6 +327,7 @@ pub fn bind(ui:&AppWindow,io:&UiIo,runtime:Rc<RefCell<Runtime>>,path:PathBuf)->R
         Ok(profiles) => display.profiles = profiles,
         Err(error) => eprintln!("RetroBox display config unavailable, defaults in use: {error}"),
     }
+    runtime.borrow_mut().display_profiles = Arc::new(display.profiles.clone());
     display.draft = display.profiles.clone();
     let display = Rc::new(RefCell::new(display));
     let ui_handle = ui.as_weak();
@@ -272,7 +337,7 @@ pub fn bind(ui:&AppWindow,io:&UiIo,runtime:Rc<RefCell<Runtime>>,path:PathBuf)->R
             let Some(ui) = ui_handle.upgrade() else { return };
             let mut gfx = display.borrow_mut();
             match row {
-                11 => gfx.apply(&ui),
+                11 => gfx.apply(&ui,&mut rt.borrow_mut()),
                 12 => gfx.cancel(&ui),
                 10 => {
                     // 首次打开且尚无画面时用内置测试卡预览（不读 ROM、不联网）
@@ -295,4 +360,30 @@ pub(crate) fn render_for_test(data:Arc<Vec<u8>>,params:[u32;8])->Option<Vec<u8>>
 #[cfg(test)]
 pub(crate) fn job_for_test(data:Arc<Vec<u8>>,params:[u32;8])->Job{
     Job{data,params,generation:1}
+}
+
+
+#[test]
+fn psp_retina_keeps_native_detail_without_upscaling() {
+    let logical = [1280,720];
+    assert_eq!(psp_surface([3840,2160], logical, 2.), [2560,1440]);
+    assert_eq!(psp_surface([1920,1080], logical, 2.), [1920,1080]);
+    assert_eq!(psp_surface([480,270], logical, 2.), logical);
+    assert_eq!(psp_surface([3840,2160], logical, 1.), logical);
+}
+
+#[test]
+fn late_filter_output_cannot_replace_a_new_session_or_native_frame() {
+    let mut display = Display::new();
+    let result = |generation| Output {
+        job: Job { generation, ..job_for_test(Arc::new(vec![0; 4]), [1,1,1,1,0,0,0,0]) },
+        pixels: Some(vec![0; 4]),
+        gpu: false,
+    };
+    display.generation = 5;
+    display.invalidate_output();
+    display.accept_output(result(5));
+    assert!(display.processed.is_none() && !display.fallback);
+    display.accept_output(result(7));
+    assert!(display.processed.is_some() && display.fallback);
 }

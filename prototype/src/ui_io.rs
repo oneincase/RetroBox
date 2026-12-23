@@ -148,7 +148,7 @@ impl Session {
         );
     }
 
-    pub fn launch(&self, ui: &AppWindow, source: LaunchSource, slot: i32) {
+    pub fn launch(&self, ui: &AppWindow, rt: &Runtime, source: LaunchSource, slot: i32) {
         if ui.get_busy() || ui.get_current_page() == "playing" {
             return;
         }
@@ -157,6 +157,7 @@ impl Session {
         let catalog = self.library.clone();
         let engine = self.engine.clone();
         let session = self.clone();
+        let load_psp = rt.psp_loader();
         let imported = matches!(source, LaunchSource::File(_));
         let bios = PathBuf::from(ui.get_bios_path().as_str());
         let bootable = ui.get_bios_bootable();
@@ -242,12 +243,18 @@ impl Session {
                 } else {
                     None
                 };
-                Ok::<_, String>((entry, bytes, state, remote))
+                let mut bytes = bytes;
+                let psp = if entry.platform == "psp" {
+                    Some(load_psp(&entry.path, &entry.id, std::mem::take(&mut bytes))?)
+                } else {
+                    None
+                };
+                Ok::<_, String>((entry, bytes, state, remote, psp))
             },
             move |ui, runtime, result| {
                 ui.set_busy(false);
                 ui.set_detail_open(false);
-                let result = result.and_then(|(entry, bytes, state, remote)| {
+                let result = result.and_then(|(entry, bytes, state, remote, psp)| {
                     let restored = if let Some((core, restored)) = remote {
                         let mut rt = runtime.borrow_mut();
                         rt.platform = entry.platform.clone();
@@ -255,6 +262,9 @@ impl Session {
                         rt.remote = Some(core);
                         rt.frame_pending = false;
                         restored
+                    } else if let Some(loaded) = psp {
+                        runtime.borrow_mut().attach_psp(loaded, entry.id.clone());
+                        state.map(|state| restore(&runtime.borrow(), state))
                     } else {
                         runtime.borrow_mut().load_prepared(
                             &entry.path,

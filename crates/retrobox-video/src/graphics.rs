@@ -11,9 +11,11 @@ pub mod gpu;
 #[serde(default)]
 pub struct Options {
     pub aspect:u32, pub zoom:u32, pub linear:bool, pub effect:u32, pub strength:u32, pub crop:u32, pub internal:u32,
+    // PSP option indices. Old display-v1 profiles inherit PPSSPP defaults.
+    pub anisotropy:u32, pub upscale:u32, pub msaa:u32,
 }
 impl Default for Options {
-    fn default()->Self{Self{aspect:0,zoom:0,linear:true,effect:0,strength:50,crop:0,internal:1}}
+    fn default()->Self{Self{aspect:0,zoom:0,linear:true,effect:0,strength:50,crop:0,internal:1,anisotropy:4,upscale:0,msaa:0}}
 }
 impl Options {
     pub fn normalize(mut self,nds:bool)->Self{
@@ -23,6 +25,9 @@ impl Options {
         self.strength=self.strength.min(100);
         self.crop=if nds{0}else{self.crop.min(8)};
         self.internal=self.internal.clamp(1,8);
+        self.anisotropy=self.anisotropy.min(4);
+        self.upscale=self.upscale.min(4);
+        self.msaa=self.msaa.min(3);
         self
     }
     pub fn preset(self)->usize {
@@ -47,6 +52,9 @@ impl Options {
             6=>self.strength=(self.strength as i32+d*5).clamp(0,100) as u32,
             7=>self.crop=cycle(self.crop/2,5)*2,
             8=>self.internal=cycle(self.internal.saturating_sub(1),internal_count.max(1) as i32)+1,
+            13=>self.anisotropy=cycle(self.anisotropy,5),
+            14=>self.upscale=cycle(self.upscale,5),
+            15=>self.msaa=cycle(self.msaa,4),
             _=>{}
         }
     }
@@ -181,6 +189,15 @@ mod tests {
         assert_eq!(o.preset(),1);
         o.adjust(1,1,8);
         assert_eq!((o.zoom,o.linear,o.effect,o.strength),(1,false,1,50));
+    }
+
+    #[test]
+    fn old_psp_profiles_keep_resolution_and_safe_quality_defaults() {
+        let mut o: Options = serde_json::from_str(r#"{"internal":8}"#).unwrap();
+        assert_eq!((o.internal, o.anisotropy, o.upscale, o.msaa), (8,4,0,0));
+        for row in [13,14,15] { o.adjust(row,1,8); }
+        assert_eq!((o.anisotropy, o.upscale, o.msaa), (0,1,1));
+        assert_eq!(serde_json::from_slice::<Options>(&serde_json::to_vec(&o).unwrap()).unwrap(),o);
     }
 
     #[test]

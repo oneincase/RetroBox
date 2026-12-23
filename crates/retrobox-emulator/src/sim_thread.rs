@@ -141,7 +141,12 @@ fn sim_loop(
         };
         if let Some(vf) = frame_opt {
             produced.fetch_add(1, Ordering::Relaxed);
-            let (rgba, w, h) = crate::runtime::frame_to_rgba(&vf);
+            // A PSP 8× frame is ~32 MiB. Move the readback buffer into the queue.
+            let (rgba, w, h) = if vf.rotation == 0 && vf.format == crate::libretro::PixelFormat::Rgba8 {
+                (vf.pixels, vf.width, vf.height)
+            } else {
+                crate::runtime::frame_to_rgba(&vf)
+            };
             let mut q = frames.lock().unwrap();
             push_bounded(&mut q, SimFrame {
                 width: w,

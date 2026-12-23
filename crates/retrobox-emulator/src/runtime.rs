@@ -483,7 +483,11 @@ fn read_launch_bytes(path: &Path) -> Result<Vec<u8>, String> {
 #[path = "core_process.rs"]
 pub mod core_process;
 
+type SharedCore = Arc<Mutex<LibretroCore>>;
+
 pub struct Runtime {
+    pub display_profiles: Arc<retrobox_video::graphics::Profiles>,
+    psp_identity: Option<String>,
     pub remote: Option<Arc<core_process::Remote>>,
     pub frame_pending: bool,
     /// 已加载的平台核心，按平台 id 缓存；首次用到该平台时惰性创建。
@@ -531,6 +535,8 @@ impl Runtime {
             boot_states: HashMap::new(),
             active_game_id: None,
             platform: "nes".into(),
+            display_profiles: Arc::default(),
+            psp_identity: None,
             pending_picture: None,
             display_aspect: 0.,
             audio: AudioOutput::new(),
@@ -568,6 +574,36 @@ impl Runtime {
             .ok_or_else(|| "core slot missing".to_owned())
     }
 
+    /// Capture only sendable handles. The serial IO worker performs PSP init,
+    /// ROM validation and Vulkan negotiation before publishing the loaded core.
+    pub fn psp_loader(&self) -> impl FnOnce(&Path, &str, Vec<u8>) -> Result<(SharedCore, String), String> + Send + 'static {
+        let cached = self.cores.get("psp").cloned();
+        let loader = self.loader;
+        let profiles = self.display_profiles.clone();
+        move |path, game_id, bytes| {
+            let core = match cached {
+                Some(core) => core,
+                None => Arc::new(Mutex::new(loader(platforms::profile_for("psp").unwrap())?)),
+            };
+            let mut guard = core.lock().map_err(|_| "PSP core lock poisoned")?;
+            let identity = guard.identity.clone();
+            let key = format!("game/psp/{identity}/{game_id}");
+            let options = profiles.effective(&key, "psp");
+            unsafe { guard.load_with_display(path, bytes, options)? };
+            drop(guard);
+            Ok((core, identity))
+        }
+    }
+
+    pub fn attach_psp(&mut self, loaded: (SharedCore, String), game_id: String) {
+        let (core, identity) = loaded;
+        self.psp_identity = Some(identity);
+        self.cores.insert("psp".into(), core);
+        self.loaded_games.insert("psp".into(), game_id.clone());
+        self.platform = "psp".into();
+        self.active_game_id = Some(game_id);
+    }
+
     pub fn load_rom(
         &mut self,
         path: impl AsRef<std::path::Path>,
@@ -587,6 +623,14 @@ impl Runtime {
     ) -> Result<(), String> {
         let profile = platforms::profile_for(platform_id)
             .ok_or_else(|| format!("unsupported platform: {platform_id}"))?;
+        if profile.id == "psp" {
+            if self.sim.is_some() {
+                return Err("Stop the running game before loading PSP".into());
+            }
+            let loaded = self.psp_loader()(path.as_ref(), &game_id, bytes)?;
+            self.attach_psp(loaded, game_id);
+            return Ok(());
+        }
         // PS1 整盘 zip（内含 .cue/.bin）：解包到缓存目录，以解出的 .cue 交核心
         // （PCSX-ReARMed 不能直接读 zip 内光盘内容）。UI 路径经 load_prepared
         // 直达，所以解包放在这里（load_rom 也会流经）。
@@ -663,6 +707,9 @@ impl Runtime {
     }
 
     pub fn identity(&self) -> Option<String> {
+        if self.platform == "psp" && self.psp_identity.is_some() {
+            return self.psp_identity.clone();
+        }
         self.remote
             .as_ref()
             .map(|c| c.identity.clone())

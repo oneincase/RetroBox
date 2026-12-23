@@ -262,12 +262,7 @@ static ROTATION: Mutex<u32> = Mutex::new(0);
 static CORE_OPTIONS: OnceLock<Mutex<HashMap<String, CString>>> = OnceLock::new();
 static CORE_OPTIONS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// hw render 准入开关（v0.5.12 意图的前端落实，2026-12-23 实测修复）：
-/// PSP 默认软件渲染——此前仅 seed 了 ppsspp_rendering_mode 变量，但前端
-/// 仍无条件应答 GET_PREFERRED_HW_RENDER=Vulkan，PPSSPP 据此请求硬件渲染
-/// 踩中 MoltenVK 上 VulkanQueueRunner::RunSteps 的既有 SEGV（新旧二进制
-/// 同栈复现，见 kickoff v0.5.29）。显式 RETROBOX_PSP_BACKEND=vulkan 时
-/// 放行，保留实验路径。
+/// 关闭硬件渲染时同时拒绝前端偏好与实际上下文请求。
 static HW_RENDER_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// libretro.h 的 hw context 类型（与 libretro.h 的 enum retro_hw_context_type
@@ -388,7 +383,7 @@ pub struct InternalResolutionCapability {
     pub labels: &'static [&'static str],
 }
 
-const PSP_INTERNAL: [&str; 8] = ["1x", "2x", "3x", "4x", "5x", "6x", "7x", "8x"];
+const PSP_INTERNAL: [&str; 8] = ["480x272", "960x544", "1440x816", "1920x1088", "2400x1360", "2880x1632", "3360x1904", "3840x2176"];
 const PSP_LABELS: [&str; 8] = ["1×", "2×", "3×", "4×", "5×", "6×", "7×", "8×"];
 const BOOL_VALUES: [&str; 2] = ["disabled", "enabled"];
 const BOOL_LABELS: [&str; 2] = ["Native", "Enhanced 2×"];
@@ -455,6 +450,39 @@ pub fn core_options_snapshot() -> Vec<(String, String)> {
         .collect()
 }
 
+fn set_psp_backend(map: &mut HashMap<String, CString>, vulkan: bool) {
+    HW_RENDER_ALLOWED.store(vulkan, std::sync::atomic::Ordering::Relaxed);
+    for (key, value) in [
+        ("ppsspp_backend", if vulkan { "vulkan" } else { "none" }),
+        ("ppsspp_software_rendering", if vulkan { "disabled" } else { "enabled" }),
+        ("ppsspp_auto_frameskip", if vulkan { "disabled" } else { "enabled" }),
+    ] {
+        map.insert(key.to_owned(), CString::new(value).unwrap());
+    }
+}
+
+// PPSSPP 1ddfe7da 的核心选项值与 UI 标签不同。非法分辨率会让 Vulkan
+// 以 0×0 创建 backbuffer。mulitsample 是该核心实际注册的拼写。
+pub const PSP_AF: [&str; 5] = ["disabled", "2x", "4x", "8x", "16x"];
+pub const PSP_UPSCALE: [&str; 5] = ["disabled", "2x", "3x", "4x", "5x"];
+pub const PSP_MSAA: [&str; 4] = ["Disabled", "x2", "x4", "x8"];
+
+fn apply_psp_options(map: &mut HashMap<String, CString>, settings: retrobox_video::graphics::Options) {
+    let o = settings.normalize(false);
+    let scale = std::env::var("RETROBOX_PSP_INTERNAL_RESOLUTION").ok()
+        .and_then(|v| v.trim().trim_end_matches('x').parse::<u32>().ok())
+        .unwrap_or(o.internal).clamp(1, 8);
+    for (key, value) in [
+        ("ppsspp_internal_resolution", PSP_INTERNAL[scale as usize - 1]),
+        ("ppsspp_texture_anisotropic_filtering", PSP_AF[o.anisotropy as usize]),
+        ("ppsspp_texture_scaling_type", "xbrz"),
+        ("ppsspp_texture_scaling_level", PSP_UPSCALE[o.upscale as usize]),
+        ("ppsspp_mulitsample_level", PSP_MSAA[o.msaa as usize]),
+    ] {
+        map.insert(key.to_owned(), CString::new(value).unwrap());
+    }
+}
+
 /// 按平台档案重置选项表。平台预置值在核心注册默认值之前写入，保证首配可控。
 fn seed_core_options(profile: &PlatformProfile) {
     let mut map = options().lock().unwrap();
@@ -484,47 +512,14 @@ fn seed_core_options(profile: &PlatformProfile) {
             }
         }
     } else if profile.id == "psp" {
-        // PPSSPP 实际读取的是 ppsspp_rendering_mode。默认使用软件渲染，
-        // 避免仅有 Vulkan loader 但 presentation 不可用时 retro_run 永久等待。
-        // RETROBOX_PSP_BACKEND=vulkan 可显式启用 Vulkan。
-        let forced = std::env::var("RETROBOX_PSP_BACKEND").unwrap_or_default();
-        let backend = if !forced.trim().is_empty() {
-            forced.trim().to_owned()
-        } else {
-            "software".to_owned()
+        let backend = std::env::var("RETROBOX_PSP_BACKEND").unwrap_or_default();
+        let vulkan = match backend.trim() {
+            "vulkan" => true,
+            "" | "auto" => cfg!(target_os = "macos"),
+            _ => false,
         };
-        let rendering_mode = match backend.as_str() {
-            "vulkan" => "Vulkan",
-            "opengl" => "OpenGL",
-            "auto" => "None",
-            _ => "None",
-        };
-        // 前端准入开关与变量 seed 同源（见 HW_RENDER_ALLOWED 注释）：
-        // 仅显式 vulkan 时放行 PSP 的硬件渲染请求。
-        HW_RENDER_ALLOWED.store(
-            rendering_mode == "Vulkan",
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        let internal_resolution = std::env::var("RETROBOX_PSP_INTERNAL_RESOLUTION")
-            .ok()
-            .and_then(|value| value.trim().trim_end_matches('x').parse::<u32>().ok())
-            .map(|scale| scale.clamp(1, 8))
-            .unwrap_or(1);
-        for (key, value) in [
-            ("ppsspp_backend", backend.as_str()),
-            (
-                "ppsspp_auto_frameskip",
-                if rendering_mode == "Vulkan" { "disabled" } else { "enabled" },
-            ),
-            ("ppsspp_rendering_mode", rendering_mode),
-        ] {
-            if let Ok(value) = CString::new(value) {
-                map.insert(key.to_owned(), value);
-            }
-        }
-        if let Ok(value) = CString::new(format!("{internal_resolution}x")) {
-            map.insert("ppsspp_internal_resolution".to_owned(), value);
-        }
+        set_psp_backend(&mut map, vulkan);
+        apply_psp_options(&mut map, Default::default());
     }
     CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
 }
@@ -756,7 +751,7 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
         }
         // 前端偏好：按当前核心的图形栈应答——GL 系核心（mupen64plus-next/
         // Citra/PCSX enhanced）应答 OpenGL Core，Vulkan 系核心（PPSSPP/
-        // ParaLLEl DC）应答 Vulkan。PSP 默认软件渲染时既不应答（见
+        // ParaLLEl DC）应答 Vulkan。PSP 显式软件渲染时不应答（见
         // HW_RENDER_ALLOWED 注释）。
         ENV_GET_PREFERRED_HW_RENDER if !data.is_null() => {
             if !HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
@@ -890,6 +885,8 @@ pub struct LibretroCore {
     rom_path: CString,
     game_loaded: bool,
     video_settings: (u32, u32),
+    profile_id: String,
+    initial_options: HashMap<String, CString>,
     validator: platforms::RomValidator,
     need_fullpath: bool,
     av_info: Option<AvInfo>,
@@ -1018,6 +1015,8 @@ impl LibretroCore {
             rom: Vec::new(),
             rom_path: CString::new(format!("legal-rom.{fallback_extension}")).unwrap(),
             game_loaded: false,
+            profile_id: profile.id.to_owned(),
+            initial_options: options().lock().unwrap().clone(),
             video_settings: (*PIXEL_FORMAT.lock().unwrap(), *ROTATION.lock().unwrap()),
             validator: profile.validator,
             need_fullpath: info.need_fullpath,
@@ -1055,10 +1054,43 @@ impl LibretroCore {
         path: impl AsRef<Path>,
         bytes: Vec<u8>,
     ) -> Result<(), String> {
+        self.load_with_display(path, bytes, Default::default())
+    }
+
+    pub(crate) unsafe fn load_with_display(
+        &mut self,
+        path: impl AsRef<Path>,
+        bytes: Vec<u8>,
+        display: retrobox_video::graphics::Options,
+    ) -> Result<(), String> {
         if self.game_loaded {
-            (self.unload_game)();
-            self.game_loaded = false;
-            self.av_info = None;
+            self.unload_rom();
+        }
+        // 缓存核心重新装卡时恢复本平台的全局回调状态和注册默认值。
+        let mut current = CURRENT_PROFILE.lock().unwrap();
+        if *current != self.profile_id {
+            *current = self.profile_id.clone();
+            seed_core_options(platforms::profile_for(&self.profile_id).unwrap());
+            let mut map = options().lock().unwrap();
+            for (key, value) in &self.initial_options {
+                map.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        drop(current);
+        if self.profile_id == "psp" {
+            // probe() creates a temporary instance. Run only on the launch worker,
+            // before PPSSPP commits to a backend. Explicit Vulkan must report errors.
+            let backend = std::env::var("RETROBOX_PSP_BACKEND").unwrap_or_default();
+            let vulkan = match backend.trim() {
+                "vulkan" => true,
+                "" | "auto" if cfg!(target_os = "macos") =>
+                    retrobox_video::vulkan_frontend::probe().is_ok_and(|p| !p.devices.is_empty()),
+                _ => false,
+            };
+            let mut map = options().lock().unwrap();
+            set_psp_backend(&mut map, vulkan);
+            apply_psp_options(&mut map, display);
+            CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
         }
         self.activate_video();
         if self.need_fullpath {
@@ -1275,6 +1307,7 @@ impl LibretroCore {
             retrobox_video::vulkan_frontend::take_frontend();
         }
         clear_hw_render();
+        callbacks().lock().unwrap().last_hw_rgba = None;
     }
     pub fn set_pointer(&self, point: Option<(i16, i16)>) {
         callbacks().lock().unwrap().pointer = point;
@@ -1314,6 +1347,12 @@ impl LibretroCore {
             return (None, audio);
         }
         if let Some(frame) = state.frame.take() {
+            drop(state);
+            // PPSSPP software SwapBuffers emits blank frames during async boot.
+            // Let the loader progress even when called without display pacing.
+            if self.profile_id == "psp" && audio.samples.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
             return (Some(frame), audio);
         }
         // HW 帧：Vulkan 回读为 RGBA。dupe（重复上一帧）时沿用最近一次的回读结果。
@@ -1514,7 +1553,7 @@ mod frontend_tests {
     }
 
     #[test]
-    fn psp_backend_defaults_follow_vulkan_availability() {
+    fn psp_backend_defaults_and_software_override() {
         let _guard = globals_guard();
         let get = |key: &CStr| -> String {
             let mut var = Variable {
@@ -1527,17 +1566,38 @@ mod frontend_tests {
         };
         std::env::remove_var("RETROBOX_PSP_BACKEND");
         seed_core_options(platforms::profile_for("psp").unwrap());
-        assert_eq!(get(c"ppsspp_backend"), "software");
-        assert_eq!(get(c"ppsspp_rendering_mode"), "None");
+        assert_eq!(get(c"ppsspp_backend"), if cfg!(target_os = "macos") { "vulkan" } else { "none" });
+        std::env::set_var("RETROBOX_PSP_BACKEND", "software");
+        seed_core_options(platforms::profile_for("psp").unwrap());
+        assert_eq!(get(c"ppsspp_backend"), "none");
+        assert_eq!(get(c"ppsspp_software_rendering"), "enabled");
         assert_eq!(get(c"ppsspp_auto_frameskip"), "enabled");
         // RETROBOX_PSP_BACKEND 的显式覆盖（§12）。
         std::env::set_var("RETROBOX_PSP_BACKEND", "vulkan");
         seed_core_options(platforms::profile_for("psp").unwrap());
         assert_eq!(get(c"ppsspp_backend"), "vulkan");
-        assert_eq!(get(c"ppsspp_rendering_mode"), "Vulkan");
+        assert_eq!(get(c"ppsspp_software_rendering"), "disabled");
         assert_eq!(get(c"ppsspp_auto_frameskip"), "disabled");
         std::env::remove_var("RETROBOX_PSP_BACKEND");
         clear_hw_render();
+    }
+
+    #[test]
+    fn psp_quality_matches_registered_ppsspp_values() {
+        let _guard = globals_guard();
+        std::env::remove_var("RETROBOX_PSP_INTERNAL_RESOLUTION");
+        let mut map = HashMap::new();
+        for internal in 1..=8 {
+            let o = retrobox_video::graphics::Options {
+                internal, anisotropy: 3, upscale: 1, msaa: 2, ..Default::default()
+            };
+            apply_psp_options(&mut map, o);
+            let expected = format!("{}x{}", internal * 480, internal * 272);
+            assert_eq!(map["ppsspp_internal_resolution"].to_bytes(), expected.as_bytes());
+        }
+        assert_eq!(map["ppsspp_mulitsample_level"].as_c_str(), c"x4");
+        assert_eq!(map["ppsspp_texture_scaling_level"].as_c_str(), c"2x");
+        assert_eq!(map["ppsspp_texture_anisotropic_filtering"].as_c_str(), c"8x");
     }
 
     #[test]
@@ -1547,12 +1607,12 @@ mod frontend_tests {
         seed_core_options(platforms::profile_for("psp").unwrap());
         let mut var = Variable { key: c"ppsspp_internal_resolution".as_ptr(), value: std::ptr::null() };
         assert!(unsafe { environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(var).cast()) });
-        assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"3x");
+        assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"1440x816");
         assert!(set_internal_resolution("psp", 6).unwrap());
         assert!(unsafe { environment(ENV_GET_VARIABLE_UPDATE, std::ptr::null_mut()) });
         let mut var = Variable { key: c"ppsspp_internal_resolution".as_ptr(), value: std::ptr::null() };
         assert!(unsafe { environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(var).cast()) });
-        assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"6x");
+        assert_eq!(unsafe { CStr::from_ptr(var.value) }, c"2880x1632");
         assert!(!set_internal_resolution("nes", 4).unwrap());
         std::env::remove_var("RETROBOX_PSP_INTERNAL_RESOLUTION");
     }
@@ -1705,16 +1765,17 @@ mod frontend_tests {
     }
 
     #[test]
-    fn psp_software_default_denies_hw_render_and_explicit_vulkan_allows() {
+    fn psp_software_override_denies_hw_render_and_explicit_vulkan_allows() {
         let _guard = globals_guard();
+        std::env::set_var("RETROBOX_PSP_BACKEND", "software");
         seed_core_options(platforms::profile_for("psp").unwrap());
-        // 默认软件渲染：前端不声明 preferred hw render，核心请求被拒绝
+        // 显式软件渲染：前端不声明 preferred hw render，核心请求被拒绝
         assert!(!HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed));
         let mut preferred = 0u32;
         let answered = unsafe {
             environment(ENV_GET_PREFERRED_HW_RENDER, std::ptr::addr_of_mut!(preferred).cast())
         };
-        assert!(!answered, "PSP 默认不应声明 preferred hw render");
+        assert!(!answered, "PSP 软件模式不应声明 preferred hw render");
         assert_eq!(preferred, 0);
         let mut cb = retrobox_video::vulkan_context::RetroHwRenderCallback::default();
         cb.context_type = retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN;

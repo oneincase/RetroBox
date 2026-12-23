@@ -2,6 +2,10 @@
 
 All emulator cores are built from official upstream sources (`scripts/build-cores.sh`) and are distributed separately from the RetroBox application logic. The application does not bundle game ROMs. Users must select ROM files they legally own through the file picker.
 
+## Vulkan runtime
+
+When present, `libMoltenVK.dylib` is copied into `Contents/Frameworks` so the frontend and PPSSPP use the same loader. The local build uses Homebrew MoltenVK 1.4.2 from [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK). Its Apache-2.0 license is included as `Contents/Resources/MoltenVK-LICENSE`.
+
 ## Cores
 
 | Core | Platform | Upstream | License | License file | Distribution notes |

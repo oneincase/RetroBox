@@ -454,7 +454,7 @@ fn nds_save_exit_switch_and_resume() {
         slint::run_event_loop().unwrap();
     };
     for (i, path) in [a.clone(), b, a].into_iter().enumerate() {
-        session.launch(&ui, ui_io::LaunchSource::File(path), AUTO_SLOT as i32);
+        session.launch(&ui, &rt.borrow(), ui_io::LaunchSource::File(path), AUTO_SLOT as i32);
         settle();
         assert_eq!(ui.get_current_page(), "playing", "{}", ui.get_load_error());
         if i == 2 {
@@ -484,3 +484,31 @@ fn nds_save_exit_switch_and_resume() {
     }
 }
 
+
+#[test]
+fn psp_quality_panel_routes_controls_and_cancel_discards_draft() {
+    use slint::Model;
+    let ui = window();
+    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let io = ui_io::UiIo::new(&ui, rt.clone());
+    let path = std::env::temp_dir().join(format!("retrobox-{}.json", rand::random::<u64>()));
+    let _display = graphics::bind(&ui, &io, rt.clone(), path.clone());
+    ui.set_gfx_open(true);
+    ui.invoke_graphics(10, 0);
+    for _ in 0..=PROFILES.len() {
+        if ui.get_gfx_values().row_count() == 13 { break; }
+        ui.invoke_graphics(0, 1);
+    }
+    assert_eq!(ui.get_gfx_values().row_count(), 13);
+    for (index, expected) in [(9, "8x"), (10, "2x"), (11, "x2")] {
+        ui.set_gfx_index(index);
+        ui.invoke_ui_action(if index == 9 { "left" } else { "right" }.into());
+        assert!(ui.get_gfx_open());
+        assert_eq!(ui.get_gfx_values().row_data(index as usize).unwrap(), expected);
+    }
+    snapshot(&ui, "psp-quality");
+    ui.invoke_graphics(12, 0);
+    assert!(!ui.get_gfx_open());
+    assert!(rt.borrow().display_profiles.entries.is_empty());
+    assert!(!path.exists());
+}

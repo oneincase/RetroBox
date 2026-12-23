@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.47 PSP 内部分辨率与 Vulkan 恢复（2026-12-23）
+
+- 修正 v0.5.30 的归因。PPSSPP 1ddfe7da 收到错误的 `8x` 等标签时可留下 0×0 的 Vulkan 输出，在 `VulkanQueueRunner::RunSteps` 读取空帧缓冲表时崩溃。本机用同一核心和《战神》复现，单独改为核心注册的宽高字符串后 2×、8× 均出帧。没有更换核心。
+- macOS 自动模式在串行启动线程探测 Vulkan，缺少 loader 或设备时使用软件 1×。按单游戏、平台、全局顺序在装卡前读取已应用的画质配置。新增各向异性过滤、xBRZ 和 MSAA，退出并重新打开游戏生效。显示实际后端与源帧尺寸，PSP 的 Retina 处理尺寸受源图和物理像素上限约束。模拟线程直接移交未旋转 RGBA 缓冲。
+- 本机 Apple M5，`cargo test` 111 通过、0 失败、31 忽略。单独运行门控测试，《战神》8× 启动阶段 600 次调用回读 242 帧、3840×2160、末帧 6895 种 RGB 颜色（包含异步启动，不代表运行帧率），模拟线程验收取得 200 帧。重开测试先按平台配置输出 3840×2160，再按单游戏覆盖输出 960×540，两次各取 120 帧，第二次核心日志确认 2× MSAA。《奥特格斗进化0》Vulkan 8× 和显式软件模式均通过即时存档往返。模拟缺失 loader 时《战神》自动回退软件并通过存档往返。
+- `prototype/scripts/build-macos.sh --debug` 开发包使用内置 Frameworks/MoltenVK，以用户配置副本启动《战神》确认 Vulkan 与 3840×2160。启动脚本改为指向 workspace 的 target，已验证脚本启动。Slint 测试覆盖三项切换和取消。切换会话、退出游戏及原帧直出时作废旧滤镜结果，新增迟到结果回归测试。未验收全程游戏、全倍率组合及长时间性能。
+
 ## v0.5.46 GameCube（Dolphin）接入 Vulkan 后端（2026-12-23）
 
 - 动机：GC 之前走 GL 前端。Dolphin libretro dylib 自带 Vulkan 后端（libretro/dolphin fork，negotiation v2 结构），接入已有 Vulkan 前端。
@@ -667,7 +674,7 @@
 
 0. **实机测试问题清单（2026-12-23 用户实测开始）**：
    - [已修复·headless 通过，待实机确认] **N64 无法启动**：GL 前端已实现并修三处缺陷；headless probe 180/180 帧 640×480。实机由用户复测。
-   - [已定性·上游] PSP Vulkan SEGV：PPSSPP issue #21055 同栈，libretro CI 构建同崩，等上游 2.0.x 修复（见 v0.5.30）。默认已回退软件渲染（稳定但性能受限，用户裁决不可玩）。
+   - [待验收] PSP Vulkan 8× 长时间帧率、内存、温度及高档 MSAA 与 xBRZ 组合。原启动崩溃已修复，见 v0.5.47。
    - [已定性·待解] **3DS**：GL 前端已可用，但 libretro Citra 的 shader 要求 GLSL 430（GL 4.3），macOS OpenGL 上限 4.1 → 断言中止。需支持 GL 3.3/4.1 的 Citra/Azahar libretro 构建。
    - [待修] **PS1 生化危机3.zip 被归为 arcade**（zip 内 .cue+.bin，`.zip→arcade` 规则）——需 zip 内容嗅探识别为 PS1。
    - [已修] PSP 默认软件渲染前端准入（v0.5.29）；PS1/PS2 镜像不再兜底归 PSP（857f683）；PPSSPP assets 布局修正；Citra 用户目录实证 bios/Citra/。

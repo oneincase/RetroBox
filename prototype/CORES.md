@@ -77,6 +77,9 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 - **PSP**：PPSSPP 核心必须提供官方 assets（含 flash0 字体）：把 PPSSPP 的
   `assets/` 目录放到 **BIOS 目录下的 `PPSSPP/assets`**，缺失时启动会被核心拒绝。
   即时存档体积较大（数十 MB）。性能重，建议 release 构建运行。
+  macOS 默认探测 Vulkan，缺少加载器或 GPU 时退回软件 1×。可设 `RETROBOX_PSP_BACKEND=software` 或 `vulkan` 强制选择。
+  `RETROBOX_PSP_INTERNAL_RESOLUTION=1x` 至 `8x` 优先于单游戏、平台和全局设置。PPSSPP 1ddfe7da 接收宽高字符串，8× 对应 3840×2176，默认裁成 16∶9 后输出 3840×2160。
+  在「画面与着色器」应用内部倍率、各向异性过滤、xBRZ 和 MSAA 后，退出并重新打开游戏。MSAA 仅用于 Vulkan。
 - **3DS（实验性）**：libretro 官方已不再分发 Citra 核心（2024 年下架）。需自备
   fork 核心 dylib（Azah / Lime3DS / Mandarine 等）并用 `RETROBOX_3DS_CORE=路径`
   指向，默认文件名按 `citra_libretro.dylib` 查找；还需从实机 dump 的系统文件

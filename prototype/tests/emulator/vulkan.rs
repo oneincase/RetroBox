@@ -321,3 +321,46 @@ fn rss_kb() -> u64 {
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(0)
 }
+
+#[test]
+#[ignore = "needs RETROBOX_PSP_ROM, BIOS assets and Vulkan; no resolution override"]
+fn psp_reopen_uses_saved_quality_and_actual_output_size() {
+    use retrobox_video::graphics::Options;
+    use std::sync::Arc;
+    let _g = accept_guard();
+    let rom = psp_rom().expect("RETROBOX_PSP_ROM");
+    libretro::set_system_directory(std::env::var_os("RETROBOX_BIOS_DIR").unwrap()).unwrap();
+    let mut rt = runtime::Runtime::new(|profile| {
+        let path = platforms::resolve_core_path(profile).ok_or("missing core")?;
+        unsafe { libretro::LibretroCore::load(path, profile) }
+    });
+    let game = "psp-quality";
+    Arc::make_mut(&mut rt.display_profiles).entries.insert(
+        "psp".into(), Options { internal: 8, ..Default::default() },
+    );
+    for scale in [8, 2] {
+        let load = rt.psp_loader();
+        let path = std::path::PathBuf::from(&rom);
+        let loaded = std::thread::spawn(move || load(&path, game, vec![])).join().unwrap().unwrap();
+        rt.attach_psp(loaded, game.into());
+        assert!(vulkan_frontend::vulkan_available());
+        rt.start_sim();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut count = 0;
+        while count < 120 && std::time::Instant::now() < until {
+            if let Some(frame) = rt.tick_frame().unwrap() {
+                assert_eq!(frame.width, 480 * scale);
+                assert!([270 * scale, 272 * scale].contains(&frame.height));
+                count += 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(count, 120);
+        rt.stop_sim();
+        let key = format!("game/psp/{}/{game}", rt.identity().unwrap());
+        rt.unload_game();
+        Arc::make_mut(&mut rt.display_profiles).entries.insert(
+            key, Options { internal: 2, anisotropy: 3, upscale: 1, msaa: 1, ..Default::default() },
+        );
+    }
+}

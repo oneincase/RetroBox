@@ -4,11 +4,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"          # prototype/
 WORKSPACE="$(cd "$ROOT/.." && pwd)"               # 仓库根（workspace target 所在）
 cd "$ROOT"
-cargo build --release
+if [[ "${1:-}" == "--debug" ]]; then
+  cargo build
+  profile=debug
+else
+  cargo build --release
+  profile=release
+fi
 APP="$WORKSPACE/target/RetroBox.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$WORKSPACE/target/release/retrobox-prototype" "$APP/Contents/MacOS/retrobox-prototype"
+cp "$WORKSPACE/target/$profile/retrobox-prototype" "$APP/Contents/MacOS/retrobox-prototype"
 cp "$WORKSPACE/platforms/macos/Info.plist" "$APP/Contents/Info.plist"
 cp "$WORKSPACE/platforms/macos/RetroBox.entitlements" "$APP/Contents/Resources/RetroBox.entitlements"
 # 打包全部平台核心：默认取 macos/ 下的预编译 dylib，可用 RETROBOX_<P>_CORE_SOURCE 覆盖。
@@ -48,6 +54,12 @@ for entry in "${CORES[@]}"; do
     echo "Warning: no bundled $platform core at $source_path. Set $override_var to include one." >&2
   fi
 done
+# PPSSPP and the frontend both look in Contents/Frameworks first.
+if [[ -f "$WORKSPACE/platforms/macos/libMoltenVK.dylib" ]]; then
+  mkdir -p "$APP/Contents/Frameworks"
+  cp "$WORKSPACE/platforms/macos/libMoltenVK.dylib" "$APP/Contents/Frameworks/"
+  cp "$WORKSPACE/platforms/macos/MoltenVK-LICENSE" "$APP/Contents/Resources/"
+fi
 if [[ -d "$WORKSPACE/platforms/macos/freebios" ]]; then
   mkdir -p "$APP/Contents/Resources/bios"
   cp "$WORKSPACE/platforms/macos/freebios/bios7.bin" "$APP/Contents/Resources/bios/bios7.bin"
