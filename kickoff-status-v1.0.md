@@ -1,5 +1,16 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.81 内嵌封面小图标不再拉伸糊（NDS 32×32 等按像素风 contain）（2026-12-23）
+
+- 用户反馈：NDS 列表里 ROM 内嵌图标「太糊」——32×32 的 NDS icon 被
+  `image-fit: cover` 平滑拉伸到 ~300×180 卡片。
+- 修复 `crates/retrobox-ui/ui/components/game_card.slint`：`cover.width <= 64`
+  的小图（NDS 32×32 / 3DS 48×48 / Java 42×42）改 `image-fit: contain` +
+  `image-rendering: pixelated`（居中、像素风放大，不再平滑糊）；>= 正常封面
+  （PSP 144×80 等）保持 cover。
+- 限制：源图本身就是 32×32，细节无法凭空变多。
+- 验证：截图确认 3DS 卡片不再糊成一片；`cargo test` 127 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.80 ROM 内嵌封面提取（NDS / 3DS / PSP / Java）（2026-12-23）
 
 - 需求：库内 465 条无封面，检查哪些可从 ROM 自身提取。调查见

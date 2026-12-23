@@ -29,7 +29,15 @@ export component GameCard inherits Rectangle {
         Rectangle {
             x: 0; y: 0; width: parent.width; height: parent.height - root.caption; clip: true;
             if root.cover.width == 0 : CoverFallback { platform: root.platform; }
-            if root.cover.width > 0 : Image {
+            if root.cover.width > 0 && root.cover.width <= 64 : Image {
+                // ROM 内嵌图标（NDS 32×32 / 3DS 48×48 / Java 42×42）不拉伸：
+                // 按整数倍最近邻放大居中显示，清晰不糊（v0.5.81）。
+                source: root.cover; image-fit: contain;
+                image-rendering: ImageRendering.pixelated;
+                width: parent.width; height: parent.height;
+                x: 0; y: 0;
+            }
+            if root.cover.width > 64 : Image {
                 source: root.cover; image-fit: ImageFit.cover;
                 width: parent.width * 1.06;
                 height: Math.max(parent.height, self.width * root.cover.height / Math.max(1, root.cover.width));
