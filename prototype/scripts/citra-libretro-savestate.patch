@@ -116,3 +116,32 @@ index d2434cb..7996815 100644
  
      bool useOpenGL = false;
  };
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+index a57d0d2..8ff3af8 100644
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -688,6 +688,12 @@ void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached
+                         page_type = PageType::RasterizerCachedMemory;
+                         page_table->pointers[vaddr >> CITRA_PAGE_BITS] = nullptr;
+                         break;
++                    case PageType::RasterizerCachedMemory:
++                        // Savestate restore: marker/page table reflect the snapshot while the
++                        // recreated rasterizer cache starts empty. Re-marking an already cached
++                        // page is a no-op; log and converge instead of aborting (kickoff v0.5.50).
++                        LOG_WARNING(HW_Memory, "Page already rasterizer-cached: {:08X}", vaddr);
++                        break;
+                     default:
+                         UNREACHABLE();
+                     }
+@@ -704,6 +710,11 @@ void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached
+                             GetPointerForRasterizerCache(vaddr & ~CITRA_PAGE_MASK);
+                         break;
+                     }
++                    case PageType::Memory:
++                        // Already uncached (savestate restore divergence): keep the valid
++                        // pointer and converge instead of aborting (kickoff v0.5.50).
++                        LOG_WARNING(HW_Memory, "Page already uncached: {:08X}", vaddr);
++                        break;
+                     default:
+                         UNREACHABLE();
+                     }

@@ -1,11 +1,44 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.51 PS2 / Flash / J2ME 核心接入（2026-12-23）
+
+- 需求：添加 GB、GBC、PS2、Flash、Java 等核心支持。GB/GBC 已由 v0.5.8 的 `gb`
+  档案（Gambatte）覆盖，本次实际新增 PS2 / Flash / J2ME 三个平台。
+- 平台档案（`retrobox-domain::platform`，PROFILES 23→26）：
+  - **PS2**（`ps2`，PCSX2 libretro，GPL-3.0）：扩展名 `.iso`，与 PSP/GC 共用。
+    `profile_for_path` 消歧升级为 GC 盘头魔数 → PS2（ISO9660 PVD
+    system_identifier `PLAYSTATION` + 头部 SYSTEM.CNF 的 `BOOT2` 行）→ PS1
+    拒绝（维持 v0.5.37 不兜底归 PSP 的历史修复）→ PSP；cue+bin 在盘前部
+    16 MiB 内搜 `BOOT2` 识别（PS1 的 SYSTEM.CNF 是 `BOOT =`，不会命中）。
+    `.chd` 无廉价魔数维持 PS1 默认归属，PS2 镜像请用 iso/cue+bin。校验器与
+    嗅探共用 `ps2_iso_marker` 纯函数（校验头 1 MiB）。`needs_bios=false`：
+    现有 BIOS 巡检（bios7/bios9）是 melonDS 专用，置 true 会误拦 PS2，无 BIOS
+    由核心自行拒绝加载（PCSX2 从 system 目录 pcsx2/bios 读 BIOS）。
+  - **Flash**（`flash`，Ruffle libretro，MIT / Apache-2.0）：扩展名 `.swf`，
+    校验器认 FWS/CWS/ZWS 签名 + 版本号 ≥1（SWF 可小于 4 KiB，不用弱校验下限）。
+  - **J2ME**（`java`，FreeJ2ME，GPL-3.0）：扩展名 `.jar`，zip 魔数 + 4 KiB
+    下限。核心执行 MIDlet 需要系统 JDK 8+ 运行时，缺失由核心报错。
+- 构建配方（`scripts/build-cores.sh`）：新增 pcsx2（cmake `-DLIBRETRO=ON`）、
+  ruffle（`cargo build --release -p ruffle_libretro`）、freej2me（make，需
+  JDK）。三个配方按 buildbot 流程整理，尚未在本机实机编译验证；也可直接取
+  libretro buildbot 预编译。
+- 门控集成测试：multicore 新增 ps2（600 帧）/flash/java（120 帧）冒烟，无核心
+  与 ROM 环境时保持 ignored（9→12）。
+- 许可与文档：THIRD_PARTY.md 新增 PCSX2/Ruffle/FreeJ2ME 三行；CORES.md 矩阵与
+  平台说明、README 平台列表同步；backlog 新增 EMU-006。
+- 验证：本机 Apple M5，`cargo test` 116 通过、0 失败、38 忽略；新增 PS2 iso
+  消歧（BOOT2 命中→ps2、缺 BOOT2 的 PS1 镜像仍拒绝）、cue BOOT2 嗅探、三平台
+  校验器与 SWF/JAR 魔数门禁等单测。PS2/Flash/J2ME 真实核心实机冒烟未验收，
+  不视为生产能力。
+
 ## v0.5.50 3DS 存档恢复 MoltenVK 崩溃修复（2026-12-23）
 
 - 现象：3DS 游戏读取即时存档时整进程 SIGSEGV，两份崩溃报告（macOS DiagnosticReports）同栈：`retro_unserialize` → `System::LoadStateBuffer` → `System::serialize`（Shutdown+Init 重建）→ `RendererVulkan::BuildPipelines` → `vkCreateGraphicsPipelines` → MoltenVK `MVKPipeline::MVKPipeline` 访问 `0x30` 无效地址。
 - 根因：`EmuWindow_LibRetro::ShouldDeferRendererInit` 首次初始化后返回 false，存档恢复的重建走普通 3 参数构造自建 VkInstance（headless 下日志 `Presentation not supported on this platform`），与前端 `vk_create_device` 协商的 device/surface 脱节；普通构造的渲染器在 MoltenVK 上访问失效对象崩溃。
 - 修复（`prototype/scripts/citra-libretro-savestate.patch`，构建脚本补丁链第 4 层）：libretro 下渲染器初始化永远走延迟路径（删除 firstInit）；`vk_create_device` 保存协商 `VkInstance`/`VkPhysicalDevice`；新增 `recreate_vulkan_renderer_if_needed` 用协商对象重建；`retro_unserialize` 成功后调 `context_reset()` 补全渲染器与上下文；`System::serialize` 尾部 `g_renderer->Sync()` 加空指针保护。
-- 验证：核心重建部署成功（`build-citra-vulkan.sh`）；`cargo test --workspace` 113 通过、0 失败、35 忽略；实机 3DS 读档往返验收待用户确认后回填。
+- 验证（第一阶段）：核心重建部署成功；`cargo test --workspace` 113 通过、0 失败、35 忽略；实机读档确认存档恢复不再 SIGSEGV——重建走协商对象（不再出现 `Presentation not supported`），游戏开始运行。但模拟一开跑即触发 Citra `core/memory.cpp` `RasterizerMarkRegionCached` 的 `UNREACHABLE`（SIGTRAP）：恢复的页表/marker 标记"GPU 已缓存"，而延迟路径新建的 rasterizer cache 为空，首次 `RegisterSurface` 重复 mark 已缓存页触发断言。
+- 追加修复：`RasterizerMarkRegionCached` 的页状态切换幂等化——已是目标状态（重复 mark / 重复 unmark）时记录警告并跳过，marker、页表与 cache 向一致收敛，不再中断进程（区别于 v0.5.45 撤回的容错：本次错位源是恢复路径的已知窗口，幂等后状态自然对齐）。
+- 验证（第二阶段）：核心重建部署成功；实机 3DS 读档往返验收待用户确认后回填。
 
 ## v0.5.49 Vulkan 共享队列同步（2026-12-23）
 
