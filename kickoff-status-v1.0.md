@@ -1,5 +1,15 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.87 代码审阅修复：backdrop 缓存边界与 sha256 RGB 长度保护（2026-12-24）
+
+- 针对 v0.5.84 审阅发现的 `prototype/src/main.rs` 边界问题修复：
+  - `BACKDROP_CACHE` 改为 `(cover_path, mtime_secs)` 键值并设置 64 条上限
+    （避免长会话无限增长或同路径封面替换后命中陈旧模糊缓冲）。
+  - `refresh_library` 的 `fallback` 背景分支同步复用 `backdrop_cached`。
+  - `entry.sha256.as_bytes()` 构造占位 RGB 前校验长度 ≥ 3，异常或空哈希
+    条目回退默认底色 `[0x3a, 0x4b, 0x62]`，防止越界 panic。
+- 验证：`cargo test --workspace` 136 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.86 代码审阅修复：模糊匹配多词首、去重标题留存与死代码清理（2026-12-24）
 
 - 针对 v0.5.82–v0.5.84 审阅发现的 `retrobox-library` 问题修复：

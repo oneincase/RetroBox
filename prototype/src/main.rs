@@ -194,30 +194,45 @@ fn backdrop(
     slint::SharedPixelBuffer::clone_from_slice(blurred.as_raw(), 320, 192)
 }
 
-/// backdrop 模糊缓冲缓存：按封面路径缓存（同路径只算一次）。
+/// backdrop 模糊缓冲缓存：按 (封面路径, 修改时间戳) 缓存并限制上限（最多 64 条）。
 /// 每次 refresh 都给 recent 6 条重算 320×192 高斯模糊曾占 ~265ms 固定成本。
+const BACKDROP_CACHE_LIMIT: usize = 64;
 static BACKDROP_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>>,
+    std::sync::Mutex<
+        std::collections::HashMap<(String, u64), slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    >,
 > = std::sync::OnceLock::new();
 fn backdrop_cache(
 ) -> &'static std::sync::Mutex<
-    std::collections::HashMap<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    std::collections::HashMap<(String, u64), slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
 > {
     BACKDROP_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-/// 带缓存的 backdrop：key 为 cover path（None 时回退到按像素缓冲特征）。
+fn cover_mtime_secs(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+/// 带缓存的 backdrop：key 为 (cover path, mtime)（None 时直接生成）。
 fn backdrop_cached(
     path: Option<&Path>,
     cover: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
 ) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
     if let Some(path) = path {
-        let key = path.to_string_lossy().into_owned();
+        let key = (path.to_string_lossy().into_owned(), cover_mtime_secs(path));
         if let Some(hit) = backdrop_cache().lock().unwrap().get(&key) {
             return hit.clone();
         }
         let result = backdrop(cover);
-        backdrop_cache().lock().unwrap().insert(key, result.clone());
+        let mut cache = backdrop_cache().lock().unwrap();
+        if cache.len() >= BACKDROP_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, result.clone());
         return result;
     }
     backdrop(cover)
@@ -276,7 +291,7 @@ fn refresh_library(
     let engine = Arc::clone(engine);
     std::thread::spawn(move || {
         let build_started = std::time::Instant::now();
-        let (rows, recent_rows, cards) = {
+        let (rows, recent_rows, cards, fallback) = {
             let library_guard = library.lock().unwrap();
             let entries =
                 library_guard.filter(&query, Some(&platform_filter), favorites_only, recent_sort);
@@ -299,11 +314,16 @@ fn refresh_library(
                 let (save_count, has_auto) =
                     save_counts.get(&entry.id).copied().unwrap_or_default();
                 let digest = entry.sha256.as_bytes();
+                let rgb = if digest.len() >= 3 {
+                    [digest[0], digest[1], digest[2]]
+                } else {
+                    [0x3a, 0x4b, 0x62]
+                };
                 GameRowData {
                     game_id: entry.id.clone(),
                     title: entry.title.clone(),
                     platform: platforms::display_for(&entry.platform),
-                    rgb: [digest[0], digest[1], digest[2]],
+                    rgb,
                     buffer: decode_cover_buffer(entry.cover_path.as_deref()),
                     backdrop: None,
                     favorite: entry.favorite,
@@ -353,17 +373,23 @@ fn refresh_library(
                     })
                 })
                 .collect();
-            (rows, recent_rows, cards)
+            let fallback = recent_rows
+                .iter()
+                .find_map(|r| r.backdrop.clone())
+                .or_else(|| {
+                    entries.iter().zip(rows.iter()).find_map(|(e, r)| {
+                        r.buffer
+                            .as_ref()
+                            .map(|b| backdrop_cached(e.cover_path.as_deref(), b))
+                    })
+                });
+            (rows, recent_rows, cards, fallback)
         };
         eprintln!(
             "[nav-timing] background build done in {:?} ({} rows)",
             build_started.elapsed(),
             rows.len()
         );
-        let fallback = recent_rows
-            .iter()
-            .find_map(|r| r.backdrop.clone())
-            .or_else(|| rows.iter().find_map(|r| r.buffer.as_ref()).map(backdrop));
         let indices = rows
             .iter()
             .enumerate()
