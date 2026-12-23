@@ -1,5 +1,6 @@
 //! 串行处理本地文件任务。独立核心的所有进程通信也在本线程串行执行。
 use super::*;
+use retrobox_domain::save::SaveArtifact;
 use std::sync::mpsc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

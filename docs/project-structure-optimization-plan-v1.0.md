@@ -92,26 +92,24 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
 
 ## 4. 分阶段实施计划
 
-### Phase 0：文档归整、引用漂移修复与构建物清理（本轮执行）
+### Phase 0：文档归整、引用漂移修复与构建物清理（已完成 — v0.5.88）
 
 - **范围**：
   - 将根目录下全部规划/设计/状态/调研/验收文档与原型图移入 `docs/`，根目录仅保留 `README.md`、`AGENTS.md`、`LICENSE`、`Cargo.toml`、`Cargo.lock`。
   - 修复 `AGENTS.md`、`README.md`、`prototype/{README,CORES}.md`、`platforms/macos/{README,THIRD_PARTY}.md`、`docs/*.md` 及 `prototype/scripts/{build-cores,build-macos,package-dmg,test-macos,verify-macos-nds,verify-macos-rom}.sh`、`validate-vulkan-macos.py` 的路径漂移。
-  - 删除过时的 `prototype/target/` 与冗余调试/核心编译中间产物，压缩本地磁盘占用。
+  - 删除过时的 `prototype/target/` 与冗余调试/核心编译中间产物，压缩本地磁盘占用（~40.8 GB → 4.6 GB）。
 - **验收**：`bash -n prototype/scripts/*.sh`、`rg` 确认无断链引用、`cargo test --workspace` 全绿。
 
-### Phase 1：收口 `AppContext` 与拆分 `prototype/src/main.rs`
+### Phase 1：收口 `AppContext` 与拆分 `prototype/src/main.rs`（已完成 — v0.5.89）
 
-- **改动**：
-  1. 修复 `prototype/src/main.rs` 重复实例化：`main()` 直接使用 `AppContext::assemble()` 返回的 `engine`、`library`、`metadata_queue`、`runtime`（并将 `WebDavProvider` / `RETROBOX_WEBDAV_URL` 启动选择收口进 `AppContext`）。
-  2. 将 `main.rs` 拆分为职责清晰的子模块：
-     - `cover_cache.rs`：`COVER_BUFFER_CACHE`、`BACKDROP_CACHE`、封面缩略与高斯模糊。
-     - `library_presenter.rs`：`refresh_library` 并发防抖、虚拟网格窗口切片、`update_game` 单行增量回投。
-     - `bindings/{library,gameplay,settings,input_loop}.rs`：Slint 回调装配与 16ms 主循环定时器。
-     - `session.rs`：`AppSession`（ROM 加载、存档/读档、退出回收）。
-  3. 目标：`main.rs` 只保留子进程分叉判断、`startup_probe`、组装与 `ui.run()`（< 150 行）。
-- **硬性约束**：所有图片解码、扫描、哈希、网络同步保持后台线程 + `upgrade_in_event_loop` 回投。
-- **验收**：`cargo check --workspace --all-targets` 零新增警告；`cargo test --workspace` 全绿。
+- **已完成改动**：
+  1. 修复 `prototype/src/main.rs` 重复实例化：`main()` 直接使用 `AppContext::assemble()` 返回的 `engine`、`library`、`metadata_queue`、`runtime`。
+  2. 将 `main.rs`（1,510 → 73 行）拆分为职责清晰的子模块：
+     - `prototype/src/cover_cache.rs`：`COVER_BUFFER_CACHE`、`BACKDROP_CACHE`、封面缩略与高斯模糊。
+     - `prototype/src/library_presenter.rs`：`refresh_library` 并发防抖、虚拟网格窗口切片、`update_game` 单行增量回投。
+     - `prototype/src/bindings.rs`：环境引导、BIOS 报告、Slint 回调装配、同步/配对与 16ms 主循环定时器。
+  3. 会话动作（`Session`）暂留 `prototype/src/ui_io.rs`，在 Phase 3 与 `retrobox-save` 一并收口。
+- **验收**：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet` 136 通过 / 0 失败 / 38 忽略，`main.rs` 警告归零。
 
 ### Phase 2：拆分 `crates/retrobox-ui/ui/app.slint`
 

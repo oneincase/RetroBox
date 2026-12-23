@@ -79,6 +79,7 @@ pub fn now_unix() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sync::{LocalFolderProvider, SaveArtifact};
 
     #[test]
     fn grid_window_start_is_always_in_bounds() {

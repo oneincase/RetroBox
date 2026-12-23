@@ -1,5 +1,22 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.89 结构优化 Phase 1：收口 AppContext 与拆分 prototype/src/main.rs（2026-12-24）
+
+- 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)
+  Phase 1 完成入口减脂与组合根去重：
+  - **消除重复装配**：`prototype/src/main.rs` 去掉对 `AppContext::assemble()`
+    返回的 `engine`/`library`/`metadata_queue`/`runtime` 的二次构建与遮蔽
+    （不再重复打开 `library.tsv` 并两次入队封面元数据），清零 `main.rs` 全部
+    unused-import/unused-variable 警告。
+  - **拆分 `main.rs`（1,510 → 73 行）**：
+    - `prototype/src/cover_cache.rs`：封面缩略与 backdrop 模糊解码缓存。
+    - `prototype/src/library_presenter.rs`：`refresh_library` 异步构建、
+      虚拟网格窗口切片、`update_game` 单行增量回投。
+    - `prototype/src/bindings.rs`：环境引导、BIOS 报告、导航/库/游戏/同步
+      与配对回调、16ms 主循环定时器装配。
+- 验证：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet`
+  136 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.88 文档归整至 docs/、引用漂移修复与项目结构优化拆分计划（2026-12-24）
 
 - **文档目录收口**：将仓库根目录散落的 12 个规划/设计/状态/调研/验收文档与
