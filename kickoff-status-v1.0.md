@@ -24,6 +24,8 @@
   RSS 1.41→1.90GB，无 OOM / 无断言 / 无 device lost；画面正常，浮层
   `59.8 FPS · 16.7 ms · 100% · CPU 35%`（此前 1.1~5.7 FPS / 13GB OOM）。
   `cargo test` 124 通过 / 0 失败 / 38 忽略。
+- 完整排查证据链（崩溃报告、MoltenVK 日志、vmmap/footprint 数据、sample 栈、
+  逐项排除实验、七层补丁清单）另见 `3ds-vulkan-devicelost-analysis-v1.0.md`。
 
 ## v0.5.77 实现 Citra Vulkan D16→RG8 重解释转换 + device lost 优雅返回（2026-12-23）
 
