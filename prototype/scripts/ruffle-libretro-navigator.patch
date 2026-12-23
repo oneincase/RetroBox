@@ -1,0 +1,153 @@
+diff --git a/src/backend/navigator.rs b/src/backend/navigator.rs
+index d64da0c..aa0fd34 100644
+--- a/src/backend/navigator.rs
++++ b/src/backend/navigator.rs
+@@ -13,11 +13,10 @@ use std::sync::mpsc::Sender;
+ //use rust_libretro::contexts::GenericContext;
+ use rust_libretro_sys::retro_game_info;
+ use url::Url;
+-use crate::core::config::Config;
+ 
+ /// Implementation of `NavigatorBackend` for non-web environments that can call
+ /// out to a web browser.
+-pub struct RetroNavigatorBackend<'a> {
++pub struct RetroNavigatorBackend {
+     /// Sink for tasks sent to us through `spawn_future`.
+     channel: Sender<OwnedFuture<(), Error>>,
+     /// Event sink to trigger a new task poll.
+@@ -29,10 +28,10 @@ pub struct RetroNavigatorBackend<'a> {
+     // Client to use for network requests
+     client: Option<Rc<HttpClient>>,
+ 
+-    config: &'a Config,
++    upgrade_to_https: bool,
+ }
+ 
+-impl<'a> RetroNavigatorBackend<'a> {
++impl RetroNavigatorBackend {
+     /// Construct a navigator backend with fetch and async capability.
+     pub fn new(
+         game_info: &retro_game_info,
+@@ -40,7 +39,7 @@ impl<'a> RetroNavigatorBackend<'a> {
+         channel: Sender<OwnedFuture<(), Error>>,
+         //event_loop: EventLoopProxy<RuffleEvent>,
+         proxy: Option<Url>,
+-        config: &'a Config,
++        upgrade_to_https: bool,
+     ) -> Self {
+         let proxy = proxy.and_then(|url| url.as_str().parse().ok());
+         let builder = HttpClient::builder()
+@@ -63,12 +62,12 @@ impl<'a> RetroNavigatorBackend<'a> {
+             channel,
+             client,
+             base_url,
+-            config,
++            upgrade_to_https,
+         }
+     }
+ }
+ 
+-impl<'a> NavigatorBackend for RetroNavigatorBackend<'a> {
++impl NavigatorBackend for RetroNavigatorBackend {
+     fn navigate_to_url(
+         &self,
+         url: &str,
+@@ -217,7 +216,7 @@ impl<'a> NavigatorBackend for RetroNavigatorBackend<'a> {
+     }
+ 
+     fn pre_process_url(&self, mut url: Url) -> Url {
+-        if self.config.upgrade_to_https && url.scheme() == "http" && url.set_scheme("https").is_err() {
++        if self.upgrade_to_https && url.scheme() == "http" && url.set_scheme("https").is_err() {
+             log::error!("Url::set_scheme failed on: {}", url);
+         }
+         url
+diff --git a/src/core.rs b/src/core.rs
+index 7f4ea33..7f4151a 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -178,13 +178,27 @@ pub struct Ruffle {
+     frontend_preferred_hw_render: retro_hw_context_type,
+     queued_events: VecDeque<PlayerEvent>,
+     mouse_state: MouseState,
++    // navigator 的异步任务通道 + 本地 executor：ruffle 的 fetch/loadXML 等
++    // future 经 spawn_future 发送到 nav_tx，on_run 每帧 drain 并驱动 nav_pool
++    // （不驱动则 future 永不完成 → 游戏卡加载界面）。
++    nav_tx: std::sync::mpsc::Sender<ruffle_core::backend::navigator::OwnedFuture<(), ruffle_core::loader::Error>>,
++    nav_rx: std::sync::mpsc::Receiver<ruffle_core::backend::navigator::OwnedFuture<(), ruffle_core::loader::Error>>,
++    nav_pool: futures::executor::LocalPool,
++    nav_spawner: futures::executor::LocalSpawner,
+     #[cfg(feature = "profiler")]
+     tracy_client: Option<Client>,
+ }
+ 
+ impl Ruffle {
+     pub fn new() -> Ruffle {
++        let (nav_tx, nav_rx) = std::sync::mpsc::channel();
++        let nav_pool = futures::executor::LocalPool::new();
++        let nav_spawner = nav_pool.spawner();
+         Ruffle {
++            nav_tx,
++            nav_rx,
++            nav_pool,
++            nav_spawner,
+             player: PlayerState::Uninitialized,
+             av_info: None,
+             vfs: Arc::new(Cell::new(None)),
+diff --git a/src/core/core.rs b/src/core/core.rs
+index a269ab8..6199169 100644
+--- a/src/core/core.rs
++++ b/src/core/core.rs
+@@ -10,6 +10,7 @@ use std::time::Duration;
+ 
+ use euclid::Vector2D;
+ use futures::executor::block_on;
++use futures::task::LocalSpawnExt;
+ use log::{debug, error, info, warn};
+ 
+ #[cfg(feature = "profiler")]
+@@ -176,6 +177,20 @@ impl Core for Ruffle {
+             run_span.emit_value(delta as u64);
+         }
+ 
++        // 驱动 navigator 的异步任务（fetch/loadXML/loadMovie）：LocalPool 只有
++        // 被 poll 时才推进；不驱动时 future 永远 pending，游戏卡在加载界面。
++        {
++            let spawner = self.nav_spawner.clone();
++            for future in self.nav_rx.try_iter() {
++                let _ = spawner.spawn_local(async move {
++                    if let Err(e) = future.await {
++                        warn!("navigator task failed: {e}");
++                    }
++                });
++            }
++            self.nav_pool.run_until_stalled();
++        }
++
+         if let (Active(player), Some(delta)) = (&mut self.player, delta_us) {
+             let av_info = self.av_info.as_ref().expect("av_info should've been initialized");
+             let mut player = player.lock().expect("Cannot reenter");
+@@ -246,12 +261,23 @@ impl Core for Ruffle {
+             },
+         });
+ 
++        // navigator（fetch/loadXML/loadMovie/null 相对路径）——此前这行被注释，
++        // 核心用 NullNavigatorBackend 且无 executor 驱动，任何 fetch future 都
++        // 永不完成，4399 等加载器类游戏会一直停在「游戏加载中」。
++        let movie_url = url::Url::parse(movie.url())
++            .unwrap_or_else(|_| url::Url::parse("http://localhost/").unwrap());
+         let builder = PlayerBuilder::new()
+             .with_movie(movie)
+             .with_ui(RetroUiBackend::new(self.environ_cb.clone()))
+             .with_log(RetroLogBackend::new())
+             .with_audio(RetroAudioBackend::new(2, self.config.sample_rate))
+-            //.with_navigator(RetroNavigatorBackend::new())
++            .with_navigator(RetroNavigatorBackend::new(
++                &game,
++                movie_url,
++                self.nav_tx.clone(),
++                None,
++                self.config.upgrade_to_https,
++            ))
+             .with_video(SoftwareVideoBackend::new())
+             .with_autoplay(self.config.autoplay)
+             .with_letterbox(self.config.letterbox)

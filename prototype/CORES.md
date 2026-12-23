@@ -159,6 +159,14 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   提交空音频样本。实测游戏「拳皇18.swf」的 CWS 压缩流在文件尾被截断
   （zlib incomplete）→ 需完整文件；把解压部分重建为 FWS 的
   `拳皇18_fixed.swf` 可加载运行（120 帧冒烟通过）。
+  **navigator（v0.5.58）**：ruffle_libretro 的 navigator 后端默认被注释，
+  导致 loadXML/loadMovie 等 fetch future 永不完成、加载器类游戏卡在加载
+  界面。`ruffle-libretro-navigator.patch` 接回 RetroNavigatorBackend 并在
+  on_run 每帧用 futures LocalPool 驱动（`nav_rx` 的任务）。`拳皇18_fixed`
+  经此从加载画面进入游戏更新界面。
+  **键盘**：ruffle 的 Flash 按键走 keyboard callback（不走 joypad
+  input_state）——`libretro::send_keyboard_event` 在 InputPoller 更新
+  joypad 位的同时派发 RETROK keycode。
 - **J2ME（FreeJ2ME，GPL-3.0 + ObjectWeb ASM）**：平台 id `java`，扩展名
   `.jar`（zip 容器，`PK` 魔数 + 4 KiB 下限）。上游是
   `hex007/freej2me`（非 libretro org）；**dylib 只是 C 桥**，运行时由核心

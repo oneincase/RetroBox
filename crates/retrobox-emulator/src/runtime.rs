@@ -435,6 +435,11 @@ impl InputPoller {
         } else {
             self.keyboard &= !bit;
         }
+        // 同时把键盘事件派发给核心注册的键盘回调（ruffle 的 Flash 按键只认
+        // 这个回调；未注册时 no-op，不影响其它核心）。
+        if bit != 0 {
+            crate::libretro::send_keyboard_event(pressed, key);
+        }
     }
     pub fn poll(&mut self) -> u16 {
         if let Some(gilrs) = &mut self.gilrs {

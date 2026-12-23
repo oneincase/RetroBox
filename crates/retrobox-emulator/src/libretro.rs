@@ -275,6 +275,41 @@ struct RetroFrameTimeCallback {
     reference: i64,
 }
 static FRAME_TIME_CALLBACK: Mutex<Option<RetroFrameTimeCallback>> = Mutex::new(None);
+
+/// 把桌面键盘事件派发给核心注册的键盘回调（RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK）。
+/// ruffle 的 Flash Key 事件只走这个回调（不走 joypad input_state），不派发则
+/// 游戏有画面但按键无反应。未注册回调（多数核心）时是 no-op。
+pub fn send_keyboard_event(down: bool, key: &str) {
+    // RETROK_*（与 SDL keycode 一致）
+    const RETROK_BACKSPACE: u32 = 8;
+    const RETROK_RETURN: u32 = 13;
+    const RETROK_ESCAPE: u32 = 27;
+    const RETROK_SPACE: u32 = 32;
+    const RETROK_UP: u32 = 273;
+    const RETROK_DOWN: u32 = 274;
+    const RETROK_RIGHT: u32 = 275;
+    const RETROK_LEFT: u32 = 276;
+    let lower = key.to_ascii_lowercase();
+    let (code, character): (u32, u32) = match lower.as_str() {
+        "up" => (RETROK_UP, 0),
+        "down" => (RETROK_DOWN, 0),
+        "left" => (RETROK_LEFT, 0),
+        "right" => (RETROK_RIGHT, 0),
+        "enter" => (RETROK_RETURN, b'\n' as u32),
+        "backspace" => (RETROK_BACKSPACE, 0),
+        "escape" => (RETROK_ESCAPE, 0),
+        "space" | " " => (RETROK_SPACE, RETROK_SPACE),
+        other if other.len() == 1 => {
+            let ch = other.as_bytes()[0] as u32;
+            (ch, ch)
+        }
+        _ => return,
+    };
+    let cb = *KEYBOARD_CALLBACK.lock().unwrap();
+    if let Some(f) = cb {
+        unsafe { f(down, code, character, 0) };
+    }
+}
 static SYSTEM_DIRECTORY: OnceLock<Mutex<CString>> = OnceLock::new();
 static PIXEL_FORMAT: Mutex<u32> = Mutex::new(PIXEL_XRGB8888);
 /// SET_ROTATION 报告的显示旋转（0-3）。逐帧打戳到 VideoFrame，由显示层转正。

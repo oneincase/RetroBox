@@ -1,5 +1,34 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.58 Flash 游戏卡「加载中」：navigator 异步 executor + 键盘回调派发（2026-12-23）
+
+- 现象：拳皇18_fixed.swf 出加载画面后永远停在「游戏加载中…」/「游戏载入中，请稍候…」。
+- 根因：ruffle_libretro 的 navigator 后端被注释掉（`//.with_navigator(...)`），
+  核心用 NullNavigatorBackend 且没有 executor 驱动——`spawn_future` 发出的
+  fetch future（loadXML / loadMovie / 广告加载）永不完成，加载器永远等下去。
+- 修复（新增 `scripts/ruffle-libretro-navigator.patch`，build-cores.sh 应用）：
+  - `RetroNavigatorBackend` 改为持有 `upgrade_to_https: bool`（不再借 Config
+    生命周期），签名加 bool；`Ruffle` 结构新增 nav_tx/nav_rx +
+    `futures::executor::LocalPool`/`LocalSpawner`；`on_load_game` 调
+    `.with_navigator(RetroNavigatorBackend::new(&game, movie_url,
+    self.nav_tx.clone(), None, self.config.upgrade_to_https))`；`on_run` 每帧
+    drain nav_rx 到 nav_spawner 并 `nav_pool.run_until_stalled()`。
+  - 实测：App 中加载画面变为「游戏载入中，请稍候…」并出现 4399 广告/统计
+    网络请求（isahc），随后 **进入《闪翼拳皇1.8》更新说明界面**（确定按钮）。
+- 键盘/鼠标输入：ruffle 的 Flash 按键走 **keyboard callback**
+  （`on_keyboard_event`），不走 joypad input_state——此前存了回调但从不派发 →
+  有画面无按键。新增 `libretro::send_keyboard_event(down, key)`（映射
+  RETROK_UP/DOWN/LEFT/RIGHT=273/274/276/275、RETURN、BACKSPACE、ESCAPE、
+  SPACE、字母），`InputPoller::set_keyboard_key` 在更新 joypad 位同时派发
+  （未注册回调时 no-op，其它核心不受影响）。
+- 遗留：`DefineVideoStream: Couldn't read SWF` 等错误来自截断重建的 SWF 缺数据
+  （视频流/尾部），属内容损坏；完整 SWF 不受影响。
+- 验证：`cargo test` 116 通过、0 失败、38 忽略；ruffle 冒烟（拳皇18_fixed）
+  120 帧通过；App 实测过加载画面到游戏更新界面。
+- 注意：dylib 拷到 `platforms/macos/` 后必须在目标路径重新
+  `codesign -f -s -`（AMFI 会因 `cs_mtime != mtime` 以 SIGKILL 拒绝 dlopen；
+  通用拷出逻辑已有这一步，手动 cp 时别忘）。
+
 ## v0.5.57 Flash（Ruffle）跑通：核心构建 + 前端 VFS / 帧时长 / v2 Vulkan 协商（2026-12-23）
 
 - 背景：用户要求准备 Flash 核心并推进真实游戏测试。libretro buildbot 无

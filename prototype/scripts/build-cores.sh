@@ -179,6 +179,8 @@ PATCHEOF
     ruffle)
       echo "=== [$name] patch wgpu-core vulkan feature（wgpu 0.16 未启用 Vulkan HalApi）"
       (cd "$SRC/$name" && git apply "$ROOT/scripts/ruffle-libretro-wgpu-core-vulkan.patch")
+      echo "=== [$name] patch navigator（fetch/loadXML 的 async executor 驱动）"
+      (cd "$SRC/$name" && git apply "$ROOT/scripts/ruffle-libretro-navigator.patch")
       echo "=== [$name] build (cargo build --release，需 Rust 工具链)"
       (cd "$SRC/$name" && cargo build --release)
       echo "=== [$name] fix Mach-O LINKEDIT string pool alignment（macOS 27 ld bug）+ re-sign"
