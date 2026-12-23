@@ -1,0 +1,28 @@
+import { Theme } from "../theme.slint";
+import { PillButton } from "../components/pill_button.slint";
+import { UiText } from "../state/helpers.slint";
+
+export component SyncOverlays inherits Rectangle {
+    in property <bool> is-english;
+    in property <bool> webdav;
+    in-out property <string> sync-status;
+
+    callback resolve-conflict(string);
+
+    if sync-status == "syncing" : Rectangle {
+        background: Theme.scrim; TouchArea {}
+        Text { text: UiText.tx(is-english, "Syncing…", "正在同步…"); color: white; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    if sync-status == "conflict" : Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height; background: Theme.scrim; TouchArea {}
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: 520px; height: 300px; border-radius: 18px; background: #101D38; border-width: 2px; border-color: Theme.status-warn;
+            Text { x: 28px; y: 26px; text: UiText.tx(is-english, "Save Conflict", "存档冲突"); color: Theme.text-primary; font-size: 26px; font-weight: 700; }
+            Text { x: 28px; y: 78px; width: 460px; text: UiText.tx(is-english, "The saves differ. Choose which version to keep.", "两个存档内容不同，请选择保留哪个版本。"); color: #C8D5ED; font-size: 15px; wrap: word-wrap; }
+            PillButton { x: 28px; y: 166px; label: UiText.tx(is-english, "Keep Local", "保留本地"); selected: true; clicked => { root.resolve-conflict("local"); } }
+            PillButton { x: 238px; y: 166px; label: webdav ? UiText.tx(is-english, "Use Remote", "使用远端") : UiText.tx(is-english, "Use Folder", "使用文件夹版本"); clicked => { root.resolve-conflict("remote"); } }
+            PillButton { x: 28px; y: 232px; label: UiText.tx(is-english, "Later", "稍后处理"); clicked => { root.sync-status = "idle"; } }
+        }
+    }
+}

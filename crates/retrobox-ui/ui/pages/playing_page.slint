@@ -1,0 +1,54 @@
+import { Theme } from "../theme.slint";
+
+export component PlayingPage inherits Rectangle {
+    in property <image> game-frame;
+    in property <float> display-w;
+    in property <float> display-h;
+    in property <bool> gfx-nearest;
+    in property <string> current-game-platform;
+    in property <bool> pause-open;
+    in property <bool> perf-enabled;
+    in property <string> perf-text;
+
+    callback stylus(float, float, bool);
+    callback focus-game();
+
+    background: #000000;
+    Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height; background: #000000;
+        picture := Image {
+            source: root.game-frame; width: root.display-w * 1px; height: root.display-h * 1px;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            image-fit: fill; image-rendering: root.gfx-nearest ? ImageRendering.pixelated : ImageRendering.smooth;
+        }
+        if root.current-game-platform == "NDS" && !root.pause-open : TouchArea {
+            width: picture.width; height: picture.height / 2;
+            x: picture.x; y: picture.y + self.height;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    root.focus-game();
+                    root.stylus(self.mouse-x / self.width, self.mouse-y / self.height, true);
+                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                    root.stylus(0, 0, false);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    if self.mouse-x < 0px || self.mouse-y < 0px || self.mouse-x >= self.width || self.mouse-y >= self.height {
+                        root.stylus(0, 0, false);
+                    } else {
+                        root.stylus(self.mouse-x / self.width, self.mouse-y / self.height, true);
+                    }
+                }
+            }
+        }
+    }
+    if root.perf-enabled && root.perf-text != "" : Rectangle {
+        x: 16px; y: 14px; width: perf-label.preferred-width + 24px; height: 30px;
+        border-radius: 10px; background: #081425C8; border-width: 1px; border-color: #FFFFFF26;
+        perf-label := Text {
+            x: 12px; y: 0; height: parent.height; text: root.perf-text;
+            color: Theme.status-info; font-size: 13px; font-weight: 600; vertical-alignment: center;
+        }
+    }
+}

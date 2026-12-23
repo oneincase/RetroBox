@@ -1,0 +1,169 @@
+import { Theme } from "../theme.slint";
+import { KeyCap } from "../components/key_cap.slint";
+import { PillButton } from "../components/pill_button.slint";
+import { GameCard } from "../components/game_card.slint";
+import { HeaderPill } from "../components/header_pill.slint";
+import { LibraryGame, LibraryGameRow, PlatformChip } from "../models.slint";
+import { UiText } from "../state/helpers.slint";
+
+export component LibraryPage inherits Rectangle {
+    in property <string> current-page;
+    in property <bool> is-english;
+    in property <bool> show-search;
+    in property <length> gutter;
+    in property <length> filter-h;
+    in property <length> grid-step;
+    in property <length> cell-w;
+    in property <int> grid-total-rows;
+    in property <int> grid-cols;
+    in-out property <length> grid-content-y;
+    in-out property <int> grid-index;
+    in-out property <int> ui-zone;
+    in-out property <int> ui-index;
+    in property <int> chip-index;
+    in property <string> library-platform;
+    in property <string> library-query;
+    in property <bool> recent-sort;
+    in property <bool> library-loading;
+    in property <[PlatformChip]> platform-chips;
+    in property <[LibraryGame]> library-games;
+    in property <[LibraryGameRow]> grid-window-rows;
+
+    callback grid-viewport-changed(float);
+    callback set-library-platform(string);
+    callback sort-library();
+    callback launch-game(string);
+    callback open-detail(LibraryGame);
+    callback toggle-favorite(string);
+    callback browse-library();
+    callback clear-filter();
+    callback scan-library();
+
+    if current-page == "library" && !show-search : strip-shell := Rectangle {
+        x: gutter + 36px; y: 8px; height: 42px;
+        width: Math.max(120px, root.width - 2 * gutter - 176px);
+        border-radius: 24px; background: #09172899;
+        property <length> pill-height: 36px;
+        property <length> all-chip-width: 104px;
+        property <length> chip-width: 88px;
+        property <length> chip-gap: 8px;
+        property <length> strip-inset: 4px;
+        property <length> strip-content-width: strip-inset * 2 + all-chip-width + platform-chips.length * (chip-width + chip-gap);
+        property <int> focused-chip: chip-index;
+        pure function chip-offset-into-view(index: int) -> length {
+            let chip-x = index == 0
+                ? strip-inset
+                : strip-inset + all-chip-width + chip-gap + (index - 1) * (chip-width + chip-gap);
+            let chip-w = index == 0 ? all-chip-width : chip-width;
+            let centered = chip-x + (chip-w - self.width) / 2;
+            let max-offset = Math.max(0px, strip-content-width - self.width);
+            return Math.max(0px, Math.min(max-offset, centered));
+        }
+        function reveal-focused-chip(animated: bool) {
+            strip.scroll-to({ x: self.chip-offset-into-view(self.focused-chip), y: 0px },
+                animated ? ScrollBehavior.smooth : ScrollBehavior.instant);
+        }
+        changed focused-chip => { self.reveal-focused-chip(true); }
+        KeyCap { x: -36px; y: (parent.height - self.height) / 2; label: "LT"; }
+        KeyCap { x: parent.width + 8px; y: (parent.height - self.height) / 2; label: "RT"; }
+        strip := Flickable {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            content-width: strip-shell.strip-content-width;
+            content-height: parent.height;
+            init => { strip-shell.reveal-focused-chip(false); }
+            changed width => { strip-shell.reveal-focused-chip(false); }
+            HeaderPill {
+                x: strip-shell.strip-inset; y: 3px; width: strip-shell.all-chip-width; height: strip-shell.pill-height;
+                filter: true; label: UiText.tx(is-english, "All", "全部");
+                focused: ui-zone == 1 && ui-index == 0; active: library-platform == "all";
+                clicked => { set-library-platform("all"); }
+            }
+            for chip[i] in platform-chips : HeaderPill {
+                x: strip-shell.strip-inset + strip-shell.all-chip-width + strip-shell.chip-gap + i * (strip-shell.chip-width + strip-shell.chip-gap);
+                y: 3px; width: strip-shell.chip-width; height: strip-shell.pill-height;
+                label: chip.label; filter: true;
+                active: library-platform == chip.id; focused: ui-zone == 1 && ui-index == i + 1;
+                clicked => { set-library-platform(chip.id); }
+            }
+        }
+        Rectangle {
+            visible: strip.content-x < -0.5px;
+            x: 0px; width: 56px; height: parent.height; border-radius: 24px;
+            background: @linear-gradient(90deg, #091728F2 0%, #09172800 100%);
+        }
+        Rectangle {
+            visible: strip.content-x > strip.width - strip-shell.strip-content-width + 0.5px;
+            x: parent.width - self.width; width: 56px; height: parent.height; border-radius: 24px;
+            background: @linear-gradient(90deg, #09172800 0%, #091728F2 100%);
+        }
+    }
+
+    if current-page == "library" && !show-search : Rectangle {
+        x: parent.width - gutter - 96px; y: 12px; width: 96px; height: 34px;
+        Text {
+            width: parent.width;
+            text: (recent-sort ? UiText.tx(is-english, "Recent", "最近") : UiText.tx(is-english, "Title", "名称")) + " · " + library-games.length;
+            color: Theme.text-secondary; font-size: 13px; horizontal-alignment: right; vertical-alignment: center;
+        }
+        TouchArea { clicked => { sort-library(); } mouse-cursor: pointer; }
+    }
+
+    Flickable {
+        y: filter-h; width: parent.width; height: parent.height - self.y;
+        content-height: grid-total-rows * root.grid-step;
+        content-y <=> root.grid-content-y;
+        changed content-y => { root.grid-viewport-changed(-self.content-y / 1px); }
+        for row in root.grid-window-rows : Rectangle {
+            y: row.row-index * grid-step; width: root.width; height: grid-step;
+            for game[i] in row.games : GameCard {
+                x: gutter + i * cell-w; y: 9px; width: cell-w - 20px; height: grid-step - 20px;
+                title: game.title; platform: game.platform;
+                cover: game.cover; favorite: game.favorite;
+                focused: ui-zone == 2 && ui-index == row.row-index * root.grid-cols + i;
+                clicked => { grid-index = row.row-index * root.grid-cols + i; root.launch-game(game.game-id); }
+                details => { grid-index = row.row-index * root.grid-cols + i; ui-zone = 2; ui-index = grid-index; open-detail(game); }
+                favorite-clicked => { root.toggle-favorite(game.game-id); }
+            }
+        }
+    }
+
+    if library-loading && grid-total-rows == 0 : Text {
+        y: 148px; width: parent.width;
+        text: UiText.tx(is-english, "Loading games…", "正在加载游戏…");
+        color: Theme.text-secondary; horizontal-alignment: center;
+    }
+
+    if !library-loading && grid-total-rows == 0 && current-page == "favorites" : Rectangle {
+        x: 0; y: 40px; width: parent.width; height: 200px; background: transparent;
+        Text {
+            y: 30px; width: parent.width;
+            text: UiText.tx(is-english, "No favorites yet", "还没有收藏的游戏");
+            color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; horizontal-alignment: center;
+        }
+        Text {
+            y: 90px; width: parent.width;
+            text: UiText.tx(is-english, "Press Y on any game to add it here.", "在任意游戏上按 Y 即可收藏到这里。");
+            color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center;
+        }
+        PillButton {
+            y: 130px; x: (parent.width - 200px) / 2;
+            label: "[A] " + UiText.tx(is-english, "Browse library", "去游戏库逛逛"); accent: true; width: 200px;
+            clicked => { browse-library(); }
+        }
+    }
+
+    if !library-loading && grid-total-rows == 0 && current-page == "library" : Rectangle {
+        y: 110px; width: parent.width; height: 170px;
+        property <bool> filtered: library-query != "" || library-platform != "all";
+        Text {
+            width: parent.width; horizontal-alignment: center;
+            text: parent.filtered ? UiText.tx(is-english, "No matching games", "没有匹配的游戏") : UiText.tx(is-english, "Your library is empty", "游戏库为空");
+            color: Theme.text-primary; font-size: 22px;
+        }
+        PillButton {
+            y: 62px; x: (parent.width - self.width) / 2; width: 180px; accent: true;
+            label: parent.filtered ? UiText.tx(is-english, "Clear filters", "清除筛选") : UiText.tx(is-english, "Scan folder", "扫描文件夹");
+            clicked => { if parent.filtered { clear-filter(); } else { scan-library(); } }
+        }
+    }
+}

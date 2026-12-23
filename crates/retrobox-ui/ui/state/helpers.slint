@@ -1,0 +1,47 @@
+import { Theme } from "../theme.slint";
+
+export global UiText {
+    pure public function tx(is-english: bool, en: string, zh: string) -> string {
+        return is-english ? en : zh;
+    }
+
+    pure public function relative-time(is-english: bool, now-unix: int, seconds: int) -> string {
+        if (seconds <= 0) { return ""; }
+        let delta = Math.max(0, now-unix - seconds);
+        return delta < 60 ? tx(is-english, "just now", "刚刚")
+            : delta < 3600 ? tx(is-english, Math.floor(delta / 60) + " min ago", Math.floor(delta / 60) + " 分钟前")
+            : delta < 86400 ? tx(is-english, Math.floor(delta / 3600) + " h ago", Math.floor(delta / 3600) + " 小时前")
+            : tx(is-english, Math.floor(delta / 86400) + " d ago", Math.floor(delta / 86400) + " 天前");
+    }
+
+    pure public function sync-pill-text(is-english: bool, sync-status: string) -> string {
+        return sync-status == "synced" ? tx(is-english, "Synced", "已同步")
+            : sync-status == "syncing" ? tx(is-english, "Syncing…", "同步中")
+            : sync-status == "conflict" ? tx(is-english, "Conflict", "存在冲突")
+            : sync-status == "failed" || sync-status == "network" || sync-status == "auth" || sync-status == "decrypt" || sync-status == "config"
+                ? tx(is-english, "Sync failed", "同步失败")
+            : tx(is-english, "Not synced", "尚未同步");
+    }
+
+    pure public function sync-pill-color(sync-status: string) -> color {
+        return sync-status == "synced" ? Theme.status-ok
+            : sync-status == "syncing" ? Theme.status-info
+            : sync-status == "idle" || sync-status == "local-only" || sync-status == "no-game" ? Theme.text-tertiary
+            : Theme.status-warn;
+    }
+
+    pure public function state-label(is-english: bool, state-message: string, slot: int) -> string {
+        return state-message == "saved" ? tx(is-english, "Saved to slot ", "已保存到槽位 ") + (slot + 1) :
+            state-message == "loaded" ? tx(is-english, "State restored", "已读取即时存档") :
+            state-message == "auto-loaded" ? tx(is-english, "Auto save restored", "已恢复退出时的进度") :
+            state-message == "auto-saved" ? tx(is-english, "Auto saved on exit", "退出时已自动存档") :
+            state-message == "empty" ? tx(is-english, "No save in this slot", "这个槽位还没有存档") :
+            state-message == "invalid" ? tx(is-english, "Damaged or unreadable save", "存档损坏或无法读取") :
+            state-message == "incompatible" ? tx(is-english, "Incompatible core or save", "核心版本或存档不兼容") :
+            state-message == "save-error" ? tx(is-english, "Save failed. Check storage.", "保存失败，请检查存储空间或原存档") :
+            state-message == "exit-error" ? tx(is-english, "Auto save failed. Game paused.", "自动存档失败，游戏已保留") :
+            state-message == "core-lost" ? tx(is-english, "Core stopped after a GPU error (e.g. Vulkan device lost). Restart the game.", "核心异常中止（如 Vulkan device lost），请重新启动游戏") :
+            state-message == "unsupported" ? tx(is-english, "This core does not support save states", "此核心不支持即时存档") :
+            state-message == "no-game" ? tx(is-english, "Open a game first", "请先打开游戏") : "";
+    }
+}

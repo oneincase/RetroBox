@@ -111,18 +111,18 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
   3. 会话动作（`Session`）暂留 `prototype/src/ui_io.rs`，在 Phase 3 与 `retrobox-save` 一并收口。
 - **验收**：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet` 136 通过 / 0 失败 / 38 忽略，`main.rs` 警告归零。
 
-### Phase 2：拆分 `crates/retrobox-ui/ui/app.slint`
+### Phase 2：拆分 `crates/retrobox-ui/ui/app.slint`（已完成 — v0.5.90）
 
-- **改动**：
+- **已完成改动**：
   1. 在 `crates/retrobox-ui/ui/` 下新增 `state/` 与 `pages/` 目录：
-     - `state/app_state.slint`：全局属性与回调契约（保持 Rust 侧生成的 `AppWindow` API 不变，或增量平滑演进）。
-     - `pages/home_page.slint`：继续游戏横卡与最近游戏轮播。
-     - `pages/library_page.slint`：搜索栏、平台筛选条、虚拟化二维网格与详情面板。
-     - `pages/playing_page.slint`：画面视口、性能浮层、NDS 触控映射。
-     - `pages/pause_overlay.slint`：暂停主菜单与「画面与着色器」实时预览面板。
-     - `pages/settings_page.slint`：BIOS、WebDAV/配对、语言与同步状态卡片。
-  2. 将手柄/键盘焦点路由函数按页面内聚。
-- **验收**：`prototype/src/ui_tests.rs` 全部测试用例（含 1280×720 与 1000×620 布局/末行可见性断言）零回归通过；导出合成截图目视对比无布局偏移。
+     - `state/helpers.slint`：`UiText` 全局纯函数工具（`tx`、`relative-time`、`sync-pill-text`、`sync-pill-color`、`state-label`）。
+     - `pages/home_page.slint`：继续游戏横卡、最近游戏轮播与按平台入口。
+     - `pages/library_page.slint`：平台筛选条、排序入口、虚拟化二维网格与空状态引导。
+     - `pages/playing_page.slint`：游戏视口、NDS 触控映射与性能监控浮层。
+     - `pages/settings_page.slint`：7 类设置导航与右侧详情面板。
+     - `pages/{drawer_overlay,detail_pause_overlay,gfx_overlay,sync_overlays}.slint`：快捷菜单、详情/暂停抽屉与确认框、着色器实时预览、同步/冲突弹窗。
+  2. `app.slint`（1,363 → 789 行）保持 `AppWindow` 全部公开属性/回调签名与键盘/手柄焦点引擎不变。
+- **验收**：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet` 136 通过 / 0 失败 / 38 忽略（`ui_tests` 24 项全绿）。
 
 ### Phase 3：落位 `retrobox-save` 与清除 `prototype/src/` 垫片
 

@@ -1,5 +1,19 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.90 结构优化 Phase 2：拆分 crates/retrobox-ui/ui/app.slint（2026-12-24）
+
+- 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)
+  Phase 2 将 `crates/retrobox-ui/ui/app.slint`（1,363 → 789 行）拆分为页面、
+  浮层与纯辅助全局模块，保持 `AppWindow` 公开属性/回调契约及焦点引擎不变：
+  - `ui/state/helpers.slint`：`UiText` 全局纯格式化/双语函数。
+  - `ui/pages/{home_page,library_page,playing_page,settings_page}.slint`：四大主页面。
+  - `ui/pages/{drawer_overlay,detail_pause_overlay,gfx_overlay,sync_overlays}.slint`：
+    快捷抽屉、详情/暂停菜单与二次确认框、画面与着色器实时预览、同步与冲突弹窗。
+  - 同步更新 `crates/retrobox-ui/src/lib.rs`、`docs/slint-component-spec-v0.2.md`
+    与 `docs/project-structure-optimization-plan-v1.0.md`。
+- 验证：`CARGO_INCREMENTAL=0 cargo test --workspace --quiet`
+  136 通过 / 0 失败 / 38 忽略（`ui_tests` 24 项全部通过）。
+
 ## v0.5.89 结构优化 Phase 1：收口 AppContext 与拆分 prototype/src/main.rs（2026-12-24）
 
 - 按 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)

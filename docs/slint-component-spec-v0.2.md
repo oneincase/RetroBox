@@ -47,7 +47,7 @@ AppWindow
     └── SyncStatusCard
 ```
 
-原型工程当前将页面组合在 `crates/retrobox-ui/ui/app.slint` 中（已迁出 `prototype/`，组件位于 `crates/retrobox-ui/ui/components/`）。后续页面拆分计划见 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md) Phase 2。
+`crates/retrobox-ui/ui/app.slint` 已完成页面拆分（Phase 2）：组件位于 `crates/retrobox-ui/ui/components/`，页面与浮层位于 `crates/retrobox-ui/ui/pages/`，纯辅助函数位于 `crates/retrobox-ui/ui/state/helpers.slint`（见 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md) Phase 2）。
 
 ## 3. 可复用组件契约
 
@@ -287,7 +287,7 @@ in property <string> title;
 
 ## 8. 直接实现顺序
 
-1. 把 `crates/retrobox-ui/ui/app.slint` 拆成 `components/` 和 `pages/`（见 `docs/project-structure-optimization-plan-v1.0.md` Phase 2）。
+1. ~~把 `crates/retrobox-ui/ui/app.slint` 拆成 `components/` 和 `pages/`~~（已在 Phase 2 完成：拆出 `pages/` 与 `state/helpers.slint`）。
 2. 先完成 UI-006、UI-007、UI-008，再接入真实游戏库。
 3. 把首页四种状态接到 `GameLibraryState`。
 4. 把 `sync-status` 字符串替换为枚举和 `SyncStatusCard`。
