@@ -45,7 +45,7 @@
 - 用了未打补丁的旧 citra 核心时：3DS Vulkan 路径下 SET_HW_RENDER 拒绝 GL → load_game false → 明确错误“3DS Vulkan 初始化失败：核心未接受 Vulkan 后端（需要补丁版 citra_libretro.dylib，支持 citra_graphics_api 选项）”。
 - 补单测（默认/显式退回解析）；`cargo test --workspace` 105 通过 / 0 失败 / 30 忽略。
 
-## v0.5.43 3DS Vulkan 转译实验路径（按 3ds-macos-translation-plan-v1.0 实施，2026-12-23）
+## v0.5.43 3DS Vulkan 转译实验路径（按 3DS 转译设计提案实施，提案已随落地移除，2026-12-23）
 
 - **核心（cores-src/citra-libretro @ ffd1281b，源码不入库；补丁 prototype/scripts/citra-libretro-macos-vulkan.patch，构建脚本 prototype/scripts/build-citra-vulkan.sh）**：
   - 恢复 `citra_graphics_api` 选项注册与读取（原硬编码 `std::string("OpenGL")`，注释掉了变量读取）；默认仍 Auto→按前端偏好。
@@ -426,7 +426,7 @@
 
 ## v0.5.0 画面管线与着色器（GFX-001 至 GFX-004）
 
-- 统一显示管线 `prototype/src/graphics.rs`：本地核心帧与 NDS 独立进程帧共用同一条路径（`pending_picture` 队列 + 工作线程处理 + 事件循环回投）。分层画面配置（单游戏 > 平台 > 全局默认；`display-v1.json` 版本化文件，临时文件原子替换，损坏回退默认并保留原文件）。按[着色器与高清倍率支持计划](./shader-and-hd-scaling-plan-v1.0.md) §3 的 1-3 步交付：画面比例、整数缩放、采样、滤镜与暂停预览已入原型。
+- 统一显示管线 `prototype/src/graphics.rs`：本地核心帧与 NDS 独立进程帧共用同一条路径（`pending_picture` 队列 + 工作线程处理 + 事件循环回投）。分层画面配置（单游戏 > 平台 > 全局默认；`display-v1.json` 版本化文件，临时文件原子替换，损坏回退默认并保留原文件）。按着色器与高清倍率支持计划 §3 的 1-3 步交付：画面比例、整数缩放、采样、滤镜与暂停预览已入原型。
 - 暂停菜单「画面与着色器」面板：应用范围（全局/平台/当前游戏）、预设（清晰像素/柔和平滑/街机扫描线/CRT/LCD）、比例（原始/核心推荐/4:3）、倍率（适应窗口/自动整数/1×-6×，放不下时提示实际倍率）、采样（最近邻/双线性）、滤镜强度 0-100%、边缘裁剪、恢复继承。左右调节即时预览、A 应用异步落盘、B 取消回滚、按住 X 对照原图；NDS 双屏锁定原始比例与零裁剪。
 - 几何与触摸：`viewport()` 以扣除工具栏与边距后的可用区域计算，自动整数取整、固定倍率放不下临时降级并提示；竖屏街机按转正后尺寸适配，旋转只做一次；NDS 触摸区跟随画面矩形下半屏，拖出边界释放触笔。
 - 渲染路径决策（计划 §4.1.2）：wgpu 0.20 与 Slint 1.19 无法共享图形设备（Slint 仅提供 unstable wgpu-29/30 适配），首版采用「wgpu compute shader 离屏处理 + 专用线程同步读回 + 事件循环回投」；GPU 不可用或处理失败自动回退纯 CPU（同式实现，CRT 桶形失真以暗角近似、双线性不可用并提示）；无滤镜且 1:1 时跳过处理线程直接显示源帧基线。UI 线程只出队结果与写属性，读回等待在工作线程，过载丢帧保留音频输入。
