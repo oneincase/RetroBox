@@ -1,6 +1,6 @@
 # Bundled emulator cores and third-party material
 
-All emulator cores are built from official upstream sources (`scripts/build-cores.sh`) and are distributed separately from the RetroBox application logic. The application does not bundle game ROMs. Users must select ROM files they legally own through the file picker.
+All emulator cores are built from official upstream sources (`prototype/scripts/build-cores.sh`) and are distributed separately from the RetroBox application logic. The application does not bundle game ROMs. Users must select ROM files they legally own through the file picker.
 
 ## Vulkan runtime
 

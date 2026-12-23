@@ -1,7 +1,7 @@
 # Libretro 核心接入（多平台）
 
-原型提供平台无关的 Libretro ABI 适配器（`src/libretro.rs`）。平台差异集中在
-`src/platforms.rs` 的 `PlatformProfile` 表：扩展名、默认核心文件、环境变量、
+原型提供平台无关的 Libretro ABI 适配器（`crates/retrobox-emulator/src/libretro.rs`）。平台差异集中在
+`crates/retrobox-domain/src/platform.rs` 的 `PlatformProfile` 表：扩展名、默认核心文件、环境变量、
 ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在这里维护。
 
 ## 全平台 BIOS / 固件巡检（v0.5.63）
@@ -151,12 +151,12 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   → **SpotPass 问句按 B 选 No** → 进入游戏。StreetPass 答 Yes 会卡在
   「Activating StreetPass…」（Citra 未实现；日志 NWM_UDS Network isn't
   initialised + unmapped Read32 @ … PC 0x00000000），只能强杀重来。
-  已有旧版核心也需重建，以启用共享队列锁、修复呈现信号量复用并释放交换链图像。验证命令见 [macOS Vulkan 验收记录](../vulkan-acceptance-macos-v1.0.md#moltenvk-142-验证层兼容性与多核心回归)。
+  已有旧版核心也需重建，以启用共享队列锁、修复呈现信号量复用并释放交换链图像。验证命令见 [macOS Vulkan 验收记录](../docs/vulkan-acceptance-macos-v1.0.md#moltenvk-142-验证层兼容性与多核心回归)。
 
 街机平台说明：
 - ROM 为 MAME 命名的 zip/7z 归档（如 `19xx.7z`），具体游戏由核心按 CRC 匹配，
   无法识别的归档会在启动时被核心拒绝。
-- 默认核心 FBNeo 支持 zip 与 7z；备选核心 mame2003_plus（`macos/mame2003_plus_libretro.dylib`，
+- 默认核心 FBNeo 支持 zip 与 7z；备选核心 mame2003_plus（`platforms/macos/mame2003_plus_libretro.dylib`，
   覆盖更全的老 MAME 0.78 romset）**仅支持 zip**，用
   `RETROBOX_ARCADE_CORE=/path/to/mame2003_plus_libretro.dylib` 切换。
 - Neo Geo 游戏需要 `neogeo.zip` BIOS 集：放入游戏目录或 BIOS 目录。
@@ -258,14 +258,14 @@ cargo run
 
 ## 集成测试
 
-`tests/multicore_runtime.rs` 对每个平台做真实核心冒烟（加载 → av_info → 帧 →
-音频 → 即时存档往返），环境变量 `RETROBOX_<P>_ROM` 门控；`tests/runtime_smoke.rs`
+`prototype/tests/emulator/multicore.rs`（`--test multicore_runtime`）对每个平台做真实核心冒烟（加载 → av_info → 帧 →
+音频 → 即时存档往返），环境变量 `RETROBOX_<P>_ROM` 门控；`prototype/tests/emulator/smoke.rs`（`--test runtime_smoke`）
 经真实 Runtime 全链路运行并导出画面帧。开源测试 ROM 来源见仓库文档（240p/144p
 Test Suite 等），自有游戏 ROM 由用户提供。
 
 ## 合法使用边界
 
-各核心均为独立开源模拟器核心（许可证见 `macos/THIRD_PARTY.md`）。用户需自行确认
+各核心均为独立开源模拟器核心（许可证见 [`../platforms/macos/THIRD_PARTY.md`](../platforms/macos/THIRD_PARTY.md)）。用户需自行确认
 ROM、BIOS（若核心需要）和相关内容的合法来源。项目只提供加载用户指定文件的接口。
 
 ## NDS 桌面会话

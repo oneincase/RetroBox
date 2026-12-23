@@ -1,5 +1,31 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.88 文档归整至 docs/、引用漂移修复与项目结构优化拆分计划（2026-12-24）
+
+- **文档目录收口**：将仓库根目录散落的 12 个规划/设计/状态/调研/验收文档与
+  `ui-prototype-v0.2.png` 经 `git mv` 统一迁入 `docs/`；根目录仅保留
+  `README.md`、`AGENTS.md`、`LICENSE`、`Cargo.toml`、`Cargo.lock`。
+- **结构优化拆分计划**：新增
+  [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md)，
+  盘点 10 个 workspace 成员现状与实测债务（`main.rs` 重复构造并遮蔽 `AppContext`、
+  `main.rs`/`app.slint`/`libretro.rs`/`vulkan_frontend.rs`/`platform.rs` 千行单文件、
+  `retrobox-save` 空占位、15 个 `prototype/src/` 垫片与测试 `#[path]` 耦合等），
+  给出 Phase 0–6 分步收口路线与验收门禁。
+- **修复引用漂移**：
+  - 修复 `prototype/scripts/build-cores.sh`（`OUT="$ROOT/../platforms/macos"`
+    写到仓库外、`ROOT/scripts/...` 缺 `prototype/`）、`package-dmg.sh` /
+    `test-macos.sh` / `verify-macos-rom.sh`（仍指旧 `prototype/target/RetroBox.app`）、
+    `verify-macos-nds.sh`（仍指旧 `prototype/macos/`）、`build-macos.sh` 与
+    `validate-vulkan-macos.py` 的路径漂移。
+  - 同步更新 `AGENTS.md`、`README.md`、`prototype/{README,CORES}.md`、
+    `platforms/macos/{README,THIRD_PARTY}.md`、`docs/*.md` 及 crate 注释中的
+    失效路径与过时平台/组件描述。
+- **清理冗余构建物**：清理过时的 `prototype/target/`（7.7 GB）、`target/`
+  膨胀调试缓存（31 GB → 洁净重编后 3.4 GB）与 `cores-src/` 编译中间产物
+  （2.1 GB → 1.2 GB），总构建占用由 ~40.8 GB 降至 4.6 GB（磁盘可用空间 22 GiB → 58 GiB）。
+- **验证**：`bash -n prototype/scripts/*.sh`、`python3 -m py_compile prototype/scripts/*.py`
+  通过；`cargo test --workspace` 136 通过 / 0 失败 / 38 忽略。
+
 ## v0.5.87 代码审阅修复：backdrop 缓存边界与 sha256 RGB 长度保护（2026-12-24）
 
 - 针对 v0.5.84 审阅发现的 `prototype/src/main.rs` 边界问题修复：

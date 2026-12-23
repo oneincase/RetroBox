@@ -1,6 +1,6 @@
-> ⚠️ 本文描述 v0.2 旧版布局（左侧边栏 + 固定网格）。UI 已于 2026-12-22 重构为 Steam 大屏模式 v0.3（三段式壳层/虚拟化网格/手柄焦点引擎），现行结构以 `kickoff-status-v1.0.md` 与 `ui/app.slint` 为准，本文仅作历史参考。
+> ⚠️ 本文描述 v0.2 旧版布局（左侧边栏 + 固定网格）。UI 已于 2026-12-22 重构为 Steam 大屏模式 v0.3（三段式壳层/虚拟化网格/手柄焦点引擎），现行结构以 [`kickoff-status-v1.0.md`](./kickoff-status-v1.0.md) 与 [`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint) 为准，本文仅作历史参考。
 >
-> 当前实现补注（v0.4.1）。`prototype/ui/components.slint` 定义主题、卡片、按钮与设置行。`app.slint` 管理焦点、页面、详情与暂停菜单。首页先选中横卡，再点击选中项启动。游戏库单击卡片启动，星标切换收藏，省略号打开详情。游戏库和收藏都用分区 2，焦点按扁平索引移动，刷新以游戏 ID 找回位置。Slint 的 `content-y` 向下滚动时为负。
+> 当前实现补注（v0.4.1；后续已迁入 `crates/retrobox-ui/ui/`）：`components/` 定义主题、卡片、按钮与设置行，`app.slint` 管理焦点、页面、详情与暂停菜单。首页先选中横卡，再点击选中项启动。游戏库单击卡片启动，星标切换收藏，省略号打开详情。游戏库和收藏都用分区 2，焦点按扁平索引移动，刷新以游戏 ID 找回位置。Slint 的 `content-y` 向下滚动时为负。
 >
 > v0.4.2 桌面布局采用横向大卡、游戏信息与操作、平台入口的顺序。首页方向键依此顺序移动。1280×720 游戏库为五列两行，1000×620 为四列，滚动窗口与焦点共享 `grid-step`。设置页独立返回栏，配对区按本机、配对码、手动 IP、NDS 固件分组。
 
@@ -47,7 +47,7 @@ AppWindow
     └── SyncStatusCard
 ```
 
-原型工程当前为了便于快速运行，将页面组合在 `ui/app.slint` 中。正式实现时应拆成 `components/` 和 `pages/` 两层文件。
+原型工程当前将页面组合在 `crates/retrobox-ui/ui/app.slint` 中（已迁出 `prototype/`，组件位于 `crates/retrobox-ui/ui/components/`）。后续页面拆分计划见 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md) Phase 2。
 
 ## 3. 可复用组件契约
 
@@ -287,7 +287,7 @@ in property <string> title;
 
 ## 8. 直接实现顺序
 
-1. 把 `ui/app.slint` 拆成 `components/` 和 `pages/`。
+1. 把 `crates/retrobox-ui/ui/app.slint` 拆成 `components/` 和 `pages/`（见 `docs/project-structure-optimization-plan-v1.0.md` Phase 2）。
 2. 先完成 UI-006、UI-007、UI-008，再接入真实游戏库。
 3. 把首页四种状态接到 `GameLibraryState`。
 4. 把 `sync-status` 字符串替换为枚举和 `SyncStatusCard`。

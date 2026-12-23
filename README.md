@@ -18,14 +18,27 @@
 
 ## 仓库结构
 
-- `prototype/` — 当前可运行实现基线（Slint 桌面原型，构建与测试入口）
-- `crates/retrobox-domain/` — 领域层：平台档案等稳定类型与纯函数（不依赖 UI/图形/网络）
-- `crates/retrobox-app/` — 应用组合根占位（应用入口在后续重构阶段迁入）
+- `crates/retrobox-domain/` — 领域层：26 平台档案、ROM 校验/消歧、凭据端口与存档工件
+- `crates/retrobox-library/` — 游戏库目录、SHA-256 扫描、内嵌封面提取与在线元数据队列
+- `crates/retrobox-save/` — 存档管理模块（当前占位，规划见 `docs/project-structure-optimization-plan-v1.0.md`）
+- `crates/retrobox-sync/` — 存档同步引擎（LocalFolder / WebDAV）、端到端加密与 SPAKE2 配对
+- `crates/retrobox-platform/` — 平台适配：全平台 BIOS 巡检、Keychain / Android Keystore 凭据
+- `crates/retrobox-video/` — Vulkan ABI/前端/帧回读、显示管线与 wgpu compute 着色器滤镜
+- `crates/retrobox-emulator/` — Libretro 加载器、Runtime、后台模拟线程与独立核心子进程
+- `crates/retrobox-ui/` — Slint 界面定义与组件（`ui/app.slint`、`ui/components/`）
+- `crates/retrobox-app/` — 应用组合根（`AppContext::assemble`）
+- `prototype/` — 当前桌面可执行入口、UI 绑定、打包脚本与集成测试（迁移计划见 `docs/`）
+- `platforms/` — macOS / Android 平台配置、打包资源与开源 `freebios/`
+- `docs/` — 架构规划、任务清单、设计规格、验收报告与进度状态文档
 
 仓库根目录是 Cargo workspace；`cargo check --workspace`、`cargo test --workspace`
-作用于全部成员。workspace 改造计划见各阶段状态记录（`kickoff-status-v1.0.md`）。
+作用于全部成员。工程现状见 [`docs/kickoff-status-v1.0.md`](./docs/kickoff-status-v1.0.md)，
+后续结构收敛路线见 [`docs/project-structure-optimization-plan-v1.0.md`](./docs/project-structure-optimization-plan-v1.0.md)。
 
 ## 开发文档
 
-规划、任务清单与状态文档见仓库根目录（`final-development-plan-v1.0.md` 等），
-运行与构建说明见 `prototype/README.md`。
+规划、任务清单与状态文档均位于 [`docs/`](./docs/)（如
+[`docs/final-development-plan-v1.0.md`](./docs/final-development-plan-v1.0.md)、
+[`docs/final-development-backlog-v1.0.md`](./docs/final-development-backlog-v1.0.md)、
+[`docs/kickoff-status-v1.0.md`](./docs/kickoff-status-v1.0.md)），
+运行与构建说明见 [`prototype/README.md`](./prototype/README.md)。

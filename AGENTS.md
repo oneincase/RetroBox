@@ -1,6 +1,6 @@
 # RetroBox（openemu-plus）Agent 工作规范
 
-Rust + Slint 跨平台复古游戏模拟器。可运行基线在 `prototype/`，规划与状态文档在仓库根目录。在本仓库工作时必须遵守以下规则。
+Rust + Slint 跨平台复古游戏模拟器。可运行基线在 `prototype/`，规划、设计与状态文档在 `docs/`。在本仓库工作时必须遵守以下规则。
 
 ## 提交规范
 
@@ -34,7 +34,7 @@ Rust + Slint 跨平台复古游戏模拟器。可运行基线在 `prototype/`，
 
 - 任何 ROM、商业 BIOS、真实密钥、配对码、密码、令牌
 - 构建产物：`target/`、`*.dmg`、`*.dylib`（已由 `.gitignore` 排除，不要用 `-f` 强制添加）
-- 允许入库的二进制仅限：界面原型设计图（`ui-prototype-*.png`）与 `platforms/macos/freebios/`（开源 BIOS，许可文本随附同目录）
+- 允许入库的二进制仅限：界面原型设计图（`docs/ui-prototype-*.png`）与 `platforms/macos/freebios/`（开源 BIOS，许可文本随附同目录）
 
 ## UI 线程纪律（硬性红线）
 
@@ -51,7 +51,7 @@ Slint 的 UI 线程只允许：属性读写、轻量逻辑、单条 UI 更新。
 
 ### 状态文档随代码演进
 
-- `kickoff-status-v1.0.md` 是唯一进度状态文档：每完成或验收一项能力，必须在同一次提交中更新它
+- `docs/kickoff-status-v1.0.md` 是唯一进度状态文档：每完成或验收一项能力，必须在同一次提交中更新它
 - 完成项写入对应章节，新增待办写入"待完成"列表
 - 能力描述必须有对应测试或验收记录支撑，禁止把未验证内容写成已完成（沿用计划文档"不能把原型描述为生产能力"的审计纪律）
 
@@ -59,11 +59,12 @@ Slint 的 UI 线程只允许：属性读写、轻量逻辑、单条 UI 更新。
 
 | 变更内容 | 必须同步更新的文档 |
 |---|---|
-| 新功能/新能力 | `kickoff-status-v1.0.md` + `final-development-plan-v1.0.md` 第 7 节差距表 |
-| backlog 任务完成 | `final-development-backlog-v1.0.md`（`.md` 与 `.csv` 两个版本同步改） |
-| 同步/安全行为变化 | `sync-design-v1.0.md` 的已实现章节 |
-| 界面结构变化 | `slint-component-spec-v0.2.md` / `ui-audit-and-optimization-v0.2.md` |
-| 核心接入或许可变化 | `prototype/NES_CORE.md` / `platforms/macos/THIRD_PARTY.md` |
+| 新功能/新能力 | `docs/kickoff-status-v1.0.md` + `docs/final-development-plan-v1.0.md` 第 7 节差距表 |
+| 结构拆分/重构推进 | `docs/kickoff-status-v1.0.md` + `docs/project-structure-optimization-plan-v1.0.md` |
+| backlog 任务完成 | `docs/final-development-backlog-v1.0.md`（`.md` 与 `.csv` 两个版本同步改） |
+| 同步/安全行为变化 | `docs/sync-design-v1.0.md` 的已实现章节 |
+| 界面结构变化 | `docs/slint-component-spec-v0.2.md` / `docs/ui-audit-and-optimization-v0.2.md` |
+| 核心接入或许可变化 | `prototype/CORES.md` / `prototype/NES_CORE.md` / `platforms/macos/THIRD_PARTY.md` |
 
 ### 文档版本纪律
 

@@ -78,11 +78,12 @@ cargo run
 ## 多平台核心试运行
 
 原型不会捆绑 ROM 或核心动态库。当前支持 NES、NDS、GB/GBC、GBA、SNES、Mega Drive、
-PC Engine、街机、PS1、PSP、3DS（实验性，需自备 fork 核心）、SMS、Game Gear、Atari 2600、
-WonderSwan、Neo Geo Pocket、PC-FX、Sega CD、Sega 32X、Saturn、Dreamcast、N64、GameCube 共 23 个平台，
-核心接入、环境变量与构建方法见 `CORES.md`；核心可用 `scripts/build-cores.sh` 从上游源码编译。
-光盘镜像平台（PS1/PSP/3DS）的大镜像走懒加载：流式哈希 + need_fullpath 核心按路径读取，
-镜像不整读进内存（上限与魔数校验见 `src/platforms.rs`）。
+PC Engine、街机、PS1、PS2、PSP、3DS（实验性，需自备 fork 核心）、SMS、Game Gear、
+Atari 2600、WonderSwan、Neo Geo Pocket、PC-FX、Sega CD、Sega 32X、Saturn、
+Dreamcast、N64、GameCube、Flash、J2ME 共 26 个平台，
+核心接入、环境变量与构建方法见 [CORES.md](CORES.md)；核心可用 `prototype/scripts/build-cores.sh` 从上游源码编译。
+光盘镜像平台（PS1/PS2/PSP/GC/3DS 等）的大镜像走懒加载：流式哈希 + need_fullpath 核心按路径读取，
+镜像不整读进内存（上限与魔数校验见 `crates/retrobox-domain/src/platform.rs`）。
 
 也可以只设置核心路径，启动后在“游戏库”点击“打开 ROM”选择合法文件：
 
@@ -97,28 +98,29 @@ cpal 输出队列，gilrs 读取手柄按钮并映射到 NES Joypad。
 
 ## Vulkan 前端（阶段 1-4：loader 探测、libretro Vulkan ABI、image 回读、后台模拟线程）
 
-`src/vulkan_platform/` 收拢平台差异，统一 loader 搜索顺序为
+`crates/retrobox-video/src/vulkan_platform/` 收拢平台差异，统一 loader 搜索顺序为
 `RETROBOX_VULKAN_LIBRARY` → 平台默认 loader → Apple 平台的 MoltenVK
-（macOS 的 App Bundle 内路径与 Homebrew 路径见 `vulkan-moltenvk-frontend-plan-v1.0.md` §6.1）。
-`src/vulkan_frontend.rs` 的 `startup_probe()` 在启动时创建 instance（macOS 启用
+（macOS 的 App Bundle 内路径与 Homebrew 路径见 [`../docs/vulkan-moltenvk-frontend-plan-v1.0.md`](../docs/vulkan-moltenvk-frontend-plan-v1.0.md) §6.1）。
+`crates/retrobox-video/src/vulkan_frontend.rs` 的 `startup_probe()` 在启动时创建 instance（macOS 启用
 `VK_KHR_surface` + `VK_EXT_metal_surface`）、枚举 physical device 并打印诊断日志。
 没有 Vulkan 时输出 `Vulkan unavailable`，应用照常启动。
 
-阶段 2：`src/vulkan_context.rs` 定义 libretro Vulkan ABI 的 C 结构；`libretro.rs` 处理
+阶段 2：`crates/retrobox-video/src/vulkan_context.rs` 定义 libretro Vulkan ABI 的 C 结构；
+`crates/retrobox-emulator/src/libretro.rs` 处理
 `SET_HW_RENDER`（仅 `RETRO_HW_CONTEXT_VULKAN`）/`SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE`/
 `GET_PREFERRED_HW_RENDER`/`GET_HW_RENDER_INTERFACE`；`video_refresh` 识别
 `RETRO_HW_FRAME_BUFFER_VALID` 与 dupe。PSP 默认使用软件渲染（前端准入开关强制：
 不声明 preferred hw render 并拒绝核心的 SET_HW_RENDER 请求，落实 v0.5.12 意图；
 此前变量 seed 未生效，PPSSPP 仍走 Vulkan 并在 MoltenVK 上触发
-`VulkanQueueRunner::RunSteps` SEGV，见 kickoff v0.5.29）。设置
+`VulkanQueueRunner::RunSteps` SEGV，见 [`../docs/kickoff-status-v1.0.md`](../docs/kickoff-status-v1.0.md) v0.5.29）。设置
 `RETROBOX_PSP_BACKEND=vulkan` 可显式启用 Vulkan（实验路径，已知崩溃风险），
 `ppsspp_auto_frameskip`
 随之 disabled。context 协商时调用核心的 `create_device` 回调建 device。
-阶段 3：`src/vulkan_frame.rs` 的 `readback()` 把 `set_image` 交来的 image 做 layout
+阶段 3：`crates/retrobox-video/src/vulkan_frame.rs` 的 `readback()` 把 `set_image` 交来的 image 做 layout
 transition → `vkCmdCopyImageToBuffer` → fence → staging → RGBA（BGRA 交换 + alpha 255）；
 `PixelFormat::Rgba8` 让显示管线直通。
 
-阶段 4：`src/sim_thread.rs` 的后台模拟线程把 `retro_run`（含 Vulkan 回读）从 UI 线程移走——`Runtime::start_sim()` 后，`tick_raw()` 只送输入并 `try_frame()` 取帧（有界 frame queue，容量 3，超限丢最旧帧；按 av_info.fps pacing）。暂停时 `stop_sim`、恢复时 `start_sim`。
+阶段 4：`crates/retrobox-emulator/src/sim_thread.rs` 的后台模拟线程把 `retro_run`（含 Vulkan 回读）从 UI 线程移走——`Runtime::start_sim()` 后，`tick_raw()` 只送输入并 `try_frame()` 取帧（有界 frame queue，容量 3，超限丢最旧帧；按 av_info.fps pacing）。暂停时 `stop_sim`、恢复时 `start_sim`。
 
 尚未做：iOS 生命周期、零拷贝与多平台打包（计划 §13 阶段 5-7）。
 
@@ -179,6 +181,6 @@ cargo run
 
 凭据存储使用 `keyring` 的系统后端。Windows 使用 Credential Manager，macOS 使用 Keychain，Linux 使用 Secret Service。Android 和 iOS 构建沿用同一 `CredentialStore` 接口，由对应平台后端映射到 Keystore 和 Keychain。`RETROBOX_METADATA_TOKEN`、`RETROBOX_METADATA_API_KEY` 只作为迁移和开发回退，成功读取后会尝试写入系统安全存储。
 
-Android 的 JNI 桥接位于 `android/java/com/retrobox/security/CredentialBridge.java`，使用 Android Keystore 生成 AES-GCM 密钥，再把密文存入应用私有 `SharedPreferences`。APK 宿主需要把该 Java 类打包进应用，并用 `AndroidKeystoreStore::from_vm_and_context` 初始化 Rust 侧凭据存储。Android 真机测试需要在 APK instrumentation 环境中执行。
+Android 的 JNI 桥接位于 `platforms/android/java/com/retrobox/security/CredentialBridge.java`，使用 Android Keystore 生成 AES-GCM 密钥，再把密文存入应用私有 `SharedPreferences`。APK 宿主需要把该 Java 类打包进应用，并用 `AndroidKeystoreStore::from_vm_and_context` 初始化 Rust 侧凭据存储。Android 真机测试需要在 APK instrumentation 环境中执行。
 
-Android 宿主工程位于 `android/`，包含 Gradle 配置、`MainActivity`、JNI bridge 和 instrumentation tests。执行 `gradle :app:connectedDebugAndroidTest` 可运行凭据迁移、鉴权失败和离线缓存测试。
+Android 宿主工程位于 `platforms/android/`，包含 Gradle 配置、`MainActivity`、JNI bridge 和 instrumentation tests。执行 `gradle :app:connectedDebugAndroidTest` 可运行凭据迁移、鉴权失败和离线缓存测试。

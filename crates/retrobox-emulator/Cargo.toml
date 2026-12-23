@@ -14,4 +14,4 @@ gilrs = "0.10"
 # 光盘内容，2026-12-23 实测 PCSX-ReARMed）。仅用 deflate 特性。
 zip = { version = "4", default-features = false, features = ["deflate"] }
 # slint/rfd 过渡依赖已移除（ARC-003：帧经 retrobox_video::VideoFrame 交
-# 应用层转换，choose_rom 回归应用层），见 kickoff-status v0.5.25。
+# 应用层转换，choose_rom 回归应用层），见 docs/kickoff-status-v1.0.md v0.5.25。

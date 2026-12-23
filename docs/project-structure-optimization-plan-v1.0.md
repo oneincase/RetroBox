@@ -1,0 +1,180 @@
+# RetroBox 项目结构优化拆分计划 v1.0
+
+> 承接 `docs/final-development-plan-v1.0.md` §7「工程结构」与 `docs/kickoff-status-v1.0.md` v0.5.15–v0.5.28 阶段 A–E 拆分成果。本文给出下一阶段收口拆分的现状审计、目标边界、分步方案与验收门禁。本文为实施计划，每完成一阶段须有代码与测试验收后方可在状态文档记为已完成。
+
+---
+
+## 1. 背景与目标
+
+RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游戏库、同步、平台适配、视频后端、模拟器运行时与 UI 声明拆入 `crates/`；但此后 v0.5.29–v0.5.87 连续推进 26 平台核心接入、Vulkan/MoltenVK 兼容、3DS 修复与库搜索优化，遗留了"新旧过渡层并存、应用入口与 UI 再度膨胀、部分脚本/文档引用漂移、警告债务累积"等问题。
+
+本计划的目标是：
+
+1. **消除双轨装配与过渡垫片**：让 `crates/retrobox-app` 真正承担唯一应用组合根与最终入口，`prototype/src/` 停止承载胶水与重导出 shim。
+2. **拆解超大型单文件**：将千行级入口、Slint UI、Libretro ABI、Vulkan 前端按单一职责切分为可读、可单测的小模块。
+3. **补全模块边界**：落位空置的 `crates/retrobox-save`，消除跨测试目标的 `#[path]` 重复编译与警告。
+4. **文档与脚本路径收口**：文档统一归入 `docs/`，修复所有脚本、README、规范文档与注释的引用漂移。
+5. **零行为回归**：全程遵守 [AGENTS.md](../AGENTS.md) 的 UI 线程红线与验证纪律，分步小粒度提交。
+
+---
+
+## 2. 现状审计（基于 2026-12-24 仓内实测）
+
+### 2.1 当前 Workspace 成员与体量
+
+| Crate / 目录 | 当前角色 | 关键文件与行数（实测） | 当前问题 |
+|---|---|---|---|
+| `crates/retrobox-domain` | 平台档案、凭据端口、存档工件、输入模型 | `platform.rs`（1,548 行）、`save.rs`（79 行） | `platform.rs` 含 26 平台档案 + ROM 校验 + 光盘消歧 + 路径解析，单文件过长 |
+| `crates/retrobox-save` | 存档管理占位 | `lib.rs`（7 行） | 空占位 crate，即时存档读写/槽位策略散落在 `prototype/src/ui_io.rs` 与 `retrobox-sync` |
+| `crates/retrobox-library` | ROM 扫描、哈希、内嵌封面、在线元数据 | `metadata.rs`（1,137 行）、`catalog.rs`（885 行）、`cover_extract.rs`（109 行） | `metadata.rs` 留有未使用的 `nointro_*` 死代码（9 条编译警告） |
+| `crates/retrobox-platform` | BIOS 巡检、Keychain/Android 凭据 | `bios.rs`（493 行）、`credentials.rs`（84 行） | `resolve_core_path` 仍分别在 `prototype/src/platforms.rs` 与 `retrobox-app` 各自拼路径 |
+| `crates/retrobox-sync` | LocalFolder / WebDAV 同步、Argon2id/AEAD、SPAKE2 配对 | `sync.rs`（662 行）、`pairing.rs`（264 行） | 模块内聚度高，但默认状态探测曾漏转发 `Box<T>`/`WebDavProvider`（v0.5.85 已修） |
+| `crates/retrobox-video` | Vulkan ABI/前端/帧回读、GL 占位、wgpu 滤镜 | `vulkan_frontend.rs`（1,882 行）、`gl_frontend.rs`（513 行）、`graphics.rs`（260 行） | `vulkan_frontend.rs` 体积过大；`gl_frontend.rs` 含 8 条死代码/mut 警告 |
+| `crates/retrobox-emulator` | Libretro 加载器、Runtime、模拟线程、NDS 子进程 | `libretro.rs`（2,378 行）、`runtime.rs`（1,047 行） | `libretro.rs` 混杂 C ABI 类型、环境回调、VFS、日志与视频/音频桥接 |
+| `crates/retrobox-ui` | Slint 组件与窗口生成 | `app.slint`（1,363 行）、`components/*.slint`（8 个组件） | `app.slint` 单文件承载全部 6 个页面、抽屉与手柄焦点状态机 |
+| `crates/retrobox-app` | 组合根（`AppContext::assemble`） | `app_context.rs`（183 行） | 未接入 `retrobox-ui`/`retrobox-save`；入口仍在 `prototype/` |
+| `prototype/` | 桌面二进制、UI 绑定、兼容 shim 与集成测试 | `main.rs`（1,510 行）、`ui_io.rs`（481 行）、`graphics.rs`（405 行）、`ui_tests.rs`（568 行）、15 个 shim 文件 | 体积回涨；集成测试经 `#[path]` 走 shim；遗留 `cfg/`、`fbneo/` 等运行目录 |
+
+### 2.2 已定位的结构性缺陷（必须优先解决）
+
+1. **`AppContext::assemble()` 被 `prototype/src/main.rs` 重复构造并遮蔽**
+   - `prototype/src/main.rs` 第 598–625 行调用 `retrobox_app::AppContext::assemble()` 后，解构出的 `engine`、`library`、`metadata_queue`、`runtime`、`bios_dir` 立即被下文同名局部变量重新初始化并覆盖。
+   - 直接后果：冷启动重复打开 `library.tsv` 并两次向 `MetadataQueue` 入队全部条目，且产生 5 条 `unused variable` 编译警告。
+2. **入口与 UI 绑定的高耦合（`main.rs` 1,510 行 + `app.slint` 1,363 行）**
+   - `main.rs` 混合了子进程 worker 入口、Vulkan 启动探测、封面/背景内存缓存、异步库刷新、`update_game` 增量更新、网格窗口切片、WebDAV/配对/BIOS 设置回调与 16ms 帧/性能/手柄轮询定时器。
+   - `app.slint` 将首页轮播、游戏库虚拟网格、详情页、游戏画面、暂停/着色器浮层、设置页及全部方向键焦点路由写进单个文件。
+3. **测试组织与 shim 层的编译警告债务**
+   - `prototype/tests/{emulator,library,platform,ui}/*.rs` 仍通过 `#[path = "../../src/..."]` 引入 `prototype/src/` 垫片，导致每个测试二进制都重复编译垫片并触发 `unused import` 警告。
+4. **脚本与文档引用漂移**
+   - 此前规划与验收文档散落仓库根目录（12 个文件），部分文档/脚本仍引用旧的 `prototype/ui/components.slint`、`macos/`、`prototype/target/RetroBox.app`、`ROOT/scripts/` 等路径（本计划 Phase 0 已先行修正）。
+
+---
+
+## 3. 目标架构与依赖边界
+
+```text
+                ┌──────────────────────────┐
+                │   crates/retrobox-app    │  唯一应用入口 + AppContext + 窗口装配
+                │  (桌面二进制/Android胶水)  │
+                └─────┬──────┬──────┬──────┘
+                      │      │      │
+          ┌───────────┘      │      └───────────┐
+          ▼                  ▼                  ▼
+  ┌───────────────┐  ┌──────────────┐  ┌────────────────┐
+  │ retrobox-ui   │  │retrobox-save │  │retrobox-library│
+  │ pages/ +      │  │槽位/自动存档/ │  │catalog/cover/  │
+  │ components/   │  │SRAM/快照协调  │  │metadata        │
+  └───────────────┘  └──────┬───────┘  └───────┬────────┘
+                            │                  │
+          ┌─────────────────┼──────────────────┤
+          ▼                 ▼                  ▼
+  ┌───────────────┐ ┌───────────────┐  ┌────────────────┐
+  │retrobox-sync  │ │retrobox-video │  │retrobox-emulator│
+  │WebDAV/加密/配对│ │Vulkan/wgpu滤镜│  │libretro/worker │
+  └───────┬───────┘ └───────┬───────┘  └───────┬────────┘
+          │                 │                  │
+          └─────────────────┼──────────────────┘
+                            ▼
+                ┌──────────────────────────┐
+                │     retrobox-domain      │  零 UI/网络依赖的纯领域层
+                │ + retrobox-platform      │  平台档案/核心路径/凭据/BIOS
+                └──────────────────────────┘
+```
+
+### 仓内目录规范
+
+- `crates/`：全部核心能力与可复用 UI，禁止循环依赖。
+- `docs/`：全部规划、架构设计、规格、调研、验收与进度状态文档（含本文与 `ui-prototype-*.png`）。
+- `platforms/`：`macos/`、`android/`（未来 `ios/`）平台资源、打包配置、`THIRD_PARTY.md` 与 `freebios/`。
+- `prototype/`：在 Phase 1–4 过渡期间保持可运行，Phase 5 入口迁入 `retrobox-app` 后收敛或归档。
+
+---
+
+## 4. 分阶段实施计划
+
+### Phase 0：文档归整、引用漂移修复与构建物清理（本轮执行）
+
+- **范围**：
+  - 将根目录下全部规划/设计/状态/调研/验收文档与原型图移入 `docs/`，根目录仅保留 `README.md`、`AGENTS.md`、`LICENSE`、`Cargo.toml`、`Cargo.lock`。
+  - 修复 `AGENTS.md`、`README.md`、`prototype/{README,CORES}.md`、`platforms/macos/{README,THIRD_PARTY}.md`、`docs/*.md` 及 `prototype/scripts/{build-cores,build-macos,package-dmg,test-macos,verify-macos-nds,verify-macos-rom}.sh`、`validate-vulkan-macos.py` 的路径漂移。
+  - 删除过时的 `prototype/target/` 与冗余调试/核心编译中间产物，压缩本地磁盘占用。
+- **验收**：`bash -n prototype/scripts/*.sh`、`rg` 确认无断链引用、`cargo test --workspace` 全绿。
+
+### Phase 1：收口 `AppContext` 与拆分 `prototype/src/main.rs`
+
+- **改动**：
+  1. 修复 `prototype/src/main.rs` 重复实例化：`main()` 直接使用 `AppContext::assemble()` 返回的 `engine`、`library`、`metadata_queue`、`runtime`（并将 `WebDavProvider` / `RETROBOX_WEBDAV_URL` 启动选择收口进 `AppContext`）。
+  2. 将 `main.rs` 拆分为职责清晰的子模块：
+     - `cover_cache.rs`：`COVER_BUFFER_CACHE`、`BACKDROP_CACHE`、封面缩略与高斯模糊。
+     - `library_presenter.rs`：`refresh_library` 并发防抖、虚拟网格窗口切片、`update_game` 单行增量回投。
+     - `bindings/{library,gameplay,settings,input_loop}.rs`：Slint 回调装配与 16ms 主循环定时器。
+     - `session.rs`：`AppSession`（ROM 加载、存档/读档、退出回收）。
+  3. 目标：`main.rs` 只保留子进程分叉判断、`startup_probe`、组装与 `ui.run()`（< 150 行）。
+- **硬性约束**：所有图片解码、扫描、哈希、网络同步保持后台线程 + `upgrade_in_event_loop` 回投。
+- **验收**：`cargo check --workspace --all-targets` 零新增警告；`cargo test --workspace` 全绿。
+
+### Phase 2：拆分 `crates/retrobox-ui/ui/app.slint`
+
+- **改动**：
+  1. 在 `crates/retrobox-ui/ui/` 下新增 `state/` 与 `pages/` 目录：
+     - `state/app_state.slint`：全局属性与回调契约（保持 Rust 侧生成的 `AppWindow` API 不变，或增量平滑演进）。
+     - `pages/home_page.slint`：继续游戏横卡与最近游戏轮播。
+     - `pages/library_page.slint`：搜索栏、平台筛选条、虚拟化二维网格与详情面板。
+     - `pages/playing_page.slint`：画面视口、性能浮层、NDS 触控映射。
+     - `pages/pause_overlay.slint`：暂停主菜单与「画面与着色器」实时预览面板。
+     - `pages/settings_page.slint`：BIOS、WebDAV/配对、语言与同步状态卡片。
+  2. 将手柄/键盘焦点路由函数按页面内聚。
+- **验收**：`prototype/src/ui_tests.rs` 全部测试用例（含 1280×720 与 1000×620 布局/末行可见性断言）零回归通过；导出合成截图目视对比无布局偏移。
+
+### Phase 3：落位 `retrobox-save` 与清除 `prototype/src/` 垫片
+
+- **改动**：
+  1. 实装 `crates/retrobox-save`：将槽位编号约定、即时存档封装/元数据读写、与 `SyncEngine` 的桥接（当前分散在 `ui_io.rs` 和 `main.rs` 的 `AppSession::save/load`）迁入 `retrobox-save`。
+  2. 把 `prototype/src/platforms.rs` 的 `resolve_core_path` 统一收编到 `retrobox-platform` / `retrobox-app`（单一开发目录锚点）。
+  3. 修改 `prototype/tests/{emulator,library,platform,ui}/*.rs`，移除 `#[path = "../../src/..."]` 垫片引用，改为直接 `use retrobox_*::...`。
+  4. 删除 `prototype/src/` 中已无外部引用的 15 个转发垫片文件。
+- **验收**：`cargo test --workspace` 全绿，垫片相关的 `unused import` 警告归零。
+
+### Phase 4：大模块内部切分与死代码清偿
+
+- **改动**：
+  1. `crates/retrobox-emulator/src/libretro.rs`（2,378 行）拆为 `libretro/{mod.rs, ffi.rs, callbacks.rs, env.rs, vfs.rs, core.rs}`。
+  2. `crates/retrobox-video/src/vulkan_frontend.rs`（1,882 行）拆为 `vulkan_frontend/{mod.rs, instance.rs, device.rs, negotiation.rs, readback.rs, queue_lock.rs}`。
+  3. `crates/retrobox-domain/src/platform.rs`（1,548 行）拆为 `platform/{mod.rs, profiles.rs, validators.rs, disc.rs, resolve.rs}`。
+  4. 清理 `crates/retrobox-library/src/metadata.rs` 未接入的 `nointro_*` 死代码（或接入并补充测试）以及 `crates/retrobox-video/src/gl_frontend.rs` 死代码警告。
+- **验收**：每个 crate 编译零 warnings；`retrobox-video` 队列并发测试与 `retrobox-domain` 26 平台校验/消歧单测全绿。
+
+### Phase 5：桌面入口迁入 `crates/retrobox-app` 与打包切换
+
+- **改动**：
+  1. 将 Phase 1 拆出的 `bindings`、`session`、`graphics`、`ui_io`、`view_model` 与二进制入口迁入 `crates/retrobox-app`（输出二进制名 `retrobox` 或平滑切换 `retrobox-prototype` 别名）。
+  2. 将 `prototype/tests/` 中仍依赖 UI 窗口的 `ui_tests` 迁入 `crates/retrobox-app/tests/`。
+  3. 同步更新 `prototype/scripts/{build-macos,run-macos,package-dmg,test-macos}.sh` 中的 binary 与 crate 路径，评估归档或移除空的 `prototype/`。
+- **验收**：`prototype/scripts/test-macos.sh` 全流程通过，macOS `.app` / `.dmg` 启动与核心发现正常。
+
+### Phase 6：工程质量门禁固化
+
+- **改动**：
+  1. 逐步为无警告 crate 在 `lib.rs` / CI 启用 `#![deny(warnings)]`（或 `cargo clippy --workspace --all-targets -- -D warnings`）。
+  2. 增加轻量链接检查脚本（校验 `docs/` 与 `README.md`、`AGENTS.md` 中的相对路径存在性），防止引用漂移复发。
+
+---
+
+## 5. 风险与约束
+
+| 风险 | 应对策略 |
+|---|---|
+| `app.slint` 拆分改变内部元素作用域导致焦点引擎或 `ui_tests` 失效 | Phase 2 严格保持 `AppWindow` 公开属性/回调签名不变，每次只拆 1 个页面并跑 `ui_tests` 截图对照 |
+| 移动 `CARGO_MANIFEST_DIR` 所在 crate 导致 `platforms/macos` 核心路径解析失效 | 先在 Phase 3 统一到 `retrobox-platform` / `retrobox-app` 的测试锚点，复用 `freebios_seed_source_exists_in_dev_workspace` 回归测试 |
+| 一次改动跨越多层造成回滚困难 | 严格按 Phase 1–6 顺序推进，每个 Phase 再按 crate/页面拆成单任务提交 |
+| 拆分期间意外在 UI 线程引入磁盘/网络阻塞 | 严守 `AGENTS.md` UI 线程纪律，任何新回调均复查 `upgrade_in_event_loop` 与线程池边界 |
+
+---
+
+## 6. 文档同步要求
+
+按 [AGENTS.md](../AGENTS.md) 规范，每完成上述任一 Phase：
+
+1. 同步更新 `docs/kickoff-status-v1.0.md`（记录实际变更与当次 `cargo test --workspace` 实测数据）。
+2. 同步更新 `docs/final-development-plan-v1.0.md` §7「工程结构」差距表，以及本文对应阶段状态。
+3. 若涉及 `ARC-001`–`ARC-003` 或打包任务完结，同步更新 `docs/final-development-backlog-v1.0.md` 与 `.csv`。

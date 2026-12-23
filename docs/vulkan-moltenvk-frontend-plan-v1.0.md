@@ -4,7 +4,7 @@
 
 本文规划 RetroBox 的统一 libretro Vulkan 前端后端。macOS 和 iOS 通过 MoltenVK 将 Vulkan 映射到 Metal，Windows、Linux 和 Android 使用系统 Vulkan loader。该后端优先支持 PPSSPP，并为其他支持 libretro Vulkan ABI 的核心提供复用能力。
 
-本文是实施计划，不代表能力已经完成。每个阶段只有在代码、测试和真机验收记录完成后，才能写入 `kickoff-status-v1.0.md` 的已完成章节。
+本文是实施计划，不代表能力已经完成。每个阶段只有在代码、测试和真机验收记录完成后，才能写入 [`kickoff-status-v1.0.md`](./kickoff-status-v1.0.md) 的已完成章节。
 
 ## 2. 当前基线与差距
 
@@ -81,18 +81,14 @@ Slint UI
 
 ## 5. 模块拆分
 
-新增模块建议如下：
+新增模块规划如下（阶段 C 拆分后现已迁入 `crates/retrobox-video/src/`，`prototype/src/` 仅保留兼容 shim）：
 
 ```text
-prototype/src/vulkan_frontend.rs
-prototype/src/vulkan_context.rs
-prototype/src/vulkan_frame.rs
-prototype/src/vulkan_platform/mod.rs
-prototype/src/vulkan_platform/macos.rs
-prototype/src/vulkan_platform/ios.rs
-prototype/src/vulkan_platform/windows.rs
-prototype/src/vulkan_platform/linux.rs
-prototype/src/vulkan_platform/android.rs
+crates/retrobox-video/src/vulkan_frontend.rs
+crates/retrobox-video/src/vulkan_context.rs
+crates/retrobox-video/src/vulkan_frame.rs
+crates/retrobox-video/src/vulkan_platform/mod.rs
+crates/retrobox-video/src/vulkan_platform/macos.rs
 ```
 
 ### 5.1 `vulkan_frontend.rs`
@@ -174,11 +170,11 @@ iOS 不使用 Homebrew 或系统动态搜索路径。正式 App 需要集成 `Mo
 需要增加：
 
 ```text
-ios/MoltenVK.xcframework
-ios/Info.plist
-ios/Entitlements.plist
-ios/build-ios.sh
-ios/THIRD_PARTY.md
+platforms/ios/MoltenVK.xcframework
+platforms/ios/Info.plist
+platforms/ios/Entitlements.plist
+platforms/ios/build-ios.sh
+platforms/ios/THIRD_PARTY.md
 ```
 
 架构至少包括：
@@ -392,7 +388,7 @@ RETROBOX_PSP_BACKEND
 - 软件回退原因
 - 设备丢失原因
 
-MoltenVK 二进制不直接提交到仓库。构建脚本负责复制，许可证随 `platforms/macos/THIRD_PARTY.md` 和 `ios/THIRD_PARTY.md` 维护。
+MoltenVK 二进制不直接提交到仓库。构建脚本负责复制，许可证随 `platforms/macos/THIRD_PARTY.md` 和未来 `platforms/ios/THIRD_PARTY.md` 维护。
 
 ## 13. 实施阶段与验收标准
 
@@ -584,10 +580,10 @@ Windows、Linux、Android：
 
 实现各阶段时同步更新：
 
-- `kickoff-status-v1.0.md`
-- `final-development-plan-v1.0.md` 第 7 节差距表
+- `docs/kickoff-status-v1.0.md`
+- `docs/final-development-plan-v1.0.md` 第 7 节差距表
 - `platforms/macos/THIRD_PARTY.md`
-- 新增的 `ios/THIRD_PARTY.md`
+- 新增的 `platforms/ios/THIRD_PARTY.md`
 - `prototype/README.md`
 
 每个阶段使用独立提交，提交正文记录实际测试通过、失败和忽略数量。未完成硬件验收的内容不得写入已完成能力。

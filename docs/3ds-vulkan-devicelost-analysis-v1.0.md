@@ -123,4 +123,4 @@ Citra 补丁清单（从干净 HEAD 顺次应用，全量重建 255 targets 通�
 
 - 3DS 默认关闭硬件着色器属于「稳定性优先」的取舍；若未来升级 MoltenVK 或改用 Azahar/Lime3DS 等 fork 后确认不再触发 128 MB 资源爆发，可重新评估开启（只需去掉 `Runtime::load_prepared` 的 `citra_use_hw_shaders=disabled`）。
 - 仍保留的 C++ 异常守卫与自动暂停提示，可在其它核心出现 GPU device lost 时避免整个 App 闪退。
-- 3DS 实验路径的其它已知限制见 `prototype/CORES.md`（需自备 fork 核心 + 系统文件、StreetPass/SpotPass 不可开启）。
+- 3DS 实验路径的其它已知限制见 [`prototype/CORES.md`](../prototype/CORES.md)（需自备 fork 核心 + 系统文件、StreetPass/SpotPass 不可开启）。

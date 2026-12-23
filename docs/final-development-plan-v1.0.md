@@ -148,8 +148,8 @@ Emulator cores
 
 | 能力 | 当前状态 | 下一步 |
 |---|---|---|
-| 工程结构 | 仓库根已建立 Cargo workspace，阶段 A/B/C/E 完成、阶段 D 完成结构拆分（kickoff-status v0.5.15-28）：`retrobox-domain`（平台档案+凭据端口+存档工件+核心路径参数化解析）、`retrobox-library`（游戏库+元数据）、`retrobox-save`（占位）、`retrobox-sync`（同步/加密/配对）、`retrobox-platform`（凭据/Keystore/BIOS）、`retrobox-video`（Vulkan ABI/帧转换/前端/loader）、`retrobox-emulator`（libretro/Runtime/模拟线程/核心子进程，日志垫片随迁；slint/rfd 过渡依赖待 ARC-002/003 移除）、`retrobox-ui`（Slint 定义与生成类型）、`retrobox-app` 组合根（AppContext::assemble 装配全部服务，v0.5.28）；`prototype` 保留 UI 绑定与入口并通过 shim 复用服务；platforms/ 承载 macOS/Android 平台资源（v0.5.24）；集成测试按能力归档（library/emulator/platform/ui 子目录，目标名不变）；ARC-002/003 三端口（VideoSurface/InputBackend/AudioSink）已定义、emulator 无 slint/rfd 依赖（v0.5.25）；显示管线核心在 retrobox-video::graphics（v0.5.26）；`cargo check/test --workspace` 通过（96/0/30）。剩余：app.slint 页面拆分（焦点引擎需重构+实机回归）、bindings.rs 提取、VideoSurface 管线接线、应用入口与打包迁移 | 页面拆分（实机焦点回归）；bindings.rs 提取；入口与发布构建适配 |
-| 界面 | 桌面原型已接入横向最近游玩轮播、封面背景、游戏库与收藏二维导航、分组设置面板、详情与暂停抽屉。共享组件在 `prototype/ui/components.slint`，本地文件任务在 `prototype/src/ui_io.rs` | 用实体手柄和用户自有游戏验收完整流程，继续拆分页面并测试大库帧耗时 |
+| 工程结构 | 仓库根已建立 Cargo workspace，阶段 A/B/C/E 完成、阶段 D 完成结构拆分（`docs/kickoff-status-v1.0.md` v0.5.15-28）：`retrobox-domain`（平台档案+凭据端口+存档工件+核心路径参数化解析）、`retrobox-library`（游戏库+元数据）、`retrobox-save`（占位）、`retrobox-sync`（同步/加密/配对）、`retrobox-platform`（凭据/Keystore/BIOS）、`retrobox-video`（Vulkan ABI/帧转换/前端/loader）、`retrobox-emulator`（libretro/Runtime/模拟线程/核心子进程，日志垫片随迁；slint/rfd 过渡依赖已移除）、`retrobox-ui`（Slint 定义与生成类型）、`retrobox-app` 组合根（`AppContext::assemble`）；`prototype` 保留 UI 绑定与入口并通过 shim 复用服务；`platforms/` 承载 macOS/Android 平台资源；`docs/` 统一承载规划/设计/状态文档（Phase 0 归整）。剩余见 [`project-structure-optimization-plan-v1.0.md`](./project-structure-optimization-plan-v1.0.md) | 按 `project-structure-optimization-plan-v1.0.md` Phase 1–6 收口 `AppContext`、拆分 `main.rs`/`app.slint`、落位 `retrobox-save` 与消除垫片 |
+| 界面 | 桌面原型已接入横向最近游玩轮播、封面背景、游戏库与收藏二维导航、分组设置面板、详情与暂停抽屉。Slint 组件在 `crates/retrobox-ui/ui/components/`，本地文件任务在 `prototype/src/ui_io.rs` | 用实体手柄和用户自有游戏验收完整流程，继续拆分 `crates/retrobox-ui/ui/app.slint` 并测试大库帧耗时 |
 | 画面管线 | 统一显示路径（本地核心与 NDS 子进程共用）+ 分层画面配置（单游戏/平台/全局）+ 扫描线/CRT/LCD 滤镜 + 画面比例与整数倍率 + 暂停实时预览已入原型（GFX-001 至 GFX-004，详见 kickoff-status v0.5.0）；GPU compute 优先、CPU 同式回退双路径；PSP/PPSSPP、PCSX-ReARMed、Beetle PCE 和 MAME 2003-Plus vector 内部分辨率 option 已接入画面设置 | 按着色器计划 §5 做真实核心 10 分钟性能基线与全屏回归；继续探测 melonDS 等核心的实际内部倍率选项 |
 | 本地存档 | 原型使用核心序列化接口，手动槽位 01–03 和自动槽位独立，文件读写在后台执行 | 验收跨会话恢复、空槽和磁盘失败 |
 | 冲突处理 | 已完成并有测试 | 增加多槽位和版本历史 |
@@ -178,12 +178,13 @@ Emulator cores
 ## 9. 最终基线文件
 
 - `prototype/` 是当前可运行实现基线。
-- `kickoff-status-v1.0.md` 记录已开工的垂直切片和下一批任务。
-- `slint-component-spec-v0.2.md` 是界面组件和状态规格。
-- `ui-audit-and-optimization-v0.2.md` 是界面审计记录。
-- `sync-design-v1.0.md` 是同步和安全设计。
-- `final-development-backlog-v1.0.md` 是最终任务清单。
-- `final-development-backlog-v1.0.csv` 是可导入项目管理工具的版本。
+- `docs/kickoff-status-v1.0.md` 记录已开工的垂直切片和下一批任务。
+- `docs/project-structure-optimization-plan-v1.0.md` 是工作区收口与结构优化拆分计划。
+- `docs/slint-component-spec-v0.2.md` 是界面组件和状态规格。
+- `docs/ui-audit-and-optimization-v0.2.md` 是界面审计记录。
+- `docs/sync-design-v1.0.md` 是同步和安全设计。
+- `docs/final-development-backlog-v1.0.md` 是最终任务清单。
+- `docs/final-development-backlog-v1.0.csv` 是可导入项目管理工具的版本。
 
 ## 10. 评审后的结论
 
