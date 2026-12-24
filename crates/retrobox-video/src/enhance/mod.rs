@@ -301,6 +301,57 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_metal_handles_edge_dimensions_and_downscale() {
+        let mut pipe = EnhancementPipeline::new(build_default_registry());
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::Auto,
+            quality: SuperResQuality::TargetOutput,
+            sharpness: 30,
+            frame_gen: FrameGenMode::Fixed2x,
+            latency_policy: LatencyPolicy::Standard,
+            thermal_policy: ThermalPolicy::Locked,
+            backend: BackendPreference::PlatformNative,
+        };
+        let cases: [([u32; 2], [u32; 2], ContentClass); 5] = [
+            ([304, 224], [1280, 720], ContentClass::Pixel2D),
+            ([304, 224], [304, 224], ContentClass::Render3D),
+            ([640, 480], [320, 240], ContentClass::Render3D),
+            ([256, 384], [512, 768], ContentClass::DualScreen { split_y_px: 192, gap_px: 0 }),
+            ([16, 16], [64, 64], ContentClass::Render3D),
+        ];
+        for (idx, (src_dim, dst_dim, cls)) in cases.into_iter().enumerate() {
+            let f0 = FramePayload::from_rgba(
+                synthetic_moving_box(src_dim[0], src_dim[1], (src_dim[0] / 3) as i32, (src_dim[1] / 2) as i32),
+                src_dim[0],
+                src_dim[1],
+            );
+            let f1 = FramePayload::from_rgba(
+                synthetic_moving_box(src_dim[0], src_dim[1], (src_dim[0] / 3 + 4) as i32, (src_dim[1] / 2) as i32),
+                src_dim[0],
+                src_dim[1],
+            );
+            let mut m = FrameMeta {
+                frame_seq: 1,
+                reset_epoch: (idx + 1) as u64,
+                pts_ns: 0,
+                nominal_fps: 60.0,
+                speed_multiplier: 1,
+                content_class: cls,
+                ..Default::default()
+            };
+            let out0 = pipe.process_frame(&f0, &m, dst_dim, opts, false);
+            assert_eq!(out0.frames.len(), 1);
+            assert_eq!((out0.frames[0].width, out0.frames[0].height), (dst_dim[0], dst_dim[1]));
+            m.frame_seq = 2;
+            m.pts_ns = 16_666_667;
+            let out1 = pipe.process_frame(&f1, &m, dst_dim, opts, false);
+            assert_eq!(out1.frames.len(), 2);
+            assert_eq!((out1.frames[1].width, out1.frames[1].height), (dst_dim[0], dst_dim[1]));
+        }
+    }
+
     #[test]
     fn portable_wgpu_pipeline_executes_upscale_and_mcfi() {
         let mut registry = BackendRegistry::with_default_host();

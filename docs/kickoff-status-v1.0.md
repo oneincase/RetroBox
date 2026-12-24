@@ -1,5 +1,21 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.101 FBNeo NeoGeo 麻将 DIP 偏移越界闪退修复与增强边界验证（2026-12-24）
+
+- **崩溃根因定位（`retrobox-2026-12-24-032536.ips`）**：
+  - 用户启动并加载 `bakatono.7z` 时，后台加载线程（`retrobox_emulator::runtime::prepare_local_on_slots`）在 `fbneo_libretro.dylib!InpDIPSWResetDIPs()+272` 触发 `EXC_BAD_ACCESS`（`SIGSEGV`），并在 `libgmalloc` 下通过加载 `/Volumes/bit2t/oldgame/街机/bakatono.7z` 稳定复现。
+  - 根因为 FBNeo 上游 PR #2912 将 4 款 NeoGeo 麻将驱动（`mahretsu`、`janshin`、`minasan`、`bakatono`）从旧 `neomahjongInputInfo`（53 项输入，`"Dip 1"` 位于索引 `0x2C = 44`）切换为 `neogeoInputInfo`（34 项输入，`"Dip 1"` 位于索引 `0x19 = 25`），但共用 `neomahjongDIPList` 仍残留旧偏移 `0x2C`，导致 `InpDIPSWResetDIPs()` 与 `create_variables_from_dipswitches()` 对 42 槽 `GameInp`（`nGameInpCount + nMaxMacro`）执行 `44..52` 越界读写破坏堆结构。
+- **补丁与构建脚本加固（[`fbneo-neomahjong-dip-offset.patch`](../prototype/scripts/fbneo-neomahjong-dip-offset.patch) / [`build-cores.sh`](../prototype/scripts/build-cores.sh)）**：
+  - 在补丁中将 `d_neogeo.cpp` 内 `neomahjongDIPList` 偏移由 `0x2C` 修正为 `0x19`，对齐 `neogeoInputInfo` 的 `"Dip 1"` 槽位（`25..33 < 34`）。
+  - 在 `src/burner/libretro/libretro.cpp` 的 `InpDIPSWResetDIPs()` 与 `create_variables_from_dipswitches()` 增加 `GameInp` 空指针与 `0 <= nDipIndex < nGameInpCount + nMaxMacro` 越界校验，遇越界记录 `RETRO_LOG_WARN` 并跳过，杜绝驱动表配置偏差引发堆破坏；`build-cores.sh fbneo` 改为幂等检测并自动应用该补丁，重编并 ad-hoc 重签 `platforms/macos/fbneo_libretro.dylib`。
+- **画质增强边界分辨率回归单测（[`crates/retrobox-video/src/enhance/mod.rs`](../crates/retrobox-video/src/enhance/mod.rs)）**：
+  - 新增 `macos_metal_handles_edge_dimensions_and_downscale`，在真实 Apple GPU 上覆盖 NeoGeo 分辨率 `304×224→1280×720`、`1:1` 缩放（`304×224→304×224`）、缩小（`640×480→320×240`）、NDS 双屏 `256×384→512×768` 与极小帧（`16×16→64×64`）+ `Fixed2x` 插帧路径，确认无 Metal/MetalFX 异常或崩溃。
+- **待续**：macOS 桌面实机交互下长时游玩街机/NeoGeo/3D 平台（含 `Fixed2x` 插帧）主观验收；Windows / Linux / iOS / Android / HarmonyOS 平台增强后端独立实现。
+- 验证：
+  - `DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib` 下连续加载/运行 30+ 帧/存档/读档/卸载 `bakatono.7z`、`minasan.7z`、`bublbobl.7z`、`asteroid.7z`：全部通过、零 `SIGSEGV`。
+  - `RETROBOX_BIOS_DIR=/Volumes/bit2t/oldgame/街机 RETROBOX_ARCADE_ROM=/Volumes/bit2t/oldgame/街机/bakatono.7z` 运行忽略测试 `multicore_runtime::fbneo_boots_arcade_and_round_trips_state` 与 `runtime_smoke::runtime_sim_thread_delivers_frames`：通过。
+  - `python3 prototype/scripts/check-docs.py` + `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets` + `CARGO_INCREMENTAL=0 cargo test --workspace --quiet` + `CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh`：**158 通过 / 0 失败 / 38 忽略**，0 断链、0 警告、`RetroBox.app` 打包与 `plutil` 校验通过。
+
 ## v0.5.100 通用画质增强抽象层（超分 / 插帧）与 macOS MetalFX / 光流后端落地（2026-12-24）
 
 - **架构设计方案（[`video-enhancement-abstraction-plan-v1.0.md`](./video-enhancement-abstraction-plan-v1.0.md)）**：

@@ -9,6 +9,9 @@
 #   snes9x          make -C libretro platform=osx
 #   genesis_plus_gx make -f Makefile.libretro platform=osx
 #   beetle_pce      make platform=osx（克隆后需修补 zlib K&R 定义）
+#   fbneo           补丁 + make -C src/burner/libretro platform=osx ARCH=arm64
+#                   （fbneo-neomahjong-dip-offset.patch：修 neomahjongDIPList 偏移
+#                   0x2C→0x19 对齐 neogeoInputInfo，并为 DIP 索引补越界防护）
 #   mgba            cmake -DBUILD_LIBRETRO=ON（上游已移除 Makefile 构建）
 #   pcsx_rearmed    make -f Makefile.libretro platform=osx
 #   ppsspp          cmake -DLIBRETRO=ON（需先拉 submodule，含平台预编译 ffmpeg）
@@ -95,6 +98,8 @@ for entry in "${CORES[@]}"; do
       echo "=== [$name] build (make)"
       (cd "$SRC/$name" && make platform=osx ARCH=arm64 -j"$JOBS") ;;
     fbneo)
+      echo "=== [$name] patch NeoGeo mahjong DIP offset & bounds guard"
+      (cd "$SRC/$name" && if ! git apply --reverse --check "$ROOT/prototype/scripts/fbneo-neomahjong-dip-offset.patch" >/dev/null 2>&1; then git apply "$ROOT/prototype/scripts/fbneo-neomahjong-dip-offset.patch"; fi)
       echo "=== [$name] build (make -C src/burner/libretro)"
       (cd "$SRC/$name" && make -C src/burner/libretro platform=osx ARCH=arm64 -j"$JOBS") ;;
     mame2003p)

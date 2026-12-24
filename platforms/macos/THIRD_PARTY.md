@@ -21,7 +21,7 @@ The macOS validation script uses [Khronos Vulkan Validation Layers](https://gith
 | Snes9x | SNES | libretro/snes9x | Snes9x custom license | upstream LICENSE | **non-commercial** — see LEGAL-001 |
 | Genesis Plus GX | Mega Drive | libretro/Genesis-Plus-GX | custom (non-commercial) | upstream LICENSE.txt | **non-commercial** — see LEGAL-001 |
 | Beetle PCE | PC Engine | libretro/beetle-pce-libretro | GPL-2.0 | upstream COPYING | freely redistributable |
-| FBNeo | Arcade | libretro/FBNeo | FBNeo custom license (non-commercial) | upstream LICENSE.md → src/license.txt | non-commercial redistribution permitted |
+| FBNeo | Arcade | libretro/FBNeo | FBNeo custom license (non-commercial) | upstream LICENSE.md → src/license.txt | non-commercial redistribution permitted; built with `prototype/scripts/fbneo-neomahjong-dip-offset.patch` |
 | MAME 2003 Plus | Arcade (alt, zip-only) | libretro/mame2003-plus-libretro | MAME 2003-Plus custom license (non-commercial) | upstream LICENSE.md | non-commercial redistribution permitted |
 | PCSX-ReARMed | PS1 | libretro/pcsx_rearmed | GPL-3.0 | upstream COPYING | freely redistributable |
 | PPSSPP | PSP | libretro/ppsspp | GPL-2.0-or-later | upstream LICENSE | freely redistributable; core requires the separate PPSSPP `assets/` (fonts, ini) placed by the user under `PPSSPP/assets` in the BIOS directory |

@@ -1,0 +1,51 @@
+diff --git a/src/burn/drv/neogeo/d_neogeo.cpp b/src/burn/drv/neogeo/d_neogeo.cpp
+index 1dd5edd..1013a99 100644
+--- a/src/burn/drv/neogeo/d_neogeo.cpp
++++ b/src/burn/drv/neogeo/d_neogeo.cpp
+@@ -788,8 +788,8 @@ static struct BurnDIPInfo neoftc1bDIPList[] = {
+ };
+ 
+ static struct BurnDIPInfo neomahjongDIPList[] = {
+-	// Offset
+-	{0x2C,	0xF0, 0x00,	0x00, NULL},
++	// Offset (drivers use neogeoInputInfo whose "Dip 1" is at 0x19)
++	{0x19,	0xF0, 0x00,	0x00, NULL},
+ 
+ 	// Defaults
+ 	{0x00,	0xFF, 0xFF,	0x00, NULL}, // DIP 1
+diff --git a/src/burner/libretro/libretro.cpp b/src/burner/libretro/libretro.cpp
+index 74ae227..a52e88d 100644
+--- a/src/burner/libretro/libretro.cpp
++++ b/src/burner/libretro/libretro.cpp
+@@ -522,7 +522,14 @@ void InpDIPSWResetDIPs (void)
+ 	{
+ 		if (bdi.nFlags == 0xFF)
+ 		{
+-			pgi = GameInp + bdi.nInput + nDIPOffset;
++			INT32 nDipIndex = bdi.nInput + nDIPOffset;
++			if (!GameInp || nDipIndex < 0 || (UINT32)nDipIndex >= nGameInpCount + nMaxMacro)
++			{
++				HandleMessage(RETRO_LOG_WARN, "Ignoring out-of-range DIP index %d (max %u).\n", nDipIndex, nGameInpCount + nMaxMacro);
++				i++;
++				continue;
++			}
++			pgi = GameInp + nDipIndex;
+ 			if (pgi) {
+ 				pgi->Input.Constant.nConst = (pgi->Input.Constant.nConst & ~bdi.nMask) | (bdi.nSetting & bdi.nMask);
+ 				// Drivers can read their dips during BurnDrvInit, before the first InputMake
+@@ -611,7 +618,14 @@ static int create_variables_from_dipswitches()
+ 					break;
+ 				}
+ 
+-				struct GameInp *pgi_value = GameInp + bdi_value.nInput + nDIPOffset;
++				INT32 nDipIndex = bdi_value.nInput + nDIPOffset;
++				if (!GameInp || nDipIndex < 0 || (UINT32)nDipIndex >= nGameInpCount + nMaxMacro)
++				{
++					HandleMessage(RETRO_LOG_WARN, "Error in %sDIPList for DIPSWITCH '%s': DIP index %d out of bounds (max %u)\n", drvname, dip_option->friendly_name.c_str(), nDipIndex, nGameInpCount + nMaxMacro);
++					skip_unusable_option = true;
++					break;
++				}
++				struct GameInp *pgi_value = GameInp + nDipIndex;
+ 
+ 				// When the pVal of one value is NULL => the DIP switch is unusable. So it will be skipped by removing it from the list
+ 				if (pgi_value->Input.pVal == 0)

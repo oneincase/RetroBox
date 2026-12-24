@@ -156,7 +156,9 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 街机平台说明：
 - ROM 为 MAME 命名的 zip/7z 归档（如 `19xx.7z`），具体游戏由核心按 CRC 匹配，
   无法识别的归档会在启动时被核心拒绝。
-- 默认核心 FBNeo 支持 zip 与 7z；备选核心 mame2003_plus（`platforms/macos/mame2003_plus_libretro.dylib`，
+- 默认核心 FBNeo 支持 zip 与 7z；macOS 构建脚本通过 `prototype/scripts/fbneo-neomahjong-dip-offset.patch`
+  修正 NeoGeo 麻将驱动（`mahretsu`/`janshin`/`minasan`/`bakatono`）的 DIP 偏移（`0x2C→0x19`）并补充
+  libretro DIP 索引越界校验。备选核心 mame2003_plus（`platforms/macos/mame2003_plus_libretro.dylib`，
   覆盖更全的老 MAME 0.78 romset）**仅支持 zip**，用
   `RETROBOX_ARCADE_CORE=/path/to/mame2003_plus_libretro.dylib` 切换。
 - Neo Geo 游戏需要 `neogeo.zip` BIOS 集：放入游戏目录或 BIOS 目录。
@@ -232,7 +234,8 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 ```
 
 脚本克隆上游仓库到仓库根目录 `cores-src/`（不入库），编译 macOS arm64 动态库并
-复制到 `platforms/macos/`。beetle_pce 构建时会自动修补捆绑 zlib 与新版 Xcode clang
+复制到 `platforms/macos/`。fbneo 构建时会自动应用 `prototype/scripts/fbneo-neomahjong-dip-offset.patch`
+修复 NeoGeo 麻将 DIP 偏移并加固边界校验；beetle_pce 构建时会自动修补捆绑 zlib 与新版 Xcode clang
 的 K&R/fdopen 兼容问题；mgba 使用 CMake `-DBUILD_LIBRETRO=ON` 构建。
 PCSX2 走 CMake `-DLIBRETRO=ON`（体量与 Dolphin 同级，失败时参考 buildbot
 ps2_build.sh 或直接取 buildbot 预编译）；Ruffle 走 `cargo build --release
