@@ -34,7 +34,7 @@ Rust + Slint 跨平台复古游戏模拟器。桌面应用与集成测试在 `cr
 
 - 任何 ROM、商业 BIOS、真实密钥、配对码、密码、令牌
 - 构建产物：`target/`、`*.dmg`、`*.dylib`（已由 `.gitignore` 排除，不要用 `-f` 强制添加）
-- 允许入库的二进制仅限：界面原型设计图（`docs/ui-prototype-*.png`）与 `platforms/macos/freebios/`（开源 BIOS，许可文本随附同目录）
+- 允许入库的二进制仅限：界面原型设计图（`docs/ui-prototype-*.png`）、README 应用展示截图（`docs/screenshots/*.png`）与 `platforms/macos/freebios/`（开源 BIOS，许可文本随附同目录）
 
 ## UI 线程纪律（硬性红线）
 

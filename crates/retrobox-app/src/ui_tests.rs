@@ -2350,3 +2350,730 @@ fn missing_core_and_bios_prompts_and_non_overlapping_error_banner() {
     assert!(ui.get_settings_show_cores());
     snapshot(&ui, "settings-cores-checklist");
 }
+
+#[test]
+#[ignore = "manual README showcase generator; set RETROBOX_SHOWCASE_DIR=docs/screenshots"]
+fn generate_readme_showcase_screenshots() {
+    use retrobox_ui::{CoreOptionItem, PerfSample};
+
+    let out_dir = match env::var_os("RETROBOX_SHOWCASE_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/screenshots"),
+    };
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let save_showcase = |ui: &AppWindow, name: &str| {
+        settle();
+        let pixels = ui.window().take_snapshot().unwrap();
+        image::save_buffer(
+            out_dir.join(format!("{name}.png")),
+            pixels.as_bytes(),
+            pixels.width(),
+            pixels.height(),
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    };
+
+    fn put_px(grid: &mut [[u8; 3]], gw: usize, gh: usize, x: i32, y: i32, c: [u8; 3]) {
+        if x >= 0 && y >= 0 && (x as usize) < gw && (y as usize) < gh {
+            grid[y as usize * gw + x as usize] = c;
+        }
+    }
+    fn fill_rect(
+        grid: &mut [[u8; 3]],
+        gw: usize,
+        gh: usize,
+        x0: i32,
+        y0: i32,
+        w: i32,
+        h: i32,
+        c: [u8; 3],
+    ) {
+        for yy in y0..y0 + h {
+            for xx in x0..x0 + w {
+                put_px(grid, gw, gh, xx, yy, c);
+            }
+        }
+    }
+    fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+        [
+            (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t) as u8,
+            (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t) as u8,
+            (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t) as u8,
+        ]
+    }
+
+    // 绘制 240x180 原创复古像素/合成波封面图（零外部版权依赖，60x45 像素网格 4x 最近邻放大）。
+    let make_cover = |variant: usize| -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+        const GW: usize = 60;
+        const GH: usize = 45;
+        const SCALE: usize = 4;
+        let mut grid = vec![[16u8, 22u8, 42u8]; GW * GH];
+
+        let palettes: [([u8; 3], [u8; 3], [u8; 3], [u8; 3]); 10] = [
+            ([12, 18, 54], [64, 42, 118], [56, 220, 255], [255, 196, 86]),   // Starbound Pulse (GBA)
+            ([26, 12, 52], [186, 48, 124], [34, 240, 232], [255, 116, 178]), // Neon Drift DX (PSP)
+            ([16, 38, 86], [88, 146, 226], [255, 224, 130], [238, 246, 255]),// Sky Citadel (NDS)
+            ([12, 34, 44], [34, 112, 128], [96, 244, 196], [255, 210, 112]), // Chrono Vanguard (PS1)
+            ([38, 14, 24], [148, 26, 46], [255, 88, 96], [255, 230, 170]),   // Pixel Ronin (ARCADE)
+            ([16, 44, 34], [52, 124, 88], [136, 238, 148], [255, 218, 108]), // Emerald Ruins (SNES)
+            ([14, 16, 46], [56, 54, 134], [164, 132, 255], [84, 234, 255]),  // Orbit Striker (N64)
+            ([24, 26, 62], [86, 64, 154], [255, 142, 214], [108, 242, 248]), // Prism Tactica (GC)
+            ([18, 14, 32], [68, 34, 86], [192, 112, 255], [255, 158, 72]),   // Shadow Labyrinth (MD)
+            ([44, 24, 18], [186, 86, 42], [255, 206, 92], [88, 224, 255]),   // Solar Racer 99 (DC)
+        ];
+        let (top, bot, accent1, accent2) = palettes[variant % palettes.len()];
+        for y in 0..GH {
+            let t = y as f32 / (GH - 1) as f32;
+            let row_c = lerp_rgb(top, bot, t);
+            for x in 0..GW {
+                grid[y * GW + x] = row_c;
+            }
+        }
+        // 星点缀
+        for s in 0..18 {
+            let sx = ((s * 37 + variant * 13) % 56) + 2;
+            let sy = ((s * 19 + variant * 7) % 20) + 2;
+            put_px(&mut grid, GW, GH, sx as i32, sy as i32, [235, 244, 255]);
+        }
+
+        match variant % 10 {
+            0 => {
+                // 星际战机 + 发光星球
+                for dy in -7i32..=7 {
+                    for dx in -7i32..=7 {
+                        if dx * dx + dy * dy <= 49 {
+                            let c = if dx + dy < -2 { accent2 } else { [220, 140, 72] };
+                            put_px(&mut grid, GW, GH, 45 + dx, 13 + dy, c);
+                        }
+                    }
+                }
+                for dx in -11i32..=11 {
+                    put_px(&mut grid, GW, GH, 45 + dx, 14 + dx / 4, accent1);
+                }
+                fill_rect(&mut grid, GW, GH, 10, 26, 18, 4, [224, 236, 252]);
+                fill_rect(&mut grid, GW, GH, 28, 27, 6, 2, accent2);
+                fill_rect(&mut grid, GW, GH, 14, 22, 6, 4, accent1);
+                fill_rect(&mut grid, GW, GH, 14, 30, 8, 3, [146, 178, 214]);
+                fill_rect(&mut grid, GW, GH, 4, 27, 6, 2, accent1);
+                fill_rect(&mut grid, GW, GH, 1, 27, 3, 2, [255, 255, 255]);
+            }
+            1 => {
+                // 合成波夕阳 + 赛博网格 + 超跑尾灯
+                for dy in -9i32..=9 {
+                    for dx in -9i32..=9 {
+                        if dx * dx + dy * dy <= 81 && dy < 4 {
+                            let band = (dy + 9) / 3;
+                            let c = if band % 2 == 0 { [255, 198, 92] } else { [255, 84, 144] };
+                            put_px(&mut grid, GW, GH, 30 + dx, 18 + dy, c);
+                        }
+                    }
+                }
+                fill_rect(&mut grid, GW, GH, 0, 24, 60, 21, [20, 10, 38]);
+                for gy in [27, 31, 36, 42] {
+                    fill_rect(&mut grid, GW, GH, 0, gy, 60, 1, accent1);
+                }
+                for gx in (-24..=84).step_by(8) {
+                    for row in 24..45 {
+                        let px = 30 + (gx - 30) * (row - 21) / 14;
+                        put_px(&mut grid, GW, GH, px, row, [160, 62, 196]);
+                    }
+                }
+                fill_rect(&mut grid, GW, GH, 18, 32, 24, 6, [34, 38, 64]);
+                fill_rect(&mut grid, GW, GH, 21, 29, 18, 3, [68, 86, 128]);
+                fill_rect(&mut grid, GW, GH, 20, 34, 5, 2, [255, 64, 96]);
+                fill_rect(&mut grid, GW, GH, 35, 34, 5, 2, [255, 64, 96]);
+            }
+            2 => {
+                // 浮空像素城堡 + 云海
+                fill_rect(&mut grid, GW, GH, 10, 31, 40, 5, [224, 236, 252]);
+                fill_rect(&mut grid, GW, GH, 14, 36, 32, 4, [176, 198, 228]);
+                fill_rect(&mut grid, GW, GH, 18, 20, 24, 11, [48, 58, 92]);
+                fill_rect(&mut grid, GW, GH, 16, 14, 6, 17, [62, 74, 112]);
+                fill_rect(&mut grid, GW, GH, 38, 14, 6, 17, [62, 74, 112]);
+                fill_rect(&mut grid, GW, GH, 26, 10, 8, 21, [74, 88, 132]);
+                fill_rect(&mut grid, GW, GH, 17, 11, 4, 3, accent1);
+                fill_rect(&mut grid, GW, GH, 39, 11, 4, 3, accent1);
+                fill_rect(&mut grid, GW, GH, 27, 6, 6, 4, [255, 96, 112]);
+                fill_rect(&mut grid, GW, GH, 29, 23, 3, 8, accent2);
+                fill_rect(&mut grid, GW, GH, 18, 22, 2, 3, accent2);
+                fill_rect(&mut grid, GW, GH, 40, 22, 2, 3, accent2);
+            }
+            3 => {
+                // 机甲剪影 + 能量弧光
+                fill_rect(&mut grid, GW, GH, 18, 10, 24, 22, [24, 42, 62]);
+                fill_rect(&mut grid, GW, GH, 21, 13, 18, 14, [42, 78, 104]);
+                fill_rect(&mut grid, GW, GH, 23, 17, 14, 3, accent1);
+                fill_rect(&mut grid, GW, GH, 25, 18, 10, 1, [255, 255, 255]);
+                fill_rect(&mut grid, GW, GH, 12, 22, 8, 14, accent2);
+                fill_rect(&mut grid, GW, GH, 40, 22, 8, 14, accent2);
+                fill_rect(&mut grid, GW, GH, 20, 31, 20, 10, [36, 60, 86]);
+                for k in 0..26 {
+                    put_px(&mut grid, GW, GH, 8 + k * 2, 38 - k, accent1);
+                    put_px(&mut grid, GW, GH, 8 + k * 2 + 1, 38 - k, [255, 255, 255]);
+                }
+            }
+            4 => {
+                // 苍穹残月 + 鸟居武士
+                for dy in -8i32..=8 {
+                    for dx in -8i32..=8 {
+                        if dx * dx + dy * dy <= 64 {
+                            put_px(&mut grid, GW, GH, 42 + dx, 14 + dy, accent1);
+                        }
+                    }
+                }
+                fill_rect(&mut grid, GW, GH, 0, 30, 60, 15, [14, 18, 30]);
+                fill_rect(&mut grid, GW, GH, 12, 22, 36, 3, accent2);
+                fill_rect(&mut grid, GW, GH, 15, 20, 30, 2, [255, 240, 210]);
+                fill_rect(&mut grid, GW, GH, 18, 25, 4, 12, [28, 34, 52]);
+                fill_rect(&mut grid, GW, GH, 38, 25, 4, 12, [28, 34, 52]);
+                fill_rect(&mut grid, GW, GH, 26, 29, 8, 11, [22, 26, 40]);
+                fill_rect(&mut grid, GW, GH, 28, 25, 4, 4, [242, 198, 152]);
+                fill_rect(&mut grid, GW, GH, 25, 24, 10, 2, accent1);
+            }
+            5 => {
+                // 翡翠遗迹瀑布神殿
+                fill_rect(&mut grid, GW, GH, 0, 32, 60, 13, [20, 56, 48]);
+                fill_rect(&mut grid, GW, GH, 12, 12, 36, 22, [34, 84, 62]);
+                fill_rect(&mut grid, GW, GH, 15, 16, 6, 18, [64, 134, 96]);
+                fill_rect(&mut grid, GW, GH, 39, 16, 6, 18, [64, 134, 96]);
+                fill_rect(&mut grid, GW, GH, 24, 18, 12, 24, [82, 212, 232]);
+                fill_rect(&mut grid, GW, GH, 27, 18, 6, 24, [172, 246, 255]);
+                fill_rect(&mut grid, GW, GH, 22, 9, 16, 5, accent2);
+                fill_rect(&mut grid, GW, GH, 27, 10, 6, 3, accent1);
+            }
+            6 => {
+                // 轨道激光棱环空间站
+                for dy in -12i32..=12 {
+                    for dx in -12i32..=12 {
+                        let d2 = dx * dx + dy * dy;
+                        if (90..=144).contains(&d2) {
+                            put_px(&mut grid, GW, GH, 30 + dx, 22 + dy, accent1);
+                        }
+                    }
+                }
+                fill_rect(&mut grid, GW, GH, 25, 14, 10, 16, [218, 228, 252]);
+                fill_rect(&mut grid, GW, GH, 12, 20, 36, 4, accent2);
+                fill_rect(&mut grid, GW, GH, 28, 18, 4, 8, [62, 242, 255]);
+            }
+            7 => {
+                // 等距战棋水晶棱镜方格
+                for row in 0..4 {
+                    for col in 0..4 {
+                        let tx = 14 + col * 8 + (row % 2) * 4;
+                        let ty = 26 + row * 4;
+                        let c = if (row + col) % 2 == 0 { [58, 72, 134] } else { [92, 114, 188] };
+                        fill_rect(&mut grid, GW, GH, tx, ty, 6, 3, c);
+                    }
+                }
+                fill_rect(&mut grid, GW, GH, 26, 8, 8, 16, accent2);
+                fill_rect(&mut grid, GW, GH, 28, 5, 4, 22, [232, 252, 255]);
+                fill_rect(&mut grid, GW, GH, 24, 12, 12, 8, accent1);
+            }
+            8 => {
+                // 哥特暗影迷宫火把拱门
+                fill_rect(&mut grid, GW, GH, 0, 34, 60, 11, [26, 18, 38]);
+                fill_rect(&mut grid, GW, GH, 16, 12, 28, 24, [44, 30, 62]);
+                fill_rect(&mut grid, GW, GH, 22, 16, 16, 20, [14, 10, 26]);
+                fill_rect(&mut grid, GW, GH, 25, 19, 10, 15, accent1);
+                fill_rect(&mut grid, GW, GH, 27, 21, 6, 11, [236, 196, 255]);
+                fill_rect(&mut grid, GW, GH, 12, 18, 2, 10, [120, 80, 48]);
+                fill_rect(&mut grid, GW, GH, 46, 18, 2, 10, [120, 80, 48]);
+                fill_rect(&mut grid, GW, GH, 11, 14, 4, 4, accent2);
+                fill_rect(&mut grid, GW, GH, 45, 14, 4, 4, accent2);
+            }
+            _ => {
+                // 烈日峡谷悬浮竞速艇
+                for dy in -8i32..=8 {
+                    for dx in -8i32..=8 {
+                        if dx * dx + dy * dy <= 64 {
+                            put_px(&mut grid, GW, GH, 20 + dx, 14 + dy, accent1);
+                        }
+                    }
+                }
+                fill_rect(&mut grid, GW, GH, 0, 27, 60, 18, [132, 54, 28]);
+                fill_rect(&mut grid, GW, GH, 0, 31, 60, 14, [82, 34, 22]);
+                fill_rect(&mut grid, GW, GH, 16, 27, 28, 4, [232, 240, 252]);
+                fill_rect(&mut grid, GW, GH, 24, 24, 12, 3, accent2);
+                fill_rect(&mut grid, GW, GH, 10, 29, 8, 2, accent2);
+                fill_rect(&mut grid, GW, GH, 42, 29, 6, 2, [255, 86, 68]);
+            }
+        }
+        // 外框微光暗角
+        for x in 0..GW {
+            let top_edge = lerp_rgb(grid[x], [255, 255, 255], 0.14);
+            put_px(&mut grid, GW, GH, x as i32, 0, top_edge);
+            put_px(&mut grid, GW, GH, x as i32, (GH - 1) as i32, [10, 14, 24]);
+        }
+
+        let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
+            (GW * SCALE) as u32,
+            (GH * SCALE) as u32,
+        );
+        let bytes = buf.make_mut_bytes();
+        for py in 0..GH * SCALE {
+            let gy = py / SCALE;
+            for px in 0..GW * SCALE {
+                let gx = px / SCALE;
+                let c = grid[gy * GW + gx];
+                let idx = (py * GW * SCALE + px) * 4;
+                bytes[idx] = c[0];
+                bytes[idx + 1] = c[1];
+                bytes[idx + 2] = c[2];
+                bytes[idx + 3] = 255;
+            }
+        }
+        buf
+    };
+
+    // 绘制 640x480 实机像素游戏画面（160x120 4x 锐利像素放大）：星空、城堡、湖面、勇者与经典 HUD。
+    let make_gameplay_frame = || -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+        const GW: usize = 160;
+        const GH: usize = 120;
+        const SCALE: usize = 4;
+        let mut grid = vec![[14u8, 18u8, 42u8]; GW * GH];
+
+        // 1. 渐变夜空（y: 0..76）
+        for y in 0..76 {
+            let t = y as f32 / 75.0;
+            let c = if t < 0.55 {
+                lerp_rgb([11, 16, 44], [32, 42, 92], t / 0.55)
+            } else {
+                lerp_rgb([32, 42, 92], [86, 56, 114], (t - 0.55) / 0.45)
+            };
+            for x in 0..GW {
+                grid[y * GW + x] = c;
+            }
+        }
+        // 闪烁星空
+        for i in 0..42 {
+            let sx = (i * 41 + 17) % 156 + 2;
+            let sy = (i * 23 + 9) % 52 + 4;
+            let bright = if i % 4 == 0 { [255, 244, 196] } else { [210, 228, 255] };
+            put_px(&mut grid, GW, GH, sx as i32, sy as i32, bright);
+        }
+        // 圆月（避让右上角 PerfHud 位置，置中偏左）
+        for dy in -11i32..=11 {
+            for dx in -11i32..=11 {
+                if dx * dx + dy * dy <= 121 {
+                    let c = if dx * dx + dy * dy > 95 { [255, 240, 178] } else { [255, 248, 214] };
+                    put_px(&mut grid, GW, GH, 96 + dx, 24 + dy, c);
+                }
+            }
+        }
+
+        // 2. 远山剪影
+        for x in 0..GW as i32 {
+            let h1 = 62 - ((x * 3 / 7) % 14 - 7).abs() * 2 - ((x / 19) % 3) * 3;
+            for y in h1..76 {
+                put_px(&mut grid, GW, GH, x, y, [28, 34, 68]);
+            }
+            let h2 = 68 - ((x * 5 / 9 + 4) % 12 - 6).abs() * 2;
+            for y in h2..78 {
+                put_px(&mut grid, GW, GH, x, y, [20, 26, 52]);
+            }
+        }
+
+        // 3. 远景城堡与发光窗户（居中偏左，避免被右上 PerfHud 遮挡）
+        fill_rect(&mut grid, GW, GH, 64, 44, 34, 28, [34, 38, 66]);
+        fill_rect(&mut grid, GW, GH, 60, 34, 10, 38, [42, 46, 78]);
+        fill_rect(&mut grid, GW, GH, 92, 36, 10, 36, [42, 46, 78]);
+        fill_rect(&mut grid, GW, GH, 76, 26, 12, 46, [52, 56, 94]);
+        for i in 0..6 {
+            fill_rect(&mut grid, GW, GH, 60 + i / 2, 33 - i, 10 - i, 1, [164, 54, 78]);
+            fill_rect(&mut grid, GW, GH, 92 + i / 2, 35 - i, 10 - i, 1, [164, 54, 78]);
+            fill_rect(&mut grid, GW, GH, 76 + i / 2, 25 - i, 12 - i, 1, [204, 64, 88]);
+        }
+        for wy in [34, 42, 52] {
+            fill_rect(&mut grid, GW, GH, 80, wy, 4, 5, [255, 206, 92]);
+        }
+        fill_rect(&mut grid, GW, GH, 63, 42, 3, 4, [255, 206, 92]);
+        fill_rect(&mut grid, GW, GH, 95, 44, 3, 4, [255, 206, 92]);
+
+        // 4. 湖面与倒影（y: 76..92）
+        for y in 76..92 {
+            let t = (y - 76) as f32 / 15.0;
+            let c = lerp_rgb([24, 44, 88], [16, 28, 62], t);
+            for x in 0..GW {
+                grid[y * GW + x] = c;
+            }
+            if y % 2 == 0 {
+                let yi = y as i32;
+                fill_rect(&mut grid, GW, GH, 82 + (yi % 4), yi, 16, 1, [74, 124, 186]);
+                fill_rect(&mut grid, GW, GH, 79, yi, 6, 1, [238, 198, 108]);
+            }
+        }
+
+        // 5. 前景草地石砖平台与桥（y: 90..120）
+        fill_rect(&mut grid, GW, GH, 0, 90, 160, 4, [56, 168, 92]);
+        fill_rect(&mut grid, GW, GH, 0, 94, 160, 2, [38, 118, 68]);
+        fill_rect(&mut grid, GW, GH, 0, 96, 160, 24, [44, 36, 48]);
+        for by in (96..120).step_by(6) {
+            for bx in (0..160).step_by(12) {
+                let off = if (by / 6) % 2 == 0 { 0 } else { 6 };
+                fill_rect(&mut grid, GW, GH, bx + off, by, 10, 5, [62, 52, 68]);
+                fill_rect(&mut grid, GW, GH, bx + off, by, 10, 1, [88, 76, 98]);
+            }
+        }
+
+        // 火把
+        for tx in [22, 68, 142] {
+            fill_rect(&mut grid, GW, GH, tx, 80, 2, 10, [118, 78, 44]);
+            fill_rect(&mut grid, GW, GH, tx - 1, 76, 4, 4, [255, 144, 44]);
+            fill_rect(&mut grid, GW, GH, tx, 75, 2, 3, [255, 236, 120]);
+        }
+
+        // 6. 像素勇者角色（左侧 x=38, y=73..90）
+        fill_rect(&mut grid, GW, GH, 36, 79, 4, 8, [224, 52, 68]);
+        fill_rect(&mut grid, GW, GH, 40, 74, 6, 5, [248, 206, 168]);
+        fill_rect(&mut grid, GW, GH, 39, 72, 8, 2, [68, 144, 242]);
+        fill_rect(&mut grid, GW, GH, 40, 79, 6, 6, [68, 144, 242]);
+        fill_rect(&mut grid, GW, GH, 40, 85, 2, 5, [48, 56, 78]);
+        fill_rect(&mut grid, GW, GH, 44, 85, 2, 5, [48, 56, 78]);
+        fill_rect(&mut grid, GW, GH, 46, 79, 2, 4, [220, 232, 248]);
+        fill_rect(&mut grid, GW, GH, 48, 75, 7, 2, [218, 236, 255]);
+        fill_rect(&mut grid, GW, GH, 47, 74, 1, 4, [255, 206, 92]);
+
+        // 7. 发光悬浮水晶与史莱姆守卫（右侧）
+        fill_rect(&mut grid, GW, GH, 82, 74, 4, 8, [72, 238, 255]);
+        fill_rect(&mut grid, GW, GH, 83, 72, 2, 12, [210, 252, 255]);
+        fill_rect(&mut grid, GW, GH, 80, 76, 8, 4, [72, 238, 255]);
+        fill_rect(&mut grid, GW, GH, 114, 82, 12, 8, [168, 72, 232]);
+        fill_rect(&mut grid, GW, GH, 116, 80, 8, 2, [196, 114, 252]);
+        fill_rect(&mut grid, GW, GH, 117, 84, 2, 2, [255, 255, 255]);
+        fill_rect(&mut grid, GW, GH, 121, 84, 2, 2, [255, 255, 255]);
+
+        // 8. 复古顶部 HUD（血量心形 + 能量条）
+        fill_rect(&mut grid, GW, GH, 5, 5, 62, 12, [10, 14, 28]);
+        for h in 0..3 {
+            let hx = 8 + h * 10;
+            fill_rect(&mut grid, GW, GH, hx, 8, 3, 3, [255, 68, 92]);
+            fill_rect(&mut grid, GW, GH, hx + 4, 8, 3, 3, [255, 68, 92]);
+            fill_rect(&mut grid, GW, GH, hx + 1, 10, 5, 3, [255, 68, 92]);
+            fill_rect(&mut grid, GW, GH, hx + 2, 13, 3, 1, [255, 68, 92]);
+        }
+        fill_rect(&mut grid, GW, GH, 40, 9, 23, 4, [32, 46, 74]);
+        fill_rect(&mut grid, GW, GH, 41, 10, 18, 2, [68, 224, 255]);
+
+        let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
+            (GW * SCALE) as u32,
+            (GH * SCALE) as u32,
+        );
+        let bytes = buf.make_mut_bytes();
+        for py in 0..GH * SCALE {
+            let gy = py / SCALE;
+            for px in 0..GW * SCALE {
+                let gx = px / SCALE;
+                let c = grid[gy * GW + gx];
+                let idx = (py * GW * SCALE + px) * 4;
+                bytes[idx] = c[0];
+                bytes[idx + 1] = c[1];
+                bytes[idx + 2] = c[2];
+                bytes[idx + 3] = 255;
+            }
+        }
+        buf
+    };
+
+    let showcase_specs = [
+        ("gba-1", "星海脉冲 DX", "GBA", true, 1680, true, 3),
+        ("psp-2", "霓虹疾风", "PSP", true, 1420, true, 2),
+        ("nds-3", "苍穹城塞", "NDS", false, 1180, true, 1),
+        ("ps1-4", "时空先锋", "PS1", true, 900, false, 2),
+        ("arc-5", "赤月浪人", "ARCADE", false, 600, false, 1),
+        ("snes-6", "翡翠遗迹", "SNES", true, 300, true, 2),
+        ("n64-7", "星环突击", "N64", false, 0, false, 0),
+        ("gc-8", "棱镜战记", "GC", true, 0, false, 1),
+        ("md-9", "暗影迷宫", "MD", false, 0, false, 0),
+        ("dc-10", "烈日极速 99", "DC", false, 0, false, 0),
+        ("nes-11", "像素勇者", "NES", true, 0, false, 1),
+        ("ps2-12", "苍蓝机甲", "PS2", false, 0, false, 0),
+        ("3ds-13", "星界幻想", "3DS", false, 0, false, 0),
+        ("sat-14", "银翼编年史", "SATURN", false, 0, false, 0),
+        ("pce-15", "炎龙传说", "PCE", false, 0, false, 0),
+    ];
+
+    let items = Rc::new(VecModel::default());
+    for (idx, &(id, title, plat, fav, played, has_auto, saves)) in showcase_specs.iter().enumerate() {
+        let cov = make_cover(idx);
+        let back = backdrop(&cov);
+        items.push(LibraryGame {
+            game_id: id.into(),
+            title: title.into(),
+            platform: plat.into(),
+            art_color: slint::Color::from_rgb_u8(48, 72, 112),
+            cover: slint::Image::from_rgba8(cov),
+            backdrop: slint::Image::from_rgba8(back),
+            favorite: fav,
+            last_played_at: played,
+            has_auto,
+            save_count: saves,
+            bios_missing: false,
+            core_missing: false,
+        });
+    }
+    let recent = Rc::new(VecModel::default());
+    for i in 0..6 {
+        recent.push(items.row_data(i).unwrap());
+    }
+
+    let ui = window();
+    ui.set_now_unix(1900);
+    ui.set_pad_input(true);
+    ui.set_sync_status("synced".into());
+    ui.set_gamepad_connected(true);
+    ui.set_gamepad_name("DualSense Wireless Controller".into());
+    ui.set_cores_complete(true);
+    ui.set_core_ok_count(26);
+    ui.set_core_total(26);
+    ui.set_bios_bootable(true);
+    ui.set_bios_complete(true);
+    ui.set_bios_ok_count(16);
+    ui.set_bios_total(16);
+    ui.set_core_dir_hint("RetroBox.app/Contents/Resources/".into());
+    ui.set_library_games(ModelRc::from(items.clone()));
+    ui.set_recent_games(ModelRc::from(recent));
+    ui.set_platform_cards(ModelRc::new(VecModel::from(
+        [
+            ("arcade", "ARCADE", 48),
+            ("gba", "GBA", 36),
+            ("snes", "SNES", 32),
+            ("nds", "NDS", 28),
+            ("psp", "PSP", 18),
+            ("ps1", "PS1", 24),
+            ("n64", "N64", 16),
+            ("gc", "GC", 12),
+        ]
+        .iter()
+        .map(|&(id, label, count)| PlatformCard {
+            id: id.into(),
+            label: label.into(),
+            count,
+            bios_missing: false,
+            core_missing: false,
+        })
+        .collect::<Vec<_>>(),
+    )));
+    ui.set_platform_chips(ModelRc::new(VecModel::from(
+        PROFILES
+            .iter()
+            .map(|p| PlatformChip {
+                id: p.id.into(),
+                label: p.display_name.into(),
+                bios_missing: false,
+                core_missing: false,
+            })
+            .collect::<Vec<_>>(),
+    )));
+
+    // 1. 首页
+    ui.set_current_page("home".into());
+    ui.set_hero_index(0);
+    ui.set_ui_zone(1);
+    ui.set_ui_index(0);
+    rebuild_grid(&ui);
+    save_showcase(&ui, "home");
+
+    // 2. 游戏库（全部平台 5 列封面墙）
+    ui.set_current_page("library".into());
+    ui.set_library_platform("all".into());
+    ui.set_ui_zone(2);
+    ui.set_ui_index(0);
+    rebuild_grid(&ui);
+    save_showcase(&ui, "library");
+
+    // 3. 游戏详情与多槽位存档面板
+    let detail_game = items.row_data(0).unwrap();
+    ui.set_detail(detail_game);
+    ui.set_slot(0);
+    ui.set_save_slots(ModelRc::new(VecModel::from(vec![
+        SaveSlotInfo {
+            slot: 0,
+            label: "槽位 01".into(),
+            exists: true,
+            detail: "今天 21:40 · mGBA".into(),
+            core_id: "mgba".into(),
+        },
+        SaveSlotInfo {
+            slot: 1,
+            label: "槽位 02".into(),
+            exists: true,
+            detail: "昨天 23:12 · mGBA".into(),
+            core_id: "mgba".into(),
+        },
+        SaveSlotInfo {
+            slot: 2,
+            label: "槽位 03".into(),
+            exists: false,
+            detail: "".into(),
+            core_id: "".into(),
+        },
+    ])));
+    ui.set_detail_open(true);
+    save_showcase(&ui, "detail-saves");
+    ui.set_detail_open(false);
+
+    // 4. 游玩界面 + PerfHud 性能监控浮层
+    let gp_frame = make_gameplay_frame();
+    ui.set_game_frame(slint::Image::from_rgba8(gp_frame));
+    ui.set_current_page("playing".into());
+    ui.set_current_game_title("翡翠遗迹".into());
+    ui.set_current_game_platform("GC".into());
+    ui.set_display_w(960.0);
+    ui.set_display_h(720.0);
+    ui.set_gfx_nearest(true);
+    ui.set_perf_enabled(true);
+    ui.set_perf_position("top-right".into());
+    ui.set_perf_fg_active(true);
+    ui.set_perf_fps_tone(1);
+    ui.set_perf_fps_value("59.9".into());
+    ui.set_perf_fps_meta("16.7 ms · 100%".into());
+    ui.set_perf_interp_value("119.8".into());
+    ui.set_perf_interp_meta("2× 插帧 · 120Hz".into());
+    ui.set_perf_render_res("1280×1056 (2×)".into());
+    ui.set_perf_upscale_res("2560×1920".into());
+    ui.set_perf_sr_badge("MetalFX".into());
+    ui.set_perf_sr_active(true);
+    ui.set_perf_cpu_text("CPU 21%".into());
+    ui.set_perf_speed_badge("1×".into());
+    ui.set_perf_renderer_badge("Vulkan".into());
+    ui.set_perf_chart_summary("最低 58 · 均 60 · 最高 60".into());
+    ui.set_perf_target_ratio(0.45);
+    let samples: Vec<PerfSample> = (0..32)
+        .map(|i| PerfSample {
+            ratio: if i == 19 { 0.37 } else { 0.44 + (i % 4) as f32 * 0.01 },
+            interp_ratio: 0.89 - (i % 3) as f32 * 0.02,
+            tone: if i == 19 { 2 } else { 1 },
+        })
+        .collect();
+    ui.set_perf_history(ModelRc::new(VecModel::from(samples)));
+    save_showcase(&ui, "playing-hud");
+
+    // 5. 画面与着色器配置浮层（MetalFX / wgpu 超分 + 插帧 + CRT）
+    ui.set_display_w(680.0);
+    ui.set_display_h(510.0);
+    ui.set_gfx_info("MetalFX 空间超分 + 光流 2× 插帧已启用 · GameCube (Vulkan)".into());
+    ui.set_gfx_values(ModelRc::new(VecModel::from(
+        [
+            "单游戏",
+            "像素锐利",
+            "原生比例",
+            "适应窗口",
+            "最近邻",
+            "CRT-Lite",
+            "55%",
+            "0 px",
+            "2× (1280×1056) · 核心",
+            "空间超分",
+            "45%",
+            "2× 插帧",
+            "重置此层",
+        ]
+        .iter()
+        .map(|s| SharedString::from(*s))
+        .collect::<Vec<_>>(),
+    )));
+    ui.set_gfx_index(9);
+    ui.set_gfx_open(true);
+    save_showcase(&ui, "gfx-shaders");
+    ui.set_gfx_open(false);
+
+    // 6. 790+ 双语核心高级选项弹窗
+    let core_opt_rows = vec![
+        CoreOptionItem {
+            key: "dolphin_efb_scale".into(),
+            desc: "图形 > 设置 > 3D 内部分辨率".into(),
+            info: "设置 GameCube/Wii 的内部渲染分辨率倍率".into(),
+            current_value: "4".into(),
+            current_label: "4× 原生 (2560×2112 · 适合 1440p)".into(),
+            choices_text: "".into(),
+        },
+        CoreOptionItem {
+            key: "ppsspp_internal_resolution".into(),
+            desc: "3D 内部分辨率倍率".into(),
+            info: "把 PSP 画面从原生 480×272 放大至最高 10× 4K 超清画质".into(),
+            current_value: "4".into(),
+            current_label: "4× (1920×1088)".into(),
+            choices_text: "".into(),
+        },
+        CoreOptionItem {
+            key: "mupen64plus-parallel-rdp-upscaling".into(),
+            desc: "ParaLLEl-RDP 硬件内部分辨率倍增".into(),
+            info: "使用 Vulkan Compute 对 N64 多边形进行亚像素超采样渲染".into(),
+            current_value: "4x".into(),
+            current_label: "4×".into(),
+            choices_text: "".into(),
+        },
+        CoreOptionItem {
+            key: "snes9x_mode7_hires".into(),
+            desc: "高清 Mode 7 透视画质倍率".into(),
+            info: "用核心直接把斜角地面超采样至高清画质".into(),
+            current_value: "4x".into(),
+            current_label: "4×".into(),
+            choices_text: "".into(),
+        },
+        CoreOptionItem {
+            key: "pcsx2_renderer".into(),
+            desc: "图形渲染后端".into(),
+            info: "按宿主系统能力自动选择 Vulkan / paraLLEl-GS / OpenGL / Software".into(),
+            current_value: "Vulkan".into(),
+            current_label: "Vulkan（硬件加速）".into(),
+            choices_text: "".into(),
+        },
+    ];
+    ui.set_core_options(ModelRc::new(VecModel::from(core_opt_rows)));
+    ui.set_core_options_index(0);
+    ui.set_core_options_open(true);
+    save_showcase(&ui, "core-options");
+    ui.set_core_options_open(false);
+    ui.set_perf_enabled(false);
+
+    // 7. 设置页：交互式 Pro 手柄蓝图与 65% 机械键盘键帽映射
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(5);
+    ui.set_ui_zone(2);
+    ui.set_ui_index(0);
+    let bindings_rows: Vec<KeyBindingItem> = retrobox_emulator::keymap::ACTION_DEFAULTS
+        .iter()
+        .map(|(act, _, def)| KeyBindingItem {
+            action: (*act).into(),
+            label: (*act).into(),
+            key_name: def.to_ascii_uppercase().into(),
+        })
+        .collect();
+    ui.set_key_bindings(ModelRc::new(VecModel::from(bindings_rows)));
+    save_showcase(&ui, "controller-gamepad");
+
+    let pos = slint::LogicalPosition::new(1080., 156.);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: pos });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: pos,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: pos,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    save_showcase(&ui, "controller-keyboard");
+
+    // 8. 设置页：26 平台核心与 BIOS 就绪巡检
+    let core_rows: Vec<CoreFileInfo> = PROFILES
+        .iter()
+        .take(12)
+        .map(|p| CoreFileInfo {
+            platform: p.id.into(),
+            display_name: p.display_name.into(),
+            filename: format!("{}.dylib", p.default_core_stem).into(),
+            env_var: p.core_env_var.into(),
+            ok: true,
+        })
+        .collect();
+    ui.set_core_files(ModelRc::new(VecModel::from(core_rows)));
+    ui.set_settings_category(4);
+    ui.set_settings_show_cores(true);
+    ui.set_ui_zone(1);
+    ui.set_ui_index(4);
+    save_showcase(&ui, "settings-cores-bios");
+}

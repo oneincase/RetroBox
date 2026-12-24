@@ -1,5 +1,21 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 开源展示型 README 改版与实机多页面截图沉淀（2026-12-25）
+
+### 完成清单
+- **新版 [`README.md`](../README.md) 视觉与信息架构改版**：
+  - 顶部居中引入 [`retrobox-icon.svg`](../crates/retrobox-ui/assets/retrobox-icon.svg) 矢量图标、`for-the-badge` 徽章组、锚点快捷导航与首页全幅 Hero 展示图；
+  - 新增「界面实机预览」双栏网格画廊（共 9 张真实 Slint UI 截图：首页、游戏库、详情与即时存档、游玩 + `PerfHud`、画面与着色器、核心高级选项、核心与 BIOS 巡检、Pro 手柄蓝图、65% 机械键盘直绑）；
+  - 采用 2×2 能力网格、平台家族概览 + 可折叠 `<details>` 26 平台支持矩阵、三端源码构建折叠块与 9-crate 仓库架构索引优化页面呼吸感与可读性。
+- **可复现应用页面截图生成器与版本控制边界同步**：
+  - 在 [`crates/retrobox-app/src/ui_tests.rs`](../crates/retrobox-app/src/ui_tests.rs) 新增受控 `#[ignore]` 用例 `generate_readme_showcase_screenshots`（零外部版权依赖，自绘原创像素/合成波封面与实机游戏场景，经 Slint `AppWindow` `TestingBackend` 导出至 [`docs/screenshots/`](./screenshots/)）；
+  - 同步更新 [`AGENTS.md`](../AGENTS.md) 二进制入库白名单，明确允许 `docs/screenshots/*.png` 展示截图入库。
+
+### 验证结果
+- `python3 prototype/scripts/check-docs.py`：24 份 Markdown 0 断链（另校验 `README.md` 全部 HTML `src`/`href` 本地路径均解析存在）。
+- `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets`：0 警告 / 0 错误通过。
+- `CARGO_INCREMENTAL=0 cargo test --locked --workspace --no-fail-fast --quiet`：**219 passed, 0 failed, 42 ignored**（`generate_readme_showcase_screenshots` 通过：`1 passed; 0 failed`）。
+
 ## v0.2 渲染后端按系统最优适配架构与多核心真机实测（2026-12-24）
 
 ### 完成清单
