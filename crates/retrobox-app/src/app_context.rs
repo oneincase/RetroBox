@@ -1,10 +1,8 @@
 //! 应用上下文组装（composition root）：数据目录、BIOS、凭据、同步引擎、
 //! 游戏库、元数据队列与模拟器运行时的唯一装配点。
 //!
-//! 平台胶水（核心/BIOS 开发目录锚点）随组装迁入本 crate：crate 位于
-//! workspace 的 crates/ 下，`CARGO_MANIFEST_DIR/../../platforms/macos`
-//! （向上两级到仓库根）与迁移前 prototype 侧锚点解析到同一目录；打包
-//! 运行走 App Resources 分支，不依赖开发目录回退。
+//! 平台胶水（核心/BIOS 开发目录锚点）随组装迁入本 crate；打包运行优先从
+//! 应用内置目录解析核心与开源资产，不依赖开发目录回退。
 
 use retrobox_domain::platform::PlatformProfile;
 use retrobox_emulator::libretro::{set_system_directory, LibretroCore};
@@ -18,7 +16,7 @@ use retrobox_sync::sync::{LocalFolderProvider, SyncEngine, SyncProvider};
 use std::{
     cell::RefCell,
     env,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -45,18 +43,22 @@ impl AppContext {
     /// 读取环境与本地配置，装配全部应用服务（无 UI 副作用）。
     pub fn assemble() -> Self {
         let root = env::var("RETROBOX_DATA_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|_| default_data_dir());
+            .unwrap_or_else(default_data_dir);
         let bios_config = root.join("bios-directory.txt");
         let bios_dir = env::var("RETROBOX_BIOS_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .or_else(|_| {
+            .or_else(|| {
                 std::fs::read_to_string(&bios_config)
                     .ok()
                     .map(|path| PathBuf::from(path.trim()))
-                    .ok_or(())
+                    .filter(|p| !p.as_os_str().is_empty())
             })
-            .unwrap_or_else(|_| root.join("bios"));
+            .unwrap_or_else(|| root.join("bios"));
         std::fs::create_dir_all(&bios_dir).expect("cannot create BIOS directory");
         seed_bundled_bios(&bios_dir);
         let _ = std::fs::write(&bios_config, bios_dir.to_string_lossy().as_bytes());
@@ -84,83 +86,142 @@ impl AppContext {
     }
 }
 
-fn default_data_dir() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = env::var("HOME") {
-            return PathBuf::from(home).join("Library/Application Support/RetroBox");
+fn non_empty_env(var: impl Fn(&str) -> Option<String>, key: &str) -> Option<PathBuf> {
+    var(key)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn default_data_dir_with(
+    exe: Option<&Path>,
+    target_os: &str,
+    env_lookup: impl Fn(&str) -> Option<String>,
+) -> PathBuf {
+    if let Some(exe_dir) = exe.and_then(|p| p.parent()) {
+        if exe_dir.join("portable.txt").exists() {
+            return exe_dir.join("data");
         }
+    }
+    match target_os {
+        "macos" => {
+            if let Some(home) = non_empty_env(&env_lookup, "HOME") {
+                return home.join("Library/Application Support/RetroBox");
+            }
+        }
+        "windows" => {
+            if let Some(local) = non_empty_env(&env_lookup, "LOCALAPPDATA") {
+                return local.join("RetroBox");
+            }
+            if let Some(roaming) = non_empty_env(&env_lookup, "APPDATA") {
+                return roaming.join("RetroBox");
+            }
+            if let Some(profile) = non_empty_env(&env_lookup, "USERPROFILE") {
+                return profile.join(".retrobox-data");
+            }
+        }
+        "linux" => {
+            if let Some(xdg) = non_empty_env(&env_lookup, "XDG_DATA_HOME") {
+                return xdg.join("retrobox");
+            }
+            if let Some(home) = non_empty_env(&env_lookup, "HOME") {
+                return home.join(".local/share/retrobox");
+            }
+        }
+        _ => {}
     }
     env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(".retrobox-data")
 }
 
-/// 惰性核心加载器：按平台档案解析核心路径（环境变量 → App Resources →
-/// 开发仓 platforms/macos/），首次用到该平台时才加载，缺失不阻断启动。
+fn default_data_dir() -> PathBuf {
+    let exe = env::current_exe().ok();
+    default_data_dir_with(exe.as_deref(), env::consts::OS, |key| env::var(key).ok())
+}
+
+/// 惰性核心加载器：按平台档案解析核心路径（环境变量 → 打包内置目录 →
+/// 开发仓 `platforms/<os>/`），首次用到该平台时才加载，缺失不阻断启动。
 pub fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, String> {
-    // 3DS（Citra libretro）：默认走 Vulkan（MoltenVK）后端——补丁版核心已随仓
-    // （citra_graphics_api=Vulkan + headless swapchain，见 kickoff v0.5.43）。
-    // 仅在显式退回 GL（RETROBOX_3DS_BACKEND=opengl 等）时：Citra 的 shader 需要
+    // 3DS（Citra libretro）：macOS 默认走 Vulkan（MoltenVK）——补丁版核心已随仓
+    // 显式退回 GL（RETROBOX_3DS_BACKEND=opengl 等）时：Citra 的 shader 需要
     // OpenGL 4.3（GLSL 430），macOS OpenGL 上限 4.1 → 核心断言 abort，前置拦截。
-    if profile.id == "3ds" && !retrobox_emulator::libretro::three_ds_vulkan_requested() {
+    if cfg!(target_os = "macos")
+        && profile.id == "3ds"
+        && !retrobox_emulator::libretro::three_ds_vulkan_requested()
+    {
         return Err(
             "3DS 已禁用 Vulkan 后端（RETROBOX_3DS_BACKEND=opengl）：Citra 的 shader 需要 OpenGL 4.3（GLSL 430），macOS 仅支持 OpenGL 4.1。去掉该变量即走默认 Vulkan 路径"
                 .into(),
         );
     }
     let path = resolve_core_path(profile)
-        .ok_or_else(|| format!("core dylib not found: {}", profile.default_core_file))?;
+        .ok_or_else(|| format!("core library not found: {}", profile.default_core_filename()))?;
     unsafe { LibretroCore::load(path, profile) }
 }
 
-/// 开源 BIOS 播种：打包 App 的 Resources/bios → 开发仓 platforms/macos/freebios
-/// （cargo run 没有 Resources 目录，此前开发模式永远不播种，NDS 无法启动）。
-fn seed_bundled_bios(destination: &std::path::Path) {
-    let mut source = None;
-    if let Ok(executable) = env::current_exe() {
-        let candidate = executable
-            .parent()
-            .and_then(|path| path.parent())
-            .map(|path| path.join("Resources/bios"));
-        if let Some(candidate) = candidate {
+fn bundled_bios_source_with(exe: Option<&Path>, dev_freebios: PathBuf) -> PathBuf {
+    if let Some(exe_dir) = exe.and_then(|p| p.parent()) {
+        let candidates = [
+            Some(exe_dir.join("assets/bios")),
+            exe_dir.parent().map(|p| p.join("Resources/bios")),
+            exe_dir.parent().map(|p| p.join("share/retrobox/bios")),
+        ];
+        for candidate in candidates.into_iter().flatten() {
             if candidate.exists() {
-                source = Some(candidate);
+                return candidate;
             }
         }
     }
-    let source = source.unwrap_or_else(dev_freebios_dir);
-    for name in ["bios7.bin", "bios9.bin", "README.txt"] {
-        let from = source.join(name);
-        let to = destination.join(name);
-        if !to.exists() {
+    dev_freebios
+}
+
+fn copy_missing_tree(source: &Path, destination: &Path) {
+    let Ok(entries) = std::fs::read_dir(source) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(destination);
+    for entry in entries.flatten() {
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        if from.is_dir() {
+            copy_missing_tree(&from, &to);
+        } else if from.is_file() && !to.exists() {
             let _ = std::fs::copy(from, to);
         }
     }
+}
+
+/// 开源 BIOS 与内置核心运行资产播种：优先读取打包内置 `bios/` 目录，
+/// 否则回退到开发仓 `platforms/common/freebios` / `platforms/macos/freebios`。
+fn seed_bundled_bios(destination: &Path) {
+    let exe = env::current_exe().ok();
+    let source = bundled_bios_source_with(exe.as_deref(), dev_freebios_dir());
+    copy_missing_tree(&source, destination);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use retrobox_platform::cores::dev_core_dir;
+    use std::collections::HashMap;
 
-    /// 防回归：dev_core_dir 必须指向仓库根的 platforms/macos（曾错写一级
-    /// `../` 解析到 crates/platforms/，所有平台核心回退全断，GC 启动报
-    /// "core dylib not found"）。dylib 由用户构建提供，缺失时跳过。
+    /// 防回归：dev_core_dir 必须指向仓库根的 platforms/<os> 目录。
+    /// 二进制核心由用户构建提供，缺失时跳过加载断言。
     #[test]
     fn dev_core_dir_resolves_bundled_cores() {
         let dev = dev_core_dir();
         assert!(
-            dev.ends_with("platforms/macos"),
+            dev.parent().is_some_and(|p| p.ends_with("platforms")),
             "dev_core_dir 指向错误: {}",
             dev.display()
         );
         let profile = retrobox_domain::platform::profile_for("gc").unwrap();
-        if dev.join(profile.default_core_file).exists() {
+        if dev.join(profile.default_core_filename()).exists() {
             let resolved = resolve_core_path(profile);
             assert_eq!(
                 resolved.as_deref(),
-                Some(dev.join(profile.default_core_file).as_path()),
+                Some(dev.join(profile.default_core_filename()).as_path()),
                 "GC 核心应可经开发目录锚点解析"
             );
         }
@@ -171,5 +232,80 @@ mod tests {
         // freebios 随仓库入库；锚点错误时播种源不存在，NDS 开发模式无法启动
         let freebios = dev_freebios_dir();
         assert!(freebios.join("bios7.bin").exists(), "freebios 锚点失效: {}", freebios.display());
+    }
+
+    #[test]
+    fn default_data_dir_maps_windows_linux_macos_and_portable_mode() {
+        let empty: HashMap<&str, &str> = HashMap::new();
+        fn lookup<'a>(map: &'a HashMap<&'a str, &'a str>) -> impl Fn(&str) -> Option<String> + 'a {
+            move |k: &str| map.get(k).map(|v| (*v).to_owned())
+        }
+
+        let win_env = HashMap::from([("LOCALAPPDATA", r"C:\Users\Alice\AppData\Local")]);
+        assert_eq!(
+            default_data_dir_with(None, "windows", lookup(&win_env)),
+            PathBuf::from(r"C:\Users\Alice\AppData\Local").join("RetroBox")
+        );
+
+        let linux_xdg = HashMap::from([
+            ("XDG_DATA_HOME", "/home/alice/.xdg-data"),
+            ("HOME", "/home/alice"),
+        ]);
+        assert_eq!(
+            default_data_dir_with(None, "linux", lookup(&linux_xdg)),
+            PathBuf::from("/home/alice/.xdg-data/retrobox")
+        );
+
+        let linux_home = HashMap::from([("HOME", "/home/alice")]);
+        assert_eq!(
+            default_data_dir_with(None, "linux", lookup(&linux_home)),
+            PathBuf::from("/home/alice/.local/share/retrobox")
+        );
+
+        let mac_home = HashMap::from([("HOME", "/Users/alice")]);
+        assert_eq!(
+            default_data_dir_with(None, "macos", lookup(&mac_home)),
+            PathBuf::from("/Users/alice/Library/Application Support/RetroBox")
+        );
+
+        // 便携模式优先级高于系统目录
+        let root = std::env::temp_dir().join(format!("retrobox-portable-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&root).unwrap();
+        let exe = root.join("retrobox.exe");
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(root.join("portable.txt"), b"").unwrap();
+        assert_eq!(
+            default_data_dir_with(Some(&exe), "windows", lookup(&empty)),
+            root.join("data")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bundled_bios_seeding_copies_nested_assets_without_overwriting_existing() {
+        let root = std::env::temp_dir().join(format!("retrobox-seed-{}", rand::random::<u64>()));
+        let bin = root.join("bin");
+        let bundled = root.join("share/retrobox/bios");
+        let dest = root.join("user-bios");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(bundled.join("PPSSPP/assets")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let exe = bin.join("retrobox");
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(bundled.join("bios7.bin"), b"seed-bios7").unwrap();
+        std::fs::write(bundled.join("PPSSPP/assets/ppge_atlas.zim"), b"atlas").unwrap();
+        std::fs::write(dest.join("bios7.bin"), b"user-custom").unwrap();
+
+        let chosen = bundled_bios_source_with(Some(&exe), root.join("fallback"));
+        assert_eq!(chosen, bundled);
+        copy_missing_tree(&chosen, &dest);
+
+        assert_eq!(std::fs::read(dest.join("bios7.bin")).unwrap(), b"user-custom");
+        assert_eq!(
+            std::fs::read(dest.join("PPSSPP/assets/ppge_atlas.zim")).unwrap(),
+            b"atlas"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -39,7 +39,7 @@ Generate a distributable DMG:
 ./prototype/scripts/package-dmg.sh
 ```
 
-The output is `target/RetroBox-0.1.1-macos-arm64.dmg`. The package contains the bundled cores and the application. It intentionally contains no game ROM.
+The output is `target/RetroBox-0.2.0-macos-arm64.dmg`. The package contains the bundled cores and the application. It intentionally contains no game ROM.
 
 本地开发可以直接运行 `cargo run -p retrobox-app --bin retrobox`。正式分发前需要使用 Apple Developer 证书签名和 notarize：
 

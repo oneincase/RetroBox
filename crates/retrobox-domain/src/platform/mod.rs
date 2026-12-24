@@ -7,10 +7,12 @@ mod resolve;
 mod validators;
 
 pub use profiles::{
-    display_for, profile_for, profile_for_extension, profile_for_path, PlatformProfile,
-    RomValidator, LAZY_ROM_LIMIT, PROFILES, ROM_HEAD_BYTES, SUPPORTED_EXTENSIONS,
+    core_filename_for_os, display_for, profile_for, profile_for_extension, profile_for_path,
+    PlatformProfile, RomValidator, LAZY_ROM_LIMIT, PROFILES, ROM_HEAD_BYTES, SUPPORTED_EXTENSIONS,
 };
-pub use resolve::resolve_core_path_in;
+pub use resolve::{
+    resolve_core_path_in, resolve_core_path_with_exe, strip_windows_verbatim_prefix,
+};
 
 #[cfg(test)]
 mod tests {

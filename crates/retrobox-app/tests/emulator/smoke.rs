@@ -25,7 +25,7 @@ fn runtime_smoke_dumps_frames_for_provided_platforms() {
         };
         let mut rt = Runtime::new(|profile| {
             let path = resolve_core_path(profile)
-                .ok_or_else(|| format!("core missing: {}", profile.default_core_file))?;
+                .ok_or_else(|| format!("core missing: {}", profile.default_core_filename()))?;
             unsafe { libretro::LibretroCore::load(path, profile) }
         });
         rt.load_rom(&rom, profile.id, format!("{}-smoke", profile.id))
@@ -177,7 +177,7 @@ fn runtime_sim_thread_delivers_frames() {
         };
         let mut rt = Runtime::new(|profile| {
             let path = resolve_core_path(profile)
-                .ok_or_else(|| format!("core missing: {}", profile.default_core_file))?;
+                .ok_or_else(|| format!("core missing: {}", profile.default_core_filename()))?;
             unsafe { libretro::LibretroCore::load(path, profile) }
         });
         rt.load_rom(&rom, profile.id, format!("{}-sim", profile.id))
@@ -233,8 +233,12 @@ fn new_platform_cores_load_and_match_profile_extensions() {
         "dreamcast", "n64", "gc",
     ] {
         let profile = platforms::profile_for(id).unwrap_or_else(|| panic!("missing profile {id}"));
-        let path = resolve_core_path(profile)
-            .unwrap_or_else(|| panic!("{id}: core dylib missing ({})", profile.default_core_file));
+        let path = resolve_core_path(profile).unwrap_or_else(|| {
+            panic!(
+                "{id}: core library missing ({})",
+                profile.default_core_filename()
+            )
+        });
         let core = unsafe { libretro::LibretroCore::load(&path, profile) }
             .unwrap_or_else(|e| panic!("{id}: load core: {e}"));
         eprintln!("[accept] {id} -> {} loaded as {}", path.display(), core.identity);

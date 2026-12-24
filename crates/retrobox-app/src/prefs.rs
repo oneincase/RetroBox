@@ -165,21 +165,26 @@ impl AppPrefs {
     }
 
     pub(crate) fn add_rom_folder(&mut self, folder: PathBuf) {
-        let normalized = folder.canonicalize().unwrap_or(folder);
+        let normalized = canonicalize_clean(&folder);
         if !self
             .rom_folders
             .iter()
-            .any(|p| p.canonicalize().unwrap_or_else(|_| p.clone()) == normalized)
+            .any(|p| canonicalize_clean(p) == normalized)
         {
             self.rom_folders.push(normalized);
         }
     }
 
     pub(crate) fn remove_rom_folder(&mut self, folder: &Path) {
-        let normalized = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        let normalized = canonicalize_clean(folder);
         self.rom_folders
-            .retain(|p| p.canonicalize().unwrap_or_else(|_| p.clone()) != normalized && p != folder);
+            .retain(|p| canonicalize_clean(p) != normalized && p != folder);
     }
+}
+
+fn canonicalize_clean(path: &Path) -> PathBuf {
+    let raw = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    retrobox_domain::platform::strip_windows_verbatim_prefix(&raw)
 }
 
 /// 根据环境覆盖、应用偏好与密钥库构造同步后端。

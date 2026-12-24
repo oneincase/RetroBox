@@ -310,6 +310,7 @@ unsafe extern "C" fn v2_create_instance_wrapper(
     let ctx = &*(opaque as *const V2NegotiationCtx);
     let ci = &*create_info;
     let mut names: Vec<*const std::ffi::c_char> = Vec::new();
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut owned: Vec<CString> = Vec::new();
     if !ci.pp_enabled_extension_names.is_null() {
         for i in 0..ci.enabled_extension_count as usize {

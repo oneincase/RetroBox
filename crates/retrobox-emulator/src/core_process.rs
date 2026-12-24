@@ -482,7 +482,17 @@ pub fn uses_isolated_worker(platform: &str) -> bool {
 }
 
 fn dev_core_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../platforms/macos")
+    let subdir = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", _) => "macos",
+        ("windows", "aarch64") => "windows-aarch64",
+        ("windows", _) => "windows-x86_64",
+        ("linux", "aarch64") => "linux-aarch64",
+        ("linux", _) => "linux-x86_64",
+        _ => "macos",
+    };
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../platforms")
+        .join(subdir)
 }
 
 /// 按子进程 `exe` 解析该核心预期加载路径旁边的 `libMoltenVK.dylib` sidecar，
@@ -492,17 +502,18 @@ pub fn resolve_sidecar_vulkan_library_in(
     profile: &platforms::PlatformProfile,
     dev_dir: &Path,
 ) -> Option<PathBuf> {
+    let filename = profile.default_core_filename();
     let core_path = if let Ok(path) = std::env::var(profile.core_env_var) {
         PathBuf::from(path)
     } else if let Some(resources) = exe
         .parent()
         .and_then(|p| p.parent())
-        .map(|p| p.join("Resources").join(profile.default_core_file))
+        .map(|p| p.join("Resources").join(&filename))
         .filter(|p| p.exists())
     {
         resources
     } else {
-        dev_dir.join(profile.default_core_file)
+        dev_dir.join(&filename)
     };
     let sidecar = core_path.parent()?.join("libMoltenVK.dylib");
     sidecar.exists().then_some(sidecar)
@@ -1682,7 +1693,7 @@ mod tests {
         );
 
         let dc = platforms::profile_for("dreamcast").unwrap();
-        std::fs::write(resources.join(dc.default_core_file), b"dc").unwrap();
+        std::fs::write(resources.join(dc.default_core_filename()), b"dc").unwrap();
         std::fs::write(resources.join("libMoltenVK.dylib"), b"res").unwrap();
         assert_eq!(
             resolve_sidecar_vulkan_library_in(&exe, dc, &dev_dir).as_deref(),

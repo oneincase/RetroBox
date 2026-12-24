@@ -80,6 +80,7 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
                 .unwrap_or_default()
         })
         .collect();
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut device_enabled: Vec<String> = Vec::new();
     #[cfg(target_os = "macos")]
     for wanted in vulkan_platform::macos::DEVICE_EXTENSIONS {

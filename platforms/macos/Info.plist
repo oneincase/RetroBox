@@ -7,7 +7,7 @@
     <key>CFBundleIdentifier</key><string>com.retrobox.dev.011</string>
     <key>CFBundleName</key><string>RetroBox</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.1</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
     <key>CFBundleVersion</key><string>2</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>NSLocalNetworkUsageDescription</key><string>在同一局域网中通过配对码连接你的另一台 RetroBox 设备。</string>

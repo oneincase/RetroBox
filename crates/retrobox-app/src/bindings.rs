@@ -43,17 +43,18 @@ fn clear_perf_hud(ui: &AppWindow) {
 type SharedPrefs = Arc<Mutex<AppPrefs>>;
 
 fn open_in_file_manager(path: &Path) {
+    let clean = retrobox_domain::platform::strip_windows_verbatim_prefix(path);
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(path).spawn();
+        let _ = std::process::Command::new("open").arg(&clean).spawn();
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+        let _ = std::process::Command::new("xdg-open").arg(&clean).spawn();
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
+        let _ = std::process::Command::new("explorer").arg(&clean).spawn();
     }
 }
 
@@ -2506,7 +2507,7 @@ fn bind_sync_and_pairing(
                 ui.set_pairing_status("override".into());
                 return;
             }
-            if !cfg!(target_os = "macos") {
+            if !store.is_native_keyring_available() {
                 ui.set_pairing_status("storage".into());
                 return;
             }

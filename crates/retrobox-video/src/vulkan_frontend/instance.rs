@@ -94,6 +94,7 @@ pub(super) fn create_configured_instance(
         })
         .collect();
 
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut enabled: Vec<String> = Vec::new();
     #[cfg(target_os = "macos")]
     for wanted in vulkan_platform::macos::INSTANCE_EXTENSIONS {

@@ -27,8 +27,9 @@ fn run_platform_smoke_opts(platform_id: &str, frames: usize, round_trip_state: b
     let profile = profile_for(platform_id).expect("platform profile exists");
     let core_path = resolve_core_path(profile).unwrap_or_else(|| {
         panic!(
-            "core missing: set {} or place {} in platforms/macos",
-            profile.core_env_var, profile.default_core_file
+            "core missing: set {} or place {} in platforms/<os>/",
+            profile.core_env_var,
+            profile.default_core_filename()
         )
     });
     let rom_path = PathBuf::from(env::var(profile.rom_env_var).unwrap_or_else(|_| {

@@ -1,5 +1,24 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 M2.1 跨平台核心路径解析、数据目录与凭据存储适配（2026-12-24）
+
+- **核心文件名、路径与数据目录跨平台抽象（[`profiles.rs`](../crates/retrobox-domain/src/platform/profiles.rs) / [`resolve.rs`](../crates/retrobox-domain/src/platform/resolve.rs) / [`cores.rs`](../crates/retrobox-platform/src/cores.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`app_context.rs`](../crates/retrobox-app/src/app_context.rs) / [`prefs.rs`](../crates/retrobox-app/src/prefs.rs)）**：
+  - 将 26 平台档案表由硬编码 `.dylib` 的 `default_core_file` 重构为无扩展名 `default_core_stem` + `core_filename_for_os` / `PlatformProfile::default_core_filename()`（按 `windows → .dll`、`macos → .dylib`、`linux/android → .so` 解析），同步修正 `core_process.rs` 与 `libretro/{core.rs, env.rs}`、`multicore.rs`、`smoke.rs` 的核心加载及提示逻辑。
+  - 在 `resolve.rs` 增加 `strip_windows_verbatim_prefix`（剥离 Windows `\\?\` / `\\?\UNC\` 前缀）与 `resolve_core_path_with_exe`（按环境变量 → `exe_dir/cores` → `exe_dir` → `exe_dir/../Resources` → `exe_dir/../lib/retrobox/cores` → 开发目录顺序探测）；`cores.rs` 新增 `dev_core_dir_for(os, arch)` 并支持 `platforms/common/freebios` 回退 `platforms/macos/freebios`。
+  - 在 `app_context.rs` 新增 `default_data_dir_with`（支持 exe 同目录 `portable.txt` 便携模式、Windows `%LOCALAPPDATA%\RetroBox`、Linux `$XDG_DATA_HOME/retrobox` / `$HOME/.local/share/retrobox`、macOS `Application Support/RetroBox`）与 `bundled_bios_source_with` / `copy_missing_tree` 递归播种（涵盖 `PPSSPP/assets` 等嵌套目录且不覆盖用户已有 BIOS），并将启动时 macOS OpenGL 4.1 检测收敛到 `cfg!(target_os = "macos")`。
+  - 在 `prefs.rs`（`canonicalize_clean`）与 `bindings.rs`（`open_in_file_manager`）统一剥离 Windows UNC/verbatim 路径前缀。
+- **跨平台编译工具链、凭据与版本对齐（`crates/*/Cargo.toml` / [`build.rs`](../crates/retrobox-emulator/build.rs) / [`credentials.rs`](../crates/retrobox-platform/src/credentials.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`vulkan_frontend/`](../crates/retrobox-video/src/vulkan_frontend/device.rs)）**：
+  - 将全部 9 个 workspace crate、`platforms/macos/{Info.plist, README.md}` 与 `prototype/scripts/package-dmg.sh` 版本统一升为 **`0.2.0`**（规划详见 [`platform-adaptation-plan-v0.2.md`](./platform-adaptation-plan-v0.2.md)）。
+  - `retrobox-emulator/build.rs` 接入 `cc` crate 编译 `log_shim.c` 与 `run_guard.cpp`（移除 `clang` / `clang++` 硬编码）。
+  - `retrobox-platform/Cargo.toml` 为 Windows 启用 `keyring` `windows-native`、为 Linux 启用纯 Rust `async-secret-service` + `async-io` + `crypto-rust`（避免编译依赖 C `libdbus`），新增 `NativeCredentialStore::is_native_keyring_available()`；`bindings.rs` 的局域网配对改为按运行时能力判断而不再写死拦截非 macOS 平台。
+  - 修复 `retrobox-video/src/vulkan_frontend/{device.rs, instance.rs, negotiation.rs}` 在非 macOS 目标下触发 `#![deny(warnings)]` 的 `unused_mut` 告警。
+- **验证**：
+  - `python3 prototype/scripts/check-docs.py`：22 份 Markdown 0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `cargo check -p retrobox-domain -p retrobox-platform -p retrobox-ui --target x86_64-pc-windows-msvc`：通过（0 错误）。
+  - `cargo check -p retrobox-domain -p retrobox-platform --target x86_64-unknown-linux-gnu`：通过（0 错误；注：macOS 宿主机未安装 Windows/Linux 交叉 C 编译器与 `fontconfig` 头文件，含 `ring` / C sys / Slint Linux 字体探测的其余 crate 将在对应宿主或 GitHub Actions CI 完成全量链接与真机运行验收）。
+  - `CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh`：**182 通过 / 0 失败 / 38 忽略**（新增 `resolves_core_filenames_by_target_os_and_strips_windows_verbatim_prefix`、`default_data_dir_maps_windows_linux_macos_and_portable_mode`、`bundled_bios_seeding_copies_nested_assets_without_overwriting_existing`、`is_native_keyring_available_matches_desktop_targets`、`resolves_sidecar_vulkan_library_for_platform_and_custom_path` 等单测），`RetroBox.app` 打包与 `plutil` 校验通过。
+
 ## v0.5.106 全平台独立核心子进程隔离、非阻塞退卡回收与 PerfHud 实时采样修复（2026-12-24）
 
 - **全平台核心进程级彻底隔离与非阻塞 IPC（[`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`build-macos.sh`](../prototype/scripts/build-macos.sh)）**：

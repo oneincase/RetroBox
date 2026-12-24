@@ -192,7 +192,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             if gl_requested && FORCE_VULKAN_3DS.load(std::sync::atomic::Ordering::Relaxed) {
                 // 3DS 实验路径只接受 Vulkan：核心若仍按 GL 请求（未打补丁的核心），明确拒绝。
                 eprintln!(
-                    "[vulkan] 3DS 实验路径拒绝 OpenGL 请求（context_type={}）：核心需要补丁版 citra_libretro.dylib",
+                    "[vulkan] 3DS 实验路径拒绝 OpenGL 请求（context_type={}）：核心需要补丁版 citra_libretro",
                     requested.context_type
                 );
                 *HW_RENDER.lock().unwrap() = None;

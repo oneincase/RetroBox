@@ -393,7 +393,7 @@ impl LibretroCore {
         };
         if !(self.load_game)(&game) {
             if FORCE_VULKAN_3DS.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err("3DS Vulkan 初始化失败：核心未接受 Vulkan 后端（需要补丁版 citra_libretro.dylib，支持 citra_graphics_api 选项）".into());
+                return Err("3DS Vulkan 初始化失败：核心未接受 Vulkan 后端（需要补丁版 citra_libretro，支持 citra_graphics_api 选项）".into());
             }
             return Err("Libretro core rejected the ROM".into());
         }

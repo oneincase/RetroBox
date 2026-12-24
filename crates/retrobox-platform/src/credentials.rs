@@ -1,4 +1,5 @@
-//! 平台凭据存储实现：macOS Keychain（keyring crate）与环境变量回退。
+//! 平台凭据存储实现：macOS Keychain / Windows 凭据管理器 / Linux Secret Service
+//!（基于 `keyring` crate）与环境变量回退。
 //! `CredentialStore` 端口定义见 `retrobox-domain::credentials`。
 
 use std::env;
@@ -17,6 +18,18 @@ impl NativeCredentialStore {
             service: service.into(),
             account: account.into(),
         }
+    }
+
+    /// 探测当前平台原生安全凭据存储（macOS Keychain / Windows Credential Manager /
+    /// Linux Secret Service）是否可用；不可用时（例如无密钥环守护进程的精简 Linux）返回 false。
+    pub fn is_native_keyring_available(&self) -> bool {
+        if !(cfg!(target_os = "macos")
+            || cfg!(target_os = "windows")
+            || cfg!(all(target_os = "linux", not(target_env = "ohos"))))
+        {
+            return false;
+        }
+        self.get("__retrobox_probe__").is_ok()
     }
 }
 

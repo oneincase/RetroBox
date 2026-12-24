@@ -17,8 +17,9 @@ pub struct PlatformProfile {
     pub display_name: &'static str,
     /// 该平台的 ROM 扩展名（小写）
     pub extensions: &'static [&'static str],
-    /// 捆绑在 Resources/ 下的默认核心文件名
-    pub default_core_file: &'static str,
+    /// 不带动态库后缀的默认核心文件名（如 `"fceumm_libretro"`）；
+    /// 运行时按平台自动拼接 `.dll` / `.so` / `.dylib`。
+    pub default_core_stem: &'static str,
     /// 核心路径环境变量（覆盖捆绑路径）
     pub core_env_var: &'static str,
     /// 启动时自动加载的 ROM 环境变量（可选）
@@ -49,7 +50,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "nes",
         display_name: "NES",
         extensions: &["nes", "fds", "unf", "unif"],
-        default_core_file: "fceumm_libretro.dylib",
+        default_core_stem: "fceumm_libretro",
         core_env_var: "RETROBOX_NES_CORE",
         rom_env_var: "RETROBOX_NES_ROM",
         fallback_sample_rate: 44100.0,
@@ -63,7 +64,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "nds",
         display_name: "NDS",
         extensions: &["nds"],
-        default_core_file: "melonds_libretro.dylib",
+        default_core_stem: "melonds_libretro",
         core_env_var: "RETROBOX_NDS_CORE",
         rom_env_var: "RETROBOX_NDS_ROM",
         fallback_sample_rate: 32768.0,
@@ -77,7 +78,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "gb",
         display_name: "GB",
         extensions: &["gb", "gbc"],
-        default_core_file: "gambatte_libretro.dylib",
+        default_core_stem: "gambatte_libretro",
         core_env_var: "RETROBOX_GB_CORE",
         rom_env_var: "RETROBOX_GB_ROM",
         fallback_sample_rate: 44100.0,
@@ -91,7 +92,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "gba",
         display_name: "GBA",
         extensions: &["gba"],
-        default_core_file: "mgba_libretro.dylib",
+        default_core_stem: "mgba_libretro",
         core_env_var: "RETROBOX_GBA_CORE",
         rom_env_var: "RETROBOX_GBA_ROM",
         fallback_sample_rate: 44100.0,
@@ -105,7 +106,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "snes",
         display_name: "SNES",
         extensions: &["smc", "sfc"],
-        default_core_file: "snes9x_libretro.dylib",
+        default_core_stem: "snes9x_libretro",
         core_env_var: "RETROBOX_SNES_CORE",
         rom_env_var: "RETROBOX_SNES_ROM",
         fallback_sample_rate: 32000.0,
@@ -119,7 +120,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "megadrive",
         display_name: "MD",
         extensions: &["md", "gen"],
-        default_core_file: "genesis_plus_gx_libretro.dylib",
+        default_core_stem: "genesis_plus_gx_libretro",
         core_env_var: "RETROBOX_MD_CORE",
         rom_env_var: "RETROBOX_MD_ROM",
         fallback_sample_rate: 53404.0,
@@ -133,7 +134,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "pce",
         display_name: "PCE",
         extensions: &["pce"],
-        default_core_file: "mednafen_pce_libretro.dylib",
+        default_core_stem: "mednafen_pce_libretro",
         core_env_var: "RETROBOX_PCE_CORE",
         rom_env_var: "RETROBOX_PCE_ROM",
         fallback_sample_rate: 44100.0,
@@ -147,7 +148,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "arcade",
         display_name: "ARCADE",
         extensions: &["zip", "7z"],
-        default_core_file: "fbneo_libretro.dylib",
+        default_core_stem: "fbneo_libretro",
         core_env_var: "RETROBOX_ARCADE_CORE",
         rom_env_var: "RETROBOX_ARCADE_ROM",
         fallback_sample_rate: 48000.0,
@@ -162,7 +163,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         display_name: "PS1",
         // cue 引用的 bin 不单独入库；.iso 让给 PSP（PS1 光盘镜像请转 cue/chd）
         extensions: &["cue", "img", "mdf", "ecm", "chd"],
-        default_core_file: "pcsx_rearmed_libretro.dylib",
+        default_core_stem: "pcsx_rearmed_libretro",
         core_env_var: "RETROBOX_PS1_CORE",
         rom_env_var: "RETROBOX_PS1_ROM",
         fallback_sample_rate: 44100.0,
@@ -176,7 +177,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "psp",
         display_name: "PSP",
         extensions: &["iso", "cso", "pbp", "elf"],
-        default_core_file: "ppsspp_libretro.dylib",
+        default_core_stem: "ppsspp_libretro",
         core_env_var: "RETROBOX_PSP_CORE",
         rom_env_var: "RETROBOX_PSP_ROM",
         fallback_sample_rate: 44100.0,
@@ -191,7 +192,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         display_name: "3DS",
         // 实验性：libretro 官方不再分发 Citra 核心，需用户自备 fork（Azah/Lime3DS 等）
         extensions: &["3ds", "cci", "cxi"],
-        default_core_file: "citra_libretro.dylib",
+        default_core_stem: "citra_libretro",
         core_env_var: "RETROBOX_3DS_CORE",
         rom_env_var: "RETROBOX_3DS_ROM",
         fallback_sample_rate: 44100.0,
@@ -205,7 +206,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "sms",
         display_name: "SMS",
         extensions: &["sms"],
-        default_core_file: "genesis_plus_gx_libretro.dylib",
+        default_core_stem: "genesis_plus_gx_libretro",
         core_env_var: "RETROBOX_SMS_CORE",
         rom_env_var: "RETROBOX_SMS_ROM",
         fallback_sample_rate: 44100.0,
@@ -219,7 +220,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "gg",
         display_name: "GG",
         extensions: &["gg"],
-        default_core_file: "genesis_plus_gx_libretro.dylib",
+        default_core_stem: "genesis_plus_gx_libretro",
         core_env_var: "RETROBOX_GG_CORE",
         rom_env_var: "RETROBOX_GG_ROM",
         fallback_sample_rate: 44100.0,
@@ -233,7 +234,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "atari2600",
         display_name: "2600",
         extensions: &["a26", "mvc"],
-        default_core_file: "stella2014_libretro.dylib",
+        default_core_stem: "stella2014_libretro",
         core_env_var: "RETROBOX_ATARI2600_CORE",
         rom_env_var: "RETROBOX_ATARI2600_ROM",
         fallback_sample_rate: 31400.0,
@@ -247,7 +248,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "wonderswan",
         display_name: "WS",
         extensions: &["ws", "wsc", "pc2"],
-        default_core_file: "mednafen_wswan_libretro.dylib",
+        default_core_stem: "mednafen_wswan_libretro",
         core_env_var: "RETROBOX_WONDERSWAN_CORE",
         rom_env_var: "RETROBOX_WONDERSWAN_ROM",
         fallback_sample_rate: 44100.0,
@@ -261,7 +262,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "ngp",
         display_name: "NGP",
         extensions: &["ngp", "ngc", "ngpc", "npc"],
-        default_core_file: "mednafen_ngp_libretro.dylib",
+        default_core_stem: "mednafen_ngp_libretro",
         core_env_var: "RETROBOX_NGP_CORE",
         rom_env_var: "RETROBOX_NGP_ROM",
         fallback_sample_rate: 44100.0,
@@ -275,7 +276,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "pcfx",
         display_name: "PC-FX",
         extensions: &["cue", "chd", "ccd", "toc", "m3u"],
-        default_core_file: "mednafen_pcfx_libretro.dylib",
+        default_core_stem: "mednafen_pcfx_libretro",
         core_env_var: "RETROBOX_PCFX_CORE",
         rom_env_var: "RETROBOX_PCFX_ROM",
         fallback_sample_rate: 44100.0,
@@ -289,7 +290,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "segacd",
         display_name: "CD",
         extensions: &["cue", "chd", "ccd", "toc", "m3u"],
-        default_core_file: "genesis_plus_gx_libretro.dylib",
+        default_core_stem: "genesis_plus_gx_libretro",
         core_env_var: "RETROBOX_SEGACD_CORE",
         rom_env_var: "RETROBOX_SEGACD_ROM",
         fallback_sample_rate: 44100.0,
@@ -303,7 +304,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "32x",
         display_name: "32X",
         extensions: &["32x"],
-        default_core_file: "picodrive_libretro.dylib",
+        default_core_stem: "picodrive_libretro",
         core_env_var: "RETROBOX_32X_CORE",
         rom_env_var: "RETROBOX_32X_ROM",
         fallback_sample_rate: 44100.0,
@@ -317,7 +318,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "saturn",
         display_name: "SATURN",
         extensions: &["cue", "chd", "ccd", "toc", "m3u"],
-        default_core_file: "mednafen_saturn_libretro.dylib",
+        default_core_stem: "mednafen_saturn_libretro",
         core_env_var: "RETROBOX_SATURN_CORE",
         rom_env_var: "RETROBOX_SATURN_ROM",
         fallback_sample_rate: 44100.0,
@@ -331,7 +332,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "dreamcast",
         display_name: "DC",
         extensions: &["gdi", "cdi", "lst", "cue", "chd", "m3u"],
-        default_core_file: "parallel_dc_libretro.dylib",
+        default_core_stem: "parallel_dc_libretro",
         core_env_var: "RETROBOX_DREAMCAST_CORE",
         rom_env_var: "RETROBOX_DREAMCAST_ROM",
         fallback_sample_rate: 44100.0,
@@ -349,7 +350,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "n64",
         display_name: "N64",
         extensions: &["n64", "v64", "z64", "u1"],
-        default_core_file: "mupen64plus_next_libretro.dylib",
+        default_core_stem: "mupen64plus_next_libretro",
         core_env_var: "RETROBOX_N64_CORE",
         rom_env_var: "RETROBOX_N64_ROM",
         fallback_sample_rate: 44100.0,
@@ -364,7 +365,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         display_name: "GC",
         // Dolphin 支持 GC 与 Wii；这里只注册 GameCube。`.iso` 与 PSP 冲突，见 profile_for_path 的魔数消歧。
         extensions: &["iso", "gcm", "rvz", "ciso", "wia", "gcz", "wbfs", "tgc", "dol"],
-        default_core_file: "dolphin_libretro.dylib",
+        default_core_stem: "dolphin_libretro",
         core_env_var: "RETROBOX_GC_CORE",
         rom_env_var: "RETROBOX_GC_ROM",
         fallback_sample_rate: 48000.0,
@@ -382,7 +383,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         // PCSX2 无 BIOS 由核心自行拒绝加载；不能置 needs_bios=true——
         // 现有 BIOS 巡检（bios7/bios9）是 melonDS 专用，会误拦 PS2。
         extensions: &["iso"],
-        default_core_file: "pcsx2_libretro.dylib",
+        default_core_stem: "pcsx2_libretro",
         core_env_var: "RETROBOX_PS2_CORE",
         rom_env_var: "RETROBOX_PS2_ROM",
         fallback_sample_rate: 48000.0,
@@ -396,7 +397,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "flash",
         display_name: "FLASH",
         extensions: &["swf"],
-        default_core_file: "ruffle_libretro.dylib",
+        default_core_stem: "ruffle_libretro",
         core_env_var: "RETROBOX_FLASH_CORE",
         rom_env_var: "RETROBOX_FLASH_ROM",
         fallback_sample_rate: 44100.0,
@@ -410,7 +411,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         id: "java",
         display_name: "JAVA",
         extensions: &["jar"],
-        default_core_file: "freej2me_libretro.dylib",
+        default_core_stem: "freej2me_libretro",
         core_env_var: "RETROBOX_JAVA_CORE",
         rom_env_var: "RETROBOX_JAVA_ROM",
         fallback_sample_rate: 44100.0,
@@ -435,6 +436,22 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     // v0.5.44 PS2（.iso 与 PSP/GC 共用，按 BOOT2 消歧）/ Flash（SWF）/ J2ME（jar）
     "swf", "jar",
 ];
+
+pub fn core_filename_for_os(stem: &str, target_os: &str) -> String {
+    let suffix = match target_os {
+        "windows" => ".dll",
+        "macos" | "ios" => ".dylib",
+        _ => ".so",
+    };
+    format!("{stem}{suffix}")
+}
+
+impl PlatformProfile {
+    /// 当前编译目标平台下的完整核心动态库文件名（`.dll` / `.so` / `.dylib`）。
+    pub fn default_core_filename(&self) -> String {
+        core_filename_for_os(self.default_core_stem, std::env::consts::OS)
+    }
+}
 
 pub fn profile_for(platform: &str) -> Option<&'static PlatformProfile> {
     PROFILES.iter().find(|profile| profile.id == platform)
