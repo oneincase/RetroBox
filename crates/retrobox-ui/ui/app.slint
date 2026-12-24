@@ -26,7 +26,7 @@ export component AppWindow inherits Window {
     preferred-height: 720px;
     min-width: 760px;
     min-height: 480px;
-    no-frame: true;
+    no-frame: !root.native-frame;
     resize-border-width: root.maximized || root.full-screen ? 0px : 6px;
     background: transparent;
     icon: @image-url("../assets/retrobox-icon.svg");
@@ -40,6 +40,7 @@ export component AppWindow inherits Window {
     // ── 数据与状态（Rust 绑定契约） ──
     in-out property <string> current-page: "home";
     in-out property <bool> use-mac-traffic-lights: true;
+    in-out property <bool> native-frame: false;
     in-out property <string> app-version: "0.2.0";
     in-out property <bool> is-english: false;
     in-out property <string> update-channel: "stable";
@@ -189,6 +190,7 @@ export component AppWindow inherits Window {
     callback step-volume(int);
     callback cycle-speed();
     callback take-screenshot();
+    callback capture-frame-as-cover();
     callback cycle-disc();
     callback inspect-slots-for(string);
     callback delete-selected-slot();
@@ -1315,6 +1317,7 @@ export component AppWindow inherits Window {
             step-volume(d) => { root.step-volume(d); }
             cycle-speed => { root.cycle-speed(); }
             take-screenshot => { root.take-screenshot(); }
+            capture-frame-as-cover => { root.capture-frame-as-cover(); }
             cycle-disc => { root.cycle-disc(); }
         }
 

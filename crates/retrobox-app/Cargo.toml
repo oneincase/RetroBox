@@ -18,7 +18,7 @@ retrobox-emulator = { path = "../retrobox-emulator" }
 retrobox-save = { path = "../retrobox-save" }
 retrobox-video = { path = "../retrobox-video" }
 retrobox-ui = { path = "../retrobox-ui" }
-slint = "1.13"
+slint = { version = "1.13", features = ["raw-window-handle-06", "unstable-winit-030"] }
 rand = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -38,7 +38,9 @@ tar = "0.4"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

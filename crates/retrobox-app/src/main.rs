@@ -9,6 +9,7 @@ mod prefs;
 mod ui_io;
 mod updater;
 mod view_model;
+mod window_shell;
 
 use cover_cache::*;
 use library_presenter::*;

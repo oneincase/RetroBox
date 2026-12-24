@@ -5,6 +5,7 @@ export component PillButton inherits Rectangle {
     in property <bool> selected: false;
     in property <bool> focused: false;
     in property <bool> accent: false;
+    in property <length> font-size: Theme.font-body;
     callback clicked;
 
     height: 42px;
@@ -23,7 +24,7 @@ export component PillButton inherits Rectangle {
         width: parent.width - 16px; x: 8px; overflow: elide;
         text: root.label;
         color: root.accent || root.selected ? (root.accent ? #FFFFFF : #0A0E18) : Theme.text-primary;
-        font-size: Theme.font-body;
+        font-size: root.font-size;
         font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;

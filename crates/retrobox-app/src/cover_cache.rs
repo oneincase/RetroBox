@@ -140,3 +140,18 @@ pub(crate) fn decode_cover_buffer(
     cache.map.insert(key, buffer.clone());
     Some(buffer)
 }
+
+/// 刷新封面缓存并在后台线程解码缩略图与背景模糊图。
+pub(crate) fn reload_cover_and_backdrop(
+    path: Option<&Path>,
+) -> (
+    Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+) {
+    if let Some(p) = path {
+        invalidate_cover_cache(p);
+    }
+    let pixels = decode_cover_buffer(path);
+    let bg = pixels.as_ref().map(|b| backdrop_cached(path, b));
+    (pixels, bg)
+}

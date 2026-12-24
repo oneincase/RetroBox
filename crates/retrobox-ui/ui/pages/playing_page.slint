@@ -60,6 +60,9 @@ export component PlayingPage inherits Rectangle {
     callback end-window-drag();
 
     property <bool> caption-hovered: false;
+    changed maximized => { root.caption-hovered = false; }
+    changed pause-open => { root.caption-hovered = false; }
+    changed use-mac-traffic-lights => { root.caption-hovered = false; }
     property <bool> active-strip-hover: !root.pause-open && (top-zone.has-hover
         || pause-btn.has-hover
         || mute-btn.has-hover
@@ -234,7 +237,7 @@ export component PlayingPage inherits Rectangle {
                     win-min-p := TouchArea {
                         mouse-cursor: pointer;
                         changed has-hover => { root.caption-hovered = self.has-hover || win-max-p.has-hover || win-cls-p.has-hover; }
-                        clicked => { root.minimize-window(); }
+                        clicked => { root.caption-hovered = false; root.minimize-window(); }
                     }
                 }
                 Rectangle {
@@ -244,7 +247,7 @@ export component PlayingPage inherits Rectangle {
                     win-max-p := TouchArea {
                         mouse-cursor: pointer;
                         changed has-hover => { root.caption-hovered = win-min-p.has-hover || self.has-hover || win-cls-p.has-hover; }
-                        clicked => { if !root.full-screen { root.maximized = !root.maximized; } }
+                        clicked => { root.caption-hovered = false; if !root.full-screen { root.maximized = !root.maximized; } }
                     }
                 }
                 Rectangle {
@@ -254,7 +257,7 @@ export component PlayingPage inherits Rectangle {
                     win-cls-p := TouchArea {
                         mouse-cursor: pointer;
                         changed has-hover => { root.caption-hovered = win-min-p.has-hover || win-max-p.has-hover || self.has-hover; }
-                        clicked => { root.request-app-exit(); }
+                        clicked => { root.caption-hovered = false; root.request-app-exit(); }
                     }
                 }
             }

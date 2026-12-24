@@ -39,6 +39,7 @@ export component DetailPauseOverlay inherits Rectangle {
     callback step-volume(int);
     callback cycle-speed();
     callback take-screenshot();
+    callback capture-frame-as-cover();
     callback cycle-disc();
 
     property <SaveSlotInfo> selected-slot-info: slot < save-slots.length
@@ -100,7 +101,7 @@ export component DetailPauseOverlay inherits Rectangle {
             }
             if pause-open : Text {
                 x: 24px; y: 74px; width: 352px; height: 40px; wrap: word-wrap; font-size: Theme.font-small;
-                color: state-message == "saved" || state-message == "loaded" || state-message == "auto-loaded" ? Theme.status-ok : Theme.status-warn;
+                color: state-message == "saved" || state-message == "loaded" || state-message == "auto-loaded" || state-message == "cover-updated" ? Theme.status-ok : Theme.status-warn;
                 text: !can-save-state && state-message == ""
                     ? UiText.tx(is-english, "Save states are unsupported on this platform", "当前平台不支持即时存档")
                     : state-message == "" && selected-slot-info.exists
@@ -175,10 +176,11 @@ export component DetailPauseOverlay inherits Rectangle {
             if pause-open : VerticalLayout {
                 x: 24px; y: parent.height - 134px; width: 352px; height: 84px; spacing: 8px;
                 HorizontalLayout {
-                    height: 36px; spacing: 8px;
-                    PillButton { horizontal-stretch: 1; height: 36px; label: muted ? UiText.tx(is-english, "Unmute", "取消静音") : UiText.tx(is-english, "Vol ", "音量 ") + volume + "%"; clicked => { root.toggle-mute(); } }
-                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Speed ", "倍速 ") + fast-forward + "×"; clicked => { root.cycle-speed(); } }
-                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Shot", "截图"); clicked => { root.take-screenshot(); } }
+                    height: 36px; spacing: 6px;
+                    PillButton { width: 83px; height: 36px; font-size: Theme.font-small; label: muted ? UiText.tx(is-english, "Unmute", "取消静音") : UiText.tx(is-english, "Vol ", "音量 ") + volume + "%"; clicked => { root.toggle-mute(); } }
+                    PillButton { width: 83px; height: 36px; font-size: Theme.font-small; label: UiText.tx(is-english, "Speed ", "倍速 ") + fast-forward + "×"; clicked => { root.cycle-speed(); } }
+                    PillButton { width: 83px; height: 36px; font-size: Theme.font-small; label: UiText.tx(is-english, "Shot", "截图"); clicked => { root.take-screenshot(); } }
+                    PillButton { width: 83px; height: 36px; font-size: Theme.font-small; label: UiText.tx(is-english, "Set Cover", "设为封面"); clicked => { root.capture-frame-as-cover(); } }
                 }
                 HorizontalLayout {
                     height: 36px; spacing: 8px;

@@ -8,7 +8,8 @@
   - 统一采用 `1024×1024` 矢量 SVG（macOS squircle 比例 + 复古主机屏幕/十字键/四色动作键徽标），Slint `AppWindow.icon` 与 `AboutOverlay` 直接复用
   - macOS 原生桥接 [`crates/retrobox-app/src/macos_shell.m`](../crates/retrobox-app/src/macos_shell.m) 在运行时通过 `[NSApp setApplicationIconImage:]` 设置 Dock / Cmd+Tab 图标；[`build-macos.sh`](../prototype/scripts/build-macos.sh) 调用 `retrobox --export-icon-png` + `sips` + `iconutil` 生成 `RetroBox.icns` 并写入 `Info.plist` (`CFBundleIconFile=RetroBox`)
 - `AppWindow`（[`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint)）：
-  - `no-frame: true`、`background: transparent`、`resize-border-width: root.maximized || root.full-screen ? 0px : 6px`
+  - `no-frame: !root.native-frame`（默认 `false`，支持 `RETROBOX_WINDOW_DECORATED=1` 回退原生边框）、`background: transparent`、`resize-border-width: root.maximized || root.full-screen ? 0px : 6px`
+  - 原生无边框最大化防护（`window_shell.rs`）：Windows 持续剥离 `WS_CAPTION`、按所在显示器工作区限制最大化边界与拦截 `WM_NCCALCSIZE`/`WM_NCACTIVATE`；Linux X11 设置 `_MOTIF_WM_HINTS` 与 `_GTK_HIDE_TITLEBAR_WHEN_MAXIMIZED` 并在状态切换后重申去边框
   - 外壳剪裁圆角：`root.maximized || root.full-screen ? 0px : 14px`，桌面建议尺寸 `1280×720`，最小尺寸 `760×480`；游玩页激活时关闭外壳与内容区 `clip`，避免全屏离屏 FBO 层开销
   - 非游玩页顶栏（`64px`）与游玩页隐藏悬停带（`32px` → 悬停 `44px`）均挂载顶栏 `TouchArea` 拖拽手势（超过 `3px` 触发 `begin-window-drag` / `step-window-drag` / `end-window-drag`，保留 `double-clicked => root.maximized` 双击切换最大化）
   - **右上角已移除最大化与关闭按钮**；改由左上角 [`MacTrafficLights`](../crates/retrobox-ui/ui/components/mac_traffic_lights.slint) 承载 macOS 三大键（关闭触发 `request-app-exit()`、黄色最小化通过 `macos_shell::minimize_window` 补齐 `Miniaturizable` 掩码后 `miniaturize:`、绿色切换 macOS 独占全屏 `root.full-screen`）。非游玩页仅当鼠标悬浮在左上角热区（`x < 104px, y < 54px`）时平滑显现，并将顶栏左端品牌徽标 / 设置返回栏（避让至 `104px` 并保持悬浮稳定不回缩）平滑右移避让；游玩页顶部悬停控制带固定从 `x: 98px` 起排布并与 `MacTrafficLights`（`14..88px`）同带协同显隐、互不抢位
@@ -28,9 +29,9 @@
 |---|---|---|
 | `pages/home_page.slint` | `HomePage` | 最近游玩轮播、主操作区、平台分布横向卡片（含桌面 3/4 列适配与空库引导） |
 | `pages/library_page.slint` | `LibraryPage` | 平台筛选条 + 3 态排序（名称/最近/平台）+ 搜索栏分层不遮挡共存 + 14 行虚拟网格与缺失 BIOS 角标 |
-| `pages/playing_page.slint` | `PlayingPage` | 全屏核心画面、NDS 触控屏、`VirtualPad` 虚拟触控手柄、4 角可选 `PerfHud`、顶部隐藏拖拽与控制带（macOS 左避让三大键；Win/Linux 右上角紧凑三键 + `caption-hovered` 保持） |
+| `pages/playing_page.slint` | `PlayingPage` | 全屏核心画面、NDS 触控屏、`VirtualPad` 虚拟触控手柄、4 角可选 `PerfHud`、顶部隐藏拖拽与控制带（macOS 左避让三大键；Win/Linux 右上角紧凑三键 + `caption-hovered` 并在最大化/暂停/点击后清零防遮挡） |
 | `components/perf_hud.slint` | `PerfHud` | 半透明多色性能监控浮层：实际/插帧双帧率、32 柱实时帧率趋势图、内渲染/超分分辨率、后端/倍速与 CPU 徽章 |
-| `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库）与暂停页（音量/静音、倍速、截图、核心选项入口、多碟切换） |
+| `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库）与暂停页（音量/静音、倍速、截图、当前画面设为封面 `capture-frame-as-cover`、核心选项入口、多碟切换） |
 | `pages/exit_confirm_overlay.slint` | `ExitConfirmOverlay` | 统一应用退出确认弹窗（空闲、扫描/同步进行中、游戏内保存退出、跳过存档退出及存档失败重试） |
 | `pages/core_options_overlay.slint` | `CoreOptionsOverlay` | 动态核心选项双语（简体中文/英文）列表展示、244px 值选框步进切换、重置默认值与键盘/手柄导航 |
 | `pages/about_overlay.slint` | `AboutOverlay` | 版本（动态 `app-version`）、多平台覆盖摘要与第三方 Libretro 核心开源归属 |

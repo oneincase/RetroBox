@@ -1779,4 +1779,146 @@ fn non_macos_frameless_caption_controls_and_playing_strip_work() {
     hover(400.0, 10.0);
     click(1180.0, 22.0);
     assert_eq!(min_clicks.get(), 2);
+
+    // 最大化后移出顶栏，caption-hovered 必须清零且顶部播放条收起，不再遮挡画面
+    ui.window().set_maximized(false);
+    settle();
+    hover(1211.0, 22.0);
+    settle();
+    click(1211.0, 22.0);
+    assert!(ui.window().is_maximized());
+    hover(640.0, 360.0);
+    settle();
+    let buf = ui.window().take_snapshot().unwrap();
+    let top_center = buf.as_slice()[(22 * buf.width() + 640) as usize];
+    assert!(
+        top_center.r == 0 && top_center.g == 0 && top_center.b == 0,
+        "playing top strip remained visible after maximize + pointer leave: {top_center:?}"
+    );
 }
+
+#[test]
+fn pause_overlay_set_cover_button_works() {
+    use slint::platform::PointerEventButton;
+    let ui = window();
+    ui.set_current_page("playing".into());
+    ui.set_current_game_title("Chrono Trigger".into());
+    ui.set_current_game_platform("SNES".into());
+    ui.set_pause_open(true);
+    settle();
+
+    let cover_clicks = Rc::new(std::cell::Cell::new(0));
+    ui.on_capture_frame_as_cover({
+        let weak = ui.as_weak();
+        let c = cover_clicks.clone();
+        move || {
+            c.set(c.get() + 1);
+            weak.unwrap().set_state_message("cover-updated".into());
+        }
+    });
+
+    let position = slint::LogicalPosition::new(1214.0, 604.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    settle();
+    assert_eq!(cover_clicks.get(), 1);
+    assert_eq!(ui.get_state_message(), "cover-updated");
+}
+
+#[test]
+fn capture_frame_as_cover_updates_catalog_and_models() {
+    let root = env::temp_dir().join(format!(
+        "retrobox-pause-cover-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let rom_path = root.join("demo.nes");
+    let mut rom = b"NES\x1a".to_vec();
+    rom.resize(16 + 16 * 1024, 9);
+    std::fs::write(&rom_path, &rom).unwrap();
+    let entry = GameLibrary::entry_from_bytes(&rom_path, &rom).unwrap();
+    let gid = entry.id.clone();
+    let mut catalog = GameLibrary::open(root.join("index.tsv")).unwrap();
+    catalog.upsert_entry(entry);
+    let library = Arc::new(Mutex::new(catalog));
+
+    let ui = window();
+    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let io = ui_io::UiIo::new(&ui, Rc::clone(&rt));
+
+    let item = retrobox_ui::LibraryGame {
+        game_id: gid.clone().into(),
+        title: "Demo".into(),
+        platform: "NES".into(),
+        ..Default::default()
+    };
+    let recent_model = Rc::new(VecModel::from(vec![item.clone()]));
+    let lib_model = Rc::new(VecModel::from(vec![item]));
+    ui.set_recent_games(ModelRc::from(recent_model.clone()));
+    ui.set_library_games(ModelRc::from(lib_model.clone()));
+    GRID_INDEX.replace(std::iter::once((gid.clone(), 0)).collect());
+
+    // 1) 无帧 / 无游戏 ID 时提前返回对应状态码，不触发后台 IO
+    let mut display = graphics::Display::new();
+    display.capture_frame_as_cover(Some(&gid), &io, &library, &ui);
+    assert_eq!(ui.get_state_message(), "no-frame");
+
+    let mut rgba = vec![0u8; 4 * 4 * 4];
+    for px in rgba.chunks_exact_mut(4) {
+        px.copy_from_slice(&[24, 180, 96, 255]);
+    }
+    display.set_test_frame(rgba.clone(), 4, 4);
+    display.capture_frame_as_cover(None, &io, &library, &ui);
+    assert_eq!(ui.get_state_message(), "no-game");
+
+    // 2) 有帧时编码 PNG 写入封面缓存并更新 library_games / recent_games / state-message
+    let res = graphics::Display::encode_and_store_cover(&gid, &rgba, 4, 4, &library);
+    graphics::Display::apply_capture_cover_result(&ui, res);
+
+    assert_eq!(ui.get_state_message(), "cover-updated");
+    assert!(ui.get_fallback_background().size().width > 0);
+    assert!(lib_model.row_data(0).unwrap().cover.size().width > 0);
+    assert!(recent_model.row_data(0).unwrap().cover.size().width > 0);
+    let saved_path = library.lock().unwrap().entries()[0]
+        .cover_path
+        .clone()
+        .expect("saved custom cover path");
+    assert!(saved_path.exists());
+    let decoded = image::open(&saved_path).unwrap().to_rgba8();
+    assert_eq!(decoded.dimensions(), (4, 4));
+    assert_eq!(decoded.get_pixel(0, 0).0, [24, 180, 96, 255]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn window_shell_helpers_clamp_work_area_and_strip_caption_bits() {
+    let ((px, py), (sw, sh)) =
+        window_shell::compute_work_area_minmax((0, 0, 1920, 1032), (0, 0, 1920, 1080));
+    assert_eq!((px, py), (0, 0));
+    assert_eq!((sw, sh), (1920, 1032));
+
+    let ((px2, py2), (sw2, sh2)) = window_shell::compute_work_area_minmax(
+        (1980, 0, 3840, 1080),
+        (1920, 0, 3840, 1080),
+    );
+    assert_eq!((px2, py2), (60, 0));
+    assert_eq!((sw2, sh2), (1860, 1080));
+
+    let style_with_caption = 0x16CF_0000usize;
+    let stripped = window_shell::strip_caption_style_bits(style_with_caption, 0x00C0_0000);
+    assert_eq!(stripped & 0x00C0_0000, 0);
+    assert_ne!(stripped & 0x0004_0000, 0); // WS_THICKFRAME preserved
+
+    assert_eq!(window_shell::motif_frameless_hints_payload(), [2, 0, 0, 0, 0]);
+}
+

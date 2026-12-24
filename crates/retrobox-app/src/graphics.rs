@@ -140,7 +140,7 @@ fn render_surface(
 }
 
 impl Display{
-    fn new()->Self{
+    pub(crate) fn new()->Self{
         let (tx,rx)=graphics::spawn_enhance_worker();
         Self{
             tx,
@@ -178,6 +178,11 @@ impl Display{
     #[cfg(test)]
     pub(crate) fn generation_for_test(&self) -> u64 {
         self.generation
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_frame(&mut self, rgba: Vec<u8>, w: u32, h: u32) {
+        self.last = Some((Arc::new(rgba), w, h));
     }
 
     pub(crate) fn wants_high_refresh_tick(&self) -> bool {
@@ -801,6 +806,17 @@ impl Display{
         self.repaint = true;
     }
 
+    fn current_frame_rgba(&self) -> Option<(Arc<Vec<u8>>, u32, u32)> {
+        self.processed
+            .as_ref()
+            .map(|(data, [w, h], _)| (Arc::clone(data), *w, *h))
+            .or_else(|| {
+                self.last
+                    .as_ref()
+                    .map(|(data, w, h)| (Arc::clone(data), *w, *h))
+            })
+    }
+
     /// 截取当前渲染帧（优先滤镜后，否则源帧）并异步保存到 `<root>/screenshots/`。
     pub(crate) fn save_screenshot(
         &self,
@@ -809,16 +825,7 @@ impl Display{
         io: &UiIo,
         ui: &AppWindow,
     ) {
-        let frame = self
-            .processed
-            .as_ref()
-            .map(|(data, [w, h], _)| (Arc::clone(data), *w, *h))
-            .or_else(|| {
-                self.last
-                    .as_ref()
-                    .map(|(data, w, h)| (Arc::clone(data), *w, *h))
-            });
-        let Some((rgba, w, h)) = frame else {
+        let Some((rgba, w, h)) = self.current_frame_rgba() else {
             ui.set_toast(
                 if ui.get_is_english() {
                     "No frame available for screenshot"
@@ -872,6 +879,125 @@ impl Display{
                 );
             },
         );
+    }
+
+    /// 截取当前渲染帧（优先滤镜后，否则源帧）并异步写入游戏封面缓存。
+    pub(crate) fn capture_frame_as_cover(
+        &self,
+        game_id: Option<&str>,
+        io: &UiIo,
+        library: &Arc<Mutex<GameLibrary>>,
+        ui: &AppWindow,
+    ) {
+        let Some((rgba, w, h)) = self.current_frame_rgba() else {
+            ui.set_state_message("no-frame".into());
+            ui.set_toast(
+                if ui.get_is_english() {
+                    "No frame available to capture"
+                } else {
+                    "当前暂无可截取的画面"
+                }
+                .into(),
+            );
+            return;
+        };
+        let Some(gid) = game_id.filter(|id| !id.is_empty()).map(str::to_owned) else {
+            ui.set_state_message("no-game".into());
+            ui.set_toast(
+                if ui.get_is_english() {
+                    "Open a game first"
+                } else {
+                    "请先打开游戏"
+                }
+                .into(),
+            );
+            return;
+        };
+        let library = Arc::clone(library);
+        io.run(
+            move || Self::encode_and_store_cover(&gid, &rgba, w, h, &library),
+            move |ui, _, res| Self::apply_capture_cover_result(ui, res),
+        );
+    }
+
+    pub(crate) fn encode_and_store_cover(
+        gid: &str,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        library: &Arc<Mutex<GameLibrary>>,
+    ) -> Result<
+        (
+            String,
+            Option<SharedPixelBuffer<Rgba8Pixel>>,
+            Option<SharedPixelBuffer<Rgba8Pixel>>,
+        ),
+        String,
+    > {
+        use image::ImageEncoder;
+        let mut png_bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png_bytes)
+            .write_image(rgba, w, h, image::ExtendedColorType::Rgba8)
+            .map_err(|e| format!("encode:{e}"))?;
+        let cached = library
+            .lock()
+            .unwrap()
+            .set_custom_cover_bytes(gid, "png", &png_bytes)
+            .map_err(|e| format!("io:{e}"))?;
+        let Some(target) = cached else {
+            return Err("no-game".to_owned());
+        };
+        let (pixels, bg) = reload_cover_and_backdrop(Some(&target));
+        Ok((gid.to_owned(), pixels, bg))
+    }
+
+    pub(crate) fn apply_capture_cover_result(
+        ui: &AppWindow,
+        res: Result<
+            (
+                String,
+                Option<SharedPixelBuffer<Rgba8Pixel>>,
+                Option<SharedPixelBuffer<Rgba8Pixel>>,
+            ),
+            String,
+        >,
+    ) {
+        match res {
+            Ok((gid, pixels, bg)) => {
+                apply_cover_update(ui, &gid, pixels, bg);
+                ui.set_state_message("cover-updated".into());
+                ui.set_toast(
+                    if ui.get_is_english() {
+                        "Current frame set as cover"
+                    } else {
+                        "已将当前画面设为封面"
+                    }
+                    .into(),
+                );
+            }
+            Err(err) if err == "no-game" => {
+                ui.set_state_message("no-game".into());
+                ui.set_toast(
+                    if ui.get_is_english() {
+                        "Open a game first"
+                    } else {
+                        "请先打开游戏"
+                    }
+                    .into(),
+                );
+            }
+            Err(_) => {
+                ui.set_state_message("cover-error".into());
+                ui.set_toast(
+                    if ui.get_is_english() {
+                        "Failed to update cover"
+                    } else {
+                        "设置封面失败"
+                    }
+                    .into(),
+                );
+            }
+        }
     }
 }
 

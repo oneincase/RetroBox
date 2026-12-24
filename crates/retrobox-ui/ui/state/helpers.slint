@@ -89,6 +89,9 @@ export global UiText {
             state-message == "exit-error" ? tx(is-english, "Auto save failed. Game paused.", "自动存档失败，游戏已保留") :
             state-message == "core-lost" ? tx(is-english, "Core stopped after a GPU error (e.g. Vulkan device lost). Restart the game.", "核心异常中止（如 Vulkan device lost），请重新启动游戏") :
             state-message == "unsupported" ? tx(is-english, "This core does not support save states", "此核心不支持即时存档") :
+            state-message == "cover-updated" ? tx(is-english, "Current frame set as cover", "已将当前画面设为封面") :
+            state-message == "no-frame" ? tx(is-english, "No frame available to capture", "当前暂无可截取的画面") :
+            state-message == "cover-error" ? tx(is-english, "Failed to update cover", "设置封面失败") :
             state-message == "no-game" ? tx(is-english, "Open a game first", "请先打开游戏") : "";
     }
 }

@@ -1377,6 +1377,25 @@ fn bind_gameplay_actions(
         }
     });
 
+    ui.on_capture_frame_as_cover({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let display = Rc::clone(display);
+        let io = io.clone();
+        let library = Arc::clone(&session.library);
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                let id = runtime.borrow().active_game_id.clone();
+                display.borrow().capture_frame_as_cover(
+                    id.as_deref(),
+                    &io,
+                    &library,
+                    &ui,
+                );
+            }
+        }
+    });
+
     ui.on_cycle_disc({
         let ui_handle = ui.as_weak();
         let runtime = Rc::clone(runtime);
@@ -1623,25 +1642,12 @@ fn bind_gameplay_actions(
                         .unwrap()
                         .set_custom_cover(&gid, Some(&source))
                         .map_err(|e| e.to_string())?;
-                    if let Some(ref p) = cached {
-                        invalidate_cover_cache(p);
-                    }
-                    let pixels = decode_cover_buffer(cached.as_deref());
-                    let bg = pixels.as_ref().map(|b| backdrop_cached(cached.as_deref(), b));
+                    let (pixels, bg) = reload_cover_and_backdrop(cached.as_deref());
                     Ok::<_, String>((gid, pixels, bg))
                 },
                 move |ui, _, res| match res {
                     Ok((gid, pixels, bg)) => {
-                        let cover_img = pixels.map(slint::Image::from_rgba8);
-                        let bg_img = bg.map(slint::Image::from_rgba8);
-                        update_game(ui, &gid, |item| {
-                            if let Some(img) = &cover_img {
-                                item.cover = img.clone();
-                            }
-                            if let Some(b) = &bg_img {
-                                item.backdrop = b.clone();
-                            }
-                        });
+                        apply_cover_update(ui, &gid, pixels, bg);
                         ui.set_toast(
                             if ui.get_is_english() {
                                 "Custom cover updated"
@@ -3072,7 +3078,9 @@ pub(crate) fn run(
             .map(|v| v.trim() == "1")
             .unwrap_or(false);
 
-    ui.set_use_mac_traffic_lights(cfg!(target_os = "macos"));
+    let native_frame = crate::window_shell::use_native_frame();
+    ui.set_use_mac_traffic_lights(cfg!(target_os = "macos") && !native_frame);
+    ui.set_native_frame(native_frame);
     ui.set_app_version(crate::updater::CURRENT_APP_VERSION.into());
     ui.set_update_channel(initial_prefs.update_channel.clone().into());
     ui.set_is_english(initial_prefs.language_en);
@@ -3204,6 +3212,7 @@ pub(crate) fn run(
     );
     bind_library_actions(&ui, &session, &metadata_queue, &prefs, &root);
     bind_gameplay_actions(&ui, &runtime, &display, &io, &root, &session);
+    crate::window_shell::configure_frameless_window(&ui, native_frame);
     bind_window_drag_controls(&ui);
     bind_window_exit_controls(&ui, &runtime, &session);
     bind_software_updater(&ui, &runtime, &root, &prefs);

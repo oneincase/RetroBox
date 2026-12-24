@@ -322,6 +322,18 @@ impl GameLibrary {
         Ok(true)
     }
 
+    fn custom_cover_target(&self, sha: &str, ext: &str) -> io::Result<PathBuf> {
+        let clean_ext = ext.trim().trim_start_matches('.');
+        let ext = if clean_ext.is_empty() { "img" } else { clean_ext };
+        let cache_dir = self
+            .index_path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("cover-cache");
+        fs::create_dir_all(&cache_dir)?;
+        Ok(cache_dir.join(format!("{sha}.custom.{ext}")))
+    }
+
     /// 为单款游戏设置自定义封面（复制到 cover-cache 并持久化），传 None 则清除封面。
     pub fn set_custom_cover(
         &mut self,
@@ -338,14 +350,13 @@ impl GameLibrary {
                     .extension()
                     .and_then(|v| v.to_str())
                     .unwrap_or("img");
-                let cache_dir = self
-                    .index_path
-                    .parent()
-                    .unwrap_or(Path::new("."))
-                    .join("cover-cache");
-                fs::create_dir_all(&cache_dir)?;
-                let target = cache_dir.join(format!("{sha}.custom.{ext}"));
-                fs::copy(source, &target)?;
+                let target = self.custom_cover_target(&sha, ext)?;
+                let tmp = target.with_extension("tmp");
+                fs::copy(source, &tmp)?;
+                if let Err(err) = fs::rename(&tmp, &target) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(err);
+                }
                 Some(target)
             }
             None => None,
@@ -353,6 +364,32 @@ impl GameLibrary {
         self.entries[idx].cover_path = cached.clone();
         self.save()?;
         Ok(cached)
+    }
+
+    /// 将编码好的封面字节流原子写入 cover-cache 并持久化为游戏自定义封面。
+    pub fn set_custom_cover_bytes(
+        &mut self,
+        game_id: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> io::Result<Option<PathBuf>> {
+        let Some(idx) = self.entries.iter().position(|e| e.id == game_id) else {
+            return Ok(None);
+        };
+        let sha = self.entries[idx].sha256.clone();
+        let target = self.custom_cover_target(&sha, ext)?;
+        let tmp = target.with_extension("tmp");
+        if let Err(err) = fs::write(&tmp, bytes) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        if let Err(err) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        self.entries[idx].cover_path = Some(target.clone());
+        self.save()?;
+        Ok(Some(target))
     }
 
     /// 递归收集目录下所有受支持平台的 ROM 路径（纯文件系统遍历，无库状态）。
@@ -940,5 +977,54 @@ mod tests {
         assert_eq!(catalog.entries()[0].title, "保留标题");
         assert!(catalog.entries()[0].favorite);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn set_custom_cover_bytes_writes_and_persists() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        let rom_path = root.join("mario.nes");
+        let mut rom = b"NES\x1a".to_vec();
+        rom.resize(16 + 16 * 1024, 2);
+        fs::write(&rom_path, &rom).unwrap();
+        let entry = GameLibrary::entry_from_bytes(&rom_path, &rom).unwrap();
+        let game_id = entry.id.clone();
+
+        let index = root.join("index.tsv");
+        let mut catalog = GameLibrary::open(&index).unwrap();
+        catalog.upsert_entry(entry);
+
+        let png_v1 = b"\x89PNG\r\n\x1a\ncover-v1";
+        let path1 = catalog
+            .set_custom_cover_bytes(&game_id, ".png", png_v1)
+            .unwrap()
+            .expect("cover path");
+        assert!(path1.to_string_lossy().ends_with(".custom.png"));
+        assert_eq!(fs::read(&path1).unwrap(), png_v1);
+        assert!(!path1.with_extension("tmp").exists());
+
+        let png_v2 = b"\x89PNG\r\n\x1a\ncover-v2";
+        let path2 = catalog
+            .set_custom_cover_bytes(&game_id, "png", png_v2)
+            .unwrap()
+            .expect("overwritten cover path");
+        assert_eq!(path1, path2);
+        assert_eq!(fs::read(&path2).unwrap(), png_v2);
+        assert_eq!(
+            catalog.entries()[0].cover_path.as_deref(),
+            Some(path2.as_path())
+        );
+
+        let missing = catalog
+            .set_custom_cover_bytes("non-existent-id", "png", png_v2)
+            .unwrap();
+        assert!(missing.is_none());
+
+        let reloaded = GameLibrary::open(&index).unwrap();
+        assert_eq!(
+            reloaded.entries()[0].cover_path.as_deref(),
+            Some(path2.as_path())
+        );
+        let _ = fs::remove_dir_all(root);
     }
 }

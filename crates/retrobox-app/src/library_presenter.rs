@@ -463,3 +463,26 @@ pub(crate) fn update_game(ui: &AppWindow, id: &str, update: impl Fn(&mut Library
         ui.set_detail(detail);
     }
 }
+
+pub(crate) fn apply_cover_update(
+    ui: &AppWindow,
+    id: &str,
+    pixels: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    bg: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+) {
+    let cover_img = pixels.map(slint::Image::from_rgba8);
+    let bg_img = bg.map(slint::Image::from_rgba8);
+    update_game(ui, id, |item| {
+        if let Some(img) = &cover_img {
+            item.cover = img.clone();
+        }
+        if let Some(b) = &bg_img {
+            item.backdrop = b.clone();
+        }
+    });
+    if let Some(b) = bg_img {
+        if ui.get_fallback_background().size().width == 0 {
+            ui.set_fallback_background(b);
+        }
+    }
+}

@@ -1,5 +1,23 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 暂停画面设为封面与 Windows / Linux 最大化防原生标题栏遮挡（2026-12-24）
+
+- **暂停界面截取当前游戏画面设为封面（[`catalog.rs`](../crates/retrobox-library/src/catalog.rs) / [`cover_cache.rs`](../crates/retrobox-app/src/cover_cache.rs) / [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) / [`graphics.rs`](../crates/retrobox-app/src/graphics.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) / [`helpers.slint`](../crates/retrobox-ui/ui/state/helpers.slint) / [`pill_button.slint`](../crates/retrobox-ui/ui/components/pill_button.slint)）**：
+  - `GameLibrary` 抽取 `custom_cover_target` 并新增 `set_custom_cover_bytes`（`.tmp` + `rename` 原子落盘为 `cover-cache/<sha256>.custom.<ext>` 并持久化索引，同步复用于 `set_custom_cover`）。
+  - `Display` 抽取 `current_frame_rgba` 并新增 `capture_frame_as_cover`（`encode_and_store_cover` + `apply_capture_cover_result`），经 `UiIo::run` 在后台线程将当前滤镜输出帧或源帧编码为 PNG、更新封面库、刷新 `reload_cover_and_backdrop` 缓存并回投 UI 增量刷新 `library_games`、`recent_games`（含背景模糊）与 `detail`（遵循 UI 线程纪律，不在事件循环做磁盘与图像编码）；缺失帧或未入库游戏返回 `no-frame` / `no-game` 状态码与提示。
+  - `DetailPauseOverlay` 暂停快捷工具栏首行固定 4 键布局（音量/静音、倍速、截图、`设为封面` / `Set Cover`，配套 `PillButton.font-size` 可调与 `UiText.state-label` 的 `cover-updated` / `no-frame` / `cover-error` 双语状态反馈；由于 `toast` 在暂停与详情浮层打开期间隐藏，状态结果直接在暂停面板绿色高亮展示）。
+- **Windows / Linux 最大化无边框外壳防护与悬停条收起修复（[`window_shell.rs`](../crates/retrobox-app/src/window_shell.rs) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`retrobox-app/Cargo.toml`](../crates/retrobox-app/Cargo.toml)）**：
+  - 根因定位：`winit 0.30` 在 Windows 无边框模式仍向 `GWL_STYLE` 注入 `WS_CAPTION` 且在 `WM_NCACTIVATE` 转发 `DefWindowProc`，最大化时触发系统/Wine 重绘原生标题栏并遮挡顶部 UI；Linux X11/桌面管理器缺乏 `_GTK_HIDE_TITLEBAR_WHEN_MAXIMIZED` 声明且最大化切换时可能重加装饰；`PlayingPage` 在最大化改变按钮位置后未重置 `caption-hovered` 导致顶部控制带粘滞显现。
+  - 新增 [`window_shell.rs`](../crates/retrobox-app/src/window_shell.rs)（基于 Slint `unstable-winit-030` + `raw-window-handle-06` 接入原生句柄，提供 `RETROBOX_WINDOW_DECORATED=1` 回退开关配合 `AppWindow.native-frame`）：
+    - Windows 安装 Win32 子类（`SetWindowSubclass`）：在 `WM_STYLECHANGING(GWL_STYLE)` 与初始阶段持续剥离 `WS_CAPTION`，在 `WM_GETMINMAXINFO` 按所在显示器 `MONITORINFO.rcWork` 对齐 `ptMaxPosition`/`ptMaxSize`（不遮挡任务栏），在 `WM_NCCALCSIZE`（最大化贴合 `rcWork` 返回 `0`）以及 `WM_NCACTIVATE`（返回 `1`）/ `WM_NCPAINT`（返回 `0`）消除非客户区标题栏绘制。
+    - Linux 在窗口创建及每次最大化状态切换后重申 `set_decorations(false)`，并通过动态加载 `libX11.so.6` 写入 `_MOTIF_WM_HINTS`（`[2, 0, 0, 0, 0]`）与 `_GTK_HIDE_TITLEBAR_WHEN_MAXIMIZED = 1`。
+  - `PlayingPage` 在 `maximized` / `pause-open` / `use-mac-traffic-lights` 变更及右上方三键点击时清零 `caption-hovered`，避免最大化后指针移出或窗口缩放导致顶部播放控制条滞留遮挡画面。
+- **验证**：
+  - `python3 prototype/scripts/check-docs.py`：23 份 Markdown 0 断链。
+  - macOS 原生：新增单测 `set_custom_cover_bytes_writes_and_persists`、`pause_overlay_set_cover_button_works`、`capture_frame_as_cover_updates_catalog_and_models`、`window_shell_helpers_clamp_work_area_and_strip_caption_bits` 及增强的 `non_macos_frameless_caption_controls_and_playing_strip_work`；`CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets`（0 警告 0 错误）与 `CARGO_INCREMENTAL=0 cargo test --locked --workspace` 全量通过：**194 通过 / 0 失败 / 39 忽略**。
+  - Windows `x86_64-pc-windows-msvc` 交叉编译链接（`cargo xwin check --locked --workspace --all-targets` + `cargo xwin build --locked -p retrobox-app --all-targets --xwin-sdk-version 10.0.22621`，`RUSTFLAGS="-D warnings"`）：0 警告、0 错误通过（临时 `target/x86_64-pc-windows-msvc` 于验证后清理以释放磁盘空间）。
+  - Linux `x86_64-unknown-linux-gnu`（Docker `retrobox-linux-verify:ubuntu2404-amd64` + `RUSTFLAGS="-D warnings"`）：`cargo check --locked --workspace --all-targets` 0 警告 0 错误；`cargo test --locked -p retrobox-library -p retrobox-app` 通过（`retrobox-library` **27/27**、`retrobox-app` 库 **4/4**、`retrobox` 二进制 **36/36**、集成默认用例 **4/4**，合计 **71 通过 / 0 失败 / 35 忽略**）。
+
 ## v0.2 开源化 README、26 平台核心 ABI 探针与三端全核心 CI 流水线（2026-12-24）
 
 - **正式开源 `README.md` 与版本控制边界收口（[`README.md`](../README.md) / [`.gitignore`](../.gitignore)）**：
@@ -10,7 +28,7 @@
   - 在 `app_context.rs::bundled_bios_source_with` 增加 Windows 同目录 `bios/` 探测分支；修正 `freej2me-hide-dock.patch` 上下文行，使其在带/不带 `freej2me-macos.patch` 时均能无冲突应用，并校正 `#else` 分支日志参数索引。
 - **三端全 24 核心 CI 构建与发布脚本打通（[`build-cores-macos.sh`](../prototype/scripts/build-cores-macos.sh) / [`build-macos.sh`](../prototype/scripts/build-macos.sh) / [`build-cores-windows.ps1`](../prototype/scripts/build-cores-windows.ps1) / [`build-cores-linux.sh`](../prototype/scripts/build-cores-linux.sh) / [`ci.yml`](../.github/workflows/ci.yml) / [`release.yml`](../.github/workflows/release.yml)）**：
   - 新增 [`build-cores-macos.sh`](../prototype/scripts/build-cores-macos.sh) 汇编 21 枚 `apple/osx/arm64` buildbot 核心（ad-hoc 签名）、源码补丁构建 FBNeo / Ruffle（清除 `RUSTFLAGS` + Mach-O LINKEDIT 对齐）/ FreeJ2ME（`.dylib` + `freej2me-lr.jar`）、`PPSSPP/assets`、Homebrew `libMoltenVK.dylib` 与 Temurin `jlink` 精简 JRE；[`build-macos.sh`](../prototype/scripts/build-macos.sh) 同步打包 `jre/`、`freej2me-lr.jar` 与 `PPSSPP/assets`。
-  - 修正 Windows / Linux 脚本：将 `citra` 与 `fbneo` 补入 Windows 列表并剔除不存在于 buildbot 的 `freej2me` 项，在两套脚本补齐 `freej2me` 原生桥+`freej2me-lr.jar` 构建、`PPSSPP/assets` 拉取、清理 Ruffle 编译期 `RUSTFLAGS` 并放行 Windows `System32` 系统依赖；更新 [`ci.yml`](../.github/workflows/ci.yml) 与 [`release.yml`](../.github/workflows/release.yml) 为三端全核心构建 + 全单测 + `all_bundled_cores_pass_abi_and_loader_probe` + 严格打包（无跳过缺失核心）+ Linux `Xvfb` 冒烟。
+  - 修正 Windows / Linux 脚本：将 `citra` 与 `fbneo` 补入 Windows 列表并剔除不存在于 buildbot 的 `freej2me` 项，将核心输出目录对齐 `cores.rs` 的 `platforms/windows-x86_64/` 与 `platforms/linux-x86_64/`，为 `freej2me` 补齐 `CC="gcc -std=gnu17"`（兼容 MinGW GCC 15 C23 严格原型）+ `freej2me-lr.jar`、`PPSSPP/assets` 拉取、清理 Ruffle 编译期 `RUSTFLAGS`、`build-windows.ps1` 免命令行转义 `.rc` 生成并放行 Windows `System32` 系统依赖；更新 [`ci.yml`](../.github/workflows/ci.yml) 与 [`release.yml`](../.github/workflows/release.yml) 为三端全核心构建 + 全单测 + `all_bundled_cores_pass_abi_and_loader_probe` + 严格打包（无跳过缺失核心）+ Linux `Xvfb` 冒烟。
 
 ## v0.2 Linux x86_64 本机 Docker + Xvfb 实机验证与脚本/测试修复（2026-12-24）
 
