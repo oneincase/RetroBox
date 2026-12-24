@@ -12,7 +12,7 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Workspace = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
 $Stage     = Join-Path $Workspace "target\win-dist"
-$CoreSrc   = Join-Path $Workspace "platforms\windows"
+$CoreSrc   = Join-Path $Workspace "platforms\windows-x86_64"
 $FreeBios  = Join-Path $Workspace "platforms\macos\freebios"
 
 Push-Location $Workspace
@@ -33,10 +33,14 @@ try {
     }
 
     $RcFile = Join-Path $Workspace "platforms\windows\retrobox.rc"
+    $GenRcFile = Join-Path $Workspace "target\retrobox-gen.rc"
     $ResFile = Join-Path $Workspace "target\retrobox.res"
     $RcExe = (Get-Command rc.exe -ErrorAction SilentlyContinue).Source
     if ($RcExe -and (Test-Path $RcFile) -and (Test-Path $IconIco)) {
-        & $RcExe /nologo /D "RETROBOX_ICON_PATH=\`"$($IconIco.Replace('\','\\'))\`"" /fo $ResFile $RcFile
+        $icoEscaped = $IconIco.Replace('\', '\\')
+        $rcEscaped = $RcFile.Replace('\', '\\')
+        Set-Content -Path $GenRcFile -Value "1 ICON `"$icoEscaped`"`r`n#include `"$rcEscaped`"" -Encoding Ascii
+        & $RcExe /nologo /fo $ResFile $GenRcFile
         if ($LASTEXITCODE -eq 0) {
             $env:RETROBOX_WIN_RES_PATH = $ResFile
             cargo build --release -p retrobox-app --bin retrobox

@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$WORKSPACE/target}"
 APPDIR="$TARGET_DIR/RetroBox.AppDir"
-CORES_SRC="$WORKSPACE/platforms/linux"
+CORES_SRC="$WORKSPACE/platforms/linux-x86_64"
 FREEBIOS="$WORKSPACE/platforms/macos/freebios"
 ALLOW_PARTIAL_CORES="${ALLOW_PARTIAL_CORES:-0}"
 

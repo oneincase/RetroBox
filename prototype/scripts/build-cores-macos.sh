@@ -109,7 +109,7 @@ if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
   apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-macos.patch"
   apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-jdk9-compat.patch"
   apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-hide-dock.patch"
-  make -C "$j2me_dir/src/libretro" platform=osx NOUNIVERSAL=1 CC="clang -arch arm64" CXX="clang++ -arch arm64" -j"$JOBS"
+  make -C "$j2me_dir/src/libretro" platform=osx NOUNIVERSAL=1 CC="clang -std=gnu17 -arch arm64" CXX="clang++ -arch arm64" -j"$JOBS"
   cp -f "$j2me_dir/src/libretro/freej2me_libretro.dylib" "$OUT_DIR/"
   codesign -f -s - "$OUT_DIR/freej2me_libretro.dylib" >/dev/null 2>&1 || true
   if command -v ant >/dev/null 2>&1; then

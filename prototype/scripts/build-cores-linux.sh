@@ -7,7 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SRC_ROOT="$WORKSPACE/cores-src"
-OUT_DIR="$WORKSPACE/platforms/linux"
+OUT_DIR="$WORKSPACE/platforms/linux-x86_64"
 JRE_OUT="$OUT_DIR/jre"
 
 FILTER="${1:-all}"
@@ -96,7 +96,7 @@ if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
   fi
   apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-jdk9-compat.patch"
   apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-hide-dock.patch"
-  make -C "$j2me_dir/src/libretro" -j"$(nproc)"
+  make -C "$j2me_dir/src/libretro" CC="gcc -std=gnu17" -j"$(nproc)"
   cp -f "$j2me_dir/src/libretro/freej2me_libretro.so" "$OUT_DIR/"
   if command -v ant >/dev/null 2>&1; then
     (cd "$j2me_dir" && ant)

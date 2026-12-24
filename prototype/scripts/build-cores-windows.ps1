@@ -15,7 +15,7 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Workspace = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
 $SrcRoot   = Join-Path $Workspace "cores-src"
-$OutDir    = Join-Path $Workspace "platforms\windows"
+$OutDir    = Join-Path $Workspace "platforms\windows-x86_64"
 $JreOut    = Join-Path $OutDir "jre"
 
 New-Item -ItemType Directory -Force -Path $SrcRoot, $OutDir | Out-Null
@@ -118,7 +118,8 @@ if ($Filter -eq "all" -or $Filter -eq "freej2me") {
     if (-not $mingwMake) {
         throw "mingw32-make.exe not found; install MSYS2/MinGW64 to compile freej2me_libretro.dll"
     }
-    & $mingwMake -C (Join-Path $j2meDir "src\libretro") "platform=win" "CC=gcc" "CXX=g++"
+    # GCC 15 defaults to gnu23 where empty `bool isRunning();` rejects arguments.
+    & $mingwMake -C (Join-Path $j2meDir "src\libretro") "platform=win" "CC=gcc -std=gnu17" "CXX=g++"
     if ($LASTEXITCODE -ne 0) { throw "freej2me native DLL build failed with $LASTEXITCODE" }
     Copy-Item -Force (Join-Path $j2meDir "src\libretro\freej2me_libretro.dll") (Join-Path $OutDir "freej2me_libretro.dll")
 
