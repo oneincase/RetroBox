@@ -1,5 +1,20 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 M2.5 桌面三端软件内版本更新引擎、Ed25519 验签与事务回滚（`OPS-002`，2026-12-24）
+
+- **签名清单、断点续传与事务性回滚核心（[`updater.rs`](../crates/retrobox-app/src/updater.rs) / [`retrobox-app/Cargo.toml`](../crates/retrobox-app/Cargo.toml)）**：
+  - 实现 [`ReleaseManifest`](../crates/retrobox-app/src/updater.rs) (`release-v1.json`, `schema = 1`) 解析与 `ring::signature::ED25519` 规范序列化验签（`canonical_signing_bytes` 剔除 `signature_ed25519` 并严格检验 32 字节非全零公钥与 `semver` 升级比较）；默认指向 GitHub Releases（`stable`: `releases/latest/download/release-v1.json`；`beta`: `releases/download/beta-latest/release-v1.json`），支持 `RETROBOX_UPDATE_MANIFEST_URL`、`RETROBOX_UPDATE_REPO`、`AppPrefs::update_mirror_url` HTTPS 镜像，禁止非 HTTPS 外部降级 URL。
+  - 实现 `download_and_verify_artifact`（HTTP `Range` 分块断点续传至 `<data_dir>/updates/<version>/download.part`，支持节流进度回调与精确体积 + `SHA-256` 校验，校验失败清理残片）；支持按安装形态自动选择 `macos-{arch}-app-zip`、`windows-x86_64-{installer,portable}`、`linux-x86_64-{appimage,tar}` 工件。
+  - 实现 `apply_tree_with_rollback`、`apply_single_file_with_rollback`、`apply_staged_package` 与 `spawn_relaunch_or_helper`（macOS `.app` 备份替换 + `open -n` 重启；Linux `AppImage` 原子替换 / tarball 保留 `data/` 替换；Windows NSIS 安装器或隐藏 `cmd` 助手保留 `data/` 与 `portable.txt`），失败自动将 `.rollback` 还原并保留用户 ROM/存档/配置。
+- **异步 UI 绑定、游戏会话保护与偏好持久化（[`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`prefs.rs`](../crates/retrobox-app/src/prefs.rs) / [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`about_overlay.slint`](../crates/retrobox-ui/ui/pages/about_overlay.slint)）**：
+  - `AppPrefs` 新增 `update_channel`（`stable` / `beta`）与 `update_mirror_url`；`SettingsPage`「常规与音频」尾部新增 `ui-index = 7`（更新通道 ←/→ 切换）与 `ui-index = 8`（检查更新 / 下载进度百分比 / 验签就绪安装重启），保留既有 `0..6` 焦点索引；`AboutOverlay` 标题动态展示 `v{app-version}`。
+  - 网络检查、分块下载、SHA-256 与解包替换全部在后台线程完成并经 `upgrade_in_event_loop` 增量回写 UI；若当前仍有核心在运行，点击安装重启会自动保护性提示先退出当前游戏而不强杀内核。
+- **验证**：
+  - `python3 prototype/scripts/check-docs.py`：22 份 Markdown 0 断链。
+  - `cargo check -p retrobox-ui --target x86_64-pc-windows-msvc`：通过（0 错误、0 警告）。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh`：**188 通过 / 0 失败 / 38 忽略**（新增 `signed_manifest_check_resumable_download_and_rollback_preserve_user_data`、`portable_and_linux_appimage_rollback_and_version_detection`，并在 `p3_settings_key_capture_and_preferences_wiring` 与 `roundtrip_atomic_save_and_load_preserves_fields_without_secrets` 覆盖更新通道/进度 UI 与偏好持久化；本地真实 `TcpListener` 覆盖 `Ed25519` 验签、篡改拦截、`HTTP 206` 断点续传与故障注入回滚零丢存档），`RetroBox.app` 打包与 `plutil` 校验通过。
+
 ## v0.2 M2.3 跨平台 GL（CGL/WGL/EGL）、Vulkan 多卡选卡与桌面画质增强宿主（2026-12-24）
 
 - **跨平台无头 OpenGL 前端拆分与动态符号分发（[`gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs) / [`macos.rs`](../crates/retrobox-video/src/gl_frontend/macos.rs) / [`windows.rs`](../crates/retrobox-video/src/gl_frontend/windows.rs) / [`linux.rs`](../crates/retrobox-video/src/gl_frontend/linux.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs)）**：

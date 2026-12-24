@@ -1139,6 +1139,45 @@ fn p3_settings_key_capture_and_preferences_wiring() {
     ui.invoke_ui_action("right".into());
     assert_eq!(*vol_steps.borrow(), vec![-10, 10]);
 
+    // 更新通道切换（←/→）与软件更新动作触发（ui-index 7..8，不破坏既有 0..6 索引）
+    let upd_channel_steps = Rc::new(RefCell::new(Vec::new()));
+    let upd_triggers = Rc::new(std::cell::Cell::new(0));
+    ui.on_cycle_update_channel({
+        let steps = upd_channel_steps.clone();
+        let weak = ui.as_weak();
+        move |d| {
+            steps.borrow_mut().push(d);
+            let ui = weak.unwrap();
+            let next = if ui.get_update_channel() == "beta" {
+                "stable"
+            } else {
+                "beta"
+            };
+            ui.set_update_channel(next.into());
+        }
+    });
+    ui.on_check_or_apply_update({
+        let weak = ui.as_weak();
+        let triggers = upd_triggers.clone();
+        move || {
+            triggers.set(triggers.get() + 1);
+            let ui = weak.unwrap();
+            ui.set_update_state("downloading".into());
+            ui.set_update_progress(64);
+            ui.set_update_latest_version("0.2.5".into());
+        }
+    });
+    ui.set_ui_index(7);
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("left".into());
+    assert_eq!(*upd_channel_steps.borrow(), vec![1, -1]);
+    ui.set_ui_index(8);
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert_eq!(upd_triggers.get(), 1);
+    assert_eq!(ui.get_update_state(), "downloading");
+    assert_eq!(ui.get_update_progress(), 64);
+
     // 手柄与按键：按键提示风格切换 + 改键捕获拦截下一个按键
     ui.set_settings_category(5);
     ui.set_ui_zone(2);

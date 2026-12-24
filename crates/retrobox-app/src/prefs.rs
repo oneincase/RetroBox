@@ -48,6 +48,16 @@ fn default_deadzone() -> u32 {
 fn default_touch_opacity() -> u32 {
     75
 }
+fn default_update_channel() -> String {
+    "stable".into()
+}
+pub(crate) fn normalize_update_channel(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("beta") {
+        "beta"
+    } else {
+        "stable"
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -79,6 +89,10 @@ pub(crate) struct AppPrefs {
     pub(crate) touch_controls: bool,
     #[serde(default = "default_touch_opacity")]
     pub(crate) touch_opacity: u32,
+    #[serde(default = "default_update_channel")]
+    pub(crate) update_channel: String,
+    #[serde(default)]
+    pub(crate) update_mirror_url: String,
     pub(crate) custom_keys: BTreeMap<String, String>,
 }
 
@@ -104,6 +118,8 @@ impl Default for AppPrefs {
             rumble_enabled: true,
             touch_controls: false,
             touch_opacity: default_touch_opacity(),
+            update_channel: default_update_channel(),
+            update_mirror_url: String::new(),
             custom_keys: BTreeMap::new(),
         }
     }
@@ -141,6 +157,7 @@ impl AppPrefs {
             prefs.key_prompt_style = default_prompt_style();
         }
         prefs.perf_position = normalize_perf_position(&prefs.perf_position).to_owned();
+        prefs.update_channel = normalize_update_channel(&prefs.update_channel).to_owned();
         prefs
     }
 
@@ -302,6 +319,8 @@ mod tests {
             analog_deadzone: 25,
             touch_controls: true,
             touch_opacity: 60,
+            update_channel: "beta".into(),
+            update_mirror_url: "https://mirror.example.com/release-v1.json".into(),
             ..Default::default()
         };
         prefs.custom_keys.insert("up".into(), "w".into());

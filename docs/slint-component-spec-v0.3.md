@@ -33,8 +33,8 @@
 | `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库）与暂停页（音量/静音、倍速、截图、核心选项入口、多碟切换） |
 | `pages/exit_confirm_overlay.slint` | `ExitConfirmOverlay` | 统一应用退出确认弹窗（空闲、扫描/同步进行中、游戏内保存退出、跳过存档退出及存档失败重试） |
 | `pages/core_options_overlay.slint` | `CoreOptionsOverlay` | 动态核心选项双语（简体中文/英文）列表展示、244px 值选框步进切换、重置默认值与键盘/手柄导航 |
-| `pages/about_overlay.slint` | `AboutOverlay` | 版本、多平台覆盖摘要与第三方 Libretro 核心开源归属 |
-| `pages/settings_page.slint` | `SettingsPage` | 7 大分类完整设置（常规与音频含监控 4 角定位、库与封面/记忆目录、WebDAV 云同步与备份恢复、局域网配对与密钥安全、全平台 BIOS 巡检与筛选、手柄/触控与交互式映射、画面预设与一键重置） |
+| `pages/about_overlay.slint` | `AboutOverlay` | 版本（动态 `app-version`）、多平台覆盖摘要与第三方 Libretro 核心开源归属 |
+| `pages/settings_page.slint` | `SettingsPage` | 7 大分类完整设置（常规与音频含监控 4 角定位、更新通道 `Stable/Beta` 与版本检查/下载进度/安装重启、库与封面/记忆目录、WebDAV 云同步与备份恢复、局域网配对与密钥安全、全平台 BIOS 巡检与筛选、手柄/触控与交互式映射、画面预设与一键重置） |
 | `components/controller_mapper.slint` | `ControllerMapper` | 高级感硬件交互映射器：Pro 手柄人体工学蓝图（16 可点热区、摇杆死区实时可视化环）与 65% 机械键盘键帽视图（点按动作与键帽直绑、自动冲突互换）、双列调校卡 |
 | `components/mac_traffic_lights.slint` | `MacTrafficLights` | macOS 左上角三大键（关闭/最小化/独占全屏），仅左上角悬浮时显现 |
 | `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（5 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可） |

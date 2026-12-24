@@ -57,12 +57,18 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> pairing-host;
     in-out property <string> pairing-pin;
 
-    // 常规 / 音频
+    // 常规 / 音频 / 软件更新
+    in property <string> app-version: "0.2.0";
     in property <bool> perf-enabled;
     in property <string> perf-position: "top-right";
     in property <bool> reduce-motion: false;
     in property <int> audio-volume: 100;
     in property <bool> audio-muted: false;
+    in property <string> update-channel: "stable";
+    in property <string> update-state: "idle";
+    in property <string> update-status-text: "";
+    in property <int> update-progress: 0;
+    in property <string> update-latest-version: "";
 
     // 库与封面元数据
     in property <string> library-status;
@@ -122,6 +128,8 @@ export component SettingsPage inherits Rectangle {
     callback step-volume(int);
     callback toggle-mute();
     callback open-about();
+    callback cycle-update-channel(int);
+    callback check-or-apply-update();
     callback scan-library();
     callback choose-rom();
     callback cycle-cover-mode(int);
@@ -221,7 +229,7 @@ export component SettingsPage inherits Rectangle {
                 title: UiText.tx(is-english, "General & Audio", "常规与音频");
                 Flickable {
                     x: 20px; y: 66px; width: parent.width - 40px; height: parent.height - 80px;
-                    content-width: self.width; content-height: Math.max(self.height, 7 * 78px);
+                    content-width: self.width; content-height: Math.max(self.height, 9 * 78px);
                     VerticalLayout {
                         width: parent.width; spacing: 8px; alignment: start;
                         InlineSettingsRow {
@@ -281,10 +289,45 @@ export component SettingsPage inherits Rectangle {
                         }
                         InlineSettingsRow {
                             label: UiText.tx(is-english, "About & Open-Source Licenses", "关于与第三方开源许可");
-                            detail: "RetroBox · GPL-3.0 · Libretro Cores & Attribution";
+                            detail: "RetroBox v" + app-version + " · GPL-3.0 · Libretro Cores & Attribution";
                             action-label: UiText.tx(is-english, "View", "查看");
                             focused: ui-zone == 2 && ui-index == 6;
                             clicked => { root.open-about(); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Update channel", "更新通道");
+                            detail: update-channel == "beta"
+                                ? UiText.tx(is-english, "GitHub Releases Beta · Pre-release builds (← →)", "GitHub Releases Beta · 测试版提前体验通道（← →）")
+                                : UiText.tx(is-english, "GitHub Releases Stable · Verified desktop releases (← →)", "GitHub Releases Stable · 稳定正式版通道（← →）");
+                            status-text: update-channel == "beta" ? "Beta" : UiText.tx(is-english, "Stable", "正式版");
+                            status-color: update-channel == "beta" ? Theme.status-warn : Theme.status-info;
+                            action-label: UiText.tx(is-english, "‹ Channel ›", "‹ 切换 ›");
+                            focused: ui-zone == 2 && ui-index == 7;
+                            clicked => { root.cycle-update-channel(1); }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Software update", "软件版本更新");
+                            detail: update-status-text != "" ? update-status-text
+                                : UiText.tx(is-english, "Current v" + app-version + " · Signed Ed25519 + SHA-256 package check", "当前版本 v" + app-version + " · Ed25519 验签 + SHA-256 校验安装");
+                            status-text: update-state == "checking" ? UiText.tx(is-english, "Checking...", "检查中...")
+                                : update-state == "available" ? "v" + update-latest-version
+                                : update-state == "downloading" ? update-progress + "%"
+                                : update-state == "ready" ? UiText.tx(is-english, "Ready", "已就绪")
+                                : update-state == "up-to-date" ? UiText.tx(is-english, "Latest", "最新版")
+                                : update-state == "error" ? UiText.tx(is-english, "Error", "失败")
+                                : "v" + app-version;
+                            status-color: update-state == "ready" ? Theme.status-ok
+                                : update-state == "error" ? Theme.status-danger
+                                : (update-state == "available" || update-state == "downloading") ? Theme.status-warn
+                                : Theme.text-tertiary;
+                            action-label: update-state == "available" ? UiText.tx(is-english, "Download", "下载更新")
+                                : update-state == "downloading" ? UiText.tx(is-english, "Wait...", "下载中")
+                                : update-state == "ready" ? UiText.tx(is-english, "Install", "安装重启")
+                                : update-state == "checking" ? UiText.tx(is-english, "...", "检查中")
+                                : UiText.tx(is-english, "Check", "检查更新");
+                            focused: ui-zone == 2 && ui-index == 8;
+                            accent: update-state == "available" || update-state == "ready";
+                            clicked => { root.check-or-apply-update(); }
                         }
                     }
                 }

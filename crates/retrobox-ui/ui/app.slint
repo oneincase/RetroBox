@@ -39,7 +39,13 @@ export component AppWindow inherits Window {
 
     // ── 数据与状态（Rust 绑定契约） ──
     in-out property <string> current-page: "home";
+    in-out property <string> app-version: "0.2.0";
     in-out property <bool> is-english: false;
+    in-out property <string> update-channel: "stable";
+    in-out property <string> update-state: "idle";
+    in-out property <string> update-status-text: "";
+    in-out property <int> update-progress: 0;
+    in-out property <string> update-latest-version: "";
     in-out property <bool> perf-enabled: false;
     in-out property <string> perf-position: "top-right";
     in property <string> perf-text: "";
@@ -218,6 +224,8 @@ export component AppWindow inherits Window {
     callback start-key-capture(string);
     callback capture-key(string);
     callback reset-all-display();
+    callback cycle-update-channel(int);
+    callback check-or-apply-update();
 
     // ── 窗口退出确认状态 ──
     in-out property <bool> app-exit-confirm-open: false;
@@ -418,7 +426,7 @@ export component AppWindow inherits Window {
         return 0;
     }
     pure function detail-focus-count() -> int {
-        if (settings-category == 0) { return 7; }
+        if (settings-category == 0) { return 9; }
         if (settings-category == 1) { return 5 + rom-folders.length; }
         if (settings-category == 2) { return 4 + sync-backups.length; }
         if (settings-category == 3) { return manual-open ? 7 : 4; }
@@ -617,7 +625,7 @@ export component AppWindow inherits Window {
             if action == "back" && settings-category == 3 && manual-open { manual-open = false; ui-index = 1; focus-home(); return; }
             if action == "secondary" && ui-zone == 1 { settings-secondary(0); return; }
             if action == "back" || (action == "left" && ui-zone == 2 && (settings-category != 3 || ui-index <= 1)
-                && !(settings-category == 0 && (ui-index == 2 || ui-index == 4))
+                && !(settings-category == 0 && (ui-index == 2 || ui-index == 4 || ui-index == 7))
                 && !(settings-category == 1 && ui-index == 2)
                 && !(settings-category == 4 && ui-index == 2)
                 && !(settings-category == 5 && (ui-index == 1 || ui-index == 2 || ui-index == 5))) {
@@ -627,6 +635,7 @@ export component AppWindow inherits Window {
                 let d = action == "left" ? -1 : 1;
                 if settings-category == 0 && ui-index == 2 { cycle-perf-position(d); return; }
                 if settings-category == 0 && ui-index == 4 { step-volume(d * 10); return; }
+                if settings-category == 0 && ui-index == 7 { cycle-update-channel(d); return; }
                 if settings-category == 1 && ui-index == 2 { cycle-cover-mode(d); return; }
                 if settings-category == 4 && ui-index == 2 { cycle-bios-filter(d); return; }
                 if settings-category == 5 && ui-index == 1 { cycle-prompt-style(d); return; }
@@ -774,6 +783,8 @@ export component AppWindow inherits Window {
             else if index == 4 { step-volume(10); }
             else if index == 5 { toggle-mute(); }
             else if index == 6 { about-open = true; }
+            else if index == 7 { cycle-update-channel(1); }
+            else if index == 8 { check-or-apply-update(); }
         } else if settings-category == 1 {
             if index == 0 { scan-library(); }
             else if index == 1 { choose-rom(); }
@@ -1117,6 +1128,10 @@ export component AppWindow inherits Window {
                 pairing-host <=> root.pairing-host; pairing-pin <=> root.pairing-pin;
                 pairing-focus-request <=> root.pairing-focus-request;
                 perf-enabled: root.perf-enabled; perf-position: root.perf-position; reduce-motion: root.reduce-motion;
+                app-version: root.app-version;
+                update-channel: root.update-channel; update-state: root.update-state;
+                update-status-text: root.update-status-text; update-progress: root.update-progress;
+                update-latest-version: root.update-latest-version;
                 audio-volume: root.audio-volume; audio-muted: root.audio-muted;
                 library-status: root.library-status; cover-mode: root.cover-mode;
                 metadata-url <=> root.metadata-url; metadata-token <=> root.metadata-token;
@@ -1146,6 +1161,8 @@ export component AppWindow inherits Window {
                 step-volume(d) => { root.step-volume(d); }
                 toggle-mute => { root.toggle-mute(); }
                 open-about => { root.about-open = true; }
+                cycle-update-channel(d) => { root.cycle-update-channel(d); }
+                check-or-apply-update => { root.check-or-apply-update(); }
                 scan-library => { root.scan-library(); }
                 choose-rom => { root.choose-rom(); }
                 cycle-cover-mode(d) => { root.cycle-cover-mode(d); }
@@ -1301,6 +1318,7 @@ export component AppWindow inherits Window {
         AboutOverlay {
             width: parent.width; height: parent.height;
             is-english: root.is-english;
+            app-version: root.app-version;
             open <=> root.about-open;
             close => { root.about-open = false; }
         }

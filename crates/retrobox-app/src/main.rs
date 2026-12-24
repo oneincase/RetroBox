@@ -7,6 +7,7 @@ mod library_presenter;
 mod macos_shell;
 mod prefs;
 mod ui_io;
+mod updater;
 mod view_model;
 
 use cover_cache::*;

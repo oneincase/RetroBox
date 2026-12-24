@@ -5,6 +5,7 @@ import { UiText } from "../state/helpers.slint";
 
 export component AboutOverlay inherits Rectangle {
     in property <bool> is-english;
+    in property <string> app-version: "0.2.0";
     in-out property <bool> open;
     in-out property <length> scroll-y: 0px;
 
@@ -27,7 +28,7 @@ export component AboutOverlay inherits Rectangle {
             HorizontalLayout {
                 x: 24px; y: 18px; height: 36px; spacing: 10px;
                 Image { source: @image-url("../../assets/retrobox-icon.svg"); width: 36px; height: 36px; image-fit: contain; }
-                Text { text: "RetroBox · GPL-3.0"; color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; vertical-alignment: center; }
+                Text { text: "RetroBox v" + root.app-version + " · GPL-3.0"; color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; vertical-alignment: center; }
             }
             Rectangle {
                 x: parent.width - 56px; y: 18px; width: 36px; height: 36px; border-radius: 10px;
