@@ -1425,6 +1425,7 @@ fn display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_change
     rt.active_game_id = Some("nes-dedup".into());
     rt.display_aspect = 1.306;
     ui.set_current_page("playing".into());
+    settle();
 
     macro_rules! poll_until {
         ($limit:expr, $cond:expr) => {
@@ -1444,8 +1445,8 @@ fn display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_change
     let gen_after_first = display.borrow().generation_for_test();
     assert!(gen_after_first >= 1);
 
-    // 首次冷启动可能包含 wgpu/Mesa lavapipe 适配与着色器编译，并发测试下适当放宽上限
-    poll_until!(400, ui.get_game_frame().size().width > 0);
+    // 首次冷启动可能包含 Windows WARP/DX12 或 Mesa lavapipe 适配与着色器编译，并发测试下放宽上限（就绪即跳出）
+    poll_until!(2000, ui.get_game_frame().size().width > 0);
     assert!(ui.get_game_frame().size().width > 0);
     let first_img_w = ui.get_game_frame().size().width;
 
@@ -1461,7 +1462,7 @@ fn display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_change
     let mut frame_b = frame_a;
     frame_b[128 * 4] = 250;
     rt.pending_picture = Some((frame_b.clone(), 256, 224));
-    poll_until!(200, display.borrow().generation_for_test() > gen_after_first);
+    poll_until!(1000, display.borrow().generation_for_test() > gen_after_first);
     assert_eq!(display.borrow().generation_for_test(), gen_after_first + 1);
 
     // 切开原图对比后再切回（无新帧到达时直接复用已缓存的增强帧，不重跑任务）
@@ -1469,7 +1470,7 @@ fn display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_change
     display.borrow_mut().update(&ui, &mut rt);
     assert_eq!(ui.get_game_frame().size().width, 256);
     ui.set_gfx_original(false);
-    poll_until!(200, ui.get_game_frame().size().width == first_img_w);
+    poll_until!(1000, ui.get_game_frame().size().width == first_img_w);
     assert_eq!(ui.get_game_frame().size().width, first_img_w);
 
     // 若在原图对比开启期间收到新帧（bypass_enhance=true），切回时必须立即重新提交增强任务
@@ -1477,11 +1478,11 @@ fn display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_change
     let mut frame_c = frame_b;
     frame_c[200 * 4] = 99;
     rt.pending_picture = Some((frame_c, 256, 224));
-    poll_until!(200, display.borrow().generation_for_test() > gen_after_first + 1);
+    poll_until!(1000, display.borrow().generation_for_test() > gen_after_first + 1);
     let gen_while_original = display.borrow().generation_for_test();
     assert_eq!(gen_while_original, gen_after_first + 2);
     ui.set_gfx_original(false);
-    poll_until!(200, display.borrow().generation_for_test() > gen_while_original);
+    poll_until!(1000, display.borrow().generation_for_test() > gen_while_original);
     assert_eq!(display.borrow().generation_for_test(), gen_while_original + 1);
     std::fs::remove_file(path).ok();
 }

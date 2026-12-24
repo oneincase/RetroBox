@@ -11,6 +11,7 @@ members = [
     "crates/retrobox-ui",
     "crates/retrobox-app",
 ]
+exclude = ["cores-src"]
 
 # 与 prototype 原有配置一致：依赖全优化，workspace 成员 crate 轻优化。
 # （profile 只在 workspace 根生效，已从 prototype/Cargo.toml 上收。）
