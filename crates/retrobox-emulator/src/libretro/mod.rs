@@ -5,6 +5,7 @@ mod core;
 mod env;
 mod ffi;
 mod options;
+mod options_zh;
 mod vfs;
 
 pub use callbacks::{
@@ -16,8 +17,9 @@ pub use core::LibretroCore;
 pub(crate) use core::extract_zip_disc;
 pub use ffi::{AudioChunk, AvInfo, HwFrame, PixelFormat, VideoFrame};
 pub use options::{
-    core_option_entries, core_options_snapshot, internal_resolution_capability,
-    internal_resolution_option, reset_core_options, set_core_option, set_internal_resolution,
+    core_language_is_english, core_option_entries, core_options_snapshot,
+    internal_resolution_capability, internal_resolution_option, reset_core_options,
+    set_core_language_english, set_core_option, set_internal_resolution,
     three_ds_vulkan_requested, CoreOptionEntry, InternalResolutionCapability, PSP_AF, PSP_MSAA,
     PSP_UPSCALE,
 };
@@ -567,6 +569,176 @@ mod frontend_tests {
             .expect("v0 variable recorded in option defs");
         assert_eq!(cache_entry.current_value, "disabled");
         assert_eq!(cache_entry.values.len(), 2);
+        seed_core_options(platforms::profile_for("nes").unwrap());
+    }
+
+    fn zeroed_v2_def() -> super::ffi::CoreOptionV2Definition {
+        super::ffi::CoreOptionV2Definition {
+            key: std::ptr::null(),
+            desc: std::ptr::null(),
+            desc_categorized: std::ptr::null(),
+            info: std::ptr::null(),
+            info_categorized: std::ptr::null(),
+            category_key: std::ptr::null(),
+            values: unsafe { std::mem::zeroed() },
+            default_value: std::ptr::null(),
+        }
+    }
+
+    fn zeroed_v1_def() -> super::ffi::CoreOptionDefinition {
+        super::ffi::CoreOptionDefinition {
+            key: std::ptr::null(),
+            desc: std::ptr::null(),
+            info: std::ptr::null(),
+            values: unsafe { std::mem::zeroed() },
+            default_value: std::ptr::null(),
+        }
+    }
+
+    #[test]
+    fn get_language_and_v2_intl_merge_preserve_raw_values_and_localize_ui() {
+        let _guard = globals_guard();
+        set_core_language_english(false);
+        let mut lang = 999u32;
+        assert!(unsafe {
+            environment(
+                super::ffi::ENV_GET_LANGUAGE,
+                std::ptr::addr_of_mut!(lang).cast(),
+            )
+        });
+        assert_eq!(lang, super::ffi::RETRO_LANGUAGE_CHINESE_SIMPLIFIED);
+
+        set_core_language_english(true);
+        assert!(unsafe {
+            environment(
+                super::ffi::ENV_GET_LANGUAGE,
+                std::ptr::addr_of_mut!(lang).cast(),
+            )
+        });
+        assert_eq!(lang, super::ffi::RETRO_LANGUAGE_ENGLISH);
+        set_core_language_english(false);
+
+        seed_core_options(platforms::profile_for("gc").unwrap());
+
+        let k_efb = std::ffi::CString::new("dolphin_efb_scale").unwrap();
+        let d_efb_cat =
+            std::ffi::CString::new("Graphics > Settings > Internal Resolution").unwrap();
+        let i_efb_cat = std::ffi::CString::new("Internal render resolution scale.").unwrap();
+        let v1 = std::ffi::CString::new("1").unwrap();
+        let l1 = std::ffi::CString::new("1x Native (640x528)").unwrap();
+        let v4 = std::ffi::CString::new("4").unwrap();
+        let l4 = std::ffi::CString::new("4x Native (2560x2112) for 1440p").unwrap();
+
+        let k_custom = std::ffi::CString::new("upstream_sample_opt").unwrap();
+        let d_custom_en = std::ffi::CString::new("Custom Option").unwrap();
+        let i_custom_en = std::ffi::CString::new("English description").unwrap();
+        let d_custom_zh = std::ffi::CString::new("上游简体选项").unwrap();
+        let i_custom_zh = std::ffi::CString::new("来自核心本地表的简体说明").unwrap();
+        let val_on = std::ffi::CString::new("enabled").unwrap();
+        let lbl_on_zh = std::ffi::CString::new("开启(上游)").unwrap();
+
+        let mut def_a = zeroed_v2_def();
+        def_a.key = k_efb.as_ptr();
+        def_a.desc_categorized = d_efb_cat.as_ptr();
+        def_a.info_categorized = i_efb_cat.as_ptr();
+        def_a.values[0] = super::ffi::CoreOptionValue {
+            value: v1.as_ptr(),
+            label: l1.as_ptr(),
+        };
+        def_a.values[1] = super::ffi::CoreOptionValue {
+            value: v4.as_ptr(),
+            label: l4.as_ptr(),
+        };
+        def_a.default_value = v1.as_ptr();
+
+        let mut def_b = zeroed_v2_def();
+        def_b.key = k_custom.as_ptr();
+        def_b.desc = d_custom_en.as_ptr();
+        def_b.info = i_custom_en.as_ptr();
+        def_b.values[0] = super::ffi::CoreOptionValue {
+            value: val_on.as_ptr(),
+            label: val_on.as_ptr(),
+        };
+        def_b.default_value = val_on.as_ptr();
+
+        let us_defs = [def_a, def_b, zeroed_v2_def()];
+        let us = super::ffi::CoreOptionsV2 {
+            categories: std::ptr::null(),
+            definitions: us_defs.as_ptr(),
+        };
+
+        let mut def_b_zh = zeroed_v2_def();
+        def_b_zh.key = k_custom.as_ptr();
+        def_b_zh.desc = d_custom_zh.as_ptr();
+        def_b_zh.info = i_custom_zh.as_ptr();
+        def_b_zh.values[0] = super::ffi::CoreOptionValue {
+            value: val_on.as_ptr(),
+            label: lbl_on_zh.as_ptr(),
+        };
+        def_b_zh.default_value = val_on.as_ptr();
+        let local_defs = [def_b_zh, zeroed_v2_def()];
+        let local = super::ffi::CoreOptionsV2 {
+            categories: std::ptr::null(),
+            definitions: local_defs.as_ptr(),
+        };
+        let intl = super::ffi::CoreOptionsV2Intl {
+            us: std::ptr::addr_of!(us),
+            local: std::ptr::addr_of!(local),
+        };
+        assert!(unsafe {
+            environment(
+                super::ffi::ENV_SET_CORE_OPTIONS_V2_INTL,
+                std::ptr::addr_of!(intl).cast_mut().cast(),
+            )
+        });
+
+        // V1 INTL 检查
+        let k_v1 = std::ffi::CString::new("stella2014_palette").unwrap();
+        let d_v1_en = std::ffi::CString::new("Color Palette").unwrap();
+        let mut def_v1 = zeroed_v1_def();
+        def_v1.key = k_v1.as_ptr();
+        def_v1.desc = d_v1_en.as_ptr();
+        def_v1.values[0] = super::ffi::CoreOptionValue {
+            value: val_on.as_ptr(),
+            label: val_on.as_ptr(),
+        };
+        def_v1.default_value = val_on.as_ptr();
+        let v1_us = [def_v1, zeroed_v1_def()];
+        let v1_intl = super::ffi::CoreOptionsV1Intl {
+            us: v1_us.as_ptr(),
+            local: std::ptr::null(),
+        };
+        assert!(unsafe {
+            environment(
+                super::ffi::ENV_SET_CORE_OPTIONS_INTL,
+                std::ptr::addr_of!(v1_intl).cast_mut().cast(),
+            )
+        });
+
+        let entries = core_option_entries();
+        let efb = entries.iter().find(|e| e.key == "dolphin_efb_scale").unwrap();
+        assert_eq!(
+            efb.display_desc(true),
+            "Graphics > Settings > Internal Resolution"
+        );
+        assert_eq!(efb.display_desc(false), "图形 > 设置 > 3D 内部分辨率");
+        assert_eq!(
+            efb.display_value_label("4", false),
+            "4× 原生 (2560×2112 · 适合 1440p)"
+        );
+        assert_eq!(efb.values[1].0, "4");
+
+        let up = entries.iter().find(|e| e.key == "upstream_sample_opt").unwrap();
+        assert_eq!(up.display_desc(false), "上游简体选项");
+        assert_eq!(up.display_info(false), "来自核心本地表的简体说明");
+        assert_eq!(up.display_value_label("enabled", false), "开启(上游)");
+        assert_eq!(up.display_desc(true), "Custom Option");
+        assert_eq!(up.values[0].0, "enabled");
+
+        let v1_entry = entries.iter().find(|e| e.key == "stella2014_palette").unwrap();
+        assert_eq!(v1_entry.display_desc(false), "电视信号色彩方案");
+        assert_eq!(v1_entry.display_value_label("enabled", false), "开启");
+
         seed_core_options(platforms::profile_for("nes").unwrap());
     }
 }

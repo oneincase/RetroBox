@@ -32,6 +32,14 @@ fn luma(c: [f32; 3]) -> f32 {
 }
 
 #[inline]
+fn color_dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0])
+        .abs()
+        .max((a[1] - b[1]).abs())
+        .max((a[2] - b[2]).abs())
+}
+
+#[inline]
 fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [
         a[0] + (b[0] - a[0]) * t,
@@ -67,54 +75,62 @@ pub fn upscale_cpu(
                     let fx = vx - vx.floor();
                     let fy = vy - vy.floor();
                     let center = fetch(src, sw_u, sh_u, ix, iy);
-                    let n = fetch(src, sw_u, sh_u, ix, iy - 1);
-                    let s = fetch(src, sw_u, sh_u, ix, iy + 1);
-                    let w = fetch(src, sw_u, sh_u, ix - 1, iy);
-                    let e = fetch(src, sw_u, sh_u, ix + 1, iy);
-                    let (lc, ln, ls, lw, le) = (luma(center), luma(n), luma(s), luma(w), luma(e));
-                    let eps = 0.06;
-                    if fx < 0.5
-                        && fy < 0.5
-                        && (ln - lw).abs() < eps
-                        && (ln - lc).abs() > 0.10
-                        && (ls - le).abs() > 0.08
-                    {
-                        lerp3(center, lerp3(n, w, 0.5), ((1.0 - (fx + fy)) * 0.5).clamp(0.0, 0.5))
-                    } else if fx >= 0.5
-                        && fy < 0.5
-                        && (ln - le).abs() < eps
-                        && (ln - lc).abs() > 0.10
-                        && (ls - lw).abs() > 0.08
-                    {
-                        lerp3(
-                            center,
-                            lerp3(n, e, 0.5),
-                            (((fx - 0.5) + (0.5 - fy)) * 0.5).clamp(0.0, 0.5),
-                        )
-                    } else if fx < 0.5
-                        && fy >= 0.5
-                        && (ls - lw).abs() < eps
-                        && (ls - lc).abs() > 0.10
-                        && (ln - le).abs() > 0.08
-                    {
-                        lerp3(
-                            center,
-                            lerp3(s, w, 0.5),
-                            (((0.5 - fx) + (fy - 0.5)) * 0.5).clamp(0.0, 0.5),
-                        )
-                    } else if fx >= 0.5
-                        && fy >= 0.5
-                        && (ls - le).abs() < eps
-                        && (ls - lc).abs() > 0.10
-                        && (ln - lw).abs() > 0.08
-                    {
-                        lerp3(
-                            center,
-                            lerp3(s, e, 0.5),
-                            (((fx - 0.5) + (fy - 0.5)) * 0.5).clamp(0.0, 0.5),
-                        )
-                    } else {
+                    if dw <= sw && dh <= sh {
                         center
+                    } else {
+                        let n = fetch(src, sw_u, sh_u, ix, iy - 1);
+                        let s = fetch(src, sw_u, sh_u, ix, iy + 1);
+                        let w = fetch(src, sw_u, sh_u, ix - 1, iy);
+                        let e = fetch(src, sw_u, sh_u, ix + 1, iy);
+                        let same_eps = 0.08;
+                        let diff_eps = 0.12;
+                        if color_dist(n, s) > diff_eps && color_dist(w, e) > diff_eps {
+                            if fx < 0.5
+                                && fy < 0.5
+                                && color_dist(n, w) < same_eps
+                                && color_dist(n, center) > diff_eps
+                            {
+                                lerp3(
+                                    center,
+                                    lerp3(n, w, 0.5),
+                                    ((1.0 - (fx + fy)) * 0.5).clamp(0.0, 0.5),
+                                )
+                            } else if fx >= 0.5
+                                && fy < 0.5
+                                && color_dist(n, e) < same_eps
+                                && color_dist(n, center) > diff_eps
+                            {
+                                lerp3(
+                                    center,
+                                    lerp3(n, e, 0.5),
+                                    (((fx - 0.5) + (0.5 - fy)) * 0.5).clamp(0.0, 0.5),
+                                )
+                            } else if fx < 0.5
+                                && fy >= 0.5
+                                && color_dist(s, w) < same_eps
+                                && color_dist(s, center) > diff_eps
+                            {
+                                lerp3(
+                                    center,
+                                    lerp3(s, w, 0.5),
+                                    (((0.5 - fx) + (fy - 0.5)) * 0.5).clamp(0.0, 0.5),
+                                )
+                            } else if fx >= 0.5
+                                && fy >= 0.5
+                                && color_dist(s, e) < same_eps
+                                && color_dist(s, center) > diff_eps
+                            {
+                                lerp3(
+                                    center,
+                                    lerp3(s, e, 0.5),
+                                    (((fx - 0.5) + (fy - 0.5)) * 0.5).clamp(0.0, 0.5),
+                                )
+                            } else {
+                                center
+                            }
+                        } else {
+                            center
+                        }
                     }
                 }
                 _ => {
@@ -281,4 +297,61 @@ pub fn interpolate_cpu(
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixel_art_preserves_thin_strokes_checkerboard_and_distinct_hues() {
+        // 1) 1px 细笔画不得被削角
+        let mut src = vec![0u8; 5 * 5 * 4];
+        let mut put = |x: usize, y: usize, rgb: [u8; 3]| {
+            let i = (y * 5 + x) * 4;
+            src[i..i + 3].copy_from_slice(&rgb);
+            src[i + 3] = 255;
+        };
+        put(1, 1, [255, 255, 255]);
+        put(1, 2, [255, 255, 255]);
+        put(2, 2, [255, 255, 255]);
+        let out = upscale_cpu(&src, 5, 5, 20, 20, SuperResMode::PixelArt, 0).unwrap();
+        let p_stem = (4 * 20 + 4) * 4;
+        assert_eq!(&out[p_stem..p_stem + 3], &[255, 255, 255]);
+
+        // 2) 等亮度（luma ≈ 0.30）红/蓝绿 1px 棋盘格不得糊成一片
+        let red = [255, 0, 0];
+        let teal = [0, 118, 80];
+        let mut checker = vec![0u8; 5 * 5 * 4];
+        for y in 0..5usize {
+            for x in 0..5usize {
+                let i = (y * 5 + x) * 4;
+                let rgb = if (x + y) % 2 == 0 { red } else { teal };
+                checker[i..i + 3].copy_from_slice(&rgb);
+                checker[i + 3] = 255;
+            }
+        }
+        let chk_out = upscale_cpu(&checker, 5, 5, 20, 20, SuperResMode::PixelArt, 0).unwrap();
+        for dy in 8..12usize {
+            for dx in 8..12usize {
+                let i = (dy * 20 + dx) * 4;
+                assert_eq!(&chk_out[i..i + 3], &red);
+            }
+        }
+
+        // 3) 实心 45° 台阶（含等亮度红/蓝绿对角线）角部应平滑过渡
+        let mut diag = vec![0u8; 4 * 4 * 4];
+        for y in 0..4usize {
+            for x in 0..4usize {
+                let i = (y * 4 + x) * 4;
+                diag[i + 3] = 255;
+                let rgb = if x + y >= 3 { red } else { teal };
+                diag[i..i + 3].copy_from_slice(&rgb);
+            }
+        }
+        let diag_out = upscale_cpu(&diag, 4, 4, 16, 16, SuperResMode::PixelArt, 0).unwrap();
+        let corner = (8 * 16 + 4) * 4;
+        assert!(diag_out[corner] > 0 && diag_out[corner] < 255);
+        assert!(diag_out[corner + 1] > 0 && diag_out[corner + 1] < 118);
+    }
 }

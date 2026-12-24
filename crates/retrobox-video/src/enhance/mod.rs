@@ -352,6 +352,71 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_metal_pixel_art_preserves_thin_strokes_and_distinct_hues() {
+        let mut pipe = EnhancementPipeline::new(build_default_registry());
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::PixelArt,
+            quality: SuperResQuality::TargetOutput,
+            sharpness: 0,
+            frame_gen: FrameGenMode::Off,
+            latency_policy: LatencyPolicy::Standard,
+            thermal_policy: ThermalPolicy::Locked,
+            backend: BackendPreference::PlatformNative,
+        };
+        let mut src = vec![0u8; 5 * 5 * 4];
+        let mut put = |x: usize, y: usize, rgb: [u8; 3]| {
+            let i = (y * 5 + x) * 4;
+            src[i..i + 3].copy_from_slice(&rgb);
+            src[i + 3] = 255;
+        };
+        put(1, 1, [255, 255, 255]);
+        put(1, 2, [255, 255, 255]);
+        put(2, 2, [255, 255, 255]);
+
+        let payload = FramePayload::from_rgba(Arc::new(src), 5, 5);
+        let meta = FrameMeta {
+            frame_seq: 1,
+            reset_epoch: 1,
+            pts_ns: 0,
+            nominal_fps: 60.0,
+            speed_multiplier: 1,
+            content_class: ContentClass::Pixel2D,
+            ..Default::default()
+        };
+        let out = pipe.process_frame(&payload, &meta, [20, 20], opts, false);
+        assert_eq!(out.telemetry.active_sr_backend, "apple.metal_pixel_art");
+        let rgba = &out.frames[0].rgba;
+        let p_stem = (4 * 20 + 4) * 4;
+        assert_eq!(&rgba[p_stem..p_stem + 3], &[255, 255, 255]);
+
+        let red = [255, 0, 0];
+        let teal = [0, 118, 80];
+        let mut diag = vec![0u8; 4 * 4 * 4];
+        for y in 0..4usize {
+            for x in 0..4usize {
+                let i = (y * 4 + x) * 4;
+                diag[i + 3] = 255;
+                let rgb = if x + y >= 3 { red } else { teal };
+                diag[i..i + 3].copy_from_slice(&rgb);
+            }
+        }
+        let diag_out = pipe.process_frame(
+            &FramePayload::from_rgba(Arc::new(diag), 4, 4),
+            &FrameMeta {
+                reset_epoch: 2,
+                ..meta
+            },
+            [16, 16],
+            opts,
+            false,
+        );
+        let corner = (8 * 16 + 4) * 4;
+        assert!(diag_out.frames[0].rgba[corner] > 0 && diag_out.frames[0].rgba[corner] < 255);
+        assert!(diag_out.frames[0].rgba[corner + 1] > 0 && diag_out.frames[0].rgba[corner + 1] < 118);
+    }
+
     #[test]
     fn portable_wgpu_pipeline_executes_upscale_and_mcfi() {
         let mut registry = BackendRegistry::with_default_host();

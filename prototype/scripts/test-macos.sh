@@ -8,6 +8,7 @@ CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-target
 CARGO_INCREMENTAL=0 cargo test --workspace --quiet
 "$ROOT/scripts/build-macos.sh"
 test -x target/RetroBox.app/Contents/MacOS/retrobox
+test -f target/RetroBox.app/Contents/Resources/RetroBox.icns
 test -f target/RetroBox.app/Contents/Resources/fceumm_libretro.dylib
 plutil -lint target/RetroBox.app/Contents/Info.plist
 echo "macOS smoke test passed"

@@ -1,6 +1,8 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "../components/icon.slint";
+import { PerfHud } from "../components/perf_hud.slint";
 import { VirtualPad } from "../components/virtual_pad.slint";
+import { PerfSample } from "../models.slint";
 import { UiText } from "../state/helpers.slint";
 
 export component PlayingPage inherits Rectangle {
@@ -14,13 +16,33 @@ export component PlayingPage inherits Rectangle {
     in property <bool> can-save-state: true;
     in property <bool> pause-open;
     in property <bool> perf-enabled;
+    in property <string> perf-position: "top-right";
     in property <string> perf-text;
-    in property <bool> maximized;
+    in property <bool> reduce-motion: false;
+    in property <bool> perf-fg-active: false;
+    in property <int> perf-fps-tone: 1;
+    in property <string> perf-fps-value: "--";
+    in property <string> perf-fps-meta: "";
+    in property <string> perf-interp-value: "--";
+    in property <string> perf-interp-meta: "";
+    in property <string> perf-render-res: "--";
+    in property <string> perf-upscale-res: "--";
+    in property <string> perf-sr-badge: "";
+    in property <bool> perf-sr-active: false;
+    in property <string> perf-cpu-text: "";
+    in property <string> perf-speed-badge: "1×";
+    in property <string> perf-renderer-badge: "";
+    in property <string> perf-chart-summary: "";
+    in property <[PerfSample]> perf-history: [];
+    in property <float> perf-target-ratio: 0.72;
+    in-out property <bool> maximized;
     in property <bool> full-screen;
     in property <bool> muted: false;
     in property <int> fast-forward: 1;
     in property <bool> touch-controls: false;
     in property <float> touch-opacity: 0.75;
+    in property <bool> external-strip-hover: false;
+    in-out property <bool> strip-hovered: false;
 
     callback stylus(float, float, bool);
     callback virtual-input(int, bool);
@@ -30,20 +52,20 @@ export component PlayingPage inherits Rectangle {
     callback cycle-speed();
     callback take-screenshot();
     callback save-and-exit-game();
-    callback toggle-maximize();
-    callback request-app-exit();
     callback begin-window-drag();
     callback step-window-drag(float, float);
     callback end-window-drag();
 
-    property <bool> strip-visible: top-zone.has-hover
+    property <bool> active-strip-hover: !root.pause-open && (top-zone.has-hover
         || pause-btn.has-hover
         || mute-btn.has-hover
         || speed-btn.has-hover
         || shot-btn.has-hover
-        || save-exit-btn.has-hover
-        || max-btn.has-hover
-        || close-btn.has-hover
+        || save-exit-btn.has-hover);
+    changed active-strip-hover => { root.strip-hovered = self.active-strip-hover; }
+
+    property <bool> strip-visible: root.active-strip-hover
+        || (!root.pause-open && root.external-strip-hover)
         || pause-open;
 
     background: #000000;
@@ -86,15 +108,33 @@ export component PlayingPage inherits Rectangle {
         }
     }
 
-    if root.perf-enabled && root.perf-text != "" : Rectangle {
-        x: 16px; y: root.strip-visible ? 54px : 14px;
-        width: perf-label.preferred-width + 24px; height: 30px;
-        border-radius: 10px; background: #081425C8; border-width: 1px; border-color: #FFFFFF26;
+    if root.perf-enabled && (root.perf-fps-value != "" || root.perf-text != "") : PerfHud {
+        x: (root.perf-position == "top-left" || root.perf-position == "bottom-left")
+            ? 16px
+            : parent.width - self.width - 16px;
+        y: (root.perf-position == "bottom-left" || root.perf-position == "bottom-right")
+            ? parent.height - self.height - 16px
+            : (root.strip-visible ? 54px : 14px);
+        is-english: root.is-english;
+        reduce-motion: root.reduce-motion;
+        fg-active: root.perf-fg-active;
+        fps-tone: root.perf-fps-tone;
+        fps-value: root.perf-fps-value;
+        fps-meta: root.perf-fps-meta;
+        interp-value: root.perf-interp-value;
+        interp-meta: root.perf-interp-meta;
+        render-res: root.perf-render-res;
+        upscale-res: root.perf-upscale-res;
+        sr-badge: root.perf-sr-badge;
+        sr-active: root.perf-sr-active;
+        cpu-text: root.perf-cpu-text;
+        speed-badge: root.perf-speed-badge;
+        renderer-badge: root.perf-renderer-badge;
+        chart-summary: root.perf-chart-summary;
+        history: root.perf-history;
+        target-ratio: root.perf-target-ratio;
+        animate x { duration: Theme.anim-fast; }
         animate y { duration: Theme.anim-fast; }
-        perf-label := Text {
-            x: 12px; y: 0; height: parent.height; text: root.perf-text;
-            color: Theme.status-info; font-size: Theme.font-small; font-weight: 600; vertical-alignment: center;
-        }
     }
 
     // 无顶部菜单栏：顶部常驻 32px 隐形拖拽/双击最大化带，悬停滑出 HUD 与右上角快速保存退出 + 极简 2 键
@@ -128,14 +168,15 @@ export component PlayingPage inherits Rectangle {
                     }
                 }
             }
-            double-clicked => { root.toggle-maximize(); }
+            double-clicked => { if !root.full-screen { root.maximized = !root.maximized; } }
         }
         Rectangle {
             visible: root.strip-visible;
             width: parent.width; height: parent.height;
             Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border-subtle; }
-            HorizontalLayout {
-                x: 12px; y: 5px; width: self.preferred-width; height: 34px; spacing: 8px;
+            left-controls := HorizontalLayout {
+                x: 98px;
+                y: 5px; width: self.preferred-width; height: 34px; spacing: 8px;
                 Rectangle {
                     width: pause-label.preferred-width + 40px; height: 34px; border-radius: 17px;
                     background: pause-btn.has-hover ? #FFFFFF28 : #FFFFFF14;
@@ -165,42 +206,25 @@ export component PlayingPage inherits Rectangle {
                 }
             }
             Text {
-                x: 260px; width: Math.max(80px, parent.width - 420px); height: parent.height;
+                x: Math.max(344px, left-controls.x + left-controls.width + 16px);
+                width: Math.max(80px, parent.width - 64px - self.x);
+                height: parent.height;
                 text: root.current-game-title + (root.current-game-platform != "" ? "  ·  " + root.current-game-platform : "");
                 color: Theme.text-secondary; font-size: Theme.font-small; font-weight: 600;
                 horizontal-alignment: center; vertical-alignment: center; overflow: elide;
             }
-            HorizontalLayout {
-                x: parent.width - 131px; y: 5px; width: 121px; height: 34px; spacing: 6px;
-                Rectangle {
-                    width: 34px; height: 34px; border-radius: 10px;
-                    background: save-exit-btn.has-hover ? #FFFFFF28 : #FFFFFF14;
-                    border-width: 1px; border-color: Theme.border-subtle;
-                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "save-exit"; }
-                    save-exit-btn := TouchArea { mouse-cursor: pointer; clicked => { root.save-and-exit-game(); } }
-                }
-                Rectangle {
-                    width: 1px; height: 34px; background: transparent;
-                    Rectangle { y: 8px; width: 1px; height: 18px; background: Theme.border-subtle; }
-                }
-                Rectangle {
-                    width: 34px; height: 34px; border-radius: 10px;
-                    background: max-btn.has-hover ? #FFFFFF24 : transparent;
-                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: root.maximized || root.full-screen ? "win-restore" : "win-maximize"; }
-                    max-btn := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-maximize(); } }
-                }
-                Rectangle {
-                    width: 34px; height: 34px; border-radius: 10px;
-                    background: close-btn.has-hover ? Theme.bg-danger : transparent;
-                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "win-close"; }
-                    close-btn := TouchArea { mouse-cursor: pointer; clicked => { root.request-app-exit(); } }
-                }
+            Rectangle {
+                x: parent.width - 48px; y: 5px; width: 34px; height: 34px; border-radius: 10px;
+                background: save-exit-btn.has-hover ? #FFFFFF28 : #FFFFFF14;
+                border-width: 1px; border-color: Theme.border-subtle;
+                Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "save-exit"; }
+                save-exit-btn := TouchArea { mouse-cursor: pointer; clicked => { root.save-and-exit-game(); } }
             }
         }
     }
 
     if save-exit-btn.has-hover && !root.pause-open : Rectangle {
-        x: parent.width - self.width - 48px; y: 50px;
+        x: parent.width - self.width - 14px; y: 50px;
         width: save-exit-tip.preferred-width + 20px; height: 28px;
         border-radius: 8px; background: #081425E6; border-width: 1px; border-color: Theme.border-subtle;
         save-exit-tip := Text {

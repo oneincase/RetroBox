@@ -11,6 +11,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         Arc, Mutex,
     },
+    time::Duration,
 };
 
 /// 把核心帧转换为 RGBA 并按 SET_ROTATION 转正，返回（像素, 宽, 高）。
@@ -650,6 +651,26 @@ impl Runtime {
         }
     }
 
+    /// 对核心 Mutex 进行有界尝试加锁：当后台模拟线程在异常 C++ 核心里死锁时，
+    /// 绝不让 UI 主线程在 `.lock().unwrap()` 上永久卡死。
+    fn lock_core_bounded(core: &SharedCore, timeout: Duration) -> Result<std::sync::MutexGuard<'_, LibretroCore>, String> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match core.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err("core lock poisoned".to_owned());
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err("核心繁忙或无响应，已取消等待以防止界面卡死".to_owned());
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+    }
+
     /// 递增场景/历史重置纪元（读档、切游戏、重启、多碟切换时调用，防止插帧鬼影）。
     pub fn bump_reset_epoch(&self) {
         self.reset_epoch
@@ -663,6 +684,9 @@ impl Runtime {
 
     pub fn set_speed(&mut self, speed: u32) {
         self.speed = speed.clamp(1, 4);
+        if let Some(remote) = &self.remote {
+            remote.set_speed(self.speed);
+        }
         if let Some(sim) = &self.sim {
             sim.set_speed(self.speed);
         }
@@ -673,16 +697,22 @@ impl Runtime {
     }
 
     pub fn sram_snapshot(&self) -> Option<Vec<u8>> {
+        if let Some(remote) = &self.remote {
+            return remote.sram_snapshot();
+        }
         let core = self.active_core()?;
-        let guard = core.lock().ok()?;
+        let guard = Self::lock_core_bounded(&core, Duration::from_millis(250)).ok()?;
         unsafe { guard.sram_snapshot() }
     }
 
     pub fn restore_sram(&self, data: &[u8]) -> bool {
+        if let Some(remote) = &self.remote {
+            return remote.restore_sram(data);
+        }
         let Some(core) = self.active_core() else {
             return false;
         };
-        let Ok(guard) = core.lock() else {
+        let Ok(guard) = Self::lock_core_bounded(&core, Duration::from_millis(250)) else {
             return false;
         };
         unsafe { guard.restore_sram(data) }
@@ -809,6 +839,9 @@ impl Runtime {
     pub fn set_keyboard_key(&mut self, key: &str, pressed: bool) {
         let platform = self.platform.clone();
         self.input.set_keyboard_key_for(&platform, key, pressed);
+        if let Some(remote) = &self.remote {
+            remote.push_key_event(pressed, key);
+        }
     }
 
     pub fn load_rom(
@@ -864,16 +897,23 @@ impl Runtime {
         self.pending_frame_meta = None;
         self.display_aspect = 0.;
         self.bump_reset_epoch();
+        if let Some(remote) = self.remote.take() {
+            remote.shutdown_async();
+        }
         let parked_unload = self
             .platform_profile()
             .is_some_and(|profile| profile.parked_unload);
         if self.active_game_id.take().is_some() && !parked_unload {
-            // 停掉后台模拟线程（它持有核心的 Arc），再在 UI 线程 unload。
-            if let Some(sim) = self.sim.take() {
-                sim.stop();
-            }
-            if let Some(core) = self.cores.get(&self.platform) {
-                unsafe { core.lock().unwrap().unload_rom() };
+            // 停掉后台模拟线程（有界等待：若核心已卡死，立即移交后台回收器以免拖死 UI）。
+            let exited_cleanly = self.sim.take().is_none_or(|sim| sim.stop());
+            if exited_cleanly {
+                if let Some(core) = self.cores.get(&self.platform) {
+                    if let Ok(mut guard) = Self::lock_core_bounded(core, Duration::from_millis(120)) {
+                        unsafe { guard.unload_rom() };
+                        self.loaded_games.remove(&self.platform);
+                    }
+                }
+            } else {
                 self.loaded_games.remove(&self.platform);
             }
         }
@@ -883,7 +923,7 @@ impl Runtime {
         let error = "核心无法恢复初始状态，请重新启动应用";
         let core = self.cores.get(platform).cloned().ok_or(error)?;
         let state = self.boot_states.get(platform).ok_or(error)?;
-        let guard = core.lock().unwrap();
+        let guard = Self::lock_core_bounded(&core, Duration::from_millis(250)).map_err(|_| error.to_owned())?;
         unsafe { guard.unserialize_state(state) }.map_err(|_| error.to_owned())?;
         guard.activate_video();
         self.refresh_core_caps_from_guard(&guard);
@@ -913,7 +953,14 @@ impl Runtime {
                 return self.restore_boot(&platform);
             }
             if let Some(core) = self.cores.get(&self.platform) {
-                unsafe { core.lock().unwrap().restart() };
+                if let Some(sim) = &self.sim {
+                    sim.set_paused(true);
+                }
+                let guard = Self::lock_core_bounded(core, Duration::from_millis(250))?;
+                unsafe { guard.restart() };
+                if let Some(sim) = &self.sim {
+                    sim.set_paused(false);
+                }
             }
             self.bump_reset_epoch();
         }
@@ -924,8 +971,14 @@ impl Runtime {
             .cores
             .get(&self.platform)
             .ok_or_else(|| "core is not configured".to_owned())?;
-        let core = core.lock().unwrap();
+        if let Some(sim) = &self.sim {
+            sim.set_paused(true);
+        }
+        let core = Self::lock_core_bounded(core, Duration::from_millis(300))?;
         let res = unsafe { core.unserialize_state(bytes) };
+        if let Some(sim) = &self.sim {
+            sim.set_paused(false);
+        }
         if res.is_ok() {
             self.bump_reset_epoch();
         }
@@ -937,20 +990,67 @@ impl Runtime {
             .cores
             .get(&self.platform)
             .ok_or_else(|| "core is not configured".to_owned())?;
-        let core = core.lock().unwrap();
-        unsafe { core.serialize_state() }
+        if let Some(sim) = &self.sim {
+            sim.set_paused(true);
+        }
+        let guard = Self::lock_core_bounded(core, Duration::from_millis(300));
+        let res = match guard {
+            Ok(guard) => unsafe { guard.serialize_state() },
+            Err(e) => Err(e),
+        };
+        if let Some(sim) = &self.sim {
+            sim.set_paused(false);
+        }
+        res
     }
 
     pub fn has_libretro_core(&self) -> bool {
         self.remote.is_some() || self.cores.contains_key(&self.platform)
     }
 
+    pub fn core_option_entries(&self) -> Vec<crate::libretro::CoreOptionEntry> {
+        if let Some(remote) = &self.remote {
+            remote.cached_core_options()
+        } else {
+            crate::libretro::core_option_entries()
+        }
+    }
+
+    pub fn set_core_option(&self, key: &str, value: &str) -> Result<(), String> {
+        let _ = crate::libretro::set_core_option(key, value);
+        if let Some(remote) = &self.remote {
+            remote.set_core_option(key, value)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn reset_core_options(&self) {
+        crate::libretro::reset_core_options();
+        if let Some(remote) = &self.remote {
+            let _ = remote.reset_core_options();
+        }
+    }
+
+    pub fn set_internal_resolution(&self, platform: &str, scale: u32) -> Result<bool, String> {
+        let changed = crate::libretro::set_internal_resolution(platform, scale)?;
+        if changed {
+            if let Some(remote) = &self.remote {
+                if let Some(cap) = crate::libretro::internal_resolution_capability(platform) {
+                    let index = scale.saturating_sub(1) as usize;
+                    let value = cap.values.get(index).copied().unwrap_or(cap.values[0]);
+                    remote.set_core_option(cap.key, value)?;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
     fn active_core(&self) -> Option<std::sync::Arc<Mutex<LibretroCore>>> {
         self.cores.get(&self.platform).cloned()
     }
 
-    /// 当前核心是否支持即时存档。远程子进程核心（NDS / Dreamcast / 3DS worker）
-    /// 由握手回报是否支持即时存档；无游戏时返回 false。
+    /// 当前核心是否支持即时存档。
     pub fn supports_save_state(&self) -> bool {
         if !self.has_game() {
             return false;
@@ -963,7 +1063,60 @@ impl Runtime {
 
     /// 当前核心是否已因 C++ 异常（如 Vulkan device lost）失效：前端应暂停并提示。
     pub fn core_lost(&self) -> bool {
-        crate::libretro::core_lost()
+        self.remote.as_ref().is_some_and(|r| r.is_core_lost()) || crate::libretro::core_lost()
+    }
+
+    pub fn take_worker_lost(&self) -> Option<String> {
+        self.remote.as_ref()?.take_worker_lost()
+    }
+
+    pub fn hw_backend(&self) -> u8 {
+        if let Some(remote) = &self.remote {
+            return remote.hw_backend();
+        }
+        if crate::libretro::hw_render_is_gl() {
+            core_process::HW_BACKEND_GL
+        } else if crate::libretro::hw_render_requested() {
+            core_process::HW_BACKEND_VULKAN
+        } else {
+            core_process::HW_BACKEND_SW
+        }
+    }
+
+    pub fn worker_cpu_seconds(&self) -> f64 {
+        self.remote
+            .as_ref()
+            .map(|r| r.worker_cpu_seconds())
+            .unwrap_or(0.0)
+    }
+
+    pub fn disc_status(&self) -> Option<(u32, u32)> {
+        if let Some(remote) = &self.remote {
+            return remote.disc_status();
+        }
+        crate::libretro::disc_status()
+    }
+
+    pub fn set_disc_index(&self, index: u32) -> Result<(u32, u32), String> {
+        if let Some(remote) = &self.remote {
+            let pair = remote.set_disc_index(index)?;
+            self.bump_reset_epoch();
+            return Ok(pair);
+        }
+        crate::libretro::set_disc_index(index)?;
+        let pair = crate::libretro::disc_status().unwrap_or((index, index + 1));
+        self.bump_reset_epoch();
+        Ok(pair)
+    }
+
+    /// 性能监控：真实模拟 tick 计数（Remote 与 SimThread 统一口径）。
+    pub fn sim_tick_count(&self) -> Option<u64> {
+        if let Some(remote) = &self.remote {
+            if remote.is_sim_active() {
+                return Some(remote.tick_count());
+            }
+        }
+        self.sim.as_ref().map(|s| s.tick_count())
     }
 
     /// 性能监控：核心报告的标称帧率（av_info.fps）；使用加载时缓存，避免
@@ -980,17 +1133,48 @@ impl Runtime {
         (fps > 1.0 && fps < 1000.0).then_some(fps)
     }
 
-    /// 阶段 4：主计时器每次进入「可游玩」状态时调用——没 sim 就起一个。
-    /// （覆盖「暂停后恢复、重启游戏、读档成功」等路径）
+    /// 阶段 4：主计时器每次进入「可游玩」状态时调用——没 sim 就起一个并恢复运行。
     pub fn ensure_sim(&mut self) {
-        if self.has_game() && self.remote.is_none() && self.sim.is_none() {
+        if !self.has_game() {
+            return;
+        }
+        if let Some(remote) = &self.remote {
+            if !remote.is_sim_active() {
+                remote.set_speed(self.speed);
+                remote.start_sim();
+            } else {
+                remote.set_paused(false);
+            }
+            return;
+        }
+        if let Some(sim) = &self.sim {
+            sim.set_paused(false);
+        } else {
             self.start_sim();
         }
     }
 
-    /// 阶段 4：启动后台模拟线程（有活跃本地游戏时）。已启动则不动。
+    /// 非阻塞暂停/恢复模拟推进（用于退出确认弹窗等瞬时交互，绝不在 UI 线程 join）。
+    pub fn set_sim_paused(&self, paused: bool) {
+        if let Some(remote) = &self.remote {
+            remote.set_paused(paused);
+        }
+        if let Some(sim) = &self.sim {
+            sim.set_paused(paused);
+        }
+    }
+
+    /// 阶段 4：启动后台模拟线程（有活跃游戏时）。已启动则不动。
     pub fn start_sim(&mut self) {
-        if self.sim.is_some() || self.remote.is_some() || !self.has_game() {
+        if !self.has_game() {
+            return;
+        }
+        if let Some(remote) = &self.remote {
+            remote.set_speed(self.speed);
+            remote.start_sim();
+            return;
+        }
+        if self.sim.is_some() {
             return;
         }
         let Some(core) = self.cores.get(&self.platform).cloned() else {
@@ -998,19 +1182,52 @@ impl Runtime {
         };
         let sim = crate::sim_thread::SimThread::spawn(core, FRAME_QUEUE_CAPACITY);
         sim.set_speed(self.speed);
+        sim.set_paused(false);
         self.sim = Some(sim);
     }
 
-    /// 阶段 4：停止后台模拟线程（暂停 / 退出游戏 / 切换时）。
+    /// 阶段 4：停止后台模拟（有界等待或异步释放）。
     pub fn stop_sim(&mut self) {
+        if let Some(remote) = &self.remote {
+            remote.set_paused(true);
+        }
         if let Some(sim) = self.sim.take() {
-            sim.stop();
+            let _ = sim.stop();
+        }
+    }
+
+    fn consume_sim_frame(
+        &mut self,
+        frame: crate::sim_thread::SimFrame,
+        nominal_fps: f32,
+        reset_epoch: u64,
+    ) -> Option<(Vec<u8>, u32, u32)> {
+        self.audio.push(&frame.audio, frame.sample_rate);
+        if frame.width > 0 && frame.height > 0 {
+            self.display_aspect = frame.aspect;
+            self.pending_frame_meta = Some(retrobox_video::enhance::FrameMeta {
+                frame_seq: frame.frame_seq,
+                reset_epoch,
+                pts_ns: frame.pts_ns,
+                nominal_fps,
+                speed_multiplier: frame.speed_multiplier,
+                content_class: retrobox_video::enhance::content_class_for_platform(
+                    &self.platform,
+                    frame.width,
+                    frame.height,
+                ),
+                aspect_ratio: frame.aspect,
+                crop_px: 0,
+                aux_depth: None,
+                aux_motion_vectors: None,
+            });
+            Some((frame.rgba, frame.width, frame.height))
+        } else {
+            None
         }
     }
 
     /// 稳定接口出口（ARC-003）：返回 RGBA 呈现帧，Slint 转换由应用层完成。
-    /// （`retrobox_video::VideoFrame` 全限定引用，避免与本 crate 的
-    /// `libretro::VideoFrame` 原始核心帧混淆。）
     pub fn tick_frame(&mut self) -> Result<Option<retrobox_video::VideoFrame>, String> {
         Ok(self.tick_raw()?.map(|(rgba, w, h)| retrobox_video::VideoFrame {
             width: w,
@@ -1021,45 +1238,39 @@ impl Runtime {
 
     /// 阶段 4：UI 线程的每 tick 入口。
     ///
-    /// 有后台模拟线程时：只把输入送进去（非阻塞 channel），再非阻塞取回最新
-    /// 已完成的一帧（`try_frame`）——**不调用 retro_run，不等 GPU**。
-    /// 没有 sim 线程（旧路径 / 单测里的同步加载）时，保持原来的同步 tick。
+    /// 无论远程隔离进程还是后台模拟线程：只把输入送进去，非阻塞取回最新帧——
+    /// **UI 主线程绝不调 retro_run、绝不阻塞 IPC、绝不等 GPU**。
     pub fn tick_raw(&mut self) -> Result<Option<(Vec<u8>,u32,u32)>, String> {
         if !self.has_game() {
             return Ok(None);
         }
         let buttons = self.input.poll();
         let point = self.input.tap.take().or(self.input.stylus);
-        if let Some(sim) = &self.sim {
+        if let Some(remote) = self.remote.clone() {
+            if remote.is_sim_active() {
+                remote.send_input(buttons, point);
+                let mut picture = None;
+                let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
+                let reset_epoch = self.current_reset_epoch();
+                while let Some(frame) = remote.try_frame() {
+                    if let Some(pic) = self.consume_sim_frame(frame, nominal_fps, reset_epoch) {
+                        picture = Some(pic);
+                    }
+                }
+                return Ok(picture);
+            }
+        }
+        if let Some(sim) = self.sim.take() {
             sim.send_input(buttons, point);
             let mut picture = None;
             let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
             let reset_epoch = self.current_reset_epoch();
             while let Some(frame) = sim.try_frame() {
-                self.audio.push(&frame.audio, frame.sample_rate);
-                // width/height=0：音频专用帧（核心重复帧时的音频，如 PCSX-ReARMed
-                // video_cb(NULL)），不当作新的画面。
-                if frame.width > 0 && frame.height > 0 {
-                    self.display_aspect = frame.aspect;
-                    self.pending_frame_meta = Some(retrobox_video::enhance::FrameMeta {
-                        frame_seq: frame.frame_seq,
-                        reset_epoch,
-                        pts_ns: frame.pts_ns,
-                        nominal_fps,
-                        speed_multiplier: frame.speed_multiplier,
-                        content_class: retrobox_video::enhance::content_class_for_platform(
-                            &self.platform,
-                            frame.width,
-                            frame.height,
-                        ),
-                        aspect_ratio: frame.aspect,
-                        crop_px: 0,
-                        aux_depth: None,
-                        aux_motion_vectors: None,
-                    });
-                    picture = Some((frame.rgba, frame.width, frame.height));
+                if let Some(pic) = self.consume_sim_frame(frame, nominal_fps, reset_epoch) {
+                    picture = Some(pic);
                 }
             }
+            self.sim = Some(sim);
             return Ok(picture);
         }
         let Some(core) = self.active_core() else {

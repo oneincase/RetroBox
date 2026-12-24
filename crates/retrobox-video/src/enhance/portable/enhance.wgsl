@@ -43,6 +43,11 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.299, 0.587, 0.114));
 }
 
+fn color_dist(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    let d = abs(a - b);
+    return max(d.r, max(d.g, d.b));
+}
+
 fn sample_bilinear(xy: vec2<f32>) -> vec3<f32> {
     let base = vec2<i32>(floor(xy - 0.5));
     let f = fract(xy - 0.5);
@@ -73,32 +78,32 @@ fn pixel_art_sample(xy: vec2<f32>) -> vec3<f32> {
     let ip = vec2<i32>(floor(xy));
     let f = fract(xy);
     let c = fetch_curr(ip);
+    if p.dst.x <= p.src.x && p.dst.y <= p.src.y {
+        return c;
+    }
     let n = fetch_curr(ip + vec2<i32>(0, -1));
     let s = fetch_curr(ip + vec2<i32>(0, 1));
     let w = fetch_curr(ip + vec2<i32>(-1, 0));
     let e = fetch_curr(ip + vec2<i32>(1, 0));
 
-    let lc = luma(c);
-    let ln = luma(n);
-    let ls = luma(s);
-    let lw = luma(w);
-    let le = luma(e);
-
-    // 若左右或上下存在同色连通对角边，仅在像素象限角部柔和抗阶梯，保持正交像素锐利
+    // Scale2x/EPX 规则 + RGB 色距判定：仅对真正 45° 台阶角部做抗锯齿，保护 1px 细笔画、棋盘格与同亮度异色边界
     var out = c;
-    let eps = 0.06;
-    if f.x < 0.5 && f.y < 0.5 && abs(ln - lw) < eps && abs(ln - lc) > 0.10 && abs(ls - le) > 0.08 {
-        let diag = (1.0 - (f.x + f.y)) * 0.5;
-        out = mix(c, (n + w) * 0.5, clamp(diag, 0.0, 0.5));
-    } else if f.x >= 0.5 && f.y < 0.5 && abs(ln - le) < eps && abs(ln - lc) > 0.10 && abs(ls - lw) > 0.08 {
-        let diag = (f.x - 0.5 + (0.5 - f.y)) * 0.5;
-        out = mix(c, (n + e) * 0.5, clamp(diag, 0.0, 0.5));
-    } else if f.x < 0.5 && f.y >= 0.5 && abs(ls - lw) < eps && abs(ls - lc) > 0.10 && abs(ln - le) > 0.08 {
-        let diag = ((0.5 - f.x) + (f.y - 0.5)) * 0.5;
-        out = mix(c, (s + w) * 0.5, clamp(diag, 0.0, 0.5));
-    } else if f.x >= 0.5 && f.y >= 0.5 && abs(ls - le) < eps && abs(ls - lc) > 0.10 && abs(ln - lw) > 0.08 {
-        let diag = ((f.x - 0.5) + (f.y - 0.5)) * 0.5;
-        out = mix(c, (s + e) * 0.5, clamp(diag, 0.0, 0.5));
+    let same_eps = 0.08;
+    let diff_eps = 0.12;
+    if color_dist(n, s) > diff_eps && color_dist(w, e) > diff_eps {
+        if f.x < 0.5 && f.y < 0.5 && color_dist(n, w) < same_eps && color_dist(n, c) > diff_eps {
+            let diag = (1.0 - (f.x + f.y)) * 0.5;
+            out = mix(c, (n + w) * 0.5, clamp(diag, 0.0, 0.5));
+        } else if f.x >= 0.5 && f.y < 0.5 && color_dist(n, e) < same_eps && color_dist(n, c) > diff_eps {
+            let diag = (f.x - 0.5 + (0.5 - f.y)) * 0.5;
+            out = mix(c, (n + e) * 0.5, clamp(diag, 0.0, 0.5));
+        } else if f.x < 0.5 && f.y >= 0.5 && color_dist(s, w) < same_eps && color_dist(s, c) > diff_eps {
+            let diag = ((0.5 - f.x) + (f.y - 0.5)) * 0.5;
+            out = mix(c, (s + w) * 0.5, clamp(diag, 0.0, 0.5));
+        } else if f.x >= 0.5 && f.y >= 0.5 && color_dist(s, e) < same_eps && color_dist(s, c) > diff_eps {
+            let diag = ((f.x - 0.5) + (f.y - 0.5)) * 0.5;
+            out = mix(c, (s + e) * 0.5, clamp(diag, 0.0, 0.5));
+        }
     }
     return out;
 }

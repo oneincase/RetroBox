@@ -3,6 +3,7 @@ import { Icon } from "../components/icon.slint";
 import { PillButton } from "../components/pill_button.slint";
 import { SettingsCard } from "../components/settings_card.slint";
 import { SettingsRow } from "../components/settings_row.slint";
+import { ControllerMapper } from "../components/controller_mapper.slint";
 import { BiosFileInfo, KeyBindingItem, RomFolderItem, SyncBackupItem } from "../models.slint";
 import { UiText } from "../state/helpers.slint";
 
@@ -58,6 +59,7 @@ export component SettingsPage inherits Rectangle {
 
     // 常规 / 音频
     in property <bool> perf-enabled;
+    in property <string> perf-position: "top-right";
     in property <bool> reduce-motion: false;
     in property <int> audio-volume: 100;
     in property <bool> audio-muted: false;
@@ -115,6 +117,7 @@ export component SettingsPage inherits Rectangle {
     callback reset-all-display();
     callback toggle-language();
     callback toggle-perf();
+    callback cycle-perf-position(int);
     callback toggle-reduce-motion();
     callback step-volume(int);
     callback toggle-mute();
@@ -146,6 +149,7 @@ export component SettingsPage inherits Rectangle {
     callback step-touch-opacity(int);
     callback reset-key-bindings();
     callback start-key-capture(string);
+    callback capture-key(string);
     callback settings-activate(int);
     callback focus-home();
 
@@ -217,7 +221,7 @@ export component SettingsPage inherits Rectangle {
                 title: UiText.tx(is-english, "General & Audio", "常规与音频");
                 Flickable {
                     x: 20px; y: 66px; width: parent.width - 40px; height: parent.height - 80px;
-                    content-width: self.width; content-height: Math.max(self.height, 6 * 78px);
+                    content-width: self.width; content-height: Math.max(self.height, 7 * 78px);
                     VerticalLayout {
                         width: parent.width; spacing: 8px; alignment: start;
                         InlineSettingsRow {
@@ -229,7 +233,7 @@ export component SettingsPage inherits Rectangle {
                         }
                         InlineSettingsRow {
                             label: UiText.tx(is-english, "Performance monitor", "性能监控");
-                            detail: perf-enabled ? UiText.tx(is-english, "Overlay: FPS · frame time · speed · CPU", "浮层：FPS · 帧时间 · 速度 · CPU") : UiText.tx(is-english, "Show live FPS and frame time while playing", "游戏中实时显示 FPS 与帧时间");
+                            detail: perf-enabled ? UiText.tx(is-english, "HUD: FPS · interp · trend · render/upscale res · CPU", "浮层：双帧率 · 趋势图 · 内渲染/超分分辨率 · CPU") : UiText.tx(is-english, "Show live FPS, resolution, and trend graph while playing", "游戏中实时显示帧率趋势、分辨率与 CPU 负载");
                             status-text: perf-enabled ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
                             status-color: perf-enabled ? Theme.status-ok : Theme.text-tertiary;
                             action-label: perf-enabled ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
@@ -237,12 +241,24 @@ export component SettingsPage inherits Rectangle {
                             clicked => { root.toggle-perf(); }
                         }
                         InlineSettingsRow {
+                            label: UiText.tx(is-english, "Monitor position", "监控位置");
+                            detail: UiText.tx(is-english, "Select HUD display corner during gameplay (← →)", "选择游戏中性能监控浮层的显示角落（← →）");
+                            status-text: perf-position == "top-left" ? UiText.tx(is-english, "Top-Left", "左上角")
+                                : perf-position == "bottom-left" ? UiText.tx(is-english, "Bottom-Left", "左下角")
+                                : perf-position == "bottom-right" ? UiText.tx(is-english, "Bottom-Right", "右下角")
+                                : UiText.tx(is-english, "Top-Right", "右上角");
+                            status-color: Theme.status-info;
+                            action-label: UiText.tx(is-english, "‹ Corner ›", "‹ 切换 ›");
+                            focused: ui-zone == 2 && ui-index == 2;
+                            clicked => { root.cycle-perf-position(1); }
+                        }
+                        InlineSettingsRow {
                             label: UiText.tx(is-english, "Reduce motion", "减少动效");
                             detail: UiText.tx(is-english, "Disable transition animations across cards and drawers", "关闭卡片缩放与抽屉滑入过渡动画");
                             status-text: reduce-motion ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
                             status-color: reduce-motion ? Theme.status-ok : Theme.text-tertiary;
                             action-label: reduce-motion ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
-                            focused: ui-zone == 2 && ui-index == 2;
+                            focused: ui-zone == 2 && ui-index == 3;
                             clicked => { root.toggle-reduce-motion(); }
                         }
                         InlineSettingsRow {
@@ -251,7 +267,7 @@ export component SettingsPage inherits Rectangle {
                             status-text: audio-volume + "%";
                             status-color: audio-muted ? Theme.text-tertiary : Theme.status-info;
                             action-label: "‹  " + audio-volume + "%  ›";
-                            focused: ui-zone == 2 && ui-index == 3;
+                            focused: ui-zone == 2 && ui-index == 4;
                             clicked => { root.step-volume(10); }
                         }
                         InlineSettingsRow {
@@ -260,14 +276,14 @@ export component SettingsPage inherits Rectangle {
                             status-text: audio-muted ? UiText.tx(is-english, "Muted", "已静音") : UiText.tx(is-english, "Active", "正常");
                             status-color: audio-muted ? Theme.status-warn : Theme.status-ok;
                             action-label: audio-muted ? UiText.tx(is-english, "Unmute", "恢复") : UiText.tx(is-english, "Mute", "静音");
-                            focused: ui-zone == 2 && ui-index == 4;
+                            focused: ui-zone == 2 && ui-index == 5;
                             clicked => { root.toggle-mute(); }
                         }
                         InlineSettingsRow {
                             label: UiText.tx(is-english, "About & Open-Source Licenses", "关于与第三方开源许可");
                             detail: "RetroBox · GPL-3.0 · Libretro Cores & Attribution";
                             action-label: UiText.tx(is-english, "View", "查看");
-                            focused: ui-zone == 2 && ui-index == 5;
+                            focused: ui-zone == 2 && ui-index == 6;
                             clicked => { root.open-about(); }
                         }
                     }
@@ -663,93 +679,35 @@ export component SettingsPage inherits Rectangle {
                 }
             }
 
-            // ── 5. 手柄与按键 ──
+            // ── 5. 手柄与按键（交互式手柄/键盘映射器 + 高级调校） ──
             if settings-category == 5 : SettingsCard {
                 width: parent.width; card-height: parent.height;
                 title: UiText.tx(is-english, "Controller, Keys & Touch", "手柄、按键与虚拟触控");
-                Flickable {
-                    x: 20px; y: 66px; width: parent.width - 40px; height: parent.height - 80px;
-                    content-width: self.width;
-                    content-height: Math.max(self.height, 560px + key-bindings.length * 46px);
-                    VerticalLayout {
-                        width: parent.width; spacing: 8px; alignment: start;
-                        InlineSettingsRow {
-                            label: UiText.tx(is-english, "Gamepad", "手柄");
-                            detail: gamepad-connected
-                                ? (gamepad-name != "" ? gamepad-name + UiText.tx(is-english, " — ready", " — 已连接就绪") : UiText.tx(is-english, "Connected — UI and games share the pad", "已连接 — 界面与游戏共用手柄"))
-                                : UiText.tx(is-english, "No gamepad detected. Keyboard works too.", "未检测到手柄，键盘同样可用");
-                            status-text: gamepad-connected ? UiText.tx(is-english, "Connected", "已连接") : UiText.tx(is-english, "None", "未连接");
-                            status-color: gamepad-connected ? Theme.status-ok : Theme.text-tertiary;
-                            focused: ui-zone == 2 && ui-index == 0;
-                            clicked => { }
-                        }
-                        InlineSettingsRow {
-                            label: UiText.tx(is-english, "Button prompt glyphs", "按键提示风格");
-                            detail: UiText.tx(is-english, "Adapt footer & action key caps to your controller", "切换底部与按钮提示图标风格（自动 / Xbox / PS / Switch / 键盘）");
-                            status-text: key-prompt-style;
-                            status-color: Theme.status-info;
-                            action-label: UiText.tx(is-english, "Cycle", "切换");
-                            focused: ui-zone == 2 && ui-index == 1;
-                            clicked => { root.cycle-prompt-style(1); }
-                        }
-                        InlineSettingsRow {
-                            label: UiText.tx(is-english, "Analog deadzone", "摇杆死区");
-                            detail: UiText.tx(is-english, "Adjust left stick threshold for UI & games", "调整摇杆触发阈值（← →）");
-                            status-text: analog-deadzone + "%";
-                            status-color: Theme.status-info;
-                            action-label: "‹  " + analog-deadzone + "%  ›";
-                            focused: ui-zone == 2 && ui-index == 2;
-                            clicked => { root.step-deadzone(5); }
-                        }
-                        InlineSettingsRow {
-                            label: UiText.tx(is-english, "Rumble feedback", "手柄振动");
-                            detail: UiText.tx(is-english, "Enable force feedback when supported by device & core", "核心与设备支持时触发振动反馈");
-                            status-text: rumble-enabled ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
-                            status-color: rumble-enabled ? Theme.status-ok : Theme.text-tertiary;
-                            action-label: rumble-enabled ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
-                            focused: ui-zone == 2 && ui-index == 3;
-                            clicked => { root.toggle-rumble(); }
-                        }
-                        InlineSettingsRow {
-                            label: UiText.tx(is-english, "Virtual touch controller", "虚拟触屏手柄");
-                            detail: UiText.tx(is-english, "Show D-pad, ABXY & L/R overlay during gameplay", "游戏中显示半透明虚拟按键（适配平板与触屏）");
-                            status-text: touch-controls ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
-                            status-color: touch-controls ? Theme.status-ok : Theme.text-tertiary;
-                            action-label: touch-controls ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
-                            focused: ui-zone == 2 && ui-index == 4;
-                            clicked => { root.toggle-touch-controls(); }
-                        }
-                        InlineSettingsRow {
-                            label: UiText.tx(is-english, "Touch overlay opacity", "虚拟按键透明度");
-                            detail: UiText.tx(is-english, "Adjust transparency of on-screen controls", "调节游戏内虚拟按键不透明度（← →）");
-                            status-text: touch-opacity + "%";
-                            status-color: Theme.status-info;
-                            action-label: "‹  " + touch-opacity + "%  ›";
-                            focused: ui-zone == 2 && ui-index == 5;
-                            clicked => { root.step-touch-opacity(10); }
-                        }
-                        InlineSettingsRow {
-                            label: UiText.tx(is-english, "Keyboard bindings", "自定义键盘按键映射");
-                            detail: UiText.tx(is-english, "Click any action below and press a key to rebind", "点击下方动作后按下新按键即可改键");
-                            action-label: UiText.tx(is-english, "Reset all", "恢复默认");
-                            focused: ui-zone == 2 && ui-index == 6;
-                            clicked => { root.reset-key-bindings(); }
-                        }
-                        for kb[i] in key-bindings : Rectangle {
-                            height: 40px; border-radius: 10px;
-                            background: capturing-action == kb.action ? #FF455E33 : (ui-zone == 2 && ui-index == 7 + i ? #FFFFFF1E : #0E1A2C88);
-                            border-width: capturing-action == kb.action || (ui-zone == 2 && ui-index == 7 + i) ? 1.5px : 1px;
-                            border-color: capturing-action == kb.action ? Theme.accent : (ui-zone == 2 && ui-index == 7 + i ? Theme.focus-ring : Theme.border-subtle);
-                            Text { x: 14px; text: kb.label; color: Theme.text-primary; font-size: Theme.font-small; font-weight: 700; vertical-alignment: center; }
-                            Text {
-                                x: parent.width - 170px; width: 154px; horizontal-alignment: right; vertical-alignment: center;
-                                text: capturing-action == kb.action ? UiText.tx(is-english, "Press a key…", "请按新按键…") : kb.key-name;
-                                color: capturing-action == kb.action ? Theme.accent : Theme.status-info;
-                                font-size: Theme.font-small; font-weight: 700;
-                            }
-                            TouchArea { mouse-cursor: pointer; clicked => { ui-zone = 2; ui-index = 7 + i; root.start-key-capture(kb.action); } }
-                        }
-                    }
+                ControllerMapper {
+                    x: 20px; y: 64px;
+                    width: parent.width - 40px;
+                    height: parent.height - 76px;
+                    is-english: root.is-english;
+                    gamepad-connected: root.gamepad-connected;
+                    gamepad-name: root.gamepad-name;
+                    key-prompt-style: root.key-prompt-style;
+                    analog-deadzone: root.analog-deadzone;
+                    rumble-enabled: root.rumble-enabled;
+                    touch-controls: root.touch-controls;
+                    touch-opacity: root.touch-opacity;
+                    key-bindings: root.key-bindings;
+                    capturing-action: root.capturing-action;
+                    ui-zone: root.ui-zone;
+                    ui-index: root.ui-index;
+                    cycle-prompt-style(d) => { root.cycle-prompt-style(d); }
+                    step-deadzone(d) => { root.step-deadzone(d); }
+                    toggle-rumble => { root.toggle-rumble(); }
+                    toggle-touch-controls => { root.toggle-touch-controls(); }
+                    step-touch-opacity(d) => { root.step-touch-opacity(d); }
+                    reset-key-bindings => { root.reset-key-bindings(); }
+                    start-key-capture(a) => { root.start-key-capture(a); }
+                    capture-key(k) => { root.capture-key(k); }
+                    focus-item(idx) => { root.ui-zone = 2; root.ui-index = idx; }
                 }
             }
 

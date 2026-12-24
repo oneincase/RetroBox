@@ -17,6 +17,17 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$WORKSPACE/target/$profile/retrobox" "$APP/Contents/MacOS/retrobox"
 cp "$WORKSPACE/platforms/macos/Info.plist" "$APP/Contents/Info.plist"
 cp "$WORKSPACE/platforms/macos/RetroBox.entitlements" "$APP/Contents/Resources/RetroBox.entitlements"
+ICON_TMP="$WORKSPACE/target/retrobox-icon-gen"
+rm -rf "$ICON_TMP"
+mkdir -p "$ICON_TMP/RetroBox.iconset"
+"$WORKSPACE/target/$profile/retrobox" --export-icon-png "$ICON_TMP/icon_1024.png"
+for sz in 16 32 128 256 512; do
+  sips -z "$sz" "$sz" "$ICON_TMP/icon_1024.png" --out "$ICON_TMP/RetroBox.iconset/icon_${sz}x${sz}.png" >/dev/null
+  sz2=$((sz * 2))
+  sips -z "$sz2" "$sz2" "$ICON_TMP/icon_1024.png" --out "$ICON_TMP/RetroBox.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICON_TMP/RetroBox.iconset" -o "$APP/Contents/Resources/RetroBox.icns"
+rm -rf "$ICON_TMP"
 # 打包全部平台核心：默认取 platforms/macos/ 下的预编译 dylib，可用 RETROBOX_<P>_CORE_SOURCE 覆盖。
 # 核心由 prototype/scripts/build-cores.sh 从上游源码编译（见 platforms/macos/THIRD_PARTY.md 许可证清单）。
 CORES=(
@@ -41,6 +52,10 @@ CORES=(
   "DREAMCAST:parallel_dc_libretro.dylib"
   "N64:mupen64plus_next_libretro.dylib"
   "GC:dolphin_libretro.dylib"
+  "PS2:pcsx2_libretro.dylib"
+  "3DS:citra_libretro.dylib"
+  "FLASH:ruffle_libretro.dylib"
+  "JAVA:freej2me_libretro.dylib"
 )
 for entry in "${CORES[@]}"; do
   platform="${entry%%:*}"
@@ -69,4 +84,5 @@ if [[ -d "$WORKSPACE/platforms/macos/freebios" ]]; then
   cp "$WORKSPACE/platforms/macos/freebios/README.txt" "$APP/Contents/Resources/bios/README.txt"
 fi
 chmod +x "$APP/Contents/MacOS/retrobox"
+touch "$APP"
 echo "Built $APP"

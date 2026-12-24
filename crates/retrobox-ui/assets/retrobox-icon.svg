@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <!-- macOS tile base gradient -->
+    <linearGradient id="tileBg" x1="120" y1="90" x2="900" y2="934" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2F4F"/>
+      <stop offset="48%" stop-color="#101A2F"/>
+      <stop offset="100%" stop-color="#070B14"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="28%" cy="18%" r="58%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="botGlow" cx="76%" cy="82%" r="56%">
+      <stop offset="0%" stop-color="#FF455E" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#FF455E" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tileRim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+
+    <!-- Console chassis gradients -->
+    <linearGradient id="chassisGrad" x1="512" y1="224" x2="512" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2B3D60"/>
+      <stop offset="55%" stop-color="#1A263E"/>
+      <stop offset="100%" stop-color="#101829"/>
+    </linearGradient>
+    <linearGradient id="chassisRim" x1="512" y1="224" x2="512" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <!-- Screen gradients -->
+    <linearGradient id="screenBg" x1="266" y1="286" x2="758" y2="526" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B142B"/>
+      <stop offset="55%" stop-color="#1C1330"/>
+      <stop offset="100%" stop-color="#0E223A"/>
+    </linearGradient>
+    <linearGradient id="sunGrad" x1="512" y1="316" x2="512" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD166"/>
+      <stop offset="48%" stop-color="#FF6B6B"/>
+      <stop offset="100%" stop-color="#FF3B6B"/>
+    </linearGradient>
+    <linearGradient id="dpadGrad" x1="344" y1="608" x2="344" y2="724" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5F9FF"/>
+      <stop offset="100%" stop-color="#B8C8DF"/>
+    </linearGradient>
+    <linearGradient id="playGrad" x1="484" y1="360" x2="554" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#DCE8F8"/>
+    </linearGradient>
+    <clipPath id="screenClip">
+      <rect x="266" y="286" width="492" height="236" rx="28"/>
+    </clipPath>
+    <clipPath id="tileClip">
+      <rect x="100" y="100" width="824" height="824" rx="186"/>
+    </clipPath>
+  </defs>
+
+  <!-- Soft macOS Dock shadow -->
+  <rect x="104" y="118" width="816" height="816" rx="190" fill="#000000" fill-opacity="0.28"/>
+  <rect x="102" y="110" width="820" height="820" rx="188" fill="#000000" fill-opacity="0.22"/>
+
+  <!-- Main macOS squircle tile -->
+  <g clip-path="url(#tileClip)">
+    <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tileBg)"/>
+    <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#topGlow)"/>
+    <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#botGlow)"/>
+    <!-- Subtle top highlight sweep -->
+    <ellipse cx="512" cy="120" rx="420" ry="180" fill="#FFFFFF" fill-opacity="0.06"/>
+  </g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" stroke="url(#tileRim)" stroke-width="3"/>
+
+  <!-- Console drop shadow -->
+  <rect x="196" y="242" width="632" height="568" rx="92" fill="#03060C" fill-opacity="0.62"/>
+
+  <!-- Console outer shell -->
+  <rect x="196" y="224" width="632" height="568" rx="92" fill="url(#chassisGrad)" stroke="url(#chassisRim)" stroke-width="3"/>
+  <!-- Subtle inner grip seam -->
+  <rect x="210" y="238" width="604" height="540" rx="80" stroke="#080C16" stroke-opacity="0.55" stroke-width="2"/>
+
+  <!-- Screen dark glass bezel -->
+  <rect x="242" y="264" width="540" height="280" rx="44" fill="#060A13" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="2"/>
+
+  <!-- Active display -->
+  <g clip-path="url(#screenClip)">
+    <rect x="266" y="286" width="492" height="236" rx="28" fill="url(#screenBg)"/>
+
+    <!-- Retro glowing sun & horizon lines -->
+    <circle cx="512" cy="402" r="78" fill="#FF455E" fill-opacity="0.22"/>
+    <circle cx="512" cy="402" r="58" fill="url(#sunGrad)"/>
+    <!-- Cutout horizontal horizon stripes across lower sun -->
+    <rect x="440" y="422" width="144" height="5" fill="#13162D" fill-opacity="0.88"/>
+    <rect x="440" y="434" width="144" height="7" fill="#13162D" fill-opacity="0.92"/>
+    <rect x="440" y="447" width="144" height="9" fill="#13162D" fill-opacity="0.96"/>
+
+    <!-- Cyan retro perspective grid horizon -->
+    <rect x="266" y="458" width="492" height="3" fill="#38BDF8" fill-opacity="0.72"/>
+    <line x1="266" y1="478" x2="758" y2="478" stroke="#38BDF8" stroke-opacity="0.28" stroke-width="2"/>
+    <line x1="266" y1="500" x2="758" y2="500" stroke="#38BDF8" stroke-opacity="0.20" stroke-width="2"/>
+    <line x1="392" y1="459" x2="310" y2="522" stroke="#38BDF8" stroke-opacity="0.25" stroke-width="2"/>
+    <line x1="452" y1="459" x2="418" y2="522" stroke="#38BDF8" stroke-opacity="0.25" stroke-width="2"/>
+    <line x1="512" y1="459" x2="512" y2="522" stroke="#38BDF8" stroke-opacity="0.30" stroke-width="2"/>
+    <line x1="572" y1="459" x2="606" y2="522" stroke="#38BDF8" stroke-opacity="0.25" stroke-width="2"/>
+    <line x1="632" y1="459" x2="714" y2="522" stroke="#38BDF8" stroke-opacity="0.25" stroke-width="2"/>
+
+    <!-- Center crisp Play emblem -->
+    <path d="M494 373 C494 367.5 500 364 504.8 366.8 L545.5 390.8 C550.2 393.6 550.2 400.4 545.5 403.2 L504.8 427.2 C500 430 494 426.5 494 421 Z"
+          fill="url(#playGrad)" fill-opacity="0.96"/>
+
+    <!-- Subtle glass sheen across upper-left screen -->
+    <polygon points="266,286 480,286 360,522 266,522" fill="#FFFFFF" fill-opacity="0.06"/>
+  </g>
+  <rect x="266" y="286" width="492" height="236" rx="28" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="2"/>
+
+  <!-- Left D-Pad well -->
+  <circle cx="344" cy="666" r="76" fill="#0A101D" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2"/>
+  <circle cx="344" cy="666" r="64" fill="#101829"/>
+  <!-- Cross D-Pad -->
+  <rect x="288" y="647" width="112" height="38" rx="11" fill="#050810" fill-opacity="0.55" transform="translate(0, 4)"/>
+  <rect x="325" y="610" width="38" height="112" rx="11" fill="#050810" fill-opacity="0.55" transform="translate(0, 4)"/>
+  <rect x="288" y="647" width="112" height="38" rx="11" fill="url(#dpadGrad)"/>
+  <rect x="325" y="610" width="38" height="112" rx="11" fill="url(#dpadGrad)"/>
+  <circle cx="344" cy="666" r="11" fill="#8EA2BE" fill-opacity="0.65"/>
+
+  <!-- Center SELECT / START capsules + LED -->
+  <g transform="translate(476, 650) rotate(-22)">
+    <rect x="-20" y="-7" width="40" height="14" rx="7" fill="#090E19"/>
+    <rect x="-18" y="-5" width="36" height="10" rx="5" fill="#4B6082"/>
+  </g>
+  <g transform="translate(544, 650) rotate(-22)">
+    <rect x="-20" y="-7" width="40" height="14" rx="7" fill="#090E19"/>
+    <rect x="-18" y="-5" width="36" height="10" rx="5" fill="#4B6082"/>
+  </g>
+  <!-- Power indicator LED -->
+  <circle cx="512" cy="722" r="13" fill="#FF455E" fill-opacity="0.28"/>
+  <circle cx="512" cy="722" r="6.5" fill="#FF586F"/>
+
+  <!-- Right ABXY well -->
+  <circle cx="680" cy="666" r="76" fill="#0A101D" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2"/>
+  <circle cx="680" cy="666" r="64" fill="#101829"/>
+
+  <!-- Top button (Amber) -->
+  <circle cx="680" cy="621" r="21" fill="#050810" fill-opacity="0.55" transform="translate(0, 3)"/>
+  <circle cx="680" cy="621" r="21" fill="#FBBF24"/>
+  <circle cx="680" cy="616" r="13" fill="#FFFFFF" fill-opacity="0.25"/>
+
+  <!-- Left button (Cyan) -->
+  <circle cx="635" cy="666" r="21" fill="#050810" fill-opacity="0.55" transform="translate(0, 3)"/>
+  <circle cx="635" cy="666" r="21" fill="#38BDF8"/>
+  <circle cx="635" cy="661" r="13" fill="#FFFFFF" fill-opacity="0.25"/>
+
+  <!-- Right button (Coral) -->
+  <circle cx="725" cy="666" r="21" fill="#050810" fill-opacity="0.55" transform="translate(0, 3)"/>
+  <circle cx="725" cy="666" r="21" fill="#FF455E"/>
+  <circle cx="725" cy="661" r="13" fill="#FFFFFF" fill-opacity="0.25"/>
+
+  <!-- Bottom button (Emerald) -->
+  <circle cx="680" cy="711" r="21" fill="#050810" fill-opacity="0.55" transform="translate(0, 3)"/>
+  <circle cx="680" cy="711" r="21" fill="#34D399"/>
+  <circle cx="680" cy="706" r="13" fill="#FFFFFF" fill-opacity="0.25"/>
+</svg>

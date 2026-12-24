@@ -11,7 +11,7 @@
 use crate::libretro::LibretroCore;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -48,6 +48,8 @@ pub struct SimThread {
     /// 模拟线程累计的 retro_run 调用次数（性能监控的 FPS：真实模拟速率；
     /// 新视频帧数会因核心重复帧 video_cb(NULL) 而偏低）。
     ticks: Arc<AtomicU64>,
+    paused: Arc<AtomicBool>,
+    done_rx: Mutex<Option<Receiver<()>>>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -57,6 +59,7 @@ impl SimThread {
     /// `frame_queue` 是 frame queue 的容量（>=1）。
     pub fn spawn(core: Arc<Mutex<LibretroCore>>, frame_queue: usize) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<SimCmd>();
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
         let frames = Arc::new(Mutex::new(VecDeque::<SimFrame>::new()));
         let capacity = frame_queue.max(1);
         let thread_frames = Arc::clone(&frames);
@@ -64,15 +67,30 @@ impl SimThread {
         let thread_produced = Arc::clone(&produced);
         let ticks = Arc::new(AtomicU64::new(0));
         let thread_ticks = Arc::clone(&ticks);
+        let paused = Arc::new(AtomicBool::new(false));
+        let thread_paused = Arc::clone(&paused);
         let join = thread::Builder::new()
             .name("retrobox-sim".to_owned())
-            .spawn(move || sim_loop(core, cmd_rx, thread_frames, thread_produced, thread_ticks, capacity))
+            .spawn(move || {
+                sim_loop(
+                    core,
+                    cmd_rx,
+                    thread_frames,
+                    thread_produced,
+                    thread_ticks,
+                    thread_paused,
+                    capacity,
+                );
+                let _ = done_tx.send(());
+            })
             .expect("spawn sim thread");
         SimThread {
             cmd_tx,
             frames,
             produced,
             ticks,
+            paused,
+            done_rx: Mutex::new(Some(done_rx)),
             join: Mutex::new(Some(join)),
         }
     }
@@ -85,9 +103,14 @@ impl SimThread {
         let _ = self.cmd_tx.send(SimCmd::SetSpeed(speed.clamp(1, 4)));
     }
 
+    /// 非阻塞暂停/恢复模拟循环，避免 UI 弹出关闭确认框时同步 `join()` 死等卡住核心。
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+    }
+
     /// UI tick 调用：非阻塞地取「当时最新」的一帧（较旧的帧被丢弃）。
     pub fn try_frame(&self) -> Option<SimFrame> {
-        let mut q = self.frames.lock().unwrap();
+        let mut q = self.frames.lock().ok()?;
         q.pop_back()
     }
 
@@ -102,18 +125,41 @@ impl SimThread {
         self.ticks.load(Ordering::Relaxed)
     }
 
-    /// 停止模拟线程并等待它退出（发 Quit 并 join）。
-    pub fn stop(&self) {
+    /// 停止模拟线程（有界等待，超时则转交后台线程回收，绝不在 UI 主线程无限死等卡死核心）。
+    /// 返回是否已在超时前干净退出。
+    pub fn stop(&self) -> bool {
+        self.stop_with_timeout(Duration::from_millis(180))
+    }
+
+    pub fn stop_with_timeout(&self, timeout: Duration) -> bool {
+        self.paused.store(true, Ordering::Release);
         let _ = self.cmd_tx.send(SimCmd::Quit);
-        if let Some(join) = self.join.lock().unwrap().take() {
+        let join = self.join.lock().ok().and_then(|mut g| g.take());
+        let done_rx = self.done_rx.lock().ok().and_then(|mut g| g.take());
+        let Some(join) = join else {
+            return true;
+        };
+        let exited = done_rx
+            .map(|rx| rx.recv_timeout(timeout).is_ok())
+            .unwrap_or(false);
+        if exited {
             let _ = join.join();
+            true
+        } else {
+            // 核心仍卡在 retro_run() 中：在独立回收线程里收尾，立即把控制权还给 UI。
+            let _ = thread::Builder::new()
+                .name("retrobox-sim-reaper".to_owned())
+                .spawn(move || {
+                    let _ = join.join();
+                });
+            false
         }
     }
 }
 
 impl Drop for SimThread {
     fn drop(&mut self) {
-        self.stop();
+        let _ = self.stop();
     }
 }
 
@@ -124,9 +170,10 @@ fn sim_loop(
     frames: Arc<Mutex<VecDeque<SimFrame>>>,
     produced: Arc<AtomicU64>,
     ticks: Arc<AtomicU64>,
+    paused: Arc<AtomicBool>,
     capacity: usize,
 ) {
-    let av = core.lock().unwrap().av_info();
+    let av = core.lock().ok().and_then(|c| c.av_info());
     let fps = av
         .map(|a| a.fps)
         .filter(|f| *f > 1.0 && *f < 1000.0)
@@ -156,6 +203,12 @@ fn sim_loop(
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
+        }
+
+        if paused.load(Ordering::Acquire) {
+            next_deadline = Instant::now();
+            thread::sleep(Duration::from_millis(4));
+            continue;
         }
 
         // 2) 跑一帧（含 Vulkan 回读）。
@@ -276,5 +329,32 @@ mod tests {
         push_bounded(&mut q, frame(7), 4);
         push_bounded(&mut q, frame(8), 4);
         assert_eq!(q.len(), 2);
+    }
+
+    #[test]
+    fn stop_with_timeout_detaches_without_blocking_caller_when_sim_stuck() {
+        let (cmd_tx, _cmd_rx) = mpsc::channel::<SimCmd>();
+        let (_done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let gate = Arc::new(AtomicBool::new(true));
+        let gate_thread = Arc::clone(&gate);
+        let join = thread::spawn(move || {
+            while gate_thread.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let sim = SimThread {
+            cmd_tx,
+            frames: Arc::new(Mutex::new(VecDeque::new())),
+            produced: Arc::new(AtomicU64::new(0)),
+            ticks: Arc::new(AtomicU64::new(0)),
+            paused: Arc::new(AtomicBool::new(false)),
+            done_rx: Mutex::new(Some(done_rx)),
+            join: Mutex::new(Some(join)),
+        };
+        let t0 = Instant::now();
+        let exited = sim.stop_with_timeout(Duration::from_millis(30));
+        assert!(!exited);
+        assert!(t0.elapsed() < Duration::from_millis(120));
+        gate.store(false, Ordering::Release);
     }
 }

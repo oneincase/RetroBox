@@ -2,8 +2,8 @@ import { Theme } from "../theme.slint";
 
 export component KeyCap inherits Rectangle {
     in property <string> label;
-    width: label == "LB" || label == "RB" || label == "LT" || label == "RT" ? 28px : 21px; height: 21px;
-    background: #C4D1E2DB; border-radius: label == "LB" || label == "RB" || label == "LT" || label == "RT" ? 5px : 11px;
-    Text { text: root.label; color: #101A2B; font-size: 12px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+    width: label.character-count > 2 ? 28px : label.character-count > 1 ? 26px : 21px; height: 21px;
+    background: #C4D1E2DB; border-radius: label.character-count > 1 ? 5px : 11px;
+    Text { text: root.label; color: #101A2B; font-size: label.character-count > 2 ? 9.5px : 11.5px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
 }
 

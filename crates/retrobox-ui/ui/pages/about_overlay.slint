@@ -25,8 +25,8 @@ export component AboutOverlay inherits Rectangle {
             TouchArea {}
 
             HorizontalLayout {
-                x: 24px; y: 20px; height: 34px; spacing: 10px;
-                Icon { name: "logo"; width: 30px; height: 30px; }
+                x: 24px; y: 18px; height: 36px; spacing: 10px;
+                Image { source: @image-url("../../assets/retrobox-icon.svg"); width: 36px; height: 36px; image-fit: contain; }
                 Text { text: "RetroBox · GPL-3.0"; color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; vertical-alignment: center; }
             }
             Rectangle {

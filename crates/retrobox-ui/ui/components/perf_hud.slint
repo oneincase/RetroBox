@@ -1,0 +1,474 @@
+import { Theme } from "../theme.slint";
+import { PerfSample } from "../models.slint";
+import { UiText } from "../state/helpers.slint";
+
+export component PerfHud inherits Rectangle {
+    in property <bool> is-english: false;
+    in property <bool> reduce-motion: false;
+    in property <bool> fg-active: false;
+    in property <int> fps-tone: 1;
+    in property <string> fps-value: "--";
+    in property <string> fps-meta: "";
+    in property <string> interp-value: "--";
+    in property <string> interp-meta: "";
+    in property <string> render-res: "--";
+    in property <string> upscale-res: "--";
+    in property <string> sr-badge: "";
+    in property <bool> sr-active: false;
+    in property <string> cpu-text: "--";
+    in property <string> speed-badge: "1×";
+    in property <string> renderer-badge: "";
+    in property <string> chart-summary: "";
+    in property <[PerfSample]> history: [];
+    in property <float> target-ratio: 0.72;
+
+    width: 306px;
+    height: 218px;
+    border-radius: 14px;
+    background: @linear-gradient(155deg, #070E1CB8 0%, #0B1528B0 55%, #0F1D32A6 100%);
+    border-width: 1px;
+    border-color: #FFFFFF26;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #00000066;
+
+    // 顶部霓虹分隔微光线
+    Rectangle {
+        x: 16px;
+        y: 0px;
+        width: parent.width - 32px;
+        height: 2px;
+        border-radius: 1px;
+        background: @linear-gradient(90deg, #34D399AA, #38BDF8CC, #C084FCAA);
+    }
+
+    // 顶栏标题与渲染/倍速标签
+    Rectangle {
+        x: 10px;
+        y: 6px;
+        width: parent.width - 20px;
+        height: 22px;
+
+        Rectangle {
+            x: 2px;
+            y: 7px;
+            width: 7px;
+            height: 7px;
+            border-radius: 4px;
+            background: root.fps-tone == 3 ? #FB7185 : root.fps-tone == 2 ? #FBBF24 : #34D399;
+        }
+
+        Text {
+            x: 14px;
+            y: 0;
+            height: parent.height;
+            text: UiText.tx(root.is-english, "PERF MONITOR", "性能监控");
+            color: #E2E8F0;
+            font-size: 10px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            x: 120px;
+            y: 2px;
+            width: parent.width - 122px;
+            height: 18px;
+            alignment: end;
+            spacing: 5px;
+
+            if root.renderer-badge != "" : Rectangle {
+                width: rb-txt.preferred-width + 12px;
+                height: 18px;
+                border-radius: 6px;
+                background: #6366F12E;
+                border-width: 1px;
+                border-color: #818CF866;
+                rb-txt := Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.renderer-badge;
+                    color: #C7D2FE;
+                    font-size: 9px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                width: sb-txt.preferred-width + 12px;
+                height: 18px;
+                border-radius: 6px;
+                background: #F59E0B28;
+                border-width: 1px;
+                border-color: #FBBF2458;
+                sb-txt := Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.speed-badge;
+                    color: #FDE68A;
+                    font-size: 9px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // 主指标双卡：实际帧率 + 插帧帧率
+    Rectangle {
+        x: 10px;
+        y: 34px;
+        width: 140px;
+        height: 60px;
+        border-radius: 10px;
+        background: root.fps-tone == 3 ? #FB718518 : root.fps-tone == 2 ? #FBBF2418 : #10B98116;
+        border-width: 1px;
+        border-color: root.fps-tone == 3 ? #FB718550 : root.fps-tone == 2 ? #FBBF2450 : #34D39944;
+
+        Rectangle {
+            x: 9px;
+            y: 8px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: root.fps-tone == 3 ? #FB7185 : root.fps-tone == 2 ? #FBBF24 : root.fps-tone == 1 ? #34D399 : #94A3B8;
+        }
+
+        Text {
+            x: 19px;
+            y: 5px;
+            width: 112px;
+            text: UiText.tx(root.is-english, "CORE FPS", "实际帧率");
+            color: #94A3B8;
+            font-size: 9px;
+            font-weight: 700;
+        }
+
+        HorizontalLayout {
+            x: 9px;
+            y: 20px;
+            width: 122px;
+            height: 22px;
+            spacing: 4px;
+            alignment: start;
+
+            Text {
+                text: root.fps-value;
+                color: root.fps-tone == 3 ? #FB7185 : root.fps-tone == 2 ? #FBBF24 : root.fps-tone == 1 ? #34D399 : #94A3B8;
+                font-size: 20px;
+                font-weight: 700;
+                vertical-alignment: bottom;
+            }
+
+            Text {
+                text: "FPS";
+                color: #94A3B8;
+                font-size: 9px;
+                font-weight: 600;
+                vertical-alignment: bottom;
+            }
+        }
+
+        Text {
+            x: 9px;
+            y: 44px;
+            width: 122px;
+            text: root.fps-meta;
+            color: #CBD5E1;
+            font-size: 9px;
+            overflow: elide;
+        }
+    }
+
+    Rectangle {
+        x: 156px;
+        y: 34px;
+        width: 140px;
+        height: 60px;
+        border-radius: 10px;
+        background: root.fg-active ? #06B6D41A : #64748B14;
+        border-width: 1px;
+        border-color: root.fg-active ? #22D3EE52 : #94A3B82E;
+
+        Rectangle {
+            x: 9px;
+            y: 8px;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: root.fg-active ? #22D3EE : #64748B;
+        }
+
+        Text {
+            x: 19px;
+            y: 5px;
+            width: 112px;
+            text: UiText.tx(root.is-english, "INTERP FPS", "插帧帧率");
+            color: #94A3B8;
+            font-size: 9px;
+            font-weight: 700;
+        }
+
+        HorizontalLayout {
+            x: 9px;
+            y: 20px;
+            width: 122px;
+            height: 22px;
+            spacing: 4px;
+            alignment: start;
+
+            Text {
+                text: root.interp-value;
+                color: root.fg-active ? #38BDF8 : #94A3B8;
+                font-size: root.fg-active ? 20px : 14px;
+                font-weight: 700;
+                vertical-alignment: bottom;
+            }
+
+            if root.fg-active : Text {
+                text: "FPS";
+                color: #7DD3FC;
+                font-size: 9px;
+                font-weight: 600;
+                vertical-alignment: bottom;
+            }
+        }
+
+        Text {
+            x: 9px;
+            y: 44px;
+            width: 122px;
+            text: root.interp-meta;
+            color: root.fg-active ? #7DD3FC : #94A3B8;
+            font-size: 9px;
+            overflow: elide;
+        }
+    }
+
+    // 实时帧率趋势图
+    Rectangle {
+        x: 10px;
+        y: 100px;
+        width: 286px;
+        height: 58px;
+        border-radius: 10px;
+        background: #02061776;
+        border-width: 1px;
+        border-color: #FFFFFF14;
+
+        Text {
+            x: 9px;
+            y: 4px;
+            width: 82px;
+            text: UiText.tx(root.is-english, "FPS TREND", "帧率趋势");
+            color: #94A3B8;
+            font-size: 9px;
+            font-weight: 700;
+        }
+
+        Text {
+            x: 84px;
+            y: 4px;
+            width: 193px;
+            text: root.chart-summary;
+            color: #CBD5E1;
+            font-size: 9px;
+            horizontal-alignment: right;
+            overflow: elide;
+        }
+
+        Rectangle {
+            x: 8px;
+            y: 20px;
+            width: 270px;
+            height: 32px;
+            clip: true;
+
+            // 名义帧率基准参考线
+            Rectangle {
+                x: 0;
+                y: Math.max(0px, Math.min(parent.height - 1px, parent.height * (1.0 - Math.clamp(root.target-ratio, 0.15, 0.92))));
+                width: parent.width;
+                height: 1px;
+                background: #38BDF840;
+            }
+
+            for sample[idx] in root.history : Rectangle {
+                x: idx * 8.5px;
+                y: 0;
+                width: 6.5px;
+                height: parent.height;
+
+                if sample.interp-ratio > sample.ratio && sample.interp-ratio > 0.01 : Rectangle {
+                    x: 0;
+                    y: parent.height - self.height;
+                    width: parent.width;
+                    height: Math.max(2px, Math.clamp(sample.interp-ratio, 0.0, 1.0) * parent.height);
+                    border-radius: 2px;
+                    background: #22D3EE44;
+                }
+
+                Rectangle {
+                    x: 0;
+                    y: parent.height - self.height;
+                    width: parent.width;
+                    height: sample.tone == 0 ? 2px : Math.max(3px, Math.clamp(sample.ratio, 0.0, 1.0) * parent.height);
+                    border-radius: 2px;
+                    background: sample.tone == 3 ? #FB7185 : sample.tone == 2 ? #FBBF24 : sample.tone == 1 ? #34D399 : #47556938;
+                    animate height { duration: root.reduce-motion ? 0ms : 160ms; }
+                }
+            }
+        }
+    }
+
+    // 分辨率与系统资源栏
+    Rectangle {
+        x: 10px;
+        y: 164px;
+        width: 286px;
+        height: 46px;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: 21px;
+            border-radius: 6px;
+            background: #FFFFFF08;
+
+            Rectangle {
+                x: 8px;
+                y: 8px;
+                width: 5px;
+                height: 5px;
+                border-radius: 3px;
+                background: #C084FC;
+            }
+
+            Text {
+                x: 17px;
+                y: 0;
+                width: 44px;
+                height: parent.height;
+                text: UiText.tx(root.is-english, "RENDER", "内渲染");
+                color: #94A3B8;
+                font-size: 9px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            Text {
+                x: 62px;
+                y: 0;
+                width: 132px;
+                height: parent.height;
+                text: root.render-res;
+                color: #E9D5FF;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Rectangle {
+                x: parent.width - self.width - 6px;
+                y: 3px;
+                width: Math.min(92px, cpu-dot-txt.preferred-width + 20px);
+                height: 15px;
+                border-radius: 4px;
+                background: #F59E0B22;
+                border-width: 1px;
+                border-color: #FBBF2448;
+
+                Rectangle {
+                    x: 5px;
+                    y: 5px;
+                    width: 5px;
+                    height: 5px;
+                    border-radius: 3px;
+                    background: #FBBF24;
+                }
+
+                cpu-dot-txt := Text {
+                    x: 13px;
+                    y: 0;
+                    width: parent.width - 17px;
+                    height: parent.height;
+                    text: root.cpu-text;
+                    color: #FDE68A;
+                    font-size: 8px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Rectangle {
+            x: 0;
+            y: 24px;
+            width: parent.width;
+            height: 21px;
+            border-radius: 6px;
+            background: #FFFFFF08;
+
+            Rectangle {
+                x: 8px;
+                y: 8px;
+                width: 5px;
+                height: 5px;
+                border-radius: 3px;
+                background: #38BDF8;
+            }
+
+            Text {
+                x: 17px;
+                y: 0;
+                width: 44px;
+                height: parent.height;
+                text: UiText.tx(root.is-english, "UPSCALE", "超分");
+                color: #94A3B8;
+                font-size: 9px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            Text {
+                x: 62px;
+                y: 0;
+                width: 130px;
+                height: parent.height;
+                text: root.upscale-res;
+                color: #BAE6FD;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if root.sr-badge != "" : Rectangle {
+                x: parent.width - self.width - 6px;
+                y: 3px;
+                width: Math.min(92px, srb-txt.preferred-width + 12px);
+                height: 15px;
+                border-radius: 4px;
+                background: root.sr-active ? #0284C744 : #33415555;
+                border-width: 1px;
+                border-color: root.sr-active ? #38BDF866 : #64748B44;
+                srb-txt := Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.sr-badge;
+                    color: root.sr-active ? #7DD3FC : #CBD5E1;
+                    font-size: 8px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}

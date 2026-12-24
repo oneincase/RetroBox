@@ -1,26 +1,179 @@
-//! 一次装卡一个进程。控制通道与核心自己的 stdout/stderr 分离。
-//! 所有父进程请求在 UiIo 的串行工作线程上执行。
+//! 一次装卡一个子进程。控制通道与核心自身 stdin/stdout/stderr 完全隔离，
+//! 并使用 POSIX 共享内存双缓冲零拷贝传递高分辨率视频帧。
+//! 子进程通信由专属异步传输线程（`retrobox-remote-sim`）及后台回收器完成，
+//! UI 主线程与 `UiIo` 文件队列永不被核心调用或退卡卡死。
+
+use crate::libretro::CoreOptionEntry;
+use crate::sim_thread::SimFrame;
 use retrobox_domain::platform as platforms;
+use retrobox_video::graphics::Options as DisplayOptions;
 use std::{
+    collections::VecDeque,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Child,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream as Stream;
 #[cfg(not(unix))]
 type Stream = std::io::Cursor<Vec<u8>>;
 
 pub const FLAG: &str = "--retrobox-core-worker";
+const ENV_IPC_FD: &str = "RETROBOX_IPC_FD";
+const ENV_SHM_FD: &str = "RETROBOX_SHM_FD";
+const ENV_DISPLAY_OPTS: &str = "RETROBOX_DISPLAY_OPTS";
+
 const FRAME: u8 = 1;
 const SAVE: u8 = 2;
 const LOAD: u8 = 3;
 const RESET: u8 = 4;
 const QUIT: u8 = 5;
+const OPTIONS_LIST: u8 = 6;
+const OPTIONS_SET: u8 = 7;
+const OPTIONS_RESET: u8 = 8;
+const SRAM: u8 = 9;
+const KEY_EVENT: u8 = 10;
+const DISC_STATUS: u8 = 11;
+const DISC_SET: u8 = 12;
+const RESTORE_SRAM: u8 = 13;
+
 const LIMIT: usize = 128 * 1024 * 1024;
+const FRAME_QUEUE_CAPACITY: usize = 3;
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
+const WARMUP_FRAME_TIMEOUT: Duration = Duration::from_secs(12);
+const STEADY_FRAME_TIMEOUT: Duration = Duration::from_secs(6);
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 每槽位 36 MiB（足以容纳 4K `3840×2160×4` RGBA 帧）；macOS 仅对实际触碰页分配物理内存。
+const SHM_SLOTS: usize = 2;
+const SHM_SLOT_BYTES: usize = 36 * 1024 * 1024;
+const SHM_TOTAL_BYTES: usize = SHM_SLOTS * SHM_SLOT_BYTES;
+
+pub const HW_BACKEND_SW: u8 = 0;
+pub const HW_BACKEND_GL: u8 = 1;
+pub const HW_BACKEND_VULKAN: u8 = 2;
+
+static SHM_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn write_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    out.extend_from_slice(b);
+}
+
+fn read_str(buf: &[u8], off: &mut usize) -> io::Result<String> {
+    if *off + 4 > buf.len() {
+        return Err(invalid());
+    }
+    let len = u32::from_le_bytes([buf[*off], buf[*off + 1], buf[*off + 2], buf[*off + 3]]) as usize;
+    *off += 4;
+    if *off + len > buf.len() {
+        return Err(invalid());
+    }
+    let s = std::str::from_utf8(&buf[*off..*off + len])
+        .map_err(|_| invalid())?
+        .to_owned();
+    *off += len;
+    Ok(s)
+}
+
+fn encode_options(entries: &[CoreOptionEntry]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for e in entries {
+        write_str(&mut out, &e.key);
+        write_str(&mut out, &e.desc);
+        write_str(&mut out, &e.desc_zh);
+        write_str(&mut out, &e.info);
+        write_str(&mut out, &e.info_zh);
+        write_str(&mut out, &e.default_value);
+        write_str(&mut out, &e.current_value);
+        out.extend_from_slice(&(e.values.len() as u32).to_le_bytes());
+        for (i, (val, lbl)) in e.values.iter().enumerate() {
+            write_str(&mut out, val);
+            write_str(&mut out, lbl);
+            write_str(&mut out, e.values_zh.get(i).map(String::as_str).unwrap_or(""));
+        }
+    }
+    out
+}
+
+fn decode_options(buf: &[u8]) -> io::Result<Vec<CoreOptionEntry>> {
+    let mut off = 0;
+    if buf.len() < 4 {
+        return Err(invalid());
+    }
+    let count = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+    off += 4;
+    let mut out = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        let key = read_str(buf, &mut off)?;
+        let desc = read_str(buf, &mut off)?;
+        let desc_zh = read_str(buf, &mut off)?;
+        let info = read_str(buf, &mut off)?;
+        let info_zh = read_str(buf, &mut off)?;
+        let default_value = read_str(buf, &mut off)?;
+        let current_value = read_str(buf, &mut off)?;
+        if off + 4 > buf.len() {
+            return Err(invalid());
+        }
+        let vc = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
+        off += 4;
+        let mut values = Vec::with_capacity(vc.min(256));
+        let mut values_zh = Vec::with_capacity(vc.min(256));
+        for _ in 0..vc {
+            let val = read_str(buf, &mut off)?;
+            let lbl = read_str(buf, &mut off)?;
+            let zh = read_str(buf, &mut off)?;
+            values.push((val, lbl));
+            values_zh.push(zh);
+        }
+        out.push(CoreOptionEntry {
+            key,
+            desc,
+            desc_zh,
+            info,
+            info_zh,
+            values,
+            values_zh,
+            default_value,
+            current_value,
+        });
+    }
+    Ok(out)
+}
+
+fn encode_display_opts(o: DisplayOptions) -> String {
+    format!("{},{},{},{}", o.internal, o.anisotropy, o.upscale, o.msaa)
+}
+
+fn decode_display_opts(raw: &str) -> DisplayOptions {
+    let mut opts = DisplayOptions::default();
+    let mut parts = raw.split(',').filter_map(|p| p.trim().parse::<u32>().ok());
+    if let Some(v) = parts.next() {
+        opts.internal = v.clamp(1, 8);
+    }
+    if let Some(v) = parts.next() {
+        opts.anisotropy = v.min(4);
+    }
+    if let Some(v) = parts.next() {
+        opts.upscale = v.min(4);
+    }
+    if let Some(v) = parts.next() {
+        opts.msaa = v.min(3);
+    }
+    opts
+}
 
 fn invalid() -> io::Error {
     io::Error::other("invalid core packet")
@@ -37,6 +190,11 @@ fn number(input: &mut impl Read) -> io::Result<u32> {
     input.read_exact(&mut b)?;
     Ok(u32::from_le_bytes(b))
 }
+fn number_u64(input: &mut impl Read) -> io::Result<u64> {
+    let mut b = [0; 8];
+    input.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
 fn receive(input: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
     let len = number(input)? as usize;
     if len > max {
@@ -47,18 +205,242 @@ fn receive(input: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
+fn pack_disc(status: Option<(u32, u32)>) -> u64 {
+    match status {
+        Some((cur, total)) if total > 1 => {
+            (1u64 << 63) | (u64::from(cur) << 32) | u64::from(total)
+        }
+        _ => 0,
+    }
+}
+
+fn unpack_disc(packed: u64) -> Option<(u32, u32)> {
+    if packed & (1u64 << 63) == 0 {
+        return None;
+    }
+    let cur = ((packed >> 32) & 0xFFFF_FFFF) as u32;
+    let total = (packed & 0xFFFF_FFFF) as u32;
+    (total > 1).then_some((cur.min(total - 1), total))
+}
+
+fn pack_point(point: Option<(i16, i16)>) -> u64 {
+    match point {
+        Some((x, y)) => (1u64 << 63) | ((x as u16 as u64) << 16) | (y as u16 as u64),
+        None => 0,
+    }
+}
+
+fn unpack_point(packed: u64) -> Option<(i16, i16)> {
+    if packed & (1u64 << 63) == 0 {
+        return None;
+    }
+    let x = ((packed >> 16) & 0xFFFF) as u16 as i16;
+    let y = (packed & 0xFFFF) as u16 as i16;
+    Some((x, y))
+}
+
+fn process_cpu_us() -> u64 {
+    #[cfg(unix)]
+    unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_SELF, &mut usage) == 0 {
+            let u = i64::from(usage.ru_utime.tv_sec) * 1_000_000 + i64::from(usage.ru_utime.tv_usec);
+            let s = i64::from(usage.ru_stime.tv_sec) * 1_000_000 + i64::from(usage.ru_stime.tv_usec);
+            return (u + s).max(0) as u64;
+        }
+    }
+    0
+}
+
+#[cfg(unix)]
+struct ShmMapping {
+    ptr: *mut u8,
+    len: usize,
+    fd: OwnedFd,
+}
+
+#[cfg(unix)]
+unsafe impl Send for ShmMapping {}
+#[cfg(unix)]
+unsafe impl Sync for ShmMapping {}
+
+#[cfg(unix)]
+impl ShmMapping {
+    fn create() -> Option<Self> {
+        let seq = SHM_SEQ.fetch_add(1, Ordering::Relaxed);
+        // macOS PSHMNAMLEN 上限 31 字节：保持名称简短避免 ENAMETOOLONG。
+        let name = format!("/rbx-{}-{}\0", std::process::id(), seq);
+        unsafe {
+            let raw = libc::shm_open(
+                name.as_ptr().cast(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                0o600,
+            );
+            if raw < 0 {
+                return None;
+            }
+            // 立即 unlink：无论进程如何退出（含 SIGKILL），内核都能自动释放对象。
+            let _ = libc::shm_unlink(name.as_ptr().cast());
+            let fd = OwnedFd::from_raw_fd(raw);
+            if libc::ftruncate(fd.as_raw_fd(), SHM_TOTAL_BYTES as libc::off_t) != 0 {
+                return None;
+            }
+            Self::map_fd(fd)
+        }
+    }
+
+    fn from_raw(raw_fd: i32) -> Option<Self> {
+        if raw_fd < 0 {
+            return None;
+        }
+        unsafe {
+            let fd = OwnedFd::from_raw_fd(raw_fd);
+            let mut st: libc::stat = std::mem::zeroed();
+            if libc::fstat(fd.as_raw_fd(), &mut st) != 0 {
+                return None;
+            }
+            if (st.st_size as usize) < SHM_TOTAL_BYTES {
+                return None;
+            }
+            Self::map_fd(fd)
+        }
+    }
+
+    unsafe fn map_fd(fd: OwnedFd) -> Option<Self> {
+        let ptr = libc::mmap(
+            std::ptr::null_mut(),
+            SHM_TOTAL_BYTES,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            fd.as_raw_fd(),
+            0,
+        );
+        if ptr == libc::MAP_FAILED || ptr.is_null() {
+            return None;
+        }
+        Some(Self {
+            ptr: ptr.cast(),
+            len: SHM_TOTAL_BYTES,
+            fd,
+        })
+    }
+
+    fn raw_fd(&self) -> i32 {
+        self.fd.as_raw_fd()
+    }
+
+    fn read_slot(&self, slot: usize, byte_len: usize) -> Option<Vec<u8>> {
+        if slot >= SHM_SLOTS || byte_len > SHM_SLOT_BYTES {
+            return None;
+        }
+        let off = slot * SHM_SLOT_BYTES;
+        if off + byte_len > self.len {
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(self.ptr.add(off), byte_len) };
+        Some(slice.to_vec())
+    }
+
+    fn write_slot(&mut self, slot: usize, bytes: &[u8]) -> bool {
+        if slot >= SHM_SLOTS || bytes.len() > SHM_SLOT_BYTES {
+            return false;
+        }
+        let off = slot * SHM_SLOT_BYTES;
+        if off + bytes.len() > self.len {
+            return false;
+        }
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.ptr.add(off), bytes.len()) };
+        dst.copy_from_slice(bytes);
+        true
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ShmMapping {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.ptr.cast(), self.len);
+        }
+    }
+}
+
 pub struct Output {
     pub image: Option<(Vec<u8>, u32, u32)>,
     pub audio: Vec<i16>,
     pub aspect: f32,
 }
+
+enum CtrlMsg {
+    StepFrame {
+        buttons: u16,
+        point: Option<(i16, i16)>,
+        reply: mpsc::SyncSender<io::Result<Output>>,
+    },
+    Save {
+        reply: mpsc::SyncSender<io::Result<Vec<u8>>>,
+    },
+    Restore {
+        data: Option<Vec<u8>>,
+        reply: mpsc::SyncSender<io::Result<()>>,
+    },
+    RestoreSram {
+        data: Vec<u8>,
+        reply: mpsc::SyncSender<bool>,
+    },
+    SramSnapshot {
+        reply: mpsc::SyncSender<Option<Vec<u8>>>,
+    },
+    OptionsList {
+        reply: mpsc::SyncSender<io::Result<Vec<CoreOptionEntry>>>,
+    },
+    OptionsSet {
+        key: String,
+        value: String,
+        reply: mpsc::SyncSender<Result<Vec<CoreOptionEntry>, String>>,
+    },
+    OptionsReset {
+        reply: mpsc::SyncSender<io::Result<Vec<CoreOptionEntry>>>,
+    },
+    SetDisc {
+        index: u32,
+        reply: mpsc::SyncSender<Result<(u32, u32), String>>,
+    },
+    Quit,
+}
+
+struct RemoteState {
+    rate: f64,
+    fps: f64,
+    running: AtomicBool,
+    pump_enabled: AtomicBool,
+    paused: AtomicBool,
+    buttons: AtomicU32,
+    point: AtomicU64,
+    speed: AtomicU32,
+    ticks: AtomicU64,
+    core_lost: AtomicBool,
+    worker_cpu_us: AtomicU64,
+    hw_backend: AtomicU8,
+    disc_status: AtomicU64,
+    worker_lost: Mutex<Option<String>>,
+    cached_options: Mutex<Vec<CoreOptionEntry>>,
+    frames: Mutex<VecDeque<SimFrame>>,
+    key_events: Mutex<VecDeque<(bool, String)>>,
+    frame_seq: AtomicU64,
+}
+
 pub struct Remote {
     pub identity: String,
     pub rate: f64,
     pub fps: Option<f64>,
     pub supports_save_state: bool,
-    channel: Mutex<Stream>,
-    child: Child,
+    state: Arc<RemoteState>,
+    ctrl_tx: mpsc::Sender<CtrlMsg>,
+    shutdown_fd: Mutex<Option<Stream>>,
+    actor: Mutex<Option<JoinHandle<()>>>,
+    child: Mutex<Option<Child>>,
+    #[cfg(unix)]
+    _shm: Option<Arc<ShmMapping>>,
 }
 
 #[cfg(unix)]
@@ -77,18 +459,29 @@ pub fn exit_worker(status: i32) -> ! {
     std::process::exit(status);
 }
 
+fn uses_isolated_worker_with_override(platform: &str, in_process_override: Option<&str>) -> bool {
+    if !cfg!(unix) || platform.trim().is_empty() {
+        return false;
+    }
+    if matches!(platform, "nds" | "dreamcast" | "3ds") {
+        return true;
+    }
+    in_process_override.map(str::trim) != Some("1")
+}
+
 /// 是否使用 `--retrobox-core-worker` 独立子进程隔离加载。
-/// - `nds`（melonDS）、`dreamcast`（Flycast / parallel-dc）：卸载/重载与退出析构均不安全；
-/// - `3ds`（Citra + Dynarmic + MoltenVK）：`Dynarmic::MachHandler` 会接管进程级 Mach 异常端口，
-///   且未打包核心自带 `@loader_path/libMoltenVK.dylib`，放进独立子进程可彻底隔离 UI 进程。
+/// 在 Unix（含 macOS）上默认对**全部平台**启用独立子进程隔离，彻底消除：
+/// - 跨核心静态 Libretro 全局状态互相污染；
+/// - PCSX2/Dolphin/Citra/PPSSPP/Flycast/JVM 对 UI 进程注册信号与 Mach 异常端口造成的卡死；
+/// - C++ 核心后台线程/显存/内存（4GB+ 泄露）留在 UI 进程内无法卸载；
+/// - `unload_game` / `retro_run` / 析构死锁拖死主线程。
+/// 若诊断需要切回同进程运行除 nds/dreamcast/3ds 外的核心，可设 `RETROBOX_IN_PROCESS_CORES=1`。
 pub fn uses_isolated_worker(platform: &str) -> bool {
-    cfg!(unix) && matches!(platform, "nds" | "dreamcast" | "3ds")
+    let raw = std::env::var("RETROBOX_IN_PROCESS_CORES").ok();
+    uses_isolated_worker_with_override(platform, raw.as_deref())
 }
 
 fn dev_core_dir() -> PathBuf {
-    // 开发目录锚点：本 crate 位于 workspace 的 crates/ 下，向上两级回到
-    // 仓库根再进 platforms/macos（平台资源目录，阶段 E 自 prototype/macos
-    // 迁入）；打包运行走上面的 Resources 分支，不依赖此回退。
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../platforms/macos")
 }
 
@@ -115,11 +508,453 @@ pub fn resolve_sidecar_vulkan_library_in(
     sidecar.exists().then_some(sidecar)
 }
 
+#[cfg(unix)]
+fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    unsafe {
+        // 先杀独立会话进程组（含 FreeJ2ME 等再派生的 java 子进程）。
+        let _ = libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+        let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
+    }
+}
+
+#[cfg(unix)]
+fn spawn_reaper(mut child: Option<Child>, actor: Option<JoinHandle<()>>) {
+    let _ = thread::Builder::new()
+        .name("retrobox-worker-reaper".to_owned())
+        .spawn(move || {
+            if let Some(mut c) = child.take() {
+                let pid = c.id();
+                let until = Instant::now() + Duration::from_millis(120);
+                let mut exited = false;
+                while Instant::now() < until {
+                    match c.try_wait() {
+                        Ok(Some(_)) => {
+                            exited = true;
+                            break;
+                        }
+                        Ok(None) => thread::sleep(Duration::from_millis(4)),
+                        Err(_) => break,
+                    }
+                }
+                if !exited {
+                    kill_process_tree(pid);
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+            if let Some(join) = actor {
+                let _ = join.join();
+            }
+        });
+}
+
+#[cfg(unix)]
+struct FrameReply {
+    image: Option<(Vec<u8>, u32, u32)>,
+    audio: Vec<i16>,
+    aspect: f32,
+    core_lost: bool,
+    hw_backend: u8,
+    worker_cpu_us: u64,
+    disc: Option<(u32, u32)>,
+}
+
+#[cfg(unix)]
+fn send_frame_rpc(
+    s: &mut Stream,
+    shm: Option<&ShmMapping>,
+    buttons: u16,
+    point: Option<(i16, i16)>,
+    read_timeout: Duration,
+) -> io::Result<FrameReply> {
+    let _ = s.set_read_timeout(Some(read_timeout));
+    let mut request = [FRAME, 0, 0, point.is_some() as u8, 0, 0, 0, 0];
+    request[1..3].copy_from_slice(&buttons.to_le_bytes());
+    if let Some((x, y)) = point {
+        request[4..6].copy_from_slice(&x.to_le_bytes());
+        request[6..].copy_from_slice(&y.to_le_bytes());
+    }
+    s.write_all(&request)?;
+
+    let mut hdr = [0u8; 24];
+    s.read_exact(&mut hdr)?;
+    let shm_slot = hdr[0];
+    let core_lost = hdr[1] != 0;
+    let hw_backend = hdr[2];
+    let has_disc = hdr[3] != 0;
+    let w = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+    let h = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
+    let aspect = f32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]);
+    let worker_cpu_us = u64::from_le_bytes([
+        hdr[16], hdr[17], hdr[18], hdr[19], hdr[20], hdr[21], hdr[22], hdr[23],
+    ]);
+    let disc = if has_disc {
+        let cur = number(s)?;
+        let total = number(s)?;
+        (total > 1).then_some((cur.min(total - 1), total))
+    } else {
+        None
+    };
+
+    let image = match (w, h) {
+        (0, 0) => None,
+        (1..=8192, 1..=8192) if u64::from(w) * u64::from(h) * 4 <= 64 * 1024 * 1024 => {
+            let nbytes = (w as usize) * (h as usize) * 4;
+            let pixels = if shm_slot < SHM_SLOTS as u8 {
+                let shm = shm.ok_or_else(invalid)?;
+                shm.read_slot(shm_slot as usize, nbytes).ok_or_else(invalid)?
+            } else {
+                let mut pixels = vec![0u8; nbytes];
+                s.read_exact(&mut pixels)?;
+                pixels
+            };
+            Some((pixels, w, h))
+        }
+        _ => return Err(invalid()),
+    };
+    let bytes = receive(s, 1024 * 1024)?;
+    if bytes.len() % 2 != 0 {
+        return Err(invalid());
+    }
+    let audio = bytes
+        .chunks_exact(2)
+        .map(|v| i16::from_le_bytes([v[0], v[1]]))
+        .collect();
+    Ok(FrameReply {
+        image,
+        audio,
+        aspect,
+        core_lost,
+        hw_backend,
+        worker_cpu_us,
+        disc,
+    })
+}
+
+#[cfg(unix)]
+fn handle_control(
+    s: &mut Stream,
+    shm: Option<&ShmMapping>,
+    state: &Arc<RemoteState>,
+    msg: CtrlMsg,
+) -> bool {
+    let _ = s.set_read_timeout(Some(TRANSFER_TIMEOUT));
+    match msg {
+        CtrlMsg::Quit => {
+            let _ = s.write_all(&[QUIT]);
+            let _ = s.shutdown(std::net::Shutdown::Both);
+            return false;
+        }
+        CtrlMsg::StepFrame {
+            buttons,
+            point,
+            reply,
+        } => {
+            let res = send_frame_rpc(s, shm, buttons, point, WARMUP_FRAME_TIMEOUT).map(|f| {
+                state.core_lost.store(f.core_lost, Ordering::Relaxed);
+                state.hw_backend.store(f.hw_backend, Ordering::Relaxed);
+                state.worker_cpu_us.store(f.worker_cpu_us, Ordering::Relaxed);
+                state.disc_status.store(pack_disc(f.disc), Ordering::Relaxed);
+                Output {
+                    image: f.image,
+                    audio: f.audio,
+                    aspect: f.aspect,
+                }
+            });
+            let _ = reply.send(res);
+        }
+        CtrlMsg::Save { reply } => {
+            let res = (|| {
+                s.write_all(&[SAVE])?;
+                let bytes = receive(s, LIMIT)?;
+                if bytes.is_empty() {
+                    return Err(invalid());
+                }
+                Ok(bytes)
+            })();
+            let _ = reply.send(res);
+        }
+        CtrlMsg::Restore { data, reply } => {
+            let res = (|| {
+                if let Some(data) = data {
+                    if data.is_empty() || data.len() > LIMIT {
+                        return Err(invalid());
+                    }
+                    s.write_all(&[LOAD])?;
+                    send(s, &data)?;
+                } else {
+                    s.write_all(&[RESET])?;
+                }
+                let mut ack = [0u8; 1];
+                s.read_exact(&mut ack)?;
+                if ack[0] != 1 {
+                    return Err(invalid());
+                }
+                Ok(())
+            })();
+            let _ = reply.send(res);
+        }
+        CtrlMsg::RestoreSram { data, reply } => {
+            let ok = (|| -> io::Result<bool> {
+                if data.is_empty() || data.len() > LIMIT {
+                    return Ok(false);
+                }
+                s.write_all(&[RESTORE_SRAM])?;
+                send(s, &data)?;
+                let mut ack = [0u8; 1];
+                s.read_exact(&mut ack)?;
+                Ok(ack[0] != 0)
+            })()
+            .unwrap_or(false);
+            let _ = reply.send(ok);
+        }
+        CtrlMsg::SramSnapshot { reply } => {
+            let res = (|| -> io::Result<Option<Vec<u8>>> {
+                s.write_all(&[SRAM])?;
+                let bytes = receive(s, LIMIT)?;
+                Ok((!bytes.is_empty()).then_some(bytes))
+            })()
+            .ok()
+            .flatten();
+            let _ = reply.send(res);
+        }
+        CtrlMsg::OptionsList { reply } => {
+            let res = (|| {
+                s.write_all(&[OPTIONS_LIST])?;
+                let payload = receive(s, LIMIT)?;
+                let parsed = decode_options(&payload)?;
+                if let Ok(mut guard) = state.cached_options.lock() {
+                    *guard = parsed.clone();
+                }
+                Ok(parsed)
+            })();
+            let _ = reply.send(res);
+        }
+        CtrlMsg::OptionsSet { key, value, reply } => {
+            let res = (|| -> Result<Vec<CoreOptionEntry>, String> {
+                s.write_all(&[OPTIONS_SET]).map_err(|e| e.to_string())?;
+                send(s, key.as_bytes()).map_err(|e| e.to_string())?;
+                send(s, value.as_bytes()).map_err(|e| e.to_string())?;
+                let mut status = [0u8; 1];
+                s.read_exact(&mut status).map_err(|e| e.to_string())?;
+                let payload = receive(s, LIMIT).map_err(|e| e.to_string())?;
+                if status[0] == 1 {
+                    let parsed = decode_options(&payload).map_err(|e| e.to_string())?;
+                    if let Ok(mut guard) = state.cached_options.lock() {
+                        *guard = parsed.clone();
+                    }
+                    Ok(parsed)
+                } else {
+                    Err(String::from_utf8_lossy(&payload).into_owned())
+                }
+            })();
+            let _ = reply.send(res);
+        }
+        CtrlMsg::OptionsReset { reply } => {
+            let res = (|| {
+                s.write_all(&[OPTIONS_RESET])?;
+                let payload = receive(s, LIMIT)?;
+                let parsed = decode_options(&payload)?;
+                if let Ok(mut guard) = state.cached_options.lock() {
+                    *guard = parsed.clone();
+                }
+                Ok(parsed)
+            })();
+            let _ = reply.send(res);
+        }
+        CtrlMsg::SetDisc { index, reply } => {
+            let res = (|| -> Result<(u32, u32), String> {
+                s.write_all(&[DISC_SET]).map_err(|e| e.to_string())?;
+                s.write_all(&index.to_le_bytes())
+                    .map_err(|e| e.to_string())?;
+                let mut status = [0u8; 1];
+                s.read_exact(&mut status).map_err(|e| e.to_string())?;
+                let msg = receive(s, 4096).map_err(|e| e.to_string())?;
+                if status[0] == 1 && msg.len() == 8 {
+                    let cur = u32::from_le_bytes([msg[0], msg[1], msg[2], msg[3]]);
+                    let total = u32::from_le_bytes([msg[4], msg[5], msg[6], msg[7]]);
+                    state
+                        .disc_status
+                        .store(pack_disc(Some((cur, total))), Ordering::Relaxed);
+                    Ok((cur, total))
+                } else {
+                    Err(String::from_utf8_lossy(&msg).into_owned())
+                }
+            })();
+            let _ = reply.send(res);
+        }
+    }
+    true
+}
+
+#[cfg(unix)]
+fn flush_key_events(s: &mut Stream, state: &Arc<RemoteState>) -> io::Result<()> {
+    let batch: Vec<(bool, String)> = {
+        let mut q = state.key_events.lock().unwrap();
+        if q.is_empty() {
+            return Ok(());
+        }
+        q.drain(..).collect()
+    };
+    let _ = s.set_read_timeout(Some(CONTROL_TIMEOUT));
+    for (down, key) in batch {
+        s.write_all(&[KEY_EVENT, down as u8])?;
+        send(s, key.as_bytes())?;
+        let mut ack = [0u8; 1];
+        s.read_exact(&mut ack)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn actor_loop(
+    mut s: Stream,
+    shm: Option<Arc<ShmMapping>>,
+    state: Arc<RemoteState>,
+    ctrl_rx: mpsc::Receiver<CtrlMsg>,
+) {
+    let fps = if state.fps > 1.0 && state.fps < 1000.0 {
+        state.fps
+    } else {
+        60.0
+    };
+    let rate = state.rate;
+    let frame_time = Duration::from_secs_f64(1.0 / fps);
+    let mut next_deadline = Instant::now();
+
+    while state.running.load(Ordering::Acquire) {
+        // 1) 优先处理全部排队控制请求（读/写档、换碟、核心选项、退出）
+        while let Ok(msg) = ctrl_rx.try_recv() {
+            if !handle_control(&mut s, shm.as_deref(), &state, msg) {
+                return;
+            }
+            next_deadline = Instant::now();
+        }
+
+        if !state.pump_enabled.load(Ordering::Acquire) || state.paused.load(Ordering::Acquire) {
+            next_deadline = Instant::now();
+            match ctrl_rx.recv_timeout(Duration::from_millis(8)) {
+                Ok(msg) => {
+                    if !handle_control(&mut s, shm.as_deref(), &state, msg) {
+                        return;
+                    }
+                    next_deadline = Instant::now();
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+            continue;
+        }
+
+        if let Err(err) = flush_key_events(&mut s, &state) {
+            if state.running.load(Ordering::Acquire) {
+                *state.worker_lost.lock().unwrap() = Some(err.to_string());
+            }
+            return;
+        }
+
+        let tick_idx = state.ticks.fetch_add(1, Ordering::Relaxed) + 1;
+        let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
+        let buttons = state.buttons.load(Ordering::Relaxed) as u16;
+        let point = unpack_point(state.point.load(Ordering::Relaxed));
+        let speed = state.speed.load(Ordering::Relaxed).clamp(1, 4);
+        let timeout = if tick_idx <= 30 {
+            WARMUP_FRAME_TIMEOUT
+        } else {
+            STEADY_FRAME_TIMEOUT
+        };
+
+        match send_frame_rpc(&mut s, shm.as_deref(), buttons, point, timeout) {
+            Ok(reply) => {
+                state.core_lost.store(reply.core_lost, Ordering::Relaxed);
+                state.hw_backend.store(reply.hw_backend, Ordering::Relaxed);
+                state
+                    .worker_cpu_us
+                    .store(reply.worker_cpu_us, Ordering::Relaxed);
+                state
+                    .disc_status
+                    .store(pack_disc(reply.disc), Ordering::Relaxed);
+                if let Some((rgba, w, h)) = reply.image {
+                    let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    let mut q = state.frames.lock().unwrap();
+                    q.push_back(SimFrame {
+                        width: w,
+                        height: h,
+                        rgba,
+                        aspect: reply.aspect,
+                        audio: reply.audio,
+                        sample_rate: rate,
+                        frame_seq: seq,
+                        pts_ns,
+                        speed_multiplier: speed,
+                    });
+                    while q.len() > FRAME_QUEUE_CAPACITY {
+                        q.pop_front();
+                    }
+                } else if !reply.audio.is_empty() {
+                    let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    let mut q = state.frames.lock().unwrap();
+                    q.push_back(SimFrame {
+                        width: 0,
+                        height: 0,
+                        rgba: Vec::new(),
+                        aspect: reply.aspect,
+                        audio: reply.audio,
+                        sample_rate: rate,
+                        frame_seq: seq,
+                        pts_ns,
+                        speed_multiplier: speed,
+                    });
+                    while q.len() > FRAME_QUEUE_CAPACITY {
+                        q.pop_front();
+                    }
+                }
+            }
+            Err(err) => {
+                if state.running.load(Ordering::Acquire) {
+                    *state.worker_lost.lock().unwrap() = Some(err.to_string());
+                }
+                return;
+            }
+        }
+
+        // 精确节奏同步（同时保证不累积迟滞）
+        next_deadline += frame_time / speed;
+        let now = Instant::now();
+        if next_deadline > now {
+            let wait = next_deadline - now;
+            let spin = Duration::from_millis(1);
+            if wait > spin {
+                thread::sleep(wait - spin);
+            }
+            while Instant::now() < next_deadline {
+                std::hint::spin_loop();
+            }
+        } else {
+            next_deadline = now;
+            thread::yield_now();
+        }
+    }
+}
+
 impl Remote {
-    #[cfg(unix)]
     pub fn start(exe: &Path, rom: &Path, bios: &Path, platform: &str) -> io::Result<Self> {
+        Self::start_with_options(exe, rom, bios, platform, DisplayOptions::default())
+    }
+
+    #[cfg(unix)]
+    pub fn start_with_options(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        platform: &str,
+        display: DisplayOptions,
+    ) -> io::Result<Self> {
         use std::{
-            os::fd::OwnedFd,
+            os::unix::process::CommandExt,
             process::{Command, Stdio},
         };
         if platform == "3ds" && !crate::libretro::three_ds_vulkan_requested() {
@@ -128,162 +963,409 @@ impl Remote {
             ));
         }
         let profile = platforms::profile_for(platform).ok_or_else(invalid)?;
-        let (socket, client) = Stream::pair()?;
-        socket.set_read_timeout(Some(Duration::from_secs(20)))?;
+        let (mut socket, client) = Stream::pair()?;
+        socket.set_read_timeout(Some(STARTUP_TIMEOUT))?;
         socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let shm = ShmMapping::create().map(Arc::new);
+
+        let sock_fd = client.as_raw_fd();
+        let shm_fd = shm.as_ref().map(|m| m.raw_fd());
+
         let mut cmd = Command::new(exe);
         cmd.arg(FLAG)
             .arg(rom)
             .arg(bios)
             .arg(platform)
-            .stdin(Stdio::from(OwnedFd::from(client)));
+            .stdin(Stdio::null());
+        cmd.env(ENV_IPC_FD, "3");
+        if shm_fd.is_some() {
+            cmd.env(ENV_SHM_FD, "4");
+        } else {
+            cmd.env_remove(ENV_SHM_FD);
+        }
+        cmd.env(ENV_DISPLAY_OPTS, encode_display_opts(display));
         if cfg!(target_os = "macos") && std::env::var_os("RETROBOX_VULKAN_LIBRARY").is_none() {
             if let Some(sidecar) = resolve_sidecar_vulkan_library_in(exe, profile, &dev_core_dir()) {
                 cmd.env("RETROBOX_VULKAN_LIBRARY", sidecar);
             }
         }
-        let child = cmd.spawn()?;
-        let mut remote = Self {
-            identity: String::new(),
-            rate: 0.,
-            fps: None,
-            supports_save_state: false,
-            channel: Mutex::new(socket),
-            child,
-        };
-        let socket = remote.channel.get_mut().unwrap();
-        remote.identity = String::from_utf8(receive(socket, 4096)?).map_err(|_| invalid())?;
-        remote.rate = number(socket)? as f64;
-        let fps_milli = number(socket)?;
-        remote.fps = (fps_milli > 0)
-            .then_some(fps_milli as f64 / 1000.0)
-            .filter(|fps| *fps > 1.0 && *fps < 1000.0);
-        let mut can_save = [0u8; 1];
-        socket.read_exact(&mut can_save)?;
-        remote.supports_save_state = can_save[0] != 0;
-        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-        if remote.identity.is_empty() || !(4000.0..=384000.0).contains(&remote.rate) {
-            return Err(invalid());
+        cmd.env(
+            "RETROBOX_LANG_EN",
+            if crate::libretro::core_language_is_english() {
+                "1"
+            } else {
+                "0"
+            },
+        );
+        unsafe {
+            cmd.pre_exec(move || {
+                // 独立进程会话与进程组：子核心或 JVM 异常/信号绝不波及 UI 父进程。
+                let _ = libc::setsid();
+                let mut cur_sock = sock_fd;
+                let mut cur_shm = shm_fd;
+                if cur_sock == 4 || cur_shm == Some(3) {
+                    cur_sock = libc::fcntl(cur_sock, libc::F_DUPFD_CLOEXEC, 5);
+                    if cur_sock < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if let Some(m) = cur_shm {
+                        let dup_m = libc::fcntl(m, libc::F_DUPFD_CLOEXEC, 5);
+                        if dup_m < 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        cur_shm = Some(dup_m);
+                    }
+                }
+                if cur_sock != 3 && libc::dup2(cur_sock, 3) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if let Some(m) = cur_shm {
+                    if m != 4 && libc::dup2(m, 4) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::fcntl(4, libc::F_SETFD, 0) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
         }
-        Ok(remote)
+        let mut child = cmd.spawn()?;
+        drop(client);
+
+        let handshake = (|| -> io::Result<(String, f64, Option<f64>, bool, u8, Option<(u32, u32)>, Vec<CoreOptionEntry>)> {
+            let identity = String::from_utf8(receive(&mut socket, 4096)?).map_err(|_| invalid())?;
+            let rate = number(&mut socket)? as f64;
+            let fps_milli = number(&mut socket)?;
+            let fps = (fps_milli > 0)
+                .then_some(fps_milli as f64 / 1000.0)
+                .filter(|fps| *fps > 1.0 && *fps < 1000.0);
+            let mut flags = [0u8; 3];
+            socket.read_exact(&mut flags)?;
+            let supports_save_state = flags[0] != 0;
+            let hw_backend = flags[1];
+            let disc = if flags[2] != 0 {
+                let cur = number(&mut socket)?;
+                let total = number(&mut socket)?;
+                (total > 1).then_some((cur.min(total - 1), total))
+            } else {
+                None
+            };
+            let opts_bytes = receive(&mut socket, LIMIT)?;
+            let cached_options = decode_options(&opts_bytes)?;
+            if identity.is_empty() || !(4000.0..=384000.0).contains(&rate) {
+                return Err(invalid());
+            }
+            Ok((
+                identity,
+                rate,
+                fps,
+                supports_save_state,
+                hw_backend,
+                disc,
+                cached_options,
+            ))
+        })();
+
+        let (identity, rate, fps, supports_save_state, hw_backend, disc, cached_options) =
+            match handshake {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = socket.shutdown(std::net::Shutdown::Both);
+                    spawn_reaper(Some(child), None);
+                    return Err(err);
+                }
+            };
+
+        let _ = socket.set_read_timeout(Some(STEADY_FRAME_TIMEOUT));
+        let shutdown_handle = socket.try_clone().ok();
+        let state = Arc::new(RemoteState {
+            rate,
+            fps: fps.unwrap_or(60.0),
+            running: AtomicBool::new(true),
+            pump_enabled: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            buttons: AtomicU32::new(0),
+            point: AtomicU64::new(0),
+            speed: AtomicU32::new(1),
+            ticks: AtomicU64::new(0),
+            core_lost: AtomicBool::new(false),
+            worker_cpu_us: AtomicU64::new(0),
+            hw_backend: AtomicU8::new(hw_backend),
+            disc_status: AtomicU64::new(pack_disc(disc)),
+            worker_lost: Mutex::new(None),
+            cached_options: Mutex::new(cached_options),
+            frames: Mutex::new(VecDeque::with_capacity(FRAME_QUEUE_CAPACITY)),
+            key_events: Mutex::new(VecDeque::new()),
+            frame_seq: AtomicU64::new(0),
+        });
+        let (ctrl_tx, ctrl_rx) = mpsc::channel();
+        let actor_state = Arc::clone(&state);
+        let actor_shm = shm.clone();
+        let actor = thread::Builder::new()
+            .name("retrobox-remote-sim".to_owned())
+            .spawn(move || actor_loop(socket, actor_shm, actor_state, ctrl_rx))
+            .map_err(|e| {
+                let _ = child.kill();
+                let _ = child.wait();
+                e
+            })?;
+
+        Ok(Self {
+            identity,
+            rate,
+            fps,
+            supports_save_state,
+            state,
+            ctrl_tx,
+            shutdown_fd: Mutex::new(shutdown_handle),
+            actor: Mutex::new(Some(actor)),
+            child: Mutex::new(Some(child)),
+            _shm: shm,
+        })
     }
+
     #[cfg(not(unix))]
-    pub fn start(_: &Path, _: &Path, _: &Path, _: &str) -> io::Result<Self> {
+    pub fn start_with_options(
+        _: &Path,
+        _: &Path,
+        _: &Path,
+        _: &str,
+        _: DisplayOptions,
+    ) -> io::Result<Self> {
         Err(io::ErrorKind::Unsupported.into())
     }
-    fn with_transfer_timeout<T>(
-        stream: &mut Stream,
-        op: impl FnOnce(&mut Stream) -> io::Result<T>,
-    ) -> io::Result<T> {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-        let res = op(stream);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        res
+
+    /// 启用后台异步推帧泵（App 运行环使用；单元测试 `smoke.rs` 直接调 `frame()` 时不启用）。
+    pub fn start_sim(&self) {
+        self.state.paused.store(false, Ordering::Release);
+        self.state.pump_enabled.store(true, Ordering::Release);
     }
-    pub fn save(&self) -> io::Result<Vec<u8>> {
-        let mut stream = self.channel.lock().unwrap();
-        let bytes = Self::with_transfer_timeout(&mut stream, |s| {
-            s.write_all(&[SAVE])?;
-            receive(&mut *s, LIMIT)
-        })?;
-        if bytes.is_empty() {
-            return Err(invalid());
+
+    pub fn is_sim_active(&self) -> bool {
+        self.state.pump_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.state.paused.store(paused, Ordering::Release);
+    }
+
+    pub fn send_input(&self, buttons: u16, point: Option<(i16, i16)>) {
+        self.state.buttons.store(u32::from(buttons), Ordering::Relaxed);
+        self.state.point.store(pack_point(point), Ordering::Relaxed);
+    }
+
+    pub fn set_speed(&self, speed: u32) {
+        self.state.speed.store(speed.clamp(1, 4), Ordering::Relaxed);
+    }
+
+    pub fn push_key_event(&self, down: bool, key: &str) {
+        if let Ok(mut q) = self.state.key_events.lock() {
+            if q.len() < 64 {
+                q.push_back((down, key.to_owned()));
+            }
         }
-        Ok(bytes)
     }
-    pub fn restore(&self, state: Option<&[u8]>) -> io::Result<()> {
-        let mut stream = self.channel.lock().unwrap();
-        let result = Self::with_transfer_timeout(&mut stream, |s| {
-            if let Some(data) = state {
-                if data.is_empty() || data.len() > LIMIT {
-                    return Err(invalid());
+
+    /// UI 线程非阻塞取最新帧。
+    pub fn try_frame(&self) -> Option<SimFrame> {
+        let mut q = self.state.frames.lock().ok()?;
+        q.pop_back()
+    }
+
+    pub fn tick_count(&self) -> u64 {
+        self.state.ticks.load(Ordering::Relaxed)
+    }
+
+    pub fn is_core_lost(&self) -> bool {
+        self.state.core_lost.load(Ordering::Relaxed)
+    }
+
+    pub fn hw_backend(&self) -> u8 {
+        self.state.hw_backend.load(Ordering::Relaxed)
+    }
+
+    pub fn worker_cpu_seconds(&self) -> f64 {
+        self.state.worker_cpu_us.load(Ordering::Relaxed) as f64 / 1_000_000.0
+    }
+
+    pub fn take_worker_lost(&self) -> Option<String> {
+        self.state.worker_lost.lock().ok()?.take()
+    }
+
+    pub fn disc_status(&self) -> Option<(u32, u32)> {
+        unpack_disc(self.state.disc_status.load(Ordering::Relaxed))
+    }
+
+    /// 从缓存读取全部核心选项（毫秒级非阻塞，永不卡住 UI 线程）。
+    pub fn cached_core_options(&self) -> Vec<CoreOptionEntry> {
+        self.state
+            .cached_options
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// 非阻塞立即开始安全销毁与后台进程回收（UI / UiIo 线程绝不 wait/sleep）。
+    pub fn shutdown_async(&self) {
+        self.state.paused.store(true, Ordering::Release);
+        let was_running = self.state.running.swap(false, Ordering::AcqRel);
+        if was_running {
+            let _ = self.ctrl_tx.send(CtrlMsg::Quit);
+            if let Ok(mut guard) = self.shutdown_fd.lock() {
+                if let Some(fd) = guard.take() {
+                    let _ = fd.shutdown(std::net::Shutdown::Both);
                 }
-                s.write_all(&[LOAD])?;
-                send(&mut *s, data)?;
-            } else {
-                s.write_all(&[RESET])?;
             }
-            let mut result = [0];
-            s.read_exact(&mut result)?;
-            Ok(result[0])
-        })?;
-        if result != 1 {
-            return Err(invalid());
         }
-        Ok(())
+        #[cfg(unix)]
+        {
+            let child = self.child.lock().ok().and_then(|mut g| g.take());
+            let actor = self.actor.lock().ok().and_then(|mut g| g.take());
+            if child.is_some() || actor.is_some() {
+                spawn_reaper(child, actor);
+            }
+        }
     }
-    pub fn frame(&self, buttons: u16, point: Option<(i16, i16)>) -> io::Result<Output> {
-        let mut s = self.channel.lock().unwrap();
-        let mut request = [FRAME, 0, 0, point.is_some() as u8, 0, 0, 0, 0];
-        request[1..3].copy_from_slice(&buttons.to_le_bytes());
-        if let Some((x, y)) = point {
-            request[4..6].copy_from_slice(&x.to_le_bytes());
-            request[6..].copy_from_slice(&y.to_le_bytes());
+
+    fn request<T>(
+        &self,
+        timeout: Duration,
+        build: impl FnOnce(mpsc::SyncSender<T>) -> CtrlMsg,
+    ) -> io::Result<T> {
+        if !self.state.running.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "worker closed",
+            ));
         }
-        s.write_all(&request)?;
-        let w = number(&mut *s)?;
-        let h = number(&mut *s)?;
-        let image = match (w, h) {
-            (0, 0) => None,
-            (1..=8192, 1..=8192)
-                if u64::from(w) * u64::from(h) * 4 <= 64 * 1024 * 1024 =>
-            {
-                let mut pixels = vec![0; (w * h * 4) as usize];
-                s.read_exact(&mut pixels)?;
-                Some((pixels, w, h))
-            }
-            _ => return Err(invalid()),
-        };
-        let bytes = receive(&mut *s, 1024 * 1024)?;
-        if bytes.len() % 2 != 0 {
-            return Err(invalid());
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.ctrl_tx
+            .send(build(tx))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "worker channel closed"))?;
+        rx.recv_timeout(timeout)
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "worker request timed out"))
+    }
+
+    pub fn save(&self) -> io::Result<Vec<u8>> {
+        self.request(TRANSFER_TIMEOUT, |reply| CtrlMsg::Save { reply })?
+    }
+
+    pub fn restore(&self, state: Option<&[u8]>) -> io::Result<()> {
+        let data = state.map(|s| s.to_vec());
+        self.request(TRANSFER_TIMEOUT, |reply| CtrlMsg::Restore { data, reply })?
+    }
+
+    pub fn restore_sram(&self, data: &[u8]) -> bool {
+        if data.is_empty() {
+            return false;
         }
-        let mut aspect_bits = [0u8; 4];
-        s.read_exact(&mut aspect_bits)?;
-        let aspect = f32::from_le_bytes(aspect_bits);
-        let audio = bytes
-            .chunks_exact(2)
-            .map(|v| i16::from_le_bytes([v[0], v[1]]))
-            .collect();
-        Ok(Output {
-            image,
-            audio,
-            aspect,
+        self.request(CONTROL_TIMEOUT, |reply| CtrlMsg::RestoreSram {
+            data: data.to_vec(),
+            reply,
         })
+        .unwrap_or(false)
+    }
+
+    pub fn sram_snapshot(&self) -> Option<Vec<u8>> {
+        self.request(Duration::from_millis(1200), |reply| CtrlMsg::SramSnapshot {
+            reply,
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub fn core_options(&self) -> io::Result<Vec<CoreOptionEntry>> {
+        self.request(CONTROL_TIMEOUT, |reply| CtrlMsg::OptionsList { reply })?
+    }
+
+    pub fn set_core_option(&self, key: &str, value: &str) -> Result<(), String> {
+        let res = self
+            .request(CONTROL_TIMEOUT, |reply| CtrlMsg::OptionsSet {
+                key: key.to_owned(),
+                value: value.to_owned(),
+                reply,
+            })
+            .map_err(|e| e.to_string())?;
+        res.map(|_| ())
+    }
+
+    pub fn reset_core_options(&self) -> io::Result<()> {
+        let res = self.request(CONTROL_TIMEOUT, |reply| CtrlMsg::OptionsReset { reply })?;
+        res.map(|_| ())
+    }
+
+    pub fn set_disc_index(&self, index: u32) -> Result<(u32, u32), String> {
+        self.request(CONTROL_TIMEOUT, |reply| CtrlMsg::SetDisc { index, reply })
+            .map_err(|e| e.to_string())?
+    }
+
+    pub fn frame(&self, buttons: u16, point: Option<(i16, i16)>) -> io::Result<Output> {
+        self.request(WARMUP_FRAME_TIMEOUT, |reply| CtrlMsg::StepFrame {
+            buttons,
+            point,
+            reply,
+        })?
     }
 }
 
 impl Drop for Remote {
     fn drop(&mut self) {
-        let s = match self.channel.get_mut() {
-            Ok(s) => s,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let _ = s.write_all(&[QUIT]);
-        #[cfg(unix)]
-        let _ = s.shutdown(std::net::Shutdown::Both);
-        let until = Instant::now() + Duration::from_millis(150);
-        while Instant::now() < until {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.shutdown_async();
     }
+}
+
+#[cfg(unix)]
+fn current_hw_backend() -> u8 {
+    if crate::libretro::hw_render_is_gl() {
+        HW_BACKEND_GL
+    } else if crate::libretro::hw_render_requested() {
+        HW_BACKEND_VULKAN
+    } else {
+        HW_BACKEND_SW
+    }
+}
+
+#[cfg(unix)]
+fn spawn_parent_watchdog() {
+    let initial_ppid = unsafe { libc::getppid() };
+    let _ = thread::Builder::new()
+        .name("retrobox-parent-watch".to_owned())
+        .spawn(move || loop {
+            thread::sleep(Duration::from_millis(250));
+            let now_ppid = unsafe { libc::getppid() };
+            if now_ppid <= 1 || now_ppid != initial_ppid {
+                exit_worker(0);
+            }
+        });
 }
 
 #[cfg(unix)]
 pub fn worker() -> io::Result<()> {
     use std::os::fd::AsFd;
-    let mut s = Stream::from(io::stdin().as_fd().try_clone_to_owned()?);
+    spawn_parent_watchdog();
+    let mut s = if let Ok(raw_str) = std::env::var(ENV_IPC_FD) {
+        let fd = raw_str.trim().parse::<i32>().map_err(|_| invalid())?;
+        if fd < 3 {
+            return Err(invalid());
+        }
+        unsafe { Stream::from(OwnedFd::from_raw_fd(fd)) }
+    } else {
+        Stream::from(io::stdin().as_fd().try_clone_to_owned()?)
+    };
+    let mut shm = std::env::var(ENV_SHM_FD)
+        .ok()
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .and_then(ShmMapping::from_raw);
+    let mut shm_slot = 0usize;
+
     let mut args = std::env::args_os().skip(2);
     let rom = args.next().ok_or_else(invalid)?;
     crate::libretro::set_system_directory(args.next().ok_or_else(invalid)?)
         .map_err(io::Error::other)?;
-    // 一次装卡一个进程适用于任何「卸载/重载不安全」的核心（melonDS、
-    // Flycast 等）；平台 id 由前端随启动参数传入。
     let platform = args.next().ok_or_else(invalid)?;
     let platform = platform.to_string_lossy().into_owned();
     let profile = platforms::profile_for(&platform).ok_or_else(invalid)?;
@@ -292,14 +1374,21 @@ pub fn worker() -> io::Result<()> {
             "3DS 实验路径要求 Vulkan 后端；请移除 RETROBOX_3DS_BACKEND=opengl 后重试",
         ));
     }
+    let display_opts = std::env::var(ENV_DISPLAY_OPTS)
+        .map(|s| decode_display_opts(&s))
+        .unwrap_or_default();
     let dev_core_dir = dev_core_dir();
     let path = retrobox_domain::platform::resolve_core_path_in(profile, &dev_core_dir)
         .ok_or_else(invalid)?;
+    crate::libretro::set_core_language_english(
+        std::env::var("RETROBOX_LANG_EN").as_deref() == Ok("1"),
+    );
     // 无论正常退出还是协议错误都不能走不安全的卸卡/析构路径。
     let mut core = std::mem::ManuallyDrop::new(
         unsafe { crate::libretro::LibretroCore::load(path, profile) }.map_err(io::Error::other)?,
     );
-    unsafe { core.load_rom(rom) }.map_err(io::Error::other)?;
+    unsafe { core.load_rom_with_display(rom, display_opts) }.map_err(io::Error::other)?;
+    let _ = crate::libretro::set_internal_resolution(profile.id, display_opts.internal);
     if profile.id == "3ds" {
         let _ = crate::libretro::set_core_option("citra_use_hw_shaders", "disabled");
     }
@@ -311,6 +1400,7 @@ pub fn worker() -> io::Result<()> {
     } else {
         None
     };
+
     send(&mut s, core.identity.as_bytes())?;
     let rate = core
         .av_info()
@@ -325,8 +1415,17 @@ pub fn worker() -> io::Result<()> {
         .map(|fps| (fps * 1000.0).round() as u32)
         .unwrap_or(0);
     s.write_all(&fps_milli.to_le_bytes())?;
-    s.write_all(&[supports_save as u8])?;
+    let disc = crate::libretro::disc_status();
+    let hw_backend = current_hw_backend();
+    s.write_all(&[supports_save as u8, hw_backend, disc.is_some() as u8])?;
+    if let Some((cur, total)) = disc {
+        s.write_all(&cur.to_le_bytes())?;
+        s.write_all(&total.to_le_bytes())?;
+    }
+    let init_opts = encode_options(&crate::libretro::core_option_entries());
+    send(&mut s, &init_opts)?;
     let _ = s.flush();
+
     loop {
         let mut op = [0];
         if s.read(&mut op)? == 0 {
@@ -341,6 +1440,72 @@ pub fn worker() -> io::Result<()> {
                 &mut s,
                 &unsafe { core.serialize_state() }.unwrap_or_default(),
             )?,
+            SRAM => send(
+                &mut s,
+                &unsafe { core.sram_snapshot() }.unwrap_or_default(),
+            )?,
+            RESTORE_SRAM => {
+                let data = receive(&mut s, LIMIT)?;
+                let ok = unsafe { core.restore_sram(&data) };
+                s.write_all(&[ok as u8])?;
+            }
+            KEY_EVENT => {
+                let mut down = [0u8; 1];
+                s.read_exact(&mut down)?;
+                let key = String::from_utf8(receive(&mut s, 256)?).unwrap_or_default();
+                crate::libretro::send_keyboard_event(down[0] != 0, &key);
+                s.write_all(&[1])?;
+            }
+            DISC_STATUS => {
+                if let Some((cur, total)) = crate::libretro::disc_status() {
+                    s.write_all(&[1])?;
+                    s.write_all(&cur.to_le_bytes())?;
+                    s.write_all(&total.to_le_bytes())?;
+                } else {
+                    s.write_all(&[0])?;
+                }
+            }
+            DISC_SET => {
+                let idx = number(&mut s)?;
+                match crate::libretro::set_disc_index(idx) {
+                    Ok(()) => {
+                        let (cur, total) = crate::libretro::disc_status().unwrap_or((idx, idx + 1));
+                        let mut payload = Vec::with_capacity(8);
+                        payload.extend_from_slice(&cur.to_le_bytes());
+                        payload.extend_from_slice(&total.to_le_bytes());
+                        s.write_all(&[1])?;
+                        send(&mut s, &payload)?;
+                    }
+                    Err(e) => {
+                        s.write_all(&[0])?;
+                        send(&mut s, e.as_bytes())?;
+                    }
+                }
+            }
+            OPTIONS_LIST => {
+                let bytes = encode_options(&crate::libretro::core_option_entries());
+                send(&mut s, &bytes)?;
+            }
+            OPTIONS_SET => {
+                let key = String::from_utf8(receive(&mut s, 4096)?).map_err(|_| invalid())?;
+                let val = String::from_utf8(receive(&mut s, 4096)?).map_err(|_| invalid())?;
+                match crate::libretro::set_core_option(&key, &val) {
+                    Ok(()) => {
+                        let bytes = encode_options(&crate::libretro::core_option_entries());
+                        s.write_all(&[1])?;
+                        send(&mut s, &bytes)?;
+                    }
+                    Err(e) => {
+                        s.write_all(&[0])?;
+                        send(&mut s, e.as_bytes())?;
+                    }
+                }
+            }
+            OPTIONS_RESET => {
+                crate::libretro::reset_core_options();
+                let bytes = encode_options(&crate::libretro::core_option_entries());
+                send(&mut s, &bytes)?;
+            }
             LOAD | RESET => {
                 let data;
                 let state = if op[0] == LOAD {
@@ -375,20 +1540,58 @@ pub fn worker() -> io::Result<()> {
                     })
                     .unwrap_or(0.);
                 let (rgba, w, h) = frame.as_ref().map(super::frame_to_rgba).unwrap_or_default();
-                s.write_all(&w.to_le_bytes())?;
-                s.write_all(&h.to_le_bytes())?;
-                s.write_all(&rgba)?;
+                let disc_now = crate::libretro::disc_status();
+                let used_slot = if !rgba.is_empty() {
+                    if let Some(m) = shm.as_mut() {
+                        if m.write_slot(shm_slot, &rgba) {
+                            let used = shm_slot as u8;
+                            shm_slot = (shm_slot + 1) % SHM_SLOTS;
+                            used
+                        } else {
+                            u8::MAX
+                        }
+                    } else {
+                        u8::MAX
+                    }
+                } else {
+                    u8::MAX
+                };
+                let lost = crate::libretro::core_lost() as u8;
+                let backend = current_hw_backend();
+                let cpu_us = process_cpu_us();
+
+                let mut hdr = Vec::with_capacity(32);
+                hdr.push(used_slot);
+                hdr.push(lost);
+                hdr.push(backend);
+                hdr.push(disc_now.is_some() as u8);
+                hdr.extend_from_slice(&w.to_le_bytes());
+                hdr.extend_from_slice(&h.to_le_bytes());
+                hdr.extend_from_slice(&aspect.to_bits().to_le_bytes());
+                hdr.extend_from_slice(&cpu_us.to_le_bytes());
+                if let Some((cur, total)) = disc_now {
+                    hdr.extend_from_slice(&cur.to_le_bytes());
+                    hdr.extend_from_slice(&total.to_le_bytes());
+                }
+                s.write_all(&hdr)?;
+                if !rgba.is_empty() && used_slot == u8::MAX {
+                    s.write_all(&rgba)?;
+                }
                 let bytes: Vec<_> = audio
                     .samples
                     .into_iter()
                     .flat_map(i16::to_le_bytes)
                     .collect();
                 send(&mut s, &bytes)?;
-                s.write_all(&aspect.to_bits().to_le_bytes())?;
             }
             _ => return Err(invalid()),
         }
     }
+}
+
+#[cfg(not(unix))]
+pub fn worker() -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]
@@ -396,13 +1599,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn isolated_worker_routing_covers_nds_dreamcast_and_3ds() {
-        assert_eq!(uses_isolated_worker("nds"), cfg!(unix));
-        assert_eq!(uses_isolated_worker("dreamcast"), cfg!(unix));
-        assert_eq!(uses_isolated_worker("3ds"), cfg!(unix));
-        assert!(!uses_isolated_worker("nes"));
-        assert!(!uses_isolated_worker("psp"));
-        assert!(!uses_isolated_worker("ps1"));
+    fn isolated_worker_routing_covers_all_unix_platforms_with_override() {
+        for profile in platforms::PROFILES {
+            assert_eq!(uses_isolated_worker_with_override(profile.id, None), cfg!(unix));
+        }
+        assert_eq!(
+            uses_isolated_worker_with_override("nds", Some("1")),
+            cfg!(unix)
+        );
+        assert_eq!(
+            uses_isolated_worker_with_override("dreamcast", Some("1")),
+            cfg!(unix)
+        );
+        assert_eq!(
+            uses_isolated_worker_with_override("3ds", Some("1")),
+            cfg!(unix)
+        );
+        assert!(!uses_isolated_worker_with_override("nes", Some("1")));
+        assert!(!uses_isolated_worker_with_override("psp", Some("1")));
+        assert!(!uses_isolated_worker_with_override("ps1", Some("1")));
+        assert!(!uses_isolated_worker_with_override("", None));
+    }
+
+    #[test]
+    fn ipc_options_encode_decode_roundtrip() {
+        let input = vec![CoreOptionEntry {
+            key: "melonds_screen_layout".into(),
+            desc: "Screen Layout".into(),
+            desc_zh: "双屏排列布局".into(),
+            info: "Choose DS screen layout".into(),
+            info_zh: "切换上下或左右双屏".into(),
+            values: vec![
+                ("Top/Bottom".into(), "Top/Bottom".into()),
+                ("Hybrid Top".into(), "Hybrid Top".into()),
+            ],
+            values_zh: vec!["上下排列".into(), "大屏主上 + 混合小屏".into()],
+            default_value: "Top/Bottom".into(),
+            current_value: "Hybrid Top".into(),
+        }];
+        let bytes = encode_options(&input);
+        let decoded = decode_options(&bytes).unwrap();
+        assert_eq!(decoded, input);
+    }
+
+    #[test]
+    fn display_opts_roundtrip_and_clamping() {
+        let raw = encode_display_opts(DisplayOptions {
+            internal: 4,
+            anisotropy: 3,
+            upscale: 2,
+            msaa: 1,
+            ..Default::default()
+        });
+        let parsed = decode_display_opts(&raw);
+        assert_eq!((parsed.internal, parsed.anisotropy, parsed.upscale, parsed.msaa), (4, 3, 2, 1));
+        let clamped = decode_display_opts("99,99,99,99");
+        assert_eq!((clamped.internal, clamped.anisotropy, clamped.upscale, clamped.msaa), (8, 4, 4, 3));
     }
 
     #[test]
@@ -424,13 +1676,11 @@ mod tests {
         std::fs::write(dev_dir.join("libMoltenVK.dylib"), b"dev").unwrap();
 
         let three_ds = platforms::profile_for("3ds").unwrap();
-        // 3DS 核心未打包在 Resources 中 -> 走 dev_dir sidecar
         assert_eq!(
             resolve_sidecar_vulkan_library_in(&exe, three_ds, &dev_dir).as_deref(),
             Some(dev_dir.join("libMoltenVK.dylib").as_path())
         );
 
-        // 若核心及 MoltenVK 都在 Resources 下 -> 优先用 Resources 中的 sidecar
         let dc = platforms::profile_for("dreamcast").unwrap();
         std::fs::write(resources.join(dc.default_core_file), b"dc").unwrap();
         std::fs::write(resources.join("libMoltenVK.dylib"), b"res").unwrap();
@@ -440,5 +1690,95 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shm_mapping_roundtrip_and_nonblocking_actor_shutdown_while_worker_hangs() {
+        let mut shm = ShmMapping::create().expect("posix shm_open available");
+        let payload = vec![42u8; 4096];
+        assert!(shm.write_slot(0, &payload));
+        assert_eq!(shm.read_slot(0, payload.len()).unwrap(), payload);
+
+        // 模拟子端读取彻底卡死（永不回包），验证 shutdown_async() + socket shutdown
+        // 在毫秒级解除阻塞并立即释放句柄，绝不拖死 UI 或后台队列。
+        let (s_parent, s_child) = Stream::pair().unwrap();
+        let state = Arc::new(RemoteState {
+            rate: 44100.0,
+            fps: 60.0,
+            running: AtomicBool::new(true),
+            pump_enabled: AtomicBool::new(true),
+            paused: AtomicBool::new(false),
+            buttons: AtomicU32::new(0),
+            point: AtomicU64::new(0),
+            speed: AtomicU32::new(1),
+            ticks: AtomicU64::new(0),
+            core_lost: AtomicBool::new(false),
+            worker_cpu_us: AtomicU64::new(0),
+            hw_backend: AtomicU8::new(0),
+            disc_status: AtomicU64::new(0),
+            worker_lost: Mutex::new(None),
+            cached_options: Mutex::new(Vec::new()),
+            frames: Mutex::new(VecDeque::new()),
+            key_events: Mutex::new(VecDeque::new()),
+            frame_seq: AtomicU64::new(0),
+        });
+        let (ctrl_tx, ctrl_rx) = mpsc::channel();
+        let shutdown_fd = s_parent.try_clone().ok();
+        let actor_state = Arc::clone(&state);
+        let actor = thread::spawn(move || actor_loop(s_parent, None, actor_state, ctrl_rx));
+
+        // 等 actor 发出第一帧请求并阻塞在 socket read 上
+        thread::sleep(Duration::from_millis(20));
+        let remote = Remote {
+            identity: "hung-test".into(),
+            rate: 44100.0,
+            fps: Some(60.0),
+            supports_save_state: false,
+            state,
+            ctrl_tx,
+            shutdown_fd: Mutex::new(shutdown_fd),
+            actor: Mutex::new(Some(actor)),
+            child: Mutex::new(None),
+            _shm: None,
+        };
+        let t0 = Instant::now();
+        remote.shutdown_async();
+        assert!(
+            t0.elapsed() < Duration::from_millis(50),
+            "shutdown_async blocked for {:?}",
+            t0.elapsed()
+        );
+        drop(s_child);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reaper_kills_and_reaps_stuck_child_process_without_zombie() {
+        use std::os::unix::process::CommandExt;
+        use std::process::Command;
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("30");
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc::setsid();
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().expect("spawn sleep child");
+        let pid = child.id() as libc::pid_t;
+        spawn_reaper(Some(child), None);
+        // reaper 会在 120ms 优雅窗口后发 kill(-pgid, SIGKILL) 并 wait() 回收，绝不遗留僵尸进程。
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut reaped = false;
+        while Instant::now() < deadline {
+            let alive = unsafe { libc::kill(pid, 0) == 0 };
+            if !alive {
+                reaped = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(reaped, "stuck child process {pid} was not killed and reaped");
     }
 }

@@ -1,6 +1,7 @@
 //! 串行处理本地文件任务。独立核心的所有进程通信也在本线程串行执行。
 use super::*;
 use retrobox_domain::save::SaveArtifact;
+use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8,56 +9,83 @@ type Completion = Box<dyn FnOnce(&AppWindow, &Rc<RefCell<Runtime>>) + Send>;
 type Job = Box<dyn FnOnce() -> Completion + Send>;
 
 #[derive(Clone)]
-pub struct UiIo(mpsc::Sender<Job>);
+pub struct UiIo {
+    local: mpsc::Sender<Job>,
+    core: mpsc::Sender<Job>,
+}
 
 impl UiIo {
+    fn spawn_lane(
+        name: &str,
+        queue: mpsc::Receiver<Job>,
+        completed: mpsc::Sender<Completion>,
+        weak: slint::Weak<AppWindow>,
+    ) {
+        let _ = std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || {
+                for task in queue {
+                    if completed.send(task()).is_err()
+                        || weak
+                            .upgrade_in_event_loop(|ui| ui.invoke_complete_io())
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+    }
+
     pub fn new(ui: &AppWindow, runtime: Rc<RefCell<Runtime>>) -> Self {
-        let (jobs, queue) = mpsc::channel::<Job>();
+        let (local_tx, local_rx) = mpsc::channel::<Job>();
+        let (core_tx, core_rx) = mpsc::channel::<Job>();
         let (completed, replies) = mpsc::channel::<Completion>();
         let weak = ui.as_weak();
-        let pending = Rc::new(RefCell::new(None::<Completion>));
+        let pending = Rc::new(RefCell::new(VecDeque::<Completion>::new()));
         let retry_scheduled = Arc::new(AtomicBool::new(false));
         let pending_for_ui = Rc::clone(&pending);
         let retry_for_ui = Arc::clone(&retry_scheduled);
         let weak_for_retry = weak.clone();
         ui.on_complete_io(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let reply = pending_for_ui
-                .borrow_mut()
-                .take()
-                .or_else(|| replies.try_recv().ok());
-            let Some(reply) = reply else { return };
-            // The 16ms display timer can be re-entered while a worker completion
-            // is delivered. Never panic on a RefCell collision. Keep the reply
-            // and retry after the timer callback releases Runtime.
-            if runtime.try_borrow().is_err() {
-                *pending_for_ui.borrow_mut() = Some(reply);
-                if !retry_for_ui.swap(true, Ordering::AcqRel) {
-                    let weak = weak_for_retry.clone();
-                    let retry = Arc::clone(&retry_for_ui);
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(2));
-                        retry.store(false, Ordering::Release);
-                        let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_complete_io());
-                    });
-                }
-                return;
+            while let Ok(item) = replies.try_recv() {
+                pending_for_ui.borrow_mut().push_back(item);
             }
-            reply(&ui, &runtime);
-        });
-        let weak = ui.as_weak();
-        std::thread::spawn(move || {
-            for task in queue {
-                if completed.send(task()).is_err()
-                    || weak
-                        .upgrade_in_event_loop(|ui| ui.invoke_complete_io())
-                        .is_err()
-                {
-                    break;
+            loop {
+                if runtime.try_borrow().is_err() {
+                    if !pending_for_ui.borrow().is_empty() && !retry_for_ui.swap(true, Ordering::AcqRel) {
+                        let weak = weak_for_retry.clone();
+                        let retry = Arc::clone(&retry_for_ui);
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                            retry.store(false, Ordering::Release);
+                            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_complete_io());
+                        });
+                    }
+                    return;
                 }
+                let next = pending_for_ui.borrow_mut().pop_front();
+                let Some(reply) = next else { return };
+                reply(&ui, &runtime);
             }
         });
-        Self(jobs)
+        Self::spawn_lane("retrobox-ui-io", local_rx, completed.clone(), ui.as_weak());
+        Self::spawn_lane("retrobox-core-io", core_rx, completed, ui.as_weak());
+        Self {
+            local: local_tx,
+            core: core_tx,
+        }
+    }
+
+    fn enqueue<T: Send + 'static>(
+        tx: &mpsc::Sender<Job>,
+        work: impl FnOnce() -> T + Send + 'static,
+        finish: impl FnOnce(&AppWindow, &Rc<RefCell<Runtime>>, T) + Send + 'static,
+    ) {
+        let _ = tx.send(Box::new(move || {
+            let result = work();
+            Box::new(move |ui, rt| finish(ui, rt, result))
+        }));
     }
 
     pub fn run<T: Send + 'static>(
@@ -65,12 +93,16 @@ impl UiIo {
         work: impl FnOnce() -> T + Send + 'static,
         finish: impl FnOnce(&AppWindow, &Rc<RefCell<Runtime>>, T) + Send + 'static,
     ) {
-        self.0
-            .send(Box::new(move || {
-                let result = work();
-                Box::new(move |ui, rt| finish(ui, rt, result))
-            }))
-            .expect("local worker stopped");
+        Self::enqueue(&self.local, work, finish);
+    }
+
+    /// 独立的核心生命周期/IPC 泳道：启动核心、即时读/写档、换碟等重操作不会阻塞游戏库、封面与配置写入。
+    pub fn run_core<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        finish: impl FnOnce(&AppWindow, &Rc<RefCell<Runtime>>, T) + Send + 'static,
+    ) {
+        Self::enqueue(&self.core, work, finish);
     }
 }
 
@@ -137,43 +169,30 @@ fn restore_remote(
         .map_err(|_| "incompatible")
 }
 
+fn resolve_launch_display_options(
+    profiles: &retrobox_video::graphics::Profiles,
+    platform: &str,
+    game_id: &str,
+) -> retrobox_video::graphics::Options {
+    let prefix = format!("game/{platform}/");
+    let suffix = format!("/{game_id}");
+    if let Some((_, opts)) = profiles
+        .entries
+        .iter()
+        .find(|(k, _)| k.starts_with(&prefix) && k.ends_with(&suffix))
+    {
+        return opts.normalize(platform == "nds");
+    }
+    profiles.effective(platform, platform)
+}
+
 impl Session {
+    #[cfg(test)]
     pub fn remote_frame(&self, rt: &mut Runtime) {
-        if rt.frame_pending {
-            return;
+        rt.ensure_sim();
+        if let Ok(Some(image)) = rt.tick_raw() {
+            rt.pending_picture = Some(image);
         }
-        let Some(remote) = rt.remote.clone() else {
-            return;
-        };
-        let (buttons, point) = rt.next_input();
-        rt.frame_pending = true;
-        let session = self.clone();
-        self.io.run(
-            move || remote.frame(buttons, point),
-            move |ui, runtime, result| {
-                let mut rt = runtime.borrow_mut();
-                rt.frame_pending = false;
-                let Some(remote) = &rt.remote else { return };
-                match result {
-                    Ok(out) => {
-                        rt.audio.push(&out.audio, remote.rate);
-                        if out.aspect > 0.0 {
-                            rt.display_aspect = out.aspect;
-                        }
-                        if out.image.is_some() {
-                            rt.pending_picture = out.image;
-                        }
-                    }
-                    Err(error) => {
-                        let display = platforms::display_for(&rt.platform);
-                        drop(rt);
-                        eprintln!("{display} worker stopped: {error}");
-                        session.leave(ui, runtime, false);
-                        show_load_error(ui, &format!("{display} 核心已退出，原有即时存档保留"));
-                    }
-                }
-            },
-        );
     }
 
     pub fn launch(&self, ui: &AppWindow, rt: &Runtime, source: LaunchSource, slot: i32) {
@@ -187,11 +206,12 @@ impl Session {
         let session = self.clone();
         let load_psp = rt.psp_loader();
         let load_local = rt.local_loader();
+        let display_profiles = Arc::clone(&rt.display_profiles);
         let imported = matches!(source, LaunchSource::File(_));
         let bios = PathBuf::from(ui.get_bios_path().as_str());
         let bootable = ui.get_bios_bootable();
         let sram_dir = self.sram_dir.clone();
-        self.io.run(
+        self.io.run_core(
             move || {
                 let read = |path: &Path| {
                     std::fs::read(path).map_err(|e| launch_error_text(&e.to_string()))
@@ -266,16 +286,27 @@ impl Session {
                     #[cfg(test)]
                     let exe = env::var_os("RETROBOX_TEST_BINARY").map(PathBuf::from).unwrap_or(exe);
                     let display = platforms::display_for(&entry.platform);
-                    let core = runtime::core_process::Remote::start(
+                    let opts = resolve_launch_display_options(
+                        &display_profiles,
+                        &entry.platform,
+                        &entry.id,
+                    );
+                    let core = runtime::core_process::Remote::start_with_options(
                         &exe,
                         &entry.path,
                         &bios,
                         &entry.platform,
+                        opts,
                     )
                     .map_err(|e| format!("{display} 核心启动失败：{e}"))?;
                     let restored = state
                         .as_ref()
                         .map(|s| restore_remote(&core, &entry.id, &entry.platform, s));
+                    if !matches!(restored, Some(Ok(()))) {
+                        if let Some(sram) = &sram_bytes {
+                            let _ = core.restore_sram(sram);
+                        }
+                    }
                     Some((Arc::new(core), restored))
                 } else {
                     None
@@ -353,7 +384,7 @@ impl Session {
                 ui.set_current_game_title(entry.title.clone().into());
                 ui.set_current_game_platform(platforms::display_for(&entry.platform).into());
                 ui.set_current_can_save_state(runtime.borrow().supports_save_state());
-                if let Some((idx, total)) = retrobox_emulator::libretro::disc_status() {
+                if let Some((idx, total)) = runtime.borrow().disc_status() {
                     ui.set_disc_index(idx as i32);
                     ui.set_disc_total(total as i32);
                 } else {
@@ -419,7 +450,7 @@ impl Session {
         let slot = retrobox_save::resolve_slot(auto, ui.get_slot());
         let engine = self.engine.clone();
         ui.set_busy(true);
-        self.io.run(
+        self.io.run_core(
             move || {
                 let state = retrobox_save::load_local_slot(&engine.lock().unwrap(), &id, slot)?;
                 if let Some(core) = remote {
@@ -505,7 +536,7 @@ impl Session {
         let engine = self.engine.clone();
         let session = self.clone();
         ui.set_busy(true);
-        self.io.run(
+        self.io.run_core(
             move || {
                 let Some(bytes) = local.or_else(|| remote?.save().ok()) else {
                     return None;
@@ -551,43 +582,61 @@ impl Session {
         if ui.get_busy() {
             return;
         }
-        let remote = runtime.borrow_mut().remote.take();
+        let (remote, active_id) = {
+            let mut rt = runtime.borrow_mut();
+            (rt.remote.take(), rt.active_game_id.clone())
+        };
         if let Some(core) = remote {
-            ui.set_busy(true);
-            let session = self.clone();
-            self.io.run(
-                move || drop(core),
-                move |ui, runtime, ()| {
-                    ui.set_busy(false);
-                    session.finish_leave(ui, runtime, saved);
+            let sram_dir = self.sram_dir.clone();
+            let io = self.io.clone();
+            // 立即恢复 UI 控制权并返回页面：绝不在 UI 或 UiIo 上同步等待子进程回收。
+            // 若后台 worker 仍健康，则异步短超时取回 SRAM 后再销毁句柄（shutdown_async 在 Drop 中触发）。
+            self.finish_leave(ui, runtime, saved);
+            io.run_core(
+                move || {
+                    if let Some(id) = active_id {
+                        if let Some(bytes) = core.sram_snapshot() {
+                            write_sram_atomic(&sram_dir, &id, &bytes);
+                        }
+                    }
+                    core.shutdown_async();
                 },
+                |_, _, ()| {},
             );
         } else {
             self.finish_leave(ui, runtime, saved);
         }
     }
 
-    /// 退出整个 App 前的安全核心卸载（保存电池 SRAM、回收子进程并停止模拟线程）。
+    /// 退出整个 App 前的安全核心卸载（保存电池 SRAM、非阻塞销毁子进程并停止模拟线程）。
     pub fn shutdown_active_game(
         &self,
         ui: &AppWindow,
         runtime: &Rc<RefCell<Runtime>>,
         done: impl FnOnce(&AppWindow) + Send + 'static,
     ) {
-        let sram_pair = {
-            let rt_b = runtime.borrow();
-            rt_b.active_game_id.clone().zip(rt_b.sram_snapshot())
+        let (remote, id, local_sram) = {
+            let mut rt_b = runtime.borrow_mut();
+            let remote = rt_b.remote.take();
+            let id = rt_b.active_game_id.clone();
+            let local_sram = if remote.is_none() {
+                rt_b.sram_snapshot()
+            } else {
+                None
+            };
+            (remote, id, local_sram)
         };
-        let remote = runtime.borrow_mut().remote.take();
         let sram_dir = self.sram_dir.clone();
         if let Some(core) = remote {
             ui.set_busy(true);
-            self.io.run(
+            self.io.run_core(
                 move || {
-                    if let Some((id, bytes)) = sram_pair {
-                        write_sram_atomic(&sram_dir, &id, &bytes);
+                    if let Some(id) = id {
+                        if let Some(bytes) = core.sram_snapshot() {
+                            write_sram_atomic(&sram_dir, &id, &bytes);
+                        }
                     }
-                    drop(core);
+                    core.shutdown_async();
                 },
                 move |ui, runtime, ()| {
                     ui.set_busy(false);
@@ -598,7 +647,7 @@ impl Session {
                 },
             );
         } else {
-            if let Some((id, bytes)) = sram_pair {
+            if let Some((id, bytes)) = id.zip(local_sram) {
                 self.io.run(
                     move || write_sram_atomic(&sram_dir, &id, &bytes),
                     move |ui, runtime, ()| {

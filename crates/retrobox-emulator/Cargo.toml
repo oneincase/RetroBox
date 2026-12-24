@@ -10,6 +10,7 @@ retrobox-video = { path = "../retrobox-video" }
 libloading = "0.8"
 cpal = "0.15"
 gilrs = "0.10"
+libc = "0.2"
 # PS1 整盘 zip（内含 .cue/.bin）解包到缓存后再交给核心（核心不支持 zip 内的
 # 光盘内容，2026-12-23 实测 PCSX-ReARMed）。仅用 deflate 特性。
 zip = { version = "4", default-features = false, features = ["deflate"] }

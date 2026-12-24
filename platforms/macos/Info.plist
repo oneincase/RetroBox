@@ -3,6 +3,7 @@
 <plist version="1.0"><dict>
     <key>CFBundleDisplayName</key><string>RetroBox Dev</string>
     <key>CFBundleExecutable</key><string>retrobox</string>
+    <key>CFBundleIconFile</key><string>RetroBox</string>
     <key>CFBundleIdentifier</key><string>com.retrobox.dev.011</string>
     <key>CFBundleName</key><string>RetroBox</string>
     <key>CFBundlePackageType</key><string>APPL</string>

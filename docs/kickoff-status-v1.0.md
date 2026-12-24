@@ -1,5 +1,82 @@
 # RetroBox 开工状态 v1.0
 
+## v0.5.106 全平台独立核心子进程隔离、非阻塞退卡回收与 PerfHud 实时采样修复（2026-12-24）
+
+- **全平台核心进程级彻底隔离与非阻塞 IPC（[`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`build-macos.sh`](../prototype/scripts/build-macos.sh)）**：
+  - 将 `--retrobox-core-worker` 独立子进程隔离由仅限 `nds / dreamcast / 3ds` 扩展为 **Unix（含 macOS）全平台默认隔离**（保留 `RETROBOX_IN_PROCESS_CORES=1` 诊断回退开关，`nds/dreamcast/3ds` 始终强制隔离），彻底消除 PCSX2/Dolphin/Citra/PPSSPP/Flycast/JVM 向 UI 主进程注册信号处理器与 Mach 异常端口造成的 `TX` / 冻结、跨核心静态 Libretro 全局状态互相污染、以及 PCSX-ReARMed/Ruffle 等后台线程与 GB 级显存/内存无法卸载的问题；`build-macos.sh` 同步纳入 `pcsx2`/`citra`/`ruffle`/`freej2me` 动态库打入 `Contents/Resources/`。
+  - 隔离 IPC 文件描述符与会话组：改用独立 `RETROBOX_IPC_FD=3` + `RETROBOX_SHM_FD=4` 通道并将子进程 `stdin` 置空（避免 C 核心/FreeJ2ME 派生 `java` 读取 `fd 0` 破坏协议），在 `pre_exec` 调用 `setsid()` 独立会话与进程组，worker 内设父进程存活哨兵（`getppid` 变化即 `_exit(0)`）。
+  - 接入 POSIX 共享内存（`shm_open` + 立即 `shm_unlink`，双 36 MiB 槽位，最高支持 4K 帧）零拷贝像素传递，受限环境下自动回退套接字内联传输；在 `Remote` 内设独立 `retrobox-remote-sim` 帧泵与命令复用线程，补齐帧 pacing、热键键盘转发（Ruffle/J2ME）、电池 SRAM 存取、多碟状态查询/切换、`core_lost`、硬件渲染后端与 worker CPU 时间上报，以及初始化握手透传核心选项缓存（打开设置免阻塞 IPC）。
+  - **非阻塞退卡与防僵尸回收**：`Remote::shutdown_async` 通过克隆句柄 `shutdown(Shutdown::Both)` 瞬间打断卡死核心的阻塞 `read()`，并将 `Child` 优雅退出等待与 `kill(-pgid, SIGKILL)` + `wait()` 移交后台 `retrobox-worker-reaper` 线程，UI 与 `UiIo` 退出耗时降至毫秒级、杜绝 `<defunct>` 僵尸进程；若核心在 `run_frame` 超时/崩退，`worker_lost` 哨兵自动回收并回退列表且提示保留既有存档。
+- **模拟线程、核心锁与双泳道异步队列防卡死（[`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs) / [`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：
+  - `SimThread` 新增非阻塞 `set_paused` 与有界超时 `stop_with_timeout(180ms)`（超时交后台 `retrobox-sim-reaper` 回收）；`Runtime` 新增 `lock_core_bounded`（有界 `try_lock` 取代 UI 主线程无限 `.lock().unwrap()`），退出确认浮层改用 `set_sim_paused(true/false)`。
+  - 将 `UiIo` 拆分为互不阻塞的 `retrobox-ui-io`（游戏库/封面/设置/同步）与 `retrobox-core-io`（启动核心/即时读档/存档/重启/选项调整/换碟），彻底解除“慢核心加载或退卡阻塞游戏库/封面/UI 队列”的连锁冻结。
+- **`PerfHud` 实时趋势图与分辨率统计修复（[`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`graphics.rs`](../crates/retrobox-app/src/graphics.rs)）**：
+  - 修复暂停/退出确认/短暂 `busy` 时误进 `else` 分支把 32 柱趋势图清空为灰条却保留旧统计数字的问题（仅在真正退出游戏、切游戏或关闭监控时清零 `perf_*`）；按游玩游戏键即时同步内渲染/超分分辨率与远程核心 `vulkan`/`opengl` 后端徽章，并叠加子进程 CPU 耗时真实计算总 `CPU %`。
+- **验证**：
+  - `python3 prototype/scripts/check-docs.py`：21 份 Markdown 0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 cargo test --workspace --quiet` & `CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh`：**177 通过 / 0 失败 / 38 忽略**（新增 `isolated_worker_routing_covers_all_unix_platforms_with_override`、`display_opts_roundtrip_and_clamping`、`shm_mapping_roundtrip_and_nonblocking_actor_shutdown_while_worker_hangs`、`reaper_kills_and_reaps_stuck_child_process_without_zombie`、`stop_with_timeout_detaches_without_blocking_caller_when_sim_stuck`、`perf_hud_incremental_set_row_data_updates_bars_visibly`、`ui_io_core_lane_does_not_block_local_lane`），`RetroBox.app` 打包与 `plutil` 校验通过。
+
+## v0.5.105 游玩页与设置页左上角悬浮三大键防抢位修复（2026-12-24）
+
+- **游玩页控制带与 `MacTrafficLights` 固定分区防抢位（[`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - 将游玩页左上控制组（`[|| 菜单]` / 静音 / 倍速 / 截图）固定排布于 `x: 98px`（不再于 `12px`/`98px` 间动态跳变），游戏标题区改从 `Math.max(344px, left-controls.x + left-controls.width + 16px)` 起算以免与按钮重叠；
+  - `MacTrafficLights`（`x: 14..88px`）在游玩页改随顶部控制带悬浮协同显隐（`playing-strip-hover || mac-lights-hovered` 且非弹窗/暂停遮罩），避免 `98..104px` 边界与 `|| 菜单` 互相抢夺 `has-hover` 造成闪烁或跑位。
+- **设置页返回区避让保持（[`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - 顶栏 `traffic-revealed` 激活后将设置页 `< 设置` 返回区避让至 `Math.max(gutter, 104px)`，并通过 `settings-back-hold` 与 `tl-release-timer`（`16ms`）在指针从三大键滑向返回按钮期间保持避让状态，离开或移入其余顶栏区域后回位。
+- **同步文档与回归测试**：更新 [`slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md)，在 [`ui_tests.rs`](../crates/retrobox-app/src/ui_tests.rs) 新增 `playing_and_settings_top_left_traffic_lights_do_not_fight_controls`（覆盖游玩页常态/`reduce-motion` 横向扫掠像素校验、点击 `|| 菜单`/绿键与设置页平滑过渡）。
+- 验证：
+  - `python3 prototype/scripts/check-docs.py`：21 份 Markdown 0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 cargo test --workspace --no-fail-fast --quiet`：**171 通过 / 0 失败 / 38 忽略**（含 `playing_and_settings_top_left_traffic_lights_do_not_fight_controls` 等顶栏 3 项回归测试 0.27s 通过）。
+
+## v0.5.104 性能监控浮层升级（角落可选/双帧率/趋势图/分辨率）与全平台核心高级选项中文化（2026-12-24）
+
+- **半透明多色性能监控 HUD 与角落选择（[`perf_hud.slint`](../crates/retrobox-ui/ui/components/perf_hud.slint) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`models.slint`](../crates/retrobox-ui/ui/models.slint) / [`prefs.rs`](../crates/retrobox-app/src/prefs.rs) / [`crates/retrobox-app/src/graphics.rs`](../crates/retrobox-app/src/graphics.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：
+  - 在 `AppPrefs` 新增 `perf_position`（支持 `"top-right"` / `"bottom-right"` / `"bottom-left"` / `"top-left"`，默认 `"top-right"`，持久化于 `app-prefs-v1.json`）；在「设置 › 常规与音频」`性能监控` 下方新增「监控位置」切换行（支持点击与 `← →` 快捷轮换）。
+  - 新建 [`PerfHud`](../crates/retrobox-ui/ui/components/perf_hud.slint) 半透明磨砂渐变浮层，以独立配色区分实时遥测：顶部渲染后端与倍速徽章（`Vulkan` / `OpenGL` / `Metal` / `SW`、`1×–4×`），双帧率主卡并列展示**实际核心帧率**（绿/琥珀/珊瑚动态分级 + 帧耗时 + 满速比）与**插帧/呈现帧率**（青色高光展示 `2× 插帧 · 120Hz` 或直出状态），中间嵌入 **32 柱实时帧率趋势图**（`VecModel::set_row_data` 就地滚动更新，含名义帧率基准线、青色插帧增幅柱与最低/均值/最高统计），底部展示**内渲染分辨率**（紫色 + 3D 核心内部倍率）、**超分输出分辨率**（天蓝色 + `MetalFX` / `Metal EASU` / `Metal Pixel` / `wgpu SR` / `CPU SR` / `原生缩放` 徽章）与 **CPU 负载 / 温控状态**。
+  - 在 `Display` 新增 `presented_frames` 实呈计数与 `perf_info(&Runtime, en)` 遥测快照；游玩页顶部悬停控制带滑出时顶部角落 HUD 自动下移避让（不与 macOS 左上角三大键或控制带重叠）。
+- **全平台核心高级选项简体中文化与子进程 IPC 透传（[`ffi.rs`](../crates/retrobox-emulator/src/libretro/ffi.rs) / [`env.rs`](../crates/retrobox-emulator/src/libretro/env.rs) / [`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs) / [`options_zh.rs`](../crates/retrobox-emulator/src/libretro/options_zh.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`core_options_overlay.slint`](../crates/retrobox-ui/ui/pages/core_options_overlay.slint)）**：
+  - 在 `env.rs` / `options.rs` 接入 `RETRO_ENVIRONMENT_GET_LANGUAGE`（39，按当前语言回答 `RETRO_LANGUAGE_CHINESE_SIMPLIFIED = 12` 或 `ENGLISH = 0`）与 `RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL`（54），完善 `SET_CORE_OPTIONS_V2_INTL`（68）的 `us` + `local` 合并与 `desc_categorized` / `info_categorized` 提取，保留上游自带简体中文（`Gambatte` / `Genesis Plus GX` / `Beetle PCE` / `Beetle WonderSwan` / `FCEUmm` / `mGBA` 等）。
+  - 新增 [`options_zh.rs`](../crates/retrobox-emulator/src/libretro/options_zh.rs) 全平台简体中文词库与模式化翻译器（覆盖 `Citra` / `Dolphin` / `melonDS` / `Mupen64Plus-Next` / `ParaLLEl DC` / `PCSX2` / `PCSX-ReARMed` / `PPSSPP` / `Snes9x` / `PicoDrive` / `Beetle Saturn` / `Beetle NGP` / `Beetle PC-FX` / `Stella 2014` / `FreeJ2ME` / `FBNeo` / `MAME 2003-Plus` / `Ruffle` 静态与动态参数键，共 790+ 项核心选项与 420+ 常见值标签，二元查找严格有序校验，且始终保留原始英文键值给核心 `ENV_GET_VARIABLE`）；运行时切换中/英文可即时刷新 `CoreOptionsOverlay` 显示文本，并拓宽值选框至 `244px` 防中文标签截断。
+  - 在 `core_process.rs` 补充 `OPTIONS_LIST` / `OPTIONS_SET` / `OPTIONS_RESET` 二进制 IPC 与 `RETROBOX_LANG_EN` 传递，`Runtime` 统一抽象本地核心与 `--retrobox-core-worker` 独立子进程（`NDS` / `Dreamcast` / `3DS`），使独立核心进程同样支持核心高级选项展示、调节、重置与内部倍率联动。
+- **既有代码微调顺带修复**：修复工作区 `retrobox-video/src/graphics.rs` 中 `spawn_enhance_worker` 循环内的不可变/可变借用冲突（预取 `single_frame`）、`retrobox-app/src/graphics.rs` 的 `pub(crate) generation` 可见性，以及 `display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_changes` 在并发测试负载下对异步增强通道的短轮询等待（保留 `== gen_while_original + 1` 严格断言）。
+- **待续**：在真实 macOS 桌面会话运行各种核心实机验证多色 `PerfHud` 4 角切换与动态帧率走势、插帧 FPS，以及验证更多真实核心（PS2/GC/3DS/PSP/DC/街机）的 `核心高级选项` 中文化清单。
+- 验证：
+  - `python3 prototype/scripts/check-docs.py`：0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 cargo test --workspace --quiet`：**170 通过 / 0 失败 / 38 忽略**（新增 `desc_and_value_tables_are_strictly_sorted`、`representative_platform_keys_and_dynamic_patterns_translate_to_zh`、`get_language_and_v2_intl_merge_preserve_raw_values_and_localize_ui`、`ipc_options_encode_decode_roundtrip` 与 `perf_hud_and_localized_core_options_visual_snapshot`，更新 `p3_settings_key_capture_and_preferences_wiring` 与 `roundtrip_atomic_save_and_load_preserves_fields_without_secrets`；并导出 `RETROBOX_TEST_SNAPSHOTS` 复核 `preview-perf-hud.png`、`preview-core-options-zh.png` 与 `settings-general-perf.png`）。
+
+## v0.5.103 像素超分保真、HiDPI 物理分辨率呈现与重复帧去重优化（2026-12-24）
+
+- **像素边缘超分保真修复（[`apple_bridge.m`](../crates/retrobox-video/src/enhance/macos/apple_bridge.m) / [`enhance.wgsl`](../crates/retrobox-video/src/enhance/portable/enhance.wgsl) / [`cpu.rs`](../crates/retrobox-video/src/enhance/portable/cpu.rs)）**：
+  - 将 `pixel_art_sr` / `pixel_art_sample` / `upscale_cpu` 的角部平滑条件从纯亮度差改为 RGB 最大通道色距 + Scale2x/EPX 正交对边约束（`n != s && w != e`），避免 1px 中文点阵笔画与 1px 棋盘格抖动被削角，同时避免等亮度异色边缘误混并跳过非放大尺寸下的角部混合。
+- **HiDPI 物理分辨率渲染与全管线重复帧去重（[`crates/retrobox-app/src/graphics.rs`](../crates/retrobox-app/src/graphics.rs) / [`crates/retrobox-video/src/graphics.rs`](../crates/retrobox-video/src/graphics.rs)）**：
+  - 将原 PSP 专用逻辑扩展为通用 `render_surface`：高分辨率 3D 核心（`src > dst`）在所有平台按显示器 `scale_factor` 保留原生细节；超分或复古着色器启用时按 Retina 物理像素渲染（上限 `2560×1600`），避免 Slint 二次双线性放大导致文字/像素边缘发虚，并在窗口跨屏缩放变化时自动重算。
+  - 在 `Display::update` / `Display::send` / `Display::show` 与 `spawn_enhance_worker` 补充多级去重与缓存：静态画面（`FrameGenMode::Off` 且 `<= 1 MiB` 源帧精确比对一致）跳过增强线程派发；`Display::show` 通过 `Arc::ptr_eq` 跳过重复 `SharedPixelBuffer` 拷贝与 Slint 纹理上传；`spawn_enhance_worker` 缓存重复帧的 Stage 3 复古掩膜输出；优化 `apply_retro_mask_in_place`（CRT 3 相孔径格栅常量查表与 LCD 行列预计算，去除内层循环 `cos` 调用）。
+- **验证**：
+  - `python3 prototype/scripts/check-docs.py`：21 份 Markdown 0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 cargo test --workspace --no-fail-fast --quiet`：164 通过 / 1 失败 / 38 忽略（新增 `pixel_art_preserves_thin_strokes_checkerboard_and_distinct_hues`、`macos_metal_pixel_art_preserves_thin_strokes_and_distinct_hues`、`crt_mask_matches_reference_grille_and_worker_caches_duplicate_mask`、`hidpi_surface_scales_super_res_and_caps_5k`、`display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_changes` 均通过；唯一失败项为工作区既有未提交改动 `settings_page.slint` 引起的 `ui_tests::p3_settings_key_capture_and_preferences_wiring`）。
+
+## v0.5.102 桌面应用与 Dock 图标、左上角悬浮 macOS 三大键及高级手柄/键盘映射器（2026-12-24）
+
+- **矢量应用图标与 macOS Dock / `.icns` 实装（[`retrobox-icon.svg`](../crates/retrobox-ui/assets/retrobox-icon.svg) / [`macos_shell.m`](../crates/retrobox-app/src/macos_shell.m) / [`macos_shell.rs`](../crates/retrobox-app/src/macos_shell.rs) / [`build.rs`](../crates/retrobox-app/build.rs) / [`Info.plist`](../platforms/macos/Info.plist) / [`build-macos.sh`](../prototype/scripts/build-macos.sh)）**：
+  - 新增 `1024×1024` macOS squircle 比例矢量应用图标（深海蓝斜向金属底座、荧光复古日落视界屏幕、十字方向键与四色宝石动作键），作为 `AppWindow.icon`、顶栏品牌徽标与 [`AboutOverlay`](../crates/retrobox-ui/ui/pages/about_overlay.slint) 图标源。
+  - 在 macOS 通过 `macos_shell.m` 于启动及事件循环启动后调用 `[NSApplication setApplicationIconImage:]` 实时设置 Dock 与 `Cmd+Tab` 图标（覆盖 `cargo run` 非打包运行场景）；新增 `retrobox --export-icon-png` 无头导出通道，并在 `build-macos.sh` 中借助 `sips` + `iconutil` 生成全尺寸 `RetroBox.icns`（16–1024px）写入 `Info.plist` (`CFBundleIconFile=RetroBox`)。
+- **无边框左上角悬浮 macOS 三大键与顶栏净化（[`mac_traffic_lights.slint`](../crates/retrobox-ui/ui/components/mac_traffic_lights.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint)）**：
+  - 维持 `no-frame: true` 无边框圆角窗口设计，**移除非游玩页顶栏与游玩页控制带右上角的最大化与关闭退出按钮**（游玩页右上角仅保留当前游戏快速保存并退出按钮）。
+  - 在左上角新增 [`MacTrafficLights`](../crates/retrobox-ui/ui/components/mac_traffic_lights.slint) 悬浮胶囊：默认隐藏，仅当鼠标悬停在左上角热区（`x < 104px, y < 54px`）时平滑显现红（触发退出确认）、黄（`macos_shell::minimize_window` 补齐 `NSWindowStyleMaskMiniaturizable` 掩码后调用 `miniaturize:`）、绿（切换 `root.full-screen` 独占全屏，双三角实心矢量图标），并将顶栏品牌徽标 / 返回栏 / 游玩页控制组平滑右移避让不重叠。
+- **设置页高级感交互式手柄/键盘映射器（[`controller_mapper.slint`](../crates/retrobox-ui/ui/components/controller_mapper.slint) / [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs)）**：
+  - 将「手柄与按键」分类重构为双视图交互硬件配置器：
+    - **手柄视图**：人体工学 Pro 控制器矢量蓝图（`L1/L2/R1/R2` 肩键、独立四向十字键、`L3/R3` 摇杆含随 `analog-deadzone` 实时缩放的死区可视化环、`SEL/STA` 与 `ABXY/PS/Switch` 宝石键面），点击任意控件即进入按键捕获态并保留 `ui-index = 0..22` 焦点导航语义；
+    - **键盘视图**：16 动作快捷选择条 + 65% 机械键盘立体 PBT 键帽矩阵（按动作组高亮着色显示已绑按键），支持物理按键或直接点击键帽绑定；
+    - 补齐 `space` / `tab` / `backspace`（含 macOS `0x7f`）键名归一化与 `send_keyboard_event` `RETROK_TAB` 转发，并通过 `apply_custom_key_binding` 实现改键冲突自动互换；补充通用 ASCII 键帽简写与 [`key_cap.slint`](../crates/retrobox-ui/ui/components/key_cap.slint) / [`helpers.slint`](../crates/retrobox-ui/ui/state/helpers.slint) 的 `ENT` 字体兼容修复。
+- **同步文档**：[`slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md)、[`final-development-plan-v1.0.md`](./final-development-plan-v1.0.md)、[`final-development-backlog-v1.0.md`](./final-development-backlog-v1.0.md) 与 [`.csv`](./final-development-backlog-v1.0.csv)（`INPUT-004`、`UI-008`、`UI-011`）。
+- **待续**：在真实 macOS 桌面 GUI 会话下手动验收 Dock 图标视觉、左上角悬停三大键最小化/最大化交互，以及实体手柄连接下的游戏内改键操控。
+- 验证：
+  - `python3 prototype/scripts/check-docs.py` + `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets` + `CARGO_INCREMENTAL=0 cargo test --workspace --quiet` + `CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh`：**160 通过 / 0 失败 / 38 忽略**（新增 `app_icon_svg_rasterizes_and_exports_png`、`custom_key_binding_swaps_conflicting_primary_action`，更新 `frameless_header_double_click_maximize_top_left_traffic_lights_and_exit_confirm` 与 `top_bar_drag_and_playing_save_exit_controls`），0 断链、0 警告、`RetroBox.app`（含 `RetroBox.icns`）与 `plutil` 校验通过；并用 `RETROBOX_TEST_SNAPSHOTS` 导出复核了图标 PNG、左上角三大键悬停态、游玩顶栏及手柄/键盘两套设置截图。
+
 ## v0.5.101 FBNeo NeoGeo 麻将 DIP 偏移越界闪退修复与增强边界验证（2026-12-24）
 
 - **崩溃根因定位（`retrobox-2026-12-24-032536.ips`）**：

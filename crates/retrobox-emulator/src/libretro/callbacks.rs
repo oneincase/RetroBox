@@ -144,6 +144,7 @@ pub fn set_system_directory(path: impl Into<PathBuf>) -> Result<(), String> {
 pub fn send_keyboard_event(down: bool, key: &str) {
     // RETROK_*（与 SDL keycode 一致）
     const RETROK_BACKSPACE: u32 = 8;
+    const RETROK_TAB: u32 = 9;
     const RETROK_RETURN: u32 = 13;
     const RETROK_ESCAPE: u32 = 27;
     const RETROK_SPACE: u32 = 32;
@@ -159,6 +160,7 @@ pub fn send_keyboard_event(down: bool, key: &str) {
         "right" => (RETROK_RIGHT, 0),
         "enter" => (RETROK_RETURN, b'\n' as u32),
         "backspace" => (RETROK_BACKSPACE, 0),
+        "tab" => (RETROK_TAB, b'\t' as u32),
         "escape" => (RETROK_ESCAPE, 0),
         "space" | " " => (RETROK_SPACE, RETROK_SPACE),
         other if other.len() == 1 => {

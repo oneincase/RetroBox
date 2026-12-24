@@ -31,6 +31,17 @@ fn default_sync_mode() -> String {
 fn default_prompt_style() -> String {
     "auto".into()
 }
+pub(crate) fn default_perf_position() -> String {
+    "top-right".into()
+}
+pub(crate) fn normalize_perf_position(raw: &str) -> &'static str {
+    match raw {
+        "top-left" => "top-left",
+        "bottom-left" => "bottom-left",
+        "bottom-right" => "bottom-right",
+        _ => "top-right",
+    }
+}
 fn default_deadzone() -> u32 {
     35
 }
@@ -43,6 +54,8 @@ fn default_touch_opacity() -> u32 {
 pub(crate) struct AppPrefs {
     pub(crate) language_en: bool,
     pub(crate) perf_monitor: bool,
+    #[serde(default = "default_perf_position")]
+    pub(crate) perf_position: String,
     pub(crate) reduce_motion: bool,
     #[serde(default = "default_volume")]
     pub(crate) volume: u32,
@@ -74,6 +87,7 @@ impl Default for AppPrefs {
         Self {
             language_en: false,
             perf_monitor: false,
+            perf_position: default_perf_position(),
             reduce_motion: false,
             volume: default_volume(),
             muted: false,
@@ -126,6 +140,7 @@ impl AppPrefs {
         ) {
             prefs.key_prompt_style = default_prompt_style();
         }
+        prefs.perf_position = normalize_perf_position(&prefs.perf_position).to_owned();
         prefs
     }
 
@@ -269,6 +284,7 @@ mod tests {
         ));
         let mut prefs = AppPrefs {
             language_en: true,
+            perf_position: "bottom-left".into(),
             reduce_motion: true,
             volume: 80,
             muted: true,

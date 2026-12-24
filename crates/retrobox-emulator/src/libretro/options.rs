@@ -1,21 +1,107 @@
 //! 核心选项表（GET_VARIABLE / SET_CORE_OPTIONS*）与各平台图形能力配置。
 
-use super::ffi::{CoreOptionDefinition, CoreOptionV2Definition, CoreOptionValue, Variable};
+use super::ffi::{
+    CoreOptionDefinition, CoreOptionV2Definition, CoreOptionValue, CoreOptionsV2, Variable,
+    RETRO_LANGUAGE_CHINESE_SIMPLIFIED, RETRO_LANGUAGE_ENGLISH,
+};
+use super::options_zh::{translate_option_desc, translate_option_info, translate_option_value};
 use retrobox_domain::platform::PlatformProfile;
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-/// 核心选项元数据（供 UI 核心选项面板展示与切换）。
+/// 核心选项元数据（供 UI 核心选项面板展示与切换，携带中英双语显示文本）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoreOptionEntry {
     pub key: String,
     pub desc: String,
+    pub desc_zh: String,
     pub info: String,
+    pub info_zh: String,
+    /// `(raw_value, label_en)`：始终以 `.0` 回传给核心 `ENV_GET_VARIABLE`。
     pub values: Vec<(String, String)>,
+    /// 与 `values` 一一对应的简体中文展示标签。
+    pub values_zh: Vec<String>,
     pub default_value: String,
     pub current_value: String,
+}
+
+impl CoreOptionEntry {
+    pub fn display_desc(&self, is_english: bool) -> String {
+        if is_english {
+            if self.desc.is_empty() {
+                self.key.clone()
+            } else {
+                self.desc.clone()
+            }
+        } else if !self.desc_zh.is_empty() {
+            self.desc_zh.clone()
+        } else if !self.desc.is_empty() {
+            self.desc.clone()
+        } else {
+            self.key.clone()
+        }
+    }
+
+    pub fn display_info(&self, is_english: bool) -> String {
+        if is_english {
+            self.info.clone()
+        } else if !self.info_zh.is_empty() {
+            self.info_zh.clone()
+        } else {
+            self.info.clone()
+        }
+    }
+
+    pub fn display_value_label(&self, raw_value: &str, is_english: bool) -> String {
+        let Some(idx) = self.values.iter().position(|(val, _)| val == raw_value) else {
+            return if is_english {
+                raw_value.to_owned()
+            } else {
+                translate_option_value(&self.key, raw_value, raw_value, "")
+            };
+        };
+        let label_en = &self.values[idx].1;
+        if is_english {
+            if label_en.is_empty() {
+                raw_value.to_owned()
+            } else {
+                label_en.clone()
+            }
+        } else if let Some(zh) = self.values_zh.get(idx).filter(|s| !s.is_empty()) {
+            zh.clone()
+        } else if !label_en.is_empty() {
+            translate_option_value(&self.key, raw_value, label_en, "")
+        } else {
+            translate_option_value(&self.key, raw_value, raw_value, "")
+        }
+    }
+
+    pub fn display_choices(&self, is_english: bool) -> Vec<String> {
+        (0..self.values.len())
+            .map(|i| self.display_value_label(&self.values[i].0, is_english))
+            .collect()
+    }
+}
+
+static CORE_LANGUAGE_ENGLISH: AtomicBool = AtomicBool::new(false);
+
+/// 设置核心请求 `ENV_GET_LANGUAGE` 时回答英语或简体中文（默认简体中文）。
+pub fn set_core_language_english(is_english: bool) {
+    CORE_LANGUAGE_ENGLISH.store(is_english, Ordering::Relaxed);
+}
+
+pub fn core_language_is_english() -> bool {
+    CORE_LANGUAGE_ENGLISH.load(Ordering::Relaxed)
+}
+
+pub(super) fn retro_language_id() -> u32 {
+    if core_language_is_english() {
+        RETRO_LANGUAGE_ENGLISH
+    } else {
+        RETRO_LANGUAGE_CHINESE_SIMPLIFIED
+    }
 }
 
 static CORE_OPTION_DEFS: OnceLock<Mutex<Vec<CoreOptionEntry>>> = OnceLock::new();
@@ -72,11 +158,14 @@ pub(super) fn hw_context_is_gl_profile() -> bool {
 
 /// 写入单个选项默认值并记录元数据定义；已存在的键（平台预置或用户设置）不被覆盖。
 /// 指针立即复制为拥有字符串，核心内存可能在注册后被移动。
-fn record_core_option(
+fn record_core_option_localized(
     key: &str,
     desc: String,
+    desc_upstream_zh: String,
     info: String,
+    info_upstream_zh: String,
     choices: Vec<(String, String)>,
+    choices_upstream_zh: HashMap<String, String>,
     default_str: &str,
 ) {
     let current = {
@@ -92,45 +181,63 @@ fn record_core_option(
                 .unwrap_or_else(|| default_str.to_owned())
         }
     };
+    let desc_zh = translate_option_desc(key, &desc, &desc_upstream_zh);
+    let info_zh = translate_option_info(key, &info, &info_upstream_zh);
+    let values_zh = choices
+        .iter()
+        .map(|(val, lbl_en)| {
+            let up = choices_upstream_zh.get(val).map(String::as_str).unwrap_or("");
+            translate_option_value(key, val, lbl_en, up)
+        })
+        .collect();
     let mut defs = option_defs().lock().unwrap();
     if !defs.iter().any(|d| d.key == key) {
         defs.push(CoreOptionEntry {
             key: key.to_owned(),
             desc,
+            desc_zh,
             info,
+            info_zh,
             values: choices,
+            values_zh,
             default_value: default_str.to_owned(),
             current_value: current,
         });
     }
 }
 
-unsafe fn store_single_option(
-    key: *const c_char,
-    desc: *const c_char,
-    info: *const c_char,
-    values: &[CoreOptionValue],
-    default: *const c_char,
+fn record_core_option(
+    key: &str,
+    desc: String,
+    info: String,
+    choices: Vec<(String, String)>,
+    default_str: &str,
 ) {
-    if key.is_null() || default.is_null() {
-        return;
+    record_core_option_localized(
+        key,
+        desc,
+        String::new(),
+        info,
+        String::new(),
+        choices,
+        HashMap::new(),
+        default_str,
+    );
+}
+
+unsafe fn opt_cstr(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
     }
-    let (Ok(key), Ok(default_str)) = (
-        CStr::from_ptr(key).to_str(),
-        CStr::from_ptr(default).to_str(),
-    ) else {
-        return;
-    };
-    let desc_str = if !desc.is_null() {
-        CStr::from_ptr(desc).to_str().unwrap_or(key).to_owned()
-    } else {
-        key.to_owned()
-    };
-    let info_str = if !info.is_null() {
-        CStr::from_ptr(info).to_str().unwrap_or("").to_owned()
-    } else {
-        String::new()
-    };
+    CStr::from_ptr(ptr)
+        .to_str()
+        .ok()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+unsafe fn parse_values(values: &[CoreOptionValue]) -> Vec<(String, String)> {
     let mut choices = Vec::new();
     for item in values {
         if item.value.is_null() {
@@ -145,7 +252,49 @@ unsafe fn store_single_option(
             choices.push((val.to_owned(), lbl.to_owned()));
         }
     }
-    record_core_option(key, desc_str, info_str, choices, default_str);
+    choices
+}
+
+unsafe fn store_single_option_localized(
+    key: *const c_char,
+    desc: *const c_char,
+    desc_alt: *const c_char,
+    info: *const c_char,
+    info_alt: *const c_char,
+    values: &[CoreOptionValue],
+    default: *const c_char,
+    local: Option<&(String, String, HashMap<String, String>)>,
+) {
+    if key.is_null() || default.is_null() {
+        return;
+    }
+    let (Ok(key), Ok(default_str)) = (
+        CStr::from_ptr(key).to_str(),
+        CStr::from_ptr(default).to_str(),
+    ) else {
+        return;
+    };
+    let desc_str = opt_cstr(desc)
+        .or_else(|| opt_cstr(desc_alt))
+        .unwrap_or_else(|| key.to_owned());
+    let info_str = opt_cstr(info)
+        .or_else(|| opt_cstr(info_alt))
+        .unwrap_or_default();
+    let choices = parse_values(values);
+    let (desc_up, info_up, val_up) = match local {
+        Some((d, i, v)) => (d.clone(), i.clone(), v.clone()),
+        None => (String::new(), String::new(), HashMap::new()),
+    };
+    record_core_option_localized(
+        key,
+        desc_str,
+        desc_up,
+        info_str,
+        info_up,
+        choices,
+        val_up,
+        default_str,
+    );
 }
 
 pub(super) fn parse_v0_variable_spec(
@@ -192,42 +341,100 @@ pub(super) unsafe fn store_v0_variables(mut vars: *const Variable) -> bool {
     true
 }
 
-/// 遍历 V2 选项定义数组（以 NULL key 结束），存下默认值与元数据。
-pub(super) unsafe fn store_v2_option_defaults(
-    mut definitions: *const CoreOptionV2Definition,
+/// 遍历 V2 选项定义数组（以 NULL key 结束），存下默认值与元数据（支持 desc_categorized）。
+pub(super) unsafe fn store_v2_option_defaults(definitions: *const CoreOptionV2Definition) -> bool {
+    store_v2_intl_defaults(definitions, std::ptr::null())
+}
+
+/// 合并 V2_INTL 的 `us` 与 `local`（若存在）定义，优先保留 `local` 的上游中文并补齐空字段。
+pub(super) unsafe fn store_v2_intl_defaults(
+    mut us_defs: *const CoreOptionV2Definition,
+    local: *const CoreOptionsV2,
 ) -> bool {
+    let mut local_map: HashMap<String, (String, String, HashMap<String, String>)> = HashMap::new();
+    if !local.is_null() && !(*local).definitions.is_null() {
+        let mut ldefs = (*local).definitions;
+        while !(*ldefs).key.is_null() {
+            if let Ok(k) = CStr::from_ptr((*ldefs).key).to_str() {
+                let d = opt_cstr((*ldefs).desc)
+                    .or_else(|| opt_cstr((*ldefs).desc_categorized))
+                    .unwrap_or_default();
+                let i = opt_cstr((*ldefs).info)
+                    .or_else(|| opt_cstr((*ldefs).info_categorized))
+                    .unwrap_or_default();
+                let v: HashMap<String, String> = parse_values(&(*ldefs).values).into_iter().collect();
+                local_map.insert(k.to_owned(), (d, i, v));
+            }
+            ldefs = ldefs.add(1);
+        }
+    }
     loop {
-        let key = (*definitions).key;
+        let key = (*us_defs).key;
         if key.is_null() {
             break;
         }
-        store_single_option(
+        let local_entry = CStr::from_ptr(key)
+            .to_str()
+            .ok()
+            .and_then(|k| local_map.get(k));
+        store_single_option_localized(
             key,
-            (*definitions).desc,
-            (*definitions).info,
-            &(*definitions).values,
-            (*definitions).default_value,
+            (*us_defs).desc,
+            (*us_defs).desc_categorized,
+            (*us_defs).info,
+            (*us_defs).info_categorized,
+            &(*us_defs).values,
+            (*us_defs).default_value,
+            local_entry,
         );
-        definitions = definitions.add(1);
+        us_defs = us_defs.add(1);
     }
     true
 }
 
 /// 遍历 V1 选项定义数组。
-pub(super) unsafe fn store_v1_option_defaults(mut definitions: *const CoreOptionDefinition) -> bool {
+pub(super) unsafe fn store_v1_option_defaults(definitions: *const CoreOptionDefinition) -> bool {
+    store_v1_intl_defaults(definitions, std::ptr::null())
+}
+
+/// 合并 V1_INTL 的 `us` 与 `local`（若存在）定义。
+pub(super) unsafe fn store_v1_intl_defaults(
+    mut us_defs: *const CoreOptionDefinition,
+    local_defs: *const CoreOptionDefinition,
+) -> bool {
+    let mut local_map: HashMap<String, (String, String, HashMap<String, String>)> = HashMap::new();
+    if !local_defs.is_null() {
+        let mut ldefs = local_defs;
+        while !(*ldefs).key.is_null() {
+            if let Ok(k) = CStr::from_ptr((*ldefs).key).to_str() {
+                let d = opt_cstr((*ldefs).desc).unwrap_or_default();
+                let i = opt_cstr((*ldefs).info).unwrap_or_default();
+                let v: HashMap<String, String> = parse_values(&(*ldefs).values).into_iter().collect();
+                local_map.insert(k.to_owned(), (d, i, v));
+            }
+            ldefs = ldefs.add(1);
+        }
+    }
     loop {
-        let key = (*definitions).key;
+        let key = (*us_defs).key;
         if key.is_null() {
             break;
         }
-        store_single_option(
+        let local_entry = CStr::from_ptr(key)
+            .to_str()
+            .ok()
+            .and_then(|k| local_map.get(k));
+        store_single_option_localized(
             key,
-            (*definitions).desc,
-            (*definitions).info,
-            &(*definitions).values,
-            (*definitions).default_value,
+            (*us_defs).desc,
+            std::ptr::null(),
+            (*us_defs).info,
+            std::ptr::null(),
+            &(*us_defs).values,
+            (*us_defs).default_value,
+            local_entry,
         );
-        definitions = definitions.add(1);
+        us_defs = us_defs.add(1);
     }
     true
 }

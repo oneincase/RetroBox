@@ -2,19 +2,43 @@
 
 use super::*;
 use crate::prefs::{
-    build_sync_provider, AppPrefs, SECRET_METADATA_TOKEN, SECRET_SYNC_PASSPHRASE,
-    SECRET_WEBDAV_PASSWORD,
+    build_sync_provider, normalize_perf_position, AppPrefs, SECRET_METADATA_TOKEN,
+    SECRET_SYNC_PASSPHRASE, SECRET_WEBDAV_PASSWORD,
 };
 use retrobox_emulator::keymap::ACTION_DEFAULTS;
-use retrobox_emulator::libretro::{
-    core_option_entries, disc_status, reset_core_options, set_core_option, set_disc_index,
-};
+use retrobox_emulator::libretro::set_core_language_english;
 use retrobox_sync::sync::{
     ConflictChoice, LocalFolderProvider, SyncStatus, WebDavProvider,
 };
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+const PERF_HISTORY_LEN: usize = 32;
+const PERF_POSITIONS: [&str; 4] = ["top-right", "bottom-right", "bottom-left", "top-left"];
+
+fn step_perf_position(current: &str, delta: i32) -> &'static str {
+    let norm = normalize_perf_position(current);
+    let idx = PERF_POSITIONS.iter().position(|&p| p == norm).unwrap_or(0) as i32;
+    let next = (idx + delta).rem_euclid(PERF_POSITIONS.len() as i32) as usize;
+    PERF_POSITIONS[next]
+}
+
+fn clear_perf_hud(ui: &AppWindow) {
+    ui.set_perf_text("".into());
+    ui.set_perf_fps_value("".into());
+    ui.set_perf_fps_meta("".into());
+    ui.set_perf_interp_value("--".into());
+    ui.set_perf_interp_meta("".into());
+    ui.set_perf_render_res("--".into());
+    ui.set_perf_upscale_res("--".into());
+    ui.set_perf_sr_badge("".into());
+    ui.set_perf_sr_active(false);
+    ui.set_perf_fg_active(false);
+    ui.set_perf_cpu_text("--".into());
+    ui.set_perf_renderer_badge("".into());
+    ui.set_perf_chart_summary("".into());
+}
 
 type SharedPrefs = Arc<Mutex<AppPrefs>>;
 
@@ -90,6 +114,13 @@ fn action_display_label(action: &str, en: bool) -> &'static str {
 }
 
 pub(crate) fn normalize_slint_key_name(raw: &str) -> Option<String> {
+    let lower_word = raw.to_ascii_lowercase();
+    if matches!(
+        lower_word.as_str(),
+        "up" | "down" | "left" | "right" | "enter" | "backspace" | "space" | "tab"
+    ) {
+        return Some(lower_word);
+    }
     let ch = raw.chars().next()?;
     let mapped = match ch {
         '\u{f700}' => "up".into(),
@@ -97,12 +128,46 @@ pub(crate) fn normalize_slint_key_name(raw: &str) -> Option<String> {
         '\u{f702}' => "left".into(),
         '\u{f703}' => "right".into(),
         '\n' | '\r' => "enter".into(),
-        '\u{0008}' | '\u{f728}' => "backspace".into(),
+        '\u{0008}' | '\u{007f}' | '\u{f728}' => "backspace".into(),
+        '\t' => "tab".into(),
         ' ' => "space".into(),
         c if c.is_ascii_graphic() => c.to_ascii_lowercase().to_string(),
         _ => return None,
     };
     Some(mapped)
+}
+
+/// 将 `action` 改绑到 `mapped`，若该键已被其他动作占用则自动与原键位互换，返回被交换的动作名。
+pub(crate) fn apply_custom_key_binding(
+    custom_keys: &mut std::collections::BTreeMap<String, String>,
+    action: &str,
+    mapped: &str,
+) -> Option<String> {
+    let prev_key = custom_keys.get(action).cloned().or_else(|| {
+        ACTION_DEFAULTS
+            .iter()
+            .find(|(a, _, _)| *a == action)
+            .map(|(_, _, def)| (*def).to_owned())
+    });
+    let mut swapped_with: Option<String> = None;
+    for (other_action, _, other_default) in ACTION_DEFAULTS {
+        if *other_action == action {
+            continue;
+        }
+        let effective = custom_keys
+            .get(*other_action)
+            .map(String::as_str)
+            .unwrap_or(*other_default);
+        if effective.eq_ignore_ascii_case(mapped) {
+            if let Some(old) = &prev_key {
+                custom_keys.insert((*other_action).to_owned(), old.clone());
+                swapped_with = Some((*other_action).to_owned());
+            }
+            break;
+        }
+    }
+    custom_keys.insert(action.to_owned(), mapped.to_owned());
+    swapped_with
 }
 
 pub(crate) fn publish_key_bindings(ui: &AppWindow, prefs: &AppPrefs) {
@@ -125,28 +190,20 @@ pub(crate) fn publish_key_bindings(ui: &AppWindow, prefs: &AppPrefs) {
     ui.set_key_bindings(ModelRc::new(VecModel::from(rows)));
 }
 
-fn publish_core_options(ui: &AppWindow) {
-    let entries = core_option_entries();
+fn publish_core_options(ui: &AppWindow, rt: &Runtime) {
+    let en = ui.get_is_english();
+    let entries = rt.core_option_entries();
     let rows: Vec<CoreOptionItem> = entries
         .into_iter()
         .map(|e| {
-            let label = e
-                .values
-                .iter()
-                .find(|(val, _)| val == &e.current_value)
-                .map(|(_, l)| l.clone())
-                .filter(|l| !l.is_empty())
-                .unwrap_or_else(|| e.current_value.clone());
-            let choices_text = e
-                .values
-                .iter()
-                .map(|(_, l)| l.as_str())
-                .collect::<Vec<_>>()
-                .join(" / ");
+            let label = e.display_value_label(&e.current_value, en);
+            let choices_text = e.display_choices(en).join(" / ");
+            let desc = e.display_desc(en);
+            let info = e.display_info(en);
             CoreOptionItem {
                 key: e.key.into(),
-                desc: e.desc.into(),
-                info: e.info.into(),
+                desc: desc.into(),
+                info: info.into(),
                 current_value: e.current_value.into(),
                 current_label: label.into(),
                 choices_text: choices_text.into(),
@@ -371,13 +428,18 @@ fn bind_navigation_and_settings(
         let ui_handle = ui.as_weak();
         let prefs = Arc::clone(prefs);
         let root = root.to_path_buf();
+        let runtime = Rc::clone(runtime);
         move || {
             if let Some(ui) = ui_handle.upgrade() {
                 let next = !ui.get_is_english();
                 ui.set_is_english(next);
+                set_core_language_english(next);
                 let mut guard = prefs.lock().unwrap();
                 guard.language_en = next;
                 publish_key_bindings(&ui, &guard);
+                if ui.get_core_options_open() || runtime.borrow().has_game() {
+                    publish_core_options(&ui, &runtime.borrow());
+                }
                 guard.save_async(root.clone());
             }
         }
@@ -396,8 +458,23 @@ fn bind_navigation_and_settings(
                 guard.perf_monitor = on;
                 guard.save_async(root.clone());
                 if !on {
-                    ui.set_perf_text("".into());
+                    clear_perf_hud(&ui);
                 }
+            }
+        }
+    });
+
+    ui.on_cycle_perf_position({
+        let ui_handle = ui.as_weak();
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move |delta| {
+            if let Some(ui) = ui_handle.upgrade() {
+                let next = step_perf_position(ui.get_perf_position().as_str(), delta);
+                ui.set_perf_position(next.into());
+                let mut guard = prefs.lock().unwrap();
+                guard.perf_position = next.to_owned();
+                guard.save_async(root.clone());
             }
         }
     });
@@ -644,12 +721,38 @@ fn bind_navigation_and_settings(
                     return;
                 };
                 let mut guard = prefs.lock().unwrap();
-                guard.custom_keys.insert(action, mapped);
+                let swapped_with = apply_custom_key_binding(&mut guard.custom_keys, &action, &mapped);
                 runtime
                     .borrow_mut()
                     .input
                     .set_custom_keys(guard.custom_keys.clone());
                 publish_key_bindings(&ui, &guard);
+                let en = ui.get_is_english();
+                let msg = match swapped_with {
+                    Some(other) if en => format!(
+                        "Swapped {} ↔ {} ({})",
+                        action_display_label(&action, true),
+                        action_display_label(&other, true),
+                        mapped.to_ascii_uppercase()
+                    ),
+                    Some(other) => format!(
+                        "已交换 {} ↔ {} 键位 ({})",
+                        action_display_label(&action, false),
+                        action_display_label(&other, false),
+                        mapped.to_ascii_uppercase()
+                    ),
+                    None if en => format!(
+                        "Bound {} → {}",
+                        action_display_label(&action, true),
+                        mapped.to_ascii_uppercase()
+                    ),
+                    None => format!(
+                        "已绑定 {} → {}",
+                        action_display_label(&action, false),
+                        mapped.to_ascii_uppercase()
+                    ),
+                };
+                ui.set_toast(msg.into());
                 guard.save_async(root.clone());
             }
         }
@@ -1247,9 +1350,11 @@ fn bind_gameplay_actions(
     ui.on_cycle_disc({
         let ui_handle = ui.as_weak();
         let runtime = Rc::clone(runtime);
+        let io = io.clone();
         move || {
             let Some(ui) = ui_handle.upgrade() else { return };
-            let Some((cur, total)) = disc_status() else {
+            let rt = runtime.borrow();
+            let Some((cur, total)) = rt.disc_status() else {
                 ui.set_toast(
                     if ui.get_is_english() {
                         "Multi-disc switching unavailable"
@@ -1261,16 +1366,37 @@ fn bind_gameplay_actions(
                 return;
             };
             let next = (cur + 1) % total.max(1);
-            match set_disc_index(next) {
-                Ok(()) => {
-                    runtime.borrow().bump_reset_epoch();
-                    ui.set_disc_index(next as i32);
-                    ui.set_disc_total(total as i32);
+            if let Some(remote) = rt.remote.clone() {
+                io.run_core(
+                    move || remote.set_disc_index(next),
+                    move |ui, rt, res| match res {
+                        Ok((cur_idx, tot)) => {
+                            rt.borrow().bump_reset_epoch();
+                            ui.set_disc_index(cur_idx as i32);
+                            ui.set_disc_total(tot as i32);
+                            ui.set_toast(
+                                if ui.get_is_english() {
+                                    format!("Switched to Disc {}/{tot}", cur_idx + 1)
+                                } else {
+                                    format!("已切换至第 {} / {tot} 碟", cur_idx + 1)
+                                }
+                                .into(),
+                            );
+                        }
+                        Err(err) => show_load_error(ui, &err),
+                    },
+                );
+                return;
+            }
+            match rt.set_disc_index(next) {
+                Ok((cur_idx, tot)) => {
+                    ui.set_disc_index(cur_idx as i32);
+                    ui.set_disc_total(tot as i32);
                     ui.set_toast(
                         if ui.get_is_english() {
-                            format!("Switched to Disc {}/{total}", next + 1)
+                            format!("Switched to Disc {}/{tot}", cur_idx + 1)
                         } else {
-                            format!("已切换至第 {} / {total} 碟", next + 1)
+                            format!("已切换至第 {} / {tot} 碟", cur_idx + 1)
                         }
                         .into(),
                     );
@@ -1345,9 +1471,10 @@ fn bind_gameplay_actions(
 
     ui.on_open_core_options({
         let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
         move || {
             if let Some(ui) = ui_handle.upgrade() {
-                publish_core_options(&ui);
+                publish_core_options(&ui, &runtime.borrow());
                 ui.set_core_options_index(0);
                 ui.set_core_options_open(true);
             }
@@ -1356,9 +1483,12 @@ fn bind_gameplay_actions(
 
     ui.on_step_core_option({
         let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let io = io.clone();
         move |key, delta| {
             let Some(ui) = ui_handle.upgrade() else { return };
-            let entries = core_option_entries();
+            let rt = runtime.borrow();
+            let entries = rt.core_option_entries();
             if let Some(entry) = entries.iter().find(|e| e.key == key.as_str()) {
                 if !entry.values.is_empty() {
                     let cur = entry
@@ -1367,8 +1497,21 @@ fn bind_gameplay_actions(
                         .position(|(v, _)| v == &entry.current_value)
                         .unwrap_or(0) as i32;
                     let next_idx = (cur + delta).rem_euclid(entry.values.len() as i32) as usize;
-                    let _ = set_core_option(&entry.key, &entry.values[next_idx].0);
-                    publish_core_options(&ui);
+                    let next_val = entry.values[next_idx].0.clone();
+                    let k = entry.key.clone();
+                    if let Some(remote) = rt.remote.clone() {
+                        io.run_core(
+                            move || remote.set_core_option(&k, &next_val),
+                            move |ui, rt, res| {
+                                if res.is_ok() {
+                                    publish_core_options(ui, &rt.borrow());
+                                }
+                            },
+                        );
+                    } else {
+                        let _ = rt.set_core_option(&k, &next_val);
+                        publish_core_options(&ui, &rt);
+                    }
                 }
             }
         }
@@ -1376,18 +1519,40 @@ fn bind_gameplay_actions(
 
     ui.on_reset_core_options({
         let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let io = io.clone();
         move || {
             if let Some(ui) = ui_handle.upgrade() {
-                reset_core_options();
-                publish_core_options(&ui);
-                ui.set_toast(
-                    if ui.get_is_english() {
-                        "Core options reset to defaults"
-                    } else {
-                        "已恢复核心默认选项"
-                    }
-                    .into(),
-                );
+                let rt = runtime.borrow();
+                if let Some(remote) = rt.remote.clone() {
+                    io.run_core(
+                        move || remote.reset_core_options(),
+                        move |ui, rt, res| {
+                            if res.is_ok() {
+                                publish_core_options(ui, &rt.borrow());
+                                ui.set_toast(
+                                    if ui.get_is_english() {
+                                        "Core options reset to defaults"
+                                    } else {
+                                        "已恢复核心默认选项"
+                                    }
+                                    .into(),
+                                );
+                            }
+                        },
+                    );
+                } else {
+                    rt.reset_core_options();
+                    publish_core_options(&ui, &rt);
+                    ui.set_toast(
+                        if ui.get_is_english() {
+                            "Core options reset to defaults"
+                        } else {
+                            "已恢复核心默认选项"
+                        }
+                        .into(),
+                    );
+                }
             }
         }
     });
@@ -1600,9 +1765,10 @@ fn bind_gameplay_actions(
                 }
                 if let Some(remote) = runtime.borrow().remote.clone() {
                     ui.set_busy(true);
-                    io.run(move || remote.restore(None), |ui, rt, result| {
+                    io.run_core(move || remote.restore(None), |ui, rt, result| {
                         ui.set_busy(false);
                         if result.is_ok() {
+                            rt.borrow().bump_reset_epoch();
                             rt.borrow().audio.flush();
                             rt.borrow_mut().input.clear_desktop();
                             ui.set_pause_open(false);
@@ -1788,6 +1954,15 @@ fn bind_window_exit_controls(
     let exit_allowed = Arc::new(AtomicBool::new(false));
     let paused_for_exit = Rc::new(Cell::new(false));
 
+    ui.on_minimize_window({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                crate::macos_shell::minimize_window(&ui);
+            }
+        }
+    });
+
     ui.window().on_close_requested({
         let weak = ui.as_weak();
         let exit_allowed = Arc::clone(&exit_allowed);
@@ -1817,7 +1992,7 @@ fn bind_window_exit_controls(
             };
             if has_game && !ui.get_pause_open() {
                 runtime.borrow().audio.flush();
-                runtime.borrow_mut().stop_sim();
+                runtime.borrow().set_sim_paused(true);
                 paused_for_exit.set(true);
             } else {
                 paused_for_exit.set(false);
@@ -1845,7 +2020,7 @@ fn bind_window_exit_controls(
             ui.set_app_exit_confirm_open(false);
             ui.set_app_exit_save_failed(false);
             if paused_for_exit.replace(false) && !ui.get_pause_open() && runtime.borrow().has_game() {
-                runtime.borrow_mut().start_sim();
+                runtime.borrow().set_sim_paused(false);
             }
         }
     });
@@ -2397,9 +2572,24 @@ fn start_main_loop(
         let mut shown = std::time::Instant::now();
         let mut perf_at = std::time::Instant::now();
         let mut perf_frames: Option<u64> = None;
+        let mut perf_presented: Option<u64> = None;
         let mut perf_cpu = process_cpu_seconds();
         let mut perf_delivered = 0u64;
         let mut perf_shown = String::new();
+        let mut perf_game_key: Option<String> = None;
+        let mut perf_fps_window: VecDeque<f64> = VecDeque::with_capacity(PERF_HISTORY_LEN);
+        let mut perf_samples: VecDeque<PerfSample> = VecDeque::from(vec![
+            PerfSample {
+                ratio: 0.0,
+                interp_ratio: 0.0,
+                tone: 0,
+            };
+            PERF_HISTORY_LEN
+        ]);
+        let perf_history_model = Rc::new(VecModel::from(
+            perf_samples.iter().cloned().collect::<Vec<_>>(),
+        ));
+        ui.set_perf_history(ModelRc::from(perf_history_model.clone()));
         let metadata_active = Arc::new(AtomicBool::new(false));
         move || {
             if runtime.try_borrow().is_err() {
@@ -2530,26 +2720,32 @@ fn start_main_loop(
                 && !ui.get_app_exit_confirm_open()
                 && !ui.get_busy()
             {
-                runtime.borrow_mut().ensure_sim();
-                let image = if runtime.borrow().remote.is_some() {
-                    session.remote_frame(&mut runtime.borrow_mut());
-                    None
-                } else {
-                    runtime.borrow_mut().tick_raw().ok().flatten()
-                };
-                let pause = runtime.borrow_mut().input.take_pause_request();
-                if pause {
-                    ui.invoke_toggle_pause();
-                }
-                if image.is_some() && runtime.borrow().sim.is_none() {
+                let mut rt = runtime.borrow_mut();
+                rt.ensure_sim();
+                let image = rt.tick_raw().ok().flatten();
+                let pause = rt.input.take_pause_request();
+                let worker_count_ticks = rt.sim_tick_count().is_none();
+                if image.is_some() && worker_count_ticks {
                     perf_delivered += 1;
                 }
                 if let Some(image) = image {
-                    runtime.borrow_mut().pending_picture = Some(image);
+                    rt.pending_picture = Some(image);
+                }
+                drop(rt);
+                if pause {
+                    ui.invoke_toggle_pause();
                 }
             }
-            if runtime.borrow().remote.is_some() && runtime.borrow().pending_picture.is_some() {
-                perf_delivered += 1;
+            if let Some(reason) = runtime.borrow().take_worker_lost() {
+                if ui.get_current_page() == "playing" && !ui.get_busy() {
+                    let display_name = platforms::display_for(&runtime.borrow().platform);
+                    eprintln!("{display_name} worker stopped: {reason}");
+                    session.leave(&ui, &runtime, false);
+                    show_load_error(
+                        &ui,
+                        &format!("{display_name} 核心无响应或已意外退出，原有即时存档保留"),
+                    );
+                }
             }
             display.borrow_mut().update(&ui, &mut runtime.borrow_mut());
             let desired_interval_ms = if ui.get_current_page() == "playing"
@@ -2576,48 +2772,233 @@ fn start_main_loop(
                 ui.set_state_message("core-lost".into());
                 ui.invoke_toggle_pause();
             }
-            if ui.get_perf_enabled()
-                && ui.get_current_page() == "playing"
+            let active_session_key = {
+                let rt = runtime.borrow();
+                rt.has_game()
+                    .then(|| format!("{}:{}", rt.platform, rt.active_game_id.as_deref().unwrap_or("")))
+            };
+            let reset_perf_hud_state = ui.get_current_page() != "playing"
+                || !ui.get_perf_enabled()
+                || active_session_key.is_none()
+                || (perf_game_key.is_some() && perf_game_key != active_session_key);
+            if reset_perf_hud_state {
+                if perf_game_key.is_some() || perf_frames.is_some() || !perf_fps_window.is_empty() {
+                    perf_game_key = None;
+                    perf_frames = None;
+                    perf_presented = None;
+                    perf_fps_window.clear();
+                    perf_shown.clear();
+                    for item in perf_samples.iter_mut() {
+                        *item = PerfSample {
+                            ratio: 0.0,
+                            interp_ratio: 0.0,
+                            tone: 0,
+                        };
+                    }
+                    for (idx, item) in perf_samples.iter().enumerate() {
+                        perf_history_model.set_row_data(idx, item.clone());
+                    }
+                    clear_perf_hud(&ui);
+                }
+                perf_at = std::time::Instant::now();
+                perf_cpu = process_cpu_seconds() + runtime.borrow().worker_cpu_seconds();
+            } else if ui.get_current_page() == "playing"
                 && !ui.get_pause_open()
+                && !ui.get_app_exit_confirm_open()
                 && !ui.get_busy()
             {
+                let en = ui.get_is_english();
                 let now = std::time::Instant::now();
                 let elapsed = now.duration_since(perf_at).as_secs_f64();
-                if elapsed >= 0.5 {
-                    let (frames, core_fps) = {
-                        let rt = runtime.borrow();
-                        let frames = match &rt.sim {
-                            Some(sim) => sim.tick_count(),
-                            None => perf_delivered,
-                        };
-                        (frames, rt.core_fps())
-                    };
-                    let cpu_now = process_cpu_seconds();
-                    if let Some(prev) = perf_frames {
-                        let fps = frames.saturating_sub(prev) as f64 / elapsed;
-                        let cpu = ((cpu_now - perf_cpu) / elapsed * 100.0).max(0.0);
-                        let mut text = if fps > 0.0 {
-                            format!("{fps:.1} FPS · {:.1} ms", 1000.0 / fps)
-                        } else {
-                            "0 FPS · -- ms".to_owned()
-                        };
-                        if let Some(nominal) = core_fps {
-                            text.push_str(&format!(" · {:.0}%", fps / nominal * 100.0));
-                        }
-                        text.push_str(&format!(" · CPU {cpu:.0}%"));
-                        if text != perf_shown {
-                            perf_shown = text.clone();
-                            ui.set_perf_text(text.into());
-                        }
+                let (frames, core_fps, speed, info, cpu_total) = {
+                    let rt = runtime.borrow();
+                    let frames = rt.sim_tick_count().unwrap_or(perf_delivered);
+                    let info = display.borrow().perf_info(&rt, en);
+                    let cpu_total = process_cpu_seconds() + rt.worker_cpu_seconds();
+                    (frames, rt.core_fps(), rt.speed().max(1), info, cpu_total)
+                };
+                if perf_game_key != active_session_key {
+                    perf_game_key = active_session_key;
+                }
+                if info.render_res != "--" || ui.get_perf_render_res().as_str() != info.render_res {
+                    ui.set_perf_render_res(info.render_res.clone().into());
+                    ui.set_perf_upscale_res(info.upscale_res.clone().into());
+                    ui.set_perf_sr_badge(info.sr_badge.clone().into());
+                    ui.set_perf_sr_active(info.sr_active);
+                    ui.set_perf_fg_active(info.fg_active);
+                    ui.set_perf_renderer_badge(info.renderer_badge.clone().into());
+                    ui.set_perf_speed_badge(format!("{speed}×").into());
+                }
+                if perf_frames.is_none() {
+                    if ui.get_perf_fps_value().is_empty() {
+                        ui.set_perf_fps_value("--".into());
+                        ui.set_perf_fps_tone(0);
+                        ui.set_perf_fps_meta("-- ms · --%".into());
+                        ui.set_perf_interp_value(if en { "Off" } else { "未开启" }.into());
+                        ui.set_perf_interp_meta(
+                            if info.fg_active {
+                                format!("{}× · {:.0}Hz", info.interp_factor, info.display_max_hz)
+                            } else if en {
+                                "Sampling...".into()
+                            } else {
+                                "采样中...".into()
+                            }
+                            .into(),
+                        );
                     }
                     perf_frames = Some(frames);
+                    perf_presented = Some(info.presented_frames);
+                    perf_at = now;
+                    perf_cpu = cpu_total;
+                } else if elapsed >= 0.35 {
+                    let prev = perf_frames.unwrap_or(frames);
+                    let prev_pres = perf_presented.unwrap_or(info.presented_frames);
+                    let cpu_now = cpu_total;
+                    let fps = frames.saturating_sub(prev) as f64 / elapsed;
+                    let out_fps = info.presented_frames.saturating_sub(prev_pres) as f64 / elapsed;
+                    let cpu = ((cpu_now - perf_cpu) / elapsed * 100.0).max(0.0);
+                    let nominal = core_fps.unwrap_or(60.0).max(1.0);
+                    let pct = fps / nominal * 100.0;
+                    let tone = if fps < 0.5 {
+                        0
+                    } else if pct >= 94.0 {
+                        1
+                    } else if pct >= 76.0 {
+                        2
+                    } else {
+                        3
+                    };
+                    let fps_text = if fps > 0.0 {
+                        format!("{fps:.1}")
+                    } else {
+                        "--".to_owned()
+                    };
+                    let fps_meta = if fps > 0.0 {
+                        let ms = 1000.0 / fps;
+                        if core_fps.is_some() {
+                            format!("{ms:.1} ms · {pct:.0}%")
+                        } else {
+                            format!("{ms:.1} ms")
+                        }
+                    } else {
+                        "-- ms · --%".to_owned()
+                    };
+                    let (interp_val, interp_meta) = if info.fg_active {
+                        let shown_interp = out_fps.max(fps);
+                        (
+                            format!("{shown_interp:.1}"),
+                            if en {
+                                format!("{}× FG · {:.0}Hz", info.interp_factor, info.display_max_hz)
+                            } else {
+                                format!("{}× 插帧 · {:.0}Hz", info.interp_factor, info.display_max_hz)
+                            },
+                        )
+                    } else {
+                        (
+                            if en { "Off" } else { "未开启" }.to_owned(),
+                            if out_fps >= 1.0 {
+                                if en {
+                                    format!("{out_fps:.1} FPS out")
+                                } else {
+                                    format!("{out_fps:.1} FPS 直出")
+                                }
+                            } else if en {
+                                "Static dedup".to_owned()
+                            } else {
+                                "静态帧复用".to_owned()
+                            },
+                        )
+                    };
+                    let cpu_text = if info.thermal_throttled {
+                        if en {
+                            format!("CPU {cpu:.0}% · Warm")
+                        } else {
+                            format!("CPU {cpu:.0}% · 温控")
+                        }
+                    } else {
+                        format!("CPU {cpu:.0}%")
+                    };
+                    if fps > 0.1 {
+                        if perf_fps_window.len() >= PERF_HISTORY_LEN {
+                            perf_fps_window.pop_front();
+                        }
+                        perf_fps_window.push_back(fps);
+                    }
+                    let chart_summary = if perf_fps_window.is_empty() {
+                        String::new()
+                    } else {
+                        let min_v = perf_fps_window.iter().copied().fold(f64::INFINITY, f64::min);
+                        let max_v = perf_fps_window.iter().copied().fold(0.0f64, f64::max);
+                        let avg_v = perf_fps_window.iter().sum::<f64>() / perf_fps_window.len() as f64;
+                        if en {
+                            format!("Min {min_v:.0} · Avg {avg_v:.0} · Max {max_v:.0}")
+                        } else {
+                            format!("最低 {min_v:.0} · 均 {avg_v:.0} · 最高 {max_v:.0}")
+                        }
+                    };
+                    let scale_ceil = if info.fg_active {
+                        (nominal * (info.interp_factor.max(2) as f64) * 1.12).max(nominal * 2.15)
+                    } else {
+                        let max_seen = perf_fps_window.iter().copied().fold(nominal, f64::max);
+                        (max_seen * 1.12).max(nominal * 1.38)
+                    };
+                    let target_ratio = (nominal / scale_ceil).clamp(0.15, 0.92) as f32;
+                    let sample = PerfSample {
+                        ratio: (fps / scale_ceil).clamp(0.0, 1.0) as f32,
+                        interp_ratio: if info.fg_active {
+                            (out_fps.max(fps) / scale_ceil).clamp(0.0, 1.0) as f32
+                        } else {
+                            0.0
+                        },
+                        tone,
+                    };
+                    if perf_samples.len() >= PERF_HISTORY_LEN {
+                        perf_samples.pop_front();
+                    }
+                    perf_samples.push_back(sample);
+                    for (idx, item) in perf_samples.iter().enumerate() {
+                        perf_history_model.set_row_data(idx, item.clone());
+                    }
+
+                    ui.set_perf_fg_active(info.fg_active);
+                    ui.set_perf_fps_tone(tone);
+                    ui.set_perf_fps_value(fps_text.into());
+                    ui.set_perf_fps_meta(fps_meta.into());
+                    ui.set_perf_interp_value(interp_val.into());
+                    ui.set_perf_interp_meta(interp_meta.into());
+                    ui.set_perf_render_res(info.render_res.clone().into());
+                    ui.set_perf_upscale_res(info.upscale_res.clone().into());
+                    ui.set_perf_sr_badge(info.sr_badge.clone().into());
+                    ui.set_perf_sr_active(info.sr_active);
+                    ui.set_perf_cpu_text(cpu_text.into());
+                    ui.set_perf_speed_badge(format!("{speed}×").into());
+                    ui.set_perf_renderer_badge(info.renderer_badge.into());
+                    ui.set_perf_chart_summary(chart_summary.into());
+                    ui.set_perf_target_ratio(target_ratio);
+
+                    let mut text = if fps > 0.0 {
+                        format!("{fps:.1} FPS · {:.1} ms · {} · {}", 1000.0 / fps, info.render_res, info.upscale_res)
+                    } else {
+                        "0 FPS · -- ms".to_owned()
+                    };
+                    if info.fg_active {
+                        text.push_str(&format!(" · FG {:.1}", out_fps.max(fps)));
+                    }
+                    if text != perf_shown {
+                        perf_shown = text.clone();
+                        ui.set_perf_text(text.into());
+                    }
+                    perf_frames = Some(frames);
+                    perf_presented = Some(info.presented_frames);
                     perf_at = now;
                     perf_cpu = cpu_now;
                 }
             } else {
+                // 暂停、退出确认或繁忙态仅重新锚定采样窗口，不擦除历史柱状趋势图。
                 perf_at = std::time::Instant::now();
                 perf_frames = None;
-                perf_cpu = process_cpu_seconds();
+                perf_presented = None;
+                perf_cpu = process_cpu_seconds() + runtime.borrow().worker_cpu_seconds();
             }
         }
     });
@@ -2647,7 +3028,9 @@ pub(crate) fn run(
             .unwrap_or(false);
 
     ui.set_is_english(initial_prefs.language_en);
+    set_core_language_english(initial_prefs.language_en);
     ui.set_perf_enabled(perf_on);
+    ui.set_perf_position(initial_prefs.perf_position.clone().into());
     ui.set_reduce_motion(initial_prefs.reduce_motion);
     ui.set_audio_volume(initial_prefs.volume as i32);
     ui.set_audio_muted(initial_prefs.muted);
@@ -2786,6 +3169,8 @@ pub(crate) fn run(
         display,
         pairing_deadline,
     );
+
+    slint::Timer::single_shot(Duration::from_millis(80), crate::macos_shell::apply_dock_icon);
 
     ui.run()
 }

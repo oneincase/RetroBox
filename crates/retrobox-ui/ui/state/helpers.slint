@@ -42,7 +42,7 @@ export global UiText {
     pure public function prompt-cap(style: string, pad-input: bool, logical: string) -> string {
         let mode = style == "auto" ? (pad-input ? "xbox" : "keyboard") : style;
         if mode == "keyboard" {
-            return logical == "confirm" ? "↵"
+            return logical == "confirm" ? "ENT"
                 : logical == "back" ? "Esc"
                 : logical == "secondary" ? "X"
                 : logical == "tertiary" ? "V"

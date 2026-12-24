@@ -269,6 +269,14 @@ impl LibretroCore {
     /// 读取平台档案校验 ROM 后交给核心。校验失败的文件不会被送入核心。
     /// 超过 LAZY_ROM_LIMIT 的大镜像不整读，交给 need_fullpath 核心按路径访问。
     pub unsafe fn load_rom(&mut self, path: impl AsRef<Path>) -> Result<(), String> {
+        self.load_rom_with_display(path, Default::default())
+    }
+
+    pub(crate) unsafe fn load_rom_with_display(
+        &mut self,
+        path: impl AsRef<Path>,
+        display: retrobox_video::graphics::Options,
+    ) -> Result<(), String> {
         let path = path.as_ref();
         let extracted = if path
             .extension()
@@ -285,7 +293,7 @@ impl LibretroCore {
         } else {
             std::fs::read(path).map_err(|e| e.to_string())?
         };
-        self.load_prepared(path, bytes)
+        self.load_with_display(path, bytes, display)
     }
 
     pub unsafe fn load_prepared(

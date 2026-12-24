@@ -1,0 +1,1107 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "icon.slint";
+import { PillButton } from "pill_button.slint";
+import { KeyBindingItem } from "../models.slint";
+import { UiText } from "../state/helpers.slint";
+
+/// 手柄图上可点击的交互按钮节点（圆键 / 胶囊键 / 肩键 / 十字方向臂）
+component PadHotspot inherits Rectangle {
+    in property <string> face-label;
+    in property <string> key-cap;
+    in property <color> accent: #38BDF8;
+    in property <bool> focused: false;
+    in property <bool> capturing: false;
+    in property <bool> circular: true;
+    in property <bool> compact: false;
+    in property <length> font-face: 12px;
+    in property <length> font-key: 10px;
+    callback clicked();
+
+    border-radius: circular ? self.width / 2 : 8px;
+    background: capturing ? #FF455E44
+        : ta.pressed ? #FFFFFF30
+        : ta.has-hover ? #253654
+        : #142035;
+    border-width: capturing || focused ? 2px : 1.2px;
+    border-color: capturing ? Theme.accent
+        : focused ? Theme.focus-ring
+        : ta.has-hover ? accent
+        : #FFFFFF30;
+    drop-shadow-blur: capturing ? 16px : ta.has-hover ? 10px : 0px;
+    drop-shadow-color: capturing ? #FF455E88 : ta.has-hover ? accent : transparent;
+    animate background, border-color { duration: Theme.anim-fast; }
+
+    if !compact : VerticalLayout {
+        alignment: center;
+        spacing: 1px;
+        Text {
+            text: root.face-label;
+            color: capturing ? white : accent;
+            font-size: root.font-face;
+            font-weight: 800;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: capturing ? "…" : root.key-cap;
+            color: capturing ? #FFD5DC : Theme.text-primary;
+            font-size: root.font-key;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+    }
+
+    if compact : HorizontalLayout {
+        alignment: center;
+        spacing: 4px;
+        Text {
+            text: root.face-label;
+            color: capturing ? white : accent;
+            font-size: root.font-face;
+            font-weight: 800;
+            vertical-alignment: center;
+        }
+        Text {
+            text: capturing ? "…" : root.key-cap;
+            color: capturing ? #FFD5DC : Theme.text-primary;
+            font-size: root.font-key;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// 机械键盘立体 PBT 键帽
+component MechKeyCap inherits Rectangle {
+    in property <string> key-label;
+    in property <string> key-code: "";
+    in property <string> bound-action: "";
+    in property <string> bound-badge: "";
+    in property <color> bound-color: #38BDF8;
+    in property <bool> interactive: true;
+    in property <bool> active-capture: false;
+    callback key-clicked(string, string);
+
+    property <bool> is-bound: bound-action != "";
+
+    // 键帽底部凹槽阴影
+    border-radius: 7px;
+    background: #060912;
+    border-width: active-capture ? 1.8px : is-bound ? 1.4px : 1px;
+    border-color: active-capture ? Theme.accent
+        : is-bound ? bound-color
+        : (interactive && ta.has-hover ? #FFFFFF55 : #FFFFFF18);
+    drop-shadow-blur: active-capture ? 12px : is-bound ? 8px : 0px;
+    drop-shadow-color: active-capture ? #FF455E66 : is-bound ? bound-color : transparent;
+
+    // 键帽顶面（留出 3px 立体底边）
+    Rectangle {
+        x: 1.5px; y: ta.pressed && interactive ? 2.5px : 1px;
+        width: parent.width - 3px;
+        height: parent.height - (ta.pressed && interactive ? 4px : 5px);
+        border-radius: 5.5px;
+        background: !interactive ? #0F1727
+            : active-capture ? #471828
+            : is-bound ? (ta.has-hover ? #23375A : #1A2B48)
+            : (ta.has-hover ? #24334D : #162236);
+        border-width: 1px;
+        border-color: is-bound ? #FFFFFF33 : #FFFFFF14;
+        animate background { duration: Theme.anim-fast; }
+
+        Text {
+            x: 5px; y: 3px;
+            width: parent.width - 10px;
+            text: root.key-label;
+            color: !interactive ? Theme.text-tertiary : is-bound ? white : Theme.text-secondary;
+            font-size: root.key-label.character-count > 2 ? 9px : 11px;
+            font-weight: is-bound ? 800 : 600;
+            overflow: elide;
+        }
+
+        if is-bound : Rectangle {
+            x: parent.width - self.width - 4px;
+            y: parent.height - self.height - 3px;
+            width: Math.min(parent.width - 6px, badge-txt.preferred-width + 8px);
+            height: 14px;
+            border-radius: 4px;
+            background: bound-color;
+            badge-txt := Text {
+                x: 4px; width: parent.width - 8px; height: parent.height;
+                text: root.bound-badge;
+                color: #070B14;
+                font-size: 8.5px;
+                font-weight: 900;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.key-clicked(root.key-code, root.bound-action); }
+    }
+}
+
+/// 高级感手柄 / 键盘交互映射配置器（保留全部按键与键盘/手柄焦点索引语义）
+export component ControllerMapper inherits Rectangle {
+    in property <bool> is-english;
+    in property <bool> gamepad-connected;
+    in property <string> gamepad-name: "";
+    in property <string> key-prompt-style: "auto";
+    in property <int> analog-deadzone: 35;
+    in property <bool> rumble-enabled: true;
+    in property <bool> touch-controls: false;
+    in property <int> touch-opacity: 75;
+    in property <[KeyBindingItem]> key-bindings: [];
+    in property <string> capturing-action: "";
+    in property <int> ui-zone;
+    in property <int> ui-index;
+
+    in-out property <int> mapper-view: 0; // 0: 手柄视图, 1: 键盘视图
+
+    callback cycle-prompt-style(int);
+    callback step-deadzone(int);
+    callback toggle-rumble();
+    callback toggle-touch-controls();
+    callback step-touch-opacity(int);
+    callback reset-key-bindings();
+    callback start-key-capture(string);
+    callback capture-key(string);
+    callback focus-item(int);
+
+    pure function action-index(a: string) -> int {
+        return a == "up" ? 0
+            : a == "down" ? 1
+            : a == "left" ? 2
+            : a == "right" ? 3
+            : a == "a" ? 4
+            : a == "b" ? 5
+            : a == "x" ? 6
+            : a == "y" ? 7
+            : a == "l" ? 8
+            : a == "r" ? 9
+            : a == "start" ? 10
+            : a == "select" ? 11
+            : a == "l2" ? 12
+            : a == "r2" ? 13
+            : a == "l3" ? 14
+            : a == "r3" ? 15
+            : -1;
+    }
+
+    pure function default-key-for(a: string) -> string {
+        return a == "up" ? "UP"
+            : a == "down" ? "DOWN"
+            : a == "left" ? "LEFT"
+            : a == "right" ? "RIGHT"
+            : a == "a" ? "J"
+            : a == "b" ? "K"
+            : a == "x" ? "U"
+            : a == "y" ? "I"
+            : a == "l" ? "Q"
+            : a == "r" ? "E"
+            : a == "start" ? "ENTER"
+            : a == "select" ? "BACKSPACE"
+            : a == "l2" ? "1"
+            : a == "r2" ? "2"
+            : a == "l3" ? "3"
+            : a == "r3" ? "4"
+            : "";
+    }
+
+    pure function raw-key-for(a: string) -> string {
+        let idx = action-index(a);
+        return idx >= 0 && idx < key-bindings.length ? key-bindings[idx].key-name : default-key-for(a);
+    }
+
+    pure function short-cap(k: string) -> string {
+        return k == "BACKSPACE" ? "DEL"
+            : k == "ENTER" ? "ENT"
+            : k == "SPACE" ? "SPC"
+            : k == "TAB" ? "TAB"
+            : k == "UP" ? "↑"
+            : k == "DOWN" ? "↓"
+            : k == "LEFT" ? "←"
+            : k == "RIGHT" ? "→"
+            : k;
+    }
+
+    pure function key-for(a: string) -> string {
+        return short-cap(raw-key-for(a));
+    }
+
+    pure function face-glyph(a: string) -> string {
+        if key-prompt-style == "ps" {
+            return a == "a" ? "✕" : a == "b" ? "○" : a == "x" ? "□" : a == "y" ? "△" : a;
+        }
+        if key-prompt-style == "switch" {
+            return a == "a" ? "B" : a == "b" ? "A" : a == "x" ? "Y" : a == "y" ? "X" : a;
+        }
+        return a == "a" ? "A" : a == "b" ? "B" : a == "x" ? "X" : a == "y" ? "Y" : a;
+    }
+
+    pure function action-color(a: string) -> color {
+        return a == "up" || a == "down" || a == "left" || a == "right" ? #38BDF8
+            : a == "a" ? #34D399
+            : a == "b" ? #FF455E
+            : a == "x" ? #38BDF8
+            : a == "y" ? #FBBF24
+            : a == "l" || a == "r" || a == "l2" || a == "r2" ? #A78BFA
+            : a == "l3" || a == "r3" ? #2DD4BF
+            : #60A5FA;
+    }
+
+    pure function action-badge(a: string) -> string {
+        return a == "up" ? "▲"
+            : a == "down" ? "▼"
+            : a == "left" ? "◀"
+            : a == "right" ? "▶"
+            : a == "a" ? face-glyph("a")
+            : a == "b" ? face-glyph("b")
+            : a == "x" ? face-glyph("x")
+            : a == "y" ? face-glyph("y")
+            : a == "l" ? "L1"
+            : a == "r" ? "R1"
+            : a == "l2" ? "L2"
+            : a == "r2" ? "R2"
+            : a == "l3" ? "L3"
+            : a == "r3" ? "R3"
+            : a == "start" ? "STA"
+            : a == "select" ? "SEL"
+            : "";
+    }
+
+    pure function action-name-display(a: string) -> string {
+        return a == "up" ? UiText.tx(is-english, "D-Pad Up", "方向键 上")
+            : a == "down" ? UiText.tx(is-english, "D-Pad Down", "方向键 下")
+            : a == "left" ? UiText.tx(is-english, "D-Pad Left", "方向键 左")
+            : a == "right" ? UiText.tx(is-english, "D-Pad Right", "方向键 右")
+            : a == "a" ? face-glyph("a") + " (" + UiText.tx(is-english, "South", "下键") + ")"
+            : a == "b" ? face-glyph("b") + " (" + UiText.tx(is-english, "East", "右键") + ")"
+            : a == "x" ? face-glyph("x") + " (" + UiText.tx(is-english, "West", "左键") + ")"
+            : a == "y" ? face-glyph("y") + " (" + UiText.tx(is-english, "North", "上键") + ")"
+            : a == "l" ? "L1 / LB"
+            : a == "r" ? "R1 / RB"
+            : a == "l2" ? "L2 / LT"
+            : a == "r2" ? "R2 / RT"
+            : a == "l3" ? "L3"
+            : a == "r3" ? "R3"
+            : a == "start" ? "Start"
+            : a == "select" ? "Select"
+            : a;
+    }
+
+    pure function bound-action-for(code: string) -> string {
+        if code == "" { return ""; }
+        return raw-key-for("up") == code ? "up"
+            : raw-key-for("down") == code ? "down"
+            : raw-key-for("left") == code ? "left"
+            : raw-key-for("right") == code ? "right"
+            : raw-key-for("a") == code ? "a"
+            : raw-key-for("b") == code ? "b"
+            : raw-key-for("x") == code ? "x"
+            : raw-key-for("y") == code ? "y"
+            : raw-key-for("l") == code ? "l"
+            : raw-key-for("r") == code ? "r"
+            : raw-key-for("start") == code ? "start"
+            : raw-key-for("select") == code ? "select"
+            : raw-key-for("l2") == code ? "l2"
+            : raw-key-for("r2") == code ? "r2"
+            : raw-key-for("l3") == code ? "l3"
+            : raw-key-for("r3") == code ? "r3"
+            : "";
+    }
+
+    function trigger-action(a: string) {
+        let idx = action-index(a);
+        if idx >= 0 {
+            root.focus-item(7 + idx);
+        }
+        root.start-key-capture(a);
+    }
+
+    function handle-keycap-click(code: string, bound: string) {
+        if code == "ESC" {
+            if capturing-action != "" {
+                root.capture-key("\u{001b}");
+            }
+            return;
+        }
+        if capturing-action != "" {
+            root.capture-key(code.to-lowercase());
+        } else if bound != "" {
+            trigger-action(bound);
+        } else {
+            trigger-action("a");
+        }
+    }
+
+    property <length> stage-w: root.width;
+    property <float> pad-scale: Math.min(0.98, Math.max(0.64, (stage-w - 24px) / 580px));
+    property <length> unit-w: Math.max(22px, Math.min(41px, (stage-w - 86px) / 15));
+    property <length> key-gap: Math.max(2px, Math.min(4px, (stage-w - 24px - 15 * unit-w) / 14));
+    property <length> kb-row-w: 15 * unit-w + 14 * key-gap;
+    property <length> key-h: Math.max(25px, Math.min(34px, unit-w * 0.83));
+
+    Flickable {
+        width: parent.width; height: parent.height;
+        content-width: self.width;
+        content-height: Math.max(self.height, content-col.preferred-height + 4px);
+
+        content-col := VerticalLayout {
+            width: parent.width;
+            spacing: 8px;
+            alignment: start;
+
+            // ── 1. 硬件连接状态 + 手柄/键盘视图切换 + 一键重置 ──
+            Rectangle {
+                height: 44px;
+                border-radius: 12px;
+                background: #0D172999;
+                border-width: ui-zone == 2 && (ui-index == 0 || ui-index == 6) ? 1.8px : 1px;
+                border-color: ui-zone == 2 && (ui-index == 0 || ui-index == 6) ? Theme.focus-ring : Theme.border-subtle;
+
+                // 左侧手柄连接指示
+                Rectangle {
+                    x: 14px; y: (parent.height - 9px) / 2; width: 9px; height: 9px; border-radius: 4.5px;
+                    background: gamepad-connected ? Theme.status-ok : Theme.status-info;
+                    drop-shadow-blur: 8px;
+                    drop-shadow-color: gamepad-connected ? Theme.status-ok : Theme.status-info;
+                }
+                Text {
+                    x: 30px; y: 5px;
+                    width: Math.max(60px, parent.width - (stage-w < 540px ? 288px : 334px));
+                    text: gamepad-connected
+                        ? (gamepad-name != "" ? gamepad-name : UiText.tx(is-english, "Gamepad Ready", "手柄已连接"))
+                        : UiText.tx(is-english, "Keyboard & Virtual Controller", "桌面键盘 · 手柄映射就绪");
+                    color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide;
+                }
+                Text {
+                    x: 30px; y: 23px;
+                    width: Math.max(60px, parent.width - (stage-w < 540px ? 288px : 334px));
+                    text: gamepad-connected
+                        ? UiText.tx(is-english, "Controller & keyboard work seamlessly together", "手柄与键盘可随时无缝协同操控")
+                        : UiText.tx(is-english, "Connect a Bluetooth/USB controller anytime", "连接任意蓝牙/USB 手柄即可自动识别");
+                    color: Theme.text-tertiary; font-size: 11px; overflow: elide;
+                }
+
+                // 中右：手柄样式 / 键盘样式 分段切换胶囊
+                Rectangle {
+                    x: parent.width - (stage-w < 540px ? 248px : 292px);
+                    y: (parent.height - 30px) / 2;
+                    width: stage-w < 540px ? 152px : 186px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: #070C17;
+                    border-width: 1px; border-color: Theme.border-subtle;
+
+                    for mode[mi] in [
+                        { label: UiText.tx(is-english, "Pad", "手柄视图") },
+                        { label: UiText.tx(is-english, "Keys", "键盘视图") },
+                    ] : Rectangle {
+                        x: 3px + mi * ((parent.width - 6px) / 2);
+                        y: 3px;
+                        width: (parent.width - 6px) / 2;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: mapper-view == mi ? #E6F0FA : (mode-ta.has-hover ? #FFFFFF18 : transparent);
+                        animate background { duration: Theme.anim-fast; }
+                        Text {
+                            text: mode.label;
+                            color: mapper-view == mi ? #0D192B : Theme.text-secondary;
+                            font-size: 12px; font-weight: 750;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        mode-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.mapper-view = mi; }
+                        }
+                    }
+                }
+
+                PillButton {
+                    x: parent.width - (stage-w < 540px ? 88px : 96px);
+                    y: (parent.height - 30px) / 2;
+                    width: stage-w < 540px ? 78px : 86px;
+                    height: 30px;
+                    border-radius: 15px;
+                    label: UiText.tx(is-english, "Reset", "恢复默认");
+                    focused: ui-zone == 2 && ui-index == 6;
+                    clicked => { root.focus-item(6); root.reset-key-bindings(); }
+                }
+            }
+
+            // ── 2. 高级感硬件交互舞台（手柄蓝图 / 机械键盘） ──
+            Rectangle {
+                height: mapper-view == 0 ? Math.max(210px, 268px * pad-scale + 38px) : Math.max(228px, 90px + 5 * key-h + 4 * key-gap);
+                border-radius: 16px;
+                background: @linear-gradient(155deg, #101B30EE, #080E1AF5);
+                border-width: capturing-action != "" ? 1.8px : 1px;
+                border-color: capturing-action != "" ? Theme.accent : #FFFFFF24;
+                drop-shadow-blur: capturing-action != "" ? 22px : 10px;
+                drop-shadow-color: capturing-action != "" ? #FF455E3D : #00000055;
+                clip: true;
+
+                // 顶部捕获提示胶囊
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 8px;
+                    width: Math.min(parent.width - 24px, cap-text.preferred-width + 28px);
+                    height: 24px;
+                    border-radius: 12px;
+                    background: capturing-action != "" ? #FF455E2B : #0C1526CC;
+                    border-width: 1px;
+                    border-color: capturing-action != "" ? Theme.accent : #FFFFFF20;
+                    cap-text := Text {
+                        x: 14px; width: parent.width - 28px; height: parent.height;
+                        text: capturing-action != ""
+                            ? UiText.tx(is-english,
+                                "Binding [" + action-name-display(capturing-action) + "] — Press a physical key or click any keycap (Esc cancels)",
+                                "正在自定义 [" + action-name-display(capturing-action) + "] — 请按键盘按键" + (mapper-view == 1 ? "或点击下方键帽" : "") + "（Esc 取消）")
+                            : (mapper-view == 0
+                                ? UiText.tx(is-english, "Click any button on the controller to customize its key binding", "点击手柄上任意按键即可自定义键位")
+                                : UiText.tx(is-english, "Click a highlighted key or select an action chip above to rebind", "点击上方动作标签或下方高亮键帽即可自由改键"));
+                        color: capturing-action != "" ? #FFD6DD : Theme.text-secondary;
+                        font-size: 11.5px; font-weight: capturing-action != "" ? 700 : 500;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                // ── 视图 0：高精度人体工学 Pro 手柄蓝图 ──
+                if mapper-view == 0 : Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 34px;
+                    width: 580px * pad-scale;
+                    height: 266px * pad-scale;
+
+                    // 顶部肩键 L2 / L1 / R1 / R2
+                    PadHotspot {
+                        x: 82px * pad-scale; y: 2px * pad-scale;
+                        width: 68px * pad-scale; height: 22px * pad-scale;
+                        circular: false; compact: true;
+                        face-label: "L2"; key-cap: key-for("l2");
+                        accent: #A78BFA;
+                        font-face: 11px * pad-scale; font-key: 10px * pad-scale;
+                        focused: ui-zone == 2 && ui-index == 19;
+                        capturing: capturing-action == "l2";
+                        clicked => { trigger-action("l2"); }
+                    }
+                    PadHotspot {
+                        x: 76px * pad-scale; y: 27px * pad-scale;
+                        width: 96px * pad-scale; height: 24px * pad-scale;
+                        circular: false; compact: true;
+                        face-label: "L1"; key-cap: key-for("l");
+                        accent: #A78BFA;
+                        font-face: 11px * pad-scale; font-key: 10px * pad-scale;
+                        focused: ui-zone == 2 && ui-index == 15;
+                        capturing: capturing-action == "l";
+                        clicked => { trigger-action("l"); }
+                    }
+                    PadHotspot {
+                        x: 430px * pad-scale; y: 2px * pad-scale;
+                        width: 68px * pad-scale; height: 22px * pad-scale;
+                        circular: false; compact: true;
+                        face-label: "R2"; key-cap: key-for("r2");
+                        accent: #A78BFA;
+                        font-face: 11px * pad-scale; font-key: 10px * pad-scale;
+                        focused: ui-zone == 2 && ui-index == 20;
+                        capturing: capturing-action == "r2";
+                        clicked => { trigger-action("r2"); }
+                    }
+                    PadHotspot {
+                        x: 408px * pad-scale; y: 27px * pad-scale;
+                        width: 96px * pad-scale; height: 24px * pad-scale;
+                        circular: false; compact: true;
+                        face-label: "R1"; key-cap: key-for("r");
+                        accent: #A78BFA;
+                        font-face: 11px * pad-scale; font-key: 10px * pad-scale;
+                        focused: ui-zone == 2 && ui-index == 16;
+                        capturing: capturing-action == "r";
+                        clicked => { trigger-action("r"); }
+                    }
+
+                    // 控制器轮廓主体（阳极氧化暗蓝灰金属质感）
+                    Path {
+                        width: parent.width; height: parent.height;
+                        viewbox-width: 580; viewbox-height: 266;
+                        fill: @linear-gradient(160deg, #273756, #182338 55%, #111829);
+                        stroke: #FFFFFF2E;
+                        stroke-width: 1.8px;
+                        commands: "M 134 52 Q 290 44 446 52 C 500 56 530 92 538 152 C 546 210 524 252 488 252 C 454 252 434 212 396 200 Q 290 190 184 200 C 146 212 126 252 92 252 C 56 252 34 210 42 152 C 50 92 80 56 134 52 Z";
+                    }
+                    // 内部精密凹槽边框线
+                    Path {
+                        width: parent.width; height: parent.height;
+                        viewbox-width: 580; viewbox-height: 266;
+                        fill: transparent;
+                        stroke: #070B1488;
+                        stroke-width: 1.5px;
+                        commands: "M 140 60 Q 290 52 440 60 C 488 64 516 96 524 152 C 530 198 512 238 486 238 C 460 238 442 204 402 192 Q 290 182 178 192 C 138 204 120 238 94 238 C 68 238 50 198 56 152 C 64 96 92 64 140 60 Z";
+                    }
+
+                    // 左摇杆 (L3) + 实时死区可视化环
+                    Rectangle {
+                        x: 100px * pad-scale; y: 76px * pad-scale;
+                        width: 64px * pad-scale; height: 64px * pad-scale;
+                        border-radius: self.width / 2;
+                        background: #0A101E;
+                        border-width: 1.5px; border-color: #FFFFFF22;
+
+                        // 实时死区可视化环（随 analog-deadzone 10..80% 显式伸缩）
+                        Rectangle {
+                            property <length> dz-sz: 36px * pad-scale + 24px * pad-scale * Math.max(0.0, Math.min(1.0, (analog-deadzone - 10) / 70.0));
+                            x: (parent.width - self.dz-sz) / 2;
+                            y: (parent.height - self.dz-sz) / 2;
+                            width: self.dz-sz; height: self.dz-sz;
+                            border-radius: self.dz-sz / 2;
+                            background: #38BDF82E;
+                            border-width: 1.4px; border-color: #38BDF8AA;
+                            animate width, height, x, y { duration: Theme.anim-fast; }
+                        }
+
+                        PadHotspot {
+                            x: 14px * pad-scale; y: 14px * pad-scale;
+                            width: 36px * pad-scale; height: 36px * pad-scale;
+                            face-label: "L3"; key-cap: key-for("l3");
+                            accent: #2DD4BF;
+                            font-face: 10px * pad-scale; font-key: 9.5px * pad-scale;
+                            focused: ui-zone == 2 && ui-index == 21;
+                            capturing: capturing-action == "l3";
+                            clicked => { trigger-action("l3"); }
+                        }
+                    }
+
+                    // 左侧十字方向键凹槽 + 4 个独立可点击方向臂
+                    Rectangle {
+                        x: 168px * pad-scale; y: 120px * pad-scale;
+                        width: 82px * pad-scale; height: 82px * pad-scale;
+                        border-radius: self.width / 2;
+                        background: #0A101E;
+                        border-width: 1.2px; border-color: #FFFFFF1C;
+
+                        PadHotspot {
+                            x: 27px * pad-scale; y: 4px * pad-scale;
+                            width: 28px * pad-scale; height: 26px * pad-scale;
+                            circular: false; face-label: "▲"; key-cap: key-for("up");
+                            accent: #38BDF8;
+                            font-face: 9px * pad-scale; font-key: 9px * pad-scale;
+                            focused: ui-zone == 2 && ui-index == 7;
+                            capturing: capturing-action == "up";
+                            clicked => { trigger-action("up"); }
+                        }
+                        PadHotspot {
+                            x: 27px * pad-scale; y: 52px * pad-scale;
+                            width: 28px * pad-scale; height: 26px * pad-scale;
+                            circular: false; face-label: "▼"; key-cap: key-for("down");
+                            accent: #38BDF8;
+                            font-face: 9px * pad-scale; font-key: 9px * pad-scale;
+                            focused: ui-zone == 2 && ui-index == 8;
+                            capturing: capturing-action == "down";
+                            clicked => { trigger-action("down"); }
+                        }
+                        PadHotspot {
+                            x: 4px * pad-scale; y: 27px * pad-scale;
+                            width: 26px * pad-scale; height: 28px * pad-scale;
+                            circular: false; face-label: "◀"; key-cap: key-for("left");
+                            accent: #38BDF8;
+                            font-face: 9px * pad-scale; font-key: 9px * pad-scale;
+                            focused: ui-zone == 2 && ui-index == 9;
+                            capturing: capturing-action == "left";
+                            clicked => { trigger-action("left"); }
+                        }
+                        PadHotspot {
+                            x: 52px * pad-scale; y: 27px * pad-scale;
+                            width: 26px * pad-scale; height: 28px * pad-scale;
+                            circular: false; face-label: "▶"; key-cap: key-for("right");
+                            accent: #38BDF8;
+                            font-face: 9px * pad-scale; font-key: 9px * pad-scale;
+                            focused: ui-zone == 2 && ui-index == 10;
+                            capturing: capturing-action == "right";
+                            clicked => { trigger-action("right"); }
+                        }
+                    }
+
+                    // 中区 Select / Start + RetroBox 中心徽章
+                    PadHotspot {
+                        x: 220px * pad-scale; y: 78px * pad-scale;
+                        width: 62px * pad-scale; height: 24px * pad-scale;
+                        circular: false; compact: true;
+                        face-label: "SEL"; key-cap: key-for("select");
+                        accent: #60A5FA;
+                        font-face: 9.5px * pad-scale; font-key: 9.5px * pad-scale;
+                        focused: ui-zone == 2 && ui-index == 18;
+                        capturing: capturing-action == "select";
+                        clicked => { trigger-action("select"); }
+                    }
+                    PadHotspot {
+                        x: 298px * pad-scale; y: 78px * pad-scale;
+                        width: 62px * pad-scale; height: 24px * pad-scale;
+                        circular: false; compact: true;
+                        face-label: "STA"; key-cap: key-for("start");
+                        accent: #34D399;
+                        font-face: 9.5px * pad-scale; font-key: 9.5px * pad-scale;
+                        focused: ui-zone == 2 && ui-index == 17;
+                        capturing: capturing-action == "start";
+                        clicked => { trigger-action("start"); }
+                    }
+
+                    Rectangle {
+                        x: 271px * pad-scale; y: 122px * pad-scale;
+                        width: 38px * pad-scale; height: 38px * pad-scale;
+                        border-radius: self.width / 2;
+                        background: #0A1120;
+                        border-width: 1.5px;
+                        border-color: capturing-action != "" ? Theme.accent : #FFFFFF2A;
+                        drop-shadow-blur: capturing-action != "" ? 14px : 0px;
+                        drop-shadow-color: Theme.accent;
+                        Image {
+                            x: 5px * pad-scale; y: 5px * pad-scale;
+                            width: 28px * pad-scale; height: 28px * pad-scale;
+                            source: @image-url("../../assets/retrobox-icon.svg");
+                            image-fit: contain;
+                        }
+                    }
+
+                    // 右摇杆 (R3)
+                    Rectangle {
+                        x: 340px * pad-scale; y: 130px * pad-scale;
+                        width: 62px * pad-scale; height: 62px * pad-scale;
+                        border-radius: self.width / 2;
+                        background: #0A101E;
+                        border-width: 1.5px; border-color: #FFFFFF22;
+                        PadHotspot {
+                            x: 13px * pad-scale; y: 13px * pad-scale;
+                            width: 36px * pad-scale; height: 36px * pad-scale;
+                            face-label: "R3"; key-cap: key-for("r3");
+                            accent: #2DD4BF;
+                            font-face: 10px * pad-scale; font-key: 9.5px * pad-scale;
+                            focused: ui-zone == 2 && ui-index == 22;
+                            capturing: capturing-action == "r3";
+                            clicked => { trigger-action("r3"); }
+                        }
+                    }
+
+                    // 右侧 ABXY 菱形动作键区（完整纳入机身肩部轮廓内）
+                    Rectangle {
+                        x: 400px * pad-scale; y: 66px * pad-scale;
+                        width: 96px * pad-scale; height: 96px * pad-scale;
+                        border-radius: self.width / 2;
+                        background: #0A101E;
+                        border-width: 1.2px; border-color: #FFFFFF1C;
+
+                        // Y（北）
+                        PadHotspot {
+                            x: 32px * pad-scale; y: 3px * pad-scale;
+                            width: 32px * pad-scale; height: 32px * pad-scale;
+                            face-label: face-glyph("y"); key-cap: key-for("y");
+                            accent: #FBBF24;
+                            font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
+                            focused: ui-zone == 2 && ui-index == 14;
+                            capturing: capturing-action == "y";
+                            clicked => { trigger-action("y"); }
+                        }
+                        // X（西）
+                        PadHotspot {
+                            x: 3px * pad-scale; y: 32px * pad-scale;
+                            width: 32px * pad-scale; height: 32px * pad-scale;
+                            face-label: face-glyph("x"); key-cap: key-for("x");
+                            accent: #38BDF8;
+                            font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
+                            focused: ui-zone == 2 && ui-index == 13;
+                            capturing: capturing-action == "x";
+                            clicked => { trigger-action("x"); }
+                        }
+                        // B（东）
+                        PadHotspot {
+                            x: 61px * pad-scale; y: 32px * pad-scale;
+                            width: 32px * pad-scale; height: 32px * pad-scale;
+                            face-label: face-glyph("b"); key-cap: key-for("b");
+                            accent: #FF455E;
+                            font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
+                            focused: ui-zone == 2 && ui-index == 12;
+                            capturing: capturing-action == "b";
+                            clicked => { trigger-action("b"); }
+                        }
+                        // A（南）
+                        PadHotspot {
+                            x: 32px * pad-scale; y: 61px * pad-scale;
+                            width: 32px * pad-scale; height: 32px * pad-scale;
+                            face-label: face-glyph("a"); key-cap: key-for("a");
+                            accent: #34D399;
+                            font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
+                            focused: ui-zone == 2 && ui-index == 11;
+                            capturing: capturing-action == "a";
+                            clicked => { trigger-action("a"); }
+                        }
+                    }
+                }
+
+                // ── 视图 1：65% 机械键盘键帽视图 ──
+                if mapper-view == 1 : Rectangle {
+                    x: 12px; y: 38px;
+                    width: parent.width - 24px;
+                    height: parent.height - 46px;
+
+                    // 顶部动作快速选择胶囊带
+                    HorizontalLayout {
+                        x: 0; y: 0; width: parent.width; height: 26px;
+                        spacing: 4px;
+                        alignment: center;
+                        for act in ["up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "l2", "r2", "l3", "r3", "select", "start"] : Rectangle {
+                            width: Math.max(24px, Math.min(40px, (parent.width - 60px) / 16));
+                            height: 26px;
+                            border-radius: 6px;
+                            background: capturing-action == act ? #FF455E44 : (ui-zone == 2 && ui-index == 7 + action-index(act) ? #FFFFFF22 : #121E33);
+                            border-width: capturing-action == act || (ui-zone == 2 && ui-index == 7 + action-index(act)) ? 1.5px : 1px;
+                            border-color: capturing-action == act ? Theme.accent
+                                : (ui-zone == 2 && ui-index == 7 + action-index(act)) ? Theme.focus-ring
+                                : action-color(act);
+                            Text {
+                                text: action-badge(act);
+                                color: capturing-action == act ? white : action-color(act);
+                                font-size: 10px; font-weight: 800;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { trigger-action(act); }
+                            }
+                        }
+                    }
+
+                    // 5 行 15u 机械键盘矩阵
+                    VerticalLayout {
+                        x: (parent.width - kb-row-w) / 2;
+                        y: 34px;
+                        width: kb-row-w;
+                        spacing: key-gap;
+                        alignment: start;
+
+                        // Row 0: ESC + 1..0 + - + = + BACKSPACE (15u)
+                        HorizontalLayout {
+                            width: kb-row-w; height: key-h; spacing: key-gap;
+                            for k in [
+                                { l: "ESC", c: "ESC", u: 1.0, on: true },
+                                { l: "1", c: "1", u: 1.0, on: true },
+                                { l: "2", c: "2", u: 1.0, on: true },
+                                { l: "3", c: "3", u: 1.0, on: true },
+                                { l: "4", c: "4", u: 1.0, on: true },
+                                { l: "5", c: "5", u: 1.0, on: true },
+                                { l: "6", c: "6", u: 1.0, on: true },
+                                { l: "7", c: "7", u: 1.0, on: true },
+                                { l: "8", c: "8", u: 1.0, on: true },
+                                { l: "9", c: "9", u: 1.0, on: true },
+                                { l: "0", c: "0", u: 1.0, on: true },
+                                { l: "-", c: "-", u: 1.0, on: true },
+                                { l: "=", c: "=", u: 1.0, on: true },
+                                { l: "DEL", c: "BACKSPACE", u: 2.0, on: true },
+                            ] : MechKeyCap {
+                                property <string> ba: k.c == "ESC" ? "" : bound-action-for(k.c);
+                                width: k.u * unit-w + (k.u > 1.0 ? (k.u - 1.0) * key-gap : 0px);
+                                height: key-h;
+                                key-label: k.l; key-code: k.c; interactive: k.on;
+                                bound-action: ba;
+                                bound-badge: action-badge(ba);
+                                bound-color: action-color(ba);
+                                active-capture: ba != "" && capturing-action == ba;
+                                key-clicked(code, bound) => { handle-keycap-click(code, bound); }
+                            }
+                        }
+
+                        // Row 1: TAB + Q..P + [ ] \ (15u)
+                        HorizontalLayout {
+                            width: kb-row-w; height: key-h; spacing: key-gap;
+                            for k in [
+                                { l: "TAB", c: "TAB", u: 1.5, on: true },
+                                { l: "Q", c: "Q", u: 1.0, on: true },
+                                { l: "W", c: "W", u: 1.0, on: true },
+                                { l: "E", c: "E", u: 1.0, on: true },
+                                { l: "R", c: "R", u: 1.0, on: true },
+                                { l: "T", c: "T", u: 1.0, on: true },
+                                { l: "Y", c: "Y", u: 1.0, on: true },
+                                { l: "U", c: "U", u: 1.0, on: true },
+                                { l: "I", c: "I", u: 1.0, on: true },
+                                { l: "O", c: "O", u: 1.0, on: true },
+                                { l: "P", c: "P", u: 1.0, on: true },
+                                { l: "[", c: "[", u: 1.0, on: true },
+                                { l: "]", c: "]", u: 1.0, on: true },
+                                { l: "\\", c: "\\", u: 1.5, on: true },
+                            ] : MechKeyCap {
+                                property <string> ba: bound-action-for(k.c);
+                                width: k.u * unit-w + (k.u > 1.0 ? (k.u - 1.0) * key-gap : 0px);
+                                height: key-h;
+                                key-label: k.l; key-code: k.c; interactive: k.on;
+                                bound-action: ba;
+                                bound-badge: action-badge(ba);
+                                bound-color: action-color(ba);
+                                active-capture: ba != "" && capturing-action == ba;
+                                key-clicked(code, bound) => { handle-keycap-click(code, bound); }
+                            }
+                        }
+
+                        // Row 2: CAPS + A..L + ; ' + ENTER (15u)
+                        HorizontalLayout {
+                            width: kb-row-w; height: key-h; spacing: key-gap;
+                            for k in [
+                                { l: "CAPS", c: "", u: 1.75, on: false },
+                                { l: "A", c: "A", u: 1.0, on: true },
+                                { l: "S", c: "S", u: 1.0, on: true },
+                                { l: "D", c: "D", u: 1.0, on: true },
+                                { l: "F", c: "F", u: 1.0, on: true },
+                                { l: "G", c: "G", u: 1.0, on: true },
+                                { l: "H", c: "H", u: 1.0, on: true },
+                                { l: "J", c: "J", u: 1.0, on: true },
+                                { l: "K", c: "K", u: 1.0, on: true },
+                                { l: "L", c: "L", u: 1.0, on: true },
+                                { l: ";", c: ";", u: 1.0, on: true },
+                                { l: "'", c: "'", u: 1.0, on: true },
+                                { l: "ENTER", c: "ENTER", u: 2.25, on: true },
+                            ] : MechKeyCap {
+                                property <string> ba: k.on ? bound-action-for(k.c) : "";
+                                width: k.u * unit-w + (k.u > 1.0 ? (k.u - 1.0) * key-gap : 0px);
+                                height: key-h;
+                                key-label: k.l; key-code: k.c; interactive: k.on;
+                                bound-action: ba;
+                                bound-badge: action-badge(ba);
+                                bound-color: action-color(ba);
+                                active-capture: ba != "" && capturing-action == ba;
+                                key-clicked(code, bound) => { handle-keycap-click(code, bound); }
+                            }
+                        }
+
+                        // Row 3: SHIFT + Z../ + SHF + UP + FN (15u)
+                        HorizontalLayout {
+                            width: kb-row-w; height: key-h; spacing: key-gap;
+                            for k in [
+                                { l: "SHIFT", c: "", u: 2.0, on: false },
+                                { l: "Z", c: "Z", u: 1.0, on: true },
+                                { l: "X", c: "X", u: 1.0, on: true },
+                                { l: "C", c: "C", u: 1.0, on: true },
+                                { l: "V", c: "V", u: 1.0, on: true },
+                                { l: "B", c: "B", u: 1.0, on: true },
+                                { l: "N", c: "N", u: 1.0, on: true },
+                                { l: "M", c: "M", u: 1.0, on: true },
+                                { l: ",", c: ",", u: 1.0, on: true },
+                                { l: ".", c: ".", u: 1.0, on: true },
+                                { l: "/", c: "/", u: 1.0, on: true },
+                                { l: "SHF", c: "", u: 1.0, on: false },
+                                { l: "▲", c: "UP", u: 1.0, on: true },
+                                { l: "FN", c: "", u: 1.0, on: false },
+                            ] : MechKeyCap {
+                                property <string> ba: k.on ? bound-action-for(k.c) : "";
+                                width: k.u * unit-w + (k.u > 1.0 ? (k.u - 1.0) * key-gap : 0px);
+                                height: key-h;
+                                key-label: k.l; key-code: k.c; interactive: k.on;
+                                bound-action: ba;
+                                bound-badge: action-badge(ba);
+                                bound-color: action-color(ba);
+                                active-capture: ba != "" && capturing-action == ba;
+                                key-clicked(code, bound) => { handle-keycap-click(code, bound); }
+                            }
+                        }
+
+                        // Row 4: CTRL + OPT + CMD + SPACE + CMD + OPT + ← ↓ → (15u)
+                        HorizontalLayout {
+                            width: kb-row-w; height: key-h; spacing: key-gap;
+                            for k in [
+                                { l: "CTRL", c: "", u: 1.25, on: false },
+                                { l: "OPT", c: "", u: 1.25, on: false },
+                                { l: "CMD", c: "", u: 1.25, on: false },
+                                { l: "SPACE", c: "SPACE", u: 6.25, on: true },
+                                { l: "CMD", c: "", u: 1.0, on: false },
+                                { l: "OPT", c: "", u: 1.0, on: false },
+                                { l: "◀", c: "LEFT", u: 1.0, on: true },
+                                { l: "▼", c: "DOWN", u: 1.0, on: true },
+                                { l: "▶", c: "RIGHT", u: 1.0, on: true },
+                            ] : MechKeyCap {
+                                property <string> ba: k.on ? bound-action-for(k.c) : "";
+                                width: k.u * unit-w + (k.u > 1.0 ? (k.u - 1.0) * key-gap : 0px);
+                                height: key-h;
+                                key-label: k.l; key-code: k.c; interactive: k.on;
+                                bound-action: ba;
+                                bound-badge: action-badge(ba);
+                                bound-color: action-color(ba);
+                                active-capture: ba != "" && capturing-action == ba;
+                                key-clicked(code, bound) => { handle-keycap-click(code, bound); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 3. 精细调校双列卡片区（提示风格 / 死区 / 振动 / 虚拟触控） ──
+            HorizontalLayout {
+                height: 68px;
+                spacing: 8px;
+
+                // 左卡 (ui-index == 1)：按键提示风格
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 13px;
+                    background: ui-zone == 2 && ui-index == 1 ? #FFFFFF22 : #101C2E77;
+                    border-width: ui-zone == 2 && ui-index == 1 ? 2px : 1px;
+                    border-color: ui-zone == 2 && ui-index == 1 ? Theme.focus-ring : Theme.border-subtle;
+                    Text {
+                        x: 14px; y: 9px; width: parent.width - 108px;
+                        text: UiText.tx(is-english, "Prompt glyphs", "按键提示风格");
+                        color: Theme.text-primary; font-size: 13.5px; font-weight: 700; overflow: elide;
+                    }
+                    Text {
+                        x: 14px; y: 31px; width: parent.width - 108px;
+                        text: key-prompt-style == "auto" ? UiText.tx(is-english, "Auto detect input", "自动适配输入设备")
+                            : key-prompt-style == "xbox" ? "Xbox · ABXY / LB RB"
+                            : key-prompt-style == "ps" ? "PlayStation · ✕ ○ □ △"
+                            : key-prompt-style == "switch" ? "Switch · B A Y X"
+                            : UiText.tx(is-english, "Keyboard caps", "键盘按键帽");
+                        color: Theme.text-tertiary; font-size: 11px; overflow: elide;
+                    }
+                    PillButton {
+                        x: parent.width - 92px; y: (parent.height - 30px) / 2;
+                        width: 80px; height: 30px;
+                        label: key-prompt-style;
+                        focused: ui-zone == 2 && ui-index == 1;
+                        clicked => { root.focus-item(1); root.cycle-prompt-style(1); }
+                    }
+                    TouchArea {
+                        x: 0; width: parent.width - 96px;
+                        mouse-cursor: pointer;
+                        clicked => { root.focus-item(1); root.cycle-prompt-style(1); }
+                    }
+                }
+
+                // 右卡 (ui-index == 2)：摇杆死区进度条与步进器
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 13px;
+                    background: ui-zone == 2 && ui-index == 2 ? #FFFFFF22 : #101C2E77;
+                    border-width: ui-zone == 2 && ui-index == 2 ? 2px : 1px;
+                    border-color: ui-zone == 2 && ui-index == 2 ? Theme.focus-ring : Theme.border-subtle;
+                    Text {
+                        x: 14px; y: 9px; width: parent.width - 126px;
+                        text: UiText.tx(is-english, "Analog deadzone", "摇杆死区");
+                        color: Theme.text-primary; font-size: 13.5px; font-weight: 700; overflow: elide;
+                    }
+                    Text {
+                        x: parent.width - 54px; y: 9px; width: 42px;
+                        horizontal-alignment: right;
+                        text: analog-deadzone + "%";
+                        color: Theme.status-info; font-size: 13px; font-weight: 800;
+                    }
+                    // 死区进度条
+                    Rectangle {
+                        x: 14px; y: 40px; width: parent.width - 114px; height: 8px; border-radius: 4px;
+                        background: #070C17; border-width: 1px; border-color: #FFFFFF1A;
+                        Rectangle {
+                            x: 0; y: 0; height: parent.height; border-radius: 4px;
+                            width: parent.width * Math.max(0.08, Math.min(1.0, (analog-deadzone - 10) / 70.0));
+                            background: @linear-gradient(90deg, #38BDF8, #2DD4BF);
+                            animate width { duration: Theme.anim-fast; }
+                        }
+                    }
+                    PillButton {
+                        x: parent.width - 88px; y: 31px; width: 34px; height: 26px;
+                        label: "−";
+                        clicked => { root.focus-item(2); root.step-deadzone(-5); }
+                    }
+                    PillButton {
+                        x: parent.width - 48px; y: 31px; width: 34px; height: 26px;
+                        label: "+";
+                        clicked => { root.focus-item(2); root.step-deadzone(5); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                height: 68px;
+                spacing: 8px;
+
+                // 左卡 (ui-index == 3)：手柄振动反馈
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 13px;
+                    background: ui-zone == 2 && ui-index == 3 ? #FFFFFF22 : #101C2E77;
+                    border-width: ui-zone == 2 && ui-index == 3 ? 2px : 1px;
+                    border-color: ui-zone == 2 && ui-index == 3 ? Theme.focus-ring : Theme.border-subtle;
+                    Text {
+                        x: 14px; y: 9px; width: parent.width - 108px;
+                        text: UiText.tx(is-english, "Rumble feedback", "手柄振动反馈");
+                        color: Theme.text-primary; font-size: 13.5px; font-weight: 700; overflow: elide;
+                    }
+                    Text {
+                        x: 14px; y: 31px; width: parent.width - 108px;
+                        text: UiText.tx(is-english, "Force feedback when supported", "核心与设备支持时触发振动");
+                        color: Theme.text-tertiary; font-size: 11px; overflow: elide;
+                    }
+                    PillButton {
+                        x: parent.width - 88px; y: (parent.height - 30px) / 2;
+                        width: 74px; height: 30px;
+                        accent: rumble-enabled;
+                        label: rumble-enabled ? UiText.tx(is-english, "On", "开启") : UiText.tx(is-english, "Off", "关闭");
+                        focused: ui-zone == 2 && ui-index == 3;
+                        clicked => { root.focus-item(3); root.toggle-rumble(); }
+                    }
+                    TouchArea {
+                        x: 0; width: parent.width - 94px;
+                        mouse-cursor: pointer;
+                        clicked => { root.focus-item(3); root.toggle-rumble(); }
+                    }
+                }
+
+                // 右卡 (ui-index == 4 & 5)：虚拟触屏手柄 + 透明度
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 13px;
+                    background: ui-zone == 2 && (ui-index == 4 || ui-index == 5) ? #FFFFFF22 : #101C2E77;
+                    border-width: ui-zone == 2 && (ui-index == 4 || ui-index == 5) ? 2px : 1px;
+                    border-color: ui-zone == 2 && (ui-index == 4 || ui-index == 5) ? Theme.focus-ring : Theme.border-subtle;
+                    Text {
+                        x: 14px; y: 9px; width: parent.width - 102px;
+                        text: UiText.tx(is-english, "Touch overlay", "虚拟触屏手柄");
+                        color: Theme.text-primary; font-size: 13.5px; font-weight: 700; overflow: elide;
+                    }
+                    PillButton {
+                        x: parent.width - 84px; y: 6px; width: 70px; height: 25px;
+                        accent: touch-controls;
+                        label: touch-controls ? UiText.tx(is-english, "On", "开启") : UiText.tx(is-english, "Off", "关闭");
+                        focused: ui-zone == 2 && ui-index == 4;
+                        clicked => { root.focus-item(4); root.toggle-touch-controls(); }
+                    }
+                    Text {
+                        x: 14px; y: 40px; width: parent.width - 156px;
+                        text: UiText.tx(is-english, "Opacity ", "透明度 ") + touch-opacity + "%";
+                        color: Theme.text-secondary; font-size: 11.5px; font-weight: 600; overflow: elide;
+                    }
+                    Rectangle {
+                        x: 96px; y: 45px; width: Math.max(24px, parent.width - 196px); height: 6px; border-radius: 3px;
+                        background: #070C17;
+                        Rectangle {
+                            height: parent.height; border-radius: 3px;
+                            width: parent.width * Math.max(0.1, Math.min(1.0, (touch-opacity - 20) / 80.0));
+                            background: touch-controls ? Theme.accent : #64748B;
+                        }
+                    }
+                    PillButton {
+                        x: parent.width - 88px; y: 35px; width: 34px; height: 25px;
+                        label: "−";
+                        focused: ui-zone == 2 && ui-index == 5;
+                        clicked => { root.focus-item(5); root.step-touch-opacity(-10); }
+                    }
+                    PillButton {
+                        x: parent.width - 48px; y: 35px; width: 34px; height: 25px;
+                        label: "+";
+                        focused: ui-zone == 2 && ui-index == 5;
+                        clicked => { root.focus-item(5); root.step-touch-opacity(10); }
+                    }
+                }
+            }
+        }
+    }
+}

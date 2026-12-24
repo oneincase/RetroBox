@@ -178,7 +178,8 @@ pub fn apply_retro_mask_in_place(
     if effect == 0 || strength == 0 || vis_w == 0 || vis_h == 0 || dst_w == 0 || dst_h == 0 {
         return;
     }
-    if rgba.len() < dst_w as usize * dst_h as usize * 4 {
+    let (dw, dh) = (dst_w as usize, dst_h as usize);
+    if rgba.len() < dw * dh * 4 {
         return;
     }
     let scale_x = dst_w as f32 / vis_w as f32;
@@ -187,54 +188,93 @@ pub fn apply_retro_mask_in_place(
     if amount <= 0.0001 {
         return;
     }
-    let (dw, dh) = (dst_w as usize, dst_h as usize);
-    for y in 0..dh {
-        let uv_y = (y as f32 + 0.5) / dst_h as f32;
-        let xy_y = uv_y * vis_h as f32;
-        let fract_y = xy_y - xy_y.floor();
-        let row_offset = y * dw * 4;
-        if effect == 1 {
+    let inv_dw = 1.0 / dst_w as f32;
+    let inv_dh = 1.0 / dst_h as f32;
+
+    if effect == 1 {
+        for y in 0..dh {
+            let xy_y = (y as f32 + 0.5) * inv_dh * vis_h as f32;
+            let fract_y = xy_y - xy_y.floor();
             let f = 1.0 - amount * smoothstep_scalar(0.48, 1.0, fract_y);
-            for x in 0..dw {
-                let p = row_offset + x * 4;
-                for c in 0..3 {
-                    rgba[p + c] = (f32::from(rgba[p + c]) * f).round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        } else if effect == 2 {
-            let beam = 0.5 + 0.5 * (6.283_185_3_f32 * xy_y).cos();
-            let duv_y = uv_y - 0.5;
-            for x in 0..dw {
-                let uv_x = (x as f32 + 0.5) / dst_w as f32;
-                let duv_x = uv_x - 0.5;
-                let corner = duv_x * duv_x + duv_y * duv_y;
-                let p = row_offset + x * 4;
-                for k in 0..3 {
-                    let mask = 0.5 + 0.5 * (2.094_395_f32 * (x as f32 - k as f32)).cos();
-                    let factor =
-                        (1.0 - amount * (0.55 * beam + 0.45 * corner)) * (1.0 - 0.20 * amount * (1.0 - mask));
-                    rgba[p + k] = (f32::from(rgba[p + k]) * factor).round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        } else if effect == 3 {
-            let edge_y = (fract_y * 2.0 - 1.0).abs();
-            let scale_gate = smoothstep_scalar(1.5, 3.0, scale_x.min(scale_y));
-            if scale_gate <= 0.0001 {
+            if f >= 0.9999 {
                 continue;
             }
-            for x in 0..dw {
-                let uv_x = (x as f32 + 0.5) / dst_w as f32;
-                let xy_x = uv_x * vis_w as f32;
+            let row = &mut rgba[y * dw * 4..(y + 1) * dw * 4];
+            for px in row.chunks_exact_mut(4) {
+                px[0] = (f32::from(px[0]) * f).round().clamp(0.0, 255.0) as u8;
+                px[1] = (f32::from(px[1]) * f).round().clamp(0.0, 255.0) as u8;
+                px[2] = (f32::from(px[2]) * f).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    } else if effect == 2 {
+        // 周期为 3 的孔径格栅：0.5 + 0.5 * cos(2π/3 * (x - k)) 在同相为 1.0、异相为 0.25，
+        // 预计算为常量避免内层像素循环逐像素算 3 次 cos。
+        let mask_other = 1.0 - 0.15 * amount;
+        let corner_scale = 0.45 * amount;
+        let duv_x_sq: Vec<f32> = (0..dw)
+            .map(|x| {
+                let d = (x as f32 + 0.5) * inv_dw - 0.5;
+                d * d
+            })
+            .collect();
+        for y in 0..dh {
+            let uv_y = (y as f32 + 0.5) * inv_dh;
+            let xy_y = uv_y * vis_h as f32;
+            let beam = 0.5 + 0.5 * (6.283_185_3_f32 * xy_y).cos();
+            let duv_y = uv_y - 0.5;
+            let row_base = 1.0 - amount * (0.55 * beam + 0.45 * duv_y * duv_y);
+            let row = &mut rgba[y * dw * 4..(y + 1) * dw * 4];
+            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                let base_factor = row_base - corner_scale * duv_x_sq[x];
+                let other_factor = base_factor * mask_other;
+                let phase = x % 3;
+                let f0 = if phase == 0 { base_factor } else { other_factor };
+                let f1 = if phase == 1 { base_factor } else { other_factor };
+                let f2 = if phase == 2 { base_factor } else { other_factor };
+                px[0] = (f32::from(px[0]) * f0).round().clamp(0.0, 255.0) as u8;
+                px[1] = (f32::from(px[1]) * f1).round().clamp(0.0, 255.0) as u8;
+                px[2] = (f32::from(px[2]) * f2).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    } else if effect == 3 {
+        let scale_gate = smoothstep_scalar(1.5, 3.0, scale_x.min(scale_y));
+        if scale_gate <= 0.0001 {
+            return;
+        }
+        let gated_amount = amount * scale_gate;
+        let edge_x: Vec<f32> = (0..dw)
+            .map(|x| {
+                let xy_x = (x as f32 + 0.5) * inv_dw * vis_w as f32;
                 let fract_x = xy_x - xy_x.floor();
-                let edge_x = (fract_x * 2.0 - 1.0).abs();
-                let f = 1.0 - amount * smoothstep_scalar(0.55, 1.0, edge_x.max(edge_y)) * scale_gate;
-                let p = row_offset + x * 4;
-                for c in 0..3 {
-                    rgba[p + c] = (f32::from(rgba[p + c]) * f).round().clamp(0.0, 255.0) as u8;
+                (fract_x * 2.0 - 1.0).abs()
+            })
+            .collect();
+        for y in 0..dh {
+            let xy_y = (y as f32 + 0.5) * inv_dh * vis_h as f32;
+            let fract_y = xy_y - xy_y.floor();
+            let edge_y = (fract_y * 2.0 - 1.0).abs();
+            let row = &mut rgba[y * dw * 4..(y + 1) * dw * 4];
+            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                let f = 1.0 - gated_amount * smoothstep_scalar(0.55, 1.0, edge_x[x].max(edge_y));
+                if f < 0.9999 {
+                    px[0] = (f32::from(px[0]) * f).round().clamp(0.0, 255.0) as u8;
+                    px[1] = (f32::from(px[1]) * f).round().clamp(0.0, 255.0) as u8;
+                    px[2] = (f32::from(px[2]) * f).round().clamp(0.0, 255.0) as u8;
                 }
             }
         }
     }
+}
+
+struct RetroMaskCache {
+    src_rgba: Arc<Vec<u8>>,
+    vw: u32,
+    vh: u32,
+    dst_w: u32,
+    dst_h: u32,
+    effect: u32,
+    strength: u32,
+    masked_rgba: Arc<Vec<u8>>,
 }
 
 /// 启动含超分/插帧编排的增强工作线程（UI 线程只做 try_send/try_recv）。
@@ -247,6 +287,7 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
             let mut pipeline =
                 crate::enhance::EnhancementPipeline::new(crate::enhance::build_default_registry());
             let (legacy_tx, legacy_rx) = spawn_worker();
+            let mut mask_cache: Option<RetroMaskCache> = None;
             for job in jobs {
                 let [sw, sh, dw, dh, effect, strength, _linear, crop] = job.params;
                 let use_baseline_only = job.bypass_enhance
@@ -254,6 +295,7 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                         && job.enhance.frame_gen == crate::enhance::FrameGenMode::Off);
                 if use_baseline_only {
                     pipeline.reset_all_history();
+                    mask_cache = None;
                     let legacy_job = Job {
                         data: Arc::clone(&job.data),
                         params: job.params,
@@ -290,19 +332,53 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                 let mut result =
                     pipeline.process_frame(&payload, &meta, [dw, dh], job.enhance, false);
                 if effect > 0 && effect <= 3 {
-                    for frame in &mut result.frames {
-                        let mut buf = (*frame.rgba).clone();
-                        apply_retro_mask_in_place(
-                            &mut buf,
-                            vw,
-                            vh,
-                            frame.width,
-                            frame.height,
-                            effect,
-                            strength,
-                        );
-                        frame.rgba = Arc::new(buf);
+                    let can_reuse_cache = result.telemetry.bypassed_duplicate
+                        && result.frames.len() == 1
+                        && mask_cache.as_ref().is_some_and(|c| {
+                            Arc::ptr_eq(&c.src_rgba, &result.frames[0].rgba)
+                                && c.vw == vw
+                                && c.vh == vh
+                                && c.dst_w == result.frames[0].width
+                                && c.dst_h == result.frames[0].height
+                                && c.effect == effect
+                                && c.strength == strength
+                        });
+                    if can_reuse_cache {
+                        if let Some(cache) = &mask_cache {
+                            result.frames[0].rgba = Arc::clone(&cache.masked_rgba);
+                        }
+                    } else {
+                        let single_frame = result.frames.len() == 1;
+                        for frame in &mut result.frames {
+                            let src_ref = Arc::clone(&frame.rgba);
+                            let mut buf = (*frame.rgba).clone();
+                            apply_retro_mask_in_place(
+                                &mut buf,
+                                vw,
+                                vh,
+                                frame.width,
+                                frame.height,
+                                effect,
+                                strength,
+                            );
+                            let masked = Arc::new(buf);
+                            frame.rgba = Arc::clone(&masked);
+                            if single_frame {
+                                mask_cache = Some(RetroMaskCache {
+                                    src_rgba: src_ref,
+                                    vw,
+                                    vh,
+                                    dst_w: frame.width,
+                                    dst_h: frame.height,
+                                    effect,
+                                    strength,
+                                    masked_rgba: masked,
+                                });
+                            }
+                        }
                     }
+                } else {
+                    mask_cache = None;
                 }
                 let gpu = result.telemetry.used_gpu;
                 if out_tx
@@ -488,5 +564,56 @@ mod tests {
         let wide_int = Options { aspect: 4, zoom: 1, ..Default::default() };
         assert_eq!(viewport([480, 272], [1280, 720], wide_int, 0.), [1280, 720]);
         assert_eq!(viewport([400, 480], [1280, 720], wide_int, 0.), [400, 480]);
+    }
+
+    #[test]
+    fn crt_mask_matches_reference_grille_and_worker_caches_duplicate_mask() {
+        let mut fast = vec![200u8; 16 * 16 * 4];
+        apply_retro_mask_in_place(&mut fast, 8, 8, 16, 16, 2, 65);
+        // 第 0 列同相红通道未受孔径格栅压暗，绿/蓝通道受孔径格栅压暗
+        assert!(fast[0] >= fast[1] && fast[1] == fast[2]);
+        // 第 1 列绿通道为同相通道
+        assert!(fast[5] >= fast[4] && fast[4] == fast[6]);
+
+        let (tx, rx) = spawn_enhance_worker();
+        let src = Arc::new(vec![180u8; 16 * 16 * 4]);
+        let mut enhance = crate::enhance::EnhanceOptions::default();
+        enhance.frame_gen = crate::enhance::FrameGenMode::MatchDisplayHz;
+        enhance.super_res = crate::enhance::SuperResMode::PixelArt;
+        let job1 = EnhanceJob {
+            data: Arc::clone(&src),
+            meta: crate::enhance::FrameMeta {
+                frame_seq: 1,
+                reset_epoch: 1,
+                pts_ns: 0,
+                nominal_fps: 60.0,
+                ..Default::default()
+            },
+            params: [16, 16, 32, 32, 2, 65, 0, 0],
+            enhance,
+            bypass_enhance: false,
+            generation: 1,
+        };
+        tx.send(job1).unwrap();
+        let out1 = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+
+        let job2 = EnhanceJob {
+            data: Arc::clone(&src),
+            meta: crate::enhance::FrameMeta {
+                frame_seq: 2,
+                reset_epoch: 1,
+                pts_ns: 16_666_667,
+                nominal_fps: 60.0,
+                ..Default::default()
+            },
+            params: [16, 16, 32, 32, 2, 65, 0, 0],
+            enhance,
+            bypass_enhance: false,
+            generation: 2,
+        };
+        tx.send(job2).unwrap();
+        let out2 = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(out2.telemetry.bypassed_duplicate);
+        assert!(Arc::ptr_eq(&out1.frames[0].rgba, &out2.frames[0].rgba));
     }
 }

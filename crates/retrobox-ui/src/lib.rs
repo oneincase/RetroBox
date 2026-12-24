@@ -8,4 +8,7 @@
 //! 可复用组件位于 `ui/components/`。
 //! 本 crate 只做 UI 定义与类型生成，不承载磁盘/网络/核心加载逻辑。
 
+/// RetroBox 矢量应用图标（1024×1024 SVG，供运行时 Dock 图标与打包 .icns 共用）。
+pub const APP_ICON_SVG: &str = include_str!("../assets/retrobox-icon.svg");
+
 slint::include_modules!();

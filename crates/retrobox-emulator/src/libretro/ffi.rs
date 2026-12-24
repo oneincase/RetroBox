@@ -18,10 +18,14 @@ pub(super) const DEVICE_JOYPAD: u32 = 1;
 pub(super) const ENV_GET_CAN_DUPE: u32 = 3;
 pub(super) const ENV_GET_VARIABLE_UPDATE: u32 = 17;
 pub(super) const ENV_GET_LOG_INTERFACE: u32 = 27;
+pub(super) const ENV_GET_LANGUAGE: u32 = 39;
 pub(super) const ENV_GET_CORE_OPTIONS_VERSION: u32 = 52;
 pub(super) const ENV_SET_CORE_OPTIONS: u32 = 53;
+pub(super) const ENV_SET_CORE_OPTIONS_INTL: u32 = 54;
 pub(super) const ENV_SET_CORE_OPTIONS_V2: u32 = 67;
 pub(super) const ENV_SET_CORE_OPTIONS_V2_INTL: u32 = 68;
+pub(super) const RETRO_LANGUAGE_ENGLISH: u32 = 0;
+pub(super) const RETRO_LANGUAGE_CHINESE_SIMPLIFIED: u32 = 12;
 pub(super) const ENV_SET_DISK_CONTROL_INTERFACE: u32 = 13;
 pub(super) const ENV_SET_DISK_CONTROL_EXT_INTERFACE: u32 = 58;
 pub(super) const RETRO_MEMORY_SAVE_RAM: u32 = 0;
@@ -205,6 +209,13 @@ pub(super) struct CoreOptionDefinition {
     pub(super) info: *const c_char,
     pub(super) values: [CoreOptionValue; 128],
     pub(super) default_value: *const c_char,
+}
+
+/// struct retro_core_options_intl（SET_CORE_OPTIONS_INTL，54）。
+#[repr(C)]
+pub(super) struct CoreOptionsV1Intl {
+    pub(super) us: *const CoreOptionDefinition,
+    pub(super) local: *const CoreOptionDefinition,
 }
 
 /// struct retro_core_option_v2_definition（SET_CORE_OPTIONS_V2 元素）

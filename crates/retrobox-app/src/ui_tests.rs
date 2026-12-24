@@ -604,10 +604,11 @@ fn enhance_panel_controls_super_res_sharpness_and_frame_gen() {
 }
 
 #[test]
-fn frameless_header_double_click_maximize_top_right_controls_and_exit_confirm() {
+fn frameless_header_double_click_maximize_top_left_traffic_lights_and_exit_confirm() {
     use slint::platform::PointerEventButton;
     let ui = window();
     let requested = Rc::new(std::cell::Cell::new(0));
+    let minimized = Rc::new(std::cell::Cell::new(0));
     let confirmed = Rc::new(RefCell::new(Vec::new()));
     let cancelled = Rc::new(std::cell::Cell::new(0));
     ui.on_request_app_exit({
@@ -621,6 +622,10 @@ fn frameless_header_double_click_maximize_top_right_controls_and_exit_confirm() 
             ui.set_app_exit_focus(2);
             ui.set_app_exit_confirm_open(true);
         }
+    });
+    ui.on_minimize_window({
+        let minimized = minimized.clone();
+        move || minimized.set(minimized.get() + 1)
     });
     ui.on_confirm_app_exit({
         let confirmed = confirmed.clone();
@@ -639,25 +644,52 @@ fn frameless_header_double_click_maximize_top_right_controls_and_exit_confirm() 
         }
     });
 
+    let hover = |x, y| {
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, y),
+        });
+        settle();
+    };
     let click = |x, y| {
         let position = slint::LogicalPosition::new(x, y);
         let button = PointerEventButton::Left;
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
         ui.window()
             .dispatch_event(WindowEvent::PointerPressed { position, button });
         ui.window()
             .dispatch_event(WindowEvent::PointerReleased { position, button });
         settle();
     };
-    // 双击顶栏空白区切换最大化
+    // 右上角已移除最大化与关闭按钮：点击原右上角位置不触发最大化或退出
+    click(1205., 32.);
     assert!(!ui.window().is_maximized());
+    click(1249., 32.);
+    assert_eq!(requested.get(), 0);
+
+    // 双击顶栏空白区仍可切换最大化
     click(340., 32.);
     click(340., 32.);
     assert!(ui.window().is_maximized());
-    // 点击右上角最大化/还原按钮还原
-    click(1205., 32.);
-    assert!(!ui.window().is_maximized());
-    // 点击右上角退出图标打开确认退出弹框，支持手柄/键盘选焦、取消与自动存档退出
-    click(1249., 32.);
+
+    // 左上角默认隐藏，未悬浮时点击不触发；悬浮左上角后显示 macOS 三大键
+    hover(500., 32.);
+    hover(28., 32.);
+    snapshot(&ui, "traffic-lights-hover");
+    // 点击绿键 (71, 32) 切换独占全屏
+    assert!(!ui.window().is_fullscreen());
+    click(71., 32.);
+    assert!(ui.window().is_fullscreen());
+    hover(28., 32.);
+    click(71., 32.);
+    assert!(!ui.window().is_fullscreen());
+    // 点击黄键 (51, 32) 触发最小化
+    hover(28., 32.);
+    click(51., 32.);
+    assert_eq!(minimized.get(), 1);
+
+    // 点击红键 (31, 32) 打开确认退出弹框，支持手柄/键盘选焦、取消与自动存档退出
+    hover(28., 32.);
+    click(31., 32.);
     assert_eq!(requested.get(), 1);
     assert!(ui.get_app_exit_confirm_open());
     assert_eq!(ui.get_app_exit_focus(), 2);
@@ -667,7 +699,8 @@ fn frameless_header_double_click_maximize_top_right_controls_and_exit_confirm() 
     assert_eq!(cancelled.get(), 1);
     assert!(!ui.get_app_exit_confirm_open());
 
-    click(1249., 32.);
+    hover(28., 32.);
+    click(31., 32.);
     assert!(ui.get_app_exit_confirm_open());
     ui.invoke_ui_action("confirm".into());
     assert_eq!(*confirmed.borrow(), vec![true]);
@@ -926,6 +959,117 @@ fn p2_playing_hud_virtual_pad_and_core_options_navigation() {
 }
 
 #[test]
+fn perf_hud_and_localized_core_options_visual_snapshot() {
+    use retrobox_emulator::libretro::CoreOptionEntry;
+    use retrobox_ui::{CoreOptionItem, PerfSample};
+    let ui = window();
+    ui.set_current_page("playing".into());
+    ui.set_current_game_title("Mario Kart: Double Dash!!".into());
+    ui.set_current_game_platform("GameCube".into());
+    ui.set_display_w(960.0);
+    ui.set_display_h(720.0);
+    let mut frame = vec![0u8; 320 * 240 * 4];
+    for y in 0..240usize {
+        for x in 0..320usize {
+            let i = (y * 320 + x) * 4;
+            frame[i] = ((x * 2) % 180 + 30) as u8;
+            frame[i + 1] = ((y * 2) % 160 + 50) as u8;
+            frame[i + 2] = 140;
+            frame[i + 3] = 255;
+        }
+    }
+    let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 240);
+    pixels.make_mut_bytes().copy_from_slice(&frame);
+    ui.set_game_frame(slint::Image::from_rgba8(pixels));
+
+    assert_eq!(ui.get_perf_position(), "top-right");
+    ui.set_perf_enabled(true);
+    ui.set_perf_fg_active(true);
+    ui.set_perf_fps_tone(1);
+    ui.set_perf_fps_value("59.9".into());
+    ui.set_perf_fps_meta("16.7 ms · 100%".into());
+    ui.set_perf_interp_value("119.8".into());
+    ui.set_perf_interp_meta("2× 插帧 · 120Hz".into());
+    ui.set_perf_render_res("1280×1056 (2×)".into());
+    ui.set_perf_upscale_res("2560×1920".into());
+    ui.set_perf_sr_badge("MetalFX".into());
+    ui.set_perf_sr_active(true);
+    ui.set_perf_cpu_text("CPU 21%".into());
+    ui.set_perf_speed_badge("1×".into());
+    ui.set_perf_renderer_badge("Vulkan".into());
+    ui.set_perf_chart_summary("最低 58 · 均 60 · 最高 60".into());
+    ui.set_perf_target_ratio(0.45);
+    let samples: Vec<PerfSample> = (0..32)
+        .map(|i| PerfSample {
+            ratio: if i == 18 { 0.36 } else { 0.44 + (i % 4) as f32 * 0.01 },
+            interp_ratio: 0.88 - (i % 3) as f32 * 0.02,
+            tone: if i == 18 { 2 } else { 1 },
+        })
+        .collect();
+    ui.set_perf_history(ModelRc::new(VecModel::from(samples)));
+    settle();
+    snapshot(&ui, "preview-perf-hud");
+
+    for corner in ["bottom-right", "bottom-left", "top-left", "top-right"] {
+        ui.set_perf_position(corner.into());
+        settle();
+        assert_eq!(ui.get_perf_position(), corner);
+    }
+
+    let sample_entries = [
+        CoreOptionEntry {
+            key: "dolphin_efb_scale".into(),
+            desc: "Graphics > Settings > Internal Resolution".into(),
+            desc_zh: "图形 > 设置 > 3D 内部分辨率".into(),
+            info: "Internal scale".into(),
+            info_zh: "设置 GameCube/Wii 的内部渲染分辨率倍率".into(),
+            values: vec![("4".into(), "4x Native".into())],
+            values_zh: vec!["4× 原生 (2560×2112 · 适合 1440p)".into()],
+            default_value: "1".into(),
+            current_value: "4".into(),
+        },
+        CoreOptionEntry {
+            key: "ppsspp_internal_resolution".into(),
+            desc: "Rendering Resolution".into(),
+            desc_zh: "3D 内部分辨率倍率".into(),
+            info: "".into(),
+            info_zh: "把 PSP 画面从原生 480×272 放大至最高 10× 4K 超清画质".into(),
+            values: vec![("4".into(), "4x".into())],
+            values_zh: vec!["4× (1920×1088)".into()],
+            default_value: "2".into(),
+            current_value: "4".into(),
+        },
+        CoreOptionEntry {
+            key: "snes9x_mode7_hires".into(),
+            desc: "HD Mode 7 Scale".into(),
+            desc_zh: "高清 Mode 7 透视画质倍率".into(),
+            info: "".into(),
+            info_zh: "用核心直接把斜角地面超采样至高清画质".into(),
+            values: vec![("4x".into(), "4x".into())],
+            values_zh: vec!["4×".into()],
+            default_value: "1x".into(),
+            current_value: "4x".into(),
+        },
+    ];
+    let rows: Vec<CoreOptionItem> = sample_entries
+        .iter()
+        .map(|e| CoreOptionItem {
+            key: e.key.clone().into(),
+            desc: e.display_desc(false).into(),
+            info: e.display_info(false).into(),
+            current_value: e.current_value.clone().into(),
+            current_label: e.display_value_label(&e.current_value, false).into(),
+            choices_text: e.display_choices(false).join(" / ").into(),
+        })
+        .collect();
+    ui.set_core_options(ModelRc::new(VecModel::from(rows)));
+    ui.set_core_options_index(0);
+    ui.set_core_options_open(true);
+    settle();
+    snapshot(&ui, "preview-core-options-zh");
+}
+
+#[test]
 fn p3_settings_key_capture_and_preferences_wiring() {
     let ui = window();
     ui.set_current_page("settings".into());
@@ -933,10 +1077,15 @@ fn p3_settings_key_capture_and_preferences_wiring() {
     settle();
     ui.set_ui_zone(2);
 
+    let pos_steps = Rc::new(RefCell::new(Vec::new()));
     let vol_steps = Rc::new(RefCell::new(Vec::new()));
     let motion_toggles = Rc::new(std::cell::Cell::new(0));
     let prompt_steps = Rc::new(RefCell::new(Vec::new()));
     let captured = Rc::new(RefCell::new(Vec::new()));
+    ui.on_cycle_perf_position({
+        let pos_steps = pos_steps.clone();
+        move |d| pos_steps.borrow_mut().push(d)
+    });
     ui.on_step_volume({
         let vol_steps = vol_steps.clone();
         move |d| vol_steps.borrow_mut().push(d)
@@ -967,15 +1116,25 @@ fn p3_settings_key_capture_and_preferences_wiring() {
         }
     });
 
-    // 常规与音频：减弱动效 + 主音量 ←/→
+    // 常规与音频：监控位置切换 + 减弱动效 + 主音量 ←/→
     ui.set_ui_index(2);
+    ui.invoke_ui_action("left".into());
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(*pos_steps.borrow(), vec![-1, 1, 1]);
+    ui.set_perf_enabled(true);
+    ui.set_perf_position("top-right".into());
+    settle();
+    snapshot(&ui, "settings-general-perf");
+
+    ui.set_ui_index(3);
     ui.invoke_ui_action("confirm".into());
     settle();
     assert_eq!(motion_toggles.get(), 1);
     assert!(ui.get_reduce_motion());
     assert!(ui.global::<retrobox_ui::Theme>().get_reduce_motion());
 
-    ui.set_ui_index(3);
+    ui.set_ui_index(4);
     ui.invoke_ui_action("left".into());
     ui.invoke_ui_action("right".into());
     assert_eq!(*vol_steps.borrow(), vec![-10, 10]);
@@ -995,6 +1154,79 @@ fn p3_settings_key_capture_and_preferences_wiring() {
     settle();
     assert_eq!(ui.get_capturing_action(), "");
     assert_eq!(*captured.borrow(), vec![("a".to_owned(), "z".to_owned())]);
+
+    // 视觉手柄与机械键盘视图交互渲染与直接点击自定义键位
+    let bindings_rows: Vec<KeyBindingItem> = retrobox_emulator::keymap::ACTION_DEFAULTS
+        .iter()
+        .map(|(act, _, def)| KeyBindingItem {
+            action: (*act).into(),
+            label: (*act).into(),
+            key_name: def.to_ascii_uppercase().into(),
+        })
+        .collect();
+    ui.set_key_bindings(ModelRc::new(VecModel::from(bindings_rows)));
+    ui.set_gamepad_connected(true);
+    ui.set_gamepad_name("DualSense Wireless Controller".into());
+    settle();
+    snapshot(&ui, "settings-controller-gamepad");
+
+    // 点击模式胶囊切换到「键盘视图」(x ~ 1052, y ~ 156) 并点击按键改键
+    let click_at = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: slint::platform::PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: slint::platform::PointerEventButton::Left,
+        });
+        settle();
+    };
+    click_at(1080., 156.);
+    snapshot(&ui, "settings-controller-keyboard");
+    ui.set_capturing_action("a".into());
+    ui.invoke_capture_key("SPACE".into());
+    assert_eq!(
+        *captured.borrow(),
+        vec![("a".to_owned(), "z".to_owned()), ("a".to_owned(), "space".to_owned())]
+    );
+}
+
+#[test]
+fn app_icon_svg_rasterizes_and_exports_png() {
+    let img = slint::Image::load_from_svg_data(retrobox_ui::APP_ICON_SVG.as_bytes()).unwrap();
+    let buf = img.to_rgba8().unwrap();
+    assert_eq!((buf.width(), buf.height()), (1024, 1024));
+    // Outer corners stay transparent for macOS squircle padding; center tile is opaque.
+    let bytes = buf.as_bytes();
+    assert_eq!(bytes[3], 0, "top-left outer corner must stay transparent");
+    let center_idx = (512 * 1024 + 512) * 4;
+    assert!(bytes[center_idx + 3] > 200, "center icon body must be opaque");
+
+    let out = std::env::temp_dir().join(format!("retrobox-icon-{}.png", std::process::id()));
+    macos_shell::export_icon_png(&out).unwrap();
+    assert!(std::fs::metadata(&out).unwrap().len() > 10_000);
+    let _ = std::fs::remove_file(out);
+}
+
+#[test]
+fn custom_key_binding_swaps_conflicting_primary_action() {
+    use retrobox_emulator::keymap::resolve_bit;
+    let mut keys = std::collections::BTreeMap::new();
+    // "a" defaults to "j" (bit 8); "b" defaults to "k" (bit 0).
+    let swapped = bindings::apply_custom_key_binding(&mut keys, "a", "k");
+    assert_eq!(swapped.as_deref(), Some("b"));
+    assert_eq!(keys.get("a").map(String::as_str), Some("k"));
+    assert_eq!(keys.get("b").map(String::as_str), Some("j"));
+    assert_eq!(resolve_bit("nes", "k", &keys), Some(8));
+    assert_eq!(resolve_bit("nes", "j", &keys), Some(0));
+
+    // Normalizing Slint special keys (space / tab / arrow / backspace) works consistently.
+    assert_eq!(bindings::normalize_slint_key_name("SPACE").as_deref(), Some("space"));
+    assert_eq!(bindings::normalize_slint_key_name("\t").as_deref(), Some("tab"));
+    assert_eq!(bindings::normalize_slint_key_name("\u{007f}").as_deref(), Some("backspace"));
 }
 
 #[test]
@@ -1110,12 +1342,13 @@ fn top_bar_drag_and_playing_save_exit_controls() {
         let exits = Rc::clone(&exits);
         move |skip_save| exits.borrow_mut().push(skip_save)
     });
-    // Hover top strip so save-exit button becomes visible, then click Save & Exit icon (x ~ 1166, y ~ 22).
+    // Hover top strip so save-exit button becomes visible, then click Save & Exit icon (x ~ 1249, y ~ 22).
     let strip_hover = LogicalPosition::new(500.0, 16.0);
     ui.window()
         .dispatch_event(WindowEvent::PointerMoved { position: strip_hover });
     settle();
-    let save_exit_pos = LogicalPosition::new(1166.0, 22.0);
+    snapshot(&ui, "playing-top-strip");
+    let save_exit_pos = LogicalPosition::new(1249.0, 22.0);
     ui.window()
         .dispatch_event(WindowEvent::PointerMoved { position: save_exit_pos });
     ui.window().dispatch_event(WindowEvent::PointerPressed {
@@ -1139,4 +1372,331 @@ fn top_bar_drag_and_playing_save_exit_controls() {
     });
     settle();
     assert_eq!(*exits.borrow(), vec![false, true]);
+}
+
+#[test]
+fn display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_changes() {
+    let ui = window();
+    let rt_rc = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let io = ui_io::UiIo::new(&ui, rt_rc.clone());
+    let path = std::env::temp_dir().join(format!("retrobox-dedup-{}.json", rand::random::<u64>()));
+    let display = graphics::bind(&ui, &io, rt_rc.clone(), path.clone());
+
+    let mut rt = rt_rc.borrow_mut();
+    rt.platform = "nes".into();
+    rt.active_game_id = Some("nes-dedup".into());
+    rt.display_aspect = 1.306;
+    ui.set_current_page("playing".into());
+
+    let frame_a = vec![42u8; 256 * 224 * 4];
+    rt.pending_picture = Some((frame_a.clone(), 256, 224));
+    display.borrow_mut().update(&ui, &mut rt);
+    let gen_after_first = display.borrow().generation_for_test();
+    assert!(gen_after_first >= 1);
+
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(5));
+        display.borrow_mut().update(&ui, &mut rt);
+        if ui.get_game_frame().size().width > 0 {
+            break;
+        }
+    }
+    assert!(ui.get_game_frame().size().width > 0);
+    let first_img_w = ui.get_game_frame().size().width;
+
+    // 连续投递完全相同的帧：不应再提升 generation（不重复送 GPU/增强线程）
+    for _ in 0..5 {
+        rt.pending_picture = Some((frame_a.clone(), 256, 224));
+        display.borrow_mut().update(&ui, &mut rt);
+    }
+    assert_eq!(display.borrow().generation_for_test(), gen_after_first);
+    assert_eq!(ui.get_game_frame().size().width, first_img_w);
+
+    // 哪怕只改 1 个像素，也必须立即重新提交渲染任务
+    let mut frame_b = frame_a;
+    frame_b[128 * 4] = 250;
+    rt.pending_picture = Some((frame_b.clone(), 256, 224));
+    for _ in 0..100 {
+        display.borrow_mut().update(&ui, &mut rt);
+        if display.borrow().generation_for_test() > gen_after_first {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(display.borrow().generation_for_test(), gen_after_first + 1);
+
+    // 切开原图对比后再切回（无新帧到达时直接复用已缓存的增强帧，不重跑任务）
+    ui.set_gfx_original(true);
+    display.borrow_mut().update(&ui, &mut rt);
+    assert_eq!(ui.get_game_frame().size().width, 256);
+    ui.set_gfx_original(false);
+    display.borrow_mut().update(&ui, &mut rt);
+    for _ in 0..100 {
+        if ui.get_game_frame().size().width == first_img_w {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        display.borrow_mut().update(&ui, &mut rt);
+    }
+    assert_eq!(ui.get_game_frame().size().width, first_img_w);
+
+    // 若在原图对比开启期间收到新帧（bypass_enhance=true），切回时必须立即重新提交增强任务
+    ui.set_gfx_original(true);
+    let mut frame_c = frame_b;
+    frame_c[200 * 4] = 99;
+    rt.pending_picture = Some((frame_c, 256, 224));
+    for _ in 0..100 {
+        display.borrow_mut().update(&ui, &mut rt);
+        if display.borrow().generation_for_test() > gen_after_first + 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let gen_while_original = display.borrow().generation_for_test();
+    assert_eq!(gen_while_original, gen_after_first + 2);
+    ui.set_gfx_original(false);
+    for _ in 0..100 {
+        display.borrow_mut().update(&ui, &mut rt);
+        if display.borrow().generation_for_test() > gen_while_original {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(display.borrow().generation_for_test(), gen_while_original + 1);
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn playing_and_settings_top_left_traffic_lights_do_not_fight_controls() {
+    use slint::platform::PointerEventButton;
+    use std::cell::Cell;
+
+    let pixel_at = |ui: &AppWindow, x: u32, y: u32| -> [u8; 4] {
+        settle();
+        let snap = ui.window().take_snapshot().unwrap();
+        let w = snap.width();
+        let idx = ((y * w + x) * 4) as usize;
+        let bytes = snap.as_bytes();
+        [bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]]
+    };
+
+    let ui = window();
+    let pauses = Rc::new(Cell::new(0u32));
+    let mutes = Rc::new(Cell::new(0u32));
+    ui.on_toggle_pause({
+        let pauses = Rc::clone(&pauses);
+        move || pauses.set(pauses.get() + 1)
+    });
+    ui.on_toggle_mute({
+        let mutes = Rc::clone(&mutes);
+        move || mutes.set(mutes.get() + 1)
+    });
+
+    let hover = |x: f32, y: f32| {
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, y),
+        });
+        settle();
+    };
+    let click = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        settle();
+    };
+
+    for reduce_motion in [false, true] {
+        hover(640., 360.);
+        ui.window().set_fullscreen(false);
+        pauses.set(0);
+        mutes.set(0);
+        ui.set_reduce_motion(reduce_motion);
+        ui.set_current_page("playing".into());
+        ui.set_current_can_save_state(true);
+        settle();
+
+        // 1) Strip hidden initially: pressing while unhovered (or before 120ms fade-in) does nothing.
+        if !reduce_motion {
+            click(71., 22.);
+            assert!(!ui.window().is_fullscreen());
+            assert_eq!(pauses.get(), 0);
+        } else {
+            let pos = slint::LogicalPosition::new(71., 22.);
+            ui.window().dispatch_event(WindowEvent::PointerPressed {
+                position: pos,
+                button: PointerEventButton::Left,
+            });
+            ui.window().dispatch_event(WindowEvent::PointerReleased {
+                position: pos,
+                button: PointerEventButton::Left,
+            });
+            settle();
+            assert!(!ui.window().is_fullscreen());
+            assert_eq!(pauses.get(), 0);
+        }
+
+        // 2) Hover top strip anywhere reveals BOTH MacTrafficLights (14..88px) and || 菜单 (98px+)
+        // with clean 10px gutter at x=92px and zero oscillation across the 98..104px boundary.
+        hover(500., 16.);
+        for x in [12., 31., 51., 71., 88., 92., 98., 102., 115., 130.] {
+            hover(x, 22.);
+            let green = pixel_at(&ui, 71, 22);
+            assert!(
+                green[1] > green[0].saturating_add(40) && green[1] > 120,
+                "reduce_motion={reduce_motion} at x={x}: green traffic light disappeared: {green:?}"
+            );
+            let gap = pixel_at(&ui, 92, 22);
+            assert!(
+                gap[0] < 30 && gap[1] < 40 && gap[2] < 55,
+                "reduce_motion={reduce_motion} at x={x}: || 菜单 collided into gap x=92: {gap:?}"
+            );
+        }
+        assert_eq!(pauses.get(), 0);
+        assert_eq!(mutes.get(), 0);
+
+        // 3) Clicking || 菜单 left edge (102, 22) and interior (130, 22) directly triggers pause
+        // without stealing/sliding leftward into Mute.
+        click(102., 22.);
+        click(130., 22.);
+        assert_eq!(pauses.get(), 2);
+        assert_eq!(mutes.get(), 0);
+
+        // 4) Moving from || 菜单 directly onto green traffic light toggles fullscreen cleanly.
+        hover(71., 22.);
+        click(71., 22.);
+        assert!(ui.window().is_fullscreen());
+        hover(71., 22.);
+        click(71., 22.);
+        assert!(!ui.window().is_fullscreen());
+        assert_eq!(pauses.get(), 2);
+    }
+
+    // 5) Settings page: hovering top-left reveals MacTrafficLights and shifts "< 设置 [RETROBOX]"
+    // to 104px; moving onto "< 设置" holds position instead of fleeing back to gutter (53px).
+    hover(640., 360.);
+    ui.set_reduce_motion(false);
+    ui.set_current_page("home".into());
+    ui.invoke_navigate("settings".into());
+    settle();
+
+    hover(28., 32.);
+    for x in [95., 104., 106., 120., 270.] {
+        hover(x, 32.);
+        let green = pixel_at(&ui, 71, 32);
+        assert!(
+            green[1] > green[0].saturating_add(40) && green[1] > 120,
+            "Settings at x={x}: traffic lights collapsed prematurely: {green:?}"
+        );
+    }
+    // x=270px only remains inside the back button when it holds at 104px instead of snapping to 53px.
+    click(270., 32.);
+    assert_eq!(ui.get_current_page(), "home");
+}
+
+#[test]
+fn perf_hud_incremental_set_row_data_updates_bars_visibly() {
+    use retrobox_ui::PerfSample;
+    let ui = window();
+    let samples = Rc::new(VecModel::from(vec![
+        PerfSample {
+            ratio: 0.0,
+            interp_ratio: 0.0,
+            tone: 0,
+        };
+        32
+    ]));
+    ui.set_perf_history(ModelRc::from(samples.clone()));
+    ui.set_current_page("playing".into());
+    ui.set_perf_enabled(true);
+    ui.set_perf_position("top-right".into());
+    ui.set_perf_fps_value("59.9".into());
+    ui.set_perf_render_res("256×240".into());
+    ui.set_perf_upscale_res("1280×720".into());
+    settle();
+
+    for idx in 0..32usize {
+        samples.set_row_data(
+            idx,
+            PerfSample {
+                ratio: 0.80,
+                interp_ratio: 0.0,
+                tone: if idx % 3 == 0 { 2 } else { 1 },
+            },
+        );
+    }
+    settle();
+
+    let buf = ui.window().take_snapshot().unwrap();
+    let (w, h) = (buf.width(), buf.height());
+    let slice = buf.as_slice();
+    // top-right PerfHud 位于 x ∈ [958, 1264], y ∈ [14, 232]；
+    // 趋势图柱区位于内部 x ∈ [976, 1246], y ∈ [134, 166]。
+    let mut green_bars = 0usize;
+    let mut amber_bars = 0usize;
+    for py in 134..166.min(h) {
+        for px in 976..1246.min(w) {
+            let p = slice[(py * w + px) as usize];
+            if p.g > 170 && p.r < 90 && p.b > 110 && p.b < 180 {
+                green_bars += 1;
+            }
+            if p.r > 210 && p.g > 155 && p.b < 90 {
+                amber_bars += 1;
+            }
+        }
+    }
+    assert!(
+        green_bars > 80 && amber_bars > 40,
+        "PerfHud bars stayed unrendered after VecModel::set_row_data (green={green_bars}, amber={amber_bars})"
+    );
+}
+
+#[test]
+fn ui_io_core_lane_does_not_block_local_lane() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+    use std::time::Instant;
+    i_slint_backend_testing::init_integration_test_with_system_time();
+    let ui = AppWindow::new().unwrap();
+    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let io = ui_io::UiIo::new(&ui, rt);
+    let release_core = Arc::new(AtomicBool::new(false));
+    let gate = Arc::clone(&release_core);
+    let core_done = Arc::new(AtomicBool::new(false));
+    let core_done_w = Arc::clone(&core_done);
+    io.run_core(
+        move || {
+            while !gate.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(5));
+            }
+        },
+        move |_, _, ()| core_done_w.store(true, Ordering::Release),
+    );
+    let local_started = Instant::now();
+    let local_done = Arc::new(AtomicBool::new(false));
+    let local_done_w = Arc::clone(&local_done);
+    io.run(
+        || 42u32,
+        move |_, _, val| {
+            assert_eq!(val, 42);
+            local_done_w.store(true, Ordering::Release);
+            let _ = slint::quit_event_loop();
+        },
+    );
+    let timer = slint::Timer::default();
+    let fail_guard = Instant::now();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(10), move || {
+        assert!(
+            fail_guard.elapsed() < Duration::from_secs(2),
+            "UiIo local lane starved while core lane was busy"
+        );
+    });
+    slint::run_event_loop().unwrap();
+    assert!(local_done.load(Ordering::Acquire));
+    assert!(!core_done.load(Ordering::Acquire));
+    assert!(local_started.elapsed() < Duration::from_secs(1));
+    release_core.store(true, Ordering::Release);
 }

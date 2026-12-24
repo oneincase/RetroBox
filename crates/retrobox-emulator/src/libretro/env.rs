@@ -5,20 +5,21 @@ use super::callbacks::{
     ROTATION, SYSTEM_DIRECTORY, VULKAN_INTERFACE_READY,
 };
 use super::ffi::{
-    retrobox_log_shim, CoreOptionDefinition, CoreOptionsV2, CoreOptionsV2Intl, LogCallback,
-    RetroDiskControlCallback, RetroFrameTimeCallback, RetroKeyboardCallback, Variable,
+    retrobox_log_shim, CoreOptionDefinition, CoreOptionsV1Intl, CoreOptionsV2, CoreOptionsV2Intl,
+    LogCallback, RetroDiskControlCallback, RetroFrameTimeCallback, RetroKeyboardCallback, Variable,
     ENV_GET_CAN_DUPE, ENV_GET_CORE_OPTIONS_VERSION,
     ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT, ENV_GET_HW_RENDER_INTERFACE,
-    ENV_GET_LOG_INTERFACE, ENV_GET_PREFERRED_HW_RENDER, ENV_GET_SAVE_DIRECTORY,
+    ENV_GET_LANGUAGE, ENV_GET_LOG_INTERFACE, ENV_GET_PREFERRED_HW_RENDER, ENV_GET_SAVE_DIRECTORY,
     ENV_GET_SYSTEM_DIRECTORY, ENV_GET_VARIABLE, ENV_GET_VARIABLE_UPDATE, ENV_SET_CORE_OPTIONS,
-    ENV_SET_CORE_OPTIONS_V2, ENV_SET_CORE_OPTIONS_V2_INTL, ENV_SET_DISK_CONTROL_EXT_INTERFACE,
-    ENV_SET_DISK_CONTROL_INTERFACE, ENV_SET_HW_RENDER,
+    ENV_SET_CORE_OPTIONS_INTL, ENV_SET_CORE_OPTIONS_V2, ENV_SET_CORE_OPTIONS_V2_INTL,
+    ENV_SET_DISK_CONTROL_EXT_INTERFACE, ENV_SET_DISK_CONTROL_INTERFACE, ENV_SET_HW_RENDER,
     ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, ENV_SET_PIXEL_FORMAT, ENV_SET_ROTATION,
     ENV_SET_VARIABLES, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL,
     RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
 };
 use super::options::{
-    hw_context_is_gl_profile, options, store_v0_variables, store_v1_option_defaults,
+    hw_context_is_gl_profile, options, retro_language_id, store_v0_variables,
+    store_v1_intl_defaults, store_v1_option_defaults, store_v2_intl_defaults,
     store_v2_option_defaults, CORE_OPTIONS_DIRTY, FORCE_VULKAN_3DS, HW_RENDER_ALLOWED,
 };
 use super::vfs::{retro_vfs_interface_info, RetroVfsInterface, ENV_GET_VFS_INTERFACE, VFS_INTERFACE};
@@ -78,7 +79,11 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             });
             true
         }
-        // 核心注册选项表（含默认值）：存下默认值供 GET_VARIABLE 应答。
+        ENV_GET_LANGUAGE if !data.is_null() => {
+            data.cast::<u32>().write(retro_language_id());
+            true
+        }
+        // 核心注册选项表（含默认值与多语言表）：存下默认值并合并上游中文本地化。
         ENV_SET_CORE_OPTIONS_V2_INTL if !data.is_null() => {
             let intl = &*data.cast::<CoreOptionsV2Intl>();
             if intl.us.is_null() {
@@ -88,7 +93,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             if us.definitions.is_null() {
                 return false;
             }
-            unsafe { store_v2_option_defaults(us.definitions) }
+            unsafe { store_v2_intl_defaults(us.definitions, intl.local) }
         }
         ENV_SET_CORE_OPTIONS_V2 if !data.is_null() => {
             let options_v2 = &*data.cast::<CoreOptionsV2>();
@@ -96,6 +101,13 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                 return false;
             }
             unsafe { store_v2_option_defaults(options_v2.definitions) }
+        }
+        ENV_SET_CORE_OPTIONS_INTL if !data.is_null() => {
+            let intl = &*data.cast::<CoreOptionsV1Intl>();
+            if intl.us.is_null() {
+                return false;
+            }
+            unsafe { store_v1_intl_defaults(intl.us, intl.local) }
         }
         ENV_SET_CORE_OPTIONS if !data.is_null() => unsafe {
             store_v1_option_defaults(data.cast::<CoreOptionDefinition>())

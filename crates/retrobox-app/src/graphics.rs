@@ -26,6 +26,35 @@ fn image_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Image {
 }
 use super::*;
 
+const EXACT_DEDUP_MAX_BYTES: usize = 1_048_576;
+const MAX_HIDPI_ENHANCE_W: f32 = 2560.0;
+const MAX_HIDPI_ENHANCE_H: f32 = 1600.0;
+
+#[derive(Clone, PartialEq, Eq)]
+struct RenderJobSignature {
+    w: u32,
+    h: u32,
+    surface: [u32; 2],
+    params: [u32; 8],
+    enhance: retrobox_video::enhance::EnhanceOptions,
+    bypass_enhance: bool,
+    scope_game: String,
+}
+
+struct SubmittedState {
+    data: Arc<Vec<u8>>,
+    sig: RenderJobSignature,
+}
+
+struct PresentedState {
+    rgba: Arc<Vec<u8>>,
+    bw: u32,
+    bh: u32,
+    dw: u32,
+    dh: u32,
+    linear: bool,
+}
+
 pub struct Display {
     tx: mpsc::SyncSender<EnhanceJob>,
     rx: mpsc::Receiver<EnhanceOutput>,
@@ -37,7 +66,7 @@ pub struct Display {
     last_meta: Option<FrameMeta>,
     sample: Picture,
     params: [u32; 8],
-    generation: u64,
+    pub(crate) generation: u64,
     dirty: bool,
     fallback: bool,
     path: PathBuf,
@@ -51,20 +80,63 @@ pub struct Display {
     repaint: bool,
     hint: bool,
     last_area: [u32; 2],
+    last_scale_x100: u32,
     lang: bool,
     dirty_labels: bool,
+    submitted: Option<SubmittedState>,
+    presented: Option<PresentedState>,
+    presented_frames: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DisplayPerfInfo {
+    pub presented_frames: u64,
+    pub render_res: String,
+    pub upscale_res: String,
+    pub sr_badge: String,
+    pub sr_active: bool,
+    pub fg_active: bool,
+    pub interp_factor: u32,
+    pub display_max_hz: f32,
+    pub renderer_badge: String,
+    pub thermal_throttled: bool,
 }
 
 fn game_key(rt:&Runtime)->String{
     format!("game/{}/{}/{}",rt.platform,rt.identity().as_deref().unwrap_or(""),rt.active_game_id.as_deref().unwrap_or(""))
 }
 
-// Slint layout uses logical pixels. Keep PSP detail up to the physical
-// display size without oversampling the source or changing the viewport.
-fn psp_surface(src: [u32; 2], dst: [u32; 2], density: f32) -> [u32; 2] {
-    let factor = density.min(src[0] as f32 / dst[0] as f32)
-        .min(src[1] as f32 / dst[1] as f32).max(1.);
-    dst.map(|v| (v as f32 * factor).round() as u32)
+// Slint layout uses logical pixels. Keep high-res native core detail (PSP/N64/GC/DC)
+// up to physical display density without oversampling, and render SuperRes / retro
+// shader outputs at physical Retina resolution (capped for 4K/5K displays) to avoid
+// a secondary Slint bilinear upscale pass.
+fn render_surface(
+    src: [u32; 2],
+    dst: [u32; 2],
+    density: f32,
+    super_res: SuperResMode,
+    effect: u32,
+    bypass_enhance: bool,
+) -> [u32; 2] {
+    let density = if density.is_finite() { density.max(1.0) } else { 1.0 };
+    if density <= 1.01 {
+        return dst;
+    }
+    let dw = dst[0].max(1) as f32;
+    let dh = dst[1].max(1) as f32;
+    let native_factor = density
+        .min(src[0] as f32 / dw)
+        .min(src[1] as f32 / dh)
+        .max(1.0);
+    let enhance_active = !bypass_enhance && (super_res != SuperResMode::Off || effect > 0);
+    let enhance_factor = if enhance_active {
+        let cap = (MAX_HIDPI_ENHANCE_W / dw).min(MAX_HIDPI_ENHANCE_H / dh);
+        density.min(cap).max(1.0)
+    } else {
+        1.0
+    };
+    let factor = native_factor.max(enhance_factor);
+    dst.map(|v| (v as f32 * factor).round().max(1.0) as u32)
 }
 
 impl Display{
@@ -94,9 +166,18 @@ impl Display{
             repaint:true,
             hint:false,
             last_area:[0,0],
+            last_scale_x100:0,
             lang:false,
             dirty_labels:true,
+            submitted:None,
+            presented:None,
+            presented_frames: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn generation_for_test(&self) -> u64 {
+        self.generation
     }
 
     pub(crate) fn wants_high_refresh_tick(&self) -> bool {
@@ -105,6 +186,113 @@ impl Display{
                 && t.display_max_hz >= 90.0
                 && t.interp_factor >= 2
         })
+    }
+
+    pub(crate) fn perf_info(&self, rt: &Runtime, en: bool) -> DisplayPerfInfo {
+        let [pw, ph, dw, dh, _, _, _, _] = self.params;
+        let [w, h] = if pw > 0 && ph > 0 {
+            [pw, ph]
+        } else if let Some((_, lw, lh)) = &self.last {
+            [*lw, *lh]
+        } else {
+            [0, 0]
+        };
+        let scale_label = if w > 0 {
+            let key = game_key(rt);
+            let opts = rt.display_profiles.effective(&key, &rt.platform);
+            retrobox_emulator::libretro::internal_resolution_capability(&rt.platform).and_then(
+                |cap| {
+                    let idx = opts.internal.saturating_sub(1) as usize % cap.labels.len();
+                    (opts.internal > 1).then(|| cap.labels[idx].to_owned())
+                },
+            )
+        } else {
+            None
+        };
+        let render_res = if w == 0 || h == 0 {
+            "--".to_owned()
+        } else if let Some(scale) = scale_label {
+            format!("{w}×{h} ({scale})")
+        } else {
+            format!("{w}×{h}")
+        };
+        let [bw, bh] = self
+            .processed
+            .as_ref()
+            .map(|(_, dst, _)| *dst)
+            .unwrap_or([dw, dh]);
+        let (sr_badge, sr_active, fg_active, interp_factor, display_max_hz, used_gpu, thermal_throttled) =
+            if let Some(t) = &self.telemetry {
+                let (sr_badge, sr_active) = match t.active_sr_backend {
+                    "apple.metalfx" => ("MetalFX".to_owned(), true),
+                    "apple.metal_pixel_art" => ("Metal Pixel".to_owned(), true),
+                    "apple.metal_easu" => ("Metal EASU".to_owned(), true),
+                    "portable.wgpu" => ("wgpu SR".to_owned(), true),
+                    "portable.cpu" => ("CPU SR".to_owned(), true),
+                    _ => (if en { "Native" } else { "原生缩放" }.to_owned(), false),
+                };
+                let fg_active =
+                    t.effective_fg != FrameGenMode::Off && t.interp_factor >= 2;
+                (
+                    sr_badge,
+                    sr_active,
+                    fg_active,
+                    t.interp_factor.max(1),
+                    t.display_max_hz.max(60.0),
+                    t.used_gpu,
+                    t.thermal_tier != EnhanceTier::Full,
+                )
+            } else {
+                (
+                    if en { "Native" } else { "原生缩放" }.to_owned(),
+                    false,
+                    false,
+                    1,
+                    60.0,
+                    false,
+                    false,
+                )
+            };
+        let upscale_res = if w == 0 || h == 0 {
+            "--".to_owned()
+        } else if sr_active && bw > 0 && bh > 0 {
+            format!("{bw}×{bh}")
+        } else if dw > 0 && dh > 0 {
+            format!("{dw}×{dh}")
+        } else if bw > 0 && bh > 0 {
+            format!("{bw}×{bh}")
+        } else {
+            format!("{w}×{h}")
+        };
+        let renderer_badge = if w == 0 {
+            String::new()
+        } else {
+            match rt.hw_backend() {
+                retrobox_emulator::runtime::core_process::HW_BACKEND_GL => "OpenGL".to_owned(),
+                retrobox_emulator::runtime::core_process::HW_BACKEND_VULKAN => "Vulkan".to_owned(),
+                _ if used_gpu => {
+                    if cfg!(target_os = "macos") {
+                        "Metal".to_owned()
+                    } else {
+                        "GPU".to_owned()
+                    }
+                }
+                _ if en => "SW".to_owned(),
+                _ => "软件".to_owned(),
+            }
+        };
+        DisplayPerfInfo {
+            presented_frames: self.presented_frames,
+            render_res,
+            upscale_res,
+            sr_badge,
+            sr_active,
+            fg_active,
+            interp_factor,
+            display_max_hz,
+            renderer_badge,
+            thermal_throttled,
+        }
     }
     fn platform<'a>(&'a self,rt:&'a Runtime)->&'a str{
         if self.scope.starts_with("game/"){&rt.platform}else{&self.scope}
@@ -193,7 +381,7 @@ impl Display{
                 o.adjust(row,d,internal_count);
                 self.draft.entries.insert(self.scope.clone(),o);
                 if row == 8 && p != "psp" {
-                    let _ = retrobox_emulator::libretro::set_internal_resolution(&p, o.internal);
+                    let _ = rt.set_internal_resolution(&p, o.internal);
                 }
             }
             _=>{}
@@ -210,11 +398,42 @@ impl Display{
     }
 
     /// 把一帧（原始缓冲或处理结果）发布到界面：图像 + 目标尺寸 + 采样模式。
-    fn show(&self,ui:&AppWindow,rgba:&[u8],bw:u32,bh:u32,dw:u32,dh:u32,linear:bool){
-        ui.set_game_frame(image_from_rgba(bw,bh,rgba));
+    /// 若与当前界面已呈现实例完全相同且 Slint 仍持有有效图像，跳过重复纹理上传。
+    fn show(
+        &mut self,
+        ui: &AppWindow,
+        rgba: &Arc<Vec<u8>>,
+        bw: u32,
+        bh: u32,
+        dw: u32,
+        dh: u32,
+        linear: bool,
+    ) {
+        if ui.get_game_frame().size().width > 0
+            && self.presented.as_ref().is_some_and(|p| {
+                Arc::ptr_eq(&p.rgba, rgba)
+                    && p.bw == bw
+                    && p.bh == bh
+                    && p.dw == dw
+                    && p.dh == dh
+                    && p.linear == linear
+            })
+        {
+            return;
+        }
+        ui.set_game_frame(image_from_rgba(bw, bh, rgba));
         ui.set_display_w(dw as f32);
         ui.set_display_h(dh as f32);
         ui.set_gfx_nearest(!linear);
+        self.presented = Some(PresentedState {
+            rgba: Arc::clone(rgba),
+            bw,
+            bh,
+            dw,
+            dh,
+            linear,
+        });
+        self.presented_frames = self.presented_frames.saturating_add(1);
     }
 
     // 已出队的工作也可能仍在 GPU 上运行。抬高代号下限，拒绝迟到结果。
@@ -225,6 +444,8 @@ impl Display{
         self.paced_queue.clear();
         self.telemetry = None;
         self.fallback = false;
+        self.submitted = None;
+        self.presented = None;
     }
 
     fn accept_output(&mut self, out: EnhanceOutput) {
@@ -265,13 +486,40 @@ impl Display{
         let visible_h = h.saturating_sub(2*o.crop).max(1) as f32;
         self.hint = o.zoom >= 2 && dst[1] as f32 / visible_h < (o.zoom - 1) as f32 - 0.001;
         self.params = [w,h,dst[0],dst[1],o.effect,o.strength,o.linear as u32,o.crop];
-        let surface = if rt.platform == "psp" && rt.has_game() {
-            psp_surface([w,h], dst, ui.window().scale_factor())
-        } else { dst };
+        let bypass_enhance = ui.get_gfx_original();
+        let surface = render_surface(
+            [w, h],
+            dst,
+            ui.window().scale_factor(),
+            o.enhance.super_res,
+            o.effect,
+            bypass_enhance,
+        );
+        let sig = RenderJobSignature {
+            w,
+            h,
+            surface,
+            params: self.params,
+            enhance: o.enhance,
+            bypass_enhance,
+            scope_game: self.current.clone(),
+        };
+        if o.enhance.frame_gen == FrameGenMode::Off
+            && (self.processed.is_some() || self.generation > self.applied)
+            && self.submitted.as_ref().is_some_and(|prev| {
+                prev.sig == sig
+                    && (Arc::ptr_eq(&prev.data, &data)
+                        || (data.len() <= EXACT_DEDUP_MAX_BYTES
+                            && prev.data.as_slice() == data.as_slice()))
+            })
+        {
+            return;
+        }
         if o.effect==0 && o.crop==0 && surface==[w,h] && o.enhance.frame_gen == FrameGenMode::Off {
             // 无滤镜基线：跳过处理线程，源帧直接交由 Slint 缩放
             self.invalidate_output();
-            self.processed = Some((data,[w,h],o.linear));
+            self.processed = Some((Arc::clone(&data),[w,h],o.linear));
+            self.submitted = Some(SubmittedState { data, sig });
             self.repaint = true;
             return;
         }
@@ -291,17 +539,19 @@ impl Display{
             aux_motion_vectors: None,
         });
         let job = EnhanceJob {
-            data,
+            data: Arc::clone(&data),
             meta,
             params,
             enhance: o.enhance,
-            bypass_enhance: ui.get_gfx_original(),
+            bypass_enhance,
             generation: self.generation,
         };
         if self.tx.try_send(job).is_err() {
             // 处理线程忙：保留 dirty，下一帧重发（过载丢帧，符合计划 §4.1.4）
             self.dirty = true;
             self.generation -= 1;
+        } else {
+            self.submitted = Some(SubmittedState { data, sig });
         }
     }
 
@@ -323,9 +573,12 @@ impl Display{
             if en {" · CPU fallback approximates CRT/LCD"} else {" · CPU 回退近似 CRT/LCD"}
         } else { "" };
         let backend = if rt.platform == "psp" && rt.has_game() && self.current == game_key(rt) {
-            if retrobox_emulator::libretro::hw_render_is_gl() { "OpenGL · " }
-            else if retrobox_emulator::libretro::hw_render_requested() { "Vulkan · " }
-            else if en { "Software (1×) · " } else { "软件 (1×) · " }
+            match rt.hw_backend() {
+                retrobox_emulator::runtime::core_process::HW_BACKEND_GL => "OpenGL · ",
+                retrobox_emulator::runtime::core_process::HW_BACKEND_VULKAN => "Vulkan · ",
+                _ if en => "Software (1×) · ",
+                _ => "软件 (1×) · ",
+            }
         } else { "" };
         let enh_badge = if let Some(t) = &self.telemetry {
             let sr = match t.active_sr_backend {
@@ -382,7 +635,18 @@ impl Display{
                 self.current = key;
                 self.invalidate_output();
             }
-            self.last = Some((Arc::new(rgba),w,h));
+            let frame_unchanged = self.last.as_ref().is_some_and(|(prev, pw, ph)| {
+                *pw == w
+                    && *ph == h
+                    && prev.len() <= EXACT_DEDUP_MAX_BYTES
+                    && prev.as_slice() == rgba.as_slice()
+            });
+            if !frame_unchanged {
+                self.last = Some((Arc::new(rgba),w,h));
+                if ui.get_gfx_original() {
+                    self.repaint = true;
+                }
+            }
             self.last_meta = rt.pending_frame_meta.take();
             self.dirty = true;
         }
@@ -394,6 +658,11 @@ impl Display{
         let area = [(ui.get_canvas_w().max(1.)) as u32,(ui.get_canvas_h().max(1.)) as u32];
         if area != self.last_area {
             self.last_area = area;
+            self.dirty = true;
+        }
+        let scale_x100 = (ui.window().scale_factor().max(1.0) * 100.0).round() as u32;
+        if scale_x100 != self.last_scale_x100 {
+            self.last_scale_x100 = scale_x100;
             self.dirty = true;
         }
         // 自愈守卫：显示尺寸必须始终等于 (画布, 选项, 源尺寸, 核心宽高比) 的
@@ -428,27 +697,30 @@ impl Display{
             self.processed = Some((rgba, dst, linear));
             self.repaint = true;
         }
+        let want_original = ui.get_gfx_original();
+        if want_original != self.shown_original {
+            self.shown_original = want_original;
+            self.repaint = true;
+            if !want_original && self.submitted.as_ref().is_some_and(|s| s.sig.bypass_enhance) {
+                self.dirty = true;
+            }
+        }
         if self.dirty { self.dirty = false; self.send(ui,rt); }
         if ui.get_gfx_open() && self.dirty_labels {
             self.dirty_labels = false;
             self.labels(ui,rt);
         }
         self.refresh_info(ui,rt);
-        let want_original = ui.get_gfx_original();
-        if want_original != self.shown_original {
-            self.shown_original = want_original;
-            self.repaint = true;
-        }
         if self.repaint {
             self.repaint = false;
             if want_original {
                 // 按住 X 查看原图：源缓冲按同一目标矩形显示
-                if let Some((data,w,h)) = &self.last {
+                if let Some((data,w,h)) = self.last.clone() {
                     let [_,_,dw,dh,_,_,linear,_] = self.params;
-                    self.show(ui,data,*w,*h,dw,dh,linear != 0);
+                    self.show(ui,&data,w,h,dw,dh,linear != 0);
                 }
-            } else if let Some((pixels,dst,linear)) = &self.processed {
-                self.show(ui,pixels,dst[0],dst[1],self.params[2],self.params[3],*linear);
+            } else if let Some((pixels,dst,linear)) = self.processed.clone() {
+                self.show(ui,&pixels,dst[0],dst[1],self.params[2],self.params[3],linear);
             }
         }
     }
@@ -490,7 +762,7 @@ impl Display{
         self.draft = self.profiles.clone();
         if rt.has_game() && rt.platform != "psp" {
             let committed = self.profiles.effective(&game_key(rt), &rt.platform);
-            let _ = retrobox_emulator::libretro::set_internal_resolution(&rt.platform, committed.internal);
+            let _ = rt.set_internal_resolution(&rt.platform, committed.internal);
         }
         ui.set_gfx_open(false);
         ui.set_gfx_original(false);
@@ -504,7 +776,7 @@ impl Display{
         rt.display_profiles = Arc::new(self.profiles.clone());
         if rt.has_game() && rt.platform != "psp" {
             let committed = self.profiles.effective(&game_key(rt), &rt.platform);
-            let _ = retrobox_emulator::libretro::set_internal_resolution(&rt.platform, committed.internal);
+            let _ = rt.set_internal_resolution(&rt.platform, committed.internal);
         }
         let (profiles, path) = (self.profiles.clone(), self.path.clone());
         if let Some(io) = &self.io {
@@ -618,24 +890,27 @@ pub fn bind(ui:&AppWindow,io:&UiIo,runtime:Rc<RefCell<Runtime>>,path:PathBuf)->R
     display.draft = display.profiles.clone();
     let display = Rc::new(RefCell::new(display));
     let ui_handle = ui.as_weak();
-    ui.on_graphics({
-        let (display,rt) = (display.clone(),runtime.clone());
-        move |row,d| {
-            let Some(ui) = ui_handle.upgrade() else { return };
-            let mut gfx = display.borrow_mut();
-            match row {
-                11 => gfx.apply(&ui,&mut rt.borrow_mut()),
-                12 => gfx.cancel(&ui,&rt.borrow()),
-                10 => {
-                    // 首次打开且尚无画面时用内置测试卡预览（不读 ROM、不联网）
-                    if gfx.last.is_none() { gfx.last = Some(gfx.sample.clone()); }
-                    gfx.edit(&ui,&rt.borrow(),row,d);
+        ui.on_graphics({
+            let (display, rt, io) = (display.clone(), runtime.clone(), io.clone());
+            move |row, d| {
+                let Some(ui) = ui_handle.upgrade() else { return };
+                let mut gfx = display.borrow_mut();
+                match row {
+                    11 => gfx.apply(&ui, &mut rt.borrow_mut()),
+                    12 => gfx.cancel(&ui, &rt.borrow()),
+                    10 => {
+                        // 首次打开且尚无画面时用内置测试卡预览（不读 ROM、不联网）
+                        if gfx.last.is_none() { gfx.last = Some(gfx.sample.clone()); }
+                        gfx.edit(&ui, &rt.borrow(), row, d);
+                    }
+                    _ => {
+                        let _ = &io;
+                        gfx.edit(&ui, &rt.borrow(), row, d);
+                    }
                 }
-                _ => gfx.edit(&ui,&rt.borrow(),row,d),
+                gfx.repaint = true;
             }
-            gfx.repaint = true;
-        }
-    });
+        });
     display
 }
 
@@ -660,10 +935,23 @@ pub(crate) fn job_for_test(data:Arc<Vec<u8>>,params:[u32;8])->EnhanceJob{
 #[test]
 fn psp_retina_keeps_native_detail_without_upscaling() {
     let logical = [1280,720];
-    assert_eq!(psp_surface([3840,2160], logical, 2.), [2560,1440]);
-    assert_eq!(psp_surface([1920,1080], logical, 2.), [1920,1080]);
-    assert_eq!(psp_surface([480,270], logical, 2.), logical);
-    assert_eq!(psp_surface([3840,2160], logical, 1.), logical);
+    assert_eq!(render_surface([3840,2160], logical, 2., SuperResMode::Off, 0, false), [2560,1440]);
+    assert_eq!(render_surface([1920,1080], logical, 2., SuperResMode::Off, 0, false), [1920,1080]);
+    assert_eq!(render_surface([480,270], logical, 2., SuperResMode::Off, 0, false), logical);
+    assert_eq!(render_surface([3840,2160], logical, 1., SuperResMode::Off, 0, false), logical);
+}
+
+#[test]
+fn hidpi_surface_scales_super_res_and_caps_5k() {
+    assert_eq!(render_surface([256, 224], [940, 720], 2.0, SuperResMode::Auto, 0, false), [1880, 1440]);
+    assert_eq!(render_surface([256, 224], [1280, 720], 2.0, SuperResMode::PixelArt, 0, false), [2560, 1440]);
+    // 5K 窗口上限：不再膨胀至 5120×2880
+    assert_eq!(render_surface([256, 224], [2560, 1440], 2.0, SuperResMode::Auto, 0, false), [2560, 1440]);
+    // 原图对比或无增强无滤镜的低分辨率内容保持逻辑尺寸
+    assert_eq!(render_surface([256, 224], [940, 720], 2.0, SuperResMode::Auto, 2, true), [940, 720]);
+    assert_eq!(render_surface([256, 224], [940, 720], 2.0, SuperResMode::Off, 0, false), [940, 720]);
+    // 高清 3D（如 N64 4× / GC 3×）走增强/原生混合时同样保留物理 Retina 细节
+    assert_eq!(render_surface([1280, 960], [960, 720], 2.0, SuperResMode::Off, 0, false), [1280, 960]);
 }
 
 #[test]
