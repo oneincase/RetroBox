@@ -1,5 +1,19 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 Windows 本机 CrossOver 实机验证与编译/兼容修复（2026-12-24）
+
+- **Windows 全量交叉编译修复（[`core_process_win.rs`](../crates/retrobox-emulator/src/core_process_win.rs) / [`retrobox-app/Cargo.toml`](../crates/retrobox-app/Cargo.toml) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`macos_shell.rs`](../crates/retrobox-app/src/macos_shell.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`ui_tests.rs`](../crates/retrobox-app/src/ui_tests.rs)）**：
+  - 使用 `cargo xwin build --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`（搭配 LLVM `clang-cl` / `llvm-mt` / `llvm-rc` 与 `rust-lld`，`RUSTFLAGS="-D warnings"`）实测全量 `x86_64` MSVC 编译与链接，修复此前仅按分 crate `check` 未覆盖的 Windows 编译/告警问题：移除 `core_process_win.rs` 未使用且需 nightly 的 `ChildExt` 导入；在 `retrobox-app` 启用 `Win32_System_Threading` 并为 `bindings.rs::process_cpu_seconds` 补齐 Win32 `GetProcessTimes` 实现（替换 `libc::getrusage`）；补全非 macOS 分支 `minimize_window` 的 `slint::ComponentHandle` 导入与 `ui_tests.rs` / `ui_io.rs` 在 Windows 下的 `-D warnings` 洁净编译。
+- **CrossOver 实机测试发现并修复两项 Windows 运行期缺陷（[`catalog.rs`](../crates/retrobox-library/src/catalog.rs) / [`gl_frontend/windows.rs`](../crates/retrobox-video/src/gl_frontend/windows.rs) / [`gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs) / [`main.rs`](../crates/retrobox-app/src/main.rs)）**：
+  - **BIOS 目录分隔符兼容**：CrossOver 运行 `retrobox_library` 时捕获 `is_bios_file` 仅按 `std::path::MAIN_SEPARATOR`（`\`）切分父目录导致斜杠路径未识别的问题；现统一按 `['/', '\\']` 切分，覆盖 Windows 原生反斜杠与混合路径（同步增补 `#[cfg(windows)]` 反斜杠用例）。
+  - **Slint GUI WGL 失败自动回退**：CrossOver 实机拉起 `retrobox.exe` 时，Slint 默认 `winit-femtovg` 先通过仅查 legacy WGL 的 `glprobe`，却在事件循环 `resumed()` 请求 `glutin` OpenGL 3.3 Core 时因 Wine macOS 驱动 `WGL_ARB_create_context` 返回 `[2095] OS Error 8341`（`ERROR_INVALID_VERSION_ARB`）直接退出；现于 [`gl_frontend/windows.rs`](../crates/retrobox-video/src/gl_frontend/windows.rs) 新增不回退 legacy 的严格探测 `probe_modern_wgl_context`，并在 [`main.rs`](../crates/retrobox-app/src/main.rs) `configure_platform_ui_backend`（未设置 `SLINT_BACKEND` 时）按 `3.3 Core → 4.1 Core → Slint software` 顺序预选渲染器，兼顾常规 Windows 硬件加速与 CrossOver / VM / RDP 稳定启动。
+- **验证**：
+  - `RUSTFLAGS="-D warnings" cargo xwin build --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：全量 MSVC 二进制零警告通过。
+  - 本机 CrossOver `26.3.0`（`steam` bottle / `Microsoft Windows 10.0.19045` + `msync`）：
+    - 全部 20 个 Windows 测试二进制逐一运行通过：**187 通过 / 0 失败 / 34 忽略**（含 `retrobox_library` 26/26、`retrobox_video` 36/36、`retrobox_emulator` `windows_pipe_shm_and_nonblocking_shutdown_roundtrip`、33/33 `retrobox` 二进制单测及 `updater` 与非 macOS 标题栏用例）；
+    - `retrobox.exe --export-icon-png` 正常生成 182K 图标 PNG；`retrobox.exe` 无环境变量覆盖直接启动 GUI 在 CrossOver 下稳定进入 `Slint software` 渲染回退、Vulkan 物理设备探测（`VK_KHR_win32_surface`）、`freebios` 播种与事件循环（存活 > 4s 无崩退）。
+  - macOS 回归验证：`python3 prototype/scripts/check-docs.py`（23 份 Markdown 0 断链）、`CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`（0 警告 0 错误）及 `CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh`：**190 通过 / 0 失败 / 38 忽略**，`RetroBox.app` 打包与 `Info.plist` 校验通过。
+
 ## v0.2 M2.6 桌面外壳、Manifest、JRE/CJK 收口、三端打包脚本与 GitHub Actions CI（2026-12-24）
 
 - **Windows / Linux 非 macOS 无边框窗口控制与平滑拖曳（[`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`icon.slint`](../crates/retrobox-ui/ui/components/icon.slint) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`about_overlay.slint`](../crates/retrobox-ui/ui/pages/about_overlay.slint)）**：

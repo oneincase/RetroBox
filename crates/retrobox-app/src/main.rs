@@ -43,6 +43,32 @@ fn choose_rom() -> Option<PathBuf> {
         .pick_file()
 }
 
+/// Windows 未显式设置 `SLINT_BACKEND` 时先探测 `WGL_ARB_create_context`：
+/// 默认 3.3 Core 可用则沿用硬件 `femtovg`；若仅支持 4.1 Core 则显式请求 4.1；
+/// 若均不可用（如 CrossOver/Wine macOS 驱动或虚拟机/RDP 基础显卡）则回退 `software` 渲染器，
+/// 避免延迟到事件循环 `resumed()` 阶段才因 `Cannot create OpenGL context` 失败退出。
+fn configure_platform_ui_backend() {
+    #[cfg(target_os = "windows")]
+    {
+        if env::var_os("SLINT_BACKEND").is_some() {
+            return;
+        }
+        if retrobox_video::gl_frontend::probe_modern_wgl_context(true, 3, 3) {
+            return;
+        }
+        let selector = if retrobox_video::gl_frontend::probe_modern_wgl_context(true, 4, 1) {
+            eprintln!("[ui] WGL OpenGL 3.3 Core 不可用，改用 OpenGL 4.1 Core");
+            slint::BackendSelector::new().require_opengl_with_version(4, 1)
+        } else {
+            eprintln!("[ui] 现代 WGL OpenGL 上下文不可用，回退到 Slint software 渲染器");
+            slint::BackendSelector::new().renderer_name("software".to_owned())
+        };
+        if let Err(err) = selector.select() {
+            eprintln!("[ui] 切换 Slint 回退渲染器失败：{err}");
+        }
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(runtime::core_process::FLAG)) {
         let code = match runtime::core_process::worker() {
@@ -65,6 +91,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         return Ok(());
     }
+    configure_platform_ui_backend();
     let ui = AppWindow::new()?;
     macos_shell::apply_dock_icon();
     // 阶段 1：启动时探测 Vulkan loader / instance / 物理设备并写诊断日志。

@@ -8,7 +8,7 @@
 
 use std::{
     io::{self, Read, Write},
-    os::windows::{io::AsRawHandle, process::ChildExt},
+    os::windows::io::AsRawHandle,
     pin::Pin,
     process::Child,
     sync::{

@@ -14,6 +14,8 @@ use macos as backend;
 mod windows;
 #[cfg(target_os = "windows")]
 use windows as backend;
+#[cfg(target_os = "windows")]
+pub use windows::probe_modern_wgl_context;
 
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux;
@@ -531,5 +533,14 @@ mod tests {
                 assert!(!err.is_empty());
             }
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_modern_wgl_probe_returns_cleanly_without_leaking_current_context() {
+        let before = backend::current_address();
+        let _supported_33 = probe_modern_wgl_context(true, 3, 3);
+        let _supported_41 = probe_modern_wgl_context(true, 4, 1);
+        assert_eq!(backend::current_address(), before);
     }
 }

@@ -244,8 +244,9 @@ fn refresh_backups_into_ui(ui: &AppWindow, engine: &Arc<Mutex<Engine>>) {
     });
 }
 
-/// 进程累计 CPU 时间（秒）——性能监控浮层用 `getrusage(RUSAGE_SELF)`。
+/// 进程累计 CPU 时间（秒）——Unix 用 `getrusage(RUSAGE_SELF)`，Windows 用 `GetProcessTimes`。
 fn process_cpu_seconds() -> f64 {
+    #[cfg(unix)]
     unsafe {
         let mut usage: libc::rusage = std::mem::zeroed();
         if libc::getrusage(libc::RUSAGE_SELF, &mut usage) == 0 {
@@ -256,6 +257,34 @@ fn process_cpu_seconds() -> f64 {
         } else {
             0.0
         }
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let mut create = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        if GetProcessTimes(
+            GetCurrentProcess(),
+            &mut create,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        ) != 0
+        {
+            let k = ((kernel.dwHighDateTime as u64) << 32) | (kernel.dwLowDateTime as u64);
+            let u = ((user.dwHighDateTime as u64) << 32) | (user.dwLowDateTime as u64);
+            // FILETIME 为 100ns ticks -> 秒。
+            (k.saturating_add(u)) as f64 / 1e7
+        } else {
+            0.0
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        0.0
     }
 }
 

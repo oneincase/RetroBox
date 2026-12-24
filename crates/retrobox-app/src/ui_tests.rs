@@ -2,7 +2,6 @@ use super::*;
 use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
 use retrobox_app::app_context::load_platform_core;
 use slint::platform::{Key, WindowEvent};
-use retrobox_sync::sync::LocalFolderProvider;
 
 fn window() -> AppWindow {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
@@ -436,7 +435,7 @@ fn nds_save_exit_switch_and_resume() {
     ui.set_current_page("library".into());
     ui.show().unwrap();
     let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
-    let provider = LocalFolderProvider::new(&root).unwrap();
+    let provider = retrobox_sync::sync::LocalFolderProvider::new(&root).unwrap();
     let session = ui_io::Session {
         io: ui_io::UiIo::new(&ui, rt.clone()),
         engine: Arc::new(Mutex::new(Engine::new(Box::new(provider)))),

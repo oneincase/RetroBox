@@ -93,6 +93,33 @@ pub(super) fn create_context(
     version_major: u32,
     version_minor: u32,
 ) -> Result<ContextStorage, String> {
+    create_context_with_options(core_profile, version_major, version_minor, true)
+}
+
+/// 严格探测 WGL `wglCreateContextAttribsARB` 是否能创建指定版本与 Profile 的现代上下文（不回退 legacy WGL）。
+///
+/// 用于 Windows GUI 启动前检查 `glutin`/`femtovg` 所需的现代 WGL 上下文是否受驱动支持
+/// （例如 CrossOver/Wine macOS 驱动、远程桌面 RDP 或基础虚拟显卡）。
+pub fn probe_modern_wgl_context(
+    core_profile: bool,
+    version_major: u32,
+    version_minor: u32,
+) -> bool {
+    match create_context_with_options(core_profile, version_major, version_minor, false) {
+        Ok(storage) => {
+            teardown_context(storage, capture_current());
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn create_context_with_options(
+    core_profile: bool,
+    version_major: u32,
+    version_minor: u32,
+    allow_legacy_fallback: bool,
+) -> Result<ContextStorage, String> {
     let class_name = ensure_dummy_window_class();
     let title: Vec<u16> = "RetroBoxGL\0".encode_utf16().collect();
     let hwnd = unsafe {
@@ -161,6 +188,7 @@ pub(super) fn create_context(
     }
 
     let mut final_ctx = legacy;
+    let mut modern_ok = false;
     let arb_raw = unsafe { wglGetProcAddress(c"wglCreateContextAttribsARB".as_ptr().cast()) };
     if let Some(proc_fn) = arb_raw.map(|f| f as *const c_void).filter(|p| wgl_proc_valid(*p)) {
         let create_attribs: WglCreateContextAttribsArbFn =
@@ -196,10 +224,21 @@ pub(super) fn create_context(
                 let _ = wglDeleteContext(legacy);
             }
             final_ctx = modern;
+            modern_ok = true;
         }
     }
 
     restore_current(prev);
+    if !allow_legacy_fallback && !modern_ok {
+        unsafe {
+            let _ = wglDeleteContext(final_ctx);
+            let _ = ReleaseDC(hwnd, hdc);
+            let _ = DestroyWindow(hwnd);
+        }
+        return Err(format!(
+            "WGL_ARB_create_context 不支持 OpenGL {version_major}.{version_minor}"
+        ));
+    }
     Ok(ContextStorage {
         hwnd,
         hdc,

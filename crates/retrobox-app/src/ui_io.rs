@@ -188,6 +188,7 @@ fn resolve_launch_display_options(
 
 impl Session {
     #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn remote_frame(&self, rt: &mut Runtime) {
         rt.ensure_sim();
         if let Ok(Some(image)) = rt.tick_raw() {

@@ -57,6 +57,7 @@ pub(crate) fn minimize_window(ui: &AppWindow) {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        use slint::ComponentHandle;
         ui.window().set_minimized(true);
     }
 }

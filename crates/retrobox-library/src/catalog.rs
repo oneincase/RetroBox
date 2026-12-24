@@ -657,9 +657,9 @@ pub fn is_bios_file(path: &Path) -> bool {
     if lower == "syscard3" || lower == "syscard2" || lower == "syscard1" || lower == "syscard" {
         return true;
     }
-    // 位于 bios 目录下（任何层级名为 bios 的目录）
+    // 位于 bios 目录下（任何层级名为 bios 的目录；Windows 路径可能混用 `/` 与 `\`）
     path.parent().map(|p| p.to_string_lossy().to_ascii_lowercase()).is_some_and(|p| {
-        p.split(std::path::MAIN_SEPARATOR).any(|seg| seg == "bios")
+        p.split(['/', '\\']).any(|seg| seg == "bios")
     })
 }
 
@@ -772,6 +772,8 @@ mod tests {
         assert!(is_bios_file(Path::new("/x/[BIOS]Super CD-ROM System (CN) (3.0_v2).pce")));
         assert!(is_bios_file(Path::new("/x/syscard3.pce")));
         assert!(is_bios_file(Path::new("/x/bios/scph5500.bin")));
+        #[cfg(windows)]
+        assert!(is_bios_file(Path::new(r"C:\x\BIOS\scph5500.bin")));
         assert!(!is_bios_file(Path::new("/x/Ys IV The Dawn of Ys CN.cue")));
     }
 
