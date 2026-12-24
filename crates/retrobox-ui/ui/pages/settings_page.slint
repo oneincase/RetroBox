@@ -112,8 +112,13 @@ export component SettingsPage inherits Rectangle {
     in property <bool> rumble-enabled: true;
     in property <bool> touch-controls: false;
     in property <int> touch-opacity: 75;
+    in property <string> input-platform: "all";
+    in property <string> input-platform-label: "";
+    in property <bool> input-platform-customized: false;
     in property <[KeyBindingItem]> key-bindings: [];
+    in property <[KeyBindingItem]> pad-bindings: [];
     in property <string> capturing-action: "";
+    in-out property <string> capturing-target: "";
 
     in-out property <int> pairing-focus-request: -1;
     in-out property <length> firmware-scroll-y: 0px;
@@ -155,9 +160,13 @@ export component SettingsPage inherits Rectangle {
     callback toggle-rumble();
     callback toggle-touch-controls();
     callback step-touch-opacity(int);
+    callback cycle-input-platform(int);
+    callback select-input-platform(string);
     callback reset-key-bindings();
     callback start-key-capture(string);
+    callback start-pad-capture(string);
     callback capture-key(string);
+    callback capture-pad-button(string);
     callback settings-activate(int);
     callback focus-home();
 
@@ -200,8 +209,9 @@ export component SettingsPage inherits Rectangle {
                 { label: UiText.tx(is-english, "BIOS & Firmware", "BIOS 与固件"), icon: "chip" },
                 { label: UiText.tx(is-english, "Controller & Keys", "手柄与按键"), icon: "pad" },
                 { label: UiText.tx(is-english, "Display & Shaders", "画面与着色器"), icon: "shader" },
+                { label: UiText.tx(is-english, "About & Project", "关于与说明"), icon: "info" },
             ] : Rectangle {
-                height: min(56px, (win-height - 204px) / 7); border-radius: 13px;
+                height: min(52px, (win-height - 216px) / 8); border-radius: 13px;
                 background: settings-category == i ? #E6F0FA : Theme.glass;
                 border-width: ui-zone == 1 && ui-index == i ? 2px : 1px;
                 border-color: (ui-zone == 1 && ui-index == i) || settings-category == i ? white : #FFFFFF33;
@@ -361,7 +371,7 @@ export component SettingsPage inherits Rectangle {
                             label: UiText.tx(is-english, "Online cover metadata", "在线封面与元数据");
                             detail: cover-mode == "custom" ? UiText.tx(is-english, "Custom metadata service URL", "使用自定义元数据服务")
                                 : cover-mode == "off" ? UiText.tx(is-english, "Offline only (local sidecar & embedded covers)", "仅离线（同目录封面与内嵌图标）")
-                                : UiText.tx(is-english, "Auto (No-Intro DAT + MAME XML + libretro-thumbnails)", "自动模式（No-Intro + MAME + libretro 缩略图）");
+                                : UiText.tx(is-english, "Auto (24 platforms: No-Intro / Redump / MAME + libretro-thumbnails)", "自动模式（24 平台 No-Intro / Redump / MAME + libretro 缩略图）");
                             status-text: cover-mode == "auto" ? UiText.tx(is-english, "Auto", "自动") : cover-mode == "custom" ? UiText.tx(is-english, "Custom", "自定义") : UiText.tx(is-english, "Off", "关闭");
                             status-color: cover-mode == "off" ? Theme.text-tertiary : Theme.status-info;
                             action-label: UiText.tx(is-english, "Switch", "切换");
@@ -738,8 +748,13 @@ export component SettingsPage inherits Rectangle {
                     rumble-enabled: root.rumble-enabled;
                     touch-controls: root.touch-controls;
                     touch-opacity: root.touch-opacity;
+                    input-platform: root.input-platform;
+                    input-platform-label: root.input-platform-label;
+                    input-platform-customized: root.input-platform-customized;
                     key-bindings: root.key-bindings;
+                    pad-bindings: root.pad-bindings;
                     capturing-action: root.capturing-action;
+                    capturing-target <=> root.capturing-target;
                     ui-zone: root.ui-zone;
                     ui-index: root.ui-index;
                     cycle-prompt-style(d) => { root.cycle-prompt-style(d); }
@@ -747,9 +762,13 @@ export component SettingsPage inherits Rectangle {
                     toggle-rumble => { root.toggle-rumble(); }
                     toggle-touch-controls => { root.toggle-touch-controls(); }
                     step-touch-opacity(d) => { root.step-touch-opacity(d); }
+                    cycle-input-platform(d) => { root.cycle-input-platform(d); }
+                    select-input-platform(p) => { root.select-input-platform(p); }
                     reset-key-bindings => { root.reset-key-bindings(); }
                     start-key-capture(a) => { root.start-key-capture(a); }
+                    start-pad-capture(a) => { root.start-pad-capture(a); }
                     capture-key(k) => { root.capture-key(k); }
+                    capture-pad-button(b) => { root.capture-pad-button(b); }
                     focus-item(idx) => { root.ui-zone = 2; root.ui-index = idx; }
                 }
             }
@@ -774,6 +793,99 @@ export component SettingsPage inherits Rectangle {
                         action-label: UiText.tx(is-english, "Reset", "全部重置");
                         focused: ui-zone == 2 && ui-index == 1;
                         clicked => { root.reset-all-display(); }
+                    }
+                }
+            }
+
+            // ── 7. 关于与项目说明（支持 Start / M 快捷直达） ──
+            if settings-category == 7 : SettingsCard {
+                width: parent.width; card-height: parent.height;
+                title: UiText.tx(is-english, "About & Project Info", "关于与项目说明");
+                Flickable {
+                    x: 20px; y: 66px; width: parent.width - 40px; height: parent.height - 80px;
+                    content-width: self.width; content-height: Math.max(self.height, 456px);
+                    content-y <=> root.cat-scroll-y;
+                    VerticalLayout {
+                        width: parent.width; spacing: 10px; alignment: start;
+
+                        Rectangle {
+                            height: 82px; border-radius: 12px;
+                            background: #0F1D32CC; border-width: 1px; border-color: Theme.border-subtle;
+                            Image {
+                                x: 14px; y: 15px; width: 52px; height: 52px;
+                                source: @image-url("../../assets/retrobox-icon.svg");
+                                image-fit: contain;
+                            }
+                            Text {
+                                x: 78px; y: 14px; width: parent.width - 96px;
+                                text: "RetroBox v" + root.app-version + " · GPL-3.0";
+                                color: Theme.text-primary; font-size: 18px; font-weight: 800; overflow: elide;
+                            }
+                            Text {
+                                x: 78px; y: 42px; width: parent.width - 96px;
+                                text: UiText.tx(is-english,
+                                    "Cross-platform retro emulator · Rust + Slint + wgpu + Vulkan/MetalFX + isolated Libretro workers",
+                                    "跨平台复古游戏模拟器 · Rust + Slint + wgpu + Vulkan/MetalFX + 独立 Libretro 核心隔离进程");
+                                color: Theme.text-secondary; font-size: Theme.font-small; overflow: elide;
+                            }
+                        }
+
+                        Rectangle {
+                            height: 154px; border-radius: 12px;
+                            background: #101C2E66; border-width: 1px; border-color: Theme.border-subtle;
+                            VerticalLayout {
+                                padding: 14px; spacing: 6px;
+                                Text {
+                                    text: UiText.tx(is-english, "Project Architecture & Supported Cores (26 Platforms)", "项目说明与 26 平台能力");
+                                    color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700;
+                                }
+                                Text {
+                                    wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-meta;
+                                    text: UiText.tx(is-english,
+                                        "Covers NES, SNES, GB/GBC, GBA, NDS, 3DS, Mega Drive, SMS, Game Gear, Sega CD, 32X, Saturn, Dreamcast, PCE, PC-FX, Arcade (FBNeo / MAME2003+), Atari 2600, WonderSwan, NGP, PS1, PS2, PSP, N64, GameCube, Flash (Ruffle) and J2ME (FreeJ2ME).",
+                                        "支持 26 个主流平台：NES/FDS、SNES、GB/GBC、GBA、NDS、3DS、MD、SMS、GG、Sega CD、32X、Saturn、Dreamcast、PCE、PC-FX、街机（FBNeo / MAME2003+）、Atari 2600、WS/WSC、NGP/NGPC、PS1、PS2、PSP、N64、GameCube、Flash（Ruffle）与 J2ME（FreeJ2ME）。");
+                                }
+                                Text {
+                                    wrap: word-wrap; color: Theme.text-tertiary; font-size: Theme.font-meta;
+                                    text: UiText.tx(is-english,
+                                        "Features: Auto online covers & No-Intro/Redump/MAME metadata for 24 libretro platforms, pause-frame cover capture, per-platform gamepad & keyboard mapping, CRT/LCD filters, SuperRes/FrameGen, LAN pairing and WebDAV encrypted sync.",
+                                        "主要特性：支持 24 平台在线封面与 DAT 元数据自动补全、游戏暂停截取当前画面设为封面、全局/单平台手柄与键盘映射、CRT/LCD 滤镜与超分/插帧、局域网配对及 WebDAV 端到端加密云同步。");
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 112px; border-radius: 12px;
+                            background: #101C2E66; border-width: 1px; border-color: Theme.border-subtle;
+                            VerticalLayout {
+                                padding: 14px; spacing: 6px;
+                                Text {
+                                    text: UiText.tx(is-english, "Quick Navigation Shortcuts", "快捷键与手柄直达说明");
+                                    color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700;
+                                }
+                                Text {
+                                    wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-meta;
+                                    text: UiText.tx(is-english,
+                                        "• In Settings: Press Start (gamepad) or M to jump straight here · Press Esc or B to return to the main page",
+                                        "• 在设置页内：按手柄 Start 或键盘 M 可快捷跳转到「关于与说明」；按 Esc 或手柄 B 可直接返回主页面");
+                                }
+                                Text {
+                                    wrap: word-wrap; color: Theme.text-tertiary; font-size: Theme.font-meta;
+                                    text: UiText.tx(is-english,
+                                        "• Non-commercial open-source attribution & third-party core licenses: platforms/THIRD_PARTY.md",
+                                        "• 非商业定位与第三方核心/组件开源许可详情请参阅仓库或应用资源目录中的 THIRD_PARTY.md");
+                                }
+                            }
+                        }
+
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Third-party cores & full license notices", "第三方核心与完整开源许可声明");
+                            detail: UiText.tx(is-english, "Open modal with GPL/MIT/Apache core attribution and build notices", "弹窗查看完整核心许可证清单与归属说明");
+                            action-label: UiText.tx(is-english, "Licenses", "查看许可");
+                            focused: ui-zone == 2 && ui-index == 0;
+                            accent: true;
+                            clicked => { root.open-about(); }
+                        }
                     }
                 }
             }

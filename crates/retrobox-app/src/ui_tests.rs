@@ -1922,3 +1922,164 @@ fn window_shell_helpers_clamp_work_area_and_strip_caption_bits() {
     assert_eq!(window_shell::motif_frameless_hints_payload(), [2, 0, 0, 0, 0]);
 }
 
+#[test]
+fn settings_esc_and_gamepad_b_return_to_main_page() {
+    let ui = window();
+    ui.set_before_settings("home".into());
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(1);
+    ui.set_ui_zone(2);
+    ui.set_ui_index(0);
+    settle();
+
+    // 1) 在右侧面板捕获键位时，先取消捕获而不退出设置页
+    ui.set_capturing_action("a".into());
+    ui.invoke_ui_action("back".into());
+    assert_eq!(ui.get_capturing_action(), "");
+    assert_eq!(ui.get_current_page(), "settings");
+
+    // 2) 手柄 B (back) 在设置页内直接返回主页面
+    ui.invoke_ui_action("back".into());
+    assert_eq!(ui.get_current_page(), "home");
+
+    // 3) 键盘 Esc 返回主页面（不论焦点在侧边栏还是详情栏）
+    ui.set_before_settings("library".into());
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(5);
+    ui.set_ui_zone(1);
+    ui.set_ui_index(5);
+    settle();
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Escape.into(),
+    });
+    settle();
+    assert_eq!(ui.get_current_page(), "library");
+}
+
+#[test]
+fn settings_about_tab_and_start_shortcut_jump_work() {
+    let ui = window();
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(0);
+    ui.set_ui_zone(2);
+    ui.set_ui_index(1);
+    settle();
+
+    // 1) 设置页按手柄 Start ("menu") 直接跳转到「关于与说明」分类 (7)，不弹出全局抽屉
+    ui.invoke_ui_action("menu".into());
+    settle();
+    assert!(!ui.get_drawer_open());
+    assert_eq!(ui.get_settings_category(), 7);
+    assert_eq!((ui.get_ui_zone(), ui.get_ui_index()), (1, 7));
+
+    // 2) 进入关于内容按确认可打开完整第三方许可弹窗，再按 back 关闭弹窗
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!((ui.get_ui_zone(), ui.get_ui_index()), (2, 0));
+    ui.invoke_ui_action("confirm".into());
+    assert!(ui.get_about_open());
+    ui.invoke_ui_action("back".into());
+    assert!(!ui.get_about_open());
+
+    // 3) 切换到其他分类后按键盘 M ("menu") 同样快捷跳转到分类 7
+    ui.set_settings_category(2);
+    ui.set_ui_zone(1);
+    ui.set_ui_index(2);
+    settle();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "m".into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: "m".into() });
+    settle();
+    assert_eq!(ui.get_settings_category(), 7);
+    assert_eq!((ui.get_ui_zone(), ui.get_ui_index()), (1, 7));
+}
+
+#[test]
+fn controller_mapper_supports_per_platform_gamepad_and_key_callbacks() {
+    let ui = window();
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(5);
+    ui.set_input_platform("all".into());
+    ui.set_input_platform_label("全局".into());
+    settle();
+
+    let cycled = Rc::new(RefCell::new(Vec::new()));
+    let selected = Rc::new(RefCell::new(Vec::new()));
+    let pad_started = Rc::new(RefCell::new(Vec::new()));
+    let pad_captured = Rc::new(RefCell::new(Vec::new()));
+    ui.on_cycle_input_platform({
+        let weak = ui.as_weak();
+        let cycled = cycled.clone();
+        move |d| {
+            cycled.borrow_mut().push(d);
+            let ui = weak.unwrap();
+            ui.set_input_platform("nes".into());
+            ui.set_input_platform_label("NES".into());
+            ui.set_input_platform_customized(true);
+        }
+    });
+    ui.on_select_input_platform({
+        let weak = ui.as_weak();
+        let selected = selected.clone();
+        move |id| {
+            selected.borrow_mut().push(id.to_string());
+            let ui = weak.unwrap();
+            ui.set_input_platform(id);
+            ui.set_input_platform_customized(false);
+        }
+    });
+    ui.on_start_pad_capture({
+        let weak = ui.as_weak();
+        let pad_started = pad_started.clone();
+        move |act| {
+            pad_started.borrow_mut().push(act.to_string());
+            let ui = weak.unwrap();
+            ui.set_capturing_target("pad".into());
+            ui.set_capturing_action(act);
+        }
+    });
+    ui.on_capture_pad_button({
+        let weak = ui.as_weak();
+        let pad_captured = pad_captured.clone();
+        move |btn| {
+            let ui = weak.unwrap();
+            let act = ui.get_capturing_action().to_string();
+            pad_captured.borrow_mut().push((act, btn.to_string()));
+            ui.set_capturing_action("".into());
+        }
+    });
+
+    ui.invoke_cycle_input_platform(1);
+    assert_eq!(*cycled.borrow(), vec![1]);
+    assert_eq!(ui.get_input_platform(), "nes");
+    assert!(ui.get_input_platform_customized());
+
+    ui.invoke_start_pad_capture("a".into());
+    assert_eq!(ui.get_capturing_target(), "pad");
+    assert_eq!(ui.get_capturing_action(), "a");
+    // 在手柄捕获期间按普通键盘字符键不应误触发键盘改键
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "z".into() });
+    assert_eq!(ui.get_capturing_action(), "a");
+
+    ui.invoke_capture_pad_button("east".into());
+    settle();
+    assert_eq!(*pad_started.borrow(), vec!["a"]);
+    assert_eq!(*pad_captured.borrow(), vec![("a".to_owned(), "east".to_owned())]);
+    assert_eq!(ui.get_capturing_action(), "");
+    assert_eq!(ui.get_capturing_target(), "");
+
+    ui.invoke_select_input_platform("all".into());
+    assert_eq!(*selected.borrow(), vec!["all"]);
+    assert_eq!(ui.get_input_platform(), "all");
+
+    // 手柄键位冲突自动互换逻辑测试
+    let mut pad_map = std::collections::BTreeMap::new();
+    let swapped = bindings::apply_custom_gamepad_binding(&mut pad_map, "a", "east");
+    assert_eq!(swapped.as_deref(), Some("b"));
+    assert_eq!(pad_map.get("a").map(String::as_str), Some("east"));
+    assert_eq!(pad_map.get("b").map(String::as_str), Some("south"));
+}

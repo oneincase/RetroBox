@@ -94,6 +94,12 @@ pub(crate) struct AppPrefs {
     #[serde(default)]
     pub(crate) update_mirror_url: String,
     pub(crate) custom_keys: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) platform_custom_keys: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    pub(crate) custom_gamepad_buttons: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) platform_custom_gamepad_buttons: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Default for AppPrefs {
@@ -121,6 +127,9 @@ impl Default for AppPrefs {
             update_channel: default_update_channel(),
             update_mirror_url: String::new(),
             custom_keys: BTreeMap::new(),
+            platform_custom_keys: BTreeMap::new(),
+            custom_gamepad_buttons: BTreeMap::new(),
+            platform_custom_gamepad_buttons: BTreeMap::new(),
         }
     }
 }
@@ -324,6 +333,17 @@ mod tests {
             ..Default::default()
         };
         prefs.custom_keys.insert("up".into(), "w".into());
+        prefs
+            .platform_custom_keys
+            .entry("arcade".into())
+            .or_default()
+            .insert("a".into(), "space".into());
+        prefs.custom_gamepad_buttons.insert("a".into(), "east".into());
+        prefs
+            .platform_custom_gamepad_buttons
+            .entry("ps1".into())
+            .or_default()
+            .insert("a".into(), "south".into());
         prefs.save_atomic(&dir).unwrap();
 
         let raw = fs::read_to_string(AppPrefs::path(&dir)).unwrap();

@@ -181,8 +181,18 @@ export component AppWindow inherits Window {
     in-out property <string> key-prompt-style: "auto";
     in-out property <int> analog-deadzone: 35;
     in-out property <bool> rumble-enabled: true;
+    in-out property <string> input-platform: "all";
+    in-out property <string> input-platform-label: "";
+    in-out property <bool> input-platform-customized: false;
     in-out property <[KeyBindingItem]> key-bindings: [];
+    in-out property <[KeyBindingItem]> pad-bindings: [];
     in-out property <string> capturing-action: "";
+    in-out property <string> capturing-target: "";
+    changed capturing-action => {
+        if self.capturing-action == "" {
+            self.capturing-target = "";
+        }
+    }
 
     callback virtual-input(int, bool);
     callback toggle-reduce-motion();
@@ -224,8 +234,12 @@ export component AppWindow inherits Window {
     callback toggle-touch-controls();
     callback step-touch-opacity(int);
     callback reset-key-bindings();
+    callback cycle-input-platform(int);
+    callback select-input-platform(string);
     callback start-key-capture(string);
+    callback start-pad-capture(string);
     callback capture-key(string);
+    callback capture-pad-button(string);
     callback reset-all-display();
     callback cycle-update-channel(int);
     callback check-or-apply-update();
@@ -423,7 +437,7 @@ export component AppWindow inherits Window {
             return zone == 2 ? library-games.length : 0;
         }
         if (current-page == "settings") {
-            return zone == 1 ? 7
+            return zone == 1 ? 8
                 : zone == 2 ? detail-focus-count() : 0;
         }
         return 0;
@@ -435,6 +449,7 @@ export component AppWindow inherits Window {
         if (settings-category == 3) { return manual-open ? 7 : 4; }
         if (settings-category == 4) { return 3 + bios-files.length; }
         if (settings-category == 5) { return 7 + key-bindings.length; }
+        if (settings-category == 7) { return 1; }
         return 2;
     }
 
@@ -466,8 +481,8 @@ export component AppWindow inherits Window {
             if busy { return accept; }
             if capturing-action != "" {
                 if !event.repeat {
-                    if event.text == Key.Escape { capturing-action = ""; }
-                    else { capture-key(event.text); }
+                    if event.text == Key.Escape { capturing-action = ""; capturing-target = ""; }
+                    else if capturing-target != "pad" { capture-key(event.text); }
                 }
                 return accept;
             }
@@ -490,6 +505,10 @@ export component AppWindow inherits Window {
         if busy { return; }
         if about-open {
             if action == "back" || action == "menu" || action == "confirm" { about-open = false; }
+            return;
+        }
+        if capturing-action != "" {
+            if action == "back" { capturing-action = ""; capturing-target = ""; }
             return;
         }
         if core-options-open {
@@ -575,6 +594,12 @@ export component AppWindow inherits Window {
         if (text-edit-active && action != "back" && action != "menu") { return; }
         if (action == "menu") {
             focus-home();
+            if current-page == "settings" && !drawer-open {
+                settings-category = 7;
+                ui-zone = 1;
+                ui-index = 7;
+                return;
+            }
             if drawer-open {
                 close-drawer-restore();
             } else {
@@ -625,9 +650,14 @@ export component AppWindow inherits Window {
             if action == "secondary" && ui-zone == 1 { sort-library(); return; }
         }
         if current-page == "settings" && ui-zone > 0 {
-            if action == "back" && settings-category == 3 && manual-open { manual-open = false; ui-index = 1; focus-home(); return; }
+            if action == "back" {
+                if text-edit-active { focus-home(); return; }
+                if settings-category == 3 && manual-open { manual-open = false; ui-index = 1; focus-home(); return; }
+                navigate(before-settings != "" ? before-settings : "home");
+                return;
+            }
             if action == "secondary" && ui-zone == 1 { settings-secondary(0); return; }
-            if action == "back" || (action == "left" && ui-zone == 2 && (settings-category != 3 || ui-index <= 1)
+            if (action == "left" && ui-zone == 2 && (settings-category != 3 || ui-index <= 1)
                 && !(settings-category == 0 && (ui-index == 2 || ui-index == 4 || ui-index == 7))
                 && !(settings-category == 1 && ui-index == 2)
                 && !(settings-category == 4 && ui-index == 2)
@@ -774,6 +804,10 @@ export component AppWindow inherits Window {
         }
     }
     function settings-activate(index: int) {
+        if settings-category == 7 {
+            about-open = true;
+            return;
+        }
         if settings-category == 6 {
             if index == 1 { reset-all-display(); } else { open-graphics(); }
             return;
@@ -1009,6 +1043,24 @@ export component AppWindow inherits Window {
                     Icon { x: 6px; y: 7px; name: "gear"; width: 20px; height: 20px; }
                     gear-btn := TouchArea { mouse-cursor: pointer; clicked => { open-settings-at(0); } }
                 }
+                if current-page == "settings" : Rectangle {
+                    width: start-about-row.preferred-width + 20px; height: 32px; y: 2px; border-radius: 16px;
+                    background: settings-category == 7 ? #E6F0FA : (start-about-ta.has-hover ? #FFFFFF26 : Theme.glass);
+                    border-width: 1px; border-color: settings-category == 7 ? white : Theme.border-subtle;
+                    start-about-row := HorizontalLayout {
+                        x: 10px; height: parent.height; spacing: 6px;
+                        Icon { y: (parent.height - self.height) / 2; width: 15px; height: 15px; name: "info"; ink: settings-category == 7 ? #102137 : Theme.text-secondary; }
+                        Text {
+                            text: tx("Start · About", "Start · 关于与说明");
+                            color: settings-category == 7 ? #102137 : Theme.text-primary;
+                            font-size: 12.5px; font-weight: 700; vertical-alignment: center;
+                        }
+                    }
+                    start-about-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { settings-category = 7; ui-zone = 1; ui-index = 7; focus-home(); }
+                    }
+                }
                 Text { text: clock-text; height: 36px; color: white; font-size: 16px; font-weight: 600; vertical-alignment: center; }
                 if !root.use-mac-traffic-lights : HorizontalLayout {
                     y: 2px; height: 32px; spacing: 4px;
@@ -1177,8 +1229,11 @@ export component AppWindow inherits Window {
                 gamepad-connected: root.gamepad-connected; gamepad-name: root.gamepad-name;
                 key-prompt-style: root.key-prompt-style; analog-deadzone: root.analog-deadzone;
                 rumble-enabled: root.rumble-enabled; touch-controls: root.touch-controls;
-                touch-opacity: root.touch-opacity; key-bindings: root.key-bindings;
-                capturing-action: root.capturing-action;
+                touch-opacity: root.touch-opacity;
+                input-platform: root.input-platform; input-platform-label: root.input-platform-label;
+                input-platform-customized: root.input-platform-customized;
+                key-bindings: root.key-bindings; pad-bindings: root.pad-bindings;
+                capturing-action: root.capturing-action; capturing-target <=> root.capturing-target;
                 open-graphics => { root.open-graphics(); }
                 reset-all-display => { root.reset-all-display(); }
                 toggle-language => { root.toggle-language(); }
@@ -1215,9 +1270,13 @@ export component AppWindow inherits Window {
                 toggle-rumble => { root.toggle-rumble(); }
                 toggle-touch-controls => { root.toggle-touch-controls(); }
                 step-touch-opacity(d) => { root.step-touch-opacity(d); }
+                cycle-input-platform(d) => { root.cycle-input-platform(d); }
+                select-input-platform(p) => { root.select-input-platform(p); }
                 reset-key-bindings => { root.reset-key-bindings(); }
                 start-key-capture(a) => { root.start-key-capture(a); }
+                start-pad-capture(a) => { root.start-pad-capture(a); }
                 capture-key(k) => { root.capture-key(k); }
+                capture-pad-button(b) => { root.capture-pad-button(b); }
                 settings-activate(i) => { root.settings-activate(i); }
                 focus-home => { root.focus-home(); }
             }
@@ -1267,6 +1326,7 @@ export component AppWindow inherits Window {
                 alignment: center; spacing: 16px; height: 22px;
                 for hint[i] in (current-page == "settings" ? [
                     { k:UiText.prompt-cap(key-prompt-style, pad-input, "confirm"), pair:"", t:tx("Confirm","确认") },
+                    { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("About & Info","关于与说明") },
                     { k:UiText.prompt-cap(key-prompt-style, pad-input, "secondary"), pair:"", t:settings-category == 3 ? tx("Pairing code","配对码") : "" },
                     { k:UiText.prompt-cap(key-prompt-style, pad-input, "back"), pair:"", t:tx("Back","返回") }
                 ] : [

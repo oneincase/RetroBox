@@ -327,6 +327,10 @@ pub struct InputPoller {
     pause_requested: bool,
     deadzone: f32,
     custom_keys: BTreeMap<String, String>,
+    platform_custom_keys: BTreeMap<String, BTreeMap<String, String>>,
+    custom_gamepad_buttons: BTreeMap<String, String>,
+    platform_custom_gamepad_buttons: BTreeMap<String, BTreeMap<String, String>>,
+    active_platform: String,
 }
 
 impl InputPoller {
@@ -343,6 +347,31 @@ impl InputPoller {
             pause_requested: false,
             deadzone: 0.35,
             custom_keys: BTreeMap::new(),
+            platform_custom_keys: BTreeMap::new(),
+            custom_gamepad_buttons: BTreeMap::new(),
+            platform_custom_gamepad_buttons: BTreeMap::new(),
+            active_platform: String::new(),
+        }
+    }
+
+    #[cfg(test)]
+    fn new_headless() -> Self {
+        Self {
+            gilrs: None,
+            buttons: 0,
+            keyboard: 0,
+            virtual_buttons: 0,
+            pending: 0,
+            stylus: None,
+            tap: None,
+            ui_repeat: std::collections::HashMap::new(),
+            pause_requested: false,
+            deadzone: 0.35,
+            custom_keys: BTreeMap::new(),
+            platform_custom_keys: BTreeMap::new(),
+            custom_gamepad_buttons: BTreeMap::new(),
+            platform_custom_gamepad_buttons: BTreeMap::new(),
+            active_platform: String::new(),
         }
     }
 
@@ -350,8 +379,26 @@ impl InputPoller {
         self.deadzone = (pct.clamp(10, 80) as f32) / 100.0;
     }
 
+    #[allow(dead_code)]
     pub fn set_custom_keys(&mut self, keys: BTreeMap<String, String>) {
         self.custom_keys = keys;
+    }
+
+    pub fn set_input_bindings(
+        &mut self,
+        custom_keys: BTreeMap<String, String>,
+        platform_custom_keys: BTreeMap<String, BTreeMap<String, String>>,
+        custom_gamepad_buttons: BTreeMap<String, String>,
+        platform_custom_gamepad_buttons: BTreeMap<String, BTreeMap<String, String>>,
+    ) {
+        self.custom_keys = custom_keys;
+        self.platform_custom_keys = platform_custom_keys;
+        self.custom_gamepad_buttons = custom_gamepad_buttons;
+        self.platform_custom_gamepad_buttons = platform_custom_gamepad_buttons;
+    }
+
+    pub fn set_active_platform(&mut self, platform: impl Into<String>) {
+        self.active_platform = platform.into();
     }
 
     pub fn set_virtual_button(&mut self, bit: u8, pressed: bool) {
@@ -497,11 +544,30 @@ impl InputPoller {
         self.set_keyboard_key_for("", key, pressed);
     }
 
-    /// 平台感知的默认键盘键位：基线 + 平台专属键（见 `keymap` 模块）。
+    /// 改键捕获模式：读取下一个按下的物理手柄键编码（清空普通导航缓冲）。
+    pub fn poll_captured_gamepad_button(&mut self) -> Option<&'static str> {
+        let gilrs = self.gilrs.as_mut()?;
+        while let Some(event) = gilrs.next_event() {
+            if let EventType::ButtonPressed(button, _) = event.event {
+                if let Some(code) = gamepad_button_code(button) {
+                    self.ui_repeat.clear();
+                    return Some(code);
+                }
+            }
+        }
+        None
+    }
+
+    /// 平台感知的默认键盘键位：基线 + 平台专属键 + 全局/单平台自定义覆盖。
     /// 同时把键盘事件派发给核心注册的 keyboard callback（ruffle 的 Flash
     /// 按键只认这个回调；J2ME 数字/字符键也走它；未注册时 no-op）。
     pub fn set_keyboard_key_for(&mut self, platform: &str, key: &str, pressed: bool) {
-        let bit = crate::keymap::resolve_bit(platform, key, &self.custom_keys)
+        let overrides = crate::keymap::effective_overrides(
+            &self.custom_keys,
+            &self.platform_custom_keys,
+            platform,
+        );
+        let bit = crate::keymap::resolve_bit(platform, key, &overrides)
             .map(|b| 1u16 << b)
             .unwrap_or(0);
         if pressed {
@@ -512,28 +578,82 @@ impl InputPoller {
         }
         crate::libretro::send_keyboard_event(pressed, key);
     }
+
     pub fn poll(&mut self) -> u16 {
+        let platform = self.active_platform.clone();
+        self.poll_for(&platform)
+    }
+
+    pub fn poll_for(&mut self, platform: &str) -> u16 {
         if let Some(gilrs) = &mut self.gilrs {
             while let Some(event) = gilrs.next_event() {
                 if let EventType::ButtonPressed(button, _) = event.event {
-                    self.buttons |= button_bit(button);
+                    self.buttons |= raw_gamepad_mask(button);
                     if pause_chord(self.buttons, button) {
                         self.pause_requested = true;
-                        self.buttons &= !(button_bit(Button::Select) | button_bit(Button::Start));
+                        self.buttons &=
+                            !(raw_gamepad_mask(Button::Select) | raw_gamepad_mask(Button::Start));
                     }
                 }
                 if let EventType::ButtonReleased(button, _) = event.event {
-                    self.buttons &= !button_bit(button);
+                    self.buttons &= !raw_gamepad_mask(button);
                 }
             }
         }
-        self.buttons | self.keyboard | self.virtual_buttons | std::mem::take(&mut self.pending)
+        let gamepad_bits = self.resolve_held_gamepad_bits(platform);
+        gamepad_bits | self.keyboard | self.virtual_buttons | std::mem::take(&mut self.pending)
+    }
+
+    fn resolve_held_gamepad_bits(&self, platform: &str) -> u16 {
+        if self.buttons == 0 {
+            return 0;
+        }
+        let overrides = crate::keymap::effective_overrides(
+            &self.custom_gamepad_buttons,
+            &self.platform_custom_gamepad_buttons,
+            platform,
+        );
+        let mut out = 0u16;
+        for (_, default_bit, code) in crate::keymap::GAMEPAD_BUTTON_DEFAULTS {
+            if (self.buttons & (1u16 << default_bit)) != 0 {
+                if let Some(mapped_bit) = crate::keymap::resolve_gamepad_bit(code, &overrides) {
+                    out |= 1u16 << mapped_bit;
+                }
+            }
+        }
+        out
     }
 }
 
 fn pause_chord(buttons: u16, pressed: Button) -> bool {
-    let chord = button_bit(Button::Select) | button_bit(Button::Start);
+    let chord = raw_gamepad_mask(Button::Select) | raw_gamepad_mask(Button::Start);
     pressed == Button::Mode || buttons & chord == chord
+}
+
+fn gamepad_button_code(button: Button) -> Option<&'static str> {
+    Some(match button {
+        Button::South => "south",
+        Button::East => "east",
+        Button::Select => "select",
+        Button::Start => "start",
+        Button::DPadUp => "dpad_up",
+        Button::DPadDown => "dpad_down",
+        Button::DPadLeft => "dpad_left",
+        Button::DPadRight => "dpad_right",
+        Button::West => "west",
+        Button::North => "north",
+        Button::LeftTrigger => "l1",
+        Button::RightTrigger => "r1",
+        Button::LeftTrigger2 => "l2",
+        Button::RightTrigger2 => "r2",
+        Button::LeftThumb => "l3",
+        Button::RightThumb => "r3",
+        _ => return None,
+    })
+}
+
+fn raw_gamepad_mask(button: Button) -> u16 {
+    button_bit(button)
 }
 
 fn button_bit(button: Button) -> u16 {
@@ -550,6 +670,10 @@ fn button_bit(button: Button) -> u16 {
         Button::North => 1 << 9,
         Button::LeftTrigger => 1 << 10,
         Button::RightTrigger => 1 << 11,
+        Button::LeftTrigger2 => 1 << 12,
+        Button::RightTrigger2 => 1 << 13,
+        Button::LeftThumb => 1 << 14,
+        Button::RightThumb => 1 << 15,
         _ => 0,
     }
 }
@@ -777,6 +901,7 @@ impl Runtime {
         self.cores.insert("psp".into(), core);
         self.loaded_games.insert("psp".into(), game_id.clone());
         self.platform = "psp".into();
+        self.input.set_active_platform("psp");
         self.active_game_id = Some(game_id);
         self.bump_reset_epoch();
     }
@@ -830,7 +955,8 @@ impl Runtime {
             self.input.clear_desktop();
             self.audio.flush();
         }
-        self.platform = prepared.platform;
+        self.platform = prepared.platform.clone();
+        self.input.set_active_platform(prepared.platform);
         self.active_game_id = Some(prepared.game_id);
         self.bump_reset_epoch();
     }
@@ -1244,7 +1370,7 @@ impl Runtime {
         if !self.has_game() {
             return Ok(None);
         }
-        let buttons = self.input.poll();
+        let buttons = self.input.poll_for(&self.platform);
         let point = self.input.tap.take().or(self.input.stylus);
         if let Some(remote) = self.remote.clone() {
             if remote.is_sim_active() {
@@ -1476,19 +1602,7 @@ mod desktop_tests {
         assert!(!pause_chord(button_bit(Button::Start), Button::Start));
         assert!(pause_chord(button_bit(Button::Start) | button_bit(Button::Select), Button::Select));
         assert!(pause_chord(0, Button::Mode));
-        let mut input = InputPoller {
-            gilrs: None,
-            buttons: 0,
-            keyboard: 0,
-            virtual_buttons: 0,
-            pending: 0,
-            stylus: None,
-            tap: None,
-            ui_repeat: std::collections::HashMap::new(),
-            pause_requested: false,
-            deadzone: 0.35,
-            custom_keys: BTreeMap::new(),
-        };
+        let mut input = InputPoller::new_headless();
         for (key, bit) in [("enter", 3), ("q", 10), ("e", 11), ("x", 0)] {
             input.set_keyboard_key(key, true);
             assert_eq!(input.poll(), 1 << bit);
@@ -1564,19 +1678,7 @@ fn resamples_stereo_without_merging_channels() {
 
 #[test]
 fn platform_key_defaults_and_unsupported_save_state() {
-    let mut input = InputPoller {
-        gilrs: None,
-        buttons: 0,
-        keyboard: 0,
-        virtual_buttons: 0,
-        pending: 0,
-        stylus: None,
-        tap: None,
-        ui_repeat: std::collections::HashMap::new(),
-        pause_requested: false,
-        deadzone: 0.35,
-        custom_keys: BTreeMap::new(),
-    };
+    let mut input = InputPoller::new_headless();
     // PS2 平台专属：1 = L2（bit 12）
     input.set_keyboard_key_for("ps2", "1", true);
     assert_eq!(input.poll(), 1 << 12);
@@ -1591,6 +1693,43 @@ fn platform_key_defaults_and_unsupported_save_state() {
     // 无游戏时 Runtime 报告不支持即时存档（退出流程走直接退出分支）
     let rt = Runtime::new(|_| Err("no core".into()));
     assert!(!rt.supports_save_state());
+}
+
+#[test]
+fn per_platform_gamepad_and_keyboard_bindings_apply_independently() {
+    let mut input = InputPoller::new_headless();
+    let mut global_keys = BTreeMap::new();
+    global_keys.insert("a".into(), "z".into());
+    let mut plat_keys = BTreeMap::new();
+    let mut arcade_keys = BTreeMap::new();
+    arcade_keys.insert("a".into(), "space".into());
+    plat_keys.insert("arcade".into(), arcade_keys);
+
+    let mut global_pad = BTreeMap::new();
+    global_pad.insert("a".into(), "east".into());
+    global_pad.insert("b".into(), "south".into());
+    let mut plat_pad = BTreeMap::new();
+    let mut n64_pad = BTreeMap::new();
+    n64_pad.insert("a".into(), "south".into());
+    n64_pad.insert("b".into(), "west".into());
+    plat_pad.insert("n64".into(), n64_pad);
+
+    input.set_input_bindings(global_keys, plat_keys, global_pad, plat_pad);
+
+    // 模拟按下物理手柄 South (bit 8) 与 L2 (bit 12)
+    input.buttons = button_bit(Button::South) | button_bit(Button::LeftTrigger2);
+    // NES 继承全局：South -> B (bit 0)，L2 -> L2 (bit 12)
+    assert_eq!(input.poll_for("nes"), (1 << 0) | (1 << 12));
+    // N64 使用平台独立覆盖：South -> A (bit 8)，L2 -> L2 (bit 12)
+    assert_eq!(input.poll_for("n64"), (1 << 8) | (1 << 12));
+
+    // 键盘同理：NES 用全局 z -> A；Arcade 用平台 space -> A
+    input.buttons = 0;
+    input.set_keyboard_key_for("arcade", "space", true);
+    assert_eq!(input.poll_for("arcade"), 1 << 8);
+    input.set_keyboard_key_for("arcade", "space", false);
+    input.set_keyboard_key_for("nes", "z", true);
+    assert_eq!(input.poll_for("nes"), 1 << 8);
 }
 
 #[test]

@@ -9,7 +9,7 @@
   - macOS 原生桥接 [`crates/retrobox-app/src/macos_shell.m`](../crates/retrobox-app/src/macos_shell.m) 在运行时通过 `[NSApp setApplicationIconImage:]` 设置 Dock / Cmd+Tab 图标；[`build-macos.sh`](../prototype/scripts/build-macos.sh) 调用 `retrobox --export-icon-png` + `sips` + `iconutil` 生成 `RetroBox.icns` 并写入 `Info.plist` (`CFBundleIconFile=RetroBox`)
 - `AppWindow`（[`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint)）：
   - `no-frame: !root.native-frame`（默认 `false`，支持 `RETROBOX_WINDOW_DECORATED=1` 回退原生边框）、`background: transparent`、`resize-border-width: root.maximized || root.full-screen ? 0px : 6px`
-  - 原生无边框最大化防护（`window_shell.rs`）：Windows 持续剥离 `WS_CAPTION`、按所在显示器工作区限制最大化边界与拦截 `WM_NCCALCSIZE`/`WM_NCACTIVATE`；Linux X11 设置 `_MOTIF_WM_HINTS` 与 `_GTK_HIDE_TITLEBAR_WHEN_MAXIMIZED` 并在状态切换后重申去边框
+  - 原生无边框最大化防护（[`crates/retrobox-app/src/window_shell.rs`](../crates/retrobox-app/src/window_shell.rs)）：Windows 通过 Win32 子类持续剥离 `WS_CAPTION`、按 `MONITORINFO.rcWork` 限制 `WM_GETMINMAXINFO` / `WM_NCCALCSIZE` 并屏蔽 `WM_NCACTIVATE` / `WM_NCPAINT` 非客户区重绘；Linux 在窗口建立与最大化切换时重申 `set_decorations(false)` 并写入 `_MOTIF_WM_HINTS` 与 `_GTK_HIDE_TITLEBAR_WHEN_MAXIMIZED`
   - 外壳剪裁圆角：`root.maximized || root.full-screen ? 0px : 14px`，桌面建议尺寸 `1280×720`，最小尺寸 `760×480`；游玩页激活时关闭外壳与内容区 `clip`，避免全屏离屏 FBO 层开销
   - 非游玩页顶栏（`64px`）与游玩页隐藏悬停带（`32px` → 悬停 `44px`）均挂载顶栏 `TouchArea` 拖拽手势（超过 `3px` 触发 `begin-window-drag` / `step-window-drag` / `end-window-drag`，保留 `double-clicked => root.maximized` 双击切换最大化）
   - **右上角已移除最大化与关闭按钮**；改由左上角 [`MacTrafficLights`](../crates/retrobox-ui/ui/components/mac_traffic_lights.slint) 承载 macOS 三大键（关闭触发 `request-app-exit()`、黄色最小化通过 `macos_shell::minimize_window` 补齐 `Miniaturizable` 掩码后 `miniaturize:`、绿色切换 macOS 独占全屏 `root.full-screen`）。非游玩页仅当鼠标悬浮在左上角热区（`x < 104px, y < 54px`）时平滑显现，并将顶栏左端品牌徽标 / 设置返回栏（避让至 `104px` 并保持悬浮稳定不回缩）平滑右移避让；游玩页顶部悬停控制带固定从 `x: 98px` 起排布并与 `MacTrafficLights`（`14..88px`）同带协同显隐、互不抢位
@@ -35,8 +35,8 @@
 | `pages/exit_confirm_overlay.slint` | `ExitConfirmOverlay` | 统一应用退出确认弹窗（空闲、扫描/同步进行中、游戏内保存退出、跳过存档退出及存档失败重试） |
 | `pages/core_options_overlay.slint` | `CoreOptionsOverlay` | 动态核心选项双语（简体中文/英文）列表展示、244px 值选框步进切换、重置默认值与键盘/手柄导航 |
 | `pages/about_overlay.slint` | `AboutOverlay` | 版本（动态 `app-version`）、多平台覆盖摘要与第三方 Libretro 核心开源归属 |
-| `pages/settings_page.slint` | `SettingsPage` | 7 大分类完整设置（常规与音频含监控 4 角定位、更新通道 `Stable/Beta` 与版本检查/下载进度/安装重启、库与封面/记忆目录、WebDAV 云同步与备份恢复、局域网配对与密钥安全、全平台 BIOS 巡检与筛选、手柄/触控与交互式映射、画面预设与一键重置） |
-| `components/controller_mapper.slint` | `ControllerMapper` | 高级感硬件交互映射器：Pro 手柄人体工学蓝图（16 可点热区、摇杆死区实时可视化环）与 65% 机械键盘键帽视图（点按动作与键帽直绑、自动冲突互换）、双列调校卡 |
+| `pages/settings_page.slint` | `SettingsPage` | 8 大分类完整设置（常规与音频含监控 4 角定位、更新通道 `Stable/Beta` 与版本检查/下载进度/安装重启、库与封面/记忆目录、WebDAV 云同步与备份恢复、局域网配对与密钥安全、全平台 BIOS 巡检与筛选、全局/分平台手柄键盘交互式映射、画面预设与一键重置、以及第 8 类「关于与说明」项目介绍与 `Start`/顶栏胶囊直达） |
+| `components/controller_mapper.slint` | `ControllerMapper` | 高级感硬件交互映射器：支持全局（`all`）与 26 个平台独立作用域切换及单平台清除重置；Pro 手柄人体工学蓝图（16 可点热区、底部 16 实体手柄键芯片实时采集、`pad-bindings` 当前映射直显与摇杆死区实时可视化环）及 65% 机械键盘键帽视图（点按动作与键帽直绑、自动冲突互换）、双列调校卡 |
 | `components/mac_traffic_lights.slint` | `MacTrafficLights` | macOS 左上角三大键（关闭/最小化/独占全屏），仅左上角悬浮时显现 |
 | `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（5 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可） |
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |

@@ -159,8 +159,13 @@ export component ControllerMapper inherits Rectangle {
     in property <bool> rumble-enabled: true;
     in property <bool> touch-controls: false;
     in property <int> touch-opacity: 75;
+    in property <string> input-platform: "all";
+    in property <string> input-platform-label: "";
+    in property <bool> input-platform-customized: false;
     in property <[KeyBindingItem]> key-bindings: [];
+    in property <[KeyBindingItem]> pad-bindings: [];
     in property <string> capturing-action: "";
+    in-out property <string> capturing-target: "";
     in property <int> ui-zone;
     in property <int> ui-index;
 
@@ -171,9 +176,13 @@ export component ControllerMapper inherits Rectangle {
     callback toggle-rumble();
     callback toggle-touch-controls();
     callback step-touch-opacity(int);
+    callback cycle-input-platform(int);
+    callback select-input-platform(string);
     callback reset-key-bindings();
     callback start-key-capture(string);
+    callback start-pad-capture(string);
     callback capture-key(string);
+    callback capture-pad-button(string);
     callback focus-item(int);
 
     pure function action-index(a: string) -> int {
@@ -235,6 +244,53 @@ export component ControllerMapper inherits Rectangle {
 
     pure function key-for(a: string) -> string {
         return short-cap(raw-key-for(a));
+    }
+
+    pure function default-pad-code(a: string) -> string {
+        return a == "up" ? "DPAD_UP"
+            : a == "down" ? "DPAD_DOWN"
+            : a == "left" ? "DPAD_LEFT"
+            : a == "right" ? "DPAD_RIGHT"
+            : a == "a" ? "SOUTH"
+            : a == "b" ? "EAST"
+            : a == "x" ? "WEST"
+            : a == "y" ? "NORTH"
+            : a == "l" ? "L1"
+            : a == "r" ? "R1"
+            : a == "start" ? "START"
+            : a == "select" ? "SELECT"
+            : a == "l2" ? "L2"
+            : a == "r2" ? "R2"
+            : a == "l3" ? "L3"
+            : a == "r3" ? "R3"
+            : "";
+    }
+
+    pure function raw-pad-for(a: string) -> string {
+        let idx = action-index(a);
+        return idx >= 0 && idx < pad-bindings.length ? pad-bindings[idx].key-name : default-pad-code(a);
+    }
+
+    pure function format-pad-code(code: string) -> string {
+        if code == "SOUTH" { return face-glyph("a"); }
+        if code == "EAST" { return face-glyph("b"); }
+        if code == "WEST" { return face-glyph("x"); }
+        if code == "NORTH" { return face-glyph("y"); }
+        if code == "L1" { return key-prompt-style == "switch" ? "L" : "L1"; }
+        if code == "R1" { return key-prompt-style == "switch" ? "R" : "R1"; }
+        if code == "L2" { return key-prompt-style == "switch" ? "ZL" : "L2"; }
+        if code == "R2" { return key-prompt-style == "switch" ? "ZR" : "R2"; }
+        if code == "START" { return key-prompt-style == "switch" ? "+" : "STA"; }
+        if code == "SELECT" { return key-prompt-style == "switch" ? "-" : "SEL"; }
+        if code == "DPAD_UP" { return "▲"; }
+        if code == "DPAD_DOWN" { return "▼"; }
+        if code == "DPAD_LEFT" { return "◀"; }
+        if code == "DPAD_RIGHT" { return "▶"; }
+        return code;
+    }
+
+    pure function pad-for(a: string) -> string {
+        return format-pad-code(raw-pad-for(a));
     }
 
     pure function face-glyph(a: string) -> string {
@@ -324,17 +380,25 @@ export component ControllerMapper inherits Rectangle {
         if idx >= 0 {
             root.focus-item(7 + idx);
         }
-        root.start-key-capture(a);
+        if root.mapper-view == 0 {
+            root.capturing-target = "pad";
+            root.start-pad-capture(a);
+        } else {
+            root.capturing-target = "key";
+            root.start-key-capture(a);
+        }
     }
 
     function handle-keycap-click(code: string, bound: string) {
         if code == "ESC" {
             if capturing-action != "" {
+                root.capturing-target = "";
                 root.capture-key("\u{001b}");
             }
             return;
         }
         if capturing-action != "" {
+            root.capturing-target = "key";
             root.capture-key(code.to-lowercase());
         } else if bound != "" {
             trigger-action(bound);
@@ -432,15 +496,64 @@ export component ControllerMapper inherits Rectangle {
                     width: stage-w < 540px ? 78px : 86px;
                     height: 30px;
                     border-radius: 15px;
-                    label: UiText.tx(is-english, "Reset", "恢复默认");
+                    label: root.input-platform == "all"
+                        ? UiText.tx(is-english, "Reset", "恢复默认")
+                        : UiText.tx(is-english, "Clear", "重置平台");
                     focused: ui-zone == 2 && ui-index == 6;
                     clicked => { root.focus-item(6); root.reset-key-bindings(); }
                 }
             }
 
+            // ── 1b. 全局 / 单独平台自定义作用域切换（无需单游戏） ──
+            Rectangle {
+                height: 36px;
+                border-radius: 10px;
+                background: #0D172999;
+                border-width: 1px;
+                border-color: root.input-platform != "all" && root.input-platform-customized ? Theme.status-ok : Theme.border-subtle;
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 10px; spacing: 8px;
+                    Text {
+                        text: UiText.tx(is-english, "Scope:", "自定义作用域:");
+                        color: Theme.text-secondary; font-size: 12px; font-weight: 700; vertical-alignment: center;
+                    }
+                    PillButton {
+                        width: 68px; height: 24px; font-size: 11px;
+                        selected: root.input-platform == "all";
+                        label: UiText.tx(is-english, "Global", "全局");
+                        clicked => { root.select-input-platform("all"); }
+                    }
+                    PillButton {
+                        width: 28px; height: 24px; font-size: 12px;
+                        label: "‹";
+                        clicked => { root.cycle-input-platform(-1); }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 24px; border-radius: 8px;
+                        background: #070C17; border-width: 1px; border-color: Theme.border-subtle;
+                        Text {
+                            x: 8px; width: parent.width - 16px; height: parent.height;
+                            text: root.input-platform == "all"
+                                ? UiText.tx(is-english, "Global Default (All Platforms · Use ‹ › to pick a platform)", "全局默认（所有平台 · 点击 ‹ › 选择单独平台自定义）")
+                                : (root.input-platform-label + " · " + (root.input-platform-customized
+                                    ? UiText.tx(is-english, "Customized for this platform", "已启用该平台独立映射")
+                                    : UiText.tx(is-english, "Inherits Global · Click button to override", "继承全局 · 点下方按键即可单独设置")));
+                            color: root.input-platform-customized ? Theme.status-ok : Theme.text-primary;
+                            font-size: 11.5px; font-weight: 700;
+                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                        }
+                    }
+                    PillButton {
+                        width: 28px; height: 24px; font-size: 12px;
+                        label: "›";
+                        clicked => { root.cycle-input-platform(1); }
+                    }
+                }
+            }
+
             // ── 2. 高级感硬件交互舞台（手柄蓝图 / 机械键盘） ──
             Rectangle {
-                height: mapper-view == 0 ? Math.max(210px, 268px * pad-scale + 38px) : Math.max(228px, 90px + 5 * key-h + 4 * key-gap);
+                height: mapper-view == 0 ? Math.max(244px, 268px * pad-scale + 74px) : Math.max(228px, 90px + 5 * key-h + 4 * key-gap);
                 border-radius: 16px;
                 background: @linear-gradient(155deg, #101B30EE, #080E1AF5);
                 border-width: capturing-action != "" ? 1.8px : 1px;
@@ -462,12 +575,16 @@ export component ControllerMapper inherits Rectangle {
                     cap-text := Text {
                         x: 14px; width: parent.width - 28px; height: parent.height;
                         text: capturing-action != ""
-                            ? UiText.tx(is-english,
-                                "Binding [" + action-name-display(capturing-action) + "] — Press a physical key or click any keycap (Esc cancels)",
-                                "正在自定义 [" + action-name-display(capturing-action) + "] — 请按键盘按键" + (mapper-view == 1 ? "或点击下方键帽" : "") + "（Esc 取消）")
+                            ? (capturing-target == "pad"
+                                ? UiText.tx(is-english,
+                                    "Binding gamepad [" + action-name-display(capturing-action) + "] — Press controller button or pick below (Esc / B cancels)",
+                                    "正在自定义手柄 [" + action-name-display(capturing-action) + "] — 请按实体手柄按键或点下方目标键（Esc/B 取消）")
+                                : UiText.tx(is-english,
+                                    "Binding key [" + action-name-display(capturing-action) + "] — Press a physical key or click any keycap (Esc cancels)",
+                                    "正在自定义按键 [" + action-name-display(capturing-action) + "] — 请按键盘按键或点击下方键帽（Esc 取消）"))
                             : (mapper-view == 0
-                                ? UiText.tx(is-english, "Click any button on the controller to customize its key binding", "点击手柄上任意按键即可自定义键位")
-                                : UiText.tx(is-english, "Click a highlighted key or select an action chip above to rebind", "点击上方动作标签或下方高亮键帽即可自由改键"));
+                                ? UiText.tx(is-english, "Click any button on the controller to remap its physical gamepad input", "点击手柄任意键帽即可自定义手柄按键映射（上方可切全局或单平台）")
+                                : UiText.tx(is-english, "Click a highlighted key or select an action chip above to rebind keyboard key", "点击上方动作标签或下方高亮键帽即可自由改键（支持按单平台覆盖）"));
                         color: capturing-action != "" ? #FFD6DD : Theme.text-secondary;
                         font-size: 11.5px; font-weight: capturing-action != "" ? 700 : 500;
                         horizontal-alignment: center; vertical-alignment: center;
@@ -487,7 +604,7 @@ export component ControllerMapper inherits Rectangle {
                         x: 82px * pad-scale; y: 2px * pad-scale;
                         width: 68px * pad-scale; height: 22px * pad-scale;
                         circular: false; compact: true;
-                        face-label: "L2"; key-cap: key-for("l2");
+                        face-label: "L2"; key-cap: pad-for("l2");
                         accent: #A78BFA;
                         font-face: 11px * pad-scale; font-key: 10px * pad-scale;
                         focused: ui-zone == 2 && ui-index == 19;
@@ -498,7 +615,7 @@ export component ControllerMapper inherits Rectangle {
                         x: 76px * pad-scale; y: 27px * pad-scale;
                         width: 96px * pad-scale; height: 24px * pad-scale;
                         circular: false; compact: true;
-                        face-label: "L1"; key-cap: key-for("l");
+                        face-label: "L1"; key-cap: pad-for("l");
                         accent: #A78BFA;
                         font-face: 11px * pad-scale; font-key: 10px * pad-scale;
                         focused: ui-zone == 2 && ui-index == 15;
@@ -509,7 +626,7 @@ export component ControllerMapper inherits Rectangle {
                         x: 430px * pad-scale; y: 2px * pad-scale;
                         width: 68px * pad-scale; height: 22px * pad-scale;
                         circular: false; compact: true;
-                        face-label: "R2"; key-cap: key-for("r2");
+                        face-label: "R2"; key-cap: pad-for("r2");
                         accent: #A78BFA;
                         font-face: 11px * pad-scale; font-key: 10px * pad-scale;
                         focused: ui-zone == 2 && ui-index == 20;
@@ -520,7 +637,7 @@ export component ControllerMapper inherits Rectangle {
                         x: 408px * pad-scale; y: 27px * pad-scale;
                         width: 96px * pad-scale; height: 24px * pad-scale;
                         circular: false; compact: true;
-                        face-label: "R1"; key-cap: key-for("r");
+                        face-label: "R1"; key-cap: pad-for("r");
                         accent: #A78BFA;
                         font-face: 11px * pad-scale; font-key: 10px * pad-scale;
                         focused: ui-zone == 2 && ui-index == 16;
@@ -570,7 +687,7 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 14px * pad-scale; y: 14px * pad-scale;
                             width: 36px * pad-scale; height: 36px * pad-scale;
-                            face-label: "L3"; key-cap: key-for("l3");
+                            face-label: "L3"; key-cap: pad-for("l3");
                             accent: #2DD4BF;
                             font-face: 10px * pad-scale; font-key: 9.5px * pad-scale;
                             focused: ui-zone == 2 && ui-index == 21;
@@ -590,7 +707,7 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 27px * pad-scale; y: 4px * pad-scale;
                             width: 28px * pad-scale; height: 26px * pad-scale;
-                            circular: false; face-label: "▲"; key-cap: key-for("up");
+                            circular: false; face-label: "▲"; key-cap: pad-for("up");
                             accent: #38BDF8;
                             font-face: 9px * pad-scale; font-key: 9px * pad-scale;
                             focused: ui-zone == 2 && ui-index == 7;
@@ -600,7 +717,7 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 27px * pad-scale; y: 52px * pad-scale;
                             width: 28px * pad-scale; height: 26px * pad-scale;
-                            circular: false; face-label: "▼"; key-cap: key-for("down");
+                            circular: false; face-label: "▼"; key-cap: pad-for("down");
                             accent: #38BDF8;
                             font-face: 9px * pad-scale; font-key: 9px * pad-scale;
                             focused: ui-zone == 2 && ui-index == 8;
@@ -610,7 +727,7 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 4px * pad-scale; y: 27px * pad-scale;
                             width: 26px * pad-scale; height: 28px * pad-scale;
-                            circular: false; face-label: "◀"; key-cap: key-for("left");
+                            circular: false; face-label: "◀"; key-cap: pad-for("left");
                             accent: #38BDF8;
                             font-face: 9px * pad-scale; font-key: 9px * pad-scale;
                             focused: ui-zone == 2 && ui-index == 9;
@@ -620,7 +737,7 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 52px * pad-scale; y: 27px * pad-scale;
                             width: 26px * pad-scale; height: 28px * pad-scale;
-                            circular: false; face-label: "▶"; key-cap: key-for("right");
+                            circular: false; face-label: "▶"; key-cap: pad-for("right");
                             accent: #38BDF8;
                             font-face: 9px * pad-scale; font-key: 9px * pad-scale;
                             focused: ui-zone == 2 && ui-index == 10;
@@ -634,7 +751,7 @@ export component ControllerMapper inherits Rectangle {
                         x: 220px * pad-scale; y: 78px * pad-scale;
                         width: 62px * pad-scale; height: 24px * pad-scale;
                         circular: false; compact: true;
-                        face-label: "SEL"; key-cap: key-for("select");
+                        face-label: "SEL"; key-cap: pad-for("select");
                         accent: #60A5FA;
                         font-face: 9.5px * pad-scale; font-key: 9.5px * pad-scale;
                         focused: ui-zone == 2 && ui-index == 18;
@@ -645,7 +762,7 @@ export component ControllerMapper inherits Rectangle {
                         x: 298px * pad-scale; y: 78px * pad-scale;
                         width: 62px * pad-scale; height: 24px * pad-scale;
                         circular: false; compact: true;
-                        face-label: "STA"; key-cap: key-for("start");
+                        face-label: "STA"; key-cap: pad-for("start");
                         accent: #34D399;
                         font-face: 9.5px * pad-scale; font-key: 9.5px * pad-scale;
                         focused: ui-zone == 2 && ui-index == 17;
@@ -680,7 +797,7 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 13px * pad-scale; y: 13px * pad-scale;
                             width: 36px * pad-scale; height: 36px * pad-scale;
-                            face-label: "R3"; key-cap: key-for("r3");
+                            face-label: "R3"; key-cap: pad-for("r3");
                             accent: #2DD4BF;
                             font-face: 10px * pad-scale; font-key: 9.5px * pad-scale;
                             focused: ui-zone == 2 && ui-index == 22;
@@ -701,7 +818,7 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 32px * pad-scale; y: 3px * pad-scale;
                             width: 32px * pad-scale; height: 32px * pad-scale;
-                            face-label: face-glyph("y"); key-cap: key-for("y");
+                            face-label: face-glyph("y"); key-cap: pad-for("y");
                             accent: #FBBF24;
                             font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
                             focused: ui-zone == 2 && ui-index == 14;
@@ -712,7 +829,7 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 3px * pad-scale; y: 32px * pad-scale;
                             width: 32px * pad-scale; height: 32px * pad-scale;
-                            face-label: face-glyph("x"); key-cap: key-for("x");
+                            face-label: face-glyph("x"); key-cap: pad-for("x");
                             accent: #38BDF8;
                             font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
                             focused: ui-zone == 2 && ui-index == 13;
@@ -723,7 +840,7 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 61px * pad-scale; y: 32px * pad-scale;
                             width: 32px * pad-scale; height: 32px * pad-scale;
-                            face-label: face-glyph("b"); key-cap: key-for("b");
+                            face-label: face-glyph("b"); key-cap: pad-for("b");
                             accent: #FF455E;
                             font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
                             focused: ui-zone == 2 && ui-index == 12;
@@ -734,12 +851,58 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 32px * pad-scale; y: 61px * pad-scale;
                             width: 32px * pad-scale; height: 32px * pad-scale;
-                            face-label: face-glyph("a"); key-cap: key-for("a");
+                            face-label: face-glyph("a"); key-cap: pad-for("a");
                             accent: #34D399;
                             font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
                             focused: ui-zone == 2 && ui-index == 11;
                             capturing: capturing-action == "a";
                             clicked => { trigger-action("a"); }
+                        }
+                    }
+                }
+
+                // ── 视图 0 底部物理手柄目标按键选择带（无需接入实体手柄也可点选映射） ──
+                if mapper-view == 0 : HorizontalLayout {
+                    x: 12px; y: parent.height - 34px; width: parent.width - 24px; height: 26px;
+                    spacing: 4px; alignment: center;
+                    for btn in [
+                        { code: "south", act: "a" },
+                        { code: "east", act: "b" },
+                        { code: "west", act: "x" },
+                        { code: "north", act: "y" },
+                        { code: "l1", act: "l" },
+                        { code: "r1", act: "r" },
+                        { code: "l2", act: "l2" },
+                        { code: "r2", act: "r2" },
+                        { code: "l3", act: "l3" },
+                        { code: "r3", act: "r3" },
+                        { code: "start", act: "start" },
+                        { code: "select", act: "select" },
+                        { code: "dpad_up", act: "up" },
+                        { code: "dpad_down", act: "down" },
+                        { code: "dpad_left", act: "left" },
+                        { code: "dpad_right", act: "right" },
+                    ] : Rectangle {
+                        width: Math.max(24px, Math.min(38px, (parent.width - 60px) / 16));
+                        height: 26px; border-radius: 6px;
+                        property <bool> active-pad-cap: capturing-action != "" && capturing-target == "pad";
+                        property <bool> is-current: active-pad-cap && raw-pad-for(capturing-action).to-lowercase() == btn.code;
+                        background: is-current ? #FF455E44 : (btn-ta.has-hover && active-pad-cap ? #253654 : #121E33);
+                        border-width: is-current ? 1.5px : 1px;
+                        border-color: active-pad-cap ? (is-current ? Theme.accent : action-color(btn.act)) : #FFFFFF20;
+                        Text {
+                            text: format-pad-code(btn.code.to-uppercase());
+                            color: active-pad-cap ? white : Theme.text-secondary;
+                            font-size: 10px; font-weight: 800;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        btn-ta := TouchArea {
+                            mouse-cursor: active-pad-cap ? MouseCursor.pointer : MouseCursor.default;
+                            clicked => {
+                                if active-pad-cap {
+                                    root.capture-pad-button(btn.code);
+                                }
+                            }
                         }
                     }
                 }
