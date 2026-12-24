@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 构建 RetroBox Linux x86_64 Release 二进制与自包含 AppDir（target/RetroBox.AppDir）。
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+WORKSPACE="$(cd "$SCRIPT_DIR/../.." && pwd)"
+APPDIR="$WORKSPACE/target/RetroBox.AppDir"
+CORES_SRC="$WORKSPACE/platforms/linux"
+FREEBIOS="$WORKSPACE/platforms/macos/freebios"
+ALLOW_PARTIAL_CORES="${ALLOW_PARTIAL_CORES:-0}"
+
+cd "$WORKSPACE"
+cargo build --release -p retrobox-app --bin retrobox
+
+rm -rf "$APPDIR"
+mkdir -p \
+  "$APPDIR/usr/bin" \
+  "$APPDIR/usr/lib/retrobox/cores" \
+  "$APPDIR/usr/share/retrobox/bios/freebios" \
+  "$APPDIR/usr/share/applications" \
+  "$APPDIR/usr/share/metainfo" \
+  "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+  "$APPDIR/usr/share/licenses/retrobox"
+
+BIN="$WORKSPACE/target/release/retrobox"
+cp -f "$BIN" "$APPDIR/usr/bin/retrobox"
+chmod 755 "$APPDIR/usr/bin/retrobox"
+
+# 导出 PNG 图标（供桌面入口与 AppImage 使用）
+ICON_256="$APPDIR/usr/share/icons/hicolor/256x256/apps/retrobox.png"
+"$BIN" --export-icon-png "$ICON_256"
+cp -f "$ICON_256" "$APPDIR/retrobox.png"
+
+cp -f "$WORKSPACE/platforms/linux/retrobox.desktop" "$APPDIR/usr/share/applications/retrobox.desktop"
+cp -f "$WORKSPACE/platforms/linux/retrobox.desktop" "$APPDIR/retrobox.desktop"
+cp -f "$WORKSPACE/platforms/linux/io.github.retrobox.RetroBox.metainfo.xml" \
+  "$APPDIR/usr/share/metainfo/io.github.retrobox.RetroBox.metainfo.xml"
+cp -f "$WORKSPACE/platforms/THIRD_PARTY.md" "$APPDIR/usr/share/licenses/retrobox/THIRD_PARTY.md"
+cp -f "$FREEBIOS"/* "$APPDIR/usr/share/retrobox/bios/freebios/"
+
+EXPECTED_CORES=(
+  fceumm_libretro.so melonds_libretro.so gambatte_libretro.so mgba_libretro.so
+  snes9x_libretro.so genesis_plus_gx_libretro.so mednafen_pce_libretro.so
+  fbneo_libretro.so mame2003_plus_libretro.so pcsx_rearmed_libretro.so
+  ppsspp_libretro.so stella2014_libretro.so mednafen_wswan_libretro.so
+  mednafen_ngp_libretro.so mednafen_pcfx_libretro.so mednafen_saturn_libretro.so
+  picodrive_libretro.so mupen64plus_next_libretro.so parallel_dc_libretro.so
+  dolphin_libretro.so pcsx2_libretro.so citra_libretro.so
+  ruffle_libretro.so freej2me_libretro.so
+)
+
+missing=0
+for so in "${EXPECTED_CORES[@]}"; do
+  if [[ -f "$CORES_SRC/$so" ]]; then
+    cp -f "$CORES_SRC/$so" "$APPDIR/usr/lib/retrobox/cores/$so"
+    chmod 755 "$APPDIR/usr/lib/retrobox/cores/$so"
+  else
+    missing=$((missing + 1))
+    echo "  (missing optional core: $so)"
+  fi
+done
+
+if [[ "$missing" -gt 0 && "$ALLOW_PARTIAL_CORES" != "1" ]]; then
+  echo "ERROR: $missing Linux core(s) missing under $CORES_SRC. Run build-cores-linux.sh or set ALLOW_PARTIAL_CORES=1." >&2
+  exit 1
+fi
+
+if [[ -x "$CORES_SRC/jre/bin/java" ]]; then
+  cp -R "$CORES_SRC/jre" "$APPDIR/usr/lib/retrobox/jre"
+fi
+if [[ -f "$CORES_SRC/freej2me-lr.jar" ]]; then
+  cp -f "$CORES_SRC/freej2me-lr.jar" "$APPDIR/usr/share/retrobox/bios/freej2me-lr.jar"
+fi
+if [[ -d "$CORES_SRC/PPSSPP/assets" ]]; then
+  mkdir -p "$APPDIR/usr/share/retrobox/bios/PPSSPP"
+  cp -R "$CORES_SRC/PPSSPP/assets" "$APPDIR/usr/share/retrobox/bios/PPSSPP/assets"
+fi
+
+cat > "$APPDIR/AppRun" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+export LD_LIBRARY_PATH="$HERE/usr/lib/retrobox/cores:${LD_LIBRARY_PATH:-}"
+if [[ -d "$HERE/usr/lib/retrobox/jre/bin" ]]; then
+  export JAVA_HOME="$HERE/usr/lib/retrobox/jre"
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
+exec "$HERE/usr/bin/retrobox" "$@"
+EOF
+chmod 755 "$APPDIR/AppRun"
+
+echo "Built $APPDIR (missing cores: $missing)"

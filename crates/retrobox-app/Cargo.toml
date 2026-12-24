@@ -35,6 +35,12 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [dev-dependencies]
 i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
 ash = "0.38"

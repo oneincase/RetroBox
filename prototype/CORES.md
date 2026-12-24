@@ -229,18 +229,18 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 ## 从源码构建核心
 
 ```bash
-./scripts/build-cores.sh            # 全部平台
-./scripts/build-cores.sh gambatte   # 单个平台
+# macOS (arm64)
+./prototype/scripts/build-cores.sh            # 全部平台
+./prototype/scripts/build-cores.sh gambatte   # 单个平台
+
+# Windows (x86_64, MSYS2/MinGW64 + MSVC + jlink JRE)
+pwsh ./prototype/scripts/build-cores-windows.ps1
+
+# Linux (x86_64, GCC/Clang + jlink JRE)
+./prototype/scripts/build-cores-linux.sh
 ```
 
-脚本克隆上游仓库到仓库根目录 `cores-src/`（不入库），编译 macOS arm64 动态库并
-复制到 `platforms/macos/`。fbneo 构建时会自动应用 `prototype/scripts/fbneo-neomahjong-dip-offset.patch`
-修复 NeoGeo 麻将 DIP 偏移并加固边界校验；beetle_pce 构建时会自动修补捆绑 zlib 与新版 Xcode clang
-的 K&R/fdopen 兼容问题；mgba 使用 CMake `-DBUILD_LIBRETRO=ON` 构建。
-PCSX2 走 CMake `-DLIBRETRO=ON`（体量与 Dolphin 同级，失败时参考 buildbot
-ps2_build.sh 或直接取 buildbot 预编译）；Ruffle 走 `cargo build --release
--p ruffle_libretro`（需 Rust 工具链）；FreeJ2ME 走 `make`（需 JDK 8+，先 javac
-编译 MIDP 实现再链 libretro 桥）。
+脚本克隆上游仓库到仓库根目录 `cores-src/`（不入库），分别编译或从官方 buildbot 拉取 `platforms/macos/`（`.dylib`）、`platforms/windows/`（`.dll`）与 `platforms/linux/`（`.so`）核心，并在 Windows/Linux 产出自包含核心包与内置 `jlink` 精简 JRE（`jre/` + `freej2me-lr.jar`）及 `PPSSPP/assets`。fbneo 构建自动应用 [`fbneo-neomahjong-dip-offset.patch`](./scripts/fbneo-neomahjong-dip-offset.patch) 修复 NeoGeo 麻将 DIP 偏移并加固边界校验；FreeJ2ME 构建自动应用 [`freej2me-hide-dock.patch`](./scripts/freej2me-hide-dock.patch)（通过 `#ifdef __APPLE__` 保护避免 Windows `_WIN32` `params[2]` 参数错位）；Windows/Linux 编译态通过 `dumpbin` / `readelf` 审计消除隐式外部运行库缺失（`libwinpthread-1.dll` / `libstdc++-6.dll` 等）。
 
 ## 启动真实核心
 

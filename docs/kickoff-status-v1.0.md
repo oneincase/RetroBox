@@ -1,5 +1,22 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 M2.6 桌面外壳、Manifest、JRE/CJK 收口、三端打包脚本与 GitHub Actions CI（2026-12-24）
+
+- **Windows / Linux 非 macOS 无边框窗口控制与平滑拖曳（[`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`icon.slint`](../crates/retrobox-ui/ui/components/icon.slint) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`about_overlay.slint`](../crates/retrobox-ui/ui/pages/about_overlay.slint)）**：
+  - 引入 `use-mac-traffic-lights`（运行时按 `cfg!(target_os = "macos")` 注入）：macOS 保留左上角悬停三大键与原有控制带避让；Windows 与 Linux 关闭 `MacTrafficLights`并在顶栏右侧及游玩悬浮控制带右上角展示紧凑型原生窗口三键（最小化 `win-minimize` / 最大化还原 / 关闭触发退出确认），同时为游玩带增加 `caption-hovered` 保持机制防悬停收起；`AboutOverlay` 许可提示路径改为跨端通用的 `THIRD_PARTY.md`（[`build-macos.sh`](../prototype/scripts/build-macos.sh) 同步拷贝至 macOS `Contents/Resources/`）。
+  - 在 `bindings.rs::bind_window_drag_controls` 为 Windows 接入 `Win32 GetCursorPos` 物理坐标 `/ scale` 采样（与 macOS `CGEventGetLocation` 共享 `compute_drag_target_logical` 抗抖动目标计算），消除跨缩放比拖曳漂移。
+- **Windows 应用 Manifest / 图标资源脚本与 Linux 桌面入口 / CJK / FreeJ2ME JRE 补齐（[`retrobox.manifest`](../platforms/windows/retrobox.manifest) / [`retrobox.rc`](../platforms/windows/retrobox.rc) / [`retrobox-app/build.rs`](../crates/retrobox-app/build.rs) / [`retrobox.desktop`](../platforms/linux/retrobox.desktop) / [`metainfo`](../platforms/linux/io.github.retrobox.RetroBox.metainfo.xml) / [`freej2me-hide-dock.patch`](../prototype/scripts/freej2me-hide-dock.patch) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：
+  - 为 Windows MSVC 接入 PerMonitorV2 DPI、UTF-8 活动代码页、LongPath 与 Common-Controls v6 内嵌清单（`/MANIFEST:EMBED`）及版本资源脚本（图标 `.ico/.res` 在构建阶段由 `retrobox --export-icon-png` 动态生成，符合仓库二进制边界）。
+  - 修复 `freej2me-hide-dock.patch`：将 `-Dapple.awt.UIElement=true` 收敛到 `#ifdef __APPLE__`，消除 Windows `_WIN32` 上 `params[2]` 参数错位崩溃；在 `core_process.rs` 新增 `resolve_bundled_jre_dir_in` 与 `configure_bundled_jre_env`，启动 `java` 核心时自动探测 `exe/jre`、`Resources/jre` 或 `../lib/retrobox/jre` 并注入 `JAVA_HOME` 与 `PATH`；新增 `platforms/linux/retrobox.desktop`、`AppStream metainfo` 与跨端许可汇总 [`platforms/THIRD_PARTY.md`](../platforms/THIRD_PARTY.md)。
+- **三端全核心构建打包脚本与 GitHub Actions CI / 发布流水线（[`build-cores-windows.ps1`](../prototype/scripts/build-cores-windows.ps1) / [`build-windows.ps1`](../prototype/scripts/build-windows.ps1) / [`package-windows.ps1`](../prototype/scripts/package-windows.ps1) / [`retrobox.nsi`](../prototype/scripts/retrobox.nsi) / [`build-cores-linux.sh`](../prototype/scripts/build-cores-linux.sh) / [`build-linux.sh`](../prototype/scripts/build-linux.sh) / [`package-linux.sh`](../prototype/scripts/package-linux.sh) / [`sign-release-manifest.py`](../prototype/scripts/sign-release-manifest.py) / [`ci.yml`](../.github/workflows/ci.yml) / [`release.yml`](../.github/workflows/release.yml) / [`CORES.md`](../prototype/CORES.md)）**：
+  - 补全 Windows `x86_64` 与 Linux `x86_64` 全 24 枚核心收集/编译、Temurin `jlink` 精简 JRE 生成、`dumpbin` / `readelf` 外部依赖审计、Windows 便携 `.zip` + NSIS 安装包生成、Linux `.AppDir` + `.tar.gz` + `.AppImage` 生成、`sign-release-manifest.py` Canonical Ed25519 清单签名，以及三端 CI 与 Tag/Beta GitHub Releases 自动发布工作流。
+- **验证**：
+  - `python3 prototype/scripts/check-docs.py` & `python3 -m py_compile prototype/scripts/sign-release-manifest.py prototype/scripts/check-docs.py`：23 份 Markdown 0 断链、脚本语法通过。
+  - `cargo check -p retrobox-domain -p retrobox-platform -p retrobox-video -p retrobox-ui --all-targets --target x86_64-pc-windows-msvc` 与 `cargo check -p retrobox-domain -p retrobox-platform -p retrobox-video --all-targets --target x86_64-unknown-linux-gnu`：均 0 错误。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh`：**190 通过 / 0 失败 / 38 忽略**（新增 `bundled_jre_lookup_covers_windows_linux_and_macos_layouts` 与 `non_macos_frameless_caption_controls_and_playing_strip_work`），`RetroBox.app`（含 `Contents/Resources/THIRD_PARTY.md`）打包与 `plutil` 校验通过。
+  - 待续：合入 CI 后在 `windows-latest` / `ubuntu-24.04` 原生 runner 及真机上完成 Windows/Linux 完整核心二进制链接、`NSIS` / `AppImage` 出包及实机端到端验收；注入正式发布 Ed25519 密钥变量 `RETROBOX_UPDATE_PUBKEY_B64` 与 `RETROBOX_RELEASE_SIGNING_KEY`；下一大版本（`v0.3`）推进 iOS（双通道含侧载 JIT）与 Android 移动端适配。
+
 ## v0.2 M2.5 桌面三端软件内版本更新引擎、Ed25519 验签与事务回滚（`OPS-002`，2026-12-24）
 
 - **签名清单、断点续传与事务性回滚核心（[`updater.rs`](../crates/retrobox-app/src/updater.rs) / [`retrobox-app/Cargo.toml`](../crates/retrobox-app/Cargo.toml)）**：

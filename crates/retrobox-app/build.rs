@@ -1,10 +1,35 @@
-//! 构建脚本：在 macOS 上编译轻量 AppKit 桥接静态库（Dock 图标与无边框窗口原生最小化）。
+//! 构建脚本：在 macOS 上编译轻量 AppKit 桥接静态库；在 Windows MSVC 嵌入 DPI/UTF-8 清单与可选 `.res` 图标资源。
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os == "macos" {
         compile_macos_shell();
+    } else if target_os == "windows" {
+        configure_windows_resources();
+    }
+}
+
+fn configure_windows_resources() {
+    use std::path::PathBuf;
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let manifest = manifest_dir.join("../../platforms/windows/retrobox.manifest");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    println!("cargo:rerun-if-env-changed=RETROBOX_WIN_RES_PATH");
+    if target_env == "msvc" && manifest.is_file() {
+        let abs = manifest.canonicalize().unwrap_or(manifest);
+        println!("cargo:rustc-link-arg-bin=retrobox=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=retrobox=/MANIFESTINPUT:{}",
+            abs.display()
+        );
+    }
+    if let Ok(res_path) = std::env::var("RETROBOX_WIN_RES_PATH") {
+        let path = PathBuf::from(res_path.trim());
+        if path.is_file() {
+            println!("cargo:rustc-link-arg-bin=retrobox={}", path.display());
+        }
     }
 }
 

@@ -598,6 +598,47 @@ fn dev_core_dir() -> PathBuf {
 
 /// 按子进程 `exe` 解析该核心预期加载路径旁边的 `libMoltenVK.dylib` sidecar，
 /// 使子进程 `ash` 与核心 `@loader_path/libMoltenVK.dylib` 共享同一份动态库镜像。
+/// 查找随安装包分发的内置精简 JRE 根目录（覆盖 Windows `exe/jre`、Linux `lib/retrobox/jre` 与 macOS `Resources/jre`）。
+pub fn resolve_bundled_jre_dir_in(exe: &Path) -> Option<PathBuf> {
+    let exe_dir = exe.parent()?;
+    let candidates = [
+        exe_dir.join("jre"),
+        exe_dir.join("runtime/jre"),
+        exe_dir.join("../Resources/jre"),
+        exe_dir.join("../lib/retrobox/jre"),
+        exe_dir.join("../share/retrobox/jre"),
+    ];
+    for root in candidates {
+        let bin = root.join("bin");
+        if bin.join("javaw.exe").is_file()
+            || bin.join("java.exe").is_file()
+            || bin.join("java").is_file()
+        {
+            return Some(root);
+        }
+    }
+    None
+}
+
+#[cfg(any(unix, windows))]
+fn configure_bundled_jre_env(exe: &Path, platform: &str, cmd: &mut std::process::Command) {
+    if platform != "java" {
+        return;
+    }
+    let Some(jre_home) = resolve_bundled_jre_dir_in(exe) else {
+        return;
+    };
+    let bin_dir = jre_home.join("bin");
+    cmd.env("JAVA_HOME", &jre_home);
+    let mut entries = vec![bin_dir];
+    if let Some(existing) = std::env::var_os("PATH") {
+        entries.extend(std::env::split_paths(&existing));
+    }
+    if let Ok(joined) = std::env::join_paths(entries) {
+        cmd.env("PATH", joined);
+    }
+}
+
 pub fn resolve_sidecar_vulkan_library_in(
     exe: &Path,
     profile: &platforms::PlatformProfile,
@@ -1223,6 +1264,7 @@ impl Remote {
                 "0"
             },
         );
+        configure_bundled_jre_env(exe, platform, &mut cmd);
         unsafe {
             cmd.pre_exec(move || {
                 // 独立进程会话与进程组：子核心或 JVM 异常/信号绝不波及 UI 父进程。
@@ -1321,6 +1363,7 @@ impl Remote {
                 "0"
             },
         );
+        configure_bundled_jre_env(exe, platform, &mut cmd);
 
         let mut child = cmd.spawn()?;
         if let Some(j) = job.as_ref() {
@@ -1946,6 +1989,37 @@ mod tests {
         assert_eq!(
             resolve_sidecar_vulkan_library_in(&exe, dc, &dev_dir).as_deref(),
             Some(resources.join("libMoltenVK.dylib").as_path())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bundled_jre_lookup_covers_windows_linux_and_macos_layouts() {
+        let root = std::env::temp_dir().join(format!(
+            "retrobox-jre-lookup-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let win_bin = root.join("win/jre/bin");
+        std::fs::create_dir_all(&win_bin).unwrap();
+        let win_exe = root.join("win/retrobox.exe");
+        std::fs::write(&win_exe, b"").unwrap();
+        std::fs::write(win_bin.join("javaw.exe"), b"").unwrap();
+        assert_eq!(resolve_bundled_jre_dir_in(&win_exe), Some(root.join("win/jre")));
+
+        let linux_jre = root.join("appdir/usr/lib/retrobox/jre/bin");
+        let linux_bin = root.join("appdir/usr/bin");
+        std::fs::create_dir_all(&linux_jre).unwrap();
+        std::fs::create_dir_all(&linux_bin).unwrap();
+        let linux_exe = linux_bin.join("retrobox");
+        std::fs::write(&linux_exe, b"").unwrap();
+        std::fs::write(linux_jre.join("java"), b"").unwrap();
+        assert_eq!(
+            resolve_bundled_jre_dir_in(&linux_exe),
+            Some(linux_bin.join("../lib/retrobox/jre"))
         );
 
         let _ = std::fs::remove_dir_all(&root);

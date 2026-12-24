@@ -42,6 +42,7 @@ export component PlayingPage inherits Rectangle {
     in property <bool> touch-controls: false;
     in property <float> touch-opacity: 0.75;
     in property <bool> external-strip-hover: false;
+    in property <bool> use-mac-traffic-lights: true;
     in-out property <bool> strip-hovered: false;
 
     callback stylus(float, float, bool);
@@ -52,16 +53,20 @@ export component PlayingPage inherits Rectangle {
     callback cycle-speed();
     callback take-screenshot();
     callback save-and-exit-game();
+    callback minimize-window();
+    callback request-app-exit();
     callback begin-window-drag();
     callback step-window-drag(float, float);
     callback end-window-drag();
 
+    property <bool> caption-hovered: false;
     property <bool> active-strip-hover: !root.pause-open && (top-zone.has-hover
         || pause-btn.has-hover
         || mute-btn.has-hover
         || speed-btn.has-hover
         || shot-btn.has-hover
-        || save-exit-btn.has-hover);
+        || save-exit-btn.has-hover
+        || caption-hovered);
     changed active-strip-hover => { root.strip-hovered = self.active-strip-hover; }
 
     property <bool> strip-visible: root.active-strip-hover
@@ -175,7 +180,7 @@ export component PlayingPage inherits Rectangle {
             width: parent.width; height: parent.height;
             Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border-subtle; }
             left-controls := HorizontalLayout {
-                x: 98px;
+                x: root.use-mac-traffic-lights ? 98px : 14px;
                 y: 5px; width: self.preferred-width; height: 34px; spacing: 8px;
                 Rectangle {
                     width: pause-label.preferred-width + 40px; height: 34px; border-radius: 17px;
@@ -206,25 +211,58 @@ export component PlayingPage inherits Rectangle {
                 }
             }
             Text {
-                x: Math.max(344px, left-controls.x + left-controls.width + 16px);
-                width: Math.max(80px, parent.width - 64px - self.x);
+                x: Math.max(root.use-mac-traffic-lights ? 344px : 260px, left-controls.x + left-controls.width + 16px);
+                width: Math.max(80px, parent.width - (root.use-mac-traffic-lights ? 64px : 172px) - self.x);
                 height: parent.height;
                 text: root.current-game-title + (root.current-game-platform != "" ? "  ·  " + root.current-game-platform : "");
                 color: Theme.text-secondary; font-size: Theme.font-small; font-weight: 600;
                 horizontal-alignment: center; vertical-alignment: center; overflow: elide;
             }
             Rectangle {
-                x: parent.width - 48px; y: 5px; width: 34px; height: 34px; border-radius: 10px;
+                x: root.use-mac-traffic-lights ? parent.width - 48px : parent.width - 158px; y: 5px; width: 34px; height: 34px; border-radius: 10px;
                 background: save-exit-btn.has-hover ? #FFFFFF28 : #FFFFFF14;
                 border-width: 1px; border-color: Theme.border-subtle;
                 Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "save-exit"; }
                 save-exit-btn := TouchArea { mouse-cursor: pointer; clicked => { root.save-and-exit-game(); } }
             }
+            if !root.use-mac-traffic-lights : HorizontalLayout {
+                x: parent.width - 114px; y: 5px; width: 100px; height: 34px; spacing: 6px;
+                Rectangle {
+                    width: 28px; height: 34px; border-radius: 8px;
+                    background: win-min-p.has-hover ? #FFFFFF24 : transparent;
+                    Icon { x: 6px; y: 9px; width: 16px; height: 16px; name: "win-minimize"; ink: Theme.text-secondary; }
+                    win-min-p := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { root.caption-hovered = self.has-hover || win-max-p.has-hover || win-cls-p.has-hover; }
+                        clicked => { root.minimize-window(); }
+                    }
+                }
+                Rectangle {
+                    width: 28px; height: 34px; border-radius: 8px;
+                    background: win-max-p.has-hover ? #FFFFFF24 : transparent;
+                    Icon { x: 6px; y: 9px; width: 16px; height: 16px; name: root.maximized ? "win-restore" : "win-maximize"; ink: Theme.text-secondary; }
+                    win-max-p := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { root.caption-hovered = win-min-p.has-hover || self.has-hover || win-cls-p.has-hover; }
+                        clicked => { if !root.full-screen { root.maximized = !root.maximized; } }
+                    }
+                }
+                Rectangle {
+                    width: 32px; height: 34px; border-radius: 8px;
+                    background: win-cls-p.has-hover ? #E5484DD9 : transparent;
+                    Icon { x: 8px; y: 9px; width: 16px; height: 16px; name: "win-close"; ink: white; }
+                    win-cls-p := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { root.caption-hovered = win-min-p.has-hover || win-max-p.has-hover || self.has-hover; }
+                        clicked => { root.request-app-exit(); }
+                    }
+                }
+            }
         }
     }
 
     if save-exit-btn.has-hover && !root.pause-open : Rectangle {
-        x: parent.width - self.width - 14px; y: 50px;
+        x: root.use-mac-traffic-lights ? parent.width - self.width - 14px : parent.width - self.width - 122px; y: 50px;
         width: save-exit-tip.preferred-width + 20px; height: 28px;
         border-radius: 8px; background: #081425E6; border-width: 1px; border-color: Theme.border-subtle;
         save-exit-tip := Text {

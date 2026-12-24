@@ -5000,6 +5000,7 @@ dependencies = [
  "sha2",
  "slint",
  "tar",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

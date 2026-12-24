@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=RetroBox
+GenericName=Retro Game Emulator
+GenericName[zh_CN]=复古游戏模拟器
+Comment=Cross-platform multi-system emulator supporting 26 classic consoles and handhelds
+Comment[zh_CN]=跨平台复古游戏模拟器，支持 26 个经典主机与掌机平台
+Exec=retrobox %F
+Icon=retrobox
+Terminal=false
+Categories=Game;Emulator;
+StartupWMClass=retrobox
+StartupNotify=true
+Keywords=emulator;retro;nes;snes;gba;nds;3ds;psp;ps1;ps2;dolphin;n64;arcade;

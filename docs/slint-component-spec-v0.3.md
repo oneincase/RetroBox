@@ -28,7 +28,7 @@
 |---|---|---|
 | `pages/home_page.slint` | `HomePage` | 最近游玩轮播、主操作区、平台分布横向卡片（含桌面 3/4 列适配与空库引导） |
 | `pages/library_page.slint` | `LibraryPage` | 平台筛选条 + 3 态排序（名称/最近/平台）+ 搜索栏分层不遮挡共存 + 14 行虚拟网格与缺失 BIOS 角标 |
-| `pages/playing_page.slint` | `PlayingPage` | 全屏核心画面、NDS 触控屏、`VirtualPad` 虚拟触控手柄、4 角可选 `PerfHud`、顶部隐藏拖拽与控制带 |
+| `pages/playing_page.slint` | `PlayingPage` | 全屏核心画面、NDS 触控屏、`VirtualPad` 虚拟触控手柄、4 角可选 `PerfHud`、顶部隐藏拖拽与控制带（macOS 左避让三大键；Win/Linux 右上角紧凑三键 + `caption-hovered` 保持） |
 | `components/perf_hud.slint` | `PerfHud` | 半透明多色性能监控浮层：实际/插帧双帧率、32 柱实时帧率趋势图、内渲染/超分分辨率、后端/倍速与 CPU 徽章 |
 | `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库）与暂停页（音量/静音、倍速、截图、核心选项入口、多碟切换） |
 | `pages/exit_confirm_overlay.slint` | `ExitConfirmOverlay` | 统一应用退出确认弹窗（空闲、扫描/同步进行中、游戏内保存退出、跳过存档退出及存档失败重试） |

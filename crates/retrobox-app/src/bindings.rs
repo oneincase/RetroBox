@@ -1859,7 +1859,7 @@ pub(crate) fn bind_window_drag_controls(ui: &AppWindow) {
         unsafe extern "C" {
             fn CFRelease(cf: *const std::ffi::c_void);
         }
-        pub fn global_cursor_points() -> Option<(f64, f64)> {
+        pub fn global_cursor_points(_scale: f64) -> Option<(f64, f64)> {
             unsafe {
                 let ev = CGEventCreate(std::ptr::null());
                 if ev.is_null() {
@@ -1871,9 +1871,24 @@ pub(crate) fn bind_window_drag_controls(ui: &AppWindow) {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     mod mac_cursor {
-        pub fn global_cursor_points() -> Option<(f64, f64)> {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+        pub fn global_cursor_points(scale: f64) -> Option<(f64, f64)> {
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt) } != 0 {
+                let s = scale.max(1.0);
+                Some((pt.x as f64 / s, pt.y as f64 / s))
+            } else {
+                None
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    mod mac_cursor {
+        pub fn global_cursor_points(_scale: f64) -> Option<(f64, f64)> {
             None
         }
     }
@@ -1894,7 +1909,7 @@ pub(crate) fn bind_window_drag_controls(ui: &AppWindow) {
             *state.borrow_mut() = DragState {
                 active: true,
                 start_win_logical: Some((pos.x as f64 / scale, pos.y as f64 / scale)),
-                start_cursor_pt: mac_cursor::global_cursor_points(),
+                start_cursor_pt: mac_cursor::global_cursor_points(scale),
                 used_os_cursor: false,
                 last_delta_logical: None,
             };
@@ -1914,8 +1929,8 @@ pub(crate) fn bind_window_drag_controls(ui: &AppWindow) {
                 return;
             };
             let start_pt = s.start_cursor_pt;
-            let cur_pt = mac_cursor::global_cursor_points();
             let scale = (ui.window().scale_factor() as f64).max(1.0);
+            let cur_pt = mac_cursor::global_cursor_points(scale);
             let cur = ui.window().position();
             let cur_win = (cur.x as f64 / scale, cur.y as f64 / scale);
             let mut used_os = s.used_os_cursor;
@@ -3028,6 +3043,7 @@ pub(crate) fn run(
             .map(|v| v.trim() == "1")
             .unwrap_or(false);
 
+    ui.set_use_mac_traffic_lights(cfg!(target_os = "macos"));
     ui.set_app_version(crate::updater::CURRENT_APP_VERSION.into());
     ui.set_update_channel(initial_prefs.update_channel.clone().into());
     ui.set_is_english(initial_prefs.language_en);

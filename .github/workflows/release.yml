@@ -1,0 +1,141 @@
+name: RetroBox Desktop Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.2.0 or 0.2.1-beta.1)"
+        required: true
+      channel:
+        description: "Update channel"
+        type: choice
+        options: [stable, beta]
+        default: stable
+
+permissions:
+  contents: write
+
+jobs:
+  macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build macOS app & DMG
+        env:
+          RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
+        run: |
+          bash prototype/scripts/package-dmg.sh
+          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent target/RetroBox.app "dist/RetroBox-${VERSION}-macos-arm64.app.zip"
+          cp target/*.dmg "dist/RetroBox-${VERSION}-macos-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: dist/*
+
+  windows-x86_64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Fetch/Build Windows cores, trimmed JRE & package
+        shell: pwsh
+        env:
+          RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
+        run: |
+          ./prototype/scripts/build-cores-windows.ps1 -FetchBuildbot
+          $ver = "${{ github.event.inputs.version || github.ref_name }}".TrimStart('v')
+          ./prototype/scripts/package-windows.ps1 -Version $ver -AllowPartialCores
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/RetroBox-*.zip dist/
+          Copy-Item target/RetroBox-*.exe dist/ -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist/*
+
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install build & packaging deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libudev-dev libasound2-dev libfontconfig1-dev \
+            libegl1-mesa-dev libgl-dev mesa-vulkan-drivers libdbus-1-dev \
+            unzip curl fuse libfuse2 fonts-noto-cjk
+      - name: Fetch/Build Linux cores, trimmed JRE & package
+        env:
+          RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
+        run: |
+          FETCH_BUILDBOT=1 bash prototype/scripts/build-cores-linux.sh
+          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"
+          VERSION="$VERSION" ALLOW_PARTIAL_CORES=1 bash prototype/scripts/package-linux.sh
+          mkdir -p dist
+          cp target/RetroBox-"$VERSION"-linux-x86_64.* dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: dist/*
+
+  publish-signed-manifest:
+    needs: [macos-arm64, windows-x86_64, linux-x86_64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+      - name: Sign release-v1.json manifest
+        env:
+          RETROBOX_RELEASE_SIGNING_KEY: ${{ secrets.RETROBOX_RELEASE_SIGNING_KEY }}
+        run: |
+          python3 -m pip install cryptography
+          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          VERSION="${VERSION#v}"
+          CHANNEL="${{ github.event.inputs.channel || 'stable' }}"
+          if [[ "$VERSION" == *-* ]]; then CHANNEL="beta"; fi
+          TAG="v${VERSION}"
+          if [[ "$CHANNEL" == "beta" ]]; then TAG="beta-latest"; fi
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          ARGS=()
+          [[ -f "dist-all/RetroBox-${VERSION}-macos-arm64.app.zip" ]] && ARGS+=(--artifact "macos-aarch64-app-zip=app-zip=dist-all/RetroBox-${VERSION}-macos-arm64.app.zip")
+          [[ -f "dist-all/RetroBox-${VERSION}-windows-x86_64-portable.zip" ]] && ARGS+=(--artifact "windows-x86_64-portable=portable-zip=dist-all/RetroBox-${VERSION}-windows-x86_64-portable.zip")
+          [[ -f "dist-all/RetroBox-${VERSION}-windows-x86_64-setup.exe" ]] && ARGS+=(--artifact "windows-x86_64-installer=nsis-installer=dist-all/RetroBox-${VERSION}-windows-x86_64-setup.exe")
+          [[ -f "dist-all/RetroBox-${VERSION}-linux-x86_64.AppImage" ]] && ARGS+=(--artifact "linux-x86_64-appimage=appimage=dist-all/RetroBox-${VERSION}-linux-x86_64.AppImage")
+          [[ -f "dist-all/RetroBox-${VERSION}-linux-x86_64.tar.gz" ]] && ARGS+=(--artifact "linux-x86_64-tar=tar-gz=dist-all/RetroBox-${VERSION}-linux-x86_64.tar.gz")
+          python3 prototype/scripts/sign-release-manifest.py \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            --base-url "$BASE_URL" \
+            "${ARGS[@]}" \
+            --signing-key-b64 "${RETROBOX_RELEASE_SIGNING_KEY:-}" \
+            --output dist-all/release-v1.json
+      - name: Upload GitHub Release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ (github.event.inputs.channel == 'beta' && 'beta-latest') || github.ref_name || format('v{0}', github.event.inputs.version) }}
+          prerelease: ${{ github.event.inputs.channel == 'beta' || contains(github.ref_name, '-') }}
+          files: dist-all/*

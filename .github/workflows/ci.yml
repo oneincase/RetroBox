@@ -1,0 +1,70 @@
+name: RetroBox Desktop CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  docs-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 prototype/scripts/check-docs.py
+
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macOS arm64
+          - os: windows-latest
+            name: Windows x86_64
+          - os: ubuntu-24.04
+            name: Linux x86_64
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libudev-dev libasound2-dev libfontconfig1-dev \
+            libegl1-mesa-dev libgl-dev mesa-vulkan-drivers libdbus-1-dev \
+            fonts-noto-cjk
+
+      - name: Check workspace with warnings denied
+        run: cargo check --workspace --all-targets
+
+      - name: Run workspace unit & UI tests
+        run: cargo test --workspace --no-fail-fast --quiet
+
+      - name: Verify macOS app bundle packaging
+        if: runner.os == 'macOS'
+        run: bash prototype/scripts/test-macos.sh
+
+      - name: Verify Windows staging smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./prototype/scripts/build-windows.ps1 -AllowPartialCores
+          if (-not (Test-Path "target/win-dist/RetroBox.exe")) { throw "Missing staged RetroBox.exe" }
+
+      - name: Verify Linux AppDir staging smoke
+        if: runner.os == 'Linux'
+        run: |
+          ALLOW_PARTIAL_CORES=1 bash prototype/scripts/build-linux.sh
+          test -x target/RetroBox.AppDir/AppRun

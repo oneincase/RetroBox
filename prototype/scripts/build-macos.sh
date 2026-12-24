@@ -77,6 +77,10 @@ if [[ -f "$WORKSPACE/platforms/macos/libMoltenVK.dylib" ]]; then
   ln -sf ../Frameworks/libMoltenVK.dylib "$APP/Contents/Resources/libMoltenVK.dylib"
   cp "$WORKSPACE/platforms/macos/MoltenVK-LICENSE" "$APP/Contents/Resources/"
 fi
+if [[ -f "$WORKSPACE/platforms/THIRD_PARTY.md" ]]; then
+  mkdir -p "$APP/Contents/Resources"
+  cp "$WORKSPACE/platforms/THIRD_PARTY.md" "$APP/Contents/Resources/THIRD_PARTY.md"
+fi
 if [[ -d "$WORKSPACE/platforms/macos/freebios" ]]; then
   mkdir -p "$APP/Contents/Resources/bios"
   cp "$WORKSPACE/platforms/macos/freebios/bios7.bin" "$APP/Contents/Resources/bios/bios7.bin"

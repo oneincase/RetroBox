@@ -39,6 +39,7 @@ export component AppWindow inherits Window {
 
     // ── 数据与状态（Rust 绑定契约） ──
     in-out property <string> current-page: "home";
+    in-out property <bool> use-mac-traffic-lights: true;
     in-out property <string> app-version: "0.2.0";
     in-out property <bool> is-english: false;
     in-out property <string> update-channel: "stable";
@@ -256,7 +257,7 @@ export component AppWindow inherits Window {
     private property <bool> header-tl-raw: header-top-left-hover || mac-lights-hovered;
     private property <bool> settings-back-hovered: false;
     private property <bool> settings-back-hold: false;
-    private property <bool> traffic-revealed: !app-exit-confirm-open && !about-open && !gfx-open && !core-options-open && !drawer-open && !detail-open && !pause-open && (current-page == "playing" ? (playing-strip-hover || mac-lights-hovered) : (header-tl-raw || (current-page == "settings" && settings-back-hold)));
+    private property <bool> traffic-revealed: root.use-mac-traffic-lights && !app-exit-confirm-open && !about-open && !gfx-open && !core-options-open && !drawer-open && !detail-open && !pause-open && (current-page == "playing" ? (playing-strip-hover || mac-lights-hovered) : (header-tl-raw || (current-page == "settings" && settings-back-hold)));
 
     changed header-tl-raw => {
         if (current-page == "settings") {
@@ -1007,6 +1008,27 @@ export component AppWindow inherits Window {
                     gear-btn := TouchArea { mouse-cursor: pointer; clicked => { open-settings-at(0); } }
                 }
                 Text { text: clock-text; height: 36px; color: white; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                if !root.use-mac-traffic-lights : HorizontalLayout {
+                    y: 2px; height: 32px; spacing: 4px;
+                    Rectangle {
+                        width: 30px; height: 32px; border-radius: 8px;
+                        background: hdr-min-ta.has-hover ? #FFFFFF22 : transparent;
+                        Icon { x: 7px; y: 8px; width: 16px; height: 16px; name: "win-minimize"; ink: Theme.text-secondary; }
+                        hdr-min-ta := TouchArea { mouse-cursor: pointer; clicked => { root.minimize-window(); } }
+                    }
+                    Rectangle {
+                        width: 30px; height: 32px; border-radius: 8px;
+                        background: hdr-max-ta.has-hover ? #FFFFFF22 : transparent;
+                        Icon { x: 7px; y: 8px; width: 16px; height: 16px; name: root.maximized ? "win-restore" : "win-maximize"; ink: Theme.text-secondary; }
+                        hdr-max-ta := TouchArea { mouse-cursor: pointer; clicked => { if !root.full-screen { root.maximized = !root.maximized; } } }
+                    }
+                    Rectangle {
+                        width: 32px; height: 32px; border-radius: 8px;
+                        background: hdr-cls-ta.has-hover ? #E5484DD9 : transparent;
+                        Icon { x: 8px; y: 8px; width: 16px; height: 16px; name: "win-close"; ink: white; }
+                        hdr-cls-ta := TouchArea { mouse-cursor: pointer; clicked => { root.request-app-exit(); } }
+                    }
+                }
             }
         }
 
@@ -1106,6 +1128,7 @@ export component AppWindow inherits Window {
                 muted: root.audio-muted; fast-forward: root.fast-forward;
                 touch-controls: root.touch-controls; touch-opacity: root.touch-opacity / 100.0;
                 external-strip-hover: root.mac-lights-hovered;
+                use-mac-traffic-lights: root.use-mac-traffic-lights;
                 strip-hovered <=> root.playing-strip-hover;
                 stylus(x, y, down) => { root.stylus(x, y, down); }
                 virtual-input(bit, down) => { root.virtual-input(bit, down); }
@@ -1115,6 +1138,8 @@ export component AppWindow inherits Window {
                 cycle-speed => { root.cycle-speed(); }
                 take-screenshot => { root.take-screenshot(); }
                 save-and-exit-game => { if !root.busy { root.exit-game(!root.current-can-save-state); } }
+                minimize-window => { root.minimize-window(); }
+                request-app-exit => { root.request-app-exit(); }
                 begin-window-drag => { root.begin-window-drag(); }
                 step-window-drag(dx, dy) => { root.step-window-drag(dx, dy); }
                 end-window-drag => { root.end-window-drag(); }

@@ -1739,3 +1739,62 @@ fn ui_io_core_lane_does_not_block_local_lane() {
     assert!(local_started.elapsed() < Duration::from_secs(1));
     release_core.store(true, Ordering::Release);
 }
+
+#[test]
+fn non_macos_frameless_caption_controls_and_playing_strip_work() {
+    use slint::platform::PointerEventButton;
+    let ui = window();
+    ui.set_use_mac_traffic_lights(false);
+    ui.set_current_page("home".into());
+    settle();
+
+    let hover = |x: f32, y: f32| {
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, y),
+        });
+        settle();
+    };
+    let click = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        settle();
+    };
+
+    let min_clicks = Rc::new(std::cell::Cell::new(0));
+    let exit_clicks = Rc::new(std::cell::Cell::new(0));
+    ui.on_minimize_window({
+        let c = min_clicks.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.on_request_app_exit({
+        let weak = ui.as_weak();
+        let c = exit_clicks.clone();
+        move || {
+            c.set(c.get() + 1);
+            weak.unwrap().set_app_exit_confirm_open(true);
+        }
+    });
+
+    // 非 macOS 右上角紧凑三键（顶栏右侧 x 1162..1262）：[最小化 @1177] [最大化 @1211] [关闭 @1246]
+    click(1177.0, 32.0);
+    assert_eq!(min_clicks.get(), 1);
+
+    let was_max = ui.window().is_maximized();
+    click(1211.0, 32.0);
+    assert_ne!(ui.window().is_maximized(), was_max);
+
+    click(1246.0, 32.0);
+    assert_eq!(exit_clicks.get(), 1);
+    assert!(ui.get_app_exit_confirm_open());
+
+    ui.set_app_exit_confirm_open(false);
+    ui.set_current_page("playing".into());
+    hover(400.0, 10.0);
+    click(1180.0, 22.0);
+    assert_eq!(min_clicks.get(), 2);
+}
