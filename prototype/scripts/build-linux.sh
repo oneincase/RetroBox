@@ -5,7 +5,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE="$(cd "$SCRIPT_DIR/../.." && pwd)"
-APPDIR="$WORKSPACE/target/RetroBox.AppDir"
+TARGET_DIR="${CARGO_TARGET_DIR:-$WORKSPACE/target}"
+APPDIR="$TARGET_DIR/RetroBox.AppDir"
 CORES_SRC="$WORKSPACE/platforms/linux"
 FREEBIOS="$WORKSPACE/platforms/macos/freebios"
 ALLOW_PARTIAL_CORES="${ALLOW_PARTIAL_CORES:-0}"
@@ -23,7 +24,7 @@ mkdir -p \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
   "$APPDIR/usr/share/licenses/retrobox"
 
-BIN="$WORKSPACE/target/release/retrobox"
+BIN="$TARGET_DIR/release/retrobox"
 cp -f "$BIN" "$APPDIR/usr/bin/retrobox"
 chmod 755 "$APPDIR/usr/bin/retrobox"
 

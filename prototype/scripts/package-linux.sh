@@ -5,22 +5,23 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE="$(cd "$SCRIPT_DIR/../.." && pwd)"
+TARGET_DIR="${CARGO_TARGET_DIR:-$WORKSPACE/target}"
 VERSION="${VERSION:-0.2.0}"
-APPDIR="$WORKSPACE/target/RetroBox.AppDir"
-TAR_OUT="$WORKSPACE/target/RetroBox-${VERSION}-linux-x86_64.tar.gz"
-APPIMAGE_OUT="$WORKSPACE/target/RetroBox-${VERSION}-linux-x86_64.AppImage"
+APPDIR="$TARGET_DIR/RetroBox.AppDir"
+TAR_OUT="$TARGET_DIR/RetroBox-${VERSION}-linux-x86_64.tar.gz"
+APPIMAGE_OUT="$TARGET_DIR/RetroBox-${VERSION}-linux-x86_64.AppImage"
 
 "$SCRIPT_DIR/build-linux.sh"
 
-tar -C "$WORKSPACE/target" -czf "$TAR_OUT" "RetroBox.AppDir"
-sha256sum "$TAR_OUT" | awk '{print $1}' > "${TAR_OUT}.sha256"
+tar -C "$TARGET_DIR" -czf "$TAR_OUT" "RetroBox.AppDir"
+(cd "$TARGET_DIR" && sha256sum "$(basename "$TAR_OUT")" > "${TAR_OUT}.sha256")
 echo "Created $TAR_OUT"
 
 APPIMAGETOOL="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
 if [[ -n "$APPIMAGETOOL" ]]; then
   ARCH=x86_64 "$APPIMAGETOOL" --no-appstream "$APPDIR" "$APPIMAGE_OUT"
   chmod 755 "$APPIMAGE_OUT"
-  sha256sum "$APPIMAGE_OUT" | awk '{print $1}' > "${APPIMAGE_OUT}.sha256"
+  (cd "$TARGET_DIR" && sha256sum "$(basename "$APPIMAGE_OUT")" > "${APPIMAGE_OUT}.sha256")
   echo "Created $APPIMAGE_OUT"
 else
   echo "Note: appimagetool not found; skipped .AppImage packaging."

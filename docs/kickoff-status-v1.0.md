@@ -1,5 +1,18 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 Linux x86_64 本机 Docker + Xvfb 实机验证与脚本/测试修复（2026-12-24）
+
+- **Docker（`ubuntu:24.04` `linux/amd64` + Rosetta 2）实机发现并修复三项问题（[`ui_tests.rs`](../crates/retrobox-app/src/ui_tests.rs) / [`retrobox-library/Cargo.toml`](../crates/retrobox-library/Cargo.toml) / [`build-linux.sh`](../prototype/scripts/build-linux.sh) / [`package-linux.sh`](../prototype/scripts/package-linux.sh)）**：
+  - **并发冷启动轮询放宽**：[`display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_changes`](../crates/retrobox-app/src/ui_tests.rs#L1416-L1488) 首次提交帧时因 Mesa `lavapipe` / `wgpu` 线程冷初始化在并发加载下超过 `250ms` 失败；改以本地 `poll_until!` 统一轮询逻辑并将首帧等待上限放宽至 `2000ms`（就绪即立即返回，正常场景耗时不变），同时消除 4 处重复轮询循环。
+  - **Rust 1.100 manifest 零告警收口**：将仅用于单测的 `rand = "0.8"` 从 `retrobox-library` `[dependencies]` 移至 `[dev-dependencies]`，消除 `cargo::unused_dependencies` 告警。
+  - **Linux 打包脚本与 `.sha256` 标准格式对齐**：[`build-linux.sh`](../prototype/scripts/build-linux.sh) 与 [`package-linux.sh`](../prototype/scripts/package-linux.sh) 支持 `CARGO_TARGET_DIR`（默认仍为 `$WORKSPACE/target`）；修正 `package-linux.sh` 的 `.sha256` 输出为标准 `<digest>  <filename>` 格式，使其与 Windows 脚本一致并可通过 `sha256sum -c`。
+- **验证**：
+  - 本机 Docker `ubuntu:24.04`（`linux/amd64`，`rustc 1.100.1`，安装与 CI 一致系统开发库及 X11/Mesa/EGL/Vulkan/Xvfb 运行时，`CARGO_TARGET_DIR=/linux-target`）：
+    - `cargo check --locked --workspace --all-targets`（`RUSTFLAGS="-D warnings"`）：0 警告、0 错误；
+    - `cargo test --locked --workspace --no-fail-fast`：**187 通过 / 0 失败 / 36 忽略**（并发全量运行零崩溃、含 `retrobox_emulator` 40/40 与 `retrobox_video` 35/35 覆盖 `libEGL.so.1` + `Mesa lavapipe`）；另在 `--shm-size=64m` 受限容器实测 `linux_dev_shm_budget_selects_full_compact_or_inline_fallback` 通过；
+    - `ALLOW_PARTIAL_CORES=1 bash prototype/scripts/package-linux.sh`：生成 `RetroBox.AppDir` 与 `RetroBox-0.2.0-linux-x86_64.tar.gz`（21 MiB），`desktop-file-validate` 0 告警、`sha256sum -c` 通过、`AppRun --export-icon-png`（182K）成功，`xvfb-run` 拉起 `AppRun` GUI 稳定进入事件循环（Vulkan `libvulkan.so.1` + `VK_EXT_headless_surface` + `llvmpipe`、FreeBIOS 播种、`ui apply` 1.59ms，5s 超时前存活）。
+  - 回归复验：`python3 prototype/scripts/check-docs.py`（23 份 Markdown 0 断链）；macOS `test-macos.sh`（**190 通过 / 0 失败 / 38 忽略**）；CrossOver Windows 重编并复验 `retrobox_library`（26/26）与最新 `retrobox` 二进制单测（33/33）。
+
 ## v0.2 Windows 本机 CrossOver 实机验证与编译/兼容修复（2026-12-24）
 
 - **Windows 全量交叉编译修复（[`core_process_win.rs`](../crates/retrobox-emulator/src/core_process_win.rs) / [`retrobox-app/Cargo.toml`](../crates/retrobox-app/Cargo.toml) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`macos_shell.rs`](../crates/retrobox-app/src/macos_shell.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`ui_tests.rs`](../crates/retrobox-app/src/ui_tests.rs)）**：
