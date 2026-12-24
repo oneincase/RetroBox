@@ -1,5 +1,21 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 M2.2 Windows & Linux 独立核心子进程隔离与跨端 IPC/SHM（2026-12-24）
+
+- **解除 Unix 独享隔离限制并抽象桌面端共享通信协议（[`main.rs`](../crates/retrobox-app/src/main.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：
+  - 取消 `main.rs` 启动 `--retrobox-core-worker` 入口的 `#[cfg(unix)]` 限制，并将 `uses_isolated_worker_with_override` 扩展至 **macOS / 非 OHOS Linux / Windows 桌面三端** 默认全平台独立子进程隔离（保留 `nds/dreamcast/3ds` 强制隔离与 `RETROBOX_IN_PROCESS_CORES=1` 诊断开关）。
+  - 将 `core_process.rs` 内的 `WorkerHandshake`、`read_worker_handshake`、`build_remote_from_stream`、`actor_loop`、`send_frame_rpc`、`handle_control`、`flush_key_events`、`spawn_reaper` 与 `run_worker_session` 提炼为 `#[cfg(any(unix, windows))]` 共享协议层，消除端间 IPC 逻辑重复。
+- **Windows Named Pipe / 共享内存 / Job Object 进程树回收后端（[`core_process_win.rs`](../crates/retrobox-emulator/src/core_process_win.rs) / [`retrobox-emulator/Cargo.toml`](../crates/retrobox-emulator/Cargo.toml)）**：
+  - 基于 `windows-sys` (`Win32_System_Pipes` / `Memory` / `JobObjects` / `IO` / `Threading`) 新增 Windows 独立子进程传输与回收实现：使用带随机熵后缀的 `PIPE_REJECT_REMOTE_CLIENTS | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED` Named Pipe，`shutdown_async()` 经 `CancelIoEx` + `DisconnectNamedPipe` 微秒级打断阻塞读写；采用 `CreateFileMappingW` + `MapViewOfFile` 双 36 MiB 槽位零拷贝（映射不可用时自动回退管道内联）；子进程启用 `CREATE_NO_WINDOW` 并绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object + 父进程 `SYNCHRONIZE` 阻塞哨兵 + 120ms 优雅超时后 `TerminateJobObject`（覆盖 FreeJ2ME `javaw.exe` 等子孙进程），worker 退出走 `TerminateProcess` 避免 `DllMain` 死锁；接入 `GetProcessTimes` 统计子进程 CPU 微秒耗时。
+  - 同步补充 Windows 专属单测 `windows_pipe_shm_and_nonblocking_shutdown_roundtrip`（待 Windows 宿主/CI 实机执行）。
+- **Linux `/dev/shm` 配额自适应降级与 `SIGBUS` 防护（[`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：
+  - Linux `ShmMapping::create` 在分配前通过 `libc::statvfs("/dev/shm")` 探测剩余可用字节（保留 4 MiB 安全余量）：充裕时使用双 36 MiB 槽位；遇到 Docker/容器 64 MiB 默认配额时自动降级为双 16 MiB（覆盖 1440p 帧），极端受限（`< 36 MiB`）时优雅跳过 SHM 并回退套接字内联传输，避免运行期触页 `SIGBUS`。
+- **验证**：
+  - `python3 prototype/scripts/check-docs.py`：22 份 Markdown 0 断链。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh`：**183 通过 / 0 失败 / 38 忽略**（新增 `linux_dev_shm_budget_selects_full_compact_or_inline_fallback` 并更新 `isolated_worker_routing_covers_all_desktop_platforms_with_override`），`RetroBox.app` 打包与 `plutil` 校验通过。
+  - 交叉编译说明：macOS 宿主机缺少 `libudev`/`alsa` Linux sysroot 及 Windows MSVC C SDK 头文件（`<stdio.h>`），`retrobox-emulator` 对应 Windows/Linux 实机编连与运行时测试将在后续 M2.6 GitHub Actions 原生跑道执行验收。
+
 ## v0.2 M2.1 跨平台核心路径解析、数据目录与凭据存储适配（2026-12-24）
 
 - **核心文件名、路径与数据目录跨平台抽象（[`profiles.rs`](../crates/retrobox-domain/src/platform/profiles.rs) / [`resolve.rs`](../crates/retrobox-domain/src/platform/resolve.rs) / [`cores.rs`](../crates/retrobox-platform/src/cores.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`app_context.rs`](../crates/retrobox-app/src/app_context.rs) / [`prefs.rs`](../crates/retrobox-app/src/prefs.rs)）**：

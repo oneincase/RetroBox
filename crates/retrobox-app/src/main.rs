@@ -43,7 +43,6 @@ fn choose_rom() -> Option<PathBuf> {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    #[cfg(unix)]
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(runtime::core_process::FLAG)) {
         let code = match runtime::core_process::worker() {
             Ok(()) => 0,

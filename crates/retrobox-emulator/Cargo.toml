@@ -17,5 +17,16 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 # slint/rfd 过渡依赖已移除（ARC-003：帧经 retrobox_video::VideoFrame 交
 # 应用层转换，choose_rom 回归应用层），见 docs/kickoff-status-v1.0.md v0.5.25。
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
 [build-dependencies]
 cc = "1"

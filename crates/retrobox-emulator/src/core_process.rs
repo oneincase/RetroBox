@@ -20,15 +20,50 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+#[path = "core_process_win.rs"]
+mod win_backend;
+
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream as Stream;
-#[cfg(not(unix))]
+#[cfg(unix)]
+type ShutdownHandle = Stream;
+#[cfg(windows)]
+use win_backend::{ShmMapping, WinPipeCancel as ShutdownHandle, WinPipeStream as Stream};
+#[cfg(not(any(unix, windows)))]
 type Stream = std::io::Cursor<Vec<u8>>;
+#[cfg(not(any(unix, windows)))]
+type ShutdownHandle = ();
+
+#[cfg(unix)]
+fn shutdown_stream(s: &Stream) {
+    let _ = s.shutdown(std::net::Shutdown::Both);
+}
+
+#[cfg(windows)]
+fn shutdown_stream(s: &Stream) {
+    s.shutdown();
+}
+
+#[cfg(unix)]
+fn cancel_shutdown_handle(h: &ShutdownHandle) {
+    let _ = h.shutdown(std::net::Shutdown::Both);
+}
+
+#[cfg(windows)]
+fn cancel_shutdown_handle(h: &ShutdownHandle) {
+    h.cancel();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn cancel_shutdown_handle(_: &ShutdownHandle) {}
 
 pub const FLAG: &str = "--retrobox-core-worker";
+#[cfg(unix)]
 const ENV_IPC_FD: &str = "RETROBOX_IPC_FD";
+#[cfg(unix)]
 const ENV_SHM_FD: &str = "RETROBOX_SHM_FD";
 const ENV_DISPLAY_OPTS: &str = "RETROBOX_DISPLAY_OPTS";
 
@@ -54,15 +89,54 @@ const STEADY_FRAME_TIMEOUT: Duration = Duration::from_secs(6);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// 每槽位 36 MiB（足以容纳 4K `3840×2160×4` RGBA 帧）；macOS 仅对实际触碰页分配物理内存。
+/// 每槽位 36 MiB（足以容纳 4K `3840×2160×4` RGBA 帧）；macOS 仅对实际触碰页分配物理内存，
+/// Linux 受限 `/dev/shm`（例如容器默认 64 MiB）自动降级为双 16 MiB（1440p）或管道内联。
 const SHM_SLOTS: usize = 2;
 const SHM_SLOT_BYTES: usize = 36 * 1024 * 1024;
-const SHM_TOTAL_BYTES: usize = SHM_SLOTS * SHM_SLOT_BYTES;
+#[cfg(any(unix, test))]
+const SHM_COMPACT_SLOT_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(any(unix, test))]
+const SHM_HEADROOM_BYTES: u64 = 4 * 1024 * 1024;
+
+#[cfg(any(unix, test))]
+fn select_shm_slot_bytes(available_bytes: Option<u64>) -> Option<usize> {
+    let Some(avail) = available_bytes else {
+        return Some(SHM_SLOT_BYTES);
+    };
+    if avail >= (SHM_SLOTS * SHM_SLOT_BYTES) as u64 + SHM_HEADROOM_BYTES {
+        Some(SHM_SLOT_BYTES)
+    } else if avail >= (SHM_SLOTS * SHM_COMPACT_SLOT_BYTES) as u64 + SHM_HEADROOM_BYTES {
+        Some(SHM_COMPACT_SLOT_BYTES)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_shm_available_bytes() -> Option<u64> {
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(b"/dev/shm\0".as_ptr().cast(), &mut stat) };
+    if rc != 0 {
+        return None;
+    }
+    let unit = if stat.f_frsize > 0 {
+        stat.f_frsize as u64
+    } else {
+        stat.f_bsize as u64
+    };
+    Some((stat.f_bavail as u64).saturating_mul(unit))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn probe_shm_available_bytes() -> Option<u64> {
+    None
+}
 
 pub const HW_BACKEND_SW: u8 = 0;
 pub const HW_BACKEND_GL: u8 = 1;
 pub const HW_BACKEND_VULKAN: u8 = 2;
 
+#[cfg(unix)]
 static SHM_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn write_str(out: &mut Vec<u8>, s: &str) {
@@ -249,6 +323,11 @@ fn process_cpu_us() -> u64 {
             return (u + s).max(0) as u64;
         }
     }
+    #[cfg(windows)]
+    {
+        return win_backend::process_cpu_us();
+    }
+    #[cfg(not(windows))]
     0
 }
 
@@ -256,6 +335,7 @@ fn process_cpu_us() -> u64 {
 struct ShmMapping {
     ptr: *mut u8,
     len: usize,
+    slot_bytes: usize,
     fd: OwnedFd,
 }
 
@@ -267,6 +347,8 @@ unsafe impl Sync for ShmMapping {}
 #[cfg(unix)]
 impl ShmMapping {
     fn create() -> Option<Self> {
+        let slot_bytes = select_shm_slot_bytes(probe_shm_available_bytes())?;
+        let total_bytes = SHM_SLOTS * slot_bytes;
         let seq = SHM_SEQ.fetch_add(1, Ordering::Relaxed);
         // macOS PSHMNAMLEN 上限 31 字节：保持名称简短避免 ENAMETOOLONG。
         let name = format!("/rbx-{}-{}\0", std::process::id(), seq);
@@ -282,10 +364,10 @@ impl ShmMapping {
             // 立即 unlink：无论进程如何退出（含 SIGKILL），内核都能自动释放对象。
             let _ = libc::shm_unlink(name.as_ptr().cast());
             let fd = OwnedFd::from_raw_fd(raw);
-            if libc::ftruncate(fd.as_raw_fd(), SHM_TOTAL_BYTES as libc::off_t) != 0 {
+            if libc::ftruncate(fd.as_raw_fd(), total_bytes as libc::off_t) != 0 {
                 return None;
             }
-            Self::map_fd(fd)
+            Self::map_fd(fd, slot_bytes)
         }
     }
 
@@ -299,17 +381,20 @@ impl ShmMapping {
             if libc::fstat(fd.as_raw_fd(), &mut st) != 0 {
                 return None;
             }
-            if (st.st_size as usize) < SHM_TOTAL_BYTES {
+            let min_total = SHM_SLOTS * SHM_COMPACT_SLOT_BYTES;
+            if st.st_size <= 0 || (st.st_size as usize) < min_total {
                 return None;
             }
-            Self::map_fd(fd)
+            let slot_bytes = (st.st_size as usize) / SHM_SLOTS;
+            Self::map_fd(fd, slot_bytes)
         }
     }
 
-    unsafe fn map_fd(fd: OwnedFd) -> Option<Self> {
+    unsafe fn map_fd(fd: OwnedFd, slot_bytes: usize) -> Option<Self> {
+        let total_bytes = SHM_SLOTS * slot_bytes;
         let ptr = libc::mmap(
             std::ptr::null_mut(),
-            SHM_TOTAL_BYTES,
+            total_bytes,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_SHARED,
             fd.as_raw_fd(),
@@ -320,7 +405,8 @@ impl ShmMapping {
         }
         Some(Self {
             ptr: ptr.cast(),
-            len: SHM_TOTAL_BYTES,
+            len: total_bytes,
+            slot_bytes,
             fd,
         })
     }
@@ -330,10 +416,10 @@ impl ShmMapping {
     }
 
     fn read_slot(&self, slot: usize, byte_len: usize) -> Option<Vec<u8>> {
-        if slot >= SHM_SLOTS || byte_len > SHM_SLOT_BYTES {
+        if slot >= SHM_SLOTS || byte_len > self.slot_bytes {
             return None;
         }
-        let off = slot * SHM_SLOT_BYTES;
+        let off = slot * self.slot_bytes;
         if off + byte_len > self.len {
             return None;
         }
@@ -342,10 +428,10 @@ impl ShmMapping {
     }
 
     fn write_slot(&mut self, slot: usize, bytes: &[u8]) -> bool {
-        if slot >= SHM_SLOTS || bytes.len() > SHM_SLOT_BYTES {
+        if slot >= SHM_SLOTS || bytes.len() > self.slot_bytes {
             return false;
         }
-        let off = slot * SHM_SLOT_BYTES;
+        let off = slot * self.slot_bytes;
         if off + bytes.len() > self.len {
             return false;
         }
@@ -429,6 +515,12 @@ struct RemoteState {
     frame_seq: AtomicU64,
 }
 
+struct SpawnedChild {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<win_backend::WinJob>,
+}
+
 pub struct Remote {
     pub identity: String,
     pub rate: f64,
@@ -436,10 +528,10 @@ pub struct Remote {
     pub supports_save_state: bool,
     state: Arc<RemoteState>,
     ctrl_tx: mpsc::Sender<CtrlMsg>,
-    shutdown_fd: Mutex<Option<Stream>>,
+    shutdown_fd: Mutex<Option<ShutdownHandle>>,
     actor: Mutex<Option<JoinHandle<()>>>,
-    child: Mutex<Option<Child>>,
-    #[cfg(unix)]
+    child: Mutex<Option<SpawnedChild>>,
+    #[cfg(any(unix, windows))]
     _shm: Option<Arc<ShmMapping>>,
 }
 
@@ -448,19 +540,28 @@ unsafe extern "C" {
     fn _exit(status: std::ffi::c_int) -> !;
 }
 
-/// 以绕过 C/C++ `atexit` / `__cxa_finalize` 析构函数的方式立即结束 worker 进程，
-/// 避免 `dlopen` 进来的 cores（如 Flycast / Citra / melonDS）在进程退出阶段死锁或崩溃。
+/// 以绕过 C/C++ `atexit` / `__cxa_finalize` / `DllMain` 析构函数的方式立即结束 worker 进程，
+/// 避免动态加载核心（如 Flycast / Citra / melonDS）在进程退出阶段死锁或崩溃。
 pub fn exit_worker(status: i32) -> ! {
     #[cfg(unix)]
     unsafe {
         _exit(status);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        win_backend::terminate_self(status);
+    }
+    #[cfg(not(any(unix, windows)))]
     std::process::exit(status);
 }
 
 fn uses_isolated_worker_with_override(platform: &str, in_process_override: Option<&str>) -> bool {
-    if !cfg!(unix) || platform.trim().is_empty() {
+    let desktop_supported = cfg!(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "windows"
+    ));
+    if !desktop_supported || platform.trim().is_empty() {
         return false;
     }
     if matches!(platform, "nds" | "dreamcast" | "3ds") {
@@ -531,12 +632,13 @@ fn kill_process_tree(pid: u32) {
     }
 }
 
-#[cfg(unix)]
-fn spawn_reaper(mut child: Option<Child>, actor: Option<JoinHandle<()>>) {
+#[cfg(any(unix, windows))]
+fn spawn_reaper(mut child: Option<SpawnedChild>, actor: Option<JoinHandle<()>>) {
     let _ = thread::Builder::new()
         .name("retrobox-worker-reaper".to_owned())
         .spawn(move || {
-            if let Some(mut c) = child.take() {
+            if let Some(mut spawned) = child.take() {
+                let c = &mut spawned.child;
                 let pid = c.id();
                 let until = Instant::now() + Duration::from_millis(120);
                 let mut exited = false;
@@ -551,7 +653,15 @@ fn spawn_reaper(mut child: Option<Child>, actor: Option<JoinHandle<()>>) {
                     }
                 }
                 if !exited {
+                    #[cfg(unix)]
                     kill_process_tree(pid);
+                    #[cfg(windows)]
+                    {
+                        let _ = pid;
+                        if let Some(job) = spawned.job.as_ref() {
+                            job.terminate();
+                        }
+                    }
                     let _ = c.kill();
                     let _ = c.wait();
                 }
@@ -562,7 +672,7 @@ fn spawn_reaper(mut child: Option<Child>, actor: Option<JoinHandle<()>>) {
         });
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct FrameReply {
     image: Option<(Vec<u8>, u32, u32)>,
     audio: Vec<i16>,
@@ -573,7 +683,7 @@ struct FrameReply {
     disc: Option<(u32, u32)>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn send_frame_rpc(
     s: &mut Stream,
     shm: Option<&ShmMapping>,
@@ -645,7 +755,7 @@ fn send_frame_rpc(
     })
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn handle_control(
     s: &mut Stream,
     shm: Option<&ShmMapping>,
@@ -656,7 +766,7 @@ fn handle_control(
     match msg {
         CtrlMsg::Quit => {
             let _ = s.write_all(&[QUIT]);
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            shutdown_stream(s);
             return false;
         }
         CtrlMsg::StepFrame {
@@ -801,7 +911,7 @@ fn handle_control(
     true
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn flush_key_events(s: &mut Stream, state: &Arc<RemoteState>) -> io::Result<()> {
     let batch: Vec<(bool, String)> = {
         let mut q = state.key_events.lock().unwrap();
@@ -820,7 +930,7 @@ fn flush_key_events(s: &mut Stream, state: &Arc<RemoteState>) -> io::Result<()> 
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn actor_loop(
     mut s: Stream,
     shm: Option<Arc<ShmMapping>>,
@@ -951,6 +1061,111 @@ fn actor_loop(
     }
 }
 
+#[cfg(any(unix, windows))]
+struct WorkerHandshake {
+    identity: String,
+    rate: f64,
+    fps: Option<f64>,
+    supports_save_state: bool,
+    hw_backend: u8,
+    disc: Option<(u32, u32)>,
+    cached_options: Vec<CoreOptionEntry>,
+}
+
+#[cfg(any(unix, windows))]
+fn read_worker_handshake(socket: &mut Stream) -> io::Result<WorkerHandshake> {
+    let identity = String::from_utf8(receive(socket, 4096)?).map_err(|_| invalid())?;
+    let rate = number(socket)? as f64;
+    let fps_milli = number(socket)?;
+    let fps = (fps_milli > 0)
+        .then_some(fps_milli as f64 / 1000.0)
+        .filter(|fps| *fps > 1.0 && *fps < 1000.0);
+    let mut flags = [0u8; 3];
+    socket.read_exact(&mut flags)?;
+    let supports_save_state = flags[0] != 0;
+    let hw_backend = flags[1];
+    let disc = if flags[2] != 0 {
+        let cur = number(socket)?;
+        let total = number(socket)?;
+        (total > 1).then_some((cur.min(total - 1), total))
+    } else {
+        None
+    };
+    let opts_bytes = receive(socket, LIMIT)?;
+    let cached_options = decode_options(&opts_bytes)?;
+    if identity.is_empty() || !(4000.0..=384000.0).contains(&rate) {
+        return Err(invalid());
+    }
+    Ok(WorkerHandshake {
+        identity,
+        rate,
+        fps,
+        supports_save_state,
+        hw_backend,
+        disc,
+        cached_options,
+    })
+}
+
+#[cfg(any(unix, windows))]
+fn build_remote_from_stream(
+    socket: Stream,
+    shutdown_handle: Option<ShutdownHandle>,
+    shm: Option<Arc<ShmMapping>>,
+    spawned: SpawnedChild,
+    hs: WorkerHandshake,
+) -> io::Result<Remote> {
+    let state = Arc::new(RemoteState {
+        rate: hs.rate,
+        fps: hs.fps.unwrap_or(60.0),
+        running: AtomicBool::new(true),
+        pump_enabled: AtomicBool::new(false),
+        paused: AtomicBool::new(false),
+        buttons: AtomicU32::new(0),
+        point: AtomicU64::new(0),
+        speed: AtomicU32::new(1),
+        ticks: AtomicU64::new(0),
+        core_lost: AtomicBool::new(false),
+        worker_cpu_us: AtomicU64::new(0),
+        hw_backend: AtomicU8::new(hs.hw_backend),
+        disc_status: AtomicU64::new(pack_disc(hs.disc)),
+        worker_lost: Mutex::new(None),
+        cached_options: Mutex::new(hs.cached_options),
+        frames: Mutex::new(VecDeque::with_capacity(FRAME_QUEUE_CAPACITY)),
+        key_events: Mutex::new(VecDeque::new()),
+        frame_seq: AtomicU64::new(0),
+    });
+    let (ctrl_tx, ctrl_rx) = mpsc::channel();
+    let actor_state = Arc::clone(&state);
+    let actor_shm = shm.clone();
+    let actor = thread::Builder::new()
+        .name("retrobox-remote-sim".to_owned())
+        .spawn(move || actor_loop(socket, actor_shm, actor_state, ctrl_rx));
+    let actor = match actor {
+        Ok(handle) => handle,
+        Err(err) => {
+            if let Some(h) = shutdown_handle.as_ref() {
+                cancel_shutdown_handle(h);
+            }
+            spawn_reaper(Some(spawned), None);
+            return Err(err);
+        }
+    };
+
+    Ok(Remote {
+        identity: hs.identity,
+        rate: hs.rate,
+        fps: hs.fps,
+        supports_save_state: hs.supports_save_state,
+        state,
+        ctrl_tx,
+        shutdown_fd: Mutex::new(shutdown_handle),
+        actor: Mutex::new(Some(actor)),
+        child: Mutex::new(Some(spawned)),
+        _shm: shm,
+    })
+}
+
 impl Remote {
     pub fn start(exe: &Path, rom: &Path, bios: &Path, platform: &str) -> io::Result<Self> {
         Self::start_with_options(exe, rom, bios, platform, DisplayOptions::default())
@@ -1044,102 +1259,99 @@ impl Remote {
                 Ok(())
             });
         }
-        let mut child = cmd.spawn()?;
+        let child = cmd.spawn()?;
         drop(client);
 
-        let handshake = (|| -> io::Result<(String, f64, Option<f64>, bool, u8, Option<(u32, u32)>, Vec<CoreOptionEntry>)> {
-            let identity = String::from_utf8(receive(&mut socket, 4096)?).map_err(|_| invalid())?;
-            let rate = number(&mut socket)? as f64;
-            let fps_milli = number(&mut socket)?;
-            let fps = (fps_milli > 0)
-                .then_some(fps_milli as f64 / 1000.0)
-                .filter(|fps| *fps > 1.0 && *fps < 1000.0);
-            let mut flags = [0u8; 3];
-            socket.read_exact(&mut flags)?;
-            let supports_save_state = flags[0] != 0;
-            let hw_backend = flags[1];
-            let disc = if flags[2] != 0 {
-                let cur = number(&mut socket)?;
-                let total = number(&mut socket)?;
-                (total > 1).then_some((cur.min(total - 1), total))
-            } else {
-                None
-            };
-            let opts_bytes = receive(&mut socket, LIMIT)?;
-            let cached_options = decode_options(&opts_bytes)?;
-            if identity.is_empty() || !(4000.0..=384000.0).contains(&rate) {
-                return Err(invalid());
+        let spawned = SpawnedChild { child };
+        let hs = match read_worker_handshake(&mut socket) {
+            Ok(v) => v,
+            Err(err) => {
+                shutdown_stream(&socket);
+                spawn_reaper(Some(spawned), None);
+                return Err(err);
             }
-            Ok((
-                identity,
-                rate,
-                fps,
-                supports_save_state,
-                hw_backend,
-                disc,
-                cached_options,
-            ))
-        })();
-
-        let (identity, rate, fps, supports_save_state, hw_backend, disc, cached_options) =
-            match handshake {
-                Ok(v) => v,
-                Err(err) => {
-                    let _ = socket.shutdown(std::net::Shutdown::Both);
-                    spawn_reaper(Some(child), None);
-                    return Err(err);
-                }
-            };
-
+        };
         let _ = socket.set_read_timeout(Some(STEADY_FRAME_TIMEOUT));
         let shutdown_handle = socket.try_clone().ok();
-        let state = Arc::new(RemoteState {
-            rate,
-            fps: fps.unwrap_or(60.0),
-            running: AtomicBool::new(true),
-            pump_enabled: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-            buttons: AtomicU32::new(0),
-            point: AtomicU64::new(0),
-            speed: AtomicU32::new(1),
-            ticks: AtomicU64::new(0),
-            core_lost: AtomicBool::new(false),
-            worker_cpu_us: AtomicU64::new(0),
-            hw_backend: AtomicU8::new(hw_backend),
-            disc_status: AtomicU64::new(pack_disc(disc)),
-            worker_lost: Mutex::new(None),
-            cached_options: Mutex::new(cached_options),
-            frames: Mutex::new(VecDeque::with_capacity(FRAME_QUEUE_CAPACITY)),
-            key_events: Mutex::new(VecDeque::new()),
-            frame_seq: AtomicU64::new(0),
-        });
-        let (ctrl_tx, ctrl_rx) = mpsc::channel();
-        let actor_state = Arc::clone(&state);
-        let actor_shm = shm.clone();
-        let actor = thread::Builder::new()
-            .name("retrobox-remote-sim".to_owned())
-            .spawn(move || actor_loop(socket, actor_shm, actor_state, ctrl_rx))
-            .map_err(|e| {
-                let _ = child.kill();
-                let _ = child.wait();
-                e
-            })?;
-
-        Ok(Self {
-            identity,
-            rate,
-            fps,
-            supports_save_state,
-            state,
-            ctrl_tx,
-            shutdown_fd: Mutex::new(shutdown_handle),
-            actor: Mutex::new(Some(actor)),
-            child: Mutex::new(Some(child)),
-            _shm: shm,
-        })
+        build_remote_from_stream(socket, shutdown_handle, shm, spawned, hs)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub fn start_with_options(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        platform: &str,
+        display: DisplayOptions,
+    ) -> io::Result<Self> {
+        use std::process::{Command, Stdio};
+        if platform == "3ds" && !crate::libretro::three_ds_vulkan_requested() {
+            return Err(io::Error::other(
+                "3DS 实验路径要求 Vulkan 后端；请移除 RETROBOX_3DS_BACKEND=opengl 后重试",
+            ));
+        }
+        let _profile = platforms::profile_for(platform).ok_or_else(invalid)?;
+        let accept = win_backend::PendingPipeAccept::bind()?;
+        let job = win_backend::WinJob::create().ok();
+        let (shm, shm_name) = match win_backend::ShmMapping::create_named(SHM_SLOT_BYTES) {
+            Some((mapping, name)) => (Some(Arc::new(mapping)), Some(name)),
+            None => (None, None),
+        };
+
+        let mut cmd = Command::new(exe);
+        cmd.arg(FLAG)
+            .arg(rom)
+            .arg(bios)
+            .arg(platform)
+            .stdin(Stdio::null());
+        win_backend::configure_worker_command(&mut cmd);
+        cmd.env(win_backend::ENV_IPC_PIPE, accept.pipe_name());
+        cmd.env(win_backend::ENV_PARENT_PID, std::process::id().to_string());
+        if let Some(name) = shm_name.as_deref() {
+            cmd.env(win_backend::ENV_SHM_NAME, name);
+        } else {
+            cmd.env_remove(win_backend::ENV_SHM_NAME);
+        }
+        cmd.env(ENV_DISPLAY_OPTS, encode_display_opts(display));
+        cmd.env(
+            "RETROBOX_LANG_EN",
+            if crate::libretro::core_language_is_english() {
+                "1"
+            } else {
+                "0"
+            },
+        );
+
+        let mut child = cmd.spawn()?;
+        if let Some(j) = job.as_ref() {
+            let _ = j.assign(&child);
+        }
+        let mut socket = match accept.accept(&child, STARTUP_TIMEOUT) {
+            Ok(pipe) => pipe,
+            Err(err) => {
+                let _ = child.kill();
+                spawn_reaper(Some(SpawnedChild { child, job }), None);
+                return Err(err);
+            }
+        };
+        let _ = socket.set_read_timeout(Some(STARTUP_TIMEOUT));
+        let _ = socket.set_write_timeout(Some(Duration::from_secs(10)));
+
+        let spawned = SpawnedChild { child, job };
+        let hs = match read_worker_handshake(&mut socket) {
+            Ok(v) => v,
+            Err(err) => {
+                shutdown_stream(&socket);
+                spawn_reaper(Some(spawned), None);
+                return Err(err);
+            }
+        };
+        let _ = socket.set_read_timeout(Some(STEADY_FRAME_TIMEOUT));
+        let shutdown_handle = Some(socket.shutdown_handle());
+        build_remote_from_stream(socket, shutdown_handle, shm, spawned, hs)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub fn start_with_options(
         _: &Path,
         _: &Path,
@@ -1147,7 +1359,7 @@ impl Remote {
         _: &str,
         _: DisplayOptions,
     ) -> io::Result<Self> {
-        Err(io::ErrorKind::Unsupported.into())
+        Err(io::Error::Unsupported.into())
     }
 
     /// 启用后台异步推帧泵（App 运行环使用；单元测试 `smoke.rs` 直接调 `frame()` 时不启用）。
@@ -1228,11 +1440,11 @@ impl Remote {
             let _ = self.ctrl_tx.send(CtrlMsg::Quit);
             if let Ok(mut guard) = self.shutdown_fd.lock() {
                 if let Some(fd) = guard.take() {
-                    let _ = fd.shutdown(std::net::Shutdown::Both);
+                    cancel_shutdown_handle(&fd);
                 }
             }
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let child = self.child.lock().ok().and_then(|mut g| g.take());
             let actor = self.actor.lock().ok().and_then(|mut g| g.take());
@@ -1329,7 +1541,6 @@ impl Drop for Remote {
     }
 }
 
-#[cfg(unix)]
 fn current_hw_backend() -> u8 {
     if crate::libretro::hw_render_is_gl() {
         HW_BACKEND_GL
@@ -1358,7 +1569,7 @@ fn spawn_parent_watchdog() {
 pub fn worker() -> io::Result<()> {
     use std::os::fd::AsFd;
     spawn_parent_watchdog();
-    let mut s = if let Ok(raw_str) = std::env::var(ENV_IPC_FD) {
+    let s = if let Ok(raw_str) = std::env::var(ENV_IPC_FD) {
         let fd = raw_str.trim().parse::<i32>().map_err(|_| invalid())?;
         if fd < 3 {
             return Err(invalid());
@@ -1367,10 +1578,26 @@ pub fn worker() -> io::Result<()> {
     } else {
         Stream::from(io::stdin().as_fd().try_clone_to_owned()?)
     };
-    let mut shm = std::env::var(ENV_SHM_FD)
+    let shm = std::env::var(ENV_SHM_FD)
         .ok()
         .and_then(|v| v.trim().parse::<i32>().ok())
         .and_then(ShmMapping::from_raw);
+    run_worker_session(s, shm)
+}
+
+#[cfg(windows)]
+pub fn worker() -> io::Result<()> {
+    win_backend::spawn_parent_watchdog();
+    let pipe_name = std::env::var(win_backend::ENV_IPC_PIPE).map_err(|_| invalid())?;
+    let s = Stream::connect(&pipe_name)?;
+    let shm = std::env::var(win_backend::ENV_SHM_NAME)
+        .ok()
+        .and_then(|name| ShmMapping::open_named(&name, SHM_SLOT_BYTES));
+    run_worker_session(s, shm)
+}
+
+#[cfg(any(unix, windows))]
+fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<()> {
     let mut shm_slot = 0usize;
 
     let mut args = std::env::args_os().skip(2);
@@ -1600,7 +1827,7 @@ pub fn worker() -> io::Result<()> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn worker() -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -1610,26 +1837,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn isolated_worker_routing_covers_all_unix_platforms_with_override() {
+    fn isolated_worker_routing_covers_all_desktop_platforms_with_override() {
+        let expected_default = cfg!(any(
+            target_os = "macos",
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "windows"
+        ));
         for profile in platforms::PROFILES {
-            assert_eq!(uses_isolated_worker_with_override(profile.id, None), cfg!(unix));
+            assert_eq!(uses_isolated_worker_with_override(profile.id, None), expected_default);
         }
         assert_eq!(
             uses_isolated_worker_with_override("nds", Some("1")),
-            cfg!(unix)
+            expected_default
         );
         assert_eq!(
             uses_isolated_worker_with_override("dreamcast", Some("1")),
-            cfg!(unix)
+            expected_default
         );
         assert_eq!(
             uses_isolated_worker_with_override("3ds", Some("1")),
-            cfg!(unix)
+            expected_default
         );
         assert!(!uses_isolated_worker_with_override("nes", Some("1")));
         assert!(!uses_isolated_worker_with_override("psp", Some("1")));
         assert!(!uses_isolated_worker_with_override("ps1", Some("1")));
         assert!(!uses_isolated_worker_with_override("", None));
+    }
+
+    #[test]
+    fn linux_dev_shm_budget_selects_full_compact_or_inline_fallback() {
+        assert_eq!(select_shm_slot_bytes(None), Some(SHM_SLOT_BYTES));
+        assert_eq!(
+            select_shm_slot_bytes(Some(128 * 1024 * 1024)),
+            Some(SHM_SLOT_BYTES)
+        );
+        // 容器默认 /dev/shm = 64 MiB：应优雅降级至双 16 MiB（1440p），不崩溃。
+        assert_eq!(
+            select_shm_slot_bytes(Some(64 * 1024 * 1024)),
+            Some(SHM_COMPACT_SLOT_BYTES)
+        );
+        // 极端受限容器（< 36 MiB）：自动回退管道内联。
+        assert_eq!(select_shm_slot_bytes(Some(24 * 1024 * 1024)), None);
     }
 
     #[test]
@@ -1778,7 +2026,7 @@ mod tests {
         }
         let child = cmd.spawn().expect("spawn sleep child");
         let pid = child.id() as libc::pid_t;
-        spawn_reaper(Some(child), None);
+        spawn_reaper(Some(SpawnedChild { child }), None);
         // reaper 会在 120ms 优雅窗口后发 kill(-pgid, SIGKILL) 并 wait() 回收，绝不遗留僵尸进程。
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut reaped = false;
@@ -1791,5 +2039,80 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(reaped, "stuck child process {pid} was not killed and reaped");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pipe_shm_and_nonblocking_shutdown_roundtrip() {
+        let (mut shm, shm_name) =
+            win_backend::ShmMapping::create_named(SHM_SLOT_BYTES).expect("win file mapping");
+        let reopened =
+            win_backend::ShmMapping::open_named(&shm_name, SHM_SLOT_BYTES).expect("reopen mapping");
+        let payload = vec![0x5Au8; 4096];
+        assert!(shm.write_slot(1, &payload));
+        assert_eq!(reopened.read_slot(1, payload.len()).unwrap(), payload);
+
+        let job = win_backend::WinJob::create().expect("win job object");
+        let accept = win_backend::PendingPipeAccept::bind().expect("named pipe");
+        let client_name = accept.pipe_name().to_owned();
+        let client_thread = thread::spawn(move || {
+            let mut pipe = Stream::connect(&client_name).expect("connect pipe");
+            // 故意挂起读取模拟卡死核心，直到父端 CancelIoEx/Disconnect。
+            let mut buf = [0u8; 8];
+            let _ = pipe.read(&mut buf);
+        });
+        let current = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1 >nul"])
+            .spawn();
+        if let Ok(child) = current {
+            let _ = job.assign(&child);
+            let parent = accept
+                .accept(&child, Duration::from_secs(3))
+                .expect("accept pipe");
+            let shutdown_fd = Some(parent.shutdown_handle());
+            let state = Arc::new(RemoteState {
+                rate: 44100.0,
+                fps: 60.0,
+                running: AtomicBool::new(true),
+                pump_enabled: AtomicBool::new(true),
+                paused: AtomicBool::new(false),
+                buttons: AtomicU32::new(0),
+                point: AtomicU64::new(0),
+                speed: AtomicU32::new(1),
+                ticks: AtomicU64::new(0),
+                core_lost: AtomicBool::new(false),
+                worker_cpu_us: AtomicU64::new(0),
+                hw_backend: AtomicU8::new(0),
+                disc_status: AtomicU64::new(0),
+                worker_lost: Mutex::new(None),
+                cached_options: Mutex::new(Vec::new()),
+                frames: Mutex::new(VecDeque::new()),
+                key_events: Mutex::new(VecDeque::new()),
+                frame_seq: AtomicU64::new(0),
+            });
+            let (ctrl_tx, ctrl_rx) = mpsc::channel();
+            let actor_state = Arc::clone(&state);
+            let actor = thread::spawn(move || actor_loop(parent, None, actor_state, ctrl_rx));
+            thread::sleep(Duration::from_millis(20));
+            let remote = Remote {
+                identity: "win-hung-test".into(),
+                rate: 44100.0,
+                fps: Some(60.0),
+                supports_save_state: false,
+                state,
+                ctrl_tx,
+                shutdown_fd: Mutex::new(shutdown_fd),
+                actor: Mutex::new(Some(actor)),
+                child: Mutex::new(Some(SpawnedChild {
+                    child,
+                    job: Some(job),
+                })),
+                _shm: None,
+            };
+            let t0 = Instant::now();
+            remote.shutdown_async();
+            assert!(t0.elapsed() < Duration::from_millis(80));
+        }
+        let _ = client_thread.join();
     }
 }
