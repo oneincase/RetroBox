@@ -87,6 +87,19 @@ if [[ -d "$WORKSPACE/platforms/macos/freebios" ]]; then
   cp "$WORKSPACE/platforms/macos/freebios/bios9.bin" "$APP/Contents/Resources/bios/bios9.bin"
   cp "$WORKSPACE/platforms/macos/freebios/README.txt" "$APP/Contents/Resources/bios/README.txt"
 fi
+if [[ -x "$WORKSPACE/platforms/macos/jre/bin/java" ]]; then
+  rm -rf "$APP/Contents/Resources/jre"
+  cp -R "$WORKSPACE/platforms/macos/jre" "$APP/Contents/Resources/jre"
+fi
+if [[ -f "$WORKSPACE/platforms/macos/freej2me-lr.jar" ]]; then
+  mkdir -p "$APP/Contents/Resources/bios"
+  cp "$WORKSPACE/platforms/macos/freej2me-lr.jar" "$APP/Contents/Resources/bios/freej2me-lr.jar"
+fi
+if [[ -d "$WORKSPACE/platforms/macos/PPSSPP/assets" ]]; then
+  mkdir -p "$APP/Contents/Resources/bios/PPSSPP"
+  rm -rf "$APP/Contents/Resources/bios/PPSSPP/assets"
+  cp -R "$WORKSPACE/platforms/macos/PPSSPP/assets" "$APP/Contents/Resources/bios/PPSSPP/assets"
+fi
 chmod +x "$APP/Contents/MacOS/retrobox"
 touch "$APP"
 echo "Built $APP"

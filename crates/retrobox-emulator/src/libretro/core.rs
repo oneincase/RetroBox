@@ -119,53 +119,68 @@ pub struct LibretroCore {
 // 只能回到 UI 线程时 join 结束），不需要 Sync 的并发访问。
 unsafe impl Send for LibretroCore {}
 
+unsafe fn open_and_probe(
+    path: &Path,
+    profile: &PlatformProfile,
+) -> Result<(Library, SystemInfo, String), String> {
+    let library = Library::new(path).map_err(|e| e.to_string())?;
+    let api: Symbol<ApiVersionFn> = library
+        .get(b"retro_api_version\0")
+        .map_err(|e| e.to_string())?;
+    if api() != API_VERSION {
+        return Err("unsupported Libretro API version".into());
+    }
+    let get_info: Symbol<GetSystemInfoFn> = library
+        .get(b"retro_get_system_info\0")
+        .map_err(|e| e.to_string())?;
+    let mut info = SystemInfo {
+        library_name: std::ptr::null(),
+        library_version: std::ptr::null(),
+        valid_extensions: std::ptr::null(),
+        need_fullpath: false,
+        block_extract: false,
+        api_version: 0,
+    };
+    get_info(&mut info);
+    let extensions = if info.valid_extensions.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(info.valid_extensions)
+            .to_string_lossy()
+            .to_string()
+    };
+    let overlaps = extensions
+        .split('|')
+        .any(|extension| profile.extensions.contains(&extension));
+    if !overlaps {
+        return Err(format!(
+            "core does not advertise {} support: {extensions}",
+            profile.id
+        ));
+    }
+    let identity = if info.library_name.is_null() || info.library_version.is_null() {
+        format!("libretro-{}", profile.id)
+    } else {
+        format!(
+            "{}@{}",
+            CStr::from_ptr(info.library_name).to_string_lossy(),
+            CStr::from_ptr(info.library_version).to_string_lossy()
+        )
+    };
+    Ok((library, info, identity))
+}
+
 impl LibretroCore {
+    /// 仅探测动态库能否由 OS 加载器打开、导出 Libretro ABI v1 且声明支持该平台扩展名，
+    /// 不调用 `retro_init()`，适用于无头 CI 对全 26 平台核心做依赖与签名验收。
+    pub fn probe_abi(path: impl AsRef<Path>, profile: &PlatformProfile) -> Result<String, String> {
+        let (_library, _info, identity) = unsafe { open_and_probe(path.as_ref(), profile)? };
+        Ok(identity)
+    }
+
     /// 加载核心并校验它声明支持该平台的扩展名。
     pub unsafe fn load(path: impl AsRef<Path>, profile: &PlatformProfile) -> Result<Self, String> {
-        let library = Library::new(path.as_ref()).map_err(|e| e.to_string())?;
-        let api: Symbol<ApiVersionFn> = library
-            .get(b"retro_api_version\0")
-            .map_err(|e| e.to_string())?;
-        if api() != API_VERSION {
-            return Err("unsupported Libretro API version".into());
-        }
-        let get_info: Symbol<GetSystemInfoFn> = library
-            .get(b"retro_get_system_info\0")
-            .map_err(|e| e.to_string())?;
-        let mut info = SystemInfo {
-            library_name: std::ptr::null(),
-            library_version: std::ptr::null(),
-            valid_extensions: std::ptr::null(),
-            need_fullpath: false,
-            block_extract: false,
-            api_version: 0,
-        };
-        get_info(&mut info);
-        let extensions = if info.valid_extensions.is_null() {
-            String::new()
-        } else {
-            CStr::from_ptr(info.valid_extensions)
-                .to_string_lossy()
-                .to_string()
-        };
-        let overlaps = extensions
-            .split('|')
-            .any(|extension| profile.extensions.contains(&extension));
-        if !overlaps {
-            return Err(format!(
-                "core does not advertise {} support: {extensions}",
-                profile.id
-            ));
-        }
-        let identity = if info.library_name.is_null() || info.library_version.is_null() {
-            format!("libretro-{}", profile.id)
-        } else {
-            format!(
-                "{}@{}",
-                CStr::from_ptr(info.library_name).to_string_lossy(),
-                CStr::from_ptr(info.library_version).to_string_lossy()
-            )
-        };
+        let (library, info, identity) = open_and_probe(path.as_ref(), profile)?;
         let reset: RunFn = *library.get(b"retro_reset\0").map_err(|e| e.to_string())?;
         let set_environment: SetEnvironmentFn = *library
             .get(b"retro_set_environment\0")

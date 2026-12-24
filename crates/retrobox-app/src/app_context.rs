@@ -163,6 +163,7 @@ pub fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, Str
 fn bundled_bios_source_with(exe: Option<&Path>, dev_freebios: PathBuf) -> PathBuf {
     if let Some(exe_dir) = exe.and_then(|p| p.parent()) {
         let candidates = [
+            Some(exe_dir.join("bios")),
             Some(exe_dir.join("assets/bios")),
             exe_dir.parent().map(|p| p.join("Resources/bios")),
             exe_dir.parent().map(|p| p.join("share/retrobox/bios")),

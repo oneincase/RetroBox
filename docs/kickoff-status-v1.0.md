@@ -1,5 +1,17 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 开源化 README、26 平台核心 ABI 探针与三端全核心 CI 流水线（2026-12-24）
+
+- **正式开源 `README.md` 与版本控制边界收口（[`README.md`](../README.md) / [`.gitignore`](../.gitignore)）**：
+  - 将根目录 [`README.md`](../README.md) 升级为正式开源项目主页：涵盖 CI/GPL-3.0/v0.2.0 徽标、核心能力、26 平台 / 24 核心总览矩阵、GitHub Releases 三端安装包指引、macOS/Windows/Linux 从源码构建与核心 ABI 验证命令、仓库架构、v0.3 移动端路线及开源协议与非商业限制声明。
+  - 在 [`.gitignore`](../.gitignore) 增补排除 `*.dll`、`*.so`、`*.AppImage` 与 `/platforms/*/{jre,PPSSPP,*.jar}`，保证本地或 CI 产出的多平台核心与 JRE 二进制不会误入版本库。
+- **26 平台核心加载与 Libretro ABI 探测、BIOS 路径兜底与补丁修正（[`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`smoke.rs`](../crates/retrobox-app/tests/emulator/smoke.rs) / [`app_context.rs`](../crates/retrobox-app/src/app_context.rs) / [`freej2me-hide-dock.patch`](../prototype/scripts/freej2me-hide-dock.patch)）**：
+  - 提取 `open_and_probe` 并新增 `LibretroCore::probe_abi`，在 [`smoke.rs`](../crates/retrobox-app/tests/emulator/smoke.rs) 新增跨平台验收测试 `all_bundled_cores_pass_abi_and_loader_probe`（检查全部 26 平台核心存在性、系统动态链接加载、Libretro ABI v1 及扩展名交集，无需商业 ROM 即可在三端无头 CI 跑通）。
+  - 在 `app_context.rs::bundled_bios_source_with` 增加 Windows 同目录 `bios/` 探测分支；修正 `freej2me-hide-dock.patch` 上下文行，使其在带/不带 `freej2me-macos.patch` 时均能无冲突应用，并校正 `#else` 分支日志参数索引。
+- **三端全 24 核心 CI 构建与发布脚本打通（[`build-cores-macos.sh`](../prototype/scripts/build-cores-macos.sh) / [`build-macos.sh`](../prototype/scripts/build-macos.sh) / [`build-cores-windows.ps1`](../prototype/scripts/build-cores-windows.ps1) / [`build-cores-linux.sh`](../prototype/scripts/build-cores-linux.sh) / [`ci.yml`](../.github/workflows/ci.yml) / [`release.yml`](../.github/workflows/release.yml)）**：
+  - 新增 [`build-cores-macos.sh`](../prototype/scripts/build-cores-macos.sh) 汇编 21 枚 `apple/osx/arm64` buildbot 核心（ad-hoc 签名）、源码补丁构建 FBNeo / Ruffle（清除 `RUSTFLAGS` + Mach-O LINKEDIT 对齐）/ FreeJ2ME（`.dylib` + `freej2me-lr.jar`）、`PPSSPP/assets`、Homebrew `libMoltenVK.dylib` 与 Temurin `jlink` 精简 JRE；[`build-macos.sh`](../prototype/scripts/build-macos.sh) 同步打包 `jre/`、`freej2me-lr.jar` 与 `PPSSPP/assets`。
+  - 修正 Windows / Linux 脚本：将 `citra` 与 `fbneo` 补入 Windows 列表并剔除不存在于 buildbot 的 `freej2me` 项，在两套脚本补齐 `freej2me` 原生桥+`freej2me-lr.jar` 构建、`PPSSPP/assets` 拉取、清理 Ruffle 编译期 `RUSTFLAGS` 并放行 Windows `System32` 系统依赖；更新 [`ci.yml`](../.github/workflows/ci.yml) 与 [`release.yml`](../.github/workflows/release.yml) 为三端全核心构建 + 全单测 + `all_bundled_cores_pass_abi_and_loader_probe` + 严格打包（无跳过缺失核心）+ Linux `Xvfb` 冒烟。
+
 ## v0.2 Linux x86_64 本机 Docker + Xvfb 实机验证与脚本/测试修复（2026-12-24）
 
 - **Docker（`ubuntu:24.04` `linux/amd64` + Rosetta 2）实机发现并修复三项问题（[`ui_tests.rs`](../crates/retrobox-app/src/ui_tests.rs) / [`retrobox-library/Cargo.toml`](../crates/retrobox-library/Cargo.toml) / [`build-linux.sh`](../prototype/scripts/build-linux.sh) / [`package-linux.sh`](../prototype/scripts/package-linux.sh)）**：

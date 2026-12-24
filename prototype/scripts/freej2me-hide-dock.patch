@@ -1,22 +1,21 @@
+diff --git a/src/libretro/freej2me_libretro.c b/src/libretro/freej2me_libretro.c
+index a82a721..aaf7162 100755
 --- a/src/libretro/freej2me_libretro.c
 +++ b/src/libretro/freej2me_libretro.c
-@@ -499,7 +499,12 @@
- 			strcpy(javaExe, "java");
+@@ -501,7 +501,16 @@
  #endif
  	}
--	char *params[] = { javaExe, "-jar", outPath, resArg[0], resArg[1], rotateArg, phoneArg, fpsArg, soundArg, NULL };
 +#ifdef __APPLE__
 +	/* macOS: java 以 AWT 应用启动会出现在 Dock；-Dapple.awt.UIElement=true 隐藏 Dock 图标 */
 +	char *params[] = { javaExe, "-Dapple.awt.UIElement=true", "-jar", outPath, resArg[0], resArg[1], rotateArg, phoneArg, fpsArg, soundArg, NULL };
++
++	log_fn(RETRO_LOG_INFO, "Passing params: %s | %s | %s | %s | %s | %s \n", *(params+4),
++		*(params+5), *(params+6), *(params+7), *(params+8), *(params+9));
 +#else
 +	/* Windows _WIN32 javaOpen 读取 params[2] 作为 jar 路径，绝不能插入额外 JVM 参数错位 */
-+	char *params[] = { javaExe, "-jar", outPath, resArg[0], resArg[1], rotateArg, phoneArg, fpsArg, soundArg, NULL };
-+#endif
+ 	char *params[] = { javaExe, "-jar", outPath, resArg[0], resArg[1], rotateArg, phoneArg, fpsArg, soundArg, NULL };
  
-+#ifdef __APPLE__
  	log_fn(RETRO_LOG_INFO, "Passing params: %s | %s | %s | %s | %s | %s \n", *(params+3),
  		*(params+4), *(params+5), *(params+6), *(params+7), *(params+8));
-+#else
-+	log_fn(RETRO_LOG_INFO, "Passing params: %s | %s | %s | %s | %s | %s \n", *(params+2),
-+		*(params+3), *(params+4), *(params+5), *(params+6), *(params+7));
 +#endif
+ 	log_fn(RETRO_LOG_INFO, "Preparing to open FreeJ2ME's Java app (make sure freej2me-lr.jar is inside system/).\n");

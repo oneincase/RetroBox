@@ -28,10 +28,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Build macOS app & DMG
+      - name: Build macOS cores & DMG
         env:
           RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
         run: |
+          brew install molten-vk ant
+          bash prototype/scripts/build-cores-macos.sh
           bash prototype/scripts/package-dmg.sh
           VERSION="${{ github.event.inputs.version || github.ref_name }}"
           VERSION="${VERSION#v}"
@@ -52,6 +54,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Install Windows Ant & MinGW tools
+        shell: pwsh
+        run: |
+          choco install -y --no-progress ant
+          if (-not (Get-Command mingw32-make.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\msys64\mingw64\bin\mingw32-make.exe")) {
+            choco install -y --no-progress mingw
+          }
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Fetch/Build Windows cores, trimmed JRE & package
         shell: pwsh
         env:
@@ -59,7 +70,7 @@ jobs:
         run: |
           ./prototype/scripts/build-cores-windows.ps1 -FetchBuildbot
           $ver = "${{ github.event.inputs.version || github.ref_name }}".TrimStart('v')
-          ./prototype/scripts/package-windows.ps1 -Version $ver -AllowPartialCores
+          ./prototype/scripts/package-windows.ps1 -Version $ver
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/RetroBox-*.zip dist/
           Copy-Item target/RetroBox-*.exe dist/ -ErrorAction SilentlyContinue
@@ -83,7 +94,7 @@ jobs:
           sudo apt-get install -y \
             pkg-config libudev-dev libasound2-dev libfontconfig1-dev \
             libegl1-mesa-dev libgl-dev mesa-vulkan-drivers libdbus-1-dev \
-            unzip curl fuse libfuse2 fonts-noto-cjk
+            unzip curl fuse libfuse2 fonts-noto-cjk ant binutils
       - name: Fetch/Build Linux cores, trimmed JRE & package
         env:
           RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
@@ -91,7 +102,7 @@ jobs:
           FETCH_BUILDBOT=1 bash prototype/scripts/build-cores-linux.sh
           VERSION="${{ github.event.inputs.version || github.ref_name }}"
           VERSION="${VERSION#v}"
-          VERSION="$VERSION" ALLOW_PARTIAL_CORES=1 bash prototype/scripts/package-linux.sh
+          VERSION="$VERSION" bash prototype/scripts/package-linux.sh
           mkdir -p dist
           cp target/RetroBox-"$VERSION"-linux-x86_64.* dist/
       - uses: actions/upload-artifact@v4

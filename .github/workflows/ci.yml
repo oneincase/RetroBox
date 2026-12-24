@@ -35,36 +35,96 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install Linux system libraries
+      - name: Install macOS core build dependencies
+        if: runner.os == 'macOS'
+        run: brew install molten-vk ant
+
+      - name: Setup MSVC dev environment & Windows core build tools
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Windows Ant & MinGW tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install -y --no-progress ant
+          if (-not (Get-Command mingw32-make.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\msys64\mingw64\bin\mingw32-make.exe")) {
+            choco install -y --no-progress mingw
+          }
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Linux system libraries & core build tools
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             pkg-config libudev-dev libasound2-dev libfontconfig1-dev \
             libegl1-mesa-dev libgl-dev mesa-vulkan-drivers libdbus-1-dev \
-            fonts-noto-cjk
+            fonts-noto-cjk ant binutils unzip curl xvfb desktop-file-utils \
+            libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0 libglu1-mesa
 
       - name: Check workspace with warnings denied
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
 
       - name: Run workspace unit & UI tests
-        run: cargo test --workspace --no-fail-fast --quiet
+        run: cargo test --locked --workspace --no-fail-fast --quiet
 
-      - name: Verify macOS app bundle packaging
+      - name: Build & fetch all 24 multi-platform cores + JRE
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            bash prototype/scripts/build-cores-macos.sh
+          elif [ "${{ runner.os }}" = "Linux" ]; then
+            FETCH_BUILDBOT=1 bash prototype/scripts/build-cores-linux.sh
+          fi
+        shell: bash
+
+      - name: Build & fetch all 24 Windows cores + JRE
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./prototype/scripts/build-cores-windows.ps1 -FetchBuildbot
+
+      - name: Verify all 26 platform cores load cleanly & export Libretro ABI
+        run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
+
+      - name: Verify macOS app bundle with all 24 cores
         if: runner.os == 'macOS'
-        run: bash prototype/scripts/test-macos.sh
+        run: |
+          bash prototype/scripts/test-macos.sh
+          test -f target/RetroBox.app/Contents/Resources/ruffle_libretro.dylib
+          test -f target/RetroBox.app/Contents/Resources/freej2me_libretro.dylib
+          test -x target/RetroBox.app/Contents/Resources/jre/bin/java
 
-      - name: Verify Windows staging smoke
+      - name: Verify Windows staging bundle with all 24 cores
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          ./prototype/scripts/build-windows.ps1 -AllowPartialCores
+          ./prototype/scripts/build-windows.ps1
           if (-not (Test-Path "target/win-dist/RetroBox.exe")) { throw "Missing staged RetroBox.exe" }
+          if (-not (Test-Path "target/win-dist/cores/ruffle_libretro.dll")) { throw "Missing ruffle_libretro.dll" }
+          if (-not (Test-Path "target/win-dist/cores/freej2me_libretro.dll")) { throw "Missing freej2me_libretro.dll" }
+          if (-not (Test-Path "target/win-dist/jre/bin/javaw.exe")) { throw "Missing bundled JRE javaw.exe" }
+          & target/win-dist/RetroBox.exe --export-icon-png target/ci-win-icon.png
+          if (-not (Test-Path "target/ci-win-icon.png")) { throw "Icon export failed on Windows" }
 
-      - name: Verify Linux AppDir staging smoke
+      - name: Verify Linux AppDir bundle with all 24 cores & Xvfb smoke
         if: runner.os == 'Linux'
         run: |
-          ALLOW_PARTIAL_CORES=1 bash prototype/scripts/build-linux.sh
+          bash prototype/scripts/package-linux.sh
           test -x target/RetroBox.AppDir/AppRun
+          test -f target/RetroBox.AppDir/usr/lib/retrobox/cores/ruffle_libretro.so
+          test -f target/RetroBox.AppDir/usr/lib/retrobox/cores/freej2me_libretro.so
+          test -x target/RetroBox.AppDir/usr/lib/retrobox/jre/bin/java
+          desktop-file-validate target/RetroBox.AppDir/usr/share/applications/retrobox.desktop
+          (cd target && sha256sum -c RetroBox-0.2.0-linux-x86_64.tar.gz.sha256)
+          target/RetroBox.AppDir/AppRun --export-icon-png target/ci-linux-icon.png
+          rc=0
+          RETROBOX_DATA_DIR="$(mktemp -d)" timeout 4s xvfb-run -a -s "-screen 0 1280x800x24" \
+            target/RetroBox.AppDir/AppRun || rc=$?
+          test "$rc" -eq 124 -o "$rc" -eq 0

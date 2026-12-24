@@ -34,6 +34,7 @@ BUILDBOT_CORES=(
   mame2003_plus_libretro.so
   pcsx_rearmed_libretro.so
   ppsspp_libretro.so
+  citra_libretro.so
   mednafen_wswan_libretro.so
   mednafen_ngp_libretro.so
   mednafen_pcfx_libretro.so
@@ -44,7 +45,6 @@ BUILDBOT_CORES=(
   picodrive_libretro.so
   dolphin_libretro.so
   pcsx2_libretro.so
-  freej2me_libretro.so
 )
 
 if [[ "$FETCH_BUILDBOT" == "1" ]]; then
@@ -52,13 +52,10 @@ if [[ "$FETCH_BUILDBOT" == "1" ]]; then
   for so in "${BUILDBOT_CORES[@]}"; do
     [[ "$FILTER" != "all" && "$so" != *"$FILTER"* ]] && continue
     tmp="/tmp/${so}.zip"
-    if curl -fsSL "$BUILDBOT_BASE/${so}.zip" -o "$tmp"; then
-      unzip -oq "$tmp" -d "$OUT_DIR"
-      rm -f "$tmp"
-      echo "  + $so"
-    else
-      echo "  ! failed to fetch $so" >&2
-    fi
+    curl -fsSL "$BUILDBOT_BASE/${so}.zip" -o "$tmp"
+    unzip -oq "$tmp" -d "$OUT_DIR"
+    rm -f "$tmp"
+    echo "  + $so"
   done
 fi
 
@@ -88,8 +85,37 @@ if [[ "$FILTER" == "all" || "$FILTER" == "ruffle" ]]; then
   fi
   apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-wgpu-core-vulkan.patch"
   apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-navigator.patch"
-  (cd "$ruffle_dir" && cargo build --release -p ruffle_libretro)
+  (cd "$ruffle_dir" && env -u RUSTFLAGS cargo build --release -p ruffle_libretro)
   cp -f "$ruffle_dir/target/release/libruffle_libretro.so" "$OUT_DIR/ruffle_libretro.so"
+fi
+
+if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
+  j2me_dir="$SRC_ROOT/freej2me"
+  if [[ ! -d "$j2me_dir" ]]; then
+    git clone --depth=1 https://github.com/hex007/freej2me.git "$j2me_dir"
+  fi
+  apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-jdk9-compat.patch"
+  apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-hide-dock.patch"
+  make -C "$j2me_dir/src/libretro" -j"$(nproc)"
+  cp -f "$j2me_dir/src/libretro/freej2me_libretro.so" "$OUT_DIR/"
+  if command -v ant >/dev/null 2>&1; then
+    (cd "$j2me_dir" && ant)
+    if [[ -f "$j2me_dir/build/freej2me-lr.jar" ]]; then
+      cp -f "$j2me_dir/build/freej2me-lr.jar" "$OUT_DIR/freej2me-lr.jar"
+    fi
+  else
+    echo "WARNING: ant not found; skipped freej2me-lr.jar build." >&2
+  fi
+fi
+
+if [[ ! -d "$OUT_DIR/PPSSPP/assets" ]]; then
+  ppsspp_dir="$SRC_ROOT/ppsspp-assets"
+  if [[ ! -d "$ppsspp_dir" ]]; then
+    git clone --depth=1 --filter=blob:none --sparse https://github.com/libretro/ppsspp.git "$ppsspp_dir"
+    git -C "$ppsspp_dir" sparse-checkout set assets
+  fi
+  mkdir -p "$OUT_DIR/PPSSPP"
+  cp -R "$ppsspp_dir/assets" "$OUT_DIR/PPSSPP/assets"
 fi
 
 if [[ "$SKIP_JRE" != "1" ]] && command -v jlink >/dev/null 2>&1; then
@@ -99,6 +125,18 @@ if [[ "$SKIP_JRE" != "1" ]] && command -v jlink >/dev/null 2>&1; then
     --add-modules java.base,java.desktop,java.logging,java.naming \
     --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
     --output "$JRE_OUT"
+fi
+
+if [[ "$FILTER" == "all" ]]; then
+  missing=0
+  for expected in "${BUILDBOT_CORES[@]}" fbneo_libretro.so ruffle_libretro.so freej2me_libretro.so; do
+    if [[ ! -f "$OUT_DIR/$expected" ]]; then
+      echo "ERROR: missing expected Linux core: $OUT_DIR/$expected" >&2
+      missing=$((missing + 1))
+    fi
+  done
+  [[ "$missing" -eq 0 ]] || exit 1
+  echo "[cores-linux] Verified all 24 Linux cores under $OUT_DIR"
 fi
 
 # 审计 .so 动态库依赖：严禁引入未随包自带的非标准桌面依赖

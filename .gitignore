@@ -6,11 +6,17 @@
 # 系统垃圾文件
 .DS_Store
 
-# 第三方预编译核心动态库（由用户按 NES_CORE.md 自行构建提供）
+# 第三方预编译核心动态库、精简 JRE 与核心运行资产（不入库）
 *.dylib
+*.dll
+*.so
+/platforms/*/jre/
+/platforms/*/PPSSPP/
+/platforms/*/*.jar
 
 # 打包产物
 *.dmg
+*.AppImage
 
 # 核心源码克隆目录（编译产物用，不入库）
 /cores-src/

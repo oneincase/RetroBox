@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 快速装配 macOS arm64 全 24 枚 Libretro 核心（26 平台）、libMoltenVK.dylib、
+# PPSSPP/assets、freej2me-lr.jar 与 jlink 精简 JRE 至 platforms/macos/。
+#
+# 说明：
+# - `build-cores.sh` 保留全部 21 枚上游源码完整构建流程；
+# - 本脚本供 CI 与日常桌面开发使用：默认从 libretro buildbot 拉取标准/大型核心，
+#   从源码编译带本地补丁的 FBNeo / Ruffle / FreeJ2ME（含 JAR），并按需调用
+#   `build-citra-vulkan.sh`（设 BUILD_CITRA_VULKAN=1 时从源码重编 Vulkan 补丁版 Citra）。
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+WORKSPACE="$(cd "$SCRIPT_DIR/../.." && pwd)"
+SRC_ROOT="$WORKSPACE/cores-src"
+OUT_DIR="$WORKSPACE/platforms/macos"
+JRE_OUT="$OUT_DIR/jre"
+
+FILTER="${1:-all}"
+FETCH_BUILDBOT="${FETCH_BUILDBOT:-1}"
+BUILD_CITRA_VULKAN="${BUILD_CITRA_VULKAN:-0}"
+SKIP_JRE="${SKIP_JRE:-0}"
+JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+mkdir -p "$SRC_ROOT" "$OUT_DIR"
+
+BUILDBOT_BASE="https://buildbot.libretro.com/nightly/apple/osx/arm64/latest"
+BUILDBOT_CORES=(
+  fceumm_libretro.dylib
+  melonds_libretro.dylib
+  gambatte_libretro.dylib
+  mgba_libretro.dylib
+  snes9x_libretro.dylib
+  genesis_plus_gx_libretro.dylib
+  mednafen_pce_libretro.dylib
+  mame2003_plus_libretro.dylib
+  pcsx_rearmed_libretro.dylib
+  ppsspp_libretro.dylib
+  mednafen_wswan_libretro.dylib
+  mednafen_ngp_libretro.dylib
+  mednafen_pcfx_libretro.dylib
+  mednafen_saturn_libretro.dylib
+  stella2014_libretro.dylib
+  mupen64plus_next_libretro.dylib
+  parallel_dc_libretro.dylib
+  picodrive_libretro.dylib
+  dolphin_libretro.dylib
+  pcsx2_libretro.dylib
+  citra_libretro.dylib
+)
+
+if [[ "$FETCH_BUILDBOT" == "1" ]]; then
+  echo "[cores-macos] Fetching nightly arm64 cores from Libretro buildbot -> $OUT_DIR"
+  for dylib in "${BUILDBOT_CORES[@]}"; do
+    [[ "$FILTER" != "all" && "$dylib" != *"$FILTER"* ]] && continue
+    [[ "$dylib" == "citra_libretro.dylib" && "$BUILD_CITRA_VULKAN" == "1" ]] && continue
+    tmp="/tmp/${dylib}.zip"
+    curl -fsSL "$BUILDBOT_BASE/${dylib}.zip" -o "$tmp"
+    unzip -oq "$tmp" -d "$OUT_DIR"
+    rm -f "$tmp"
+    codesign -f -s - "$OUT_DIR/$dylib" >/dev/null 2>&1 || true
+    echo "  + $dylib"
+  done
+fi
+
+apply_patch_safe() {
+  local repo="$1"
+  local patch="$2"
+  [[ -f "$patch" ]] || return 0
+  if git -C "$repo" apply --check "$patch" 2>/dev/null; then
+    git -C "$repo" apply "$patch"
+  fi
+}
+
+if [[ "$BUILD_CITRA_VULKAN" == "1" && ( "$FILTER" == "all" || "$FILTER" == "citra" ) ]]; then
+  bash "$SCRIPT_DIR/build-citra-vulkan.sh"
+fi
+
+if [[ "$FILTER" == "all" || "$FILTER" == "fbneo" ]]; then
+  fbneo_dir="$SRC_ROOT/fbneo"
+  if [[ ! -d "$fbneo_dir/.git" ]]; then
+    git clone --depth=1 https://github.com/libretro/FBNeo.git "$fbneo_dir"
+  fi
+  apply_patch_safe "$fbneo_dir" "$SCRIPT_DIR/fbneo-neomahjong-dip-offset.patch"
+  make -C "$fbneo_dir/src/burner/libretro" platform=osx ARCH=arm64 -j"$JOBS"
+  cp -f "$fbneo_dir/src/burner/libretro/fbneo_libretro.dylib" "$OUT_DIR/"
+  codesign -f -s - "$OUT_DIR/fbneo_libretro.dylib" >/dev/null 2>&1 || true
+fi
+
+if [[ "$FILTER" == "all" || "$FILTER" == "ruffle" ]]; then
+  ruffle_dir="$SRC_ROOT/ruffle"
+  if [[ ! -d "$ruffle_dir/.git" ]]; then
+    git clone --recursive --depth=1 https://github.com/JesseTG/ruffle_libretro.git "$ruffle_dir"
+  fi
+  apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-wgpu-core-vulkan.patch"
+  apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-navigator.patch"
+  # 上游旧依赖存在编译警告，不能继承工作区 RUSTFLAGS="-D warnings"。
+  (cd "$ruffle_dir" && env -u RUSTFLAGS cargo build --release -p ruffle_libretro)
+  cp -f "$ruffle_dir/target/release/libruffle_libretro.dylib" "$OUT_DIR/ruffle_libretro.dylib"
+  python3 "$SCRIPT_DIR/fix-macho-string-align.py" "$OUT_DIR/ruffle_libretro.dylib"
+  codesign -f -s - "$OUT_DIR/ruffle_libretro.dylib" >/dev/null 2>&1 || true
+fi
+
+if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
+  j2me_dir="$SRC_ROOT/freej2me"
+  if [[ ! -d "$j2me_dir/.git" ]]; then
+    git clone --depth=1 https://github.com/hex007/freej2me.git "$j2me_dir"
+  fi
+  apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-macos.patch"
+  apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-jdk9-compat.patch"
+  apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-hide-dock.patch"
+  make -C "$j2me_dir/src/libretro" platform=osx NOUNIVERSAL=1 CC="clang -arch arm64" CXX="clang++ -arch arm64" -j"$JOBS"
+  cp -f "$j2me_dir/src/libretro/freej2me_libretro.dylib" "$OUT_DIR/"
+  codesign -f -s - "$OUT_DIR/freej2me_libretro.dylib" >/dev/null 2>&1 || true
+  if command -v ant >/dev/null 2>&1; then
+    (cd "$j2me_dir" && ant)
+    if [[ -f "$j2me_dir/build/freej2me-lr.jar" ]]; then
+      cp -f "$j2me_dir/build/freej2me-lr.jar" "$OUT_DIR/freej2me-lr.jar"
+    fi
+  else
+    echo "WARNING: ant not found; skipped freej2me-lr.jar build." >&2
+  fi
+fi
+
+# 准备 PPSSPP 必需开源 assets 与 Homebrew libMoltenVK.dylib（供 CI 与本地洁净环境）
+if [[ ! -d "$OUT_DIR/PPSSPP/assets" ]]; then
+  ppsspp_dir="$SRC_ROOT/ppsspp-assets"
+  if [[ ! -d "$ppsspp_dir/.git" ]]; then
+    git clone --depth=1 --filter=blob:none --sparse https://github.com/libretro/ppsspp.git "$ppsspp_dir"
+    git -C "$ppsspp_dir" sparse-checkout set assets
+  fi
+  mkdir -p "$OUT_DIR/PPSSPP"
+  cp -R "$ppsspp_dir/assets" "$OUT_DIR/PPSSPP/assets"
+fi
+
+if [[ ! -f "$OUT_DIR/libMoltenVK.dylib" ]] && command -v brew >/dev/null 2>&1; then
+  mvk_prefix="$(brew --prefix molten-vk 2>/dev/null || true)"
+  if [[ -n "$mvk_prefix" && -f "$mvk_prefix/lib/libMoltenVK.dylib" ]]; then
+    cp -f "$mvk_prefix/lib/libMoltenVK.dylib" "$OUT_DIR/libMoltenVK.dylib"
+    codesign -f -s - "$OUT_DIR/libMoltenVK.dylib" >/dev/null 2>&1 || true
+    echo "  + libMoltenVK.dylib (from Homebrew)"
+  fi
+fi
+
+if [[ "$SKIP_JRE" != "1" ]] && command -v jlink >/dev/null 2>&1; then
+  echo "[cores-macos] Building trimmed JRE with jlink -> $JRE_OUT"
+  rm -rf "$JRE_OUT"
+  jlink \
+    --add-modules java.base,java.desktop,java.logging,java.naming \
+    --strip-debug --no-man-pages --no-header-files --compress=zip-6 \
+    --output "$JRE_OUT"
+fi
+
+if [[ "$FILTER" == "all" ]]; then
+  missing=0
+  for expected in "${BUILDBOT_CORES[@]}" fbneo_libretro.dylib ruffle_libretro.dylib freej2me_libretro.dylib; do
+    if [[ ! -f "$OUT_DIR/$expected" ]]; then
+      echo "ERROR: missing expected macOS core: $OUT_DIR/$expected" >&2
+      missing=$((missing + 1))
+    fi
+  done
+  [[ "$missing" -eq 0 ]] || exit 1
+  echo "[cores-macos] All 24 macOS cores verified under $OUT_DIR"
+fi
