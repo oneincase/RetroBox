@@ -1,5 +1,14 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 拆分 Push 快速 CI 与手动触发多平台核心构建流水线（2026-12-24）
+
+- **CI 职责解耦（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) / [`.github/workflows/cores-ci.yml`](../.github/workflows/cores-ci.yml) / [`README.md`](../README.md) / [`final-development-plan-v1.0.md`](./final-development-plan-v1.0.md)）**：
+  - 将日常 `push` / `pull_request` 触发的 `RetroBox Desktop CI` 收敛为轻量验证：仅运行 `docs-lint`（`check-docs.py`）与 `Windows x86_64` / `Linux x86_64` 的 `cargo check --locked --workspace --all-targets`（`-D warnings`）及 `cargo test --locked --workspace --no-fail-fast --quiet`，彻底移除日常推送时的 Homebrew / Ant / MinGW / 24 核心下载编译与精简 JRE 构建；新增 `concurrency` 自动取消旧提交的在飞运行，并通过 `workflow_dispatch` 的 `include_macos` 选项按需启用 macOS Rust 检查（避免 GitHub hosted macOS 队列拥堵卡死常规推送）。
+  - 将完整 24 核心拉取/补丁编译（FBNeo / Ruffle / FreeJ2ME）、Temurin `jlink` JRE、`all_bundled_cores_pass_abi_and_loader_probe`（26 平台 ABI/加载验证）与三端打包/Xvfb 冒烟独立迁入手动触发工作流 [`cores-ci.yml`](../.github/workflows/cores-ci.yml)（`workflow_dispatch`，支持 `platform` 选择 `all` / `macos` / `windows` / `linux`），按需执行不再拖慢推送反馈。
+- **验证**：
+  - 远端先前全核心 CI 运行 `51577458324`（提交 `7028ffa`）：`docs-lint`（5s）、`Windows x86_64`（53m39s：29 组单测 **187 通过 / 0 失败 / 35 忽略** + 24 核与 `dumpbin` 审计 + 26/26 ABI 探针 + `win-dist` 图标导出）与 `Linux x86_64`（31m0s：29 组单测 **187 通过 / 0 失败 / 37 忽略** + 24 核 + 26/26 ABI 探针 + `AppDir`/`.tar.gz` + `Xvfb` GUI 启动）均通过（该轮 `macOS arm64` 因 GitHub hosted 队列容量限制未分配到机器）。
+  - 本次工作流拆分后本地回归（macOS arm64）：Ruby YAML 解析验证 `.github/workflows/{ci,cores-ci,release}.yml` 通过、`python3 prototype/scripts/check-docs.py`（23 份 Markdown 0 断链）、`RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` 零警告通过、`cargo test --locked --workspace --no-fail-fast` 全量通过（29 组测试 **201 通过 / 0 失败 / 39 忽略**）。
+
 ## v0.2 设置快捷返回、24 平台在线封面/元数据、分平台手柄键盘自定义与关于说明（2026-12-24）
 
 ### 完成清单

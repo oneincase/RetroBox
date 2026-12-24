@@ -111,6 +111,8 @@ bash prototype/scripts/package-linux.sh
 cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
 ```
 
+日常 `push` / PR 仅触发轻量级 Rust 编译、单测与文档检查（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）；如需在 GitHub Actions 上全量拉取/编译多平台核心并做打包冒烟，请在 Actions 中手动触发 **RetroBox Cores & Bundle CI**（`gh workflow run cores-ci.yml`）。
+
 ---
 
 ## 仓库结构
@@ -128,7 +130,7 @@ cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_
 │   └── retrobox-app/        # 桌面入口、组合根（AppContext）、自更新引擎与集成测试
 ├── platforms/               # macOS / Windows / Linux / Android 资源、清单与开源 freebios
 ├── prototype/scripts/       # 三端核心构建、自定义补丁、App/DMG/AppDir/NSIS 打包与 CI 脚本
-├── .github/workflows/       # 三端构建测试 CI（ci.yml）与签名自动发布流水线（release.yml）
+├── .github/workflows/       # 轻量 Push CI（ci.yml）、手动多端核心构建测试（cores-ci.yml）与签名发布（release.yml）
 └── docs/                    # 架构设计、开发规划、进度状态与 UI/Vulkan 验收文档
 ```
 
