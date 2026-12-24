@@ -13,6 +13,7 @@ export component PlayingPage inherits Rectangle {
     in property <bool> gfx-nearest;
     in property <string> current-game-title;
     in property <string> current-game-platform;
+    in property <bool> current-game-touch: false;
     in property <bool> can-save-state: true;
     in property <bool> pause-open;
     in property <bool> perf-enabled;
@@ -84,24 +85,47 @@ export component PlayingPage inherits Rectangle {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             image-fit: fill; image-rendering: root.gfx-nearest ? ImageRendering.pixelated : ImageRendering.smooth;
         }
-        if root.current-game-platform == "NDS" && !root.pause-open : TouchArea {
-            width: picture.width; height: picture.height / 2;
-            x: picture.x; y: picture.y + self.height;
+        if (root.current-game-touch || UiText.supports-touch(root.current-game-platform)) && !root.pause-open : TouchArea {
+            width: picture.width; height: picture.height;
+            x: picture.x; y: picture.y;
+            changed has-hover => {
+                if !self.has-hover && !self.pressed {
+                    root.stylus(-1, -1, false);
+                }
+            }
             pointer-event(ev) => {
-                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                if (ev.kind == PointerEventKind.down && (ev.button == PointerEventButton.left || ev.button == PointerEventButton.other)) {
                     root.focus-game();
-                    root.stylus(self.mouse-x / self.width, self.mouse-y / self.height, true);
-                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                    root.stylus(0, 0, false);
+                    root.stylus(
+                        Math.max(0.0, Math.min(1.0, self.mouse-x / Math.max(1px, self.width))),
+                        Math.max(0.0, Math.min(1.0, self.mouse-y / Math.max(1px, self.height))),
+                        true
+                    );
+                } else if (ev.kind == PointerEventKind.up) {
+                    if self.mouse-x >= 0px && self.mouse-y >= 0px && self.mouse-x <= self.width && self.mouse-y <= self.height {
+                        root.stylus(
+                            Math.max(0.0, Math.min(1.0, self.mouse-x / Math.max(1px, self.width))),
+                            Math.max(0.0, Math.min(1.0, self.mouse-y / Math.max(1px, self.height))),
+                            false
+                        );
+                    } else {
+                        root.stylus(-1, -1, false);
+                    }
+                } else if (ev.kind == PointerEventKind.cancel) {
+                    root.stylus(-1, -1, false);
                 }
             }
             moved => {
-                if self.pressed {
-                    if self.mouse-x < 0px || self.mouse-y < 0px || self.mouse-x >= self.width || self.mouse-y >= self.height {
-                        root.stylus(0, 0, false);
-                    } else {
-                        root.stylus(self.mouse-x / self.width, self.mouse-y / self.height, true);
+                if self.mouse-x < 0px || self.mouse-y < 0px || self.mouse-x > self.width || self.mouse-y > self.height {
+                    if self.pressed {
+                        root.stylus(-1, -1, false);
                     }
+                } else {
+                    root.stylus(
+                        self.mouse-x / Math.max(1px, self.width),
+                        self.mouse-y / Math.max(1px, self.height),
+                        self.pressed
+                    );
                 }
             }
         }

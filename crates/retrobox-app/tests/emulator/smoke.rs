@@ -137,7 +137,16 @@ fn nds_process_switch() {
         let mut audio = false;
         let mut frames = 0;
         for i in 0..120 {
-            let out = core.frame(if i == 30 { 8 } else { 0 }, (i == 40).then_some((1, 12000))).unwrap();
+            let out = core
+                .frame(
+                    if i == 30 { 8 } else { 0 },
+                    (i == 40).then_some(retrobox_emulator::libretro::PointerInput {
+                        x: 1,
+                        y: 12000,
+                        pressed: true,
+                    }),
+                )
+                .unwrap();
             audio |= !out.audio.is_empty();
             if let Some((pixels, w, h)) = out.image {
                 assert_eq!((w, h, pixels.len()), (256, 384, 256 * 384 * 4));
@@ -271,4 +280,79 @@ fn all_bundled_cores_pass_abi_and_loader_probe() {
         probed += 1;
     }
     assert_eq!(probed, platforms::PROFILES.len());
+}
+
+/// 真实 ROM + 生产 `--retrobox-core-worker` 隔离工作进程端到端验证：
+/// 覆盖默认最优适配后端（含 worker sidecar DYLD 注入）与实时 `hw_backend` 汇报。
+#[test]
+#[ignore = "needs RETROBOX_<P>_ROM + RETROBOX_BIOS_DIR; launches isolated worker binary per platform"]
+fn worker_boots_and_reports_optimal_hw_backend() {
+    use runtime::core_process::{Remote, HW_BACKEND_GL, HW_BACKEND_SW, HW_BACKEND_VULKAN};
+    let bios = PathBuf::from(
+        env::var_os("RETROBOX_BIOS_DIR").unwrap_or_else(|| std::ffi::OsString::from(".")),
+    );
+    let bin = env!("CARGO_BIN_EXE_retrobox");
+    let mut ran = 0usize;
+    for profile in platforms::PROFILES {
+        let Ok(rom) = env::var(profile.rom_env_var) else {
+            continue;
+        };
+        let remote = Remote::start(bin.as_ref(), std::path::Path::new(&rom), &bios, profile.id)
+            .unwrap_or_else(|e| panic!("{}: worker start failed: {e}", profile.id));
+        let mut frames = 0usize;
+        let mut dims = (0u32, 0u32);
+        let max_iters = match profile.id {
+            "psp" | "ps2" | "gc" | "3ds" => 650,
+            _ => 180,
+        };
+        for i in 0..max_iters {
+            let out = remote
+                .frame(if i == 10 { 1 << 3 } else { 0 }, None)
+                .unwrap_or_else(|e| panic!("{}: worker frame {i} failed: {e}", profile.id));
+            if let Some((pixels, w, h)) = out.image {
+                assert!(!pixels.is_empty());
+                dims = (w, h);
+                frames += 1;
+                if frames >= 30 && i >= 120 {
+                    break;
+                }
+            }
+        }
+        assert!(frames > 0, "{}: worker produced 0 frames", profile.id);
+        let backend = remote.hw_backend();
+        let label = match backend {
+            HW_BACKEND_VULKAN => "Vulkan",
+            HW_BACKEND_GL => "OpenGL",
+            HW_BACKEND_SW => "Software",
+            other => panic!("{}: unknown hw_backend {other}", profile.id),
+        };
+        eprintln!(
+            "[worker-accept] {:10} -> hw_backend={label} ({}x{}, frames={frames}) identity={}",
+            profile.id, dims.0, dims.1, remote.identity
+        );
+        let has_override = libretro::render_fit::env_var_for(profile.id)
+            .and_then(|k| env::var(k).ok())
+            .is_some_and(|v| !v.trim().is_empty())
+            || env::var("RETROBOX_RENDER_BACKEND")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty());
+        if cfg!(target_os = "macos") && !has_override {
+            match profile.id {
+                "nes" | "gb" | "gba" | "snes" | "megadrive" | "pce" | "arcade" | "ps1" | "nds"
+                | "java" => assert_eq!(
+                    backend, HW_BACKEND_SW,
+                    "{} should select Software", profile.id
+                ),
+                "n64" | "psp" | "3ds" | "ps2" | "gc" | "dreamcast" | "flash" => assert_eq!(
+                    backend, HW_BACKEND_VULKAN,
+                    "{} on macOS should select Vulkan optimal fit",
+                    profile.id
+                ),
+                _ => {}
+            }
+        }
+        drop(remote);
+        ran += 1;
+    }
+    assert!(ran > 0, "set at least one RETROBOX_<P>_ROM env var");
 }

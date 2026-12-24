@@ -272,18 +272,32 @@ impl Display{
         let renderer_badge = if w == 0 {
             String::new()
         } else {
+            let enh_gpu = match self.telemetry.as_ref().map(|t| t.active_sr_backend) {
+                Some("apple.metalfx" | "apple.metal_pixel_art" | "apple.metal_easu") => {
+                    Some("Metal")
+                }
+                Some("portable.wgpu") => Some("wgpu"),
+                _ if used_gpu => Some(if cfg!(target_os = "macos") {
+                    "Metal"
+                } else {
+                    "GPU"
+                }),
+                _ => None,
+            };
             match rt.hw_backend() {
                 retrobox_emulator::runtime::core_process::HW_BACKEND_GL => "OpenGL".to_owned(),
                 retrobox_emulator::runtime::core_process::HW_BACKEND_VULKAN => "Vulkan".to_owned(),
-                _ if used_gpu => {
-                    if cfg!(target_os = "macos") {
-                        "Metal".to_owned()
-                    } else {
-                        "GPU".to_owned()
+                _ => match enh_gpu {
+                    Some(gpu) => {
+                        if en {
+                            format!("SW · {gpu}")
+                        } else {
+                            format!("软渲染 · {gpu}")
+                        }
                     }
-                }
-                _ if en => "SW".to_owned(),
-                _ => "软件".to_owned(),
+                    None if en => "SW".to_owned(),
+                    None => "软件".to_owned(),
+                },
             }
         };
         DisplayPerfInfo {
@@ -577,14 +591,29 @@ impl Display{
         let back = if self.fallback && effect >= 2 {
             if en {" · CPU fallback approximates CRT/LCD"} else {" · CPU 回退近似 CRT/LCD"}
         } else { "" };
-        let backend = if rt.platform == "psp" && rt.has_game() && self.current == game_key(rt) {
+        let backend = if rt.has_game() && self.current == game_key(rt) {
             match rt.hw_backend() {
                 retrobox_emulator::runtime::core_process::HW_BACKEND_GL => "OpenGL · ",
                 retrobox_emulator::runtime::core_process::HW_BACKEND_VULKAN => "Vulkan · ",
-                _ if en => "Software (1×) · ",
-                _ => "软件 (1×) · ",
+                _ if rt.platform == "psp" => {
+                    if en {
+                        "Software (1×) · "
+                    } else {
+                        "软件 (1×) · "
+                    }
+                }
+                _ if matches!(rt.platform.as_str(), "n64" | "gc" | "ps2" | "nds") => {
+                    if en {
+                        "Software · "
+                    } else {
+                        "软渲染 · "
+                    }
+                }
+                _ => "",
             }
-        } else { "" };
+        } else {
+            ""
+        };
         let enh_badge = if let Some(t) = &self.telemetry {
             let sr = match t.active_sr_backend {
                 "apple.metalfx" => "MetalFX",
@@ -1137,4 +1166,36 @@ fn interpolated_frames_schedule_into_pacing_queue_and_trigger_high_refresh() {
     assert!(display.wants_high_refresh_tick());
     assert_eq!(display.paced_queue.len(), 1);
     assert_eq!(display.processed.as_ref().unwrap().0[0], 10);
+}
+
+#[test]
+fn perf_info_distinguishes_core_and_display_render_badges() {
+    let mut display = Display::new();
+    display.params = [256, 224, 1280, 1120, 0, 0, 0, 0];
+    let mut rt = Runtime::new(|_| Err("unused".into()));
+    rt.platform = "snes".into();
+
+    display.telemetry = Some(EnhancementTelemetry {
+        active_sr_backend: "apple.metalfx",
+        used_gpu: true,
+        ..Default::default()
+    });
+    assert_eq!(display.perf_info(&rt, false).renderer_badge, "软渲染 · Metal");
+    assert_eq!(display.perf_info(&rt, true).renderer_badge, "SW · Metal");
+
+    display.telemetry = Some(EnhancementTelemetry {
+        active_sr_backend: "portable.wgpu",
+        used_gpu: true,
+        ..Default::default()
+    });
+    assert_eq!(display.perf_info(&rt, false).renderer_badge, "软渲染 · wgpu");
+    assert_eq!(display.perf_info(&rt, true).renderer_badge, "SW · wgpu");
+
+    display.telemetry = Some(EnhancementTelemetry {
+        active_sr_backend: "portable.cpu",
+        used_gpu: false,
+        ..Default::default()
+    });
+    assert_eq!(display.perf_info(&rt, false).renderer_badge, "软件");
+    assert_eq!(display.perf_info(&rt, true).renderer_badge, "SW");
 }

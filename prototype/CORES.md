@@ -1,8 +1,9 @@
 # Libretro 核心接入（多平台）
 
-原型提供平台无关的 Libretro ABI 适配器（`crates/retrobox-emulator/src/libretro.rs`）。平台差异集中在
-`crates/retrobox-domain/src/platform.rs` 的 `PlatformProfile` 表：扩展名、默认核心文件、环境变量、
-ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在这里维护。
+原型提供平台无关的 Libretro ABI 适配器（`crates/retrobox-emulator/src/libretro/`）。平台差异集中在
+`crates/retrobox-domain/src/platform/` 的 `PlatformProfile` 表：扩展名、默认核心文件、环境变量、
+ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在这里维护；**各系统 × 各宿主 OS 的渲染后端最优适配顺序、
+硬件能力探针门禁与未来新核心准入检查表**收敛在 `libretro::render_fit` 与 [`docs/rendering-backend-fit-v1.0.md`](../docs/rendering-backend-fit-v1.0.md)。
 
 ## 全平台 BIOS / 固件巡检（v0.5.63）
 

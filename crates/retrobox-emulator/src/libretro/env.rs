@@ -18,9 +18,12 @@ use super::ffi::{
     RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
 };
 use super::options::{
-    hw_context_is_gl_profile, options, retro_language_id, store_v0_variables,
-    store_v1_intl_defaults, store_v1_option_defaults, store_v2_intl_defaults,
-    store_v2_option_defaults, CORE_OPTIONS_DIRTY, FORCE_VULKAN_3DS, HW_RENDER_ALLOWED,
+    options, retro_language_id, store_v0_variables, store_v1_intl_defaults,
+    store_v1_option_defaults, store_v2_intl_defaults, store_v2_option_defaults,
+    CORE_OPTIONS_DIRTY,
+};
+use super::render_fit::{
+    preferred_hw_context, PreferredHwContext, HW_RENDER_ALLOWED, REJECT_GL_HW_RENDER,
 };
 use super::vfs::{retro_vfs_interface_info, RetroVfsInterface, ENV_GET_VFS_INTERFACE, VFS_INTERFACE};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -189,10 +192,11 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                     | RETRO_HW_CONTEXT_OPENGLES3
                     | RETRO_HW_CONTEXT_OPENGL_CORE
             );
-            if gl_requested && FORCE_VULKAN_3DS.load(std::sync::atomic::Ordering::Relaxed) {
-                // 3DS 实验路径只接受 Vulkan：核心若仍按 GL 请求（未打补丁的核心），明确拒绝。
+            if gl_requested && REJECT_GL_HW_RENDER.load(std::sync::atomic::Ordering::Relaxed) {
+                // 当目标 OS 最高 GL 版本低于核心最低要求（如 macOS GL 4.1 跑 Citra GLSL 430
+                // 或 PCSX2 GL 4.2+）时严格拒绝 GL 回退，避免 C++ 着色器断言崩溃。
                 eprintln!(
-                    "[vulkan] 3DS 实验路径拒绝 OpenGL 请求（context_type={}）：核心需要补丁版 citra_libretro",
+                    "[render-fit] 拒绝 OpenGL 回退请求（context_type={}）：当前系统配置严格要求 Vulkan",
                     requested.context_type
                 );
                 *HW_RENDER.lock().unwrap() = None;
@@ -229,13 +233,25 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                 data.cast::<u32>().write(0);
                 return false;
             }
-            if hw_context_is_gl_profile() {
-                data.cast::<u32>().write(RETRO_HW_CONTEXT_OPENGL_CORE);
-                return true;
+            match preferred_hw_context() {
+                PreferredHwContext::Vulkan => {
+                    data.cast::<u32>()
+                        .write(retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
+                    true
+                }
+                PreferredHwContext::OpenGlCore => {
+                    data.cast::<u32>().write(RETRO_HW_CONTEXT_OPENGL_CORE);
+                    true
+                }
+                PreferredHwContext::OpenGlCompat => {
+                    data.cast::<u32>().write(RETRO_HW_CONTEXT_OPENGL);
+                    true
+                }
+                PreferredHwContext::None => {
+                    data.cast::<u32>().write(0);
+                    false
+                }
             }
-            data.cast::<u32>()
-                .write(retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
-            true
         }
         // libretro.h：data 是 struct retro_hw_render_context_negotiation_interface
         // { interface_type, interface_version }——前端只回填 offset 4 的 interface_version。

@@ -3,7 +3,7 @@
 //! 子进程通信由专属异步传输线程（`retrobox-remote-sim`）及后台回收器完成，
 //! UI 主线程与 `UiIo` 文件队列永不被核心调用或退卡卡死。
 
-use crate::libretro::CoreOptionEntry;
+use crate::libretro::{CoreOptionEntry, PointerInput};
 use crate::sim_thread::SimFrame;
 use retrobox_domain::platform as platforms;
 use retrobox_video::graphics::Options as DisplayOptions;
@@ -297,20 +297,29 @@ fn unpack_disc(packed: u64) -> Option<(u32, u32)> {
     (total > 1).then_some((cur.min(total - 1), total))
 }
 
-fn pack_point(point: Option<(i16, i16)>) -> u64 {
+const POINT_VALID_BIT: u64 = 1u64 << 63;
+const POINT_PRESSED_BIT: u64 = 1u64 << 62;
+
+fn pack_point(point: Option<PointerInput>) -> u64 {
     match point {
-        Some((x, y)) => (1u64 << 63) | ((x as u16 as u64) << 16) | (y as u16 as u64),
+        Some(p) => {
+            POINT_VALID_BIT
+                | if p.pressed { POINT_PRESSED_BIT } else { 0 }
+                | ((p.x as u16 as u64) << 16)
+                | (p.y as u16 as u64)
+        }
         None => 0,
     }
 }
 
-fn unpack_point(packed: u64) -> Option<(i16, i16)> {
-    if packed & (1u64 << 63) == 0 {
+fn unpack_point(packed: u64) -> Option<PointerInput> {
+    if packed & POINT_VALID_BIT == 0 {
         return None;
     }
+    let pressed = packed & POINT_PRESSED_BIT != 0;
     let x = ((packed >> 16) & 0xFFFF) as u16 as i16;
     let y = (packed & 0xFFFF) as u16 as i16;
-    Some((x, y))
+    Some(PointerInput { x, y, pressed })
 }
 
 fn process_cpu_us() -> u64 {
@@ -459,7 +468,7 @@ pub struct Output {
 enum CtrlMsg {
     StepFrame {
         buttons: u16,
-        point: Option<(i16, i16)>,
+        point: Option<PointerInput>,
         reply: mpsc::SyncSender<io::Result<Output>>,
     },
     Save {
@@ -502,6 +511,7 @@ struct RemoteState {
     paused: AtomicBool,
     buttons: AtomicU32,
     point: AtomicU64,
+    tap_point: AtomicU64,
     speed: AtomicU32,
     ticks: AtomicU64,
     core_lost: AtomicBool,
@@ -729,15 +739,21 @@ fn send_frame_rpc(
     s: &mut Stream,
     shm: Option<&ShmMapping>,
     buttons: u16,
-    point: Option<(i16, i16)>,
+    point: Option<PointerInput>,
     read_timeout: Duration,
 ) -> io::Result<FrameReply> {
     let _ = s.set_read_timeout(Some(read_timeout));
-    let mut request = [FRAME, 0, 0, point.is_some() as u8, 0, 0, 0, 0];
+    // b[2]: 0 = 无指针，1 = 指针存在且按下，2 = 仅移动悬停（未按下）。
+    let pointer_flag = match point {
+        Some(p) if p.pressed => 1u8,
+        Some(_) => 2u8,
+        None => 0u8,
+    };
+    let mut request = [FRAME, 0, 0, pointer_flag, 0, 0, 0, 0];
     request[1..3].copy_from_slice(&buttons.to_le_bytes());
-    if let Some((x, y)) = point {
-        request[4..6].copy_from_slice(&x.to_le_bytes());
-        request[6..].copy_from_slice(&y.to_le_bytes());
+    if let Some(p) = point {
+        request[4..6].copy_from_slice(&p.x.to_le_bytes());
+        request[6..].copy_from_slice(&p.y.to_le_bytes());
     }
     s.write_all(&request)?;
 
@@ -1021,7 +1037,12 @@ fn actor_loop(
         let tick_idx = state.ticks.fetch_add(1, Ordering::Relaxed) + 1;
         let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
         let buttons = state.buttons.load(Ordering::Relaxed) as u16;
-        let point = unpack_point(state.point.load(Ordering::Relaxed));
+        let latched_tap = state.tap_point.swap(0, Ordering::AcqRel);
+        let point = unpack_point(if latched_tap != 0 {
+            latched_tap
+        } else {
+            state.point.load(Ordering::Relaxed)
+        });
         let speed = state.speed.load(Ordering::Relaxed).clamp(1, 4);
         let timeout = if tick_idx <= 30 {
             WARMUP_FRAME_TIMEOUT
@@ -1113,9 +1134,31 @@ struct WorkerHandshake {
     cached_options: Vec<CoreOptionEntry>,
 }
 
+const STARTUP_ERR_PREFIX: &[u8] = b"__RETROBOX_ERR__:";
+
+fn decode_handshake_identity(raw: Vec<u8>) -> io::Result<String> {
+    if let Some(err_bytes) = raw.strip_prefix(STARTUP_ERR_PREFIX) {
+        let msg = String::from_utf8_lossy(err_bytes).into_owned();
+        return Err(io::Error::other(msg));
+    }
+    String::from_utf8(raw).map_err(|_| invalid())
+}
+
+fn map_handshake_io_error(err: io::Error) -> io::Error {
+    if err.kind() == io::ErrorKind::UnexpectedEof {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "核心工作进程在完成启动握手前意外退出 / Worker exited before handshake",
+        )
+    } else {
+        err
+    }
+}
+
 #[cfg(any(unix, windows))]
 fn read_worker_handshake(socket: &mut Stream) -> io::Result<WorkerHandshake> {
-    let identity = String::from_utf8(receive(socket, 4096)?).map_err(|_| invalid())?;
+    let raw = receive(socket, 4096).map_err(map_handshake_io_error)?;
+    let identity = decode_handshake_identity(raw)?;
     let rate = number(socket)? as f64;
     let fps_milli = number(socket)?;
     let fps = (fps_milli > 0)
@@ -1164,6 +1207,7 @@ fn build_remote_from_stream(
         paused: AtomicBool::new(false),
         buttons: AtomicU32::new(0),
         point: AtomicU64::new(0),
+        tap_point: AtomicU64::new(0),
         speed: AtomicU32::new(1),
         ticks: AtomicU64::new(0),
         core_lost: AtomicBool::new(false),
@@ -1224,7 +1268,10 @@ impl Remote {
             os::unix::process::CommandExt,
             process::{Command, Stdio},
         };
-        if platform == "3ds" && !crate::libretro::three_ds_vulkan_requested() {
+        if cfg!(target_os = "macos")
+            && platform == "3ds"
+            && !crate::libretro::three_ds_vulkan_requested()
+        {
             return Err(io::Error::other(
                 "3DS 实验路径要求 Vulkan 后端；请移除 RETROBOX_3DS_BACKEND=opengl 后重试",
             ));
@@ -1251,9 +1298,23 @@ impl Remote {
             cmd.env_remove(ENV_SHM_FD);
         }
         cmd.env(ENV_DISPLAY_OPTS, encode_display_opts(display));
-        if cfg!(target_os = "macos") && std::env::var_os("RETROBOX_VULKAN_LIBRARY").is_none() {
-            if let Some(sidecar) = resolve_sidecar_vulkan_library_in(exe, profile, &dev_core_dir()) {
-                cmd.env("RETROBOX_VULKAN_LIBRARY", sidecar);
+        if cfg!(target_os = "macos") {
+            let sidecar = resolve_sidecar_vulkan_library_in(exe, profile, &dev_core_dir());
+            if let Some(sidecar) = sidecar {
+                if std::env::var_os("RETROBOX_VULKAN_LIBRARY").is_none() {
+                    cmd.env("RETROBOX_VULKAN_LIBRARY", &sidecar);
+                }
+                // 让通过裸 dlopen("libMoltenVK.dylib") 查找驱动的核心（PCSX2 Vulkan / PPSSPP）
+                // 与 frontend 共享同一份 sidecar 目录下的 MoltenVK 动态库。
+                if let Some(dir) = sidecar.parent() {
+                    let mut paths = vec![dir.to_path_buf()];
+                    if let Some(existing) = std::env::var_os("DYLD_FALLBACK_LIBRARY_PATH") {
+                        paths.extend(std::env::split_paths(&existing));
+                    }
+                    if let Ok(joined) = std::env::join_paths(paths) {
+                        cmd.env("DYLD_FALLBACK_LIBRARY_PATH", joined);
+                    }
+                }
             }
         }
         cmd.env(
@@ -1327,11 +1388,6 @@ impl Remote {
         display: DisplayOptions,
     ) -> io::Result<Self> {
         use std::process::{Command, Stdio};
-        if platform == "3ds" && !crate::libretro::three_ds_vulkan_requested() {
-            return Err(io::Error::other(
-                "3DS 实验路径要求 Vulkan 后端；请移除 RETROBOX_3DS_BACKEND=opengl 后重试",
-            ));
-        }
         let _profile = platforms::profile_for(platform).ok_or_else(invalid)?;
         let accept = win_backend::PendingPipeAccept::bind()?;
         let job = win_backend::WinJob::create().ok();
@@ -1419,9 +1475,13 @@ impl Remote {
         self.state.paused.store(paused, Ordering::Release);
     }
 
-    pub fn send_input(&self, buttons: u16, point: Option<(i16, i16)>) {
+    pub fn send_input(&self, buttons: u16, point: Option<PointerInput>) {
         self.state.buttons.store(u32::from(buttons), Ordering::Relaxed);
-        self.state.point.store(pack_point(point), Ordering::Relaxed);
+        let packed = pack_point(point);
+        let prev = self.state.point.swap(packed, Ordering::Relaxed);
+        if point.is_some_and(|p| p.pressed) && (prev & POINT_PRESSED_BIT) == 0 {
+            self.state.tap_point.store(packed, Ordering::Release);
+        }
     }
 
     pub fn set_speed(&self, speed: u32) {
@@ -1569,7 +1629,7 @@ impl Remote {
             .map_err(|e| e.to_string())?
     }
 
-    pub fn frame(&self, buttons: u16, point: Option<(i16, i16)>) -> io::Result<Output> {
+    pub fn frame(&self, buttons: u16, point: Option<PointerInput>) -> io::Result<Output> {
         self.request(WARMUP_FRAME_TIMEOUT, |reply| CtrlMsg::StepFrame {
             buttons,
             point,
@@ -1650,7 +1710,10 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
     let platform = args.next().ok_or_else(invalid)?;
     let platform = platform.to_string_lossy().into_owned();
     let profile = platforms::profile_for(&platform).ok_or_else(invalid)?;
-    if profile.id == "3ds" && !crate::libretro::three_ds_vulkan_requested() {
+    if cfg!(target_os = "macos")
+        && profile.id == "3ds"
+        && !crate::libretro::three_ds_vulkan_requested()
+    {
         return Err(io::Error::other(
             "3DS 实验路径要求 Vulkan 后端；请移除 RETROBOX_3DS_BACKEND=opengl 后重试",
         ));
@@ -1659,27 +1722,49 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
         .map(|s| decode_display_opts(&s))
         .unwrap_or_default();
     let dev_core_dir = dev_core_dir();
-    let path = retrobox_domain::platform::resolve_core_path_in(profile, &dev_core_dir)
-        .ok_or_else(invalid)?;
-    crate::libretro::set_core_language_english(
-        std::env::var("RETROBOX_LANG_EN").as_deref() == Ok("1"),
-    );
-    // 无论正常退出还是协议错误都不能走不安全的卸卡/析构路径。
-    let mut core = std::mem::ManuallyDrop::new(
-        unsafe { crate::libretro::LibretroCore::load(path, profile) }.map_err(io::Error::other)?,
-    );
-    unsafe { core.load_rom_with_display(rom, display_opts) }.map_err(io::Error::other)?;
-    let _ = crate::libretro::set_internal_resolution(profile.id, display_opts.internal);
-    if profile.id == "3ds" {
-        let _ = crate::libretro::set_core_option("citra_use_hw_shaders", "disabled");
-    }
-    let supports_save = unsafe { core.supports_save_state() };
-    let boot = if supports_save {
-        unsafe { core.serialize_state() }
-            .ok()
-            .filter(|bytes| !bytes.is_empty())
-    } else {
-        None
+    let (core, boot, supports_save) = match (|| -> io::Result<(
+        std::mem::ManuallyDrop<crate::libretro::LibretroCore>,
+        Option<Vec<u8>>,
+        bool,
+    )> {
+        let path = retrobox_domain::platform::resolve_core_path_in(profile, &dev_core_dir)
+            .ok_or_else(|| {
+                io::Error::other(retrobox_domain::platform::missing_core_message(
+                    profile,
+                    std::env::consts::OS,
+                ))
+            })?;
+        crate::libretro::set_core_language_english(
+            std::env::var("RETROBOX_LANG_EN").as_deref() == Ok("1"),
+        );
+        // 无论正常退出还是协议错误都不能走不安全的卸卡/析构路径。
+        let mut core = std::mem::ManuallyDrop::new(
+            unsafe { crate::libretro::LibretroCore::load(path, profile) }
+                .map_err(io::Error::other)?,
+        );
+        unsafe { core.load_rom_with_display(rom, display_opts) }.map_err(io::Error::other)?;
+        let _ = crate::libretro::set_internal_resolution(profile.id, display_opts.internal);
+        if profile.id == "3ds" {
+            let _ = crate::libretro::set_core_option("citra_use_hw_shaders", "disabled");
+        }
+        let supports_save = unsafe { core.supports_save_state() };
+        let boot = if supports_save {
+            unsafe { core.serialize_state() }
+                .ok()
+                .filter(|bytes| !bytes.is_empty())
+        } else {
+            None
+        };
+        Ok((core, boot, supports_save))
+    })() {
+        Ok(v) => v,
+        Err(err) => {
+            let mut payload = STARTUP_ERR_PREFIX.to_vec();
+            payload.extend_from_slice(err.to_string().as_bytes());
+            let _ = send(&mut s, &payload);
+            let _ = s.flush();
+            return Err(err);
+        }
     };
 
     send(&mut s, core.identity.as_bytes())?;
@@ -1802,11 +1887,10 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 let mut b = [0; 7];
                 s.read_exact(&mut b)?;
                 core.set_input(u16::from_le_bytes([b[0], b[1]]));
-                core.set_pointer((b[2] != 0).then(|| {
-                    (
-                        i16::from_le_bytes([b[3], b[4]]),
-                        i16::from_le_bytes([b[5], b[6]]),
-                    )
+                core.set_pointer((b[2] != 0).then(|| PointerInput {
+                    x: i16::from_le_bytes([b[3], b[4]]),
+                    y: i16::from_le_bytes([b[5], b[6]]),
+                    pressed: b[2] == 1,
                 }));
                 let (frame, audio) = unsafe { core.run_frame() };
                 let base_aspect = core.av_info().map_or(0., |info| info.aspect_ratio);
@@ -1878,6 +1962,23 @@ pub fn worker() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_startup_error_and_eof_are_readable() {
+        let mut msg = STARTUP_ERR_PREFIX.to_vec();
+        msg.extend_from_slice("缺少 NES 核心".as_bytes());
+        let err = decode_handshake_identity(msg).unwrap_err();
+        assert_eq!(err.to_string(), "缺少 NES 核心");
+
+        assert_eq!(
+            decode_handshake_identity(b"FCEUmm 1.0".to_vec()).unwrap(),
+            "FCEUmm 1.0"
+        );
+
+        let eof = map_handshake_io_error(io::Error::from(io::ErrorKind::UnexpectedEof));
+        assert!(!eof.to_string().contains("failed to fill whole buffer"));
+        assert!(eof.to_string().contains("Worker exited"));
+    }
 
     #[test]
     fn isolated_worker_routing_covers_all_desktop_platforms_with_override() {
@@ -2044,6 +2145,7 @@ mod tests {
             paused: AtomicBool::new(false),
             buttons: AtomicU32::new(0),
             point: AtomicU64::new(0),
+            tap_point: AtomicU64::new(0),
             speed: AtomicU32::new(1),
             ticks: AtomicU64::new(0),
             core_lost: AtomicBool::new(false),
@@ -2152,6 +2254,7 @@ mod tests {
                 paused: AtomicBool::new(false),
                 buttons: AtomicU32::new(0),
                 point: AtomicU64::new(0),
+                tap_point: AtomicU64::new(0),
                 speed: AtomicU32::new(1),
                 ticks: AtomicU64::new(0),
                 core_lost: AtomicBool::new(false),

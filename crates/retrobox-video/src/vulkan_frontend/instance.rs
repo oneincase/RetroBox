@@ -148,6 +148,15 @@ impl Probe {
                 && !super::device::is_software_device_summary(&d.device_type, &d.name)
         })
     }
+
+    /// 是否存在支持 Compute 着色器的硬件 GPU（ParaLLEl-RDP / ParaLLEl-GS 等必需）。
+    pub fn has_compute_hardware_device(&self) -> bool {
+        self.devices.iter().any(|d| {
+            d.graphics_queue_family.is_some()
+                && d.supports_compute
+                && !super::device::is_software_device_summary(&d.device_type, &d.name)
+        })
+    }
 }
 
 /// 阶段 1 的探测：加载 loader、创建 instance、枚举物理设备。
@@ -306,6 +315,15 @@ pub fn vulkan_hardware_usable() -> bool {
     static HW_USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HW_USABLE.get_or_init(|| match probe() {
         Ok(probe) => probe.has_hardware_device(),
+        Err(_) => false,
+    })
+}
+
+/// 启动探测能否枚举到支持 Compute 的非软件 Vulkan 硬件 GPU（N64 ParaLLEl-RDP / PS2 ParaLLEl-GS 等依据）。
+pub fn vulkan_compute_usable() -> bool {
+    static COMPUTE_USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *COMPUTE_USABLE.get_or_init(|| match probe() {
+        Ok(probe) => probe.has_compute_hardware_device(),
         Err(_) => false,
     })
 }

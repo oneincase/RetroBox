@@ -260,7 +260,30 @@ fn install_negotiated_device(
     Ok(())
 }
 
-/// 通过核心的 context negotiation 接口创建 frontend（PPSSPP 走这条路）。
+static RAW_GET_INSTANCE_PROC_ADDR: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+unsafe extern "system" fn negotiation_get_instance_proc_addr(
+    instance: ash::vk::Instance,
+    p_name: *const std::ffi::c_char,
+) -> ash::vk::PFN_vkVoidFunction {
+    if !p_name.is_null() {
+        let name = std::ffi::CStr::from_ptr(p_name).to_bytes();
+        // 前端创建谈判 VkInstance 时未启用 VK_EXT_debug_utils：按 Vulkan 规范返回 NULL，
+        // 避免核心（如 ParaLLEl-RDP/Granite）或 winevulkan 对未启用扩展调用调试标签/命名断言崩溃。
+        if name.windows(b"DebugUtils".len()).any(|w| w == b"DebugUtils") {
+            return None;
+        }
+    }
+    let raw = RAW_GET_INSTANCE_PROC_ADDR.load(std::sync::atomic::Ordering::Acquire);
+    if raw == 0 {
+        return None;
+    }
+    let func: ash::vk::PFN_vkGetInstanceProcAddr = std::mem::transmute(raw);
+    func(instance, p_name)
+}
+
+/// 通过核心的 context negotiation 接口创建 frontend（PPSSPP / N64 ParaLLEl-RDP 等走这条路）。
 ///
 /// libretro Vulkan 协商流程（libretro_vulkan.h）：
 /// 1. 前端创建 VkInstance（用 `get_application_info` 给的 apiVersion，若存在）
@@ -348,19 +371,24 @@ pub fn new_with_negotiation(
 
     let negotiation_surface = prepare_negotiation_surface(&entry, &instance, want_surface);
 
+    RAW_GET_INSTANCE_PROC_ADDR.store(
+        entry.static_fn().get_instance_proc_addr as usize,
+        std::sync::atomic::Ordering::Release,
+    );
     let mut section = RetroVulkanContext::default();
+    let default_features = ash::vk::PhysicalDeviceFeatures::default();
     let ok = unsafe {
         create_device_cb(
             &mut section,
             instance.handle(),
             gpu,
             negotiation_surface,
-            Some(entry.static_fn().get_instance_proc_addr),
+            Some(negotiation_get_instance_proc_addr),
             std::ptr::null(),
             0,
             std::ptr::null(),
             0,
-            std::ptr::null(),
+            &default_features,
         )
     };
     if !ok || section.device == ash::vk::Device::null() {
@@ -509,9 +537,13 @@ fn new_with_negotiation_v2(
         .map(|get| unsafe { get() })
         .filter(|p| !p.is_null());
 
+    RAW_GET_INSTANCE_PROC_ADDR.store(
+        entry.static_fn().get_instance_proc_addr as usize,
+        std::sync::atomic::Ordering::Release,
+    );
     let instance = unsafe {
         (create_instance_cb)(
-            Some(entry.static_fn().get_instance_proc_addr),
+            Some(negotiation_get_instance_proc_addr),
             core_app.map(|p| p as *const _).unwrap_or(std::ptr::null()),
             v2_create_instance_wrapper,
             opaque,
@@ -559,7 +591,7 @@ fn new_with_negotiation_v2(
             instance,
             gpu,
             negotiation_surface,
-            Some(entry.static_fn().get_instance_proc_addr),
+            Some(negotiation_get_instance_proc_addr),
             v2_create_device_wrapper,
             opaque,
         )

@@ -10,8 +10,10 @@ export component GameCard inherits Rectangle {
     in property <bool> recent;
     in property <bool> expanded;
     in property <image> cover;
+    in property <bool> is-english: false;
     in property <bool> favorite;
     in property <bool> bios-missing: false;
+    in property <bool> core-missing: false;
     callback clicked;
     callback favorite-clicked;
     callback details;
@@ -72,10 +74,20 @@ export component GameCard inherits Rectangle {
             background: #0C1729B8; border-radius: 6px; border-width: 1px; border-color: #FFFFFF36;
             badge := Text { text: root.platform; color: Theme.text-primary; font-size: Theme.font-meta; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
         }
-        if root.bios-missing : Rectangle {
-            x: 10px; y: parent.height - root.caption - 30px; height: 22px; width: bios-lbl.preferred-width + 14px;
-            border-radius: 6px; background: #451A03DD; border-width: 1px; border-color: Theme.status-warn;
-            bios-lbl := Text { text: "BIOS !"; color: Theme.status-warn; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+        if root.core-missing || root.bios-missing : Rectangle {
+            x: 10px; y: parent.height - root.caption - 30px; height: 22px; width: warn-lbl.preferred-width + 14px;
+            border-radius: 6px;
+            background: root.core-missing ? #7F1D1DEB : #451A03E6;
+            border-width: 1px;
+            border-color: root.core-missing ? #F87171 : Theme.status-warn;
+            warn-lbl := Text {
+                text: root.core-missing && root.bios-missing
+                    ? (root.is-english ? "No Core/BIOS" : "缺核心/BIOS")
+                    : (root.core-missing ? (root.is-english ? "No Core" : "缺核心") : (root.is-english ? "No BIOS" : "缺 BIOS"));
+                color: root.core-missing ? #FECACA : Theme.status-warn;
+                font-size: 11px; font-weight: 800;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
         }
         if root.expanded && body.has-hover : Rectangle {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;

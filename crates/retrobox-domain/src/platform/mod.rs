@@ -11,7 +11,8 @@ pub use profiles::{
     PlatformProfile, RomValidator, LAZY_ROM_LIMIT, PROFILES, ROM_HEAD_BYTES, SUPPORTED_EXTENSIONS,
 };
 pub use resolve::{
-    resolve_core_path_in, resolve_core_path_with_exe, strip_windows_verbatim_prefix,
+    core_dir_hint_for_os, missing_core_message, resolve_core_path_in, resolve_core_path_with_exe,
+    strip_windows_verbatim_prefix,
 };
 
 #[cfg(test)]
@@ -55,6 +56,12 @@ mod tests {
             assert!(profile_for(id).is_some(), "missing profile: {id}");
         }
         assert_eq!(PROFILES.len(), 26);
+        for id in ["nds", "3ds", "flash", "java"] {
+            assert!(
+                profile_for(id).unwrap().touch,
+                "expected touch support enabled for {id}"
+            );
+        }
     }
 
     #[test]

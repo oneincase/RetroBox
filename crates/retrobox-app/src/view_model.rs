@@ -4,8 +4,17 @@
 
 use super::*;
 
+pub fn is_core_or_bios_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    text.contains("核心")
+        || text.contains("固件")
+        || lower.contains("bios")
+        || lower.contains("core")
+}
+
 pub fn show_load_error(ui: &AppWindow, text: &str) {
     ui.set_load_error(text.into());
+    ui.set_load_error_needs_setup(is_core_or_bios_error(text));
 }
 
 /// 启动失败的可读文案：文件不存在给出明确指引，其余透出核心错误。
@@ -70,6 +79,15 @@ mod tests {
     use super::*;
     use retrobox_domain::save::SaveArtifact;
     use retrobox_sync::sync::{LocalFolderProvider, SyncEngine, SyncProvider};
+
+    #[test]
+    fn core_and_bios_error_detection_is_accurate() {
+        assert!(is_core_or_bios_error("缺少 NES 核心（fceumm_libretro.dll）"));
+        assert!(is_core_or_bios_error("Missing core library: pcsx2_libretro.so"));
+        assert!(is_core_or_bios_error("请在设置中配置 BIOS / Configure BIOS in Settings"));
+        assert!(!is_core_or_bios_error("ROM 文件不存在，请重新扫描"));
+        assert!(!is_core_or_bios_error("Unable to connect to WebDAV server"));
+    }
 
     #[test]
     fn grid_window_start_is_always_in_bounds() {

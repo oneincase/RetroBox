@@ -101,16 +101,16 @@ impl GameLibrary {
                 if fields.len() >= 7 {
                     entries.push(GameEntry {
                         id: fields[0].to_owned(),
-                        title: fields[1].to_owned(),
+                        title: unescape(fields[1]),
                         platform: fields[2].to_owned(),
-                        path: PathBuf::from(unescape(fields[3])),
+                        path: unescape_tsv_path(fields[3]),
                         sha256: fields[4].to_owned(),
                         size: fields[5].parse().unwrap_or(0),
                         modified_at: fields[6].parse().unwrap_or(0),
                         cover_path: fields
                             .get(7)
                             .filter(|value| !value.is_empty())
-                            .map(|value| PathBuf::from(unescape(value))),
+                            .map(|value| unescape_tsv_path(value)),
                         favorite: fields.get(8).is_some_and(|value| *value == "1"),
                         last_played_at: fields
                             .get(9)
@@ -750,16 +750,78 @@ fn stream_hash(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 fn escape(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('\t', "\\t")
-        .replace('\n', "\\n")
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
+
 fn unescape(value: &str) -> String {
-    value
-        .replace("\\n", "\n")
-        .replace("\\t", "\t")
-        .replace("\\\\", "\\")
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// 解码 TSV 路径字段，并自愈旧版多轮 `.replace` 转义 bug 导致的反斜杠后控制字符损坏
+/// （如 `Z:\oldgame\<LF>64`、`Z:\oldgame\<TAB>g16` 等自动还原为 `\n64`、`\tg16`）。
+fn unescape_tsv_path(value: &str) -> PathBuf {
+    let decoded = unescape(value);
+    if !decoded.contains('\\')
+        || (!decoded.contains('\n') && !decoded.contains('\t') && !decoded.contains('\r'))
+    {
+        return PathBuf::from(decoded);
+    }
+    let mut healed = String::with_capacity(decoded.len());
+    let mut prev_backslash = false;
+    for ch in decoded.chars() {
+        if prev_backslash {
+            match ch {
+                '\n' => {
+                    healed.push('n');
+                    prev_backslash = false;
+                    continue;
+                }
+                '\t' => {
+                    healed.push('t');
+                    prev_backslash = false;
+                    continue;
+                }
+                '\r' => {
+                    healed.push('r');
+                    prev_backslash = false;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        healed.push(ch);
+        prev_backslash = ch == '\\';
+    }
+    PathBuf::from(healed)
 }
 
 #[cfg(test)]
@@ -1025,6 +1087,43 @@ mod tests {
             reloaded.entries()[0].cover_path.as_deref(),
             Some(path2.as_path())
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn windows_paths_with_n_r_t_subfolders_roundtrip_and_heal_legacy_tsv() {
+        let root = temp_dir();
+        fs::create_dir_all(&root).unwrap();
+        let index = root.join("library.tsv");
+
+        let n64 = r"Z:\Volumes\bit2t\oldgame\n64\test.z64";
+        let ngc = r"Z:\Volumes\bit2t\oldgame\ngc\wind.iso";
+        let tg16 = r"Z:\Volumes\bit2t\oldgame\tg16\bonk.pce";
+        let rom_dir = r"C:\roms\retro\game.nes";
+        for p in [n64, ngc, tg16, rom_dir] {
+            let escaped = escape(p);
+            assert_eq!(unescape_tsv_path(&escaped), PathBuf::from(p));
+        }
+
+        // 旧版在写入曾损坏过的库时会在 TSV 中产出 `\\\n` / `\\\t` / `\\\r`（例如 `\\oldgame\\\n64`）
+        let corrupted_tsv = concat!(
+            "n64-1\tN64 Title\tn64\tZ:\\\\Volumes\\\\bit2t\\\\oldgame\\\\\\n64\\\\test.z64\tabcd\t10\t1\t\t0\t0\n",
+            "gc-1\tGC Title\tgc\tZ:\\\\Volumes\\\\bit2t\\\\oldgame\\\\\\ngc\\\\wind.iso\tabcd\t10\t1\t\t0\t0\n",
+            "pce-1\tTG16 Title\tpce\tZ:\\\\Volumes\\\\bit2t\\\\oldgame\\\\\\tg16\\\\bonk.pce\tabcd\t10\t1\t\t0\t0\n",
+            "nes-1\tRetro\tnes\tC:\\\\roms\\\\\\retro\\\\game.nes\tabcd\t10\t1\t\t0\t0\n",
+        );
+        fs::write(&index, corrupted_tsv).unwrap();
+
+        let library = GameLibrary::open(&index).unwrap();
+        assert_eq!(library.entries()[0].path.to_str(), Some(n64));
+        assert_eq!(library.entries()[1].path.to_str(), Some(ngc));
+        assert_eq!(library.entries()[2].path.to_str(), Some(tg16));
+        assert_eq!(library.entries()[3].path.to_str(), Some(rom_dir));
+
+        library.save().unwrap();
+        let reloaded = GameLibrary::open(&index).unwrap();
+        assert_eq!(reloaded.entries()[0].path.to_str(), Some(n64));
+        assert_eq!(reloaded.entries()[1].path.to_str(), Some(ngc));
         let _ = fs::remove_dir_all(root);
     }
 }

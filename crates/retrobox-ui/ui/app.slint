@@ -5,7 +5,7 @@ import { KeyCap } from "components/key_cap.slint";
 import { HeaderPill } from "components/header_pill.slint";
 import { MacTrafficLights } from "components/mac_traffic_lights.slint";
 import {
-    LibraryGame, LibraryGameRow, PlatformChip, PlatformCard, BiosFileInfo,
+    LibraryGame, LibraryGameRow, PlatformChip, PlatformCard, BiosFileInfo, CoreFileInfo,
     SaveSlotInfo, CoreOptionItem, PerfSample, SyncBackupItem, RomFolderItem, KeyBindingItem
 } from "models.slint";
 import { UiText } from "state/helpers.slint";
@@ -113,8 +113,15 @@ export component AppWindow inherits Window {
     in property <bool> bios-bootable;
     in property <int> bios-ok-count;
     in property <int> bios-total;
+    in property <[CoreFileInfo]> core-files: [];
+    in property <int> core-ok-count: 0;
+    in property <int> core-total: 0;
+    in property <bool> cores-complete: true;
+    in-out property <bool> settings-show-cores: false;
+    in property <string> core-dir-hint: "";
     in-out property <string> current-game-title: "";
     in-out property <string> current-game-platform: "";
+    in-out property <bool> current-game-touch: false;
     in-out property <bool> current-can-save-state: true;
     in-out property <string> library-query: "";
     in-out property <[LibraryGame]> library-games: [];
@@ -147,6 +154,7 @@ export component AppWindow inherits Window {
     in-out property <string> metadata-token: "";
     in-out property <[RomFolderItem]> rom-folders: [];
     in-out property <string> load-error: "";
+    in-out property <bool> load-error-needs-setup: false;
     in property <int> scan-done: 0;
     in property <int> scan-total: 0;
     in property <bool> gamepad-connected: false;
@@ -227,6 +235,8 @@ export component AppWindow inherits Window {
     callback rotate-pairing-key();
     callback unpair-device();
     callback open-bios-folder();
+    callback open-cores-folder();
+    callback refresh-system-readiness();
     callback cycle-bios-filter(int);
     callback cycle-prompt-style(int);
     callback step-deadzone(int);
@@ -1041,6 +1051,10 @@ export component AppWindow inherits Window {
                     border-width: ui-zone == 0 && !drawer-open && ui-index == 6 ? 2px : 0px; border-color: Theme.focus-ring;
                     background: gear-btn.has-hover ? #FFFFFF1F : transparent;
                     Icon { x: 6px; y: 7px; name: "gear"; width: 20px; height: 20px; }
+                    if !root.cores-complete : Rectangle {
+                        x: 21px; y: 5px; width: 7px; height: 7px; border-radius: 3.5px;
+                        background: #F87171;
+                    }
                     gear-btn := TouchArea { mouse-cursor: pointer; clicked => { open-settings-at(0); } }
                 }
                 if current-page == "settings" : Rectangle {
@@ -1127,6 +1141,7 @@ export component AppWindow inherits Window {
                 toggle-favorite(id) => { root.toggle-library-favorite(id); }
                 scan-library => { root.scan-library(); }
                 choose-rom => { root.choose-rom(); }
+                open-bios-settings => { root.settings-show-cores = !root.cores-complete; root.open-settings-at(4); }
                 open-platform(id) => {
                     root.navigate("library");
                     root.library-query = "";
@@ -1155,6 +1170,7 @@ export component AppWindow inherits Window {
                 browse-library => { root.navigate("library"); }
                 clear-filter => { root.clear-filter(); }
                 scan-library => { root.scan-library(); }
+                open-bios-settings => { root.settings-show-cores = !root.cores-complete; root.open-settings-at(4); }
             }
 
             if current-page == "playing" : PlayingPage {
@@ -1164,6 +1180,7 @@ export component AppWindow inherits Window {
                 gfx-nearest: root.gfx-nearest;
                 current-game-title: root.current-game-title;
                 current-game-platform: root.current-game-platform;
+                current-game-touch: root.current-game-touch;
                 can-save-state: root.current-can-save-state;
                 pause-open: root.pause-open; perf-enabled: root.perf-enabled;
                 perf-position: root.perf-position; perf-text: root.perf-text;
@@ -1203,6 +1220,7 @@ export component AppWindow inherits Window {
                 x: gutter; y: 8px; width: parent.width - gutter * 2; height: parent.height - 12px;
                 is-english: root.is-english; win-height: root.height;
                 settings-category <=> root.settings-category; ui-zone <=> root.ui-zone; ui-index <=> root.ui-index;
+                settings-show-cores <=> root.settings-show-cores;
                 manual-open <=> root.manual-open; text-edit-active <=> root.text-edit-active;
                 pairing-host <=> root.pairing-host; pairing-pin <=> root.pairing-pin;
                 pairing-focus-request <=> root.pairing-focus-request;
@@ -1226,6 +1244,9 @@ export component AppWindow inherits Window {
                 bios-path: root.bios-path; bios-complete: root.bios-complete;
                 bios-ok-count: root.bios-ok-count; bios-total: root.bios-total;
                 bios-filter-mode: root.bios-filter-mode; bios-files: root.bios-files;
+                core-files: root.core-files; core-ok-count: root.core-ok-count;
+                core-total: root.core-total; cores-complete: root.cores-complete;
+                core-dir-hint: root.core-dir-hint;
                 gamepad-connected: root.gamepad-connected; gamepad-name: root.gamepad-name;
                 key-prompt-style: root.key-prompt-style; analog-deadzone: root.analog-deadzone;
                 rumble-enabled: root.rumble-enabled; touch-controls: root.touch-controls;
@@ -1264,6 +1285,8 @@ export component AppWindow inherits Window {
                 unpair-device => { root.unpair-device(); }
                 choose-bios => { root.choose-bios(); }
                 open-bios-folder => { root.open-bios-folder(); }
+                open-cores-folder => { root.open-cores-folder(); }
+                refresh-system-readiness => { root.refresh-system-readiness(); }
                 cycle-bios-filter(d) => { root.cycle-bios-filter(d); }
                 cycle-prompt-style(d) => { root.cycle-prompt-style(d); }
                 step-deadzone(d) => { root.step-deadzone(d); }
@@ -1289,15 +1312,41 @@ export component AppWindow inherits Window {
             }
 
             if load-error != "" : Rectangle {
-                x: 24px; y: 8px; width: parent.width - 48px; height: 48px;
-                border-radius: 12px; background: #3B1212E6; border-width: 1px; border-color: Theme.status-warn;
-                Rectangle { x: 16px; y: (parent.height - 8px)/2; width: 8px; height: 8px; border-radius: 9999px; background: Theme.status-warn; }
-                Text { x: 36px; text: load-error; color: #FFC9A3; font-size: Theme.font-body; font-weight: 600; vertical-alignment: center; }
+                x: 24px; y: parent.height - self.height - 10px; width: parent.width - 48px; height: 54px;
+                border-radius: 12px; background: #2B0C10F5; border-width: 1px; border-color: #F87171;
+                drop-shadow-blur: 18px; drop-shadow-color: #00000099;
+                Rectangle { x: 16px; y: (parent.height - 8px)/2; width: 8px; height: 8px; border-radius: 9999px; background: #F87171; }
+                Text {
+                    x: 34px; y: 4px;
+                    width: parent.width - (root.load-error-needs-setup ? 236px : 82px);
+                    height: parent.height - 8px;
+                    text: load-error; color: #FFD8C2; font-size: Theme.font-small; font-weight: 600;
+                    vertical-alignment: center; wrap: word-wrap;
+                }
+                if root.load-error-needs-setup : Rectangle {
+                    x: parent.width - 194px; y: (parent.height - 32px)/2; width: 146px; height: 32px;
+                    border-radius: 8px; background: setup-ta.has-hover ? #D97706 : #B45309;
+                    border-width: 1px; border-color: #FBBF24;
+                    Text {
+                        text: root.is-english ? "Cores & BIOS" : "配置核心/BIOS";
+                        color: white; font-size: Theme.font-small; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    setup-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            load-error = "";
+                            load-error-needs-setup = false;
+                            root.settings-show-cores = !root.cores-complete;
+                            root.open-settings-at(4);
+                        }
+                    }
+                }
                 Rectangle {
                     x: parent.width - 36px; y: (parent.height - 24px)/2; width: 24px; height: 24px;
                     border-radius: 9999px; background: Theme.bg-surface-hover;
                     Text { text: "×"; color: Theme.text-secondary; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { clicked => { load-error = ""; } mouse-cursor: pointer; }
+                    TouchArea { clicked => { load-error = ""; load-error-needs-setup = false; } mouse-cursor: pointer; }
                 }
             }
         }
@@ -1373,6 +1422,7 @@ export component AppWindow inherits Window {
             rename-game-prompt(t) => { root.rename-game-prompt(t); }
             open-rom-folder => { root.open-rom-folder(); }
             remove-from-library => { root.remove-from-library(); }
+            open-bios-settings => { root.settings-show-cores = !root.cores-complete; root.open-settings-at(4); }
             toggle-mute => { root.toggle-mute(); }
             step-volume(d) => { root.step-volume(d); }
             cycle-speed => { root.cycle-speed(); }

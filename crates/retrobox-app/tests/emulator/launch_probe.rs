@@ -42,3 +42,35 @@ fn probe_user_launches() {
     probe("gba", "/Volumes/bit2t/oldgame/gba/精灵宝可梦+绿宝石.gba");
     probe("nds", "/Volumes/bit2t/oldgame/nds/Z 炸弹人1(日)(ARPG).nds");
 }
+
+#[test]
+#[ignore = "inspects real renderer option definitions registered by HW-capable cores"]
+fn probe_hw_core_renderer_options() {
+    if let Some(dir) = std::env::var_os("RETROBOX_BIOS_DIR") {
+        libretro::set_system_directory(dir).unwrap();
+    }
+    for platform in ["gc", "ps2", "psp", "3ds", "n64", "nds", "dreamcast", "flash"] {
+        let profile = profile_for(platform).unwrap();
+        let Some(core_path) = resolve_core_path(profile) else {
+            println!("=== {platform}: core missing ===");
+            continue;
+        };
+        let _core = unsafe { LibretroCore::load(&core_path, profile) }
+            .unwrap_or_else(|e| panic!("{platform}: load failed: {e}"));
+        println!("=== {platform} ({}) ===", _core.identity);
+        for entry in libretro::core_option_entries() {
+            let k = entry.key.as_str();
+            if k.contains("renderer")
+                || k.contains("backend")
+                || k.contains("graphics_api")
+                || k.contains("rdp-plugin")
+                || k.contains("rsp-plugin")
+            {
+                println!(
+                    "  {k}: default={:?} current={:?} values={:?}",
+                    entry.default_value, entry.current_value, entry.values
+                );
+            }
+        }
+    }
+}

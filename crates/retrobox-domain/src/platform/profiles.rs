@@ -30,7 +30,7 @@ pub struct PlatformProfile {
     pub expected_fps: (f64, f64),
     /// 运行前必须就绪 BIOS/固件（NDS 需要，其余核心可 HLE 启动）
     pub needs_bios: bool,
-    /// 支持触摸输入（NDS 下屏）
+    /// 支持屏幕指针 / 触控与鼠标直接点击（NDS / 3DS / Flash / J2ME）
     pub touch: bool,
     /// 卸载会崩溃的核心（melonDS）：退出游戏时驻留内存而不是 unload
     pub parked_unload: bool,
@@ -198,7 +198,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         fallback_sample_rate: 44100.0,
         expected_fps: (25.0, 62.0),
         needs_bios: false,
-        touch: false,
+        touch: true,
         parked_unload: false,
         validator: valid_weak_rom,
     },
@@ -403,7 +403,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         fallback_sample_rate: 44100.0,
         expected_fps: (12.0, 62.0),
         needs_bios: false,
-        touch: false,
+        touch: true,
         parked_unload: false,
         validator: valid_swf_rom,
     },
@@ -417,7 +417,7 @@ pub const PROFILES: &[PlatformProfile] = &[
         fallback_sample_rate: 44100.0,
         expected_fps: (25.0, 62.0),
         needs_bios: false,
-        touch: false,
+        touch: true,
         parked_unload: false,
         validator: valid_jar_rom,
     },

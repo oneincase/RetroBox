@@ -12,8 +12,96 @@ use crate::vulkan_context::{
     RetroHwRenderInterfaceVulkan, RETRO_HW_RENDER_INTERFACE_VULKAN,
     RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION,
 };
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+
+static LIVE_FRONTEND_HANDLE: AtomicUsize = AtomicUsize::new(0);
+
+#[inline]
+fn handle_is_live(handle: *mut std::ffi::c_void) -> bool {
+    !handle.is_null() && LIVE_FRONTEND_HANDLE.load(Ordering::Acquire) == handle as usize
+}
+
+pub(super) fn clear_live_frontend_handle(handle: usize) {
+    let _ = LIVE_FRONTEND_HANDLE.compare_exchange(
+        handle,
+        0,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
+}
+
+#[cfg(test)]
+pub(super) fn set_live_frontend_handle_for_test(handle: usize) {
+    LIVE_FRONTEND_HANDLE.store(handle, Ordering::Release);
+}
+
+pub(super) unsafe extern "C" fn frontend_set_image_cb(
+    handle: *mut std::ffi::c_void,
+    image: *const crate::vulkan_context::RetroVulkanImage,
+    num_semaphores: u32,
+    semaphores: *const ash::vk::Semaphore,
+    src_queue_family: u32,
+) {
+    if handle_is_live(handle) {
+        set_image_cb(handle, image, num_semaphores, semaphores, src_queue_family);
+    }
+}
+
+pub(super) unsafe extern "C" fn frontend_get_sync_index_cb(handle: *mut std::ffi::c_void) -> u32 {
+    if handle_is_live(handle) {
+        get_sync_index_cb(handle)
+    } else {
+        0
+    }
+}
+
+pub(super) unsafe extern "C" fn frontend_get_sync_index_mask_cb(
+    handle: *mut std::ffi::c_void,
+) -> u32 {
+    if handle_is_live(handle) {
+        get_sync_index_mask_cb(handle)
+    } else {
+        0
+    }
+}
+
+pub(super) unsafe extern "C" fn frontend_set_command_buffers_cb(
+    handle: *mut std::ffi::c_void,
+    num_cmd: u32,
+    cmd: *const ash::vk::CommandBuffer,
+) {
+    if handle_is_live(handle) {
+        set_command_buffers_cb(handle, num_cmd, cmd);
+    }
+}
+
+pub(super) unsafe extern "C" fn frontend_wait_sync_index_cb(handle: *mut std::ffi::c_void) {
+    if handle_is_live(handle) {
+        wait_sync_index_cb(handle);
+    }
+}
+
+pub(super) unsafe extern "C" fn frontend_lock_queue_cb(handle: *mut std::ffi::c_void) {
+    if handle_is_live(handle) {
+        lock_queue_cb(handle);
+    }
+}
+
+pub(super) unsafe extern "C" fn frontend_unlock_queue_cb(handle: *mut std::ffi::c_void) {
+    if handle_is_live(handle) {
+        unlock_queue_cb(handle);
+    }
+}
+
+pub(super) unsafe extern "C" fn frontend_set_signal_semaphore_cb(
+    handle: *mut std::ffi::c_void,
+    semaphore: ash::vk::Semaphore,
+) {
+    if handle_is_live(handle) {
+        set_signal_semaphore_cb(handle, semaphore);
+    }
+}
 
 /// interface 和回调状态分别保持地址稳定，核心停止使用接口后才能卸载。
 pub struct VulkanFrontend {
@@ -103,21 +191,23 @@ pub(super) fn build_frontend(dev: VulkanDevice, sync_mask: u32) -> Box<VulkanFro
             get_instance_proc_addr: None,
             queue: ash::vk::Queue::null(),
             queue_index: 0,
-            set_image: Some(set_image_cb),
-            get_sync_index: Some(get_sync_index_cb),
-            get_sync_index_mask: Some(get_sync_index_mask_cb),
-            set_command_buffers: Some(set_command_buffers_cb),
-            wait_sync_index: Some(wait_sync_index_cb),
-            lock_queue: Some(lock_queue_cb),
-            unlock_queue: Some(unlock_queue_cb),
-            set_signal_semaphore: Some(set_signal_semaphore_cb),
+            set_image: Some(frontend_set_image_cb),
+            get_sync_index: Some(frontend_get_sync_index_cb),
+            get_sync_index_mask: Some(frontend_get_sync_index_mask_cb),
+            set_command_buffers: Some(frontend_set_command_buffers_cb),
+            wait_sync_index: Some(frontend_wait_sync_index_cb),
+            lock_queue: Some(frontend_lock_queue_cb),
+            unlock_queue: Some(frontend_unlock_queue_cb),
+            set_signal_semaphore: Some(frontend_set_signal_semaphore_cb),
         },
         callbacks: Box::new(Callbacks::new(sync_mask)),
         negotiation_surface: ash::vk::SurfaceKHR::null(),
         reader: std::cell::RefCell::new(crate::vulkan_frame::FrameReader::new(0)),
         reader_ready: std::cell::Cell::new(false),
     });
-    frontend.interface.handle = std::ptr::from_ref(&*frontend.callbacks).cast_mut().cast();
+    let handle = std::ptr::from_ref(&*frontend.callbacks).cast_mut().cast();
+    LIVE_FRONTEND_HANDLE.store(handle as usize, Ordering::Release);
+    frontend.interface.handle = handle;
     frontend.interface.instance = frontend.dev.instance.handle();
     frontend.interface.gpu = frontend.dev.physical_device;
     frontend.interface.device = frontend.dev.device.handle();
@@ -494,6 +584,7 @@ impl Drop for VulkanFrontend {
     fn drop(&mut self) {
         // 核心卸载并停止回调后才进入 Drop，等最后一次提交结束再释放资源。
         let _queue = self.callbacks.queue.readback();
+        clear_live_frontend_handle(self.interface.handle as usize);
         unsafe {
             let _ = self.dev.device.device_wait_idle();
         }

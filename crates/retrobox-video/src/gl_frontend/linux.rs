@@ -141,10 +141,11 @@ pub(super) struct ContextStorage {
     ctx: EglContext,
 }
 
-pub(super) fn create_context(
+fn create_context_with_options(
     core_profile: bool,
     version_major: u32,
     version_minor: u32,
+    allow_es_and_legacy_fallback: bool,
 ) -> Result<ContextStorage, String> {
     let egl = load_egl()?;
     unsafe {
@@ -179,9 +180,9 @@ pub(super) fn create_context(
 
         let mut is_es = false;
         if (egl.bind_api)(EGL_OPENGL_API) == EGL_FALSE {
-            if (egl.bind_api)(EGL_OPENGL_ES_API) == EGL_FALSE {
+            if !allow_es_and_legacy_fallback || (egl.bind_api)(EGL_OPENGL_ES_API) == EGL_FALSE {
                 let _ = (egl.terminate)(dpy);
-                return Err("eglBindAPI 不支持 OpenGL 或 OpenGL ES".into());
+                return Err("eglBindAPI 不支持 OpenGL（或 OpenGL ES）".into());
             }
             is_es = true;
         }
@@ -258,7 +259,7 @@ pub(super) fn create_context(
                 EGL_NONE,
             ];
             let c = (egl.create_context)(dpy, config, std::ptr::null_mut(), attribs.as_ptr());
-            if c.is_null() {
+            if c.is_null() && allow_es_and_legacy_fallback {
                 let simple = [EGL_NONE];
                 (egl.create_context)(dpy, config, std::ptr::null_mut(), simple.as_ptr())
             } else {
@@ -275,6 +276,56 @@ pub(super) fn create_context(
 
         let _ = gl_lib_handles();
         Ok(ContextStorage { dpy, surface, ctx })
+    }
+}
+
+pub(super) fn create_context(
+    core_profile: bool,
+    version_major: u32,
+    version_minor: u32,
+) -> Result<ContextStorage, String> {
+    let allow_fallback = !core_profile && version_major < 3;
+    create_context_with_options(core_profile, version_major, version_minor, allow_fallback)
+}
+
+pub(super) fn probe_modern_egl_context(
+    core_profile: bool,
+    min_major: u32,
+    min_minor: u32,
+) -> bool {
+    const GL_MAJOR_VERSION: u32 = 0x821B;
+    const GL_MINOR_VERSION: u32 = 0x821C;
+    type GlGetIntegervFn = unsafe extern "system" fn(u32, *mut i32);
+
+    let Ok(storage) = create_context_with_options(core_profile, min_major, min_minor, false) else {
+        return false;
+    };
+    let previous = capture_current();
+    make_current(&storage);
+    let get_int_ptr = raw_proc_address(c"glGetIntegerv".as_ptr());
+    let ok = if get_int_ptr.is_null() {
+        false
+    } else {
+        let get_int: GlGetIntegervFn = unsafe { std::mem::transmute(get_int_ptr) };
+        let (mut major, mut minor) = (0i32, 0i32);
+        unsafe {
+            get_int(GL_MAJOR_VERSION, &mut major);
+            get_int(GL_MINOR_VERSION, &mut minor);
+        }
+        (major.max(0) as u32, minor.max(0) as u32) >= (min_major, min_minor)
+    };
+    teardown_context(storage, previous);
+    ok
+}
+
+pub(super) fn probe_compat_egl_context() -> bool {
+    let previous = capture_current();
+    match create_context_with_options(false, 2, 1, true) {
+        Ok(storage) => {
+            teardown_context(storage, previous);
+            true
+        }
+        Err(_) => false,
     }
 }
 

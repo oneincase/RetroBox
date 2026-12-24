@@ -15,8 +15,8 @@ mod readback;
 
 pub use device::{create_device, is_software_adapter, is_software_device_summary, VulkanDevice};
 pub use instance::{
-    log_probe, probe, startup_probe, vulkan_hardware_usable, vulkan_usable, DeviceInfo,
-    FrontendError, Probe,
+    log_probe, probe, startup_probe, vulkan_compute_usable, vulkan_hardware_usable, vulkan_usable,
+    DeviceInfo, FrontendError, Probe,
 };
 pub use negotiation::new_with_negotiation;
 pub use queue_lock::QueueStats;
@@ -146,11 +146,22 @@ mod tests {
             ],
         };
         assert!(p_hw.has_hardware_device());
+        assert!(p_hw.has_compute_hardware_device());
+        let p_no_compute = Probe {
+            devices: vec![DeviceInfo {
+                supports_compute: false,
+                ..p_hw.devices[1].clone()
+            }],
+            ..p_hw.clone()
+        };
+        assert!(p_no_compute.has_hardware_device());
+        assert!(!p_no_compute.has_compute_hardware_device());
         let p_sw_only = Probe {
             devices: vec![p_hw.devices[0].clone()],
             ..p_hw.clone()
         };
         assert!(!p_sw_only.has_hardware_device());
+        assert!(!p_sw_only.has_compute_hardware_device());
     }
 
     #[test]
@@ -226,6 +237,41 @@ mod tests {
     fn fmt_version_formats_major_minor_patch() {
         let v = ash::vk::make_api_version(0, 1, 3, 280);
         assert_eq!(fmt_version(v), "1.3.280");
+    }
+
+    #[test]
+    fn stale_frontend_callbacks_no_op_after_handle_cleared() {
+        let _guard = crate::vulkan_platform::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let callbacks = Box::new(queue_lock::Callbacks::new(0b101));
+        let handle = std::ptr::from_ref(&*callbacks).cast_mut().cast();
+
+        readback::set_live_frontend_handle_for_test(handle as usize);
+        unsafe {
+            assert_eq!(readback::frontend_get_sync_index_mask_cb(handle), 0b101);
+            assert_eq!(readback::frontend_get_sync_index_cb(handle), 0);
+            readback::frontend_lock_queue_cb(handle);
+            readback::frontend_unlock_queue_cb(handle);
+        }
+
+        // 模拟前端 Drop 撤销句柄后，即使 C++ 静态析构再次回调也不得解引用已释放内存。
+        readback::clear_live_frontend_handle(handle as usize);
+        drop(callbacks);
+        unsafe {
+            readback::frontend_lock_queue_cb(handle);
+            readback::frontend_unlock_queue_cb(handle);
+            readback::frontend_set_image_cb(handle, std::ptr::null(), 0, std::ptr::null(), 0);
+            assert_eq!(readback::frontend_get_sync_index_mask_cb(handle), 0);
+            assert_eq!(readback::frontend_get_sync_index_cb(handle), 0);
+
+            readback::frontend_lock_queue_cb(std::ptr::null_mut());
+            readback::frontend_unlock_queue_cb(std::ptr::null_mut());
+            assert_eq!(
+                readback::frontend_get_sync_index_mask_cb(std::ptr::null_mut()),
+                0
+            );
+        }
     }
 }
 

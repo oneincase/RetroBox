@@ -12,6 +12,7 @@ export struct LibraryGame {
     has-auto: bool,
     save-count: int,       // 真实探测的本机即时存档数（槽位 1-3 + 自动存档）
     bios-missing: bool,    // 该平台必需 BIOS/固件尚未就绪
+    core-missing: bool,    // 该平台 Libretro 核心动态库尚未就绪
 }
 
 export struct LibraryGameRow {
@@ -22,12 +23,24 @@ export struct LibraryGameRow {
 export struct PlatformChip {
     id: string,
     label: string,
+    bios-missing: bool,
+    core-missing: bool,
 }
 
 export struct PlatformCard {
     id: string,
     label: string,
     count: int,
+    bios-missing: bool,
+    core-missing: bool,
+}
+
+export struct CoreFileInfo {
+    platform: string,
+    display-name: string,
+    filename: string,
+    env-var: string,
+    ok: bool,
 }
 
 export struct BiosFileInfo {

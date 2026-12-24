@@ -27,6 +27,7 @@ export component HomePage inherits Rectangle {
 
     callback launch-game(string);
     callback open-detail(LibraryGame);
+    callback open-bios-settings();
     callback toggle-favorite(string);
     callback scan-library();
     callback choose-rom();
@@ -68,7 +69,7 @@ export component HomePage inherits Rectangle {
                 height: root.track - (self.expanded ? 14px : 28px);
                 animate x, width, height { duration: Theme.anim-fast; easing: ease-out; }
                 title: game.title; platform: game.platform; art-color: game.art-color;
-                cover: game.cover; favorite: game.favorite; bios-missing: game.bios-missing;
+                cover: game.cover; favorite: game.favorite; bios-missing: game.bios-missing; core-missing: game.core-missing; is-english: root.is-english;
                 recent: true; expanded: i == selected-recent;
                 focused: self.expanded && ui-zone == 1 && !drawer-open;
                 clicked => {
@@ -89,12 +90,35 @@ export component HomePage inherits Rectangle {
             text: root.hero.platform
                 + (root.hero.last-played-at > 0 ? "  ·  " + UiText.tx(is-english, "Last played ", "上次游玩 ") + UiText.relative-time(is-english, now-unix, root.hero.last-played-at) : "")
                 + (root.hero.save-count > 0 ? "  ·  " + root.hero.save-count + UiText.tx(is-english, " saves", " 个即时存档") : "")
+                + (root.hero.core-missing ? "  ·  " + UiText.tx(is-english, "Core missing", "缺少核心") : "")
                 + (root.hero.bios-missing ? "  ·  " + UiText.tx(is-english, "BIOS required", "缺少必需 BIOS") : "");
         }
-        Text {
+        if !(root.hero.core-missing || root.hero.bios-missing) : Text {
             x: gutter; y: parent.height * 0.595; color: Theme.text-secondary; font-size: 14px;
             text: root.hero.has-auto ? UiText.tx(is-english, "Auto save available", "可从自动存档继续")
                 : root.hero.last-played-at == 0 ? UiText.tx(is-english, "Not played yet", "尚未游玩") : "";
+        }
+        if root.hero.core-missing || root.hero.bios-missing : Rectangle {
+            x: gutter; y: parent.height * 0.592; width: hero-warn-txt.preferred-width + 22px; height: 24px;
+            border-radius: 7px;
+            background: hero-warn-ta.has-hover
+                ? (root.hero.core-missing ? #991B1B : #92400E)
+                : (root.hero.core-missing ? #7F1D1DE8 : #451A03E8);
+            border-width: 1px;
+            border-color: root.hero.core-missing ? #F87171 : Theme.status-warn;
+            hero-warn-txt := Text {
+                color: root.hero.core-missing ? #FECACA : #FDE68A;
+                font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center;
+                text: root.hero.core-missing && root.hero.bios-missing
+                    ? UiText.tx(is-english, "Core & BIOS missing · Open Settings →", "缺少核心与必需 BIOS · 点击前往设置 →")
+                    : (root.hero.core-missing
+                        ? UiText.tx(is-english, "Core missing (cannot launch) · Open Settings →", "缺少运行核心（暂无法启动）· 点击前往设置 →")
+                        : UiText.tx(is-english, "Required BIOS missing · Configure in Settings →", "缺少必需 BIOS · 点击前往设置 →"));
+            }
+            hero-warn-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-bios-settings(); }
+            }
         }
         HorizontalLayout {
             x: gutter; y: parent.height * 0.655; width: 420px; height: 46px; spacing: 14px; alignment: start;
@@ -162,7 +186,7 @@ export component HomePage inherits Rectangle {
         for card[i] in root.platform-cards : Rectangle {
             x: gutter + i * root.sys-step; y: 3px; width: root.sys-step - 20px; height: parent.height - 6px;
             border-radius: 13px; border-width: ui-zone == 3 && ui-index == i ? 2px : 1px;
-            border-color: ui-zone == 3 && ui-index == i ? Theme.focus-ring : #FFFFFF32;
+            border-color: ui-zone == 3 && ui-index == i ? Theme.focus-ring : (card.core-missing ? #F8717188 : (card.bios-missing ? #F59E0B88 : #FFFFFF32));
             background: plat-ta.has-hover
                 ? @linear-gradient(135deg, #62789A70, #97B0C860)
                 : @linear-gradient(135deg, #53668355, #879FB445 78%, #596C8055);
@@ -170,8 +194,26 @@ export component HomePage inherits Rectangle {
                 x: 16px; y: (parent.height - self.height) / 2; width: 38px; height: 38px;
                 ink: Theme.text-primary; name: card.label;
             }
-            Text { x: 66px; y: (parent.height - 42px) / 2; width: parent.width - 74px; overflow: elide; text: card.label; color: Theme.text-primary; font-size: 17px; font-weight: 700; }
+            Text {
+                x: 66px; y: (parent.height - 42px) / 2;
+                width: (card.core-missing || card.bios-missing) ? parent.width - 146px : parent.width - 74px;
+                overflow: elide; text: card.label; color: Theme.text-primary; font-size: 17px; font-weight: 700;
+            }
             Text { x: 66px; y: (parent.height - 42px) / 2 + 24px; width: parent.width - 74px; overflow: elide; text: card.count + UiText.tx(is-english, " games", " 款"); color: Theme.text-secondary; font-size: 13px; }
+            if card.core-missing || card.bios-missing : Rectangle {
+                x: parent.width - self.width - 8px; y: 8px; height: 20px; width: card-warn-lbl.preferred-width + 12px;
+                border-radius: 6px;
+                background: card.core-missing ? #7F1D1DEC : #451A03EB;
+                border-width: 1px;
+                border-color: card.core-missing ? #F87171 : Theme.status-warn;
+                card-warn-lbl := Text {
+                    text: card.core-missing && card.bios-missing
+                        ? UiText.tx(is-english, "Core/BIOS", "缺核心/BIOS")
+                        : (card.core-missing ? UiText.tx(is-english, "No Core", "缺核心") : UiText.tx(is-english, "No BIOS", "缺 BIOS"));
+                    color: card.core-missing ? #FECACA : Theme.status-warn;
+                    font-size: 10px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
             plat-ta := TouchArea { clicked => { open-platform(card.id); } mouse-cursor: pointer; }
         }
     }

@@ -35,6 +35,7 @@ export component LibraryPage inherits Rectangle {
     callback sort-library();
     callback launch-game(string);
     callback open-detail(LibraryGame);
+    callback open-bios-settings();
     callback toggle-favorite(string);
     callback browse-library();
     callback clear-filter();
@@ -85,6 +86,8 @@ export component LibraryPage inherits Rectangle {
                 y: 3px; width: strip-shell.chip-width; height: strip-shell.pill-height;
                 label: chip.label; filter: true;
                 active: library-platform == chip.id; focused: ui-zone == 1 && ui-index == i + 1;
+                warn: chip.core-missing || chip.bios-missing;
+                warn-color: chip.core-missing ? #F87171 : Theme.status-warn;
                 clicked => { set-library-platform(chip.id); }
             }
         }
@@ -117,6 +120,30 @@ export component LibraryPage inherits Rectangle {
         sort-ta := TouchArea { clicked => { sort-library(); } mouse-cursor: pointer; }
     }
 
+    if current-page == "library" && library-platform != "all" && library-games.length > 0 && (library-games[0].core-missing || library-games[0].bios-missing) : Rectangle {
+        x: gutter; y: show-search ? 102px : 52px; width: parent.width - 2 * gutter; height: show-search ? 18px : 22px;
+        border-radius: 7px;
+        background: plat-warn-ta.has-hover
+            ? (library-games[0].core-missing ? #7F1D1DEF : #78350FEF)
+            : (library-games[0].core-missing ? #5C1414D8 : #451A03D8);
+        border-width: 1px;
+        border-color: library-games[0].core-missing ? #F87171 : Theme.status-warn;
+        Text {
+            x: 10px; width: parent.width - 20px; height: parent.height; overflow: elide;
+            color: library-games[0].core-missing ? #FECACA : #FDE68A;
+            font-size: 12px; font-weight: 700; vertical-alignment: center;
+            text: library-games[0].core-missing && library-games[0].bios-missing
+                ? library-games[0].platform + UiText.tx(is-english, ": Core & required BIOS missing · Click to configure in Settings →", " 缺少核心与必需 BIOS · 点击前往设置 →")
+                : (library-games[0].core-missing
+                    ? library-games[0].platform + UiText.tx(is-english, ": Core library missing · Click to view setup path in Settings →", " 缺少运行核心 · 点击前往「设置 → 核心与 BIOS」查看 →")
+                    : library-games[0].platform + UiText.tx(is-english, ": Required BIOS missing · Click to configure in Settings →", " 缺少必需 BIOS · 点击前往设置配置 →"));
+        }
+        plat-warn-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open-bios-settings(); }
+        }
+    }
+
     Flickable {
         y: filter-h; width: parent.width; height: parent.height - self.y;
         content-height: grid-total-rows * root.grid-step;
@@ -127,7 +154,7 @@ export component LibraryPage inherits Rectangle {
             for game[i] in row.games : GameCard {
                 x: gutter + i * cell-w; y: 9px; width: cell-w - 20px; height: grid-step - 20px;
                 title: game.title; platform: game.platform; art-color: game.art-color;
-                cover: game.cover; favorite: game.favorite; bios-missing: game.bios-missing;
+                cover: game.cover; favorite: game.favorite; bios-missing: game.bios-missing; core-missing: game.core-missing; is-english: root.is-english;
                 focused: ui-zone == 2 && ui-index == row.row-index * root.grid-cols + i;
                 clicked => { grid-index = row.row-index * root.grid-cols + i; root.launch-game(game.game-id); }
                 details => { grid-index = row.row-index * root.grid-cols + i; ui-zone = 2; ui-index = grid-index; open-detail(game); }

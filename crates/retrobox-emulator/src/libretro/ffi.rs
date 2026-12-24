@@ -11,7 +11,16 @@ pub(super) const PIXEL_XRGB8888: u32 = 1;
 pub(super) const PIXEL_RGB565: u32 = 2;
 pub(super) const ENV_GET_VARIABLE: u32 = 15;
 pub(super) const ENV_SET_VARIABLES: u32 = 16;
+pub(super) const DEVICE_MOUSE: u32 = 2;
 pub(super) const DEVICE_POINTER: u32 = 6;
+
+/// 标准化屏幕指针/触控输入（坐标以显示画面的 `[-32767, 32767]` 表示）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PointerInput {
+    pub x: i16,
+    pub y: i16,
+    pub pressed: bool,
+}
 pub(super) const DEVICE_ANALOG: u32 = 5;
 pub(super) const DEVICE_ID_JOYPAD_MASK: u32 = 256;
 pub(super) const DEVICE_JOYPAD: u32 = 1;

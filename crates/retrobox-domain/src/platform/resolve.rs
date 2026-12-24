@@ -25,6 +25,26 @@ fn strip_windows_verbatim_str(raw: &str) -> String {
     }
 }
 
+/// 不同桌面操作系统放置核心动态库的推荐目录提示（供缺少核心报错与设置页展示）。
+pub fn core_dir_hint_for_os(target_os: &str) -> &'static str {
+    match target_os {
+        "windows" => r"cores\",
+        "macos" => "RetroBox.app/Contents/Resources/",
+        "linux" => "lib/retrobox/cores/",
+        _ => "cores/",
+    }
+}
+
+/// 生成统一的可读缺少核心错误文案，包含核心文件名、放置目录提示与覆盖环境变量。
+pub fn missing_core_message(profile: &PlatformProfile, target_os: &str) -> String {
+    let filename = core_filename_for_os(profile.default_core_stem, target_os);
+    let hint = core_dir_hint_for_os(target_os);
+    format!(
+        "缺少 {} 核心（{}），请放入 {} 或设置 {} / Missing {} core ({})",
+        profile.display_name, filename, hint, profile.core_env_var, profile.display_name, filename
+    )
+}
+
 /// 可测试的跨平台核心路径解析顺序：
 /// 1. 环境变量 `RETROBOX_<P>_CORE`（非空）
 /// 2. 打包目录（按平台惯例布局依次探测）：
@@ -104,6 +124,13 @@ mod tests {
         assert_eq!(core_filename_for_os("fceumm_libretro", "windows"), "fceumm_libretro.dll");
         assert_eq!(core_filename_for_os("fceumm_libretro", "linux"), "fceumm_libretro.so");
         assert_eq!(core_filename_for_os("fceumm_libretro", "macos"), "fceumm_libretro.dylib");
+
+        let nes = profile_for("nes").unwrap();
+        let win_msg = missing_core_message(nes, "windows");
+        assert!(win_msg.contains("NES"));
+        assert!(win_msg.contains("fceumm_libretro.dll"));
+        assert!(win_msg.contains(r"cores\"));
+        assert!(win_msg.contains("RETROBOX_NES_CORE"));
     }
 
     #[test]

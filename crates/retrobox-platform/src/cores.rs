@@ -40,6 +40,71 @@ pub fn resolve_core_path(profile: &PlatformProfile) -> Option<PathBuf> {
     resolve_core_path_in(profile, &dev_core_dir())
 }
 
+pub use retrobox_domain::platform::{core_dir_hint_for_os, missing_core_message};
+
+/// 单个平台的核心就绪检查结果（供 UI 展示与设置页核心列表消费）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreFileReport {
+    pub platform: &'static str,
+    pub display_name: &'static str,
+    pub filename: String,
+    pub env_var: &'static str,
+    pub path: Option<PathBuf>,
+    pub available: bool,
+}
+
+/// 巡检全部平台的核心动态库是否就绪（只做轻量 env/stat 检查）。
+pub fn inspect_cores() -> Vec<CoreFileReport> {
+    retrobox_domain::platform::PROFILES
+        .iter()
+        .map(|profile| {
+            let path = resolve_core_path(profile);
+            let available = path.is_some();
+            CoreFileReport {
+                platform: profile.id,
+                display_name: profile.display_name,
+                filename: profile.default_core_filename(),
+                env_var: profile.core_env_var,
+                path,
+                available,
+            }
+        })
+        .collect()
+}
+
+/// 提取缺少核心动态库的平台 ID 集合（小写 ID，如 `"nes"`）。
+pub fn missing_core_platforms(cores: &[CoreFileReport]) -> std::collections::HashSet<String> {
+    cores
+        .iter()
+        .filter(|core| !core.available)
+        .map(|core| core.platform.to_owned())
+        .collect()
+}
+
+/// 返回本机放置第三方核心的本地目录，供设置页「打开核心目录」使用。
+pub fn preferred_core_dir() -> PathBuf {
+    let target_os = std::env::consts::OS;
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let packaged = match target_os {
+                "macos" => exe_dir
+                    .parent()
+                    .filter(|p| p.file_name().is_some_and(|n| n == "Contents"))
+                    .map(|p| p.join("Resources")),
+                "linux" => exe_dir
+                    .parent()
+                    .map(|p| p.join("lib/retrobox/cores"))
+                    .filter(|p| p.exists()),
+                _ => Some(exe_dir.join("cores")),
+            };
+            if let Some(dir) = packaged {
+                return dir;
+            }
+        }
+    }
+    dev_core_dir()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

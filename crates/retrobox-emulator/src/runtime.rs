@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use crate::libretro::{LibretroCore, PixelFormat, VideoFrame};
+use crate::libretro::{LibretroCore, PixelFormat, PointerInput, VideoFrame};
 use retrobox_domain::platform as platforms;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use gilrs::{Button, EventType, Gilrs};
@@ -320,8 +320,8 @@ pub struct InputPoller {
     keyboard: u16,
     virtual_buttons: u16,
     pending: u16,
-    stylus: Option<(i16, i16)>,
-    tap: Option<(i16, i16)>,
+    stylus: Option<PointerInput>,
+    tap: Option<PointerInput>,
     /// 界面导航：按住的手柄动作 → 上次触发时间（连发节流 180ms）
     ui_repeat: std::collections::HashMap<&'static str, std::time::Instant>,
     pause_requested: bool,
@@ -524,17 +524,19 @@ impl InputPoller {
         self.tap = None;
     }
     pub fn touch(&mut self, x: f32, y: f32, down: bool) {
-        // Slint reports lower-screen fractions, melonDS expects full-frame coordinates.
-        self.stylus = if down && (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y) {
-            Some((
-                (x * 65536.0 - 32768.0).max(-32767.0) as i16,
-                (y * 32768.0) as i16,
-            ))
-        } else {
-            None
-        };
+        // Slint 传递显示帧全区域归一化坐标 [0.0, 1.0]，统一映射为 libretro [-32767, 32767]。
+        // 越界坐标（例如 (-1, -1) 或离开区域）表示指针已离开，清空状态。
+        let in_bounds = (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y);
+        let next = in_bounds.then(|| PointerInput {
+            x: (x * 65534.0 - 32767.0).round().clamp(-32767.0, 32767.0) as i16,
+            y: (y * 65534.0 - 32767.0).round().clamp(-32767.0, 32767.0) as i16,
+            pressed: down,
+        });
+        self.stylus = next;
         if down {
-            self.tap = self.stylus;
+            if let Some(pt) = next {
+                self.tap = Some(pt);
+            }
         }
     }
     /// Feed the desktop keyboard into the same libretro joypad bitset as a
@@ -842,7 +844,7 @@ impl Runtime {
         unsafe { guard.restore_sram(data) }
     }
 
-    pub fn next_input(&mut self) -> (u16, Option<(i16, i16)>) {
+    pub fn next_input(&mut self) -> (u16, Option<PointerInput>) {
         (self.input.poll(), self.input.tap.take().or(self.input.stylus))
     }
 
@@ -1016,6 +1018,7 @@ impl Runtime {
     }
 
     pub fn unload_game(&mut self) {
+        self.input.clear_desktop();
         self.identity_cache = None;
         self.nominal_fps_cache = None;
         self.supports_save_state_cache = false;
@@ -1614,11 +1617,34 @@ mod desktop_tests {
         assert_eq!(input.poll(), 1 << 8);
         assert_eq!(input.poll(), 0);
         input.touch(0.5, 0.5, true);
-        input.touch(0.0, 0.0, false);
-        assert_eq!(input.tap.take(), Some((0, 16384)));
+        input.touch(0.5, 0.5, false);
+        assert_eq!(
+            input.tap.take(),
+            Some(PointerInput {
+                x: 0,
+                y: 0,
+                pressed: true
+            })
+        );
+        assert_eq!(
+            input.stylus,
+            Some(PointerInput {
+                x: 0,
+                y: 0,
+                pressed: false
+            })
+        );
+        input.touch(0.0, 0.75, true);
+        assert_eq!(
+            input.stylus,
+            Some(PointerInput {
+                x: -32767,
+                y: 16384,
+                pressed: true
+            })
+        );
+        input.touch(-1.0, -1.0, false);
         assert_eq!(input.stylus, None);
-        input.touch(0.0, 0.0, true);
-        assert_eq!(input.stylus, Some((-32767, 0)));
         input.touch(1.1, 0.5, true);
         assert_eq!(input.stylus, None);
         input.set_keyboard_key("up", true);

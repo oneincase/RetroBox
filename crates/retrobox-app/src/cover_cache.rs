@@ -19,6 +19,7 @@ pub(crate) struct GameRowData {
     pub(crate) save_count: i32,
     pub(crate) has_auto: bool,
     pub(crate) bios_missing: bool,
+    pub(crate) core_missing: bool,
 }
 
 /// 封面解码缓存上限：按路径复用已解码缓冲（与 UI 模型共享同一份像素），超出后 FIFO 淘汰。

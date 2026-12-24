@@ -156,7 +156,7 @@ pub fn load_platform_core(profile: &PlatformProfile) -> Result<LibretroCore, Str
         );
     }
     let path = resolve_core_path(profile)
-        .ok_or_else(|| format!("core library not found: {}", profile.default_core_filename()))?;
+        .ok_or_else(|| retrobox_platform::cores::missing_core_message(profile, env::consts::OS))?;
     unsafe { LibretroCore::load(path, profile) }
 }
 

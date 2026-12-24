@@ -348,6 +348,32 @@ fn process_cpu_seconds() -> f64 {
     }
 }
 
+fn apply_core_report(
+    ui: &AppWindow,
+    cores: &[retrobox_platform::cores::CoreFileReport],
+) {
+    update_core_missing(cores);
+    let ok = cores.iter().filter(|c| c.available).count();
+    let total = cores.len();
+    ui.set_core_ok_count(ok as i32);
+    ui.set_core_total(total as i32);
+    ui.set_cores_complete(ok == total);
+    ui.set_core_dir_hint(
+        retrobox_platform::cores::core_dir_hint_for_os(std::env::consts::OS).into(),
+    );
+    let items: Vec<CoreFileInfo> = cores
+        .iter()
+        .map(|core| CoreFileInfo {
+            platform: core.platform.into(),
+            display_name: core.display_name.into(),
+            filename: core.filename.clone().into(),
+            env_var: core.env_var.into(),
+            ok: core.available,
+        })
+        .collect();
+    ui.set_core_files(ModelRc::new(VecModel::from(items)));
+}
+
 fn apply_bios_report(
     ui: &AppWindow,
     report: &BiosReport,
@@ -437,6 +463,7 @@ fn boot_from_env(
                 boot_rom_path = Some(rom_path);
                 ui.set_current_game_title(display_game_title(boot_rom_path.as_ref().unwrap()).into());
                 ui.set_current_game_platform(profile.display_name.into());
+                ui.set_current_game_touch(profile.touch);
                 ui.set_state_message("".into());
                 ui.set_sync_status("idle".into());
                 ui.set_current_page("playing".into());
@@ -676,6 +703,45 @@ fn bind_navigation_and_settings(
             if let Some(ui) = ui_handle.upgrade() {
                 open_in_file_manager(Path::new(ui.get_bios_path().as_str()));
             }
+        }
+    });
+
+    ui.on_open_cores_folder({
+        move || {
+            let dir = retrobox_platform::cores::preferred_core_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            open_in_file_manager(&dir);
+        }
+    });
+
+    ui.on_refresh_system_readiness({
+        let io = io.clone();
+        let library = Arc::clone(library);
+        let engine = Arc::clone(engine);
+        let prefs = Arc::clone(prefs);
+        let latest_bios = Arc::clone(latest_bios);
+        move || {
+            let bios_dir = latest_bios.lock().unwrap().directory.clone();
+            let library_work = Arc::clone(&library);
+            let library_done = Arc::clone(&library);
+            let engine = Arc::clone(&engine);
+            let prefs = Arc::clone(&prefs);
+            let latest_bios = Arc::clone(&latest_bios);
+            io.run(
+                move || {
+                    let report = BiosReport::inspect(&bios_dir);
+                    let cores = retrobox_platform::cores::inspect_cores();
+                    let owned = owned_platform_set(&library_work);
+                    let mode = prefs.lock().unwrap().bios_filter_mode;
+                    (report, cores, owned, mode)
+                },
+                move |ui, _, (report, cores, owned, mode)| {
+                    *latest_bios.lock().unwrap() = report.clone();
+                    apply_core_report(ui, &cores);
+                    apply_bios_report(ui, &report, mode, &owned);
+                    refresh_library(ui, &library_done, &engine, &ui.get_library_query());
+                },
+            );
         }
     });
 
@@ -3011,9 +3077,14 @@ fn start_main_loop(
                     ui.invoke_toggle_pause();
                 }
             }
-            if let Some(reason) = runtime.borrow().take_worker_lost() {
+            let worker_lost = {
+                let rt = runtime.borrow();
+                rt.take_worker_lost()
+                    .map(|reason| (reason, rt.platform.clone()))
+            };
+            if let Some((reason, platform)) = worker_lost {
                 if ui.get_current_page() == "playing" && !ui.get_busy() {
-                    let display_name = platforms::display_for(&runtime.borrow().platform);
+                    let display_name = platforms::display_for(&platform);
                     eprintln!("{display_name} worker stopped: {reason}");
                     session.leave(&ui, &runtime, false);
                     show_load_error(
@@ -3345,11 +3416,23 @@ pub(crate) fn run(
 
     let (boot_catalog_update, isolated_boot) = boot_from_env(&ui, &runtime, &bios_report);
 
+    let initial_cores = retrobox_platform::cores::inspect_cores();
+    apply_core_report(&ui, &initial_cores);
+    let owned_platforms = owned_platform_set(&library);
+    apply_bios_report(
+        &ui,
+        &bios_report,
+        initial_prefs.bios_filter_mode,
+        &owned_platforms,
+    );
+
     let chips: Vec<PlatformChip> = platforms::PROFILES
         .iter()
         .map(|profile| PlatformChip {
             id: profile.id.into(),
             label: profile.display_name.into(),
+            bios_missing: is_platform_bios_missing(profile.id),
+            core_missing: is_platform_core_missing(profile.id),
         })
         .collect();
     ui.set_platform_chips(ModelRc::new(VecModel::from(chips)));
@@ -3358,13 +3441,6 @@ pub(crate) fn run(
     } else {
         "unpaired".into()
     });
-    let owned_platforms = owned_platform_set(&library);
-    apply_bios_report(
-        &ui,
-        &bios_report,
-        initial_prefs.bios_filter_mode,
-        &owned_platforms,
-    );
     let cover_mode = if env::var("RETROBOX_METADATA_URL").is_ok() {
         "custom".to_owned()
     } else if env::var("RETROBOX_METADATA_AUTO").as_deref() == Ok("off") {
@@ -3392,6 +3468,9 @@ pub(crate) fn run(
         {
             ui.set_current_game_title(entry.title.into());
             ui.set_current_game_platform(platforms::display_for(&entry.platform).into());
+            ui.set_current_game_touch(
+                platforms::profile_for(&entry.platform).is_some_and(|p| p.touch),
+            );
         }
     }
 

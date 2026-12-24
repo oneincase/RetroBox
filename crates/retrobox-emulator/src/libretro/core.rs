@@ -1,23 +1,23 @@
 //! `LibretroCore` 动态库加载器、ROM 装载、硬件渲染上下文启停与帧执行。
 
 use super::callbacks::{
-    audio_sample, audio_sample_batch, callbacks, clear_hw_render, hw_render_callback,
-    hw_render_is_gl, hw_render_negotiation, hw_render_requested, input_poll, input_state,
-    video_refresh, CORE_LOST, DISK_CONTROL, FRAME_TIME_CALLBACK, PIXEL_FORMAT, ROTATION,
-    VULKAN_INTERFACE_READY,
+    apply_pointer_state, audio_sample, audio_sample_batch, callbacks, clear_hw_render,
+    hw_render_callback, hw_render_is_gl, hw_render_negotiation, hw_render_requested, input_poll,
+    input_state, video_refresh, CORE_LOST, DISK_CONTROL, FRAME_TIME_CALLBACK, PIXEL_FORMAT,
+    ROTATION, VULKAN_INTERFACE_READY,
 };
 use super::env::environment;
 use super::ffi::{
     retrobox_run_guarded, ApiVersionFn, AudioChunk, AvInfo, DeinitFn, GameInfo, GetAvInfoFn,
     GetMemoryDataFn, GetMemorySizeFn, GetSystemInfoFn, HwFrame, InitFn, LoadGameFn, PixelFormat,
-    RunFn, SerializeFn, SerializeSizeFn, SetAudioBatchFn, SetAudioFn, SetControllerPortDeviceFn,
-    SetEnvironmentFn, SetInputPollFn, SetInputStateFn, SetVideoFn, SystemAvInfo, SystemInfo,
-    UnloadGameFn, UnserializeFn, VideoFrame, API_VERSION, DEVICE_JOYPAD, PIXEL_XRGB8888,
-    RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_MEMORY_SAVE_RAM,
+    PointerInput, RunFn, SerializeFn, SerializeSizeFn, SetAudioBatchFn, SetAudioFn,
+    SetControllerPortDeviceFn, SetEnvironmentFn, SetInputPollFn, SetInputStateFn, SetVideoFn,
+    SystemAvInfo, SystemInfo, UnloadGameFn, UnserializeFn, VideoFrame, API_VERSION,
+    DEVICE_JOYPAD, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
+    RETRO_MEMORY_SAVE_RAM,
 };
 use super::options::{
-    apply_psp_options, options, seed_core_options, set_psp_backend, CORE_OPTIONS_DIRTY,
-    CURRENT_PROFILE, FORCE_VULKAN_3DS,
+    apply_psp_options, options, seed_core_options, CORE_OPTIONS_DIRTY, CURRENT_PROFILE,
 };
 use libloading::{Library, Symbol};
 use retrobox_domain::platform::{self as platforms, PlatformProfile};
@@ -347,21 +347,7 @@ impl LibretroCore {
         }
         drop(current);
         if self.profile_id == "psp" {
-            let backend = std::env::var("RETROBOX_PSP_BACKEND").unwrap_or_default();
-            let desktop_vulkan = cfg!(any(
-                target_os = "macos",
-                target_os = "windows",
-                all(target_os = "linux", not(target_env = "ohos"))
-            ));
-            let vulkan = match backend.trim() {
-                "vulkan" => true,
-                "" | "auto" if desktop_vulkan => {
-                    retrobox_video::vulkan_frontend::vulkan_hardware_usable()
-                }
-                _ => false,
-            };
             let mut map = options().lock().unwrap();
-            set_psp_backend(&mut map, vulkan);
             apply_psp_options(&mut map, display);
             CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
         }
@@ -412,7 +398,14 @@ impl LibretroCore {
             meta: std::ptr::null(),
         };
         if !(self.load_game)(&game) {
-            if FORCE_VULKAN_3DS.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(reason) = super::render_fit::last_backend_diagnostic() {
+                return Err(reason);
+            }
+            if self.profile_id == "3ds"
+                && super::render_fit::HostOs::current().is_apple()
+                && super::render_fit::REJECT_GL_HW_RENDER
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            {
                 return Err("3DS Vulkan 初始化失败：核心未接受 Vulkan 后端（需要补丁版 citra_libretro，支持 citra_graphics_api 选项）".into());
             }
             return Err("Libretro core rejected the ROM".into());
@@ -444,6 +437,18 @@ impl LibretroCore {
                 sample_rate: info.sample_rate,
             });
         }
+        {
+            let mut st = callbacks().lock().unwrap();
+            st.pointer = None;
+            st.mouse_pos = (0, 0);
+            st.mouse_delta = (0, 0);
+            st.sw_duped = false;
+            st.last_sw_frame = None;
+            st.frame_dims = self
+                .av_info
+                .map(|a| (a.base_width, a.base_height))
+                .unwrap_or((0, 0));
+        }
         if let Some(set_controller_port) = self.set_controller_port {
             set_controller_port(0, DEVICE_JOYPAD);
         }
@@ -469,8 +474,12 @@ impl LibretroCore {
             } else {
                 None
             };
+            // Libretro 规范：context_destroy 必须在 retro_unload_game 之前调用
+            // （PPSSPP 等核心在 unload_game 内部释放核心态后不再容许二次销毁），
+            // 而底层 GL/Vulkan 设备保留到 unload_game 完成后再销毁。
+            self.destroy_hw_context();
             (self.unload_game)();
-            self.stop_hw_render();
+            self.teardown_hw_frontend();
             self.game_loaded = false;
             self.av_info = None;
         }
@@ -537,8 +546,22 @@ impl LibretroCore {
         Ok(())
     }
 
-    /// 卸载 / 失败回退时释放前端持有的硬件渲染对象。
-    pub unsafe fn stop_hw_render(&mut self) {
+    unsafe fn destroy_hw_context(&mut self) {
+        if hw_render_is_gl() {
+            if retrobox_video::gl_frontend::frontend_ready() {
+                let _gl = retrobox_video::gl_frontend::make_current_guard();
+                if let Some(destroy) = hw_render_callback().and_then(|cb| cb.context_destroy) {
+                    destroy();
+                }
+            }
+        } else if *VULKAN_INTERFACE_READY.lock().unwrap() {
+            if let Some(destroy) = hw_render_callback().and_then(|cb| cb.context_destroy) {
+                destroy();
+            }
+        }
+    }
+
+    unsafe fn teardown_hw_frontend(&mut self) {
         if hw_render_is_gl() {
             retrobox_video::gl_frontend::take_frontend_and_teardown();
         } else {
@@ -546,11 +569,20 @@ impl LibretroCore {
             retrobox_video::vulkan_frontend::take_frontend();
         }
         clear_hw_render();
-        callbacks().lock().unwrap().last_hw_rgba = None;
+        let mut st = callbacks().lock().unwrap();
+        st.last_hw_rgba = None;
+        st.last_sw_frame = None;
+        st.sw_duped = false;
     }
 
-    pub fn set_pointer(&self, point: Option<(i16, i16)>) {
-        callbacks().lock().unwrap().pointer = point;
+    /// 卸载 / 失败回退时释放前端持有的硬件渲染对象。
+    pub unsafe fn stop_hw_render(&mut self) {
+        self.destroy_hw_context();
+        self.teardown_hw_frontend();
+    }
+
+    pub fn set_pointer(&self, point: Option<PointerInput>) {
+        apply_pointer_state(point);
     }
 
     pub fn set_input(&self, buttons: u16) {
@@ -560,6 +592,7 @@ impl LibretroCore {
     pub unsafe fn run_frame(&self) -> (Option<VideoFrame>, AudioChunk) {
         let mut state = callbacks().lock().unwrap();
         state.frame = None;
+        state.sw_duped = false;
         state.hw_frame = None;
         state.audio_samples.clear();
         drop(state);
@@ -585,9 +618,11 @@ impl LibretroCore {
             eprintln!(
                 "[core] retro_run threw a C++ exception (Vulkan device lost?) — core marked lost"
             );
+            callbacks().lock().unwrap().mouse_delta = (0, 0);
             return (None, AudioChunk { samples: Vec::new() });
         }
         let mut state = callbacks().lock().unwrap();
+        state.mouse_delta = (0, 0);
         let hw_frame = state.hw_frame.take();
         let audio = AudioChunk {
             samples: std::mem::take(&mut state.audio_samples),
@@ -597,12 +632,19 @@ impl LibretroCore {
             std::thread::sleep(std::time::Duration::from_millis(1));
             return (None, audio);
         }
+        let sw_duped = state.sw_duped;
+        state.sw_duped = false;
         if let Some(frame) = state.frame.take() {
             drop(state);
             if self.profile_id == "psp" && audio.samples.is_empty() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             return (Some(frame), audio);
+        }
+        if sw_duped && hw_frame.is_none() && !hw_render_requested() {
+            if let Some(dup) = state.last_sw_frame.clone() {
+                return (Some(dup), audio);
+            }
         }
         if let Some(hw) = hw_frame {
             if hw.duped {
@@ -742,10 +784,7 @@ impl LibretroCore {
 impl Drop for LibretroCore {
     fn drop(&mut self) {
         unsafe {
-            if self.game_loaded {
-                (self.unload_game)();
-                self.stop_hw_render();
-            }
+            self.unload_rom();
             (self.deinit)();
         }
     }

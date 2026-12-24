@@ -35,6 +35,7 @@ export component DetailPauseOverlay inherits Rectangle {
     callback rename-game-prompt(string);
     callback open-rom-folder();
     callback remove-from-library();
+    callback open-bios-settings();
     callback toggle-mute();
     callback step-volume(int);
     callback cycle-speed();
@@ -91,12 +92,31 @@ export component DetailPauseOverlay inherits Rectangle {
                         ? UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + " · " + selected-slot-info.detail
                         : UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + UiText.tx(is-english, " · Empty", " · 空槽位");
                 }
-                Text {
+                if !(detail-open && (detail.core-missing || detail.bios-missing)) : Text {
                     x: 104px; y: 68px; width: 236px; overflow: elide;
-                    color: detail.bios-missing ? Theme.status-warn : Theme.text-secondary; font-size: Theme.font-meta;
-                    text: detail.bios-missing
-                        ? UiText.tx(is-english, "Required BIOS missing", "缺少必需 BIOS / 固件")
-                        : (detail.has-auto ? UiText.tx(is-english, "Auto save ready", "自动存档就绪") : UiText.tx(is-english, "Total saves: ", "本机存档数: ") + detail.save-count);
+                    color: Theme.text-secondary; font-size: Theme.font-meta;
+                    text: detail.has-auto ? UiText.tx(is-english, "Auto save ready", "自动存档就绪") : UiText.tx(is-english, "Total saves: ", "本机存档数: ") + detail.save-count;
+                }
+                if detail-open && (detail.core-missing || detail.bios-missing) : Rectangle {
+                    x: 104px; y: 64px; width: 236px; height: 26px; border-radius: 7px;
+                    background: warn-link-ta.has-hover
+                        ? (detail.core-missing ? #991B1B : #92400E)
+                        : (detail.core-missing ? #7F1D1DE8 : #451A03E8);
+                    border-width: 1px; border-color: detail.core-missing ? #F87171 : Theme.status-warn;
+                    Text {
+                        x: 8px; width: parent.width - 16px; height: parent.height; overflow: elide;
+                        color: detail.core-missing ? #FECACA : #FDE68A;
+                        font-size: 11px; font-weight: 700; vertical-alignment: center;
+                        text: detail.core-missing && detail.bios-missing
+                            ? UiText.tx(is-english, "No Core & BIOS · Setup →", "缺少核心与 BIOS · 点击配置 →")
+                            : (detail.core-missing
+                                ? UiText.tx(is-english, "Core missing · Setup →", "缺少核心 · 点击查看 →")
+                                : UiText.tx(is-english, "BIOS missing · Setup →", "缺少必需 BIOS · 点击配置 →"));
+                    }
+                    warn-link-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.detail-open = false; root.open-bios-settings(); }
+                    }
                 }
             }
             if pause-open : Text {

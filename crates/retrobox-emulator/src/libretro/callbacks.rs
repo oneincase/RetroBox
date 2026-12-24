@@ -1,10 +1,10 @@
 //! Libretro 前端全局回调（视频刷新、音频采样、输入轮询、硬件渲染状态与异常标记）。
 
 use super::ffi::{
-    HwFrame, KeyboardCallbackFn, PixelFormat, RetroDiskControlCallback, RetroFrameTimeCallback,
-    VideoFrame, DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD, DEVICE_POINTER,
-    PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2,
-    RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
+    HwFrame, KeyboardCallbackFn, PixelFormat, PointerInput, RetroDiskControlCallback,
+    RetroFrameTimeCallback, VideoFrame, DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD,
+    DEVICE_MOUSE, DEVICE_POINTER, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL,
+    RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
 };
 use std::ffi::{c_char, c_void, CString};
 use std::path::PathBuf;
@@ -45,10 +45,51 @@ pub(super) struct CallbackState {
     pub(super) frame: Option<VideoFrame>,
     pub(super) audio_samples: Vec<i16>,
     pub(super) input: u16,
-    pub(super) pointer: Option<(i16, i16)>,
+    pub(super) pointer: Option<PointerInput>,
+    pub(super) frame_dims: (u32, u32),
+    pub(super) mouse_pos: (i32, i32),
+    pub(super) mouse_delta: (i32, i32),
     pub(super) hw_frame: Option<HwFrame>,
     /// 最近一次 HW 帧回读的 RGBA（dupe 帧复用）。
     pub(super) last_hw_rgba: Option<(Vec<u8>, u32, u32)>,
+    /// 软件渲染核心经 GET_CAN_DUPE 发送 `NULL` 时标记重复上一帧。
+    pub(super) sw_duped: bool,
+    pub(super) last_sw_frame: Option<VideoFrame>,
+}
+
+/// 将屏幕显示坐标逆旋转回核心原始帧坐标系（匹配 SET_ROTATION 的逆时针旋转角度）。
+fn inverse_rotate_pointer(p: PointerInput, rotation: u32) -> PointerInput {
+    let (x, y) = match rotation & 3 {
+        0 => (p.x, p.y),
+        1 => (p.y.saturating_neg(), p.x),
+        2 => (p.x.saturating_neg(), p.y.saturating_neg()),
+        3 => (p.y, p.x.saturating_neg()),
+        _ => (p.x, p.y),
+    };
+    PointerInput {
+        x,
+        y,
+        pressed: p.pressed,
+    }
+}
+
+/// 更新绝对指针与相对鼠标累计位移：Ruffle/FreeJ2ME Mouse 等仅读取 RETRO_DEVICE_MOUSE
+/// 增量的核心借此可将绝对点击/悬停坐标精确映射到对应像素位置。
+pub(super) fn apply_pointer_state(point: Option<PointerInput>) {
+    let rot = *ROTATION.lock().unwrap();
+    let rotated = point.map(|p| inverse_rotate_pointer(p, rot));
+    let mut state = callbacks().lock().unwrap();
+    state.pointer = rotated;
+    let (w, h) = state.frame_dims;
+    if let (Some(ptr), true) = (rotated, w > 0 && h > 0) {
+        let nx = ((f32::from(ptr.x) + 32767.0) / 65534.0).clamp(0.0, 1.0);
+        let ny = ((f32::from(ptr.y) + 32767.0) / 65534.0).clamp(0.0, 1.0);
+        let tx = (nx * w.saturating_sub(1) as f32).round() as i32;
+        let ty = (ny * h.saturating_sub(1) as f32).round() as i32;
+        state.mouse_delta.0 = state.mouse_delta.0.saturating_add(tx - state.mouse_pos.0);
+        state.mouse_delta.1 = state.mouse_delta.1.saturating_add(ty - state.mouse_pos.1);
+        state.mouse_pos = (tx, ty);
+    }
 }
 
 /// `RETRO_HW_FRAME_BUFFER_VALID` == (void*)-1。
@@ -224,7 +265,11 @@ pub(super) unsafe extern "C" fn video_refresh(
     // 一次 set_image 交付的 image」；NULL 表示帧复制（dupe）。两者都不能被
     // 当作软件像素缓冲解引用。
     if hw_frame_buffer_valid(data) {
-        callbacks().lock().unwrap().hw_frame = Some(HwFrame {
+        let mut st = callbacks().lock().unwrap();
+        if width > 0 && height > 0 {
+            st.frame_dims = (width, height);
+        }
+        st.hw_frame = Some(HwFrame {
             width,
             height,
             duped: false,
@@ -232,13 +277,16 @@ pub(super) unsafe extern "C" fn video_refresh(
         return;
     }
     if data.is_null() {
-        // dupe：重复上一帧。HW 模式下记录一个 duped 标记，显示层沿用上一帧。
+        // dupe：重复上一帧（HW 核心走 last_hw_rgba，SW 核心走 last_sw_frame）。
+        let mut st = callbacks().lock().unwrap();
         if hw_render_requested() {
-            callbacks().lock().unwrap().hw_frame = Some(HwFrame {
+            st.hw_frame = Some(HwFrame {
                 width,
                 height,
                 duped: true,
             });
+        } else {
+            st.sw_duped = true;
         }
         return;
     }
@@ -253,14 +301,19 @@ pub(super) unsafe extern "C" fn video_refresh(
     let pixels =
         std::slice::from_raw_parts(data.cast::<u8>(), pitch.saturating_mul(height as usize))
             .to_vec();
-    callbacks().lock().unwrap().frame = Some(VideoFrame {
+    let video = VideoFrame {
         width,
         height,
         pitch,
         format,
         rotation,
         pixels,
-    });
+    };
+    let mut st = callbacks().lock().unwrap();
+    st.frame_dims = (width, height);
+    st.sw_duped = false;
+    st.last_sw_frame = Some(video.clone());
+    st.frame = Some(video);
 }
 
 pub(super) unsafe extern "C" fn audio_sample(left: i16, right: i16) {
@@ -293,9 +346,19 @@ pub(super) unsafe extern "C" fn input_state(
 ) -> i16 {
     if port == 0 && device == DEVICE_POINTER && _index == 0 {
         return match (callbacks().lock().unwrap().pointer, id) {
-            (Some((x, _)), 0) => x,
-            (Some((_, y)), 1) => y,
-            (Some(_), 2 | 3) => 1,
+            // Citra MouseTracker 在 X 与 Y 同时为 0 时会跳过更新，正中点微偏 1 避开该判定。
+            (Some(p), 0) => if p.x == 0 && p.y == 0 { 1 } else { p.x },
+            (Some(p), 1) => p.y,
+            (Some(p), 2 | 3) => i16::from(p.pressed),
+            _ => 0,
+        };
+    }
+    if port == 0 && device == DEVICE_MOUSE && _index == 0 {
+        let st = callbacks().lock().unwrap();
+        return match id {
+            0 => st.mouse_delta.0.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            1 => st.mouse_delta.1.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            2 => i16::from(st.pointer.is_some_and(|p| p.pressed)),
             _ => 0,
         };
     }

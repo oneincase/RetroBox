@@ -268,6 +268,60 @@ pub fn install(frontend: Box<GlFrontend>) {
     }
 }
 
+/// 探测当前桌面环境是否支持指定最低版本的现代 OpenGL Core 无头上下文。
+pub fn gl_core_version_supported(min_major: u32, min_minor: u32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::probe_modern_wgl_context(true, min_major, min_minor)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::probe_gl_core_context(min_major, min_minor)
+    }
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    {
+        linux::probe_modern_egl_context(true, min_major, min_minor)
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    )))]
+    {
+        let _ = (min_major, min_minor);
+        false
+    }
+}
+
+/// 探测当前桌面环境是否支持现代 OpenGL 3.3 Core 无头上下文。
+pub fn modern_gl_core_supported() -> bool {
+    gl_core_version_supported(3, 3)
+}
+
+/// 探测当前桌面环境是否能创建基础 OpenGL 兼容/ES 无头上下文（供 PPSSPP / Ruffle 等使用）。
+pub fn gl_compat_supported() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows::probe_compat_wgl_context()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::probe_gl_compat_context()
+    }
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    {
+        linux::probe_compat_egl_context()
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    )))]
+    {
+        false
+    }
+}
+
 pub fn frontend_ready() -> bool {
     frontend_ref(|_| ()).is_some()
 }
@@ -541,6 +595,18 @@ mod tests {
         let before = backend::current_address();
         let _supported_33 = probe_modern_wgl_context(true, 3, 3);
         let _supported_41 = probe_modern_wgl_context(true, 4, 1);
+        assert_eq!(backend::current_address(), before);
+    }
+
+    #[test]
+    fn gl_version_and_compat_probes_do_not_leak_current_context() {
+        let before = backend::current_address();
+        let _compat = gl_compat_supported();
+        let _core_33 = gl_core_version_supported(3, 3);
+        let core_43 = gl_core_version_supported(4, 3);
+        #[cfg(target_os = "macos")]
+        assert!(!core_43, "macOS OpenGL caps at 4.1 Core");
+        let _ = core_43;
         assert_eq!(backend::current_address(), before);
     }
 }

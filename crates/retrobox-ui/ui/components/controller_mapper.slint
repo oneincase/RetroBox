@@ -512,8 +512,13 @@ export component ControllerMapper inherits Rectangle {
                 border-width: 1px;
                 border-color: root.input-platform != "all" && root.input-platform-customized ? Theme.status-ok : Theme.border-subtle;
                 HorizontalLayout {
+                    x: 0px;
+                    y: (parent.height - 24px) / 2;
+                    width: parent.width;
+                    height: 24px;
                     padding-left: 12px; padding-right: 10px; spacing: 8px;
                     Text {
+                        height: 24px;
                         text: UiText.tx(is-english, "Scope:", "自定义作用域:");
                         color: Theme.text-secondary; font-size: 12px; font-weight: 700; vertical-alignment: center;
                     }

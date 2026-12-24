@@ -271,16 +271,16 @@ impl Session {
                     &entry.id,
                     slot,
                 )?;
+                let profile = platforms::profile_for(&entry.platform);
+                let core_available = profile.is_some_and(|p| {
+                    retrobox_platform::cores::resolve_core_path(p).is_some_and(|path| path.exists())
+                });
                 let bios_missing = if entry.platform == "nds" {
                     !bootable
                 } else {
                     is_platform_bios_missing(&entry.platform)
                 };
-                if platforms::profile_for(&entry.platform).is_some_and(|p| p.needs_bios)
-                    && bios_missing
-                {
-                    return Err("请在设置中配置 BIOS / Configure BIOS in Settings".into());
-                }
+                check_launch_readiness(profile, core_available, bios_missing)?;
                 let sram_bytes = std::fs::read(sram_file(&sram_dir, &entry.id)).ok();
                 let remote = if runtime::core_process::uses_isolated_worker(&entry.platform) {
                     let exe = env::current_exe().map_err(|e| e.to_string())?;
@@ -384,6 +384,9 @@ impl Session {
                 ui.set_game_frame(slint::Image::default());
                 ui.set_current_game_title(entry.title.clone().into());
                 ui.set_current_game_platform(platforms::display_for(&entry.platform).into());
+                ui.set_current_game_touch(
+                    platforms::profile_for(&entry.platform).is_some_and(|p| p.touch),
+                );
                 ui.set_current_can_save_state(runtime.borrow().supports_save_state());
                 if let Some((idx, total)) = runtime.borrow().disc_status() {
                     ui.set_disc_index(idx as i32);
@@ -698,5 +701,49 @@ impl Session {
             );
         }
         refresh_library(ui, &self.library, &self.engine, &ui.get_library_query());
+    }
+}
+
+pub(crate) fn check_launch_readiness(
+    profile: Option<&platforms::PlatformProfile>,
+    core_available: bool,
+    bios_missing: bool,
+) -> Result<(), String> {
+    if let Some(p) = profile {
+        if !core_available {
+            return Err(retrobox_platform::cores::missing_core_message(
+                p,
+                env::consts::OS,
+            ));
+        }
+        if p.needs_bios && bios_missing {
+            return Err(format!(
+                "缺少 {} 必需 BIOS，请在设置 → 核心与 BIOS 中配置 / Configure {} BIOS in Settings",
+                p.display_name, p.display_name
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_readiness_rejects_missing_core_and_required_bios_cleanly() {
+        let nes = platforms::profile_for("nes").unwrap();
+        let err = check_launch_readiness(Some(nes), false, false).unwrap_err();
+        assert!(err.contains("NES"));
+        assert!(err.contains("fceumm_libretro"));
+        assert!(!err.contains("failed to fill whole buffer"));
+
+        let nds = platforms::profile_for("nds").unwrap();
+        let bios_err = check_launch_readiness(Some(nds), true, true).unwrap_err();
+        assert!(bios_err.contains("NDS"));
+        assert!(bios_err.contains("BIOS"));
+
+        let ps2 = platforms::profile_for("ps2").unwrap();
+        assert!(check_launch_readiness(Some(ps2), true, true).is_ok());
     }
 }

@@ -6,6 +6,7 @@ mod env;
 mod ffi;
 mod options;
 mod options_zh;
+pub mod render_fit;
 mod vfs;
 
 pub use callbacks::{
@@ -15,7 +16,7 @@ pub use callbacks::{
 };
 pub use core::LibretroCore;
 pub(crate) use core::extract_zip_disc;
-pub use ffi::{AudioChunk, AvInfo, HwFrame, PixelFormat, VideoFrame};
+pub use ffi::{AudioChunk, AvInfo, HwFrame, PixelFormat, PointerInput, VideoFrame};
 pub use options::{
     core_language_is_english, core_option_entries, core_options_snapshot,
     internal_resolution_capability, internal_resolution_option, reset_core_options,
@@ -36,8 +37,9 @@ mod frontend_tests {
         RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
     };
     use super::options::{
-        apply_psp_options, seed_core_options, three_ds_vulkan_from_env, HW_RENDER_ALLOWED,
+        apply_psp_options, seed_core_options, three_ds_vulkan_from_env,
     };
+    use super::render_fit::HW_RENDER_ALLOWED;
     use super::*;
     use retrobox_domain::platform as platforms;
     use std::collections::HashMap;
@@ -47,16 +49,60 @@ mod frontend_tests {
     /// 并行跑会互相踩（seed_core_options 会清空整张 options 表）。串行化。
     static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// 3DS 后端默认：macOS 走 Vulkan；显式 opengl/off 退回。
+    /// 3DS 后端默认优先 Vulkan；可用 opengl/off 显式关闭（非 macOS 退回 OpenGL）。
     #[test]
-    fn three_ds_backend_defaults_to_vulkan_on_macos_and_can_opt_out() {
-        assert_eq!(three_ds_vulkan_from_env(None), cfg!(target_os = "macos"));
+    fn three_ds_backend_defaults_to_vulkan_and_can_opt_out() {
+        assert!(three_ds_vulkan_from_env(None));
         assert!(three_ds_vulkan_from_env(Some("vulkan")));
         assert!(!three_ds_vulkan_from_env(Some("opengl")));
         assert!(!three_ds_vulkan_from_env(Some("off")));
+        assert!(three_ds_vulkan_from_env(Some("  ")));
+    }
+
+    #[test]
+    fn n64_backend_prioritizes_best_fit_per_os_and_supports_overrides() {
+        use super::render_fit::{
+            resolve_backend, BackendCapabilities, CoreRenderBackend, HostOs,
+        };
+        let desktop = BackendCapabilities::all_desktop();
+        // 桌面端可用 Vulkan Compute -> ParaLLEl-RDP；缺失 Compute -> GLideN64 Core 3.3；全无 -> Angrylion
         assert_eq!(
-            three_ds_vulkan_from_env(Some("  ")),
-            cfg!(target_os = "macos")
+            resolve_backend("n64", HostOs::Linux, &desktop, None, None).backend,
+            CoreRenderBackend::VulkanParallelRdp
+        );
+        let no_compute = BackendCapabilities {
+            vulkan_compute: false,
+            ..desktop
+        };
+        assert_eq!(
+            resolve_backend("n64", HostOs::Linux, &no_compute, None, None).backend,
+            CoreRenderBackend::OpenGlCore {
+                min_major: 3,
+                min_minor: 3
+            }
+        );
+        assert_eq!(
+            resolve_backend("n64", HostOs::Windows, &BackendCapabilities::software_only(), None, None)
+                .backend,
+            CoreRenderBackend::Software
+        );
+
+        // 显式环境变量覆盖
+        assert_eq!(
+            resolve_backend("n64", HostOs::Linux, &desktop, Some("gliden64"), None).backend,
+            CoreRenderBackend::OpenGlCore {
+                min_major: 3,
+                min_minor: 3
+            }
+        );
+        assert_eq!(
+            resolve_backend("n64", HostOs::Linux, &BackendCapabilities::software_only(), Some("parallel"), None)
+                .backend,
+            CoreRenderBackend::VulkanParallelRdp
+        );
+        assert_eq!(
+            resolve_backend("n64", HostOs::Linux, &desktop, Some("angrylion"), None).backend,
+            CoreRenderBackend::Software
         );
     }
 
@@ -142,14 +188,21 @@ mod frontend_tests {
         };
         std::env::remove_var("RETROBOX_PSP_BACKEND");
         seed_core_options(platforms::profile_for("psp").unwrap());
-        assert_eq!(
-            get(c"ppsspp_backend"),
-            if cfg!(target_os = "macos") {
-                "vulkan"
-            } else {
-                "none"
-            }
-        );
+        let expected_auto = if retrobox_video::vulkan_frontend::vulkan_hardware_usable() {
+            "vulkan"
+        } else if retrobox_video::gl_frontend::gl_compat_supported()
+            || retrobox_video::gl_frontend::modern_gl_core_supported()
+        {
+            "opengl"
+        } else {
+            "none"
+        };
+        assert_eq!(get(c"ppsspp_backend"), expected_auto);
+        std::env::set_var("RETROBOX_PSP_BACKEND", "opengl");
+        seed_core_options(platforms::profile_for("psp").unwrap());
+        assert_eq!(get(c"ppsspp_backend"), "opengl");
+        assert_eq!(get(c"ppsspp_software_rendering"), "disabled");
+        assert_eq!(get(c"ppsspp_auto_frameskip"), "disabled");
         std::env::set_var("RETROBOX_PSP_BACKEND", "software");
         seed_core_options(platforms::profile_for("psp").unwrap());
         assert_eq!(get(c"ppsspp_backend"), "none");
@@ -416,20 +469,48 @@ mod frontend_tests {
     }
 
     #[test]
-    fn preferred_hw_render_writes_vulkan_type() {
+    fn preferred_hw_render_tracks_per_system_profile() {
         let _guard = globals_guard();
-        HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
-        let mut preferred = 0u32;
-        let _ = unsafe {
+        // 2D/经典纯软渲染核心（如 NES / PS1）不得主动宣称 GPU preferred hw render
+        seed_core_options(platforms::profile_for("nes").unwrap());
+        let mut preferred = 99u32;
+        assert!(!unsafe {
+            environment(
+                ENV_GET_PREFERRED_HW_RENDER,
+                std::ptr::addr_of_mut!(preferred).cast(),
+            )
+        });
+        assert_eq!(preferred, 0);
+
+        // 强制 PSP 走 Vulkan 时应回答 RETRO_HW_CONTEXT_VULKAN
+        std::env::set_var("RETROBOX_PSP_BACKEND", "vulkan");
+        seed_core_options(platforms::profile_for("psp").unwrap());
+        std::env::remove_var("RETROBOX_PSP_BACKEND");
+        let answered = unsafe {
             environment(
                 ENV_GET_PREFERRED_HW_RENDER,
                 std::ptr::addr_of_mut!(preferred).cast(),
             )
         };
+        assert!(answered);
         assert_eq!(
             preferred,
             retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN
         );
+
+        // 强制 N64 走 GLideN64 (OpenGL) 时应回答 RETRO_HW_CONTEXT_OPENGL_CORE
+        std::env::set_var("RETROBOX_N64_BACKEND", "gliden64");
+        seed_core_options(platforms::profile_for("n64").unwrap());
+        std::env::remove_var("RETROBOX_N64_BACKEND");
+        assert!(unsafe {
+            environment(
+                ENV_GET_PREFERRED_HW_RENDER,
+                std::ptr::addr_of_mut!(preferred).cast(),
+            )
+        });
+        assert_eq!(preferred, RETRO_HW_CONTEXT_OPENGL_CORE);
+
+        seed_core_options(platforms::profile_for("nes").unwrap());
     }
 
     #[test]
@@ -468,7 +549,9 @@ mod frontend_tests {
         assert!(answered || !retrobox_video::vulkan_frontend::vulkan_available());
 
         seed_core_options(platforms::profile_for("nes").unwrap());
-        assert!(HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed));
+        seed_core_options(platforms::profile_for("ps1").unwrap());
+        assert!(!HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]
@@ -739,6 +822,106 @@ mod frontend_tests {
         assert_eq!(v1_entry.display_desc(false), "电视信号色彩方案");
         assert_eq!(v1_entry.display_value_label("enabled", false), "开启");
 
+        seed_core_options(platforms::profile_for("nes").unwrap());
+    }
+
+    #[test]
+    fn touch_platform_core_options_and_pointer_mouse_callbacks_work() {
+        use super::callbacks::input_state;
+        let _guard = globals_guard();
+        let get = |key: &CStr| -> Option<String> {
+            let mut var = Variable {
+                key: key.as_ptr(),
+                value: std::ptr::null(),
+            };
+            if unsafe { environment(ENV_GET_VARIABLE, std::ptr::addr_of_mut!(var).cast()) }
+                && !var.value.is_null()
+            {
+                Some(
+                    unsafe { CStr::from_ptr(var.value) }
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            } else {
+                None
+            }
+        };
+
+        seed_core_options(platforms::profile_for("3ds").unwrap());
+        assert_eq!(
+            get(c"citra_touch_touchscreen").as_deref(),
+            Some("enabled")
+        );
+        assert_eq!(
+            get(c"citra_mouse_touchscreen").as_deref(),
+            Some("enabled")
+        );
+
+        seed_core_options(platforms::profile_for("java").unwrap());
+        assert_eq!(get(c"freej2me_pointertype").as_deref(), Some("Touch"));
+
+        // 测试回调层：DEVICE_POINTER 与 DEVICE_MOUSE 共享统一度量并正确输出相对位移、点击与旋转
+        {
+            let mut st = callbacks().lock().unwrap();
+            st.pointer = None;
+            st.frame_dims = (640, 480);
+            st.mouse_pos = (0, 0);
+            st.mouse_delta = (0, 0);
+        }
+        *super::callbacks::ROTATION.lock().unwrap() = 0;
+
+        // 1) 正中点悬停：指针返回微偏 X=1 避开 Citra (0,0) 忽略逻辑，MOUSE 触发到达中心并保持未点击
+        super::callbacks::apply_pointer_state(Some(PointerInput {
+            x: 0,
+            y: 0,
+            pressed: false,
+        }));
+        unsafe {
+            assert_eq!(input_state(0, super::ffi::DEVICE_POINTER, 0, 0), 1);
+            assert_eq!(input_state(0, super::ffi::DEVICE_POINTER, 0, 1), 0);
+            assert_eq!(input_state(0, super::ffi::DEVICE_POINTER, 0, 2), 0);
+            assert_eq!(input_state(0, super::ffi::DEVICE_MOUSE, 0, 0), 320);
+            assert_eq!(input_state(0, super::ffi::DEVICE_MOUSE, 0, 1), 240);
+            assert_eq!(input_state(0, super::ffi::DEVICE_MOUSE, 0, 2), 0);
+        }
+        callbacks().lock().unwrap().mouse_delta = (0, 0);
+
+        // 2) 在中心按下左键后再移动到右下角（16384, 16384）
+        super::callbacks::apply_pointer_state(Some(PointerInput {
+            x: 0,
+            y: 0,
+            pressed: true,
+        }));
+        unsafe {
+            assert_eq!(input_state(0, super::ffi::DEVICE_POINTER, 0, 2), 1);
+            assert_eq!(input_state(0, super::ffi::DEVICE_MOUSE, 0, 0), 0);
+            assert_eq!(input_state(0, super::ffi::DEVICE_MOUSE, 0, 1), 0);
+            assert_eq!(input_state(0, super::ffi::DEVICE_MOUSE, 0, 2), 1);
+        }
+        callbacks().lock().unwrap().mouse_delta = (0, 0);
+
+        super::callbacks::apply_pointer_state(Some(PointerInput {
+            x: 32767,
+            y: 32767,
+            pressed: true,
+        }));
+        unsafe {
+            assert_eq!(input_state(0, super::ffi::DEVICE_MOUSE, 0, 0), 639 - 320);
+            assert_eq!(input_state(0, super::ffi::DEVICE_MOUSE, 0, 1), 479 - 240);
+        }
+
+        // 3) 90° 逆时针旋转（rot = 1）：显示左上 (-32767, -32767) 逆旋转回核心右上 (+32767, -32767)
+        *super::callbacks::ROTATION.lock().unwrap() = 1;
+        super::callbacks::apply_pointer_state(Some(PointerInput {
+            x: -32767,
+            y: -32767,
+            pressed: true,
+        }));
+        unsafe {
+            assert_eq!(input_state(0, super::ffi::DEVICE_POINTER, 0, 0), 32767);
+            assert_eq!(input_state(0, super::ffi::DEVICE_POINTER, 0, 1), -32767);
+        }
+        *super::callbacks::ROTATION.lock().unwrap() = 0;
         seed_core_options(platforms::profile_for("nes").unwrap());
     }
 }

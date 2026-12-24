@@ -5,6 +5,9 @@ use super::ffi::{
     RETRO_LANGUAGE_CHINESE_SIMPLIFIED, RETRO_LANGUAGE_ENGLISH,
 };
 use super::options_zh::{translate_option_desc, translate_option_info, translate_option_value};
+use super::render_fit::{
+    apply_selection_state, select_runtime_for_profile, FORCE_VULKAN_N64,
+};
 use retrobox_domain::platform::PlatformProfile;
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
@@ -115,18 +118,8 @@ fn option_defs() -> &'static Mutex<Vec<CoreOptionEntry>> {
 static CORE_OPTIONS: OnceLock<Mutex<HashMap<String, CString>>> = OnceLock::new();
 pub(super) static CORE_OPTIONS_DIRTY: AtomicBool = AtomicBool::new(false);
 
-/// 关闭硬件渲染时同时拒绝前端偏好与实际上下文请求。
-pub(super) static HW_RENDER_ALLOWED: AtomicBool = AtomicBool::new(true);
-
-/// 当前正在加载/运行的核心平台 id（GET_PREFERRED_HW_RENDER 按核心图形栈
-/// 应答：GL 系核心应答 OpenGL Core，Vulkan 系核心应答 Vulkan）。
+/// 当前正在加载/运行的核心平台 id（与 `render_fit` 协作按平台 × OS 选取图形后端）。
 pub(super) static CURRENT_PROFILE: Mutex<String> = Mutex::new(String::new());
-
-/// 3DS 后端：Citra 走 Vulkan 渲染（MoltenVK），绕开 macOS OpenGL 4.1 对
-/// GLSL 430 的限制。需补丁版 citra_libretro.dylib（恢复 citra_graphics_api
-/// 选项 + 无 surface 的 swapchain）。macOS 上**默认开启**（补丁版核心已随仓）；
-/// 设 `RETROBOX_3DS_BACKEND=opengl`（或 off/0/false）可显式退回旧的 GL 路径。
-pub(super) static FORCE_VULKAN_3DS: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn options() -> &'static Mutex<HashMap<String, CString>> {
     CORE_OPTIONS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -138,22 +131,13 @@ pub(super) fn three_ds_vulkan_from_env(value: Option<&str>) -> bool {
             v.trim().to_ascii_lowercase().as_str(),
             "opengl" | "gl" | "off" | "0" | "false"
         ),
-        _ => cfg!(target_os = "macos"),
+        _ => true,
     }
 }
 
-/// 3DS 是否走 Vulkan 后端（macOS 默认 true；可用环境变量显式关闭）。
+/// 3DS 是否倾向走 Vulkan 后端（默认优先 Vulkan；可用 `RETROBOX_3DS_BACKEND=opengl` 关闭）。
 pub fn three_ds_vulkan_requested() -> bool {
     three_ds_vulkan_from_env(std::env::var("RETROBOX_3DS_BACKEND").ok().as_deref())
-}
-
-pub(super) fn hw_context_is_gl_profile() -> bool {
-    match CURRENT_PROFILE.lock().unwrap().as_str() {
-        // 3DS 实验路径下改答 Vulkan；默认仍按 GL 系核心应答。
-        "3ds" => !FORCE_VULKAN_3DS.load(std::sync::atomic::Ordering::Relaxed),
-        "n64" | "ps1" => true,
-        _ => false,
-    }
 }
 
 /// 写入单个选项默认值并记录元数据定义；已存在的键（平台预置或用户设置）不被覆盖。
@@ -612,6 +596,15 @@ pub fn set_internal_resolution(platform: &str, scale: u32) -> Result<bool, Strin
         .copied()
         .unwrap_or(capability.values[0]);
     set_core_option(capability.key, value)?;
+    if platform == "n64" && FORCE_VULKAN_N64.load(std::sync::atomic::Ordering::Relaxed) {
+        let parallel_scale = match scale {
+            0..=1 => "1x",
+            2..=3 => "2x",
+            4..=7 => "4x",
+            _ => "8x",
+        };
+        let _ = set_core_option("mupen64plus-parallel-rdp-upscaling", parallel_scale);
+    }
     Ok(true)
 }
 
@@ -629,23 +622,6 @@ pub fn core_options_snapshot() -> Vec<(String, String)> {
         .iter()
         .map(|(key, value)| (key.clone(), value.to_string_lossy().into_owned()))
         .collect()
-}
-
-pub(super) fn set_psp_backend(map: &mut HashMap<String, CString>, vulkan: bool) {
-    HW_RENDER_ALLOWED.store(vulkan, std::sync::atomic::Ordering::Relaxed);
-    for (key, value) in [
-        ("ppsspp_backend", if vulkan { "vulkan" } else { "none" }),
-        (
-            "ppsspp_software_rendering",
-            if vulkan { "disabled" } else { "enabled" },
-        ),
-        (
-            "ppsspp_auto_frameskip",
-            if vulkan { "disabled" } else { "enabled" },
-        ),
-    ] {
-        map.insert(key.to_owned(), CString::new(value).unwrap());
-    }
 }
 
 // PPSSPP 1ddfe7da 的核心选项值与 UI 标签不同。非法分辨率会让 Vulkan
@@ -681,55 +657,24 @@ pub(super) fn apply_psp_options(
     }
 }
 
-/// 按平台档案重置选项表。平台预置值在核心注册默认值之前写入，保证首配可控。
+/// 按平台档案与当前宿主 OS 最优适配矩阵重置核心选项表，确保核心注册默认值之前
+/// 已写入最佳适配后端与稳定参数。
 pub(super) fn seed_core_options(profile: &PlatformProfile) {
     option_defs().lock().unwrap().clear();
     let mut map = options().lock().unwrap();
     map.clear();
-    // 每次 load 重置 hw render 准入：默认放行（各平台现状不变），PSP 分支
-    // 按渲染模式收紧（见 HW_RENDER_ALLOWED 注释）。
-    HW_RENDER_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
-    FORCE_VULKAN_3DS.store(false, std::sync::atomic::Ordering::Relaxed);
-    if profile.id == "3ds" {
-        for (key, value) in [
-            ("citra_use_hw_shaders", "disabled"),
-            // Citra 磁盘 Vulkan pipeline cache 在 load_rom 阶段同步编译全部
-            // 缓存管线，会把 MoltenVK 启动拖到 12-20+ 秒；默认关闭以避免启动冻结。
-            ("citra_use_hw_shader_cache", "disabled"),
-        ] {
-            if let Ok(value) = CString::new(value) {
-                map.insert(key.to_owned(), value);
-            }
-        }
-        if three_ds_vulkan_requested() {
-            // 3DS 实验路径：加载前显式把 Citra 的图形 API 固定为 Vulkan（运行中
-            // 不热切换）。核心需要补丁版才能读到 citra_graphics_api 变量。
-            FORCE_VULKAN_3DS.store(true, std::sync::atomic::Ordering::Relaxed);
-            if let Ok(value) = CString::new("Vulkan") {
-                map.insert("citra_graphics_api".to_owned(), value);
-            }
+
+    let selection = select_runtime_for_profile(profile.id);
+    apply_selection_state(&selection);
+    for &(key, value) in &selection.options {
+        if let Ok(value) = CString::new(value) {
+            map.insert(key.to_owned(), value);
         }
     }
-    if profile.id == "nds" {
-        // melonDS 经 parked_unload 驻留核心，与 GL context 生命周期交互未
-        // 验证；保持软件渲染（已实测稳定）。GL 系准入仅对 n64/3ds/ps1 开放。
-        HW_RENDER_ALLOWED.store(false, std::sync::atomic::Ordering::Relaxed);
-        for (key, value) in [
-            ("melonds_boot_directly", "enabled"),
-            ("melonds_touch_mode", "Touch"),
-        ] {
-            if let Ok(value) = CString::new(value) {
-                map.insert(key.to_owned(), value);
-            }
-        }
-    } else if profile.id == "psp" {
-        let backend = std::env::var("RETROBOX_PSP_BACKEND").unwrap_or_default();
-        let vulkan = match backend.trim() {
-            "vulkan" => true,
-            "" | "auto" => cfg!(target_os = "macos"),
-            _ => false,
-        };
-        set_psp_backend(&mut map, vulkan);
+    if let Some(diag) = &selection.diagnostic {
+        eprintln!("[render-fit] {diag}");
+    }
+    if profile.id == "psp" {
         apply_psp_options(&mut map, Default::default());
     }
     CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);

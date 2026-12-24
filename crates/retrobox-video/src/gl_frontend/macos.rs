@@ -132,3 +132,56 @@ pub(super) fn raw_proc_address(name: *const c_char) -> *mut c_void {
         libc::dlsym(RTLD_DEFAULT, name)
     }
 }
+
+/// 严格探测 macOS CGL 是否能提供指定版本的现代 Core OpenGL 上下文。
+/// Apple OpenGL 在 macOS 最高仅支持 4.1 Core，请求 4.2+ 直接返回 false。
+pub(super) fn probe_gl_core_context(min_major: u32, min_minor: u32) -> bool {
+    if (min_major, min_minor) > (4, 1) {
+        return false;
+    }
+    const GL_MAJOR_VERSION: u32 = 0x821B;
+    const GL_MINOR_VERSION: u32 = 0x821C;
+    type GlGetIntegervFn = unsafe extern "system" fn(u32, *mut i32);
+
+    let mut pix: CGLPixelFormatObj = std::ptr::null_mut();
+    let mut npix: i32 = 0;
+    let attribs: [u32; 3] = [K_CGL_PFA_OPENGL_PROFILE, K_CGL_OGLP_3_2_CORE, 0];
+    let err = unsafe { CGLChoosePixelFormat(attribs.as_ptr(), &mut pix, &mut npix) };
+    if err != 0 || pix.is_null() {
+        return false;
+    }
+    let mut ctx: CGLContextObj = std::ptr::null_mut();
+    let err = unsafe { CGLCreateContext(pix, std::ptr::null_mut(), &mut ctx) };
+    unsafe { CGLReleasePixelFormat(pix) };
+    if err != 0 || ctx.is_null() {
+        return false;
+    }
+    let storage = ContextStorage { ctx };
+    let previous = capture_current();
+    make_current(&storage);
+    let get_int_ptr = raw_proc_address(c"glGetIntegerv".as_ptr());
+    let supported = if get_int_ptr.is_null() {
+        false
+    } else {
+        let get_int: GlGetIntegervFn = unsafe { std::mem::transmute(get_int_ptr) };
+        let (mut major, mut minor) = (0i32, 0i32);
+        unsafe {
+            get_int(GL_MAJOR_VERSION, &mut major);
+            get_int(GL_MINOR_VERSION, &mut minor);
+        }
+        (major.max(0) as u32, minor.max(0) as u32) >= (min_major, min_minor)
+    };
+    teardown_context(storage, previous);
+    supported
+}
+
+pub(super) fn probe_gl_compat_context() -> bool {
+    let previous = capture_current();
+    match create_context(false, 2, 1) {
+        Ok(storage) => {
+            teardown_context(storage, previous);
+            true
+        }
+        Err(_) => false,
+    }
+}

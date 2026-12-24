@@ -12,22 +12,47 @@ use std::{
 
 static MISSING_BIOS_PLATFORMS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
+static MISSING_CORE_PLATFORMS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
 fn missing_bios_set() -> &'static Mutex<HashSet<String>> {
     MISSING_BIOS_PLATFORMS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn missing_core_set() -> &'static Mutex<HashSet<String>> {
+    MISSING_CORE_PLATFORMS.get_or_init(|| {
+        Mutex::new(retrobox_platform::cores::missing_core_platforms(
+            &retrobox_platform::cores::inspect_cores(),
+        ))
+    })
 }
 
 pub(crate) fn update_bios_missing(report: &BiosReport) {
     let mut set = missing_bios_set().lock().unwrap();
     set.clear();
     for profile in platforms::PROFILES {
-        if profile.needs_bios && !report.is_platform_ready(profile.id) {
+        if !report.is_platform_ready(profile.id) {
             set.insert(profile.id.to_owned());
         }
     }
 }
 
+pub(crate) fn update_core_missing(cores: &[retrobox_platform::cores::CoreFileReport]) {
+    let mut set = missing_core_set().lock().unwrap();
+    *set = retrobox_platform::cores::missing_core_platforms(cores);
+}
+
 pub(crate) fn is_platform_bios_missing(platform: &str) -> bool {
-    missing_bios_set().lock().unwrap().contains(platform)
+    missing_bios_set()
+        .lock()
+        .unwrap()
+        .contains(&platform.to_ascii_lowercase())
+}
+
+pub(crate) fn is_platform_core_missing(platform: &str) -> bool {
+    missing_core_set()
+        .lock()
+        .unwrap()
+        .contains(&platform.to_ascii_lowercase())
 }
 
 thread_local! {
@@ -137,6 +162,7 @@ fn to_library_item(row: &GameRowData) -> LibraryGame {
         save_count: row.save_count,
         has_auto: row.has_auto,
         bios_missing: row.bios_missing,
+        core_missing: row.core_missing,
     }
 }
 
@@ -277,6 +303,7 @@ pub(crate) fn refresh_library(
                     save_count,
                     has_auto,
                     bios_missing: missing_bios.contains(&entry.platform),
+                    core_missing: is_platform_core_missing(&entry.platform),
                 }
             };
             // 4 路并行解码（冷缓存约 5-7 秒，命中缓存后毫秒级；全程不碰 UI 线程）
@@ -314,6 +341,8 @@ pub(crate) fn refresh_library(
                         id: profile.id.into(),
                         label: profile.display_name.into(),
                         count: count.into(),
+                        bios_missing: missing_bios.contains(profile.id),
+                        core_missing: is_platform_core_missing(profile.id),
                     })
                 })
                 .collect();
@@ -334,6 +363,8 @@ pub(crate) fn refresh_library(
                     .map(|profile| PlatformChip {
                         id: profile.id.into(),
                         label: profile.display_name.into(),
+                        bios_missing: missing_bios.contains(profile.id),
+                        core_missing: is_platform_core_missing(profile.id),
                     })
                     .collect();
                 if active.is_empty() {
@@ -342,6 +373,8 @@ pub(crate) fn refresh_library(
                         .map(|profile| PlatformChip {
                             id: profile.id.into(),
                             label: profile.display_name.into(),
+                            bios_missing: missing_bios.contains(profile.id),
+                            core_missing: is_platform_core_missing(profile.id),
                         })
                         .collect()
                 } else {

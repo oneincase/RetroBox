@@ -1,5 +1,72 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 渲染后端按系统最优适配架构与多核心真机实测（2026-12-24）
+
+### 完成清单
+- **架构演进：由全局固定顺序重构为「宿主 OS × 目标系统」二维最优适配（[`rendering-backend-fit-v1.0.md`](./rendering-backend-fit-v1.0.md)）**：
+  - 新增 [`crates/retrobox-emulator/src/libretro/render_fit.rs`](../crates/retrobox-emulator/src/libretro/render_fit.rs)，以声明式矩阵为全部 26 平台按不同宿主 OS（`macOS` / `Windows` / `Linux` / `iOS` / `Android` / `HarmonyOS`）选定最佳适配核心渲染后端，收敛移除 `options.rs` 与 `core.rs` 重复的 PSP/N64/3DS 硬编码分支及 `ps1` 误标为 GL 的缺陷。
+  - 16 个纯 2D/经典/PS1/Java 核心统一走 CPU 精准软件渲染 + 前端 GPU 画质增强；`nds` 全端默认 `Threaded Software`（Win/Linux 可通过 `RETROBOX_NDS_BACKEND=opengl` 显式切换 OpenGL）；3D/Stage 平台按最低 API/Compute 能力排序（Apple 上禁止 3DS 退回 GL `4.1` 与 PS2 退回 `4.2+` OpenGL、修正 `psp` 丢失 `OpenGL` 中间降级档、修正 `ruffle` 在 Apple 禁用 Legacy GL 2.1、`dolphin_libretro` 与 `parallel_dc` 按真实无 CPU 软渲染器边界处理）。
+- **跨平台真实图形能力探针（`retrobox-video`）**：
+  - [`crates/retrobox-video/src/vulkan_frontend/instance.rs`](../crates/retrobox-video/src/vulkan_frontend/instance.rs) 与 [`mod.rs`](../crates/retrobox-video/src/vulkan_frontend/mod.rs) 新增 `Probe::has_compute_hardware_device()` 与 `vulkan_compute_usable()`（区分仅支持图形与具备 Compute 队列的硬件 GPU，供 `ParaLLEl-RDP`/`ParaLLEl-GS` 判定）。
+  - [`crates/retrobox-video/src/gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs) 在 macOS CGL、Linux EGL 与 Windows WGL 实现真实版本探针 `gl_core_version_supported(major, minor)` 与 `gl_compat_supported()`（消除非 Windows 端 `modern_gl_core_supported()` 恒返回 `true` 的盲区；macOS 严格 `<= 4.1` 封顶；Linux 严格 `EGL_OPENGL_API` 版本校验）。
+- **Libretro 卸载与软渲染 Dupe 帧生命周期修复，以及 Worker Sidecar MoltenVK 路径传递**：
+  - [`crates/retrobox-emulator/src/libretro/core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) 修复 `unload_rom()` 在 `retro_unload_game()` 之后二次调用 `hw_render.context_destroy()` 导致 PPSSPP Vulkan/OpenGL 双路卸载 `SIGSEGV` 的缺陷，重构为规范顺序 `destroy_hw_context() -> retro_unload_game() -> teardown_hw_frontend()`（同时兼容 `ParaLLEl-RDP`、Citra、Dolphin、DC 与 PPSSPP）。
+  - [`crates/retrobox-emulator/src/libretro/callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs) 补齐 SW 核心在 `ENV_GET_CAN_DUPE` 下的 `NULL` 重复帧复用（`last_sw_frame`），修复 PS1 (`pcsx_rearmed`) 静态片头仅输出 1–3 帧的问题；[`crates/retrobox-emulator/src/core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) 在 macOS `--retrobox-core-worker` 启动时向 `DYLD_FALLBACK_LIBRARY_PATH` 追加 sidecar `libMoltenVK.dylib` 目录，解决 `pcsx2` `Vulkan` 后端内部裸 `dlopen` 寻库崩溃。
+- **N64 `ParaLLEl-RDP` 协商、`RefCell` 重入与 `LIVE_FRONTEND_HANDLE` 防护（保留合并）**：
+  - [`crates/retrobox-video/src/vulkan_frontend/negotiation.rs`](../crates/retrobox-video/src/vulkan_frontend/negotiation.rs) 传入 `&PhysicalDeviceFeatures::default()` 并统一 `DebugUtils` 过滤；[`crates/retrobox-video/src/vulkan_frontend/readback.rs`](../crates/retrobox-video/src/vulkan_frontend/readback.rs) 增加 `LIVE_FRONTEND_HANDLE` 原子门禁；[`crates/retrobox-app/src/bindings.rs`](../crates/retrobox-app/src/bindings.rs) 修复工作进程异常超时轮询 `RefCell` 重入。
+- **`PerfHud` 与顶部信息行区分核心渲染与前端 GPU 增强口径**：
+  - [`crates/retrobox-app/src/graphics.rs`](../crates/retrobox-app/src/graphics.rs) 将纯软渲染核心 + MetalFX/wgpu 前端增强从误导性的 `"Metal"` 更正为 `"软渲染 · Metal"` / `"SW · Metal"` 或 `"软渲染 · wgpu"` / `"SW · wgpu"`，纯 SW 显示 `"软件"` / `"SW"`，并在游玩页顶部信息栏对全部硬件渲染核心展示实际活跃后端（新增单测 `perf_info_distinguishes_core_and_display_render_badges`）。
+
+### 验证结果
+- macOS（`aarch64-apple-darwin`, Apple M5）：
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` 通过（0 warnings / 0 errors）。
+  - `CARGO_INCREMENTAL=0 cargo test --locked --workspace` 全量通过（29 组测试）：**219 passed, 0 failed, 41 ignored**（其中 `retrobox-app` 52 passed / 37 ignored、`retrobox-domain` 19 passed、`retrobox-emulator` 52 passed、`retrobox-library` 30 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 14 passed / 1 ignored、`retrobox-video` 40 passed / 3 ignored）。
+  - 真实核心与 ROM 验证（详细数据见 [`rendering-backend-fit-v1.0.md`](./rendering-backend-fit-v1.0.md) §7）：
+    - `all_bundled_cores_pass_abi_and_loader_probe`：**26 平台 / 24 枚核心全部通过**；`probe_hw_core_renderer_options` 核实全部 8 枚 HW 能力核心的注册枚举值；
+    - `worker_boots_and_reports_optimal_hw_backend`（生产 `--retrobox-core-worker` 隔离工作进程）：12 个真实 ROM 平台（`nes`/`nds`/`gba`/`ps1`/`java`/`psp`/`3ds`/`dreamcast`/`n64`/`gc`/`ps2`/`flash`）默认最优后端一次性全通（`25.54s`）；并复测 `RETROBOX_RENDER_BACKEND=opengl`（PSP/DC/N64 GLideN64/GC）、`software`（PSP/N64 Angrylion/PS2 SW）与 `RETROBOX_PS2_BACKEND=parallel-gs` 600 帧存读往返通过；`PPSSPP` Vulkan/OpenGL 双路生命周期、PS1/NDS/3DS/Flash 冒烟通过。
+- Windows（`x86_64-pc-windows-msvc` 经 `cargo xwin`）：
+  - `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc` 通过（0 warnings / 0 errors）。
+- 文档链接检查：`python3 prototype/scripts/check-docs.py` 通过（24 份 Markdown 0 断链）。
+
+## v0.2 缺少核心 / BIOS 显式界面提示、错误横幅防遮挡与子进程启动报错修复（2026-12-24）
+
+### 完成清单
+- **缺少核心前置检出与子进程启动错误透传（不再出现 `failed to fill whole buffer` 裸 EOF）**：
+  - 在 [crates/retrobox-domain/src/platform/resolve.rs](../crates/retrobox-domain/src/platform/resolve.rs) 新增 `core_dir_hint_for_os` 与 `missing_core_message`（由 [crates/retrobox-platform/src/cores.rs](../crates/retrobox-platform/src/cores.rs) 与 [crates/retrobox-app/src/app_context.rs](../crates/retrobox-app/src/app_context.rs) 统一复用），并在 `cores.rs` 新增 `CoreFileReport`、`inspect_cores`、`missing_core_platforms` 与 `preferred_core_dir`。
+  - [crates/retrobox-app/src/ui_io.rs](../crates/retrobox-app/src/ui_io.rs) 抽取 `check_launch_readiness`，在拉起独立工作进程或加载核心前先检查核心文件与 `needs_bios` 平台（如 NDS）必需固件就绪性，直接给出缺核心文件名、推荐存放目录（如 `cores\`）与环境变量提示。
+  - [crates/retrobox-emulator/src/core_process.rs](../crates/retrobox-emulator/src/core_process.rs) 在 `--retrobox-core-worker` 启动握手阶段增加 `__RETROBOX_ERR__:` 错误载荷帧并将裸 `UnexpectedEof` 映射为可读退出提示；核心缺失、`LibretroCore::load` 或 `load_rom` 异常均向父进程透传真实原因。
+- **全平台核心 / BIOS 界面显著提示、不遮挡错误横幅与设置「核心与 BIOS」清单**：
+  - [crates/retrobox-app/src/library_presenter.rs](../crates/retrobox-app/src/library_presenter.rs) 修复 `update_bios_missing` 仅覆盖 `needs_bios`（`nds`）的局限，改为按 `BiosReport::is_platform_ready` 覆盖所有带必需 BIOS 的平台（`nds`/`psp`/`3ds`/`pcfx`/`segacd`/`saturn`/`dreamcast`/`ps2`），并同步维护 `MISSING_CORE_PLATFORMS`，为 `LibraryGame`、`PlatformCard` 与 `PlatformChip` 统一填充 `core-missing` / `bios-missing` 状态；[crates/retrobox-app/src/view_model.rs](../crates/retrobox-app/src/view_model.rs) 新增 `is_core_or_bios_error`，驱动错误横幅出现「配置核心/BIOS」一键直达按钮。
+  - [crates/retrobox-ui/ui/models.slint](../crates/retrobox-ui/ui/models.slint)、[game_card.slint](../crates/retrobox-ui/ui/components/game_card.slint)、[header_pill.slint](../crates/retrobox-ui/ui/components/header_pill.slint)、[home_page.slint](../crates/retrobox-ui/ui/pages/home_page.slint)、[library_page.slint](../crates/retrobox-ui/ui/pages/library_page.slint)、[detail_pause_overlay.slint](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) 与 [settings_page.slint](../crates/retrobox-ui/ui/pages/settings_page.slint) 全面接入「缺核心」「缺 BIOS」彩色角标、首页 Hero/按平台进入警告标、筛选条平台警告圆点及单平台顶部警告条、详情页可点配置入口与设置页「核心与 BIOS」双页签清点列表（含「打开核心存放目录」与「刷新核心 / BIOS 状态」）。
+  - [crates/retrobox-ui/ui/app.slint](../crates/retrobox-ui/ui/app.slint) 将 `load-error` 横幅从内容区顶部（原先直接盖住 `LibraryPage` 平台筛选条与排序胶囊）移至内容区底部且改用高不透明深红底色与设置直达按钮。
+
+- **Windows 游戏库路径 `\n`/`\r`/`\t` 子目录转义破坏与 `os error 123` 自愈修复（`catalog.rs`）**：
+  - 修复 [crates/retrobox-library/src/catalog.rs](../crates/retrobox-library/src/catalog.rs) 中 `unescape` 原先多轮顺序 `.replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\")` 把 Windows 路径中的 `\\n64`、`\\ngc`、`\\tg16` 误替换为字面换行符/制表符导致启动报 `Invalid name. (os error 123)` 的跨平台缺陷；重写为单遍扫描状态机并补充 `\r` 支持与标题反转义 `unescape(fields[1])`，同步新增 `unescape_tsv_path` 自动将旧版写入 `library.tsv` 中的受损转义控制符（如 `oldgame\\\n64`）无损还原为合法路径（回归单测 `windows_paths_with_n_r_t_subfolders_roundtrip_and_heal_legacy_tsv`）。
+
+### 验证结果
+- macOS（`aarch64-apple-darwin`）：
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` 通过（0 warnings / 0 errors）。
+  - `CARGO_INCREMENTAL=0 cargo test --locked --workspace` 全量通过：**208 passed, 0 failed, 39 ignored**（含 `worker_startup_error_and_eof_are_readable`、`core_and_bios_error_detection_is_accurate`、`launch_readiness_rejects_missing_core_and_required_bios_cleanly`、`missing_core_and_bios_prompts_and_non_overlapping_error_banner` 与 `windows_paths_with_n_r_t_subfolders_roundtrip_and_heal_legacy_tsv`）。
+- Windows（`x86_64-pc-windows-msvc` 经 `cargo xwin`）：`RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc` 与 Release 编译通过，已更新 `target/win-dist/RetroBox.exe`（附带 Buildbot 拉取的 22 枚 `x86_64` 核心 DLL 及 `PPSSPP/assets`）。
+
+## v0.2 触屏/鼠标点击支持拓展至全部可交互核心（NDS / 3DS / Flash / J2ME）（2026-12-24）
+
+### 完成清单
+- **全触屏与交互舞台平台标记及核心选项预置**：
+  - [crates/retrobox-domain/src/platform/profiles.rs](../crates/retrobox-domain/src/platform/profiles.rs) 为 `3ds`（`citra_libretro`）、`flash`（`ruffle_libretro`）与 `java`（`freej2me_libretro`）启用 `touch: true`（连同既有 `nds` 共 4 个支持画面直点的平台）。
+  - [crates/retrobox-emulator/src/libretro/options.rs](../crates/retrobox-emulator/src/libretro/options.rs) 的 `seed_core_options` 为 `3ds` 预置 `citra_touch_touchscreen = "enabled"` 与 `citra_mouse_touchscreen = "enabled"`，为 `java` 预置 `freej2me_pointertype = "Touch"`（点击即直达对应像素坐标，若用户在核心选项切回 `Mouse` 同样支持相对指针移动）。
+- **Libretro `DEVICE_POINTER` + `DEVICE_MOUSE` 双通道统一输入管线**：
+  - [crates/retrobox-emulator/src/libretro/ffi.rs](../crates/retrobox-emulator/src/libretro/ffi.rs) 与 [callbacks.rs](../crates/retrobox-emulator/src/libretro/callbacks.rs) 新增公共 `PointerInput { x, y, pressed }` 与 `DEVICE_MOUSE (2)` 响应：按帧根据 `video_refresh` / `av_info` 帧尺寸把全画幅归一化坐标换算为 `mouse_delta`（帧结束后自动清零，按住或悬停不累加漂移），同时支持 `ROTATION` 逆旋转、Citra `(0, 0)` 防跳过微偏及 `MOUSE_LEFT` / `POINTER_PRESSED` 精确联动，使仅查询相对鼠标增量的 `ruffle_libretro`（Flash）与支持绝/相对指针的 `citra` / `freej2me` / `melonds` 均可在点击、拖拽与悬停时准确命中目标像素。
+  - [core.rs](../crates/retrobox-emulator/src/libretro/core.rs)、[sim_thread.rs](../crates/retrobox-emulator/src/sim_thread.rs)、[core_process.rs](../crates/retrobox-emulator/src/core_process.rs) 与 [runtime.rs](../crates/retrobox-emulator/src/runtime.rs) 打通 `PointerInput`（全画幅 `[0.0, 1.0]` → `[-32767, 32767]` + 悬停/按下标志，`FRAME` IPC 第 3 字节与 `tap_point` / `latched_tap` 保序锁存，防止跨帧快速点击在双线程或独立核心子进程下丢tap）。
+- **全画面自适应触控/鼠标热区**：
+  - [helpers.slint](../crates/retrobox-ui/ui/state/helpers.slint)、[playing_page.slint](../crates/retrobox-ui/ui/pages/playing_page.slint)、[app.slint](../crates/retrobox-ui/ui/app.slint)、[ui_io.rs](../crates/retrobox-app/src/ui_io.rs) 与 [bindings.rs](../crates/retrobox-app/src/bindings.rs) 将原先仅硬编码为 `NDS` 下半屏（`picture.height / 2`）的 `TouchArea` 扩展为全部支持触屏/鼠标平台（`current-game-touch || UiText.supports-touch(current-game-platform)`）的**整帧视频区域**：兼容 `melonds` 横排/单屏/混合布局与 3DS/Flash/J2ME 全屏交互，支持鼠标点击/悬停/拖拽及触摸屏轻触，并在指针离开画面或启用 `VirtualPad` / 暂停浮层时正确让渡或清空状态。
+
+### 验证结果
+- macOS（`aarch64-apple-darwin`）：
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` 通过（0 warnings / 0 errors）。
+  - `CARGO_INCREMENTAL=0 cargo test --locked --workspace` 全量通过：**203 passed; 0 failed; 39 ignored**（含 `touch_platform_core_options_and_pointer_mouse_callbacks_work`、`playing_touch_platforms_route_mouse_and_touch_clicks_to_stylus` 与更新后的 `quick_input_survives_one_frame_and_clears`）。
+- Windows（`x86_64-pc-windows-msvc` 经 `cargo xwin`）：`RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc` 与 `cargo xwin build --locked -p retrobox-app --all-targets` 通过（0 warnings / 0 errors）。
+
 ## v0.2 拆分 Push 快速 CI 与手动触发多平台核心构建流水线（2026-12-24）
 
 - **CI 职责解耦（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) / [`.github/workflows/cores-ci.yml`](../.github/workflows/cores-ci.yml) / [`README.md`](../README.md) / [`final-development-plan-v1.0.md`](./final-development-plan-v1.0.md)）**：

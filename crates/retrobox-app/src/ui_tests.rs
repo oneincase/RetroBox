@@ -70,6 +70,7 @@ fn grid_and_detail_actions_target_visible_game() {
             .map(|p| PlatformChip {
                 id: p.id.into(),
                 label: p.display_name.into(),
+                ..Default::default()
             })
             .collect::<Vec<_>>(),
     )));
@@ -80,6 +81,7 @@ fn grid_and_detail_actions_target_visible_game() {
                 id: p.id.into(),
                 label: p.display_name.into(),
                 count: 12,
+                ..Default::default()
             })
             .collect::<Vec<_>>(),
     )));
@@ -374,6 +376,7 @@ fn desktop_reference_screens() {
                 label: (*s).into(),
                 id: s.to_lowercase().into(),
                 count: 12,
+                ..Default::default()
             })
             .collect::<Vec<_>>(),
     )));
@@ -383,6 +386,7 @@ fn desktop_reference_screens() {
             .map(|p| PlatformChip {
                 id: p.id.into(),
                 label: p.display_name.into(),
+                ..Default::default()
             })
             .collect::<Vec<_>>(),
     )));
@@ -497,6 +501,7 @@ fn platform_strip_reveals_focused_and_selected_chip() {
             .map(|p| PlatformChip {
                 id: p.id.into(),
                 label: p.display_name.into(),
+                ..Default::default()
             })
             .collect::<Vec<_>>(),
     )));
@@ -796,10 +801,12 @@ fn p1_search_chips_sort_coexist_and_detail_slot_tools() {
         PlatformChip {
             id: "gba".into(),
             label: "GBA".into(),
+            ..Default::default()
         },
         PlatformChip {
             id: "nes".into(),
             label: "NES".into(),
+            ..Default::default()
         },
     ])));
     rebuild_grid(&ui);
@@ -2082,4 +2089,264 @@ fn controller_mapper_supports_per_platform_gamepad_and_key_callbacks() {
     assert_eq!(swapped.as_deref(), Some("b"));
     assert_eq!(pad_map.get("a").map(String::as_str), Some("east"));
     assert_eq!(pad_map.get("b").map(String::as_str), Some("south"));
+}
+
+#[test]
+fn playing_touch_platforms_route_mouse_and_touch_clicks_to_stylus() {
+    use slint::platform::PointerEventButton;
+    let ui = window();
+    ui.set_current_page("playing".into());
+    ui.set_current_game_title("Touch Demo".into());
+    ui.set_display_w(640.0);
+    ui.set_display_h(480.0);
+    settle();
+
+    let events = Rc::new(RefCell::new(Vec::<(f32, f32, bool)>::new()));
+    ui.on_stylus({
+        let events = events.clone();
+        move |x, y, down| {
+            events.borrow_mut().push((x, y, down));
+        }
+    });
+
+    let click_at = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+        settle();
+    };
+
+    // 1) NDS/3DS/Flash/Java 全部支持在全画面范围点击与触控（不限于 NDS 下半屏）
+    for platform in ["NDS", "3DS", "FLASH", "JAVA"] {
+        ui.set_current_game_platform(platform.into());
+        ui.set_current_game_touch(false);
+        settle();
+        events.borrow_mut().clear();
+
+        // 画面上半区域 (480, 240) 与中心 (640, 360) 均可响应点击和抬起
+        click_at(480.0, 240.0);
+        assert!(
+            events.borrow().iter().any(|&(nx, ny, down)| {
+                down && (nx - 0.25).abs() < 0.02 && (ny - 0.25).abs() < 0.02
+            }),
+            "{platform} upper screen click not routed: {:?}",
+            events.borrow()
+        );
+        assert!(
+            events.borrow().iter().any(|&(nx, ny, down)| {
+                !down && (nx - 0.25).abs() < 0.02 && (ny - 0.25).abs() < 0.02
+            }),
+            "{platform} release position missing: {:?}",
+            events.borrow()
+        );
+
+        click_at(800.0, 480.0);
+        assert!(
+            events.borrow().iter().any(|&(nx, ny, down)| {
+                down && (nx - 0.75).abs() < 0.02 && (ny - 0.75).abs() < 0.02
+            }),
+            "{platform} lower screen click not routed: {:?}",
+            events.borrow()
+        );
+    }
+
+    // 2) 移出画面区域自动发送越界坐标 (-1, -1, false) 释放悬停指针
+    events.borrow_mut().clear();
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(50.0, 360.0),
+    });
+    settle();
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|&(nx, ny, down)| !down && nx < 0.0 && ny < 0.0),
+        "leaving picture should emit out-of-bounds release: {:?}",
+        events.borrow()
+    );
+
+    // 3) 开启虚拟手柄时，顶层按钮不应透传触控点击；非触屏平台不应触发 stylus
+    let vpad_clicks = Rc::new(std::cell::Cell::new(0));
+    ui.on_virtual_input({
+        let c = vpad_clicks.clone();
+        move |_, down| {
+            if down {
+                c.set(c.get() + 1);
+            }
+        }
+    });
+    ui.set_touch_controls(true);
+    settle();
+    events.borrow_mut().clear();
+    click_at(582.0, 680.0); // SELECT 虚拟按钮位于底部中央 (x≈582, y≈680)，位于 640x480 画面以外/边界上
+    click_at(78.0, 578.0); // 方向键左/上位于左下角
+    assert!(vpad_clicks.get() >= 1);
+
+    ui.set_touch_controls(false);
+    ui.set_pause_open(true);
+    settle();
+    events.borrow_mut().clear();
+    click_at(640.0, 360.0);
+    assert!(events.borrow().is_empty(), "pause overlay should block stylus");
+
+    ui.set_pause_open(false);
+    ui.set_current_game_platform("SNES".into());
+    ui.set_current_game_touch(false);
+    settle();
+    events.borrow_mut().clear();
+    click_at(640.0, 360.0);
+    assert!(
+        events.borrow().is_empty(),
+        "non-touch platform SNES should not emit stylus: {:?}",
+        events.borrow()
+    );
+}
+
+#[test]
+fn missing_core_and_bios_prompts_and_non_overlapping_error_banner() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    // 1) 空 BIOS 目录应标记所有含 required BIOS 的平台（如 NDS/PS2），但不误报仅有可选 BIOS 的 NES
+    let empty_bios = env::temp_dir().join(format!(
+        "retrobox-empty-bios-{}",
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir_all(&empty_bios).unwrap();
+    let report = retrobox_platform::bios::BiosReport::inspect(&empty_bios);
+    crate::library_presenter::update_bios_missing(&report);
+    assert!(crate::library_presenter::is_platform_bios_missing("nds"));
+    assert!(crate::library_presenter::is_platform_bios_missing("ps2"));
+    assert!(!crate::library_presenter::is_platform_bios_missing("nes"));
+    let _ = std::fs::remove_dir_all(&empty_bios);
+
+    // 2) CoreFileReport -> update_core_missing 同步更新缺失核心集合
+    let fake_cores = vec![retrobox_platform::cores::CoreFileReport {
+        platform: "nes",
+        display_name: "NES",
+        filename: "fceumm_libretro.dll".into(),
+        env_var: "RETROBOX_NES_CORE",
+        path: None,
+        available: false,
+    }];
+    crate::library_presenter::update_core_missing(&fake_cores);
+    assert!(crate::library_presenter::is_platform_core_missing("nes"));
+    assert!(!crate::library_presenter::is_platform_core_missing("snes"));
+
+    // 3) Library 页显示 load-error 横幅时，不得遮挡顶部平台筛选条（点击筛选芯片须仍可命中）
+    let ui = window();
+    let nes_msg = retrobox_platform::cores::missing_core_message(
+        retrobox_domain::platform::profile_for("nes").unwrap(),
+        "windows",
+    );
+    ui.set_platform_chips(ModelRc::new(VecModel::from(vec![
+        PlatformChip {
+            id: "nes".into(),
+            label: "NES".into(),
+            core_missing: true,
+            bios_missing: false,
+        },
+        PlatformChip {
+            id: "nds".into(),
+            label: "NDS".into(),
+            core_missing: false,
+            bios_missing: true,
+        },
+    ])));
+    ui.set_platform_cards(ModelRc::new(VecModel::from(vec![
+        PlatformCard {
+            id: "nes".into(),
+            label: "NES".into(),
+            count: 5,
+            core_missing: true,
+            bios_missing: false,
+        },
+        PlatformCard {
+            id: "nds".into(),
+            label: "NDS".into(),
+            count: 3,
+            core_missing: false,
+            bios_missing: true,
+        },
+    ])));
+    ui.set_library_games(ModelRc::new(VecModel::from(vec![LibraryGame {
+        game_id: "g-nes".into(),
+        title: "Contra".into(),
+        platform: "NES".into(),
+        core_missing: true,
+        ..Default::default()
+    }])));
+    ui.set_recent_games(ui.get_library_games());
+    ui.set_cores_complete(false);
+    ui.set_core_ok_count(25);
+    ui.set_core_total(26);
+    ui.set_core_dir_hint(r"cores\".into());
+    ui.set_core_files(ModelRc::new(VecModel::from(vec![
+        CoreFileInfo {
+            platform: "nes".into(),
+            display_name: "NES".into(),
+            filename: "fceumm_libretro.dll".into(),
+            env_var: "RETROBOX_NES_CORE".into(),
+            ok: false,
+        },
+        CoreFileInfo {
+            platform: "snes".into(),
+            display_name: "SNES".into(),
+            filename: "snes9x_libretro.dll".into(),
+            env_var: "RETROBOX_SNES_CORE".into(),
+            ok: true,
+        },
+    ])));
+    ui.set_current_page("library".into());
+    ui.set_library_platform("nes".into());
+    rebuild_grid(&ui);
+
+    show_load_error(&ui, "Missing ROM");
+    assert!(!ui.get_load_error_needs_setup());
+    show_load_error(&ui, &nes_msg);
+    assert!(ui.get_load_error_needs_setup());
+    settle();
+    snapshot(&ui, "library-missing-core-banner");
+
+    let selected_plat = Rc::new(RefCell::new(Vec::new()));
+    ui.on_set_library_platform({
+        let s = selected_plat.clone();
+        move |p| s.borrow_mut().push(p.to_string())
+    });
+
+    // 顶部筛选条 y 位于 header(64) + 8..50 -> 中心 y ≈ 93px（必须不被错误横幅拦截）
+    let click = |x: f32, y: f32| {
+        let pos = slint::LogicalPosition::new(x, y);
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: pos });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        settle();
+    };
+    click(140.0, 93.0);
+    assert!(
+        !selected_plat.borrow().is_empty(),
+        "top platform filter strip should stay clickable when load-error banner is visible"
+    );
+
+    // 点击底部错误横幅的「配置核心/BIOS」快捷按钮 -> 清空错误并直达设置核心页签
+    click(1135.0, 631.0);
+    assert_eq!(ui.get_load_error(), "");
+    assert!(!ui.get_load_error_needs_setup());
+    assert_eq!(ui.get_current_page(), "settings");
+    assert_eq!(ui.get_settings_category(), 4);
+    assert!(ui.get_settings_show_cores());
+    snapshot(&ui, "settings-cores-checklist");
 }

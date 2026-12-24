@@ -93,7 +93,10 @@ pub(super) fn create_context(
     version_major: u32,
     version_minor: u32,
 ) -> Result<ContextStorage, String> {
-    create_context_with_options(core_profile, version_major, version_minor, true)
+    // 核心显式请求 OpenGL 3.x / Core profile 时，绝不静默降级为 Legacy WGL 2.1：
+    // 否则核心侧调用高版本 GL 符号将拿到空指针并直接崩溃（0x00000000）。
+    let allow_legacy = !core_profile && version_major < 3;
+    create_context_with_options(core_profile, version_major, version_minor, allow_legacy)
 }
 
 /// 严格探测 WGL `wglCreateContextAttribsARB` 是否能创建指定版本与 Profile 的现代上下文（不回退 legacy WGL）。
@@ -106,6 +109,16 @@ pub fn probe_modern_wgl_context(
     version_minor: u32,
 ) -> bool {
     match create_context_with_options(core_profile, version_major, version_minor, false) {
+        Ok(storage) => {
+            teardown_context(storage, capture_current());
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+pub(super) fn probe_compat_wgl_context() -> bool {
+    match create_context_with_options(false, 2, 1, true) {
         Ok(storage) => {
             teardown_context(storage, capture_current());
             true
