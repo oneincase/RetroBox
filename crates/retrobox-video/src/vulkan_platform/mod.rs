@@ -8,6 +8,35 @@
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+pub mod linux;
+
+#[cfg(target_os = "macos")]
+pub use macos::{DEVICE_EXTENSIONS, INSTANCE_EXTENSIONS, INSTANCE_FLAGS};
+#[cfg(target_os = "windows")]
+pub use windows::{DEVICE_EXTENSIONS, INSTANCE_EXTENSIONS, INSTANCE_FLAGS};
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+pub use linux::{DEVICE_EXTENSIONS, INSTANCE_EXTENSIONS, INSTANCE_FLAGS};
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+)))]
+pub const INSTANCE_EXTENSIONS: &[&str] = &[];
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+)))]
+pub const INSTANCE_FLAGS: ash::vk::InstanceCreateFlags = ash::vk::InstanceCreateFlags::empty();
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+)))]
+pub const DEVICE_EXTENSIONS: &[&str] = &[];
 
 /// 测试串行化锁：多个测试并发 dlopen/dlclose MoltenVK + 建 instance 会互相踩。
 /// 原 `#[cfg(test)] pub(crate)`；拆分后验收套件经 shim 与本 crate 单元测试
@@ -38,13 +67,22 @@ impl std::fmt::Display for LoaderError {
 fn platform_default_candidates() -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
-        let mut out = Vec::new();
-        out.extend(macos::search_paths());
-        out
+        macos::search_paths()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        // 非 Apple 平台交给系统 loader 名，由 ash::Entry::load() 查找。
+        windows::search_paths()
+    }
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    {
+        linux::search_paths()
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        all(target_os = "linux", not(target_env = "ohos"))
+    )))]
+    {
         Vec::new()
     }
 }

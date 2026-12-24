@@ -18,6 +18,8 @@ pub mod traits;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos")), test))]
+pub mod desktop_host;
 
 pub use cadence::{fingerprint_rgba, interpolation_phases, CadenceDecision, CadenceTracker};
 pub use caps::{
@@ -46,7 +48,13 @@ use std::sync::Arc;
 pub fn build_default_registry() -> BackendRegistry {
     #[cfg(target_os = "macos")]
     let host: Arc<dyn PlatformEnhancementHost> = Arc::new(macos::MacosEnhancementHost::new());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
+    let host: Arc<dyn PlatformEnhancementHost> = Arc::new(desktop_host::DesktopEnhancementHost::new());
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        all(target_os = "linux", not(target_env = "ohos"))
+    )))]
     let host: Arc<dyn PlatformEnhancementHost> = Arc::new(traits::DefaultPlatformHost::default());
 
     let mut registry = BackendRegistry::new(host);

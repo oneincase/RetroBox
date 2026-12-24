@@ -13,8 +13,11 @@ mod negotiation;
 mod queue_lock;
 mod readback;
 
-pub use device::{create_device, VulkanDevice};
-pub use instance::{log_probe, probe, startup_probe, vulkan_usable, DeviceInfo, FrontendError, Probe};
+pub use device::{create_device, is_software_adapter, is_software_device_summary, VulkanDevice};
+pub use instance::{
+    log_probe, probe, startup_probe, vulkan_hardware_usable, vulkan_usable, DeviceInfo,
+    FrontendError, Probe,
+};
 pub use negotiation::new_with_negotiation;
 pub use queue_lock::QueueStats;
 pub use readback::{
@@ -98,6 +101,56 @@ mod tests {
         let published = callbacks.image.lock().unwrap().take().unwrap();
         assert_eq!(published.format, image.create_info.format);
         assert_eq!(published.layout, image.image_layout);
+    }
+
+    #[test]
+    fn ranks_discrete_above_integrated_and_software_adapters() {
+        use ash::vk::PhysicalDeviceType as Ty;
+        let discrete = device::score_physical_device(Ty::DISCRETE_GPU, "NVIDIA GeForce RTX 4070");
+        let integrated = device::score_physical_device(Ty::INTEGRATED_GPU, "AMD Radeon Graphics");
+        let vgpu = device::score_physical_device(Ty::VIRTUAL_GPU, "Virgl");
+        let cpu = device::score_physical_device(Ty::CPU, "llvmpipe");
+        let disguised_sw = device::score_physical_device(Ty::OTHER, "Lavapipe LLVM");
+        assert!(discrete > integrated);
+        assert!(integrated > vgpu);
+        assert!(vgpu > cpu);
+        assert_eq!(cpu, disguised_sw);
+
+        let p_hw = Probe {
+            loader_path: "test".into(),
+            instance_api_version: "1.3.0".into(),
+            enabled_instance_extensions: vec![],
+            devices: vec![
+                DeviceInfo {
+                    name: "llvmpipe (LLVM 18)".into(),
+                    vendor_id: 0x10005,
+                    device_id: 0,
+                    device_type: "CPU".into(),
+                    api_version: "1.3.0".into(),
+                    driver_version: 1,
+                    graphics_queue_family: Some(0),
+                    supports_compute: true,
+                    supports_transfer: true,
+                },
+                DeviceInfo {
+                    name: "AMD Radeon RX 7800 XT".into(),
+                    vendor_id: 0x1002,
+                    device_id: 0x747e,
+                    device_type: "DISCRETE_GPU".into(),
+                    api_version: "1.3.0".into(),
+                    driver_version: 1,
+                    graphics_queue_family: Some(0),
+                    supports_compute: true,
+                    supports_transfer: true,
+                },
+            ],
+        };
+        assert!(p_hw.has_hardware_device());
+        let p_sw_only = Probe {
+            devices: vec![p_hw.devices[0].clone()],
+            ..p_hw.clone()
+        };
+        assert!(!p_sw_only.has_hardware_device());
     }
 
     #[test]

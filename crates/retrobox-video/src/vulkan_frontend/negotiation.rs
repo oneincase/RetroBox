@@ -1,6 +1,6 @@
 //! libretro Vulkan context negotiation（v1 与 v2）及 headless Metal surface 辅助。
 
-use super::device::{create_device, VulkanDevice};
+use super::device::{create_device, select_preferred_physical_device, VulkanDevice};
 use super::instance::{
     create_configured_instance, destroy_instance_if_available, vk_result, FrontendError,
 };
@@ -92,18 +92,114 @@ pub(super) unsafe fn destroy_negotiation_surface(
     }
 }
 
+#[cfg(target_os = "windows")]
+fn create_win32_surface_for(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+) -> Option<ash::vk::SurfaceKHR> {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, RegisterClassExW, WNDCLASSEXW,
+        },
+    };
+
+    unsafe extern "system" fn vk_dummy_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    static DUMMY_HWND: OnceLock<isize> = OnceLock::new();
+    let raw_hwnd = *DUMMY_HWND.get_or_init(|| unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let cls_name: Vec<u16> = "RetroBoxVkDummyWindow\0".encode_utf16().collect();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(vk_dummy_wnd_proc),
+            hInstance: hinst,
+            lpszClassName: cls_name.as_ptr(),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        let title: Vec<u16> = "RetroBoxVK\0".encode_utf16().collect();
+        CreateWindowExW(
+            0,
+            cls_name.as_ptr(),
+            title.as_ptr(),
+            0,
+            0,
+            0,
+            640,
+            480,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null(),
+        ) as isize
+    });
+    if raw_hwnd == 0 {
+        return None;
+    }
+    let hinst = unsafe { GetModuleHandleW(std::ptr::null()) as isize };
+    let ext = ash::khr::win32_surface::Instance::new(entry, instance);
+    let info = ash::vk::Win32SurfaceCreateInfoKHR {
+        hinstance: hinst,
+        hwnd: raw_hwnd,
+        ..Default::default()
+    };
+    unsafe { ext.create_win32_surface(&info, None) }.ok()
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+fn create_linux_headless_surface_for(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+) -> Option<ash::vk::SurfaceKHR> {
+    if unsafe {
+        super::instance::instance_function_available(entry, instance, c"vkCreateHeadlessSurfaceEXT")
+    } {
+        let ext = ash::ext::headless_surface::Instance::new(entry, instance);
+        let info = ash::vk::HeadlessSurfaceCreateInfoEXT::default();
+        return unsafe { ext.create_headless_surface(&info, None) }.ok();
+    }
+    None
+}
+
 fn prepare_negotiation_surface(
     entry: &ash::Entry,
     instance: &ash::Instance,
     want_surface: bool,
 ) -> ash::vk::SurfaceKHR {
-    #[cfg(target_os = "macos")]
-    if want_surface {
-        return create_metal_surface_for(entry, instance).unwrap_or(ash::vk::SurfaceKHR::null());
+    if !want_surface {
+        return ash::vk::SurfaceKHR::null();
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (entry, instance, want_surface);
-    ash::vk::SurfaceKHR::null()
+    #[cfg(target_os = "macos")]
+    {
+        create_metal_surface_for(entry, instance).unwrap_or(ash::vk::SurfaceKHR::null())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        create_win32_surface_for(entry, instance).unwrap_or(ash::vk::SurfaceKHR::null())
+    }
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    {
+        create_linux_headless_surface_for(entry, instance).unwrap_or(ash::vk::SurfaceKHR::null())
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        all(target_os = "linux", not(target_env = "ohos"))
+    )))]
+    {
+        let _ = (entry, instance);
+        ash::vk::SurfaceKHR::null()
+    }
 }
 
 /// 用协商回调返回的设备替换占位前端中的临时 device/instance（保持 Box 地址不变）。
@@ -226,9 +322,9 @@ pub fn new_with_negotiation(
             });
         }
     };
-    let gpu = physicals
-        .first()
-        .copied()
+    let gpu = select_preferred_physical_device(&instance, &physicals)
+        .map(|(dev, _, _)| dev)
+        .or_else(|| physicals.first().copied())
         .unwrap_or(ash::vk::PhysicalDevice::null());
     if gpu == ash::vk::PhysicalDevice::null() {
         unsafe { destroy_instance_if_available(&entry, &instance) };
@@ -310,15 +406,13 @@ unsafe extern "C" fn v2_create_instance_wrapper(
     let ctx = &*(opaque as *const V2NegotiationCtx);
     let ci = &*create_info;
     let mut names: Vec<*const std::ffi::c_char> = Vec::new();
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut owned: Vec<CString> = Vec::new();
     if !ci.pp_enabled_extension_names.is_null() {
         for i in 0..ci.enabled_extension_count as usize {
             names.push(*ci.pp_enabled_extension_names.add(i));
         }
     }
-    #[cfg(target_os = "macos")]
-    {
+    if !vulkan_platform::INSTANCE_EXTENSIONS.is_empty() {
         let available = ctx
             .entry
             .enumerate_instance_extension_properties(None)
@@ -331,7 +425,7 @@ unsafe extern "C" fn v2_create_instance_wrapper(
                     .unwrap_or_default()
             })
             .collect();
-        for wanted in vulkan_platform::macos::INSTANCE_EXTENSIONS {
+        for wanted in vulkan_platform::INSTANCE_EXTENSIONS {
             let already = names
                 .iter()
                 .any(|p| CStr::from_ptr(*p).to_str().map(|s| s == *wanted).unwrap_or(false));
@@ -350,13 +444,8 @@ unsafe extern "C" fn v2_create_instance_wrapper(
     } else {
         names.as_ptr()
     };
-    #[cfg(target_os = "macos")]
-    {
-        merged.flags |= vulkan_platform::macos::INSTANCE_FLAGS;
-    }
-    let _ = &owned;
-    #[cfg(not(target_os = "macos"))]
-    let _ = CStr::from_ptr;
+    merged.flags |= vulkan_platform::INSTANCE_FLAGS;
+    let _ = (&owned, CStr::from_ptr);
     match ctx.entry.create_instance(&merged, None) {
         Ok(inst) => inst.handle(),
         Err(e) => {
@@ -441,9 +530,9 @@ fn new_with_negotiation_v2(
         stage: "v2_physical_devices",
         reason: format!("vkEnumeratePhysicalDevices 失败: {}", vk_result(e)),
     })?;
-    let gpu = physicals
-        .first()
-        .copied()
+    let gpu = select_preferred_physical_device(&ash_instance, &physicals)
+        .map(|(dev, _, _)| dev)
+        .or_else(|| physicals.first().copied())
         .unwrap_or(ash::vk::PhysicalDevice::null());
     if gpu == ash::vk::PhysicalDevice::null() {
         unsafe { ash_instance.destroy_instance(None) };

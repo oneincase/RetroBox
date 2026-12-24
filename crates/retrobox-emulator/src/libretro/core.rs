@@ -333,10 +333,15 @@ impl LibretroCore {
         drop(current);
         if self.profile_id == "psp" {
             let backend = std::env::var("RETROBOX_PSP_BACKEND").unwrap_or_default();
+            let desktop_vulkan = cfg!(any(
+                target_os = "macos",
+                target_os = "windows",
+                all(target_os = "linux", not(target_env = "ohos"))
+            ));
             let vulkan = match backend.trim() {
                 "vulkan" => true,
-                "" | "auto" if cfg!(target_os = "macos") => {
-                    retrobox_video::vulkan_frontend::probe().is_ok_and(|p| !p.devices.is_empty())
+                "" | "auto" if desktop_vulkan => {
+                    retrobox_video::vulkan_frontend::vulkan_hardware_usable()
                 }
                 _ => false,
             };
@@ -444,24 +449,13 @@ impl LibretroCore {
     pub unsafe fn unload_rom(&mut self) {
         if self.game_loaded {
             let gl = hw_render_is_gl();
-            let prev = retrobox_video::gl_frontend::cgl_current();
-            let ours = if gl {
-                retrobox_video::gl_frontend::frontend_ctx_address()
+            let _gl_restore = if gl {
+                Some(retrobox_video::gl_frontend::begin_teardown_restore_guard())
             } else {
-                0
+                None
             };
-            if gl {
-                retrobox_video::gl_frontend::make_current();
-            }
             (self.unload_game)();
             self.stop_hw_render();
-            if gl {
-                if prev != 0 && prev != ours {
-                    retrobox_video::gl_frontend::cgl_set(prev);
-                } else {
-                    retrobox_video::gl_frontend::cgl_set(0);
-                }
-            }
             self.game_loaded = false;
             self.av_info = None;
         }

@@ -94,16 +94,12 @@ pub(super) fn create_configured_instance(
         })
         .collect();
 
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut enabled: Vec<String> = Vec::new();
-    #[cfg(target_os = "macos")]
-    for wanted in vulkan_platform::macos::INSTANCE_EXTENSIONS {
+    for wanted in vulkan_platform::INSTANCE_EXTENSIONS {
         if available_names.iter().any(|name| name == wanted) {
             enabled.push((*wanted).to_owned());
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = &available_names;
     // 指针必须是带 NUL 的 C 字符串，CString 需存活到 create_instance 之后。
     let extension_cstrings: Vec<std::ffi::CString> = enabled
         .iter()
@@ -114,10 +110,7 @@ pub(super) fn create_configured_instance(
         .map(|name| name.as_ptr())
         .collect();
 
-    #[cfg(target_os = "macos")]
-    let flags = vulkan_platform::macos::INSTANCE_FLAGS;
-    #[cfg(not(target_os = "macos"))]
-    let flags = ash::vk::InstanceCreateFlags::empty();
+    let flags = vulkan_platform::INSTANCE_FLAGS;
 
     let (_layer_names, layer_ptrs) = validation_layer_ptrs();
     let create_info = ash::vk::InstanceCreateInfo {
@@ -145,6 +138,16 @@ pub struct Probe {
     pub instance_api_version: String,
     pub devices: Vec<DeviceInfo>,
     pub enabled_instance_extensions: Vec<String>,
+}
+
+impl Probe {
+    /// 是否存在至少一台硬件 GPU（排除 lavapipe / llvmpipe / SwiftShader 等纯软件光栅化器）。
+    pub fn has_hardware_device(&self) -> bool {
+        self.devices.iter().any(|d| {
+            d.graphics_queue_family.is_some()
+                && !super::device::is_software_device_summary(&d.device_type, &d.name)
+        })
+    }
 }
 
 /// 阶段 1 的探测：加载 loader、创建 instance、枚举物理设备。
@@ -294,6 +297,15 @@ pub fn vulkan_usable() -> bool {
     static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *USABLE.get_or_init(|| match probe() {
         Ok(probe) => !probe.devices.is_empty(),
+        Err(_) => false,
+    })
+}
+
+/// 启动探测能否枚举到非软件 Vulkan 硬件 GPU（Windows/Linux 自动启用 PSP 等硬件 Vulkan 的依据）。
+pub fn vulkan_hardware_usable() -> bool {
+    static HW_USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HW_USABLE.get_or_init(|| match probe() {
+        Ok(probe) => probe.has_hardware_device(),
         Err(_) => false,
     })
 }

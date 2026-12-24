@@ -1,5 +1,25 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 M2.3 跨平台 GL（CGL/WGL/EGL）、Vulkan 多卡选卡与桌面画质增强宿主（2026-12-24）
+
+- **跨平台无头 OpenGL 前端拆分与动态符号分发（[`gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs) / [`macos.rs`](../crates/retrobox-video/src/gl_frontend/macos.rs) / [`windows.rs`](../crates/retrobox-video/src/gl_frontend/windows.rs) / [`linux.rs`](../crates/retrobox-video/src/gl_frontend/linux.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs)）**：
+  - 将原 macOS 独占 `gl_frontend.rs` 拆分为「共享 `GlProcs` + FBO/`read_pixels` + `bind_framebuffer_redirect` 公共层」与三端无头上下文后端：
+    - macOS 保留 CGL 3.2 Core/Legacy 无 drawable 上下文；
+    - Windows 基于 `windows-sys` (`Win32_Graphics_OpenGL` / `Gdi` / `WindowsAndMessaging`) 以隐藏 `1×1` dummy `HWND` 激活 `wglCreateContextAttribsARB` / Legacy WGL 上下文，并通过 `wglGetProcAddress`（过滤 `-1/1/2/3` 哨兵值）+ `opengl32.dll` `GetProcAddress` 动态解析 GL 函数；
+    - Linux 通过 `libc::dlopen("libEGL.so.1")` + `libOpenGL.so.0` / `libGL.so.1` 动态加载 `EGL_MESA_platform_surfaceless` / `EGL_KHR_surfaceless_context` 或 `1×1` Pbuffer，零 X11/Wayland 头文件编译依赖。
+  - 在 `gl_frontend` 新增 `begin_teardown_restore_guard` 替代 `core.rs::unload_rom` 的裸指针 `cgl_current/cgl_set`，在 Windows（`HDC + HGLRC`）与 Linux（`EGLDisplay + draw/read + ctx`）卸载核心时同样无损恢复或置空 Slint/外部 GL 上下文。
+- **跨平台 Vulkan Loader、无头 Surface 与多 GPU 选卡优先级（[`vulkan_platform/`](../crates/retrobox-video/src/vulkan_platform/mod.rs) / [`device.rs`](../crates/retrobox-video/src/vulkan_frontend/device.rs) / [`instance.rs`](../crates/retrobox-video/src/vulkan_frontend/instance.rs) / [`negotiation.rs`](../crates/retrobox-video/src/vulkan_frontend/negotiation.rs)）**：
+  - 新增 [`vulkan_platform/windows.rs`](../crates/retrobox-video/src/vulkan_platform/windows.rs)（`vulkan-1.dll` + `VK_KHR_surface` / `VK_KHR_win32_surface`）与 [`vulkan_platform/linux.rs`](../crates/retrobox-video/src/vulkan_platform/linux.rs)（`libvulkan.so.1` + `VK_KHR_surface` / `VK_EXT_headless_surface`），统一 `vulkan_platform::{INSTANCE_EXTENSIONS, DEVICE_EXTENSIONS, INSTANCE_FLAGS}` 导出；`negotiation.rs`（v1/v2）为 Windows / Linux Dolphin 等依赖非空 `SurfaceKHR` 的核心补齐隐藏 Win32 / Headless surface 协商通路。
+  - 新增 `score_physical_device` 与 `select_preferred_physical_device` 并接入 `create_device` 与 v1/v2 协商选卡（独显 > 核显 > 虚拟 GPU > 其它硬件 > CPU / `llvmpipe` / `lavapipe` / `SwiftShader` / `Microsoft Basic Render`），避免双显卡笔记本或 Linux Mesa 容器误选软件渲染器；新增 `Probe::has_hardware_device()` 与 `vulkan_hardware_usable()`，使 [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) 在 macOS / Windows / 非 OHOS Linux 下自动探测硬件 Vulkan 后启用 PPSSPP Vulkan 渲染并在无硬件 Vulkan 时平滑回退软件模式。
+- **Windows / Linux 桌面 `PlatformEnhancementHost`（[`desktop_host.rs`](../crates/retrobox-video/src/enhance/desktop_host.rs) / [`enhance/mod.rs`](../crates/retrobox-video/src/enhance/mod.rs)）**：
+  - 实现 [`DesktopEnhancementHost`](../crates/retrobox-video/src/enhance/desktop_host.rs)：Windows 经 `EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS)` 与 `GetSystemPowerStatus` 上报屏幕刷新率、供电/省电与低电量状态；Linux 经 `/sys/class/drm/*/modes`（或 `RETROBOX_DISPLAY_HZ`）、`/sys/class/power_supply`、`/sys/firmware/acpi/platform_profile` 与 `/sys/class/thermal/thermal_zone*/temp` 上报刷新率、电源与温控分级，并接入 `build_default_registry()` 与 `PortableWgpuBackend`。
+- **验证**：
+  - `python3 prototype/scripts/check-docs.py`：22 份 Markdown 0 断链（同步修正 `platform-adaptation-plan-v0.2.md` 与 `video-enhancement-abstraction-plan-v1.0.md` 中的 `gl_frontend` 路径链接）。
+  - `cargo check -p retrobox-video --all-targets --target x86_64-pc-windows-msvc`：通过（0 错误、0 警告）。
+  - `cargo check -p retrobox-video --all-targets --target x86_64-unknown-linux-gnu`：通过（0 错误、0 警告）。
+  - `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：0 警告、0 错误。
+  - `CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh`：**186 通过 / 0 失败 / 38 忽略**（新增 `desktop_gl_frontend_creates_and_tears_down_cleanly`、`ranks_discrete_above_integrated_and_software_adapters`、`parses_drm_modes_windows_power_and_linux_thermal_thresholds`），`RetroBox.app` 打包与 `plutil` 校验通过。
+
 ## v0.2 M2.2 Windows & Linux 独立核心子进程隔离与跨端 IPC/SHM（2026-12-24）
 
 - **解除 Unix 独享隔离限制并抽象桌面端共享通信协议（[`main.rs`](../crates/retrobox-app/src/main.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：

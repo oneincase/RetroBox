@@ -35,7 +35,7 @@
 | **G2** | [`resolve.rs`](../crates/retrobox-domain/src/platform/resolve.rs)、[`cores.rs`](../crates/retrobox-platform/src/cores.rs)、[`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) | 包内搜索仅查 `exe/../../Resources/`；`dev_core_dir()` 在两处重复硬编码 `../../platforms/macos` | Windows/Linux 安装与便携目录没有 `Contents/Resources/` 结构；开发期需要分平台核心目录 |
 | **G3** | [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) | `--retrobox-core-worker` 全部基于 `#[cfg(unix)]`（`UnixStream::pair`、`shm_open`、`setsid`、`dup2`、`_exit`、`killpg`）；`#[cfg(not(unix))]` 直接关闭隔离并报 `Unsupported` | **Windows 失去核心隔离**，Flycast 换游戏崩溃、Citra/PCSX2/JVM 异常会直接拖垮主进程；Linux 需确认 `/dev/shm` 小容量（如 64MB 容器）下回退稳定性 |
 | **G4** | [`app_context.rs`](../crates/retrobox-app/src/app_context.rs) | `default_data_dir()` 仅处理 `target_os = "macos"`（`~/Library/Application Support/RetroBox`），其余 OS 退回 `current_dir()/.retrobox-data` | 安装到 `C:\Program Files\` 或 `/usr/bin` 只读目录时，启动建库/写入配置文件会**直接 panic**；Windows `canonicalize()` 产生的 `\\?\` UNC 前缀也会使 C 核心打开 ROM 失败 |
-| **G5** | [`gl_frontend.rs`](../crates/retrobox-video/src/gl_frontend.rs) | 全文强绑定 macOS `OpenGL.framework` 与 `CGLChoosePixelFormat` / `CGLCreateContext` | **Windows 与 Linux 无法编译或运行任何 OpenGL 核心**（N64 `mupen64plus_next`、3DS GL 路径等） |
+| **G5** | [`gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs) | 全文强绑定 macOS `OpenGL.framework` 与 `CGLChoosePixelFormat` / `CGLCreateContext` | **Windows 与 Linux 无法编译或运行任何 OpenGL 核心**（N64 `mupen64plus_next`、3DS GL 路径等） |
 | **G6** | [`vulkan_platform/mod.rs`](../crates/retrobox-video/src/vulkan_platform/mod.rs)、[`instance.rs`](../crates/retrobox-video/src/vulkan_frontend/instance.rs)、[`device.rs`](../crates/retrobox-video/src/vulkan_frontend/device.rs)、[`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs) | `vulkan_platform` 仅实现 `macos.rs`；`three_ds_vulkan_from_env` 与 PPSSPP 自动探测仅在 `target_os = "macos"` 默认走 Vulkan | 缺少 Windows（多卡选卡、MoltenVK 排除）与 Linux（Mesa/NVK/Lavapipe 识别、Surface 扩展）专用模块；非 macOS 下 3DS/PSP 硬件策略需重新对齐 |
 | **G7** | [`retrobox-emulator/build.rs`](../crates/retrobox-emulator/build.rs) | 直接调用 `Command::new("cc")` / `"c++"` / `"ar"`，硬编码 `-std=c++17` 与 `#[cfg(target_os = "macos")] println!("cargo:rustc-link-lib=dylib=c++")` | Windows MSVC 环境无 `cc`/`ar` 工具链会直接编译失败；Linux 需正确链接 `libstdc++` 并处理 C++ 异常跨 FFI 边界 |
 | **G8** | [`retrobox-platform/Cargo.toml`](../crates/retrobox-platform/Cargo.toml)、[`credentials.rs`](../crates/retrobox-platform/src/credentials.rs)、[`bindings.rs`](../crates/retrobox-app/src/bindings.rs) | `keyring = "3"` 仅在 `macos` 启用 `apple-native`；`bindings.rs` 硬编码 `if !cfg!(target_os = "macos") { ui.set_pairing_status("storage"); return; }` | Windows/Linux 无法保存 WebDAV/同步/元数据密钥，局域网配对直接被拦截拒绝 |
@@ -160,7 +160,7 @@ v0.5.106 已证明全核心子进程隔离对稳定性至关重要。v0.2 **严�
 
 ### 4.3 阶段 3：跨平台 OpenGL / Vulkan 前端与画质增强接入（`retrobox-video`）
 
-1. **重构 [`gl_frontend.rs`](../crates/retrobox-video/src/gl_frontend.rs) 为“共享 FBO/回读逻辑 + 三端 Headless Context 后端”**：
+1. **重构 [`gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs) 为“共享 FBO/回读逻辑 + 三端 Headless Context 后端”**：
    - 将 FBO 创建、分辨率动态重建、帧缓冲 `0` 重定向（`bind_framebuffer_redirect` 解决 GLideN64 黑屏）以及 `glReadPixels` 垂直翻转抽离为跨平台共用层。
    - 平台上下文子模块：
      - **`macos`**：保留现有 CGL (`OpenGL.framework`) 与 Core Profile 4.1 降级逻辑。

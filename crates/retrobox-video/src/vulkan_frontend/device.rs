@@ -20,11 +20,83 @@ pub struct VulkanDevice {
     pub device_name: String,
 }
 
+/// 判断设备类型或名称是否属于软件光栅化器（如 lavapipe / llvmpipe / SwiftShader / WARP）。
+pub fn is_software_adapter(device_type: ash::vk::PhysicalDeviceType, name: &str) -> bool {
+    if device_type == ash::vk::PhysicalDeviceType::CPU {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.contains("llvmpipe")
+        || lower.contains("lavapipe")
+        || lower.contains("swiftshader")
+        || lower.contains("softpipe")
+        || lower.contains("microsoft basic render")
+}
+
+/// 同上，基于探测字符串形式（`format!("{:?}", properties.device_type)`）的判定。
+pub fn is_software_device_summary(device_type_debug: &str, name: &str) -> bool {
+    if device_type_debug.eq_ignore_ascii_case("CPU") {
+        return true;
+    }
+    is_software_adapter(ash::vk::PhysicalDeviceType::OTHER, name)
+}
+
+/// 为可用 PHYSICAL_DEVICE 计算优先级分值：
+/// 独显 (400) > 核显 (300) > 虚拟 GPU (200) > 其它硬件 (100) > 软件光栅化/CPU (10)。
+pub(super) fn score_physical_device(
+    device_type: ash::vk::PhysicalDeviceType,
+    name: &str,
+) -> i32 {
+    if is_software_adapter(device_type, name) {
+        return 10;
+    }
+    match device_type {
+        ash::vk::PhysicalDeviceType::DISCRETE_GPU => 400,
+        ash::vk::PhysicalDeviceType::INTEGRATED_GPU => 300,
+        ash::vk::PhysicalDeviceType::VIRTUAL_GPU => 200,
+        _ => 100,
+    }
+}
+
+/// 按多 GPU 优先级选取带 `GRAPHICS` 队列族的最佳物理设备及队列信息。
+pub(super) fn select_preferred_physical_device(
+    instance: &ash::Instance,
+    physicals: &[ash::vk::PhysicalDevice],
+) -> Option<(ash::vk::PhysicalDevice, u32, u32)> {
+    let mut best: Option<(i32, usize, ash::vk::PhysicalDevice, u32, u32)> = None;
+    for (ord, &physical) in physicals.iter().enumerate() {
+        let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
+        let Some((index, fam)) = families
+            .iter()
+            .enumerate()
+            .find(|(_, fam)| fam.queue_flags.contains(ash::vk::QueueFlags::GRAPHICS))
+        else {
+            continue;
+        };
+        let props = unsafe { instance.get_physical_device_properties(physical) };
+        let name = props
+            .device_name_as_c_str()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        let score = score_physical_device(props.device_type, &name);
+        let replace = match best {
+            None => true,
+            Some((best_score, best_ord, _, _, _)) => {
+                score > best_score || (score == best_score && ord < best_ord)
+            }
+        };
+        if replace {
+            best = Some((score, ord, physical, index as u32, fam.queue_count));
+        }
+    }
+    best.map(|(_, _, dev, q_idx, q_cnt)| (dev, q_idx, q_cnt))
+}
+
 /// 选择并创建 logical device（阶段 2 的验收路径）。
 ///
-/// - 选中首个有 GRAPHICS 队列族的物理设备（macOS 上通常是 Apple GPU）
-/// - 启用 `VK_KHR_portability_subset`（MoltenVK 必需）
-/// - 请求一个 GRAPHICS queue
+/// - 按 `Discrete > Integrated > Virtual > Other > CPU` 优先级选取带 GRAPHICS 队列族的物理设备
+/// - 启用平台所需设备扩展（如 macOS MoltenVK 的 `VK_KHR_portability_subset`）
+/// - 请求 GRAPHICS 与可选独立回读队列
 pub fn create_device() -> Result<VulkanDevice, FrontendError> {
     let loaded = vulkan_platform::load_vulkan_loader().map_err(FrontendError::from)?;
     let entry = loaded.entry;
@@ -42,18 +114,7 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
         stage: "physical_devices",
         reason: format!("vkEnumeratePhysicalDevices 失败: {}", vk_result(e)),
     })?;
-    let mut chosen = None;
-    for physical in physicals {
-        let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
-        if let Some((index, fam)) = families
-            .iter()
-            .enumerate()
-            .find(|(_, fam)| fam.queue_flags.contains(ash::vk::QueueFlags::GRAPHICS))
-        {
-            chosen = Some((physical, index as u32, fam.queue_count));
-            break;
-        }
-    }
+    let chosen = select_preferred_physical_device(&instance, &physicals);
     let Some((physical_device, queue_family_index, family_queue_count)) = chosen else {
         unsafe { destroy_instance_if_available(&entry, &instance) };
         return Err(FrontendError {
@@ -80,15 +141,12 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
                 .unwrap_or_default()
         })
         .collect();
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut device_enabled: Vec<String> = Vec::new();
-    #[cfg(target_os = "macos")]
-    for wanted in vulkan_platform::macos::DEVICE_EXTENSIONS {
+    for wanted in vulkan_platform::DEVICE_EXTENSIONS {
         if device_ext_names.iter().any(|n| n == wanted) {
             device_enabled.push((*wanted).to_owned());
         }
     }
-    #[cfg(not(target_os = "macos"))]
     let _ = &device_ext_names;
     let device_enabled_c: Vec<std::ffi::CString> = device_enabled
         .iter()

@@ -12,7 +12,7 @@
 
 1. **统一顶层抽象（一次编排、六端适配）**：在渲染无关、UI 无关的层次抽象出完整的超分（SR）、插帧（FI/FG）、能力探测、纹理互操作、刷新率调度与热控降级接口；**macOS、Windows、Linux、iOS、Android、HarmonyOS（鸿蒙）** 各自通过独立平台模块/后端 crate 实现，业务编排与模拟器核心零耦合。
 2. **兼顾 2D 像素复古与 3D 主机画面**：针对 RetroBox 覆盖的 26 个平台（NES/SNES/GB/GBA/MD/PCE/街机等 2D 像素平台，以及 PS1/N64/PSP/DC/GC/PS2/3DS/NDS 等 3D/双屏平台），按内容语义自动分流「像素保真超分」与「空间/光流画质增强」，不破坏像素锐度与原有 CRT/LCD 着色器效果。
-3. **跨硬件渲染后端与软件渲染统一接入**：同时承接软件渲染帧（CPU RGBA）、本地 Vulkan 前端（[`VulkanFrontend`](../crates/retrobox-video/src/vulkan_frontend/mod.rs)）、OpenGL/GLES 前端（[`gl_frontend.rs`](../crates/retrobox-video/src/gl_frontend.rs)）及独立核心子进程帧（[`Remote`](../crates/retrobox-emulator/src/core_process.rs)），支持「同构原生纹理零拷贝」与「异构受控 Staging 回退」双通路。
+3. **跨硬件渲染后端与软件渲染统一接入**：同时承接软件渲染帧（CPU RGBA）、本地 Vulkan 前端（[`VulkanFrontend`](../crates/retrobox-video/src/vulkan_frontend/mod.rs)）、OpenGL/GLES 前端（[`gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs)）及独立核心子进程帧（[`Remote`](../crates/retrobox-emulator/src/core_process.rs)），支持「同构原生纹理零拷贝」与「异构受控 Staging 回退」双通路。
 4. **严格遵守 UI 线程纪律与端侧热功耗边界**：所有模型加载、着色器编译、纹理上传、超分及光流插帧均在专用有界后台线程 / GPU 队列完成；支持移动端低电量与热降频滞回降级、快进旁路、读档防鬼影与输入延迟保护。
 
 ### 1.2 非目标（本阶段不做）
@@ -535,7 +535,7 @@ pub trait PlatformEnhancementHost: Send + Sync {
 ### 6.1 macOS（`target_os = "macos"`）
 
 - **图形底层与前端对接**：
-  - 原生 Metal (`MTLDevice` / `MTLCommandQueue`)，同时承接现有 MoltenVK 后端（[`vulkan_platform/macos.rs`](../crates/retrobox-video/src/vulkan_platform/macos.rs)）与 CGL OpenGL 后端（[`gl_frontend.rs`](../crates/retrobox-video/src/gl_frontend.rs)）。
+  - 原生 Metal (`MTLDevice` / `MTLCommandQueue`)，同时承接现有 MoltenVK 后端（[`vulkan_platform/macos.rs`](../crates/retrobox-video/src/vulkan_platform/macos.rs)）与 GL 前端（[`gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs)）。
 - **超分辨率实现**：
   - **主力 (`apple.metalfx`)**：`MetalFX.framework` 中的 `MTLFXSpatialScaler`（macOS 13+ Apple Silicon 与受支持 GPU），支持空间超分与色彩处理；若未来 3D 核心输出 Depth/MV，可扩展 `MTLFXTemporalScaler`。
   - **2D / 兜底**：Metal Compute 编写的 `xBRZ` / `FSR 1.0`（当 `MTLFXSpatialScalerDescriptor.supportsDevice` 返回 false 时，如旧款 Intel Mac / 虚拟机 GPU）。
