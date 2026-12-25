@@ -60,6 +60,7 @@ if [[ "$FETCH_BUILDBOT" == "1" ]]; then
     curl -fsSL "$BUILDBOT_BASE/${dylib}.zip" -o "$tmp"
     unzip -oq "$tmp" -d "$OUT_DIR"
     rm -f "$tmp"
+    strip -x "$OUT_DIR/$dylib" >/dev/null 2>&1 || true
     codesign -f -s - "$OUT_DIR/$dylib" >/dev/null 2>&1 || true
     echo "  + $dylib"
   done
@@ -86,6 +87,7 @@ if [[ "$FILTER" == "all" || "$FILTER" == "fbneo" ]]; then
   apply_patch_safe "$fbneo_dir" "$SCRIPT_DIR/fbneo-neomahjong-dip-offset.patch"
   make -C "$fbneo_dir/src/burner/libretro" platform=osx ARCH=arm64 -j"$JOBS"
   cp -f "$fbneo_dir/src/burner/libretro/fbneo_libretro.dylib" "$OUT_DIR/"
+  strip -x "$OUT_DIR/fbneo_libretro.dylib" >/dev/null 2>&1 || true
   codesign -f -s - "$OUT_DIR/fbneo_libretro.dylib" >/dev/null 2>&1 || true
 fi
 
@@ -99,6 +101,7 @@ if [[ "$FILTER" == "all" || "$FILTER" == "ruffle" ]]; then
   # 上游旧依赖存在编译警告，不能继承工作区 RUSTFLAGS="-D warnings"。
   (cd "$ruffle_dir" && env -u RUSTFLAGS cargo build --release -p ruffle_libretro)
   cp -f "$ruffle_dir/target/release/libruffle_libretro.dylib" "$OUT_DIR/ruffle_libretro.dylib"
+  strip -x "$OUT_DIR/ruffle_libretro.dylib" >/dev/null 2>&1 || true
   python3 "$SCRIPT_DIR/fix-macho-string-align.py" "$OUT_DIR/ruffle_libretro.dylib"
   codesign -f -s - "$OUT_DIR/ruffle_libretro.dylib" >/dev/null 2>&1 || true
 fi
@@ -113,6 +116,7 @@ if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
   apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-hide-dock.patch"
   make -C "$j2me_dir/src/libretro" platform=osx NOUNIVERSAL=1 CC="clang -std=gnu17 -arch arm64" CXX="clang++ -arch arm64" -j"$JOBS"
   cp -f "$j2me_dir/src/libretro/freej2me_libretro.dylib" "$OUT_DIR/"
+  strip -x "$OUT_DIR/freej2me_libretro.dylib" >/dev/null 2>&1 || true
   codesign -f -s - "$OUT_DIR/freej2me_libretro.dylib" >/dev/null 2>&1 || true
   if command -v ant >/dev/null 2>&1; then
     (cd "$j2me_dir" && ant)
@@ -142,6 +146,7 @@ if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) 
     [[ -n "$built" ]] || built="$(find build/ci-macos-arm64 -name 'vita3k_libretro.dylib' | head -n 1 || true)"
     [[ -n "$built" ]] || { echo "ERROR: vita3k_libretro.dylib missing after build" >&2; exit 1; }
     cp -f "$built" "$OUT_DIR/vita3k_libretro.dylib"
+    strip -x "$OUT_DIR/vita3k_libretro.dylib" >/dev/null 2>&1 || true
     codesign -f -s - "$OUT_DIR/vita3k_libretro.dylib" >/dev/null 2>&1 || true
     echo "  + vita3k_libretro.dylib"
   )
@@ -162,6 +167,7 @@ if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; 
     built="$(find . -maxdepth 2 -name 'parallel_gx2_libretro.dylib' -o -name 'cemu_libretro.dylib' | head -n 1 || true)"
     [[ -n "$built" ]] || { echo "ERROR: parallel_gx2_libretro.dylib missing after build" >&2; exit 1; }
     cp -f "$built" "$OUT_DIR/cemu_libretro.dylib"
+    strip -x "$OUT_DIR/cemu_libretro.dylib" >/dev/null 2>&1 || true
     codesign -f -s - "$OUT_DIR/cemu_libretro.dylib" >/dev/null 2>&1 || true
     echo "  + cemu_libretro.dylib"
   )

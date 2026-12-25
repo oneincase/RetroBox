@@ -10,6 +10,7 @@ export component DetailPauseOverlay inherits Rectangle {
     in-out property <bool> detail-open;
     in property <bool> pause-open;
     in property <bool> can-save-state: true;
+    in-out property <bool> text-edit-active: false;
     in property <length> menu-offset;
     in property <LibraryGame> detail;
     in property <[SaveSlotInfo]> save-slots: [];
@@ -42,14 +43,20 @@ export component DetailPauseOverlay inherits Rectangle {
     callback take-screenshot();
     callback capture-frame-as-cover();
     callback cycle-disc();
+    callback focus-home();
+
+    changed detail-open => {
+        if !detail-open {
+            rename-editing = false;
+            text-edit-active = false;
+        }
+    }
 
     property <SaveSlotInfo> selected-slot-info: slot < save-slots.length
         ? save-slots[slot]
         : { slot: slot, label: "Slot 0" + (slot + 1), exists: false, detail: "", core-id: "" };
     property <bool> rename-editing: false;
     property <string> rename-draft: "";
-
-    changed detail-open => { rename-editing = false; }
 
     if detail-open || pause-open : Rectangle {
         background: Theme.scrim;
@@ -87,10 +94,13 @@ export component DetailPauseOverlay inherits Rectangle {
                 }
                 Text {
                     x: 104px; y: 42px; width: 236px; overflow: elide;
-                    color: selected-slot-info.exists ? Theme.status-ok : Theme.text-tertiary; font-size: Theme.font-small;
-                    text: selected-slot-info.exists
-                        ? UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + " · " + selected-slot-info.detail
-                        : UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + UiText.tx(is-english, " · Empty", " · 空槽位");
+                    color: can-save-state ? (selected-slot-info.exists ? Theme.status-ok : Theme.text-tertiary) : Theme.text-secondary;
+                    font-size: Theme.font-small;
+                    text: !can-save-state
+                        ? UiText.tx(is-english, "In-game save only (no savestates)", "使用游戏内原生存档（无即时存档）")
+                        : (selected-slot-info.exists
+                            ? UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + " · " + selected-slot-info.detail
+                            : UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + UiText.tx(is-english, " · Empty", " · 空槽位"));
                 }
                 if !(detail-open && (detail.core-missing || detail.bios-missing)) : Text {
                     x: 104px; y: 68px; width: 236px; overflow: elide;
@@ -168,11 +178,11 @@ export component DetailPauseOverlay inherits Rectangle {
                     height: 36px; spacing: 8px;
                     PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Display", "画面"); clicked => { root.open-game-graphics(); } }
                     PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Cover", "换封面"); clicked => { root.pick-custom-cover(); } }
-                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Rename", "改名"); clicked => { rename-draft = detail.title; rename-editing = true; } }
+                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Rename", "改名"); clicked => { rename-draft = detail.title; rename-editing = true; text-edit-active = true; } }
                 }
                 HorizontalLayout {
                     height: 36px; spacing: 8px;
-                    PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Del slot", "删槽位"); clicked => { root.delete-selected-slot(); } }
+                    if can-save-state : PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Del slot", "删槽位"); clicked => { root.delete-selected-slot(); } }
                     PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Folder", "目录"); clicked => { root.open-rom-folder(); } }
                     PillButton { horizontal-stretch: 1; height: 36px; label: UiText.tx(is-english, "Remove", "移出库"); clicked => { root.remove-from-library(); } }
                 }
@@ -182,14 +192,30 @@ export component DetailPauseOverlay inherits Rectangle {
                 Rectangle {
                     horizontal-stretch: 1; height: 40px; border-radius: 10px;
                     background: Theme.bg-input; border-width: 1px; border-color: Theme.focus-ring;
-                    TextInput {
+                    rename-input := TextInput {
                         x: 10px; width: parent.width - 20px; height: parent.height;
                         color: Theme.text-primary; font-size: Theme.font-body; vertical-alignment: center; single-line: true;
                         text <=> rename-draft;
-                        accepted => { rename-editing = false; root.rename-game-prompt(rename-draft); }
+                        init => { self.focus(); text-edit-active = true; }
+                        changed has-focus => { text-edit-active = self.has-focus; }
+                        key-pressed(event) => {
+                            if event.text == Key.Escape {
+                                rename-editing = false;
+                                text-edit-active = false;
+                                root.focus-home();
+                                return accept;
+                            }
+                            reject
+                        }
+                        accepted => {
+                            rename-editing = false;
+                            text-edit-active = false;
+                            root.focus-home();
+                            root.rename-game-prompt(rename-draft);
+                        }
                     }
                 }
-                PillButton { width: 84px; height: 40px; accent: true; label: UiText.tx(is-english, "Save", "保存"); clicked => { rename-editing = false; root.rename-game-prompt(rename-draft); } }
+                PillButton { width: 84px; height: 40px; accent: true; label: UiText.tx(is-english, "Save", "保存"); clicked => { rename-editing = false; text-edit-active = false; root.focus-home(); root.rename-game-prompt(rename-draft); } }
             }
 
             // ── 暂停页快捷扩展工具栏（音量/静音/快进/截图/核心选项/多碟换盘） ──

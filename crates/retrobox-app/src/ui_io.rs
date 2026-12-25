@@ -21,11 +21,21 @@ impl UiIo {
         completed: mpsc::Sender<Completion>,
         weak: slint::Weak<AppWindow>,
     ) {
+        let lane_name = name.to_owned();
         let _ = std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || {
                 for task in queue {
-                    if completed.send(task()).is_err()
+                    let completion = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)) {
+                        Ok(done) => done,
+                        Err(_) => {
+                            eprintln!("[ui-io] worker lane '{lane_name}' panicked; resetting busy gate");
+                            Box::new(|ui: &AppWindow, _rt: &Rc<RefCell<Runtime>>| {
+                                ui.set_busy(false);
+                            })
+                        }
+                    };
+                    if completed.send(completion).is_err()
                         || weak
                             .upgrade_in_event_loop(|ui| ui.invoke_complete_io())
                             .is_err()

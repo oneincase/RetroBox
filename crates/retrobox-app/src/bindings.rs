@@ -381,8 +381,9 @@ fn apply_bios_report(
     filter_mode: i32,
     owned_platforms: &HashSet<String>,
 ) {
+    let en = ui.get_is_english();
     update_bios_missing(report);
-    ui.set_bios_status(report.summary().into());
+    ui.set_bios_status(report.summary_localized(en).into());
     ui.set_bios_path(report.directory.to_string_lossy().into_owned().into());
     let (ok, total) = report.required_counts();
     ui.set_bios_complete(report.is_complete());
@@ -396,22 +397,38 @@ fn apply_bios_report(
             let (detail, ok) = match &file.status {
                 bios::BiosFileStatus::Valid { sha256, bytes } => {
                     if sha256.is_empty() {
-                        (format!("{bytes} items · folder"), true)
+                        (
+                            if en {
+                                format!("{bytes} items · folder")
+                            } else {
+                                format!("{bytes} 项 · 目录")
+                            },
+                            true,
+                        )
                     } else {
                         (
                             format!(
-                                "{} bytes · sha256 {}",
+                                "{} {} · sha256 {}",
                                 bytes,
+                                if en { "bytes" } else { "字节" },
                                 &sha256[..16.min(sha256.len())]
                             ),
                             true,
                         )
                     }
                 }
-                bios::BiosFileStatus::Missing => ("missing".to_owned(), false),
-                bios::BiosFileStatus::InvalidSize { actual, expected } => {
-                    (format!("{actual} bytes · expected {expected:?}"), false)
-                }
+                bios::BiosFileStatus::Missing => (
+                    if en { "missing" } else { "缺失" }.to_owned(),
+                    false,
+                ),
+                bios::BiosFileStatus::InvalidSize { actual, expected } => (
+                    if en {
+                        format!("{actual} bytes · expected {expected:?}")
+                    } else {
+                        format!("{actual} 字节 · 预期 {expected:?}")
+                    },
+                    false,
+                ),
             };
             let keep = match filter_mode {
                 1 => !ok,
@@ -547,6 +564,9 @@ fn bind_navigation_and_settings(
         let prefs = Arc::clone(prefs);
         let root = root.to_path_buf();
         let runtime = Rc::clone(runtime);
+        let io = io.clone();
+        let latest_bios = Arc::clone(latest_bios);
+        let library = Arc::clone(library);
         move || {
             if let Some(ui) = ui_handle.upgrade() {
                 let next = !ui.get_is_english();
@@ -558,7 +578,15 @@ fn bind_navigation_and_settings(
                 if ui.get_core_options_open() || runtime.borrow().has_game() {
                     publish_core_options(&ui, &runtime.borrow());
                 }
+                let mode = guard.bios_filter_mode;
                 guard.save_async(root.clone());
+                drop(guard);
+                let report = latest_bios.lock().unwrap().clone();
+                let library = Arc::clone(&library);
+                io.run(
+                    move || owned_platform_set(&library),
+                    move |ui, _, owned| apply_bios_report(ui, &report, mode, &owned),
+                );
             }
         }
     });
@@ -3347,17 +3375,49 @@ fn start_main_loop(
             if ui.get_current_page() == "playing" && !ui.get_busy() {
                 let worker_lost = {
                     let rt = runtime.borrow();
-                    rt.take_worker_lost()
-                        .map(|reason| (reason, rt.platform.clone()))
+                    rt.take_worker_lost().map(|reason| {
+                        (reason, rt.platform.clone(), rt.supports_save_state())
+                    })
                 };
-                if let Some((reason, platform)) = worker_lost {
+                if let Some((reason, platform, can_save_state)) = worker_lost {
                     let display_name = platforms::display_for(&platform);
                     eprintln!("{display_name} worker stopped: {reason}");
+                    let detail: String = reason
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(160)
+                        .collect();
+                    let en = ui.get_is_english();
                     session.leave(&ui, &runtime, false);
-                    show_load_error(
-                        &ui,
-                        &format!("{display_name} 核心无响应或已意外退出，原有即时存档保留"),
-                    );
+                    let msg = match (en, can_save_state, detail.is_empty()) {
+                        (true, true, false) => format!(
+                            "{display_name} core stopped unexpectedly ({detail}). Existing save states preserved."
+                        ),
+                        (true, true, true) => format!(
+                            "{display_name} core became unresponsive or exited unexpectedly. Existing save states preserved."
+                        ),
+                        (true, false, false) => format!(
+                            "{display_name} core stopped unexpectedly ({detail})."
+                        ),
+                        (true, false, true) => format!(
+                            "{display_name} core became unresponsive or exited unexpectedly."
+                        ),
+                        (false, true, false) => format!(
+                            "{display_name} 核心异常退出（{detail}），原有即时存档保留"
+                        ),
+                        (false, true, true) => format!(
+                            "{display_name} 核心无响应或已意外退出，原有即时存档保留"
+                        ),
+                        (false, false, false) => format!(
+                            "{display_name} 核心异常退出（{detail}）"
+                        ),
+                        (false, false, true) => format!(
+                            "{display_name} 核心无响应或已意外退出"
+                        ),
+                    };
+                    show_load_error(&ui, &msg);
                 }
             }
             display.borrow_mut().update(&ui, &mut runtime.borrow_mut());

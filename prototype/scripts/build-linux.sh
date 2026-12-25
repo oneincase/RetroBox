@@ -18,7 +18,7 @@ rm -rf "$APPDIR"
 mkdir -p \
   "$APPDIR/usr/bin" \
   "$APPDIR/usr/lib/retrobox/cores" \
-  "$APPDIR/usr/share/retrobox/bios/freebios" \
+  "$APPDIR/usr/share/retrobox/bios" \
   "$APPDIR/usr/share/applications" \
   "$APPDIR/usr/share/metainfo" \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
@@ -42,7 +42,7 @@ cp -f "$WORKSPACE/platforms/THIRD_PARTY.md" "$APPDIR/usr/share/licenses/retrobox
 if [[ -d "$CORES_SRC/licenses" ]]; then
   cp -R "$CORES_SRC/licenses/"* "$APPDIR/usr/share/licenses/retrobox/" 2>/dev/null || true
 fi
-cp -f "$FREEBIOS"/* "$APPDIR/usr/share/retrobox/bios/freebios/"
+cp -f "$FREEBIOS"/* "$APPDIR/usr/share/retrobox/bios/"
 
 EXPECTED_CORES=(
   fceumm_libretro.so melonds_libretro.so gambatte_libretro.so mgba_libretro.so

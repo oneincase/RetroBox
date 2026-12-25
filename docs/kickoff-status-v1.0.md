@@ -1,5 +1,25 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 优化演进第一批：高优 UI 修复、并发安全、打包纠偏与包体瘦身（2026-12-25）
+
+### 完成清单
+- **UI 交互与双语/状态准确性修复（[`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`helpers.slint`](../crates/retrobox-ui/ui/state/helpers.slint) / [`bios.rs`](../crates/retrobox-platform/src/bios.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`graphics.rs`](../crates/retrobox-app/src/graphics.rs)）**：
+  - 修复设置第 3 类「手动输入 IP 地址配对」中 `pin-input` 回车与「配对 / Pair」按钮误调用 `settings-activate(1)` 折叠抽屉的缺陷，统一改派 `settings-activate(4)` 触发 `accept-pairing`，并理顺分类 0 更新条目的焦点视觉顺序（`8 -> 9 -> 10 -> 11`）；
+  - 修复 `Detail` 重命名进入输入框未置 `text-edit-active = true` 且 `Esc` 误关抽屉的问题；新增 `UiText.supports-save-state-hint`，打开 `PSV`/`WIIU` 游戏详情页即隐藏 `Del slot` 并显示「使用游戏内原生存档」提示；
+  - 修复 `worker_lost` 吞掉底层原因、硬编码中文且对不支持即时存档平台误报「原有即时存档保留」的问题；新增 `BiosReport::summary_localized` 并对 `apply_bios_report` 与语言切换实时双语化；修复关闭未加载游戏前的设置预览测试卡未清空导致慢启动核心闪现测试图的问题（新增回归单测 `batch1_pairing_button_and_detail_rename_guards_work` 与 `summary_localized_switches_between_english_and_chinese`）。
+- **配置落盘竞争与后台 Panic 保护（[`prefs.rs`](../crates/retrobox-app/src/prefs.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs)）**：
+  - `AppPrefs::save_atomic` 改用 `PID + AtomicU64` 唯一临时文件名，`save_async` 收敛为单后台写入线程 `retrobox-prefs-writer` 合并连续滑块变更并顺序落盘（新增单测 `concurrent_save_async_preserves_valid_latest_json`）；
+  - `UiIo::spawn_lane` 与 `library_presenter::refresh_library` 接入 `std::panic::catch_unwind` 与 `RefreshGuard` RAII 门禁复位，避免后台异常导致 `busy` 或 `REFRESH_IN_FLIGHT` 永久锁死。
+- **跨端 `freebios` 路径纠偏与产物瘦身（[`Cargo.toml`](../Cargo.toml) / [`build-windows.ps1`](../prototype/scripts/build-windows.ps1) / [`build-linux.sh`](../prototype/scripts/build-linux.sh) / [`build-cores-macos.sh`](../prototype/scripts/build-cores-macos.sh) / [`build-citra-vulkan.sh`](../prototype/scripts/build-citra-vulkan.sh) / [`build-cores-linux.sh`](../prototype/scripts/build-cores-linux.sh) / [`package-dmg.sh`](../prototype/scripts/package-dmg.sh)）**：
+  - 修复 Windows 与 Linux 打包脚本将 `freebios` 放入 `bios/freebios/` 子目录导致 `REQ_NDS` / `melonDS` 无法在根目录识别 `bios7.bin`/`bios9.bin` 的缺陷，统一改为平铺进 `bios/`；
+  - 工作区根 `Cargo.toml` 新增 `[profile.release]`（`opt-level = 3`、`lto = "thin"`、`codegen-units = 1`、`strip = "symbols"`）；`build-windows.ps1` 支持有 ImageMagick 时单遍 Release 编译；macOS/Linux 核心构建脚本全部接入 `strip -x` / `strip --strip-unneeded`（实测 `platforms/macos` 由 `391M` 降至 `352M`），Linux `parallel-gx2` 增加 `-static-libgcc -static-libstdc++`，macOS DMG 改用 `ULFO`（LZFSE）。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**260 passed, 0 failed, 43 ignored**（`retrobox-app` 60 passed / 38 ignored、`retrobox-domain` 22 passed、`retrobox-emulator` 70 passed / 1 ignored、`retrobox-library` 34 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-video` 47 passed / 3 ignored）。
+- `cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture`：**1 passed, 0 failed**（全部 28 平台 / 26 枚剥离本地符号后的 macOS 核心通过 ABI 与加载校验）。
+- `bash -n prototype/scripts/*.sh` & `python3 prototype/scripts/check-docs.py`：**0 错误 / 43 markdown 0 断链**。
+
 ## v0.3 代码审阅缺陷修复与加固（2026-12-25）
 
 ### 完成清单

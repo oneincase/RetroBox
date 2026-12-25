@@ -2517,6 +2517,107 @@ fn missing_core_and_bios_prompts_and_non_overlapping_error_banner() {
 }
 
 #[test]
+fn batch1_pairing_button_and_detail_rename_guards_work() {
+    use slint::platform::PointerEventButton;
+    let ui = window();
+    let paired_calls = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+    ui.on_accept_pairing({
+        let paired_calls = Rc::clone(&paired_calls);
+        move |host, pin| paired_calls.borrow_mut().push((host.to_string(), pin.to_string()))
+    });
+
+    // 1) Cat 3 manual pairing: clicking Pair invokes accept_pairing and preserves manual_open
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(3);
+    settle();
+    ui.set_manual_open(true);
+    ui.set_pairing_host("192.168.1.42".into());
+    ui.set_pairing_pin("123456".into());
+    settle();
+    let snap = ui.window().take_snapshot().unwrap();
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for y in 0..snap.height() {
+        for x in 0..snap.width() {
+            let p = snap.as_slice()[(y * snap.width() + x) as usize];
+            if p.r > 220 && p.g < 105 && p.b > 65 && p.b < 130 {
+                xs.push(x);
+                ys.push(y);
+            }
+        }
+    }
+    assert!(
+        !xs.is_empty(),
+        "Pair accent button must render when manual_open is true (size={}x{})",
+        snap.width(),
+        snap.height()
+    );
+    let px = (xs.iter().sum::<u32>() / xs.len() as u32) as f32;
+    let py = (ys.iter().sum::<u32>() / ys.len() as u32) as f32;
+    let pair_pos = slint::LogicalPosition::new(px, py);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: pair_pos });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: pair_pos,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: pair_pos,
+        button: PointerEventButton::Left,
+    });
+    settle();
+    assert_eq!(
+        *paired_calls.borrow(),
+        vec![("192.168.1.42".to_string(), "123456".to_string())],
+        "clicking Pair must call accept_pairing instead of collapsing drawer"
+    );
+    assert!(ui.get_manual_open());
+
+    // 2) Detail on WIIU disables savestate hint and rename sets text_edit_active + Esc exits edit cleanly
+    let wiiu_item = LibraryGame {
+        game_id: "wiiu-test".into(),
+        title: "Breath of the Wild".into(),
+        platform: "WIIU".into(),
+        art_color: slint::Color::from_rgb_u8(40, 80, 120),
+        cover: slint::Image::default(),
+        backdrop: slint::Image::default(),
+        favorite: false,
+        last_played_at: 0,
+        save_count: 0,
+        has_auto: false,
+        bios_missing: false,
+        core_missing: false,
+    };
+    ui.set_library_games(ModelRc::new(VecModel::from(vec![wiiu_item])));
+    ui.set_current_page("library".into());
+    ui.set_ui_zone(2);
+    ui.set_ui_index(0);
+    settle();
+    ui.invoke_ui_action("secondary".into());
+    settle();
+    let _ = ui.window().take_snapshot();
+    assert!(ui.get_detail_open());
+    assert!(!ui.get_current_can_save_state());
+
+    // Click Rename -> enters text edit mode; Esc restores keyboard focus without closing Detail
+    let rename_pos = slint::LogicalPosition::new(1180.0, 604.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: rename_pos });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: rename_pos,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: rename_pos,
+        button: PointerEventButton::Left,
+    });
+    settle();
+    assert!(ui.get_text_edit_active());
+    ui.invoke_ui_action("back".into());
+    settle();
+    assert!(!ui.get_text_edit_active());
+    assert!(ui.get_detail_open());
+}
+
+#[test]
 #[ignore = "manual README showcase generator; set RETROBOX_SHOWCASE_DIR=docs/screenshots"]
 fn generate_readme_showcase_screenshots() {
     use retrobox_ui::{CoreOptionItem, PerfSample};
@@ -3223,7 +3324,7 @@ fn generate_readme_showcase_screenshots() {
     });
     save_showcase(&ui, "controller-keyboard");
 
-    // 8. 设置页：26 平台核心与 BIOS 就绪巡检
+    // 8. 设置页：28 平台（26 核心）与 BIOS 就绪巡检
     let core_rows: Vec<CoreFileInfo> = PROFILES
         .iter()
         .take(12)

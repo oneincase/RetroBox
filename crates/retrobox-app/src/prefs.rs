@@ -177,9 +177,11 @@ impl AppPrefs {
     }
 
     pub(crate) fn save_atomic(&self, root: &Path) -> Result<(), String> {
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
         let target = Self::path(root);
-        let tmp = root.join(format!("app-prefs-v1.tmp.{}", std::process::id()));
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = root.join(format!("app-prefs-v1.tmp.{}.{}", std::process::id(), seq));
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &target).map_err(|e| {
@@ -189,11 +191,39 @@ impl AppPrefs {
         Ok(())
     }
 
+    /// 合并并发滑块/开关写入：通过单后台写入线程按序取出最新快照原子落盘，避免同名临时文件竞争与乱序覆盖。
     pub(crate) fn save_async(&self, root: PathBuf) {
-        let snapshot = self.clone();
-        std::thread::spawn(move || {
-            let _ = snapshot.save_atomic(&root);
+        use std::sync::{Condvar, Mutex, OnceLock};
+        struct PrefsWriter {
+            pending: Mutex<Option<(PathBuf, AppPrefs)>>,
+            cv: Condvar,
+        }
+        static WRITER: OnceLock<PrefsWriter> = OnceLock::new();
+        let writer = WRITER.get_or_init(|| {
+            let w = PrefsWriter {
+                pending: Mutex::new(None),
+                cv: Condvar::new(),
+            };
+            let _ = std::thread::Builder::new()
+                .name("retrobox-prefs-writer".into())
+                .spawn(|| {
+                    let w = WRITER.get().expect("writer initialized");
+                    let mut guard = w.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        while guard.is_none() {
+                            guard = w.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if let Some((path, prefs)) = guard.take() {
+                            drop(guard);
+                            let _ = prefs.save_atomic(&path);
+                            guard = w.pending.lock().unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
+                });
+            w
         });
+        *writer.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((root, self.clone()));
+        writer.cv.notify_one();
     }
 
     pub(crate) fn add_rom_folder(&mut self, folder: PathBuf) {
@@ -435,6 +465,38 @@ mod tests {
 
         store.set(SECRET_SYNC_PASSPHRASE, "my-strong-secret").unwrap();
         assert!(build_sync_provider(&dir, &prefs, &store).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_save_async_preserves_valid_latest_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "retrobox-prefs-async-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        for v in 1..=50 {
+            let prefs = AppPrefs {
+                volume: v,
+                ..Default::default()
+            };
+            prefs.save_async(dir.clone());
+        }
+        let target = AppPrefs::path(&dir);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut loaded = None;
+        while std::time::Instant::now() < deadline {
+            if let Ok(raw) = fs::read_to_string(&target) {
+                if let Ok(parsed) = serde_json::from_str::<AppPrefs>(&raw) {
+                    if parsed.volume == 50 {
+                        loaded = Some(parsed);
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(loaded.map(|p| p.volume), Some(50));
         let _ = fs::remove_dir_all(&dir);
     }
 }

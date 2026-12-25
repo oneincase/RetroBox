@@ -253,11 +253,30 @@ pub(crate) fn refresh_library(
     let ui_handle = ui.as_weak();
     let library = Arc::clone(library);
     let engine = Arc::clone(engine);
-    let missing_bios = missing_bios_set().lock().unwrap().clone();
+    let missing_bios = missing_bios_set()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     std::thread::spawn(move || {
+        struct RefreshGuard {
+            ui: slint::Weak<AppWindow>,
+            completed: bool,
+        }
+        impl Drop for RefreshGuard {
+            fn drop(&mut self) {
+                if !self.completed {
+                    REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
+                    let _ = self.ui.upgrade_in_event_loop(|ui| ui.set_library_loading(false));
+                }
+            }
+        }
+        let guard = RefreshGuard {
+            ui: ui_handle.clone(),
+            completed: false,
+        };
         let build_started = std::time::Instant::now();
-        let (rows, recent_rows, cards, chips, fallback) = {
-            let library_guard = library.lock().unwrap();
+        let work_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let library_guard = library.lock().unwrap_or_else(|e| e.into_inner());
             let mut entries =
                 library_guard.filter(&query, Some(&platform_filter), favorites_only, sort_mode == 1);
             if sort_mode == 2 {
@@ -382,6 +401,10 @@ pub(crate) fn refresh_library(
                 }
             };
             (rows, recent_rows, cards, chips, fallback)
+        }));
+        let Ok((rows, recent_rows, cards, chips, fallback)) = work_res else {
+            eprintln!("[library-presenter] refresh_library worker panicked; cleared in-flight flag");
+            return;
         };
         eprintln!(
             "[nav-timing] background build done in {:?} ({} rows)",
@@ -394,7 +417,9 @@ pub(crate) fn refresh_library(
             .map(|(i, row)| (row.game_id.clone(), i))
             .collect();
         let _ = ui_handle.upgrade_in_event_loop(move |ui| {
+            let mut guard = guard;
             if REFRESH_PENDING.swap(false, Ordering::SeqCst) {
+                guard.completed = true;
                 REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
                 refresh_library(&ui, &library, &engine, &ui.get_library_query());
                 return;
@@ -454,6 +479,7 @@ pub(crate) fn refresh_library(
                 ui.invoke_follow_grid();
             }
             eprintln!("[nav-timing] ui apply cost {:?}", ui_started.elapsed());
+            guard.completed = true;
             REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
         });
     });

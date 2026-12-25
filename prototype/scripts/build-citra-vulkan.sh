@@ -44,6 +44,7 @@ trap 'rm -f "$candidate"' EXIT
 cp -p build-macos/citra_libretro.dylib "$candidate"
 install_name_tool -change /opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib \
   @loader_path/libMoltenVK.dylib "$candidate"
+strip -x "$candidate" >/dev/null 2>&1 || true
 codesign -f -s - "$candidate"
 mv -f "$candidate" "$OUT/citra_libretro.dylib"
 echo "=== citra OK -> $OUT/citra_libretro.dylib"

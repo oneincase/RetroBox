@@ -196,6 +196,7 @@ pub struct Display {
     submitted: Option<SubmittedState>,
     presented: Option<PresentedState>,
     presented_frames: u64,
+    showing_sample: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -286,6 +287,7 @@ impl Display{
             submitted:None,
             presented:None,
             presented_frames: 0,
+            showing_sample: false,
         }
     }
 
@@ -978,6 +980,7 @@ impl Display{
             ui.set_gfx_info("".into());
         }
         if let Some((sid, w, h, lease)) = rt.pending_io_surface.take() {
+            self.showing_sample = false;
             let key = game_key(rt);
             if self.current != key {
                 self.current = key;
@@ -999,6 +1002,7 @@ impl Display{
                 self.last_meta = Some(meta);
             }
         } else if let Some((rgba,w,h)) = rt.pending_picture.take() {
+            self.showing_sample = false;
             let key = game_key(rt);
             if self.current != key {
                 // 换游戏：上一游戏未取回的处理结果全部作废
@@ -1145,6 +1149,12 @@ impl Display{
                 },
             );
         }
+        if !rt.has_game() && self.showing_sample {
+            self.last = None;
+            self.processed = None;
+            self.showing_sample = false;
+            ui.set_game_frame(slint::Image::default());
+        }
         ui.set_gfx_open(false);
         ui.set_gfx_original(false);
         self.dirty = true;
@@ -1157,6 +1167,12 @@ impl Display{
         if rt.has_game() && !matches!(rt.platform.as_str(), "psp" | "psv" | "wiiu") {
             let committed = self.profiles.effective(&game_key(rt), &rt.platform);
             let _ = rt.set_internal_resolution(&rt.platform, committed.internal);
+        }
+        if !rt.has_game() && self.showing_sample {
+            self.last = None;
+            self.processed = None;
+            self.showing_sample = false;
+            ui.set_game_frame(slint::Image::default());
         }
         ui.set_gfx_open(false);
         ui.set_gfx_original(false);
@@ -1443,7 +1459,10 @@ pub fn bind(ui:&AppWindow,io:&UiIo,runtime:Rc<RefCell<Runtime>>,path:PathBuf)->R
                     12 => gfx.cancel(&ui, &rt.borrow()),
                     10 => {
                         // 首次打开且尚无画面时用内置测试卡预览（不读 ROM、不联网）
-                        if gfx.last.is_none() { gfx.last = Some(gfx.sample.clone()); }
+                        if gfx.last.is_none() && gfx.last_io_surface.is_none() {
+                            gfx.last = Some(gfx.sample.clone());
+                            gfx.showing_sample = !rt.borrow().has_game();
+                        }
                         gfx.edit(&ui, &rt.borrow(), row, d);
                     }
                     _ => {

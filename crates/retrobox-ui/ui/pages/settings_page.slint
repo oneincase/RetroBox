@@ -372,6 +372,42 @@ export component SettingsPage inherits Rectangle {
                             accent: update-state == "available" || update-state == "ready";
                             clicked => { root.check-or-apply-update(); }
                         }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Auto-check updates", "启动自动检查更新");
+                            detail: update-skipped-version != ""
+                                ? UiText.tx(is-english, "Check GitHub Releases silently at startup (skipped v" + update-skipped-version + ")", "启动后后台静默检查 GitHub Releases（已跳过 v" + update-skipped-version + "）")
+                                : UiText.tx(is-english, "Silently check for signed updates after launch", "启动应用后在后台静默检查已签名的新版本");
+                            status-text: update-auto-check ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
+                            status-color: update-auto-check ? Theme.status-ok : Theme.text-tertiary;
+                            action-label: update-auto-check ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
+                            focused: ui-zone == 2 && ui-index == 9;
+                            clicked => { root.toggle-auto-check-updates(); }
+                        }
+                        Rectangle {
+                            height: 62px; border-radius: 12px; background: #101C2E55;
+                            border-width: ui-zone == 2 && ui-index == 10 ? 2px : 1px;
+                            border-color: ui-zone == 2 && ui-index == 10 ? Theme.focus-ring : Theme.border-subtle;
+                            HorizontalLayout {
+                                padding: 10px; spacing: 10px;
+                                Rectangle {
+                                    horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
+                                    if root.update-mirror-url == "" : Text { x: 10px; text: UiText.tx(is-english, "Custom update manifest HTTPS URL / mirror (optional)", "自定义更新清单 HTTPS 地址 / 镜像源（留空走官方 GitHub）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                    TextInput {
+                                        x: 10px; width: parent.width - 20px; height: parent.height;
+                                        color: white; single-line: true; vertical-alignment: center;
+                                        text <=> root.update-mirror-url;
+                                        changed has-focus => { text-edit-active = self.has-focus; }
+                                        accepted => { focus-home(); root.save-update-mirror(root.update-mirror-url); }
+                                    }
+                                }
+                                PillButton {
+                                    width: 104px; height: 40px; accent: true;
+                                    focused: ui-zone == 2 && ui-index == 10;
+                                    label: UiText.tx(is-english, "Save", "保存镜像");
+                                    clicked => { focus-home(); root.save-update-mirror(root.update-mirror-url); }
+                                }
+                            }
+                        }
                         if update-notes != "" || update-state == "available" || update-state == "downloading" || update-state == "ready" : Rectangle {
                             height: update-notes != "" ? 86px : 46px;
                             border-radius: 12px;
@@ -409,42 +445,6 @@ export component SettingsPage inherits Rectangle {
                                         focused: ui-zone == 2 && ui-index == 11;
                                         clicked => { root.skip-update-version(); }
                                     }
-                                }
-                            }
-                        }
-                        InlineSettingsRow {
-                            label: UiText.tx(is-english, "Auto-check updates", "启动自动检查更新");
-                            detail: update-skipped-version != ""
-                                ? UiText.tx(is-english, "Check GitHub Releases silently at startup (skipped v" + update-skipped-version + ")", "启动后后台静默检查 GitHub Releases（已跳过 v" + update-skipped-version + "）")
-                                : UiText.tx(is-english, "Silently check for signed updates after launch", "启动应用后在后台静默检查已签名的新版本");
-                            status-text: update-auto-check ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
-                            status-color: update-auto-check ? Theme.status-ok : Theme.text-tertiary;
-                            action-label: update-auto-check ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
-                            focused: ui-zone == 2 && ui-index == 9;
-                            clicked => { root.toggle-auto-check-updates(); }
-                        }
-                        Rectangle {
-                            height: 62px; border-radius: 12px; background: #101C2E55;
-                            border-width: ui-zone == 2 && ui-index == 10 ? 2px : 1px;
-                            border-color: ui-zone == 2 && ui-index == 10 ? Theme.focus-ring : Theme.border-subtle;
-                            HorizontalLayout {
-                                padding: 10px; spacing: 10px;
-                                Rectangle {
-                                    horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
-                                    if root.update-mirror-url == "" : Text { x: 10px; text: UiText.tx(is-english, "Custom update manifest HTTPS URL / mirror (optional)", "自定义更新清单 HTTPS 地址 / 镜像源（留空走官方 GitHub）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                    TextInput {
-                                        x: 10px; width: parent.width - 20px; height: parent.height;
-                                        color: white; single-line: true; vertical-alignment: center;
-                                        text <=> root.update-mirror-url;
-                                        changed has-focus => { text-edit-active = self.has-focus; }
-                                        accepted => { focus-home(); root.save-update-mirror(root.update-mirror-url); }
-                                    }
-                                }
-                                PillButton {
-                                    width: 104px; height: 40px; accent: true;
-                                    focused: ui-zone == 2 && ui-index == 10;
-                                    label: UiText.tx(is-english, "Save", "保存镜像");
-                                    clicked => { focus-home(); root.save-update-mirror(root.update-mirror-url); }
                                 }
                             }
                         }
@@ -746,13 +746,13 @@ export component SettingsPage inherits Rectangle {
                                         if self.has-focus { ui-zone = 2; ui-index = 3; }
                                     }
                                     key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
-                                    accepted => { focus-home(); ui-zone = 2; ui-index = 4; settings-activate(1); }
+                                    accepted => { focus-home(); ui-zone = 2; ui-index = 4; settings-activate(4); }
                                 }
                             }
                             PillButton {
                                 label: UiText.tx(is-english, "Pair", "配对"); accent: true; width: 104px; height: 44px; border-radius: 11px;
                                 focused: ui-zone == 2 && ui-index == 4;
-                                clicked => { focus-home(); ui-zone = 2; ui-index = 4; settings-activate(1); }
+                                clicked => { focus-home(); ui-zone = 2; ui-index = 4; settings-activate(4); }
                             }
                         }
                     }

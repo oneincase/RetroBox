@@ -355,6 +355,10 @@ impl BiosReport {
     }
 
     pub fn summary(&self) -> String {
+        self.summary_localized(false)
+    }
+
+    pub fn summary_localized(&self, en: bool) -> String {
         let (ok, total) = self.required_counts();
         let missing_platforms: Vec<&str> = PLATFORM_BIOS
             .iter()
@@ -362,7 +366,23 @@ impl BiosReport {
             .map(|spec| spec.display_name)
             .collect();
         if ok == total {
-            format!("全部必需固件就绪（{ok}/{total}） · {}", self.directory.display())
+            if en {
+                format!(
+                    "All required firmware ready ({ok}/{total}) · {}",
+                    self.directory.display()
+                )
+            } else {
+                format!(
+                    "全部必需固件就绪（{ok}/{total}） · {}",
+                    self.directory.display()
+                )
+            }
+        } else if en {
+            format!(
+                "{ok}/{total} required firmware ready · Missing: {} · {}",
+                missing_platforms.join(" "),
+                self.directory.display()
+            )
         } else {
             format!(
                 "{ok}/{total} 必需固件就绪 · 缺失: {} · {}",
@@ -509,6 +529,10 @@ mod tests {
         let report = BiosReport::search(&empty);
         assert_eq!(report.directory, empty);
         assert!(!report.is_platform_ready("nds"));
+        let zh = report.summary_localized(false);
+        let en = report.summary_localized(true);
+        assert!(zh.contains("缺失"), "zh summary: {zh}");
+        assert!(en.contains("Missing:"), "en summary: {en}");
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -351,6 +351,7 @@ export component AppWindow inherits Window {
     function open-detail(game: LibraryGame) {
         focus-home();
         detail = game; menu-index = 0; detail-open = true;
+        current-can-save-state = UiText.supports-save-state-hint(game.platform);
         inspect-slots-for(game.game-id);
     }
     function open-settings-at(cat: int) {
@@ -585,6 +586,10 @@ export component AppWindow inherits Window {
             return;
         }
         if pause-open || detail-open {
+            if detail-open && text-edit-active {
+                if action == "back" || action == "menu" { focus-home(); }
+                return;
+            }
             if action == "back" || action == "menu" {
                 if pause-open { toggle-pause(); } else { detail-open = false; }
             } else if action == "up" {
@@ -1468,6 +1473,7 @@ export component AppWindow inherits Window {
             is-english: root.is-english; now-unix: root.now-unix;
             detail-open <=> root.detail-open; pause-open: root.pause-open;
             can-save-state: root.current-can-save-state;
+            text-edit-active <=> root.text-edit-active;
             menu-offset: root.menu-offset; detail: root.detail;
             save-slots: root.save-slots;
             current-game-title: root.current-game-title; current-game-platform: root.current-game-platform;
@@ -1491,6 +1497,7 @@ export component AppWindow inherits Window {
             take-screenshot => { root.take-screenshot(); }
             capture-frame-as-cover => { root.capture-frame-as-cover(); }
             cycle-disc => { root.cycle-disc(); }
+            focus-home => { root.focus-home(); }
         }
 
         if gfx-open : GfxOverlay {

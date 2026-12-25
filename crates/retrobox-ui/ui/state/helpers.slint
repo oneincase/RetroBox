@@ -9,6 +9,10 @@ export global UiText {
         return platform == "NDS" || platform == "3DS" || platform == "FLASH" || platform == "JAVA" || platform == "PSV" || platform == "WIIU";
     }
 
+    pure public function supports-save-state-hint(platform: string) -> bool {
+        return platform != "PSV" && platform != "WIIU";
+    }
+
     pure public function relative-time(is-english: bool, now-unix: int, seconds: int) -> string {
         if (seconds <= 0) { return ""; }
         let delta = Math.max(0, now-unix - seconds);

@@ -26,3 +26,9 @@ opt-level = 3
 debug = 0
 # Cargo 在 debug = 0 时默认传 -C strip=debuginfo，macOS arm64 下可能破坏大体积 proc-macro (.dylib) 元数据查找
 strip = "none"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

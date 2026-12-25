@@ -12,7 +12,7 @@ rm -rf "$STAGE" "$DMG" "${DMG}.sha256"
 mkdir -p "$STAGE"
 cp -R "$WORKSPACE/target/RetroBox.app" "$STAGE/RetroBox.app"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "RetroBox" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+hdiutil create -volname "RetroBox" -srcfolder "$STAGE" -ov -format ULFO "$DMG"
 rm -rf "$STAGE"
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
   codesign --force --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$DMG"

@@ -176,7 +176,7 @@ if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; 
     git submodule update --init --recursive --depth=1
     cc="${CC:-$(command -v gcc-12 || command -v gcc || true)}"
     cxx="${CXX:-$(command -v g++-12 || command -v g++ || true)}"
-    make -j"$(nproc)" CC="$cc" CXX="$cxx"
+    make -j"$(nproc)" CC="$cc" CXX="$cxx" LDFLAGS="-static-libgcc -static-libstdc++"
     built="$(find . -maxdepth 2 -name 'parallel_gx2_libretro.so' -o -name 'cemu_libretro.so' | head -n 1 || true)"
     [[ -n "$built" ]] || { echo "ERROR: parallel_gx2_libretro.so missing after build" >&2; exit 1; }
     strip --strip-unneeded "$built" || true
@@ -246,7 +246,13 @@ RetroBox Linux x86_64 core provenance (26 cores / 28 platforms):
 - ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, Ubuntu 22.04 GLIBC <= 2.35)
 EOF
 
-# 审计 .so 动态库依赖与 GLIBC 符号版本上限（严禁引入 > Ubuntu 22.04 GLIBC_2.35 符号）
+# 剥离所有核心动态库冗余本地符号并审计 ELF 依赖与 GLIBC <= 2.35 上限
+if command -v strip >/dev/null 2>&1; then
+  for so in "$OUT_DIR"/*.so; do
+    [[ -e "$so" ]] || continue
+    strip --strip-unneeded "$so" >/dev/null 2>&1 || true
+  done
+fi
 if command -v readelf >/dev/null 2>&1; then
   for so in "$OUT_DIR"/*.so; do
     [[ -e "$so" ]] || continue

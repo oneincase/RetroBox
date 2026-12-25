@@ -175,7 +175,7 @@ unsafe fn open_and_probe(
 
 impl LibretroCore {
     /// 仅探测动态库能否由 OS 加载器打开、导出 Libretro ABI v1 且声明支持该平台扩展名，
-    /// 不调用 `retro_init()`，适用于无头 CI 对全 26 平台核心做依赖与签名验收。
+    /// 不调用 `retro_init()`，适用于无头 CI 对全 28 平台（26 核心）做依赖与签名验收。
     pub fn probe_abi(path: impl AsRef<Path>, profile: &PlatformProfile) -> Result<String, String> {
         let (_library, _info, identity) = unsafe { open_and_probe(path.as_ref(), profile)? };
         Ok(identity)
