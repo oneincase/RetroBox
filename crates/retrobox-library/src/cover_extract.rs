@@ -163,7 +163,54 @@ fn extract_wiiu(rom: &Path) -> Option<Vec<u8>> {
     if ext == "wua" {
         return extract_wua_icon_png(rom);
     }
+    if ext == "zip" {
+        return extract_wiiu_zip_icon_png(rom);
+    }
     None
+}
+
+fn extract_wiiu_zip_icon_png(rom: &Path) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(rom).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut tga_candidate: Option<Vec<u8>> = None;
+    for idx in 0..archive.len() {
+        let Ok(entry) = archive.by_index(idx) else {
+            continue;
+        };
+        if !entry.is_file() {
+            continue;
+        }
+        let norm = entry
+            .name()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_ascii_lowercase();
+        if norm == "meta/icontex.png" || norm.ends_with("/meta/icontex.png") {
+            let mut data = Vec::new();
+            if entry
+                .take(MAX_EMBEDDED_ICON_BYTES + 1)
+                .read_to_end(&mut data)
+                .is_ok()
+                && data.len() <= MAX_EMBEDDED_ICON_BYTES as usize
+                && data.starts_with(b"\x89PNG\r\n\x1a\n")
+            {
+                return Some(data);
+            }
+        } else if (norm == "meta/icontex.tga" || norm.ends_with("/meta/icontex.tga"))
+            && tga_candidate.is_none()
+        {
+            let mut data = Vec::new();
+            if entry
+                .take(MAX_EMBEDDED_ICON_BYTES + 1)
+                .read_to_end(&mut data)
+                .is_ok()
+                && data.len() <= MAX_EMBEDDED_ICON_BYTES as usize
+        {
+                tga_candidate = Some(data);
+            }
+        }
+    }
+    tga_candidate.and_then(|tga| tga_to_png(&tga))
 }
 
 /// Java .jar（zip）：取根目录 icon.png 或 i.png（deflate 压缩，用 zip crate 解）。

@@ -724,6 +724,98 @@ mod tests {
             &wua_bytes[..64]
         ));
 
+        // 7) ZIP64 EOCD + Wii U NUS/Loadiine/WUA zip 识别，避免误归 arcade
+        let make_cd_zip = |entries: &[&str], zip64: bool| -> Vec<u8> {
+            let mut buf = b"PK\x03\x04dummy".to_vec();
+            let cd_off = buf.len() as u64;
+            for name in entries {
+                let nb = name.as_bytes();
+                buf.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+                buf.extend_from_slice(&[0u8; 24]);
+                buf.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+                buf.extend_from_slice(&0u16.to_le_bytes());
+                buf.extend_from_slice(&0u16.to_le_bytes());
+                buf.extend_from_slice(&[0u8; 12]);
+                buf.extend_from_slice(nb);
+            }
+            let cd_size = (buf.len() as u64) - cd_off;
+            let count = entries.len() as u64;
+            if zip64 {
+                let z64_off = buf.len() as u64;
+                // ZIP64 EOCD (56 bytes)
+                buf.extend_from_slice(&[0x50, 0x4b, 0x06, 0x06]);
+                buf.extend_from_slice(&44u64.to_le_bytes());
+                buf.extend_from_slice(&45u16.to_le_bytes());
+                buf.extend_from_slice(&45u16.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&count.to_le_bytes());
+                buf.extend_from_slice(&count.to_le_bytes());
+                buf.extend_from_slice(&cd_size.to_le_bytes());
+                buf.extend_from_slice(&cd_off.to_le_bytes());
+                // ZIP64 EOCD Locator (20 bytes)
+                buf.extend_from_slice(&[0x50, 0x4b, 0x06, 0x07]);
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&z64_off.to_le_bytes());
+                buf.extend_from_slice(&1u32.to_le_bytes());
+                // Standard EOCD with 0xFFFFFFFF sentinel
+                buf.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+                buf.extend_from_slice(&[0u8; 6]);
+                buf.extend_from_slice(&0xFFFFu16.to_le_bytes());
+                buf.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+                buf.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+                buf.extend_from_slice(&0u16.to_le_bytes());
+            } else {
+                buf.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+                buf.extend_from_slice(&[0u8; 6]);
+                buf.extend_from_slice(&(count as u16).to_le_bytes());
+                buf.extend_from_slice(&(cd_size as u32).to_le_bytes());
+                buf.extend_from_slice(&(cd_off as u32).to_le_bytes());
+                buf.extend_from_slice(&0u16.to_le_bytes());
+            }
+            buf
+        };
+
+        let nus_z64 = dir.join("WIIUCH030.zip");
+        std::fs::write(
+            &nus_z64,
+            make_cd_zip(
+                &[
+                    "WIIUCH030/Game [000500001014D200]/title.tmd",
+                    "WIIUCH030/Game [000500001014D200]/00000000.app",
+                ],
+                true,
+            ),
+        )
+        .unwrap();
+        assert_eq!(profile_for_path(&nus_z64).map(|p| p.id), Some("wiiu"));
+        assert!(valid_lazy_rom_path(
+            profile_for("wiiu").unwrap(),
+            &nus_z64,
+            b"PK\x03\x04"
+        ));
+
+        let loadiine_zip = dir.join("loadiine_game.zip");
+        std::fs::write(
+            &loadiine_zip,
+            make_cd_zip(&["Zelda/code/U-King.rpx", "Zelda/meta/meta.xml"], false),
+        )
+        .unwrap();
+        assert_eq!(profile_for_path(&loadiine_zip).map(|p| p.id), Some("wiiu"));
+
+        let wua_zip = dir.join("wrapped_wua.zip");
+        std::fs::write(&wua_zip, make_cd_zip(&["folder/MK8.wua"], false)).unwrap();
+        assert_eq!(profile_for_path(&wua_zip).map(|p| p.id), Some("wiiu"));
+
+        let arcade_zip = dir.join("mslug.zip");
+        std::fs::write(&arcade_zip, make_cd_zip(&["201-p1.p1", "201-c1.c1"], false)).unwrap();
+        assert_eq!(profile_for_path(&arcade_zip).map(|p| p.id), Some("arcade"));
+        assert!(!valid_lazy_rom_path(
+            profile_for("wiiu").unwrap(),
+            &arcade_zip,
+            b"PK\x03\x04"
+        ));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,22 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 Wii U（Cemu）WUP/NUS、ZIP64 压缩包识别与解包启动支持（2026-12-25）
+
+### 完成清单
+- **ZIP64 中央目录解析与 Wii U `.zip` 精准识别（[`disc.rs`](../crates/retrobox-domain/src/platform/disc.rs) / [`profiles.rs`](../crates/retrobox-domain/src/platform/profiles.rs) / [`catalog.rs`](../crates/retrobox-library/src/catalog.rs) / [`cover_extract.rs`](../crates/retrobox-library/src/cover_extract.rs)）**：
+  - 升级 `sniff_zip_platform` 支持 ZIP64 EOCD Locator（`PK\x06\x07`）与 ZIP64 EOCD Record（`PK\x06\x06`），修复 >4 GiB 归档（如 12 GB Wii U WUP 压缩包）偏移截断为 `0xFFFFFFFF` 导致误归 `arcade` 的缺陷；
+  - 识别压缩包内 Wii U NUS（同级 `title.tmd` + `title.tik`/`*.app`）、Loadiine（`code/*.rpx` + `meta/meta.xml`/`content/`）与 `.wua`/`.wud`/`.wux` 并归类 `wiiu`；支持从 `.zip` 提取可读游戏标题与 Loadiine 内嵌 `meta/iconTex.{png,tga}` 封面，且重扫迁移平台时自动升级旧误判 `arcade` 条目的默认标题。
+- **`title.tmd` 明文标题编号解析与作用域存档隔离（[`save.rs`](../crates/retrobox-domain/src/save.rs) / [`scoped_dir.rs`](../crates/retrobox-save/src/scoped_dir.rs) / [`catalog.rs`](../crates/retrobox-library/src/catalog.rs)）**：
+  - 新增零密钥 `parse_tmd_title_id` 直接读取 `title.tmd` 签名块后的 64 位 Wii U Title ID，覆盖裸 `title.tmd` 目录与 Wii U `.zip` 归档，即使文件夹名未包含 `[00050000...]` 也能精确隔离 `Cemu/mlc01/usr/save/<high8>/<low8>`。
+- **Wii U `.zip` 后台流式缓存解包启动（[`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：
+  - 新增 `extract_zip_wiiu` 在独立核心 worker 中按优先级流式提取 `.wua`/`.wud`/`.wux`、Loadiine 目录或 NUS 有效文件（过滤无关 `.exe`/说明文件并严格阻断 `..` 路径穿越），以临时 staging 目录 + `.retrobox-wiiu-ready` 原子切换，二次启动毫秒级命中缓存；为 Wii U `.zip` 首次解压提供 300 秒独立子进程启动握手超时。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**294 passed, 0 failed, 44 ignored**（`retrobox-app` 74 passed / 39 ignored，`retrobox-domain` 23 passed，`retrobox-emulator` 80 passed / 1 ignored，`retrobox-library` 38 passed，`retrobox-platform` 8 passed，`retrobox-save` 8 passed，`retrobox-sync` 15 passed / 1 ignored，`retrobox-video` 48 passed / 3 ignored）。
+- 实机 `.zip` 直启验收：`WIIUCH050.zip`（1.83 GB WUP/NUS 压缩包）经 `worker_boots_and_reports_optimal_hw_backend` 独立 Metal worker 端到端解包启动成功（1280×720 渲染 102 帧，10.76s 完成解包+出图+退出刷盘）。
+- `python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 Wii U（Cemu）macOS Metal 启动闪退修复（2026-12-25）
 
 ### 根因与修复

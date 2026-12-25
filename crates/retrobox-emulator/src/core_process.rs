@@ -92,6 +92,7 @@ const RESTORE_SRAM: u8 = 13;
 const LIMIT: usize = 128 * 1024 * 1024;
 const FRAME_QUEUE_CAPACITY: usize = 3;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
+const ZIP_EXTRACT_STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
 const WARMUP_FRAME_TIMEOUT: Duration = Duration::from_secs(25);
 const STEADY_FRAME_TIMEOUT: Duration = Duration::from_secs(6);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
@@ -111,6 +112,19 @@ const IPC_PROTOCOL_MAGIC: [u8; 4] = *b"RBIP";
 const IPC_PROTOCOL_VERSION: u16 = 1;
 const DEFAULT_QUIT_GRACE_WINDOW: Duration = Duration::from_millis(120);
 const SAVE_FLUSH_QUIT_GRACE_WINDOW: Duration = Duration::from_millis(2500);
+
+fn startup_timeout_for(platform: &str, rom: &Path) -> Duration {
+    if platform == "wiiu"
+        && rom
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        ZIP_EXTRACT_STARTUP_TIMEOUT
+    } else {
+        STARTUP_TIMEOUT
+    }
+}
 
 pub(crate) fn shm_slot_bytes_for_platform(platform: &str) -> usize {
     match platform {
@@ -1962,7 +1976,7 @@ impl Remote {
             let _ = wait_for_active_save_reapers(dir, Duration::from_secs(4));
         }
         let (mut socket, client) = Stream::pair()?;
-        socket.set_read_timeout(Some(STARTUP_TIMEOUT))?;
+        socket.set_read_timeout(Some(startup_timeout_for(platform, rom)))?;
         socket.set_write_timeout(Some(Duration::from_secs(10)))?;
         let shm = ShmMapping::create_for_platform(platform).map(Arc::new);
 
@@ -2134,6 +2148,7 @@ impl Remote {
         if let Some(j) = job.as_ref() {
             let _ = j.assign(&child);
         }
+        let startup_timeout = startup_timeout_for(platform, rom);
         let mut socket = match accept.accept(&child, STARTUP_TIMEOUT) {
             Ok(pipe) => pipe,
             Err(err) => {
@@ -2142,7 +2157,7 @@ impl Remote {
                 return Err(err);
             }
         };
-        let _ = socket.set_read_timeout(Some(STARTUP_TIMEOUT));
+        let _ = socket.set_read_timeout(Some(startup_timeout));
         let _ = socket.set_write_timeout(Some(Duration::from_secs(10)));
 
         let spawned = SpawnedChild { child, job };
@@ -3547,6 +3562,14 @@ mod tests {
         assert_eq!(
             quit_grace_window_for_platform("nes"),
             Duration::from_millis(120)
+        );
+        assert_eq!(
+            startup_timeout_for("wiiu", Path::new("WIIUCH030.zip")),
+            ZIP_EXTRACT_STARTUP_TIMEOUT
+        );
+        assert_eq!(
+            startup_timeout_for("wiiu", Path::new("title.tmd")),
+            STARTUP_TIMEOUT
         );
     }
 

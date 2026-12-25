@@ -126,6 +126,27 @@ pub fn normalize_wiiu_title_id(raw: &str) -> Option<String> {
     None
 }
 
+/// 从 Nintendo Wii U `title.tmd` 明文头解析 16 位十六进制标题编号（零密钥，仅读签名块后的 TitleID 字段）。
+pub fn parse_tmd_title_id(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let sig_type = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let header_off = match sig_type {
+        0x0001_0003 => 0x240usize, // RSA-4096 (4 + 512 + 60)
+        0x0001_0004 => 0x140usize, // RSA-2048 (4 + 256 + 60)
+        0x0001_0005 => 0x080usize, // ECDSA-SHA256 (4 + 60 + 64)
+        _ => return None,
+    };
+    let tid_off = header_off + 0x4C;
+    let slice = bytes.get(tid_off..tid_off + 8)?;
+    let tid = u64::from_be_bytes(slice.try_into().ok()?);
+    if (tid >> 48) != 0x0005 {
+        return None;
+    }
+    normalize_wiiu_title_id(&format!("{tid:016x}"))
+}
+
 /// 从文件名或目录名片段提取严格合格式的标题编号（如 `[PCSA00017]`、`00050000101c9400_v0`）。
 pub fn extract_title_id_hint(platform: &str, text: &str) -> Option<String> {
     for token in text.split(|c: char| !c.is_ascii_alphanumeric()) {
@@ -223,6 +244,21 @@ impl SaveArtifact {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_wiiu_tmd_plaintext_title_id() {
+        let mut tmd = vec![0u8; 0x200];
+        tmd[0..4].copy_from_slice(&0x0001_0004u32.to_be_bytes());
+        tmd[0x18C..0x194].copy_from_slice(&0x0005_0000_1014_3400u64.to_be_bytes());
+        assert_eq!(
+            parse_tmd_title_id(&tmd).as_deref(),
+            Some("0005000010143400")
+        );
+        // 非 Wii U (0005xxxx) 前缀或未知签名类型应返回 None
+        tmd[0x18C..0x194].copy_from_slice(&0x0001_0000_1014_3400u64.to_be_bytes());
+        assert_eq!(parse_tmd_title_id(&tmd), None);
+        assert_eq!(parse_tmd_title_id(&[0u8; 64]), None);
+    }
 
     #[test]
     fn artifact_metadata_roundtrip_fields() {

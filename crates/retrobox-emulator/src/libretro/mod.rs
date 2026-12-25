@@ -19,6 +19,8 @@ pub use callbacks::{
 };
 pub use core::LibretroCore;
 pub(crate) use core::extract_zip_disc;
+#[cfg(test)]
+use core::extract_zip_wiiu;
 pub use ffi::{
     AudioChunk, AvInfo, ControllerInput, CoreMessage, HwFrame, PixelFormat, PointerInput,
     VideoFrame, MAX_CONTROLLER_PORTS,
@@ -1305,6 +1307,98 @@ mod frontend_tests {
         assert!(disc_status().is_none());
         assert!(hw_render_callback().is_none());
         assert_eq!(rumble_state(), (0, 0));
+    }
+
+    #[test]
+    fn extract_zip_wiiu_supports_nus_loadiine_wua_and_rejects_traversal() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("retrobox-wiiu-zip-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. WUP/NUS zip (also includes unrelated .exe + path traversal attempt that must be ignored)
+        let nus_zip = dir.join("WIIUCH050.zip");
+        {
+            let f = std::fs::File::create(&nus_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("WIIUCH050/Game [0005000010143400]/title.tmd", opts)
+                .unwrap();
+            z.write_all(b"TMD_DATA").unwrap();
+            z.start_file("WIIUCH050/Game [0005000010143400]/title.tik", opts)
+                .unwrap();
+            z.write_all(b"TIK_DATA").unwrap();
+            z.start_file("WIIUCH050/Game [0005000010143400]/00000000.app", opts)
+                .unwrap();
+            z.write_all(b"APP_DATA").unwrap();
+            z.start_file("WIIUCH050/Game [0005000010143400]/00000000.h3", opts)
+                .unwrap();
+            z.write_all(b"H3_DATA").unwrap();
+            z.start_file("WIIUCH050/patch/tool.exe", opts).unwrap();
+            z.write_all(b"MZ").unwrap();
+            z.start_file("../escape.app", opts).unwrap();
+            z.write_all(b"BAD").unwrap();
+            z.finish().unwrap();
+        }
+        let target = extract_zip_wiiu(&nus_zip).expect("extract NUS zip");
+        assert_eq!(target.file_name().and_then(|s| s.to_str()), Some("title.tmd"));
+        let cache_dir = target.parent().unwrap().to_path_buf();
+        assert!(cache_dir.join("title.tik").is_file());
+        assert!(cache_dir.join("00000000.app").is_file());
+        assert!(cache_dir.join("00000000.h3").is_file());
+        assert!(!cache_dir.join("tool.exe").exists());
+        // Cache reuse hit
+        assert_eq!(extract_zip_wiiu(&nus_zip).unwrap(), target);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+
+        // 2. Loadiine zip
+        let loadiine_zip = dir.join("loadiine_pack.zip");
+        {
+            let f = std::fs::File::create(&loadiine_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("MyGame/code/game.rpx", opts).unwrap();
+            z.write_all(b"RPX").unwrap();
+            z.start_file("MyGame/content/data.bin", opts).unwrap();
+            z.write_all(b"CONTENT").unwrap();
+            z.start_file("MyGame/meta/meta.xml", opts).unwrap();
+            z.write_all(b"<menu/>").unwrap();
+            z.finish().unwrap();
+        }
+        let rpx_target = extract_zip_wiiu(&loadiine_zip).expect("extract Loadiine zip");
+        assert!(rpx_target.ends_with("code/game.rpx"));
+        let loadiine_root = rpx_target.parent().unwrap().parent().unwrap().to_path_buf();
+        assert!(loadiine_root.join("content/data.bin").is_file());
+        assert!(loadiine_root.join("meta/meta.xml").is_file());
+        let _ = std::fs::remove_dir_all(&loadiine_root);
+
+        // 3. Single-file .wua inside zip
+        let wua_zip = dir.join("wrapped_wua.zip");
+        {
+            let f = std::fs::File::create(&wua_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            z.start_file("sub/MK8.wua", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(b"WUA_PAYLOAD").unwrap();
+            z.finish().unwrap();
+        }
+        let wua_target = extract_zip_wiiu(&wua_zip).expect("extract WUA zip");
+        assert_eq!(wua_target.file_name().and_then(|s| s.to_str()), Some("MK8.wua"));
+        let _ = std::fs::remove_dir_all(wua_target.parent().unwrap());
+
+        // 4. Non-Wii U zip returns descriptive error
+        let bad_zip = dir.join("arcade.zip");
+        {
+            let f = std::fs::File::create(&bad_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            z.start_file("201-p1.p1", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(b"ROM").unwrap();
+            z.finish().unwrap();
+        }
+        assert!(extract_zip_wiiu(&bad_zip).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

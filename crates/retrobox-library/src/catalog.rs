@@ -419,13 +419,17 @@ impl GameLibrary {
         }
         let profile = platforms::profile_for_path(path)?;
         let size = fs::metadata(path).ok()?.len();
+        let is_zip = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
         let lazy = size > platforms::LAZY_ROM_LIMIT;
         let head = if lazy {
             rom_head(path).ok()?
         } else {
             fs::read(path).ok()?
         };
-        let valid = if lazy {
+        let valid = if lazy || is_zip {
             platforms::valid_lazy_rom_path(profile, path, &head)
         } else {
             (profile.validator)(&head)
@@ -495,7 +499,13 @@ impl GameLibrary {
             .is_some_and(|item| item.id != entry.id);
         match previous {
             Some(previous) => {
-                entry.title = previous.title;
+                // 仅在平台未变或用户曾改名（旧标题并非默认文件名 stem）时保留旧标题；
+                // 若此前被误判为 arcade（如 `WIIUCH050.zip` -> `"WIIUCH050"`），迁移平台时采用新提取的可读标题。
+                let keep_previous_title = previous.platform == entry.platform
+                    || previous.title != default_title(&entry.path);
+                if keep_previous_title {
+                    entry.title = previous.title;
+                }
                 entry.favorite = previous.favorite;
                 entry.last_played_at = previous.last_played_at;
                 // 旧路径文件已不存在时视同无封面（再走内嵌提取找回）。
@@ -822,6 +832,101 @@ fn wiiu_title(path: &Path) -> Option<String> {
         if let Some(dir_name) = path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
             return Some(dir_name.to_owned());
         }
+    } else if ext == "zip" {
+        return wiiu_title_from_zip(path);
+    }
+    None
+}
+
+fn wiiu_title_from_zip(path: &Path) -> Option<String> {
+    const MAX_META_XML_BYTES: u64 = 2 * 1024 * 1024;
+    let file = fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut fallback_nus_dir: Option<String> = None;
+    let mut fallback_image_stem: Option<String> = None;
+    for idx in 0..archive.len() {
+        let Ok(entry) = archive.by_index(idx) else {
+            continue;
+        };
+        if !entry.is_file() {
+            continue;
+        }
+        let raw_norm = entry.name().replace('\\', "/");
+        let trimmed = raw_norm.trim_start_matches("./").trim_end_matches('/');
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == "meta/meta.xml" || lower.ends_with("/meta/meta.xml") {
+            use std::io::Read;
+            let mut xml = String::new();
+            if entry
+                .take(MAX_META_XML_BYTES)
+                .read_to_string(&mut xml)
+                .is_ok()
+            {
+                if let Some(t) = parse_meta_xml_title(&xml) {
+                    return Some(t);
+                }
+            }
+        } else if lower == "title.tmd" || lower.ends_with("/title.tmd") {
+            if fallback_nus_dir.is_none() {
+                if let Some((parent, _)) = trimmed.rsplit_once('/') {
+                    let dir = parent.rsplit('/').next().unwrap_or(parent).trim();
+                    if !dir.is_empty() {
+                        fallback_nus_dir = Some(dir.to_owned());
+                    }
+                }
+            }
+        } else if [".wua", ".wud", ".wux"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+            && fallback_image_stem.is_none()
+        {
+            let file_part = trimmed.rsplit('/').next().unwrap_or(trimmed);
+            if let Some((stem, _)) = file_part.rsplit_once('.') {
+                let stem = stem.trim();
+                if !stem.is_empty() {
+                    fallback_image_stem = Some(stem.to_owned());
+                }
+            }
+        }
+    }
+    fallback_nus_dir.or(fallback_image_stem)
+}
+
+fn read_wiiu_title_id_from_zip(path: &Path) -> Option<String> {
+    const MAX_META_BYTES: u64 = 2 * 1024 * 1024;
+    let file = fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    for idx in 0..archive.len() {
+        let Ok(entry) = archive.by_index(idx) else {
+            continue;
+        };
+        if !entry.is_file() {
+            continue;
+        }
+        let norm = entry
+            .name()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_ascii_lowercase();
+        if norm == "title.tmd" || norm.ends_with("/title.tmd") {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            if entry.take(4096).read_to_end(&mut buf).is_ok() {
+                if let Some(tid) = retrobox_domain::save::parse_tmd_title_id(&buf) {
+                    return Some(tid);
+                }
+            }
+        } else if norm == "meta/meta.xml" || norm.ends_with("/meta/meta.xml") {
+            use std::io::Read;
+            let mut xml = String::new();
+            if entry.take(MAX_META_BYTES).read_to_string(&mut xml).is_ok() {
+                if let Some(tid) = retrobox_domain::save::parse_meta_xml_tag(&xml, &["title_id"])
+                    .and_then(|raw| retrobox_domain::save::normalize_wiiu_title_id(&raw))
+                {
+                    return Some(tid);
+                }
+            }
+        }
     }
     None
 }
@@ -855,13 +960,37 @@ fn read_sfo_from_zip(path: &Path) -> Option<Vec<u8>> {
     None
 }
 
-/// 从容器归档（`.vpk`/`.zip` 的 `param.sfo` 或 `.wua` ZArchive 根目录）提取 PSV/Wii U 标题编号。
+/// 从容器归档（`.vpk`/`.zip` 的 `param.sfo`、`.wua` ZArchive、NUS `title.tmd` 或 Wii U `.zip`）提取 PSV/Wii U 标题编号。
 pub fn extract_scoped_title_id(path: &Path, platform: &str) -> Option<String> {
     match platform {
         "psv" => read_sfo_from_zip(path)
             .and_then(|sfo| retrobox_domain::save::parse_param_sfo_field(&sfo, &["TITLE_ID"]))
             .and_then(|raw| retrobox_domain::save::normalize_psv_title_id(&raw)),
-        "wiiu" => crate::cover_extract::extract_wua_title_id(path),
+        "wiiu" => {
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("title.tmd"))
+            {
+                use std::io::Read;
+                let mut buf = Vec::new();
+                if let Ok(file) = fs::File::open(path) {
+                    if file.take(4096).read_to_end(&mut buf).is_ok() {
+                        if let Some(tid) = retrobox_domain::save::parse_tmd_title_id(&buf) {
+                            return Some(tid);
+                        }
+                    }
+                }
+            }
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            {
+                return read_wiiu_title_id_from_zip(path);
+            }
+            crate::cover_extract::extract_wua_title_id(path)
+        }
         _ => None,
     }
 }
@@ -1468,6 +1597,106 @@ mod tests {
         for entry in lib.entries() {
             assert_eq!(entry.platform, "wiiu");
         }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wiiu_zip_nus_and_loadiine_scan_title_id_and_migrate_from_arcade() {
+        use std::io::Write;
+        let root = temp_dir();
+        let index = root.join("library.tsv");
+        fs::create_dir_all(root.join("roms")).unwrap();
+
+        // 1. WUP/NUS zip (like WIIUCH050.zip)
+        let nus_zip = root.join("roms/WIIUCH050.zip");
+        {
+            let f = fs::File::create(&nus_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let mut tmd = vec![0u8; 0x200];
+            tmd[0..4].copy_from_slice(&0x0001_0004u32.to_be_bytes());
+            tmd[0x18C..0x194].copy_from_slice(&0x0005_0000_1014_3400u64.to_be_bytes());
+            z.start_file(
+                "WIIUCH050/Wind Waker HD [0005000010143400]/title.tmd",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(&tmd).unwrap();
+            z.start_file(
+                "WIIUCH050/Wind Waker HD [0005000010143400]/00000000.app",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(&[0u8; 64]).unwrap();
+            z.finish().unwrap();
+        }
+
+        // 2. Loadiine zip with meta.xml + iconTex.png
+        let loadiine_zip = root.join("roms/BOTW_pack.zip");
+        {
+            let f = fs::File::create(&loadiine_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let mut rpx = vec![0u8; 64];
+            rpx[..9].copy_from_slice(&[0x7F, b'E', b'L', b'F', 1, 2, 1, 0xCA, 0xFE]);
+            z.start_file("BOTW/code/U-King.rpx", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(&rpx).unwrap();
+            z.start_file("BOTW/meta/meta.xml", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(
+                b"<menu><title_id>00050000101C9400</title_id><longname_en>Breath of the Wild</longname_en></menu>",
+            )
+            .unwrap();
+            z.start_file(
+                "BOTW/meta/iconTex.png",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(b"\x89PNG\r\n\x1a\nfake_wiiu_icon").unwrap();
+            z.finish().unwrap();
+        }
+
+        // Seed an old misclassified arcade entry for WIIUCH050.zip to verify migration upgrades title & platform
+        let mut lib = GameLibrary::open(&index).unwrap();
+        lib.upsert_entry(GameEntry {
+            id: "arcade-old".into(),
+            title: "WIIUCH050".into(),
+            platform: "arcade".into(),
+            path: nus_zip.clone(),
+            sha256: "old".into(),
+            size: 100,
+            modified_at: 1,
+            cover_path: None,
+            favorite: true,
+            last_played_at: 42,
+        });
+
+        let added = lib.scan_and_upsert(&root.join("roms")).unwrap();
+        assert_eq!(added, 2);
+        assert_eq!(lib.entries().len(), 2);
+
+        let ww = lib.entries().iter().find(|e| e.path == nus_zip).unwrap();
+        assert_eq!(ww.platform, "wiiu");
+        assert_eq!(ww.title, "Wind Waker HD [0005000010143400]");
+        assert!(ww.favorite);
+        assert_eq!(ww.last_played_at, 42);
+        assert_eq!(
+            extract_scoped_title_id(&nus_zip, "wiiu").as_deref(),
+            Some("0005000010143400")
+        );
+
+        let botw = lib
+            .entries()
+            .iter()
+            .find(|e| e.path == loadiine_zip)
+            .unwrap();
+        assert_eq!(botw.platform, "wiiu");
+        assert_eq!(botw.title, "Breath of the Wild");
+        assert!(botw.cover_path.as_ref().is_some_and(|p| p.exists()));
+        assert_eq!(
+            extract_scoped_title_id(&loadiine_zip, "wiiu").as_deref(),
+            Some("00050000101c9400")
+        );
+
         let _ = fs::remove_dir_all(root);
     }
 }

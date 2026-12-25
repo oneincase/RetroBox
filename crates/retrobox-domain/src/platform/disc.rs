@@ -84,11 +84,14 @@ fn file_contains(path: &Path, needle: &[u8], limit: u64) -> bool {
     false
 }
 
-/// 扫 zip 中央目录（只读 EOCD + 中央目录文件名区，不解压、不依赖 zip crate）消歧：
+/// 扫 zip 中央目录（只读 EOCD / ZIP64 EOCD + 中央目录文件名区，不解压、不依赖 zip crate）消歧：
 /// - 含 `.cue`/`.chd`/`.ccd`/`.toc`/`.m3u` → `"ps1"`（优先于 PSN/自制 zip）
 /// - 含 `eboot.bin` 或 `sce_sys/param.sfo` → `"psv"`（VPK 或 NoNpDrm Vita 归档）
+/// - 含 Wii U NUS（同级 `title.tmd` + `title.tik`/`*.app`）、Loadiine（`code/*.rpx` + `meta/meta.xml`/`content/`）
+///   或 `.wua`/`.wud`/`.wux` → `"wiiu"`
 /// - 否则 → None（交街机 archive 归属）
 pub(super) fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
+    use std::collections::HashSet;
     use std::io::{Seek, SeekFrom};
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -114,22 +117,46 @@ pub(super) fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
         }
     }
     let i = eocd?;
-    let cd_size =
-        u32::from_le_bytes([tail[i + 12], tail[i + 13], tail[i + 14], tail[i + 15]]) as usize;
-    let cd_offset =
+    let mut total = u16::from_le_bytes([tail[i + 10], tail[i + 11]]) as u64;
+    let mut cd_size =
+        u32::from_le_bytes([tail[i + 12], tail[i + 13], tail[i + 14], tail[i + 15]]) as u64;
+    let mut cd_offset =
         u32::from_le_bytes([tail[i + 16], tail[i + 17], tail[i + 18], tail[i + 19]]) as u64;
-    let total = u16::from_le_bytes([tail[i + 10], tail[i + 11]]);
-    if cd_size == 0 || total == 0 {
+
+    // ZIP64 归档（> 4 GiB，如 12 GB Wii U WUP 压缩包）：EOCD 前紧邻 20 字节 ZIP64 EOCD Locator (`PK\x06\x07`)。
+    if (total == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF)
+        && i >= 20
+        && tail[i - 20..i - 16] == [0x50, 0x4b, 0x06, 0x07]
+    {
+        let z64_eocd_off = u64::from_le_bytes(tail[i - 12..i - 4].try_into().ok()?);
+        if z64_eocd_off + 56 <= len {
+            let mut z64 = [0u8; 56];
+            file.seek(SeekFrom::Start(z64_eocd_off)).ok()?;
+            file.read_exact(&mut z64).ok()?;
+            if z64[0..4] == [0x50, 0x4b, 0x06, 0x06] {
+                total = u64::from_le_bytes(z64[32..40].try_into().ok()?);
+                cd_size = u64::from_le_bytes(z64[40..48].try_into().ok()?);
+                cd_offset = u64::from_le_bytes(z64[48..56].try_into().ok()?);
+            }
+        }
+    }
+
+    if cd_size == 0 || total == 0 || cd_offset >= len {
         return None;
     }
     // 中央目录通常紧跟 EOCD 之前；直接读它（限制 4MB 防病态归档）。
-    let read_len = cd_size.min(4 * 1024 * 1024);
+    let read_len = cd_size.min(4 * 1024 * 1024).min(len - cd_offset) as usize;
     let mut cd = vec![0u8; read_len];
     file.seek(SeekFrom::Start(cd_offset)).ok()?;
     file.read_exact(&mut cd).ok()?;
     let mut pos = 0usize;
-    let mut seen = 0u16;
+    let mut seen = 0u64;
     let mut looks_like_psv = false;
+    let mut looks_like_wiiu = false;
+    let mut nus_tmd_dirs: HashSet<String> = HashSet::new();
+    let mut nus_payload_dirs: HashSet<String> = HashSet::new();
+    let mut loadiine_rpx_roots: HashSet<String> = HashSet::new();
+    let mut loadiine_aux_roots: HashSet<String> = HashSet::new();
     while pos + 46 <= cd.len() && seen < total {
         if cd[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
             break;
@@ -141,26 +168,82 @@ pub(super) fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
         if name_end > cd.len() {
             break;
         }
-        let name = String::from_utf8_lossy(&cd[pos + 46..name_end])
+        let raw_name = String::from_utf8_lossy(&cd[pos + 46..name_end])
             .replace('\\', "/")
             .to_ascii_lowercase();
-        if [".cue", ".chd", ".ccd", ".toc", ".m3u"]
-            .iter()
-            .any(|ext| name.ends_with(ext))
-        {
-            return Some("ps1");
+        let name = raw_name.trim_start_matches("./");
+        let is_dir = name.ends_with('/');
+        let trimmed = name.trim_end_matches('/');
+        if !is_dir {
+            if [".cue", ".chd", ".ccd", ".toc", ".m3u"]
+                .iter()
+                .any(|ext| trimmed.ends_with(ext))
+            {
+                return Some("ps1");
+            }
+            let (parent, file_part) = match trimmed.rsplit_once('/') {
+                Some((p, f)) => (p, f),
+                None => ("", trimmed),
+            };
+            if file_part == "eboot.bin"
+                || trimmed == "sce_sys/param.sfo"
+                || trimmed.ends_with("/sce_sys/param.sfo")
+            {
+                looks_like_psv = true;
+            }
+            if [".wua", ".wud", ".wux"]
+                .iter()
+                .any(|ext| file_part.ends_with(ext))
+            {
+                looks_like_wiiu = true;
+            }
+            if file_part == "title.tmd" {
+                nus_tmd_dirs.insert(parent.to_owned());
+            } else if file_part == "title.tik" || file_part.ends_with(".app") {
+                nus_payload_dirs.insert(parent.to_owned());
+            }
+            if file_part.ends_with(".rpx") {
+                if let Some((root, dir_name)) = parent.rsplit_once('/') {
+                    if dir_name == "code" {
+                        loadiine_rpx_roots.insert(root.to_owned());
+                    }
+                } else if parent == "code" {
+                    loadiine_rpx_roots.insert(String::new());
+                }
+            } else if file_part == "meta.xml" {
+                if let Some((root, dir_name)) = parent.rsplit_once('/') {
+                    if dir_name == "meta" {
+                        loadiine_aux_roots.insert(root.to_owned());
+                    }
+                } else if parent == "meta" {
+                    loadiine_aux_roots.insert(String::new());
+                }
+            }
         }
-        let file_part = name.rsplit('/').next().unwrap_or("");
-        if file_part == "eboot.bin"
-            || name == "sce_sys/param.sfo"
-            || name.ends_with("/sce_sys/param.sfo")
-        {
-            looks_like_psv = true;
+        if let Some(root) = trimmed.strip_suffix("/content") {
+            loadiine_aux_roots.insert(root.to_owned());
+        } else if trimmed == "content" {
+            loadiine_aux_roots.insert(String::new());
+        } else if let Some((root, _)) = trimmed.split_once("/content/") {
+            loadiine_aux_roots.insert(root.to_owned());
+        } else if trimmed.starts_with("content/") {
+            loadiine_aux_roots.insert(String::new());
         }
         pos = name_end + extra_len + comment_len;
         seen += 1;
     }
-    looks_like_psv.then_some("psv")
+    if looks_like_psv {
+        return Some("psv");
+    }
+    if looks_like_wiiu
+        || nus_tmd_dirs.iter().any(|d| nus_payload_dirs.contains(d))
+        || loadiine_rpx_roots
+            .iter()
+            .any(|r| loadiine_aux_roots.contains(r))
+    {
+        return Some("wiiu");
+    }
+    None
 }
 
 /// 判定目录是否为已解密的 PS Vita 游戏目录（含 `eboot.bin` + `sce_sys/param.sfo`）。

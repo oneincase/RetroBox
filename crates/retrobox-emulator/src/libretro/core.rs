@@ -85,6 +85,313 @@ pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
     cue_path.ok_or_else(|| "zip 内没有 .cue 光盘描述文件".to_owned())
 }
 
+fn sanitize_cache_stem(path: &Path) -> String {
+    let raw = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("wiiu");
+    let mut out = String::new();
+    for ch in raw.chars().take(48) {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "wiiu".to_owned()
+    } else {
+        out
+    }
+}
+
+fn safe_relative_zip_path(rel: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains('\\') || seg.contains('\0') || seg.ends_with(':') {
+            return None;
+        }
+        out.push(seg);
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
+fn format_wiiu_extract_io_error(err: &std::io::Error) -> String {
+    let out_of_space = err.kind() == std::io::ErrorKind::StorageFull
+        || err.raw_os_error() == Some(28) // POSIX ENOSPC
+        || err.raw_os_error() == Some(112); // Windows ERROR_DISK_FULL
+    if out_of_space {
+        "解压 Wii U 压缩包失败（磁盘空间不足），请先手动解压到游戏目录或清理临时空间后重试"
+            .to_owned()
+    } else {
+        format!("解压 Wii U 压缩包失败：{err}")
+    }
+}
+
+/// 将内含 Wii U 游戏（WUP/NUS `title.tmd`+`.app`/`.h3`、Loadiine `code/*.rpx`+`content/`+`meta/`
+/// 或 `.wua`/`.wud`/`.wux`）的 `.zip`（支持 ZIP64 大包）流式解包至可复用缓存目录，返回启动目标路径。
+///
+/// 仅在后台 worker 进程执行，采用临时 staging 目录 + 完成标记原子切换，避免半包损坏缓存。
+pub(crate) fn extract_zip_wiiu(path: &Path) -> Result<PathBuf, String> {
+    use std::collections::{HashMap, HashSet};
+    use std::time::UNIX_EPOCH;
+
+    const READY_MARKER: &str = ".retrobox-wiiu-ready";
+    let meta = std::fs::metadata(path).map_err(|e| format_wiiu_extract_io_error(&e))?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let base_dir = std::env::temp_dir().join("retrobox-zip-wiiu");
+    let cache = base_dir.join(format!(
+        "{}-{}-{}",
+        sanitize_cache_stem(path),
+        meta.len(),
+        mtime
+    ));
+
+    let read_ready_target = |dir: &Path| -> Option<PathBuf> {
+        let rel = std::fs::read_to_string(dir.join(READY_MARKER)).ok()?;
+        let safe = safe_relative_zip_path(rel.trim())?;
+        let candidate = dir.join(safe);
+        candidate.is_file().then_some(candidate)
+    };
+
+    if let Some(target) = read_ready_target(&cache) {
+        return Ok(target);
+    }
+
+    let file = std::fs::File::open(path).map_err(|e| format_wiiu_extract_io_error(&e))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("无法打开 Wii U 压缩包：{e}"))?;
+
+    struct ZipItem {
+        idx: usize,
+        norm: String,
+        lower: String,
+    }
+
+    let mut items: Vec<ZipItem> = Vec::new();
+    let mut single_image: Option<(usize, String)> = None;
+    let mut nus_tmd_dirs: HashMap<String, usize> = HashMap::new();
+    let mut nus_payload_dirs: HashSet<String> = HashSet::new();
+    let mut loadiine_rpx_roots: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+    let mut loadiine_aux_roots: HashSet<String> = HashSet::new();
+
+    for idx in 0..archive.len() {
+        let entry = archive
+            .by_index(idx)
+            .map_err(|e| format!("读取 Wii U 压缩包索引失败：{e}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let norm = entry
+            .name()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_owned();
+        if norm.is_empty()
+            || norm.starts_with('/')
+            || norm.split('/').any(|s| s == ".." || s == "__MACOSX")
+        {
+            continue;
+        }
+        let lower = norm.to_ascii_lowercase();
+        let (parent, file_part) = match lower.rsplit_once('/') {
+            Some((p, f)) => (p, f),
+            None => ("", lower.as_str()),
+        };
+
+        if single_image.is_none()
+            && [".wua", ".wud", ".wux"]
+                .iter()
+                .any(|ext| file_part.ends_with(ext))
+        {
+            let orig_name = norm.rsplit('/').next().unwrap_or(&norm).to_owned();
+            single_image = Some((idx, orig_name));
+        }
+        if file_part == "title.tmd" {
+            nus_tmd_dirs.entry(parent.to_owned()).or_insert(idx);
+        } else if file_part == "title.tik" || file_part.ends_with(".app") {
+            nus_payload_dirs.insert(parent.to_owned());
+        }
+        if file_part.ends_with(".rpx") {
+            if let Some((root, dir_name)) = parent.rsplit_once('/') {
+                if dir_name == "code" {
+                    loadiine_rpx_roots
+                        .entry(root.to_owned())
+                        .or_default()
+                        .push((norm.clone(), idx));
+                }
+            } else if parent == "code" {
+                loadiine_rpx_roots
+                    .entry(String::new())
+                    .or_default()
+                    .push((norm.clone(), idx));
+            }
+        } else if file_part == "meta.xml" {
+            if let Some((root, dir_name)) = parent.rsplit_once('/') {
+                if dir_name == "meta" {
+                    loadiine_aux_roots.insert(root.to_owned());
+                }
+            } else if parent == "meta" {
+                loadiine_aux_roots.insert(String::new());
+            }
+        }
+        if let Some((root, _)) = lower.split_once("/content/") {
+            loadiine_aux_roots.insert(root.to_owned());
+        } else if lower.starts_with("content/") {
+            loadiine_aux_roots.insert(String::new());
+        }
+
+        items.push(ZipItem { idx, norm, lower });
+    }
+
+    // 选择解压清单（优先级：单文件 .wua/.wud/.wux -> Loadiine 目录 -> WUP/NUS 目录）
+    let mut plan: Vec<(usize, PathBuf)> = Vec::new();
+    let launch_rel: String;
+
+    if let Some((img_idx, img_name)) = single_image {
+        let rel = safe_relative_zip_path(&img_name)
+            .ok_or_else(|| "Wii U 压缩包内镜像文件名非法".to_owned())?;
+        launch_rel = rel.to_string_lossy().replace('\\', "/");
+        plan.push((img_idx, rel));
+    } else if let Some((root, mut rpxs)) = loadiine_rpx_roots
+        .into_iter()
+        .filter(|(r, _)| loadiine_aux_roots.contains(r))
+        .min_by(|a, b| a.0.cmp(&b.0))
+    {
+        rpxs.sort_by(|a, b| a.0.cmp(&b.0));
+        let prefix = if root.is_empty() {
+            String::new()
+        } else {
+            format!("{root}/")
+        };
+        let first_rpx = &rpxs[0].0;
+        let target_rel_str = first_rpx
+            .get(prefix.len()..)
+            .unwrap_or(first_rpx)
+            .to_owned();
+        let target_rel = safe_relative_zip_path(&target_rel_str)
+            .ok_or_else(|| "Wii U Loadiine 压缩包路径非法".to_owned())?;
+        launch_rel = target_rel.to_string_lossy().replace('\\', "/");
+
+        for item in &items {
+            if !item.lower.starts_with(&prefix) {
+                continue;
+            }
+            let rel_lower = &item.lower[prefix.len()..];
+            if !(rel_lower.starts_with("code/")
+                || rel_lower.starts_with("content/")
+                || rel_lower.starts_with("meta/"))
+            {
+                continue;
+            }
+            let Some(rel_orig) = item.norm.get(prefix.len()..) else {
+                continue;
+            };
+            if let Some(safe) = safe_relative_zip_path(rel_orig) {
+                plan.push((item.idx, safe));
+            }
+        }
+    } else if let Some(nus_dir) = nus_tmd_dirs
+        .keys()
+        .filter(|d| nus_payload_dirs.contains(*d))
+        .min()
+        .cloned()
+    {
+        launch_rel = "title.tmd".to_owned();
+        for item in &items {
+            let (parent, file_lower) = match item.lower.rsplit_once('/') {
+                Some((p, f)) => (p, f),
+                None => ("", item.lower.as_str()),
+            };
+            if parent != nus_dir {
+                continue;
+            }
+            let is_nus_file = file_lower == "title.tmd"
+                || file_lower == "title.tik"
+                || file_lower == "title.cert"
+                || file_lower.ends_with(".app")
+                || file_lower.ends_with(".h3");
+            if !is_nus_file {
+                continue;
+            }
+            // Cemu FSTVolume 按小写 `title.tmd` / `title.tik` / `<hex>.app` 查文件，统一小写避免大小写敏感文件系统失效
+            if let Some(safe) = safe_relative_zip_path(file_lower) {
+                plan.push((item.idx, safe));
+            }
+        }
+    } else {
+        return Err(
+            "zip 内未发现可启动的 Wii U 游戏（支持 WUP/NUS title.tmd+app、Loadiine code/*.rpx 或 .wua/.wud/.wux）"
+                .to_owned(),
+        );
+    }
+
+    if plan.is_empty() {
+        return Err("Wii U 压缩包缺少有效游戏文件".to_owned());
+    }
+
+    std::fs::create_dir_all(&base_dir).map_err(|e| format_wiiu_extract_io_error(&e))?;
+    let staging = base_dir.join(format!(
+        ".staging-{}-{}-{}",
+        sanitize_cache_stem(path),
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&staging).map_err(|e| format_wiiu_extract_io_error(&e))?;
+
+    let extract_res: Result<(), String> = (|| {
+        for (idx, rel) in &plan {
+            let mut entry = archive
+                .by_index(*idx)
+                .map_err(|e| format!("读取压缩包条目失败：{e}"))?;
+            let out_path = staging.join(rel);
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format_wiiu_extract_io_error(&e))?;
+            }
+            let mut out =
+                std::fs::File::create(&out_path).map_err(|e| format_wiiu_extract_io_error(&e))?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| format_wiiu_extract_io_error(&e))?;
+        }
+        std::fs::write(staging.join(READY_MARKER), &launch_rel)
+            .map_err(|e| format_wiiu_extract_io_error(&e))?;
+        Ok(())
+    })();
+
+    if let Err(err) = extract_res {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(err);
+    }
+
+    if cache.exists() {
+        if let Some(existing) = read_ready_target(&cache) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Ok(existing);
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+    if let Err(err) = std::fs::rename(&staging, &cache) {
+        if let Some(existing) = read_ready_target(&cache) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Ok(existing);
+        }
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format_wiiu_extract_io_error(&err));
+    }
+
+    read_ready_target(&cache)
+        .ok_or_else(|| "Wii U 压缩包解压完成但未找到可启动入口文件".to_owned())
+}
+
 /// 平台无关的 Libretro 动态核心。加载时按平台档案校验扩展名与 ROM，
 /// 加载 ROM 后读取 retro_get_system_av_info 供运行循环对齐采样率和帧率。
 pub struct LibretroCore {
@@ -304,7 +611,11 @@ impl LibretroCore {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
         {
-            extract_zip_disc(path).ok()
+            if self.profile_id == "wiiu" {
+                Some(extract_zip_wiiu(path)?)
+            } else {
+                extract_zip_disc(path).ok()
+            }
         } else {
             None
         };

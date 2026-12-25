@@ -6,7 +6,7 @@
 use retrobox_domain::find_ci_child;
 use retrobox_domain::save::{
     extract_title_id_hint, hash_bytes, normalize_psv_title_id, normalize_wiiu_title_id,
-    parse_meta_xml_tag, parse_param_sfo_field, SaveArtifact, NATIVE_SAVE_SLOT,
+    parse_meta_xml_tag, parse_param_sfo_field, parse_tmd_title_id, SaveArtifact, NATIVE_SAVE_SLOT,
 };
 use retrobox_sync::sync::{SyncEngine, SyncError, SyncProvider};
 use std::collections::HashSet;
@@ -105,6 +105,21 @@ pub fn resolve_scoped_title_id(
         "wiiu" => {
             if let Some(hint) = container_hint.and_then(normalize_wiiu_title_id) {
                 return Some(hint);
+            }
+            if rom_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("title.tmd"))
+            {
+                if let Ok(file) = fs::File::open(rom_path) {
+                    use io::Read;
+                    let mut buf = Vec::new();
+                    if file.take(4096).read_to_end(&mut buf).is_ok() {
+                        if let Some(tid) = parse_tmd_title_id(&buf) {
+                            return Some(tid);
+                        }
+                    }
+                }
             }
             let in_code_dir = rom_path
                 .parent()
@@ -694,6 +709,18 @@ mod tests {
         assert_eq!(
             resolve_scoped_title_id("wiiu", &wiiu_rpx, None).as_deref(),
             Some("00050000101c9400")
+        );
+
+        // WUP/NUS title.tmd 明文头直读 Title ID（即使目录名不带 [00050000...] 也可准确隔离）
+        let wiiu_tmd = root.join("roms/风之杖汉化版/title.tmd");
+        fs::create_dir_all(wiiu_tmd.parent().unwrap()).unwrap();
+        let mut tmd_bytes = vec![0u8; 0x200];
+        tmd_bytes[0..4].copy_from_slice(&0x0001_0004u32.to_be_bytes());
+        tmd_bytes[0x18C..0x194].copy_from_slice(&0x0005_0000_1014_3400u64.to_be_bytes());
+        fs::write(&wiiu_tmd, &tmd_bytes).unwrap();
+        assert_eq!(
+            resolve_scoped_title_id("wiiu", &wiiu_tmd, None).as_deref(),
+            Some("0005000010143400")
         );
 
         let wiiu_saves = root.join("core-saves/wiiu");
