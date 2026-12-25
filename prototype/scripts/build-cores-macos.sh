@@ -19,6 +19,7 @@ JRE_OUT="$OUT_DIR/jre"
 FILTER="${1:-all}"
 FETCH_BUILDBOT="${FETCH_BUILDBOT:-1}"
 BUILD_CITRA_VULKAN="${BUILD_CITRA_VULKAN:-0}"
+BUILD_VITA3K="${BUILD_VITA3K:-0}"
 SKIP_JRE="${SKIP_JRE:-0}"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
@@ -122,6 +123,29 @@ if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
   fi
 fi
 
+if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) ]]; then
+  vita3k_dir="$SRC_ROOT/vita3k-libretro"
+  if [[ ! -d "$vita3k_dir/.git" ]]; then
+    git clone --recursive --depth=1 -b libretro https://github.com/WizzardSK/vita3k-libretro.git "$vita3k_dir"
+  fi
+  (
+    cd "$vita3k_dir"
+    git submodule update --init --recursive --depth=1
+    ccache_args=()
+    if ! command -v ccache >/dev/null 2>&1; then
+      ccache_args=(-DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER=)
+    fi
+    cmake --preset ci-macos-arm64 -DBUILD_LIBRETRO=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 "${ccache_args[@]}"
+    cmake --build build/ci-macos-arm64 --config Release --target vita3k_libretro -j"$JOBS"
+    built="$(find build/ci-macos-arm64 -name 'vita3k_libretro.dylib' | grep -i release | head -n 1 || true)"
+    [[ -n "$built" ]] || built="$(find build/ci-macos-arm64 -name 'vita3k_libretro.dylib' | head -n 1 || true)"
+    [[ -n "$built" ]] || { echo "ERROR: vita3k_libretro.dylib missing after build" >&2; exit 1; }
+    cp -f "$built" "$OUT_DIR/vita3k_libretro.dylib"
+    codesign -f -s - "$OUT_DIR/vita3k_libretro.dylib" >/dev/null 2>&1 || true
+    echo "  + vita3k_libretro.dylib"
+  )
+fi
+
 # 准备 PPSSPP 必需开源 assets 与 Homebrew libMoltenVK.dylib（供 CI 与本地洁净环境）
 if [[ ! -d "$OUT_DIR/PPSSPP/assets" ]]; then
   ppsspp_dir="$SRC_ROOT/ppsspp-assets"
@@ -152,15 +176,17 @@ if [[ "$SKIP_JRE" != "1" ]] && command -v jlink >/dev/null 2>&1; then
 fi
 
 if [[ "$FILTER" == "all" ]]; then
+  expected_list=("${BUILDBOT_CORES[@]}" fbneo_libretro.dylib ruffle_libretro.dylib freej2me_libretro.dylib)
+  [[ "$BUILD_VITA3K" == "1" ]] && expected_list+=(vita3k_libretro.dylib)
   missing=0
-  for expected in "${BUILDBOT_CORES[@]}" fbneo_libretro.dylib ruffle_libretro.dylib freej2me_libretro.dylib; do
+  for expected in "${expected_list[@]}"; do
     if [[ ! -f "$OUT_DIR/$expected" ]]; then
       echo "ERROR: missing expected macOS core: $OUT_DIR/$expected" >&2
       missing=$((missing + 1))
     fi
   done
   [[ "$missing" -eq 0 ]] || exit 1
-  echo "[cores-macos] All 24 macOS cores verified under $OUT_DIR"
+  echo "[cores-macos] Verified ${#expected_list[@]} macOS core(s) under $OUT_DIR"
 fi
 
 # 归档开源许可证与核心构建溯源清单（LEGAL-001）
@@ -187,4 +213,5 @@ RetroBox macOS arm64 core provenance (24 cores / 26 platforms):
 - FBNeo: https://github.com/libretro/FBNeo (+ fbneo-neomahjong-dip-offset.patch)
 - Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-{macos,jdk9-compat,hide-dock}.patch)
+- Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro, macOS 15.0+)
 EOF

@@ -71,6 +71,16 @@ if [[ "$missing" -gt 0 && "$ALLOW_PARTIAL_CORES" != "1" ]]; then
   exit 1
 fi
 
+OPTIONAL_CORES=(
+  vita3k_libretro.so
+)
+for so in "${OPTIONAL_CORES[@]}"; do
+  if [[ -f "$CORES_SRC/$so" ]]; then
+    cp -f "$CORES_SRC/$so" "$APPDIR/usr/lib/retrobox/cores/$so"
+    chmod 755 "$APPDIR/usr/lib/retrobox/cores/$so"
+  fi
+done
+
 if [[ -x "$CORES_SRC/jre/bin/java" ]]; then
   cp -R "$CORES_SRC/jre" "$APPDIR/usr/lib/retrobox/jre"
 fi

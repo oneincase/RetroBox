@@ -541,6 +541,14 @@ const GC_LABELS: [&str; 8] = [
     "7× (4480×3696)",
     "8× (5120×4224)",
 ];
+/// PS Vita（vita3k libretro）：`vita3k_resolution_multiplier` 1x–4x（原生 960×544）。
+const PSV_VALUES: [&str; 4] = ["1x", "2x", "3x", "4x"];
+const PSV_LABELS: [&str; 4] = [
+    "1× (960×544)",
+    "2× (1920×1088)",
+    "3× (2880×1632)",
+    "4× (3840×2176)",
+];
 
 /// 返回已核对过的核心内部渲染选项。MAME 选项只作用于 vector 游戏。
 pub fn internal_resolution_capability(platform: &str) -> Option<InternalResolutionCapability> {
@@ -579,6 +587,11 @@ pub fn internal_resolution_capability(platform: &str) -> Option<InternalResoluti
             key: "dolphin_efb_scale",
             values: &GC_VALUES,
             labels: &GC_LABELS,
+        }),
+        "psv" => Some(InternalResolutionCapability {
+            key: "vita3k_resolution_multiplier",
+            values: &PSV_VALUES,
+            labels: &PSV_LABELS,
         }),
         _ => None,
     }

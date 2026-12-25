@@ -6,6 +6,7 @@ mod profiles;
 mod resolve;
 mod validators;
 
+pub use disc::is_vita_title_dir;
 pub use profiles::{
     core_filename_for_os, display_for, profile_for, profile_for_extension, profile_for_path,
     PlatformProfile, RomValidator, LAZY_ROM_LIMIT, PROFILES, ROM_HEAD_BYTES, SUPPORTED_EXTENSIONS,
@@ -52,11 +53,13 @@ mod tests {
             "ps2",
             "flash",
             "java",
+            // v0.3：PS Vita
+            "psv",
         ] {
             assert!(profile_for(id).is_some(), "missing profile: {id}");
         }
-        assert_eq!(PROFILES.len(), 26);
-        for id in ["nds", "3ds", "flash", "java"] {
+        assert_eq!(PROFILES.len(), 27);
+        for id in ["nds", "3ds", "flash", "java", "psv"] {
             assert!(
                 profile_for(id).unwrap().touch,
                 "expected touch support enabled for {id}"
@@ -522,5 +525,98 @@ mod tests {
         not_archive.resize(4096, 0);
         assert!(!valid_archive_rom(&not_archive));
         assert!(!valid_archive_rom(&zip[..4096 - 1]));
+    }
+
+    #[test]
+    fn psv_vpk_pkg_zip_and_nonpdrm_dir_identification() {
+        fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut out = Vec::new();
+            let mut cd = Vec::new();
+            for &(name, data) in entries {
+                let offset = out.len() as u32;
+                let nb = name.as_bytes();
+                out.extend_from_slice(b"PK\x03\x04");
+                out.extend_from_slice(&20u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(nb);
+                out.extend_from_slice(data);
+
+                cd.extend_from_slice(b"PK\x01\x02");
+                cd.extend_from_slice(&20u16.to_le_bytes());
+                cd.extend_from_slice(&20u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&offset.to_le_bytes());
+                cd.extend_from_slice(nb);
+            }
+            let cd_off = out.len() as u32;
+            let cd_size = cd.len() as u32;
+            out.extend_from_slice(&cd);
+            out.extend_from_slice(b"PK\x05\x06");
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&cd_size.to_le_bytes());
+            out.extend_from_slice(&cd_off.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out
+        }
+
+        let dir = std::env::temp_dir().join(format!("retrobox-psv-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("PCSA00017/sce_sys")).unwrap();
+
+        // 1) Extension-based .vpk / .pkg and NoNpDrm .zip disambiguation
+        assert_eq!(profile_for_path(Path::new("game.vpk")).unwrap().id, "psv");
+        assert_eq!(profile_for_path(Path::new("game.pkg")).unwrap().id, "psv");
+        assert_eq!(profile_for_extension("zip").unwrap().id, "arcade");
+
+        let vita_zip = dir.join("vita_game.zip");
+        std::fs::write(&vita_zip, build_stored_zip(&[("eboot.bin", b"SCE\0")])).unwrap();
+        assert_eq!(profile_for_path(&vita_zip).unwrap().id, "psv");
+
+        let arcade_zip = dir.join("mslug.zip");
+        std::fs::write(&arcade_zip, build_stored_zip(&[("201-p1.p1", b"rom")])).unwrap();
+        assert_eq!(profile_for_path(&arcade_zip).unwrap().id, "arcade");
+
+        // 2) Unlocked NoNpDrm directory (`eboot.bin` + `sce_sys/param.sfo`) vs plain `.bin`
+        let eboot = dir.join("PCSA00017/eboot.bin");
+        let sfo = dir.join("PCSA00017/sce_sys/param.sfo");
+        let mut self_hdr = b"SCE\0".to_vec();
+        self_hdr.resize(128, 0);
+        std::fs::write(&eboot, &self_hdr).unwrap();
+        std::fs::write(&sfo, b"\0PSF").unwrap();
+        assert!(is_vita_title_dir(&dir.join("PCSA00017")));
+        assert_eq!(profile_for_path(&eboot).unwrap().id, "psv");
+        assert!(profile_for_path(Path::new("/tmp/other/eboot.bin")).is_none());
+
+        // 3) PSV validators
+        let mut vpk = b"PK\x03\x04".to_vec();
+        vpk.resize(300, 0);
+        assert!(valid_psv_rom(&vpk));
+        let mut pkg = b"\x7FPKG".to_vec();
+        pkg.resize(128, 0);
+        assert!(valid_psv_rom(&pkg));
+        assert!(valid_psv_rom(&self_hdr));
+        assert!(!valid_psv_rom(b"bad"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

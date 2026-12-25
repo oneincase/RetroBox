@@ -347,6 +347,13 @@ pub fn candidates_for(platform_id: &str, host_os: HostOs) -> &'static [CoreRende
             HostOs::Android | HostOs::HarmonyOs => VK_THEN_GL_COMPAT,
             HostOs::Windows | HostOs::Linux | HostOs::Other => VK_THEN_GL43,
         },
+        "psv" => match host_os {
+            // Apple 平台 OpenGL 止步 4.1，Vita3K 仅允许 MoltenVK (Vulkan)；
+            // 桌面 Win/Linux 首选 Vulkan，次选 OpenGL 4.3+。
+            HostOs::MacOs | HostOs::Ios => VK_ONLY,
+            HostOs::Android | HostOs::HarmonyOs => VK_THEN_GL_COMPAT,
+            HostOs::Windows | HostOs::Linux | HostOs::Other => VK_THEN_GL43,
+        },
         "psp" => VK_THEN_GL_COMPAT_THEN_SW,
         "ps2" => match host_os {
             // macOS OpenGL 止步 4.1（缺 GL_ARB_shading_language_420pack），禁止退到 GL；
@@ -382,6 +389,7 @@ pub fn env_var_for(platform_id: &str) -> Option<&'static str> {
     match platform_id {
         "n64" => Some("RETROBOX_N64_BACKEND"),
         "3ds" => Some("RETROBOX_3DS_BACKEND"),
+        "psv" => Some("RETROBOX_PSV_BACKEND"),
         "psp" => Some("RETROBOX_PSP_BACKEND"),
         "ps2" => Some("RETROBOX_PS2_BACKEND"),
         "gc" => Some("RETROBOX_GC_BACKEND"),
@@ -421,6 +429,18 @@ fn parse_override(
             "opengl" | "gl" | "off" | "0" | "false" => Some(CoreRenderBackend::OpenGlCore {
                 min_major: 4,
                 min_minor: 3,
+            }),
+            _ => None,
+        },
+        "psv" => match lower.as_str() {
+            "vulkan" => Some(CoreRenderBackend::Vulkan),
+            "opengl" | "gl" => Some(if matches!(host_os, HostOs::Android | HostOs::HarmonyOs) {
+                CoreRenderBackend::OpenGlCompat
+            } else {
+                CoreRenderBackend::OpenGlCore {
+                    min_major: 4,
+                    min_minor: 3,
+                }
             }),
             _ => None,
         },
@@ -482,7 +502,7 @@ fn parse_override(
 }
 
 fn core_supports_software(platform_id: &str) -> bool {
-    !matches!(platform_id, "dreamcast" | "flash" | "3ds" | "gc")
+    !matches!(platform_id, "dreamcast" | "flash" | "3ds" | "gc" | "psv")
 }
 
 /// 根据「平台 × OS × 能力探针 × 环境变量覆盖」计算唯一权威渲染方案。
@@ -533,15 +553,20 @@ fn build_selection(
         | CoreRenderBackend::VulkanParallelGs => PreferredHwContext::Vulkan,
     };
 
-    // macOS/iOS OpenGL 止步 4.1：3DS (GLSL 430) 与 PS2 (GL 4.2+ / shading_language_420pack)
+    // macOS/iOS OpenGL 止步 4.1：3DS (GLSL 430)、PSV (Vita3K GL 4.3) 与 PS2 (GL 4.2+)
     // 在选定 Vulkan 后绝不可静默接受 Core 回调请求的 GL 上下文，否则直接 C++ 断言崩溃。
     let reject_gl_hw_render = host_os.is_apple()
         && preferred_hw == PreferredHwContext::Vulkan
-        && matches!(platform_id, "3ds" | "ps2");
+        && matches!(platform_id, "3ds" | "ps2" | "psv");
 
     if platform_id == "3ds" && host_os.is_apple() && backend != CoreRenderBackend::Vulkan {
         diagnostic = Some(
             "3DS 实验路径在 Apple 平台要求 Vulkan（macOS OpenGL 4.1 不支持 GLSL 430）；请移除 RETROBOX_3DS_BACKEND=opengl 后重试".to_owned(),
+        );
+    }
+    if platform_id == "psv" && host_os.is_apple() && backend != CoreRenderBackend::Vulkan {
+        diagnostic = Some(
+            "PS Vita (Vita3K) 在 Apple 平台仅支持 Vulkan/MoltenVK（macOS OpenGL 4.1 低于要求的 4.3）；请移除 RETROBOX_PSV_BACKEND=opengl 后重试".to_owned(),
         );
     }
     if platform_id == "ps2" && host_os.is_apple() && matches!(backend, CoreRenderBackend::OpenGlCore { .. }) && explicit_override {
@@ -581,6 +606,19 @@ fn build_selection(
                 CoreRenderBackend::Vulkan => options.push(("citra_graphics_api", "Vulkan")),
                 CoreRenderBackend::OpenGlCore { .. } | CoreRenderBackend::OpenGlCompat => {
                     options.push(("citra_graphics_api", "OpenGL"));
+                }
+                _ => {}
+            }
+        }
+        "psv" => {
+            options.push(("vita3k_async_pipeline", "enabled"));
+            if host_os.is_apple() {
+                options.push(("vita3k_memory_mapping", "Double Buffer"));
+            }
+            match backend {
+                CoreRenderBackend::Vulkan => options.push(("vita3k_backend_renderer", "Vulkan")),
+                CoreRenderBackend::OpenGlCore { .. } | CoreRenderBackend::OpenGlCompat => {
+                    options.push(("vita3k_backend_renderer", "OpenGL"));
                 }
                 _ => {}
             }
@@ -875,6 +913,21 @@ mod tests {
         let citra_mac_no_vk = resolve_backend("3ds", HostOs::MacOs, &sw_only, None, None);
         assert!(!citra_mac_no_vk.hw_render_allowed);
         assert!(citra_mac_no_vk.diagnostic.is_some());
+
+        // PSV 在 macOS 强制 Vulkan + Double Buffer，无硬件渲染器时明确诊断
+        let psv_mac = resolve_backend("psv", HostOs::MacOs, &BackendCapabilities::all_desktop(), None, None);
+        assert_eq!(psv_mac.backend, CoreRenderBackend::Vulkan);
+        assert!(psv_mac.reject_gl_hw_render);
+        assert!(psv_mac.options.contains(&("vita3k_backend_renderer", "Vulkan")));
+        assert!(psv_mac.options.contains(&("vita3k_memory_mapping", "Double Buffer")));
+        assert!(psv_mac.options.contains(&("vita3k_async_pipeline", "enabled")));
+
+        let psv_mac_gl = resolve_backend("psv", HostOs::MacOs, &BackendCapabilities::all_desktop(), Some("opengl"), None);
+        assert!(psv_mac_gl.diagnostic.is_some());
+
+        let psv_mac_sw = resolve_backend("psv", HostOs::MacOs, &sw_only, None, None);
+        assert!(!psv_mac_sw.hw_render_allowed);
+        assert!(psv_mac_sw.diagnostic.is_some());
 
         // Windows 上仅 GL 4.3 满足 Citra，GL 4.1 不可满足
         let win_41 = BackendCapabilities::macos_typical();

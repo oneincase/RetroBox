@@ -84,29 +84,22 @@ fn file_contains(path: &Path, needle: &[u8], limit: u64) -> bool {
     false
 }
 
-/// zip 中央目录里是否含光盘描述文件（.cue/.chd/.ccd/.toc/.m3u）。
-/// 只读 EOCD + 中央目录的文件名区（不读数据、不依赖压缩库）：整盘 PS1
-/// 镜像 zip 的典型特征是 .cue + .bin 两个条目。
-pub(super) fn sniff_zip_disc(path: &Path) -> bool {
+/// 扫 zip 中央目录（只读 EOCD + 中央目录文件名区，不解压、不依赖 zip crate）消歧：
+/// - 含 `.cue`/`.chd`/`.ccd`/`.toc`/`.m3u` → `"ps1"`（优先于 PSN/自制 zip）
+/// - 含 `eboot.bin` 或 `sce_sys/param.sfo` → `"psv"`（VPK 或 NoNpDrm Vita 归档）
+/// - 否则 → None（交街机 archive 归属）
+pub(super) fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
     use std::io::{Seek, SeekFrom};
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let Ok(len) = file.metadata().map(|m| m.len()) else {
-        return false;
-    };
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
     if len < 22 {
-        return false;
+        return None;
     }
     // EOCD 固定 22 字节 + 最多 65535 注释；从文件尾向前找 0x06054b50。
     let tail_len = (len.min(65536 + 22)) as usize;
     let mut tail = vec![0u8; tail_len];
-    if file.seek(SeekFrom::Start(len - tail_len as u64)).is_err() {
-        return false;
-    }
-    if file.read_exact(&mut tail).is_err() {
-        return false;
-    }
+    file.seek(SeekFrom::Start(len - tail_len as u64)).ok()?;
+    file.read_exact(&mut tail).ok()?;
     let mut eocd = None;
     for i in (0..tail.len().saturating_sub(3)).rev() {
         if tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
@@ -114,28 +107,23 @@ pub(super) fn sniff_zip_disc(path: &Path) -> bool {
             break;
         }
     }
-    let Some(i) = eocd else {
-        return false;
-    };
+    let i = eocd?;
     let cd_size =
         u32::from_le_bytes([tail[i + 12], tail[i + 13], tail[i + 14], tail[i + 15]]) as usize;
     let cd_offset =
         u32::from_le_bytes([tail[i + 16], tail[i + 17], tail[i + 18], tail[i + 19]]) as u64;
     let total = u16::from_le_bytes([tail[i + 10], tail[i + 11]]);
     if cd_size == 0 || total == 0 {
-        return false;
+        return None;
     }
     // 中央目录通常紧跟 EOCD 之前；直接读它（限制 4MB 防病态归档）。
     let read_len = cd_size.min(4 * 1024 * 1024);
     let mut cd = vec![0u8; read_len];
-    if file.seek(SeekFrom::Start(cd_offset)).is_err() {
-        return false;
-    }
-    if file.read_exact(&mut cd).is_err() {
-        return false;
-    }
+    file.seek(SeekFrom::Start(cd_offset)).ok()?;
+    file.read_exact(&mut cd).ok()?;
     let mut pos = 0usize;
     let mut seen = 0u16;
+    let mut looks_like_psv = false;
     while pos + 46 <= cd.len() && seen < total {
         if cd[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
             break;
@@ -147,17 +135,59 @@ pub(super) fn sniff_zip_disc(path: &Path) -> bool {
         if name_end > cd.len() {
             break;
         }
-        let name = String::from_utf8_lossy(&cd[pos + 46..name_end]).to_ascii_lowercase();
+        let name = String::from_utf8_lossy(&cd[pos + 46..name_end])
+            .replace('\\', "/")
+            .to_ascii_lowercase();
         if [".cue", ".chd", ".ccd", ".toc", ".m3u"]
             .iter()
             .any(|ext| name.ends_with(ext))
         {
-            return true;
+            return Some("ps1");
+        }
+        let file_part = name.rsplit('/').next().unwrap_or("");
+        if file_part == "eboot.bin" || name.ends_with("sce_sys/param.sfo") {
+            looks_like_psv = true;
         }
         pos = name_end + extra_len + comment_len;
         seen += 1;
     }
-    false
+    looks_like_psv.then_some("psv")
+}
+
+/// 判定目录是否为已解密的 PS Vita 游戏目录（含 `eboot.bin` + `sce_sys/param.sfo`）。
+pub fn is_vita_title_dir(dir: &Path) -> bool {
+    let find_ci = |parent: &Path, target: &str| -> bool {
+        let direct = parent.join(target);
+        if direct.exists() {
+            return true;
+        }
+        std::fs::read_dir(parent)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(target))
+            })
+    };
+    if !dir.is_dir() || !find_ci(dir, "eboot.bin") {
+        return false;
+    }
+    let sce_sys = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case("sce_sys"))
+                && e.path().is_dir()
+        })
+        .map(|e| e.path());
+    sce_sys.is_some_and(|p| find_ci(&p, "param.sfo"))
 }
 
 pub(super) fn sniff_disc_platform(path: &Path) -> Option<&'static str> {

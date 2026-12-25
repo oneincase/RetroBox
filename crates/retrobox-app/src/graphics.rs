@@ -937,13 +937,18 @@ impl Display{
 
     /// A 应用：草稿提交为本层覆盖并异步落盘（失败保留内存值并提示重试）。
     fn apply(&mut self,ui:&AppWindow,rt:&mut Runtime){
-        if rt.platform == "psp" && rt.has_game() {
+        if matches!(rt.platform.as_str(), "psp" | "psv") && rt.has_game() {
             let key = game_key(rt);
             let quality = |o: Options| (o.internal, o.anisotropy, o.upscale, o.msaa);
-            if quality(self.profiles.effective(&key,"psp")) != quality(self.draft.effective(&key,"psp")) {
+            if quality(self.profiles.effective(&key, &rt.platform))
+                != quality(self.draft.effective(&key, &rt.platform))
+            {
+                let label = platforms::display_for(&rt.platform);
                 ui.set_toast(if ui.get_is_english() {
-                    "Reopen the game to apply PSP settings"
-                } else { "请退出并重新打开游戏以应用 PSP 画质设置" }.into());
+                    format!("Reopen the game to apply {label} settings")
+                } else {
+                    format!("请退出并重新打开游戏以应用 {label} 画质设置")
+                }.into());
             }
         }
         rt.display_profiles = Arc::new(self.draft.clone());

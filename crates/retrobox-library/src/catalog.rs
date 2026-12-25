@@ -454,13 +454,14 @@ impl GameLibrary {
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
+        let title = if profile.id == "psv" {
+            psv_title(path).unwrap_or_else(|| default_title(path))
+        } else {
+            default_title(path)
+        };
         Some(GameEntry {
             id,
-            title: path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Game")
-                .to_owned(),
+            title,
             platform: profile.id.to_owned(),
             path: path.to_path_buf(),
             sha256,
@@ -633,12 +634,25 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
         }
         return Ok(());
     }
+    if root.is_dir() && platforms::is_vita_title_dir(root) {
+        let eboot = root.join("eboot.bin");
+        if eboot.is_file() && platforms::profile_for_path(&eboot).is_some() && !is_bios_file(&eboot)
+        {
+            output.push(eboot);
+        }
+        return Ok(());
+    }
     for item in fs::read_dir(root)? {
         let item = item?;
         let path = item.path();
         if item.file_type()?.is_dir() {
-            if path.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("bios")) {
-                continue; // BIOS 目录不是游戏
+            if path.file_name().is_some_and(|n| {
+                matches!(
+                    n.to_string_lossy().to_ascii_lowercase().as_str(),
+                    "bios" | "vita3k" | "ux0" | "uma0" | "gro0" | "grw0"
+                )
+            }) {
+                continue; // BIOS 与核心内置虚拟存储目录不是游戏
             }
             collect_roms(&path, output)?;
         } else if platforms::profile_for_path(&path).is_some() && !is_bios_file(&path) {
@@ -694,10 +708,114 @@ pub fn is_bios_file(path: &Path) -> bool {
     if lower == "syscard3" || lower == "syscard2" || lower == "syscard1" || lower == "syscard" {
         return true;
     }
-    // 位于 bios 目录下（任何层级名为 bios 的目录；Windows 路径可能混用 `/` 与 `\`）
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pup"))
+    {
+        return true;
+    }
+    // 位于 bios / 核心虚拟存储目录下（任何层级，Windows 路径可能混用 `/` 与 `\`）
     path.parent().map(|p| p.to_string_lossy().to_ascii_lowercase()).is_some_and(|p| {
-        p.split(['/', '\\']).any(|seg| seg == "bios")
+        p.split(['/', '\\'])
+            .any(|seg| matches!(seg, "bios" | "vita3k" | "ux0" | "uma0" | "gro0" | "grw0"))
     })
+}
+
+fn default_title(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Game")
+        .to_owned()
+}
+
+/// 从 Sony `\0PSF` (`param.sfo`) 二进制解析游戏标题（优先 `TITLE`，其次 `STITLE`）。
+fn parse_sfo_title(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 20 || &bytes[0..4] != b"\0PSF" {
+        return None;
+    }
+    let key_table_start = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+    let data_table_start = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
+    let entry_count = u32::from_le_bytes(bytes[16..20].try_into().ok()?) as usize;
+    let entry_count = entry_count.min(256);
+
+    let mut fallback_stitle = None;
+    for i in 0..entry_count {
+        let base = 20 + i * 16;
+        if base + 16 > bytes.len() {
+            break;
+        }
+        let key_offset = u16::from_le_bytes(bytes[base..base + 2].try_into().ok()?) as usize;
+        let data_len = u32::from_le_bytes(bytes[base + 4..base + 8].try_into().ok()?) as usize;
+        let data_offset = u32::from_le_bytes(bytes[base + 12..base + 16].try_into().ok()?) as usize;
+        let key_pos = key_table_start.checked_add(key_offset)?;
+        if key_pos >= bytes.len() {
+            continue;
+        }
+        let key_end = bytes[key_pos..]
+            .iter()
+            .position(|&b| b == 0)
+            .map_or(bytes.len(), |rel| key_pos + rel);
+        let key = std::str::from_utf8(&bytes[key_pos..key_end]).unwrap_or_default();
+        if key != "TITLE" && key != "STITLE" {
+            continue;
+        }
+        let val_start = data_table_start.checked_add(data_offset)?;
+        let val_end = val_start.checked_add(data_len)?.min(bytes.len());
+        if val_start >= val_end {
+            continue;
+        }
+        let raw = &bytes[val_start..val_end];
+        let trimmed_bytes = raw.split(|&b| b == 0).next().unwrap_or(raw);
+        let cleaned = String::from_utf8_lossy(trimmed_bytes)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if cleaned.is_empty() {
+            continue;
+        }
+        if key == "TITLE" {
+            return Some(cleaned);
+        }
+        fallback_stitle = Some(cleaned);
+    }
+    fallback_stitle
+}
+
+fn psv_title(path: &Path) -> Option<String> {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("eboot.bin"))
+    {
+        if let Some(dir) = path.parent() {
+            for rel in ["sce_sys/param.sfo", "sce_sys/PARAM.SFO"] {
+                if let Ok(sfo) = fs::read(dir.join(rel)) {
+                    if let Some(title) = parse_sfo_title(&sfo) {
+                        return Some(title);
+                    }
+                }
+            }
+            if let Some(dir_name) = dir.file_name().and_then(|n| n.to_str()) {
+                return Some(dir_name.to_owned());
+            }
+        }
+        return None;
+    }
+
+    let file = fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    for rel in ["sce_sys/param.sfo", "sce_sys/PARAM.SFO"] {
+        if let Ok(entry) = archive.by_name(rel) {
+            use std::io::Read;
+            let mut sfo = Vec::new();
+            entry.take(256 * 1024).read_to_end(&mut sfo).ok()?;
+            if let Some(title) = parse_sfo_title(&sfo) {
+                return Some(title);
+            }
+        }
+    }
+    None
 }
 
 fn find_cover(rom: &Path) -> Option<PathBuf> {
@@ -1124,6 +1242,89 @@ mod tests {
         let reloaded = GameLibrary::open(&index).unwrap();
         assert_eq!(reloaded.entries()[0].path.to_str(), Some(n64));
         assert_eq!(reloaded.entries()[1].path.to_str(), Some(ngc));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn fake_param_sfo(title: &str) -> Vec<u8> {
+        let mut sfo = Vec::new();
+        let key_table = b"TITLE\0";
+        let mut data = title.as_bytes().to_vec();
+        data.push(0);
+        let key_table_start = 20u32 + 16u32;
+        let data_table_start = key_table_start + key_table.len() as u32;
+
+        sfo.extend_from_slice(b"\0PSF");
+        sfo.extend_from_slice(&0x00000101u32.to_le_bytes());
+        sfo.extend_from_slice(&key_table_start.to_le_bytes());
+        sfo.extend_from_slice(&data_table_start.to_le_bytes());
+        sfo.extend_from_slice(&1u32.to_le_bytes());
+
+        // 16-byte index entry for TITLE (UTF-8 = 0x0204)
+        sfo.extend_from_slice(&0u16.to_le_bytes());
+        sfo.extend_from_slice(&0x0204u16.to_le_bytes());
+        sfo.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        sfo.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        sfo.extend_from_slice(&0u32.to_le_bytes());
+
+        sfo.extend_from_slice(key_table);
+        sfo.extend_from_slice(&data);
+        sfo
+    }
+
+    #[test]
+    fn psv_scan_reads_sfo_title_extracts_icon0_and_skips_firmware_dirs() {
+        use std::io::Write;
+        let root = temp_dir();
+        let index = root.join("library.tsv");
+
+        // 1. Unlocked NoNpDrm title folder
+        let nonpdrm = root.join("roms/PCSA00017");
+        fs::create_dir_all(nonpdrm.join("sce_sys")).unwrap();
+        let mut dummy_eboot = b"SCE\0dummy_eboot".to_vec();
+        dummy_eboot.resize(128, 0xAA);
+        fs::write(nonpdrm.join("eboot.bin"), &dummy_eboot).unwrap();
+        fs::write(nonpdrm.join("sce_sys/param.sfo"), fake_param_sfo("Persona 4\nGolden")).unwrap();
+        let icon_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRvita_icon0";
+        fs::write(nonpdrm.join("sce_sys/icon0.png"), icon_png).unwrap();
+        // Nested zip/bin inside title dir must not be scanned as separate games
+        fs::write(nonpdrm.join("sce_sys/inner.bin"), vec![0u8; 64]).unwrap();
+
+        // 2. Standalone .vpk archive
+        let vpk = root.join("roms/homebrew.vpk");
+        {
+            let f = fs::File::create(&vpk).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            z.start_file("eboot.bin", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(&vec![0u8; 300]).unwrap();
+            z.start_file("sce_sys/param.sfo", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(&fake_param_sfo("VitaShell")).unwrap();
+            z.start_file("sce_sys/icon0.png", zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(icon_png).unwrap();
+            z.finish().unwrap();
+        }
+
+        // 3. Firmware .pup and vita3k/ux0 dirs must be ignored
+        let fw_dir = root.join("roms/vita3k/ux0/app/NPXS10001/sce_sys");
+        fs::create_dir_all(&fw_dir).unwrap();
+        fs::write(fw_dir.parent().unwrap().join("eboot.bin"), b"SCE\0internal_sys_app").unwrap();
+        fs::write(fw_dir.join("param.sfo"), fake_param_sfo("System Settings")).unwrap();
+        fs::write(root.join("roms/PSP2UPDAT.PUP"), b"SCEUF\0\0\0firmware").unwrap();
+        assert!(is_bios_file(&root.join("roms/PSP2UPDAT.PUP")));
+
+        let mut lib = GameLibrary::open(&index).unwrap();
+        let added = lib.scan_and_upsert(&root.join("roms")).unwrap();
+        assert_eq!(added, 2);
+        let titles: Vec<&str> = lib.entries().iter().map(|e| e.title.as_str()).collect();
+        assert!(titles.contains(&"Persona 4 Golden"), "got {titles:?}");
+        assert!(titles.contains(&"VitaShell"), "got {titles:?}");
+        for entry in lib.entries() {
+            assert_eq!(entry.platform, "psv");
+            assert!(
+                entry.cover_path.as_ref().is_some_and(|p| p.exists()),
+                "expected extracted icon0 cover for {}",
+                entry.title
+            );
+        }
         let _ = fs::remove_dir_all(root);
     }
 }

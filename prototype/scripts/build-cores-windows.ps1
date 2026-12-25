@@ -9,6 +9,7 @@ param(
     [string]$Filter = "all",
     [switch]$FetchBuildbot,
     [switch]$BuildCitraVulkan,
+    [switch]$BuildVita3k,
     [switch]$SkipJre
 )
 
@@ -187,6 +188,35 @@ if ($Filter -eq "all" -or $Filter -eq "freej2me") {
     }
 }
 
+if ($Filter -eq "vita3k" -or ($BuildVita3k -and $Filter -eq "all")) {
+    $vita3kDir = Join-Path $SrcRoot "vita3k-libretro"
+    if (-not (Test-Path (Join-Path $vita3kDir ".git"))) {
+        git clone --recursive --depth=1 -b libretro https://github.com/WizzardSK/vita3k-libretro.git $vita3kDir
+    }
+    Push-Location $vita3kDir
+    try {
+        git submodule update --init --recursive --depth=1
+        $cmakeArgs = @("--preset", "windows-ninja", "-DBUILD_LIBRETRO=ON")
+        if ($env:VCPKG_ROOT) {
+            $toolchain = Join-Path $env:VCPKG_ROOT "scripts\buildsystems\vcpkg.cmake"
+            if (Test-Path $toolchain) {
+                $cmakeArgs += @("-DCMAKE_TOOLCHAIN_FILE=$toolchain", "-DVCPKG_TARGET_TRIPLET=x64-windows-static-md")
+            }
+        }
+        $perlExe = (Get-Command perl.exe -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike "*\Git\*" } | Select-Object -First 1).Source
+        if (-not $perlExe -and (Test-Path "C:\Strawberry\perl\bin\perl.exe")) { $perlExe = "C:\Strawberry\perl\bin\perl.exe" }
+        if ($perlExe) { $cmakeArgs += "-DPERL_EXECUTABLE=$perlExe" }
+        & cmake @cmakeArgs
+        if ($LASTEXITCODE -ne 0) { throw "cmake configure vita3k_libretro failed" }
+        & cmake --build build\windows-ninja --config Release --target vita3k_libretro --parallel
+        if ($LASTEXITCODE -ne 0) { throw "cmake build vita3k_libretro failed" }
+        $builtDll = Get-ChildItem -Path "build\windows-ninja" -Recurse -Filter "vita3k_libretro.dll" | Select-Object -First 1
+        if (-not $builtDll) { throw "vita3k_libretro.dll missing after build" }
+        Copy-Item -Force $builtDll.FullName (Join-Path $OutDir "vita3k_libretro.dll")
+        Write-Host "  + vita3k_libretro.dll"
+    } finally { Pop-Location }
+}
+
 $PpssppAssetsOut = Join-Path $OutDir "PPSSPP\assets"
 if (-not (Test-Path $PpssppAssetsOut)) {
     $ppssppDir = Join-Path $SrcRoot "ppsspp-assets"
@@ -215,14 +245,16 @@ if (-not $SkipJre) {
 }
 
 if ($Filter -eq "all") {
+    $expectedList = $BuildbotCores + @("ruffle_libretro.dll", "freej2me_libretro.dll")
+    if ($BuildVita3k) { $expectedList += "vita3k_libretro.dll" }
     $missingCores = @()
-    foreach ($dll in ($BuildbotCores + @("ruffle_libretro.dll", "freej2me_libretro.dll"))) {
+    foreach ($dll in $expectedList) {
         if (-not (Test-Path (Join-Path $OutDir $dll))) { $missingCores += $dll }
     }
     if ($missingCores.Count -gt 0) {
         throw "Missing expected Windows core(s): $($missingCores -join ', ')"
     }
-    Write-Host "[cores-win] Verified all 24 Windows cores under $OutDir"
+    Write-Host "[cores-win] Verified $($expectedList.Count) Windows core(s) under $OutDir"
 }
 
 # 归档开源许可证与核心构建溯源清单（LEGAL-001）
@@ -251,6 +283,7 @@ RetroBox Windows x86_64 core provenance (24 cores / 26 platforms):
   Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch
 - Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)
+- Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro)
 "@
 
 # Dependency audit: disallow unexpected unbundled runtime DLLs (e.g. non-static MinGW runtimes).

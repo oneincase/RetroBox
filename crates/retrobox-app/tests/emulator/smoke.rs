@@ -256,10 +256,10 @@ fn new_platform_cores_load_and_match_profile_extensions() {
     let _ = std::fs::remove_dir_all("Mupen64plus");
 }
 
-/// 跨端 CI 全核心验收：逐一检查 26 平台对应的核心动态库是否存在、可被当前 OS 动态链接加载、
+/// 跨端 CI 全核心验收：逐一检查 `PROFILES` 全部平台对应的核心动态库是否存在、可被当前 OS 动态链接加载、
 /// 导出 Libretro ABI v1 且声明支持对应平台扩展名。
 #[test]
-#[ignore = "probes all 26 platform core binaries from platforms/<os> (or env) for ABI, dependencies, and extension overlap"]
+#[ignore = "probes all bundled platform core binaries from platforms/<os> (or env) for ABI, dependencies, and extension overlap"]
 fn all_bundled_cores_pass_abi_and_loader_probe() {
     let mut probed = 0usize;
     for profile in platforms::PROFILES {

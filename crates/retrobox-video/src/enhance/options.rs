@@ -224,7 +224,9 @@ pub fn content_class_for_platform(platform: &str, width: u32, height: u32) -> Co
             split_y_px: height / 2,
             gap_px: 0,
         },
-        "ps1" | "n64" | "psp" | "dreamcast" | "gc" | "ps2" | "3ds" => ContentClass::Render3D,
+        "ps1" | "n64" | "psp" | "dreamcast" | "gc" | "ps2" | "3ds" | "psv" => {
+            ContentClass::Render3D
+        }
         "flash" | "java" => ContentClass::VectorOrMixed,
         _ => ContentClass::Pixel2D,
     }
@@ -234,7 +236,7 @@ pub fn content_class_for_platform(platform: &str, width: u32, height: u32) -> Co
 pub fn platform_default_enhance(platform: &str) -> EnhanceOptions {
     let mut opts = EnhanceOptions::default();
     match platform {
-        "ps1" | "n64" | "psp" | "dreamcast" | "gc" | "ps2" | "3ds" => {
+        "ps1" | "n64" | "psp" | "dreamcast" | "gc" | "ps2" | "3ds" | "psv" => {
             opts.super_res = SuperResMode::Auto;
             opts.sharpness = 40;
         }

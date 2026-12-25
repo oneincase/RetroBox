@@ -212,9 +212,11 @@ export component DetailPauseOverlay inherits Rectangle {
 
             Text {
                 x: 24px; y: parent.height - 38px; color: Theme.text-secondary; font-size: 13px;
-                text: detail-open || can-save-state
-                    ? UiText.tx(is-english, "← → Slot    Enter / A Select    Esc / B Back", "← → 槽位    Enter / A 确认    Esc / B 返回")
-                    : UiText.tx(is-english, "↑ ↓ Move    Enter / A Select    Esc / B Back", "↑ ↓ 选择    Enter / A 确认    Esc / B 返回");
+                text: pause-open && current-game-platform == "PSV"
+                    ? UiText.tx(is-english, "Click Touch · L2+Click Rear · Esc / B Back", "点击前触控 · L2+点击背触 · Esc / B 返回")
+                    : (detail-open || can-save-state
+                        ? UiText.tx(is-english, "← → Slot    Enter / A Select    Esc / B Back", "← → 槽位    Enter / A 确认    Esc / B 返回")
+                        : UiText.tx(is-english, "↑ ↓ Move    Enter / A Select    Esc / B Back", "↑ ↓ 选择    Enter / A 确认    Esc / B 返回"));
             }
         }
     }

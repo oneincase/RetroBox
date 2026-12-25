@@ -1,8 +1,8 @@
 //! 平台档案表及扩展名/路径查找接口。
 
 use super::disc::{
-    shared_disc_extension, sniff_disc_platform, sniff_gamecube_iso, sniff_playstation_iso,
-    sniff_ps2_iso, sniff_zip_disc,
+    is_vita_title_dir, shared_disc_extension, sniff_disc_platform, sniff_gamecube_iso,
+    sniff_playstation_iso, sniff_ps2_iso, sniff_zip_platform,
 };
 use super::validators::*;
 use std::path::Path;
@@ -421,6 +421,22 @@ pub const PROFILES: &[PlatformProfile] = &[
         parked_unload: false,
         validator: valid_jar_rom,
     },
+    PlatformProfile {
+        id: "psv",
+        display_name: "PSV",
+        // `.zip` 与 arcade/ps1 共享（NoNpDrm 解密归档通过 zip 中央目录含 eboot.bin/param.sfo 消歧）；
+        // 不列入裸 `.bin`/`.pup` 避免误扫 PS1/DC 音轨与索尼升级包。
+        extensions: &["vpk", "pkg", "zip"],
+        default_core_stem: "vita3k_libretro",
+        core_env_var: "RETROBOX_PSV_CORE",
+        rom_env_var: "RETROBOX_PSV_ROM",
+        fallback_sample_rate: 48000.0,
+        expected_fps: (28.0, 62.0),
+        needs_bios: true,
+        touch: true,
+        parked_unload: false,
+        validator: valid_psv_rom,
+    },
 ];
 
 /// 所有支持平台接受收集的 ROM 扩展名。
@@ -435,6 +451,8 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "gcm", "rvz", "ciso", "wia", "gcz", "wbfs", "tgc", "dol",
     // v0.5.44 PS2（.iso 与 PSP/GC 共用，按 BOOT2 消歧）/ Flash（SWF）/ J2ME（jar）
     "swf", "jar",
+    // v0.3 PS Vita（Vita3K）
+    "vpk", "pkg",
 ];
 
 pub fn core_filename_for_os(stem: &str, target_os: &str) -> String {
@@ -457,8 +475,17 @@ pub fn profile_for(platform: &str) -> Option<&'static PlatformProfile> {
     PROFILES.iter().find(|profile| profile.id == platform)
 }
 
-/// 按文件扩展名识别平台。`.bin` 等无可靠归属的扩展名返回 None。
+/// 按文件扩展名或目录上下文识别平台。裸 `.bin` 等无可靠归属的扩展名返回 None；
+/// 若路径指向解密 PS Vita 目录下的 `eboot.bin`（旁含 `sce_sys/param.sfo`），识别为 `psv`。
 pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("eboot.bin"))
+        && path.parent().is_some_and(is_vita_title_dir)
+    {
+        return profile_for("psv");
+    }
     let extension = path
         .extension()
         .and_then(|e| e.to_str())
@@ -481,11 +508,13 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
             return None;
         }
     }
-    // zip 归档默认归街机（zip/7z 扩展在 arcade 档案）；但整盘打包的 PS1
-    // 镜像常被压成 zip（内含 .cue/.bin，实测 生化危机3.zip）。有 .cue/.chd
-    // 等光盘描述文件即识别为 PS1，不进街机核心。
-    if extension == "zip" && sniff_zip_disc(path) {
-        return profile_for("ps1");
+    // zip 归档默认归街机（zip/7z 扩展在 arcade 档案）：先按中央目录消歧 PS1 整盘 zip 與 Vita NoNpDrm zip。
+    if extension == "zip" {
+        if let Some(id) = sniff_zip_platform(path) {
+            if let Some(profile) = profile_for(id) {
+                return Some(profile);
+            }
+        }
     }
     // 光盘扩展名（cue/chd/ccd/toc/m3u）被多个光盘平台共享：先按盘内系统魔数消歧。
     if shared_disc_extension(&extension) {

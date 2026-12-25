@@ -11,7 +11,7 @@ export component CoverFallback inherits Rectangle {
         || platform == "GC" || platform == "SATURN" || platform == "CD" || platform == "PC-FX";
     property <bool> is-handheld:
         platform == "GB" || platform == "GBA" || platform == "NDS"
-        || platform == "3DS" || platform == "PSP" || platform == "WS"
+        || platform == "3DS" || platform == "PSP" || platform == "PSV" || platform == "WS"
         || platform == "NGP" || platform == "FLASH" || platform == "JAVA";
 
     background: @linear-gradient(150deg, root.art-color.darker(0.35), Theme.bg-elevated 78%);

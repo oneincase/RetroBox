@@ -7,13 +7,15 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 
 ## 全平台 BIOS / 固件巡检（v0.5.63）
 
-- 需求表 `retrobox_platform::bios::PLATFORM_BIOS`（26 平台全列，与
+- 需求表 `retrobox_platform::bios::PLATFORM_BIOS`（全量与
   `PROFILES` 一一对应）。必需：NDS（bios7/bios9/firmware）、PSP
-  （PPSSPP/assets）、3DS（3DS/aes_keys.txt + 3DS/sysdata）、PC-FX
+  （PPSSPP/assets）、3DS（3DS/aes_keys.txt + 3DS/sysdata）、PSV
+  （vita3k/firmware.pup + vita3k/preinst.pup）、PC-FX
   （pcfx.rom）、Sega CD（bios_CD_U/E/J.bin）、Saturn（sega_101.bin /
   mpr-17933.bin）、Dreamcast（dc/dc_boot.bin + dc/dc_flash.bin）、
   PS2（pcsx2/bios）。可选：NES disksys.rom、GBA gba_bios.bin、PCE
-  syscard3.pce、ARCADE neogeo.zip、PS1 scph5500/5501/5502.bin。
+  syscard3.pce、ARCADE neogeo.zip、PS1 scph5500/5501/5502.bin、
+  PSV vita3k/font.pup。
 - 匹配：文件名+大小（空 sizes = 任意非空）、目录型=存在且非空、路径
   大小写不敏感。`BiosReport::search` 按全平台命中数取最多目录（≤4 层）。
 - 设置 › BIOS 与固件：可滚动的全平台匹配列表 + ok/total 徽标；
@@ -61,6 +63,7 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 | N64 | `n64` | mupen64plus_next_libretro.dylib | `RETROBOX_N64_CORE` | GPL-2.0 |
 | GameCube | `gc` | dolphin_libretro.dylib | `RETROBOX_GC_CORE` | GPL-2.0+ |
 | PS2 | `ps2` | pcsx2_libretro.dylib | `RETROBOX_PS2_CORE` | GPL-3.0 |
+| PS Vita | `psv` | vita3k_libretro.dylib | `RETROBOX_PSV_CORE` | GPL-2.0+（`WizzardSK/vita3k-libretro`，需 `vita3k/firmware.pup`） |
 | Flash | `flash` | ruffle_libretro.dylib | `RETROBOX_FLASH_CORE` | MIT / Apache-2.0 |
 | J2ME | `java` | freej2me_libretro.dylib | `RETROBOX_JAVA_CORE` | GPL-3.0 |
 

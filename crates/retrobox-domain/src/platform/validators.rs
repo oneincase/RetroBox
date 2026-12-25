@@ -234,3 +234,15 @@ pub(super) fn valid_swf_rom(rom: &[u8]) -> bool {
 pub(super) fn valid_jar_rom(rom: &[u8]) -> bool {
     rom.len() >= 4096 && rom.starts_with(&[0x50, 0x4B, 0x03, 0x04])
 }
+
+/// PS Vita（`.vpk`/NoNpDrm `.zip`、`.pkg`、已解密 `eboot.bin`）：
+/// 放宽自制程序最小体积下限至 256 字节，避免极简自制 `.vpk` 被拒。
+pub(super) fn valid_psv_rom(rom: &[u8]) -> bool {
+    if rom.len() >= 256 && rom.starts_with(&[0x50, 0x4B, 0x03, 0x04]) {
+        return true; // .vpk / NoNpDrm .zip
+    }
+    if rom.len() >= 128 && rom.starts_with(b"\x7FPKG") {
+        return true; // Sony .pkg
+    }
+    rom.len() >= 64 && (rom.starts_with(b"SCE\0") || rom.starts_with(b"\x7FELF"))
+}

@@ -560,6 +560,7 @@ fn auto_thumbnail_repos(platform: &str, path: &Path) -> &'static [&'static str] 
             }
         }
         "arcade" => &["MAME", "FBNeo_-_Arcade_Games"],
+        "psv" => &["Sony_-_PlayStation_Vita"],
         _ => &[],
     }
 }
@@ -860,12 +861,19 @@ fn auto_dat_specs(platform: &str, path: &Path) -> &'static [DatSpec] {
         "ps1" => PS1,
         "ps2" => PS2,
         "psp" => PSP,
+        "psv" => PSV,
         "atari2600" => A2600,
         "wonderswan" => if matches!(ext.as_str(), "wsc" | "pc2") { WSC } else { WS },
         "ngp" => if matches!(ext.as_str(), "ngc" | "ngpc") { NGPC } else { NGP },
         _ => &[],
     }
 }
+
+const PSV: &[DatSpec] = &[DatSpec {
+    rel_dir: "metadat/no-intro",
+    name: "Sony - PlayStation Vita",
+    cache_prefix: "nointro",
+}];
 
 /// 剥离区域/版本括号标签并规范化为核心字母数字标题键，用于 DAT 标题匹配。
 fn normalize_dat_title(raw: &str) -> String {
@@ -1525,7 +1533,7 @@ mod tests {
     #[test]
     fn auto_provider_covers_all_supported_libretro_platforms_and_redump_titles() {
         let supported = [
-            "nes", "nds", "gb", "gba", "snes", "megadrive", "pce", "arcade", "ps1", "psp", "3ds",
+            "nes", "nds", "gb", "gba", "snes", "megadrive", "pce", "arcade", "ps1", "psp", "psv", "3ds",
             "sms", "gg", "atari2600", "wonderswan", "ngp", "pcfx", "segacd", "32x", "saturn",
             "dreamcast", "n64", "gc", "ps2",
         ];

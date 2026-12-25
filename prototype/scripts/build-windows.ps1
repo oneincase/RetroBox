@@ -84,6 +84,13 @@ try {
         throw "Missing Windows cores in $CoreSrc : $($Missing -join ', '). Run build-cores-windows.ps1 first or pass -AllowPartialCores for CI."
     }
 
+    foreach ($dll in @("vita3k_libretro.dll")) {
+        $src = Join-Path $CoreSrc $dll
+        if (Test-Path $src) {
+            Copy-Item -Force $src (Join-Path $Stage "cores\$dll")
+        }
+    }
+
     if (Test-Path (Join-Path $CoreSrc "jre\bin\javaw.exe")) {
         Copy-Item -Recurse -Force (Join-Path $CoreSrc "jre") (Join-Path $Stage "jre")
     }

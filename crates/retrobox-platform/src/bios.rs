@@ -115,6 +115,17 @@ const REQ_DC: &[BiosRequirement] = &[
 ];
 const REQ_PS2: &[BiosRequirement] =
     &[req("pcsx2/bios", &["pcsx2/bios"], &[], true, true)];
+const REQ_PSV: &[BiosRequirement] = &[
+    req(
+        "vita3k/firmware.pup",
+        &["vita3k/firmware.pup", "vita3k/PSP2UPDAT.PUP"],
+        &[],
+        false,
+        true,
+    ),
+    req("vita3k/preinst.pup", &["vita3k/preinst.pup"], &[], false, true),
+    req("vita3k/font.pup", &["vita3k/font.pup"], &[], false, false),
+];
 
 const fn spec(platform: &'static str, display_name: &'static str, requirements: &'static [BiosRequirement]) -> PlatformBiosSpec {
     PlatformBiosSpec { platform, display_name, requirements }
@@ -148,6 +159,7 @@ pub const PLATFORM_BIOS: &[PlatformBiosSpec] = &[
     spec("ps2", "PS2", REQ_PS2),
     spec("flash", "FLASH", &[]),
     spec("java", "JAVA", &[]),
+    spec("psv", "PSV", REQ_PSV),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -458,9 +470,13 @@ mod tests {
         fs::write(dir.join("PPSSPP/assets/font.ttf"), [0u8; 4]).unwrap();
         // PS1 BIOS
         fs::write(dir.join("scph5501.bin"), vec![0u8; 524288]).unwrap();
+        // PSV 固件（preinst/firmware）
+        fs::create_dir_all(dir.join("vita3k")).unwrap();
+        fs::write(dir.join("vita3k/firmware.pup"), [0u8; 16]).unwrap();
+        fs::write(dir.join("vita3k/preinst.pup"), [0u8; 16]).unwrap();
 
         let report = BiosReport::inspect(&dir);
-        for platform in ["segacd", "pcfx", "3ds", "ps2", "psp", "ps1"] {
+        for platform in ["segacd", "pcfx", "3ds", "ps2", "psp", "ps1", "psv"] {
             assert!(report.is_platform_ready(platform), "{platform} 应就绪: {}", report.details());
         }
         assert!(!report.is_platform_ready("saturn"));

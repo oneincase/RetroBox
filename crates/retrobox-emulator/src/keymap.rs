@@ -30,7 +30,7 @@ pub fn base_bit(key: &str) -> Option<u8> {
 pub fn platform_extra_keys(platform: &str) -> &'static [(&'static str, u8)] {
     match platform {
         // PlayStation 系 + 现代手柄型平台：L2/R2/L3/R3
-        "ps1" | "ps2" | "psp" | "3ds" | "saturn" | "dreamcast" | "gc" | "pcfx" | "n64" => {
+        "ps1" | "ps2" | "psp" | "psv" | "3ds" | "saturn" | "dreamcast" | "gc" | "pcfx" | "n64" => {
             &[("1", 12), ("2", 13), ("3", 14), ("4", 15)]
         }
         _ => &[],

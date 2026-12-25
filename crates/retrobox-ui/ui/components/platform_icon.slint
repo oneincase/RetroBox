@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 
-// 全 26 个支持平台的专属矢量轮廓图标（24×24 viewBox）
+// 全 27 个支持平台的专属矢量轮廓图标（24×24 viewBox）
 export component PlatformIcon inherits Rectangle {
     in property <string> platform;
     in property <color> ink: Theme.text-primary;
@@ -23,6 +23,7 @@ export component PlatformIcon inherits Rectangle {
           : root.platform == "PS1" ? "M20 12A8 8 0 1 1 4 12A8 8 0 1 1 20 12 M13 12A1 1 0 1 1 11 12A1 1 0 1 1 13 12 M12 4C16 4 19 7 19.5 10.5"
           : root.platform == "PS2" ? "M7 2H17V22H7Z M10 2V22 M13 6H15 M13 18H15"
           : root.platform == "PSP" ? "M3 7H21Q23 7 23 12Q23 17 21 17H3Q1 17 1 12Q1 7 3 7Z M7 8H17V16H7Z M4 12H6 M18.5 11H18.6 M19.5 12.5H19.6"
+          : root.platform == "PSV" ? "M4 6H20Q23 6 23 12Q23 18 20 18H4Q1 18 1 12Q1 6 4 6Z M7.5 8H16.5V16H7.5Z M3.5 11H5.5 M4.5 10V12 M18.5 10.5H18.6 M19.5 12H19.6 M5 14.5A0.8 0.8 0 1 0 5 14.6 M19 14.5A0.8 0.8 0 1 0 19 14.6"
           : root.platform == "SMS" ? "M2 8H22V17H2Z M5 11H12V14H5Z M15 11H19V14H15Z"
           : root.platform == "GG" ? "M2 7Q12 4 22 7Q23 12 22 17Q12 20 2 17Q1 12 2 7Z M8 9H16V15H8Z M4.5 12H6 M18 11.5H18.1 M19.5 13H19.6"
           : root.platform == "2600" ? "M4 14H20V21H4Z M12 14V4 M10 4H14 M7 17H9"

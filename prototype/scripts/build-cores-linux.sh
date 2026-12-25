@@ -13,6 +13,8 @@ JRE_OUT="$OUT_DIR/jre"
 FILTER="${1:-all}"
 FETCH_BUILDBOT="${FETCH_BUILDBOT:-0}"
 BUILD_CITRA_VULKAN="${BUILD_CITRA_VULKAN:-0}"
+BUILD_VITA3K="${BUILD_VITA3K:-0}"
+MAX_GLIBC="${MAX_GLIBC:-2.35}"
 SKIP_JRE="${SKIP_JRE:-0}"
 
 mkdir -p "$SRC_ROOT" "$OUT_DIR"
@@ -138,6 +140,31 @@ if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
   fi
 fi
 
+if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) ]]; then
+  vita3k_dir="$SRC_ROOT/vita3k-libretro"
+  if [[ ! -d "$vita3k_dir/.git" ]]; then
+    git clone --recursive --depth=1 -b libretro https://github.com/WizzardSK/vita3k-libretro.git "$vita3k_dir"
+  fi
+  (
+    cd "$vita3k_dir"
+    git submodule update --init --recursive --depth=1
+    cc="${CC:-$(command -v clang-20 || command -v clang || true)}"
+    cxx="${CXX:-$(command -v clang++-20 || command -v clang++ || true)}"
+    [[ -n "$cc" && -n "$cxx" ]] || { echo "ERROR: Vita3K requires clang-20/clang++-20 (C++23)" >&2; exit 1; }
+    cmake --preset linux-ninja-clang -DBUILD_LIBRETRO=ON \
+      -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_LINKER_TYPE=LLD \
+      -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Bsymbolic -DVITA3K_FORCE_CUSTOM_BOOST=ON
+    cmake --build build/linux-ninja-clang --config Release --target vita3k_libretro -j"$(nproc)"
+    built="$(find build/linux-ninja-clang -name 'vita3k_libretro.so' | grep -i release | head -n 1 || true)"
+    [[ -n "$built" ]] || built="$(find build/linux-ninja-clang -name 'vita3k_libretro.so' | head -n 1 || true)"
+    [[ -n "$built" ]] || { echo "ERROR: vita3k_libretro.so missing after build" >&2; exit 1; }
+    strip --strip-unneeded "$built" || true
+    cp -f "$built" "$OUT_DIR/vita3k_libretro.so"
+    echo "  + vita3k_libretro.so"
+  )
+fi
+
 if [[ ! -d "$OUT_DIR/PPSSPP/assets" ]]; then
   ppsspp_dir="$SRC_ROOT/ppsspp-assets"
   if [[ ! -d "$ppsspp_dir" ]]; then
@@ -192,9 +219,10 @@ RetroBox Linux x86_64 core provenance (24 cores / 26 platforms):
 - FBNeo: https://github.com/libretro/FBNeo (+ fbneo-neomahjong-dip-offset.patch)
 - Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)
+- Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro, Ubuntu 22.04 GLIBC <= 2.35)
 EOF
 
-# 审计 .so 动态库依赖：严禁引入未随包自带的非标准桌面依赖
+# 审计 .so 动态库依赖与 GLIBC 符号版本上限（严禁引入 > Ubuntu 22.04 GLIBC_2.35 符号）
 if command -v readelf >/dev/null 2>&1; then
   for so in "$OUT_DIR"/*.so; do
     [[ -e "$so" ]] || continue
@@ -209,6 +237,13 @@ if command -v readelf >/dev/null 2>&1; then
           ;;
       esac
     done < <(readelf -d "$so" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
+    while IFS= read -r gv; do
+      ver="${gv#GLIBC_}"
+      if [[ -n "$ver" && "$(printf '%s\n%s\n' "$ver" "$MAX_GLIBC" | sort -V | tail -n 1)" != "$MAX_GLIBC" ]]; then
+        echo "ERROR: $(basename "$so") requires $gv (> GLIBC_$MAX_GLIBC)" >&2
+        exit 1
+      fi
+    done < <(readelf -V "$so" 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -u || true)
   done
-  echo "[cores-linux] ELF shared library audit completed."
+  echo "[cores-linux] ELF shared library & GLIBC <= $MAX_GLIBC audit completed."
 fi

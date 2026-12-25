@@ -2450,7 +2450,7 @@ fn missing_core_and_bios_prompts_and_non_overlapping_error_banner() {
     ui.set_recent_games(ui.get_library_games());
     ui.set_cores_complete(false);
     ui.set_core_ok_count(25);
-    ui.set_core_total(26);
+    ui.set_core_total(PROFILES.len() as i32);
     ui.set_core_dir_hint(r"cores\".into());
     ui.set_core_files(ModelRc::new(VecModel::from(vec![
         CoreFileInfo {
@@ -2991,8 +2991,8 @@ fn generate_readme_showcase_screenshots() {
     ui.set_gamepad_connected(true);
     ui.set_gamepad_name("DualSense Wireless Controller".into());
     ui.set_cores_complete(true);
-    ui.set_core_ok_count(26);
-    ui.set_core_total(26);
+    ui.set_core_ok_count(PROFILES.len() as i32);
+    ui.set_core_total(PROFILES.len() as i32);
     ui.set_bios_bootable(true);
     ui.set_bios_complete(true);
     ui.set_bios_ok_count(16);

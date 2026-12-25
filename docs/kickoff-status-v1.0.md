@@ -1,5 +1,28 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 M3.1（`EMU-007`）：PS Vita（`vita3k_libretro`）全链路接入（2026-12-25）
+
+### 完成清单
+- **平台档案、格式消歧与固件巡检（[`profiles.rs`](../crates/retrobox-domain/src/platform/profiles.rs) / [`disc.rs`](../crates/retrobox-domain/src/platform/disc.rs) / [`validators.rs`](../crates/retrobox-domain/src/platform/validators.rs) / [`bios.rs`](../crates/retrobox-platform/src/bios.rs)）**：
+  - 新增第 27 个平台 `"psv"`（`Vita3K`，核心名 `vita3k_libretro`、`needs_bios: true`、`touch: true`、`parked_unload: false`），放在 `"arcade"` 之后保持无路径 `.zip` 扩展名回落语义；
+  - 新增 `valid_psv_rom`（`.vpk` ZIP、`\\x7FPKG`、解包 `SCE\\0`/`\\x7FELF`）、`sniff_zip_platform`（按中央目录区分 `ps1` `.cue`/`.chd`、`psv` `eboot.bin`/`sce_sys/param.sfo` 与街机）及 `is_vita_title_dir`（NoNpDrm 解包目录识别，不暴露裸 `.bin`/`.pup`）；
+  - `REQ_PSV` 接入 `vita3k/firmware.pup`、`vita3k/preinst.pup`（必需）与 `vita3k/font.pup`（可选）固件巡检。
+- **游戏库扫描、`\0PSF` 标题、`icon0.png` 内嵌封面与在线元数据（[`catalog.rs`](../crates/retrobox-library/src/catalog.rs) / [`cover_extract.rs`](../crates/retrobox-library/src/cover_extract.rs) / [`metadata.rs`](../crates/retrobox-library/src/metadata.rs)）**：
+  - `is_bios_file` 与 `collect_roms` 排除 `*.pup` 及 `vita3k`/`ux0`/`uma0`/`gro0`/`grw0` 虚存目录；遇到 `is_vita_title_dir` 直接收录 `eboot.bin` 并阻止递归目录内部资产；
+  - 新增 Sony `\0PSF` (`param.sfo`) 解析读取 `TITLE`/`STITLE` 默认标题，`cover_extract::extract_psv` 提取解包目录或 `.vpk`/`.zip` 内 `sce_sys/icon0.png`，`metadata.rs` 接入 `Sony_-_PlayStation_Vita` 缩略图仓与 No-Intro DAT。
+- **渲染后端适配、按键、分辨率倍增与中文核心选项（[`render_fit.rs`](../crates/retrobox-emulator/src/libretro/render_fit.rs) / [`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs) / [`options_zh.rs`](../crates/retrobox-emulator/src/libretro/options_zh.rs) / [`keymap.rs`](../crates/retrobox-emulator/src/keymap.rs) / [`enhance/options.rs`](../crates/retrobox-video/src/enhance/options.rs)）**：
+  - Apple 平台强制 `Vulkan/MoltenVK` 路径并预置 `vita3k_memory_mapping = Double Buffer`、`vita3k_async_pipeline = enabled` 与 `reject_gl_hw_render = true`；Win/Linux 首选 `Vulkan`、次选 `OpenGL 4.3+`；
+  - 接入 `vita3k_resolution_multiplier`（`1x..4x` / `960×544`..`4×`）至画质菜单，补齐 `vita3k_*` 核心选项简体中文翻译表、现代 `L2/R2/L3/R3` 映射与 `Render3D` 画质增强分类。
+- **界面图标/触控提示与核心构建脚本（[`platform_icon.slint`](../crates/retrobox-ui/ui/components/platform_icon.slint) / [`helpers.slint`](../crates/retrobox-ui/ui/state/helpers.slint) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) / [`build-cores-macos.sh`](../prototype/scripts/build-cores-macos.sh) / [`build-cores-linux.sh`](../prototype/scripts/build-cores-linux.sh) / [`build-cores-windows.ps1`](../prototype/scripts/build-cores-windows.ps1)）**：
+  - 补齐 27 平台矢量轮廓图标 `PSV`、前屏全画幅触控与暂停 `L2+点击背触` 操作提示；
+  - 三端构建脚本接入 `WizzardSK/vita3k-libretro` (`branch=libretro`) 配方：`macos` 使用 `ci-macos-arm64` + `-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0`、`linux` 使用 Clang 20/LLD + `readelf` 强制 `GLIBC <= 2.35`（Ubuntu 22.04 基线）、`windows` 使用 `windows-ninja` + vcpkg `x64-windows-static-md`（真机 `.vpk` 启动出帧验收待 CI 编译出核心二进制后复测）。
+
+### 验证结果
+- `python3 prototype/scripts/check-docs.py` & `bash -n prototype/scripts/build-*.sh prototype/scripts/build-cores-*.sh`：**0 错误 / 0 断链**。
+- `RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo xwin check --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `cargo test --workspace --no-fail-fast`：**248 passed, 0 failed, 42 ignored**（`retrobox-app` 58 passed / 38 ignored、`retrobox-domain` 20 passed、`retrobox-emulator` 66 passed、`retrobox-library` 32 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-video` 45 passed / 3 ignored；新增 `psv_vpk_pkg_zip_and_nonpdrm_dir_identification`、`psv_extracts_icon0_from_unpacked_dir_and_vpk`、`psv_scan_reads_sfo_title_extracts_icon0_and_skips_firmware_dirs` 与 PSV `render_fit` / `bios` 测试）。
+
 ## v0.3 M3.0（`INPUT-005`）：共性 Libretro ABI、真双模拟摇杆、多端口与独立存档目录（2026-12-25）
 
 ### 完成清单
