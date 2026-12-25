@@ -1739,7 +1739,7 @@ impl Remote {
     /// UI 线程非阻塞取最新帧。
     pub fn try_frame(&self) -> Option<SimFrame> {
         let mut q = self.state.frames.lock().ok()?;
-        q.pop_back()
+        q.pop_front()
     }
 
     pub fn tick_count(&self) -> u64 {
@@ -2606,6 +2606,69 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(dead, "grandchild {grandchild} was not cleaned up");
+    }
+
+    #[test]
+    fn remote_try_frame_drains_in_strict_fifo_order() {
+        let state = Arc::new(RemoteState {
+            rate: 44100.0,
+            fps: 60.0,
+            running: AtomicBool::new(false),
+            pump_enabled: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            buttons: AtomicU32::new(0),
+            point: AtomicU64::new(0),
+            tap_point: AtomicU64::new(0),
+            speed: AtomicU32::new(1),
+            ticks: AtomicU64::new(0),
+            core_lost: AtomicBool::new(false),
+            worker_cpu_us: AtomicU64::new(0),
+            hw_backend: AtomicU8::new(0),
+            disc_status: AtomicU64::new(0),
+            rumble: AtomicU32::new(0),
+            pacing_offset_ns: AtomicI64::new(0),
+            worker_lost: Mutex::new(None),
+            cached_options: Mutex::new(Vec::new()),
+            frames: Mutex::new(VecDeque::new()),
+            key_events: Mutex::new(VecDeque::new()),
+            frame_seq: AtomicU64::new(0),
+        });
+        {
+            let mut q = state.frames.lock().unwrap();
+            for seq in 1..=3u64 {
+                q.push_back(SimFrame {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![seq as u8; 4],
+                    aspect: 1.0,
+                    audio: Vec::new(),
+                    sample_rate: 44100.0,
+                    frame_seq: seq,
+                    pts_ns: seq * 16_666_667,
+                    speed_multiplier: 1,
+                });
+            }
+        }
+        let (ctrl_tx, _ctrl_rx) = mpsc::channel();
+        let remote = Remote {
+            identity: "fifo-test".into(),
+            rate: 44100.0,
+            fps: Some(60.0),
+            supports_save_state: false,
+            supports_sram: false,
+            state,
+            ctrl_tx,
+            shutdown_fd: Mutex::new(None),
+            actor: Mutex::new(None),
+            child: Mutex::new(None),
+            reaper: Mutex::new(None),
+            #[cfg(any(unix, windows))]
+            _shm: None,
+        };
+        assert_eq!(remote.try_frame().unwrap().frame_seq, 1);
+        assert_eq!(remote.try_frame().unwrap().frame_seq, 2);
+        assert_eq!(remote.try_frame().unwrap().frame_seq, 3);
+        assert!(remote.try_frame().is_none());
     }
 
     #[cfg(windows)]

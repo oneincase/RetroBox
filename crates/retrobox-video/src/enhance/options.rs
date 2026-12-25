@@ -30,6 +30,31 @@ pub enum SuperResQuality {
     TargetOutput,
 }
 
+impl SuperResQuality {
+    /// 根据质量档位计算超分输出尺寸（始终钳位到 `[1, target]`，保证 `TargetOutput` 全尺寸输出）。
+    pub fn resolve_output_dims(self, in_w: u32, in_h: u32, target_w: u32, target_h: u32) -> [u32; 2] {
+        let tw = target_w.max(1);
+        let th = target_h.max(1);
+        let iw = in_w.max(1);
+        let ih = in_h.max(1);
+        if tw <= iw && th <= ih {
+            return [tw, th];
+        }
+        let scale_num_den = match self {
+            Self::TargetOutput => return [tw, th],
+            Self::UltraQuality => (100u64, 100u64),
+            Self::Quality => (80, 100),
+            Self::Balanced => (68, 100),
+            Self::Performance => (55, 100),
+        };
+        let min_w = (iw.saturating_mul(2)).min(tw);
+        let min_h = (ih.saturating_mul(2)).min(th);
+        let w = ((u64::from(tw) * scale_num_den.0) / scale_num_den.1) as u32;
+        let h = ((u64::from(th) * scale_num_den.0) / scale_num_den.1) as u32;
+        [w.max(min_w).min(tw), h.max(min_h).min(th)]
+    }
+}
+
 /// 帧生成 / 插帧模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FrameGenMode {

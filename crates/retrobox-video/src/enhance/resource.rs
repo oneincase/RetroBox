@@ -135,7 +135,56 @@ impl Default for FrameMeta {
     }
 }
 
-/// 增强输出目标（支持回读 RGBA 缓冲或平台原生纹理槽）。
+/// 增强阶段可选后置复古显示滤镜（Stage 3：在 GPU 输出前直接合成，消除大尺寸 CPU 克隆与遍历）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetroFilterSpec {
+    pub effect: u32,
+    pub strength: u32,
+    pub vis_width: u32,
+    pub vis_height: u32,
+}
+
+/// 跨平台原生纹理生命周期守护：允许后台释放环槽时仍安全保活正在排队呈现的 `IOSurface` 等系统资源。
+pub struct NativeSurfaceLease {
+    raw_ptr: usize,
+    release_fn: unsafe extern "C" fn(usize),
+}
+
+unsafe impl Send for NativeSurfaceLease {}
+unsafe impl Sync for NativeSurfaceLease {}
+
+impl std::fmt::Debug for NativeSurfaceLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeSurfaceLease")
+            .field("raw_ptr", &self.raw_ptr)
+            .finish()
+    }
+}
+
+impl NativeSurfaceLease {
+    /// # Safety
+    /// 调用方必须保证 `raw_ptr` 已被持有一次额外引用计数，且 `release_fn(raw_ptr)` 可在任意线程安全释放该引用。
+    pub unsafe fn new(raw_ptr: usize, release_fn: unsafe extern "C" fn(usize)) -> Self {
+        Self {
+            raw_ptr,
+            release_fn,
+        }
+    }
+
+    pub fn raw_ptr(&self) -> usize {
+        self.raw_ptr
+    }
+}
+
+impl Drop for NativeSurfaceLease {
+    fn drop(&mut self) {
+        if self.raw_ptr != 0 {
+            unsafe { (self.release_fn)(self.raw_ptr) };
+        }
+    }
+}
+
+/// 增强输出目标（支持回读 RGBA 缓冲或平台原生零拷贝纹理槽）。
 #[derive(Debug)]
 pub struct FrameTarget {
     pub width: u32,
@@ -143,6 +192,10 @@ pub struct FrameTarget {
     pub layout: PixelLayout,
     pub rgba_out: Vec<u8>,
     pub native_handle: Option<NativeTextureHandle>,
+    pub native_lease: Option<Arc<NativeSurfaceLease>>,
+    pub prefer_native: bool,
+    pub retro: RetroFilterSpec,
+    pub retro_applied_on_gpu: bool,
 }
 
 impl FrameTarget {
@@ -153,6 +206,24 @@ impl FrameTarget {
             layout: PixelLayout::Rgba8Unorm,
             rgba_out: Vec::new(),
             native_handle: None,
+            native_lease: None,
+            prefer_native: false,
+            retro: RetroFilterSpec::default(),
+            retro_applied_on_gpu: false,
+        }
+    }
+
+    pub fn new_native(width: u32, height: u32, retro: RetroFilterSpec) -> Self {
+        Self {
+            width,
+            height,
+            layout: PixelLayout::Rgba8Unorm,
+            rgba_out: Vec::new(),
+            native_handle: None,
+            native_lease: None,
+            prefer_native: true,
+            retro,
+            retro_applied_on_gpu: false,
         }
     }
 }

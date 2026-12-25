@@ -74,7 +74,7 @@ impl ThermalGovernor {
             self.fair_since_ms = None;
         }
 
-        if frame_budget_ratio > 0.90 {
+        if frame_budget_ratio > 1.15 {
             self.overrun_streak = self.overrun_streak.saturating_add(1);
         } else {
             self.overrun_streak = 0;
@@ -92,7 +92,7 @@ impl ThermalGovernor {
                 }
             }
             ThermalLevel::Nominal => {
-                if self.overrun_streak >= 15 {
+                if self.overrun_streak >= 24 {
                     EnhanceTier::SrOnly
                 } else {
                     EnhanceTier::Full

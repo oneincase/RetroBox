@@ -1,5 +1,35 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 超分辨率与光流插帧 P1–P4 修复及 macOS 零拷贝呈现升级（2026-12-25）
+
+### 根因与阶段性目标
+- **帧队列、节律与背压缺陷（P1）**：`SimThread::try_frame` 与 `Remote::try_frame` 曾使用 `q.pop_back()` 导致帧序 LIFO 倒放；重复帧返回时清空在途 `paced_queue`；固定 `4ms`/`8ms` tick 缺乏 VSync 前置提前量与连贯重绘同步；`Display::send` 在 `try_send` 丢帧时过早清空 `last_meta`；`DualScreen.split_y_px` 未随超分倍率缩放；`SuperResMode::Off + FrameGen` 会丢失 CRT/LCD/Scanline 滤镜；`1:1` 尺寸下开启锐化的超分被错误旁路。
+- **光流复杂度、热控误触发与节律漂移（P2）**：旧版 Metal 与 `wgpu` 全分辨率暴力搜索在 1440p 下耗时过高；Stage 3 `RetroMask` 在 CPU 串联拉慢插帧；`CadenceTracker` 在短暂停顿/命中定格下误判退化；`ThermalGovernor` 超限阈值过严导致插帧频繁闪断；`apple.mcfi` 错标 `supports_temporal_aux: true` 误导硬件能力。
+- **呈现链路拷贝与平台节律对齐（P3–P4）**：超分/插帧结果经 CPU 回读再二次上传纹理增加延迟与内存带宽；Slint 渲染事件循环与显示器 VSync 脱节；`SuperResQuality` 分辨率档位未完全接线；`PerfHud` 以 `out_fps.max(fps)` 掩盖真实呈现帧率且未展示插帧后端/热降档状态。
+
+### 完成清单
+- **P1 帧序、元数据与滤镜路径修复（[`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`pipeline.rs`](../crates/retrobox-video/src/enhance/pipeline.rs) / [`graphics.rs`](../crates/retrobox-app/src/graphics.rs)）**：
+  - `SimThread::try_frame` 与 `Remote::try_frame` 改为严格 FIFO `q.pop_front()`（新增 `try_frame_drains_in_strict_fifo_order`、`remote_try_frame_drains_in_strict_fifo_order`）。
+  - `EnhancementTelemetry` 新增 `keep_pacing`、`fg_throttled` 与 `retro_applied_on_gpu`；`Display::accept_output` 在 `keep_pacing = true` 且队列非空时保留在途 `paced_queue` 并按 `1800us` VSync 提前量补偿触发时刻。
+  - `Display::send` 抽出 `submit_enhance_job` 与 `should_bypass_to_raw_surface`，在 `try_send` 背压时保留 `dirty` 与 `last_meta` 并在 `1:1` 开启锐化（`sharpness > 0`）时不跳过增强管线。
+  - `pipeline.rs` 新增 `scale_content_class` 按输入/输出高度缩放 `DualScreen.split_y_px` 与 `gap_px`；`SuperResMode::Off + FrameGen != Off` 时在原生分辨率执行插帧后补齐 Stage 3 放大与 CRT/LCD/Scanline 遮罩。
+- **P2 金字塔光流、GPU RetroMask 与节律/热控稳定（[`cadence.rs`](../crates/retrobox-video/src/enhance/cadence.rs) / [`thermal.rs`](../crates/retrobox-video/src/enhance/thermal.rs) / [`apple_bridge.m`](../crates/retrobox-video/src/enhance/macos/apple_bridge.m) / [`macos/mod.rs`](../crates/retrobox-video/src/enhance/macos/mod.rs) / [`enhance.wgsl`](../crates/retrobox-video/src/enhance/portable/enhance.wgsl) / [`portable/mod.rs`](../crates/retrobox-video/src/enhance/portable/mod.rs)）**：
+  - `CadenceTracker` 引入 8 槽位中位数间隔窗口、标准帧率吸附（`20/24/25/30/50/60`）、瞬时重复帧免疫（`prev_dup_streak >= 3`）、`>220ms` 停顿 `stale_history` 重置与 `1.35` 倍率死区。
+  - `ThermalGovernor` 放宽瞬时预算超支判据至 `frame_budget_ratio > 1.15` 连续 `overrun_streak >= 24` 才降档插帧。
+  - macOS Metal（`fi_downsample_luma` / `fi_flow_coarse` / `fi_flow_refine` / `fi_flow_smooth` / `fi_warp_and_present`）与 `wgpu`（显式 6 绑定 `BindGroupLayout`/`PipelineLayout`、`main_flow_coarse` / `main_flow_smooth` / `main_warp_present` 与 GPU `prev`/`curr` 关键帧复用）统一重构为 2 级亮度金字塔粗到精光流 + 空间一致性平滑 + 遮挡感知双线性合成，并将 Stage 3 `RetroMask`（`apply_retro_mask_msl` / `main_sr`）移入 GPU，避免 CPU 串行回读。
+- **P3 VSync 重绘同步与 macOS `IOSurface` → OpenGL 零拷贝呈现（[`macos_shell.m`](../crates/retrobox-app/src/macos_shell.m) / [`macos_shell.rs`](../crates/retrobox-app/src/macos_shell.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`retrobox-video/src/graphics.rs`](../crates/retrobox-video/src/graphics.rs)）**：
+  - `bindings.rs` 注册 `ui.window().set_rendering_notifier`（`RenderingSetup` / `BeforeRendering` / `AfterRendering`），结合 `Display::wants_continuous_vsync()` 与 `6/12/16ms` 自适应 tick 驱动 macOS `CADisplayLink` 连续重绘；`retrobox-video` worker 队列提升至 `sync_channel(2)`。
+  - macOS `apple_bridge.m` 新增 8 槽位 `IOSurface`（`BGRA8Unorm`）环形缓冲与 `NativeSurfaceLease` 生命周期管理；`macos_shell.m` 接入 `CGLTexImageIOSurface2D`（`GL_TEXTURE_RECTANGLE`）→ FBO `glBlitFramebuffer` → `GL_TEXTURE_2D` 交由 Slint `BorrowedOpenGLTextureBuilder` 零拷贝上屏，仅在截图/设封面时按需调用 `rb_macos_iosurface_readback` 回读 RGBA。
+- **P4 质量档位、降采样抗锯齿与真实帧率遥测（[`options.rs`](../crates/retrobox-video/src/enhance/options.rs) / [`macos/mod.rs`](../crates/retrobox-video/src/enhance/macos/mod.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：
+  - 接线 `SuperResQuality::resolve_output_dims`，区分 `SuperResMode::Quality`（16-tap EASU/RCAS）与降采样 3×3 超采样抗锯齿，修正 `apple.mcfi` `supports_temporal_aux: false`。
+  - 移除 `PerfHud` 中 `out_fps.max(fps)` 虚高钳位，改为展示真实呈现 FPS 与 `DisplayPerfInfo` 的 `fg_badge`、`fg_throttled` 状态（`GfxOverlay` 13/16 行契约不变）。
+
+### 验证结果
+- `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `CARGO_INCREMENTAL=0 cargo test --locked --workspace --no-fail-fast`：**237 passed, 0 failed, 42 ignored**（`retrobox-app` 57 passed / 38 ignored、`retrobox-domain` 19 passed、`retrobox-emulator` 60 passed、`retrobox-library` 30 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-ui` 0、`retrobox-video` 44 passed / 3 ignored；含新增 P1–P4 单元与 GPU 管线测试）。
+- `cargo test --locked -p retrobox-video macos_metal_1440p_pyramid_flow_and_iosurface_zero_copy_are_realtime -- --nocapture`：实测 Apple Silicon 1440p Metal 管线 **`sr=4786us, fg_total=1979us (zero_copy=true, native_readback_skip=true)`**；桌面端带真 ROM 的长时间交互游玩回归与 Windows/Linux 实机高刷验证待实机阶段继续补齐。
+
 ## v0.2 退出游戏后 Java 子进程与跨核心残留音频彻底回收修复（2026-12-25）
 
 ### 问题根因与跨核心排查

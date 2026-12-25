@@ -6,7 +6,7 @@
 
 use retrobox_video::enhance::{
     content_class_for_platform, EnhanceTier, EnhancementTelemetry, FrameGenMode, FrameMeta,
-    SuperResMode,
+    NativeSurfaceLease, NativeTextureHandle, ScheduledFrame, SuperResMode,
 };
 use retrobox_video::graphics::{
     self, EnhanceJob, EnhanceOutput, Options, Picture, Profiles,
@@ -30,6 +30,22 @@ const EXACT_DEDUP_MAX_BYTES: usize = 1_048_576;
 const MAX_HIDPI_ENHANCE_W: f32 = 2560.0;
 const MAX_HIDPI_ENHANCE_H: f32 = 1600.0;
 
+fn should_bypass_to_raw_surface(
+    effect: u32,
+    crop: u32,
+    surface: [u32; 2],
+    src: [u32; 2],
+    enhance: &retrobox_video::enhance::EnhanceOptions,
+) -> bool {
+    let sr_inactive_or_unsharpened =
+        enhance.super_res == SuperResMode::Off || enhance.sharpness == 0;
+    effect == 0
+        && crop == 0
+        && surface == src
+        && enhance.frame_gen == FrameGenMode::Off
+        && sr_inactive_or_unsharpened
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct RenderJobSignature {
     w: u32,
@@ -41,6 +57,37 @@ struct RenderJobSignature {
     scope_game: String,
 }
 
+#[derive(Clone)]
+struct OutputFrame {
+    rgba: Arc<Vec<u8>>,
+    dims: [u32; 2],
+    linear: bool,
+    native: Option<NativeTextureHandle>,
+    lease: Option<Arc<NativeSurfaceLease>>,
+}
+
+impl OutputFrame {
+    fn from_rgba(rgba: Arc<Vec<u8>>, dims: [u32; 2], linear: bool) -> Self {
+        Self {
+            rgba,
+            dims,
+            linear,
+            native: None,
+            lease: None,
+        }
+    }
+
+    fn from_scheduled(frame: &ScheduledFrame, linear: bool) -> Self {
+        Self {
+            rgba: Arc::clone(&frame.rgba),
+            dims: [frame.width, frame.height],
+            linear,
+            native: frame.native_handle,
+            lease: frame.native_lease.clone(),
+        }
+    }
+}
+
 struct SubmittedState {
     data: Arc<Vec<u8>>,
     sig: RenderJobSignature,
@@ -48,6 +95,7 @@ struct SubmittedState {
 
 struct PresentedState {
     rgba: Arc<Vec<u8>>,
+    native: Option<NativeTextureHandle>,
     bw: u32,
     bh: u32,
     dw: u32,
@@ -73,8 +121,8 @@ pub struct Display {
     io: Option<UiIo>,
     /// 已应用的最大结果代（丢弃过期帧）；processed 为最近一次处理输出。
     applied: u64,
-    processed: Option<(Arc<Vec<u8>>, [u32; 2], bool)>,
-    paced_queue: VecDeque<(Instant, Arc<Vec<u8>>, [u32; 2], bool)>,
+    processed: Option<OutputFrame>,
+    paced_queue: VecDeque<(Instant, OutputFrame)>,
     telemetry: Option<EnhancementTelemetry>,
     shown_original: bool,
     repaint: bool,
@@ -94,8 +142,10 @@ pub(crate) struct DisplayPerfInfo {
     pub render_res: String,
     pub upscale_res: String,
     pub sr_badge: String,
+    pub fg_badge: String,
     pub sr_active: bool,
     pub fg_active: bool,
+    pub fg_throttled: bool,
     pub interp_factor: u32,
     pub display_max_hz: f32,
     pub renderer_badge: String,
@@ -193,6 +243,24 @@ impl Display{
         })
     }
 
+    pub(crate) fn wants_continuous_vsync(&self) -> bool {
+        !self.paced_queue.is_empty()
+            || self
+                .telemetry
+                .as_ref()
+                .is_some_and(|t| t.effective_fg != FrameGenMode::Off && t.interp_factor >= 2)
+    }
+
+    pub(crate) fn desired_tick_interval_ms(&self) -> u64 {
+        if self.wants_high_refresh_tick() {
+            6
+        } else if self.wants_continuous_vsync() {
+            12
+        } else {
+            16
+        }
+    }
+
     pub(crate) fn perf_info(&self, rt: &Runtime, en: bool) -> DisplayPerfInfo {
         let [pw, ph, dw, dh, _, _, _, _] = self.params;
         let [w, h] = if pw > 0 && ph > 0 {
@@ -224,40 +292,58 @@ impl Display{
         let [bw, bh] = self
             .processed
             .as_ref()
-            .map(|(_, dst, _)| *dst)
+            .map(|f| f.dims)
             .unwrap_or([dw, dh]);
-        let (sr_badge, sr_active, fg_active, interp_factor, display_max_hz, used_gpu, thermal_throttled) =
-            if let Some(t) = &self.telemetry {
-                let (sr_badge, sr_active) = match t.active_sr_backend {
-                    "apple.metalfx" => ("MetalFX".to_owned(), true),
-                    "apple.metal_pixel_art" => ("Metal Pixel".to_owned(), true),
-                    "apple.metal_easu" => ("Metal EASU".to_owned(), true),
-                    "portable.wgpu" => ("wgpu SR".to_owned(), true),
-                    "portable.cpu" => ("CPU SR".to_owned(), true),
-                    _ => (if en { "Native" } else { "原生缩放" }.to_owned(), false),
-                };
-                let fg_active =
-                    t.effective_fg != FrameGenMode::Off && t.interp_factor >= 2;
-                (
-                    sr_badge,
-                    sr_active,
-                    fg_active,
-                    t.interp_factor.max(1),
-                    t.display_max_hz.max(60.0),
-                    t.used_gpu,
-                    t.thermal_tier != EnhanceTier::Full,
-                )
-            } else {
-                (
-                    if en { "Native" } else { "原生缩放" }.to_owned(),
-                    false,
-                    false,
-                    1,
-                    60.0,
-                    false,
-                    false,
-                )
+        let (
+            sr_badge,
+            fg_badge,
+            sr_active,
+            fg_active,
+            fg_throttled,
+            interp_factor,
+            display_max_hz,
+            used_gpu,
+            thermal_throttled,
+        ) = if let Some(t) = &self.telemetry {
+            let (sr_badge, sr_active) = match t.active_sr_backend {
+                "apple.metalfx" => ("MetalFX".to_owned(), true),
+                "apple.metal_pixel_art" => ("Metal Pixel".to_owned(), true),
+                "apple.metal_easu" => ("Metal EASU".to_owned(), true),
+                "portable.wgpu" => ("wgpu SR".to_owned(), true),
+                "portable.cpu" => ("CPU SR".to_owned(), true),
+                _ => (if en { "Native" } else { "原生缩放" }.to_owned(), false),
             };
+            let fg_badge = match t.active_fg_backend {
+                "apple.mcfi" => "Metal Flow".to_owned(),
+                "portable.wgpu" => "wgpu Flow".to_owned(),
+                "portable.cpu" => "CPU Flow".to_owned(),
+                _ => String::new(),
+            };
+            let fg_active = t.effective_fg != FrameGenMode::Off && t.interp_factor >= 2;
+            (
+                sr_badge,
+                fg_badge,
+                sr_active,
+                fg_active,
+                t.fg_throttled,
+                t.interp_factor.max(1),
+                t.display_max_hz.max(60.0),
+                t.used_gpu,
+                t.thermal_tier != EnhanceTier::Full,
+            )
+        } else {
+            (
+                if en { "Native" } else { "原生缩放" }.to_owned(),
+                String::new(),
+                false,
+                false,
+                false,
+                1,
+                60.0,
+                false,
+                false,
+            )
+        };
         let upscale_res = if w == 0 || h == 0 {
             "--".to_owned()
         } else if sr_active && bw > 0 && bh > 0 {
@@ -272,11 +358,18 @@ impl Display{
         let renderer_badge = if w == 0 {
             String::new()
         } else {
-            let enh_gpu = match self.telemetry.as_ref().map(|t| t.active_sr_backend) {
-                Some("apple.metalfx" | "apple.metal_pixel_art" | "apple.metal_easu") => {
-                    Some("Metal")
-                }
-                Some("portable.wgpu") => Some("wgpu"),
+            let enh_gpu = match self
+                .telemetry
+                .as_ref()
+                .map(|t| (t.active_sr_backend, t.active_fg_backend))
+            {
+                Some((
+                    "apple.metalfx" | "apple.metal_pixel_art" | "apple.metal_easu"
+                    | "apple.metal_scale",
+                    _,
+                ))
+                | Some((_, "apple.mcfi")) => Some("Metal"),
+                Some(("portable.wgpu", _)) | Some((_, "portable.wgpu")) => Some("wgpu"),
                 _ if used_gpu => Some(if cfg!(target_os = "macos") {
                     "Metal"
                 } else {
@@ -305,8 +398,10 @@ impl Display{
             render_res,
             upscale_res,
             sr_badge,
+            fg_badge,
             sr_active,
             fg_active,
+            fg_throttled,
             interp_factor,
             display_max_hz,
             renderer_badge,
@@ -416,21 +511,25 @@ impl Display{
         if rt.has_game(){game_key(rt)}else{"*".to_owned()}
     }
 
-    /// 把一帧（原始缓冲或处理结果）发布到界面：图像 + 目标尺寸 + 采样模式。
+    /// 把一帧（原始缓冲或零拷贝原生表面）发布到界面：图像 + 目标尺寸 + 采样模式。
     /// 若与当前界面已呈现实例完全相同且 Slint 仍持有有效图像，跳过重复纹理上传。
-    fn show(
+    fn show_frame(
         &mut self,
         ui: &AppWindow,
-        rgba: &Arc<Vec<u8>>,
-        bw: u32,
-        bh: u32,
+        frame: &OutputFrame,
         dw: u32,
         dh: u32,
-        linear: bool,
     ) {
+        let [bw, bh] = frame.dims;
+        let linear = frame.linear;
         if ui.get_game_frame().size().width > 0
             && self.presented.as_ref().is_some_and(|p| {
-                Arc::ptr_eq(&p.rgba, rgba)
+                let same_source = if frame.native.is_some() {
+                    p.native == frame.native
+                } else {
+                    !frame.rgba.is_empty() && Arc::ptr_eq(&p.rgba, &frame.rgba)
+                };
+                same_source
                     && p.bw == bw
                     && p.bh == bh
                     && p.dw == dw
@@ -440,12 +539,47 @@ impl Display{
         {
             return;
         }
-        ui.set_game_frame(image_from_rgba(bw, bh, rgba));
+
+        let image = if let Some(NativeTextureHandle::AppleMetal {
+            mtl_texture_ptr,
+            io_surface_ptr,
+        }) = frame.native
+        {
+            if let Some(img) = crate::macos_shell::prepare_iosurface_image(
+                io_surface_ptr,
+                bw,
+                bh,
+                mtl_texture_ptr as u32,
+                frame.lease.clone(),
+            ) {
+                img
+            } else {
+                #[cfg(target_os = "macos")]
+                if let Some(rgba) =
+                    retrobox_video::enhance::macos::readback_iosurface_rgba(io_surface_ptr, bw, bh)
+                {
+                    image_from_rgba(bw, bh, &rgba)
+                } else {
+                    return;
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    return;
+                }
+            }
+        } else if !frame.rgba.is_empty() {
+            image_from_rgba(bw, bh, &frame.rgba)
+        } else {
+            return;
+        };
+
+        ui.set_game_frame(image);
         ui.set_display_w(dw as f32);
         ui.set_display_h(dh as f32);
         ui.set_gfx_nearest(!linear);
         self.presented = Some(PresentedState {
-            rgba: Arc::clone(rgba),
+            rgba: Arc::clone(&frame.rgba),
+            native: frame.native,
             bw,
             bh,
             dw,
@@ -467,8 +601,32 @@ impl Display{
         self.presented = None;
     }
 
+    fn submit_enhance_job(
+        &mut self,
+        job: EnhanceJob,
+        data: Arc<Vec<u8>>,
+        sig: RenderJobSignature,
+    ) {
+        if self.tx.try_send(job).is_err() {
+            // 处理线程忙：保留 dirty 与 last_meta，下一帧重发（过载丢帧，符合计划 §4.1.4）
+            self.dirty = true;
+            self.generation = self.generation.saturating_sub(1);
+        } else {
+            self.last_meta = None;
+            self.submitted = Some(SubmittedState { data, sig });
+        }
+    }
+
     fn accept_output(&mut self, out: EnhanceOutput) {
         if out.job.generation <= self.applied { return; }
+        if out.telemetry.keep_pacing {
+            self.applied = out.job.generation;
+            self.fallback = !out.gpu;
+            self.telemetry = Some(out.telemetry.clone());
+            if self.processed.is_some() || !self.paced_queue.is_empty() {
+                return;
+            }
+        }
         if out.frames.is_empty() { return; }
         self.applied = out.job.generation;
         self.fallback = !out.gpu;
@@ -477,14 +635,19 @@ impl Display{
         self.paced_queue.clear();
 
         let first = &out.frames[0];
-        self.processed = Some((Arc::clone(&first.rgba),[first.width,first.height],linear));
+        self.processed = Some(OutputFrame::from_scheduled(first, linear));
         if out.frames.len() > 1 {
-            let interval = Duration::from_secs_f64(1.0 / f64::from(out.telemetry.source_fps.max(15.0)));
+            let interval = Duration::from_secs_f64(
+                1.0 / f64::from(out.telemetry.source_fps.clamp(15.0, 60.0)),
+            );
+            let lead = Duration::from_micros(1800);
             let now = Instant::now();
             let base_alpha = first.alpha;
             for frame in &out.frames[1..] {
-                let delay = interval.mul_f32((frame.alpha - base_alpha).clamp(0.0, 1.0));
-                self.paced_queue.push_back((now + delay, Arc::clone(&frame.rgba), [frame.width, frame.height], linear));
+                let raw_delay = interval.mul_f32((frame.alpha - base_alpha).clamp(0.0, 1.0));
+                let delay = raw_delay.saturating_sub(lead);
+                self.paced_queue
+                    .push_back((now + delay, OutputFrame::from_scheduled(frame, linear)));
             }
         }
         self.telemetry = Some(out.telemetry);
@@ -523,7 +686,7 @@ impl Display{
             bypass_enhance,
             scope_game: self.current.clone(),
         };
-        if o.enhance.frame_gen == FrameGenMode::Off
+        if (o.enhance.frame_gen == FrameGenMode::Off || !self.paced_queue.is_empty())
             && (self.processed.is_some() || self.generation > self.applied)
             && self.submitted.as_ref().is_some_and(|prev| {
                 prev.sig == sig
@@ -534,10 +697,10 @@ impl Display{
         {
             return;
         }
-        if o.effect==0 && o.crop==0 && surface==[w,h] && o.enhance.frame_gen == FrameGenMode::Off {
+        if should_bypass_to_raw_surface(o.effect, o.crop, surface, [w, h], &o.enhance) {
             // 无滤镜基线：跳过处理线程，源帧直接交由 Slint 缩放
             self.invalidate_output();
-            self.processed = Some((Arc::clone(&data),[w,h],o.linear));
+            self.processed = Some(OutputFrame::from_rgba(Arc::clone(&data), [w, h], o.linear));
             self.submitted = Some(SubmittedState { data, sig });
             self.repaint = true;
             return;
@@ -557,21 +720,17 @@ impl Display{
             aux_depth: None,
             aux_motion_vectors: None,
         });
+        let zero_copy_present = crate::macos_shell::zero_copy_gl_ready() && !bypass_enhance;
         let job = EnhanceJob {
             data: Arc::clone(&data),
             meta,
             params,
             enhance: o.enhance,
             bypass_enhance,
+            zero_copy_present,
             generation: self.generation,
         };
-        if self.tx.try_send(job).is_err() {
-            // 处理线程忙：保留 dirty，下一帧重发（过载丢帧，符合计划 §4.1.4）
-            self.dirty = true;
-            self.generation -= 1;
-        } else {
-            self.submitted = Some(SubmittedState { data, sig });
-        }
+        self.submit_enhance_job(job, data, sig);
     }
 
     /// 顶部信息行：实际核心输出、逻辑显示倍率、PSP 后端及激活的超分/插帧遥测。
@@ -623,12 +782,24 @@ impl Display{
                 "portable.cpu" => "CPU SR",
                 _ => "",
             };
+            let fg_backend = match t.active_fg_backend {
+                "apple.mcfi" => "Metal Flow",
+                "portable.wgpu" => "wgpu Flow",
+                "portable.cpu" => "CPU Flow",
+                _ => "FG",
+            };
             let fg = if t.effective_fg != FrameGenMode::Off && t.interp_factor >= 2 {
-                format!(" · {}×FG ({:.0}Hz)", t.interp_factor, t.display_max_hz)
+                format!(" · {}× {fg_backend} ({:.0}Hz)", t.interp_factor, t.display_max_hz)
+            } else if t.fg_throttled {
+                if en {
+                    " · FG Throttled".to_owned()
+                } else {
+                    " · 插帧高负载降档".to_owned()
+                }
             } else {
                 String::new()
             };
-            let thermal = if t.thermal_tier != EnhanceTier::Full {
+            let thermal = if t.thermal_tier != EnhanceTier::Full && !t.fg_throttled {
                 if en { " · Thermal Adapt" } else { " · 热控降档" }
             } else {
                 ""
@@ -681,8 +852,12 @@ impl Display{
                     self.repaint = true;
                 }
             }
-            self.last_meta = rt.pending_frame_meta.take();
-            self.dirty = true;
+            if let Some(meta) = rt.pending_frame_meta.take() {
+                self.last_meta = Some(meta);
+            }
+            if !frame_unchanged || self.paced_queue.is_empty() {
+                self.dirty = true;
+            }
         }
         let lang = ui.get_is_english();
         if self.lang != lang {
@@ -720,15 +895,15 @@ impl Display{
         }
         let now = Instant::now();
         let mut due_frame = None;
-        while let Some((due, _, _, _)) = self.paced_queue.front() {
+        while let Some((due, _)) = self.paced_queue.front() {
             if *due <= now {
                 due_frame = self.paced_queue.pop_front();
             } else {
                 break;
             }
         }
-        if let Some((_, rgba, dst, linear)) = due_frame {
-            self.processed = Some((rgba, dst, linear));
+        if let Some((_, frame)) = due_frame {
+            self.processed = Some(frame);
             self.repaint = true;
         }
         let want_original = ui.get_gfx_original();
@@ -751,10 +926,11 @@ impl Display{
                 // 按住 X 查看原图：源缓冲按同一目标矩形显示
                 if let Some((data,w,h)) = self.last.clone() {
                     let [_,_,dw,dh,_,_,linear,_] = self.params;
-                    self.show(ui,&data,w,h,dw,dh,linear != 0);
+                    let orig = OutputFrame::from_rgba(data, [w, h], linear != 0);
+                    self.show_frame(ui, &orig, dw, dh);
                 }
-            } else if let Some((pixels,dst,linear)) = self.processed.clone() {
-                self.show(ui,&pixels,dst[0],dst[1],self.params[2],self.params[3],linear);
+            } else if let Some(frame) = self.processed.clone() {
+                self.show_frame(ui, &frame, self.params[2], self.params[3]);
             }
         }
     }
@@ -836,14 +1012,23 @@ impl Display{
     }
 
     fn current_frame_rgba(&self) -> Option<(Arc<Vec<u8>>, u32, u32)> {
-        self.processed
+        if let Some(frame) = &self.processed {
+            let [w, h] = frame.dims;
+            if !frame.rgba.is_empty() {
+                return Some((Arc::clone(&frame.rgba), w, h));
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(NativeTextureHandle::AppleMetal { io_surface_ptr, .. }) = frame.native {
+                if let Some(rgba) =
+                    retrobox_video::enhance::macos::readback_iosurface_rgba(io_surface_ptr, w, h)
+                {
+                    return Some((Arc::new(rgba), w, h));
+                }
+            }
+        }
+        self.last
             .as_ref()
-            .map(|(data, [w, h], _)| (Arc::clone(data), *w, *h))
-            .or_else(|| {
-                self.last
-                    .as_ref()
-                    .map(|(data, w, h)| (Arc::clone(data), *w, *h))
-            })
+            .map(|(data, w, h)| (Arc::clone(data), *w, *h))
     }
 
     /// 截取当前渲染帧（优先滤镜后，否则源帧）并异步保存到 `<root>/screenshots/`。
@@ -1082,6 +1267,7 @@ pub(crate) fn job_for_test(data:Arc<Vec<u8>>,params:[u32;8])->EnhanceJob{
         params,
         enhance:Default::default(),
         bypass_enhance:false,
+        zero_copy_present:false,
         generation:1,
     }
 }
@@ -1119,6 +1305,8 @@ fn late_filter_output_cannot_replace_a_new_session_or_native_frame() {
             rgba: Arc::new(vec![0; 4]),
             width: 1,
             height: 1,
+            native_handle: None,
+            native_lease: None,
         }],
         telemetry: EnhancementTelemetry::default(),
         gpu: false,
@@ -1152,20 +1340,38 @@ fn interpolated_frames_schedule_into_pacing_queue_and_trigger_high_refresh() {
                 rgba: Arc::new(vec![10; 16]),
                 width: 2,
                 height: 2,
+                native_handle: None,
+                native_lease: None,
             },
             retrobox_video::enhance::ScheduledFrame {
                 alpha: 1.0,
                 rgba: Arc::new(vec![20; 16]),
                 width: 2,
                 height: 2,
+                native_handle: None,
+                native_lease: None,
             },
         ],
-        telemetry,
+        telemetry: telemetry.clone(),
         gpu: true,
     });
     assert!(display.wants_high_refresh_tick());
+    assert_eq!(display.desired_tick_interval_ms(), 6);
     assert_eq!(display.paced_queue.len(), 1);
-    assert_eq!(display.processed.as_ref().unwrap().0[0], 10);
+    assert_eq!(display.processed.as_ref().unwrap().rgba[0], 10);
+
+    // 重复帧返回 keep_pacing = true 时，不得清空在途 paced_queue
+    let mut keep_tel = telemetry;
+    keep_tel.keep_pacing = true;
+    keep_tel.bypassed_duplicate = true;
+    display.accept_output(EnhanceOutput {
+        job: EnhanceJob { generation: 2, ..job_for_test(Arc::new(vec![0; 4]), [1,1,2,2,0,0,1,0]) },
+        frames: Vec::new(),
+        telemetry: keep_tel,
+        gpu: true,
+    });
+    assert_eq!(display.paced_queue.len(), 1);
+    assert_eq!(display.processed.as_ref().unwrap().rgba[0], 10);
 }
 
 #[test]
@@ -1198,4 +1404,113 @@ fn perf_info_distinguishes_core_and_display_render_badges() {
     });
     assert_eq!(display.perf_info(&rt, false).renderer_badge, "软件");
     assert_eq!(display.perf_info(&rt, true).renderer_badge, "SW");
+}
+
+#[test]
+fn perf_info_and_submit_track_fg_backends_backpressure_and_1x_sharpen() {
+    let mut display = Display::new();
+    display.params = [256, 224, 1280, 1120, 0, 0, 0, 0];
+    let mut rt = Runtime::new(|_| Err("unused".into()));
+    rt.platform = "snes".into();
+
+    // SuperRes::Off + FrameGen 开启：应显示插帧后端且保持非高刷降档
+    display.telemetry = Some(EnhancementTelemetry {
+        active_sr_backend: "none",
+        active_fg_backend: "apple.mcfi",
+        effective_sr: SuperResMode::Off,
+        effective_fg: FrameGenMode::MatchDisplayHz,
+        interp_factor: 2,
+        display_max_hz: 120.0,
+        used_gpu: true,
+        ..Default::default()
+    });
+    let info_metal = display.perf_info(&rt, true);
+    assert_eq!(info_metal.fg_badge, "Metal Flow");
+    assert!(info_metal.fg_active);
+    assert!(!info_metal.fg_throttled);
+    assert!(!info_metal.sr_active);
+    assert_eq!(info_metal.renderer_badge, "SW · Metal");
+    assert!(display.wants_continuous_vsync());
+    assert_eq!(display.desired_tick_interval_ms(), 6);
+
+    // wgpu 插帧高负载热降档场景
+    display.telemetry = Some(EnhancementTelemetry {
+        active_sr_backend: "none",
+        active_fg_backend: "portable.wgpu",
+        effective_sr: SuperResMode::Off,
+        effective_fg: FrameGenMode::Off,
+        interp_factor: 1,
+        display_max_hz: 60.0,
+        used_gpu: true,
+        fg_throttled: true,
+        ..Default::default()
+    });
+    let info_wgpu = display.perf_info(&rt, false);
+    assert_eq!(info_wgpu.fg_badge, "wgpu Flow");
+    assert!(!info_wgpu.fg_active);
+    assert!(info_wgpu.fg_throttled);
+    assert_eq!(info_wgpu.renderer_badge, "软渲染 · wgpu");
+    assert!(!display.wants_continuous_vsync());
+    assert_eq!(display.desired_tick_interval_ms(), 16);
+
+    // 1:1 开启锐化的 SuperRes 不应被旁路（默认 Auto + sharpness=35 也不旁路）
+    let mut enh = retrobox_video::enhance::EnhanceOptions::default();
+    assert!(!should_bypass_to_raw_surface(0, 0, [256, 224], [256, 224], &enh));
+    enh.super_res = SuperResMode::Off;
+    assert!(should_bypass_to_raw_surface(0, 0, [256, 224], [256, 224], &enh));
+    enh.super_res = SuperResMode::Auto;
+    enh.sharpness = 50;
+    assert!(!should_bypass_to_raw_surface(0, 0, [256, 224], [256, 224], &enh));
+    enh.sharpness = 0;
+    assert!(should_bypass_to_raw_surface(0, 0, [256, 224], [256, 224], &enh));
+
+    // try_send 背压时必须保留 last_meta 与 dirty，并在成功后清零
+    let (tx, rx) = mpsc::sync_channel(1);
+    display.tx = tx;
+    let sig = RenderJobSignature {
+        w: 2,
+        h: 2,
+        surface: [2, 2],
+        params: [2, 2, 2, 2, 0, 0, 0, 0],
+        enhance: enh,
+        bypass_enhance: false,
+        scope_game: "*".into(),
+    };
+    let data = Arc::new(vec![0u8; 16]);
+    display.generation = 10;
+    display.last_meta = Some(FrameMeta { frame_seq: 42, ..Default::default() });
+    // 先占满容量=1的通道
+    display.submit_enhance_job(
+        job_for_test(Arc::clone(&data), sig.params),
+        Arc::clone(&data),
+        sig.clone(),
+    );
+    assert!(display.last_meta.is_none());
+
+    display.generation = 11;
+    display.dirty = false;
+    display.last_meta = Some(FrameMeta { frame_seq: 43, ..Default::default() });
+    display.submit_enhance_job(
+        EnhanceJob {
+            generation: 11,
+            ..job_for_test(Arc::clone(&data), sig.params)
+        },
+        Arc::clone(&data),
+        sig.clone(),
+    );
+    assert!(display.dirty);
+    assert_eq!(display.generation, 10);
+    assert_eq!(display.last_meta.as_ref().map(|m| m.frame_seq), Some(43));
+
+    let _ = rx.try_recv();
+    display.generation = 11;
+    display.submit_enhance_job(
+        EnhanceJob {
+            generation: 11,
+            ..job_for_test(Arc::clone(&data), sig.params)
+        },
+        data,
+        sig,
+    );
+    assert!(display.last_meta.is_none());
 }

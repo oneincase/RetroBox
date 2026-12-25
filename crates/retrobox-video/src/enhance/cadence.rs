@@ -9,6 +9,8 @@ pub enum CadenceDecision {
         interval_ns: u64,
         effective_fps: f32,
         epoch_reset: bool,
+        /// 经历长时静止/菜单停顿（> 220ms）后恢复运动，插帧应重置引用历史避免瞬移鬼影。
+        stale_history: bool,
     },
     DuplicateFrame {
         dup_streak: u32,
@@ -16,15 +18,22 @@ pub enum CadenceDecision {
     },
 }
 
-/// 对输入帧执行低开销网格指纹去重并估算真实内容刷新率（识别 20/24/30/50/60Hz）。
+const HISTORY_CAP: usize = 8;
+
+/// 对输入帧执行低开销网格指纹去重并估算真实内容刷新率（稳健识别 20/24/25/30/50/60Hz）。
 #[derive(Debug)]
 pub struct CadenceTracker {
     last_fingerprint: Option<u64>,
     last_dims: (u32, u32),
     last_epoch: u64,
     last_keyframe_pts_ns: Option<u64>,
+    nominal_fps: f32,
     ema_interval_ns: f64,
+    recent_intervals: [u64; HISTORY_CAP],
+    recent_len: usize,
+    recent_cursor: usize,
     dup_streak: u32,
+    locked_fps: Option<f32>,
 }
 
 impl Default for CadenceTracker {
@@ -40,8 +49,13 @@ impl CadenceTracker {
             last_dims: (0, 0),
             last_epoch: 0,
             last_keyframe_pts_ns: None,
+            nominal_fps: 60.0,
             ema_interval_ns: 1_000_000_000.0 / 60.0,
+            recent_intervals: [0; HISTORY_CAP],
+            recent_len: 0,
+            recent_cursor: 0,
             dup_streak: 0,
+            locked_fps: None,
         }
     }
 
@@ -49,12 +63,50 @@ impl CadenceTracker {
         self.last_fingerprint = None;
         self.last_dims = (0, 0);
         self.last_keyframe_pts_ns = None;
+        self.recent_intervals = [0; HISTORY_CAP];
+        self.recent_len = 0;
+        self.recent_cursor = 0;
         self.dup_streak = 0;
+        self.locked_fps = None;
+    }
+
+    fn push_interval(&mut self, dt_ns: u64) {
+        self.recent_intervals[self.recent_cursor] = dt_ns;
+        self.recent_cursor = (self.recent_cursor + 1) % HISTORY_CAP;
+        self.recent_len = (self.recent_len + 1).min(HISTORY_CAP);
+    }
+
+    fn median_interval_ns(&self) -> f64 {
+        if self.recent_len == 0 {
+            return self.ema_interval_ns;
+        }
+        let mut buf = [0u64; HISTORY_CAP];
+        buf[..self.recent_len].copy_from_slice(&self.recent_intervals[..self.recent_len]);
+        buf[..self.recent_len].sort_unstable();
+        buf[self.recent_len / 2] as f64
+    }
+
+    fn snap_standard_fps(raw_fps: f32, nominal_fps: f32) -> f32 {
+        let candidates = [20.0f32, 24.0, 25.0, 30.0, 50.0, 60.0, nominal_fps];
+        for &target in &candidates {
+            if target >= 15.0 && (raw_fps - target).abs() / target <= 0.085 {
+                return target;
+            }
+        }
+        raw_fps.clamp(15.0, 120.0)
     }
 
     pub fn effective_fps(&self) -> f32 {
-        let secs = (self.ema_interval_ns / 1_000_000_000.0).max(1e-4);
-        (1.0 / secs) as f32
+        if let Some(locked) = self.locked_fps {
+            return locked;
+        }
+        let interval = if self.recent_len >= 3 {
+            self.median_interval_ns()
+        } else {
+            self.ema_interval_ns
+        };
+        let secs = (interval / 1_000_000_000.0).max(1e-4);
+        Self::snap_standard_fps((1.0 / secs) as f32, self.nominal_fps)
     }
 
     pub fn observe(
@@ -66,6 +118,11 @@ impl CadenceTracker {
         reset_epoch: u64,
         nominal_fps: f32,
     ) -> CadenceDecision {
+        let nom = if nominal_fps.is_finite() && nominal_fps > 5.0 {
+            nominal_fps
+        } else {
+            60.0
+        };
         let epoch_reset = self.last_fingerprint.is_none()
             || self.last_epoch != reset_epoch
             || self.last_dims != (width, height);
@@ -73,12 +130,15 @@ impl CadenceTracker {
             self.last_epoch = reset_epoch;
             self.last_dims = (width, height);
             self.last_keyframe_pts_ns = None;
-            let nom = if nominal_fps.is_finite() && nominal_fps > 5.0 {
-                nominal_fps as f64
-            } else {
-                60.0
-            };
-            self.ema_interval_ns = 1_000_000_000.0 / nom;
+            self.nominal_fps = nom;
+            self.ema_interval_ns = 1_000_000_000.0 / f64::from(nom);
+            self.recent_intervals = [0; HISTORY_CAP];
+            self.recent_len = 0;
+            self.recent_cursor = 0;
+            self.dup_streak = 0;
+            self.locked_fps = None;
+        } else {
+            self.nominal_fps = nom;
         }
 
         let fp = fingerprint_rgba(rgba, width, height);
@@ -90,14 +150,31 @@ impl CadenceTracker {
             };
         }
 
+        let prev_dup_streak = self.dup_streak;
         self.dup_streak = 0;
         self.last_fingerprint = Some(fp);
+        let mut stale_history = false;
         let interval_ns = match self.last_keyframe_pts_ns {
             Some(prev) if pts_ns > prev => {
                 let dt = pts_ns - prev;
-                // 仅在合理视频帧间隔（4ms..250ms）内更新 EMA
-                if (4_000_000..=250_000_000).contains(&dt) {
-                    self.ema_interval_ns = self.ema_interval_ns * 0.75 + (dt as f64) * 0.25;
+                // 超过 220ms 或连续 >= 12 帧静态停顿（菜单/对话/切换）视为不连续，重置光流历史而不污染帧率估计。
+                if dt > 220_000_000 || prev_dup_streak >= 12 {
+                    stale_history = true;
+                } else if (4_000_000..=110_000_000).contains(&dt) {
+                    // 仅在 9~250fps 合理间隔且非长时间静止（prev_dup_streak <= 3）时更新节奏窗口，
+                    // 防止角色站立 4~8 帧或偶发顿帧把 60fps 误拖成 40fps 触发 2x/3x 抽搐。
+                    let is_transient_hold =
+                        prev_dup_streak >= 3 && (dt as f64) > self.ema_interval_ns * 2.4;
+                    if !is_transient_hold {
+                        self.push_interval(dt);
+                        let med = self.median_interval_ns();
+                        self.ema_interval_ns = self.ema_interval_ns * 0.70 + med * 0.30;
+                        if self.recent_len >= 4 {
+                            let secs = (med / 1_000_000_000.0).max(1e-4);
+                            let snapped = Self::snap_standard_fps((1.0 / secs) as f32, self.nominal_fps);
+                            self.locked_fps = Some(snapped);
+                        }
+                    }
                 }
                 dt
             }
@@ -109,6 +186,7 @@ impl CadenceTracker {
             interval_ns,
             effective_fps: self.effective_fps(),
             epoch_reset,
+            stale_history,
         }
     }
 }
@@ -121,7 +199,13 @@ pub fn interpolation_phases(source_fps: f32, display_hz: f32, mode: FrameGenMode
         FrameGenMode::MatchDisplayHz => {
             let src = source_fps.clamp(10.0, 120.0);
             let disp = display_hz.clamp(30.0, 240.0);
-            let factor = (disp / src).round().clamp(1.0, 4.0) as usize;
+            let ratio = disp / src;
+            // 增加 1.25 死区，避免 50Hz/59.94Hz 内容在 60Hz 屏上产生无效 1× 抖动
+            let factor = if ratio < 1.35 {
+                1usize
+            } else {
+                ratio.round().clamp(1.0, 4.0) as usize
+            };
             if factor <= 1 {
                 return Vec::new();
             }

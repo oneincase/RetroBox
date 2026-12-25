@@ -1,11 +1,14 @@
-//! 通用画质增强编排管线：Stage 0 去重/场景切换 → Stage 1 超分 → Stage 2 插帧 → 热控降级。
+//! 通用画质增强编排管线：Stage 0 去重/场景切换 → Stage 1 超分 → Stage 2 插帧 → Stage 3 复古掩膜与热控。
 
 use super::cadence::{interpolation_phases, CadenceDecision, CadenceTracker};
 use super::caps::{PlatformLifecycleEvent, RefreshRange, ThermalLevel};
-use super::options::{BackendPreference, EnhanceOptions, FrameGenMode, LatencyPolicy, SuperResMode};
+use super::options::{
+    BackendPreference, ContentClass, EnhanceOptions, FrameGenMode, LatencyPolicy, SuperResMode,
+};
 use super::registry::BackendRegistry;
 use super::resource::{
-    FrameInterpInputSpec, FrameMeta, FramePayload, FrameTarget, PixelLayout, SuperResInputSpec,
+    FrameInterpInputSpec, FrameMeta, FramePayload, FrameTarget, NativeSurfaceLease,
+    NativeTextureHandle, PixelLayout, RetroFilterSpec, SuperResInputSpec,
 };
 use super::scene_cut::SceneCutDetector;
 use super::thermal::{EnhanceTier, ThermalGovernor};
@@ -16,7 +19,7 @@ use std::time::{Duration, Instant};
 /// 管线单帧产出（按时间顺序排好：先输出中间插帧，最后输出当前关键帧）。
 #[derive(Debug)]
 pub struct EnhancedFrameSet {
-    /// 需要依序呈现的帧集合：`(归一化相位 alpha, RGBA 像素, 宽, 高)`；
+    /// 需要依序呈现的帧集合：`(归一化相位 alpha, RGBA 像素, 宽, 高, 原生纹理句柄)`；
     /// `alpha == 1.0` 表示当前关键帧，`< 1.0` 表示中间插值帧。
     pub frames: Vec<ScheduledFrame>,
     pub telemetry: EnhancementTelemetry,
@@ -28,6 +31,8 @@ pub struct ScheduledFrame {
     pub rgba: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
+    pub native_handle: Option<NativeTextureHandle>,
+    pub native_lease: Option<Arc<NativeSurfaceLease>>,
 }
 
 /// 供 `GfxOverlay` / 性能 HUD 展示的轻量遥测快照。
@@ -48,6 +53,9 @@ pub struct EnhancementTelemetry {
     pub used_zero_copy: bool,
     pub bypassed_duplicate: bool,
     pub scene_cut_reset: bool,
+    pub keep_pacing: bool,
+    pub fg_throttled: bool,
+    pub retro_applied_on_gpu: bool,
 }
 
 type SrCacheEntry = (
@@ -55,9 +63,27 @@ type SrCacheEntry = (
     BackendPreference,
     SuperResMode,
     u32,
+    RetroFilterSpec,
     Arc<Vec<u8>>,
     &'static str,
 );
+
+fn scale_content_class(cls: ContentClass, in_h: u32, out_h: u32) -> ContentClass {
+    match cls {
+        ContentClass::DualScreen { split_y_px, gap_px } if in_h > 0 && out_h > 0 => {
+            let num = u64::from(out_h);
+            let den = u64::from(in_h);
+            let scaled_split = (((u64::from(split_y_px) * num) + den / 2) / den)
+                .min(u64::from(out_h.saturating_sub(1))) as u32;
+            let scaled_gap = ((u64::from(gap_px) * num) / den) as u32;
+            ContentClass::DualScreen {
+                split_y_px: scaled_split,
+                gap_px: scaled_gap,
+            }
+        }
+        other => other,
+    }
+}
 
 pub struct EnhancementPipeline {
     registry: BackendRegistry,
@@ -145,10 +171,10 @@ impl EnhancementPipeline {
 
         let mut sr = match options.super_res {
             SuperResMode::Auto => match meta.content_class {
-                super::options::ContentClass::Pixel2D => SuperResMode::PixelArt,
-                super::options::ContentClass::Render3D
-                | super::options::ContentClass::DualScreen { .. }
-                | super::options::ContentClass::VectorOrMixed => SuperResMode::Spatial,
+                ContentClass::Pixel2D => SuperResMode::PixelArt,
+                ContentClass::Render3D
+                | ContentClass::DualScreen { .. }
+                | ContentClass::VectorOrMixed => SuperResMode::Spatial,
             },
             explicit => explicit,
         };
@@ -240,6 +266,7 @@ impl EnhancementPipeline {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_sr_stage(
         &mut self,
         sr_spec: SuperResInputSpec,
@@ -247,28 +274,53 @@ impl EnhancementPipeline {
         eff_sr: SuperResMode,
         input: &FramePayload,
         meta: &FrameMeta,
+        retro: RetroFilterSpec,
+        prefer_native: bool,
+        allow_cache: bool,
         telemetry: &mut EnhancementTelemetry,
-    ) -> (Arc<Vec<u8>>, u32, u32) {
+    ) -> (
+        Arc<Vec<u8>>,
+        u32,
+        u32,
+        Option<NativeTextureHandle>,
+        Option<Arc<NativeSurfaceLease>>,
+    ) {
         self.ensure_sr_pass(sr_spec, options, eff_sr);
-        let mut target = FrameTarget::new_rgba(sr_spec.output_width, sr_spec.output_height);
+        let mut target = if prefer_native {
+            FrameTarget::new_native(sr_spec.output_width, sr_spec.output_height, retro)
+        } else {
+            let mut t = FrameTarget::new_rgba(sr_spec.output_width, sr_spec.output_height);
+            t.retro = retro;
+            t
+        };
         if let Some(pass) = self.sr_pass.as_mut() {
             if let Ok(metrics) = pass.upscale(input, meta, &mut target) {
-                if !target.rgba_out.is_empty() {
+                if target.native_handle.is_some() || !target.rgba_out.is_empty() {
                     let backend_id = pass.backend_id();
-                    telemetry.active_sr_backend = backend_id;
-                    telemetry.last_sr_us = metrics.pass_us;
+                    if eff_sr != SuperResMode::Off {
+                        telemetry.active_sr_backend = backend_id;
+                    }
+                    telemetry.last_sr_us += metrics.pass_us;
                     telemetry.used_gpu |= metrics.used_gpu;
                     telemetry.used_zero_copy |= metrics.used_zero_copy;
+                    telemetry.retro_applied_on_gpu |= target.retro_applied_on_gpu;
+                    let native = target.native_handle;
+                    let lease = target.native_lease;
                     let arc = Arc::new(target.rgba_out);
-                    self.last_sr_cache = Some((
-                        sr_spec,
-                        options.backend,
-                        eff_sr,
-                        options.sharpness,
-                        Arc::clone(&arc),
-                        backend_id,
-                    ));
-                    return (arc, target.width, target.height);
+                    if allow_cache && native.is_none() && !arc.is_empty() {
+                        self.last_sr_cache = Some((
+                            sr_spec,
+                            options.backend,
+                            eff_sr,
+                            options.sharpness,
+                            retro,
+                            Arc::clone(&arc),
+                            backend_id,
+                        ));
+                    } else if native.is_some() {
+                        self.last_sr_cache = None;
+                    }
+                    return (arc, target.width, target.height, native, lease);
                 }
             } else {
                 self.sr_pass = None;
@@ -277,13 +329,13 @@ impl EnhancementPipeline {
         }
         self.last_sr_cache = None;
         if let Some((rgba, w, h)) = input.as_cpu_rgba() {
-            (Arc::new(rgba.to_vec()), w, h)
+            (Arc::new(rgba.to_vec()), w, h, None, None)
         } else {
-            (Arc::new(Vec::new()), 0, 0)
+            (Arc::new(Vec::new()), 0, 0, None, None)
         }
     }
 
-    /// 执行完整增强管线（Stage 0 → Stage 1 → Stage 2），供增强工作线程调用。
+    /// 执行完整增强管线（Stage 0 → Stage 1 → Stage 2），供测试与标准路径调用。
     pub fn process_frame(
         &mut self,
         input: &FramePayload,
@@ -291,6 +343,29 @@ impl EnhancementPipeline {
         target_dims: [u32; 2],
         options: EnhanceOptions,
         bypass_all: bool,
+    ) -> EnhancedFrameSet {
+        self.process_frame_with_options(
+            input,
+            meta,
+            target_dims,
+            options,
+            bypass_all,
+            RetroFilterSpec::default(),
+            false,
+        )
+    }
+
+    /// 完整增强管线（支持 GPU 端内嵌 Stage 3 复古显示掩膜与原生纹理零拷贝直出）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_frame_with_options(
+        &mut self,
+        input: &FramePayload,
+        meta: &FrameMeta,
+        target_dims: [u32; 2],
+        options: EnhanceOptions,
+        bypass_all: bool,
+        retro: RetroFilterSpec,
+        prefer_native: bool,
     ) -> EnhancedFrameSet {
         self.handle_lifecycle_events();
 
@@ -311,6 +386,13 @@ impl EnhancementPipeline {
         let out_h = target_dims[1].max(1);
         let (eff_sr, eff_fg) = self.resolve_modes(options, meta, tier, bypass_all);
 
+        let fg_throttled = options.frame_gen != FrameGenMode::Off
+            && !bypass_all
+            && meta.speed_multiplier <= 1
+            && options.latency_policy != LatencyPolicy::LowLatencyBypass
+            && eff_fg == FrameGenMode::Off
+            && tier != EnhanceTier::Full;
+
         let mut telemetry = EnhancementTelemetry {
             active_sr_backend: "none",
             active_fg_backend: "none",
@@ -321,6 +403,7 @@ impl EnhancementPipeline {
             source_fps: meta.nominal_fps,
             display_max_hz: refresh.max_hz,
             interp_factor: 1,
+            fg_throttled,
             ..Default::default()
         };
 
@@ -343,11 +426,12 @@ impl EnhancementPipeline {
                 CadenceDecision::UniqueKeyframe {
                     effective_fps,
                     epoch_reset,
+                    stale_history,
                     ..
                 } => {
                     telemetry.source_fps = effective_fps;
                     let cut = self.scene_cut.check(rgba, w, h, meta.reset_epoch);
-                    (false, epoch_reset || cut.is_cut)
+                    (false, epoch_reset || stale_history || cut.is_cut)
                 }
             }
         } else {
@@ -366,46 +450,122 @@ impl EnhancementPipeline {
             }
         }
 
-        // Stage 1: 超分辨率（重复帧且配置未变时直接复用上一帧超分缓存）
+        let phases = interpolation_phases(telemetry.source_fps, refresh.max_hz, eff_fg);
+        let fg_active = !phases.is_empty() && eff_fg != FrameGenMode::Off;
+
+        // Stage 1: 超分辨率
+        // - 当插帧关闭时：直接输出最终目标尺寸并内联 RetroMask / 原生零拷贝；
+        // - 当插帧开启且 SR != Off 时：Stage 1 输出干净无掩膜超分域，交由 Stage 2 统一输出（避免扫描线干扰光流）；
+        // - 当插帧开启且 SR == Off 时：在原生输入域执行插帧，随后在 Stage 3 统一缩放到目标尺寸与 RetroMask。
         let total_start = Instant::now();
-        let (sr_rgba, sr_w, sr_h) = if eff_sr != SuperResMode::Off && in_w > 0 && in_h > 0 {
-            let sr_spec = SuperResInputSpec {
-                input_width: in_w,
-                input_height: in_h,
-                output_width: out_w,
-                output_height: out_h,
-                quality: options.quality,
-                content_class: meta.content_class,
-            };
-            if is_duplicate {
-                if let Some((c_spec, c_pref, c_mode, c_sharp, cached, c_backend)) =
-                    &self.last_sr_cache
-                {
-                    if *c_spec == sr_spec
-                        && *c_pref == options.backend
-                        && *c_mode == eff_sr
-                        && *c_sharp == options.sharpness
-                    {
-                        telemetry.active_sr_backend = c_backend;
-                        (Arc::clone(cached), out_w, out_h)
-                    } else {
-                        self.run_sr_stage(sr_spec, &options, eff_sr, input, meta, &mut telemetry)
-                    }
-                } else {
-                    self.run_sr_stage(sr_spec, &options, eff_sr, input, meta, &mut telemetry)
-                }
-            } else {
-                self.run_sr_stage(sr_spec, &options, eff_sr, input, meta, &mut telemetry)
-            }
-        } else if let Some((rgba, w, h)) = input.as_cpu_rgba() {
-            self.last_sr_cache = None;
-            (Arc::new(rgba.to_vec()), w, h)
+        let [sr_target_w, sr_target_h] = if eff_sr != SuperResMode::Off {
+            options
+                .quality
+                .resolve_output_dims(in_w, in_h, out_w, out_h)
         } else {
-            self.last_sr_cache = None;
-            (Arc::new(Vec::new()), 0, 0)
+            [out_w, out_h]
         };
 
-        if sr_w == 0 || sr_h == 0 || sr_rgba.is_empty() {
+        let (sr_rgba, sr_w, sr_h, sr_native, sr_lease) =
+            if eff_sr != SuperResMode::Off && in_w > 0 && in_h > 0 {
+                let sr_spec = SuperResInputSpec {
+                    input_width: in_w,
+                    input_height: in_h,
+                    output_width: sr_target_w,
+                    output_height: sr_target_h,
+                    quality: options.quality,
+                    content_class: meta.content_class,
+                };
+                let stage1_retro = if fg_active {
+                    RetroFilterSpec::default()
+                } else {
+                    retro
+                };
+                let stage1_native = prefer_native && !fg_active;
+                if is_duplicate && !stage1_native {
+                    if let Some((c_spec, c_pref, c_mode, c_sharp, c_retro, cached, c_backend)) =
+                        &self.last_sr_cache
+                    {
+                        if *c_spec == sr_spec
+                            && *c_pref == options.backend
+                            && *c_mode == eff_sr
+                            && *c_sharp == options.sharpness
+                            && *c_retro == stage1_retro
+                        {
+                            telemetry.active_sr_backend = c_backend;
+                            (Arc::clone(cached), sr_target_w, sr_target_h, None, None)
+                        } else {
+                            self.run_sr_stage(
+                                sr_spec,
+                                &options,
+                                eff_sr,
+                                input,
+                                meta,
+                                stage1_retro,
+                                stage1_native,
+                                true,
+                                &mut telemetry,
+                            )
+                        }
+                    } else {
+                        self.run_sr_stage(
+                            sr_spec,
+                            &options,
+                            eff_sr,
+                            input,
+                            meta,
+                            stage1_retro,
+                            stage1_native,
+                            true,
+                            &mut telemetry,
+                        )
+                    }
+                } else {
+                    self.run_sr_stage(
+                        sr_spec,
+                        &options,
+                        eff_sr,
+                        input,
+                        meta,
+                        stage1_retro,
+                        stage1_native,
+                        !stage1_native,
+                        &mut telemetry,
+                    )
+                }
+            } else if !fg_active
+                && in_w > 0
+                && in_h > 0
+                && (retro.effect > 0 || out_w != in_w || out_h != in_h || prefer_native)
+            {
+                let sr_spec = SuperResInputSpec {
+                    input_width: in_w,
+                    input_height: in_h,
+                    output_width: out_w,
+                    output_height: out_h,
+                    quality: options.quality,
+                    content_class: meta.content_class,
+                };
+                self.run_sr_stage(
+                    sr_spec,
+                    &options,
+                    SuperResMode::Off,
+                    input,
+                    meta,
+                    retro,
+                    prefer_native,
+                    !prefer_native,
+                    &mut telemetry,
+                )
+            } else if let Some((rgba, w, h)) = input.as_cpu_rgba() {
+                self.last_sr_cache = None;
+                (Arc::new(rgba.to_vec()), w, h, None, None)
+            } else {
+                self.last_sr_cache = None;
+                (Arc::new(Vec::new()), 0, 0, None, None)
+            };
+
+        if sr_w == 0 || sr_h == 0 || (sr_rgba.is_empty() && sr_native.is_none()) {
             return EnhancedFrameSet {
                 frames: Vec::new(),
                 telemetry,
@@ -414,7 +574,6 @@ impl EnhancementPipeline {
 
         // Stage 2: 帧生成 / 插帧
         let mut scheduled = Vec::new();
-        let phases = interpolation_phases(telemetry.source_fps, refresh.max_hz, eff_fg);
         let desired_hz = if phases.is_empty() {
             telemetry.source_fps.clamp(30.0, refresh.max_hz)
         } else {
@@ -429,11 +588,12 @@ impl EnhancementPipeline {
             });
         }
 
-        if !phases.is_empty() && eff_fg != FrameGenMode::Off {
+        if fg_active {
+            let fi_content_class = scale_content_class(meta.content_class, in_h, sr_h);
             let fi_spec = FrameInterpInputSpec {
                 width: sr_w,
                 height: sr_h,
-                content_class: meta.content_class,
+                content_class: fi_content_class,
             };
             self.ensure_fi_pass(fi_spec, &options);
             let sr_payload = FramePayload::CpuBuffer {
@@ -443,10 +603,22 @@ impl EnhancementPipeline {
                 stride_bytes: sr_w * 4,
                 layout: PixelLayout::Rgba8Unorm,
             };
+            let needs_post_scale =
+                eff_sr == SuperResMode::Off && (out_w != sr_w || out_h != sr_h);
+            let stage2_retro = if needs_post_scale {
+                RetroFilterSpec::default()
+            } else {
+                retro
+            };
+            let stage2_native = prefer_native && !needs_post_scale;
 
-            if let Some(fi) = self.fi_pass.as_mut() {
+            if let Some(fg_backend) = self.fi_pass.as_ref().map(|p| p.backend_id()) {
                 if !is_duplicate {
-                    if fi.push_keyframe(&sr_payload, meta).is_ok() {
+                    let pushed_ok = self
+                        .fi_pass
+                        .as_mut()
+                        .is_some_and(|fi| fi.push_keyframe(&sr_payload, meta).is_ok());
+                    if pushed_ok {
                         self.fi_keyframes_pushed += 1;
                     } else {
                         self.fi_pass = None;
@@ -454,49 +626,219 @@ impl EnhancementPipeline {
                         self.fi_keyframes_pushed = 0;
                     }
                 }
-                if !is_duplicate && self.fi_keyframes_pushed >= 2 {
-                    if let Some(fi) = self.fi_pass.as_mut() {
-                        telemetry.active_fg_backend = fi.backend_id();
-                        telemetry.interp_factor = (phases.len() + 1) as u32;
-                        let mut fg_us_sum = 0u64;
-                        for &alpha in &phases {
-                            let mut interp_target = FrameTarget::new_rgba(sr_w, sr_h);
-                            if let Ok(metrics) = fi.generate_intermediate(alpha, &mut interp_target)
+                if is_duplicate && self.fi_keyframes_pushed >= 2 && self.fi_pass.is_some() {
+                    telemetry.active_fg_backend = fg_backend;
+                    telemetry.interp_factor = (phases.len() + 1) as u32;
+                    telemetry.keep_pacing = true;
+                } else if !is_duplicate && self.fi_keyframes_pushed >= 2 && self.fi_pass.is_some() {
+                    telemetry.active_fg_backend = fg_backend;
+                    telemetry.interp_factor = (phases.len() + 1) as u32;
+                    let mut fg_us_sum = 0u64;
+                    let mut key_pushed_via_gpu = false;
+                    for &alpha in &phases {
+                        let mut interp_target = if stage2_native {
+                            FrameTarget::new_native(sr_w, sr_h, stage2_retro)
+                        } else {
+                            let mut t = FrameTarget::new_rgba(sr_w, sr_h);
+                            t.retro = stage2_retro;
+                            t
+                        };
+                        if let Ok(metrics) =
+                            self.fi_pass.as_mut().unwrap().generate_intermediate(alpha, &mut interp_target)
+                        {
+                            if interp_target.native_handle.is_some()
+                                || !interp_target.rgba_out.is_empty()
                             {
-                                if !interp_target.rgba_out.is_empty() {
-                                    fg_us_sum += metrics.pass_us;
-                                    telemetry.used_gpu |= metrics.used_gpu;
-                                    telemetry.used_zero_copy |= metrics.used_zero_copy;
+                                fg_us_sum += metrics.pass_us;
+                                telemetry.used_gpu |= metrics.used_gpu;
+                                telemetry.used_zero_copy |= metrics.used_zero_copy;
+                                telemetry.retro_applied_on_gpu |= interp_target.retro_applied_on_gpu;
+                                if needs_post_scale {
+                                    let inter_payload = FramePayload::from_rgba(
+                                        Arc::new(interp_target.rgba_out),
+                                        sr_w,
+                                        sr_h,
+                                    );
+                                    let post_spec = SuperResInputSpec {
+                                        input_width: sr_w,
+                                        input_height: sr_h,
+                                        output_width: out_w,
+                                        output_height: out_h,
+                                        quality: options.quality,
+                                        content_class: meta.content_class,
+                                    };
+                                    let (s_rgba, sw, sh, s_nat, s_lease) = self.run_sr_stage(
+                                        post_spec,
+                                        &options,
+                                        SuperResMode::Off,
+                                        &inter_payload,
+                                        meta,
+                                        retro,
+                                        prefer_native,
+                                        false,
+                                        &mut telemetry,
+                                    );
+                                    scheduled.push(ScheduledFrame {
+                                        alpha,
+                                        rgba: s_rgba,
+                                        width: sw,
+                                        height: sh,
+                                        native_handle: s_nat,
+                                        native_lease: s_lease,
+                                    });
+                                } else {
                                     scheduled.push(ScheduledFrame {
                                         alpha,
                                         rgba: Arc::new(interp_target.rgba_out),
                                         width: sr_w,
                                         height: sr_h,
+                                        native_handle: interp_target.native_handle,
+                                        native_lease: interp_target.native_lease,
                                     });
                                 }
                             }
                         }
-                        telemetry.last_fg_us = fg_us_sum;
+                    }
+
+                    // 对齐 Stage 3：若开启了原生零拷贝或 GPU 复古掩膜，通过 alpha=1.0 直接输出当前关键帧（零拷贝且与插帧统一纹理格式）
+                    if !needs_post_scale
+                        && (stage2_native || stage2_retro.effect > 0)
+                        && fg_backend != "portable.cpu"
+                    {
+                        let mut key_target = if stage2_native {
+                            FrameTarget::new_native(sr_w, sr_h, stage2_retro)
+                        } else {
+                            let mut t = FrameTarget::new_rgba(sr_w, sr_h);
+                            t.retro = stage2_retro;
+                            t
+                        };
+                        if let Ok(metrics) =
+                            self.fi_pass.as_mut().unwrap().generate_intermediate(1.0, &mut key_target)
+                        {
+                            if key_target.native_handle.is_some() || !key_target.rgba_out.is_empty()
+                            {
+                                fg_us_sum += metrics.pass_us;
+                                telemetry.used_gpu |= metrics.used_gpu;
+                                telemetry.used_zero_copy |= metrics.used_zero_copy;
+                                telemetry.retro_applied_on_gpu |= key_target.retro_applied_on_gpu;
+                                scheduled.push(ScheduledFrame {
+                                    alpha: 1.0,
+                                    rgba: Arc::new(key_target.rgba_out),
+                                    width: sr_w,
+                                    height: sr_h,
+                                    native_handle: key_target.native_handle,
+                                    native_lease: key_target.native_lease,
+                                });
+                                key_pushed_via_gpu = true;
+                            }
+                        }
+                    } else if needs_post_scale {
+                        let key_payload = FramePayload::from_rgba(Arc::clone(&sr_rgba), sr_w, sr_h);
+                        let post_spec = SuperResInputSpec {
+                            input_width: sr_w,
+                            input_height: sr_h,
+                            output_width: out_w,
+                            output_height: out_h,
+                            quality: options.quality,
+                            content_class: meta.content_class,
+                        };
+                        let (k_rgba, kw, kh, k_nat, k_lease) = self.run_sr_stage(
+                            post_spec,
+                            &options,
+                            SuperResMode::Off,
+                            &key_payload,
+                            meta,
+                            retro,
+                            prefer_native,
+                            false,
+                            &mut telemetry,
+                        );
+                        scheduled.push(ScheduledFrame {
+                            alpha: 1.0,
+                            rgba: k_rgba,
+                            width: kw,
+                            height: kh,
+                            native_handle: k_nat,
+                            native_lease: k_lease,
+                        });
+                        key_pushed_via_gpu = true;
+                    }
+                    telemetry.last_fg_us = fg_us_sum;
+                    if key_pushed_via_gpu {
+                        let elapsed_us = total_start.elapsed().as_micros() as f32;
+                        let budget_us = Duration::from_secs_f32(
+                            1.0 / telemetry.source_fps.clamp(15.0, 60.0),
+                        )
+                        .as_micros() as f32;
+                        self.last_budget_ratio = (elapsed_us / budget_us.max(1000.0)).clamp(0.0, 2.0);
+                        return EnhancedFrameSet {
+                            frames: scheduled,
+                            telemetry,
+                        };
                     }
                 }
+            }
+            if scheduled.is_empty() && needs_post_scale && !telemetry.keep_pacing {
+                let key_payload = FramePayload::from_rgba(Arc::clone(&sr_rgba), sr_w, sr_h);
+                let post_spec = SuperResInputSpec {
+                    input_width: sr_w,
+                    input_height: sr_h,
+                    output_width: out_w,
+                    output_height: out_h,
+                    quality: options.quality,
+                    content_class: meta.content_class,
+                };
+                let (k_rgba, kw, kh, k_nat, k_lease) = self.run_sr_stage(
+                    post_spec,
+                    &options,
+                    SuperResMode::Off,
+                    &key_payload,
+                    meta,
+                    retro,
+                    prefer_native,
+                    false,
+                    &mut telemetry,
+                );
+                scheduled.push(ScheduledFrame {
+                    alpha: 1.0,
+                    rgba: k_rgba,
+                    width: kw,
+                    height: kh,
+                    native_handle: k_nat,
+                    native_lease: k_lease,
+                });
             }
         } else {
             self.fi_keyframes_pushed = 0;
         }
 
         // 末尾附加当前关键帧 (alpha = 1.0)
-        if !is_duplicate || scheduled.is_empty() {
+        if (!is_duplicate && scheduled.is_empty()) || scheduled.is_empty() {
+            if !telemetry.keep_pacing {
+                scheduled.push(ScheduledFrame {
+                    alpha: 1.0,
+                    rgba: sr_rgba,
+                    width: sr_w,
+                    height: sr_h,
+                    native_handle: sr_native,
+                    native_lease: sr_lease,
+                });
+            }
+        } else if !scheduled.is_empty() && scheduled.last().is_some_and(|f| f.alpha < 0.999) {
             scheduled.push(ScheduledFrame {
                 alpha: 1.0,
                 rgba: sr_rgba,
                 width: sr_w,
                 height: sr_h,
+                native_handle: sr_native,
+                native_lease: sr_lease,
             });
         }
 
         let elapsed_us = total_start.elapsed().as_micros() as f32;
-        let budget_us = Duration::from_secs_f32(1.0 / telemetry.source_fps.max(15.0)).as_micros()
-            as f32;
+        let budget_us =
+            Duration::from_secs_f32(1.0 / telemetry.source_fps.clamp(15.0, 60.0)).as_micros()
+                as f32;
         self.last_budget_ratio = (elapsed_us / budget_us.max(1000.0)).clamp(0.0, 2.0);
 
         EnhancedFrameSet {

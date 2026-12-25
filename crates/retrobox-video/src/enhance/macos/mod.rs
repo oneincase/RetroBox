@@ -1,12 +1,12 @@
-//! macOS 平台画质增强实现：MetalFX Spatial Scaler + Metal Compute 2D超分/光流插帧 + 刷新率/热控宿主。
+//! macOS 平台画质增强实现：MetalFX Spatial Scaler + Metal 分级金字塔光流插帧 + GPU 复古掩膜 + IOSurface 零拷贝。
 
 use super::caps::{
     EnhancementCaps, PlatformLifecycleEvent, PowerMode, RefreshRange, TargetPlatform, ThermalLevel,
 };
 use super::options::{ContentClass, EnhanceOptions, SuperResMode};
 use super::resource::{
-    FrameInterpInputSpec, FrameMeta, FramePayload, FrameTarget, PassMetrics, PixelLayout,
-    SuperResInputSpec,
+    FrameInterpInputSpec, FrameMeta, FramePayload, FrameTarget, NativeSurfaceLease,
+    NativeTextureHandle, PassMetrics, PixelLayout, SuperResInputSpec,
 };
 use super::traits::{
     EnhanceError, EnhancementBackend, FrameInterpPass, PlatformEnhancementHost, SuperResPass,
@@ -24,6 +24,8 @@ unsafe extern "C" {
         out_metalfx_fi: *mut bool,
         out_max_dim: *mut u32,
     );
+    fn rb_macos_iosurface_release(ptr: usize);
+    fn rb_macos_iosurface_readback(ptr: usize, w: u32, h: u32, out_rgba: *mut u8) -> bool;
     fn rb_macos_upscale(
         raw: *mut c_void,
         in_rgba: *const u8,
@@ -33,8 +35,15 @@ unsafe extern "C" {
         out_h: u32,
         mode: u32,
         sharpness: u32,
+        retro_effect: u32,
+        retro_strength: u32,
+        retro_vis_w: u32,
+        retro_vis_h: u32,
+        prefer_native: bool,
         out_rgba: *mut u8,
         out_used_metalfx: *mut bool,
+        out_io_surface: *mut usize,
+        out_io_slot: *mut u32,
     ) -> bool;
     fn rb_macos_fi_push(raw: *mut c_void, rgba: *const u8, w: u32, h: u32) -> bool;
     fn rb_macos_fi_interp(
@@ -43,12 +52,29 @@ unsafe extern "C" {
         h: u32,
         alpha: f32,
         split_y_px: u32,
+        retro_effect: u32,
+        retro_strength: u32,
+        retro_vis_w: u32,
+        retro_vis_h: u32,
+        prefer_native: bool,
         out_rgba: *mut u8,
+        out_io_surface: *mut usize,
+        out_io_slot: *mut u32,
     ) -> bool;
     fn rb_macos_fi_reset(raw: *mut c_void);
     fn rb_macos_display_max_fps() -> f64;
     fn rb_macos_thermal_state() -> u32;
     fn rb_macos_low_power_mode() -> bool;
+}
+
+/// 按需从 macOS `IOSurfaceRef` 读回 RGBA8 像素（仅截图/设为封面时触发，热路径零拷贝）。
+pub fn readback_iosurface_rgba(io_surface_ptr: usize, width: u32, height: u32) -> Option<Vec<u8>> {
+    if io_surface_ptr == 0 || width == 0 || height == 0 {
+        return None;
+    }
+    let mut out = vec![0u8; width as usize * height as usize * 4];
+    let ok = unsafe { rb_macos_iosurface_readback(io_surface_ptr, width, height, out.as_mut_ptr()) };
+    ok.then_some(out)
 }
 
 struct MacosRawCtx {
@@ -78,7 +104,7 @@ impl Drop for MacosRawCtx {
     }
 }
 
-/// macOS 原生后端（MetalFX Spatial + Metal Compute 光流/2D 边缘超分）。
+/// macOS 原生后端（MetalFX Spatial + Metal 分级金字塔光流 / 2D 边缘超分 + IOSurface 零拷贝）。
 pub struct MacosEnhancementBackend {
     ctx: Arc<Mutex<Option<MacosRawCtx>>>,
 }
@@ -113,21 +139,22 @@ impl EnhancementBackend for MacosEnhancementBackend {
                 "Metal device unavailable on macOS".into(),
             ));
         };
-        let (mut mfx_spatial, mut mfx_fi, mut max_dim) = (false, false, 4096u32);
-        unsafe { rb_macos_ctx_caps(raw.ptr, &mut mfx_spatial, &mut mfx_fi, &mut max_dim) };
+        let (mut mfx_spatial, mut _mfx_fi, mut max_dim) = (false, false, 4096u32);
+        unsafe { rb_macos_ctx_caps(raw.ptr, &mut mfx_spatial, &mut _mfx_fi, &mut max_dim) };
         Ok(EnhancementCaps {
             backend_id: self.backend_id(),
             display_name: if mfx_spatial {
-                "Apple MetalFX + Metal Optical Flow"
+                "Apple MetalFX + Metal Pyramid Flow"
             } else {
-                "Apple Metal Compute (EASU + Optical Flow)"
+                "Apple Metal Compute (EASU + Pyramid Flow)"
             },
             platform: TargetPlatform::MacOs,
             supports_pixel_art: true,
             supports_spatial_sr: true,
-            supports_quality_sr: mfx_spatial,
+            supports_quality_sr: true,
             supports_frame_gen: true,
-            supports_temporal_aux: mfx_fi,
+            // 仅当真正接入核心 Depth/MV 纹理后置 true，避免误导能力查询。
+            supports_temporal_aux: false,
             supports_zero_copy: true,
             prefers_fp16: false,
             max_input_extent: [max_dim, max_dim],
@@ -210,9 +237,22 @@ impl SuperResPass for MacosSuperResPass {
         }
 
         let t0 = Instant::now();
-        let mode_flag = if self.mode == SuperResMode::PixelArt { 1 } else { 0 };
-        let mut out = vec![0u8; dw as usize * dh as usize * 4];
+        let mode_flag = match self.mode {
+            SuperResMode::PixelArt => 1,
+            SuperResMode::Off => 2,
+            SuperResMode::Quality => 3,
+            SuperResMode::Spatial | SuperResMode::Auto => 0,
+        };
+        let prefer_native = output.prefer_native;
+        let mut out = if prefer_native {
+            Vec::new()
+        } else {
+            vec![0u8; dw as usize * dh as usize * 4]
+        };
         let mut used_mfx = false;
+        let mut io_surface = 0usize;
+        let mut io_slot = 0u32;
+        let retro = output.retro;
         let ok = {
             let guard = self.ctx.lock().unwrap();
             let Some(raw) = guard.as_ref() else {
@@ -228,8 +268,19 @@ impl SuperResPass for MacosSuperResPass {
                     dh,
                     mode_flag,
                     self.sharpness,
-                    out.as_mut_ptr(),
+                    retro.effect,
+                    retro.strength,
+                    retro.vis_width,
+                    retro.vis_height,
+                    prefer_native,
+                    if prefer_native {
+                        std::ptr::null_mut()
+                    } else {
+                        out.as_mut_ptr()
+                    },
                     &mut used_mfx,
+                    &mut io_surface,
+                    &mut io_slot,
                 )
             }
         };
@@ -238,6 +289,8 @@ impl SuperResPass for MacosSuperResPass {
         }
         self.last_backend_id = if mode_flag == 1 {
             "apple.metal_pixel_art"
+        } else if mode_flag == 2 {
+            "apple.metal_scale"
         } else if used_mfx {
             "apple.metalfx"
         } else {
@@ -246,10 +299,24 @@ impl SuperResPass for MacosSuperResPass {
         output.width = dw;
         output.height = dh;
         output.layout = PixelLayout::Rgba8Unorm;
-        output.rgba_out = out;
+        output.retro_applied_on_gpu = retro.effect > 0;
+        if prefer_native && io_surface != 0 {
+            output.rgba_out = Vec::new();
+            output.native_handle = Some(NativeTextureHandle::AppleMetal {
+                mtl_texture_ptr: io_slot as usize,
+                io_surface_ptr: io_surface,
+            });
+            output.native_lease = Some(Arc::new(unsafe {
+                NativeSurfaceLease::new(io_surface, rb_macos_iosurface_release)
+            }));
+        } else {
+            output.rgba_out = out;
+            output.native_handle = None;
+            output.native_lease = None;
+        }
         Ok(PassMetrics {
             pass_us: t0.elapsed().as_micros() as u64,
-            used_zero_copy: false,
+            used_zero_copy: prefer_native && io_surface != 0,
             used_gpu: true,
         })
     }
@@ -309,8 +376,11 @@ impl FrameInterpPass for MacosFrameInterpPass {
         alpha: f32,
         output: &mut FrameTarget,
     ) -> Result<PassMetrics, EnhanceError> {
-        if self.pushed < 2 {
+        if self.pushed < 2 && alpha < 0.999 {
             return Err(EnhanceError::BackendFailure("need at least 2 keyframes".into()));
+        }
+        if self.pushed < 1 {
+            return Err(EnhanceError::BackendFailure("no keyframe pushed".into()));
         }
         let t0 = Instant::now();
         let (w, h) = (self.spec.width, self.spec.height);
@@ -318,7 +388,15 @@ impl FrameInterpPass for MacosFrameInterpPass {
             ContentClass::DualScreen { split_y_px, .. } => split_y_px,
             _ => 0,
         };
-        let mut out = vec![0u8; w as usize * h as usize * 4];
+        let prefer_native = output.prefer_native;
+        let mut out = if prefer_native {
+            Vec::new()
+        } else {
+            vec![0u8; w as usize * h as usize * 4]
+        };
+        let mut io_surface = 0usize;
+        let mut io_slot = 0u32;
+        let retro = output.retro;
         let ok = {
             let guard = self.ctx.lock().unwrap();
             let Some(raw) = guard.as_ref() else {
@@ -331,7 +409,18 @@ impl FrameInterpPass for MacosFrameInterpPass {
                     h,
                     alpha.clamp(0.0, 1.0),
                     split_y,
-                    out.as_mut_ptr(),
+                    retro.effect,
+                    retro.strength,
+                    retro.vis_width,
+                    retro.vis_height,
+                    prefer_native,
+                    if prefer_native {
+                        std::ptr::null_mut()
+                    } else {
+                        out.as_mut_ptr()
+                    },
+                    &mut io_surface,
+                    &mut io_slot,
                 )
             }
         };
@@ -341,10 +430,24 @@ impl FrameInterpPass for MacosFrameInterpPass {
         output.width = w;
         output.height = h;
         output.layout = PixelLayout::Rgba8Unorm;
-        output.rgba_out = out;
+        output.retro_applied_on_gpu = retro.effect > 0;
+        if prefer_native && io_surface != 0 {
+            output.rgba_out = Vec::new();
+            output.native_handle = Some(NativeTextureHandle::AppleMetal {
+                mtl_texture_ptr: io_slot as usize,
+                io_surface_ptr: io_surface,
+            });
+            output.native_lease = Some(Arc::new(unsafe {
+                NativeSurfaceLease::new(io_surface, rb_macos_iosurface_release)
+            }));
+        } else {
+            output.rgba_out = out;
+            output.native_handle = None;
+            output.native_lease = None;
+        }
         Ok(PassMetrics {
             pass_us: t0.elapsed().as_micros() as u64,
-            used_zero_copy: false,
+            used_zero_copy: prefer_native && io_surface != 0,
             used_gpu: true,
         })
     }
@@ -359,7 +462,7 @@ impl FrameInterpPass for MacosFrameInterpPass {
     }
 }
 
-/// macOS 宿主环境实现：实时探测 CoreGraphics/CoreVideo 最高刷新率（支持 ProMotion 120Hz）与热状态。
+/// macOS 宿主环境实现：实时探测全部活跃屏幕最高刷新率（支持 ProMotion 120Hz）与热状态。
 #[derive(Debug, Default)]
 pub struct MacosEnhancementHost {
     events: Mutex<Vec<PlatformLifecycleEvent>>,
@@ -396,9 +499,7 @@ impl PlatformEnhancementHost for MacosEnhancementHost {
         }
     }
 
-    fn set_preferred_frame_rate(&self, _range: RefreshRange) {
-        // 桌面 macOS 窗口刷新率由 Slint/winit 调度器间隔与 DisplayLink 联合对齐。
-    }
+    fn set_preferred_frame_rate(&self, _range: RefreshRange) {}
 
     fn thermal_status(&self) -> ThermalLevel {
         match unsafe { rb_macos_thermal_state() } {

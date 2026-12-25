@@ -32,8 +32,9 @@ pub use options::{
 pub use pipeline::{EnhancedFrameSet, EnhancementPipeline, EnhancementTelemetry, ScheduledFrame};
 pub use registry::BackendRegistry;
 pub use resource::{
-    FrameInterpInputSpec, FrameMeta, FramePayload, FrameTarget, NativeTextureHandle, PassMetrics,
-    PixelLayout, PlatformWindowBinding, SuperResInputSpec, SyncContract,
+    FrameInterpInputSpec, FrameMeta, FramePayload, FrameTarget, NativeSurfaceLease,
+    NativeTextureHandle, PassMetrics, PixelLayout, PlatformWindowBinding, RetroFilterSpec,
+    SuperResInputSpec, SyncContract,
 };
 pub use scene_cut::{SceneCutDetector, SceneCutResult};
 pub use thermal::{EnhanceTier, ThermalGovernor};
@@ -464,5 +465,211 @@ mod tests {
         assert_eq!(out1.frames.len(), 2);
         assert_eq!(out1.telemetry.active_sr_backend, "portable.wgpu");
         assert_eq!(out1.telemetry.active_fg_backend, "portable.wgpu");
+    }
+
+    #[test]
+    fn cadence_resists_transient_pause_and_keeps_pacing_on_duplicates() {
+        let mut tracker = CadenceTracker::new();
+        let f0 = synthetic_moving_box(64, 64, 16, 32);
+        let f1 = synthetic_moving_box(64, 64, 24, 32);
+        let f2 = synthetic_moving_box(64, 64, 32, 32);
+
+        // 先建立稳定 60fps 节律
+        for i in 0..8u64 {
+            let src = if i % 2 == 0 { &f0 } else { &f1 };
+            let d = tracker.observe(src, 64, 64, i * 16_666_667, 1, 60.0);
+            assert!(matches!(d, CadenceDecision::UniqueKeyframe { .. }));
+        }
+        assert!((tracker.effective_fps() - 60.0).abs() < 1.0);
+
+        // 模拟 RPG 对话/打击停顿 5 帧相同画面后恢复运动：不得被拉偏到 40fps 触发 3× 抖动
+        for k in 8..13u64 {
+            let d = tracker.observe(&f1, 64, 64, k * 16_666_667, 1, 60.0);
+            assert!(matches!(d, CadenceDecision::DuplicateFrame { .. }));
+        }
+        let resume = tracker.observe(&f2, 64, 64, 13 * 16_666_667, 1, 60.0);
+        assert!(matches!(resume, CadenceDecision::UniqueKeyframe { .. }));
+        assert!(
+            tracker.effective_fps() >= 55.0,
+            "transient pause poisoned cadence: {}",
+            tracker.effective_fps()
+        );
+
+        // 30fps 内容遇到重复帧时，管线须返回 keep_pacing = true
+        let mut reg = BackendRegistry::with_default_host();
+        reg.register(Arc::new(portable::PortableCpuBackend));
+        let mut pipe = EnhancementPipeline::new(reg);
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::Spatial,
+            frame_gen: FrameGenMode::Fixed2x,
+            backend: BackendPreference::PortableCpu,
+            ..Default::default()
+        };
+        let m0 = FrameMeta {
+            frame_seq: 1,
+            reset_epoch: 1,
+            pts_ns: 0,
+            nominal_fps: 60.0,
+            content_class: ContentClass::Render3D,
+            ..Default::default()
+        };
+        let p0 = FramePayload::from_rgba(Arc::clone(&f0), 64, 64);
+        let p1 = FramePayload::from_rgba(Arc::clone(&f1), 64, 64);
+        let _ = pipe.process_frame(&p0, &m0, [64, 64], opts, false);
+        let m1 = FrameMeta {
+            frame_seq: 2,
+            pts_ns: 33_333_333,
+            ..m0.clone()
+        };
+        let out1 = pipe.process_frame(&p1, &m1, [64, 64], opts, false);
+        assert_eq!(out1.frames.len(), 2);
+        let m1_dup = FrameMeta {
+            frame_seq: 3,
+            pts_ns: 50_000_000,
+            ..m0
+        };
+        let out_dup = pipe.process_frame(&p1, &m1_dup, [64, 64], opts, false);
+        assert!(out_dup.telemetry.bypassed_duplicate);
+        assert!(out_dup.telemetry.keep_pacing);
+    }
+
+    #[test]
+    fn super_res_off_with_frame_gen_preserves_scaling_and_retro_mask() {
+        let mut reg = BackendRegistry::with_default_host();
+        reg.register(Arc::new(portable::PortableCpuBackend));
+        let mut pipe = EnhancementPipeline::new(reg);
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::Off,
+            frame_gen: FrameGenMode::Fixed2x,
+            backend: BackendPreference::PortableCpu,
+            ..Default::default()
+        };
+        let f0 = FramePayload::from_rgba(synthetic_moving_box(32, 32, 8, 16), 32, 32);
+        let f1 = FramePayload::from_rgba(synthetic_moving_box(32, 32, 12, 16), 32, 32);
+        let m0 = FrameMeta {
+            frame_seq: 1,
+            reset_epoch: 1,
+            pts_ns: 0,
+            nominal_fps: 60.0,
+            ..Default::default()
+        };
+        let retro = RetroFilterSpec {
+            effect: 1,
+            strength: 80,
+            vis_width: 32,
+            vis_height: 32,
+        };
+        let _ = pipe.process_frame_with_options(&f0, &m0, [64, 64], opts, false, retro, false);
+        let out1 = pipe.process_frame_with_options(
+            &f1,
+            &FrameMeta {
+                frame_seq: 2,
+                pts_ns: 16_666_667,
+                ..m0
+            },
+            [64, 64],
+            opts,
+            false,
+            retro,
+            false,
+        );
+        assert_eq!(out1.frames.len(), 2);
+        assert_eq!((out1.frames[0].width, out1.frames[0].height), (64, 64));
+        assert_eq!((out1.frames[1].width, out1.frames[1].height), (64, 64));
+    }
+
+    #[test]
+    fn super_res_quality_resolves_distinct_target_scales() {
+        assert_eq!(
+            SuperResQuality::TargetOutput.resolve_output_dims(256, 224, 2560, 1440),
+            [2560, 1440]
+        );
+        assert_eq!(
+            SuperResQuality::Balanced.resolve_output_dims(256, 224, 2560, 1440),
+            [1740, 979]
+        );
+        assert_eq!(
+            SuperResQuality::Performance.resolve_output_dims(256, 224, 2560, 1440),
+            [1408, 792]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_metal_1440p_pyramid_flow_and_iosurface_zero_copy_are_realtime() {
+        let mut pipe = EnhancementPipeline::new(build_default_registry());
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::Spatial,
+            quality: SuperResQuality::TargetOutput,
+            sharpness: 35,
+            frame_gen: FrameGenMode::Fixed2x,
+            latency_policy: LatencyPolicy::Standard,
+            thermal_policy: ThermalPolicy::Locked,
+            backend: BackendPreference::PlatformNative,
+        };
+        // 320×240 输入放大到 2560×1440（8× 横向放大），源移动 4px ≈ 输出移动 32px
+        let f0 = FramePayload::from_rgba(synthetic_moving_box(320, 240, 100, 120), 320, 240);
+        let f1 = FramePayload::from_rgba(synthetic_moving_box(320, 240, 104, 120), 320, 240);
+        let m0 = FrameMeta {
+            frame_seq: 1,
+            reset_epoch: 1,
+            pts_ns: 0,
+            nominal_fps: 60.0,
+            content_class: ContentClass::Render3D,
+            ..Default::default()
+        };
+        let retro = RetroFilterSpec {
+            effect: 2,
+            strength: 50,
+            vis_width: 320,
+            vis_height: 240,
+        };
+        let _ = pipe.process_frame_with_options(&f0, &m0, [2560, 1440], opts, false, retro, false);
+        let out_cpu = pipe.process_frame_with_options(
+            &f1,
+            &FrameMeta {
+                frame_seq: 2,
+                pts_ns: 16_666_667,
+                ..m0.clone()
+            },
+            [2560, 1440],
+            opts,
+            false,
+            retro,
+            false,
+        );
+        assert_eq!(out_cpu.frames.len(), 2);
+        assert!(out_cpu.telemetry.retro_applied_on_gpu);
+        let cx_mid = centroid_x(&out_cpu.frames[0].rgba, 2560, 1440);
+        let cx_curr = centroid_x(&out_cpu.frames[1].rgba, 2560, 1440);
+        // 100->800, 104->832, 中点约 816
+        assert!(
+            (806.0..=826.0).contains(&cx_mid) && cx_mid < cx_curr,
+            "1440p pyramid flow centroid unexpected: cx_mid={cx_mid}, cx_curr={cx_curr}"
+        );
+
+        // 零拷贝 IOSurface 路径（不读回 CPU，直接输出可跨 CGL 共享句柄）
+        let out_zc = pipe.process_frame_with_options(
+            &f0,
+            &FrameMeta {
+                frame_seq: 3,
+                pts_ns: 33_333_333,
+                ..m0
+            },
+            [2560, 1440],
+            opts,
+            false,
+            retro,
+            true,
+        );
+        assert_eq!(out_zc.frames.len(), 2);
+        assert!(out_zc.telemetry.used_zero_copy);
+        assert!(out_zc.frames[0].rgba.is_empty());
+        assert!(out_zc.frames[0].native_handle.is_some());
+        assert!(out_zc.frames[0].native_lease.is_some());
+        eprintln!(
+            "[macOS 1440p GPU bench] sr={}us, fg_total={}us (zero_copy={}, native_readback_skip=true)",
+            out_zc.telemetry.last_sr_us, out_zc.telemetry.last_fg_us, out_zc.telemetry.used_zero_copy
+        );
     }
 }

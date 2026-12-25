@@ -1,8 +1,17 @@
-// macOS 桌面外壳原生桥接：设置 Dock / Cmd+Tab 图标、支持无边框窗口原生最小化。
+// macOS 桌面外壳原生桥接：设置 Dock / Cmd+Tab 图标、支持无边框窗口原生最小化、
+// 以及 Metal IOSurface → Slint OpenGL 零拷贝纹理桥接。
+#define GL_SILENCE_DEPRECATION
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurface.h>
+#import <OpenGL/CGLIOSurface.h>
+#import <OpenGL/OpenGL.h>
+#import <OpenGL/gl3.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+
+#define RB_GL_SLOTS 8
 
 void retrobox_macos_set_dock_icon(const uint8_t *rgba_premul, uint32_t width, uint32_t height) {
     if (!rgba_premul || width == 0 || height == 0) {
@@ -57,4 +66,183 @@ void retrobox_macos_minimize_key_window(void) {
     } else {
         dispatch_async(dispatch_get_main_queue(), minimize);
     }
+}
+
+typedef struct {
+    bool initialized;
+    CGLContextObj ownerCtx;
+    GLuint rectTex;
+    GLuint readFbo;
+    GLuint drawFbo;
+    GLuint tex2d[RB_GL_SLOTS];
+    uint32_t texW[RB_GL_SLOTS];
+    uint32_t texH[RB_GL_SLOTS];
+} RbGlIosurfaceState;
+
+static RbGlIosurfaceState g_gl_state = {0};
+
+bool rb_gl_iosurface_init(void) {
+    CGLContextObj cgl = CGLGetCurrentContext();
+    if (!cgl) {
+        return false;
+    }
+    if (g_gl_state.initialized && g_gl_state.ownerCtx == cgl) {
+        return true;
+    }
+    if (g_gl_state.initialized && g_gl_state.ownerCtx != cgl) {
+        memset(&g_gl_state, 0, sizeof(g_gl_state));
+    }
+
+    GLint prevActive = 0;
+    GLint prev2d = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev2d);
+
+    glGenTextures(1, &g_gl_state.rectTex);
+    glGenTextures(RB_GL_SLOTS, g_gl_state.tex2d);
+    glGenFramebuffers(1, &g_gl_state.readFbo);
+    glGenFramebuffers(1, &g_gl_state.drawFbo);
+
+    bool ok = g_gl_state.rectTex != 0 && g_gl_state.readFbo != 0 && g_gl_state.drawFbo != 0;
+    for (int i = 0; i < RB_GL_SLOTS; ++i) {
+        if (g_gl_state.tex2d[i] == 0) {
+            ok = false;
+            break;
+        }
+        glBindTexture(GL_TEXTURE_2D, g_gl_state.tex2d[i]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    }
+
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev2d);
+    glActiveTexture((GLenum)prevActive);
+
+    if (!ok) {
+        return false;
+    }
+    g_gl_state.ownerCtx = cgl;
+    g_gl_state.initialized = true;
+    return true;
+}
+
+uint32_t rb_gl_iosurface_tex_id(uint32_t slot) {
+    if (!g_gl_state.initialized || slot >= RB_GL_SLOTS) {
+        return 0;
+    }
+    return (uint32_t)g_gl_state.tex2d[slot];
+}
+
+bool rb_gl_iosurface_blit(uintptr_t io_surface_ptr, uint32_t width, uint32_t height, uint32_t slot) {
+    if (!g_gl_state.initialized || io_surface_ptr == 0 || width == 0 || height == 0 || slot >= RB_GL_SLOTS) {
+        return false;
+    }
+    CGLContextObj cgl = CGLGetCurrentContext();
+    if (!cgl || cgl != g_gl_state.ownerCtx) {
+        return false;
+    }
+    IOSurfaceRef surf = (IOSurfaceRef)(void *)io_surface_ptr;
+    if (IOSurfaceGetWidth(surf) < width || IOSurfaceGetHeight(surf) < height) {
+        return false;
+    }
+
+    GLint prevReadFbo = 0;
+    GLint prevDrawFbo = 0;
+    GLint prevActive = 0;
+    GLint prev2d = 0;
+    GLint prevRect = 0;
+    GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActive);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev2d);
+    glGetIntegerv(GL_TEXTURE_BINDING_RECTANGLE, &prevRect);
+
+    if (prevScissor) {
+        glDisable(GL_SCISSOR_TEST);
+    }
+
+    glBindTexture(GL_TEXTURE_RECTANGLE, g_gl_state.rectTex);
+    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_RECTANGLE, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    CGLError cglErr = CGLTexImageIOSurface2D(
+        cgl,
+        GL_TEXTURE_RECTANGLE,
+        GL_RGBA8,
+        (GLsizei)width,
+        (GLsizei)height,
+        GL_BGRA,
+        GL_UNSIGNED_INT_8_8_8_8_REV,
+        surf,
+        0
+    );
+
+    bool ok = (cglErr == kCGLNoError);
+    if (ok) {
+        glBindTexture(GL_TEXTURE_2D, g_gl_state.tex2d[slot]);
+        if (g_gl_state.texW[slot] != width || g_gl_state.texH[slot] != height) {
+            glTexImage2D(
+                GL_TEXTURE_2D,
+                0,
+                GL_RGBA8,
+                (GLsizei)width,
+                (GLsizei)height,
+                0,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                NULL
+            );
+            g_gl_state.texW[slot] = width;
+            g_gl_state.texH[slot] = height;
+        }
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, g_gl_state.readFbo);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, g_gl_state.rectTex, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_gl_state.drawFbo);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_gl_state.tex2d[slot], 0);
+
+        if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
+            glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+            glBlitFramebuffer(
+                0, 0, (GLint)width, (GLint)height,
+                0, 0, (GLint)width, (GLint)height,
+                GL_COLOR_BUFFER_BIT,
+                GL_NEAREST
+            );
+        } else {
+            ok = false;
+        }
+    }
+
+    glBindTexture(GL_TEXTURE_RECTANGLE, (GLuint)prevRect);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev2d);
+    glActiveTexture((GLenum)prevActive);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prevReadFbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevDrawFbo);
+    if (prevScissor) {
+        glEnable(GL_SCISSOR_TEST);
+    }
+    return ok;
+}
+
+void rb_gl_iosurface_teardown(void) {
+    if (!g_gl_state.initialized) {
+        return;
+    }
+    CGLContextObj cgl = CGLGetCurrentContext();
+    if (cgl && cgl == g_gl_state.ownerCtx) {
+        if (g_gl_state.rectTex) glDeleteTextures(1, &g_gl_state.rectTex);
+        glDeleteTextures(RB_GL_SLOTS, g_gl_state.tex2d);
+        if (g_gl_state.readFbo) glDeleteFramebuffers(1, &g_gl_state.readFbo);
+        if (g_gl_state.drawFbo) glDeleteFramebuffers(1, &g_gl_state.drawFbo);
+    }
+    memset(&g_gl_state, 0, sizeof(g_gl_state));
 }

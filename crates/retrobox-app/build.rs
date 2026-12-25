@@ -82,4 +82,6 @@ fn compile_macos_shell() {
     println!("cargo:rustc-link-lib=static=retrobox_macos_shell");
     println!("cargo:rustc-link-lib=framework=AppKit");
     println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=OpenGL");
+    println!("cargo:rustc-link-lib=framework=IOSurface");
 }

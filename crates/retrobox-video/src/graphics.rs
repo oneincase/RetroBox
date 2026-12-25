@@ -131,6 +131,7 @@ pub struct EnhanceJob {
     pub params: [u32; 8], // [src_w, src_h, dst_w, dst_h, effect, strength, linear, crop]
     pub enhance: crate::enhance::EnhanceOptions,
     pub bypass_enhance: bool,
+    pub zero_copy_present: bool,
     pub generation: u64,
 }
 
@@ -279,8 +280,8 @@ struct RetroMaskCache {
 
 /// 启动含超分/插帧编排的增强工作线程（UI 线程只做 try_send/try_recv）。
 pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::sync::mpsc::Receiver<EnhanceOutput>) {
-    let (tx, jobs) = std::sync::mpsc::sync_channel::<EnhanceJob>(1);
-    let (out_tx, rx) = std::sync::mpsc::sync_channel::<EnhanceOutput>(1);
+    let (tx, jobs) = std::sync::mpsc::sync_channel::<EnhanceJob>(2);
+    let (out_tx, rx) = std::sync::mpsc::sync_channel::<EnhanceOutput>(2);
     std::thread::Builder::new()
         .name("retrobox-enhance".to_owned())
         .spawn(move || {
@@ -309,6 +310,8 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                                     rgba: Arc::new(pixels),
                                     width: dw,
                                     height: dh,
+                                    native_handle: None,
+                                    native_lease: None,
                                 };
                                 let mut telemetry = crate::enhance::EnhancementTelemetry::default();
                                 telemetry.used_gpu = out.gpu;
@@ -329,11 +332,25 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                 let mut meta = job.meta.clone();
                 meta.crop_px = 0;
                 let payload = crate::enhance::FramePayload::from_rgba(cropped, vw, vh);
-                let mut result =
-                    pipeline.process_frame(&payload, &meta, [dw, dh], job.enhance, false);
-                if effect > 0 && effect <= 3 {
+                let retro = crate::enhance::RetroFilterSpec {
+                    effect: if effect <= 3 { effect } else { 0 },
+                    strength,
+                    vis_width: vw,
+                    vis_height: vh,
+                };
+                let mut result = pipeline.process_frame_with_options(
+                    &payload,
+                    &meta,
+                    [dw, dh],
+                    job.enhance,
+                    false,
+                    retro,
+                    job.zero_copy_present,
+                );
+                if effect > 0 && effect <= 3 && !result.telemetry.retro_applied_on_gpu {
                     let can_reuse_cache = result.telemetry.bypassed_duplicate
                         && result.frames.len() == 1
+                        && !result.frames[0].rgba.is_empty()
                         && mask_cache.as_ref().is_some_and(|c| {
                             Arc::ptr_eq(&c.src_rgba, &result.frames[0].rgba)
                                 && c.vw == vw
@@ -350,6 +367,9 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                     } else {
                         let single_frame = result.frames.len() == 1;
                         for frame in &mut result.frames {
+                            if frame.rgba.is_empty() {
+                                continue;
+                            }
                             let src_ref = Arc::clone(&frame.rgba);
                             let mut buf = (*frame.rgba).clone();
                             apply_retro_mask_in_place(
@@ -377,7 +397,7 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                             }
                         }
                     }
-                } else {
+                } else if effect == 0 || result.telemetry.retro_applied_on_gpu {
                     mask_cache = None;
                 }
                 let gpu = result.telemetry.used_gpu;
@@ -592,6 +612,7 @@ mod tests {
             params: [16, 16, 32, 32, 2, 65, 0, 0],
             enhance,
             bypass_enhance: false,
+            zero_copy_present: false,
             generation: 1,
         };
         tx.send(job1).unwrap();
@@ -609,6 +630,7 @@ mod tests {
             params: [16, 16, 32, 32, 2, 65, 0, 0],
             enhance,
             bypass_enhance: false,
+            zero_copy_present: false,
             generation: 2,
         };
         tx.send(job2).unwrap();

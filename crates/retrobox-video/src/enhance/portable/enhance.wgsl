@@ -1,8 +1,11 @@
 // 通用画质增强 WGSL Compute 着色器：
-// mode = 0: 双线性 + RCAS 锐化
-// mode = 1: 2D 像素边缘感知超分 (PixelArt)
-// mode = 2: 边缘自适应空间超分 (EASU-style 12-tap + RCAS 抗振铃锐化)
-// mode = 3: 双向块匹配光流插帧 (MCFI，带双屏 split_y 防越界)
+// - main_sr:
+//     mode = 0: 双线性缩放 + RCAS + GPU 复古掩膜 (SuperRes Off 基线)
+//     mode = 1: 2D 像素边缘感知超分 (PixelArt) + 锐化 + GPU 复古掩膜
+//     mode = 2: 边缘自适应空间超分 (EASU-style 12-tap + RCAS) + GPU 复古掩膜
+//     mode = 4: 高画质 16-tap 空间超分 / 降采样抗混叠 + 强 RCAS + GPU 复古掩膜
+// - main_flow_coarse / main_flow_smooth / main_warp_present:
+//     分级降采样块匹配光流 + 3×3 一致性平滑 + 双线性遮挡感知 Warp + GPU 复古掩膜
 
 struct EnhanceParams {
     src: vec2<u32>,
@@ -11,12 +14,20 @@ struct EnhanceParams {
     sharpness: u32,
     alpha_q16: u32,
     split_y_px: u32,
+    retro_effect: u32,
+    retro_strength: u32,
+    retro_vis: vec2<u32>,
+    flow_dims: vec2<u32>,
+    pad0: u32,
+    pad1: u32,
 }
 
 @group(0) @binding(0) var<storage, read> src_curr: array<u32>;
 @group(0) @binding(1) var<storage, read> src_prev: array<u32>;
 @group(0) @binding(2) var<storage, read_write> dst_pixels: array<u32>;
 @group(0) @binding(3) var<uniform> p: EnhanceParams;
+@group(0) @binding(4) var<storage, read_write> flow_buf0: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> flow_buf1: array<vec4<f32>>;
 
 fn fetch_curr(pos: vec2<i32>) -> vec3<f32> {
     let q = vec2<u32>(clamp(pos, vec2<i32>(0), vec2<i32>(p.src) - 1));
@@ -39,6 +50,26 @@ fn fetch_curr_clamped(pos: vec2<i32>, min_y: i32, max_y: i32) -> vec3<f32> {
     return unpack4x8unorm(src_curr[q.y * p.src.x + q.x]).rgb;
 }
 
+fn sample_prev_bilinear(xy: vec2<f32>, min_y: i32, max_y: i32) -> vec3<f32> {
+    let base = vec2<i32>(floor(xy));
+    let f = fract(xy);
+    let c00 = fetch_prev_clamped(base, min_y, max_y);
+    let c10 = fetch_prev_clamped(base + vec2<i32>(1, 0), min_y, max_y);
+    let c01 = fetch_prev_clamped(base + vec2<i32>(0, 1), min_y, max_y);
+    let c11 = fetch_prev_clamped(base + vec2<i32>(1, 1), min_y, max_y);
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+fn sample_curr_bilinear(xy: vec2<f32>, min_y: i32, max_y: i32) -> vec3<f32> {
+    let base = vec2<i32>(floor(xy));
+    let f = fract(xy);
+    let c00 = fetch_curr_clamped(base, min_y, max_y);
+    let c10 = fetch_curr_clamped(base + vec2<i32>(1, 0), min_y, max_y);
+    let c01 = fetch_curr_clamped(base + vec2<i32>(0, 1), min_y, max_y);
+    let c11 = fetch_curr_clamped(base + vec2<i32>(1, 1), min_y, max_y);
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.299, 0.587, 0.114));
 }
@@ -46,6 +77,35 @@ fn luma(c: vec3<f32>) -> f32 {
 fn color_dist(a: vec3<f32>, b: vec3<f32>) -> f32 {
     let d = abs(a - b);
     return max(d.r, max(d.g, d.b));
+}
+
+fn apply_retro_mask_wgsl(rgb: vec3<f32>, gid: vec2<u32>, dst: vec2<u32>) -> vec3<f32> {
+    if p.retro_effect == 0u || p.retro_strength == 0u || p.retro_vis.x == 0u || p.retro_vis.y == 0u || dst.x == 0u || dst.y == 0u {
+        return rgb;
+    }
+    let scale = vec2<f32>(dst) / vec2<f32>(p.retro_vis);
+    let amount = f32(min(p.retro_strength, 100u)) * 0.01 * smoothstep(1.0, 2.0, scale.y);
+    if amount <= 0.0001 {
+        return rgb;
+    }
+    let uv = (vec2<f32>(gid) + 0.5) / vec2<f32>(dst);
+    let xy = uv * vec2<f32>(p.retro_vis);
+    if p.retro_effect == 1u {
+        let f = 1.0 - amount * smoothstep(0.48, 1.0, fract(xy.y));
+        return rgb * f;
+    } else if p.retro_effect == 2u {
+        let beam = 0.5 + 0.5 * cos(6.2831853 * xy.y);
+        let duv = uv - 0.5;
+        let corner = dot(duv, duv);
+        let mask = 0.5 + 0.5 * cos(2.094395 * (vec3<f32>(f32(gid.x)) - vec3<f32>(0.0, 1.0, 2.0)));
+        return rgb * (1.0 - amount * (0.55 * beam + 0.45 * corner)) * (1.0 - 0.20 * amount * (1.0 - mask));
+    } else if p.retro_effect == 3u {
+        let edge = abs(fract(xy) * 2.0 - 1.0);
+        let gate = smoothstep(1.5, 3.0, min(scale.x, scale.y));
+        let f = 1.0 - amount * smoothstep(0.55, 1.0, max(edge.x, edge.y)) * gate;
+        return rgb * f;
+    }
+    return rgb;
 }
 
 fn sample_bilinear(xy: vec2<f32>) -> vec3<f32> {
@@ -86,7 +146,6 @@ fn pixel_art_sample(xy: vec2<f32>) -> vec3<f32> {
     let w = fetch_curr(ip + vec2<i32>(-1, 0));
     let e = fetch_curr(ip + vec2<i32>(1, 0));
 
-    // Scale2x/EPX 规则 + RGB 色距判定：仅对真正 45° 台阶角部做抗锯齿，保护 1px 细笔画、棋盘格与同亮度异色边界
     var out = c;
     let same_eps = 0.08;
     let diff_eps = 0.12;
@@ -108,11 +167,21 @@ fn pixel_art_sample(xy: vec2<f32>) -> vec3<f32> {
     return out;
 }
 
-fn easu_spatial(xy: vec2<f32>) -> vec3<f32> {
+fn easu_spatial(xy: vec2<f32>, quality_mode: bool) -> vec3<f32> {
+    if p.dst.x < p.src.x || p.dst.y < p.src.y {
+        let footprint = vec2<f32>(p.src) / vec2<f32>(p.dst);
+        var sum = vec3<f32>(0.0);
+        for (var sy: i32 = -1; sy <= 1; sy = sy + 1) {
+            for (var sx: i32 = -1; sx <= 1; sx = sx + 1) {
+                let sp = vec2<i32>(floor(xy + vec2<f32>(f32(sx), f32(sy)) * (footprint * 0.35)));
+                sum += fetch_curr(sp);
+            }
+        }
+        return sum / 9.0;
+    }
+
     let base = vec2<i32>(floor(xy - 0.5));
     let f = fract(xy - 0.5);
-
-    // 4 近邻包围盒用于防振铃钳位
     let c00 = fetch_curr(base);
     let c10 = fetch_curr(base + vec2<i32>(1, 0));
     let c01 = fetch_curr(base + vec2<i32>(0, 1));
@@ -120,25 +189,23 @@ fn easu_spatial(xy: vec2<f32>) -> vec3<f32> {
     let min4 = min(min(c00, c10), min(c01, c11));
     let max4 = max(max(c00, c10), max(c01, c11));
 
-    // 估算局部方向梯度，沿边缘拉长采样核
     let gx = (luma(c10) - luma(c00)) + (luma(c11) - luma(c01));
     let gy = (luma(c01) - luma(c00)) + (luma(c11) - luma(c10));
     let glen = sqrt(gx * gx + gy * gy) + 1e-4;
     let dir = vec2<f32>(-gy / glen, gx / glen);
     let edge_strength = clamp(glen * 1.8, 0.0, 1.0);
+    let stretch = 1.0 + edge_strength * select(0.65, 0.85, quality_mode);
 
-    // 12-tap 十字+对角加权核
     var acc = vec3<f32>(0.0);
     var wsum = 0.0;
     for (var oy: i32 = -1; oy <= 2; oy = oy + 1) {
         for (var ox: i32 = -1; ox <= 2; ox = ox + 1) {
-            if (ox == -1 || ox == 2) && (oy == -1 || oy == 2) {
+            if !quality_mode && (ox == -1 || ox == 2) && (oy == -1 || oy == 2) {
                 continue;
             }
             let dp = vec2<f32>(f32(ox) - f.x, f32(oy) - f.y);
             let proj = dot(dp, dir);
             let perp = dot(dp, vec2<f32>(-dir.y, dir.x));
-            let stretch = 1.0 + edge_strength * 0.65;
             let d2 = (proj / stretch) * (proj / stretch) + (perp * stretch) * (perp * stretch);
             let w = max(0.0, 1.0 - d2 * 0.42);
             let wt = w * w;
@@ -150,64 +217,8 @@ fn easu_spatial(xy: vec2<f32>) -> vec3<f32> {
     return clamp(filtered, min4, max4);
 }
 
-fn mcfi_interpolate(id: vec2<i32>) -> vec3<f32> {
-    let alpha = f32(p.alpha_q16) / 65536.0;
-    let min_y = select(0, i32(p.split_y_px), p.split_y_px > 0u && u32(id.y) >= p.split_y_px);
-    let max_y = select(i32(p.src.y) - 1, i32(p.split_y_px) - 1, p.split_y_px > 0u && u32(id.y) < p.split_y_px);
-
-    let step = select(1, 2, p.src.x > 640u);
-    var best_v = vec2<i32>(0, 0);
-    var best_sad = 1e9;
-    var zero_sad = 0.0;
-
-    for (var sy: i32 = -1; sy <= 1; sy = sy + 1) {
-        for (var sx: i32 = -1; sx <= 1; sx = sx + 1) {
-            let a = fetch_prev_clamped(id + vec2<i32>(sx, sy), min_y, max_y);
-            let b = fetch_curr_clamped(id + vec2<i32>(sx, sy), min_y, max_y);
-            zero_sad += abs(luma(a) - luma(b));
-        }
-    }
-    best_sad = zero_sad;
-
-    if zero_sad > 0.04 {
-        for (var vy: i32 = -4; vy <= 4; vy = vy + 1) {
-            for (var vx: i32 = -4; vx <= 4; vx = vx + 1) {
-                if vx == 0 && vy == 0 {
-                    continue;
-                }
-                let dv = vec2<i32>(vx * step, vy * step);
-                var sad = 0.008 * f32(abs(vx) + abs(vy));
-                for (var sy: i32 = -1; sy <= 1; sy = sy + 1) {
-                    for (var sx: i32 = -1; sx <= 1; sx = sx + 1) {
-                        let p0 = id + vec2<i32>(sx, sy) - vec2<i32>(round(vec2<f32>(dv) * alpha));
-                        let p1 = id + vec2<i32>(sx, sy) + vec2<i32>(round(vec2<f32>(dv) * (1.0 - alpha)));
-                        let a = fetch_prev_clamped(p0, min_y, max_y);
-                        let b = fetch_curr_clamped(p1, min_y, max_y);
-                        sad += abs(luma(a) - luma(b));
-                    }
-                }
-                if sad < best_sad {
-                    best_sad = sad;
-                    best_v = dv;
-                }
-            }
-        }
-    }
-
-    let p_prev = vec2<f32>(id) - vec2<f32>(best_v) * alpha;
-    let p_curr = vec2<f32>(id) + vec2<f32>(best_v) * (1.0 - alpha);
-    let c_prev = fetch_prev_clamped(vec2<i32>(round(p_prev)), min_y, max_y);
-    let c_curr = fetch_curr_clamped(vec2<i32>(round(p_curr)), min_y, max_y);
-    let warped = mix(c_prev, c_curr, alpha);
-
-    // 残差过大时抑制伪影，退回静态位置稳健混合
-    let conf = 1.0 - smoothstep(0.35, 1.45, best_sad / 9.0);
-    let fallback = mix(fetch_prev_clamped(id, min_y, max_y), fetch_curr_clamped(id, min_y, max_y), alpha);
-    return mix(fallback, warped, conf);
-}
-
 @compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+fn main_sr(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= p.dst) {
         return;
     }
@@ -219,12 +230,148 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if p.mode == 1u {
         c = apply_rcas(pixel_art_sample(xy), xy, sharp * 0.5);
     } else if p.mode == 2u {
-        c = apply_rcas(easu_spatial(xy), xy, sharp);
-    } else if p.mode == 3u {
-        c = mcfi_interpolate(vec2<i32>(id.xy));
+        c = apply_rcas(easu_spatial(xy, false), xy, sharp);
+    } else if p.mode == 4u {
+        c = apply_rcas(easu_spatial(xy, true), xy, sharp * 1.2);
     } else {
         c = apply_rcas(sample_bilinear(xy), xy, sharp);
     }
 
+    c = apply_retro_mask_wgsl(c, id.xy, p.dst);
     dst_pixels[id.y * p.dst.x + id.x] = pack4x8unorm(vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
+}
+
+fn sample_luma_prev(pos_full: vec2<i32>, min_y: i32, max_y: i32) -> f32 {
+    return luma(fetch_prev_clamped(pos_full, min_y, max_y));
+}
+
+fn sample_luma_curr(pos_full: vec2<i32>, min_y: i32, max_y: i32) -> f32 {
+    return luma(fetch_curr_clamped(pos_full, min_y, max_y));
+}
+
+@compute @workgroup_size(8, 8)
+fn main_flow_coarse(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= p.flow_dims) {
+        return;
+    }
+    let scale = vec2<f32>(p.src) / vec2<f32>(p.flow_dims);
+    let center = vec2<i32>(floor((vec2<f32>(id.xy) + 0.5) * scale));
+    let min_y = select(0, i32(p.split_y_px), p.split_y_px > 0u && u32(center.y) >= p.split_y_px);
+    let max_y = select(i32(p.src.y) - 1, i32(p.split_y_px) - 1, p.split_y_px > 0u && u32(center.y) < p.split_y_px);
+    let stride = max(vec2<i32>(1, 1), vec2<i32>(round(scale)));
+
+    var zero_sad = 0.0;
+    for (var sy: i32 = -1; sy <= 1; sy = sy + 1) {
+        for (var sx: i32 = -1; sx <= 1; sx = sx + 1) {
+            let off = vec2<i32>(sx, sy) * stride;
+            zero_sad += abs(sample_luma_prev(center + off, min_y, max_y) - sample_luma_curr(center + off, min_y, max_y));
+        }
+    }
+
+    var best_v = vec2<i32>(0, 0);
+    var best_sad = zero_sad;
+    if zero_sad > 0.025 {
+        for (var vy: i32 = -5; vy <= 5; vy = vy + 1) {
+            for (var vx: i32 = -5; vx <= 5; vx = vx + 1) {
+                if vx == 0 && vy == 0 {
+                    continue;
+                }
+                let dv = vec2<i32>(vx, vy) * stride;
+                let half_dv = dv / 2;
+                let rem_dv = dv - half_dv;
+                var sad = 0.004 * f32(abs(vx) + abs(vy));
+                for (var sy: i32 = -1; sy <= 1; sy = sy + 1) {
+                    for (var sx: i32 = -1; sx <= 1; sx = sx + 1) {
+                        let off = vec2<i32>(sx, sy) * stride;
+                        let a = sample_luma_prev(center + off - half_dv, min_y, max_y);
+                        let b = sample_luma_curr(center + off + rem_dv, min_y, max_y);
+                        sad += abs(a - b);
+                    }
+                }
+                if sad < best_sad {
+                    best_sad = sad;
+                    best_v = dv;
+                }
+            }
+        }
+    }
+    flow_buf0[id.y * p.flow_dims.x + id.x] = vec4<f32>(f32(best_v.x), f32(best_v.y), best_sad / 9.0, zero_sad);
+}
+
+@compute @workgroup_size(8, 8)
+fn main_flow_smooth(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= p.flow_dims) {
+        return;
+    }
+    let scale_y = f32(p.src.y) / f32(p.flow_dims.y);
+    let split_flow_y = select(0, i32(round(f32(p.split_y_px) / scale_y)), p.split_y_px > 0u);
+    let min_y = select(0, split_flow_y, split_flow_y > 0 && i32(id.y) >= split_flow_y);
+    let max_y = select(i32(p.flow_dims.y) - 1, split_flow_y - 1, split_flow_y > 0 && i32(id.y) < split_flow_y);
+
+    let center = flow_buf0[id.y * p.flow_dims.x + id.x];
+    var sum_v = vec2<f32>(0.0);
+    var sum_sad = 0.0;
+    var w_sum = 0.0;
+    for (var oy: i32 = -1; oy <= 1; oy = oy + 1) {
+        for (var ox: i32 = -1; ox <= 1; ox = ox + 1) {
+            let nx = clamp(i32(id.x) + ox, 0, i32(p.flow_dims.x) - 1);
+            let ny = clamp(i32(id.y) + oy, min_y, max_y);
+            let nb = flow_buf0[u32(ny) * p.flow_dims.x + u32(nx)];
+            let w = select(1.0, 2.0, ox == 0 && oy == 0) / (1.0 + nb.z * 12.0);
+            sum_v += nb.xy * w;
+            sum_sad += nb.z * w;
+            w_sum += w;
+        }
+    }
+    flow_buf1[id.y * p.flow_dims.x + id.x] = vec4<f32>(sum_v / max(w_sum, 1e-4), sum_sad / max(w_sum, 1e-4), center.w);
+}
+
+fn sample_flow_bilinear(uv: vec2<f32>) -> vec4<f32> {
+    let fxy = uv * vec2<f32>(p.flow_dims) - 0.5;
+    let base = vec2<i32>(floor(fxy));
+    let f = fract(fxy);
+    let mx = i32(p.flow_dims.x) - 1;
+    let my = i32(p.flow_dims.y) - 1;
+    let p00 = clamp(base, vec2<i32>(0), vec2<i32>(mx, my));
+    let p10 = clamp(base + vec2<i32>(1, 0), vec2<i32>(0), vec2<i32>(mx, my));
+    let p01 = clamp(base + vec2<i32>(0, 1), vec2<i32>(0), vec2<i32>(mx, my));
+    let p11 = clamp(base + vec2<i32>(1, 1), vec2<i32>(0), vec2<i32>(mx, my));
+    let v00 = flow_buf1[u32(p00.y) * p.flow_dims.x + u32(p00.x)];
+    let v10 = flow_buf1[u32(p10.y) * p.flow_dims.x + u32(p10.x)];
+    let v01 = flow_buf1[u32(p01.y) * p.flow_dims.x + u32(p01.x)];
+    let v11 = flow_buf1[u32(p11.y) * p.flow_dims.x + u32(p11.x)];
+    return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+}
+
+@compute @workgroup_size(8, 8)
+fn main_warp_present(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(id.xy >= p.dst) {
+        return;
+    }
+    let alpha = f32(p.alpha_q16) / 65536.0;
+    let pos = vec2<i32>(id.xy);
+    let min_y = select(0, i32(p.split_y_px), p.split_y_px > 0u && id.y >= p.split_y_px);
+    let max_y = select(i32(p.src.y) - 1, i32(p.split_y_px) - 1, p.split_y_px > 0u && id.y < p.split_y_px);
+
+    if alpha >= 0.999 {
+        var c = fetch_curr_clamped(pos, min_y, max_y);
+        c = apply_retro_mask_wgsl(c, id.xy, p.dst);
+        dst_pixels[id.y * p.dst.x + id.x] = pack4x8unorm(vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
+        return;
+    }
+
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(p.dst);
+    let mv = sample_flow_bilinear(uv);
+    let p_prev = vec2<f32>(id.xy) - mv.xy * alpha;
+    let p_curr = vec2<f32>(id.xy) + mv.xy * (1.0 - alpha);
+    let c_prev = sample_prev_bilinear(p_prev, min_y, max_y);
+    let c_curr = sample_curr_bilinear(p_curr, min_y, max_y);
+    let warped = mix(c_prev, c_curr, alpha);
+
+    let occ = abs(luma(c_prev) - luma(c_curr));
+    let conf = (1.0 - smoothstep(0.14, 0.45, mv.z)) * (1.0 - smoothstep(0.22, 0.65, occ));
+    let fallback = mix(fetch_prev_clamped(pos, min_y, max_y), fetch_curr_clamped(pos, min_y, max_y), alpha);
+    var out_rgb = mix(fallback, warped, conf);
+    out_rgb = apply_retro_mask_wgsl(out_rgb, id.xy, p.dst);
+    dst_pixels[id.y * p.dst.x + id.x] = pack4x8unorm(vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
 }

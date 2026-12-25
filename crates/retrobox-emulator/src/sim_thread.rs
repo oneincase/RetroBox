@@ -128,10 +128,10 @@ impl SimThread {
         self.paused.store(paused, Ordering::Release);
     }
 
-    /// UI tick 调用：非阻塞地取「当时最新」的一帧（较旧的帧被丢弃）。
+    /// UI tick 调用：按 FIFO 顺序非阻塞地取最早未消费的一帧（供 `while let` 逐帧排空、保序音画）。
     pub fn try_frame(&self) -> Option<SimFrame> {
         let mut q = self.frames.lock().ok()?;
-        q.pop_back()
+        q.pop_front()
     }
 
     /// 模拟线程累计产出的帧数（诊断用）。
@@ -405,5 +405,31 @@ mod tests {
         );
         // Fast-forward speed ignores audio-clock offset and runs strictly accelerated.
         assert_eq!(compute_paced_frame_duration(base, 2, 1_000_000), base / 2);
+    }
+
+    #[test]
+    fn try_frame_drains_in_strict_fifo_order() {
+        let (cmd_tx, _cmd_rx) = mpsc::channel::<SimCmd>();
+        let frames = Arc::new(Mutex::new(VecDeque::new()));
+        {
+            let mut q = frames.lock().unwrap();
+            push_bounded(&mut q, frame(1), 3);
+            push_bounded(&mut q, frame(2), 3);
+            push_bounded(&mut q, frame(3), 3);
+        }
+        let sim = SimThread {
+            cmd_tx,
+            frames,
+            produced: Arc::new(AtomicU64::new(3)),
+            ticks: Arc::new(AtomicU64::new(3)),
+            paused: Arc::new(AtomicBool::new(false)),
+            pacing_offset_ns: Arc::new(AtomicI64::new(0)),
+            done_rx: Mutex::new(None),
+            join: Mutex::new(None),
+        };
+        assert_eq!(sim.try_frame().unwrap().frame_seq, 1);
+        assert_eq!(sim.try_frame().unwrap().frame_seq, 2);
+        assert_eq!(sim.try_frame().unwrap().frame_seq, 3);
+        assert!(sim.try_frame().is_none());
     }
 }

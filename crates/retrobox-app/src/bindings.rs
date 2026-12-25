@@ -3137,6 +3137,7 @@ fn start_main_loop(
     io: ui_io::UiIo,
     display: Rc<RefCell<graphics::Display>>,
     pairing_deadline: Arc<Mutex<Option<std::time::Instant>>>,
+    vsync_active: Arc<AtomicBool>,
 ) -> Rc<slint::Timer> {
     let timer = Rc::new(slint::Timer::default());
     let timer_weak = Rc::downgrade(&timer);
@@ -3341,16 +3342,20 @@ fn start_main_loop(
                 }
             }
             display.borrow_mut().update(&ui, &mut runtime.borrow_mut());
-            let desired_interval_ms = if ui.get_current_page() == "playing"
+            let playing_unpaused = ui.get_current_page() == "playing"
                 && !ui.get_pause_open()
                 && !ui.get_app_exit_confirm_open()
-                && !ui.get_busy()
-                && display.borrow().wants_high_refresh_tick()
-            {
-                8
+                && !ui.get_busy();
+            let (desired_interval_ms, continuous_vsync) = if playing_unpaused {
+                let disp = display.borrow();
+                (disp.desired_tick_interval_ms(), disp.wants_continuous_vsync())
             } else {
-                16
+                (16, false)
             };
+            vsync_active.store(continuous_vsync, Ordering::Release);
+            if continuous_vsync {
+                ui.window().request_redraw();
+            }
             if desired_interval_ms != current_interval_ms {
                 current_interval_ms = desired_interval_ms;
                 if let Some(t) = timer_weak.upgrade() {
@@ -3477,13 +3482,32 @@ fn start_main_loop(
                         "-- ms · --%".to_owned()
                     };
                     let (interp_val, interp_meta) = if info.fg_active {
-                        let shown_interp = out_fps.max(fps);
+                        let shown_interp = out_fps;
+                        let fg_tag = if info.fg_badge.is_empty() {
+                            if en { "FG" } else { "插帧" }
+                        } else {
+                            info.fg_badge.as_str()
+                        };
                         (
                             format!("{shown_interp:.1}"),
-                            if en {
-                                format!("{}× FG · {:.0}Hz", info.interp_factor, info.display_max_hz)
+                            format!(
+                                "{}× {} · {:.0}Hz",
+                                info.interp_factor, fg_tag, info.display_max_hz
+                            ),
+                        )
+                    } else if info.fg_throttled {
+                        (
+                            if en { "Throttled" } else { "高负载降档" }.to_owned(),
+                            if out_fps >= 1.0 {
+                                if en {
+                                    format!("{out_fps:.1} FPS · Budget")
+                                } else {
+                                    format!("{out_fps:.1} FPS · 预算保护")
+                                }
+                            } else if en {
+                                "Budget cap".to_owned()
                             } else {
-                                format!("{}× 插帧 · {:.0}Hz", info.interp_factor, info.display_max_hz)
+                                "预算保护降档".to_owned()
                             },
                         )
                     } else {
@@ -3539,7 +3563,7 @@ fn start_main_loop(
                     let sample = PerfSample {
                         ratio: (fps / scale_ceil).clamp(0.0, 1.0) as f32,
                         interp_ratio: if info.fg_active {
-                            (out_fps.max(fps) / scale_ceil).clamp(0.0, 1.0) as f32
+                            (out_fps / scale_ceil).clamp(0.0, 1.0) as f32
                         } else {
                             0.0
                         },
@@ -3575,7 +3599,7 @@ fn start_main_loop(
                         "0 FPS · -- ms".to_owned()
                     };
                     if info.fg_active {
-                        text.push_str(&format!(" · FG {:.1}", out_fps.max(fps)));
+                        text.push_str(&format!(" · FG {:.1}", out_fps));
                     }
                     if text != perf_shown {
                         perf_shown = text.clone();
@@ -3791,6 +3815,31 @@ pub(crate) fn run(
         &session,
         &pending_launch,
     );
+    let vsync_active = Arc::new(AtomicBool::new(false));
+    let notifier_ui = ui.as_weak();
+    let notifier_vsync = Arc::clone(&vsync_active);
+    let _ = ui.window().set_rendering_notifier(move |state, api| match state {
+        slint::RenderingState::RenderingSetup => {
+            if matches!(api, slint::GraphicsAPI::NativeOpenGL { .. }) {
+                crate::macos_shell::on_gl_rendering_setup();
+            }
+        }
+        slint::RenderingState::BeforeRendering => {
+            crate::macos_shell::flush_pending_iosurface_blit();
+        }
+        slint::RenderingState::AfterRendering => {
+            if notifier_vsync.load(Ordering::Acquire) {
+                if let Some(ui) = notifier_ui.upgrade() {
+                    ui.window().request_redraw();
+                }
+            }
+        }
+        slint::RenderingState::RenderingTeardown => {
+            crate::macos_shell::on_gl_rendering_teardown();
+        }
+        _ => {}
+    });
+
     let _timer = start_main_loop(
         &ui,
         runtime,
@@ -3800,6 +3849,7 @@ pub(crate) fn run(
         io,
         display,
         pairing_deadline,
+        vsync_active,
     );
 
     slint::Timer::single_shot(Duration::from_millis(80), crate::macos_shell::apply_dock_icon);
