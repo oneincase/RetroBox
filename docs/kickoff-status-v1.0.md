@@ -1,5 +1,23 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 街机 CHD 误分类修复、重扫/启动自检去重与 Wii U 压缩缓存管理（2026-12-26）
+
+### 根因与修复
+- **排除街机硬盘/附属 `.chd` 误收进 PS1（[`disc.rs`](../crates/retrobox-domain/src/platform/disc.rs) / [`profiles.rs`](../crates/retrobox-domain/src/platform/profiles.rs) / [`validators.rs`](../crates/retrobox-domain/src/platform/validators.rs)）**：
+  - 此前 `.chd` 统一兜底归 `ps1`，导致 MAME/FBNeo 街机硬盘 CHD（如 `街机/primrag2/primrag2.chd`，实测 CHD v5 `unitbytes=512`、元数据标签 `GDDD`）与 CPS3/街机附属光盘 CHD（同目录/父目录存在同名 `.7z`/`.zip`）被误收录进 PS1；
+  - 新增 `parse_chd_header` / `chd_head_is_non_optical` / `sniff_chd_is_non_optical`（识别 `GDDD` / `GDID` / `AVAV` / `AVLD` / `PCMC` 及 v5 `unitbytes <= 1024`）与 `is_arcade_companion_chd`，使上述街机 CHD 不再被 `profile_for_path`、`valid_psx_rom`、`valid_disc_rom` 或 `valid_lazy_rom_path` 收入家用机光盘平台，同时保留全部家用机光盘 CHD 兼容。
+- **重扫与后台启动自检自动清理失效重复项（[`catalog.rs`](../crates/retrobox-library/src/catalog.rs) / [`library.rs`](../crates/retrobox-app/src/bindings/library.rs) / [`mod.rs`](../crates/retrobox-app/src/bindings/mod.rs)）**：
+  - 此前扫描文件夹仅新增/更新条目而不清理已删除/移动/重命名的旧路径，导致用户将 Wii U 解包目录（`title.tmd`）删除或重命名 `.zip` 并重新扫描后，库内同时残留失效旧 `title.tmd` 条目与新 `.zip` 条目，界面显示两张同名卡片且只有一张可启动；
+  - 新增 `ReconcilePlan::compute` / `apply_reconcile_plan` 与 `prune_missing_under`：在扫描目录完成及应用启动后台预热时，仅针对当前已挂载存在的 ROM 目录自动清理磁盘已不存在的失效路径（外接盘未挂载时不误删），迁移游玩/收藏记录至同名存活条目，并重新核验磁盘实存文件所属平台（自动剔除历史误收的 `primrag2.chd`）。
+- **Wii U `.zip` 缓存内容指纹去重与 LRU 空间保护（[`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs)）**：
+  - 将 `extract_zip_wiiu` 缓存键由受文件名影响的 `sanitize_cache_stem` 改为基于压缩包长度与头尾采样字节的 `wiiu-<hash>-<len>`，重命名 `.zip` 直接命中缓存免重复解压；
+  - 解压前统计解包总大小并结合 `statvfs` / `GetDiskFreeSpaceExW` 剩余空间与 14 GiB 缓存预算自动按 LRU 淘汰旧缓存及遗留 `.staging-*` 目录，并在空间绝对不足时前置返回清晰的所需/可用 GB 错误。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**302 passed, 0 failed, 45 ignored**（`retrobox-app` 75 passed / 40 ignored，`retrobox-domain` 24 passed，`retrobox-emulator` 84 passed / 1 ignored，`retrobox-library` 39 passed，`retrobox-platform` 8 passed，`retrobox-save` 8 passed，`retrobox-sync` 15 passed / 1 ignored，`retrobox-video` 49 passed / 3 ignored）。
+- `python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 全平台执行器运行效率系统性优化（2026-12-25）
 
 ### 完成清单

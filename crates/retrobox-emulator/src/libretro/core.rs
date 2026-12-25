@@ -85,24 +85,195 @@ pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
     cue_path.ok_or_else(|| "zip 内没有 .cue 光盘描述文件".to_owned())
 }
 
-fn sanitize_cache_stem(path: &Path) -> String {
-    let raw = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("wiiu");
-    let mut out = String::new();
-    for ch in raw.chars().take(48) {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-            out.push(ch);
-        } else {
-            out.push('_');
+fn wiiu_zip_cache_key(path: &Path, len: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    const SAMPLE: usize = 8192;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ len;
+    if let Ok(mut f) = std::fs::File::open(path) {
+        let mut buf = [0u8; SAMPLE];
+        if let Ok(n) = f.read(&mut buf) {
+            for &b in &buf[..n] {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        if len > SAMPLE as u64 && f.seek(SeekFrom::Start(len - SAMPLE as u64)).is_ok() {
+            if let Ok(n) = f.read(&mut buf) {
+                for &b in &buf[..n] {
+                    h ^= u64::from(b);
+                    h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
         }
     }
-    if out.is_empty() {
-        "wiiu".to_owned()
-    } else {
-        out
+    format!("wiiu-{h:016x}-{len}")
+}
+
+fn dir_size_and_mtime(dir: &Path, ready_marker: Option<&str>) -> (u64, std::time::SystemTime) {
+    let mut total = 0u64;
+    let mut newest = std::time::UNIX_EPOCH;
+    if let Some(marker) = ready_marker {
+        if let Ok(m) = std::fs::metadata(dir.join(marker)) {
+            if let Ok(t) = m.modified() {
+                newest = newest.max(t);
+            }
+        }
     }
+    if let Ok(m) = std::fs::metadata(dir) {
+        if let Ok(t) = m.modified() {
+            newest = newest.max(t);
+        }
+    }
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let p = entry.path();
+            if ft.is_dir() {
+                stack.push(p);
+            } else if ft.is_file() {
+                if let Ok(m) = entry.metadata() {
+                    total = total.saturating_add(m.len());
+                    if let Ok(t) = m.modified() {
+                        newest = newest.max(t);
+                    }
+                }
+            }
+        }
+    }
+    (total, newest)
+}
+
+fn available_disk_bytes(path: &Path) -> Option<u64> {
+    let probe = if path.exists() {
+        path
+    } else {
+        path.parent().filter(|p| p.exists())?
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = CString::new(probe.as_os_str().as_bytes()).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c_path.as_ptr(), &mut st) } == 0 {
+            let bavail = u64::from(st.f_bavail);
+            let frsize = st.f_frsize as u64;
+            return bavail.checked_mul(frsize);
+        }
+        None
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let mut wide: Vec<u16> = probe.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let mut free_avail = 0u64;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_avail,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(free_avail)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = probe;
+        None
+    }
+}
+
+fn prepare_wiiu_cache_space(
+    base_dir: &Path,
+    keep_cache: &Path,
+    needed_bytes: u64,
+) -> Result<(), String> {
+    const WIIU_CACHE_BUDGET_BYTES: u64 = 14 * 1024 * 1024 * 1024;
+    const TEMP_HEADROOM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    const DISC_CACHE_SOFT_CAP: u64 = 2 * 1024 * 1024 * 1024;
+
+    if let Ok(entries) = std::fs::read_dir(base_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(".staging-"))
+            {
+                let _ = std::fs::remove_dir_all(p);
+            }
+        }
+    }
+
+    let disc_dir = std::env::temp_dir().join("retrobox-zip-disc");
+    let mut disc_entries: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut disc_total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(&disc_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let (sz, mtime) = dir_size_and_mtime(&p, None);
+                disc_total = disc_total.saturating_add(sz);
+                disc_entries.push((p, sz, mtime));
+            }
+        }
+    }
+    disc_entries.sort_by_key(|(_, _, t)| *t);
+
+    let mut wiiu_entries: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut wiiu_total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(base_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && p != keep_cache {
+                let (sz, mtime) = dir_size_and_mtime(&p, Some(".retrobox-wiiu-ready"));
+                wiiu_total = wiiu_total.saturating_add(sz);
+                wiiu_entries.push((p, sz, mtime));
+            }
+        }
+    }
+    wiiu_entries.sort_by_key(|(_, _, t)| *t);
+
+    let need_with_headroom = needed_bytes.saturating_add(TEMP_HEADROOM_BYTES);
+    for (p, sz, _) in disc_entries {
+        let low_disk = available_disk_bytes(base_dir).is_some_and(|a| a < need_with_headroom);
+        if !low_disk && disc_total <= DISC_CACHE_SOFT_CAP {
+            break;
+        }
+        if std::fs::remove_dir_all(&p).is_ok() {
+            disc_total = disc_total.saturating_sub(sz);
+        }
+    }
+
+    for (p, sz, _) in wiiu_entries {
+        let low_disk = available_disk_bytes(base_dir).is_some_and(|a| a < need_with_headroom);
+        if !low_disk && wiiu_total.saturating_add(needed_bytes) <= WIIU_CACHE_BUDGET_BYTES {
+            break;
+        }
+        if std::fs::remove_dir_all(&p).is_ok() {
+            wiiu_total = wiiu_total.saturating_sub(sz);
+        }
+    }
+
+    if let Some(avail) = available_disk_bytes(base_dir) {
+        if avail < needed_bytes {
+            let gib = (1024.0 * 1024.0 * 1024.0) as f64;
+            return Err(format!(
+                "临时目录可用空间不足（需要 {:.1} GB，当前仅余 {:.1} GB），请清理系统盘空间或手动解压游戏目录后重试",
+                needed_bytes as f64 / gib,
+                avail as f64 / gib
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn safe_relative_zip_path(rel: &str) -> Option<PathBuf> {
@@ -134,31 +305,29 @@ fn format_wiiu_extract_io_error(err: &std::io::Error) -> String {
 /// 将内含 Wii U 游戏（WUP/NUS `title.tmd`+`.app`/`.h3`、Loadiine `code/*.rpx`+`content/`+`meta/`
 /// 或 `.wua`/`.wud`/`.wux`）的 `.zip`（支持 ZIP64 大包）流式解包至可复用缓存目录，返回启动目标路径。
 ///
-/// 仅在后台 worker 进程执行，采用临时 staging 目录 + 完成标记原子切换，避免半包损坏缓存。
+/// 采用内容头尾指纹键（避免仅重命名压缩包触发重复解包）、LRU 预算淘汰与解包前可用空间检查。
 pub(crate) fn extract_zip_wiiu(path: &Path) -> Result<PathBuf, String> {
     use std::collections::{HashMap, HashSet};
     use std::time::UNIX_EPOCH;
 
     const READY_MARKER: &str = ".retrobox-wiiu-ready";
     let meta = std::fs::metadata(path).map_err(|e| format_wiiu_extract_io_error(&e))?;
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
     let base_dir = std::env::temp_dir().join("retrobox-zip-wiiu");
-    let cache = base_dir.join(format!(
-        "{}-{}-{}",
-        sanitize_cache_stem(path),
-        meta.len(),
-        mtime
-    ));
+    let cache_key = wiiu_zip_cache_key(path, meta.len());
+    let cache = base_dir.join(&cache_key);
 
     let read_ready_target = |dir: &Path| -> Option<PathBuf> {
-        let rel = std::fs::read_to_string(dir.join(READY_MARKER)).ok()?;
+        let marker_path = dir.join(READY_MARKER);
+        let rel = std::fs::read_to_string(&marker_path).ok()?;
         let safe = safe_relative_zip_path(rel.trim())?;
         let candidate = dir.join(safe);
-        candidate.is_file().then_some(candidate)
+        if candidate.is_file() {
+            // 刷新完成标记写入时间以维持 LRU 顺序
+            let _ = std::fs::write(&marker_path, rel.as_bytes());
+            Some(candidate)
+        } else {
+            None
+        }
     };
 
     if let Some(target) = read_ready_target(&cache) {
@@ -171,12 +340,13 @@ pub(crate) fn extract_zip_wiiu(path: &Path) -> Result<PathBuf, String> {
 
     struct ZipItem {
         idx: usize,
+        size: u64,
         norm: String,
         lower: String,
     }
 
     let mut items: Vec<ZipItem> = Vec::new();
-    let mut single_image: Option<(usize, String)> = None;
+    let mut single_image: Option<(usize, String, u64)> = None;
     let mut nus_tmd_dirs: HashMap<String, usize> = HashMap::new();
     let mut nus_payload_dirs: HashSet<String> = HashSet::new();
     let mut loadiine_rpx_roots: HashMap<String, Vec<(String, usize)>> = HashMap::new();
@@ -189,6 +359,7 @@ pub(crate) fn extract_zip_wiiu(path: &Path) -> Result<PathBuf, String> {
         if entry.is_dir() {
             continue;
         }
+        let size = entry.size();
         let norm = entry
             .name()
             .replace('\\', "/")
@@ -212,7 +383,7 @@ pub(crate) fn extract_zip_wiiu(path: &Path) -> Result<PathBuf, String> {
                 .any(|ext| file_part.ends_with(ext))
         {
             let orig_name = norm.rsplit('/').next().unwrap_or(&norm).to_owned();
-            single_image = Some((idx, orig_name));
+            single_image = Some((idx, orig_name, size));
         }
         if file_part == "title.tmd" {
             nus_tmd_dirs.entry(parent.to_owned()).or_insert(idx);
@@ -248,17 +419,24 @@ pub(crate) fn extract_zip_wiiu(path: &Path) -> Result<PathBuf, String> {
             loadiine_aux_roots.insert(String::new());
         }
 
-        items.push(ZipItem { idx, norm, lower });
+        items.push(ZipItem {
+            idx,
+            size,
+            norm,
+            lower,
+        });
     }
 
     // 选择解压清单（优先级：单文件 .wua/.wud/.wux -> Loadiine 目录 -> WUP/NUS 目录）
     let mut plan: Vec<(usize, PathBuf)> = Vec::new();
+    let mut needed_bytes: u64 = 0;
     let launch_rel: String;
 
-    if let Some((img_idx, img_name)) = single_image {
+    if let Some((img_idx, img_name, size)) = single_image {
         let rel = safe_relative_zip_path(&img_name)
             .ok_or_else(|| "Wii U 压缩包内镜像文件名非法".to_owned())?;
         launch_rel = rel.to_string_lossy().replace('\\', "/");
+        needed_bytes = needed_bytes.saturating_add(size);
         plan.push((img_idx, rel));
     } else if let Some((root, mut rpxs)) = loadiine_rpx_roots
         .into_iter()
@@ -295,6 +473,7 @@ pub(crate) fn extract_zip_wiiu(path: &Path) -> Result<PathBuf, String> {
                 continue;
             };
             if let Some(safe) = safe_relative_zip_path(rel_orig) {
+                needed_bytes = needed_bytes.saturating_add(item.size);
                 plan.push((item.idx, safe));
             }
         }
@@ -323,6 +502,7 @@ pub(crate) fn extract_zip_wiiu(path: &Path) -> Result<PathBuf, String> {
             }
             // Cemu FSTVolume 按小写 `title.tmd` / `title.tik` / `<hex>.app` 查文件，统一小写避免大小写敏感文件系统失效
             if let Some(safe) = safe_relative_zip_path(file_lower) {
+                needed_bytes = needed_bytes.saturating_add(item.size);
                 plan.push((item.idx, safe));
             }
         }
@@ -338,9 +518,9 @@ pub(crate) fn extract_zip_wiiu(path: &Path) -> Result<PathBuf, String> {
     }
 
     std::fs::create_dir_all(&base_dir).map_err(|e| format_wiiu_extract_io_error(&e))?;
+    prepare_wiiu_cache_space(&base_dir, &cache, needed_bytes)?;
     let staging = base_dir.join(format!(
-        ".staging-{}-{}-{}",
-        sanitize_cache_stem(path),
+        ".staging-{cache_key}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)

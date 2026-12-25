@@ -1370,8 +1370,11 @@ mod frontend_tests {
         assert!(cache_dir.join("00000000.app").is_file());
         assert!(cache_dir.join("00000000.h3").is_file());
         assert!(!cache_dir.join("tool.exe").exists());
-        // Cache reuse hit
+        // Cache reuse hit (even after renaming the archive on disk)
         assert_eq!(extract_zip_wiiu(&nus_zip).unwrap(), target);
+        let renamed_zip = dir.join("塞尔达传说.zip");
+        std::fs::rename(&nus_zip, &renamed_zip).unwrap();
+        assert_eq!(extract_zip_wiiu(&renamed_zip).unwrap(), target);
         let _ = std::fs::remove_dir_all(&cache_dir);
 
         // 2. Loadiine zip
