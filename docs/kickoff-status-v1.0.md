@@ -1,5 +1,25 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 M3.0（`INPUT-005`）：共性 Libretro ABI、真双模拟摇杆、多端口与独立存档目录（2026-12-25）
+
+### 完成清单
+- **独立 `ENV_GET_SAVE_DIRECTORY` 与资产目录隔离（[`callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs) / [`env.rs`](../crates/retrobox-emulator/src/libretro/env.rs) / [`app_context.rs`](../crates/retrobox-app/src/app_context.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs)）**：
+  - 拆分 `set_save_directory` / `SAVE_DIRECTORY` 与 `SYSTEM_DIRECTORY`（未显式设置时平滑回退 `SYSTEM_DIRECTORY` 兼容既有测试），新增 `ENV_GET_CORE_ASSETS_DIRECTORY (30)` 指向系统资产目录。
+  - `AppContext::assemble` 默认创建 `<root>/core-saves/`（或尊重 `RETROBOX_SAVE_DIR`）；`ui_io::core_save_dir_for` 为每个平台隔离 `<root>/core-saves/<platform>/` 并通过 `--retrobox-core-worker` `RETROBOX_SAVE_DIR` 与本地装载路径透传，确保 Cemu `mlc01/` 与 PSV `ux0/` 不会污染 BIOS 目录。
+- **Libretro ABI 补全（[`ffi.rs`](../crates/retrobox-emulator/src/libretro/ffi.rs) / [`env.rs`](../crates/retrobox-emulator/src/libretro/env.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：
+  - 接入 `ENV_SET_GEOMETRY (37)`、`ENV_SET_SYSTEM_AV_INFO (32)` 动态更新运行期分辨率、几何宽高比、采样率与 GL FBO 尺寸，并将实时 `av_info` 逐帧贯通至 `SimThread` 与 Worker；
+  - 接入 `ENV_SET_MESSAGE (6)`、`ENV_GET_MESSAGE_INTERFACE_VERSION (59) = 1`、`ENV_SET_MESSAGE_EXT (60)`、`ENV_SHUTDOWN (7)` 与 `ENV_GET_SENSOR_INTERFACE (25 | 0x10000)` 静默中性回调；Worker `FRAME` 响应与 `load_rom` 透传核心错误消息与关闭信号，并将重核预热 `WARMUP_FRAME_TIMEOUT` 放宽至 `25s`。
+- **真双模拟摇杆与多端口 `port 0..3` 透传（[`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：
+  - 定义 4 端口 `ControllerInput { buttons, lx, ly, rx, ry }`；`InputPoller` 支持按插槽追踪 4 路 `gilrs` 手柄，采集左/右物理摇杆并通过 `normalize_axis_with_deadzone` 做可调死区线性重映射与 Libretro Y 轴符号翻转（上负下正），同时保留 0 号端口键盘/D-Pad 满行程左摇杆兜底；
+  - `SimThread` 与 Worker `FRAME` 线协议升级为全 4 端口 47 字节帧包透传，完整覆盖左右摇杆与 1–4 人控制器。
+- **跨平台无头共享 GL 上下文（[`gl_frontend/{mod,windows,linux,macos}.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs) / [`env.rs`](../crates/retrobox-emulator/src/libretro/env.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs)）**：
+  - 接入 `ENV_SET_HW_SHARED_CONTEXT (44 | 0x10000)`，为 Windows WGL（`wglCreateContextAttribsARB(..., share_hglrc)` + `wglShareLists` 回退）、Linux EGL（复用 `EGLDisplay`/`EGLConfig` 传 `share_context`，仅主句柄 `eglTerminate` 防误毁共享显示）与 macOS CGL（`CGLCreateContext(..., primary, ...)`）补齐共享兄弟上下文创建与成对回收。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo xwin check --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `cargo test --workspace --no-fail-fast`：**245 passed, 0 failed, 42 ignored**（`retrobox-app` 58 passed / 38 ignored、`retrobox-domain` 19 passed、`retrobox-emulator` 66 passed、`retrobox-library` 30 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-ui` 0、`retrobox-video` 45 passed / 3 ignored；新增 `gl_shared_context_creates_and_tears_down_cleanly`、`save_directory_is_isolated_from_system_directory`、`geometry_av_info_message_shutdown_shared_context_and_sensor_abi_work`、`dual_analog_and_multiport_input_state_propagate_independently`、`frame_ports_wire_encoding_roundtrips_all_four_ports_and_sticks`、`normalize_axis_applies_deadzone_and_inverts_libretro_y_axis`、`input_poller_routes_dual_sticks_and_keyboard_per_port`、`core_save_dir_isolates_per_platform_outside_bios`）。
+
 ## v0.3 工程前置：Debug 编译产物瘦身与 `cargo-sweep` 2 天自动清理（2026-12-25）
 
 ### 完成清单

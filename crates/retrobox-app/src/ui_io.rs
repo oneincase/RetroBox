@@ -122,6 +122,20 @@ fn sram_file(dir: &Path, game_id: &str) -> PathBuf {
     dir.join(format!("{clean}.srm"))
 }
 
+pub(crate) fn core_save_dir_for(sram_dir: &Path, platform: &str) -> PathBuf {
+    if let Ok(raw) = env::var("RETROBOX_SAVE_DIR") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(platform);
+        }
+    }
+    sram_dir
+        .parent()
+        .unwrap_or(sram_dir)
+        .join("core-saves")
+        .join(platform)
+}
+
 fn write_sram_atomic(dir: &Path, game_id: &str, bytes: &[u8]) {
     if bytes.is_empty() {
         return;
@@ -343,6 +357,8 @@ impl Session {
                 };
                 check_launch_readiness(profile, core_available, bios_missing)?;
                 let sram_bytes = std::fs::read(sram_file(&sram_dir, &entry.id)).ok();
+                let platform_save_dir = core_save_dir_for(&sram_dir, &entry.platform);
+                let _ = std::fs::create_dir_all(&platform_save_dir);
                 let remote = if runtime::core_process::uses_isolated_worker(&entry.platform) {
                     let exe = env::current_exe().map_err(|e| e.to_string())?;
                     #[cfg(test)]
@@ -353,10 +369,11 @@ impl Session {
                         &entry.platform,
                         &entry.id,
                     );
-                    let core = runtime::core_process::Remote::start_with_options(
+                    let core = runtime::core_process::Remote::start_with_dirs(
                         &exe,
                         &entry.path,
                         &bios,
+                        Some(&platform_save_dir),
                         &entry.platform,
                         opts,
                     )
@@ -373,6 +390,9 @@ impl Session {
                 } else {
                     None
                 };
+                if remote.is_none() {
+                    let _ = retrobox_emulator::libretro::set_save_directory(&platform_save_dir);
+                }
                 let mut bytes = bytes;
                 let psp = if remote.is_none() && entry.platform == "psp" {
                     Some(load_psp(&entry.path, &entry.id, std::mem::take(&mut bytes))?)
@@ -874,5 +894,14 @@ mod tests {
         let result = PreLaunchSyncResult::Conflict(eng);
         assert!(matches!(result, PreLaunchSyncResult::Conflict(_)));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn core_save_dir_isolates_per_platform_outside_bios() {
+        let sram_dir = PathBuf::from("/tmp/retrobox-root/sram");
+        assert_eq!(
+            core_save_dir_for(&sram_dir, "wiiu"),
+            PathBuf::from("/tmp/retrobox-root/core-saves/wiiu")
+        );
     }
 }

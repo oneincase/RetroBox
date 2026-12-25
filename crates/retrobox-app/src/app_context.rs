@@ -5,7 +5,7 @@
 //! 应用内置目录解析核心与开源资产，不依赖开发目录回退。
 
 use retrobox_domain::platform::PlatformProfile;
-use retrobox_emulator::libretro::{set_system_directory, LibretroCore};
+use retrobox_emulator::libretro::{set_save_directory, set_system_directory, LibretroCore};
 use retrobox_emulator::runtime::Runtime;
 use retrobox_library::catalog::GameLibrary;
 use retrobox_library::metadata::MetadataQueue;
@@ -64,6 +64,13 @@ impl AppContext {
         let _ = std::fs::write(&bios_config, bios_dir.to_string_lossy().as_bytes());
         set_system_directory(&bios_dir).expect("cannot configure BIOS directory");
         let bios_report = BiosReport::inspect(&bios_dir);
+        let save_dir = env::var("RETROBOX_SAVE_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("core-saves"));
+        let _ = std::fs::create_dir_all(&save_dir);
+        set_save_directory(&save_dir).expect("cannot configure save directory");
         let store = NativeCredentialStore::new(
             "com.retrobox.sync",
             env::var("RETROBOX_DEVICE_ID").unwrap_or_else(|_| root.to_string_lossy().into_owned()),

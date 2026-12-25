@@ -1,22 +1,29 @@
 //! Libretro `retro_environment` C 回调分发器。
 
 use super::callbacks::{
-    set_rumble_state, DISK_CONTROL, FRAME_TIME_CALLBACK, HW_NEGOTIATION, HW_RENDER,
-    KEYBOARD_CALLBACK, PIXEL_FORMAT, ROTATION, SYSTEM_DIRECTORY, VULKAN_INTERFACE_READY,
+    apply_geometry_update, apply_system_av_info_update, get_sensor_input, record_core_message,
+    save_directory_ptr, set_rumble_state, set_sensor_state, system_directory_ptr, DISK_CONTROL,
+    FRAME_TIME_CALLBACK, HW_NEGOTIATION, HW_RENDER, HW_SHARED_CONTEXT, KEYBOARD_CALLBACK,
+    PIXEL_FORMAT, ROTATION, SHUTDOWN_REQUESTED, VULKAN_INTERFACE_READY,
 };
 use super::ffi::{
     retrobox_log_shim, CoreOptionDefinition, CoreOptionsV1Intl, CoreOptionsV2, CoreOptionsV2Intl,
-    LogCallback, RetroDiskControlCallback, RetroFrameTimeCallback, RetroKeyboardCallback,
-    RetroRumbleInterface, Variable, ENV_GET_CAN_DUPE, ENV_GET_CORE_OPTIONS_VERSION,
+    GameGeometry, LogCallback, RetroDiskControlCallback, RetroFrameTimeCallback,
+    RetroKeyboardCallback, RetroMessage, RetroMessageExt, RetroRumbleInterface,
+    RetroSensorInterface, SystemAvInfo, Variable, ENV_GET_CAN_DUPE,
+    ENV_GET_CORE_ASSETS_DIRECTORY, ENV_GET_CORE_OPTIONS_VERSION,
     ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT, ENV_GET_HW_RENDER_INTERFACE,
-    ENV_GET_LANGUAGE, ENV_GET_LOG_INTERFACE, ENV_GET_PREFERRED_HW_RENDER, ENV_GET_RUMBLE_INTERFACE,
-    ENV_GET_SAVE_DIRECTORY, ENV_GET_SYSTEM_DIRECTORY, ENV_GET_VARIABLE, ENV_GET_VARIABLE_UPDATE,
-    ENV_SET_CORE_OPTIONS, ENV_SET_CORE_OPTIONS_INTL, ENV_SET_CORE_OPTIONS_V2,
-    ENV_SET_CORE_OPTIONS_V2_INTL, ENV_SET_DISK_CONTROL_EXT_INTERFACE,
-    ENV_SET_DISK_CONTROL_INTERFACE, ENV_SET_HW_RENDER,
-    ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, ENV_SET_PIXEL_FORMAT, ENV_SET_ROTATION,
-    ENV_SET_VARIABLES, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL,
+    ENV_GET_LANGUAGE, ENV_GET_LOG_INTERFACE, ENV_GET_MESSAGE_INTERFACE_VERSION,
+    ENV_GET_PREFERRED_HW_RENDER, ENV_GET_RUMBLE_INTERFACE, ENV_GET_SAVE_DIRECTORY,
+    ENV_GET_SENSOR_INTERFACE, ENV_GET_SYSTEM_DIRECTORY, ENV_GET_VARIABLE,
+    ENV_GET_VARIABLE_UPDATE, ENV_SET_CORE_OPTIONS, ENV_SET_CORE_OPTIONS_INTL,
+    ENV_SET_CORE_OPTIONS_V2, ENV_SET_CORE_OPTIONS_V2_INTL, ENV_SET_DISK_CONTROL_EXT_INTERFACE,
+    ENV_SET_DISK_CONTROL_INTERFACE, ENV_SET_GEOMETRY, ENV_SET_HW_RENDER,
+    ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, ENV_SET_HW_SHARED_CONTEXT, ENV_SET_MESSAGE,
+    ENV_SET_MESSAGE_EXT, ENV_SET_PIXEL_FORMAT, ENV_SET_ROTATION, ENV_SET_SYSTEM_AV_INFO,
+    ENV_SET_VARIABLES, ENV_SHUTDOWN, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL,
     RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
+    RETRO_LOG_INFO,
 };
 use super::options::{
     options, retro_language_id, store_v0_variables, store_v1_intl_defaults,
@@ -27,8 +34,7 @@ use super::render_fit::{
     preferred_hw_context, PreferredHwContext, HW_RENDER_ALLOWED, REJECT_GL_HW_RENDER,
 };
 use super::vfs::{retro_vfs_interface_info, RetroVfsInterface, ENV_GET_VFS_INTERFACE, VFS_INTERFACE};
-use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::Mutex;
+use std::ffi::{c_char, c_void, CStr};
 
 pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
     match command {
@@ -173,15 +179,64 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             info.required_interface_version = 3;
             true
         }
-        ENV_GET_SYSTEM_DIRECTORY | ENV_GET_SAVE_DIRECTORY => {
+        ENV_SET_MESSAGE if !data.is_null() => {
+            let msg = &*data.cast::<RetroMessage>();
+            if !msg.msg.is_null() {
+                let text = CStr::from_ptr(msg.msg).to_string_lossy().into_owned();
+                record_core_message(RETRO_LOG_INFO, text);
+            }
+            true
+        }
+        ENV_GET_MESSAGE_INTERFACE_VERSION if !data.is_null() => {
+            data.cast::<u32>().write(1);
+            true
+        }
+        ENV_SET_MESSAGE_EXT if !data.is_null() => {
+            let ext = &*data.cast::<RetroMessageExt>();
+            if !ext.msg.is_null() {
+                let text = CStr::from_ptr(ext.msg).to_string_lossy().into_owned();
+                record_core_message(ext.level, text);
+            }
+            true
+        }
+        ENV_SHUTDOWN => {
+            SHUTDOWN_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+            true
+        }
+        ENV_SET_GEOMETRY if !data.is_null() => {
+            let geom = data.cast::<GameGeometry>().read();
+            apply_geometry_update(geom);
+            true
+        }
+        ENV_SET_SYSTEM_AV_INFO if !data.is_null() => {
+            let info = data.cast::<SystemAvInfo>().read();
+            apply_system_av_info_update(info);
+            true
+        }
+        ENV_GET_SENSOR_INTERFACE if !data.is_null() => {
+            data.cast::<RetroSensorInterface>()
+                .write(RetroSensorInterface {
+                    set_sensor_state: Some(set_sensor_state),
+                    get_sensor_input: Some(get_sensor_input),
+                });
+            true
+        }
+        ENV_SET_HW_SHARED_CONTEXT => {
+            HW_SHARED_CONTEXT.store(true, std::sync::atomic::Ordering::Release);
+            true
+        }
+        ENV_GET_SYSTEM_DIRECTORY | ENV_GET_CORE_ASSETS_DIRECTORY => {
             if data.is_null() {
                 return false;
             }
-            let path = SYSTEM_DIRECTORY
-                .get_or_init(|| Mutex::new(CString::new(".").unwrap()))
-                .lock()
-                .unwrap();
-            data.cast::<*const c_char>().write(path.as_ptr());
+            data.cast::<*const c_char>().write(system_directory_ptr());
+            true
+        }
+        ENV_GET_SAVE_DIRECTORY => {
+            if data.is_null() {
+                return false;
+            }
+            data.cast::<*const c_char>().write(save_directory_ptr());
             true
         }
         // ---- 阶段 2：libretro Vulkan ABI --------------------------------

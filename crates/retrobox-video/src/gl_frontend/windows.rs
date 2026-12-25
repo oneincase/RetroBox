@@ -13,8 +13,8 @@ use windows_sys::Win32::{
         Gdi::{GetDC, ReleaseDC, HDC},
         OpenGL::{
             wglCreateContext, wglDeleteContext, wglGetCurrentContext, wglGetCurrentDC,
-            wglGetProcAddress, wglMakeCurrent, ChoosePixelFormat, SetPixelFormat, HGLRC,
-            PFD_DOUBLEBUFFER, PFD_DRAW_TO_WINDOW, PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA,
+            wglGetProcAddress, wglMakeCurrent, wglShareLists, ChoosePixelFormat, SetPixelFormat,
+            HGLRC, PFD_DOUBLEBUFFER, PFD_DRAW_TO_WINDOW, PFD_SUPPORT_OPENGL, PFD_TYPE_RGBA,
             PIXELFORMATDESCRIPTOR,
         },
     },
@@ -96,7 +96,29 @@ pub(super) fn create_context(
     // 核心显式请求 OpenGL 3.x / Core profile 时，绝不静默降级为 Legacy WGL 2.1：
     // 否则核心侧调用高版本 GL 符号将拿到空指针并直接崩溃（0x00000000）。
     let allow_legacy = !core_profile && version_major < 3;
-    create_context_with_options(core_profile, version_major, version_minor, allow_legacy)
+    create_context_with_options(
+        core_profile,
+        version_major,
+        version_minor,
+        allow_legacy,
+        std::ptr::null_mut(),
+    )
+}
+
+pub(super) fn create_shared_context(
+    primary: &ContextStorage,
+    core_profile: bool,
+    version_major: u32,
+    version_minor: u32,
+) -> Result<ContextStorage, String> {
+    let allow_legacy = !core_profile && version_major < 3;
+    create_context_with_options(
+        core_profile,
+        version_major,
+        version_minor,
+        allow_legacy,
+        primary.hglrc,
+    )
 }
 
 /// 严格探测 WGL `wglCreateContextAttribsARB` 是否能创建指定版本与 Profile 的现代上下文（不回退 legacy WGL）。
@@ -108,7 +130,13 @@ pub fn probe_modern_wgl_context(
     version_major: u32,
     version_minor: u32,
 ) -> bool {
-    match create_context_with_options(core_profile, version_major, version_minor, false) {
+    match create_context_with_options(
+        core_profile,
+        version_major,
+        version_minor,
+        false,
+        std::ptr::null_mut(),
+    ) {
         Ok(storage) => {
             teardown_context(storage, capture_current());
             true
@@ -118,7 +146,7 @@ pub fn probe_modern_wgl_context(
 }
 
 pub(super) fn probe_compat_wgl_context() -> bool {
-    match create_context_with_options(false, 2, 1, true) {
+    match create_context_with_options(false, 2, 1, true, std::ptr::null_mut()) {
         Ok(storage) => {
             teardown_context(storage, capture_current());
             true
@@ -132,6 +160,7 @@ fn create_context_with_options(
     version_major: u32,
     version_minor: u32,
     allow_legacy_fallback: bool,
+    share_hglrc: HGLRC,
 ) -> Result<ContextStorage, String> {
     let class_name = ensure_dummy_window_class();
     let title: Vec<u16> = "RetroBoxGL\0".encode_utf16().collect();
@@ -230,7 +259,7 @@ fn create_context_with_options(
             profile,
             0,
         ];
-        let modern = unsafe { create_attribs(hdc, std::ptr::null_mut(), attribs.as_ptr()) };
+        let modern = unsafe { create_attribs(hdc, share_hglrc, attribs.as_ptr()) };
         if !modern.is_null() {
             unsafe {
                 let _ = wglMakeCurrent(hdc, modern);
@@ -238,6 +267,19 @@ fn create_context_with_options(
             }
             final_ctx = modern;
             modern_ok = true;
+        }
+    }
+
+    if !modern_ok && allow_legacy_fallback && !share_hglrc.is_null() {
+        let shared_ok = unsafe { wglShareLists(share_hglrc, final_ctx) } != 0;
+        if !shared_ok {
+            restore_current(prev);
+            unsafe {
+                let _ = wglDeleteContext(final_ctx);
+                let _ = ReleaseDC(hwnd, hdc);
+                let _ = DestroyWindow(hwnd);
+            }
+            return Err("wglShareLists 共享 OpenGL 上下文失败".into());
         }
     }
 

@@ -2,19 +2,20 @@
 
 use super::callbacks::{
     apply_pointer_state, audio_sample, audio_sample_batch, callbacks, clear_hw_render,
-    hw_render_callback, hw_render_is_gl, hw_render_negotiation, hw_render_requested, input_poll,
-    input_state, reset_rumble, video_refresh, CORE_LOST, DISK_CONTROL, FRAME_TIME_CALLBACK,
-    PIXEL_FORMAT, ROTATION, VULKAN_INTERFACE_READY,
+    clear_session_env_state, hw_render_callback, hw_render_is_gl, hw_render_negotiation,
+    hw_render_requested, hw_shared_context_requested, input_poll, input_state, live_av_info,
+    peek_core_error_message, reset_rumble, seed_initial_av_info, video_refresh, CORE_LOST,
+    DISK_CONTROL, FRAME_TIME_CALLBACK, PIXEL_FORMAT, ROTATION, VULKAN_INTERFACE_READY,
 };
 use super::env::environment;
 use super::ffi::{
-    retrobox_run_guarded, ApiVersionFn, AudioChunk, AvInfo, DeinitFn, GameInfo, GetAvInfoFn,
-    GetMemoryDataFn, GetMemorySizeFn, GetSystemInfoFn, HwFrame, InitFn, LoadGameFn, PixelFormat,
-    PointerInput, RunFn, SerializeFn, SerializeSizeFn, SetAudioBatchFn, SetAudioFn,
+    retrobox_run_guarded, ApiVersionFn, AudioChunk, AvInfo, ControllerInput, DeinitFn, GameInfo,
+    GetAvInfoFn, GetMemoryDataFn, GetMemorySizeFn, GetSystemInfoFn, HwFrame, InitFn, LoadGameFn,
+    PixelFormat, PointerInput, RunFn, SerializeFn, SerializeSizeFn, SetAudioBatchFn, SetAudioFn,
     SetControllerPortDeviceFn, SetEnvironmentFn, SetInputPollFn, SetInputStateFn, SetVideoFn,
     SystemAvInfo, SystemInfo, UnloadGameFn, UnserializeFn, VideoFrame, API_VERSION,
-    DEVICE_JOYPAD, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
-    RETRO_MEMORY_SAVE_RAM,
+    DEVICE_JOYPAD, MAX_CONTROLLER_PORTS, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGLES3,
+    RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_MEMORY_SAVE_RAM,
 };
 use super::options::{
     apply_psp_options, options, seed_core_options, CORE_OPTIONS_DIRTY, CURRENT_PROFILE,
@@ -242,6 +243,7 @@ impl LibretroCore {
         *ROTATION.lock().unwrap() = 0;
         *FRAME_TIME_CALLBACK.lock().unwrap() = None;
         *DISK_CONTROL.lock().unwrap() = None;
+        clear_session_env_state();
         *CURRENT_PROFILE.lock().unwrap() = profile.id.to_owned();
         seed_core_options(profile);
         set_environment(environment);
@@ -329,6 +331,7 @@ impl LibretroCore {
             self.unload_rom();
         }
         CORE_LOST.store(false, std::sync::atomic::Ordering::Relaxed);
+        clear_session_env_state();
         // FreeJ2ME 换游戏时 deinit → init 重建 java 进程与管道。
         if self.profile_id == "java" && self.java_started {
             (self.deinit)();
@@ -400,6 +403,9 @@ impl LibretroCore {
             meta: std::ptr::null(),
         };
         if !(self.load_game)(&game) {
+            if let Some(msg) = peek_core_error_message() {
+                return Err(msg);
+            }
             if let Some(reason) = super::render_fit::last_backend_diagnostic() {
                 return Err(reason);
             }
@@ -431,13 +437,15 @@ impl LibretroCore {
                 sample_rate: 0.0,
             };
             get_av_info(&mut info);
-            self.av_info = Some(AvInfo {
+            let av = AvInfo {
                 base_width: info.base_width,
                 base_height: info.base_height,
                 aspect_ratio: info.aspect_ratio,
                 fps: info.fps,
                 sample_rate: info.sample_rate,
-            });
+            };
+            self.av_info = Some(av);
+            seed_initial_av_info(av);
         }
         {
             reset_rumble();
@@ -458,9 +466,9 @@ impl LibretroCore {
         Ok(())
     }
 
-    /// 加载 ROM 后的核心时序与几何信息；核心未提供时返回 None。
+    /// 加载 ROM 后的核心时序与几何信息（含运行期 `SET_GEOMETRY`/`SET_SYSTEM_AV_INFO` 更新）；核心未提供时返回 None。
     pub fn av_info(&self) -> Option<AvInfo> {
-        self.av_info
+        live_av_info().or(self.av_info)
     }
 
     // Libretro 的回调不携带核心实例，切回驻留核心时还原其显示参数。
@@ -518,6 +526,11 @@ impl LibretroCore {
                 callback.version_minor,
             )?;
             retrobox_video::gl_frontend::install(frontend);
+            if hw_shared_context_requested() {
+                if let Err(err) = retrobox_video::gl_frontend::enable_shared_context() {
+                    eprintln!("[gl] 创建共享 GL 上下文失败: {err}");
+                }
+            }
             retrobox_video::gl_frontend::make_current();
             retrobox_video::gl_frontend::request_fbo_size(w, h, callback.depth, callback.stencil);
             eprintln!("[gl] OpenGL hw render context ready (FBO {w}x{h})");
@@ -592,8 +605,16 @@ impl LibretroCore {
         apply_pointer_state(point);
     }
 
+    pub fn set_inputs(&self, ports: &[ControllerInput; MAX_CONTROLLER_PORTS]) {
+        callbacks().lock().unwrap().ports = *ports;
+    }
+
     pub fn set_input(&self, buttons: u16) {
-        callbacks().lock().unwrap().input = buttons;
+        let mut st = callbacks().lock().unwrap();
+        st.ports[0] = ControllerInput {
+            buttons,
+            ..Default::default()
+        };
     }
 
     pub unsafe fn run_frame(&self) -> (Option<VideoFrame>, AudioChunk) {

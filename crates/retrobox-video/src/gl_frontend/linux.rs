@@ -137,8 +137,11 @@ pub(super) struct SavedContext {
 
 pub(super) struct ContextStorage {
     dpy: EglDisplay,
+    config: EglConfig,
     surface: EglSurface,
     ctx: EglContext,
+    is_es: bool,
+    owns_display: bool,
 }
 
 fn create_context_with_options(
@@ -147,84 +150,128 @@ fn create_context_with_options(
     version_minor: u32,
     allow_es_and_legacy_fallback: bool,
 ) -> Result<ContextStorage, String> {
+    create_context_with_share(
+        core_profile,
+        version_major,
+        version_minor,
+        allow_es_and_legacy_fallback,
+        None,
+    )
+}
+
+pub(super) fn create_shared_context(
+    primary: &ContextStorage,
+    core_profile: bool,
+    version_major: u32,
+    version_minor: u32,
+) -> Result<ContextStorage, String> {
+    let allow_fallback = !core_profile && version_major < 3;
+    create_context_with_share(
+        core_profile,
+        version_major,
+        version_minor,
+        allow_fallback,
+        Some((primary.dpy, primary.config, primary.ctx, primary.is_es)),
+    )
+}
+
+fn create_context_with_share(
+    core_profile: bool,
+    version_major: u32,
+    version_minor: u32,
+    allow_es_and_legacy_fallback: bool,
+    share: Option<(EglDisplay, EglConfig, EglContext, bool)>,
+) -> Result<ContextStorage, String> {
     let egl = load_egl()?;
     unsafe {
-        let client_exts = (egl.query_string)(std::ptr::null_mut(), EGL_EXTENSIONS);
-        let mut dpy = std::ptr::null_mut();
-        if has_extension(client_exts, "EGL_MESA_platform_surfaceless") {
-            let ext_fn = (egl.get_proc_address)(c"eglGetPlatformDisplayEXT".as_ptr());
-            if !ext_fn.is_null() {
-                let get_platform_dpy: unsafe extern "C" fn(
-                    EglEnum,
-                    *mut c_void,
-                    *const c_int,
-                ) -> EglDisplay = std::mem::transmute(ext_fn);
-                dpy = get_platform_dpy(
-                    EGL_PLATFORM_SURFACELESS_MESA,
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                );
-            }
-        }
-        if dpy.is_null() {
-            dpy = (egl.get_display)(std::ptr::null_mut());
-        }
-        if dpy.is_null() {
-            return Err("eglGetDisplay 返回空（无可用 EGL display）".into());
-        }
-        let mut maj = 0;
-        let mut min = 0;
-        if (egl.initialize)(dpy, &mut maj, &mut min) == EGL_FALSE {
-            return Err("eglInitialize 失败".into());
-        }
-
-        let mut is_es = false;
-        if (egl.bind_api)(EGL_OPENGL_API) == EGL_FALSE {
-            if !allow_es_and_legacy_fallback || (egl.bind_api)(EGL_OPENGL_ES_API) == EGL_FALSE {
-                let _ = (egl.terminate)(dpy);
-                return Err("eglBindAPI 不支持 OpenGL（或 OpenGL ES）".into());
-            }
-            is_es = true;
-        }
-
-        let dpy_exts = (egl.query_string)(dpy, EGL_EXTENSIONS);
-        let surfaceless_ok = has_extension(dpy_exts, "EGL_KHR_surfaceless_context");
-
-        let mut config: EglConfig = std::ptr::null_mut();
-        let mut num_cfg = 0;
-        let renderable = if is_es {
-            EGL_OPENGL_ES3_BIT
-        } else {
-            EGL_OPENGL_BIT
-        };
-        let cfg_attribs = [
-            EGL_RENDERABLE_TYPE,
-            renderable,
-            EGL_SURFACE_TYPE,
-            if surfaceless_ok { 0 } else { EGL_PBUFFER_BIT },
-            EGL_RED_SIZE,
-            8,
-            EGL_GREEN_SIZE,
-            8,
-            EGL_BLUE_SIZE,
-            8,
-            EGL_ALPHA_SIZE,
-            8,
-            EGL_NONE,
-        ];
-        if (egl.choose_config)(dpy, cfg_attribs.as_ptr(), &mut config, 1, &mut num_cfg)
-            == EGL_FALSE
-            || num_cfg == 0
+        let (dpy, config, share_ctx, is_es, owns_display) = if let Some((dpy, cfg, ctx, es)) = share
         {
-            let fallback_attribs = [EGL_RENDERABLE_TYPE, renderable, EGL_NONE];
-            if (egl.choose_config)(dpy, fallback_attribs.as_ptr(), &mut config, 1, &mut num_cfg)
+            let _ = (egl.bind_api)(if es { EGL_OPENGL_ES_API } else { EGL_OPENGL_API });
+            (dpy, cfg, ctx, es, false)
+        } else {
+            let client_exts = (egl.query_string)(std::ptr::null_mut(), EGL_EXTENSIONS);
+            let mut dpy = std::ptr::null_mut();
+            if has_extension(client_exts, "EGL_MESA_platform_surfaceless") {
+                let ext_fn = (egl.get_proc_address)(c"eglGetPlatformDisplayEXT".as_ptr());
+                if !ext_fn.is_null() {
+                    let get_platform_dpy: unsafe extern "C" fn(
+                        EglEnum,
+                        *mut c_void,
+                        *const c_int,
+                    ) -> EglDisplay = std::mem::transmute(ext_fn);
+                    dpy = get_platform_dpy(
+                        EGL_PLATFORM_SURFACELESS_MESA,
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                    );
+                }
+            }
+            if dpy.is_null() {
+                dpy = (egl.get_display)(std::ptr::null_mut());
+            }
+            if dpy.is_null() {
+                return Err("eglGetDisplay 返回空（无可用 EGL display）".into());
+            }
+            let mut maj = 0;
+            let mut min = 0;
+            if (egl.initialize)(dpy, &mut maj, &mut min) == EGL_FALSE {
+                return Err("eglInitialize 失败".into());
+            }
+
+            let mut is_es = false;
+            if (egl.bind_api)(EGL_OPENGL_API) == EGL_FALSE {
+                if !allow_es_and_legacy_fallback
+                    || (egl.bind_api)(EGL_OPENGL_ES_API) == EGL_FALSE
+                {
+                    let _ = (egl.terminate)(dpy);
+                    return Err("eglBindAPI 不支持 OpenGL（或 OpenGL ES）".into());
+                }
+                is_es = true;
+            }
+
+            let dpy_exts = (egl.query_string)(dpy, EGL_EXTENSIONS);
+            let surfaceless_ok = has_extension(dpy_exts, "EGL_KHR_surfaceless_context");
+
+            let mut config: EglConfig = std::ptr::null_mut();
+            let mut num_cfg = 0;
+            let renderable = if is_es {
+                EGL_OPENGL_ES3_BIT
+            } else {
+                EGL_OPENGL_BIT
+            };
+            let cfg_attribs = [
+                EGL_RENDERABLE_TYPE,
+                renderable,
+                EGL_SURFACE_TYPE,
+                if surfaceless_ok { 0 } else { EGL_PBUFFER_BIT },
+                EGL_RED_SIZE,
+                8,
+                EGL_GREEN_SIZE,
+                8,
+                EGL_BLUE_SIZE,
+                8,
+                EGL_ALPHA_SIZE,
+                8,
+                EGL_NONE,
+            ];
+            if (egl.choose_config)(dpy, cfg_attribs.as_ptr(), &mut config, 1, &mut num_cfg)
                 == EGL_FALSE
                 || num_cfg == 0
             {
-                let _ = (egl.terminate)(dpy);
-                return Err("eglChooseConfig 无匹配配置".into());
+                let fallback_attribs = [EGL_RENDERABLE_TYPE, renderable, EGL_NONE];
+                if (egl.choose_config)(dpy, fallback_attribs.as_ptr(), &mut config, 1, &mut num_cfg)
+                    == EGL_FALSE
+                    || num_cfg == 0
+                {
+                    let _ = (egl.terminate)(dpy);
+                    return Err("eglChooseConfig 无匹配配置".into());
+                }
             }
-        }
+            (dpy, config, std::ptr::null_mut(), is_es, true)
+        };
+
+        let dpy_exts = (egl.query_string)(dpy, EGL_EXTENSIONS);
+        let surfaceless_ok = has_extension(dpy_exts, "EGL_KHR_surfaceless_context");
 
         let surface = if surfaceless_ok {
             std::ptr::null_mut()
@@ -232,7 +279,9 @@ fn create_context_with_options(
             let pb_attribs = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
             let s = (egl.create_pbuffer_surface)(dpy, config, pb_attribs.as_ptr());
             if s.is_null() {
-                let _ = (egl.terminate)(dpy);
+                if owns_display {
+                    let _ = (egl.terminate)(dpy);
+                }
                 return Err("eglCreatePbufferSurface 失败".into());
             }
             s
@@ -240,7 +289,7 @@ fn create_context_with_options(
 
         let ctx = if is_es {
             let attribs = [EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE];
-            (egl.create_context)(dpy, config, std::ptr::null_mut(), attribs.as_ptr())
+            (egl.create_context)(dpy, config, share_ctx, attribs.as_ptr())
         } else {
             let maj_req = version_major.max(3) as c_int;
             let min_req = version_minor as c_int;
@@ -258,10 +307,10 @@ fn create_context_with_options(
                 profile,
                 EGL_NONE,
             ];
-            let c = (egl.create_context)(dpy, config, std::ptr::null_mut(), attribs.as_ptr());
+            let c = (egl.create_context)(dpy, config, share_ctx, attribs.as_ptr());
             if c.is_null() && allow_es_and_legacy_fallback {
                 let simple = [EGL_NONE];
-                (egl.create_context)(dpy, config, std::ptr::null_mut(), simple.as_ptr())
+                (egl.create_context)(dpy, config, share_ctx, simple.as_ptr())
             } else {
                 c
             }
@@ -270,12 +319,21 @@ fn create_context_with_options(
             if !surface.is_null() {
                 let _ = (egl.destroy_surface)(dpy, surface);
             }
-            let _ = (egl.terminate)(dpy);
+            if owns_display {
+                let _ = (egl.terminate)(dpy);
+            }
             return Err("eglCreateContext 创建失败".into());
         }
 
         let _ = gl_lib_handles();
-        Ok(ContextStorage { dpy, surface, ctx })
+        Ok(ContextStorage {
+            dpy,
+            config,
+            surface,
+            ctx,
+            is_es,
+            owns_display,
+        })
     }
 }
 
@@ -393,7 +451,9 @@ pub(super) fn teardown_context(s: ContextStorage, previous: SavedContext) {
             if !s.surface.is_null() {
                 let _ = (egl.destroy_surface)(s.dpy, s.surface);
             }
-            let _ = (egl.terminate)(s.dpy);
+            if s.owns_display {
+                let _ = (egl.terminate)(s.dpy);
+            }
         }
     }
 }

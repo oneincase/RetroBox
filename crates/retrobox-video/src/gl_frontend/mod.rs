@@ -39,6 +39,14 @@ mod unsupported {
     pub fn create_context(_: bool, _: u32, _: u32) -> Result<ContextStorage, String> {
         Err("GL frontend is not implemented on this target platform".into())
     }
+    pub fn create_shared_context(
+        _: &ContextStorage,
+        _: bool,
+        _: u32,
+        _: u32,
+    ) -> Result<ContextStorage, String> {
+        Err("GL shared frontend is not implemented on this target platform".into())
+    }
     pub fn context_handle(_: &ContextStorage) -> ContextHandle {
         ContextHandle
     }
@@ -188,6 +196,7 @@ impl GlProcs {
 
 pub struct GlFrontend {
     storage: backend::ContextStorage,
+    shared_storage: Option<backend::ContextStorage>,
     procs: GlProcs,
     framebuffer: u32,
     framebuffer_storage: u32,
@@ -247,6 +256,7 @@ pub fn create(
 
     Ok(Box::new(GlFrontend {
         storage,
+        shared_storage: None,
         procs,
         framebuffer: 0,
         framebuffer_storage: 0,
@@ -260,6 +270,32 @@ pub fn create(
         version_minor,
         core_profile,
     }))
+}
+
+/// 为当前已安装的 `GlFrontend` 创建并持有共享资源上下文（对应 `RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT`）。
+pub fn enable_shared_context() -> Result<usize, String> {
+    let mut guard = frontend_slot()
+        .lock()
+        .map_err(|_| "gl frontend lock poisoned".to_owned())?;
+    let Some(frontend) = guard.0.as_mut() else {
+        return Err("GL frontend 尚未安装，无法创建共享上下文".into());
+    };
+    if let Some(shared) = frontend.shared_storage.as_ref() {
+        return Ok(backend::context_address(shared));
+    }
+    let shared = backend::create_shared_context(
+        &frontend.storage,
+        frontend.core_profile,
+        frontend.version_major,
+        frontend.version_minor,
+    )?;
+    let addr = backend::context_address(&shared);
+    frontend.shared_storage = Some(shared);
+    Ok(addr)
+}
+
+pub fn shared_context_ready() -> bool {
+    frontend_ref(|f| f.shared_storage.is_some()).unwrap_or(false)
 }
 
 pub fn install(frontend: Box<GlFrontend>) {
@@ -347,6 +383,10 @@ pub fn take_frontend_and_teardown() {
                 (f.procs.delete_renderbuffers)(1, &f.depth_stencil_rb);
                 f.depth_stencil_rb = 0;
             }
+        }
+        if let Some(shared) = f.shared_storage.take() {
+            let shared_prev = backend::capture_current();
+            backend::teardown_context(shared, shared_prev);
         }
         backend::teardown_context(f.storage, previous);
     }
@@ -570,8 +610,11 @@ pub fn request_fbo_size(width: u32, height: u32, depth: bool, stencil: bool) {
 mod tests {
     use super::*;
 
+    static GL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn desktop_gl_frontend_creates_and_tears_down_cleanly() {
+        let _guard = GL_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         // 仅验证当前运行平台至少能干净创建/销毁上下文或在无显示设备时返回清晰错误而不 panic。
         match create(true, true, false, 3, 2) {
             Ok(frontend) => {
@@ -587,6 +630,29 @@ mod tests {
                 assert!(!err.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn gl_shared_context_creates_and_tears_down_cleanly() {
+        let _guard = GL_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let before = backend::current_address();
+        match create(true, true, false, 3, 2) {
+            Ok(frontend) => {
+                let primary_addr = backend::context_address(&frontend.storage);
+                install(frontend);
+                let shared_addr = enable_shared_context().expect("shared GL context");
+                assert_ne!(shared_addr, 0);
+                assert_ne!(shared_addr, primary_addr);
+                assert!(shared_context_ready());
+                take_frontend_and_teardown();
+                assert!(!shared_context_ready());
+                assert!(!frontend_ready());
+            }
+            Err(err) => {
+                assert!(!err.is_empty());
+            }
+        }
+        assert_eq!(backend::current_address(), before);
     }
 
     #[cfg(target_os = "windows")]

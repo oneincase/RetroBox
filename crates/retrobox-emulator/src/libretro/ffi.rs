@@ -4,15 +4,54 @@
 use std::ffi::{c_char, c_void};
 
 pub(super) const API_VERSION: u32 = 1;
-pub(super) const ENV_SET_PIXEL_FORMAT: u32 = 10;
+pub(super) const ENV_SET_ROTATION: u32 = 1;
+pub(super) const ENV_GET_CAN_DUPE: u32 = 3;
+pub(super) const ENV_SET_MESSAGE: u32 = 6;
+pub(super) const ENV_SHUTDOWN: u32 = 7;
 pub(super) const ENV_GET_SYSTEM_DIRECTORY: u32 = 9;
-pub(super) const ENV_GET_SAVE_DIRECTORY: u32 = 31;
-pub(super) const PIXEL_XRGB8888: u32 = 1;
-pub(super) const PIXEL_RGB565: u32 = 2;
+pub(super) const ENV_SET_PIXEL_FORMAT: u32 = 10;
+pub(super) const ENV_SET_DISK_CONTROL_INTERFACE: u32 = 13;
+pub(super) const ENV_SET_HW_RENDER: u32 = 14;
 pub(super) const ENV_GET_VARIABLE: u32 = 15;
 pub(super) const ENV_SET_VARIABLES: u32 = 16;
+pub(super) const ENV_GET_VARIABLE_UPDATE: u32 = 17;
+pub(super) const ENV_GET_RUMBLE_INTERFACE: u32 = 23;
+pub(super) const ENV_GET_SENSOR_INTERFACE: u32 = 25 | 0x10000;
+pub(super) const ENV_GET_LOG_INTERFACE: u32 = 27;
+pub(super) const ENV_GET_CORE_ASSETS_DIRECTORY: u32 = 30;
+pub(super) const ENV_GET_SAVE_DIRECTORY: u32 = 31;
+pub(super) const ENV_SET_SYSTEM_AV_INFO: u32 = 32;
+pub(super) const ENV_SET_GEOMETRY: u32 = 37;
+pub(super) const ENV_GET_LANGUAGE: u32 = 39;
+pub(super) const ENV_GET_HW_RENDER_INTERFACE: u32 = 41 | 0x10000;
+pub(super) const ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE: u32 = 43 | 0x10000;
+pub(super) const ENV_SET_HW_SHARED_CONTEXT: u32 = 44 | 0x10000;
+pub(super) const ENV_GET_CORE_OPTIONS_VERSION: u32 = 52;
+pub(super) const ENV_SET_CORE_OPTIONS: u32 = 53;
+pub(super) const ENV_SET_CORE_OPTIONS_INTL: u32 = 54;
+pub(super) const ENV_GET_PREFERRED_HW_RENDER: u32 = 56;
+pub(super) const ENV_SET_DISK_CONTROL_EXT_INTERFACE: u32 = 58;
+pub(super) const ENV_GET_MESSAGE_INTERFACE_VERSION: u32 = 59;
+pub(super) const ENV_SET_MESSAGE_EXT: u32 = 60;
+pub(super) const ENV_SET_CORE_OPTIONS_V2: u32 = 67;
+pub(super) const ENV_SET_CORE_OPTIONS_V2_INTL: u32 = 68;
+pub(super) const ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: u32 = 73 | 0x10000;
+
+pub(super) const PIXEL_XRGB8888: u32 = 1;
+pub(super) const PIXEL_RGB565: u32 = 2;
+pub(super) const DEVICE_JOYPAD: u32 = 1;
 pub(super) const DEVICE_MOUSE: u32 = 2;
+pub(super) const DEVICE_ANALOG: u32 = 5;
 pub(super) const DEVICE_POINTER: u32 = 6;
+pub(super) const DEVICE_ID_JOYPAD_MASK: u32 = 256;
+pub(super) const RETRO_DEVICE_ID_ANALOG_LEFT: u32 = 0;
+pub(super) const RETRO_DEVICE_ID_ANALOG_RIGHT: u32 = 1;
+pub(super) const RETRO_DEVICE_ID_ANALOG_BUTTON: u32 = 2;
+pub(super) const RETRO_DEVICE_ID_ANALOG_X: u32 = 0;
+pub(super) const RETRO_DEVICE_ID_ANALOG_Y: u32 = 1;
+
+/// 支持最多 4 路控制器端口（满足 Wii U GamePad + Pro 1–4 人与多主机多人需求）。
+pub const MAX_CONTROLLER_PORTS: usize = 4;
 
 /// 标准化屏幕指针/触控输入（坐标以显示画面的 `[-32767, 32767]` 表示）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,37 +60,33 @@ pub struct PointerInput {
     pub y: i16,
     pub pressed: bool,
 }
-pub(super) const DEVICE_ANALOG: u32 = 5;
-pub(super) const DEVICE_ID_JOYPAD_MASK: u32 = 256;
-pub(super) const DEVICE_JOYPAD: u32 = 1;
-pub(super) const ENV_GET_CAN_DUPE: u32 = 3;
-pub(super) const ENV_GET_VARIABLE_UPDATE: u32 = 17;
-pub(super) const ENV_GET_LOG_INTERFACE: u32 = 27;
-pub(super) const ENV_GET_LANGUAGE: u32 = 39;
-pub(super) const ENV_GET_CORE_OPTIONS_VERSION: u32 = 52;
-pub(super) const ENV_SET_CORE_OPTIONS: u32 = 53;
-pub(super) const ENV_SET_CORE_OPTIONS_INTL: u32 = 54;
-pub(super) const ENV_SET_CORE_OPTIONS_V2: u32 = 67;
-pub(super) const ENV_SET_CORE_OPTIONS_V2_INTL: u32 = 68;
+
+/// 单端口完整控制器输入：16 位数字按键 + 左/右真模拟摇杆（Libretro 坐标系：Y 上负下正）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ControllerInput {
+    pub buttons: u16,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+}
+
+/// 核心经 `SET_MESSAGE` / `SET_MESSAGE_EXT` 报告的前端消息。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreMessage {
+    pub level: u32,
+    pub text: String,
+}
+
 pub(super) const RETRO_LANGUAGE_ENGLISH: u32 = 0;
 pub(super) const RETRO_LANGUAGE_CHINESE_SIMPLIFIED: u32 = 12;
-pub(super) const ENV_SET_DISK_CONTROL_INTERFACE: u32 = 13;
-pub(super) const ENV_SET_DISK_CONTROL_EXT_INTERFACE: u32 = 58;
-pub(super) const ENV_GET_RUMBLE_INTERFACE: u32 = 23;
 pub(super) const RETRO_RUMBLE_STRONG: u32 = 0;
 pub(super) const RETRO_RUMBLE_WEAK: u32 = 1;
 pub(super) const RETRO_MEMORY_SAVE_RAM: u32 = 0;
-/// 请求前端旋转显示：0/1/2/3 = 0/90/180/270 度逆时针（libretro.h 权威定义）。
-/// 街机竖屏游戏（CPS1 射击等）在核心内部横躺渲染，靠该命令告知纠正方向。
-pub(super) const ENV_SET_ROTATION: u32 = 1;
-
-/// Vulkan hardware render 相关环境命令（libretro.h）。
-/// 41/43/73 均带 RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000) 位。
-pub(super) const ENV_SET_HW_RENDER: u32 = 14;
-pub(super) const ENV_GET_HW_RENDER_INTERFACE: u32 = 41 | 0x10000;
-pub(super) const ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE: u32 = 43 | 0x10000;
-pub(super) const ENV_GET_PREFERRED_HW_RENDER: u32 = 56;
-pub(super) const ENV_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: u32 = 73 | 0x10000;
+pub(super) const RETRO_LOG_DEBUG: u32 = 0;
+pub(super) const RETRO_LOG_INFO: u32 = 1;
+pub(super) const RETRO_LOG_WARN: u32 = 2;
+pub(super) const RETRO_LOG_ERROR: u32 = 3;
 
 /// libretro.h 的 hw context 类型（与 enum retro_hw_context_type 一致：
 /// OPENGL_CORE=3、OPENGLES3=4——v0.5.43 前两者写反）。
@@ -96,6 +131,17 @@ pub(super) struct GameInfo {
     pub(super) data: *const c_void,
     pub(super) size: usize,
     pub(super) meta: *const c_char,
+}
+
+/// retro_game_geometry（SET_GEOMETRY），取自 Libretro ABI。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GameGeometry {
+    pub(super) base_width: u32,
+    pub(super) base_height: u32,
+    pub(super) max_width: u32,
+    pub(super) max_height: u32,
+    pub(super) aspect_ratio: f32,
 }
 
 /// retro_game_geometry + retro_system_timing，取自 Libretro ABI。
@@ -280,4 +326,34 @@ pub(super) type SetRumbleStateFn = unsafe extern "C" fn(u32, u32, u16) -> bool;
 #[derive(Clone, Copy)]
 pub(super) struct RetroRumbleInterface {
     pub(super) set_rumble_state: Option<SetRumbleStateFn>,
+}
+
+/// struct retro_message（SET_MESSAGE）
+#[repr(C)]
+pub(super) struct RetroMessage {
+    pub(super) msg: *const c_char,
+    pub(super) frames: u32,
+}
+
+/// struct retro_message_ext（SET_MESSAGE_EXT）
+#[repr(C)]
+pub(super) struct RetroMessageExt {
+    pub(super) msg: *const c_char,
+    pub(super) duration: u32,
+    pub(super) priority: u32,
+    pub(super) level: u32,
+    pub(super) target: u32,
+    pub(super) msg_type: u32,
+    pub(super) progress: i8,
+}
+
+pub(super) type SetSensorStateFn = unsafe extern "C" fn(u32, u32, u32) -> bool;
+pub(super) type GetSensorInputFn = unsafe extern "C" fn(u32, u32) -> f32;
+
+/// struct retro_sensor_interface（GET_SENSOR_INTERFACE）
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct RetroSensorInterface {
+    pub(super) set_sensor_state: Option<SetSensorStateFn>,
+    pub(super) get_sensor_input: Option<GetSensorInputFn>,
 }

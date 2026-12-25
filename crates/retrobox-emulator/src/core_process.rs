@@ -3,7 +3,7 @@
 //! 子进程通信由专属异步传输线程（`retrobox-remote-sim`）及后台回收器完成，
 //! UI 主线程与 `UiIo` 文件队列永不被核心调用或退卡卡死。
 
-use crate::libretro::{CoreOptionEntry, PointerInput};
+use crate::libretro::{ControllerInput, CoreOptionEntry, PointerInput, MAX_CONTROLLER_PORTS};
 use crate::sim_thread::{compute_paced_frame_duration, SimFrame};
 use retrobox_domain::platform as platforms;
 use retrobox_video::graphics::Options as DisplayOptions;
@@ -65,7 +65,14 @@ pub const FLAG: &str = "--retrobox-core-worker";
 const ENV_IPC_FD: &str = "RETROBOX_IPC_FD";
 #[cfg(unix)]
 const ENV_SHM_FD: &str = "RETROBOX_SHM_FD";
+const ENV_SAVE_DIR: &str = "RETROBOX_SAVE_DIR";
 const ENV_DISPLAY_OPTS: &str = "RETROBOX_DISPLAY_OPTS";
+
+const FRAME_STATUS_CORE_LOST: u8 = 1 << 0;
+const FRAME_STATUS_SHUTDOWN: u8 = 1 << 1;
+const FRAME_STATUS_MESSAGE: u8 = 1 << 2;
+const PORT_WIRE_BYTES: usize = 10;
+const PORTS_WIRE_LEN: usize = MAX_CONTROLLER_PORTS * PORT_WIRE_BYTES;
 
 const FRAME: u8 = 1;
 const SAVE: u8 = 2;
@@ -84,7 +91,7 @@ const RESTORE_SRAM: u8 = 13;
 const LIMIT: usize = 128 * 1024 * 1024;
 const FRAME_QUEUE_CAPACITY: usize = 3;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
-const WARMUP_FRAME_TIMEOUT: Duration = Duration::from_secs(12);
+const WARMUP_FRAME_TIMEOUT: Duration = Duration::from_secs(25);
 const STEADY_FRAME_TIMEOUT: Duration = Duration::from_secs(6);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -467,7 +474,7 @@ pub struct Output {
 
 enum CtrlMsg {
     StepFrame {
-        buttons: u16,
+        ports: [ControllerInput; MAX_CONTROLLER_PORTS],
         point: Option<PointerInput>,
         reply: mpsc::SyncSender<io::Result<Output>>,
     },
@@ -509,7 +516,7 @@ struct RemoteState {
     running: AtomicBool,
     pump_enabled: AtomicBool,
     paused: AtomicBool,
-    buttons: AtomicU32,
+    ports: Mutex<[ControllerInput; MAX_CONTROLLER_PORTS]>,
     point: AtomicU64,
     tap_point: AtomicU64,
     speed: AtomicU32,
@@ -929,12 +936,45 @@ fn spawn_reaper(child: Option<SpawnedChild>, actor: Option<JoinHandle<()>>) -> O
         .ok()
 }
 
+#[cfg(any(unix, windows, test))]
+fn encode_ports(ports: &[ControllerInput; MAX_CONTROLLER_PORTS]) -> [u8; PORTS_WIRE_LEN] {
+    let mut out = [0u8; PORTS_WIRE_LEN];
+    for (i, port) in ports.iter().enumerate() {
+        let off = i * PORT_WIRE_BYTES;
+        out[off..off + 2].copy_from_slice(&port.buttons.to_le_bytes());
+        out[off + 2..off + 4].copy_from_slice(&port.lx.to_le_bytes());
+        out[off + 4..off + 6].copy_from_slice(&port.ly.to_le_bytes());
+        out[off + 6..off + 8].copy_from_slice(&port.rx.to_le_bytes());
+        out[off + 8..off + 10].copy_from_slice(&port.ry.to_le_bytes());
+    }
+    out
+}
+
+#[cfg(any(unix, windows, test))]
+fn decode_ports(buf: &[u8]) -> [ControllerInput; MAX_CONTROLLER_PORTS] {
+    let mut out = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+    for (i, port) in out.iter_mut().enumerate() {
+        let off = i * PORT_WIRE_BYTES;
+        if off + PORT_WIRE_BYTES > buf.len() {
+            break;
+        }
+        port.buttons = u16::from_le_bytes([buf[off], buf[off + 1]]);
+        port.lx = i16::from_le_bytes([buf[off + 2], buf[off + 3]]);
+        port.ly = i16::from_le_bytes([buf[off + 4], buf[off + 5]]);
+        port.rx = i16::from_le_bytes([buf[off + 6], buf[off + 7]]);
+        port.ry = i16::from_le_bytes([buf[off + 8], buf[off + 9]]);
+    }
+    out
+}
+
 #[cfg(any(unix, windows))]
 struct FrameReply {
     image: Option<(Vec<u8>, u32, u32)>,
     audio: Vec<i16>,
     aspect: f32,
     core_lost: bool,
+    shutdown_requested: bool,
+    core_message: Option<String>,
     hw_backend: u8,
     worker_cpu_us: u64,
     disc: Option<(u32, u32)>,
@@ -945,7 +985,7 @@ struct FrameReply {
 fn send_frame_rpc(
     s: &mut Stream,
     shm: Option<&ShmMapping>,
-    buttons: u16,
+    ports: &[ControllerInput; MAX_CONTROLLER_PORTS],
     point: Option<PointerInput>,
     read_timeout: Duration,
 ) -> io::Result<FrameReply> {
@@ -956,18 +996,24 @@ fn send_frame_rpc(
         Some(_) => 2u8,
         None => 0u8,
     };
-    let mut request = [FRAME, 0, 0, pointer_flag, 0, 0, 0, 0];
-    request[1..3].copy_from_slice(&buttons.to_le_bytes());
+    let mut request = [0u8; 7 + PORTS_WIRE_LEN];
+    request[0] = FRAME;
+    request[1] = MAX_CONTROLLER_PORTS as u8;
+    request[2] = pointer_flag;
     if let Some(p) = point {
-        request[4..6].copy_from_slice(&p.x.to_le_bytes());
-        request[6..].copy_from_slice(&p.y.to_le_bytes());
+        request[3..5].copy_from_slice(&p.x.to_le_bytes());
+        request[5..7].copy_from_slice(&p.y.to_le_bytes());
     }
+    request[7..].copy_from_slice(&encode_ports(ports));
     s.write_all(&request)?;
 
     let mut hdr = [0u8; 28];
     s.read_exact(&mut hdr)?;
     let shm_slot = hdr[0];
-    let core_lost = hdr[1] != 0;
+    let status_flags = hdr[1];
+    let core_lost = (status_flags & FRAME_STATUS_CORE_LOST) != 0;
+    let shutdown_requested = (status_flags & FRAME_STATUS_SHUTDOWN) != 0;
+    let has_message = (status_flags & FRAME_STATUS_MESSAGE) != 0;
     let hw_backend = hdr[2];
     let has_disc = hdr[3] != 0;
     let w = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
@@ -1012,11 +1058,19 @@ fn send_frame_rpc(
         .chunks_exact(2)
         .map(|v| i16::from_le_bytes([v[0], v[1]]))
         .collect();
+    let core_message = if has_message {
+        let raw = receive(s, 4096)?;
+        Some(String::from_utf8_lossy(&raw).into_owned())
+    } else {
+        None
+    };
     Ok(FrameReply {
         image,
         audio,
         aspect,
         core_lost,
+        shutdown_requested,
+        core_message,
         hw_backend,
         worker_cpu_us,
         disc,
@@ -1040,16 +1094,21 @@ fn handle_control(
             return false;
         }
         CtrlMsg::StepFrame {
-            buttons,
+            ports,
             point,
             reply,
         } => {
-            let res = send_frame_rpc(s, shm, buttons, point, WARMUP_FRAME_TIMEOUT).map(|f| {
-                state.core_lost.store(f.core_lost, Ordering::Relaxed);
+            let res = send_frame_rpc(s, shm, &ports, point, WARMUP_FRAME_TIMEOUT).map(|f| {
+                state
+                    .core_lost
+                    .store(f.core_lost || f.shutdown_requested, Ordering::Relaxed);
                 state.hw_backend.store(f.hw_backend, Ordering::Relaxed);
                 state.worker_cpu_us.store(f.worker_cpu_us, Ordering::Relaxed);
                 state.disc_status.store(pack_disc(f.disc), Ordering::Relaxed);
                 state.rumble.store(pack_rumble(f.rumble), Ordering::Relaxed);
+                if (f.core_lost || f.shutdown_requested) && f.core_message.is_some() {
+                    *state.worker_lost.lock().unwrap() = f.core_message;
+                }
                 Output {
                     image: f.image,
                     audio: f.audio,
@@ -1251,7 +1310,7 @@ fn actor_loop(
 
         let tick_idx = state.ticks.fetch_add(1, Ordering::Relaxed) + 1;
         let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
-        let buttons = state.buttons.load(Ordering::Relaxed) as u16;
+        let ports = *state.ports.lock().unwrap();
         let latched_tap = state.tap_point.swap(0, Ordering::AcqRel);
         let point = unpack_point(if latched_tap != 0 {
             latched_tap
@@ -1265,9 +1324,11 @@ fn actor_loop(
             STEADY_FRAME_TIMEOUT
         };
 
-        match send_frame_rpc(&mut s, shm.as_deref(), buttons, point, timeout) {
+        match send_frame_rpc(&mut s, shm.as_deref(), &ports, point, timeout) {
             Ok(reply) => {
-                state.core_lost.store(reply.core_lost, Ordering::Relaxed);
+                state
+                    .core_lost
+                    .store(reply.core_lost || reply.shutdown_requested, Ordering::Relaxed);
                 state.hw_backend.store(reply.hw_backend, Ordering::Relaxed);
                 state
                     .worker_cpu_us
@@ -1278,6 +1339,13 @@ fn actor_loop(
                 state
                     .rumble
                     .store(pack_rumble(reply.rumble), Ordering::Relaxed);
+                if (reply.core_lost || reply.shutdown_requested) && state.running.load(Ordering::Acquire) {
+                    if let Some(msg) = reply.core_message.as_ref() {
+                        *state.worker_lost.lock().unwrap() = Some(msg.clone());
+                    } else if reply.shutdown_requested {
+                        *state.worker_lost.lock().unwrap() = Some("核心请求关闭会话".to_owned());
+                    }
+                }
                 if let Some((rgba, w, h)) = reply.image {
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut q = state.frames.lock().unwrap();
@@ -1312,6 +1380,9 @@ fn actor_loop(
                     while q.len() > FRAME_QUEUE_CAPACITY {
                         q.pop_front();
                     }
+                }
+                if reply.shutdown_requested {
+                    return;
                 }
             }
             Err(err) => {
@@ -1430,7 +1501,7 @@ fn build_remote_from_stream(
         running: AtomicBool::new(true),
         pump_enabled: AtomicBool::new(false),
         paused: AtomicBool::new(false),
-        buttons: AtomicU32::new(0),
+        ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
         point: AtomicU64::new(0),
         tap_point: AtomicU64::new(0),
         speed: AtomicU32::new(1),
@@ -1482,14 +1553,25 @@ fn build_remote_from_stream(
 
 impl Remote {
     pub fn start(exe: &Path, rom: &Path, bios: &Path, platform: &str) -> io::Result<Self> {
-        Self::start_with_options(exe, rom, bios, platform, DisplayOptions::default())
+        Self::start_with_dirs(exe, rom, bios, None, platform, DisplayOptions::default())
     }
 
-    #[cfg(unix)]
     pub fn start_with_options(
         exe: &Path,
         rom: &Path,
         bios: &Path,
+        platform: &str,
+        display: DisplayOptions,
+    ) -> io::Result<Self> {
+        Self::start_with_dirs(exe, rom, bios, None, platform, display)
+    }
+
+    #[cfg(unix)]
+    pub fn start_with_dirs(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
         platform: &str,
         display: DisplayOptions,
     ) -> io::Result<Self> {
@@ -1527,6 +1609,11 @@ impl Remote {
             cmd.env_remove(ENV_SHM_FD);
         }
         cmd.env(ENV_DISPLAY_OPTS, encode_display_opts(display));
+        if let Some(dir) = save_dir {
+            cmd.env(ENV_SAVE_DIR, dir);
+        } else {
+            cmd.env_remove(ENV_SAVE_DIR);
+        }
         if cfg!(target_os = "macos") {
             let sidecar = resolve_sidecar_vulkan_library_in(exe, profile, &dev_core_dir());
             if let Some(sidecar) = sidecar {
@@ -1609,10 +1696,11 @@ impl Remote {
     }
 
     #[cfg(windows)]
-    pub fn start_with_options(
+    pub fn start_with_dirs(
         exe: &Path,
         rom: &Path,
         bios: &Path,
+        save_dir: Option<&Path>,
         platform: &str,
         display: DisplayOptions,
     ) -> io::Result<Self> {
@@ -1640,6 +1728,11 @@ impl Remote {
             cmd.env_remove(win_backend::ENV_SHM_NAME);
         }
         cmd.env(ENV_DISPLAY_OPTS, encode_display_opts(display));
+        if let Some(dir) = save_dir {
+            cmd.env(ENV_SAVE_DIR, dir);
+        } else {
+            cmd.env_remove(ENV_SAVE_DIR);
+        }
         cmd.env(
             "RETROBOX_LANG_EN",
             if crate::libretro::core_language_is_english() {
@@ -1680,10 +1773,11 @@ impl Remote {
     }
 
     #[cfg(not(any(unix, windows)))]
-    pub fn start_with_options(
+    pub fn start_with_dirs(
         _: &Path,
         _: &Path,
         _: &Path,
+        _: Option<&Path>,
         _: &str,
         _: DisplayOptions,
     ) -> io::Result<Self> {
@@ -1716,7 +1810,19 @@ impl Remote {
     }
 
     pub fn send_input(&self, buttons: u16, point: Option<PointerInput>) {
-        self.state.buttons.store(u32::from(buttons), Ordering::Relaxed);
+        let mut ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        ports[0].buttons = buttons;
+        self.send_inputs(&ports, point);
+    }
+
+    pub fn send_inputs(
+        &self,
+        ports: &[ControllerInput; MAX_CONTROLLER_PORTS],
+        point: Option<PointerInput>,
+    ) {
+        if let Ok(mut guard) = self.state.ports.lock() {
+            *guard = *ports;
+        }
         let packed = pack_point(point);
         let prev = self.state.point.swap(packed, Ordering::Relaxed);
         if point.is_some_and(|p| p.pressed) && (prev & POINT_PRESSED_BIT) == 0 {
@@ -1896,8 +2002,19 @@ impl Remote {
     }
 
     pub fn frame(&self, buttons: u16, point: Option<PointerInput>) -> io::Result<Output> {
+        let mut ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        ports[0].buttons = buttons;
+        self.step_inputs(&ports, point)
+    }
+
+    pub fn step_inputs(
+        &self,
+        ports: &[ControllerInput; MAX_CONTROLLER_PORTS],
+        point: Option<PointerInput>,
+    ) -> io::Result<Output> {
+        let ports = *ports;
         self.request(WARMUP_FRAME_TIMEOUT, |reply| CtrlMsg::StepFrame {
-            buttons,
+            ports,
             point,
             reply,
         })?
@@ -1983,8 +2100,13 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
 
     let mut args = std::env::args_os().skip(2);
     let rom = args.next().ok_or_else(invalid)?;
-    crate::libretro::set_system_directory(args.next().ok_or_else(invalid)?)
-        .map_err(io::Error::other)?;
+    let bios_arg = args.next().ok_or_else(invalid)?;
+    crate::libretro::set_system_directory(&bios_arg).map_err(io::Error::other)?;
+    let save_arg = std::env::var_os(ENV_SAVE_DIR)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(&bios_arg));
+    crate::libretro::set_save_directory(save_arg).map_err(io::Error::other)?;
     let platform = args.next().ok_or_else(invalid)?;
     let platform = platform.to_string_lossy().into_owned();
     let profile = platforms::profile_for(&platform).ok_or_else(invalid)?;
@@ -2165,13 +2287,18 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 s.write_all(&[ok as u8])?;
             }
             FRAME => {
-                let mut b = [0; 7];
+                let mut b = [0u8; 6 + PORTS_WIRE_LEN];
                 s.read_exact(&mut b)?;
-                core.set_input(u16::from_le_bytes([b[0], b[1]]));
-                core.set_pointer((b[2] != 0).then(|| PointerInput {
-                    x: i16::from_le_bytes([b[3], b[4]]),
-                    y: i16::from_le_bytes([b[5], b[6]]),
-                    pressed: b[2] == 1,
+                let _port_count = b[0];
+                let ptr_flag = b[1];
+                let px = i16::from_le_bytes([b[2], b[3]]);
+                let py = i16::from_le_bytes([b[4], b[5]]);
+                let ports = decode_ports(&b[6..]);
+                core.set_inputs(&ports);
+                core.set_pointer((ptr_flag != 0).then(|| PointerInput {
+                    x: px,
+                    y: py,
+                    pressed: ptr_flag == 1,
                 }));
                 let (frame, audio) = unsafe { core.run_frame() };
                 let base_aspect = core.av_info().map_or(0., |info| info.aspect_ratio);
@@ -2202,14 +2329,21 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 } else {
                     u8::MAX
                 };
-                let lost = crate::libretro::core_lost() as u8;
+                let lost = crate::libretro::core_lost();
+                let shutdown = crate::libretro::core_shutdown_requested();
+                let core_msg = crate::libretro::take_core_message()
+                    .filter(|m| m.level >= 2 || lost || shutdown)
+                    .map(|m| m.text);
+                let status_flags = (u8::from(lost) * FRAME_STATUS_CORE_LOST)
+                    | (u8::from(shutdown) * FRAME_STATUS_SHUTDOWN)
+                    | (u8::from(core_msg.is_some()) * FRAME_STATUS_MESSAGE);
                 let backend = current_hw_backend();
                 let cpu_us = process_cpu_us();
                 let (rumble_strong, rumble_weak) = crate::libretro::rumble_state();
 
                 let mut hdr = Vec::with_capacity(36);
                 hdr.push(used_slot);
-                hdr.push(lost);
+                hdr.push(status_flags);
                 hdr.push(backend);
                 hdr.push(disc_now.is_some() as u8);
                 hdr.extend_from_slice(&w.to_le_bytes());
@@ -2232,6 +2366,9 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     .flat_map(i16::to_le_bytes)
                     .collect();
                 send(&mut s, &bytes)?;
+                if let Some(msg_text) = core_msg {
+                    send(&mut s, msg_text.as_bytes())?;
+                }
             }
             _ => return Err(invalid()),
         }
@@ -2427,7 +2564,7 @@ mod tests {
             running: AtomicBool::new(true),
             pump_enabled: AtomicBool::new(true),
             paused: AtomicBool::new(false),
-            buttons: AtomicU32::new(0),
+            ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
             point: AtomicU64::new(0),
             tap_point: AtomicU64::new(0),
             speed: AtomicU32::new(1),
@@ -2616,7 +2753,7 @@ mod tests {
             running: AtomicBool::new(false),
             pump_enabled: AtomicBool::new(false),
             paused: AtomicBool::new(false),
-            buttons: AtomicU32::new(0),
+            ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
             point: AtomicU64::new(0),
             tap_point: AtomicU64::new(0),
             speed: AtomicU32::new(1),
@@ -2671,6 +2808,43 @@ mod tests {
         assert!(remote.try_frame().is_none());
     }
 
+    #[test]
+    fn frame_ports_wire_encoding_roundtrips_all_four_ports_and_sticks() {
+        let ports = [
+            ControllerInput {
+                buttons: 0xA55A,
+                lx: 12_000,
+                ly: -32_767,
+                rx: -4_567,
+                ry: 32_767,
+            },
+            ControllerInput {
+                buttons: 1 << 3,
+                lx: -100,
+                ly: 200,
+                rx: 300,
+                ry: -400,
+            },
+            ControllerInput {
+                buttons: 0x00FF,
+                lx: 0,
+                ly: 0,
+                rx: 15_000,
+                ry: -15_000,
+            },
+            ControllerInput {
+                buttons: 0x8001,
+                lx: -32_000,
+                ly: 31_000,
+                rx: 1,
+                ry: -1,
+            },
+        ];
+        let encoded = encode_ports(&ports);
+        let decoded = decode_ports(&encoded);
+        assert_eq!(decoded, ports);
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_pipe_shm_and_nonblocking_shutdown_roundtrip() {
@@ -2706,7 +2880,7 @@ mod tests {
                 running: AtomicBool::new(true),
                 pump_enabled: AtomicBool::new(true),
                 paused: AtomicBool::new(false),
-                buttons: AtomicU32::new(0),
+                ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
                 point: AtomicU64::new(0),
                 tap_point: AtomicU64::new(0),
                 speed: AtomicU32::new(1),

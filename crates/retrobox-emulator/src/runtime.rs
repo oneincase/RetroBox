@@ -384,9 +384,36 @@ impl FromI16 for u16 {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct PadSlotState {
+    id: Option<gilrs::GamepadId>,
+    raw_buttons: u16,
+    lx: f32,
+    ly: f32,
+    rx: f32,
+    ry: f32,
+}
+
+/// 将物理摇杆浮点轴 `[-1.0, 1.0]` 按死区重映射为 Libretro `i16` 模拟值。
+/// Libretro Y 轴约定与 `gilrs` 相反（`gilrs` 上正下负 → Libretro 上负下正），通过 `invert_y` 翻转。
+pub fn normalize_axis_with_deadzone(raw: f32, deadzone: f32, invert_y: bool) -> i16 {
+    let clamped = raw.clamp(-1.0, 1.0);
+    let dz = deadzone.clamp(0.0, 0.95);
+    let mag = clamped.abs();
+    if mag <= dz {
+        return 0;
+    }
+    let scaled = ((mag - dz) / (1.0 - dz)).clamp(0.0, 1.0) * f32::from(i16::MAX);
+    let signed = if clamped < 0.0 { -scaled } else { scaled };
+    let oriented = if invert_y { -signed } else { signed };
+    oriented
+        .round()
+        .clamp(f32::from(i16::MIN + 1), f32::from(i16::MAX)) as i16
+}
+
 pub struct InputPoller {
     gilrs: Option<Gilrs>,
-    buttons: u16,
+    pad_slots: [PadSlotState; crate::libretro::MAX_CONTROLLER_PORTS],
     keyboard: u16,
     virtual_buttons: u16,
     pending: u16,
@@ -411,7 +438,7 @@ impl InputPoller {
     pub fn new() -> Self {
         Self {
             gilrs: Gilrs::new().ok(),
-            buttons: 0,
+            pad_slots: [PadSlotState::default(); crate::libretro::MAX_CONTROLLER_PORTS],
             keyboard: 0,
             virtual_buttons: 0,
             pending: 0,
@@ -436,7 +463,7 @@ impl InputPoller {
     fn new_headless() -> Self {
         Self {
             gilrs: None,
-            buttons: 0,
+            pad_slots: [PadSlotState::default(); crate::libretro::MAX_CONTROLLER_PORTS],
             keyboard: 0,
             virtual_buttons: 0,
             pending: 0,
@@ -691,7 +718,13 @@ impl InputPoller {
     pub fn clear_desktop(&mut self) {
         self.set_rumble(0, 0);
         self.ui_repeat.clear();
-        self.buttons = 0;
+        for slot in &mut self.pad_slots {
+            slot.raw_buttons = 0;
+            slot.lx = 0.0;
+            slot.ly = 0.0;
+            slot.rx = 0.0;
+            slot.ry = 0.0;
+        }
         self.pause_requested = false;
         self.keyboard = 0;
         self.virtual_buttons = 0;
@@ -757,50 +790,119 @@ impl InputPoller {
         crate::libretro::send_keyboard_event(pressed, key);
     }
 
+    fn slot_index_for_pad(&mut self, id: gilrs::GamepadId) -> Option<usize> {
+        if let Some(pos) = self.pad_slots.iter().position(|s| s.id == Some(id)) {
+            return Some(pos);
+        }
+        if let Some(free) = self.pad_slots.iter().position(|s| s.id.is_none()) {
+            self.pad_slots[free] = PadSlotState {
+                id: Some(id),
+                ..Default::default()
+            };
+            return Some(free);
+        }
+        None
+    }
+
     pub fn poll(&mut self) -> u16 {
         let platform = self.active_platform.clone();
         self.poll_for(&platform)
     }
 
     pub fn poll_for(&mut self, platform: &str) -> u16 {
-        if let Some(gilrs) = &mut self.gilrs {
-            while let Some(event) = gilrs.next_event() {
-                if let EventType::ButtonPressed(button, _) = event.event {
-                    self.buttons |= raw_gamepad_mask(button);
-                    if pause_chord(self.buttons, button) {
-                        self.pause_requested = true;
-                        self.buttons &=
-                            !(raw_gamepad_mask(Button::Select) | raw_gamepad_mask(Button::Start));
-                    }
-                }
-                if let EventType::ButtonReleased(button, _) = event.event {
-                    self.buttons &= !raw_gamepad_mask(button);
-                }
-            }
-        }
-        let gamepad_bits = self.resolve_held_gamepad_bits(platform);
-        gamepad_bits | self.keyboard | self.virtual_buttons | std::mem::take(&mut self.pending)
+        self.poll_ports(platform)[0].buttons
     }
 
-    fn resolve_held_gamepad_bits(&self, platform: &str) -> u16 {
-        if self.buttons == 0 {
-            return 0;
+    pub fn poll_ports(
+        &mut self,
+        platform: &str,
+    ) -> [crate::libretro::ControllerInput; crate::libretro::MAX_CONTROLLER_PORTS] {
+        use gilrs::Axis;
+        let mut events = Vec::new();
+        if let Some(gilrs) = &mut self.gilrs {
+            while let Some(event) = gilrs.next_event() {
+                events.push(event);
+            }
         }
+        for event in events {
+            match event.event {
+                EventType::ButtonPressed(button, _) => {
+                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
+                        self.pad_slots[slot_idx].raw_buttons |= raw_gamepad_mask(button);
+                        if slot_idx == 0 && pause_chord(self.pad_slots[0].raw_buttons, button) {
+                            self.pause_requested = true;
+                            self.pad_slots[0].raw_buttons &=
+                                !(raw_gamepad_mask(Button::Select) | raw_gamepad_mask(Button::Start));
+                        }
+                    }
+                }
+                EventType::ButtonReleased(button, _) => {
+                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
+                        self.pad_slots[slot_idx].raw_buttons &= !raw_gamepad_mask(button);
+                    }
+                }
+                EventType::AxisChanged(axis, value, _) => {
+                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
+                        let slot = &mut self.pad_slots[slot_idx];
+                        match axis {
+                            Axis::LeftStickX => slot.lx = value,
+                            Axis::LeftStickY => slot.ly = value,
+                            Axis::RightStickX => slot.rx = value,
+                            Axis::RightStickY => slot.ry = value,
+                            _ => {}
+                        }
+                    }
+                }
+                EventType::Disconnected => {
+                    if let Some(pos) = self.pad_slots.iter().position(|s| s.id == Some(event.id)) {
+                        self.pad_slots[pos] = PadSlotState::default();
+                        if pos == 0 {
+                            self.ui_repeat.clear();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let overrides = crate::keymap::effective_overrides(
             &self.custom_gamepad_buttons,
             &self.platform_custom_gamepad_buttons,
             platform,
         );
-        let mut out = 0u16;
-        for (_, default_bit, code) in crate::keymap::GAMEPAD_BUTTON_DEFAULTS {
-            if (self.buttons & (1u16 << default_bit)) != 0 {
-                if let Some(mapped_bit) = crate::keymap::resolve_gamepad_bit(code, &overrides) {
-                    out |= 1u16 << mapped_bit;
-                }
-            }
+        let port0_extra = self.keyboard | self.virtual_buttons | std::mem::take(&mut self.pending);
+        let mut out =
+            [crate::libretro::ControllerInput::default(); crate::libretro::MAX_CONTROLLER_PORTS];
+        for (idx, dst) in out.iter_mut().enumerate() {
+            let slot = self.pad_slots[idx];
+            let pad_bits = resolve_gamepad_bits(slot.raw_buttons, &overrides);
+            dst.buttons = if idx == 0 {
+                pad_bits | port0_extra
+            } else {
+                pad_bits
+            };
+            dst.lx = normalize_axis_with_deadzone(slot.lx, self.deadzone, false);
+            dst.ly = normalize_axis_with_deadzone(slot.ly, self.deadzone, true);
+            dst.rx = normalize_axis_with_deadzone(slot.rx, self.deadzone, false);
+            dst.ry = normalize_axis_with_deadzone(slot.ry, self.deadzone, true);
         }
         out
     }
+}
+
+fn resolve_gamepad_bits(raw_buttons: u16, overrides: &BTreeMap<String, String>) -> u16 {
+    if raw_buttons == 0 {
+        return 0;
+    }
+    let mut out = 0u16;
+    for (_, default_bit, code) in crate::keymap::GAMEPAD_BUTTON_DEFAULTS {
+        if (raw_buttons & (1u16 << default_bit)) != 0 {
+            if let Some(mapped_bit) = crate::keymap::resolve_gamepad_bit(code, overrides) {
+                out |= 1u16 << mapped_bit;
+            }
+        }
+    }
+    out
 }
 
 fn pause_chord(buttons: u16, pressed: Button) -> bool {
@@ -1561,11 +1663,11 @@ impl Runtime {
         if !self.has_game() {
             return Ok(None);
         }
-        let buttons = self.input.poll_for(&self.platform);
+        let ports = self.input.poll_ports(&self.platform);
         let point = self.input.tap.take().or(self.input.stylus);
         if let Some(remote) = self.remote.clone() {
             if remote.is_sim_active() {
-                remote.send_input(buttons, point);
+                remote.send_inputs(&ports, point);
                 remote.set_pacing_offset_ns(self.audio.pacing_offset_ns());
                 let mut picture = None;
                 let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
@@ -1581,7 +1683,7 @@ impl Runtime {
             }
         }
         if let Some(sim) = self.sim.take() {
-            sim.send_input(buttons, point);
+            sim.send_inputs(ports, point);
             sim.set_pacing_offset_ns(self.audio.pacing_offset_ns());
             let mut picture = None;
             let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
@@ -1600,7 +1702,7 @@ impl Runtime {
             return Ok(None);
         };
         let core = core.lock().unwrap();
-        core.set_input(buttons);
+        core.set_inputs(&ports);
         core.set_pointer(point);
         let (frame, audio) = unsafe { core.run_frame() };
         let (strong, weak) = crate::libretro::rumble_state();
@@ -1939,14 +2041,14 @@ fn per_platform_gamepad_and_keyboard_bindings_apply_independently() {
     input.set_input_bindings(global_keys, plat_keys, global_pad, plat_pad);
 
     // 模拟按下物理手柄 South (bit 8) 与 L2 (bit 12)
-    input.buttons = button_bit(Button::South) | button_bit(Button::LeftTrigger2);
+    input.pad_slots[0].raw_buttons = button_bit(Button::South) | button_bit(Button::LeftTrigger2);
     // NES 继承全局：South -> B (bit 0)，L2 -> L2 (bit 12)
     assert_eq!(input.poll_for("nes"), (1 << 0) | (1 << 12));
     // N64 使用平台独立覆盖：South -> A (bit 8)，L2 -> L2 (bit 12)
     assert_eq!(input.poll_for("n64"), (1 << 8) | (1 << 12));
 
     // 键盘同理：NES 用全局 z -> A；Arcade 用平台 space -> A
-    input.buttons = 0;
+    input.pad_slots[0].raw_buttons = 0;
     input.set_keyboard_key_for("arcade", "space", true);
     assert_eq!(input.poll_for("arcade"), 1 << 8);
     input.set_keyboard_key_for("arcade", "space", false);
@@ -2031,4 +2133,43 @@ fn stereo_queue_drc_smooth_underrun_and_rumble_toggle_gate() {
     input.set_rumble_enabled(true);
     input.set_rumble(12_000, 8_000);
     assert_eq!(input.rumble_state(), (12_000, 8_000));
+}
+
+#[test]
+fn normalize_axis_applies_deadzone_and_inverts_libretro_y_axis() {
+    assert_eq!(normalize_axis_with_deadzone(0.20, 0.35, false), 0);
+    assert_eq!(normalize_axis_with_deadzone(-0.35, 0.35, true), 0);
+    // Full X tilt: +1.0 -> +32767, -1.0 -> -32767
+    assert_eq!(normalize_axis_with_deadzone(1.0, 0.35, false), i16::MAX);
+    assert_eq!(normalize_axis_with_deadzone(-1.0, 0.35, false), -i16::MAX);
+    // Full Y tilt (gilrs +1.0 up -> Libretro -32767 up; -1.0 down -> +32767 down)
+    assert_eq!(normalize_axis_with_deadzone(1.0, 0.35, true), -i16::MAX);
+    assert_eq!(normalize_axis_with_deadzone(-1.0, 0.35, true), i16::MAX);
+    // Mid-range rescaled smoothly above deadzone rather than snapping immediately.
+    let mid = normalize_axis_with_deadzone(0.675, 0.35, false);
+    assert!(
+        (15_500..=17_200).contains(&mid),
+        "expected ~0.5x max magnitude after deadzone rescaling, got {mid}"
+    );
+}
+
+#[test]
+fn input_poller_routes_dual_sticks_and_keyboard_per_port() {
+    let mut poller = InputPoller::new_headless();
+    poller.pad_slots[0].lx = 1.0;
+    poller.pad_slots[0].ly = 1.0; // gilrs up
+    poller.pad_slots[0].rx = -1.0;
+    poller.pad_slots[0].ry = -1.0; // gilrs down
+    poller.pad_slots[1].raw_buttons = 1 << 8;
+    poller.pad_slots[1].rx = 1.0;
+    poller.set_keyboard_key("j", true); // A on port 0 only
+
+    let ports = poller.poll_ports("wiiu");
+    assert_ne!(ports[0].buttons & (1 << 8), 0);
+    assert_eq!((ports[0].lx, ports[0].ly), (i16::MAX, -i16::MAX));
+    assert_eq!((ports[0].rx, ports[0].ry), (-i16::MAX, i16::MAX));
+    assert_eq!(ports[1].buttons, 1 << 8);
+    assert_eq!((ports[1].rx, ports[1].ry), (i16::MAX, 0));
+    assert_eq!(ports[2].buttons, 0);
+    assert_eq!(ports[3].buttons, 0);
 }

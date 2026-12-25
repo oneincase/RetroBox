@@ -35,8 +35,26 @@ pub(super) struct ContextStorage {
 
 pub(super) fn create_context(
     core_profile: bool,
+    version_major: u32,
+    version_minor: u32,
+) -> Result<ContextStorage, String> {
+    create_context_with_share(core_profile, version_major, version_minor, std::ptr::null_mut())
+}
+
+pub(super) fn create_shared_context(
+    primary: &ContextStorage,
+    core_profile: bool,
+    version_major: u32,
+    version_minor: u32,
+) -> Result<ContextStorage, String> {
+    create_context_with_share(core_profile, version_major, version_minor, primary.ctx)
+}
+
+fn create_context_with_share(
+    core_profile: bool,
     _version_major: u32,
     _version_minor: u32,
+    share_ctx: CGLContextObj,
 ) -> Result<ContextStorage, String> {
     let profile = if core_profile {
         K_CGL_OGLP_3_2_CORE
@@ -56,7 +74,7 @@ pub(super) fn create_context(
         }
     }
     let mut ctx: CGLContextObj = std::ptr::null_mut();
-    let err = unsafe { CGLCreateContext(pix, std::ptr::null_mut(), &mut ctx) };
+    let err = unsafe { CGLCreateContext(pix, share_ctx, &mut ctx) };
     unsafe { CGLReleasePixelFormat(pix) };
     if err != 0 || ctx.is_null() {
         return Err(format!("CGLCreateContext 失败: {err}"));

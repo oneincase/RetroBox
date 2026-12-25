@@ -8,7 +8,7 @@
 //! - frame pacing：按核心报告的 fps 用 sleep 对齐（音频样本随帧发出）
 //! - 输入通过 channel 送入（UI 线程不会被核心调用阻塞）
 
-use crate::libretro::{LibretroCore, PointerInput};
+use crate::libretro::{ControllerInput, LibretroCore, PointerInput, MAX_CONTROLLER_PORTS};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 /// UI → 模拟线程的命令。
 pub enum SimCmd {
-    /// 本帧的输入（按钮位掩码、指针/触笔位置）。
-    Input(u16, Option<PointerInput>),
+    /// 本帧的输入（全端口按键+双模拟摇杆、指针/触笔位置）。
+    Inputs([ControllerInput; MAX_CONTROLLER_PORTS], Option<PointerInput>),
     /// 调节快进倍速（1× / 2× / 4×）。
     SetSpeed(u32),
     /// 请求退出模拟线程。
@@ -116,7 +116,17 @@ impl SimThread {
     }
 
     pub fn send_input(&self, buttons: u16, point: Option<PointerInput>) {
-        let _ = self.cmd_tx.send(SimCmd::Input(buttons, point));
+        let mut ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        ports[0].buttons = buttons;
+        self.send_inputs(ports, point);
+    }
+
+    pub fn send_inputs(
+        &self,
+        ports: [ControllerInput; MAX_CONTROLLER_PORTS],
+        point: Option<PointerInput>,
+    ) {
+        let _ = self.cmd_tx.send(SimCmd::Inputs(ports, point));
     }
 
     pub fn set_speed(&self, speed: u32) {
@@ -203,7 +213,7 @@ fn sim_loop(
     let aspect = av.map_or(0.0, |a| a.aspect_ratio);
     let frame_time = Duration::from_secs_f64(1.0 / fps);
 
-    let mut buttons: u16 = 0;
+    let mut ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
     let mut point: Option<PointerInput> = None;
     let mut latched_tap: Option<PointerInput> = None;
     let mut speed: u32 = 1;
@@ -214,8 +224,8 @@ fn sim_loop(
         // 1) 收命令（非阻塞）：拿到最新输入；保留本批次内刚按下的 tap 避免快速点击丢失。
         loop {
             match cmd_rx.try_recv() {
-                Ok(SimCmd::Input(b, p)) => {
-                    buttons = b;
+                Ok(SimCmd::Inputs(p_in, p)) => {
+                    ports = p_in;
                     if let Some(next) = p {
                         if next.pressed && !point.is_some_and(|prev| prev.pressed) {
                             latched_tap = Some(next);
@@ -242,11 +252,18 @@ fn sim_loop(
         let tick_idx = ticks.fetch_add(1, Ordering::Relaxed) + 1;
         let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
         let frame_point = latched_tap.take().or(point);
-        let (frame_opt, audio) = {
+        let (frame_opt, audio, live_aspect, live_rate) = {
             let core = core.lock().unwrap();
-            core.set_input(buttons);
+            core.set_inputs(&ports);
             core.set_pointer(frame_point);
-            unsafe { core.run_frame() }
+            let (vf, au) = unsafe { core.run_frame() };
+            let av_now = core.av_info();
+            let live_aspect = av_now.map_or(aspect, |a| a.aspect_ratio);
+            let live_rate = av_now
+                .map(|a| a.sample_rate)
+                .filter(|r| *r >= 4000.0)
+                .unwrap_or(rate);
+            (vf, au, live_aspect, live_rate)
         };
         if let Some(vf) = frame_opt {
             produced.fetch_add(1, Ordering::Relaxed);
@@ -262,13 +279,13 @@ fn sim_loop(
                 width: w,
                 height: h,
                 rgba,
-                aspect: if vf.rotation % 2 == 1 && aspect > 0.0 {
-                    1.0 / aspect
+                aspect: if vf.rotation % 2 == 1 && live_aspect > 0.0 {
+                    1.0 / live_aspect
                 } else {
-                    aspect
+                    live_aspect
                 },
                 audio: audio.samples,
-                sample_rate: rate,
+                sample_rate: live_rate,
                 frame_seq,
                 pts_ns,
                 speed_multiplier: speed,
@@ -284,9 +301,9 @@ fn sim_loop(
                 width: 0,
                 height: 0,
                 rgba: Vec::new(),
-                aspect,
+                aspect: live_aspect,
                 audio: audio.samples,
-                sample_rate: rate,
+                sample_rate: live_rate,
                 frame_seq,
                 pts_ns,
                 speed_multiplier: speed,

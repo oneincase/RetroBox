@@ -1,10 +1,13 @@
 //! Libretro 前端全局回调（视频刷新、音频采样、输入轮询、硬件渲染状态与异常标记）。
 
 use super::ffi::{
-    HwFrame, KeyboardCallbackFn, PixelFormat, PointerInput, RetroDiskControlCallback,
-    RetroFrameTimeCallback, VideoFrame, DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD,
-    DEVICE_MOUSE, DEVICE_POINTER, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL,
-    RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
+    AvInfo, ControllerInput, CoreMessage, GameGeometry, HwFrame, KeyboardCallbackFn, PixelFormat,
+    PointerInput, RetroDiskControlCallback, RetroFrameTimeCallback, SystemAvInfo, VideoFrame,
+    DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD, DEVICE_MOUSE, DEVICE_POINTER,
+    MAX_CONTROLLER_PORTS, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_DEVICE_ID_ANALOG_BUTTON,
+    RETRO_DEVICE_ID_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X,
+    RETRO_DEVICE_ID_ANALOG_Y, RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2,
+    RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_LOG_ERROR, RETRO_LOG_WARN,
     RETRO_RUMBLE_STRONG, RETRO_RUMBLE_WEAK,
 };
 use std::ffi::{c_char, c_void, CString};
@@ -83,7 +86,7 @@ pub extern "C" fn retrobox_note_core_log(text: *const c_char) {
 pub(super) struct CallbackState {
     pub(super) frame: Option<VideoFrame>,
     pub(super) audio_samples: Vec<i16>,
-    pub(super) input: u16,
+    pub(super) ports: [ControllerInput; MAX_CONTROLLER_PORTS],
     pub(super) pointer: Option<PointerInput>,
     pub(super) frame_dims: (u32, u32),
     pub(super) mouse_pos: (i32, i32),
@@ -184,6 +187,12 @@ pub fn set_disc_index(index: u32) -> Result<(), String> {
 }
 
 pub(super) static SYSTEM_DIRECTORY: OnceLock<Mutex<CString>> = OnceLock::new();
+pub(super) static SAVE_DIRECTORY: OnceLock<Mutex<CString>> = OnceLock::new();
+pub(super) static SAVE_DIRECTORY_SET: AtomicBool = AtomicBool::new(false);
+pub(super) static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+pub(super) static HW_SHARED_CONTEXT: AtomicBool = AtomicBool::new(false);
+pub(super) static LIVE_AV_INFO: Mutex<Option<AvInfo>> = Mutex::new(None);
+pub(super) static LAST_CORE_MESSAGE: Mutex<Option<CoreMessage>> = Mutex::new(None);
 pub(super) static PIXEL_FORMAT: Mutex<u32> = Mutex::new(PIXEL_XRGB8888);
 /// SET_ROTATION 报告的显示旋转（0-3）。逐帧打戳到 VideoFrame，由显示层转正。
 pub(super) static ROTATION: Mutex<u32> = Mutex::new(0);
@@ -216,6 +225,211 @@ pub fn set_system_directory(path: impl Into<PathBuf>) -> Result<(), String> {
         .lock()
         .map_err(|_| "system directory lock poisoned".to_owned())? = value;
     Ok(())
+}
+
+/// Returns the C-string pointer for the configured Libretro system/assets directory.
+pub(super) fn system_directory_ptr() -> *const c_char {
+    let guard = SYSTEM_DIRECTORY
+        .get_or_init(|| Mutex::new(CString::new(".").unwrap()))
+        .lock()
+        .unwrap();
+    guard.as_ptr()
+}
+
+/// Sets the isolated Libretro save directory (`RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY`).
+/// Used by multi-file core directories such as Wii U `mlc01/` and PSV `ux0/savedata` so they
+/// remain strictly separate from `bios_dir`.
+pub fn set_save_directory(path: impl Into<PathBuf>) -> Result<(), String> {
+    let path = path.into();
+    let value = CString::new(path.to_string_lossy().as_bytes())
+        .map_err(|_| "save directory contains NUL".to_owned())?;
+    let slot = SAVE_DIRECTORY.get_or_init(|| Mutex::new(CString::new(".").unwrap()));
+    *slot
+        .lock()
+        .map_err(|_| "save directory lock poisoned".to_owned())? = value;
+    SAVE_DIRECTORY_SET.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Returns the active save directory path (falls back to system directory when not explicitly set).
+pub fn save_directory() -> PathBuf {
+    if SAVE_DIRECTORY_SET.load(Ordering::Acquire) {
+        if let Some(slot) = SAVE_DIRECTORY.get() {
+            if let Ok(guard) = slot.lock() {
+                return PathBuf::from(guard.to_string_lossy().as_ref());
+            }
+        }
+    }
+    let slot = SYSTEM_DIRECTORY.get_or_init(|| Mutex::new(CString::new(".").unwrap()));
+    PathBuf::from(slot.lock().unwrap().to_string_lossy().as_ref())
+}
+
+pub(super) fn save_directory_ptr() -> *const c_char {
+    if SAVE_DIRECTORY_SET.load(Ordering::Acquire) {
+        if let Some(slot) = SAVE_DIRECTORY.get() {
+            return slot.lock().unwrap().as_ptr();
+        }
+    }
+    system_directory_ptr()
+}
+
+pub fn core_shutdown_requested() -> bool {
+    SHUTDOWN_REQUESTED.load(Ordering::Acquire)
+}
+
+pub fn hw_shared_context_requested() -> bool {
+    HW_SHARED_CONTEXT.load(Ordering::Acquire)
+}
+
+pub(super) fn clear_session_env_state() {
+    SHUTDOWN_REQUESTED.store(false, Ordering::Release);
+    HW_SHARED_CONTEXT.store(false, Ordering::Release);
+    *LIVE_AV_INFO.lock().unwrap() = None;
+    *LAST_CORE_MESSAGE.lock().unwrap() = None;
+    if let Ok(mut st) = callbacks().lock() {
+        st.ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+    }
+}
+
+fn compute_aspect(base_width: u32, base_height: u32, aspect_ratio: f32) -> f32 {
+    if aspect_ratio > 0.0 {
+        aspect_ratio
+    } else if base_height > 0 {
+        base_width as f32 / base_height as f32
+    } else {
+        0.0
+    }
+}
+
+pub(super) fn seed_initial_av_info(info: AvInfo) {
+    let mut live = LIVE_AV_INFO.lock().unwrap();
+    let prev = *live;
+    let merged = match prev {
+        // 如果 load_game 期间已经经 SET_GEOMETRY 更新了分辨率/长宽比，保留新几何尺寸而补全时机参数。
+        Some(existing) if existing.base_width > 0 && existing.base_height > 0 => AvInfo {
+            base_width: existing.base_width,
+            base_height: existing.base_height,
+            aspect_ratio: compute_aspect(
+                existing.base_width,
+                existing.base_height,
+                existing.aspect_ratio,
+            ),
+            fps: if info.fps > 1.0 { info.fps } else { existing.fps },
+            sample_rate: if info.sample_rate >= 4000.0 {
+                info.sample_rate
+            } else {
+                existing.sample_rate
+            },
+        },
+        _ => info,
+    };
+    *live = Some(merged);
+}
+
+pub fn live_av_info() -> Option<AvInfo> {
+    *LIVE_AV_INFO.lock().unwrap()
+}
+
+pub(super) fn apply_geometry_update(geom: GameGeometry) {
+    let aspect = compute_aspect(geom.base_width, geom.base_height, geom.aspect_ratio);
+    {
+        let mut live = LIVE_AV_INFO.lock().unwrap();
+        let (fps, sample_rate) = live
+            .map(|prev| (prev.fps, prev.sample_rate))
+            .unwrap_or((60.0, 48000.0));
+        *live = Some(AvInfo {
+            base_width: geom.base_width,
+            base_height: geom.base_height,
+            aspect_ratio: aspect,
+            fps,
+            sample_rate,
+        });
+    }
+    if geom.base_width > 0 && geom.base_height > 0 {
+        if let Ok(mut st) = callbacks().lock() {
+            st.frame_dims = (geom.base_width, geom.base_height);
+        }
+        if hw_render_is_gl() && retrobox_video::gl_frontend::frontend_ready() {
+            let (depth, stencil) = hw_render_callback()
+                .map(|cb| (cb.depth, cb.stencil))
+                .unwrap_or((false, false));
+            retrobox_video::gl_frontend::request_fbo_size(
+                geom.base_width,
+                geom.base_height,
+                depth,
+                stencil,
+            );
+        }
+    }
+}
+
+pub(super) fn apply_system_av_info_update(info: SystemAvInfo) {
+    let aspect = compute_aspect(info.base_width, info.base_height, info.aspect_ratio);
+    {
+        let mut live = LIVE_AV_INFO.lock().unwrap();
+        *live = Some(AvInfo {
+            base_width: info.base_width,
+            base_height: info.base_height,
+            aspect_ratio: aspect,
+            fps: info.fps,
+            sample_rate: info.sample_rate,
+        });
+    }
+    if info.base_width > 0 && info.base_height > 0 {
+        if let Ok(mut st) = callbacks().lock() {
+            st.frame_dims = (info.base_width, info.base_height);
+        }
+        if hw_render_is_gl() && retrobox_video::gl_frontend::frontend_ready() {
+            let (depth, stencil) = hw_render_callback()
+                .map(|cb| (cb.depth, cb.stencil))
+                .unwrap_or((false, false));
+            retrobox_video::gl_frontend::request_fbo_size(
+                info.base_width,
+                info.base_height,
+                depth,
+                stencil,
+            );
+        }
+    }
+}
+
+pub(super) fn record_core_message(level: u32, text: String) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if level >= RETRO_LOG_WARN {
+        eprintln!("[core-msg level={level}] {trimmed}");
+    }
+    *LAST_CORE_MESSAGE.lock().unwrap() = Some(CoreMessage {
+        level,
+        text: trimmed.to_owned(),
+    });
+}
+
+pub fn take_core_message() -> Option<CoreMessage> {
+    LAST_CORE_MESSAGE.lock().unwrap().take()
+}
+
+pub(super) fn peek_core_error_message() -> Option<String> {
+    LAST_CORE_MESSAGE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|m| m.level >= RETRO_LOG_ERROR || core_shutdown_requested())
+        .map(|m| m.text.clone())
+}
+
+pub(super) unsafe extern "C" fn set_sensor_state(
+    port: u32,
+    action: u32,
+    _rate: u32,
+) -> bool {
+    port == 0 && action <= 5
+}
+
+pub(super) unsafe extern "C" fn get_sensor_input(_port: u32, _id: u32) -> f32 {
+    0.0
 }
 
 /// 把桌面键盘事件派发给核心注册的键盘回调（RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK）。
@@ -401,36 +615,47 @@ pub(super) unsafe extern "C" fn input_state(
             _ => 0,
         };
     }
-    if port != 0 {
+    if port as usize >= MAX_CONTROLLER_PORTS {
         return 0;
     }
-    let buttons = callbacks().lock().unwrap().input;
+    let ctrl = callbacks().lock().unwrap().ports[port as usize];
     match device {
         DEVICE_JOYPAD => {
             if id == DEVICE_ID_JOYPAD_MASK {
                 // 批量查询：返回完整按钮位掩码（PCSX2 libretro 实测用此模式）
-                buttons as i16
+                ctrl.buttons as i16
             } else if id < 16 {
-                ((buttons >> id) & 1) as i16
+                ((ctrl.buttons >> id) & 1) as i16
             } else {
                 0
             }
         }
         DEVICE_ANALOG => {
-            // 桌面键位没有摇杆行程，把方向键映射为左摇杆满行程，
-            // 按钮模拟值（index 2）映射为按键压力；右摇杆居中
             let pressed = |bit: u32| -> i16 {
-                if buttons & (1 << bit) != 0 {
+                if ctrl.buttons & (1 << bit) != 0 {
                     i16::MAX
                 } else {
                     0
                 }
             };
             match (_index, id) {
-                (0, 0) => pressed(7).saturating_sub(pressed(6)), // 左摇杆 X：右-左
-                (0, 1) => pressed(5).saturating_sub(pressed(4)), // 左摇杆 Y：下-上
-                (1, _) => 0,                                     // 右摇杆居中
-                (2, id) if id < 16 => pressed(id),               // 按钮模拟压力
+                (RETRO_DEVICE_ID_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) => {
+                    if ctrl.lx != 0 || ctrl.ly != 0 {
+                        ctrl.lx
+                    } else {
+                        pressed(7).saturating_sub(pressed(6)) // 右-左
+                    }
+                }
+                (RETRO_DEVICE_ID_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y) => {
+                    if ctrl.lx != 0 || ctrl.ly != 0 {
+                        ctrl.ly
+                    } else {
+                        pressed(5).saturating_sub(pressed(4)) // 下-上
+                    }
+                }
+                (RETRO_DEVICE_ID_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X) => ctrl.rx,
+                (RETRO_DEVICE_ID_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y) => ctrl.ry,
+                (RETRO_DEVICE_ID_ANALOG_BUTTON, id) if id < 16 => pressed(id),
                 _ => 0,
             }
         }

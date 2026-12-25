@@ -10,13 +10,17 @@ pub mod render_fit;
 mod vfs;
 
 pub use callbacks::{
-    clear_hw_render, core_lost, disc_status, hw_render_callback, hw_render_is_gl,
-    hw_render_negotiation, hw_render_requested, reset_rumble, retrobox_note_core_log,
-    rumble_state, send_keyboard_event, set_disc_index, set_system_directory,
+    clear_hw_render, core_lost, core_shutdown_requested, disc_status, hw_render_callback,
+    hw_render_is_gl, hw_render_negotiation, hw_render_requested, hw_shared_context_requested,
+    reset_rumble, retrobox_note_core_log, rumble_state, save_directory, send_keyboard_event,
+    set_disc_index, set_save_directory, set_system_directory, take_core_message,
 };
 pub use core::LibretroCore;
 pub(crate) use core::extract_zip_disc;
-pub use ffi::{AudioChunk, AvInfo, HwFrame, PixelFormat, PointerInput, VideoFrame};
+pub use ffi::{
+    AudioChunk, AvInfo, ControllerInput, CoreMessage, HwFrame, PixelFormat, PointerInput,
+    VideoFrame, MAX_CONTROLLER_PORTS,
+};
 pub use options::{
     core_language_is_english, core_option_entries, core_options_snapshot,
     internal_resolution_capability, internal_resolution_option, reset_core_options,
@@ -952,5 +956,212 @@ mod frontend_tests {
 
         reset_rumble();
         assert_eq!(rumble_state(), (0, 0));
+    }
+
+    #[test]
+    fn save_directory_is_isolated_from_system_directory() {
+        let _guard = globals_guard();
+        let sys = std::env::temp_dir().join("retrobox-test-sys");
+        let sav = std::env::temp_dir().join("retrobox-test-save");
+        let prev_sys = {
+            let s = super::callbacks::SYSTEM_DIRECTORY
+                .get_or_init(|| std::sync::Mutex::new(std::ffi::CString::new(".").unwrap()))
+                .lock()
+                .unwrap();
+            std::path::PathBuf::from(s.to_string_lossy().as_ref())
+        };
+        set_system_directory(&sys).unwrap();
+        set_save_directory(&sav).unwrap();
+
+        let mut sys_ptr: *const std::ffi::c_char = std::ptr::null();
+        let mut assets_ptr: *const std::ffi::c_char = std::ptr::null();
+        let mut sav_ptr: *const std::ffi::c_char = std::ptr::null();
+        unsafe {
+            assert!(environment(
+                super::ffi::ENV_GET_SYSTEM_DIRECTORY,
+                (&mut sys_ptr as *mut *const std::ffi::c_char).cast()
+            ));
+            assert!(environment(
+                super::ffi::ENV_GET_CORE_ASSETS_DIRECTORY,
+                (&mut assets_ptr as *mut *const std::ffi::c_char).cast()
+            ));
+            assert!(environment(
+                super::ffi::ENV_GET_SAVE_DIRECTORY,
+                (&mut sav_ptr as *mut *const std::ffi::c_char).cast()
+            ));
+            assert_eq!(
+                CStr::from_ptr(sys_ptr).to_string_lossy(),
+                sys.to_string_lossy()
+            );
+            assert_eq!(
+                CStr::from_ptr(assets_ptr).to_string_lossy(),
+                sys.to_string_lossy()
+            );
+            assert_eq!(
+                CStr::from_ptr(sav_ptr).to_string_lossy(),
+                sav.to_string_lossy()
+            );
+        }
+        assert_ne!(sys_ptr, sav_ptr);
+        assert_eq!(save_directory(), sav);
+        super::callbacks::SAVE_DIRECTORY_SET
+            .store(false, std::sync::atomic::Ordering::Release);
+        set_system_directory(prev_sys).unwrap();
+    }
+
+    #[test]
+    fn geometry_av_info_message_shutdown_shared_context_and_sensor_abi_work() {
+        let _guard = globals_guard();
+        super::callbacks::clear_session_env_state();
+        super::callbacks::seed_initial_av_info(AvInfo {
+            base_width: 1280,
+            base_height: 720,
+            aspect_ratio: 16.0 / 9.0,
+            fps: 59.94,
+            sample_rate: 48_000.0,
+        });
+
+        let geom = super::ffi::GameGeometry {
+            base_width: 1920,
+            base_height: 1080,
+            max_width: 1920,
+            max_height: 1080,
+            aspect_ratio: 0.0,
+        };
+        assert!(unsafe {
+            environment(
+                super::ffi::ENV_SET_GEOMETRY,
+                (&geom as *const super::ffi::GameGeometry).cast_mut().cast(),
+            )
+        });
+        let after_geom = super::callbacks::live_av_info().unwrap();
+        assert_eq!((after_geom.base_width, after_geom.base_height), (1920, 1080));
+        assert!((after_geom.aspect_ratio - (16.0 / 9.0)).abs() < 0.01);
+        assert!((after_geom.fps - 59.94).abs() < 0.01);
+        assert_eq!(callbacks().lock().unwrap().frame_dims, (1920, 1080));
+
+        let new_av = super::ffi::SystemAvInfo {
+            base_width: 854,
+            base_height: 480,
+            max_width: 1920,
+            max_height: 1080,
+            aspect_ratio: 1.78,
+            fps: 60.0,
+            sample_rate: 44_100.0,
+        };
+        assert!(unsafe {
+            environment(
+                super::ffi::ENV_SET_SYSTEM_AV_INFO,
+                (&new_av as *const super::ffi::SystemAvInfo)
+                    .cast_mut()
+                    .cast(),
+            )
+        });
+        let after_av = super::callbacks::live_av_info().unwrap();
+        assert_eq!((after_av.base_width, after_av.base_height), (854, 480));
+        assert!((after_av.sample_rate - 44_100.0).abs() < 0.1);
+
+        let mut msg_ver: u32 = 0;
+        assert!(unsafe {
+            environment(
+                super::ffi::ENV_GET_MESSAGE_INTERFACE_VERSION,
+                (&mut msg_ver as *mut u32).cast(),
+            )
+        });
+        assert_eq!(msg_ver, 1);
+
+        let err_msg = std::ffi::CString::new("firmware.pup missing").unwrap();
+        let ext = super::ffi::RetroMessageExt {
+            msg: err_msg.as_ptr(),
+            duration: 3000,
+            priority: 1,
+            level: super::ffi::RETRO_LOG_ERROR,
+            target: 0,
+            msg_type: 0,
+            progress: -1,
+        };
+        assert!(unsafe {
+            environment(
+                super::ffi::ENV_SET_MESSAGE_EXT,
+                (&ext as *const super::ffi::RetroMessageExt).cast_mut().cast(),
+            )
+        });
+        let captured = take_core_message().expect("core message recorded");
+        assert_eq!(captured.level, super::ffi::RETRO_LOG_ERROR);
+        assert_eq!(captured.text, "firmware.pup missing");
+
+        assert!(!core_shutdown_requested());
+        assert!(unsafe { environment(super::ffi::ENV_SHUTDOWN, std::ptr::null_mut()) });
+        assert!(core_shutdown_requested());
+
+        assert!(!hw_shared_context_requested());
+        assert!(unsafe {
+            environment(super::ffi::ENV_SET_HW_SHARED_CONTEXT, std::ptr::null_mut())
+        });
+        assert!(hw_shared_context_requested());
+
+        let mut sensor = super::ffi::RetroSensorInterface {
+            set_sensor_state: None,
+            get_sensor_input: None,
+        };
+        assert!(unsafe {
+            environment(
+                super::ffi::ENV_GET_SENSOR_INTERFACE,
+                (&mut sensor as *mut super::ffi::RetroSensorInterface).cast(),
+            )
+        });
+        unsafe {
+            assert!((sensor.set_sensor_state.unwrap())(0, 0, 60));
+            assert_eq!((sensor.get_sensor_input.unwrap())(0, 0), 0.0);
+        }
+        super::callbacks::clear_session_env_state();
+    }
+
+    #[test]
+    fn dual_analog_and_multiport_input_state_propagate_independently() {
+        use super::callbacks::input_state;
+        let _guard = globals_guard();
+        super::callbacks::clear_session_env_state();
+
+        {
+            let mut st = callbacks().lock().unwrap();
+            st.ports[0] = ControllerInput {
+                buttons: 1 << 8,
+                lx: 12_345,
+                ly: -20_000,
+                rx: -30_000,
+                ry: 18_000,
+            };
+            st.ports[1] = ControllerInput {
+                buttons: 1 << 3,
+                lx: 500,
+                ly: 600,
+                rx: -700,
+                ry: 800,
+            };
+            // Port 2: only D-Pad right held with centered analog -> falls back Left Stick X to MAX.
+            st.ports[2] = ControllerInput {
+                buttons: 1 << 7,
+                lx: 0,
+                ly: 0,
+                rx: 0,
+                ry: 0,
+            };
+        }
+        unsafe {
+            assert_eq!(input_state(0, super::ffi::DEVICE_JOYPAD, 0, 8), 1);
+            assert_eq!(input_state(0, super::ffi::DEVICE_ANALOG, 0, 0), 12_345);
+            assert_eq!(input_state(0, super::ffi::DEVICE_ANALOG, 0, 1), -20_000);
+            assert_eq!(input_state(0, super::ffi::DEVICE_ANALOG, 1, 0), -30_000);
+            assert_eq!(input_state(0, super::ffi::DEVICE_ANALOG, 1, 1), 18_000);
+
+            assert_eq!(input_state(1, super::ffi::DEVICE_JOYPAD, 0, 3), 1);
+            assert_eq!(input_state(1, super::ffi::DEVICE_ANALOG, 0, 0), 500);
+            assert_eq!(input_state(1, super::ffi::DEVICE_ANALOG, 1, 1), 800);
+
+            assert_eq!(input_state(2, super::ffi::DEVICE_ANALOG, 0, 0), i16::MAX);
+            assert_eq!(input_state(4, super::ffi::DEVICE_JOYPAD, 0, 0), 0);
+        }
+        super::callbacks::clear_session_env_state();
     }
 }
