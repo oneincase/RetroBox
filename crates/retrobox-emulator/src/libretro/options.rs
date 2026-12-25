@@ -545,17 +545,30 @@ const PSV_LABELS: [&str; 4] = [
     "3× (2880×1632)",
     "4× (3840×2176)",
 ];
-/// Wii U（parallel-gx2 / Cemu libretro）：`cemu_internal_resolution` 0.25x–3x。
-const WIIU_VALUES: [&str; 7] = ["0.25x", "0.5x", "0.75x", "native", "1.5x", "2x", "3x"];
-const WIIU_LABELS: [&str; 7] = [
-    "0.25× (320×180)",
-    "0.5× (640×360)",
-    "0.75× (960×540)",
+/// Wii U（parallel-gx2 / Cemu libretro）：`cemu_internal_resolution` 1×–3×。
+/// 严格遵循全平台 `internal = 1 => 1× 原生` 契约，避免继承全局 `internal = 1` 时意外跌落至
+/// `0.25x (320×180)` 导致画面糊成马赛克；如需降分辨率档位仍可在「核心选项」手动选择。
+const WIIU_VALUES: [&str; 4] = ["native", "1.5x", "2x", "3x"];
+const WIIU_LABELS: [&str; 4] = [
     "1× Native (1280×720)",
     "1.5× (1920×1080)",
     "2× (2560×1440)",
     "3× (3840×2160)",
 ];
+
+impl InternalResolutionCapability {
+    /// 将 1-based 界面档位钳位映射到对应核心选项值，保证超出上限时取最高档而非回卷。
+    pub fn value_for(&self, scale: u32) -> &'static str {
+        let idx = scale.saturating_sub(1) as usize;
+        self.values[idx.min(self.values.len().saturating_sub(1))]
+    }
+
+    /// 将 1-based 界面档位钳位映射到展示标签，与 [`Self::value_for`] 保持严格一致。
+    pub fn label_for(&self, scale: u32) -> &'static str {
+        let idx = scale.saturating_sub(1) as usize;
+        self.labels[idx.min(self.labels.len().saturating_sub(1))]
+    }
+}
 
 /// 返回已核对过的核心内部渲染选项。MAME 选项只作用于 vector 游戏。
 pub fn internal_resolution_capability(platform: &str) -> Option<InternalResolutionCapability> {
@@ -614,12 +627,7 @@ pub fn set_internal_resolution(platform: &str, scale: u32) -> Result<bool, Strin
     let Some(capability) = internal_resolution_capability(platform) else {
         return Ok(false);
     };
-    let index = scale.saturating_sub(1) as usize;
-    let value = capability
-        .values
-        .get(index)
-        .copied()
-        .unwrap_or(capability.values[0]);
+    let value = capability.value_for(scale);
     set_core_option(capability.key, value)?;
     if platform == "n64" && FORCE_VULKAN_N64.load(std::sync::atomic::Ordering::Relaxed) {
         let parallel_scale = match scale {

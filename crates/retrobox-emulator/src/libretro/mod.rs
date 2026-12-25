@@ -1199,7 +1199,8 @@ mod frontend_tests {
         }
 
         let default_wiiu = retrobox_video::graphics::platform_default("wiiu");
-        assert_eq!(default_wiiu.internal, 4);
+        assert_eq!(default_wiiu.internal, 1);
+        assert_eq!(retrobox_video::graphics::Options::default().internal, 1);
         assert!(set_internal_resolution("wiiu", default_wiiu.internal).unwrap());
 
         let key = std::ffi::CString::new("cemu_internal_resolution").unwrap();
@@ -1211,13 +1212,20 @@ mod frontend_tests {
         let native_ptr = var.value;
         assert!(!native_ptr.is_null());
 
-        assert!(set_internal_resolution("wiiu", 6).unwrap());
+        assert!(set_internal_resolution("wiiu", 3).unwrap());
         var.value = std::ptr::null();
         assert!(unsafe { environment(ENV_GET_VARIABLE, (&raw mut var).cast::<c_void>()) });
         let two_x_ptr = var.value;
+
+        // 超过 Wii U 档位数（如全局 6×）应钳位到最高档 3x，而不是回卷到 native 或 0.25x
+        assert!(set_internal_resolution("wiiu", 6).unwrap());
+        var.value = std::ptr::null();
+        assert!(unsafe { environment(ENV_GET_VARIABLE, (&raw mut var).cast::<c_void>()) });
+        let three_x_ptr = var.value;
         unsafe {
             assert_eq!(CStr::from_ptr(native_ptr).to_str(), Ok("native"));
             assert_eq!(CStr::from_ptr(two_x_ptr).to_str(), Ok("2x"));
+            assert_eq!(CStr::from_ptr(three_x_ptr).to_str(), Ok("3x"));
         }
         super::callbacks::clear_session_env_state();
     }

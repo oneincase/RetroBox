@@ -53,7 +53,11 @@ impl Options {
             5=>self.effect=cycle(self.effect,4),
             6=>self.strength=(self.strength as i32+d*5).clamp(0,100) as u32,
             7=>self.crop=cycle(self.crop/2,5)*2,
-            8=>self.internal=cycle(self.internal.saturating_sub(1),internal_count.max(1) as i32)+1,
+            8 => {
+                let count = internal_count.max(1);
+                let cur = self.internal.saturating_sub(1).min(count - 1);
+                self.internal = cycle(cur, count as i32) + 1;
+            }
             13=>self.anisotropy=cycle(self.anisotropy,5),
             14=>self.upscale=cycle(self.upscale,5),
             15=>self.msaa=cycle(self.msaa,4),
@@ -79,8 +83,8 @@ pub fn platform_default(platform:&str)->Options{
         // 3D 主机/掌机：无滤镜，内部倍率 2×
         "ps1" | "psp" | "n64" | "dreamcast" | "gc" => { o.aspect=4; o.internal=2; }
         "psv" => { o.aspect=4; }
-        // Wii U WIIU_VALUES[3] = "native" (1280×720) 对应 1-indexed internal = 4
-        "wiiu" => { o.aspect=4; o.internal=4; }
+        // Wii U WIIU_VALUES[0] = "native" (1280×720) 对应 1-indexed internal = 1（与全平台统一契约对齐）
+        "wiiu" => { o.aspect=4; o.internal=1; }
         "ps2" | "flash" | "java" => { o.aspect=4; }
         // 双屏掌机默认保持原始比例
         "3ds" | "nds" => {}

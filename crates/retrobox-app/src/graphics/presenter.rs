@@ -44,12 +44,7 @@ impl Display {
             let key = game_key(rt);
             let opts = rt.display_profiles.effective(&key, &rt.platform);
             retrobox_emulator::libretro::internal_resolution_capability(&rt.platform).and_then(
-                |cap| {
-                    let is_native = (rt.platform == "wiiu" && opts.internal == 4)
-                        || (rt.platform != "wiiu" && opts.internal <= 1);
-                    let idx = opts.internal.saturating_sub(1) as usize % cap.labels.len();
-                    (!is_native).then(|| cap.labels[idx].to_owned())
-                },
+                |cap| (opts.internal > 1).then(|| cap.label_for(opts.internal).to_owned()),
             )
         } else {
             None

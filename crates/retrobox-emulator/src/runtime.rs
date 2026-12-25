@@ -1510,9 +1510,7 @@ impl Runtime {
         if changed {
             if let Some(remote) = &self.remote {
                 if let Some(cap) = crate::libretro::internal_resolution_capability(platform) {
-                    let index = scale.saturating_sub(1) as usize;
-                    let value = cap.values.get(index).copied().unwrap_or(cap.values[0]);
-                    remote.set_core_option(cap.key, value)?;
+                    remote.set_core_option(cap.key, cap.value_for(scale))?;
                 }
             }
         }

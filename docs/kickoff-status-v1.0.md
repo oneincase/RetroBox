@@ -1,5 +1,19 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 Wii U 内部分辨率默认档位对齐（修复继承全局 `internal = 1` 误跌落至 `0.25x` 模糊问题，2026-12-25）
+
+### 根因与修复
+- **统一 Wii U `internal = 1 => 1× Native (1280×720)` 契约（[`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs) / [`graphics.rs`](../crates/retrobox-video/src/graphics.rs) / [`profile.rs`](../crates/retrobox-app/src/graphics/profile.rs) / [`presenter.rs`](../crates/retrobox-app/src/graphics/presenter.rs) / [`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs)）**：
+  - 此前 `WIIU_VALUES` 将 `0.25x` / `0.5x` / `0.75x` 排在 `native` 之前（导致 `internal = 1` 映射 `0.25x (320×180)`、`internal = 4` 才是原生 720p），一旦用户存在全局 `"*"` 配置（默认 `internal = 1`）或走 `Options::default()` 启动 Wii U，核心即以 `320×180` 渲染再放大至 2.5K 导致画面与文字严重模糊；
+  - 将 `WIIU_VALUES` / `WIIU_LABELS` 对齐为 `["native", "1.5x", "2x", "3x"]`（`1× Native 1280×720` 至 `3× 3840×2160`，与 PSP/PSV/GC/N64/DC 等全平台 `1 => 1× 原生` 契约完全一致；降分辨率节能档仍可在「核心选项」手动选用），并将 `platform_default("wiiu").internal` 对齐为 `1`；
+  - 为 `InternalResolutionCapability` 新增 `value_for` / `label_for` 钳位映射并统一所有调用点，修复跨平台档位数不同时 UI 取模回卷与核心回退首档不一致的问题。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**294 passed, 0 failed, 44 ignored**。
+- 实机独立 Metal worker 验收（《零 濡鸦之巫女》）：默认 `internal = 1` 不再降为 `320×180 (0.25x)`，原生 1280×720 清晰出图。
+- `python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 Wii U（Cemu）WUP/NUS、ZIP64 压缩包识别与解包启动支持（2026-12-25）
 
 ### 完成清单
