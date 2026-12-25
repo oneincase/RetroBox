@@ -193,30 +193,30 @@ impl AppPrefs {
 
     /// 合并并发滑块/开关写入：通过单后台写入线程按序取出最新快照原子落盘，避免同名临时文件竞争与乱序覆盖。
     pub(crate) fn save_async(&self, root: PathBuf) {
-        use std::sync::{Condvar, Mutex, OnceLock};
+        use std::sync::{Arc, Condvar, Mutex, OnceLock};
         struct PrefsWriter {
             pending: Mutex<Option<(PathBuf, AppPrefs)>>,
             cv: Condvar,
         }
-        static WRITER: OnceLock<PrefsWriter> = OnceLock::new();
+        static WRITER: OnceLock<Arc<PrefsWriter>> = OnceLock::new();
         let writer = WRITER.get_or_init(|| {
-            let w = PrefsWriter {
+            let w = Arc::new(PrefsWriter {
                 pending: Mutex::new(None),
                 cv: Condvar::new(),
-            };
+            });
+            let bg = Arc::clone(&w);
             let _ = std::thread::Builder::new()
                 .name("retrobox-prefs-writer".into())
-                .spawn(|| {
-                    let w = WRITER.get().expect("writer initialized");
-                    let mut guard = w.pending.lock().unwrap_or_else(|e| e.into_inner());
+                .spawn(move || {
+                    let mut guard = bg.pending.lock().unwrap_or_else(|e| e.into_inner());
                     loop {
                         while guard.is_none() {
-                            guard = w.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                            guard = bg.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
                         }
                         if let Some((path, prefs)) = guard.take() {
                             drop(guard);
                             let _ = prefs.save_atomic(&path);
-                            guard = w.pending.lock().unwrap_or_else(|e| e.into_inner());
+                            guard = bg.pending.lock().unwrap_or_else(|e| e.into_inner());
                         }
                     }
                 });
