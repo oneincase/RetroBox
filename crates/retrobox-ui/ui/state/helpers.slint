@@ -10,7 +10,7 @@ export global UiText {
     }
 
     pure public function supports-save-state-hint(platform: string) -> bool {
-        return platform != "PSV" && platform != "WIIU";
+        return platform != "PSV" && platform != "WIIU" && platform != "FLASH" && platform != "JAVA";
     }
 
     pure public function relative-time(is-english: bool, now-unix: int, seconds: int) -> string {

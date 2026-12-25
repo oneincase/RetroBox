@@ -1,5 +1,28 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 UI 缺陷整改第二批（Batch 4B）：焦点滚随、手柄可达性与高危操作二次确认（2026-12-25）
+
+### 完成清单
+- **统一高危操作二次确认弹窗（[`confirm_dialog.slint`](../crates/retrobox-ui/ui/components/confirm_dialog.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - 新增可复用 `ConfirmDialog`（默认聚焦「取消」，支持键盘/手柄 `← →` 切换、`Esc/B` 取消、`Enter/A` 确认），覆盖删槽位、移出游戏库、移除 ROM 目录、恢复本地备份、轮换加密密钥、解除配对、重置所有画面覆盖、恢复默认/重置平台键位、恢复默认核心选项共 9 项高危动作。
+- **详情 / 暂停抽屉非即时存档收口与底部工具栏手柄可达（[`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) / [`helpers.slint`](../crates/retrobox-ui/ui/state/helpers.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - 扩展 `UiText.supports-save-state-hint` 覆盖 `PSV`/`WIIU`/`FLASH`/`JAVA`，详情抽屉对非即时存档平台隐藏「从头开始 / 槽位选择 / 读取槽位」三行并修正底栏提示；
+  - 新增 `item-visible` / `visual-row` / `visible-row-count` 统一行位、内容高度与滚随计算并在重开抽屉时重置 `list-scroll-y`，消除 `760×480` 小窗暂停菜单滚入空白区问题；
+  - 全面开放详情底部工具栏（`menu-index 10..15`：画面/换封面/改名/删槽位/目录/移出库）与暂停底部工具栏（`menu-index 10..17`：平台快捷键/音量/倍速/截图/设为封面/核心选项/删槽位/换碟）的键盘与手柄焦点导航及高亮。
+- **设置页全分类滚随、分类 0 去重、主音量双侧步进与分类 5 视觉焦点重排（[`settings_row.slint`](../crates/retrobox-ui/ui/components/settings_row.slint) / [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`controller_mapper.slint`](../crates/retrobox-ui/ui/components/controller_mapper.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - 按确认方案移除设置分类 0 中与分类 7 重复的「关于与第三方开源许可」行；
+  - 为 `SettingsRow` 新增 `stepper` 双侧 `‹ / ›` 步进模式，接入监控位置、主音量（鼠标可调小/调大）、更新通道与在线封面设置；
+  - 为分类 0/1/2/3/5 补齐 `preferred-height` 动态滚动高度与焦点自动滚随，修正分类 4 滚随视口高度、选项卡点击复位及空 BIOS 列表占位卡，补齐分类 2 WebDAV `Test ↔ Save` 与分类 4 `1 → 2` 水平焦点，并在设置页屏蔽 `Q/E/C` 误跳转；
+  - `ControllerMapper` 焦点重排为自上而下自然顺序（`0` 手柄/键盘切换 → `1` 重置 → `2` 作用域 → `3..18` 16 项键位 → `19..23` 底部调校卡），补齐滚随与捕获胶囊显式「取消」按钮，修复手柄捕获误导按 `B` 取消文案及非捕获态点击未绑键帽误劫持动作 `"a"` 的缺陷。
+- **核心选项与画质浮层滚随与快捷键补齐（[`core_options_overlay.slint`](../crates/retrobox-ui/ui/pages/core_options_overlay.slint) / [`gfx_overlay.slint`](../crates/retrobox-ui/ui/pages/gfx_overlay.slint)）**：
+  - 修正 `CoreOptionsOverlay` 滚随视口为 `Math.min(560px, root.height - 48px) - 178px`，新增 `LB/RB`（`Q/E`）切换分类与 `C` 聚焦搜索框；为 `GfxOverlay` 统一 `row-step` 与 `scroll-y` 焦点滚随。
+- **文档与测试同步**：同步更新 [`docs/ui-audit-and-optimization-v0.3.md`](./ui-audit-and-optimization-v0.3.md)、[`docs/slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md) 与 [`tests/ui/ui_tests.rs`](../crates/retrobox-app/tests/ui/ui_tests.rs)（新增 `batch4b_focus_scroll_gamepad_reachability_and_confirm_dialog_fixes` 并对齐既有焦点索引与确认流断言）。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**288 passed, 0 failed, 44 ignored**（`retrobox-app` 71 passed / 39 ignored，`retrobox-domain` 22 passed，`retrobox-emulator` 79 passed / 1 ignored，`retrobox-library` 37 passed，`retrobox-platform` 8 passed，`retrobox-save` 8 passed，`retrobox-sync` 15 passed / 1 ignored，`retrobox-video` 48 passed / 3 ignored）。
+- `python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 UI 缺陷整改第一批（Batch 4A）：7 项 P0 级交互与状态机缺陷修复（2026-12-25）
 
 ### 完成清单

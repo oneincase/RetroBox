@@ -979,7 +979,13 @@ fn p2_playing_hud_virtual_pad_and_core_options_navigation() {
     ui.invoke_ui_action("right".into());
     ui.invoke_ui_action("secondary".into());
     assert_eq!(*stepped.borrow(), vec![("snes_blend".to_owned(), 1)]);
+    assert!(ui.get_confirm_dialog_open(), "reset core options must ask confirmation");
+    assert_eq!(ui.get_confirm_dialog_kind(), "reset-core-options");
+    assert_eq!(reset_calls.get(), 0, "must not reset before confirmation");
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("confirm".into());
     assert_eq!(reset_calls.get(), 1);
+    assert!(!ui.get_confirm_dialog_open());
     ui.invoke_ui_action("back".into());
     assert!(!ui.get_core_options_open());
 }
@@ -1165,7 +1171,7 @@ fn p3_settings_key_capture_and_preferences_wiring() {
     ui.invoke_ui_action("right".into());
     assert_eq!(*vol_steps.borrow(), vec![-10, 10]);
 
-    // 更新通道切换（←/→）与软件更新动作触发（ui-index 7..8，不破坏既有 0..6 索引）
+    // 更新通道切换（←/→）与软件更新动作触发（移除重复关于行后 ui-index 6..7）
     let upd_channel_steps = Rc::new(RefCell::new(Vec::new()));
     let upd_triggers = Rc::new(std::cell::Cell::new(0));
     ui.on_cycle_update_channel({
@@ -1193,21 +1199,21 @@ fn p3_settings_key_capture_and_preferences_wiring() {
             ui.set_update_latest_version("0.2.5".into());
         }
     });
-    ui.set_ui_index(7);
+    ui.set_ui_index(6);
     ui.invoke_ui_action("right".into());
     ui.invoke_ui_action("left".into());
     assert_eq!(*upd_channel_steps.borrow(), vec![1, -1]);
-    ui.set_ui_index(8);
+    ui.set_ui_index(7);
     ui.invoke_ui_action("confirm".into());
     settle();
     assert_eq!(upd_triggers.get(), 1);
     assert_eq!(ui.get_update_state(), "downloading");
     assert_eq!(ui.get_update_progress(), 64);
 
-    // 手柄与按键：按键提示风格切换 + 改键捕获拦截下一个按键
+    // 手柄与按键：按键提示风格切换（位于舞台下方 3 + key_bindings.len()）+ 改键捕获拦截下一个按键
     ui.set_settings_category(5);
     ui.set_ui_zone(2);
-    ui.set_ui_index(1);
+    ui.set_ui_index(3);
     ui.invoke_ui_action("right".into());
     assert_eq!(*prompt_steps.borrow(), vec![1]);
 
@@ -1294,13 +1300,13 @@ fn settings_focus_navigation_covers_updater_webdav_cores_and_mapper() {
         move || skips.set(skips.get() + 1)
     });
 
-    ui.set_ui_index(9);
+    ui.set_ui_index(8);
     ui.invoke_ui_action("confirm".into());
     assert_eq!(auto_toggles.get(), 1);
     assert!(!ui.get_update_auto_check());
 
     ui.set_update_mirror_url("https://mirror.example.com/release-v1.json".into());
-    ui.set_ui_index(10);
+    ui.set_ui_index(9);
     ui.invoke_ui_action("confirm".into());
     assert_eq!(
         *saved_mirrors.borrow(),
@@ -1309,7 +1315,7 @@ fn settings_focus_navigation_covers_updater_webdav_cores_and_mapper() {
 
     ui.set_update_state("downloading".into());
     ui.invoke_ui_action("down".into());
-    assert_eq!(ui.get_ui_index(), 11);
+    assert_eq!(ui.get_ui_index(), 10);
     ui.invoke_ui_action("confirm".into());
     assert_eq!(cancels.get(), 1);
 
@@ -1375,7 +1381,7 @@ fn settings_focus_navigation_covers_updater_webdav_cores_and_mapper() {
     ui.invoke_ui_action("confirm".into());
     assert!(!ui.get_settings_show_cores());
 
-    // 4) Category 5: Pad/Keys toggle (0), pad/key binding capture (7..), and Platform Scope (23)
+    // 4) Category 5 (top-to-bottom): Pad/Keys toggle (0), Reset (1), Scope (2), bindings (3..18), bottom cards (19..23)
     let bindings_rows: Vec<KeyBindingItem> = retrobox_emulator::keymap::ACTION_DEFAULTS
         .iter()
         .map(|(act, _, def)| KeyBindingItem {
@@ -1406,18 +1412,18 @@ fn settings_focus_navigation_covers_updater_webdav_cores_and_mapper() {
         move |d| plat_steps.borrow_mut().push(d)
     });
 
-    ui.set_ui_index(7);
+    ui.set_ui_index(3);
     ui.invoke_ui_action("confirm".into());
     assert_eq!(*pad_caps.borrow(), vec!["up"]);
 
     ui.set_ui_index(0);
     ui.invoke_ui_action("right".into());
     assert_eq!(ui.get_controller_mapper_view(), 1);
-    ui.set_ui_index(7);
+    ui.set_ui_index(3);
     ui.invoke_ui_action("confirm".into());
     assert_eq!(*key_caps.borrow(), vec!["up"]);
 
-    ui.set_ui_index(23);
+    ui.set_ui_index(2);
     ui.invoke_ui_action("right".into());
     ui.invoke_ui_action("left".into());
     assert_eq!(*plat_steps.borrow(), vec![1, -1]);
@@ -3536,14 +3542,25 @@ fn batch4a_p0_pairing_escape_gfx_conflict_zorder_and_toast_fixes() {
     ui.set_ui_index(2);
     ui.invoke_ui_action("confirm".into());
     settle();
-    assert_eq!(rotated.get(), 1, "collapsed index 2 must trigger rotate_pairing_key");
+    assert!(ui.get_confirm_dialog_open(), "collapsed index 2 must open rotate-key confirm dialog");
+    assert_eq!(ui.get_confirm_dialog_kind(), "rotate-key");
+    assert_eq!(rotated.get(), 0);
     assert!(!ui.get_text_edit_active(), "hidden host-input must not steal focus");
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert_eq!(rotated.get(), 1, "confirming dialog must trigger rotate_pairing_key");
     ui.invoke_ui_action("right".into());
     assert_eq!(ui.get_ui_index(), 3, "right on collapsed Rotate moves to Unpair");
     ui.invoke_ui_action("confirm".into());
     settle();
-    assert_eq!(unpaired.get(), 1, "collapsed index 3 must trigger unpair_device");
+    assert!(ui.get_confirm_dialog_open(), "collapsed index 3 must open unpair confirm dialog");
+    assert_eq!(ui.get_confirm_dialog_kind(), "unpair");
     assert!(!ui.get_text_edit_active(), "hidden pin-input must not steal focus");
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert_eq!(unpaired.get(), 1, "confirming dialog must trigger unpair_device");
     ui.invoke_ui_action("left".into());
     assert_eq!(ui.get_ui_index(), 2);
     ui.invoke_ui_action("left".into());
@@ -3654,4 +3671,295 @@ fn batch4a_p0_pairing_escape_gfx_conflict_zorder_and_toast_fixes() {
     );
     ui.set_toast("".into());
     ui.set_pause_open(false);
+}
+
+#[test]
+fn batch4b_focus_scroll_gamepad_reachability_and_confirm_dialog_fixes() {
+    use retrobox_ui::{CoreOptionItem, SyncBackupItem};
+    use slint::platform::PointerEventButton;
+    use std::cell::Cell;
+
+    let ui = window();
+    let click_at = |x: f32, y: f32| {
+        let pos = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: pos });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        settle();
+    };
+
+    // 1) Detail overlay on non-savestate platform (PSV / FLASH / JAVA / WIIU):
+    //    hides savestate rows 1..3, skips them in nav, reaches bottom toolbar 10..15, confirms Remove
+    let removed = Rc::new(Cell::new(0u32));
+    let opened_folder = Rc::new(Cell::new(0u32));
+    ui.on_remove_from_library({
+        let c = removed.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.on_open_rom_folder({
+        let c = opened_folder.clone();
+        move || c.set(c.get() + 1)
+    });
+    let flash_game = LibraryGame {
+        game_id: "flash-1".into(),
+        title: "Alien Hominid".into(),
+        platform: "FLASH".into(),
+        ..Default::default()
+    };
+    ui.set_recent_games(ModelRc::new(VecModel::from(vec![flash_game])));
+    ui.set_current_page("home".into());
+    settle();
+    ui.set_ui_zone(1);
+    ui.set_ui_index(0);
+    ui.invoke_ui_action("secondary".into());
+    settle();
+    assert!(ui.get_detail_open());
+    assert!(!ui.get_current_can_save_state(), "FLASH must be marked non-savestate");
+    assert_eq!(ui.get_menu_index(), 0);
+    // Left/right on non-savestate detail must NOT jump to hidden slot row 2
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_menu_index(), 0);
+    // Down skips hidden 1..3 -> 4 (Favorite) -> 5 (Close) -> 10 (Display toolbar!)
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 4);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 5);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 10, "down from Close enters bottom toolbar Display");
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_menu_index(), 11);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_menu_index(), 12);
+    // Confirm on Rename (12) enters inline text-edit mode; Esc/back leaves cleanly
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert!(ui.get_text_edit_active(), "confirm on Rename must start inline editing");
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Escape.into() });
+    settle();
+    assert!(!ui.get_text_edit_active());
+    // Down from Rename (12) -> Remove (15), Left -> Folder (14, skipping hidden Del slot 13)
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 15);
+    ui.invoke_ui_action("left".into());
+    assert_eq!(ui.get_menu_index(), 14);
+    ui.invoke_ui_action("left".into());
+    assert_eq!(ui.get_menu_index(), 14, "hidden Del slot (13) must not be focusable");
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(opened_folder.get(), 1);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_menu_index(), 15);
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert!(ui.get_confirm_dialog_open());
+    assert_eq!(ui.get_confirm_dialog_kind(), "remove-game");
+    assert_eq!(removed.get(), 0, "Cancel-default dialog must not remove immediately");
+    ui.invoke_ui_action("back".into());
+    assert!(!ui.get_confirm_dialog_open());
+    assert_eq!(removed.get(), 0);
+    ui.invoke_ui_action("confirm".into());
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(removed.get(), 1);
+    ui.set_detail_open(false);
+
+    // 2) Pause overlay toolbar focus navigation on Wii U at 760x480
+    ui.window().set_size(slint::LogicalSize::new(760.0, 480.0));
+    let wiiu_toggles = Rc::new(Cell::new(0u32));
+    let speed_cycles = Rc::new(Cell::new(0u32));
+    let core_opt_opens = Rc::new(Cell::new(0u32));
+    ui.on_toggle_wiiu_screen_view({
+        let c = wiiu_toggles.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.on_cycle_speed({
+        let c = speed_cycles.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.on_open_core_options({
+        let c = core_opt_opens.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.set_current_page("playing".into());
+    ui.set_current_game_platform("WIIU".into());
+    ui.set_current_can_save_state(false);
+    ui.set_pause_open(true);
+    settle();
+    assert_eq!(ui.get_menu_index(), 0);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 5);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 6);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 8);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 10, "down from Display enters Wii U TV/GamePad quick button");
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(wiiu_toggles.get(), 1);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 11);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_menu_index(), 12);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(speed_cycles.get(), 1);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 15, "down from Speed enters Core Options");
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(core_opt_opens.get(), 1);
+    ui.set_pause_open(false);
+
+    // 3) CoreOptionsOverlay LB/RB category cycling & C search focus
+    let filter_calls = Rc::new(Cell::new(0u32));
+    ui.on_filter_core_options({
+        let c = filter_calls.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.set_core_options_category("all".into());
+    ui.set_core_options(ModelRc::new(VecModel::from(vec![CoreOptionItem {
+        key: "opt_a".into(),
+        desc: "Option A".into(),
+        info: "".into(),
+        current_value: "1".into(),
+        current_label: "1".into(),
+        choices_text: "1 / 2".into(),
+    }])));
+    ui.set_core_options_open(true);
+    settle();
+    ui.invoke_ui_action("shoulder-right".into());
+    assert_eq!(ui.get_core_options_category(), "video");
+    assert_eq!(filter_calls.get(), 1);
+    ui.invoke_ui_action("shoulder-left".into());
+    assert_eq!(ui.get_core_options_category(), "all");
+    assert_eq!(filter_calls.get(), 2);
+    ui.invoke_ui_action("search".into());
+    settle();
+    assert!(ui.get_text_edit_active(), "C/search must focus CoreOptions filter input");
+    ui.invoke_ui_action("back".into());
+    settle();
+    assert!(!ui.get_text_edit_active());
+    assert!(ui.get_core_options_open(), "first back leaves search input without closing modal");
+    ui.set_core_options_open(false);
+
+    // 4) Settings Cat 0: duplicate About removed, Q/E/C blocked on Settings, mouse ‹ decrements volume
+    ui.window().set_size(slint::LogicalSize::new(1280.0, 720.0));
+    let vol_steps = Rc::new(RefCell::new(Vec::new()));
+    ui.on_step_volume({
+        let v = vol_steps.clone();
+        move |d| v.borrow_mut().push(d)
+    });
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(0);
+    ui.set_update_state("idle".into());
+    settle();
+    ui.set_ui_zone(2);
+    ui.set_ui_index(0);
+    // Q/E/C must NOT leave Settings page
+    ui.invoke_ui_action("shoulder-left".into());
+    ui.invoke_ui_action("shoulder-right".into());
+    ui.invoke_ui_action("search".into());
+    assert_eq!(ui.get_current_page(), "settings");
+    // Step down to bottom of Cat 0 (max index = 9 when idle, since duplicate row 6 was removed)
+    for _ in 0..14 {
+        ui.invoke_ui_action("down".into());
+    }
+    assert_eq!(ui.get_ui_index(), 9, "Cat 0 max idle index must be 9 after removing duplicate About row");
+    // Scroll back to top and click ‹ button on Master Volume (row 4)
+    ui.set_ui_index(0);
+    settle();
+    // Settings card: gutter=1280/24=53.3, sidebar=248, col-gap=32 -> card x=333.3, w=893.3
+    // Flickable inside card: x=353.3, y=64+8+66=138, w=853.3 -> row 4 y=138 + 4*78 = 450, center y=485
+    // Stepper right edge = 353.3 + 853.3 - 14 = 1192.6, width=138 -> ‹ center x = 1192.6 - 138 + 17 = 1071.6
+    click_at(1072.0, 485.0);
+    assert_eq!(*vol_steps.borrow(), vec![-10], "clicking ‹ on Master Volume must decrement by -10");
+
+    // 5) Settings Cat 2: WebDAV ←/→ between Test (2) and Save (3), Restore backup asks confirmation
+    let restored = Rc::new(RefCell::new(Vec::new()));
+    ui.on_restore_backup({
+        let r = restored.clone();
+        move |f| r.borrow_mut().push(f.to_string())
+    });
+    ui.set_settings_category(2);
+    ui.set_sync_mode("webdav".into());
+    ui.set_sync_backups(ModelRc::new(VecModel::from(vec![SyncBackupItem {
+        file_name: "slot-01.bak".into(),
+        label: "Backup 1".into(),
+        detail: "2026-01-01".into(),
+    }])));
+    settle();
+    ui.set_ui_zone(2);
+    ui.set_ui_index(2);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_ui_index(), 3, "right from WebDAV Test moves to Save");
+    ui.invoke_ui_action("left".into());
+    assert_eq!(ui.get_ui_index(), 2, "left from WebDAV Save returns to Test");
+    ui.set_ui_index(6);
+    ui.invoke_ui_action("confirm".into());
+    assert!(ui.get_confirm_dialog_open());
+    assert_eq!(ui.get_confirm_dialog_kind(), "restore-backup");
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(*restored.borrow(), vec!["slot-01.bak"]);
+
+    // 6) Settings Cat 5: Reset (index 1) asks confirm, unbound keycap click does NOT hijack action "a"
+    let key_resets = Rc::new(Cell::new(0u32));
+    let key_caps = Rc::new(RefCell::new(Vec::new()));
+    ui.on_reset_key_bindings({
+        let c = key_resets.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.on_start_key_capture({
+        let v = key_caps.clone();
+        move |a| v.borrow_mut().push(a.to_string())
+    });
+    ui.set_settings_category(5);
+    ui.set_controller_mapper_view(1);
+    settle();
+    ui.set_ui_zone(2);
+    ui.set_ui_index(1);
+    ui.invoke_ui_action("confirm".into());
+    assert!(ui.get_confirm_dialog_open());
+    assert_eq!(ui.get_confirm_dialog_kind(), "reset-keys");
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(key_resets.get(), 1);
+    // Click unbound keycap 'Z' in Keys view while capturing_action == "" -> must NOT start capture for "a"
+    assert_eq!(ui.get_capturing_action(), "");
+    click_at(560.0, 395.0);
+    assert!(key_caps.borrow().is_empty(), "clicking unbound keycap outside capture must not hijack action a");
+
+    // 7) Settings Cat 6: Reset display overrides asks confirmation
+    let display_resets = Rc::new(Cell::new(0u32));
+    ui.on_reset_all_display({
+        let c = display_resets.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.set_settings_category(6);
+    settle();
+    ui.set_ui_zone(2);
+    ui.set_ui_index(1);
+    ui.invoke_ui_action("confirm".into());
+    assert!(ui.get_confirm_dialog_open());
+    assert_eq!(ui.get_confirm_dialog_kind(), "reset-display");
+    assert_eq!(display_resets.get(), 0);
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(display_resets.get(), 1);
+
+    // 8) Settings Cat 4: empty BIOS list renders cleanly + right from Open folder (1) moves to Filter (2)
+    ui.set_settings_category(4);
+    ui.set_settings_show_cores(false);
+    ui.set_bios_filter_mode(1);
+    ui.set_bios_files(ModelRc::new(VecModel::from(Vec::<BiosFileInfo>::new())));
+    settle();
+    ui.set_ui_zone(2);
+    ui.set_ui_index(1);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_ui_index(), 2);
+    assert!(ui.window().take_snapshot().is_ok());
 }

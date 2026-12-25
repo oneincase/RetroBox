@@ -21,16 +21,28 @@ export component CoreOptionsOverlay inherits Rectangle {
     callback focus-home();
     callback close();
 
+    public function focus-search() {
+        if open {
+            filter-input.focus();
+            text-edit-active = true;
+        }
+    }
+
     changed open => {
-        if !open {
+        if open {
+            scroll-y = 0px;
+        } else {
             text-edit-active = false;
         }
     }
+    changed category => { scroll-y = 0px; }
+    changed query => { scroll-y = 0px; }
 
     changed selected-index => {
         if open && options.length > 0 {
             let row-y = selected-index * 68px;
-            let view-h = Math.max(64px, root.height - 270px);
+            let modal-h = Math.min(560px, root.height - 48px);
+            let view-h = Math.max(64px, modal-h - 178px);
             let cur = -scroll-y;
             let target = row-y < cur ? row-y
                 : (row-y + 62px > cur + view-h ? row-y + 62px - view-h : cur);
@@ -39,7 +51,8 @@ export component CoreOptionsOverlay inherits Rectangle {
         }
     }
 
-    if open : Rectangle {
+    Rectangle {
+        visible: open;
         width: parent.width; height: parent.height;
         background: Theme.scrim;
         TouchArea { clicked => { root.close(); } }
@@ -216,8 +229,8 @@ export component CoreOptionsOverlay inherits Rectangle {
 
             HorizontalLayout {
                 x: 24px; y: parent.height - 56px; width: parent.width - 48px; height: 42px; spacing: 12px; alignment: space-between;
-                if parent.width >= 580px : Text {
-                    text: UiText.tx(is-english, "↑↓ Select · ← → Change · Esc / B Close", "↑↓ 选择 · ← → 调节 · Esc / B 关闭");
+                if parent.width >= 560px : Text {
+                    text: UiText.tx(is-english, "↑↓ Select · ← → Change · LB/RB Cat · X Reset", "↑↓ 选择 · ← → 调节 · LB/RB 分类 · X 重置");
                     color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center;
                 }
                 HorizontalLayout {

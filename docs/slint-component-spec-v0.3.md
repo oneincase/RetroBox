@@ -32,6 +32,7 @@
 | `pages/playing_page.slint` | `PlayingPage` | 全屏核心画面、NDS / 3DS / PSV / WIIU / Flash / J2ME 全画幅鼠标点击/悬停/触控热区、`VirtualPad` 虚拟触控手柄、4 角可选 `PerfHud`、顶部隐藏拖拽与控制带（macOS 左避让三大键；Win/Linux 右上角紧凑三键 + `caption-hovered` 并在最大化/暂停/点击后清零防遮挡） |
 | `components/perf_hud.slint` | `PerfHud` | 半透明多色性能监控浮层：实际/插帧双帧率、32 柱实时帧率趋势图、内渲染/超分分辨率、后端/倍速与 CPU 徽章 |
 | `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库）与暂停页（音量/静音、倍速、截图、当前画面设为封面 `capture-frame-as-cover`、核心选项入口、多碟切换） |
+| `components/confirm_dialog.slint` | `ConfirmDialog` | 统一高危操作二次确认弹窗（默认聚焦 Cancel，支持键盘/手柄 `← →` 与 `Esc/Enter`，覆盖删槽位/移出库/移除目录/恢复备份/轮换密钥/解绑/重置画质/重置键位/重置核心选项 9 项动作） |
 | `pages/exit_confirm_overlay.slint` | `ExitConfirmOverlay` | 统一应用退出确认弹窗（空闲、扫描/同步进行中、游戏内保存退出、跳过存档退出及存档失败重试） |
 | `pages/core_options_overlay.slint` | `CoreOptionsOverlay` | 动态核心选项双语（简体中文/英文）列表展示、244px 值选框步进切换、重置默认值与键盘/手柄导航 |
 | `pages/about_overlay.slint` | `AboutOverlay` | 版本（动态 `app-version`）、多平台覆盖摘要与第三方 Libretro 核心开源归属 |
@@ -39,24 +40,29 @@
 | `components/controller_mapper.slint` | `ControllerMapper` | 高级感硬件交互映射器：支持全局（`all`）与 28 个平台独立作用域切换及单平台清除重置；Pro 手柄人体工学蓝图（16 可点热区、底部 16 实体手柄键芯片实时采集、`pad-bindings` 当前映射直显与摇杆死区实时可视化环）及 65% 机械键盘键帽视图（点按动作与键帽直绑、自动冲突互换）、双列调校卡 |
 | `components/mac_traffic_lights.slint` | `MacTrafficLights` | macOS 左上角三大键（关闭/最小化/独占全屏），仅左上角悬浮时显现 |
 | `components/window_chrome.slint` | `WindowDragArea` / `WindowCaptionButtons` | 跨页面共享无边框窗口拖拽热区与 Win/Linux 紧凑窗口控制三键（消除 `AppWindow` / `PlayingPage` 重复实现） |
-| `components/settings_row.slint` | `SettingsRow` | 统一自适应设置条目行组件（合入原 `InlineSettingsRow`，小窗 `<460px` 自动收紧徽章与按钮宽度） |
+| `components/settings_row.slint` | `SettingsRow` | 统一自适应设置条目行组件（合入原 `InlineSettingsRow`，小窗 `<460px` 自动收紧徽章与按钮宽度，并支持双侧 `‹ / ›` 步进器模式 `stepper`） |
 | `components/virtual_pad.slint` | `VirtualPad` | 虚拟触控手柄，支持现代平台 `L2/R2/L3/R3` 与 PS Vita「背部触控 (L2)」锁存按钮（与四角 `PerfHud` 智能错位） |
 | `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（5 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可） |
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |
 | `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率预览（`panel-w` 自适应右栏并显示 PSP/PSV/Wii U 重启生效提示） |
 
-## 4. `760×480` 响应式收口、P0 交互契约加固与 PSV / Wii U 增强（v0.3 Batch 3A / 4A）
+## 4. `760×480` 响应式收口、P0/P1 交互契约加固与 PSV / Wii U 增强（v0.3 Batch 3A / 4A / 4B）
 
 - **`760×480` 最小窗口全页适配**：顶栏折叠 `RETROBOX` 副文字并紧凑化分类胶囊与同步状态药丸（`<860px` 隐藏时钟为三端标题按钮留足宽度）；首页轮播、`LibraryPage` 单平台告警条避让与空态、`DetailPauseOverlay` 动作列表滚动区、`SettingsPage` 侧栏宽度/第 3 类滚动/第 4 类紧凑选项卡与第 7 类 / `AboutOverlay` 动态内容高度均已收敛防裁切。
 - **弹性按钮与表单焦点契约（Batch 4A）**：[`PillButton`](../crates/retrobox-ui/ui/components/pill_button.slint) 改为 `min-width: 0px; preferred-width: 120px;` 以完整支持 `HorizontalLayout` 的 `horizontal-stretch: 1`；设置页全部 `TextInput` 支持 `Esc` 恢复 `focus-home()` 与回车提交；分类 3 折叠态准确区分「轮换密钥 / 解除配对」与手动配对输入框并支持 `← →` 导航。
-- **画质预览、冲突决策与浮层 Z 序契约（Batch 4A）**：详情页「画面」直接定位至该单游戏作用域，打开 `GfxOverlay` 时实时预览当前编辑的 `self.scope`（全局/平台/单游戏），`GfxOverlay` 与 `CoreOptionsOverlay` 采用独立 `‹` / `›` 步进热区；冲突弹窗取消经 `dismiss-conflict()` 清理待启动上下文，「全部同步」冲突走 `conflict-summary` 状态不弹无效单槽弹窗；全局 `nav()` 分发严格对齐视觉 Z 序（`ExitConfirm` → `About` → `SyncOverlays` → `CoreOptions` → `Gfx` → `Detail/Pause`）；`Toast` 在详情/暂停页保持可见并自适应宽度，与可操作 `load-error` 横幅（需配置时常驻、普通错误 10s）独立计时。
+- **画质预览、冲突决策与浮层 Z 序契约（Batch 4A）**：详情页「画面」直接定位至该单游戏作用域，打开 `GfxOverlay` 时实时预览当前编辑的 `self.scope`（全局/平台/单游戏），`GfxOverlay` 与 `CoreOptionsOverlay` 采用独立 `‹` / `›` 步进热区；冲突弹窗取消经 `dismiss-conflict()` 清理待启动上下文，「全部同步」冲突走 `conflict-summary` 状态不弹无效单槽弹窗；全局 `nav()` 分发严格对齐视觉 Z 序（`ExitConfirm` → `ConfirmDialog` → `About` → `SyncOverlays` → `CoreOptions` → `Gfx` → `Detail/Pause`）；`Toast` 在详情/暂停页保持可见并自适应宽度，与可操作 `load-error` 横幅（需配置时常驻、普通错误 10s）独立计时。
+- **焦点滚随、手柄可达性与统一二次确认（Batch 4B）**：
+  - `DetailPauseOverlay` 针对 `PSV`/`WIIU`/`FLASH`/`JAVA` 隐藏详情页无意义槽位操作、统一 `visual-row`/`visible-row-count` 滚随公式并在重开时复位 `list-scroll-y`，全量开放底部扩展工具栏（详情 `10..15`、暂停 `10..17`）键盘/手柄导航与内联改名触发；
+  - 新增 [`ConfirmDialog`](../crates/retrobox-ui/ui/components/confirm_dialog.slint) 保护全部 9 项高危破坏性操作（默认聚焦「取消」）；
+  - `SettingsPage` 移除分类 0 重复的「关于与许可」行，为「监控位置 / 主音量 / 更新通道 / 在线封面」接入 `SettingsRow` 双侧 `‹ / ›` 步进器，为分类 0/1/2/3/4/5 补齐焦点自动滚随与 `preferred-height` 动态滚动高度，修复分类 4 视口高度、空态提示及 `1 → 2` 水平导航，阻止设置页响应 `Q/E/C` 意外跳转，分类 5 重排为自上而下视觉焦点顺序（`0` 视图切换 → `1` 重置 → `2` 作用域 → `3..18` 按键映射 → `19..23` 底部调校卡）并修复手柄捕获取消提示与未绑键帽误劫持；
+  - `CoreOptionsOverlay` 修正 `modal-h - 178px` 滚随视口并补齐 `LB/RB` 切换分类与 `C` 聚焦搜索；`GfxOverlay` 补齐 `scroll-y` 与 `changed gfx-index` 自动滚随。
 - **PSV / Wii U 快捷交互与 `CoreOptionsOverlay` 筛选**：`PlayingPage` 空闲顶部捕获带收窄至 `24px`，游玩页与暂停页支持 Wii U `cemu_screen_layout1` 一键切换并在纯 TV 视图屏蔽误触点击、支持 PSV `L2` 背部触控锁存；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
 
-## 5. 跨平台窗口兼容与设置页焦点扩展（v0.2.0）
+## 5. 跨平台窗口兼容与设置页焦点扩展（v0.2.0–v0.3.0）
 
 - **跨平台无边框壳**：Windows 持续剥离 `WS_CAPTION` 并按工作区限幅最大化；Linux 写入 `_MOTIF_WM_HINTS` / `_GTK_HIDE_TITLEBAR_WHEN_MAXIMIZED`、在 [`bindings.rs`](../crates/retrobox-app/src/bindings/mod.rs) 通过 `winit` `drag_window()` 适配 Wayland 原生拖拽、无混成器 X11 会话自动回退系统装饰避免黑边；[`build-linux.sh`](../prototype/scripts/build-linux.sh) 随包暂存 Noto CJK 字体与独立 `fonts.conf`。
 - **设置页与控制器焦点可达性**：
-  - 分类 0「常规与音频」保留 `ui-index 0..8` 兼容性，扩展启动自动检查开关（`9`）、自定义 HTTPS 镜像保存（`10`）、下载取消 / 跳过版本与双语更新日志展示（`11`），并在启动 3 秒后静默检查；
-  - 分类 2「存档与云同步」在 `WebDAV` 模式暴露 `Test`（`2`）与 `Save`（`3`）焦点；
-  - 分类 4「核心与 BIOS」支持 `X`/`F`（`secondary`）或 `→` 在 BIOS/Cores 视图间键盘/手柄切换，核心清单列表支持上下焦点与 `cores-scroll-y` 自动跟随；
-  - 分类 5「手柄与按键」支持 `ui-index 0` 切换手柄/键盘视图（手柄视图按 `A`/Confirm 触发 `start-pad-capture`），并在 `ui-index = 7 + key-bindings.length` 暴露平台作用域 `← →` 焦点切换。
+  - 分类 0「常规与音频」移除重复「关于」入口后精简为 `ui-index 0..9`（`0` 语言、`1` 性能监控、`2` 监控位置、`3` 减少动效、`4` 主音量、`5` 静音、`6` 更新通道、`7` 软件更新、`8` 自动检查、`9` 镜像保存；更新可用/下载中追加 `10` 跳过/取消）；
+  - 分类 2「存档与云同步」在 `WebDAV` 模式暴露 `Test`（`2`）与 `Save`（`3`）焦点并支持 `← →` 互切；
+  - 分类 4「核心与 BIOS」支持 `X`/`F`（`secondary`）或 `→` 在 BIOS/Cores 视图间键盘/手柄切换，支持 `1 → 2` 水平切换与列表焦点 `firmware-scroll-y` / `cores-scroll-y` 自动跟随；
+  - 分类 5「手柄与按键」自上而下排布 `0` 手柄/键盘视图切换、`1` 恢复默认/重置平台、`2` 平台作用域、`3..3+N-1` 动作映射（手柄视图按 `A`/Confirm 触发 `start-pad-capture`）、`3+N..7+N` 底部四项调校卡并支持自动滚随。

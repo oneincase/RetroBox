@@ -3,6 +3,7 @@ export { Theme }
 import { Icon } from "components/icon.slint";
 import { KeyCap } from "components/key_cap.slint";
 import { HeaderPill } from "components/header_pill.slint";
+import { ConfirmDialog } from "components/confirm_dialog.slint";
 import { MacTrafficLights } from "components/mac_traffic_lights.slint";
 import { WindowDragArea, WindowCaptionButtons } from "components/window_chrome.slint";
 import {
@@ -273,7 +274,7 @@ export component AppWindow inherits Window {
     callback toggle-auto-check-updates();
     callback save-update-mirror(string);
 
-    // ── 窗口退出确认状态 ──
+    // ── 窗口退出确认 & 统一高危操作二次确认状态 ──
     in-out property <bool> app-exit-confirm-open: false;
     in-out property <bool> app-exit-has-game: false;
     in-out property <bool> app-exit-can-save: false;
@@ -283,6 +284,101 @@ export component AppWindow inherits Window {
     callback minimize-window();
     callback confirm-app-exit(bool);
     callback cancel-app-exit();
+
+    in-out property <bool> confirm-dialog-open: false;
+    in-out property <string> confirm-dialog-kind: "";
+    in-out property <string> confirm-dialog-arg: "";
+    in-out property <string> confirm-dialog-title: "";
+    in-out property <string> confirm-dialog-body: "";
+    in-out property <string> confirm-dialog-confirm-label: "";
+    in-out property <int> confirm-dialog-focus: 0;
+
+    function ask-confirm(kind: string, arg: string, title: string, body: string, confirm-lbl: string) {
+        focus-home();
+        confirm-dialog-kind = kind;
+        confirm-dialog-arg = arg;
+        confirm-dialog-title = title;
+        confirm-dialog-body = body;
+        confirm-dialog-confirm-label = confirm-lbl;
+        confirm-dialog-focus = 0;
+        confirm-dialog-open = true;
+    }
+    function close-confirm() {
+        confirm-dialog-open = false;
+        confirm-dialog-kind = "";
+        confirm-dialog-arg = "";
+        confirm-dialog-focus = 0;
+    }
+    function execute-confirm() {
+        let kind = confirm-dialog-kind;
+        let arg = confirm-dialog-arg;
+        close-confirm();
+        if kind == "delete-slot" { delete-selected-slot(); }
+        else if kind == "remove-game" { remove-from-library(); }
+        else if kind == "remove-rom-folder" { remove-rom-folder(arg); }
+        else if kind == "restore-backup" { restore-backup(arg); }
+        else if kind == "rotate-key" { rotate-pairing-key(); }
+        else if kind == "unpair" { unpair-device(); }
+        else if kind == "reset-display" { reset-all-display(); }
+        else if kind == "reset-keys" { reset-key-bindings(); }
+        else if kind == "reset-core-options" { reset-core-options(); }
+    }
+    function ask-confirm-delete-slot() {
+        ask-confirm("delete-slot", "",
+            tx("Delete Save Slot", "删除存档槽位"),
+            tx("Permanently delete Slot 0", "确定永久删除槽位 0") + (slot + 1) + tx(" save file? This cannot be undone.", " 的即时存档？此操作不可撤销。"),
+            tx("Delete", "删除"));
+    }
+    function ask-confirm-remove-game() {
+        ask-confirm("remove-game", "",
+            tx("Remove from Library", "移出游戏库"),
+            tx("Remove \"", "确定将「") + detail.title + tx("\" from the library? Your ROM file on disk will not be deleted.", "」移出游戏库？硬盘上的 ROM 文件不会被删除。"),
+            tx("Remove", "移出"));
+    }
+    function ask-confirm-remove-rom-folder(path: string) {
+        ask-confirm("remove-rom-folder", path,
+            tx("Remove ROM Folder", "移除 ROM 目录"),
+            tx("Stop tracking folder \"", "确定从扫描列表移除目录「") + path + tx("\"? Files on disk remain untouched.", "」？不会删除硬盘上的 ROM 文件。"),
+            tx("Remove", "移除"));
+    }
+    function ask-confirm-restore-backup(file: string) {
+        ask-confirm("restore-backup", file,
+            tx("Restore Local Backup", "恢复本地备份"),
+            tx("Overwrite the current save slot with backup \"", "确定用历史备份「") + file + tx("\"? Current slot data will be replaced.", "」覆盖当前槽位？当前存档将被替换。"),
+            tx("Restore", "确认恢复"));
+    }
+    function ask-confirm-rotate-key() {
+        ask-confirm("rotate-key", "",
+            tx("Rotate Sync Key", "轮换加密密钥"),
+            tx("Generate a new sync encryption key? Other paired devices must re-pair to keep syncing.", "生成新的同步加密密钥后，其他已配对设备需要重新配对才能继续同步。"),
+            tx("Rotate Key", "确认轮换"));
+    }
+    function ask-confirm-unpair() {
+        ask-confirm("unpair", "",
+            tx("Unpair Device", "解除设备配对"),
+            tx("Remove the saved sync key from Keychain? Cloud encryption will pause until re-paired.", "确定从钥匙串清除当前同步密钥？解除后需重新配对或设置加密口令。"),
+            tx("Unpair", "确认解绑"));
+    }
+    function ask-confirm-reset-display() {
+        ask-confirm("reset-display", "",
+            tx("Reset Display Overrides", "重置所有画面覆盖"),
+            tx("Clear all global, per-platform, and per-game display and shader overrides?", "确定清空全部全局、平台和单游戏的自定义画面与着色器覆盖并恢复默认？"),
+            tx("Reset All", "全部重置"));
+    }
+    function ask-confirm-reset-keys() {
+        ask-confirm("reset-keys", "",
+            input-platform == "all" ? tx("Reset All Key Bindings", "恢复默认键位") : tx("Clear Platform Override", "重置平台键位"),
+            input-platform == "all"
+                ? tx("Restore all global keyboard and gamepad mappings to factory defaults?", "确定将全局键盘与手柄按键映射恢复为默认设置？")
+                : tx("Clear custom mappings for ", "确定清除 ") + input-platform-label + tx(" and inherit global defaults?", " 的独立映射并恢复继承全局？"),
+            tx("Reset", "确认重置"));
+    }
+    function ask-confirm-reset-core-options() {
+        ask-confirm("reset-core-options", "",
+            tx("Reset Core Options", "恢复默认核心选项"),
+            tx("Restore all options for the active core back to their default values?", "确定将当前核心的所有高级选项恢复为默认值？"),
+            tx("Reset", "恢复默认"));
+    }
 
     // ── UI 焦点引擎状态 ──
     in-out property <int> ui-zone: 1;
@@ -302,7 +398,7 @@ export component AppWindow inherits Window {
     private property <bool> header-tl-raw: header-top-left-hover || mac-lights-hovered;
     private property <bool> settings-back-hovered: false;
     private property <bool> settings-back-hold: false;
-    private property <bool> traffic-revealed: root.use-mac-traffic-lights && !app-exit-confirm-open && !about-open && !gfx-open && !core-options-open && !drawer-open && !detail-open && !pause-open && (current-page == "playing" ? (playing-strip-hover || mac-lights-hovered) : (header-tl-raw || (current-page == "settings" && settings-back-hold)));
+    private property <bool> traffic-revealed: root.use-mac-traffic-lights && !app-exit-confirm-open && !confirm-dialog-open && !about-open && !gfx-open && !core-options-open && !drawer-open && !detail-open && !pause-open && (current-page == "playing" ? (playing-strip-hover || mac-lights-hovered) : (header-tl-raw || (current-page == "settings" && settings-back-hold)));
 
     changed header-tl-raw => {
         if (current-page == "settings") {
@@ -378,21 +474,39 @@ export component AppWindow inherits Window {
     }
     function select-action(n: int) {
         if busy { return; }
-        if pause-open && !current-can-save-state && n >= 1 && n <= 4 { return; }
+        if detail-open && !current-can-save-state && ((n >= 1 && n <= 3) || n == 13) { return; }
+        if pause-open && !current-can-save-state && ((n >= 1 && n <= 4) || n == 16) { return; }
         menu-index = n;
         if detail-open {
             if n == 0 { start-game(detail.game-id, 99); }
-            if n == 1 { start-game(detail.game-id, -1); }
-            if n == 2 { slot = Math.mod(slot + 1, 3); }
-            if n == 3 { start-game(detail.game-id, slot); }
-            if n == 4 { toggle-library-favorite(detail.game-id); detail-open = false; }
-            if n == 5 { detail-open = false; }
+            else if n == 1 { start-game(detail.game-id, -1); }
+            else if n == 2 { slot = Math.mod(slot + 1, 3); }
+            else if n == 3 { start-game(detail.game-id, slot); }
+            else if n == 4 { toggle-library-favorite(detail.game-id); detail-open = false; }
+            else if n == 5 { detail-open = false; }
+            else if n == 10 { open-game-graphics(); }
+            else if n == 11 { pick-custom-cover(); }
+            else if n == 12 { detail-pause.start-rename(); }
+            else if n == 13 { ask-confirm-delete-slot(); }
+            else if n == 14 { open-rom-folder(); }
+            else if n == 15 { ask-confirm-remove-game(); }
         } else if pause-open {
             if n == 0 { toggle-pause(); }
-            if n == 1 { slot = Math.mod(slot + 1, 3); }
-            if n == 2 || n == 3 || n == 4 || n == 5 || n == 7 { confirm-focus = 1; pending-action = n; }
-            if n == 6 { exit-game(!current-can-save-state); }
-            if n == 8 { open-graphics(); }
+            else if n == 1 { slot = Math.mod(slot + 1, 3); }
+            else if n == 2 || n == 3 || n == 4 || n == 5 || n == 7 { confirm-focus = 1; pending-action = n; }
+            else if n == 6 { exit-game(!current-can-save-state); }
+            else if n == 8 { open-graphics(); }
+            else if n == 10 {
+                if current-game-platform == "WIIU" { toggle-wiiu-screen-view(); }
+                else if current-game-platform == "PSV" { toggle-psv-rear-touch(); }
+            }
+            else if n == 11 { toggle-mute(); }
+            else if n == 12 { cycle-speed(); }
+            else if n == 13 { take-screenshot(); }
+            else if n == 14 { capture-frame-as-cover(); }
+            else if n == 15 { open-core-options(); }
+            else if n == 16 { ask-confirm-delete-slot(); }
+            else if n == 17 && disc-total > 1 { cycle-disc(); }
         }
     }
     function confirm-action() {
@@ -475,7 +589,7 @@ export component AppWindow inherits Window {
     }
     pure function detail-focus-count() -> int {
         if (settings-category == 0) {
-            return (update-state == "available" || update-state == "downloading") ? 12 : 11;
+            return (update-state == "available" || update-state == "downloading") ? 11 : 10;
         }
         if (settings-category == 1) { return 5 + rom-folders.length; }
         if (settings-category == 2) { return (sync-mode == "webdav" ? 6 : 4) + sync-backups.length; }
@@ -512,14 +626,14 @@ export component AppWindow inherits Window {
         key-pressed(event) => {
             pad-input = false;
             if busy { return accept; }
-            if capturing-action != "" && !app-exit-confirm-open && !about-open {
+            if capturing-action != "" && !app-exit-confirm-open && !confirm-dialog-open && !about-open {
                 if !event.repeat {
                     if event.text == Key.Escape { capturing-action = ""; capturing-target = ""; }
                     else if capturing-target != "pad" { capture-key(event.text); }
                 }
                 return accept;
             }
-            if current-page == "playing" && !pause-open && !gfx-open && !core-options-open && !app-exit-confirm-open {
+            if current-page == "playing" && !pause-open && !gfx-open && !core-options-open && !app-exit-confirm-open && !confirm-dialog-open {
                 if !event.repeat {
                     if event.text == Key.Escape { toggle-pause(); }
                     else { keyboard-input(game-key(event.text), true); }
@@ -530,7 +644,7 @@ export component AppWindow inherits Window {
             accept
         }
         key-released(event) => {
-            if current-page == "playing" && !pause-open && !gfx-open && !core-options-open && !app-exit-confirm-open { keyboard-input(game-key(event.text), false); }
+            if current-page == "playing" && !pause-open && !gfx-open && !core-options-open && !app-exit-confirm-open && !confirm-dialog-open { keyboard-input(game-key(event.text), false); }
             accept
         }
     }
@@ -545,6 +659,15 @@ export component AppWindow inherits Window {
                 if app-exit-focus == 0 { cancel-app-exit(); }
                 else if max-opt == 2 && app-exit-focus == 2 { confirm-app-exit(true); }
                 else { confirm-app-exit(false); }
+            }
+            return;
+        }
+        if confirm-dialog-open {
+            if action == "back" || action == "menu" { close-confirm(); }
+            else if action == "left" || action == "up" { confirm-dialog-focus = 0; }
+            else if action == "right" || action == "down" { confirm-dialog-focus = 1; }
+            else if action == "confirm" {
+                if confirm-dialog-focus == 1 { execute-confirm(); } else { close-confirm(); }
             }
             return;
         }
@@ -578,8 +701,22 @@ export component AppWindow inherits Window {
             else if action == "down" { core-options-index = Math.min(Math.max(0, core-options.length - 1), core-options-index + 1); }
             else if (action == "left" || action == "right") && core-options-index < core-options.length {
                 step-core-option(core-options[core-options-index].key, action == "left" ? -1 : 1);
+            } else if action == "shoulder-left" || action == "shoulder-right" {
+                let idx = core-options-category == "video" ? 1
+                    : core-options-category == "audio" ? 2
+                    : core-options-category == "input" ? 3
+                    : core-options-category == "system" ? 4 : 0;
+                let next = Math.mod(idx + (action == "shoulder-left" ? 4 : 1), 5);
+                core-options-category = next == 1 ? "video"
+                    : next == 2 ? "audio"
+                    : next == 3 ? "input"
+                    : next == 4 ? "system" : "all";
+                core-options-index = 0;
+                filter-core-options();
+            } else if action == "search" {
+                core-opts-overlay.focus-search();
             } else if action == "secondary" {
-                reset-core-options();
+                ask-confirm-reset-core-options();
             }
             return;
         }
@@ -611,23 +748,88 @@ export component AppWindow inherits Window {
             if action == "back" || action == "menu" {
                 if pause-open { toggle-pause(); } else { detail-open = false; }
             } else if action == "up" {
-                if pause-open && !current-can-save-state {
-                    menu-index = menu-index == 8 && state-message != "exit-error" ? 6
-                        : menu-index == 5 ? 0
-                        : Math.max(0, menu-index - 1);
+                if detail-open {
+                    if menu-index >= 13 {
+                        menu-index = menu-index == 13 ? 10 : menu-index == 14 ? (current-can-save-state ? 11 : 10) : 12;
+                    } else if menu-index >= 10 {
+                        menu-index = 5;
+                    } else if !current-can-save-state && menu-index == 4 {
+                        menu-index = 0;
+                    } else {
+                        menu-index = Math.max(0, menu-index - 1);
+                    }
                 } else {
-                    menu-index = menu-index == 8 && state-message != "exit-error" ? 6 : Math.max(0, menu-index - 1);
+                    let has-plat = current-game-platform == "WIIU" || current-game-platform == "PSV";
+                    if menu-index >= 15 {
+                        menu-index = menu-index == 15 ? 11 : menu-index == 16 ? 13 : 14;
+                    } else if menu-index >= 11 {
+                        menu-index = has-plat ? 10 : 8;
+                    } else if menu-index == 10 {
+                        menu-index = 8;
+                    } else if !current-can-save-state {
+                        menu-index = menu-index == 8 && state-message != "exit-error" ? 6
+                            : menu-index == 5 ? 0
+                            : Math.max(0, menu-index - 1);
+                    } else {
+                        menu-index = menu-index == 8 && state-message != "exit-error" ? 6 : Math.max(0, menu-index - 1);
+                    }
                 }
             } else if action == "down" {
-                if pause-open && !current-can-save-state {
-                    menu-index = menu-index == 0 ? 5
-                        : menu-index == 6 && state-message != "exit-error" ? 8
-                        : Math.min(8, menu-index + 1);
+                if detail-open {
+                    if menu-index >= 13 {
+                        // already on bottom toolbar row
+                    } else if menu-index >= 10 {
+                        menu-index = menu-index == 10 ? (current-can-save-state ? 13 : 14) : menu-index == 11 ? 14 : 15;
+                    } else if menu-index == 5 {
+                        menu-index = 10;
+                    } else if !current-can-save-state && menu-index == 0 {
+                        menu-index = 4;
+                    } else {
+                        menu-index = Math.min(5, menu-index + 1);
+                    }
                 } else {
-                    menu-index = menu-index == 6 && state-message != "exit-error" ? 8 : Math.min(detail-open ? 5 : 8, menu-index + 1);
+                    let has-plat = current-game-platform == "WIIU" || current-game-platform == "PSV";
+                    if menu-index >= 15 {
+                        // already on bottom toolbar row
+                    } else if menu-index >= 11 {
+                        menu-index = menu-index <= 12 ? 15
+                            : menu-index == 13 ? (current-can-save-state ? 16 : (disc-total > 1 ? 17 : 15))
+                            : (disc-total > 1 ? 17 : (current-can-save-state ? 16 : 15));
+                    } else if menu-index == 10 {
+                        menu-index = 11;
+                    } else if menu-index == 8 {
+                        menu-index = has-plat ? 10 : 11;
+                    } else if !current-can-save-state {
+                        menu-index = menu-index == 0 ? 5
+                            : menu-index == 6 && state-message != "exit-error" ? 8
+                            : Math.min(8, menu-index + 1);
+                    } else {
+                        menu-index = menu-index == 6 && state-message != "exit-error" ? 8 : Math.min(8, menu-index + 1);
+                    }
                 }
             } else if action == "left" || action == "right" {
-                if detail-open || current-can-save-state {
+                if menu-index >= 10 {
+                    if detail-open {
+                        if menu-index <= 12 {
+                            menu-index = action == "left" ? Math.max(10, menu-index - 1) : Math.min(12, menu-index + 1);
+                        } else {
+                            let min-b = current-can-save-state ? 13 : 14;
+                            menu-index = action == "left" ? Math.max(min-b, menu-index - 1) : Math.min(15, menu-index + 1);
+                        }
+                    } else {
+                        if menu-index >= 11 && menu-index <= 14 {
+                            menu-index = action == "left" ? Math.max(11, menu-index - 1) : Math.min(14, menu-index + 1);
+                        } else if menu-index >= 15 {
+                            if action == "left" {
+                                menu-index = menu-index == 17 ? (current-can-save-state ? 16 : 15) : 15;
+                            } else {
+                                menu-index = menu-index == 15
+                                    ? (current-can-save-state ? 16 : (disc-total > 1 ? 17 : 15))
+                                    : (menu-index == 16 && disc-total > 1 ? 17 : menu-index);
+                            }
+                        }
+                    }
+                } else if current-can-save-state {
                     slot = Math.mod(slot + (action == "left" ? 2 : 1), 3);
                     menu-index = detail-open ? 2 : 1;
                 }
@@ -661,11 +863,11 @@ export component AppWindow inherits Window {
             else if (action == "confirm") { drawer-activate(ui-index); }
             return;
         }
-        if (action == "shoulder-left") { page-at(-1); return; }
-        if (action == "shoulder-right") { page-at(1); return; }
-        if (action == "trigger-left") { chip-step(-1); return; }
-        if (action == "trigger-right") { chip-step(1); return; }
-        if action == "search" { search-now(); return; }
+        if (action == "shoulder-left") { if current-page != "settings" { page-at(-1); } return; }
+        if (action == "shoulder-right") { if current-page != "settings" { page-at(1); } return; }
+        if (action == "trigger-left") { if current-page != "settings" { chip-step(-1); } return; }
+        if (action == "trigger-right") { if current-page != "settings" { chip-step(1); } return; }
+        if action == "search" { if current-page != "settings" { search-now(); } return; }
         if current-page == "library" || current-page == "favorites" {
             if library-loading && ui-zone == 2 && (action == "confirm" || action == "secondary" || action == "tertiary") { return; }
             if ui-zone == 2 {
@@ -701,34 +903,42 @@ export component AppWindow inherits Window {
                 return;
             }
             if action == "secondary" && ui-zone == 1 { settings-secondary(0); return; }
+            let cat5-base = 3 + key-bindings.length;
             if (action == "left" && ui-zone == 2 && (settings-category != 3 || ui-index <= 1)
-                && !(settings-category == 0 && (ui-index == 2 || ui-index == 4 || ui-index == 7))
+                && !(settings-category == 0 && (ui-index == 2 || ui-index == 4 || ui-index == 6))
                 && !(settings-category == 1 && ui-index == 2)
-                && !(settings-category == 4 && ((ui-index == 2 && !settings-show-cores) || (ui-index == 2 && settings-show-cores)))
-                && !(settings-category == 5 && (ui-index == 1 || ui-index == 2 || ui-index == 5 || ui-index == 7 + key-bindings.length || (ui-index == 0 && controller-mapper-view == 1)))) {
+                && !(settings-category == 2 && sync-mode == "webdav" && ui-index == 3)
+                && !(settings-category == 4 && ui-index == 2)
+                && !(settings-category == 5 && (ui-index == 1 || ui-index == 2 || ui-index == cat5-base || ui-index == cat5-base + 1 || ui-index == cat5-base + 4 || (ui-index == 0 && controller-mapper-view == 1)))) {
                 ui-zone = 1; ui-index = settings-category; return;
             }
             if ui-zone == 2 && (action == "left" || action == "right") {
                 let d = action == "left" ? -1 : 1;
                 if settings-category == 0 && ui-index == 2 { cycle-perf-position(d); return; }
                 if settings-category == 0 && ui-index == 4 { step-volume(d * 10); return; }
-                if settings-category == 0 && ui-index == 7 { cycle-update-channel(d); return; }
+                if settings-category == 0 && ui-index == 6 { cycle-update-channel(d); return; }
                 if settings-category == 1 && ui-index == 2 { cycle-cover-mode(d); return; }
-                if settings-category == 4 && ui-index == 0 && action == "right" {
-                    settings-show-cores = !settings-show-cores; return;
+                if settings-category == 2 && sync-mode == "webdav" {
+                    if action == "right" && ui-index == 2 { ui-index = 3; return; }
+                    if action == "left" && ui-index == 3 { ui-index = 2; return; }
                 }
-                if settings-category == 4 && ui-index == 2 {
-                    if settings-show-cores { settings-show-cores = false; ui-index = 0; }
-                    else { cycle-bios-filter(d); }
-                    return;
+                if settings-category == 4 {
+                    if ui-index == 0 && action == "right" { settings-show-cores = !settings-show-cores; return; }
+                    if ui-index == 1 && action == "right" { ui-index = 2; return; }
+                    if ui-index == 2 {
+                        if settings-show-cores && action == "left" { ui-index = 1; }
+                        else if !settings-show-cores { cycle-bios-filter(d); }
+                        return;
+                    }
                 }
-                if settings-category == 5 && ui-index == 0 {
-                    controller-mapper-view = action == "right" ? 1 : 0; return;
+                if settings-category == 5 {
+                    if ui-index == 0 { controller-mapper-view = action == "right" ? 1 : 0; return; }
+                    if ui-index == 1 && action == "left" { ui-index = 0; return; }
+                    if ui-index == 2 { cycle-input-platform(d); return; }
+                    if ui-index == cat5-base { cycle-prompt-style(d); return; }
+                    if ui-index == cat5-base + 1 { step-deadzone(d * 5); return; }
+                    if ui-index == cat5-base + 4 { step-touch-opacity(d * 10); return; }
                 }
-                if settings-category == 5 && ui-index == 1 { cycle-prompt-style(d); return; }
-                if settings-category == 5 && ui-index == 2 { step-deadzone(d * 5); return; }
-                if settings-category == 5 && ui-index == 5 { step-touch-opacity(d * 10); return; }
-                if settings-category == 5 && ui-index == 7 + key-bindings.length { cycle-input-platform(d); return; }
             }
             if action == "left" && ui-zone == 2 && settings-category == 3 {
                 if manual-open && ui-index >= 3 && ui-index <= 4 { ui-index -= 1; return; }
@@ -870,7 +1080,7 @@ export component AppWindow inherits Window {
             return;
         }
         if settings-category == 6 {
-            if index == 1 { reset-all-display(); } else { open-graphics(); }
+            if index == 1 { ask-confirm-reset-display(); } else { open-graphics(); }
             return;
         }
         if settings-category == 0 {
@@ -880,12 +1090,11 @@ export component AppWindow inherits Window {
             else if index == 3 { toggle-reduce-motion(); }
             else if index == 4 { step-volume(10); }
             else if index == 5 { toggle-mute(); }
-            else if index == 6 { about-open = true; }
-            else if index == 7 { cycle-update-channel(1); }
-            else if index == 8 { check-or-apply-update(); }
-            else if index == 9 { toggle-auto-check-updates(); }
-            else if index == 10 { save-update-mirror(update-mirror-url); }
-            else if index == 11 {
+            else if index == 6 { cycle-update-channel(1); }
+            else if index == 7 { check-or-apply-update(); }
+            else if index == 8 { toggle-auto-check-updates(); }
+            else if index == 9 { save-update-mirror(update-mirror-url); }
+            else if index == 10 {
                 if update-state == "downloading" { cancel-update-download(); }
                 else if update-state == "available" { skip-update-version(); }
             }
@@ -904,11 +1113,11 @@ export component AppWindow inherits Window {
                 else if index == 3 { save-webdav-config(webdav-url, webdav-user, webdav-password, sync-passphrase); }
                 else if index == 4 { sync-all-saves(); }
                 else if index == 5 { sync-now(); }
-                else if index >= 6 && index - 6 < sync-backups.length { restore-backup(sync-backups[index - 6].file-name); }
+                else if index >= 6 && index - 6 < sync-backups.length { ask-confirm-restore-backup(sync-backups[index - 6].file-name); }
             } else {
                 if index == 2 { sync-all-saves(); }
                 else if index == 3 { sync-now(); }
-                else if index >= 4 && index - 4 < sync-backups.length { restore-backup(sync-backups[index - 4].file-name); }
+                else if index >= 4 && index - 4 < sync-backups.length { ask-confirm-restore-backup(sync-backups[index - 4].file-name); }
             }
         } else if settings-category == 3 {
             if index == 0 { if pairing-status == "waiting" { cancel-pairing(); } else { create-pairing(); } }
@@ -916,8 +1125,8 @@ export component AppWindow inherits Window {
             else if manual-open && index == 2 { pairing-focus-request = 0; }
             else if manual-open && index == 3 { pairing-focus-request = 1; }
             else if manual-open && index == 4 { accept-pairing(pairing-host, pairing-pin); }
-            else if (manual-open && index == 5) || (!manual-open && index == 2) { rotate-pairing-key(); }
-            else if (manual-open && index == 6) || (!manual-open && index == 3) { unpair-device(); }
+            else if (manual-open && index == 5) || (!manual-open && index == 2) { ask-confirm-rotate-key(); }
+            else if (manual-open && index == 6) || (!manual-open && index == 3) { ask-confirm-unpair(); }
         } else if settings-category == 4 {
             if settings-show-cores {
                 if index == 0 { open-cores-folder(); }
@@ -929,23 +1138,25 @@ export component AppWindow inherits Window {
                 else if index == 2 { cycle-bios-filter(1); }
             }
         } else if settings-category == 5 {
+            let base = 3 + key-bindings.length;
             if index == 0 { controller-mapper-view = 1 - controller-mapper-view; }
-            else if index == 1 { cycle-prompt-style(1); }
-            else if index == 2 { step-deadzone(5); }
-            else if index == 3 { toggle-rumble(); }
-            else if index == 4 { toggle-touch-controls(); }
-            else if index == 5 { step-touch-opacity(10); }
-            else if index == 6 { reset-key-bindings(); }
-            else if index == 7 + key-bindings.length { cycle-input-platform(1); }
-            else if index >= 7 && index - 7 < key-bindings.length {
+            else if index == 1 { ask-confirm-reset-keys(); }
+            else if index == 2 { cycle-input-platform(1); }
+            else if index >= 3 && index < base {
+                let bi = index - 3;
                 if controller-mapper-view == 0 {
                     capturing-target = "pad";
-                    start-pad-capture(pad-bindings.length > index - 7 ? pad-bindings[index - 7].action : key-bindings[index - 7].action);
+                    start-pad-capture(pad-bindings.length > bi ? pad-bindings[bi].action : key-bindings[bi].action);
                 } else {
                     capturing-target = "key";
-                    start-key-capture(key-bindings[index - 7].action);
+                    start-key-capture(key-bindings[bi].action);
                 }
             }
+            else if index == base { cycle-prompt-style(1); }
+            else if index == base + 1 { step-deadzone(5); }
+            else if index == base + 2 { toggle-rumble(); }
+            else if index == base + 3 { toggle-touch-controls(); }
+            else if index == base + 4 { step-touch-opacity(10); }
         }
     }
     function settings-secondary(index: int) {
@@ -1314,7 +1525,7 @@ export component AppWindow inherits Window {
                 key-bindings: root.key-bindings; pad-bindings: root.pad-bindings;
                 capturing-action: root.capturing-action; capturing-target <=> root.capturing-target;
                 open-graphics => { root.open-graphics(); }
-                reset-all-display => { root.reset-all-display(); }
+                reset-all-display => { root.ask-confirm-reset-display(); }
                 toggle-language => { root.toggle-language(); }
                 toggle-perf => { root.toggle-perf(); }
                 cycle-perf-position(d) => { root.cycle-perf-position(d); }
@@ -1335,16 +1546,16 @@ export component AppWindow inherits Window {
                 fetch-missing-covers => { root.fetch-missing-covers(); }
                 clean-library => { root.clean-library(); }
                 rescan-rom-folder(p) => { root.rescan-rom-folder(p); }
-                remove-rom-folder(p) => { root.remove-rom-folder(p); }
+                remove-rom-folder(p) => { root.ask-confirm-remove-rom-folder(p); }
                 toggle-sync-mode => { root.toggle-sync-mode(); }
                 choose-local-sync-dir => { root.choose-local-sync-dir(); }
                 save-webdav-config(u, usr, pw, pp) => { root.save-webdav-config(u, usr, pw, pp); }
                 test-webdav => { root.test-webdav(); }
                 sync-all-saves => { root.sync-all-saves(); }
                 sync-now => { root.sync-now(); }
-                restore-backup(f) => { root.restore-backup(f); }
-                rotate-pairing-key => { root.rotate-pairing-key(); }
-                unpair-device => { root.unpair-device(); }
+                restore-backup(f) => { root.ask-confirm-restore-backup(f); }
+                rotate-pairing-key => { root.ask-confirm-rotate-key(); }
+                unpair-device => { root.ask-confirm-unpair(); }
                 choose-bios => { root.choose-bios(); }
                 open-bios-folder => { root.open-bios-folder(); }
                 open-cores-folder => { root.open-cores-folder(); }
@@ -1357,11 +1568,12 @@ export component AppWindow inherits Window {
                 step-touch-opacity(d) => { root.step-touch-opacity(d); }
                 cycle-input-platform(d) => { root.cycle-input-platform(d); }
                 select-input-platform(p) => { root.select-input-platform(p); }
-                reset-key-bindings => { root.reset-key-bindings(); }
+                reset-key-bindings => { root.ask-confirm-reset-keys(); }
                 start-key-capture(a) => { root.start-key-capture(a); }
                 start-pad-capture(a) => { root.start-pad-capture(a); }
                 capture-key(k) => { root.capture-key(k); }
                 capture-pad-button(b) => { root.capture-pad-button(b); }
+                cancel-capture => { root.capturing-action = ""; root.capturing-target = ""; }
                 settings-activate(i) => { root.settings-activate(i); }
                 focus-home => { root.focus-home(); }
             }
@@ -1456,7 +1668,7 @@ export component AppWindow inherits Window {
             }
         }
 
-        DetailPauseOverlay {
+        detail-pause := DetailPauseOverlay {
             width: parent.width; height: parent.height;
             is-english: root.is-english; now-unix: root.now-unix;
             detail-open <=> root.detail-open; pause-open: root.pause-open;
@@ -1473,13 +1685,13 @@ export component AppWindow inherits Window {
             psv-rear-touch: root.psv-rear-touch;
             select-action(n) => { root.select-action(n); }
             confirm-action => { root.confirm-action(); }
-            delete-selected-slot => { root.delete-selected-slot(); }
+            delete-selected-slot => { root.ask-confirm-delete-slot(); }
             open-core-options => { root.open-core-options(); }
             open-game-graphics => { root.open-game-graphics(); }
             pick-custom-cover => { root.pick-custom-cover(); }
             rename-game-prompt(t) => { root.rename-game-prompt(t); }
             open-rom-folder => { root.open-rom-folder(); }
-            remove-from-library => { root.remove-from-library(); }
+            remove-from-library => { root.ask-confirm-remove-game(); }
             open-bios-settings => { root.settings-show-cores = !root.cores-complete; root.open-settings-at(4); }
             toggle-mute => { root.toggle-mute(); }
             step-volume(d) => { root.step-volume(d); }
@@ -1504,7 +1716,7 @@ export component AppWindow inherits Window {
             adjust-graphics(i, d) => { root.adjust-graphics(i, d); }
         }
 
-        CoreOptionsOverlay {
+        core-opts-overlay := CoreOptionsOverlay {
             width: parent.width; height: parent.height;
             is-english: root.is-english;
             open <=> root.core-options-open;
@@ -1515,7 +1727,7 @@ export component AppWindow inherits Window {
             category <=> root.core-options-category;
             text-edit-active <=> root.text-edit-active;
             step-option(k, d) => { root.step-core-option(k, d); }
-            reset-options => { root.reset-core-options(); }
+            reset-options => { root.ask-confirm-reset-core-options(); }
             filter-changed => { root.filter-core-options(); }
             focus-home => { root.focus-home(); }
             close => { root.core-options-open = false; root.focus-home(); }
@@ -1535,6 +1747,18 @@ export component AppWindow inherits Window {
             app-version: root.app-version;
             open <=> root.about-open;
             close => { root.about-open = false; }
+        }
+
+        ConfirmDialog {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english;
+            open: root.confirm-dialog-open;
+            title: root.confirm-dialog-title;
+            body: root.confirm-dialog-body;
+            confirm-label: root.confirm-dialog-confirm-label;
+            focus-index <=> root.confirm-dialog-focus;
+            cancel => { root.close-confirm(); }
+            confirm => { root.execute-confirm(); }
         }
 
         ExitConfirmOverlay {

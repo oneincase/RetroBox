@@ -1,16 +1,19 @@
 import { Theme } from "../theme.slint";
 import { PillButton } from "pill_button.slint";
 
-/// 统一设置条目组件：适配弹性布局，按容器宽度自适应右侧状态标签与操作按钮预留区。
+/// 统一设置条目组件：适配弹性布局，按容器宽度自适应右侧状态标签与操作按钮/双侧步进器预留区。
 export component SettingsRow inherits Rectangle {
     in property <string> label;
     in property <string> detail;
     in property <string> status-text: "";
     in property <color> status-color: Theme.text-tertiary;
     in property <string> action-label: "";
+    in property <bool> stepper: false;
+    in property <string> step-value: "";
     in property <bool> focused: false;
     in property <bool> accent: false;
     callback clicked;
+    callback step(int);
 
     height: 70px;
     border-radius: 12px;
@@ -22,11 +25,22 @@ export component SettingsRow inherits Rectangle {
     animate background { duration: Theme.anim-fast; }
 
     property <bool> has-status: root.status-text != "";
-    property <bool> has-action: root.action-label != "";
+    property <bool> has-action: root.action-label != "" || root.stepper;
     property <bool> compact: root.width < 460px;
     property <length> status-w: root.compact ? 98px : 126px;
-    property <length> action-w: root.compact ? 82px : 98px;
+    property <length> action-w: root.stepper ? (root.compact ? 116px : 138px) : (root.compact ? 82px : 98px);
     property <length> right-reserve: (has-status ? status-w + 8px : 0px) + (has-action ? action-w + 14px : 0px) + 26px;
+
+    TouchArea {
+        clicked => {
+            if root.stepper {
+                root.step(1);
+            } else {
+                root.clicked();
+            }
+        }
+        mouse-cursor: pointer;
+    }
 
     Text {
         x: 16px;
@@ -75,7 +89,7 @@ export component SettingsRow inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    if root.has-action : PillButton {
+    if root.has-action && !root.stepper : PillButton {
         x: parent.width - action-w - 14px;
         y: (parent.height - 36px) / 2;
         label: root.action-label;
@@ -85,8 +99,45 @@ export component SettingsRow inherits Rectangle {
         accent: root.accent;
         clicked => { root.clicked(); }
     }
-    TouchArea {
-        clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+    if root.stepper : Rectangle {
+        x: parent.width - action-w - 14px;
+        y: (parent.height - 36px) / 2;
+        width: action-w;
+        height: 36px;
+        border-radius: Theme.radius-chip;
+        background: Theme.bg-surface;
+        border-width: root.focused ? 2px : 1px;
+        border-color: root.focused ? Theme.focus-ring : Theme.border-subtle;
+
+        Rectangle {
+            x: 2px; y: 2px; width: 30px; height: parent.height - 4px; border-radius: 16px;
+            background: step-dec.has-hover ? Theme.bg-surface-hover : transparent;
+            Text {
+                text: "‹"; color: Theme.text-primary; font-size: 16px; font-weight: 800;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            step-dec := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.step(-1); }
+            }
+        }
+        Text {
+            x: 32px; width: Math.max(24px, parent.width - 64px); height: parent.height;
+            text: root.step-value != "" ? root.step-value : root.action-label;
+            color: Theme.text-primary; font-size: Theme.font-small; font-weight: 700;
+            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        }
+        Rectangle {
+            x: parent.width - 32px; y: 2px; width: 30px; height: parent.height - 4px; border-radius: 16px;
+            background: step-inc.has-hover ? Theme.bg-surface-hover : transparent;
+            Text {
+                text: "›"; color: Theme.text-primary; font-size: 16px; font-weight: 800;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            step-inc := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.step(1); }
+            }
+        }
     }
 }
