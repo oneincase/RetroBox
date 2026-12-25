@@ -325,7 +325,18 @@ fn lookup_icon_in_dir(
     None
 }
 
-fn extract_wua_icon_png(path: &Path) -> Option<Vec<u8>> {
+struct ZarIndex {
+    sec_off: [u64; 4],
+    sec_size: [u64; 4],
+    total_nodes: u32,
+    total_blocks: u64,
+    stream_limit: u64,
+    names: Vec<u8>,
+    tree: Vec<u8>,
+    file: std::fs::File,
+}
+
+fn open_zar_index(path: &Path) -> Option<ZarIndex> {
     let (_, footer) = read_zarchive_footer(path)?;
     let mut f = std::fs::File::open(path).ok()?;
     let sec_off = footer.section_offsets;
@@ -351,29 +362,89 @@ fn extract_wua_icon_png(path: &Path) -> Option<Vec<u8>> {
     f.seek(SeekFrom::Start(sec_off[3])).ok()?;
     f.read_exact(&mut tree).ok()?;
 
+    Some(ZarIndex {
+        sec_off,
+        sec_size,
+        total_nodes,
+        total_blocks,
+        stream_limit,
+        names,
+        tree,
+        file: f,
+    })
+}
+
+/// 从 `.wua` ZArchive 目录根提取 Wii U 16 位十六进制标题 ID（优先基础游戏 `00050000xxxxxxxx`）。
+pub(crate) fn extract_wua_title_id(path: &Path) -> Option<String> {
+    let idx = open_zar_index(path)?;
     let (_, ZarNode::Dir { first_child, count }) =
-        parse_zar_node(tree.get(0..ZAR_NODE_LEN)?, total_nodes, stream_limit)?
+        parse_zar_node(idx.tree.get(0..ZAR_NODE_LEN)?, idx.total_nodes, idx.stream_limit)?
+    else {
+        return None;
+    };
+    let mut fallback = None;
+    for child in first_child..first_child.saturating_add(count) {
+        let off = child as usize * ZAR_NODE_LEN;
+        if let Some((name_off, ZarNode::Dir { .. })) = idx
+            .tree
+            .get(off..off + ZAR_NODE_LEN)
+            .and_then(|n| parse_zar_node(n, idx.total_nodes, idx.stream_limit))
+        {
+            if let Some(raw_name) = read_zar_name(&idx.names, name_off) {
+                if let Some(tid) = retrobox_domain::save::normalize_wiiu_title_id(raw_name) {
+                    if tid.starts_with("00050000") {
+                        return Some(tid);
+                    }
+                    if fallback.is_none() && tid.starts_with("0005000") {
+                        fallback = Some(tid);
+                    }
+                }
+            }
+        }
+    }
+    fallback
+}
+
+fn extract_wua_icon_png(path: &Path) -> Option<Vec<u8>> {
+    let mut zar = open_zar_index(path)?;
+    let (_, ZarNode::Dir { first_child, count }) =
+        parse_zar_node(zar.tree.get(0..ZAR_NODE_LEN)?, zar.total_nodes, zar.stream_limit)?
     else {
         return None;
     };
 
-    let mut found = lookup_icon_in_dir(&tree, &names, total_nodes, stream_limit, first_child, count);
+    let mut found = lookup_icon_in_dir(
+        &zar.tree,
+        &zar.names,
+        zar.total_nodes,
+        zar.stream_limit,
+        first_child,
+        count,
+    );
     if found.is_none() {
         let mut subdirs: Vec<(bool, u32, u32)> = Vec::new();
         for idx in first_child..first_child.saturating_add(count) {
             let off = idx as usize * ZAR_NODE_LEN;
             if let Some((name_off, ZarNode::Dir { first_child: sf, count: sc })) =
-                tree.get(off..off + ZAR_NODE_LEN)
-                    .and_then(|n| parse_zar_node(n, total_nodes, stream_limit))
+                zar.tree
+                    .get(off..off + ZAR_NODE_LEN)
+                    .and_then(|n| parse_zar_node(n, zar.total_nodes, zar.stream_limit))
             {
-                let is_base = read_zar_name(&names, name_off)
+                let is_base = read_zar_name(&zar.names, name_off)
                     .is_some_and(|n| n.starts_with("00050000"));
                 subdirs.push((is_base, sf, sc));
             }
         }
         subdirs.sort_by_key(|(is_base, _, _)| !*is_base);
         for (_, sf, sc) in subdirs {
-            if let Some(hit) = lookup_icon_in_dir(&tree, &names, total_nodes, stream_limit, sf, sc) {
+            if let Some(hit) = lookup_icon_in_dir(
+                &zar.tree,
+                &zar.names,
+                zar.total_nodes,
+                zar.stream_limit,
+                sf,
+                sc,
+            ) {
                 found = Some(hit);
                 break;
             }
@@ -385,11 +456,11 @@ fn extract_wua_icon_png(path: &Path) -> Option<Vec<u8>> {
     }
 
     let raw = read_zar_stream_range(
-        &mut f,
-        sec_off[0],
-        sec_size[0],
-        sec_off[1],
-        total_blocks,
+        &mut zar.file,
+        zar.sec_off[0],
+        zar.sec_size[0],
+        zar.sec_off[1],
+        zar.total_blocks,
         file_off,
         file_size as usize,
     )?;

@@ -8,9 +8,14 @@ fn format_backup_row(b: &sync::BackupEntry) -> SyncBackupItem {
         .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default();
     let kb = (b.size_bytes / 1024).max(1);
+    let label = if b.slot == retrobox_domain::save::NATIVE_SAVE_SLOT {
+        format!("{} · Native", b.game_id)
+    } else {
+        format!("{} · Slot {:02}", b.game_id, b.slot + 1)
+    };
     SyncBackupItem {
         file_name: b.file_name.clone().into(),
-        label: format!("{} · Slot {:02}", b.game_id, b.slot + 1).into(),
+        label: label.into(),
         detail: format!("{time} · {kb} KB").into(),
     }
 }
@@ -38,6 +43,7 @@ pub(crate) fn refresh_backups_into_ui(ui: &AppWindow, engine: &Arc<Mutex<Engine>
 pub(crate) struct PendingLaunch {
     source: ui_io::LaunchSource,
     slot: i32,
+    sync_slot: u32,
     game_id: String,
     engine: Engine,
 }
@@ -69,7 +75,7 @@ pub(crate) fn launch_game_with_sync_check(
 ) {
     let snapshot = prefs.lock().unwrap().clone();
     let is_webdav = snapshot.sync_mode == "webdav" || env::var_os("RETROBOX_WEBDAV_URL").is_some();
-    if !is_webdav || slot < 0 {
+    if !is_webdav {
         session.launch(ui, &runtime.borrow(), source, slot);
         return;
     }
@@ -124,10 +130,11 @@ pub(crate) fn launch_game_with_sync_check(
         source,
         slot,
         Some(precheck),
-        Box::new(move |ui, eng, game_id, source, slot| {
+        Box::new(move |ui, eng, game_id, source, slot, sync_slot| {
             *pending_on_conflict.lock().unwrap() = Some(PendingLaunch {
                 source,
                 slot,
+                sync_slot,
                 game_id,
                 engine: eng,
             });
@@ -154,23 +161,58 @@ pub(super) fn bind_sync_and_pairing(
         let store = store.clone();
         let root = root.to_path_buf();
         let prefs = Arc::clone(prefs);
+        let session_sync = session.clone();
         let pending = Arc::new(Mutex::new(None::<Engine>));
         move |decision: Option<ConflictChoice>| {
             let Some(ui) = weak.upgrade() else { return };
             if ui.get_sync_status() == "syncing" {
                 return;
             }
-            let Some(id) = runtime.borrow().active_game_id.clone() else {
+            let (Some(id), platform, supports_save_state) = ({
+                let rt = runtime.borrow();
+                (
+                    rt.active_game_id.clone(),
+                    rt.platform.clone(),
+                    rt.supports_save_state(),
+                )
+            }) else {
                 ui.set_sync_status("no-game".into());
                 return;
             };
-            let slot = ui.get_slot() as u32;
+            let use_scoped = !supports_save_state && retrobox_save::uses_scoped_save_dir(&platform);
+            let slot = if use_scoped {
+                retrobox_domain::save::NATIVE_SAVE_SLOT
+            } else {
+                ui.get_slot() as u32
+            };
             ui.set_sync_status(status_name(SyncStatus::Syncing));
             let prefs_snapshot = prefs.lock().unwrap().clone();
-            let (weak, store, root, pending) =
-                (weak.clone(), store.clone(), root.clone(), pending.clone());
+            let (weak, store, root, pending, session_sync) = (
+                weak.clone(),
+                store.clone(),
+                root.clone(),
+                pending.clone(),
+                session_sync.clone(),
+            );
             std::thread::spawn(move || {
                 let result = (|| {
+                    if decision.is_none() && use_scoped {
+                        if let Some((rom_path, hint)) =
+                            ui_io::resolve_active_scoped_target(&session_sync.library, &id, &platform)
+                        {
+                            let platform_save_dir =
+                                ui_io::core_save_dir_for(&session_sync.sram_dir, &platform);
+                            let _ = retrobox_save::flush_disk_scoped_save_to_engine(
+                                &session_sync.engine.lock().unwrap(),
+                                &platform_save_dir,
+                                &platform,
+                                &rom_path,
+                                hint.as_deref(),
+                                &id,
+                                ui_io::scoped_core_id(&platform),
+                            );
+                        }
+                    }
                     let mut pending = pending.lock().unwrap();
                     let engine = if decision.is_some() {
                         pending.take().ok_or("changed")?
@@ -212,7 +254,7 @@ pub(super) fn bind_sync_and_pairing(
                 std::thread::spawn(move || {
                     let res = pending
                         .engine
-                        .sync(&pending.game_id, pending.slot as u32, Some(conflict_choice))
+                        .sync(&pending.game_id, pending.sync_slot, Some(conflict_choice))
                         .map(|s| s.as_str())
                         .map_err(|err| map_sync_error_code(&err));
                     match res {
@@ -487,9 +529,11 @@ pub(super) fn bind_sync_and_pairing(
     ui.on_restore_backup({
         let weak = ui.as_weak();
         let engine = Arc::clone(engine);
+        let session_restore = session.clone();
         move |file_name| {
             let Some(ui) = weak.upgrade() else { return };
             let engine = Arc::clone(&engine);
+            let session_restore = session_restore.clone();
             let file_name = file_name.to_string();
             let weak = ui.as_weak();
             std::thread::spawn(move || {
@@ -499,17 +543,43 @@ pub(super) fn bind_sync_and_pairing(
                         .restore_backup(&file_name)
                         .and_then(|artifact| guard.save_local(&artifact).map(|()| artifact))
                 };
+                if let Ok(ref artifact) = res {
+                    if artifact.slot == retrobox_domain::save::NATIVE_SAVE_SLOT
+                        && retrobox_save::uses_scoped_save_dir(&artifact.platform)
+                    {
+                        if let Some((rom_path, hint)) = ui_io::resolve_active_scoped_target(
+                            &session_restore.library,
+                            &artifact.game_id,
+                            &artifact.platform,
+                        ) {
+                            let platform_save_dir = ui_io::core_save_dir_for(
+                                &session_restore.sram_dir,
+                                &artifact.platform,
+                            );
+                            let _ = retrobox_save::restore_scoped_save_dir(
+                                &platform_save_dir,
+                                &rom_path,
+                                hint.as_deref(),
+                                artifact,
+                            );
+                        }
+                    }
+                }
                 let _ = weak.upgrade_in_event_loop(move |ui| match res {
                     Ok(artifact) => {
                         refresh_backups_into_ui(&ui, &engine);
-                        ui.set_toast(
+                        let msg = if artifact.slot == retrobox_domain::save::NATIVE_SAVE_SLOT {
                             if ui.get_is_english() {
-                                format!("Restored backup to Slot {:02}", artifact.slot + 1)
+                                "Restored native save backup".to_owned()
                             } else {
-                                format!("已恢复备份至槽位 {:02}", artifact.slot + 1)
+                                "已恢复原生存档备份".to_owned()
                             }
-                            .into(),
-                        );
+                        } else if ui.get_is_english() {
+                            format!("Restored backup to Slot {:02}", artifact.slot + 1)
+                        } else {
+                            format!("已恢复备份至槽位 {:02}", artifact.slot + 1)
+                        };
+                        ui.set_toast(msg.into());
                     }
                     Err(e) => show_load_error(&ui, &e.to_string()),
                 });
@@ -544,7 +614,13 @@ pub(super) fn bind_sync_and_pairing(
                             .map(|s| (s.game_id, s.slot))
                             .collect();
                         if let Some(gid) = active_game {
-                            for slot in [0, 1, 2, retrobox_domain::save::AUTO_SLOT] {
+                            for slot in [
+                                0,
+                                1,
+                                2,
+                                retrobox_domain::save::AUTO_SLOT,
+                                retrobox_domain::save::NATIVE_SAVE_SLOT,
+                            ] {
                                 slots.push((gid.clone(), slot));
                             }
                         }

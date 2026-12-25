@@ -1,6 +1,6 @@
 //! 存档槽位策略与存在性统计：集中管理手动槽位（0-2）与自动槽位（99）语义。
 
-use retrobox_domain::save::AUTO_SLOT;
+use retrobox_domain::save::{AUTO_SLOT, NATIVE_SAVE_SLOT};
 use retrobox_sync::sync::{SyncEngine, SyncProvider};
 use std::collections::HashMap;
 
@@ -76,7 +76,7 @@ pub fn resolve_slot(auto: bool, ui_slot: i32) -> u32 {
     }
 }
 
-/// 探测单个游戏在手动/自动槽位上的本地存档数量与是否存在自动存档。
+/// 探测单个游戏在手动/自动槽位及作用域原生存档上的本地存档数量与是否存在自动存档。
 pub fn probe_game_saves<P: SyncProvider>(engine: &SyncEngine<P>, game_id: &str) -> SaveAvailability {
     let mut availability = SaveAvailability::default();
     for slot in ALL_SLOTS {
@@ -84,6 +84,9 @@ pub fn probe_game_saves<P: SyncProvider>(engine: &SyncEngine<P>, game_id: &str) 
             availability.count += 1;
             availability.has_auto |= slot == AUTO_SLOT;
         }
+    }
+    if availability.count == 0 && engine.has_local(game_id, NATIVE_SAVE_SLOT) {
+        availability.count = 1;
     }
     availability
 }
@@ -186,6 +189,19 @@ mod tests {
 
         assert!(delete_local_slot(&engine, "g1", 1).unwrap());
         assert!(!inspect_game_slots(&engine, "g1")[1].exists);
+
+        // 作用域原生存档（PSV/Wii U NATIVE_SAVE_SLOT）同样纳入存量计数（且不影响 has_auto）
+        engine
+            .save_local(&SaveArtifact::new("g-wiiu", "wiiu", "cemu", NATIVE_SAVE_SLOT, vec![7; 8]))
+            .unwrap();
+        let native_counts = collect_save_counts(&engine, ["g-wiiu"]);
+        assert_eq!(
+            native_counts.get("g-wiiu"),
+            Some(&SaveAvailability {
+                count: 1,
+                has_auto: false,
+            })
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

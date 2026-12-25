@@ -781,34 +781,11 @@ fn default_title(path: &Path) -> String {
         .to_owned()
 }
 
-fn decode_xml_entities(raw: &str) -> String {
-    raw.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 fn parse_meta_xml_title(xml: &str) -> Option<String> {
-    for tag in ["longname_en", "shortname_en", "longname_ja", "shortname_ja"] {
-        let open = format!("<{tag}");
-        let close = format!("</{tag}>");
-        if let Some(start) = xml.find(&open) {
-            if let Some(gt) = xml[start..].find('>') {
-                let body_start = start + gt + 1;
-                if let Some(end) = xml[body_start..].find(&close) {
-                    let cleaned = decode_xml_entities(&xml[body_start..body_start + end]);
-                    if !cleaned.is_empty() {
-                        return Some(cleaned);
-                    }
-                }
-            }
-        }
-    }
-    None
+    retrobox_domain::save::parse_meta_xml_tag(
+        xml,
+        &["longname_en", "shortname_en", "longname_ja", "shortname_ja"],
+    )
 }
 
 fn wiiu_title(path: &Path) -> Option<String> {
@@ -851,55 +828,42 @@ fn wiiu_title(path: &Path) -> Option<String> {
 
 /// 从 Sony `\0PSF` (`param.sfo`) 二进制解析游戏标题（优先 `TITLE`，其次 `STITLE`）。
 fn parse_sfo_title(bytes: &[u8]) -> Option<String> {
-    if bytes.len() < 20 || &bytes[0..4] != b"\0PSF" {
-        return None;
-    }
-    let key_table_start = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
-    let data_table_start = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
-    let entry_count = u32::from_le_bytes(bytes[16..20].try_into().ok()?) as usize;
-    let entry_count = entry_count.min(256);
+    retrobox_domain::save::parse_param_sfo_field(bytes, &["TITLE", "STITLE"])
+}
 
-    let mut fallback_stitle = None;
-    for i in 0..entry_count {
-        let base = 20 + i * 16;
-        if base + 16 > bytes.len() {
-            break;
-        }
-        let key_offset = u16::from_le_bytes(bytes[base..base + 2].try_into().ok()?) as usize;
-        let data_len = u32::from_le_bytes(bytes[base + 4..base + 8].try_into().ok()?) as usize;
-        let data_offset = u32::from_le_bytes(bytes[base + 12..base + 16].try_into().ok()?) as usize;
-        let key_pos = key_table_start.checked_add(key_offset)?;
-        if key_pos >= bytes.len() {
+fn read_sfo_from_zip(path: &Path) -> Option<Vec<u8>> {
+    const MAX_SFO_BYTES: u64 = 2 * 1024 * 1024;
+    let file = fs::File::open(path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    for idx in 0..archive.len() {
+        let Ok(entry) = archive.by_index(idx) else {
+            continue;
+        };
+        if !entry.is_file() {
             continue;
         }
-        let key_end = bytes[key_pos..]
-            .iter()
-            .position(|&b| b == 0)
-            .map_or(bytes.len(), |rel| key_pos + rel);
-        let key = std::str::from_utf8(&bytes[key_pos..key_end]).unwrap_or_default();
-        if key != "TITLE" && key != "STITLE" {
+        let norm = entry.name().replace('\\', "/").to_ascii_lowercase();
+        if norm != "sce_sys/param.sfo" && !norm.ends_with("/sce_sys/param.sfo") {
             continue;
         }
-        let val_start = data_table_start.checked_add(data_offset)?;
-        let val_end = val_start.checked_add(data_len)?.min(bytes.len());
-        if val_start >= val_end {
-            continue;
+        use std::io::Read;
+        let mut sfo = Vec::new();
+        if entry.take(MAX_SFO_BYTES).read_to_end(&mut sfo).is_ok() {
+            return Some(sfo);
         }
-        let raw = &bytes[val_start..val_end];
-        let trimmed_bytes = raw.split(|&b| b == 0).next().unwrap_or(raw);
-        let cleaned = String::from_utf8_lossy(trimmed_bytes)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if cleaned.is_empty() {
-            continue;
-        }
-        if key == "TITLE" {
-            return Some(cleaned);
-        }
-        fallback_stitle = Some(cleaned);
     }
-    fallback_stitle
+    None
+}
+
+/// 从容器归档（`.vpk`/`.zip` 的 `param.sfo` 或 `.wua` ZArchive 根目录）提取 PSV/Wii U 标题编号。
+pub fn extract_scoped_title_id(path: &Path, platform: &str) -> Option<String> {
+    match platform {
+        "psv" => read_sfo_from_zip(path)
+            .and_then(|sfo| retrobox_domain::save::parse_param_sfo_field(&sfo, &["TITLE_ID"]))
+            .and_then(|raw| retrobox_domain::save::normalize_psv_title_id(&raw)),
+        "wiiu" => crate::cover_extract::extract_wua_title_id(path),
+        _ => None,
+    }
 }
 
 fn psv_title(path: &Path) -> Option<String> {
@@ -932,27 +896,7 @@ fn psv_title(path: &Path) -> Option<String> {
         return None;
     }
 
-    let file = fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
-    for idx in 0..archive.len() {
-        let Ok(entry) = archive.by_index(idx) else {
-            continue;
-        };
-        if !entry.is_file() {
-            continue;
-        }
-        let norm = entry.name().replace('\\', "/").to_ascii_lowercase();
-        if norm != "sce_sys/param.sfo" && !norm.ends_with("/sce_sys/param.sfo") {
-            continue;
-        }
-        use std::io::Read;
-        let mut sfo = Vec::new();
-        entry.take(MAX_SFO_BYTES).read_to_end(&mut sfo).ok()?;
-        if let Some(title) = parse_sfo_title(&sfo) {
-            return Some(title);
-        }
-    }
-    None
+    read_sfo_from_zip(path).and_then(|sfo| parse_sfo_title(&sfo))
 }
 
 fn find_cover(rom: &Path) -> Option<PathBuf> {

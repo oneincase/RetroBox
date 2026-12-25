@@ -1,5 +1,24 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 优化演进第三批（Batch 3C）：PSV/Wii U 作用域原生存档同步、CI 与对抗回归加固（2026-12-25）
+
+### 完成清单
+- **PSV / Wii U 作用域目录原生存档快照与云端/本地同步（[`retrobox-domain/src/save.rs`](../crates/retrobox-domain/src/save.rs) / [`retrobox-save/src/scoped_dir.rs`](../crates/retrobox-save/src/scoped_dir.rs) / [`retrobox-save/src/slots.rs`](../crates/retrobox-save/src/slots.rs) / [`cover_extract.rs`](../crates/retrobox-library/src/cover_extract.rs) / [`catalog.rs`](../crates/retrobox-library/src/catalog.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`bindings/sync.rs`](../crates/retrobox-app/src/bindings/sync.rs) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint)）**：
+  - 在 `retrobox-domain::save` 定义 `NATIVE_SAVE_SLOT = 100` 并沉淀跨 crate 复用的 `\0PSF` (`param.sfo`) 与 XML（Wii U `meta.xml`）解析辅助；`retrobox-library` 新增 `extract_scoped_title_id` 兼容读取 `.vpk`/`.zip` `TITLE_ID` 与 `.wua` ZArchive 目录标题 ID；
+  - 新增 [`scoped_dir.rs`](../crates/retrobox-save/src/scoped_dir.rs)：严格限定按游戏标题作用域打包 PSV `vita3k/ux0/user/00/savedata/<TITLE_ID>` 与 Wii U `Cemu/mlc01/usr/save/<high8>/<low8>`（彻底排除 `usr/title`、`shaderCache`、`addcont`、`*.tmp`/`*.lock` 与软链接，确定性 `RBDS` v1 归档、64 MiB 上限、严格防路径穿越解码、staging 原子替换与退出无变更去重）；
+  - 打通桌面启停与 WebDAV/本机备份闭环：`launch_game_with_sync_check` 与 `launch_with_precheck` 对无即时存档但支持作用域原生存档的 `psv`/`wiiu` 自动执行启动前磁盘刷新与云端冲突检查（分离 `launch_slot = -1` 与 `sync_slot = 100`）；`leave()` 与 `shutdown_active_game()` 在 `core.shutdown_and_wait()` 刷盘结束后自动快照退出存档，设置页手动同步/备份恢复/密钥轮换与详情卡片（`Native save synced` / `原生存档已同步`）全面适配 `NATIVE_SAVE_SLOT`。
+- **CI `macos-15` 常态化与合成 ROM / IPC 故障注入测试（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`tests/emulator/smoke.rs`](../crates/retrobox-app/tests/emulator/smoke.rs)）**：
+  - 将 `.github/workflows/ci.yml` 的 `macos-15` (`macOS arm64`) 编译与全量单测纳入日常 `push`/`pull_request` 默认门禁（与 `windows-2022`、`ubuntu-22.04` 并行校验 `-D warnings`）；
+  - 新增 IPC 负向故障注入单测（超限载荷拒绝、半包 `UnexpectedEof`、`StepFrame` 断链与截断 `FRAME_STATUS_AV_UPDATE` 不挂死），并在 `smoke.rs` 新增零外部版权的最小 NROM-000 homebrew iNES 合成 ROM 验证测试及 `--retrobox-core-worker` `fceumm_libretro` 实机启停/即时存档闭环回归（`#[ignore]` 按核心在场按需执行）。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**286 passed, 0 failed, 44 ignored**（`retrobox-app` 69 passed / 39 ignored、`retrobox-domain` 22 passed、`retrobox-emulator` 79 passed / 1 ignored、`retrobox-library` 37 passed、`retrobox-platform` 8 passed、`retrobox-save` 8 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-video` 48 passed / 3 ignored）。
+- `cargo test --locked -p retrobox-emulator cemu_core_exposes_metal_gpu_api_and_passes_abi -- --ignored`：**1 passed, 0 failed**。
+- `cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored`：**1 passed, 0 failed**（全部 28 平台 / 26 核心通过）。
+- `cargo test --locked -p retrobox-app --test runtime_smoke synthetic_ines_homebrew_boots_saves_and_exits_in_isolated_worker -- --ignored`：**1 passed, 0 failed**。
+- `bash prototype/scripts/test-macos.sh`、`bash -n prototype/scripts/*.sh` & `python3 prototype/scripts/check-docs.py`：**全流程通过 / 0 断链**。
+
 ## v0.3 优化演进第三批（Batch 3B）：架构解耦、工具合并、构建钉死与工程结构加固（2026-12-25）
 
 ### 完成清单

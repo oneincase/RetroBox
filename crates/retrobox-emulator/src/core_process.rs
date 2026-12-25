@@ -3650,4 +3650,117 @@ mod tests {
         let packed_rumble = state.rumble.load(Ordering::Relaxed);
         assert_eq!(((packed_rumble >> 16) as u16, packed_rumble as u16), (100, 200));
     }
+
+    #[test]
+    fn receive_into_rejects_oversized_payload_and_truncated_stream() {
+        let mut oversized = Vec::new();
+        oversized.extend_from_slice(&(LIMIT as u32 + 1).to_le_bytes());
+        oversized.extend_from_slice(&[0u8; 8]);
+        let mut buf = Vec::new();
+        let err = receive_into(&mut io::Cursor::new(oversized), LIMIT, &mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+
+        let mut truncated = Vec::new();
+        truncated.extend_from_slice(&16u32.to_le_bytes());
+        truncated.extend_from_slice(&[1, 2, 3]);
+        let err_eof = receive_into(&mut io::Cursor::new(truncated), LIMIT, &mut buf).unwrap_err();
+        assert_eq!(err_eof.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn step_frame_handles_eof_and_truncated_av_update_without_hanging() {
+        fn mk_state() -> Arc<RemoteState> {
+            Arc::new(RemoteState {
+                rate: 48_000.0,
+                fps: 60.0,
+                running: AtomicBool::new(true),
+                pump_enabled: AtomicBool::new(false),
+                paused: AtomicBool::new(false),
+                ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
+                point: AtomicU64::new(0),
+                tap_point: AtomicU64::new(0),
+                speed: AtomicU32::new(1),
+                ticks: AtomicU64::new(0),
+                core_lost: AtomicBool::new(false),
+                worker_cpu_us: AtomicU64::new(0),
+                hw_backend: AtomicU8::new(0),
+                disc_status: AtomicU64::new(0),
+                rumble: AtomicU32::new(0),
+                pacing_offset_ns: AtomicI64::new(0),
+                worker_lost: Mutex::new(None),
+                cached_options: Mutex::new(Vec::new()),
+                frames: Mutex::new(VecDeque::new()),
+                key_events: Mutex::new(VecDeque::new()),
+                frame_seq: AtomicU64::new(0),
+            })
+        }
+
+        // Case 1: peer drops socket mid-reply during StepFrame
+        let (mut parent_eof, mut child_eof) = std::os::unix::net::UnixStream::pair().unwrap();
+        let peer_eof = thread::spawn(move || {
+            let mut req = [0u8; 7 + PORTS_WIRE_LEN];
+            child_eof.read_exact(&mut req).unwrap();
+            child_eof.write_all(&[u8::MAX, 0, 0]).unwrap();
+            drop(child_eof);
+        });
+        let state = mk_state();
+        let mut scratch = FrameScratch::default();
+        let (mut fps, mut rate) = (60.0, 48_000.0);
+        let (tx, rx) = mpsc::sync_channel(1);
+        assert!(handle_control(
+            &mut parent_eof,
+            None,
+            &state,
+            CtrlMsg::StepFrame {
+                ports: [ControllerInput::default(); MAX_CONTROLLER_PORTS],
+                point: None,
+                reply: tx,
+            },
+            &mut scratch,
+            &mut fps,
+            &mut rate,
+        ));
+        assert!(rx.recv().unwrap().is_err());
+        peer_eof.join().unwrap();
+
+        // Case 2: worker claims FRAME_STATUS_AV_UPDATE but truncates fps/rate tail
+        let (mut parent_trunc, mut child_trunc) = std::os::unix::net::UnixStream::pair().unwrap();
+        let peer_trunc = thread::spawn(move || {
+            let mut req = [0u8; 7 + PORTS_WIRE_LEN];
+            child_trunc.read_exact(&mut req).unwrap();
+            let mut hdr = Vec::with_capacity(28);
+            hdr.push(u8::MAX);
+            hdr.push(FRAME_STATUS_AV_UPDATE);
+            hdr.push(HW_BACKEND_SW);
+            hdr.push(0);
+            hdr.extend_from_slice(&0u32.to_le_bytes());
+            hdr.extend_from_slice(&0u32.to_le_bytes());
+            hdr.extend_from_slice(&0.0f32.to_bits().to_le_bytes());
+            hdr.extend_from_slice(&0u64.to_le_bytes());
+            hdr.extend_from_slice(&0u16.to_le_bytes());
+            hdr.extend_from_slice(&0u16.to_le_bytes());
+            child_trunc.write_all(&hdr).unwrap();
+            send(&mut child_trunc, &[]).unwrap();
+            child_trunc.write_all(&[1, 2]).unwrap();
+            drop(child_trunc);
+        });
+        let state2 = mk_state();
+        let (tx2, rx2) = mpsc::sync_channel(1);
+        assert!(handle_control(
+            &mut parent_trunc,
+            None,
+            &state2,
+            CtrlMsg::StepFrame {
+                ports: [ControllerInput::default(); MAX_CONTROLLER_PORTS],
+                point: None,
+                reply: tx2,
+            },
+            &mut scratch,
+            &mut fps,
+            &mut rate,
+        ));
+        assert!(rx2.recv().unwrap().is_err());
+        peer_trunc.join().unwrap();
+    }
 }

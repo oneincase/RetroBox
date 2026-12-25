@@ -367,3 +367,88 @@ fn worker_boots_and_reports_optimal_hw_backend() {
     }
     assert!(ran > 0, "set at least one RETROBOX_<P>_ROM env var");
 }
+
+/// 生成最小合规 NROM-000 iNES 测试程序（24,592 字节，零外部版权 ROM，全自绘 6502 reset loop）。
+fn build_minimal_homebrew_ines_rom() -> Vec<u8> {
+    let mut rom = Vec::with_capacity(16 + 16_384 + 8_192);
+    // iNES header: 1x 16 KiB PRG, 1x 8 KiB CHR, mapper 0
+    rom.extend_from_slice(b"NES\x1a");
+    rom.push(1);
+    rom.push(1);
+    rom.extend_from_slice(&[0u8; 10]);
+
+    let mut prg = vec![0xEAu8; 16_384]; // NOP fill
+    // Reset entry at $8000: SEI; CLD; LDX #$FF; TXS; JMP $8000
+    prg[0..9].copy_from_slice(&[0x78, 0xD8, 0xA2, 0xFF, 0x9A, 0x4C, 0x00, 0x80, 0xEA]);
+    // NMI vector ($FFFA) & RESET vector ($FFFC) & IRQ ($FFFE) -> $8000
+    for off in [0x3FFA, 0x3FFC, 0x3FFE] {
+        prg[off] = 0x00;
+        prg[off + 1] = 0x80;
+    }
+    rom.extend_from_slice(&prg);
+    rom.extend(std::iter::repeat_n(0x55u8, 8_192));
+    rom
+}
+
+#[test]
+fn synthetic_homebrew_rom_validates_indexes_and_worker_fails_cleanly_on_invalid_input() {
+    let _guard = SERIAL.lock().unwrap();
+    let rom = build_minimal_homebrew_ines_rom();
+    let nes = platforms::profile_for_path(std::path::Path::new("homebrew.nes"))
+        .expect("homebrew.nes matches nes profile");
+    assert_eq!(nes.id, "nes");
+    assert!((nes.validator)(&rom));
+
+    let dir = std::env::temp_dir().join(format!("retrobox-synth-neg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rom_path = dir.join("homebrew.nes");
+    std::fs::write(&rom_path, &rom).unwrap();
+
+    let entry = retrobox_library::catalog::GameLibrary::entry_from_bytes(&rom_path, &rom)
+        .expect("minimal iNES homebrew ROM should index cleanly");
+    assert_eq!(entry.platform, "nes");
+    assert_eq!(entry.size, rom.len() as u64);
+
+    // Spawn real isolated worker with a non-existent core/ROM override: must return structured error without hanging.
+    let bin = env!("CARGO_BIN_EXE_retrobox");
+    let bad_rom = dir.join("missing.nes");
+    let err = runtime::core_process::Remote::start(bin.as_ref(), &bad_rom, &dir, "__unknown_plat__")
+        .err()
+        .expect("unknown platform must fail cleanly");
+    assert!(!err.to_string().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs fceumm_libretro in platforms/ (boots generated minimal iNES homebrew ROM in isolated worker)"]
+fn synthetic_ines_homebrew_boots_saves_and_exits_in_isolated_worker() {
+    let _guard = SERIAL.lock().unwrap();
+    let dir = std::env::temp_dir().join(format!("retrobox-synth-nes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rom_path = dir.join("homebrew_nrom.nes");
+    std::fs::write(&rom_path, build_minimal_homebrew_ines_rom()).unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_retrobox");
+    let remote = runtime::core_process::Remote::start(bin.as_ref(), &rom_path, &dir, "nes")
+        .expect("isolated NES worker failed on minimal homebrew iNES ROM");
+    let mut got_frame = false;
+    for _ in 0..45 {
+        let out = remote.frame(0, None).expect("frame RPC");
+        if let Some((pixels, w, h)) = out.image {
+            assert_eq!(w, 256);
+            assert!(h == 224 || h == 240, "unexpected NES height {h}");
+            assert!(!pixels.is_empty());
+            got_frame = true;
+            break;
+        }
+    }
+    assert!(got_frame, "NES worker produced no frame from homebrew ROM");
+
+    let state = remote.save().expect("save state from homebrew NES");
+    assert!(!state.is_empty());
+    remote.restore(Some(&state)).expect("restore state into homebrew NES");
+    drop(remote);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -126,7 +126,11 @@ export component DetailPauseOverlay inherits Rectangle {
                 if !(detail-open && (detail.core-missing || detail.bios-missing)) : Text {
                     x: 104px; y: 68px; width: 236px; overflow: elide;
                     color: Theme.text-secondary; font-size: Theme.font-meta;
-                    text: detail.has-auto ? UiText.tx(is-english, "Auto save ready", "自动存档就绪") : UiText.tx(is-english, "Total saves: ", "本机存档数: ") + detail.save-count;
+                    text: !can-save-state
+                        ? (detail.save-count > 0
+                            ? UiText.tx(is-english, "Native save synced", "原生存档已同步")
+                            : UiText.tx(is-english, "No synced save yet", "暂未同步原生存档"))
+                        : (detail.has-auto ? UiText.tx(is-english, "Auto save ready", "自动存档就绪") : UiText.tx(is-english, "Total saves: ", "本机存档数: ") + detail.save-count);
                 }
                 if detail-open && (detail.core-missing || detail.bios-missing) : Rectangle {
                     x: 104px; y: 64px; width: 236px; height: 26px; border-radius: 7px;

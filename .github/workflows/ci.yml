@@ -9,7 +9,7 @@ on:
       include_macos:
         description: "Run macOS Rust check/test job on manual dispatch"
         type: boolean
-        default: false
+        default: true
 
 concurrency:
   group: desktop-ci-${{ github.ref }}
@@ -64,7 +64,7 @@ jobs:
         run: cargo test --locked --workspace --no-fail-fast --quiet
 
   macos-check-and-test:
-    if: github.event_name == 'workflow_dispatch' && inputs.include_macos
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_macos }}
     name: macOS arm64
     runs-on: macos-15
     steps:

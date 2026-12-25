@@ -1,9 +1,9 @@
 //! 串行处理本地文件任务。独立核心的所有进程通信也在本线程串行执行。
 use super::*;
-use retrobox_domain::save::SaveArtifact;
-use std::collections::VecDeque;
-use std::sync::mpsc;
+use retrobox_domain::save::{SaveArtifact, NATIVE_SAVE_SLOT};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, OnceLock};
 
 type Completion = Box<dyn FnOnce(&AppWindow, &Rc<RefCell<Runtime>>) + Send>;
 type Job = Box<dyn FnOnce() -> Completion + Send>;
@@ -146,6 +146,55 @@ pub(crate) fn core_save_dir_for(sram_dir: &Path, platform: &str) -> PathBuf {
         .join(platform)
 }
 
+static ACTIVE_SCOPED_GAMES: OnceLock<Mutex<HashMap<String, (PathBuf, Option<String>)>>> =
+    OnceLock::new();
+
+pub(crate) fn scoped_core_id(platform: &str) -> &str {
+    match platform {
+        "psv" => "vita3k",
+        "wiiu" => "cemu",
+        other => other,
+    }
+}
+
+fn record_scoped_target(game_id: &str, platform: &str, path: &Path) -> Option<String> {
+    if !retrobox_save::uses_scoped_save_dir(platform) {
+        return None;
+    }
+    let hint = retrobox_library::catalog::extract_scoped_title_id(path, platform);
+    if let Ok(mut guard) = ACTIVE_SCOPED_GAMES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        guard.insert(game_id.to_owned(), (path.to_path_buf(), hint.clone()));
+    }
+    hint
+}
+
+pub(crate) fn resolve_active_scoped_target(
+    library: &Arc<Mutex<GameLibrary>>,
+    game_id: &str,
+    platform: &str,
+) -> Option<(PathBuf, Option<String>)> {
+    if let Some(hit) = ACTIVE_SCOPED_GAMES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|g| g.get(game_id).cloned())
+    {
+        return Some(hit);
+    }
+    let path = library
+        .lock()
+        .unwrap()
+        .entries()
+        .iter()
+        .find(|e| e.id == game_id)
+        .map(|e| e.path.clone())?;
+    let hint = retrobox_library::catalog::extract_scoped_title_id(&path, platform);
+    Some((path, hint))
+}
+
 fn write_sram_atomic(dir: &Path, game_id: &str, bytes: &[u8]) {
     if bytes.is_empty() {
         return;
@@ -189,7 +238,7 @@ pub enum PreLaunchSyncResult {
 
 pub type PreLaunchSyncHook = Box<dyn FnOnce(&str, u32) -> PreLaunchSyncResult + Send>;
 pub type LaunchConflictHandler =
-    Box<dyn FnOnce(&AppWindow, Engine, String, LaunchSource, i32) + Send>;
+    Box<dyn FnOnce(&AppWindow, Engine, String, LaunchSource, i32, u32) + Send>;
 
 struct ReadyLaunchPayload {
     entry: library::GameEntry,
@@ -207,6 +256,7 @@ enum LaunchOutcome {
         game_id: String,
         source: LaunchSource,
         slot: i32,
+        sync_slot: u32,
     },
 }
 
@@ -250,7 +300,14 @@ impl Session {
     }
 
     pub fn launch(&self, ui: &AppWindow, rt: &Runtime, source: LaunchSource, slot: i32) {
-        self.launch_with_precheck(ui, rt, source, slot, None, Box::new(|_, _, _, _, _| {}));
+        self.launch_with_precheck(
+            ui,
+            rt,
+            source,
+            slot,
+            None,
+            Box::new(|_, _, _, _, _, _| {}),
+        );
     }
 
     pub fn launch_with_precheck(
@@ -341,24 +398,44 @@ impl Session {
                         }
                     }
                 };
-                let precheck_note = if slot >= 0 {
-                    if let Some(hook) = precheck {
-                        match hook(&entry.id, slot as u32) {
-                            PreLaunchSyncResult::Proceed(note) => note,
-                            PreLaunchSyncResult::Conflict(conflict_engine) => {
-                                return Ok(LaunchOutcome::Conflict {
-                                    engine: conflict_engine,
-                                    game_id: entry.id,
-                                    source: conflict_source,
-                                    slot,
-                                });
-                            }
-                        }
-                    } else {
-                        None
-                    }
+                let platform_save_dir = core_save_dir_for(&sram_dir, &entry.platform);
+                let scoped_save = retrobox_save::uses_scoped_save_dir(&entry.platform);
+                let scoped_hint = if scoped_save {
+                    let hint = record_scoped_target(&entry.id, &entry.platform, &entry.path);
+                    let _ = retrobox_save::flush_disk_scoped_save_to_engine(
+                        &engine.lock().unwrap(),
+                        &platform_save_dir,
+                        &entry.platform,
+                        &entry.path,
+                        hint.as_deref(),
+                        &entry.id,
+                        scoped_core_id(&entry.platform),
+                    );
+                    hint
                 } else {
                     None
+                };
+                let precheck_slot = if slot >= 0 {
+                    Some(slot as u32)
+                } else if scoped_save {
+                    Some(NATIVE_SAVE_SLOT)
+                } else {
+                    None
+                };
+                let precheck_note = match (precheck_slot, precheck) {
+                    (Some(sync_slot), Some(hook)) => match hook(&entry.id, sync_slot) {
+                        PreLaunchSyncResult::Proceed(note) => note,
+                        PreLaunchSyncResult::Conflict(conflict_engine) => {
+                            return Ok(LaunchOutcome::Conflict {
+                                engine: conflict_engine,
+                                game_id: entry.id,
+                                source: conflict_source,
+                                slot,
+                                sync_slot,
+                            });
+                        }
+                    },
+                    _ => None,
                 };
                 let state = retrobox_save::probe_launch_slot(
                     &engine.lock().unwrap(),
@@ -376,8 +453,23 @@ impl Session {
                 };
                 check_launch_readiness(profile, core_available, bios_missing)?;
                 let sram_bytes = std::fs::read(sram_file(&sram_dir, &entry.id)).ok();
-                let platform_save_dir = core_save_dir_for(&sram_dir, &entry.platform);
                 let _ = std::fs::create_dir_all(&platform_save_dir);
+                if scoped_save {
+                    if let Err(err) = retrobox_save::prepare_scoped_save_before_launch(
+                        &engine.lock().unwrap(),
+                        &platform_save_dir,
+                        &entry.platform,
+                        &entry.path,
+                        scoped_hint.as_deref(),
+                        &entry.id,
+                        scoped_core_id(&entry.platform),
+                    ) {
+                        eprintln!(
+                            "[scoped-save] pre-launch restore skipped for {}: {err}",
+                            entry.id
+                        );
+                    }
+                }
                 let remote = if runtime::core_process::uses_isolated_worker(&entry.platform) {
                     let exe = env::current_exe().map_err(|e| e.to_string())?;
                     #[cfg(debug_assertions)]
@@ -463,8 +555,9 @@ impl Session {
                         game_id,
                         source,
                         slot,
+                        sync_slot,
                     }) => {
-                        on_conflict(ui, engine, game_id, source, slot);
+                        on_conflict(ui, engine, game_id, source, slot, sync_slot);
                         return;
                     }
                     Ok(LaunchOutcome::Ready(payload)) => payload,
@@ -728,23 +821,65 @@ impl Session {
         if ui.get_busy() {
             return;
         }
-        let (remote, active_id) = {
+        let (remote, active_id, platform) = {
             let mut rt = runtime.borrow_mut();
             rt.input.stop_active_rumble();
             rt.audio.flush();
             if let Some(core) = rt.remote.as_ref() {
                 core.set_paused(true);
             }
-            (rt.remote.take(), rt.active_game_id.clone())
+            (
+                rt.remote.take(),
+                rt.active_game_id.clone(),
+                rt.platform.clone(),
+            )
         };
         if let Some(core) = remote {
             let sram_dir = self.sram_dir.clone();
             let io = self.io.clone();
+            let engine = self.engine.clone();
+            let library = self.library.clone();
+            let scoped_save = retrobox_save::uses_scoped_save_dir(&platform);
             // 立即恢复 UI 控制权并返回页面：绝不在 UI 或 UiIo 上同步等待子进程回收。
             // 若核心不带 Libretro SRAM（如 FreeJ2ME / Ruffle / PPSSPP / Citra 等）或已失联，
             // 同步发起即时销毁，避免 java 等子进程等待 SRAM 查询队列继续出声。
             self.finish_leave(ui, runtime, saved);
-            if !core.supports_sram || core.is_core_lost() {
+            if scoped_save {
+                io.run_core(
+                    move || {
+                        core.shutdown_and_wait();
+                        if let Some(id) = active_id {
+                            if let Some((rom_path, hint)) =
+                                resolve_active_scoped_target(&library, &id, &platform)
+                            {
+                                let platform_save_dir = core_save_dir_for(&sram_dir, &platform);
+                                if matches!(
+                                    retrobox_save::capture_scoped_save_after_exit(
+                                        &engine.lock().unwrap(),
+                                        &platform_save_dir,
+                                        &platform,
+                                        &rom_path,
+                                        hint.as_deref(),
+                                        &id,
+                                        scoped_core_id(&platform),
+                                    ),
+                                    Ok(true)
+                                ) {
+                                    return Some(id);
+                                }
+                            }
+                        }
+                        None
+                    },
+                    move |ui, _, updated_id| {
+                        if let Some(gid) = updated_id {
+                            update_game(ui, &gid, |item| {
+                                item.save_count = item.save_count.max(1);
+                            });
+                        }
+                    },
+                );
+            } else if !core.supports_sram || core.is_core_lost() {
                 core.shutdown_async();
             } else {
                 io.run_core(
@@ -764,14 +899,14 @@ impl Session {
         }
     }
 
-    /// 退出整个 App 前的安全核心卸载（保存电池 SRAM、同步回收子进程树并停止模拟线程）。
+    /// 退出整个 App 前的安全核心卸载（保存电池 SRAM、捕获 PSV/Wii U 作用域原生存档、同步回收子进程树并停止模拟线程）。
     pub fn shutdown_active_game(
         &self,
         ui: &AppWindow,
         runtime: &Rc<RefCell<Runtime>>,
         done: impl FnOnce(&AppWindow) + Send + 'static,
     ) {
-        let (remote, id, local_sram) = {
+        let (remote, id, platform, local_sram) = {
             let mut rt_b = runtime.borrow_mut();
             rt_b.input.stop_active_rumble();
             rt_b.audio.flush();
@@ -780,26 +915,47 @@ impl Session {
             }
             let remote = rt_b.remote.take();
             let id = rt_b.active_game_id.clone();
+            let platform = rt_b.platform.clone();
             let local_sram = if remote.is_none() {
                 rt_b.sram_snapshot()
             } else {
                 None
             };
-            (remote, id, local_sram)
+            (remote, id, platform, local_sram)
         };
         let sram_dir = self.sram_dir.clone();
         if let Some(core) = remote {
+            let engine = self.engine.clone();
+            let library = self.library.clone();
             ui.set_busy(true);
             self.io.run_core(
                 move || {
                     if core.supports_sram && !core.is_core_lost() {
-                        if let Some(id) = id {
+                        if let Some(id) = id.as_ref() {
                             if let Some(bytes) = core.sram_snapshot() {
-                                write_sram_atomic(&sram_dir, &id, &bytes);
+                                write_sram_atomic(&sram_dir, id, &bytes);
                             }
                         }
                     }
                     core.shutdown_and_wait();
+                    if retrobox_save::uses_scoped_save_dir(&platform) {
+                        if let Some(id) = id.as_ref() {
+                            if let Some((rom_path, hint)) =
+                                resolve_active_scoped_target(&library, id, &platform)
+                            {
+                                let platform_save_dir = core_save_dir_for(&sram_dir, &platform);
+                                let _ = retrobox_save::capture_scoped_save_after_exit(
+                                    &engine.lock().unwrap(),
+                                    &platform_save_dir,
+                                    &platform,
+                                    &rom_path,
+                                    hint.as_deref(),
+                                    id,
+                                    scoped_core_id(&platform),
+                                );
+                            }
+                        }
+                    }
                 },
                 move |ui, runtime, ()| {
                     ui.set_busy(false);
@@ -934,5 +1090,67 @@ mod tests {
             core_save_dir_for(&sram_dir, "wiiu"),
             PathBuf::from("/tmp/retrobox-root/core-saves/wiiu")
         );
+    }
+
+    #[test]
+    fn scoped_native_save_sync_bridges_disk_and_engine_before_launch_and_after_exit() {
+        let root = std::env::temp_dir().join(format!(
+            "retrobox-uiio-scoped-{}",
+            rand::random::<u64>()
+        ));
+        let sync_dir = root.join("sync");
+        let sram_dir = root.join("sram");
+        let core_saves_wiiu = core_save_dir_for(&sram_dir, "wiiu");
+        let rom_rpx = root.join("roms/MyGame/code/game.rpx");
+        std::fs::create_dir_all(root.join("roms/MyGame/code")).unwrap();
+        std::fs::create_dir_all(root.join("roms/MyGame/meta")).unwrap();
+        std::fs::write(&rom_rpx, b"RPX").unwrap();
+        std::fs::write(
+            root.join("roms/MyGame/meta/meta.xml"),
+            "<menu><title_id>0005000010123400</title_id></menu>",
+        )
+        .unwrap();
+
+        let provider = retrobox_sync::sync::LocalFolderProvider::new(&sync_dir).unwrap();
+        let eng = Engine::new(Box::new(provider));
+        let target_save_dir =
+            retrobox_save::scoped_save_dir(&core_saves_wiiu, "wiiu", "0005000010123400").unwrap();
+        std::fs::create_dir_all(target_save_dir.join("user/80000001")).unwrap();
+        std::fs::write(
+            target_save_dir.join("user/80000001/profile.sav"),
+            b"WIIU-SAVE",
+        )
+        .unwrap();
+
+        // Exit capture packages only mlc01/usr/save/<tid> into NATIVE_SAVE_SLOT (100)
+        assert!(retrobox_save::capture_scoped_save_after_exit(
+            &eng,
+            &core_saves_wiiu,
+            "wiiu",
+            &rom_rpx,
+            None,
+            "wiiu-mygame",
+            scoped_core_id("wiiu"),
+        )
+        .unwrap());
+        assert!(eng.has_local("wiiu-mygame", retrobox_domain::save::NATIVE_SAVE_SLOT));
+
+        // Remove disk copy and run prepare_scoped_save_before_launch -> restored cleanly
+        std::fs::remove_dir_all(&target_save_dir).unwrap();
+        assert!(retrobox_save::prepare_scoped_save_before_launch(
+            &eng,
+            &core_saves_wiiu,
+            "wiiu",
+            &rom_rpx,
+            None,
+            "wiiu-mygame",
+            scoped_core_id("wiiu"),
+        )
+        .unwrap());
+        assert_eq!(
+            std::fs::read(target_save_dir.join("user/80000001/profile.sav")).unwrap(),
+            b"WIIU-SAVE"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

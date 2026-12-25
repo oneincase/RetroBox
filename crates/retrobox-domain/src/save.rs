@@ -10,6 +10,147 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// 自动存档槽位号（手动槽位为 0-2）
 pub const AUTO_SLOT: u32 = 99;
 
+/// 原生目录存档快照槽位号（供 PSV `ux0/user/00/savedata/<tid>` 与 Wii U `mlc01/usr/save/<tid>` 复用同步管线）
+pub const NATIVE_SAVE_SLOT: u32 = 100;
+
+/// 解码常见 XML 字符实体并折叠空白。
+pub fn decode_xml_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 按候选标签顺序解析简单 XML 文本内容（供 Wii U `meta.xml` 读取标题与 `<title_id>`）。
+pub fn parse_meta_xml_tag(xml: &str, tags: &[&str]) -> Option<String> {
+    for tag in tags {
+        let open = format!("<{tag}");
+        let close = format!("</{tag}>");
+        if let Some(start) = xml.find(&open) {
+            if let Some(gt) = xml[start..].find('>') {
+                let body_start = start + gt + 1;
+                if let Some(end) = xml[body_start..].find(&close) {
+                    let cleaned = decode_xml_entities(&xml[body_start..body_start + end]);
+                    if !cleaned.is_empty() {
+                        return Some(cleaned);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 从 Sony `\0PSF` (`param.sfo`) 二进制按候选键优先级读取字符串字段（例如 `["TITLE", "STITLE"]` 或 `["TITLE_ID"]`）。
+pub fn parse_param_sfo_field(bytes: &[u8], keys: &[&str]) -> Option<String> {
+    if bytes.len() < 20 || &bytes[0..4] != b"\0PSF" {
+        return None;
+    }
+    let key_table_start = u32::from_le_bytes(bytes[8..12].try_into().ok()?) as usize;
+    let data_table_start = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
+    let entry_count = (u32::from_le_bytes(bytes[16..20].try_into().ok()?) as usize).min(256);
+
+    let mut values: Vec<(usize, String)> = Vec::new();
+    for i in 0..entry_count {
+        let base = 20 + i * 16;
+        if base + 16 > bytes.len() {
+            break;
+        }
+        let key_offset = u16::from_le_bytes(bytes[base..base + 2].try_into().ok()?) as usize;
+        let data_len = u32::from_le_bytes(bytes[base + 4..base + 8].try_into().ok()?) as usize;
+        let data_offset = u32::from_le_bytes(bytes[base + 12..base + 16].try_into().ok()?) as usize;
+        let key_pos = key_table_start.checked_add(key_offset)?;
+        if key_pos >= bytes.len() {
+            continue;
+        }
+        let key_end = bytes[key_pos..]
+            .iter()
+            .position(|&b| b == 0)
+            .map_or(bytes.len(), |rel| key_pos + rel);
+        let key = std::str::from_utf8(&bytes[key_pos..key_end]).unwrap_or_default();
+        let Some(priority) = keys.iter().position(|&k| k == key) else {
+            continue;
+        };
+        let val_start = data_table_start.checked_add(data_offset)?;
+        let val_end = val_start.checked_add(data_len)?.min(bytes.len());
+        if val_start >= val_end {
+            continue;
+        }
+        let raw = &bytes[val_start..val_end];
+        let trimmed_bytes = raw.split(|&b| b == 0).next().unwrap_or(raw);
+        let cleaned = String::from_utf8_lossy(trimmed_bytes)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if cleaned.is_empty() {
+            continue;
+        }
+        if priority == 0 {
+            return Some(cleaned);
+        }
+        values.push((priority, cleaned));
+    }
+    values.sort_by_key(|(prio, _)| *prio);
+    values.into_iter().next().map(|(_, val)| val)
+}
+
+/// 规范化 PS Vita 9 位字母数字标题编号（如 `PCSA00017`）。
+pub fn normalize_psv_title_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 9 && trimmed.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        let up = trimmed.to_ascii_uppercase();
+        if up[..4].bytes().all(|b| b.is_ascii_alphabetic())
+            && up[4..].bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(up);
+        }
+    }
+    None
+}
+
+/// 规范化 Wii U 16 位十六进制标题编号（如 `00050000101c9400`），兼容去除 `_v0`/`-`/` `。
+pub fn normalize_wiiu_title_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .split(['_', ' '])
+        .next()
+        .unwrap_or(trimmed)
+        .replace('-', "");
+    if stripped.len() == 16 && stripped.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(stripped.to_ascii_lowercase());
+    }
+    None
+}
+
+/// 从文件名或目录名片段提取严格合格式的标题编号（如 `[PCSA00017]`、`00050000101c9400_v0`）。
+pub fn extract_title_id_hint(platform: &str, text: &str) -> Option<String> {
+    for token in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if token.is_empty() {
+            continue;
+        }
+        match platform {
+            "psv" => {
+                if let Some(tid) = normalize_psv_title_id(token) {
+                    return Some(tid);
+                }
+            }
+            "wiiu" => {
+                if let Some(tid) = normalize_wiiu_title_id(token) {
+                    if tid.starts_with("0005000") {
+                        return Some(tid);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// 字节流 SHA-256 十六进制摘要（存档完整性校验）
 pub fn hash_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
