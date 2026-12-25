@@ -271,7 +271,10 @@ fn create_context_with_options(
     }
 
     if !modern_ok && allow_legacy_fallback && !share_hglrc.is_null() {
-        let shared_ok = unsafe { wglShareLists(share_hglrc, final_ctx) } != 0;
+        let shared_ok = unsafe {
+            let _ = wglMakeCurrent(std::ptr::null_mut(), std::ptr::null_mut());
+            wglShareLists(share_hglrc, final_ctx) != 0
+        };
         if !shared_ok {
             restore_current(prev);
             unsafe {

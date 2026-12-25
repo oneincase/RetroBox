@@ -78,6 +78,9 @@ pub fn platform_default(platform:&str)->Options{
         | "saturn" | "pcfx" | "atari2600" | "arcade" => { o.aspect=4; o.linear=false; o.effect=2; o.strength=50; }
         // 3D 主机/掌机：无滤镜，内部倍率 2×
         "ps1" | "psp" | "n64" | "dreamcast" | "gc" => { o.aspect=4; o.internal=2; }
+        "psv" => { o.aspect=4; }
+        // Wii U WIIU_VALUES[3] = "native" (1280×720) 对应 1-indexed internal = 4
+        "wiiu" => { o.aspect=4; o.internal=4; }
         "ps2" | "flash" | "java" => { o.aspect=4; }
         // 双屏掌机默认保持原始比例
         "3ds" | "nds" => {}
@@ -333,26 +336,20 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
 
                 // 若来源是 macOS 跨进程 IOSurfaceID 且无裁剪/强原图旁路，优先直转 GpuTexture 在 GPU 端消费，
                 // 避免在工作线程执行任何 CPU 像素拷贝。
-                #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-                let mut native_lease_guard: Option<crate::enhance::NativeSurfaceLease> = None;
                 let mut tried_iosurface_gpu = false;
                 let (vw, vh, payload) = if job.io_surface_id != 0 && crop == 0 && !job.bypass_enhance {
                     let surf_ptr = crate::metal_frontend::lookup_iosurface_id_retained(job.io_surface_id);
                     if surf_ptr != 0 {
                         tried_iosurface_gpu = true;
                         #[cfg(target_os = "macos")]
-                        {
-                            native_lease_guard = Some(unsafe {
-                                crate::enhance::NativeSurfaceLease::new(
-                                    surf_ptr,
-                                    crate::enhance::macos::release_iosurface_ptr_raw,
-                                )
-                            });
-                        }
+                        let native_lease_guard = Some(Arc::new(unsafe {
+                            crate::enhance::NativeSurfaceLease::new(
+                                surf_ptr,
+                                crate::enhance::macos::release_iosurface_ptr_raw,
+                            )
+                        }));
                         #[cfg(not(target_os = "macos"))]
-                        {
-                            let _ = &native_lease_guard;
-                        }
+                        let native_lease_guard: Option<Arc<crate::enhance::NativeSurfaceLease>> = None;
                         (
                             sw,
                             sh,
@@ -365,26 +362,29 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                                 height: sh,
                                 layout: crate::enhance::PixelLayout::Bgra8Unorm,
                                 sync: crate::enhance::SyncContract::default(),
+                                lease: native_lease_guard,
                             },
                         )
                     } else {
-                        let readback = crate::metal_frontend::readback_iosurface_id_rgba(
+                        let Some(readback) = crate::metal_frontend::readback_iosurface_id_rgba(
                             job.io_surface_id,
                             sw,
                             sh,
-                        )
-                        .unwrap_or_else(|| vec![0; sw as usize * sh as usize * 4]);
+                        ) else {
+                            continue;
+                        };
                         let (cropped, cvw, cvh) = crop_rgba_bytes(&Arc::new(readback), sw, sh, crop);
                         let p = crate::enhance::FramePayload::from_rgba(cropped, cvw, cvh);
                         (cvw, cvh, p)
                     }
                 } else if job.io_surface_id != 0 {
-                    let readback = crate::metal_frontend::readback_iosurface_id_rgba(
+                    let Some(readback) = crate::metal_frontend::readback_iosurface_id_rgba(
                         job.io_surface_id,
                         sw,
                         sh,
-                    )
-                    .unwrap_or_else(|| vec![0; sw as usize * sh as usize * 4]);
+                    ) else {
+                        continue;
+                    };
                     let (cropped, cvw, cvh) = crop_rgba_bytes(&Arc::new(readback), sw, sh, crop);
                     let p = crate::enhance::FramePayload::from_rgba(cropped, cvw, cvh);
                     (cvw, cvh, p)
@@ -429,7 +429,7 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                         );
                     }
                 }
-                drop(native_lease_guard);
+                drop(payload);
                 if effect > 0 && effect <= 3 && !result.telemetry.retro_applied_on_gpu {
                     let can_reuse_cache = result.telemetry.bypassed_duplicate
                         && result.frames.len() == 1

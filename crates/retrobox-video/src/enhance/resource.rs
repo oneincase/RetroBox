@@ -67,6 +67,7 @@ pub enum FramePayload {
         height: u32,
         layout: PixelLayout,
         sync: SyncContract,
+        lease: Option<Arc<NativeSurfaceLease>>,
     },
 }
 

@@ -32,7 +32,7 @@ pub use options::{
 
 #[cfg(test)]
 mod frontend_tests {
-    use super::callbacks::{callbacks, HW_RENDER};
+    use super::callbacks::{callbacks, save_directory_ptr, system_directory_ptr, HW_RENDER};
     use super::env::environment;
     use super::ffi::{
         LogCallback, LogPrintfFn, Variable, ENV_GET_CAN_DUPE, ENV_GET_HW_RENDER_INTERFACE,
@@ -1162,6 +1162,61 @@ mod frontend_tests {
 
             assert_eq!(input_state(2, super::ffi::DEVICE_ANALOG, 0, 0), i16::MAX);
             assert_eq!(input_state(4, super::ffi::DEVICE_JOYPAD, 0, 0), 0);
+        }
+        super::callbacks::clear_session_env_state();
+    }
+
+    #[test]
+    fn pinned_cstrings_survive_reconfiguration_and_wiiu_defaults_native() {
+        let _guard = globals_guard();
+        set_system_directory("/tmp/retrobox_pin_sys_a").unwrap();
+        let sys_ptr_a = system_directory_ptr();
+        set_save_directory("/tmp/retrobox_pin_save_a").unwrap();
+        let save_ptr_a = save_directory_ptr();
+
+        set_system_directory("/tmp/retrobox_pin_sys_b").unwrap();
+        set_save_directory("/tmp/retrobox_pin_save_b").unwrap();
+        let sys_ptr_b = system_directory_ptr();
+        let save_ptr_b = save_directory_ptr();
+        unsafe {
+            assert_eq!(
+                CStr::from_ptr(sys_ptr_a).to_str(),
+                Ok("/tmp/retrobox_pin_sys_a")
+            );
+            assert_eq!(
+                CStr::from_ptr(sys_ptr_b).to_str(),
+                Ok("/tmp/retrobox_pin_sys_b")
+            );
+            assert_eq!(
+                CStr::from_ptr(save_ptr_a).to_str(),
+                Ok("/tmp/retrobox_pin_save_a")
+            );
+            assert_eq!(
+                CStr::from_ptr(save_ptr_b).to_str(),
+                Ok("/tmp/retrobox_pin_save_b")
+            );
+        }
+
+        let default_wiiu = retrobox_video::graphics::platform_default("wiiu");
+        assert_eq!(default_wiiu.internal, 4);
+        assert!(set_internal_resolution("wiiu", default_wiiu.internal).unwrap());
+
+        let key = std::ffi::CString::new("cemu_internal_resolution").unwrap();
+        let mut var = Variable {
+            key: key.as_ptr(),
+            value: std::ptr::null(),
+        };
+        assert!(unsafe { environment(ENV_GET_VARIABLE, (&raw mut var).cast::<c_void>()) });
+        let native_ptr = var.value;
+        assert!(!native_ptr.is_null());
+
+        assert!(set_internal_resolution("wiiu", 6).unwrap());
+        var.value = std::ptr::null();
+        assert!(unsafe { environment(ENV_GET_VARIABLE, (&raw mut var).cast::<c_void>()) });
+        let two_x_ptr = var.value;
+        unsafe {
+            assert_eq!(CStr::from_ptr(native_ptr).to_str(), Ok("native"));
+            assert_eq!(CStr::from_ptr(two_x_ptr).to_str(), Ok("2x"));
         }
         super::callbacks::clear_session_env_state();
     }

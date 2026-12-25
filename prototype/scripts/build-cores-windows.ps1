@@ -160,33 +160,36 @@ if ($Filter -eq "all" -or $Filter -eq "freej2me") {
     }
     Invoke-PatchSafe $j2meDir (Join-Path $ScriptDir "freej2me-jdk9-compat.patch")
     Invoke-PatchSafe $j2meDir (Join-Path $ScriptDir "freej2me-hide-dock.patch")
-    $mingwMake = (Get-Command mingw32-make.exe -ErrorAction SilentlyContinue).Source
-    if (-not $mingwMake -and (Test-Path "C:\msys64\mingw64\bin\mingw32-make.exe")) {
-        $env:Path = "C:\msys64\mingw64\bin;$env:Path"
-        $mingwMake = "C:\msys64\mingw64\bin\mingw32-make.exe"
-    }
-    if (-not $mingwMake) {
-        throw "mingw32-make.exe not found; install MSYS2/MinGW64 to compile freej2me_libretro.dll"
-    }
-    # GCC 15 defaults to gnu23 where empty `bool isRunning();` rejects arguments.
-    & $mingwMake -C (Join-Path $j2meDir "src\libretro") "platform=win" "CC=gcc -std=gnu17" "CXX=g++"
-    if ($LASTEXITCODE -ne 0) { throw "freej2me native DLL build failed with $LASTEXITCODE" }
-    Copy-Item -Force (Join-Path $j2meDir "src\libretro\freej2me_libretro.dll") (Join-Path $OutDir "freej2me_libretro.dll")
+    $prevPath = $env:Path
+    try {
+        $mingwMake = (Get-Command mingw32-make.exe -ErrorAction SilentlyContinue).Source
+        if (-not $mingwMake -and (Test-Path "C:\msys64\mingw64\bin\mingw32-make.exe")) {
+            $env:Path = "C:\msys64\mingw64\bin;$env:Path"
+            $mingwMake = "C:\msys64\mingw64\bin\mingw32-make.exe"
+        }
+        if (-not $mingwMake) {
+            throw "mingw32-make.exe not found; install MSYS2/MinGW64 to compile freej2me_libretro.dll"
+        }
+        # GCC 15 defaults to gnu23 where empty `bool isRunning();` rejects arguments.
+        & $mingwMake -C (Join-Path $j2meDir "src\libretro") "platform=win" "CC=gcc -std=gnu17" "CXX=g++"
+        if ($LASTEXITCODE -ne 0) { throw "freej2me native DLL build failed with $LASTEXITCODE" }
+        Copy-Item -Force (Join-Path $j2meDir "src\libretro\freej2me_libretro.dll") (Join-Path $OutDir "freej2me_libretro.dll")
 
-    $antCmd = (Get-Command ant -ErrorAction SilentlyContinue).Source
-    if ($antCmd) {
-        Push-Location $j2meDir
-        try {
-            & $antCmd
-            if ($LASTEXITCODE -ne 0) { throw "ant freej2me-lr.jar build failed with $LASTEXITCODE" }
-            $jarPath = Join-Path $j2meDir "build\freej2me-lr.jar"
-            if (Test-Path $jarPath) {
-                Copy-Item -Force $jarPath (Join-Path $OutDir "freej2me-lr.jar")
-            }
-        } finally { Pop-Location }
-    } else {
-        Write-Warning "ant not found; skipped freej2me-lr.jar build."
-    }
+        $antCmd = (Get-Command ant -ErrorAction SilentlyContinue).Source
+        if ($antCmd) {
+            Push-Location $j2meDir
+            try {
+                & $antCmd
+                if ($LASTEXITCODE -ne 0) { throw "ant freej2me-lr.jar build failed with $LASTEXITCODE" }
+                $jarPath = Join-Path $j2meDir "build\freej2me-lr.jar"
+                if (Test-Path $jarPath) {
+                    Copy-Item -Force $jarPath (Join-Path $OutDir "freej2me-lr.jar")
+                }
+            } finally { Pop-Location }
+        } else {
+            Write-Warning "ant not found; skipped freej2me-lr.jar build."
+        }
+    } finally { $env:Path = $prevPath }
 }
 
 if ($Filter -eq "vita3k" -or ($BuildVita3k -and $Filter -eq "all")) {
@@ -224,6 +227,7 @@ if ($Filter -eq "cemu" -or ($BuildCemu -and $Filter -eq "all")) {
         git clone --recursive --depth=1 -b libretro https://github.com/libretro/parallel-gx2.git $cemuDir
     }
     Push-Location $cemuDir
+    $prevPath = $env:Path
     try {
         git submodule update --init --recursive --depth=1
         $makeCmd = (Get-Command make.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
@@ -236,7 +240,10 @@ if ($Filter -eq "cemu" -or ($BuildCemu -and $Filter -eq "all")) {
         if (-not $builtDll) { throw "parallel_gx2_libretro.dll missing after build" }
         Copy-Item -Force $builtDll.FullName (Join-Path $OutDir "cemu_libretro.dll")
         Write-Host "  + cemu_libretro.dll"
-    } finally { Pop-Location }
+    } finally {
+        $env:Path = $prevPath
+        Pop-Location
+    }
 }
 
 $PpssppAssetsOut = Join-Path $OutDir "PPSSPP\assets"

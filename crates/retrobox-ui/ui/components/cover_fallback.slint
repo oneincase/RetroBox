@@ -8,7 +8,8 @@ export component CoverFallback inherits Rectangle {
 
     property <bool> is-disc:
         platform == "PS1" || platform == "PS2" || platform == "DC"
-        || platform == "GC" || platform == "SATURN" || platform == "CD" || platform == "PC-FX";
+        || platform == "GC" || platform == "WIIU"
+        || platform == "SATURN" || platform == "CD" || platform == "PC-FX";
     property <bool> is-handheld:
         platform == "GB" || platform == "GBA" || platform == "NDS"
         || platform == "3DS" || platform == "PSP" || platform == "PSV" || platform == "WS"

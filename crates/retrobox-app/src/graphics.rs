@@ -113,11 +113,54 @@ struct SubmittedState {
 struct PresentedState {
     rgba: Arc<Vec<u8>>,
     native: Option<NativeTextureHandle>,
+    _lease: Option<Arc<NativeSurfaceLease>>,
     bw: u32,
     bh: u32,
     dw: u32,
     dh: u32,
     linear: bool,
+}
+
+enum CapturedFrame {
+    Cpu(Arc<Vec<u8>>, u32, u32),
+    IoSurface {
+        surf_ptr: usize,
+        io_surface_id: u32,
+        w: u32,
+        h: u32,
+        lease: Option<Arc<NativeSurfaceLease>>,
+    },
+}
+
+#[allow(unused_variables)]
+fn resolve_captured_rgba(captured: CapturedFrame) -> Option<(Arc<Vec<u8>>, u32, u32)> {
+    match captured {
+        CapturedFrame::Cpu(rgba, w, h) => Some((rgba, w, h)),
+        CapturedFrame::IoSurface {
+            surf_ptr,
+            io_surface_id,
+            w,
+            h,
+            lease,
+        } => {
+            #[cfg(target_os = "macos")]
+            if surf_ptr != 0 {
+                if let Some(rgba) =
+                    retrobox_video::enhance::macos::readback_iosurface_rgba(surf_ptr, w, h)
+                {
+                    drop(lease);
+                    return Some((Arc::new(rgba), w, h));
+                }
+            }
+            drop(lease);
+            if io_surface_id != 0 {
+                retrobox_video::metal_frontend::readback_iosurface_id_rgba(io_surface_id, w, h)
+                    .map(|rgba| (Arc::new(rgba), w, h))
+            } else {
+                None
+            }
+        }
+    }
 }
 
 pub struct Display {
@@ -128,7 +171,7 @@ pub struct Display {
     scope: String,
     current: String,
     last: Option<Picture>,
-    last_io_surface: Option<(u32, u32, u32)>,
+    last_io_surface: Option<(u32, u32, u32, Option<Arc<NativeSurfaceLease>>)>,
     raw_io_slot: u32,
     last_meta: Option<FrameMeta>,
     sample: Picture,
@@ -288,8 +331,8 @@ impl Display{
             [pw, ph]
         } else if let Some((_, lw, lh)) = &self.last {
             [*lw, *lh]
-        } else if let Some((_, sw, sh)) = self.last_io_surface {
-            [sw, sh]
+        } else if let Some((_, sw, sh, _)) = &self.last_io_surface {
+            [*sw, *sh]
         } else {
             [0, 0]
         };
@@ -298,8 +341,10 @@ impl Display{
             let opts = rt.display_profiles.effective(&key, &rt.platform);
             retrobox_emulator::libretro::internal_resolution_capability(&rt.platform).and_then(
                 |cap| {
+                    let is_native = (rt.platform == "wiiu" && opts.internal == 4)
+                        || (rt.platform != "wiiu" && opts.internal <= 1);
                     let idx = opts.internal.saturating_sub(1) as usize % cap.labels.len();
-                    (opts.internal > 1).then(|| cap.labels[idx].to_owned())
+                    (!is_native).then(|| cap.labels[idx].to_owned())
                 },
             )
         } else {
@@ -604,6 +649,7 @@ impl Display{
         self.presented = Some(PresentedState {
             rgba: Arc::clone(&frame.rgba),
             native: frame.native,
+            _lease: frame.lease.clone(),
             bw,
             bh,
             dw,
@@ -628,6 +674,7 @@ impl Display{
     fn make_raw_iosurface_frame(
         &mut self,
         sid: u32,
+        existing_lease: Option<Arc<NativeSurfaceLease>>,
         w: u32,
         h: u32,
         linear: bool,
@@ -636,16 +683,24 @@ impl Display{
             return None;
         }
         if crate::macos_shell::zero_copy_gl_ready() {
-            let surf_ptr = retrobox_video::metal_frontend::lookup_iosurface_id_retained(sid);
-            if surf_ptr != 0 {
-                let slot = self.raw_io_slot % 8;
+            let lease = existing_lease.or_else(|| {
+                let surf_ptr = retrobox_video::metal_frontend::lookup_iosurface_id_retained(sid);
+                if surf_ptr != 0 {
+                    Some(Arc::new(unsafe {
+                        NativeSurfaceLease::new(
+                            surf_ptr,
+                            retrobox_video::metal_frontend::release_iosurface_ptr_raw,
+                        )
+                    }))
+                } else {
+                    None
+                }
+            });
+            if let Some(lease) = lease {
+                let surf_ptr = lease.raw_ptr();
+                // 裸帧零拷贝使用独立的 GL 纹理槽 8..15，与 MetalFX/MCFI 增强环 0..7 彻底隔离防竞争。
+                let slot = 8 + (self.raw_io_slot % 8);
                 self.raw_io_slot = self.raw_io_slot.wrapping_add(1);
-                let lease = Arc::new(unsafe {
-                    NativeSurfaceLease::new(
-                        surf_ptr,
-                        retrobox_video::metal_frontend::release_iosurface_ptr_raw,
-                    )
-                });
                 return Some(OutputFrame::from_native(
                     NativeTextureHandle::AppleMetal {
                         mtl_texture_ptr: slot as usize,
@@ -720,13 +775,14 @@ impl Display{
 
     /// 计算几何并发送处理任务；无滤镜且无增强且 1:1 时直接走零处理基线路径。
     fn send(&mut self,ui:&AppWindow,rt:&Runtime){
-        let (data, w, h, io_surface_id) = if let Some((sid, sw, sh)) = self.last_io_surface {
-            (Arc::new(Vec::new()), sw, sh, sid)
-        } else if let Some((data, sw, sh)) = self.last.clone() {
-            (data, sw, sh, 0)
-        } else {
-            return;
-        };
+        let (data, w, h, io_surface_id, io_lease) =
+            if let Some((sid, sw, sh, ref lease)) = self.last_io_surface {
+                (Arc::new(Vec::new()), sw, sh, sid, lease.clone())
+            } else if let Some((data, sw, sh)) = self.last.clone() {
+                (data, sw, sh, 0, None)
+            } else {
+                return;
+            };
         let nds = rt.platform == "nds";
         let scope = self.render_scope(rt);
         let platform = if rt.has_game() { rt.platform.as_str() } else { self.platform(rt) };
@@ -757,7 +813,9 @@ impl Display{
             bypass_enhance,
             scope_game: self.current.clone(),
         };
-        if (o.enhance.frame_gen == FrameGenMode::Off || !self.paced_queue.is_empty())
+        if (o.enhance.frame_gen == FrameGenMode::Off
+            || !self.paced_queue.is_empty()
+            || io_surface_id != 0)
             && (self.processed.is_some() || self.generation > self.applied)
             && self.submitted.as_ref().is_some_and(|prev| {
                 prev.sig == sig
@@ -776,7 +834,7 @@ impl Display{
             // 无滤镜基线：跳过处理线程，源帧 / IOSurface 直接交由 Slint 呈现
             self.invalidate_output();
             self.processed = if io_surface_id != 0 {
-                self.make_raw_iosurface_frame(io_surface_id, w, h, o.linear)
+                self.make_raw_iosurface_frame(io_surface_id, io_lease, w, h, o.linear)
             } else {
                 Some(OutputFrame::from_rgba(Arc::clone(&data), [w, h], o.linear))
             };
@@ -919,25 +977,26 @@ impl Display{
             self.invalidate_output();
             ui.set_gfx_info("".into());
         }
-        if let Some((sid, w, h)) = rt.pending_io_surface.take() {
+        if let Some((sid, w, h, lease)) = rt.pending_io_surface.take() {
             let key = game_key(rt);
             if self.current != key {
                 self.current = key;
                 self.invalidate_output();
             }
             self.last = None;
-            let frame_unchanged = self.last_io_surface == Some((sid, w, h));
+            let frame_unchanged = self
+                .last_io_surface
+                .as_ref()
+                .is_some_and(|(prev_sid, pw, ph, _)| *prev_sid == sid && *pw == w && *ph == h);
             if !frame_unchanged {
-                self.last_io_surface = Some((sid, w, h));
+                self.last_io_surface = Some((sid, w, h, lease));
+                self.dirty = true;
                 if ui.get_gfx_original() {
                     self.repaint = true;
                 }
             }
             if let Some(meta) = rt.pending_frame_meta.take() {
                 self.last_meta = Some(meta);
-            }
-            if !frame_unchanged || self.paced_queue.is_empty() {
-                self.dirty = true;
             }
         } else if let Some((rgba,w,h)) = rt.pending_picture.take() {
             let key = game_key(rt);
@@ -990,7 +1049,11 @@ impl Display{
                 .last
                 .as_ref()
                 .map(|(_, w, h)| (*w, *h))
-                .or_else(|| self.last_io_surface.map(|(_, w, h)| (w, h)));
+                .or_else(|| {
+                    self.last_io_surface
+                        .as_ref()
+                        .map(|(_, w, h, _)| (*w, *h))
+                });
             if let Some((w, h)) = src_dims {
                 let nds = rt.platform == "nds";
                 let scope = self.render_scope(rt);
@@ -1037,8 +1100,8 @@ impl Display{
             if want_original {
                 // 按住 X 查看原图：源缓冲 / 源 IOSurface 按同一目标矩形显示
                 let [_,_,dw,dh,_,_,linear,_] = self.params;
-                if let Some((sid, w, h)) = self.last_io_surface {
-                    if let Some(orig) = self.make_raw_iosurface_frame(sid, w, h, linear != 0) {
+                if let Some((sid, w, h, lease)) = self.last_io_surface.clone() {
+                    if let Some(orig) = self.make_raw_iosurface_frame(sid, lease, w, h, linear != 0) {
                         self.show_frame(ui, &orig, dw, dh);
                     }
                 } else if let Some((data,w,h)) = self.last.clone() {
@@ -1091,7 +1154,7 @@ impl Display{
     /// B 取消：草稿回滚到已提交配置并关闭面板；若运行中曾试调核心内部分辨率，一并还原。
     fn cancel(&mut self,ui:&AppWindow,rt:&Runtime){
         self.draft = self.profiles.clone();
-        if rt.has_game() && rt.platform != "psp" {
+        if rt.has_game() && !matches!(rt.platform.as_str(), "psp" | "psv" | "wiiu") {
             let committed = self.profiles.effective(&game_key(rt), &rt.platform);
             let _ = rt.set_internal_resolution(&rt.platform, committed.internal);
         }
@@ -1105,7 +1168,7 @@ impl Display{
         self.profiles = Profiles::default();
         self.draft = Profiles::default();
         rt.display_profiles = Arc::new(self.profiles.clone());
-        if rt.has_game() && rt.platform != "psp" {
+        if rt.has_game() && !matches!(rt.platform.as_str(), "psp" | "psv" | "wiiu") {
             let committed = self.profiles.effective(&game_key(rt), &rt.platform);
             let _ = rt.set_internal_resolution(&rt.platform, committed.internal);
         }
@@ -1132,32 +1195,40 @@ impl Display{
         self.repaint = true;
     }
 
-    fn current_frame_rgba(&self) -> Option<(Arc<Vec<u8>>, u32, u32)> {
+    fn capture_current_frame(&self) -> Option<CapturedFrame> {
         if let Some(frame) = &self.processed {
             let [w, h] = frame.dims;
             if !frame.rgba.is_empty() {
-                return Some((Arc::clone(&frame.rgba), w, h));
+                return Some(CapturedFrame::Cpu(Arc::clone(&frame.rgba), w, h));
             }
-            #[cfg(target_os = "macos")]
             if let Some(NativeTextureHandle::AppleMetal { io_surface_ptr, .. }) = frame.native {
-                if let Some(rgba) =
-                    retrobox_video::enhance::macos::readback_iosurface_rgba(io_surface_ptr, w, h)
-                {
-                    return Some((Arc::new(rgba), w, h));
+                if io_surface_ptr != 0 {
+                    return Some(CapturedFrame::IoSurface {
+                        surf_ptr: io_surface_ptr,
+                        io_surface_id: 0,
+                        w,
+                        h,
+                        lease: frame.lease.clone(),
+                    });
                 }
             }
         }
         if let Some((data, w, h)) = &self.last {
-            return Some((Arc::clone(data), *w, *h));
+            return Some(CapturedFrame::Cpu(Arc::clone(data), *w, *h));
         }
-        if let Some((sid, w, h)) = self.last_io_surface {
-            return retrobox_video::metal_frontend::readback_iosurface_id_rgba(sid, w, h)
-                .map(|rgba| (Arc::new(rgba), w, h));
+        if let Some((sid, w, h, ref lease)) = self.last_io_surface {
+            return Some(CapturedFrame::IoSurface {
+                surf_ptr: lease.as_ref().map_or(0, |l| l.raw_ptr()),
+                io_surface_id: sid,
+                w,
+                h,
+                lease: lease.clone(),
+            });
         }
         None
     }
 
-    /// 截取当前渲染帧（优先滤镜后，否则源帧）并异步保存到 `<root>/screenshots/`。
+    /// 截取当前渲染帧（优先滤镜后，否则源帧）并异步保存到 `<root>/screenshots/`；IOSurface 回读留在后台线程。
     pub(crate) fn save_screenshot(
         &self,
         game_id: Option<&str>,
@@ -1165,7 +1236,7 @@ impl Display{
         io: &UiIo,
         ui: &AppWindow,
     ) {
-        let Some((rgba, w, h)) = self.current_frame_rgba() else {
+        let Some(captured) = self.capture_current_frame() else {
             ui.set_toast(
                 if ui.get_is_english() {
                     "No frame available for screenshot"
@@ -1186,6 +1257,8 @@ impl Display{
         let target = dir.join(&file_name);
         io.run(
             move || {
+                let (rgba, w, h) =
+                    resolve_captured_rgba(captured).ok_or_else(|| "no frame".to_owned())?;
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 image::save_buffer_with_format(
                     &target,
@@ -1221,7 +1294,7 @@ impl Display{
         );
     }
 
-    /// 截取当前渲染帧（优先滤镜后，否则源帧）并异步写入游戏封面缓存。
+    /// 截取当前渲染帧（优先滤镜后，否则源帧）并异步写入游戏封面缓存；IOSurface 回读留在后台线程。
     pub(crate) fn capture_frame_as_cover(
         &self,
         game_id: Option<&str>,
@@ -1229,7 +1302,7 @@ impl Display{
         library: &Arc<Mutex<GameLibrary>>,
         ui: &AppWindow,
     ) {
-        let Some((rgba, w, h)) = self.current_frame_rgba() else {
+        let Some(captured) = self.capture_current_frame() else {
             ui.set_state_message("no-frame".into());
             ui.set_toast(
                 if ui.get_is_english() {
@@ -1255,7 +1328,11 @@ impl Display{
         };
         let library = Arc::clone(library);
         io.run(
-            move || Self::encode_and_store_cover(&gid, &rgba, w, h, &library),
+            move || {
+                let (rgba, w, h) =
+                    resolve_captured_rgba(captured).ok_or_else(|| "no-frame".to_owned())?;
+                Self::encode_and_store_cover(&gid, &rgba, w, h, &library)
+            },
             move |ui, _, res| Self::apply_capture_cover_result(ui, res),
         );
     }

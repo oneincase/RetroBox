@@ -2,7 +2,7 @@
 
 use super::callbacks::{
     apply_geometry_update, apply_system_av_info_update, get_sensor_input, hw_render_is_metal,
-    record_core_message, save_directory_ptr, set_rumble_state, set_sensor_state,
+    pin_cstr, record_core_message, save_directory_ptr, set_rumble_state, set_sensor_state,
     system_directory_ptr, DISK_CONTROL, FRAME_TIME_CALLBACK, HW_NEGOTIATION, HW_RENDER,
     HW_SHARED_CONTEXT, KEYBOARD_CALLBACK, METAL_INTERFACE_READY, PIXEL_FORMAT, ROTATION,
     SHUTDOWN_REQUESTED, VULKAN_INTERFACE_READY,
@@ -57,7 +57,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             let map = options().lock().unwrap();
             let Some(value) = map
                 .get(String::from_utf8_lossy(key).as_ref())
-                .map(|value| value.as_ptr())
+                .map(|value| pin_cstr(value.as_c_str()))
             else {
                 return false;
             };

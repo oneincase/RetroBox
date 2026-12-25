@@ -1740,10 +1740,14 @@ fn bind_gameplay_actions(
                     if let Some(id) = id {
                         inspect_slots_into_ui(&ui, &session.engine, id);
                     }
-                    runtime.borrow_mut().stop_sim();
-                    runtime.borrow().audio.flush();
+                    let mut rt = runtime.borrow_mut();
+                    rt.input.clear_desktop();
+                    rt.stop_sim();
+                    rt.audio.flush();
                 } else {
-                    runtime.borrow_mut().start_sim();
+                    let mut rt = runtime.borrow_mut();
+                    rt.input.clear_desktop();
+                    rt.start_sim();
                 }
                 if ui.get_state_message() != "core-lost" {
                     ui.set_state_message("".into());
@@ -2495,7 +2499,9 @@ fn bind_window_exit_controls(
             ui.set_app_exit_confirm_open(false);
             ui.set_app_exit_save_failed(false);
             if paused_for_exit.replace(false) && !ui.get_pause_open() && runtime.borrow().has_game() {
-                runtime.borrow().set_sim_paused(false);
+                let mut rt = runtime.borrow_mut();
+                rt.input.clear_desktop();
+                rt.set_sim_paused(false);
             }
         }
     });
@@ -3326,9 +3332,10 @@ fn start_main_loop(
                         surface_id,
                         width,
                         height,
+                        lease,
                     }) => {
                         rt.pending_picture = None;
-                        rt.pending_io_surface = Some((surface_id, width, height));
+                        rt.pending_io_surface = Some((surface_id, width, height, lease));
                     }
                     None => {}
                 }

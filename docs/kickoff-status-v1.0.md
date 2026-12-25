@@ -1,5 +1,27 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 代码审阅缺陷修复与加固（2026-12-25）
+
+### 完成清单
+- **Cemu / `parallel-gx2` Metal 补丁与 `retrobox-video` GPU 生命周期加固（[`cemu-libretro-01-metal-headless.patch`](../prototype/scripts/cemu-libretro-01-metal-headless.patch) / [`cemu-libretro-02-metal-backend.patch`](../prototype/scripts/cemu-libretro-02-metal-backend.patch) / [`crates/retrobox-video/`](../crates/retrobox-video/src/graphics.rs)）**：
+  - 修复 `MetalRenderer::CreatePresentationImage`：移除 `NS_STACK_SCOPED` 误标，使用 `IOSurfaceAlignProperty` 与至少 16 字节对齐计算 `kIOSurfaceBytesPerRow`/`kIOSurfaceAllocSize`（避免 `854×480` DRC `SIGABRT`），并将展示环扩至 8 槽、宽高与 `m_presentHasContent` 改为原子发布及 `GetPresentedIOSurface` 锁定查询，非 UMA 机型补充 `blitEncoder->synchronizeResource`；修复 `MetalOutputShaderCache::GetPipeline` / `DrawBackbufferQuad` `shaderIndex = 255` 越界前移至开启 render encoder 之前，并统一 iOS/tvOS `-framework IOSurface` 与 Step 2 无头 Metal SHM 编译隔离。已在 `macOS arm64` 重编验证 `platforms/macos/cemu_libretro.dylib`。
+  - `FramePayload::GpuTexture` 引入 `lease: Option<Arc<NativeSurfaceLease>>` 并贯通 `EnhancementPipeline::build_stage_payload`、`video/graphics.rs` 与 `apple_bridge.m`（统一输出像素布局为 `PixelLayout::Bgra8Unorm`、修复 `super_res == Off && !prefer_native` 透传分支、`last_reset_epoch` 场景切换复位、`rb_macos_iosurface_readback` 跨行字节边界校验、非 UMA `MTLStorageModeManaged` 同步、`pendingScaler` 校验后提交与 `fiFlowDirty` 在命令缓冲完成回调内清除）；`gl_frontend` 补充 WGL 共享前解绑当前上下文、FBO/纹理状态保存与共享上下文销毁守卫。
+- **Libretro 回调 / IPC / Worker 优雅退出与 UI 零阻塞修复（[`retrobox-emulator`](../crates/retrobox-emulator/src/core_process.rs) / [`retrobox-app`](../crates/retrobox-app/src/graphics.rs)）**：
+  - `callbacks.rs` / `env.rs` 增加只增不删的 `PINNED_CSTRINGS` 驻留池，确保 `system_directory`、`save_directory` 与 `ENV_GET_VARIABLE` 交付 C 核心的指针在配置刷新后保持有效（新增回归单测 `pinned_cstrings_survive_reconfiguration_and_wiiu_defaults_native`）。
+  - `core.rs` 在 `retro_load_game` 前预写入 `psv`/`wiiu` 等核心内部分辨率（对齐 `platform_default("wiiu").internal == 4` -> `"native"` `1280×720`）、开放 `load_prepared_with_display` 并将 Wii U `port 1..3` 映射至 Pro Controller 子类；`core_process.rs` / `sim_thread.rs` 补齐 `NativeIOSurface` 立即 `retain_iosurface_lease` 持有、`FRAME_STATUS_AV_UPDATE` 动态帧率/采样率透传（新增单测 `frame_rpc_decodes_av_update_dynamic_fps_and_sample_rate`）、非阻塞 `begin_shutdown` + `wiiu`/`psv` 退出前 `unload_rom()` 刷盘及 `InputPoller::pump_gamepad_events` 共享去重。
+  - `retrobox-app` 扩充 `macos_shell.m` `RB_GL_SLOTS` 至 16 槽与 `PENDING_GL_BLIT` 槽位数组，避免瞬态 `IOSurfaceLookup` 失败永久锁死零拷贝通路；将截图与封面抓取的 `IOSurface` 像素回读全部迁入 `UiIo` 后台线程，严守 Slint UI 线程零同步大块读盘/像素拷贝红线；暂停/退出确认恢复时清理残留键盘按下状态。
+- **平台识别、扫描提取、Windows 构建与 UI 文案收口（[`retrobox-domain`](../crates/retrobox-domain/src/platform/disc.rs) / [`retrobox-library`](../crates/retrobox-library/src/catalog.rs) / [`build-cores-windows.ps1`](../prototype/scripts/build-cores-windows.ps1) / [`retrobox-ui`](../crates/retrobox-ui/ui/pages/about_overlay.slint)）**：
+  - `disc.rs` 补齐 ZIP EOCD `comment_len == tail_len - (i + 22)` 校验与精准 `sce_sys/param.sfo` 路径边界；`profiles.rs` 移除未知 `.elf` 回落 `psp`；`validators.rs` + `core.rs` + `catalog.rs` 去除 `valid_wiiu_rom` `ROM_HEAD_BYTES` 放行漏洞，改用 `valid_lazy_rom_path` 按容器尾标/整盘尺校验 `.wua`/`.wud`/`.iso`（补充 1 MiB 垃圾块拒绝及截断 ZIP / x64 ELF 单测）。
+  - `catalog.rs` / `cover_extract.rs` 支持不区分大小写 `EBOOT.BIN`/`sce_sys/{param.sfo,icon0.png}` 与嵌套 NoNpDrm `.zip`、限定仅 `*/code/*.rpx` Loadiine 结构才提升祖父目录名（独立 `.rpx` 保留文件名标题）、限制嵌入封面读取上限与 `zstd` 子进程 bounded 读取+等待回收（新增混合大小写/嵌套 ZIP 与独立 `.rpx` 单测）。
+  - `build-cores-windows.ps1` 在 `freej2me` 与 `cemu` 段 `finally` 恢复 `$env:Path`（防止污染 `package-windows.ps1` MSVC `link.exe`）；`cover_fallback.slint` 将 `WIIU` 纳入光盘水印，`settings_page.slint` 更新在线源平台数为 `26`，`about_overlay.slint` 补全 `Vita3K` 与 `ParaLLEl GX2 / Cemu (MPL-2.0)` 开源署名。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast`：**258 passed, 0 failed, 43 ignored**（`retrobox-app` 58 passed / 38 ignored、`retrobox-domain` 22 passed、`retrobox-emulator` 70 passed / 1 ignored、`retrobox-library` 34 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-video` 47 passed / 3 ignored）。
+- `cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture`：**1 passed, 0 failed**（实机加载 `platforms/macos/` 全部 28 平台 / 26 核心，含重编后的 `cemu_libretro.dylib` 与 `vita3k_libretro.dylib`）。
+- `RETROBOX_WIIU_CORE="$PWD/platforms/macos/cemu_libretro.dylib" cargo test --locked -p retrobox-emulator cemu_core_exposes_metal_gpu_api_and_passes_abi -- --ignored --nocapture`：**1 passed, 0 failed**。
+- `bash prototype/scripts/test-macos.sh`：**通过**（`target/RetroBox.app` Release 打包与 `plutil -lint` `OK`）；`bash -n prototype/scripts/*.sh` & `python3 prototype/scripts/check-docs.py`：**0 错误 / 43 markdown 0 断链**。
+
 ## v0.3 M3.4–M3.5（`QA-005`）：28 平台内嵌封面、版本/基线收口、三端 CI 与 macOS 全核实机打包（2026-12-25）
 
 ### 完成清单

@@ -9,7 +9,8 @@ mod validators;
 pub use disc::{is_vita_title_dir, is_wiiu_loadiine_dir, is_wiiu_nus_dir};
 pub use profiles::{
     core_filename_for_os, display_for, profile_for, profile_for_extension, profile_for_path,
-    PlatformProfile, RomValidator, LAZY_ROM_LIMIT, PROFILES, ROM_HEAD_BYTES, SUPPORTED_EXTENSIONS,
+    valid_lazy_rom_path, PlatformProfile, RomValidator, LAZY_ROM_LIMIT, PROFILES, ROM_HEAD_BYTES,
+    SUPPORTED_EXTENSIONS,
 };
 pub use resolve::{
     core_dir_hint_for_os, missing_core_message, resolve_core_path_in, resolve_core_path_with_exe,
@@ -691,6 +692,34 @@ mod tests {
         assert_eq!(is_wiiu_nus_dir(&dir.join("nus")), Some(tmd.clone()));
         assert_eq!(profile_for_path(&tmd).unwrap().id, "wiiu");
         assert!(profile_for_path(&dir.join("nus/notes.tmd")).is_none());
+
+        // 5) 非 PSP/Wii U 架构的 .elf 不得回落到 psp
+        let x64_elf = dir.join("linux_x64.elf");
+        let mut x64 = vec![0u8; 64];
+        x64[..7].copy_from_slice(&[0x7F, b'E', b'L', b'F', 2, 1, 1]);
+        x64[18..20].copy_from_slice(&0x003Eu16.to_le_bytes());
+        std::fs::write(&x64_elf, &x64).unwrap();
+        assert!(profile_for_path(&x64_elf).is_none());
+
+        // 6) 截断/伪造 zip EOCD 不得越界 panic；伪造 1 MiB 垃圾块不得通过 valid_wiiu_rom / valid_lazy_rom_path
+        let short_zip = dir.join("truncated_eocd.zip");
+        std::fs::write(&short_zip, b"PK\x05\x06short").unwrap();
+        assert_eq!(profile_for_path(&short_zip).map(|p| p.id), Some("arcade"));
+
+        let junk_head = vec![0xA5u8; ROM_HEAD_BYTES as usize];
+        assert!(!valid_wiiu_rom(&junk_head));
+        let junk_wua = dir.join("junk_1m.wua");
+        std::fs::write(&junk_wua, &junk_head).unwrap();
+        assert!(!valid_lazy_rom_path(
+            profile_for("wiiu").unwrap(),
+            &junk_wua,
+            &junk_head
+        ));
+        assert!(valid_lazy_rom_path(
+            profile_for("wiiu").unwrap(),
+            &wua,
+            &wua_bytes[..64]
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

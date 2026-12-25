@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define RB_GL_SLOTS 8
+#define RB_GL_SLOTS 16
 
 void retrobox_macos_set_dock_icon(const uint8_t *rgba_premul, uint32_t width, uint32_t height) {
     if (!rgba_premul || width == 0 || height == 0) {
@@ -135,6 +135,11 @@ uint32_t rb_gl_iosurface_tex_id(uint32_t slot) {
         return 0;
     }
     return (uint32_t)g_gl_state.tex2d[slot];
+}
+
+bool rb_gl_iosurface_context_ready(void) {
+    CGLContextObj cgl = CGLGetCurrentContext();
+    return g_gl_state.initialized && cgl != NULL && cgl == g_gl_state.ownerCtx;
 }
 
 bool rb_gl_iosurface_blit(uintptr_t io_surface_ptr, uint32_t width, uint32_t height, uint32_t slot) {

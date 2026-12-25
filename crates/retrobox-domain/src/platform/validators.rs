@@ -276,5 +276,5 @@ pub(super) fn valid_wiiu_rom(rom: &[u8]) -> bool {
     if rom.len() >= 484 && rom.starts_with(&[0x00, 0x01, 0x00]) {
         return true;
     }
-    rom.len() == super::profiles::ROM_HEAD_BYTES as usize
+    false
 }

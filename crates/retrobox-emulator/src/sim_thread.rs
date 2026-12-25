@@ -32,6 +32,7 @@ pub struct SimFrame {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub io_surface_id: u32,
+    pub io_surface_lease: Option<Arc<retrobox_video::enhance::NativeSurfaceLease>>,
     pub aspect: f32,
     pub audio: Vec<i16>,
     pub sample_rate: f64,
@@ -206,13 +207,16 @@ fn sim_loop(
     capacity: usize,
 ) {
     let av = core.lock().ok().and_then(|c| c.av_info());
-    let fps = av
+    let mut fps = av
         .map(|a| a.fps)
         .filter(|f| *f > 1.0 && *f < 1000.0)
         .unwrap_or(60.0);
-    let rate = av.map(|a| a.sample_rate).unwrap_or(44100.0);
+    let mut rate = av
+        .map(|a| a.sample_rate)
+        .filter(|r| *r >= 4000.0)
+        .unwrap_or(44100.0);
     let aspect = av.map_or(0.0, |a| a.aspect_ratio);
-    let frame_time = Duration::from_secs_f64(1.0 / fps);
+    let mut frame_time = Duration::from_secs_f64(1.0 / fps);
 
     let mut ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
     let mut point: Option<PointerInput> = None;
@@ -251,9 +255,8 @@ fn sim_loop(
 
         // 2) 跑一帧（含 Vulkan 回读）。
         let tick_idx = ticks.fetch_add(1, Ordering::Relaxed) + 1;
-        let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
         let frame_point = latched_tap.take().or(point);
-        let (frame_opt, audio, live_aspect, live_rate) = {
+        let (frame_opt, audio, live_aspect, live_rate, live_fps) = {
             let core = core.lock().unwrap();
             core.set_inputs(&ports);
             core.set_pointer(frame_point);
@@ -264,18 +267,34 @@ fn sim_loop(
                 .map(|a| a.sample_rate)
                 .filter(|r| *r >= 4000.0)
                 .unwrap_or(rate);
-            (vf, au, live_aspect, live_rate)
+            let live_fps = av_now
+                .map(|a| a.fps)
+                .filter(|f| *f > 1.0 && *f < 1000.0)
+                .unwrap_or(fps);
+            (vf, au, live_aspect, live_rate, live_fps)
         };
+        rate = live_rate;
+        if (live_fps - fps).abs() > 0.01 {
+            fps = live_fps;
+            frame_time = Duration::from_secs_f64(1.0 / fps);
+        }
+        let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
         if let Some(vf) = frame_opt {
             produced.fetch_add(1, Ordering::Relaxed);
             frame_seq = frame_seq.wrapping_add(1);
-            let (rgba, w, h, io_surface_id) = if vf.io_surface_id != 0 {
-                (Vec::new(), vf.width, vf.height, vf.io_surface_id)
+            let (rgba, w, h, io_surface_id, io_surface_lease) = if vf.io_surface_id != 0 {
+                (
+                    Vec::new(),
+                    vf.width,
+                    vf.height,
+                    vf.io_surface_id,
+                    crate::runtime::retain_iosurface_lease(vf.io_surface_id),
+                )
             } else if vf.rotation == 0 && vf.format == crate::libretro::PixelFormat::Rgba8 {
-                (vf.pixels, vf.width, vf.height, 0)
+                (vf.pixels, vf.width, vf.height, 0, None)
             } else {
                 let (rgba, w, h) = crate::runtime::frame_to_rgba(&vf);
-                (rgba, w, h, 0)
+                (rgba, w, h, 0, None)
             };
             let mut q = frames.lock().unwrap();
             push_bounded(&mut q, SimFrame {
@@ -283,6 +302,7 @@ fn sim_loop(
                 height: h,
                 rgba,
                 io_surface_id,
+                io_surface_lease,
                 aspect: if vf.rotation % 2 == 1 && live_aspect > 0.0 {
                     1.0 / live_aspect
                 } else {
@@ -306,6 +326,7 @@ fn sim_loop(
                 height: 0,
                 rgba: Vec::new(),
                 io_surface_id: 0,
+                io_surface_lease: None,
                 aspect: live_aspect,
                 audio: audio.samples,
                 sample_rate: live_rate,
@@ -357,6 +378,7 @@ mod tests {
             height: 1,
             rgba: vec![tag as u8; 4],
             io_surface_id: 0,
+            io_surface_lease: None,
             aspect: 1.0,
             audio: vec![],
             sample_rate: 44100.0,

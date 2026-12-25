@@ -664,7 +664,7 @@ static bool rb_ensure_io_ring(RbMacosCtx *ctx, uint32_t w, uint32_t h) {
                                                                                   width:w
                                                                                  height:h
                                                                               mipmapped:NO];
-    td.storageMode = MTLStorageModeShared;
+    td.storageMode = ctx.device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
     td.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
 
     for (int i = 0; i < RB_IOSURFACE_SLOTS; ++i) {
@@ -715,10 +715,10 @@ static bool rb_ensure_sr_resources(
         return true;
     }
 
-    ctx.spatialScalerObj = nil;
     MTLTextureUsage inUsage = MTLTextureUsageShaderRead;
-    MTLTextureUsage outUsage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
-
+    MTLTextureUsage outUsage =
+        MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+    id<MTLFXSpatialScaler> pendingScaler = nil;
     if (@available(macOS 13.0, *)) {
         Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
         if (ctx.hasMetalFxSpatial && cls != Nil && outW >= inW && outH >= inH) {
@@ -734,7 +734,7 @@ static bool rb_ensure_sr_resources(
             if (scaler != nil) {
                 inUsage |= scaler.colorTextureUsage;
                 outUsage |= scaler.outputTextureUsage;
-                ctx.spatialScalerObj = scaler;
+                pendingScaler = scaler;
             }
         }
     }
@@ -757,6 +757,7 @@ static bool rb_ensure_sr_resources(
         return false;
     }
 
+    ctx.spatialScalerObj = pendingScaler;
     ctx.srInW = inW;
     ctx.srInH = inH;
     ctx.srOutW = outW;
@@ -1007,7 +1008,8 @@ bool rb_macos_iosurface_readback(uintptr_t ptr, uint32_t w, uint32_t h, uint8_t 
     }
     const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(surf);
     size_t srcStride = IOSurfaceGetBytesPerRow(surf);
-    if (!base) {
+    size_t allocSize = IOSurfaceGetAllocSize(surf);
+    if (!base || srcStride < (size_t)w * 4 || allocSize < (size_t)h * srcStride) {
         IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, NULL);
         return false;
     }
@@ -1121,6 +1123,10 @@ static bool rb_run_sr_command(
 
     if (!prefer_native) {
         rb_readback_tex(cmd, finalTex, ctx.srReadbackBuf, out_w, out_h);
+    } else if (!ctx.device.hasUnifiedMemory) {
+        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+        [blit synchronizeResource:ioTex];
+        [blit endEncoding];
     }
     [cmd commit];
     [cmd waitUntilCompleted];
@@ -1363,7 +1369,9 @@ bool rb_macos_fi_interp(
         if (!cmd) return false;
 
         // 仅当关键帧对更新且相位不是直出关键帧 (alpha >= 0.999) 时重算金字塔光流，同一帧对出多相位复用同一平滑光流场。
+        bool didEncodeFlow = false;
         if (ctx.fiFlowDirty && alpha < 0.999f) {
+            didEncodeFlow = true;
             // 1a) L1 Luma
             {
                 RbMetalParams p = { .src_w = w, .src_h = h, .dst_w = ctx.fiL1W, .dst_h = ctx.fiL1H };
@@ -1447,7 +1455,6 @@ bool rb_macos_fi_interp(
                      threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                 [c endEncoding];
             }
-            ctx.fiFlowDirty = NO;
         }
 
         id<MTLTexture> dstTex = prefer_native ? ioTex : ctx.fiOutTex;
@@ -1484,11 +1491,18 @@ bool rb_macos_fi_interp(
 
         if (!prefer_native) {
             rb_readback_tex(cmd, dstTex, ctx.fiReadbackBuf, w, h);
+        } else if (!ctx.device.hasUnifiedMemory) {
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            [blit synchronizeResource:ioTex];
+            [blit endEncoding];
         }
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) {
             return false;
+        }
+        if (didEncodeFlow) {
+            ctx.fiFlowDirty = NO;
         }
         if (prefer_native) {
             CFRetain(ioSurf);

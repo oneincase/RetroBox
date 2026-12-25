@@ -480,7 +480,7 @@ export component SettingsPage inherits Rectangle {
                             label: UiText.tx(is-english, "Online cover metadata", "在线封面与元数据");
                             detail: cover-mode == "custom" ? UiText.tx(is-english, "Custom metadata service URL", "使用自定义元数据服务")
                                 : cover-mode == "off" ? UiText.tx(is-english, "Offline only (local sidecar & embedded covers)", "仅离线（同目录封面与内嵌图标）")
-                                : UiText.tx(is-english, "Auto (24 platforms: No-Intro / Redump / MAME + libretro-thumbnails)", "自动模式（24 平台 No-Intro / Redump / MAME + libretro 缩略图）");
+                                : UiText.tx(is-english, "Auto (26 platforms: No-Intro / Redump / MAME + libretro-thumbnails)", "自动模式（26 平台 No-Intro / Redump / MAME + libretro 缩略图）");
                             status-text: cover-mode == "auto" ? UiText.tx(is-english, "Auto", "自动") : cover-mode == "custom" ? UiText.tx(is-english, "Custom", "自定义") : UiText.tx(is-english, "Off", "关闭");
                             status-color: cover-mode == "off" ? Theme.text-tertiary : Theme.status-info;
                             action-label: UiText.tx(is-english, "Switch", "切换");

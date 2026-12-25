@@ -35,6 +35,24 @@ pub fn frame_to_rgba(frame: &VideoFrame) -> (Vec<u8>, u32, u32) {
     rotate_rgba(&mut rgba, frame.width, frame.height, frame.rotation)
 }
 
+pub(crate) fn retain_iosurface_lease(
+    surface_id: u32,
+) -> Option<std::sync::Arc<retrobox_video::enhance::NativeSurfaceLease>> {
+    if surface_id == 0 {
+        return None;
+    }
+    let ptr = retrobox_video::metal_frontend::lookup_iosurface_id_retained(surface_id);
+    if ptr == 0 {
+        return None;
+    }
+    Some(std::sync::Arc::new(unsafe {
+        retrobox_video::enhance::NativeSurfaceLease::new(
+            ptr,
+            retrobox_video::metal_frontend::release_iosurface_ptr_raw,
+        )
+    }))
+}
+
 /// UI 呈现通道收到的单帧输出（兼容 CPU RGBA 缓冲与 macOS 跨进程 `IOSurfaceID` 零拷贝）。
 #[derive(Debug)]
 pub enum DeliveredFrame {
@@ -43,6 +61,7 @@ pub enum DeliveredFrame {
         surface_id: u32,
         width: u32,
         height: u32,
+        lease: Option<std::sync::Arc<retrobox_video::enhance::NativeSurfaceLease>>,
     },
 }
 
@@ -669,53 +688,94 @@ impl InputPoller {
         }
     }
 
-    /// 界面导航手柄动作（在非游戏页和暂停时调用；游戏页由 tick 消费同一事件队列）。
-    /// 含 180ms 连发节流。
-    pub fn ui_gamepad_actions(&mut self) -> Vec<&'static str> {
+    fn pump_gamepad_events(&mut self, emit_ui_actions: bool) -> Vec<&'static str> {
         use gilrs::{Axis, EventType};
         const REPEAT: std::time::Duration = std::time::Duration::from_millis(180);
-        let Some(gilrs) = &mut self.gilrs else {
-            return Vec::new();
-        };
+        let mut events = Vec::new();
+        if let Some(gilrs) = &mut self.gilrs {
+            while let Some(event) = gilrs.next_event() {
+                events.push(event);
+            }
+        }
         let now = std::time::Instant::now();
         let mut actions: Vec<&'static str> = Vec::new();
-        while let Some(event) = gilrs.next_event() {
+        for event in events {
             match event.event {
                 EventType::ButtonPressed(button, _) => {
-                    if let Some(action) = Self::ui_button_action(button) {
-                        if matches!(action, "left" | "right" | "up" | "down") {
-                            self.ui_repeat.insert(action, now);
+                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
+                        self.pad_slots[slot_idx].raw_buttons |= raw_gamepad_mask(button);
+                        if !emit_ui_actions
+                            && slot_idx == 0
+                            && pause_chord(self.pad_slots[0].raw_buttons, button)
+                        {
+                            self.pause_requested = true;
+                            self.pad_slots[0].raw_buttons &=
+                                !(raw_gamepad_mask(Button::Select) | raw_gamepad_mask(Button::Start));
                         }
-                        actions.push(action);
                     }
-                }
-                EventType::ButtonReleased(button, _) => {
-                    if let Some(action) = Self::ui_button_action(button) {
-                        self.ui_repeat.remove(action);
-                    }
-                }
-                EventType::AxisChanged(axis, value, _) => {
-                    let (negative, positive) = match axis {
-                        Axis::LeftStickX => ("left", "right"),
-                        Axis::LeftStickY => ("down", "up"),
-                        _ => continue,
-                    };
-                    let dz = self.deadzone.max(0.2);
-                    for (action, held) in [(negative, value <= -dz), (positive, value >= dz)] {
-                        if !held {
-                            self.ui_repeat.remove(action);
-                        } else if let std::collections::hash_map::Entry::Vacant(entry) = self.ui_repeat.entry(action) {
-                            entry.insert(now);
+                    if emit_ui_actions {
+                        if let Some(action) = Self::ui_button_action(button) {
+                            if matches!(action, "left" | "right" | "up" | "down") {
+                                self.ui_repeat.insert(action, now);
+                            }
                             actions.push(action);
                         }
                     }
                 }
-                EventType::Disconnected => self.ui_repeat.clear(),
+                EventType::ButtonReleased(button, _) => {
+                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
+                        self.pad_slots[slot_idx].raw_buttons &= !raw_gamepad_mask(button);
+                    }
+                    if emit_ui_actions {
+                        if let Some(action) = Self::ui_button_action(button) {
+                            self.ui_repeat.remove(action);
+                        }
+                    }
+                }
+                EventType::AxisChanged(axis, value, _) => {
+                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
+                        let slot = &mut self.pad_slots[slot_idx];
+                        match axis {
+                            Axis::LeftStickX => slot.lx = value,
+                            Axis::LeftStickY => slot.ly = value,
+                            Axis::RightStickX => slot.rx = value,
+                            Axis::RightStickY => slot.ry = value,
+                            _ => {}
+                        }
+                    }
+                    if emit_ui_actions {
+                        let (negative, positive) = match axis {
+                            Axis::LeftStickX => ("left", "right"),
+                            Axis::LeftStickY => ("down", "up"),
+                            _ => continue,
+                        };
+                        let dz = self.deadzone.max(0.2);
+                        for (action, held) in [(negative, value <= -dz), (positive, value >= dz)] {
+                            if !held {
+                                self.ui_repeat.remove(action);
+                            } else if let std::collections::hash_map::Entry::Vacant(entry) =
+                                self.ui_repeat.entry(action)
+                            {
+                                entry.insert(now);
+                                actions.push(action);
+                            }
+                        }
+                    }
+                }
+                EventType::Disconnected => {
+                    if let Some(pos) = self.pad_slots.iter().position(|s| s.id == Some(event.id)) {
+                        self.pad_slots[pos] = PadSlotState::default();
+                        if pos == 0 {
+                            self.ui_repeat.clear();
+                        }
+                    } else if emit_ui_actions {
+                        self.ui_repeat.clear();
+                    }
+                }
                 _ => {}
             }
         }
-        if actions.is_empty() {
-            // 连发：按住方向每 180ms 重发
+        if emit_ui_actions && actions.is_empty() {
             let mut due: Option<&'static str> = None;
             for (action, last) in self.ui_repeat.iter() {
                 if now.duration_since(*last) >= REPEAT {
@@ -729,6 +789,12 @@ impl InputPoller {
             }
         }
         actions
+    }
+
+    /// 界面导航手柄动作（在非游戏页和暂停时调用；游戏页由 tick 消费同一事件队列）。
+    /// 含 180ms 连发节流，并持续同步物理手柄插槽按下/松开状态防止恢复游戏时粘键。
+    pub fn ui_gamepad_actions(&mut self) -> Vec<&'static str> {
+        self.pump_gamepad_events(true)
     }
 
     pub fn take_pause_request(&mut self) -> bool {
@@ -837,53 +903,7 @@ impl InputPoller {
         &mut self,
         platform: &str,
     ) -> [crate::libretro::ControllerInput; crate::libretro::MAX_CONTROLLER_PORTS] {
-        use gilrs::Axis;
-        let mut events = Vec::new();
-        if let Some(gilrs) = &mut self.gilrs {
-            while let Some(event) = gilrs.next_event() {
-                events.push(event);
-            }
-        }
-        for event in events {
-            match event.event {
-                EventType::ButtonPressed(button, _) => {
-                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
-                        self.pad_slots[slot_idx].raw_buttons |= raw_gamepad_mask(button);
-                        if slot_idx == 0 && pause_chord(self.pad_slots[0].raw_buttons, button) {
-                            self.pause_requested = true;
-                            self.pad_slots[0].raw_buttons &=
-                                !(raw_gamepad_mask(Button::Select) | raw_gamepad_mask(Button::Start));
-                        }
-                    }
-                }
-                EventType::ButtonReleased(button, _) => {
-                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
-                        self.pad_slots[slot_idx].raw_buttons &= !raw_gamepad_mask(button);
-                    }
-                }
-                EventType::AxisChanged(axis, value, _) => {
-                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
-                        let slot = &mut self.pad_slots[slot_idx];
-                        match axis {
-                            Axis::LeftStickX => slot.lx = value,
-                            Axis::LeftStickY => slot.ly = value,
-                            Axis::RightStickX => slot.rx = value,
-                            Axis::RightStickY => slot.ry = value,
-                            _ => {}
-                        }
-                    }
-                }
-                EventType::Disconnected => {
-                    if let Some(pos) = self.pad_slots.iter().position(|s| s.id == Some(event.id)) {
-                        self.pad_slots[pos] = PadSlotState::default();
-                        if pos == 0 {
-                            self.ui_repeat.clear();
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        let _ = self.pump_gamepad_events(false);
 
         let overrides = crate::keymap::effective_overrides(
             &self.custom_gamepad_buttons,
@@ -1017,7 +1037,12 @@ pub struct Runtime {
     pub active_game_id: Option<String>,
     pub platform: String,
     pub pending_picture: Option<(Vec<u8>,u32,u32)>,
-    pub pending_io_surface: Option<(u32, u32, u32)>,
+    pub pending_io_surface: Option<(
+        u32,
+        u32,
+        u32,
+        Option<std::sync::Arc<retrobox_video::enhance::NativeSurfaceLease>>,
+    )>,
     pub pending_frame_meta: Option<retrobox_video::enhance::FrameMeta>,
     pub display_aspect: f32,
     pub audio: AudioOutput,
@@ -1330,6 +1355,7 @@ impl Runtime {
         self.nominal_fps_cache = None;
         self.supports_save_state_cache = false;
         self.pending_picture = None;
+        self.pending_io_surface = None;
         self.pending_frame_meta = None;
         self.display_aspect = 0.;
         self.bump_reset_epoch();
@@ -1665,10 +1691,14 @@ impl Runtime {
                 aux_motion_vectors: None,
             });
             if frame.io_surface_id != 0 {
+                let lease = frame
+                    .io_surface_lease
+                    .or_else(|| retain_iosurface_lease(frame.io_surface_id));
                 Some(DeliveredFrame::NativeIOSurface {
                     surface_id: frame.io_surface_id,
                     width: frame.width,
                     height: frame.height,
+                    lease,
                 })
             } else {
                 Some(DeliveredFrame::Rgba(frame.rgba, frame.width, frame.height))
@@ -1695,6 +1725,7 @@ impl Runtime {
                 surface_id,
                 width,
                 height,
+                ..
             }) => retrobox_video::metal_frontend::readback_iosurface_id_rgba(
                 surface_id, width, height,
             )
@@ -1798,6 +1829,7 @@ impl Runtime {
                     surface_id: frame.io_surface_id,
                     width: frame.width,
                     height: frame.height,
+                    lease: retain_iosurface_lease(frame.io_surface_id),
                 }
             } else {
                 let (rgba, w, h) = frame_to_rgba(&frame);
@@ -1897,7 +1929,17 @@ fn prepare_local_on_slots(
         Some(existing) => existing,
         None => Arc::new(Mutex::new(loader(profile)?)),
     };
-    unsafe { core.lock().unwrap().load_prepared(path, bytes)? };
+    let launch_opts = {
+        let prefix = format!("game/{}/", profile.id);
+        let suffix = format!("/{game_id}");
+        profiles
+            .entries
+            .iter()
+            .find(|(k, _)| k.starts_with(&prefix) && k.ends_with(&suffix))
+            .map(|(_, o)| o.normalize(profile.id == "nds"))
+            .unwrap_or_else(|| profiles.effective(profile.id, profile.id))
+    };
+    unsafe { core.lock().unwrap().load_prepared_with_display(path, bytes, launch_opts)? };
     let (identity, nominal_fps, supports_save_state) = {
         let guard = core.lock().map_err(|_| "core lock poisoned".to_owned())?;
         (

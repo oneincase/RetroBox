@@ -540,9 +540,7 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
             .flatten();
     }
     if extension == "elf" {
-        if let Some(id) = sniff_elf_platform(path) {
-            return profile_for(id);
-        }
+        return sniff_elf_platform(path).and_then(profile_for);
     }
     // zip 归档默认归街机（zip/7z 扩展在 arcade 档案）：先按中央目录消歧 PS1 整盘 zip 與 Vita NoNpDrm zip。
     if extension == "zip" {
@@ -570,6 +568,27 @@ pub fn profile_for_extension(extension: &str) -> Option<&'static PlatformProfile
     PROFILES
         .iter()
         .find(|profile| profile.extensions.contains(&extension))
+}
+
+/// 校验超过 `LAZY_ROM_LIMIT` 且 `need_fullpath` 的大文件：调用方仅读入文件前 `ROM_HEAD_BYTES`，
+/// 对签名位于文件尾（`.wua` ZArchive）或固定整盘大小（`.wud`/`.iso`）的容器改查文件实体，
+/// 避免在字节校验器里用 `len == ROM_HEAD_BYTES` 放行任意 1 MiB 垃圾文件。
+pub fn valid_lazy_rom_path(profile: &PlatformProfile, path: &Path, head: &[u8]) -> bool {
+    if profile.id == "wiiu" {
+        if let Some(ext) = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+        {
+            if ext == "wua" {
+                return sniff_wua_file(path);
+            }
+            if ext == "wud" || ext == "iso" {
+                return sniff_wiiu_iso(path);
+            }
+        }
+    }
+    (profile.validator)(head)
 }
 
 /// 平台展示名；未知平台回退为大写原文。

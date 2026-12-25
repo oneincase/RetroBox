@@ -95,6 +95,7 @@ pub struct EnhancementPipeline {
     fi_pass: Option<Box<dyn FrameInterpPass>>,
     fi_spec: Option<(FrameInterpInputSpec, BackendPreference)>,
     fi_keyframes_pushed: u64,
+    last_reset_epoch: Option<u64>,
     last_sr_cache: Option<SrCacheEntry>,
     started_at: Instant,
     last_budget_ratio: f32,
@@ -113,6 +114,7 @@ impl EnhancementPipeline {
             fi_pass: None,
             fi_spec: None,
             fi_keyframes_pushed: 0,
+            last_reset_epoch: None,
             last_sr_cache: None,
             started_at: Instant::now(),
             last_budget_ratio: 0.0,
@@ -128,6 +130,7 @@ impl EnhancementPipeline {
         self.cadence.reset();
         self.scene_cut.reset();
         self.fi_keyframes_pushed = 0;
+        self.last_reset_epoch = None;
         self.last_sr_cache = None;
         if let Some(sr) = self.sr_pass.as_mut() {
             sr.reset_history();
@@ -407,8 +410,9 @@ impl EnhancementPipeline {
             ..Default::default()
         };
 
-        // Stage 0: 节律去重与场景切换检测（仅对有效 CPU RGBA 缓冲分析；GPU 句柄默认视作唯一关键帧）
+        // Stage 0: 节律去重与场景切换检测（GPU 纹理无 CPU 缓冲时仍检查 reset_epoch 断续重置）
         let (is_duplicate, scene_cut) = if let Some((rgba, w, h)) = input.as_cpu_rgba() {
+            self.last_reset_epoch = Some(meta.reset_epoch);
             let cadence_res = self.cadence.observe(
                 rgba,
                 w,
@@ -435,7 +439,9 @@ impl EnhancementPipeline {
                 }
             }
         } else {
-            (false, false)
+            let prev_epoch = self.last_reset_epoch.replace(meta.reset_epoch);
+            let epoch_changed = prev_epoch.is_some_and(|prev| prev != meta.reset_epoch);
+            (false, epoch_changed)
         };
 
         if scene_cut {
@@ -536,7 +542,11 @@ impl EnhancementPipeline {
             } else if !fg_active
                 && in_w > 0
                 && in_h > 0
-                && (retro.effect > 0 || out_w != in_w || out_h != in_h || prefer_native)
+                && (retro.effect > 0
+                    || out_w != in_w
+                    || out_h != in_h
+                    || prefer_native
+                    || matches!(input, FramePayload::GpuTexture { .. }))
             {
                 let sr_spec = SuperResInputSpec {
                     input_width: in_w,
@@ -564,11 +574,12 @@ impl EnhancementPipeline {
                 handle,
                 width,
                 height,
+                lease,
                 ..
             } = input
             {
                 self.last_sr_cache = None;
-                (Arc::new(Vec::new()), *width, *height, Some(*handle), None)
+                (Arc::new(Vec::new()), *width, *height, Some(*handle), lease.clone())
             } else {
                 self.last_sr_cache = None;
                 (Arc::new(Vec::new()), 0, 0, None, None)
@@ -605,26 +616,7 @@ impl EnhancementPipeline {
                 content_class: fi_content_class,
             };
             self.ensure_fi_pass(fi_spec, &options);
-            let sr_payload = if let (Some(native), true) = (sr_native, sr_rgba.is_empty()) {
-                FramePayload::GpuTexture {
-                    handle: native,
-                    width: sr_w,
-                    height: sr_h,
-                    layout: match native {
-                        NativeTextureHandle::AppleMetal { .. } => PixelLayout::Bgra8Unorm,
-                        _ => PixelLayout::Rgba8Unorm,
-                    },
-                    sync: SyncContract::default(),
-                }
-            } else {
-                FramePayload::CpuBuffer {
-                    data: Arc::clone(&sr_rgba),
-                    width: sr_w,
-                    height: sr_h,
-                    stride_bytes: sr_w * 4,
-                    layout: PixelLayout::Rgba8Unorm,
-                }
-            };
+            let sr_payload = build_stage_payload(&sr_rgba, sr_w, sr_h, sr_native, &sr_lease);
             let needs_post_scale =
                 eff_sr == SuperResMode::Off && (out_w != sr_w || out_h != sr_h);
             let stage2_retro = if needs_post_scale {
@@ -755,7 +747,8 @@ impl EnhancementPipeline {
                             }
                         }
                     } else if needs_post_scale {
-                        let key_payload = FramePayload::from_rgba(Arc::clone(&sr_rgba), sr_w, sr_h);
+                        let key_payload =
+                            build_stage_payload(&sr_rgba, sr_w, sr_h, sr_native, &sr_lease);
                         let post_spec = SuperResInputSpec {
                             input_width: sr_w,
                             input_height: sr_h,
@@ -775,15 +768,17 @@ impl EnhancementPipeline {
                             false,
                             &mut telemetry,
                         );
-                        scheduled.push(ScheduledFrame {
-                            alpha: 1.0,
-                            rgba: k_rgba,
-                            width: kw,
-                            height: kh,
-                            native_handle: k_nat,
-                            native_lease: k_lease,
-                        });
-                        key_pushed_via_gpu = true;
+                        if kw > 0 && kh > 0 {
+                            scheduled.push(ScheduledFrame {
+                                alpha: 1.0,
+                                rgba: k_rgba,
+                                width: kw,
+                                height: kh,
+                                native_handle: k_nat,
+                                native_lease: k_lease,
+                            });
+                            key_pushed_via_gpu = true;
+                        }
                     }
                     telemetry.last_fg_us = fg_us_sum;
                     if key_pushed_via_gpu {
@@ -801,7 +796,8 @@ impl EnhancementPipeline {
                 }
             }
             if scheduled.is_empty() && needs_post_scale && !telemetry.keep_pacing {
-                let key_payload = FramePayload::from_rgba(Arc::clone(&sr_rgba), sr_w, sr_h);
+                let key_payload =
+                    build_stage_payload(&sr_rgba, sr_w, sr_h, sr_native, &sr_lease);
                 let post_spec = SuperResInputSpec {
                     input_width: sr_w,
                     input_height: sr_h,
@@ -821,14 +817,16 @@ impl EnhancementPipeline {
                     false,
                     &mut telemetry,
                 );
-                scheduled.push(ScheduledFrame {
-                    alpha: 1.0,
-                    rgba: k_rgba,
-                    width: kw,
-                    height: kh,
-                    native_handle: k_nat,
-                    native_lease: k_lease,
-                });
+                if kw > 0 && kh > 0 {
+                    scheduled.push(ScheduledFrame {
+                        alpha: 1.0,
+                        rgba: k_rgba,
+                        width: kw,
+                        height: kh,
+                        native_handle: k_nat,
+                        native_lease: k_lease,
+                    });
+                }
             }
         } else {
             self.fi_keyframes_pushed = 0;
@@ -866,6 +864,36 @@ impl EnhancementPipeline {
         EnhancedFrameSet {
             frames: scheduled,
             telemetry,
+        }
+    }
+}
+
+fn build_stage_payload(
+    rgba: &Arc<Vec<u8>>,
+    width: u32,
+    height: u32,
+    native_handle: Option<NativeTextureHandle>,
+    native_lease: &Option<Arc<NativeSurfaceLease>>,
+) -> FramePayload {
+    if let (Some(native), true) = (native_handle, rgba.is_empty()) {
+        FramePayload::GpuTexture {
+            handle: native,
+            width,
+            height,
+            layout: match native {
+                NativeTextureHandle::AppleMetal { .. } => PixelLayout::Bgra8Unorm,
+                _ => PixelLayout::Rgba8Unorm,
+            },
+            sync: SyncContract::default(),
+            lease: native_lease.clone(),
+        }
+    } else {
+        FramePayload::CpuBuffer {
+            data: Arc::clone(rgba),
+            width,
+            height,
+            stride_bytes: width.saturating_mul(4),
+            layout: PixelLayout::Rgba8Unorm,
         }
     }
 }

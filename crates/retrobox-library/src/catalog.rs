@@ -423,7 +423,12 @@ impl GameLibrary {
         } else {
             fs::read(path).ok()?
         };
-        if !(profile.validator)(&head) {
+        let valid = if lazy {
+            platforms::valid_lazy_rom_path(profile, path, &head)
+        } else {
+            (profile.validator)(&head)
+        };
+        if !valid {
             return None;
         }
         let sha256 = if lazy {
@@ -635,10 +640,10 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
         return Ok(());
     }
     if root.is_dir() && platforms::is_vita_title_dir(root) {
-        let eboot = root.join("eboot.bin");
-        if eboot.is_file() && platforms::profile_for_path(&eboot).is_some() && !is_bios_file(&eboot)
-        {
-            output.push(eboot);
+        if let Some(eboot) = find_ci_child(root, "eboot.bin").filter(|p| p.is_file()) {
+            if platforms::profile_for_path(&eboot).is_some() && !is_bios_file(&eboot) {
+                output.push(eboot);
+            }
         }
         return Ok(());
     }
@@ -804,6 +809,22 @@ fn parse_meta_xml_title(xml: &str) -> Option<String> {
     None
 }
 
+fn find_ci_child(dir: &Path, target: &str) -> Option<PathBuf> {
+    let direct = dir.join(target);
+    if direct.exists() {
+        return Some(direct);
+    }
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(target))
+        })
+        .map(|e| e.path())
+}
+
 fn wiiu_title(path: &Path) -> Option<String> {
     let ext = path
         .extension()
@@ -811,16 +832,27 @@ fn wiiu_title(path: &Path) -> Option<String> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     if ext == "rpx" {
-        if let Some(title_root) = path.parent().and_then(|p| p.parent()) {
-            for rel in ["meta/meta.xml", "META/meta.xml"] {
-                if let Ok(xml) = fs::read_to_string(title_root.join(rel)) {
-                    if let Some(t) = parse_meta_xml_title(&xml) {
-                        return Some(t);
+        let in_loadiine_code_dir = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("code"));
+        if in_loadiine_code_dir {
+            if let Some(title_root) = path.parent().and_then(|p| p.parent()) {
+                if let Some(meta_dir) = find_ci_child(title_root, "meta").filter(|p| p.is_dir()) {
+                    if let Some(meta_xml) =
+                        find_ci_child(&meta_dir, "meta.xml").filter(|p| p.is_file())
+                    {
+                        if let Ok(xml) = fs::read_to_string(&meta_xml) {
+                            if let Some(t) = parse_meta_xml_title(&xml) {
+                                return Some(t);
+                            }
+                        }
                     }
                 }
-            }
-            if let Some(dir_name) = title_root.file_name().and_then(|n| n.to_str()) {
-                return Some(dir_name.to_owned());
+                if let Some(dir_name) = title_root.file_name().and_then(|n| n.to_str()) {
+                    return Some(dir_name.to_owned());
+                }
             }
         }
     } else if ext == "tmd" {
@@ -885,16 +917,25 @@ fn parse_sfo_title(bytes: &[u8]) -> Option<String> {
 }
 
 fn psv_title(path: &Path) -> Option<String> {
+    const MAX_SFO_BYTES: u64 = 2 * 1024 * 1024;
     if path
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.eq_ignore_ascii_case("eboot.bin"))
     {
         if let Some(dir) = path.parent() {
-            for rel in ["sce_sys/param.sfo", "sce_sys/PARAM.SFO"] {
-                if let Ok(sfo) = fs::read(dir.join(rel)) {
-                    if let Some(title) = parse_sfo_title(&sfo) {
-                        return Some(title);
+            if let Some(sce_sys) = find_ci_child(dir, "sce_sys").filter(|p| p.is_dir()) {
+                if let Some(sfo_path) =
+                    find_ci_child(&sce_sys, "param.sfo").filter(|p| p.is_file())
+                {
+                    if let Ok(file) = fs::File::open(&sfo_path) {
+                        use std::io::Read;
+                        let mut sfo = Vec::new();
+                        if file.take(MAX_SFO_BYTES).read_to_end(&mut sfo).is_ok() {
+                            if let Some(title) = parse_sfo_title(&sfo) {
+                                return Some(title);
+                            }
+                        }
                     }
                 }
             }
@@ -907,14 +948,22 @@ fn psv_title(path: &Path) -> Option<String> {
 
     let file = fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
-    for rel in ["sce_sys/param.sfo", "sce_sys/PARAM.SFO"] {
-        if let Ok(entry) = archive.by_name(rel) {
-            use std::io::Read;
-            let mut sfo = Vec::new();
-            entry.take(256 * 1024).read_to_end(&mut sfo).ok()?;
-            if let Some(title) = parse_sfo_title(&sfo) {
-                return Some(title);
-            }
+    for idx in 0..archive.len() {
+        let Ok(entry) = archive.by_index(idx) else {
+            continue;
+        };
+        if !entry.is_file() {
+            continue;
+        }
+        let norm = entry.name().replace('\\', "/").to_ascii_lowercase();
+        if norm != "sce_sys/param.sfo" && !norm.ends_with("/sce_sys/param.sfo") {
+            continue;
+        }
+        use std::io::Read;
+        let mut sfo = Vec::new();
+        entry.take(MAX_SFO_BYTES).read_to_end(&mut sfo).ok()?;
+        if let Some(title) = parse_sfo_title(&sfo) {
+            return Some(title);
         }
     }
     None
@@ -1405,7 +1454,37 @@ mod tests {
             z.finish().unwrap();
         }
 
-        // 3. Firmware .pup and vita3k/ux0 dirs must be ignored
+        // 3. Nested NoNpDrm zip + mixed-case EBOOT.BIN/Sce_Sys folder
+        let nested_zip = root.join("roms/gravity_rush.zip");
+        {
+            let f = fs::File::create(&nested_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            z.start_file("app/PCSA00011/eboot.bin", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(&vec![0u8; 300]).unwrap();
+            z.start_file(
+                "app/PCSA00011/Sce_Sys/Param.Sfo",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(&fake_param_sfo("Gravity Rush")).unwrap();
+            z.start_file(
+                "app/PCSA00011/Sce_Sys/Icon0.Png",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(icon_png).unwrap();
+            z.finish().unwrap();
+        }
+        let mixed_dir = root.join("roms/PCSA00099");
+        fs::create_dir_all(mixed_dir.join("Sce_Sys")).unwrap();
+        let mut mixed_eboot = b"SCE\0tearaway_eboot".to_vec();
+        mixed_eboot.resize(128, 0xBB);
+        fs::write(mixed_dir.join("EBOOT.BIN"), &mixed_eboot).unwrap();
+        fs::write(mixed_dir.join("Sce_Sys/Param.Sfo"), fake_param_sfo("Tearaway")).unwrap();
+        fs::write(mixed_dir.join("Sce_Sys/Icon0.Png"), icon_png).unwrap();
+
+        // 4. Firmware .pup and vita3k/ux0 dirs must be ignored
         let fw_dir = root.join("roms/vita3k/ux0/app/NPXS10001/sce_sys");
         fs::create_dir_all(&fw_dir).unwrap();
         fs::write(fw_dir.parent().unwrap().join("eboot.bin"), b"SCE\0internal_sys_app").unwrap();
@@ -1415,10 +1494,12 @@ mod tests {
 
         let mut lib = GameLibrary::open(&index).unwrap();
         let added = lib.scan_and_upsert(&root.join("roms")).unwrap();
-        assert_eq!(added, 2);
+        assert_eq!(added, 4);
         let titles: Vec<&str> = lib.entries().iter().map(|e| e.title.as_str()).collect();
         assert!(titles.contains(&"Persona 4 Golden"), "got {titles:?}");
         assert!(titles.contains(&"VitaShell"), "got {titles:?}");
+        assert!(titles.contains(&"Gravity Rush"), "got {titles:?}");
+        assert!(titles.contains(&"Tearaway"), "got {titles:?}");
         for entry in lib.entries() {
             assert_eq!(entry.platform, "psv");
             assert!(
@@ -1458,7 +1539,12 @@ mod tests {
         fs::write(nus.join("title.tmd"), &tmd).unwrap();
         fs::write(nus.join("00000001.app"), [0u8; 32]).unwrap();
 
-        // 3. `mlc01` / `keys.txt` must be ignored
+        // 3. Standalone .rpx must use file stem rather than grandparent directory (`roms`)
+        let mut standalone_rpx = rpx.clone();
+        standalone_rpx.push(0x42);
+        fs::write(root.join("roms/cemu/FastRacingNEO.rpx"), &standalone_rpx).unwrap();
+
+        // 4. `mlc01` / `keys.txt` must be ignored
         let mlc_rpx = root.join("roms/cemu/mlc01/usr/title/00050000/1010ec00/code");
         fs::create_dir_all(&mlc_rpx).unwrap();
         fs::write(mlc_rpx.join("menu.rpx"), &rpx).unwrap();
@@ -1467,10 +1553,11 @@ mod tests {
 
         let mut lib = GameLibrary::open(&index).unwrap();
         let added = lib.scan_and_upsert(&root.join("roms")).unwrap();
-        assert_eq!(added, 2);
+        assert_eq!(added, 3);
         let titles: Vec<&str> = lib.entries().iter().map(|e| e.title.as_str()).collect();
         assert!(titles.contains(&"The Legend of Zelda: Breath & Wild"), "got {titles:?}");
         assert!(titles.contains(&"Mario Kart 8 [USA]"), "got {titles:?}");
+        assert!(titles.contains(&"FastRacingNEO"), "got {titles:?}");
         for entry in lib.entries() {
             assert_eq!(entry.platform, "wiiu");
         }

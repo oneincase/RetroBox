@@ -231,13 +231,30 @@ pub fn set_system_directory(path: impl Into<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+use std::ffi::CStr;
+
+static PINNED_CSTRINGS: OnceLock<Mutex<Vec<Box<CStr>>>> = OnceLock::new();
+
+/// 将已交付给 C 核心的目录/变量字符串长期驻留，避免重新配置目录或核心选项后悬空指针（UAF）。
+pub(super) fn pin_cstr(value: &CStr) -> *const c_char {
+    let pool = PINNED_CSTRINGS.get_or_init(|| Mutex::new(Vec::new()));
+    let mut guard = pool.lock().unwrap();
+    if let Some(existing) = guard.iter().find(|item| item.as_ref() == value) {
+        return existing.as_ptr();
+    }
+    let boxed: Box<CStr> = value.to_owned().into_boxed_c_str();
+    let ptr = boxed.as_ptr();
+    guard.push(boxed);
+    ptr
+}
+
 /// Returns the C-string pointer for the configured Libretro system/assets directory.
 pub(super) fn system_directory_ptr() -> *const c_char {
     let guard = SYSTEM_DIRECTORY
         .get_or_init(|| Mutex::new(CString::new(".").unwrap()))
         .lock()
         .unwrap();
-    guard.as_ptr()
+    pin_cstr(guard.as_c_str())
 }
 
 /// Sets the isolated Libretro save directory (`RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY`).
@@ -271,7 +288,8 @@ pub fn save_directory() -> PathBuf {
 pub(super) fn save_directory_ptr() -> *const c_char {
     if SAVE_DIRECTORY_SET.load(Ordering::Acquire) {
         if let Some(slot) = SAVE_DIRECTORY.get() {
-            return slot.lock().unwrap().as_ptr();
+            let guard = slot.lock().unwrap();
+            return pin_cstr(guard.as_c_str());
         }
     }
     system_directory_ptr()

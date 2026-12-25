@@ -19,7 +19,8 @@ use super::ffi::{
     RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_MEMORY_SAVE_RAM,
 };
 use super::options::{
-    apply_psp_options, options, seed_core_options, CORE_OPTIONS_DIRTY, CURRENT_PROFILE,
+    apply_psp_options, internal_resolution_capability, options, seed_core_options,
+    set_internal_resolution, CORE_OPTIONS_DIRTY, CURRENT_PROFILE,
 };
 use libloading::{Library, Symbol};
 use retrobox_domain::platform::{self as platforms, PlatformProfile};
@@ -287,7 +288,12 @@ impl LibretroCore {
     /// 读取平台档案校验 ROM 后交给核心。校验失败的文件不会被送入核心。
     /// 超过 LAZY_ROM_LIMIT 的大镜像不整读，交给 need_fullpath 核心按路径访问。
     pub unsafe fn load_rom(&mut self, path: impl AsRef<Path>) -> Result<(), String> {
-        self.load_rom_with_display(path, Default::default())
+        let display = if self.profile_id == "wiiu" {
+            retrobox_video::graphics::platform_default("wiiu")
+        } else {
+            Default::default()
+        };
+        self.load_rom_with_display(path, display)
     }
 
     pub(crate) unsafe fn load_rom_with_display(
@@ -319,7 +325,21 @@ impl LibretroCore {
         path: impl AsRef<Path>,
         bytes: Vec<u8>,
     ) -> Result<(), String> {
-        self.load_with_display(path, bytes, Default::default())
+        let display = if self.profile_id == "wiiu" {
+            retrobox_video::graphics::platform_default("wiiu")
+        } else {
+            Default::default()
+        };
+        self.load_with_display(path, bytes, display)
+    }
+
+    pub unsafe fn load_prepared_with_display(
+        &mut self,
+        path: impl AsRef<Path>,
+        bytes: Vec<u8>,
+        display: retrobox_video::graphics::Options,
+    ) -> Result<(), String> {
+        self.load_with_display(path, bytes, display)
     }
 
     pub(crate) unsafe fn load_with_display(
@@ -356,10 +376,15 @@ impl LibretroCore {
             let mut map = options().lock().unwrap();
             apply_psp_options(&mut map, display);
             CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
+        } else if internal_resolution_capability(&self.profile_id).is_some() {
+            // Vita3K 与 Cemu 等核心在 retro_load_game / av_info 阶段读取内部分辨率；装卡前预写入。
+            let _ = set_internal_resolution(&self.profile_id, display.internal);
+            CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
         }
         self.activate_video();
         if self.need_fullpath {
-            let head = if bytes.is_empty() {
+            let lazy_head = bytes.is_empty();
+            let head = if lazy_head {
                 use std::io::Read;
                 let file = std::fs::File::open(path.as_ref()).map_err(|e| e.to_string())?;
                 let mut head = Vec::new();
@@ -374,7 +399,14 @@ impl LibretroCore {
                 .as_ref()
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-            if !is_zip && !(self.validator)(&head) {
+            let valid = if lazy_head {
+                platforms::profile_for(&self.profile_id).is_some_and(|profile| {
+                    platforms::valid_lazy_rom_path(profile, path.as_ref(), &head)
+                })
+            } else {
+                (self.validator)(&head)
+            };
+            if !is_zip && !valid {
                 return Err("invalid ROM header".into());
             }
             self.rom = Vec::new();
@@ -462,7 +494,15 @@ impl LibretroCore {
                 .unwrap_or((0, 0));
         }
         if let Some(set_controller_port) = self.set_controller_port {
-            set_controller_port(0, DEVICE_JOYPAD);
+            for port in 0..MAX_CONTROLLER_PORTS as u32 {
+                // Wii U 端口 0 为 GamePad (DEVICE_JOYPAD)；端口 1..3 映射为 Wii U Pro 手柄子类。
+                let device = if self.profile_id == "wiiu" && port > 0 {
+                    (1 << 8) | DEVICE_JOYPAD
+                } else {
+                    DEVICE_JOYPAD
+                };
+                set_controller_port(port, device);
+            }
         }
         Ok(())
     }

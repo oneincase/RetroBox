@@ -95,16 +95,22 @@ pub(super) fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
     if len < 22 {
         return None;
     }
-    // EOCD 固定 22 字节 + 最多 65535 注释；从文件尾向前找 0x06054b50。
+    // EOCD 固定 22 字节 + 最多 65535 注释；从文件尾向前找 comment_len 自洽的 0x06054b50。
     let tail_len = (len.min(65536 + 22)) as usize;
+    if tail_len < 22 {
+        return None;
+    }
     let mut tail = vec![0u8; tail_len];
     file.seek(SeekFrom::Start(len - tail_len as u64)).ok()?;
     file.read_exact(&mut tail).ok()?;
     let mut eocd = None;
-    for i in (0..tail.len().saturating_sub(3)).rev() {
+    for i in (0..=tail.len() - 22).rev() {
         if tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
-            eocd = Some(i);
-            break;
+            let comment_len = u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize;
+            if i + 22 + comment_len == tail.len() {
+                eocd = Some(i);
+                break;
+            }
         }
     }
     let i = eocd?;
@@ -145,7 +151,10 @@ pub(super) fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
             return Some("ps1");
         }
         let file_part = name.rsplit('/').next().unwrap_or("");
-        if file_part == "eboot.bin" || name.ends_with("sce_sys/param.sfo") {
+        if file_part == "eboot.bin"
+            || name == "sce_sys/param.sfo"
+            || name.ends_with("/sce_sys/param.sfo")
+        {
             looks_like_psv = true;
         }
         pos = name_end + extra_len + comment_len;

@@ -1,5 +1,5 @@
 diff --git a/src/libretro/CemuLibretro.cpp b/src/libretro/CemuLibretro.cpp
-index 00cc734..5aa3ecf 100644
+index 00cc734..b88c744 100644
 --- a/src/libretro/CemuLibretro.cpp
 +++ b/src/libretro/CemuLibretro.cpp
 @@ -77,6 +77,10 @@
@@ -22,7 +22,7 @@ index 00cc734..5aa3ecf 100644
  static SelectedGraphicsAPI s_graphics_api = SelectedGraphicsAPI::OpenGL;
  
  // DRC layout state is shared with VulkanRenderer via LibretroDRC.h.
-@@ -846,6 +850,14 @@ static uint32_t libretro_out_width()
+@@ -846,6 +850,17 @@ static uint32_t libretro_out_width()
  			return d->m_presentWidth;
  		return s_out_size_taken ? s_out_width : s_wanted_out_width;
  	}
@@ -30,14 +30,17 @@ index 00cc734..5aa3ecf 100644
 +#ifdef ENABLE_METAL
 +	if (s_graphics_api == SelectedGraphicsAPI::Metal)
 +	{
-+		if (auto* mtl = g_renderer && g_renderer->GetType() == RendererAPI::Metal ? MetalRenderer::GetInstance() : nullptr; mtl && mtl->m_presentWidth)
-+			return mtl->m_presentWidth;
++		if (auto* mtl = g_renderer && g_renderer->GetType() == RendererAPI::Metal ? MetalRenderer::GetInstance() : nullptr)
++		{
++			if (const uint32 pw = mtl->m_presentWidth.load(std::memory_order_acquire))
++				return pw;
++		}
 +		return s_out_size_taken ? s_out_width : s_wanted_out_width;
 +	}
  #endif
  	if (s_graphics_api != SelectedGraphicsAPI::Vulkan) return s_gl_shown_width;
  #ifdef ENABLE_VULKAN
-@@ -880,6 +892,14 @@ static uint32_t libretro_out_height()
+@@ -880,6 +895,17 @@ static uint32_t libretro_out_height()
  			return d->m_presentHeight;
  		return s_out_size_taken ? s_out_height : s_wanted_out_height;
  	}
@@ -45,14 +48,17 @@ index 00cc734..5aa3ecf 100644
 +#ifdef ENABLE_METAL
 +	if (s_graphics_api == SelectedGraphicsAPI::Metal)
 +	{
-+		if (auto* mtl = g_renderer && g_renderer->GetType() == RendererAPI::Metal ? MetalRenderer::GetInstance() : nullptr; mtl && mtl->m_presentHeight)
-+			return mtl->m_presentHeight;
++		if (auto* mtl = g_renderer && g_renderer->GetType() == RendererAPI::Metal ? MetalRenderer::GetInstance() : nullptr)
++		{
++			if (const uint32 ph = mtl->m_presentHeight.load(std::memory_order_acquire))
++				return ph;
++		}
 +		return s_out_size_taken ? s_out_height : s_wanted_out_height;
 +	}
  #endif
  	if (s_graphics_api != SelectedGraphicsAPI::Vulkan) return s_gl_shown_height;
  #ifdef ENABLE_VULKAN
-@@ -1076,6 +1096,9 @@ static void* cemu_gl_get_proc(const char* name)
+@@ -1076,6 +1102,9 @@ static void* cemu_gl_get_proc(const char* name)
  static const struct retro_hw_render_interface_vulkan* s_vk_interface = nullptr;
  static struct retro_vulkan_image s_vk_present_image{};
  #endif
@@ -62,7 +68,7 @@ index 00cc734..5aa3ecf 100644
  
  // ============================================================================
  // DRC display helpers (lowercase iequals lives below in the options section;
-@@ -3886,17 +3909,16 @@ RETRO_API void retro_init()
+@@ -3886,17 +3915,16 @@ RETRO_API void retro_init()
  	// Select graphics API based on core option
  #ifdef ENABLE_OPENGL
  	s_graphics_api = SelectedGraphicsAPI::OpenGL;
@@ -85,7 +91,7 @@ index 00cc734..5aa3ecf 100644
  	if (const char* v = libretro_get_option_value("cemu_gpu_api"))
  		useVulkan = libretro_iequals(v, "vulkan");
  #endif
-@@ -3910,10 +3932,29 @@ RETRO_API void retro_init()
+@@ -3910,10 +3938,29 @@ RETRO_API void retro_init()
  		}
  		else
  		{
@@ -115,7 +121,7 @@ index 00cc734..5aa3ecf 100644
  #endif
  	// Direct3D 11, on Windows: through version 2 of the frontend's Direct3D 11
  	// interface (d3d11_present.h); elsewhere the option keeps what is above
-@@ -5503,6 +5544,38 @@ static void libretro_create_renderer()
+@@ -5503,6 +5550,38 @@ static void libretro_create_renderer()
  		}
  		else
  #endif
@@ -154,7 +160,7 @@ index 00cc734..5aa3ecf 100644
  #ifdef ENABLE_VULKAN
  		if (s_graphics_api == SelectedGraphicsAPI::Vulkan)
  		{
-@@ -5563,7 +5636,7 @@ static void libretro_create_renderer()
+@@ -5563,7 +5642,7 @@ static void libretro_create_renderer()
  			s_gl_callbacks = std::make_unique<LibretroGLCanvasCallbacks>();
  			g_renderer = std::make_unique<OpenGLRenderer>();
  		}
@@ -163,7 +169,7 @@ index 00cc734..5aa3ecf 100644
  			libretro_log(RETRO_LOG_ERROR, "no renderer for the context the frontend made\n");
  #endif
  	}
-@@ -6055,14 +6128,43 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+@@ -6055,19 +6134,46 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
  			libretro_log(RETRO_LOG_WARN, "Vulkan not supported by frontend, falling back to OpenGL\n");
  			s_graphics_api = SelectedGraphicsAPI::OpenGL;
  			GetConfig().graphic_api = kOpenGL;
@@ -180,6 +186,10 @@ index 00cc734..5aa3ecf 100644
  #endif
  		}
  	}
+-#ifdef ENABLE_OPENGL
+-	if (s_graphics_api == SelectedGraphicsAPI::OpenGL)
+-#endif
++#endif // ENABLE_VULKAN
 +#ifdef ENABLE_METAL
 +	if (s_graphics_api == SelectedGraphicsAPI::Metal)
 +	{
@@ -206,11 +216,25 @@ index 00cc734..5aa3ecf 100644
 +			libretro_log(RETRO_LOG_INFO, "Metal HW render declined by frontend; enabled offscreen Metal SHM fallback\n");
 +		}
 +	}
-+#endif
- #ifdef ENABLE_OPENGL
- 	if (s_graphics_api == SelectedGraphicsAPI::OpenGL)
  #endif
-@@ -6465,7 +6567,7 @@ RETRO_API void retro_unload_game()
+ #ifdef ENABLE_OPENGL
++	if (s_graphics_api == SelectedGraphicsAPI::OpenGL)
+ 	{
+ 		// OpenGL path
+ 		s_hw_render.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+@@ -6146,8 +6252,10 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+ 	// without a renderer to run on - and the frontend would be left with a core
+ 	// that hands it no frames. Fail the load instead, so the frontend says so
+ 	// rather than the user staring at a black screen.
+-	if (!s_use_hw_render)
++	const bool allowMetalShm = (s_graphics_api == SelectedGraphicsAPI::Metal && g_renderer != nullptr);
++	if (!s_use_hw_render && !allowMetalShm)
+ 	{
++		g_renderer.reset();
+ 		libretro_log(RETRO_LOG_ERROR, "no hardware renderer available - this core needs a Vulkan (or OpenGL 4.1+) capable frontend\n");
+ 		return false;
+ 	}
+@@ -6465,7 +6573,7 @@ RETRO_API void retro_unload_game()
  	// so no GPU thread ever existed to tear it down.
  	if (Renderer* renderer = g_renderer.get())
  	{
@@ -219,7 +243,7 @@ index 00cc734..5aa3ecf 100644
  		{
  			cemuLog_log(LogType::Force, "[libretro] destroying the renderer on unload");
  			delete renderer;
-@@ -6528,6 +6630,9 @@ RETRO_API void retro_unload_game()
+@@ -6528,6 +6636,9 @@ RETRO_API void retro_unload_game()
  	s_vk_interface = nullptr;
  	LibretroVkQueue::SetInterface(nullptr);
  #endif
@@ -229,7 +253,7 @@ index 00cc734..5aa3ecf 100644
  
  	// Back to the state a fresh retro_load_game expects. s_initialized belongs to
  	// retro_init/retro_deinit and is deliberately left alone.
-@@ -8011,6 +8116,60 @@ RETRO_API void retro_run()
+@@ -8011,6 +8122,62 @@ RETRO_API void retro_run()
  		return;
  	}
  #endif
@@ -237,7 +261,7 @@ index 00cc734..5aa3ecf 100644
 +	if (s_graphics_api == SelectedGraphicsAPI::Metal)
 +	{
 +		auto* mtl = g_renderer && g_renderer->GetType() == RendererAPI::Metal ? MetalRenderer::GetInstance() : nullptr;
-+		if (!mtl || !mtl->m_presentHasContent)
++		if (!mtl || !mtl->m_presentHasContent.load(std::memory_order_acquire))
 +		{
 +			video_cb(NULL, libretro_out_width(), libretro_out_height(), 0);
 +			libretro_finish_run(profStart, profWaited, profTimedOut);
@@ -261,17 +285,19 @@ index 00cc734..5aa3ecf 100644
 +			{
 +				s_mtl_interface = nullptr;
 +			}
-+		}
 +
-+		const uint32 sid = mtl->GetPresentedIOSurfaceID();
-+		if (s_use_hw_render && s_mtl_interface && s_mtl_interface->set_iosurface && sid != 0)
-+		{
-+			uint32 pw = 0, ph = 0;
-+			mtl->GetPresentedIOSurfaceSize(pw, ph);
-+			const uint32 w = pw ? pw : outW;
-+			const uint32 h = ph ? ph : outH;
-+			s_mtl_interface->set_iosurface(s_mtl_interface->handle, sid, w, h, 0);
-+			video_cb(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);
++			uint32 sid = 0, pw = 0, ph = 0;
++			if (s_mtl_interface && s_mtl_interface->set_iosurface && mtl->GetPresentedIOSurface(sid, pw, ph))
++			{
++				const uint32 w = pw ? pw : outW;
++				const uint32 h = ph ? ph : outH;
++				s_mtl_interface->set_iosurface(s_mtl_interface->handle, sid, w, h, 0);
++				video_cb(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);
++			}
++			else
++			{
++				video_cb(NULL, outW, outH, 0);
++			}
 +		}
 +		else
 +		{

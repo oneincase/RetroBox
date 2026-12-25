@@ -62,6 +62,32 @@ fn extract_psp(rom: &Path) -> Option<Vec<u8>> {
 }
 
 /// PS Vita：从解包目录 `sce_sys/icon0.png`（`eboot.bin` 同级）或 `.vpk`/`.zip` 包内提取封面 PNG。
+const MAX_EMBEDDED_ICON_BYTES: u64 = 16 * 1024 * 1024;
+
+fn find_ci_entry(dir: &Path, target: &str) -> Option<std::path::PathBuf> {
+    let direct = dir.join(target);
+    if direct.exists() {
+        return Some(direct);
+    }
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(target))
+        })
+        .map(|e| e.path())
+}
+
+fn read_bounded_file(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut data = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 <= max_bytes).then_some(data)
+}
+
+/// PS Vita：支持 NoNpDrm 解包目录 `sce_sys/icon0.png`（不区分大小写）与 `.vpk`/`.zip` 归档内嵌（含子目录）`sce_sys/icon0.png`。
 fn extract_psv(rom: &Path) -> Option<Vec<u8>> {
     let is_eboot = rom
         .file_name()
@@ -69,10 +95,12 @@ fn extract_psv(rom: &Path) -> Option<Vec<u8>> {
         .is_some_and(|n| n.eq_ignore_ascii_case("eboot.bin"));
     if is_eboot {
         if let Some(dir) = rom.parent() {
-            for rel in ["sce_sys/icon0.png", "sce_sys/ICON0.PNG"] {
-                if let Ok(data) = std::fs::read(dir.join(rel)) {
-                    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-                        return Some(data);
+            if let Some(sce_sys) = find_ci_entry(dir, "sce_sys").filter(|p| p.is_dir()) {
+                if let Some(icon) = find_ci_entry(&sce_sys, "icon0.png").filter(|p| p.is_file()) {
+                    if let Some(data) = read_bounded_file(&icon, MAX_EMBEDDED_ICON_BYTES) {
+                        if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+                            return Some(data);
+                        }
                     }
                 }
             }
@@ -82,13 +110,26 @@ fn extract_psv(rom: &Path) -> Option<Vec<u8>> {
 
     let file = std::fs::File::open(rom).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
-    for want in ["sce_sys/icon0.png", "sce_sys/ICON0.PNG"] {
-        if let Ok(mut entry) = archive.by_name(want) {
-            let mut data = Vec::new();
-            entry.read_to_end(&mut data).ok()?;
-            if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-                return Some(data);
-            }
+    for idx in 0..archive.len() {
+        let Ok(entry) = archive.by_index(idx) else {
+            continue;
+        };
+        if !entry.is_file() {
+            continue;
+        }
+        let norm = entry.name().replace('\\', "/").to_ascii_lowercase();
+        if norm != "sce_sys/icon0.png" && !norm.ends_with("/sce_sys/icon0.png") {
+            continue;
+        }
+        let mut data = Vec::new();
+        if entry
+            .take(MAX_EMBEDDED_ICON_BYTES + 1)
+            .read_to_end(&mut data)
+            .is_ok()
+            && data.len() <= MAX_EMBEDDED_ICON_BYTES as usize
+            && data.starts_with(b"\x89PNG\r\n\x1a\n")
+        {
+            return Some(data);
         }
     }
     None
@@ -106,20 +147,24 @@ fn extract_wiiu(rom: &Path) -> Option<Vec<u8>> {
         let mut candidates = Vec::new();
         if let Some(parent) = rom.parent() {
             if let Some(root) = parent.parent() {
-                candidates.push(root.join("meta"));
+                if let Some(meta) = find_ci_entry(root, "meta").filter(|p| p.is_dir()) {
+                    candidates.push(meta);
+                }
             }
-            candidates.push(parent.join("meta"));
+            if let Some(meta) = find_ci_entry(parent, "meta").filter(|p| p.is_dir()) {
+                candidates.push(meta);
+            }
         }
         for meta_dir in candidates {
-            for name in ["iconTex.png", "ICONTEX.PNG"] {
-                if let Ok(data) = std::fs::read(meta_dir.join(name)) {
+            if let Some(png_path) = find_ci_entry(&meta_dir, "iconTex.png").filter(|p| p.is_file()) {
+                if let Some(data) = read_bounded_file(&png_path, MAX_EMBEDDED_ICON_BYTES) {
                     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
                         return Some(data);
                     }
                 }
             }
-            for name in ["iconTex.tga", "ICONTEX.TGA"] {
-                if let Ok(tga) = std::fs::read(meta_dir.join(name)) {
+            if let Some(tga_path) = find_ci_entry(&meta_dir, "iconTex.tga").filter(|p| p.is_file()) {
+                if let Some(tga) = read_bounded_file(&tga_path, MAX_EMBEDDED_ICON_BYTES) {
                     if let Some(png) = tga_to_png(&tga) {
                         return Some(png);
                     }
@@ -140,10 +185,13 @@ fn extract_java(rom: &Path) -> Option<Vec<u8>> {
     let file = std::fs::File::open(rom).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
     for want in ["icon.png", "i.png"] {
-        if let Ok(mut entry) = archive.by_name(want) {
+        if let Ok(entry) = archive.by_name(want) {
             let mut data = Vec::new();
-            entry.read_to_end(&mut data).ok()?;
-            if data.starts_with(b"\x89PNG") {
+            entry
+                .take(MAX_EMBEDDED_ICON_BYTES + 1)
+                .read_to_end(&mut data)
+                .ok()?;
+            if data.len() <= MAX_EMBEDDED_ICON_BYTES as usize && data.starts_with(b"\x89PNG") {
                 return Some(data);
             }
         }
@@ -403,11 +451,19 @@ fn decode_zstd_block_if_available(compressed: &[u8]) -> Option<Vec<u8>> {
         .spawn()
         .ok()?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(compressed).ok()?;
+        let _ = stdin.write_all(compressed);
     }
-    let output = child.wait_with_output().ok()?;
-    if output.status.success() && output.stdout.len() == ZAR_BLOCK_LEN {
-        Some(output.stdout)
+    let mut out = Vec::new();
+    let read_res = child
+        .stdout
+        .take()
+        .map(|stdout| stdout.take((ZAR_BLOCK_LEN + 1) as u64).read_to_end(&mut out));
+    if out.len() > ZAR_BLOCK_LEN {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok()?;
+    if matches!(read_res, Some(Ok(_))) && status.success() && out.len() == ZAR_BLOCK_LEN {
+        Some(out)
     } else {
         None
     }
@@ -780,6 +836,27 @@ mod tests {
         zip.write_all(png).unwrap();
         zip.finish().unwrap();
         assert_eq!(extract_cover("psv", &vpk).as_deref(), Some(png.as_slice()));
+
+        // Nested NoNpDrm ZIP with mixed casing (must match without matching sibling folders)
+        let mixed_zip = root.join("nested_nonpdrm.zip");
+        {
+            let file = std::fs::File::create(&mixed_zip).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("app/PCSA00017/Sce_Sys/Icon0.Png", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(png).unwrap();
+            zip.finish().unwrap();
+        }
+        assert_eq!(extract_cover("psv", &mixed_zip).as_deref(), Some(png.as_slice()));
+
+        let mixed_dir = root.join("PCSA00018");
+        std::fs::create_dir_all(mixed_dir.join("Sce_Sys")).unwrap();
+        std::fs::write(mixed_dir.join("EBOOT.BIN"), b"SCE\0dummy").unwrap();
+        std::fs::write(mixed_dir.join("Sce_Sys/Icon0.Png"), png).unwrap();
+        assert_eq!(
+            extract_cover("psv", &mixed_dir.join("EBOOT.BIN")).as_deref(),
+            Some(png.as_slice())
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

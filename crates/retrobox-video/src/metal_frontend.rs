@@ -257,6 +257,7 @@ mod tests {
                 height: h,
                 layout: PixelLayout::Bgra8Unorm,
                 sync: SyncContract::default(),
+                lease: Some(lease.clone()),
             };
             (payload, lease)
         };

@@ -316,6 +316,7 @@ impl SuperResPass for MacosSuperResPass {
                     },
                 width,
                 height,
+                layout: PixelLayout::Bgra8Unorm,
                 ..
             } if *io_surface_ptr != 0 => (*width, *height, None, *io_surface_ptr),
             _ => {
@@ -414,7 +415,11 @@ impl SuperResPass for MacosSuperResPass {
         };
         output.width = dw;
         output.height = dh;
-        output.layout = PixelLayout::Rgba8Unorm;
+        output.layout = if prefer_native && io_surface != 0 {
+            PixelLayout::Bgra8Unorm
+        } else {
+            PixelLayout::Rgba8Unorm
+        };
         output.retro_applied_on_gpu = retro.effect > 0;
         if prefer_native && io_surface != 0 {
             output.rgba_out = Vec::new();
@@ -498,6 +503,7 @@ impl FrameInterpPass for MacosFrameInterpPass {
                     },
                 width,
                 height,
+                layout: PixelLayout::Bgra8Unorm,
                 ..
             } if *io_surface_ptr != 0 => {
                 if *width != self.spec.width || *height != self.spec.height {
@@ -583,7 +589,11 @@ impl FrameInterpPass for MacosFrameInterpPass {
         }
         output.width = w;
         output.height = h;
-        output.layout = PixelLayout::Rgba8Unorm;
+        output.layout = if prefer_native && io_surface != 0 {
+            PixelLayout::Bgra8Unorm
+        } else {
+            PixelLayout::Rgba8Unorm
+        };
         output.retro_applied_on_gpu = retro.effect > 0;
         if prefer_native && io_surface != 0 {
             output.rgba_out = Vec::new();

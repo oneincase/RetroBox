@@ -470,6 +470,8 @@ impl Session {
                     if let Some(prev) = rt.remote.replace(core) {
                         prev.shutdown_async();
                     }
+                    rt.pending_io_surface = None;
+                    rt.pending_picture = None;
                     rt.frame_pending = false;
                     rt.bump_reset_epoch();
                     restored

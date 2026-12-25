@@ -78,8 +78,10 @@ use std::ffi::{c_char, c_void, CStr};
 use std::sync::{Mutex, OnceLock};
 
 const GL_FRAMEBUFFER: u32 = 0x8D40;
+const GL_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
 const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
 const GL_RENDERBUFFER: u32 = 0x8D41;
+const GL_RENDERBUFFER_BINDING: u32 = 0x8CA7;
 const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
 const GL_DEPTH_STENCIL_ATTACHMENT: u32 = 0x821A;
 const GL_DEPTH24_STENCIL8: u32 = 0x88F0;
@@ -87,9 +89,12 @@ const GL_RGBA8: u32 = 0x8058;
 const GL_RGBA: u32 = 0x1908;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_TEXTURE_2D: u32 = 0xDE1;
+const GL_TEXTURE_BINDING_2D: u32 = 0x8069;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
 const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 const GL_NEAREST: u32 = 0x2600;
+
+type GlGetIntegervFn = unsafe extern "system" fn(u32, *mut i32);
 
 type GlGenFramebuffersFn = unsafe extern "system" fn(i32, *mut u32);
 type GlBindFramebufferFn = unsafe extern "system" fn(u32, u32);
@@ -110,6 +115,7 @@ type GlReadPixelsFn = unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, *m
 
 #[derive(Clone, Copy)]
 struct GlProcs {
+    get_integer_v: GlGetIntegervFn,
     gen_framebuffers: GlGenFramebuffersFn,
     bind_framebuffer: GlBindFramebufferFn,
     delete_framebuffers: GlDeleteFramebuffersFn,
@@ -147,6 +153,7 @@ impl GlProcs {
     fn resolve() -> Result<Self, String> {
         unsafe {
             Ok(Self {
+                get_integer_v: load_sym(c"glGetIntegerv", None)?,
                 gen_framebuffers: load_sym(
                     c"glGenFramebuffers",
                     Some(c"glGenFramebuffersEXT"),
@@ -368,7 +375,13 @@ pub fn current_framebuffer() -> u32 {
 
 pub fn take_frontend_and_teardown() {
     if let Some(mut f) = take_frontend() {
+        let prev_addr = backend::current_address();
         let previous = backend::capture_current();
+        let shared_addr = f
+            .shared_storage
+            .as_ref()
+            .map(backend::context_address)
+            .unwrap_or(0);
         backend::make_current(&f.storage);
         unsafe {
             if f.framebuffer != 0 {
@@ -388,7 +401,13 @@ pub fn take_frontend_and_teardown() {
             let shared_prev = backend::capture_current();
             backend::teardown_context(shared, shared_prev);
         }
-        backend::teardown_context(f.storage, previous);
+        // 若进入时 current 正是已释放的 shared context，改为传入 primary自身以促使解绑为 NULL，避免二次绑定悬空上下文。
+        let primary_restore = if shared_addr != 0 && prev_addr == shared_addr {
+            backend::capture_current()
+        } else {
+            previous
+        };
+        backend::teardown_context(f.storage, primary_restore);
     }
 }
 
@@ -406,6 +425,16 @@ pub fn cgl_set(ctx: usize) {
 
 pub fn frontend_ctx_address() -> usize {
     frontend_ref(|f| backend::context_address(&f.storage)).unwrap_or(0)
+}
+
+pub fn frontend_shared_ctx_address() -> usize {
+    frontend_ref(|f| {
+        f.shared_storage
+            .as_ref()
+            .map(backend::context_address)
+            .unwrap_or(0)
+    })
+    .unwrap_or(0)
 }
 
 /// 借助 Drop 恢复调用前的 OpenGL current context（Slint femtovg 在部分平台使用自身 GL 上下文）。
@@ -426,16 +455,20 @@ pub fn make_current_guard() -> CurrentContextGuard {
 }
 
 /// 卸载阶段专用的上下文守卫：捕获卸载前状态并切入前端上下文；若卸载前就是外部上下文（例如 Slint），
-/// 则在 Drop 阶段恢复外部上下文；若之前即前端自己（已由 teardown 销毁），则跳过恢复避免悬空绑定。
+/// 则在 Drop 阶段恢复外部上下文；若之前即前端主/共享上下文（已由 teardown 销毁），则跳过恢复避免悬空绑定。
 pub struct TeardownRestoreGuard {
     previous: backend::SavedContext,
     prev_addr: usize,
     ours_addr: usize,
+    shared_addr: usize,
 }
 
 impl Drop for TeardownRestoreGuard {
     fn drop(&mut self) {
-        if self.prev_addr != 0 && self.prev_addr != self.ours_addr {
+        if self.prev_addr != 0
+            && self.prev_addr != self.ours_addr
+            && self.prev_addr != self.shared_addr
+        {
             backend::restore_current(self.previous);
         } else {
             backend::set_current_raw(0);
@@ -447,11 +480,13 @@ pub fn begin_teardown_restore_guard() -> TeardownRestoreGuard {
     let previous = backend::capture_current();
     let prev_addr = backend::current_address();
     let ours_addr = frontend_ctx_address();
+    let shared_addr = frontend_shared_ctx_address();
     make_current();
     TeardownRestoreGuard {
         previous,
         prev_addr,
         ours_addr,
+        shared_addr,
     }
 }
 
@@ -489,7 +524,23 @@ pub fn ensure_fbo(width: u32, height: u32, depth: bool, stencil: bool) {
             return;
         }
         let p = f.procs;
+        let ours_addr = backend::context_address(&f.storage);
+        let cur_addr = backend::current_address();
+        let saved_ctx = if cur_addr != ours_addr {
+            let prev = backend::capture_current();
+            backend::make_current(&f.storage);
+            Some(prev)
+        } else {
+            None
+        };
         unsafe {
+            let mut prev_fbo: i32 = 0;
+            let mut prev_tex: i32 = 0;
+            let mut prev_rb: i32 = 0;
+            (p.get_integer_v)(GL_FRAMEBUFFER_BINDING, &mut prev_fbo);
+            (p.get_integer_v)(GL_TEXTURE_BINDING_2D, &mut prev_tex);
+            (p.get_integer_v)(GL_RENDERBUFFER_BINDING, &mut prev_rb);
+
             if f.framebuffer == 0 {
                 (p.gen_framebuffers)(1, &mut f.framebuffer);
             }
@@ -537,9 +588,13 @@ pub fn ensure_fbo(width: u32, height: u32, depth: bool, stencil: bool) {
                     GL_RENDERBUFFER,
                     f.depth_stencil_rb,
                 );
-                (p.bind_renderbuffer)(GL_RENDERBUFFER, 0);
+                (p.bind_renderbuffer)(GL_RENDERBUFFER, prev_rb.max(0) as u32);
             }
-            (p.bind_framebuffer)(GL_FRAMEBUFFER, 0);
+            (p.bind_texture)(GL_TEXTURE_2D, prev_tex.max(0) as u32);
+            (p.bind_framebuffer)(GL_FRAMEBUFFER, prev_fbo.max(0) as u32);
+        }
+        if let Some(prev) = saved_ctx {
+            backend::restore_current(prev);
         }
         f.fbo_width = width;
         f.fbo_height = height;

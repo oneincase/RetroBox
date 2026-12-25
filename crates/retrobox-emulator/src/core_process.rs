@@ -71,6 +71,7 @@ const ENV_DISPLAY_OPTS: &str = "RETROBOX_DISPLAY_OPTS";
 const FRAME_STATUS_CORE_LOST: u8 = 1 << 0;
 const FRAME_STATUS_SHUTDOWN: u8 = 1 << 1;
 const FRAME_STATUS_MESSAGE: u8 = 1 << 2;
+const FRAME_STATUS_AV_UPDATE: u8 = 1 << 3;
 const PORT_WIRE_BYTES: usize = 10;
 const PORTS_WIRE_LEN: usize = MAX_CONTROLLER_PORTS * PORT_WIRE_BYTES;
 
@@ -886,11 +887,32 @@ fn kill_process_tree(pid: u32) {
 }
 
 #[cfg(any(unix, windows))]
-fn reap_child_and_tree(mut child: Option<SpawnedChild>, actor: Option<JoinHandle<()>>) {
+fn reap_child_and_tree(child: Option<SpawnedChild>, actor: Option<JoinHandle<()>>) {
+    reap_child_and_tree_with_shutdown(child, actor, None);
+}
+
+#[cfg(any(unix, windows))]
+fn reap_child_and_tree_with_shutdown(
+    mut child: Option<SpawnedChild>,
+    actor: Option<JoinHandle<()>>,
+    shutdown_handle: Option<ShutdownHandle>,
+) {
+    if let Some(fd) = shutdown_handle {
+        // 先给 actor 线程短暂窗口把 `[QUIT]` 写入 worker，再于超时后强制断开阻塞读。
+        let quit_deadline = Instant::now() + Duration::from_millis(60);
+        while actor.as_ref().is_some_and(|handle| !handle.is_finished())
+            && Instant::now() < quit_deadline
+        {
+            thread::sleep(Duration::from_millis(4));
+        }
+        if actor.as_ref().is_some_and(|handle| !handle.is_finished()) {
+            cancel_shutdown_handle(&fd);
+        }
+    }
     if let Some(mut spawned) = child.take() {
         let c = &mut spawned.child;
         let pid = c.id();
-        let until = Instant::now() + Duration::from_millis(120);
+        let until = Instant::now() + Duration::from_millis(350);
         let mut exited = false;
         while Instant::now() < until {
             match c.try_wait() {
@@ -902,7 +924,7 @@ fn reap_child_and_tree(mut child: Option<SpawnedChild>, actor: Option<JoinHandle
                 Err(_) => break,
             }
         }
-        // 即使 worker 在 120ms 内自行退出（包括崩溃/正常 _exit），
+        // 即使 worker 在优雅窗口内自行退出（包括崩溃/正常 _exit），
         // 也必须无条件清杀其进程组/Job 内的派生子进程（如 FreeJ2ME 的 java 子进程）。
         #[cfg(unix)]
         {
@@ -935,9 +957,18 @@ fn reap_child_and_tree(mut child: Option<SpawnedChild>, actor: Option<JoinHandle
 
 #[cfg(any(unix, windows))]
 fn spawn_reaper(child: Option<SpawnedChild>, actor: Option<JoinHandle<()>>) -> Option<JoinHandle<()>> {
+    spawn_reaper_with_shutdown(child, actor, None)
+}
+
+#[cfg(any(unix, windows))]
+fn spawn_reaper_with_shutdown(
+    child: Option<SpawnedChild>,
+    actor: Option<JoinHandle<()>>,
+    shutdown_handle: Option<ShutdownHandle>,
+) -> Option<JoinHandle<()>> {
     thread::Builder::new()
         .name("retrobox-worker-reaper".to_owned())
-        .spawn(move || reap_child_and_tree(child, actor))
+        .spawn(move || reap_child_and_tree_with_shutdown(child, actor, shutdown_handle))
         .ok()
 }
 
@@ -976,6 +1007,7 @@ fn decode_ports(buf: &[u8]) -> [ControllerInput; MAX_CONTROLLER_PORTS] {
 struct FrameReply {
     image: Option<(Vec<u8>, u32, u32)>,
     io_surface: Option<(u32, u32, u32)>,
+    io_surface_lease: Option<Arc<retrobox_video::enhance::NativeSurfaceLease>>,
     audio: Vec<i16>,
     aspect: f32,
     core_lost: bool,
@@ -985,6 +1017,7 @@ struct FrameReply {
     worker_cpu_us: u64,
     disc: Option<(u32, u32)>,
     rumble: (u16, u16),
+    av_update: Option<(Option<f64>, Option<f64>)>,
 }
 
 #[cfg(any(unix, windows))]
@@ -1020,6 +1053,7 @@ fn send_frame_rpc(
     let core_lost = (status_flags & FRAME_STATUS_CORE_LOST) != 0;
     let shutdown_requested = (status_flags & FRAME_STATUS_SHUTDOWN) != 0;
     let has_message = (status_flags & FRAME_STATUS_MESSAGE) != 0;
+    let has_av_update = (status_flags & FRAME_STATUS_AV_UPDATE) != 0;
     let hw_backend = hdr[2];
     let has_disc = hdr[3] != 0;
     let w = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
@@ -1040,13 +1074,14 @@ fn send_frame_rpc(
         None
     };
 
-    let (image, io_surface) = match (w, h) {
-        (0, 0) => (None, None),
+    let (image, io_surface, io_surface_lease) = match (w, h) {
+        (0, 0) => (None, None, None),
         (1..=8192, 1..=8192) if shm_slot == SHM_SLOT_IOSURFACE_ID => {
             let mut id_bytes = [0u8; 4];
             s.read_exact(&mut id_bytes)?;
             let sid = u32::from_le_bytes(id_bytes);
-            (None, (sid != 0).then_some((sid, w, h)))
+            let lease = crate::runtime::retain_iosurface_lease(sid);
+            (None, (sid != 0).then_some((sid, w, h)), lease)
         }
         (1..=8192, 1..=8192) if u64::from(w) * u64::from(h) * 4 <= 64 * 1024 * 1024 => {
             let nbytes = (w as usize) * (h as usize) * 4;
@@ -1058,7 +1093,7 @@ fn send_frame_rpc(
                 s.read_exact(&mut pixels)?;
                 pixels
             };
-            (Some((pixels, w, h)), None)
+            (Some((pixels, w, h)), None, None)
         }
         _ => return Err(invalid()),
     };
@@ -1076,9 +1111,21 @@ fn send_frame_rpc(
     } else {
         None
     };
+    let av_update = if has_av_update {
+        let mut av_bytes = [0u8; 8];
+        s.read_exact(&mut av_bytes)?;
+        let fps_milli = u32::from_le_bytes([av_bytes[0], av_bytes[1], av_bytes[2], av_bytes[3]]);
+        let rate_u32 = u32::from_le_bytes([av_bytes[4], av_bytes[5], av_bytes[6], av_bytes[7]]);
+        let fps_opt = (fps_milli > 1000 && fps_milli < 1_000_000).then(|| f64::from(fps_milli) / 1000.0);
+        let rate_opt = (4000..=384_000).contains(&rate_u32).then(|| f64::from(rate_u32));
+        Some((fps_opt, rate_opt))
+    } else {
+        None
+    };
     Ok(FrameReply {
         image,
         io_surface,
+        io_surface_lease,
         audio,
         aspect,
         core_lost,
@@ -1088,6 +1135,7 @@ fn send_frame_rpc(
         worker_cpu_us,
         disc,
         rumble,
+        av_update,
     })
 }
 
@@ -1281,13 +1329,13 @@ fn actor_loop(
     state: Arc<RemoteState>,
     ctrl_rx: mpsc::Receiver<CtrlMsg>,
 ) {
-    let fps = if state.fps > 1.0 && state.fps < 1000.0 {
+    let mut fps = if state.fps > 1.0 && state.fps < 1000.0 {
         state.fps
     } else {
         60.0
     };
-    let rate = state.rate;
-    let frame_time = Duration::from_secs_f64(1.0 / fps);
+    let mut rate = state.rate;
+    let mut frame_time = Duration::from_secs_f64(1.0 / fps);
     let mut next_deadline = Instant::now();
 
     while state.running.load(Ordering::Acquire) {
@@ -1360,6 +1408,15 @@ fn actor_loop(
                         *state.worker_lost.lock().unwrap() = Some("核心请求关闭会话".to_owned());
                     }
                 }
+                if let Some((next_fps, next_rate)) = reply.av_update {
+                    if let Some(f) = next_fps.filter(|f| (f - fps).abs() > 0.01) {
+                        fps = f;
+                        frame_time = Duration::from_secs_f64(1.0 / fps);
+                    }
+                    if let Some(r) = next_rate {
+                        rate = r;
+                    }
+                }
                 if let Some((sid, w, h)) = reply.io_surface {
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut q = state.frames.lock().unwrap();
@@ -1368,6 +1425,7 @@ fn actor_loop(
                         height: h,
                         rgba: Vec::new(),
                         io_surface_id: sid,
+                        io_surface_lease: reply.io_surface_lease,
                         aspect: reply.aspect,
                         audio: reply.audio,
                         sample_rate: rate,
@@ -1386,6 +1444,7 @@ fn actor_loop(
                         height: h,
                         rgba,
                         io_surface_id: 0,
+                        io_surface_lease: None,
                         aspect: reply.aspect,
                         audio: reply.audio,
                         sample_rate: rate,
@@ -1404,6 +1463,7 @@ fn actor_loop(
                         height: 0,
                         rgba: Vec::new(),
                         io_surface_id: 0,
+                        io_surface_lease: None,
                         aspect: reply.aspect,
                         audio: reply.audio,
                         sample_rate: rate,
@@ -1915,49 +1975,53 @@ impl Remote {
             .unwrap_or_default()
     }
 
-    fn begin_shutdown(&self) -> (Option<SpawnedChild>, Option<JoinHandle<()>>) {
+    fn begin_shutdown(
+        &self,
+    ) -> (
+        Option<SpawnedChild>,
+        Option<JoinHandle<()>>,
+        Option<ShutdownHandle>,
+    ) {
         self.state.paused.store(true, Ordering::Release);
         let was_running = self.state.running.swap(false, Ordering::AcqRel);
-        if was_running {
+        let shutdown_fd = if was_running {
             let _ = self.ctrl_tx.send(CtrlMsg::Quit);
-            if let Ok(mut guard) = self.shutdown_fd.lock() {
-                if let Some(fd) = guard.take() {
-                    cancel_shutdown_handle(&fd);
-                }
-            }
-        }
+            self.shutdown_fd.lock().ok().and_then(|mut g| g.take())
+        } else {
+            None
+        };
         #[cfg(any(unix, windows))]
         let child = self.child.lock().ok().and_then(|mut g| g.take());
         #[cfg(not(any(unix, windows)))]
         let child = None;
         let actor = self.actor.lock().ok().and_then(|mut g| g.take());
-        (child, actor)
+        (child, actor, shutdown_fd)
     }
 
     /// 非阻塞立即开始安全销毁与后台进程回收（UI / UiIo 线程绝不 wait/sleep）。
     pub fn shutdown_async(&self) {
-        let (child, actor) = self.begin_shutdown();
+        let (child, actor, shutdown_fd) = self.begin_shutdown();
         #[cfg(any(unix, windows))]
-        if child.is_some() || actor.is_some() {
-            if let Some(handle) = spawn_reaper(child, actor) {
+        if child.is_some() || actor.is_some() || shutdown_fd.is_some() {
+            if let Some(handle) = spawn_reaper_with_shutdown(child, actor, shutdown_fd) {
                 if let Ok(mut slot) = self.reaper.lock() {
                     *slot = Some(handle);
                 }
             }
         }
         #[cfg(not(any(unix, windows)))]
-        let _ = (child, actor);
+        let _ = (child, actor, shutdown_fd);
     }
 
     /// 退出整个应用前调用：立即销毁通信通道并等待子进程树/回收器完全结束，防止孤儿进程残留。
     pub fn shutdown_and_wait(&self) {
-        let (child, actor) = self.begin_shutdown();
+        let (child, actor, shutdown_fd) = self.begin_shutdown();
         #[cfg(any(unix, windows))]
-        if child.is_some() || actor.is_some() {
-            reap_child_and_tree(child, actor);
+        if child.is_some() || actor.is_some() || shutdown_fd.is_some() {
+            reap_child_and_tree_with_shutdown(child, actor, shutdown_fd);
         }
         #[cfg(not(any(unix, windows)))]
-        let _ = (child, actor);
+        let _ = (child, actor, shutdown_fd);
         if let Some(reaper) = self.reaper.lock().ok().and_then(|mut g| g.take()) {
             let _ = reaper.join();
         }
@@ -2158,7 +2222,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
         .map(|s| decode_display_opts(&s))
         .unwrap_or_default();
     let dev_core_dir = dev_core_dir();
-    let (core, boot, supports_save, supports_sram) = match (|| -> io::Result<(
+    let (mut core, boot, supports_save, supports_sram) = match (|| -> io::Result<(
         std::mem::ManuallyDrop<crate::libretro::LibretroCore>,
         Option<Vec<u8>>,
         bool,
@@ -2231,6 +2295,8 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
     send(&mut s, &init_opts)?;
     let _ = s.flush();
 
+    let mut last_fps_milli = fps_milli;
+    let mut last_rate_u32 = rate as u32;
     loop {
         let mut op = [0];
         if s.read(&mut op)? == 0 {
@@ -2238,6 +2304,11 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
         }
         match op[0] {
             QUIT => {
+                // 对依赖宿主退卡回调落盘缓冲存档的核心（如 Cemu mlc01 / Vita3K ux0），在退出前刷盘卸载；
+                // `core` 仍保持 `ManuallyDrop` 以绕过可能导致进程崩溃的 C++ 静态析构。
+                if matches!(profile.id, "wiiu" | "psv") {
+                    unsafe { core.unload_rom(); }
+                }
                 drop(s);
                 return Ok(());
             }
@@ -2373,6 +2444,22 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 } else {
                     u8::MAX
                 };
+                let live_av = core.av_info();
+                let cur_fps_milli = live_av
+                    .map(|a| a.fps)
+                    .filter(|f| *f > 1.0 && *f < 1000.0)
+                    .map(|f| (f * 1000.0).round() as u32)
+                    .unwrap_or(last_fps_milli);
+                let cur_rate_u32 = live_av
+                    .map(|a| a.sample_rate)
+                    .filter(|r| *r >= 4000.0)
+                    .map(|r| r.round() as u32)
+                    .unwrap_or(last_rate_u32);
+                let av_changed = cur_fps_milli != last_fps_milli || cur_rate_u32 != last_rate_u32;
+                if av_changed {
+                    last_fps_milli = cur_fps_milli;
+                    last_rate_u32 = cur_rate_u32;
+                }
                 let lost = crate::libretro::core_lost();
                 let shutdown = crate::libretro::core_shutdown_requested();
                 let core_msg = crate::libretro::take_core_message()
@@ -2380,7 +2467,8 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     .map(|m| m.text);
                 let status_flags = (u8::from(lost) * FRAME_STATUS_CORE_LOST)
                     | (u8::from(shutdown) * FRAME_STATUS_SHUTDOWN)
-                    | (u8::from(core_msg.is_some()) * FRAME_STATUS_MESSAGE);
+                    | (u8::from(core_msg.is_some()) * FRAME_STATUS_MESSAGE)
+                    | (u8::from(av_changed) * FRAME_STATUS_AV_UPDATE);
                 let backend = current_hw_backend();
                 let cpu_us = process_cpu_us();
                 let (rumble_strong, rumble_weak) = crate::libretro::rumble_state();
@@ -2414,6 +2502,10 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 send(&mut s, &bytes)?;
                 if let Some(msg_text) = core_msg {
                     send(&mut s, msg_text.as_bytes())?;
+                }
+                if av_changed {
+                    s.write_all(&cur_fps_milli.to_le_bytes())?;
+                    s.write_all(&cur_rate_u32.to_le_bytes())?;
                 }
             }
             _ => return Err(invalid()),
@@ -2824,6 +2916,7 @@ mod tests {
                     height: 1,
                     rgba: vec![seq as u8; 4],
                     io_surface_id: 0,
+                    io_surface_lease: None,
                     aspect: 1.0,
                     audio: Vec::new(),
                     sample_rate: 44100.0,
@@ -3016,5 +3109,49 @@ mod tests {
         assert_eq!(reply.io_surface, Some((0xDEAD_BEEF, 1280, 720)));
         assert_eq!(reply.hw_backend, HW_BACKEND_METAL);
         assert_eq!(reply.audio, vec![12, -34, 56, -78]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn frame_rpc_decodes_av_update_dynamic_fps_and_sample_rate() {
+        let (mut parent_sock, mut child_sock) =
+            std::os::unix::net::UnixStream::pair().expect("unix stream pair");
+        let server = thread::spawn(move || {
+            let mut req = [0u8; 7 + PORTS_WIRE_LEN];
+            child_sock.read_exact(&mut req).expect("read request");
+            assert_eq!(req[0], FRAME);
+            let mut hdr = Vec::with_capacity(28);
+            hdr.push(u8::MAX); // shm_slot
+            hdr.push(FRAME_STATUS_AV_UPDATE);
+            hdr.push(0); // hw_backend
+            hdr.push(0); // has_disc
+            hdr.extend_from_slice(&0u32.to_le_bytes()); // w
+            hdr.extend_from_slice(&0u32.to_le_bytes()); // h
+            hdr.extend_from_slice(&0.0f32.to_bits().to_le_bytes());
+            hdr.extend_from_slice(&0u64.to_le_bytes());
+            hdr.extend_from_slice(&0u16.to_le_bytes());
+            hdr.extend_from_slice(&0u16.to_le_bytes());
+            child_sock.write_all(&hdr).expect("write hdr");
+            send(&mut child_sock, &[]).expect("write empty audio");
+            child_sock
+                .write_all(&59_940u32.to_le_bytes())
+                .expect("write fps");
+            child_sock
+                .write_all(&44_100u32.to_le_bytes())
+                .expect("write rate");
+        });
+
+        let ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        let reply = send_frame_rpc(
+            &mut parent_sock,
+            None,
+            &ports,
+            None,
+            Duration::from_secs(2),
+        )
+        .expect("rpc reply");
+        server.join().unwrap();
+
+        assert_eq!(reply.av_update, Some((Some(59.94), Some(44_100.0))));
     }
 }

@@ -11,11 +11,15 @@ unsafe extern "C" {
     fn retrobox_macos_minimize_key_window();
     fn rb_gl_iosurface_init() -> bool;
     fn rb_gl_iosurface_tex_id(slot: u32) -> u32;
+    fn rb_gl_iosurface_context_ready() -> bool;
     fn rb_gl_iosurface_blit(io_surface_ptr: usize, width: u32, height: u32, slot: u32) -> bool;
     fn rb_gl_iosurface_teardown();
 }
 
 static GL_ZERO_COPY_READY: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+const GL_IOSURFACE_SLOT_COUNT: usize = 16;
 
 #[cfg(target_os = "macos")]
 #[derive(Clone)]
@@ -28,7 +32,8 @@ struct PendingGlBlit {
 }
 
 #[cfg(target_os = "macos")]
-static PENDING_GL_BLIT: Mutex<Option<PendingGlBlit>> = Mutex::new(None);
+static PENDING_GL_BLITS: Mutex<[Option<PendingGlBlit>; GL_IOSURFACE_SLOT_COUNT]> =
+    Mutex::new([const { None }; GL_IOSURFACE_SLOT_COUNT]);
 
 /// 当前渲染会话是否已就绪 macOS Metal IOSurface → Slint OpenGL 零拷贝直通。
 pub(crate) fn zero_copy_gl_ready() -> bool {
@@ -49,8 +54,10 @@ pub(crate) fn on_gl_rendering_teardown() {
     #[cfg(target_os = "macos")]
     {
         GL_ZERO_COPY_READY.store(false, Ordering::Release);
-        if let Ok(mut g) = PENDING_GL_BLIT.lock() {
-            *g = None;
+        if let Ok(mut g) = PENDING_GL_BLITS.lock() {
+            for slot in g.iter_mut() {
+                *slot = None;
+            }
         }
         unsafe { rb_gl_iosurface_teardown() };
     }
@@ -66,13 +73,19 @@ pub(crate) fn prepare_iosurface_image(
 ) -> Option<slint::Image> {
     #[cfg(target_os = "macos")]
     {
-        if !zero_copy_gl_ready() || io_surface_ptr == 0 || width == 0 || height == 0 {
+        let idx = slot as usize;
+        if !zero_copy_gl_ready()
+            || io_surface_ptr == 0
+            || width == 0
+            || height == 0
+            || idx >= GL_IOSURFACE_SLOT_COUNT
+        {
             return None;
         }
         let tex_raw = unsafe { rb_gl_iosurface_tex_id(slot) };
         let tex_id = std::num::NonZeroU32::new(tex_raw)?;
-        if let Ok(mut g) = PENDING_GL_BLIT.lock() {
-            *g = Some(PendingGlBlit {
+        if let Ok(mut g) = PENDING_GL_BLITS.lock() {
+            g[idx] = Some(PendingGlBlit {
                 io_surface_ptr,
                 width,
                 height,
@@ -101,12 +114,15 @@ pub(crate) fn prepare_iosurface_image(
 pub(crate) fn flush_pending_iosurface_blit() {
     #[cfg(target_os = "macos")]
     {
-        let pending = PENDING_GL_BLIT.lock().ok().and_then(|mut g| g.take());
-        if let Some(job) = pending {
+        let pending = match PENDING_GL_BLITS.lock() {
+            Ok(mut g) => std::mem::replace(&mut *g, [const { None }; GL_IOSURFACE_SLOT_COUNT]),
+            Err(_) => return,
+        };
+        for job in pending.into_iter().flatten() {
             let ok = unsafe {
                 rb_gl_iosurface_blit(job.io_surface_ptr, job.width, job.height, job.slot)
             };
-            if !ok {
+            if !ok && !unsafe { rb_gl_iosurface_context_ready() } {
                 GL_ZERO_COPY_READY.store(false, Ordering::Release);
             }
         }
