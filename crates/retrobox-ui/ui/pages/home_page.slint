@@ -34,7 +34,7 @@ export component HomePage inherits Rectangle {
     callback open-platform(string);
 
     property <bool> compact-h: self.height < 430px;
-    property <length> track: Math.max(120px, compact-h ? self.height * 0.34 : self.height * 0.37);
+    property <length> track: compact-h ? Math.max(106px, Math.min(126px, self.height * 0.31)) : Math.max(120px, self.height * 0.37);
     property <length> normal: Math.min(win-width * 0.224, track * 1.44);
     property <length> large: Math.min(win-width * 0.30, track * 1.9);
     property <length> pitch: normal + 20px;
@@ -51,23 +51,23 @@ export component HomePage inherits Rectangle {
     }
 
     if recent-games.length > 0 : Rectangle {
-        Icon { x: gutter; y: compact-h ? 8px : 12px; width: 22px; height: 22px; name: "pad"; }
+        Icon { x: gutter; y: compact-h ? 4px : 12px; width: 22px; height: 22px; name: "pad"; }
         Text {
-            x: gutter + 30px; y: compact-h ? 7px : 11px;
+            x: gutter + 30px; y: compact-h ? 3px : 11px;
             text: recent-games[0].last-played-at > 0
                 ? UiText.tx(is-english, "Recently played", "最近游玩")
                 : UiText.tx(is-english, "Your games", "我的游戏");
-            color: Theme.text-primary; font-size: Theme.font-headline; font-weight: 750;
+            color: Theme.text-primary; font-size: compact-h ? 16px : Theme.font-headline; font-weight: 750;
         }
         Flickable {
-            x: 0; y: compact-h ? 34px : parent.height * 0.072; width: parent.width; height: root.track + 12px;
+            x: 0; y: compact-h ? 28px : parent.height * 0.072; width: parent.width; height: root.track + (compact-h ? 8px : 12px);
             content-width: Math.max(self.width, gutter * 2 + (recent-games.length - 1) * root.pitch + root.large);
             content-x: -Math.min(self.content-width - self.width, selected-recent * root.pitch);
             for game[i] in root.recent-games : GameCard {
                 x: gutter + i * root.pitch + (i > selected-recent ? root.large - root.normal : 0px);
                 y: (parent.height - self.height) / 2;
                 width: self.expanded ? root.large : root.normal;
-                height: root.track - (self.expanded ? 14px : 28px);
+                height: root.track - (self.expanded ? (compact-h ? 10px : 14px) : (compact-h ? 22px : 28px));
                 animate x, width, height { duration: Theme.anim-fast; easing: ease-out; }
                 title: game.title; platform: game.platform; art-color: game.art-color;
                 cover: game.cover; favorite: game.favorite; bios-missing: game.bios-missing; core-missing: game.core-missing; is-english: root.is-english;
@@ -82,12 +82,12 @@ export component HomePage inherits Rectangle {
             }
         }
         Text {
-            x: gutter; y: compact-h ? 170px : parent.height * 0.465; width: parent.width - 2 * gutter; overflow: elide;
-            text: root.hero.title; color: Theme.text-primary; font-size: compact-h ? 22px : Math.min(36px, Math.max(22px, parent.height * 0.058)); font-weight: 800;
+            x: gutter; y: compact-h ? (38px + root.track) : parent.height * 0.465; width: parent.width - 2 * gutter; overflow: elide;
+            text: root.hero.title; color: Theme.text-primary; font-size: compact-h ? 20px : Math.min(36px, Math.max(22px, parent.height * 0.058)); font-weight: 800;
         }
         Text {
-            x: gutter; y: compact-h ? 198px : parent.height * 0.545; width: parent.width - 2 * gutter; overflow: elide;
-            color: Theme.status-info; font-size: compact-h ? 13.5px : 15px;
+            x: gutter; y: compact-h ? (64px + root.track) : parent.height * 0.545; width: parent.width - 2 * gutter; overflow: elide;
+            color: Theme.status-info; font-size: compact-h ? 13px : 15px;
             text: root.hero.platform
                 + (root.hero.last-played-at > 0 ? "  ·  " + UiText.tx(is-english, "Last played ", "上次游玩 ") + UiText.relative-time(is-english, now-unix, root.hero.last-played-at) : "")
                 + (root.hero.save-count > 0 ? "  ·  " + root.hero.save-count + UiText.tx(is-english, " saves", " 个即时存档") : "")
@@ -95,12 +95,12 @@ export component HomePage inherits Rectangle {
                 + (root.hero.bios-missing ? "  ·  " + UiText.tx(is-english, "BIOS required", "缺少必需 BIOS") : "");
         }
         if !(root.hero.core-missing || root.hero.bios-missing) : Text {
-            x: gutter; y: compact-h ? 218px : parent.height * 0.595; color: Theme.text-secondary; font-size: compact-h ? 12.5px : 14px;
+            x: gutter; y: compact-h ? (84px + root.track) : parent.height * 0.595; color: Theme.text-secondary; font-size: compact-h ? 12px : 14px;
             text: root.hero.has-auto ? UiText.tx(is-english, "Auto save available", "可从自动存档继续")
                 : root.hero.last-played-at == 0 ? UiText.tx(is-english, "Not played yet", "尚未游玩") : "";
         }
         if root.hero.core-missing || root.hero.bios-missing : Rectangle {
-            x: gutter; y: compact-h ? 217px : parent.height * 0.592; width: Math.min(parent.width - 2 * gutter, hero-warn-txt.preferred-width + 22px); height: 24px;
+            x: gutter; y: compact-h ? (83px + root.track) : parent.height * 0.592; width: Math.min(parent.width - 2 * gutter, hero-warn-txt.preferred-width + 22px); height: compact-h ? 22px : 24px;
             border-radius: 7px;
             background: hero-warn-ta.has-hover
                 ? (root.hero.core-missing ? #991B1B : #92400E)
@@ -110,7 +110,7 @@ export component HomePage inherits Rectangle {
             hero-warn-txt := Text {
                 x: 8px; width: parent.width - 16px; height: parent.height; overflow: elide;
                 color: root.hero.core-missing ? #FECACA : #FDE68A;
-                font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center;
+                font-size: compact-h ? 11px : 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center;
                 text: root.hero.core-missing && root.hero.bios-missing
                     ? UiText.tx(is-english, "Core & BIOS missing · Open Settings →", "缺少核心与必需 BIOS · 点击前往设置 →")
                     : (root.hero.core-missing
@@ -123,12 +123,12 @@ export component HomePage inherits Rectangle {
             }
         }
         HorizontalLayout {
-            x: gutter; y: compact-h ? 245px : parent.height * 0.655; width: Math.min(420px, parent.width - 2 * gutter); height: compact-h ? 40px : 46px; spacing: 14px; alignment: start;
+            x: gutter; y: compact-h ? (110px + root.track) : parent.height * 0.655; width: Math.min(420px, parent.width - 2 * gutter); height: compact-h ? 36px : 46px; spacing: 14px; alignment: start;
             for action[i] in [
                 root.hero.has-auto ? UiText.tx(is-english, "Continue", "继续游戏") : UiText.tx(is-english, "Play", "开始游戏"),
                 UiText.tx(is-english, "Details & saves", "详情与存档")
             ] : Rectangle {
-                width: i == 0 ? (compact-h ? 140px : 156px) : (compact-h ? 168px : 188px); height: compact-h ? 40px : 46px; border-radius: compact-h ? 20px : 23px;
+                width: i == 0 ? (compact-h ? 136px : 156px) : (compact-h ? 164px : 188px); height: compact-h ? 36px : 46px; border-radius: compact-h ? 18px : 23px;
                 background: i == 0
                     ? (act-ta.has-hover ? Theme.accent-hover : Theme.accent)
                     : (act-ta.has-hover ? #9BB6D345 : #9BB6D32B);
@@ -137,7 +137,7 @@ export component HomePage inherits Rectangle {
                 drop-shadow-blur: i == 0 ? 20px : 0px; drop-shadow-color: #FF405B61;
                 animate background { duration: Theme.anim-fast; }
                 KeyCap { x: 14px; y: (parent.height - self.height) / 2; label: UiText.prompt-cap(key-prompt-style, pad-input, i == 0 ? "confirm" : "secondary"); background: i == 0 ? white : #AABCD0; }
-                Text { x: 44px; width: parent.width - 54px; overflow: elide; text: action; color: white; font-size: compact-h ? 14.5px : 16px; font-weight: 700; vertical-alignment: center; }
+                Text { x: 44px; width: parent.width - 54px; overflow: elide; text: action; color: white; font-size: compact-h ? 14px : 16px; font-weight: 700; vertical-alignment: center; }
                 act-ta := TouchArea { mouse-cursor: pointer; clicked => { if i == 0 { launch-game(root.hero.game-id); } else { open-detail(root.hero); } } }
             }
         }
@@ -178,11 +178,11 @@ export component HomePage inherits Rectangle {
     }
 
     if platform-cards.length > 0 : Text {
-        x: gutter; y: compact-h ? parent.height - 88px : parent.height * 0.785;
-        text: UiText.tx(is-english, "By platform", "按平台进入"); color: Theme.text-primary; font-size: compact-h ? 16px : 18px; font-weight: 750;
+        x: gutter; y: compact-h ? parent.height - 86px : parent.height * 0.785;
+        text: UiText.tx(is-english, "By platform", "按平台进入"); color: Theme.text-primary; font-size: compact-h ? 15px : 18px; font-weight: 750;
     }
     if platform-cards.length > 0 : systems := Flickable {
-        x: 0; y: compact-h ? parent.height - 64px : parent.height * 0.84; width: parent.width; height: compact-h ? 60px : Math.max(66px, parent.height * 0.155);
+        x: 0; y: compact-h ? parent.height - 62px : parent.height * 0.84; width: parent.width; height: compact-h ? 58px : Math.max(66px, parent.height * 0.155);
         content-width: root.sys-content-w;
         content-x <=> root.platform-scroll-x;
         for card[i] in root.platform-cards : Rectangle {
@@ -219,14 +219,14 @@ export component HomePage inherits Rectangle {
             plat-ta := TouchArea { clicked => { open-platform(card.id); } mouse-cursor: pointer; }
         }
     }
-    if platform-cards.length > 4 && root.platform-scroll-x < -2px : Rectangle {
-        x: 6px; y: (compact-h ? parent.height - 64px : parent.height * 0.84) + 12px; width: 32px; height: 36px; border-radius: 18px;
+    if root.sys-content-w > root.width + 2px && root.platform-scroll-x < -2px : Rectangle {
+        x: 6px; y: (compact-h ? parent.height - 62px : parent.height * 0.84) + 11px; width: 32px; height: 36px; border-radius: 18px;
         background: #0A1120CC; border-width: 1px; border-color: Theme.border-subtle;
         Icon { x: 6px; y: 8px; width: 20px; height: 20px; name: "chevron-left"; }
         TouchArea { mouse-cursor: pointer; clicked => { root.platform-scroll-x = Math.min(0px, root.platform-scroll-x + root.sys-step * 2); } }
     }
-    if platform-cards.length > 4 && root.platform-scroll-x > root.width - root.sys-content-w + 2px : Rectangle {
-        x: parent.width - 38px; y: (compact-h ? parent.height - 64px : parent.height * 0.84) + 12px; width: 32px; height: 36px; border-radius: 18px;
+    if root.sys-content-w > root.width + 2px && root.platform-scroll-x > root.width - root.sys-content-w + 2px : Rectangle {
+        x: parent.width - 38px; y: (compact-h ? parent.height - 62px : parent.height * 0.84) + 11px; width: 32px; height: 36px; border-radius: 18px;
         background: #0A1120CC; border-width: 1px; border-color: Theme.border-subtle;
         Icon { x: 6px; y: 8px; width: 20px; height: 20px; name: "chevron-right"; }
         TouchArea { mouse-cursor: pointer; clicked => {

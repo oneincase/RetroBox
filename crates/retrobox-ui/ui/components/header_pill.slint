@@ -15,7 +15,7 @@ export component HeaderPill inherits Rectangle {
     border-color: focused ? white : (warn ? warn-color : transparent);
     drop-shadow-blur: active ? 14px : 0px; drop-shadow-color: active ? #FFFFFF35 : transparent;
     animate background { duration: Theme.anim-fast; }
-    Text { width: root.width - 8px; x: 4px; text: root.label; color: root.active ? (root.filter ? white : #0A1223) : Theme.text-secondary; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+    Text { width: root.width - 8px; x: 4px; text: root.label; color: root.active ? (root.filter ? white : #0A1223) : Theme.text-secondary; font-size: root.width < 76px ? 14px : 15.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
     if root.warn : Rectangle {
         x: root.width - 12px; y: 6px; width: 6px; height: 6px; border-radius: 3px;
         background: root.warn-color;

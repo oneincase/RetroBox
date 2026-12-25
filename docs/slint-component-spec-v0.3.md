@@ -30,7 +30,7 @@
 | `pages/home_page.slint` | `HomePage` | 最近游玩轮播、主操作区、平台分布横向卡片（含桌面 3/4 列适配与空库引导） |
 | `pages/library_page.slint` | `LibraryPage` | 平台筛选条（含缺核心/BIOS 告警点与单平台告警条）+ 3 态排序 + 搜索栏分层共存 + 14 行虚拟网格与角标 |
 | `pages/playing_page.slint` | `PlayingPage` | 全屏核心画面、NDS / 3DS / PSV / WIIU / Flash / J2ME 全画幅鼠标点击/悬停/触控热区、`VirtualPad` 虚拟触控手柄、4 角可选 `PerfHud`、顶部隐藏拖拽与控制带（macOS 左避让三大键；Win/Linux 右上角紧凑三键 + `caption-hovered` 并在最大化/暂停/点击后清零防遮挡） |
-| `components/perf_hud.slint` | `PerfHud` | 半透明多色性能监控浮层：实际/插帧双帧率、32 柱实时帧率趋势图、内渲染/超分分辨率、后端/倍速与 CPU 徽章 |
+| `components/perf_hud.slint` | `PerfHud` | 半透明多色性能监控浮层：桌面大窗完整双帧率/32 柱趋势图/分辨率/CPU 卡片 + 小窗/触控态单行紧凑胶囊模式（`compact`） |
 | `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库）与暂停页（音量/静音、倍速、截图、当前画面设为封面 `capture-frame-as-cover`、核心选项入口、多碟切换） |
 | `components/confirm_dialog.slint` | `ConfirmDialog` | 统一高危操作二次确认弹窗（默认聚焦 Cancel，支持键盘/手柄 `← →` 与 `Esc/Enter`，覆盖删槽位/移出库/移除目录/恢复备份/轮换密钥/解绑/重置画质/重置键位/重置核心选项 9 项动作） |
 | `pages/exit_confirm_overlay.slint` | `ExitConfirmOverlay` | 统一应用退出确认弹窗（空闲、扫描/同步进行中、游戏内保存退出、跳过存档退出及存档失败重试） |
@@ -41,14 +41,17 @@
 | `components/mac_traffic_lights.slint` | `MacTrafficLights` | macOS 左上角三大键（关闭/最小化/独占全屏），仅左上角悬浮时显现 |
 | `components/window_chrome.slint` | `WindowDragArea` / `WindowCaptionButtons` | 跨页面共享无边框窗口拖拽热区与 Win/Linux 紧凑窗口控制三键（消除 `AppWindow` / `PlayingPage` 重复实现） |
 | `components/settings_row.slint` | `SettingsRow` | 统一自适应设置条目行组件（合入原 `InlineSettingsRow`，小窗 `<460px` 自动收紧徽章与按钮宽度，并支持双侧 `‹ / ›` 步进器模式 `stepper`） |
-| `components/virtual_pad.slint` | `VirtualPad` | 虚拟触控手柄，支持现代平台 `L2/R2/L3/R3` 与 PS Vita「背部触控 (L2)」锁存按钮（与四角 `PerfHud` 智能错位） |
+| `components/virtual_pad.slint` | `VirtualPad` | 虚拟触控手柄，覆盖 `PSV`/`WIIU`/`PS1`/`PS2`/`PSP`/`GC`/`3DS`/`N64`/`DC`/`SATURN`/`PC-FX` 扩展触发键 `L2/R2/L3/R3` 与 PS Vita「背部触控 (L2)」锁存按钮 |
 | `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（5 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可） |
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |
 | `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率预览（`panel-w` 自适应右栏并显示 PSP/PSV/Wii U 重启生效提示） |
 
-## 4. `760×480` 响应式收口、P0/P1 交互契约加固与 PSV / Wii U 增强（v0.3 Batch 3A / 4A / 4B）
+## 4. `760×480` 响应式收口、P0/P1 交互契约加固与 PSV / Wii U 增强（v0.3 Batch 3A / 4A / 4B / 4C）
 
-- **`760×480` 最小窗口全页适配**：顶栏折叠 `RETROBOX` 副文字并紧凑化分类胶囊与同步状态药丸（`<860px` 隐藏时钟为三端标题按钮留足宽度）；首页轮播、`LibraryPage` 单平台告警条避让与空态、`DetailPauseOverlay` 动作列表滚动区、`SettingsPage` 侧栏宽度/第 3 类滚动/第 4 类紧凑选项卡与第 7 类 / `AboutOverlay` 动态内容高度均已收敛防裁切。
+- **`760×480` 与三端无边框顶栏防撞（Batch 3A / 4C）**：
+  - 顶栏按 `header-eff-width` 计入 Windows/Linux `WindowCaptionButtons`（`110px`）占位，居中页签胶囊自动在左右边界间光学避让且按英文宽度扩宽防 `"Favorites"` 省略，同步胶囊改为按文字自适应宽度防英文截断；底部提示栏消除设置页空占位双倍间距并新增 `<920px` 紧凑排版；
+  - `HomePage` 修正 `760×480` 紧凑纵坐标使「开始游戏 / 详情」按钮与「按平台进入」标题留出清晰间距，平台横向滚动箭头改按 `sys-content-w > width + 2px` 显隐；`ControllerMapper` 自适应收窄 16 键芯片带防窄窗溢出并优化「透明度」读数避让；
+  - `PerfHud` 新增单行紧凑胶囊模式（`<900px` 或 `<560px` 启用），与 `VirtualPad` 同时开启时自动居中顶栏下方实现零重叠；`PlayingPage` 暂停时隐藏顶栏防半透穿帮、全屏触控游戏空闲拖拽热区收窄至 `12px`、`DetailPauseOverlay` 空平台名不再输出孤立 `"/"`、`VirtualPad` 扩展触发键补齐 `N64`/`DC`/`SATURN`/`PC-FX`，并同步修复退出取消恢复与虚拟 `L2` 释放时的 PSV 背触（bit 12）锁存状态。
 - **弹性按钮与表单焦点契约（Batch 4A）**：[`PillButton`](../crates/retrobox-ui/ui/components/pill_button.slint) 改为 `min-width: 0px; preferred-width: 120px;` 以完整支持 `HorizontalLayout` 的 `horizontal-stretch: 1`；设置页全部 `TextInput` 支持 `Esc` 恢复 `focus-home()` 与回车提交；分类 3 折叠态准确区分「轮换密钥 / 解除配对」与手动配对输入框并支持 `← →` 导航。
 - **画质预览、冲突决策与浮层 Z 序契约（Batch 4A）**：详情页「画面」直接定位至该单游戏作用域，打开 `GfxOverlay` 时实时预览当前编辑的 `self.scope`（全局/平台/单游戏），`GfxOverlay` 与 `CoreOptionsOverlay` 采用独立 `‹` / `›` 步进热区；冲突弹窗取消经 `dismiss-conflict()` 清理待启动上下文，「全部同步」冲突走 `conflict-summary` 状态不弹无效单槽弹窗；全局 `nav()` 分发严格对齐视觉 Z 序（`ExitConfirm` → `ConfirmDialog` → `About` → `SyncOverlays` → `CoreOptions` → `Gfx` → `Detail/Pause`）；`Toast` 在详情/暂停页保持可见并自适应宽度，与可操作 `load-error` 横幅（需配置时常驻、普通错误 10s）独立计时。
 - **焦点滚随、手柄可达性与统一二次确认（Batch 4B）**：

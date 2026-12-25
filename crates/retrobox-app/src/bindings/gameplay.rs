@@ -198,8 +198,18 @@ pub(super) fn bind_gameplay_actions(
     });
     ui.on_virtual_input({
         let runtime = Rc::clone(runtime);
+        let weak = ui.as_weak();
         move |bit, down| {
             if let Ok(bit) = u8::try_from(bit) {
+                if bit == 12
+                    && !down
+                    && weak
+                        .upgrade()
+                        .is_some_and(|ui| ui.get_psv_rear_touch())
+                {
+                    // PSV 背部触控锁存开启时，释放虚拟 L2 键不得悄悄解除 bit 12 锁存状态。
+                    return;
+                }
                 runtime.borrow_mut().input.set_virtual_button(bit, down);
             }
         }

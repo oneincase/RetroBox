@@ -81,16 +81,20 @@ export component PlayingPage inherits Rectangle {
     changed active-strip-hover => { root.strip-hovered = self.active-strip-hover; }
 
     property <bool> strip-visible: root.active-strip-hover
-        || (!root.pause-open && root.external-strip-hover)
-        || pause-open;
+        || (!root.pause-open && root.external-strip-hover);
     property <bool> pad-extra-triggers: root.current-game-platform == "PSV"
         || root.current-game-platform == "WIIU"
         || root.current-game-platform == "PS1"
         || root.current-game-platform == "PS2"
         || root.current-game-platform == "PSP"
         || root.current-game-platform == "GC"
-        || root.current-game-platform == "3DS";
+        || root.current-game-platform == "3DS"
+        || root.current-game-platform == "N64"
+        || root.current-game-platform == "DC"
+        || root.current-game-platform == "SATURN"
+        || root.current-game-platform == "PC-FX";
     property <bool> pad-rear-touch: root.current-game-platform == "PSV";
+    property <bool> touch-gameplay: root.current-game-touch || UiText.supports-touch(root.current-game-platform);
 
     background: #000000;
     Rectangle {
@@ -165,14 +169,20 @@ export component PlayingPage inherits Rectangle {
 
     if root.perf-enabled && (root.perf-fps-value != "" || root.perf-text != "") : PerfHud {
         property <bool> pad-active: root.touch-controls && !root.pause-open;
+        property <bool> use-compact: parent.width < 900px || parent.height < 560px;
         property <bool> hud-left: root.perf-position == "top-left" || root.perf-position == "bottom-left";
         property <bool> hud-bottom: root.perf-position == "bottom-left" || root.perf-position == "bottom-right";
-        x: self.hud-left ? 16px : parent.width - self.width - 16px;
-        y: self.hud-bottom
-            ? (self.pad-active ? parent.height - self.height - 208px : parent.height - self.height - 16px)
-            : (self.pad-active
-                ? (self.hud-left && root.pad-rear-touch ? 148px : 106px)
-                : (root.strip-visible ? 54px : 14px));
+        compact: self.use-compact;
+        x: self.pad-active && self.use-compact
+            ? (parent.width - self.width) / 2
+            : (self.hud-left ? 16px : parent.width - self.width - 16px);
+        y: self.pad-active && self.use-compact
+            ? (root.strip-visible ? 50px : 12px)
+            : self.hud-bottom
+                ? (self.pad-active ? parent.height - self.height - 208px : parent.height - self.height - 16px)
+                : (self.pad-active
+                    ? (self.hud-left && root.pad-rear-touch ? 148px : 106px)
+                    : (root.strip-visible ? 54px : 14px));
         is-english: root.is-english;
         reduce-motion: root.reduce-motion;
         fg-active: root.perf-fg-active;
@@ -195,9 +205,9 @@ export component PlayingPage inherits Rectangle {
         animate y { duration: Theme.anim-fast; }
     }
 
-    // 无顶部菜单栏：空闲态仅留 24px 隐形拖拽条减少遮挡，悬停滑出完整 44px 顶部控制带
+    // 无顶部菜单栏：全屏触控游戏空闲热区收窄至 12px 避免遮挡顶边操作，悬停滑出完整 44px 顶部控制带
     Rectangle {
-        x: 0; y: 0; width: parent.width; height: root.strip-visible ? 44px : 24px;
+        x: 0; y: 0; width: parent.width; height: root.strip-visible ? 44px : (root.full-screen && root.touch-gameplay ? 12px : 24px);
         background: root.strip-visible ? #08101ED9 : transparent;
         animate background { duration: Theme.anim-fast; }
         top-zone := WindowDragArea {

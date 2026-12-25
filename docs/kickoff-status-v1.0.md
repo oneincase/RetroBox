@@ -1,5 +1,25 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 UI 缺陷整改第三批（Batch 4C）：响应式防撞布局与游玩态 HUD / 触控 / PSV 背触同步（2026-12-25）
+
+### 完成清单
+- **三端顶栏、同步胶囊与底栏响应式防撞（[`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`header_pill.slint`](../crates/retrobox-ui/ui/components/header_pill.slint)）**：
+  - 引入 `header-eff-width` 计入 Windows/Linux `WindowCaptionButtons` 占位宽度，顶栏居中导航胶囊在 `760px` 窄窗自动按左右边界避让，按英文宽度扩展 `HeaderPill` 避免 `"Favorites"` 省略；同步状态胶囊改为 `preferred-width + 44px` 自适应宽度消除英文 `"Not synced"` / `"Sync failed"` 截断；
+  - 底部提示栏消除设置页非分类 3 时的空 `HorizontalLayout` 双倍间距，并为 `<920px` 启用紧凑提示排版防止英文溢出。
+- **首页 `760×480` 紧凑布局与 `ControllerMapper` 窄窗收口（[`home_page.slint`](../crates/retrobox-ui/ui/pages/home_page.slint) / [`controller_mapper.slint`](../crates/retrobox-ui/ui/components/controller_mapper.slint)）**：
+  - 重算 `HomePage` `compact-h` 纵坐标使动作按钮与「按平台进入」标题彻底分离不重叠；平台横向滚动箭头由 `platform-cards.length > 4` 改为 `sys-content-w > width + 2px`，确保窄窗 3 列遇 4 平台时正常显现；
+  - `ControllerMapper` 在 `<480px` 窄舞台自动收紧 16 键芯片带宽度与间距防左右裁切，并在窄卡下隐藏过短进度条避免 `"Opacity 100%"` 省略。
+- **游玩态 `PerfHud` 紧凑模式、`VirtualPad` 平台补齐与 PSV 背触状态同步（[`perf_hud.slint`](../crates/retrobox-ui/ui/components/perf_hud.slint) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) / [`bindings/window.rs`](../crates/retrobox-app/src/bindings/window.rs) / [`bindings/gameplay.rs`](../crates/retrobox-app/src/bindings/gameplay.rs)）**：
+  - 为 `PerfHud` 新增单行紧凑胶囊模式（`<900px` 或 `<560px` 启用），与 `VirtualPad` 同时开启时自动置于顶部居中避让肩键与摇杆；
+  - `PlayingPage` 暂停时不再展示顶部控制带避免透过遮罩半透穿帮，全屏触控游戏空闲拖拽条收窄至 `12px`，`DetailPauseOverlay` 空平台名省略分隔符 `"/"`，`VirtualPad` 扩展触发键补齐 `N64`/`DC`/`SATURN`/`PC-FX`；
+  - 修复取消退出确认弹窗恢复游玩时未重申 PSV 背触 bit 12 与松开虚拟 `L2` 误清除锁存状态的问题。
+- **文档与测试同步**：同步更新 [`docs/ui-audit-and-optimization-v0.3.md`](./ui-audit-and-optimization-v0.3.md)、[`docs/slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md) 与 [`tests/ui/ui_tests.rs`](../crates/retrobox-app/tests/ui/ui_tests.rs)（新增 `batch4c_responsive_anti_collision_perf_hud_and_psv_sync_fixes` 及 5 张 `760×480` / `1280×720` 渲染验收）。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**289 passed, 0 failed, 44 ignored**（`retrobox-app` 72 passed / 39 ignored，`retrobox-domain` 22 passed，`retrobox-emulator` 79 passed / 1 ignored，`retrobox-library` 37 passed，`retrobox-platform` 8 passed，`retrobox-save` 8 passed，`retrobox-sync` 15 passed / 1 ignored，`retrobox-video` 48 passed / 3 ignored）。
+- `python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 UI 缺陷整改第二批（Batch 4B）：焦点滚随、手柄可达性与高危操作二次确认（2026-12-25）
 
 ### 完成清单

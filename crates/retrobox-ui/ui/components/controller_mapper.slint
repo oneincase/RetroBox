@@ -907,10 +907,11 @@ export component ControllerMapper inherits Rectangle {
                     }
                 }
 
-                // ── 视图 0 底部物理手柄目标按键选择带（无需接入实体手柄也可点选映射） ──
+                // ── 视图 0 底部物理手柄目标按键选择带（自适应 760px 窄窗防溢出） ──
                 if mapper-view == 0 : HorizontalLayout {
-                    x: 12px; y: parent.height - 34px; width: parent.width - 24px; height: 26px;
-                    spacing: 4px; alignment: center;
+                    property <bool> tight-bar: parent.width < 480px;
+                    x: 8px; y: parent.height - 34px; width: parent.width - 16px; height: 26px;
+                    spacing: self.tight-bar ? 2px : 4px; alignment: center;
                     for btn in [
                         { code: "south", act: "a" },
                         { code: "east", act: "b" },
@@ -929,7 +930,7 @@ export component ControllerMapper inherits Rectangle {
                         { code: "dpad_left", act: "left" },
                         { code: "dpad_right", act: "right" },
                     ] : Rectangle {
-                        width: Math.max(24px, Math.min(38px, (parent.width - 60px) / 16));
+                        width: Math.max(18px, Math.min(38px, (parent.width - (parent.tight-bar ? 32px : 62px)) / 16));
                         height: 26px; border-radius: 6px;
                         property <bool> active-pad-cap: capturing-action != "" && capturing-target == "pad";
                         property <bool> is-current: active-pad-cap && raw-pad-for(capturing-action).to-lowercase() == btn.code;
@@ -939,7 +940,7 @@ export component ControllerMapper inherits Rectangle {
                         Text {
                             text: format-pad-code(btn.code.to-uppercase());
                             color: active-pad-cap ? white : Theme.text-secondary;
-                            font-size: 10px; font-weight: 800;
+                            font-size: parent.width < 24px ? 8.5px : 10px; font-weight: 800;
                             horizontal-alignment: center; vertical-alignment: center;
                         }
                         btn-ta := TouchArea {
@@ -955,17 +956,18 @@ export component ControllerMapper inherits Rectangle {
 
                 // ── 视图 1：65% 机械键盘键帽视图 ──
                 if mapper-view == 1 : Rectangle {
-                    x: 12px; y: 38px;
-                    width: parent.width - 24px;
+                    x: 8px; y: 38px;
+                    width: parent.width - 16px;
                     height: parent.height - 46px;
 
-                    // 顶部动作快速选择胶囊带
+                    // 顶部动作快速选择胶囊带（自适应窄窗防溢出）
                     HorizontalLayout {
+                        property <bool> tight-bar: parent.width < 480px;
                         x: 0; y: 0; width: parent.width; height: 26px;
-                        spacing: 4px;
+                        spacing: self.tight-bar ? 2px : 4px;
                         alignment: center;
                         for act in ["up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "l2", "r2", "l3", "r3", "select", "start"] : Rectangle {
-                            width: Math.max(24px, Math.min(40px, (parent.width - 60px) / 16));
+                            width: Math.max(18px, Math.min(40px, (parent.width - (parent.tight-bar ? 32px : 62px)) / 16));
                             height: 26px;
                             border-radius: 6px;
                             background: capturing-action == act ? #FF455E44 : (ui-zone == 2 && ui-index == 3 + action-index(act) ? #FFFFFF22 : #121E33);
@@ -976,7 +978,7 @@ export component ControllerMapper inherits Rectangle {
                             Text {
                                 text: action-badge(act);
                                 color: capturing-action == act ? white : action-color(act);
-                                font-size: 10px; font-weight: 800;
+                                font-size: parent.width < 24px ? 8.5px : 10px; font-weight: 800;
                                 horizontal-alignment: center; vertical-alignment: center;
                             }
                             TouchArea {
@@ -1284,12 +1286,12 @@ export component ControllerMapper inherits Rectangle {
                         clicked => { root.focus-item(root.bottom-base + 3); root.toggle-touch-controls(); }
                     }
                     Text {
-                        x: 14px; y: 40px; width: parent.width - 156px;
+                        x: 14px; y: 40px; width: parent.width < 260px ? Math.max(60px, parent.width - 108px) : 84px;
                         text: UiText.tx(is-english, "Opacity ", "透明度 ") + touch-opacity + "%";
                         color: Theme.text-secondary; font-size: 11.5px; font-weight: 600; overflow: elide;
                     }
-                    Rectangle {
-                        x: 96px; y: 45px; width: Math.max(24px, parent.width - 196px); height: 6px; border-radius: 3px;
+                    if parent.width >= 260px : Rectangle {
+                        x: 102px; y: 45px; width: Math.max(24px, parent.width - 200px); height: 6px; border-radius: 3px;
                         background: #070C17;
                         Rectangle {
                             height: parent.height; border-radius: 3px;

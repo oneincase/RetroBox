@@ -256,6 +256,9 @@ pub(crate) fn bind_window_exit_controls(
             if paused_for_exit.replace(false) && !ui.get_pause_open() && runtime.borrow().has_game() {
                 let mut rt = runtime.borrow_mut();
                 rt.input.clear_desktop();
+                if rt.platform == "psv" && ui.get_psv_rear_touch() {
+                    rt.input.set_virtual_button(12, true);
+                }
                 rt.set_sim_paused(false);
             }
         }

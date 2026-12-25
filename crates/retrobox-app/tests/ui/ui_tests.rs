@@ -3963,3 +3963,121 @@ fn batch4b_focus_scroll_gamepad_reachability_and_confirm_dialog_fixes() {
     assert_eq!(ui.get_ui_index(), 2);
     assert!(ui.window().take_snapshot().is_ok());
 }
+
+#[test]
+fn batch4c_responsive_anti_collision_perf_hud_and_psv_sync_fixes() {
+    use retrobox_ui::{PerfSample, PlatformCard};
+    use slint::platform::PointerEventButton;
+
+    let ui = window();
+    let click_at = |x: f32, y: f32| {
+        let pos = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: pos });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        settle();
+    };
+
+    // 1) 760x480 non-macOS (Win/Linux WindowCaptionButtons) English HomePage with 4 platform cards & warning badge:
+    //    header tabs & right toolbar do not collide; HomePage Play button stays above "By platform" heading;
+    //    platform chevron appears when 4 cards overflow 3-column 760px width.
+    ui.window().set_size(slint::LogicalSize::new(760.0, 480.0));
+    ui.set_use_mac_traffic_lights(false);
+    ui.set_is_english(true);
+    ui.set_sync_status("error".into());
+    ui.set_clock_text("20:30".into());
+    ui.set_recent_games(ModelRc::new(VecModel::from(vec![LibraryGame {
+        game_id: "gba-1".into(),
+        title: "Metroid Fusion".into(),
+        platform: "GBA".into(),
+        bios_missing: true,
+        save_count: 2,
+        ..Default::default()
+    }])));
+    ui.set_platform_cards(ModelRc::new(VecModel::from(vec![
+        PlatformCard { id: "gba".into(), label: "GBA".into(), count: 12, ..Default::default() },
+        PlatformCard { id: "nds".into(), label: "NDS".into(), count: 8, ..Default::default() },
+        PlatformCard { id: "ps1".into(), label: "PS1".into(), count: 5, ..Default::default() },
+        PlatformCard { id: "n64".into(), label: "N64".into(), count: 4, ..Default::default() },
+    ])));
+    ui.set_current_page("home".into());
+    settle();
+    snapshot(&ui, "batch4c-home-760-win-en");
+
+    // 2) Settings Cat 5 at 760x480 (Pad + Keys views) renders cleanly without chip overflow
+    let bindings_rows: Vec<KeyBindingItem> = retrobox_emulator::keymap::ACTION_DEFAULTS
+        .iter()
+        .map(|(act, _, def)| KeyBindingItem {
+            action: (*act).into(),
+            label: (*act).into(),
+            key_name: def.to_ascii_uppercase().into(),
+        })
+        .collect();
+    ui.set_key_bindings(ModelRc::new(VecModel::from(bindings_rows.clone())));
+    ui.set_pad_bindings(ModelRc::new(VecModel::from(bindings_rows)));
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(5);
+    ui.set_controller_mapper_view(0);
+    settle();
+    snapshot(&ui, "batch4c-mapper-pad-760");
+    ui.set_controller_mapper_view(1);
+    settle();
+    snapshot(&ui, "batch4c-mapper-keys-760");
+
+    // 3) PlayingPage at 760x480 with N64 + VirtualPad + PerfHud:
+    //    N64 exposes L2 extra trigger (bit 12), PerfHud switches to compact top-center pill without overlapping VirtualPad.
+    let v_events = Rc::new(RefCell::new(Vec::<(i32, bool)>::new()));
+    ui.on_virtual_input({
+        let v = v_events.clone();
+        move |bit, down| v.borrow_mut().push((bit, down))
+    });
+    ui.set_current_page("playing".into());
+    ui.set_current_game_title("Super Mario 64".into());
+    ui.set_current_game_platform("N64".into());
+    ui.set_touch_controls(true);
+    ui.set_perf_enabled(true);
+    ui.set_perf_fps_value("60.0".into());
+    ui.set_perf_render_res("640×480".into());
+    ui.set_perf_cpu_text("CPU 18%".into());
+    ui.set_perf_history(ModelRc::new(VecModel::from(vec![PerfSample {
+        ratio: 0.8,
+        interp_ratio: 0.8,
+        tone: 1,
+    }])));
+    ui.set_pause_open(false);
+    settle();
+    snapshot(&ui, "batch4c-playing-n64-pad-perf-760");
+    // L2 button in VirtualPad is at x=102..160, y=56..98 -> click (130, 76) must emit bit 12 down & up
+    click_at(130.0, 76.0);
+    assert_eq!(
+        *v_events.borrow(),
+        vec![(12, true), (12, false)],
+        "N64 must expose L2 extra trigger on VirtualPad"
+    );
+
+    // 4) Pause overlay does NOT bleed top control bar behind scrim
+    ui.set_pause_open(true);
+    settle();
+    let snap = ui.window().take_snapshot().unwrap();
+    // Top-left menu pill in PlayingPage top bar would have bright text/border around y=22, x=45 if strip were visible.
+    // With strip hidden during pause_open, background is pure black + scrim (low luminance).
+    let px = snap.as_slice()[(22 * snap.width() + 45) as usize];
+    assert!(
+        px.r < 30 && px.g < 35 && px.b < 45,
+        "PlayingPage top bar must stay hidden while pause_open (pixel={px:?})"
+    );
+    ui.set_pause_open(false);
+
+    // 5) 1280x720 non-macOS English top bar with "Sync failed" renders cleanly without clipping
+    ui.window().set_size(slint::LogicalSize::new(1280.0, 720.0));
+    ui.set_current_page("home".into());
+    ui.set_sync_status("error".into());
+    settle();
+    snapshot(&ui, "batch4c-home-1280-win-en");
+}

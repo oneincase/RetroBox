@@ -142,8 +142,8 @@ export component DetailPauseOverlay inherits Rectangle {
             Text {
                 x: 24px; y: 18px; color: Theme.text-secondary; font-size: Theme.font-small; font-weight: 600;
                 text: detail-open
-                    ? UiText.tx(is-english, "GAME DETAILS", "游戏详情") + "  /  " + detail.platform
-                    : UiText.tx(is-english, "PAUSED", "已暂停") + "  /  " + current-game-platform;
+                    ? UiText.tx(is-english, "GAME DETAILS", "游戏详情") + (detail.platform != "" ? "  /  " + detail.platform : "")
+                    : UiText.tx(is-english, "PAUSED", "已暂停") + (current-game-platform != "" ? "  /  " + current-game-platform : "");
             }
             Text {
                 x: 24px; y: 42px; width: 352px; overflow: elide;

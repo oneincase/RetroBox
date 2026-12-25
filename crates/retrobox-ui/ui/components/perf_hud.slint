@@ -5,6 +5,7 @@ import { UiText } from "../state/helpers.slint";
 export component PerfHud inherits Rectangle {
     in property <bool> is-english: false;
     in property <bool> reduce-motion: false;
+    in property <bool> compact: false;
     in property <bool> fg-active: false;
     in property <int> fps-tone: 1;
     in property <string> fps-value: "--";
@@ -22,15 +23,45 @@ export component PerfHud inherits Rectangle {
     in property <[PerfSample]> history: [];
     in property <float> target-ratio: 0.72;
 
-    width: 306px;
-    height: 218px;
-    border-radius: 14px;
+    width: root.compact ? Math.min(400px, Math.max(180px, compact-row.preferred-width + 36px)) : 306px;
+    height: root.compact ? 34px : 218px;
+    border-radius: root.compact ? 17px : 14px;
     background: @linear-gradient(155deg, #070E1CB8 0%, #0B1528B0 55%, #0F1D32A6 100%);
     border-width: 1px;
     border-color: #FFFFFF26;
     drop-shadow-blur: 18px;
     drop-shadow-color: #00000066;
 
+    // 小窗 / 虚拟触控防遮挡单行紧凑模式
+    compact-row := HorizontalLayout {
+        visible: root.compact;
+        x: 14px; y: 0px; width: parent.width - 28px; height: parent.height; spacing: 8px; alignment: center;
+        Rectangle {
+            y: (parent.height - 7px) / 2; width: 7px; height: 7px; border-radius: 3.5px;
+            background: root.fps-tone == 3 ? #FB7185 : root.fps-tone == 2 ? #FBBF24 : #34D399;
+        }
+        Text {
+            text: root.fps-value + " FPS" + (root.fg-active ? " → " + root.interp-value : "");
+            color: root.fps-tone == 3 ? #FB7185 : root.fps-tone == 2 ? #FBBF24 : #34D399;
+            font-size: 12px; font-weight: 800; vertical-alignment: center;
+        }
+        if root.render-res != "" && root.render-res != "--" : Text {
+            text: "· " + root.render-res;
+            color: #E9D5FF; font-size: 11px; font-weight: 600; vertical-alignment: center;
+        }
+        if root.cpu-text != "" && root.cpu-text != "--" : Text {
+            text: "· " + root.cpu-text;
+            color: #FDE68A; font-size: 11px; font-weight: 700; vertical-alignment: center;
+        }
+        if root.speed-badge != "" && root.speed-badge != "1×" : Text {
+            text: root.speed-badge;
+            color: #7DD3FC; font-size: 11px; font-weight: 800; vertical-alignment: center;
+        }
+    }
+
+    // 完整遥测卡片模式（桌面大窗）
+    if !root.compact : Rectangle {
+        width: parent.width; height: parent.height;
     // 顶部霓虹分隔微光线
     Rectangle {
         x: 16px;
@@ -470,5 +501,6 @@ export component PerfHud inherits Rectangle {
                 }
             }
         }
+    }
     }
 }
