@@ -11,11 +11,15 @@ else
   cargo build --release -p retrobox-app --bin retrobox
   profile=release
 fi
+VERSION="${VERSION:-0.2.0}"
 APP="$WORKSPACE/target/RetroBox.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$WORKSPACE/target/$profile/retrobox" "$APP/Contents/MacOS/retrobox"
 cp "$WORKSPACE/platforms/macos/Info.plist" "$APP/Contents/Info.plist"
+if [[ -x /usr/libexec/PlistBuddy ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist" >/dev/null 2>&1 || true
+fi
 cp "$WORKSPACE/platforms/macos/RetroBox.entitlements" "$APP/Contents/Resources/RetroBox.entitlements"
 ICON_TMP="$WORKSPACE/target/retrobox-icon-gen"
 rm -rf "$ICON_TMP"
@@ -78,8 +82,17 @@ if [[ -f "$WORKSPACE/platforms/macos/libMoltenVK.dylib" ]]; then
   cp "$WORKSPACE/platforms/macos/MoltenVK-LICENSE" "$APP/Contents/Resources/"
 fi
 if [[ -f "$WORKSPACE/platforms/THIRD_PARTY.md" ]]; then
-  mkdir -p "$APP/Contents/Resources"
+  mkdir -p "$APP/Contents/Resources/licenses"
   cp "$WORKSPACE/platforms/THIRD_PARTY.md" "$APP/Contents/Resources/THIRD_PARTY.md"
+  cp "$WORKSPACE/platforms/THIRD_PARTY.md" "$APP/Contents/Resources/licenses/THIRD_PARTY.md"
+fi
+if [[ -f "$WORKSPACE/LICENSE" ]]; then
+  mkdir -p "$APP/Contents/Resources/licenses"
+  cp "$WORKSPACE/LICENSE" "$APP/Contents/Resources/licenses/RetroBox-LICENSE"
+fi
+if [[ -d "$WORKSPACE/platforms/macos/licenses" ]]; then
+  mkdir -p "$APP/Contents/Resources/licenses"
+  cp -R "$WORKSPACE/platforms/macos/licenses/"* "$APP/Contents/Resources/licenses/" 2>/dev/null || true
 fi
 if [[ -d "$WORKSPACE/platforms/macos/freebios" ]]; then
   mkdir -p "$APP/Contents/Resources/bios"
@@ -101,5 +114,12 @@ if [[ -d "$WORKSPACE/platforms/macos/PPSSPP/assets" ]]; then
   cp -R "$WORKSPACE/platforms/macos/PPSSPP/assets" "$APP/Contents/Resources/bios/PPSSPP/assets"
 fi
 chmod +x "$APP/Contents/MacOS/retrobox"
+if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+  codesign --force --deep --options runtime --timestamp \
+    --entitlements "$APP/Contents/Resources/RetroBox.entitlements" \
+    --sign "$APPLE_SIGNING_IDENTITY" "$APP"
+else
+  codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+fi
 touch "$APP"
 echo "Built $APP"

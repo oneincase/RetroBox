@@ -1,12 +1,12 @@
 # Bundled emulator cores and third-party material
 
-All emulator cores are built from official upstream sources (`prototype/scripts/build-cores.sh`) and are distributed separately from the RetroBox application logic. The application does not bundle game ROMs. Users must select ROM files they legally own through the file picker.
+RetroBox bundles third-party emulator cores and open-source runtime components built via `prototype/scripts/build-cores-macos.sh` / `build-cores.sh` / `build-citra-vulkan.sh` (see the cross-platform inventory in [`platforms/THIRD_PARTY.md`](../THIRD_PARTY.md)). The application never bundles game ROMs or proprietary commercial BIOS images; users supply legally obtained ROMs and required proprietary firmware.
 
 ## Vulkan runtime
 
-When present, `libMoltenVK.dylib` is copied into `Contents/Frameworks` so the frontend and PPSSPP use the same loader. The local build uses Homebrew MoltenVK 1.4.2 from [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK). Its Apache-2.0 license is included as `Contents/Resources/MoltenVK-LICENSE`.
+When present, `libMoltenVK.dylib` is copied into `Contents/Frameworks` (symlinked in `Contents/Resources`) so the frontend, PCSX2, Citra, Dolphin, PPSSPP, and Ruffle share the exact same MoltenVK image. Local builds pin [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Apache-2.0) and include `Contents/Resources/MoltenVK-LICENSE` plus `Contents/Resources/licenses/`.
 
-The optional macOS Citra build uses libretro/citra at `ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3`. The build script applies `citra-libretro-macos-vulkan.patch`, `citra-libretro-queue.patch` and `citra-libretro-validation.patch` from `prototype/scripts/` in that order. They enable headless rendering, synchronize submissions with frontend readback and manage the lifetime of the swapchain images. The experimental core is built separately.
+The macOS Citra Vulkan build uses libretro/citra at commit `ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3`, applying all 8 RetroBox Vulkan/lifecycle patches (`citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch`) from [`prototype/scripts/`](../../prototype/scripts/). They enable headless swapchain readback, synchronize worker queue submissions, handle device-lost recovery, and clean reload state.
 
 The macOS validation script uses [Khronos Vulkan Validation Layers](https://github.com/KhronosGroup/Vulkan-ValidationLayers) 1.4.357.0 (Apache-2.0) for development only. Its [Homebrew bottle checksums](https://github.com/Homebrew/homebrew-core/blob/fc06878461704657101ae7628312a7d40cb4f027/Formula/v/vulkan-validationlayers.rb) are pinned in the script. The app does not ship this layer.
 
@@ -25,7 +25,7 @@ The macOS validation script uses [Khronos Vulkan Validation Layers](https://gith
 | MAME 2003 Plus | Arcade (alt, zip-only) | libretro/mame2003-plus-libretro | MAME 2003-Plus custom license (non-commercial) | upstream LICENSE.md | non-commercial redistribution permitted |
 | PCSX-ReARMed | PS1 | libretro/pcsx_rearmed | GPL-3.0 | upstream COPYING | freely redistributable |
 | PPSSPP | PSP | libretro/ppsspp | GPL-2.0-or-later | upstream LICENSE | freely redistributable; core requires the separate PPSSPP `assets/` (fonts, ini) placed by the user under `PPSSPP/assets` in the BIOS directory |
-| Citra fork (Azah / Lime3DS / Mandarine) | 3DS (experimental) | user-supplied fork | GPL-2.0 | upstream COPYING | libretro no longer distributes a 3DS core (Citra takedown, 2024); the dylib is built or obtained by the user and is never bundled |
+| Citra (fork) | 3DS | libretro/citra (`ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3`) | GPL-2.0+ | `licenses/citra-libretro/` + `CORES-PROVENANCE.txt` | Built via `build-citra-vulkan.sh` with all 8 `citra-libretro-*.patch` patches; source offer via upstream commit + patch series |
 | Beetle WonderSwan | WonderSwan / SwanCrystal | libretro/beetle-wswan-libretro | GPL-2.0 | upstream COPYING | freely redistributable |
 | Beetle NeoPop | Neo Geo Pocket / Color | libretro/beetle-ngp-libretro | GPL-2.0 | upstream COPYING | freely redistributable |
 | Beetle PC-FX | PC-FX | libretro/beetle-pcfx-libretro | GPL-2.0 | upstream COPYING | freely redistributable; needs `pcfx.rom` BIOS |
@@ -37,8 +37,8 @@ The macOS validation script uses [Khronos Vulkan Validation Layers](https://gith
 | Genesis Plus GX（同上，v0.5.8 起兼作 SMS / Game Gear / Sega CD 核心） | SMS / GG / Sega CD | libretro/Genesis-Plus-GX | custom (non-commercial) | upstream LICENSE.txt | **non-commercial** — see LEGAL-001 |
 | Dolphin | GameCube (core also supports Wii) | libretro/dolphin | GPL-2.0-or-later | upstream COPYING | freely redistributable; obtained from libretro buildbot nightly osx/arm64 |
 | PCSX2 | PS2 | libretro/pcsx2 | GPL-3.0 | upstream COPYING | freely redistributable; needs a user-dumped PS2 BIOS under `pcsx2/bios` in the system directory; macOS dylib currently obtained from libretro buildbot nightly osx/arm64 |
-| Ruffle (libretro port) | Flash (SWF) | JesseTG/ruffle_libretro (community port of ruffle-rs/Ruffle) | MIT OR Apache-2.0 (Ruffle upstream) | upstream LICENSE | no prebuilt distribution exists (libretro/Ruffle fork removed, buildbot never shipped one); built locally from source with `build-cores.sh ruffle` (wgpu-core vulkan feature patch + Mach-O string-pool alignment fix); the dylib is never bundled |
-| FreeJ2ME | J2ME | hex007/freej2me | GPL-3.0 (with ObjectWeb ASM exception) | upstream LICENSE | freely redistributable; the dylib is a C bridge that launches `java -jar freej2me-lr.jar` from the system directory, so a JDK 8+ `java` on PATH and the jar (built by `build-cores.sh` via ant, applied with `freej2me-macos.patch` on macOS) are user-provided |
+| Ruffle (libretro port) | Flash (SWF) | JesseTG/ruffle_libretro (community port of ruffle-rs/Ruffle) | MIT OR Apache-2.0 (Ruffle upstream) | `licenses/ruffle/` + `CORES-PROVENANCE.txt` | Built from source with `ruffle-libretro-wgpu-core-vulkan.patch` + `ruffle-libretro-navigator.patch` + Mach-O alignment fix; bundled in `Contents/Resources/` |
+| FreeJ2ME | J2ME | hex007/freej2me | GPL-3.0 (with ObjectWeb ASM exception) | `licenses/freej2me/` + `CORES-PROVENANCE.txt` | Bundled with `freej2me-lr.jar` + trimmed Eclipse Temurin `jlink` JRE (`Contents/Resources/jre/`) and `freej2me-{macos,jdk9-compat,hide-dock}.patch` |
 
 ## License position (LEGAL-001 resolution)
 

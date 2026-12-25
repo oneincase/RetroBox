@@ -29,7 +29,7 @@ For full macOS historical build notes see [`platforms/macos/THIRD_PARTY.md`](./m
 | MAME 2003-Plus | Arcade (Alt) | libretro/mame2003-plus-libretro | MAME 2003-Plus Custom (non-commercial) | Allowed under non-commercial positioning |
 | PCSX-ReARMed | PS1 | libretro/pcsx_rearmed | GPL-3.0 | Source offer compliant |
 | PPSSPP | PSP | libretro/ppsspp | GPL-2.0-or-later | Ships required open `PPSSPP/assets` |
-| Citra (fork) | 3DS | community fork | GPL-2.0+ | Patched for headless Vulkan swapchain & reload safety |
+| Citra (fork) | 3DS | libretro/citra @ `ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3` | GPL-2.0+ | Patched with `citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch` in [`prototype/scripts/`](../prototype/scripts/); source offer via upstream commit + repo patch series |
 | Beetle WonderSwan | WonderSwan / Color | libretro/beetle-wswan-libretro | GPL-2.0 | Source offer compliant |
 | Beetle NeoPop | Neo Geo Pocket / Color | libretro/beetle-ngp-libretro | GPL-2.0 | Source offer compliant |
 | Beetle PC-FX | PC-FX | libretro/beetle-pcfx-libretro | GPL-2.0 | Requires user PC-FX BIOS |
@@ -43,6 +43,7 @@ For full macOS historical build notes see [`platforms/macos/THIRD_PARTY.md`](./m
 | Ruffle (libretro) | Flash (SWF) | JesseTG/ruffle_libretro | MIT OR Apache-2.0 | Built with `ruffle-libretro-wgpu-core-vulkan.patch` |
 | FreeJ2ME | J2ME | hex007/freej2me | GPL-3.0 | Uses `freej2me-hide-dock.patch` (`__APPLE__` guarded) + bundled Temurin `jlink` JRE |
 
-## Bundled Open-Source Firmware
+## Bundled Open-Source Firmware & Release License Archive
 
 - `freebios/bios7.bin`, `freebios/bios9.bin`, `freebios/firmware.bin`: Clean-room NDS firmware replacement by Gilead Kutnick (BSD-2-Clause, `freebios/README.txt`).
+- **Release License Collection (`LEGAL-001`)**: `build-cores-{macos,windows,linux}.{sh,ps1}` collect upstream core license files, `RetroBox-LICENSE`, `THIRD_PARTY.md`, `MoltenVK-LICENSE`, `freebios-README.txt`, and `CORES-PROVENANCE.txt` into `licenses/`, which `build-{macos.sh,windows.ps1,linux.sh}` bundle into `Contents/Resources/licenses/` (macOS), `licenses/` (Windows), and `usr/share/licenses/retrobox/` (Linux).

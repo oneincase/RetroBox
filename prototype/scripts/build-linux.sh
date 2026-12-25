@@ -38,6 +38,10 @@ cp -f "$WORKSPACE/platforms/linux/retrobox.desktop" "$APPDIR/retrobox.desktop"
 cp -f "$WORKSPACE/platforms/linux/io.github.retrobox.RetroBox.metainfo.xml" \
   "$APPDIR/usr/share/metainfo/io.github.retrobox.RetroBox.metainfo.xml"
 cp -f "$WORKSPACE/platforms/THIRD_PARTY.md" "$APPDIR/usr/share/licenses/retrobox/THIRD_PARTY.md"
+[[ -f "$WORKSPACE/LICENSE" ]] && cp -f "$WORKSPACE/LICENSE" "$APPDIR/usr/share/licenses/retrobox/RetroBox-LICENSE"
+if [[ -d "$CORES_SRC/licenses" ]]; then
+  cp -R "$CORES_SRC/licenses/"* "$APPDIR/usr/share/licenses/retrobox/" 2>/dev/null || true
+fi
 cp -f "$FREEBIOS"/* "$APPDIR/usr/share/retrobox/bios/freebios/"
 
 EXPECTED_CORES=(
@@ -78,6 +82,28 @@ if [[ -d "$CORES_SRC/PPSSPP/assets" ]]; then
   cp -R "$CORES_SRC/PPSSPP/assets" "$APPDIR/usr/share/retrobox/bios/PPSSPP/assets"
 fi
 
+# 随包暂存系统 CJK 字体（不入 git 仓库，仅打包期从 build host 收集以兜底极简桌面环境中文显示）
+FONT_OUT="$APPDIR/usr/share/fonts/retrobox"
+mkdir -p "$FONT_OUT" "$APPDIR/usr/share/fontconfig"
+if [[ -d /usr/share/fonts ]]; then
+  while IFS= read -r fpath; do
+    cp -f "$fpath" "$FONT_OUT/$(basename "$fpath")"
+  done < <(find /usr/share/fonts -type f \( \
+      -iname "NotoSansCJK*.ttc" -o -iname "NotoSansCJKSC*.otf" -o \
+      -iname "NotoSansSC*.ttf" -o -iname "wqy-microhei.ttc" \
+    \) 2>/dev/null | head -n 4)
+fi
+if compgen -G "$FONT_OUT/*" >/dev/null 2>&1; then
+  cat > "$APPDIR/usr/share/fontconfig/fonts.conf" <<'FCONF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+  <dir prefix="relative">../fonts/retrobox</dir>
+</fontconfig>
+FCONF
+fi
+
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -86,6 +112,9 @@ export LD_LIBRARY_PATH="$HERE/usr/lib/retrobox/cores:${LD_LIBRARY_PATH:-}"
 if [[ -d "$HERE/usr/lib/retrobox/jre/bin" ]]; then
   export JAVA_HOME="$HERE/usr/lib/retrobox/jre"
   export PATH="$JAVA_HOME/bin:$PATH"
+fi
+if [[ -f "$HERE/usr/share/fontconfig/fonts.conf" ]]; then
+  export FONTCONFIG_FILE="$HERE/usr/share/fontconfig/fonts.conf"
 fi
 exec "$HERE/usr/bin/retrobox" "$@"
 EOF

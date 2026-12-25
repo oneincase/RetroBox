@@ -12,6 +12,7 @@ JRE_OUT="$OUT_DIR/jre"
 
 FILTER="${1:-all}"
 FETCH_BUILDBOT="${FETCH_BUILDBOT:-0}"
+BUILD_CITRA_VULKAN="${BUILD_CITRA_VULKAN:-0}"
 SKIP_JRE="${SKIP_JRE:-0}"
 
 mkdir -p "$SRC_ROOT" "$OUT_DIR"
@@ -51,12 +52,41 @@ if [[ "$FETCH_BUILDBOT" == "1" ]]; then
   echo "[cores-linux] Fetching nightly x86_64 cores from Libretro buildbot -> $OUT_DIR"
   for so in "${BUILDBOT_CORES[@]}"; do
     [[ "$FILTER" != "all" && "$so" != *"$FILTER"* ]] && continue
+    [[ "$so" == "citra_libretro.so" && "$BUILD_CITRA_VULKAN" == "1" ]] && continue
     tmp="/tmp/${so}.zip"
     curl -fsSL "$BUILDBOT_BASE/${so}.zip" -o "$tmp"
     unzip -oq "$tmp" -d "$OUT_DIR"
     rm -f "$tmp"
     echo "  + $so"
   done
+fi
+
+if [[ "$BUILD_CITRA_VULKAN" == "1" && ( "$FILTER" == "all" || "$FILTER" == "citra" ) ]]; then
+  citra_dir="$SRC_ROOT/citra-libretro"
+  if [[ ! -d "$citra_dir/.git" ]]; then
+    git clone --depth=1 https://github.com/libretro/citra.git "$citra_dir"
+    (cd "$citra_dir" && git fetch --depth=1 origin ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3 \
+      && git checkout -q ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3)
+  fi
+  (
+    cd "$citra_dir"
+    git submodule update --init --recursive --depth=1
+    if ! git apply --reverse --check "$SCRIPT_DIR/citra-libretro-reload3ds.patch" >/dev/null 2>&1; then
+      for name in macos-vulkan queue validation savestate devicelost d16rg8 swshaders reload3ds; do
+        patch="$SCRIPT_DIR/citra-libretro-$name.patch"
+        if ! git apply --reverse --check "$patch" >/dev/null 2>&1; then
+          git apply "$patch"
+        fi
+      done
+    fi
+    cmake -G Ninja -S . -B build-linux \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
+      -DENABLE_LIBRETRO=ON -DENABLE_QT=OFF -DENABLE_SDL2=OFF -DENABLE_WEB_SERVICE=OFF \
+      -DENABLE_SCRIPTING=OFF -DENABLE_OPENAL=OFF -DENABLE_LIBUSB=OFF -DENABLE_CUBEB=OFF \
+      -DENABLE_TESTS=OFF -DENABLE_OPT=OFF
+    ninja -C build-linux -j"$(nproc)" citra_libretro
+    cp -f build-linux/citra_libretro.so "$OUT_DIR/citra_libretro.so"
+  )
 fi
 
 apply_patch_safe() {
@@ -138,6 +168,31 @@ if [[ "$FILTER" == "all" ]]; then
   [[ "$missing" -eq 0 ]] || exit 1
   echo "[cores-linux] Verified all 24 Linux cores under $OUT_DIR"
 fi
+
+# 归档开源许可证与核心构建溯源清单（LEGAL-001）
+LIC_OUT="$OUT_DIR/licenses"
+rm -rf "$LIC_OUT"
+mkdir -p "$LIC_OUT"
+[[ -f "$WORKSPACE/LICENSE" ]] && cp -f "$WORKSPACE/LICENSE" "$LIC_OUT/RetroBox-LICENSE"
+[[ -f "$WORKSPACE/platforms/THIRD_PARTY.md" ]] && cp -f "$WORKSPACE/platforms/THIRD_PARTY.md" "$LIC_OUT/THIRD_PARTY.md"
+[[ -f "$WORKSPACE/platforms/macos/freebios/README.txt" ]] && cp -f "$WORKSPACE/platforms/macos/freebios/README.txt" "$LIC_OUT/freebios-README.txt"
+for repo in "$SRC_ROOT"/*; do
+  [[ -d "$repo" ]] || continue
+  name="$(basename "$repo")"
+  while IFS= read -r lf; do
+    mkdir -p "$LIC_OUT/$name"
+    cp -f "$lf" "$LIC_OUT/$name/$(basename "$lf")"
+  done < <(find "$repo" -maxdepth 2 -type f \( -iname "LICENSE*" -o -iname "COPYING*" \) 2>/dev/null)
+done
+cat > "$LIC_OUT/CORES-PROVENANCE.txt" <<'EOF'
+RetroBox Linux x86_64 core provenance (24 cores / 26 platforms):
+- Buildbot nightly cores: https://buildbot.libretro.com/nightly/linux/x86_64/latest/
+- Citra fork base: https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
+  Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch
+- FBNeo: https://github.com/libretro/FBNeo (+ fbneo-neomahjong-dip-offset.patch)
+- Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
+- FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)
+EOF
 
 # 审计 .so 动态库依赖：严禁引入未随包自带的非标准桌面依赖
 if command -v readelf >/dev/null 2>&1; then

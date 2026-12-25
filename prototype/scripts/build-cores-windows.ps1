@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Builds or fetches all 24 RetroBox Libretro cores (26 platforms) for Windows x86_64,
 stages PPSSPP/assets & freej2me-lr.jar, builds a trimmed Temurin JRE via jlink (~40 MB),
@@ -8,6 +8,7 @@ and audits every core DLL for missing runtime dependencies.
 param(
     [string]$Filter = "all",
     [switch]$FetchBuildbot,
+    [switch]$BuildCitraVulkan,
     [switch]$SkipJre
 )
 
@@ -59,6 +60,7 @@ if ($FetchBuildbot) {
     Write-Host "[cores-win] Fetching nightly x86_64 cores from Libretro buildbot -> $OutDir"
     foreach ($dll in $BuildbotCores) {
         if ($Filter -ne "all" -and ($dll -notlike "*$Filter*")) { continue }
+        if ($BuildCitraVulkan -and $dll -eq "citra_libretro.dll") { continue }
         $zipUrl = "$BuildbotBase/$dll.zip"
         $zipTmp = Join-Path $env:TEMP "$dll.zip"
         Invoke-WebRequest -Uri $zipUrl -OutFile $zipTmp -UseBasicParsing
@@ -66,6 +68,52 @@ if ($FetchBuildbot) {
         Remove-Item -Force $zipTmp -ErrorAction SilentlyContinue
         Write-Host "  + $dll"
     }
+}
+
+if ($BuildCitraVulkan -and ($Filter -eq "all" -or $Filter -eq "citra")) {
+    $citraDir = Join-Path $SrcRoot "citra-libretro"
+    if (-not (Test-Path (Join-Path $citraDir ".git"))) {
+        git clone --depth=1 https://github.com/libretro/citra.git $citraDir
+        Push-Location $citraDir
+        try {
+            git fetch --depth=1 origin ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
+            git checkout -q ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
+        } finally { Pop-Location }
+    }
+    Push-Location $citraDir
+    try {
+        git submodule update --init --recursive --depth=1
+        $citraPatches = @(
+            "macos-vulkan","queue","validation","savestate",
+            "devicelost","d16rg8","swshaders","reload3ds"
+        )
+        git apply --reverse --check (Join-Path $ScriptDir "citra-libretro-reload3ds.patch") 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            foreach ($p in $citraPatches) {
+                $pf = Join-Path $ScriptDir "citra-libretro-$p.patch"
+                git apply --reverse --check $pf 2>$null
+                if ($LASTEXITCODE -ne 0) { git apply $pf }
+            }
+        }
+        $cmakeArgs = @(
+            "-S", ".", "-B", "build-win",
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DCMAKE_BUILD_TYPE=Release",
+            "-DENABLE_LIBRETRO=ON", "-DENABLE_QT=OFF", "-DENABLE_SDL2=OFF",
+            "-DENABLE_WEB_SERVICE=OFF", "-DENABLE_SCRIPTING=OFF",
+            "-DENABLE_OPENAL=OFF", "-DENABLE_LIBUSB=OFF", "-DENABLE_CUBEB=OFF",
+            "-DENABLE_TESTS=OFF", "-DENABLE_OPT=OFF"
+        )
+        if (Get-Command ninja.exe -ErrorAction SilentlyContinue) {
+            $cmakeArgs += @("-G", "Ninja")
+        }
+        & cmake @cmakeArgs
+        if ($LASTEXITCODE -ne 0) { throw "cmake configure citra_libretro failed" }
+        & cmake --build build-win --config Release --target citra_libretro --parallel
+        if ($LASTEXITCODE -ne 0) { throw "cmake build citra_libretro failed" }
+        $builtDll = Get-ChildItem -Path "build-win" -Recurse -Filter "citra_libretro.dll" | Select-Object -First 1
+        if (-not $builtDll) { throw "citra_libretro.dll missing after build" }
+        Copy-Item -Force $builtDll.FullName (Join-Path $OutDir "citra_libretro.dll")
+    } finally { Pop-Location }
 }
 
 # Self-built cores requiring local patches (Ruffle wgpu, FreeJ2ME bridge + jar)
@@ -176,6 +224,34 @@ if ($Filter -eq "all") {
     }
     Write-Host "[cores-win] Verified all 24 Windows cores under $OutDir"
 }
+
+# 归档开源许可证与核心构建溯源清单（LEGAL-001）
+$LicOut = Join-Path $OutDir "licenses"
+if (Test-Path $LicOut) { Remove-Item -Recurse -Force $LicOut }
+New-Item -ItemType Directory -Force -Path $LicOut | Out-Null
+$RootLicense = Join-Path $Workspace "LICENSE"
+if (Test-Path $RootLicense) { Copy-Item -Force $RootLicense (Join-Path $LicOut "RetroBox-LICENSE") }
+$ThirdParty = Join-Path $Workspace "platforms\THIRD_PARTY.md"
+if (Test-Path $ThirdParty) { Copy-Item -Force $ThirdParty (Join-Path $LicOut "THIRD_PARTY.md") }
+$FreeBiosReadme = Join-Path $Workspace "platforms\macos\freebios\README.txt"
+if (Test-Path $FreeBiosReadme) { Copy-Item -Force $FreeBiosReadme (Join-Path $LicOut "freebios-README.txt") }
+foreach ($repo in Get-ChildItem -Path $SrcRoot -Directory -ErrorAction SilentlyContinue) {
+    $files = Get-ChildItem -Path $repo.FullName -Depth 2 -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^(LICENSE|COPYING)' }
+    foreach ($lf in $files) {
+        $dstDir = Join-Path $LicOut $repo.Name
+        New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+        Copy-Item -Force $lf.FullName (Join-Path $dstDir $lf.Name)
+    }
+}
+Set-Content -Path (Join-Path $LicOut "CORES-PROVENANCE.txt") -Encoding Ascii -Value @"
+RetroBox Windows x86_64 core provenance (24 cores / 26 platforms):
+- Buildbot nightly cores: https://buildbot.libretro.com/nightly/windows/x86_64/latest/
+- Citra fork base: https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
+  Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch
+- Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
+- FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)
+"@
 
 # Dependency audit: disallow unexpected unbundled runtime DLLs (e.g. non-static MinGW runtimes).
 $AllowedSystemDlls = @(

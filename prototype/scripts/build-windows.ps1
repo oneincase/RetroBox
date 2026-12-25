@@ -53,6 +53,12 @@ try {
     New-Item -ItemType Directory -Force -Path $Stage, "$Stage\cores", "$Stage\bios\freebios" | Out-Null
     Copy-Item -Force $Exe (Join-Path $Stage "RetroBox.exe")
     Copy-Item -Force (Join-Path $Workspace "platforms\THIRD_PARTY.md") (Join-Path $Stage "THIRD_PARTY.md")
+    $RootLic = Join-Path $Workspace "LICENSE"
+    if (Test-Path $RootLic) { Copy-Item -Force $RootLic (Join-Path $Stage "LICENSE") }
+    if (Test-Path (Join-Path $CoreSrc "licenses")) {
+        New-Item -ItemType Directory -Force -Path "$Stage\licenses" | Out-Null
+        Copy-Item -Recurse -Force (Join-Path $CoreSrc "licenses\*") "$Stage\licenses\"
+    }
     Copy-Item -Force "$FreeBios\*" (Join-Path $Stage "bios\freebios\")
 
     $ExpectedCores = @(

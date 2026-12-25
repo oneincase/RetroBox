@@ -162,3 +162,29 @@ if [[ "$FILTER" == "all" ]]; then
   [[ "$missing" -eq 0 ]] || exit 1
   echo "[cores-macos] All 24 macOS cores verified under $OUT_DIR"
 fi
+
+# 归档开源许可证与核心构建溯源清单（LEGAL-001）
+LIC_OUT="$OUT_DIR/licenses"
+rm -rf "$LIC_OUT"
+mkdir -p "$LIC_OUT"
+[[ -f "$WORKSPACE/LICENSE" ]] && cp -f "$WORKSPACE/LICENSE" "$LIC_OUT/RetroBox-LICENSE"
+[[ -f "$WORKSPACE/platforms/THIRD_PARTY.md" ]] && cp -f "$WORKSPACE/platforms/THIRD_PARTY.md" "$LIC_OUT/THIRD_PARTY.md"
+[[ -f "$OUT_DIR/MoltenVK-LICENSE" ]] && cp -f "$OUT_DIR/MoltenVK-LICENSE" "$LIC_OUT/MoltenVK-LICENSE"
+[[ -f "$OUT_DIR/freebios/README.txt" ]] && cp -f "$OUT_DIR/freebios/README.txt" "$LIC_OUT/freebios-README.txt"
+for repo in "$SRC_ROOT"/*; do
+  [[ -d "$repo" ]] || continue
+  name="$(basename "$repo")"
+  while IFS= read -r lf; do
+    mkdir -p "$LIC_OUT/$name"
+    cp -f "$lf" "$LIC_OUT/$name/$(basename "$lf")"
+  done < <(find "$repo" -maxdepth 2 -type f \( -iname "LICENSE*" -o -iname "COPYING*" \) 2>/dev/null)
+done
+cat > "$LIC_OUT/CORES-PROVENANCE.txt" <<'EOF'
+RetroBox macOS arm64 core provenance (24 cores / 26 platforms):
+- Buildbot nightly cores: https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/
+- Citra (Vulkan patches): https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
+  Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch
+- FBNeo: https://github.com/libretro/FBNeo (+ fbneo-neomahjong-dip-offset.patch)
+- Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
+- FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-{macos,jdk9-compat,hide-dock}.patch)
+EOF
