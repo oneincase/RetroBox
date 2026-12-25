@@ -537,8 +537,8 @@ const GC_LABELS: [&str; 8] = [
     "7× (4480×3696)",
     "8× (5120×4224)",
 ];
-/// PS Vita（vita3k libretro）：`vita3k_resolution_multiplier` 1x–4x（原生 960×544）。
-const PSV_VALUES: [&str; 4] = ["1x", "2x", "3x", "4x"];
+/// PS Vita（vita3k libretro）：`vita3k_resolution_multiplier` 1–4（原生 960×544）。
+const PSV_VALUES: [&str; 4] = ["1", "2", "3", "4"];
 const PSV_LABELS: [&str; 4] = [
     "1× (960×544)",
     "2× (1920×1088)",

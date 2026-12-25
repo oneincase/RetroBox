@@ -397,8 +397,10 @@ delayed	延迟按需加载
 dim	昏暗室内
 disable	关闭
 disabled	关闭
+double-buffer	双缓冲 (Apple Silicon 首选)
 enabled	开启
 english	英语
+external-host	外部主机映射 (External Host)
 extra	额外
 false	关闭
 file_path	伪装本地文件路径
@@ -423,6 +425,7 @@ off	关闭
 off-notify	拦截并提示通知
 on	开启
 original	原始模式
+page-table	页表映射 (Page Table)
 per-game	按游戏独立保存
 pointer	触控指针
 punchy	高对比鲜艳

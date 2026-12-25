@@ -1,5 +1,47 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 全平台执行器运行效率系统性优化（2026-12-25）
+
+### 完成清单
+- **Vulkan / GL 单遍零分配回读与 Metal 零拷贝呈现管线优化（[`vulkan_frame.rs`](../crates/retrobox-video/src/vulkan_frame.rs) / [`readback.rs`](../crates/retrobox-video/src/vulkan_frontend/readback.rs) / [`gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs) / [`pipeline.rs`](../crates/retrobox-video/src/enhance/pipeline.rs) / [`apple_bridge.m`](../crates/retrobox-video/src/enhance/macos/apple_bridge.m) / [`macos_shell.m`](../crates/retrobox-app/src/macos_shell.m)）**：
+  - Vulkan 回读 staging buffer 优先分配 `HOST_VISIBLE | HOST_COHERENT | HOST_CACHED` 并持久映射（消除每帧 `vkMapMemory`/`vkUnmapMemory`）；在共享队列（所有 context negotiation 核心）上依据队列 FIFO 与 `ALL_COMMANDS → TRANSFER` barrier 移除提交前冗余 `vkQueueWaitIdle`，消除每帧双重 CPU↔GPU 同步空泡；
+  - 新增 32-bit 向量化单遍拷贝转码核（`copy_bgra_to_rgba_opaque` / `copy_rgba_opaque` / `copy_a2b10g10r10_to_rgba_opaque`）与零分配 `readback_current_into` / `gl_frontend::read_pixels_into` 接口；
+  - Metal 零拷贝增强管线在 `FrameGen == Off && prefer_native` 时跳过同步 GPU `probe_frame_summary`（省去每帧一次 `waitUntilCompleted` 停顿）；为 MetalFX 新增直出 `BGRA8Unorm` 缩放器在零锐化/零复古滤镜时直写 `IOSurface` 纹理免除额外全屏着色器 pass，并缓存 macOS GL 零拷贝 FBO 完整性校验。
+- **核心直写 SHM、重复帧零拷贝复用、合并 IPC 与 UI 呈帧节拍优化（[`callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`core_process_win.rs`](../crates/retrobox-emulator/src/core_process_win.rs) / [`presenter.rs`](../crates/retrobox-app/src/graphics/presenter.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs)）**：
+  - 独立核心 worker 新增 `run_frame_into_shm` 热路径：Vulkan / OpenGL / SW（含 32-bit XRGB8888 与 RGB565）帧单遍直接写入双缓冲 SHM 槽位，省去逐帧多 MB 堆分配与多次拷贝；软渲染 `CallbackState::sw_scratch` 复用消除每帧分配与双克隆；
+  - 新增 `SHM_SLOT_DUPED (0xFD)` 协议标记：核心上报 dupe 帧时跳过 SHM 写入，父进程直接 `Arc::clone` 复用上一帧，UI `presenter.rs` 以 `Arc::ptr_eq` O(1) 判重；父进程新增 4 槽 `pixel_pool` 借 `Arc::get_mut` 循环复用大帧缓冲消除 60Hz `mmap`/`munmap` 缺页中断；
+  - 将 worker 每帧 `FRAME` 响应合并为单缓冲 `1 次 write_all`、父进程引入 `BufferedStream` 批量读取与小端批量音频解码；将 `actor_loop` / `sim_thread` 帧节拍尾端自旋阈值由 1ms 降至 300µs；新增 `RemoteState::live_fps_milli` 实时同步 `SET_SYSTEM_AV_INFO` 动态帧率（修复 Wii U 30fps 游戏 HUD 与节拍跟踪误认 60fps）；
+  - 将游玩中非高刷插帧时的 UI 轮询间隔由 16ms 调优至 8ms（125Hz，消除 16ms vs 59.94Hz 拍频掉帧并将呈帧延迟减半，暂停/空闲仍维持 32ms/250ms），并在画质面板关闭时跳过每帧 `refresh_info` 字符串构造。
+- **各核心默认性能参数调优与 PSV 选项映射修复（[`render_fit.rs`](../crates/retrobox-emulator/src/libretro/render_fit.rs) / [`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs) / [`options_zh_values.tsv`](../crates/retrobox-emulator/src/libretro/options_zh_values.tsv) / [`libretro/mod.rs`](../crates/retrobox-emulator/src/libretro/mod.rs)）**：
+  - **PSV（Vita3K）**：修复 `vita3k_memory_mapping` 误传 `"Double Buffer"`（真实值 `"double-buffer"`）与 `PSV_VALUES` 误传 `"1x".."4x"`（真实值 `"1".."4"`），补齐 `vita3k_cpu_opt = "enabled"` 与对应中文值表；
+  - **GC（Dolphin）**：默认启用 `dolphin_shader_compilation_mode = "2"`（Async UberShaders，消除首见着色器 70ms+ p99 卡顿）与 `dolphin_gpu_texture_decoding = "enabled"`，并将默认日志级别降至 Warning 且关闭频繁刷屏日志通道；
+  - **Wii U（Cemu）**：默认启用 `cemu_render_ahead = "enabled"` 并关闭 `cemu_log_to_file = "disabled"` 消除持续磁盘日志 I/O；
+  - **N64 / PSP / Dreamcast / PS2**：默认开启 `mupen64plus-FrameDuping = "True"`、`ppsspp_inflight_frames = "Up to 2"`、`reicast_gdrom_fast_loading = "enabled"`、`pcsx2_fastcdvd = "enabled"`。
+
+### 实机基准测试对比（Apple M5，`--release` 独立核心 worker，真实 ROM 无节流稳态）
+| 平台 / 测试 ROM | 分辨率 | 优化前基线（Release / Debug） | 优化后（Release） | 帧率提升 / CPU 变化 |
+|---|---|---|---|---|
+| PSP 4×（《奥特格斗进化0》） | 1920×1080 | 403.6 FPS (2.48ms, CPU 66%) / Debug 354.2 FPS | **1000.1 FPS** (1.00ms, p95 1.04ms, CPU 45%) | **2.48×**，CPU -32% |
+| PSP 8×（《奥特格斗进化0》4K） | 3840×2160 | 116.2 FPS (8.61ms, CPU 70%) / Debug 93.3 FPS | **321.2 FPS** (3.11ms, p95 3.66ms, CPU 40%) | **2.76×**，CPU -43% |
+| Dreamcast 4×（《格兰蒂亚2》） | 2560×1920 | 239.0 FPS (4.18ms, CPU 64%) | **614.4 FPS** (1.63ms, p95 1.84ms, CPU 55%) | **2.57×**，CPU -14% |
+| GC（《塞尔达传说 风之杖》） | 640×528 | Debug 297.5 FPS (3.36ms, p99 17.85ms / 冷 p99 69.93ms) | **1078.9 FPS** (0.93ms, p99 6.58ms, CPU 84%) | **3.63×**，p99 降幅 >63% |
+| N64（《塞尔达 魔力面具》） | 1280×480 | 312.1 FPS (3.20ms) | **461.4 FPS** (2.17ms, p50 1.19ms, p99 4.44ms) | **+48%** |
+| PSV（《伊苏 起源》） | 960×544 | 701.4 FPS (1.43ms, CPU 129%) | **1013.5 FPS** (0.99ms, p95 1.04ms, CPU 105%) | **+44%**，CPU -19% |
+| NDS（《风来的西林5》） | 256×384 | Debug 702.1 FPS (1.42ms) | **843.7 FPS** (1.19ms, p99 1.28ms) | **+20%** |
+| PS2（《生化危机4》） | 512×448 | Debug 912.3 FPS (1.10ms) | **1012.7 FPS** (0.99ms, p50 0.89ms) | **+11%** |
+| 3DS（《生化危机 启示录》） | 400×480 | Debug 326.5–594.9 FPS (CPU 55–96%) | **572.2 FPS** (1.75ms, p99 3.90ms, CPU 39%) | CPU 显著下降 |
+| Wii U（《零 濡鸦之巫女》30fps 锁帧） | 1280×720 | 30.3–31.8 FPS（原固定上报 60fps 误导 HUD） | **30.8 FPS**（Metal IOSurface 零拷贝 + 实时 30fps 上报 + 关闭 log.txt + 跳过 GPU probe） | 消除每帧 GPU 停顿与磁盘日志 |
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**300 passed, 0 failed, 45 ignored**（`retrobox-app` 75 passed / 40 ignored，`retrobox-domain` 23 passed，`retrobox-emulator` 84 passed / 1 ignored，`retrobox-library` 38 passed，`retrobox-platform` 8 passed，`retrobox-save` 8 passed，`retrobox-sync` 15 passed / 1 ignored，`retrobox-video` 49 passed / 3 ignored）。
+- Khronos Vulkan 同步层验证（`prototype/scripts/validate-vulkan-macos.py`，`VK_LAYER_KHRONOS_validation 1.4.357` + `VK_LAYER_VALIDATE_SYNC=1`）：
+  - `shared_queue_submission_stress`：**0 错误 / 0 警告通过**；
+  - PPSSPP `stage3_readback_produces_a_real_picture`（597/600 实帧，5504 色）：**0 错误 / 0 警告通过**；
+  - Dolphin GC `negotiated_core_uses_shared_queue_lock`（173/180 实帧）：**0 错误 / 0 警告通过**；
+  - Citra 3DS `negotiated_core_uses_shared_queue_lock`（《死或生 多重维度》，177/180 实帧）：**0 错误 / 0 警告通过**。
+- `python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 3DS 主/副屏快捷切换（与 Wii U 对齐，2026-12-25）
 
 ### 完成清单

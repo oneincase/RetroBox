@@ -656,22 +656,26 @@ fn build_selection(
     let mut force_vulkan_n64 = false;
 
     match platform_id {
-        "n64" => match backend {
-            CoreRenderBackend::VulkanParallelRdp | CoreRenderBackend::Vulkan => {
-                force_vulkan_n64 = true;
-                options.push(("mupen64plus-rdp-plugin", "parallel"));
-                options.push(("mupen64plus-rsp-plugin", "parallel"));
+        "n64" => {
+            // 开启 FrameDuping 允许 20/30fps N64 游戏复发重复帧，配合 SHM_SLOT_DUPED 零拷贝通路减半回读开销
+            options.push(("mupen64plus-FrameDuping", "True"));
+            match backend {
+                CoreRenderBackend::VulkanParallelRdp | CoreRenderBackend::Vulkan => {
+                    force_vulkan_n64 = true;
+                    options.push(("mupen64plus-rdp-plugin", "parallel"));
+                    options.push(("mupen64plus-rsp-plugin", "parallel"));
+                }
+                CoreRenderBackend::OpenGlCore { .. } | CoreRenderBackend::OpenGlCompat => {
+                    options.push(("mupen64plus-rdp-plugin", "gliden64"));
+                    options.push(("mupen64plus-rsp-plugin", "hle"));
+                }
+                CoreRenderBackend::Software => {
+                    options.push(("mupen64plus-rdp-plugin", "angrylion"));
+                    options.push(("mupen64plus-rsp-plugin", "parallel"));
+                }
+                CoreRenderBackend::VulkanParallelGs | CoreRenderBackend::Metal => {}
             }
-            CoreRenderBackend::OpenGlCore { .. } | CoreRenderBackend::OpenGlCompat => {
-                options.push(("mupen64plus-rdp-plugin", "gliden64"));
-                options.push(("mupen64plus-rsp-plugin", "hle"));
-            }
-            CoreRenderBackend::Software => {
-                options.push(("mupen64plus-rdp-plugin", "angrylion"));
-                options.push(("mupen64plus-rsp-plugin", "parallel"));
-            }
-            CoreRenderBackend::VulkanParallelGs | CoreRenderBackend::Metal => {}
-        },
+        }
         "3ds" => {
             options.push(("citra_use_hw_shaders", "disabled"));
             // Citra 磁盘 Vulkan pipeline cache 在 load_rom 阶段同步编译全部缓存管线，
@@ -689,8 +693,9 @@ fn build_selection(
         }
         "psv" => {
             options.push(("vita3k_async_pipeline", "enabled"));
+            options.push(("vita3k_cpu_opt", "enabled"));
             if host_os.is_apple() {
-                options.push(("vita3k_memory_mapping", "Double Buffer"));
+                options.push(("vita3k_memory_mapping", "double-buffer"));
             }
             match backend {
                 CoreRenderBackend::Vulkan => options.push(("vita3k_backend_renderer", "Vulkan")),
@@ -702,6 +707,8 @@ fn build_selection(
         }
         "wiiu" => {
             options.push(("cemu_async_shader_compile", "enabled"));
+            options.push(("cemu_render_ahead", "enabled"));
+            options.push(("cemu_log_to_file", "disabled"));
             options.push(("cemu_audio_thread", "disabled"));
             match backend {
                 CoreRenderBackend::Metal => options.push(("cemu_gpu_api", "Metal")),
@@ -717,11 +724,13 @@ fn build_selection(
                 options.push(("ppsspp_backend", "vulkan"));
                 options.push(("ppsspp_software_rendering", "disabled"));
                 options.push(("ppsspp_auto_frameskip", "disabled"));
+                options.push(("ppsspp_inflight_frames", "Up to 2"));
             }
             CoreRenderBackend::OpenGlCompat | CoreRenderBackend::OpenGlCore { .. } => {
                 options.push(("ppsspp_backend", "opengl"));
                 options.push(("ppsspp_software_rendering", "disabled"));
                 options.push(("ppsspp_auto_frameskip", "disabled"));
+                options.push(("ppsspp_inflight_frames", "Up to 2"));
             }
             CoreRenderBackend::Software => {
                 options.push(("ppsspp_backend", "none"));
@@ -732,19 +741,34 @@ fn build_selection(
             | CoreRenderBackend::VulkanParallelGs
             | CoreRenderBackend::Metal => {}
         },
-        "ps2" => match backend {
-            CoreRenderBackend::Vulkan => options.push(("pcsx2_renderer", "Vulkan")),
-            CoreRenderBackend::VulkanParallelGs => options.push(("pcsx2_renderer", "paraLLEl-GS")),
-            CoreRenderBackend::OpenGlCore { .. } | CoreRenderBackend::OpenGlCompat => {
-                options.push(("pcsx2_renderer", "OpenGL"));
+        "ps2" => {
+            options.push(("pcsx2_fastcdvd", "enabled"));
+            match backend {
+                CoreRenderBackend::Vulkan => options.push(("pcsx2_renderer", "Vulkan")),
+                CoreRenderBackend::VulkanParallelGs => options.push(("pcsx2_renderer", "paraLLEl-GS")),
+                CoreRenderBackend::OpenGlCore { .. } | CoreRenderBackend::OpenGlCompat => {
+                    options.push(("pcsx2_renderer", "OpenGL"));
+                }
+                CoreRenderBackend::Software => options.push(("pcsx2_renderer", "Software (SW)")),
+                CoreRenderBackend::VulkanParallelRdp | CoreRenderBackend::Metal => {}
             }
-            CoreRenderBackend::Software => options.push(("pcsx2_renderer", "Software (SW)")),
-            CoreRenderBackend::VulkanParallelRdp | CoreRenderBackend::Metal => {}
-        },
+        }
         "gc" => {
             if backend != CoreRenderBackend::Software {
                 options.push(("dolphin_renderer", "Hardware"));
+                // 2 = Async (UberShaders)：消除同步编译着色器导致的 70ms+ p99 卡顿
+                options.push(("dolphin_shader_compilation_mode", "2"));
+                options.push(("dolphin_gpu_texture_decoding", "enabled"));
+                // 降低默认日志噪音（2 = Warning），关闭频繁刷屏通道
+                options.push(("dolphin_log_level", "2"));
+                options.push(("dolphin_log_boot_enabled", "disabled"));
+                options.push(("dolphin_log_core_enabled", "disabled"));
+                options.push(("dolphin_log_video_enabled", "disabled"));
+                options.push(("dolphin_log_common_enabled", "disabled"));
             }
+        }
+        "dreamcast" => {
+            options.push(("reicast_gdrom_fast_loading", "enabled"));
         }
         "nds" => {
             options.push(("melonds_boot_directly", "enabled"));
@@ -1007,13 +1031,14 @@ mod tests {
         assert!(!citra_mac_no_vk.hw_render_allowed);
         assert!(citra_mac_no_vk.diagnostic.is_some());
 
-        // PSV 在 macOS 强制 Vulkan + Double Buffer，无硬件渲染器时明确诊断
+        // PSV 在 macOS 强制 Vulkan + double-buffer，无硬件渲染器时明确诊断
         let psv_mac = resolve_backend("psv", HostOs::MacOs, &BackendCapabilities::all_desktop(), None, None);
         assert_eq!(psv_mac.backend, CoreRenderBackend::Vulkan);
         assert!(psv_mac.reject_gl_hw_render);
         assert!(psv_mac.options.contains(&("vita3k_backend_renderer", "Vulkan")));
-        assert!(psv_mac.options.contains(&("vita3k_memory_mapping", "Double Buffer")));
+        assert!(psv_mac.options.contains(&("vita3k_memory_mapping", "double-buffer")));
         assert!(psv_mac.options.contains(&("vita3k_async_pipeline", "enabled")));
+        assert!(psv_mac.options.contains(&("vita3k_cpu_opt", "enabled")));
 
         let psv_mac_gl = resolve_backend("psv", HostOs::MacOs, &BackendCapabilities::all_desktop(), Some("opengl"), None);
         assert!(psv_mac_gl.diagnostic.is_some());
@@ -1093,5 +1118,33 @@ mod tests {
             let sel = resolve_backend(profile.id, HostOs::MacOs, &caps, None, None);
             assert!(sel.diagnostic.is_none(), "unexpected error for {}: {:?}", profile.id, sel.diagnostic);
         }
+    }
+
+    #[test]
+    fn per_core_performance_defaults_match_registered_option_tokens() {
+        let caps = BackendCapabilities::all_desktop();
+
+        let gc = resolve_backend("gc", HostOs::MacOs, &caps, None, None);
+        assert!(gc.options.contains(&("dolphin_shader_compilation_mode", "2")));
+        assert!(gc.options.contains(&("dolphin_gpu_texture_decoding", "enabled")));
+        assert!(gc.options.contains(&("dolphin_log_level", "2")));
+        assert!(gc.options.contains(&("dolphin_log_video_enabled", "disabled")));
+
+        let wiiu = resolve_backend("wiiu", HostOs::MacOs, &caps, None, None);
+        assert!(wiiu.options.contains(&("cemu_render_ahead", "enabled")));
+        assert!(wiiu.options.contains(&("cemu_log_to_file", "disabled")));
+        assert!(wiiu.options.contains(&("cemu_async_shader_compile", "enabled")));
+
+        let n64 = resolve_backend("n64", HostOs::MacOs, &caps, None, None);
+        assert!(n64.options.contains(&("mupen64plus-FrameDuping", "True")));
+
+        let psp = resolve_backend("psp", HostOs::MacOs, &caps, None, None);
+        assert!(psp.options.contains(&("ppsspp_inflight_frames", "Up to 2")));
+
+        let dc = resolve_backend("dreamcast", HostOs::MacOs, &caps, None, None);
+        assert!(dc.options.contains(&("reicast_gdrom_fast_loading", "enabled")));
+
+        let ps2 = resolve_backend("ps2", HostOs::MacOs, &caps, None, None);
+        assert!(ps2.options.contains(&("pcsx2_fastcdvd", "enabled")));
     }
 }

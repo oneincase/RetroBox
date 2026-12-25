@@ -361,6 +361,21 @@ mod frontend_tests {
             .into_iter()
             .collect::<HashMap<_, _>>();
         assert_eq!(snapshot.get("dolphin_efb_scale"), Some(&"3".to_owned()));
+        assert_eq!(
+            internal_resolution_option("psv"),
+            Some("vita3k_resolution_multiplier")
+        );
+        let cap = internal_resolution_capability("psv").unwrap();
+        assert_eq!(cap.values, &["1", "2", "3", "4"]);
+        seed_core_options(platforms::profile_for("psv").unwrap());
+        assert!(set_internal_resolution("psv", 2).unwrap());
+        let snapshot = core_options_snapshot()
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        assert_eq!(
+            snapshot.get("vita3k_resolution_multiplier"),
+            Some(&"2".to_owned())
+        );
         for platform in [
             "sms",
             "gg",
