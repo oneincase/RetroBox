@@ -120,4 +120,5 @@ exec "$HERE/usr/bin/retrobox" "$@"
 EOF
 chmod 755 "$APPDIR/AppRun"
 
+"$SCRIPT_DIR/sweep-target.sh" || true
 echo "Built $APPDIR (missing cores: $missing)"

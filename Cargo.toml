@@ -15,8 +15,14 @@ exclude = ["cores-src"]
 
 # 与 prototype 原有配置一致：依赖全优化，workspace 成员 crate 轻优化。
 # （profile 只在 workspace 根生效，已从 prototype/Cargo.toml 上收。）
+# 为控制 target/debug 体积，成员保留行号表（满足 panic/backtrace 定位），
+# 第三方依赖在 dev/test 中关闭调试符号（可用 RETROBOX_FULL_DEBUG=1 或局部覆盖恢复）。
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = 0
+# Cargo 在 debug = 0 时默认传 -C strip=debuginfo，macOS arm64 下可能破坏大体积 proc-macro (.dylib) 元数据查找
+strip = "none"

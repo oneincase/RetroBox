@@ -11,4 +11,5 @@ test -x target/RetroBox.app/Contents/MacOS/retrobox
 test -f target/RetroBox.app/Contents/Resources/RetroBox.icns
 test -f target/RetroBox.app/Contents/Resources/fceumm_libretro.dylib
 plutil -lint target/RetroBox.app/Contents/Info.plist
+"$ROOT/scripts/sweep-target.sh" || true
 echo "macOS smoke test passed"

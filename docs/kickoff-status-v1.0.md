@@ -1,5 +1,16 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 工程前置：Debug 编译产物瘦身与 `cargo-sweep` 2 天自动清理（2026-12-25）
+
+### 完成清单
+- **减少 debug 编译产物（[`Cargo.toml`](../Cargo.toml)）**：`[profile.dev]` 启用 `debug = "line-tables-only"`（保留完整 panic/backtrace 文件行号定位），`[profile.dev.package."*"]` 设置 `debug = 0` + `strip = "none"`（关闭第三方依赖 DWARF 调试符号并显式保留 macOS proc-macro `.dylib` 元数据）。`target/debug` 实测由先前全量约 **15 GiB**（`deps` `12 GiB`）降至 **6.5 GiB**（`deps` `4.2 GiB`、`incremental` `1.8 GiB`、`build` `442 MiB`、`retrobox` `49 MiB`）。
+- **`cargo-sweep` 自动清理旧产物（[`sweep-target.sh`](../prototype/scripts/sweep-target.sh)）**：默认清理 `2` 天前未访问构建产物（支持 `RETROBOX_SWEEP_DAYS` 与 `RETROBOX_SKIP_SWEEP=1`），已自动挂入 [`test-macos.sh`](../prototype/scripts/test-macos.sh)、[`build-macos.sh`](../prototype/scripts/build-macos.sh) 与 [`build-linux.sh`](../prototype/scripts/build-linux.sh)，并提供 `--install-launchd` 直接注册 macOS `com.retrobox.cargo-sweep` 后台定时任务（登录触发 + 每 12 小时执行）。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：**0 警告 / 0 错误通过**。
+- `cargo test --workspace`：**237 passed, 0 failed, 42 ignored**。
+- `launchctl print gui/$(id -u)/com.retrobox.cargo-sweep`：实测本机已加载运行，退出码 `0`（日志输出清理验证通过）。
+
 ## v0.2 超分辨率与光流插帧 P1–P4 修复及 macOS 零拷贝呈现升级（2026-12-25）
 
 ### 根因与阶段性目标

@@ -122,4 +122,5 @@ else
   codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 fi
 touch "$APP"
+"$ROOT/scripts/sweep-target.sh" || true
 echo "Built $APP"
