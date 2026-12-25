@@ -288,11 +288,13 @@ RetroBox/
 ## 版本与路线图
 
 - **v0.2.0（当前 · 桌面三端 GA 收口）**：完成 macOS `arm64` / Windows `x86_64` / Linux `x86_64` 全平台内核隔离、二维最优图形渲染、桌面外壳、签名更新与 GitHub Actions CI；最新验收进展见 [`docs/kickoff-status-v1.0.md`](./docs/kickoff-status-v1.0.md)。
-- **v0.3（规划中 · 移动端适配）**：推进 **Android** 与 **iOS**（支持双通道与侧载 JIT）适配，规划见 [`docs/platform-adaptation-plan-v0.2.md`](./docs/platform-adaptation-plan-v0.2.md)。
+- **v0.3（规划中 · PS Vita & Wii U 桌面扩展）**：原移动端计划（Android / iOS）暂时搁置延后至 **v0.4+**；v0.3 聚焦桌面三端（macOS 15+ `arm64` / Windows `x86_64` / Linux Ubuntu 22.04+ `x86_64`）接入 **PS Vita（`vita3k_libretro`）** 与 **Wii U（`cemu_libretro` / `parallel-gx2`，macOS 按「MoltenVK 基线 → 离屏 Metal SHM → 跨进程 `IOSurface` 零拷贝」三步推进）**，规划见 [`docs/platform-adaptation-plan-v0.3.md`](./docs/platform-adaptation-plan-v0.3.md) 与 [`docs/v0.3-psv-cemu-integration-plan-v1.0.md`](./docs/v0.3-psv-cemu-integration-plan-v1.0.md)。
+- **v0.4+（规划延后 · 移动端适配）**：推进 **Android** 与 **iOS**（支持双通道与侧载 JIT）适配，历史规划保留于 [`docs/platform-adaptation-plan-v0.2.md`](./docs/platform-adaptation-plan-v0.2.md)。
 
 <details>
 <summary><b>核心设计与规划文档索引</b></summary>
 
+- [`docs/platform-adaptation-plan-v0.3.md`](./docs/platform-adaptation-plan-v0.3.md) · [`docs/v0.3-psv-cemu-integration-plan-v1.0.md`](./docs/v0.3-psv-cemu-integration-plan-v1.0.md) — v0.3 桌面 PSV / Wii U（Cemu Mac Metal）接入规划与移动端延后口径
 - [`docs/kickoff-status-v1.0.md`](./docs/kickoff-status-v1.0.md) — 项目唯一实时进展与实测验收状态文档
 - [`docs/rendering-backend-fit-v1.0.md`](./docs/rendering-backend-fit-v1.0.md) — 宿主 OS × 目标系统二维渲染后端适配规范与核心准入清单
 - [`docs/slint-component-spec-v0.3.md`](./docs/slint-component-spec-v0.3.md) — 无边框桌面外壳、Slint 页面组件与交互契约

@@ -57,9 +57,9 @@
 | SAVE-002 | P1 | 实现自动存档、原子写入和备份 | BE | SAVE-001, LIB-001 | 5 天 | 存档管理器 | 模拟器强制退出后不产生半写入存档 |
 | SAVE-003 | P2 | 实现截图和云同步接口 | BE, OPS | SAVE-002 | 8 天 | 可插拔同步接口 | 本地备份、冲突检测和恢复测试通过 |
 | PLAT-001 | P0 | Windows/macOS/Linux 桌面壳 | PLAT | GFX-001, AUDIO-001, INPUT-002 | 8 天 | 三端可执行构建、`window_shell.rs`（Win32/Linux 无边框最大化与无混成器 X11 自适应）、Wayland `drag_window()` 与 Linux CJK 字体随包暂存（v0.2.0） | CI 交叉/本地构建通过；Windows/Linux 实机安装、启动与全屏待复测 |
-| PLAT-002 | P1 | Android 平台壳和 ARM64 构建 | PLAT | GFX-001, AUDIO-001, INPUT-003 | 8 天 | APK/AAB、文件导入 | 真机启动、导入、运行、触摸和蓝牙手柄通过 |
-| PLAT-003 | P1 | iOS 平台壳和核心打包 | PLAT, LEGAL | GFX-001, AUDIO-001, INPUT-003, ARC-004 | 10 天 | iOS 构建和核心清单 | 真机启动、文件导入、运行，核心加载方式可审核追踪 |
-| PLAT-004 | P1 | 移动端性能和电池策略 | PLAT, GFX, AUDIO | PLAT-002, PLAT-003 | 6 天 | 降频、后台、温度策略 | 30 分钟运行无明显失控发热，后台可恢复 |
+| PLAT-002 | P1 | Android 平台壳和 ARM64 构建 | PLAT | GFX-001, AUDIO-001, INPUT-003 | 8 天 | （v0.3 策略调整：移动端计划暂缓延后至 v0.4+，保留 `platforms/android/` 原型资产）APK/AAB、文件导入 | 真机启动、导入、运行、触摸和蓝牙手柄通过 |
+| PLAT-003 | P1 | iOS 平台壳和核心打包 | PLAT, LEGAL | GFX-001, AUDIO-001, INPUT-003, ARC-004 | 10 天 | （v0.3 策略调整：移动端计划暂缓延后至 v0.4+）iOS 构建和核心清单 | 真机启动、文件导入、运行，核心加载方式可审核追踪 |
+| PLAT-004 | P1 | 移动端性能和电池策略 | PLAT, GFX, AUDIO | PLAT-002, PLAT-003 | 6 天 | （v0.3 策略调整：移动端计划暂缓延后至 v0.4+）降频、后台、温度策略 | 30 分钟运行无明显失控发热，后台可恢复 |
 | QA-001 | P0 | 建立测试样例和兼容性矩阵 | QA, BE | ARC-005 | 4 天 | 测试集、设备矩阵 | 每个平台、核心、图形后端有责任人和测试结果字段 |
 | QA-002 | P0 | 建立核心回归测试 | QA, BE | EMU-001, EMU-003 | 6 天 | 自动/半自动回归脚本 | 加载、运行、输入、存档和退出回归可重复执行 |
 | QA-003 | P1 | 建立性能基线和帧时间采集 | QA, GFX, AUDIO | GFX-003, AUDIO-003 | 5 天 | 性能报告模板 | 能输出帧时间、音频欠载、内存和设备信息 |
@@ -68,7 +68,7 @@
 | OPS-002 | P1 | 签名、打包和自动更新 | OPS, PLAT | PLAT-001 | 6 天 | `updater.rs` + `sign-release-manifest.py` + 设置页自动检查/取消下载/跳过版本/自定义 HTTPS 镜像与多目录/PID 替换回滚（v0.2.0） | 本地 HTTPS/压缩包回归单测通过；线上 GitHub Release 跨版本升级实机验收待续 |
 | OPS-003 | P1 | 崩溃报告和诊断日志 | OPS, QA | OPS-001 | 4 天 | 脱敏日志和崩溃报告 | 能定位平台、核心、后端和错误码，不记录 ROM 内容 |
 | LEGAL-001 | P0 | 完成核心许可证复核 | LEGAL | ARC-004, ARC-005 | 5 天 | 三端打包脚本自动归档 `licenses/`（上游 COPYING/LICENSE + `CORES-PROVENANCE.txt` + `THIRD_PARTY.md` 精确 Citra commit 与补丁列表） | 发布包内全部 24 枚核心均随附完整许可与溯源清单 |
-| LEGAL-002 | P1 | 完成商店隐私和内容说明 | LEGAL, OPS | PLAT-002, PLAT-003 | 5 天 | 隐私政策、商店材料 | ROM/BIOS 不上传，权限用途和数据收集说明一致 |
+| LEGAL-002 | P1 | 完成商店隐私和内容说明 | LEGAL, OPS | PLAT-002, PLAT-003 | 5 天 | （v0.3 策略调整：随移动端计划暂缓延后至 v0.4+）隐私政策、商店材料 | ROM/BIOS 不上传，权限用途和数据收集说明一致 |
 
 ## 依赖关系摘要
 
@@ -159,6 +159,16 @@ OPS-001、PLAT-001、QA-001、QA-002，然后并行推进 PLAT-002、PLAT-003、
 | SYNC-008 | P1 | 实现首次配对码和共享密钥派生 | BE, UI | SYNC-003, SYNC-005 | 5 天 | SPAKE2 配对码（5 分钟 UI 倒计时）与手动 IPv4/PIN 输入校验（v0.5.96） | 回环回归通过；双机实机互联待验收 |
 | SYNC-009 | P1 | 实现设备移除和密钥轮换 | BE, UI, QA | SYNC-008 | 5 天 | `pairing::unpair`/`rotate_key` + `migrate_webdav_encryption` 轮换后原地 `If-Match` 重加密云端存档（v0.2.0） | 单测验证移除、轮换新 256-bit 密钥与 WebDAV E2E 重加密迁移 |
 | SYNC-010 | P2 | 接入 S3 provider | BE, OPS | SYNC-003 | 8 天 | S3 provider | S3 兼容服务可完成加密对象存储流程 |
+
+## v0.3 桌面扩展：PS Vita 与 Wii U（Cemu / Mac Metal）新增任务
+
+| ID | 优先级 | 任务 | 负责人 | 依赖 | 工期 | 交付物 | 验收标准 |
+|---|---|---|---|---|---:|---|---|
+| INPUT-005 | P0 | 补齐 v0.3 共性 ABI、真双模拟摇杆与独立存档目录 | BE, PLAT | EMU-002 | 6 天 | 独立 `ENV_GET_SAVE_DIRECTORY`、`SET_GEOMETRY`/`SET_SYSTEM_AV_INFO`/`SET_MESSAGE_EXT`/`SHUTDOWN`/`SET_HW_SHARED_CONTEXT`、左/右真双摇杆与多端口（`port 0..3`）透传 | 双模拟摇杆、动态几何分辨率与 Win/Linux 共享 GL 上下文单测全绿 |
+| EMU-007 | P1 | 接入 PS Vita 核心（`vita3k_libretro`） | BE, PLAT, LEGAL | INPUT-005 | 8 天 | `psv` 档案、`.vpk`/`.pkg`/`.zip`/`eboot.bin` 消歧、`REQ_PSV` 固件巡检、macOS 15+ 源码编译与 Ubuntu 22.04（`GLIBC <= 2.35`）编译、前/后触控与封面/DAT | 三端 `probe_abi` 与 GLIBC `<= 2.35` 门禁通过；合法 `.vpk` 在隔离进程稳定出帧与退卡 |
+| EMU-008 | P1 | 接入 Wii U 基线（`cemu_libretro` / `parallel-gx2`） | BE, PLAT, LEGAL | INPUT-005 | 7 天 | `wiiu` 档案、`.wua`/`.wud`/`.wux`/`.iso`/`.rpx`/`.elf`/`title.tmd` 识别与目录边界、`keys.txt`/`mlc01` 隔离、TV/DRC 布局切换与 macOS MoltenVK 基线 | 三端 `probe_abi` 与隔离进程冒烟通过；`SET_GEOMETRY` 切屏与 `mlc01` 路径隔离验证通过 |
+| GFX-006 | P1 | 实现 macOS 15+ Cemu 原生 Metal 离屏 SHM 与跨进程 `IOSurface` 零拷贝 | GFX, BE, PLAT | EMU-008 | 10 天 | `parallel-gx2` Metal 补丁（`SelectedGraphicsAPI::Metal` + 无 `NSView` 离屏 `MTLTexture`）、Step 2 离屏 SHM 回读、Step 3 跨进程 `IOSurface`/Mach Port 零拷贝对接 `apple_bridge.m` | macOS 15+ `arm64` 实机 `Metal` 后端出帧正常，几何着色器场景无破图，零拷贝吞吐优于 MoltenVK 基线 |
+| QA-005 | P1 | 完成 v0.3 28 平台打包、文档/图标/中文化与 10 分钟长稳验收 | QA, UI, OPS | EMU-007, GFX-006 | 5 天 | `Info.plist` `15.0` 升级、`PlatformIcon`、内嵌图标提取、`options_zh` 翻译、`licenses/` GPL-2.0+/MPL-2.0 归档与三端长稳报告 | `check-docs.py` 0 断链、`cargo test` 全过、Ubuntu 22.04 `readelf` 校验通过、PSV/Cemu 10 分钟长稳无异常 |
 
 
 ## 最终审计说明
