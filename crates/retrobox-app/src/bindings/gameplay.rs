@@ -681,12 +681,21 @@ pub(super) fn bind_gameplay_actions(
 
     ui.on_open_game_graphics({
         let ui_handle = ui.as_weak();
+        let display = Rc::clone(display);
+        let runtime = Rc::clone(runtime);
         move || {
             if let Some(ui) = ui_handle.upgrade() {
+                let detail = ui.get_detail();
                 ui.set_detail_open(false);
-                ui.invoke_graphics(10, 0);
+                ui.invoke_focus_home();
                 ui.set_gfx_index(1);
                 ui.set_gfx_open(true);
+                display.borrow_mut().open_for_detail(
+                    &ui,
+                    &runtime.borrow(),
+                    detail.platform.as_str(),
+                    detail.game_id.as_str(),
+                );
             }
         }
     });

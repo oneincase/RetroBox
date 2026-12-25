@@ -20,7 +20,7 @@ export component GfxOverlay inherits Rectangle {
     callback adjust-graphics(int, int);
 
     property <length> panel-w: Math.min(412px, Math.max(296px, root.width * 0.48));
-    property <bool> reopen-notice: gfx-values.length == 16 || root.current-platform == "PSV" || root.current-platform == "WIIU";
+    property <bool> reopen-notice: gfx-values.length == 16 || root.current-platform == "PSV" || root.current-platform == "WIIU" || root.current-platform == "PSP";
 
     background: Theme.bg-canvas;
     TouchArea {}
@@ -87,22 +87,79 @@ export component GfxOverlay inherits Rectangle {
                         UiText.tx(is-english, "Sharpness", "锐化增强"),
                         UiText.tx(is-english, "Frame Gen", "流畅插帧")
                     ][enh-idx];
+                property <bool> is-reset: i == gfx-values.length - 1;
                 property <length> row-step: Math.max(33px, (parent.height - 4px) / Math.max(1, gfx-values.length));
+                property <length> val-x: Math.min(130px, parent.width * 0.42);
                 x: 2px; width: parent.width - 4px; y: i * self.row-step;
                 height: Math.max(30px, self.row-step - 2px); border-radius: 8px;
                 background: gfx-index == i ? #E5EFFD : #FFFFFF08;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        gfx-index = i;
+                        if parent.is-reset {
+                            root.adjust-graphics(i, 0);
+                        }
+                    }
+                }
                 Text {
                     x: 12px; width: Math.min(118px, parent.width * 0.40); overflow: elide;
                     text: parent.title; color: gfx-index == i ? #16283F : Theme.text-primary;
                     font-size: 13px; font-weight: 600; vertical-alignment: center;
                 }
-                Text {
-                    x: Math.min(130px, parent.width * 0.42); width: parent.width - self.x - 10px;
-                    text: "‹   " + value + "   ›";
+                if is-reset : Text {
+                    x: parent.val-x; width: parent.width - parent.val-x - 12px;
+                    text: value;
                     color: gfx-index == i ? #183857 : Theme.status-info; font-size: 13px; font-weight: 600;
                     horizontal-alignment: right; vertical-alignment: center; overflow: elide;
                 }
-                TouchArea { mouse-cursor: pointer; clicked => { gfx-index = i; root.adjust-graphics(i, self.mouse-x < self.width * 0.57 ? -1 : 1); } }
+                if !is-reset : Rectangle {
+                    x: parent.val-x; y: 2px;
+                    width: parent.width - parent.val-x - 6px;
+                    height: parent.height - 4px;
+                    Rectangle {
+                        x: 0px; y: 0px; width: 28px; height: parent.height; border-radius: 6px;
+                        background: dec-ta.has-hover ? (gfx-index == i ? #18385722 : #FFFFFF1C) : transparent;
+                        Text {
+                            text: "‹";
+                            color: gfx-index == i ? #183857 : Theme.status-info;
+                            font-size: 15px; font-weight: 800;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        dec-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { gfx-index = i; root.adjust-graphics(i, -1); }
+                        }
+                    }
+                    Rectangle {
+                        x: 28px; y: 0px; width: Math.max(24px, parent.width - 56px); height: parent.height;
+                        Text {
+                            width: parent.width; height: parent.height;
+                            text: value;
+                            color: gfx-index == i ? #183857 : Theme.status-info;
+                            font-size: 13px; font-weight: 600;
+                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { gfx-index = i; root.adjust-graphics(i, 1); }
+                        }
+                    }
+                    Rectangle {
+                        x: parent.width - 28px; y: 0px; width: 28px; height: parent.height; border-radius: 6px;
+                        background: inc-ta.has-hover ? (gfx-index == i ? #18385722 : #FFFFFF1C) : transparent;
+                        Text {
+                            text: "›";
+                            color: gfx-index == i ? #183857 : Theme.status-info;
+                            font-size: 15px; font-weight: 800;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        inc-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { gfx-index = i; root.adjust-graphics(i, 1); }
+                        }
+                    }
+                }
             }
         }
         HorizontalLayout {

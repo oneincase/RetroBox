@@ -174,6 +174,7 @@ pub struct Display {
     pub(super) profiles: Profiles,
     pub(super) draft: Profiles,
     pub(super) scope: String,
+    pub(super) detail_scope: Option<String>,
     pub(super) current: String,
     pub(super) last: Option<Picture>,
     pub(super) last_io_surface: Option<(u32, u32, u32, Option<Arc<NativeSurfaceLease>>)>,

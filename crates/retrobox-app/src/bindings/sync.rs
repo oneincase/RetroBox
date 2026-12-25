@@ -155,6 +155,7 @@ pub(super) fn bind_sync_and_pairing(
     session: &ui_io::Session,
     pending_launch: &PendingLaunchSlot,
 ) {
+    let pending_slot_engine = Arc::new(Mutex::new(None::<Engine>));
     let sync_slot = {
         let weak = ui.as_weak();
         let runtime = runtime.clone();
@@ -162,7 +163,7 @@ pub(super) fn bind_sync_and_pairing(
         let root = root.to_path_buf();
         let prefs = Arc::clone(prefs);
         let session_sync = session.clone();
-        let pending = Arc::new(Mutex::new(None::<Engine>));
+        let pending = Arc::clone(&pending_slot_engine);
         move |decision: Option<ConflictChoice>| {
             let Some(ui) = weak.upgrade() else { return };
             if ui.get_sync_status() == "syncing" {
@@ -234,11 +235,20 @@ pub(super) fn bind_sync_and_pairing(
             });
         }
     };
+    ui.on_dismiss_conflict({
+        let pending_launch = Arc::clone(pending_launch);
+        let pending_slot = Arc::clone(&pending_slot_engine);
+        move || {
+            *pending_launch.lock().unwrap() = None;
+            *pending_slot.lock().unwrap() = None;
+        }
+    });
     let sync_now = sync_slot.clone();
     ui.on_sync_now(move || sync_now(None));
     ui.on_resolve_conflict({
         let weak = ui.as_weak();
         let pending_launch = Arc::clone(pending_launch);
+        let pending_slot = Arc::clone(&pending_slot_engine);
         let session = session.clone();
         move |choice| {
             let conflict_choice = if choice == "local" {
@@ -277,6 +287,20 @@ pub(super) fn bind_sync_and_pairing(
                         }
                     }
                 });
+                return;
+            }
+            if pending_slot.lock().unwrap().is_none() {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_sync_status("idle".into());
+                    ui.set_toast(
+                        if ui.get_is_english() {
+                            "No active conflict to resolve; launch the game to resolve"
+                        } else {
+                            "当前无可决策的单槽冲突，请启动对应游戏处理冲突"
+                        }
+                        .into(),
+                    );
+                }
                 return;
             }
             sync_slot(Some(conflict_choice));
@@ -500,7 +524,7 @@ pub(super) fn bind_sync_and_pairing(
                 let status_str = if failed > 0 {
                     "failed"
                 } else if conflicts > 0 {
-                    "conflict"
+                    "conflict-summary"
                 } else if total == 0 {
                     "idle"
                 } else {
@@ -512,14 +536,20 @@ pub(super) fn bind_sync_and_pairing(
                     format!("共 {total} 项：{ok} 成功 · {conflicts} 冲突 · {failed} 失败");
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_sync_status(status_str.into());
+                    let en = ui.get_is_english();
                     ui.set_batch_sync_summary(
-                        if ui.get_is_english() {
-                            summary_en
-                        } else {
-                            summary_zh
-                        }
-                        .into(),
+                        if en { summary_en } else { summary_zh }.into(),
                     );
+                    if conflicts > 0 {
+                        ui.set_toast(
+                            if en {
+                                format!("{conflicts} save conflict(s) found — open the game to choose local or remote")
+                            } else {
+                                format!("发现 {conflicts} 处存档冲突，启动对应游戏即可选择保留版本")
+                            }
+                            .into(),
+                        );
+                    }
                     refresh_backups_into_ui(&ui, &engine);
                 });
             });
@@ -818,8 +848,10 @@ pub(super) fn start_main_loop(
         let mut last_pairing_at = std::time::Instant::now();
         let mut last_metadata_at = std::time::Instant::now();
         let mut last_auto_cycle_at = std::time::Instant::now();
-        let mut notice = (SharedString::default(), SharedString::default());
-        let mut shown = std::time::Instant::now();
+        let mut last_toast = SharedString::default();
+        let mut toast_shown = std::time::Instant::now();
+        let mut last_error = SharedString::default();
+        let mut error_shown = std::time::Instant::now();
         let mut perf_at = std::time::Instant::now();
         let mut perf_frames: Option<u64> = None;
         let mut perf_presented: Option<u64> = None;
@@ -846,16 +878,28 @@ pub(super) fn start_main_loop(
                 return;
             }
             let ui = ui_handle.upgrade().unwrap();
-            let current = (ui.get_load_error(), ui.get_toast());
-            if current != notice {
-                notice = current;
-                shown = std::time::Instant::now();
+            let cur_toast = ui.get_toast();
+            if cur_toast != last_toast {
+                last_toast = cur_toast;
+                toast_shown = std::time::Instant::now();
             }
-            if shown.elapsed() > Duration::from_secs(4)
-                && (!notice.0.is_empty() || !notice.1.is_empty())
+            if !last_toast.is_empty() && toast_shown.elapsed() > Duration::from_secs(4) {
+                ui.set_toast("".into());
+                last_toast = SharedString::default();
+            }
+            let cur_error = ui.get_load_error();
+            if cur_error != last_error {
+                last_error = cur_error;
+                error_shown = std::time::Instant::now();
+            }
+            let error_sticky = ui.get_load_error_needs_setup();
+            if !last_error.is_empty()
+                && !error_sticky
+                && error_shown.elapsed() > Duration::from_secs(10)
             {
                 ui.set_load_error("".into());
-                ui.set_toast("".into());
+                ui.set_load_error_needs_setup(false);
+                last_error = SharedString::default();
             }
             let gamepad_known = ui.get_gamepad_connected();
             let capturing_pad = !ui.get_capturing_action().is_empty()
@@ -1110,8 +1154,8 @@ pub(super) fn start_main_loop(
             let active_ui = ui.get_gamepad_connected()
                 || capturing_pad
                 || ui.get_pairing_status() == "waiting"
-                || !notice.0.is_empty()
-                || !notice.1.is_empty()
+                || !last_toast.is_empty()
+                || (!last_error.is_empty() && !error_sticky)
                 || metadata_active.load(Ordering::Acquire)
                 || metadata_queue.has_pending()
                 || library_save_dirty.load(Ordering::Acquire)

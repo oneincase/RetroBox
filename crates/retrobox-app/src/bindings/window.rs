@@ -216,6 +216,10 @@ pub(crate) fn bind_window_exit_controls(
             if ui.get_busy() || ui.get_app_exit_confirm_open() {
                 return;
             }
+            if !ui.get_capturing_action().is_empty() {
+                ui.set_capturing_action("".into());
+                ui.set_capturing_target("".into());
+            }
             let (has_game, can_save) = {
                 let rt = runtime.borrow();
                 (rt.has_game(), rt.supports_save_state())

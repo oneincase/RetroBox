@@ -12,6 +12,7 @@ impl Display {
             profiles:Profiles::default(),
             draft:Profiles::default(),
             scope:"*".into(),
+            detail_scope:None,
             current:String::new(),
             last:None,
             last_io_surface:None,
@@ -56,7 +57,43 @@ impl Display {
 
 
     pub(super) fn platform<'a>(&'a self,rt:&'a Runtime)->&'a str{
-        if self.scope.starts_with("game/"){&rt.platform}else{&self.scope}
+        if let Some(rest) = self.scope.strip_prefix("game/") {
+            rest.split('/').next().filter(|p| !p.is_empty()).unwrap_or(&rt.platform)
+        } else {
+            &self.scope
+        }
+    }
+    #[doc(hidden)]
+    pub fn open_for_detail(&mut self, ui: &AppWindow, rt: &Runtime, platform_display: &str, game_id: &str) {
+        self.draft = self.profiles.clone();
+        let pid = platforms::PROFILES
+            .iter()
+            .find(|p| p.display_name == platform_display || p.id.eq_ignore_ascii_case(platform_display))
+            .map(|p| p.id);
+        let scope = match (pid, !game_id.is_empty()) {
+            (Some(pid), true) => {
+                let prefix = format!("game/{pid}/");
+                let suffix = format!("/{game_id}");
+                self.profiles
+                    .entries
+                    .keys()
+                    .find(|k| k.starts_with(&prefix) && k.ends_with(&suffix))
+                    .cloned()
+                    .unwrap_or_else(|| format!("game/{pid}//{game_id}"))
+            }
+            (Some(pid), false) => pid.to_owned(),
+            (None, _) => "*".to_owned(),
+        };
+        self.detail_scope = scope.starts_with("game/").then(|| scope.clone());
+        self.scope = scope;
+        if self.last.is_none() && self.last_io_surface.is_none() {
+            self.last = Some(self.sample.clone());
+            self.showing_sample = !rt.has_game();
+        }
+        ui.set_gfx_original(false);
+        self.labels(ui, rt);
+        self.dirty = true;
+        self.repaint = true;
     }
     pub(super) fn labels(&self,ui:&AppWindow,rt:&Runtime){
         let en=ui.get_is_english();
@@ -118,14 +155,34 @@ impl Display {
                 label(&PSP_MSAA, o.msaa),
             ]);
         }
+        let scope_platform = if p == "*" {
+            String::new()
+        } else {
+            platforms::display_for(p)
+        };
+        ui.set_gfx_scope_platform(scope_platform.into());
         ui.set_gfx_values(Rc::new(VecModel::from(values.into_iter().map(SharedString::from).collect::<Vec<_>>())).into());
     }
     pub(super) fn edit(&mut self,ui:&AppWindow,rt:&Runtime,row:i32,d:i32){
         match row {
-            10=>{self.draft=self.profiles.clone();self.scope=if rt.has_game(){game_key(rt)}else{"*".into()};}
+            10=>{
+                self.draft=self.profiles.clone();
+                self.detail_scope=None;
+                self.scope=if rt.has_game(){game_key(rt)}else{"*".into()};
+            }
             0=>{
                 let mut scopes=vec!["*".to_owned()];
                 if rt.has_game(){scopes.extend([rt.platform.clone(),game_key(rt)]);}
+                else if let Some(detail_key) = self.detail_scope.clone() {
+                    if let Some(pid) = detail_key
+                        .strip_prefix("game/")
+                        .and_then(|rest| rest.split('/').next())
+                        .filter(|p| !p.is_empty())
+                    {
+                        scopes.push(pid.to_owned());
+                    }
+                    scopes.push(detail_key);
+                }
                 else{scopes.extend(PROFILES.iter().map(|p|p.id.to_owned()));}
                 let i=scopes.iter().position(|p|p==&self.scope).unwrap_or_default();
                 self.scope=scopes[(i as i32+d).rem_euclid(scopes.len() as i32) as usize].clone();
@@ -289,8 +346,10 @@ impl Display {
             self.showing_sample = false;
             ui.set_game_frame(slint::Image::default());
         }
+        self.detail_scope = None;
         ui.set_gfx_open(false);
         ui.set_gfx_original(false);
+        ui.set_gfx_scope_platform("".into());
         self.dirty = true;
         self.dirty_labels = true;
     }
@@ -298,6 +357,7 @@ impl Display {
     /// B 取消：草稿回滚到已提交配置并关闭面板；若运行中曾试调核心内部分辨率，一并还原。
     pub(super) fn cancel(&mut self,ui:&AppWindow,rt:&Runtime){
         self.draft = self.profiles.clone();
+        self.detail_scope = None;
         if rt.has_game() && !matches!(rt.platform.as_str(), "psp" | "psv" | "wiiu") {
             let committed = self.profiles.effective(&game_key(rt), &rt.platform);
             let _ = rt.set_internal_resolution(&rt.platform, committed.internal);
@@ -310,6 +370,7 @@ impl Display {
         }
         ui.set_gfx_open(false);
         ui.set_gfx_original(false);
+        ui.set_gfx_scope_platform("".into());
         self.dirty = true;
     }
 

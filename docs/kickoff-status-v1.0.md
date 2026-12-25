@@ -1,5 +1,24 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 UI 缺陷整改第一批（Batch 4A）：7 项 P0 级交互与状态机缺陷修复（2026-12-25）
+
+### 完成清单
+- **弹性按钮契约与配对/表单焦点修复（[`pill_button.slint`](../crates/retrobox-ui/ui/components/pill_button.slint) / [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - 将 `PillButton` 固定 `width: 120px` 改为 `min-width: 0px; preferred-width: 120px;`，恢复详情/暂停底部三键、`GfxOverlay`、`SyncOverlays` 与设置页分类 3/4 全部 `horizontal-stretch: 1` 等宽填充并消除抽屉右边距溢出；
+  - 修复设置页分类 3 折叠态下 `settings-activate` 未加 `manual-open` 守卫导致「轮换加密密钥」「解除配对」死代码及误聚焦隐藏输入框的问题，并补齐底部两键 `← →` 导航与回侧栏；
+  - 为设置页分类 0/1/2 全部 7 个 `TextInput` 补齐 `Esc` 退出焦点与回车提交，并在 `DetailPauseOverlay` 改名态点击遮罩关闭时调用 `focus-home()`。
+- **画面与着色器作用域/预览/步进热区与冲突/浮层/Toast 修复（[`gameplay.rs`](../crates/retrobox-app/src/bindings/gameplay.rs) / [`profile.rs`](../crates/retrobox-app/src/graphics/profile.rs) / [`presenter.rs`](../crates/retrobox-app/src/graphics/presenter.rs) / [`gfx_overlay.slint`](../crates/retrobox-ui/ui/pages/gfx_overlay.slint) / [`core_options_overlay.slint`](../crates/retrobox-ui/ui/pages/core_options_overlay.slint) / [`sync_overlays.slint`](../crates/retrobox-ui/ui/pages/sync_overlays.slint) / [`bindings/sync.rs`](../crates/retrobox-app/src/bindings/sync.rs) / [`bindings/window.rs`](../crates/retrobox-app/src/bindings/window.rs)）**：
+  - 详情页点击「画面」通过 `Display::open_for_detail` 精准进入目标游戏作用域并同步 `gfx-scope-platform`；`Display::send` 与自愈守卫在 `gfx-open` 时实时预览当前编辑的 `self.scope`；`GfxOverlay` 与 `CoreOptionsOverlay` 拆出独立 `‹` / `›` 步进按钮热区且 `GfxOverlay` 末行 Reset 按确认执行重置而非关闭；
+  - 新增 `dismiss-conflict()` 清理 `pending_launch`/`pending` 残留；「全部同步」遇冲突写入 `conflict-summary` 状态与引导提示不再弹出无后端支撑的单槽弹窗；
+  - 严格对齐全局模态视觉 Z 序与 `nav()` 拦截顺序（`ExitConfirm` → `About` → `SyncOverlays` → `CoreOptions` → `Gfx` → `Detail/Pause`），打开退出确认时同步清除 `capturing-action`；
+  - 解除 `Toast` 在详情/暂停页的屏蔽并改为自适应宽度防溢出；分离 `Toast`（4 秒自动消）与 `load-error`（需配置时常驻、普通错误 10 秒自动消）。
+- **文档同步**：新增 [`docs/ui-audit-and-optimization-v0.3.md`](./ui-audit-and-optimization-v0.3.md) 并同步更新 [`docs/slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md) 与本状态文档。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**287 passed, 0 failed, 44 ignored**（`retrobox-app` 70 passed / 39 ignored，含新增 `batch4a_p0_pairing_escape_gfx_conflict_zorder_and_toast_fixes`、`retrobox-domain` 22 passed、`retrobox-emulator` 79 passed / 1 ignored、`retrobox-library` 37 passed、`retrobox-platform` 8 passed、`retrobox-save` 8 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-video` 48 passed / 3 ignored）。
+- `python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 优化演进第三批（Batch 3C）：PSV/Wii U 作用域原生存档同步、CI 与对抗回归加固（2026-12-25）
 
 ### 完成清单

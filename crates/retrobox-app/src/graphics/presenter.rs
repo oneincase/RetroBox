@@ -383,9 +383,20 @@ impl Display {
             } else {
                 return;
             };
-        let nds = rt.platform == "nds";
-        let scope = self.render_scope(rt);
-        let platform = if rt.has_game() { rt.platform.as_str() } else { self.platform(rt) };
+        let editing = ui.get_gfx_open();
+        let scope = if editing {
+            self.scope.clone()
+        } else {
+            self.render_scope(rt)
+        };
+        let platform = if editing {
+            self.platform(rt)
+        } else if rt.has_game() {
+            rt.platform.as_str()
+        } else {
+            self.platform(rt)
+        };
+        let nds = platform == "nds";
         let o = self.draft.effective(&scope,platform).normalize(nds);
         let content_class = content_class_for_platform(platform, w, h);
         let area = [(ui.get_canvas_w().max(1.)) as u32,(ui.get_canvas_h().max(1.)) as u32];
@@ -411,7 +422,11 @@ impl Display {
             params: self.params,
             enhance: o.enhance,
             bypass_enhance,
-            scope_game: self.current.clone(),
+            scope_game: if editing {
+                scope.clone()
+            } else {
+                self.current.clone()
+            },
         };
         if (o.enhance.frame_gen == FrameGenMode::Off
             || !self.paced_queue.is_empty()
@@ -567,9 +582,20 @@ impl Display {
                         .map(|(_, w, h, _)| (*w, *h))
                 });
             if let Some((w, h)) = src_dims {
-                let nds = rt.platform == "nds";
-                let scope = self.render_scope(rt);
-                let platform = if rt.has_game() { rt.platform.as_str() } else { self.platform(rt) };
+                let editing = ui.get_gfx_open();
+                let scope = if editing {
+                    self.scope.clone()
+                } else {
+                    self.render_scope(rt)
+                };
+                let platform = if editing {
+                    self.platform(rt)
+                } else if rt.has_game() {
+                    rt.platform.as_str()
+                } else {
+                    self.platform(rt)
+                };
+                let nds = platform == "nds";
                 let o = self.draft.effective(&scope, platform).normalize(nds);
                 let expected = graphics::viewport([w, h], area, o, rt.display_aspect);
                 if expected != [self.params[2], self.params[3]] {

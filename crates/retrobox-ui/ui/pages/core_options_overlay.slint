@@ -156,6 +156,10 @@ export component CoreOptionsOverlay inherits Rectangle {
                     border-width: selected-index == i ? 2px : 1px;
                     border-color: selected-index == i ? Theme.focus-ring : Theme.border-subtle;
                     property <length> val-w: Math.min(244px, parent.width * 0.38);
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { selected-index = i; }
+                    }
                     Text {
                         x: 14px; y: 8px; width: parent.width - val-w - 30px; overflow: elide;
                         text: opt.desc; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700;
@@ -169,18 +173,42 @@ export component CoreOptionsOverlay inherits Rectangle {
                         x: parent.width - val-w - 10px; y: 12px; width: val-w; height: 36px;
                         border-radius: 9px; background: Theme.bg-input;
                         border-width: 1px; border-color: Theme.border-subtle;
-                        Text {
-                            x: 10px; width: parent.width - 20px; height: parent.height;
-                            text: "‹  " + opt.current-label + "  ›";
-                            color: Theme.status-info; font-size: Theme.font-small; font-weight: 600;
-                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                        Rectangle {
+                            x: 2px; y: 2px; width: 30px; height: parent.height - 4px; border-radius: 7px;
+                            background: opt-dec.has-hover ? #FFFFFF1F : transparent;
+                            Text {
+                                text: "‹"; color: Theme.status-info; font-size: 16px; font-weight: 800;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            opt-dec := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { selected-index = i; root.step-option(opt.key, -1); }
+                            }
                         }
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            selected-index = i;
-                            root.step-option(opt.key, self.mouse-x < self.width * 0.68 ? -1 : 1);
+                        Rectangle {
+                            x: 32px; y: 0px; width: Math.max(24px, parent.width - 64px); height: parent.height;
+                            Text {
+                                width: parent.width; height: parent.height;
+                                text: opt.current-label;
+                                color: Theme.status-info; font-size: Theme.font-small; font-weight: 600;
+                                horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { selected-index = i; root.step-option(opt.key, 1); }
+                            }
+                        }
+                        Rectangle {
+                            x: parent.width - 32px; y: 2px; width: 30px; height: parent.height - 4px; border-radius: 7px;
+                            background: opt-inc.has-hover ? #FFFFFF1F : transparent;
+                            Text {
+                                text: "›"; color: Theme.status-info; font-size: 16px; font-weight: 800;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            opt-inc := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { selected-index = i; root.step-option(opt.key, 1); }
+                            }
                         }
                     }
                 }

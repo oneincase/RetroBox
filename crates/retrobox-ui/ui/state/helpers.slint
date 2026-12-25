@@ -25,7 +25,7 @@ export global UiText {
     pure public function sync-pill-text(is-english: bool, sync-status: string) -> string {
         return sync-status == "synced" ? tx(is-english, "Synced", "已同步")
             : sync-status == "syncing" ? tx(is-english, "Syncing…", "同步中")
-            : sync-status == "conflict" ? tx(is-english, "Conflict", "存在冲突")
+            : sync-status == "conflict" || sync-status == "conflict-summary" ? tx(is-english, "Conflict", "存在冲突")
             : sync-status == "failed" || sync-status == "network" || sync-status == "auth" || sync-status == "decrypt" || sync-status == "config"
                 ? tx(is-english, "Sync failed", "同步失败")
             : tx(is-english, "Not synced", "尚未同步");
@@ -41,7 +41,7 @@ export global UiText {
     pure public function sync-cloud-icon(sync-status: string) -> string {
         return sync-status == "synced" ? "cloud-ok"
             : sync-status == "syncing" ? "cloud-sync"
-            : sync-status == "conflict" ? "cloud-warn"
+            : sync-status == "conflict" || sync-status == "conflict-summary" ? "cloud-warn"
             : sync-status == "failed" || sync-status == "network" || sync-status == "auth" || sync-status == "decrypt" || sync-status == "config"
                 ? "cloud-err"
             : "cloud-idle";

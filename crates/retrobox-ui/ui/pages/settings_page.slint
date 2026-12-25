@@ -175,12 +175,14 @@ export component SettingsPage inherits Rectangle {
     }
 
     changed pairing-focus-request => {
-        if settings-category == 3 && pairing-focus-request == 0 {
+        if settings-category == 3 && manual-open && pairing-focus-request == 0 {
             pairing-focus-request = -1;
             host-input.focus();
-        } else if settings-category == 3 && pairing-focus-request == 1 {
+        } else if settings-category == 3 && manual-open && pairing-focus-request == 1 {
             pairing-focus-request = -1;
             pin-input.focus();
+        } else if pairing-focus-request >= 0 {
+            pairing-focus-request = -1;
         }
     }
 
@@ -361,6 +363,7 @@ export component SettingsPage inherits Rectangle {
                                         color: white; single-line: true; vertical-alignment: center;
                                         text <=> root.update-mirror-url;
                                         changed has-focus => { text-edit-active = self.has-focus; }
+                                        key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
                                         accepted => { focus-home(); root.save-update-mirror(root.update-mirror-url); }
                                     }
                                 }
@@ -458,12 +461,24 @@ export component SettingsPage inherits Rectangle {
                                 Rectangle {
                                     horizontal-stretch: 2; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
                                     if root.metadata-url == "" : Text { x: 10px; text: UiText.tx(is-english, "Metadata service URL (https://…)", "元数据服务地址 (https://…)"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                    TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center; text <=> root.metadata-url; changed has-focus => { text-edit-active = self.has-focus; } }
+                                    TextInput {
+                                        x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center;
+                                        text <=> root.metadata-url;
+                                        changed has-focus => { text-edit-active = self.has-focus; }
+                                        key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+                                        accepted => { focus-home(); root.apply-metadata-config(root.metadata-url, root.metadata-token); }
+                                    }
                                 }
                                 Rectangle {
                                     horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
                                     if root.metadata-token == "" : Text { x: 10px; text: UiText.tx(is-english, "Bearer Token", "鉴权 Token"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                    TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center; text <=> root.metadata-token; changed has-focus => { text-edit-active = self.has-focus; } }
+                                    TextInput {
+                                        x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center;
+                                        text <=> root.metadata-token;
+                                        changed has-focus => { text-edit-active = self.has-focus; }
+                                        key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+                                        accepted => { focus-home(); root.apply-metadata-config(root.metadata-url, root.metadata-token); }
+                                    }
                                 }
                                 PillButton { width: 88px; height: 38px; accent: true; label: UiText.tx(is-english, "Apply", "应用"); clicked => { focus-home(); root.apply-metadata-config(root.metadata-url, root.metadata-token); } }
                             }
@@ -534,12 +549,24 @@ export component SettingsPage inherits Rectangle {
                                     Rectangle {
                                         horizontal-stretch: 2; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
                                         if root.webdav-url == "" : Text { x: 10px; text: UiText.tx(is-english, "WebDAV HTTPS URL", "WebDAV HTTPS 地址"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center; text <=> root.webdav-url; changed has-focus => { text-edit-active = self.has-focus; } }
+                                        TextInput {
+                                            x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center;
+                                            text <=> root.webdav-url;
+                                            changed has-focus => { text-edit-active = self.has-focus; }
+                                            key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+                                            accepted => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); }
+                                        }
                                     }
                                     Rectangle {
                                         horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
                                         if root.webdav-user == "" : Text { x: 10px; text: UiText.tx(is-english, "Username", "用户名"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center; text <=> root.webdav-user; changed has-focus => { text-edit-active = self.has-focus; } }
+                                        TextInput {
+                                            x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center;
+                                            text <=> root.webdav-user;
+                                            changed has-focus => { text-edit-active = self.has-focus; }
+                                            key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+                                            accepted => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); }
+                                        }
                                     }
                                 }
                                 HorizontalLayout {
@@ -547,12 +574,24 @@ export component SettingsPage inherits Rectangle {
                                     Rectangle {
                                         horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
                                         if root.webdav-password == "" : Text { x: 10px; text: UiText.tx(is-english, "WebDAV Password (Keychain)", "WebDAV 密码（存钥匙串）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; input-type: password; vertical-alignment: center; text <=> root.webdav-password; changed has-focus => { text-edit-active = self.has-focus; } }
+                                        TextInput {
+                                            x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; input-type: password; vertical-alignment: center;
+                                            text <=> root.webdav-password;
+                                            changed has-focus => { text-edit-active = self.has-focus; }
+                                            key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+                                            accepted => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); }
+                                        }
                                     }
                                     Rectangle {
                                         horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
                                         if root.sync-passphrase == "" : Text { x: 10px; text: UiText.tx(is-english, "Encryption Passphrase (optional if paired)", "加密口令（已配对可留空）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                        TextInput { x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; input-type: password; vertical-alignment: center; text <=> root.sync-passphrase; changed has-focus => { text-edit-active = self.has-focus; } }
+                                        TextInput {
+                                            x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; input-type: password; vertical-alignment: center;
+                                            text <=> root.sync-passphrase;
+                                            changed has-focus => { text-edit-active = self.has-focus; }
+                                            key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+                                            accepted => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); }
+                                        }
                                     }
                                 }
                                 HorizontalLayout {

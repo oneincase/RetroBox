@@ -9,6 +9,7 @@ export component SyncOverlays inherits Rectangle {
     in-out property <int> conflict-focus: 0;
 
     callback resolve-conflict(string);
+    callback dismiss-conflict();
 
     if sync-status == "syncing" : Rectangle {
         background: Theme.scrim; TouchArea {}
@@ -18,14 +19,14 @@ export component SyncOverlays inherits Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height; background: Theme.scrim; TouchArea {}
         Rectangle {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-            width: 520px; height: 276px; border-radius: 18px; background: Theme.bg-surface; border-width: 2px; border-color: Theme.status-warn;
+            width: Math.min(520px, parent.width - 48px); height: 276px; border-radius: 18px; background: Theme.bg-surface; border-width: 2px; border-color: Theme.status-warn;
             Text { x: 28px; y: 26px; text: UiText.tx(is-english, "Save Conflict", "存档冲突"); color: Theme.text-primary; font-size: 26px; font-weight: 700; }
-            Text { x: 28px; y: 76px; width: 460px; text: UiText.tx(is-english, "The saves differ. Choose which version to keep.", "两个存档内容不同，请选择保留哪个版本。"); color: Theme.text-secondary; font-size: 15px; wrap: word-wrap; }
+            Text { x: 28px; y: 76px; width: parent.width - 56px; text: UiText.tx(is-english, "The saves differ. Choose which version to keep.", "两个存档内容不同，请选择保留哪个版本。"); color: Theme.text-secondary; font-size: 15px; wrap: word-wrap; }
             HorizontalLayout {
                 x: 28px; y: 156px; width: parent.width - 56px; height: 42px; spacing: 12px;
                 PillButton { horizontal-stretch: 1; label: UiText.tx(is-english, "Keep Local", "保留本地"); focused: conflict-focus == 0; accent: conflict-focus == 0; clicked => { root.resolve-conflict("local"); } }
                 PillButton { horizontal-stretch: 1; label: webdav ? UiText.tx(is-english, "Use Remote", "使用远端") : UiText.tx(is-english, "Use Folder", "使用文件夹版本"); focused: conflict-focus == 1; accent: conflict-focus == 1; clicked => { root.resolve-conflict("remote"); } }
-                PillButton { width: 120px; label: UiText.tx(is-english, "Later", "稍后处理"); focused: conflict-focus == 2; clicked => { root.sync-status = "idle"; } }
+                PillButton { width: 120px; label: UiText.tx(is-english, "Later", "稍后处理"); focused: conflict-focus == 2; clicked => { root.dismiss-conflict(); } }
             }
             Text {
                 x: 28px; y: parent.height - 38px;

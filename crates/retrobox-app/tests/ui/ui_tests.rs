@@ -3509,3 +3509,149 @@ fn batch3a_core_options_filter_and_psv_wiiu_quick_actions_work() {
     settle();
     assert_eq!(wiiu_toggles.get(), 1);
 }
+
+#[test]
+fn batch4a_p0_pairing_escape_gfx_conflict_zorder_and_toast_fixes() {
+    use slint::platform::PointerEventButton;
+    use std::cell::Cell;
+
+    let ui = window();
+
+    // 1) P0-1: Cat 3 collapsed Rotate (2) and Unpair (3) trigger callbacks instead of focusing hidden inputs
+    let rotated = Rc::new(Cell::new(0u32));
+    let unpaired = Rc::new(Cell::new(0u32));
+    ui.on_rotate_pairing_key({
+        let c = rotated.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.on_unpair_device({
+        let c = unpaired.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(3);
+    ui.set_manual_open(false);
+    settle();
+    ui.set_ui_zone(2);
+    ui.set_ui_index(2);
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert_eq!(rotated.get(), 1, "collapsed index 2 must trigger rotate_pairing_key");
+    assert!(!ui.get_text_edit_active(), "hidden host-input must not steal focus");
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_ui_index(), 3, "right on collapsed Rotate moves to Unpair");
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert_eq!(unpaired.get(), 1, "collapsed index 3 must trigger unpair_device");
+    assert!(!ui.get_text_edit_active(), "hidden pin-input must not steal focus");
+    ui.invoke_ui_action("left".into());
+    assert_eq!(ui.get_ui_index(), 2);
+    ui.invoke_ui_action("left".into());
+    assert_eq!(ui.get_ui_zone(), 1, "left from Rotate returns to settings sidebar");
+
+    // 2) P0-2: Settings Cat 2 WebDAV TextInput escapes cleanly on Key.Escape
+    ui.set_settings_category(2);
+    ui.set_sync_mode("webdav".into());
+    settle();
+    // Click WebDAV URL input field (card x ≈ 350..1220, WebDAV box top input around x=480, y=315)
+    let click_at = |x: f32, y: f32| {
+        let pos = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: pos });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        settle();
+    };
+    click_at(500.0, 315.0);
+    assert!(ui.get_text_edit_active(), "clicking WebDAV URL input enters text edit mode");
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Escape.into() });
+    settle();
+    assert!(!ui.get_text_edit_active(), "Escape must exit WebDAV TextInput cleanly");
+
+    // 3) P0-3: Detail Display targets per-game/platform scope, previews edited scope, Reset row Enter resets without closing
+    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let io = ui_io::UiIo::new(&ui, Rc::clone(&rt));
+    let path = env::temp_dir().join(format!("retrobox-4a-gfx-{}.json", rand::random::<u64>()));
+    let display = graphics::bind(&ui, &io, Rc::clone(&rt), path.clone());
+    ui.set_gfx_open(true);
+    display.borrow_mut().open_for_detail(&ui, &rt.borrow(), "PSP", "psp-test-1");
+    settle();
+    assert_eq!(ui.get_gfx_values().row_count(), 16, "PSP detail Display must show 16 PSP rows");
+    assert_eq!(ui.get_gfx_values().row_data(0).unwrap(), "当前游戏");
+    assert_eq!(ui.get_gfx_scope_platform(), "PSP");
+    // Modify Preset on per-game scope, then confirm on Reset row -> resets layer without closing GfxOverlay
+    ui.set_gfx_index(1);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_gfx_values().row_data(15).unwrap(), "重置此层");
+    ui.set_gfx_index(15);
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert!(ui.get_gfx_open(), "confirm on Reset row must NOT close GfxOverlay");
+    assert_eq!(ui.get_gfx_values().row_data(15).unwrap(), "已继承默认");
+    // Click dedicated ‹ button on row 5 (Shader) -> steps -1 (Off -> LCD), not +1
+    let row5_before = ui.get_gfx_values().row_data(5).unwrap();
+    ui.set_gfx_index(5);
+    // panel x = 1280 - 412 - 18 = 850; Flickable x = 860, row width = 388, val-x = 130 -> ‹ center ≈ 862 + 130 + 14 = 1006
+    // Flickable y = 28, height = 608 -> row-step = 604/16 = 37.75 -> row 5 center y ≈ 28 + 5.5 * 37.75 ≈ 235
+    click_at(1006.0, 235.0);
+    let row5_after = ui.get_gfx_values().row_data(5).unwrap();
+    assert_ne!(row5_before, row5_after);
+    assert_eq!(row5_after, "LCD 网格", "clicking ‹ on Shader (Off) must decrement to LCD");
+    ui.invoke_graphics(12, 0);
+    assert!(!ui.get_gfx_open());
+    let _ = std::fs::remove_file(path);
+
+    // 4) P0-4: Dismissing conflict invokes dismiss_conflict callback (clears pending launch)
+    let dismissed = Rc::new(Cell::new(0u32));
+    ui.on_dismiss_conflict({
+        let c = dismissed.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.set_sync_status("conflict".into());
+    settle();
+    ui.invoke_ui_action("back".into());
+    assert_eq!(ui.get_sync_status(), "idle");
+    assert_eq!(dismissed.get(), 1);
+
+    // 5) P0-6: ExitConfirmOverlay takes priority over CoreOptionsOverlay and AboutOverlay in nav()
+    let exit_cancelled = Rc::new(Cell::new(0u32));
+    ui.on_cancel_app_exit({
+        let weak = ui.as_weak();
+        let c = exit_cancelled.clone();
+        move || {
+            c.set(c.get() + 1);
+            weak.unwrap().set_app_exit_confirm_open(false);
+        }
+    });
+    ui.set_core_options_open(true);
+    ui.set_about_open(true);
+    ui.set_app_exit_confirm_open(true);
+    settle();
+    ui.invoke_ui_action("back".into());
+    assert_eq!(exit_cancelled.get(), 1, "Esc/B must close topmost ExitConfirmOverlay first");
+    assert!(!ui.get_app_exit_confirm_open());
+    assert!(ui.get_about_open(), "underlying AboutOverlay must stay open");
+    ui.set_about_open(false);
+    ui.set_core_options_open(false);
+
+    // 6) P0-7: Toast remains rendered when PauseOverlay is open
+    ui.set_current_page("playing".into());
+    ui.set_pause_open(true);
+    ui.set_toast("Saved screenshot: demo-123456.png".into());
+    settle();
+    let snap = ui.window().take_snapshot().unwrap();
+    // Toast is centered in left 880px region (x ≈ 440, y ≈ 612..656), background #1B2D45 (b > 50)
+    let px = snap.as_slice()[(630 * snap.width() + 440) as usize];
+    assert!(
+        px.b > 45 && px.g > 30,
+        "Toast must be visibly rendered during pause_open (pixel={px:?})"
+    );
+    ui.set_toast("".into());
+    ui.set_pause_open(false);
+}

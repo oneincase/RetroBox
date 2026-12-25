@@ -45,9 +45,11 @@
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |
 | `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率预览（`panel-w` 自适应右栏并显示 PSP/PSV/Wii U 重启生效提示） |
 
-## 4. `760×480` 响应式收口与 PSV / Wii U / 选项体验增强（v0.3 Batch 3A）
+## 4. `760×480` 响应式收口、P0 交互契约加固与 PSV / Wii U 增强（v0.3 Batch 3A / 4A）
 
 - **`760×480` 最小窗口全页适配**：顶栏折叠 `RETROBOX` 副文字并紧凑化分类胶囊与同步状态药丸（`<860px` 隐藏时钟为三端标题按钮留足宽度）；首页轮播、`LibraryPage` 单平台告警条避让与空态、`DetailPauseOverlay` 动作列表滚动区、`SettingsPage` 侧栏宽度/第 3 类滚动/第 4 类紧凑选项卡与第 7 类 / `AboutOverlay` 动态内容高度均已收敛防裁切。
+- **弹性按钮与表单焦点契约（Batch 4A）**：[`PillButton`](../crates/retrobox-ui/ui/components/pill_button.slint) 改为 `min-width: 0px; preferred-width: 120px;` 以完整支持 `HorizontalLayout` 的 `horizontal-stretch: 1`；设置页全部 `TextInput` 支持 `Esc` 恢复 `focus-home()` 与回车提交；分类 3 折叠态准确区分「轮换密钥 / 解除配对」与手动配对输入框并支持 `← →` 导航。
+- **画质预览、冲突决策与浮层 Z 序契约（Batch 4A）**：详情页「画面」直接定位至该单游戏作用域，打开 `GfxOverlay` 时实时预览当前编辑的 `self.scope`（全局/平台/单游戏），`GfxOverlay` 与 `CoreOptionsOverlay` 采用独立 `‹` / `›` 步进热区；冲突弹窗取消经 `dismiss-conflict()` 清理待启动上下文，「全部同步」冲突走 `conflict-summary` 状态不弹无效单槽弹窗；全局 `nav()` 分发严格对齐视觉 Z 序（`ExitConfirm` → `About` → `SyncOverlays` → `CoreOptions` → `Gfx` → `Detail/Pause`）；`Toast` 在详情/暂停页保持可见并自适应宽度，与可操作 `load-error` 横幅（需配置时常驻、普通错误 10s）独立计时。
 - **PSV / Wii U 快捷交互与 `CoreOptionsOverlay` 筛选**：`PlayingPage` 空闲顶部捕获带收窄至 `24px`，游玩页与暂停页支持 Wii U `cemu_screen_layout1` 一键切换并在纯 TV 视图屏蔽误触点击、支持 PSV `L2` 背部触控锁存；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
 
 ## 5. 跨平台窗口兼容与设置页焦点扩展（v0.2.0）

@@ -51,8 +51,13 @@ export component DetailPauseOverlay inherits Rectangle {
 
     changed detail-open => {
         if !detail-open {
-            rename-editing = false;
-            text-edit-active = false;
+            if rename-editing {
+                rename-editing = false;
+                text-edit-active = false;
+                root.focus-home();
+            } else {
+                text-edit-active = false;
+            }
         }
     }
 
