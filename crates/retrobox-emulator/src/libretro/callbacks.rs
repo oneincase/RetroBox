@@ -1,31 +1,28 @@
 //! Libretro 前端全局回调（视频刷新、音频采样、输入轮询、硬件渲染状态与异常标记）。
 
+use super::context::session;
 use super::ffi::{
-    AvInfo, ControllerInput, CoreMessage, GameGeometry, HwFrame, KeyboardCallbackFn, PixelFormat,
-    PointerInput, RetroDiskControlCallback, RetroFrameTimeCallback, SystemAvInfo, VideoFrame,
-    DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD, DEVICE_MOUSE, DEVICE_POINTER,
-    MAX_CONTROLLER_PORTS, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_DEVICE_ID_ANALOG_BUTTON,
+    AvInfo, ControllerInput, CoreMessage, GameGeometry, HwFrame, PixelFormat, PointerInput,
+    SystemAvInfo, VideoFrame, DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD, DEVICE_MOUSE,
+    DEVICE_POINTER, MAX_CONTROLLER_PORTS, PIXEL_RGB565, RETRO_DEVICE_ID_ANALOG_BUTTON,
     RETRO_DEVICE_ID_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X,
     RETRO_DEVICE_ID_ANALOG_Y, RETRO_HW_CONTEXT_METAL, RETRO_HW_CONTEXT_OPENGL,
     RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
     RETRO_LOG_ERROR, RETRO_LOG_WARN, RETRO_RUMBLE_STRONG, RETRO_RUMBLE_WEAK,
 };
-use std::collections::HashSet;
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CString};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
-
-pub(super) static RUMBLE_STATE: AtomicU32 = AtomicU32::new(0);
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
 /// Reset cached port-0 rumble motor strengths `(strong, weak)` to `(0, 0)`.
 pub fn reset_rumble() {
-    RUMBLE_STATE.store(0, Ordering::Relaxed);
+    session().reset_rumble();
 }
 
 /// Latest port-0 rumble motor strengths `(strong, weak)` reported by the core.
 pub fn rumble_state() -> (u16, u16) {
-    let packed = RUMBLE_STATE.load(Ordering::Relaxed);
+    let packed = session().rumble_state.load(Ordering::Relaxed);
     ((packed >> 16) as u16, packed as u16)
 }
 
@@ -39,28 +36,28 @@ pub(super) unsafe extern "C" fn set_rumble_state(
     }
     match effect {
         RETRO_RUMBLE_STRONG => {
-            let _ = RUMBLE_STATE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                Some((u32::from(strength) << 16) | (cur & 0xFFFF))
-            });
+            let _ = session().rumble_state.fetch_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |cur| Some((u32::from(strength) << 16) | (cur & 0xFFFF)),
+            );
             true
         }
         RETRO_RUMBLE_WEAK => {
-            let _ = RUMBLE_STATE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                Some((cur & 0xFFFF_0000) | u32::from(strength))
-            });
+            let _ = session().rumble_state.fetch_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |cur| Some((cur & 0xFFFF_0000) | u32::from(strength)),
+            );
             true
         }
         _ => false,
     }
 }
 
-/// 核心的 retro_run 是否因未捕获的 C++ 异常而失效；置位后不再调用该核心，
-/// 重新装载游戏时清零。
-pub(super) static CORE_LOST: AtomicBool = AtomicBool::new(false);
-
 /// 当前核心是否已因 C++ 异常（如 Vulkan device lost）失效。
 pub fn core_lost() -> bool {
-    CORE_LOST.load(std::sync::atomic::Ordering::Relaxed)
+    session().core_lost.load(Ordering::Relaxed)
 }
 
 /// C 日志垫片（log_shim.c）把每条核心日志文本交过来：Citra 的 VulkanWorker
@@ -79,7 +76,7 @@ pub extern "C" fn retrobox_note_core_log(text: *const c_char) {
         || lower.contains("devicelost")
         || lower.contains("vulkanworker exception")
     {
-        CORE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+        session().core_lost.store(true, Ordering::Relaxed);
     }
 }
 
@@ -121,7 +118,7 @@ fn inverse_rotate_pointer(p: PointerInput, rotation: u32) -> PointerInput {
 /// 更新绝对指针与相对鼠标累计位移：Ruffle/FreeJ2ME Mouse 等仅读取 RETRO_DEVICE_MOUSE
 /// 增量的核心借此可将绝对点击/悬停坐标精确映射到对应像素位置。
 pub(super) fn apply_pointer_state(point: Option<PointerInput>) {
-    let rot = *ROTATION.lock().unwrap();
+    let rot = *session().rotation.lock().unwrap();
     let rotated = point.map(|p| inverse_rotate_pointer(p, rot));
     let mut state = callbacks().lock().unwrap();
     state.pointer = rotated;
@@ -142,14 +139,9 @@ fn hw_frame_buffer_valid(data: *const c_void) -> bool {
     data == retrobox_video::vulkan_context::RETRO_HW_FRAME_BUFFER_VALID
 }
 
-static CALLBACKS: OnceLock<Mutex<CallbackState>> = OnceLock::new();
-pub(super) static KEYBOARD_CALLBACK: Mutex<Option<KeyboardCallbackFn>> = Mutex::new(None);
-pub(super) static FRAME_TIME_CALLBACK: Mutex<Option<RetroFrameTimeCallback>> = Mutex::new(None);
-pub(super) static DISK_CONTROL: Mutex<Option<RetroDiskControlCallback>> = Mutex::new(None);
-
 /// 当前已注册的多碟光盘状态（当前盘序号, 总盘数）；非多碟或未注册时为 None。
 pub fn disc_status() -> Option<(u32, u32)> {
-    let dc = (*DISK_CONTROL.lock().ok()?)?;
+    let dc = (*session().disk_control.lock().ok()?)?;
     let get_num = dc.get_num_images?;
     let get_idx = dc.get_image_index?;
     let num = unsafe { get_num() };
@@ -162,7 +154,7 @@ pub fn disc_status() -> Option<(u32, u32)> {
 
 /// 切换多碟光盘镜像索引（自动弹出托盘 -> 换碟 -> 关托盘）。
 pub fn set_disc_index(index: u32) -> Result<(), String> {
-    let dc = (*DISK_CONTROL.lock().unwrap())
+    let dc = (*session().disk_control.lock().unwrap())
         .ok_or_else(|| "当前核心未注册换碟接口".to_owned())?;
     let (Some(set_eject), Some(get_eject), Some(set_idx), Some(get_num)) = (
         dc.set_eject_state,
@@ -189,33 +181,8 @@ pub fn set_disc_index(index: u32) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) static SYSTEM_DIRECTORY: OnceLock<Mutex<CString>> = OnceLock::new();
-pub(super) static SAVE_DIRECTORY: OnceLock<Mutex<CString>> = OnceLock::new();
-pub(super) static SAVE_DIRECTORY_SET: AtomicBool = AtomicBool::new(false);
-pub(super) static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
-pub(super) static HW_SHARED_CONTEXT: AtomicBool = AtomicBool::new(false);
-pub(super) static LIVE_AV_INFO: Mutex<Option<AvInfo>> = Mutex::new(None);
-pub(super) static LAST_CORE_MESSAGE: Mutex<Option<CoreMessage>> = Mutex::new(None);
-pub(super) static PIXEL_FORMAT: Mutex<u32> = Mutex::new(PIXEL_XRGB8888);
-/// SET_ROTATION 报告的显示旋转（0-3）。逐帧打戳到 VideoFrame，由显示层转正。
-pub(super) static ROTATION: Mutex<u32> = Mutex::new(0);
-
-/// Vulkan hardware render 状态（阶段 2）：
-/// 核心通过 SET_HW_RENDER 提出请求，前端保存它的回调与（可选）协商接口。
-/// 实际的 Vulkan 前端对象在 `vulkan_frontend` 模块的全局槽位里。
-pub(super) static HW_RENDER: Mutex<Option<retrobox_video::vulkan_context::RetroHwRenderCallback>> =
-    Mutex::new(None);
-/// 核心提供的 context negotiation 接口（已复制，v1 字段有效）。
-pub(super) static HW_NEGOTIATION: Mutex<
-    Option<retrobox_video::vulkan_context::RetroHwRenderContextNegotiationInterfaceVulkan>,
-> = Mutex::new(None);
-/// 前端是否已经向核心提供了 Vulkan 接口（GET_HW_RENDER_INTERFACE 可答）。
-pub(super) static VULKAN_INTERFACE_READY: Mutex<bool> = Mutex::new(false);
-/// 前端是否已就绪 macOS Metal IOSurface 零拷贝接口。
-pub(super) static METAL_INTERFACE_READY: Mutex<bool> = Mutex::new(false);
-
 pub(super) fn callbacks() -> &'static Mutex<CallbackState> {
-    CALLBACKS.get_or_init(|| Mutex::new(CallbackState::default()))
+    &session().callbacks
 }
 
 /// Sets the Libretro system directory used for BIOS and firmware lookup.
@@ -225,35 +192,18 @@ pub fn set_system_directory(path: impl Into<PathBuf>) -> Result<(), String> {
     let path = path.into();
     let value = CString::new(path.to_string_lossy().as_bytes())
         .map_err(|_| "BIOS directory contains NUL".to_owned())?;
-    let slot = SYSTEM_DIRECTORY.get_or_init(|| Mutex::new(CString::new(".").unwrap()));
-    *slot
+    *session()
+        .system_directory
         .lock()
         .map_err(|_| "system directory lock poisoned".to_owned())? = value;
     Ok(())
 }
 
-static PINNED_CSTRINGS: OnceLock<Mutex<HashSet<Box<CStr>>>> = OnceLock::new();
-
-/// 将已交付给 C 核心的目录/变量字符串长期驻留，避免重新配置目录或核心选项后悬空指针（UAF）。
-pub(super) fn pin_cstr(value: &CStr) -> *const c_char {
-    let pool = PINNED_CSTRINGS.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut guard = pool.lock().unwrap();
-    if let Some(existing) = guard.get(value) {
-        return existing.as_ptr();
-    }
-    let boxed: Box<CStr> = value.to_owned().into_boxed_c_str();
-    let ptr = boxed.as_ptr();
-    guard.insert(boxed);
-    ptr
-}
-
 /// Returns the C-string pointer for the configured Libretro system/assets directory.
 pub(super) fn system_directory_ptr() -> *const c_char {
-    let guard = SYSTEM_DIRECTORY
-        .get_or_init(|| Mutex::new(CString::new(".").unwrap()))
-        .lock()
-        .unwrap();
-    pin_cstr(guard.as_c_str())
+    let s = session();
+    let guard = s.system_directory.lock().unwrap();
+    s.pin_cstr(guard.as_c_str())
 }
 
 /// Sets the isolated Libretro save directory (`RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY`).
@@ -263,60 +213,50 @@ pub fn set_save_directory(path: impl Into<PathBuf>) -> Result<(), String> {
     let path = path.into();
     let value = CString::new(path.to_string_lossy().as_bytes())
         .map_err(|_| "save directory contains NUL".to_owned())?;
-    let slot = SAVE_DIRECTORY.get_or_init(|| Mutex::new(CString::new(".").unwrap()));
-    *slot
+    let s = session();
+    *s.save_directory
         .lock()
         .map_err(|_| "save directory lock poisoned".to_owned())? = value;
-    SAVE_DIRECTORY_SET.store(true, Ordering::Release);
+    s.save_directory_set.store(true, Ordering::Release);
     Ok(())
 }
 
 /// Returns the active save directory path (falls back to system directory when not explicitly set).
 pub fn save_directory() -> PathBuf {
-    if SAVE_DIRECTORY_SET.load(Ordering::Acquire) {
-        if let Some(slot) = SAVE_DIRECTORY.get() {
-            if let Ok(guard) = slot.lock() {
-                return PathBuf::from(guard.to_string_lossy().as_ref());
-            }
+    let s = session();
+    if s.save_directory_set.load(Ordering::Acquire) {
+        if let Ok(guard) = s.save_directory.lock() {
+            return PathBuf::from(guard.to_string_lossy().as_ref());
         }
     }
-    let slot = SYSTEM_DIRECTORY.get_or_init(|| Mutex::new(CString::new(".").unwrap()));
-    PathBuf::from(slot.lock().unwrap().to_string_lossy().as_ref())
+    PathBuf::from(
+        s.system_directory
+            .lock()
+            .unwrap()
+            .to_string_lossy()
+            .as_ref(),
+    )
 }
 
 pub(super) fn save_directory_ptr() -> *const c_char {
-    if SAVE_DIRECTORY_SET.load(Ordering::Acquire) {
-        if let Some(slot) = SAVE_DIRECTORY.get() {
-            let guard = slot.lock().unwrap();
-            return pin_cstr(guard.as_c_str());
-        }
+    let s = session();
+    if s.save_directory_set.load(Ordering::Acquire) {
+        let guard = s.save_directory.lock().unwrap();
+        return s.pin_cstr(guard.as_c_str());
     }
     system_directory_ptr()
 }
 
 pub fn core_shutdown_requested() -> bool {
-    SHUTDOWN_REQUESTED.load(Ordering::Acquire)
+    session().shutdown_requested.load(Ordering::Acquire)
 }
 
 pub fn hw_shared_context_requested() -> bool {
-    HW_SHARED_CONTEXT.load(Ordering::Acquire)
+    session().hw_shared_context.load(Ordering::Acquire)
 }
 
 pub(super) fn clear_session_env_state() {
-    SHUTDOWN_REQUESTED.store(false, Ordering::Release);
-    HW_SHARED_CONTEXT.store(false, Ordering::Release);
-    clear_hw_render();
-    reset_rumble();
-    *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
-    *ROTATION.lock().unwrap() = 0;
-    *KEYBOARD_CALLBACK.lock().unwrap() = None;
-    *FRAME_TIME_CALLBACK.lock().unwrap() = None;
-    *DISK_CONTROL.lock().unwrap() = None;
-    *LIVE_AV_INFO.lock().unwrap() = None;
-    *LAST_CORE_MESSAGE.lock().unwrap() = None;
-    if let Ok(mut st) = callbacks().lock() {
-        *st = CallbackState::default();
-    }
+    session().clear_session_env_state();
 }
 
 fn compute_aspect(base_width: u32, base_height: u32, aspect_ratio: f32) -> f32 {
@@ -330,7 +270,7 @@ fn compute_aspect(base_width: u32, base_height: u32, aspect_ratio: f32) -> f32 {
 }
 
 pub(super) fn seed_initial_av_info(info: AvInfo) {
-    let mut live = LIVE_AV_INFO.lock().unwrap();
+    let mut live = session().live_av_info.lock().unwrap();
     let prev = *live;
     let merged = match prev {
         // 如果 load_game 期间已经经 SET_GEOMETRY 更新了分辨率/长宽比，保留新几何尺寸而补全时机参数。
@@ -355,13 +295,13 @@ pub(super) fn seed_initial_av_info(info: AvInfo) {
 }
 
 pub fn live_av_info() -> Option<AvInfo> {
-    *LIVE_AV_INFO.lock().unwrap()
+    *session().live_av_info.lock().unwrap()
 }
 
 pub(super) fn apply_geometry_update(geom: GameGeometry) {
     let aspect = compute_aspect(geom.base_width, geom.base_height, geom.aspect_ratio);
     {
-        let mut live = LIVE_AV_INFO.lock().unwrap();
+        let mut live = session().live_av_info.lock().unwrap();
         let (fps, sample_rate) = live
             .map(|prev| (prev.fps, prev.sample_rate))
             .unwrap_or((60.0, 48000.0));
@@ -394,7 +334,7 @@ pub(super) fn apply_geometry_update(geom: GameGeometry) {
 pub(super) fn apply_system_av_info_update(info: SystemAvInfo) {
     let aspect = compute_aspect(info.base_width, info.base_height, info.aspect_ratio);
     {
-        let mut live = LIVE_AV_INFO.lock().unwrap();
+        let mut live = session().live_av_info.lock().unwrap();
         *live = Some(AvInfo {
             base_width: info.base_width,
             base_height: info.base_height,
@@ -429,18 +369,19 @@ pub(super) fn record_core_message(level: u32, text: String) {
     if level >= RETRO_LOG_WARN {
         eprintln!("[core-msg level={level}] {trimmed}");
     }
-    *LAST_CORE_MESSAGE.lock().unwrap() = Some(CoreMessage {
+    *session().last_core_message.lock().unwrap() = Some(CoreMessage {
         level,
         text: trimmed.to_owned(),
     });
 }
 
 pub fn take_core_message() -> Option<CoreMessage> {
-    LAST_CORE_MESSAGE.lock().unwrap().take()
+    session().last_core_message.lock().unwrap().take()
 }
 
 pub(super) fn peek_core_error_message() -> Option<String> {
-    LAST_CORE_MESSAGE
+    session()
+        .last_core_message
         .lock()
         .unwrap()
         .as_ref()
@@ -491,7 +432,7 @@ pub fn send_keyboard_event(down: bool, key: &str) {
         }
         _ => return,
     };
-    let cb = *KEYBOARD_CALLBACK.lock().unwrap();
+    let cb = *session().keyboard_callback.lock().unwrap();
     if let Some(f) = cb {
         unsafe { f(down, code, character, 0) };
     }
@@ -520,7 +461,8 @@ pub fn hw_render_is_metal() -> bool {
 
 /// 当前核心是否请求了硬件渲染（Vulkan 与 OpenGL 系核心共用）。
 pub fn hw_render_requested() -> bool {
-    HW_RENDER
+    session()
+        .hw_render
         .lock()
         .map(|state| state.as_ref().is_some())
         .unwrap_or(false)
@@ -528,21 +470,22 @@ pub fn hw_render_requested() -> bool {
 
 /// 取核心注册的 context 回调（context_reset / context_destroy）。
 pub fn hw_render_callback() -> Option<retrobox_video::vulkan_context::RetroHwRenderCallback> {
-    HW_RENDER.lock().ok().and_then(|state| *state)
+    session().hw_render.lock().ok().and_then(|state| *state)
 }
 
 /// 核心的 negotiation 接口（若提供）。
 pub fn hw_render_negotiation(
 ) -> Option<retrobox_video::vulkan_context::RetroHwRenderContextNegotiationInterfaceVulkan> {
-    HW_NEGOTIATION.lock().ok().and_then(|state| *state)
+    session()
+        .hw_negotiation
+        .lock()
+        .ok()
+        .and_then(|state| *state)
 }
 
 /// 清除 hw render 请求状态（核心卸载 / 回退软件渲染时调用）。
 pub fn clear_hw_render() {
-    *HW_RENDER.lock().unwrap() = None;
-    *HW_NEGOTIATION.lock().unwrap() = None;
-    *VULKAN_INTERFACE_READY.lock().unwrap() = false;
-    *METAL_INTERFACE_READY.lock().unwrap() = false;
+    session().clear_hw_render();
 }
 
 pub(super) unsafe extern "C" fn video_refresh(
@@ -583,11 +526,11 @@ pub(super) unsafe extern "C" fn video_refresh(
     if width == 0 || height == 0 {
         return;
     }
-    let format = match *PIXEL_FORMAT.lock().unwrap() {
+    let format = match *session().pixel_format.lock().unwrap() {
         PIXEL_RGB565 => PixelFormat::Rgb565,
         _ => PixelFormat::Xrgb8888,
     };
-    let rotation = *ROTATION.lock().unwrap();
+    let rotation = *session().rotation.lock().unwrap();
     let pixels =
         std::slice::from_raw_parts(data.cast::<u8>(), pitch.saturating_mul(height as usize))
             .to_vec();

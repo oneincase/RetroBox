@@ -6,7 +6,10 @@ mod profiles;
 mod resolve;
 mod validators;
 
-pub use disc::{is_vita_title_dir, is_wiiu_loadiine_dir, is_wiiu_nus_dir};
+pub use disc::{
+    is_vita_title_dir, is_wiiu_loadiine_dir, is_wiiu_nus_dir, read_zarchive_footer, ZArchiveFooter,
+    ZAR_FOOTER_LEN, ZAR_MAGIC, ZAR_VERSION,
+};
 pub use profiles::{
     core_filename_for_os, display_for, profile_for, profile_for_extension, profile_for_path,
     valid_lazy_rom_path, PlatformProfile, RomValidator, LAZY_ROM_LIMIT, PROFILES, ROM_HEAD_BYTES,

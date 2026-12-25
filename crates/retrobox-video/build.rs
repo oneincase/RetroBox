@@ -21,8 +21,7 @@ fn compile_macos_enhance_bridge() {
     let lib = format!("{out_dir}/libretrobox_macos_enhance.a");
 
     let cc = env::var("CC").unwrap_or_else(|_| "clang".to_owned());
-    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "aarch64".to_owned());
-    let default_min = if arch == "aarch64" { "11.0" } else { "10.15" };
+    let default_min = "15.0";
     let min_ver = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| default_min.to_owned());
     let min_flag = format!("-mmacosx-version-min={min_ver}");
     let status = Command::new(&cc)

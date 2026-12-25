@@ -11,8 +11,8 @@ use super::render_fit::{
 use retrobox_domain::platform::PlatformProfile;
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
 /// 核心选项元数据（供 UI 核心选项面板展示与切换，携带中英双语显示文本）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,15 +88,17 @@ impl CoreOptionEntry {
     }
 }
 
-static CORE_LANGUAGE_ENGLISH: AtomicBool = AtomicBool::new(false);
-
 /// 设置核心请求 `ENV_GET_LANGUAGE` 时回答英语或简体中文（默认简体中文）。
 pub fn set_core_language_english(is_english: bool) {
-    CORE_LANGUAGE_ENGLISH.store(is_english, Ordering::Relaxed);
+    super::context::session()
+        .core_language_english
+        .store(is_english, Ordering::Relaxed);
 }
 
 pub fn core_language_is_english() -> bool {
-    CORE_LANGUAGE_ENGLISH.load(Ordering::Relaxed)
+    super::context::session()
+        .core_language_english
+        .load(Ordering::Relaxed)
 }
 
 pub(super) fn retro_language_id() -> u32 {
@@ -107,22 +109,12 @@ pub(super) fn retro_language_id() -> u32 {
     }
 }
 
-static CORE_OPTION_DEFS: OnceLock<Mutex<Vec<CoreOptionEntry>>> = OnceLock::new();
-
 fn option_defs() -> &'static Mutex<Vec<CoreOptionEntry>> {
-    CORE_OPTION_DEFS.get_or_init(|| Mutex::new(Vec::new()))
+    &super::context::session().core_option_defs
 }
 
-/// 核心选项表（GET_VARIABLE）。全局共享：同一时刻只有一个活跃核心在消费选项，
-/// 每次核心加载时按平台档案重置。选项 CString 常驻，保证回调返回的指针有效。
-static CORE_OPTIONS: OnceLock<Mutex<HashMap<String, CString>>> = OnceLock::new();
-pub(super) static CORE_OPTIONS_DIRTY: AtomicBool = AtomicBool::new(false);
-
-/// 当前正在加载/运行的核心平台 id（与 `render_fit` 协作按平台 × OS 选取图形后端）。
-pub(super) static CURRENT_PROFILE: Mutex<String> = Mutex::new(String::new());
-
 pub(super) fn options() -> &'static Mutex<HashMap<String, CString>> {
-    CORE_OPTIONS.get_or_init(|| Mutex::new(HashMap::new()))
+    &super::context::session().core_options
 }
 
 pub(super) fn three_ds_vulkan_from_env(value: Option<&str>) -> bool {
@@ -447,7 +439,9 @@ pub fn reset_core_options() {
             map.insert(entry.key, v);
         }
     }
-    CORE_OPTIONS_DIRTY.store(true, std::sync::atomic::Ordering::Release);
+    super::context::session()
+        .core_options_dirty
+        .store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// 写入核心选项（GET_VARIABLE 应答）。值为 UTF-8。
@@ -457,7 +451,9 @@ pub fn set_core_option(key: &str, value: &str) -> Result<(), String> {
         .lock()
         .map_err(|_| "core options lock poisoned".to_owned())?
         .insert(key.to_owned(), value);
-    CORE_OPTIONS_DIRTY.store(true, std::sync::atomic::Ordering::Release);
+    super::context::session()
+        .core_options_dirty
+        .store(true, std::sync::atomic::Ordering::Release);
     Ok(())
 }
 
@@ -706,5 +702,7 @@ pub(super) fn seed_core_options(profile: &PlatformProfile) {
     if profile.id == "psp" {
         apply_psp_options(&mut map, Default::default());
     }
-    CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
+    super::context::session()
+        .core_options_dirty
+        .store(false, std::sync::atomic::Ordering::Release);
 }

@@ -5,11 +5,9 @@
 //! （sizes 为空 = 任意非空文件），目录类按「存在且非空」匹配。路径匹配
 //! 大小写不敏感（macOS 默认卷不区分大小写；区分大小写的卷也能落到实际名）。
 
-use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -262,7 +260,7 @@ fn evaluate(directory: &Path, requirement: &BiosRequirement) -> (PathBuf, BiosFi
         let bytes = meta.len();
         if requirement.sizes.is_empty() || requirement.sizes.contains(&bytes) {
             let sha = if bytes <= MAX_INSPECT_SHA256_BYTES {
-                hex_sha256_file(&path).unwrap_or_default()
+                retrobox_domain::save::hash_file(&path).unwrap_or_default()
             } else {
                 String::new()
             };
@@ -425,24 +423,6 @@ impl BiosReport {
             .collect::<Vec<_>>()
             .join("\n")
     }
-}
-
-fn hex_sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut file = fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
 }
 
 #[cfg(test)]

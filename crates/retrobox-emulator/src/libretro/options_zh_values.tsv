@@ -1,0 +1,445 @@
+128MB + 8MB IOP (TOOL)	128MB + 8MB IOP (开发机 TOOL 内存)
+1x (480x272)	1× 原生 (480×272)
+1x (Off)	1× (关闭)
+1x Native (640x528)	1× 原生 (640×528)
+2x (960x544)	2× (960×544)
+2x Native (1280x1056) for 720p	2× 原生 (1280×1056 · 适合 720p)
+2x-Postrender	2× 渲染后
+2x-VBlank	2× 垂直消隐
+3 Button Pad	3 键手柄
+3x (1440x816)	3× (1440×816)
+3x Native (1920x1584) for 1080p	3× 原生 (1920×1584 · 适合 1080p)
+4:3 (Preserved)	4:3 (保持原比例)
+4x (1920x1088)	4× (1920×1088)
+4x Native (2560x2112) for 1440p	4× 原生 (2560×2112 · 适合 1440p)
+6 Button Pad	6 键手柄
+6x Native (3840x3168) for 4K	6× 原生 (3840×3168 · 适合 4K)
+8x Native (5120x4224) for 5K	8× 原生 (5120×4224 · 适合 5K)
+AES_EUR	AES 欧/亚版 (英文家用机)
+AES_JAP	AES 日版 (日文家用机)
+Absolute mouse	绝对坐标鼠标
+Accurate	精确
+Adaptive BFF	自适应隔行 (BFF)
+Adaptive TFF	自适应隔行 (TFF)
+Aggressive	激进
+Always Ignore TLB Exceptions	始终忽略 TLB 异常
+April	4 月
+Area Sampling	区域平均采样
+As Is	保持原样
+Asia (NTSC)	亚洲 (NTSC)
+Asia (PAL)	亚洲 (PAL)
+Async (Skip Rendering)	异步 (跳过未就绪特效防卡顿)
+Async (UberShaders)	异步 (超级着色器 · 推荐防卡顿)
+Async - driven by callbacks using refresh rate and audio buffer status	异步回调模式 (由刷新率与音频缓冲动态驱动)
+August	8 月
+Australia	澳大利亚
+Auto	自动
+Auto (Threshold)	自动 (阈值触发)
+Auto (ask the frontend)	自动 (向前端查询)
+Auto (per-game database)	自动 (依据游戏数据库)
+Auto (the display's, else P3-D65)	自动 (匹配显示器，默认 P3-D65)
+Auto Detect	自动识别
+Auto max quality	自动最高画质
+Automatic	自动
+Balanced	均衡
+Baseboard	标准底板
+Basic	基础
+Bilinear	双线性平滑
+Bilinear (Forced excluding sprite)	强制双线性 (排除 2D 精灵)
+Bilinear (Forced)	强制双线性平滑
+Bilinear (PS2)	PS2 原生双线性
+Black	黑色
+Blend BFF	帧混合 (BFF)
+Blend TFF	帧混合 (TFF)
+Blended Sprites/Triangles	混合精灵/三角形
+Blow Noise	模拟吹气噪音
+Blue	蓝色
+Blue Noise	蓝噪声抖动
+Bob	Bob 行倍增
+Bob (Offset)	Bob (带行偏移)
+Bob BFF	Bob (BFF)
+Bob TFF	Bob (TFF)
+Borderless	无边框
+Both Screens	双屏上下同显 (TV+GamePad)
+Bottom	底部
+Bottom Only	仅下屏
+Bottom/Top	下屏上置 / 上屏下置
+Brazil	巴西
+Broadband Adapter	宽带以太网卡 (BBA)
+C-Stick	C-Stick 摇杆
+C-Stick and Touchscreen Pointer	C-Stick 与触摸屏指针
+Cached Interpreter	缓存解释器
+Cached Interpreter (slower)	缓存解释器 (较慢)
+China	中国大陆
+Chinese Simplified	简体中文
+Chinese Traditional	繁体中文
+Circle	圆形
+Citra Default	Citra 默认路径
+Classic	经典
+Compatible	兼容模式
+Composite	复合视频 (AV)
+Compute	计算着色器 (Compute)
+Coverage	覆盖面
+Cross	十字线
+Crosshair light gun	带准星光枪
+Custom	自定义
+Custom Stretch	自定义拉伸
+Cyan	青色
+DIPSWITCH	依据机台 BIOS DIP 开关
+Data only	仅数据模式
+December	12 月
+Default	默认
+Default OFF	默认关闭
+Default ON	默认开启
+Default Screen	默认屏幕 (TV)
+Default Top-Bottom Screen	默认上下双屏
+Depth	深度缓冲
+Detect and Remove	侦测并消除
+Direct3D 11	Direct3D 11
+Direct3D 12	Direct3D 12
+Disable INI	禁用 INI 预设
+Disable Readbacks	禁用显存回读 (提速)
+Disabled	关闭
+Display (the panel's reported peak)	跟随显示器上报峰值亮度
+Don't Ignore	不忽略
+Don't Remove	不移除
+Dot	圆点
+Double Buffer	双缓冲 (Apple Silicon 首选)
+DoubleBuffer	双缓冲
+Duplicate	复制
+Dutch	荷兰语
+Dynarec (JIT)	动态重编译 (JIT · 推荐)
+Early	提前
+Enabled	开启
+English	英语
+Error	仅错误
+Europe	欧洲
+Exact (Accurate)	精准时序
+External Host	外部主机映射 (External Host)
+False	关闭
+Fast	快速
+Fast (16 cycles)	快速 (16 周期)
+Fast (4 cycles)	快速 (4 周期)
+Fast (8 cycles, recommended)	快速 (8 周期 · 推荐)
+FastMAD (Motion Adaptive)	运动自适应 (FastMAD)
+Faster	极速
+February	2 月
+Female	女性
+Fixed	固定跳帧
+Fixed Interval	固定间隔
+Force	强制开启
+Force 32bit	强制 32 位色深
+Force Standard	强制标准 4:3
+Force Wide	强制 16:9 宽屏
+French	法语
+Frontend Username	沿用前端用户名
+Full	完整
+Fullspeed	全速模式
+Game Code (Serial)	按游戏编号独立划分
+GameControlled	跟随游戏内部请求
+GameCube Controller	GameCube 原装手柄
+GamePad Screen	仅 GamePad 副屏
+Gaussian	高斯插值 (原机味)
+German	德语
+Good	良好
+Green	绿色
+Hack	修正模式 (Hack)
+Half	减半
+Hardware	硬件加速
+Hardware-derived	硬件原始比例
+Heavy	较强
+High	高
+Hold	按住保持
+Host	主机同步
+Hybrid	混合 (Hybrid)
+Hybrid + Bicubic	混合 + 双三次
+Hybrid Bottom	大屏主下 + 混合小屏
+Hybrid Top	大屏主上 + 混合小屏
+Ignore TLB Exceptions if not using TLB	未使用 TLB 时忽略 TLB 异常
+Immersive	沉浸式
+Immersive (Free Look)	沉浸式 (自由视角)
+Info	普通信息
+Inside Target	渲染目标内部
+Intense	强烈
+Interpreter	解释器 (纯模拟)
+Interpreter (slowest)	解释器 (最慢)
+Italian	意大利语
+JITARM64 (Recommended)	JITARM64 动态重编译 (推荐)
+January	1 月
+Japan	日本
+Japan NTSC	日本 NTSC (60Hz)
+Japan PAL	日本 PAL (50Hz)
+Japanese	日语
+Joystick	右摇杆模拟
+July	7 月
+June	6 月
+Keyboard	键盘
+Korea	韩国
+Korean	韩语
+LCD Ghosting (Accurate)	LCD 液晶残影 (精确)
+LCD Ghosting (Fast)	LCD 液晶残影 (快速)
+Large Screen, Small Screen	一大一小主副屏
+Late	延后
+Latin America	拉丁美洲
+Left/Right	左右并排
+Legacy	传统兼容模式
+LibRetro Default	核心前端默认目录
+Libretro (Default)	Libretro 默认
+Light	轻微
+Light Cyan (2)	浅青色 (2)
+Light Green (2)	浅绿色 (2)
+Light Green (3)	浅绿色 (3)
+Light Gun	光枪
+Light Orange	浅橙色
+Light Purple	浅紫色
+Light Purple (2)	浅紫色 (2)
+Light Purple (3)	浅紫色 (3)
+Light Purple (4)	浅紫色 (4)
+Light Red (2)	浅红色 (2)
+Light Yellow	浅黄色
+Light Yellow (2)	浅黄色 (2)
+Lightgun	光枪
+Linear	线性平滑
+Linear (Smooth)	线性滤波 (平滑)
+Low	低
+Lower Left	左下角
+Lower Right	右下角
+MVS_EUR	MVS 欧/亚街机版 (英文)
+MVS_JAP	MVS 日版街机 (日文)
+MVS_USA	MVS 美版街机 (英文和谐)
+Magic Square	魔方抖动矩阵
+Male	男性
+Manual	手动
+March	3 月
+Max	最高
+Maximum	最大
+Maximum Underclock	最大幅度降频
+May	5 月
+Medium	中
+Medium High	中高
+Merge	合并
+Merge Targets	合并渲染目标
+Middle	居中
+Mild Underclock	轻微降频
+Millions (24-bit)	24 位真彩色
+Minimum	最低
+Moderate Underclock	适度降频
+Monochrome	黑白单色
+Mouse	鼠标
+Mouse controls pointer	使用鼠标控制准星
+Multicore Interpreter	多核解释器 (调试)
+Multicore Recompiler	多核重编译 (推荐)
+NTSC (60Hz)	NTSC (60Hz)
+Native	原生
+Native Buffer	原生缓冲 (Native Buffer)
+Nearest	最近邻 (锐利像素)
+Nearest (Sharp)	最近邻 (锐利像素)
+NearestNeighbor	最近邻 (像素风)
+New 3DS	New 3DS (高主频加强版)
+No Memory Card	未插记忆卡
+No Pointer/Joypad Analog	无指针/使用手柄摇杆
+No buffer	无缓冲
+No skipping	不跳帧
+None	无
+Normal	正常
+Normal (Vertex)	普通 (按顶点)
+North America	北美
+Not installed (native DVD available)	未安装 (支持原生 DVD)
+Notice	通知与警告
+November	11 月
+Number of frames	按固定帧数
+OFF	关闭
+ON	开启
+October	10 月
+Off	关闭
+Old 3DS	初版 Old 3DS
+On	开启
+Orange	橙色
+Original	原始比例
+Original (4:3)	原始 4:3
+PAL (50Hz)	PAL (50Hz)
+PAL (World)	PAL (通用制式)
+PSP-1000	PSP-1000 (32MB 内存)
+PSP-2000/3000	PSP-2000/3000 (64MB 内存)
+Page Table	页表映射 (Page Table)
+Per-Pixel (Accurate)	逐像素精确排序 (最高画质)
+Per-Strip (Fast)	逐条带快速排序
+Per-Triangle (Normal)	逐三角形普通排序
+Percent of FPS	按 FPS 百分比
+Picture in Picture	画中画 (主屏+角标副屏)
+Pink	粉色
+Pixel Perfect	像素完美
+Pointer	指针触控
+Port 1	端口 1
+Port 2	端口 2
+Ports 1 and 2	端口 1 与 2
+Portuguese	葡萄牙语
+Prioritize Core Options over INI	优先核心选项 (覆盖预设 INI)
+Prioritize INI over Core Options	优先游戏预设 INI
+Progressive	逐行扫描
+Progressive (Cable)	逐行扫描 (色差线)
+Progressive (VESA)	逐行扫描 (VESA)
+Pure Interpreter	纯解释器
+Purple	紫色
+Quadratic	二次方响应
+RF	RF 射频电视信号
+Rasterizer	常规光栅渲染
+Raw	原始采样
+Real WiiMote	真实物理 Wii 遥控器
+Rec.2020 (widest)	Rec.2020 (最广色域)
+Rec.709 (SDR gamut)	Rec.709 (标准 SDR 色域)
+Red	红色
+Right Stick controls pointer (absolute)	右摇杆控制指针 (绝对定位)
+Right Stick controls pointer (relative)	右摇杆控制指针 (相对移动)
+Right/Left	右屏主 + 左屏辅
+Russian	俄语
+S-Video	S-Video 端子
+Safe	安全 (高兼容)
+Scaled	已缩放对齐
+September	9 月
+Sequential Targets light gun	顺序多目标光枪
+Set per port	按端口分别指定
+Shared Between All Games	全部游戏共用同一张记忆卡
+Sharp Bilinear	锐利双线性
+Side by Side	左右并排
+Simple	简单
+Simplified Chinese	简体中文
+Simulate UMD delays	模拟真实 UMD 光盘读取延迟
+Single Screen Only	仅单屏显示
+Singlecore Interpreter	单核解释器 (调试)
+Singlecore Recompiler	单核重编译
+Sky	天蓝色
+Slow	慢速
+Smooth	平滑
+Soft	柔和
+Software	软件渲染
+Software (HW)	软件模拟 (硬件协助)
+Software (SW)	纯软件渲染 (SW)
+South Korea	韩国
+Spanish	西班牙语
+Special (Texture - Aggressive)	特殊纹理修正 (激进)
+Special (Texture)	特殊纹理修正
+Sprites Only	仅 2D 精灵
+Sprites/Triangles	精灵与三角形
+Square	方形
+Stable	稳定
+Standard	标准
+Standard (clamped)	标准 (钳位)
+Stereoscopic	3D 立体视角
+Stock	出厂原始标准
+Stretch	全屏拉伸
+Strong	强
+Subtle	轻微
+Swapped	互换位置 (GamePad 上置)
+Sync	同步
+Sync - Dolphin will push samples	同步推流 (Dolphin 推送样本)
+Sync - Per Frame using target refresh rate	按目标刷新率逐帧同步
+Synchronous	严格同步 (无卡顿漏效但可能短暂停顿)
+TATE	竖屏旋转 (TATE)
+TATE alternate	反向竖屏旋转 (TATE)
+Taiwan	中国台湾
+Toggle	点按切换
+Top	顶部
+Top Bottom	上下双屏均分
+Top Only	仅上屏
+Top/Bottom	上下排列
+Touch	触摸屏直接点按
+Touchscreen	触摸屏
+Touchscreen Pointer	虚拟触摸屏指针
+Traditional Chinese	繁体中文
+Trilinear (Forced)	强制三线性滤波
+Trilinear (PS2)	PS2 原生三线性
+TripleBuffer	三缓冲
+True	开启
+USA	美国
+Uncorrected	未校正
+Unfiltered	无滤波
+Unlimited	无上限
+Unscaled	未缩放
+Unsynchronized	非同步 (高速)
+Up to 1	最多 1 帧
+Up to 2	最多 2 帧
+Up/Down	上下
+Up/Down and Left/Right	上下与左右
+Upper Left	左上角
+Upper Right	右上角
+Very High	极高
+Very Low (most shadow detail)	极低 (保留最多暗部细节)
+Violet	紫罗兰色
+Warning	警告级别
+Weak	微弱
+Weave	Weave 织入交错
+Weave BFF	Weave (BFF)
+Weave TFF	Weave (TFF)
+White	白色
+White Noise	白噪声按键触发
+Wide (Adjusted)	宽屏 (已修正)
+Wide (Stretched)	宽屏 (拉伸)
+Width only	仅限宽度
+WiiMote (sideways)	Wii 遥控器 (横握)
+WiiMote (upright)	Wii 遥控器 (竖握)
+WiiMote + Classic Controller	Wii 遥控器 + 经典手柄
+WiiMote + Classic Controller Pro	Wii 遥控器 + 经典手柄 Pro
+WiiMote + MotionPlus	Wii 遥控器 + 动态强化
+WiiMote + Nunchuk	Wii 遥控器 + 双节棍鸡腿
+Yellow	黄色
+all threads	全部线程
+alternate	反向旋转
+always	始终允许
+always hide	始终隐藏
+always show	始终显示
+auto	自动
+average	中等环境光
+blue	蓝色
+dark	全暗环境
+default	默认
+delayed	延迟按需加载
+dim	昏暗室内
+disable	关闭
+disabled	关闭
+enabled	开启
+english	英语
+extra	额外
+false	关闭
+file_path	伪装本地文件路径
+fullscreen	仅全屏模式填充
+green	绿色
+hide with lightgun device	接入物理光枪时自动隐藏
+http_localhost	伪装 http://localhost
+https_localhost	伪装 https://localhost
+japanese	日语
+keyboard	键盘
+lightgun	光枪
+memory	记忆卡
+mono	单声道
+mouse	鼠标
+multicore_interpreter	多核解释器
+multicore_recompiler	多核重编译
+native	原生
+never	禁止
+none	无
+notify	询问通知
+off	关闭
+off-notify	拦截并提示通知
+on	开启
+original	原始模式
+per-game	按游戏独立保存
+pointer	触控指针
+punchy	高对比鲜艳
+recursively	递归传递
+red	红色
+retropad	标准手柄 (RetroPad)
+rumble	震动包
+shared	所有游戏共享
+simple	简单模式
+simultaneous	手柄与键盘同步生效
+singlecore_interpreter	单核解释器
+singlecore_recompiler	单核重编译
+standard	标准
+stereo	立体声
+streaming	流式按需加载
+surround	5.1 环绕声
+transfer	GB 传输卡
+true	开启
+us	美版
+white	白色

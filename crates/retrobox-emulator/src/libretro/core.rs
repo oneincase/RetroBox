@@ -5,8 +5,7 @@ use super::callbacks::{
     clear_session_env_state, hw_render_callback, hw_render_is_gl, hw_render_is_metal,
     hw_render_negotiation, hw_render_requested, hw_shared_context_requested, input_poll,
     input_state, live_av_info, peek_core_error_message, reset_rumble, seed_initial_av_info,
-    video_refresh, CORE_LOST, FRAME_TIME_CALLBACK, METAL_INTERFACE_READY, PIXEL_FORMAT, ROTATION,
-    VULKAN_INTERFACE_READY,
+    video_refresh,
 };
 use super::env::environment;
 use super::ffi::{
@@ -20,7 +19,7 @@ use super::ffi::{
 };
 use super::options::{
     apply_psp_options, internal_resolution_capability, options, seed_core_options,
-    set_internal_resolution, CORE_OPTIONS_DIRTY, CURRENT_PROFILE,
+    set_internal_resolution,
 };
 use libloading::{Library, Symbol};
 use retrobox_domain::platform::{self as platforms, PlatformProfile};
@@ -242,7 +241,7 @@ impl LibretroCore {
         // 先种入平台预置选项，再注册环境回调——核心会在 retro_set_environment
         // 期间注册选项默认值（不覆盖已有预置键），随后 init 生效
         clear_session_env_state();
-        *CURRENT_PROFILE.lock().unwrap() = profile.id.to_owned();
+        *super::context::session().current_profile.lock().unwrap() = profile.id.to_owned();
         seed_core_options(profile);
         set_environment(environment);
         set_video(video_refresh);
@@ -274,7 +273,10 @@ impl LibretroCore {
             game_loaded: false,
             profile_id: profile.id.to_owned(),
             initial_options: options().lock().unwrap().clone(),
-            video_settings: (*PIXEL_FORMAT.lock().unwrap(), *ROTATION.lock().unwrap()),
+            video_settings: (
+                *super::context::session().pixel_format.lock().unwrap(),
+                *super::context::session().rotation.lock().unwrap(),
+            ),
             validator: profile.validator,
             need_fullpath: info.need_fullpath,
             av_info: None,
@@ -347,7 +349,9 @@ impl LibretroCore {
         if self.game_loaded {
             self.unload_rom();
         }
-        CORE_LOST.store(false, std::sync::atomic::Ordering::Relaxed);
+        super::context::session()
+            .core_lost
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         clear_session_env_state();
         // FreeJ2ME 换游戏时 deinit → init 重建 java 进程与管道。
         if self.profile_id == "java" && self.java_started {
@@ -358,7 +362,7 @@ impl LibretroCore {
         if self.profile_id == "java" {
             self.java_started = true;
         }
-        let mut current = CURRENT_PROFILE.lock().unwrap();
+        let mut current = super::context::session().current_profile.lock().unwrap();
         if *current != self.profile_id {
             *current = self.profile_id.clone();
             seed_core_options(platforms::profile_for(&self.profile_id).unwrap());
@@ -371,11 +375,15 @@ impl LibretroCore {
         if self.profile_id == "psp" {
             let mut map = options().lock().unwrap();
             apply_psp_options(&mut map, display);
-            CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
+            super::context::session()
+                .core_options_dirty
+                .store(false, std::sync::atomic::Ordering::Release);
         } else if internal_resolution_capability(&self.profile_id).is_some() {
             // Vita3K 与 Cemu 等核心在 retro_load_game / av_info 阶段读取内部分辨率；装卡前预写入。
             let _ = set_internal_resolution(&self.profile_id, display.internal);
-            CORE_OPTIONS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
+            super::context::session()
+                .core_options_dirty
+                .store(false, std::sync::atomic::Ordering::Release);
         }
         self.activate_video();
         if self.need_fullpath {
@@ -455,7 +463,10 @@ impl LibretroCore {
             clear_session_env_state();
             return Err(error);
         }
-        self.video_settings = (*PIXEL_FORMAT.lock().unwrap(), *ROTATION.lock().unwrap());
+        self.video_settings = (
+            *super::context::session().pixel_format.lock().unwrap(),
+            *super::context::session().rotation.lock().unwrap(),
+        );
         if let Some(get_av_info) = self.get_av_info {
             let mut info = SystemAvInfo {
                 base_width: 0,
@@ -511,8 +522,8 @@ impl LibretroCore {
 
     // Libretro 的回调不携带核心实例，切回驻留核心时还原其显示参数。
     pub fn activate_video(&self) {
-        *PIXEL_FORMAT.lock().unwrap() = self.video_settings.0;
-        *ROTATION.lock().unwrap() = self.video_settings.1;
+        *super::context::session().pixel_format.lock().unwrap() = self.video_settings.0;
+        *super::context::session().rotation.lock().unwrap() = self.video_settings.1;
     }
 
     pub unsafe fn unload_rom(&mut self) {
@@ -575,12 +586,13 @@ impl LibretroCore {
             eprintln!("[gl] OpenGL hw render context ready (FBO {w}x{h})");
         } else if hw_render_is_metal() {
             retrobox_video::metal_frontend::clear_submitted_frame();
-            *METAL_INTERFACE_READY.lock().unwrap() = true;
+            *super::context::session().metal_interface_ready.lock().unwrap() = true;
             eprintln!("[metal] Headless Metal IOSurface hw render context ready");
         } else {
             let negotiation = hw_render_negotiation();
-            *VULKAN_INTERFACE_READY.lock().unwrap() = true;
-            let want_surface = CURRENT_PROFILE
+            *super::context::session().vulkan_interface_ready.lock().unwrap() = true;
+            let want_surface = super::context::session()
+                .current_profile
                 .lock()
                 .map(|p| p.as_str() == "gc")
                 .unwrap_or(false);
@@ -618,12 +630,12 @@ impl LibretroCore {
                 }
             }
         } else if hw_render_is_metal() {
-            if *METAL_INTERFACE_READY.lock().unwrap() {
+            if *super::context::session().metal_interface_ready.lock().unwrap() {
                 if let Some(destroy) = hw_render_callback().and_then(|cb| cb.context_destroy) {
                     destroy();
                 }
             }
-        } else if *VULKAN_INTERFACE_READY.lock().unwrap() {
+        } else if *super::context::session().vulkan_interface_ready.lock().unwrap() {
             if let Some(destroy) = hw_render_callback().and_then(|cb| cb.context_destroy) {
                 destroy();
             }
@@ -634,10 +646,10 @@ impl LibretroCore {
         if hw_render_is_gl() {
             retrobox_video::gl_frontend::take_frontend_and_teardown();
         } else if hw_render_is_metal() {
-            *METAL_INTERFACE_READY.lock().unwrap() = false;
+            *super::context::session().metal_interface_ready.lock().unwrap() = false;
             retrobox_video::metal_frontend::clear_submitted_frame();
         } else {
-            *VULKAN_INTERFACE_READY.lock().unwrap() = false;
+            *super::context::session().vulkan_interface_ready.lock().unwrap() = false;
             retrobox_video::vulkan_frontend::take_frontend();
         }
         clear_hw_render();
@@ -685,17 +697,22 @@ impl LibretroCore {
         if !hw_render_is_gl() && !hw_render_is_metal() && hw_render_requested() {
             retrobox_video::vulkan_frontend::advance_sync_index();
         }
-        let frame_time = *FRAME_TIME_CALLBACK.lock().unwrap();
+        let frame_time = *super::context::session().frame_time_callback.lock().unwrap();
         if let Some(cb) = frame_time {
             if let Some(f) = cb.callback {
                 f(cb.reference);
             }
         }
-        if CORE_LOST.load(std::sync::atomic::Ordering::Relaxed) {
+        if super::context::session()
+            .core_lost
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return (None, AudioChunk { samples: Vec::new() });
         }
         if retrobox_run_guarded(self.run) == 0 {
-            CORE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+            super::context::session()
+                .core_lost
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             eprintln!(
                 "[core] retro_run threw a C++ exception (Vulkan device lost?) — core marked lost"
             );
@@ -737,7 +754,7 @@ impl LibretroCore {
                                 height: h,
                                 pitch: 0,
                                 format: PixelFormat::Rgba8,
-                                rotation: *ROTATION.lock().unwrap(),
+                                rotation: *super::context::session().rotation.lock().unwrap(),
                                 pixels: Vec::new(),
                                 io_surface_id: sid,
                             }),
@@ -753,7 +770,7 @@ impl LibretroCore {
                             height: h,
                             pitch: w as usize * 4,
                             format: PixelFormat::Rgba8,
-                            rotation: *ROTATION.lock().unwrap(),
+                            rotation: *super::context::session().rotation.lock().unwrap(),
                             pixels: rgba,
                             io_surface_id: 0,
                         }),
@@ -782,7 +799,7 @@ impl LibretroCore {
                             height: mf.height,
                             pitch: mf.width as usize * 4,
                             format: PixelFormat::Rgba8,
-                            rotation: *ROTATION.lock().unwrap(),
+                            rotation: *super::context::session().rotation.lock().unwrap(),
                             pixels: rgba,
                             io_surface_id: 0,
                         }),
@@ -797,7 +814,7 @@ impl LibretroCore {
                         height: mf.height,
                         pitch: 0,
                         format: PixelFormat::Rgba8,
-                        rotation: *ROTATION.lock().unwrap(),
+                        rotation: *super::context::session().rotation.lock().unwrap(),
                         pixels: Vec::new(),
                         io_surface_id: mf.io_surface_id,
                     }),
@@ -815,7 +832,7 @@ impl LibretroCore {
                         height: hw.height,
                         pitch: hw.width as usize * 4,
                         format: PixelFormat::Rgba8,
-                        rotation: *ROTATION.lock().unwrap(),
+                        rotation: *super::context::session().rotation.lock().unwrap(),
                         pixels: rgba,
                         io_surface_id: 0,
                     }),
@@ -831,7 +848,7 @@ impl LibretroCore {
                         height: rb.height,
                         pitch: rb.width as usize * 4,
                         format: PixelFormat::Rgba8,
-                        rotation: *ROTATION.lock().unwrap(),
+                        rotation: *super::context::session().rotation.lock().unwrap(),
                         pixels: rb.rgba,
                         io_surface_id: 0,
                     }),

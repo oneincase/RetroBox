@@ -1,0 +1,1319 @@
+//! 启动前云同步校验、冲突决策、WebDAV/本地备份恢复、局域网配对与动态心跳主循环。
+
+use super::*;
+use retrobox_sync::sync;
+
+fn format_backup_row(b: &sync::BackupEntry) -> SyncBackupItem {
+    let time = chrono::DateTime::from_timestamp(b.updated_at as i64, 0)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default();
+    let kb = (b.size_bytes / 1024).max(1);
+    SyncBackupItem {
+        file_name: b.file_name.clone().into(),
+        label: format!("{} · Slot {:02}", b.game_id, b.slot + 1).into(),
+        detail: format!("{time} · {kb} KB").into(),
+    }
+}
+
+pub(crate) fn refresh_backups_into_ui(ui: &AppWindow, engine: &Arc<Mutex<Engine>>) {
+    let weak = ui.as_weak();
+    let engine = Arc::clone(engine);
+    std::thread::spawn(move || {
+        let items: Vec<SyncBackupItem> = engine
+            .lock()
+            .unwrap()
+            .list_backups()
+            .into_iter()
+            .take(12)
+            .map(|b| format_backup_row(&b))
+            .collect();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_sync_backups(ModelRc::new(VecModel::from(items)));
+        });
+    });
+}
+
+/// 进程累计 CPU 时间（秒）——Unix 用 `getrusage(RUSAGE_SELF)`，Windows 用 `GetProcessTimes`。
+
+pub(crate) struct PendingLaunch {
+    source: ui_io::LaunchSource,
+    slot: i32,
+    game_id: String,
+    engine: Engine,
+}
+
+pub(crate) type PendingLaunchSlot = Arc<Mutex<Option<PendingLaunch>>>;
+
+
+fn map_sync_error_code(err: &sync::SyncError) -> &'static str {
+    match err {
+        sync::SyncError::Unauthorized => "auth",
+        sync::SyncError::Crypto(_) => "decrypt",
+        sync::SyncError::Network(_) => "network",
+        sync::SyncError::Changed => "changed",
+        sync::SyncError::Io(_) => "failed",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch_game_with_sync_check(
+    ui: &AppWindow,
+    runtime: &Rc<RefCell<Runtime>>,
+    session: &ui_io::Session,
+    prefs: &SharedPrefs,
+    store: &credentials::NativeCredentialStore,
+    root: &Path,
+    pending_launch: &PendingLaunchSlot,
+    source: ui_io::LaunchSource,
+    slot: i32,
+) {
+    let snapshot = prefs.lock().unwrap().clone();
+    let is_webdav = snapshot.sync_mode == "webdav" || env::var_os("RETROBOX_WEBDAV_URL").is_some();
+    if !is_webdav || slot < 0 {
+        session.launch(ui, &runtime.borrow(), source, slot);
+        return;
+    }
+    let en = ui.get_is_english();
+    let store_bg = store.clone();
+    let root_bg = root.to_path_buf();
+    let precheck: ui_io::PreLaunchSyncHook = Box::new(move |game_id, target_slot| {
+        let provider = match build_sync_provider(&root_bg, &snapshot, &store_bg) {
+            Ok(p) => p,
+            Err(_) => {
+                return ui_io::PreLaunchSyncResult::Proceed(Some(
+                    if en {
+                        "Cloud sync unconfigured — launched locally"
+                    } else {
+                        "云同步未配置完整，已使用本地存档启动"
+                    }
+                    .into(),
+                ));
+            }
+        };
+        let sync_eng = Engine::new(provider);
+        match sync_eng.sync(game_id, target_slot, None) {
+            Ok(SyncStatus::Conflict) => ui_io::PreLaunchSyncResult::Conflict(sync_eng),
+            Ok(SyncStatus::Synced) | Ok(SyncStatus::LocalOnly) => {
+                ui_io::PreLaunchSyncResult::Proceed(None)
+            }
+            Ok(SyncStatus::Syncing) | Ok(SyncStatus::Failed) => {
+                ui_io::PreLaunchSyncResult::Proceed(None)
+            }
+            Err(sync::SyncError::Network(_)) => ui_io::PreLaunchSyncResult::Proceed(Some(
+                if en {
+                    "Cloud offline — launched with local save"
+                } else {
+                    "云端离线，已使用本地存档启动"
+                }
+                .into(),
+            )),
+            Err(_) => ui_io::PreLaunchSyncResult::Proceed(Some(
+                if en {
+                    "Cloud save unavailable — launched with local save"
+                } else {
+                    "云同步暂不可用，已使用本地存档启动"
+                }
+                .into(),
+            )),
+        }
+    });
+    let pending_on_conflict = Arc::clone(pending_launch);
+    session.launch_with_precheck(
+        ui,
+        &runtime.borrow(),
+        source,
+        slot,
+        Some(precheck),
+        Box::new(move |ui, eng, game_id, source, slot| {
+            *pending_on_conflict.lock().unwrap() = Some(PendingLaunch {
+                source,
+                slot,
+                game_id,
+                engine: eng,
+            });
+            ui.set_sync_status("conflict".into());
+        }),
+    );
+}
+
+
+pub(super) fn bind_sync_and_pairing(
+    ui: &AppWindow,
+    runtime: &Rc<RefCell<Runtime>>,
+    engine: &Arc<Mutex<Engine>>,
+    store: &credentials::NativeCredentialStore,
+    root: &Path,
+    prefs: &SharedPrefs,
+    pairing_deadline: &Arc<Mutex<Option<std::time::Instant>>>,
+    session: &ui_io::Session,
+    pending_launch: &PendingLaunchSlot,
+) {
+    let sync_slot = {
+        let weak = ui.as_weak();
+        let runtime = runtime.clone();
+        let store = store.clone();
+        let root = root.to_path_buf();
+        let prefs = Arc::clone(prefs);
+        let pending = Arc::new(Mutex::new(None::<Engine>));
+        move |decision: Option<ConflictChoice>| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_sync_status() == "syncing" {
+                return;
+            }
+            let Some(id) = runtime.borrow().active_game_id.clone() else {
+                ui.set_sync_status("no-game".into());
+                return;
+            };
+            let slot = ui.get_slot() as u32;
+            ui.set_sync_status(status_name(SyncStatus::Syncing));
+            let prefs_snapshot = prefs.lock().unwrap().clone();
+            let (weak, store, root, pending) =
+                (weak.clone(), store.clone(), root.clone(), pending.clone());
+            std::thread::spawn(move || {
+                let result = (|| {
+                    let mut pending = pending.lock().unwrap();
+                    let engine = if decision.is_some() {
+                        pending.take().ok_or("changed")?
+                    } else {
+                        *pending = None;
+                        let provider = build_sync_provider(&root, &prefs_snapshot, &store)?;
+                        Engine::new(provider)
+                    };
+                    let status = engine
+                        .sync(&id, slot, decision)
+                        .map_err(|err| map_sync_error_code(&err))?;
+                    if status == SyncStatus::Conflict {
+                        *pending = Some(engine);
+                    }
+                    Ok::<_, &'static str>(status.as_str())
+                })()
+                .unwrap_or_else(|err| err);
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_sync_status(result.into()));
+            });
+        }
+    };
+    let sync_now = sync_slot.clone();
+    ui.on_sync_now(move || sync_now(None));
+    ui.on_resolve_conflict({
+        let weak = ui.as_weak();
+        let pending_launch = Arc::clone(pending_launch);
+        let session = session.clone();
+        move |choice| {
+            let conflict_choice = if choice == "local" {
+                ConflictChoice::KeepLocal
+            } else {
+                ConflictChoice::UseRemote
+            };
+            if let Some(pending) = pending_launch.lock().unwrap().take() {
+                let Some(ui) = weak.upgrade() else { return };
+                ui.set_sync_status(status_name(SyncStatus::Syncing));
+                let weak_done = weak.clone();
+                let session_done = session.clone();
+                std::thread::spawn(move || {
+                    let res = pending
+                        .engine
+                        .sync(&pending.game_id, pending.slot as u32, Some(conflict_choice))
+                        .map(|s| s.as_str())
+                        .map_err(|err| map_sync_error_code(&err));
+                    match res {
+                        Ok(status) => {
+                            let session_launch = session_done.clone();
+                            let source = pending.source;
+                            let slot = pending.slot;
+                            session_done.io.run(
+                                || (),
+                                move |ui, rt, ()| {
+                                    ui.set_sync_status(status.into());
+                                    session_launch.launch(ui, &rt.borrow(), source, slot);
+                                },
+                            );
+                        }
+                        Err(err) => {
+                            let _ = weak_done.upgrade_in_event_loop(move |ui| {
+                                ui.set_sync_status(err.into());
+                            });
+                        }
+                    }
+                });
+                return;
+            }
+            sync_slot(Some(conflict_choice));
+        }
+    });
+
+    ui.on_toggle_sync_mode({
+        let weak = ui.as_weak();
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let next = if ui.get_sync_mode() == "webdav" {
+                "local"
+            } else {
+                "webdav"
+            };
+            ui.set_sync_mode(next.into());
+            ui.set_webdav(next == "webdav" || env::var_os("RETROBOX_WEBDAV_URL").is_some());
+            let mut guard = prefs.lock().unwrap();
+            guard.sync_mode = next.to_owned();
+            guard.save_async(root.clone());
+        }
+    });
+
+    ui.on_choose_local_sync_dir({
+        let weak = ui.as_weak();
+        let engine = Arc::clone(engine);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+                return;
+            };
+            {
+                let mut guard = prefs.lock().unwrap();
+                guard.local_sync_dir = Some(dir.clone());
+                guard.save_async(root.clone());
+            }
+            ui.set_local_sync_dir(dir.to_string_lossy().into_owned().into());
+            let engine = Arc::clone(&engine);
+            let weak = ui.as_weak();
+            std::thread::spawn(move || {
+                match LocalFolderProvider::new(&dir) {
+                    Ok(provider) => {
+                        *engine.lock().unwrap() = Engine::new(Box::new(provider));
+                        let _ = weak.upgrade_in_event_loop(move |ui| {
+                            refresh_backups_into_ui(&ui, &engine);
+                            ui.set_toast(
+                                if ui.get_is_english() {
+                                    "Local sync directory updated"
+                                } else {
+                                    "已更新本机同步根目录"
+                                }
+                                .into(),
+                            );
+                        });
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let _ = weak.upgrade_in_event_loop(move |ui| show_load_error(&ui, &msg));
+                    }
+                }
+            });
+        }
+    });
+
+    ui.on_save_webdav_config({
+        let weak = ui.as_weak();
+        let store = store.clone();
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move |url, user, password, passphrase| {
+            let Some(ui) = weak.upgrade() else { return };
+            let url = url.trim().to_owned();
+            let user = user.trim().to_owned();
+            {
+                let mut guard = prefs.lock().unwrap();
+                guard.sync_mode = "webdav".into();
+                guard.webdav_url = url.clone();
+                guard.webdav_user = user;
+                guard.save_async(root.clone());
+            }
+            ui.set_sync_mode("webdav".into());
+            ui.set_webdav(true);
+            let store = store.clone();
+            let password = password.to_string();
+            let passphrase = passphrase.to_string();
+            let weak = ui.as_weak();
+            std::thread::spawn(move || {
+                if !password.is_empty() {
+                    let _ = store.set(SECRET_WEBDAV_PASSWORD, &password);
+                }
+                if !passphrase.is_empty() {
+                    let _ = store.set(SECRET_SYNC_PASSPHRASE, &passphrase);
+                }
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_toast(
+                        if url.is_empty() {
+                            if ui.get_is_english() { "Enter WebDAV URL" } else { "请输入 WebDAV HTTPS 地址" }
+                        } else if ui.get_is_english() {
+                            "WebDAV settings saved"
+                        } else {
+                            "已保存 WebDAV 与密钥库配置"
+                        }
+                        .into(),
+                    );
+                });
+            });
+        }
+    });
+
+    ui.on_test_webdav({
+        let weak = ui.as_weak();
+        let store = store.clone();
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut snapshot = prefs.lock().unwrap().clone();
+            snapshot.sync_mode = "webdav".into();
+            snapshot.webdav_url = ui.get_webdav_url().trim().to_owned();
+            snapshot.webdav_user = ui.get_webdav_user().trim().to_owned();
+            let pw_in = ui.get_webdav_password().to_string();
+            let pp_in = ui.get_sync_passphrase().to_string();
+            let store = store.clone();
+            let root = root.clone();
+            let weak = ui.as_weak();
+            std::thread::spawn(move || {
+                let res = (|| -> Result<(), String> {
+                    if !pw_in.is_empty() {
+                        let _ = store.set(SECRET_WEBDAV_PASSWORD, &pw_in);
+                    }
+                    if !pp_in.is_empty() {
+                        let _ = store.set(SECRET_SYNC_PASSPHRASE, &pp_in);
+                    }
+                    let pass = if !pw_in.is_empty() {
+                        pw_in
+                    } else {
+                        store
+                            .get(SECRET_WEBDAV_PASSWORD)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default()
+                    };
+                    let key = if !pp_in.is_empty() {
+                        pp_in
+                    } else {
+                        store
+                            .get(SECRET_SYNC_PASSPHRASE)
+                            .ok()
+                            .flatten()
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| store.get(pairing::KEY).ok().flatten())
+                            .ok_or_else(|| "Missing encryption passphrase or pairing key".to_owned())?
+                    };
+                    let dav = WebDavProvider::new(
+                        snapshot.local_sync_dir.as_deref().unwrap_or(&root),
+                        &snapshot.webdav_url,
+                        snapshot.webdav_user,
+                        pass,
+                        key,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    dav.test_connection().map_err(|e| e.to_string())
+                })();
+                let _ = weak.upgrade_in_event_loop(move |ui| match res {
+                    Ok(()) => ui.set_toast(
+                        if ui.get_is_english() {
+                            "WebDAV connection succeeded"
+                        } else {
+                            "WebDAV 连接测试通过"
+                        }
+                        .into(),
+                    ),
+                    Err(e) => show_load_error(&ui, &e),
+                });
+            });
+        }
+    });
+
+    ui.on_sync_all_saves({
+        let weak = ui.as_weak();
+        let engine = Arc::clone(engine);
+        let store = store.clone();
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_sync_status() == "syncing" {
+                return;
+            }
+            ui.set_sync_status(status_name(SyncStatus::Syncing));
+            let snapshot = prefs.lock().unwrap().clone();
+            let (weak, engine, store, root) = (
+                ui.as_weak(),
+                Arc::clone(&engine),
+                store.clone(),
+                root.clone(),
+            );
+            std::thread::spawn(move || {
+                let slots = engine.lock().unwrap().list_local_slots();
+                let total = slots.len();
+                let mut ok = 0usize;
+                let mut conflicts = 0usize;
+                let mut failed = 0usize;
+                match build_sync_provider(&root, &snapshot, &store) {
+                    Ok(provider) => {
+                        let sync_eng = Engine::new(provider);
+                        for entry in slots {
+                            match sync_eng.sync(&entry.game_id, entry.slot, None) {
+                                Ok(SyncStatus::Synced) | Ok(SyncStatus::LocalOnly) => ok += 1,
+                                Ok(SyncStatus::Conflict) => conflicts += 1,
+                                _ => failed += 1,
+                            }
+                        }
+                    }
+                    Err(_) => failed = total.max(1),
+                }
+                let status_str = if failed > 0 {
+                    "failed"
+                } else if conflicts > 0 {
+                    "conflict"
+                } else if total == 0 {
+                    "idle"
+                } else {
+                    "synced"
+                };
+                let summary_en =
+                    format!("Total {total}: {ok} synced · {conflicts} conflict · {failed} failed");
+                let summary_zh =
+                    format!("共 {total} 项：{ok} 成功 · {conflicts} 冲突 · {failed} 失败");
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_sync_status(status_str.into());
+                    ui.set_batch_sync_summary(
+                        if ui.get_is_english() {
+                            summary_en
+                        } else {
+                            summary_zh
+                        }
+                        .into(),
+                    );
+                    refresh_backups_into_ui(&ui, &engine);
+                });
+            });
+        }
+    });
+
+    ui.on_restore_backup({
+        let weak = ui.as_weak();
+        let engine = Arc::clone(engine);
+        move |file_name| {
+            let Some(ui) = weak.upgrade() else { return };
+            let engine = Arc::clone(&engine);
+            let file_name = file_name.to_string();
+            let weak = ui.as_weak();
+            std::thread::spawn(move || {
+                let res = {
+                    let guard = engine.lock().unwrap();
+                    guard
+                        .restore_backup(&file_name)
+                        .and_then(|artifact| guard.save_local(&artifact).map(|()| artifact))
+                };
+                let _ = weak.upgrade_in_event_loop(move |ui| match res {
+                    Ok(artifact) => {
+                        refresh_backups_into_ui(&ui, &engine);
+                        ui.set_toast(
+                            if ui.get_is_english() {
+                                format!("Restored backup to Slot {:02}", artifact.slot + 1)
+                            } else {
+                                format!("已恢复备份至槽位 {:02}", artifact.slot + 1)
+                            }
+                            .into(),
+                        );
+                    }
+                    Err(e) => show_load_error(&ui, &e.to_string()),
+                });
+            });
+        }
+    });
+
+    ui.on_rotate_pairing_key({
+        let weak = ui.as_weak();
+        let store = store.clone();
+        let engine = Arc::clone(engine);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        let runtime = Rc::clone(runtime);
+        move || {
+            let store = store.clone();
+            let weak = weak.clone();
+            let engine = Arc::clone(&engine);
+            let snapshot = prefs.lock().unwrap().clone();
+            let root = root.clone();
+            let active_game = runtime.borrow().active_game_id.clone();
+            std::thread::spawn(move || {
+                let webdav_before = resolve_webdav_params(&root, &snapshot, &store).ok().flatten();
+                let res = pairing::rotate_key(&store);
+                let migration = match (&res, webdav_before) {
+                    (Ok(new_key), Some(params)) if params.uses_pairing_key => {
+                        let mut slots: Vec<(String, u32)> = engine
+                            .lock()
+                            .unwrap()
+                            .list_local_slots()
+                            .into_iter()
+                            .map(|s| (s.game_id, s.slot))
+                            .collect();
+                        if let Some(gid) = active_game {
+                            for slot in [0, 1, 2, retrobox_domain::save::AUTO_SLOT] {
+                                slots.push((gid.clone(), slot));
+                            }
+                        }
+                        Some(sync::migrate_webdav_encryption(
+                            &params.local_root,
+                            &params.url,
+                            params.username,
+                            params.password,
+                            &params.passphrase,
+                            new_key,
+                            &slots,
+                        ))
+                    }
+                    _ => None,
+                };
+                let _ = weak.upgrade_in_event_loop(move |ui| match res {
+                    Ok(_) => {
+                        ui.set_pairing_status("rotated".into());
+                        let en = ui.get_is_english();
+                        let toast = match migration {
+                            Some(Ok(rep)) if rep.failed > 0 => {
+                                if en {
+                                    format!(
+                                        "Key rotated · Re-encrypted {} cloud save(s), {} failed",
+                                        rep.migrated, rep.failed
+                                    )
+                                } else {
+                                    format!(
+                                        "已轮换密钥 · 已重加密 {} 份云端存档，{} 份失败",
+                                        rep.migrated, rep.failed
+                                    )
+                                }
+                            }
+                            Some(Ok(rep)) if rep.migrated > 0 => {
+                                if en {
+                                    format!(
+                                        "Encryption key rotated & re-encrypted {} cloud save(s)",
+                                        rep.migrated
+                                    )
+                                } else {
+                                    format!(
+                                        "已轮换密钥，并重加密 {} 份云端存档",
+                                        rep.migrated
+                                    )
+                                }
+                            }
+                            _ => {
+                                if en {
+                                    "Encryption key rotated".to_owned()
+                                } else {
+                                    "已轮换加密密钥".to_owned()
+                                }
+                            }
+                        };
+                        ui.set_toast(toast.into());
+                    }
+                    Err(e) => show_load_error(&ui, &e),
+                });
+            });
+        }
+    });
+
+    ui.on_unpair_device({
+        let weak = ui.as_weak();
+        let store = store.clone();
+        move || {
+            let store = store.clone();
+            let weak = weak.clone();
+            std::thread::spawn(move || {
+                let res = pairing::unpair(&store);
+                let _ = weak.upgrade_in_event_loop(move |ui| match res {
+                    Ok(()) => {
+                        ui.set_pairing_status("unpaired".into());
+                        ui.set_toast(
+                            if ui.get_is_english() {
+                                "Device unpaired"
+                            } else {
+                                "已解除本机配对"
+                            }
+                            .into(),
+                        );
+                    }
+                    Err(e) => show_load_error(&ui, &e),
+                });
+            });
+        }
+    });
+
+    let cancel = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
+    ui.on_cancel_pairing({
+        let cancel = cancel.clone();
+        move || {
+            if let Some(flag) = cancel.borrow().as_ref() {
+                flag.store(true, Ordering::Release);
+            }
+        }
+    });
+    let start_pairing = {
+        let weak = ui.as_weak();
+        let store = store.clone();
+        let pairing_deadline = Arc::clone(pairing_deadline);
+        move |peer: Option<(String, String)>| {
+            let Some(ui) = weak.upgrade() else { return };
+            if matches!(ui.get_pairing_status().as_str(), "waiting" | "joining") {
+                return;
+            }
+            if let Some((ref address, ref code)) = peer {
+                let valid_ip = address.trim().parse::<std::net::Ipv4Addr>().is_ok();
+                let trimmed_code = code.trim();
+                let valid_code =
+                    trimmed_code.len() == 6 && trimmed_code.bytes().all(|b| b.is_ascii_digit());
+                if !valid_ip || !valid_code {
+                    ui.set_pairing_status("invalid".into());
+                    ui.set_toast(
+                        if ui.get_is_english() {
+                            "Enter a valid LAN IPv4 and 6-digit code"
+                        } else {
+                            "请输入有效的局域网 IPv4 和 6 位数字配对码"
+                        }
+                        .into(),
+                    );
+                    return;
+                }
+            }
+            if env::var_os("RETROBOX_SYNC_PASSWORD").is_some() {
+                ui.set_pairing_status("override".into());
+                return;
+            }
+            if !store.is_native_keyring_available() {
+                ui.set_pairing_status("storage".into());
+                return;
+            }
+            let invite = if peer.is_none() {
+                let Ok(invite) = pairing::Invitation::new() else {
+                    ui.set_pairing_status("network".into());
+                    return;
+                };
+                *cancel.borrow_mut() = Some(invite.cancelled.clone());
+                *pairing_deadline.lock().unwrap() =
+                    Some(std::time::Instant::now() + Duration::from_secs(300));
+                ui.set_pairing_seconds_left(300);
+                ui.set_local_address(invite.address.to_string().into());
+                ui.set_pairing_code(invite.code.to_string().into());
+                ui.set_pairing_status("waiting".into());
+                Some(invite)
+            } else {
+                ui.set_pairing_status("joining".into());
+                None
+            };
+            let (weak, store, pairing_deadline) =
+                (weak.clone(), store.clone(), Arc::clone(&pairing_deadline));
+            std::thread::spawn(move || {
+                let result = match (invite, peer) {
+                    (Some(invite), _) => invite.serve(&store),
+                    (_, Some((address, code))) => pairing::join(&address, &code, &store),
+                    _ => Err("invalid"),
+                };
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    *pairing_deadline.lock().unwrap() = None;
+                    ui.set_pairing_seconds_left(0);
+                    ui.set_local_address("".into());
+                    ui.set_pairing_code("".into());
+                    ui.set_pairing_status(result.err().unwrap_or("paired").into());
+                });
+            });
+        }
+    };
+    let create = start_pairing.clone();
+    ui.on_create_pairing(move || create(None));
+    ui.on_accept_pairing(move |address, code| {
+        start_pairing(Some((address.to_string(), code.to_string())))
+    });
+}
+
+
+pub(super) fn start_main_loop(
+    ui: &AppWindow,
+    runtime: Rc<RefCell<Runtime>>,
+    library: Arc<Mutex<GameLibrary>>,
+    library_save_dirty: Arc<AtomicBool>,
+    metadata_queue: MetadataQueue,
+    session: ui_io::Session,
+    io: ui_io::UiIo,
+    display: Rc<RefCell<graphics::Display>>,
+    pairing_deadline: Arc<Mutex<Option<std::time::Instant>>>,
+    vsync_active: Arc<AtomicBool>,
+) -> Rc<slint::Timer> {
+    let timer = Rc::new(slint::Timer::default());
+    let timer_weak = Rc::downgrade(&timer);
+    let mut current_interval_ms = 16u64;
+    let metadata_dirty_batches = Arc::new(AtomicU32::new(0));
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), {
+        let ui_handle = ui.as_weak();
+        let mut last_clock_at = std::time::Instant::now() - Duration::from_secs(2);
+        let mut last_pairing_at = std::time::Instant::now();
+        let mut last_metadata_at = std::time::Instant::now();
+        let mut last_auto_cycle_at = std::time::Instant::now();
+        let mut notice = (SharedString::default(), SharedString::default());
+        let mut shown = std::time::Instant::now();
+        let mut perf_at = std::time::Instant::now();
+        let mut perf_frames: Option<u64> = None;
+        let mut perf_presented: Option<u64> = None;
+        let mut perf_cpu = process_cpu_seconds();
+        let mut perf_delivered = 0u64;
+        let mut perf_shown = String::new();
+        let mut perf_game_key: Option<String> = None;
+        let mut perf_fps_window: VecDeque<f64> = VecDeque::with_capacity(PERF_HISTORY_LEN);
+        let mut perf_samples: VecDeque<PerfSample> = VecDeque::from(vec![
+            PerfSample {
+                ratio: 0.0,
+                interp_ratio: 0.0,
+                tone: 0,
+            };
+            PERF_HISTORY_LEN
+        ]);
+        let perf_history_model = Rc::new(VecModel::from(
+            perf_samples.iter().cloned().collect::<Vec<_>>(),
+        ));
+        ui.set_perf_history(ModelRc::from(perf_history_model.clone()));
+        let metadata_active = Arc::new(AtomicBool::new(false));
+        move || {
+            if runtime.try_borrow().is_err() {
+                return;
+            }
+            let ui = ui_handle.upgrade().unwrap();
+            let current = (ui.get_load_error(), ui.get_toast());
+            if current != notice {
+                notice = current;
+                shown = std::time::Instant::now();
+            }
+            if shown.elapsed() > Duration::from_secs(4)
+                && (!notice.0.is_empty() || !notice.1.is_empty())
+            {
+                ui.set_load_error("".into());
+                ui.set_toast("".into());
+            }
+            let gamepad_known = ui.get_gamepad_connected();
+            let capturing_pad = !ui.get_capturing_action().is_empty()
+                && ui.get_capturing_target() == "pad";
+            let clock_due = last_clock_at.elapsed() >= Duration::from_secs(1);
+            if ui.get_current_page() != "playing"
+                || ui.get_pause_open()
+                || ui.get_app_exit_confirm_open()
+            {
+                if gamepad_known || capturing_pad || clock_due {
+                    let mut rt = runtime.borrow_mut();
+                    if ui.get_current_page() == "settings" && capturing_pad {
+                        if let Some(code) = rt.input.poll_captured_gamepad_button() {
+                            drop(rt);
+                            ui.invoke_capture_pad_button(code.into());
+                        }
+                    } else if gamepad_known || rt.input.has_gamepad() {
+                        let actions: Vec<&'static str> = rt.input.ui_gamepad_actions();
+                        drop(rt);
+                        for action in actions {
+                            ui.invoke_ui_action(action.into());
+                        }
+                    }
+                }
+            }
+            let auto_cycle = *AUTO_CYCLE_ENABLED
+                .get_or_init(|| std::env::var("RETROBOX_UI_AUTO_CYCLE").as_deref() == Ok("1"));
+            if auto_cycle && last_auto_cycle_at.elapsed() >= Duration::from_secs(5) {
+                last_auto_cycle_at = std::time::Instant::now();
+                let next = match ui.get_current_page().as_str() {
+                    "home" => "library",
+                    "library" => "favorites",
+                    "favorites" => "settings",
+                    _ => "home",
+                };
+                eprintln!("[nav-timing] auto-cycle -> {next}");
+                ui.invoke_navigate(next.into());
+            }
+            if clock_due {
+                last_clock_at = std::time::Instant::now();
+                ui.set_clock_text(now_hhmm().into());
+                ui.set_now_unix(now_unix());
+                let rt = runtime.borrow();
+                ui.set_gamepad_connected(rt.input.has_gamepad());
+                ui.set_gamepad_name(rt.input.gamepad_name().unwrap_or_default().into());
+            }
+            if ui.get_pairing_status() == "waiting"
+                && last_pairing_at.elapsed() >= Duration::from_millis(250)
+            {
+                last_pairing_at = std::time::Instant::now();
+                if let Some(deadline) = *pairing_deadline.lock().unwrap() {
+                    let left = deadline
+                        .saturating_duration_since(std::time::Instant::now())
+                        .as_secs() as i32;
+                    if ui.get_pairing_seconds_left() != left {
+                        ui.set_pairing_seconds_left(left);
+                    }
+                }
+            }
+            if last_metadata_at.elapsed() >= Duration::from_millis(190)
+                && !metadata_active.load(Ordering::SeqCst)
+                && !REFRESH_IN_FLIGHT.load(Ordering::SeqCst)
+            {
+                last_metadata_at = std::time::Instant::now();
+                let results = metadata_queue.drain_batch(12);
+                if !results.is_empty() {
+                    let (library, active, dirty_flag, batch_counter, m_queue) = (
+                        library.clone(),
+                        metadata_active.clone(),
+                        Arc::clone(&library_save_dirty),
+                        Arc::clone(&metadata_dirty_batches),
+                        metadata_queue.clone(),
+                    );
+                    active.store(true, Ordering::SeqCst);
+                    io.run(
+                        move || {
+                            let mut changes = Vec::new();
+                            for result in results {
+                                if let MetadataResult::Applied {
+                                    game_id,
+                                    title,
+                                    platform,
+                                    cover_path,
+                                } = result
+                                {
+                                    if library.lock().unwrap().apply_metadata(
+                                        &game_id,
+                                        title.clone(),
+                                        platform.clone(),
+                                        cover_path.clone(),
+                                    ) {
+                                        let pixels = decode_cover_buffer(cover_path.as_deref());
+                                        let background = pixels.as_ref().map(backdrop);
+                                        changes
+                                            .push((game_id, title, platform, pixels, background));
+                                    }
+                                }
+                            }
+                            let saved = if changes.is_empty() {
+                                true
+                            } else {
+                                let count = batch_counter.fetch_add(1, Ordering::AcqRel) + 1;
+                                if count >= 16 || !m_queue.has_pending() {
+                                    batch_counter.store(0, Ordering::Release);
+                                    dirty_flag.store(false, Ordering::Release);
+                                    library.lock().unwrap().save().is_ok()
+                                } else {
+                                    dirty_flag.store(true, Ordering::Release);
+                                    true
+                                }
+                            };
+                            (changes, saved)
+                        },
+                        move |ui, _, (changes, saved)| {
+                            active.store(false, Ordering::SeqCst);
+                            if !saved {
+                                show_load_error(ui, "封面索引保存失败 / Index write failed");
+                            }
+                            if !changes.is_empty() && REFRESH_IN_FLIGHT.load(Ordering::SeqCst) {
+                                REFRESH_PENDING.store(true, Ordering::SeqCst);
+                            }
+                            for (id, title, platform, pixels, background) in changes {
+                                let background = background.map(slint::Image::from_rgba8);
+                                if ui.get_fallback_background().size().width == 0 {
+                                    if let Some(image) = &background {
+                                        ui.set_fallback_background(image.clone());
+                                    }
+                                }
+                                let image = pixels.map(slint::Image::from_rgba8);
+                                update_game(ui, &id, |item| {
+                                    if let Some(title) = &title {
+                                        item.title = title.clone().into();
+                                    }
+                                    if let Some(platform) = &platform {
+                                        item.platform = platforms::display_for(platform).into();
+                                    }
+                                    if let Some(image) = &image {
+                                        item.cover = image.clone();
+                                    }
+                                    if let Some(background) = &background {
+                                        item.backdrop = background.clone();
+                                    }
+                                });
+                            }
+                        },
+                    );
+                } else if !metadata_queue.has_pending()
+                    && library_save_dirty.swap(false, Ordering::AcqRel)
+                {
+                    metadata_dirty_batches.store(0, Ordering::Release);
+                    let library = library.clone();
+                    let active = metadata_active.clone();
+                    active.store(true, Ordering::SeqCst);
+                    io.run(
+                        move || library.lock().unwrap().save().is_ok(),
+                        move |ui, _, saved| {
+                            active.store(false, Ordering::SeqCst);
+                            if !saved {
+                                show_load_error(ui, "封面索引保存失败 / Index write failed");
+                            }
+                        },
+                    );
+                }
+            }
+            if ui.get_current_page() == "playing"
+                && !ui.get_pause_open()
+                && !ui.get_app_exit_confirm_open()
+                && !ui.get_busy()
+            {
+                let mut rt = runtime.borrow_mut();
+                rt.ensure_sim();
+                let delivered = rt.tick_delivered().ok().flatten();
+                let pause = rt.input.take_pause_request();
+                let worker_count_ticks = rt.sim_tick_count().is_none();
+                if delivered.is_some() && worker_count_ticks {
+                    perf_delivered += 1;
+                }
+                match delivered {
+                    Some(retrobox_emulator::runtime::DeliveredFrame::Rgba(rgba, w, h)) => {
+                        rt.pending_io_surface = None;
+                        rt.pending_picture = Some((rgba, w, h));
+                    }
+                    Some(retrobox_emulator::runtime::DeliveredFrame::NativeIOSurface {
+                        surface_id,
+                        width,
+                        height,
+                        lease,
+                    }) => {
+                        rt.pending_picture = None;
+                        rt.pending_io_surface = Some((surface_id, width, height, lease));
+                    }
+                    None => {}
+                }
+                drop(rt);
+                if pause {
+                    ui.invoke_toggle_pause();
+                }
+            }
+            if ui.get_current_page() == "playing" && !ui.get_busy() {
+                let worker_lost = {
+                    let rt = runtime.borrow();
+                    rt.take_worker_lost().map(|reason| {
+                        (reason, rt.platform.clone(), rt.supports_save_state())
+                    })
+                };
+                if let Some((reason, platform, can_save_state)) = worker_lost {
+                    let display_name = platforms::display_for(&platform);
+                    eprintln!("{display_name} worker stopped: {reason}");
+                    let detail: String = reason
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(160)
+                        .collect();
+                    let en = ui.get_is_english();
+                    session.leave(&ui, &runtime, false);
+                    let msg = match (en, can_save_state, detail.is_empty()) {
+                        (true, true, false) => format!(
+                            "{display_name} core stopped unexpectedly ({detail}). Existing save states preserved."
+                        ),
+                        (true, true, true) => format!(
+                            "{display_name} core became unresponsive or exited unexpectedly. Existing save states preserved."
+                        ),
+                        (true, false, false) => format!(
+                            "{display_name} core stopped unexpectedly ({detail})."
+                        ),
+                        (true, false, true) => format!(
+                            "{display_name} core became unresponsive or exited unexpectedly."
+                        ),
+                        (false, true, false) => format!(
+                            "{display_name} 核心异常退出（{detail}），原有即时存档保留"
+                        ),
+                        (false, true, true) => format!(
+                            "{display_name} 核心无响应或已意外退出，原有即时存档保留"
+                        ),
+                        (false, false, false) => format!(
+                            "{display_name} 核心异常退出（{detail}）"
+                        ),
+                        (false, false, true) => format!(
+                            "{display_name} 核心无响应或已意外退出"
+                        ),
+                    };
+                    show_load_error(&ui, &msg);
+                }
+            }
+            display.borrow_mut().update(&ui, &mut runtime.borrow_mut());
+            let playing_unpaused = ui.get_current_page() == "playing"
+                && !ui.get_pause_open()
+                && !ui.get_app_exit_confirm_open()
+                && !ui.get_busy();
+            let active_ui = ui.get_gamepad_connected()
+                || capturing_pad
+                || ui.get_pairing_status() == "waiting"
+                || !notice.0.is_empty()
+                || !notice.1.is_empty()
+                || metadata_active.load(Ordering::Acquire)
+                || metadata_queue.has_pending()
+                || library_save_dirty.load(Ordering::Acquire)
+                || ui.get_scan_active()
+                || auto_cycle;
+            let (desired_interval_ms, continuous_vsync) = if playing_unpaused {
+                let disp = display.borrow();
+                (disp.desired_tick_interval_ms(), disp.wants_continuous_vsync())
+            } else {
+                (compute_loop_interval_ms(false, 16, active_ui), false)
+            };
+            vsync_active.store(continuous_vsync, Ordering::Release);
+            if continuous_vsync {
+                ui.window().request_redraw();
+            }
+            if desired_interval_ms != current_interval_ms {
+                current_interval_ms = desired_interval_ms;
+                if let Some(t) = timer_weak.upgrade() {
+                    t.set_interval(Duration::from_millis(desired_interval_ms));
+                }
+            }
+            if runtime.borrow().core_lost()
+                && ui.get_current_page() == "playing"
+                && !ui.get_pause_open()
+                && !ui.get_busy()
+            {
+                ui.set_state_message("core-lost".into());
+                ui.invoke_toggle_pause();
+            }
+            let active_session_key = {
+                let rt = runtime.borrow();
+                rt.has_game()
+                    .then(|| format!("{}:{}", rt.platform, rt.active_game_id.as_deref().unwrap_or("")))
+            };
+            let reset_perf_hud_state = ui.get_current_page() != "playing"
+                || !ui.get_perf_enabled()
+                || active_session_key.is_none()
+                || (perf_game_key.is_some() && perf_game_key != active_session_key);
+            if reset_perf_hud_state {
+                if perf_game_key.is_some() || perf_frames.is_some() || !perf_fps_window.is_empty() {
+                    perf_game_key = None;
+                    perf_frames = None;
+                    perf_presented = None;
+                    perf_fps_window.clear();
+                    perf_shown.clear();
+                    for item in perf_samples.iter_mut() {
+                        *item = PerfSample {
+                            ratio: 0.0,
+                            interp_ratio: 0.0,
+                            tone: 0,
+                        };
+                    }
+                    for (idx, item) in perf_samples.iter().enumerate() {
+                        perf_history_model.set_row_data(idx, item.clone());
+                    }
+                    clear_perf_hud(&ui);
+                }
+                perf_at = std::time::Instant::now();
+                perf_cpu = process_cpu_seconds() + runtime.borrow().worker_cpu_seconds();
+            } else if ui.get_current_page() == "playing"
+                && !ui.get_pause_open()
+                && !ui.get_app_exit_confirm_open()
+                && !ui.get_busy()
+            {
+                let en = ui.get_is_english();
+                let now = std::time::Instant::now();
+                let elapsed = now.duration_since(perf_at).as_secs_f64();
+                let (frames, core_fps, speed, info, cpu_total) = {
+                    let rt = runtime.borrow();
+                    let frames = rt.sim_tick_count().unwrap_or(perf_delivered);
+                    let info = display.borrow().perf_info(&rt, en);
+                    let cpu_total = process_cpu_seconds() + rt.worker_cpu_seconds();
+                    (frames, rt.core_fps(), rt.speed().max(1), info, cpu_total)
+                };
+                if perf_game_key != active_session_key {
+                    perf_game_key = active_session_key;
+                }
+                if info.render_res != "--" || ui.get_perf_render_res().as_str() != info.render_res {
+                    ui.set_perf_render_res(info.render_res.clone().into());
+                    ui.set_perf_upscale_res(info.upscale_res.clone().into());
+                    ui.set_perf_sr_badge(info.sr_badge.clone().into());
+                    ui.set_perf_sr_active(info.sr_active);
+                    ui.set_perf_fg_active(info.fg_active);
+                    ui.set_perf_renderer_badge(info.renderer_badge.clone().into());
+                    ui.set_perf_speed_badge(format!("{speed}×").into());
+                }
+                if perf_frames.is_none() {
+                    if ui.get_perf_fps_value().is_empty() {
+                        ui.set_perf_fps_value("--".into());
+                        ui.set_perf_fps_tone(0);
+                        ui.set_perf_fps_meta("-- ms · --%".into());
+                        ui.set_perf_interp_value(if en { "Off" } else { "未开启" }.into());
+                        ui.set_perf_interp_meta(
+                            if info.fg_active {
+                                format!("{}× · {:.0}Hz", info.interp_factor, info.display_max_hz)
+                            } else if en {
+                                "Sampling...".into()
+                            } else {
+                                "采样中...".into()
+                            }
+                            .into(),
+                        );
+                    }
+                    perf_frames = Some(frames);
+                    perf_presented = Some(info.presented_frames);
+                    perf_at = now;
+                    perf_cpu = cpu_total;
+                } else if elapsed >= 0.35 {
+                    let prev = perf_frames.unwrap_or(frames);
+                    let prev_pres = perf_presented.unwrap_or(info.presented_frames);
+                    let cpu_now = cpu_total;
+                    let fps = frames.saturating_sub(prev) as f64 / elapsed;
+                    let out_fps = info.presented_frames.saturating_sub(prev_pres) as f64 / elapsed;
+                    let cpu = ((cpu_now - perf_cpu) / elapsed * 100.0).max(0.0);
+                    let nominal = core_fps.unwrap_or(60.0).max(1.0);
+                    let pct = fps / nominal * 100.0;
+                    let tone = if fps < 0.5 {
+                        0
+                    } else if pct >= 94.0 {
+                        1
+                    } else if pct >= 76.0 {
+                        2
+                    } else {
+                        3
+                    };
+                    let fps_text = if fps > 0.0 {
+                        format!("{fps:.1}")
+                    } else {
+                        "--".to_owned()
+                    };
+                    let fps_meta = if fps > 0.0 {
+                        let ms = 1000.0 / fps;
+                        if core_fps.is_some() {
+                            format!("{ms:.1} ms · {pct:.0}%")
+                        } else {
+                            format!("{ms:.1} ms")
+                        }
+                    } else {
+                        "-- ms · --%".to_owned()
+                    };
+                    let (interp_val, interp_meta) = if info.fg_active {
+                        let shown_interp = out_fps;
+                        let fg_tag = if info.fg_badge.is_empty() {
+                            if en { "FG" } else { "插帧" }
+                        } else {
+                            info.fg_badge.as_str()
+                        };
+                        (
+                            format!("{shown_interp:.1}"),
+                            format!(
+                                "{}× {} · {:.0}Hz",
+                                info.interp_factor, fg_tag, info.display_max_hz
+                            ),
+                        )
+                    } else if info.fg_throttled {
+                        (
+                            if en { "Throttled" } else { "高负载降档" }.to_owned(),
+                            if out_fps >= 1.0 {
+                                if en {
+                                    format!("{out_fps:.1} FPS · Budget")
+                                } else {
+                                    format!("{out_fps:.1} FPS · 预算保护")
+                                }
+                            } else if en {
+                                "Budget cap".to_owned()
+                            } else {
+                                "预算保护降档".to_owned()
+                            },
+                        )
+                    } else {
+                        (
+                            if en { "Off" } else { "未开启" }.to_owned(),
+                            if out_fps >= 1.0 {
+                                if en {
+                                    format!("{out_fps:.1} FPS out")
+                                } else {
+                                    format!("{out_fps:.1} FPS 直出")
+                                }
+                            } else if en {
+                                "Static dedup".to_owned()
+                            } else {
+                                "静态帧复用".to_owned()
+                            },
+                        )
+                    };
+                    let cpu_text = if info.thermal_throttled {
+                        if en {
+                            format!("CPU {cpu:.0}% · Warm")
+                        } else {
+                            format!("CPU {cpu:.0}% · 温控")
+                        }
+                    } else {
+                        format!("CPU {cpu:.0}%")
+                    };
+                    if fps > 0.1 {
+                        if perf_fps_window.len() >= PERF_HISTORY_LEN {
+                            perf_fps_window.pop_front();
+                        }
+                        perf_fps_window.push_back(fps);
+                    }
+                    let chart_summary = if perf_fps_window.is_empty() {
+                        String::new()
+                    } else {
+                        let min_v = perf_fps_window.iter().copied().fold(f64::INFINITY, f64::min);
+                        let max_v = perf_fps_window.iter().copied().fold(0.0f64, f64::max);
+                        let avg_v = perf_fps_window.iter().sum::<f64>() / perf_fps_window.len() as f64;
+                        if en {
+                            format!("Min {min_v:.0} · Avg {avg_v:.0} · Max {max_v:.0}")
+                        } else {
+                            format!("最低 {min_v:.0} · 均 {avg_v:.0} · 最高 {max_v:.0}")
+                        }
+                    };
+                    let scale_ceil = if info.fg_active {
+                        (nominal * (info.interp_factor.max(2) as f64) * 1.12).max(nominal * 2.15)
+                    } else {
+                        let max_seen = perf_fps_window.iter().copied().fold(nominal, f64::max);
+                        (max_seen * 1.12).max(nominal * 1.38)
+                    };
+                    let target_ratio = (nominal / scale_ceil).clamp(0.15, 0.92) as f32;
+                    let sample = PerfSample {
+                        ratio: (fps / scale_ceil).clamp(0.0, 1.0) as f32,
+                        interp_ratio: if info.fg_active {
+                            (out_fps / scale_ceil).clamp(0.0, 1.0) as f32
+                        } else {
+                            0.0
+                        },
+                        tone,
+                    };
+                    if perf_samples.len() >= PERF_HISTORY_LEN {
+                        perf_samples.pop_front();
+                    }
+                    perf_samples.push_back(sample);
+                    for (idx, item) in perf_samples.iter().enumerate() {
+                        perf_history_model.set_row_data(idx, item.clone());
+                    }
+
+                    ui.set_perf_fg_active(info.fg_active);
+                    ui.set_perf_fps_tone(tone);
+                    ui.set_perf_fps_value(fps_text.into());
+                    ui.set_perf_fps_meta(fps_meta.into());
+                    ui.set_perf_interp_value(interp_val.into());
+                    ui.set_perf_interp_meta(interp_meta.into());
+                    ui.set_perf_render_res(info.render_res.clone().into());
+                    ui.set_perf_upscale_res(info.upscale_res.clone().into());
+                    ui.set_perf_sr_badge(info.sr_badge.clone().into());
+                    ui.set_perf_sr_active(info.sr_active);
+                    ui.set_perf_cpu_text(cpu_text.into());
+                    ui.set_perf_speed_badge(format!("{speed}×").into());
+                    ui.set_perf_renderer_badge(info.renderer_badge.into());
+                    ui.set_perf_chart_summary(chart_summary.into());
+                    ui.set_perf_target_ratio(target_ratio);
+
+                    let mut text = if fps > 0.0 {
+                        format!("{fps:.1} FPS · {:.1} ms · {} · {}", 1000.0 / fps, info.render_res, info.upscale_res)
+                    } else {
+                        "0 FPS · -- ms".to_owned()
+                    };
+                    if info.fg_active {
+                        text.push_str(&format!(" · FG {:.1}", out_fps));
+                    }
+                    if text != perf_shown {
+                        perf_shown = text.clone();
+                        ui.set_perf_text(text.into());
+                    }
+                    perf_frames = Some(frames);
+                    perf_presented = Some(info.presented_frames);
+                    perf_at = now;
+                    perf_cpu = cpu_now;
+                }
+            } else {
+                // 暂停、退出确认或繁忙态仅重新锚定采样窗口，不擦除历史柱状趋势图。
+                perf_at = std::time::Instant::now();
+                perf_frames = None;
+                perf_presented = None;
+                perf_cpu = process_cpu_seconds() + runtime.borrow().worker_cpu_seconds();
+            }
+        }
+    });
+    timer
+}
+

@@ -1,8 +1,27 @@
-use super::*;
 use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
 use retrobox_app::app_context::load_platform_core;
+use retrobox_app::cover_cache::{backdrop, decode_cover_buffer};
+use retrobox_app::library_presenter::{bind_grid, rebuild_grid, update_game, GRID_INDEX};
+use retrobox_app::view_model::show_load_error;
+use retrobox_app::{
+    bindings, graphics, library_presenter, macos_shell, ui_io, window_shell,
+};
+#[cfg(unix)]
+use retrobox_app::Engine;
+use retrobox_domain::platform::{self as platforms, PROFILES};
+#[cfg(unix)]
+use retrobox_domain::save::AUTO_SLOT;
+use retrobox_emulator::runtime::Runtime;
+use retrobox_library::catalog::GameLibrary;
+use retrobox_ui::*;
 use slint::platform::{Key, WindowEvent};
-use std::cell::Cell;
+use slint::{Model, ModelRc, SharedString, VecModel};
+use std::cell::{Cell, RefCell};
+use std::env;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 fn window() -> AppWindow {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {

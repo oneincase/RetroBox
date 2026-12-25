@@ -276,26 +276,62 @@ pub(super) fn sniff_disc_platform(path: &Path) -> Option<&'static str> {
     }
 }
 
+pub const ZAR_FOOTER_LEN: usize = 144;
+pub const ZAR_MAGIC: u32 = 0x169F_52D6;
+pub const ZAR_VERSION: u32 = 0x61BF_3A01;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZArchiveFooter {
+    pub section_offsets: [u64; 4],
+    pub section_sizes: [u64; 4],
+    pub declared_size: u64,
+    pub version: u32,
+    pub magic: u32,
+}
+
+/// 读取并校验 Wii U `.wua`（ZArchive）末尾 144 字节页脚（供平台识别与封面提取共享）。
+pub fn read_zarchive_footer(path: &Path) -> Option<(u64, ZArchiveFooter)> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len < ZAR_FOOTER_LEN as u64 || file.seek(SeekFrom::Start(len - ZAR_FOOTER_LEN as u64)).is_err()
+    {
+        return None;
+    }
+    let mut footer = [0u8; ZAR_FOOTER_LEN];
+    file.read_exact(&mut footer).ok()?;
+    let mut section_offsets = [0u64; 4];
+    let mut section_sizes = [0u64; 4];
+    for i in 0..4 {
+        let off = u64::from_be_bytes(footer[i * 16..i * 16 + 8].try_into().ok()?);
+        let size = u64::from_be_bytes(footer[i * 16 + 8..i * 16 + 16].try_into().ok()?);
+        if off > len || size > len - off {
+            return None;
+        }
+        section_offsets[i] = off;
+        section_sizes[i] = size;
+    }
+    let declared_size = u64::from_be_bytes(footer[128..136].try_into().ok()?);
+    let version = u32::from_be_bytes(footer[136..140].try_into().ok()?);
+    let magic = u32::from_be_bytes(footer[140..144].try_into().ok()?);
+    if declared_size != len || version != ZAR_VERSION || magic != ZAR_MAGIC {
+        return None;
+    }
+    Some((
+        len,
+        ZArchiveFooter {
+            section_offsets,
+            section_sizes,
+            declared_size,
+            version,
+            magic,
+        },
+    ))
+}
+
 /// 验证 Wii U `.wua`（ZArchive）末尾 144 字节页脚：version `0x61bf3a01`、magic `0x169f52d6` 与匹配的文件长度。
 pub(super) fn sniff_wua_file(path: &Path) -> bool {
-    use std::io::{Seek, SeekFrom};
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let Ok(len) = file.metadata().map(|m| m.len()) else {
-        return false;
-    };
-    if len < 144 || file.seek(SeekFrom::Start(len - 144)).is_err() {
-        return false;
-    }
-    let mut footer = [0u8; 144];
-    if file.read_exact(&mut footer).is_err() {
-        return false;
-    }
-    let declared_size = u64::from_be_bytes(footer[128..136].try_into().unwrap());
-    let version = u32::from_be_bytes(footer[136..140].try_into().unwrap());
-    let magic = u32::from_be_bytes(footer[140..144].try_into().unwrap());
-    declared_size == len && version == 0x61bf3a01 && magic == 0x169f52d6
+    read_zarchive_footer(path).is_some()
 }
 
 /// 检测 Wii U 原始盘镜像（`.iso` 消歧，排在 GC / PS2 / PS1 之后、PSP 之前）：

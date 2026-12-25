@@ -3,6 +3,8 @@
 //! crate 实现，同步引擎与模拟器运行时共享本模块类型。
 
 use sha2::{Digest, Sha256};
+use std::io::{BufReader, Read};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 自动存档槽位号（手动槽位为 0-2）
@@ -13,6 +15,22 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+/// 流式计算本地文件 SHA-256 十六进制摘要（64 KiB 缓冲，供固件与大体积镜像复用）。
+pub fn hash_file(path: &Path) -> std::io::Result<String> {
+    let file = std::fs::File::open(path)?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Unix 秒级时间戳（存档更新时间）

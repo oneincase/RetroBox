@@ -148,7 +148,8 @@ pub(crate) fn apply_dock_icon() {
 }
 
 /// 导出 1024×1024 RGBA PNG 图标（供 `build-macos.sh` 生成 `.icns` 包内图标资源）。
-pub(crate) fn export_icon_png(dest: &std::path::Path) -> Result<(), String> {
+#[doc(hidden)]
+pub fn export_icon_png(dest: &std::path::Path) -> Result<(), String> {
     let img = slint::Image::load_from_svg_data(retrobox_ui::APP_ICON_SVG.as_bytes())
         .map_err(|e| format!("SVG load failed: {e}"))?;
     let buf = img

@@ -120,7 +120,8 @@ fn cover_mtime_secs(path: &Path) -> u64 {
 }
 
 /// 只为首页轮播生成低分辨率背景，缩小后再柔化，避免在事件循环处理像素。
-pub(crate) fn backdrop(
+#[doc(hidden)]
+pub fn backdrop(
     cover: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
 ) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
     let image =
@@ -167,7 +168,8 @@ pub(crate) fn peek_cached_cover_buffer(
 }
 
 /// 解码封面并在后台线程缩放到 320 宽，带全局 LRU 缓存（同路径只解码一次）。
-pub(crate) fn decode_cover_buffer(
+#[doc(hidden)]
+pub fn decode_cover_buffer(
     path: Option<&Path>,
 ) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
     let path = path?;

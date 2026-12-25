@@ -28,7 +28,8 @@ fn missing_core_set() -> &'static Mutex<HashSet<String>> {
     MISSING_CORE_PLATFORMS.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-pub(crate) fn update_bios_missing(report: &BiosReport) {
+#[doc(hidden)]
+pub fn update_bios_missing(report: &BiosReport) {
     let mut set = missing_bios_set().lock().unwrap();
     set.clear();
     for profile in platforms::PROFILES {
@@ -38,19 +39,22 @@ pub(crate) fn update_bios_missing(report: &BiosReport) {
     }
 }
 
-pub(crate) fn update_core_missing(cores: &[retrobox_platform::cores::CoreFileReport]) {
+#[doc(hidden)]
+pub fn update_core_missing(cores: &[retrobox_platform::cores::CoreFileReport]) {
     let mut set = missing_core_set().lock().unwrap();
     *set = retrobox_platform::cores::missing_core_platforms(cores);
 }
 
-pub(crate) fn is_platform_bios_missing(platform: &str) -> bool {
+#[doc(hidden)]
+pub fn is_platform_bios_missing(platform: &str) -> bool {
     missing_bios_set()
         .lock()
         .unwrap()
         .contains(&platform.to_ascii_lowercase())
 }
 
-pub(crate) fn is_platform_core_missing(platform: &str) -> bool {
+#[doc(hidden)]
+pub fn is_platform_core_missing(platform: &str) -> bool {
     missing_core_set()
         .lock()
         .unwrap()
@@ -115,7 +119,8 @@ pub(crate) fn sync_core_missing_into_ui(ui: &AppWindow) {
 thread_local! {
     static GRID_WINDOW_UPDATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // 索引与扁平模型同时发布，后台封面回投无需逐项读取整个 Slint 模型。
-    pub(crate) static GRID_INDEX: RefCell<HashMap<String, usize>> = RefCell::default();
+    #[doc(hidden)]
+    pub static GRID_INDEX: RefCell<HashMap<String, usize>> = RefCell::default();
     static GRID_COVER_PATHS: RefCell<HashMap<String, PathBuf>> = RefCell::default();
 }
 
@@ -242,7 +247,8 @@ pub(crate) fn apply_grid_window(ui: &AppWindow, focus_row: i32, force: bool) {
     schedule_visible_cover_decodes(ui, start, end, cols);
 }
 
-pub(crate) fn bind_grid(ui: &AppWindow) {
+#[doc(hidden)]
+pub fn bind_grid(ui: &AppWindow) {
     ui.on_grid_rechunk({
         let ui_handle = ui.as_weak();
         move |width| {
@@ -281,7 +287,8 @@ pub(crate) fn bind_grid(ui: &AppWindow) {
 }
 
 /// 焦点行 / 滚动位置变化 → 重算窗口（仅 14 行模型重建，UI 线程 ~1ms）。
-pub(crate) fn rebuild_grid(ui: &AppWindow) {
+#[doc(hidden)]
+pub fn rebuild_grid(ui: &AppWindow) {
     let cols = ui.get_grid_cols().max(1) as usize;
     let total = ui.get_library_games().row_count().div_ceil(cols);
     ui.set_grid_total_rows(total as i32);
@@ -658,7 +665,8 @@ pub(crate) fn refresh_library(
     });
 }
 
-pub(crate) fn update_game(ui: &AppWindow, id: &str, update: impl Fn(&mut LibraryGame)) {
+#[doc(hidden)]
+pub fn update_game(ui: &AppWindow, id: &str, update: impl Fn(&mut LibraryGame)) {
     for (grid, model) in [
         (true, ui.get_library_games()),
         (false, ui.get_recent_games()),

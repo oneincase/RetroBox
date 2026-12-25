@@ -48,7 +48,7 @@ LibretroCore / Remote 子进程
 | 维度 | 当前实现 | 引入超分/插帧后的瓶颈与缺口 |
 |---|---|---|
 | **算法维度** | [`display.wgsl`](../crates/retrobox-video/src/graphics/display.wgsl) 仅提供最近邻/双线性缩放 + 4 种轻量显示滤镜 | 无法消除 3D 低内部分辨率锯齿/模糊（如 N64/PS1/PSP 1×–2×），亦无 2D 边缘感知超分（xBRZ/ScaleFX）与时域帧生成 |
-| **帧率与传递** | [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) 以 ~16ms 定时轮询，每帧 CPU `SharedPixelBuffer` 重建上传 | 60→120fps / 30→60fps 插帧若每次走 CPU 回读 + Slint `SharedPixelBuffer` 上传，4K/1080p 内存带宽与功耗不可接受；且 Slint 16ms 固定轮询会吞掉 120Hz 插入帧 |
+| **帧率与传递** | [`bindings.rs`](../crates/retrobox-app/src/bindings/mod.rs) 以 ~16ms 定时轮询，每帧 CPU `SharedPixelBuffer` 重建上传 | 60→120fps / 30→60fps 插帧若每次走 CPU 回读 + Slint `SharedPixelBuffer` 上传，4K/1080p 内存带宽与功耗不可接受；且 Slint 16ms 固定轮询会吞掉 120Hz 插入帧 |
 | **时序语义** | `SimFrame` 仅携带像素、宽高、宽高比与音频；重复帧发 `width=0, height=0` 仅传音频 | 缺少单调帧序号、精确显示时间戳 `pts_ns`、真实有效帧变化识别（去重）与读档/切图历史重置标记 `reset_epoch`，无法正确驱动光流插帧 |
 | **平台适配** | [`vulkan_platform/mod.rs`](../crates/retrobox-video/src/vulkan_platform/mod.rs) 仅有 Vulkan loader 搜索，[`retrobox-platform`](../crates/retrobox-platform/src/lib.rs) 尚未覆盖显示增强、VSync/刷新率与热控 | 缺少对 macOS/iOS MetalFX、Windows DirectSR/FSR3、Linux Vulkan FSR3、Android SGSR/AFME、HarmonyOS XEngine 的统一抽象与热状态反馈端口 |
 
@@ -670,8 +670,8 @@ pub trait PlatformEnhancementHost: Send + Sync {
 2. **`crates/retrobox-video`**（[`surface.rs`](../crates/retrobox-video/src/surface.rs) / [`graphics.rs`](../crates/retrobox-video/src/graphics.rs) / [`gpu.rs`](../crates/retrobox-video/src/graphics/gpu.rs)）：
    - 在 `graphics::Options` 内扩展 `enhance: EnhanceOptions`（`#[serde(default)]`），延续 `Profiles` 三级覆盖优先级（单游戏 > 平台 > 全局 `*` > `platform_default(platform)`）。
    - 将现有 `display.wgsl` 固化为 Stage 3 滤镜 Pass，允许在超分与插帧后的输出纹理上继续叠加 Scanline / CRT / LCD（不再从低分辨率原图一次性模糊拉大）。
-3. **`crates/retrobox-app` & `crates/retrobox-ui`**（[`crates/retrobox-app/src/graphics.rs`](../crates/retrobox-app/src/graphics.rs) / [`prefs.rs`](../crates/retrobox-app/src/prefs.rs) / [`gfx_overlay.slint`](../crates/retrobox-ui/ui/pages/gfx_overlay.slint)）：
-   - 将 [`Display`](../crates/retrobox-app/src/graphics.rs) 内部的 `mpsc` worker 升级为封装 `EnhancementPipeline`：
+3. **`crates/retrobox-app` & `crates/retrobox-ui`**（[`crates/retrobox-app/src/graphics.rs`](../crates/retrobox-app/src/graphics/mod.rs) / [`prefs.rs`](../crates/retrobox-app/src/prefs.rs) / [`gfx_overlay.slint`](../crates/retrobox-ui/ui/pages/gfx_overlay.slint)）：
+   - 将 [`Display`](../crates/retrobox-app/src/graphics/mod.rs) 内部的 `mpsc` worker 升级为封装 `EnhancementPipeline`：
      - 保持 `GfxOverlay` 既有行项结构与键盘/手柄焦点模型，增补「画质增强预设 / 超分模式 / 插帧倍频 / 锐化强度 / 低延迟保护」可选项；
      - 保留 `X 对比原图`（`gfx-original`）：按住时展示未经 Stage 1–3 增强的原始比例缩放画面；
      - `gfx-info` 顶部状态条新增增强徽章（例如 `MetalFX Spatial · 2×FG (120Hz)` 或 `SGSR · 热降档关闭插帧`）。

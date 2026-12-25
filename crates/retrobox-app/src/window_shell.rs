@@ -21,8 +21,9 @@ pub(crate) fn use_native_frame() -> bool {
 
 /// 根据显示器工作区 `work` 与总区 `monitor`（均为 `(left, top, right, bottom)`）
 /// 计算 `MINMAXINFO` 所需的 `ptMaxPosition` 与 `ptMaxSize`。
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn compute_work_area_minmax(
+#[doc(hidden)]
+#[allow(dead_code)]
+pub fn compute_work_area_minmax(
     work: (i32, i32, i32, i32),
     monitor: (i32, i32, i32, i32),
 ) -> ((i32, i32), (i32, i32)) {
@@ -34,14 +35,16 @@ pub(crate) fn compute_work_area_minmax(
 }
 
 /// 从 `GWL_STYLE` 位掩码中剥离 `WS_CAPTION`（`0x00C0_0000`），保留尺寸调节与系统菜单位。
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn strip_caption_style_bits(style: usize, ws_caption: u32) -> usize {
+#[doc(hidden)]
+#[allow(dead_code)]
+pub fn strip_caption_style_bits(style: usize, ws_caption: u32) -> usize {
     style & !(ws_caption as usize)
 }
 
 /// 生成 `_MOTIF_WM_HINTS` 禁用标题栏/边框装饰的 5 元素负载（`flags = 2, decorations = 0`）。
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn motif_frameless_hints_payload() -> [usize; 5] {
+#[doc(hidden)]
+#[allow(dead_code)]
+pub fn motif_frameless_hints_payload() -> [usize; 5] {
     [2, 0, 0, 0, 0]
 }
 

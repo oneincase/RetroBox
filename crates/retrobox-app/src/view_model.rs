@@ -17,13 +17,24 @@ pub fn show_load_error(ui: &AppWindow, text: &str) {
     ui.set_load_error_needs_setup(is_core_or_bios_error(text));
 }
 
-/// 启动失败的可读文案：文件不存在给出明确指引，其余透出核心错误。
-pub fn launch_error_text(error: &str) -> String {
-    if error.contains("No such file or directory") {
-        "ROM 文件不存在，可能已被移动、删除或所在磁盘未挂载".to_owned()
-    } else {
-        error.to_owned()
+/// 基于 `io::ErrorKind` 生成跨平台、无关语言环境的启动可读错误文案。
+pub fn launch_io_error(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            "ROM 文件不存在，可能已被移动、删除或所在磁盘未挂载".to_owned()
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            "没有权限读取该 ROM 文件，请检查系统隐私与文件权限".to_owned()
+        }
+        std::io::ErrorKind::TimedOut => "读取 ROM 超时，请检查外部磁盘或网络挂载连接".to_owned(),
+        _ => format!("ROM 读取失败：{error}"),
     }
+}
+
+/// 兼容字符串错误的简化可读文案转换。
+#[allow(dead_code)]
+pub fn launch_error_text(error: &str) -> String {
+    error.to_owned()
 }
 
 pub fn status_name(status: SyncStatus) -> SharedString {

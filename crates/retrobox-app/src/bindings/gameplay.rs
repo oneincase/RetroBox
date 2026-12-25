@@ -1,0 +1,917 @@
+//! 游玩中手势/虚拟按键、存档槽操作、暂停快捷控制与核心选项过滤调整。
+
+use super::*;
+
+pub(crate) fn core_option_category(key: &str) -> &'static str {
+    let k = key.to_ascii_lowercase();
+    if [
+        "audio", "sound", "volume", "mic", "dsp", "aac", "mute", "reverb",
+    ]
+    .iter()
+    .any(|kw| k.contains(kw))
+    {
+        return "audio";
+    }
+    if [
+        "input",
+        "pad",
+        "stick",
+        "deadzone",
+        "rumble",
+        "touch",
+        "gyro",
+        "motion",
+        "mouse",
+        "pointer",
+        "stylus",
+        "controller",
+        "lightgun",
+        "dpad",
+        "trigger",
+        "button",
+        "multitap",
+    ]
+    .iter()
+    .any(|kw| k.contains(kw))
+    {
+        return "input";
+    }
+    if [
+        "video",
+        "gfx",
+        "gpu",
+        "render",
+        "resolution",
+        "res",
+        "shader",
+        "vulkan",
+        "metal",
+        "opengl",
+        "vsync",
+        "aspect",
+        "filter",
+        "msaa",
+        "anisotrop",
+        "fps",
+        "screen",
+        "drc",
+        "internal",
+        "texture",
+        "upscale",
+        "widescreen",
+        "frameskip",
+        "crop",
+        "overscan",
+        "color",
+        "palette",
+        "scanline",
+        "deinterlace",
+        "bc1",
+        "xbr",
+        "pgxp",
+    ]
+    .iter()
+    .any(|kw| k.contains(kw))
+    {
+        return "video";
+    }
+    "system"
+}
+
+/// 依据 Wii U 核心选项 `cemu_screen_layout1` 格式化快捷切换角标文案。
+pub(crate) fn wiiu_screen_mode_label(rt: &Runtime, en: bool) -> String {
+    if rt.platform != "wiiu" {
+        return String::new();
+    }
+    let entries = rt.core_option_entries();
+    let Some(entry) = entries.iter().find(|e| e.key == "cemu_screen_layout1") else {
+        return if en { "TV/Pad" } else { "双屏" }.to_owned();
+    };
+    let v = entry.current_value.trim().to_ascii_lowercase();
+    if v.contains("gamepad") || v.contains("drc") {
+        "GamePad".to_owned()
+    } else if v.starts_with("tv") || v == "default screen" {
+        if en { "TV" } else { "TV 主屏" }.to_owned()
+    } else if v.contains("both") || v.contains("separated") {
+        if en { "Split" } else { "双屏" }.to_owned()
+    } else {
+        entry.display_value_label(&entry.current_value, en)
+    }
+}
+
+/// 平台触控坐标修正：在 Wii U 纯 TV 视图（未展示 GamePad）下屏蔽误触点击。
+pub(crate) fn map_stylus_coords(
+    platform: &str,
+    cemu_layout: Option<&str>,
+    x: f32,
+    y: f32,
+) -> Option<(f32, f32)> {
+    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return None;
+    }
+    if platform == "wiiu" {
+        if let Some(layout) = cemu_layout {
+            let v = layout.trim().to_ascii_lowercase();
+            if (v.starts_with("tv") || v == "default screen")
+                && !v.contains("both")
+                && !v.contains("gamepad")
+                && !v.contains("separated")
+            {
+                return None;
+            }
+        }
+    }
+    Some((x, y))
+}
+
+
+pub(crate) fn publish_core_options(ui: &AppWindow, rt: &Runtime) {
+    let en = ui.get_is_english();
+    ui.set_wiiu_screen_mode(wiiu_screen_mode_label(rt, en).into());
+    let entries = rt.core_option_entries();
+    ui.set_core_options_total(entries.len() as i32);
+    let query = ui.get_core_options_query().trim().to_ascii_lowercase();
+    let category = ui.get_core_options_category();
+    let rows: Vec<CoreOptionItem> = entries
+        .into_iter()
+        .filter(|e| category == "all" || core_option_category(&e.key) == category.as_str())
+        .filter_map(|e| {
+            let label = e.display_value_label(&e.current_value, en);
+            let choices_text = e.display_choices(en).join(" / ");
+            let desc = e.display_desc(en);
+            let info = e.display_info(en);
+            if !query.is_empty()
+                && !e.key.to_ascii_lowercase().contains(&query)
+                && !desc.to_ascii_lowercase().contains(&query)
+                && !info.to_ascii_lowercase().contains(&query)
+            {
+                return None;
+            }
+            Some(CoreOptionItem {
+                key: e.key.into(),
+                desc: desc.into(),
+                info: info.into(),
+                current_value: e.current_value.into(),
+                current_label: label.into(),
+                choices_text: choices_text.into(),
+            })
+        })
+        .collect();
+    let len = rows.len() as i32;
+    ui.set_core_options(ModelRc::new(VecModel::from(rows)));
+    if len == 0 {
+        ui.set_core_options_index(0);
+    } else if ui.get_core_options_index() >= len {
+        ui.set_core_options_index(len - 1);
+    }
+}
+
+
+pub(super) fn bind_gameplay_actions(
+    ui: &AppWindow,
+    runtime: &Rc<RefCell<Runtime>>,
+    display: &Rc<RefCell<graphics::Display>>,
+    io: &ui_io::UiIo,
+    root: &Path,
+    session: &ui_io::Session,
+    prefs: &SharedPrefs,
+    store: &credentials::NativeCredentialStore,
+    pending_launch: &PendingLaunchSlot,
+) {
+    ui.on_stylus({
+        let runtime = Rc::clone(runtime);
+        move |x, y, down| {
+            let mut rt = runtime.borrow_mut();
+            let layout = if rt.platform == "wiiu" {
+                rt.core_option_entries()
+                    .into_iter()
+                    .find(|e| e.key == "cemu_screen_layout1")
+                    .map(|e| e.current_value)
+            } else {
+                None
+            };
+            match map_stylus_coords(&rt.platform, layout.as_deref(), x, y) {
+                Some((mx, my)) => rt.input.touch(mx, my, down),
+                None => rt.input.touch(-1.0, -1.0, false),
+            }
+        }
+    });
+    ui.on_virtual_input({
+        let runtime = Rc::clone(runtime);
+        move |bit, down| {
+            if let Ok(bit) = u8::try_from(bit) {
+                runtime.borrow_mut().input.set_virtual_button(bit, down);
+            }
+        }
+    });
+    ui.on_clear_controls({
+        let runtime = Rc::clone(runtime);
+        move || runtime.borrow_mut().input.clear_desktop()
+    });
+    ui.on_keyboard_input({
+        let runtime = Rc::clone(runtime);
+        move |key, pressed| {
+            runtime.borrow_mut().set_keyboard_key(key.as_str(), pressed);
+        }
+    });
+
+    ui.on_start_game({
+        let runtime = runtime.clone();
+        let weak = ui.as_weak();
+        let session = session.clone();
+        let prefs = Arc::clone(prefs);
+        let store = store.clone();
+        let root = root.to_path_buf();
+        let pending_launch = Arc::clone(pending_launch);
+        move |id, slot| {
+            if let Some(ui) = weak.upgrade() {
+                launch_game_with_sync_check(
+                    &ui,
+                    &runtime,
+                    &session,
+                    &prefs,
+                    &store,
+                    &root,
+                    &pending_launch,
+                    ui_io::LaunchSource::Library(id.to_string()),
+                    slot,
+                );
+            }
+        }
+    });
+    ui.on_choose_rom({
+        let runtime = runtime.clone();
+        let weak = ui.as_weak();
+        let session = session.clone();
+        let prefs = Arc::clone(prefs);
+        let store = store.clone();
+        let root = root.to_path_buf();
+        let pending_launch = Arc::clone(pending_launch);
+        move || {
+            if let (Some(ui), Some(path)) = (weak.upgrade(), choose_rom()) {
+                launch_game_with_sync_check(
+                    &ui,
+                    &runtime,
+                    &session,
+                    &prefs,
+                    &store,
+                    &root,
+                    &pending_launch,
+                    ui_io::LaunchSource::File(path),
+                    -1,
+                );
+            }
+        }
+    });
+
+    ui.on_toggle_pause({
+        let runtime = runtime.clone();
+        let session = session.clone();
+        let ui_handle = ui.as_weak();
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                let opening = !ui.get_pause_open();
+                if opening {
+                    let (id, wiiu_mode) = {
+                        let rt = runtime.borrow();
+                        rt.audio.flush();
+                        eprintln!(
+                            "Paused {:?}, non-silent CPAL output frames: {}",
+                            rt.active_game_id,
+                            rt.audio.audible_frames()
+                        );
+                        (
+                            rt.active_game_id.clone(),
+                            wiiu_screen_mode_label(&rt, ui.get_is_english()),
+                        )
+                    };
+                    ui.set_wiiu_screen_mode(wiiu_mode.into());
+                    if let Some(id) = id {
+                        inspect_slots_into_ui(&ui, &session.engine, id);
+                    }
+                    let mut rt = runtime.borrow_mut();
+                    rt.input.clear_desktop();
+                    rt.stop_sim();
+                    rt.audio.flush();
+                } else {
+                    let mut rt = runtime.borrow_mut();
+                    rt.input.clear_desktop();
+                    if rt.platform == "psv" && ui.get_psv_rear_touch() {
+                        rt.input.set_virtual_button(12, true);
+                    }
+                    rt.start_sim();
+                }
+                if ui.get_state_message() != "core-lost" {
+                    ui.set_state_message("".into());
+                }
+                ui.set_pause_open(opening);
+            }
+        }
+    });
+
+    ui.on_toggle_psv_rear_touch({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        move || {
+            let Some(ui) = ui_handle.upgrade() else {
+                return;
+            };
+            let next = !ui.get_psv_rear_touch();
+            ui.set_psv_rear_touch(next);
+            runtime.borrow_mut().input.set_virtual_button(12, next);
+            let en = ui.get_is_english();
+            ui.set_toast(
+                if next {
+                    if en {
+                        "PS Vita Rear Touch (L2) enabled"
+                    } else {
+                        "PS Vita 背部触控 (L2) 已开启"
+                    }
+                } else if en {
+                    "PS Vita Rear Touch (L2) disabled"
+                } else {
+                    "PS Vita 背部触控 (L2) 已关闭"
+                }
+                .into(),
+            );
+        }
+    });
+
+    ui.on_toggle_wiiu_screen_view({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let io = io.clone();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else {
+                return;
+            };
+            let rt = runtime.borrow();
+            let entries = rt.core_option_entries();
+            let Some(entry) = entries.into_iter().find(|e| e.key == "cemu_screen_layout1") else {
+                return;
+            };
+            let candidates: Vec<(String, String)> = entry
+                .values
+                .iter()
+                .filter(|(v, _)| !v.eq_ignore_ascii_case("disabled"))
+                .cloned()
+                .collect();
+            let pool = if candidates.is_empty() {
+                entry.values.clone()
+            } else {
+                candidates
+            };
+            if pool.is_empty() {
+                return;
+            }
+            let cur = pool
+                .iter()
+                .position(|(v, _)| v == &entry.current_value)
+                .unwrap_or(0);
+            let next_val = pool[(cur + 1) % pool.len()].0.clone();
+            if let Some(remote) = rt.remote.clone() {
+                io.run_core(
+                    move || remote.set_core_option("cemu_screen_layout1", &next_val),
+                    move |ui, rt, res| {
+                        if res.is_ok() {
+                            let rt_ref = rt.borrow();
+                            publish_core_options(ui, &rt_ref);
+                            let mode = wiiu_screen_mode_label(&rt_ref, ui.get_is_english());
+                            ui.set_wiiu_screen_mode(mode.clone().into());
+                            ui.set_toast(
+                                if ui.get_is_english() {
+                                    format!("Wii U Screen: {mode}")
+                                } else {
+                                    format!("Wii U 屏幕布局：{mode}")
+                                }
+                                .into(),
+                            );
+                        }
+                    },
+                );
+            } else {
+                let _ = rt.set_core_option("cemu_screen_layout1", &next_val);
+                publish_core_options(&ui, &rt);
+                let mode = wiiu_screen_mode_label(&rt, ui.get_is_english());
+                ui.set_wiiu_screen_mode(mode.clone().into());
+                ui.set_toast(
+                    if ui.get_is_english() {
+                        format!("Wii U Screen: {mode}")
+                    } else {
+                        format!("Wii U 屏幕布局：{mode}")
+                    }
+                    .into(),
+                );
+            }
+        }
+    });
+
+    ui.on_cycle_speed({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                let next = match runtime.borrow().speed() {
+                    1 => 2,
+                    2 => 4,
+                    _ => 1,
+                };
+                runtime.borrow_mut().set_speed(next);
+                ui.set_fast_forward(next as i32);
+            }
+        }
+    });
+
+    ui.on_take_screenshot({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let display = Rc::clone(display);
+        let io = io.clone();
+        let root = root.to_path_buf();
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                let id = runtime.borrow().active_game_id.clone();
+                display
+                    .borrow()
+                    .save_screenshot(id.as_deref(), &root, &io, &ui);
+            }
+        }
+    });
+
+    ui.on_capture_frame_as_cover({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let display = Rc::clone(display);
+        let io = io.clone();
+        let library = Arc::clone(&session.library);
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                let id = runtime.borrow().active_game_id.clone();
+                display.borrow().capture_frame_as_cover(
+                    id.as_deref(),
+                    &io,
+                    &library,
+                    &ui,
+                );
+            }
+        }
+    });
+
+    ui.on_cycle_disc({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let io = io.clone();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let rt = runtime.borrow();
+            let Some((cur, total)) = rt.disc_status() else {
+                ui.set_toast(
+                    if ui.get_is_english() {
+                        "Multi-disc switching unavailable"
+                    } else {
+                        "当前游戏不支持多碟切换"
+                    }
+                    .into(),
+                );
+                return;
+            };
+            let next = (cur + 1) % total.max(1);
+            if let Some(remote) = rt.remote.clone() {
+                io.run_core(
+                    move || remote.set_disc_index(next),
+                    move |ui, rt, res| match res {
+                        Ok((cur_idx, tot)) => {
+                            rt.borrow().bump_reset_epoch();
+                            ui.set_disc_index(cur_idx as i32);
+                            ui.set_disc_total(tot as i32);
+                            ui.set_toast(
+                                if ui.get_is_english() {
+                                    format!("Switched to Disc {}/{tot}", cur_idx + 1)
+                                } else {
+                                    format!("已切换至第 {} / {tot} 碟", cur_idx + 1)
+                                }
+                                .into(),
+                            );
+                        }
+                        Err(err) => show_load_error(ui, &err),
+                    },
+                );
+                return;
+            }
+            match rt.set_disc_index(next) {
+                Ok((cur_idx, tot)) => {
+                    ui.set_disc_index(cur_idx as i32);
+                    ui.set_disc_total(tot as i32);
+                    ui.set_toast(
+                        if ui.get_is_english() {
+                            format!("Switched to Disc {}/{tot}", cur_idx + 1)
+                        } else {
+                            format!("已切换至第 {} / {tot} 碟", cur_idx + 1)
+                        }
+                        .into(),
+                    );
+                }
+                Err(err) => show_load_error(&ui, &err),
+            }
+        }
+    });
+
+    ui.on_inspect_slots_for({
+        let ui_handle = ui.as_weak();
+        let engine = Arc::clone(&session.engine);
+        move |game_id| {
+            if let Some(ui) = ui_handle.upgrade() {
+                inspect_slots_into_ui(&ui, &engine, game_id.to_string());
+            }
+        }
+    });
+
+    ui.on_delete_selected_slot({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let session = session.clone();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let game_id = if ui.get_detail_open() {
+                ui.get_detail().game_id.to_string()
+            } else if let Some(id) = runtime.borrow().active_game_id.clone() {
+                id
+            } else {
+                return;
+            };
+            let slot = ui.get_slot().max(0) as u32;
+            let engine = Arc::clone(&session.engine);
+            let session_done = session.clone();
+            let game_for_done = game_id.clone();
+            session.io.run(
+                move || retrobox_save::delete_local_slot(&*engine.lock().unwrap(), &game_id, slot),
+                move |ui, _, res| match res {
+                    Ok(true) => {
+                        inspect_slots_into_ui(ui, &session_done.engine, game_for_done);
+                        refresh_library(
+                            ui,
+                            &session_done.library,
+                            &session_done.engine,
+                            &ui.get_library_query(),
+                        );
+                        ui.set_toast(
+                            if ui.get_is_english() {
+                                format!("Deleted Slot {:02}", slot + 1)
+                            } else {
+                                format!("已删除手动槽位 {:02}", slot + 1)
+                            }
+                            .into(),
+                        );
+                    }
+                    Ok(false) => {
+                        ui.set_toast(
+                            if ui.get_is_english() {
+                                "Selected slot is already empty"
+                            } else {
+                                "当前选中槽位为空"
+                            }
+                            .into(),
+                        );
+                    }
+                    Err(e) => show_load_error(ui, &e.to_string()),
+                },
+            );
+        }
+    });
+
+    ui.on_open_core_options({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                ui.set_core_options_query("".into());
+                ui.set_core_options_category("all".into());
+                publish_core_options(&ui, &runtime.borrow());
+                ui.set_core_options_index(0);
+                ui.set_core_options_open(true);
+            }
+        }
+    });
+
+    ui.on_filter_core_options({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                publish_core_options(&ui, &runtime.borrow());
+            }
+        }
+    });
+
+    ui.on_step_core_option({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let io = io.clone();
+        move |key, delta| {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let rt = runtime.borrow();
+            let entries = rt.core_option_entries();
+            if let Some(entry) = entries.iter().find(|e| e.key == key.as_str()) {
+                if !entry.values.is_empty() {
+                    let cur = entry
+                        .values
+                        .iter()
+                        .position(|(v, _)| v == &entry.current_value)
+                        .unwrap_or(0) as i32;
+                    let next_idx = (cur + delta).rem_euclid(entry.values.len() as i32) as usize;
+                    let next_val = entry.values[next_idx].0.clone();
+                    let k = entry.key.clone();
+                    if let Some(remote) = rt.remote.clone() {
+                        io.run_core(
+                            move || remote.set_core_option(&k, &next_val),
+                            move |ui, rt, res| {
+                                if res.is_ok() {
+                                    publish_core_options(ui, &rt.borrow());
+                                }
+                            },
+                        );
+                    } else {
+                        let _ = rt.set_core_option(&k, &next_val);
+                        publish_core_options(&ui, &rt);
+                    }
+                }
+            }
+        }
+    });
+
+    ui.on_reset_core_options({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let io = io.clone();
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                let rt = runtime.borrow();
+                if let Some(remote) = rt.remote.clone() {
+                    io.run_core(
+                        move || remote.reset_core_options(),
+                        move |ui, rt, res| {
+                            if res.is_ok() {
+                                publish_core_options(ui, &rt.borrow());
+                                ui.set_toast(
+                                    if ui.get_is_english() {
+                                        "Core options reset to defaults"
+                                    } else {
+                                        "已恢复核心默认选项"
+                                    }
+                                    .into(),
+                                );
+                            }
+                        },
+                    );
+                } else {
+                    rt.reset_core_options();
+                    publish_core_options(&ui, &rt);
+                    ui.set_toast(
+                        if ui.get_is_english() {
+                            "Core options reset to defaults"
+                        } else {
+                            "已恢复核心默认选项"
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+    });
+
+    ui.on_open_game_graphics({
+        let ui_handle = ui.as_weak();
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                ui.set_detail_open(false);
+                ui.invoke_graphics(10, 0);
+                ui.set_gfx_index(1);
+                ui.set_gfx_open(true);
+            }
+        }
+    });
+
+    ui.on_pick_custom_cover({
+        let ui_handle = ui.as_weak();
+        let session = session.clone();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let game_id = ui.get_detail().game_id.to_string();
+            if game_id.is_empty() {
+                return;
+            }
+            let Some(source) = rfd::FileDialog::new()
+                .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
+                .pick_file()
+            else {
+                return;
+            };
+            let library = Arc::clone(&session.library);
+            let gid = game_id.clone();
+            session.io.run(
+                move || {
+                    let cached = library
+                        .lock()
+                        .unwrap()
+                        .set_custom_cover(&gid, Some(&source))
+                        .map_err(|e| e.to_string())?;
+                    let (pixels, bg) = reload_cover_and_backdrop(cached.as_deref());
+                    Ok::<_, String>((gid, pixels, bg))
+                },
+                move |ui, _, res| match res {
+                    Ok((gid, pixels, bg)) => {
+                        apply_cover_update(ui, &gid, pixels, bg);
+                        ui.set_toast(
+                            if ui.get_is_english() {
+                                "Custom cover updated"
+                            } else {
+                                "已更新自定义封面"
+                            }
+                            .into(),
+                        );
+                    }
+                    Err(e) => show_load_error(ui, &e),
+                },
+            );
+        }
+    });
+
+    ui.on_rename_game_prompt({
+        let ui_handle = ui.as_weak();
+        let session = session.clone();
+        move |new_title| {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let game_id = ui.get_detail().game_id.to_string();
+            let trimmed = new_title.trim().to_owned();
+            if game_id.is_empty() || trimmed.is_empty() {
+                return;
+            }
+            let library = Arc::clone(&session.library);
+            let gid = game_id.clone();
+            let title_for_save = trimmed.clone();
+            session.io.run(
+                move || {
+                    library
+                        .lock()
+                        .unwrap()
+                        .rename_entry(&gid, &title_for_save)
+                        .map_err(|e| e.to_string())
+                },
+                move |ui, _, res| match res {
+                    Ok(true) => {
+                        update_game(ui, &game_id, |item| item.title = trimmed.clone().into());
+                        ui.set_toast(
+                            if ui.get_is_english() {
+                                "Game renamed"
+                            } else {
+                                "已更新游戏名称"
+                            }
+                            .into(),
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(e) => show_load_error(ui, &e),
+                },
+            );
+        }
+    });
+
+    ui.on_open_rom_folder({
+        let ui_handle = ui.as_weak();
+        let session = session.clone();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let game_id = ui.get_detail().game_id.to_string();
+            let library = Arc::clone(&session.library);
+            session.io.run(
+                move || {
+                    library
+                        .lock()
+                        .unwrap()
+                        .entries()
+                        .iter()
+                        .find(|e| e.id == game_id)
+                        .and_then(|e| e.path.parent().map(Path::to_path_buf))
+                },
+                |_, _, parent| {
+                    if let Some(dir) = parent {
+                        open_in_file_manager(&dir);
+                    }
+                },
+            );
+        }
+    });
+
+    ui.on_remove_from_library({
+        let ui_handle = ui.as_weak();
+        let session = session.clone();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let game_id = ui.get_detail().game_id.to_string();
+            if game_id.is_empty() {
+                return;
+            }
+            let library = Arc::clone(&session.library);
+            let session_done = session.clone();
+            session.io.run(
+                move || {
+                    let mut guard = library.lock().unwrap();
+                    let removed = guard.remove_entry(&game_id);
+                    if removed {
+                        guard.save().map_err(|e| e.to_string())?;
+                    }
+                    Ok::<_, String>(removed)
+                },
+                move |ui, _, res| match res {
+                    Ok(true) => {
+                        ui.set_detail_open(false);
+                        refresh_library(
+                            ui,
+                            &session_done.library,
+                            &session_done.engine,
+                            &ui.get_library_query(),
+                        );
+                        ui.set_toast(
+                            if ui.get_is_english() {
+                                "Removed from library"
+                            } else {
+                                "已从游戏库移除（未删本地 ROM）"
+                            }
+                            .into(),
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(e) => show_load_error(ui, &e),
+                },
+            );
+        }
+    });
+
+    ui.on_save_state({
+        let (weak, runtime, session) = (ui.as_weak(), runtime.clone(), session.clone());
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                session.save(&ui, &runtime.borrow(), false);
+            }
+        }
+    });
+    ui.on_load_state({
+        let (weak, runtime, session) = (ui.as_weak(), runtime.clone(), session.clone());
+        move |auto| {
+            if let Some(ui) = weak.upgrade() {
+                session.load(&ui, &runtime.borrow(), auto);
+            }
+        }
+    });
+    ui.on_restart_game({
+        let io = io.clone();
+        let weak = ui.as_weak();
+        let runtime = runtime.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                if ui.get_busy() {
+                    return;
+                }
+                if let Some(remote) = runtime.borrow().remote.clone() {
+                    ui.set_busy(true);
+                    io.run_core(move || remote.restore(None), |ui, rt, result| {
+                        ui.set_busy(false);
+                        if result.is_ok() {
+                            rt.borrow().bump_reset_epoch();
+                            rt.borrow().audio.flush();
+                            rt.borrow_mut().input.clear_desktop();
+                            ui.set_pause_open(false);
+                            ui.set_state_message("".into());
+                        } else {
+                            ui.set_state_message("incompatible".into());
+                        }
+                    });
+                    return;
+                }
+                if let Err(error) = runtime.borrow_mut().restart() {
+                    ui.set_state_message(error.into());
+                    return;
+                }
+                ui.set_pause_open(false);
+                ui.set_state_message("".into());
+            }
+        }
+    });
+    ui.on_exit_game({
+        let (weak, runtime, session) = (ui.as_weak(), runtime.clone(), session.clone());
+        move |skip_save| {
+            if let Some(ui) = weak.upgrade() {
+                if ui.get_busy() {
+                    return;
+                }
+                let supported = runtime.borrow().supports_save_state();
+                if skip_save || !supported {
+                    session.leave(&ui, &runtime, false);
+                } else {
+                    session.save(&ui, &runtime.borrow(), true);
+                }
+            }
+        }
+    });
+}
+

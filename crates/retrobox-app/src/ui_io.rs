@@ -240,8 +240,8 @@ fn resolve_launch_display_options(
 }
 
 impl Session {
-    #[cfg(test)]
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[doc(hidden)]
+    #[allow(dead_code)]
     pub fn remote_frame(&self, rt: &mut Runtime) {
         rt.ensure_sim();
         if let Ok(Some(image)) = rt.tick_raw() {
@@ -280,9 +280,7 @@ impl Session {
         let sram_dir = self.sram_dir.clone();
         self.io.run_core(
             move || {
-                let read = |path: &Path| {
-                    std::fs::read(path).map_err(|e| launch_error_text(&e.to_string()))
-                };
+                let read = |path: &Path| std::fs::read(path).map_err(|e| launch_io_error(&e));
                 let changed =
                     || "文件已变更，请重新扫描 / Game changed, rescan the folder".to_owned();
                 // 大镜像（PSP/PS1/3DS，超过 LAZY_ROM_LIMIT）流式校验哈希、不整读进
@@ -297,8 +295,8 @@ impl Session {
                             .find(|e| e.id == id)
                             .cloned()
                             .ok_or("Game missing")?;
-                        let meta = std::fs::metadata(&entry.path)
-                            .map_err(|e| launch_error_text(&e.to_string()))?;
+                        let meta =
+                            std::fs::metadata(&entry.path).map_err(|e| launch_io_error(&e))?;
                         let size = meta.len();
                         let modified_at = meta
                             .modified()
@@ -312,7 +310,7 @@ impl Session {
                         let bytes = if size > platforms::LAZY_ROM_LIMIT {
                             if !unchanged_large {
                                 let hash = GameLibrary::hash_file(&entry.path)
-                                    .map_err(|e| launch_error_text(&e.to_string()))?;
+                                    .map_err(|e| launch_io_error(&e))?;
                                 if hash != entry.sha256 {
                                     return Err(changed());
                                 }
@@ -329,7 +327,7 @@ impl Session {
                     }
                     LaunchSource::File(path) => {
                         let size = std::fs::metadata(&path)
-                            .map_err(|e| launch_error_text(&e.to_string()))?
+                            .map_err(|e| launch_io_error(&e))?
                             .len();
                         if size > platforms::LAZY_ROM_LIMIT {
                             let entry = GameLibrary::build_entry(&path)
@@ -382,7 +380,7 @@ impl Session {
                 let _ = std::fs::create_dir_all(&platform_save_dir);
                 let remote = if runtime::core_process::uses_isolated_worker(&entry.platform) {
                     let exe = env::current_exe().map_err(|e| e.to_string())?;
-                    #[cfg(test)]
+                    #[cfg(debug_assertions)]
                     let exe = env::var_os("RETROBOX_TEST_BINARY").map(PathBuf::from).unwrap_or(exe);
                     let display = platforms::display_for(&entry.platform);
                     let opts = resolve_launch_display_options(

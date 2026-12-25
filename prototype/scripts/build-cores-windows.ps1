@@ -23,6 +23,32 @@ $JreOut    = Join-Path $OutDir "jre"
 
 New-Item -ItemType Directory -Force -Path $SrcRoot, $OutDir | Out-Null
 
+$RuffleRev   = if ($env:RUFFLE_REV)   { $env:RUFFLE_REV }   else { "e7a2498f8791ad286e3772cf199814b1722bb75f" }
+$FreeJ2meRev = if ($env:FREEJ2ME_REV) { $env:FREEJ2ME_REV } else { "eb4ac87e9a0b212ba701691eb67ee4892b2b1173" }
+$Vita3kRev   = if ($env:VITA3K_REV)   { $env:VITA3K_REV }   else { "ce7eba3f2e15b0d300730075f2b0acb16af9495f" }
+$CemuRev     = if ($env:CEMU_REV)     { $env:CEMU_REV }     else { "4276022ee50d1164c0c224b99d7dc9b1bca268cd" }
+$PpssppRev   = if ($env:PPSSPP_REV)   { $env:PPSSPP_REV }   else { "7b4ddb426bbe9e287bb7f19b0cfaebb4ea0d41d8" }
+
+function Clone-PinnedRepo {
+    param(
+        [string]$Url,
+        [string]$Dir,
+        [string]$Rev,
+        [string[]]$ExtraArgs
+    )
+    if (-not (Test-Path (Join-Path $Dir ".git"))) {
+        & git clone @ExtraArgs $Url $Dir
+        if ($LASTEXITCODE -ne 0) { throw "git clone $Url failed" }
+    }
+    Push-Location $Dir
+    try {
+        & git fetch --depth=1 origin $Rev
+        if ($LASTEXITCODE -ne 0) { throw "git fetch $Rev in $Dir failed" }
+        & git checkout -q $Rev
+        if ($LASTEXITCODE -ne 0) { throw "git checkout $Rev in $Dir failed" }
+    } finally { Pop-Location }
+}
+
 # Ensure FreeJ2ME dock patch is safely #ifdef __APPLE__ guarded before building _WIN32 C bridge.
 $FreeJ2mePatch = Join-Path $ScriptDir "freej2me-hide-dock.patch"
 if (Test-Path $FreeJ2mePatch) {
@@ -134,9 +160,7 @@ function Invoke-PatchSafe([string]$RepoDir, [string]$PatchFile) {
 
 if ($Filter -eq "all" -or $Filter -eq "ruffle") {
     $ruffleDir = Join-Path $SrcRoot "ruffle_libretro"
-    if (-not (Test-Path $ruffleDir)) {
-        git clone --recursive --depth=1 https://github.com/JesseTG/ruffle_libretro.git $ruffleDir
-    }
+    Clone-PinnedRepo -Url "https://github.com/JesseTG/ruffle_libretro.git" -Dir $ruffleDir -Rev $RuffleRev -ExtraArgs @("--recursive", "--depth=1")
     Invoke-PatchSafe $ruffleDir (Join-Path $ScriptDir "ruffle-libretro-wgpu-core-vulkan.patch")
     Invoke-PatchSafe $ruffleDir (Join-Path $ScriptDir "ruffle-libretro-navigator.patch")
     Push-Location $ruffleDir
@@ -155,9 +179,7 @@ if ($Filter -eq "all" -or $Filter -eq "ruffle") {
 
 if ($Filter -eq "all" -or $Filter -eq "freej2me") {
     $j2meDir = Join-Path $SrcRoot "freej2me"
-    if (-not (Test-Path $j2meDir)) {
-        git clone --depth=1 https://github.com/hex007/freej2me.git $j2meDir
-    }
+    Clone-PinnedRepo -Url "https://github.com/hex007/freej2me.git" -Dir $j2meDir -Rev $FreeJ2meRev -ExtraArgs @("--depth=1")
     Invoke-PatchSafe $j2meDir (Join-Path $ScriptDir "freej2me-jdk9-compat.patch")
     Invoke-PatchSafe $j2meDir (Join-Path $ScriptDir "freej2me-hide-dock.patch")
     $prevPath = $env:Path
@@ -194,9 +216,7 @@ if ($Filter -eq "all" -or $Filter -eq "freej2me") {
 
 if ($Filter -eq "vita3k" -or ($BuildVita3k -and $Filter -eq "all")) {
     $vita3kDir = Join-Path $SrcRoot "vita3k-libretro"
-    if (-not (Test-Path (Join-Path $vita3kDir ".git"))) {
-        git clone --recursive --depth=1 -b libretro https://github.com/WizzardSK/vita3k-libretro.git $vita3kDir
-    }
+    Clone-PinnedRepo -Url "https://github.com/WizzardSK/vita3k-libretro.git" -Dir $vita3kDir -Rev $Vita3kRev -ExtraArgs @("--recursive", "--depth=1", "-b", "libretro")
     Push-Location $vita3kDir
     try {
         git submodule update --init --recursive --depth=1
@@ -223,9 +243,7 @@ if ($Filter -eq "vita3k" -or ($BuildVita3k -and $Filter -eq "all")) {
 
 if ($Filter -eq "cemu" -or ($BuildCemu -and $Filter -eq "all")) {
     $cemuDir = Join-Path $SrcRoot "parallel-gx2"
-    if (-not (Test-Path (Join-Path $cemuDir ".git"))) {
-        git clone --recursive --depth=1 -b libretro https://github.com/libretro/parallel-gx2.git $cemuDir
-    }
+    Clone-PinnedRepo -Url "https://github.com/libretro/parallel-gx2.git" -Dir $cemuDir -Rev $CemuRev -ExtraArgs @("--recursive", "--depth=1", "-b", "libretro")
     Push-Location $cemuDir
     $prevPath = $env:Path
     try {
@@ -249,10 +267,8 @@ if ($Filter -eq "cemu" -or ($BuildCemu -and $Filter -eq "all")) {
 $PpssppAssetsOut = Join-Path $OutDir "PPSSPP\assets"
 if (-not (Test-Path $PpssppAssetsOut)) {
     $ppssppDir = Join-Path $SrcRoot "ppsspp-assets"
-    if (-not (Test-Path $ppssppDir)) {
-        git clone --depth=1 --filter=blob:none --sparse https://github.com/libretro/ppsspp.git $ppssppDir
-        git -C $ppssppDir sparse-checkout set assets
-    }
+    Clone-PinnedRepo -Url "https://github.com/libretro/ppsspp.git" -Dir $ppssppDir -Rev $PpssppRev -ExtraArgs @("--depth=1", "--filter=blob:none", "--sparse")
+    git -C $ppssppDir sparse-checkout set assets
     New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "PPSSPP") | Out-Null
     Copy-Item -Recurse -Force (Join-Path $ppssppDir "assets") $PpssppAssetsOut
 }

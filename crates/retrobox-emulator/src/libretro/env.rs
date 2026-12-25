@@ -2,11 +2,10 @@
 
 use super::callbacks::{
     apply_geometry_update, apply_system_av_info_update, get_sensor_input, hw_render_is_metal,
-    pin_cstr, record_core_message, save_directory_ptr, set_rumble_state, set_sensor_state,
-    system_directory_ptr, DISK_CONTROL, FRAME_TIME_CALLBACK, HW_NEGOTIATION, HW_RENDER,
-    HW_SHARED_CONTEXT, KEYBOARD_CALLBACK, METAL_INTERFACE_READY, PIXEL_FORMAT, ROTATION,
-    SHUTDOWN_REQUESTED, VULKAN_INTERFACE_READY,
+    record_core_message, save_directory_ptr, set_rumble_state, set_sensor_state,
+    system_directory_ptr,
 };
+use super::context::session;
 use super::ffi::{
     retrobox_log_shim, CoreOptionDefinition, CoreOptionsV1Intl, CoreOptionsV2, CoreOptionsV2Intl,
     GameGeometry, LogCallback, RetroDiskControlCallback, RetroFrameTimeCallback,
@@ -29,7 +28,6 @@ use super::ffi::{
 use super::options::{
     options, retro_language_id, store_v0_variables, store_v1_intl_defaults,
     store_v1_option_defaults, store_v2_intl_defaults, store_v2_option_defaults,
-    CORE_OPTIONS_DIRTY,
 };
 use super::render_fit::{
     preferred_hw_context, PreferredHwContext, HW_RENDER_ALLOWED, REJECT_GL_HW_RENDER,
@@ -57,7 +55,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             let map = options().lock().unwrap();
             let Some(value) = map
                 .get(String::from_utf8_lossy(key).as_ref())
-                .map(|value| pin_cstr(value.as_c_str()))
+                .map(|value| session().pin_cstr(value.as_c_str()))
             else {
                 return false;
             };
@@ -74,7 +72,9 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
         // libretro.h §GET_VARIABLE_UPDATE: return support, write the change bit
         // through bool*. Never consume pending changes on an invalid query.
         ENV_GET_VARIABLE_UPDATE if !data.is_null() => {
-            let changed = CORE_OPTIONS_DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel);
+            let changed = session()
+                .core_options_dirty
+                .swap(false, std::sync::atomic::Ordering::AcqRel);
             data.cast::<bool>().write(changed);
             true
         }
@@ -86,7 +86,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             if requested != PIXEL_XRGB8888 && requested != PIXEL_RGB565 {
                 return false;
             }
-            *PIXEL_FORMAT.lock().unwrap() = requested;
+            *session().pixel_format.lock().unwrap() = requested;
             true
         }
         // 提供核心日志函数：mame2003 等核心存在不带判空的 log_cb 调用，
@@ -136,7 +136,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
         },
         // 记录核心请求的显示旋转（街机竖屏游戏必需）；显示层负责转正画面
         ENV_SET_ROTATION if !data.is_null() => {
-            *ROTATION.lock().unwrap() = data.cast::<u32>().read() & 3;
+            *session().rotation.lock().unwrap() = data.cast::<u32>().read() & 3;
             true
         }
         ENV_GET_CORE_OPTIONS_VERSION if !data.is_null() => {
@@ -147,7 +147,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
         // 必须保存并在每帧 run 前调用（见 run_frame），否则依赖 delta 的核心（ruffle）不会 tick。
         21 if !data.is_null() => {
             let cb = data.cast::<RetroFrameTimeCallback>().read();
-            *FRAME_TIME_CALLBACK.lock().unwrap() = Some(cb);
+            *session().frame_time_callback.lock().unwrap() = Some(cb);
             true
         }
         // RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS（11）
@@ -155,13 +155,13 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
         // RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK（12）
         12 if !data.is_null() => {
             let cb = data.cast::<RetroKeyboardCallback>().read();
-            *KEYBOARD_CALLBACK.lock().unwrap() = cb.callback;
+            *session().keyboard_callback.lock().unwrap() = cb.callback;
             true
         }
         // RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE（13）/ EXT（58）
         ENV_SET_DISK_CONTROL_INTERFACE | ENV_SET_DISK_CONTROL_EXT_INTERFACE if !data.is_null() => {
             let dc = data.cast::<RetroDiskControlCallback>().read();
-            *DISK_CONTROL.lock().unwrap() = Some(dc);
+            *session().disk_control.lock().unwrap() = Some(dc);
             true
         }
         // RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME（18）
@@ -209,7 +209,9 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             true
         }
         ENV_SHUTDOWN => {
-            SHUTDOWN_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+            session()
+                .shutdown_requested
+                .store(true, std::sync::atomic::Ordering::Release);
             true
         }
         ENV_SET_GEOMETRY if !data.is_null() => {
@@ -231,7 +233,9 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             true
         }
         ENV_SET_HW_SHARED_CONTEXT => {
-            HW_SHARED_CONTEXT.store(true, std::sync::atomic::Ordering::Release);
+            session()
+                .hw_shared_context
+                .store(true, std::sync::atomic::Ordering::Release);
             true
         }
         ENV_GET_SYSTEM_DIRECTORY | ENV_GET_CORE_ASSETS_DIRECTORY => {
@@ -252,7 +256,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
         ENV_SET_HW_RENDER if !data.is_null() => {
             if !HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
                 // 拒绝请求：PPSSPP 等核心按规范回退软件渲染
-                *HW_RENDER.lock().unwrap() = None;
+                *session().hw_render.lock().unwrap() = None;
                 return false;
             }
             let requested = data
@@ -272,7 +276,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                     "[render-fit] 拒绝 OpenGL 回退请求（context_type={}）：当前系统配置严格要求 Vulkan",
                     requested.context_type
                 );
-                *HW_RENDER.lock().unwrap() = None;
+                *session().hw_render.lock().unwrap() = None;
                 return false;
             }
             if gl_requested {
@@ -282,22 +286,22 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                 retrobox_video::gl_frontend::fill_gl_callback(&mut callback);
                 data.cast::<retrobox_video::vulkan_context::RetroHwRenderCallback>()
                     .write(callback);
-                *HW_RENDER.lock().unwrap() = Some(callback);
+                *session().hw_render.lock().unwrap() = Some(callback);
                 true
             } else if requested.context_type == RETRO_HW_CONTEXT_METAL {
                 if !retrobox_video::metal_frontend::metal_hw_available() {
-                    *HW_RENDER.lock().unwrap() = None;
+                    *session().hw_render.lock().unwrap() = None;
                     return false;
                 }
-                *HW_RENDER.lock().unwrap() = Some(requested);
+                *session().hw_render.lock().unwrap() = Some(requested);
                 true
             } else if requested.context_type
                 != retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN
             {
-                *HW_RENDER.lock().unwrap() = None;
+                *session().hw_render.lock().unwrap() = None;
                 return false;
             } else {
-                *HW_RENDER.lock().unwrap() = Some(requested);
+                *session().hw_render.lock().unwrap() = Some(requested);
                 true
             }
         }
@@ -305,7 +309,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             let negotiation = data
                 .cast::<retrobox_video::vulkan_context::RetroHwRenderContextNegotiationInterfaceVulkan>()
                 .read();
-            *HW_NEGOTIATION.lock().unwrap() = Some(negotiation);
+            *session().hw_negotiation.lock().unwrap() = Some(negotiation);
             true
         }
         ENV_GET_PREFERRED_HW_RENDER if !data.is_null() => {
@@ -347,14 +351,14 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
         }
         ENV_GET_HW_RENDER_INTERFACE if !data.is_null() => {
             if hw_render_is_metal() {
-                if !*METAL_INTERFACE_READY.lock().unwrap() {
+                if !*session().metal_interface_ready.lock().unwrap() {
                     return false;
                 }
                 let ptr = (&raw const METAL_HW_RENDER_INTERFACE).cast::<c_void>();
                 data.cast::<*const c_void>().write(ptr);
                 return true;
             }
-            let ready = *VULKAN_INTERFACE_READY.lock().unwrap();
+            let ready = *session().vulkan_interface_ready.lock().unwrap();
             if !ready {
                 return false;
             }

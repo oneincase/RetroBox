@@ -8,6 +8,8 @@
 //!
 //! 其它平台返回 None（NDS 32×32 / 3DS 48×48 内嵌图标太小，被放大后太糊，已移除）。
 
+use retrobox_domain::find_ci_child;
+use retrobox_domain::platform::read_zarchive_footer;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -64,22 +66,6 @@ fn extract_psp(rom: &Path) -> Option<Vec<u8>> {
 /// PS Vita：从解包目录 `sce_sys/icon0.png`（`eboot.bin` 同级）或 `.vpk`/`.zip` 包内提取封面 PNG。
 const MAX_EMBEDDED_ICON_BYTES: u64 = 16 * 1024 * 1024;
 
-fn find_ci_entry(dir: &Path, target: &str) -> Option<std::path::PathBuf> {
-    let direct = dir.join(target);
-    if direct.exists() {
-        return Some(direct);
-    }
-    std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .find(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(target))
-        })
-        .map(|e| e.path())
-}
-
 fn read_bounded_file(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
     let file = std::fs::File::open(path).ok()?;
     let mut data = Vec::new();
@@ -95,8 +81,8 @@ fn extract_psv(rom: &Path) -> Option<Vec<u8>> {
         .is_some_and(|n| n.eq_ignore_ascii_case("eboot.bin"));
     if is_eboot {
         if let Some(dir) = rom.parent() {
-            if let Some(sce_sys) = find_ci_entry(dir, "sce_sys").filter(|p| p.is_dir()) {
-                if let Some(icon) = find_ci_entry(&sce_sys, "icon0.png").filter(|p| p.is_file()) {
+            if let Some(sce_sys) = find_ci_child(dir, "sce_sys").filter(|p| p.is_dir()) {
+                if let Some(icon) = find_ci_child(&sce_sys, "icon0.png").filter(|p| p.is_file()) {
                     if let Some(data) = read_bounded_file(&icon, MAX_EMBEDDED_ICON_BYTES) {
                         if data.starts_with(b"\x89PNG\r\n\x1a\n") {
                             return Some(data);
@@ -147,23 +133,23 @@ fn extract_wiiu(rom: &Path) -> Option<Vec<u8>> {
         let mut candidates = Vec::new();
         if let Some(parent) = rom.parent() {
             if let Some(root) = parent.parent() {
-                if let Some(meta) = find_ci_entry(root, "meta").filter(|p| p.is_dir()) {
+                if let Some(meta) = find_ci_child(root, "meta").filter(|p| p.is_dir()) {
                     candidates.push(meta);
                 }
             }
-            if let Some(meta) = find_ci_entry(parent, "meta").filter(|p| p.is_dir()) {
+            if let Some(meta) = find_ci_child(parent, "meta").filter(|p| p.is_dir()) {
                 candidates.push(meta);
             }
         }
         for meta_dir in candidates {
-            if let Some(png_path) = find_ci_entry(&meta_dir, "iconTex.png").filter(|p| p.is_file()) {
+            if let Some(png_path) = find_ci_child(&meta_dir, "iconTex.png").filter(|p| p.is_file()) {
                 if let Some(data) = read_bounded_file(&png_path, MAX_EMBEDDED_ICON_BYTES) {
                     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
                         return Some(data);
                     }
                 }
             }
-            if let Some(tga_path) = find_ci_entry(&meta_dir, "iconTex.tga").filter(|p| p.is_file()) {
+            if let Some(tga_path) = find_ci_child(&meta_dir, "iconTex.tga").filter(|p| p.is_file()) {
                 if let Some(tga) = read_bounded_file(&tga_path, MAX_EMBEDDED_ICON_BYTES) {
                     if let Some(png) = tga_to_png(&tga) {
                         return Some(png);
@@ -212,9 +198,6 @@ fn find_slice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 // ZArchive (.wua) 最小只读解析：查找 <titleId_v*>/meta/iconTex.{png,tga}
 // ============================================================================
 
-const ZAR_FOOTER_LEN: usize = 144;
-const ZAR_MAGIC: u32 = 0x169F_52D6;
-const ZAR_VERSION: u32 = 0x61BF_3A01;
 const ZAR_BLOCK_LEN: usize = 65_536;
 const ZAR_RECORD_LEN: u64 = 40;
 const ZAR_NODE_LEN: usize = 16;
@@ -343,32 +326,10 @@ fn lookup_icon_in_dir(
 }
 
 fn extract_wua_icon_png(path: &Path) -> Option<Vec<u8>> {
+    let (_, footer) = read_zarchive_footer(path)?;
     let mut f = std::fs::File::open(path).ok()?;
-    let file_len = f.metadata().ok()?.len();
-    if file_len <= ZAR_FOOTER_LEN as u64 {
-        return None;
-    }
-    let mut footer = [0u8; ZAR_FOOTER_LEN];
-    f.seek(SeekFrom::Start(file_len - ZAR_FOOTER_LEN as u64)).ok()?;
-    f.read_exact(&mut footer).ok()?;
-    if be32(&footer[140..144]) != ZAR_MAGIC
-        || be32(&footer[136..140]) != ZAR_VERSION
-        || be64(&footer[128..136]) != file_len
-    {
-        return None;
-    }
-
-    let mut sec_off = [0u64; 4];
-    let mut sec_size = [0u64; 4];
-    for i in 0..4 {
-        let off = be64(&footer[i * 16..i * 16 + 8]);
-        let size = be64(&footer[i * 16 + 8..i * 16 + 16]);
-        if off > file_len || size > file_len - off {
-            return None;
-        }
-        sec_off[i] = off;
-        sec_size[i] = size;
-    }
+    let sec_off = footer.section_offsets;
+    let sec_size = footer.section_sizes;
     if sec_size[1] % ZAR_RECORD_LEN != 0
         || sec_size[2] > MAX_INDEX_BYTES
         || sec_size[3] == 0
@@ -681,6 +642,7 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use retrobox_domain::platform::{ZAR_FOOTER_LEN, ZAR_MAGIC, ZAR_VERSION};
     use std::io::Write;
 
     fn make_tga_32(w: u16, h: u16, top_down: bool, rgba_pixels: &[u8]) -> Vec<u8> {

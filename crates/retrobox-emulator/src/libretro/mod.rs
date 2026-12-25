@@ -1,6 +1,7 @@
 //! Libretro ABI 适配层：动态库加载、环境/音视频回调、核心选项、VFS v3 与硬件渲染桥接。
 
 mod callbacks;
+mod context;
 mod core;
 mod env;
 mod ffi;
@@ -32,7 +33,7 @@ pub use options::{
 
 #[cfg(test)]
 mod frontend_tests {
-    use super::callbacks::{callbacks, save_directory_ptr, system_directory_ptr, HW_RENDER};
+    use super::callbacks::{callbacks, save_directory_ptr, system_directory_ptr};
     use super::env::environment;
     use super::ffi::{
         LogCallback, LogPrintfFn, Variable, ENV_GET_CAN_DUPE, ENV_GET_HW_RENDER_INTERFACE,
@@ -416,7 +417,7 @@ mod frontend_tests {
             assert!(unsafe {
                 environment(ENV_SET_PIXEL_FORMAT, std::ptr::addr_of_mut!(value).cast())
             });
-            let current = *super::callbacks::PIXEL_FORMAT.lock().unwrap();
+            let current = *super::context::session().pixel_format.lock().unwrap();
             assert_eq!(
                 current,
                 if expected == PixelFormat::Xrgb8888 {
@@ -585,7 +586,7 @@ mod frontend_tests {
             .take()
             .expect("dupe frame recorded");
         assert!(frame.duped);
-        let _ = HW_RENDER.lock().unwrap().take();
+        clear_hw_render();
     }
 
     #[test]
@@ -873,7 +874,7 @@ mod frontend_tests {
             st.mouse_pos = (0, 0);
             st.mouse_delta = (0, 0);
         }
-        *super::callbacks::ROTATION.lock().unwrap() = 0;
+        *super::context::session().rotation.lock().unwrap() = 0;
 
         // 1) 正中点悬停：指针返回微偏 X=1 避开 Citra (0,0) 忽略逻辑，MOUSE 触发到达中心并保持未点击
         super::callbacks::apply_pointer_state(Some(PointerInput {
@@ -916,7 +917,7 @@ mod frontend_tests {
         }
 
         // 3) 90° 逆时针旋转（rot = 1）：显示左上 (-32767, -32767) 逆旋转回核心右上 (+32767, -32767)
-        *super::callbacks::ROTATION.lock().unwrap() = 1;
+        *super::context::session().rotation.lock().unwrap() = 1;
         super::callbacks::apply_pointer_state(Some(PointerInput {
             x: -32767,
             y: -32767,
@@ -926,7 +927,7 @@ mod frontend_tests {
             assert_eq!(input_state(0, super::ffi::DEVICE_POINTER, 0, 0), 32767);
             assert_eq!(input_state(0, super::ffi::DEVICE_POINTER, 0, 1), -32767);
         }
-        *super::callbacks::ROTATION.lock().unwrap() = 0;
+        *super::context::session().rotation.lock().unwrap() = 0;
         seed_core_options(platforms::profile_for("nes").unwrap());
     }
 
@@ -965,10 +966,7 @@ mod frontend_tests {
         let sys = std::env::temp_dir().join("retrobox-test-sys");
         let sav = std::env::temp_dir().join("retrobox-test-save");
         let prev_sys = {
-            let s = super::callbacks::SYSTEM_DIRECTORY
-                .get_or_init(|| std::sync::Mutex::new(std::ffi::CString::new(".").unwrap()))
-                .lock()
-                .unwrap();
+            let s = super::context::session().system_directory.lock().unwrap();
             std::path::PathBuf::from(s.to_string_lossy().as_ref())
         };
         set_system_directory(&sys).unwrap();
@@ -1005,7 +1003,8 @@ mod frontend_tests {
         }
         assert_ne!(sys_ptr, sav_ptr);
         assert_eq!(save_directory(), sav);
-        super::callbacks::SAVE_DIRECTORY_SET
+        super::context::session()
+            .save_directory_set
             .store(false, std::sync::atomic::Ordering::Release);
         set_system_directory(prev_sys).unwrap();
     }
@@ -1226,8 +1225,8 @@ mod frontend_tests {
         let mut pinned = Vec::new();
         for idx in 0..512 {
             let s = std::ffi::CString::new(format!("/tmp/retrobox-pin-{idx}")).unwrap();
-            let ptr = super::callbacks::pin_cstr(&s);
-            assert_eq!(super::callbacks::pin_cstr(&s), ptr);
+            let ptr = super::context::session().pin_cstr(&s);
+            assert_eq!(super::context::session().pin_cstr(&s), ptr);
             pinned.push((s, ptr));
         }
         for (expected, ptr) in &pinned {
@@ -1269,13 +1268,13 @@ mod frontend_tests {
         });
         let mut rot = 1u32;
         assert!(unsafe { environment(9, (&raw mut rot).cast::<c_void>()) }); // ENV_SET_ROTATION
-        *super::callbacks::KEYBOARD_CALLBACK.lock().unwrap() = Some(dummy_kb);
-        *super::callbacks::FRAME_TIME_CALLBACK.lock().unwrap() =
+        *super::context::session().keyboard_callback.lock().unwrap() = Some(dummy_kb);
+        *super::context::session().frame_time_callback.lock().unwrap() =
             Some(super::ffi::RetroFrameTimeCallback {
                 callback: Some(dummy_ft),
                 reference: 16_667,
             });
-        *super::callbacks::DISK_CONTROL.lock().unwrap() =
+        *super::context::session().disk_control.lock().unwrap() =
             Some(super::ffi::RetroDiskControlCallback {
                 set_eject_state: Some(dummy_set_eject),
                 get_eject_state: Some(dummy_get_eject),
@@ -1288,10 +1287,21 @@ mod frontend_tests {
         assert_eq!(disc_status(), Some((0, 2)));
 
         super::callbacks::clear_session_env_state();
-        assert_eq!(*super::callbacks::PIXEL_FORMAT.lock().unwrap(), PIXEL_XRGB8888);
-        assert_eq!(*super::callbacks::ROTATION.lock().unwrap(), 0);
-        assert!(super::callbacks::KEYBOARD_CALLBACK.lock().unwrap().is_none());
-        assert!(super::callbacks::FRAME_TIME_CALLBACK.lock().unwrap().is_none());
+        assert_eq!(
+            *super::context::session().pixel_format.lock().unwrap(),
+            PIXEL_XRGB8888
+        );
+        assert_eq!(*super::context::session().rotation.lock().unwrap(), 0);
+        assert!(super::context::session()
+            .keyboard_callback
+            .lock()
+            .unwrap()
+            .is_none());
+        assert!(super::context::session()
+            .frame_time_callback
+            .lock()
+            .unwrap()
+            .is_none());
         assert!(disc_status().is_none());
         assert!(hw_render_callback().is_none());
         assert_eq!(rumble_state(), (0, 0));

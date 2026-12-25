@@ -159,6 +159,14 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
   2. 新增 `prototype/scripts/check-docs.py` 校验 `docs/`、`README.md`、`AGENTS.md`、`prototype/*.md` 与 `platforms/**/*.md` 相对路径链接及图片存在性，并串联进 `test-macos.sh`。
 - **验收**：`check-docs.py` 19 份文档 0 断链；`CARGO_INCREMENTAL=0 bash prototype/scripts/test-macos.sh` 全流程通过（`cargo check` 0 警告、`cargo test` 133 通过 / 0 失败 / 38 忽略、`RetroBox.app` release 构建 OK）。
 
+### Phase 7：v0.3 二次模块切分、上下文收敛与数据外置（已完成 — Batch 3B）
+
+- **已完成改动**：
+  1. 切分 `retrobox-app/src/{bindings.rs,graphics.rs}` 为 `bindings/{mod,navigation,library,gameplay,sync,window,updater}.rs` 与 `graphics/{mod,profile,presenter}.rs`。
+  2. 将 `retrobox-app` 桌面模块与 `run_desktop()` 收口进 `lib.rs`（`main.rs` 精简为 5 行入口），并将 `ui_tests.rs` 从 `src/` 迁出为独立集成测试 [`tests/ui/ui_tests.rs`](../crates/retrobox-app/tests/ui/ui_tests.rs)。
+  3. 收敛 `retrobox-emulator/src/libretro/` 全局可变静态状态至 [`context.rs`](../crates/retrobox-emulator/src/libretro/context.rs) (`SessionContext`)，并将 `options_zh.rs` 翻译表外置为 [`options_zh_keys.tsv`](../crates/retrobox-emulator/src/libretro/options_zh_keys.tsv) 与 [`options_zh_values.tsv`](../crates/retrobox-emulator/src/libretro/options_zh_values.tsv)；将 `hash_bytes`/`hash_file`、`find_ci_child`、`ZArchiveFooter`/`read_zarchive_footer` 下沉至 [`retrobox-domain`](../crates/retrobox-domain/src/lib.rs) 消除重复实现。
+- **验收**：`cargo check --locked --workspace --all-targets` & `cargo xwin check --locked` 0 警告 / 0 错误；`RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet` **279 passed, 0 failed, 43 ignored**；`check-docs.py` **43 markdown 0 断链**。
+
 ---
 
 ## 5. 风险与约束

@@ -18,7 +18,29 @@ BUILD_CEMU="${BUILD_CEMU:-0}"
 MAX_GLIBC="${MAX_GLIBC:-2.35}"
 SKIP_JRE="${SKIP_JRE:-0}"
 
+FBNEO_REV="${FBNEO_REV:-a559778bdc4566fe6fa6c27947a320200faf7778}"
+RUFFLE_REV="${RUFFLE_REV:-e7a2498f8791ad286e3772cf199814b1722bb75f}"
+FREEJ2ME_REV="${FREEJ2ME_REV:-eb4ac87e9a0b212ba701691eb67ee4892b2b1173}"
+VITA3K_REV="${VITA3K_REV:-ce7eba3f2e15b0d300730075f2b0acb16af9495f}"
+CEMU_REV="${CEMU_REV:-4276022ee50d1164c0c224b99d7dc9b1bca268cd}"
+PPSSPP_REV="${PPSSPP_REV:-7b4ddb426bbe9e287bb7f19b0cfaebb4ea0d41d8}"
+
 mkdir -p "$SRC_ROOT" "$OUT_DIR"
+
+clone_pinned_repo() {
+  local url="$1"
+  local dir="$2"
+  local rev="$3"
+  shift 3
+  if [[ ! -d "$dir/.git" ]]; then
+    git clone "$@" "$url" "$dir"
+  fi
+  (
+    cd "$dir"
+    git fetch --depth 1 origin "$rev"
+    git checkout -q "$rev"
+  )
+}
 
 # 校验 FreeJ2ME patch 含 __APPLE__ 守卫
 if [[ -f "$SCRIPT_DIR/freej2me-hide-dock.patch" ]] && ! grep -q "#ifdef __APPLE__" "$SCRIPT_DIR/freej2me-hide-dock.patch"; then
@@ -103,9 +125,7 @@ apply_patch_safe() {
 
 if [[ "$FILTER" == "all" || "$FILTER" == "fbneo" ]]; then
   fbneo_dir="$SRC_ROOT/FBNeo"
-  if [[ ! -d "$fbneo_dir" ]]; then
-    git clone --depth=1 https://github.com/libretro/FBNeo.git "$fbneo_dir"
-  fi
+  clone_pinned_repo https://github.com/libretro/FBNeo.git "$fbneo_dir" "$FBNEO_REV" --depth=1
   apply_patch_safe "$fbneo_dir" "$SCRIPT_DIR/fbneo-neomahjong-dip-offset.patch"
   make -C "$fbneo_dir/src/burner/libretro" -j"$(nproc)"
   cp -f "$fbneo_dir/src/burner/libretro/fbneo_libretro.so" "$OUT_DIR/"
@@ -113,9 +133,7 @@ fi
 
 if [[ "$FILTER" == "all" || "$FILTER" == "ruffle" ]]; then
   ruffle_dir="$SRC_ROOT/ruffle_libretro"
-  if [[ ! -d "$ruffle_dir" ]]; then
-    git clone --recursive --depth=1 https://github.com/JesseTG/ruffle_libretro.git "$ruffle_dir"
-  fi
+  clone_pinned_repo https://github.com/JesseTG/ruffle_libretro.git "$ruffle_dir" "$RUFFLE_REV" --recursive --depth=1
   apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-wgpu-core-vulkan.patch"
   apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-navigator.patch"
   (cd "$ruffle_dir" && env -u RUSTFLAGS cargo build --release -p ruffle_libretro)
@@ -124,9 +142,7 @@ fi
 
 if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
   j2me_dir="$SRC_ROOT/freej2me"
-  if [[ ! -d "$j2me_dir" ]]; then
-    git clone --depth=1 https://github.com/hex007/freej2me.git "$j2me_dir"
-  fi
+  clone_pinned_repo https://github.com/hex007/freej2me.git "$j2me_dir" "$FREEJ2ME_REV" --depth=1
   apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-jdk9-compat.patch"
   apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-hide-dock.patch"
   make -C "$j2me_dir/src/libretro" CC="gcc -std=gnu17" -j"$(nproc)"
@@ -143,9 +159,7 @@ fi
 
 if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) ]]; then
   vita3k_dir="$SRC_ROOT/vita3k-libretro"
-  if [[ ! -d "$vita3k_dir/.git" ]]; then
-    git clone --recursive --depth=1 -b libretro https://github.com/WizzardSK/vita3k-libretro.git "$vita3k_dir"
-  fi
+  clone_pinned_repo https://github.com/WizzardSK/vita3k-libretro.git "$vita3k_dir" "$VITA3K_REV" --recursive --depth=1 -b libretro
   (
     cd "$vita3k_dir"
     git submodule update --init --recursive --depth=1
@@ -168,9 +182,7 @@ fi
 
 if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; then
   cemu_dir="$SRC_ROOT/parallel-gx2"
-  if [[ ! -d "$cemu_dir/.git" ]]; then
-    git clone --recursive --depth=1 -b libretro https://github.com/libretro/parallel-gx2.git "$cemu_dir"
-  fi
+  clone_pinned_repo https://github.com/libretro/parallel-gx2.git "$cemu_dir" "$CEMU_REV" --recursive --depth=1 -b libretro
   (
     cd "$cemu_dir"
     git submodule update --init --recursive --depth=1
@@ -187,10 +199,8 @@ fi
 
 if [[ ! -d "$OUT_DIR/PPSSPP/assets" ]]; then
   ppsspp_dir="$SRC_ROOT/ppsspp-assets"
-  if [[ ! -d "$ppsspp_dir" ]]; then
-    git clone --depth=1 --filter=blob:none --sparse https://github.com/libretro/ppsspp.git "$ppsspp_dir"
-    git -C "$ppsspp_dir" sparse-checkout set assets
-  fi
+  clone_pinned_repo https://github.com/libretro/ppsspp.git "$ppsspp_dir" "$PPSSPP_REV" --depth=1 --filter=blob:none --sparse
+  git -C "$ppsspp_dir" sparse-checkout set assets
   mkdir -p "$OUT_DIR/PPSSPP"
   cp -R "$ppsspp_dir/assets" "$OUT_DIR/PPSSPP/assets"
 fi

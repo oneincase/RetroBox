@@ -87,3 +87,7 @@ path = "tests/emulator/smoke.rs"
 [[test]]
 name = "vulkan_acceptance"
 path = "tests/emulator/vulkan.rs"
+
+[[test]]
+name = "ui_tests"
+path = "tests/ui/ui_tests.rs"

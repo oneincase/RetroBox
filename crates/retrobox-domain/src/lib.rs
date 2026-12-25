@@ -11,3 +11,20 @@ pub mod credentials;
 pub mod input;
 pub mod platform;
 pub mod save;
+
+/// 不区分大小写地查找目录下的直接子项（Windows/Linux/macOS 大小写混合镜像通用）。
+pub fn find_ci_child(dir: &std::path::Path, target: &str) -> Option<std::path::PathBuf> {
+    let direct = dir.join(target);
+    if direct.exists() {
+        return Some(direct);
+    }
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(target))
+        })
+        .map(|e| e.path())
+}

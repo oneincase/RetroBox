@@ -1,5 +1,7 @@
+use retrobox_domain::find_ci_child;
 use retrobox_domain::platform as platforms;
-use sha2::{Digest, Sha256};
+pub use retrobox_domain::save::hash_bytes;
+use retrobox_domain::save::hash_file as domain_hash_file;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -432,7 +434,7 @@ impl GameLibrary {
             return None;
         }
         let sha256 = if lazy {
-            stream_hash(path).ok()?
+            domain_hash_file(path).ok()?
         } else {
             hash_bytes(&head)
         };
@@ -586,7 +588,7 @@ impl GameLibrary {
 
     #[allow(dead_code)]
     pub fn hash_file(path: impl AsRef<Path>) -> io::Result<String> {
-        stream_hash(path.as_ref())
+        domain_hash_file(path.as_ref())
     }
 
     /// 从 ROM 内嵌资源提取封面（见 [`crate::cover_extract`]），写入
@@ -809,22 +811,6 @@ fn parse_meta_xml_title(xml: &str) -> Option<String> {
     None
 }
 
-fn find_ci_child(dir: &Path, target: &str) -> Option<PathBuf> {
-    let direct = dir.join(target);
-    if direct.exists() {
-        return Some(direct);
-    }
-    fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .find(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(target))
-        })
-        .map(|e| e.path())
-}
-
 fn wiiu_title(path: &Path) -> Option<String> {
     let ext = path
         .extension()
@@ -987,13 +973,6 @@ fn now_seconds() -> u64 {
         .as_secs()
 }
 
-/// 字节流 SHA-256（原型期由 prototype/ui_io 复用；后续并入 hashing 模块）。
-pub fn hash_bytes(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
-}
-
 /// 只读文件前 1 MiB（校验头用途；各平台魔数均位于文件头部）。
 fn rom_head(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Read;
@@ -1001,22 +980,6 @@ fn rom_head(path: &Path) -> io::Result<Vec<u8>> {
     let mut head = Vec::new();
     file.take(platforms::ROM_HEAD_BYTES).read_to_end(&mut head)?;
     Ok(head)
-}
-
-/// 分块流式 SHA-256：大镜像（PSP/PS1/3DS）不再整读进内存。
-fn stream_hash(path: &Path) -> io::Result<String> {
-    use std::io::Read;
-    let mut file = fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut chunk = vec![0u8; 1024 * 1024];
-    loop {
-        let read = file.read(&mut chunk)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&chunk[..read]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
 }
 fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());

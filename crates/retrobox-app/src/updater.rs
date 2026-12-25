@@ -872,24 +872,33 @@ pub(crate) fn build_windows_portable_apply_script(
          setlocal EnableExtensions\r\n\
          set /a _tries=0\r\n\
          :wait_pid\r\n\
-         tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+         tasklist /NH /FI \"PID eq {pid}\" 2>nul | findstr /R /C:\" {pid} \" >nul\r\n\
          if not errorlevel 1 (\r\n\
            set /a _tries+=1\r\n\
-           if %_tries% lss 25 (\r\n\
+           if %_tries% lss 60 (\r\n\
              ping 127.0.0.1 -n 2 >nul\r\n\
              goto wait_pid\r\n\
            )\r\n\
+           exit /b 1\r\n\
          )\r\n\
          if exist \"{bak}\" rmdir /S /Q \"{bak}\" >nul 2>&1\r\n\
          mkdir \"{bak}\" >nul 2>&1\r\n\
          robocopy \"{dst}\" \"{bak}\" /E /XD data updates /XF portable.txt >nul\r\n\
+         if errorlevel 8 goto rollback_abort\r\n\
          robocopy \"{src}\" \"{dst}\" /E /PURGE /R:5 /W:1 /XD data updates /XF portable.txt >nul\r\n\
-         if errorlevel 8 (\r\n\
-           robocopy \"{bak}\" \"{dst}\" /E /XD data updates /XF portable.txt >nul\r\n\
-         )\r\n\
+         if errorlevel 8 goto do_rollback\r\n\
+         if not exist \"{dst}\\{exe}\" goto do_rollback\r\n\
          if exist \"{bak}\" rmdir /S /Q \"{bak}\" >nul 2>&1\r\n\
          start \"\" \"{dst}\\{exe}\"\r\n\
-         del \"%~f0\" >nul 2>&1\r\n",
+         del \"%~f0\" >nul 2>&1\r\n\
+         exit /b 0\r\n\
+         :do_rollback\r\n\
+         robocopy \"{bak}\" \"{dst}\" /E /R:5 /W:1 /XD data updates /XF portable.txt >nul\r\n\
+         if not errorlevel 8 if exist \"{bak}\" rmdir /S /Q \"{bak}\" >nul 2>&1\r\n\
+         :rollback_abort\r\n\
+         start \"\" \"{dst}\\{exe}\"\r\n\
+         del \"%~f0\" >nul 2>&1\r\n\
+         exit /b 1\r\n",
         pid = pid,
         src = src_dir.display(),
         dst = dst_dir.display(),
@@ -904,10 +913,10 @@ pub(crate) fn build_windows_installer_wait_script(pid: u32, installer_path: &Pat
         "@echo off\r\n\
          set /a _tries=0\r\n\
          :wait_pid\r\n\
-         tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+         tasklist /NH /FI \"PID eq {pid}\" 2>nul | findstr /R /C:\" {pid} \" >nul\r\n\
          if not errorlevel 1 (\r\n\
            set /a _tries+=1\r\n\
-           if %_tries% lss 25 (\r\n\
+           if %_tries% lss 60 (\r\n\
              ping 127.0.0.1 -n 2 >nul\r\n\
              goto wait_pid\r\n\
            )\r\n\
@@ -1574,6 +1583,8 @@ mod tests {
             "RetroBox.exe",
         );
         assert!(cmd.contains("PID eq 4242"));
+        assert!(cmd.contains("findstr /R /C:\" 4242 \""));
+        assert!(cmd.contains("do_rollback"));
         assert!(cmd.contains("/PURGE"));
         assert!(cmd.contains("/XD data updates"));
         assert!(cmd.contains("/XF portable.txt"));

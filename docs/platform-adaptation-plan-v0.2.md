@@ -38,8 +38,8 @@
 | **G5** | [`gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs) | 全文强绑定 macOS `OpenGL.framework` 与 `CGLChoosePixelFormat` / `CGLCreateContext` | **Windows 与 Linux 无法编译或运行任何 OpenGL 核心**（N64 `mupen64plus_next`、3DS GL 路径等） |
 | **G6** | [`vulkan_platform/mod.rs`](../crates/retrobox-video/src/vulkan_platform/mod.rs)、[`instance.rs`](../crates/retrobox-video/src/vulkan_frontend/instance.rs)、[`device.rs`](../crates/retrobox-video/src/vulkan_frontend/device.rs)、[`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs) | `vulkan_platform` 仅实现 `macos.rs`；`three_ds_vulkan_from_env` 与 PPSSPP 自动探测仅在 `target_os = "macos"` 默认走 Vulkan | 缺少 Windows（多卡选卡、MoltenVK 排除）与 Linux（Mesa/NVK/Lavapipe 识别、Surface 扩展）专用模块；非 macOS 下 3DS/PSP 硬件策略需重新对齐 |
 | **G7** | [`retrobox-emulator/build.rs`](../crates/retrobox-emulator/build.rs) | 直接调用 `Command::new("cc")` / `"c++"` / `"ar"`，硬编码 `-std=c++17` 与 `#[cfg(target_os = "macos")] println!("cargo:rustc-link-lib=dylib=c++")` | Windows MSVC 环境无 `cc`/`ar` 工具链会直接编译失败；Linux 需正确链接 `libstdc++` 并处理 C++ 异常跨 FFI 边界 |
-| **G8** | [`retrobox-platform/Cargo.toml`](../crates/retrobox-platform/Cargo.toml)、[`credentials.rs`](../crates/retrobox-platform/src/credentials.rs)、[`bindings.rs`](../crates/retrobox-app/src/bindings.rs) | `keyring = "3"` 仅在 `macos` 启用 `apple-native`；`bindings.rs` 硬编码 `if !cfg!(target_os = "macos") { ui.set_pairing_status("storage"); return; }` | Windows/Linux 无法保存 WebDAV/同步/元数据密钥，局域网配对直接被拦截拒绝 |
-| **G9** | [`macos_shell.rs`](../crates/retrobox-app/src/macos_shell.rs)、[`bindings.rs`](../crates/retrobox-app/src/bindings.rs)、[`app.slint`](../crates/retrobox-ui/ui/app.slint)、[`theme.slint`](../crates/retrobox-ui/ui/theme.slint)、[`about_overlay.slint`](../crates/retrobox-ui/ui/pages/about_overlay.slint) | 窗口拖拽全局光标依赖 `CoreGraphics::CGEventGetLocation`；无边框窗口仅左上角有悬停 `MacTrafficLights`；未指定跨平台 CJK 字体；`AboutOverlay` 写死 `platforms/macos/THIRD_PARTY.md`；Linux `rfd` 默认拉取 `gtk3` | Windows/Linux 窗口拖拽不跟手、缺少符合本地习惯的右上角控制按钮、无合成器 Linux 下透明圆角窗体出现黑边、精简 Linux 缺中文字体显示方框 |
+| **G8** | [`retrobox-platform/Cargo.toml`](../crates/retrobox-platform/Cargo.toml)、[`credentials.rs`](../crates/retrobox-platform/src/credentials.rs)、[`bindings.rs`](../crates/retrobox-app/src/bindings/mod.rs) | `keyring = "3"` 仅在 `macos` 启用 `apple-native`；`bindings.rs` 硬编码 `if !cfg!(target_os = "macos") { ui.set_pairing_status("storage"); return; }` | Windows/Linux 无法保存 WebDAV/同步/元数据密钥，局域网配对直接被拦截拒绝 |
+| **G9** | [`macos_shell.rs`](../crates/retrobox-app/src/macos_shell.rs)、[`bindings.rs`](../crates/retrobox-app/src/bindings/mod.rs)、[`app.slint`](../crates/retrobox-ui/ui/app.slint)、[`theme.slint`](../crates/retrobox-ui/ui/theme.slint)、[`about_overlay.slint`](../crates/retrobox-ui/ui/pages/about_overlay.slint) | 窗口拖拽全局光标依赖 `CoreGraphics::CGEventGetLocation`；无边框窗口仅左上角有悬停 `MacTrafficLights`；未指定跨平台 CJK 字体；`AboutOverlay` 写死 `platforms/macos/THIRD_PARTY.md`；Linux `rfd` 默认拉取 `gtk3` | Windows/Linux 窗口拖拽不跟手、缺少符合本地习惯的右上角控制按钮、无合成器 Linux 下透明圆角窗体出现黑边、精简 Linux 缺中文字体显示方框 |
 
 ---
 
@@ -187,14 +187,14 @@ v0.5.106 已证明全核心子进程隔离对稳定性至关重要。v0.2 **严�
      - `[target.'cfg(target_os = "windows")'.dependencies]`：`keyring = { version = "3", features = ["windows-native"] }`
      - `[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]`：`keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }`（纯 Rust D-Bus 与加解密，不引入 `libdbus` 动态库兼容包袱）。
    - 为无 Secret Service 守护进程（无 GNOME Keyring / KWallet 的轻量平铺 WM 或 SteamOS 游戏模式）的 Linux 环境设计显式降级提示或受控硬件指纹/口令派生存储策略，严禁静默降级为明文 JSON。
-   - 更新 [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) 第 2509 行配对门控：用真实的 `store.probe()` 可用性检查取代 `cfg!(target_os = "macos")` 硬拦截，并新增 Windows Credential Manager 与 Linux Secret Service 集成测试（`ignored` 标记或 CI 虚拟 keyring 校验）。
+   - 更新 [`bindings.rs`](../crates/retrobox-app/src/bindings/mod.rs) 第 2509 行配对门控：用真实的 `store.probe()` 可用性检查取代 `cfg!(target_os = "macos")` 硬拦截，并新增 Windows Credential Manager 与 Linux Secret Service 集成测试（`ignored` 标记或 CI 虚拟 keyring 校验）。
 
 2. **窗口外壳、标题栏、拖拽与无边框兼容性**：
    - **标题栏控制区分化（[`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`mac_traffic_lights.slint`](../crates/retrobox-ui/ui/components/mac_traffic_lights.slint) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint)）**：
      - 保留 macOS 左上角悬停式 `MacTrafficLights`；
      - 在 Windows 与 Linux（通过应用启动传入 `is-macos: bool` 属性）在顶栏右上角提供符合本地桌面直觉的最小化 / 最大化还原 / 关闭按钮（在 `PlayingPage` 控制带同样与 `save-exit` 图标合理间距排布），关闭行为统一触发 `ExitConfirmOverlay` 安全保存确认；
      - 新增 Windows / Linux 无合成器或平铺窗口管理器回退开关（如 `RETROBOX_WINDOW_DECORATED=1` 或 Linux 探测无 X11 compositor 时关闭 `no-frame` 透明圆角，防止窗口四周出现黑块）。
-   - **丝滑窗口拖拽（[`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：
+   - **丝滑窗口拖拽（[`bindings.rs`](../crates/retrobox-app/src/bindings/mod.rs)）**：
      - 为 Windows 实现 `GetCursorPos`（Win32 `winapi`/FFI 仅 1 个函数），补齐多屏 DPI 混合缩放下的精确窗口拖动；
      - 为 Linux（Wayland 下禁止应用主动 `set_position`，X11 下坐标有差异）封装 `winit` 原生 `drag_window()` 或按后端分支处理，确保 Wayland 桌面拖拽同样正常工作。
    - **文件选择器与路径浏览**：
