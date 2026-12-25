@@ -52,19 +52,29 @@ fn run_folder_scan(
                     });
                 }
             }
-            session.library.lock().unwrap().save()?;
+            let snapshot = session.library.lock().unwrap().entries().to_vec();
+            let plan = retrobox_library::catalog::ReconcilePlan::compute(
+                &snapshot,
+                std::slice::from_ref(&path),
+            );
+            let reconciled = {
+                let mut guard = session.library.lock().unwrap();
+                let n = guard.apply_reconcile_plan(plan);
+                guard.save()?;
+                n
+            };
             if metadata.enabled() {
                 let entries = session.library.lock().unwrap().entries().to_vec();
                 for entry in entries {
                     metadata.enqueue(entry);
                 }
             }
-            Ok((added, skipped))
+            Ok((added, skipped, reconciled))
         })();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_scan_active(false);
             let message = match result {
-                Ok((added, skipped)) => {
+                Ok((added, skipped, reconciled)) => {
                     refresh_library(
                         &ui,
                         &session.library,
@@ -72,7 +82,13 @@ fn run_folder_scan(
                         &ui.get_library_query(),
                     );
                     if ui.get_is_english() {
-                        format!("Added {added} games · Skipped {skipped}")
+                        if reconciled > 0 {
+                            format!("Added {added} · Cleaned {reconciled} · Skipped {skipped}")
+                        } else {
+                            format!("Added {added} games · Skipped {skipped}")
+                        }
+                    } else if reconciled > 0 {
+                        format!("扫描完成 · 新增 {added} 款 · 清理 {reconciled} 条 · 跳过 {skipped} 款")
                     } else {
                         format!("扫描完成 · 新增 {added} 款 · 跳过 {skipped} 款")
                     }

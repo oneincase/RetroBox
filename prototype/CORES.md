@@ -71,9 +71,12 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 ## v0.5.8 新增平台说明
 
 - **共享光盘扩展名消歧**：`.cue/.chd/.ccd/.toc/.m3u` 同时被 PS1 / Saturn / PC-FX / Sega CD /
-  Dreamcast 认领。`platforms::profile_for_path` 会先读盘内数据轨的前 4 KiB 魔数：
+  Dreamcast 认领。`platforms::profile_for_path` 对 `.chd` 先读取 CHD v3/v4/v5 头与元数据链表：
+  命中街机硬盘（`GDDD`/`GDID`）、激光影碟（`AVAV`/`AVLD`）或 MAME/FBNeo 同目录/上层
+  同名 `.7z`/`.zip` 附属 CHD 直接返回 `None` 排除出家用机光盘库；其余光盘 `.cue/.chd/...`
+  先读盘内数据轨的前 4 KiB 魔数：
   `SEGADISCSYSTEM`→segacd、`SEGA SEGASATURN`→saturn、`SEGA SEGAKATANA`→dreamcast、
-  `PLAYSTATION`→ps1；找不到时退回第一个认领者（PS1）。`.chd` 无廉价魔数，默认仍归 PS1。
+  `PLAYSTATION`→ps1；找不到时退回第一个认领者（PS1）。`.chd` 仅保留光学镜像默认归 PS1。
 - **SMS / Game Gear**：用 Genesis Plus GX（与 Mega Drive 同一核心）。`.sms` / `.gg` 扩展名。
 - **Atari 2600**：Stella 2014，`.a26` / `.mvc`。
 - **WonderSwan**：Beetle WonderSwan，`.ws` / `.wsc` / `.pc2`。

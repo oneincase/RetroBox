@@ -88,6 +88,85 @@ pub fn fuzzy_match_score(needle: &str, haystack: &str) -> Option<u32> {
     best
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ReconcilePlan {
+    pub remove_ids: Vec<String>,
+    pub remove_missing_meta: Vec<(String, String, bool, u64)>,
+    pub update_entries: Vec<(String, GameEntry)>,
+}
+
+impl ReconcilePlan {
+    /// 纯文件 IO 校验已有条目（可在不持有 `Mutex<GameLibrary>` 时于后台线程执行）：
+    /// - 清理 BIOS 误扫项
+    /// - 对当前已挂载的目录 `mounted_roots`（`folder.is_dir()`）清理已从磁盘删除的文件条目
+    /// - 对仍存在于磁盘的条目重新核验平台（移除如 `primrag2.chd` 等不再识别的误收项，迁移跨平台条目）
+    pub fn compute(entries: &[GameEntry], mounted_roots: &[PathBuf]) -> Self {
+        use std::collections::HashMap;
+        let active_roots: Vec<&PathBuf> = mounted_roots.iter().filter(|r| r.is_dir()).collect();
+        let mut live_by_path: HashMap<&Path, &GameEntry> = HashMap::new();
+        for entry in entries {
+            if entry.path.exists() {
+                live_by_path.insert(entry.path.as_path(), entry);
+            }
+        }
+
+        let mut plan = Self::default();
+        for entry in entries {
+            if is_bios_file(&entry.path) {
+                plan.remove_ids.push(entry.id.clone());
+                continue;
+            }
+            let in_mounted_root = active_roots.iter().any(|root| entry.path.starts_with(root));
+            if !entry.path.exists() {
+                if in_mounted_root {
+                    plan.remove_ids.push(entry.id.clone());
+                    plan.remove_missing_meta.push((
+                        entry.platform.clone(),
+                        entry.title.clone(),
+                        entry.favorite,
+                        entry.last_played_at,
+                    ));
+                }
+                continue;
+            }
+            match platforms::profile_for_path(&entry.path) {
+                None => {
+                    plan.remove_ids.push(entry.id.clone());
+                }
+                Some(new_prof) if new_prof.id != entry.platform => {
+                    let mut updated = entry.clone();
+                    let short_hash = &entry.sha256[..entry.sha256.len().min(16)];
+                    updated.id = format!("{}-{short_hash}", new_prof.id);
+                    updated.platform = new_prof.id.to_owned();
+                    if updated.title == default_title(&updated.path) {
+                        if let Some(better_title) = match new_prof.id {
+                            "psv" => psv_title(&updated.path),
+                            "wiiu" => wiiu_title(&updated.path),
+                            _ => None,
+                        } {
+                            updated.title = better_title;
+                        }
+                    }
+                    if live_by_path
+                        .get(entry.path.as_path())
+                        .is_some_and(|live| live.id == updated.id)
+                    {
+                        plan.remove_ids.push(entry.id.clone());
+                    } else {
+                        plan.update_entries.push((entry.id.clone(), updated));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        plan
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.remove_ids.is_empty() && self.update_entries.is_empty()
+    }
+}
+
 pub struct GameLibrary {
     index_path: PathBuf,
     entries: Vec<GameEntry>,
@@ -271,7 +350,8 @@ impl GameLibrary {
     }
 
     pub fn scan_and_upsert(&mut self, root: impl AsRef<Path>) -> io::Result<usize> {
-        let files = Self::collect_rom_paths(root.as_ref());
+        let root_ref = root.as_ref();
+        let files = Self::collect_rom_paths(root_ref);
         let mut added = 0;
         for path in files {
             if let Some(entry) = Self::build_entry(&path) {
@@ -280,8 +360,71 @@ impl GameLibrary {
                 }
             }
         }
+        if root_ref.is_dir() {
+            let plan = ReconcilePlan::compute(&self.entries, &[root_ref.to_path_buf()]);
+            self.apply_reconcile_plan(plan);
+        } else {
+            self.prune_bios_entries();
+        }
         self.save()?;
         Ok(added)
+    }
+
+    /// 清理挂载目录下的失效/误分类条目并继承其收藏与最近游玩记录，返回实际变更条数。
+    pub fn apply_reconcile_plan(&mut self, plan: ReconcilePlan) -> usize {
+        use std::collections::HashSet;
+        if plan.is_empty() {
+            return 0;
+        }
+        let remove_set: HashSet<&str> = plan.remove_ids.iter().map(String::as_str).collect();
+        let mut changed = 0usize;
+
+        if !remove_set.is_empty() {
+            let before = self.entries.len();
+            self.entries
+                .retain(|entry| !remove_set.contains(entry.id.as_str()));
+            changed += before - self.entries.len();
+        }
+
+        // 若旧路径文件（如删除前的 title.tmd）与仍存在的同游戏条目（如 .zip）同平台同标题，
+        // 顺手保留原有收藏与最近游玩时间，防止重扫或清理后丢失游玩状态。
+        for (platform, title, fav, last_played) in plan.remove_missing_meta {
+            if (!fav && last_played == 0) || title.is_empty() {
+                continue;
+            }
+            if let Some(live) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.platform == platform && e.title == title)
+            {
+                live.favorite |= fav;
+                live.last_played_at = live.last_played_at.max(last_played);
+            }
+        }
+
+        for (old_id, mut updated) in plan.update_entries {
+            self.entries.retain(|e| e.id != old_id);
+            if let Some(existing) = self.entries.iter_mut().find(|e| e.id == updated.id) {
+                existing.favorite |= updated.favorite;
+                existing.last_played_at = existing.last_played_at.max(updated.last_played_at);
+                if existing.cover_path.is_none() {
+                    existing.cover_path = updated.cover_path.take();
+                }
+            } else {
+                self.entries.push(updated);
+            }
+            changed += 1;
+        }
+        changed
+    }
+
+    /// 清理指定目录下已不存在于磁盘的条目（用于重扫/启动自检而不影响未挂载盘中的条目）。
+    pub fn prune_missing_under(&mut self, root: &Path) -> usize {
+        if !root.is_dir() {
+            return 0;
+        }
+        let plan = ReconcilePlan::compute(&self.entries, &[root.to_path_buf()]);
+        self.apply_reconcile_plan(plan)
     }
 
     /// 清理失效条目：ROM 文件已不存在的记录被移除，返回清理数量。
@@ -1696,6 +1839,111 @@ mod tests {
             extract_scoped_title_id(&loadiine_zip, "wiiu").as_deref(),
             Some("00050000101c9400")
         );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rescan_and_reconcile_prune_deleted_wiiu_duplicates_preserve_unmounted_and_drop_arcade_chd() {
+        use std::io::Write;
+        let root = temp_dir();
+        let index = root.join("library.tsv");
+        let mounted = root.join("mounted");
+        let unmounted = root.join("unmounted_drive_not_present");
+        fs::create_dir_all(mounted.join("wiiu")).unwrap();
+        fs::create_dir_all(mounted.join("arcade/primrag2")).unwrap();
+
+        // 1. Live Wii U zip
+        let zip_path = mounted.join("wiiu/Wind Waker HD.zip");
+        {
+            let f = fs::File::create(&zip_path).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let mut tmd = vec![0u8; 0x200];
+            tmd[0..4].copy_from_slice(&0x0001_0004u32.to_be_bytes());
+            z.start_file(
+                "WW/Wind Waker HD [0005000010143400]/title.tmd",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(&tmd).unwrap();
+            z.start_file(
+                "WW/Wind Waker HD [0005000010143400]/00000000.app",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            z.write_all(&[0u8; 64]).unwrap();
+            z.finish().unwrap();
+        }
+
+        // 2. Existing arcade HDD CHD previously misclassified as PS1
+        let chd_path = mounted.join("arcade/primrag2/primrag2.chd");
+        let mut hdd_chd = vec![0u8; 124 + 16 + 32];
+        hdd_chd[0..8].copy_from_slice(b"MComprHD");
+        hdd_chd[8..12].copy_from_slice(&124u32.to_be_bytes());
+        hdd_chd[12..16].copy_from_slice(&5u32.to_be_bytes());
+        hdd_chd[48..56].copy_from_slice(&124u64.to_be_bytes());
+        hdd_chd[60..64].copy_from_slice(&512u32.to_be_bytes());
+        hdd_chd[124..128].copy_from_slice(b"GDDD");
+        hdd_chd[128..132].copy_from_slice(&32u32.to_be_bytes());
+        fs::write(&chd_path, &hdd_chd).unwrap();
+
+        let mut lib = GameLibrary::open(&index).unwrap();
+        // Deleted title.tmd entry in mounted folder (with favorite + last_played_at)
+        lib.upsert_entry(GameEntry {
+            id: "wiiu-deleted-tmd".into(),
+            title: "Wind Waker HD [0005000010143400]".into(),
+            platform: "wiiu".into(),
+            path: mounted.join("wiiu/OldFolder/title.tmd"),
+            sha256: "dead1".into(),
+            size: 100,
+            modified_at: 1,
+            cover_path: None,
+            favorite: true,
+            last_played_at: 999,
+        });
+        // Missing entry in an UNMOUNTED folder (must NOT be removed!)
+        lib.upsert_entry(GameEntry {
+            id: "nes-unmounted".into(),
+            title: "Mario (Unmounted)".into(),
+            platform: "nes".into(),
+            path: unmounted.join("mario.nes"),
+            sha256: "unm1".into(),
+            size: 100,
+            modified_at: 1,
+            cover_path: None,
+            favorite: false,
+            last_played_at: 50,
+        });
+        // Misclassified PS1 entry for primrag2.chd
+        lib.upsert_entry(GameEntry {
+            id: "ps1-primrag2".into(),
+            title: "primrag2".into(),
+            platform: "ps1".into(),
+            path: chd_path.clone(),
+            sha256: "chd1".into(),
+            size: hdd_chd.len() as u64,
+            modified_at: 1,
+            cover_path: None,
+            favorite: false,
+            last_played_at: 0,
+        });
+
+        let added = lib.scan_and_upsert(&mounted).unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(lib.entries().len(), 2);
+
+        // Live Wii U entry inherited favorite + last_played_at from deleted title.tmd, and no ghost duplicate remains
+        let wiiu_entries: Vec<&GameEntry> =
+            lib.entries().iter().filter(|e| e.platform == "wiiu").collect();
+        assert_eq!(wiiu_entries.len(), 1);
+        assert_eq!(wiiu_entries[0].path, zip_path);
+        assert!(wiiu_entries[0].favorite);
+        assert_eq!(wiiu_entries[0].last_played_at, 999);
+
+        // Non-optical arcade CHD was neither added nor kept in PS1
+        assert!(!lib.entries().iter().any(|e| e.path == chd_path));
+        // Unmounted drive entry was safely preserved
+        assert!(lib.entries().iter().any(|e| e.id == "nes-unmounted"));
 
         let _ = fs::remove_dir_all(root);
     }

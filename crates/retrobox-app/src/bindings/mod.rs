@@ -336,8 +336,12 @@ pub(crate) fn run(
         let weak_startup = ui.as_weak();
         let m_queue = metadata_queue.clone();
         let lib_bg = Arc::clone(&library);
+        let eng_bg = Arc::clone(&engine);
         let url_cfg = initial_prefs.metadata_url.clone();
         let mode_bg = cover_mode.clone();
+        let rom_folders_bg = initial_prefs.rom_folders.clone();
+        let bios_report_bg = bios_report.clone();
+        let bios_filter_bg = initial_prefs.bios_filter_mode;
         let reconfigure_needed =
             mode_bg != "auto" && env::var("RETROBOX_METADATA_URL").is_err();
         let _ = std::thread::Builder::new()
@@ -347,6 +351,51 @@ pub(crate) fn run(
                 let _ = weak_startup.upgrade_in_event_loop(move |ui| {
                     apply_core_report(&ui, &cores);
                 });
+
+                // 后台核对已挂载 ROM 目录下的失效文件路径与更新后的平台分类（不持锁做磁盘 IO）
+                let snapshot = lib_bg.lock().unwrap().entries().to_vec();
+                let plan = retrobox_library::catalog::ReconcilePlan::compute(
+                    &snapshot,
+                    &rom_folders_bg,
+                );
+                if !plan.is_empty() {
+                    let changed = {
+                        let mut guard = lib_bg.lock().unwrap();
+                        let n = guard.apply_reconcile_plan(plan);
+                        if n > 0 {
+                            let _ = guard.save();
+                        }
+                        n
+                    };
+                    if changed > 0 {
+                        let owned = owned_platform_set(&lib_bg);
+                        let top_recent = lib_bg
+                            .lock()
+                            .unwrap()
+                            .filter("", None, false, true)
+                            .into_iter()
+                            .next();
+                        let lib_ui = Arc::clone(&lib_bg);
+                        let eng_ui = Arc::clone(&eng_bg);
+                        let _ = weak_startup.upgrade_in_event_loop(move |ui| {
+                            refresh_library(&ui, &lib_ui, &eng_ui, &ui.get_library_query());
+                            apply_bios_report(&ui, &bios_report_bg, bios_filter_bg, &owned);
+                            if ui.get_current_page() != "playing" {
+                                if let Some(entry) = top_recent {
+                                    ui.set_current_game_title(entry.title.into());
+                                    ui.set_current_game_platform(
+                                        platforms::display_for(&entry.platform).into(),
+                                    );
+                                    ui.set_current_game_touch(
+                                        platforms::profile_for(&entry.platform)
+                                            .is_some_and(|p| p.touch),
+                                    );
+                                }
+                            }
+                        });
+                    }
+                }
+
                 if reconfigure_needed {
                     m_queue.reconfigure(&mode_bg, &url_cfg, &credentials::default_store());
                 }

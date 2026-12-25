@@ -1,5 +1,7 @@
 //! 各平台 ROM 头魔数与容器格式校验器。
 
+use super::disc::chd_head_is_non_optical;
+
 /// NES iNES 魔数
 pub(super) fn valid_nes_rom(rom: &[u8]) -> bool {
     rom.len() >= 16 && &rom[..4] == b"NES\x1a"
@@ -48,7 +50,7 @@ pub(super) fn valid_psx_rom(rom: &[u8]) -> bool {
         return false;
     }
     if rom.starts_with(b"MComprHD") {
-        return true; // chd
+        return !chd_head_is_non_optical(rom); // 排除 GDDD/GDID 街机硬盘等非光盘 CHD
     }
     let head = &rom[..rom.len().min(64)];
     let ascii = head
@@ -91,7 +93,7 @@ pub(super) fn valid_disc_rom(rom: &[u8]) -> bool {
         return false;
     }
     if rom.starts_with(b"MComprHD") {
-        return true; // chd
+        return !chd_head_is_non_optical(rom); // 排除非光盘 CHD
     }
     let head = &rom[..rom.len().min(64)];
     let ascii = head

@@ -1,9 +1,9 @@
 //! 平台档案表及扩展名/路径查找接口。
 
 use super::disc::{
-    is_vita_title_dir, shared_disc_extension, sniff_disc_platform, sniff_elf_platform,
-    sniff_gamecube_iso, sniff_playstation_iso, sniff_ps2_iso, sniff_wiiu_iso, sniff_wua_file,
-    sniff_zip_platform,
+    is_non_console_chd, is_vita_title_dir, shared_disc_extension, sniff_disc_platform,
+    sniff_elf_platform, sniff_gamecube_iso, sniff_playstation_iso, sniff_ps2_iso, sniff_wiiu_iso,
+    sniff_wua_file, sniff_zip_platform,
 };
 use super::validators::*;
 use std::path::Path;
@@ -550,8 +550,11 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
             }
         }
     }
-    // 光盘扩展名（cue/chd/ccd/toc/m3u）被多个光盘平台共享：先按盘内系统魔数消歧。
+    // 光盘扩展名（cue/chd/ccd/toc/m3u）被多个光盘平台共享：先排除 MAME/FBNeo 街机硬盘与附属 CHD，再按盘内系统魔数消歧。
     if shared_disc_extension(&extension) {
+        if extension == "chd" && is_non_console_chd(path) {
+            return None;
+        }
         if let Some(id) = sniff_disc_platform(path) {
             if let Some(profile) = profile_for(id) {
                 return Some(profile);
@@ -593,6 +596,9 @@ pub fn valid_lazy_rom_path(profile: &PlatformProfile, path: &Path, head: &[u8]) 
         }
         if profile.id == "ps1" && ext == "zip" {
             return sniff_zip_platform(path) == Some("ps1");
+        }
+        if ext == "chd" && is_non_console_chd(path) {
+            return false;
         }
     }
     (profile.validator)(head)

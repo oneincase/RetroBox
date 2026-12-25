@@ -818,4 +818,65 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn arcade_hard_disk_and_companion_chds_are_excluded_from_console_platforms() {
+        let dir = std::env::temp_dir().join(format!("retrobox-chd-sniff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("arcade/primrag2")).unwrap();
+        std::fs::create_dir_all(dir.join("arcade/sfiii3")).unwrap();
+        std::fs::create_dir_all(dir.join("ps1")).unwrap();
+
+        let make_chd_v5 = |unit_bytes: u32, meta_tag: &[u8; 4], meta_payload: &[u8]| -> Vec<u8> {
+            let hdr_len = 124usize;
+            let mut buf = vec![0u8; hdr_len + 16 + meta_payload.len()];
+            buf[0..8].copy_from_slice(b"MComprHD");
+            buf[8..12].copy_from_slice(&(hdr_len as u32).to_be_bytes());
+            buf[12..16].copy_from_slice(&5u32.to_be_bytes());
+            buf[48..56].copy_from_slice(&(hdr_len as u64).to_be_bytes()); // metaoffset
+            buf[60..64].copy_from_slice(&unit_bytes.to_be_bytes());
+            buf[hdr_len..hdr_len + 4].copy_from_slice(meta_tag);
+            buf[hdr_len + 4..hdr_len + 8]
+                .copy_from_slice(&(meta_payload.len() as u32).to_be_bytes());
+            buf[hdr_len + 8..hdr_len + 16].copy_from_slice(&0u64.to_be_bytes());
+            buf[hdr_len + 16..hdr_len + 16 + meta_payload.len()].copy_from_slice(meta_payload);
+            buf
+        };
+
+        // 1. 街机硬盘 CHD（MAME GDDD 元数据 + 512B 扇区，如 primrag2.chd）：必须拒绝归入 PS1
+        let hdd_chd = dir.join("arcade/primrag2/primrag2.chd");
+        let hdd_bytes = make_chd_v5(512, b"GDDD", b"CYLS:2096,HEADS:16,SECS:63,BPS:512\0");
+        std::fs::write(&hdd_chd, &hdd_bytes).unwrap();
+        assert!(profile_for_path(&hdd_chd).is_none());
+        assert!(!valid_psx_rom(&hdd_bytes));
+        assert!(!valid_disc_rom(&hdd_bytes));
+        assert!(!valid_lazy_rom_path(
+            profile_for("ps1").unwrap(),
+            &hdd_chd,
+            &hdd_bytes
+        ));
+
+        // 2. 光盘级 CPS3/街机附属 CHD（CHTR + 同级存在街机 .7z）：同样不得混入 PS1
+        let sf3_7z = dir.join("arcade/sfiii3.7z");
+        let mut fake_7z = vec![0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C];
+        fake_7z.resize(4096, 0);
+        std::fs::write(&sf3_7z, &fake_7z).unwrap();
+        let companion_cd = dir.join("arcade/sfiii3/cap-33s-2.chd");
+        let cd_bytes = make_chd_v5(2448, b"CHTR", b"TRACK:1 TYPE:MODE1_RAW\0");
+        std::fs::write(&companion_cd, &cd_bytes).unwrap();
+        assert!(profile_for_path(&companion_cd).is_none());
+
+        // 3. 真实 PS1 光盘 CHD（CHTR 元数据 + 2448B 扇区）：正常识别并放行
+        let ps1_chd = dir.join("ps1/Biohazard.chd");
+        std::fs::write(&ps1_chd, &cd_bytes).unwrap();
+        assert_eq!(profile_for_path(&ps1_chd).map(|p| p.id), Some("ps1"));
+        assert!(valid_psx_rom(&cd_bytes));
+        assert!(valid_lazy_rom_path(
+            profile_for("ps1").unwrap(),
+            &ps1_chd,
+            &cd_bytes
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

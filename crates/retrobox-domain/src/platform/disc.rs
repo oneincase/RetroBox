@@ -9,6 +9,174 @@ pub(super) fn shared_disc_extension(extension: &str) -> bool {
     matches!(extension, "cue" | "chd" | "ccd" | "toc" | "m3u")
 }
 
+/// 解析 CHD v3/v4/v5 头部的 `(version, hdr_len, meta_offset, unit_bytes)`。
+/// 合成测试数据（如 `"MComprHDv5..."`）因头长度或版本号不匹配而返回 None，不触发误拦截。
+pub(super) fn parse_chd_header(head: &[u8]) -> Option<(u32, u32, u64, Option<u32>)> {
+    if head.len() < 16 || &head[..8] != b"MComprHD" {
+        return None;
+    }
+    let hdr_len = u32::from_be_bytes(head[8..12].try_into().ok()?);
+    let version = u32::from_be_bytes(head[12..16].try_into().ok()?);
+    match (version, hdr_len) {
+        (3, 120) | (4, 108) if head.len() >= 44 => {
+            let meta_off = u64::from_be_bytes(head[36..44].try_into().ok()?);
+            Some((version, hdr_len, meta_off, None))
+        }
+        (5, 124) if head.len() >= 64 => {
+            let meta_off = u64::from_be_bytes(head[48..56].try_into().ok()?);
+            let unit_bytes = u32::from_be_bytes(head[60..64].try_into().ok()?);
+            Some((version, hdr_len, meta_off, Some(unit_bytes)))
+        }
+        _ => None,
+    }
+}
+
+fn is_non_optical_chd_tag(tag: &[u8; 4]) -> bool {
+    // HARD_DISK (GDDD/GDID), A/V LaserDisc (AVAV/AVLD), PCMCIA (PCMC) —— 均非家用机光盘镜像。
+    matches!(tag, b"GDDD" | b"GDID" | b"AVAV" | b"AVLD" | b"PCMC")
+}
+
+fn is_optical_chd_tag(tag: &[u8; 4]) -> bool {
+    matches!(tag, b"CHCD" | b"CHT2" | b"CHTR" | b"CHGT" | b"CHGD")
+}
+
+/// 仅凭内存切片检测是否为非光盘 CHD（用于 `valid_psx_rom` / `valid_disc_rom`）。
+pub(super) fn chd_head_is_non_optical(rom: &[u8]) -> bool {
+    let Some((version, hdr_len, mut off, unit_bytes)) = parse_chd_header(rom) else {
+        return false;
+    };
+    let mut saw_optical = false;
+    let mut steps = 0usize;
+    while off >= hdr_len as u64 && steps < 32 {
+        let Some(pos) = usize::try_from(off).ok() else {
+            break;
+        };
+        if pos + 16 > rom.len() {
+            break;
+        }
+        let tag: [u8; 4] = rom[pos..pos + 4].try_into().unwrap();
+        if is_non_optical_chd_tag(&tag) {
+            return true;
+        }
+        if is_optical_chd_tag(&tag) {
+            saw_optical = true;
+        }
+        let next = u64::from_be_bytes(rom[pos + 8..pos + 16].try_into().unwrap());
+        if next <= off {
+            break;
+        }
+        off = next;
+        steps += 1;
+    }
+    !saw_optical && version == 5 && matches!(unit_bytes, Some(u) if u > 0 && u <= 1024)
+}
+
+/// 读真实 CHD 文件头与元数据链表，识别 MAME 街机硬盘 / 激光影碟等非光盘 CHD（含 GDDD/GDID）。
+pub(super) fn sniff_chd_is_non_optical(path: &Path) -> bool {
+    use std::collections::HashSet;
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(file_len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    let mut hdr = [0u8; 128];
+    let mut hdr_read = 0usize;
+    while hdr_read < hdr.len() {
+        match file.read(&mut hdr[hdr_read..]) {
+            Ok(0) => break,
+            Ok(n) => hdr_read += n,
+            Err(_) => return false,
+        }
+    }
+    let Some((version, hdr_len, mut off, unit_bytes)) = parse_chd_header(&hdr[..hdr_read]) else {
+        return false;
+    };
+    let mut saw_optical = false;
+    let mut visited = HashSet::new();
+    while off >= hdr_len as u64 && off + 16 <= file_len && visited.len() < 32 && visited.insert(off)
+    {
+        if file.seek(SeekFrom::Start(off)).is_err() {
+            break;
+        }
+        let mut meta = [0u8; 16];
+        if file.read_exact(&mut meta).is_err() {
+            break;
+        }
+        let tag: [u8; 4] = meta[0..4].try_into().unwrap();
+        if is_non_optical_chd_tag(&tag) {
+            return true;
+        }
+        if is_optical_chd_tag(&tag) {
+            saw_optical = true;
+        }
+        let next = u64::from_be_bytes(meta[8..16].try_into().unwrap());
+        if next == 0 {
+            break;
+        }
+        off = next;
+    }
+    !saw_optical && version == 5 && matches!(unit_bytes, Some(u) if u > 0 && u <= 1024)
+}
+
+fn dir_has_arcade_archive_for_stem(dir: &Path, stem: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(f_stem) = p.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !f_stem.eq_ignore_ascii_case(stem) {
+            continue;
+        }
+        let Some(ext) = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if ext == "7z"
+            || (ext == "zip" && !matches!(sniff_zip_platform(&p), Some("ps1" | "psv" | "wiiu")))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 识别 MAME / FBNeo 街机附属 CHD（如 `arcade/primrag2/primrag2.chd` 或 `arcade/sfiii3/cap-33s-2.chd`，
+/// 旁含同名主 ROM 压缩包 `<dir>/<set>.7z` 或 `<dir>/<set>.zip`），避免被误收进 PS1。
+pub(super) fn is_arcade_companion_chd(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if let (Some(set_dir), Some(grandparent)) = (
+        parent.file_name().and_then(|n| n.to_str()),
+        parent.parent(),
+    ) {
+        if dir_has_arcade_archive_for_stem(grandparent, set_dir) {
+            return true;
+        }
+    }
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        if dir_has_arcade_archive_for_stem(parent, stem) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn is_non_console_chd(path: &Path) -> bool {
+    sniff_chd_is_non_optical(path) || is_arcade_companion_chd(path)
+}
+
 /// 检测 PS1/PS2 光盘镜像：ISO9660 PVD（offset 0x8000）的
 /// system_identifier 以 "PLAYSTATION" 开头（PSP 镜像为 "PSP GAME"）。
 /// 读不出或特征不匹配返回 false。
