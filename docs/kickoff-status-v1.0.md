@@ -1,5 +1,26 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 优化演进第二批：进程生命周期/IPC/启动与 Metal GPU 性能加固（2026-12-25）
+
+### 完成清单
+- **Libretro 生命周期与隔离进程 IPC 加固（[`callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`core_process_win.rs`](../crates/retrobox-emulator/src/core_process_win.rs)）**：
+  - `PINNED_CSTRINGS` 改用 `HashSet<Box<CStr>>` 实现 $O(1)$ 去重驻留；`clear_session_env_state` 统一清理 `PIXEL_FORMAT`、`ROTATION`、`KEYBOARD_CALLBACK`、`FRAME_TIME_CALLBACK`、`DISK_CONTROL`、`HW_RENDER`、`RUMBLE_STATE` 与完整 `CallbackState`，并在 `unload_rom()` 与 `load_game()` / `start_hw_render()` 失败路径兜底清理（新增 `pinned_cstrings_deduplicate_and_survive_hashset_rehash` 与 `clear_session_env_state_resets_callbacks_and_video_globals`）；
+  - `Runtime::restart` / `load_state` / `serialize_state` 接入 RAII `SimUnpauseGuard`，`unload_game` 在后台核心线程超时分离或bounded加锁失败时同步摘除失活核心句柄；
+  - `core_process` 按平台区分 `quit_grace_window_for_platform`（Wii U/PSV 等重核 `2500ms` 落盘窗口，默认 `120ms`）并增加基于 `save_dir` 的 `ACTIVE_SAVE_REAPERS` 回收屏障；新增 `"RBIP"` v1 IPC 握手校验；统一 `CtrlMsg::StepFrame` 与 `actor_loop` 复用 `apply_frame_reply_telemetry`（修复预热帧丢失 `av_update` 动态帧率/采样率与遥测）；按平台分档 SHM 槽位（2D `4 MiB` vs 3D `36 MiB`，同步穿透 Windows `ENV_SHM_SLOT_BYTES`）；音频缓冲区/读超时设置与每 15 帧采样 `process_cpu_us()` 复用减少热路径分配与系统调用（新增 5 项单测验证）。
+- **纯 Rust RFC 8878 Zstd 与启动/启动后 IO 提速（[`zstd_pure.rs`](../crates/retrobox-library/src/zstd_pure.rs) / [`cover_extract.rs`](../crates/retrobox-library/src/cover_extract.rs) / [`metadata.rs`](../crates/retrobox-library/src/metadata.rs) / [`bios.rs`](../crates/retrobox-platform/src/bios.rs) / [`main.rs`](../crates/retrobox-app/src/main.rs) / [`app_context.rs`](../crates/retrobox-app/src/app_context.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：
+  - 新增纯 Rust `zstd_pure` 解压器（Raw/RLE/Compressed 块、Huffman 权重/4 流、FSE NCount 与重放偏移，通过官方 `zstd -19` 真实帧对比回归），替换 `.wua` 提取对 `zstd` 外部子进程的依赖，保持 `Cargo.lock` 零新增外部依赖；
+  - `BiosReport::inspect` 对超过 `2 MiB` 的大型固件（如 PSV `.pup`）跳过整包读取与 SHA-256（小文件改用流式 `BufReader` 哈希，`apply_bios_report` 按 `file.directory` 区分目录与未哈希文件）；
+  - `LaunchSource::Library` 在文件 `(size, modified_at)` 未变且 `size > 64 KiB` 时复用已入库 SHA-256；`main.rs` 将 `vulkan_frontend::startup_probe()` 移入后台预热，`AppContext::assemble` 不再无视 `cover_mode` 预先入队，改由 `bindings::run` 后台线程探测 `inspect_cores()` 并在非 `"off"` 时入队封面；主循环缓存 `AUTO_CYCLE_ENABLED` 并将元数据批次 `library.save()` 合并为每 16 批或队列排空/退出时落盘。
+- **Metal GPU 64×64 帧探测与宿主探测 TTL 缓存（[`apple_bridge.m`](../crates/retrobox-video/src/enhance/macos/apple_bridge.m) / [`macos/mod.rs`](../crates/retrobox-video/src/enhance/macos/mod.rs) / [`pipeline.rs`](../crates/retrobox-video/src/enhance/pipeline.rs) / [`cadence.rs`](../crates/retrobox-video/src/enhance/cadence.rs) / [`scene_cut.rs`](../crates/retrobox-video/src/enhance/scene_cut.rs) / [`traits.rs`](../crates/retrobox-video/src/enhance/traits.rs) / [`desktop_host.rs`](../crates/retrobox-video/src/enhance/desktop_host.rs)）**：
+  - `apple_bridge.m` 新增 `probe_frame_64x64` compute kernel 与共享小缓冲 `rb_macos_iosurface_probe_64x64`，打通 Step 3 零拷贝 `IOSurface` `GpuTexture` 至 `CadenceTracker` / `SceneCutDetector`（同步修复开关插帧首帧因静态去重跳过首次入帧导致的 `fi_keyframes_pushed == 0` 卡住问题，新增单测 `iosurface_gpu_texture_probe_feeds_cadence_and_scene_cut_in_pipeline`）；
+  - 为 `rb_macos_display_max_fps()` 与 `DesktopEnhancementHost`（Windows/Linux 刷新率与功耗/热状态探测）增加 2 秒单调时钟 TTL 缓存，避免每帧系统查询开销。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `cargo xwin check --locked --workspace --all-targets --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**272 passed, 0 failed, 43 ignored**（`retrobox-app` 60 passed / 38 ignored、`retrobox-domain` 22 passed、`retrobox-emulator` 77 passed / 1 ignored、`retrobox-library` 37 passed、`retrobox-platform` 8 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-video` 48 passed / 3 ignored）。
+- `RUSTFLAGS="-D warnings" cargo test --locked -p retrobox-emulator cemu_core_exposes_metal_gpu_api_and_passes_abi -- --ignored`：**1 passed, 0 failed**。
+- `RUSTFLAGS="-D warnings" cargo test --locked -p retrobox-app all_bundled_cores_pass_abi_and_loader_probe -- --ignored`：**1 passed, 0 failed**。
+
 ## v0.3 优化演进第一批：高优 UI 修复、并发安全、打包纠偏与包体瘦身（2026-12-25）
 
 ### 完成清单

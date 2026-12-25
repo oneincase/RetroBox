@@ -8,13 +8,13 @@ use crate::sim_thread::{compute_paced_frame_duration, SimFrame};
 use retrobox_domain::platform as platforms;
 use retrobox_video::graphics::Options as DisplayOptions;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Child,
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Condvar, Mutex, OnceLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -101,16 +101,43 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Linux 受限 `/dev/shm`（例如容器默认 64 MiB）自动降级为双 16 MiB（1440p）或管道内联。
 const SHM_SLOTS: usize = 2;
 const SHM_SLOT_BYTES: usize = 36 * 1024 * 1024;
+const SHM_2D_SLOT_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(any(unix, test))]
 const SHM_COMPACT_SLOT_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(any(unix, test))]
 const SHM_HEADROOM_BYTES: u64 = 4 * 1024 * 1024;
 
+const IPC_PROTOCOL_MAGIC: [u8; 4] = *b"RBIP";
+const IPC_PROTOCOL_VERSION: u16 = 1;
+const DEFAULT_QUIT_GRACE_WINDOW: Duration = Duration::from_millis(120);
+const SAVE_FLUSH_QUIT_GRACE_WINDOW: Duration = Duration::from_millis(2500);
+
+pub(crate) fn shm_slot_bytes_for_platform(platform: &str) -> usize {
+    match platform {
+        "3ds" | "ps1" | "psp" | "n64" | "nds" | "dreamcast" | "psv" | "wiiu" => SHM_SLOT_BYTES,
+        _ => SHM_2D_SLOT_BYTES,
+    }
+}
+
+pub(crate) fn quit_grace_window_for_platform(platform: &str) -> Duration {
+    match platform {
+        "wiiu" | "psv" | "gc" | "wii" | "ps2" | "3ds" | "psp" | "n64" | "dreamcast" => {
+            SAVE_FLUSH_QUIT_GRACE_WINDOW
+        }
+        _ => DEFAULT_QUIT_GRACE_WINDOW,
+    }
+}
+
 #[cfg(any(unix, test))]
-fn select_shm_slot_bytes(available_bytes: Option<u64>) -> Option<usize> {
+fn select_shm_slot_bytes_for_platform(available_bytes: Option<u64>, platform: &str) -> Option<usize> {
+    let target = shm_slot_bytes_for_platform(platform);
     let Some(avail) = available_bytes else {
-        return Some(SHM_SLOT_BYTES);
+        return Some(target);
     };
+    if target == SHM_2D_SLOT_BYTES {
+        return (avail >= (SHM_SLOTS * SHM_2D_SLOT_BYTES) as u64 + SHM_HEADROOM_BYTES)
+            .then_some(SHM_2D_SLOT_BYTES);
+    }
     if avail >= (SHM_SLOTS * SHM_SLOT_BYTES) as u64 + SHM_HEADROOM_BYTES {
         Some(SHM_SLOT_BYTES)
     } else if avail >= (SHM_SLOTS * SHM_COMPACT_SLOT_BYTES) as u64 + SHM_HEADROOM_BYTES {
@@ -118,6 +145,12 @@ fn select_shm_slot_bytes(available_bytes: Option<u64>) -> Option<usize> {
     } else {
         None
     }
+}
+
+#[cfg(any(unix, test))]
+#[allow(dead_code)]
+fn select_shm_slot_bytes(available_bytes: Option<u64>) -> Option<usize> {
+    select_shm_slot_bytes_for_platform(available_bytes, "wiiu")
 }
 
 #[cfg(target_os = "linux")]
@@ -367,8 +400,13 @@ unsafe impl Sync for ShmMapping {}
 
 #[cfg(unix)]
 impl ShmMapping {
+    #[allow(dead_code)]
     fn create() -> Option<Self> {
-        let slot_bytes = select_shm_slot_bytes(probe_shm_available_bytes())?;
+        Self::create_for_platform("wiiu")
+    }
+
+    fn create_for_platform(platform: &str) -> Option<Self> {
+        let slot_bytes = select_shm_slot_bytes_for_platform(probe_shm_available_bytes(), platform)?;
         let total_bytes = SHM_SLOTS * slot_bytes;
         let seq = SHM_SEQ.fetch_add(1, Ordering::Relaxed);
         // macOS PSHMNAMLEN 上限 31 字节：保持名称简短避免 ENAMETOOLONG。
@@ -402,7 +440,7 @@ impl ShmMapping {
             if libc::fstat(fd.as_raw_fd(), &mut st) != 0 {
                 return None;
             }
-            let min_total = SHM_SLOTS * SHM_COMPACT_SLOT_BYTES;
+            let min_total = SHM_SLOTS * SHM_2D_SLOT_BYTES;
             if st.st_size <= 0 || (st.st_size as usize) < min_total {
                 return None;
             }
@@ -568,6 +606,8 @@ pub struct Remote {
     actor: Mutex<Option<JoinHandle<()>>>,
     child: Mutex<Option<SpawnedChild>>,
     reaper: Mutex<Option<JoinHandle<()>>>,
+    quit_grace: Duration,
+    save_dir: Option<PathBuf>,
     #[cfg(any(unix, windows))]
     _shm: Option<Arc<ShmMapping>>,
 }
@@ -886,16 +926,109 @@ fn kill_process_tree(pid: u32) {
     }
 }
 
+static ACTIVE_SAVE_REAPERS: OnceLock<Mutex<HashMap<PathBuf, Arc<(Mutex<usize>, Condvar)>>>> =
+    OnceLock::new();
+
+fn normalize_save_dir_key(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+struct SaveReaperTicket {
+    key: PathBuf,
+    gate: Arc<(Mutex<usize>, Condvar)>,
+}
+
+impl Drop for SaveReaperTicket {
+    fn drop(&mut self) {
+        let map = ACTIVE_SAVE_REAPERS.get_or_init(|| Mutex::new(HashMap::new()));
+        let (lock, cvar) = &*self.gate;
+        let mut count = lock.lock().unwrap();
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            if let Ok(mut guard) = map.lock() {
+                if guard
+                    .get(&self.key)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, &self.gate))
+                {
+                    guard.remove(&self.key);
+                }
+            }
+        }
+        cvar.notify_all();
+    }
+}
+
+#[cfg_attr(not(any(unix, windows, test)), allow(dead_code))]
+fn acquire_save_reaper_ticket(dir: &Path) -> SaveReaperTicket {
+    let key = normalize_save_dir_key(dir);
+    let map = ACTIVE_SAVE_REAPERS.get_or_init(|| Mutex::new(HashMap::new()));
+    let gate = {
+        let mut guard = map.lock().unwrap();
+        guard
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new((Mutex::new(0), Condvar::new())))
+            .clone()
+    };
+    let (lock, _) = &*gate;
+    *lock.lock().unwrap() += 1;
+    SaveReaperTicket { key, gate }
+}
+
+pub(crate) fn wait_for_active_save_reapers(dir: &Path, timeout: Duration) -> bool {
+    let key = normalize_save_dir_key(dir);
+    let Some(map) = ACTIVE_SAVE_REAPERS.get() else {
+        return true;
+    };
+    let gate = {
+        let guard = map.lock().unwrap();
+        guard.get(&key).cloned()
+    };
+    let Some(gate) = gate else {
+        return true;
+    };
+    let (lock, cvar) = &*gate;
+    let mut count = lock.lock().unwrap();
+    let deadline = Instant::now() + timeout;
+    while *count > 0 {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        let (next, res) = cvar.wait_timeout(count, rem).unwrap();
+        count = next;
+        if res.timed_out() && *count > 0 {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(any(unix, windows))]
 fn reap_child_and_tree(child: Option<SpawnedChild>, actor: Option<JoinHandle<()>>) {
-    reap_child_and_tree_with_shutdown(child, actor, None);
+    reap_child_and_tree_with_policy(child, actor, None, DEFAULT_QUIT_GRACE_WINDOW, None);
 }
 
 #[cfg(any(unix, windows))]
 fn reap_child_and_tree_with_shutdown(
+    child: Option<SpawnedChild>,
+    actor: Option<JoinHandle<()>>,
+    shutdown_handle: Option<ShutdownHandle>,
+) {
+    reap_child_and_tree_with_policy(
+        child,
+        actor,
+        shutdown_handle,
+        DEFAULT_QUIT_GRACE_WINDOW,
+        None,
+    );
+}
+
+#[cfg(any(unix, windows))]
+fn reap_child_and_tree_with_policy(
     mut child: Option<SpawnedChild>,
     actor: Option<JoinHandle<()>>,
     shutdown_handle: Option<ShutdownHandle>,
+    quit_grace: Duration,
+    _save_ticket: Option<SaveReaperTicket>,
 ) {
     if let Some(fd) = shutdown_handle {
         // 先给 actor 线程短暂窗口把 `[QUIT]` 写入 worker，再于超时后强制断开阻塞读。
@@ -912,7 +1045,7 @@ fn reap_child_and_tree_with_shutdown(
     if let Some(mut spawned) = child.take() {
         let c = &mut spawned.child;
         let pid = c.id();
-        let until = Instant::now() + Duration::from_millis(350);
+        let until = Instant::now() + quit_grace;
         let mut exited = false;
         while Instant::now() < until {
             match c.try_wait() {
@@ -966,9 +1099,28 @@ fn spawn_reaper_with_shutdown(
     actor: Option<JoinHandle<()>>,
     shutdown_handle: Option<ShutdownHandle>,
 ) -> Option<JoinHandle<()>> {
+    spawn_reaper_with_policy(
+        child,
+        actor,
+        shutdown_handle,
+        DEFAULT_QUIT_GRACE_WINDOW,
+        None,
+    )
+}
+
+#[cfg(any(unix, windows))]
+fn spawn_reaper_with_policy(
+    child: Option<SpawnedChild>,
+    actor: Option<JoinHandle<()>>,
+    shutdown_handle: Option<ShutdownHandle>,
+    quit_grace: Duration,
+    save_ticket: Option<SaveReaperTicket>,
+) -> Option<JoinHandle<()>> {
     thread::Builder::new()
         .name("retrobox-worker-reaper".to_owned())
-        .spawn(move || reap_child_and_tree_with_shutdown(child, actor, shutdown_handle))
+        .spawn(move || {
+            reap_child_and_tree_with_policy(child, actor, shutdown_handle, quit_grace, save_ticket)
+        })
         .ok()
 }
 
@@ -1020,7 +1172,104 @@ struct FrameReply {
     av_update: Option<(Option<f64>, Option<f64>)>,
 }
 
+#[cfg(any(unix, windows, test))]
+fn write_ipc_greeting(out: &mut impl Write) -> io::Result<()> {
+    let mut buf = [0u8; 6];
+    buf[..4].copy_from_slice(&IPC_PROTOCOL_MAGIC);
+    buf[4..6].copy_from_slice(&IPC_PROTOCOL_VERSION.to_le_bytes());
+    out.write_all(&buf)
+}
+
+#[cfg(any(unix, windows, test))]
+fn read_ipc_greeting(input: &mut impl Read) -> io::Result<()> {
+    let mut buf = [0u8; 6];
+    input.read_exact(&mut buf).map_err(map_handshake_io_error)?;
+    if buf[..4] != IPC_PROTOCOL_MAGIC {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid IPC protocol magic",
+        ));
+    }
+    let ver = u16::from_le_bytes([buf[4], buf[5]]);
+    if ver != IPC_PROTOCOL_VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "incompatible IPC protocol version {ver} (expected {IPC_PROTOCOL_VERSION})"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(unix, windows, test))]
+fn receive_into(input: &mut impl Read, max: usize, out: &mut Vec<u8>) -> io::Result<()> {
+    let len = number(input)? as usize;
+    if len > max {
+        return Err(invalid());
+    }
+    out.resize(len, 0);
+    input.read_exact(out)
+}
+
 #[cfg(any(unix, windows))]
+#[derive(Default)]
+struct FrameScratch {
+    last_timeout: Option<Duration>,
+    audio_raw: Vec<u8>,
+}
+
+#[cfg(any(unix, windows))]
+fn ensure_read_timeout(s: &mut Stream, last: &mut Option<Duration>, timeout: Duration) {
+    if *last != Some(timeout) {
+        if s.set_read_timeout(Some(timeout)).is_ok() {
+            *last = Some(timeout);
+        }
+    }
+}
+
+#[cfg(any(unix, windows, test))]
+fn apply_frame_reply_telemetry(
+    state: &Arc<RemoteState>,
+    reply: &FrameReply,
+    fps: &mut f64,
+    rate: &mut f64,
+) -> Option<Duration> {
+    state
+        .core_lost
+        .store(reply.core_lost || reply.shutdown_requested, Ordering::Relaxed);
+    state.hw_backend.store(reply.hw_backend, Ordering::Relaxed);
+    state
+        .worker_cpu_us
+        .store(reply.worker_cpu_us, Ordering::Relaxed);
+    state
+        .disc_status
+        .store(pack_disc(reply.disc), Ordering::Relaxed);
+    state
+        .rumble
+        .store(pack_rumble(reply.rumble), Ordering::Relaxed);
+    if (reply.core_lost || reply.shutdown_requested) && state.running.load(Ordering::Acquire) {
+        if let Some(msg) = reply.core_message.as_ref() {
+            *state.worker_lost.lock().unwrap() = Some(msg.clone());
+        } else if reply.shutdown_requested {
+            *state.worker_lost.lock().unwrap() = Some("核心请求关闭会话".to_owned());
+        }
+    }
+    let mut next_frame_time = None;
+    if let Some((next_fps, next_rate)) = reply.av_update {
+        if let Some(f) = next_fps.filter(|f| (*f - *fps).abs() > 0.01) {
+            *fps = f;
+            next_frame_time = Some(Duration::from_secs_f64(1.0 / f));
+        }
+        if let Some(r) = next_rate {
+            *rate = r;
+        }
+    }
+    next_frame_time
+}
+
+#[cfg(any(unix, windows))]
+#[allow(dead_code)]
 fn send_frame_rpc(
     s: &mut Stream,
     shm: Option<&ShmMapping>,
@@ -1028,7 +1277,20 @@ fn send_frame_rpc(
     point: Option<PointerInput>,
     read_timeout: Duration,
 ) -> io::Result<FrameReply> {
-    let _ = s.set_read_timeout(Some(read_timeout));
+    let mut scratch = FrameScratch::default();
+    send_frame_rpc_with_scratch(s, shm, ports, point, read_timeout, &mut scratch)
+}
+
+#[cfg(any(unix, windows))]
+fn send_frame_rpc_with_scratch(
+    s: &mut Stream,
+    shm: Option<&ShmMapping>,
+    ports: &[ControllerInput; MAX_CONTROLLER_PORTS],
+    point: Option<PointerInput>,
+    read_timeout: Duration,
+    scratch: &mut FrameScratch,
+) -> io::Result<FrameReply> {
+    ensure_read_timeout(s, &mut scratch.last_timeout, read_timeout);
     // b[2]: 0 = 无指针，1 = 指针存在且按下，2 = 仅移动悬停（未按下）。
     let pointer_flag = match point {
         Some(p) if p.pressed => 1u8,
@@ -1097,11 +1359,12 @@ fn send_frame_rpc(
         }
         _ => return Err(invalid()),
     };
-    let bytes = receive(s, 1024 * 1024)?;
-    if bytes.len() % 2 != 0 {
+    receive_into(s, 1024 * 1024, &mut scratch.audio_raw)?;
+    if scratch.audio_raw.len() % 2 != 0 {
         return Err(invalid());
     }
-    let audio = bytes
+    let audio = scratch
+        .audio_raw
         .chunks_exact(2)
         .map(|v| i16::from_le_bytes([v[0], v[1]]))
         .collect();
@@ -1145,8 +1408,13 @@ fn handle_control(
     shm: Option<&ShmMapping>,
     state: &Arc<RemoteState>,
     msg: CtrlMsg,
+    scratch: &mut FrameScratch,
+    fps: &mut f64,
+    rate: &mut f64,
 ) -> bool {
-    let _ = s.set_read_timeout(Some(TRANSFER_TIMEOUT));
+    if !matches!(msg, CtrlMsg::Quit | CtrlMsg::StepFrame { .. }) {
+        ensure_read_timeout(s, &mut scratch.last_timeout, TRANSFER_TIMEOUT);
+    }
     match msg {
         CtrlMsg::Quit => {
             state.rumble.store(0, Ordering::Relaxed);
@@ -1159,17 +1427,16 @@ fn handle_control(
             point,
             reply,
         } => {
-            let res = send_frame_rpc(s, shm, &ports, point, WARMUP_FRAME_TIMEOUT).map(|f| {
-                state
-                    .core_lost
-                    .store(f.core_lost || f.shutdown_requested, Ordering::Relaxed);
-                state.hw_backend.store(f.hw_backend, Ordering::Relaxed);
-                state.worker_cpu_us.store(f.worker_cpu_us, Ordering::Relaxed);
-                state.disc_status.store(pack_disc(f.disc), Ordering::Relaxed);
-                state.rumble.store(pack_rumble(f.rumble), Ordering::Relaxed);
-                if (f.core_lost || f.shutdown_requested) && f.core_message.is_some() {
-                    *state.worker_lost.lock().unwrap() = f.core_message;
-                }
+            let res = send_frame_rpc_with_scratch(
+                s,
+                shm,
+                &ports,
+                point,
+                WARMUP_FRAME_TIMEOUT,
+                scratch,
+            )
+            .map(|f| {
+                let _ = apply_frame_reply_telemetry(state, &f, fps, rate);
                 Output {
                     image: f.image,
                     io_surface: f.io_surface,
@@ -1304,7 +1571,11 @@ fn handle_control(
 }
 
 #[cfg(any(unix, windows))]
-fn flush_key_events(s: &mut Stream, state: &Arc<RemoteState>) -> io::Result<()> {
+fn flush_key_events(
+    s: &mut Stream,
+    state: &Arc<RemoteState>,
+    last_timeout: &mut Option<Duration>,
+) -> io::Result<()> {
     let batch: Vec<(bool, String)> = {
         let mut q = state.key_events.lock().unwrap();
         if q.is_empty() {
@@ -1312,7 +1583,7 @@ fn flush_key_events(s: &mut Stream, state: &Arc<RemoteState>) -> io::Result<()> 
         }
         q.drain(..).collect()
     };
-    let _ = s.set_read_timeout(Some(CONTROL_TIMEOUT));
+    ensure_read_timeout(s, last_timeout, CONTROL_TIMEOUT);
     for (down, key) in batch {
         s.write_all(&[KEY_EVENT, down as u8])?;
         send(s, key.as_bytes())?;
@@ -1337,11 +1608,20 @@ fn actor_loop(
     let mut rate = state.rate;
     let mut frame_time = Duration::from_secs_f64(1.0 / fps);
     let mut next_deadline = Instant::now();
+    let mut scratch = FrameScratch::default();
 
     while state.running.load(Ordering::Acquire) {
         // 1) 优先处理全部排队控制请求（读/写档、换碟、核心选项、退出）
         while let Ok(msg) = ctrl_rx.try_recv() {
-            if !handle_control(&mut s, shm.as_deref(), &state, msg) {
+            if !handle_control(
+                &mut s,
+                shm.as_deref(),
+                &state,
+                msg,
+                &mut scratch,
+                &mut fps,
+                &mut rate,
+            ) {
                 return;
             }
             next_deadline = Instant::now();
@@ -1352,7 +1632,15 @@ fn actor_loop(
             next_deadline = Instant::now();
             match ctrl_rx.recv_timeout(Duration::from_millis(8)) {
                 Ok(msg) => {
-                    if !handle_control(&mut s, shm.as_deref(), &state, msg) {
+                    if !handle_control(
+                        &mut s,
+                        shm.as_deref(),
+                        &state,
+                        msg,
+                        &mut scratch,
+                        &mut fps,
+                        &mut rate,
+                    ) {
                         return;
                     }
                     next_deadline = Instant::now();
@@ -1363,7 +1651,7 @@ fn actor_loop(
             continue;
         }
 
-        if let Err(err) = flush_key_events(&mut s, &state) {
+        if let Err(err) = flush_key_events(&mut s, &state, &mut scratch.last_timeout) {
             if state.running.load(Ordering::Acquire) {
                 *state.worker_lost.lock().unwrap() = Some(err.to_string());
             }
@@ -1386,36 +1674,19 @@ fn actor_loop(
             STEADY_FRAME_TIMEOUT
         };
 
-        match send_frame_rpc(&mut s, shm.as_deref(), &ports, point, timeout) {
+        match send_frame_rpc_with_scratch(
+            &mut s,
+            shm.as_deref(),
+            &ports,
+            point,
+            timeout,
+            &mut scratch,
+        ) {
             Ok(reply) => {
-                state
-                    .core_lost
-                    .store(reply.core_lost || reply.shutdown_requested, Ordering::Relaxed);
-                state.hw_backend.store(reply.hw_backend, Ordering::Relaxed);
-                state
-                    .worker_cpu_us
-                    .store(reply.worker_cpu_us, Ordering::Relaxed);
-                state
-                    .disc_status
-                    .store(pack_disc(reply.disc), Ordering::Relaxed);
-                state
-                    .rumble
-                    .store(pack_rumble(reply.rumble), Ordering::Relaxed);
-                if (reply.core_lost || reply.shutdown_requested) && state.running.load(Ordering::Acquire) {
-                    if let Some(msg) = reply.core_message.as_ref() {
-                        *state.worker_lost.lock().unwrap() = Some(msg.clone());
-                    } else if reply.shutdown_requested {
-                        *state.worker_lost.lock().unwrap() = Some("核心请求关闭会话".to_owned());
-                    }
-                }
-                if let Some((next_fps, next_rate)) = reply.av_update {
-                    if let Some(f) = next_fps.filter(|f| (f - fps).abs() > 0.01) {
-                        fps = f;
-                        frame_time = Duration::from_secs_f64(1.0 / fps);
-                    }
-                    if let Some(r) = next_rate {
-                        rate = r;
-                    }
+                if let Some(next_ft) =
+                    apply_frame_reply_telemetry(&state, &reply, &mut fps, &mut rate)
+                {
+                    frame_time = next_ft;
                 }
                 if let Some((sid, w, h)) = reply.io_surface {
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1545,6 +1816,7 @@ fn map_handshake_io_error(err: io::Error) -> io::Error {
 
 #[cfg(any(unix, windows))]
 fn read_worker_handshake(socket: &mut Stream) -> io::Result<WorkerHandshake> {
+    read_ipc_greeting(socket)?;
     let raw = receive(socket, 4096).map_err(map_handshake_io_error)?;
     let identity = decode_handshake_identity(raw)?;
     let rate = number(socket)? as f64;
@@ -1588,6 +1860,8 @@ fn build_remote_from_stream(
     shm: Option<Arc<ShmMapping>>,
     spawned: SpawnedChild,
     hs: WorkerHandshake,
+    quit_grace: Duration,
+    save_dir: Option<PathBuf>,
 ) -> io::Result<Remote> {
     let state = Arc::new(RemoteState {
         rate: hs.rate,
@@ -1641,6 +1915,8 @@ fn build_remote_from_stream(
         actor: Mutex::new(Some(actor)),
         child: Mutex::new(Some(spawned)),
         reaper: Mutex::new(None),
+        quit_grace,
+        save_dir,
         _shm: shm,
     })
 }
@@ -1682,10 +1958,13 @@ impl Remote {
             ));
         }
         let profile = platforms::profile_for(platform).ok_or_else(invalid)?;
+        if let Some(dir) = save_dir {
+            let _ = wait_for_active_save_reapers(dir, Duration::from_secs(4));
+        }
         let (mut socket, client) = Stream::pair()?;
         socket.set_read_timeout(Some(STARTUP_TIMEOUT))?;
         socket.set_write_timeout(Some(Duration::from_secs(10)))?;
-        let shm = ShmMapping::create().map(Arc::new);
+        let shm = ShmMapping::create_for_platform(platform).map(Arc::new);
 
         let sock_fd = client.as_raw_fd();
         let shm_fd = shm.as_ref().map(|m| m.raw_fd());
@@ -1786,7 +2065,15 @@ impl Remote {
         };
         let _ = socket.set_read_timeout(Some(STEADY_FRAME_TIMEOUT));
         let shutdown_handle = socket.try_clone().ok();
-        build_remote_from_stream(socket, shutdown_handle, shm, spawned, hs)
+        build_remote_from_stream(
+            socket,
+            shutdown_handle,
+            shm,
+            spawned,
+            hs,
+            quit_grace_window_for_platform(platform),
+            save_dir.map(Path::to_path_buf),
+        )
     }
 
     #[cfg(windows)]
@@ -1800,9 +2087,13 @@ impl Remote {
     ) -> io::Result<Self> {
         use std::process::{Command, Stdio};
         let _profile = platforms::profile_for(platform).ok_or_else(invalid)?;
+        if let Some(dir) = save_dir {
+            let _ = wait_for_active_save_reapers(dir, Duration::from_secs(4));
+        }
         let accept = win_backend::PendingPipeAccept::bind()?;
         let job = win_backend::WinJob::create().ok();
-        let (shm, shm_name) = match win_backend::ShmMapping::create_named(SHM_SLOT_BYTES) {
+        let slot_bytes = shm_slot_bytes_for_platform(platform);
+        let (shm, shm_name) = match win_backend::ShmMapping::create_named(slot_bytes) {
             Some((mapping, name)) => (Some(Arc::new(mapping)), Some(name)),
             None => (None, None),
         };
@@ -1818,8 +2109,10 @@ impl Remote {
         cmd.env(win_backend::ENV_PARENT_PID, std::process::id().to_string());
         if let Some(name) = shm_name.as_deref() {
             cmd.env(win_backend::ENV_SHM_NAME, name);
+            cmd.env(win_backend::ENV_SHM_SLOT_BYTES, slot_bytes.to_string());
         } else {
             cmd.env_remove(win_backend::ENV_SHM_NAME);
+            cmd.env_remove(win_backend::ENV_SHM_SLOT_BYTES);
         }
         cmd.env(ENV_DISPLAY_OPTS, encode_display_opts(display));
         if let Some(dir) = save_dir {
@@ -1863,7 +2156,15 @@ impl Remote {
         };
         let _ = socket.set_read_timeout(Some(STEADY_FRAME_TIMEOUT));
         let shutdown_handle = Some(socket.shutdown_handle());
-        build_remote_from_stream(socket, shutdown_handle, shm, spawned, hs)
+        build_remote_from_stream(
+            socket,
+            shutdown_handle,
+            shm,
+            spawned,
+            hs,
+            quit_grace_window_for_platform(platform),
+            save_dir.map(Path::to_path_buf),
+        )
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -2003,7 +2304,14 @@ impl Remote {
         let (child, actor, shutdown_fd) = self.begin_shutdown();
         #[cfg(any(unix, windows))]
         if child.is_some() || actor.is_some() || shutdown_fd.is_some() {
-            if let Some(handle) = spawn_reaper_with_shutdown(child, actor, shutdown_fd) {
+            let save_ticket = self.save_dir.as_deref().map(acquire_save_reaper_ticket);
+            if let Some(handle) = spawn_reaper_with_policy(
+                child,
+                actor,
+                shutdown_fd,
+                self.quit_grace,
+                save_ticket,
+            ) {
                 if let Ok(mut slot) = self.reaper.lock() {
                     *slot = Some(handle);
                 }
@@ -2018,7 +2326,14 @@ impl Remote {
         let (child, actor, shutdown_fd) = self.begin_shutdown();
         #[cfg(any(unix, windows))]
         if child.is_some() || actor.is_some() || shutdown_fd.is_some() {
-            reap_child_and_tree_with_shutdown(child, actor, shutdown_fd);
+            let save_ticket = self.save_dir.as_deref().map(acquire_save_reaper_ticket);
+            reap_child_and_tree_with_policy(
+                child,
+                actor,
+                shutdown_fd,
+                self.quit_grace,
+                save_ticket,
+            );
         }
         #[cfg(not(any(unix, windows)))]
         let _ = (child, actor, shutdown_fd);
@@ -2176,9 +2491,14 @@ pub fn worker() -> io::Result<()> {
     win_backend::spawn_parent_watchdog();
     let pipe_name = std::env::var(win_backend::ENV_IPC_PIPE).map_err(|_| invalid())?;
     let s = Stream::connect(&pipe_name)?;
+    let slot_bytes = std::env::var(win_backend::ENV_SHM_SLOT_BYTES)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n >= SHM_2D_SLOT_BYTES && *n <= SHM_SLOT_BYTES)
+        .unwrap_or(SHM_SLOT_BYTES);
     let shm = std::env::var(win_backend::ENV_SHM_NAME)
         .ok()
-        .and_then(|name| ShmMapping::open_named(&name, SHM_SLOT_BYTES));
+        .and_then(|name| ShmMapping::open_named(&name, slot_bytes));
     run_worker_session(s, shm)
 }
 
@@ -2197,6 +2517,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
     #[cfg(unix)]
     let _descendant_guard = WorkerDescendantGuard;
     let mut shm_slot = 0usize;
+    write_ipc_greeting(&mut s)?;
 
     let mut args = std::env::args_os().skip(2);
     let rom = args.next().ok_or_else(invalid)?;
@@ -2297,6 +2618,9 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
 
     let mut last_fps_milli = fps_milli;
     let mut last_rate_u32 = rate as u32;
+    let mut telemetry_tick = 0u64;
+    let mut cached_cpu_us = process_cpu_us();
+    let mut audio_scratch: Vec<u8> = Vec::with_capacity(4096);
     loop {
         let mut op = [0];
         if s.read(&mut op)? == 0 {
@@ -2470,36 +2794,43 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     | (u8::from(core_msg.is_some()) * FRAME_STATUS_MESSAGE)
                     | (u8::from(av_changed) * FRAME_STATUS_AV_UPDATE);
                 let backend = current_hw_backend();
-                let cpu_us = process_cpu_us();
+                if telemetry_tick == 0 || telemetry_tick % 15 == 0 {
+                    cached_cpu_us = process_cpu_us();
+                }
+                telemetry_tick = telemetry_tick.wrapping_add(1);
+                let cpu_us = cached_cpu_us;
                 let (rumble_strong, rumble_weak) = crate::libretro::rumble_state();
 
-                let mut hdr = Vec::with_capacity(36);
-                hdr.push(used_slot);
-                hdr.push(status_flags);
-                hdr.push(backend);
-                hdr.push(disc_now.is_some() as u8);
-                hdr.extend_from_slice(&w.to_le_bytes());
-                hdr.extend_from_slice(&h.to_le_bytes());
-                hdr.extend_from_slice(&aspect.to_bits().to_le_bytes());
-                hdr.extend_from_slice(&cpu_us.to_le_bytes());
-                hdr.extend_from_slice(&rumble_strong.to_le_bytes());
-                hdr.extend_from_slice(&rumble_weak.to_le_bytes());
-                if let Some((cur, total)) = disc_now {
-                    hdr.extend_from_slice(&cur.to_le_bytes());
-                    hdr.extend_from_slice(&total.to_le_bytes());
-                }
-                s.write_all(&hdr)?;
+                let mut hdr = [0u8; 36];
+                hdr[0] = used_slot;
+                hdr[1] = status_flags;
+                hdr[2] = backend;
+                hdr[3] = disc_now.is_some() as u8;
+                hdr[4..8].copy_from_slice(&w.to_le_bytes());
+                hdr[8..12].copy_from_slice(&h.to_le_bytes());
+                hdr[12..16].copy_from_slice(&aspect.to_bits().to_le_bytes());
+                hdr[16..24].copy_from_slice(&cpu_us.to_le_bytes());
+                hdr[24..26].copy_from_slice(&rumble_strong.to_le_bytes());
+                hdr[26..28].copy_from_slice(&rumble_weak.to_le_bytes());
+                let hdr_len = if let Some((cur, total)) = disc_now {
+                    hdr[28..32].copy_from_slice(&cur.to_le_bytes());
+                    hdr[32..36].copy_from_slice(&total.to_le_bytes());
+                    36
+                } else {
+                    28
+                };
+                s.write_all(&hdr[..hdr_len])?;
                 if io_surface_id != 0 {
                     s.write_all(&io_surface_id.to_le_bytes())?;
                 } else if !rgba.is_empty() && used_slot == u8::MAX {
                     s.write_all(&rgba)?;
                 }
-                let bytes: Vec<_> = audio
-                    .samples
-                    .into_iter()
-                    .flat_map(i16::to_le_bytes)
-                    .collect();
-                send(&mut s, &bytes)?;
+                audio_scratch.clear();
+                audio_scratch.reserve(audio.samples.len() * 2);
+                for sample in audio.samples {
+                    audio_scratch.extend_from_slice(&sample.to_le_bytes());
+                }
+                send(&mut s, &audio_scratch)?;
                 if let Some(msg_text) = core_msg {
                     send(&mut s, msg_text.as_bytes())?;
                 }
@@ -2738,6 +3069,8 @@ mod tests {
             actor: Mutex::new(Some(actor)),
             child: Mutex::new(None),
             reaper: Mutex::new(None),
+            quit_grace: DEFAULT_QUIT_GRACE_WINDOW,
+            save_dir: None,
             _shm: None,
         };
         let t0 = Instant::now();
@@ -2939,6 +3272,8 @@ mod tests {
             actor: Mutex::new(None),
             child: Mutex::new(None),
             reaper: Mutex::new(None),
+            quit_grace: DEFAULT_QUIT_GRACE_WINDOW,
+            save_dir: None,
             #[cfg(any(unix, windows))]
             _shm: None,
         };
@@ -3056,6 +3391,8 @@ mod tests {
                     job: Some(job),
                 })),
                 reaper: Mutex::new(None),
+                quit_grace: DEFAULT_QUIT_GRACE_WINDOW,
+                save_dir: None,
                 _shm: None,
             };
             let t0 = Instant::now();
@@ -3153,5 +3490,164 @@ mod tests {
         server.join().unwrap();
 
         assert_eq!(reply.av_update, Some((Some(59.94), Some(44_100.0))));
+    }
+
+    #[test]
+    fn shm_slot_bytes_splits_2d_and_3d_profiles_and_degrades_gracefully() {
+        assert_eq!(shm_slot_bytes_for_platform("nes"), SHM_2D_SLOT_BYTES);
+        assert_eq!(shm_slot_bytes_for_platform("snes"), SHM_2D_SLOT_BYTES);
+        assert_eq!(shm_slot_bytes_for_platform("gba"), SHM_2D_SLOT_BYTES);
+        assert_eq!(shm_slot_bytes_for_platform("wiiu"), SHM_SLOT_BYTES);
+        assert_eq!(shm_slot_bytes_for_platform("psv"), SHM_SLOT_BYTES);
+        assert_eq!(shm_slot_bytes_for_platform("3ds"), SHM_SLOT_BYTES);
+        assert_eq!(shm_slot_bytes_for_platform("nds"), SHM_SLOT_BYTES);
+
+        assert_eq!(
+            select_shm_slot_bytes_for_platform(Some(16 * 1024 * 1024), "nes"),
+            Some(SHM_2D_SLOT_BYTES)
+        );
+        assert_eq!(
+            select_shm_slot_bytes_for_platform(Some(16 * 1024 * 1024), "wiiu"),
+            None
+        );
+        assert_eq!(
+            select_shm_slot_bytes_for_platform(Some(64 * 1024 * 1024), "wiiu"),
+            Some(SHM_COMPACT_SLOT_BYTES)
+        );
+    }
+
+    #[test]
+    fn ipc_greeting_accepts_v1_and_rejects_bad_magic_or_version() {
+        let mut ok_wire = Vec::new();
+        write_ipc_greeting(&mut ok_wire).unwrap();
+        assert_eq!(&ok_wire[..4], b"RBIP");
+        assert!(read_ipc_greeting(&mut io::Cursor::new(ok_wire)).is_ok());
+
+        let bad_magic = b"XXXX\x01\x00".to_vec();
+        let err_magic = read_ipc_greeting(&mut io::Cursor::new(bad_magic)).unwrap_err();
+        assert_eq!(err_magic.kind(), io::ErrorKind::InvalidData);
+        assert!(err_magic.to_string().contains("magic"));
+
+        let bad_ver = [b'R', b'B', b'I', b'P', 2, 0];
+        let err_ver = read_ipc_greeting(&mut io::Cursor::new(bad_ver)).unwrap_err();
+        assert_eq!(err_ver.kind(), io::ErrorKind::InvalidData);
+        assert!(err_ver.to_string().contains("version"));
+    }
+
+    #[test]
+    fn quit_grace_window_extends_for_save_flushing_cores() {
+        assert_eq!(
+            quit_grace_window_for_platform("wiiu"),
+            Duration::from_millis(2500)
+        );
+        assert_eq!(
+            quit_grace_window_for_platform("psv"),
+            Duration::from_millis(2500)
+        );
+        assert_eq!(
+            quit_grace_window_for_platform("nes"),
+            Duration::from_millis(120)
+        );
+    }
+
+    #[test]
+    fn save_reaper_barrier_waits_until_ticket_dropped() {
+        let dir = std::env::temp_dir().join(format!(
+            "retrobox-save-barrier-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ticket = acquire_save_reaper_ticket(&dir);
+        assert!(!wait_for_active_save_reapers(&dir, Duration::from_millis(20)));
+        let drop_thread = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(45));
+            drop(ticket);
+        });
+        assert!(wait_for_active_save_reapers(&dir, Duration::from_secs(2)));
+        drop_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn step_frame_applies_av_update_and_telemetry_identically_to_actor_loop() {
+        let (mut parent_sock, mut child_sock) =
+            std::os::unix::net::UnixStream::pair().expect("unix stream pair");
+        let server = thread::spawn(move || {
+            let mut req = [0u8; 7 + PORTS_WIRE_LEN];
+            child_sock.read_exact(&mut req).expect("read request");
+            let mut hdr = Vec::with_capacity(28);
+            hdr.push(u8::MAX);
+            hdr.push(FRAME_STATUS_AV_UPDATE);
+            hdr.push(HW_BACKEND_METAL);
+            hdr.push(0);
+            hdr.extend_from_slice(&0u32.to_le_bytes());
+            hdr.extend_from_slice(&0u32.to_le_bytes());
+            hdr.extend_from_slice(&0.0f32.to_bits().to_le_bytes());
+            hdr.extend_from_slice(&42u64.to_le_bytes());
+            hdr.extend_from_slice(&100u16.to_le_bytes());
+            hdr.extend_from_slice(&200u16.to_le_bytes());
+            child_sock.write_all(&hdr).expect("write hdr");
+            send(&mut child_sock, &[]).expect("write empty audio");
+            child_sock
+                .write_all(&59_940u32.to_le_bytes())
+                .expect("write fps");
+            child_sock
+                .write_all(&44_100u32.to_le_bytes())
+                .expect("write rate");
+        });
+
+        let state = Arc::new(RemoteState {
+            rate: 48_000.0,
+            fps: 60.0,
+            running: AtomicBool::new(true),
+            pump_enabled: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
+            point: AtomicU64::new(0),
+            tap_point: AtomicU64::new(0),
+            speed: AtomicU32::new(1),
+            ticks: AtomicU64::new(0),
+            core_lost: AtomicBool::new(false),
+            worker_cpu_us: AtomicU64::new(0),
+            hw_backend: AtomicU8::new(0),
+            disc_status: AtomicU64::new(0),
+            rumble: AtomicU32::new(0),
+            pacing_offset_ns: AtomicI64::new(0),
+            worker_lost: Mutex::new(None),
+            cached_options: Mutex::new(Vec::new()),
+            frames: Mutex::new(VecDeque::new()),
+            key_events: Mutex::new(VecDeque::new()),
+            frame_seq: AtomicU64::new(0),
+        });
+        let mut scratch = FrameScratch::default();
+        let mut fps = 60.0;
+        let mut rate = 48_000.0;
+        let (tx, rx) = mpsc::sync_channel(1);
+        assert!(handle_control(
+            &mut parent_sock,
+            None,
+            &state,
+            CtrlMsg::StepFrame {
+                ports: [ControllerInput::default(); MAX_CONTROLLER_PORTS],
+                point: None,
+                reply: tx,
+            },
+            &mut scratch,
+            &mut fps,
+            &mut rate,
+        ));
+        rx.recv().unwrap().unwrap();
+        server.join().unwrap();
+
+        assert!((fps - 59.94).abs() < 0.01);
+        assert!((rate - 44_100.0).abs() < 0.1);
+        assert_eq!(state.worker_cpu_us.load(Ordering::Relaxed), 42);
+        assert_eq!(state.hw_backend.load(Ordering::Relaxed), HW_BACKEND_METAL);
+        let packed_rumble = state.rumble.load(Ordering::Relaxed);
+        assert_eq!(((packed_rumble >> 16) as u16, packed_rumble as u16), (100, 200));
     }
 }

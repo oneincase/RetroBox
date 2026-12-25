@@ -10,3 +10,4 @@
 pub mod catalog;
 pub mod cover_extract;
 pub mod metadata;
+pub mod zstd_pure;

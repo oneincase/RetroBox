@@ -1017,6 +1017,25 @@ pub mod core_process;
 
 type SharedCore = Arc<Mutex<LibretroCore>>;
 
+struct SimUnpauseGuard<'a>(Option<&'a crate::sim_thread::SimThread>);
+
+impl<'a> SimUnpauseGuard<'a> {
+    fn pause(sim: Option<&'a crate::sim_thread::SimThread>) -> Self {
+        if let Some(sim) = sim {
+            sim.set_paused(true);
+        }
+        Self(sim)
+    }
+}
+
+impl Drop for SimUnpauseGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(sim) = self.0 {
+            sim.set_paused(false);
+        }
+    }
+}
+
 pub struct Runtime {
     pub display_profiles: Arc<retrobox_video::graphics::Profiles>,
     psp_identity: Option<String>,
@@ -1368,16 +1387,24 @@ impl Runtime {
         let parked_unload = self
             .platform_profile()
             .is_some_and(|profile| profile.parked_unload);
-        if had_game && !parked_unload {
-            if exited_cleanly {
-                if let Some(core) = self.cores.get(&self.platform) {
-                    if let Ok(mut guard) = Self::lock_core_bounded(core, Duration::from_millis(120)) {
-                        unsafe { guard.unload_rom() };
-                        self.loaded_games.remove(&self.platform);
-                    }
+        if !exited_cleanly {
+            self.loaded_games.remove(&self.platform);
+            self.cores.remove(&self.platform);
+        } else if had_game && !parked_unload {
+            let timed_out = if let Some(core) = self.cores.get(&self.platform) {
+                if let Ok(mut guard) = Self::lock_core_bounded(core, Duration::from_millis(120)) {
+                    unsafe { guard.unload_rom() };
+                    self.loaded_games.remove(&self.platform);
+                    false
+                } else {
+                    true
                 }
             } else {
+                false
+            };
+            if timed_out {
                 self.loaded_games.remove(&self.platform);
+                self.cores.remove(&self.platform);
             }
         }
         self.audio.flush();
@@ -1417,14 +1444,9 @@ impl Runtime {
                 return self.restore_boot(&platform);
             }
             if let Some(core) = self.cores.get(&self.platform) {
-                if let Some(sim) = &self.sim {
-                    sim.set_paused(true);
-                }
+                let _unpause = SimUnpauseGuard::pause(self.sim.as_ref());
                 let guard = Self::lock_core_bounded(core, Duration::from_millis(250))?;
                 unsafe { guard.restart() };
-                if let Some(sim) = &self.sim {
-                    sim.set_paused(false);
-                }
             }
             self.bump_reset_epoch();
         }
@@ -1435,14 +1457,10 @@ impl Runtime {
             .cores
             .get(&self.platform)
             .ok_or_else(|| "core is not configured".to_owned())?;
-        if let Some(sim) = &self.sim {
-            sim.set_paused(true);
-        }
+        let _unpause = SimUnpauseGuard::pause(self.sim.as_ref());
         let core = Self::lock_core_bounded(core, Duration::from_millis(300))?;
         let res = unsafe { core.unserialize_state(bytes) };
-        if let Some(sim) = &self.sim {
-            sim.set_paused(false);
-        }
+        drop(_unpause);
         if res.is_ok() {
             self.bump_reset_epoch();
         }
@@ -1454,18 +1472,9 @@ impl Runtime {
             .cores
             .get(&self.platform)
             .ok_or_else(|| "core is not configured".to_owned())?;
-        if let Some(sim) = &self.sim {
-            sim.set_paused(true);
-        }
-        let guard = Self::lock_core_bounded(core, Duration::from_millis(300));
-        let res = match guard {
-            Ok(guard) => unsafe { guard.serialize_state() },
-            Err(e) => Err(e),
-        };
-        if let Some(sim) = &self.sim {
-            sim.set_paused(false);
-        }
-        res
+        let _unpause = SimUnpauseGuard::pause(self.sim.as_ref());
+        let guard = Self::lock_core_bounded(core, Duration::from_millis(300))?;
+        unsafe { guard.serialize_state() }
     }
 
     pub fn has_libretro_core(&self) -> bool {

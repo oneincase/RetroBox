@@ -9,8 +9,11 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
+
+const MAX_INSPECT_SHA256_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BiosFileStatus {
@@ -258,7 +261,11 @@ fn evaluate(directory: &Path, requirement: &BiosRequirement) -> (PathBuf, BiosFi
         }
         let bytes = meta.len();
         if requirement.sizes.is_empty() || requirement.sizes.contains(&bytes) {
-            let sha = fs::read(&path).map(|data| hex_sha256(&data)).unwrap_or_default();
+            let sha = if bytes <= MAX_INSPECT_SHA256_BYTES {
+                hex_sha256_file(&path).unwrap_or_default()
+            } else {
+                String::new()
+            };
             return (path, BiosFileStatus::Valid { sha256: sha, bytes });
         }
         if first_bad.is_none() {
@@ -401,24 +408,41 @@ impl BiosReport {
                     "{}/{}: {} bytes (expected {:?})",
                     file.platform, file.name, actual, expected
                 ),
-                BiosFileStatus::Valid { sha256, bytes } => format!(
-                    "{}/{}: {} bytes sha256={}",
-                    file.platform,
-                    file.name,
-                    bytes,
-                    &sha256[..sha256.len().min(12)]
-                ),
+                BiosFileStatus::Valid { sha256, bytes } => {
+                    if sha256.is_empty() {
+                        format!("{}/{}: {} bytes", file.platform, file.name, bytes)
+                    } else {
+                        format!(
+                            "{}/{}: {} bytes sha256={}",
+                            file.platform,
+                            file.name,
+                            bytes,
+                            &sha256[..sha256.len().min(12)]
+                        )
+                    }
+                }
             })
             .collect::<Vec<_>>()
             .join("\n")
     }
 }
 
-fn hex_sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
+fn hex_sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -507,6 +531,31 @@ mod tests {
         assert!(!report.is_platform_ready("saturn"));
         assert!(!report.is_platform_ready("dreamcast"));
         assert!(!report.is_complete());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn skips_sha256_on_large_firmware_files_to_keep_inspect_fast() {
+        let dir = temp_dir("large-pup");
+        fs::create_dir_all(dir.join("vita3k")).unwrap();
+        let big = dir.join("vita3k/firmware.pup");
+        let f = fs::File::create(&big).unwrap();
+        f.set_len(MAX_INSPECT_SHA256_BYTES + 4096).unwrap();
+
+        let report = BiosReport::inspect(&dir);
+        let entry = report
+            .files
+            .iter()
+            .find(|file| file.platform == "psv" && file.name == "vita3k/firmware.pup")
+            .unwrap();
+        assert_eq!(
+            entry.status,
+            BiosFileStatus::Valid {
+                sha256: String::new(),
+                bytes: MAX_INSPECT_SHA256_BYTES + 4096,
+            }
+        );
+        assert!(report.details().contains("vita3k/firmware.pup: 2101248 bytes"));
         let _ = fs::remove_dir_all(dir);
     }
 

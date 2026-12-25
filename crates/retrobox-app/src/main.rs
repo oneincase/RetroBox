@@ -95,8 +95,12 @@ fn main() -> Result<(), slint::PlatformError> {
     configure_platform_ui_backend();
     let ui = AppWindow::new()?;
     macos_shell::apply_dock_icon();
-    // 阶段 1：启动时探测 Vulkan loader / instance / 物理设备并写诊断日志。
-    let _vulkan_status = vulkan_frontend::startup_probe();
+    // 后台预探 Vulkan loader / instance / 物理设备：不阻塞首窗口呈现，真正进入游戏前已完成预热。
+    let _ = std::thread::Builder::new()
+        .name("retrobox-vk-startup-probe".to_owned())
+        .spawn(|| {
+            let _ = vulkan_frontend::startup_probe();
+        });
     // 服务装配（数据目录/BIOS/凭据/引擎/库/元数据队列/运行时）统一由组合根完成。
     let ctx = AppContext::assemble();
     bindings::run(ui, ctx)

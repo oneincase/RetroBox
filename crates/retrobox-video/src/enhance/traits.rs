@@ -55,6 +55,12 @@ pub trait EnhancementBackend: Send + Sync {
         options: &EnhanceOptions,
     ) -> Result<Box<dyn FrameInterpPass>, EnhanceError>;
 
+    /// 可选：对零拷贝硬件纹理（如 macOS `IOSurface`）采样 64×64 指纹与 16×16 亮度网格，
+    /// 供 `CadenceTracker` 与 `SceneCutDetector` 使用，避免整帧回读 CPU。
+    fn probe_frame_summary(&self, _input: &FramePayload) -> Option<(u64, [u8; 256])> {
+        None
+    }
+
     /// 可选：直接绑定平台原生窗口/表面（通路 A 零拷贝呈现）。
     fn create_native_presenter(
         &self,

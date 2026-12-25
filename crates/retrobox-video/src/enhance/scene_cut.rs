@@ -32,6 +32,16 @@ impl SceneCutDetector {
         reset_epoch: u64,
     ) -> SceneCutResult {
         let grid = sample_luma_grid_16x16(rgba, width, height);
+        self.check_luma_grid(grid, width, height, reset_epoch)
+    }
+
+    pub fn check_luma_grid(
+        &mut self,
+        grid: [u8; 256],
+        width: u32,
+        height: u32,
+        reset_epoch: u64,
+    ) -> SceneCutResult {
         let forced_reset = self.prev_grid.is_none()
             || self.prev_epoch != reset_epoch
             || self.prev_dims != (width, height);
@@ -63,7 +73,7 @@ impl SceneCutDetector {
     }
 }
 
-fn sample_luma_grid_16x16(rgba: &[u8], width: u32, height: u32) -> [u8; 256] {
+pub(crate) fn sample_luma_grid_16x16(rgba: &[u8], width: u32, height: u32) -> [u8; 256] {
     let mut grid = [0u8; 256];
     if width == 0 || height == 0 || rgba.len() < (width as usize * height as usize * 4) {
         return grid;

@@ -5,8 +5,8 @@ use super::callbacks::{
     clear_session_env_state, hw_render_callback, hw_render_is_gl, hw_render_is_metal,
     hw_render_negotiation, hw_render_requested, hw_shared_context_requested, input_poll,
     input_state, live_av_info, peek_core_error_message, reset_rumble, seed_initial_av_info,
-    video_refresh, CORE_LOST, DISK_CONTROL, FRAME_TIME_CALLBACK, METAL_INTERFACE_READY,
-    PIXEL_FORMAT, ROTATION, VULKAN_INTERFACE_READY,
+    video_refresh, CORE_LOST, FRAME_TIME_CALLBACK, METAL_INTERFACE_READY, PIXEL_FORMAT, ROTATION,
+    VULKAN_INTERFACE_READY,
 };
 use super::env::environment;
 use super::ffi::{
@@ -15,7 +15,7 @@ use super::ffi::{
     PixelFormat, PointerInput, RunFn, SerializeFn, SerializeSizeFn, SetAudioBatchFn, SetAudioFn,
     SetControllerPortDeviceFn, SetEnvironmentFn, SetInputPollFn, SetInputStateFn, SetVideoFn,
     SystemAvInfo, SystemInfo, UnloadGameFn, UnserializeFn, VideoFrame, API_VERSION,
-    DEVICE_JOYPAD, MAX_CONTROLLER_PORTS, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGLES3,
+    DEVICE_JOYPAD, MAX_CONTROLLER_PORTS, RETRO_HW_CONTEXT_OPENGLES3,
     RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_MEMORY_SAVE_RAM,
 };
 use super::options::{
@@ -241,10 +241,6 @@ impl LibretroCore {
             .map(|symbol| *symbol);
         // 先种入平台预置选项，再注册环境回调——核心会在 retro_set_environment
         // 期间注册选项默认值（不覆盖已有预置键），随后 init 生效
-        *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
-        *ROTATION.lock().unwrap() = 0;
-        *FRAME_TIME_CALLBACK.lock().unwrap() = None;
-        *DISK_CONTROL.lock().unwrap() = None;
         clear_session_env_state();
         *CURRENT_PROFILE.lock().unwrap() = profile.id.to_owned();
         seed_core_options(profile);
@@ -436,26 +432,27 @@ impl LibretroCore {
             meta: std::ptr::null(),
         };
         if !(self.load_game)(&game) {
-            if let Some(msg) = peek_core_error_message() {
-                return Err(msg);
-            }
-            if let Some(reason) = super::render_fit::last_backend_diagnostic() {
-                return Err(reason);
-            }
-            if self.profile_id == "3ds"
+            let err = if let Some(msg) = peek_core_error_message() {
+                msg
+            } else if let Some(reason) = super::render_fit::last_backend_diagnostic() {
+                reason
+            } else if self.profile_id == "3ds"
                 && super::render_fit::HostOs::current().is_apple()
                 && super::render_fit::REJECT_GL_HW_RENDER
                     .load(std::sync::atomic::Ordering::Relaxed)
             {
-                return Err("3DS Vulkan 初始化失败：核心未接受 Vulkan 后端（需要补丁版 citra_libretro，支持 citra_graphics_api 选项）".into());
-            }
-            return Err("Libretro core rejected the ROM".into());
+                "3DS Vulkan 初始化失败：核心未接受 Vulkan 后端（需要补丁版 citra_libretro，支持 citra_graphics_api 选项）".into()
+            } else {
+                "Libretro core rejected the ROM".into()
+            };
+            clear_session_env_state();
+            return Err(err);
         }
         self.game_loaded = true;
         if let Err(error) = unsafe { self.start_hw_render() } {
             unsafe { (self.unload_game)() };
             self.game_loaded = false;
-            clear_hw_render();
+            clear_session_env_state();
             return Err(error);
         }
         self.video_settings = (*PIXEL_FORMAT.lock().unwrap(), *ROTATION.lock().unwrap());
@@ -539,6 +536,7 @@ impl LibretroCore {
             self.game_loaded = false;
             self.av_info = None;
         }
+        clear_session_env_state();
     }
 
     /// 核心在 retro_load_game 中请求了硬件渲染 context 时，创建前端并调 context_reset。

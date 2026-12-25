@@ -90,6 +90,14 @@ unsafe extern "C" {
         out_io_surface: *mut usize,
         out_io_slot: *mut u32,
     ) -> bool;
+    fn rb_macos_iosurface_probe_64x64(
+        raw: *mut c_void,
+        io_surface_ptr: usize,
+        w: u32,
+        h: u32,
+        out_pixels_4096: *mut u32,
+        out_luma_256: *mut u8,
+    ) -> bool;
     fn rb_macos_fi_reset(raw: *mut c_void);
     fn rb_macos_display_max_fps() -> f64;
     fn rb_macos_thermal_state() -> u32;
@@ -257,6 +265,36 @@ impl EnhancementBackend for MacosEnhancementBackend {
             spec: *spec,
             pushed: 0,
         }))
+    }
+
+    fn probe_frame_summary(&self, input: &FramePayload) -> Option<(u64, [u8; 256])> {
+        let FramePayload::GpuTexture {
+            handle: NativeTextureHandle::AppleMetal { io_surface_ptr, .. },
+            width,
+            height,
+            ..
+        } = input
+        else {
+            return None;
+        };
+        if *io_surface_ptr == 0 || *width == 0 || *height == 0 {
+            return None;
+        }
+        let guard = self.ctx.lock().unwrap();
+        let raw = guard.as_ref()?;
+        let mut pixels = [0u32; 4096];
+        let mut luma = [0u8; 256];
+        let ok = unsafe {
+            rb_macos_iosurface_probe_64x64(
+                raw.ptr,
+                *io_surface_ptr,
+                *width,
+                *height,
+                pixels.as_mut_ptr(),
+                luma.as_mut_ptr(),
+            )
+        };
+        ok.then(|| (crate::enhance::cadence::fingerprint_packed_rgba_64x64(&pixels), luma))
     }
 }
 
@@ -687,5 +725,120 @@ impl PlatformEnhancementHost for MacosEnhancementHost {
             .lock()
             .map(|mut g| std::mem::take(&mut *g))
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enhance::{
+        BackendRegistry, ContentClass, EnhanceOptions, EnhancementPipeline, FrameGenMode,
+        FrameMeta, RetroFilterSpec, SuperResMode, SyncContract,
+    };
+
+    #[test]
+    fn iosurface_gpu_texture_probe_feeds_cadence_and_scene_cut_in_pipeline() {
+        if !device_available() {
+            return;
+        }
+        let backend = Arc::new(MacosEnhancementBackend::new());
+        let (w, h) = (128u32, 128u32);
+        let dark = vec![24u8; (w * h * 4) as usize];
+        let bright = vec![228u8; (w * h * 4) as usize];
+
+        let (sid_a, ptr_a) = create_global_iosurface_bgra(w, h, &dark).expect("iosurface a");
+        let lease_a = Arc::new(unsafe { NativeSurfaceLease::new(ptr_a, release_iosurface_ptr_raw) });
+        let (sid_b, ptr_b) = create_global_iosurface_bgra(w, h, &bright).expect("iosurface b");
+        let lease_b = Arc::new(unsafe { NativeSurfaceLease::new(ptr_b, release_iosurface_ptr_raw) });
+
+        let payload_a = FramePayload::GpuTexture {
+            handle: NativeTextureHandle::AppleMetal {
+                mtl_texture_ptr: 0,
+                io_surface_ptr: ptr_a,
+            },
+            width: w,
+            height: h,
+            layout: PixelLayout::Bgra8Unorm,
+            sync: SyncContract::default(),
+            lease: Some(lease_a),
+        };
+        let payload_b = FramePayload::GpuTexture {
+            handle: NativeTextureHandle::AppleMetal {
+                mtl_texture_ptr: 0,
+                io_surface_ptr: ptr_b,
+            },
+            width: w,
+            height: h,
+            layout: PixelLayout::Bgra8Unorm,
+            sync: SyncContract::default(),
+            lease: Some(lease_b),
+        };
+        assert_ne!(sid_a, sid_b);
+
+        let (fp_a, grid_a) = backend.probe_frame_summary(&payload_a).expect("probe a");
+        let (fp_b, grid_b) = backend.probe_frame_summary(&payload_b).expect("probe b");
+        assert_ne!(fp_a, fp_b);
+        assert!(grid_b[0] > grid_a[0] + 150);
+
+        let mut registry = BackendRegistry::new(Arc::new(MacosEnhancementHost::new()));
+        registry.register(backend);
+        let mut pipe = EnhancementPipeline::new(registry);
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::Spatial,
+            frame_gen: FrameGenMode::Fixed2x,
+            ..Default::default()
+        };
+
+        let meta1 = FrameMeta {
+            frame_seq: 1,
+            reset_epoch: 1,
+            pts_ns: 16_666_667,
+            nominal_fps: 60.0,
+            content_class: ContentClass::Render3D,
+            ..Default::default()
+        };
+        let f1 = pipe.process_frame_with_options(
+            &payload_a,
+            &meta1,
+            [256, 256],
+            opts,
+            false,
+            RetroFilterSpec::default(),
+            true,
+        );
+        assert!(!f1.telemetry.bypassed_duplicate);
+        assert!(f1.telemetry.scene_cut_reset);
+
+        let mut meta2 = meta1.clone();
+        meta2.frame_seq = 2;
+        meta2.pts_ns = 33_333_334;
+        let f2 = pipe.process_frame_with_options(
+            &payload_a,
+            &meta2,
+            [256, 256],
+            opts,
+            false,
+            RetroFilterSpec::default(),
+            true,
+        );
+        assert!(
+            f2.telemetry.bypassed_duplicate,
+            "identical IOSurface texture frame should trigger cadence duplicate bypass"
+        );
+
+        let mut meta3 = meta1;
+        meta3.frame_seq = 3;
+        meta3.pts_ns = 50_000_000;
+        let f3 = pipe.process_frame_with_options(
+            &payload_b,
+            &meta3,
+            [256, 256],
+            opts,
+            false,
+            RetroFilterSpec::default(),
+            true,
+        );
+        assert!(!f3.telemetry.bypassed_duplicate);
+        assert!(f3.telemetry.scene_cut_reset);
     }
 }

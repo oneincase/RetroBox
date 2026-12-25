@@ -359,6 +359,42 @@ impl EnhancementPipeline {
     }
 
     /// 完整增强管线（支持 GPU 端内嵌 Stage 3 复古显示掩膜与原生纹理零拷贝直出）。
+    fn evaluate_cadence_and_cut(
+        &mut self,
+        fp: u64,
+        w: u32,
+        h: u32,
+        meta: &FrameMeta,
+        telemetry: &mut EnhancementTelemetry,
+        grid_fn: impl FnOnce() -> [u8; 256],
+    ) -> (bool, bool) {
+        self.last_reset_epoch = Some(meta.reset_epoch);
+        match self.cadence.observe_fingerprint(
+            fp,
+            w,
+            h,
+            meta.pts_ns,
+            meta.reset_epoch,
+            meta.nominal_fps,
+        ) {
+            CadenceDecision::DuplicateFrame { effective_fps, .. } => {
+                telemetry.source_fps = effective_fps;
+                telemetry.bypassed_duplicate = true;
+                (true, false)
+            }
+            CadenceDecision::UniqueKeyframe {
+                effective_fps,
+                epoch_reset,
+                stale_history,
+                ..
+            } => {
+                telemetry.source_fps = effective_fps;
+                let cut = self.scene_cut.check_luma_grid(grid_fn(), w, h, meta.reset_epoch);
+                (false, epoch_reset || stale_history || cut.is_cut)
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn process_frame_with_options(
         &mut self,
@@ -410,33 +446,36 @@ impl EnhancementPipeline {
             ..Default::default()
         };
 
-        // Stage 0: 节律去重与场景切换检测（GPU 纹理无 CPU 缓冲时仍检查 reset_epoch 断续重置）
-        let (is_duplicate, scene_cut) = if let Some((rgba, w, h)) = input.as_cpu_rgba() {
-            self.last_reset_epoch = Some(meta.reset_epoch);
-            let cadence_res = self.cadence.observe(
-                rgba,
-                w,
-                h,
-                meta.pts_ns,
-                meta.reset_epoch,
-                meta.nominal_fps,
-            );
-            match cadence_res {
-                CadenceDecision::DuplicateFrame { effective_fps, .. } => {
-                    telemetry.source_fps = effective_fps;
-                    telemetry.bypassed_duplicate = true;
-                    (true, false)
-                }
-                CadenceDecision::UniqueKeyframe {
-                    effective_fps,
-                    epoch_reset,
-                    stale_history,
-                    ..
-                } => {
-                    telemetry.source_fps = effective_fps;
-                    let cut = self.scene_cut.check(rgba, w, h, meta.reset_epoch);
-                    (false, epoch_reset || stale_history || cut.is_cut)
-                }
+        // Stage 0: 节律去重与场景切换检测（CPU 帧直接采样；Metal IOSurface 零拷贝走 64×64 GPU 探针）
+        let need_cadence = !bypass_all && (eff_sr != SuperResMode::Off || eff_fg != FrameGenMode::Off);
+        let (is_duplicate, scene_cut) = if !need_cadence {
+            let prev_epoch = self.last_reset_epoch.replace(meta.reset_epoch);
+            let epoch_changed = prev_epoch.is_some_and(|prev| prev != meta.reset_epoch);
+            (false, epoch_changed)
+        } else if let Some((rgba, w, h)) = input.as_cpu_rgba() {
+            let fp = super::cadence::fingerprint_rgba(rgba, w, h);
+            self.evaluate_cadence_and_cut(fp, w, h, meta, &mut telemetry, || {
+                super::scene_cut::sample_luma_grid_16x16(rgba, w, h)
+            })
+        } else if let FramePayload::GpuTexture { width, height, .. } = input {
+            let probe = self
+                .registry
+                .ordered_candidates(options.backend, false)
+                .into_iter()
+                .find_map(|b| b.probe_frame_summary(input));
+            if let Some((fp, grid)) = probe {
+                self.evaluate_cadence_and_cut(
+                    fp,
+                    *width,
+                    *height,
+                    meta,
+                    &mut telemetry,
+                    || grid,
+                )
+            } else {
+                let prev_epoch = self.last_reset_epoch.replace(meta.reset_epoch);
+                let epoch_changed = prev_epoch.is_some_and(|prev| prev != meta.reset_epoch);
+                (false, epoch_changed)
             }
         } else {
             let prev_epoch = self.last_reset_epoch.replace(meta.reset_epoch);
@@ -627,7 +666,7 @@ impl EnhancementPipeline {
             let stage2_native = prefer_native && !needs_post_scale;
 
             if let Some(fg_backend) = self.fi_pass.as_ref().map(|p| p.backend_id()) {
-                if !is_duplicate {
+                if !is_duplicate || self.fi_keyframes_pushed == 0 {
                     let pushed_ok = self
                         .fi_pass
                         .as_mut()

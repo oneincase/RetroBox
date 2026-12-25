@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <stdatomic.h>
+#include <time.h>
 
 #define RB_IOSURFACE_SLOTS 8
 
@@ -404,6 +405,32 @@ static NSString *const kRetroBoxMetalMsl =
 "    flow_out.write(float4(sum_v / max(w_sum, 1e-4f), sum_sad / max(w_sum, 1e-4f), center.w), gid);\n"
 "}\n"
 "\n"
+"kernel void probe_frame_64x64(\n"
+"    texture2d<float, access::read> in_tex [[texture(0)]],\n"
+"    device uint *out_pixels [[buffer(0)]],\n"
+"    device uchar *out_luma [[buffer(1)]],\n"
+"    constant EnhanceParams &p [[buffer(2)]],\n"
+"    uint2 gid [[thread_position_in_grid]])\n"
+"{\n"
+"    if (gid.x >= 64u || gid.y >= 64u || p.src.x == 0u || p.src.y == 0u) return;\n"
+"    uint y = min(((gid.y * 2u + 1u) * p.src.y) / 128u, p.src.y - 1u);\n"
+"    uint row_jitter = (gid.y * 13u) % 7u;\n"
+"    uint x = min((((gid.x * 2u + 1u) * p.src.x) / 128u) + row_jitter, p.src.x - 1u);\n"
+"    float4 c = clamp(in_tex.read(uint2(x, y)), 0.0f, 1.0f);\n"
+"    uint4 u = uint4(c * 255.0f + 0.5f);\n"
+"    out_pixels[gid.y * 64u + gid.x] = u.r | (u.g << 8u) | (u.b << 16u) | (u.a << 24u);\n"
+"    if (gid.x < 16u && gid.y < 16u) {\n"
+"        uint ly = min(((gid.y * 2u + 1u) * p.src.y) / 32u, p.src.y - 1u);\n"
+"        uint lx = min(((gid.x * 2u + 1u) * p.src.x) / 32u, p.src.x - 1u);\n"
+"        float3 lc = clamp(in_tex.read(uint2(lx, ly)).rgb, 0.0f, 1.0f);\n"
+"        uint r = uint(lc.r * 255.0f + 0.5f);\n"
+"        uint g = uint(lc.g * 255.0f + 0.5f);\n"
+"        uint b = uint(lc.b * 255.0f + 0.5f);\n"
+"        uint luma = (r * 77u + g * 150u + b * 29u) >> 8u;\n"
+"        out_luma[gid.y * 16u + gid.x] = uchar(min(luma, 255u));\n"
+"    }\n"
+"}\n"
+"\n"
 "kernel void fi_warp_and_present(\n"
 "    texture2d<float, access::sample> prev_tex [[texture(0)]],\n"
 "    texture2d<float, access::sample> curr_tex [[texture(1)]],\n"
@@ -478,6 +505,9 @@ typedef struct {
 @property (nonatomic, strong) id<MTLComputePipelineState> psoFlowRefine;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoFlowSmooth;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoWarpPresent;
+@property (nonatomic, strong) id<MTLComputePipelineState> psoProbe64;
+@property (nonatomic, strong) id<MTLBuffer> probePixelBuf;
+@property (nonatomic, strong) id<MTLBuffer> probeLumaBuf;
 
 @property (nonatomic, assign) BOOL hasMetalFxSpatial;
 @property (nonatomic, assign) BOOL hasMetalFxFrameInterp;
@@ -881,9 +911,10 @@ void *rb_macos_ctx_create(void) {
         ctx.psoFlowRefine = rb_make_pso(device, lib, @"fi_flow_refine");
         ctx.psoFlowSmooth = rb_make_pso(device, lib, @"fi_flow_smooth");
         ctx.psoWarpPresent = rb_make_pso(device, lib, @"fi_warp_and_present");
+        ctx.psoProbe64 = rb_make_pso(device, lib, @"probe_frame_64x64");
         if (!ctx.psoBaseline || !ctx.psoPixelArt || !ctx.psoEasu || !ctx.psoRcasRetro ||
             !ctx.psoDownLuma || !ctx.psoFlowCoarse || !ctx.psoFlowRefine ||
-            !ctx.psoFlowSmooth || !ctx.psoWarpPresent) {
+            !ctx.psoFlowSmooth || !ctx.psoWarpPresent || !ctx.psoProbe64) {
             return NULL;
         }
 
@@ -901,6 +932,8 @@ void rb_macos_ctx_destroy(void *raw) {
         if (ctx.fiPendingCmd1) [ctx.fiPendingCmd1 waitUntilCompleted];
         [ctx releaseIoSurfaces];
         ctx.spatialScalerObj = nil;
+        ctx.probePixelBuf = nil;
+        ctx.probeLumaBuf = nil;
         ctx.queue = nil;
         ctx.device = nil;
     }
@@ -1533,8 +1566,62 @@ void rb_macos_fi_reset(void *raw) {
     }
 }
 
+bool rb_macos_iosurface_probe_64x64(
+    void *raw,
+    uintptr_t io_surface_ptr,
+    uint32_t w,
+    uint32_t h,
+    uint32_t *out_pixels_4096,
+    uint8_t *out_luma_256
+) {
+    if (!raw || !io_surface_ptr || w == 0 || h == 0 || !out_pixels_4096 || !out_luma_256) {
+        return false;
+    }
+    @autoreleasepool {
+        RbMacosCtx *ctx = (__bridge RbMacosCtx *)raw;
+        if (!ctx.psoProbe64) return false;
+        if (!ctx.probePixelBuf) {
+            ctx.probePixelBuf = [ctx.device newBufferWithLength:4096u * sizeof(uint32_t)
+                                                       options:MTLResourceStorageModeShared];
+        }
+        if (!ctx.probeLumaBuf) {
+            ctx.probeLumaBuf = [ctx.device newBufferWithLength:256u
+                                                      options:MTLResourceStorageModeShared];
+        }
+        if (!ctx.probePixelBuf || !ctx.probeLumaBuf) return false;
+
+        IOSurfaceRef surf = (IOSurfaceRef)io_surface_ptr;
+        id<MTLTexture> inTex = rb_wrap_iosurface_bgra_read(ctx.device, surf, w, h);
+        if (!inTex) return false;
+
+        RbMetalParams p = {0};
+        p.src_w = w;
+        p.src_h = h;
+        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+        if (!cmd) return false;
+        id<MTLComputeCommandEncoder> c = [cmd computeCommandEncoder];
+        [c setComputePipelineState:ctx.psoProbe64];
+        [c setTexture:inTex atIndex:0];
+        [c setBuffer:ctx.probePixelBuf offset:0 atIndex:0];
+        [c setBuffer:ctx.probeLumaBuf offset:0 atIndex:1];
+        [c setBytes:&p length:sizeof(p) atIndex:2];
+        [c dispatchThreadgroups:MTLSizeMake(8, 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [c endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status == MTLCommandBufferStatusError) {
+            return false;
+        }
+        memcpy(out_pixels_4096, ctx.probePixelBuf.contents, 4096u * sizeof(uint32_t));
+        memcpy(out_luma_256, ctx.probeLumaBuf.contents, 256u);
+        return true;
+    }
+}
+
 static _Atomic double g_cached_nsscreen_max_hz = 0.0;
 static _Atomic bool g_nsscreen_refresh_scheduled = false;
+static _Atomic uint64_t g_display_max_fps_ts_ns = 0;
+static _Atomic double g_display_max_fps_cached = 0.0;
 
 static void rb_schedule_main_screen_probe(void) {
     if (atomic_exchange(&g_nsscreen_refresh_scheduled, true)) {
@@ -1558,6 +1645,12 @@ static void rb_schedule_main_screen_probe(void) {
 }
 
 double rb_macos_display_max_fps(void) {
+    uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    uint64_t prev_ns = atomic_load(&g_display_max_fps_ts_ns);
+    double cached = atomic_load(&g_display_max_fps_cached);
+    if (cached >= 24.0 && prev_ns > 0 && now_ns >= prev_ns && (now_ns - prev_ns) < 2000000000ULL) {
+        return cached;
+    }
     @autoreleasepool {
         double maxHz = atomic_load(&g_cached_nsscreen_max_hz);
 
@@ -1605,7 +1698,10 @@ double rb_macos_display_max_fps(void) {
         } else {
             rb_schedule_main_screen_probe();
         }
-        return (maxHz >= 24.0 && maxHz <= 360.0) ? maxHz : 60.0;
+        double finalHz = (maxHz >= 24.0 && maxHz <= 360.0) ? maxHz : 60.0;
+        atomic_store(&g_display_max_fps_cached, finalHz);
+        atomic_store(&g_display_max_fps_ts_ns, now_ns);
+        return finalHz;
     }
 }
 

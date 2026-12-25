@@ -243,6 +243,7 @@ pub struct MetadataQueue {
     entry_sender: mpsc::Sender<GameEntry>,
     entry_receiver: Arc<Mutex<mpsc::Receiver<GameEntry>>>,
     workers: Arc<std::sync::atomic::AtomicUsize>,
+    pending_jobs: Arc<std::sync::atomic::AtomicUsize>,
     cache_dir: PathBuf,
 }
 
@@ -284,6 +285,7 @@ impl MetadataQueue {
             entry_sender,
             entry_receiver: Arc::new(Mutex::new(entry_receiver)),
             workers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            pending_jobs: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             cache_dir,
         }
     }
@@ -306,6 +308,10 @@ impl MetadataQueue {
         self.client.lock().unwrap().is_some()
     }
 
+    pub fn has_pending(&self) -> bool {
+        self.pending_jobs.load(std::sync::atomic::Ordering::Acquire) > 0
+    }
+
     pub fn enqueue(&self, entry: GameEntry) {
         let Some(client) = self.client.lock().unwrap().clone() else {
             return;
@@ -314,15 +320,17 @@ impl MetadataQueue {
         if client.auto.is_some() && entry.cover_path.is_some() {
             return;
         }
+        use std::sync::atomic::Ordering;
+        self.pending_jobs.fetch_add(1, Ordering::Release);
         let _ = self.entry_sender.send(entry);
         // 懒生成工作线程，总数不超过 MAX_METADATA_WORKERS
-        use std::sync::atomic::Ordering;
         if self.workers.fetch_add(1, Ordering::SeqCst) < MAX_METADATA_WORKERS {
             let client = client.clone();
             let sender = self.sender.clone();
             let cache_dir = self.cache_dir.clone();
             let entry_receiver = Arc::clone(&self.entry_receiver);
             let workers = Arc::clone(&self.workers);
+            let pending_jobs = Arc::clone(&self.pending_jobs);
             std::thread::spawn(move || {
                 loop {
                     let entry = match entry_receiver
@@ -375,6 +383,7 @@ impl MetadataQueue {
                         },
                     };
                     let _ = sender.send(result);
+                    pending_jobs.fetch_sub(1, Ordering::Release);
                 }
                 workers.fetch_sub(1, Ordering::SeqCst);
             });

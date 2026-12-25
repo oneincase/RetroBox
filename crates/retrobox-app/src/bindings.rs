@@ -12,7 +12,10 @@ use retrobox_sync::sync::{
 };
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::OnceLock;
+
+static AUTO_CYCLE_ENABLED: OnceLock<bool> = OnceLock::new();
 
 const PERF_HISTORY_LEN: usize = 32;
 const PERF_POSITIONS: [&str; 4] = ["top-right", "bottom-right", "bottom-left", "top-left"];
@@ -396,12 +399,21 @@ fn apply_bios_report(
         .filter_map(|file| {
             let (detail, ok) = match &file.status {
                 bios::BiosFileStatus::Valid { sha256, bytes } => {
-                    if sha256.is_empty() {
+                    if file.directory {
                         (
                             if en {
                                 format!("{bytes} items · folder")
                             } else {
                                 format!("{bytes} 项 · 目录")
+                            },
+                            true,
+                        )
+                    } else if sha256.is_empty() {
+                        (
+                            if en {
+                                format!("{bytes} bytes")
+                            } else {
+                                format!("{bytes} 字节")
                             },
                             true,
                         )
@@ -2457,6 +2469,8 @@ fn bind_window_exit_controls(
     ui: &AppWindow,
     runtime: &Rc<RefCell<Runtime>>,
     session: &ui_io::Session,
+    library: &Arc<Mutex<GameLibrary>>,
+    library_save_dirty: &Arc<AtomicBool>,
 ) {
     let exit_allowed = Arc::new(AtomicBool::new(false));
     let paused_for_exit = Rc::new(Cell::new(false));
@@ -2539,17 +2553,27 @@ fn bind_window_exit_controls(
         let runtime = Rc::clone(runtime);
         let session = session.clone();
         let exit_allowed = Arc::clone(&exit_allowed);
+        let library = Arc::clone(library);
+        let library_save_dirty = Arc::clone(library_save_dirty);
         move |save_first| {
             let Some(ui) = weak.upgrade() else { return };
             if ui.get_busy() {
                 return;
             }
-            let finish_quit = |ui: &AppWindow, exit_allowed: &Arc<AtomicBool>| {
+            fn finish_quit(
+                ui: &AppWindow,
+                exit_allowed: &Arc<AtomicBool>,
+                library: &Arc<Mutex<GameLibrary>>,
+                library_save_dirty: &Arc<AtomicBool>,
+            ) {
+                if library_save_dirty.swap(false, Ordering::AcqRel) {
+                    let _ = library.lock().unwrap().save();
+                }
                 exit_allowed.store(true, Ordering::Release);
                 ui.set_app_exit_confirm_open(false);
                 let _ = ui.window().hide();
                 let _ = slint::quit_event_loop();
-            };
+            }
             let (has_game, can_save) = {
                 let rt = runtime.borrow();
                 (rt.has_game(), rt.supports_save_state())
@@ -2557,11 +2581,15 @@ fn bind_window_exit_controls(
             if save_first && has_game && can_save {
                 let session_inner = session.clone();
                 let exit_allowed_inner = Arc::clone(&exit_allowed);
+                let flush_lib = Arc::clone(&library);
+                let flush_dirty = Arc::clone(&library_save_dirty);
                 session.save_for_app_exit(&ui, &runtime.borrow(), move |ui, rt, saved| {
                     if saved {
                         let exit_allowed_done = Arc::clone(&exit_allowed_inner);
+                        let flush_lib_done = Arc::clone(&flush_lib);
+                        let flush_dirty_done = Arc::clone(&flush_dirty);
                         session_inner.shutdown_active_game(ui, rt, move |ui| {
-                            finish_quit(ui, &exit_allowed_done);
+                            finish_quit(ui, &exit_allowed_done, &flush_lib_done, &flush_dirty_done);
                         });
                     } else {
                         ui.set_app_exit_save_failed(true);
@@ -2570,11 +2598,13 @@ fn bind_window_exit_controls(
                 });
             } else if has_game {
                 let exit_allowed_inner = Arc::clone(&exit_allowed);
+                let flush_lib = Arc::clone(&library);
+                let flush_dirty = Arc::clone(&library_save_dirty);
                 session.shutdown_active_game(&ui, &runtime, move |ui| {
-                    finish_quit(ui, &exit_allowed_inner);
+                    finish_quit(ui, &exit_allowed_inner, &flush_lib, &flush_dirty);
                 });
             } else {
-                finish_quit(&ui, &exit_allowed);
+                finish_quit(&ui, &exit_allowed, &library, &library_save_dirty);
             }
         }
     });
@@ -3166,6 +3196,7 @@ fn start_main_loop(
     ui: &AppWindow,
     runtime: Rc<RefCell<Runtime>>,
     library: Arc<Mutex<GameLibrary>>,
+    library_save_dirty: Arc<AtomicBool>,
     metadata_queue: MetadataQueue,
     session: ui_io::Session,
     io: ui_io::UiIo,
@@ -3176,6 +3207,7 @@ fn start_main_loop(
     let timer = Rc::new(slint::Timer::default());
     let timer_weak = Rc::downgrade(&timer);
     let mut current_interval_ms = 16u64;
+    let metadata_dirty_batches = Arc::new(AtomicU32::new(0));
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), {
         let ui_handle = ui.as_weak();
         let mut frame: u64 = 0;
@@ -3240,7 +3272,10 @@ fn start_main_loop(
                     }
                 }
             }
-            if std::env::var("RETROBOX_UI_AUTO_CYCLE").as_deref() == Ok("1") && frame % 300 == 0 {
+            if *AUTO_CYCLE_ENABLED
+                .get_or_init(|| std::env::var("RETROBOX_UI_AUTO_CYCLE").as_deref() == Ok("1"))
+                && frame % 300 == 0
+            {
                 let next = match ui.get_current_page().as_str() {
                     "home" => "library",
                     "library" => "favorites",
@@ -3273,7 +3308,13 @@ fn start_main_loop(
             {
                 let results = metadata_queue.drain_batch(12);
                 if !results.is_empty() {
-                    let (library, active) = (library.clone(), metadata_active.clone());
+                    let (library, active, dirty_flag, batch_counter, m_queue) = (
+                        library.clone(),
+                        metadata_active.clone(),
+                        Arc::clone(&library_save_dirty),
+                        Arc::clone(&metadata_dirty_batches),
+                        metadata_queue.clone(),
+                    );
                     active.store(true, Ordering::SeqCst);
                     io.run(
                         move || {
@@ -3299,8 +3340,19 @@ fn start_main_loop(
                                     }
                                 }
                             }
-                            let saved =
-                                changes.is_empty() || library.lock().unwrap().save().is_ok();
+                            let saved = if changes.is_empty() {
+                                true
+                            } else {
+                                let count = batch_counter.fetch_add(1, Ordering::AcqRel) + 1;
+                                if count >= 16 || !m_queue.has_pending() {
+                                    batch_counter.store(0, Ordering::Release);
+                                    dirty_flag.store(false, Ordering::Release);
+                                    library.lock().unwrap().save().is_ok()
+                                } else {
+                                    dirty_flag.store(true, Ordering::Release);
+                                    true
+                                }
+                            };
                             (changes, saved)
                         },
                         move |ui, _, (changes, saved)| {
@@ -3333,6 +3385,22 @@ fn start_main_loop(
                                         item.backdrop = background.clone();
                                     }
                                 });
+                            }
+                        },
+                    );
+                } else if !metadata_queue.has_pending()
+                    && library_save_dirty.swap(false, Ordering::AcqRel)
+                {
+                    metadata_dirty_batches.store(0, Ordering::Release);
+                    let library = library.clone();
+                    let active = metadata_active.clone();
+                    active.store(true, Ordering::SeqCst);
+                    io.run(
+                        move || library.lock().unwrap().save().is_ok(),
+                        move |ui, _, saved| {
+                            active.store(false, Ordering::SeqCst);
+                            if !saved {
+                                show_load_error(ui, "封面索引保存失败 / Index write failed");
                             }
                         },
                     );
@@ -3769,8 +3837,6 @@ pub(crate) fn run(
 
     let (boot_catalog_update, isolated_boot) = boot_from_env(&ui, &runtime, &bios_report);
 
-    let initial_cores = retrobox_platform::cores::inspect_cores();
-    apply_core_report(&ui, &initial_cores);
     let owned_platforms = owned_platform_set(&library);
     apply_bios_report(
         &ui,
@@ -3802,12 +3868,31 @@ pub(crate) fn run(
         initial_prefs.cover_mode.clone()
     };
     ui.set_cover_mode(cover_mode.clone().into());
-    if cover_mode != "auto" && env::var("RETROBOX_METADATA_URL").is_err() {
+    {
+        let weak_startup = ui.as_weak();
         let m_queue = metadata_queue.clone();
+        let lib_bg = Arc::clone(&library);
         let url_cfg = initial_prefs.metadata_url.clone();
-        std::thread::spawn(move || {
-            m_queue.reconfigure(&cover_mode, &url_cfg, &credentials::default_store());
-        });
+        let mode_bg = cover_mode.clone();
+        let reconfigure_needed =
+            mode_bg != "auto" && env::var("RETROBOX_METADATA_URL").is_err();
+        let _ = std::thread::Builder::new()
+            .name("retrobox-startup-warm".to_owned())
+            .spawn(move || {
+                let cores = retrobox_platform::cores::inspect_cores();
+                let _ = weak_startup.upgrade_in_event_loop(move |ui| {
+                    apply_core_report(&ui, &cores);
+                });
+                if reconfigure_needed {
+                    m_queue.reconfigure(&mode_bg, &url_cfg, &credentials::default_store());
+                }
+                if m_queue.enabled() {
+                    let entries = lib_bg.lock().unwrap().entries().to_vec();
+                    for entry in entries {
+                        m_queue.enqueue(entry);
+                    }
+                }
+            });
     }
     refresh_library(&ui, &library, &engine, "");
     refresh_backups_into_ui(&ui, &engine);
@@ -3879,9 +3964,10 @@ pub(crate) fn run(
         &store,
         &pending_launch,
     );
+    let library_save_dirty = Arc::new(AtomicBool::new(false));
     crate::window_shell::configure_frameless_window(&ui, native_frame);
     bind_window_drag_controls(&ui);
-    bind_window_exit_controls(&ui, &runtime, &session);
+    bind_window_exit_controls(&ui, &runtime, &session, &library, &library_save_dirty);
     bind_software_updater(&ui, &runtime, &root, &prefs);
     bind_sync_and_pairing(
         &ui,
@@ -3922,7 +4008,8 @@ pub(crate) fn run(
     let _timer = start_main_loop(
         &ui,
         runtime,
-        library,
+        library.clone(),
+        library_save_dirty.clone(),
         metadata_queue,
         session,
         io,
@@ -3933,7 +4020,11 @@ pub(crate) fn run(
 
     slint::Timer::single_shot(Duration::from_millis(80), crate::macos_shell::apply_dock_icon);
 
-    ui.run()
+    let run_res = ui.run();
+    if library_save_dirty.swap(false, Ordering::AcqRel) {
+        let _ = library.lock().unwrap().save();
+    }
+    run_res
 }
 
 #[derive(Default)]

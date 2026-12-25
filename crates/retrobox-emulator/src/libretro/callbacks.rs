@@ -10,7 +10,8 @@ use super::ffi::{
     RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
     RETRO_LOG_ERROR, RETRO_LOG_WARN, RETRO_RUMBLE_STRONG, RETRO_RUMBLE_WEAK,
 };
-use std::ffi::{c_char, c_void, CString};
+use std::collections::HashSet;
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -231,20 +232,18 @@ pub fn set_system_directory(path: impl Into<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-use std::ffi::CStr;
-
-static PINNED_CSTRINGS: OnceLock<Mutex<Vec<Box<CStr>>>> = OnceLock::new();
+static PINNED_CSTRINGS: OnceLock<Mutex<HashSet<Box<CStr>>>> = OnceLock::new();
 
 /// 将已交付给 C 核心的目录/变量字符串长期驻留，避免重新配置目录或核心选项后悬空指针（UAF）。
 pub(super) fn pin_cstr(value: &CStr) -> *const c_char {
-    let pool = PINNED_CSTRINGS.get_or_init(|| Mutex::new(Vec::new()));
+    let pool = PINNED_CSTRINGS.get_or_init(|| Mutex::new(HashSet::new()));
     let mut guard = pool.lock().unwrap();
-    if let Some(existing) = guard.iter().find(|item| item.as_ref() == value) {
+    if let Some(existing) = guard.get(value) {
         return existing.as_ptr();
     }
     let boxed: Box<CStr> = value.to_owned().into_boxed_c_str();
     let ptr = boxed.as_ptr();
-    guard.push(boxed);
+    guard.insert(boxed);
     ptr
 }
 
@@ -306,10 +305,17 @@ pub fn hw_shared_context_requested() -> bool {
 pub(super) fn clear_session_env_state() {
     SHUTDOWN_REQUESTED.store(false, Ordering::Release);
     HW_SHARED_CONTEXT.store(false, Ordering::Release);
+    clear_hw_render();
+    reset_rumble();
+    *PIXEL_FORMAT.lock().unwrap() = PIXEL_XRGB8888;
+    *ROTATION.lock().unwrap() = 0;
+    *KEYBOARD_CALLBACK.lock().unwrap() = None;
+    *FRAME_TIME_CALLBACK.lock().unwrap() = None;
+    *DISK_CONTROL.lock().unwrap() = None;
     *LIVE_AV_INFO.lock().unwrap() = None;
     *LAST_CORE_MESSAGE.lock().unwrap() = None;
     if let Ok(mut st) = callbacks().lock() {
-        st.ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        *st = CallbackState::default();
     }
 }
 

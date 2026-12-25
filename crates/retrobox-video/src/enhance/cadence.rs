@@ -118,6 +118,19 @@ impl CadenceTracker {
         reset_epoch: u64,
         nominal_fps: f32,
     ) -> CadenceDecision {
+        let fp = fingerprint_rgba(rgba, width, height);
+        self.observe_fingerprint(fp, width, height, pts_ns, reset_epoch, nominal_fps)
+    }
+
+    pub fn observe_fingerprint(
+        &mut self,
+        fp: u64,
+        width: u32,
+        height: u32,
+        pts_ns: u64,
+        reset_epoch: u64,
+        nominal_fps: f32,
+    ) -> CadenceDecision {
         let nom = if nominal_fps.is_finite() && nominal_fps > 5.0 {
             nominal_fps
         } else {
@@ -141,7 +154,6 @@ impl CadenceTracker {
             self.nominal_fps = nom;
         }
 
-        let fp = fingerprint_rgba(rgba, width, height);
         if !epoch_reset && self.last_fingerprint == Some(fp) {
             self.dup_streak = self.dup_streak.saturating_add(1);
             return CadenceDecision::DuplicateFrame {
@@ -241,6 +253,16 @@ pub fn fingerprint_rgba(rgba: &[u8], width: u32, height: u32) -> u64 {
             hash ^= u64::from(px);
             hash = hash.wrapping_mul(0x100000001b3);
         }
+    }
+    hash
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn fingerprint_packed_rgba_64x64(samples: &[u32; 4096]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &px in samples {
+        hash ^= u64::from(px);
+        hash = hash.wrapping_mul(0x100000001b3);
     }
     hash
 }

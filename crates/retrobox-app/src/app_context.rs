@@ -81,13 +81,9 @@ impl AppContext {
         let library = Arc::new(Mutex::new(
             GameLibrary::open(root.join("library.tsv")).expect("cannot open game library"),
         ));
-        // 凭据经 CredentialStore 端口注入元数据服务（实现来自 retrobox-platform）
+        // 凭据经 CredentialStore 端口注入元数据服务（实现来自 retrobox-platform）；
+        // 封面入队延迟到应用层读取 cover_mode 后于后台执行，避免禁用自动封面时仍误入队。
         let metadata_queue = MetadataQueue::from_env(root.join("cover-cache"), &default_store());
-        if metadata_queue.enabled() {
-            for entry in library.lock().unwrap().entries().iter().cloned() {
-                metadata_queue.enqueue(entry);
-            }
-        }
         let runtime = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
         Self { root, bios_dir, bios_config, bios_report, store, engine, library, metadata_queue, runtime }
     }

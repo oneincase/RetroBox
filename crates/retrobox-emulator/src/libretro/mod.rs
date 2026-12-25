@@ -1222,6 +1222,82 @@ mod frontend_tests {
     }
 
     #[test]
+    fn pinned_cstrings_deduplicate_and_survive_hashset_rehash() {
+        let mut pinned = Vec::new();
+        for idx in 0..512 {
+            let s = std::ffi::CString::new(format!("/tmp/retrobox-pin-{idx}")).unwrap();
+            let ptr = super::callbacks::pin_cstr(&s);
+            assert_eq!(super::callbacks::pin_cstr(&s), ptr);
+            pinned.push((s, ptr));
+        }
+        for (expected, ptr) in &pinned {
+            let observed = unsafe { CStr::from_ptr(*ptr) };
+            assert_eq!(observed, expected.as_c_str());
+        }
+    }
+
+    #[test]
+    fn clear_session_env_state_resets_callbacks_and_video_globals() {
+        let _guard = globals_guard();
+        unsafe extern "C" fn dummy_kb(
+            _down: bool,
+            _keycode: u32,
+            _character: u32,
+            _modifiers: u16,
+        ) {
+        }
+        unsafe extern "C" fn dummy_ft(_usec: i64) {}
+        unsafe extern "C" fn dummy_set_eject(_ejected: bool) -> bool {
+            false
+        }
+        unsafe extern "C" fn dummy_get_eject() -> bool {
+            false
+        }
+        unsafe extern "C" fn dummy_get_idx() -> u32 {
+            0
+        }
+        unsafe extern "C" fn dummy_set_idx(_idx: u32) -> bool {
+            false
+        }
+        unsafe extern "C" fn dummy_get_num() -> u32 {
+            2
+        }
+
+        let mut fmt = PIXEL_RGB565;
+        assert!(unsafe {
+            environment(ENV_SET_PIXEL_FORMAT, (&raw mut fmt).cast::<c_void>())
+        });
+        let mut rot = 1u32;
+        assert!(unsafe { environment(9, (&raw mut rot).cast::<c_void>()) }); // ENV_SET_ROTATION
+        *super::callbacks::KEYBOARD_CALLBACK.lock().unwrap() = Some(dummy_kb);
+        *super::callbacks::FRAME_TIME_CALLBACK.lock().unwrap() =
+            Some(super::ffi::RetroFrameTimeCallback {
+                callback: Some(dummy_ft),
+                reference: 16_667,
+            });
+        *super::callbacks::DISK_CONTROL.lock().unwrap() =
+            Some(super::ffi::RetroDiskControlCallback {
+                set_eject_state: Some(dummy_set_eject),
+                get_eject_state: Some(dummy_get_eject),
+                get_image_index: Some(dummy_get_idx),
+                set_image_index: Some(dummy_set_idx),
+                get_num_images: Some(dummy_get_num),
+                replace_image_index: None,
+                add_image_index: None,
+            });
+        assert_eq!(disc_status(), Some((0, 2)));
+
+        super::callbacks::clear_session_env_state();
+        assert_eq!(*super::callbacks::PIXEL_FORMAT.lock().unwrap(), PIXEL_XRGB8888);
+        assert_eq!(*super::callbacks::ROTATION.lock().unwrap(), 0);
+        assert!(super::callbacks::KEYBOARD_CALLBACK.lock().unwrap().is_none());
+        assert!(super::callbacks::FRAME_TIME_CALLBACK.lock().unwrap().is_none());
+        assert!(disc_status().is_none());
+        assert!(hw_render_callback().is_none());
+        assert_eq!(rumble_state(), (0, 0));
+    }
+
+    #[test]
     #[ignore = "needs compiled cemu_libretro via RETROBOX_WIIU_CORE (or platforms/macos/cemu_libretro.dylib)"]
     fn cemu_core_exposes_metal_gpu_api_and_passes_abi() {
         let _guard = globals_guard();

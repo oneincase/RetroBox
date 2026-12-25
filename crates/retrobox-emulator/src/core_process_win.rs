@@ -55,6 +55,7 @@ use super::SHM_SLOTS;
 
 pub(super) const ENV_IPC_PIPE: &str = "RETROBOX_IPC_PIPE";
 pub(super) const ENV_SHM_NAME: &str = "RETROBOX_SHM_NAME";
+pub(super) const ENV_SHM_SLOT_BYTES: &str = "RETROBOX_SHM_SLOT_BYTES";
 pub(super) const ENV_PARENT_PID: &str = "RETROBOX_PARENT_PID";
 
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);

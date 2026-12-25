@@ -297,19 +297,30 @@ impl Session {
                             .find(|e| e.id == id)
                             .cloned()
                             .ok_or("Game missing")?;
-                        let size = std::fs::metadata(&entry.path)
-                            .map_err(|e| launch_error_text(&e.to_string()))?
-                            .len();
+                        let meta = std::fs::metadata(&entry.path)
+                            .map_err(|e| launch_error_text(&e.to_string()))?;
+                        let size = meta.len();
+                        let modified_at = meta
+                            .modified()
+                            .ok()
+                            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map_or(0, |dur| dur.as_secs());
+                        let unchanged_large = size > 64 * 1024
+                            && size == entry.size
+                            && entry.modified_at > 0
+                            && modified_at == entry.modified_at;
                         let bytes = if size > platforms::LAZY_ROM_LIMIT {
-                            let hash = GameLibrary::hash_file(&entry.path)
-                                .map_err(|e| launch_error_text(&e.to_string()))?;
-                            if hash != entry.sha256 {
-                                return Err(changed());
+                            if !unchanged_large {
+                                let hash = GameLibrary::hash_file(&entry.path)
+                                    .map_err(|e| launch_error_text(&e.to_string()))?;
+                                if hash != entry.sha256 {
+                                    return Err(changed());
+                                }
                             }
                             Vec::new()
                         } else {
                             let bytes = read(&entry.path)?;
-                            if library::hash_bytes(&bytes) != entry.sha256 {
+                            if !unchanged_large && library::hash_bytes(&bytes) != entry.sha256 {
                                 return Err(changed());
                             }
                             bytes

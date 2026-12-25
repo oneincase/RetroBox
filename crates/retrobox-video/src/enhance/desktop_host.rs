@@ -183,13 +183,43 @@ fn query_power_and_thermal() -> (PowerMode, ThermalLevel) {
     (PowerMode::Plugged, ThermalLevel::Nominal)
 }
 
+const HOST_PROBE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn cached_ttl<T: Clone>(
+    slot: &std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, T)>>,
+    mut refresh: impl FnMut() -> T,
+) -> T {
+    let mutex = match slot.get() {
+        Some(m) => m,
+        None => slot.get_or_init(|| std::sync::Mutex::new((std::time::Instant::now(), refresh()))),
+    };
+    let mut guard = mutex.lock().unwrap();
+    if guard.0.elapsed() >= HOST_PROBE_TTL {
+        *guard = (std::time::Instant::now(), refresh());
+    }
+    guard.1.clone()
+}
+
+fn cached_refresh_hz() -> f32 {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, f32)>> =
+        std::sync::OnceLock::new();
+    cached_ttl(&CACHE, query_refresh_hz)
+}
+
+fn cached_power_and_thermal() -> (PowerMode, ThermalLevel) {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<(std::time::Instant, (PowerMode, ThermalLevel))>,
+    > = std::sync::OnceLock::new();
+    cached_ttl(&CACHE, query_power_and_thermal)
+}
+
 impl PlatformEnhancementHost for DesktopEnhancementHost {
     fn platform(&self) -> TargetPlatform {
         TargetPlatform::current()
     }
 
     fn display_refresh_range(&self) -> RefreshRange {
-        let hz = query_refresh_hz();
+        let hz = cached_refresh_hz();
         RefreshRange {
             min_hz: 24.0_f32.min(hz),
             max_hz: hz,
@@ -200,11 +230,11 @@ impl PlatformEnhancementHost for DesktopEnhancementHost {
     fn set_preferred_frame_rate(&self, _range: RefreshRange) {}
 
     fn thermal_status(&self) -> ThermalLevel {
-        query_power_and_thermal().1
+        cached_power_and_thermal().1
     }
 
     fn power_mode(&self) -> PowerMode {
-        query_power_and_thermal().0
+        cached_power_and_thermal().0
     }
 
     fn drain_lifecycle_events(&self) -> Vec<PlatformLifecycleEvent> {

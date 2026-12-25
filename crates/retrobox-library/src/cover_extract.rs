@@ -8,7 +8,7 @@
 //!
 //! 其它平台返回 None（NDS 32×32 / 3DS 48×48 内嵌图标太小，被放大后太糊，已移除）。
 
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// 从 ROM 提取封面，返回 PNG 字节。找不到内嵌图或解析失败返回 None。
@@ -440,33 +440,9 @@ fn extract_wua_icon_png(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn decode_zstd_block_if_available(compressed: &[u8]) -> Option<Vec<u8>> {
-    if !compressed.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-        return None;
-    }
-    let mut child = std::process::Command::new("zstd")
-        .args(["-d", "-q", "-c"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(compressed);
-    }
-    let mut out = Vec::new();
-    let read_res = child
-        .stdout
-        .take()
-        .map(|stdout| stdout.take((ZAR_BLOCK_LEN + 1) as u64).read_to_end(&mut out));
-    if out.len() > ZAR_BLOCK_LEN {
-        let _ = child.kill();
-    }
-    let status = child.wait().ok()?;
-    if matches!(read_res, Some(Ok(_))) && status.success() && out.len() == ZAR_BLOCK_LEN {
-        Some(out)
-    } else {
-        None
-    }
+    crate::zstd_pure::decompress_zstd(compressed, ZAR_BLOCK_LEN)
+        .ok()
+        .filter(|out| out.len() == ZAR_BLOCK_LEN)
 }
 
 fn read_zar_stream_range(
@@ -705,6 +681,7 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn make_tga_32(w: u16, h: u16, top_down: bool, rgba_pixels: &[u8]) -> Vec<u8> {
         let mut out = vec![0u8; 18 + rgba_pixels.len()];
