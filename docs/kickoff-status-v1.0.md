@@ -1,5 +1,18 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 Wii U（Cemu）macOS Metal 启动闪退修复（2026-12-25）
+
+### 根因与修复
+- **修复上游 `MetalRenderer` 构造函数缓冲区越界导致启动 `SIGSEGV`（[`cemu-libretro-01-metal-headless.patch`](../prototype/scripts/cemu-libretro-01-metal-headless.patch) / [`prototype/CORES.md`](../prototype/CORES.md)）**：
+  - 上游 `MetalRenderer.h` 定义 `m_state.m_uniformBufferOffsets[METAL_GENERAL_SHADER_TYPE_TOTAL][MAX_MTL_BUFFERS]`（3×31），而构造函数循环上界误写为 `METAL_SHADER_TYPE_TOTAL`（4），越界写入 248 字节 `INVALID_OFFSET`（`0xFFFFFFFFFFFFFFFF`），直接覆写紧随其后的无头渲染成员 `m_compositeTexture` / `m_compositeSRGBView`；随后 `libretro_context_reset` → `CreatePresentationImage` → `DestroyPresentationImage` 对 `0xFFFFFFFFFFFFFFFF` 调用 `release()` 触发 `objc_msgSend` `EXC_BAD_ACCESS (0x10)` 闪退；
+  - 将循环上界修正为 `METAL_GENERAL_SHADER_TYPE_TOTAL`，并在 `CreatePresentationImage` 中补充 `NS::AutoreleasePool` 守卫防止无头线程泄漏自动释放的 `MTL::TextureDescriptor`，重编并重新签名 `platforms/macos/cemu_libretro.dylib`。
+
+### 验证结果
+- 补丁洁净验收：基于 `CEMU_REV` (`4276022e`) 洁净源码依次 `git apply --check` 通过 `01`/`02` 补丁，0 空白警告。
+- 实机无头 Metal 启动验收（WUP/NUS `title.tmd` 格式）：
+  - `runtime_smoke_dumps_frames_for_provided_platforms` 与 `worker_boots_and_reports_optimal_hw_backend` 独立子进程双游戏实测通过（1280×720 渲染 99–107 帧、`hw_backend=Metal`、画面色彩与 MoltenVK Vulkan 基线逐像素一致、音频输出与退出刷盘卸载均无崩溃）。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**291 passed, 0 failed, 44 ignored**；`python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 UI 缺陷整改第四批（Batch 4D）：按键提示贯通、视觉打磨、首页退出确认与双语收口（2026-12-25）
 
 ### 完成清单

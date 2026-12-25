@@ -56,7 +56,7 @@ index 48cca54..9c83cc7 100644
      auto& renderPipelineState = m_cache[cacheIndex];
      if (renderPipelineState)
 diff --git a/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp b/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp
-index 6f94b26..f9a552d 100644
+index 6f94b26..29c894d 100644
 --- a/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp
 +++ b/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp
 @@ -22,6 +22,11 @@
@@ -80,6 +80,15 @@ index 6f94b26..f9a552d 100644
  {
      // Options
  
+@@ -234,7 +239,7 @@ MetalRenderer::MetalRenderer() : Renderer(RendererAPI::Metal)
+    	for (uint32 i = 0; i < MAX_MTL_VERTEX_BUFFERS; i++)
+         m_state.m_vertexBufferOffsets[i] = INVALID_OFFSET;
+ 
+-   	for (uint32 i = 0; i < METAL_SHADER_TYPE_TOTAL; i++)
++    for (uint32 i = 0; i < METAL_GENERAL_SHADER_TYPE_TOTAL; i++)
+     {
+         for (uint32 j = 0; j < MAX_MTL_BUFFERS; j++)
+             m_state.m_uniformBufferOffsets[i][j] = INVALID_OFFSET;
 @@ -269,6 +274,7 @@ MetalRenderer::MetalRenderer() : Renderer(RendererAPI::Metal)
  
  MetalRenderer::~MetalRenderer()
@@ -210,7 +219,7 @@ index 6f94b26..f9a552d 100644
      if (swapTV)
          SwapBuffer(true);
      if (swapDRC)
-@@ -460,10 +532,316 @@ void MetalRenderer::HandleScreenshotRequest(LatteTextureView* texView, bool padV
+@@ -460,10 +532,319 @@ void MetalRenderer::HandleScreenshotRequest(LatteTextureView* texView, bool padV
  		SaveScreenshot(rgb_data, width, height, !padView);
  }
  
@@ -268,6 +277,9 @@ index 6f94b26..f9a552d 100644
 +{
 +    if (!m_device || width == 0 || height == 0)
 +        return;
++
++    auto* pool = NS::AutoreleasePool::alloc()->init();
++    struct PoolGuard { NS::AutoreleasePool* p; ~PoolGuard() { if (p) p->release(); } } poolGuard{pool};
 +
 +    Flush(true);
 +    ProcessFinishedCommandBuffers();
@@ -527,7 +539,7 @@ index 6f94b26..f9a552d 100644
      if (!AcquireDrawable(!padView))
          return;
  
-@@ -522,6 +900,8 @@ void MetalRenderer::DrawBackbufferQuad(LatteTextureView* texView, RendererOutput
+@@ -522,6 +903,8 @@ void MetalRenderer::DrawBackbufferQuad(LatteTextureView* texView, RendererOutput
  
  bool MetalRenderer::BeginFrame(bool mainWindow)
  {
