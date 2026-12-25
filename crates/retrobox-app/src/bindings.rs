@@ -255,27 +255,183 @@ pub(crate) fn publish_key_bindings(ui: &AppWindow, prefs: &AppPrefs) {
     ui.set_pad_bindings(binding_rows(GAMEPAD_BUTTON_DEFAULTS, &eff_pad, en));
 }
 
+/// 将核心选项分类归入 `video` / `audio` / `input` / `system` 供搜索栏筛选。
+pub(crate) fn core_option_category(key: &str) -> &'static str {
+    let k = key.to_ascii_lowercase();
+    if [
+        "audio", "sound", "volume", "mic", "dsp", "aac", "mute", "reverb",
+    ]
+    .iter()
+    .any(|kw| k.contains(kw))
+    {
+        return "audio";
+    }
+    if [
+        "input",
+        "pad",
+        "stick",
+        "deadzone",
+        "rumble",
+        "touch",
+        "gyro",
+        "motion",
+        "mouse",
+        "pointer",
+        "stylus",
+        "controller",
+        "lightgun",
+        "dpad",
+        "trigger",
+        "button",
+        "multitap",
+    ]
+    .iter()
+    .any(|kw| k.contains(kw))
+    {
+        return "input";
+    }
+    if [
+        "video",
+        "gfx",
+        "gpu",
+        "render",
+        "resolution",
+        "res",
+        "shader",
+        "vulkan",
+        "metal",
+        "opengl",
+        "vsync",
+        "aspect",
+        "filter",
+        "msaa",
+        "anisotrop",
+        "fps",
+        "screen",
+        "drc",
+        "internal",
+        "texture",
+        "upscale",
+        "widescreen",
+        "frameskip",
+        "crop",
+        "overscan",
+        "color",
+        "palette",
+        "scanline",
+        "deinterlace",
+        "bc1",
+        "xbr",
+        "pgxp",
+    ]
+    .iter()
+    .any(|kw| k.contains(kw))
+    {
+        return "video";
+    }
+    "system"
+}
+
+/// 依据 Wii U 核心选项 `cemu_screen_layout1` 格式化快捷切换角标文案。
+pub(crate) fn wiiu_screen_mode_label(rt: &Runtime, en: bool) -> String {
+    if rt.platform != "wiiu" {
+        return String::new();
+    }
+    let entries = rt.core_option_entries();
+    let Some(entry) = entries.iter().find(|e| e.key == "cemu_screen_layout1") else {
+        return if en { "TV/Pad" } else { "双屏" }.to_owned();
+    };
+    let v = entry.current_value.trim().to_ascii_lowercase();
+    if v.contains("gamepad") || v.contains("drc") {
+        "GamePad".to_owned()
+    } else if v.starts_with("tv") || v == "default screen" {
+        if en { "TV" } else { "TV 主屏" }.to_owned()
+    } else if v.contains("both") || v.contains("separated") {
+        if en { "Split" } else { "双屏" }.to_owned()
+    } else {
+        entry.display_value_label(&entry.current_value, en)
+    }
+}
+
+/// 平台触控坐标修正：在 Wii U 纯 TV 视图（未展示 GamePad）下屏蔽误触点击。
+pub(crate) fn map_stylus_coords(
+    platform: &str,
+    cemu_layout: Option<&str>,
+    x: f32,
+    y: f32,
+) -> Option<(f32, f32)> {
+    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return None;
+    }
+    if platform == "wiiu" {
+        if let Some(layout) = cemu_layout {
+            let v = layout.trim().to_ascii_lowercase();
+            if (v.starts_with("tv") || v == "default screen")
+                && !v.contains("both")
+                && !v.contains("gamepad")
+                && !v.contains("separated")
+            {
+                return None;
+            }
+        }
+    }
+    Some((x, y))
+}
+
+/// 空闲态动态降频间隔（纯静态界面 250ms，活跃输入/任务态 32ms，游玩态遵循核心节拍）。
+pub(crate) fn compute_loop_interval_ms(
+    playing_unpaused: bool,
+    playing_tick_ms: u64,
+    active_ui: bool,
+) -> u64 {
+    if playing_unpaused {
+        playing_tick_ms
+    } else if active_ui {
+        32
+    } else {
+        250
+    }
+}
+
 fn publish_core_options(ui: &AppWindow, rt: &Runtime) {
     let en = ui.get_is_english();
+    ui.set_wiiu_screen_mode(wiiu_screen_mode_label(rt, en).into());
     let entries = rt.core_option_entries();
+    ui.set_core_options_total(entries.len() as i32);
+    let query = ui.get_core_options_query().trim().to_ascii_lowercase();
+    let category = ui.get_core_options_category();
     let rows: Vec<CoreOptionItem> = entries
         .into_iter()
-        .map(|e| {
+        .filter(|e| category == "all" || core_option_category(&e.key) == category.as_str())
+        .filter_map(|e| {
             let label = e.display_value_label(&e.current_value, en);
             let choices_text = e.display_choices(en).join(" / ");
             let desc = e.display_desc(en);
             let info = e.display_info(en);
-            CoreOptionItem {
+            if !query.is_empty()
+                && !e.key.to_ascii_lowercase().contains(&query)
+                && !desc.to_ascii_lowercase().contains(&query)
+                && !info.to_ascii_lowercase().contains(&query)
+            {
+                return None;
+            }
+            Some(CoreOptionItem {
                 key: e.key.into(),
                 desc: desc.into(),
                 info: info.into(),
                 current_value: e.current_value.into(),
                 current_label: label.into(),
                 choices_text: choices_text.into(),
-            }
+            })
         })
         .collect();
+    let len = rows.len() as i32;
     ui.set_core_options(ModelRc::new(VecModel::from(rows)));
+    if len == 0 {
+        ui.set_core_options_index(0);
+    } else if ui.get_core_options_index() >= len {
+        ui.set_core_options_index(len - 1);
+    }
 }
 
 fn format_backup_row(b: &sync::BackupEntry) -> SyncBackupItem {
@@ -357,6 +513,7 @@ fn apply_core_report(
     cores: &[retrobox_platform::cores::CoreFileReport],
 ) {
     update_core_missing(cores);
+    sync_core_missing_into_ui(ui);
     let ok = cores.iter().filter(|c| c.available).count();
     let total = cores.len();
     ui.set_core_ok_count(ok as i32);
@@ -1689,7 +1846,21 @@ fn bind_gameplay_actions(
 ) {
     ui.on_stylus({
         let runtime = Rc::clone(runtime);
-        move |x, y, down| runtime.borrow_mut().input.touch(x, y, down)
+        move |x, y, down| {
+            let mut rt = runtime.borrow_mut();
+            let layout = if rt.platform == "wiiu" {
+                rt.core_option_entries()
+                    .into_iter()
+                    .find(|e| e.key == "cemu_screen_layout1")
+                    .map(|e| e.current_value)
+            } else {
+                None
+            };
+            match map_stylus_coords(&rt.platform, layout.as_deref(), x, y) {
+                Some((mx, my)) => rt.input.touch(mx, my, down),
+                None => rt.input.touch(-1.0, -1.0, false),
+            }
+        }
     });
     ui.on_virtual_input({
         let runtime = Rc::clone(runtime);
@@ -1767,7 +1938,7 @@ fn bind_gameplay_actions(
             if let Some(ui) = ui_handle.upgrade() {
                 let opening = !ui.get_pause_open();
                 if opening {
-                    let id = {
+                    let (id, wiiu_mode) = {
                         let rt = runtime.borrow();
                         rt.audio.flush();
                         eprintln!(
@@ -1775,8 +1946,12 @@ fn bind_gameplay_actions(
                             rt.active_game_id,
                             rt.audio.audible_frames()
                         );
-                        rt.active_game_id.clone()
+                        (
+                            rt.active_game_id.clone(),
+                            wiiu_screen_mode_label(&rt, ui.get_is_english()),
+                        )
                     };
+                    ui.set_wiiu_screen_mode(wiiu_mode.into());
                     if let Some(id) = id {
                         inspect_slots_into_ui(&ui, &session.engine, id);
                     }
@@ -1787,12 +1962,112 @@ fn bind_gameplay_actions(
                 } else {
                     let mut rt = runtime.borrow_mut();
                     rt.input.clear_desktop();
+                    if rt.platform == "psv" && ui.get_psv_rear_touch() {
+                        rt.input.set_virtual_button(12, true);
+                    }
                     rt.start_sim();
                 }
                 if ui.get_state_message() != "core-lost" {
                     ui.set_state_message("".into());
                 }
                 ui.set_pause_open(opening);
+            }
+        }
+    });
+
+    ui.on_toggle_psv_rear_touch({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        move || {
+            let Some(ui) = ui_handle.upgrade() else {
+                return;
+            };
+            let next = !ui.get_psv_rear_touch();
+            ui.set_psv_rear_touch(next);
+            runtime.borrow_mut().input.set_virtual_button(12, next);
+            let en = ui.get_is_english();
+            ui.set_toast(
+                if next {
+                    if en {
+                        "PS Vita Rear Touch (L2) enabled"
+                    } else {
+                        "PS Vita 背部触控 (L2) 已开启"
+                    }
+                } else if en {
+                    "PS Vita Rear Touch (L2) disabled"
+                } else {
+                    "PS Vita 背部触控 (L2) 已关闭"
+                }
+                .into(),
+            );
+        }
+    });
+
+    ui.on_toggle_wiiu_screen_view({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let io = io.clone();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else {
+                return;
+            };
+            let rt = runtime.borrow();
+            let entries = rt.core_option_entries();
+            let Some(entry) = entries.into_iter().find(|e| e.key == "cemu_screen_layout1") else {
+                return;
+            };
+            let candidates: Vec<(String, String)> = entry
+                .values
+                .iter()
+                .filter(|(v, _)| !v.eq_ignore_ascii_case("disabled"))
+                .cloned()
+                .collect();
+            let pool = if candidates.is_empty() {
+                entry.values.clone()
+            } else {
+                candidates
+            };
+            if pool.is_empty() {
+                return;
+            }
+            let cur = pool
+                .iter()
+                .position(|(v, _)| v == &entry.current_value)
+                .unwrap_or(0);
+            let next_val = pool[(cur + 1) % pool.len()].0.clone();
+            if let Some(remote) = rt.remote.clone() {
+                io.run_core(
+                    move || remote.set_core_option("cemu_screen_layout1", &next_val),
+                    move |ui, rt, res| {
+                        if res.is_ok() {
+                            let rt_ref = rt.borrow();
+                            publish_core_options(ui, &rt_ref);
+                            let mode = wiiu_screen_mode_label(&rt_ref, ui.get_is_english());
+                            ui.set_wiiu_screen_mode(mode.clone().into());
+                            ui.set_toast(
+                                if ui.get_is_english() {
+                                    format!("Wii U Screen: {mode}")
+                                } else {
+                                    format!("Wii U 屏幕布局：{mode}")
+                                }
+                                .into(),
+                            );
+                        }
+                    },
+                );
+            } else {
+                let _ = rt.set_core_option("cemu_screen_layout1", &next_val);
+                publish_core_options(&ui, &rt);
+                let mode = wiiu_screen_mode_label(&rt, ui.get_is_english());
+                ui.set_wiiu_screen_mode(mode.clone().into());
+                ui.set_toast(
+                    if ui.get_is_english() {
+                        format!("Wii U Screen: {mode}")
+                    } else {
+                        format!("Wii U 屏幕布局：{mode}")
+                    }
+                    .into(),
+                );
             }
         }
     });
@@ -1975,9 +2250,21 @@ fn bind_gameplay_actions(
         let runtime = Rc::clone(runtime);
         move || {
             if let Some(ui) = ui_handle.upgrade() {
+                ui.set_core_options_query("".into());
+                ui.set_core_options_category("all".into());
                 publish_core_options(&ui, &runtime.borrow());
                 ui.set_core_options_index(0);
                 ui.set_core_options_open(true);
+            }
+        }
+    });
+
+    ui.on_filter_core_options({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                publish_core_options(&ui, &runtime.borrow());
             }
         }
     });
@@ -3210,7 +3497,10 @@ fn start_main_loop(
     let metadata_dirty_batches = Arc::new(AtomicU32::new(0));
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), {
         let ui_handle = ui.as_weak();
-        let mut frame: u64 = 0;
+        let mut last_clock_at = std::time::Instant::now() - Duration::from_secs(2);
+        let mut last_pairing_at = std::time::Instant::now();
+        let mut last_metadata_at = std::time::Instant::now();
+        let mut last_auto_cycle_at = std::time::Instant::now();
         let mut notice = (SharedString::default(), SharedString::default());
         let mut shown = std::time::Instant::now();
         let mut perf_at = std::time::Instant::now();
@@ -3238,7 +3528,6 @@ fn start_main_loop(
             if runtime.try_borrow().is_err() {
                 return;
             }
-            frame += 1;
             let ui = ui_handle.upgrade().unwrap();
             let current = (ui.get_load_error(), ui.get_toast());
             if current != notice {
@@ -3251,31 +3540,34 @@ fn start_main_loop(
                 ui.set_load_error("".into());
                 ui.set_toast("".into());
             }
+            let gamepad_known = ui.get_gamepad_connected();
+            let capturing_pad = !ui.get_capturing_action().is_empty()
+                && ui.get_capturing_target() == "pad";
+            let clock_due = last_clock_at.elapsed() >= Duration::from_secs(1);
             if ui.get_current_page() != "playing"
                 || ui.get_pause_open()
                 || ui.get_app_exit_confirm_open()
             {
-                let mut rt = runtime.borrow_mut();
-                if ui.get_current_page() == "settings"
-                    && !ui.get_capturing_action().is_empty()
-                    && ui.get_capturing_target() == "pad"
-                {
-                    if let Some(code) = rt.input.poll_captured_gamepad_button() {
+                if gamepad_known || capturing_pad || clock_due {
+                    let mut rt = runtime.borrow_mut();
+                    if ui.get_current_page() == "settings" && capturing_pad {
+                        if let Some(code) = rt.input.poll_captured_gamepad_button() {
+                            drop(rt);
+                            ui.invoke_capture_pad_button(code.into());
+                        }
+                    } else if gamepad_known || rt.input.has_gamepad() {
+                        let actions: Vec<&'static str> = rt.input.ui_gamepad_actions();
                         drop(rt);
-                        ui.invoke_capture_pad_button(code.into());
-                    }
-                } else {
-                    let actions: Vec<&'static str> = rt.input.ui_gamepad_actions();
-                    drop(rt);
-                    for action in actions {
-                        ui.invoke_ui_action(action.into());
+                        for action in actions {
+                            ui.invoke_ui_action(action.into());
+                        }
                     }
                 }
             }
-            if *AUTO_CYCLE_ENABLED
-                .get_or_init(|| std::env::var("RETROBOX_UI_AUTO_CYCLE").as_deref() == Ok("1"))
-                && frame % 300 == 0
-            {
+            let auto_cycle = *AUTO_CYCLE_ENABLED
+                .get_or_init(|| std::env::var("RETROBOX_UI_AUTO_CYCLE").as_deref() == Ok("1"));
+            if auto_cycle && last_auto_cycle_at.elapsed() >= Duration::from_secs(5) {
+                last_auto_cycle_at = std::time::Instant::now();
                 let next = match ui.get_current_page().as_str() {
                     "home" => "library",
                     "library" => "favorites",
@@ -3285,14 +3577,18 @@ fn start_main_loop(
                 eprintln!("[nav-timing] auto-cycle -> {next}");
                 ui.invoke_navigate(next.into());
             }
-            if frame % 64 == 0 {
+            if clock_due {
+                last_clock_at = std::time::Instant::now();
                 ui.set_clock_text(now_hhmm().into());
                 ui.set_now_unix(now_unix());
                 let rt = runtime.borrow();
                 ui.set_gamepad_connected(rt.input.has_gamepad());
                 ui.set_gamepad_name(rt.input.gamepad_name().unwrap_or_default().into());
             }
-            if frame % 16 == 0 {
+            if ui.get_pairing_status() == "waiting"
+                && last_pairing_at.elapsed() >= Duration::from_millis(250)
+            {
+                last_pairing_at = std::time::Instant::now();
                 if let Some(deadline) = *pairing_deadline.lock().unwrap() {
                     let left = deadline
                         .saturating_duration_since(std::time::Instant::now())
@@ -3302,10 +3598,11 @@ fn start_main_loop(
                     }
                 }
             }
-            if frame % 12 == 0
+            if last_metadata_at.elapsed() >= Duration::from_millis(190)
                 && !metadata_active.load(Ordering::SeqCst)
                 && !REFRESH_IN_FLIGHT.load(Ordering::SeqCst)
             {
+                last_metadata_at = std::time::Instant::now();
                 let results = metadata_queue.drain_batch(12);
                 if !results.is_empty() {
                     let (library, active, dirty_flag, batch_counter, m_queue) = (
@@ -3493,11 +3790,21 @@ fn start_main_loop(
                 && !ui.get_pause_open()
                 && !ui.get_app_exit_confirm_open()
                 && !ui.get_busy();
+            let active_ui = ui.get_gamepad_connected()
+                || capturing_pad
+                || ui.get_pairing_status() == "waiting"
+                || !notice.0.is_empty()
+                || !notice.1.is_empty()
+                || metadata_active.load(Ordering::Acquire)
+                || metadata_queue.has_pending()
+                || library_save_dirty.load(Ordering::Acquire)
+                || ui.get_scan_active()
+                || auto_cycle;
             let (desired_interval_ms, continuous_vsync) = if playing_unpaused {
                 let disp = display.borrow();
                 (disp.desired_tick_interval_ms(), disp.wants_continuous_vsync())
             } else {
-                (16, false)
+                (compute_loop_interval_ms(false, 16, active_ui), false)
             };
             vsync_active.store(continuous_vsync, Ordering::Release);
             if continuous_vsync {
@@ -4594,5 +4901,45 @@ fn bind_software_updater(
                     );
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod batch3a_tests {
+    use super::{compute_loop_interval_ms, core_option_category, map_stylus_coords};
+
+    #[test]
+    fn compute_loop_interval_drops_to_250ms_on_idle() {
+        assert_eq!(compute_loop_interval_ms(true, 8, false), 8);
+        assert_eq!(compute_loop_interval_ms(false, 8, true), 32);
+        assert_eq!(compute_loop_interval_ms(false, 8, false), 250);
+    }
+
+    #[test]
+    fn core_option_category_classifies_known_keys() {
+        assert_eq!(core_option_category("cemu_audio_channels"), "audio");
+        assert_eq!(core_option_category("cemu_screen_layout1"), "video");
+        assert_eq!(core_option_category("vita3k_show_touchpad_cursor"), "input");
+        assert_eq!(core_option_category("cemu_thread_quantum"), "system");
+    }
+
+    #[test]
+    fn map_stylus_coords_blocks_wiiu_tv_only_view_and_clamps_bounds() {
+        assert_eq!(
+            map_stylus_coords("wiiu", Some("TV"), 0.5, 0.5),
+            None
+        );
+        assert_eq!(
+            map_stylus_coords("wiiu", Some("Both Screens"), 0.5, 0.75),
+            Some((0.5, 0.75))
+        );
+        assert_eq!(
+            map_stylus_coords("wiiu", Some("GamePad"), 0.3, 0.4),
+            Some((0.3, 0.4))
+        );
+        assert_eq!(
+            map_stylus_coords("nds", None, -0.1, 0.4),
+            None
+        );
     }
 }

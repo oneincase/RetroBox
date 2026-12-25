@@ -2,6 +2,7 @@ import { Theme } from "../theme.slint";
 import { Icon } from "../components/icon.slint";
 import { PerfHud } from "../components/perf_hud.slint";
 import { VirtualPad } from "../components/virtual_pad.slint";
+import { WindowDragArea, WindowCaptionButtons } from "../components/window_chrome.slint";
 import { PerfSample } from "../models.slint";
 import { UiText } from "../state/helpers.slint";
 
@@ -42,6 +43,8 @@ export component PlayingPage inherits Rectangle {
     in property <int> fast-forward: 1;
     in property <bool> touch-controls: false;
     in property <float> touch-opacity: 0.75;
+    in property <string> wiiu-screen-mode: "";
+    in property <bool> psv-rear-touch: false;
     in property <bool> external-strip-hover: false;
     in property <bool> use-mac-traffic-lights: true;
     in-out property <bool> strip-hovered: false;
@@ -54,6 +57,8 @@ export component PlayingPage inherits Rectangle {
     callback cycle-speed();
     callback take-screenshot();
     callback save-and-exit-game();
+    callback toggle-wiiu-screen-view();
+    callback toggle-psv-rear-touch();
     callback minimize-window();
     callback request-app-exit();
     callback begin-window-drag();
@@ -61,6 +66,7 @@ export component PlayingPage inherits Rectangle {
     callback end-window-drag();
 
     property <bool> caption-hovered: false;
+    property <bool> wiiu-btn-hovered: false;
     changed maximized => { root.caption-hovered = false; }
     changed pause-open => { root.caption-hovered = false; }
     changed use-mac-traffic-lights => { root.caption-hovered = false; }
@@ -69,6 +75,7 @@ export component PlayingPage inherits Rectangle {
         || mute-btn.has-hover
         || speed-btn.has-hover
         || shot-btn.has-hover
+        || wiiu-btn-hovered
         || save-exit-btn.has-hover
         || caption-hovered);
     changed active-strip-hover => { root.strip-hovered = self.active-strip-hover; }
@@ -76,6 +83,14 @@ export component PlayingPage inherits Rectangle {
     property <bool> strip-visible: root.active-strip-hover
         || (!root.pause-open && root.external-strip-hover)
         || pause-open;
+    property <bool> pad-extra-triggers: root.current-game-platform == "PSV"
+        || root.current-game-platform == "WIIU"
+        || root.current-game-platform == "PS1"
+        || root.current-game-platform == "PS2"
+        || root.current-game-platform == "PSP"
+        || root.current-game-platform == "GC"
+        || root.current-game-platform == "3DS";
+    property <bool> pad-rear-touch: root.current-game-platform == "PSV";
 
     background: #000000;
     Rectangle {
@@ -133,20 +148,31 @@ export component PlayingPage inherits Rectangle {
 
     if root.touch-controls && !root.pause-open : VirtualPad {
         width: parent.width; height: parent.height;
+        is-english: root.is-english;
         pad-opacity: root.touch-opacity;
+        show-extra-triggers: root.pad-extra-triggers;
+        show-rear-touch: root.pad-rear-touch;
+        rear-touch-latched: root.psv-rear-touch;
         button-event(bit, down) => {
             root.focus-game();
             root.virtual-input(bit, down);
         }
+        toggle-rear-touch => {
+            root.focus-game();
+            root.toggle-psv-rear-touch();
+        }
     }
 
     if root.perf-enabled && (root.perf-fps-value != "" || root.perf-text != "") : PerfHud {
-        x: (root.perf-position == "top-left" || root.perf-position == "bottom-left")
-            ? 16px
-            : parent.width - self.width - 16px;
-        y: (root.perf-position == "bottom-left" || root.perf-position == "bottom-right")
-            ? parent.height - self.height - 16px
-            : (root.strip-visible ? 54px : 14px);
+        property <bool> pad-active: root.touch-controls && !root.pause-open;
+        property <bool> hud-left: root.perf-position == "top-left" || root.perf-position == "bottom-left";
+        property <bool> hud-bottom: root.perf-position == "bottom-left" || root.perf-position == "bottom-right";
+        x: self.hud-left ? 16px : parent.width - self.width - 16px;
+        y: self.hud-bottom
+            ? (self.pad-active ? parent.height - self.height - 208px : parent.height - self.height - 16px)
+            : (self.pad-active
+                ? (self.hud-left && root.pad-rear-touch ? 148px : 106px)
+                : (root.strip-visible ? 54px : 14px));
         is-english: root.is-english;
         reduce-motion: root.reduce-motion;
         fg-active: root.perf-fg-active;
@@ -169,38 +195,18 @@ export component PlayingPage inherits Rectangle {
         animate y { duration: Theme.anim-fast; }
     }
 
-    // 无顶部菜单栏：顶部常驻 32px 隐形拖拽/双击最大化带，悬停滑出 HUD 与右上角快速保存退出 + 极简 2 键
+    // 无顶部菜单栏：空闲态仅留 24px 隐形拖拽条减少遮挡，悬停滑出完整 44px 顶部控制带
     Rectangle {
-        x: 0; y: 0; width: parent.width; height: root.strip-visible ? 44px : 32px;
+        x: 0; y: 0; width: parent.width; height: root.strip-visible ? 44px : 24px;
         background: root.strip-visible ? #08101ED9 : transparent;
         animate background { duration: Theme.anim-fast; }
-        top-zone := TouchArea {
+        top-zone := WindowDragArea {
             width: parent.width; height: parent.height;
-            property <length> press-x;
-            property <length> press-y;
-            property <bool> dragging: false;
-            pointer-event(ev) => {
-                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                    self.press-x = self.mouse-x;
-                    self.press-y = self.mouse-y;
-                    self.dragging = false;
-                    root.begin-window-drag();
-                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                    self.dragging = false;
-                    root.end-window-drag();
-                }
-            }
-            moved => {
-                if (self.pressed) {
-                    if (!self.dragging && (Math.abs((self.mouse-x - self.press-x) / 1px) > 3 || Math.abs((self.mouse-y - self.press-y) / 1px) > 3)) {
-                        self.dragging = true;
-                    }
-                    if (self.dragging) {
-                        root.step-window-drag((self.mouse-x - self.press-x) / 1px, (self.mouse-y - self.press-y) / 1px);
-                    }
-                }
-            }
-            double-clicked => { if !root.full-screen { root.maximized = !root.maximized; } }
+            is-fullscreen: root.full-screen;
+            is-maximized <=> root.maximized;
+            begin-drag => { root.begin-window-drag(); }
+            step-drag(dx, dy) => { root.step-window-drag(dx, dy); }
+            end-drag => { root.end-window-drag(); }
         }
         Rectangle {
             visible: root.strip-visible;
@@ -236,10 +242,25 @@ export component PlayingPage inherits Rectangle {
                     Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "camera"; }
                     shot-btn := TouchArea { mouse-cursor: pointer; clicked => { root.take-screenshot(); } }
                 }
+                if root.current-game-platform == "WIIU" : Rectangle {
+                    width: wiiu-btn-lbl.preferred-width + 20px; height: 34px; border-radius: 10px;
+                    background: wiiu-layout-btn.has-hover ? #FFFFFF24 : #FFFFFF12;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    wiiu-btn-lbl := Text {
+                        x: 10px; height: parent.height;
+                        text: root.wiiu-screen-mode != "" ? root.wiiu-screen-mode : UiText.tx(is-english, "TV/Pad", "分屏");
+                        color: Theme.status-info; font-size: Theme.font-meta; font-weight: 700; vertical-alignment: center;
+                    }
+                    wiiu-layout-btn := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { root.wiiu-btn-hovered = self.has-hover; }
+                        clicked => { root.toggle-wiiu-screen-view(); }
+                    }
+                }
             }
             Text {
                 x: Math.max(root.use-mac-traffic-lights ? 344px : 260px, left-controls.x + left-controls.width + 16px);
-                width: Math.max(80px, parent.width - (root.use-mac-traffic-lights ? 64px : 172px) - self.x);
+                width: Math.max(40px, parent.width - (root.use-mac-traffic-lights ? 64px : 172px) - self.x);
                 height: parent.height;
                 text: root.current-game-title + (root.current-game-platform != "" ? "  ·  " + root.current-game-platform : "");
                 color: Theme.text-secondary; font-size: Theme.font-small; font-weight: 600;
@@ -252,38 +273,13 @@ export component PlayingPage inherits Rectangle {
                 Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "save-exit"; }
                 save-exit-btn := TouchArea { mouse-cursor: pointer; clicked => { root.save-and-exit-game(); } }
             }
-            if !root.use-mac-traffic-lights : HorizontalLayout {
-                x: parent.width - 114px; y: 5px; width: 100px; height: 34px; spacing: 6px;
-                Rectangle {
-                    width: 28px; height: 34px; border-radius: 8px;
-                    background: win-min-p.has-hover ? #FFFFFF24 : transparent;
-                    Icon { x: 6px; y: 9px; width: 16px; height: 16px; name: "win-minimize"; ink: Theme.text-secondary; }
-                    win-min-p := TouchArea {
-                        mouse-cursor: pointer;
-                        changed has-hover => { root.caption-hovered = self.has-hover || win-max-p.has-hover || win-cls-p.has-hover; }
-                        clicked => { root.caption-hovered = false; root.minimize-window(); }
-                    }
-                }
-                Rectangle {
-                    width: 28px; height: 34px; border-radius: 8px;
-                    background: win-max-p.has-hover ? #FFFFFF24 : transparent;
-                    Icon { x: 6px; y: 9px; width: 16px; height: 16px; name: root.maximized ? "win-restore" : "win-maximize"; ink: Theme.text-secondary; }
-                    win-max-p := TouchArea {
-                        mouse-cursor: pointer;
-                        changed has-hover => { root.caption-hovered = win-min-p.has-hover || self.has-hover || win-cls-p.has-hover; }
-                        clicked => { root.caption-hovered = false; if !root.full-screen { root.maximized = !root.maximized; } }
-                    }
-                }
-                Rectangle {
-                    width: 32px; height: 34px; border-radius: 8px;
-                    background: win-cls-p.has-hover ? #E5484DD9 : transparent;
-                    Icon { x: 8px; y: 9px; width: 16px; height: 16px; name: "win-close"; ink: white; }
-                    win-cls-p := TouchArea {
-                        mouse-cursor: pointer;
-                        changed has-hover => { root.caption-hovered = win-min-p.has-hover || win-max-p.has-hover || self.has-hover; }
-                        clicked => { root.caption-hovered = false; root.request-app-exit(); }
-                    }
-                }
+            if !root.use-mac-traffic-lights : WindowCaptionButtons {
+                x: parent.width - 110px; y: 8px; compact: true;
+                is-fullscreen: root.full-screen;
+                is-maximized <=> root.maximized;
+                changed any-hovered => { root.caption-hovered = self.any-hovered; }
+                minimize-clicked => { root.caption-hovered = false; root.minimize-window(); }
+                close-clicked => { root.caption-hovered = false; root.request-app-exit(); }
             }
         }
     }

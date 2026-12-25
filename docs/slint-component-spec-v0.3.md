@@ -38,11 +38,19 @@
 | `pages/settings_page.slint` | `SettingsPage` | 8 大分类完整设置（常规与音频含监控 4 角定位、更新通道与进度、库与封面、WebDAV 云同步、局域网配对、全平台核心动态库/BIOS 巡检切换清单与目录打开/状态刷新、全局/分平台手柄键盘映射、画面预设与一键重置、以及第 8 类「关于与说明」项目介绍与 `Start`/顶栏胶囊直达） |
 | `components/controller_mapper.slint` | `ControllerMapper` | 高级感硬件交互映射器：支持全局（`all`）与 28 个平台独立作用域切换及单平台清除重置；Pro 手柄人体工学蓝图（16 可点热区、底部 16 实体手柄键芯片实时采集、`pad-bindings` 当前映射直显与摇杆死区实时可视化环）及 65% 机械键盘键帽视图（点按动作与键帽直绑、自动冲突互换）、双列调校卡 |
 | `components/mac_traffic_lights.slint` | `MacTrafficLights` | macOS 左上角三大键（关闭/最小化/独占全屏），仅左上角悬浮时显现 |
+| `components/window_chrome.slint` | `WindowDragArea` / `WindowCaptionButtons` | 跨页面共享无边框窗口拖拽热区与 Win/Linux 紧凑窗口控制三键（消除 `AppWindow` / `PlayingPage` 重复实现） |
+| `components/settings_row.slint` | `SettingsRow` | 统一自适应设置条目行组件（合入原 `InlineSettingsRow`，小窗 `<460px` 自动收紧徽章与按钮宽度） |
+| `components/virtual_pad.slint` | `VirtualPad` | 虚拟触控手柄，支持现代平台 `L2/R2/L3/R3` 与 PS Vita「背部触控 (L2)」锁存按钮（与四角 `PerfHud` 智能错位） |
 | `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（5 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可） |
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |
-| `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率预览（非 PSP 13 行 / PSP 16 行） |
+| `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率预览（`panel-w` 自适应右栏并显示 PSP/PSV/Wii U 重启生效提示） |
 
-## 4. 跨平台窗口兼容与设置页焦点扩展（v0.2.0）
+## 4. `760×480` 响应式收口与 PSV / Wii U / 选项体验增强（v0.3 Batch 3A）
+
+- **`760×480` 最小窗口全页适配**：顶栏折叠 `RETROBOX` 副文字并紧凑化分类胶囊与同步状态药丸（`<860px` 隐藏时钟为三端标题按钮留足宽度）；首页轮播、`LibraryPage` 单平台告警条避让与空态、`DetailPauseOverlay` 动作列表滚动区、`SettingsPage` 侧栏宽度/第 3 类滚动/第 4 类紧凑选项卡与第 7 类 / `AboutOverlay` 动态内容高度均已收敛防裁切。
+- **PSV / Wii U 快捷交互与 `CoreOptionsOverlay` 筛选**：`PlayingPage` 空闲顶部捕获带收窄至 `24px`，游玩页与暂停页支持 Wii U `cemu_screen_layout1` 一键切换并在纯 TV 视图屏蔽误触点击、支持 PSV `L2` 背部触控锁存；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
+
+## 5. 跨平台窗口兼容与设置页焦点扩展（v0.2.0）
 
 - **跨平台无边框壳**：Windows 持续剥离 `WS_CAPTION` 并按工作区限幅最大化；Linux 写入 `_MOTIF_WM_HINTS` / `_GTK_HIDE_TITLEBAR_WHEN_MAXIMIZED`、在 [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) 通过 `winit` `drag_window()` 适配 Wayland 原生拖拽、无混成器 X11 会话自动回退系统装饰避免黑边；[`build-linux.sh`](../prototype/scripts/build-linux.sh) 随包暂存 Noto CJK 字体与独立 `fonts.conf`。
 - **设置页与控制器焦点可达性**：

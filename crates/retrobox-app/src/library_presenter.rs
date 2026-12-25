@@ -4,11 +4,16 @@ use super::*;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        OnceLock,
+        Condvar, OnceLock,
     },
 };
+
+const EAGER_GRID_COVER_LIMIT: usize = 36;
+const LAZY_COVER_MAX_QUEUE: usize = 96;
+const LAZY_COVER_WORKERS: usize = 2;
 
 static MISSING_BIOS_PLATFORMS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
@@ -19,11 +24,8 @@ fn missing_bios_set() -> &'static Mutex<HashSet<String>> {
 }
 
 fn missing_core_set() -> &'static Mutex<HashSet<String>> {
-    MISSING_CORE_PLATFORMS.get_or_init(|| {
-        Mutex::new(retrobox_platform::cores::missing_core_platforms(
-            &retrobox_platform::cores::inspect_cores(),
-        ))
-    })
+    // 后台启动预热线程完成 inspect_cores() 后再回填，严禁阻塞 UI 线程初始化。
+    MISSING_CORE_PLATFORMS.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
 pub(crate) fn update_bios_missing(report: &BiosReport) {
@@ -55,10 +57,158 @@ pub(crate) fn is_platform_core_missing(platform: &str) -> bool {
         .contains(&platform.to_ascii_lowercase())
 }
 
+/// 后台核心探测完成后，增量同步 UI 芯片/卡片/可见游戏行上的缺失徽章，避免全量重建模型。
+pub(crate) fn sync_core_missing_into_ui(ui: &AppWindow) {
+    let chips = ui.get_platform_chips();
+    for i in 0..chips.row_count() {
+        if let Some(mut chip) = chips.row_data(i) {
+            let missing = is_platform_core_missing(&chip.id);
+            if chip.core_missing != missing {
+                chip.core_missing = missing;
+                chips.set_row_data(i, chip);
+            }
+        }
+    }
+    let cards = ui.get_platform_cards();
+    for i in 0..cards.row_count() {
+        if let Some(mut card) = cards.row_data(i) {
+            let missing = is_platform_core_missing(&card.id);
+            if card.core_missing != missing {
+                card.core_missing = missing;
+                cards.set_row_data(i, card);
+            }
+        }
+    }
+    let missing_by_display = |display: &str| {
+        platforms::PROFILES
+            .iter()
+            .find(|p| p.display_name == display || p.id.eq_ignore_ascii_case(display))
+            .is_some_and(|p| is_platform_core_missing(p.id))
+    };
+    for model in [ui.get_library_games(), ui.get_recent_games()] {
+        for i in 0..model.row_count() {
+            if let Some(mut game) = model.row_data(i) {
+                let missing = missing_by_display(&game.platform);
+                if game.core_missing != missing {
+                    game.core_missing = missing;
+                    model.set_row_data(i, game);
+                }
+            }
+        }
+    }
+    let visible = ui.get_grid_window_rows();
+    for r in 0..visible.row_count() {
+        if let Some(row) = visible.row_data(r) {
+            for c in 0..row.games.row_count() {
+                if let Some(mut game) = row.games.row_data(c) {
+                    let missing = missing_by_display(&game.platform);
+                    if game.core_missing != missing {
+                        game.core_missing = missing;
+                        row.games.set_row_data(c, game);
+                    }
+                }
+            }
+        }
+    }
+}
+
 thread_local! {
     static GRID_WINDOW_UPDATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // 索引与扁平模型同时发布，后台封面回投无需逐项读取整个 Slint 模型。
     pub(crate) static GRID_INDEX: RefCell<HashMap<String, usize>> = RefCell::default();
+    static GRID_COVER_PATHS: RefCell<HashMap<String, PathBuf>> = RefCell::default();
+}
+
+#[derive(Default)]
+struct LazyCoverQueue {
+    tasks: Vec<(String, PathBuf)>,
+    queued: HashSet<String>,
+    ui: Option<slint::Weak<AppWindow>>,
+}
+
+struct LazyCoverPool {
+    state: Mutex<LazyCoverQueue>,
+    cv: Condvar,
+}
+
+static LAZY_COVER_POOL: OnceLock<LazyCoverPool> = OnceLock::new();
+
+fn lazy_cover_pool() -> &'static LazyCoverPool {
+    LAZY_COVER_POOL.get_or_init(|| {
+        let pool = LazyCoverPool {
+            state: Mutex::new(LazyCoverQueue::default()),
+            cv: Condvar::new(),
+        };
+        for idx in 0..LAZY_COVER_WORKERS {
+            let _ = std::thread::Builder::new()
+                .name(format!("retrobox-cover-lazy-{idx}"))
+                .spawn(|| loop {
+                    let pool = lazy_cover_pool();
+                    let next = {
+                        let mut q = pool.state.lock().unwrap();
+                        while q.tasks.is_empty() {
+                            q = pool.cv.wait(q).unwrap();
+                        }
+                        let (id, path) = q.tasks.pop().unwrap();
+                        q.queued.remove(&id);
+                        (id, path, q.ui.clone())
+                    };
+                    let (id, path, Some(weak)) = next else {
+                        continue;
+                    };
+                    if let Some(pixels) = decode_cover_buffer(Some(&path)) {
+                        let _ = weak.upgrade_in_event_loop(move |ui| {
+                            apply_cover_update(&ui, &id, Some(pixels), None);
+                        });
+                    }
+                });
+        }
+        pool
+    })
+}
+
+fn enqueue_visible_covers(ui: &AppWindow, batch: Vec<(String, PathBuf)>) {
+    if batch.is_empty() {
+        return;
+    }
+    let pool = lazy_cover_pool();
+    let mut q = pool.state.lock().unwrap();
+    q.ui = Some(ui.as_weak());
+    if q.tasks.len() > LAZY_COVER_MAX_QUEUE {
+        let drop_n = q.tasks.len() - LAZY_COVER_MAX_QUEUE / 2;
+        let dropped: Vec<String> = q.tasks.drain(..drop_n).map(|(id, _)| id).collect();
+        for old_id in dropped {
+            q.queued.remove(&old_id);
+        }
+    }
+    for (id, path) in batch {
+        if q.queued.insert(id.clone()) {
+            q.tasks.push((id, path));
+        }
+    }
+    pool.cv.notify_all();
+}
+
+fn schedule_visible_cover_decodes(ui: &AppWindow, start: usize, end: usize, cols: usize) {
+    let model = ui.get_library_games();
+    let mut pending = Vec::new();
+    GRID_COVER_PATHS.with_borrow(|paths| {
+        if paths.is_empty() {
+            return;
+        }
+        for i in (start * cols)..(end * cols).min(model.row_count()) {
+            let Some(game) = model.row_data(i) else {
+                continue;
+            };
+            if game.cover.size().width == 0 {
+                let id = game.game_id.to_string();
+                if let Some(path) = paths.get(&id) {
+                    pending.push((id, path.clone()));
+                }
+            }
+        }
+    });
+    enqueue_visible_covers(ui, pending);
 }
 
 pub(crate) static REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
@@ -89,6 +239,7 @@ pub(crate) fn apply_grid_window(ui: &AppWindow, focus_row: i32, force: bool) {
     ui.set_grid_window_start(start as i32);
     ui.set_grid_window_rows(ModelRc::new(VecModel::from(rows)));
     GRID_WINDOW_UPDATING.set(false);
+    schedule_visible_cover_decodes(ui, start, end, cols);
 }
 
 pub(crate) fn bind_grid(ui: &AppWindow) {
@@ -301,7 +452,11 @@ pub(crate) fn refresh_library(
             };
             drop(library_guard);
             let save_counts = recent_save_counts(&engine, &recent);
-            let to_row = |entry: &library::GameEntry| {
+            let cover_paths: HashMap<String, PathBuf> = entries
+                .iter()
+                .filter_map(|e| e.cover_path.clone().map(|p| (e.id.clone(), p)))
+                .collect();
+            let to_row = |entry: &library::GameEntry, eager_decode: bool| {
                 let (save_count, has_auto) =
                     save_counts.get(&entry.id).copied().unwrap_or_default();
                 let digest = entry.sha256.as_bytes();
@@ -310,12 +465,17 @@ pub(crate) fn refresh_library(
                 } else {
                     [0x3a, 0x4b, 0x62]
                 };
+                let buffer = if eager_decode {
+                    decode_cover_buffer(entry.cover_path.as_deref())
+                } else {
+                    peek_cached_cover_buffer(entry.cover_path.as_deref())
+                };
                 GameRowData {
                     game_id: entry.id.clone(),
                     title: entry.title.clone(),
                     platform: platforms::display_for(&entry.platform),
                     rgb,
-                    buffer: decode_cover_buffer(entry.cover_path.as_deref()),
+                    buffer,
                     backdrop: None,
                     favorite: entry.favorite,
                     last_played_at: entry.last_played_at as i32,
@@ -325,15 +485,27 @@ pub(crate) fn refresh_library(
                     core_missing: is_platform_core_missing(&entry.platform),
                 }
             };
-            // 4 路并行解码（冷缓存约 5-7 秒，命中缓存后毫秒级；全程不碰 UI 线程）
-            let rows: Vec<GameRowData> = if entries.len() < 32 {
-                entries.iter().map(to_row).collect()
+            // 首屏前 36 条热解码，其余条仅命中内存 LRU 缓存并在视口滚动时懒加载解码。
+            let indexed_entries: Vec<(usize, &library::GameEntry)> =
+                entries.iter().enumerate().collect();
+            let rows: Vec<GameRowData> = if indexed_entries.len() < 32 {
+                indexed_entries
+                    .iter()
+                    .map(|(i, e)| to_row(e, *i < EAGER_GRID_COVER_LIMIT))
+                    .collect()
             } else {
-                let chunk_size = entries.len().div_ceil(4);
+                let chunk_size = indexed_entries.len().div_ceil(4);
                 std::thread::scope(|scope| {
-                    let handles: Vec<_> = entries
+                    let handles: Vec<_> = indexed_entries
                         .chunks(chunk_size)
-                        .map(|chunk| scope.spawn(|| chunk.iter().map(to_row).collect::<Vec<_>>()))
+                        .map(|chunk| {
+                            scope.spawn(|| {
+                                chunk
+                                    .iter()
+                                    .map(|(i, e)| to_row(e, *i < EAGER_GRID_COVER_LIMIT))
+                                    .collect::<Vec<_>>()
+                            })
+                        })
                         .collect();
                     handles
                         .into_iter()
@@ -344,7 +516,7 @@ pub(crate) fn refresh_library(
             let recent_rows: Vec<GameRowData> = recent
                 .iter()
                 .map(|e| {
-                    let mut row = to_row(e);
+                    let mut row = to_row(e, true);
                     row.backdrop = row
                         .buffer
                         .as_ref()
@@ -400,9 +572,9 @@ pub(crate) fn refresh_library(
                     active
                 }
             };
-            (rows, recent_rows, cards, chips, fallback)
+            (rows, recent_rows, cards, chips, fallback, cover_paths)
         }));
-        let Ok((rows, recent_rows, cards, chips, fallback)) = work_res else {
+        let Ok((rows, recent_rows, cards, chips, fallback, cover_paths)) = work_res else {
             eprintln!("[library-presenter] refresh_library worker panicked; cleared in-flight flag");
             return;
         };
@@ -447,6 +619,7 @@ pub(crate) fn refresh_library(
                 ui.set_ui_index(index);
             }
             GRID_INDEX.replace(indices);
+            GRID_COVER_PATHS.replace(cover_paths);
             ui.set_library_games(ModelRc::new(VecModel::from(items)));
             rebuild_grid(&ui);
             let hero = ui

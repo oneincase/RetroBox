@@ -3,12 +3,16 @@ import { Theme } from "../theme.slint";
 export component SettingsCard inherits Rectangle {
     in property <string> title;
     in property <length> card-height;
+    in property <length> title-reserve: 40px;
     background: Theme.glass;
     border-radius: Theme.radius-card;
     border-width: 1px; border-color: Theme.border-subtle;
     height: root.card-height;
-    Text { x: 20px; y: 18px; text: root.title; color: Theme.text-primary; font-size: 19px; font-weight: 800; }
+    Text {
+        x: 20px; y: 18px;
+        width: Math.max(120px, parent.width - root.title-reserve);
+        overflow: elide;
+        text: root.title; color: Theme.text-primary; font-size: 19px; font-weight: 800;
+    }
     Rectangle { x: 20px; y: 52px; width: parent.width - 40px; height: 1px; background: Theme.border-subtle; }
 }
-
-// 设置行（全宽可聚焦列表行）

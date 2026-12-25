@@ -120,8 +120,10 @@ export component LibraryPage inherits Rectangle {
         sort-ta := TouchArea { clicked => { sort-library(); } mouse-cursor: pointer; }
     }
 
-    if current-page == "library" && library-platform != "all" && library-games.length > 0 && (library-games[0].core-missing || library-games[0].bios-missing) : Rectangle {
-        x: gutter; y: show-search ? 102px : 52px; width: parent.width - 2 * gutter; height: show-search ? 18px : 22px;
+    property <bool> has-plat-warn: current-page == "library" && library-platform != "all" && library-games.length > 0 && (library-games[0].core-missing || library-games[0].bios-missing);
+
+    if has-plat-warn : Rectangle {
+        x: gutter; y: show-search ? 104px : 54px; width: parent.width - 2 * gutter; height: show-search ? 20px : 24px;
         border-radius: 7px;
         background: plat-warn-ta.has-hover
             ? (library-games[0].core-missing ? #7F1D1DEF : #78350FEF)
@@ -145,7 +147,8 @@ export component LibraryPage inherits Rectangle {
     }
 
     Flickable {
-        y: filter-h; width: parent.width; height: parent.height - self.y;
+        y: filter-h + (has-plat-warn ? (show-search ? 18px : 12px) : 0px);
+        width: parent.width; height: parent.height - self.y;
         content-height: grid-total-rows * root.grid-step;
         content-y <=> root.grid-content-y;
         changed content-y => { root.grid-viewport-changed(-self.content-y / 1px); }
@@ -164,40 +167,40 @@ export component LibraryPage inherits Rectangle {
     }
 
     if library-loading && grid-total-rows == 0 : Text {
-        y: 148px; width: parent.width;
+        y: Math.max(80px, parent.height * 0.36); width: parent.width;
         text: UiText.tx(is-english, "Loading games…", "正在加载游戏…");
         color: Theme.text-secondary; horizontal-alignment: center;
     }
 
     if !library-loading && grid-total-rows == 0 && current-page == "favorites" : Rectangle {
-        x: 0; y: 40px; width: parent.width; height: 200px; background: transparent;
+        x: 0; y: Math.max(16px, (parent.height - self.height) / 2 - 12px); width: parent.width; height: Math.min(200px, parent.height - 32px); background: transparent;
         Text {
-            y: 30px; width: parent.width;
+            y: 24px; width: parent.width - 2 * gutter; x: gutter; wrap: word-wrap;
             text: UiText.tx(is-english, "No favorites yet", "还没有收藏的游戏");
             color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; horizontal-alignment: center;
         }
         Text {
-            y: 90px; width: parent.width;
+            y: 82px; width: parent.width - 2 * gutter; x: gutter; wrap: word-wrap;
             text: UiText.tx(is-english, "Press Y on any game to add it here.", "在任意游戏上按 Y 即可收藏到这里。");
             color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center;
         }
         PillButton {
-            y: 130px; x: (parent.width - 200px) / 2;
+            y: 124px; x: (parent.width - 200px) / 2;
             label: UiText.tx(is-english, "Browse library", "去游戏库逛逛"); accent: true; focused: true; width: 200px;
             clicked => { browse-library(); }
         }
     }
 
     if !library-loading && grid-total-rows == 0 && current-page == "library" : Rectangle {
-        y: 120px; width: parent.width; height: 170px;
+        y: Math.max(64px, (parent.height - self.height) / 2); width: parent.width; height: 150px;
         property <bool> filtered: library-query != "" || library-platform != "all";
         Text {
-            width: parent.width; horizontal-alignment: center;
+            width: parent.width - 2 * gutter; x: gutter; horizontal-alignment: center;
             text: parent.filtered ? UiText.tx(is-english, "No matching games", "没有匹配的游戏") : UiText.tx(is-english, "Your library is empty", "游戏库为空");
             color: Theme.text-primary; font-size: 22px; font-weight: 700;
         }
         PillButton {
-            y: 62px; x: (parent.width - self.width) / 2; width: 180px; accent: true; focused: true;
+            y: 56px; x: (parent.width - self.width) / 2; width: 180px; accent: true; focused: true;
             label: parent.filtered ? UiText.tx(is-english, "Clear filters", "清除筛选") : UiText.tx(is-english, "Scan folder", "扫描文件夹");
             clicked => { if parent.filtered { clear-filter(); } else { scan-library(); } }
         }

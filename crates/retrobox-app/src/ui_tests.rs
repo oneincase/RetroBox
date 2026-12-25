@@ -3343,3 +3343,150 @@ fn generate_readme_showcase_screenshots() {
     ui.set_ui_index(4);
     save_showcase(&ui, "settings-cores-bios");
 }
+
+#[test]
+fn batch3a_responsive_760x480_pages_and_modals_render_cleanly() {
+    use retrobox_ui::CoreOptionItem;
+    let ui = window();
+    ui.window().set_size(slint::LogicalSize::new(760.0, 480.0));
+    settle();
+
+    ui.set_current_page("home".into());
+    settle();
+    let buf = ui.window().take_snapshot().unwrap();
+    assert_eq!(buf.width(), 760);
+    assert_eq!(buf.height(), 480);
+
+    ui.set_current_page("library".into());
+    ui.set_library_platform("wiiu".into());
+    settle();
+
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(3);
+    ui.set_manual_open(true);
+    settle();
+    ui.set_settings_category(4);
+    settle();
+    ui.set_settings_category(7);
+    settle();
+
+    ui.set_current_page("playing".into());
+    ui.set_current_game_platform("PSV".into());
+    ui.set_pause_open(true);
+    settle();
+
+    ui.set_gfx_values(ModelRc::new(VecModel::from(vec![
+        SharedString::from("Global");
+        13
+    ])));
+    ui.set_gfx_open(true);
+    settle();
+    ui.set_gfx_open(false);
+
+    ui.set_core_options(ModelRc::new(VecModel::from(vec![CoreOptionItem {
+        key: "vita3k_internal_res".into(),
+        desc: "Internal Resolution".into(),
+        info: "PS Vita native resolution multiplier".into(),
+        current_value: "2x".into(),
+        current_label: "2x".into(),
+        choices_text: "1x / 2x".into(),
+    }])));
+    ui.set_core_options_open(true);
+    settle();
+    ui.set_core_options_open(false);
+
+    ui.set_about_open(true);
+    settle();
+    ui.set_about_open(false);
+    ui.set_pause_open(false);
+    assert!(ui.window().take_snapshot().is_ok());
+}
+
+#[test]
+fn batch3a_core_options_filter_and_psv_wiiu_quick_actions_work() {
+    use slint::platform::PointerEventButton;
+    use std::cell::Cell;
+
+    let ui = window();
+    let filter_calls = Rc::new(Cell::new(0u32));
+    ui.on_filter_core_options({
+        let c = filter_calls.clone();
+        move || c.set(c.get() + 1)
+    });
+    let rear_toggles = Rc::new(Cell::new(0u32));
+    ui.on_toggle_psv_rear_touch({
+        let weak = ui.as_weak();
+        let c = rear_toggles.clone();
+        move || {
+            c.set(c.get() + 1);
+            if let Some(ui) = weak.upgrade() {
+                ui.set_psv_rear_touch(!ui.get_psv_rear_touch());
+            }
+        }
+    });
+    let wiiu_toggles = Rc::new(Cell::new(0u32));
+    ui.on_toggle_wiiu_screen_view({
+        let c = wiiu_toggles.clone();
+        move || c.set(c.get() + 1)
+    });
+
+    // CoreOptionsOverlay 筛选分类芯片点击 + 文本编辑守卫验证
+    ui.set_core_options_open(true);
+    ui.set_core_options_total(4);
+    settle();
+    // 中文默认标签宽 ~40px：“全部 / 画面 / 音频 / 输入 / 系统” 右对齐于 x=976，“音频”约占 838..878
+    let audio_chip = slint::LogicalPosition::new(858.0, 159.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: audio_chip,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: audio_chip,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: audio_chip,
+        button: PointerEventButton::Left,
+    });
+    settle();
+    assert_eq!(filter_calls.get(), 1);
+    assert_eq!(ui.get_core_options_category(), "audio");
+    ui.set_core_options_open(false);
+
+    // PSV VirtualPad 背部触控锁存与 Wii U 暂停快捷视图切换
+    ui.set_current_page("playing".into());
+    ui.set_current_game_platform("PSV".into());
+    ui.set_touch_controls(true);
+    ui.set_pause_open(false);
+    settle();
+    let rear_btn = slint::LogicalPosition::new(70.0, 122.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: rear_btn });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: rear_btn,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: rear_btn,
+        button: PointerEventButton::Left,
+    });
+    settle();
+    assert_eq!(rear_toggles.get(), 1);
+    assert!(ui.get_psv_rear_touch());
+
+    ui.set_current_game_platform("WIIU".into());
+    ui.set_wiiu_screen_mode("Split".into());
+    ui.set_pause_open(true);
+    settle();
+    // Wii U Pause 快捷栏顶部居中（y ≈ 562）点击 TV/GamePad 切换
+    let wiiu_btn = slint::LogicalPosition::new(1080.0, 562.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: wiiu_btn });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: wiiu_btn,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: wiiu_btn,
+        button: PointerEventButton::Left,
+    });
+    settle();
+    assert_eq!(wiiu_toggles.get(), 1);
+}

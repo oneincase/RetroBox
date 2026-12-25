@@ -8,17 +8,29 @@ export component CoreOptionsOverlay inherits Rectangle {
     in property <bool> is-english;
     in-out property <bool> open;
     in property <[CoreOptionItem]> options;
+    in property <int> total-count: 0;
     in-out property <int> selected-index: 0;
     in-out property <length> scroll-y: 0px;
+    in-out property <string> query: "";
+    in-out property <string> category: "all";
+    in-out property <bool> text-edit-active: false;
 
     callback step-option(string, int);
     callback reset-options();
+    callback filter-changed();
+    callback focus-home();
     callback close();
+
+    changed open => {
+        if !open {
+            text-edit-active = false;
+        }
+    }
 
     changed selected-index => {
         if open && options.length > 0 {
             let row-y = selected-index * 68px;
-            let view-h = Math.max(64px, root.height - 230px);
+            let view-h = Math.max(64px, root.height - 270px);
             let cur = -scroll-y;
             let target = row-y < cur ? row-y
                 : (row-y + 62px > cur + view-h ? row-y + 62px - view-h : cur);
@@ -34,34 +46,106 @@ export component CoreOptionsOverlay inherits Rectangle {
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: Math.min(720px, parent.width - 80px);
-            height: Math.min(560px, parent.height - 72px);
+            width: Math.min(720px, parent.width - 48px);
+            height: Math.min(560px, parent.height - 48px);
             border-radius: 18px;
             background: Theme.bg-surface;
             border-width: 1px; border-color: Theme.border-subtle;
             TouchArea {}
 
             Text {
-                x: 24px; y: 20px;
+                x: 24px; y: 18px;
                 text: UiText.tx(is-english, "Core Options", "核心高级选项");
                 color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800;
             }
             Rectangle {
-                x: parent.width - 56px; y: 18px; width: 36px; height: 36px; border-radius: 10px;
+                x: parent.width - 56px; y: 16px; width: 36px; height: 36px; border-radius: 10px;
                 background: close-ta.has-hover ? Theme.bg-surface-hover : transparent;
                 Icon { x: 8px; y: 8px; width: 20px; height: 20px; name: "win-close"; }
                 close-ta := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
             }
-            Rectangle { x: 24px; y: 66px; width: parent.width - 48px; height: 1px; background: Theme.border-subtle; }
+
+            // 搜索框 + 分类筛选条
+            HorizontalLayout {
+                x: 24px; y: 62px; width: parent.width - 48px; height: 34px; spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1; height: 34px; border-radius: 9px;
+                    background: Theme.bg-input;
+                    border-width: 1px;
+                    border-color: filter-input.has-focus ? Theme.focus-ring : Theme.border-subtle;
+                    Icon { x: 9px; y: 9px; width: 15px; height: 15px; name: "search"; ink: Theme.text-tertiary; }
+                    if root.query == "" : Text {
+                        x: 29px; width: parent.width - 56px; height: parent.height;
+                        text: UiText.tx(is-english, "Filter option name or key…", "搜索核心选项名称 / 关键字…");
+                        color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; overflow: elide;
+                    }
+                    filter-input := TextInput {
+                        x: 29px; width: parent.width - 56px; height: parent.height;
+                        color: Theme.text-primary; font-size: Theme.font-small;
+                        vertical-alignment: center; single-line: true;
+                        text <=> root.query;
+                        changed has-focus => { root.text-edit-active = self.has-focus; }
+                        edited => { root.selected-index = 0; root.filter-changed(); }
+                        key-pressed(ev) => {
+                            if ev.text == Key.Escape {
+                                root.focus-home();
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                    if root.query != "" : Rectangle {
+                        x: parent.width - 26px; y: 5px; width: 22px; height: 24px; border-radius: 6px;
+                        background: clr-ta.has-hover ? #FFFFFF1F : transparent;
+                        Text { text: "×"; color: Theme.text-secondary; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                        clr-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.query = "";
+                                root.selected-index = 0;
+                                root.filter-changed();
+                                root.focus-home();
+                            }
+                        }
+                    }
+                }
+                for cat in [
+                    { id: "all", label: UiText.tx(is-english, "All", "全部") },
+                    { id: "video", label: UiText.tx(is-english, "Video", "画面") },
+                    { id: "audio", label: UiText.tx(is-english, "Audio", "音频") },
+                    { id: "input", label: UiText.tx(is-english, "Input", "输入") },
+                    { id: "system", label: UiText.tx(is-english, "System", "系统") },
+                ] : Rectangle {
+                    width: cat-txt.preferred-width + 16px; height: 34px; border-radius: 9px;
+                    background: root.category == cat.id ? Theme.accent : Theme.bg-elevated;
+                    border-width: 1px; border-color: root.category == cat.id ? Theme.accent : Theme.border-subtle;
+                    cat-txt := Text {
+                        text: cat.label; color: root.category == cat.id ? white : Theme.text-secondary;
+                        font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.category = cat.id;
+                            root.selected-index = 0;
+                            root.filter-changed();
+                        }
+                    }
+                }
+            }
+
+            Rectangle { x: 24px; y: 104px; width: parent.width - 48px; height: 1px; background: Theme.border-subtle; }
 
             if options.length == 0 : Text {
-                x: 24px; y: 140px; width: parent.width - 48px;
-                text: UiText.tx(is-english, "Start a game first, or this core registers no options.", "请先启动一款游戏（部分核心未注册可调选项）。");
+                x: 24px; y: 164px; width: parent.width - 48px; wrap: word-wrap;
+                text: (root.query != "" || root.category != "all") && root.total-count > 0
+                    ? UiText.tx(is-english, "No options match the current filter.", "当前筛选条件下无匹配的核心选项。")
+                    : UiText.tx(is-english, "Start a game first, or this core registers no options.", "请先启动一款游戏（部分核心未注册可调选项）。");
                 color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center;
             }
 
             if options.length > 0 : Flickable {
-                x: 24px; y: 78px; width: parent.width - 48px; height: parent.height - 154px;
+                x: 24px; y: 112px; width: parent.width - 48px; height: parent.height - 178px;
                 content-width: self.width;
                 content-height: Math.max(self.height, options.length * 68px);
                 content-y <=> root.scroll-y;
@@ -71,17 +155,18 @@ export component CoreOptionsOverlay inherits Rectangle {
                     background: selected-index == i ? #FFFFFF22 : Theme.bg-elevated;
                     border-width: selected-index == i ? 2px : 1px;
                     border-color: selected-index == i ? Theme.focus-ring : Theme.border-subtle;
+                    property <length> val-w: Math.min(244px, parent.width * 0.38);
                     Text {
-                        x: 14px; y: 8px; width: parent.width - 282px; overflow: elide;
+                        x: 14px; y: 8px; width: parent.width - val-w - 30px; overflow: elide;
                         text: opt.desc; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700;
                     }
                     Text {
-                        x: 14px; y: 34px; width: parent.width - 282px; overflow: elide;
+                        x: 14px; y: 34px; width: parent.width - val-w - 30px; overflow: elide;
                         text: opt.info != "" ? opt.info : opt.key;
                         color: Theme.text-tertiary; font-size: Theme.font-meta;
                     }
                     Rectangle {
-                        x: parent.width - 258px; y: 12px; width: 244px; height: 36px;
+                        x: parent.width - val-w - 10px; y: 12px; width: val-w; height: 36px;
                         border-radius: 9px; background: Theme.bg-input;
                         border-width: 1px; border-color: Theme.border-subtle;
                         Text {
@@ -102,19 +187,19 @@ export component CoreOptionsOverlay inherits Rectangle {
             }
 
             HorizontalLayout {
-                x: 24px; y: parent.height - 62px; width: parent.width - 48px; height: 42px; spacing: 12px; alignment: space-between;
-                Text {
+                x: 24px; y: parent.height - 56px; width: parent.width - 48px; height: 42px; spacing: 12px; alignment: space-between;
+                if parent.width >= 580px : Text {
                     text: UiText.tx(is-english, "↑↓ Select · ← → Change · Esc / B Close", "↑↓ 选择 · ← → 调节 · Esc / B 关闭");
                     color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center;
                 }
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: 10px;
                     PillButton {
-                        width: 148px; label: UiText.tx(is-english, "Reset defaults", "恢复默认");
+                        width: 136px; label: UiText.tx(is-english, "Reset defaults", "恢复默认");
                         clicked => { root.reset-options(); }
                     }
                     PillButton {
-                        width: 112px; accent: true; label: UiText.tx(is-english, "Close", "关闭");
+                        width: 108px; accent: true; label: UiText.tx(is-english, "Close", "关闭");
                         clicked => { root.close(); }
                     }
                 }

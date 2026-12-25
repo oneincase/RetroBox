@@ -1,5 +1,23 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 优化演进第三批（Batch 3A）：Slint 响应式/共享组件、空闲降频、LRU 与懒加载封面（2026-12-25）
+
+### 完成清单
+- **共享 UI 组件与 `760×480` 全界面响应式适配（[`window_chrome.slint`](../crates/retrobox-ui/ui/components/window_chrome.slint) / [`settings_row.slint`](../crates/retrobox-ui/ui/components/settings_row.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`home_page.slint`](../crates/retrobox-ui/ui/pages/home_page.slint) / [`library_page.slint`](../crates/retrobox-ui/ui/pages/library_page.slint) / [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) / [`gfx_overlay.slint`](../crates/retrobox-ui/ui/pages/gfx_overlay.slint) / [`about_overlay.slint`](../crates/retrobox-ui/ui/pages/about_overlay.slint)）**：
+  - 抽取跨页复用的 `WindowDragArea` 与 `WindowCaptionButtons` 消除 `app.slint` / `playing_page.slint` 重复实现；将 `InlineSettingsRow` 统一合入自适应宽度的 [`SettingsRow`](../crates/retrobox-ui/ui/components/settings_row.slint)；
+  - 收敛 `760×480` 最小窗口布局：顶栏动态折叠品牌副字/同步药丸文字/时钟，首页轮播与空库引导卡片按容器高度缩放，`LibraryPage` 网格避让单平台告警条并居中空态，`DetailPauseOverlay` 动作区包入 `Flickable` 自动滚随并隔离底部工具栏，`GfxOverlay` 改为响应式 `panel-w` 并补充 `PSV` / `WIIU` 生效提示，`SettingsPage` 为第 3 类接入 `Flickable`、缩短「解除配对 / Unpair device」、调整第 4 类标题/标签栏防撞并补充 PSV `.pup` 与 Wii U `mlc01`/`keys.txt` 提示，第 7 类与 `AboutOverlay` 改用 `preferred-height` 动态计算滚动高度。
+- **游玩 HUD 协调、PSV/Wii U 快捷能力与核心选项筛选（[`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`virtual_pad.slint`](../crates/retrobox-ui/ui/components/virtual_pad.slint) / [`core_options_overlay.slint`](../crates/retrobox-ui/ui/pages/core_options_overlay.slint) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs)）**：
+  - `PlayingPage` 顶部空闲热区收窄为 `24px`，四角 `PerfHud` 在 `touch-controls` 开启时智能避让虚拟肩键与方向键；`VirtualPad` 新增 `L2/R2/L3/R3` 扩展触发键与 PSV「背部触控 (L2)」锁存按钮（与暂停页快捷键双向同步，退出/重开自动复位）；
+  - 游玩页顶栏与暂停页新增 Wii U `TV / GamePad` 分屏布局（`cemu_screen_layout1`）一键切换并在纯 TV 视图通过 `map_stylus_coords` 屏蔽误触点击；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
+- **空闲轮询降频、真 LRU 缓存与视口懒加载解码（[`cover_cache.rs`](../crates/retrobox-app/src/cover_cache.rs) / [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) / [`ui_tests.rs`](../crates/retrobox-app/src/ui_tests.rs)）**：
+  - 主循环 `start_main_loop` 通过 `compute_loop_interval_ms` 在纯静态菜单态将轮询间隔从 `16ms` 降频至 `250ms`（活跃手柄/配对/扫描/元数据批处理态为 `32ms`，游玩态维持动态帧间隔），并将时钟/配对倒计时/元数据检测切换为单调时间 `Instant` 节拍；
+  - `cover_cache` 升级为通用 `BoundedLru`（封面 320 条 / Backdrop 64 条命中尾部提升）；`missing_core_set()` 改为空初始化避免 UI 线程同步探测核心（后台完成后 `sync_core_missing_into_ui` 增量刷新徽章），`refresh_library` 仅预解码首屏前 36 项并由 2 线程有界 LIFO `LazyCoverPool` 在滚动 `apply_grid_window` 时按需懒加载解码其余可见封面。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**279 passed, 0 failed, 43 ignored**（`retrobox-app` 67 passed / 38 ignored、`retrobox-domain` 22 passed、`retrobox-emulator` 77 passed / 1 ignored、`retrobox-library` 37 passed、`retrobox-platform` 8 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-video` 48 passed / 3 ignored；含 `BoundedLru` 2 项、`bindings::batch3a_tests` 3 项及 Slint `batch3a_` UI 回归 2 项）。
+- `python3 prototype/scripts/check-docs.py`：**Verified 43 markdown files: 0 broken relative links**。
+
 ## v0.3 优化演进第二批：进程生命周期/IPC/启动与 Metal GPU 性能加固（2026-12-25）
 
 ### 完成清单

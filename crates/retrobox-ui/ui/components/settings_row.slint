@@ -1,45 +1,92 @@
 import { Theme } from "../theme.slint";
 import { PillButton } from "pill_button.slint";
 
+/// 统一设置条目组件：适配弹性布局，按容器宽度自适应右侧状态标签与操作按钮预留区。
 export component SettingsRow inherits Rectangle {
     in property <string> label;
     in property <string> detail;
     in property <string> status-text: "";
     in property <color> status-color: Theme.text-tertiary;
-    in property <string> action-label;
+    in property <string> action-label: "";
     in property <bool> focused: false;
+    in property <bool> accent: false;
     callback clicked;
 
-    x: 20px;
-    in property <int> row-index: 0;
-    in property <length> row-width: 600px;
-    y: 76px + (self.row-index * 84px);
-    width: root.row-width;
-    height: 76px;
+    height: 70px;
     border-radius: 12px;
     background: root.focused ? #FFFFFF23 : #101C2E55;
-    border-width: 2px; border-color: root.focused ? Theme.focus-ring : Theme.border-subtle;
-    drop-shadow-blur: root.focused ? 18px : 0;
+    border-width: 2px;
+    border-color: root.focused ? Theme.focus-ring : Theme.border-subtle;
+    drop-shadow-blur: root.focused ? 16px : 0;
     drop-shadow-color: root.focused ? #FFFFFF47 : transparent;
-    animate background { duration: Theme.anim-fast; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate background { duration: Theme.anim-fast; }
 
     property <bool> has-status: root.status-text != "";
     property <bool> has-action: root.action-label != "";
-    property <length> right-reserve: (has-status ? 132px : 0px) + (has-action ? 102px : 0px) + 24px;
+    property <bool> compact: root.width < 460px;
+    property <length> status-w: root.compact ? 98px : 126px;
+    property <length> action-w: root.compact ? 82px : 98px;
+    property <length> right-reserve: (has-status ? status-w + 8px : 0px) + (has-action ? action-w + 14px : 0px) + 26px;
 
-    Text { x: 18px; y: 12px; text: root.label; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700; overflow: elide; width: Math.max(120px, parent.width - right-reserve); }
-    Text { x: 18px; y: 40px; width: Math.max(120px, parent.width - right-reserve); text: root.detail; color: Theme.text-tertiary; font-size: Theme.font-meta; overflow: elide; }
+    Text {
+        x: 16px;
+        y: 12px;
+        width: Math.max(96px, parent.width - right-reserve);
+        text: root.label;
+        color: Theme.text-primary;
+        font-size: Theme.font-body;
+        font-weight: 700;
+        overflow: elide;
+    }
+    Text {
+        x: 16px;
+        y: 38px;
+        width: Math.max(96px, parent.width - right-reserve);
+        text: root.detail;
+        color: Theme.text-tertiary;
+        font-size: Theme.font-meta;
+        overflow: elide;
+    }
     if root.has-status : Rectangle {
-        x: parent.width - (root.has-action ? 240px : 142px); y: (parent.height - 28px)/2; width: 126px; height: 28px;
-        border-radius: Theme.radius-chip; background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
-        Rectangle { x: 10px; y: (parent.height - 6px)/2; width: 6px; height: 6px; border-radius: 9999px; background: root.status-color; }
-        Text { x: 22px; width: parent.width - 30px; overflow: elide; text: root.status-text; color: root.status-color; font-size: Theme.font-meta; font-weight: 600; vertical-alignment: center; }
+        x: parent.width - (root.has-action ? (action-w + status-w + 22px) : (status-w + 14px));
+        y: (parent.height - 28px) / 2;
+        width: status-w;
+        height: 28px;
+        border-radius: Theme.radius-chip;
+        background: Theme.bg-canvas;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+        Rectangle {
+            x: 10px;
+            y: (parent.height - 6px) / 2;
+            width: 6px;
+            height: 6px;
+            border-radius: 9999px;
+            background: root.status-color;
+        }
+        Text {
+            x: 22px;
+            width: parent.width - 28px;
+            overflow: elide;
+            text: root.status-text;
+            color: root.status-color;
+            font-size: Theme.font-meta;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
     }
     if root.has-action : PillButton {
-        x: parent.width - 106px; y: (parent.height - 38px)/2;
-        label: root.action-label; width: 92px; height: 38px;
+        x: parent.width - action-w - 14px;
+        y: (parent.height - 36px) / 2;
+        label: root.action-label;
+        width: action-w;
+        height: 36px;
         focused: root.focused;
+        accent: root.accent;
         clicked => { root.clicked(); }
     }
-    TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+    TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
 }

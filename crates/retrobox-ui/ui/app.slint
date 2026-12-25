@@ -4,6 +4,7 @@ import { Icon } from "components/icon.slint";
 import { KeyCap } from "components/key_cap.slint";
 import { HeaderPill } from "components/header_pill.slint";
 import { MacTrafficLights } from "components/mac_traffic_lights.slint";
+import { WindowDragArea, WindowCaptionButtons } from "components/window_chrome.slint";
 import {
     LibraryGame, LibraryGameRow, PlatformChip, PlatformCard, BiosFileInfo, CoreFileInfo,
     SaveSlotInfo, CoreOptionItem, PerfSample, SyncBackupItem, RomFolderItem, KeyBindingItem
@@ -99,7 +100,7 @@ export component AppWindow inherits Window {
     in property <float> display-w;
     in property <float> display-h;
     in property <bool> gfx-nearest;
-    out property <float> canvas-w: root.width / 1px - (gfx-open ? 480 : (current-page == "playing" ? 0 : 48));
+    out property <float> canvas-w: root.width / 1px - (gfx-open ? (Math.min(412, Math.max(296, root.width / 1px * 0.48)) + 74) : (current-page == "playing" ? 0 : 48));
     out property <float> canvas-h: root.height / 1px - (gfx-open ? 194 : (current-page == "playing" ? 0 : 76));
     callback graphics(int,int);
     function open-graphics() {
@@ -177,10 +178,15 @@ export component AppWindow inherits Window {
     in-out property <int> disc-total: 0;
     in-out property <bool> touch-controls: false;
     in-out property <int> touch-opacity: 75;
+    in-out property <string> wiiu-screen-mode: "";
+    in-out property <bool> psv-rear-touch: false;
     in-out property <[SaveSlotInfo]> save-slots: [];
     in-out property <bool> core-options-open: false;
     in-out property <[CoreOptionItem]> core-options: [];
     in-out property <int> core-options-index: 0;
+    in-out property <string> core-options-query: "";
+    in-out property <string> core-options-category: "all";
+    in property <int> core-options-total: 0;
     in-out property <bool> about-open: false;
     in-out property <string> sync-mode: "local";
     in-out property <string> local-sync-dir: "";
@@ -220,6 +226,9 @@ export component AppWindow inherits Window {
     callback open-core-options();
     callback step-core-option(string, int);
     callback reset-core-options();
+    callback filter-core-options();
+    callback toggle-wiiu-screen-view();
+    callback toggle-psv-rear-touch();
     callback open-game-graphics();
     callback pick-custom-cover();
     callback rename-game-prompt(string);
@@ -534,7 +543,11 @@ export component AppWindow inherits Window {
             return;
         }
         if core-options-open {
-            if action == "back" || action == "menu" { core-options-open = false; }
+            if text-edit-active {
+                if action == "back" || action == "menu" { focus-home(); }
+                return;
+            }
+            if action == "back" || action == "menu" { core-options-open = false; focus-home(); }
             else if action == "up" { core-options-index = Math.max(0, core-options-index - 1); }
             else if action == "down" { core-options-index = Math.min(Math.max(0, core-options.length - 1), core-options-index + 1); }
             else if (action == "left" || action == "right") && core-options-index < core-options.length {
@@ -990,11 +1003,10 @@ export component AppWindow inherits Window {
         // ── 无菜单栏自定义顶栏（可拖拽 + 双击空白处最大化 + 左上角悬浮触发 macOS 三大键） ──
         if current-page != "playing" : Rectangle {
             x: 0; y: 0; width: parent.width; height: header-h;
-            header-touch := TouchArea {
+            header-touch := WindowDragArea {
                 width: parent.width; height: parent.height;
-                property <length> press-x;
-                property <length> press-y;
-                property <bool> dragging: false;
+                is-fullscreen: root.full-screen;
+                is-maximized <=> root.maximized;
                 property <bool> tl: self.has-hover && self.mouse-x < 104px && self.mouse-y < 54px;
                 changed tl => {
                     root.header-top-left-hover = self.tl;
@@ -1003,28 +1015,9 @@ export component AppWindow inherits Window {
                         root.settings-back-hold = false;
                     }
                 }
-                pointer-event(ev) => {
-                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                        self.press-x = self.mouse-x;
-                        self.press-y = self.mouse-y;
-                        self.dragging = false;
-                        root.begin-window-drag();
-                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                        self.dragging = false;
-                        root.end-window-drag();
-                    }
-                }
-                moved => {
-                    if (self.pressed) {
-                        if (!self.dragging && (Math.abs((self.mouse-x - self.press-x) / 1px) > 3 || Math.abs((self.mouse-y - self.press-y) / 1px) > 3)) {
-                            self.dragging = true;
-                        }
-                        if (self.dragging) {
-                            root.step-window-drag((self.mouse-x - self.press-x) / 1px, (self.mouse-y - self.press-y) / 1px);
-                        }
-                    }
-                }
-                double-clicked => { if !root.full-screen { root.maximized = !root.maximized; } }
+                begin-drag => { root.begin-window-drag(); }
+                step-drag(dx, dy) => { root.step-window-drag(dx, dy); }
+                end-drag => { root.end-window-drag(); }
             }
             Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: #FFFFFF14; }
 
@@ -1033,7 +1026,7 @@ export component AppWindow inherits Window {
                 y: (parent.height - 36px) / 2; height: 36px; alignment: start; spacing: 9px;
                 animate x { duration: Theme.anim-fast; easing: ease-out; }
                 Image { source: @image-url("../assets/retrobox-icon.svg"); width: 36px; height: 36px; image-fit: contain; }
-                Text { text: "RETROBOX"; color: white; font-size: 20px; font-weight: 900; letter-spacing: 1px; vertical-alignment: center; }
+                if root.width >= 940px : Text { text: "RETROBOX"; color: white; font-size: 20px; font-weight: 900; letter-spacing: 1px; vertical-alignment: center; }
             }
             if current-page == "settings" : Rectangle {
                 x: root.traffic-revealed ? Math.max(gutter, 104px) : gutter;
@@ -1047,7 +1040,7 @@ export component AppWindow inherits Window {
                     x: 8px; height: parent.height; spacing: 10px; alignment: start;
                     Icon { y: (parent.height - self.height) / 2; name: "back"; width: 22px; height: 22px; ink: Theme.text-secondary; }
                     Text { text: tx("Settings", "设置"); font-size: 22px; color: white; font-weight: 800; vertical-alignment: center; }
-                    Rectangle {
+                    if root.width >= 920px : Rectangle {
                         y: (parent.height - self.height) / 2; width: 92px; height: 24px; border-radius: 6px;
                         background: Theme.glass; border-width: 1px; border-color: Theme.border-subtle;
                         Text { text: "RETROBOX"; color: Theme.text-secondary; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
@@ -1061,13 +1054,14 @@ export component AppWindow inherits Window {
             }
 
             if current-page != "settings" : Rectangle {
+                property <length> tab-w: root.width < 900px ? 68px : 78px;
                 x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                width: 240px; height: 42px; border-radius: 24px; background: #08142599;
+                width: self.tab-w * 3 + 6px; height: 42px; border-radius: 24px; background: #08142599;
                 TouchArea {}
                 KeyCap { x: -44px; y: (parent.height - self.height) / 2; label: UiText.prompt-cap(key-prompt-style, pad-input, "lb"); }
                 KeyCap { x: parent.width + 16px; y: (parent.height - self.height) / 2; label: UiText.prompt-cap(key-prompt-style, pad-input, "rb"); }
                 for tab[i] in [{id:"home", label:tx("Home","首页")}, {id:"library", label:tx("Library","游戏库")}, {id:"favorites", label:tx("Favorites","收藏")}] : HeaderPill {
-                    x: 3px + i * 78px; y: 3px; width: 78px; label: tab.label;
+                    x: 3px + i * parent.tab-w; y: 3px; width: parent.tab-w; label: tab.label;
                     active: current-page == tab.id; focused: ui-zone == 0 && !drawer-open && ui-index == i;
                     clicked => { focus-home(); navigate(tab.id); }
                 }
@@ -1077,7 +1071,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 x: parent.width - self.width - 18px;
                 y: (parent.height - 36px) / 2;
-                width: self.preferred-width; height: 36px; spacing: 10px;
+                width: self.preferred-width; height: 36px; spacing: root.width < 900px ? 6px : 10px;
                 if scan-active : Text {
                     text: scan-done + "/" + scan-total; height: 36px;
                     color: Theme.text-secondary; font-size: 13px; vertical-alignment: center;
@@ -1090,11 +1084,11 @@ export component AppWindow inherits Window {
                     search-btn := TouchArea { mouse-cursor: pointer; clicked => { search-now(); } }
                 }
                 if current-page != "settings" && (!scan-active || root.width > 1220px) : Rectangle {
-                    width: 104px; height: 34px; y: 1px; border-radius: 17px; background: Theme.glass;
+                    width: root.width < 980px ? 36px : 104px; height: 34px; y: 1px; border-radius: 17px; background: Theme.glass;
                     border-width: ui-zone == 0 && !drawer-open && ui-index == 4 ? 2px : 1px;
                     border-color: ui-zone == 0 && !drawer-open && ui-index == 4 ? Theme.focus-ring : Theme.border-subtle;
-                    Icon { name: UiText.sync-cloud-icon(sync-status); x: 9px; y: 7px; width: 20px; height: 20px; ink: UiText.sync-pill-color(sync-status); }
-                    Text { x: 34px; width: parent.width - 42px; overflow: elide; height: parent.height; text: UiText.sync-pill-text(is-english, sync-status); color: Theme.text-primary; font-size: 13px; font-weight: 650; vertical-alignment: center; }
+                    Icon { name: UiText.sync-cloud-icon(sync-status); x: 8px; y: 7px; width: 20px; height: 20px; ink: UiText.sync-pill-color(sync-status); }
+                    if root.width >= 980px : Text { x: 34px; width: parent.width - 42px; overflow: elide; height: parent.height; text: UiText.sync-pill-text(is-english, sync-status); color: Theme.text-primary; font-size: 13px; font-weight: 650; vertical-alignment: center; }
                     TouchArea { mouse-cursor: pointer; clicked => { open-settings-at(2); } }
                 }
                 if current-page != "settings" && root.width >= 1080px : Rectangle {
@@ -1123,7 +1117,7 @@ export component AppWindow inherits Window {
                         x: 10px; height: parent.height; spacing: 6px;
                         Icon { y: (parent.height - self.height) / 2; width: 15px; height: 15px; name: "info"; ink: settings-category == 7 ? #102137 : Theme.text-secondary; }
                         Text {
-                            text: tx("Start · About", "Start · 关于与说明");
+                            text: root.width < 920px ? tx("About", "关于说明") : tx("Start · About", "Start · 关于与说明");
                             color: settings-category == 7 ? #102137 : Theme.text-primary;
                             font-size: 12.5px; font-weight: 700; vertical-alignment: center;
                         }
@@ -1133,27 +1127,13 @@ export component AppWindow inherits Window {
                         clicked => { settings-category = 7; ui-zone = 1; ui-index = 7; focus-home(); }
                     }
                 }
-                Text { text: clock-text; height: 36px; color: white; font-size: 16px; font-weight: 600; vertical-alignment: center; }
-                if !root.use-mac-traffic-lights : HorizontalLayout {
-                    y: 2px; height: 32px; spacing: 4px;
-                    Rectangle {
-                        width: 30px; height: 32px; border-radius: 8px;
-                        background: hdr-min-ta.has-hover ? #FFFFFF22 : transparent;
-                        Icon { x: 7px; y: 8px; width: 16px; height: 16px; name: "win-minimize"; ink: Theme.text-secondary; }
-                        hdr-min-ta := TouchArea { mouse-cursor: pointer; clicked => { root.minimize-window(); } }
-                    }
-                    Rectangle {
-                        width: 30px; height: 32px; border-radius: 8px;
-                        background: hdr-max-ta.has-hover ? #FFFFFF22 : transparent;
-                        Icon { x: 7px; y: 8px; width: 16px; height: 16px; name: root.maximized ? "win-restore" : "win-maximize"; ink: Theme.text-secondary; }
-                        hdr-max-ta := TouchArea { mouse-cursor: pointer; clicked => { if !root.full-screen { root.maximized = !root.maximized; } } }
-                    }
-                    Rectangle {
-                        width: 32px; height: 32px; border-radius: 8px;
-                        background: hdr-cls-ta.has-hover ? #E5484DD9 : transparent;
-                        Icon { x: 8px; y: 8px; width: 16px; height: 16px; name: "win-close"; ink: white; }
-                        hdr-cls-ta := TouchArea { mouse-cursor: pointer; clicked => { root.request-app-exit(); } }
-                    }
+                if root.width >= 860px : Text { text: clock-text; height: 36px; color: white; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+                if !root.use-mac-traffic-lights : WindowCaptionButtons {
+                    y: 2px;
+                    is-fullscreen: root.full-screen;
+                    is-maximized <=> root.maximized;
+                    minimize-clicked => { root.minimize-window(); }
+                    close-clicked => { root.request-app-exit(); }
                 }
             }
         }
@@ -1256,6 +1236,8 @@ export component AppWindow inherits Window {
                 maximized <=> root.maximized; full-screen: root.full-screen;
                 muted: root.audio-muted; fast-forward: root.fast-forward;
                 touch-controls: root.touch-controls; touch-opacity: root.touch-opacity / 100.0;
+                wiiu-screen-mode: root.wiiu-screen-mode;
+                psv-rear-touch: root.psv-rear-touch;
                 external-strip-hover: root.mac-lights-hovered;
                 use-mac-traffic-lights: root.use-mac-traffic-lights;
                 strip-hovered <=> root.playing-strip-hover;
@@ -1267,6 +1249,8 @@ export component AppWindow inherits Window {
                 cycle-speed => { root.cycle-speed(); }
                 take-screenshot => { root.take-screenshot(); }
                 save-and-exit-game => { if !root.busy { root.exit-game(!root.current-can-save-state); } }
+                toggle-wiiu-screen-view => { root.toggle-wiiu-screen-view(); }
+                toggle-psv-rear-touch => { root.toggle-psv-rear-touch(); }
                 minimize-window => { root.minimize-window(); }
                 request-app-exit => { root.request-app-exit(); }
                 begin-window-drag => { root.begin-window-drag(); }
@@ -1481,6 +1465,8 @@ export component AppWindow inherits Window {
             pending-action <=> root.pending-action; confirm-focus <=> root.confirm-focus;
             muted: root.audio-muted; volume: root.audio-volume; fast-forward: root.fast-forward;
             disc-index: root.disc-index; disc-total: root.disc-total;
+            wiiu-screen-mode: root.wiiu-screen-mode;
+            psv-rear-touch: root.psv-rear-touch;
             select-action(n) => { root.select-action(n); }
             confirm-action => { root.confirm-action(); }
             delete-selected-slot => { root.delete-selected-slot(); }
@@ -1497,6 +1483,8 @@ export component AppWindow inherits Window {
             take-screenshot => { root.take-screenshot(); }
             capture-frame-as-cover => { root.capture-frame-as-cover(); }
             cycle-disc => { root.cycle-disc(); }
+            toggle-wiiu-screen-view => { root.toggle-wiiu-screen-view(); }
+            toggle-psv-rear-touch => { root.toggle-psv-rear-touch(); }
             focus-home => { root.focus-home(); }
         }
 
@@ -1506,6 +1494,7 @@ export component AppWindow inherits Window {
             canvas-w: root.canvas-w; canvas-h: root.canvas-h;
             display-w: root.display-w; display-h: root.display-h;
             gfx-nearest: root.gfx-nearest; gfx-info: root.gfx-info; gfx-values: root.gfx-values;
+            current-platform: root.current-game-platform;
             gfx-index <=> root.gfx-index; gfx-original <=> root.gfx-original;
             graphics(c, d) => { root.graphics(c, d); }
             adjust-graphics(i, d) => { root.adjust-graphics(i, d); }
@@ -1516,10 +1505,16 @@ export component AppWindow inherits Window {
             is-english: root.is-english;
             open <=> root.core-options-open;
             options: root.core-options;
+            total-count: root.core-options-total;
             selected-index <=> root.core-options-index;
+            query <=> root.core-options-query;
+            category <=> root.core-options-category;
+            text-edit-active <=> root.text-edit-active;
             step-option(k, d) => { root.step-core-option(k, d); }
             reset-options => { root.reset-core-options(); }
-            close => { root.core-options-open = false; }
+            filter-changed => { root.filter-core-options(); }
+            focus-home => { root.focus-home(); }
+            close => { root.core-options-open = false; root.focus-home(); }
         }
 
         AboutOverlay {

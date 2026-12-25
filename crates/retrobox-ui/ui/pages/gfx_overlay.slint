@@ -12,18 +12,31 @@ export component GfxOverlay inherits Rectangle {
     in property <bool> gfx-nearest;
     in property <string> gfx-info;
     in property <[string]> gfx-values;
+    in property <string> current-platform: "";
     in-out property <int> gfx-index;
     in-out property <bool> gfx-original;
 
     callback graphics(int, int);
     callback adjust-graphics(int, int);
 
+    property <length> panel-w: Math.min(412px, Math.max(296px, root.width * 0.48));
+    property <bool> reopen-notice: gfx-values.length == 16 || root.current-platform == "PSV" || root.current-platform == "WIIU";
+
     background: Theme.bg-canvas;
     TouchArea {}
-    Text { x: 26px; y: 22px; text: UiText.tx(is-english, "Display & Shaders", "画面与着色器"); font-size: Theme.font-title; font-weight: 750; color: Theme.text-primary; }
-    Text { x: 26px; y: 60px; width: Math.max(200px, parent.width - 490px); overflow: elide; text: gfx-info; color: Theme.status-info; font-size: 14px; }
+    Text {
+        x: 24px; y: 20px; width: Math.max(160px, parent.width - root.panel-w - 60px); overflow: elide;
+        text: UiText.tx(is-english, "Display & Shaders", "画面与着色器");
+        font-size: Theme.font-title; font-weight: 750; color: Theme.text-primary;
+    }
+    Text {
+        x: 24px; y: 56px; width: Math.max(160px, parent.width - root.panel-w - 60px); overflow: elide;
+        text: gfx-info; color: Theme.status-info; font-size: 13.5px;
+    }
     Rectangle {
-        x: 24px; y: 94px; width: Math.max(120px, root.canvas-w * 1px); height: Math.max(120px, root.canvas-h * 1px);
+        x: 24px; y: 88px;
+        width: Math.max(120px, Math.min(root.canvas-w * 1px, parent.width - root.panel-w - 56px));
+        height: Math.max(120px, Math.min(root.canvas-h * 1px, parent.height - 166px));
         background: #030713; border-radius: Theme.radius-card; border-width: 1px; border-color: Theme.border-subtle; clip: true;
         Image {
             source: game-frame; width: root.display-w * 1px; height: root.display-h * 1px;
@@ -32,55 +45,70 @@ export component GfxOverlay inherits Rectangle {
         }
     }
     PillButton {
-        x: 24px; y: parent.height - 64px; width: 182px; height: 42px; selected: gfx-original;
+        x: 24px; y: parent.height - 62px; width: parent.width < 920px ? 148px : 176px; height: 42px; selected: gfx-original;
         label: gfx-original ? UiText.tx(is-english, "X  Original", "X  原图") : UiText.tx(is-english, "X  Compare", "X  对比原图");
         clicked => { gfx-original = !gfx-original; }
     }
     Text {
-        x: 220px; y: parent.height - 54px; width: Math.max(140px, parent.width - 670px); overflow: elide; color: Theme.text-secondary; font-size: 14px;
-        text: gfx-values.length == 16
-            ? UiText.tx(is-english, "Reopen game for PSP changes", "PSP 画质设置在重新打开游戏后生效")
-            : UiText.tx(is-english, "↑ ↓  Select      ← →  Adjust", "↑ ↓  选择项目      ← →  调整参数");
+        x: parent.width < 920px ? 184px : 212px; y: parent.height - 52px;
+        width: Math.max(80px, parent.width - root.panel-w - self.x - 16px); overflow: elide;
+        color: Theme.text-secondary; font-size: 13px;
+        text: root.reopen-notice
+            ? UiText.tx(is-english, "Backend/internal changes apply after reopening game", "核心内部/后端分辨率设置在重新打开游戏后生效")
+            : UiText.tx(is-english, "↑ ↓ Select · ← → Adjust", "↑ ↓ 选择项目 · ← → 调整参数");
     }
     Rectangle {
-        x: parent.width - 432px; width: 412px; y: 20px; height: parent.height - 40px;
+        x: parent.width - root.panel-w - 18px; width: root.panel-w; y: 18px; height: parent.height - 36px;
         border-radius: 20px; border-width: 1px; border-color: Theme.border-subtle; background: Theme.bg-surface;
-        for value[i] in gfx-values : Rectangle {
-            property <int> enh-idx: gfx-values.length == 16 ? i - 12 : i - 9;
-            property <string> title: i == gfx-values.length - 1 ? UiText.tx(is-english, "Reset", "恢复继承") :
-                i < 9 ? [
-                    UiText.tx(is-english, "Save to", "应用范围"),
-                    UiText.tx(is-english, "Preset", "预设"),
-                    UiText.tx(is-english, "Aspect", "画面比例"),
-                    UiText.tx(is-english, "Zoom", "显示倍率"),
-                    UiText.tx(is-english, "Sampling", "采样方式"),
-                    UiText.tx(is-english, "Shader", "着色器"),
-                    UiText.tx(is-english, "Strength", "滤镜强度"),
-                    UiText.tx(is-english, "Crop", "裁剪边缘"),
-                    UiText.tx(is-english, "Internal", "内部渲染")
-                ][i] :
-                (gfx-values.length == 16 && i < 12) ? [
-                    UiText.tx(is-english, "Anisotropy", "各向异性过滤"),
-                    UiText.tx(is-english, "xBRZ", "纹理放大"),
-                    UiText.tx(is-english, "MSAA", "多重采样抗锯齿")
-                ][i - 9] : [
-                    UiText.tx(is-english, "Super Res", "超分辨率"),
-                    UiText.tx(is-english, "Sharpness", "锐化增强"),
-                    UiText.tx(is-english, "Frame Gen", "流畅插帧")
-                ][enh-idx];
-            x: 12px; width: parent.width - 24px; y: 10px + i * ((parent.height - 84px) / gfx-values.length);
-            height: Math.max(20px, ((parent.height - 84px) / gfx-values.length) - 2px); border-radius: 8px;
-            background: gfx-index == i ? #E5EFFD : #FFFFFF08;
-            Text { x: 14px; text: parent.title; color: gfx-index == i ? #16283F : Theme.text-primary; font-size: 13px; font-weight: 600; vertical-alignment: center; }
-            Text {
-                x: 132px; width: parent.width - 146px;
-                text: "‹   " + value + "   ›";
-                color: gfx-index == i ? #183857 : Theme.status-info; font-size: 13px; font-weight: 600;
-                horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+        Flickable {
+            x: 10px; y: 10px; width: parent.width - 20px; height: parent.height - 76px;
+            content-width: self.width;
+            content-height: Math.max(self.height, gfx-values.length * 36px);
+            for value[i] in gfx-values : Rectangle {
+                property <int> enh-idx: gfx-values.length == 16 ? i - 12 : i - 9;
+                property <string> title: i == gfx-values.length - 1 ? UiText.tx(is-english, "Reset", "恢复继承") :
+                    i < 9 ? [
+                        UiText.tx(is-english, "Save to", "应用范围"),
+                        UiText.tx(is-english, "Preset", "预设"),
+                        UiText.tx(is-english, "Aspect", "画面比例"),
+                        UiText.tx(is-english, "Zoom", "显示倍率"),
+                        UiText.tx(is-english, "Sampling", "采样方式"),
+                        UiText.tx(is-english, "Shader", "着色器"),
+                        UiText.tx(is-english, "Strength", "滤镜强度"),
+                        UiText.tx(is-english, "Crop", "裁剪边缘"),
+                        UiText.tx(is-english, "Internal", "内部渲染")
+                    ][i] :
+                    (gfx-values.length == 16 && i < 12) ? [
+                        UiText.tx(is-english, "Anisotropy", "各向异性过滤"),
+                        UiText.tx(is-english, "xBRZ", "纹理放大"),
+                        UiText.tx(is-english, "MSAA", "多重采样抗锯齿")
+                    ][i - 9] : [
+                        UiText.tx(is-english, "Super Res", "超分辨率"),
+                        UiText.tx(is-english, "Sharpness", "锐化增强"),
+                        UiText.tx(is-english, "Frame Gen", "流畅插帧")
+                    ][enh-idx];
+                property <length> row-step: Math.max(33px, (parent.height - 4px) / Math.max(1, gfx-values.length));
+                x: 2px; width: parent.width - 4px; y: i * self.row-step;
+                height: Math.max(30px, self.row-step - 2px); border-radius: 8px;
+                background: gfx-index == i ? #E5EFFD : #FFFFFF08;
+                Text {
+                    x: 12px; width: Math.min(118px, parent.width * 0.40); overflow: elide;
+                    text: parent.title; color: gfx-index == i ? #16283F : Theme.text-primary;
+                    font-size: 13px; font-weight: 600; vertical-alignment: center;
+                }
+                Text {
+                    x: Math.min(130px, parent.width * 0.42); width: parent.width - self.x - 10px;
+                    text: "‹   " + value + "   ›";
+                    color: gfx-index == i ? #183857 : Theme.status-info; font-size: 13px; font-weight: 600;
+                    horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+                }
+                TouchArea { mouse-cursor: pointer; clicked => { gfx-index = i; root.adjust-graphics(i, self.mouse-x < self.width * 0.57 ? -1 : 1); } }
             }
-            TouchArea { mouse-cursor: pointer; clicked => { gfx-index = i; root.adjust-graphics(i, self.mouse-x < self.width * 0.57 ? -1 : 1); } }
         }
-        PillButton { x: 16px; y: parent.height - 62px; width: 174px; height: 44px; label: UiText.tx(is-english, "B  Cancel", "B  取消"); clicked => { graphics(12, 0); } }
-        PillButton { x: 202px; y: parent.height - 62px; width: 194px; height: 44px; accent: true; label: UiText.tx(is-english, "A  Apply", "A  应用"); clicked => { graphics(11, 0); } }
+        HorizontalLayout {
+            x: 14px; y: parent.height - 56px; width: parent.width - 28px; height: 42px; spacing: 10px;
+            PillButton { horizontal-stretch: 1; height: 42px; label: UiText.tx(is-english, "B  Cancel", "B  取消"); clicked => { graphics(12, 0); } }
+            PillButton { horizontal-stretch: 1; height: 42px; accent: true; label: UiText.tx(is-english, "A  Apply", "A  应用"); clicked => { graphics(11, 0); } }
+        }
     }
 }

@@ -18,17 +18,17 @@ export component AboutOverlay inherits Rectangle {
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: Math.min(680px, parent.width - 80px);
-            height: Math.min(520px, parent.height - 72px);
+            width: Math.min(680px, parent.width - 64px);
+            height: Math.min(520px, parent.height - 56px);
             border-radius: 18px;
             background: Theme.bg-surface;
             border-width: 1px; border-color: Theme.border-subtle;
             TouchArea {}
 
             HorizontalLayout {
-                x: 24px; y: 18px; height: 36px; spacing: 10px;
+                x: 24px; y: 18px; width: parent.width - 96px; height: 36px; spacing: 10px;
                 Image { source: @image-url("../../assets/retrobox-icon.svg"); width: 36px; height: 36px; image-fit: contain; }
-                Text { text: "RetroBox v" + root.app-version + " · GPL-3.0"; color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; vertical-alignment: center; }
+                Text { text: "RetroBox v" + root.app-version + " · GPL-3.0"; color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800; vertical-alignment: center; overflow: elide; }
             }
             Rectangle {
                 x: parent.width - 56px; y: 18px; width: 36px; height: 36px; border-radius: 10px;
@@ -39,10 +39,11 @@ export component AboutOverlay inherits Rectangle {
             Rectangle { x: 24px; y: 66px; width: parent.width - 48px; height: 1px; background: Theme.border-subtle; }
 
             Flickable {
-                x: 24px; y: 78px; width: parent.width - 48px; height: parent.height - 148px;
-                content-width: self.width; content-height: Math.max(self.height, 440px);
+                x: 24px; y: 78px; width: parent.width - 48px; height: parent.height - 146px;
+                content-width: self.width;
+                content-height: Math.max(self.height, about-body.preferred-height + 8px);
                 content-y <=> root.scroll-y;
-                VerticalLayout {
+                about-body := VerticalLayout {
                     width: parent.width; spacing: 12px; alignment: start;
                     Text {
                         wrap: word-wrap; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700;
@@ -55,8 +56,9 @@ export component AboutOverlay inherits Rectangle {
                             "支持 28 个平台：NES、SNES、GB/GBA、NDS、3DS、MD、SMS、GG、Sega CD、32X、Saturn、Dreamcast、PCE、PC-FX、街机（FBNeo / MAME2003+）、Atari 2600、WonderSwan、NGP、PS1、PS2、PSP、PS Vita、Wii U、N64、GameCube、Flash（Ruffle）与 J2ME（FreeJ2ME）。");
                     }
                     Rectangle {
-                        height: 280px; border-radius: 12px; background: Theme.bg-elevated; border-width: 1px; border-color: Theme.border-subtle;
-                        VerticalLayout {
+                        border-radius: 12px; background: Theme.bg-elevated; border-width: 1px; border-color: Theme.border-subtle;
+                        height: notices-col.preferred-height;
+                        notices-col := VerticalLayout {
                             padding: 14px; spacing: 6px;
                             Text { text: UiText.tx(is-english, "Third-Party Cores & Components", "第三方核心与开源许可归属"); color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700; }
                             Text { wrap: word-wrap; color: Theme.text-secondary; font-size: Theme.font-meta; text: "• FCEUmm / Gambatte / Beetle (PCE/WS/NGP/PC-FX/Saturn) / Stella2014 / PCSX-ReARMed / PPSSPP / Dolphin / Mupen64Plus-Next / ParaLLEl-DC / PCSX2 / Citra / melonDS / Vita3K — GPLv2 / GPLv2+ / GPLv3"; }
@@ -69,7 +71,7 @@ export component AboutOverlay inherits Rectangle {
             }
 
             PillButton {
-                x: parent.width - 144px; y: parent.height - 58px; width: 120px; accent: true; focused: true;
+                x: parent.width - 144px; y: parent.height - 56px; width: 120px; accent: true; focused: true;
                 label: UiText.tx(is-english, "Close (Esc)", "关闭 (Esc)");
                 clicked => { root.close(); }
             }
