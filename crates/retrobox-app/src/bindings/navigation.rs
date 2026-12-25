@@ -283,6 +283,7 @@ pub(crate) fn apply_bios_report(
 
 /// 按平台档案遍历 `RETROBOX_<PLATFORM>_ROM`，返回 `(boot_catalog_update, isolated_boot)`。
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn bind_navigation_and_settings(
     ui: &AppWindow,
     runtime: &Rc<RefCell<Runtime>>,
@@ -293,6 +294,7 @@ pub(super) fn bind_navigation_and_settings(
     root: &Path,
     prefs: &SharedPrefs,
     latest_bios: &Arc<Mutex<BiosReport>>,
+    updater_state: &Arc<Mutex<updater::UpdaterCoordinator>>,
     bios_config: PathBuf,
     perf_config: PathBuf,
 ) {
@@ -349,11 +351,14 @@ pub(super) fn bind_navigation_and_settings(
         let io = io.clone();
         let latest_bios = Arc::clone(latest_bios);
         let library = Arc::clone(library);
+        let engine = Arc::clone(engine);
+        let updater_state = Arc::clone(updater_state);
         move || {
             if let Some(ui) = ui_handle.upgrade() {
                 let next = !ui.get_is_english();
                 ui.set_is_english(next);
                 set_core_language_english(next);
+                updater::refresh_updater_language(&ui, &updater_state);
                 let mut guard = prefs.lock().unwrap();
                 guard.language_en = next;
                 publish_key_bindings(&ui, &guard);
@@ -363,6 +368,7 @@ pub(super) fn bind_navigation_and_settings(
                 let mode = guard.bios_filter_mode;
                 guard.save_async(root.clone());
                 drop(guard);
+                refresh_backups_into_ui(&ui, &engine, &library);
                 let report = latest_bios.lock().unwrap().clone();
                 let library = Arc::clone(&library);
                 io.run(

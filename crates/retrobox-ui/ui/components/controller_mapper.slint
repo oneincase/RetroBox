@@ -31,17 +31,19 @@ component PadHotspot inherits Rectangle {
     drop-shadow-color: capturing ? #FF455E88 : ta.has-hover ? accent : transparent;
     animate background, border-color { duration: Theme.anim-fast; }
 
+    property <bool> show-sub: capturing || (root.key-cap != "" && root.key-cap != root.face-label);
+
     if !compact : VerticalLayout {
         alignment: center;
         spacing: 1px;
         Text {
             text: root.face-label;
             color: capturing ? white : accent;
-            font-size: root.font-face;
+            font-size: root.show-sub ? root.font-face : root.font-face + 1.5px;
             font-weight: 800;
             horizontal-alignment: center;
         }
-        Text {
+        if root.show-sub : Text {
             text: capturing ? "…" : root.key-cap;
             color: capturing ? #FFD5DC : Theme.text-primary;
             font-size: root.font-key;
@@ -56,11 +58,11 @@ component PadHotspot inherits Rectangle {
         Text {
             text: root.face-label;
             color: capturing ? white : accent;
-            font-size: root.font-face;
+            font-size: root.show-sub ? root.font-face : root.font-face + 1px;
             font-weight: 800;
             vertical-alignment: center;
         }
-        Text {
+        if root.show-sub : Text {
             text: capturing ? "…" : root.key-cap;
             color: capturing ? #FFD5DC : Theme.text-primary;
             font-size: root.font-key;
@@ -297,7 +299,7 @@ export component ControllerMapper inherits Rectangle {
 
     pure function face-glyph(a: string) -> string {
         if key-prompt-style == "ps" {
-            return a == "a" ? "✕" : a == "b" ? "○" : a == "x" ? "□" : a == "y" ? "△" : a;
+            return a == "a" ? "×" : a == "b" ? "○" : a == "x" ? "□" : a == "y" ? "△" : a;
         }
         if key-prompt-style == "switch" {
             return a == "a" ? "B" : a == "b" ? "A" : a == "x" ? "Y" : a == "y" ? "X" : a;
@@ -1169,7 +1171,7 @@ export component ControllerMapper inherits Rectangle {
                         x: 14px; y: 31px; width: parent.width - 108px;
                         text: key-prompt-style == "auto" ? UiText.tx(is-english, "Auto detect input", "自动适配输入设备")
                             : key-prompt-style == "xbox" ? "Xbox · ABXY / LB RB"
-                            : key-prompt-style == "ps" ? "PlayStation · ✕ ○ □ △"
+                            : key-prompt-style == "ps" ? "PlayStation · × ○ □ △"
                             : key-prompt-style == "switch" ? "Switch · B A Y X"
                             : UiText.tx(is-english, "Keyboard caps", "键盘按键帽");
                         color: Theme.text-tertiary; font-size: 11px; overflow: elide;
@@ -1177,7 +1179,7 @@ export component ControllerMapper inherits Rectangle {
                     PillButton {
                         x: parent.width - 92px; y: (parent.height - 30px) / 2;
                         width: 80px; height: 30px;
-                        label: key-prompt-style;
+                        label: UiText.prompt-style-label(is-english, key-prompt-style);
                         focused: ui-zone == 2 && ui-index == root.bottom-base;
                         clicked => { root.focus-item(root.bottom-base); root.cycle-prompt-style(1); }
                     }

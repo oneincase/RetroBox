@@ -1,5 +1,26 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 UI 缺陷整改第四批（Batch 4D）：按键提示贯通、视觉打磨、首页退出确认与双语收口（2026-12-25）
+
+### 完成清单
+- **全站 `key-prompt-style` 贯通与上下文底栏提示（[`helpers.slint`](../crates/retrobox-ui/ui/state/helpers.slint) / [`library_page.slint`](../crates/retrobox-ui/ui/pages/library_page.slint) / [`gfx_overlay.slint`](../crates/retrobox-ui/ui/pages/gfx_overlay.slint) / [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`virtual_pad.slint`](../crates/retrobox-ui/ui/components/virtual_pad.slint) / [`controller_mapper.slint`](../crates/retrobox-ui/ui/components/controller_mapper.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - 扩展 `UiText.prompt-cap` 支持 `lt`/`rt`（键盘 `1`/`2`、PS `L2`/`R2`、Switch `ZL`/`ZR`、Xbox `LT`/`RT`），新增 `UiText.prompt-style-label` 本地化风格名，并将 PlayStation 确认键符号统一为全字体兼容的 `×`（避免缺字空白）；
+  - 全量替换 `LibraryPage` 筛选条 `LT`/`RT` 与空收藏提示、`GfxOverlay` 底部按钮、`SettingsPage` 配对/核心提示、`VirtualPad` 动作键与肩键标签及 `ControllerMapper` 原始枚举名，手柄蓝图默认映射不再重复显示两遍键名；
+  - 底部提示栏按当前焦点分区动态切换（顶栏/平台卡显示选择/进入、设置分类 4 显示切换核心/BIOS、步进项显示 `← → 调节`）。
+- **视觉去重、首页退出确认、空库/搜索体验与精准设置路由（[`cover_fallback.slint`](../crates/retrobox-ui/ui/components/cover_fallback.slint) / [`game_card.slint`](../crates/retrobox-ui/ui/components/game_card.slint) / [`home_page.slint`](../crates/retrobox-ui/ui/pages/home_page.slint) / [`library_page.slint`](../crates/retrobox-ui/ui/pages/library_page.slint) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - `CoverFallback` 新增 `show-title` 属性消除无封面卡片标题重复与告警角标叠压；`GameCard` 网格底栏改 2 行书名消除重复平台名，非焦点/非悬浮卡片禁用隐形收藏/更多热区并补齐悬浮边框反馈；
+  - 按确认方案将首页按 `Esc / B` 改为触发 `request-app-exit()` 退出确认弹窗；空库首页支持 `← →` 在「扫描游戏文件夹」与「打开单个 ROM」间切换；
+  - `LibraryPage` 通过 `search-bar-open` 稳定空搜索栏直至显式 `Esc`/清空防止点击跳动，并在 `follow-grid()` 计入单平台告警条高度；`open-bios-settings(show-cores)` 按当前条目缺失类型精准跳转核心或 BIOS 选项卡。
+- **双语错误、可读备份标题、原生存档语义与更新提醒角标（[`view_model.rs`](../crates/retrobox-app/src/view_model.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`bindings/sync.rs`](../crates/retrobox-app/src/bindings/sync.rs) / [`bindings/updater.rs`](../crates/retrobox-app/src/bindings/updater.rs) / [`bindings/navigation.rs`](../crates/retrobox-app/src/bindings/navigation.rs) / [`exit_confirm_overlay.slint`](../crates/retrobox-ui/ui/pages/exit_confirm_overlay.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint)）**：
+  - 新增 `launch_io_error_localized` 并双语化启动 IO 与 ROM 校验文案；新增 `format_backup_row_with_title` 从游戏库反查可读游戏名并本地化槽位/自动存档/原生存档标签；
+  - 修正首页 Hero 与 `ExitConfirmOverlay` 对 PSV/Wii U 原生存档的提示文案；切换语言时同步刷新已缓存的软件更新日志/状态与备份列表；顶栏齿轮图标与设置侧栏「常规与音频」在新版本可用或就绪时展示提醒角标。
+- **文档与测试同步**：同步更新 [`docs/ui-audit-and-optimization-v0.3.md`](./ui-audit-and-optimization-v0.3.md)（Batch 4A–4D 全部收口）、[`docs/slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md)、[`view_model.rs`](../crates/retrobox-app/src/view_model.rs) 单测与 [`tests/ui/ui_tests.rs`](../crates/retrobox-app/tests/ui/ui_tests.rs)（新增 `batch4d_prompts_card_polish_home_exit_and_i18n_fixes`）。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**291 passed, 0 failed, 44 ignored**（`retrobox-app` 74 passed / 39 ignored，`retrobox-domain` 22 passed，`retrobox-emulator` 79 passed / 1 ignored，`retrobox-library` 37 passed，`retrobox-platform` 8 passed，`retrobox-save` 8 passed，`retrobox-sync` 15 passed / 1 ignored，`retrobox-video` 48 passed / 3 ignored）。
+- `python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 UI 缺陷整改第三批（Batch 4C）：响应式防撞布局与游玩态 HUD / 触控 / PSV 背触同步（2026-12-25）
 
 ### 完成清单

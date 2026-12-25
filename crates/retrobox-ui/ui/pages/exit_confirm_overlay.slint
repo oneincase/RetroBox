@@ -10,6 +10,7 @@ export component ExitConfirmOverlay inherits Rectangle {
     in property <bool> work-in-progress;
     in property <bool> save-failed;
     in property <string> game-title;
+    in property <string> game-platform: "";
     in-out property <int> focus-index: 1;
 
     callback cancel();
@@ -58,6 +59,8 @@ export component ExitConfirmOverlay inherits Rectangle {
                     ? UiText.tx(is-english, "Could not write the auto save. Exit anyway without saving?", "无法写入自动存档，是否放弃进度直接退出？")
                     : root.has-game && root.can-save-state
                         ? UiText.tx(is-english, "Save your progress to the auto slot before closing the app.", "关闭前可自动保存当前进度，下次启动继续游玩。")
+                    : root.has-game && (root.game-platform == "PSV" || root.game-platform == "WIIU")
+                        ? UiText.tx(is-english, "This platform uses in-game native saves (synced automatically on exit). Make sure you saved in-game.", "当前平台使用游戏内原生存档（退出时自动同步），请确认已在游戏内保存进度。")
                     : root.has-game
                         ? UiText.tx(is-english, "This platform does not support save states. Unsaved progress will be lost.", "当前平台不支持即时存档，退出将丢失未保存的进度。")
                     : root.work-in-progress

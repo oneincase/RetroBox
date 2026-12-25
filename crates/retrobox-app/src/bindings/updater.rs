@@ -4,10 +4,67 @@ use super::*;
 
 
 #[derive(Default)]
-struct UpdaterCoordinator {
+pub(super) struct UpdaterCoordinator {
     in_flight: bool,
     available: Option<crate::updater::UpdateAvailable>,
     staged_package: Option<PathBuf>,
+}
+
+/// 切换界面语言时同步刷新已缓存的软件更新状态与双语更新日志。
+pub(super) fn refresh_updater_language(ui: &AppWindow, state: &Arc<Mutex<UpdaterCoordinator>>) {
+    let en = ui.get_is_english();
+    let ui_state = ui.get_update_state().to_string();
+    match ui_state.as_str() {
+        "available" => {
+            if let Ok(guard) = state.lock() {
+                if let Some(avail) = &guard.available {
+                    let v = &avail.manifest.version;
+                    let note = if en {
+                        avail.manifest.notes_en.trim()
+                    } else {
+                        avail.manifest.notes_zh.trim()
+                    };
+                    ui.set_update_notes(note.into());
+                    ui.set_update_status_text(
+                        if note.is_empty() {
+                            if en {
+                                format!("New release v{v} available")
+                            } else {
+                                format!("发现新版本 v{v}，可立即下载")
+                            }
+                        } else {
+                            format!("v{v} · {note}")
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+        "ready" => {
+            ui.set_update_status_text(
+                if en {
+                    "Verified SHA-256 · Ready to install and relaunch"
+                } else {
+                    "SHA-256 校验通过 · 点击安装重启即可升级"
+                }
+                .into(),
+            );
+        }
+        "up-to-date" => {
+            let cur = ui.get_update_latest_version();
+            if !cur.is_empty() {
+                ui.set_update_status_text(
+                    if en {
+                        format!("Already on latest version (v{cur})")
+                    } else {
+                        format!("已是最新版本 (v{cur})")
+                    }
+                    .into(),
+                );
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn bind_software_updater(
@@ -15,9 +72,9 @@ pub(super) fn bind_software_updater(
     runtime: &Rc<RefCell<Runtime>>,
     root: &Path,
     prefs: &Arc<Mutex<AppPrefs>>,
+    state: Arc<Mutex<UpdaterCoordinator>>,
 ) {
     use std::sync::atomic::AtomicBool;
-    let state = Arc::new(Mutex::new(UpdaterCoordinator::default()));
     let cancel = Arc::new(AtomicBool::new(false));
 
     ui.on_cancel_update_download({

@@ -27,7 +27,7 @@ export component HomePage inherits Rectangle {
 
     callback launch-game(string);
     callback open-detail(LibraryGame);
-    callback open-bios-settings();
+    callback open-bios-settings(bool);
     callback toggle-favorite(string);
     callback scan-library();
     callback choose-rom();
@@ -90,7 +90,11 @@ export component HomePage inherits Rectangle {
             color: Theme.status-info; font-size: compact-h ? 13px : 15px;
             text: root.hero.platform
                 + (root.hero.last-played-at > 0 ? "  ·  " + UiText.tx(is-english, "Last played ", "上次游玩 ") + UiText.relative-time(is-english, now-unix, root.hero.last-played-at) : "")
-                + (root.hero.save-count > 0 ? "  ·  " + root.hero.save-count + UiText.tx(is-english, " saves", " 个即时存档") : "")
+                + (root.hero.save-count > 0
+                    ? (UiText.supports-save-state-hint(root.hero.platform)
+                        ? "  ·  " + root.hero.save-count + UiText.tx(is-english, " saves", " 个即时存档")
+                        : "  ·  " + UiText.tx(is-english, "Native save synced", "原生存档已同步"))
+                    : "")
                 + (root.hero.core-missing ? "  ·  " + UiText.tx(is-english, "Core missing", "缺少核心") : "")
                 + (root.hero.bios-missing ? "  ·  " + UiText.tx(is-english, "BIOS required", "缺少必需 BIOS") : "");
         }
@@ -119,7 +123,7 @@ export component HomePage inherits Rectangle {
             }
             hero-warn-ta := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.open-bios-settings(); }
+                clicked => { root.open-bios-settings(root.hero.core-missing); }
             }
         }
         HorizontalLayout {
@@ -165,12 +169,12 @@ export component HomePage inherits Rectangle {
         HorizontalLayout {
             x: 32px; y: parent.height - 72px; width: Math.min(420px, parent.width - 64px); height: 44px; spacing: 14px;
             PillButton {
-                width: Math.min(200px, (parent.width - 14px) * 0.52); accent: true; focused: ui-zone == 1;
+                width: Math.min(200px, (parent.width - 14px) * 0.52); accent: true; focused: ui-zone == 1 && ui-index == 0;
                 label: scan-active ? UiText.tx(is-english, "Scanning…", "扫描中…") : UiText.tx(is-english, "Scan folder", "扫描游戏文件夹");
                 clicked => { scan-library(); }
             }
             PillButton {
-                width: Math.min(176px, (parent.width - 14px) * 0.45);
+                width: Math.min(176px, (parent.width - 14px) * 0.45); focused: ui-zone == 1 && ui-index == 1;
                 label: UiText.tx(is-english, "Open single ROM", "打开单个 ROM");
                 clicked => { choose-rom(); }
             }

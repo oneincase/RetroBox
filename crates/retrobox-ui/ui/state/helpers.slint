@@ -47,6 +47,14 @@ export global UiText {
             : "cloud-idle";
     }
 
+    pure public function prompt-style-label(is-english: bool, style: string) -> string {
+        return style == "auto" ? tx(is-english, "Auto", "自动")
+            : style == "xbox" ? "Xbox"
+            : style == "ps" ? "PS"
+            : style == "switch" ? "Switch"
+            : tx(is-english, "Keys", "键盘");
+    }
+
     pure public function prompt-cap(style: string, pad-input: bool, logical: string) -> string {
         let mode = style == "auto" ? (pad-input ? "xbox" : "keyboard") : style;
         if mode == "keyboard" {
@@ -56,15 +64,19 @@ export global UiText {
                 : logical == "tertiary" ? "V"
                 : logical == "lb" ? "Q"
                 : logical == "rb" ? "E"
+                : logical == "lt" ? "1"
+                : logical == "rt" ? "2"
                 : logical == "menu" ? "M" : logical;
         }
         if mode == "ps" {
-            return logical == "confirm" ? "✕"
+            return logical == "confirm" ? "×"
                 : logical == "back" ? "○"
                 : logical == "secondary" ? "□"
                 : logical == "tertiary" ? "△"
                 : logical == "lb" ? "L1"
                 : logical == "rb" ? "R1"
+                : logical == "lt" ? "L2"
+                : logical == "rt" ? "R2"
                 : logical == "menu" ? "≡" : logical;
         }
         if mode == "switch" {
@@ -74,6 +86,8 @@ export global UiText {
                 : logical == "tertiary" ? "X"
                 : logical == "lb" ? "L"
                 : logical == "rb" ? "R"
+                : logical == "lt" ? "ZL"
+                : logical == "rt" ? "ZR"
                 : logical == "menu" ? "+" : logical;
         }
         return logical == "confirm" ? "A"
@@ -82,6 +96,8 @@ export global UiText {
             : logical == "tertiary" ? "Y"
             : logical == "lb" ? "LB"
             : logical == "rb" ? "RB"
+            : logical == "lt" ? "LT"
+            : logical == "rt" ? "RT"
             : logical == "menu" ? "≡" : logical;
     }
 

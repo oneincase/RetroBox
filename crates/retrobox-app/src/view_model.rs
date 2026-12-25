@@ -17,18 +17,47 @@ pub fn show_load_error(ui: &AppWindow, text: &str) {
     ui.set_load_error_needs_setup(is_core_or_bios_error(text));
 }
 
-/// 基于 `io::ErrorKind` 生成跨平台、无关语言环境的启动可读错误文案。
-pub fn launch_io_error(error: &std::io::Error) -> String {
+/// 基于 `io::ErrorKind` 与界面语言生成跨平台启动可读错误文案。
+pub fn launch_io_error_localized(error: &std::io::Error, en: bool) -> String {
     match error.kind() {
         std::io::ErrorKind::NotFound => {
-            "ROM 文件不存在，可能已被移动、删除或所在磁盘未挂载".to_owned()
+            if en {
+                "ROM file not found — it may have been moved, deleted, or on an unmounted drive"
+            } else {
+                "ROM 文件不存在，可能已被移动、删除或所在磁盘未挂载"
+            }
+            .to_owned()
         }
         std::io::ErrorKind::PermissionDenied => {
-            "没有权限读取该 ROM 文件，请检查系统隐私与文件权限".to_owned()
+            if en {
+                "Permission denied while reading ROM — check system file privacy permissions"
+            } else {
+                "没有权限读取该 ROM 文件，请检查系统隐私与文件权限"
+            }
+            .to_owned()
         }
-        std::io::ErrorKind::TimedOut => "读取 ROM 超时，请检查外部磁盘或网络挂载连接".to_owned(),
-        _ => format!("ROM 读取失败：{error}"),
+        std::io::ErrorKind::TimedOut => {
+            if en {
+                "Timed out reading ROM — check external drive or network share connection"
+            } else {
+                "读取 ROM 超时，请检查外部磁盘或网络挂载连接"
+            }
+            .to_owned()
+        }
+        _ => {
+            if en {
+                format!("Failed to read ROM: {error}")
+            } else {
+                format!("ROM 读取失败：{error}")
+            }
+        }
     }
+}
+
+/// 基于 `io::ErrorKind` 生成跨平台中文默认错误文案（兼容既有调用）。
+#[allow(dead_code)]
+pub fn launch_io_error(error: &std::io::Error) -> String {
+    launch_io_error_localized(error, false)
 }
 
 /// 兼容字符串错误的简化可读文案转换。
@@ -98,6 +127,16 @@ mod tests {
         assert!(is_core_or_bios_error("请在设置中配置 BIOS / Configure BIOS in Settings"));
         assert!(!is_core_or_bios_error("ROM 文件不存在，请重新扫描"));
         assert!(!is_core_or_bios_error("Unable to connect to WebDAV server"));
+    }
+
+    #[test]
+    fn launch_io_error_localizes_en_and_zh() {
+        let nf = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+        assert!(launch_io_error_localized(&nf, true).contains("ROM file not found"));
+        assert!(launch_io_error_localized(&nf, false).contains("ROM 文件不存在"));
+        let pd = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        assert!(launch_io_error_localized(&pd, true).contains("Permission denied"));
+        assert!(launch_io_error_localized(&pd, false).contains("没有权限"));
     }
 
     #[test]

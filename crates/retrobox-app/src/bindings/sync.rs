@@ -3,34 +3,68 @@
 use super::*;
 use retrobox_sync::sync;
 
-fn format_backup_row(b: &sync::BackupEntry) -> SyncBackupItem {
+#[doc(hidden)]
+pub fn format_backup_row_with_title(
+    b: &sync::BackupEntry,
+    title: Option<&str>,
+    en: bool,
+) -> SyncBackupItem {
     let time = chrono::DateTime::from_timestamp(b.updated_at as i64, 0)
         .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default();
     let kb = (b.size_bytes / 1024).max(1);
-    let label = if b.slot == retrobox_domain::save::NATIVE_SAVE_SLOT {
-        format!("{} · Native", b.game_id)
+    let display = title.filter(|t| !t.trim().is_empty()).unwrap_or(&b.game_id);
+    let slot_label = if b.slot == retrobox_domain::save::NATIVE_SAVE_SLOT {
+        if en {
+            "Native save".to_owned()
+        } else {
+            "原生存档".to_owned()
+        }
+    } else if b.slot == retrobox_domain::save::AUTO_SLOT {
+        if en {
+            "Auto save".to_owned()
+        } else {
+            "自动存档".to_owned()
+        }
+    } else if en {
+        format!("Slot {:02}", b.slot + 1)
     } else {
-        format!("{} · Slot {:02}", b.game_id, b.slot + 1)
+        format!("槽位 {:02}", b.slot + 1)
     };
     SyncBackupItem {
         file_name: b.file_name.clone().into(),
-        label: label.into(),
+        label: format!("{display} · {slot_label}").into(),
         detail: format!("{time} · {kb} KB").into(),
     }
 }
 
-pub(crate) fn refresh_backups_into_ui(ui: &AppWindow, engine: &Arc<Mutex<Engine>>) {
+pub(crate) fn refresh_backups_into_ui(
+    ui: &AppWindow,
+    engine: &Arc<Mutex<Engine>>,
+    library: &Arc<Mutex<GameLibrary>>,
+) {
     let weak = ui.as_weak();
+    let en = ui.get_is_english();
     let engine = Arc::clone(engine);
+    let library = Arc::clone(library);
     std::thread::spawn(move || {
+        let titles: std::collections::HashMap<String, String> = library
+            .lock()
+            .unwrap()
+            .entries()
+            .iter()
+            .map(|e| (e.id.clone(), e.title.clone()))
+            .collect();
         let items: Vec<SyncBackupItem> = engine
             .lock()
             .unwrap()
             .list_backups()
             .into_iter()
             .take(12)
-            .map(|b| format_backup_row(&b))
+            .map(|b| {
+                let title = titles.get(&b.game_id).map(String::as_str);
+                format_backup_row_with_title(&b, title, en)
+            })
             .collect();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_sync_backups(ModelRc::new(VecModel::from(items)));
@@ -329,6 +363,7 @@ pub(super) fn bind_sync_and_pairing(
     ui.on_choose_local_sync_dir({
         let weak = ui.as_weak();
         let engine = Arc::clone(engine);
+        let library_local = Arc::clone(&session.library);
         let prefs = Arc::clone(prefs);
         let root = root.to_path_buf();
         move || {
@@ -343,13 +378,14 @@ pub(super) fn bind_sync_and_pairing(
             }
             ui.set_local_sync_dir(dir.to_string_lossy().into_owned().into());
             let engine = Arc::clone(&engine);
+            let library_local = Arc::clone(&library_local);
             let weak = ui.as_weak();
             std::thread::spawn(move || {
                 match LocalFolderProvider::new(&dir) {
                     Ok(provider) => {
                         *engine.lock().unwrap() = Engine::new(Box::new(provider));
                         let _ = weak.upgrade_in_event_loop(move |ui| {
-                            refresh_backups_into_ui(&ui, &engine);
+                            refresh_backups_into_ui(&ui, &engine, &library_local);
                             ui.set_toast(
                                 if ui.get_is_english() {
                                     "Local sync directory updated"
@@ -486,6 +522,7 @@ pub(super) fn bind_sync_and_pairing(
     ui.on_sync_all_saves({
         let weak = ui.as_weak();
         let engine = Arc::clone(engine);
+        let library_all = Arc::clone(&session.library);
         let store = store.clone();
         let prefs = Arc::clone(prefs);
         let root = root.to_path_buf();
@@ -496,9 +533,10 @@ pub(super) fn bind_sync_and_pairing(
             }
             ui.set_sync_status(status_name(SyncStatus::Syncing));
             let snapshot = prefs.lock().unwrap().clone();
-            let (weak, engine, store, root) = (
+            let (weak, engine, library_all, store, root) = (
                 ui.as_weak(),
                 Arc::clone(&engine),
+                Arc::clone(&library_all),
                 store.clone(),
                 root.clone(),
             );
@@ -550,7 +588,7 @@ pub(super) fn bind_sync_and_pairing(
                             .into(),
                         );
                     }
-                    refresh_backups_into_ui(&ui, &engine);
+                    refresh_backups_into_ui(&ui, &engine, &library_all);
                 });
             });
         }
@@ -597,7 +635,7 @@ pub(super) fn bind_sync_and_pairing(
                 }
                 let _ = weak.upgrade_in_event_loop(move |ui| match res {
                     Ok(artifact) => {
-                        refresh_backups_into_ui(&ui, &engine);
+                        refresh_backups_into_ui(&ui, &engine, &session_restore.library);
                         let msg = if artifact.slot == retrobox_domain::save::NATIVE_SAVE_SLOT {
                             if ui.get_is_english() {
                                 "Restored native save backup".to_owned()

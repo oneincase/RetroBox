@@ -43,6 +43,7 @@ export component PlayingPage inherits Rectangle {
     in property <int> fast-forward: 1;
     in property <bool> touch-controls: false;
     in property <float> touch-opacity: 0.75;
+    in property <string> key-prompt-style: "auto";
     in property <string> wiiu-screen-mode: "";
     in property <bool> psv-rear-touch: false;
     in property <bool> external-strip-hover: false;
@@ -153,6 +154,7 @@ export component PlayingPage inherits Rectangle {
     if root.touch-controls && !root.pause-open : VirtualPad {
         width: parent.width; height: parent.height;
         is-english: root.is-english;
+        key-prompt-style: root.key-prompt-style;
         pad-opacity: root.touch-opacity;
         show-extra-triggers: root.pad-extra-triggers;
         show-rear-touch: root.pad-rear-touch;

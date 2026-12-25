@@ -4081,3 +4081,157 @@ fn batch4c_responsive_anti_collision_perf_hud_and_psv_sync_fixes() {
     settle();
     snapshot(&ui, "batch4c-home-1280-win-en");
 }
+
+#[test]
+fn batch4d_prompts_card_polish_home_exit_and_i18n_fixes() {
+    use retrobox_sync::sync::BackupEntry;
+    use slint::platform::PointerEventButton;
+    use std::cell::Cell;
+
+    let ui = window();
+    let click_at = |x: f32, y: f32| {
+        let pos = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: pos });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Left,
+        });
+        settle();
+    };
+
+    // 1) Home page Esc/B ("back") triggers request_app_exit instead of jumping to library
+    let exit_requests = Rc::new(Cell::new(0u32));
+    ui.on_request_app_exit({
+        let c = exit_requests.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.set_current_page("home".into());
+    settle();
+    ui.invoke_ui_action("back".into());
+    assert_eq!(exit_requests.get(), 1, "back on Home must request app exit");
+    assert_eq!(ui.get_current_page(), "home", "back on Home must stay on home");
+
+    // 2) Empty HomePage supports ←/→ between Scan folder (0) and Open single ROM (1)
+    let scanned = Rc::new(Cell::new(0u32));
+    let chose_rom = Rc::new(Cell::new(0u32));
+    ui.on_scan_library({
+        let c = scanned.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.on_choose_rom({
+        let c = chose_rom.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.set_recent_games(ModelRc::new(VecModel::from(Vec::<LibraryGame>::new())));
+    settle();
+    ui.set_ui_zone(1);
+    ui.set_ui_index(0);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_ui_index(), 1, "right on empty Home moves to Open single ROM");
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(chose_rom.get(), 1);
+    ui.invoke_ui_action("left".into());
+    assert_eq!(ui.get_ui_index(), 0);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(scanned.get(), 1);
+
+    // 3) Clicking a BIOS-missing warning routes directly to BIOS view even when cores_complete == false
+    ui.set_cores_complete(false);
+    ui.set_recent_games(ModelRc::new(VecModel::from(vec![LibraryGame {
+        game_id: "gba-bios-only".into(),
+        title: "Metroid Fusion".into(),
+        platform: "GBA".into(),
+        bios_missing: true,
+        core_missing: false,
+        save_count: 1,
+        ..Default::default()
+    }])));
+    ui.set_current_page("home".into());
+    settle();
+    snapshot(&ui, "batch4d-home-bios-warn-clean");
+    // Hero warning badge at 1280x720: x = gutter (~53) + 40 = 93, y = header(64) + content(604)*0.592 + 12 ≈ 434
+    click_at(120.0, 434.0);
+    assert_eq!(ui.get_current_page(), "settings");
+    assert_eq!(ui.get_settings_category(), 4);
+    assert!(
+        !ui.get_settings_show_cores(),
+        "BIOS-only warning must open BIOS tab even when another platform core is missing"
+    );
+
+    // 4) LibraryPage search bar remains open until explicit Escape/clear (no layout jump on blur)
+    ui.set_current_page("library".into());
+    ui.set_library_query("".into());
+    settle();
+    ui.invoke_ui_action("search".into());
+    settle();
+    assert!(ui.get_search_bar_open());
+    assert!(ui.get_text_edit_active());
+    ui.invoke_focus_home();
+    settle();
+    assert!(!ui.get_text_edit_active());
+    assert!(
+        ui.get_search_bar_open(),
+        "blurring empty search bar must keep search_bar_open to avoid click shift"
+    );
+    ui.invoke_ui_action("back".into());
+    settle();
+    assert!(!ui.get_search_bar_open(), "pressing back collapses empty search bar");
+    assert_eq!(ui.get_current_page(), "library", "collapsing empty search bar stays on library");
+
+    // 5) Global key-prompt-style (PS/Switch) + update badge dots + PSV exit confirm wording render cleanly
+    ui.set_key_prompt_style("ps".into());
+    ui.set_pad_input(true);
+    ui.set_update_state("available".into());
+    ui.set_update_latest_version("0.4.0".into());
+    ui.set_cores_complete(true);
+    ui.set_current_page("library".into());
+    settle();
+    snapshot(&ui, "batch4d-ps-prompts-library");
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(0);
+    settle();
+    snapshot(&ui, "batch4d-update-badge-settings");
+
+    // 6) format_backup_row_with_title maps game_id to human-readable title + localized slot label
+    let native_entry = BackupEntry {
+        file_name: "psv-1-100.bak".into(),
+        game_id: "psv-1".into(),
+        slot: retrobox_domain::save::NATIVE_SAVE_SLOT,
+        updated_at: 1_700_000_000,
+        size_bytes: 4096,
+    };
+    let zh_row = bindings::format_backup_row_with_title(&native_entry, Some("Persona 4 Golden"), false);
+    assert_eq!(zh_row.label, "Persona 4 Golden · 原生存档");
+    let en_row = bindings::format_backup_row_with_title(&native_entry, Some("Persona 4 Golden"), true);
+    assert_eq!(en_row.label, "Persona 4 Golden · Native save");
+
+    let slot_entry = BackupEntry {
+        file_name: "nes-1-0.bak".into(),
+        game_id: "nes-1".into(),
+        slot: 0,
+        updated_at: 1_700_000_000,
+        size_bytes: 2048,
+    };
+    assert_eq!(
+        bindings::format_backup_row_with_title(&slot_entry, Some("Super Mario Bros."), false).label,
+        "Super Mario Bros. · 槽位 01"
+    );
+    assert_eq!(
+        bindings::format_backup_row_with_title(&slot_entry, None, true).label,
+        "nes-1 · Slot 01"
+    );
+
+    // 7) PSV ExitConfirmOverlay & HomePage hero render cleanly with native save wording
+    ui.set_current_game_title("Persona 4 Golden".into());
+    ui.set_current_game_platform("PSV".into());
+    ui.set_app_exit_has_game(true);
+    ui.set_app_exit_can_save(false);
+    ui.set_app_exit_confirm_open(true);
+    settle();
+    assert!(ui.window().take_snapshot().is_ok());
+    ui.set_app_exit_confirm_open(false);
+}

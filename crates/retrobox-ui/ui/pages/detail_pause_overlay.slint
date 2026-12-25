@@ -38,7 +38,7 @@ export component DetailPauseOverlay inherits Rectangle {
     callback rename-game-prompt(string);
     callback open-rom-folder();
     callback remove-from-library();
-    callback open-bios-settings();
+    callback open-bios-settings(bool);
     callback toggle-mute();
     callback step-volume(int);
     callback cycle-speed();
@@ -160,6 +160,7 @@ export component DetailPauseOverlay inherits Rectangle {
                 if detail.cover.width == 0 : CoverFallback {
                     x: 8px; y: 8px; width: 84px; height: 84px;
                     title: detail.title; platform: detail.platform; art-color: detail.art-color;
+                    show-title: false;
                 }
                 Text {
                     x: 104px; y: 14px; width: 236px; overflow: elide; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 600;
@@ -202,7 +203,7 @@ export component DetailPauseOverlay inherits Rectangle {
                     }
                     warn-link-ta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.detail-open = false; root.open-bios-settings(); }
+                        clicked => { root.detail-open = false; root.open-bios-settings(detail.core-missing); }
                     }
                 }
             }

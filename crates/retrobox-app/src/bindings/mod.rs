@@ -110,6 +110,8 @@ pub use navigation::{
 };
 use sync::{bind_sync_and_pairing, start_main_loop};
 pub(crate) use sync::{launch_game_with_sync_check, refresh_backups_into_ui, PendingLaunchSlot};
+#[doc(hidden)]
+pub use sync::format_backup_row_with_title;
 use updater::bind_software_updater;
 pub(crate) use window::{bind_window_drag_controls, bind_window_exit_controls};
 #[doc(hidden)]
@@ -355,7 +357,7 @@ pub(crate) fn run(
             });
     }
     refresh_library(&ui, &library, &engine, "");
-    refresh_backups_into_ui(&ui, &engine);
+    refresh_backups_into_ui(&ui, &engine, &library);
     if !runtime.borrow().has_game() {
         if let Some(entry) = library
             .lock()
@@ -399,6 +401,7 @@ pub(crate) fn run(
     let latest_bios = Arc::new(Mutex::new(bios_report));
     let pairing_deadline = Arc::new(Mutex::new(None));
     let pending_launch: PendingLaunchSlot = Arc::new(Mutex::new(None));
+    let updater_state = Arc::new(Mutex::new(updater::UpdaterCoordinator::default()));
     bind_navigation_and_settings(
         &ui,
         &runtime,
@@ -409,6 +412,7 @@ pub(crate) fn run(
         &root,
         &prefs,
         &latest_bios,
+        &updater_state,
         bios_config,
         perf_config,
     );
@@ -428,7 +432,7 @@ pub(crate) fn run(
     crate::window_shell::configure_frameless_window(&ui, native_frame);
     bind_window_drag_controls(&ui);
     bind_window_exit_controls(&ui, &runtime, &session, &library, &library_save_dirty);
-    bind_software_updater(&ui, &runtime, &root, &prefs);
+    bind_software_updater(&ui, &runtime, &root, &prefs, Arc::clone(&updater_state));
     bind_sync_and_pairing(
         &ui,
         &runtime,

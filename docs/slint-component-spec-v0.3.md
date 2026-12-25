@@ -20,7 +20,7 @@
 - [`theme.slint`](../crates/retrobox-ui/ui/theme.slint)：`export global Theme` 定义暗色客厅色阶（`bg-canvas` / `bg-surface` / `bg-elevated` / `bg-input` / `accent` / `focus-ring` / 状态色）、字阶与无障碍动效开关 `reduce-motion`（启用后 `anim-fast = 0ms`、`anim-normal = 0ms`）。
 - [`state/helpers.slint`](../crates/retrobox-ui/ui/state/helpers.slint)：
   - `UiText.sync-cloud-icon(sync-status)` 映射 5 种云图标（`cloud-idle` / `cloud-ok` / `cloud-sync` / `cloud-warn` / `cloud-err`）
-  - `UiText.prompt-cap(style, pad-input, logical)` 按 `auto` / `xbox` / `ps` / `switch` / `keyboard` 输出自适应按键帽标签
+  - `UiText.prompt-cap(style, pad-input, logical)` 按 `auto` / `xbox` / `ps` / `switch` / `keyboard` 输出全站统一按键帽标签（含 `lt`/`rt`：`1`/`2`、`L2`/`R2`、`ZL`/`ZR`、`LT`/`RT`，PlayStation 确认键统一采用全字体兼容的 `×`）与 `UiText.prompt-style-label` 本地化风格名
 - [`components/platform_icon.slint`](../crates/retrobox-ui/ui/components/platform_icon.slint)：覆盖全 28 个支持平台（NES / SNES / MD / PCE / ARCADE / NDS / 3DS / GB / GBA / PS1 / PS2 / PSP / SMS / GG / 2600 / WS / NGP / PC-FX / CD / 32X / SATURN / DC / N64 / GC / PSV / WIIU / FLASH / JAVA）的 24×24 矢量轮廓图标。
 
 ## 3. 页面与浮层清单
@@ -46,7 +46,7 @@
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |
 | `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率预览（`panel-w` 自适应右栏并显示 PSP/PSV/Wii U 重启生效提示） |
 
-## 4. `760×480` 响应式收口、P0/P1 交互契约加固与 PSV / Wii U 增强（v0.3 Batch 3A / 4A / 4B / 4C）
+## 4. `760×480` 响应式收口、P0–P2 全批交互契约加固与 PSV / Wii U 增强（v0.3 Batch 3A / 4A–4D）
 
 - **`760×480` 与三端无边框顶栏防撞（Batch 3A / 4C）**：
   - 顶栏按 `header-eff-width` 计入 Windows/Linux `WindowCaptionButtons`（`110px`）占位，居中页签胶囊自动在左右边界间光学避让且按英文宽度扩宽防 `"Favorites"` 省略，同步胶囊改为按文字自适应宽度防英文截断；底部提示栏消除设置页空占位双倍间距并新增 `<920px` 紧凑排版；
@@ -59,6 +59,11 @@
   - 新增 [`ConfirmDialog`](../crates/retrobox-ui/ui/components/confirm_dialog.slint) 保护全部 9 项高危破坏性操作（默认聚焦「取消」）；
   - `SettingsPage` 移除分类 0 重复的「关于与许可」行，为「监控位置 / 主音量 / 更新通道 / 在线封面」接入 `SettingsRow` 双侧 `‹ / ›` 步进器，为分类 0/1/2/3/4/5 补齐焦点自动滚随与 `preferred-height` 动态滚动高度，修复分类 4 视口高度、空态提示及 `1 → 2` 水平导航，阻止设置页响应 `Q/E/C` 意外跳转，分类 5 重排为自上而下视觉焦点顺序（`0` 视图切换 → `1` 重置 → `2` 作用域 → `3..18` 按键映射 → `19..23` 底部调校卡）并修复手柄捕获取消提示与未绑键帽误劫持；
   - `CoreOptionsOverlay` 修正 `modal-h - 178px` 滚随视口并补齐 `LB/RB` 切换分类与 `C` 聚焦搜索；`GfxOverlay` 补齐 `scroll-y` 与 `changed gfx-index` 自动滚随。
+- **全站按键提示贯通、视觉打磨与双语收口（Batch 4D）**：
+  - `LibraryPage` 筛选条 `LT/RT` 与空收藏提示、`GfxOverlay` 底部按钮、`SettingsPage` 配对/核心提示、`VirtualPad` 动作键与肩键、`ControllerMapper` 风格名与单键默认直显（消除 `L1 L1` 等重复字样）及全局底栏上下文提示（分区 0/3、分类 4 核心/BIOS 切换、步进项 `← → 调节`）全部贯通 `key-prompt-style`；
+  - `CoverFallback` 新增 `show-title` 开关消除卡片底部重复标题及与 `No BIOS`/`No Core` 角标叠压；`GameCard` 网格底栏改 2 行书名消除重复平台字样，非焦点/非悬浮卡片禁用隐形收藏/更多点击热区并增加悬浮描边；
+  - 首页按 `Esc / B` 改为触发 `request-app-exit()` 退出确认弹窗；空库首页支持 `← →` 切换「扫描文件夹」与「打开单个 ROM」；`LibraryPage` 通过 `search-bar-open` 保持空搜索栏稳定直至显式 `Esc`/清空防点击偏移，且 `follow-grid()` 计入单平台告警条高度；`open-bios-settings(show-cores)` 依当前游戏缺失项精准定位核心或 BIOS 选项卡；
+  - `launch_io_error_localized` 与启动校验错误全面双语化，`format_backup_row_with_title` 将备份列表映射为可读游戏名与本地化槽位文案（含原生存档/自动存档），首页 Hero 与 `ExitConfirmOverlay` 修正 PSV/Wii U 原生存档语义；语言切换即时刷新已缓存更新日志与备份文案，顶栏齿轮与设置侧栏分类 0 在有新版本可用/就绪时展示提醒角标。
 - **PSV / Wii U 快捷交互与 `CoreOptionsOverlay` 筛选**：`PlayingPage` 空闲顶部捕获带收窄至 `24px`，游玩页与暂停页支持 Wii U `cemu_screen_layout1` 一键切换并在纯 TV 视图屏蔽误触点击、支持 PSV `L2` 背部触控锁存；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
 
 ## 5. 跨平台窗口兼容与设置页焦点扩展（v0.2.0–v0.3.0）

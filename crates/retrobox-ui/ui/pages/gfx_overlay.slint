@@ -4,6 +4,8 @@ import { UiText } from "../state/helpers.slint";
 
 export component GfxOverlay inherits Rectangle {
     in property <bool> is-english;
+    in property <string> key-prompt-style: "auto";
+    in property <bool> pad-input: false;
     in property <image> game-frame;
     in property <float> canvas-w;
     in property <float> canvas-h;
@@ -61,7 +63,7 @@ export component GfxOverlay inherits Rectangle {
     }
     PillButton {
         x: 24px; y: parent.height - 62px; width: parent.width < 920px ? 148px : 176px; height: 42px; selected: gfx-original;
-        label: gfx-original ? UiText.tx(is-english, "X  Original", "X  原图") : UiText.tx(is-english, "X  Compare", "X  对比原图");
+        label: UiText.prompt-cap(key-prompt-style, pad-input, "secondary") + "  " + (gfx-original ? UiText.tx(is-english, "Original", "原图") : UiText.tx(is-english, "Compare", "对比原图"));
         clicked => { gfx-original = !gfx-original; }
     }
     Text {
@@ -179,8 +181,8 @@ export component GfxOverlay inherits Rectangle {
         }
         HorizontalLayout {
             x: 14px; y: parent.height - 56px; width: parent.width - 28px; height: 42px; spacing: 10px;
-            PillButton { horizontal-stretch: 1; height: 42px; label: UiText.tx(is-english, "B  Cancel", "B  取消"); clicked => { graphics(12, 0); } }
-            PillButton { horizontal-stretch: 1; height: 42px; accent: true; label: UiText.tx(is-english, "A  Apply", "A  应用"); clicked => { graphics(11, 0); } }
+            PillButton { horizontal-stretch: 1; height: 42px; label: UiText.prompt-cap(key-prompt-style, pad-input, "back") + "  " + UiText.tx(is-english, "Cancel", "取消"); clicked => { graphics(12, 0); } }
+            PillButton { horizontal-stretch: 1; height: 42px; accent: true; label: UiText.prompt-cap(key-prompt-style, pad-input, "confirm") + "  " + UiText.tx(is-english, "Apply", "应用"); clicked => { graphics(11, 0); } }
         }
     }
 }

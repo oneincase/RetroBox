@@ -145,7 +145,14 @@ export component AppWindow inherits Window {
     out property <length> grid-step: Math.max(196px, Math.min(320px, (root.height - header-h - footer-h - (current-page == "library" ? 76px : 10px)) / 2));
     private property <length> cell-w: (root.width - 2 * gutter + 20px) / grid-cols;
     private property <int> selected-recent: Math.min(hero-index, Math.max(0, recent-games.length - 1));
-    private property <bool> show-search: current-page == "library" && (text-edit-active || library-query != "");
+    in-out property <bool> search-bar-open: false;
+    private property <bool> show-search: current-page == "library" && (search-bar-open || text-edit-active || library-query != "");
+    private property <bool> lib-has-plat-warn: current-page == "library" && library-platform != "all" && library-games.length > 0 && (library-games[0].core-missing || library-games[0].bios-missing);
+    private property <bool> settings-stepper: current-page == "settings" && ui-zone == 2 && (
+        (settings-category == 0 && (ui-index == 2 || ui-index == 4 || ui-index == 6))
+        || (settings-category == 1 && ui-index == 2)
+        || (settings-category == 5 && (ui-index == 2 || ui-index == 3 + key-bindings.length || ui-index == 4 + key-bindings.length || ui-index == 7 + key-bindings.length))
+    );
     in-out property <string> before-settings: "home";
     in-out property <int> grid-window-start: 0;
     in-out property <length> grid-content-y: 0px;
@@ -524,7 +531,8 @@ export component AppWindow inherits Window {
     public function follow-grid() {
         grid-index = ui-index;
         let row = Math.floor(ui-index / grid-cols);
-        let view = root.height - header-h - footer-h - filter-h;
+        let warn-h = lib-has-plat-warn ? (show-search ? 18px : 12px) : 0px;
+        let view = Math.max(grid-step, root.height - header-h - footer-h - filter-h - warn-h);
         grid-content-y = -Math.max(0px, Math.min(row * grid-step, Math.max(-grid-content-y, (row + 1) * grid-step - view)));
         grid-focus-row(row);
     }
@@ -534,6 +542,7 @@ export component AppWindow inherits Window {
     }
     function search-now() {
         if current-page != "library" { navigate("library"); }
+        search-bar-open = true;
         text-edit-active = true;
         search-box.focus();
     }
@@ -572,7 +581,7 @@ export component AppWindow inherits Window {
         if (drawer-open) { return zone == 0 ? 5 : 0; }
         if (zone == 0) { return current-page == "settings" ? 1 : 7; }
         if (current-page == "home") {
-            return zone == 1 ? recent-games.length
+            return zone == 1 ? (recent-games.length == 0 ? 2 : recent-games.length)
                 : zone == 2 ? 2
                 : zone == 3 ? platform-cards.length : 0;
         }
@@ -966,6 +975,9 @@ export component AppWindow inherits Window {
             ui-index = ui-zone == 1 ? hero-index : 0;
             return;
         }
+        if current-page == "home" && ui-zone == 1 && recent-games.length == 0 && (action == "left" || action == "right") {
+            ui-index = 1 - ui-index; return;
+        }
         if current-page == "home" && ui-zone == 2 && recent-games.length > 0 && (action == "left" || action == "right") {
             ui-index = 1 - ui-index; return;
         }
@@ -981,10 +993,14 @@ export component AppWindow inherits Window {
         } else if (action == "confirm") {
             activate(ui-zone, ui-index);
         } else if (action == "back") {
-            if (text-edit-active) { focus-home(); }
+            if (text-edit-active) {
+                focus-home();
+                if current-page == "library" && library-query == "" { search-bar-open = false; }
+            }
+            else if (current-page == "library" && search-bar-open && library-query == "") { search-bar-open = false; }
             else if (current-page == "settings") { navigate(before-settings); }
             else if (current-page != "home") { navigate("home"); }
-            else { navigate("library"); }
+            else { request-app-exit(); }
         } else if (action == "secondary") {
             activate-secondary(ui-zone, ui-index);
         } else if (action == "tertiary") {
@@ -1033,7 +1049,13 @@ export component AppWindow inherits Window {
             return;
         }
         if (current-page == "home" && zone == 1) {
-            if (index < recent-games.length) { launch-library-game(recent-games[index].game-id); } else { scan-library(); }
+            if (recent-games.length == 0) {
+                if index == 1 { choose-rom(); } else { scan-library(); }
+            } else if (index < recent-games.length) {
+                launch-library-game(recent-games[index].game-id);
+            } else {
+                scan-library();
+            }
         } else if (current-page == "home" && zone == 2) {
             if index == 1 && hero-index < recent-games.length { open-detail(recent-games[hero-index]); }
             else if hero-index < recent-games.length { launch-library-game(recent-games[hero-index].game-id); }
@@ -1177,6 +1199,7 @@ export component AppWindow inherits Window {
     changed settings-category => { manual-open = false; focus-home(); }
     changed current-page => {
         manual-open = false;
+        if current-page != "library" { search-bar-open = false; }
         header-top-left-hover = false;
         playing-strip-hover = false;
         settings-back-hovered = false;
@@ -1343,9 +1366,10 @@ export component AppWindow inherits Window {
                     border-width: ui-zone == 0 && !drawer-open && ui-index == 6 ? 2px : 0px; border-color: Theme.focus-ring;
                     background: gear-btn.has-hover ? #FFFFFF1F : transparent;
                     Icon { x: 6px; y: 7px; name: "gear"; width: 20px; height: 20px; }
-                    if !root.cores-complete : Rectangle {
+                    if !root.cores-complete || root.update-state == "available" || root.update-state == "ready" : Rectangle {
                         x: 21px; y: 5px; width: 7px; height: 7px; border-radius: 3.5px;
-                        background: #F87171;
+                        background: !root.cores-complete ? #F87171
+                            : (root.update-state == "ready" ? Theme.status-ok : Theme.status-info);
                     }
                     gear-btn := TouchArea { mouse-cursor: pointer; clicked => { open-settings-at(0); } }
                 }
@@ -1387,13 +1411,20 @@ export component AppWindow inherits Window {
             TouchArea { x: 0; width: parent.width - 88px; mouse-cursor: text; clicked => { search-box.focus(); } }
             if library-query == "" : Text { x: 16px; text: tx("Search games", "搜索游戏"); color: Theme.text-secondary; vertical-alignment: center; }
             Text { x: parent.width - 80px; text: library-games.length + "   ×"; color: Theme.text-secondary; vertical-alignment: center; }
-            TouchArea { x: parent.width - 88px; width: 88px; mouse-cursor: pointer; clicked => { focus-home(); library-query = ""; search-library(""); } }
+            TouchArea { x: parent.width - 88px; width: 88px; mouse-cursor: pointer; clicked => { focus-home(); search-bar-open = false; library-query = ""; search-library(""); } }
         }
         search-box := TextInput {
             visible: search-shell.visible;
             x: search-shell.x + 16px; y: search-shell.y; width: search-shell.width - 110px; height: 42px;
             color: Theme.text-primary; vertical-alignment: center; single-line: true; font-size: 15px;
-            key-pressed(event) => { if event.text == Key.Escape { focus-home(); return accept; } reject }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    focus-home();
+                    if library-query == "" { search-bar-open = false; }
+                    return accept;
+                }
+                reject
+            }
             text <=> root.library-query;
             changed has-focus => { text-edit-active = self.has-focus; }
             edited => { root.search-library(self.text); }
@@ -1420,7 +1451,7 @@ export component AppWindow inherits Window {
                 toggle-favorite(id) => { root.toggle-library-favorite(id); }
                 scan-library => { root.scan-library(); }
                 choose-rom => { root.choose-rom(); }
-                open-bios-settings => { root.settings-show-cores = !root.cores-complete; root.open-settings-at(4); }
+                open-bios-settings(show-cores) => { root.settings-show-cores = show-cores; root.open-settings-at(4); }
                 open-platform(id) => {
                     root.navigate("library");
                     root.library-query = "";
@@ -1431,7 +1462,9 @@ export component AppWindow inherits Window {
 
             if current-page == "library" || current-page == "favorites" : LibraryPage {
                 width: parent.width; height: parent.height;
-                current-page: root.current-page; is-english: root.is-english; show-search: root.show-search;
+                current-page: root.current-page; is-english: root.is-english;
+                key-prompt-style: root.key-prompt-style; pad-input: root.pad-input;
+                show-search: root.show-search;
                 gutter: root.gutter; filter-h: root.filter-h; grid-step: root.grid-step; cell-w: root.cell-w;
                 grid-total-rows: root.grid-total-rows; grid-cols: root.grid-cols;
                 grid-content-y <=> root.grid-content-y; grid-index <=> root.grid-index;
@@ -1449,12 +1482,13 @@ export component AppWindow inherits Window {
                 browse-library => { root.navigate("library"); }
                 clear-filter => { root.clear-filter(); }
                 scan-library => { root.scan-library(); }
-                open-bios-settings => { root.settings-show-cores = !root.cores-complete; root.open-settings-at(4); }
+                open-bios-settings(show-cores) => { root.settings-show-cores = show-cores; root.open-settings-at(4); }
             }
 
             if current-page == "playing" : PlayingPage {
                 width: parent.width; height: parent.height;
                 is-english: root.is-english;
+                key-prompt-style: root.key-prompt-style;
                 game-frame: root.game-frame; display-w: root.display-w; display-h: root.display-h;
                 gfx-nearest: root.gfx-nearest;
                 current-game-title: root.current-game-title;
@@ -1501,7 +1535,7 @@ export component AppWindow inherits Window {
 
             if current-page == "settings" : SettingsPage {
                 x: gutter; y: 8px; width: parent.width - gutter * 2; height: parent.height - 12px;
-                is-english: root.is-english; win-height: root.height;
+                is-english: root.is-english; pad-input: root.pad-input; win-height: root.height;
                 settings-category <=> root.settings-category; ui-zone <=> root.ui-zone; ui-index <=> root.ui-index;
                 settings-show-cores <=> root.settings-show-cores;
                 controller-mapper-view <=> root.controller-mapper-view;
@@ -1656,7 +1690,7 @@ export component AppWindow inherits Window {
             fullscreen-clicked => { root.full-screen = !root.full-screen; }
         }
 
-        // ── 底部按键提示栏（窄窗紧凑排版且消除空占位双倍间距） ──
+        // ── 底部按键提示栏（随上下文分区与步进项自适应提示，窄窗紧凑排版） ──
         if current-page != "playing" : Rectangle {
             y: parent.height - footer-h; width: parent.width; height: footer-h;
             background: @linear-gradient(90deg, #111725EF, #223142E0, #0E1422EE);
@@ -1673,18 +1707,33 @@ export component AppWindow inherits Window {
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("About","关于与说明") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "secondary"), pair:"", t:tx("Pairing code","配对码") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "back"), pair:"", t:tx("Back","返回") }
+                    ] : settings-category == 4 ? [
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "confirm"), pair:"", t:tx("Confirm","确认") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "secondary"), pair:"", t:tx("Cores / BIOS","切换核心/BIOS") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("About","关于与说明") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "back"), pair:"", t:tx("Back","返回") }
+                    ] : root.settings-stepper ? [
+                        { k:"←", pair:"→", t:tx("Adjust","调节") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "confirm"), pair:"", t:tx("Confirm","确认") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("About","关于与说明") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "back"), pair:"", t:tx("Back","返回") }
                     ] : [
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "confirm"), pair:"", t:tx("Confirm","确认") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("About & Info","关于与说明") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "back"), pair:"", t:tx("Back","返回") }
                     ])
-                    : [
+                    : (ui-zone == 0 || (current-page == "home" && ui-zone == 3) ? [
+                        { k:"←", pair:"→", t:tx("Select","选择") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "confirm"), pair:"", t:tx("Open","进入") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("Menu","菜单") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "back"), pair:"", t:current-page == "home" ? tx("Exit","退出") : tx("Home","返回首页") }
+                    ] : [
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "lb"), pair:UiText.prompt-cap(key-prompt-style, pad-input, "rb"), t:root.compact-footer ? tx("Tab","切页") : tx("Switch","切换分类") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "confirm"), pair:"", t:tx("Play","开始游戏") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "secondary"), pair:"", t:root.compact-footer ? tx("Details","详情") : tx("Details & saves","详情与存档") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "tertiary"), pair:"", t:tx("Favorite","收藏") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("Menu","菜单") }
-                    ]) : HorizontalLayout {
+                    ])) : HorizontalLayout {
                     spacing: root.compact-footer ? 5px : 8px;
                     if i > 0 : Text { text: root.compact-footer ? "·" : "·  "; color: #7791AA; font-size: root.compact-footer ? 14px : 17px; vertical-alignment: center; }
                     KeyCap { label: hint.k; }
@@ -1718,7 +1767,7 @@ export component AppWindow inherits Window {
             rename-game-prompt(t) => { root.rename-game-prompt(t); }
             open-rom-folder => { root.open-rom-folder(); }
             remove-from-library => { root.ask-confirm-remove-game(); }
-            open-bios-settings => { root.settings-show-cores = !root.cores-complete; root.open-settings-at(4); }
+            open-bios-settings(show-cores) => { root.settings-show-cores = show-cores; root.open-settings-at(4); }
             toggle-mute => { root.toggle-mute(); }
             step-volume(d) => { root.step-volume(d); }
             cycle-speed => { root.cycle-speed(); }
@@ -1732,7 +1781,9 @@ export component AppWindow inherits Window {
 
         if gfx-open : GfxOverlay {
             width: parent.width; height: parent.height;
-            is-english: root.is-english; game-frame: root.game-frame;
+            is-english: root.is-english;
+            key-prompt-style: root.key-prompt-style; pad-input: root.pad-input;
+            game-frame: root.game-frame;
             canvas-w: root.canvas-w; canvas-h: root.canvas-h;
             display-w: root.display-w; display-h: root.display-h;
             gfx-nearest: root.gfx-nearest; gfx-info: root.gfx-info; gfx-values: root.gfx-values;
@@ -1796,6 +1847,7 @@ export component AppWindow inherits Window {
             work-in-progress: root.scan-active || root.sync-status == "syncing";
             save-failed: root.app-exit-save-failed;
             game-title: root.current-game-title;
+            game-platform: root.current-game-platform;
             focus-index <=> root.app-exit-focus;
             cancel => { root.cancel-app-exit(); }
             exit-direct => { root.confirm-app-exit(false); }

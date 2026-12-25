@@ -10,6 +10,8 @@ import { UiText } from "../state/helpers.slint";
 export component LibraryPage inherits Rectangle {
     in property <string> current-page;
     in property <bool> is-english;
+    in property <string> key-prompt-style: "auto";
+    in property <bool> pad-input: false;
     in property <bool> show-search;
     in property <length> gutter;
     in property <length> filter-h;
@@ -35,7 +37,7 @@ export component LibraryPage inherits Rectangle {
     callback sort-library();
     callback launch-game(string);
     callback open-detail(LibraryGame);
-    callback open-bios-settings();
+    callback open-bios-settings(bool);
     callback toggle-favorite(string);
     callback browse-library();
     callback clear-filter();
@@ -67,8 +69,8 @@ export component LibraryPage inherits Rectangle {
                 animated ? ScrollBehavior.smooth : ScrollBehavior.instant);
         }
         changed focused-chip => { self.reveal-focused-chip(true); }
-        KeyCap { x: -36px; y: (parent.height - self.height) / 2; label: "LT"; }
-        KeyCap { x: parent.width + 8px; y: (parent.height - self.height) / 2; label: "RT"; }
+        KeyCap { x: -36px; y: (parent.height - self.height) / 2; label: UiText.prompt-cap(key-prompt-style, pad-input, "lt"); }
+        KeyCap { x: parent.width + 8px; y: (parent.height - self.height) / 2; label: UiText.prompt-cap(key-prompt-style, pad-input, "rt"); }
         strip := Flickable {
             x: 0; y: 0; width: parent.width; height: parent.height;
             content-width: strip-shell.strip-content-width;
@@ -142,7 +144,7 @@ export component LibraryPage inherits Rectangle {
         }
         plat-warn-ta := TouchArea {
             mouse-cursor: pointer;
-            clicked => { root.open-bios-settings(); }
+            clicked => { root.open-bios-settings(library-games[0].core-missing); }
         }
     }
 
@@ -181,7 +183,9 @@ export component LibraryPage inherits Rectangle {
         }
         Text {
             y: 82px; width: parent.width - 2 * gutter; x: gutter; wrap: word-wrap;
-            text: UiText.tx(is-english, "Press Y on any game to add it here.", "在任意游戏上按 Y 即可收藏到这里。");
+            text: UiText.tx(is-english,
+                "Press " + UiText.prompt-cap(key-prompt-style, pad-input, "tertiary") + " on any game to add it here.",
+                "在任意游戏上按 " + UiText.prompt-cap(key-prompt-style, pad-input, "tertiary") + " 即可收藏到这里。");
             color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center;
         }
         PillButton {

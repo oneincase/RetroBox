@@ -334,12 +334,29 @@ impl Session {
         let conflict_source = source.clone();
         let bios = PathBuf::from(ui.get_bios_path().as_str());
         let bootable = ui.get_bios_bootable();
+        let en = ui.get_is_english();
         let sram_dir = self.sram_dir.clone();
         self.io.run_core(
             move || {
-                let read = |path: &Path| std::fs::read(path).map_err(|e| launch_io_error(&e));
-                let changed =
-                    || "文件已变更，请重新扫描 / Game changed, rescan the folder".to_owned();
+                let read = |path: &Path| {
+                    std::fs::read(path).map_err(|e| launch_io_error_localized(&e, en))
+                };
+                let changed = || {
+                    if en {
+                        "Game file changed on disk — please rescan your ROM folder"
+                    } else {
+                        "游戏文件已变更，请重新扫描 ROM 文件夹"
+                    }
+                    .to_owned()
+                };
+                let invalid_rom = || {
+                    if en {
+                        "Invalid or unsupported ROM file"
+                    } else {
+                        "无效或暂不支持的游戏文件"
+                    }
+                    .to_owned()
+                };
                 // 大镜像（PSP/PS1/3DS，超过 LAZY_ROM_LIMIT）流式校验哈希、不整读进
                 // 内存：bytes 为空时由 need_fullpath 核心按路径加载。
                 let (entry, bytes) = match source {
@@ -351,9 +368,16 @@ impl Session {
                             .iter()
                             .find(|e| e.id == id)
                             .cloned()
-                            .ok_or("Game missing")?;
-                        let meta =
-                            std::fs::metadata(&entry.path).map_err(|e| launch_io_error(&e))?;
+                            .ok_or_else(|| {
+                                if en {
+                                    "Game entry no longer exists in library"
+                                } else {
+                                    "游戏库中已不存在该条目"
+                                }
+                                .to_owned()
+                            })?;
+                        let meta = std::fs::metadata(&entry.path)
+                            .map_err(|e| launch_io_error_localized(&e, en))?;
                         let size = meta.len();
                         let modified_at = meta
                             .modified()
@@ -367,7 +391,7 @@ impl Session {
                         let bytes = if size > platforms::LAZY_ROM_LIMIT {
                             if !unchanged_large {
                                 let hash = GameLibrary::hash_file(&entry.path)
-                                    .map_err(|e| launch_io_error(&e))?;
+                                    .map_err(|e| launch_io_error_localized(&e, en))?;
                                 if hash != entry.sha256 {
                                     return Err(changed());
                                 }
@@ -384,16 +408,16 @@ impl Session {
                     }
                     LaunchSource::File(path) => {
                         let size = std::fs::metadata(&path)
-                            .map_err(|e| launch_io_error(&e))?
+                            .map_err(|e| launch_io_error_localized(&e, en))?
                             .len();
                         if size > platforms::LAZY_ROM_LIMIT {
-                            let entry = GameLibrary::build_entry(&path)
-                                .ok_or("Invalid ROM / 无效的游戏文件")?;
+                            let entry =
+                                GameLibrary::build_entry(&path).ok_or_else(invalid_rom)?;
                             (entry, Vec::new())
                         } else {
                             let bytes = read(&path)?;
                             let entry = GameLibrary::entry_from_bytes(&path, &bytes)
-                                .ok_or("Invalid ROM / 无效的游戏文件")?;
+                                .ok_or_else(invalid_rom)?;
                             (entry, bytes)
                         }
                     }

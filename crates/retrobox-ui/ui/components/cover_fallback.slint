@@ -5,6 +5,7 @@ export component CoverFallback inherits Rectangle {
     in property <string> title;
     in property <string> platform;
     in property <color> art-color: #3A4B62;
+    in property <bool> show-title: true;
 
     property <bool> is-disc:
         platform == "PS1" || platform == "PS2" || platform == "DC"
@@ -34,14 +35,14 @@ export component CoverFallback inherits Rectangle {
 
     PlatformIcon {
         x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2 - 8px;
+        y: (parent.height - self.height) / 2 - (root.show-title && root.title != "" ? 8px : 0px);
         width: Math.min(36px, parent.width * 0.24);
         height: self.width;
         platform: root.platform;
         ink: #FFFFFFA0;
     }
 
-    if root.title != "" : Text {
+    if root.show-title && root.title != "" : Text {
         x: 12px; y: parent.height - 28px; width: parent.width - 24px;
         text: root.title;
         color: #FFFFFF90; font-size: Theme.font-meta; font-weight: 700;
