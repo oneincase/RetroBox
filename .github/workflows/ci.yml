@@ -21,7 +21,7 @@ env:
 
 jobs:
   docs-lint:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - run: python3 prototype/scripts/check-docs.py
@@ -31,9 +31,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: windows-2022
             name: Windows x86_64
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             name: Linux x86_64
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}

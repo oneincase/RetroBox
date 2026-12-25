@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORKSPACE="$(cd "$ROOT/.." && pwd)"
 cd "$WORKSPACE"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.3.0}"
 VERSION="$VERSION" "$ROOT/scripts/build-macos.sh"
 STAGE="$WORKSPACE/target/dmg-staging"
 DMG="$WORKSPACE/target/RetroBox-${VERSION}-macos-arm64.dmg"

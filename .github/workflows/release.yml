@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.2.0 or 0.2.1-beta.1)"
+        description: "Release version (e.g. 0.3.0 or 0.3.1-beta.1)"
         required: true
       channel:
         description: "Update channel"
@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   macos-arm64:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -41,6 +41,8 @@ jobs:
         env:
           RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
           BUILD_CITRA_VULKAN: "1"
+          BUILD_VITA3K: "1"
+          BUILD_CEMU: "1"
         run: |
           brew install molten-vk ant cmake ninja
           VERSION="${{ github.event.inputs.version || github.ref_name }}"
@@ -58,7 +60,7 @@ jobs:
           path: dist/*
 
   windows-x86_64:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -66,12 +68,20 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - name: Cache Vita3K vcpkg dependencies
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg-cache
+          key: vcpkg-win-x64-${{ github.ref }}
+          restore-keys: vcpkg-win-x64-
       - uses: ilammy/msvc-dev-cmd@v1
-      - name: Install Windows Ant, MinGW & NSIS tools
+      - name: Install Windows Ant, Ninja, Perl, MinGW & NSIS tools
         shell: pwsh
         run: |
-          choco install -y --no-progress ant nsis
-          if (-not (Get-Command mingw32-make.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\msys64\mingw64\bin\mingw32-make.exe")) {
+          choco install -y --no-progress ant nsis ninja strawberryperl
+          if (Test-Path "C:\msys64\usr\bin\bash.exe") {
+            & "C:\msys64\usr\bin\bash.exe" -lc "pacman -Sy --noconfirm --needed make mingw-w64-x86_64-gcc"
+          } elseif (-not (Get-Command mingw32-make.exe -ErrorAction SilentlyContinue)) {
             choco install -y --no-progress mingw
           }
           "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -80,11 +90,15 @@ jobs:
         shell: pwsh
         env:
           RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
+          VCPKG_ROOT: C:\vcpkg
+          VCPKG_DEFAULT_BINARY_CACHE: C:\vcpkg-cache
+          VCPKG_MAX_CONCURRENCY: "2"
         run: |
           if ("${{ github.event_name }}" -eq "push" -and -not $env:RETROBOX_UPDATE_PUBKEY_B64) {
             throw "Repository variable RETROBOX_UPDATE_PUBKEY_B64 must be configured for tagged releases."
           }
-          ./prototype/scripts/build-cores-windows.ps1 -FetchBuildbot
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          ./prototype/scripts/build-cores-windows.ps1 -FetchBuildbot -BuildVita3k -BuildCemu
           $ver = "${{ github.event.inputs.version || github.ref_name }}".TrimStart('v')
           ./prototype/scripts/package-windows.ps1 -Version $ver
           $zipPath = "target\RetroBox-$ver-windows-x86_64-portable.zip"
@@ -101,7 +115,7 @@ jobs:
           path: dist/*
 
   linux-x86_64:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -114,8 +128,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             pkg-config libudev-dev libasound2-dev libfontconfig1-dev \
-            libegl1-mesa-dev libgl-dev mesa-vulkan-drivers libdbus-1-dev \
-            unzip curl fuse libfuse2 fonts-noto-cjk ant binutils python3-cryptography
+            libegl1-mesa-dev libegl-dev libgl-dev mesa-vulkan-drivers libdbus-1-dev \
+            unzip curl fuse libfuse2 fonts-noto-cjk ant binutils python3-cryptography \
+            ninja-build lld g++ g++-12 gcc-12 wget lsb-release software-properties-common gnupg
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash /tmp/llvm.sh 20
+          rm -f /tmp/llvm.sh
       - name: Install appimagetool (FUSE-free extracted)
         run: |
           curl -fsSL -o /tmp/appimagetool.AppImage \
@@ -131,7 +149,7 @@ jobs:
             echo "::error::Repository variable RETROBOX_UPDATE_PUBKEY_B64 must be configured for tagged releases." >&2
             exit 1
           fi
-          FETCH_BUILDBOT=1 bash prototype/scripts/build-cores-linux.sh
+          FETCH_BUILDBOT=1 BUILD_VITA3K=1 BUILD_CEMU=1 bash prototype/scripts/build-cores-linux.sh
           VERSION="${{ github.event.inputs.version || github.ref_name }}"
           VERSION="${VERSION#v}"
           VERSION="$VERSION" bash prototype/scripts/package-linux.sh
@@ -148,7 +166,7 @@ jobs:
 
   publish-signed-manifest:
     needs: [macos-arm64, windows-x86_64, linux-x86_64]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

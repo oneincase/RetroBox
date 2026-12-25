@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 快速装配 macOS arm64 全 24 枚 Libretro 核心（26 平台）、libMoltenVK.dylib、
+# 快速装配 macOS arm64 全 26 枚 Libretro 核心（28 平台）、libMoltenVK.dylib、
 # PPSSPP/assets、freej2me-lr.jar 与 jlink 精简 JRE 至 platforms/macos/。
 #
 # 说明：
@@ -228,7 +228,7 @@ for repo in "$SRC_ROOT"/*; do
   done < <(find "$repo" -maxdepth 2 -type f \( -iname "LICENSE*" -o -iname "COPYING*" \) 2>/dev/null)
 done
 cat > "$LIC_OUT/CORES-PROVENANCE.txt" <<'EOF'
-RetroBox macOS arm64 core provenance (24 cores / 26 platforms):
+RetroBox macOS arm64 core provenance (26 cores / 28 platforms):
 - Buildbot nightly cores: https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/
 - Citra (Vulkan patches): https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
   Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch

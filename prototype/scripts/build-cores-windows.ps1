@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Builds or fetches all 24 RetroBox Libretro cores (26 platforms) for Windows x86_64,
+Builds or fetches all 26 RetroBox Libretro cores (28 platforms) for Windows x86_64,
 stages PPSSPP/assets & freej2me-lr.jar, builds a trimmed Temurin JRE via jlink (~40 MB),
 and audits every core DLL for missing runtime dependencies.
 #>
@@ -300,7 +300,7 @@ foreach ($repo in Get-ChildItem -Path $SrcRoot -Directory -ErrorAction SilentlyC
     }
 }
 Set-Content -Path (Join-Path $LicOut "CORES-PROVENANCE.txt") -Encoding Ascii -Value @"
-RetroBox Windows x86_64 core provenance (24 cores / 26 platforms):
+RetroBox Windows x86_64 core provenance (26 cores / 28 platforms):
 - Buildbot nightly cores: https://buildbot.libretro.com/nightly/windows/x86_64/latest/
 - Citra fork base: https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
   Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch

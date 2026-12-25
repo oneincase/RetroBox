@@ -6,7 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$WORKSPACE/target}"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.3.0}"
 APPDIR="$TARGET_DIR/RetroBox.AppDir"
 TAR_OUT="$TARGET_DIR/RetroBox-${VERSION}-linux-x86_64.tar.gz"
 APPIMAGE_OUT="$TARGET_DIR/RetroBox-${VERSION}-linux-x86_64.AppImage"

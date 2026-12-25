@@ -4,7 +4,7 @@ RetroBox bundles third-party emulator cores and open-source runtime components b
 
 ## Vulkan runtime
 
-When present, `libMoltenVK.dylib` is copied into `Contents/Frameworks` (symlinked in `Contents/Resources`) so the frontend, PCSX2, Citra, Dolphin, PPSSPP, and Ruffle share the exact same MoltenVK image. Local builds pin [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Apache-2.0) and include `Contents/Resources/MoltenVK-LICENSE` plus `Contents/Resources/licenses/`.
+When present, `libMoltenVK.dylib` is copied into `Contents/Frameworks` (symlinked in `Contents/Resources`) so the frontend, PCSX2, Citra, Dolphin, PPSSPP, Vita3K, Cemu (Vulkan fallback), and Ruffle share the exact same MoltenVK image. Local builds pin [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Apache-2.0) and include `Contents/Resources/MoltenVK-LICENSE` plus `Contents/Resources/licenses/`.
 
 The macOS Citra Vulkan build uses libretro/citra at commit `ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3`, applying all 8 RetroBox Vulkan/lifecycle patches (`citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch`) from [`prototype/scripts/`](../../prototype/scripts/). They enable headless swapchain readback, synchronize worker queue submissions, handle device-lost recovery, and clean reload state.
 
@@ -37,6 +37,8 @@ The macOS validation script uses [Khronos Vulkan Validation Layers](https://gith
 | Genesis Plus GX（同上，v0.5.8 起兼作 SMS / Game Gear / Sega CD 核心） | SMS / GG / Sega CD | libretro/Genesis-Plus-GX | custom (non-commercial) | upstream LICENSE.txt | **non-commercial** — see LEGAL-001 |
 | Dolphin | GameCube (core also supports Wii) | libretro/dolphin | GPL-2.0-or-later | upstream COPYING | freely redistributable; obtained from libretro buildbot nightly osx/arm64 |
 | PCSX2 | PS2 | libretro/pcsx2 | GPL-3.0 | upstream COPYING | freely redistributable; needs a user-dumped PS2 BIOS under `pcsx2/bios` in the system directory; macOS dylib currently obtained from libretro buildbot nightly osx/arm64 |
+| Vita3K (libretro) | PS Vita | WizzardSK/vita3k-libretro (`libretro`) | GPL-2.0-or-later | `licenses/vita3k-libretro/` + `CORES-PROVENANCE.txt` | freely redistributable; built via `build-cores-macos.sh vita3k`; requires user `vita3k/firmware.pup` + `preinst.pup` |
+| ParaLLEl GX2 (Cemu) | Wii U | libretro/parallel-gx2 (`libretro`) | MPL-2.0 | `licenses/parallel-gx2/` + `CORES-PROVENANCE.txt` | freely redistributable; staged as `cemu_libretro.dylib`; built via `build-cores-macos.sh cemu` with `cemu-libretro-{01-metal-headless,02-metal-backend}.patch` for macOS 15+ native Metal/`IOSurface`; `.wud`/`.wux`/`.iso` require `*.key` or `Cemu/keys.txt` |
 | Ruffle (libretro port) | Flash (SWF) | JesseTG/ruffle_libretro (community port of ruffle-rs/Ruffle) | MIT OR Apache-2.0 (Ruffle upstream) | `licenses/ruffle/` + `CORES-PROVENANCE.txt` | Built from source with `ruffle-libretro-wgpu-core-vulkan.patch` + `ruffle-libretro-navigator.patch` + Mach-O alignment fix; bundled in `Contents/Resources/` |
 | FreeJ2ME | J2ME | hex007/freej2me | GPL-3.0 (with ObjectWeb ASM exception) | `licenses/freej2me/` + `CORES-PROVENANCE.txt` | Bundled with `freej2me-lr.jar` + trimmed Eclipse Temurin `jlink` JRE (`Contents/Resources/jre/`) and `freej2me-{macos,jdk9-compat,hide-dock}.patch` |
 

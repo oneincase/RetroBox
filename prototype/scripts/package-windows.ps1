@@ -5,7 +5,7 @@ emitting SHA-256 checksum files under target/.
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.2.0",
+    [string]$Version = "0.3.0",
     [switch]$AllowPartialCores
 )
 

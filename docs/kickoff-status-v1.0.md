@@ -1,5 +1,27 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 M3.4–M3.5（`QA-005`）：28 平台内嵌封面、版本/基线收口、三端 CI 与 macOS 全核实机打包（2026-12-25）
+
+### 完成清单
+- **Wii U 内嵌封面提取（[`cover_extract.rs`](../crates/retrobox-library/src/cover_extract.rs)）**：
+  - 扩展 `extract_wiiu` 支持 Loadiine 目录（`code/*.rpx` 定位根目录 `meta/iconTex.{png,tga}`）与 `.wua` ZArchive 归档（校验 144 字节页脚 `0x61BF_3A01` / `0x169F_52D6`，扫描 `<TitleID_v*>/meta/iconTex.{png,tga}` 并优先选择基础标题 `00050000*`），纯 Rust 读取未压缩 64 KiB 块（辅以可选系统 `zstd -d -q -c` 解压压缩块），并内置无新增 crate 依赖的 8/24/32bpp（含 RLE）TGA 解码器转码标准 RGBA PNG（保持 `Cargo.lock` `--locked` 离线构建零新增外部依赖）。
+- **版本、最低系统基线与打包脚本统一升级（`0.2.0` → `0.3.0`）**：
+  - 全部 9 个 workspace crate `Cargo.toml`（与 `Cargo.lock`）、`RetroBox` Slint UI `app-version`、[`platforms/macos/Info.plist`](../platforms/macos/Info.plist)（`0.3.0` / `CFBundleVersion=3` / **`LSMinimumSystemVersion=15.0`**）、[`platforms/windows/retrobox.rc`](../platforms/windows/retrobox.rc) / [`retrobox.manifest`](../platforms/windows/retrobox.manifest)、[`platforms/linux/retrobox.desktop`](../platforms/linux/retrobox.desktop) / [`io.github.retrobox.RetroBox.metainfo.xml`](../platforms/linux/io.github.retrobox.RetroBox.metainfo.xml) 与 [`prototype/scripts/retrobox.nsi`](../prototype/scripts/retrobox.nsi)、`build-macos.sh` / `package-{dmg,linux}.sh` / `package-windows.ps1`、`CORES-PROVENANCE.txt` 统一升至 `0.3.0` 与 `26 cores / 28 platforms`（保留 [`sign-release-manifest.py`](../prototype/scripts/sign-release-manifest.py) `--min-updater=0.2.0` 以兼容 `v0.2.0` 客户端平滑自更新）。
+- **三端 CI 基线门禁与核心构建开关（[`.github/workflows/{ci,cores-ci,release}.yml`](../.github/workflows/ci.yml)）**：
+  - CI 与发布流水线统一锁定桌面最低基线：**`macos-15`** / **`windows-2022`** / **`ubuntu-22.04`**；
+  - `cores-ci.yml` 与 `release.yml` 默认开启 `BUILD_VITA3K=1 BUILD_CEMU=1`（Windows `-BuildVita3k -BuildCemu`，配置 MSYS2 MINGW64、Strawberry Perl、Ninja 与 `C:/vcpkg-cache`；Linux `ubuntu-22.04` 配置 `gcc-12`/`g++-12` 与 LLVM 20 Clang/LLD 并沿用 `MAX_GLIBC=2.35` `readelf` 门禁），断言 26 核心完整打包；同步更新 [`README.md`](../README.md)、[`prototype/CORES.md`](../prototype/CORES.md)、[`platforms/macos/README.md`](../platforms/macos/README.md)、[`platforms/macos/THIRD_PARTY.md`](../platforms/macos/THIRD_PARTY.md) 及 [`slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md)。
+- **macOS `arm64` 全 26 核心编齐与 worker 探针兼容（[`smoke.rs`](../crates/retrobox-app/tests/emulator/smoke.rs)）**：
+  - 实机执行 `bash prototype/scripts/build-cores-macos.sh vita3k` 编译产出 `platforms/macos/vita3k_libretro.dylib`（`49M`，`otool -L` 确认零 Homebrew 动态依赖），并与 `cemu_libretro.dylib`（`23M`）一同并入 `platforms/macos/licenses/{vita3k-libretro,parallel-gx2}/`；
+  - 更新 [`smoke.rs`](../crates/retrobox-app/tests/emulator/smoke.rs) `worker_boots_and_reports_optimal_hw_backend` 识别 `HW_BACKEND_METAL` 与 `out.io_surface` 及 `psv` / `wiiu` 最优后端断言。
+
+### 验证结果
+- `cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture`：**1 passed, 0 failed**（实机加载 `platforms/macos/` 全部 **28 平台 / 26 核心**通过 Libretro ABI 与扩展名校验，含 `Vita3K@v0.2.1 4250 66ddb35d6` 与 `ParaLLEl GX2@2.6-372-g29f2f1fa`）。
+- `bash prototype/scripts/test-macos.sh` + `plutil -lint`/`-p target/RetroBox.app/Contents/Info.plist`：**通过**；产出的 `--release` `target/RetroBox.app` 为 `0.3.0`（build `3`，`LSMinimumSystemVersion=15.0`），内含全部 **26 枚** `*_libretro.dylib`、Temurin `jre` 与 `licenses/{vita3k-libretro/COPYING.txt,parallel-gx2/LICENSE.txt}`，应用冒烟通过。
+- `python3 prototype/scripts/check-docs.py` & `bash -n prototype/scripts/*.sh`：**43 markdown 文件 0 断链 / 0 语法错误**。
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**256 passed, 0 failed, 43 ignored**（`retrobox-app` 58 passed / 38 ignored、`retrobox-domain` 22 passed、`retrobox-emulator` 68 passed / 1 ignored、`retrobox-library` 34 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-video` 47 passed / 3 ignored）。
+- 说明：完整合法 PS Vita `.vpk` 与 Wii U `.wua`/RPX 实机 10 分钟音画长稳、以及 GitHub CI `ubuntu-22.04`（`readelf <= 2.35`）与 `windows-2022` 云端实跑留待真机测试 ROM 与 CI 触发后复测。
+
 ## v0.3 M3.3（`GFX-006`）：macOS 15+ Cemu 原生 Metal 离屏 SHM 与跨进程 `IOSurface` 零拷贝（2026-12-25）
 
 ### 完成清单
@@ -2262,10 +2284,10 @@
 
 > 早期原型阶段遗留的代码缺口（`app.slint` / `bindings.rs` / `retrobox-*` 工作区拆分、PS1 `生化危机3.zip` 识别、全平台子进程隔离、启动前云同步提示、密钥轮换密文重加密、音频时钟 DRC pacing、硬件振动、无边框三端适配与设置页焦点可达性等）均已完成并记录于上方各版本进展节，以下仅保留需要真实外设、外部凭据或跨机实机环境方可关闭的验收项：
 
-1. **三端原生 CI 发布凭据与真实构建产物验收**：在 GitHub 仓库配置 `RETROBOX_UPDATE_PUBKEY_B64`、`RETROBOX_RELEASE_SIGNING_KEY`（及可选 Apple Developer ID 签名/公证环境变量）后触发 `release.yml`，实测 `macos-arm64` DMG、Windows `x86_64` 便携 ZIP / NSIS 安装包与 Linux `x86_64` AppImage / `.tar.gz`（含全量 24 枚核心、Citra Vulkan 与 `licenses/` 归档）端到端跨版本自更新与回滚。
+1. **三端原生 CI 发布凭据与真实构建产物验收**：在 GitHub 仓库配置 `RETROBOX_UPDATE_PUBKEY_B64`、`RETROBOX_RELEASE_SIGNING_KEY`（及可选 Apple Developer ID 签名/公证环境变量）后触发 `cores-ci.yml` / `release.yml`，实测 `macos-15` DMG、Windows `x86_64`（`windows-2022`）便携 ZIP / NSIS 安装包与 Linux `x86_64`（`ubuntu-22.04`，含 `readelf` `GLIBC <= 2.35` 门禁）AppImage / `.tar.gz`（含全量 26 枚核心含 Vita3K + Cemu、Citra Vulkan 与 `licenses/` 归档）`v0.2.0 -> v0.3.0` 端到端跨版本自更新与回滚。
 2. **实体硬件与真实 ROM 长跑验收**：
    - 使用实体振动手柄复测 `gilrs::ff` 强/弱双马达震动手感及全局/分平台键位直接采集；
-   - 在真实 Windows 10/11、Ubuntu Wayland/X11（含桌面 CJK 字体与 `drag_window()` 拖拽）及 macOS Apple Silicon 真机完成 26 平台代表性游戏（含 3DS / PSP 8× / GC / PS2 / Flash / J2ME / 街机换平台切换）连续 10 分钟音频无漂移/无爆音及长稳验收。
-3. **跨机联调与后续版本（`v0.3`）**：
+   - 在真实 Windows 10/11、Ubuntu 22.04+ Wayland/X11（含桌面 CJK 字体与 `drag_window()` 拖拽）及 macOS 15+ Apple Silicon 真机完成 28 平台代表性游戏（重点覆盖 **PS Vita 合法 `.vpk`、`Wii U` 合法 `.wua`/RPX macOS Metal `IOSurface` 零拷贝 3D 出帧** 及 3DS / PSP 8× / GC / PS2 / Flash / J2ME / 街机换平台切换）连续 10 分钟音频无漂移/无爆音及长稳验收。
+3. **跨机联调与后续版本（`v0.4+`）**：
    - 两台物理设备完成局域网 SPAKE2 配对与自托管 HTTPS WebDAV 端到端存档同步、冲突恢复及密钥轮换实机互测；
-   - 按 [`platform-adaptation-plan-v0.2.md`](./platform-adaptation-plan-v0.2.md) §7 推进 `v0.3` Android / iOS 移动端适配、S3 对象存储 Provider（`SYNC-010`）与 `EMU-003` 原生 Rust 核心评估。
+   - 原 `v0.3` 移动端计划已暂缓延后至 **`v0.4+`**：届时按 [`platform-adaptation-plan-v0.2.md`](./platform-adaptation-plan-v0.2.md) §7 与 [`platform-adaptation-plan-v0.3.md`](./platform-adaptation-plan-v0.3.md) 推进 Android / iOS 移动端适配、S3 对象存储 Provider（`SYNC-010`）与 `EMU-003` 原生 Rust 核心评估。

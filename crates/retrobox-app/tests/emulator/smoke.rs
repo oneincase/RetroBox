@@ -287,7 +287,9 @@ fn all_bundled_cores_pass_abi_and_loader_probe() {
 #[test]
 #[ignore = "needs RETROBOX_<P>_ROM + RETROBOX_BIOS_DIR; launches isolated worker binary per platform"]
 fn worker_boots_and_reports_optimal_hw_backend() {
-    use runtime::core_process::{Remote, HW_BACKEND_GL, HW_BACKEND_SW, HW_BACKEND_VULKAN};
+    use runtime::core_process::{
+        Remote, HW_BACKEND_GL, HW_BACKEND_METAL, HW_BACKEND_SW, HW_BACKEND_VULKAN,
+    };
     let bios = PathBuf::from(
         env::var_os("RETROBOX_BIOS_DIR").unwrap_or_else(|| std::ffi::OsString::from(".")),
     );
@@ -313,15 +315,20 @@ fn worker_boots_and_reports_optimal_hw_backend() {
                 assert!(!pixels.is_empty());
                 dims = (w, h);
                 frames += 1;
-                if frames >= 30 && i >= 120 {
-                    break;
-                }
+            } else if let Some((surface_id, w, h)) = out.io_surface {
+                assert_ne!(surface_id, 0);
+                dims = (w, h);
+                frames += 1;
+            }
+            if frames >= 30 && i >= 120 {
+                break;
             }
         }
         assert!(frames > 0, "{}: worker produced 0 frames", profile.id);
         let backend = remote.hw_backend();
         let label = match backend {
             HW_BACKEND_VULKAN => "Vulkan",
+            HW_BACKEND_METAL => "Metal",
             HW_BACKEND_GL => "OpenGL",
             HW_BACKEND_SW => "Software",
             other => panic!("{}: unknown hw_backend {other}", profile.id),
@@ -343,10 +350,14 @@ fn worker_boots_and_reports_optimal_hw_backend() {
                     backend, HW_BACKEND_SW,
                     "{} should select Software", profile.id
                 ),
-                "n64" | "psp" | "3ds" | "ps2" | "gc" | "dreamcast" | "flash" => assert_eq!(
+                "n64" | "psp" | "3ds" | "ps2" | "gc" | "dreamcast" | "flash" | "psv" => assert_eq!(
                     backend, HW_BACKEND_VULKAN,
                     "{} on macOS should select Vulkan optimal fit",
                     profile.id
+                ),
+                "wiiu" => assert_eq!(
+                    backend, HW_BACKEND_METAL,
+                    "wiiu on macOS should select Metal optimal fit"
                 ),
                 _ => {}
             }

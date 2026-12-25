@@ -21,7 +21,7 @@
 - [`state/helpers.slint`](../crates/retrobox-ui/ui/state/helpers.slint)：
   - `UiText.sync-cloud-icon(sync-status)` 映射 5 种云图标（`cloud-idle` / `cloud-ok` / `cloud-sync` / `cloud-warn` / `cloud-err`）
   - `UiText.prompt-cap(style, pad-input, logical)` 按 `auto` / `xbox` / `ps` / `switch` / `keyboard` 输出自适应按键帽标签
-- [`components/platform_icon.slint`](../crates/retrobox-ui/ui/components/platform_icon.slint)：覆盖全 26 个支持平台（NES / SNES / MD / PCE / ARCADE / NDS / 3DS / GB / GBA / PS1 / PS2 / PSP / SMS / GG / 2600 / WS / NGP / PC-FX / CD / 32X / SATURN / DC / N64 / GC / FLASH / JAVA）的 24×24 矢量轮廓图标。
+- [`components/platform_icon.slint`](../crates/retrobox-ui/ui/components/platform_icon.slint)：覆盖全 28 个支持平台（NES / SNES / MD / PCE / ARCADE / NDS / 3DS / GB / GBA / PS1 / PS2 / PSP / SMS / GG / 2600 / WS / NGP / PC-FX / CD / 32X / SATURN / DC / N64 / GC / PSV / WIIU / FLASH / JAVA）的 24×24 矢量轮廓图标。
 
 ## 3. 页面与浮层清单
 
@@ -29,14 +29,14 @@
 |---|---|---|
 | `pages/home_page.slint` | `HomePage` | 最近游玩轮播、主操作区、平台分布横向卡片（含桌面 3/4 列适配与空库引导） |
 | `pages/library_page.slint` | `LibraryPage` | 平台筛选条（含缺核心/BIOS 告警点与单平台告警条）+ 3 态排序 + 搜索栏分层共存 + 14 行虚拟网格与角标 |
-| `pages/playing_page.slint` | `PlayingPage` | 全屏核心画面、NDS / 3DS / Flash / J2ME 全画幅鼠标点击/悬停/触控热区、`VirtualPad` 虚拟触控手柄、4 角可选 `PerfHud`、顶部隐藏拖拽与控制带（macOS 左避让三大键；Win/Linux 右上角紧凑三键 + `caption-hovered` 并在最大化/暂停/点击后清零防遮挡） |
+| `pages/playing_page.slint` | `PlayingPage` | 全屏核心画面、NDS / 3DS / PSV / WIIU / Flash / J2ME 全画幅鼠标点击/悬停/触控热区、`VirtualPad` 虚拟触控手柄、4 角可选 `PerfHud`、顶部隐藏拖拽与控制带（macOS 左避让三大键；Win/Linux 右上角紧凑三键 + `caption-hovered` 并在最大化/暂停/点击后清零防遮挡） |
 | `components/perf_hud.slint` | `PerfHud` | 半透明多色性能监控浮层：实际/插帧双帧率、32 柱实时帧率趋势图、内渲染/超分分辨率、后端/倍速与 CPU 徽章 |
 | `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库）与暂停页（音量/静音、倍速、截图、当前画面设为封面 `capture-frame-as-cover`、核心选项入口、多碟切换） |
 | `pages/exit_confirm_overlay.slint` | `ExitConfirmOverlay` | 统一应用退出确认弹窗（空闲、扫描/同步进行中、游戏内保存退出、跳过存档退出及存档失败重试） |
 | `pages/core_options_overlay.slint` | `CoreOptionsOverlay` | 动态核心选项双语（简体中文/英文）列表展示、244px 值选框步进切换、重置默认值与键盘/手柄导航 |
 | `pages/about_overlay.slint` | `AboutOverlay` | 版本（动态 `app-version`）、多平台覆盖摘要与第三方 Libretro 核心开源归属 |
 | `pages/settings_page.slint` | `SettingsPage` | 8 大分类完整设置（常规与音频含监控 4 角定位、更新通道与进度、库与封面、WebDAV 云同步、局域网配对、全平台核心动态库/BIOS 巡检切换清单与目录打开/状态刷新、全局/分平台手柄键盘映射、画面预设与一键重置、以及第 8 类「关于与说明」项目介绍与 `Start`/顶栏胶囊直达） |
-| `components/controller_mapper.slint` | `ControllerMapper` | 高级感硬件交互映射器：支持全局（`all`）与 26 个平台独立作用域切换及单平台清除重置；Pro 手柄人体工学蓝图（16 可点热区、底部 16 实体手柄键芯片实时采集、`pad-bindings` 当前映射直显与摇杆死区实时可视化环）及 65% 机械键盘键帽视图（点按动作与键帽直绑、自动冲突互换）、双列调校卡 |
+| `components/controller_mapper.slint` | `ControllerMapper` | 高级感硬件交互映射器：支持全局（`all`）与 28 个平台独立作用域切换及单平台清除重置；Pro 手柄人体工学蓝图（16 可点热区、底部 16 实体手柄键芯片实时采集、`pad-bindings` 当前映射直显与摇杆死区实时可视化环）及 65% 机械键盘键帽视图（点按动作与键帽直绑、自动冲突互换）、双列调校卡 |
 | `components/mac_traffic_lights.slint` | `MacTrafficLights` | macOS 左上角三大键（关闭/最小化/独占全屏），仅左上角悬浮时显现 |
 | `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（5 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可） |
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |

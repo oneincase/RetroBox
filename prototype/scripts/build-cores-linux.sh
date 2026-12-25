@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 构建或拉取 Linux x86_64 全 24 枚 Libretro 核心（覆盖 26 平台）至 platforms/linux/，
+# 构建或拉取 Linux x86_64 全 26 枚 Libretro 核心（覆盖 28 平台）至 platforms/linux/，
 # 并构建 jlink 精简 JRE（platforms/linux/jre）与 FreeJ2ME jar、审计 .so 运行库依赖。
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -205,15 +205,18 @@ if [[ "$SKIP_JRE" != "1" ]] && command -v jlink >/dev/null 2>&1; then
 fi
 
 if [[ "$FILTER" == "all" ]]; then
+  expected_list=("${BUILDBOT_CORES[@]}" fbneo_libretro.so ruffle_libretro.so freej2me_libretro.so)
+  [[ "$BUILD_VITA3K" == "1" ]] && expected_list+=(vita3k_libretro.so)
+  [[ "$BUILD_CEMU" == "1" ]] && expected_list+=(cemu_libretro.so)
   missing=0
-  for expected in "${BUILDBOT_CORES[@]}" fbneo_libretro.so ruffle_libretro.so freej2me_libretro.so; do
+  for expected in "${expected_list[@]}"; do
     if [[ ! -f "$OUT_DIR/$expected" ]]; then
       echo "ERROR: missing expected Linux core: $OUT_DIR/$expected" >&2
       missing=$((missing + 1))
     fi
   done
   [[ "$missing" -eq 0 ]] || exit 1
-  echo "[cores-linux] Verified all 24 Linux cores under $OUT_DIR"
+  echo "[cores-linux] Verified ${#expected_list[@]} Linux core(s) under $OUT_DIR"
 fi
 
 # 归档开源许可证与核心构建溯源清单（LEGAL-001）
@@ -232,7 +235,7 @@ for repo in "$SRC_ROOT"/*; do
   done < <(find "$repo" -maxdepth 2 -type f \( -iname "LICENSE*" -o -iname "COPYING*" \) 2>/dev/null)
 done
 cat > "$LIC_OUT/CORES-PROVENANCE.txt" <<'EOF'
-RetroBox Linux x86_64 core provenance (24 cores / 26 platforms):
+RetroBox Linux x86_64 core provenance (26 cores / 28 platforms):
 - Buildbot nightly cores: https://buildbot.libretro.com/nightly/linux/x86_64/latest/
 - Citra fork base: https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
   Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch

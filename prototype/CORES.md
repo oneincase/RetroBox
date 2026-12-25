@@ -231,21 +231,28 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   插入 `-Dapple.awt.UIElement=true` 隐藏 Dock 图标。
 - GB / GBC 由既有 `gb` 档案（Gambatte）覆盖，本次无变更。
 
+## v0.3 新增平台：PS Vita（Vita3K）与 Wii U（Cemu / Mac Metal）
+
+- **PS Vita（`psv` / `vita3k_libretro`，GPL-2.0+）**：支持 `.vpk`、`.pkg`、`.zip` 与 NoNpDrm 解包目录（读 `sce_sys/param.sfo` `\0PSF` 标题与内嵌 `sce_sys/icon0.png` 封面，独立过滤 `vita3k`/`ux0`/`uma0`/`gro0`/`grw0` 等虚存目录），通过 `REQ_PSV` 校验 `vita3k/firmware.pup` 与 `vita3k/preinst.pup`。macOS/Apple 端启用 Vulkan/MoltenVK（`Double Buffer` + 异步管线），Win/Linux 遵循 `Vulkan -> OpenGL 4.3+`；Linux 版以 Ubuntu 22.04（Clang 20 + LLD + `-Wl,-Bsymbolic` + `GLIBC <= 2.35`）编译。
+- **Wii U（`wiiu` / `cemu_libretro`，MPL-2.0）**：优先装载 `cemu_libretro` 并兼容回退 `parallel_gx2_libretro`；支持 `.wua`（ZArchive 页脚 `0x169F_52D6` + 内嵌 `meta/iconTex.{png,tga}` 封面提取）、`.wux`、`.wud`、`.iso`（按 `WUP-` 与 25 GB 盘片大小消歧）、`.rpx`、`.elf`（大端 PowerPC 消歧）与 Loadiine/NUS 目录（`meta/meta.xml` 解析），核心存档按平台隔离于 `<root>/core-saves/wiiu/`。Windows / Linux 遵循 `Vulkan -> OpenGL 4.5 -> 4.1`；**macOS 15+ 应用 `cemu-libretro-{01-metal-headless,02-metal-backend}.patch`，默认走原生无头 Metal 渲染与 4 槽位 `'BGRA'` `IOSurface` 跨进程零拷贝管线（`SHM_SLOT_IOSURFACE_ID=0xFE` 直连 `apple_bridge.m` MetalFX/光流与 `CGLTexImageIOSurface2D`，支持 `RETROBOX_WIIU_BACKEND=vulkan` 回退至 MoltenVK）**。
+
 ## 从源码构建核心
 
 ```bash
-# macOS (arm64)
-./prototype/scripts/build-cores.sh            # 全部平台
-./prototype/scripts/build-cores.sh gambatte   # 单个平台
+# macOS 15+ (arm64，装配全 26 枚核心含 Vita3K + Cemu Metal)
+BUILD_VITA3K=1 BUILD_CEMU=1 ./prototype/scripts/build-cores-macos.sh
+# 或单编指定核心：
+./prototype/scripts/build-cores-macos.sh vita3k
+./prototype/scripts/build-cores-macos.sh cemu
 
-# Windows (x86_64, MSYS2/MinGW64 + MSVC + jlink JRE)
-pwsh ./prototype/scripts/build-cores-windows.ps1
+# Windows (x86_64, MSYS2/MinGW64 + MSVC + vcpkg + jlink JRE)
+pwsh ./prototype/scripts/build-cores-windows.ps1 -FetchBuildbot -BuildVita3k -BuildCemu
 
-# Linux (x86_64, GCC/Clang + jlink JRE)
-./prototype/scripts/build-cores-linux.sh
+# Linux (x86_64, Ubuntu 22.04 GLIBC <= 2.35, Clang 20 / GCC 12 + jlink JRE)
+FETCH_BUILDBOT=1 BUILD_VITA3K=1 BUILD_CEMU=1 ./prototype/scripts/build-cores-linux.sh
 ```
 
-脚本克隆上游仓库到仓库根目录 `cores-src/`（不入库），分别编译或从官方 buildbot 拉取 `platforms/macos/`（`.dylib`）、`platforms/windows/`（`.dll`）与 `platforms/linux/`（`.so`）核心，并在 Windows/Linux 产出自包含核心包与内置 `jlink` 精简 JRE（`jre/` + `freej2me-lr.jar`）及 `PPSSPP/assets`。fbneo 构建自动应用 [`fbneo-neomahjong-dip-offset.patch`](./scripts/fbneo-neomahjong-dip-offset.patch) 修复 NeoGeo 麻将 DIP 偏移并加固边界校验；FreeJ2ME 构建自动应用 [`freej2me-hide-dock.patch`](./scripts/freej2me-hide-dock.patch)（通过 `#ifdef __APPLE__` 保护避免 Windows `_WIN32` `params[2]` 参数错位）；Windows/Linux 编译态通过 `dumpbin` / `readelf` 审计消除隐式外部运行库缺失（`libwinpthread-1.dll` / `libstdc++-6.dll` 等）。
+脚本克隆上游仓库到仓库根目录 `cores-src/`（不入库），分别编译或从官方 buildbot 拉取 `platforms/macos/`（`.dylib`）、`platforms/windows/`（`.dll`）与 `platforms/linux/`（`.so`）核心，并在三端产出自包含核心包、全量 `licenses/` 归档与内置 `jlink` 精简 JRE（`jre/` + `freej2me-lr.jar`）及 `PPSSPP/assets`。fbneo 构建自动应用 [`fbneo-neomahjong-dip-offset.patch`](./scripts/fbneo-neomahjong-dip-offset.patch) 修复 NeoGeo 麻将 DIP 偏移并加固边界校验；Cemu macOS 构建自动应用 [`cemu-libretro-01-metal-headless.patch`](./scripts/cemu-libretro-01-metal-headless.patch) 与 [`cemu-libretro-02-metal-backend.patch`](./scripts/cemu-libretro-02-metal-backend.patch) 实现无头 Metal 与 `IOSurface` 零拷贝；FreeJ2ME 构建自动应用 [`freej2me-hide-dock.patch`](./scripts/freej2me-hide-dock.patch)（通过 `#ifdef __APPLE__` 保护避免 Windows `_WIN32` `params[2]` 参数错位）；Windows/Linux 编译态通过 `dumpbin` / `readelf` 审计消除隐式外部运行库缺失并强制 `MAX_GLIBC=2.35`。
 
 ## 启动真实核心
 

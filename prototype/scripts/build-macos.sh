@@ -11,7 +11,7 @@ else
   cargo build --release -p retrobox-app --bin retrobox
   profile=release
 fi
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.3.0}"
 APP="$WORKSPACE/target/RetroBox.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

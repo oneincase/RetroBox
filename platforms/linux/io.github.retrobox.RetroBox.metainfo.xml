@@ -4,12 +4,12 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
   <name>RetroBox</name>
-  <summary>Cross-platform retro game emulator (26 systems)</summary>
+  <summary>Cross-platform retro game emulator (28 systems)</summary>
   <description>
     <p>
-      RetroBox is a Rust + Slint desktop emulator bundling libretro cores for 26 classic
+      RetroBox is a Rust + Slint desktop emulator bundling libretro cores for 28 classic
       consoles, handhelds, arcade boards, Flash and J2ME systems, with isolated core
-      processes, hardware Vulkan/OpenGL/MetalFX backends, encrypted WebDAV save sync,
+      processes, hardware Metal/Vulkan/OpenGL backends, encrypted WebDAV save sync,
       and signed GitHub Releases self-updates.
     </p>
   </description>
@@ -19,6 +19,6 @@
   </provides>
   <url type="homepage">https://github.com/oneincase/RetroBox</url>
   <releases>
-    <release version="0.2.0" date="2026-12-24"/>
+    <release version="0.3.0" date="2026-12-25"/>
   </releases>
 </component>

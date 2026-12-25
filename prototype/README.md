@@ -82,7 +82,7 @@ cargo run
 原型不会捆绑 ROM 或核心动态库。当前支持 NES、NDS、GB/GBC、GBA、SNES、Mega Drive、
 PC Engine、街机、PS1、PS2、PSP、3DS（实验性，需自备 fork 核心）、SMS、Game Gear、
 Atari 2600、WonderSwan、Neo Geo Pocket、PC-FX、Sega CD、Sega 32X、Saturn、
-Dreamcast、N64、GameCube、Flash、J2ME 共 26 个平台，
+Dreamcast、N64、GameCube、PS Vita、Wii U、Flash、J2ME 共 28 个平台（26 枚核心），
 核心接入、环境变量与构建方法见 [CORES.md](CORES.md)；核心可用 `prototype/scripts/build-cores.sh` 从上游源码编译。
 光盘镜像平台（PS1/PS2/PSP/GC/3DS 等）的大镜像走懒加载：流式哈希 + need_fullpath 核心按路径读取，
 镜像不整读进内存（上限与魔数校验见 `crates/retrobox-domain/src/platform.rs`）。
