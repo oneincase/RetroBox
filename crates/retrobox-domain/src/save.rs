@@ -126,8 +126,57 @@ pub fn normalize_wiiu_title_id(raw: &str) -> Option<String> {
     None
 }
 
-/// 从 Nintendo Wii U `title.tmd` 明文头解析 16 位十六进制标题编号（零密钥，仅读签名块后的 TitleID 字段）。
-pub fn parse_tmd_title_id(bytes: &[u8]) -> Option<String> {
+/// Wii U 标题类型（依据 Title ID 高 32 位 `000500<TT>` 字节区分本体、更新档与 DLC）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WiiuTitleKind {
+    Base,
+    Demo,
+    Homebrew,
+    Update,
+    Dlc,
+    System,
+    Unknown,
+}
+
+/// 按规范化后的 16 位 Wii U 标题 ID 分类。
+pub fn classify_wiiu_title_id(tid: &str) -> WiiuTitleKind {
+    let Some(norm) = normalize_wiiu_title_id(tid) else {
+        return WiiuTitleKind::Unknown;
+    };
+    if !norm.starts_with("000500") {
+        return WiiuTitleKind::Unknown;
+    }
+    match &norm[6..8] {
+        "00" => WiiuTitleKind::Base,
+        "02" => WiiuTitleKind::Demo,
+        "0f" => WiiuTitleKind::Homebrew,
+        "0e" => WiiuTitleKind::Update,
+        "0c" => WiiuTitleKind::Dlc,
+        "10" | "1b" | "30" => WiiuTitleKind::System,
+        _ => WiiuTitleKind::Unknown,
+    }
+}
+
+/// 该 Wii U 标题 ID 是否属于更新档（`0005000e`）、DLC（`0005000c`）或系统数据，不应单独列为游戏。
+pub fn wiiu_is_addon_or_system_title_id(tid: &str) -> bool {
+    matches!(
+        classify_wiiu_title_id(tid),
+        WiiuTitleKind::Update | WiiuTitleKind::Dlc | WiiuTitleKind::System
+    )
+}
+
+/// 将本体 / 更新档（`0005000e`）/ DLC（`0005000c`）的 Wii U 标题 ID 归一化为对应的基础游戏标题 ID。
+pub fn wiiu_base_title_id(tid: &str) -> Option<String> {
+    let norm = normalize_wiiu_title_id(tid)?;
+    match classify_wiiu_title_id(&norm) {
+        WiiuTitleKind::Base | WiiuTitleKind::Demo | WiiuTitleKind::Homebrew => Some(norm),
+        WiiuTitleKind::Update | WiiuTitleKind::Dlc => Some(format!("00050000{}", &norm[8..])),
+        WiiuTitleKind::System | WiiuTitleKind::Unknown => None,
+    }
+}
+
+/// 从 Nintendo Wii U `title.tmd` 明文头解析 `(16 位十六进制标题 ID, title_version)`。
+pub fn parse_tmd_info(bytes: &[u8]) -> Option<(String, u16)> {
     if bytes.len() < 4 {
         return None;
     }
@@ -144,7 +193,48 @@ pub fn parse_tmd_title_id(bytes: &[u8]) -> Option<String> {
     if (tid >> 48) != 0x0005 {
         return None;
     }
-    normalize_wiiu_title_id(&format!("{tid:016x}"))
+    let ver_off = header_off + 0x9C;
+    let version = bytes
+        .get(ver_off..ver_off + 2)
+        .and_then(|s| s.try_into().ok())
+        .map(u16::from_be_bytes)
+        .unwrap_or(0);
+    Some((normalize_wiiu_title_id(&format!("{tid:016x}"))?, version))
+}
+
+/// 从 Nintendo Wii U `title.tmd` 明文头解析 16 位十六进制标题编号（零密钥，仅读签名块后的 TitleID 字段）。
+pub fn parse_tmd_title_id(bytes: &[u8]) -> Option<String> {
+    parse_tmd_info(bytes).map(|(tid, _)| tid)
+}
+
+/// 从 Loadiine `code/app.xml` 解析 `(title_id, title_version)`（其中 `title_version` 为十六进制）。
+pub fn parse_wiiu_app_xml(xml: &str) -> (Option<String>, Option<u16>) {
+    let tid = parse_meta_xml_tag(xml, &["title_id"]).and_then(|raw| normalize_wiiu_title_id(&raw));
+    let ver = parse_meta_xml_tag(xml, &["title_version"]).and_then(|raw| {
+        let trimmed = raw
+            .trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X");
+        u16::from_str_radix(trimmed, 16).ok()
+    });
+    (tid, ver)
+}
+
+/// 从 Loadiine `meta/meta.xml` 解析 `(title_id, title_version)`（十进制或 `0x` 十六进制）。
+pub fn parse_wiiu_meta_xml(xml: &str) -> (Option<String>, Option<u16>) {
+    let tid = parse_meta_xml_tag(xml, &["title_id"]).and_then(|raw| normalize_wiiu_title_id(&raw));
+    let ver = parse_meta_xml_tag(xml, &["title_version"]).and_then(|raw| {
+        let trimmed = raw.trim();
+        if let Some(hex) = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+        {
+            u16::from_str_radix(hex, 16).ok()
+        } else {
+            trimmed.parse::<u16>().ok()
+        }
+    });
+    (tid, ver)
 }
 
 /// 从文件名或目录名片段提取严格合格式的标题编号（如 `[PCSA00017]`、`00050000101c9400_v0`）。
@@ -258,6 +348,47 @@ mod tests {
         tmd[0x18C..0x194].copy_from_slice(&0x0001_0000_1014_3400u64.to_be_bytes());
         assert_eq!(parse_tmd_title_id(&tmd), None);
         assert_eq!(parse_tmd_title_id(&[0u8; 64]), None);
+
+        // parse_tmd_info 与更新档/DLC 标题分类
+        let mut upd_tmd = vec![0u8; 0x200];
+        upd_tmd[0..4].copy_from_slice(&0x0001_0004u32.to_be_bytes());
+        upd_tmd[0x18C..0x194].copy_from_slice(&0x0005_000E_101C_9300u64.to_be_bytes());
+        upd_tmd[0x1DC..0x1DE].copy_from_slice(&208u16.to_be_bytes());
+        assert_eq!(
+            parse_tmd_info(&upd_tmd),
+            Some(("0005000e101c9300".to_owned(), 208))
+        );
+        assert_eq!(
+            classify_wiiu_title_id("0005000e101c9300"),
+            WiiuTitleKind::Update
+        );
+        assert_eq!(
+            classify_wiiu_title_id("0005000c101c9300"),
+            WiiuTitleKind::Dlc
+        );
+        assert_eq!(
+            classify_wiiu_title_id("00050000101c9300"),
+            WiiuTitleKind::Base
+        );
+        assert!(wiiu_is_addon_or_system_title_id("0005000e101c9300"));
+        assert!(wiiu_is_addon_or_system_title_id("0005000c101c9300"));
+        assert!(!wiiu_is_addon_or_system_title_id("00050000101c9300"));
+        assert_eq!(
+            wiiu_base_title_id("0005000e101c9300").as_deref(),
+            Some("00050000101c9300")
+        );
+        assert_eq!(
+            wiiu_base_title_id("0005000c101c9300").as_deref(),
+            Some("00050000101c9300")
+        );
+        assert_eq!(
+            parse_wiiu_app_xml("<app><title_id>0005000E101C9300</title_id><title_version>00D0</title_version></app>"),
+            (Some("0005000e101c9300".to_owned()), Some(208))
+        );
+        assert_eq!(
+            parse_wiiu_meta_xml("<menu><title_id>0005000C101C9300</title_id><title_version>80</title_version></menu>"),
+            (Some("0005000c101c9300".to_owned()), Some(80))
+        );
     }
 
     #[test]

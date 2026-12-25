@@ -10,6 +10,7 @@ pub(super) const ENV_SET_MESSAGE: u32 = 6;
 pub(super) const ENV_SHUTDOWN: u32 = 7;
 pub(super) const ENV_GET_SYSTEM_DIRECTORY: u32 = 9;
 pub(super) const ENV_SET_PIXEL_FORMAT: u32 = 10;
+pub(super) const ENV_SET_INPUT_DESCRIPTORS: u32 = 11;
 pub(super) const ENV_SET_DISK_CONTROL_INTERFACE: u32 = 13;
 pub(super) const ENV_SET_HW_RENDER: u32 = 14;
 pub(super) const ENV_GET_VARIABLE: u32 = 15;
@@ -21,6 +22,7 @@ pub(super) const ENV_GET_LOG_INTERFACE: u32 = 27;
 pub(super) const ENV_GET_CORE_ASSETS_DIRECTORY: u32 = 30;
 pub(super) const ENV_GET_SAVE_DIRECTORY: u32 = 31;
 pub(super) const ENV_SET_SYSTEM_AV_INFO: u32 = 32;
+pub(super) const ENV_SET_CONTROLLER_INFO: u32 = 35;
 pub(super) const ENV_SET_GEOMETRY: u32 = 37;
 pub(super) const ENV_GET_LANGUAGE: u32 = 39;
 pub(super) const ENV_GET_HW_RENDER_INTERFACE: u32 = 41 | 0x10000;
@@ -69,6 +71,28 @@ pub struct ControllerInput {
     pub ly: i16,
     pub rx: i16,
     pub ry: i16,
+}
+
+/// 单端口 6 轴体感输入 `[accel_x, accel_y, accel_z, gyro_x, gyro_y, gyro_z]`
+/// （加速度单位 `m/s²`，陀螺仪角速度单位 `rad/s`）。
+pub type SensorState = [f32; 6];
+pub const NEUTRAL_SENSOR_STATE: SensorState = [0.0, 9.81, 0.0, 0.0, 0.0, 0.0];
+
+/// 核心经 `ENV_SET_INPUT_DESCRIPTORS` 注册的按键语义描述符。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreInputDescriptor {
+    pub port: u32,
+    pub device: u32,
+    pub index: u32,
+    pub id: u32,
+    pub description: String,
+}
+
+/// 核心经 `ENV_SET_CONTROLLER_INFO` 声明的控制器设备类型。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoreControllerType {
+    pub desc: String,
+    pub id: u32,
 }
 
 /// 核心经 `SET_MESSAGE` / `SET_MESSAGE_EXT` 报告的前端消息。
@@ -359,4 +383,28 @@ pub(super) type GetSensorInputFn = unsafe extern "C" fn(u32, u32) -> f32;
 pub(super) struct RetroSensorInterface {
     pub(super) set_sensor_state: Option<SetSensorStateFn>,
     pub(super) get_sensor_input: Option<GetSensorInputFn>,
+}
+
+/// struct retro_input_descriptor（ENV_SET_INPUT_DESCRIPTORS）
+#[repr(C)]
+pub(super) struct RetroInputDescriptor {
+    pub(super) port: u32,
+    pub(super) device: u32,
+    pub(super) index: u32,
+    pub(super) id: u32,
+    pub(super) description: *const c_char,
+}
+
+/// struct retro_controller_description（ENV_SET_CONTROLLER_INFO）
+#[repr(C)]
+pub(super) struct RetroControllerDescription {
+    pub(super) desc: *const c_char,
+    pub(super) id: u32,
+}
+
+/// struct retro_controller_info（ENV_SET_CONTROLLER_INFO）
+#[repr(C)]
+pub(super) struct RetroControllerInfo {
+    pub(super) types: *const RetroControllerDescription,
+    pub(super) num_types: u32,
 }

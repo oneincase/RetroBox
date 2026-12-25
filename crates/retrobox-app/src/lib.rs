@@ -11,6 +11,8 @@ pub mod bindings;
 #[doc(hidden)]
 pub mod cover_cache;
 #[doc(hidden)]
+pub mod gl_corner_mask;
+#[doc(hidden)]
 pub mod graphics;
 #[doc(hidden)]
 pub mod library_presenter;

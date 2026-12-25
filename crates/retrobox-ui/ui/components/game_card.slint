@@ -10,6 +10,7 @@ export component GameCard inherits Rectangle {
     in property <bool> recent;
     in property <bool> expanded;
     in property <image> cover;
+    in property <image> backdrop;
     in property <bool> is-english: false;
     in property <bool> favorite;
     in property <bool> bios-missing: false;
@@ -20,6 +21,12 @@ export component GameCard inherits Rectangle {
 
     property <length> caption: expanded ? 0px : recent ? 42px : 59px;
     property <length> halo: focused ? 5px : 0px;
+    // 128×128 等方形/近方形内置图标（Wii U / PSV 等）及小图标使用“柔化背板 + 居中完整图标”防裁切
+    property <bool> is-square-art: root.cover.width > 0
+        && (root.cover.width <= 64
+            || (root.cover.height > 0
+                && root.cover.width * 100 >= root.cover.height * 85
+                && root.cover.width * 100 <= root.cover.height * 118));
     Rectangle {
         x: -root.halo; y: -root.halo; width: root.width + 2 * root.halo; height: root.height + 2 * root.halo;
         border-radius: 18px; border-width: root.focused ? 2.5px : 0px;
@@ -38,25 +45,40 @@ export component GameCard inherits Rectangle {
                 title: root.title; platform: root.platform; art-color: root.art-color;
                 show-title: root.expanded && !(root.core-missing || root.bios-missing);
             }
-            if root.cover.width > 0 && root.cover.width <= 64 : Rectangle {
-                width: parent.width; height: parent.height;
-                background: @linear-gradient(150deg, root.art-color.darker(0.45), Theme.bg-elevated 80%);
+            if root.is-square-art : Rectangle {
+                width: parent.width; height: parent.height; clip: true;
+                Image {
+                    source: root.backdrop.width > 0 ? root.backdrop : root.cover;
+                    image-fit: ImageFit.cover;
+                    width: parent.width * 1.24;
+                    height: Math.max(parent.height * 1.24, self.width * self.source.height / Math.max(1, self.source.width));
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    opacity: root.backdrop.width > 0 ? 0.72 : 0.36;
+                }
+                Rectangle {
+                    width: parent.width; height: parent.height;
+                    background: @linear-gradient(155deg, root.art-color.darker(0.45).with-alpha(0.66), #08101EE6 86%);
+                }
                 Rectangle {
                     x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                    width: Math.min(parent.width * 0.56, parent.height * 0.72);
+                    width: Math.min(parent.width * 0.68, parent.height * 0.84);
                     height: self.width;
-                    border-radius: 12px;
-                    background: #0A1120A6;
-                    border-width: 1px; border-color: Theme.border-subtle;
+                    border-radius: 14px;
+                    background: #0A1221B8;
+                    border-width: 1px; border-color: #FFFFFF30;
+                    drop-shadow-color: #00000066;
+                    drop-shadow-blur: 14px;
+                    clip: true;
                     Image {
                         source: root.cover; image-fit: contain;
-                        image-rendering: ImageRendering.pixelated;
-                        x: 8px; y: 8px;
-                        width: parent.width - 16px; height: parent.height - 16px;
+                        image-rendering: root.cover.width <= 64 ? ImageRendering.pixelated : ImageRendering.smooth;
+                        x: 4px; y: 4px;
+                        width: parent.width - 8px; height: parent.height - 8px;
                     }
                 }
             }
-            if root.cover.width > 64 : Image {
+            if root.cover.width > 0 && !root.is-square-art : Image {
                 source: root.cover; image-fit: ImageFit.cover;
                 width: parent.width * 1.06;
                 height: Math.max(parent.height, self.width * root.cover.height / Math.max(1, root.cover.width));

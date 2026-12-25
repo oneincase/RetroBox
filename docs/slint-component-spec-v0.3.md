@@ -10,8 +10,8 @@
 - `AppWindow`（[`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint)）：
   - `no-frame: !root.native-frame`（默认 `false`，支持 `RETROBOX_WINDOW_DECORATED=1` 回退原生边框）、`background: transparent`、`resize-border-width: root.maximized || root.full-screen ? 0px : 6px`
   - 原生无边框最大化防护（[`crates/retrobox-app/src/window_shell.rs`](../crates/retrobox-app/src/window_shell.rs)）：Windows 通过 Win32 子类持续剥离 `WS_CAPTION`、按 `MONITORINFO.rcWork` 限制 `WM_GETMINMAXINFO` / `WM_NCCALCSIZE` 并屏蔽 `WM_NCACTIVATE` / `WM_NCPAINT` 非客户区重绘；Linux 在窗口建立与最大化切换时重申 `set_decorations(false)` 并写入 `_MOTIF_WM_HINTS` 与 `_GTK_HIDE_TITLEBAR_WHEN_MAXIMIZED`
-  - 外壳剪裁圆角：`root.maximized || root.full-screen ? 0px : 14px`，桌面建议尺寸 `1280×720`，最小尺寸 `760×480`；游玩页激活时关闭外壳与内容区 `clip`，避免全屏离屏 FBO 层开销
-  - 非游玩页顶栏（`64px`）与游玩页隐藏悬停带（`32px` → 悬停 `44px`）均挂载顶栏 `TouchArea` 拖拽手势（超过 `3px` 触发 `begin-window-drag` / `step-window-drag` / `end-window-drag`，保留 `double-clicked => root.maximized` 双击切换最大化）
+  - 外壳剪裁圆角：`root.maximized || root.full-screen || root.native-frame ? 0px : 14px`（`Theme.radius-window`），桌面建议尺寸 `1280×720`，最小尺寸 `760×480`；OpenGL 渲染时由 [`gl_corner_mask.rs`](../crates/retrobox-app/src/gl_corner_mask.rs) 在 `AfterRendering` 对四个 `14px` 圆角小方块执行 `GL_ZERO, GL_ONE_MINUS_SRC_ALPHA` SDF 裁剪并置位 `gl-corner-mask-active`，同时关闭外壳整窗 `clip` 避免每帧全屏离屏 FBO 拷贝开销且确保游玩页画面/浮层不覆盖四角圆角；软件渲染等非 GL 后端自动保持 `clip: true` 回退
+  - 非游玩页顶栏（`64px`）与游玩页窗口态顶栏（非触控 `44px` / 触控 `32px`，悬停统一展开 `44px` 控制带；全屏收窄至 `12px`/`24px` 避免遮挡顶边操作）均挂载顶栏 `TouchArea` 拖拽手势（超过 `3px` 触发 `begin-window-drag` / `step-window-drag` / `end-window-drag`，保留 `double-clicked => root.maximized` 双击切换最大化）
   - **右上角已移除最大化与关闭按钮**；改由左上角 [`MacTrafficLights`](../crates/retrobox-ui/ui/components/mac_traffic_lights.slint) 承载 macOS 三大键（关闭触发 `request-app-exit()`、黄色最小化通过 `macos_shell::minimize_window` 补齐 `Miniaturizable` 掩码后 `miniaturize:`、绿色切换 macOS 独占全屏 `root.full-screen`）。非游玩页仅当鼠标悬浮在左上角热区（`x < 104px, y < 54px`）时平滑显现，并将顶栏左端品牌徽标 / 设置返回栏（避让至 `104px` 并保持悬浮稳定不回缩）平滑右移避让；游玩页顶部悬停控制带固定从 `x: 98px` 起排布并与 `MacTrafficLights`（`14..88px`）同带协同显隐、互不抢位
   - 游玩页顶栏（[`pages/playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint)）右上角仅保留当前游戏 **快速保存并退出** 图标按钮（`save-exit`，带悬停文字提示，支持即时存档核心自动保存后退出，不支持核心直接退出），且标题区从左侧控制组右侧 `16px` 起排布不发生文字与按钮重叠
 
@@ -29,22 +29,24 @@
 |---|---|---|
 | `pages/home_page.slint` | `HomePage` | 最近游玩轮播、主操作区、平台分布横向卡片（含桌面 3/4 列适配与空库引导） |
 | `pages/library_page.slint` | `LibraryPage` | 平台筛选条（含缺核心/BIOS 告警点与单平台告警条）+ 3 态排序 + 搜索栏分层共存 + 14 行虚拟网格与角标 |
-| `pages/playing_page.slint` | `PlayingPage` | 全屏核心画面、NDS / 3DS / PSV / WIIU / Flash / J2ME 全画幅鼠标点击/悬停/触控热区、`VirtualPad` 虚拟触控手柄、4 角可选 `PerfHud`、顶部隐藏拖拽与控制带（macOS 左避让三大键；Win/Linux 右上角紧凑三键 + `caption-hovered` 并在最大化/暂停/点击后清零防遮挡） |
+| `pages/playing_page.slint` | `PlayingPage` | 全屏核心画面、NDS / 3DS / PSV / WIIU / Flash / J2ME 全画幅鼠标点击/悬停/触控热区、体感虚拟倾斜与 `Shake (F7)` / `R-Tilt (F8)` 快捷操控、`VirtualPad` 虚拟触控手柄、4 角可选 `PerfHud`、顶部隐藏拖拽与控制带（macOS 左避让三大键；Win/Linux 右上角紧凑三键 + `caption-hovered` 并在最大化/暂停/点击后清零防遮挡） |
+| `pages/launch_exit_overlay.slint` | `LaunchExitOverlay` | 游戏启动（存档同步 → 归档解压实时百分比 → 核心初始化）与退出（写回原生存档/SRAM）沉浸式双态过渡页（虚化封面背景、3 步时间线、遵循 `reduce-motion`，不设取消启动按钮） |
+| `components/game_card.slint` | `GameCard` | 游戏库卡片，含 Wii U / PSV `1:1` 内嵌图标封面（`is-square-art`：虚化 `backdrop` + 居中完整圆角图标，拒绝裁切） |
 | `components/perf_hud.slint` | `PerfHud` | 半透明多色性能监控浮层：桌面大窗完整双帧率/32 柱趋势图/分辨率/CPU 卡片 + 小窗/触控态单行紧凑胶囊模式（`compact`） |
-| `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库）与暂停页（音量/静音、倍速、截图、当前画面设为封面 `capture-frame-as-cover`、核心选项入口、多碟切换） |
+| `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库；支持 `1:1` 图标暗底展示）与暂停页（音量/静音、倍速、截图、当前画面设为封面 `capture-frame-as-cover`、核心选项入口、**独立按键与手柄快捷入口 `menu-index 18` → `PauseInputModal`**、多碟切换） |
 | `components/confirm_dialog.slint` | `ConfirmDialog` | 统一高危操作二次确认弹窗（默认聚焦 Cancel，支持键盘/手柄 `← →` 与 `Esc/Enter`，覆盖删槽位/移出库/移除目录/恢复备份/轮换密钥/解绑/重置画质/重置键位/重置核心选项 9 项动作） |
 | `pages/exit_confirm_overlay.slint` | `ExitConfirmOverlay` | 统一应用退出确认弹窗（空闲、扫描/同步进行中、游戏内保存退出、跳过存档退出及存档失败重试） |
 | `pages/core_options_overlay.slint` | `CoreOptionsOverlay` | 动态核心选项双语（简体中文/英文）列表展示、244px 值选框步进切换、重置默认值与键盘/手柄导航 |
 | `pages/about_overlay.slint` | `AboutOverlay` | 版本（动态 `app-version`）、多平台覆盖摘要与第三方 Libretro 核心开源归属 |
 | `pages/settings_page.slint` | `SettingsPage` | 8 大分类完整设置（常规与音频含监控 4 角定位、更新通道与进度、库与封面、WebDAV 云同步、局域网配对、全平台核心动态库/BIOS 巡检切换清单与目录打开/状态刷新、全局/分平台手柄键盘映射、画面预设与一键重置、以及第 8 类「关于与说明」项目介绍与 `Start`/顶栏胶囊直达） |
-| `components/controller_mapper.slint` | `ControllerMapper` | 高级感硬件交互映射器：支持全局（`all`）与 28 个平台独立作用域切换及单平台清除重置；Pro 手柄人体工学蓝图（16 可点热区、底部 16 实体手柄键芯片实时采集、`pad-bindings` 当前映射直显与摇杆死区实时可视化环）及 65% 机械键盘键帽视图（点按动作与键帽直绑、自动冲突互换）、双列调校卡 |
+| `components/controller_mapper.slint` | `ControllerMapper` | 高级感硬件交互映射器：支持 `"ui"` 前端界面与 28 个核心全独立作用域（不互相继承，未用按键自动柔和变暗）；Pro 手柄人体工学蓝图（16 可点热区、底部 16 实体手柄键芯片实时采集、`pad-bindings` 当前映射直显与摇杆死区实时可视化环）及 65% 机械键盘键帽视图（点按动作与键帽直绑、自动冲突互换）、核心语义说明与特性卡（体感模式/灵敏度/摇一摇/右摇杆体感、PS ○↔× 互换、键盘直通、`SET_CONTROLLER_INFO` 设备子类切换）、P1–P4 多手柄 UUID 分配与测振、双列调校卡；亦作为运行期暂停页 `PauseInputModal`（`scope-locked: true`）复用组件 |
 | `components/mac_traffic_lights.slint` | `MacTrafficLights` | macOS 左上角三大键（关闭/最小化/独占全屏），仅左上角悬浮时显现 |
 | `components/window_chrome.slint` | `WindowDragArea` / `WindowCaptionButtons` | 跨页面共享无边框窗口拖拽热区与 Win/Linux 紧凑窗口控制三键（消除 `AppWindow` / `PlayingPage` 重复实现） |
 | `components/settings_row.slint` | `SettingsRow` | 统一自适应设置条目行组件（合入原 `InlineSettingsRow`，小窗 `<460px` 自动收紧徽章与按钮宽度，并支持双侧 `‹ / ›` 步进器模式 `stepper`） |
 | `components/virtual_pad.slint` | `VirtualPad` | 虚拟触控手柄，覆盖 `PSV`/`WIIU`/`PS1`/`PS2`/`PSP`/`GC`/`3DS`/`N64`/`DC`/`SATURN`/`PC-FX` 扩展触发键 `L2/R2/L3/R3` 与 PS Vita「背部触控 (L2)」锁存按钮 |
 | `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（5 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可） |
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |
-| `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率预览（`panel-w` 自适应右栏并显示 PSP/PSV/Wii U 重启生效提示） |
+| `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率 / 各向异性过滤预览（PSP 16 行含 xBRZ/MSAA；PS2 / PSV 14 行支持动态各向异性过滤免重开生效；`panel-w` 自适应右栏并显示 PSP/PSV/Wii U/PS2 内部渲染重启生效提示） |
 
 ## 4. `760×480` 响应式收口、P0–P2 全批交互契约加固与 PSV / Wii U 增强（v0.3 Batch 3A / 4A–4D）
 
@@ -64,7 +66,7 @@
   - `CoverFallback` 新增 `show-title` 开关消除卡片底部重复标题及与 `No BIOS`/`No Core` 角标叠压；`GameCard` 网格底栏改 2 行书名消除重复平台字样，非焦点/非悬浮卡片禁用隐形收藏/更多点击热区并增加悬浮描边；
   - 首页按 `Esc / B` 改为触发 `request-app-exit()` 退出确认弹窗；空库首页支持 `← →` 切换「扫描文件夹」与「打开单个 ROM」；`LibraryPage` 通过 `search-bar-open` 保持空搜索栏稳定直至显式 `Esc`/清空防点击偏移，且 `follow-grid()` 计入单平台告警条高度；`open-bios-settings(show-cores)` 依当前游戏缺失项精准定位核心或 BIOS 选项卡；
   - `launch_io_error_localized` 与启动校验错误全面双语化，`format_backup_row_with_title` 将备份列表映射为可读游戏名与本地化槽位文案（含原生存档/自动存档），首页 Hero 与 `ExitConfirmOverlay` 修正 PSV/Wii U 原生存档语义；语言切换即时刷新已缓存更新日志与备份文案，顶栏齿轮与设置侧栏分类 0 在有新版本可用/就绪时展示提醒角标。
-- **PSV / Wii U / 3DS 快捷交互与 `CoreOptionsOverlay` 筛选**：`PlayingPage` 空闲顶部捕获带收窄至 `24px`，游玩页顶栏与暂停页（`menu-index 10`，键盘/手柄可达）统一支持 Wii U `cemu_screen_layout1` 与 3DS `citra_layout_option` + `citra_swap_screen` 一键主/副屏切换（`screen-view-mode` / `toggle-screen-view`，在 Wii U 纯 TV 视图与 3DS 仅上屏视图下自动屏蔽误触点击），支持 PSV `L2` 背部触控锁存；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
+- **PSV / Wii U / 3DS 快捷交互与 `CoreOptionsOverlay` 筛选**：`PlayingPage` 窗口态保留完整顶栏拖拽捕获带（非触控 `44px` / 触控 `32px`），游玩页顶栏与暂停页（`menu-index 10`，键盘/手柄可达）统一支持 Wii U `cemu_screen_layout1` 与 3DS `citra_layout_option`（默认单主屏 `Single Screen Only` + `Top`）+ `citra_swap_screen` 一键主/副屏切换（`screen-view-mode` / `toggle-screen-view`，在 Wii U 纯 TV 视图与 3DS 仅上屏视图下自动屏蔽误触点击），支持 PSV `L2` 背部触控锁存；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
 
 ## 5. 跨平台窗口兼容与设置页焦点扩展（v0.2.0–v0.3.0）
 

@@ -32,6 +32,7 @@ impl UiIo {
                             eprintln!("[ui-io] worker lane '{lane_name}' panicked; resetting busy gate");
                             Box::new(|ui: &AppWindow, _rt: &Rc<RefCell<Runtime>>| {
                                 ui.set_busy(false);
+                                ui.set_transition_mode("".into());
                             })
                         }
                     };
@@ -289,6 +290,170 @@ fn resolve_launch_display_options(
     profiles.effective(platform, platform)
 }
 
+fn core_engine_label(platform: &str) -> &'static str {
+    match platform {
+        "nes" => "FCEUmm",
+        "snes" => "Snes9x",
+        "gb" | "gbc" => "Gambatte",
+        "gba" => "mGBA",
+        "nds" => "melonDS",
+        "3ds" => "Citra",
+        "n64" => "Mupen64Plus",
+        "gc" => "Dolphin",
+        "wiiu" => "Cemu",
+        "megadrive" | "sms" | "gg" | "segacd" => "Genesis Plus GX",
+        "32x" => "PicoDrive",
+        "saturn" => "Mednafen Saturn",
+        "dreamcast" => "Flycast",
+        "pce" => "Beetle PCE",
+        "pcfx" => "Beetle PC-FX",
+        "ps1" => "PCSX-ReARMed",
+        "ps2" => "PCSX2",
+        "psp" => "PPSSPP",
+        "psv" => "Vita3K",
+        "arcade" => "FinalBurn Neo",
+        "atari2600" => "Stella",
+        "wonderswan" => "Beetle WonderSwan",
+        "ngp" => "Beetle NeoPop",
+        "flash" => "Ruffle",
+        "java" => "FreeJ2ME",
+        _ => "",
+    }
+}
+
+fn lookup_ui_game_visual(
+    ui: &AppWindow,
+    id: &str,
+) -> Option<(String, String, slint::Image, slint::Image, slint::Color)> {
+    for model in [ui.get_library_games(), ui.get_recent_games()] {
+        for g in model.iter() {
+            if g.game_id == id {
+                return Some((
+                    g.title.into(),
+                    g.platform.into(),
+                    g.cover,
+                    g.backdrop,
+                    g.art_color,
+                ));
+            }
+        }
+    }
+    let detail = ui.get_detail();
+    if detail.game_id == id {
+        return Some((
+            detail.title.into(),
+            detail.platform.into(),
+            detail.cover,
+            detail.backdrop,
+            detail.art_color,
+        ));
+    }
+    None
+}
+
+fn set_transition_launch(
+    ui: &AppWindow,
+    title: &str,
+    platform_id: &str,
+    platform_display: &str,
+    cover: slint::Image,
+    backdrop: slint::Image,
+    art_color: slint::Color,
+) {
+    let en = ui.get_is_english();
+    ui.set_active_game_cover(cover.clone());
+    ui.set_active_game_backdrop(backdrop.clone());
+    ui.set_active_game_art_color(art_color);
+    ui.set_transition_title(title.into());
+    ui.set_transition_platform(platform_display.into());
+    ui.set_transition_cover(cover);
+    ui.set_transition_backdrop(backdrop);
+    ui.set_transition_art_color(art_color);
+    ui.set_transition_core_name(core_engine_label(platform_id).into());
+    ui.set_transition_step(0);
+    ui.set_transition_progress(-1);
+    ui.set_transition_phase(
+        if en {
+            "Checking ROM & saves…"
+        } else {
+            "正在校验运行环境与存档…"
+        }
+        .into(),
+    );
+    ui.set_transition_detail("".into());
+    ui.set_transition_mode("launching".into());
+}
+
+fn set_transition_exit(ui: &AppWindow, step: i32, progress: i32, phase: &str, detail: &str) {
+    if ui.get_transition_mode() != "exiting" {
+        ui.set_transition_title(ui.get_current_game_title());
+        let plat_disp = ui.get_current_game_platform();
+        ui.set_transition_platform(plat_disp.clone());
+        let core_name = platforms::PROFILES
+            .iter()
+            .find(|p| p.display_name == plat_disp.as_str() || p.id.eq_ignore_ascii_case(plat_disp.as_str()))
+            .map(|p| core_engine_label(p.id))
+            .unwrap_or("");
+        ui.set_transition_core_name(core_name.into());
+        ui.set_transition_cover(ui.get_active_game_cover());
+        ui.set_transition_backdrop(ui.get_active_game_backdrop());
+        ui.set_transition_art_color(ui.get_active_game_art_color());
+    }
+    ui.set_transition_step(step);
+    ui.set_transition_progress(progress);
+    ui.set_transition_phase(phase.into());
+    ui.set_transition_detail(detail.into());
+    ui.set_transition_mode("exiting".into());
+}
+
+fn post_transition_update(
+    weak: &slint::Weak<AppWindow>,
+    expected_mode: &'static str,
+    step: i32,
+    progress: i32,
+    phase: String,
+    detail: String,
+) {
+    let _ = weak.upgrade_in_event_loop(move |ui| {
+        if ui.get_transition_mode().as_str() != expected_mode {
+            return;
+        }
+        ui.set_transition_step(step);
+        ui.set_transition_progress(progress);
+        ui.set_transition_phase(phase.into());
+        if !detail.is_empty() {
+            ui.set_transition_detail(detail.into());
+        }
+    });
+}
+
+fn finish_exit_transition_smooth(ui: &AppWindow) {
+    let en = ui.get_is_english();
+    ui.set_transition_step(3);
+    ui.set_transition_progress(100);
+    ui.set_transition_phase(
+        if en {
+            "Progress saved safely"
+        } else {
+            "已安全保存并返回"
+        }
+        .into(),
+    );
+    ui.set_transition_detail("".into());
+    if ui.get_reduce_motion() {
+        ui.set_transition_mode("".into());
+        return;
+    }
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
+        if let Some(ui) = weak.upgrade() {
+            if ui.get_transition_mode() == "exiting" && !ui.get_busy() {
+                ui.set_transition_mode("".into());
+            }
+        }
+    });
+}
+
 impl Session {
     #[doc(hidden)]
     #[allow(dead_code)]
@@ -324,6 +489,61 @@ impl Session {
         }
         ui.set_busy(true);
         ui.set_load_error("".into());
+        let en = ui.get_is_english();
+        match &source {
+            LaunchSource::Library(id) => {
+                if let Some((title, plat_disp, cover, backdrop, art_color)) =
+                    lookup_ui_game_visual(ui, id)
+                {
+                    let plat_id = platforms::PROFILES
+                        .iter()
+                        .find(|p| p.display_name == plat_disp || p.id.eq_ignore_ascii_case(&plat_disp))
+                        .map(|p| p.id)
+                        .unwrap_or("");
+                    set_transition_launch(
+                        ui,
+                        &title,
+                        plat_id,
+                        &plat_disp,
+                        cover,
+                        backdrop,
+                        art_color,
+                    );
+                } else {
+                    set_transition_launch(
+                        ui,
+                        if en { "Launching Game" } else { "正在启动游戏" },
+                        "",
+                        "",
+                        slint::Image::default(),
+                        slint::Image::default(),
+                        slint::Color::from_rgb_u8(0x3A, 0x4B, 0x62),
+                    );
+                }
+            }
+            LaunchSource::File(path) => {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Game");
+                let plat_id = platforms::profile_for_path(path).map(|p| p.id).unwrap_or("");
+                let plat_disp = if plat_id.is_empty() {
+                    String::new()
+                } else {
+                    platforms::display_for(plat_id)
+                };
+                set_transition_launch(
+                    ui,
+                    stem,
+                    plat_id,
+                    &plat_disp,
+                    slint::Image::default(),
+                    slint::Image::default(),
+                    slint::Color::from_rgb_u8(0x3A, 0x4B, 0x62),
+                );
+            }
+        }
+        let progress_weak = ui.as_weak();
         let catalog = self.library.clone();
         let engine = self.engine.clone();
         let session = self.clone();
@@ -334,7 +554,6 @@ impl Session {
         let conflict_source = source.clone();
         let bios = PathBuf::from(ui.get_bios_path().as_str());
         let bootable = ui.get_bios_bootable();
-        let en = ui.get_is_english();
         let sram_dir = self.sram_dir.clone();
         self.io.run_core(
             move || {
@@ -422,8 +641,32 @@ impl Session {
                         }
                     }
                 };
+                let title_for_ui = entry.title.clone();
+                let plat_id_for_ui = entry.platform.clone();
+                let plat_disp_for_ui = platforms::display_for(&entry.platform);
+                let core_disp_for_ui = core_engine_label(&entry.platform).to_owned();
+                let _ = progress_weak.upgrade_in_event_loop(move |ui| {
+                    if ui.get_transition_mode() == "launching" {
+                        ui.set_transition_title(title_for_ui.into());
+                        ui.set_transition_platform(plat_disp_for_ui.into());
+                        ui.set_transition_core_name(core_disp_for_ui.into());
+                    }
+                });
                 let platform_save_dir = core_save_dir_for(&sram_dir, &entry.platform);
                 let scoped_save = retrobox_save::uses_scoped_save_dir(&entry.platform);
+                post_transition_update(
+                    &progress_weak,
+                    "launching",
+                    1,
+                    15,
+                    if en {
+                        "Preparing save data & sync…"
+                    } else {
+                        "正在校验存档与云端同步…"
+                    }
+                    .to_owned(),
+                    String::new(),
+                );
                 let scoped_hint = if scoped_save {
                     let hint = record_scoped_target(&entry.id, &entry.platform, &entry.path);
                     let _ = retrobox_save::flush_disk_scoped_save_to_engine(
@@ -504,15 +747,82 @@ impl Session {
                         &entry.platform,
                         &entry.id,
                     );
-                    let core = runtime::core_process::Remote::start_with_dirs(
+                    let wiiu_addon_hints = if entry.platform == "wiiu" {
+                        catalog.lock().unwrap().wiiu_addons_for_game(&entry.path)
+                    } else {
+                        Vec::new()
+                    };
+                    let core_name = core_engine_label(&entry.platform);
+                    post_transition_update(
+                        &progress_weak,
+                        "launching",
+                        2,
+                        25,
+                        if en {
+                            format!("Initializing {core_name} core…")
+                        } else if core_name.is_empty() {
+                            "正在启动模拟核心与着色器…".to_owned()
+                        } else {
+                            format!("正在初始化 {core_name} 核心与着色器…")
+                        },
+                        String::new(),
+                    );
+                    let mut last_sent_pct = -1i32;
+                    let mut last_sent_at = std::time::Instant::now();
+                    let launch_port_devices: [Option<u32>; 4] = sram_dir
+                        .parent()
+                        .map(crate::prefs::AppPrefs::load)
+                        .and_then(|p| p.scoped_inputs.get(&entry.platform).map(|c| c.port_devices))
+                        .unwrap_or([None; 4]);
+                    let core = runtime::core_process::Remote::start_with_dirs_addons_devices_and_progress(
                         &exe,
                         &entry.path,
                         &bios,
                         Some(&platform_save_dir),
                         &entry.platform,
                         opts,
+                        &wiiu_addon_hints,
+                        &launch_port_devices,
+                        &mut |step, pct, detail| {
+                            if step == 1 && pct >= 0 {
+                                if pct > last_sent_pct
+                                    || last_sent_at.elapsed() >= std::time::Duration::from_millis(220)
+                                {
+                                    last_sent_pct = pct;
+                                    last_sent_at = std::time::Instant::now();
+                                    let phase = if en {
+                                        "Extracting game archive…"
+                                    } else {
+                                        "正在解压游戏档案…"
+                                    };
+                                    post_transition_update(
+                                        &progress_weak,
+                                        "launching",
+                                        1,
+                                        pct,
+                                        phase.to_owned(),
+                                        detail.to_owned(),
+                                    );
+                                }
+                            } else if step >= 2 {
+                                let phase = if en {
+                                    format!("Compiling shaders & starting {core_name}…")
+                                } else {
+                                    format!("正在启动 {core_name} 渲染引擎…")
+                                };
+                                post_transition_update(
+                                    &progress_weak,
+                                    "launching",
+                                    2,
+                                    pct.max(82),
+                                    phase,
+                                    String::new(),
+                                );
+                            }
+                        },
                     )
                     .map_err(|e| format!("{display} 核心启动失败：{e}"))?;
+                    let _ = plat_id_for_ui;
                     let restored = state
                         .as_ref()
                         .map(|s| restore_remote(&core, &entry.id, &entry.platform, s));
@@ -529,6 +839,21 @@ impl Session {
                     let _ = retrobox_emulator::libretro::set_save_directory(&platform_save_dir);
                 }
                 let mut bytes = bytes;
+                if remote.is_none() {
+                    let core_name = core_engine_label(&entry.platform);
+                    post_transition_update(
+                        &progress_weak,
+                        "launching",
+                        2,
+                        65,
+                        if en {
+                            format!("Loading {core_name} core…")
+                        } else {
+                            format!("正在启动 {core_name} 核心…")
+                        },
+                        String::new(),
+                    );
+                }
                 let psp = if remote.is_none() && entry.platform == "psp" {
                     Some(load_psp(&entry.path, &entry.id, std::mem::take(&mut bytes))?)
                 } else {
@@ -581,11 +906,13 @@ impl Session {
                         slot,
                         sync_slot,
                     }) => {
+                        ui.set_transition_mode("".into());
                         on_conflict(ui, engine, game_id, source, slot, sync_slot);
                         return;
                     }
                     Ok(LaunchOutcome::Ready(payload)) => payload,
                     Err(error) => {
+                        ui.set_transition_mode("".into());
                         show_load_error(ui, &error);
                         return;
                     }
@@ -602,6 +929,8 @@ impl Session {
                     let mut rt = runtime.borrow_mut();
                     rt.audio.flush();
                     rt.platform = entry.platform.clone();
+                    rt.input.set_active_platform(entry.platform.clone());
+                    rt.input.recenter_motion();
                     rt.active_game_id = Some(entry.id.clone());
                     if let Some(prev) = rt.remote.replace(core) {
                         prev.shutdown_async();
@@ -613,10 +942,12 @@ impl Session {
                     restored
                 } else if let Some(loaded) = psp {
                     runtime.borrow_mut().attach_psp(loaded, entry.id.clone());
+                    runtime.borrow_mut().input.recenter_motion();
                     state.map(|state| restore(&runtime.borrow(), state))
                 } else if let Some((prepared, restored)) = local {
                     let mut rt = runtime.borrow_mut();
                     rt.attach_local(prepared);
+                    rt.input.recenter_motion();
                     if matches!(restored, Some(Ok(()))) {
                         rt.audio.flush();
                     }
@@ -624,6 +955,31 @@ impl Session {
                 } else {
                     None
                 };
+                if let Some(root) = session.sram_dir.parent() {
+                    let loaded_prefs = crate::prefs::AppPrefs::load(root);
+                    let cfg = loaded_prefs.scoped_inputs.get(&entry.platform);
+                    let mode = cfg
+                        .and_then(|c| c.motion_mode.as_deref())
+                        .map(retrobox_emulator::runtime::MotionInputMode::from_str)
+                        .unwrap_or(retrobox_emulator::runtime::MotionInputMode::MouseHotkey);
+                    let sens = cfg.and_then(|c| c.motion_sensitivity).unwrap_or(100) as f32 / 100.0;
+                    let mut rt = runtime.borrow_mut();
+                    rt.input.set_motion_mode(mode);
+                    rt.input.set_motion_sensitivity(sens);
+                    ui.set_keyboard_passthrough(
+                        cfg.and_then(|c| c.keyboard_passthrough).unwrap_or(false),
+                    );
+                    ui.set_right_stick_tilt_active(rt.input.is_right_stick_tilt_active());
+                    ui.set_core_has_motion(
+                        retrobox_emulator::keymap::core_profile(&entry.platform).supports_motion
+                            || rt.sensor_active_mask() != 0,
+                    );
+                } else {
+                    ui.set_core_has_motion(
+                        retrobox_emulator::keymap::core_profile(&entry.platform).supports_motion
+                            || runtime.borrow().sensor_active_mask() != 0,
+                    );
+                }
                 ui.set_game_frame(slint::Image::default());
                 ui.set_psv_rear_touch(false);
                 ui.set_screen_view_mode(
@@ -649,6 +1005,7 @@ impl Session {
                 inspect_slots_into_ui(ui, &session.engine, entry.id.clone());
                 ui.set_return_page(ui.get_current_page());
                 ui.set_current_page("playing".into());
+                ui.set_transition_mode("".into());
                 ui.set_sync_status("idle".into());
                 ui.set_state_message("".into());
                 if let Some(note) = precheck_note {
@@ -799,6 +1156,23 @@ impl Session {
         let engine = self.engine.clone();
         let session = self.clone();
         ui.set_busy(true);
+        if exit || quit_app {
+            let en = ui.get_is_english();
+            set_transition_exit(
+                ui,
+                0,
+                22,
+                if en {
+                    "Saving save state…"
+                } else {
+                    "正在写入即时存档…"
+                },
+                "",
+            );
+            if quit_app {
+                ui.set_app_exit_confirm_open(false);
+            }
+        }
         self.io.run_core(
             move || {
                 let Some(bytes) = local.or_else(|| remote?.save().ok()) else {
@@ -819,10 +1193,17 @@ impl Session {
                 ui.set_busy(false);
                 let saved = saved_id.is_some();
                 if let Some(cb) = on_done {
+                    if !saved {
+                        ui.set_transition_mode("".into());
+                        if quit_app {
+                            ui.set_app_exit_confirm_open(true);
+                        }
+                    }
                     cb(ui, runtime, saved);
                     return;
                 }
                 if !saved {
+                    ui.set_transition_mode("".into());
                     ui.set_state_message(failure.into());
                     ui.set_sync_status(status_name(SyncStatus::Failed));
                     if exit && !ui.get_pause_open() {
@@ -845,6 +1226,7 @@ impl Session {
         if ui.get_busy() {
             return;
         }
+        let en = ui.get_is_english();
         let (remote, active_id, platform) = {
             let mut rt = runtime.borrow_mut();
             rt.input.stop_active_rumble();
@@ -864,62 +1246,128 @@ impl Session {
             let engine = self.engine.clone();
             let library = self.library.clone();
             let scoped_save = retrobox_save::uses_scoped_save_dir(&platform);
-            // 立即恢复 UI 控制权并返回页面：绝不在 UI 或 UiIo 上同步等待子进程回收。
-            // 若核心不带 Libretro SRAM（如 FreeJ2ME / Ruffle / PPSSPP / Citra 等）或已失联，
-            // 同步发起即时销毁，避免 java 等子进程等待 SRAM 查询队列继续出声。
-            self.finish_leave(ui, runtime, saved);
-            if scoped_save {
+            let session_done = self.clone();
+            let weak_progress = ui.as_weak();
+            ui.set_busy(true);
+            set_transition_exit(
+                ui,
+                if saved { 1 } else { 0 },
+                if scoped_save { 35 } else { 55 },
+                if en {
+                    if scoped_save {
+                        "Flushing native save & closing core…"
+                    } else {
+                        "Saving battery RAM & closing core…"
+                    }
+                } else if scoped_save {
+                    "正在安全刷新原生存档与核心…"
+                } else {
+                    "正在写入电池存档并释放核心…"
+                },
+                "",
+            );
+            if scoped_save || (core.supports_sram && !core.is_core_lost()) {
                 io.run_core(
                     move || {
-                        core.shutdown_and_wait();
-                        if let Some(id) = active_id {
-                            if let Some((rom_path, hint)) =
-                                resolve_active_scoped_target(&library, &id, &platform)
-                            {
-                                let platform_save_dir = core_save_dir_for(&sram_dir, &platform);
-                                if matches!(
-                                    retrobox_save::capture_scoped_save_after_exit(
-                                        &engine.lock().unwrap(),
-                                        &platform_save_dir,
-                                        &platform,
-                                        &rom_path,
-                                        hint.as_deref(),
-                                        &id,
-                                        scoped_core_id(&platform),
-                                    ),
-                                    Ok(true)
-                                ) {
-                                    return Some(id);
+                        if core.supports_sram && !core.is_core_lost() {
+                            if let Some(id) = active_id.as_ref() {
+                                if let Some(bytes) = core.sram_snapshot() {
+                                    write_sram_atomic(&sram_dir, id, &bytes);
                                 }
                             }
                         }
-                        None
+                        if scoped_save {
+                            post_transition_update(
+                                &weak_progress,
+                                "exiting",
+                                1,
+                                68,
+                                if en {
+                                    "Capturing native saves for sync…"
+                                } else {
+                                    "正在捕获并提交原生存档同步…"
+                                }
+                                .to_owned(),
+                                String::new(),
+                            );
+                        }
+                        core.shutdown_and_wait();
+                        let mut updated_id = None;
+                        if scoped_save {
+                            if let Some(id) = active_id {
+                                if let Some((rom_path, hint)) =
+                                    resolve_active_scoped_target(&library, &id, &platform)
+                                {
+                                    let platform_save_dir = core_save_dir_for(&sram_dir, &platform);
+                                    if matches!(
+                                        retrobox_save::capture_scoped_save_after_exit(
+                                            &engine.lock().unwrap(),
+                                            &platform_save_dir,
+                                            &platform,
+                                            &rom_path,
+                                            hint.as_deref(),
+                                            &id,
+                                            scoped_core_id(&platform),
+                                        ),
+                                        Ok(true)
+                                    ) {
+                                        updated_id = Some(id);
+                                    }
+                                }
+                            }
+                        }
+                        post_transition_update(
+                            &weak_progress,
+                            "exiting",
+                            2,
+                            92,
+                            if en {
+                                "Finalizing core shutdown…"
+                            } else {
+                                "正在安全退出核心…"
+                            }
+                            .to_owned(),
+                            String::new(),
+                        );
+                        updated_id
                     },
-                    move |ui, _, updated_id| {
+                    move |ui, runtime, updated_id| {
+                        ui.set_busy(false);
+                        session_done.finish_leave(ui, runtime, saved);
                         if let Some(gid) = updated_id {
                             update_game(ui, &gid, |item| {
                                 item.save_count = item.save_count.max(1);
                             });
                         }
+                        finish_exit_transition_smooth(ui);
                     },
                 );
-            } else if !core.supports_sram || core.is_core_lost() {
-                core.shutdown_async();
             } else {
-                io.run_core(
-                    move || {
-                        if let Some(id) = active_id {
-                            if let Some(bytes) = core.sram_snapshot() {
-                                write_sram_atomic(&sram_dir, &id, &bytes);
-                            }
-                        }
-                        core.shutdown_async();
-                    },
-                    |_, _, ()| {},
-                );
+                core.shutdown_async();
+                self.finish_leave(ui, runtime, saved);
+                ui.set_busy(false);
+                finish_exit_transition_smooth(ui);
             }
         } else {
+            let sram_pair = {
+                let rt_b = runtime.borrow();
+                rt_b.active_game_id.clone().zip(rt_b.sram_snapshot())
+            };
+            if sram_pair.is_some() || saved || !ui.get_reduce_motion() {
+                set_transition_exit(
+                    ui,
+                    1,
+                    75,
+                    if en {
+                        "Saving & returning to library…"
+                    } else {
+                        "正在保存进度并返回…"
+                    },
+                    "",
+                );
+            }
             self.finish_leave(ui, runtime, saved);
+            finish_exit_transition_smooth(ui);
         }
     }
 
@@ -951,7 +1399,20 @@ impl Session {
         if let Some(core) = remote {
             let engine = self.engine.clone();
             let library = self.library.clone();
+            let en = ui.get_is_english();
+            ui.set_app_exit_confirm_open(false);
             ui.set_busy(true);
+            set_transition_exit(
+                ui,
+                1,
+                55,
+                if en {
+                    "Saving progress & shutting down…"
+                } else {
+                    "正在安全保存进度并关闭…"
+                },
+                "",
+            );
             self.io.run_core(
                 move || {
                     if core.supports_sram && !core.is_core_lost() {
@@ -983,6 +1444,7 @@ impl Session {
                 },
                 move |ui, runtime, ()| {
                     ui.set_busy(false);
+                    ui.set_transition_mode("".into());
                     runtime.borrow_mut().unload_game();
                     runtime.borrow_mut().input.clear_desktop();
                     runtime.borrow().audio.flush();
@@ -991,9 +1453,23 @@ impl Session {
             );
         } else {
             if let Some((id, bytes)) = id.zip(local_sram) {
+                let en = ui.get_is_english();
+                ui.set_app_exit_confirm_open(false);
+                set_transition_exit(
+                    ui,
+                    1,
+                    70,
+                    if en {
+                        "Saving battery save…"
+                    } else {
+                        "正在写入电池存档…"
+                    },
+                    "",
+                );
                 self.io.run(
                     move || write_sram_atomic(&sram_dir, &id, &bytes),
                     move |ui, runtime, ()| {
+                        ui.set_transition_mode("".into());
                         runtime.borrow_mut().unload_game();
                         runtime.borrow_mut().input.clear_desktop();
                         runtime.borrow().audio.flush();
@@ -1002,6 +1478,7 @@ impl Session {
                 );
                 return;
             }
+            ui.set_transition_mode("".into());
             runtime.borrow_mut().unload_game();
             runtime.borrow_mut().input.clear_desktop();
             runtime.borrow().audio.flush();

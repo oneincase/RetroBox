@@ -106,7 +106,7 @@ citra_use_acc_mul	精确着色器乘法（仅硬件着色器）	修正部分游�
 citra_use_cpu_jit	启用 CPU JIT 动态重编译	极大提升 3DS 模拟运行速度，建议保持开启
 citra_use_gdbstub	启用 GDB 调试端口	允许外部 GDB 调试器接入核心内存与指令流
 citra_use_hw_shader_cache	保存硬件着色器缓存	缓存编译过的 GPU 着色器以减少后续游玩卡顿
-citra_use_hw_shaders	启用硬件着色器加速	macOS MoltenVK 下部分游戏建议关闭走软件着色器防崩溃
+citra_use_hw_shaders	启用硬件着色器加速	默认开启硬件着色器以保证 3D 流畅度；如个别游戏在 MoltenVK 下异常可切换软件着色器
 citra_use_libretro_save_path	存档存放位置	选择使用前端统一存档目录或 Citra 默认目录
 citra_use_shader_jit	启用着色器 JIT	动态编译 PICA200 顶点/片段着色程序以提升帧率
 citra_use_virtual_sd	启用虚拟 SD 卡	模拟 3DS 机身内插 SD 卡供游戏存放追加数据与存档
@@ -842,6 +842,7 @@ stella2014_paddle_digital_sensitivity	十字键数字旋钮灵敏度	控制按�
 stella2014_palette	电视信号色彩方案	选择 NTSC / PAL 标准颜色、经典 Z26 或自定义鲜艳配色
 stella2014_stelladaptor_analog_center	Stelladaptor 旋钮中心偏移	校准原装物理旋钮转接器的中心零位偏差
 stella2014_stelladaptor_analog_sensitivity	Stelladaptor 物理旋钮灵敏度	配合原装旋钮接口硬件时的缩放手感倍率
+vita3k_anisotropic_filtering	各向异性过滤	提高斜视角地面与贴图纹理清晰度（1× 为关闭，最高 16×；动态生效）
 vita3k_async_pipeline	异步着色器管线编译	后台异步编译 GPU 着色器管线，显著减少游玩途中首见特效卡顿
 vita3k_backend_renderer	图形渲染后端	切换 Vulkan（Apple Silicon / 高性能首选）或 OpenGL 4.3+
 vita3k_fps_hack	60 帧解锁尝试（FPS Hack）	解除部分 PS Vita 游戏 30fps 限制，可能影响特定作品物理或过场速度

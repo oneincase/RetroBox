@@ -1,0 +1,163 @@
+diff --git a/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp b/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp
+index 29c894d..1ef44cb 100644
+--- a/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp
+@@ -2428,7 +2428,9 @@ void MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
+ 		}
+ 		if (shader->uniform.loc_fragCoordScale >= 0)
+ 		{
+-			LatteMRT::GetCurrentFragCoordScale(GET_UNIFORM_DATA_PTR(shader->uniform.loc_fragCoordScale));
++			float coordScale[4];
++			LatteMRT::GetCurrentFragCoordScale(coordScale);
++			memcpy(GET_UNIFORM_DATA_PTR(shader->uniform.loc_fragCoordScale), coordScale, sizeof(float) * 2);
+ 		}
+ 		for (sint32 t = 0; t < LATTE_NUM_MAX_TEX_UNITS; t++)
+ 		{
+diff --git a/src/libretro/CemuLibretro.cpp b/src/libretro/CemuLibretro.cpp
+index b88c744..860fc6c 100644
+--- a/src/libretro/CemuLibretro.cpp
++++ b/src/libretro/CemuLibretro.cpp
+@@ -3644,29 +3644,138 @@ static void libretro_update_pack_visibility()
+ 	}
+ }
+ 
++// Matches a built-in resolution graphic pack preset (e.g. "2560x1440", "1920x1080 (Default)",
++// "2560x1440 (16:9)") for the requested RetroBox internal resolution size when the user has not
++// explicitly enabled/customized the title's Resolution pack.
++static std::string libretro_match_resolution_preset(const GraphicPack2& gp, unsigned wantW, unsigned wantH, std::string& outCategory)
++{
++	const std::string target = fmt::format("{}x{}", wantW, wantH);
++	if (gp.GetPresets().empty())
++		return {};
++
++	const std::string& vp = gp.GetVirtualPath();
++	auto endsWithCI = [](const std::string& s, const char* suffix) {
++		const size_t slen = strlen(suffix);
++		if (s.size() < slen)
++			return false;
++		const char* tail = s.c_str() + (s.size() - slen);
++		for (size_t i = 0; i < slen; i++)
++			if (std::tolower((unsigned char)tail[i]) != std::tolower((unsigned char)suffix[i]))
++				return false;
++		return true;
++	};
++	bool hasResolutionCat = false;
++	for (const auto& preset : gp.GetPresets())
++	{
++		if (preset->category == "Resolution")
++		{
++			hasResolutionCat = true;
++			break;
++		}
++	}
++	const bool isResolutionPack = (gp.GetName() == "Resolution") ||
++		endsWithCI(vp, "/Graphics/Resolution") ||
++		(endsWithCI(vp, "/Graphics") && hasResolutionCat);
++	if (!isResolutionPack)
++		return {};
++
++	auto matchesPrefix = [&](const std::string& name) {
++		if (name.rfind(target, 0) != 0)
++			return false;
++		if (name.size() == target.size())
++			return true;
++		const char next = name[target.size()];
++		return next == ' ' || next == '(' || next == '-';
++	};
++
++	int bestRank = 99;
++	std::string bestName;
++	std::string bestCat;
++	for (const auto& preset : gp.GetPresets())
++	{
++		if (!preset->category.empty() && preset->category != "Resolution")
++			continue;
++		if (!matchesPrefix(preset->name))
++			continue;
++		if (preset->name.find("21:9") != std::string::npos ||
++			preset->name.find("32:9") != std::string::npos ||
++			preset->name.find("vert x") != std::string::npos ||
++			preset->name.find("Experimental") != std::string::npos)
++			continue;
++		int rank = 3;
++		if (preset->name == target)
++			rank = 0;
++		else if (preset->name == target + " (Default)" || preset->name == target + " (16:9)")
++			rank = 1;
++		else if (preset->name.find("AO fix") != std::string::npos)
++			rank = 2;
++		if (rank < bestRank)
++		{
++			bestRank = rank;
++			bestName = preset->name;
++			bestCat = preset->category;
++		}
++	}
++	outCategory = bestCat;
++	return bestName;
++}
++
+ // Sets each of the title's packs the way its options say.
+ static void libretro_apply_pack_options()
+ {
+ 	if (s_pack_options.empty())
+ 		return;
+ 
++	unsigned wantW = 0, wantH = 0;
++	bool bridgeInternalRes = false;
++	if (const char* resVal = libretro_get_option_value("cemu_internal_resolution");
++		resVal && !libretro_iequals(resVal, "native") &&
++		libretro_parse_internal_resolution(resVal, wantW, wantH) && wantH != 720)
++	{
++		bridgeInternalRes = true;
++	}
++
++	bool appliedResPack = false;
+ 	for (const LibretroPackOption& option : s_pack_options)
+ 	{
+ 		if (!option.controlsEnable || option.replaced)
+ 			continue; // a replaced pack is not loaded; its replacement has options of its own
+ 		const char* value = libretro_get_option_value(option.key.c_str());
+-		if (!value)
+-			continue;
+-		const bool enable = strcmp(value, "disabled") != 0;
++		const bool explicitlyEnabled = value && strcmp(value, "disabled") != 0;
++		const bool explicitlyDisabled = value && strcmp(value, "disabled") == 0;
+ 
+ 		for (const auto& gp : GraphicPack2::GetGraphicPacks())
+ 		{
+ 			bool custom = false;
+ 			if (libretro_pack_folder(*gp, &custom) != option.folder || custom != option.custom)
+ 				continue;
+-			gp->SetEnabled(enable);
+-			if (enable)
++			if (explicitlyEnabled)
++			{
++				gp->SetEnabled(true);
+ 				libretro_select_pack_presets(*gp, option);
++			}
++			else if (bridgeInternalRes && !appliedResPack && (!gp->IsEnabled() || explicitlyDisabled))
++			{
++				std::string resCategory;
++				const std::string presetName = libretro_match_resolution_preset(*gp, wantW, wantH, resCategory);
++				if (!presetName.empty())
++				{
++					gp->SetEnabled(true);
++					libretro_select_pack_presets(*gp, option);
++					gp->SetActivePreset(resCategory, presetName, false);
++					appliedResPack = true;
++					cemuLog_log(LogType::Force, "[libretro] using graphic pack '{}' preset '{}' for internal resolution {}x{}",
++						gp->GetName(), presetName, wantW, wantH);
++				}
++				else if (explicitlyDisabled)
++				{
++					gp->SetEnabled(false);
++				}
++			}
++			else if (explicitlyDisabled)
++			{
++				gp->SetEnabled(false);
++			}
+ 		}
+ 	}
+ 

@@ -677,7 +677,9 @@ fn build_selection(
             }
         }
         "3ds" => {
-            options.push(("citra_use_hw_shaders", "disabled"));
+            options.push(("citra_use_hw_shaders", "enabled"));
+            options.push(("citra_layout_option", "Single Screen Only"));
+            options.push(("citra_swap_screen", "Top"));
             // Citra 磁盘 Vulkan pipeline cache 在 load_rom 阶段同步编译全部缓存管线，
             // 会把 MoltenVK 启动拖到 12-20+ 秒；默认关闭以避免启动冻结。
             options.push(("citra_use_hw_shader_cache", "disabled"));
@@ -754,6 +756,9 @@ fn build_selection(
             }
         }
         "gc" => {
+            // Dolphin libretro 默认 dolphin_emulation_speed = 0.0（不限速）；强制 1.0 (100%)
+            // 确保画面与音频保持正常原速，不随主机高刷或空闲周期加速。
+            options.push(("dolphin_emulation_speed", "1.0"));
             if backend != CoreRenderBackend::Software {
                 options.push(("dolphin_renderer", "Hardware"));
                 // 2 = Async (UberShaders)：消除同步编译着色器导致的 70ms+ p99 卡顿
@@ -1125,10 +1130,17 @@ mod tests {
         let caps = BackendCapabilities::all_desktop();
 
         let gc = resolve_backend("gc", HostOs::MacOs, &caps, None, None);
+        assert!(gc.options.contains(&("dolphin_emulation_speed", "1.0")));
         assert!(gc.options.contains(&("dolphin_shader_compilation_mode", "2")));
         assert!(gc.options.contains(&("dolphin_gpu_texture_decoding", "enabled")));
         assert!(gc.options.contains(&("dolphin_log_level", "2")));
         assert!(gc.options.contains(&("dolphin_log_video_enabled", "disabled")));
+
+        let citra = resolve_backend("3ds", HostOs::MacOs, &caps, None, None);
+        assert!(citra.options.contains(&("citra_use_hw_shaders", "enabled")));
+        assert!(citra.options.contains(&("citra_layout_option", "Single Screen Only")));
+        assert!(citra.options.contains(&("citra_swap_screen", "Top")));
+        assert!(citra.options.contains(&("citra_use_hw_shader_cache", "disabled")));
 
         let wiiu = resolve_backend("wiiu", HostOs::MacOs, &caps, None, None);
         assert!(wiiu.options.contains(&("cemu_render_ahead", "enabled")));

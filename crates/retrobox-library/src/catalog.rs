@@ -1,12 +1,24 @@
 use retrobox_domain::find_ci_child;
 use retrobox_domain::platform as platforms;
 pub use retrobox_domain::save::hash_bytes;
-use retrobox_domain::save::hash_file as domain_hash_file;
+use retrobox_domain::save::{
+    classify_wiiu_title_id, extract_title_id_hint, hash_file as domain_hash_file,
+    parse_tmd_info, parse_wiiu_app_xml, parse_wiiu_meta_xml, wiiu_base_title_id, WiiuTitleKind,
+};
 use std::{
     fs, io,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WiiuAddonEntry {
+    pub base_title_id: String,
+    pub addon_title_id: String,
+    pub kind: String,
+    pub version: u16,
+    pub path: PathBuf,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameEntry {
@@ -92,16 +104,19 @@ pub fn fuzzy_match_score(needle: &str, haystack: &str) -> Option<u32> {
 pub struct ReconcilePlan {
     pub remove_ids: Vec<String>,
     pub remove_missing_meta: Vec<(String, String, bool, u64)>,
+    pub remove_wiiu_addon_meta: Vec<(String, bool, u64)>,
     pub update_entries: Vec<(String, GameEntry)>,
+    pub prune_addon_roots: Vec<PathBuf>,
 }
 
 impl ReconcilePlan {
     /// 纯文件 IO 校验已有条目（可在不持有 `Mutex<GameLibrary>` 时于后台线程执行）：
     /// - 清理 BIOS 误扫项
     /// - 对当前已挂载的目录 `mounted_roots`（`folder.is_dir()`）清理已从磁盘删除的文件条目
-    /// - 对仍存在于磁盘的条目重新核验平台（移除如 `primrag2.chd` 等不再识别的误收项，迁移跨平台条目）
+    /// - 对仍存在于磁盘的条目重新核验平台（移除如 `primrag2.chd`、Wii U 更新档/DLC 等不再识别的误收项，迁移跨平台条目）
+    /// - 对同一基础 Title ID 的重复 Wii U 游戏去重（仅保留优先级最高的一项并合并收藏/游玩时间/封面）
     pub fn compute(entries: &[GameEntry], mounted_roots: &[PathBuf]) -> Self {
-        use std::collections::HashMap;
+        use std::collections::{HashMap, HashSet};
         let active_roots: Vec<&PathBuf> = mounted_roots.iter().filter(|r| r.is_dir()).collect();
         let mut live_by_path: HashMap<&Path, &GameEntry> = HashMap::new();
         for entry in entries {
@@ -111,14 +126,20 @@ impl ReconcilePlan {
         }
 
         let mut plan = Self::default();
+        plan.prune_addon_roots = active_roots.iter().map(|p| (*p).clone()).collect();
+        let mut surviving: Vec<GameEntry> = Vec::with_capacity(entries.len());
+        let mut removed_ids: HashSet<String> = HashSet::new();
+
         for entry in entries {
             if is_bios_file(&entry.path) {
+                removed_ids.insert(entry.id.clone());
                 plan.remove_ids.push(entry.id.clone());
                 continue;
             }
             let in_mounted_root = active_roots.iter().any(|root| entry.path.starts_with(root));
             if !entry.path.exists() {
                 if in_mounted_root {
+                    removed_ids.insert(entry.id.clone());
                     plan.remove_ids.push(entry.id.clone());
                     plan.remove_missing_meta.push((
                         entry.platform.clone(),
@@ -126,11 +147,37 @@ impl ReconcilePlan {
                         entry.favorite,
                         entry.last_played_at,
                     ));
+                } else {
+                    surviving.push(entry.clone());
                 }
+                continue;
+            }
+            if is_wiiu_addon_only_zip(&entry.path) {
+                if let Some(base_tid) = resolve_wiiu_base_title_id_any(&entry.path) {
+                    if entry.favorite || entry.last_played_at > 0 {
+                        plan.remove_wiiu_addon_meta.push((
+                            base_tid,
+                            entry.favorite,
+                            entry.last_played_at,
+                        ));
+                    }
+                }
+                removed_ids.insert(entry.id.clone());
+                plan.remove_ids.push(entry.id.clone());
                 continue;
             }
             match platforms::profile_for_path(&entry.path) {
                 None => {
+                    if entry.platform == "wiiu" && (entry.favorite || entry.last_played_at > 0) {
+                        if let Some(base_tid) = resolve_wiiu_base_title_id_any(&entry.path) {
+                            plan.remove_wiiu_addon_meta.push((
+                                base_tid,
+                                entry.favorite,
+                                entry.last_played_at,
+                            ));
+                        }
+                    }
+                    removed_ids.insert(entry.id.clone());
                     plan.remove_ids.push(entry.id.clone());
                 }
                 Some(new_prof) if new_prof.id != entry.platform => {
@@ -151,28 +198,81 @@ impl ReconcilePlan {
                         .get(entry.path.as_path())
                         .is_some_and(|live| live.id == updated.id)
                     {
+                        removed_ids.insert(entry.id.clone());
                         plan.remove_ids.push(entry.id.clone());
                     } else {
-                        plan.update_entries.push((entry.id.clone(), updated));
+                        plan.update_entries.push((entry.id.clone(), updated.clone()));
+                        surviving.push(updated);
                     }
                 }
-                Some(_) => {}
+                Some(_) => {
+                    surviving.push(entry.clone());
+                }
+            }
+        }
+
+        // 对同一基础 Title ID 的重复 Wii U 条目去重：保留最优先条目并继承其余条目状态。
+        let mut wiiu_groups: HashMap<String, Vec<GameEntry>> = HashMap::new();
+        for entry in surviving {
+            if entry.platform != "wiiu" {
+                continue;
+            }
+            if let Some(base_tid) = resolve_wiiu_base_title_id(&entry.path) {
+                wiiu_groups.entry(base_tid).or_default().push(entry);
+            }
+        }
+        for (_tid, mut group) in wiiu_groups {
+            if group.len() <= 1 {
+                continue;
+            }
+            group.sort_by(|a, b| {
+                let ka = (!a.path.exists(), platforms::wiiu_entry_priority(&a.path), &a.id);
+                let kb = (!b.path.exists(), platforms::wiiu_entry_priority(&b.path), &b.id);
+                ka.cmp(&kb)
+            });
+            let mut winner = group.remove(0);
+            let orig_winner = winner.clone();
+            for loser in group {
+                if !removed_ids.contains(&loser.id) {
+                    removed_ids.insert(loser.id.clone());
+                    plan.remove_ids.push(loser.id.clone());
+                }
+                merge_loser_into_winner(&mut winner, &loser);
+            }
+            if winner != orig_winner {
+                if let Some((_, existing_upd)) = plan
+                    .update_entries
+                    .iter_mut()
+                    .find(|(_, u)| u.id == winner.id)
+                {
+                    *existing_upd = winner;
+                } else {
+                    plan.update_entries.push((winner.id.clone(), winner));
+                }
             }
         }
         plan
     }
 
     pub fn is_empty(&self) -> bool {
-        self.remove_ids.is_empty() && self.update_entries.is_empty()
+        self.remove_ids.is_empty()
+            && self.update_entries.is_empty()
+            && self.remove_wiiu_addon_meta.is_empty()
+            && self.prune_addon_roots.is_empty()
     }
 }
 
 pub struct GameLibrary {
     index_path: PathBuf,
     entries: Vec<GameEntry>,
+    wiiu_addons: Vec<WiiuAddonEntry>,
 }
 
 impl GameLibrary {
+    fn addons_path_for(index_path: &Path) -> PathBuf {
+        index_path.with_file_name("wiiu-addons.tsv")
+    }
+
     pub fn open(index_path: impl Into<PathBuf>) -> io::Result<Self> {
         let index_path = index_path.into();
         let mut entries = Vec::new();
@@ -201,14 +301,77 @@ impl GameLibrary {
                 }
             }
         }
+        let mut wiiu_addons = Vec::new();
+        let addons_path = Self::addons_path_for(&index_path);
+        if addons_path.exists() {
+            if let Ok(text) = fs::read_to_string(&addons_path) {
+                for line in text.lines() {
+                    let fields: Vec<_> = line.split('\t').collect();
+                    if fields.len() >= 5 {
+                        if let (Some(base), Some(addon), Ok(version)) = (
+                            retrobox_domain::save::normalize_wiiu_title_id(fields[0]),
+                            retrobox_domain::save::normalize_wiiu_title_id(fields[1]),
+                            fields[3].parse::<u16>(),
+                        ) {
+                            wiiu_addons.push(WiiuAddonEntry {
+                                base_title_id: base,
+                                addon_title_id: addon,
+                                kind: fields[2].to_owned(),
+                                version,
+                                path: unescape_tsv_path(fields[4]),
+                            });
+                        }
+                    }
+                }
+            }
+        }
         Ok(Self {
             index_path,
             entries,
+            wiiu_addons,
         })
     }
 
     pub fn entries(&self) -> &[GameEntry] {
         &self.entries
+    }
+
+    pub fn wiiu_addons(&self) -> &[WiiuAddonEntry] {
+        &self.wiiu_addons
+    }
+
+    /// 返回指定 Wii U 游戏路径所属基础 Title ID 已索引的所有更新档与 DLC 候选路径。
+    pub fn wiiu_addons_for_game(&self, rom_path: &Path) -> Vec<PathBuf> {
+        let Some(base_tid) = resolve_wiiu_base_title_id(rom_path) else {
+            return Vec::new();
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for addon in &self.wiiu_addons {
+            if addon.base_title_id == base_tid
+                && addon.path.exists()
+                && seen.insert(addon.path.clone())
+            {
+                out.push(addon.path.clone());
+            }
+        }
+        out
+    }
+
+    /// 用本轮扫描目录 `root` 发现的 Wii U 更新档/DLC 替换该目录下原有索引，保留其他目录与未挂载盘的记录。
+    pub fn replace_wiiu_addons_under(&mut self, root: &Path, addons: Vec<WiiuAddonEntry>) {
+        if root.is_dir() {
+            self.wiiu_addons.retain(|a| !a.path.starts_with(root));
+        }
+        for addon in addons {
+            if !self
+                .wiiu_addons
+                .iter()
+                .any(|existing| existing.addon_title_id == addon.addon_title_id && existing.path == addon.path)
+            {
+                self.wiiu_addons.push(addon);
+            }
+        }
     }
 
     #[allow(dead_code)]
@@ -351,7 +514,7 @@ impl GameLibrary {
 
     pub fn scan_and_upsert(&mut self, root: impl AsRef<Path>) -> io::Result<usize> {
         let root_ref = root.as_ref();
-        let files = Self::collect_rom_paths(root_ref);
+        let (files, addons) = Self::collect_rom_paths_with_wiiu_addons(root_ref);
         let mut added = 0;
         for path in files {
             if let Some(entry) = Self::build_entry(&path) {
@@ -360,6 +523,7 @@ impl GameLibrary {
                 }
             }
         }
+        self.replace_wiiu_addons_under(root_ref, addons);
         if root_ref.is_dir() {
             let plan = ReconcilePlan::compute(&self.entries, &[root_ref.to_path_buf()]);
             self.apply_reconcile_plan(plan);
@@ -373,9 +537,6 @@ impl GameLibrary {
     /// 清理挂载目录下的失效/误分类条目并继承其收藏与最近游玩记录，返回实际变更条数。
     pub fn apply_reconcile_plan(&mut self, plan: ReconcilePlan) -> usize {
         use std::collections::HashSet;
-        if plan.is_empty() {
-            return 0;
-        }
         let remove_set: HashSet<&str> = plan.remove_ids.iter().map(String::as_str).collect();
         let mut changed = 0usize;
 
@@ -402,18 +563,72 @@ impl GameLibrary {
             }
         }
 
+        // 若历史版本曾将更新档/DLC 作为独立条目收录且用户收藏或游玩过，清理时将其状态转给同基础 Title ID 的游戏本体。
+        for (base_tid, fav, last_played) in plan.remove_wiiu_addon_meta {
+            if !fav && last_played == 0 {
+                continue;
+            }
+            if let Some(live) = self.entries.iter_mut().find(|e| {
+                e.platform == "wiiu"
+                    && resolve_wiiu_base_title_id(&e.path).as_deref() == Some(base_tid.as_str())
+            }) {
+                live.favorite |= fav;
+                live.last_played_at = live.last_played_at.max(last_played);
+            }
+        }
+
+        let cache_dir = self.cache_dir();
         for (old_id, mut updated) in plan.update_entries {
             self.entries.retain(|e| e.id != old_id);
             if let Some(existing) = self.entries.iter_mut().find(|e| e.id == updated.id) {
                 existing.favorite |= updated.favorite;
                 existing.last_played_at = existing.last_played_at.max(updated.last_played_at);
-                if existing.cover_path.is_none() {
+                if existing.cover_path.is_none()
+                    || (updated
+                        .cover_path
+                        .as_ref()
+                        .is_some_and(|p| p.to_string_lossy().contains(".custom.") && p.exists())
+                        && !existing
+                            .cover_path
+                            .as_ref()
+                            .is_some_and(|p| p.to_string_lossy().contains(".custom.") && p.exists()))
+                {
                     existing.cover_path = updated.cover_path.take();
                 }
+                if existing.cover_path.as_ref().is_none_or(|p| !p.exists()) {
+                    existing.cover_path = Self::extract_embedded_cover_to_cache(
+                        &cache_dir,
+                        &existing.platform,
+                        &existing.path,
+                        &existing.sha256,
+                    );
+                }
             } else {
+                if updated.cover_path.as_ref().is_none_or(|p| !p.exists()) {
+                    updated.cover_path = Self::extract_embedded_cover_to_cache(
+                        &cache_dir,
+                        &updated.platform,
+                        &updated.path,
+                        &updated.sha256,
+                    );
+                }
                 self.entries.push(updated);
             }
             changed += 1;
+        }
+
+        if !plan.prune_addon_roots.is_empty() && !self.wiiu_addons.is_empty() {
+            let before_addons = self.wiiu_addons.len();
+            self.wiiu_addons.retain(|addon| {
+                let under_mounted = plan
+                    .prune_addon_roots
+                    .iter()
+                    .any(|root| addon.path.starts_with(root));
+                !under_mounted || addon.path.exists()
+            });
+            if self.wiiu_addons.len() < before_addons {
+                changed += before_addons - self.wiiu_addons.len();
+            }
         }
         changed
     }
@@ -432,6 +647,7 @@ impl GameLibrary {
     pub fn prune_missing(&mut self) -> usize {
         let before = self.entries.len();
         self.entries.retain(|entry| entry.path.exists());
+        self.wiiu_addons.retain(|addon| addon.path.exists());
         before - self.entries.len()
     }
 
@@ -539,16 +755,33 @@ impl GameLibrary {
 
     /// 递归收集目录下所有受支持平台的 ROM 路径（纯文件系统遍历，无库状态）。
     pub fn try_collect_rom_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
-        fs::metadata(root)?;
-        let mut files = Vec::new();
-        collect_roms(root, &mut files)?;
+        let (files, _) = Self::try_collect_rom_paths_with_wiiu_addons(root)?;
         Ok(files)
     }
 
-    pub fn collect_rom_paths(root: impl AsRef<Path>) -> Vec<PathBuf> {
+    /// 递归收集目录下所有受支持平台的 ROM 路径，并同步收集 Wii U 更新档/DLC 目录索引。
+    pub fn try_collect_rom_paths_with_wiiu_addons(
+        root: &Path,
+    ) -> io::Result<(Vec<PathBuf>, Vec<WiiuAddonEntry>)> {
+        fs::metadata(root)?;
         let mut files = Vec::new();
-        let _ = collect_roms(root.as_ref(), &mut files);
+        let mut addons = Vec::new();
+        collect_roms_and_addons(root, &mut files, &mut addons)?;
+        Ok((files, addons))
+    }
+
+    pub fn collect_rom_paths(root: impl AsRef<Path>) -> Vec<PathBuf> {
+        let (files, _) = Self::collect_rom_paths_with_wiiu_addons(root);
         files
+    }
+
+    pub fn collect_rom_paths_with_wiiu_addons(
+        root: impl AsRef<Path>,
+    ) -> (Vec<PathBuf>, Vec<WiiuAddonEntry>) {
+        let mut files = Vec::new();
+        let mut addons = Vec::new();
+        let _ = collect_roms_and_addons(root.as_ref(), &mut files, &mut addons);
+        (files, addons)
     }
 
     /// 读取单个 ROM 并生成库条目。耗时 IO 与 SHA-256 都在这里，不含库状态，
@@ -561,6 +794,9 @@ impl GameLibrary {
             return None;
         }
         let profile = platforms::profile_for_path(path)?;
+        if profile.id == "wiiu" && is_wiiu_addon_only_zip(path) {
+            return None;
+        }
         let size = fs::metadata(path).ok()?.len();
         let is_zip = path
             .extension()
@@ -675,6 +911,75 @@ impl GameLibrary {
         // the same. Remove the stale classification before writing the new one.
         self.entries
             .retain(|item| item.path != entry.path || item.id == entry.id);
+
+        // 对同一基础 Title ID 的重复 Wii U 游戏（例如 .wua 与 NUS/Loadiine/.zip 并存）自动去重，仅保留最优先条目。
+        if entry.platform == "wiiu" {
+            if let Some(base_tid) = resolve_wiiu_base_title_id(&entry.path) {
+                let mut dup_indices: Vec<usize> = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| {
+                        item.platform == "wiiu"
+                            && item.id != entry.id
+                            && resolve_wiiu_base_title_id(&item.path).as_deref()
+                                == Some(base_tid.as_str())
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if !dup_indices.is_empty() {
+                    dup_indices.sort_by(|&ia, &ib| {
+                        let a = &self.entries[ia];
+                        let b = &self.entries[ib];
+                        (
+                            !a.path.exists(),
+                            platforms::wiiu_entry_priority(&a.path),
+                            &a.id,
+                        )
+                            .cmp(&(
+                                !b.path.exists(),
+                                platforms::wiiu_entry_priority(&b.path),
+                                &b.id,
+                            ))
+                    });
+                    let best_existing_idx = dup_indices[0];
+                    let best_existing_key = (
+                        !self.entries[best_existing_idx].path.exists(),
+                        platforms::wiiu_entry_priority(&self.entries[best_existing_idx].path),
+                    );
+                    let incoming_key = (
+                        !entry.path.exists(),
+                        platforms::wiiu_entry_priority(&entry.path),
+                    );
+                    if best_existing_key <= incoming_key {
+                        // 先把其他旧重复条目合并进 best_existing，再合并 incoming
+                        let mut winner = self.entries[best_existing_idx].clone();
+                        for &idx in dup_indices.iter().skip(1) {
+                            merge_loser_into_winner(&mut winner, &self.entries[idx]);
+                        }
+                        merge_loser_into_winner(&mut winner, &entry);
+                        let remove_set: std::collections::HashSet<String> = dup_indices
+                            .iter()
+                            .skip(1)
+                            .map(|&i| self.entries[i].id.clone())
+                            .collect();
+                        self.entries[best_existing_idx] = winner;
+                        self.entries.retain(|e| !remove_set.contains(&e.id));
+                        return migrated;
+                    } else {
+                        let remove_set: std::collections::HashSet<String> = dup_indices
+                            .iter()
+                            .map(|&i| self.entries[i].id.clone())
+                            .collect();
+                        for &idx in &dup_indices {
+                            merge_loser_into_winner(&mut entry, &self.entries[idx]);
+                        }
+                        self.entries.retain(|e| !remove_set.contains(&e.id));
+                    }
+                }
+            }
+        }
+
         if let Some(existing) = self.entries.iter_mut().find(|item| item.id == entry.id) {
             // 重复文件（同 sha 同 id，如 X.cue 与 X(1).cue 同内容）：优先保留
             // 文件名不带 " (1)" 后缀的那条（v0.5.83：之前随机留下带 (1) 的）。
@@ -736,6 +1041,24 @@ impl GameLibrary {
         let temp = self.index_path.with_extension("tmp");
         fs::write(&temp, text)?;
         fs::rename(temp, &self.index_path)?;
+
+        let addons_path = Self::addons_path_for(&self.index_path);
+        if !self.wiiu_addons.is_empty() || addons_path.exists() {
+            let mut addons_text = String::new();
+            for addon in &self.wiiu_addons {
+                addons_text.push_str(&format!(
+                    "{}\t{}\t{}\t{}\t{}\n",
+                    addon.base_title_id,
+                    addon.addon_title_id,
+                    addon.kind,
+                    addon.version,
+                    escape(&addon.path.to_string_lossy()),
+                ));
+            }
+            let tmp_addons = addons_path.with_extension("tmp");
+            fs::write(&tmp_addons, addons_text)?;
+            fs::rename(tmp_addons, &addons_path)?;
+        }
         Ok(())
     }
 
@@ -744,25 +1067,56 @@ impl GameLibrary {
         domain_hash_file(path.as_ref())
     }
 
-    /// 从 ROM 内嵌资源提取封面（见 [`crate::cover_extract`]），写入
-    /// `<root>/cover-cache/<sha>.embedded.png` 并返回该路径。
-    /// 已存在时直接复用（扫描幂等）。非支持平台/提取失败返回 None。
-    fn extract_embedded_cover(&self, platform: &str, rom: &Path, hash: &str) -> Option<PathBuf> {
-        let cache_dir = self
-            .index_path
+    pub fn cache_dir(&self) -> PathBuf {
+        self.index_path
             .parent()
             .unwrap_or(Path::new("."))
-            .join("cover-cache");
+            .join("cover-cache")
+    }
+
+    /// 无锁提取内嵌封面到 `<cache_dir>/<sha>.embedded.png`（供启动/补全后台批量回填）。
+    pub fn extract_embedded_cover_to_cache(
+        cache_dir: &Path,
+        platform: &str,
+        rom: &Path,
+        hash: &str,
+    ) -> Option<PathBuf> {
         let cached = cache_dir.join(format!("{hash}.embedded.png"));
         if cached.exists() {
             return Some(cached);
         }
         let png = crate::cover_extract::extract_cover(platform, rom)?;
-        fs::create_dir_all(&cache_dir).ok()?;
+        fs::create_dir_all(cache_dir).ok()?;
         let temp = cached.with_extension("png.tmp");
         fs::write(&temp, &png).ok()?;
         fs::rename(&temp, &cached).ok()?;
         Some(cached)
+    }
+
+    /// 将后台回填的内置封面写回缺封面条目（不覆盖已有有效封面）。
+    pub fn apply_backfilled_covers(&mut self, updates: &[(String, PathBuf)]) -> usize {
+        use std::collections::HashMap;
+        if updates.is_empty() {
+            return 0;
+        }
+        let map: HashMap<&str, &PathBuf> = updates.iter().map(|(id, p)| (id.as_str(), p)).collect();
+        let mut applied = 0usize;
+        for entry in &mut self.entries {
+            if entry.cover_path.as_ref().is_none_or(|p| !p.exists()) {
+                if let Some(&cover) = map.get(entry.id.as_str()) {
+                    entry.cover_path = Some(cover.clone());
+                    applied += 1;
+                }
+            }
+        }
+        applied
+    }
+
+    /// 从 ROM 内嵌资源提取封面（见 [`crate::cover_extract`]），写入
+    /// `<root>/cover-cache/<sha>.embedded.png` 并返回该路径。
+    /// 已存在时直接复用（扫描幂等）。非支持平台/提取失败返回 None。
+    fn extract_embedded_cover(&self, platform: &str, rom: &Path, hash: &str) -> Option<PathBuf> {
+        Self::extract_embedded_cover_to_cache(&self.cache_dir(), platform, rom, hash)
     }
 
     fn cache_cover(&self, source: &Path, hash: &str) -> io::Result<PathBuf> {
@@ -784,14 +1138,16 @@ impl GameLibrary {
     }
 }
 
-fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
+fn collect_roms_and_addons(
+    root: &Path,
+    output: &mut Vec<PathBuf>,
+    addons: &mut Vec<WiiuAddonEntry>,
+) -> io::Result<()> {
     if !root.exists() {
         return Ok(());
     }
     if root.is_file() {
-        if platforms::profile_for_path(root).is_some() && !is_bios_file(root) {
-            output.push(root.to_owned());
-        }
+        collect_file_entry(root, output, addons);
         return Ok(());
     }
     if root.is_dir() && platforms::is_vita_title_dir(root) {
@@ -804,12 +1160,32 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
     }
     if root.is_dir() {
         if let Some(rpx) = platforms::is_wiiu_loadiine_dir(root) {
+            if let (Some(tid), ver) = platforms::resolve_wiiu_loadiine_info(root) {
+                if let Some(addon) = make_wiiu_addon_entry(&tid, ver, root) {
+                    addons.push(addon);
+                    return Ok(());
+                }
+            }
             if platforms::profile_for_path(&rpx).is_some() && !is_bios_file(&rpx) {
                 output.push(rpx);
             }
             return Ok(());
         }
+        if let Some(addon_dir) = platforms::is_wiiu_loadiine_addon_dir(root) {
+            if let (Some(tid), ver) = platforms::resolve_wiiu_loadiine_info(&addon_dir) {
+                if let Some(addon) = make_wiiu_addon_entry(&tid, ver, &addon_dir) {
+                    addons.push(addon);
+                }
+            }
+            return Ok(());
+        }
         if let Some(tmd) = platforms::is_wiiu_nus_dir(root) {
+            if let (Some(tid), ver) = platforms::resolve_wiiu_nus_info(&tmd) {
+                if let Some(addon) = make_wiiu_addon_entry(&tid, ver, &tmd) {
+                    addons.push(addon);
+                    return Ok(());
+                }
+            }
             if platforms::profile_for_path(&tmd).is_some() && !is_bios_file(&tmd) {
                 output.push(tmd);
             }
@@ -838,12 +1214,64 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
             }) {
                 continue; // BIOS 与核心内置虚拟存储目录不是游戏
             }
-            collect_roms(&path, output)?;
-        } else if platforms::profile_for_path(&path).is_some() && !is_bios_file(&path) {
-            output.push(path);
+            collect_roms_and_addons(&path, output, addons)?;
+        } else {
+            collect_file_entry(&path, output, addons);
         }
     }
     Ok(())
+}
+
+fn collect_file_entry(path: &Path, output: &mut Vec<PathBuf>, addons: &mut Vec<WiiuAddonEntry>) {
+    if is_bios_file(path) {
+        return;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if ext == "zip" && platforms::sniff_zip_platform(path) == Some("wiiu") {
+        if let Some(summary) = inspect_wiiu_zip(path) {
+            for t in &summary.titles {
+                if let Some(tid) = t.title_id.as_deref() {
+                    if let Some(addon) = make_wiiu_addon_entry(tid, t.version, path) {
+                        addons.push(addon);
+                    }
+                }
+            }
+            if !summary.is_addon_only() {
+                output.push(path.to_owned());
+            }
+            return;
+        }
+    } else if ext == "wua" {
+        for (tid, ver) in platforms::list_wua_titles(path) {
+            if let Some(addon) = make_wiiu_addon_entry(&tid, ver, path) {
+                addons.push(addon);
+            }
+        }
+    }
+    if platforms::profile_for_path(path).is_some() {
+        output.push(path.to_owned());
+    }
+}
+
+fn make_wiiu_addon_entry(tid: &str, version: u16, path: &Path) -> Option<WiiuAddonEntry> {
+    let kind = match classify_wiiu_title_id(tid) {
+        WiiuTitleKind::Update => "update",
+        WiiuTitleKind::Dlc => "dlc",
+        _ => return None,
+    };
+    let base_title_id = wiiu_base_title_id(tid)?;
+    let addon_title_id = retrobox_domain::save::normalize_wiiu_title_id(tid)?;
+    Some(WiiuAddonEntry {
+        base_title_id,
+        addon_title_id,
+        kind: kind.to_owned(),
+        version,
+        path: path.to_path_buf(),
+    })
 }
 
 /// 若名称以 Windows 复制生成的重复序号后缀（如 " (1)" 或 "(1)"，1~2 位数字）结尾，
@@ -981,12 +1409,74 @@ fn wiiu_title(path: &Path) -> Option<String> {
     None
 }
 
-fn wiiu_title_from_zip(path: &Path) -> Option<String> {
+#[derive(Clone, Debug)]
+struct WiiuZipTitle {
+    dir_name: String,
+    title_id: Option<String>,
+    kind: WiiuTitleKind,
+    version: u16,
+    meta_title: Option<String>,
+    is_loadiine: bool,
+    has_tik: bool,
+}
+
+#[derive(Default)]
+struct WiiuZipSummary {
+    has_single_image: bool,
+    single_image_stem: Option<String>,
+    titles: Vec<WiiuZipTitle>,
+}
+
+impl WiiuZipSummary {
+    fn is_addon_only(&self) -> bool {
+        !self.has_single_image
+            && !self.titles.is_empty()
+            && self
+                .titles
+                .iter()
+                .all(|t| matches!(t.kind, WiiuTitleKind::Update | WiiuTitleKind::Dlc | WiiuTitleKind::System))
+    }
+
+    fn primary_base_title(&self) -> Option<&WiiuZipTitle> {
+        self.titles
+            .iter()
+            .filter(|t| !matches!(t.kind, WiiuTitleKind::Update | WiiuTitleKind::Dlc | WiiuTitleKind::System))
+            .min_by_key(|t| {
+                let kind_rank = match t.kind {
+                    WiiuTitleKind::Base => 0u8,
+                    WiiuTitleKind::Demo => 1,
+                    WiiuTitleKind::Homebrew => 2,
+                    _ => 3,
+                };
+                let fmt_rank = if t.is_loadiine {
+                    0u8
+                } else if t.has_tik {
+                    1
+                } else {
+                    2
+                };
+                (kind_rank, fmt_rank, std::cmp::Reverse(t.version), t.dir_name.clone())
+            })
+    }
+}
+
+fn inspect_wiiu_zip(path: &Path) -> Option<WiiuZipSummary> {
+    use std::collections::{HashMap, HashSet};
+    use std::io::Read;
     const MAX_META_XML_BYTES: u64 = 2 * 1024 * 1024;
+
     let file = fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
-    let mut fallback_nus_dir: Option<String> = None;
-    let mut fallback_image_stem: Option<String> = None;
+    let mut summary = WiiuZipSummary::default();
+
+    let mut nus_tmd: HashMap<String, (String, Vec<u8>)> = HashMap::new();
+    let mut nus_payload: HashSet<String> = HashSet::new();
+    let mut nus_tik: HashSet<String> = HashSet::new();
+    let mut loadiine_code_roots: HashMap<String, String> = HashMap::new();
+    let mut loadiine_aux_roots: HashSet<String> = HashSet::new();
+    let mut app_xml_by_root: HashMap<String, String> = HashMap::new();
+    let mut meta_xml_by_root: HashMap<String, String> = HashMap::new();
+
     for idx in 0..archive.len() {
         let Ok(entry) = archive.by_index(idx) else {
             continue;
@@ -996,82 +1486,311 @@ fn wiiu_title_from_zip(path: &Path) -> Option<String> {
         }
         let raw_norm = entry.name().replace('\\', "/");
         let trimmed = raw_norm.trim_start_matches("./").trim_end_matches('/');
+        if trimmed.is_empty() || trimmed.split('/').any(|s| s == "__MACOSX" || s == "..") {
+            continue;
+        }
         let lower = trimmed.to_ascii_lowercase();
-        if lower == "meta/meta.xml" || lower.ends_with("/meta/meta.xml") {
-            use std::io::Read;
-            let mut xml = String::new();
-            if entry
-                .take(MAX_META_XML_BYTES)
-                .read_to_string(&mut xml)
-                .is_ok()
-            {
-                if let Some(t) = parse_meta_xml_title(&xml) {
-                    return Some(t);
-                }
-            }
-        } else if lower == "title.tmd" || lower.ends_with("/title.tmd") {
-            if fallback_nus_dir.is_none() {
-                if let Some((parent, _)) = trimmed.rsplit_once('/') {
-                    let dir = parent.rsplit('/').next().unwrap_or(parent).trim();
-                    if !dir.is_empty() {
-                        fallback_nus_dir = Some(dir.to_owned());
+        let (parent_lower, file_lower) = match lower.rsplit_once('/') {
+            Some((p, f)) => (p, f),
+            None => ("", lower.as_str()),
+        };
+        let parent_orig = match trimmed.rsplit_once('/') {
+            Some((p, _)) => p,
+            None => "",
+        };
+
+        if [".wua", ".wud", ".wux"]
+            .iter()
+            .any(|ext| file_lower.ends_with(ext))
+        {
+            summary.has_single_image = true;
+            if summary.single_image_stem.is_none() {
+                let file_part = trimmed.rsplit('/').next().unwrap_or(trimmed);
+                if let Some((stem, _)) = file_part.rsplit_once('.') {
+                    let stem = stem.trim();
+                    if !stem.is_empty() {
+                        summary.single_image_stem = Some(stem.to_owned());
                     }
                 }
             }
-        } else if [".wua", ".wud", ".wux"]
-            .iter()
-            .any(|ext| lower.ends_with(ext))
-            && fallback_image_stem.is_none()
-        {
-            let file_part = trimmed.rsplit('/').next().unwrap_or(trimmed);
-            if let Some((stem, _)) = file_part.rsplit_once('.') {
-                let stem = stem.trim();
-                if !stem.is_empty() {
-                    fallback_image_stem = Some(stem.to_owned());
+        }
+
+        if file_lower == "title.tmd" {
+            let mut buf = Vec::new();
+            if entry.take(4096).read_to_end(&mut buf).is_ok() {
+                let dir_name = parent_orig
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(parent_orig)
+                    .trim()
+                    .to_owned();
+                nus_tmd
+                    .entry(parent_lower.to_owned())
+                    .or_insert((dir_name, buf));
+            }
+        } else if file_lower == "title.tik" {
+            nus_payload.insert(parent_lower.to_owned());
+            nus_tik.insert(parent_lower.to_owned());
+        } else if file_lower.ends_with(".app") {
+            nus_payload.insert(parent_lower.to_owned());
+        } else if file_lower.ends_with(".rpx") || file_lower == "app.xml" {
+            let root_lower = if let Some((r, d)) = parent_lower.rsplit_once('/') {
+                (d == "code").then_some(r.to_owned())
+            } else {
+                (parent_lower == "code").then(String::new)
+            };
+            if let Some(root_l) = root_lower {
+                let root_orig = parent_orig
+                    .rsplit_once('/')
+                    .map(|(r, _)| r.rsplit('/').next().unwrap_or(r))
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                loadiine_code_roots.entry(root_l.clone()).or_insert(root_orig);
+                if file_lower == "app.xml" {
+                    let mut xml = String::new();
+                    if entry.take(64 * 1024).read_to_string(&mut xml).is_ok() {
+                        app_xml_by_root.insert(root_l, xml);
+                    }
+                }
+            }
+        } else if file_lower == "meta.xml" {
+            let root_lower = if let Some((r, d)) = parent_lower.rsplit_once('/') {
+                (d == "meta").then_some(r.to_owned())
+            } else {
+                (parent_lower == "meta").then(String::new)
+            };
+            if let Some(root_l) = root_lower {
+                loadiine_aux_roots.insert(root_l.clone());
+                let mut xml = String::new();
+                if entry.take(MAX_META_XML_BYTES).read_to_string(&mut xml).is_ok() {
+                    meta_xml_by_root.insert(root_l, xml);
                 }
             }
         }
+
+        if let Some(root) = lower.strip_suffix("/content") {
+            loadiine_aux_roots.insert(root.to_owned());
+        } else if lower == "content" {
+            loadiine_aux_roots.insert(String::new());
+        } else if let Some((root, _)) = lower.split_once("/content/") {
+            loadiine_aux_roots.insert(root.to_owned());
+        } else if lower.starts_with("content/") {
+            loadiine_aux_roots.insert(String::new());
+        }
     }
-    fallback_nus_dir.or(fallback_image_stem)
+
+    let zip_stem_hint = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| extract_title_id_hint("wiiu", s));
+
+    for (root_l, dir_name) in loadiine_code_roots {
+        if !loadiine_aux_roots.contains(&root_l) {
+            continue;
+        }
+        let app_info = app_xml_by_root
+            .get(&root_l)
+            .map(|xml| parse_wiiu_app_xml(xml))
+            .unwrap_or((None, None));
+        let meta_info = meta_xml_by_root
+            .get(&root_l)
+            .map(|xml| parse_wiiu_meta_xml(xml))
+            .unwrap_or((None, None));
+        let meta_title = meta_xml_by_root
+            .get(&root_l)
+            .and_then(|xml| parse_meta_xml_title(xml));
+        let tid = app_info
+            .0
+            .or(meta_info.0)
+            .or_else(|| extract_title_id_hint("wiiu", &dir_name))
+            .or_else(|| {
+                if root_l.is_empty() {
+                    zip_stem_hint.clone()
+                } else {
+                    None
+                }
+            });
+        let ver = app_info.1.or(meta_info.1).unwrap_or(0);
+        let kind = tid
+            .as_deref()
+            .map(classify_wiiu_title_id)
+            .unwrap_or(WiiuTitleKind::Unknown);
+        summary.titles.push(WiiuZipTitle {
+            dir_name,
+            title_id: tid,
+            kind,
+            version: ver,
+            meta_title,
+            is_loadiine: true,
+            has_tik: true,
+        });
+    }
+
+    for (dir_l, (dir_name, tmd_buf)) in nus_tmd {
+        if !nus_payload.contains(&dir_l) {
+            continue;
+        }
+        let (tid, ver) = match parse_tmd_info(&tmd_buf) {
+            Some((t, v)) => (Some(t), v),
+            None => (
+                extract_title_id_hint("wiiu", &dir_name).or_else(|| {
+                    if dir_l.is_empty() {
+                        zip_stem_hint.clone()
+                    } else {
+                        None
+                    }
+                }),
+                0,
+            ),
+        };
+        let kind = tid
+            .as_deref()
+            .map(classify_wiiu_title_id)
+            .unwrap_or(WiiuTitleKind::Unknown);
+        summary.titles.push(WiiuZipTitle {
+            dir_name,
+            title_id: tid,
+            kind,
+            version: ver,
+            meta_title: None,
+            is_loadiine: false,
+            has_tik: nus_tik.contains(&dir_l),
+        });
+    }
+
+    Some(summary)
+}
+
+fn is_wiiu_addon_only_zip(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        && platforms::sniff_zip_platform(path) == Some("wiiu")
+        && inspect_wiiu_zip(path).is_some_and(|s| s.is_addon_only())
+}
+
+fn wiiu_title_from_zip(path: &Path) -> Option<String> {
+    let summary = inspect_wiiu_zip(path)?;
+    if let Some(base) = summary.primary_base_title() {
+        if let Some(t) = &base.meta_title {
+            return Some(t.clone());
+        }
+        if !base.dir_name.is_empty() {
+            return Some(base.dir_name.clone());
+        }
+    }
+    summary.single_image_stem
 }
 
 fn read_wiiu_title_id_from_zip(path: &Path) -> Option<String> {
-    const MAX_META_BYTES: u64 = 2 * 1024 * 1024;
-    let file = fs::File::open(path).ok()?;
-    let mut archive = zip::ZipArchive::new(file).ok()?;
-    for idx in 0..archive.len() {
-        let Ok(entry) = archive.by_index(idx) else {
-            continue;
-        };
-        if !entry.is_file() {
-            continue;
-        }
-        let norm = entry
-            .name()
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .to_ascii_lowercase();
-        if norm == "title.tmd" || norm.ends_with("/title.tmd") {
-            use std::io::Read;
-            let mut buf = Vec::new();
-            if entry.take(4096).read_to_end(&mut buf).is_ok() {
-                if let Some(tid) = retrobox_domain::save::parse_tmd_title_id(&buf) {
-                    return Some(tid);
-                }
-            }
-        } else if norm == "meta/meta.xml" || norm.ends_with("/meta/meta.xml") {
-            use std::io::Read;
-            let mut xml = String::new();
-            if entry.take(MAX_META_BYTES).read_to_string(&mut xml).is_ok() {
-                if let Some(tid) = retrobox_domain::save::parse_meta_xml_tag(&xml, &["title_id"])
-                    .and_then(|raw| retrobox_domain::save::normalize_wiiu_title_id(&raw))
-                {
-                    return Some(tid);
-                }
-            }
+    let summary = inspect_wiiu_zip(path)?;
+    summary
+        .primary_base_title()
+        .and_then(|t| t.title_id.clone())
+        .or_else(|| {
+            summary
+                .titles
+                .iter()
+                .find_map(|t| t.title_id.clone())
+        })
+}
+
+fn resolve_wiiu_raw_title_id(path: &Path) -> Option<String> {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("title.tmd"))
+    {
+        if let (Some(tid), _) = platforms::resolve_wiiu_nus_info(path) {
+            return Some(tid);
         }
     }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if ext == "rpx" {
+        if path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("code"))
+        {
+            if let Some(root) = path.parent().and_then(|p| p.parent()) {
+                if let (Some(tid), _) = platforms::resolve_wiiu_loadiine_info(root) {
+                    return Some(tid);
+                }
+            }
+        }
+    } else if ext == "zip" {
+        if let Some(tid) = read_wiiu_title_id_from_zip(path) {
+            return Some(tid);
+        }
+    } else if ext == "wua" {
+        if let Some(tid) = crate::cover_extract::extract_wua_title_id(path) {
+            return Some(tid);
+        }
+    }
+    extract_path_wiiu_title_id_hint(path)
+}
+
+fn extract_path_wiiu_title_id_hint(path: &Path) -> Option<String> {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        if let Some(tid) = extract_title_id_hint("wiiu", name) {
+            return Some(tid);
+        }
+    }
+    let mut cur = path.parent();
+    for _ in 0..3 {
+        let Some(dir) = cur else { break };
+        if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+            if let Some(tid) = extract_title_id_hint("wiiu", name) {
+                return Some(tid);
+            }
+        }
+        cur = dir.parent();
+    }
     None
+}
+
+fn resolve_wiiu_base_title_id(path: &Path) -> Option<String> {
+    resolve_wiiu_raw_title_id(path).and_then(|tid| wiiu_base_title_id(&tid))
+}
+
+fn resolve_wiiu_base_title_id_any(path: &Path) -> Option<String> {
+    if let Some(tid) = resolve_wiiu_base_title_id(path) {
+        return Some(tid);
+    }
+    extract_path_wiiu_title_id_hint(path).and_then(|tid| wiiu_base_title_id(&tid))
+}
+
+fn merge_loser_into_winner(winner: &mut GameEntry, loser: &GameEntry) {
+    winner.favorite |= loser.favorite;
+    winner.last_played_at = winner.last_played_at.max(loser.last_played_at);
+    let loser_custom = loser
+        .cover_path
+        .as_ref()
+        .is_some_and(|p| p.to_string_lossy().contains(".custom.") && p.exists());
+    let winner_custom = winner
+        .cover_path
+        .as_ref()
+        .is_some_and(|p| p.to_string_lossy().contains(".custom.") && p.exists());
+    let winner_has_cover = winner.cover_path.as_ref().is_some_and(|p| p.exists());
+    if (loser_custom && !winner_custom)
+        || (!winner_has_cover && loser.cover_path.as_ref().is_some_and(|p| p.exists()))
+    {
+        winner.cover_path = loser.cover_path.clone();
+    }
+    let loser_auto_title = wiiu_title(&loser.path).unwrap_or_else(|| default_title(&loser.path));
+    let winner_auto_title = wiiu_title(&winner.path).unwrap_or_else(|| default_title(&winner.path));
+    if loser.title != default_title(&loser.path)
+        && loser.title != loser_auto_title
+        && (winner.title == default_title(&winner.path) || winner.title == winner_auto_title)
+    {
+        winner.title = loser.title.clone();
+    }
 }
 
 /// 从 Sony `\0PSF` (`param.sfo`) 二进制解析游戏标题（优先 `TITLE`，其次 `STITLE`）。
@@ -1299,6 +2018,7 @@ mod tests {
         let mut lib = GameLibrary {
             index_path: PathBuf::from("/tmp/none"),
             entries: vec![],
+            wiiu_addons: vec![],
         };
         let mk = |t: &str| GameEntry {
             id: format!("id-{t}"), title: t.to_owned(), platform: "pce".into(),
@@ -1945,6 +2665,189 @@ mod tests {
         // Unmounted drive entry was safely preserved
         assert!(lib.entries().iter().any(|e| e.id == "nes-unmounted"));
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wiiu_scan_ignores_updates_dlc_deduplicates_base_and_indexes_addons() {
+        use std::io::Write;
+        let root = temp_dir();
+        let index = root.join("library.tsv");
+        let wiiu_dir = root.join("roms/wiiu");
+        let botw_wrap = wiiu_dir.join("塞尔达传说 荒野之息[v208][DLC]");
+
+        let mk_tmd = |tid: u64, ver: u16| -> Vec<u8> {
+            let mut tmd = vec![0u8; 0x200];
+            tmd[0..4].copy_from_slice(&0x0001_0004u32.to_be_bytes());
+            tmd[0x18C..0x194].copy_from_slice(&tid.to_be_bytes());
+            tmd[0x1DC..0x1DE].copy_from_slice(&ver.to_be_bytes());
+            tmd
+        };
+
+        // 1. BOTW wrapper containing Base (00050000), Update v208 (0005000E), DLC (0005000C)
+        let base_dir = botw_wrap.join("THE LEGEND OF ZELDA [00050000101C9300]");
+        let upd_dir = botw_wrap.join("THE LEGEND OF ZELDA 0005000E101C9300 Update v208");
+        let dlc_dir = botw_wrap.join("THE LEGEND OF ZELDA [0005000C101C9300]");
+        for d in [&base_dir, &upd_dir, &dlc_dir] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("title.tik"), [0u8; 0x240]).unwrap();
+            fs::write(d.join("00000000.app"), [0u8; 32]).unwrap();
+        }
+        fs::write(base_dir.join("title.tmd"), mk_tmd(0x0005_0000_101C_9300, 0)).unwrap();
+        fs::write(upd_dir.join("title.tmd"), mk_tmd(0x0005_000E_101C_9300, 208)).unwrap();
+        fs::write(dlc_dir.join("title.tmd"), mk_tmd(0x0005_000C_101C_9300, 80)).unwrap();
+
+        // 2. Duplicate BOTW copy in a .zip (with Update sorting alphabetically BEFORE Base!)
+        let botw_zip = wiiu_dir.join("BOTW_copy.zip");
+        {
+            let f = fs::File::create(&botw_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("000_Update/title.tmd", opts).unwrap();
+            z.write_all(&mk_tmd(0x0005_000E_101C_9300, 192)).unwrap();
+            z.start_file("000_Update/00000000.app", opts).unwrap();
+            z.write_all(&[0u8; 16]).unwrap();
+            z.start_file("ZZZ_Base/title.tmd", opts).unwrap();
+            z.write_all(&mk_tmd(0x0005_0000_101C_9300, 0)).unwrap();
+            z.start_file("ZZZ_Base/00000000.app", opts).unwrap();
+            z.write_all(&[0u8; 16]).unwrap();
+            z.finish().unwrap();
+        }
+
+        // 3. Standalone Update-only .zip (must NOT appear as arcade or wiiu game!)
+        let upd_only_zip = wiiu_dir.join("mk8_patch_only.zip");
+        {
+            let f = fs::File::create(&upd_only_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("Patch/title.tmd", opts).unwrap();
+            z.write_all(&mk_tmd(0x0005_000E_1010_EC00, 64)).unwrap();
+            z.start_file("Patch/00000000.app", opts).unwrap();
+            z.write_all(&[0u8; 16]).unwrap();
+            z.finish().unwrap();
+        }
+
+        // Seed legacy library with bogus Update & DLC entries from before the fix (one favorited!)
+        let mut lib = GameLibrary::open(&index).unwrap();
+        lib.upsert_entry(GameEntry {
+            id: "wiiu-legacy-upd".into(),
+            title: "BOTW Update v208".into(),
+            platform: "wiiu".into(),
+            path: upd_dir.join("title.tmd"),
+            sha256: "upd".into(),
+            size: 512,
+            modified_at: 1,
+            cover_path: None,
+            favorite: true,
+            last_played_at: 777,
+        });
+        lib.upsert_entry(GameEntry {
+            id: "wiiu-legacy-dlc".into(),
+            title: "BOTW DLC".into(),
+            platform: "wiiu".into(),
+            path: dlc_dir.join("title.tmd"),
+            sha256: "dlc".into(),
+            size: 512,
+            modified_at: 1,
+            cover_path: None,
+            favorite: false,
+            last_played_at: 0,
+        });
+
+        let _ = lib.scan_and_upsert(&wiiu_dir).unwrap();
+        // Exactly ONE game entry (unpacked NUS Base beat .zip duplicate; Update & DLC excluded; Update-only zip excluded)
+        assert_eq!(lib.entries().len(), 1, "entries: {:?}", lib.entries());
+        let winner = &lib.entries()[0];
+        assert_eq!(winner.platform, "wiiu");
+        assert_eq!(winner.path, base_dir.join("title.tmd"));
+        assert!(winner.favorite, "favorite transferred from removed legacy addon");
+        assert_eq!(winner.last_played_at, 777);
+
+        // Indexed addons persisted & reloaded cleanly
+        let addons = lib.wiiu_addons_for_game(&winner.path);
+        assert!(addons.contains(&upd_dir.join("title.tmd")));
+        assert!(addons.contains(&dlc_dir.join("title.tmd")));
+        let reloaded = GameLibrary::open(&index).unwrap();
+        assert_eq!(reloaded.entries().len(), 1);
+        assert!(reloaded
+            .wiiu_addons_for_game(&winner.path)
+            .contains(&upd_dir.join("title.tmd")));
+
+        // Verify multi-title zip title/title_id picks Base instead of alphabetically-first Update
+        assert_eq!(
+            wiiu_title(&botw_zip).as_deref(),
+            Some("ZZZ_Base")
+        );
+        assert_eq!(
+            extract_scoped_title_id(&botw_zip, "wiiu").as_deref(),
+            Some("00050000101c9300")
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn apply_backfilled_covers_updates_missing_only_and_preserves_custom() {
+        let root = std::env::temp_dir().join(format!(
+            "retrobox_cover_backfill_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let existing_cover = root.join("existing.custom.png");
+        fs::write(&existing_cover, b"\x89PNG\r\n\x1a\n").unwrap();
+        let extracted_cover = root.join("extracted.embedded.png");
+        fs::write(&extracted_cover, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let index = root.join("library.tsv");
+        let mut lib = GameLibrary::open(&index).unwrap();
+        lib.upsert_entry(GameEntry {
+            id: "psv-1".into(),
+            title: "Vita Missing".into(),
+            platform: "psv".into(),
+            path: root.join("a.vpk"),
+            sha256: "1111".into(),
+            size: 10,
+            modified_at: 1,
+            cover_path: None,
+            favorite: false,
+            last_played_at: 0,
+        });
+        lib.upsert_entry(GameEntry {
+            id: "wiiu-2".into(),
+            title: "WiiU Custom".into(),
+            platform: "wiiu".into(),
+            path: root.join("b.wua"),
+            sha256: "2222".into(),
+            size: 10,
+            modified_at: 1,
+            cover_path: Some(existing_cover.clone()),
+            favorite: false,
+            last_played_at: 0,
+        });
+        let existing_cached = lib
+            .entries()
+            .iter()
+            .find(|e| e.id == "wiiu-2")
+            .unwrap()
+            .cover_path
+            .clone()
+            .unwrap();
+        let changed = lib.apply_backfilled_covers(&[
+            ("psv-1".into(), extracted_cover.clone()),
+            ("wiiu-2".into(), extracted_cover.clone()),
+        ]);
+        assert_eq!(changed, 1);
+        assert_eq!(
+            lib.entries().iter().find(|e| e.id == "psv-1").unwrap().cover_path.as_ref(),
+            Some(&extracted_cover)
+        );
+        assert_eq!(
+            lib.entries().iter().find(|e| e.id == "wiiu-2").unwrap().cover_path.as_ref(),
+            Some(&existing_cached)
+        );
         let _ = fs::remove_dir_all(root);
     }
 }

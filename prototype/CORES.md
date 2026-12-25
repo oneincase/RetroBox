@@ -23,11 +23,7 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 
 ## 平台默认键位与画面预设（v0.5.60）
 
-- **按键**（`retrobox-emulator::keymap`）：通用基线 方向/WASD、J/Z=A、
-  K/X=B、U=X、I=Y、Q=L、E=R、回车=Start、退格=Select；PS 系/现代手柄平台
-  （ps1/ps2/psp/psv/3ds/wiiu/saturn/dreamcast/gc/pcfx/n64）追加 1=L2、2=R2、
-  3=L3、4=R3（N64：L2=Z 触发、R2=C 键模式）。J2ME 的数字 0–9/*/# 与
-  Flash 的字符键经 keyboard callback 派发。
+- **独立输入映射与特殊能力（`retrobox-emulator::keymap` / `runtime` / `libretro`）**：取消跨核心全局继承，改由 `"ui"`（前端界面导航与快捷键，支持键盘与手柄独立定制）与 28 个核心各自的独立 `CoreInputProfile` 组成（如 SNES/Wii U 采用任天堂菱形 A/B/X/Y、PlayStation 系列适配 ×/○/□/△ 且支持一键互换确认键、N64 自动映射 Z 与 C 键至右摇杆及独立键位、Arcade 适配 6 键街机+投币+机台服务键、J2ME 数字键与 Flash 全键盘经 keyboard callback 直通传输）。已打通 `ENV_SET_INPUT_DESCRIPTORS`、`ENV_SET_CONTROLLER_INFO` + `set_controller_port_device`（Wii U 端口 0 GamePad / Pro Controller / Wii Remote，端口 1..3 Pro 手柄，PS1 Analog/Digital）、P1–P4 独立强/弱震动、以及 `ENV_GET_SENSOR_INTERFACE`（支持鼠标 Alt/右键拖拽倾斜、右摇杆一键切换倾斜与 `Shake (F7)` 摇晃虚拟体感，及 `HardwareMotionSource` 扩展 trait）。支持 P1–P4 多手柄接入识别与端口互换。
 - **画质/着色器默认**（`retrobox-video::graphics::platform_default`）：
   掌机（gb/gba/wonderswan/ngp）= 最近邻 + 整数缩放 + LCD 网格；
   经典家用机/街机（nes/snes/megadrive/pce/sms/gg/segacd/32x/saturn/pcfx/
@@ -95,9 +91,8 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   Dreamcast 与 NDS、3DS 同走 `--retrobox-core-worker` 独立核心进程（一次装卡一个
   进程、退出直接 `_exit` 回收跳过 C++ `atexit` 析构；不驻留内存）。
 - **N64**：Mupen64Plus-Next，`.n64` / `.v64` / `.z64` / `.u1`。
-- **内部分辨率**：N64 用 `mupen64plus-43screensize`（1×–8×：320x240…2560x1920），
-  Dreamcast 用 `reicast_internal_resolution`（1x/2x/4x/8x）。其余新平台核心未提供内部倍率选项
-  （`internal_resolution_capability` 返回 None，界面显示「核心未提供」）。
+- **内部分辨率与各向异性过滤**：N64 用 `mupen64plus-43screensize`（1×–8×：320x240…2560x1920），
+  Dreamcast 用 `reicast_internal_resolution`（1x/2x/4x/8x），PS2 用 `pcsx2_upscale_multiplier`（`1x (Native)`/2x/4x/8x）与动态各向异性过滤 `pcsx2_anisotropic_filtering`，PS Vita 用动态各向异性过滤 `vita3k_anisotropic_filtering`。其余未接入内部倍率选项的核心 `internal_resolution_capability` 返回 None，界面显示「核心未提供」。
 
 ## v0.5.9 新增平台：GameCube（Dolphin libretro）
 
@@ -237,7 +232,7 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 ## v0.3 新增平台：PS Vita（Vita3K）与 Wii U（Cemu / Mac Metal）
 
 - **PS Vita（`psv` / `vita3k_libretro`，GPL-2.0+）**：支持 `.vpk`、`.pkg`、`.zip` 与 NoNpDrm 解包目录（读 `sce_sys/param.sfo` `\0PSF` 标题与内嵌 `sce_sys/icon0.png` 封面，独立过滤 `vita3k`/`ux0`/`uma0`/`gro0`/`grw0` 等虚存目录），通过 `REQ_PSV` 校验 `vita3k/firmware.pup` 与 `vita3k/preinst.pup`。macOS/Apple 端启用 Vulkan/MoltenVK（`Double Buffer` + 异步管线），Win/Linux 遵循 `Vulkan -> OpenGL 4.3+`；Linux 版以 Ubuntu 22.04（Clang 20 + LLD + `-Wl,-Bsymbolic` + `GLIBC <= 2.35`）编译。
-- **Wii U（`wiiu` / `cemu_libretro`，MPL-2.0）**：优先装载 `cemu_libretro` 并兼容回退 `parallel_gx2_libretro`；支持 `.wua`（ZArchive 页脚 `0x169F_52D6` + 内嵌 `meta/iconTex.{png,tga}` 封面提取）、`.wux`、`.wud`、`.iso`（按 `WUP-` 与 25 GB 盘片大小消歧）、`.rpx`、`.elf`（大端 PowerPC 消歧）、Loadiine/NUS 目录（`title.tmd` + `title.tik` + `*.app`，支持 `title.tmd` 明文头 Title ID 与 `meta/meta.xml` 解析）以及内含上述格式的 `.zip` / ZIP64 压缩包（中央目录精准识别避免误归街机，启动时在后台 worker 中流式解包至可复用缓存目录），核心存档按平台隔离于 `<root>/core-saves/wiiu/`。Windows / Linux 遵循 `Vulkan -> OpenGL 4.5 -> 4.1`；**macOS 15+ 应用 `cemu-libretro-{01-metal-headless,02-metal-backend}.patch`（含修复上游 `MetalRenderer` 构造函数 `m_uniformBufferOffsets` 越界覆写无头纹理指针导致启动 `SIGSEGV` 的补丁及 `CreatePresentationImage` 自动释放池守卫），默认走原生无头 Metal 渲染与 8 槽位 `'BGRA'` `IOSurface` 跨进程零拷贝管线（`SHM_SLOT_IOSURFACE_ID=0xFE` 直连 `apple_bridge.m` MetalFX/光流与 `CGLTexImageIOSurface2D`，支持 `RETROBOX_WIIU_BACKEND=vulkan` 回退至 MoltenVK）**。
+- **Wii U（`wiiu` / `cemu_libretro`，MPL-2.0）**：优先装载 `cemu_libretro` 并兼容回退 `parallel_gx2_libretro`；支持 `.wua`（ZArchive 页脚 `0x169F_52D6` + 内嵌 `meta/iconTex.{png,tga}` 封面提取）、`.wux`、`.wud`、`.iso`（按 `WUP-` 与 25 GB 盘片大小消歧）、`.rpx`、`.elf`（大端 PowerPC 消歧）、Loadiine/NUS 目录（`title.tmd` + `title.tik` + `*.app`，支持 `title.tmd` 二进制/明文 Title ID 与 `code/app.xml` / `meta/meta.xml` 解析）以及内含上述格式的 `.zip` / ZIP64 压缩包（中央目录精准识别避免误归街机，启动时在后台 worker 中流式解包至可复用缓存目录），核心存档按平台隔离于 `<root>/core-saves/wiiu/`。自动过滤 Wii U 更新档（`0005000E...`）、DLC（`0005000C...`）与系统标题不单独成卡，按 Base Title ID 对重复副本去重仅保留一条游戏记录，索引 `wiiu-addons.tsv` 并在启动前由 [`cemu-libretro-04-addon-titles.patch`](./scripts/cemu-libretro-04-addon-titles.patch) 通过 `RETROBOX_WIIU_ADDON_PATHS` + `CafeTitleList::WaitForScan()` 自动为同名 Base 注册并挂载最高版本完整更新档与 DLC。Windows / Linux 遵循 `Vulkan -> OpenGL 4.5 -> 4.1`；**macOS 15+ 应用 `cemu-libretro-{01-metal-headless,02-metal-backend,03-metal-fragcoord-and-respack,04-addon-titles}.patch`（含修复上游 `MetalRenderer` 构造函数 `m_uniformBufferOffsets` 越界、`loc_fragCoordScale` 只写 `float2` 防 `SupportBuffer` 覆写、非原生内部分辨率自动联动标题 `Graphics/Resolution` 包补丁，以及外部同包/跨目录更新档与 DLC 注入及 TitleList 扫描竞态修复），默认走原生无头 Metal 渲染与 8 槽位 `'BGRA'` `IOSurface` 跨进程零拷贝管线（`SHM_SLOT_IOSURFACE_ID=0xFE` 直连 `apple_bridge.m` MetalFX/光流与 `CGLTexImageIOSurface2D`，支持 `RETROBOX_WIIU_BACKEND=vulkan` 回退至 MoltenVK）**。
 
 ## 从源码构建核心
 
@@ -255,7 +250,7 @@ pwsh ./prototype/scripts/build-cores-windows.ps1 -FetchBuildbot -BuildVita3k -Bu
 FETCH_BUILDBOT=1 BUILD_VITA3K=1 BUILD_CEMU=1 ./prototype/scripts/build-cores-linux.sh
 ```
 
-脚本克隆上游仓库到仓库根目录 `cores-src/`（不入库），分别编译或从官方 buildbot 拉取 `platforms/macos/`（`.dylib`）、`platforms/windows/`（`.dll`）与 `platforms/linux/`（`.so`）核心，并在三端产出自包含核心包、全量 `licenses/` 归档与内置 `jlink` 精简 JRE（`jre/` + `freej2me-lr.jar`）及 `PPSSPP/assets`。fbneo 构建自动应用 [`fbneo-neomahjong-dip-offset.patch`](./scripts/fbneo-neomahjong-dip-offset.patch) 修复 NeoGeo 麻将 DIP 偏移并加固边界校验；Cemu macOS 构建自动应用 [`cemu-libretro-01-metal-headless.patch`](./scripts/cemu-libretro-01-metal-headless.patch) 与 [`cemu-libretro-02-metal-backend.patch`](./scripts/cemu-libretro-02-metal-backend.patch) 实现无头 Metal 与 `IOSurface` 零拷贝；FreeJ2ME 构建自动应用 [`freej2me-hide-dock.patch`](./scripts/freej2me-hide-dock.patch)（通过 `#ifdef __APPLE__` 保护避免 Windows `_WIN32` `params[2]` 参数错位）；Windows/Linux 编译态通过 `dumpbin` / `readelf` 审计消除隐式外部运行库缺失并强制 `MAX_GLIBC=2.35`。
+脚本克隆上游仓库到仓库根目录 `cores-src/`（不入库），分别编译或从官方 buildbot 拉取 `platforms/macos/`（`.dylib`）、`platforms/windows/`（`.dll`）与 `platforms/linux/`（`.so`）核心，并在三端产出自包含核心包、全量 `licenses/` 归档与内置 `jlink` 精简 JRE（`jre/` + `freej2me-lr.jar`）及 `PPSSPP/assets`。fbneo 构建自动应用 [`fbneo-neomahjong-dip-offset.patch`](./scripts/fbneo-neomahjong-dip-offset.patch) 修复 NeoGeo 麻将 DIP 偏移并加固边界校验；Cemu macOS 构建自动应用 [`cemu-libretro-01-metal-headless.patch`](./scripts/cemu-libretro-01-metal-headless.patch)、[`cemu-libretro-02-metal-backend.patch`](./scripts/cemu-libretro-02-metal-backend.patch) 与 [`cemu-libretro-03-metal-fragcoord-and-respack.patch`](./scripts/cemu-libretro-03-metal-fragcoord-and-respack.patch) 实现无头 Metal、`IOSurface` 零拷贝与高分辨率 Graphic Pack 联动，三端（macOS/Windows/Linux）构建均应用 [`cemu-libretro-04-addon-titles.patch`](./scripts/cemu-libretro-04-addon-titles.patch) 支持 `RETROBOX_WIIU_ADDON_PATHS` 与 `CafeTitleList::WaitForScan()`；FreeJ2ME 构建自动应用 [`freej2me-hide-dock.patch`](./scripts/freej2me-hide-dock.patch)（通过 `#ifdef __APPLE__` 保护避免 Windows `_WIN32` `params[2]` 参数错位）；Windows/Linux 编译态通过 `dumpbin` / `readelf` 审计消除隐式外部运行库缺失并强制 `MAX_GLIBC=2.35`。
 
 ## 启动真实核心
 

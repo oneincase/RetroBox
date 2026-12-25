@@ -8,7 +8,10 @@
 //! - frame pacing：按核心报告的 fps 用 sleep 对齐（音频样本随帧发出）
 //! - 输入通过 channel 送入（UI 线程不会被核心调用阻塞）
 
-use crate::libretro::{ControllerInput, LibretroCore, PointerInput, MAX_CONTROLLER_PORTS};
+use crate::libretro::{
+    ControllerInput, LibretroCore, PointerInput, SensorState, MAX_CONTROLLER_PORTS,
+    NEUTRAL_SENSOR_STATE,
+};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -20,6 +23,8 @@ use std::time::{Duration, Instant};
 pub enum SimCmd {
     /// 本帧的输入（全端口按键+双模拟摇杆、指针/触笔位置）。
     Inputs([ControllerInput; MAX_CONTROLLER_PORTS], Option<PointerInput>),
+    /// 全端口 6 轴体感数据（加速度计 + 陀螺仪）。
+    Sensors([SensorState; MAX_CONTROLLER_PORTS]),
     /// 调节快进倍速（1× / 2× / 4×）。
     SetSpeed(u32),
     /// 请求退出模拟线程。
@@ -131,6 +136,10 @@ impl SimThread {
         let _ = self.cmd_tx.send(SimCmd::Inputs(ports, point));
     }
 
+    pub fn send_sensors(&self, sensors: [SensorState; MAX_CONTROLLER_PORTS]) {
+        let _ = self.cmd_tx.send(SimCmd::Sensors(sensors));
+    }
+
     pub fn set_speed(&self, speed: u32) {
         let _ = self.cmd_tx.send(SimCmd::SetSpeed(speed.clamp(1, 4)));
     }
@@ -221,6 +230,7 @@ fn sim_loop(
     let mut ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
     let mut point: Option<PointerInput> = None;
     let mut latched_tap: Option<PointerInput> = None;
+    let mut sensors = [NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS];
     let mut speed: u32 = 1;
     let mut frame_seq: u64 = 0;
     let mut next_deadline = Instant::now();
@@ -237,6 +247,9 @@ fn sim_loop(
                         }
                     }
                     point = p;
+                }
+                Ok(SimCmd::Sensors(s_in)) => {
+                    sensors = s_in;
                 }
                 Ok(SimCmd::SetSpeed(s)) => {
                     speed = s.clamp(1, 4);
@@ -259,6 +272,7 @@ fn sim_loop(
         let (frame_opt, audio, live_aspect, live_rate, live_fps) = {
             let core = core.lock().unwrap();
             core.set_inputs(&ports);
+            core.set_sensors(&sensors);
             core.set_pointer(frame_point);
             let (vf, au) = unsafe { core.run_frame() };
             let av_now = core.av_info();

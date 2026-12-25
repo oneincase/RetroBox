@@ -4,7 +4,7 @@ import { PillButton } from "../components/pill_button.slint";
 import { SettingsCard } from "../components/settings_card.slint";
 import { SettingsRow } from "../components/settings_row.slint";
 import { ControllerMapper } from "../components/controller_mapper.slint";
-import { BiosFileInfo, CoreFileInfo, KeyBindingItem, RomFolderItem, SyncBackupItem } from "../models.slint";
+import { BiosFileInfo, ConnectedPadItem, CoreFileInfo, KeyBindingItem, PortDeviceOption, RomFolderItem, SyncBackupItem } from "../models.slint";
 import { UiText } from "../state/helpers.slint";
 
 export component SettingsPage inherits Rectangle {
@@ -85,11 +85,28 @@ export component SettingsPage inherits Rectangle {
     in property <bool> rumble-enabled: true;
     in property <bool> touch-controls: false;
     in property <int> touch-opacity: 75;
-    in property <string> input-platform: "all";
+    in property <string> input-platform: "ui";
     in property <string> input-platform-label: "";
     in property <bool> input-platform-customized: false;
     in property <[KeyBindingItem]> key-bindings: [];
     in property <[KeyBindingItem]> pad-bindings: [];
+    in property <string> core-input-summary: "";
+    in property <bool> scope-supports-motion: false;
+    in property <bool> scope-has-rumble: false;
+    in property <bool> scope-supports-kb-callback: false;
+    in property <bool> keyboard-passthrough: false;
+    in property <bool> scope-is-ps: false;
+    in property <string> motion-mode: "mouse";
+    in property <int> motion-sensitivity: 100;
+    in property <bool> right-stick-tilt-active: false;
+    in property <[ConnectedPadItem]> connected-pads: [];
+    in property <string> last-active-pad-name: "";
+    in property <int> keyboard-port: 0;
+    in property <string> ui-pad-scope: "any";
+    in property <[PortDeviceOption]> port0-device-options: [];
+    in property <string> port0-device-label: "";
+    in property <[PortDeviceOption]> port1-device-options: [];
+    in property <string> port1-device-label: "";
     in property <string> capturing-action: "";
     in-out property <string> capturing-target: "";
 
@@ -148,6 +165,19 @@ export component SettingsPage inherits Rectangle {
     callback capture-key(string);
     callback capture-pad-button(string);
     callback cancel-capture();
+    callback assign-pad-port(string, int);
+    callback swap-p1-p2();
+    callback test-rumble-port(int);
+    callback cycle-keyboard-port(int);
+    callback toggle-ui-pad-scope();
+    callback cycle-motion-mode(int);
+    callback step-motion-sensitivity(int);
+    callback toggle-right-stick-tilt();
+    callback trigger-motion-shake();
+    callback recenter-motion();
+    callback toggle-keyboard-passthrough();
+    callback cycle-port-device(int, int);
+    callback swap-ps-confirm();
     callback settings-activate(int);
     callback focus-home();
 
@@ -1068,6 +1098,23 @@ export component SettingsPage inherits Rectangle {
                     input-platform-customized: root.input-platform-customized;
                     key-bindings: root.key-bindings;
                     pad-bindings: root.pad-bindings;
+                    core-input-summary: root.core-input-summary;
+                    scope-supports-motion: root.scope-supports-motion;
+                    scope-has-rumble: root.scope-has-rumble;
+                    scope-supports-kb-callback: root.scope-supports-kb-callback;
+                    keyboard-passthrough: root.keyboard-passthrough;
+                    scope-is-ps: root.scope-is-ps;
+                    motion-mode: root.motion-mode;
+                    motion-sensitivity: root.motion-sensitivity;
+                    right-stick-tilt-active: root.right-stick-tilt-active;
+                    connected-pads: root.connected-pads;
+                    last-active-pad-name: root.last-active-pad-name;
+                    keyboard-port: root.keyboard-port;
+                    ui-pad-scope: root.ui-pad-scope;
+                    port0-device-options: root.port0-device-options;
+                    port0-device-label: root.port0-device-label;
+                    port1-device-options: root.port1-device-options;
+                    port1-device-label: root.port1-device-label;
                     capturing-action: root.capturing-action;
                     capturing-target <=> root.capturing-target;
                     mapper-view <=> root.controller-mapper-view;
@@ -1087,6 +1134,19 @@ export component SettingsPage inherits Rectangle {
                     capture-key(k) => { root.capture-key(k); }
                     capture-pad-button(b) => { root.capture-pad-button(b); }
                     cancel-capture => { root.cancel-capture(); }
+                    assign-pad-port(u, p) => { root.assign-pad-port(u, p); }
+                    swap-p1-p2 => { root.swap-p1-p2(); }
+                    test-rumble-port(p) => { root.test-rumble-port(p); }
+                    cycle-keyboard-port(d) => { root.cycle-keyboard-port(d); }
+                    toggle-ui-pad-scope => { root.toggle-ui-pad-scope(); }
+                    cycle-motion-mode(d) => { root.cycle-motion-mode(d); }
+                    step-motion-sensitivity(d) => { root.step-motion-sensitivity(d); }
+                    toggle-right-stick-tilt => { root.toggle-right-stick-tilt(); }
+                    trigger-motion-shake => { root.trigger-motion-shake(); }
+                    recenter-motion => { root.recenter-motion(); }
+                    toggle-keyboard-passthrough => { root.toggle-keyboard-passthrough(); }
+                    cycle-port-device(p, d) => { root.cycle-port-device(p, d); }
+                    swap-ps-confirm => { root.swap-ps-confirm(); }
                     focus-item(idx) => { root.ui-zone = 2; root.ui-index = idx; }
                 }
             }

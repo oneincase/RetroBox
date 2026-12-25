@@ -1,7 +1,7 @@
 import { Theme } from "../theme.slint";
 import { Icon } from "icon.slint";
 import { PillButton } from "pill_button.slint";
-import { KeyBindingItem } from "../models.slint";
+import { ConnectedPadItem, KeyBindingItem, PortDeviceOption } from "../models.slint";
 import { UiText } from "../state/helpers.slint";
 
 /// 手柄图上可点击的交互按钮节点（圆键 / 胶囊键 / 肩键 / 十字方向臂）
@@ -13,25 +13,29 @@ component PadHotspot inherits Rectangle {
     in property <bool> capturing: false;
     in property <bool> circular: true;
     in property <bool> compact: false;
+    in property <bool> active-action: true;
     in property <length> font-face: 12px;
     in property <length> font-key: 10px;
     callback clicked();
 
+    opacity: root.active-action ? 1.0 : 0.28;
     border-radius: circular ? self.width / 2 : 8px;
-    background: capturing ? #FF455E44
+    background: !root.active-action ? #0C1322
+        : capturing ? #FF455E44
         : ta.pressed ? #FFFFFF30
         : ta.has-hover ? #253654
         : #142035;
     border-width: capturing || focused ? 2px : 1.2px;
-    border-color: capturing ? Theme.accent
+    border-color: !root.active-action ? #FFFFFF14
+        : capturing ? Theme.accent
         : focused ? Theme.focus-ring
         : ta.has-hover ? accent
         : #FFFFFF30;
-    drop-shadow-blur: capturing ? 16px : ta.has-hover ? 10px : 0px;
+    drop-shadow-blur: capturing ? 16px : (root.active-action && ta.has-hover) ? 10px : 0px;
     drop-shadow-color: capturing ? #FF455E88 : ta.has-hover ? accent : transparent;
-    animate background, border-color { duration: Theme.anim-fast; }
+    animate background, border-color, opacity { duration: Theme.anim-fast; }
 
-    property <bool> show-sub: capturing || (root.key-cap != "" && root.key-cap != root.face-label);
+    property <bool> show-sub: capturing || (root.active-action && root.key-cap != "" && root.key-cap != root.face-label);
 
     if !compact : VerticalLayout {
         alignment: center;
@@ -72,7 +76,8 @@ component PadHotspot inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.active-action;
+        mouse-cursor: root.active-action ? MouseCursor.pointer : MouseCursor.default;
         clicked => { root.clicked(); }
     }
 }
@@ -161,7 +166,7 @@ export component ControllerMapper inherits Rectangle {
     in property <bool> rumble-enabled: true;
     in property <bool> touch-controls: false;
     in property <int> touch-opacity: 75;
-    in property <string> input-platform: "all";
+    in property <string> input-platform: "ui";
     in property <string> input-platform-label: "";
     in property <bool> input-platform-customized: false;
     in property <[KeyBindingItem]> key-bindings: [];
@@ -170,6 +175,24 @@ export component ControllerMapper inherits Rectangle {
     in-out property <string> capturing-target: "";
     in property <int> ui-zone;
     in property <int> ui-index;
+    in property <bool> scope-locked: false;
+    in property <string> core-input-summary: "";
+    in property <bool> scope-supports-motion: false;
+    in property <bool> scope-has-rumble: false;
+    in property <bool> scope-supports-kb-callback: false;
+    in property <bool> keyboard-passthrough: false;
+    in property <bool> scope-is-ps: false;
+    in property <string> motion-mode: "mouse";
+    in property <int> motion-sensitivity: 100;
+    in property <bool> right-stick-tilt-active: false;
+    in property <[ConnectedPadItem]> connected-pads: [];
+    in property <string> last-active-pad-name: "";
+    in property <int> keyboard-port: 0;
+    in property <string> ui-pad-scope: "any";
+    in property <[PortDeviceOption]> port0-device-options: [];
+    in property <string> port0-device-label: "";
+    in property <[PortDeviceOption]> port1-device-options: [];
+    in property <string> port1-device-label: "";
 
     in-out property <int> mapper-view: 0; // 0: 手柄视图, 1: 键盘视图
     in-out property <length> scroll-y: 0px;
@@ -188,8 +211,44 @@ export component ControllerMapper inherits Rectangle {
     callback capture-pad-button(string);
     callback cancel-capture();
     callback focus-item(int);
+    callback assign-pad-port(string, int);
+    callback swap-p1-p2();
+    callback test-rumble-port(int);
+    callback cycle-keyboard-port(int);
+    callback toggle-ui-pad-scope();
+    callback cycle-motion-mode(int);
+    callback step-motion-sensitivity(int);
+    callback toggle-right-stick-tilt();
+    callback trigger-motion-shake();
+    callback recenter-motion();
+    callback toggle-keyboard-passthrough();
+    callback cycle-port-device(int, int);
+    callback swap-ps-confirm();
+
+    pure function lookup-binding-index(list: [KeyBindingItem], a: string) -> int {
+        return list.length > 0 && list[0].action == a ? 0
+            : list.length > 1 && list[1].action == a ? 1
+            : list.length > 2 && list[2].action == a ? 2
+            : list.length > 3 && list[3].action == a ? 3
+            : list.length > 4 && list[4].action == a ? 4
+            : list.length > 5 && list[5].action == a ? 5
+            : list.length > 6 && list[6].action == a ? 6
+            : list.length > 7 && list[7].action == a ? 7
+            : list.length > 8 && list[8].action == a ? 8
+            : list.length > 9 && list[9].action == a ? 9
+            : list.length > 10 && list[10].action == a ? 10
+            : list.length > 11 && list[11].action == a ? 11
+            : list.length > 12 && list[12].action == a ? 12
+            : list.length > 13 && list[13].action == a ? 13
+            : list.length > 14 && list[14].action == a ? 14
+            : list.length > 15 && list[15].action == a ? 15
+            : -1;
+    }
 
     pure function action-index(a: string) -> int {
+        if key-bindings.length > 0 {
+            return lookup-binding-index(key-bindings, a);
+        }
         return a == "up" ? 0
             : a == "down" ? 1
             : a == "left" ? 2
@@ -207,6 +266,10 @@ export component ControllerMapper inherits Rectangle {
             : a == "l3" ? 14
             : a == "r3" ? 15
             : -1;
+    }
+
+    pure function has-action(a: string) -> bool {
+        return key-bindings.length == 0 || lookup-binding-index(key-bindings, a) >= 0;
     }
 
     pure function default-key-for(a: string) -> string {
@@ -230,8 +293,11 @@ export component ControllerMapper inherits Rectangle {
     }
 
     pure function raw-key-for(a: string) -> string {
-        let idx = action-index(a);
-        return idx >= 0 && idx < key-bindings.length ? key-bindings[idx].key-name : default-key-for(a);
+        if key-bindings.length == 0 {
+            return default-key-for(a);
+        }
+        let idx = lookup-binding-index(key-bindings, a);
+        return idx >= 0 ? key-bindings[idx].key-name : "";
     }
 
     pure function short-cap(k: string) -> string {
@@ -271,8 +337,11 @@ export component ControllerMapper inherits Rectangle {
     }
 
     pure function raw-pad-for(a: string) -> string {
-        let idx = action-index(a);
-        return idx >= 0 && idx < pad-bindings.length ? pad-bindings[idx].key-name : default-pad-code(a);
+        if pad-bindings.length == 0 {
+            return default-pad-code(a);
+        }
+        let idx = lookup-binding-index(pad-bindings, a);
+        return idx >= 0 ? pad-bindings[idx].key-name : "";
     }
 
     pure function format-pad-code(code: string) -> string {
@@ -339,6 +408,10 @@ export component ControllerMapper inherits Rectangle {
     }
 
     pure function action-name-display(a: string) -> string {
+        let idx = key-bindings.length > 0 ? lookup-binding-index(key-bindings, a) : -1;
+        if idx >= 0 && key-bindings[idx].label != "" {
+            return key-bindings[idx].label;
+        }
         return a == "up" ? UiText.tx(is-english, "D-Pad Up", "方向键 上")
             : a == "down" ? UiText.tx(is-english, "D-Pad Down", "方向键 下")
             : a == "left" ? UiText.tx(is-english, "D-Pad Left", "方向键 左")
@@ -380,6 +453,7 @@ export component ControllerMapper inherits Rectangle {
     }
 
     function trigger-action(a: string) {
+        if !has-action(a) { return; }
         let idx = action-index(a);
         if idx >= 0 {
             root.focus-item(3 + idx);
@@ -523,15 +597,13 @@ export component ControllerMapper inherits Rectangle {
                     width: stage-w < 540px ? 78px : 86px;
                     height: 30px;
                     border-radius: 15px;
-                    label: root.input-platform == "all"
-                        ? UiText.tx(is-english, "Reset", "恢复默认")
-                        : UiText.tx(is-english, "Clear", "重置平台");
+                    label: UiText.tx(is-english, "Reset", "恢复默认");
                     focused: ui-zone == 2 && ui-index == 1;
                     clicked => { root.focus-item(1); root.reset-key-bindings(); }
                 }
             }
 
-            // ── 1b. 全局 / 单独平台自定义作用域切换 (ui-index == 2) ──
+            // ── 1b. UI 界面与各核心全独立作用域切换 (ui-index == 2) ──
             Rectangle {
                 height: 36px;
                 border-radius: 10px;
@@ -539,7 +611,7 @@ export component ControllerMapper inherits Rectangle {
                 border-width: ui-zone == 2 && ui-index == 2 ? 2px : 1px;
                 border-color: ui-zone == 2 && ui-index == 2
                     ? Theme.focus-ring
-                    : (root.input-platform != "all" && root.input-platform-customized ? Theme.status-ok : Theme.border-subtle);
+                    : (root.input-platform-customized ? Theme.status-ok : Theme.border-subtle);
                 HorizontalLayout {
                     x: 0px;
                     y: (parent.height - 24px) / 2;
@@ -548,16 +620,16 @@ export component ControllerMapper inherits Rectangle {
                     padding-left: 12px; padding-right: 10px; spacing: 8px;
                     Text {
                         height: 24px;
-                        text: UiText.tx(is-english, "Scope:", "自定义作用域:");
+                        text: UiText.tx(is-english, "Scope:", "独立作用域:");
                         color: Theme.text-secondary; font-size: 12px; font-weight: 700; vertical-alignment: center;
                     }
-                    PillButton {
-                        width: 68px; height: 24px; font-size: 11px;
-                        selected: root.input-platform == "all";
-                        label: UiText.tx(is-english, "Global", "全局");
-                        clicked => { root.select-input-platform("all"); }
+                    if !root.scope-locked : PillButton {
+                        width: 78px; height: 24px; font-size: 11px;
+                        selected: root.input-platform == "ui" || root.input-platform == "all" || root.input-platform == "";
+                        label: UiText.tx(is-english, "UI Nav", "前端界面");
+                        clicked => { root.select-input-platform("ui"); }
                     }
-                    PillButton {
+                    if !root.scope-locked : PillButton {
                         width: 28px; height: 24px; font-size: 12px;
                         label: "‹";
                         clicked => { root.cycle-input-platform(-1); }
@@ -567,17 +639,17 @@ export component ControllerMapper inherits Rectangle {
                         background: #070C17; border-width: 1px; border-color: Theme.border-subtle;
                         Text {
                             x: 8px; width: parent.width - 16px; height: parent.height;
-                            text: root.input-platform == "all"
-                                ? UiText.tx(is-english, "Global Default (All Platforms · Use ‹ › to pick a platform)", "全局默认（所有平台 · 点击 ‹ › 选择单独平台自定义）")
+                            text: (root.input-platform == "ui" || root.input-platform == "all" || root.input-platform == "")
+                                ? UiText.tx(is-english, "UI Shortcuts & Menu (Independent · Use ‹ › to pick any Core)", "前端界面快捷键（独立不串扰 · 点击 ‹ › 切换各核心专属映射）")
                                 : (root.input-platform-label + " · " + (root.input-platform-customized
-                                    ? UiText.tx(is-english, "Customized for this platform", "已启用该平台独立映射")
-                                    : UiText.tx(is-english, "Inherits Global · Click button to override", "继承全局 · 点下方按键即可单独设置")));
+                                    ? UiText.tx(is-english, "Custom Core Profile", "已定制本核心专属映射")
+                                    : UiText.tx(is-english, "Core Bespoke Default (Independent)", "本核心专属默认（各核心独立不继承）")));
                             color: root.input-platform-customized ? Theme.status-ok : Theme.text-primary;
                             font-size: 11.5px; font-weight: 700;
                             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
                         }
                     }
-                    PillButton {
+                    if !root.scope-locked : PillButton {
                         width: 28px; height: 24px; font-size: 12px;
                         label: "›";
                         clicked => { root.cycle-input-platform(1); }
@@ -652,10 +724,11 @@ export component ControllerMapper inherits Rectangle {
                         x: 82px * pad-scale; y: 2px * pad-scale;
                         width: 68px * pad-scale; height: 22px * pad-scale;
                         circular: false; compact: true;
+                        active-action: has-action("l2");
                         face-label: "L2"; key-cap: pad-for("l2");
                         accent: #A78BFA;
                         font-face: 11px * pad-scale; font-key: 10px * pad-scale;
-                        focused: ui-zone == 2 && ui-index == 15;
+                        focused: ui-zone == 2 && action-index("l2") >= 0 && ui-index == 3 + action-index("l2");
                         capturing: capturing-action == "l2";
                         clicked => { trigger-action("l2"); }
                     }
@@ -663,10 +736,11 @@ export component ControllerMapper inherits Rectangle {
                         x: 76px * pad-scale; y: 27px * pad-scale;
                         width: 96px * pad-scale; height: 24px * pad-scale;
                         circular: false; compact: true;
+                        active-action: has-action("l");
                         face-label: "L1"; key-cap: pad-for("l");
                         accent: #A78BFA;
                         font-face: 11px * pad-scale; font-key: 10px * pad-scale;
-                        focused: ui-zone == 2 && ui-index == 11;
+                        focused: ui-zone == 2 && action-index("l") >= 0 && ui-index == 3 + action-index("l");
                         capturing: capturing-action == "l";
                         clicked => { trigger-action("l"); }
                     }
@@ -674,10 +748,11 @@ export component ControllerMapper inherits Rectangle {
                         x: 430px * pad-scale; y: 2px * pad-scale;
                         width: 68px * pad-scale; height: 22px * pad-scale;
                         circular: false; compact: true;
+                        active-action: has-action("r2");
                         face-label: "R2"; key-cap: pad-for("r2");
                         accent: #A78BFA;
                         font-face: 11px * pad-scale; font-key: 10px * pad-scale;
-                        focused: ui-zone == 2 && ui-index == 16;
+                        focused: ui-zone == 2 && action-index("r2") >= 0 && ui-index == 3 + action-index("r2");
                         capturing: capturing-action == "r2";
                         clicked => { trigger-action("r2"); }
                     }
@@ -685,10 +760,11 @@ export component ControllerMapper inherits Rectangle {
                         x: 408px * pad-scale; y: 27px * pad-scale;
                         width: 96px * pad-scale; height: 24px * pad-scale;
                         circular: false; compact: true;
+                        active-action: has-action("r");
                         face-label: "R1"; key-cap: pad-for("r");
                         accent: #A78BFA;
                         font-face: 11px * pad-scale; font-key: 10px * pad-scale;
-                        focused: ui-zone == 2 && ui-index == 12;
+                        focused: ui-zone == 2 && action-index("r") >= 0 && ui-index == 3 + action-index("r");
                         capturing: capturing-action == "r";
                         clicked => { trigger-action("r"); }
                     }
@@ -735,10 +811,11 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 14px * pad-scale; y: 14px * pad-scale;
                             width: 36px * pad-scale; height: 36px * pad-scale;
+                            active-action: has-action("l3");
                             face-label: "L3"; key-cap: pad-for("l3");
                             accent: #2DD4BF;
                             font-face: 10px * pad-scale; font-key: 9.5px * pad-scale;
-                            focused: ui-zone == 2 && ui-index == 17;
+                            focused: ui-zone == 2 && action-index("l3") >= 0 && ui-index == 3 + action-index("l3");
                             capturing: capturing-action == "l3";
                             clicked => { trigger-action("l3"); }
                         }
@@ -755,40 +832,44 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 27px * pad-scale; y: 4px * pad-scale;
                             width: 28px * pad-scale; height: 26px * pad-scale;
-                            circular: false; face-label: "▲"; key-cap: pad-for("up");
+                            circular: false; active-action: has-action("up");
+                            face-label: "▲"; key-cap: pad-for("up");
                             accent: #38BDF8;
                             font-face: 9px * pad-scale; font-key: 9px * pad-scale;
-                            focused: ui-zone == 2 && ui-index == 3;
+                            focused: ui-zone == 2 && action-index("up") >= 0 && ui-index == 3 + action-index("up");
                             capturing: capturing-action == "up";
                             clicked => { trigger-action("up"); }
                         }
                         PadHotspot {
                             x: 27px * pad-scale; y: 52px * pad-scale;
                             width: 28px * pad-scale; height: 26px * pad-scale;
-                            circular: false; face-label: "▼"; key-cap: pad-for("down");
+                            circular: false; active-action: has-action("down");
+                            face-label: "▼"; key-cap: pad-for("down");
                             accent: #38BDF8;
                             font-face: 9px * pad-scale; font-key: 9px * pad-scale;
-                            focused: ui-zone == 2 && ui-index == 4;
+                            focused: ui-zone == 2 && action-index("down") >= 0 && ui-index == 3 + action-index("down");
                             capturing: capturing-action == "down";
                             clicked => { trigger-action("down"); }
                         }
                         PadHotspot {
                             x: 4px * pad-scale; y: 27px * pad-scale;
                             width: 26px * pad-scale; height: 28px * pad-scale;
-                            circular: false; face-label: "◀"; key-cap: pad-for("left");
+                            circular: false; active-action: has-action("left");
+                            face-label: "◀"; key-cap: pad-for("left");
                             accent: #38BDF8;
                             font-face: 9px * pad-scale; font-key: 9px * pad-scale;
-                            focused: ui-zone == 2 && ui-index == 5;
+                            focused: ui-zone == 2 && action-index("left") >= 0 && ui-index == 3 + action-index("left");
                             capturing: capturing-action == "left";
                             clicked => { trigger-action("left"); }
                         }
                         PadHotspot {
                             x: 52px * pad-scale; y: 27px * pad-scale;
                             width: 26px * pad-scale; height: 28px * pad-scale;
-                            circular: false; face-label: "▶"; key-cap: pad-for("right");
+                            circular: false; active-action: has-action("right");
+                            face-label: "▶"; key-cap: pad-for("right");
                             accent: #38BDF8;
                             font-face: 9px * pad-scale; font-key: 9px * pad-scale;
-                            focused: ui-zone == 2 && ui-index == 6;
+                            focused: ui-zone == 2 && action-index("right") >= 0 && ui-index == 3 + action-index("right");
                             capturing: capturing-action == "right";
                             clicked => { trigger-action("right"); }
                         }
@@ -799,10 +880,11 @@ export component ControllerMapper inherits Rectangle {
                         x: 220px * pad-scale; y: 78px * pad-scale;
                         width: 62px * pad-scale; height: 24px * pad-scale;
                         circular: false; compact: true;
+                        active-action: has-action("select");
                         face-label: "SEL"; key-cap: pad-for("select");
                         accent: #60A5FA;
                         font-face: 9.5px * pad-scale; font-key: 9.5px * pad-scale;
-                        focused: ui-zone == 2 && ui-index == 14;
+                        focused: ui-zone == 2 && action-index("select") >= 0 && ui-index == 3 + action-index("select");
                         capturing: capturing-action == "select";
                         clicked => { trigger-action("select"); }
                     }
@@ -810,10 +892,11 @@ export component ControllerMapper inherits Rectangle {
                         x: 298px * pad-scale; y: 78px * pad-scale;
                         width: 62px * pad-scale; height: 24px * pad-scale;
                         circular: false; compact: true;
+                        active-action: has-action("start");
                         face-label: "STA"; key-cap: pad-for("start");
                         accent: #34D399;
                         font-face: 9.5px * pad-scale; font-key: 9.5px * pad-scale;
-                        focused: ui-zone == 2 && ui-index == 13;
+                        focused: ui-zone == 2 && action-index("start") >= 0 && ui-index == 3 + action-index("start");
                         capturing: capturing-action == "start";
                         clicked => { trigger-action("start"); }
                     }
@@ -845,10 +928,11 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 13px * pad-scale; y: 13px * pad-scale;
                             width: 36px * pad-scale; height: 36px * pad-scale;
+                            active-action: has-action("r3");
                             face-label: "R3"; key-cap: pad-for("r3");
                             accent: #2DD4BF;
                             font-face: 10px * pad-scale; font-key: 9.5px * pad-scale;
-                            focused: ui-zone == 2 && ui-index == 18;
+                            focused: ui-zone == 2 && action-index("r3") >= 0 && ui-index == 3 + action-index("r3");
                             capturing: capturing-action == "r3";
                             clicked => { trigger-action("r3"); }
                         }
@@ -866,10 +950,11 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 32px * pad-scale; y: 3px * pad-scale;
                             width: 32px * pad-scale; height: 32px * pad-scale;
+                            active-action: has-action("y");
                             face-label: face-glyph("y"); key-cap: pad-for("y");
                             accent: #FBBF24;
                             font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
-                            focused: ui-zone == 2 && ui-index == 10;
+                            focused: ui-zone == 2 && action-index("y") >= 0 && ui-index == 3 + action-index("y");
                             capturing: capturing-action == "y";
                             clicked => { trigger-action("y"); }
                         }
@@ -877,10 +962,11 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 3px * pad-scale; y: 32px * pad-scale;
                             width: 32px * pad-scale; height: 32px * pad-scale;
+                            active-action: has-action("x");
                             face-label: face-glyph("x"); key-cap: pad-for("x");
                             accent: #38BDF8;
                             font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
-                            focused: ui-zone == 2 && ui-index == 9;
+                            focused: ui-zone == 2 && action-index("x") >= 0 && ui-index == 3 + action-index("x");
                             capturing: capturing-action == "x";
                             clicked => { trigger-action("x"); }
                         }
@@ -888,10 +974,11 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 61px * pad-scale; y: 32px * pad-scale;
                             width: 32px * pad-scale; height: 32px * pad-scale;
+                            active-action: has-action("b");
                             face-label: face-glyph("b"); key-cap: pad-for("b");
                             accent: #FF455E;
                             font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
-                            focused: ui-zone == 2 && ui-index == 8;
+                            focused: ui-zone == 2 && action-index("b") >= 0 && ui-index == 3 + action-index("b");
                             capturing: capturing-action == "b";
                             clicked => { trigger-action("b"); }
                         }
@@ -899,10 +986,11 @@ export component ControllerMapper inherits Rectangle {
                         PadHotspot {
                             x: 32px * pad-scale; y: 61px * pad-scale;
                             width: 32px * pad-scale; height: 32px * pad-scale;
+                            active-action: has-action("a");
                             face-label: face-glyph("a"); key-cap: pad-for("a");
                             accent: #34D399;
                             font-face: 11.5px * pad-scale; font-key: 9px * pad-scale;
-                            focused: ui-zone == 2 && ui-index == 7;
+                            focused: ui-zone == 2 && action-index("a") >= 0 && ui-index == 3 + action-index("a");
                             capturing: capturing-action == "a";
                             clicked => { trigger-action("a"); }
                         }
@@ -969,22 +1057,28 @@ export component ControllerMapper inherits Rectangle {
                         spacing: self.tight-bar ? 2px : 4px;
                         alignment: center;
                         for act in ["up", "down", "left", "right", "a", "b", "x", "y", "l", "r", "l2", "r2", "l3", "r3", "select", "start"] : Rectangle {
+                            property <bool> is-used: has-action(act);
+                            opacity: self.is-used ? 1.0 : 0.25;
                             width: Math.max(18px, Math.min(40px, (parent.width - (parent.tight-bar ? 32px : 62px)) / 16));
                             height: 26px;
                             border-radius: 6px;
-                            background: capturing-action == act ? #FF455E44 : (ui-zone == 2 && ui-index == 3 + action-index(act) ? #FFFFFF22 : #121E33);
-                            border-width: capturing-action == act || (ui-zone == 2 && ui-index == 3 + action-index(act)) ? 1.5px : 1px;
-                            border-color: capturing-action == act ? Theme.accent
-                                : (ui-zone == 2 && ui-index == 3 + action-index(act)) ? Theme.focus-ring
+                            background: !self.is-used ? #0B1220
+                                : capturing-action == act ? #FF455E44
+                                : (ui-zone == 2 && action-index(act) >= 0 && ui-index == 3 + action-index(act)) ? #FFFFFF22 : #121E33;
+                            border-width: (self.is-used && (capturing-action == act || (ui-zone == 2 && action-index(act) >= 0 && ui-index == 3 + action-index(act)))) ? 1.5px : 1px;
+                            border-color: !self.is-used ? #FFFFFF10
+                                : capturing-action == act ? Theme.accent
+                                : (ui-zone == 2 && action-index(act) >= 0 && ui-index == 3 + action-index(act)) ? Theme.focus-ring
                                 : action-color(act);
                             Text {
                                 text: action-badge(act);
-                                color: capturing-action == act ? white : action-color(act);
+                                color: !parent.is-used ? Theme.text-tertiary : capturing-action == act ? white : action-color(act);
                                 font-size: parent.width < 24px ? 8.5px : 10px; font-weight: 800;
                                 horizontal-alignment: center; vertical-alignment: center;
                             }
                             TouchArea {
-                                mouse-cursor: pointer;
+                                enabled: parent.is-used;
+                                mouse-cursor: parent.is-used ? MouseCursor.pointer : MouseCursor.default;
                                 clicked => { trigger-action(act); }
                             }
                         }
@@ -1312,6 +1406,210 @@ export component ControllerMapper inherits Rectangle {
                         label: "+";
                         focused: ui-zone == 2 && ui-index == root.bottom-base + 4;
                         clicked => { root.focus-item(root.bottom-base + 4); root.step-touch-opacity(10); }
+                    }
+                }
+            }
+
+            // ── 4. 核心专属语义与体感/外设/PlayStation ○↔× 特性卡 ──
+            if root.core-input-summary != "" || root.scope-supports-motion || root.scope-supports-kb-callback || root.scope-is-ps || root.port0-device-options.length > 1 || root.port1-device-options.length > 1 : Rectangle {
+                border-radius: 13px;
+                background: #101C2E88;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                height: core-feat-col.preferred-height + 20px;
+                core-feat-col := VerticalLayout {
+                    x: 14px; y: 10px; width: parent.width - 28px; spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px; alignment: space-between;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.core-input-summary != ""
+                                ? root.core-input-summary
+                                : UiText.tx(is-english, "Tailored layout & core hardware features", "当前作用域专属按键语义与外设能力");
+                            color: Theme.text-primary; font-size: 12.5px; font-weight: 700; overflow: elide; vertical-alignment: center;
+                        }
+                        if root.scope-is-ps : PillButton {
+                            height: 26px; font-size: 11px;
+                            label: UiText.tx(is-english, "Swap ○ / ×", "互换 ○ / × 确认键");
+                            clicked => { root.swap-ps-confirm(); }
+                        }
+                        if root.scope-supports-kb-callback : PillButton {
+                            height: 26px; font-size: 11px;
+                            accent: root.keyboard-passthrough;
+                            label: root.keyboard-passthrough
+                                ? UiText.tx(is-english, "Key Lock: ON", "键盘直通：已开")
+                                : UiText.tx(is-english, "Key Lock: OFF", "键盘直通：关闭");
+                            clicked => { root.toggle-keyboard-passthrough(); }
+                        }
+                    }
+
+                    if root.scope-supports-motion : HorizontalLayout {
+                        spacing: 8px; height: 28px;
+                        Text {
+                            text: UiText.tx(is-english, "Motion / Gyro:", "体感传感器:");
+                            color: Theme.text-secondary; font-size: 11.5px; font-weight: 700; vertical-alignment: center;
+                        }
+                        PillButton {
+                            height: 26px; font-size: 11px;
+                            label: root.motion-mode == "right_stick"
+                                ? UiText.tx(is-english, "Right Stick Tilt", "右摇杆倾斜模拟")
+                                : root.motion-mode == "combined"
+                                    ? UiText.tx(is-english, "Mouse + R-Stick", "鼠标+右摇杆双模")
+                                    : UiText.tx(is-english, "Alt/Right-Drag Mouse", "Alt/右键拖拽体感");
+                            clicked => { root.cycle-motion-mode(1); }
+                        }
+                        PillButton {
+                            width: 28px; height: 26px; font-size: 11px; label: "−";
+                            clicked => { root.step-motion-sensitivity(-15); }
+                        }
+                        Text {
+                            text: UiText.tx(is-english, "Sens ", "灵敏度 ") + root.motion-sensitivity + "%";
+                            color: Theme.status-info; font-size: 11.5px; font-weight: 700; vertical-alignment: center;
+                        }
+                        PillButton {
+                            width: 28px; height: 26px; font-size: 11px; label: "+";
+                            clicked => { root.step-motion-sensitivity(15); }
+                        }
+                        PillButton {
+                            height: 26px; font-size: 11px;
+                            accent: root.right-stick-tilt-active;
+                            label: root.right-stick-tilt-active
+                                ? UiText.tx(is-english, "R-Tilt ON", "右摇杆体感:开")
+                                : UiText.tx(is-english, "R-Tilt OFF", "右摇杆体感:关");
+                            clicked => { root.toggle-right-stick-tilt(); }
+                        }
+                        PillButton {
+                            height: 26px; font-size: 11px;
+                            label: UiText.tx(is-english, "Shake (F7)", "摇一摇测试");
+                            clicked => { root.trigger-motion-shake(); }
+                        }
+                    }
+
+                    if root.port0-device-options.length > 1 || root.port1-device-options.length > 1 : HorizontalLayout {
+                        spacing: 8px; height: 26px;
+                        if root.port0-device-options.length > 1 : HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "P1 " + UiText.tx(is-english, "Device:", "控制器:");
+                                color: Theme.text-secondary; font-size: 11.5px; vertical-alignment: center;
+                            }
+                            PillButton {
+                                height: 26px; font-size: 11px;
+                                label: root.port0-device-label != "" ? root.port0-device-label : "Default";
+                                clicked => { root.cycle-port-device(0, 1); }
+                            }
+                        }
+                        if root.port1-device-options.length > 1 : HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "P2 " + UiText.tx(is-english, "Device:", "控制器:");
+                                color: Theme.text-secondary; font-size: 11.5px; vertical-alignment: center;
+                            }
+                            PillButton {
+                                height: 26px; font-size: 11px;
+                                label: root.port1-device-label != "" ? root.port1-device-label : "Default";
+                                clicked => { root.cycle-port-device(1, 1); }
+                            }
+                        }
+                    }
+
+                    // 本核心每个逻辑键位的语义说明与当前映射预览
+                    if root.key-bindings.length > 0 : VerticalLayout {
+                        spacing: 3px;
+                        for b in root.key-bindings : Rectangle {
+                            height: 22px; border-radius: 6px;
+                            background: capturing-action == b.action ? #FF455E22 : #0A1324AA;
+                            HorizontalLayout {
+                                x: 8px; width: parent.width - 16px; spacing: 8px;
+                                Text {
+                                    width: 148px; text: b.label;
+                                    color: Theme.text-primary; font-size: 11px; font-weight: 700; overflow: elide; vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: b.hint != "" ? b.hint : (root.mapper-view == 0 ? pad-for(b.action) : b.key-name);
+                                    color: Theme.text-tertiary; font-size: 10.5px; overflow: elide; vertical-alignment: center;
+                                }
+                                Text {
+                                    text: (mapper-view == 0 ? pad-for(b.action) : short-cap(b.key-name));
+                                    color: Theme.status-info; font-size: 11px; font-weight: 800; vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { trigger-action(b.action); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 5. 多手柄 P1–P4 端口分配、键盘端口与 UI 控制权 ──
+            Rectangle {
+                border-radius: 13px;
+                background: #101C2E88;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                height: multi-pad-col.preferred-height + 20px;
+                multi-pad-col := VerticalLayout {
+                    x: 14px; y: 10px; width: parent.width - 28px; spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px; alignment: space-between;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: UiText.tx(is-english, "Multi-Controller & Port Routing (P1–P4)", "多手柄接入与 P1–P4 玩家端口分配")
+                                + (root.last-active-pad-name != "" ? " · " + UiText.tx(is-english, "Last: ", "最近触发: ") + root.last-active-pad-name : "");
+                            color: Theme.text-primary; font-size: 12.5px; font-weight: 700; overflow: elide; vertical-alignment: center;
+                        }
+                        PillButton {
+                            height: 26px; font-size: 11px;
+                            label: UiText.tx(is-english, "Swap P1 ↔ P2", "互换 P1 ↔ P2");
+                            clicked => { root.swap-p1-p2(); }
+                        }
+                        PillButton {
+                            height: 26px; font-size: 11px;
+                            label: UiText.tx(is-english, "KB: ", "键盘→ ")
+                                + (root.keyboard-port < 0 ? UiText.tx(is-english, "Off", "停用") : ("P" + (root.keyboard-port + 1)));
+                            clicked => { root.cycle-keyboard-port(1); }
+                        }
+                        PillButton {
+                            height: 26px; font-size: 11px;
+                            label: root.ui-pad-scope == "p1"
+                                ? UiText.tx(is-english, "UI Pad: P1", "界面响应: 仅P1")
+                                : UiText.tx(is-english, "UI Pad: Any", "界面响应: 任意手柄");
+                            clicked => { root.toggle-ui-pad-scope(); }
+                        }
+                    }
+
+                    if root.connected-pads.length == 0 : Text {
+                        text: UiText.tx(is-english,
+                            "No external controllers connected yet — plug in up to 4 USB/Bluetooth gamepads anytime to assign P1–P4 slots.",
+                            "暂未检测到外接实体手柄 —— 随时插入最多 4 只 USB / 蓝牙手柄即可独立分配 P1–P4 端口与震动反馈");
+                        color: Theme.text-tertiary; font-size: 11px; wrap: word-wrap;
+                    }
+
+                    for pad in root.connected-pads : Rectangle {
+                        height: 36px; border-radius: 9px;
+                        background: #0A1324CC; border-width: 1px; border-color: #FFFFFF1A;
+                        HorizontalLayout {
+                            x: 10px; y: 4px; width: parent.width - 20px; height: 28px; spacing: 6px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: pad.name + (pad.supports-rumble ? " ⚡" : "");
+                                color: Theme.text-primary; font-size: 11.5px; font-weight: 700; overflow: elide; vertical-alignment: center;
+                            }
+                            for p in [0, 1, 2, 3] : PillButton {
+                                width: 34px; height: 24px; font-size: 10.5px;
+                                selected: pad.assigned-port == p;
+                                label: "P" + (p + 1);
+                                clicked => { root.assign-pad-port(pad.uuid-key, p); }
+                            }
+                            if pad.supports-rumble && pad.assigned-port >= 0 : PillButton {
+                                width: 48px; height: 24px; font-size: 10.5px;
+                                label: UiText.tx(is-english, "Buzz", "测振");
+                                clicked => { root.test-rumble-port(pad.assigned-port); }
+                            }
+                        }
                     }
                 }
             }

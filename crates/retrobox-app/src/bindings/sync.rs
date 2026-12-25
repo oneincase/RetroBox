@@ -945,11 +945,14 @@ pub(super) fn start_main_loop(
             let clock_due = last_clock_at.elapsed() >= Duration::from_secs(1);
             if ui.get_current_page() != "playing"
                 || ui.get_pause_open()
+                || ui.get_pause_input_open()
                 || ui.get_app_exit_confirm_open()
             {
                 if gamepad_known || capturing_pad || clock_due {
                     let mut rt = runtime.borrow_mut();
-                    if ui.get_current_page() == "settings" && capturing_pad {
+                    if (ui.get_current_page() == "settings" || ui.get_pause_input_open())
+                        && capturing_pad
+                    {
                         if let Some(code) = rt.input.poll_captured_gamepad_button() {
                             drop(rt);
                             ui.invoke_capture_pad_button(code.into());
@@ -980,9 +983,22 @@ pub(super) fn start_main_loop(
                 last_clock_at = std::time::Instant::now();
                 ui.set_clock_text(now_hhmm().into());
                 ui.set_now_unix(now_unix());
-                let rt = runtime.borrow();
+                let mut rt = runtime.borrow_mut();
                 ui.set_gamepad_connected(rt.input.has_gamepad());
                 ui.set_gamepad_name(rt.input.gamepad_name().unwrap_or_default().into());
+                if (ui.get_current_page() == "settings" && ui.get_settings_category() == 5)
+                    || ui.get_pause_input_open()
+                {
+                    publish_connected_pads(&ui, &mut rt);
+                }
+                if ui.get_current_page() == "playing" {
+                    let runtime_motion = retrobox_emulator::keymap::core_profile(&rt.platform)
+                        .supports_motion
+                        || rt.sensor_active_mask() != 0;
+                    if ui.get_core_has_motion() != runtime_motion {
+                        ui.set_core_has_motion(runtime_motion);
+                    }
+                }
             }
             if ui.get_pairing_status() == "waiting"
                 && last_pairing_at.elapsed() >= Duration::from_millis(250)

@@ -704,6 +704,12 @@ pub fn update_game(ui: &AppWindow, id: &str, update: impl Fn(&mut LibraryGame)) 
     }
 }
 
+pub(crate) fn update_grid_cover_path(id: &str, path: PathBuf) {
+    GRID_COVER_PATHS.with_borrow_mut(|paths| {
+        paths.insert(id.to_owned(), path);
+    });
+}
+
 pub(crate) fn apply_cover_update(
     ui: &AppWindow,
     id: &str,

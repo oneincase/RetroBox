@@ -47,6 +47,7 @@ export component DetailPauseOverlay inherits Rectangle {
     callback cycle-disc();
     callback toggle-screen-view();
     callback toggle-psv-rear-touch();
+    callback open-pause-input();
     callback focus-home();
 
     changed detail-open => {
@@ -154,9 +155,17 @@ export component DetailPauseOverlay inherits Rectangle {
             if detail-open : Rectangle {
                 x: 24px; y: 80px; height: 100px; width: 352px; background: Theme.bg-canvas; border-radius: 12px;
                 border-width: 1px; border-color: Theme.border-subtle;
-                if detail.cover.width > 0 : Image {
-                    x: 8px; y: 8px; width: 84px; height: 84px; source: detail.cover; image-fit: contain;
-                    image-rendering: detail.cover.width <= 64 ? ImageRendering.pixelated : ImageRendering.smooth;
+                if detail.cover.width > 0 : Rectangle {
+                    x: 8px; y: 8px; width: 84px; height: 84px;
+                    border-radius: 10px;
+                    background: #0A1322CC;
+                    border-width: 1px; border-color: #FFFFFF22;
+                    clip: true;
+                    Image {
+                        x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
+                        source: detail.cover; image-fit: contain;
+                        image-rendering: detail.cover.width <= 64 ? ImageRendering.pixelated : ImageRendering.smooth;
+                    }
                 }
                 if detail.cover.width == 0 : CoverFallback {
                     x: 8px; y: 8px; width: 84px; height: 84px;
@@ -335,8 +344,9 @@ export component DetailPauseOverlay inherits Rectangle {
                     PillButton { width: 83px; height: 36px; font-size: Theme.font-small; focused: menu-index == 14; label: UiText.tx(is-english, "Set Cover", "设为封面"); clicked => { root.capture-frame-as-cover(); } }
                 }
                 HorizontalLayout {
-                    width: parent.width; height: 36px; spacing: 8px;
+                    width: parent.width; height: 36px; spacing: 6px;
                     PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 15; label: UiText.tx(is-english, "Core Options", "核心选项"); clicked => { root.open-core-options(); } }
+                    PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 18; label: UiText.tx(is-english, "Controls", "按键手柄"); clicked => { root.open-pause-input(); } }
                     if can-save-state : PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 16; label: UiText.tx(is-english, "Del slot", "删槽位"); clicked => { root.delete-selected-slot(); } }
                     if disc-total > 1 : PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 17; label: UiText.tx(is-english, "Disc ", "换碟 ") + (disc-index + 1) + "/" + disc-total; clicked => { root.cycle-disc(); } }
                 }

@@ -555,6 +555,53 @@ const WIIU_LABELS: [&str; 4] = [
     "2× (2560×1440)",
     "3× (3840×2160)",
 ];
+/// PS2（pcsx2_libretro）：`pcsx2_upscale_multiplier` 1x (Native) / 2x / 4x / 8x（重启/重开游戏生效）。
+const PS2_VALUES: [&str; 4] = ["1x (Native)", "2x", "4x", "8x"];
+const PS2_LABELS: [&str; 4] = ["1× Native", "2×", "4×", "8×"];
+
+pub struct AnisotropyCapability {
+    pub key: &'static str,
+    pub values: &'static [&'static str],
+}
+
+const PS2_AF: [&str; 5] = ["disabled", "2x", "4x", "8x", "16x"];
+const PSV_AF: [&str; 5] = ["1", "2", "4", "8", "16"];
+
+impl AnisotropyCapability {
+    /// 将 0-based 各向异性过滤档位（0=关闭, 1..=4 => 2×..16×）映射到核心选项值。
+    pub fn value_for(&self, level: u32) -> &'static str {
+        let idx = (level as usize).min(self.values.len().saturating_sub(1));
+        self.values[idx]
+    }
+}
+
+/// 返回支持「画面与着色器」各向异性过滤调节的核心能力（当前：PSP / PS2 / PSV）。
+pub fn anisotropy_capability(platform: &str) -> Option<AnisotropyCapability> {
+    match platform {
+        "psp" => Some(AnisotropyCapability {
+            key: "ppsspp_texture_anisotropic_filtering",
+            values: &PSP_AF,
+        }),
+        "ps2" => Some(AnisotropyCapability {
+            key: "pcsx2_anisotropic_filtering",
+            values: &PS2_AF,
+        }),
+        "psv" => Some(AnisotropyCapability {
+            key: "vita3k_anisotropic_filtering",
+            values: &PSV_AF,
+        }),
+        _ => None,
+    }
+}
+
+/// 动态写入核心各向异性过滤倍率；返回 `false` 表示该平台未接入统一 AF 能力。
+pub fn set_anisotropic_filtering(platform: &str, level: u32) -> Result<bool, String> {
+    let Some(capability) = anisotropy_capability(platform) else {
+        return Ok(false);
+    };
+    set_core_option(capability.key, capability.value_for(level))?;
+    Ok(true)
+}
 
 impl InternalResolutionCapability {
     /// 将 1-based 界面档位钳位映射到对应核心选项值，保证超出上限时取最高档而非回卷。
@@ -617,6 +664,11 @@ pub fn internal_resolution_capability(platform: &str) -> Option<InternalResoluti
             key: "cemu_internal_resolution",
             values: &WIIU_VALUES,
             labels: &WIIU_LABELS,
+        }),
+        "ps2" => Some(InternalResolutionCapability {
+            key: "pcsx2_upscale_multiplier",
+            values: &PS2_VALUES,
+            labels: &PS2_LABELS,
         }),
         _ => None,
     }

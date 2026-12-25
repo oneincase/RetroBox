@@ -1,16 +1,19 @@
 #![allow(dead_code)]
 
-use crate::libretro::{LibretroCore, PixelFormat, PointerInput, VideoFrame};
+use crate::libretro::{
+    CoreControllerType, CoreInputDescriptor, LibretroCore, PixelFormat, PointerInput, SensorState,
+    VideoFrame, MAX_CONTROLLER_PORTS, NEUTRAL_SENSOR_STATE,
+};
 use retrobox_domain::platform as platforms;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Repeat, Ticks};
-use gilrs::{Button, EventType, Gilrs};
+use gilrs::{Button, EventType, GamepadId, Gilrs};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::Path,
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -528,12 +531,163 @@ impl FromI16 for u16 {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct PadSlotState {
-    id: Option<gilrs::GamepadId>,
+    id: Option<GamepadId>,
     raw_buttons: u16,
     lx: f32,
     ly: f32,
     rx: f32,
     ry: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectedPadMeta {
+    pub uuid_key: String,
+    pub name: String,
+    pub supports_rumble: bool,
+    pub assigned_port: Option<u8>,
+}
+
+#[derive(Clone, Debug)]
+struct ConnectedPadEntry {
+    id: GamepadId,
+    uuid_key: String,
+    name: String,
+    supports_rumble: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionInputMode {
+    MouseHotkey,
+    RightStickTilt,
+    Combined,
+}
+
+impl MotionInputMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MouseHotkey => "mouse",
+            Self::RightStickTilt => "right_stick",
+            Self::Combined => "combined",
+        }
+    }
+
+    pub fn from_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "right_stick" | "stick" => Self::RightStickTilt,
+            "combined" | "both" => Self::Combined,
+            _ => Self::MouseHotkey,
+        }
+    }
+}
+
+/// 预留物理陀螺仪/加速度计扩展接口（未来可直接接入 DualSense / Switch Pro HID 传感器）。
+pub trait HardwareMotionSource: Send + Sync {
+    fn poll_sensor(&self) -> Option<SensorState>;
+}
+
+struct MotionEngine {
+    mode: MotionInputMode,
+    sensitivity: f32,
+    mouse_tilt_held: bool,
+    mouse_tilt_xy: (f32, f32),
+    prev_tilt_xy: (f32, f32),
+    right_stick_tilt_active: bool,
+    shake_ticks: u8,
+    hw_source: Option<Box<dyn HardwareMotionSource>>,
+    current: [SensorState; MAX_CONTROLLER_PORTS],
+}
+
+impl Default for MotionEngine {
+    fn default() -> Self {
+        Self {
+            mode: MotionInputMode::MouseHotkey,
+            sensitivity: 1.0,
+            mouse_tilt_held: false,
+            mouse_tilt_xy: (0.0, 0.0),
+            prev_tilt_xy: (0.0, 0.0),
+            right_stick_tilt_active: false,
+            shake_ticks: 0,
+            hw_source: None,
+            current: [NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS],
+        }
+    }
+}
+
+impl MotionEngine {
+    fn right_stick_as_motion(&self) -> bool {
+        self.right_stick_tilt_active || matches!(self.mode, MotionInputMode::RightStickTilt)
+    }
+
+    fn recenter(&mut self) {
+        self.mouse_tilt_xy = (0.0, 0.0);
+        self.prev_tilt_xy = (0.0, 0.0);
+        self.mouse_tilt_held = false;
+        self.shake_ticks = 0;
+        self.current = [NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS];
+    }
+
+    fn step(&mut self, slot0: PadSlotState, deadzone: f32) -> [SensorState; MAX_CONTROLLER_PORTS] {
+        let mut s = self
+            .hw_source
+            .as_ref()
+            .and_then(|hw| hw.poll_sensor())
+            .unwrap_or_else(|| {
+                let (mut tx, mut ty) = (0.0f32, 0.0f32);
+                if self.mouse_tilt_held
+                    && matches!(
+                        self.mode,
+                        MotionInputMode::MouseHotkey | MotionInputMode::Combined
+                    )
+                {
+                    tx += self.mouse_tilt_xy.0;
+                    ty += self.mouse_tilt_xy.1;
+                }
+                if self.right_stick_as_motion() {
+                    let dz = deadzone.clamp(0.05, 0.85);
+                    let rx = if slot0.rx.abs() > dz { slot0.rx } else { 0.0 };
+                    let ry = if slot0.ry.abs() > dz { slot0.ry } else { 0.0 };
+                    tx += rx;
+                    ty -= ry;
+                }
+                tx = tx.clamp(-1.0, 1.0);
+                ty = ty.clamp(-1.0, 1.0);
+                let sens = self.sensitivity.clamp(0.3, 2.5);
+                let vx = tx - self.prev_tilt_xy.0;
+                let vy = ty - self.prev_tilt_xy.1;
+                self.prev_tilt_xy = (tx, ty);
+                let accel_x = (tx * 9.81 * sens).clamp(-19.62, 19.62);
+                let accel_z = (ty * 9.81 * sens).clamp(-19.62, 19.62);
+                let accel_y = (9.81 * (1.0 - 0.35 * (tx.abs() + ty.abs()).min(1.0))).max(0.5);
+                let gyro_x = (vy * 4.5 * sens).clamp(-8.0, 8.0);
+                let gyro_y = (vx * 4.5 * sens).clamp(-8.0, 8.0);
+                [accel_x, accel_y, accel_z, gyro_x, gyro_y, 0.0]
+            });
+
+        if self.shake_ticks > 0 {
+            let phase = if self.shake_ticks % 2 == 0 { 1.0 } else { -1.0 };
+            let strength = 15.0 * self.sensitivity.clamp(0.5, 2.0) * phase;
+            s[0] += strength;
+            s[1] += strength.abs() * 0.6;
+            s[4] += phase * 5.0;
+            self.shake_ticks -= 1;
+        }
+        self.current[0] = s;
+        self.current
+    }
+}
+
+fn format_pad_uuid(raw: [u8; 16]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(32);
+    for b in raw {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn empty_binding_map() -> &'static BTreeMap<String, String> {
+    static EMPTY: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    EMPTY.get_or_init(BTreeMap::new)
 }
 
 /// 将物理摇杆浮点轴 `[-1.0, 1.0]` 按死区重映射为 Libretro `i16` 模拟值。
@@ -555,190 +709,321 @@ pub fn normalize_axis_with_deadzone(raw: f32, deadzone: f32, invert_y: bool) -> 
 
 pub struct InputPoller {
     gilrs: Option<Gilrs>,
-    pad_slots: [PadSlotState; crate::libretro::MAX_CONTROLLER_PORTS],
+    pad_slots: [PadSlotState; MAX_CONTROLLER_PORTS],
+    connected_pads: Vec<ConnectedPadEntry>,
+    port_assignments: [String; MAX_CONTROLLER_PORTS],
+    keyboard_port: Option<u8>,
+    ui_pad_scope: String,
+    last_active_pad_uuid: Option<String>,
     keyboard: u16,
     virtual_buttons: u16,
-    pending: u16,
+    pending_kb: u16,
+    pending_virt: u16,
     stylus: Option<PointerInput>,
     tap: Option<PointerInput>,
     /// 界面导航：按住的手柄动作 → 上次触发时间（连发节流 180ms）
-    ui_repeat: std::collections::HashMap<&'static str, std::time::Instant>,
+    ui_repeat: HashMap<&'static str, Instant>,
     pause_requested: bool,
     deadzone: f32,
-    custom_keys: BTreeMap<String, String>,
-    platform_custom_keys: BTreeMap<String, BTreeMap<String, String>>,
-    custom_gamepad_buttons: BTreeMap<String, String>,
-    platform_custom_gamepad_buttons: BTreeMap<String, BTreeMap<String, String>>,
+    scoped_keys: BTreeMap<String, BTreeMap<String, String>>,
+    scoped_pads: BTreeMap<String, BTreeMap<String, String>>,
     active_platform: String,
+    motion: MotionEngine,
     rumble_enabled: bool,
-    rumble_state: (u16, u16),
-    rumble_effect: Mutex<Option<Effect>>,
-    rumble_refreshed_at: Option<Instant>,
+    port_rumbles: [(u16, u16); MAX_CONTROLLER_PORTS],
+    port_rumble_effects: [Mutex<Option<Effect>>; MAX_CONTROLLER_PORTS],
+    port_rumble_refreshed_at: [Option<Instant>; MAX_CONTROLLER_PORTS],
 }
 
 impl InputPoller {
     pub fn new() -> Self {
-        Self {
+        let mut poller = Self {
             gilrs: Gilrs::new().ok(),
-            pad_slots: [PadSlotState::default(); crate::libretro::MAX_CONTROLLER_PORTS],
+            pad_slots: [PadSlotState::default(); MAX_CONTROLLER_PORTS],
+            connected_pads: Vec::new(),
+            port_assignments: std::array::from_fn(|_| String::new()),
+            keyboard_port: Some(0),
+            ui_pad_scope: "any".to_owned(),
+            last_active_pad_uuid: None,
             keyboard: 0,
             virtual_buttons: 0,
-            pending: 0,
+            pending_kb: 0,
+            pending_virt: 0,
             stylus: None,
             tap: None,
-            ui_repeat: std::collections::HashMap::new(),
+            ui_repeat: HashMap::new(),
             pause_requested: false,
             deadzone: 0.35,
-            custom_keys: BTreeMap::new(),
-            platform_custom_keys: BTreeMap::new(),
-            custom_gamepad_buttons: BTreeMap::new(),
-            platform_custom_gamepad_buttons: BTreeMap::new(),
+            scoped_keys: BTreeMap::new(),
+            scoped_pads: BTreeMap::new(),
             active_platform: String::new(),
+            motion: MotionEngine::default(),
             rumble_enabled: true,
-            rumble_state: (0, 0),
-            rumble_effect: Mutex::new(None),
-            rumble_refreshed_at: None,
-        }
+            port_rumbles: [(0, 0); MAX_CONTROLLER_PORTS],
+            port_rumble_effects: std::array::from_fn(|_| Mutex::new(None)),
+            port_rumble_refreshed_at: [None; MAX_CONTROLLER_PORTS],
+        };
+        poller.sync_connected_pads();
+        poller
     }
 
     #[cfg(test)]
     fn new_headless() -> Self {
         Self {
             gilrs: None,
-            pad_slots: [PadSlotState::default(); crate::libretro::MAX_CONTROLLER_PORTS],
+            pad_slots: [PadSlotState::default(); MAX_CONTROLLER_PORTS],
+            connected_pads: Vec::new(),
+            port_assignments: std::array::from_fn(|_| String::new()),
+            keyboard_port: Some(0),
+            ui_pad_scope: "any".to_owned(),
+            last_active_pad_uuid: None,
             keyboard: 0,
             virtual_buttons: 0,
-            pending: 0,
+            pending_kb: 0,
+            pending_virt: 0,
             stylus: None,
             tap: None,
-            ui_repeat: std::collections::HashMap::new(),
+            ui_repeat: HashMap::new(),
             pause_requested: false,
             deadzone: 0.35,
-            custom_keys: BTreeMap::new(),
-            platform_custom_keys: BTreeMap::new(),
-            custom_gamepad_buttons: BTreeMap::new(),
-            platform_custom_gamepad_buttons: BTreeMap::new(),
+            scoped_keys: BTreeMap::new(),
+            scoped_pads: BTreeMap::new(),
             active_platform: String::new(),
+            motion: MotionEngine::default(),
             rumble_enabled: true,
-            rumble_state: (0, 0),
-            rumble_effect: Mutex::new(None),
-            rumble_refreshed_at: None,
+            port_rumbles: [(0, 0); MAX_CONTROLLER_PORTS],
+            port_rumble_effects: std::array::from_fn(|_| Mutex::new(None)),
+            port_rumble_refreshed_at: [None; MAX_CONTROLLER_PORTS],
         }
     }
 
     pub fn set_rumble_enabled(&mut self, enabled: bool) {
         self.rumble_enabled = enabled;
         if !enabled {
-            self.set_rumble(0, 0);
+            self.set_port_rumbles([(0, 0); MAX_CONTROLLER_PORTS]);
         }
     }
 
     pub fn rumble_state(&self) -> (u16, u16) {
         if self.rumble_enabled {
-            self.rumble_state
+            self.port_rumbles[0]
         } else {
             (0, 0)
+        }
+    }
+
+    pub fn port_rumble_states(&self) -> [(u16, u16); MAX_CONTROLLER_PORTS] {
+        if self.rumble_enabled {
+            self.port_rumbles
+        } else {
+            [(0, 0); MAX_CONTROLLER_PORTS]
+        }
+    }
+
+    fn stop_port_rumble(&self, port: usize) {
+        if let Some(mtx) = self.port_rumble_effects.get(port) {
+            if let Ok(mut guard) = mtx.lock() {
+                if let Some(effect) = guard.take() {
+                    let _ = effect.stop();
+                }
+            }
         }
     }
 
     pub fn stop_active_rumble(&self) {
-        if let Ok(mut guard) = self.rumble_effect.lock() {
-            if let Some(effect) = guard.take() {
-                let _ = effect.stop();
-            }
+        for port in 0..MAX_CONTROLLER_PORTS {
+            self.stop_port_rumble(port);
         }
     }
 
     pub fn set_rumble(&mut self, strong: u16, weak: u16) {
-        let target = if self.rumble_enabled {
-            (strong, weak)
-        } else {
-            (0, 0)
-        };
-        if target == (0, 0) {
-            self.stop_active_rumble();
-            self.rumble_state = (0, 0);
-            self.rumble_refreshed_at = None;
-            return;
-        }
-        let changed = self.rumble_state != target;
-        let stale = self
-            .rumble_refreshed_at
-            .is_none_or(|t| t.elapsed() >= Duration::from_millis(180));
-        if !changed && !stale {
-            return;
-        }
-        self.stop_active_rumble();
-        self.rumble_state = target;
-        self.rumble_refreshed_at = Some(Instant::now());
+        self.set_port_rumbles([(strong, weak), (0, 0), (0, 0), (0, 0)]);
+    }
 
-        let Some(gilrs) = self.gilrs.as_mut() else {
-            return;
-        };
-        let ff_ids: Vec<_> = gilrs
-            .gamepads()
-            .filter_map(|(id, gp)| gp.is_ff_supported().then_some(id))
-            .collect();
-        if ff_ids.is_empty() {
-            return;
-        }
-        let dur = Ticks::from_ms(300);
-        let scheduling = Replay {
-            after: Ticks::from_ms(0),
-            play_for: dur,
-            with_delay: Ticks::from_ms(0),
-        };
-        let mut builder = EffectBuilder::new();
-        if target.0 > 0 {
-            builder.add_effect(BaseEffect {
-                kind: BaseEffectType::Strong {
-                    magnitude: target.0,
-                },
-                scheduling,
-                envelope: Default::default(),
-            });
-        }
-        if target.1 > 0 {
-            builder.add_effect(BaseEffect {
-                kind: BaseEffectType::Weak {
-                    magnitude: target.1,
-                },
-                scheduling,
-                envelope: Default::default(),
-            });
-        }
-        if let Ok(effect) = builder
-            .repeat(Repeat::For(dur))
-            .gamepads(&ff_ids)
-            .finish(gilrs)
-        {
-            let _ = effect.play();
-            if let Ok(mut guard) = self.rumble_effect.lock() {
-                *guard = Some(effect);
+    pub fn set_port_rumbles(&mut self, rumbles: [(u16, u16); MAX_CONTROLLER_PORTS]) {
+        for (port, &raw_target) in rumbles.iter().enumerate() {
+            let target = if self.rumble_enabled {
+                raw_target
+            } else {
+                (0, 0)
+            };
+            if target == (0, 0) {
+                self.stop_port_rumble(port);
+                self.port_rumbles[port] = (0, 0);
+                self.port_rumble_refreshed_at[port] = None;
+                continue;
+            }
+            let changed = self.port_rumbles[port] != target;
+            let stale = self.port_rumble_refreshed_at[port]
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(180));
+            if !changed && !stale {
+                continue;
+            }
+            self.stop_port_rumble(port);
+            self.port_rumbles[port] = target;
+            self.port_rumble_refreshed_at[port] = Some(Instant::now());
+
+            let Some(gilrs) = self.gilrs.as_mut() else {
+                continue;
+            };
+            let target_ids: Vec<GamepadId> = if let Some(id) = self.pad_slots[port].id {
+                gilrs
+                    .connected_gamepad(id)
+                    .filter(|gp| gp.is_ff_supported())
+                    .map(|_| vec![id])
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if target_ids.is_empty() {
+                continue;
+            }
+            let dur = Ticks::from_ms(300);
+            let scheduling = Replay {
+                after: Ticks::from_ms(0),
+                play_for: dur,
+                with_delay: Ticks::from_ms(0),
+            };
+            let mut builder = EffectBuilder::new();
+            if target.0 > 0 {
+                builder.add_effect(BaseEffect {
+                    kind: BaseEffectType::Strong {
+                        magnitude: target.0,
+                    },
+                    scheduling,
+                    envelope: Default::default(),
+                });
+            }
+            if target.1 > 0 {
+                builder.add_effect(BaseEffect {
+                    kind: BaseEffectType::Weak {
+                        magnitude: target.1,
+                    },
+                    scheduling,
+                    envelope: Default::default(),
+                });
+            }
+            if let Ok(effect) = builder
+                .repeat(Repeat::For(dur))
+                .gamepads(&target_ids)
+                .finish(gilrs)
+            {
+                let _ = effect.play();
+                if let Ok(mut guard) = self.port_rumble_effects[port].lock() {
+                    *guard = Some(effect);
+                }
             }
         }
+    }
+
+    pub fn test_rumble_port(&mut self, port: usize) {
+        if port >= MAX_CONTROLLER_PORTS {
+            return;
+        }
+        let mut rumbles = [(0u16, 0u16); MAX_CONTROLLER_PORTS];
+        rumbles[port] = (46_000, 28_000);
+        self.set_port_rumbles(rumbles);
     }
 
     pub fn set_deadzone(&mut self, pct: u32) {
         self.deadzone = (pct.clamp(10, 80) as f32) / 100.0;
     }
 
-    #[allow(dead_code)]
-    pub fn set_custom_keys(&mut self, keys: BTreeMap<String, String>) {
-        self.custom_keys = keys;
+    pub fn set_scoped_bindings(
+        &mut self,
+        keys: BTreeMap<String, BTreeMap<String, String>>,
+        pads: BTreeMap<String, BTreeMap<String, String>>,
+    ) {
+        self.scoped_keys = keys;
+        self.scoped_pads = pads;
     }
 
-    pub fn set_input_bindings(
-        &mut self,
-        custom_keys: BTreeMap<String, String>,
-        platform_custom_keys: BTreeMap<String, BTreeMap<String, String>>,
-        custom_gamepad_buttons: BTreeMap<String, String>,
-        platform_custom_gamepad_buttons: BTreeMap<String, BTreeMap<String, String>>,
-    ) {
-        self.custom_keys = custom_keys;
-        self.platform_custom_keys = platform_custom_keys;
-        self.custom_gamepad_buttons = custom_gamepad_buttons;
-        self.platform_custom_gamepad_buttons = platform_custom_gamepad_buttons;
+    pub fn set_port_assignments(&mut self, assignments: [String; MAX_CONTROLLER_PORTS]) {
+        self.port_assignments = assignments;
+        self.sync_connected_pads();
+        self.reconcile_port_slots();
+    }
+
+    pub fn port_assignments(&self) -> &[String; MAX_CONTROLLER_PORTS] {
+        &self.port_assignments
+    }
+
+    pub fn set_keyboard_port(&mut self, port: Option<u8>) {
+        self.keyboard_port = port.filter(|&p| usize::from(p) < MAX_CONTROLLER_PORTS);
+    }
+
+    pub fn keyboard_port(&self) -> Option<u8> {
+        self.keyboard_port
+    }
+
+    pub fn set_ui_pad_scope(&mut self, scope: &str) {
+        self.ui_pad_scope = if scope.eq_ignore_ascii_case("p1") {
+            "p1".to_owned()
+        } else {
+            "any".to_owned()
+        };
+    }
+
+    pub fn set_motion_mode(&mut self, mode: MotionInputMode) {
+        self.motion.mode = mode;
+    }
+
+    pub fn motion_mode(&self) -> MotionInputMode {
+        self.motion.mode
+    }
+
+    pub fn set_motion_sensitivity(&mut self, sensitivity: f32) {
+        self.motion.sensitivity = sensitivity.clamp(0.3, 2.5);
+    }
+
+    pub fn motion_sensitivity(&self) -> f32 {
+        self.motion.sensitivity
+    }
+
+    pub fn set_mouse_tilt_active(&mut self, active: bool) {
+        self.motion.mouse_tilt_held = active;
+        if !active {
+            self.motion.mouse_tilt_xy = (0.0, 0.0);
+        }
+    }
+
+    pub fn set_mouse_tilt_pos(&mut self, x: f32, y: f32) {
+        if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+            self.motion.mouse_tilt_xy = ((x - 0.5) * 2.0, (y - 0.5) * 2.0);
+        }
+    }
+
+    pub fn toggle_right_stick_tilt(&mut self) -> bool {
+        self.motion.right_stick_tilt_active = !self.motion.right_stick_tilt_active;
+        self.motion.right_stick_tilt_active
+    }
+
+    pub fn set_right_stick_tilt_active(&mut self, active: bool) {
+        self.motion.right_stick_tilt_active = active;
+    }
+
+    pub fn is_right_stick_tilt_active(&self) -> bool {
+        self.motion.right_stick_as_motion()
+    }
+
+    pub fn trigger_shake(&mut self) {
+        self.motion.shake_ticks = 10;
+    }
+
+    pub fn recenter_motion(&mut self) {
+        self.motion.recenter();
+    }
+
+    pub fn set_hardware_motion_source(&mut self, source: Option<Box<dyn HardwareMotionSource>>) {
+        self.motion.hw_source = source;
+    }
+
+    pub fn step_motion(&mut self) -> [SensorState; MAX_CONTROLLER_PORTS] {
+        self.motion.step(self.pad_slots[0], self.deadzone)
+    }
+
+    pub fn sensor_states(&self) -> [SensorState; MAX_CONTROLLER_PORTS] {
+        self.motion.current
     }
 
     pub fn set_active_platform(&mut self, platform: impl Into<String>) {
@@ -750,74 +1035,237 @@ impl InputPoller {
             let mask = 1u16 << bit;
             if pressed {
                 self.virtual_buttons |= mask;
-                self.pending |= mask;
+                self.pending_virt |= mask;
             } else {
                 self.virtual_buttons &= !mask;
             }
         }
     }
 
+    fn sync_connected_pads(&mut self) {
+        let Some(gilrs) = self.gilrs.as_ref() else {
+            return;
+        };
+        let mut live_ids: Vec<(GamepadId, String, String, bool)> = Vec::new();
+        for (id, gp) in gilrs.gamepads() {
+            if !gp.is_connected() {
+                continue;
+            }
+            live_ids.push((
+                id,
+                format_pad_uuid(gp.uuid()),
+                gp.name().to_owned(),
+                gp.is_ff_supported(),
+            ));
+        }
+        // 保留仍在线设备已有 uuid_key，确保断连重插或拔掉另一只同名手柄时不串号。
+        self.connected_pads
+            .retain(|entry| live_ids.iter().any(|(id, ..)| *id == entry.id));
+        for (id, base_uuid, name, ff) in live_ids {
+            if let Some(existing) = self.connected_pads.iter_mut().find(|e| e.id == id) {
+                existing.name = name;
+                existing.supports_rumble = ff;
+                continue;
+            }
+            let mut idx = 1usize;
+            let uuid_key = loop {
+                let candidate = format!("{base_uuid}#{idx}");
+                if !self
+                    .connected_pads
+                    .iter()
+                    .any(|e| e.uuid_key == candidate)
+                {
+                    break candidate;
+                }
+                idx += 1;
+            };
+            self.connected_pads.push(ConnectedPadEntry {
+                id,
+                uuid_key,
+                name,
+                supports_rumble: ff,
+            });
+        }
+        self.reconcile_port_slots();
+    }
+
+    fn reconcile_port_slots(&mut self) {
+        let prev = self.pad_slots;
+        let mut next = [PadSlotState::default(); MAX_CONTROLLER_PORTS];
+        let mut used_ids: Vec<GamepadId> = Vec::new();
+
+        // 第一轮：优先兑现用户在 port_assignments 指定的 UUID → P1..P4 映射。
+        for port in 0..MAX_CONTROLLER_PORTS {
+            let want = self.port_assignments[port].trim();
+            if want.is_empty() {
+                continue;
+            }
+            if let Some(entry) = self
+                .connected_pads
+                .iter()
+                .find(|e| e.uuid_key == want && !used_ids.contains(&e.id))
+            {
+                let old = prev
+                    .iter()
+                    .find(|s| s.id == Some(entry.id))
+                    .copied()
+                    .unwrap_or_default();
+                next[port] = PadSlotState {
+                    id: Some(entry.id),
+                    ..old
+                };
+                used_ids.push(entry.id);
+            }
+        }
+
+        // 第二轮：未指定固定槽位的新插入手柄，顺次填入首个空闲端口。
+        for entry in &self.connected_pads {
+            if used_ids.contains(&entry.id) {
+                continue;
+            }
+            if let Some(free_port) = next.iter().position(|s| s.id.is_none()) {
+                let old = prev
+                    .iter()
+                    .find(|s| s.id == Some(entry.id))
+                    .copied()
+                    .unwrap_or_default();
+                next[free_port] = PadSlotState {
+                    id: Some(entry.id),
+                    ..old
+                };
+                used_ids.push(entry.id);
+            }
+        }
+        self.pad_slots = next;
+    }
+
+    pub fn connected_pads(&mut self) -> Vec<ConnectedPadMeta> {
+        self.sync_connected_pads();
+        self.connected_pads
+            .iter()
+            .map(|e| ConnectedPadMeta {
+                uuid_key: e.uuid_key.clone(),
+                name: e.name.clone(),
+                supports_rumble: e.supports_rumble,
+                assigned_port: self
+                    .pad_slots
+                    .iter()
+                    .position(|s| s.id == Some(e.id))
+                    .map(|p| p as u8),
+            })
+            .collect()
+    }
+
+    pub fn assign_pad_to_port(&mut self, uuid_key: &str, target_port: Option<u8>) {
+        self.sync_connected_pads();
+        for slot in &mut self.port_assignments {
+            if slot == uuid_key {
+                slot.clear();
+            }
+        }
+        if let Some(p) = target_port.filter(|&p| usize::from(p) < MAX_CONTROLLER_PORTS) {
+            self.port_assignments[usize::from(p)] = uuid_key.to_owned();
+        }
+        self.reconcile_port_slots();
+    }
+
+    pub fn swap_p1_p2(&mut self) {
+        self.sync_connected_pads();
+        for port in 0..2 {
+            if self.port_assignments[port].is_empty() {
+                if let Some(id) = self.pad_slots[port].id {
+                    if let Some(entry) = self.connected_pads.iter().find(|e| e.id == id) {
+                        self.port_assignments[port] = entry.uuid_key.clone();
+                    }
+                }
+            }
+        }
+        self.port_assignments.swap(0, 1);
+        self.reconcile_port_slots();
+    }
+
+    pub fn last_active_pad_uuid(&self) -> Option<&str> {
+        self.last_active_pad_uuid.as_deref()
+    }
+
     /// 手柄是否连接（设置页状态徽章）。
     pub fn has_gamepad(&self) -> bool {
-        self.gilrs
-            .as_ref()
-            .map(|gilrs| gilrs.gamepads().next().is_some())
-            .unwrap_or(false)
+        !self.connected_pads.is_empty()
+            || self
+                .gilrs
+                .as_ref()
+                .map(|gilrs| gilrs.gamepads().any(|(_, gp)| gp.is_connected()))
+                .unwrap_or(false)
     }
 
-    /// 首个已连接手柄名称（设置页与提示展示）。
+    /// P1（或首个已连接手柄）名称（设置页与提示展示）。
     pub fn gamepad_name(&self) -> Option<String> {
-        self.gilrs
-            .as_ref()
-            .and_then(|gilrs| gilrs.gamepads().next().map(|(_, pad)| pad.name().to_owned()))
+        if let Some(p1_id) = self.pad_slots[0].id {
+            if let Some(entry) = self.connected_pads.iter().find(|e| e.id == p1_id) {
+                return Some(entry.name.clone());
+            }
+        }
+        self.connected_pads
+            .first()
+            .map(|e| e.name.clone())
+            .or_else(|| {
+                self.gilrs.as_ref().and_then(|gilrs| {
+                    gilrs
+                        .gamepads()
+                        .find(|(_, gp)| gp.is_connected())
+                        .map(|(_, pad)| pad.name().to_owned())
+                })
+            })
     }
 
-    fn ui_button_action(button: Button) -> Option<&'static str> {
-        match button {
-            Button::South => Some("confirm"),
-            Button::East => Some("back"),
-            Button::West => Some("secondary"),
-            Button::North => Some("tertiary"),
-            Button::LeftTrigger => Some("shoulder-left"),
-            Button::RightTrigger => Some("shoulder-right"),
-            Button::LeftTrigger2 => Some("trigger-left"),
-            Button::RightTrigger2 => Some("trigger-right"),
-            Button::Start => Some("menu"),
-            Button::DPadUp => Some("up"),
-            Button::DPadDown => Some("down"),
-            Button::DPadLeft => Some("left"),
-            Button::DPadRight => Some("right"),
-            _ => None,
-        }
+    fn ui_button_action(&self, button: Button) -> Option<&'static str> {
+        let code = gamepad_button_code(button)?;
+        let overrides = self
+            .scoped_pads
+            .get(crate::keymap::SCOPE_UI)
+            .unwrap_or_else(|| empty_binding_map());
+        crate::keymap::resolve_ui_pad_action(code, overrides)
     }
 
     fn pump_gamepad_events(&mut self, emit_ui_actions: bool) -> Vec<&'static str> {
         use gilrs::{Axis, EventType};
-        const REPEAT: std::time::Duration = std::time::Duration::from_millis(180);
+        const REPEAT: Duration = Duration::from_millis(180);
         let mut events = Vec::new();
+        let mut topology_changed = false;
         if let Some(gilrs) = &mut self.gilrs {
             while let Some(event) = gilrs.next_event() {
+                if matches!(event.event, EventType::Connected | EventType::Disconnected) {
+                    topology_changed = true;
+                }
                 events.push(event);
             }
         }
-        let now = std::time::Instant::now();
+        if topology_changed {
+            self.sync_connected_pads();
+        }
+        let now = Instant::now();
         let mut actions: Vec<&'static str> = Vec::new();
         for event in events {
             match event.event {
                 EventType::ButtonPressed(button, _) => {
-                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
+                    if let Some(entry) = self.connected_pads.iter().find(|e| e.id == event.id) {
+                        self.last_active_pad_uuid = Some(entry.uuid_key.clone());
+                    }
+                    let slot_idx = self.slot_index_for_pad(event.id);
+                    if let Some(slot_idx) = slot_idx {
                         self.pad_slots[slot_idx].raw_buttons |= raw_gamepad_mask(button);
                         if !emit_ui_actions
                             && slot_idx == 0
                             && pause_chord(self.pad_slots[0].raw_buttons, button)
                         {
                             self.pause_requested = true;
-                            self.pad_slots[0].raw_buttons &=
-                                !(raw_gamepad_mask(Button::Select) | raw_gamepad_mask(Button::Start));
+                            self.pad_slots[0].raw_buttons &= !(raw_gamepad_mask(Button::Select)
+                                | raw_gamepad_mask(Button::Start));
                         }
                     }
-                    if emit_ui_actions {
-                        if let Some(action) = Self::ui_button_action(button) {
+                    let allow_ui = self.ui_pad_scope != "p1" || slot_idx == Some(0);
+                    if emit_ui_actions && allow_ui {
+                        if let Some(action) = self.ui_button_action(button) {
                             if matches!(action, "left" | "right" | "up" | "down") {
                                 self.ui_repeat.insert(action, now);
                             }
@@ -826,17 +1274,19 @@ impl InputPoller {
                     }
                 }
                 EventType::ButtonReleased(button, _) => {
-                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
+                    let slot_idx = self.slot_index_for_pad(event.id);
+                    if let Some(slot_idx) = slot_idx {
                         self.pad_slots[slot_idx].raw_buttons &= !raw_gamepad_mask(button);
                     }
                     if emit_ui_actions {
-                        if let Some(action) = Self::ui_button_action(button) {
+                        if let Some(action) = self.ui_button_action(button) {
                             self.ui_repeat.remove(action);
                         }
                     }
                 }
                 EventType::AxisChanged(axis, value, _) => {
-                    if let Some(slot_idx) = self.slot_index_for_pad(event.id) {
+                    let slot_idx = self.slot_index_for_pad(event.id);
+                    if let Some(slot_idx) = slot_idx {
                         let slot = &mut self.pad_slots[slot_idx];
                         match axis {
                             Axis::LeftStickX => slot.lx = value,
@@ -846,7 +1296,8 @@ impl InputPoller {
                             _ => {}
                         }
                     }
-                    if emit_ui_actions {
+                    let allow_ui = self.ui_pad_scope != "p1" || slot_idx == Some(0);
+                    if emit_ui_actions && allow_ui {
                         let (negative, positive) = match axis {
                             Axis::LeftStickX => ("left", "right"),
                             Axis::LeftStickY => ("down", "up"),
@@ -866,6 +1317,7 @@ impl InputPoller {
                     }
                 }
                 EventType::Disconnected => {
+                    self.connected_pads.retain(|e| e.id != event.id);
                     if let Some(pos) = self.pad_slots.iter().position(|s| s.id == Some(event.id)) {
                         self.pad_slots[pos] = PadSlotState::default();
                         if pos == 0 {
@@ -874,6 +1326,7 @@ impl InputPoller {
                     } else if emit_ui_actions {
                         self.ui_repeat.clear();
                     }
+                    self.reconcile_port_slots();
                 }
                 _ => {}
             }
@@ -905,7 +1358,7 @@ impl InputPoller {
     }
 
     pub fn clear_desktop(&mut self) {
-        self.set_rumble(0, 0);
+        self.set_port_rumbles([(0, 0); MAX_CONTROLLER_PORTS]);
         self.ui_repeat.clear();
         for slot in &mut self.pad_slots {
             slot.raw_buttons = 0;
@@ -917,10 +1370,13 @@ impl InputPoller {
         self.pause_requested = false;
         self.keyboard = 0;
         self.virtual_buttons = 0;
-        self.pending = 0;
+        self.pending_kb = 0;
+        self.pending_virt = 0;
         self.stylus = None;
         self.tap = None;
+        self.motion.recenter();
     }
+
     pub fn touch(&mut self, x: f32, y: f32, down: bool) {
         // Slint 传递显示帧全区域归一化坐标 [0.0, 1.0]，统一映射为 libretro [-32767, 32767]。
         // 越界坐标（例如 (-1, -1) 或离开区域）表示指针已离开，清空状态。
@@ -937,49 +1393,69 @@ impl InputPoller {
             }
         }
     }
-    /// Feed the desktop keyboard into the same libretro joypad bitset as a
-    /// controller. This makes the NDS boot menu and games usable without a
-    /// physical gamepad.
+
+    /// 按测试与直传需要输入默认 "snes" 键盘或按活跃平台解析。
     pub fn set_keyboard_key(&mut self, key: &str, pressed: bool) {
-        self.set_keyboard_key_for("", key, pressed);
+        let scope = if self.active_platform.is_empty() {
+            "snes".to_owned()
+        } else {
+            self.active_platform.clone()
+        };
+        self.set_keyboard_key_for(&scope, key, pressed);
     }
 
     /// 改键捕获模式：读取下一个按下的物理手柄键编码（清空普通导航缓冲）。
     pub fn poll_captured_gamepad_button(&mut self) -> Option<&'static str> {
-        let gilrs = self.gilrs.as_mut()?;
-        while let Some(event) = gilrs.next_event() {
-            if let EventType::ButtonPressed(button, _) = event.event {
-                if let Some(code) = gamepad_button_code(button) {
-                    self.ui_repeat.clear();
-                    return Some(code);
+        let mut topology_changed = false;
+        let mut captured = None;
+        if let Some(gilrs) = self.gilrs.as_mut() {
+            while let Some(event) = gilrs.next_event() {
+                if matches!(event.event, EventType::Connected | EventType::Disconnected) {
+                    topology_changed = true;
+                }
+                if let EventType::ButtonPressed(button, _) = event.event {
+                    if let Some(entry) = self.connected_pads.iter().find(|e| e.id == event.id) {
+                        self.last_active_pad_uuid = Some(entry.uuid_key.clone());
+                    }
+                    if let Some(code) = gamepad_button_code(button) {
+                        captured = Some(code);
+                        break;
+                    }
                 }
             }
         }
-        None
+        if topology_changed {
+            self.sync_connected_pads();
+        }
+        if captured.is_some() {
+            self.ui_repeat.clear();
+        }
+        captured
     }
 
-    /// 平台感知的默认键盘键位：基线 + 平台专属键 + 全局/单平台自定义覆盖。
-    /// 同时把键盘事件派发给核心注册的 keyboard callback（ruffle 的 Flash
-    /// 按键只认这个回调；J2ME 数字/字符键也走它；未注册时 no-op）。
+    /// 纯单核心键盘映射（互不继承全局/其它核心），并同步直传 core keyboard callback。
     pub fn set_keyboard_key_for(&mut self, platform: &str, key: &str, pressed: bool) {
-        let overrides = crate::keymap::effective_overrides(
-            &self.custom_keys,
-            &self.platform_custom_keys,
-            platform,
-        );
-        let bit = crate::keymap::resolve_bit(platform, key, &overrides)
+        let overrides = self
+            .scoped_keys
+            .get(platform)
+            .unwrap_or_else(|| empty_binding_map());
+        let bit = crate::keymap::resolve_scope_bit(platform, key, overrides)
             .map(|b| 1u16 << b)
             .unwrap_or(0);
         if pressed {
             self.keyboard |= bit;
-            self.pending |= bit;
+            self.pending_kb |= bit;
         } else {
             self.keyboard &= !bit;
         }
         crate::libretro::send_keyboard_event(pressed, key);
     }
 
-    fn slot_index_for_pad(&mut self, id: gilrs::GamepadId) -> Option<usize> {
+    fn slot_index_for_pad(&mut self, id: GamepadId) -> Option<usize> {
+        if let Some(pos) = self.pad_slots.iter().position(|s| s.id == Some(id)) {
+            return Some(pos);
+        }
+        self.sync_connected_pads();
         if let Some(pos) = self.pad_slots.iter().position(|s| s.id == Some(id)) {
             return Some(pos);
         }
@@ -994,7 +1470,11 @@ impl InputPoller {
     }
 
     pub fn poll(&mut self) -> u16 {
-        let platform = self.active_platform.clone();
+        let platform = if self.active_platform.is_empty() {
+            "snes".to_owned()
+        } else {
+            self.active_platform.clone()
+        };
         self.poll_for(&platform)
     }
 
@@ -1005,47 +1485,48 @@ impl InputPoller {
     pub fn poll_ports(
         &mut self,
         platform: &str,
-    ) -> [crate::libretro::ControllerInput; crate::libretro::MAX_CONTROLLER_PORTS] {
+    ) -> [crate::libretro::ControllerInput; MAX_CONTROLLER_PORTS] {
         let _ = self.pump_gamepad_events(false);
 
-        let overrides = crate::keymap::effective_overrides(
-            &self.custom_gamepad_buttons,
-            &self.platform_custom_gamepad_buttons,
-            platform,
-        );
-        let port0_extra = self.keyboard | self.virtual_buttons | std::mem::take(&mut self.pending);
+        let pad_overrides = self
+            .scoped_pads
+            .get(platform)
+            .unwrap_or_else(|| empty_binding_map());
+        let kb_extra = self.keyboard | std::mem::take(&mut self.pending_kb);
+        let virt_extra = self.virtual_buttons | std::mem::take(&mut self.pending_virt);
+        let right_stick_as_motion = self.motion.right_stick_as_motion();
         let mut out =
-            [crate::libretro::ControllerInput::default(); crate::libretro::MAX_CONTROLLER_PORTS];
+            [crate::libretro::ControllerInput::default(); MAX_CONTROLLER_PORTS];
         for (idx, dst) in out.iter_mut().enumerate() {
             let slot = self.pad_slots[idx];
-            let pad_bits = resolve_gamepad_bits(slot.raw_buttons, &overrides);
-            dst.buttons = if idx == 0 {
-                pad_bits | port0_extra
+            let pad_bits = resolve_gamepad_bits(platform, slot.raw_buttons, pad_overrides);
+            let kb_for_port = if self.keyboard_port == Some(idx as u8) {
+                kb_extra
             } else {
-                pad_bits
+                0
             };
+            let virt_for_port = if idx == 0 { virt_extra } else { 0 };
+            dst.buttons = pad_bits | kb_for_port | virt_for_port;
             dst.lx = normalize_axis_with_deadzone(slot.lx, self.deadzone, false);
             dst.ly = normalize_axis_with_deadzone(slot.ly, self.deadzone, true);
-            dst.rx = normalize_axis_with_deadzone(slot.rx, self.deadzone, false);
-            dst.ry = normalize_axis_with_deadzone(slot.ry, self.deadzone, true);
+            if idx == 0 && right_stick_as_motion {
+                dst.rx = 0;
+                dst.ry = 0;
+            } else {
+                dst.rx = normalize_axis_with_deadzone(slot.rx, self.deadzone, false);
+                dst.ry = normalize_axis_with_deadzone(slot.ry, self.deadzone, true);
+            }
         }
         out
     }
 }
 
-fn resolve_gamepad_bits(raw_buttons: u16, overrides: &BTreeMap<String, String>) -> u16 {
-    if raw_buttons == 0 {
-        return 0;
-    }
-    let mut out = 0u16;
-    for (_, default_bit, code) in crate::keymap::GAMEPAD_BUTTON_DEFAULTS {
-        if (raw_buttons & (1u16 << default_bit)) != 0 {
-            if let Some(mapped_bit) = crate::keymap::resolve_gamepad_bit(code, overrides) {
-                out |= 1u16 << mapped_bit;
-            }
-        }
-    }
-    out
+fn resolve_gamepad_bits(
+    platform: &str,
+    raw_buttons: u16,
+    overrides: &BTreeMap<String, String>,
+) -> u16 {
+    crate::keymap::resolve_scope_gamepad_bits(platform, raw_buttons, overrides)
 }
 
 fn pause_chord(buttons: u16, pressed: Button) -> bool {
@@ -1620,6 +2101,18 @@ impl Runtime {
         Ok(changed)
     }
 
+    pub fn set_anisotropic_filtering(&self, platform: &str, level: u32) -> Result<bool, String> {
+        let changed = crate::libretro::set_anisotropic_filtering(platform, level)?;
+        if changed {
+            if let Some(remote) = &self.remote {
+                if let Some(cap) = crate::libretro::anisotropy_capability(platform) {
+                    remote.set_core_option(cap.key, cap.value_for(level))?;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
     fn active_core(&self) -> Option<std::sync::Arc<Mutex<LibretroCore>>> {
         self.cores.get(&self.platform).cloned()
     }
@@ -1683,6 +2176,39 @@ impl Runtime {
         let pair = crate::libretro::disc_status().unwrap_or((index, index + 1));
         self.bump_reset_epoch();
         Ok(pair)
+    }
+
+    pub fn input_descriptors(&self) -> Vec<CoreInputDescriptor> {
+        if let Some(remote) = &self.remote {
+            return remote.input_descriptors();
+        }
+        crate::libretro::captured_input_descriptors()
+    }
+
+    pub fn controller_info(&self) -> [Vec<CoreControllerType>; MAX_CONTROLLER_PORTS] {
+        if let Some(remote) = &self.remote {
+            return remote.controller_info();
+        }
+        crate::libretro::captured_controller_info()
+    }
+
+    pub fn sensor_active_mask(&self) -> u8 {
+        if let Some(remote) = &self.remote {
+            return remote.sensor_active_mask();
+        }
+        crate::libretro::sensor_active_mask()
+    }
+
+    pub fn set_controller_port_device(&self, port: u32, device_id: u32) -> bool {
+        if let Some(remote) = &self.remote {
+            return remote.set_controller_port_device(port, device_id);
+        }
+        if let Some(core) = self.active_core() {
+            if let Ok(guard) = Self::lock_core_bounded(&core, Duration::from_millis(250)) {
+                return guard.set_controller_port_device(port, device_id);
+            }
+        }
+        false
     }
 
     /// 性能监控：真实模拟 tick 计数（Remote 与 SimThread 统一口径）。
@@ -1861,6 +2387,10 @@ impl Runtime {
         if let Some(remote) = self.remote.clone() {
             if remote.is_sim_active() {
                 remote.send_inputs(&ports, point);
+                if remote.sensor_active_mask() != 0 {
+                    let sensors = self.input.step_motion();
+                    remote.set_sensors(&sensors);
+                }
                 remote.set_pacing_offset_ns(self.audio.pacing_offset_ns());
                 let mut picture = None;
                 let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
@@ -1870,13 +2400,16 @@ impl Runtime {
                         picture = Some(pic);
                     }
                 }
-                let (strong, weak) = remote.rumble();
-                self.input.set_rumble(strong, weak);
+                self.input.set_port_rumbles(remote.port_rumbles());
                 return Ok(picture);
             }
         }
         if let Some(sim) = self.sim.take() {
             sim.send_inputs(ports, point);
+            if crate::libretro::sensor_active_mask() != 0 {
+                let sensors = self.input.step_motion();
+                sim.send_sensors(sensors);
+            }
             sim.set_pacing_offset_ns(self.audio.pacing_offset_ns());
             let mut picture = None;
             let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
@@ -1887,19 +2420,25 @@ impl Runtime {
                 }
             }
             self.sim = Some(sim);
-            let (strong, weak) = crate::libretro::rumble_state();
-            self.input.set_rumble(strong, weak);
+            self.input
+                .set_port_rumbles(crate::libretro::port_rumble_states());
             return Ok(picture);
         }
         let Some(core) = self.active_core() else {
             return Ok(None);
         };
+        if crate::libretro::sensor_active_mask() != 0 {
+            let sensors = self.input.step_motion();
+            if let Ok(guard) = core.try_lock() {
+                guard.set_sensors(&sensors);
+            }
+        }
         let core = core.lock().unwrap();
         core.set_inputs(&ports);
         core.set_pointer(point);
         let (frame, audio) = unsafe { core.run_frame() };
-        let (strong, weak) = crate::libretro::rumble_state();
-        self.input.set_rumble(strong, weak);
+        self.input
+            .set_port_rumbles(crate::libretro::port_rumble_states());
         // 音频采样率来自核心报告的 av_info，缺失时回退到平台档案常量
         let rate = core
             .av_info()
@@ -2068,11 +2607,7 @@ fn prepare_local_on_slots(
     let key = format!("game/{}/{}/{}", profile.id, identity, game_id);
     let options = profiles.effective(&key, profile.id);
     let _ = crate::libretro::set_internal_resolution(profile.id, options.internal);
-    // 3DS（Citra Vulkan / MoltenVK）：硬件着色器在 macOS Apple Silicon 上
-    // 会在特定场景触发 OOM / device lost；关闭硬件着色器走软件着色器。
-    if profile.id == "3ds" {
-        let _ = crate::libretro::set_core_option("citra_use_hw_shaders", "disabled");
-    }
+    let _ = crate::libretro::set_anisotropic_filtering(profile.id, options.anisotropy);
     let boot_state = if profile.parked_unload {
         unsafe { core.lock().unwrap().serialize_state() }.ok()
     } else {
@@ -2234,37 +2769,41 @@ fn platform_key_defaults_and_unsupported_save_state() {
 #[test]
 fn per_platform_gamepad_and_keyboard_bindings_apply_independently() {
     let mut input = InputPoller::new_headless();
-    let mut global_keys = BTreeMap::new();
-    global_keys.insert("a".into(), "z".into());
-    let mut plat_keys = BTreeMap::new();
+    let mut scoped_keys = BTreeMap::new();
     let mut arcade_keys = BTreeMap::new();
     arcade_keys.insert("a".into(), "space".into());
-    plat_keys.insert("arcade".into(), arcade_keys);
+    scoped_keys.insert("arcade".into(), arcade_keys);
+    let mut ui_keys = BTreeMap::new();
+    ui_keys.insert("a".into(), "f9".into());
+    scoped_keys.insert(crate::keymap::SCOPE_UI.into(), ui_keys);
 
-    let mut global_pad = BTreeMap::new();
-    global_pad.insert("a".into(), "east".into());
-    global_pad.insert("b".into(), "south".into());
-    let mut plat_pad = BTreeMap::new();
+    let mut scoped_pads = BTreeMap::new();
     let mut n64_pad = BTreeMap::new();
-    n64_pad.insert("a".into(), "south".into());
-    n64_pad.insert("b".into(), "west".into());
-    plat_pad.insert("n64".into(), n64_pad);
+    n64_pad.insert("b".into(), "east".into()); // N64 A (BIT_B) <- physical East
+    n64_pad.insert("a".into(), "north".into()); // 释放默认 east 给 b
+    scoped_pads.insert("n64".into(), n64_pad);
 
-    input.set_input_bindings(global_keys, plat_keys, global_pad, plat_pad);
+    input.set_scoped_bindings(scoped_keys, scoped_pads);
 
-    // 模拟按下物理手柄 South (bit 8) 与 L2 (bit 12)
+    // 模拟按下物理手柄 South (BIT_A=8), East (BIT_B=0) 与 L2 (BIT_L2=12)
     input.pad_slots[0].raw_buttons = button_bit(Button::South) | button_bit(Button::LeftTrigger2);
-    // NES 继承全局：South -> B (bit 0)，L2 -> L2 (bit 12)
-    assert_eq!(input.poll_for("nes"), (1 << 0) | (1 << 12));
-    // N64 使用平台独立覆盖：South -> A (bit 8)，L2 -> L2 (bit 12)
-    assert_eq!(input.poll_for("n64"), (1 << 8) | (1 << 12));
+    // NES 独立默认：Nintendo 菱形 A=East, B=South, 且无 L2 → South 映射 BIT_B (0), 不受 UI 或其它核心影响
+    assert_eq!(input.poll_for("nes"), 1 << 0);
+    // PS2 独立默认：Cross (BIT_B) = South, L2 = L2 → South(0) + L2(12)
+    assert_eq!(input.poll_for("ps2"), (1 << 0) | (1 << 12));
+    // N64 使用自身自定义：physical East -> BIT_B (0), South 未被 n64 分配，L2 -> L2 (12)
+    input.pad_slots[0].raw_buttons = button_bit(Button::East) | button_bit(Button::LeftTrigger2);
+    assert_eq!(input.poll_for("n64"), (1 << 0) | (1 << 12));
 
-    // 键盘同理：NES 用全局 z -> A；Arcade 用平台 space -> A
+    // 键盘同理：Arcade 自定义 space -> A (bit 8)；NES 不继承 Arcade 或 UI
     input.pad_slots[0].raw_buttons = 0;
     input.set_keyboard_key_for("arcade", "space", true);
     assert_eq!(input.poll_for("arcade"), 1 << 8);
     input.set_keyboard_key_for("arcade", "space", false);
-    input.set_keyboard_key_for("nes", "z", true);
+    input.set_keyboard_key_for("nes", "space", true);
+    assert_eq!(input.poll_for("nes"), 0);
+    input.set_keyboard_key_for("nes", "space", false);
+    input.set_keyboard_key_for("nes", "j", true);
     assert_eq!(input.poll_for("nes"), 1 << 8);
 }
 
@@ -2372,18 +2911,69 @@ fn input_poller_routes_dual_sticks_and_keyboard_per_port() {
     poller.pad_slots[0].ly = 1.0; // gilrs up
     poller.pad_slots[0].rx = -1.0;
     poller.pad_slots[0].ry = -1.0; // gilrs down
-    poller.pad_slots[1].raw_buttons = 1 << 8;
+    poller.pad_slots[1].raw_buttons = button_bit(Button::South); // P2 South -> WiiU B (bit 0)
     poller.pad_slots[1].rx = 1.0;
-    poller.set_keyboard_key("j", true); // A on port 0 only
+    poller.set_keyboard_key_for("wiiu", "j", true); // A on P1 by default
 
     let ports = poller.poll_ports("wiiu");
-    assert_ne!(ports[0].buttons & (1 << 8), 0);
+    assert_eq!(ports[0].buttons, 1 << 8);
     assert_eq!((ports[0].lx, ports[0].ly), (i16::MAX, -i16::MAX));
     assert_eq!((ports[0].rx, ports[0].ry), (-i16::MAX, i16::MAX));
-    assert_eq!(ports[1].buttons, 1 << 8);
+    assert_eq!(ports[1].buttons, 1 << 0);
     assert_eq!((ports[1].rx, ports[1].ry), (i16::MAX, 0));
     assert_eq!(ports[2].buttons, 0);
     assert_eq!(ports[3].buttons, 0);
+
+    // 切换键盘输出到 P2 (index=1)，并验证 P1 不再收到键盘按键
+    poller.set_keyboard_port(Some(1));
+    let p2_ports = poller.poll_ports("wiiu");
+    assert_eq!(p2_ports[0].buttons, 0);
+    assert_eq!(p2_ports[1].buttons, (1 << 0) | (1 << 8));
+
+    // 禁用键盘注入后两者均为空
+    poller.set_keyboard_port(None);
+    let no_kb = poller.poll_ports("wiiu");
+    assert_eq!(no_kb[0].buttons, 0);
+    assert_eq!(no_kb[1].buttons, 1 << 0);
+}
+
+#[test]
+fn motion_engine_mouse_hotkey_right_stick_tilt_and_shake() {
+    let mut poller = InputPoller::new_headless();
+    poller.set_motion_mode(MotionInputMode::MouseHotkey);
+    poller.set_mouse_tilt_active(true);
+    poller.set_mouse_tilt_pos(1.0, 0.25); // tilt +X, -Y
+    let s = poller.step_motion();
+    assert!(s[0][0] > 5.0, "expected positive accel X on right tilt: {:?}", s[0]);
+    assert!(s[0][2] < -2.0, "expected negative accel Z on top tilt: {:?}", s[0]);
+
+    // 切换为右摇杆体感模式后，右摇杆倾斜驱动传感器且不再透传普通 rx/ry
+    poller.set_mouse_tilt_active(false);
+    poller.set_motion_mode(MotionInputMode::RightStickTilt);
+    poller.pad_slots[0].rx = 0.85;
+    poller.pad_slots[0].ry = -0.8;
+    let ports = poller.poll_ports("wiiu");
+    assert_eq!((ports[0].rx, ports[0].ry), (0, 0));
+    let s_stick = poller.step_motion();
+    assert!(s_stick[0][0] > 5.0);
+
+    // 触发摇一摇脉冲
+    poller.trigger_shake();
+    let s_shake = poller.step_motion();
+    assert!(s_shake[0][0].abs() > 10.0 || s_shake[0][1] > 10.0);
+}
+
+#[test]
+fn per_port_rumble_tracks_four_ports_independently() {
+    let mut poller = InputPoller::new_headless();
+    poller.set_port_rumbles([(10_000, 1_000), (20_000, 2_000), (30_000, 3_000), (0, 500)]);
+    assert_eq!(poller.rumble_state(), (10_000, 1_000));
+    assert_eq!(
+        poller.port_rumble_states(),
+        [(10_000, 1_000), (20_000, 2_000), (30_000, 3_000), (0, 500)]
+    );
+    poller.set_rumble_enabled(false);
+    assert_eq!(poller.port_rumble_states(), [(0, 0); MAX_CONTROLLER_PORTS]);
 }
 
 #[test]

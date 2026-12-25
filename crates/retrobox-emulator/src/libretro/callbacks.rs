@@ -2,28 +2,37 @@
 
 use super::context::session;
 use super::ffi::{
-    AvInfo, ControllerInput, CoreMessage, GameGeometry, HwFrame, PixelFormat, PointerInput,
-    SystemAvInfo, VideoFrame, DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD, DEVICE_MOUSE,
-    DEVICE_POINTER, MAX_CONTROLLER_PORTS, PIXEL_RGB565, RETRO_DEVICE_ID_ANALOG_BUTTON,
-    RETRO_DEVICE_ID_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X,
-    RETRO_DEVICE_ID_ANALOG_Y, RETRO_HW_CONTEXT_METAL, RETRO_HW_CONTEXT_OPENGL,
-    RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
-    RETRO_LOG_ERROR, RETRO_LOG_WARN, RETRO_RUMBLE_STRONG, RETRO_RUMBLE_WEAK,
+    AvInfo, ControllerInput, CoreControllerType, CoreInputDescriptor, CoreMessage, GameGeometry,
+    HwFrame, PixelFormat, PointerInput, SensorState, SystemAvInfo, VideoFrame, DEVICE_ANALOG,
+    DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD, DEVICE_MOUSE, DEVICE_POINTER, MAX_CONTROLLER_PORTS,
+    PIXEL_RGB565, RETRO_DEVICE_ID_ANALOG_BUTTON, RETRO_DEVICE_ID_ANALOG_LEFT,
+    RETRO_DEVICE_ID_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, RETRO_DEVICE_ID_ANALOG_Y,
+    RETRO_HW_CONTEXT_METAL, RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2,
+    RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_LOG_ERROR, RETRO_LOG_WARN,
+    RETRO_RUMBLE_STRONG, RETRO_RUMBLE_WEAK,
 };
 use std::ffi::{c_char, c_void, CString};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
-/// Reset cached port-0 rumble motor strengths `(strong, weak)` to `(0, 0)`.
+/// Reset cached per-port rumble motor strengths `(strong, weak)` to `(0, 0)`.
 pub fn reset_rumble() {
     session().reset_rumble();
 }
 
 /// Latest port-0 rumble motor strengths `(strong, weak)` reported by the core.
 pub fn rumble_state() -> (u16, u16) {
-    let packed = session().rumble_state.load(Ordering::Relaxed);
+    let packed = session().port_rumble[0].load(Ordering::Relaxed);
     ((packed >> 16) as u16, packed as u16)
+}
+
+/// 全 4 个玩家端口的最新震动强度 `(strong, weak)`。
+pub fn port_rumble_states() -> [(u16, u16); MAX_CONTROLLER_PORTS] {
+    std::array::from_fn(|i| {
+        let packed = session().port_rumble[i].load(Ordering::Relaxed);
+        ((packed >> 16) as u16, packed as u16)
+    })
 }
 
 pub(super) unsafe extern "C" fn set_rumble_state(
@@ -31,12 +40,12 @@ pub(super) unsafe extern "C" fn set_rumble_state(
     effect: u32,
     strength: u16,
 ) -> bool {
-    if port != 0 {
+    let Some(slot) = session().port_rumble.get(port as usize) else {
         return false;
-    }
+    };
     match effect {
         RETRO_RUMBLE_STRONG => {
-            let _ = session().rumble_state.fetch_update(
+            let _ = slot.fetch_update(
                 Ordering::Relaxed,
                 Ordering::Relaxed,
                 |cur| Some((u32::from(strength) << 16) | (cur & 0xFFFF)),
@@ -44,7 +53,7 @@ pub(super) unsafe extern "C" fn set_rumble_state(
             true
         }
         RETRO_RUMBLE_WEAK => {
-            let _ = session().rumble_state.fetch_update(
+            let _ = slot.fetch_update(
                 Ordering::Relaxed,
                 Ordering::Relaxed,
                 |cur| Some((cur & 0xFFFF_0000) | u32::from(strength)),
@@ -53,6 +62,14 @@ pub(super) unsafe extern "C" fn set_rumble_state(
         }
         _ => false,
     }
+}
+
+pub fn captured_input_descriptors() -> Vec<CoreInputDescriptor> {
+    session().input_descriptors.lock().unwrap().clone()
+}
+
+pub fn captured_controller_info() -> [Vec<CoreControllerType>; MAX_CONTROLLER_PORTS] {
+    session().controller_info.lock().unwrap().clone()
 }
 
 /// 当前核心是否已因 C++ 异常（如 Vulkan device lost）失效。
@@ -276,7 +293,19 @@ fn compute_aspect(base_width: u32, base_height: u32, aspect_ratio: f32) -> f32 {
     }
 }
 
+pub(super) fn normalize_profile_fps(profile_id: &str, fps: f64) -> f64 {
+    if matches!(profile_id, "gc" | "wii") && fps > 75.0 && fps <= 150.0 {
+        // Dolphin 部分 NTSC 游戏在启动早期经 SET_SYSTEM_AV_INFO 报告 119.88 Hz（场频），
+        // 若直接采用会导致前端 2× 抽帧/音频快放；规范化回 59.94 FPS（100% 原速）。
+        fps * 0.5
+    } else {
+        fps
+    }
+}
+
 pub(super) fn seed_initial_av_info(info: AvInfo) {
+    let profile_id = session().current_profile.lock().unwrap().clone();
+    let normalized_fps = normalize_profile_fps(&profile_id, info.fps);
     let mut live = session().live_av_info.lock().unwrap();
     let prev = *live;
     let merged = match prev {
@@ -289,14 +318,21 @@ pub(super) fn seed_initial_av_info(info: AvInfo) {
                 existing.base_height,
                 existing.aspect_ratio,
             ),
-            fps: if info.fps > 1.0 { info.fps } else { existing.fps },
+            fps: if normalized_fps > 1.0 {
+                normalized_fps
+            } else {
+                existing.fps
+            },
             sample_rate: if info.sample_rate >= 4000.0 {
                 info.sample_rate
             } else {
                 existing.sample_rate
             },
         },
-        _ => info,
+        _ => AvInfo {
+            fps: normalized_fps,
+            ..info
+        },
     };
     *live = Some(merged);
 }
@@ -339,6 +375,8 @@ pub(super) fn apply_geometry_update(geom: GameGeometry) {
 }
 
 pub(super) fn apply_system_av_info_update(info: SystemAvInfo) {
+    let profile_id = session().current_profile.lock().unwrap().clone();
+    let normalized_fps = normalize_profile_fps(&profile_id, info.fps);
     let aspect = compute_aspect(info.base_width, info.base_height, info.aspect_ratio);
     {
         let mut live = session().live_av_info.lock().unwrap();
@@ -346,7 +384,7 @@ pub(super) fn apply_system_av_info_update(info: SystemAvInfo) {
             base_width: info.base_width,
             base_height: info.base_height,
             aspect_ratio: aspect,
-            fps: info.fps,
+            fps: normalized_fps,
             sample_rate: info.sample_rate,
         });
     }
@@ -401,11 +439,70 @@ pub(super) unsafe extern "C" fn set_sensor_state(
     action: u32,
     _rate: u32,
 ) -> bool {
-    port == 0 && action <= 5
+    let Some(slot) = session().sensor_enabled.get(port as usize) else {
+        return false;
+    };
+    match action {
+        0 => {
+            slot.fetch_or(1 << 0, Ordering::Relaxed); // ACCEL enable
+            true
+        }
+        1 => {
+            slot.fetch_and(!(1 << 0), Ordering::Relaxed); // ACCEL disable
+            true
+        }
+        2 => {
+            slot.fetch_or(1 << 1, Ordering::Relaxed); // GYRO enable
+            true
+        }
+        3 => {
+            slot.fetch_and(!(1 << 1), Ordering::Relaxed); // GYRO disable
+            true
+        }
+        4 => {
+            slot.fetch_or(1 << 2, Ordering::Relaxed); // ILLUMINANCE enable
+            true
+        }
+        5 => {
+            slot.fetch_and(!(1 << 2), Ordering::Relaxed); // ILLUMINANCE disable
+            true
+        }
+        _ => false,
+    }
 }
 
-pub(super) unsafe extern "C" fn get_sensor_input(_port: u32, _id: u32) -> f32 {
+pub(super) unsafe extern "C" fn get_sensor_input(port: u32, id: u32) -> f32 {
+    let idx = port as usize;
+    if idx >= MAX_CONTROLLER_PORTS {
+        return 0.0;
+    }
+    if id == 6 {
+        return 0.5;
+    }
+    if (id as usize) < 6 {
+        return session()
+            .sensor_values
+            .lock()
+            .map(|vals| vals[idx][id as usize])
+            .unwrap_or(0.0);
+    }
     0.0
+}
+
+pub fn sensor_active_mask() -> u8 {
+    let mut mask = 0u8;
+    for (i, slot) in session().sensor_enabled.iter().enumerate() {
+        if slot.load(Ordering::Relaxed) != 0 {
+            mask |= 1u8 << i;
+        }
+    }
+    mask
+}
+
+pub fn apply_sensor_states(sensors: &[SensorState; MAX_CONTROLLER_PORTS]) {
+    if let Ok(mut guard) = session().sensor_values.lock() {
+        *guard = *sensors;
+    }
 }
 
 /// 把桌面键盘事件派发给核心注册的键盘回调（RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK）。

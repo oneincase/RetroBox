@@ -3,7 +3,10 @@
 //! 子进程通信由专属异步传输线程（`retrobox-remote-sim`）及后台回收器完成，
 //! UI 主线程与 `UiIo` 文件队列永不被核心调用或退卡卡死。
 
-use crate::libretro::{ControllerInput, CoreOptionEntry, PointerInput, MAX_CONTROLLER_PORTS};
+use crate::libretro::{
+    ControllerInput, CoreControllerType, CoreInputDescriptor, CoreOptionEntry, PointerInput,
+    SensorState, MAX_CONTROLLER_PORTS, NEUTRAL_SENSOR_STATE,
+};
 use crate::sim_thread::{compute_paced_frame_duration, SimFrame};
 use retrobox_domain::platform as platforms;
 use retrobox_video::graphics::Options as DisplayOptions;
@@ -67,11 +70,15 @@ const ENV_IPC_FD: &str = "RETROBOX_IPC_FD";
 const ENV_SHM_FD: &str = "RETROBOX_SHM_FD";
 const ENV_SAVE_DIR: &str = "RETROBOX_SAVE_DIR";
 const ENV_DISPLAY_OPTS: &str = "RETROBOX_DISPLAY_OPTS";
+const ENV_WIIU_ADDON_HINTS: &str = "RETROBOX_WIIU_ADDON_HINTS";
+const ENV_PORT_DEVICES: &str = "RETROBOX_PORT_DEVICES";
 
 const FRAME_STATUS_CORE_LOST: u8 = 1 << 0;
 const FRAME_STATUS_SHUTDOWN: u8 = 1 << 1;
 const FRAME_STATUS_MESSAGE: u8 = 1 << 2;
 const FRAME_STATUS_AV_UPDATE: u8 = 1 << 3;
+const FRAME_STATUS_MULTI_RUMBLE: u8 = 1 << 4;
+const FRAME_STATUS_SENSORS: u8 = 1 << 5;
 const PORT_WIRE_BYTES: usize = 10;
 const PORTS_WIRE_LEN: usize = MAX_CONTROLLER_PORTS * PORT_WIRE_BYTES;
 
@@ -88,6 +95,8 @@ const KEY_EVENT: u8 = 10;
 const DISC_STATUS: u8 = 11;
 const DISC_SET: u8 = 12;
 const RESTORE_SRAM: u8 = 13;
+const SET_CONTROLLER_DEVICE: u8 = 14;
+const SENSORS_SET: u8 = 15;
 
 const LIMIT: usize = 128 * 1024 * 1024;
 const FRAME_QUEUE_CAPACITY: usize = 3;
@@ -114,12 +123,16 @@ const DEFAULT_QUIT_GRACE_WINDOW: Duration = Duration::from_millis(120);
 const SAVE_FLUSH_QUIT_GRACE_WINDOW: Duration = Duration::from_millis(2500);
 
 fn startup_timeout_for(platform: &str, rom: &Path) -> Duration {
-    if platform == "wiiu"
-        && rom
-            .extension()
+    startup_timeout_with_addons(platform, rom, &[])
+}
+
+fn startup_timeout_with_addons(platform: &str, rom: &Path, addon_hints: &[PathBuf]) -> Duration {
+    let is_zip = |p: &Path| {
+        p.extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-    {
+    };
+    if platform == "wiiu" && (is_zip(rom) || addon_hints.iter().any(|p| is_zip(p))) {
         ZIP_EXTRACT_STARTUP_TIMEOUT
     } else {
         STARTUP_TIMEOUT
@@ -399,6 +412,95 @@ fn decode_options(buf: &[u8]) -> io::Result<Vec<CoreOptionEntry>> {
         });
     }
     Ok(out)
+}
+
+fn encode_input_meta(
+    sensor_mask: u8,
+    descriptors: &[CoreInputDescriptor],
+    controller_info: &[Vec<CoreControllerType>; MAX_CONTROLLER_PORTS],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(sensor_mask);
+    let desc_len = descriptors.len().min(512);
+    out.extend_from_slice(&(desc_len as u32).to_le_bytes());
+    for d in descriptors.iter().take(desc_len) {
+        out.extend_from_slice(&d.port.to_le_bytes());
+        out.extend_from_slice(&d.device.to_le_bytes());
+        out.extend_from_slice(&d.index.to_le_bytes());
+        out.extend_from_slice(&d.id.to_le_bytes());
+        write_str(&mut out, &d.description);
+    }
+    for port_types in controller_info {
+        let len = port_types.len().min(64);
+        out.extend_from_slice(&(len as u32).to_le_bytes());
+        for t in port_types.iter().take(len) {
+            out.extend_from_slice(&t.id.to_le_bytes());
+            write_str(&mut out, &t.desc);
+        }
+    }
+    out
+}
+
+fn decode_input_meta(
+    buf: &[u8],
+) -> io::Result<(
+    u8,
+    Vec<CoreInputDescriptor>,
+    [Vec<CoreControllerType>; MAX_CONTROLLER_PORTS],
+)> {
+    let mut off = 0usize;
+    if buf.len() < 5 {
+        return Err(invalid());
+    }
+    let sensor_mask = buf[off];
+    off += 1;
+    let desc_len = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
+    off += 4;
+    if desc_len > 1024 {
+        return Err(invalid());
+    }
+    let mut descriptors = Vec::with_capacity(desc_len);
+    for _ in 0..desc_len {
+        if off + 16 > buf.len() {
+            return Err(invalid());
+        }
+        let port = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
+        let device = u32::from_le_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]);
+        let index = u32::from_le_bytes([buf[off + 8], buf[off + 9], buf[off + 10], buf[off + 11]]);
+        let id = u32::from_le_bytes([buf[off + 12], buf[off + 13], buf[off + 14], buf[off + 15]]);
+        off += 16;
+        let description = read_str(buf, &mut off)?;
+        descriptors.push(CoreInputDescriptor {
+            port,
+            device,
+            index,
+            id,
+            description,
+        });
+    }
+    let mut controller_info: [Vec<CoreControllerType>; MAX_CONTROLLER_PORTS] =
+        std::array::from_fn(|_| Vec::new());
+    for port_vec in &mut controller_info {
+        if off + 4 > buf.len() {
+            return Err(invalid());
+        }
+        let len = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
+        off += 4;
+        if len > 128 {
+            return Err(invalid());
+        }
+        port_vec.reserve(len);
+        for _ in 0..len {
+            if off + 4 > buf.len() {
+                return Err(invalid());
+            }
+            let id = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
+            off += 4;
+            let desc = read_str(buf, &mut off)?;
+            port_vec.push(CoreControllerType { id, desc });
+        }
+    }
+    Ok((sensor_mask, descriptors, controller_info))
 }
 
 fn encode_display_opts(o: DisplayOptions) -> String {
@@ -693,6 +795,11 @@ enum CtrlMsg {
         index: u32,
         reply: mpsc::SyncSender<Result<(u32, u32), String>>,
     },
+    SetControllerDevice {
+        port: u32,
+        device_id: u32,
+        reply: mpsc::SyncSender<bool>,
+    },
     Quit,
 }
 
@@ -714,9 +821,15 @@ struct RemoteState {
     hw_backend: AtomicU8,
     disc_status: AtomicU64,
     rumble: AtomicU32,
+    port_rumble: [AtomicU32; MAX_CONTROLLER_PORTS],
+    sensor_active_mask: AtomicU8,
+    sensors: Mutex<[SensorState; MAX_CONTROLLER_PORTS]>,
+    sensors_dirty: AtomicBool,
     pacing_offset_ns: AtomicI64,
     worker_lost: Mutex<Option<String>>,
     cached_options: Mutex<Vec<CoreOptionEntry>>,
+    input_descriptors: Mutex<Vec<CoreInputDescriptor>>,
+    controller_info: Mutex<[Vec<CoreControllerType>; MAX_CONTROLLER_PORTS]>,
     frames: Mutex<VecDeque<SimFrame>>,
     key_events: Mutex<VecDeque<(bool, String)>>,
     frame_seq: AtomicU64,
@@ -1313,6 +1426,8 @@ struct FrameReply {
     worker_cpu_us: u64,
     disc: Option<(u32, u32)>,
     rumble: (u16, u16),
+    extra_rumble: Option<[(u16, u16); MAX_CONTROLLER_PORTS - 1]>,
+    sensor_active_mask: Option<u8>,
     av_update: Option<(Option<f64>, Option<f64>)>,
 }
 
@@ -1421,9 +1536,19 @@ fn apply_frame_reply_telemetry(
     state
         .disc_status
         .store(pack_disc(reply.disc), Ordering::Relaxed);
-    state
-        .rumble
-        .store(pack_rumble(reply.rumble), Ordering::Relaxed);
+    let p0 = pack_rumble(reply.rumble);
+    state.rumble.store(p0, Ordering::Relaxed);
+    state.port_rumble[0].store(p0, Ordering::Relaxed);
+    if let Some(extra) = reply.extra_rumble {
+        for (idx, pair) in extra.iter().enumerate() {
+            if let Some(slot) = state.port_rumble.get(idx + 1) {
+                slot.store(pack_rumble(*pair), Ordering::Relaxed);
+            }
+        }
+    }
+    if let Some(mask) = reply.sensor_active_mask {
+        state.sensor_active_mask.store(mask, Ordering::Relaxed);
+    }
     if (reply.core_lost || reply.shutdown_requested) && state.running.load(Ordering::Acquire) {
         if let Some(msg) = reply.core_message.as_ref() {
             *state.worker_lost.lock().unwrap() = Some(msg.clone());
@@ -1495,6 +1620,8 @@ fn send_frame_rpc_with_scratch(
     let shutdown_requested = (status_flags & FRAME_STATUS_SHUTDOWN) != 0;
     let has_message = (status_flags & FRAME_STATUS_MESSAGE) != 0;
     let has_av_update = (status_flags & FRAME_STATUS_AV_UPDATE) != 0;
+    let has_multi_rumble = (status_flags & FRAME_STATUS_MULTI_RUMBLE) != 0;
+    let has_sensors = (status_flags & FRAME_STATUS_SENSORS) != 0;
     let hw_backend = hdr[2];
     let has_disc = hdr[3] != 0;
     let w = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
@@ -1573,6 +1700,27 @@ fn send_frame_rpc_with_scratch(
     } else {
         None
     };
+    let extra_rumble = if has_multi_rumble {
+        let mut er = [(0u16, 0u16); MAX_CONTROLLER_PORTS - 1];
+        let mut raw = [0u8; (MAX_CONTROLLER_PORTS - 1) * 4];
+        s.read_exact(&mut raw)?;
+        for (idx, chunk) in raw.chunks_exact(4).enumerate() {
+            er[idx] = (
+                u16::from_le_bytes([chunk[0], chunk[1]]),
+                u16::from_le_bytes([chunk[2], chunk[3]]),
+            );
+        }
+        Some(er)
+    } else {
+        None
+    };
+    let sensor_active_mask = if has_sensors {
+        let mut b = [0u8; 1];
+        s.read_exact(&mut b)?;
+        Some(b[0])
+    } else {
+        None
+    };
     Ok(FrameReply {
         image,
         io_surface,
@@ -1586,6 +1734,8 @@ fn send_frame_rpc_with_scratch(
         worker_cpu_us,
         disc,
         rumble,
+        extra_rumble,
+        sensor_active_mask,
         av_update,
     })
 }
@@ -1606,6 +1756,9 @@ fn handle_control(
     match msg {
         CtrlMsg::Quit => {
             state.rumble.store(0, Ordering::Relaxed);
+            for slot in &state.port_rumble {
+                slot.store(0, Ordering::Relaxed);
+            }
             let _ = s.write_all(&[QUIT]);
             s.shutdown();
             return false;
@@ -1754,8 +1907,52 @@ fn handle_control(
             })();
             let _ = reply.send(res);
         }
+        CtrlMsg::SetControllerDevice {
+            port,
+            device_id,
+            reply,
+        } => {
+            let ok = (|| -> io::Result<bool> {
+                s.write_all(&[SET_CONTROLLER_DEVICE])?;
+                s.write_all(&port.to_le_bytes())?;
+                s.write_all(&device_id.to_le_bytes())?;
+                let mut ack = [0u8; 1];
+                s.read_exact(&mut ack)?;
+                Ok(ack[0] != 0)
+            })()
+            .unwrap_or(false);
+            let _ = reply.send(ok);
+        }
     }
     true
+}
+
+#[cfg(any(unix, windows))]
+fn flush_sensors(
+    s: &mut BufferedStream<Stream>,
+    state: &Arc<RemoteState>,
+    last_timeout: &mut Option<Duration>,
+) -> io::Result<()> {
+    if state.sensor_active_mask.load(Ordering::Relaxed) == 0
+        || !state.sensors_dirty.swap(false, Ordering::AcqRel)
+    {
+        return Ok(());
+    }
+    let snapshot = *state.sensors.lock().unwrap();
+    ensure_read_timeout(s, last_timeout, CONTROL_TIMEOUT);
+    let mut pkt = [0u8; 1 + MAX_CONTROLLER_PORTS * 6 * 4];
+    pkt[0] = SENSORS_SET;
+    let mut off = 1;
+    for port in &snapshot {
+        for &val in port {
+            pkt[off..off + 4].copy_from_slice(&val.to_le_bytes());
+            off += 4;
+        }
+    }
+    s.write_all(&pkt)?;
+    let mut ack = [0u8; 1];
+    s.read_exact(&mut ack)?;
+    Ok(())
 }
 
 #[cfg(any(unix, windows))]
@@ -1818,6 +2015,9 @@ fn actor_loop(
 
         if !state.pump_enabled.load(Ordering::Acquire) || state.paused.load(Ordering::Acquire) {
             state.rumble.store(0, Ordering::Relaxed);
+            for slot in &state.port_rumble {
+                slot.store(0, Ordering::Relaxed);
+            }
             next_deadline = Instant::now();
             match ctrl_rx.recv_timeout(Duration::from_millis(8)) {
                 Ok(msg) => {
@@ -1841,6 +2041,12 @@ fn actor_loop(
         }
 
         if let Err(err) = flush_key_events(&mut s, &state, &mut scratch.last_timeout) {
+            if state.running.load(Ordering::Acquire) {
+                *state.worker_lost.lock().unwrap() = Some(err.to_string());
+            }
+            return;
+        }
+        if let Err(err) = flush_sensors(&mut s, &state, &mut scratch.last_timeout) {
             if state.running.load(Ordering::Acquire) {
                 *state.worker_lost.lock().unwrap() = Some(err.to_string());
             }
@@ -1980,9 +2186,13 @@ struct WorkerHandshake {
     hw_backend: u8,
     disc: Option<(u32, u32)>,
     cached_options: Vec<CoreOptionEntry>,
+    sensor_active_mask: u8,
+    input_descriptors: Vec<CoreInputDescriptor>,
+    controller_info: [Vec<CoreControllerType>; MAX_CONTROLLER_PORTS],
 }
 
 const STARTUP_ERR_PREFIX: &[u8] = b"__RETROBOX_ERR__:";
+const STARTUP_PROGRESS_PREFIX: &[u8] = b"__RETROBOX_PROGRESS__:";
 
 fn decode_handshake_identity(raw: Vec<u8>) -> io::Result<String> {
     if let Some(err_bytes) = raw.strip_prefix(STARTUP_ERR_PREFIX) {
@@ -2004,9 +2214,28 @@ fn map_handshake_io_error(err: io::Error) -> io::Error {
 }
 
 #[cfg(any(unix, windows))]
+#[allow(dead_code)]
 fn read_worker_handshake(socket: &mut Stream) -> io::Result<WorkerHandshake> {
+    read_worker_handshake_with_progress(socket, &mut |_, _, _| {})
+}
+
+#[cfg(any(unix, windows))]
+fn read_worker_handshake_with_progress(
+    socket: &mut Stream,
+    on_progress: &mut dyn FnMut(u8, i32, &str),
+) -> io::Result<WorkerHandshake> {
     read_ipc_greeting(socket)?;
-    let raw = receive(socket, 4096).map_err(map_handshake_io_error)?;
+    let mut raw = receive(socket, LIMIT).map_err(map_handshake_io_error)?;
+    while let Some(rest) = raw.strip_prefix(STARTUP_PROGRESS_PREFIX) {
+        if let Ok(text) = std::str::from_utf8(rest) {
+            let mut parts = text.splitn(3, ':');
+            let step = parts.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(1);
+            let pct = parts.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(-1);
+            let detail = parts.next().unwrap_or("");
+            on_progress(step, pct, detail);
+        }
+        raw = receive(socket, LIMIT).map_err(map_handshake_io_error)?;
+    }
     let identity = decode_handshake_identity(raw)?;
     let rate = number(socket)? as f64;
     let fps_milli = number(socket)?;
@@ -2027,6 +2256,8 @@ fn read_worker_handshake(socket: &mut Stream) -> io::Result<WorkerHandshake> {
     };
     let opts_bytes = receive(socket, LIMIT)?;
     let cached_options = decode_options(&opts_bytes)?;
+    let meta_bytes = receive(socket, LIMIT)?;
+    let (sensor_active_mask, input_descriptors, controller_info) = decode_input_meta(&meta_bytes)?;
     if identity.is_empty() || !(4000.0..=384000.0).contains(&rate) {
         return Err(invalid());
     }
@@ -2039,6 +2270,9 @@ fn read_worker_handshake(socket: &mut Stream) -> io::Result<WorkerHandshake> {
         hw_backend,
         disc,
         cached_options,
+        sensor_active_mask,
+        input_descriptors,
+        controller_info,
     })
 }
 
@@ -2073,9 +2307,15 @@ fn build_remote_from_stream(
         hw_backend: AtomicU8::new(hs.hw_backend),
         disc_status: AtomicU64::new(pack_disc(hs.disc)),
         rumble: AtomicU32::new(0),
+        port_rumble: std::array::from_fn(|_| AtomicU32::new(0)),
+        sensor_active_mask: AtomicU8::new(hs.sensor_active_mask),
+        sensors: Mutex::new([NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS]),
+        sensors_dirty: AtomicBool::new(false),
         pacing_offset_ns: AtomicI64::new(0),
         worker_lost: Mutex::new(None),
         cached_options: Mutex::new(hs.cached_options),
+        input_descriptors: Mutex::new(hs.input_descriptors),
+        controller_info: Mutex::new(hs.controller_info),
         frames: Mutex::new(VecDeque::with_capacity(FRAME_QUEUE_CAPACITY)),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
@@ -2139,6 +2379,67 @@ impl Remote {
         platform: &str,
         display: DisplayOptions,
     ) -> io::Result<Self> {
+        Self::start_with_dirs_and_addons(exe, rom, bios, save_dir, platform, display, &[])
+    }
+
+    #[cfg(unix)]
+    pub fn start_with_dirs_and_addons(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
+        platform: &str,
+        display: DisplayOptions,
+        addon_hints: &[PathBuf],
+    ) -> io::Result<Self> {
+        Self::start_with_dirs_addons_and_progress(
+            exe,
+            rom,
+            bios,
+            save_dir,
+            platform,
+            display,
+            addon_hints,
+            &mut |_, _, _| {},
+        )
+    }
+
+    #[cfg(unix)]
+    pub fn start_with_dirs_addons_and_progress(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
+        platform: &str,
+        display: DisplayOptions,
+        addon_hints: &[PathBuf],
+        on_progress: &mut dyn FnMut(u8, i32, &str),
+    ) -> io::Result<Self> {
+        Self::start_with_dirs_addons_devices_and_progress(
+            exe,
+            rom,
+            bios,
+            save_dir,
+            platform,
+            display,
+            addon_hints,
+            &[],
+            on_progress,
+        )
+    }
+
+    #[cfg(unix)]
+    pub fn start_with_dirs_addons_devices_and_progress(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
+        platform: &str,
+        display: DisplayOptions,
+        addon_hints: &[PathBuf],
+        port_devices: &[Option<u32>],
+        on_progress: &mut dyn FnMut(u8, i32, &str),
+    ) -> io::Result<Self> {
         use std::{
             os::unix::process::CommandExt,
             process::{Command, Stdio},
@@ -2156,7 +2457,7 @@ impl Remote {
             let _ = wait_for_active_save_reapers(dir, Duration::from_secs(4));
         }
         let (mut socket, client) = Stream::pair()?;
-        socket.set_read_timeout(Some(startup_timeout_for(platform, rom)))?;
+        socket.set_read_timeout(Some(startup_timeout_with_addons(platform, rom, addon_hints)))?;
         socket.set_write_timeout(Some(Duration::from_secs(10)))?;
         let shm = ShmMapping::create_for_platform(platform).map(Arc::new);
 
@@ -2180,6 +2481,26 @@ impl Remote {
             cmd.env(ENV_SAVE_DIR, dir);
         } else {
             cmd.env_remove(ENV_SAVE_DIR);
+        }
+        if addon_hints.is_empty() {
+            cmd.env_remove(ENV_WIIU_ADDON_HINTS);
+        } else {
+            let joined = addon_hints
+                .iter()
+                .map(|p| p.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("\n");
+            cmd.env(ENV_WIIU_ADDON_HINTS, joined);
+        }
+        if port_devices.iter().any(|d| d.is_some()) {
+            let joined = port_devices
+                .iter()
+                .map(|d| d.map(|v| v.to_string()).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(",");
+            cmd.env(ENV_PORT_DEVICES, joined);
+        } else {
+            cmd.env_remove(ENV_PORT_DEVICES);
         }
         if cfg!(target_os = "macos") {
             let sidecar = resolve_sidecar_vulkan_library_in(exe, profile, &dev_core_dir());
@@ -2249,7 +2570,7 @@ impl Remote {
         drop(client);
 
         let spawned = SpawnedChild { child };
-        let hs = match read_worker_handshake(&mut socket) {
+        let hs = match read_worker_handshake_with_progress(&mut socket, on_progress) {
             Ok(v) => v,
             Err(err) => {
                 shutdown_stream(&socket);
@@ -2278,6 +2599,67 @@ impl Remote {
         save_dir: Option<&Path>,
         platform: &str,
         display: DisplayOptions,
+    ) -> io::Result<Self> {
+        Self::start_with_dirs_and_addons(exe, rom, bios, save_dir, platform, display, &[])
+    }
+
+    #[cfg(windows)]
+    pub fn start_with_dirs_and_addons(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
+        platform: &str,
+        display: DisplayOptions,
+        addon_hints: &[PathBuf],
+    ) -> io::Result<Self> {
+        Self::start_with_dirs_addons_and_progress(
+            exe,
+            rom,
+            bios,
+            save_dir,
+            platform,
+            display,
+            addon_hints,
+            &mut |_, _, _| {},
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn start_with_dirs_addons_and_progress(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
+        platform: &str,
+        display: DisplayOptions,
+        addon_hints: &[PathBuf],
+        on_progress: &mut dyn FnMut(u8, i32, &str),
+    ) -> io::Result<Self> {
+        Self::start_with_dirs_addons_devices_and_progress(
+            exe,
+            rom,
+            bios,
+            save_dir,
+            platform,
+            display,
+            addon_hints,
+            &[],
+            on_progress,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn start_with_dirs_addons_devices_and_progress(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
+        platform: &str,
+        display: DisplayOptions,
+        addon_hints: &[PathBuf],
+        port_devices: &[Option<u32>],
+        on_progress: &mut dyn FnMut(u8, i32, &str),
     ) -> io::Result<Self> {
         use std::process::{Command, Stdio};
         let _profile = platforms::profile_for(platform).ok_or_else(invalid)?;
@@ -2314,6 +2696,26 @@ impl Remote {
         } else {
             cmd.env_remove(ENV_SAVE_DIR);
         }
+        if addon_hints.is_empty() {
+            cmd.env_remove(ENV_WIIU_ADDON_HINTS);
+        } else {
+            let joined = addon_hints
+                .iter()
+                .map(|p| p.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("\n");
+            cmd.env(ENV_WIIU_ADDON_HINTS, joined);
+        }
+        if port_devices.iter().any(|d| d.is_some()) {
+            let joined = port_devices
+                .iter()
+                .map(|d| d.map(|v| v.to_string()).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(",");
+            cmd.env(ENV_PORT_DEVICES, joined);
+        } else {
+            cmd.env_remove(ENV_PORT_DEVICES);
+        }
         cmd.env(
             "RETROBOX_LANG_EN",
             if crate::libretro::core_language_is_english() {
@@ -2328,7 +2730,7 @@ impl Remote {
         if let Some(j) = job.as_ref() {
             let _ = j.assign(&child);
         }
-        let startup_timeout = startup_timeout_for(platform, rom);
+        let startup_timeout = startup_timeout_with_addons(platform, rom, addon_hints);
         let mut socket = match accept.accept(&child, STARTUP_TIMEOUT) {
             Ok(pipe) => pipe,
             Err(err) => {
@@ -2341,7 +2743,7 @@ impl Remote {
         let _ = socket.set_write_timeout(Some(Duration::from_secs(10)));
 
         let spawned = SpawnedChild { child, job };
-        let hs = match read_worker_handshake(&mut socket) {
+        let hs = match read_worker_handshake_with_progress(&mut socket, on_progress) {
             Ok(v) => v,
             Err(err) => {
                 shutdown_stream(&socket);
@@ -2374,6 +2776,48 @@ impl Remote {
         Err(io::Error::Unsupported.into())
     }
 
+    #[cfg(not(any(unix, windows)))]
+    pub fn start_with_dirs_addons_and_progress(
+        _: &Path,
+        _: &Path,
+        _: &Path,
+        _: Option<&Path>,
+        _: &str,
+        _: DisplayOptions,
+        _: &[PathBuf],
+        _: &mut dyn FnMut(u8, i32, &str),
+    ) -> io::Result<Self> {
+        Err(io::Error::Unsupported.into())
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn start_with_dirs_addons_devices_and_progress(
+        _: &Path,
+        _: &Path,
+        _: &Path,
+        _: Option<&Path>,
+        _: &str,
+        _: DisplayOptions,
+        _: &[PathBuf],
+        _: &[Option<u32>],
+        _: &mut dyn FnMut(u8, i32, &str),
+    ) -> io::Result<Self> {
+        Err(io::Error::Unsupported.into())
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn start_with_dirs_and_addons(
+        _: &Path,
+        _: &Path,
+        _: &Path,
+        _: Option<&Path>,
+        _: &str,
+        _: DisplayOptions,
+        _: &[PathBuf],
+    ) -> io::Result<Self> {
+        Err(io::Error::Unsupported.into())
+    }
+
     /// 启用后台异步推帧泵（App 运行环使用；单元测试 `smoke.rs` 直接调 `frame()` 时不启用）。
     pub fn start_sim(&self) {
         self.state.paused.store(false, Ordering::Release);
@@ -2388,6 +2832,9 @@ impl Remote {
         self.state.paused.store(paused, Ordering::Release);
         if paused {
             self.state.rumble.store(0, Ordering::Relaxed);
+            for slot in &self.state.port_rumble {
+                slot.store(0, Ordering::Relaxed);
+            }
         }
     }
 
@@ -2397,6 +2844,37 @@ impl Remote {
 
     pub fn rumble(&self) -> (u16, u16) {
         unpack_rumble(self.state.rumble.load(Ordering::Relaxed))
+    }
+
+    pub fn port_rumbles(&self) -> [(u16, u16); MAX_CONTROLLER_PORTS] {
+        std::array::from_fn(|i| unpack_rumble(self.state.port_rumble[i].load(Ordering::Relaxed)))
+    }
+
+    pub fn sensor_active_mask(&self) -> u8 {
+        self.state.sensor_active_mask.load(Ordering::Relaxed)
+    }
+
+    pub fn set_sensors(&self, sensors: &[SensorState; MAX_CONTROLLER_PORTS]) {
+        if let Ok(mut guard) = self.state.sensors.lock() {
+            *guard = *sensors;
+            self.state.sensors_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn input_descriptors(&self) -> Vec<CoreInputDescriptor> {
+        self.state
+            .input_descriptors
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn controller_info(&self) -> [Vec<CoreControllerType>; MAX_CONTROLLER_PORTS] {
+        self.state
+            .controller_info
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| std::array::from_fn(|_| Vec::new()))
     }
 
     pub fn send_input(&self, buttons: u16, point: Option<PointerInput>) {
@@ -2619,6 +3097,15 @@ impl Remote {
             .map_err(|e| e.to_string())?
     }
 
+    pub fn set_controller_port_device(&self, port: u32, device_id: u32) -> bool {
+        self.request(CONTROL_TIMEOUT, |reply| CtrlMsg::SetControllerDevice {
+            port,
+            device_id,
+            reply,
+        })
+        .unwrap_or(false)
+    }
+
     pub fn frame(&self, buttons: u16, point: Option<PointerInput>) -> io::Result<Output> {
         let mut ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
         ports[0].buttons = buttons;
@@ -2748,7 +3235,19 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
         .map(|s| decode_display_opts(&s))
         .unwrap_or_default();
     let dev_core_dir = dev_core_dir();
-    let (mut core, boot, supports_save, supports_sram) = match (|| -> io::Result<(
+    let ipc_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(s)));
+    let hook_slot = std::sync::Arc::clone(&ipc_slot);
+    crate::libretro::set_startup_progress_hook(Some(Box::new(move |step, pct, detail| {
+        if let Ok(mut guard) = hook_slot.lock() {
+            if let Some(stream) = guard.as_mut() {
+                let clean = detail.replace('\n', " ");
+                let msg = format!("{}{}:{}:{}", String::from_utf8_lossy(STARTUP_PROGRESS_PREFIX), step, pct, clean);
+                let _ = send(stream, msg.as_bytes());
+                let _ = stream.flush();
+            }
+        }
+    })));
+    let load_res = (|| -> io::Result<(
         std::mem::ManuallyDrop<crate::libretro::LibretroCore>,
         Option<Vec<u8>>,
         bool,
@@ -2771,9 +3270,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
         );
         unsafe { core.load_rom_with_display(rom, display_opts) }.map_err(io::Error::other)?;
         let _ = crate::libretro::set_internal_resolution(profile.id, display_opts.internal);
-        if profile.id == "3ds" {
-            let _ = crate::libretro::set_core_option("citra_use_hw_shaders", "disabled");
-        }
+        let _ = crate::libretro::set_anisotropic_filtering(profile.id, display_opts.anisotropy);
         let supports_save = unsafe { core.supports_save_state() };
         let supports_sram = unsafe { core.has_sram() };
         let boot = if supports_save {
@@ -2784,7 +3281,10 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
             None
         };
         Ok((core, boot, supports_save, supports_sram))
-    })() {
+    })();
+    crate::libretro::set_startup_progress_hook(None);
+    let mut s = ipc_slot.lock().unwrap().take().unwrap();
+    let (mut core, boot, supports_save, supports_sram) = match load_res {
         Ok(v) => v,
         Err(err) => {
             let mut payload = STARTUP_ERR_PREFIX.to_vec();
@@ -2819,10 +3319,19 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
     }
     let init_opts = encode_options(&crate::libretro::core_option_entries());
     send(&mut s, &init_opts)?;
+    let init_sensor_mask = crate::libretro::sensor_active_mask();
+    let init_meta = encode_input_meta(
+        init_sensor_mask,
+        &crate::libretro::captured_input_descriptors(),
+        &crate::libretro::captured_controller_info(),
+    );
+    send(&mut s, &init_meta)?;
     let _ = s.flush();
 
     let mut last_fps_milli = fps_milli;
     let mut last_rate_u32 = rate as u32;
+    let mut last_extra_rumble = [(0u16, 0u16); MAX_CONTROLLER_PORTS - 1];
+    let mut last_sensor_mask = init_sensor_mask;
     let mut telemetry_tick = 0u64;
     let mut cached_cpu_us = process_cpu_us();
     let mut reply_buf: Vec<u8> = Vec::with_capacity(8192);
@@ -2921,6 +3430,28 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 };
                 let ok = state.is_some_and(|b| unsafe { core.unserialize_state(b) }.is_ok());
                 s.write_all(&[ok as u8])?;
+            }
+            SET_CONTROLLER_DEVICE => {
+                let mut raw = [0u8; 8];
+                s.read_exact(&mut raw)?;
+                let port = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                let dev = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+                let ok = core.set_controller_port_device(port, dev);
+                s.write_all(&[ok as u8])?;
+            }
+            SENSORS_SET => {
+                let mut raw = [0u8; MAX_CONTROLLER_PORTS * 6 * 4];
+                s.read_exact(&mut raw)?;
+                let mut sensors = [NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS];
+                for (p_idx, port_chunk) in raw.chunks_exact(24).enumerate() {
+                    for (c_idx, f_chunk) in port_chunk.chunks_exact(4).enumerate() {
+                        sensors[p_idx][c_idx] = f32::from_le_bytes([
+                            f_chunk[0], f_chunk[1], f_chunk[2], f_chunk[3],
+                        ]);
+                    }
+                }
+                core.set_sensors(&sensors);
+                s.write_all(&[1])?;
             }
             FRAME => {
                 let mut b = [0u8; 6 + PORTS_WIRE_LEN];
@@ -3033,17 +3564,29 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 let core_msg = crate::libretro::take_core_message()
                     .filter(|m| m.level >= 2 || lost || shutdown)
                     .map(|m| m.text);
+                let all_rumbles = crate::libretro::port_rumble_states();
+                let (rumble_strong, rumble_weak) = all_rumbles[0];
+                let extra_now: [(u16, u16); MAX_CONTROLLER_PORTS - 1] =
+                    [all_rumbles[1], all_rumbles[2], all_rumbles[3]];
+                let extra_changed = extra_now != last_extra_rumble
+                    || extra_now.iter().any(|&(st, wk)| st != 0 || wk != 0);
+                last_extra_rumble = extra_now;
+                let cur_sensor_mask = crate::libretro::sensor_active_mask();
+                let sensor_changed = cur_sensor_mask != last_sensor_mask;
+                last_sensor_mask = cur_sensor_mask;
+
                 let status_flags = (u8::from(lost) * FRAME_STATUS_CORE_LOST)
                     | (u8::from(shutdown) * FRAME_STATUS_SHUTDOWN)
                     | (u8::from(core_msg.is_some()) * FRAME_STATUS_MESSAGE)
-                    | (u8::from(av_changed) * FRAME_STATUS_AV_UPDATE);
+                    | (u8::from(av_changed) * FRAME_STATUS_AV_UPDATE)
+                    | (u8::from(extra_changed) * FRAME_STATUS_MULTI_RUMBLE)
+                    | (u8::from(sensor_changed) * FRAME_STATUS_SENSORS);
                 let backend = current_hw_backend();
                 if telemetry_tick == 0 || telemetry_tick % 15 == 0 {
                     cached_cpu_us = process_cpu_us();
                 }
                 telemetry_tick = telemetry_tick.wrapping_add(1);
                 let cpu_us = cached_cpu_us;
-                let (rumble_strong, rumble_weak) = crate::libretro::rumble_state();
 
                 // 合并整帧响应至单块连续缓冲，一次 write_all 系统调用发完（原需 4-6 次）。
                 reply_buf.clear();
@@ -3088,6 +3631,15 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 if av_changed {
                     reply_buf.extend_from_slice(&cur_fps_milli.to_le_bytes());
                     reply_buf.extend_from_slice(&cur_rate_u32.to_le_bytes());
+                }
+                if extra_changed {
+                    for &(st, wk) in &extra_now {
+                        reply_buf.extend_from_slice(&st.to_le_bytes());
+                        reply_buf.extend_from_slice(&wk.to_le_bytes());
+                    }
+                }
+                if sensor_changed {
+                    reply_buf.push(cur_sensor_mask);
                 }
                 s.write_all(&reply_buf)?;
             }
@@ -3296,9 +3848,15 @@ mod tests {
             hw_backend: AtomicU8::new(0),
             disc_status: AtomicU64::new(0),
             rumble: AtomicU32::new(0),
+            port_rumble: std::array::from_fn(|_| AtomicU32::new(0)),
+            sensor_active_mask: AtomicU8::new(0),
+            sensors: Mutex::new([NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS]),
+            sensors_dirty: AtomicBool::new(false),
             pacing_offset_ns: AtomicI64::new(0),
             worker_lost: Mutex::new(None),
             cached_options: Mutex::new(Vec::new()),
+            input_descriptors: Mutex::new(Vec::new()),
+            controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
             frames: Mutex::new(VecDeque::new()),
             key_events: Mutex::new(VecDeque::new()),
             frame_seq: AtomicU64::new(0),
@@ -3488,9 +4046,15 @@ mod tests {
             hw_backend: AtomicU8::new(0),
             disc_status: AtomicU64::new(0),
             rumble: AtomicU32::new(0),
+            port_rumble: std::array::from_fn(|_| AtomicU32::new(0)),
+            sensor_active_mask: AtomicU8::new(0),
+            sensors: Mutex::new([NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS]),
+            sensors_dirty: AtomicBool::new(false),
             pacing_offset_ns: AtomicI64::new(0),
             worker_lost: Mutex::new(None),
             cached_options: Mutex::new(Vec::new()),
+            input_descriptors: Mutex::new(Vec::new()),
+            controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
             frames: Mutex::new(VecDeque::new()),
             key_events: Mutex::new(VecDeque::new()),
             frame_seq: AtomicU64::new(0),
@@ -3620,9 +4184,15 @@ mod tests {
                 hw_backend: AtomicU8::new(0),
                 disc_status: AtomicU64::new(0),
                 rumble: AtomicU32::new(0),
+                port_rumble: std::array::from_fn(|_| AtomicU32::new(0)),
+                sensor_active_mask: AtomicU8::new(0),
+                sensors: Mutex::new([NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS]),
+                sensors_dirty: AtomicBool::new(false),
                 pacing_offset_ns: AtomicI64::new(0),
                 worker_lost: Mutex::new(None),
                 cached_options: Mutex::new(Vec::new()),
+                input_descriptors: Mutex::new(Vec::new()),
+                controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
                 frames: Mutex::new(VecDeque::new()),
                 key_events: Mutex::new(VecDeque::new()),
                 frame_seq: AtomicU64::new(0),
@@ -3882,9 +4452,15 @@ mod tests {
             hw_backend: AtomicU8::new(0),
             disc_status: AtomicU64::new(0),
             rumble: AtomicU32::new(0),
+            port_rumble: std::array::from_fn(|_| AtomicU32::new(0)),
+            sensor_active_mask: AtomicU8::new(0),
+            sensors: Mutex::new([NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS]),
+            sensors_dirty: AtomicBool::new(false),
             pacing_offset_ns: AtomicI64::new(0),
             worker_lost: Mutex::new(None),
             cached_options: Mutex::new(Vec::new()),
+            input_descriptors: Mutex::new(Vec::new()),
+            controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
             frames: Mutex::new(VecDeque::new()),
             key_events: Mutex::new(VecDeque::new()),
             frame_seq: AtomicU64::new(0),
@@ -3956,9 +4532,15 @@ mod tests {
                 hw_backend: AtomicU8::new(0),
                 disc_status: AtomicU64::new(0),
                 rumble: AtomicU32::new(0),
+                port_rumble: std::array::from_fn(|_| AtomicU32::new(0)),
+                sensor_active_mask: AtomicU8::new(0),
+                sensors: Mutex::new([NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS]),
+                sensors_dirty: AtomicBool::new(false),
                 pacing_offset_ns: AtomicI64::new(0),
                 worker_lost: Mutex::new(None),
                 cached_options: Mutex::new(Vec::new()),
+                input_descriptors: Mutex::new(Vec::new()),
+                controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
                 frames: Mutex::new(VecDeque::new()),
                 key_events: Mutex::new(VecDeque::new()),
                 frame_seq: AtomicU64::new(0),
@@ -4144,5 +4726,133 @@ mod tests {
         let mut tail = vec![0u8; data.len() - 3228];
         bs.read_exact(&mut tail).unwrap();
         assert_eq!(&tail[..], &data[3228..]);
+    }
+
+    #[test]
+    fn encode_and_decode_input_meta_roundtrips_descriptors_controller_info_and_sensors() {
+        let descriptors = vec![
+            CoreInputDescriptor {
+                port: 0,
+                device: 1,
+                index: 0,
+                id: 0,
+                description: "Jump / Confirm".to_owned(),
+            },
+            CoreInputDescriptor {
+                port: 1,
+                device: 257,
+                index: 0,
+                id: 8,
+                description: "Boost".to_owned(),
+            },
+        ];
+        let mut controller_info: [Vec<CoreControllerType>; MAX_CONTROLLER_PORTS] =
+            std::array::from_fn(|_| Vec::new());
+        controller_info[0] = vec![
+            CoreControllerType {
+                id: 1,
+                desc: "Wii U GamePad".to_owned(),
+            },
+            CoreControllerType {
+                id: 257,
+                desc: "Wii U Pro Controller".to_owned(),
+            },
+        ];
+        controller_info[1] = vec![CoreControllerType {
+            id: 257,
+            desc: "Wii U Pro Controller".to_owned(),
+        }];
+        let encoded = encode_input_meta(0b11, &descriptors, &controller_info);
+        let (mask, dec_desc, dec_info) = decode_input_meta(&encoded).unwrap();
+        assert_eq!(mask, 0b11);
+        assert_eq!(dec_desc, descriptors);
+        assert_eq!(dec_info, controller_info);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn step_frame_reads_multi_rumble_and_sensor_status_tail() {
+        let (parent_sock, mut child_sock) = Stream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let mut req = [0u8; 7 + PORTS_WIRE_LEN];
+            child_sock.read_exact(&mut req).expect("read frame req");
+            let mut reply = Vec::new();
+            reply.push(u8::MAX);
+            reply.push(FRAME_STATUS_MULTI_RUMBLE | FRAME_STATUS_SENSORS);
+            reply.push(HW_BACKEND_SW);
+            reply.push(0);
+            reply.extend_from_slice(&0u32.to_le_bytes());
+            reply.extend_from_slice(&0u32.to_le_bytes());
+            reply.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+            reply.extend_from_slice(&0u64.to_le_bytes());
+            reply.extend_from_slice(&111u16.to_le_bytes());
+            reply.extend_from_slice(&222u16.to_le_bytes());
+            reply.extend_from_slice(&0u32.to_le_bytes()); // audio bytes
+            // extra rumble ports 1..3
+            reply.extend_from_slice(&333u16.to_le_bytes());
+            reply.extend_from_slice(&444u16.to_le_bytes());
+            reply.extend_from_slice(&555u16.to_le_bytes());
+            reply.extend_from_slice(&666u16.to_le_bytes());
+            reply.extend_from_slice(&0u16.to_le_bytes());
+            reply.extend_from_slice(&0u16.to_le_bytes());
+            // sensor_active_mask
+            reply.push(0b11);
+            child_sock.write_all(&reply).expect("write multi rumble frame");
+        });
+        let state = Arc::new(RemoteState {
+            rate: 48_000.0,
+            fps: 60.0,
+            live_fps_milli: AtomicU32::new(60_000),
+            running: AtomicBool::new(true),
+            pump_enabled: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
+            point: AtomicU64::new(0),
+            tap_point: AtomicU64::new(0),
+            speed: AtomicU32::new(1),
+            ticks: AtomicU64::new(0),
+            core_lost: AtomicBool::new(false),
+            worker_cpu_us: AtomicU64::new(0),
+            hw_backend: AtomicU8::new(0),
+            disc_status: AtomicU64::new(0),
+            rumble: AtomicU32::new(0),
+            port_rumble: std::array::from_fn(|_| AtomicU32::new(0)),
+            sensor_active_mask: AtomicU8::new(0),
+            sensors: Mutex::new([NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS]),
+            sensors_dirty: AtomicBool::new(false),
+            pacing_offset_ns: AtomicI64::new(0),
+            worker_lost: Mutex::new(None),
+            cached_options: Mutex::new(Vec::new()),
+            input_descriptors: Mutex::new(Vec::new()),
+            controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
+            frames: Mutex::new(VecDeque::new()),
+            key_events: Mutex::new(VecDeque::new()),
+            frame_seq: AtomicU64::new(0),
+        });
+        let mut parent = BufferedStream::new(parent_sock);
+        let mut scratch = FrameScratch::default();
+        let mut fps = 60.0;
+        let mut rate = 48_000.0;
+        let (tx, rx) = mpsc::sync_channel(1);
+        assert!(handle_control(
+            &mut parent,
+            None,
+            &state,
+            CtrlMsg::StepFrame {
+                ports: [ControllerInput::default(); MAX_CONTROLLER_PORTS],
+                point: None,
+                reply: tx,
+            },
+            &mut scratch,
+            &mut fps,
+            &mut rate,
+        ));
+        rx.recv().unwrap().unwrap();
+        server.join().unwrap();
+        assert_eq!(unpack_rumble(state.port_rumble[0].load(Ordering::Relaxed)), (111, 222));
+        assert_eq!(unpack_rumble(state.port_rumble[1].load(Ordering::Relaxed)), (333, 444));
+        assert_eq!(unpack_rumble(state.port_rumble[2].load(Ordering::Relaxed)), (555, 666));
+        assert_eq!(unpack_rumble(state.port_rumble[3].load(Ordering::Relaxed)), (0, 0));
+        assert_eq!(state.sensor_active_mask.load(Ordering::Relaxed), 0b11);
     }
 }

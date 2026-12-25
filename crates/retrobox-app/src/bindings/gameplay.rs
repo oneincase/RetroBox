@@ -375,7 +375,7 @@ pub(super) fn bind_gameplay_actions(
             if let Some(ui) = ui_handle.upgrade() {
                 let opening = !ui.get_pause_open();
                 if opening {
-                    let (id, wiiu_mode) = {
+                    let (id, wiiu_mode, has_motion, r_tilt) = {
                         let rt = runtime.borrow();
                         rt.audio.flush();
                         eprintln!(
@@ -386,17 +386,25 @@ pub(super) fn bind_gameplay_actions(
                         (
                             rt.active_game_id.clone(),
                             screen_view_mode_label(&rt, ui.get_is_english()),
+                            core_profile(&rt.platform).supports_motion
+                                || rt.sensor_active_mask() != 0,
+                            rt.input.is_right_stick_tilt_active(),
                         )
                     };
                     ui.set_screen_view_mode(wiiu_mode.into());
+                    ui.set_core_has_motion(has_motion);
+                    ui.set_right_stick_tilt_active(r_tilt);
                     if let Some(id) = id {
                         inspect_slots_into_ui(&ui, &session.engine, id);
                     }
                     let mut rt = runtime.borrow_mut();
                     rt.input.clear_desktop();
+                    publish_connected_pads(&ui, &mut rt);
                     rt.stop_sim();
                     rt.audio.flush();
                 } else {
+                    ui.set_pause_input_open(false);
+                    ui.set_capturing_action("".into());
                     let mut rt = runtime.borrow_mut();
                     rt.input.clear_desktop();
                     if rt.platform == "psv" && ui.get_psv_rear_touch() {
@@ -409,6 +417,94 @@ pub(super) fn bind_gameplay_actions(
                 }
                 ui.set_pause_open(opening);
             }
+        }
+    });
+
+    ui.on_open_pause_input({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let prefs = Arc::clone(prefs);
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let mut rt = runtime.borrow_mut();
+            if rt.platform.is_empty() {
+                return;
+            }
+            ui.set_capturing_action("".into());
+            ui.set_input_platform(rt.platform.clone().into());
+            let guard = prefs.lock().unwrap();
+            publish_key_bindings(&ui, &guard, Some(&rt));
+            publish_connected_pads(&ui, &mut rt);
+            ui.set_pause_input_open(true);
+        }
+    });
+
+    ui.on_close_pause_input({
+        let ui_handle = ui.as_weak();
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                ui.set_capturing_action("".into());
+                ui.set_pause_input_open(false);
+                ui.invoke_focus_home();
+            }
+        }
+    });
+
+    ui.on_toggle_right_stick_tilt({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let active = runtime.borrow_mut().input.toggle_right_stick_tilt();
+            ui.set_right_stick_tilt_active(active);
+            ui.set_toast(
+                if ui.get_is_english() {
+                    if active { "Right-stick motion tilt: ON" } else { "Right-stick motion tilt: OFF" }
+                } else if active {
+                    "已开启：右摇杆模拟体感倾斜"
+                } else {
+                    "已关闭：右摇杆恢复普通视角控制"
+                }
+                .into(),
+            );
+        }
+    });
+
+    ui.on_trigger_motion_shake({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        move || {
+            runtime.borrow_mut().input.trigger_shake();
+            if let Some(ui) = ui_handle.upgrade() {
+                if ui.get_pause_open() || ui.get_pause_input_open() {
+                    ui.set_toast(
+                        if ui.get_is_english() {
+                            "Triggered motion shake impulse"
+                        } else {
+                            "已发送体感摇一摇信号"
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+    });
+
+    ui.on_recenter_motion({
+        let runtime = Rc::clone(runtime);
+        move || {
+            runtime.borrow_mut().input.recenter_motion();
+        }
+    });
+
+    ui.on_set_mouse_motion({
+        let runtime = Rc::clone(runtime);
+        move |x, y, active| {
+            let mut rt = runtime.borrow_mut();
+            if active {
+                rt.input.set_mouse_tilt_pos(x, y);
+            }
+            rt.input.set_mouse_tilt_active(active);
         }
     });
 

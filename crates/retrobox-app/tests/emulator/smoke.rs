@@ -495,3 +495,306 @@ fn citra_3ds_screen_layout_and_swap_switches_live_in_worker() {
     }
     drop(remote);
 }
+
+#[test]
+#[ignore = "needs real ROMs (RETROBOX_3DS_ROM / _GC_ROM / _PS2_ROM / _PSV_ROM / _DREAMCAST_ROM / _WIIU_ROM)"]
+fn worker_verifies_3ds_defaults_gc_speed_and_ps2_psv_live_af() {
+    let _guard = SERIAL.lock().unwrap();
+    let bios = PathBuf::from(
+        env::var_os("RETROBOX_BIOS_DIR").unwrap_or_else(|| std::ffi::OsString::from(".")),
+    );
+    let bin = env!("CARGO_BIN_EXE_retrobox");
+    let mut verified = 0usize;
+
+    if let Ok(rom) = env::var("RETROBOX_3DS_ROM") {
+        let remote = runtime::core_process::Remote::start(bin.as_ref(), std::path::Path::new(&rom), &bios, "3ds")
+            .expect("3ds start");
+        let opts = remote.cached_core_options();
+        let val = |k: &str| {
+            opts.iter()
+                .find(|o| o.key == k)
+                .map(|o| o.current_value.as_str())
+        };
+        assert_eq!(val("citra_use_hw_shaders"), Some("enabled"));
+        assert_eq!(val("citra_layout_option"), Some("Single Screen Only"));
+        assert_eq!(val("citra_swap_screen"), Some("Top"));
+        assert_eq!(val("citra_use_hw_shader_cache"), Some("disabled"));
+        let mut frame_dims = None;
+        for _ in 0..90 {
+            if let Some((_, w, h)) = remote.frame(0, None).expect("3ds frame").image {
+                frame_dims = Some((w, h));
+                break;
+            }
+        }
+        println!("[verify-3ds] single-top frame={frame_dims:?}");
+        assert!(frame_dims.is_some());
+        verified += 1;
+        drop(remote);
+    }
+
+    if let Ok(rom) = env::var("RETROBOX_GC_ROM") {
+        let remote = runtime::core_process::Remote::start(bin.as_ref(), std::path::Path::new(&rom), &bios, "gc")
+            .expect("gc start");
+        let spd = remote
+            .cached_core_options()
+            .into_iter()
+            .find(|o| o.key == "dolphin_emulation_speed")
+            .map(|o| o.current_value);
+        assert_eq!(spd.as_deref(), Some("1.0"));
+        let fps = remote.live_fps().unwrap_or(0.0);
+        println!("[verify-gc] initial fps={fps:.2} rate={}", remote.rate);
+        assert!(fps > 45.0 && fps <= 65.0, "GC fps must normalize below 65 Hz, got {fps}");
+        remote.start_sim();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let live_fps = remote.live_fps().unwrap_or(0.0);
+        let ticks = remote.tick_count();
+        println!("[verify-gc] after 3s: ticks={ticks} live_fps={live_fps:.2}");
+        assert!(
+            live_fps > 45.0 && live_fps <= 65.0,
+            "GC live_fps after sim must stay 1x (~59.94), got {live_fps}"
+        );
+        assert!(ticks <= 240, "GC sim must not run at 2x speed (ticks={ticks} in 3s)");
+        verified += 1;
+        drop(remote);
+    }
+
+    if let Ok(rom) = env::var("RETROBOX_PS2_ROM") {
+        let save_tmp = std::env::temp_dir().join("retrobox-smoke-ps2-save");
+        let _ = std::fs::create_dir_all(&save_tmp);
+        let remote = runtime::core_process::Remote::start_with_dirs(
+            bin.as_ref(),
+            std::path::Path::new(&rom),
+            &bios,
+            Some(&save_tmp),
+            "ps2",
+            retrobox_video::graphics::Options {
+                internal: 2,
+                anisotropy: 2,
+                ..Default::default()
+            },
+        )
+        .expect("ps2 start");
+        let val = |list: &[libretro::CoreOptionEntry], k: &str| {
+            list.iter()
+                .find(|o| o.key == k)
+                .map(|o| o.current_value.clone())
+        };
+        let init_opts = remote.cached_core_options();
+        assert_eq!(val(&init_opts, "pcsx2_upscale_multiplier").as_deref(), Some("2x"));
+        assert_eq!(val(&init_opts, "pcsx2_anisotropic_filtering").as_deref(), Some("4x"));
+        remote
+            .set_core_option("pcsx2_anisotropic_filtering", "16x")
+            .expect("ps2 live AF update");
+        let updated_opts = remote.cached_core_options();
+        assert_eq!(val(&updated_opts, "pcsx2_anisotropic_filtering").as_deref(), Some("16x"));
+        for _ in 0..90 {
+            if remote.frame(0, None).expect("ps2 frame").image.is_some() {
+                break;
+            }
+        }
+        println!("[verify-ps2] live AF=16x verified");
+        verified += 1;
+        drop(remote);
+    }
+
+    if let Ok(rom) = env::var("RETROBOX_PSV_ROM") {
+        let save_tmp = std::env::temp_dir().join("retrobox-smoke-psv-save");
+        let _ = std::fs::create_dir_all(&save_tmp);
+        let remote = runtime::core_process::Remote::start_with_dirs(
+            bin.as_ref(),
+            std::path::Path::new(&rom),
+            &bios,
+            Some(&save_tmp),
+            "psv",
+            retrobox_video::graphics::Options {
+                internal: 1,
+                anisotropy: 2,
+                ..Default::default()
+            },
+        )
+        .expect("psv start");
+        let val = |list: &[libretro::CoreOptionEntry], k: &str| {
+            list.iter()
+                .find(|o| o.key == k)
+                .map(|o| o.current_value.clone())
+        };
+        let init_opts = remote.cached_core_options();
+        assert_eq!(val(&init_opts, "vita3k_anisotropic_filtering").as_deref(), Some("4"));
+        remote
+            .set_core_option("vita3k_anisotropic_filtering", "16")
+            .expect("psv live AF update");
+        let updated_opts = remote.cached_core_options();
+        assert_eq!(val(&updated_opts, "vita3k_anisotropic_filtering").as_deref(), Some("16"));
+        println!("[verify-psv] live AF=16 verified");
+        verified += 1;
+        drop(remote);
+    }
+
+    assert!(verified > 0, "set at least one RETROBOX_*_ROM env var");
+}
+
+#[test]
+#[ignore = "requires RETROBOX_WIIU_DIR pointing to real Wii U folder (verifies scan dedup & Cemu update+DLC launch)"]
+fn wiiu_real_folder_dedup_and_addon_launch_smoke() {
+    use retrobox_domain::platform::resolve_wiiu_nus_info;
+    use retrobox_domain::save::{classify_wiiu_title_id, wiiu_base_title_id, WiiuTitleKind};
+    use retrobox_library::catalog::{GameEntry, GameLibrary};
+    use std::collections::HashSet;
+
+    let _guard = SERIAL.lock().unwrap();
+    let wiiu_dir = PathBuf::from(env::var("RETROBOX_WIIU_DIR").expect("set RETROBOX_WIIU_DIR"));
+    let root = std::env::temp_dir().join(format!("retrobox-wiiu-verify-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    // 1. Clean scan of the real Wii U directory
+    let clean_index = root.join("clean/library.tsv");
+    std::fs::create_dir_all(clean_index.parent().unwrap()).unwrap();
+    let mut lib = GameLibrary::open(&clean_index).expect("open clean index");
+    let inserted = lib.scan_and_upsert(&wiiu_dir).expect("scan real wiiu dir");
+    println!("[wiiu-scan] inserted={inserted} total={}", lib.entries().len());
+    let mut seen_bases = HashSet::new();
+    for entry in lib.entries() {
+        let addons = lib.wiiu_addons_for_game(&entry.path);
+        let (tid, ver) = resolve_wiiu_nus_info(&entry.path);
+        println!(
+            "[wiiu-entry] id={} title={:?} tid={tid:?} v{ver} path={} addons={addons:?}",
+            entry.id,
+            entry.title,
+            entry.path.display()
+        );
+        assert_eq!(entry.platform, "wiiu");
+        if let Some(tid) = tid.as_deref() {
+            assert_eq!(
+                classify_wiiu_title_id(tid),
+                WiiuTitleKind::Base,
+                "non-base title leaked into library: {tid}"
+            );
+            let base = wiiu_base_title_id(tid).unwrap_or_else(|| tid.to_string());
+            assert!(
+                seen_bases.insert(base.clone()),
+                "duplicate base title_id in library: {base}"
+            );
+        }
+    }
+
+    // Pick BOTW (or first entry with addons)
+    let botw = lib
+        .entries()
+        .iter()
+        .find(|e| {
+            resolve_wiiu_nus_info(&e.path).0.as_deref() == Some("00050000101c9300")
+                || !lib.wiiu_addons_for_game(&e.path).is_empty()
+        })
+        .expect("expected a Wii U base entry with addons")
+        .clone();
+    let addons = lib.wiiu_addons_for_game(&botw.path);
+    assert!(
+        addons.len() >= 2,
+        "expected update+DLC addons for {:?}, got {addons:?}",
+        botw.path
+    );
+
+    // 2. Pre-seeded dirty library.tsv containing legacy Update/DLC entries + duplicate Base
+    let dirty_index = root.join("dirty/library.tsv");
+    std::fs::create_dir_all(dirty_index.parent().unwrap()).unwrap();
+    let mut dirty = GameLibrary::open(&dirty_index).expect("open dirty index");
+    for (i, addon) in addons.iter().enumerate() {
+        let addon_rom = addon.join("title.tmd");
+        if addon_rom.is_file() {
+            dirty.upsert_entry(GameEntry {
+                id: format!("legacy-addon-{i}"),
+                title: format!("Legacy Addon {i}"),
+                platform: "wiiu".into(),
+                path: addon_rom,
+                sha256: String::new(),
+                size: 123,
+                modified_at: 0,
+                cover_path: None,
+                favorite: false,
+                last_played_at: 0,
+            });
+        }
+    }
+    let dup_botw_path = root.join("dup-botw/title.tmd");
+    std::fs::create_dir_all(dup_botw_path.parent().unwrap()).unwrap();
+    std::fs::copy(&botw.path, &dup_botw_path).expect("copy botw title.tmd for dedup test");
+    dirty.upsert_entry(GameEntry {
+        id: "wiiu-dup-botw".into(),
+        title: "BOTW Duplicate".into(),
+        platform: "wiiu".into(),
+        path: dup_botw_path,
+        sha256: String::new(),
+        size: 1,
+        modified_at: 0,
+        cover_path: None,
+        favorite: true,
+        last_played_at: 123456,
+    });
+    dirty.scan_and_upsert(&wiiu_dir).expect("rescan dirty dir");
+    assert_eq!(
+        dirty.entries().len(),
+        lib.entries().len(),
+        "dirty rescan must match clean entry count"
+    );
+    let dirty_botw = dirty
+        .entries()
+        .iter()
+        .find(|e| e.id == botw.id)
+        .expect("BOTW present after dirty rescan");
+    assert!(
+        dirty_botw.favorite,
+        "dedup must preserve favorite state from duplicate base"
+    );
+    assert_eq!(dirty_botw.last_played_at, 123456);
+    println!(
+        "[wiiu-dirty] collapsed cleanly to {} entries, retained favorite={} last_played_at={}",
+        dirty.entries().len(),
+        dirty_botw.favorite,
+        dirty_botw.last_played_at
+    );
+
+    // 3. Launch BOTW through isolated worker with discovered addons
+    let bios_dir = env::var_os("RETROBOX_BIOS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("bios"));
+    let save_dir = root.join("save");
+    std::fs::create_dir_all(&bios_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_retrobox");
+    let remote = runtime::core_process::Remote::start_with_dirs_and_addons(
+        bin.as_ref(),
+        &botw.path,
+        &bios_dir,
+        Some(&save_dir),
+        "wiiu",
+        retrobox_video::graphics::Options::default(),
+        &addons,
+    )
+    .expect("start Wii U worker with addons");
+
+    let mut frames = 0usize;
+    let mut dims = (0u32, 0u32);
+    for _ in 0..900 {
+        let out = remote.frame(0, None).expect("wiiu worker frame");
+        if let Some((_, w, h)) = out.image {
+            dims = (w, h);
+            frames += 1;
+        } else if let Some((sid, w, h)) = out.io_surface {
+            assert_ne!(sid, 0);
+            dims = (w, h);
+            frames += 1;
+        }
+        if frames >= 5 {
+            break;
+        }
+    }
+    println!(
+        "[wiiu-launch] hw_backend={} dims={dims:?} frames={frames} identity={}",
+        remote.hw_backend(),
+        remote.identity
+    );
+    assert!(frames > 0, "BOTW produced 0 frames");
+    drop(remote);
+    let _ = std::fs::remove_dir_all(&root);
+}

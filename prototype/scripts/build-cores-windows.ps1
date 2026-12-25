@@ -248,6 +248,7 @@ if ($Filter -eq "cemu" -or ($BuildCemu -and $Filter -eq "all")) {
     $prevPath = $env:Path
     try {
         git submodule update --init --recursive --depth=1
+        Invoke-PatchSafe $cemuDir (Join-Path $ScriptDir "cemu-libretro-04-addon-titles.patch")
         $makeCmd = (Get-Command make.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         if (-not $makeCmd -and (Test-Path "C:\msys64\usr\bin\make.exe")) { $makeCmd = "C:\msys64\usr\bin\make.exe" }
         if (-not $makeCmd) { throw "MSYS2 make.exe not found; parallel-gx2 requires MSYS2 MINGW64 toolchain." }

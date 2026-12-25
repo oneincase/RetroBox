@@ -1233,6 +1233,7 @@ fn p3_settings_key_capture_and_preferences_wiring() {
             action: (*act).into(),
             label: (*act).into(),
             key_name: def.to_ascii_uppercase().into(),
+            hint: "".into(),
         })
         .collect();
     ui.set_key_bindings(ModelRc::new(VecModel::from(bindings_rows)));
@@ -1388,6 +1389,7 @@ fn settings_focus_navigation_covers_updater_webdav_cores_and_mapper() {
             action: (*act).into(),
             label: (*act).into(),
             key_name: def.to_ascii_uppercase().into(),
+            hint: "".into(),
         })
         .collect();
     ui.set_key_bindings(ModelRc::new(VecModel::from(bindings_rows.clone())));
@@ -3333,6 +3335,7 @@ fn generate_readme_showcase_screenshots() {
             action: (*act).into(),
             label: (*act).into(),
             key_name: def.to_ascii_uppercase().into(),
+            hint: "".into(),
         })
         .collect();
     ui.set_key_bindings(ModelRc::new(VecModel::from(bindings_rows)));
@@ -4079,6 +4082,7 @@ fn batch4c_responsive_anti_collision_perf_hud_and_psv_sync_fixes() {
             action: (*act).into(),
             label: (*act).into(),
             key_name: def.to_ascii_uppercase().into(),
+            hint: "".into(),
         })
         .collect();
     ui.set_key_bindings(ModelRc::new(VecModel::from(bindings_rows.clone())));
@@ -4296,4 +4300,401 @@ fn batch4d_prompts_card_polish_home_exit_and_i18n_fixes() {
     settle();
     assert!(ui.window().take_snapshot().is_ok());
     ui.set_app_exit_confirm_open(false);
+}
+
+#[test]
+fn playing_page_preserves_transparent_rounded_corners_and_clears_when_fullscreen() {
+    let ui = window();
+    let w = 1280u32;
+    let h = 720u32;
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    for px in buf.make_mut_slice() {
+        *px = slint::Rgba8Pixel {
+            r: 220,
+            g: 180,
+            b: 90,
+            a: 255,
+        };
+    }
+
+    ui.set_current_page("playing".into());
+    ui.set_game_frame(slint::Image::from_rgba8(buf));
+    ui.set_display_w(w as f32);
+    ui.set_display_h(h as f32);
+    ui.set_current_game_title("God of War".into());
+    ui.set_current_game_platform("PSP".into());
+    settle();
+
+    let check_corners =
+        |ui: &AppWindow, expect_transparent: bool, expect_bright_game: bool, label: &str| {
+            settle();
+            let snap = ui.window().take_snapshot().unwrap();
+            let slice = snap.as_slice();
+            let at = |x: u32, y: u32| slice[(y * w + x) as usize];
+            for (cx, cy) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+                if expect_transparent {
+                    assert_eq!(
+                        at(cx, cy).a,
+                        0,
+                        "{label}: outer corner ({cx}, {cy}) must stay transparent"
+                    );
+                } else {
+                    assert_eq!(
+                        at(cx, cy).a,
+                        255,
+                        "{label}: fullscreen/maximized corner ({cx}, {cy}) must be opaque"
+                    );
+                }
+            }
+            let mid = at(120, 120);
+            assert_eq!(mid.a, 255, "{label}: interior pixel must be opaque");
+            if expect_bright_game {
+                assert!(mid.r > 50, "{label}: interior game frame must render");
+            }
+        };
+
+    check_corners(&ui, true, true, "playing-windowed");
+    snapshot(&ui, "playing-rounded-corners");
+
+    ui.set_pause_open(true);
+    check_corners(&ui, true, false, "playing-pause-open");
+    ui.set_pause_open(false);
+
+    ui.set_gfx_open(true);
+    check_corners(&ui, true, false, "playing-gfx-open");
+    ui.set_gfx_open(false);
+
+    ui.window().set_fullscreen(true);
+    check_corners(&ui, false, true, "playing-fullscreen");
+    ui.window().set_fullscreen(false);
+    check_corners(&ui, true, true, "playing-restored-windowed");
+
+    ui.set_current_game_title("Crazy Taxi".into());
+    ui.set_current_game_platform("DC".into());
+    check_corners(&ui, true, true, "playing-dc-windowed");
+}
+
+#[test]
+fn gfx_overlay_supports_ps2_internal_and_live_ps2_psv_anisotropy() {
+    let ui = window();
+    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let dir = env::temp_dir().join(format!("retrobox-gfx-ps2-psv-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let io = ui_io::UiIo::new(&ui, Rc::clone(&rt));
+    let _display = graphics::bind(&ui, &io, Rc::clone(&rt), dir.join("display.json"));
+
+    let mut frame = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 240);
+    for px in frame.make_mut_slice() {
+        *px = slint::Rgba8Pixel { r: 20, g: 40, b: 80, a: 255 };
+    }
+    ui.set_game_frame(slint::Image::from_rgba8(frame));
+    ui.set_display_w(640.0);
+    ui.set_display_h(480.0);
+
+    for (plat_id, disp_name, expect_internal) in [
+        ("ps2", "PS2", "1× Native · 核心"),
+        ("psv", "PSV", "1× (960×544) · 核心"),
+    ] {
+        {
+            let mut r = rt.borrow_mut();
+            r.platform = plat_id.into();
+            r.active_game_id = Some("game-1".into());
+        }
+        ui.set_current_game_platform(disp_name.into());
+        ui.set_gfx_open(true);
+        ui.invoke_graphics(10, 0);
+        settle();
+
+        assert_eq!(ui.get_gfx_values().row_count(), 14, "{disp_name} Display must show 14 rows");
+        assert_eq!(ui.get_gfx_values().row_data(8).unwrap(), expect_internal);
+        assert_eq!(ui.get_gfx_values().row_data(9).unwrap(), "关闭");
+        assert_eq!(ui.get_gfx_values().row_data(13).unwrap(), "已继承默认");
+
+        // 行 9 = 各向异性过滤（经 app.slint adjust-graphics 映射至 row 13），切换为 2x 并应用：不弹重开提示
+        ui.set_gfx_index(9);
+        ui.set_toast("".into());
+        ui.invoke_ui_action("right".into());
+        settle();
+        assert_eq!(ui.get_gfx_values().row_data(9).unwrap(), "2x");
+        ui.invoke_graphics(11, 0);
+        settle();
+        assert!(ui.get_toast().is_empty(), "{disp_name} live AF change must not require reopen");
+
+        // 验证重新打开后已持久化，且行 10..12 仍对应超分/锐化/插帧、调整行 8 才提示重开
+        ui.set_gfx_open(true);
+        ui.invoke_graphics(10, 0);
+        settle();
+        assert_eq!(ui.get_gfx_values().row_data(9).unwrap(), "2x");
+        ui.set_gfx_index(8);
+        ui.invoke_ui_action("right".into());
+        settle();
+        ui.invoke_graphics(11, 0);
+        settle();
+        assert!(
+            ui.get_toast().contains("重新打开游戏"),
+            "{disp_name} internal change should prompt reopen: {:?}",
+            ui.get_toast()
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn launch_and_exit_transition_overlay_renders_cleanly_without_cancel() {
+    let ui = window();
+    let mut sq = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(96, 96);
+    for px in sq.make_mut_slice() {
+        *px = slint::Rgba8Pixel::new(0x40, 0x90, 0xE0, 0xFF);
+    }
+    let cover = slint::Image::from_rgba8(sq.clone());
+    let bg = slint::Image::from_rgba8(sq);
+
+    // 1) Launch overlay step 1 with archive extraction percentage
+    ui.set_transition_mode("launching".into());
+    ui.set_transition_step(1);
+    ui.set_transition_progress(42);
+    ui.set_transition_title("The Legend of Zelda: Breath of the Wild".into());
+    ui.set_transition_platform("WIIU".into());
+    ui.set_transition_core_name("Cemu".into());
+    ui.set_transition_phase("正在解压游戏档案…".into());
+    ui.set_transition_detail("00050000-101C9400/content/U-King.rpx".into());
+    ui.set_transition_cover(cover.clone());
+    ui.set_transition_backdrop(bg.clone());
+    ui.set_busy(true);
+    settle();
+    snapshot(&ui, "launch-overlay-extracting");
+    assert_eq!(ui.get_transition_mode(), "launching");
+    assert_eq!(ui.get_transition_progress(), 42);
+
+    // 2) Step 2 (core init) & Step 3 (reduce-motion mode)
+    ui.set_transition_step(2);
+    ui.set_transition_progress(86);
+    ui.set_transition_phase("正在初始化 Cemu 核心与着色器…".into());
+    settle();
+    ui.set_reduce_motion(true);
+    ui.set_transition_mode("exiting".into());
+    ui.set_transition_step(2);
+    ui.set_transition_progress(68);
+    ui.set_transition_phase("正在保存游戏进度与 SRAM…".into());
+    settle();
+    snapshot(&ui, "exit-overlay-saving");
+    assert_eq!(ui.get_transition_mode(), "exiting");
+
+    ui.set_transition_mode("".into());
+    ui.set_busy(false);
+    settle();
+}
+
+#[test]
+fn square_wiiu_and_psv_icon_covers_render_with_soft_backdrop() {
+    let ui = window();
+    let mut sq = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(128, 128);
+    for (i, px) in sq.make_mut_slice().iter_mut().enumerate() {
+        let wave = ((i % 128) * 2) as u8;
+        *px = slint::Rgba8Pixel::new(0x20, wave, 0xD8, 0xFF);
+    }
+    let bg_img = slint::Image::from_rgba8(backdrop(&sq));
+    let square_img = slint::Image::from_rgba8(sq);
+
+    let items = vec![
+        LibraryGame {
+            game_id: "wiiu-botw".into(),
+            title: "Zelda: Breath of the Wild".into(),
+            platform: "WIIU".into(),
+            art_color: slint::Color::from_rgb_u8(0x2A, 0x56, 0x8A),
+            cover: square_img.clone(),
+            backdrop: bg_img.clone(),
+            favorite: true,
+            last_played_at: 1_700_000_000,
+            has_auto: true,
+            save_count: 1,
+            bios_missing: false,
+            core_missing: false,
+        },
+        LibraryGame {
+            game_id: "psv-p4g".into(),
+            title: "Persona 4 Golden".into(),
+            platform: "PSV".into(),
+            art_color: slint::Color::from_rgb_u8(0xB8, 0x86, 0x0B),
+            cover: square_img,
+            backdrop: bg_img,
+            favorite: false,
+            last_played_at: 0,
+            has_auto: false,
+            save_count: 0,
+            bios_missing: false,
+            core_missing: false,
+        },
+    ];
+    ui.set_recent_games(ModelRc::new(VecModel::from(items.clone())));
+    ui.set_library_games(ModelRc::new(VecModel::from(items.clone())));
+    ui.set_current_page("home".into());
+    settle();
+    snapshot(&ui, "home-square-wiiu-psv-covers");
+
+    ui.set_detail(items[0].clone());
+    ui.set_detail_open(true);
+    settle();
+    snapshot(&ui, "detail-square-wiiu-cover");
+    ui.set_detail_open(false);
+}
+
+#[test]
+fn per_core_input_pause_entry_multipads_motion_and_custom_ui_keys_work() {
+    use retrobox_emulator::keymap::{core_profile, SCOPE_UI};
+    let ui = window();
+
+    // 1) Verify UI scope + per-core bespoke non-inherited key_bindings on ControllerMapper
+    let ui_prof = core_profile(SCOPE_UI);
+    let ui_rows: Vec<KeyBindingItem> = ui_prof
+        .actions
+        .iter()
+        .map(|s| KeyBindingItem {
+            action: s.action.into(),
+            label: s.label_zh.into(),
+            key_name: s.default_key.to_ascii_uppercase().into(),
+            hint: "".into(),
+        })
+        .collect();
+    ui.set_input_platform("ui".into());
+    ui.set_input_platform_label("前端界面".into());
+    ui.set_key_bindings(ModelRc::new(VecModel::from(ui_rows.clone())));
+    ui.set_pad_bindings(ModelRc::new(VecModel::from(ui_rows)));
+    ui.set_connected_pads(ModelRc::new(VecModel::from(vec![
+        ConnectedPadItem {
+            uuid_key: "dualsense#1".into(),
+            name: "DualSense Wireless Controller".into(),
+            supports_rumble: true,
+            assigned_port: 0,
+        },
+        ConnectedPadItem {
+            uuid_key: "xbox#1".into(),
+            name: "Xbox Wireless Controller".into(),
+            supports_rumble: true,
+            assigned_port: 1,
+        },
+    ])));
+    ui.set_port0_device_options(ModelRc::new(VecModel::from(vec![
+        PortDeviceOption { id: 1, label: "Wii U GamePad".into() },
+        PortDeviceOption { id: 257, label: "Wii U Pro Controller".into() },
+    ])));
+    ui.set_port0_device_label("Wii U GamePad".into());
+    ui.set_scope_supports_motion(true);
+    ui.set_settings_category(5);
+    ui.set_current_page("settings".into());
+    settle();
+    snapshot(&ui, "settings-multipad-ui-scope");
+
+    // 2) Verify NES sparse 8-action scope leaves unused pad buttons gracefully dimmed
+    let nes_prof = core_profile("nes");
+    let nes_rows: Vec<KeyBindingItem> = nes_prof
+        .actions
+        .iter()
+        .map(|s| KeyBindingItem {
+            action: s.action.into(),
+            label: s.label_zh.into(),
+            key_name: s.default_key.to_ascii_uppercase().into(),
+            hint: "".into(),
+        })
+        .collect();
+    ui.set_input_platform("nes".into());
+    ui.set_input_platform_label("NES".into());
+    ui.set_key_bindings(ModelRc::new(VecModel::from(nes_rows.clone())));
+    ui.set_pad_bindings(ModelRc::new(VecModel::from(nes_rows)));
+    ui.set_scope_supports_motion(false);
+    settle();
+    assert_eq!(ui.get_key_bindings().row_count(), 8);
+
+    // 3) Verify Pause overlay reaches Controls (menu-index 18) and opens PauseInputModal
+    let opened_pause_input = Rc::new(Cell::new(0u32));
+    let closed_pause_input = Rc::new(Cell::new(0u32));
+    let swapped = Rc::new(Cell::new(0u32));
+    let assigned = Rc::new(RefCell::new(Vec::<(String, i32)>::new()));
+    let motion_modes = Rc::new(RefCell::new(Vec::<i32>::new()));
+    let shakes = Rc::new(Cell::new(0u32));
+    let r_tilts = Rc::new(Cell::new(0u32));
+    ui.on_open_pause_input({
+        let weak = ui.as_weak();
+        let c = opened_pause_input.clone();
+        move || {
+            c.set(c.get() + 1);
+            let ui = weak.unwrap();
+            ui.set_input_platform("wiiu".into());
+            ui.set_input_platform_label("WIIU".into());
+            ui.set_scope_supports_motion(true);
+            ui.set_pause_input_open(true);
+        }
+    });
+    ui.on_close_pause_input({
+        let weak = ui.as_weak();
+        let c = closed_pause_input.clone();
+        move || {
+            c.set(c.get() + 1);
+            weak.unwrap().set_pause_input_open(false);
+        }
+    });
+    ui.on_swap_p1_p2({
+        let c = swapped.clone();
+        move || c.set(c.get() + 1)
+    });
+    ui.on_assign_pad_port({
+        let a = assigned.clone();
+        move |u, p| a.borrow_mut().push((u.to_string(), p))
+    });
+    ui.on_cycle_motion_mode({
+        let m = motion_modes.clone();
+        move |d| m.borrow_mut().push(d)
+    });
+    ui.on_trigger_motion_shake({
+        let s = shakes.clone();
+        move || s.set(s.get() + 1)
+    });
+    ui.on_toggle_right_stick_tilt({
+        let r = r_tilts.clone();
+        move || r.set(r.get() + 1)
+    });
+
+    ui.set_current_game_platform("WIIU".into());
+    ui.set_current_can_save_state(true);
+    ui.set_current_page("playing".into());
+    ui.set_pause_open(true);
+    settle();
+
+    ui.set_menu_index(15);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_menu_index(), 18, "right from Core Options focuses Controls");
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert_eq!(opened_pause_input.get(), 1);
+    assert!(ui.get_pause_input_open());
+    snapshot(&ui, "pause-controls-modal");
+
+    ui.invoke_swap_p1_p2();
+    ui.invoke_assign_pad_port("xbox#1".into(), 0);
+    ui.invoke_cycle_motion_mode(1);
+    ui.invoke_trigger_motion_shake();
+    ui.invoke_toggle_right_stick_tilt();
+    assert_eq!(swapped.get(), 1);
+    assert_eq!(*assigned.borrow(), vec![("xbox#1".to_owned(), 0)]);
+    assert_eq!(*motion_modes.borrow(), vec![1]);
+    assert_eq!(shakes.get(), 1);
+    assert_eq!(r_tilts.get(), 1);
+
+    // Esc / Back while PauseInputModal is open returns directly to Pause Menu
+    ui.invoke_ui_action("back".into());
+    settle();
+    assert_eq!(closed_pause_input.get(), 1);
+    assert!(!ui.get_pause_input_open());
+    assert!(ui.get_pause_open());
+
+    // 4) Custom UI keyboard navigation keys work dynamically without affecting core layouts
+    ui.set_pause_open(false);
+    ui.set_current_page("home".into());
+    ui.set_ui_key_start("p".into());
+    ui.set_drawer_open(false);
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: "p".into() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: "p".into() });
+    settle();
+    assert!(ui.get_drawer_open(), "remapped UI start key ('p') must open menu drawer");
 }

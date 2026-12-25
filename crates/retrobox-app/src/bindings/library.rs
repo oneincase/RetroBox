@@ -2,6 +2,53 @@
 
 use super::*;
 
+/// 无锁在后台扫描缺少有效封面的条目的内置图标（PSP/PSV/Wii U/Java），并写回库与持久化索引。
+pub(super) fn backfill_embedded_covers(library: &Arc<Mutex<GameLibrary>>) -> Vec<(String, PathBuf)> {
+    let (cache_dir, candidates) = {
+        let guard = library.lock().unwrap();
+        let cache_dir = guard.cache_dir();
+        let candidates: Vec<(String, String, PathBuf, String)> = guard
+            .entries()
+            .iter()
+            .filter(|entry| {
+                retrobox_library::cover_extract::supports_embedded_cover(&entry.platform)
+                    && entry.cover_path.as_ref().is_none_or(|p| !p.exists())
+            })
+            .map(|entry| {
+                (
+                    entry.id.clone(),
+                    entry.platform.clone(),
+                    entry.path.clone(),
+                    entry.sha256.clone(),
+                )
+            })
+            .collect();
+        (cache_dir, candidates)
+    };
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let mut extracted = Vec::new();
+    for (id, platform, path, sha) in candidates {
+        if let Some(cover) = GameLibrary::extract_embedded_cover_to_cache(
+            &cache_dir,
+            &platform,
+            &path,
+            &sha,
+        ) {
+            extracted.push((id, cover));
+        }
+    }
+    if !extracted.is_empty() {
+        let mut guard = library.lock().unwrap();
+        let changed = guard.apply_backfilled_covers(&extracted);
+        if changed > 0 {
+            let _ = guard.save();
+        }
+    }
+    extracted
+}
+
 fn run_folder_scan(
     ui: &AppWindow,
     session: &ui_io::Session,
@@ -33,7 +80,7 @@ fn run_folder_scan(
     let (weak, session, metadata) = (ui.as_weak(), session.clone(), metadata.clone());
     std::thread::spawn(move || {
         let result = (|| -> std::io::Result<_> {
-            let files = GameLibrary::try_collect_rom_paths(&path)?;
+            let (files, wiiu_addons) = GameLibrary::try_collect_rom_paths_with_wiiu_addons(&path)?;
             let total = files.len();
             let (mut added, mut skipped) = (0, 0);
             for (index, file) in files.iter().enumerate() {
@@ -52,7 +99,11 @@ fn run_folder_scan(
                     });
                 }
             }
-            let snapshot = session.library.lock().unwrap().entries().to_vec();
+            let snapshot = {
+                let mut guard = session.library.lock().unwrap();
+                guard.replace_wiiu_addons_under(&path, wiiu_addons);
+                guard.entries().to_vec()
+            };
             let plan = retrobox_library::catalog::ReconcilePlan::compute(
                 &snapshot,
                 std::slice::from_ref(&path),
@@ -63,6 +114,7 @@ fn run_folder_scan(
                 guard.save()?;
                 n
             };
+            let _ = backfill_embedded_covers(&session.library);
             if metadata.enabled() {
                 let entries = session.library.lock().unwrap().entries().to_vec();
                 for entry in entries {
@@ -277,7 +329,12 @@ pub(super) fn bind_library_actions(
         let library = Arc::clone(&session.library);
         move || {
             let Some(ui) = weak.upgrade() else { return };
-            if !metadata.enabled() {
+            let metadata_enabled = metadata.enabled();
+            let has_local_eligible = library.lock().unwrap().entries().iter().any(|e| {
+                retrobox_library::cover_extract::supports_embedded_cover(&e.platform)
+                    && e.cover_path.as_ref().is_none_or(|p| !p.exists())
+            });
+            if !metadata_enabled && !has_local_eligible {
                 ui.set_toast(
                     if ui.get_is_english() {
                         "Enable Auto or Custom metadata mode first"
@@ -292,27 +349,52 @@ pub(super) fn bind_library_actions(
             let library = Arc::clone(&library);
             let weak = ui.as_weak();
             std::thread::spawn(move || {
-                let entries: Vec<_> = library
-                    .lock()
-                    .unwrap()
-                    .entries()
-                    .iter()
-                    .filter(|e| e.cover_path.is_none())
-                    .cloned()
-                    .collect();
-                let count = entries.len();
-                for entry in entries {
-                    metadata.enqueue(entry);
+                // 先在本地无锁提取 Wii U / PSV / PSP / Java 内嵌封面（离线/关闭在线抓图也可用）
+                let backfilled = backfill_embedded_covers(&library);
+                let mut decoded_updates = Vec::with_capacity(backfilled.len());
+                for (id, cover_path) in &backfilled {
+                    let pixels = decode_cover_buffer(Some(cover_path.as_path()));
+                    let bg = pixels
+                        .as_ref()
+                        .map(|b| backdrop_cached(Some(cover_path.as_path()), b));
+                    decoded_updates.push((id.clone(), cover_path.clone(), pixels, bg));
                 }
+                let embedded_count = backfilled.len();
+                let queued_count = if metadata_enabled {
+                    let entries: Vec<_> = library
+                        .lock()
+                        .unwrap()
+                        .entries()
+                        .iter()
+                        .filter(|e| e.cover_path.as_ref().is_none_or(|p| !p.exists()))
+                        .cloned()
+                        .collect();
+                    let n = entries.len();
+                    for entry in entries {
+                        metadata.enqueue(entry);
+                    }
+                    n
+                } else {
+                    0
+                };
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_toast(
-                        if ui.get_is_english() {
-                            format!("Queued {count} games for cover lookup")
-                        } else {
-                            format!("已将 {count} 款缺失封面的游戏加入补全队列")
+                    for (id, path, pixels, bg) in decoded_updates {
+                        update_grid_cover_path(&id, path);
+                        apply_cover_update(&ui, &id, pixels, bg);
+                    }
+                    let msg = match (ui.get_is_english(), embedded_count, queued_count) {
+                        (true, e, q) if e > 0 && q > 0 => {
+                            format!("Extracted {e} built-in covers · Queued {q} for lookup")
                         }
-                        .into(),
-                    );
+                        (true, e, _) if e > 0 => format!("Extracted {e} built-in covers"),
+                        (true, _, q) => format!("Queued {q} games for cover lookup"),
+                        (false, e, q) if e > 0 && q > 0 => {
+                            format!("已提取 {e} 份内置封面 · 另 {q} 款加入在线补全")
+                        }
+                        (false, e, _) if e > 0 => format!("已从游戏包提取 {e} 份内置封面"),
+                        (false, _, q) => format!("已将 {q} 款缺失封面的游戏加入补全队列"),
+                    };
+                    ui.set_toast(msg.into());
                 });
             });
         }

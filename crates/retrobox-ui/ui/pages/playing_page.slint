@@ -46,11 +46,16 @@ export component PlayingPage inherits Rectangle {
     in property <string> key-prompt-style: "auto";
     in property <string> screen-view-mode: "";
     in property <bool> psv-rear-touch: false;
+    in property <bool> core-has-motion: false;
+    in property <bool> right-stick-tilt-active: false;
     in property <bool> external-strip-hover: false;
     in property <bool> use-mac-traffic-lights: true;
     in-out property <bool> strip-hovered: false;
 
     callback stylus(float, float, bool);
+    callback set-mouse-motion(float, float, bool);
+    callback trigger-motion-shake();
+    callback toggle-right-stick-tilt();
     callback virtual-input(int, bool);
     callback focus-game();
     callback toggle-pause();
@@ -68,8 +73,12 @@ export component PlayingPage inherits Rectangle {
 
     property <bool> caption-hovered: false;
     property <bool> screen-btn-hovered: false;
+    property <bool> shake-btn-hovered: false;
+    property <bool> tilt-btn-hovered: false;
+    property <bool> motion-btn-hovered: root.shake-btn-hovered || root.tilt-btn-hovered;
+    property <bool> right-drag-motion: false;
     changed maximized => { root.caption-hovered = false; }
-    changed pause-open => { root.caption-hovered = false; }
+    changed pause-open => { root.caption-hovered = false; root.right-drag-motion = false; root.set-mouse-motion(-1, -1, false); }
     changed use-mac-traffic-lights => { root.caption-hovered = false; }
     property <bool> active-strip-hover: !root.pause-open && (top-zone.has-hover
         || pause-btn.has-hover
@@ -77,6 +86,7 @@ export component PlayingPage inherits Rectangle {
         || speed-btn.has-hover
         || shot-btn.has-hover
         || screen-btn-hovered
+        || motion-btn-hovered
         || save-exit-btn.has-hover
         || caption-hovered);
     changed active-strip-hover => { root.strip-hovered = self.active-strip-hover; }
@@ -105,47 +115,73 @@ export component PlayingPage inherits Rectangle {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             image-fit: fill; image-rendering: root.gfx-nearest ? ImageRendering.pixelated : ImageRendering.smooth;
         }
-        if (root.current-game-touch || UiText.supports-touch(root.current-game-platform)) && !root.pause-open : TouchArea {
+        if (root.touch-gameplay || root.core-has-motion) && !root.pause-open : TouchArea {
             width: picture.width; height: picture.height;
             x: picture.x; y: picture.y;
             changed has-hover => {
                 if !self.has-hover && !self.pressed {
-                    root.stylus(-1, -1, false);
+                    if root.touch-gameplay { root.stylus(-1, -1, false); }
+                    if root.core-has-motion {
+                        root.right-drag-motion = false;
+                        root.set-mouse-motion(-1, -1, false);
+                    }
                 }
             }
             pointer-event(ev) => {
-                if (ev.kind == PointerEventKind.down && (ev.button == PointerEventButton.left || ev.button == PointerEventButton.other)) {
+                let nx = Math.max(0.0, Math.min(1.0, self.mouse-x / Math.max(1px, self.width)));
+                let ny = Math.max(0.0, Math.min(1.0, self.mouse-y / Math.max(1px, self.height)));
+                if ev.kind == PointerEventKind.down {
                     root.focus-game();
-                    root.stylus(
-                        Math.max(0.0, Math.min(1.0, self.mouse-x / Math.max(1px, self.width))),
-                        Math.max(0.0, Math.min(1.0, self.mouse-y / Math.max(1px, self.height))),
-                        true
-                    );
-                } else if (ev.kind == PointerEventKind.up) {
-                    if self.mouse-x >= 0px && self.mouse-y >= 0px && self.mouse-x <= self.width && self.mouse-y <= self.height {
-                        root.stylus(
-                            Math.max(0.0, Math.min(1.0, self.mouse-x / Math.max(1px, self.width))),
-                            Math.max(0.0, Math.min(1.0, self.mouse-y / Math.max(1px, self.height))),
-                            false
-                        );
-                    } else {
-                        root.stylus(-1, -1, false);
+                    if root.core-has-motion && (ev.button == PointerEventButton.right || ev.modifiers.alt) {
+                        root.right-drag-motion = true;
+                        root.set-mouse-motion(nx, ny, true);
+                    } else if root.touch-gameplay && (ev.button == PointerEventButton.left || ev.button == PointerEventButton.other) {
+                        root.stylus(nx, ny, true);
                     }
-                } else if (ev.kind == PointerEventKind.cancel) {
-                    root.stylus(-1, -1, false);
+                } else if ev.kind == PointerEventKind.up {
+                    if root.right-drag-motion {
+                        root.right-drag-motion = false;
+                        root.set-mouse-motion(-1, -1, false);
+                    }
+                    if root.touch-gameplay {
+                        if self.mouse-x >= 0px && self.mouse-y >= 0px && self.mouse-x <= self.width && self.mouse-y <= self.height {
+                            root.stylus(nx, ny, false);
+                        } else {
+                            root.stylus(-1, -1, false);
+                        }
+                    }
+                } else if ev.kind == PointerEventKind.cancel {
+                    if root.touch-gameplay { root.stylus(-1, -1, false); }
+                    if root.core-has-motion {
+                        root.right-drag-motion = false;
+                        root.set-mouse-motion(-1, -1, false);
+                    }
+                } else if ev.kind == PointerEventKind.move && root.core-has-motion {
+                    if root.right-drag-motion || ev.modifiers.alt {
+                        root.set-mouse-motion(nx, ny, true);
+                    } else {
+                        root.set-mouse-motion(-1, -1, false);
+                    }
                 }
             }
             moved => {
                 if self.mouse-x < 0px || self.mouse-y < 0px || self.mouse-x > self.width || self.mouse-y > self.height {
-                    if self.pressed {
+                    if self.pressed && root.touch-gameplay {
                         root.stylus(-1, -1, false);
                     }
+                    if root.right-drag-motion {
+                        root.right-drag-motion = false;
+                        root.set-mouse-motion(-1, -1, false);
+                    }
                 } else {
-                    root.stylus(
-                        self.mouse-x / Math.max(1px, self.width),
-                        self.mouse-y / Math.max(1px, self.height),
-                        self.pressed
-                    );
+                    let nx = self.mouse-x / Math.max(1px, self.width);
+                    let ny = self.mouse-y / Math.max(1px, self.height);
+                    if root.touch-gameplay && !root.right-drag-motion {
+                        root.stylus(nx, ny, self.pressed);
+                    }
+                    if root.core-has-motion && root.right-drag-motion {
+                        root.set-mouse-motion(nx, ny, true);
+                    }
                 }
             }
         }
@@ -207,9 +243,9 @@ export component PlayingPage inherits Rectangle {
         animate y { duration: Theme.anim-fast; }
     }
 
-    // 无顶部菜单栏：全屏触控游戏空闲热区收窄至 12px 避免遮挡顶边操作，悬停滑出完整 44px 顶部控制带
+    // 无顶部菜单栏：全屏触控游戏空闲热区收窄至 12px 避免遮挡顶边操作，非全屏保留完整 44px（触控 32px）拖拽与悬停热区
     Rectangle {
-        x: 0; y: 0; width: parent.width; height: root.strip-visible ? 44px : (root.full-screen && root.touch-gameplay ? 12px : 24px);
+        x: 0; y: 0; width: parent.width; height: root.strip-visible ? 44px : (root.full-screen ? (root.touch-gameplay ? 12px : 24px) : (root.touch-gameplay ? 32px : 44px));
         background: root.strip-visible ? #08101ED9 : transparent;
         animate background { duration: Theme.anim-fast; }
         top-zone := WindowDragArea {
@@ -271,6 +307,38 @@ export component PlayingPage inherits Rectangle {
                         mouse-cursor: pointer;
                         changed has-hover => { root.screen-btn-hovered = self.has-hover; }
                         clicked => { root.toggle-screen-view(); }
+                    }
+                }
+                if root.core-has-motion : Rectangle {
+                    width: shake-btn-lbl.preferred-width + 18px; height: 34px; border-radius: 10px;
+                    background: shake-btn-ta.has-hover ? #FFFFFF24 : #FFFFFF12;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    shake-btn-lbl := Text {
+                        x: 9px; height: parent.height;
+                        text: UiText.tx(is-english, "Shake (F7)", "摇一摇 (F7)");
+                        color: #FBBF24; font-size: Theme.font-meta; font-weight: 700; vertical-alignment: center;
+                    }
+                    shake-btn-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { root.shake-btn-hovered = self.has-hover; }
+                        clicked => { root.focus-game(); root.trigger-motion-shake(); }
+                    }
+                }
+                if root.core-has-motion : Rectangle {
+                    width: tilt-btn-lbl.preferred-width + 18px; height: 34px; border-radius: 10px;
+                    background: root.right-stick-tilt-active ? #2DD4BF30 : (tilt-btn-ta.has-hover ? #FFFFFF24 : #FFFFFF12);
+                    border-width: 1px; border-color: root.right-stick-tilt-active ? #2DD4BF : Theme.border-subtle;
+                    tilt-btn-lbl := Text {
+                        x: 9px; height: parent.height;
+                        text: root.right-stick-tilt-active
+                            ? UiText.tx(is-english, "R-Tilt: ON", "摇杆体感: 开")
+                            : UiText.tx(is-english, "R-Tilt (F8)", "摇杆体感 (F8)");
+                        color: root.right-stick-tilt-active ? #2DD4BF : Theme.text-secondary; font-size: Theme.font-meta; font-weight: 700; vertical-alignment: center;
+                    }
+                    tilt-btn-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { root.tilt-btn-hovered = self.has-hover; }
+                        clicked => { root.focus-game(); root.toggle-right-stick-tilt(); }
                     }
                 }
             }

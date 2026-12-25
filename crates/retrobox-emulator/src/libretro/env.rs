@@ -7,8 +7,9 @@ use super::callbacks::{
 };
 use super::context::session;
 use super::ffi::{
-    retrobox_log_shim, CoreOptionDefinition, CoreOptionsV1Intl, CoreOptionsV2, CoreOptionsV2Intl,
-    GameGeometry, LogCallback, RetroDiskControlCallback, RetroFrameTimeCallback,
+    retrobox_log_shim, CoreControllerType, CoreInputDescriptor, CoreOptionDefinition,
+    CoreOptionsV1Intl, CoreOptionsV2, CoreOptionsV2Intl, GameGeometry, LogCallback,
+    RetroControllerInfo, RetroDiskControlCallback, RetroFrameTimeCallback, RetroInputDescriptor,
     RetroKeyboardCallback, RetroMessage, RetroMessageExt, RetroRumbleInterface,
     RetroSensorInterface, SystemAvInfo, Variable, ENV_GET_CAN_DUPE,
     ENV_GET_CORE_ASSETS_DIRECTORY, ENV_GET_CORE_OPTIONS_VERSION,
@@ -16,12 +17,13 @@ use super::ffi::{
     ENV_GET_LANGUAGE, ENV_GET_LOG_INTERFACE, ENV_GET_MESSAGE_INTERFACE_VERSION,
     ENV_GET_PREFERRED_HW_RENDER, ENV_GET_RUMBLE_INTERFACE, ENV_GET_SAVE_DIRECTORY,
     ENV_GET_SENSOR_INTERFACE, ENV_GET_SYSTEM_DIRECTORY, ENV_GET_VARIABLE,
-    ENV_GET_VARIABLE_UPDATE, ENV_SET_CORE_OPTIONS, ENV_SET_CORE_OPTIONS_INTL,
-    ENV_SET_CORE_OPTIONS_V2, ENV_SET_CORE_OPTIONS_V2_INTL, ENV_SET_DISK_CONTROL_EXT_INTERFACE,
-    ENV_SET_DISK_CONTROL_INTERFACE, ENV_SET_GEOMETRY, ENV_SET_HW_RENDER,
-    ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, ENV_SET_HW_SHARED_CONTEXT, ENV_SET_MESSAGE,
-    ENV_SET_MESSAGE_EXT, ENV_SET_PIXEL_FORMAT, ENV_SET_ROTATION, ENV_SET_SYSTEM_AV_INFO,
-    ENV_SET_VARIABLES, ENV_SHUTDOWN, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_METAL,
+    ENV_GET_VARIABLE_UPDATE, ENV_SET_CONTROLLER_INFO, ENV_SET_CORE_OPTIONS,
+    ENV_SET_CORE_OPTIONS_INTL, ENV_SET_CORE_OPTIONS_V2, ENV_SET_CORE_OPTIONS_V2_INTL,
+    ENV_SET_DISK_CONTROL_EXT_INTERFACE, ENV_SET_DISK_CONTROL_INTERFACE, ENV_SET_GEOMETRY,
+    ENV_SET_HW_RENDER, ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, ENV_SET_HW_SHARED_CONTEXT,
+    ENV_SET_INPUT_DESCRIPTORS, ENV_SET_MESSAGE, ENV_SET_MESSAGE_EXT, ENV_SET_PIXEL_FORMAT,
+    ENV_SET_ROTATION, ENV_SET_SYSTEM_AV_INFO, ENV_SET_VARIABLES, ENV_SHUTDOWN,
+    MAX_CONTROLLER_PORTS, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_METAL,
     RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3,
     RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_LOG_INFO,
 };
@@ -151,7 +153,31 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             true
         }
         // RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS（11）
-        11 => true,
+        ENV_SET_INPUT_DESCRIPTORS => {
+            if !data.is_null() {
+                let mut cur = data.cast::<RetroInputDescriptor>();
+                let mut out = Vec::new();
+                for _ in 0..256 {
+                    let item = &*cur;
+                    if item.description.is_null() {
+                        break;
+                    }
+                    let desc = CStr::from_ptr(item.description).to_string_lossy().into_owned();
+                    if item.port < MAX_CONTROLLER_PORTS as u32 && !desc.is_empty() {
+                        out.push(CoreInputDescriptor {
+                            port: item.port,
+                            device: item.device,
+                            index: item.index,
+                            id: item.id,
+                            description: desc,
+                        });
+                    }
+                    cur = cur.add(1);
+                }
+                *session().input_descriptors.lock().unwrap() = out;
+            }
+            true
+        }
         // RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK（12）
         12 if !data.is_null() => {
             let cb = data.cast::<RetroKeyboardCallback>().read();
@@ -167,7 +193,35 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
         // RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME（18）
         18 => true,
         // RETRO_ENVIRONMENT_SET_CONTROLLER_INFO（35）
-        35 => true,
+        ENV_SET_CONTROLLER_INFO => {
+            if !data.is_null() {
+                let mut info = data.cast::<RetroControllerInfo>();
+                let mut per_port: [Vec<CoreControllerType>; MAX_CONTROLLER_PORTS] =
+                    Default::default();
+                for slot in &mut per_port {
+                    let entry = &*info;
+                    if entry.types.is_null() || entry.num_types == 0 {
+                        break;
+                    }
+                    let count = entry.num_types.min(32) as usize;
+                    let slice = std::slice::from_raw_parts(entry.types, count);
+                    for d in slice {
+                        if !d.desc.is_null() {
+                            let label = CStr::from_ptr(d.desc).to_string_lossy().into_owned();
+                            if !label.is_empty() {
+                                slot.push(CoreControllerType {
+                                    desc: label,
+                                    id: d.id,
+                                });
+                            }
+                        }
+                    }
+                    info = info.add(1);
+                }
+                *session().controller_info.lock().unwrap() = per_port;
+            }
+            true
+        }
         // RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE（23）
         ENV_GET_RUMBLE_INTERFACE if !data.is_null() => {
             data.cast::<RetroRumbleInterface>()

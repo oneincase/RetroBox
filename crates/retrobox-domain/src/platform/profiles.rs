@@ -1,9 +1,9 @@
 //! 平台档案表及扩展名/路径查找接口。
 
 use super::disc::{
-    is_non_console_chd, is_vita_title_dir, shared_disc_extension, sniff_disc_platform,
-    sniff_elf_platform, sniff_gamecube_iso, sniff_playstation_iso, sniff_ps2_iso, sniff_wiiu_iso,
-    sniff_wua_file, sniff_zip_platform,
+    is_non_console_chd, is_vita_title_dir, is_wiiu_addon_or_system_path, shared_disc_extension,
+    sniff_disc_platform, sniff_elf_platform, sniff_gamecube_iso, sniff_playstation_iso,
+    sniff_ps2_iso, sniff_wiiu_iso, sniff_wua_file, sniff_zip_platform,
 };
 use super::validators::*;
 use std::path::Path;
@@ -529,15 +529,24 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
         }
     }
     if extension == "wua" {
-        return sniff_wua_file(path).then(|| profile_for("wiiu")).flatten();
+        return (sniff_wua_file(path) && !is_wiiu_addon_or_system_path(path))
+            .then(|| profile_for("wiiu"))
+            .flatten();
     }
     if extension == "tmd" {
-        return path
+        return (path
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case("title.tmd"))
-            .then(|| profile_for("wiiu"))
-            .flatten();
+            && !is_wiiu_addon_or_system_path(path))
+        .then(|| profile_for("wiiu"))
+        .flatten();
+    }
+    if extension == "rpx" {
+        if is_wiiu_addon_or_system_path(path) {
+            return None;
+        }
+        return profile_for("wiiu");
     }
     if extension == "elf" {
         return sniff_elf_platform(path).and_then(profile_for);
@@ -545,6 +554,9 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
     // zip 归档默认归街机（zip/7z 扩展在 arcade 档案）：先按中央目录消歧 PS1 整盘 zip 與 Vita NoNpDrm zip。
     if extension == "zip" {
         if let Some(id) = sniff_zip_platform(path) {
+            if id == "wiiu" && is_wiiu_addon_or_system_path(path) {
+                return None;
+            }
             if let Some(profile) = profile_for(id) {
                 return Some(profile);
             }
@@ -584,6 +596,9 @@ pub fn valid_lazy_rom_path(profile: &PlatformProfile, path: &Path, head: &[u8]) 
         .map(|e| e.to_ascii_lowercase())
     {
         if profile.id == "wiiu" {
+            if is_wiiu_addon_or_system_path(path) {
+                return false;
+            }
             if ext == "wua" {
                 return sniff_wua_file(path);
             }

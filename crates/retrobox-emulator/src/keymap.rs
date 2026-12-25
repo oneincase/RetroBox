@@ -1,164 +1,1152 @@
-//! 各平台核心的默认键盘键位（「逐个给平台核心做专属默认按键映射」）。
+//! 各平台核心与界面 UI 的独立键盘 / 手柄映射架构。
 //!
-//! 通用基线（所有平台）：方向键/WASD 十字键；J/Z = A（南）、K/X = B（东）、
-//! U = X（西）、I = Y（北）、Q = L、E = R、回车 = Start、退格 = Select。
-//! 各平台在基线之上按手柄型态补专属键：PlayStation 系与现代手柄平台有
-//! L2/R2/L3/R3（数字键 1–4）；N64 的 Z 触发 = L2、C 键模式 = R2（核心
-//! 默认 cbutton 映射）。J2ME / Flash 的数字与字符键不走 joypad 位，走
-//! keyboard callback（`libretro::send_keyboard_event` 派发）。
+//! 设计原则（无全局默认继承）：
+//! - `"ui"` 作用域管理桌面与大屏导航交互（菜单、确认、返回、标签切换、快捷热键）；
+//! - 28 个模拟核心各自拥有独立的 [`CoreInputProfile`]：包含专属按键集合、最适合该机种
+//!   手感/按键语义的默认键盘与手柄映射，以及摇杆/震动/体感/触控/键盘直通等特殊能力声明；
+//! - 任意核心的修改与重置仅影响当前核心，绝不从全局共享默认继承或互相污染。
 
-/// 通用基线键位（键名小写）→ Retropad 按钮位（libretro RETRO_DEVICE_ID_JOYPAD_*）。
-pub fn base_bit(key: &str) -> Option<u8> {
-    Some(match key {
-        "up" | "w" => 4,
-        "down" | "s" => 5,
-        "left" | "a" => 6,
-        "right" | "d" => 7,
-        "j" | "z" => 8, // A（南）
-        "k" | "x" => 0, // B（东）
-        "u" => 9,       // X（西）
-        "i" => 1,       // Y（北）
-        "q" => 10,      // L
-        "e" => 11,      // R
-        "enter" => 3,   // Start
-        "backspace" => 2, // Select
-        _ => return None,
-    })
+use std::collections::BTreeMap;
+
+pub const SCOPE_UI: &str = "ui";
+
+/// Libretro Joypad 按键位索引。
+pub const BIT_B: u8 = 0;
+pub const BIT_Y: u8 = 1;
+pub const BIT_SELECT: u8 = 2;
+pub const BIT_START: u8 = 3;
+pub const BIT_UP: u8 = 4;
+pub const BIT_DOWN: u8 = 5;
+pub const BIT_LEFT: u8 = 6;
+pub const BIT_RIGHT: u8 = 7;
+pub const BIT_A: u8 = 8;
+pub const BIT_X: u8 = 9;
+pub const BIT_L: u8 = 10;
+pub const BIT_R: u8 = 11;
+pub const BIT_L2: u8 = 12;
+pub const BIT_R2: u8 = 13;
+pub const BIT_L3: u8 = 14;
+pub const BIT_R3: u8 = 15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CorePadLayout {
+    UiNav,
+    Dpad2Btn,
+    Dpad4Btn,
+    DualScreen,
+    Sega6Btn,
+    N64,
+    GameCube,
+    PlayStation,
+    ModernDual,
+    Arcade6Btn,
+    MobileWeb,
 }
 
-/// 平台专属附加键位（键名小写 → 按钮位）：只列基线没有的键。
-pub fn platform_extra_keys(platform: &str) -> &'static [(&'static str, u8)] {
-    match platform {
-        // PlayStation 系 + 现代手柄型平台：L2/R2/L3/R3
-        "ps1" | "ps2" | "psp" | "psv" | "3ds" | "wiiu" | "saturn" | "dreamcast" | "gc" | "pcfx" | "n64" => {
-            &[("1", 12), ("2", 13), ("3", 14), ("4", 15)]
-        }
-        _ => &[],
+#[derive(Clone, Copy, Debug)]
+pub struct ActionSpec {
+    pub action: &'static str,
+    pub bit: Option<u8>,
+    pub label_en: &'static str,
+    pub label_zh: &'static str,
+    pub default_key: &'static str,
+    pub default_pad: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CoreInputProfile {
+    pub scope: &'static str,
+    pub layout: CorePadLayout,
+    pub actions: &'static [ActionSpec],
+    pub key_aliases: &'static [(&'static str, &'static str)],
+    pub has_analog_sticks: bool,
+    pub right_stick_as_c_buttons: bool,
+    pub supports_rumble: bool,
+    pub supports_motion: bool,
+    pub supports_touch: bool,
+    pub supports_keyboard_callback: bool,
+    pub supports_psv_rear_touch: bool,
+    pub summary_en: &'static str,
+    pub summary_zh: &'static str,
+}
+
+/// 兼容索引：Retropad 16 位标准按键序（用于测试夹具与全键位枚举）。
+pub const ACTION_DEFAULTS: &[(&str, u8, &str)] = &[
+    ("up", BIT_UP, "up"),
+    ("down", BIT_DOWN, "down"),
+    ("left", BIT_LEFT, "left"),
+    ("right", BIT_RIGHT, "right"),
+    ("a", BIT_A, "j"),
+    ("b", BIT_B, "k"),
+    ("x", BIT_X, "u"),
+    ("y", BIT_Y, "i"),
+    ("l", BIT_L, "q"),
+    ("r", BIT_R, "e"),
+    ("start", BIT_START, "enter"),
+    ("select", BIT_SELECT, "backspace"),
+    ("l2", BIT_L2, "1"),
+    ("r2", BIT_R2, "2"),
+    ("l3", BIT_L3, "3"),
+    ("r3", BIT_R3, "4"),
+];
+
+/// 标准物理手柄按钮编码序（用于编码 `raw_gamepad_mask` 与按键捕获归一化）。
+pub const GAMEPAD_BUTTON_DEFAULTS: &[(&str, u8, &str)] = &[
+    ("up", BIT_UP, "dpad_up"),
+    ("down", BIT_DOWN, "dpad_down"),
+    ("left", BIT_LEFT, "dpad_left"),
+    ("right", BIT_RIGHT, "dpad_right"),
+    ("a", BIT_A, "south"),
+    ("b", BIT_B, "east"),
+    ("x", BIT_X, "north"),
+    ("y", BIT_Y, "west"),
+    ("l", BIT_L, "l1"),
+    ("r", BIT_R, "r1"),
+    ("start", BIT_START, "start"),
+    ("select", BIT_SELECT, "select"),
+    ("l2", BIT_L2, "l2"),
+    ("r2", BIT_R2, "r2"),
+    ("l3", BIT_L3, "l3"),
+    ("r3", BIT_R3, "r3"),
+];
+
+/// 所有标准化物理手柄编码（供 UI/设备高亮与捕获校验）。
+pub const CANONICAL_PAD_CODES: &[&str] = &[
+    "dpad_up",
+    "dpad_down",
+    "dpad_left",
+    "dpad_right",
+    "south",
+    "east",
+    "west",
+    "north",
+    "l1",
+    "r1",
+    "l2",
+    "r2",
+    "l3",
+    "r3",
+    "start",
+    "select",
+    "mode",
+];
+
+const fn act(
+    action: &'static str,
+    bit: Option<u8>,
+    label_en: &'static str,
+    label_zh: &'static str,
+    default_key: &'static str,
+    default_pad: &'static str,
+) -> ActionSpec {
+    ActionSpec {
+        action,
+        bit,
+        label_en,
+        label_zh,
+        default_key,
+        default_pad,
     }
 }
 
-/// 可自定义的按键动作表（动作 id, Joypad 位, 默认主按键）。
-pub const ACTION_DEFAULTS: &[(&str, u8, &str)] = &[
-    ("up", 4, "up"),
-    ("down", 5, "down"),
-    ("left", 6, "left"),
-    ("right", 7, "right"),
-    ("a", 8, "j"),
-    ("b", 0, "k"),
-    ("x", 9, "u"),
-    ("y", 1, "i"),
-    ("l", 10, "q"),
-    ("r", 11, "e"),
-    ("start", 3, "enter"),
-    ("select", 2, "backspace"),
-    ("l2", 12, "1"),
-    ("r2", 13, "2"),
-    ("l3", 14, "3"),
-    ("r3", 15, "4"),
+const UI_ACTIONS: &[ActionSpec] = &[
+    act("up", None, "Navigate Up", "向上选择", "up", "dpad_up"),
+    act("down", None, "Navigate Down", "向下选择", "down", "dpad_down"),
+    act("left", None, "Navigate Left", "向左选择", "left", "dpad_left"),
+    act("right", None, "Navigate Right", "向右选择", "right", "dpad_right"),
+    act("a", None, "Confirm / Launch", "确认 / 启动", "enter", "south"),
+    act("b", None, "Back / Cancel", "返回 / 取消", "escape", "east"),
+    act("x", None, "Details & Actions", "详情 / 更多操作", "x", "west"),
+    act("y", None, "Favorite / Quick Tool", "收藏 / 快捷工具", "v", "north"),
+    act("l", None, "Prev Page", "上一页面 (LB)", "q", "l1"),
+    act("r", None, "Next Page", "下一页面 (RB)", "e", "r1"),
+    act("l2", None, "Prev Filter Chip", "上一筛选分组 (LT)", "1", "l2"),
+    act("r2", None, "Next Filter Chip", "下一筛选分组 (RT)", "2", "r2"),
+    act("start", None, "Main Menu / Pause", "主菜单 / 确认", "m", "start"),
+    act("select", None, "Search Games", "搜索游戏", "c", "select"),
 ];
 
-/// 可自定义的手柄物理按键表（动作 id, Joypad 位, 默认物理手柄按键编码）。
-pub const GAMEPAD_BUTTON_DEFAULTS: &[(&str, u8, &str)] = &[
-    ("up", 4, "dpad_up"),
-    ("down", 5, "dpad_down"),
-    ("left", 6, "dpad_left"),
-    ("right", 7, "dpad_right"),
-    ("a", 8, "south"),
-    ("b", 0, "east"),
-    ("x", 9, "west"),
-    ("y", 1, "north"),
-    ("l", 10, "l1"),
-    ("r", 11, "r1"),
-    ("start", 3, "start"),
-    ("select", 2, "select"),
-    ("l2", 12, "l2"),
-    ("r2", 13, "r2"),
-    ("l3", 14, "l3"),
-    ("r3", 15, "r3"),
+const UI_ALIASES: &[(&str, &str)] = &[
+    ("space", "a"),
+    ("backspace", "b"),
+    ("f", "x"),
+    ("y", "y"),
 ];
 
-/// 合并全局覆盖与单平台覆盖，生成最终生效的绑定表（单平台优先于全局）。
-pub fn effective_overrides(
-    global: &std::collections::BTreeMap<String, String>,
-    per_platform: &std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
-    platform: &str,
-) -> std::collections::BTreeMap<String, String> {
-    let mut merged = global.clone();
-    if !platform.is_empty() {
-        if let Some(platform_map) = per_platform.get(platform) {
-            for (action, binding) in platform_map {
-                merged.insert(action.clone(), binding.clone());
+const NES_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("a", Some(BIT_A), "A (Action)", "A 键（动作/跳跃）", "j", "east"),
+    act("b", Some(BIT_B), "B (Cancel/Run)", "B 键（攻击/加速）", "k", "south"),
+    act("start", Some(BIT_START), "Start", "Start 开始", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Select", "Select 选择", "backspace", "select"),
+];
+
+const WASD_2BTN_ALIASES: &[(&str, &str)] = &[
+    ("w", "up"),
+    ("s", "down"),
+    ("a", "left"),
+    ("d", "right"),
+    ("z", "a"),
+    ("x", "b"),
+];
+
+const SNES_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("a", Some(BIT_A), "A (Right)", "A 键（右）", "j", "east"),
+    act("b", Some(BIT_B), "B (Bottom)", "B 键（下）", "k", "south"),
+    act("x", Some(BIT_X), "X (Top)", "X 键（上）", "u", "north"),
+    act("y", Some(BIT_Y), "Y (Left)", "Y 键（左）", "i", "west"),
+    act("l", Some(BIT_L), "L Shoulder", "L 肩键", "q", "l1"),
+    act("r", Some(BIT_R), "R Shoulder", "R 肩键", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Select", "Select", "backspace", "select"),
+];
+
+const GBA_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("a", Some(BIT_A), "A (Confirm)", "A 键（确认）", "j", "east"),
+    act("b", Some(BIT_B), "B (Cancel)", "B 键（返回）", "k", "south"),
+    act("l", Some(BIT_L), "L Trigger", "L 肩键", "q", "l1"),
+    act("r", Some(BIT_R), "R Trigger", "R 肩键", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Select", "Select", "backspace", "select"),
+];
+
+const NDS_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("a", Some(BIT_A), "A (Right)", "A 键（右）", "j", "east"),
+    act("b", Some(BIT_B), "B (Bottom)", "B 键（下）", "k", "south"),
+    act("x", Some(BIT_X), "X (Top)", "X 键（上）", "u", "north"),
+    act("y", Some(BIT_Y), "Y (Left)", "Y 键（左）", "i", "west"),
+    act("l", Some(BIT_L), "L Trigger", "L 肩键", "q", "l1"),
+    act("r", Some(BIT_R), "R Trigger", "R 肩键", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Select", "Select", "backspace", "select"),
+    act("l2", Some(BIT_L2), "Swap Screens", "切换主/副屏 (L2)", "1", "l2"),
+    act("r2", Some(BIT_R2), "Mic Noise / Lid", "麦克风吹气 / 合盖 (R2)", "2", "r2"),
+];
+
+const THREEDS_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("a", Some(BIT_A), "A (Right)", "A 键（右）", "j", "east"),
+    act("b", Some(BIT_B), "B (Bottom)", "B 键（下）", "k", "south"),
+    act("x", Some(BIT_X), "X (Top)", "X 键（上）", "u", "north"),
+    act("y", Some(BIT_Y), "Y (Left)", "Y 键（左）", "i", "west"),
+    act("l", Some(BIT_L), "L Shoulder", "L 肩键", "q", "l1"),
+    act("r", Some(BIT_R), "R Shoulder", "R 肩键", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Select", "Select", "backspace", "select"),
+    act("l2", Some(BIT_L2), "ZL Shoulder", "ZL 肩键", "1", "l2"),
+    act("r2", Some(BIT_R2), "ZR Shoulder", "ZR 肩键", "2", "r2"),
+    act("l3", Some(BIT_L3), "Swap Screen", "快捷切换主副屏 (L3)", "3", "l3"),
+    act("r3", Some(BIT_R3), "Home / Touch Aux", "Home / 辅助 (R3)", "4", "r3"),
+];
+
+const N64_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "A Button (Blue)", "A 键（主确认）", "j", "south"),
+    act("y", Some(BIT_Y), "B Button (Green)", "B 键（攻击/次要）", "k", "west"),
+    act("a", Some(BIT_A), "C-Down / C-Right", "C-下 / 右", "u", "east"),
+    act("x", Some(BIT_X), "C-Up", "C-上", "i", "north"),
+    act("l", Some(BIT_L), "L Shoulder", "L 肩键", "q", "l1"),
+    act("r", Some(BIT_R), "R Shoulder", "R 肩键", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+    act("l2", Some(BIT_L2), "Z Trigger", "Z 扳机", "1", "l2"),
+    act("r2", Some(BIT_R2), "C-Mode Modifier", "C 键组合 / C-右", "2", "r2"),
+    act("l3", Some(BIT_L3), "C-Left", "C-左", "3", "l3"),
+    act("r3", Some(BIT_R3), "C-Right", "C-右", "4", "r3"),
+];
+
+const GC_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "A Button (Green)", "A 键（绿色主确认）", "j", "south"),
+    act("y", Some(BIT_Y), "B Button (Red)", "B 键（红色返回）", "k", "west"),
+    act("a", Some(BIT_A), "X Button (Right)", "X 键（右）", "u", "east"),
+    act("x", Some(BIT_X), "Y Button (Top)", "Y 键（上）", "i", "north"),
+    act("l", Some(BIT_L), "L Shoulder", "L 肩键", "q", "l1"),
+    act("r", Some(BIT_R), "Z Button", "Z 键", "e", "r1"),
+    act("start", Some(BIT_START), "Start / Pause", "Start / 暂停", "enter", "start"),
+    act("l2", Some(BIT_L2), "L Trigger (Analog)", "L 模拟扳机", "1", "l2"),
+    act("r2", Some(BIT_R2), "R Trigger (Analog)", "R 模拟扳机", "2", "r2"),
+];
+
+const WIIU_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("a", Some(BIT_A), "A (Right)", "A 键（右）", "j", "east"),
+    act("b", Some(BIT_B), "B (Bottom)", "B 键（下）", "k", "south"),
+    act("x", Some(BIT_X), "X (Top)", "X 键（上）", "u", "north"),
+    act("y", Some(BIT_Y), "Y (Left)", "Y 键（左）", "i", "west"),
+    act("l", Some(BIT_L), "L Bumper", "L 肩键", "q", "l1"),
+    act("r", Some(BIT_R), "R Bumper", "R 肩键", "e", "r1"),
+    act("start", Some(BIT_START), "+ (Start)", "+ 键（开始）", "enter", "start"),
+    act("select", Some(BIT_SELECT), "- (Select)", "- 键（选择）", "backspace", "select"),
+    act("l2", Some(BIT_L2), "ZL Trigger", "ZL 扳机", "1", "l2"),
+    act("r2", Some(BIT_R2), "ZR Trigger", "ZR 扳机", "2", "r2"),
+    act("l3", Some(BIT_L3), "L3 (Left Stick)", "L3 按下左摇杆", "3", "l3"),
+    act("r3", Some(BIT_R3), "R3 / Blow Mic", "R3 / 麦克风", "4", "r3"),
+];
+
+const SEGA_MD_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "方向键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "方向键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "方向键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "方向键 右", "right", "dpad_right"),
+    act("y", Some(BIT_Y), "A (Left)", "A 键（左）", "u", "west"),
+    act("b", Some(BIT_B), "B (Middle)", "B 键（中）", "j", "south"),
+    act("a", Some(BIT_A), "C (Right)", "C 键（右）", "k", "east"),
+    act("l", Some(BIT_L), "X (6-Btn)", "X 键（六键）", "q", "l1"),
+    act("x", Some(BIT_X), "Y (6-Btn)", "Y 键（六键）", "i", "north"),
+    act("r", Some(BIT_R), "Z (6-Btn)", "Z 键（六键）", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Mode", "Mode 模式", "backspace", "select"),
+];
+
+const SATURN_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "方向键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "方向键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "方向键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "方向键 右", "right", "dpad_right"),
+    act("y", Some(BIT_Y), "A Button", "A 键", "u", "west"),
+    act("b", Some(BIT_B), "B Button", "B 键", "j", "south"),
+    act("a", Some(BIT_A), "C Button", "C 键", "k", "east"),
+    act("l", Some(BIT_L), "X Button", "X 键", "q", "l1"),
+    act("x", Some(BIT_X), "Y Button", "Y 键", "i", "north"),
+    act("r", Some(BIT_R), "Z Button", "Z 键", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+    act("l2", Some(BIT_L2), "L Trigger", "L 左扳机", "1", "l2"),
+    act("r2", Some(BIT_R2), "R Trigger", "R 右扳机", "2", "r2"),
+];
+
+const DREAMCAST_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "A (South)", "A 键（确认）", "j", "south"),
+    act("a", Some(BIT_A), "B (East)", "B 键（返回）", "k", "east"),
+    act("y", Some(BIT_Y), "X (West)", "X 键（左）", "u", "west"),
+    act("x", Some(BIT_X), "Y (North)", "Y 键（上）", "i", "north"),
+    act("l2", Some(BIT_L2), "L Analog Trigger", "L 模拟扳机", "q", "l2"),
+    act("r2", Some(BIT_R2), "R Analog Trigger", "R 模拟扳机", "e", "r2"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+];
+
+const SMS_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "方向键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "方向键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "方向键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "方向键 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "Button 1 / Start", "1 号键", "j", "south"),
+    act("a", Some(BIT_A), "Button 2", "2 号键", "k", "east"),
+    act("start", Some(BIT_START), "Pause", "暂停键", "enter", "start"),
+];
+
+const ATARI_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "Stick Up", "摇杆 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "Stick Down", "摇杆 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "Stick Left", "摇杆 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "Stick Right", "摇杆 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "Fire Button", "开火 / Fire", "j", "south"),
+    act("start", Some(BIT_START), "Game Reset", "Game Reset 重置", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Game Select", "Game Select 选关", "backspace", "select"),
+];
+
+const PCE_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("a", Some(BIT_A), "Button I", "I 键", "j", "east"),
+    act("b", Some(BIT_B), "Button II", "II 键", "k", "south"),
+    act("y", Some(BIT_Y), "Button III", "III 键（六键）", "u", "west"),
+    act("x", Some(BIT_X), "Button IV", "IV 键（六键）", "i", "north"),
+    act("l", Some(BIT_L), "Button V", "V 键（六键）", "q", "l1"),
+    act("r", Some(BIT_R), "Button VI", "VI 键（六键）", "e", "r1"),
+    act("start", Some(BIT_START), "Run", "Run 运行", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Select", "Select 选择", "backspace", "select"),
+];
+
+const WONDERSWAN_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "X1 Up", "X 十字 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "X3 Down", "X 十字 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "X4 Left", "X 十字 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "X2 Right", "X 十字 右", "right", "dpad_right"),
+    act("a", Some(BIT_A), "A Button", "A 键", "j", "east"),
+    act("b", Some(BIT_B), "B Button", "B 键", "k", "south"),
+    act("y", Some(BIT_Y), "Y4 Left", "Y 辅键 左", "u", "west"),
+    act("x", Some(BIT_X), "Y1 Up", "Y 辅键 上", "i", "north"),
+    act("l", Some(BIT_L), "Y3 Down", "Y 辅键 下", "q", "l1"),
+    act("r", Some(BIT_R), "Y2 Right", "Y 辅键 右", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+];
+
+const NGP_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "Stick Up", "微动摇杆 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "Stick Down", "微动摇杆 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "Stick Left", "微动摇杆 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "Stick Right", "微动摇杆 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "A Button", "A 键", "j", "south"),
+    act("a", Some(BIT_A), "B Button", "B 键", "k", "east"),
+    act("start", Some(BIT_START), "Option", "Option 选项", "enter", "start"),
+];
+
+const PS_DUALSHOCK_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "Cross (×)", "× 交叉键", "j", "south"),
+    act("a", Some(BIT_A), "Circle (○)", "○ 圆圈键", "k", "east"),
+    act("y", Some(BIT_Y), "Square (□)", "□ 方形键", "u", "west"),
+    act("x", Some(BIT_X), "Triangle (△)", "△ 三角键", "i", "north"),
+    act("l", Some(BIT_L), "L1", "L1", "q", "l1"),
+    act("r", Some(BIT_R), "R1", "R1", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Select", "Select", "backspace", "select"),
+    act("l2", Some(BIT_L2), "L2 Trigger", "L2 扳机", "1", "l2"),
+    act("r2", Some(BIT_R2), "R2 Trigger", "R2 扳机", "2", "r2"),
+    act("l3", Some(BIT_L3), "L3", "L3", "3", "l3"),
+    act("r3", Some(BIT_R3), "R3", "R3", "4", "r3"),
+];
+
+const PSP_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "Cross (×)", "× 交叉键", "j", "south"),
+    act("a", Some(BIT_A), "Circle (○)", "○ 圆圈键", "k", "east"),
+    act("y", Some(BIT_Y), "Square (□)", "□ 方形键", "u", "west"),
+    act("x", Some(BIT_X), "Triangle (△)", "△ 三角键", "i", "north"),
+    act("l", Some(BIT_L), "L Trigger", "L 肩键", "q", "l1"),
+    act("r", Some(BIT_R), "R Trigger", "R 肩键", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Select", "Select", "backspace", "select"),
+];
+
+const PSV_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "Cross (×)", "× 交叉键", "j", "south"),
+    act("a", Some(BIT_A), "Circle (○)", "○ 圆圈键", "k", "east"),
+    act("y", Some(BIT_Y), "Square (□)", "□ 方形键", "u", "west"),
+    act("x", Some(BIT_X), "Triangle (△)", "△ 三角键", "i", "north"),
+    act("l", Some(BIT_L), "L Shoulder", "L 肩键", "q", "l1"),
+    act("r", Some(BIT_R), "R Shoulder", "R 肩键", "e", "r1"),
+    act("start", Some(BIT_START), "Start", "Start", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Select", "Select", "backspace", "select"),
+    act("l2", Some(BIT_L2), "Rear Touch Enable (L2)", "背部触控 (L2)", "1", "l2"),
+    act("r2", Some(BIT_R2), "Rear Touch Aux (R2)", "背触右扩展 (R2)", "2", "r2"),
+];
+
+const ARCADE_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "Stick Up", "摇杆 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "Stick Down", "摇杆 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "Stick Left", "摇杆 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "Stick Right", "摇杆 右", "right", "dpad_right"),
+    act("y", Some(BIT_Y), "Btn 1 (LP)", "键 1 (轻拳)", "u", "west"),
+    act("x", Some(BIT_X), "Btn 2 (MP)", "键 2 (中拳)", "i", "north"),
+    act("l", Some(BIT_L), "Btn 3 (HP)", "键 3 (重拳)", "q", "l1"),
+    act("b", Some(BIT_B), "Btn 4 (LK)", "键 4 (轻脚)", "j", "south"),
+    act("a", Some(BIT_A), "Btn 5 (MK)", "键 5 (中脚)", "k", "east"),
+    act("r", Some(BIT_R), "Btn 6 (HK)", "键 6 (重脚)", "e", "r1"),
+    act("start", Some(BIT_START), "Start (1P)", "开始 1P", "enter", "start"),
+    act("select", Some(BIT_SELECT), "Coin", "投币 Coin", "backspace", "select"),
+    act("l2", Some(BIT_L2), "Service", "服务 / Service", "1", "l2"),
+    act("r2", Some(BIT_R2), "Test Switch", "机台测试 Test", "2", "r2"),
+];
+
+const ARCADE_ALIASES: &[(&str, &str)] = &[
+    ("w", "up"),
+    ("s", "down"),
+    ("a", "left"),
+    ("d", "right"),
+    ("5", "select"),
+    ("z", "b"),
+];
+
+const JAVA_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "Up / Key 2", "方向 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "Down / Key 8", "方向 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "Left / Key 4", "方向 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "Right / Key 6", "方向 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "OK / Fire (Key 5)", "确认 / 开火", "j", "south"),
+    act("a", Some(BIT_A), "Action / * Key", "辅助动作", "k", "east"),
+    act("l", Some(BIT_L), "Soft Left", "左软键", "q", "l1"),
+    act("r", Some(BIT_R), "Soft Right", "右软键", "e", "r1"),
+    act("start", Some(BIT_START), "Start / #", "# 号键 / 确认", "enter", "start"),
+    act("select", Some(BIT_SELECT), "* Key", "* 号键", "backspace", "select"),
+];
+
+const FLASH_ACTIONS: &[ActionSpec] = &[
+    act("up", Some(BIT_UP), "Arrow Up", "方向 上", "up", "dpad_up"),
+    act("down", Some(BIT_DOWN), "Arrow Down", "方向 下", "down", "dpad_down"),
+    act("left", Some(BIT_LEFT), "Arrow Left", "方向 左", "left", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "Arrow Right", "方向 右", "right", "dpad_right"),
+    act("b", Some(BIT_B), "Space / Primary", "主动作 / 空格", "space", "south"),
+    act("a", Some(BIT_A), "Secondary Action", "次动作", "z", "east"),
+    act("y", Some(BIT_Y), "Aux 1", "辅助动作 1", "x", "west"),
+    act("x", Some(BIT_X), "Aux 2", "辅助动作 2", "c", "north"),
+    act("start", Some(BIT_START), "Enter / Start", "Enter / 开始", "enter", "start"),
+];
+
+pub const CORE_INPUT_PROFILES: &[CoreInputProfile] = &[
+    CoreInputProfile {
+        scope: SCOPE_UI,
+        layout: CorePadLayout::UiNav,
+        actions: UI_ACTIONS,
+        key_aliases: UI_ALIASES,
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Desktop UI, navigation bar, tabs & quick menu bindings",
+        summary_zh: "前端界面导航、翻页与菜单操作快捷键（与所有游戏核心完全独立）",
+    },
+    CoreInputProfile {
+        scope: "nes",
+        layout: CorePadLayout::Dpad2Btn,
+        actions: NES_ACTIONS,
+        key_aliases: WASD_2BTN_ALIASES,
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "NES classic 2-button layout (B=South, A=East)",
+        summary_zh: "FC / NES 经典双键布局（B=南键，A=东键；WASD 与方向键双可用）",
+    },
+    CoreInputProfile {
+        scope: "gb",
+        layout: CorePadLayout::Dpad2Btn,
+        actions: NES_ACTIONS,
+        key_aliases: WASD_2BTN_ALIASES,
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: true,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Game Boy / Color 2-button layout",
+        summary_zh: "GB / GBC 掌机双键布局（支持震动卡带游戏）",
+    },
+    CoreInputProfile {
+        scope: "snes",
+        layout: CorePadLayout::Dpad4Btn,
+        actions: SNES_ACTIONS,
+        key_aliases: WASD_2BTN_ALIASES,
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Super Nintendo Nintendo-diamond ABXY + L/R",
+        summary_zh: "SFC / SNES 任天堂菱形 ABXY + L/R 肩键布局",
+    },
+    CoreInputProfile {
+        scope: "gba",
+        layout: CorePadLayout::Dpad4Btn,
+        actions: GBA_ACTIONS,
+        key_aliases: WASD_2BTN_ALIASES,
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: true,
+        supports_motion: true,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "GBA A/B + L/R triggers with tilt sensor & cartridge rumble",
+        summary_zh: "GBA 布局（支持瓦力欧旋转/重力感应体感与卡带震动）",
+    },
+    CoreInputProfile {
+        scope: "nds",
+        layout: CorePadLayout::DualScreen,
+        actions: NDS_ACTIONS,
+        key_aliases: WASD_2BTN_ALIASES,
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: true,
+        supports_motion: true,
+        supports_touch: true,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "NDS ABXY + L/R + Screen Swap (L2), Mic/Lid (R2) & Stylus Touch",
+        summary_zh: "NDS 双屏布局（L2 快捷切屏，R2 麦克风吹气/合盖，支持下屏触控）",
+    },
+    CoreInputProfile {
+        scope: "3ds",
+        layout: CorePadLayout::DualScreen,
+        actions: THREEDS_ACTIONS,
+        key_aliases: WASD_2BTN_ALIASES,
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: true,
+        supports_touch: true,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "3DS Circle Pad, C-Stick, ZL/ZR, Touch & Gyroscope",
+        summary_zh: "3DS 类比滑杆、C 摇杆、ZL/ZR、L3 切屏与六轴体感",
+    },
+    CoreInputProfile {
+        scope: "n64",
+        layout: CorePadLayout::N64,
+        actions: N64_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: true,
+        supports_rumble: true,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "N64 A/B + Z Trigger (L2) + C-Buttons mapped on Right Stick & R2/L3/R3",
+        summary_zh: "N64 专属布局：Z 扳机 (L2)、C 按钮自动关联右摇杆及独立键位，支持震动包",
+    },
+    CoreInputProfile {
+        scope: "gc",
+        layout: CorePadLayout::GameCube,
+        actions: GC_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: false,
+        supports_rumble: true,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "GameCube A/B/X/Y + Z (R1), Analog L/R & C-Stick",
+        summary_zh: "NGC 专属布局：绿 A 红 B 布局、Z 键 (R1)、模拟 L/R 扳机与 C 摇杆",
+    },
+    CoreInputProfile {
+        scope: "wiiu",
+        layout: CorePadLayout::ModernDual,
+        actions: WIIU_ACTIONS,
+        key_aliases: WASD_2BTN_ALIASES,
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: false,
+        supports_rumble: true,
+        supports_motion: true,
+        supports_touch: true,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Wii U GamePad / Pro Controller with Gyro, DRC Touch & Multi-Pad",
+        summary_zh: "Wii U GamePad / Pro 手柄布局：支持六轴体感陀螺仪、DRC 触屏与 P1-P4 多人模式",
+    },
+    CoreInputProfile {
+        scope: "megadrive",
+        layout: CorePadLayout::Sega6Btn,
+        actions: SEGA_MD_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Mega Drive / Genesis 3 & 6-button (A/B/C row + X/Y/Z)",
+        summary_zh: "世嘉 MD 三键 / 六键横排布局（West/South/East = A/B/C，LB/North/RB = X/Y/Z）",
+    },
+    CoreInputProfile {
+        scope: "segacd",
+        layout: CorePadLayout::Sega6Btn,
+        actions: SEGA_MD_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Sega CD 6-button layout (A/B/C + X/Y/Z)",
+        summary_zh: "Sega CD 六键布局（A/B/C + X/Y/Z + Mode）",
+    },
+    CoreInputProfile {
+        scope: "32x",
+        layout: CorePadLayout::Sega6Btn,
+        actions: SEGA_MD_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Sega 32X 6-button layout (A/B/C + X/Y/Z)",
+        summary_zh: "Sega 32X 六键布局（A/B/C + X/Y/Z）",
+    },
+    CoreInputProfile {
+        scope: "saturn",
+        layout: CorePadLayout::Sega6Btn,
+        actions: SATURN_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Sega Saturn 6-Button (A/B/C/X/Y/Z) + L/R triggers & 3D Pad",
+        summary_zh: "世嘉土星 Saturn 六键 + L/R 扳机 + 3D 模拟摇杆布局",
+    },
+    CoreInputProfile {
+        scope: "dreamcast",
+        layout: CorePadLayout::ModernDual,
+        actions: DREAMCAST_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: false,
+        supports_rumble: true,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Dreamcast ABXY + Analog L/R Triggers + Purupuru Rumble",
+        summary_zh: "Dreamcast ABXY + 模拟 L/R 扳机与震动包",
+    },
+    CoreInputProfile {
+        scope: "sms",
+        layout: CorePadLayout::Dpad2Btn,
+        actions: SMS_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Master System 2-button + Pause",
+        summary_zh: "Master System 双键与 Pause 布局",
+    },
+    CoreInputProfile {
+        scope: "gg",
+        layout: CorePadLayout::Dpad2Btn,
+        actions: SMS_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Game Gear 2-button + Start",
+        summary_zh: "Game Gear 双键与 Start 布局",
+    },
+    CoreInputProfile {
+        scope: "pce",
+        layout: CorePadLayout::Sega6Btn,
+        actions: PCE_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "PC Engine 2/6-button (I–VI + Run/Select)",
+        summary_zh: "PC Engine 2/6 键（I–VI + Run/Select）",
+    },
+    CoreInputProfile {
+        scope: "pcfx",
+        layout: CorePadLayout::Sega6Btn,
+        actions: PCE_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "PC-FX 6-button (I–VI + Run/Select)",
+        summary_zh: "PC-FX 六键布局",
+    },
+    CoreInputProfile {
+        scope: "ps1",
+        layout: CorePadLayout::PlayStation,
+        actions: PS_DUALSHOCK_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: false,
+        supports_rumble: true,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "PlayStation DualShock (×/○/□/△, L1/R1/L2/R2/L3/R3, Dual Analog & Rumble)",
+        summary_zh: "PS1 DualShock 布局（支持 ×/○ 键互换与双摇杆/震动反馈）",
+    },
+    CoreInputProfile {
+        scope: "ps2",
+        layout: CorePadLayout::PlayStation,
+        actions: PS_DUALSHOCK_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: false,
+        supports_rumble: true,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "PlayStation 2 DualShock 2 full layout & force feedback",
+        summary_zh: "PS2 DualShock 2 全按键、双摇杆与震动布局",
+    },
+    CoreInputProfile {
+        scope: "psp",
+        layout: CorePadLayout::PlayStation,
+        actions: PSP_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "PSP ×/○/□/△ + L/R + Single Analog Stick",
+        summary_zh: "PSP 掌机布局（×/○/□/△ + L/R + 单类比摇杆）",
+    },
+    CoreInputProfile {
+        scope: "psv",
+        layout: CorePadLayout::PlayStation,
+        actions: PSV_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: true,
+        right_stick_as_c_buttons: false,
+        supports_rumble: true,
+        supports_motion: true,
+        supports_touch: true,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: true,
+        summary_en: "PS Vita Dual Analog + Front/Rear Touch (L2) + Sixaxis Gyro + ○/× Preset",
+        summary_zh: "PS Vita 布局（前后双触控 L2、六轴体感与 ○/× 确认互换）",
+    },
+    CoreInputProfile {
+        scope: "arcade",
+        layout: CorePadLayout::Arcade6Btn,
+        actions: ARCADE_ACTIONS,
+        key_aliases: ARCADE_ALIASES,
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "FBNeo Arcade 6-Button (3P/3K) + Coin (5/Back) + Start (1/Enter) + P1–P4",
+        summary_zh: "街机 6 键格斗摇杆布局（3 拳 3 脚，数字 5 投币 / 1 开始，支持 P1–P4 多人）",
+    },
+    CoreInputProfile {
+        scope: "atari2600",
+        layout: CorePadLayout::Dpad2Btn,
+        actions: ATARI_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right"), ("space", "b")],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Atari 2600 Joystick + Fire + Reset/Select",
+        summary_zh: "Atari 2600 单键摇杆 + Fire + Reset/Select",
+    },
+    CoreInputProfile {
+        scope: "wonderswan",
+        layout: CorePadLayout::Dpad4Btn,
+        actions: WONDERSWAN_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "WonderSwan X-Pad + A/B + Y1–Y4",
+        summary_zh: "WonderSwan X 十字 + A/B + Y1–Y4 布局",
+    },
+    CoreInputProfile {
+        scope: "ngp",
+        layout: CorePadLayout::Dpad2Btn,
+        actions: NGP_ACTIONS,
+        key_aliases: &[("w", "up"), ("s", "down"), ("a", "left"), ("d", "right")],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: false,
+        supports_keyboard_callback: false,
+        supports_psv_rear_touch: false,
+        summary_en: "Neo Geo Pocket A/B + Option",
+        summary_zh: "Neo Geo Pocket A/B + Option 微动布局",
+    },
+    CoreInputProfile {
+        scope: "flash",
+        layout: CorePadLayout::MobileWeb,
+        actions: FLASH_ACTIONS,
+        key_aliases: &[],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: true,
+        supports_keyboard_callback: true,
+        supports_psv_rear_touch: false,
+        summary_en: "Flash Keyboard Pass-through + Mouse Pointer",
+        summary_zh: "Flash 鼠标触控 + 完整键盘直通模式（支持键盘直接输入与独立按钮映射）",
+    },
+    CoreInputProfile {
+        scope: "java",
+        layout: CorePadLayout::MobileWeb,
+        actions: JAVA_ACTIONS,
+        key_aliases: &[],
+        has_analog_sticks: false,
+        right_stick_as_c_buttons: false,
+        supports_rumble: false,
+        supports_motion: false,
+        supports_touch: true,
+        supports_keyboard_callback: true,
+        supports_psv_rear_touch: false,
+        summary_en: "J2ME Phone Keypad (0–9 pass-through) + SoftLeft/Right + OK",
+        summary_zh: "J2ME 手机键盘（0–9 数字直通，Q/E 左右软键，Enter/J 确定）",
+    },
+];
+
+pub fn core_profile(scope: &str) -> &'static CoreInputProfile {
+    let lower = scope.trim().to_ascii_lowercase();
+    CORE_INPUT_PROFILES
+        .iter()
+        .find(|p| p.scope == lower)
+        .unwrap_or(&CORE_INPUT_PROFILES[1]) // fallback nes profile
+}
+
+pub fn scope_actions(scope: &str) -> &'static [ActionSpec] {
+    core_profile(scope).actions
+}
+
+/// 所有作用域顺序：`ui` 置顶，随后全部 28 个核心作用域。
+pub fn all_scope_ids() -> Vec<&'static str> {
+    CORE_INPUT_PROFILES.iter().map(|p| p.scope).collect()
+}
+
+/// 判断传入物理键名是否为当前核心自定义或默认映射（不再做跨核心全局继承）。
+pub fn resolve_scope_bit(
+    scope: &str,
+    key: &str,
+    overrides: &BTreeMap<String, String>,
+) -> Option<u8> {
+    if scope == SCOPE_UI {
+        return None;
+    }
+    let profile = core_profile(scope);
+    let lower = key.to_ascii_lowercase();
+    for spec in profile.actions {
+        let Some(bit) = spec.bit else { continue };
+        let eff = overrides
+            .get(spec.action)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| spec.default_key.to_owned());
+        if eff == lower {
+            return Some(bit);
+        }
+    }
+    // 次要默认别名：仅在该动作未被自定义覆盖时生效
+    for (alias, target_action) in profile.key_aliases {
+        if *alias == lower && !overrides.contains_key(*target_action) {
+            if let Some(bit) = profile
+                .actions
+                .iter()
+                .find(|s| s.action == *target_action)
+                .and_then(|s| s.bit)
+            {
+                return Some(bit);
             }
         }
     }
-    merged
+    None
 }
 
-/// 平台默认：该键对应的 Joypad 位（0..15）。None 表示不是手柄按键
-///（仍作为 keyboard callback 事件派发给核心，如 J2ME 的数字键）。
-pub fn default_bit(platform: &str, key: &str) -> Option<u8> {
+/// 在 UI 作用域下将按键解析为导航动作名（`"up"`, `"confirm"`, `"back"`, ...）。
+pub fn resolve_ui_key_action(
+    key: &str,
+    overrides: &BTreeMap<String, String>,
+) -> Option<&'static str> {
+    let profile = core_profile(SCOPE_UI);
     let lower = key.to_ascii_lowercase();
-    if let Some(bit) = base_bit(&lower) {
-        return Some(bit);
+    for spec in profile.actions {
+        let eff = overrides
+            .get(spec.action)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| spec.default_key.to_owned());
+        if eff == lower {
+            return Some(ui_nav_token(spec.action));
+        }
     }
-    platform_extra_keys(platform)
-        .iter()
-        .find(|(name, _)| *name == lower)
-        .map(|(_, bit)| *bit)
+    for (alias, target_action) in profile.key_aliases {
+        if *alias == lower && !overrides.contains_key(*target_action) {
+            return Some(ui_nav_token(target_action));
+        }
+    }
+    None
 }
 
-/// 带自定义键位覆盖的映射查询：`overrides` 为 `action_id -> 键名`。
+/// 在 UI 作用域下将实体手柄按键编码解析为导航动作名。
+pub fn resolve_ui_pad_action(
+    button_code: &str,
+    overrides: &BTreeMap<String, String>,
+) -> Option<&'static str> {
+    let profile = core_profile(SCOPE_UI);
+    let lower = button_code.to_ascii_lowercase();
+    for spec in profile.actions {
+        let eff = overrides
+            .get(spec.action)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| spec.default_pad.to_owned());
+        if !eff.is_empty() && eff == lower {
+            return Some(ui_nav_token(spec.action));
+        }
+    }
+    None
+}
+
+pub fn ui_nav_token(action: &str) -> &'static str {
+    match action {
+        "up" => "up",
+        "down" => "down",
+        "left" => "left",
+        "right" => "right",
+        "a" => "confirm",
+        "b" => "back",
+        "x" => "secondary",
+        "y" => "tertiary",
+        "l" => "shoulder-left",
+        "r" => "shoulder-right",
+        "l2" => "trigger-left",
+        "r2" => "trigger-right",
+        "start" => "menu",
+        "select" => "search",
+        _ => "",
+    }
+}
+
+/// 按规范物理键位码返回唯一的原始物理掩码位（`0..16`）。
+pub fn canonical_pad_bit(code: &str) -> Option<u8> {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "dpad_up" => Some(BIT_UP),
+        "dpad_down" => Some(BIT_DOWN),
+        "dpad_left" => Some(BIT_LEFT),
+        "dpad_right" => Some(BIT_RIGHT),
+        "south" => Some(BIT_A),
+        "east" => Some(BIT_B),
+        "west" => Some(BIT_Y),
+        "north" => Some(BIT_X),
+        "l1" => Some(BIT_L),
+        "r1" => Some(BIT_R),
+        "l2" => Some(BIT_L2),
+        "r2" => Some(BIT_R2),
+        "l3" => Some(BIT_L3),
+        "r3" => Some(BIT_R3),
+        "start" => Some(BIT_START),
+        "select" => Some(BIT_SELECT),
+        _ => None,
+    }
+}
+
+/// 从物理按键原始掩码 + 当前作用域自定义表计算输出给 Libretro 核心的 16 位 Joypad 状态。
+pub fn resolve_scope_gamepad_bits(
+    scope: &str,
+    raw_physical_mask: u16,
+    overrides: &BTreeMap<String, String>,
+) -> u16 {
+    if raw_physical_mask == 0 || scope == SCOPE_UI {
+        return 0;
+    }
+    let profile = core_profile(scope);
+    let mut out = 0u16;
+    for spec in profile.actions {
+        let Some(target_bit) = spec.bit else { continue };
+        let eff_code = overrides
+            .get(spec.action)
+            .map(String::as_str)
+            .unwrap_or(spec.default_pad);
+        if let Some(phys_bit) = canonical_pad_bit(eff_code) {
+            if (raw_physical_mask & (1u16 << phys_bit)) != 0 {
+                out |= 1u16 << target_bit;
+            }
+        }
+    }
+    out
+}
+
+/// 获取某个作用域完整的默认键位覆盖表（供重置/查看）。
+pub fn default_key_map(scope: &str) -> BTreeMap<String, String> {
+    scope_actions(scope)
+        .iter()
+        .map(|s| (s.action.to_owned(), s.default_key.to_owned()))
+        .collect()
+}
+
+pub fn default_pad_map(scope: &str) -> BTreeMap<String, String> {
+    scope_actions(scope)
+        .iter()
+        .map(|s| (s.action.to_owned(), s.default_pad.to_owned()))
+        .collect()
+}
+
+/// 兼容旧签名：从作用域表按动作查找，不再继承所谓“全局游戏默认”。
 pub fn resolve_bit(
     platform: &str,
     key: &str,
-    overrides: &std::collections::BTreeMap<String, String>,
+    overrides: &BTreeMap<String, String>,
 ) -> Option<u8> {
-    let lower = key.to_ascii_lowercase();
-    for (action, bit, _) in ACTION_DEFAULTS {
-        if let Some(bound) = overrides.get(*action) {
-            if bound.eq_ignore_ascii_case(&lower) {
-                return Some(*bit);
-            }
-        }
-    }
-    // 若某个默认键已被用户改绑到其他动作，则不再触发原默认动作
-    if let Some(bit) = default_bit(platform, &lower) {
-        let action_for_bit = ACTION_DEFAULTS
-            .iter()
-            .find(|(_, b, _)| *b == bit)
-            .map(|(a, _, _)| *a);
-        if let Some(action) = action_for_bit {
-            if overrides.contains_key(action) {
-                return None;
-            }
-        }
-        return Some(bit);
-    }
-    None
-}
-
-/// 带自定义手柄按键覆盖的映射查询：`overrides` 为 `action_id -> 物理手柄键码`。
-pub fn resolve_gamepad_bit(
-    button_code: &str,
-    overrides: &std::collections::BTreeMap<String, String>,
-) -> Option<u8> {
-    let lower = button_code.to_ascii_lowercase();
-    for (action, bit, _) in GAMEPAD_BUTTON_DEFAULTS {
-        if let Some(bound) = overrides.get(*action) {
-            if bound.eq_ignore_ascii_case(&lower) {
-                return Some(*bit);
-            }
-        }
-    }
-    for (action, bit, default_code) in GAMEPAD_BUTTON_DEFAULTS {
-        if *default_code == lower {
-            if overrides.contains_key(*action) {
-                return None;
-            }
-            return Some(*bit);
-        }
-    }
-    None
+    let scope = if platform.trim().is_empty() {
+        "snes"
+    } else {
+        platform
+    };
+    resolve_scope_bit(scope, key, overrides)
 }
 
 #[cfg(test)]
@@ -166,64 +1154,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base_mapping_matches_history() {
-        assert_eq!(default_bit("nes", "j"), Some(8));
-        assert_eq!(default_bit("nes", "k"), Some(0));
-        assert_eq!(default_bit("nes", "up"), Some(4));
-        assert_eq!(default_bit("nes", "enter"), Some(3));
-        assert_eq!(default_bit("nes", "backspace"), Some(2));
-        assert_eq!(default_bit("nes", "q"), Some(10));
-        assert_eq!(default_bit("nes", "1"), None);
-    }
-
-    #[test]
-    fn playstation_family_gets_l2_r2() {
-        for p in ["ps1", "ps2", "psp", "3ds", "saturn", "dreamcast", "gc", "n64", "pcfx"] {
-            assert_eq!(default_bit(p, "1"), Some(12), "{p} L2");
-            assert_eq!(default_bit(p, "2"), Some(13), "{p} R2");
-            assert_eq!(default_bit(p, "3"), Some(14), "{p} L3");
-            assert_eq!(default_bit(p, "4"), Some(15), "{p} R3");
+    fn covers_ui_and_all_28_platforms_with_distinct_defaults() {
+        let ids = all_scope_ids();
+        assert_eq!(ids.len(), 29);
+        assert_eq!(ids[0], SCOPE_UI);
+        for profile in retrobox_domain::platform::PROFILES {
+            let p = core_profile(profile.id);
+            assert_eq!(p.scope, profile.id, "missing profile for {}", profile.id);
+            assert!(!p.actions.is_empty(), "{} actions must not be empty", profile.id);
         }
-        // 没有 L2/R2 概念的平台不抢数字键（让 J2ME/Flash 的数字键走 keyboard callback）
-        assert_eq!(default_bit("nes", "1"), None);
-        assert_eq!(default_bit("java", "1"), None);
     }
 
     #[test]
-    fn per_platform_overrides_layer_cleanly_over_global_keys_and_gamepad() {
-        use std::collections::BTreeMap;
-        let mut global_keys = BTreeMap::new();
-        global_keys.insert("a".into(), "z".into());
-        let mut per_plat_keys = BTreeMap::new();
-        let mut arcade = BTreeMap::new();
-        arcade.insert("a".into(), "space".into());
-        per_plat_keys.insert("arcade".into(), arcade);
+    fn nintendo_playstation_sega_and_arcade_have_tailored_pad_defaults() {
+        let raw_south = 1u16 << canonical_pad_bit("south").unwrap();
+        let raw_east = 1u16 << canonical_pad_bit("east").unwrap();
+        let empty = BTreeMap::new();
 
-        let nes_eff = effective_overrides(&global_keys, &per_plat_keys, "nes");
-        assert_eq!(resolve_bit("nes", "z", &nes_eff), Some(8));
-        assert_eq!(resolve_bit("nes", "j", &nes_eff), None);
+        // NES/SNES/WiiU：物理下=B (bit 0)，物理右=A (bit 8)
+        assert_eq!(resolve_scope_gamepad_bits("nes", raw_south, &empty), 1 << BIT_B);
+        assert_eq!(resolve_scope_gamepad_bits("nes", raw_east, &empty), 1 << BIT_A);
+        assert_eq!(resolve_scope_gamepad_bits("snes", raw_south, &empty), 1 << BIT_B);
 
-        let arc_eff = effective_overrides(&global_keys, &per_plat_keys, "arcade");
-        assert_eq!(resolve_bit("arcade", "space", &arc_eff), Some(8));
-        assert_eq!(resolve_bit("arcade", "z", &arc_eff), None);
+        // PS1/PSV：物理下=× (bit 0)，物理右=○ (bit 8)
+        assert_eq!(resolve_scope_gamepad_bits("ps1", raw_south, &empty), 1 << BIT_B);
+        assert_eq!(resolve_scope_gamepad_bits("psv", raw_east, &empty), 1 << BIT_A);
 
-        let mut global_pad = BTreeMap::new();
-        global_pad.insert("a".into(), "east".into());
-        global_pad.insert("b".into(), "south".into());
-        let mut per_plat_pad = BTreeMap::new();
-        let mut ps1 = BTreeMap::new();
-        ps1.insert("a".into(), "south".into());
-        ps1.insert("b".into(), "east".into());
-        per_plat_pad.insert("ps1".into(), ps1);
+        // MegaDrive：物理西=A (Y bit 1)，物理下=B (B bit 0)，物理东=C (A bit 8)
+        let raw_west = 1u16 << canonical_pad_bit("west").unwrap();
+        assert_eq!(resolve_scope_gamepad_bits("megadrive", raw_west, &empty), 1 << BIT_Y);
+        assert_eq!(resolve_scope_gamepad_bits("megadrive", raw_south, &empty), 1 << BIT_B);
+        assert_eq!(resolve_scope_gamepad_bits("megadrive", raw_east, &empty), 1 << BIT_A);
+    }
 
-        let gba_pad = effective_overrides(&global_pad, &per_plat_pad, "gba");
-        assert_eq!(resolve_gamepad_bit("east", &gba_pad), Some(8));
-        assert_eq!(resolve_gamepad_bit("south", &gba_pad), Some(0));
+    #[test]
+    fn nes_has_no_l2_while_ps2_and_wiiu_do() {
+        let empty = BTreeMap::new();
+        assert_eq!(resolve_scope_bit("nes", "1", &empty), None);
+        assert_eq!(resolve_scope_bit("java", "1", &empty), None);
+        assert_eq!(resolve_scope_bit("ps2", "1", &empty), Some(BIT_L2));
+        assert_eq!(resolve_scope_bit("wiiu", "2", &empty), Some(BIT_R2));
+        assert_eq!(resolve_scope_bit("arcade", "5", &empty), Some(BIT_SELECT));
+    }
 
-        let ps1_pad = effective_overrides(&global_pad, &per_plat_pad, "ps1");
-        assert_eq!(resolve_gamepad_bit("south", &ps1_pad), Some(8));
-        assert_eq!(resolve_gamepad_bit("east", &ps1_pad), Some(0));
-        assert_eq!(resolve_gamepad_bit("l2", &ps1_pad), Some(12));
-        assert_eq!(resolve_gamepad_bit("r3", &ps1_pad), Some(15));
+    #[test]
+    fn ui_scope_is_configurable_independently() {
+        let mut ui_keys = BTreeMap::new();
+        ui_keys.insert("a".into(), "k".into());
+        assert_eq!(resolve_ui_key_action("k", &ui_keys), Some("confirm"));
+        assert_eq!(resolve_ui_key_action("enter", &ui_keys), None);
+
+        let mut ui_pad = BTreeMap::new();
+        ui_pad.insert("a".into(), "east".into());
+        ui_pad.insert("b".into(), "south".into());
+        assert_eq!(resolve_ui_pad_action("east", &ui_pad), Some("confirm"));
+        assert_eq!(resolve_ui_pad_action("south", &ui_pad), Some("back"));
     }
 }

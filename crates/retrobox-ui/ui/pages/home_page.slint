@@ -70,7 +70,7 @@ export component HomePage inherits Rectangle {
                 height: root.track - (self.expanded ? (compact-h ? 10px : 14px) : (compact-h ? 22px : 28px));
                 animate x, width, height { duration: Theme.anim-fast; easing: ease-out; }
                 title: game.title; platform: game.platform; art-color: game.art-color;
-                cover: game.cover; favorite: game.favorite; bios-missing: game.bios-missing; core-missing: game.core-missing; is-english: root.is-english;
+                cover: game.cover; backdrop: game.backdrop; favorite: game.favorite; bios-missing: game.bios-missing; core-missing: game.core-missing; is-english: root.is-english;
                 recent: true; expanded: i == selected-recent;
                 focused: self.expanded && ui-zone == 1 && !drawer-open;
                 clicked => {

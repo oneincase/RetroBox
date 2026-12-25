@@ -12,7 +12,11 @@ use crate::prefs::{
     build_sync_provider, normalize_perf_position, resolve_webdav_params, AppPrefs,
     SECRET_METADATA_TOKEN, SECRET_SYNC_PASSPHRASE, SECRET_WEBDAV_PASSWORD,
 };
-use retrobox_emulator::keymap::{effective_overrides, ACTION_DEFAULTS, GAMEPAD_BUTTON_DEFAULTS};
+use retrobox_emulator::keymap::{
+    all_scope_ids, core_profile, scope_actions, ACTION_DEFAULTS, GAMEPAD_BUTTON_DEFAULTS,
+    SCOPE_UI,
+};
+use retrobox_emulator::runtime::MotionInputMode;
 use retrobox_emulator::libretro::set_core_language_english;
 use retrobox_sync::sync::{
     ConflictChoice, LocalFolderProvider, SyncStatus, WebDavProvider,
@@ -105,7 +109,9 @@ pub(crate) use gameplay::{
 };
 use library::bind_library_actions;
 use navigation::{bind_navigation_and_settings, sync_input_runtime};
-pub(crate) use navigation::{apply_bios_report, apply_core_report, publish_key_bindings};
+pub(crate) use navigation::{
+    apply_bios_report, apply_core_report, publish_connected_pads, publish_key_bindings,
+};
 #[doc(hidden)]
 pub use navigation::{
     apply_custom_gamepad_binding, apply_custom_key_binding, normalize_slint_key_name,
@@ -290,13 +296,14 @@ pub(crate) fn run(
     ui.set_touch_controls(initial_prefs.touch_controls);
     ui.set_touch_opacity(initial_prefs.touch_opacity as i32);
     publish_rom_folders(&ui, &initial_prefs.rom_folders);
-    publish_key_bindings(&ui, &initial_prefs);
     {
         let mut rt = runtime.borrow_mut();
         rt.audio.set_volume(initial_prefs.volume);
         rt.audio.set_muted(initial_prefs.muted);
         rt.input.set_deadzone(initial_prefs.analog_deadzone);
         sync_input_runtime(&mut rt, &initial_prefs);
+        publish_key_bindings(&ui, &initial_prefs, Some(&rt));
+        publish_connected_pads(&ui, &mut rt);
     }
 
     let (boot_catalog_update, isolated_boot) = boot_from_env(&ui, &runtime, &bios_report);
@@ -394,6 +401,25 @@ pub(crate) fn run(
                             }
                         });
                     }
+                }
+
+                // 后台补全存量 Wii U / PSV / PSP / Java 条目的内置封面（不持锁 IO）
+                let backfilled = library::backfill_embedded_covers(&lib_bg);
+                if !backfilled.is_empty() {
+                    let mut decoded = Vec::with_capacity(backfilled.len());
+                    for (id, cover_path) in backfilled {
+                        let pixels = decode_cover_buffer(Some(cover_path.as_path()));
+                        let bg = pixels
+                            .as_ref()
+                            .map(|b| backdrop_cached(Some(cover_path.as_path()), b));
+                        decoded.push((id, cover_path, pixels, bg));
+                    }
+                    let _ = weak_startup.upgrade_in_event_loop(move |ui| {
+                        for (id, path, pixels, bg) in decoded {
+                            update_grid_cover_path(&id, path);
+                            apply_cover_update(&ui, &id, pixels, bg);
+                        }
+                    });
                 }
 
                 if reconfigure_needed {
@@ -498,24 +524,62 @@ pub(crate) fn run(
     let vsync_active = Arc::new(AtomicBool::new(false));
     let notifier_ui = ui.as_weak();
     let notifier_vsync = Arc::clone(&vsync_active);
+    let corner_mask: RefCell<Option<crate::gl_corner_mask::GlCornerMask>> = RefCell::new(None);
     let _ = ui.window().set_rendering_notifier(move |state, api| match state {
         slint::RenderingState::RenderingSetup => {
-            if matches!(api, slint::GraphicsAPI::NativeOpenGL { .. }) {
+            if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
                 crate::macos_shell::on_gl_rendering_setup();
+                if let Some(prev) = corner_mask.borrow_mut().take() {
+                    prev.teardown();
+                }
+                let installed = crate::gl_corner_mask::GlCornerMask::setup(get_proc_address);
+                let active = installed.is_some();
+                *corner_mask.borrow_mut() = installed;
+                if let Some(ui) = notifier_ui.upgrade() {
+                    if ui.get_gl_corner_mask_active() != active {
+                        ui.set_gl_corner_mask_active(active);
+                    }
+                }
             }
         }
         slint::RenderingState::BeforeRendering => {
             crate::macos_shell::flush_pending_iosurface_blit();
         }
         slint::RenderingState::AfterRendering => {
-            if notifier_vsync.load(Ordering::Acquire) {
-                if let Some(ui) = notifier_ui.upgrade() {
+            if let Some(ui) = notifier_ui.upgrade() {
+                if let Some(mask) = corner_mask.borrow().as_ref() {
+                    if crate::gl_corner_mask::should_apply_corner_mask(
+                        ui.window().is_maximized(),
+                        ui.window().is_fullscreen(),
+                        ui.get_native_frame(),
+                    ) {
+                        let size = ui.window().size();
+                        let scale = ui.window().scale_factor();
+                        if let Some(params) = crate::gl_corner_mask::compute_corner_mask_params(
+                            size.width,
+                            size.height,
+                            scale,
+                            crate::gl_corner_mask::WINDOW_CORNER_RADIUS_LOGICAL,
+                        ) {
+                            mask.apply(params);
+                        }
+                    }
+                }
+                if notifier_vsync.load(Ordering::Acquire) {
                     ui.window().request_redraw();
                 }
             }
         }
         slint::RenderingState::RenderingTeardown => {
             crate::macos_shell::on_gl_rendering_teardown();
+            if let Some(mask) = corner_mask.borrow_mut().take() {
+                mask.teardown();
+            }
+            if let Some(ui) = notifier_ui.upgrade() {
+                if ui.get_gl_corner_mask_active() {
+                    ui.set_gl_corner_mask_active(false);
+                }
+            }
         }
         _ => {}
     });

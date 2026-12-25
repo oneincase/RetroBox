@@ -6,15 +6,18 @@ import { HeaderPill } from "components/header_pill.slint";
 import { ConfirmDialog } from "components/confirm_dialog.slint";
 import { MacTrafficLights } from "components/mac_traffic_lights.slint";
 import { WindowDragArea, WindowCaptionButtons } from "components/window_chrome.slint";
+import { PillButton } from "components/pill_button.slint";
 import {
     LibraryGame, LibraryGameRow, PlatformChip, PlatformCard, BiosFileInfo, CoreFileInfo,
-    SaveSlotInfo, CoreOptionItem, PerfSample, SyncBackupItem, RomFolderItem, KeyBindingItem
+    SaveSlotInfo, CoreOptionItem, PerfSample, SyncBackupItem, RomFolderItem, KeyBindingItem,
+    ConnectedPadItem, PortDeviceOption
 } from "models.slint";
 import { UiText } from "state/helpers.slint";
 import { HomePage } from "pages/home_page.slint";
 import { LibraryPage } from "pages/library_page.slint";
 import { PlayingPage } from "pages/playing_page.slint";
 import { SettingsPage } from "pages/settings_page.slint";
+import { ControllerMapper } from "components/controller_mapper.slint";
 import { DrawerOverlay } from "pages/drawer_overlay.slint";
 import { DetailPauseOverlay } from "pages/detail_pause_overlay.slint";
 import { GfxOverlay } from "pages/gfx_overlay.slint";
@@ -22,6 +25,7 @@ import { SyncOverlays } from "pages/sync_overlays.slint";
 import { ExitConfirmOverlay } from "pages/exit_confirm_overlay.slint";
 import { CoreOptionsOverlay } from "pages/core_options_overlay.slint";
 import { AboutOverlay } from "pages/about_overlay.slint";
+import { LaunchExitOverlay } from "pages/launch_exit_overlay.slint";
 
 export component AppWindow inherits Window {
     preferred-width: 1280px;
@@ -43,6 +47,7 @@ export component AppWindow inherits Window {
     in-out property <string> current-page: "home";
     in-out property <bool> use-mac-traffic-lights: true;
     in-out property <bool> native-frame: false;
+    in-out property <bool> gl-corner-mask-active: false;
     in-out property <string> app-version: "0.3.0";
     in-out property <bool> is-english: false;
     in-out property <string> update-channel: "stable";
@@ -95,6 +100,7 @@ export component AppWindow inherits Window {
             index == gfx-values.length - 1 ? 9
             : index < 9 ? index
             : gfx-values.length == 16 ? index + 4
+            : gfx-values.length == 14 ? (index == 9 ? 13 : index + 6)
             : index + 7,
             delta
         );
@@ -129,6 +135,20 @@ export component AppWindow inherits Window {
     in property <string> core-dir-hint: "";
     in-out property <string> current-game-title: "";
     in-out property <string> current-game-platform: "";
+    in-out property <image> active-game-cover;
+    in-out property <image> active-game-backdrop;
+    in-out property <color> active-game-art-color: #3A4B62;
+    in-out property <string> transition-mode: "";
+    in-out property <string> transition-title: "";
+    in-out property <string> transition-platform: "";
+    in-out property <image> transition-cover;
+    in-out property <image> transition-backdrop;
+    in-out property <color> transition-art-color: #3A4B62;
+    in-out property <string> transition-core-name: "";
+    in-out property <string> transition-phase: "";
+    in-out property <string> transition-detail: "";
+    in-out property <int> transition-step: 0;
+    in-out property <int> transition-progress: -1;
     in-out property <bool> current-game-touch: false;
     in-out property <bool> current-can-save-state: true;
     in-out property <string> library-query: "";
@@ -211,11 +231,44 @@ export component AppWindow inherits Window {
     in-out property <string> key-prompt-style: "auto";
     in-out property <int> analog-deadzone: 35;
     in-out property <bool> rumble-enabled: true;
-    in-out property <string> input-platform: "all";
+    in-out property <string> input-platform: "ui";
     in-out property <string> input-platform-label: "";
     in-out property <bool> input-platform-customized: false;
     in-out property <[KeyBindingItem]> key-bindings: [];
     in-out property <[KeyBindingItem]> pad-bindings: [];
+    in-out property <string> core-input-summary: "";
+    in-out property <bool> scope-supports-motion: false;
+    in-out property <bool> scope-has-rumble: false;
+    in-out property <bool> scope-supports-kb-callback: false;
+    in-out property <bool> keyboard-passthrough: false;
+    in-out property <bool> scope-is-ps: false;
+    in-out property <string> motion-mode: "mouse";
+    in-out property <int> motion-sensitivity: 100;
+    in-out property <bool> core-has-motion: false;
+    in-out property <bool> right-stick-tilt-active: false;
+    in-out property <[ConnectedPadItem]> connected-pads: [];
+    in-out property <string> last-active-pad-name: "";
+    in-out property <int> keyboard-port: 0;
+    in-out property <string> ui-pad-scope: "any";
+    in-out property <[PortDeviceOption]> port0-device-options: [];
+    in-out property <string> port0-device-label: "";
+    in-out property <[PortDeviceOption]> port1-device-options: [];
+    in-out property <string> port1-device-label: "";
+    in-out property <bool> pause-input-open: false;
+    in-out property <string> ui-key-up: "up";
+    in-out property <string> ui-key-down: "down";
+    in-out property <string> ui-key-left: "left";
+    in-out property <string> ui-key-right: "right";
+    in-out property <string> ui-key-a: "enter";
+    in-out property <string> ui-key-b: "escape";
+    in-out property <string> ui-key-x: "x";
+    in-out property <string> ui-key-y: "v";
+    in-out property <string> ui-key-l: "q";
+    in-out property <string> ui-key-r: "e";
+    in-out property <string> ui-key-l2: "1";
+    in-out property <string> ui-key-r2: "2";
+    in-out property <string> ui-key-start: "m";
+    in-out property <string> ui-key-select: "c";
     in-out property <string> capturing-action: "";
     in-out property <string> capturing-target: "";
     changed capturing-action => {
@@ -275,6 +328,22 @@ export component AppWindow inherits Window {
     callback start-pad-capture(string);
     callback capture-key(string);
     callback capture-pad-button(string);
+    callback assign-pad-port(string, int);
+    callback swap-p1-p2();
+    callback test-rumble-port(int);
+    callback cycle-keyboard-port(int);
+    callback toggle-ui-pad-scope();
+    callback cycle-motion-mode(int);
+    callback step-motion-sensitivity(int);
+    callback toggle-right-stick-tilt();
+    callback trigger-motion-shake();
+    callback recenter-motion();
+    callback set-mouse-motion(float, float, bool);
+    callback toggle-keyboard-passthrough();
+    callback cycle-port-device(int, int);
+    callback swap-ps-confirm();
+    callback open-pause-input();
+    callback close-pause-input();
     callback reset-all-display();
     callback cycle-update-channel(int);
     callback check-or-apply-update();
@@ -375,11 +444,12 @@ export component AppWindow inherits Window {
             tx("Reset All", "全部重置"));
     }
     function ask-confirm-reset-keys() {
+        let is-ui = input-platform == "ui" || input-platform == "" || input-platform == "all";
         ask-confirm("reset-keys", "",
-            input-platform == "all" ? tx("Reset All Key Bindings", "恢复默认键位") : tx("Clear Platform Override", "重置平台键位"),
-            input-platform == "all"
-                ? tx("Restore all global keyboard and gamepad mappings to factory defaults?", "确定将全局键盘与手柄按键映射恢复为默认设置？")
-                : tx("Clear custom mappings for ", "确定清除 ") + input-platform-label + tx(" and inherit global defaults?", " 的独立映射并恢复继承全局？"),
+            is-ui ? tx("Reset UI Shortcuts", "重置前端界面键位") : tx("Reset Core Bindings", "重置本核心键位"),
+            is-ui
+                ? tx("Restore desktop UI navigation keys and gamepad actions to defaults?", "确定将前端界面导航键盘与手柄键位恢复默认？")
+                : tx("Restore mappings for ", "确定将 ") + input-platform-label + tx(" back to its tailored core defaults?", " 恢复为本核心专属默认映射？（不会影响其他核心）"),
             tx("Reset", "确认重置"));
     }
     function ask-confirm-reset-core-options() {
@@ -407,7 +477,7 @@ export component AppWindow inherits Window {
     private property <bool> header-tl-raw: header-top-left-hover || mac-lights-hovered;
     private property <bool> settings-back-hovered: false;
     private property <bool> settings-back-hold: false;
-    private property <bool> traffic-revealed: root.use-mac-traffic-lights && !app-exit-confirm-open && !confirm-dialog-open && !about-open && !gfx-open && !core-options-open && !drawer-open && !detail-open && !pause-open && (current-page == "playing" ? (playing-strip-hover || mac-lights-hovered) : (header-tl-raw || (current-page == "settings" && settings-back-hold)));
+    private property <bool> traffic-revealed: root.use-mac-traffic-lights && !app-exit-confirm-open && !confirm-dialog-open && !about-open && !gfx-open && !core-options-open && !pause-input-open && !drawer-open && !detail-open && !pause-open && (current-page == "playing" ? (playing-strip-hover || mac-lights-hovered) : (header-tl-raw || (current-page == "settings" && settings-back-hold)));
 
     changed header-tl-raw => {
         if (current-page == "settings") {
@@ -516,6 +586,7 @@ export component AppWindow inherits Window {
             else if n == 15 { open-core-options(); }
             else if n == 16 { ask-confirm-delete-slot(); }
             else if n == 17 && disc-total > 1 { cycle-disc(); }
+            else if n == 18 { open-pause-input(); }
         }
     }
     function confirm-action() {
@@ -526,7 +597,7 @@ export component AppWindow inherits Window {
         if n == 5 { restart-game(); }
         if n == 7 { exit-game(true); }
     }
-    changed pause-open => { menu-index = 0; pending-action = -1; confirm-focus = 1; clear-controls(); }
+    changed pause-open => { menu-index = 0; pending-action = -1; confirm-focus = 1; pause-input-open = false; clear-controls(); }
     changed sync-status => { if sync-status == "conflict" { conflict-focus = 0; } }
     public function follow-grid() {
         grid-index = ui-index;
@@ -613,25 +684,33 @@ export component AppWindow inherits Window {
 
     public function focus-home() { keyboard-focus.focus(); text-edit-active = false; }
 
-    pure function key-name(k: string) -> string {
-        return k == Key.UpArrow ? "up" : k == Key.DownArrow ? "down" :
-            k == Key.LeftArrow ? "left" : k == Key.RightArrow ? "right" :
-            k == Key.Return || k == Key.Space ? "confirm" :
-            k == Key.Escape ? "back" : k == Key.Backspace ? "backspace" :
-            k == Key.Q ? "shoulder-left" : k == Key.E ? "shoulder-right" :
-            k == Key.X || k == Key.F ? "secondary" :
-            k == Key.V || k == Key.Y ? "tertiary" :
-            k == Key.C ? "search" :
-            k == Key.M ? "menu" :
-            k == Key.Digit1 ? "trigger-left" : k == Key.Digit2 ? "trigger-right" : k;
-    }
-
     pure function game-key(k: string) -> string {
         return k == Key.Return ? "enter" : k == Key.Backspace ? "backspace" :
             k == Key.Space ? "space" : k == Key.Tab ? "tab" :
             k == Key.UpArrow ? "up" : k == Key.DownArrow ? "down" :
             k == Key.LeftArrow ? "left" : k == Key.RightArrow ? "right" : k;
     }
+
+    pure function key-name(k: string) -> string {
+        let low = game-key(k).to-lowercase();
+        if low == root.ui-key-up { return "up"; }
+        if low == root.ui-key-down { return "down"; }
+        if low == root.ui-key-left { return "left"; }
+        if low == root.ui-key-right { return "right"; }
+        if low == root.ui-key-a || (root.ui-key-a == "enter" && k == Key.Space) { return "confirm"; }
+        if k == Key.Escape || low == root.ui-key-b { return "back"; }
+        if k == Key.Backspace { return "backspace"; }
+        if low == root.ui-key-l { return "shoulder-left"; }
+        if low == root.ui-key-r { return "shoulder-right"; }
+        if low == root.ui-key-x || (root.ui-key-x == "x" && k == Key.F) { return "secondary"; }
+        if low == root.ui-key-y || (root.ui-key-y == "v" && k == Key.Y) { return "tertiary"; }
+        if low == root.ui-key-select { return "search"; }
+        if low == root.ui-key-start { return "menu"; }
+        if low == root.ui-key-l2 { return "trigger-left"; }
+        if low == root.ui-key-r2 { return "trigger-right"; }
+        return k;
+    }
+
     keyboard-focus := FocusScope {
         focus-lost(reason) => { root.clear-controls(); }
         key-pressed(event) => {
@@ -644,9 +723,11 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
-            if current-page == "playing" && !pause-open && !gfx-open && !core-options-open && !app-exit-confirm-open && !confirm-dialog-open {
+            if current-page == "playing" && !pause-open && !pause-input-open && !gfx-open && !core-options-open && !app-exit-confirm-open && !confirm-dialog-open {
                 if !event.repeat {
                     if event.text == Key.Escape { toggle-pause(); }
+                    else if !root.keyboard-passthrough && event.text == Key.F7 && root.core-has-motion { trigger-motion-shake(); }
+                    else if !root.keyboard-passthrough && event.text == Key.F8 && root.core-has-motion { toggle-right-stick-tilt(); }
                     else { keyboard-input(game-key(event.text), true); }
                 }
             } else if !event.repeat || event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow {
@@ -655,7 +736,7 @@ export component AppWindow inherits Window {
             accept
         }
         key-released(event) => {
-            if current-page == "playing" && !pause-open && !gfx-open && !core-options-open && !app-exit-confirm-open && !confirm-dialog-open { keyboard-input(game-key(event.text), false); }
+            if current-page == "playing" && !pause-open && !pause-input-open && !gfx-open && !core-options-open && !app-exit-confirm-open && !confirm-dialog-open { keyboard-input(game-key(event.text), false); }
             accept
         }
     }
@@ -700,6 +781,10 @@ export component AppWindow inherits Window {
         }
         if capturing-action != "" {
             if action == "back" { capturing-action = ""; capturing-target = ""; }
+            return;
+        }
+        if pause-input-open {
+            if action == "back" || action == "menu" { close-pause-input(); }
             return;
         }
         if core-options-open {
@@ -772,7 +857,7 @@ export component AppWindow inherits Window {
                 } else {
                     let has-plat = current-game-platform == "WIIU" || current-game-platform == "3DS" || current-game-platform == "PSV";
                     if menu-index >= 15 {
-                        menu-index = menu-index == 15 ? 11 : menu-index == 16 ? 13 : 14;
+                        menu-index = menu-index == 15 ? 11 : menu-index == 18 ? 12 : menu-index == 16 ? 13 : 14;
                     } else if menu-index >= 11 {
                         menu-index = has-plat ? 10 : 8;
                     } else if menu-index == 10 {
@@ -804,8 +889,8 @@ export component AppWindow inherits Window {
                         // already on bottom toolbar row
                     } else if menu-index >= 11 {
                         menu-index = menu-index <= 12 ? 15
-                            : menu-index == 13 ? (current-can-save-state ? 16 : (disc-total > 1 ? 17 : 15))
-                            : (disc-total > 1 ? 17 : (current-can-save-state ? 16 : 15));
+                            : menu-index == 13 ? (current-can-save-state ? 16 : (disc-total > 1 ? 17 : 18))
+                            : (disc-total > 1 ? 17 : (current-can-save-state ? 16 : 18));
                     } else if menu-index == 10 {
                         menu-index = 11;
                     } else if menu-index == 8 {
@@ -832,10 +917,13 @@ export component AppWindow inherits Window {
                             menu-index = action == "left" ? Math.max(11, menu-index - 1) : Math.min(14, menu-index + 1);
                         } else if menu-index >= 15 {
                             if action == "left" {
-                                menu-index = menu-index == 17 ? (current-can-save-state ? 16 : 15) : 15;
+                                menu-index = menu-index == 17 ? (current-can-save-state ? 16 : 18)
+                                    : menu-index == 16 ? 18
+                                    : menu-index == 18 ? 15
+                                    : 15;
                             } else {
-                                menu-index = menu-index == 15
-                                    ? (current-can-save-state ? 16 : (disc-total > 1 ? 17 : 15))
+                                menu-index = menu-index == 15 ? 18
+                                    : menu-index == 18 ? (current-can-save-state ? 16 : (disc-total > 1 ? 17 : 18))
                                     : (menu-index == 16 && disc-total > 1 ? 17 : menu-index);
                             }
                         }
@@ -1233,8 +1321,8 @@ export component AppWindow inherits Window {
     // ─────────── 无边框圆角主壳层 ───────────
     Rectangle {
         width: parent.width; height: parent.height;
-        border-radius: root.maximized || root.full-screen ? 0px : 14px;
-        clip: !root.maximized && !root.full-screen && current-page != "playing";
+        border-radius: root.maximized || root.full-screen || root.native-frame ? 0px : Theme.radius-window;
+        clip: !root.maximized && !root.full-screen && !root.native-frame && !root.gl-corner-mask-active;
         background: current-page == "playing" ? #000000 : Theme.bg-canvas;
 
         if current-page != "playing" : Rectangle {
@@ -1513,10 +1601,15 @@ export component AppWindow inherits Window {
                 touch-controls: root.touch-controls; touch-opacity: root.touch-opacity / 100.0;
                 screen-view-mode: root.screen-view-mode;
                 psv-rear-touch: root.psv-rear-touch;
+                core-has-motion: root.core-has-motion;
+                right-stick-tilt-active: root.right-stick-tilt-active;
                 external-strip-hover: root.mac-lights-hovered;
                 use-mac-traffic-lights: root.use-mac-traffic-lights;
                 strip-hovered <=> root.playing-strip-hover;
                 stylus(x, y, down) => { root.stylus(x, y, down); }
+                set-mouse-motion(x, y, on) => { root.set-mouse-motion(x, y, on); }
+                trigger-motion-shake => { root.trigger-motion-shake(); }
+                toggle-right-stick-tilt => { root.toggle-right-stick-tilt(); }
                 virtual-input(bit, down) => { root.virtual-input(bit, down); }
                 focus-game => { keyboard-focus.focus(); }
                 toggle-pause => { root.toggle-pause(); }
@@ -1576,6 +1669,23 @@ export component AppWindow inherits Window {
                 input-platform: root.input-platform; input-platform-label: root.input-platform-label;
                 input-platform-customized: root.input-platform-customized;
                 key-bindings: root.key-bindings; pad-bindings: root.pad-bindings;
+                core-input-summary: root.core-input-summary;
+                scope-supports-motion: root.scope-supports-motion;
+                scope-has-rumble: root.scope-has-rumble;
+                scope-supports-kb-callback: root.scope-supports-kb-callback;
+                keyboard-passthrough: root.keyboard-passthrough;
+                scope-is-ps: root.scope-is-ps;
+                motion-mode: root.motion-mode;
+                motion-sensitivity: root.motion-sensitivity;
+                right-stick-tilt-active: root.right-stick-tilt-active;
+                connected-pads: root.connected-pads;
+                last-active-pad-name: root.last-active-pad-name;
+                keyboard-port: root.keyboard-port;
+                ui-pad-scope: root.ui-pad-scope;
+                port0-device-options: root.port0-device-options;
+                port0-device-label: root.port0-device-label;
+                port1-device-options: root.port1-device-options;
+                port1-device-label: root.port1-device-label;
                 capturing-action: root.capturing-action; capturing-target <=> root.capturing-target;
                 open-graphics => { root.open-graphics(); }
                 reset-all-display => { root.ask-confirm-reset-display(); }
@@ -1627,6 +1737,19 @@ export component AppWindow inherits Window {
                 capture-key(k) => { root.capture-key(k); }
                 capture-pad-button(b) => { root.capture-pad-button(b); }
                 cancel-capture => { root.capturing-action = ""; root.capturing-target = ""; }
+                assign-pad-port(u, p) => { root.assign-pad-port(u, p); }
+                swap-p1-p2 => { root.swap-p1-p2(); }
+                test-rumble-port(p) => { root.test-rumble-port(p); }
+                cycle-keyboard-port(d) => { root.cycle-keyboard-port(d); }
+                toggle-ui-pad-scope => { root.toggle-ui-pad-scope(); }
+                cycle-motion-mode(d) => { root.cycle-motion-mode(d); }
+                step-motion-sensitivity(d) => { root.step-motion-sensitivity(d); }
+                toggle-right-stick-tilt => { root.toggle-right-stick-tilt(); }
+                trigger-motion-shake => { root.trigger-motion-shake(); }
+                recenter-motion => { root.recenter-motion(); }
+                toggle-keyboard-passthrough => { root.toggle-keyboard-passthrough(); }
+                cycle-port-device(p, d) => { root.cycle-port-device(p, d); }
+                swap-ps-confirm => { root.swap-ps-confirm(); }
                 settings-activate(i) => { root.settings-activate(i); }
                 focus-home => { root.focus-home(); }
             }
@@ -1776,7 +1899,105 @@ export component AppWindow inherits Window {
             cycle-disc => { root.cycle-disc(); }
             toggle-screen-view => { root.toggle-screen-view(); }
             toggle-psv-rear-touch => { root.toggle-psv-rear-touch(); }
+            open-pause-input => { root.open-pause-input(); }
             focus-home => { root.focus-home(); }
+        }
+
+        if pause-input-open : Rectangle {
+            width: parent.width; height: parent.height;
+            background: Theme.scrim;
+            TouchArea {}
+            Rectangle {
+                x: Math.max(20px, (parent.width - self.width) / 2);
+                y: Math.max(20px, (parent.height - self.height) / 2);
+                width: Math.min(980px, parent.width - 40px);
+                height: Math.min(640px, parent.height - 40px);
+                border-radius: 18px;
+                background: #0D1729FA;
+                border-width: 1px; border-color: Theme.border-subtle;
+                drop-shadow-blur: 28px; drop-shadow-color: #000000AA;
+                HorizontalLayout {
+                    x: 18px; y: 12px; width: parent.width - 36px; height: 34px; spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: UiText.tx(is-english, "Active Core Controls · ", "当前核心按键与手柄配置 · ") + root.input-platform-label;
+                        color: white; font-size: 16px; font-weight: 800; vertical-alignment: center; overflow: elide;
+                    }
+                    PillButton {
+                        width: 104px; height: 30px; accent: true;
+                        label: UiText.tx(is-english, "Done (Esc)", "完成 (Esc)");
+                        clicked => { root.close-pause-input(); }
+                    }
+                }
+                ControllerMapper {
+                    x: 16px; y: 54px;
+                    width: parent.width - 32px;
+                    height: parent.height - 68px;
+                    is-english: root.is-english;
+                    gamepad-connected: root.gamepad-connected;
+                    gamepad-name: root.gamepad-name;
+                    key-prompt-style: root.key-prompt-style;
+                    analog-deadzone: root.analog-deadzone;
+                    rumble-enabled: root.rumble-enabled;
+                    touch-controls: root.touch-controls;
+                    touch-opacity: root.touch-opacity;
+                    input-platform: root.input-platform;
+                    input-platform-label: root.input-platform-label;
+                    input-platform-customized: root.input-platform-customized;
+                    key-bindings: root.key-bindings;
+                    pad-bindings: root.pad-bindings;
+                    scope-locked: true;
+                    core-input-summary: root.core-input-summary;
+                    scope-supports-motion: root.scope-supports-motion;
+                    scope-has-rumble: root.scope-has-rumble;
+                    scope-supports-kb-callback: root.scope-supports-kb-callback;
+                    keyboard-passthrough: root.keyboard-passthrough;
+                    scope-is-ps: root.scope-is-ps;
+                    motion-mode: root.motion-mode;
+                    motion-sensitivity: root.motion-sensitivity;
+                    right-stick-tilt-active: root.right-stick-tilt-active;
+                    connected-pads: root.connected-pads;
+                    last-active-pad-name: root.last-active-pad-name;
+                    keyboard-port: root.keyboard-port;
+                    ui-pad-scope: root.ui-pad-scope;
+                    port0-device-options: root.port0-device-options;
+                    port0-device-label: root.port0-device-label;
+                    port1-device-options: root.port1-device-options;
+                    port1-device-label: root.port1-device-label;
+                    capturing-action: root.capturing-action;
+                    capturing-target <=> root.capturing-target;
+                    mapper-view <=> root.controller-mapper-view;
+                    ui-zone: 2;
+                    ui-index: 0;
+                    cycle-prompt-style(d) => { root.cycle-prompt-style(d); }
+                    step-deadzone(d) => { root.step-deadzone(d); }
+                    toggle-rumble => { root.toggle-rumble(); }
+                    toggle-touch-controls => { root.toggle-touch-controls(); }
+                    step-touch-opacity(d) => { root.step-touch-opacity(d); }
+                    cycle-input-platform(d) => { root.cycle-input-platform(d); }
+                    select-input-platform(p) => { root.select-input-platform(p); }
+                    reset-key-bindings => { root.ask-confirm-reset-keys(); }
+                    start-key-capture(a) => { root.start-key-capture(a); }
+                    start-pad-capture(a) => { root.start-pad-capture(a); }
+                    capture-key(k) => { root.capture-key(k); }
+                    capture-pad-button(b) => { root.capture-pad-button(b); }
+                    cancel-capture => { root.capturing-action = ""; root.capturing-target = ""; }
+                    assign-pad-port(u, p) => { root.assign-pad-port(u, p); }
+                    swap-p1-p2 => { root.swap-p1-p2(); }
+                    test-rumble-port(p) => { root.test-rumble-port(p); }
+                    cycle-keyboard-port(d) => { root.cycle-keyboard-port(d); }
+                    toggle-ui-pad-scope => { root.toggle-ui-pad-scope(); }
+                    cycle-motion-mode(d) => { root.cycle-motion-mode(d); }
+                    step-motion-sensitivity(d) => { root.step-motion-sensitivity(d); }
+                    toggle-right-stick-tilt => { root.toggle-right-stick-tilt(); }
+                    trigger-motion-shake => { root.trigger-motion-shake(); }
+                    recenter-motion => { root.recenter-motion(); }
+                    toggle-keyboard-passthrough => { root.toggle-keyboard-passthrough(); }
+                    cycle-port-device(p, d) => { root.cycle-port-device(p, d); }
+                    swap-ps-confirm => { root.swap-ps-confirm(); }
+                    focus-item(idx) => { root.ui-zone = 2; root.ui-index = idx; }
+                }
+            }
         }
 
         if gfx-open : GfxOverlay {
@@ -1868,15 +2089,31 @@ export component AppWindow inherits Window {
                 horizontal-alignment: center; vertical-alignment: center; overflow: elide;
             }
         }
-        if busy : Rectangle {
+        LaunchExitOverlay {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english;
+            mode: root.transition-mode;
+            title: root.transition-title;
+            platform: root.transition-platform;
+            art-color: root.transition-art-color;
+            cover: root.transition-cover;
+            backdrop: root.transition-backdrop;
+            core-name: root.transition-core-name;
+            phase-label: root.transition-phase;
+            detail-label: root.transition-detail;
+            step-index: root.transition-step;
+            progress-percent: root.transition-progress;
+            reduce-motion: root.reduce-motion;
+        }
+        if busy && transition-mode == "" : Rectangle {
             background: Theme.scrim; TouchArea {}
             Text { text: tx("Loading…", "处理中…"); color: Theme.text-primary; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
         }
 
         // 无边框圆角窗口外框微描边（不拦截点击）
-        if !root.maximized && !root.full-screen : Rectangle {
+        if !root.maximized && !root.full-screen && !root.native-frame : Rectangle {
             width: parent.width; height: parent.height;
-            border-radius: 14px;
+            border-radius: Theme.radius-window;
             border-width: 1px;
             border-color: #FFFFFF22;
             background: transparent;

@@ -1,5 +1,85 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 独立作用域输入重塑、启动/退出过渡页与 Wii U / PSV 内嵌封面完善（2026-12-26）
+
+### 核心变更
+1. **UI 与 28 核心全独立输入架构、特殊外设能力及多手柄协同**：
+   - **彻底取消“全局游戏默认”继承（[`keymap.rs`](../crates/retrobox-emulator/src/keymap.rs) / [`prefs.rs`](../crates/retrobox-app/src/prefs.rs)）**：引入 `"ui"`（前端界面快捷键）与全部 28 核心各自的 `CoreInputProfile`（各自专属按钮集合、默认键位/手柄布局与 `ActionSpec` 中英语义），`AppPrefs` 升级 `input_schema_version = 2`（从旧版升级时按决策 2B 洁净重置为新架构）并通过 `scoped_inputs` 隔离读写，调整任意作用域或还原默认均不波及其他核心。
+   - **核心特殊输入 ABI 与 IPC 透传（[`libretro/ffi.rs`](../crates/retrobox-emulator/src/libretro/ffi.rs) / [`libretro/env.rs`](../crates/retrobox-emulator/src/libretro/env.rs) / [`libretro/callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs) / [`libretro/core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs)）**：接入 `ENV_SET_INPUT_DESCRIPTORS`、`ENV_SET_CONTROLLER_INFO` 与 `set_controller_port_device`（支持启动前经 `RETROBOX_PORT_DEVICES` 及运行期 `SET_CONTROLLER_DEVICE` 切换 P1/P2 设备子类）、P1–P4 独立震动马达（`port_rumble_states` 与帧尾 `FRAME_STATUS_MULTI_RUMBLE`），以及 `ENV_GET_SENSOR_INTERFACE`（真实跟踪传感器激活掩码与 6 轴浮点数据 `SENSORS_SET`）。
+   - **虚拟体感模拟与多手柄管理（[`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`controller_mapper.slint`](../crates/retrobox-ui/ui/components/controller_mapper.slint)）**：`InputPoller` 内置 `MotionEngine`（鼠标 `Alt`/右键拖拽倾斜、`R-Tilt (F8)` 右摇杆切换倾斜与防冲突抑制、`Shake (F7)` 一键摇晃脉冲及灵敏度调校，并预留 `HardwareMotionSource` 物理陀螺仪扩展 trait）；支持 UUID 多手柄识别、`P1–P4` 端口分配/互换、各端口独立 `gilrs::ff` 震动及测振、桌面键盘分配目标端口（`P1–P4`/停用）与界面响应范围（全部手柄 / 仅 `P1`）。
+   - **暂停菜单快速改键入口与界面键位自定义（[`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`bindings/navigation.rs`](../crates/retrobox-app/src/bindings/navigation.rs) / [`bindings/gameplay.rs`](../crates/retrobox-app/src/bindings/gameplay.rs)）**：暂停页（`menu-index 18`）一键开启锁定至当前运行核心的控制器配置浮层（关闭直接回到暂停菜单）；游玩 Flash/Java 等 `supports_keyboard_callback` 核心支持「键盘直通」防界面单键热键拦截；PlayStation 核心支持一键 `Swap ○ / ×`。
+2. **炫酷启动 / 退出游戏过渡页面（[`launch_exit_overlay.slint`](../crates/retrobox-ui/ui/pages/launch_exit_overlay.slint) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：
+   - 新增 `LaunchExitOverlay` 展示模糊封面背景、平台与核心徽章、三步阶段管线（准备存档/解压 → 初始化核心/着色器 → 进入画面；退出展示刷盘与同步阶段）、压缩档案真实分块解压进度与平滑进度条；完整遵循 `Theme.reduce-motion`，按决策刻意不设“取消启动”按钮，退出过渡严格等待 `shutdown_and_wait` 与原生存档写回完成后淡出。
+3. **Wii U & PS Vita 内嵌封面提取与方形图标适配显示（[`disc.rs`](../crates/retrobox-domain/src/platform/disc.rs) / [`cover_extract.rs`](../crates/retrobox-library/src/cover_extract.rs) / [`catalog.rs`](../crates/retrobox-library/src/catalog.rs) / [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) / [`game_card.slint`](../crates/retrobox-ui/ui/components/game_card.slint) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint)）**：
+   - 强化 `.wua` 内部 ZArchive 查找与短尾部块 Zstd 解压、支持读取嵌套于 `.zip` 内的 `.wua`（`SubSliceReader`）及 16-bit/调色板 TGA 解码；增强 PSV（`eboot.bin`/`.vpk`/`livearea`）内嵌图标回溯搜索；在扫描、启动预热与“补全缺失封面（离线可用）”时自动回填库中历史缺失封面。
+   - `GameCard` / `DetailPauseOverlay` / `LaunchExitOverlay` 针对 Wii U（1:1 `iconTex`）与 PSV（1:1 `icon0.png`）方形图标启用“虚化暗底 + 完整圆角居中小图标”呈现，替代原有放大裁切。
+
+### 验证结果
+- **工作区全量测试（`cargo test --locked --workspace -- --test-threads=1`，2026-12-26 实测）**：**321 passed, 0 failed, 47 ignored**，编译 0 警告：
+  - `retrobox-app --lib` 36 passed / 0 failed；`ui_tests` 43 passed / 2 ignored（含新增 `launch_and_exit_transition_overlay_renders_cleanly_without_cancel`、`square_wiiu_and_psv_icon_covers_render_with_soft_backdrop`、`per_core_input_pause_entry_multipads_motion_and_custom_ui_keys_work`）；其余 `retrobox-app` 硬件/实机测试目标 5 passed / 40 ignored；
+  - `retrobox-domain` 25 passed；`retrobox-emulator` 90 passed / 1 ignored；`retrobox-library` 42 passed；`retrobox-platform` 8 passed；`retrobox-save` 8 passed；`retrobox-sync` 15 passed / 1 ignored；`retrobox-video` 49 passed / 3 ignored。
+- **文档链接检查（`python3 prototype/scripts/check-docs.py`）**：通过，0 断链。
+
+## v0.3 Wii U 更新档 / DLC 自动合并加载与重复游戏去重（2026-12-26）
+
+### 根因与修复
+1. **阻止 Wii U 更新档 / DLC / 系统标题及汉化附属包被扫成独立游戏（[`save.rs`](../crates/retrobox-domain/src/save.rs) / [`disc.rs`](../crates/retrobox-domain/src/platform/disc.rs) / [`profiles.rs`](../crates/retrobox-domain/src/platform/profiles.rs) / [`cover_extract.rs`](../crates/retrobox-library/src/cover_extract.rs)）**：
+   - 新增 `WiiuTitleKind` / `classify_wiiu_title_id` / `wiiu_is_addon_or_system_title_id` / `wiiu_base_title_id` 与二进制 `title.tmd` 解析 `parse_tmd_info`（提取 Title ID 与版本）、`parse_wiiu_app_xml`（优先解析 `code/app.xml` 真实十六进制 Title ID 与版本，兼容更新档 `meta.xml` 保留本体 Title ID 的情形）与 `parse_wiiu_meta_xml`；
+   - 新增 `resolve_wiiu_loadiine_info`、`resolve_wiiu_nus_info`、`is_wiiu_loadiine_addon_dir`（覆盖无 `.rpx` 的 Loadiine DLC 目录）、`is_wiiu_addon_or_system_path`、`zip_is_explicit_wiiu_addon_only` 与 `list_wua_titles`；`profile_for_path` 与 `valid_lazy_rom_path` 明确排除更新档（`0005000E...`）、DLC（`0005000C...`）及系统标题（且对纯附加包 `.zip` 直接返回 `None`，避免回落误判为街机）；`extract_wiiu_zip_icon_png` 优先提取本体而非附加包的 `meta/iconTex.{png,tga}`。
+2. **游戏库按 Base Title ID 去重、历史误扫清理与全目录附加包索引（[`catalog.rs`](../crates/retrobox-library/src/catalog.rs) / [`bindings/library.rs`](../crates/retrobox-app/src/bindings/library.rs)）**：
+   - 新增 `wiiu-addons.tsv`（`WiiuAddonEntry` / `wiiu_addons_for_game` / `replace_wiiu_addons_under` / `try_collect_rom_paths_with_wiiu_addons`），在扫描全部配置 ROM 目录后索引并持久化 Wii U 更新档与 DLC，按相同 `addon_title_id` 择优选取最高版本且 NUS 文件完整的一份，支持跨目录存放同一游戏的更新档与 DLC；
+   - 在 `upsert_entry` 与 `ReconcilePlan` 中按规范 `wiiu_base_title_id` 对同一 Wii U 游戏的多个本体副本去重（按 `.wua` > 解包 `.tmd`/`.rpx` > `.zip` > `.wud`/`.wux` 与路径长度择优保留唯一卡片），并合并转移收藏状态、最近游玩时间与自定义封面；重扫或启动自检时自动清理历史残留的更新档/DLC/系统标题误扫记录；
+   - 修正 `wiiu_title_from_zip` / `read_wiiu_title_id_from_zip` 优先读取同压缩包内的 Base 标题（不再被字母序靠前的 `Update` 覆盖名称或 ID）。
+3. **`.zip` 启动解包协同与 Cemu 原生多附加包自动挂载（[`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`cemu-libretro-04-addon-titles.patch`](../prototype/scripts/cemu-libretro-04-addon-titles.patch) / [`CORES.md`](../prototype/CORES.md)）**：
+   - `extract_zip_wiiu` 升级为 `extract_zip_wiiu_with_addons`：混合 `.zip` 内同时含本体与更新档/DLC 时优先启动本体并解包去重后的最佳更新档/DLC 至 `addons/<tid>/`（记录 `.retrobox-wiiu-addons`），并合并同级目录与库索引传入的 `RETROBOX_WIIU_ADDON_HINTS` 经 `RETROBOX_WIIU_ADDON_PATHS` 递交核心；若试图直接加载纯更新档/DLC 压缩包则前置报错；
+   - 新增 [`cemu-libretro-04-addon-titles.patch`](../prototype/scripts/cemu-libretro-04-addon-titles.patch)（同步接入 macOS / Windows / Linux 构建脚本并重编签名 `platforms/macos/cemu_libretro.dylib`）：在 `retro_load_game` 收集 `RETROBOX_WIIU_ADDON_PATHS` 并在 `retro_unload_game` 清理；修复上游 `CafeTitleList::Refresh()` 过早清零 `sTLIsScanMandatory` 导致 `WaitForMandatoryScan()` 未等待扫描线程结束的竞态；在 `libretro_prepare_and_launch_title` 阶段等待扫描完成并调用 `CafeTitleList::AddTitleFromPath` 注册全部外挂更新档与 DLC 路径，使 Cemu 启动游戏时自动挂载最高版本更新档与 DLC。
+
+### 验证结果
+- **工作区编译与 Windows 交叉检查**：`RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` 与 `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc` 均以 **0 警告 / 0 错误**通过；`python3 prototype/scripts/check-docs.py` 验证 44 份 Markdown 文档断链为 0。
+- **默认测试集（`RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`）**：**311 passed, 0 failed, 47 ignored**（`retrobox-app` 81 passed / 42 ignored，`retrobox-domain` 25 passed，`retrobox-emulator` 85 passed / 1 ignored，`retrobox-library` 40 passed，`retrobox-platform` 8 passed，`retrobox-save` 8 passed，`retrobox-sync` 15 passed / 1 ignored，`retrobox-video` 49 passed / 3 ignored）。
+- **真机 Wii U 目录与核心实测（`wiiu_real_folder_dedup_and_addon_launch_smoke` in [`smoke.rs`](../crates/retrobox-app/tests/emulator/smoke.rs) + `cemu_core_exposes_metal_gpu_api_and_passes_abi`）**：
+  - 对实盘 `/Volumes/bit2t/oldgame/wiiu`（含《塞尔达传说 荒野之息》日版本体 `00050000101C9300` + `Update v208` `0005000E101C9300` + DLC `0005000C101C9300` + `汉化包...`、以及《风之杖 HD》《零 濡鸦之巫女》）扫描后精确生成 **3** 条游戏记录（0 条更新档/DLC 泄漏，预植历史更新档/DLC 及重复本体后重扫自动收敛回 3 条并继承收藏/游玩记录），并为《荒野之息》索引到 2 个附加包；
+  - 经独立核心 worker（Metal 渲染后端）启动《荒野之息》实测日志确认同时挂载 `Base [NUS]`、`Update v208 [NUS]`（`RPX hash (updated): fb7911ad`）与 `DLC [NUS]`，且成功渲染出 `1280×720` Metal IOSurface 画面帧。
+
+## v0.3 macOS 实测六项体验与渲染专项修复（3DS / DC 拖拽与圆角 / PS2 & PSV AF / GC 倍速 / Wii U 风之杖高分阴影，2026-12-26）
+
+### 完成清单
+1. **3DS（`citra_libretro`）默认启用硬件着色器加速并默认单主屏（[`render_fit.rs`](../crates/retrobox-emulator/src/libretro/render_fit.rs) / [`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`options_zh_keys.tsv`](../crates/retrobox-emulator/src/libretro/options_zh_keys.tsv)）**：
+   - 将 `citra_use_hw_shaders` 默认改为 `enabled`（仍保留 `citra_use_hw_shader_cache = disabled` 避免启动期 12–20s 同步着色器编译卡顿），移除加载后强制覆盖 `disabled` 的路径，并预置 `citra_layout_option = Single Screen Only` 与 `citra_swap_screen = Top`。
+2. **游玩页窗口态顶部拖拽热区扩宽与图 2 / DC 圆角诊断（[`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md)）**：
+   - 确认图 2（01:12）顶边/底角残留像素来自后台冻死于 12 月 24 日圆角遮罩落地前的旧版 `RetroBox.app`（`pid=70291`, `STAT=TX`）窗口重合透出；同时将游玩页非全屏空闲顶部拖拽热区由 `24px` 放宽至非触控平台 `44px`（触控平台 `32px`），与非游玩页顶栏拖拽高度对齐，消除 `DC` 等游玩页顶部不易拖动问题并在 `ui_tests` 增加 `DC` 游玩态四角圆角回归断言。
+3. **PS2 / PSV「画面与着色器」内部分辨率与动态各向异性过滤（[`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs) / [`profile.rs`](../crates/retrobox-app/src/graphics/profile.rs) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`gfx_overlay.slint`](../crates/retrobox-ui/ui/pages/gfx_overlay.slint) / [`graphics.rs`](../crates/retrobox-video/src/graphics.rs)）**：
+   - 经逆向与符号校验 `pcsx2_libretro` 后在统一 `internal_resolution_capability` 接入 `ps2`（`pcsx2_upscale_multiplier`: `1x (Native)` / `2x` / `4x` / `8x`，重开游戏生效），并新增 `AnisotropyCapability` / `set_anisotropic_filtering` 统一支持 `ps2`（`pcsx2_anisotropic_filtering`）与 `psv`（`vita3k_anisotropic_filtering`）；`GfxOverlay` 在 PS2 / PSV 下展示 14 行（第 9 项为 `各向异性过滤`），调节后实时动态生效且不弹重开提示（仅修改内部分辨率时提示重开，取消/全局重置同步还原），同时将 PS2 / PSV 默认 AF 设为 `0`（关闭 / 核心安全默认 `disabled` / `1`）并补齐 `options_zh_keys.tsv` 词条。
+4. **GC（`dolphin_libretro`）100% 原速锁定与 119.88 Hz 倍速修复（[`render_fit.rs`](../crates/retrobox-emulator/src/libretro/render_fit.rs) / [`callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs)）**：
+   - 确认随仓 `dolphin_libretro.dylib` 将 `dolphin_emulation_speed` 默认注册为 `"0.0"`（不限速），在 `render_fit` 对 `gc`（含 HW/SW）显式锁定 `"1.0"`；并新增 `normalize_profile_fps` 将 `gc`/`wii` 在启动期通过 `AV_INFO` 上报的倍频 VI 场频（`75 < fps <= 150`，如 `119.88 Hz`）折算为 `fps * 0.5`（`59.94 FPS`），避免音频与画面随帧率倍速加快。
+5. **Wii U《风之杖 HD》高分分辨率错位黑块根因修复与 Metal `fragCoordScale` 越界修正（[`cemu-libretro-03-metal-fragcoord-and-respack.patch`](../prototype/scripts/cemu-libretro-03-metal-fragcoord-and-respack.patch) / [`CORES.md`](../prototype/CORES.md)）**：
+   - **根因**：非原生倍率（如 `1.5× 1920×1080`）下，上游 `cemu_libretro` 通用 16:9 缩放未启用标题自带的 `Graphics/Resolution` Graphic Pack（缺失《风之杖 HD》4 组阴影/特效缩放着色器补丁及特定尺寸渲染目标），导致 `1024×544` 投影纹理与 `1920×1080` 场景错位出现黑影色块（Metal 与 Vulkan 实测同现）；叠加 `MetalRenderer::BindStageResources` 将 4×float `GetCurrentFragCoordScale` 直接写入 `float2` uniform 缓冲覆写相邻字段的 bug；
+   - **修复**：新增补丁 `cemu-libretro-03-metal-fragcoord-and-respack.patch`（`loc_fragCoordScale` 改为仅拷贝 `sizeof(float) * 2`；非原生 `cemu_internal_resolution` 且未手工改动包开关时自动匹配激活当前标题 `Graphics/Resolution` 对应档位，如 `1920x1080 (Default)` / `2560x1440`），重编并签名 `platforms/macos/cemu_libretro.dylib`。
+
+### 验证结果
+- **工作区类型检查与交叉检查**：`RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` 与 `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc` 全部 **0 警告 / 0 错误通过**。
+- **默认单元测试与 UI 测试（`RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`）**：**308 passed, 0 failed, 46 ignored**（`retrobox-app` 81 passed / 41 ignored，`retrobox-domain` 24 passed，`retrobox-emulator` 84 passed / 1 ignored，`retrobox-library` 39 passed，`retrobox-platform` 8 passed，`retrobox-save` 8 passed，`retrobox-sync` 15 passed / 1 ignored，`retrobox-video` 49 passed / 3 ignored）。
+- **真机 ROM 核心回归与截图核验**：
+  - `runtime_smoke`（`worker_boots_and_reports_optimal_hw_backend`、`citra_3ds_screen_layout_and_swap_switches_live_in_worker`、`worker_verifies_3ds_defaults_gc_speed_and_ps2_psv_live_af`，3/3 通过，0 失败）：实测 `3DS《生化危机 启示录》` 启用硬件着色器且默认单上屏 `400×240`、5 组屏幕切换正常；`GC《风之杖》` `dolphin_emulation_speed=1.0`、3s 运行 `156` ticks / `59.94 FPS` 无倍速；`PS2《生化危机 4》` `2x` 内部分辨率与动态 `4x -> 16x` 各向异性过滤、PSV《伊苏 起源》动态 `4 -> 16` 各向异性过滤生效；`Wii U《风之杖 HD》` `1.5× (1920×1080)` 与 `2× (2560×1440)` 在 `cemu-libretro-03` 实测出图确认阴影位置完全恢复正常、无黑影遮挡块；
+  - `cemu_core_exposes_metal_gpu_api_and_passes_abi`（1 passed）与 `build-macos.sh` 全核 Release 打包 `target/RetroBox.app` 完成。
+
+## v0.3 游玩页四角圆角被画面覆盖修复（OpenGL `AfterRendering` 轻量四角遮罩 + 非 GL `clip` 回退，2026-12-26）
+
+### 根因与修复
+- **根因**：此前为消除 FemtoVG 在 `border-radius > 0` 外壳 `clip: true` 时每帧分配并拷贝整窗离屏 FBO 的性能开销，在 `current-page == "playing"` 时直接关闭了 `AppWindow` 主壳层 `clip`。但这使游玩页黑底、`PlayingPage` 画面 `Image`（尤其横屏默认铺满窗体）、顶部悬停条及游玩期叠加层（暂停/画质/核心选项/退出弹窗）在窗口四周溢出 `14px` 圆角弧度并覆盖在圆角外框微描边之下，导致窗口四角呈直角且圆角外框被画面穿透覆盖。
+- **跨平台零离屏层修复（[`gl_corner_mask.rs`](../crates/retrobox-app/src/gl_corner_mask.rs) / [`bindings/mod.rs`](../crates/retrobox-app/src/bindings/mod.rs) / [`lib.rs`](../crates/retrobox-app/src/lib.rs) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md)）**：
+  - 新增跨平台 `GlCornerMask`：在 Slint `RenderingSetup`（`GraphicsAPI::NativeOpenGL`）按目标上下文自适应编译 GLSL `150` / `120` / `100` 着色器与静态 4 角 24 顶点缓冲（`GL >= 3.0` / `GLES >= 3.0` 启用专用 VAO，GL 2.1 / GLES 2.0 兼容回退），成功初始化后置位 `gl-corner-mask-active`；
+  - 在 `AfterRendering` 仅针对四个 `ceil(14 * scale) + 2` 物理像素角块执行一次 `GL_ZERO, GL_ONE_MINUS_SRC_ALPHA` SDF 抗锯齿擦除（仅当 `!maximized && !full-screen && !native-frame`），将圆角外侧像素透明化并完整保留内部 `1px` `#FFFFFF22` 边框与游戏画面，彻底避免整窗离屏 FBO 拷贝并兼容 macOS/Windows/Linux；
+  - 软件渲染器、WGPU/Skia 或着色器初始化回退时 `gl-corner-mask-active` 保持 `false`，`AppWindow` 主壳层自动保留 `clip: !root.maximized && !root.full-screen && !root.native-frame && !root.gl-corner-mask-active` 兜底裁剪。
+- **验证覆盖**：
+  - 新增 [`gl_corner_mask.rs`](../crates/retrobox-app/src/gl_corner_mask.rs) 单测与真机 OpenGL 离屏 FBO 实测（覆盖 Core 3.2 与 Compatibility 2.1 双上下文，校验四角擦除为 `(0,0,0,0)`、中心与内边界原像素完好且 `glGetError == 0`）；
+  - 新增 [`playing_page_preserves_transparent_rounded_corners_and_clears_when_fullscreen`](../crates/retrobox-app/tests/ui/ui_tests.rs) 无头快照像素断言，验证游玩态全幅画面、暂停弹窗、画质面板开启时四角保持透明圆角，独占全屏时恢复直角不透明。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**307 passed, 0 failed, 45 ignored**（`retrobox-app` 80 passed / 40 ignored，`retrobox-domain` 24 passed，`retrobox-emulator` 84 passed / 1 ignored，`retrobox-library` 39 passed，`retrobox-platform` 8 passed，`retrobox-save` 8 passed，`retrobox-sync` 15 passed / 1 ignored，`retrobox-video` 49 passed / 3 ignored）。
+- `python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 街机 CHD 误分类修复、重扫/启动自检去重与 Wii U 压缩缓存管理（2026-12-26）
 
 ### 根因与修复

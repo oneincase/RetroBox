@@ -89,4 +89,17 @@ export struct KeyBindingItem {
     action: string,
     label: string,
     key-name: string,
+    hint: string,
+}
+
+export struct ConnectedPadItem {
+    uuid-key: string,
+    name: string,
+    supports-rumble: bool,
+    assigned-port: int,
+}
+
+export struct PortDeviceOption {
+    id: int,
+    label: string,
 }

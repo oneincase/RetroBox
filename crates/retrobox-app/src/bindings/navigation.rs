@@ -111,64 +111,281 @@ pub fn apply_custom_gamepad_binding(
 
 pub(super) fn sync_input_runtime(rt: &mut Runtime, prefs: &AppPrefs) {
     rt.input.set_rumble_enabled(prefs.rumble_enabled);
-    rt.input.set_input_bindings(
-        prefs.custom_keys.clone(),
-        prefs.platform_custom_keys.clone(),
-        prefs.custom_gamepad_buttons.clone(),
-        prefs.platform_custom_gamepad_buttons.clone(),
-    );
+    rt.input.set_deadzone(prefs.analog_deadzone);
+    rt.input
+        .set_scoped_bindings(prefs.scoped_keys_map(), prefs.scoped_pads_map());
+    rt.input
+        .set_port_assignments(prefs.port_pad_assignments.clone());
+    rt.input.set_keyboard_port(prefs.keyboard_port);
+    rt.input.set_ui_pad_scope(&prefs.ui_pad_scope);
+    if !rt.platform.is_empty() {
+        let cfg = prefs.scoped_inputs.get(&rt.platform);
+        let mode = cfg
+            .and_then(|c| c.motion_mode.as_deref())
+            .map(MotionInputMode::from_str)
+            .unwrap_or(MotionInputMode::MouseHotkey);
+        let sens = cfg.and_then(|c| c.motion_sensitivity).unwrap_or(100) as f32 / 100.0;
+        rt.input.set_motion_mode(mode);
+        rt.input.set_motion_sensitivity(sens);
+    }
 }
 
-fn scope_platform_id(ui: &AppWindow) -> Option<String> {
+fn scope_id(ui: &AppWindow) -> String {
     let raw = ui.get_input_platform();
     let s = raw.as_str().trim();
-    (!s.is_empty() && s != "all").then(|| s.to_owned())
+    if s.is_empty() || s == "all" || s == SCOPE_UI {
+        SCOPE_UI.to_owned()
+    } else if let Some(p) = platforms::profile_for(s) {
+        p.id.to_owned()
+    } else {
+        SCOPE_UI.to_owned()
+    }
 }
 
-fn binding_rows(
-    defaults: &[(&str, u8, &str)],
-    overrides: &std::collections::BTreeMap<String, String>,
-    en: bool,
-) -> ModelRc<KeyBindingItem> {
-    let rows: Vec<KeyBindingItem> = defaults
-        .iter()
-        .map(|(action, _, default_val)| {
-            let val = overrides
-                .get(*action)
-                .map(String::as_str)
-                .unwrap_or(*default_val);
-            KeyBindingItem {
-                action: (*action).into(),
-                label: action_display_label(action, en).into(),
-                key_name: val.to_ascii_uppercase().into(),
+fn apply_scoped_binding(
+    bindings: &mut std::collections::BTreeMap<String, String>,
+    scope: &str,
+    is_pad: bool,
+    action: &str,
+    mapped: &str,
+) -> Option<String> {
+    let specs = scope_actions(scope);
+    let prev_val = bindings.get(action).cloned().or_else(|| {
+        specs.iter().find(|s| s.action == action).map(|s| {
+            if is_pad {
+                s.default_pad.to_owned()
+            } else {
+                s.default_key.to_owned()
             }
         })
-        .collect();
-    ModelRc::new(VecModel::from(rows))
+    });
+    let mut swapped_with: Option<String> = None;
+    for spec in specs {
+        if spec.action == action {
+            continue;
+        }
+        let def = if is_pad {
+            spec.default_pad
+        } else {
+            spec.default_key
+        };
+        let effective = bindings.get(spec.action).map(String::as_str).unwrap_or(def);
+        if effective.eq_ignore_ascii_case(mapped) {
+            if let Some(old) = &prev_val {
+                bindings.insert(spec.action.to_owned(), old.clone());
+                swapped_with = Some(spec.action.to_owned());
+            }
+            break;
+        }
+    }
+    bindings.insert(action.to_owned(), mapped.to_owned());
+    swapped_with
 }
 
-pub(crate) fn publish_key_bindings(ui: &AppWindow, prefs: &AppPrefs) {
-    let en = ui.get_is_english();
-    let scope = scope_platform_id(ui);
-    let scope_ref = scope.as_deref().unwrap_or("");
-    let platform_label = scope
+fn builtin_port_device_options(scope: &str, port: usize) -> Vec<(u32, &'static str, &'static str)> {
+    match (scope, port) {
+        ("wiiu", 0) => vec![
+            (1, "Wii U GamePad", "Wii U GamePad 平板手柄"),
+            (257, "Wii U Pro Controller", "Wii U Pro 手柄"),
+            (513, "Wii Remote / Classic", "Wii 遥控器 / 经典手柄"),
+        ],
+        ("wiiu", 1..=3) => vec![
+            (257, "Wii U Pro Controller", "Wii U Pro 手柄"),
+            (1, "Wii U GamePad", "Wii U GamePad 平板手柄"),
+            (513, "Wii Remote / Classic", "Wii 遥控器 / 经典手柄"),
+        ],
+        ("ps1", 0..=1) => vec![
+            (517, "DualShock (Analog)", "DualShock 双摇杆模式"),
+            (1, "Digital Controller", "PS1 原版数字十字手柄"),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn resolve_port_device_ui(
+    scope: &str,
+    port: usize,
+    cfg: Option<&crate::prefs::ScopedInputConfig>,
+    rt_opt: Option<&Runtime>,
+    en: bool,
+) -> (Vec<PortDeviceOption>, String) {
+    let mut opts: Vec<PortDeviceOption> = Vec::new();
+    if let Some(rt) = rt_opt {
+        if rt.has_game() && rt.platform == scope {
+            let info = rt.controller_info();
+            if let Some(list) = info.get(port) {
+                for entry in list {
+                    opts.push(PortDeviceOption {
+                        id: entry.id as i32,
+                        label: entry.desc.clone().into(),
+                    });
+                }
+            }
+        }
+    }
+    if opts.is_empty() {
+        for (id, lbl_en, lbl_zh) in builtin_port_device_options(scope, port) {
+            opts.push(PortDeviceOption {
+                id: id as i32,
+                label: if en { lbl_en } else { lbl_zh }.into(),
+            });
+        }
+    }
+    let selected_id = cfg
+        .and_then(|c| c.port_devices.get(port).copied().flatten())
+        .or_else(|| opts.first().map(|o| o.id as u32));
+    let label = selected_id
+        .and_then(|sid| opts.iter().find(|o| o.id as u32 == sid))
+        .map(|o| o.label.to_string())
+        .unwrap_or_else(|| {
+            opts.first()
+                .map(|o| o.label.to_string())
+                .unwrap_or_default()
+        });
+    (opts, label)
+}
+
+pub(crate) fn publish_connected_pads(ui: &AppWindow, rt: &mut Runtime) {
+    let pads = rt.input.connected_pads();
+    let last_uuid = rt.input.last_active_pad_uuid().map(str::to_owned);
+    let last_name = last_uuid
         .as_deref()
-        .map(platforms::display_for)
-        .unwrap_or_else(|| if en { "Global".into() } else { "全局".into() });
-    let customized = scope.as_deref().is_some_and(|pid| {
-        prefs.platform_custom_keys.contains_key(pid)
-            || prefs.platform_custom_gamepad_buttons.contains_key(pid)
-    });
-    let eff_keys = effective_overrides(&prefs.custom_keys, &prefs.platform_custom_keys, scope_ref);
-    let eff_pad = effective_overrides(
-        &prefs.custom_gamepad_buttons,
-        &prefs.platform_custom_gamepad_buttons,
-        scope_ref,
-    );
+        .and_then(|u| pads.iter().find(|p| p.uuid_key == u))
+        .map(|p| p.name.clone())
+        .unwrap_or_default();
+    let rows: Vec<ConnectedPadItem> = pads
+        .into_iter()
+        .map(|p| ConnectedPadItem {
+            uuid_key: p.uuid_key.into(),
+            name: p.name.into(),
+            supports_rumble: p.supports_rumble,
+            assigned_port: p.assigned_port.map(i32::from).unwrap_or(-1),
+        })
+        .collect();
+    ui.set_connected_pads(ModelRc::new(VecModel::from(rows)));
+    ui.set_last_active_pad_name(last_name.into());
+}
+
+fn publish_ui_key_properties(ui: &AppWindow, prefs: &crate::prefs::AppPrefs) {
+    let cfg = prefs.scoped_inputs.get(SCOPE_UI);
+    let key_for = |action: &str, default: &str| -> SharedString {
+        cfg.and_then(|c| c.keys.get(action))
+            .map(String::as_str)
+            .unwrap_or(default)
+            .to_ascii_lowercase()
+            .into()
+    };
+    let ui_specs = scope_actions(SCOPE_UI);
+    let def_for = |action: &str| -> &'static str {
+        ui_specs
+            .iter()
+            .find(|s| s.action == action)
+            .map(|s| s.default_key)
+            .unwrap_or("")
+    };
+    ui.set_ui_key_up(key_for("up", def_for("up")));
+    ui.set_ui_key_down(key_for("down", def_for("down")));
+    ui.set_ui_key_left(key_for("left", def_for("left")));
+    ui.set_ui_key_right(key_for("right", def_for("right")));
+    ui.set_ui_key_a(key_for("a", def_for("a")));
+    ui.set_ui_key_b(key_for("b", def_for("b")));
+    ui.set_ui_key_x(key_for("x", def_for("x")));
+    ui.set_ui_key_y(key_for("y", def_for("y")));
+    ui.set_ui_key_l(key_for("l", def_for("l")));
+    ui.set_ui_key_r(key_for("r", def_for("r")));
+    ui.set_ui_key_l2(key_for("l2", def_for("l2")));
+    ui.set_ui_key_r2(key_for("r2", def_for("r2")));
+    ui.set_ui_key_start(key_for("start", def_for("start")));
+    ui.set_ui_key_select(key_for("select", def_for("select")));
+}
+
+pub(crate) fn publish_key_bindings(
+    ui: &AppWindow,
+    prefs: &AppPrefs,
+    rt_opt: Option<&Runtime>,
+) {
+    let en = ui.get_is_english();
+    let scope = scope_id(ui);
+    if ui.get_input_platform().as_str() != scope {
+        ui.set_input_platform(scope.clone().into());
+    }
+    let profile = core_profile(&scope);
+    let cfg = prefs.scoped_inputs.get(&scope);
+    let platform_label = if scope == SCOPE_UI {
+        if en { "UI Interface".into() } else { "前端界面".into() }
+    } else {
+        platforms::display_for(&scope)
+    };
+    let customized = cfg.is_some_and(|c| !c.is_default_clean());
+    let descriptors = rt_opt
+        .filter(|rt| rt.has_game() && rt.platform == scope)
+        .map(Runtime::input_descriptors)
+        .unwrap_or_default();
+
+    let mut key_rows = Vec::with_capacity(profile.actions.len());
+    let mut pad_rows = Vec::with_capacity(profile.actions.len());
+    for spec in profile.actions {
+        let label = if en { spec.label_en } else { spec.label_zh };
+        let k_val = cfg
+            .and_then(|c| c.keys.get(spec.action))
+            .map(String::as_str)
+            .unwrap_or(spec.default_key);
+        let p_val = cfg
+            .and_then(|c| c.gamepad_buttons.get(spec.action))
+            .map(String::as_str)
+            .unwrap_or(spec.default_pad);
+        let hint = spec
+            .bit
+            .and_then(|bit| {
+                descriptors
+                    .iter()
+                    .find(|d| d.port == 0 && d.id == u32::from(bit) && !d.description.trim().is_empty())
+                    .map(|d| d.description.clone())
+            })
+            .unwrap_or_default();
+        key_rows.push(KeyBindingItem {
+            action: spec.action.into(),
+            label: label.into(),
+            key_name: k_val.to_ascii_uppercase().into(),
+            hint: hint.clone().into(),
+        });
+        pad_rows.push(KeyBindingItem {
+            action: spec.action.into(),
+            label: label.into(),
+            key_name: p_val.to_ascii_uppercase().into(),
+            hint: hint.into(),
+        });
+    }
+
+    let (p0_opts, p0_lbl) = resolve_port_device_ui(&scope, 0, cfg, rt_opt, en);
+    let (p1_opts, p1_lbl) = resolve_port_device_ui(&scope, 1, cfg, rt_opt, en);
+    let runtime_motion = rt_opt.is_some_and(|rt| rt.platform == scope && rt.sensor_active_mask() != 0);
+
     ui.set_input_platform_label(platform_label.into());
     ui.set_input_platform_customized(customized);
-    ui.set_key_bindings(binding_rows(ACTION_DEFAULTS, &eff_keys, en));
-    ui.set_pad_bindings(binding_rows(GAMEPAD_BUTTON_DEFAULTS, &eff_pad, en));
+    ui.set_key_bindings(ModelRc::new(VecModel::from(key_rows)));
+    ui.set_pad_bindings(ModelRc::new(VecModel::from(pad_rows)));
+    ui.set_core_input_summary(
+        if en { profile.summary_en } else { profile.summary_zh }.into(),
+    );
+    ui.set_scope_supports_motion(profile.supports_motion || runtime_motion);
+    ui.set_scope_has_rumble(profile.supports_rumble);
+    ui.set_scope_supports_kb_callback(profile.supports_keyboard_callback);
+    ui.set_keyboard_passthrough(cfg.and_then(|c| c.keyboard_passthrough).unwrap_or(false));
+    ui.set_scope_is_ps(matches!(scope.as_str(), "ps1" | "ps2" | "psp" | "psv"));
+    ui.set_motion_mode(
+        cfg.and_then(|c| c.motion_mode.as_deref())
+            .unwrap_or("mouse")
+            .into(),
+    );
+    ui.set_motion_sensitivity(cfg.and_then(|c| c.motion_sensitivity).unwrap_or(100) as i32);
+    ui.set_keyboard_port(prefs.keyboard_port.map(i32::from).unwrap_or(-1));
+    ui.set_ui_pad_scope(prefs.ui_pad_scope.clone().into());
+    ui.set_port0_device_options(ModelRc::new(VecModel::from(p0_opts)));
+    ui.set_port0_device_label(p0_lbl.into());
+    ui.set_port1_device_options(ModelRc::new(VecModel::from(p1_opts)));
+    ui.set_port1_device_label(p1_lbl.into());
+    publish_ui_key_properties(ui, prefs);
 }
 
 /// 将核心选项分类归入 `video` / `audio` / `input` / `system` 供搜索栏筛选。
@@ -361,7 +578,11 @@ pub(super) fn bind_navigation_and_settings(
                 updater::refresh_updater_language(&ui, &updater_state);
                 let mut guard = prefs.lock().unwrap();
                 guard.language_en = next;
-                publish_key_bindings(&ui, &guard);
+                {
+                    let mut rt = runtime.borrow_mut();
+                    publish_key_bindings(&ui, &guard, Some(&rt));
+                    publish_connected_pads(&ui, &mut rt);
+                }
                 if ui.get_core_options_open() || runtime.borrow().has_game() {
                     publish_core_options(&ui, &runtime.borrow());
                 }
@@ -673,47 +894,43 @@ pub(super) fn bind_navigation_and_settings(
 
     ui.on_cycle_input_platform({
         let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
         let prefs = Arc::clone(prefs);
         move |delta| {
             let Some(ui) = ui_handle.upgrade() else { return };
-            let total = 1 + platforms::PROFILES.len() as i32;
-            let cur_idx = match ui.get_input_platform().as_str() {
-                "" | "all" => 0,
-                pid => platforms::PROFILES
-                    .iter()
-                    .position(|p| p.id == pid)
-                    .map(|i| 1 + i as i32)
-                    .unwrap_or(0),
-            };
-            let next_idx = (cur_idx + delta).rem_euclid(total) as usize;
-            let next = if next_idx == 0 {
-                "all"
-            } else {
-                platforms::PROFILES[next_idx - 1].id
-            };
+            let scopes = all_scope_ids();
+            let cur = scope_id(&ui);
+            let cur_idx = scopes.iter().position(|&s| s == cur).unwrap_or(0) as i32;
+            let next_idx = (cur_idx + delta).rem_euclid(scopes.len() as i32) as usize;
+            let next = scopes[next_idx];
             ui.set_input_platform(next.into());
             ui.set_capturing_action("".into());
             let guard = prefs.lock().unwrap();
-            publish_key_bindings(&ui, &guard);
+            let mut rt = runtime.borrow_mut();
+            publish_key_bindings(&ui, &guard, Some(&rt));
+            publish_connected_pads(&ui, &mut rt);
         }
     });
 
     ui.on_select_input_platform({
         let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
         let prefs = Arc::clone(prefs);
         move |id| {
             let Some(ui) = ui_handle.upgrade() else { return };
-            let clean = if id.is_empty() || id.as_str() == "all" {
-                "all"
+            let clean = if id.is_empty() || id.as_str() == "all" || id.as_str() == SCOPE_UI {
+                SCOPE_UI
             } else if let Some(p) = platforms::profile_for(id.as_str()) {
                 p.id
             } else {
-                "all"
+                SCOPE_UI
             };
             ui.set_input_platform(clean.into());
             ui.set_capturing_action("".into());
             let guard = prefs.lock().unwrap();
-            publish_key_bindings(&ui, &guard);
+            let mut rt = runtime.borrow_mut();
+            publish_key_bindings(&ui, &guard, Some(&rt));
+            publish_connected_pads(&ui, &mut rt);
         }
     });
 
@@ -753,48 +970,51 @@ pub(super) fn bind_navigation_and_settings(
                 let Some(mapped) = normalize_slint_key_name(raw.as_str()) else {
                     return;
                 };
-                let scope = scope_platform_id(&ui);
+                let scope = scope_id(&ui);
                 let mut guard = prefs.lock().unwrap();
-                let swapped_with = if let Some(pid) = &scope {
-                    let mut eff = effective_overrides(
-                        &guard.custom_keys,
-                        &guard.platform_custom_keys,
-                        pid,
-                    );
-                    let swapped = apply_custom_key_binding(&mut eff, &action, &mapped);
-                    guard.platform_custom_keys.insert(pid.clone(), eff);
-                    swapped
-                } else {
-                    apply_custom_key_binding(&mut guard.custom_keys, &action, &mapped)
+                let swapped_with = {
+                    let cfg = guard.scoped_inputs.entry(scope.clone()).or_default();
+                    apply_scoped_binding(&mut cfg.keys, &scope, false, &action, &mapped)
                 };
-                sync_input_runtime(&mut runtime.borrow_mut(), &guard);
-                publish_key_bindings(&ui, &guard);
+                {
+                    let mut rt = runtime.borrow_mut();
+                    sync_input_runtime(&mut rt, &guard);
+                    publish_key_bindings(&ui, &guard, Some(&rt));
+                }
                 let en = ui.get_is_english();
-                let scope_prefix = scope
-                    .as_deref()
-                    .map(|p| format!("[{}] ", platforms::display_for(p)))
-                    .unwrap_or_default();
+                let scope_prefix = if scope == SCOPE_UI {
+                    if en { "[UI] ".into() } else { "[前端] ".into() }
+                } else {
+                    format!("[{}] ", platforms::display_for(&scope))
+                };
+                let lbl_for = |act: &str| {
+                    scope_actions(&scope)
+                        .iter()
+                        .find(|s| s.action == act)
+                        .map(|s| if en { s.label_en } else { s.label_zh })
+                        .unwrap_or_else(|| action_display_label(act, en))
+                };
                 let msg = match swapped_with {
                     Some(other) if en => format!(
                         "{scope_prefix}Swapped {} ↔ {} ({})",
-                        action_display_label(&action, true),
-                        action_display_label(&other, true),
+                        lbl_for(&action),
+                        lbl_for(&other),
                         mapped.to_ascii_uppercase()
                     ),
                     Some(other) => format!(
                         "{scope_prefix}已交换 {} ↔ {} 键位 ({})",
-                        action_display_label(&action, false),
-                        action_display_label(&other, false),
+                        lbl_for(&action),
+                        lbl_for(&other),
                         mapped.to_ascii_uppercase()
                     ),
                     None if en => format!(
                         "{scope_prefix}Bound {} → {}",
-                        action_display_label(&action, true),
+                        lbl_for(&action),
                         mapped.to_ascii_uppercase()
                     ),
                     None => format!(
                         "{scope_prefix}已绑定 {} → {}",
-                        action_display_label(&action, false),
+                        lbl_for(&action),
                         mapped.to_ascii_uppercase()
                     ),
                 };
@@ -824,48 +1044,52 @@ pub(super) fn bind_navigation_and_settings(
             else {
                 return;
             };
-            let scope = scope_platform_id(&ui);
+            let scope = scope_id(&ui);
             let mut guard = prefs.lock().unwrap();
-            let swapped_with = if let Some(pid) = &scope {
-                let mut eff = effective_overrides(
-                    &guard.custom_gamepad_buttons,
-                    &guard.platform_custom_gamepad_buttons,
-                    pid,
-                );
-                let swapped = apply_custom_gamepad_binding(&mut eff, &action, canonical);
-                guard.platform_custom_gamepad_buttons.insert(pid.clone(), eff);
-                swapped
-            } else {
-                apply_custom_gamepad_binding(&mut guard.custom_gamepad_buttons, &action, canonical)
+            let swapped_with = {
+                let cfg = guard.scoped_inputs.entry(scope.clone()).or_default();
+                apply_scoped_binding(&mut cfg.gamepad_buttons, &scope, true, &action, canonical)
             };
-            sync_input_runtime(&mut runtime.borrow_mut(), &guard);
-            publish_key_bindings(&ui, &guard);
+            {
+                let mut rt = runtime.borrow_mut();
+                sync_input_runtime(&mut rt, &guard);
+                publish_key_bindings(&ui, &guard, Some(&rt));
+                publish_connected_pads(&ui, &mut rt);
+            }
             let en = ui.get_is_english();
-            let scope_prefix = scope
-                .as_deref()
-                .map(|p| format!("[{}] ", platforms::display_for(p)))
-                .unwrap_or_default();
+            let scope_prefix = if scope == SCOPE_UI {
+                if en { "[UI] ".into() } else { "[前端] ".into() }
+            } else {
+                format!("[{}] ", platforms::display_for(&scope))
+            };
+            let lbl_for = |act: &str| {
+                scope_actions(&scope)
+                    .iter()
+                    .find(|s| s.action == act)
+                    .map(|s| if en { s.label_en } else { s.label_zh })
+                    .unwrap_or_else(|| action_display_label(act, en))
+            };
             let msg = match swapped_with {
                 Some(other) if en => format!(
                     "{scope_prefix}Swapped pad {} ↔ {} ({})",
-                    action_display_label(&action, true),
-                    action_display_label(&other, true),
+                    lbl_for(&action),
+                    lbl_for(&other),
                     canonical.to_ascii_uppercase()
                 ),
                 Some(other) => format!(
                     "{scope_prefix}已交换手柄 {} ↔ {} ({})",
-                    action_display_label(&action, false),
-                    action_display_label(&other, false),
+                    lbl_for(&action),
+                    lbl_for(&other),
                     canonical.to_ascii_uppercase()
                 ),
                 None if en => format!(
                     "{scope_prefix}Pad {} → {}",
-                    action_display_label(&action, true),
+                    lbl_for(&action),
                     canonical.to_ascii_uppercase()
                 ),
                 None => format!(
                     "{scope_prefix}手柄 {} → {}",
-                    action_display_label(&action, false),
+                    lbl_for(&action),
                     canonical.to_ascii_uppercase()
                 ),
             };
@@ -881,31 +1105,281 @@ pub(super) fn bind_navigation_and_settings(
         let root = root.to_path_buf();
         move || {
             if let Some(ui) = ui_handle.upgrade() {
-                let scope = scope_platform_id(&ui);
+                let scope = scope_id(&ui);
                 let mut guard = prefs.lock().unwrap();
-                let toast = if let Some(pid) = &scope {
-                    guard.platform_custom_keys.remove(pid);
-                    guard.platform_custom_gamepad_buttons.remove(pid);
-                    let label = platforms::display_for(pid);
-                    if ui.get_is_english() {
-                        format!("Restored {label} bindings to global defaults")
+                guard.scoped_inputs.remove(&scope);
+                let en = ui.get_is_english();
+                let toast = if scope == SCOPE_UI {
+                    if en {
+                        "UI shortcuts restored to defaults".to_owned()
                     } else {
-                        format!("已将 {label} 手柄与按键恢复为全局默认")
+                        "已恢复前端界面默认快捷键".to_owned()
                     }
                 } else {
-                    guard.custom_keys.clear();
-                    guard.custom_gamepad_buttons.clear();
-                    if ui.get_is_english() {
-                        "Global gamepad & key bindings reset".to_owned()
+                    let label = platforms::display_for(&scope);
+                    if en {
+                        format!("Restored {label} to its core default profile")
                     } else {
-                        "已恢复全局默认手柄与键位映射".to_owned()
+                        format!("已恢复 {label} 核心专属默认映射")
                     }
                 };
-                sync_input_runtime(&mut runtime.borrow_mut(), &guard);
-                publish_key_bindings(&ui, &guard);
+                {
+                    let mut rt = runtime.borrow_mut();
+                    sync_input_runtime(&mut rt, &guard);
+                    publish_key_bindings(&ui, &guard, Some(&rt));
+                }
                 guard.save_async(root.clone());
                 ui.set_toast(toast.into());
             }
+        }
+    });
+
+    ui.on_assign_pad_port({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move |uuid_key, port| {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let target = u8::try_from(port).ok().filter(|&p| p < 4);
+            let mut guard = prefs.lock().unwrap();
+            for slot in &mut guard.port_pad_assignments {
+                if slot == uuid_key.as_str() {
+                    *slot = "auto".into();
+                }
+            }
+            if let Some(p) = target {
+                guard.port_pad_assignments[usize::from(p)] = uuid_key.to_string();
+            }
+            let mut rt = runtime.borrow_mut();
+            rt.input.assign_pad_to_port(uuid_key.as_str(), target);
+            rt.input
+                .set_port_assignments(guard.port_pad_assignments.clone());
+            publish_connected_pads(&ui, &mut rt);
+            guard.save_async(root.clone());
+        }
+    });
+
+    ui.on_swap_p1_p2({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let mut guard = prefs.lock().unwrap();
+            let mut rt = runtime.borrow_mut();
+            rt.input.swap_p1_p2();
+            guard.port_pad_assignments = rt.input.port_assignments().clone();
+            for s in &mut guard.port_pad_assignments {
+                if s.is_empty() {
+                    *s = "auto".into();
+                }
+            }
+            publish_connected_pads(&ui, &mut rt);
+            guard.save_async(root.clone());
+            ui.set_toast(
+                if ui.get_is_english() {
+                    "Swapped P1 ↔ P2 controllers"
+                } else {
+                    "已互换 P1 ↔ P2 玩家手柄"
+                }
+                .into(),
+            );
+        }
+    });
+
+    ui.on_test_rumble_port({
+        let runtime = Rc::clone(runtime);
+        move |port| {
+            if let Ok(p) = usize::try_from(port) {
+                runtime.borrow_mut().input.test_rumble_port(p);
+            }
+        }
+    });
+
+    ui.on_cycle_keyboard_port({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move |delta| {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            const CHOICES: [Option<u8>; 5] = [Some(0), Some(1), Some(2), Some(3), None];
+            let mut guard = prefs.lock().unwrap();
+            let cur = CHOICES
+                .iter()
+                .position(|c| *c == guard.keyboard_port)
+                .unwrap_or(0) as i32;
+            let next = CHOICES[(cur + delta).rem_euclid(CHOICES.len() as i32) as usize];
+            guard.keyboard_port = next;
+            let mut rt = runtime.borrow_mut();
+            rt.input.set_keyboard_port(next);
+            publish_key_bindings(&ui, &guard, Some(&rt));
+            guard.save_async(root.clone());
+        }
+    });
+
+    ui.on_toggle_ui_pad_scope({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let mut guard = prefs.lock().unwrap();
+            guard.ui_pad_scope = if guard.ui_pad_scope == "p1" {
+                "any".into()
+            } else {
+                "p1".into()
+            };
+            let mut rt = runtime.borrow_mut();
+            rt.input.set_ui_pad_scope(&guard.ui_pad_scope);
+            publish_key_bindings(&ui, &guard, Some(&rt));
+            guard.save_async(root.clone());
+        }
+    });
+
+    ui.on_cycle_motion_mode({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move |delta| {
+            const MODES: [&str; 3] = ["mouse", "right_stick", "combined"];
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let scope = scope_id(&ui);
+            let mut guard = prefs.lock().unwrap();
+            let cfg = guard.scoped_inputs.entry(scope.clone()).or_default();
+            let cur = MODES
+                .iter()
+                .position(|m| Some(*m) == cfg.motion_mode.as_deref())
+                .unwrap_or(0) as i32;
+            let next = MODES[(cur + delta).rem_euclid(MODES.len() as i32) as usize];
+            cfg.motion_mode = Some(next.to_owned());
+            let mut rt = runtime.borrow_mut();
+            sync_input_runtime(&mut rt, &guard);
+            publish_key_bindings(&ui, &guard, Some(&rt));
+            guard.save_async(root.clone());
+        }
+    });
+
+    ui.on_step_motion_sensitivity({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move |delta| {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let scope = scope_id(&ui);
+            let mut guard = prefs.lock().unwrap();
+            let cfg = guard.scoped_inputs.entry(scope.clone()).or_default();
+            let next = (cfg.motion_sensitivity.unwrap_or(100) as i32 + delta).clamp(40, 220) as u32;
+            cfg.motion_sensitivity = Some(next);
+            let mut rt = runtime.borrow_mut();
+            sync_input_runtime(&mut rt, &guard);
+            publish_key_bindings(&ui, &guard, Some(&rt));
+            guard.save_async(root.clone());
+        }
+    });
+
+    ui.on_toggle_keyboard_passthrough({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let scope = scope_id(&ui);
+            let mut guard = prefs.lock().unwrap();
+            let cfg = guard.scoped_inputs.entry(scope.clone()).or_default();
+            let next = !cfg.keyboard_passthrough.unwrap_or(false);
+            cfg.keyboard_passthrough = Some(next);
+            let rt = runtime.borrow();
+            publish_key_bindings(&ui, &guard, Some(&rt));
+            guard.save_async(root.clone());
+        }
+    });
+
+    ui.on_cycle_port_device({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move |port, delta| {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let Ok(p_idx) = usize::try_from(port) else { return };
+            if p_idx >= 4 {
+                return;
+            }
+            let scope = scope_id(&ui);
+            let en = ui.get_is_english();
+            let mut guard = prefs.lock().unwrap();
+            let rt = runtime.borrow();
+            let (opts, _) = {
+                let cfg_ref = guard.scoped_inputs.get(&scope);
+                resolve_port_device_ui(&scope, p_idx, cfg_ref, Some(&rt), en)
+            };
+            if opts.is_empty() {
+                return;
+            }
+            let cfg = guard.scoped_inputs.entry(scope.clone()).or_default();
+            let cur_id = cfg.port_devices[p_idx].unwrap_or(opts[0].id as u32);
+            let cur_pos = opts
+                .iter()
+                .position(|o| o.id as u32 == cur_id)
+                .unwrap_or(0) as i32;
+            let next_pos = (cur_pos + delta).rem_euclid(opts.len() as i32) as usize;
+            let next_dev = opts[next_pos].id as u32;
+            cfg.port_devices[p_idx] = Some(next_dev);
+            if rt.has_game() && rt.platform == scope {
+                let _ = rt.set_controller_port_device(p_idx as u32, next_dev);
+            }
+            publish_key_bindings(&ui, &guard, Some(&rt));
+            guard.save_async(root.clone());
+        }
+    });
+
+    ui.on_swap_ps_confirm({
+        let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let scope = scope_id(&ui);
+            if !matches!(scope.as_str(), "ps1" | "ps2" | "psp" | "psv") {
+                return;
+            }
+            let mut guard = prefs.lock().unwrap();
+            let cfg = guard.scoped_inputs.entry(scope.clone()).or_default();
+            let specs = scope_actions(&scope);
+            let def_pad_a = specs.iter().find(|s| s.action == "a").map(|s| s.default_pad).unwrap_or("east");
+            let def_pad_b = specs.iter().find(|s| s.action == "b").map(|s| s.default_pad).unwrap_or("south");
+            let cur_pad_a = cfg.gamepad_buttons.get("a").cloned().unwrap_or_else(|| def_pad_a.to_owned());
+            let cur_pad_b = cfg.gamepad_buttons.get("b").cloned().unwrap_or_else(|| def_pad_b.to_owned());
+            cfg.gamepad_buttons.insert("a".into(), cur_pad_b);
+            cfg.gamepad_buttons.insert("b".into(), cur_pad_a);
+
+            let def_key_a = specs.iter().find(|s| s.action == "a").map(|s| s.default_key).unwrap_or("k");
+            let def_key_b = specs.iter().find(|s| s.action == "b").map(|s| s.default_key).unwrap_or("j");
+            let cur_key_a = cfg.keys.get("a").cloned().unwrap_or_else(|| def_key_a.to_owned());
+            let cur_key_b = cfg.keys.get("b").cloned().unwrap_or_else(|| def_key_b.to_owned());
+            cfg.keys.insert("a".into(), cur_key_b);
+            cfg.keys.insert("b".into(), cur_key_a);
+
+            let mut rt = runtime.borrow_mut();
+            sync_input_runtime(&mut rt, &guard);
+            publish_key_bindings(&ui, &guard, Some(&rt));
+            guard.save_async(root.clone());
+            ui.set_toast(
+                if ui.get_is_english() {
+                    "Swapped ○ and × confirm buttons"
+                } else {
+                    "已互换当前 PlayStation 核心的 ○ 与 × 键映射"
+                }
+                .into(),
+            );
         }
     });
 }

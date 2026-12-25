@@ -9,7 +9,7 @@ use retrobox_video::enhance::{
     NativeSurfaceLease, NativeTextureHandle, ScheduledFrame, SuperResMode,
 };
 use retrobox_video::graphics::{
-    self, EnhanceJob, EnhanceOutput, Options, Picture, Profiles,
+    self, EnhanceJob, EnhanceOutput, Picture, Profiles,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::collections::VecDeque;

@@ -58,6 +58,61 @@ pub(crate) fn normalize_update_channel(raw: &str) -> &'static str {
         "stable"
     }
 }
+fn default_port_assignments() -> [String; 4] {
+    [
+        "auto".into(),
+        "auto".into(),
+        "auto".into(),
+        "auto".into(),
+    ]
+}
+fn default_ui_pad_scope() -> String {
+    "any".into()
+}
+
+/// 单个作用域（`"ui"` 或核心 ID）的独立输入配置：不与“全局默认”混用或继承。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ScopedInputConfig {
+    pub(crate) keys: BTreeMap<String, String>,
+    pub(crate) gamepad_buttons: BTreeMap<String, String>,
+    /// 各玩家槽位 (P1..P4) 选定的 Libretro 控制器设备子类 ID（来自 `SET_CONTROLLER_INFO`）。
+    pub(crate) port_devices: [Option<u32>; 4],
+    /// 核心专属震动倍率（`0..=100`，`None` 跟随应用级开关/100%）。
+    pub(crate) rumble_gain: Option<u32>,
+    /// 体感模拟方式（`"auto"` / `"mouse"` / `"right_stick"` / `"keys"` / `"off"`）。
+    pub(crate) motion_mode: Option<String>,
+    /// 体感灵敏度（`20..=300`%）。
+    pub(crate) motion_sensitivity: Option<u32>,
+    /// 键盘直通模式（Flash / Java 等关闭界面单键热键拦截）。
+    pub(crate) keyboard_passthrough: Option<bool>,
+}
+
+impl Default for ScopedInputConfig {
+    fn default() -> Self {
+        Self {
+            keys: BTreeMap::new(),
+            gamepad_buttons: BTreeMap::new(),
+            port_devices: [None; 4],
+            rumble_gain: None,
+            motion_mode: None,
+            motion_sensitivity: None,
+            keyboard_passthrough: None,
+        }
+    }
+}
+
+impl ScopedInputConfig {
+    pub(crate) fn is_default_clean(&self) -> bool {
+        self.keys.is_empty()
+            && self.gamepad_buttons.is_empty()
+            && self.port_devices.iter().all(Option::is_none)
+            && self.rumble_gain.is_none()
+            && self.motion_mode.is_none()
+            && self.motion_sensitivity.is_none()
+            && self.keyboard_passthrough.is_none()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -97,12 +152,27 @@ pub(crate) struct AppPrefs {
     pub(crate) auto_check_updates: bool,
     #[serde(default)]
     pub(crate) skipped_update_version: String,
+    /// 输入架构版本号：v2 起采用 `"ui"` + 28 核心全独立最佳默认配置，不再使用全局继承。
+    #[serde(default)]
+    pub(crate) input_schema_version: u32,
+    #[serde(default)]
+    pub(crate) scoped_inputs: BTreeMap<String, ScopedInputConfig>,
+    #[serde(default = "default_port_assignments")]
+    pub(crate) port_pad_assignments: [String; 4],
+    /// 桌面键盘分配到的玩家端口（`0..=3` 或 `None` 禁用）。
+    #[serde(default)]
+    pub(crate) keyboard_port: Option<u8>,
+    /// 界面手柄控制权（`"any"` 任意已连接手柄 | `"p1"` 仅限 P1）。
+    #[serde(default = "default_ui_pad_scope")]
+    pub(crate) ui_pad_scope: String,
+    // 旧版字段仅作反序列化兼容保留（加载 v1 时按约定统一重置为新独立方案）
+    #[serde(default, skip_serializing)]
     pub(crate) custom_keys: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub(crate) platform_custom_keys: BTreeMap<String, BTreeMap<String, String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub(crate) custom_gamepad_buttons: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub(crate) platform_custom_gamepad_buttons: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -132,6 +202,11 @@ impl Default for AppPrefs {
             update_mirror_url: String::new(),
             auto_check_updates: true,
             skipped_update_version: String::new(),
+            input_schema_version: 2,
+            scoped_inputs: BTreeMap::new(),
+            port_pad_assignments: default_port_assignments(),
+            keyboard_port: Some(0),
+            ui_pad_scope: default_ui_pad_scope(),
             custom_keys: BTreeMap::new(),
             platform_custom_keys: BTreeMap::new(),
             custom_gamepad_buttons: BTreeMap::new(),
@@ -173,7 +248,45 @@ impl AppPrefs {
         }
         prefs.perf_position = normalize_perf_position(&prefs.perf_position).to_owned();
         prefs.update_channel = normalize_update_channel(&prefs.update_channel).to_owned();
+        if prefs.input_schema_version < 2 {
+            // 决策 2B：升级自旧版全局继承方案时，干净初始化为“UI + 各核心最佳默认”。
+            prefs.input_schema_version = 2;
+            prefs.scoped_inputs.clear();
+            prefs.custom_keys.clear();
+            prefs.platform_custom_keys.clear();
+            prefs.custom_gamepad_buttons.clear();
+            prefs.platform_custom_gamepad_buttons.clear();
+        }
+        if !matches!(prefs.ui_pad_scope.as_str(), "any" | "p1") {
+            prefs.ui_pad_scope = default_ui_pad_scope();
+        }
+        if let Some(kp) = prefs.keyboard_port {
+            if kp >= 4 {
+                prefs.keyboard_port = Some(0);
+            }
+        }
+        for slot in &mut prefs.port_pad_assignments {
+            if slot.trim().is_empty() {
+                *slot = "auto".into();
+            }
+        }
         prefs
+    }
+
+    pub(crate) fn scoped_keys_map(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        self.scoped_inputs
+            .iter()
+            .filter(|(_, cfg)| !cfg.keys.is_empty())
+            .map(|(k, cfg)| (k.clone(), cfg.keys.clone()))
+            .collect()
+    }
+
+    pub(crate) fn scoped_pads_map(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        self.scoped_inputs
+            .iter()
+            .filter(|(_, cfg)| !cfg.gamepad_buttons.is_empty())
+            .map(|(k, cfg)| (k.clone(), cfg.gamepad_buttons.clone()))
+            .collect()
     }
 
     pub(crate) fn save_atomic(&self, root: &Path) -> Result<(), String> {
@@ -413,18 +526,17 @@ mod tests {
             skipped_update_version: "0.2.5".into(),
             ..Default::default()
         };
-        prefs.custom_keys.insert("up".into(), "w".into());
-        prefs
-            .platform_custom_keys
-            .entry("arcade".into())
-            .or_default()
-            .insert("a".into(), "space".into());
-        prefs.custom_gamepad_buttons.insert("a".into(), "east".into());
-        prefs
-            .platform_custom_gamepad_buttons
-            .entry("ps1".into())
-            .or_default()
-            .insert("a".into(), "south".into());
+        prefs.scoped_inputs.entry("ui".into()).or_default().keys.insert("a".into(), "k".into());
+        let arcade = prefs.scoped_inputs.entry("arcade".into()).or_default();
+        arcade.keys.insert("a".into(), "space".into());
+        arcade.gamepad_buttons.insert("a".into(), "east".into());
+        arcade.rumble_gain = Some(80);
+        let ps1 = prefs.scoped_inputs.entry("ps1".into()).or_default();
+        ps1.gamepad_buttons.insert("a".into(), "south".into());
+        ps1.port_devices[0] = Some(517);
+        prefs.port_pad_assignments = ["auto".into(), "none".into(), "auto".into(), "auto".into()];
+        prefs.keyboard_port = Some(1);
+        prefs.ui_pad_scope = "p1".into();
         prefs.save_atomic(&dir).unwrap();
 
         let raw = fs::read_to_string(AppPrefs::path(&dir)).unwrap();
@@ -434,6 +546,18 @@ mod tests {
 
         let loaded = AppPrefs::load(&dir);
         assert_eq!(loaded, prefs);
+
+        // 旧版 v1 JSON（含 custom_keys / platform_custom_keys 且无 input_schema_version）
+        // 加载时清空旧全局方案并初始化为 v2 全独立方案（决策 2B）。
+        let legacy_path = AppPrefs::path(&dir);
+        fs::write(
+            &legacy_path,
+            r#"{"custom_keys":{"a":"z"},"platform_custom_keys":{"arcade":{"a":"space"}}}"#,
+        )
+        .unwrap();
+        let migrated = AppPrefs::load(&dir);
+        assert_eq!(migrated.input_schema_version, 2);
+        assert!(migrated.scoped_inputs.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

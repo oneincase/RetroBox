@@ -25,7 +25,7 @@ export component GfxOverlay inherits Rectangle {
     property <length> panel-w: Math.min(412px, Math.max(296px, root.width * 0.48));
     property <length> list-h: Math.max(80px, root.height - 36px - 76px);
     property <length> row-step: Math.max(36px, (root.list-h - 4px) / Math.max(1, gfx-values.length));
-    property <bool> reopen-notice: gfx-values.length == 16 || root.current-platform == "PSV" || root.current-platform == "WIIU" || root.current-platform == "PSP";
+    property <bool> reopen-notice: gfx-values.length == 16 || root.current-platform == "PSV" || root.current-platform == "WIIU" || root.current-platform == "PSP" || root.current-platform == "PS2";
 
     changed gfx-index => {
         if gfx-values.length > 0 {
@@ -83,7 +83,8 @@ export component GfxOverlay inherits Rectangle {
             content-height: Math.max(self.height, gfx-values.length * root.row-step);
             content-y <=> root.scroll-y;
             for value[i] in gfx-values : Rectangle {
-                property <int> enh-idx: gfx-values.length == 16 ? i - 12 : i - 9;
+                property <int> core-extra: gfx-values.length == 16 ? 3 : (gfx-values.length == 14 ? 1 : 0);
+                property <int> enh-idx: i - (9 + core-extra);
                 property <string> title: i == gfx-values.length - 1 ? UiText.tx(is-english, "Reset", "恢复继承") :
                     i < 9 ? [
                         UiText.tx(is-english, "Save to", "应用范围"),
@@ -96,7 +97,7 @@ export component GfxOverlay inherits Rectangle {
                         UiText.tx(is-english, "Crop", "裁剪边缘"),
                         UiText.tx(is-english, "Internal", "内部渲染")
                     ][i] :
-                    (gfx-values.length == 16 && i < 12) ? [
+                    (i < 9 + core-extra) ? [
                         UiText.tx(is-english, "Anisotropy", "各向异性过滤"),
                         UiText.tx(is-english, "xBRZ", "纹理放大"),
                         UiText.tx(is-english, "MSAA", "多重采样抗锯齿")

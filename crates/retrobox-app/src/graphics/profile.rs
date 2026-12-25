@@ -141,17 +141,24 @@ impl Display {
             format!("{}%", o.enhance.sharpness),
             fg_label.into(),
             match (self.draft.entries.contains_key(&self.scope),en){(true,true)=>"Reset",(true,false)=>"重置此层",(false,true)=>"Default",_=>"已继承默认"}.into()];
+        let off = if en { "Off" } else { "关闭" };
+        let label = |choices: &[&str], index: u32| {
+            if index == 0 {
+                off.to_owned()
+            } else {
+                choices[(index as usize).min(choices.len() - 1)].to_owned()
+            }
+        };
         if p == "psp" {
             use retrobox_emulator::libretro::{PSP_AF, PSP_MSAA, PSP_UPSCALE};
-            let off = if en { "Off" } else { "关闭" };
-            let label = |choices: &[&str], index: u32| {
-                if index == 0 { off.to_owned() } else { choices[index as usize].to_owned() }
-            };
             values.splice(9..9, [
                 label(&PSP_AF, o.anisotropy),
                 label(&PSP_UPSCALE, o.upscale),
                 label(&PSP_MSAA, o.msaa),
             ]);
+        } else if matches!(p, "ps2" | "psv") {
+            use retrobox_emulator::libretro::PSP_AF;
+            values.splice(9..9, [label(&PSP_AF, o.anisotropy)]);
         }
         let scope_platform = if p == "*" {
             String::new()
@@ -188,7 +195,8 @@ impl Display {
             9=>{self.draft.entries.remove(&self.scope);}
             1..=8 | 13..=18=>{
                 let p=self.platform(rt).to_owned();
-                if (13..=15).contains(&row) && p != "psp" { return; }
+                if row == 13 && !matches!(p.as_str(), "psp" | "ps2" | "psv") { return; }
+                if (14..=15).contains(&row) && p != "psp" { return; }
                 if p=="nds" && matches!(row,2|7){return;}
                 if row == 8 && retrobox_emulator::libretro::internal_resolution_option(&p).is_none() { return; }
                 let mut o=self.draft.effective(&self.scope,&p);
@@ -198,6 +206,8 @@ impl Display {
                 self.draft.entries.insert(self.scope.clone(),o);
                 if row == 8 && p != "psp" {
                     let _ = rt.set_internal_resolution(&p, o.internal);
+                } else if row == 13 && matches!(p.as_str(), "ps2" | "psv") {
+                    let _ = rt.set_anisotropic_filtering(&p, o.anisotropy);
                 }
             }
             _=>{}
@@ -308,13 +318,31 @@ impl Display {
     /// 每个计时器 tick（UI 线程）调用：取走新帧、轮询处理结果、投递到期插帧并刷新界面属性。
     /// 只做属性写入与队列出队，处理在线程完成（UI 线程纪律）。
 
+    fn restore_live_core_options(&self, rt: &Runtime) {
+        if !rt.has_game() {
+            return;
+        }
+        let committed = self.profiles.effective(&game_key(rt), &rt.platform);
+        if !matches!(rt.platform.as_str(), "psp" | "psv" | "wiiu" | "ps2") {
+            let _ = rt.set_internal_resolution(&rt.platform, committed.internal);
+        }
+        if matches!(rt.platform.as_str(), "ps2" | "psv") {
+            let _ = rt.set_anisotropic_filtering(&rt.platform, committed.anisotropy);
+        }
+    }
+
     pub(super) fn apply(&mut self,ui:&AppWindow,rt:&mut Runtime){
-        if matches!(rt.platform.as_str(), "psp" | "psv" | "wiiu") && rt.has_game() {
+        if matches!(rt.platform.as_str(), "psp" | "psv" | "wiiu" | "ps2") && rt.has_game() {
             let key = game_key(rt);
-            let quality = |o: Options| (o.internal, o.anisotropy, o.upscale, o.msaa);
-            if quality(self.profiles.effective(&key, &rt.platform))
-                != quality(self.draft.effective(&key, &rt.platform))
-            {
+            let before = self.profiles.effective(&key, &rt.platform);
+            let after = self.draft.effective(&key, &rt.platform);
+            let needs_reopen = if rt.platform == "psp" {
+                (before.internal, before.anisotropy, before.upscale, before.msaa)
+                    != (after.internal, after.anisotropy, after.upscale, after.msaa)
+            } else {
+                before.internal != after.internal
+            };
+            if needs_reopen {
                 let label = platforms::display_for(&rt.platform);
                 ui.set_toast(if ui.get_is_english() {
                     format!("Reopen the game to apply {label} settings")
@@ -352,14 +380,11 @@ impl Display {
         self.dirty_labels = true;
     }
 
-    /// B 取消：草稿回滚到已提交配置并关闭面板；若运行中曾试调核心内部分辨率，一并还原。
+    /// B 取消：草稿回滚到已提交配置并关闭面板；若运行中曾试调核心内部分辨率或动态各向异性过滤，一并还原。
     pub(super) fn cancel(&mut self,ui:&AppWindow,rt:&Runtime){
         self.draft = self.profiles.clone();
         self.detail_scope = None;
-        if rt.has_game() && !matches!(rt.platform.as_str(), "psp" | "psv" | "wiiu") {
-            let committed = self.profiles.effective(&game_key(rt), &rt.platform);
-            let _ = rt.set_internal_resolution(&rt.platform, committed.internal);
-        }
+        self.restore_live_core_options(rt);
         if !rt.has_game() && self.showing_sample {
             self.last = None;
             self.processed = None;
@@ -377,10 +402,7 @@ impl Display {
         self.profiles = Profiles::default();
         self.draft = Profiles::default();
         rt.display_profiles = Arc::new(self.profiles.clone());
-        if rt.has_game() && !matches!(rt.platform.as_str(), "psp" | "psv" | "wiiu") {
-            let committed = self.profiles.effective(&game_key(rt), &rt.platform);
-            let _ = rt.set_internal_resolution(&rt.platform, committed.internal);
-        }
+        self.restore_live_core_options(rt);
         let (profiles, path) = (self.profiles.clone(), self.path.clone());
         if let Some(io) = &self.io {
             io.run(

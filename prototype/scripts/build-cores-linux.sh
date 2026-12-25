@@ -186,6 +186,9 @@ if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; 
   (
     cd "$cemu_dir"
     git submodule update --init --recursive --depth=1
+    if [[ -f "$SCRIPT_DIR/cemu-libretro-04-addon-titles.patch" ]] && git -C "$cemu_dir" apply --check "$SCRIPT_DIR/cemu-libretro-04-addon-titles.patch" 2>/dev/null; then
+      git -C "$cemu_dir" apply "$SCRIPT_DIR/cemu-libretro-04-addon-titles.patch"
+    fi
     cc="${CC:-$(command -v gcc-12 || command -v gcc || true)}"
     cxx="${CXX:-$(command -v g++-12 || command -v g++ || true)}"
     make -j"$(nproc)" CC="$cc" CXX="$cxx" LDFLAGS="-static-libgcc -static-libstdc++"

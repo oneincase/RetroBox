@@ -82,10 +82,10 @@ pub fn platform_default(platform:&str)->Options{
         | "saturn" | "pcfx" | "atari2600" | "arcade" => { o.aspect=4; o.linear=false; o.effect=2; o.strength=50; }
         // 3D 主机/掌机：无滤镜，内部倍率 2×
         "ps1" | "psp" | "n64" | "dreamcast" | "gc" => { o.aspect=4; o.internal=2; }
-        "psv" => { o.aspect=4; }
+        "psv" | "ps2" => { o.aspect=4; o.anisotropy=0; }
         // Wii U WIIU_VALUES[0] = "native" (1280×720) 对应 1-indexed internal = 1（与全平台统一契约对齐）
         "wiiu" => { o.aspect=4; o.internal=1; }
-        "ps2" | "flash" | "java" => { o.aspect=4; }
+        "flash" | "java" => { o.aspect=4; }
         // 双屏掌机默认保持原始比例
         "3ds" | "nds" => {}
         _ => { o.aspect=4; }
@@ -646,6 +646,9 @@ mod tests {
         assert_eq!((ps1.aspect, ps1.internal, ps1.effect), (4, 2, 0));
         assert_eq!(platform_default("3ds"), Options::default());
         assert_eq!(platform_default("nds"), Options::default());
+        assert_eq!(platform_default("psp").anisotropy, 4);
+        assert_eq!(platform_default("ps2").anisotropy, 0);
+        assert_eq!(platform_default("psv").anisotropy, 0);
         assert_eq!(platform_default("flash").aspect, 4);
         // effective 在无任何覆盖时落平台默认
         let p = Profiles::default();

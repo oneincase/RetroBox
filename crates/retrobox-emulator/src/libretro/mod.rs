@@ -11,26 +11,28 @@ pub mod render_fit;
 mod vfs;
 
 pub use callbacks::{
-    clear_hw_render, core_lost, core_shutdown_requested, disc_status, hw_render_callback,
-    hw_render_is_gl, hw_render_is_metal, hw_render_negotiation, hw_render_requested,
-    hw_shared_context_requested, reset_rumble, retrobox_note_core_log, rumble_state,
-    save_directory, send_keyboard_event, set_disc_index, set_save_directory,
+    apply_sensor_states, captured_controller_info, captured_input_descriptors, clear_hw_render,
+    core_lost, core_shutdown_requested, disc_status, hw_render_callback, hw_render_is_gl,
+    hw_render_is_metal, hw_render_negotiation, hw_render_requested, hw_shared_context_requested,
+    port_rumble_states, reset_rumble, retrobox_note_core_log, rumble_state, save_directory,
+    send_keyboard_event, sensor_active_mask, set_disc_index, set_save_directory,
     set_system_directory, take_core_message,
 };
-pub use core::LibretroCore;
+pub use core::{set_startup_progress_hook, LibretroCore};
 pub(crate) use core::{extract_zip_disc, WorkerFrame};
 #[cfg(test)]
-use core::extract_zip_wiiu;
+use core::{extract_zip_wiiu, extract_zip_wiiu_with_addons, resolve_wiiu_addon_paths};
 pub use ffi::{
-    AudioChunk, AvInfo, ControllerInput, CoreMessage, HwFrame, PixelFormat, PointerInput,
-    VideoFrame, MAX_CONTROLLER_PORTS,
+    AudioChunk, AvInfo, ControllerInput, CoreControllerType, CoreInputDescriptor, CoreMessage,
+    HwFrame, PixelFormat, PointerInput, SensorState, VideoFrame, MAX_CONTROLLER_PORTS,
+    NEUTRAL_SENSOR_STATE,
 };
 pub use options::{
-    core_language_is_english, core_option_entries, core_options_snapshot,
+    anisotropy_capability, core_language_is_english, core_option_entries, core_options_snapshot,
     internal_resolution_capability, internal_resolution_option, reset_core_options,
-    set_core_language_english, set_core_option, set_internal_resolution,
-    three_ds_vulkan_requested, CoreOptionEntry, InternalResolutionCapability, PSP_AF, PSP_MSAA,
-    PSP_UPSCALE,
+    set_anisotropic_filtering, set_core_language_english, set_core_option,
+    set_internal_resolution, three_ds_vulkan_requested, AnisotropyCapability, CoreOptionEntry,
+    InternalResolutionCapability, PSP_AF, PSP_MSAA, PSP_UPSCALE,
 };
 
 #[cfg(test)]
@@ -643,7 +645,7 @@ mod frontend_tests {
             .collect::<HashMap<_, _>>();
         assert_eq!(
             snapshot.get("citra_use_hw_shaders"),
-            Some(&"disabled".to_owned())
+            Some(&"enabled".to_owned())
         );
         assert_eq!(
             snapshot.get("citra_use_hw_shader_cache"),
@@ -651,8 +653,9 @@ mod frontend_tests {
         );
         assert_eq!(
             snapshot.get("citra_layout_option"),
-            Some(&"Default Top-Bottom Screen".to_owned())
+            Some(&"Single Screen Only".to_owned())
         );
+        assert_eq!(snapshot.get("citra_swap_screen"), Some(&"Top".to_owned()));
 
         let mut query = super::ffi::Variable {
             key: k_cache.as_ptr(),
@@ -968,10 +971,16 @@ mod frontend_tests {
         unsafe {
             assert!(setter(0, super::ffi::RETRO_RUMBLE_STRONG, 42_000));
             assert!(setter(0, super::ffi::RETRO_RUMBLE_WEAK, 15_000));
-            // Port != 0 is cleanly rejected without disturbing port 0 motors.
-            assert!(!setter(1, super::ffi::RETRO_RUMBLE_STRONG, 65_535));
+            assert!(setter(1, super::ffi::RETRO_RUMBLE_STRONG, 65_535));
+            // Port >= MAX_CONTROLLER_PORTS is cleanly rejected without disturbing active ports.
+            assert!(!setter(
+                MAX_CONTROLLER_PORTS as u32,
+                super::ffi::RETRO_RUMBLE_STRONG,
+                65_535
+            ));
         }
         assert_eq!(rumble_state(), (42_000, 15_000));
+        assert_eq!(port_rumble_states()[1], (65_535, 0));
 
         reset_rumble();
         assert_eq!(rumble_state(), (0, 0));
@@ -1242,6 +1251,61 @@ mod frontend_tests {
             assert_eq!(CStr::from_ptr(two_x_ptr).to_str(), Ok("2x"));
             assert_eq!(CStr::from_ptr(three_x_ptr).to_str(), Ok("3x"));
         }
+
+        // PS2 内部分辨率与 PSP / PS2 / PSV 各向异性过滤选项映射
+        assert_eq!(
+            internal_resolution_option("ps2"),
+            Some("pcsx2_upscale_multiplier")
+        );
+        assert!(set_internal_resolution("ps2", 2).unwrap());
+        let ps2_scale_key = std::ffi::CString::new("pcsx2_upscale_multiplier").unwrap();
+        var = Variable {
+            key: ps2_scale_key.as_ptr(),
+            value: std::ptr::null(),
+        };
+        assert!(unsafe { environment(ENV_GET_VARIABLE, (&raw mut var).cast::<c_void>()) });
+        assert_eq!(
+            unsafe { CStr::from_ptr(var.value).to_str() },
+            Ok("2x")
+        );
+
+        assert!(set_anisotropic_filtering("ps2", 3).unwrap());
+        let ps2_af_key = std::ffi::CString::new("pcsx2_anisotropic_filtering").unwrap();
+        var = Variable {
+            key: ps2_af_key.as_ptr(),
+            value: std::ptr::null(),
+        };
+        assert!(unsafe { environment(ENV_GET_VARIABLE, (&raw mut var).cast::<c_void>()) });
+        assert_eq!(
+            unsafe { CStr::from_ptr(var.value).to_str() },
+            Ok("8x")
+        );
+
+        assert!(set_anisotropic_filtering("psv", 0).unwrap());
+        let psv_af_key = std::ffi::CString::new("vita3k_anisotropic_filtering").unwrap();
+        var = Variable {
+            key: psv_af_key.as_ptr(),
+            value: std::ptr::null(),
+        };
+        assert!(unsafe { environment(ENV_GET_VARIABLE, (&raw mut var).cast::<c_void>()) });
+        assert_eq!(unsafe { CStr::from_ptr(var.value).to_str() }, Ok("1"));
+        assert!(set_anisotropic_filtering("psv", 4).unwrap());
+        var.value = std::ptr::null();
+        assert!(unsafe { environment(ENV_GET_VARIABLE, (&raw mut var).cast::<c_void>()) });
+        assert_eq!(unsafe { CStr::from_ptr(var.value).to_str() }, Ok("16"));
+
+        assert!(
+            (super::callbacks::normalize_profile_fps("gc", 119.88) - 59.94).abs() < 1e-6
+        );
+        assert!(
+            (super::callbacks::normalize_profile_fps("wii", 120.0) - 60.0).abs() < 1e-6
+        );
+        assert!(
+            (super::callbacks::normalize_profile_fps("gc", 59.94) - 59.94).abs() < 1e-6
+        );
+        assert!(
+            (super::callbacks::normalize_profile_fps("ps2", 119.88) - 119.88).abs() < 1e-6
+        );
         super::callbacks::clear_session_env_state();
     }
 
@@ -1424,6 +1488,98 @@ mod frontend_tests {
         }
         assert!(extract_zip_wiiu(&bad_zip).is_err());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_zip_wiiu_selects_base_over_update_and_resolves_deduplicated_addons() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("retrobox-wiiu-addons-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mk_tmd = |tid: u64, ver: u16| -> Vec<u8> {
+            let mut tmd = vec![0u8; 0x200];
+            tmd[0..4].copy_from_slice(&0x0001_0004u32.to_be_bytes());
+            tmd[0x18C..0x194].copy_from_slice(&tid.to_be_bytes());
+            tmd[0x1DC..0x1DE].copy_from_slice(&ver.to_be_bytes());
+            tmd
+        };
+
+        // 1. Multi-title zip where Update sorts alphabetically before Base, plus DLC
+        let multi_zip = dir.join("botw_bundle.zip");
+        {
+            let f = std::fs::File::create(&multi_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (folder, tid, ver) in [
+                ("000_Update_v208", 0x0005_000E_101C_9300u64, 208u16),
+                ("001_DLC_v80", 0x0005_000C_101C_9300u64, 80u16),
+                ("ZZZ_Base", 0x0005_0000_101C_9300u64, 0u16),
+            ] {
+                z.start_file(format!("{folder}/title.tmd"), opts).unwrap();
+                z.write_all(&mk_tmd(tid, ver)).unwrap();
+                z.start_file(format!("{folder}/title.tik"), opts).unwrap();
+                z.write_all(b"TIK").unwrap();
+                z.start_file(format!("{folder}/00000000.app"), opts).unwrap();
+                z.write_all(b"APP").unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let (target, embedded) = extract_zip_wiiu_with_addons(&multi_zip).expect("extract bundle");
+        assert_eq!(
+            retrobox_domain::save::parse_tmd_title_id(&std::fs::read(&target).unwrap()).as_deref(),
+            Some("00050000101c9300")
+        );
+        assert_eq!(embedded.len(), 2);
+        let cache_root = target.parent().unwrap().to_path_buf();
+
+        // 2. Update-only zip refuses direct launch
+        let upd_zip = dir.join("update_only.zip");
+        {
+            let f = std::fs::File::create(&upd_zip).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("Update/title.tmd", opts).unwrap();
+            z.write_all(&mk_tmd(0x0005_000E_101C_9300, 208)).unwrap();
+            z.start_file("Update/00000000.app", opts).unwrap();
+            z.write_all(b"APP").unwrap();
+            z.finish().unwrap();
+        }
+        assert!(extract_zip_wiiu_with_addons(&upd_zip).is_err());
+
+        // 3. Sibling discovery + deduplication (keeps highest version complete Update + 1 DLC)
+        let game_wrap = dir.join("BOTW_Folder");
+        let base = game_wrap.join("Base [00050000101C9300]");
+        let upd_old = game_wrap.join("Update v192");
+        let upd_new = game_wrap.join("Update v208");
+        let upd_incomplete = game_wrap.join("Update v208 broken");
+        let dlc = game_wrap.join("DLC [0005000C101C9300]");
+        for d in [&base, &upd_old, &upd_new, &upd_incomplete, &dlc] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("00000000.app"), b"APP").unwrap();
+        }
+        for d in [&base, &upd_old, &upd_new, &dlc] {
+            std::fs::write(d.join("title.tik"), b"TIK").unwrap();
+        }
+        std::fs::write(base.join("title.tmd"), mk_tmd(0x0005_0000_101C_9300, 0)).unwrap();
+        std::fs::write(upd_old.join("title.tmd"), mk_tmd(0x0005_000E_101C_9300, 192)).unwrap();
+        std::fs::write(upd_new.join("title.tmd"), mk_tmd(0x0005_000E_101C_9300, 208)).unwrap();
+        // Incomplete update has no title.tik -> must lose to complete v208
+        std::fs::write(
+            upd_incomplete.join("title.tmd"),
+            mk_tmd(0x0005_000E_101C_9300, 208),
+        )
+        .unwrap();
+        std::fs::write(dlc.join("title.tmd"), mk_tmd(0x0005_000C_101C_9300, 80)).unwrap();
+
+        let base_tmd = base.join("title.tmd");
+        let resolved = resolve_wiiu_addon_paths(&base_tmd, &base_tmd, &[], &[]);
+        assert_eq!(resolved.len(), 2, "resolved addons: {resolved:?}");
+        assert_eq!(resolved[0], upd_new.join("title.tmd"));
+        assert_eq!(resolved[1], dlc.join("title.tmd"));
+
+        let _ = std::fs::remove_dir_all(&cache_root);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

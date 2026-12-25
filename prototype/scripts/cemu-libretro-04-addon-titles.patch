@@ -1,0 +1,97 @@
+diff --git a/src/libretro/CemuLibretro.cpp b/src/libretro/CemuLibretro.cpp
+--- a/src/libretro/CemuLibretro.cpp
++++ b/src/libretro/CemuLibretro.cpp
+@@ -5355,7 +5355,40 @@
+ 	s_gate_hold_open.store(0, std::memory_order_release);
+ 	retro_eventcount_notify(&s_gate_wake);
+ }
++
++static std::vector<fs::path> s_extra_addon_paths;
+ 
++static void libretro_collect_extra_addon_paths_from_env()
++{
++	s_extra_addon_paths.clear();
++	const char* raw = std::getenv("RETROBOX_WIIU_ADDON_PATHS");
++	if (!raw || !*raw)
++		return;
++	std::string_view view(raw);
++	size_t pos = 0;
++	while (pos < view.size())
++	{
++		size_t nl = view.find('\n', pos);
++		if (nl == std::string_view::npos)
++			nl = view.size();
++		std::string_view line = view.substr(pos, nl - pos);
++		if (!line.empty() && line.back() == '\r')
++			line.remove_suffix(1);
++		if (!line.empty())
++			s_extra_addon_paths.emplace_back(_utf8ToPath(std::string(line)));
++		pos = nl + 1;
++	}
++}
++
++static void libretro_register_extra_addon_titles()
++{
++	for (const fs::path& addonPath : s_extra_addon_paths)
++	{
++		libretro_log(RETRO_LOG_INFO, "registering Wii U addon path: %s\n", _pathToUtf8(addonPath).c_str());
++		CafeTitleList::AddTitleFromPath(addonPath);
++	}
++}
++
+ // launchTitleId: a title the emulated process asked for, where 0 is the
+ // content's own
+ static void libretro_prepare_and_launch_title(uint64 launchTitleId)
+@@ -5371,12 +5404,18 @@
+ 	iosuAct_forgetAccounts();
+ 	fs::path gamePath = _utf8ToPath(s_game_path);
+ 	CafeSystem::PREPARE_STATUS_CODE status;
++
++	// Wait for the background TitleList scan of mlc01 and titles/ before
++	// registering the launched title and its external update/DLC paths so
++	// GetGameInfo always sees every title without racing RefreshWorkerThread.
++	CafeTitleList::WaitForScan();
+ 
+ 	// Try as a title first (WUD/WUX/WUA/folder)
+ 	TitleInfo launchTitle{gamePath};
+ 	if (launchTitleId)
+ 	{
+ 		libretro_log(RETRO_LOG_INFO, "preparing the title the emulated process asked for (%016llx)\n", (unsigned long long)launchTitleId);
++		libretro_register_extra_addon_titles();
+ 		status = CafeSystem::PrepareForegroundTitle(launchTitleId);
+ 	}
+ 	else if (launchTitle.IsValid())
+@@ -5384,8 +5423,7 @@
+ 		libretro_log(RETRO_LOG_INFO, "Valid title detected, launching via TitleId\n");
+ 
+ 		CafeTitleList::AddTitleFromPath(gamePath);
+-		libretro_log(RETRO_LOG_INFO, "waiting for the mandatory title scan\n");
+-		CafeTitleList::WaitForMandatoryScan();
++		libretro_register_extra_addon_titles();
+ 
+ 		TitleId baseTitleId;
+ 		if (!CafeTitleList::FindBaseTitleId(launchTitle.GetAppTitleId(), baseTitleId))
+@@ -6030,6 +6068,7 @@
+ 		return false;
+ 
+ 	libretro_reset_install_switches();
++	s_extra_addon_paths.clear();
+ 
+ 	// Keys for the software keyboard, and for the name entry of Rename Active Account
+ 	{
+@@ -6372,6 +6411,7 @@
+ 	// Store the path. The title itself starts in the first retro_run, once
+ 	// context_reset has built a renderer for it to run on.
+ 	s_game_path = game->path;
++	libretro_collect_extra_addon_paths_from_env();
+ 
+ 	// An update's or DLC's title.tmd is content to install, not to boot.
+ 	// Reading it decrypts it, and the crypto is otherwise set up only by
+@@ -6581,6 +6621,7 @@
+ 	s_views_map_sent = false;
+ 	s_views_map_rejected = false;
+ 	libretro_reset_install_switches();
++	s_extra_addon_paths.clear();
+ 
+ 	// Before anything else: stop handing the frontend audio. This used to be
+ 	// the line that mattered, back when Cemu's AX thread called the frontend

@@ -258,7 +258,7 @@ fn file_contains(path: &Path, needle: &[u8], limit: u64) -> bool {
 /// - 含 Wii U NUS（同级 `title.tmd` + `title.tik`/`*.app`）、Loadiine（`code/*.rpx` + `meta/meta.xml`/`content/`）
 ///   或 `.wua`/`.wud`/`.wux` → `"wiiu"`
 /// - 否则 → None（交街机 archive 归属）
-pub(super) fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
+pub fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
     use std::collections::HashSet;
     use std::io::{Seek, SeekFrom};
     let mut file = std::fs::File::open(path).ok()?;
@@ -370,7 +370,7 @@ pub(super) fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
             } else if file_part == "title.tik" || file_part.ends_with(".app") {
                 nus_payload_dirs.insert(parent.to_owned());
             }
-            if file_part.ends_with(".rpx") {
+            if file_part.ends_with(".rpx") || file_part == "app.xml" {
                 if let Some((root, dir_name)) = parent.rsplit_once('/') {
                     if dir_name == "code" {
                         loadiine_rpx_roots.insert(root.to_owned());
@@ -412,6 +412,156 @@ pub(super) fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
         return Some("wiiu");
     }
     None
+}
+
+/// 仅凭中央目录路径线索检测 `.zip` 是否显式仅包含 Wii U 更新档 / DLC / 系统数据（不含本体或镜像）。
+pub(super) fn zip_is_explicit_wiiu_addon_only(path: &Path) -> bool {
+    use std::collections::HashSet;
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < 22 {
+        return false;
+    }
+    let tail_len = (len.min(65536 + 22)) as usize;
+    let mut tail = vec![0u8; tail_len];
+    if file.seek(SeekFrom::Start(len - tail_len as u64)).is_err()
+        || file.read_exact(&mut tail).is_err()
+    {
+        return false;
+    }
+    let mut eocd = None;
+    for i in (0..=tail.len() - 22).rev() {
+        if tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            let comment_len = u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize;
+            if i + 22 + comment_len == tail.len() {
+                eocd = Some(i);
+                break;
+            }
+        }
+    }
+    let Some(i) = eocd else { return false };
+    let mut total = u16::from_le_bytes([tail[i + 10], tail[i + 11]]) as u64;
+    let mut cd_size =
+        u32::from_le_bytes([tail[i + 12], tail[i + 13], tail[i + 14], tail[i + 15]]) as u64;
+    let mut cd_offset =
+        u32::from_le_bytes([tail[i + 16], tail[i + 17], tail[i + 18], tail[i + 19]]) as u64;
+    if (total == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF)
+        && i >= 20
+        && tail[i - 20..i - 16] == [0x50, 0x4b, 0x06, 0x07]
+    {
+        let z64_eocd_off = u64::from_le_bytes(tail[i - 12..i - 4].try_into().unwrap_or([0; 8]));
+        if z64_eocd_off + 56 <= len {
+            let mut z64 = [0u8; 56];
+            if file.seek(SeekFrom::Start(z64_eocd_off)).is_ok()
+                && file.read_exact(&mut z64).is_ok()
+                && z64[0..4] == [0x50, 0x4b, 0x06, 0x06]
+            {
+                total = u64::from_le_bytes(z64[32..40].try_into().unwrap_or([0; 8]));
+                cd_size = u64::from_le_bytes(z64[40..48].try_into().unwrap_or([0; 8]));
+                cd_offset = u64::from_le_bytes(z64[48..56].try_into().unwrap_or([0; 8]));
+            }
+        }
+    }
+    if cd_size == 0 || total == 0 || cd_offset >= len {
+        return false;
+    }
+    let read_len = cd_size.min(4 * 1024 * 1024).min(len - cd_offset) as usize;
+    let mut cd = vec![0u8; read_len];
+    if file.seek(SeekFrom::Start(cd_offset)).is_err() || file.read_exact(&mut cd).is_err() {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut seen = 0u64;
+    let mut nus_tmd_dirs: HashSet<String> = HashSet::new();
+    let mut nus_payload_dirs: HashSet<String> = HashSet::new();
+    let mut loadiine_code_roots: HashSet<String> = HashSet::new();
+    let mut loadiine_aux_roots: HashSet<String> = HashSet::new();
+    while pos + 46 <= cd.len() && seen < total {
+        if cd[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
+            break;
+        }
+        let name_len = u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]) as usize;
+        let name_end = pos + 46 + name_len;
+        if name_end > cd.len() {
+            break;
+        }
+        let raw_name = String::from_utf8_lossy(&cd[pos + 46..name_end])
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let trimmed = raw_name.trim_start_matches("./").trim_end_matches('/');
+        if !raw_name.ends_with('/') {
+            let (parent, file_part) = match trimmed.rsplit_once('/') {
+                Some((p, f)) => (p, f),
+                None => ("", trimmed),
+            };
+            if [".wua", ".wud", ".wux"]
+                .iter()
+                .any(|ext| file_part.ends_with(ext))
+            {
+                return false;
+            }
+            if file_part == "title.tmd" {
+                nus_tmd_dirs.insert(parent.to_owned());
+            } else if file_part == "title.tik" || file_part.ends_with(".app") {
+                nus_payload_dirs.insert(parent.to_owned());
+            }
+            if file_part.ends_with(".rpx") || file_part == "app.xml" {
+                if let Some((root, dir_name)) = parent.rsplit_once('/') {
+                    if dir_name == "code" {
+                        loadiine_code_roots.insert(root.to_owned());
+                    }
+                } else if parent == "code" {
+                    loadiine_code_roots.insert(String::new());
+                }
+            } else if file_part == "meta.xml" {
+                if let Some((root, dir_name)) = parent.rsplit_once('/') {
+                    if dir_name == "meta" {
+                        loadiine_aux_roots.insert(root.to_owned());
+                    }
+                } else if parent == "meta" {
+                    loadiine_aux_roots.insert(String::new());
+                }
+            }
+        }
+        if let Some(root) = trimmed.strip_suffix("/content") {
+            loadiine_aux_roots.insert(root.to_owned());
+        } else if trimmed == "content" {
+            loadiine_aux_roots.insert(String::new());
+        } else if let Some((root, _)) = trimmed.split_once("/content/") {
+            loadiine_aux_roots.insert(root.to_owned());
+        } else if trimmed.starts_with("content/") {
+            loadiine_aux_roots.insert(String::new());
+        }
+        pos = name_end + extra_len + comment_len;
+        seen += 1;
+    }
+    let mut dirs: Vec<String> = nus_tmd_dirs
+        .into_iter()
+        .filter(|d| nus_payload_dirs.contains(d))
+        .collect();
+    for r in loadiine_code_roots {
+        if loadiine_aux_roots.contains(&r) {
+            dirs.push(r);
+        }
+    }
+    if dirs.is_empty() {
+        return false;
+    }
+    let zip_hint = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| crate::save::extract_title_id_hint("wiiu", s));
+    dirs.into_iter().all(|dir| {
+        let hint = crate::save::extract_title_id_hint("wiiu", &dir).or_else(|| zip_hint.clone());
+        hint.is_some_and(|tid| crate::save::wiiu_is_addon_or_system_title_id(&tid))
+    })
 }
 
 /// 判定目录是否为已解密的 PS Vita 游戏目录（含 `eboot.bin` + `sce_sys/param.sfo`）。
@@ -542,15 +692,24 @@ pub struct ZArchiveFooter {
 
 /// 读取并校验 Wii U `.wua`（ZArchive）末尾 144 字节页脚（供平台识别与封面提取共享）。
 pub fn read_zarchive_footer(path: &Path) -> Option<(u64, ZArchiveFooter)> {
-    use std::io::{Seek, SeekFrom};
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    if len < ZAR_FOOTER_LEN as u64 || file.seek(SeekFrom::Start(len - ZAR_FOOTER_LEN as u64)).is_err()
+    read_zarchive_footer_from(&mut file, len)
+}
+
+/// 从任意可定位读取器读取并校验 ZArchive 末尾 144 字节页脚（支持文件与 zip 存储切片）。
+pub fn read_zarchive_footer_from<R: Read + std::io::Seek>(
+    reader: &mut R,
+    len: u64,
+) -> Option<(u64, ZArchiveFooter)> {
+    use std::io::SeekFrom;
+    if len < ZAR_FOOTER_LEN as u64
+        || reader.seek(SeekFrom::Start(len - ZAR_FOOTER_LEN as u64)).is_err()
     {
         return None;
     }
     let mut footer = [0u8; ZAR_FOOTER_LEN];
-    file.read_exact(&mut footer).ok()?;
+    reader.read_exact(&mut footer).ok()?;
     let mut section_offsets = [0u64; 4];
     let mut section_sizes = [0u64; 4];
     for i in 0..4 {
@@ -583,6 +742,185 @@ pub fn read_zarchive_footer(path: &Path) -> Option<(u64, ZArchiveFooter)> {
 /// 验证 Wii U `.wua`（ZArchive）末尾 144 字节页脚：version `0x61bf3a01`、magic `0x169f52d6` 与匹配的文件长度。
 pub(super) fn sniff_wua_file(path: &Path) -> bool {
     read_zarchive_footer(path).is_some()
+}
+
+pub const ZAR_BLOCK_LEN: usize = 65_536;
+pub const ZAR_RECORD_LEN: u64 = 40;
+pub const ZAR_NODE_LEN: usize = 16;
+const ZAR_MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug)]
+pub enum ZarNode {
+    Dir {
+        first_child: u32,
+        count: u32,
+    },
+    File {
+        offset: u64,
+        size: u64,
+    },
+}
+
+pub struct ZarIndexOf<R> {
+    pub sec_off: [u64; 4],
+    pub sec_size: [u64; 4],
+    pub total_nodes: u32,
+    pub total_blocks: u64,
+    pub stream_limit: u64,
+    pub names: Vec<u8>,
+    pub tree: Vec<u8>,
+    pub file: R,
+}
+
+pub type ZarIndex = ZarIndexOf<std::fs::File>;
+
+fn be32(b: &[u8]) -> u32 {
+    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+}
+
+pub fn parse_zar_node(raw: &[u8], total_nodes: u32, stream_limit: u64) -> Option<(u32, ZarNode)> {
+    if raw.len() < ZAR_NODE_LEN {
+        return None;
+    }
+    let name_word = be32(&raw[0..4]);
+    let name_off = name_word & 0x7FFF_FFFF;
+    if (raw[0] & 0x80) != 0 {
+        let hi = be32(&raw[12..16]);
+        let offset = u64::from(be32(&raw[4..8])) | (u64::from(hi & 0xFFFF) << 32);
+        let size = u64::from(be32(&raw[8..12])) | (u64::from(hi >> 16) << 32);
+        if offset > stream_limit || size > stream_limit - offset {
+            return None;
+        }
+        Some((name_off, ZarNode::File { offset, size }))
+    } else {
+        let first_child = be32(&raw[4..8]);
+        let count = be32(&raw[8..12]);
+        if first_child > total_nodes || count > total_nodes - first_child {
+            return None;
+        }
+        Some((name_off, ZarNode::Dir { first_child, count }))
+    }
+}
+
+pub fn read_zar_name(names: &[u8], name_off: u32) -> Option<&str> {
+    if name_off == 0x7FFF_FFFF {
+        return None;
+    }
+    let start = name_off as usize;
+    let first = *names.get(start)?;
+    let (hdr, len) = if (first & 0x80) != 0 {
+        let second = *names.get(start + 1)?;
+        (2usize, usize::from(first & 0x7F) | (usize::from(second) << 7))
+    } else {
+        (1usize, usize::from(first & 0x7F))
+    };
+    let slice = names.get(start + hdr..start + hdr + len)?;
+    std::str::from_utf8(slice).ok()
+}
+
+pub fn find_zar_child(
+    tree: &[u8],
+    names: &[u8],
+    total_nodes: u32,
+    stream_limit: u64,
+    first_child: u32,
+    count: u32,
+    target_lower: &str,
+) -> Option<ZarNode> {
+    for idx in first_child..first_child.saturating_add(count) {
+        let off = idx as usize * ZAR_NODE_LEN;
+        let (name_off, node) =
+            parse_zar_node(tree.get(off..off + ZAR_NODE_LEN)?, total_nodes, stream_limit)?;
+        if let Some(name) = read_zar_name(names, name_off) {
+            if name.eq_ignore_ascii_case(target_lower) {
+                return Some(node);
+            }
+        }
+    }
+    None
+}
+
+pub fn open_zar_index_from<R: Read + std::io::Seek>(
+    mut reader: R,
+    len: u64,
+) -> Option<ZarIndexOf<R>> {
+    use std::io::SeekFrom;
+    let (_, footer) = read_zarchive_footer_from(&mut reader, len)?;
+    let sec_off = footer.section_offsets;
+    let sec_size = footer.section_sizes;
+    if sec_size[1] % ZAR_RECORD_LEN != 0
+        || sec_size[2] > ZAR_MAX_INDEX_BYTES
+        || sec_size[3] == 0
+        || sec_size[3] > ZAR_MAX_INDEX_BYTES
+        || sec_size[3] % ZAR_NODE_LEN as u64 != 0
+    {
+        return None;
+    }
+    let total_nodes = u32::try_from(sec_size[3] / ZAR_NODE_LEN as u64).ok()?;
+    let total_blocks = (sec_size[1] / ZAR_RECORD_LEN).saturating_mul(16);
+    let stream_limit = total_blocks.saturating_mul(ZAR_BLOCK_LEN as u64);
+
+    let mut names = vec![0u8; sec_size[2] as usize];
+    reader.seek(SeekFrom::Start(sec_off[2])).ok()?;
+    reader.read_exact(&mut names).ok()?;
+
+    let mut tree = vec![0u8; sec_size[3] as usize];
+    reader.seek(SeekFrom::Start(sec_off[3])).ok()?;
+    reader.read_exact(&mut tree).ok()?;
+
+    Some(ZarIndexOf {
+        sec_off,
+        sec_size,
+        total_nodes,
+        total_blocks,
+        stream_limit,
+        names,
+        tree,
+        file: reader,
+    })
+}
+
+pub fn open_zar_index(path: &Path) -> Option<ZarIndex> {
+    let f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    open_zar_index_from(f, len)
+}
+
+fn parse_wua_folder_version(raw: &str) -> u16 {
+    raw.split_once("_v")
+        .and_then(|(_, v)| v.parse::<u16>().ok())
+        .unwrap_or(0)
+}
+
+/// 列出 `.wua` ZArchive 根目录中的 `(规范化标题 ID, 版本号)` 清单。
+pub fn list_wua_titles(path: &Path) -> Vec<(String, u16)> {
+    let Some(idx) = open_zar_index(path) else {
+        return Vec::new();
+    };
+    let Some((_, ZarNode::Dir { first_child, count })) =
+        parse_zar_node(idx.tree.get(0..ZAR_NODE_LEN).unwrap_or(&[]), idx.total_nodes, idx.stream_limit)
+    else {
+        return Vec::new();
+    };
+    let mut titles = Vec::new();
+    for child in first_child..first_child.saturating_add(count) {
+        let off = child as usize * ZAR_NODE_LEN;
+        let Some((name_off, ZarNode::Dir { .. })) = idx
+            .tree
+            .get(off..off + ZAR_NODE_LEN)
+            .and_then(|n| parse_zar_node(n, idx.total_nodes, idx.stream_limit))
+        else {
+            continue;
+        };
+        if let Some(raw_name) = read_zar_name(&idx.names, name_off) {
+            if let Some(tid) = crate::save::normalize_wiiu_title_id(raw_name) {
+                if tid.starts_with("0005000") {
+                    titles.push((tid, parse_wua_folder_version(raw_name)));
+                }
+            }
+        }
+    }
+    titles
 }
 
 /// 检测 Wii U 原始盘镜像（`.iso` 消歧，排在 GC / PS2 / PS1 之后、PSP 之前）：
@@ -699,6 +1037,200 @@ pub fn is_wiiu_nus_dir(dir: &Path) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+/// 解析 Loadiine 目录（`code/` + `meta/` + `content/`）的 `(title_id, title_version)`。
+/// 优先读 `code/app.xml`（更新档的 `meta.xml` 常记录本体 Title ID，仅 `app.xml` 携带 `0005000e`），
+/// 其次 `meta/meta.xml`，最后回退目录名中的 Title ID 提示。
+pub fn resolve_wiiu_loadiine_info(root_dir: &Path) -> (Option<String>, u16) {
+    let mut tid: Option<String> = None;
+    let mut ver: Option<u16> = None;
+    if let Some(code_dir) = crate::find_ci_child(root_dir, "code").filter(|p| p.is_dir()) {
+        if let Some(app_xml) = crate::find_ci_child(&code_dir, "app.xml").filter(|p| p.is_file()) {
+            if let Ok(xml) = std::fs::read_to_string(&app_xml) {
+                let (t, v) = crate::save::parse_wiiu_app_xml(&xml);
+                tid = t;
+                ver = v;
+            }
+        }
+    }
+    if tid.is_none() || ver.is_none() {
+        if let Some(meta_dir) = crate::find_ci_child(root_dir, "meta").filter(|p| p.is_dir()) {
+            if let Some(meta_xml) =
+                crate::find_ci_child(&meta_dir, "meta.xml").filter(|p| p.is_file())
+            {
+                if let Ok(xml) = std::fs::read_to_string(&meta_xml) {
+                    let (t, v) = crate::save::parse_wiiu_meta_xml(&xml);
+                    if tid.is_none() {
+                        tid = t;
+                    }
+                    if ver.is_none() {
+                        ver = v;
+                    }
+                }
+            }
+        }
+    }
+    if tid.is_none() {
+        if let Some(dir_name) = root_dir.file_name().and_then(|n| n.to_str()) {
+            tid = crate::save::extract_title_id_hint("wiiu", dir_name);
+        }
+    }
+    (tid, ver.unwrap_or(0))
+}
+
+/// 解析 NUS `title.tmd` 的 `(title_id, title_version)`，无明文 Title ID 时回退目录名线索。
+pub fn resolve_wiiu_nus_info(tmd_path: &Path) -> (Option<String>, u16) {
+    if let Ok(file) = std::fs::File::open(tmd_path) {
+        let mut buf = Vec::new();
+        if file.take(4096).read_to_end(&mut buf).is_ok() {
+            if let Some((tid, ver)) = crate::save::parse_tmd_info(&buf) {
+                return (Some(tid), ver);
+            }
+        }
+    }
+    let hint = tmd_path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .and_then(|name| crate::save::extract_title_id_hint("wiiu", name));
+    (hint, 0)
+}
+
+/// 检测目录是否为 Loadiine 形态的 Wii U 更新档或 DLC（含 `content/` + `meta/meta.xml` + `code/`，
+/// 且 `code/app.xml` / `meta/meta.xml` / 目录名表明为 `0005000e` 或 `0005000c`；DLC 可不含 `.rpx`）。
+pub fn is_wiiu_loadiine_addon_dir(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let content_dir = crate::find_ci_child(dir, "content").filter(|p| p.is_dir())?;
+    let _ = content_dir;
+    let meta_dir = crate::find_ci_child(dir, "meta").filter(|p| p.is_dir())?;
+    crate::find_ci_child(&meta_dir, "meta.xml").filter(|p| p.is_file())?;
+    let code_dir = crate::find_ci_child(dir, "code").filter(|p| p.is_dir())?;
+    let has_app_or_rpx = crate::find_ci_child(&code_dir, "app.xml")
+        .is_some_and(|p| p.is_file())
+        || std::fs::read_dir(&code_dir).ok()?.flatten().any(|e| {
+            let p = e.path();
+            p.is_file()
+                && p.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rpx"))
+        });
+    if !has_app_or_rpx {
+        return None;
+    }
+    let (tid, _) = resolve_wiiu_loadiine_info(dir);
+    let tid = tid?;
+    matches!(
+        crate::save::classify_wiiu_title_id(&tid),
+        crate::save::WiiuTitleKind::Update | crate::save::WiiuTitleKind::Dlc
+    )
+    .then(|| dir.to_path_buf())
+}
+
+/// 判断已知磁盘 Wii U 路径是否明确为更新档 / DLC / 系统数据（不应作为游戏本体入库）。
+pub(super) fn is_wiiu_addon_or_system_path(path: &Path) -> bool {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("title.tmd"))
+    {
+        if let (Some(tid), _) = resolve_wiiu_nus_info(path) {
+            return crate::save::wiiu_is_addon_or_system_title_id(&tid);
+        }
+        return false;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if ext == "rpx" {
+        if path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("code"))
+        {
+            if let Some(root) = path.parent().and_then(|p| p.parent()) {
+                if let (Some(tid), _) = resolve_wiiu_loadiine_info(root) {
+                    return crate::save::wiiu_is_addon_or_system_title_id(&tid);
+                }
+            }
+        }
+        return false;
+    }
+    if ext == "wua" {
+        let titles = list_wua_titles(path);
+        if !titles.is_empty() {
+            return titles
+                .iter()
+                .all(|(tid, _)| crate::save::wiiu_is_addon_or_system_title_id(tid));
+        }
+        return false;
+    }
+    if ext == "zip" {
+        return zip_is_explicit_wiiu_addon_only(path);
+    }
+    false
+}
+
+/// 为 Wii U 游戏条目（同一基础 Title ID 去重）计算确定性优先级元组：越小越优。
+/// 格式优先级：`.wua` < Loadiine (`code/*.rpx`) < 盘镜像/独立可执行文件 < 完整 NUS (`title.tik`) < 缺票 NUS < `.zip`。
+pub fn wiiu_entry_priority(path: &Path) -> (u8, u8, usize, String) {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let format_tier = if ext == "wua" {
+        0
+    } else if ext == "rpx"
+        && path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("code"))
+    {
+        1
+    } else if matches!(ext.as_str(), "wud" | "wux" | "iso" | "elf" | "rpx") {
+        2
+    } else if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("title.tmd"))
+    {
+        let has_tik = path
+            .parent()
+            .and_then(|dir| crate::find_ci_child(dir, "title.tik"))
+            .is_some_and(|p| p.is_file());
+        if has_tik { 3 } else { 4 }
+    } else if ext == "zip" {
+        5
+    } else {
+        6
+    };
+    let has_dup_suffix = |s: &str| -> bool {
+        let Some(inner) = s.strip_suffix(')') else {
+            return false;
+        };
+        let Some((_, digits)) = inner.rsplit_once('(') else {
+            return false;
+        };
+        (1..=2).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit())
+    };
+    let is_numbered = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(has_dup_suffix)
+        || path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .is_some_and(has_dup_suffix);
+    let path_str = path.to_string_lossy().into_owned();
+    (format_tier, u8::from(is_numbered), path_str.len(), path_str)
 }
 
 /// 读 .iso 盘头 0x20 字节：0x1C 处的 GameCube 魔数（大端 0xC2339F3D）命中 → "gc"。

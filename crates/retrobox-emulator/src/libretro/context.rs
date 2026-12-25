@@ -2,8 +2,9 @@
 
 use super::callbacks::CallbackState;
 use super::ffi::{
-    AvInfo, CoreMessage, KeyboardCallbackFn, RetroDiskControlCallback, RetroFrameTimeCallback,
-    PIXEL_XRGB8888,
+    AvInfo, CoreControllerType, CoreInputDescriptor, CoreMessage, KeyboardCallbackFn,
+    RetroDiskControlCallback, RetroFrameTimeCallback, SensorState, MAX_CONTROLLER_PORTS,
+    NEUTRAL_SENSOR_STATE, PIXEL_XRGB8888,
 };
 use super::options::CoreOptionEntry;
 use std::collections::{HashMap, HashSet};
@@ -33,7 +34,11 @@ pub(super) struct SessionContext {
     pub(super) vulkan_interface_ready: Mutex<bool>,
     pub(super) metal_interface_ready: Mutex<bool>,
     pinned_cstrings: Mutex<HashSet<Box<CStr>>>,
-    pub(super) rumble_state: AtomicU32,
+    pub(super) port_rumble: [AtomicU32; MAX_CONTROLLER_PORTS],
+    pub(super) input_descriptors: Mutex<Vec<CoreInputDescriptor>>,
+    pub(super) controller_info: Mutex<[Vec<CoreControllerType>; MAX_CONTROLLER_PORTS]>,
+    pub(super) sensor_enabled: [AtomicU32; MAX_CONTROLLER_PORTS],
+    pub(super) sensor_values: Mutex<[SensorState; MAX_CONTROLLER_PORTS]>,
     pub(super) core_lost: AtomicBool,
     pub(super) core_language_english: AtomicBool,
     pub(super) core_option_defs: Mutex<Vec<CoreOptionEntry>>,
@@ -64,7 +69,11 @@ pub(super) fn session() -> &'static SessionContext {
         vulkan_interface_ready: Mutex::new(false),
         metal_interface_ready: Mutex::new(false),
         pinned_cstrings: Mutex::new(HashSet::new()),
-        rumble_state: AtomicU32::new(0),
+        port_rumble: [const { AtomicU32::new(0) }; MAX_CONTROLLER_PORTS],
+        input_descriptors: Mutex::new(Vec::new()),
+        controller_info: Mutex::new([const { Vec::new() }; MAX_CONTROLLER_PORTS]),
+        sensor_enabled: [const { AtomicU32::new(0) }; MAX_CONTROLLER_PORTS],
+        sensor_values: Mutex::new([NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS]),
         core_lost: AtomicBool::new(false),
         core_language_english: AtomicBool::new(false),
         core_option_defs: Mutex::new(Vec::new()),
@@ -95,7 +104,9 @@ impl SessionContext {
     }
 
     pub(super) fn reset_rumble(&self) {
-        self.rumble_state.store(0, Ordering::Relaxed);
+        for r in &self.port_rumble {
+            r.store(0, Ordering::Relaxed);
+        }
     }
 
     pub(super) fn clear_session_env_state(&self) {
@@ -103,6 +114,14 @@ impl SessionContext {
         self.hw_shared_context.store(false, Ordering::Release);
         self.clear_hw_render();
         self.reset_rumble();
+        for s in &self.sensor_enabled {
+            s.store(0, Ordering::Relaxed);
+        }
+        *self.sensor_values.lock().unwrap() = [NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS];
+        self.input_descriptors.lock().unwrap().clear();
+        for c in self.controller_info.lock().unwrap().iter_mut() {
+            c.clear();
+        }
         *self.pixel_format.lock().unwrap() = PIXEL_XRGB8888;
         *self.rotation.lock().unwrap() = 0;
         *self.keyboard_callback.lock().unwrap() = None;

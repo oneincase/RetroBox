@@ -1,0 +1,313 @@
+import { Theme } from "../theme.slint";
+import { CoverFallback } from "../components/cover_fallback.slint";
+
+export component LaunchExitOverlay inherits Rectangle {
+    in property <bool> is-english: false;
+    in property <string> mode: ""; // "" | "launching" | "exiting"
+    in property <string> title: "";
+    in property <string> platform: "";
+    in property <color> art-color: #3A4B62;
+    in property <image> cover;
+    in property <image> backdrop;
+    in property <string> core-name: "";
+    in property <string> phase-label: "";
+    in property <string> detail-label: "";
+    in property <int> step-index: 0;
+    in property <int> progress-percent: -1;
+    in property <bool> reduce-motion: false;
+
+    property <bool> is-launch: mode == "launching";
+    property <bool> is-exit: mode == "exiting";
+    property <bool> is-square-art: root.cover.width > 0
+        && (root.cover.width <= 64
+            || (root.cover.height > 0
+                && root.cover.width * 100 >= root.cover.height * 85
+                && root.cover.width * 100 <= root.cover.height * 118));
+    property <color> theme-glow: is-exit
+        ? (progress-percent >= 95 ? #22C55E : #F59E0B)
+        : Theme.status-info;
+    // 基于 animation-tick() 的轻量 0..1 周期相位，开启 reduce-motion 时锁定静止态
+    property <float> phase-rad: root.reduce-motion ? 0.0 : (animation-tick() / 1ms) * 0.0024;
+    property <float> pulse-01: root.reduce-motion ? 0.5 : (0.5 + 0.5 * Math.sin(phase-rad * 1rad));
+    property <float> sweep-01: root.reduce-motion ? 0.35 : Math.mod((animation-tick() / 1600ms), 1.0);
+
+    if mode != "" : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #060B15;
+        clip: true;
+
+        // 拦截底层点击与误触
+        TouchArea {}
+
+        // 1. 全屏动态模糊封面氛围底图
+        if root.backdrop.width > 0 || root.cover.width > 0 : Image {
+            source: root.backdrop.width > 0 ? root.backdrop : root.cover;
+            image-fit: ImageFit.cover;
+            width: parent.width * 1.12;
+            height: parent.height * 1.12;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            opacity: root.backdrop.width > 0 ? 0.36 : 0.18;
+        }
+
+        // 双重氛围渐变遮罩
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: @linear-gradient(155deg,
+                root.art-color.darker(0.55).with-alpha(0.76),
+                #060B15E8 52%,
+                #040811FA 100%);
+        }
+
+        // 柔和呼吸氛围光晕（分层圆环）
+        Rectangle {
+            property <length> halo-size: Math.min(parent.width, parent.height) * (0.60 + 0.06 * root.pulse-01);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 - 44px;
+            width: halo-size;
+            height: halo-size;
+            border-radius: halo-size / 2;
+            background: root.theme-glow.with-alpha(0.08 + 0.05 * root.pulse-01);
+        }
+        Rectangle {
+            property <length> inner-size: Math.min(parent.width, parent.height) * (0.38 + 0.04 * root.pulse-01);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 - 44px;
+            width: inner-size;
+            height: inner-size;
+            border-radius: inner-size / 2;
+            background: root.art-color.with-alpha(0.14);
+        }
+
+        // 外圈雷达脉冲波纹（仅当未开启 reduce-motion）
+        if !root.reduce-motion : Rectangle {
+            property <length> ring-d: (root.is-square-art ? 186px : 212px) + (root.is-launch ? root.sweep-01 * 118px : (1.0 - root.sweep-01) * 90px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - col.height) / 2 + (root.is-square-art ? 88px : 104px) - self.height / 2;
+            width: ring-d;
+            height: ring-d;
+            border-radius: ring-d / 2;
+            border-width: 1.5px;
+            border-color: root.theme-glow.with-alpha(Math.max(0.0, (1.0 - root.sweep-01) * 0.44));
+            background: transparent;
+        }
+
+        // 2. 中心视觉焦点区
+        col := VerticalLayout {
+            x: (parent.width - self.width) / 2;
+            y: Math.max(24px, (parent.height - self.height) / 2);
+            width: Math.min(540px, parent.width - 48px);
+            spacing: 16px;
+            alignment: center;
+
+            // 游戏封面卡片焦点框
+            Rectangle {
+                height: root.is-square-art ? 176px : 208px;
+                background: transparent;
+
+                Rectangle {
+                    property <length> card-w: root.is-square-art ? 176px : 156px;
+                    property <length> card-h: root.is-square-art ? 176px : 208px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: card-w * (root.reduce-motion ? 1.0 : (0.99 + 0.02 * root.pulse-01));
+                    height: card-h * (root.reduce-motion ? 1.0 : (0.99 + 0.02 * root.pulse-01));
+                    border-radius: 18px;
+                    clip: true;
+                    background: #0D1628E6;
+                    border-width: 1.5px;
+                    border-color: root.theme-glow.with-alpha(0.58);
+                    drop-shadow-color: root.theme-glow.with-alpha(0.32);
+                    drop-shadow-blur: 28px;
+
+                    if root.cover.width == 0 : CoverFallback {
+                        width: parent.width; height: parent.height;
+                        title: root.title; platform: root.platform; art-color: root.art-color;
+                        show-title: true;
+                    }
+
+                    if root.is-square-art : Rectangle {
+                        width: parent.width; height: parent.height;
+                        Image {
+                            source: root.backdrop.width > 0 ? root.backdrop : root.cover;
+                            image-fit: ImageFit.cover;
+                            width: parent.width * 1.24; height: parent.height * 1.24;
+                            x: -parent.width * 0.12; y: -parent.height * 0.12;
+                            opacity: 0.44;
+                        }
+                        Rectangle {
+                            width: parent.width; height: parent.height;
+                            background: @linear-gradient(150deg, root.art-color.darker(0.4).with-alpha(0.62), #09111EE0 88%);
+                        }
+                        Image {
+                            source: root.cover; image-fit: contain;
+                            image-rendering: root.cover.width <= 64 ? ImageRendering.pixelated : ImageRendering.smooth;
+                            x: 12px; y: 12px;
+                            width: parent.width - 24px; height: parent.height - 24px;
+                        }
+                    }
+
+                    if root.cover.width > 0 && !root.is-square-art : Image {
+                        source: root.cover;
+                        image-fit: ImageFit.cover;
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                }
+            }
+
+            // 平台与核心引擎徽章行
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                if root.platform != "" : Rectangle {
+                    width: plat-txt.preferred-width + 20px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: #FFFFFF14;
+                    border-width: 1px;
+                    border-color: #FFFFFF2E;
+                    plat-txt := Text {
+                        text: root.platform;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.core-name != "" : Rectangle {
+                    width: core-txt.preferred-width + 20px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: root.theme-glow.with-alpha(0.16);
+                    border-width: 1px;
+                    border-color: root.theme-glow.with-alpha(0.45);
+                    core-txt := Text {
+                        text: root.core-name;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // 游戏标题
+            Text {
+                width: parent.width;
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: 26px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+
+            // 三段式步骤指示条
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                for label[idx] in (root.is-exit ? [
+                    root.is-english ? "1. Save State" : "1. 保存进度",
+                    root.is-english ? "2. Flush Sync" : "2. 存档落盘",
+                    root.is-english ? "3. Clean Exit" : "3. 安全释放"
+                ] : [
+                    root.is-english ? "1. Verify" : "1. 环境校验",
+                    root.is-english ? "2. Prepare" : "2. 解包同步",
+                    root.is-english ? "3. Core Boot" : "3. 核心启动"
+                ]) : Rectangle {
+                    property <bool> done: idx < root.step-index;
+                    property <bool> active: idx == root.step-index;
+                    width: Math.max(96px, st-txt.preferred-width + 24px);
+                    height: 28px;
+                    border-radius: 14px;
+                    background: active
+                        ? root.theme-glow.with-alpha(0.24)
+                        : (done ? #22C55E24 : #FFFFFF0B);
+                    border-width: 1px;
+                    border-color: active
+                        ? root.theme-glow
+                        : (done ? #22C55E66 : #FFFFFF1C);
+                    st-txt := Text {
+                        text: (done ? "✓ " : "") + label;
+                        color: active ? Theme.text-primary : (done ? #86EFAC : Theme.text-tertiary);
+                        font-size: 12px;
+                        font-weight: active ? 700 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // 进度轨道（支持真实百分比推进与流畅流光）
+            Rectangle {
+                height: 18px;
+                background: transparent;
+
+                track := Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 6px;
+                    width: Math.min(440px, parent.width);
+                    height: 6px;
+                    border-radius: 3px;
+                    background: #FFFFFF18;
+                    clip: true;
+
+                    if root.progress-percent >= 0 : Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width * Math.max(0.04, Math.min(1.0, root.progress-percent / 100.0));
+                        height: parent.height;
+                        border-radius: 3px;
+                        background: @linear-gradient(90deg, root.theme-glow, #FFFFFFCC);
+                        animate width { duration: Theme.anim-normal; easing: ease-out; }
+                    }
+
+                    if root.progress-percent < 0 : Rectangle {
+                        property <length> bar-w: parent.width * 0.34;
+                        x: root.reduce-motion
+                            ? (parent.width - bar-w) / 2
+                            : -bar-w + (parent.width + bar-w * 2) * root.sweep-01;
+                        y: 0px;
+                        width: bar-w;
+                        height: parent.height;
+                        border-radius: 3px;
+                        background: @linear-gradient(90deg, transparent, root.theme-glow 45%, #FFFFFFDD 60%, transparent);
+                    }
+                }
+            }
+
+            // 阶段主文案 + 细节说明
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    width: parent.width;
+                    text: root.phase-label != ""
+                        ? (root.progress-percent >= 0
+                            ? root.phase-label + "  " + root.progress-percent + "%"
+                            : root.phase-label)
+                        : (root.is-exit
+                            ? (root.is-english ? "Saving progress cleanly…" : "正在安全保存游戏进度…")
+                            : (root.is-english ? "Starting game…" : "正在启动游戏…"));
+                    color: Theme.text-primary;
+                    font-size: 15px;
+                    font-weight: 650;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                if root.detail-label != "" : Text {
+                    width: parent.width;
+                    text: root.detail-label;
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}

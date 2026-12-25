@@ -7,8 +7,12 @@ mod resolve;
 mod validators;
 
 pub use disc::{
-    is_vita_title_dir, is_wiiu_loadiine_dir, is_wiiu_nus_dir, read_zarchive_footer, ZArchiveFooter,
-    ZAR_FOOTER_LEN, ZAR_MAGIC, ZAR_VERSION,
+    find_zar_child, is_vita_title_dir, is_wiiu_loadiine_addon_dir, is_wiiu_loadiine_dir,
+    is_wiiu_nus_dir, list_wua_titles, open_zar_index, open_zar_index_from, parse_zar_node,
+    read_zar_name, read_zarchive_footer, read_zarchive_footer_from, resolve_wiiu_loadiine_info,
+    resolve_wiiu_nus_info, sniff_zip_platform, wiiu_entry_priority, ZArchiveFooter, ZarIndex,
+    ZarIndexOf, ZarNode, ZAR_BLOCK_LEN, ZAR_FOOTER_LEN, ZAR_MAGIC, ZAR_NODE_LEN, ZAR_RECORD_LEN,
+    ZAR_VERSION,
 };
 pub use profiles::{
     core_filename_for_os, display_for, profile_for, profile_for_extension, profile_for_path,
@@ -876,6 +880,76 @@ mod tests {
             &ps1_chd,
             &cd_bytes
         ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wiiu_updates_and_dlc_are_excluded_from_game_profiles() {
+        let dir = std::env::temp_dir().join(format!("retrobox-wiiu-addon-excl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mk_tmd = |tid: u64, ver: u16| -> Vec<u8> {
+            let mut tmd = vec![0u8; 0x200];
+            tmd[0..4].copy_from_slice(&0x0001_0004u32.to_be_bytes());
+            tmd[0x18C..0x194].copy_from_slice(&tid.to_be_bytes());
+            tmd[0x1DC..0x1DE].copy_from_slice(&ver.to_be_bytes());
+            tmd
+        };
+
+        // 1. NUS Base (00050000), Update (0005000E), DLC (0005000C)
+        let base_dir = dir.join("BOTW/Base [00050000101C9300]");
+        let upd_dir = dir.join("BOTW/Update v208 [0005000E101C9300]");
+        let dlc_dir = dir.join("BOTW/DLC [0005000C101C9300]");
+        for d in [&base_dir, &upd_dir, &dlc_dir] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("00000000.app"), [0u8; 16]).unwrap();
+        }
+        std::fs::write(base_dir.join("title.tmd"), mk_tmd(0x0005_0000_101C_9300, 0)).unwrap();
+        std::fs::write(upd_dir.join("title.tmd"), mk_tmd(0x0005_000E_101C_9300, 208)).unwrap();
+        std::fs::write(dlc_dir.join("title.tmd"), mk_tmd(0x0005_000C_101C_9300, 80)).unwrap();
+
+        assert_eq!(profile_for_path(&base_dir.join("title.tmd")).map(|p| p.id), Some("wiiu"));
+        assert!(profile_for_path(&upd_dir.join("title.tmd")).is_none());
+        assert!(profile_for_path(&dlc_dir.join("title.tmd")).is_none());
+
+        // 2. Loadiine Update: meta.xml says 00050000, code/app.xml says 0005000E
+        let load_upd = dir.join("LoadiineUpdate");
+        std::fs::create_dir_all(load_upd.join("code")).unwrap();
+        std::fs::create_dir_all(load_upd.join("content")).unwrap();
+        std::fs::create_dir_all(load_upd.join("meta")).unwrap();
+        let mut rpx = vec![0u8; 64];
+        rpx[..9].copy_from_slice(&[0x7F, b'E', b'L', b'F', 1, 2, 1, 0xCA, 0xFE]);
+        std::fs::write(load_upd.join("code/U-King.rpx"), &rpx).unwrap();
+        std::fs::write(
+            load_upd.join("code/app.xml"),
+            "<app><title_id>0005000E101C9300</title_id><title_version>00D0</title_version></app>",
+        )
+        .unwrap();
+        std::fs::write(
+            load_upd.join("meta/meta.xml"),
+            "<menu><title_id>00050000101C9300</title_id></menu>",
+        )
+        .unwrap();
+        assert!(profile_for_path(&load_upd.join("code/U-King.rpx")).is_none());
+        assert_eq!(is_wiiu_loadiine_addon_dir(&load_upd), Some(load_upd.clone()));
+
+        // 3. Loadiine DLC without .rpx
+        let load_dlc = dir.join("LoadiineDLC");
+        std::fs::create_dir_all(load_dlc.join("code")).unwrap();
+        std::fs::create_dir_all(load_dlc.join("content")).unwrap();
+        std::fs::create_dir_all(load_dlc.join("meta")).unwrap();
+        std::fs::write(
+            load_dlc.join("code/app.xml"),
+            "<app><title_id>0005000C101C9300</title_id><title_version>0050</title_version></app>",
+        )
+        .unwrap();
+        std::fs::write(
+            load_dlc.join("meta/meta.xml"),
+            "<menu><title_id>0005000C101C9300</title_id></menu>",
+        )
+        .unwrap();
+        assert_eq!(is_wiiu_loadiine_addon_dir(&load_dlc), Some(load_dlc.clone()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
