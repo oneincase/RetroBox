@@ -294,8 +294,8 @@ impl Session {
     #[allow(dead_code)]
     pub fn remote_frame(&self, rt: &mut Runtime) {
         rt.ensure_sim();
-        if let Ok(Some(image)) = rt.tick_raw() {
-            rt.pending_picture = Some(image);
+        if let Ok(Some((rgba, w, h))) = rt.tick_raw() {
+            rt.pending_picture = Some((Arc::new(rgba), w, h));
         }
     }
 

@@ -22,10 +22,8 @@ impl Display {
     pub(crate) fn desired_tick_interval_ms(&self) -> u64 {
         if self.wants_high_refresh_tick() {
             6
-        } else if self.wants_continuous_vsync() {
-            12
         } else {
-            16
+            8
         }
     }
 
@@ -531,11 +529,12 @@ impl Display {
             let frame_unchanged = self.last.as_ref().is_some_and(|(prev, pw, ph)| {
                 *pw == w
                     && *ph == h
-                    && prev.len() <= EXACT_DEDUP_MAX_BYTES
-                    && prev.as_slice() == rgba.as_slice()
+                    && (Arc::ptr_eq(prev, &rgba)
+                        || (prev.len() <= EXACT_DEDUP_MAX_BYTES
+                            && prev.as_slice() == rgba.as_slice()))
             });
             if !frame_unchanged {
-                self.last = Some((Arc::new(rgba),w,h));
+                self.last = Some((rgba, w, h));
                 if ui.get_gfx_original() {
                     self.repaint = true;
                 }
@@ -623,11 +622,13 @@ impl Display {
             }
         }
         if self.dirty { self.dirty = false; self.send(ui,rt); }
-        if ui.get_gfx_open() && self.dirty_labels {
-            self.dirty_labels = false;
-            self.labels(ui,rt);
+        if ui.get_gfx_open() {
+            if self.dirty_labels {
+                self.dirty_labels = false;
+                self.labels(ui,rt);
+            }
+            self.refresh_info(ui,rt);
         }
-        self.refresh_info(ui,rt);
         if self.repaint {
             self.repaint = false;
             if want_original {

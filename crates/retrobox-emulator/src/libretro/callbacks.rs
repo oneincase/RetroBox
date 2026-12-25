@@ -83,6 +83,11 @@ pub extern "C" fn retrobox_note_core_log(text: *const c_char) {
 #[derive(Default, Debug)]
 pub(super) struct CallbackState {
     pub(super) frame: Option<VideoFrame>,
+    /// 复用软件帧原始像素暂存缓冲，避免每帧 video_refresh 重复分配释放 Vec<u8>。
+    pub(super) sw_scratch: Vec<u8>,
+    /// 最近一次 SW 帧元信息 `(width, height, pitch, format, rotation)`（供零拷贝直写 SHM 与 dupe 复用）。
+    pub(super) sw_pending: Option<(u32, u32, usize, PixelFormat, u32)>,
+    pub(super) last_sw_meta: Option<(u32, u32, u32)>,
     pub(super) audio_samples: Vec<i16>,
     pub(super) ports: [ControllerInput; MAX_CONTROLLER_PORTS],
     pub(super) pointer: Option<PointerInput>,
@@ -90,8 +95,10 @@ pub(super) struct CallbackState {
     pub(super) mouse_pos: (i32, i32),
     pub(super) mouse_delta: (i32, i32),
     pub(super) hw_frame: Option<HwFrame>,
-    /// 最近一次 HW 帧回读的 RGBA（dupe 帧复用）。
-    pub(super) last_hw_rgba: Option<(Vec<u8>, u32, u32)>,
+    /// 最近一次 HW 帧回读的 RGBA（仅进程内 run_frame dupe 复用，使用 Arc 避免正常帧拷贝）。
+    pub(super) last_hw_rgba: Option<(std::sync::Arc<Vec<u8>>, u32, u32)>,
+    /// 最近一次 HW 帧尺寸与旋转元信息 `(width, height, rotation)`（worker 进程 dupe 零拷贝复用）。
+    pub(super) last_hw_meta: Option<(u32, u32, u32)>,
     /// 最近一次 macOS Metal `IOSurface` 零拷贝帧 ID（dupe 帧复用）。
     pub(super) last_hw_iosurface: Option<(u32, u32, u32)>,
     /// 软件渲染核心经 GET_CAN_DUPE 发送 `NULL` 时标记重复上一帧。
@@ -531,23 +538,16 @@ pub(super) unsafe extern "C" fn video_refresh(
         _ => PixelFormat::Xrgb8888,
     };
     let rotation = *session().rotation.lock().unwrap();
-    let pixels =
-        std::slice::from_raw_parts(data.cast::<u8>(), pitch.saturating_mul(height as usize))
-            .to_vec();
-    let video = VideoFrame {
-        width,
-        height,
-        pitch,
-        format,
-        rotation,
-        pixels,
-        io_surface_id: 0,
-    };
+    let byte_len = pitch.saturating_mul(height as usize);
+    let raw = std::slice::from_raw_parts(data.cast::<u8>(), byte_len);
     let mut st = callbacks().lock().unwrap();
+    st.sw_scratch.clear();
+    st.sw_scratch.extend_from_slice(raw);
+    st.sw_pending = Some((width, height, pitch, format, rotation));
+    st.last_sw_meta = Some((width, height, rotation));
     st.frame_dims = (width, height);
     st.sw_duped = false;
-    st.last_sw_frame = Some(video.clone());
-    st.frame = Some(video);
+    st.frame = None;
 }
 
 pub(super) unsafe extern "C" fn audio_sample(left: i16, right: i16) {

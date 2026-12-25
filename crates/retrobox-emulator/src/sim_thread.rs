@@ -30,7 +30,7 @@ pub enum SimCmd {
 pub struct SimFrame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
     pub io_surface_id: u32,
     pub io_surface_lease: Option<Arc<retrobox_video::enhance::NativeSurfaceLease>>,
     pub aspect: f32,
@@ -282,19 +282,18 @@ fn sim_loop(
         if let Some(vf) = frame_opt {
             produced.fetch_add(1, Ordering::Relaxed);
             frame_seq = frame_seq.wrapping_add(1);
+            let rot = vf.rotation;
             let (rgba, w, h, io_surface_id, io_surface_lease) = if vf.io_surface_id != 0 {
                 (
-                    Vec::new(),
+                    Arc::new(Vec::new()),
                     vf.width,
                     vf.height,
                     vf.io_surface_id,
                     crate::runtime::retain_iosurface_lease(vf.io_surface_id),
                 )
-            } else if vf.rotation == 0 && vf.format == crate::libretro::PixelFormat::Rgba8 {
-                (vf.pixels, vf.width, vf.height, 0, None)
             } else {
-                let (rgba, w, h) = crate::runtime::frame_to_rgba(&vf);
-                (rgba, w, h, 0, None)
+                let (rgba, w, h) = crate::runtime::frame_into_rgba(vf);
+                (Arc::new(rgba), w, h, 0, None)
             };
             let mut q = frames.lock().unwrap();
             push_bounded(&mut q, SimFrame {
@@ -303,7 +302,7 @@ fn sim_loop(
                 rgba,
                 io_surface_id,
                 io_surface_lease,
-                aspect: if vf.rotation % 2 == 1 && live_aspect > 0.0 {
+                aspect: if rot % 2 == 1 && live_aspect > 0.0 {
                     1.0 / live_aspect
                 } else {
                     live_aspect
@@ -324,7 +323,7 @@ fn sim_loop(
             push_bounded(&mut q, SimFrame {
                 width: 0,
                 height: 0,
-                rgba: Vec::new(),
+                rgba: Arc::new(Vec::new()),
                 io_surface_id: 0,
                 io_surface_lease: None,
                 aspect: live_aspect,
@@ -336,7 +335,7 @@ fn sim_loop(
             }, capacity);
         }
 
-        // 3) frame pacing：按音频时钟偏移 + deadline 排程（支持 1×/2×/4× 快进；最后 1ms 自旋补准）。
+        // 3) frame pacing：按音频时钟偏移 + deadline 排程（支持 1×/2×/4× 快进；最后 300µs 自旋补准降低空转 CPU）。
         next_deadline += compute_paced_frame_duration(
             frame_time,
             speed,
@@ -345,7 +344,7 @@ fn sim_loop(
         let now = Instant::now();
         if next_deadline > now {
             let wait = next_deadline - now;
-            let spin = Duration::from_millis(1);
+            let spin = Duration::from_micros(300);
             if wait > spin {
                 thread::sleep(wait - spin);
             }
@@ -376,7 +375,7 @@ mod tests {
         SimFrame {
             width: 1,
             height: 1,
-            rgba: vec![tag as u8; 4],
+            rgba: Arc::new(vec![tag as u8; 4]),
             io_surface_id: 0,
             io_surface_lease: None,
             aspect: 1.0,

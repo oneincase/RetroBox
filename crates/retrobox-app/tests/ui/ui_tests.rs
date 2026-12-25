@@ -1636,7 +1636,7 @@ fn display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_change
         };
     }
 
-    let frame_a = vec![42u8; 256 * 224 * 4];
+    let frame_a = std::sync::Arc::new(vec![42u8; 256 * 224 * 4]);
     rt.pending_picture = Some((frame_a.clone(), 256, 224));
     display.borrow_mut().update(&ui, &mut rt);
     let gen_after_first = display.borrow().generation_for_test();
@@ -1656,8 +1656,9 @@ fn display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_change
     assert_eq!(ui.get_game_frame().size().width, first_img_w);
 
     // 哪怕只改 1 个像素，也必须立即重新提交渲染任务
-    let mut frame_b = frame_a;
+    let mut frame_b = (*frame_a).clone();
     frame_b[128 * 4] = 250;
+    let frame_b = std::sync::Arc::new(frame_b);
     rt.pending_picture = Some((frame_b.clone(), 256, 224));
     poll_until!(1000, display.borrow().generation_for_test() > gen_after_first);
     assert_eq!(display.borrow().generation_for_test(), gen_after_first + 1);
@@ -1672,9 +1673,9 @@ fn display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_change
 
     // 若在原图对比开启期间收到新帧（bypass_enhance=true），切回时必须立即重新提交增强任务
     ui.set_gfx_original(true);
-    let mut frame_c = frame_b;
+    let mut frame_c = (*frame_b).clone();
     frame_c[200 * 4] = 99;
-    rt.pending_picture = Some((frame_c, 256, 224));
+    rt.pending_picture = Some((std::sync::Arc::new(frame_c), 256, 224));
     poll_until!(1000, display.borrow().generation_for_test() > gen_after_first + 1);
     let gen_while_original = display.borrow().generation_for_test();
     assert_eq!(gen_while_original, gen_after_first + 2);

@@ -35,6 +35,58 @@ pub fn frame_to_rgba(frame: &VideoFrame) -> (Vec<u8>, u32, u32) {
     rotate_rgba(&mut rgba, frame.width, frame.height, frame.rotation)
 }
 
+/// 转移所有权版本的帧转换：已是 `Rgba8` 且无旋转时直接移动缓冲（0 拷贝、0 分配）。
+pub fn frame_into_rgba(mut frame: VideoFrame) -> (Vec<u8>, u32, u32) {
+    let mut rgba = if frame.io_surface_id != 0 && frame.pixels.is_empty() {
+        retrobox_video::metal_frontend::readback_iosurface_id_rgba(
+            frame.io_surface_id,
+            frame.width,
+            frame.height,
+        )
+        .unwrap_or_else(|| vec![0; frame.width as usize * frame.height as usize * 4])
+    } else {
+        match frame.format {
+            PixelFormat::Xrgb8888 => xrgb8888_to_rgba(&frame),
+            PixelFormat::Rgb565 => rgb565_to_rgba(&frame),
+            PixelFormat::Rgba8 => std::mem::take(&mut frame.pixels),
+        }
+    };
+    rotate_rgba(&mut rgba, frame.width, frame.height, frame.rotation)
+}
+
+/// 零分配单遍软件帧转换：直接写入调用方缓冲（如 SHM 槽位），仅用于未旋转（rotation == 0）帧。
+pub(crate) fn convert_sw_to_rgba_into(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    pitch: usize,
+    format: PixelFormat,
+    dst: &mut [u8],
+) -> bool {
+    let Some(need) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return false;
+    };
+    if need == 0 || dst.len() < need {
+        return false;
+    }
+    match format {
+        PixelFormat::Xrgb8888 => {
+            xrgb8888_to_rgba_into(pixels, width, height, pitch, &mut dst[..need])
+        }
+        PixelFormat::Rgb565 => rgb565_to_rgba_into(pixels, width, height, pitch, &mut dst[..need]),
+        PixelFormat::Rgba8 => {
+            if pixels.len() < need {
+                return false;
+            }
+            dst[..need].copy_from_slice(&pixels[..need]);
+            true
+        }
+    }
+}
+
 pub(crate) fn retain_iosurface_lease(
     surface_id: u32,
 ) -> Option<std::sync::Arc<retrobox_video::enhance::NativeSurfaceLease>> {
@@ -53,10 +105,10 @@ pub(crate) fn retain_iosurface_lease(
     }))
 }
 
-/// UI 呈现通道收到的单帧输出（兼容 CPU RGBA 缓冲与 macOS 跨进程 `IOSurfaceID` 零拷贝）。
+/// UI 呈现通道收到的单帧输出（兼容 CPU RGBA 共享缓冲与 macOS 跨进程 `IOSurfaceID` 零拷贝）。
 #[derive(Debug)]
 pub enum DeliveredFrame {
-    Rgba(Vec<u8>, u32, u32),
+    Rgba(Arc<Vec<u8>>, u32, u32),
     NativeIOSurface {
         surface_id: u32,
         width: u32,
@@ -107,44 +159,95 @@ fn rotate_rgba(rgba: &mut Vec<u8>, width: u32, height: u32, rotation: u32) -> (V
     }
 }
 
-fn xrgb8888_to_rgba(frame: &VideoFrame) -> Vec<u8> {
-    let mut output = vec![0u8; frame.width as usize * frame.height as usize * 4];
-    for y in 0..frame.height as usize {
-        let source = &frame.pixels[y * frame.pitch..y * frame.pitch + frame.width as usize * 4];
-        let destination =
-            &mut output[y * frame.width as usize * 4..(y + 1) * frame.width as usize * 4];
+fn xrgb8888_to_rgba_into(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    pitch: usize,
+    output: &mut [u8],
+) -> bool {
+    let w = width as usize;
+    let h = height as usize;
+    let row_bytes = w * 4;
+    if output.len() < row_bytes * h {
+        return false;
+    }
+    for y in 0..h {
+        let src_start = y * pitch;
+        let Some(source) = pixels.get(src_start..src_start + row_bytes) else {
+            return false;
+        };
+        let destination = &mut output[y * row_bytes..(y + 1) * row_bytes];
         for (src, dst) in source.chunks_exact(4).zip(destination.chunks_exact_mut(4)) {
-            dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
+            let px = u32::from_le_bytes([src[0], src[1], src[2], src[3]]);
+            let out = (px & 0x0000_FF00)
+                | ((px & 0x00FF_0000) >> 16)
+                | ((px & 0x0000_00FF) << 16)
+                | 0xFF00_0000;
+            dst.copy_from_slice(&out.to_le_bytes());
         }
     }
+    true
+}
+
+fn xrgb8888_to_rgba(frame: &VideoFrame) -> Vec<u8> {
+    let mut output = vec![0u8; frame.width as usize * frame.height as usize * 4];
+    let _ = xrgb8888_to_rgba_into(
+        &frame.pixels,
+        frame.width,
+        frame.height,
+        frame.pitch,
+        &mut output,
+    );
     output
 }
 
-fn rgb565_to_rgba(frame: &VideoFrame) -> Vec<u8> {
-    let stride = frame.width as usize * 2;
-    let mut output = vec![0u8; frame.width as usize * frame.height as usize * 4];
-    for y in 0..frame.height as usize {
-        let row = y * frame.pitch;
-        let destination =
-            &mut output[y * frame.width as usize * 4..(y + 1) * frame.width as usize * 4];
-        for (index, dst) in destination.chunks_exact_mut(4).enumerate() {
-            let offset = row + index * 2;
-            if offset + 1 >= frame.pixels.len() {
-                break;
-            }
-            let pixel = u16::from_le_bytes([frame.pixels[offset], frame.pixels[offset + 1]]);
-            let red = ((pixel >> 11) & 0x1F) as u8;
-            let green = ((pixel >> 5) & 0x3F) as u8;
-            let blue = (pixel & 0x1F) as u8;
-            dst.copy_from_slice(&[
-                (red << 3) | (red >> 2),
-                (green << 2) | (green >> 4),
-                (blue << 3) | (blue >> 2),
-                255,
-            ]);
-        }
-        let _ = stride;
+fn rgb565_to_rgba_into(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    pitch: usize,
+    output: &mut [u8],
+) -> bool {
+    let w = width as usize;
+    let h = height as usize;
+    let dst_row_bytes = w * 4;
+    let src_row_bytes = w * 2;
+    if output.len() < dst_row_bytes * h {
+        return false;
     }
+    for y in 0..h {
+        let row = y * pitch;
+        let destination = &mut output[y * dst_row_bytes..(y + 1) * dst_row_bytes];
+        let src_end = (row + src_row_bytes).min(pixels.len());
+        if row >= src_end {
+            continue;
+        }
+        let source = &pixels[row..src_end];
+        for (src, dst) in source.chunks_exact(2).zip(destination.chunks_exact_mut(4)) {
+            let pixel = u16::from_le_bytes([src[0], src[1]]);
+            let red = ((pixel >> 11) & 0x1F) as u32;
+            let green = ((pixel >> 5) & 0x3F) as u32;
+            let blue = (pixel & 0x1F) as u32;
+            let r = (red << 3) | (red >> 2);
+            let g = (green << 2) | (green >> 4);
+            let b = (blue << 3) | (blue >> 2);
+            let out = r | (g << 8) | (b << 16) | 0xFF00_0000;
+            dst.copy_from_slice(&out.to_le_bytes());
+        }
+    }
+    true
+}
+
+fn rgb565_to_rgba(frame: &VideoFrame) -> Vec<u8> {
+    let mut output = vec![0u8; frame.width as usize * frame.height as usize * 4];
+    let _ = rgb565_to_rgba_into(
+        &frame.pixels,
+        frame.width,
+        frame.height,
+        frame.pitch,
+        &mut output,
+    );
     output
 }
 
@@ -1055,7 +1158,7 @@ pub struct Runtime {
     boot_states: HashMap<String, Vec<u8>>,
     pub active_game_id: Option<String>,
     pub platform: String,
-    pub pending_picture: Option<(Vec<u8>,u32,u32)>,
+    pub pending_picture: Option<(Arc<Vec<u8>>, u32, u32)>,
     pub pending_io_surface: Option<(
         u32,
         u32,
@@ -1596,7 +1699,7 @@ impl Runtime {
     /// UI 线程每秒阻塞等待 sim 线程的 `core.lock()`。
     pub fn core_fps(&self) -> Option<f64> {
         if let Some(remote) = &self.remote {
-            return remote.fps;
+            return remote.live_fps();
         }
         if let Some(fps) = self.nominal_fps_cache {
             return Some(fps);
@@ -1727,7 +1830,11 @@ impl Runtime {
     /// 兼容入口：统一返回 CPU RGBA 像素（遇到 `IOSurfaceID` 时自动按需读回）。
     pub fn tick_raw(&mut self) -> Result<Option<(Vec<u8>, u32, u32)>, String> {
         Ok(match self.tick_delivered()? {
-            Some(DeliveredFrame::Rgba(rgba, w, h)) => Some((rgba, w, h)),
+            Some(DeliveredFrame::Rgba(rgba, w, h)) => Some((
+                Arc::try_unwrap(rgba).unwrap_or_else(|shared| (*shared).clone()),
+                w,
+                h,
+            )),
             Some(DeliveredFrame::NativeIOSurface {
                 surface_id,
                 width,
@@ -1839,8 +1946,8 @@ impl Runtime {
                     lease: retain_iosurface_lease(frame.io_surface_id),
                 }
             } else {
-                let (rgba, w, h) = frame_to_rgba(&frame);
-                DeliveredFrame::Rgba(rgba, w, h)
+                let (rgba, w, h) = frame_into_rgba(frame);
+                DeliveredFrame::Rgba(Arc::new(rgba), w, h)
             }
         }))
     }
@@ -2277,4 +2384,71 @@ fn input_poller_routes_dual_sticks_and_keyboard_per_port() {
     assert_eq!((ports[1].rx, ports[1].ry), (i16::MAX, 0));
     assert_eq!(ports[2].buttons, 0);
     assert_eq!(ports[3].buttons, 0);
+}
+
+#[test]
+fn convert_sw_to_rgba_into_matches_frame_to_rgba_for_xrgb8888_and_rgb565() {
+    // 2×2 XRGB8888 with pitch = 12 (4 bytes padding per row)
+    let xrgb_pixels: Vec<u8> = vec![
+        0x11, 0x22, 0x33, 0x00, 0xAA, 0xBB, 0xCC, 0x55, 0xDE, 0xAD, 0xBE, 0xEF,
+        0x44, 0x55, 0x66, 0x77, 0x01, 0x02, 0x03, 0x04, 0xCA, 0xFE, 0xBA, 0xBE,
+    ];
+    let xrgb_frame = VideoFrame {
+        pixels: xrgb_pixels.clone(),
+        width: 2,
+        height: 2,
+        pitch: 12,
+        format: PixelFormat::Xrgb8888,
+        rotation: 0,
+        io_surface_id: 0,
+    };
+    let (expected_xrgb, _, _) = frame_to_rgba(&xrgb_frame);
+    let mut dst_xrgb = vec![0u8; 16];
+    assert!(convert_sw_to_rgba_into(
+        &xrgb_pixels,
+        2,
+        2,
+        12,
+        PixelFormat::Xrgb8888,
+        &mut dst_xrgb,
+    ));
+    assert_eq!(dst_xrgb, expected_xrgb);
+    assert_eq!(&dst_xrgb[0..4], &[0x33, 0x22, 0x11, 0xFF]);
+
+    // 2×2 RGB565 with pitch = 6 (2 bytes padding per row)
+    let p0: u16 = 0xF800; // pure red
+    let p1: u16 = 0x07E0; // pure green
+    let p2: u16 = 0x001F; // pure blue
+    let p3: u16 = 0xFFFF; // white
+    let mut rgb565_pixels = Vec::new();
+    rgb565_pixels.extend_from_slice(&p0.to_le_bytes());
+    rgb565_pixels.extend_from_slice(&p1.to_le_bytes());
+    rgb565_pixels.extend_from_slice(&[0x99, 0x88]);
+    rgb565_pixels.extend_from_slice(&p2.to_le_bytes());
+    rgb565_pixels.extend_from_slice(&p3.to_le_bytes());
+    rgb565_pixels.extend_from_slice(&[0x77, 0x66]);
+    let rgb565_frame = VideoFrame {
+        pixels: rgb565_pixels.clone(),
+        width: 2,
+        height: 2,
+        pitch: 6,
+        format: PixelFormat::Rgb565,
+        rotation: 0,
+        io_surface_id: 0,
+    };
+    let (expected_565, _, _) = frame_to_rgba(&rgb565_frame);
+    let mut dst_565 = vec![0u8; 16];
+    assert!(convert_sw_to_rgba_into(
+        &rgb565_pixels,
+        2,
+        2,
+        6,
+        PixelFormat::Rgb565,
+        &mut dst_565,
+    ));
+    assert_eq!(dst_565, expected_565);
+    assert_eq!(&dst_565[0..4], &[255, 0, 0, 255]);
+    assert_eq!(&dst_565[4..8], &[0, 255, 0, 255]);
+    assert_eq!(&dst_565[8..12], &[0, 0, 255, 255]);
+    assert_eq!(&dst_565[12..16], &[255, 255, 255, 255]);
 }

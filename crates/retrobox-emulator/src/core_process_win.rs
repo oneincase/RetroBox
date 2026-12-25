@@ -543,6 +543,27 @@ impl ShmMapping {
     }
 
     pub(super) fn read_slot(&self, slot: usize, byte_len: usize) -> Option<Vec<u8>> {
+        let mut out = vec![0u8; byte_len];
+        self.read_slot_into(slot, &mut out).then_some(out)
+    }
+
+    pub(super) fn read_slot_into(&self, slot: usize, dst: &mut [u8]) -> bool {
+        let byte_len = dst.len();
+        if slot >= SHM_SLOTS || byte_len > self.slot_bytes {
+            return false;
+        }
+        let Some(off) = slot.checked_mul(self.slot_bytes) else {
+            return false;
+        };
+        if off.checked_add(byte_len).is_none_or(|end| end > self.len) {
+            return false;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(self.ptr.add(off), byte_len) };
+        dst.copy_from_slice(slice);
+        true
+    }
+
+    pub(super) fn slot_mut(&mut self, slot: usize, byte_len: usize) -> Option<&mut [u8]> {
         if slot >= SHM_SLOTS || byte_len > self.slot_bytes {
             return None;
         }
@@ -550,21 +571,13 @@ impl ShmMapping {
         if off.checked_add(byte_len)? > self.len {
             return None;
         }
-        let slice = unsafe { std::slice::from_raw_parts(self.ptr.add(off), byte_len) };
-        Some(slice.to_vec())
+        Some(unsafe { std::slice::from_raw_parts_mut(self.ptr.add(off), byte_len) })
     }
 
     pub(super) fn write_slot(&mut self, slot: usize, bytes: &[u8]) -> bool {
-        if slot >= SHM_SLOTS || bytes.len() > self.slot_bytes {
-            return false;
-        }
-        let Some(off) = slot.checked_mul(self.slot_bytes) else {
+        let Some(dst) = self.slot_mut(slot, bytes.len()) else {
             return false;
         };
-        if off.checked_add(bytes.len()).is_none_or(|end| end > self.len) {
-            return false;
-        }
-        let dst = unsafe { std::slice::from_raw_parts_mut(self.ptr.add(off), bytes.len()) };
         dst.copy_from_slice(bytes);
         true
     }

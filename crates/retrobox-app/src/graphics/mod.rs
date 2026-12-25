@@ -503,7 +503,7 @@ fn perf_info_and_submit_track_fg_backends_backpressure_and_1x_sharpen() {
     assert!(info_wgpu.fg_throttled);
     assert_eq!(info_wgpu.renderer_badge, "软渲染 · wgpu");
     assert!(!display.wants_continuous_vsync());
-    assert_eq!(display.desired_tick_interval_ms(), 16);
+    assert_eq!(display.desired_tick_interval_ms(), 8);
 
     // 1:1 开启锐化的 SuperRes 不应被旁路（默认 Auto + sharpness=35 也不旁路）
     let mut enh = retrobox_video::enhance::EnhanceOptions::default();

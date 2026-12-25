@@ -18,7 +18,7 @@ pub use callbacks::{
     set_system_directory, take_core_message,
 };
 pub use core::LibretroCore;
-pub(crate) use core::extract_zip_disc;
+pub(crate) use core::{extract_zip_disc, WorkerFrame};
 #[cfg(test)]
 use core::extract_zip_wiiu;
 pub use ffi::{

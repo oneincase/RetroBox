@@ -194,6 +194,121 @@ pub const HW_BACKEND_METAL: u8 = 3;
 
 /// `FRAME` 响应 `hdr[0]` 标记该帧通过 macOS 跨进程 `IOSurfaceID`（4 字节 LE）零拷贝交付。
 const SHM_SLOT_IOSURFACE_ID: u8 = 0xFE;
+/// `FRAME` 响应 `hdr[0]` 标记该帧与上一帧像素完全相同（core dupe），跳过 SHM 读写与内存拷贝。
+const SHM_SLOT_DUPED: u8 = 0xFD;
+
+/// 父进程读取端小缓冲包装：把 worker 单次合并写入的整帧回复一次 `read()` 全部收入 L1 缓存，
+/// 消除 `hdr` + `sid` + `audio_len` + `audio` + `av` 逐字段 `read_exact` 的多次系统调用开销。
+#[cfg(any(unix, windows, test))]
+struct BufferedStream<S> {
+    inner: S,
+    buf: [u8; 8192],
+    pos: usize,
+    filled: usize,
+}
+
+#[cfg(any(unix, windows, test))]
+impl<S> BufferedStream<S> {
+    fn new(inner: S) -> Self {
+        Self {
+            inner,
+            buf: [0u8; 8192],
+            pos: 0,
+            filled: 0,
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl BufferedStream<Stream> {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.inner.set_read_timeout(timeout)
+    }
+
+    fn shutdown(&self) {
+        shutdown_stream(&self.inner);
+    }
+}
+
+#[cfg(any(unix, windows, test))]
+impl<S: Read> Read for BufferedStream<S> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.pos < self.filled {
+            let n = (self.filled - self.pos).min(out.len());
+            out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        if out.len() >= self.buf.len() {
+            return self.inner.read(out);
+        }
+        let n = self.inner.read(&mut self.buf)?;
+        if n == 0 {
+            return Ok(0);
+        }
+        let take = n.min(out.len());
+        out[..take].copy_from_slice(&self.buf[..take]);
+        self.pos = take;
+        self.filled = n;
+        Ok(take)
+    }
+}
+
+#[cfg(any(unix, windows, test))]
+impl<S: Write> Write for BufferedStream<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[inline]
+fn extend_i16_le_bytes(dst: &mut Vec<u8>, samples: &[i16]) {
+    #[cfg(target_endian = "little")]
+    {
+        if !samples.is_empty() {
+            let bytes = unsafe {
+                std::slice::from_raw_parts(samples.as_ptr().cast::<u8>(), samples.len() * 2)
+            };
+            dst.extend_from_slice(bytes);
+        }
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        dst.reserve(samples.len() * 2);
+        for &sample in samples {
+            dst.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+}
+
+#[inline]
+fn decode_i16_le_bytes(raw: &[u8]) -> Vec<i16> {
+    let count = raw.len() / 2;
+    if count == 0 {
+        return Vec::new();
+    }
+    #[cfg(target_endian = "little")]
+    {
+        let mut out = vec![0i16; count];
+        unsafe {
+            std::ptr::copy_nonoverlapping(raw.as_ptr(), out.as_mut_ptr().cast::<u8>(), count * 2);
+        }
+        out
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        raw.chunks_exact(2)
+            .map(|v| i16::from_le_bytes([v[0], v[1]]))
+            .collect()
+    }
+}
 
 #[cfg(unix)]
 static SHM_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -489,6 +604,25 @@ impl ShmMapping {
     }
 
     fn read_slot(&self, slot: usize, byte_len: usize) -> Option<Vec<u8>> {
+        let mut out = vec![0u8; byte_len];
+        self.read_slot_into(slot, &mut out).then_some(out)
+    }
+
+    fn read_slot_into(&self, slot: usize, dst: &mut [u8]) -> bool {
+        let byte_len = dst.len();
+        if slot >= SHM_SLOTS || byte_len > self.slot_bytes {
+            return false;
+        }
+        let off = slot * self.slot_bytes;
+        if off + byte_len > self.len {
+            return false;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(self.ptr.add(off), byte_len) };
+        dst.copy_from_slice(slice);
+        true
+    }
+
+    fn slot_mut(&mut self, slot: usize, byte_len: usize) -> Option<&mut [u8]> {
         if slot >= SHM_SLOTS || byte_len > self.slot_bytes {
             return None;
         }
@@ -496,19 +630,13 @@ impl ShmMapping {
         if off + byte_len > self.len {
             return None;
         }
-        let slice = unsafe { std::slice::from_raw_parts(self.ptr.add(off), byte_len) };
-        Some(slice.to_vec())
+        Some(unsafe { std::slice::from_raw_parts_mut(self.ptr.add(off), byte_len) })
     }
 
     fn write_slot(&mut self, slot: usize, bytes: &[u8]) -> bool {
-        if slot >= SHM_SLOTS || bytes.len() > self.slot_bytes {
+        let Some(dst) = self.slot_mut(slot, bytes.len()) else {
             return false;
-        }
-        let off = slot * self.slot_bytes;
-        if off + bytes.len() > self.len {
-            return false;
-        }
-        let dst = unsafe { std::slice::from_raw_parts_mut(self.ptr.add(off), bytes.len()) };
+        };
         dst.copy_from_slice(bytes);
         true
     }
@@ -571,6 +699,8 @@ enum CtrlMsg {
 struct RemoteState {
     rate: f64,
     fps: f64,
+    /// 运行期实时标称帧率（milli-fps，例如 30000 = 30.0 FPS；随 `SET_SYSTEM_AV_INFO` 更新）。
+    live_fps_milli: AtomicU32,
     running: AtomicBool,
     pump_enabled: AtomicBool,
     paused: AtomicBool,
@@ -1171,7 +1301,7 @@ fn decode_ports(buf: &[u8]) -> [ControllerInput; MAX_CONTROLLER_PORTS] {
 
 #[cfg(any(unix, windows))]
 struct FrameReply {
-    image: Option<(Vec<u8>, u32, u32)>,
+    image: Option<(Arc<Vec<u8>>, u32, u32)>,
     io_surface: Option<(u32, u32, u32)>,
     io_surface_lease: Option<Arc<retrobox_video::enhance::NativeSurfaceLease>>,
     audio: Vec<i16>,
@@ -1231,10 +1361,42 @@ fn receive_into(input: &mut impl Read, max: usize, out: &mut Vec<u8>) -> io::Res
 struct FrameScratch {
     last_timeout: Option<Duration>,
     audio_raw: Vec<u8>,
+    /// 4 槽可回收大帧缓冲池：当下游不再持有引用 (`Arc::get_mut`) 时直接复用已常驻物理页，
+    /// 消除高倍率 3D（8–33 MiB/帧）每秒 60 次 `mmap`/`munmap` 软缺页开销。
+    pixel_pool: Vec<Arc<Vec<u8>>>,
+    /// 最近一次解码完成的 CPU 帧（供 `SHM_SLOT_DUPED` 零拷贝 O(1) 复用）。
+    last_frame: Option<(Arc<Vec<u8>>, u32, u32)>,
 }
 
 #[cfg(any(unix, windows))]
-fn ensure_read_timeout(s: &mut Stream, last: &mut Option<Duration>, timeout: Duration) {
+impl FrameScratch {
+    fn acquire_pixel_buffer(&mut self, nbytes: usize, fill: impl FnOnce(&mut [u8]) -> io::Result<()>) -> io::Result<Arc<Vec<u8>>> {
+        if let Some(idx) = self
+            .pixel_pool
+            .iter_mut()
+            .position(|slot| Arc::get_mut(slot).is_some())
+        {
+            let vec = Arc::get_mut(&mut self.pixel_pool[idx]).unwrap();
+            vec.resize(nbytes, 0);
+            fill(vec.as_mut_slice())?;
+            return Ok(Arc::clone(&self.pixel_pool[idx]));
+        }
+        let mut vec = vec![0u8; nbytes];
+        fill(vec.as_mut_slice())?;
+        let arc = Arc::new(vec);
+        if self.pixel_pool.len() < 4 {
+            self.pixel_pool.push(Arc::clone(&arc));
+        }
+        Ok(arc)
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn ensure_read_timeout(
+    s: &mut BufferedStream<Stream>,
+    last: &mut Option<Duration>,
+    timeout: Duration,
+) {
     if *last != Some(timeout) {
         if s.set_read_timeout(Some(timeout)).is_ok() {
             *last = Some(timeout);
@@ -1273,6 +1435,9 @@ fn apply_frame_reply_telemetry(
     if let Some((next_fps, next_rate)) = reply.av_update {
         if let Some(f) = next_fps.filter(|f| (*f - *fps).abs() > 0.01) {
             *fps = f;
+            state
+                .live_fps_milli
+                .store((f * 1000.0).round() as u32, Ordering::Relaxed);
             next_frame_time = Some(Duration::from_secs_f64(1.0 / f));
         }
         if let Some(r) = next_rate {
@@ -1285,7 +1450,7 @@ fn apply_frame_reply_telemetry(
 #[cfg(any(unix, windows))]
 #[allow(dead_code)]
 fn send_frame_rpc(
-    s: &mut Stream,
+    s: &mut BufferedStream<Stream>,
     shm: Option<&ShmMapping>,
     ports: &[ControllerInput; MAX_CONTROLLER_PORTS],
     point: Option<PointerInput>,
@@ -1297,7 +1462,7 @@ fn send_frame_rpc(
 
 #[cfg(any(unix, windows))]
 fn send_frame_rpc_with_scratch(
-    s: &mut Stream,
+    s: &mut BufferedStream<Stream>,
     shm: Option<&ShmMapping>,
     ports: &[ControllerInput; MAX_CONTROLLER_PORTS],
     point: Option<PointerInput>,
@@ -1359,16 +1524,29 @@ fn send_frame_rpc_with_scratch(
             let lease = crate::runtime::retain_iosurface_lease(sid);
             (None, (sid != 0).then_some((sid, w, h)), lease)
         }
+        (1..=8192, 1..=8192) if shm_slot == SHM_SLOT_DUPED => {
+            let reused = scratch
+                .last_frame
+                .as_ref()
+                .filter(|(_, lw, lh)| *lw == w && *lh == h)
+                .map(|(arc, lw, lh)| (Arc::clone(arc), *lw, *lh));
+            (reused, None, None)
+        }
         (1..=8192, 1..=8192) if u64::from(w) * u64::from(h) * 4 <= 64 * 1024 * 1024 => {
             let nbytes = (w as usize) * (h as usize) * 4;
             let pixels = if shm_slot < SHM_SLOTS as u8 {
                 let shm = shm.ok_or_else(invalid)?;
-                shm.read_slot(shm_slot as usize, nbytes).ok_or_else(invalid)?
+                scratch.acquire_pixel_buffer(nbytes, |dst| {
+                    if shm.read_slot_into(shm_slot as usize, dst) {
+                        Ok(())
+                    } else {
+                        Err(invalid())
+                    }
+                })?
             } else {
-                let mut pixels = vec![0u8; nbytes];
-                s.read_exact(&mut pixels)?;
-                pixels
+                scratch.acquire_pixel_buffer(nbytes, |dst| s.read_exact(dst))?
             };
+            scratch.last_frame = Some((Arc::clone(&pixels), w, h));
             (Some((pixels, w, h)), None, None)
         }
         _ => return Err(invalid()),
@@ -1377,11 +1555,7 @@ fn send_frame_rpc_with_scratch(
     if scratch.audio_raw.len() % 2 != 0 {
         return Err(invalid());
     }
-    let audio = scratch
-        .audio_raw
-        .chunks_exact(2)
-        .map(|v| i16::from_le_bytes([v[0], v[1]]))
-        .collect();
+    let audio = decode_i16_le_bytes(&scratch.audio_raw);
     let core_message = if has_message {
         let raw = receive(s, 4096)?;
         Some(String::from_utf8_lossy(&raw).into_owned())
@@ -1418,7 +1592,7 @@ fn send_frame_rpc_with_scratch(
 
 #[cfg(any(unix, windows))]
 fn handle_control(
-    s: &mut Stream,
+    s: &mut BufferedStream<Stream>,
     shm: Option<&ShmMapping>,
     state: &Arc<RemoteState>,
     msg: CtrlMsg,
@@ -1433,7 +1607,7 @@ fn handle_control(
         CtrlMsg::Quit => {
             state.rumble.store(0, Ordering::Relaxed);
             let _ = s.write_all(&[QUIT]);
-            shutdown_stream(s);
+            s.shutdown();
             return false;
         }
         CtrlMsg::StepFrame {
@@ -1452,7 +1626,7 @@ fn handle_control(
             .map(|f| {
                 let _ = apply_frame_reply_telemetry(state, &f, fps, rate);
                 Output {
-                    image: f.image,
+                    image: f.image.map(|(arc, w, h)| ((*arc).clone(), w, h)),
                     io_surface: f.io_surface,
                     audio: f.audio,
                     aspect: f.aspect,
@@ -1586,7 +1760,7 @@ fn handle_control(
 
 #[cfg(any(unix, windows))]
 fn flush_key_events(
-    s: &mut Stream,
+    s: &mut BufferedStream<Stream>,
     state: &Arc<RemoteState>,
     last_timeout: &mut Option<Duration>,
 ) -> io::Result<()> {
@@ -1609,11 +1783,12 @@ fn flush_key_events(
 
 #[cfg(any(unix, windows))]
 fn actor_loop(
-    mut s: Stream,
+    raw_s: Stream,
     shm: Option<Arc<ShmMapping>>,
     state: Arc<RemoteState>,
     ctrl_rx: mpsc::Receiver<CtrlMsg>,
 ) {
+    let mut s = BufferedStream::new(raw_s);
     let mut fps = if state.fps > 1.0 && state.fps < 1000.0 {
         state.fps
     } else {
@@ -1708,7 +1883,7 @@ fn actor_loop(
                     q.push_back(SimFrame {
                         width: w,
                         height: h,
-                        rgba: Vec::new(),
+                        rgba: Arc::new(Vec::new()),
                         io_surface_id: sid,
                         io_surface_lease: reply.io_surface_lease,
                         aspect: reply.aspect,
@@ -1746,7 +1921,7 @@ fn actor_loop(
                     q.push_back(SimFrame {
                         width: 0,
                         height: 0,
-                        rgba: Vec::new(),
+                        rgba: Arc::new(Vec::new()),
                         io_surface_id: 0,
                         io_surface_lease: None,
                         aspect: reply.aspect,
@@ -1772,7 +1947,7 @@ fn actor_loop(
             }
         }
 
-        // 精确节奏同步（结合音频时钟偏移并保证不累积迟滞）
+        // 精确节奏同步（结合音频时钟偏移并保证不累积迟滞；收窄自旋尾至 300µs 减少空转 CPU）
         next_deadline += compute_paced_frame_duration(
             frame_time,
             speed,
@@ -1781,7 +1956,7 @@ fn actor_loop(
         let now = Instant::now();
         if next_deadline > now {
             let wait = next_deadline - now;
-            let spin = Duration::from_millis(1);
+            let spin = Duration::from_micros(300);
             if wait > spin {
                 thread::sleep(wait - spin);
             }
@@ -1877,9 +2052,14 @@ fn build_remote_from_stream(
     quit_grace: Duration,
     save_dir: Option<PathBuf>,
 ) -> io::Result<Remote> {
+    let init_fps_milli = hs
+        .fps
+        .map(|f| (f * 1000.0).round() as u32)
+        .unwrap_or(0);
     let state = Arc::new(RemoteState {
         rate: hs.rate,
         fps: hs.fps.unwrap_or(60.0),
+        live_fps_milli: AtomicU32::new(init_fps_milli),
         running: AtomicBool::new(true),
         pump_enabled: AtomicBool::new(false),
         paused: AtomicBool::new(false),
@@ -2262,6 +2442,16 @@ impl Remote {
         self.state.ticks.load(Ordering::Relaxed)
     }
 
+    /// 实时标称帧率（优先反映运行期 `SET_SYSTEM_AV_INFO` 的最新帧率，如 Wii U 30fps）。
+    pub fn live_fps(&self) -> Option<f64> {
+        let milli = self.state.live_fps_milli.load(Ordering::Relaxed);
+        if milli > 1000 && milli < 1_000_000 {
+            Some(f64::from(milli) / 1000.0)
+        } else {
+            self.fps
+        }
+    }
+
     pub fn is_core_lost(&self) -> bool {
         self.state.core_lost.load(Ordering::Relaxed)
     }
@@ -2635,7 +2825,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
     let mut last_rate_u32 = rate as u32;
     let mut telemetry_tick = 0u64;
     let mut cached_cpu_us = process_cpu_us();
-    let mut audio_scratch: Vec<u8> = Vec::with_capacity(4096);
+    let mut reply_buf: Vec<u8> = Vec::with_capacity(8192);
     loop {
         let mut op = [0];
         if s.read(&mut op)? == 0 {
@@ -2746,43 +2936,82 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     y: py,
                     pressed: ptr_flag == 1,
                 }));
-                let (frame, audio) = unsafe { core.run_frame() };
-                let base_aspect = core.av_info().map_or(0., |info| info.aspect_ratio);
-                let aspect = frame
-                    .as_ref()
-                    .map(|f| {
-                        if f.rotation % 2 == 1 && base_aspect > 0. {
-                            1. / base_aspect
-                        } else {
-                            base_aspect
-                        }
+                let (worker_frame, audio) = unsafe {
+                    core.run_frame_into_shm(|need| {
+                        shm.as_mut().and_then(|m| m.slot_mut(shm_slot, need))
                     })
-                    .unwrap_or(0.);
-                let io_surface_id = frame.as_ref().map_or(0, |f| f.io_surface_id);
-                let (rgba, w, h) = if io_surface_id != 0 {
-                    let f = frame.as_ref().unwrap();
-                    (Vec::new(), f.width, f.height)
-                } else {
-                    frame.as_ref().map(super::frame_to_rgba).unwrap_or_default()
+                };
+                let base_aspect = core.av_info().map_or(0., |info| info.aspect_ratio);
+                let aspect_for_rot = |rot: u32| -> f32 {
+                    if rot % 2 == 1 && base_aspect > 0. {
+                        1. / base_aspect
+                    } else {
+                        base_aspect
+                    }
+                };
+                let (used_slot, w, h, aspect, io_surface_id, inline_rgba) = match worker_frame {
+                    crate::libretro::WorkerFrame::DirectShm {
+                        width,
+                        height,
+                        rotation,
+                    } => {
+                        let used = shm_slot as u8;
+                        shm_slot = (shm_slot + 1) % SHM_SLOTS;
+                        (used, width, height, aspect_for_rot(rotation), 0u32, Vec::new())
+                    }
+                    crate::libretro::WorkerFrame::Duped {
+                        width,
+                        height,
+                        rotation,
+                    } => (
+                        SHM_SLOT_DUPED,
+                        width,
+                        height,
+                        aspect_for_rot(rotation),
+                        0u32,
+                        Vec::new(),
+                    ),
+                    crate::libretro::WorkerFrame::IoSurface {
+                        id,
+                        width,
+                        height,
+                        rotation,
+                    } => (
+                        SHM_SLOT_IOSURFACE_ID,
+                        width,
+                        height,
+                        aspect_for_rot(rotation),
+                        id,
+                        Vec::new(),
+                    ),
+                    crate::libretro::WorkerFrame::Rgba {
+                        pixels,
+                        width,
+                        height,
+                        rotation,
+                    } => {
+                        let asp = aspect_for_rot(rotation);
+                        if !pixels.is_empty() {
+                            if let Some(m) = shm.as_mut() {
+                                if m.write_slot(shm_slot, &pixels) {
+                                    let used = shm_slot as u8;
+                                    shm_slot = (shm_slot + 1) % SHM_SLOTS;
+                                    (used, width, height, asp, 0u32, Vec::new())
+                                } else {
+                                    (u8::MAX, width, height, asp, 0u32, pixels)
+                                }
+                            } else {
+                                (u8::MAX, width, height, asp, 0u32, pixels)
+                            }
+                        } else {
+                            (u8::MAX, 0, 0, 0.0, 0u32, Vec::new())
+                        }
+                    }
+                    crate::libretro::WorkerFrame::Empty => {
+                        (u8::MAX, 0, 0, 0.0, 0u32, Vec::new())
+                    }
                 };
                 let disc_now = crate::libretro::disc_status();
-                let used_slot = if io_surface_id != 0 {
-                    SHM_SLOT_IOSURFACE_ID
-                } else if !rgba.is_empty() {
-                    if let Some(m) = shm.as_mut() {
-                        if m.write_slot(shm_slot, &rgba) {
-                            let used = shm_slot as u8;
-                            shm_slot = (shm_slot + 1) % SHM_SLOTS;
-                            used
-                        } else {
-                            u8::MAX
-                        }
-                    } else {
-                        u8::MAX
-                    }
-                } else {
-                    u8::MAX
-                };
                 let live_av = core.av_info();
                 let cur_fps_milli = live_av
                     .map(|a| a.fps)
@@ -2816,6 +3045,8 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 let cpu_us = cached_cpu_us;
                 let (rumble_strong, rumble_weak) = crate::libretro::rumble_state();
 
+                // 合并整帧响应至单块连续缓冲，一次 write_all 系统调用发完（原需 4-6 次）。
+                reply_buf.clear();
                 let mut hdr = [0u8; 36];
                 hdr[0] = used_slot;
                 hdr[1] = status_flags;
@@ -2834,25 +3065,31 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 } else {
                     28
                 };
-                s.write_all(&hdr[..hdr_len])?;
+                reply_buf.extend_from_slice(&hdr[..hdr_len]);
                 if io_surface_id != 0 {
-                    s.write_all(&io_surface_id.to_le_bytes())?;
-                } else if !rgba.is_empty() && used_slot == u8::MAX {
-                    s.write_all(&rgba)?;
+                    reply_buf.extend_from_slice(&io_surface_id.to_le_bytes());
+                } else if !inline_rgba.is_empty() && used_slot == u8::MAX {
+                    reply_buf.extend_from_slice(&inline_rgba);
                 }
-                audio_scratch.clear();
-                audio_scratch.reserve(audio.samples.len() * 2);
-                for sample in audio.samples {
-                    audio_scratch.extend_from_slice(&sample.to_le_bytes());
+                let audio_byte_len = audio.samples.len() * 2;
+                if audio_byte_len > LIMIT {
+                    return Err(invalid());
                 }
-                send(&mut s, &audio_scratch)?;
+                reply_buf.extend_from_slice(&(audio_byte_len as u32).to_le_bytes());
+                extend_i16_le_bytes(&mut reply_buf, &audio.samples);
                 if let Some(msg_text) = core_msg {
-                    send(&mut s, msg_text.as_bytes())?;
+                    let mb = msg_text.as_bytes();
+                    if mb.len() > LIMIT {
+                        return Err(invalid());
+                    }
+                    reply_buf.extend_from_slice(&(mb.len() as u32).to_le_bytes());
+                    reply_buf.extend_from_slice(mb);
                 }
                 if av_changed {
-                    s.write_all(&cur_fps_milli.to_le_bytes())?;
-                    s.write_all(&cur_rate_u32.to_le_bytes())?;
+                    reply_buf.extend_from_slice(&cur_fps_milli.to_le_bytes());
+                    reply_buf.extend_from_slice(&cur_rate_u32.to_le_bytes());
                 }
+                s.write_all(&reply_buf)?;
             }
             _ => return Err(invalid()),
         }
@@ -3045,6 +3282,7 @@ mod tests {
         let state = Arc::new(RemoteState {
             rate: 44100.0,
             fps: 60.0,
+            live_fps_milli: AtomicU32::new(60_000),
             running: AtomicBool::new(true),
             pump_enabled: AtomicBool::new(true),
             paused: AtomicBool::new(false),
@@ -3236,6 +3474,7 @@ mod tests {
         let state = Arc::new(RemoteState {
             rate: 44100.0,
             fps: 60.0,
+            live_fps_milli: AtomicU32::new(60_000),
             running: AtomicBool::new(false),
             pump_enabled: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -3262,7 +3501,7 @@ mod tests {
                 q.push_back(SimFrame {
                     width: 1,
                     height: 1,
-                    rgba: vec![seq as u8; 4],
+                    rgba: Arc::new(vec![seq as u8; 4]),
                     io_surface_id: 0,
                     io_surface_lease: None,
                     aspect: 1.0,
@@ -3367,6 +3606,7 @@ mod tests {
             let state = Arc::new(RemoteState {
                 rate: 44100.0,
                 fps: 60.0,
+                live_fps_milli: AtomicU32::new(60_000),
                 running: AtomicBool::new(true),
                 pump_enabled: AtomicBool::new(true),
                 paused: AtomicBool::new(false),
@@ -3420,7 +3660,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn frame_rpc_decodes_zero_copy_iosurface_id_without_pixel_payload() {
-        let (mut parent_sock, mut child_sock) =
+        let (parent_sock, mut child_sock) =
             std::os::unix::net::UnixStream::pair().expect("unix stream pair");
         let server = thread::spawn(move || {
             let mut req = [0u8; 7 + PORTS_WIRE_LEN];
@@ -3447,6 +3687,7 @@ mod tests {
         });
 
         let ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        let mut parent_sock = BufferedStream::new(parent_sock);
         let reply = send_frame_rpc(
             &mut parent_sock,
             None,
@@ -3466,7 +3707,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn frame_rpc_decodes_av_update_dynamic_fps_and_sample_rate() {
-        let (mut parent_sock, mut child_sock) =
+        let (parent_sock, mut child_sock) =
             std::os::unix::net::UnixStream::pair().expect("unix stream pair");
         let server = thread::spawn(move || {
             let mut req = [0u8; 7 + PORTS_WIRE_LEN];
@@ -3494,6 +3735,7 @@ mod tests {
         });
 
         let ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        let mut parent_sock = BufferedStream::new(parent_sock);
         let reply = send_frame_rpc(
             &mut parent_sock,
             None,
@@ -3597,7 +3839,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn step_frame_applies_av_update_and_telemetry_identically_to_actor_loop() {
-        let (mut parent_sock, mut child_sock) =
+        let (parent_sock, mut child_sock) =
             std::os::unix::net::UnixStream::pair().expect("unix stream pair");
         let server = thread::spawn(move || {
             let mut req = [0u8; 7 + PORTS_WIRE_LEN];
@@ -3626,6 +3868,7 @@ mod tests {
         let state = Arc::new(RemoteState {
             rate: 48_000.0,
             fps: 60.0,
+            live_fps_milli: AtomicU32::new(60_000),
             running: AtomicBool::new(true),
             pump_enabled: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -3646,6 +3889,7 @@ mod tests {
             key_events: Mutex::new(VecDeque::new()),
             frame_seq: AtomicU64::new(0),
         });
+        let mut parent_sock = BufferedStream::new(parent_sock);
         let mut scratch = FrameScratch::default();
         let mut fps = 60.0;
         let mut rate = 48_000.0;
@@ -3667,6 +3911,7 @@ mod tests {
         server.join().unwrap();
 
         assert!((fps - 59.94).abs() < 0.01);
+        assert_eq!(state.live_fps_milli.load(Ordering::Relaxed), 59_940);
         assert!((rate - 44_100.0).abs() < 0.1);
         assert_eq!(state.worker_cpu_us.load(Ordering::Relaxed), 42);
         assert_eq!(state.hw_backend.load(Ordering::Relaxed), HW_BACKEND_METAL);
@@ -3697,6 +3942,7 @@ mod tests {
             Arc::new(RemoteState {
                 rate: 48_000.0,
                 fps: 60.0,
+                live_fps_milli: AtomicU32::new(60_000),
                 running: AtomicBool::new(true),
                 pump_enabled: AtomicBool::new(false),
                 paused: AtomicBool::new(false),
@@ -3720,7 +3966,8 @@ mod tests {
         }
 
         // Case 1: peer drops socket mid-reply during StepFrame
-        let (mut parent_eof, mut child_eof) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (parent_eof, mut child_eof) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut parent_eof = BufferedStream::new(parent_eof);
         let peer_eof = thread::spawn(move || {
             let mut req = [0u8; 7 + PORTS_WIRE_LEN];
             child_eof.read_exact(&mut req).unwrap();
@@ -3748,7 +3995,8 @@ mod tests {
         peer_eof.join().unwrap();
 
         // Case 2: worker claims FRAME_STATUS_AV_UPDATE but truncates fps/rate tail
-        let (mut parent_trunc, mut child_trunc) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (parent_trunc, mut child_trunc) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut parent_trunc = BufferedStream::new(parent_trunc);
         let peer_trunc = thread::spawn(move || {
             let mut req = [0u8; 7 + PORTS_WIRE_LEN];
             child_trunc.read_exact(&mut req).unwrap();
@@ -3785,5 +4033,116 @@ mod tests {
         ));
         assert!(rx2.recv().unwrap().is_err());
         peer_trunc.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn frame_rpc_reuses_arc_on_duped_slot_and_recycles_pixel_pool_without_realloc() {
+        let (parent_sock, mut child_sock) =
+            std::os::unix::net::UnixStream::pair().expect("unix stream pair");
+        let mut shm_parent = ShmMapping::create_for_platform("nes").expect("shm");
+        let shm_clone_fd = unsafe { libc::dup(shm_parent.raw_fd()) };
+        let mut shm_child = ShmMapping::from_raw(shm_clone_fd).expect("shm child");
+        let frame1 = vec![0xABu8; 16 * 16 * 4];
+        let frame3 = vec![0xCDu8; 16 * 16 * 4];
+        let f1_c = frame1.clone();
+        let f3_c = frame3.clone();
+
+        let server = thread::spawn(move || {
+            let mut req = [0u8; 7 + PORTS_WIRE_LEN];
+            for (round, slot) in [(0usize, 0u8), (1, SHM_SLOT_DUPED), (2, 1u8)] {
+                child_sock.read_exact(&mut req).expect("read req");
+                if round == 0 {
+                    assert!(shm_child.write_slot(0, &f1_c));
+                } else if round == 2 {
+                    assert!(shm_child.write_slot(1, &f3_c));
+                }
+                let mut reply = Vec::with_capacity(64);
+                reply.push(slot);
+                reply.push(0);
+                reply.push(HW_BACKEND_VULKAN);
+                reply.push(0);
+                reply.extend_from_slice(&16u32.to_le_bytes());
+                reply.extend_from_slice(&16u32.to_le_bytes());
+                reply.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+                reply.extend_from_slice(&0u64.to_le_bytes());
+                reply.extend_from_slice(&0u16.to_le_bytes());
+                reply.extend_from_slice(&0u16.to_le_bytes());
+                let samples = [10i16, -20i16, 30i16, -40i16];
+                reply.extend_from_slice(&((samples.len() * 2) as u32).to_le_bytes());
+                extend_i16_le_bytes(&mut reply, &samples);
+                child_sock.write_all(&reply).expect("write coalesced reply");
+            }
+        });
+
+        let mut parent = BufferedStream::new(parent_sock);
+        let mut scratch = FrameScratch::default();
+        let ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        let r1 = send_frame_rpc_with_scratch(
+            &mut parent,
+            Some(&shm_parent),
+            &ports,
+            None,
+            Duration::from_secs(2),
+            &mut scratch,
+        )
+        .expect("r1");
+        let (img1, w1, h1) = r1.image.expect("img1");
+        assert_eq!((w1, h1), (16, 16));
+        assert_eq!(&*img1, &frame1);
+        assert_eq!(r1.audio, vec![10, -20, 30, -40]);
+
+        // Frame 2: SHM_SLOT_DUPED 必须零拷贝复用同一个 Arc 实例（O(1) ptr_eq）
+        let r2 = send_frame_rpc_with_scratch(
+            &mut parent,
+            Some(&shm_parent),
+            &ports,
+            None,
+            Duration::from_secs(2),
+            &mut scratch,
+        )
+        .expect("r2");
+        let (img2, w2, h2) = r2.image.expect("img2");
+        assert_eq!((w2, h2), (16, 16));
+        assert!(Arc::ptr_eq(&img1, &img2));
+
+        // 释放外部持有后继续读入新帧，pixel_pool 应在容量上限内复用已分配槽位
+        let img1_ptr = img1.as_ptr();
+        drop(img1);
+        drop(img2);
+        // 清掉 last_frame 模拟下一轮新帧到来时所有外部引用均已释放
+        scratch.last_frame = None;
+        let r3 = send_frame_rpc_with_scratch(
+            &mut parent,
+            Some(&shm_parent),
+            &ports,
+            None,
+            Duration::from_secs(2),
+            &mut scratch,
+        )
+        .expect("r3");
+        let (img3, _, _) = r3.image.expect("img3");
+        assert_eq!(&*img3, &frame3);
+        assert_eq!(img3.as_ptr(), img1_ptr, "pixel_pool must recycle buffer in-place");
+        let _ = &mut shm_parent;
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn buffered_stream_handles_small_and_large_reads_accurately() {
+        let mut data = Vec::with_capacity(20_000);
+        for i in 0..20_000u32 {
+            data.push((i % 251) as u8);
+        }
+        let mut bs = BufferedStream::new(io::Cursor::new(data.clone()));
+        let mut head = [0u8; 28];
+        bs.read_exact(&mut head).unwrap();
+        assert_eq!(&head[..], &data[..28]);
+        let mut mid = [0u8; 3200];
+        bs.read_exact(&mut mid).unwrap();
+        assert_eq!(&mid[..], &data[28..3228]);
+        let mut tail = vec![0u8; data.len() - 3228];
+        bs.read_exact(&mut tail).unwrap();
+        assert_eq!(&tail[..], &data[3228..]);
     }
 }
