@@ -18,12 +18,32 @@ use std::{
 /// 把核心帧转换为 RGBA 并按 SET_ROTATION 转正，返回（像素, 宽, 高）。
 /// 竖屏街机游戏（CPS1 射击等）在核心内部横躺渲染，旋转值逐帧跟随核心报告。
 pub fn frame_to_rgba(frame: &VideoFrame) -> (Vec<u8>, u32, u32) {
-    let mut rgba = match frame.format {
-        PixelFormat::Xrgb8888 => xrgb8888_to_rgba(frame),
-        PixelFormat::Rgb565 => rgb565_to_rgba(frame),
-        PixelFormat::Rgba8 => frame.pixels.clone(),
+    let mut rgba = if frame.io_surface_id != 0 && frame.pixels.is_empty() {
+        retrobox_video::metal_frontend::readback_iosurface_id_rgba(
+            frame.io_surface_id,
+            frame.width,
+            frame.height,
+        )
+        .unwrap_or_else(|| vec![0; frame.width as usize * frame.height as usize * 4])
+    } else {
+        match frame.format {
+            PixelFormat::Xrgb8888 => xrgb8888_to_rgba(frame),
+            PixelFormat::Rgb565 => rgb565_to_rgba(frame),
+            PixelFormat::Rgba8 => frame.pixels.clone(),
+        }
     };
     rotate_rgba(&mut rgba, frame.width, frame.height, frame.rotation)
+}
+
+/// UI 呈现通道收到的单帧输出（兼容 CPU RGBA 缓冲与 macOS 跨进程 `IOSurfaceID` 零拷贝）。
+#[derive(Debug)]
+pub enum DeliveredFrame {
+    Rgba(Vec<u8>, u32, u32),
+    NativeIOSurface {
+        surface_id: u32,
+        width: u32,
+        height: u32,
+    },
 }
 
 /// 逆时针旋转 RGBA 缓冲 rotation × 90 度，返回旋转后的缓冲与尺寸。
@@ -997,6 +1017,7 @@ pub struct Runtime {
     pub active_game_id: Option<String>,
     pub platform: String,
     pub pending_picture: Option<(Vec<u8>,u32,u32)>,
+    pub pending_io_surface: Option<(u32, u32, u32)>,
     pub pending_frame_meta: Option<retrobox_video::enhance::FrameMeta>,
     pub display_aspect: f32,
     pub audio: AudioOutput,
@@ -1048,6 +1069,7 @@ impl Runtime {
             nominal_fps_cache: None,
             supports_save_state_cache: false,
             pending_picture: None,
+            pending_io_surface: None,
             pending_frame_meta: None,
             display_aspect: 0.,
             audio: AudioOutput::new(),
@@ -1492,6 +1514,8 @@ impl Runtime {
         }
         if crate::libretro::hw_render_is_gl() {
             core_process::HW_BACKEND_GL
+        } else if crate::libretro::hw_render_is_metal() {
+            core_process::HW_BACKEND_METAL
         } else if crate::libretro::hw_render_requested() {
             core_process::HW_BACKEND_VULKAN
         } else {
@@ -1620,7 +1644,7 @@ impl Runtime {
         frame: crate::sim_thread::SimFrame,
         nominal_fps: f32,
         reset_epoch: u64,
-    ) -> Option<(Vec<u8>, u32, u32)> {
+    ) -> Option<DeliveredFrame> {
         self.audio.push(&frame.audio, frame.sample_rate);
         if frame.width > 0 && frame.height > 0 {
             self.display_aspect = frame.aspect;
@@ -1640,7 +1664,15 @@ impl Runtime {
                 aux_depth: None,
                 aux_motion_vectors: None,
             });
-            Some((frame.rgba, frame.width, frame.height))
+            if frame.io_surface_id != 0 {
+                Some(DeliveredFrame::NativeIOSurface {
+                    surface_id: frame.io_surface_id,
+                    width: frame.width,
+                    height: frame.height,
+                })
+            } else {
+                Some(DeliveredFrame::Rgba(frame.rgba, frame.width, frame.height))
+            }
         } else {
             None
         }
@@ -1655,11 +1687,27 @@ impl Runtime {
         }))
     }
 
-    /// 阶段 4：UI 线程的每 tick 入口。
+    /// 兼容入口：统一返回 CPU RGBA 像素（遇到 `IOSurfaceID` 时自动按需读回）。
+    pub fn tick_raw(&mut self) -> Result<Option<(Vec<u8>, u32, u32)>, String> {
+        Ok(match self.tick_delivered()? {
+            Some(DeliveredFrame::Rgba(rgba, w, h)) => Some((rgba, w, h)),
+            Some(DeliveredFrame::NativeIOSurface {
+                surface_id,
+                width,
+                height,
+            }) => retrobox_video::metal_frontend::readback_iosurface_id_rgba(
+                surface_id, width, height,
+            )
+            .map(|rgba| (rgba, width, height)),
+            None => None,
+        })
+    }
+
+    /// 阶段 4：UI 线程的每 tick 入口（零拷贝 `IOSurfaceID` 或 RGBA 缓冲）。
     ///
     /// 无论远程隔离进程还是后台模拟线程：只把输入送进去，非阻塞取回最新帧——
     /// **UI 主线程绝不调 retro_run、绝不阻塞 IPC、绝不等 GPU**。
-    pub fn tick_raw(&mut self) -> Result<Option<(Vec<u8>,u32,u32)>, String> {
+    pub fn tick_delivered(&mut self) -> Result<Option<DeliveredFrame>, String> {
         if !self.has_game() {
             return Ok(None);
         }
@@ -1727,7 +1775,6 @@ impl Runtime {
         let reset_epoch = self.current_reset_epoch();
         Ok(frame.map(|frame| {
             self.display_aspect = if frame.rotation % 2 == 1 && aspect > 0. { 1. / aspect } else { aspect };
-            let (rgba, w, h) = frame_to_rgba(&frame);
             self.sync_frame_seq = self.sync_frame_seq.wrapping_add(1);
             let pts_ns = ((self.sync_frame_seq as f64) * (1_000_000_000.0 / f64::from(nominal_fps))) as u64;
             self.pending_frame_meta = Some(retrobox_video::enhance::FrameMeta {
@@ -1738,15 +1785,24 @@ impl Runtime {
                 speed_multiplier: self.speed,
                 content_class: retrobox_video::enhance::content_class_for_platform(
                     &self.platform,
-                    w,
-                    h,
+                    frame.width,
+                    frame.height,
                 ),
                 aspect_ratio: self.display_aspect,
                 crop_px: 0,
                 aux_depth: None,
                 aux_motion_vectors: None,
             });
-            (rgba, w, h)
+            if frame.io_surface_id != 0 {
+                DeliveredFrame::NativeIOSurface {
+                    surface_id: frame.io_surface_id,
+                    width: frame.width,
+                    height: frame.height,
+                }
+            } else {
+                let (rgba, w, h) = frame_to_rgba(&frame);
+                DeliveredFrame::Rgba(rgba, w, h)
+            }
         }))
     }
 }

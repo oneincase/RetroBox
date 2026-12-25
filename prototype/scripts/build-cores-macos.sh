@@ -237,4 +237,5 @@ RetroBox macOS arm64 core provenance (24 cores / 26 platforms):
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-{macos,jdk9-compat,hide-dock}.patch)
 - Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro, macOS 15.0+)
 - ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, macOS 15.0+)
+  Patches: prototype/scripts/cemu-libretro-{01-metal-headless,02-metal-backend}.patch
 EOF

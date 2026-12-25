@@ -8,7 +8,7 @@ use super::options::{
 use super::registry::BackendRegistry;
 use super::resource::{
     FrameInterpInputSpec, FrameMeta, FramePayload, FrameTarget, NativeSurfaceLease,
-    NativeTextureHandle, PixelLayout, RetroFilterSpec, SuperResInputSpec,
+    NativeTextureHandle, PixelLayout, RetroFilterSpec, SuperResInputSpec, SyncContract,
 };
 use super::scene_cut::SceneCutDetector;
 use super::thermal::{EnhanceTier, ThermalGovernor};
@@ -560,6 +560,15 @@ impl EnhancementPipeline {
             } else if let Some((rgba, w, h)) = input.as_cpu_rgba() {
                 self.last_sr_cache = None;
                 (Arc::new(rgba.to_vec()), w, h, None, None)
+            } else if let FramePayload::GpuTexture {
+                handle,
+                width,
+                height,
+                ..
+            } = input
+            {
+                self.last_sr_cache = None;
+                (Arc::new(Vec::new()), *width, *height, Some(*handle), None)
             } else {
                 self.last_sr_cache = None;
                 (Arc::new(Vec::new()), 0, 0, None, None)
@@ -596,12 +605,25 @@ impl EnhancementPipeline {
                 content_class: fi_content_class,
             };
             self.ensure_fi_pass(fi_spec, &options);
-            let sr_payload = FramePayload::CpuBuffer {
-                data: Arc::clone(&sr_rgba),
-                width: sr_w,
-                height: sr_h,
-                stride_bytes: sr_w * 4,
-                layout: PixelLayout::Rgba8Unorm,
+            let sr_payload = if let (Some(native), true) = (sr_native, sr_rgba.is_empty()) {
+                FramePayload::GpuTexture {
+                    handle: native,
+                    width: sr_w,
+                    height: sr_h,
+                    layout: match native {
+                        NativeTextureHandle::AppleMetal { .. } => PixelLayout::Bgra8Unorm,
+                        _ => PixelLayout::Rgba8Unorm,
+                    },
+                    sync: SyncContract::default(),
+                }
+            } else {
+                FramePayload::CpuBuffer {
+                    data: Arc::clone(&sr_rgba),
+                    width: sr_w,
+                    height: sr_h,
+                    stride_bytes: sr_w * 4,
+                    layout: PixelLayout::Rgba8Unorm,
+                }
             };
             let needs_post_scale =
                 eff_sr == SuperResMode::Off && (out_w != sr_w || out_h != sr_h);

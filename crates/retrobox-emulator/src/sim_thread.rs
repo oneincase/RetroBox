@@ -26,11 +26,12 @@ pub enum SimCmd {
     Quit,
 }
 
-/// 模拟线程 → UI 的一帧（RGBA 已转好，音频随帧带过来，附带单调序号与时间戳供画质增强去重/插帧）。
+/// 模拟线程 → UI 的一帧（RGBA 已转好，或携带 macOS 跨进程 `IOSurface` 零拷贝 ID；音频随帧带过来）。
 pub struct SimFrame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    pub io_surface_id: u32,
     pub aspect: f32,
     pub audio: Vec<i16>,
     pub sample_rate: f64,
@@ -268,17 +269,20 @@ fn sim_loop(
         if let Some(vf) = frame_opt {
             produced.fetch_add(1, Ordering::Relaxed);
             frame_seq = frame_seq.wrapping_add(1);
-            // A PSP 8× frame is ~32 MiB. Move the readback buffer into the queue.
-            let (rgba, w, h) = if vf.rotation == 0 && vf.format == crate::libretro::PixelFormat::Rgba8 {
-                (vf.pixels, vf.width, vf.height)
+            let (rgba, w, h, io_surface_id) = if vf.io_surface_id != 0 {
+                (Vec::new(), vf.width, vf.height, vf.io_surface_id)
+            } else if vf.rotation == 0 && vf.format == crate::libretro::PixelFormat::Rgba8 {
+                (vf.pixels, vf.width, vf.height, 0)
             } else {
-                crate::runtime::frame_to_rgba(&vf)
+                let (rgba, w, h) = crate::runtime::frame_to_rgba(&vf);
+                (rgba, w, h, 0)
             };
             let mut q = frames.lock().unwrap();
             push_bounded(&mut q, SimFrame {
                 width: w,
                 height: h,
                 rgba,
+                io_surface_id,
                 aspect: if vf.rotation % 2 == 1 && live_aspect > 0.0 {
                     1.0 / live_aspect
                 } else {
@@ -301,6 +305,7 @@ fn sim_loop(
                 width: 0,
                 height: 0,
                 rgba: Vec::new(),
+                io_surface_id: 0,
                 aspect: live_aspect,
                 audio: audio.samples,
                 sample_rate: live_rate,
@@ -351,6 +356,7 @@ mod tests {
             width: 1,
             height: 1,
             rgba: vec![tag as u8; 4],
+            io_surface_id: 0,
             aspect: 1.0,
             audio: vec![],
             sample_rate: 44100.0,

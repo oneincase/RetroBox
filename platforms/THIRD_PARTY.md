@@ -41,7 +41,7 @@ For full macOS historical build notes see [`platforms/macos/THIRD_PARTY.md`](./m
 | Dolphin | GameCube | libretro/dolphin | GPL-2.0-or-later | Headless Vulkan/GL negotiated |
 | PCSX2 | PS2 | libretro/pcsx2 | GPL-3.0 | Requires user-dumped PS2 BIOS |
 | Vita3K (libretro) | PS Vita | WizzardSK/vita3k-libretro (`libretro`) | GPL-2.0-or-later | Built with `BUILD_VITA3K=1`; requires user `vita3k/firmware.pup` + `preinst.pup` |
-| ParaLLEl GX2 (Cemu) | Wii U | libretro/parallel-gx2 (`libretro`) | MPL-2.0 | Built with `BUILD_CEMU=1`; staged as `cemu_libretro` (fallback `parallel_gx2_libretro`); `.wud`/`.wux`/`.iso` need `*.key` or `Cemu/keys.txt` |
+| ParaLLEl GX2 (Cemu) | Wii U | libretro/parallel-gx2 (`libretro`) | MPL-2.0 | Built with `BUILD_CEMU=1`; staged as `cemu_libretro` (fallback `parallel_gx2_libretro`); macOS carries `cemu-libretro-{01-metal-headless,02-metal-backend}.patch`; `.wud`/`.wux`/`.iso` need `*.key` or `Cemu/keys.txt` |
 | Ruffle (libretro) | Flash (SWF) | JesseTG/ruffle_libretro | MIT OR Apache-2.0 | Built with `ruffle-libretro-wgpu-core-vulkan.patch` |
 | FreeJ2ME | J2ME | hex007/freej2me | GPL-3.0 | Uses `freej2me-hide-dock.patch` (`__APPLE__` guarded) + bundled Temurin `jlink` JRE |
 

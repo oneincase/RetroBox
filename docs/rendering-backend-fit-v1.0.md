@@ -11,7 +11,7 @@
 对仓库现存 24 枚核心二进制与多平台实测后，确认固定单队列在两个维度上均不是最优解：
 
 1. **宿主 OS 维度不同**：
-   - **macOS / iOS**：Apple 原生 Metal / MetalFX 最优；`libretro.h` ABI 不存在 `RETRO_HW_CONTEXT_METAL`，硬件核心需通过 `Vulkan (MoltenVK -> Metal)` 或兼容的 OpenGL（macOS 封顶 `4.1 Core`，iOS 无桌面 OpenGL Core）。
+   - **macOS / iOS**：Apple 原生 Metal / MetalFX 最优；常规 Libretro 核心走 `Vulkan (MoltenVK -> Metal)` 或兼容的 OpenGL（macOS 封顶 `4.1 Core`，iOS 无桌面 OpenGL Core），其中 Wii U (`cemu_libretro` / `parallel-gx2`) 自 v0.3 M3.3 起 via `RETRO_HW_CONTEXT_METAL=13` 与 `RETRO_HW_RENDER_INTERFACE_METAL=8` 在 macOS 15+ 走原生离屏 Metal + 跨进程 `IOSurface` 零拷贝（保留 `RETROBOX_WIIU_BACKEND=vulkan` / MoltenVK 回退）。
    - **Windows**：显示增强层（`wgpu`）原生最适配 `DX12 > Vulkan`（不得强制放弃 DX12）；核心侧现有前端提供 `Vulkan` 与 `OpenGL`，未来可按具体核心评估扩展 `RETRO_HW_CONTEXT_D3D11/D3D12`。
    - **Linux**：依赖 Mesa Vulkan（RADV / ANV / NVK）与动态 `libEGL.so.1`；驱动与 Core 版本差异显著，需逐版本探测。
    - **Android / HarmonyOS（v0.3 规划）**：桌面计算重型后端（如 N64 `ParaLLEl-RDP`）在部分中低端移动 GPU 上易受驱动或功耗限制，`GLideN64`（GLES 3.x）往往比强上 Vulkan 更加稳定和省电。
@@ -38,7 +38,7 @@
 
 | 宿主 OS | 核心侧可用硬件后端 | 显示增强最优栈 | 特殊环境与加载约束 |
 |---|---|---|---|
-| **macOS** | `Vulkan (MoltenVK)`、`OpenGL Core <= 4.1`、`OpenGL 2.1 Compat` | Metal / MetalFX (`apple.metalfx`) | 1. OpenGL 封顶 `4.1`，**严禁**对需 GL `4.2+`（PCSX2）或 GLSL `430`/`4.3+`（Citra）的核心返回 OpenGL 上下文；<br>2. `--retrobox-core-worker` 必须随 `RETROBOX_VULKAN_LIBRARY` 同步向 `DYLD_FALLBACK_LIBRARY_PATH` 注入 sidecar `libMoltenVK.dylib` 所在目录，保证自行 `dlopen("libMoltenVK.dylib")` 的核心（如 PCSX2 `Vulkan` / PPSSPP）复用同一份 MoltenVK 镜像 |
+| **macOS** | `Metal (cemu 离屏 IOSurface)`、`Vulkan (MoltenVK)`、`OpenGL Core <= 4.1`、`OpenGL 2.1 Compat` | Metal / MetalFX (`apple.metalfx`) | 1. OpenGL 封顶 `4.1`，**严禁**对需 GL `4.2+`（PCSX2）或 GLSL `430`/`4.3+`（Citra）的核心返回 OpenGL 上下文；<br>2. `--retrobox-core-worker` 必须随 `RETROBOX_VULKAN_LIBRARY` 同步向 `DYLD_FALLBACK_LIBRARY_PATH` 注入 sidecar `libMoltenVK.dylib` 所在目录，保证自行 `dlopen("libMoltenVK.dylib")` 的核心（如 PCSX2 `Vulkan` / PPSSPP）复用同一份 MoltenVK 镜像；<br>3. Cemu 原生 Metal 经 `SHM_SLOT_IOSURFACE_ID=0xFE` 零拷贝透传，保留 `RETROBOX_WIIU_METAL_SHM=1`（Step 2 SHM）与 `RETROBOX_WIIU_BACKEND=vulkan` 回退 |
 | **Windows** | `Vulkan`、`OpenGL Core (按需 3.3/4.2/4.3)`、`OpenGL Compat` *(未来可选扩展 `D3D11/D3D12`)* | `wgpu` 原生优先 `DX12 > Vulkan` | WGL 启动严格探测 `wglCreateContextAttribsARB`，拒绝静默降级至 Legacy WGL 2.1 满足 Core 请求 |
 | **Linux** | `Vulkan (Mesa/NVK)`、`OpenGL Core/Compat`（动态 `libEGL.so.1`） | `wgpu`（Vulkan） | `probe_modern_egl_context` 必须严格绑定 `EGL_OPENGL_API` 并校验 `GL_MAJOR_VERSION/MINOR_VERSION`，禁止静默退到 GLES 误导桌面 Core 选型 |
 | **iOS (v0.3)** | `Vulkan (MoltenVK)` | Metal / MetalFX | 无桌面 OpenGL Core；无 Vulkan 仅走支持 SW 的核心 |

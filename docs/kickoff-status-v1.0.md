@@ -1,5 +1,25 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 M3.3（`GFX-006`）：macOS 15+ Cemu 原生 Metal 离屏 SHM 与跨进程 `IOSurface` 零拷贝（2026-12-25）
+
+### 完成清单
+- **Cemu / `parallel-gx2` macOS 15+ 无头 Metal + 4 槽 `IOSurface` 补丁（[`cemu-libretro-01-metal-headless.patch`](../prototype/scripts/cemu-libretro-01-metal-headless.patch) / [`cemu-libretro-02-metal-backend.patch`](../prototype/scripts/cemu-libretro-02-metal-backend.patch)）**：
+  - 修复 `MetalLayerHandle` 无 `NSView` / `CAMetalLayer` 空安全保护；扩展 `MetalRenderer(bool headless)`，新增 `m_compositeTexture`（搭配 `BGRA8Unorm` / `BGRA8Unorm_sRGB` 视图匹配 TV/DRC sRGB 输出状态）、DRC `LibretroDRC` 分/合屏视口合成、4 槽全局可见 `'BGRA'` `IOSurfaceRef` 环与 `waitUntilCompleted()` 提交栅栏；
+  - 新增 `src/libretro/libretro_metal.h`（`RETRO_HW_CONTEXT_METAL = 13`、`RETRO_HW_RENDER_INTERFACE_METAL = 8` v1 `set_iosurface`），并在 `libretro_core_options.h` + `CemuLibretro.cpp` 启用 `SelectedGraphicsAPI::Metal`（macOS 默认 `"Metal"`，支持 `cemu_gpu_api = "Vulkan"` Step 1 回退，并在前端未提供 Metal HW Render 时自动降级 Step 2 `CopyPresentedXRGB8888` 离屏 SHM）。
+- **Libretro Metal 前端桥与零拷贝 GPU 直采管线（[`metal_frontend.rs`](../crates/retrobox-video/src/metal_frontend.rs) / [`apple_bridge.m`](../crates/retrobox-video/src/enhance/macos/apple_bridge.m) / [`macos/mod.rs`](../crates/retrobox-video/src/enhance/macos/mod.rs) / [`pipeline.rs`](../crates/retrobox-video/src/enhance/pipeline.rs) / [`video/graphics.rs`](../crates/retrobox-video/src/graphics.rs)）**：
+  - `metal_frontend` 注册 `RetroHwRenderInterfaceMetal`，捕获核心 `set_iosurface` 提交的 `(io_surface_id, width, height)`，提供 `metal_hw_available` 探针、`IOSurfaceLookup` 持有与 `readback_iosurface_id_rgba`（Step 2 `RETROBOX_WIIU_METAL_SHM=1` 验证及截图按需回读）；
+  - `apple_bridge.m` 补齐 `rb_macos_upscale_iosurface`（直接绑定 `'BGRA'` `IOSurface` 至 `MTLFXSpatialScaler` / EASU / PixelArt 与 RetroMask 输出零拷贝 `IOSurface` 环）及 `rb_macos_fi_push_iosurface`（GPU compute 直接转换 `'BGRA'` 至光流金字塔关键帧，免 CPU 拷贝与 `copyFromTexture` 色道错位），打通 `FramePayload::GpuTexture(AppleMetal)` 经过超分/插帧到 Slint 的全链零拷贝。
+- **跨进程 worker / IPC / UI 呈现实装（[`ffi.rs`](../crates/retrobox-emulator/src/libretro/ffi.rs) / [`callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs) / [`env.rs`](../crates/retrobox-emulator/src/libretro/env.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`render_fit.rs`](../crates/retrobox-emulator/src/libretro/render_fit.rs) / [`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs) / [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) / [`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`app/graphics.rs`](../crates/retrobox-app/src/graphics.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：
+  - `render_fit` 将 `wiiu` 在 macOS/iOS 切换为 `Metal -> Vulkan`（`cemu_gpu_api = Metal`、`PreferredHwContext::Metal = 4`），支持 `RETROBOX_WIIU_BACKEND=vulkan` 回退；
+  - `core_process` 新增 `HW_BACKEND_METAL = 3` 与 `SHM_SLOT_IOSURFACE_ID = 0xFE`（每帧仅经 Unix Socket 传递 4 字节 `IOSurfaceID`），经 `Runtime::tick_delivered` 交由 `Display`：无滤镜 1:1 直连 `macos_shell::prepare_iosurface_image`（`CGLTexImageIOSurface2D`），开启增强则直接在工作线程 `IOSurfaceLookup` 上 GPU；Perf HUD 标注 `Metal`。
+
+### 验证结果
+- `bash prototype/scripts/build-cores-macos.sh cemu`：实机 `macOS arm64`（`MACOS_MINVER=15.0`）自动应用两枚补丁并编出 `platforms/macos/cemu_libretro.dylib`（`23M`，零新增文件编译警告，已链接 `Metal.framework` 与 `IOSurface.framework`）。
+- `RETROBOX_WIIU_CORE=.../cemu_libretro.dylib cargo test -p retrobox-emulator cemu_core_exposes_metal_gpu_api_and_passes_abi -- --ignored --nocapture`：**passed**（真机加载 `cemu_libretro.dylib` 通过 `probe_abi`，日志实测 `Metal graphics API selected`，注册 `cemu_gpu_api` 默认 `"Metal"`）。
+- `python3 prototype/scripts/check-docs.py` & `bash -n prototype/scripts/build-*.sh prototype/scripts/build-cores-*.sh`：**0 错误 / 0 断链**。
+- `RUSTFLAGS="-D warnings" cargo check --workspace --all-targets` & `cargo xwin check --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `cargo test --workspace --no-fail-fast`：**255 passed, 0 failed, 43 ignored**（`retrobox-app` 58 passed / 38 ignored、`retrobox-domain` 22 passed、`retrobox-emulator` 68 passed / 1 ignored、`retrobox-library` 33 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-video` 47 passed / 3 ignored；新增 `metal_hw_interface_callback_records_and_clears_surface_id`、`macos_global_iosurface_lookup_and_zero_copy_enhance_roundtrip`、`wiiu_prefers_metal_then_vulkan_on_macos_and_vulkan_then_gl45_on_win_linux`、`frame_rpc_decodes_zero_copy_iosurface_id_without_pixel_payload` 与 `#[ignore]` `cemu_core_exposes_metal_gpu_api_and_passes_abi`；完整合法 Wii U ROM 3D 出帧与几何着色器实机长稳待 QA 阶段配合测试内容复验）。
+
 ## v0.3 M3.2（`EMU-008`）：Wii U（`cemu_libretro` / `parallel-gx2`）基线接入（2026-12-25）
 
 ### 完成清单

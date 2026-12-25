@@ -11,9 +11,10 @@ mod vfs;
 
 pub use callbacks::{
     clear_hw_render, core_lost, core_shutdown_requested, disc_status, hw_render_callback,
-    hw_render_is_gl, hw_render_negotiation, hw_render_requested, hw_shared_context_requested,
-    reset_rumble, retrobox_note_core_log, rumble_state, save_directory, send_keyboard_event,
-    set_disc_index, set_save_directory, set_system_directory, take_core_message,
+    hw_render_is_gl, hw_render_is_metal, hw_render_negotiation, hw_render_requested,
+    hw_shared_context_requested, reset_rumble, retrobox_note_core_log, rumble_state,
+    save_directory, send_keyboard_event, set_disc_index, set_save_directory,
+    set_system_directory, take_core_message,
 };
 pub use core::LibretroCore;
 pub(crate) use core::extract_zip_disc;
@@ -1163,5 +1164,43 @@ mod frontend_tests {
             assert_eq!(input_state(4, super::ffi::DEVICE_JOYPAD, 0, 0), 0);
         }
         super::callbacks::clear_session_env_state();
+    }
+
+    #[test]
+    #[ignore = "needs compiled cemu_libretro via RETROBOX_WIIU_CORE (or platforms/macos/cemu_libretro.dylib)"]
+    fn cemu_core_exposes_metal_gpu_api_and_passes_abi() {
+        let _guard = globals_guard();
+        let default_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../platforms/macos/cemu_libretro.dylib");
+        let path = std::env::var_os("RETROBOX_WIIU_CORE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or(default_path);
+        assert!(path.exists(), "missing cemu core at {}", path.display());
+        let profile = platforms::profile_for("wiiu").expect("wiiu profile");
+        let id = LibretroCore::probe_abi(&path, profile).expect("cemu probe_abi");
+        assert!(!id.is_empty());
+
+        let tmp = std::env::temp_dir().join("retrobox_cemu_abi_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        set_system_directory(&tmp).expect("set system dir");
+        set_save_directory(&tmp).expect("set save dir");
+
+        let core = unsafe { LibretroCore::load(&path, profile) }.expect("load cemu core");
+        let opts = core_option_entries();
+        let gpu_opt = opts
+            .iter()
+            .find(|o| o.key == "cemu_gpu_api")
+            .expect("cemu_gpu_api option must be registered");
+        assert!(
+            gpu_opt.values.iter().any(|(v, _)| v == "Metal"),
+            "cemu_gpu_api values missing Metal: {:?}",
+            gpu_opt.values
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(gpu_opt.default_value, "Metal");
+        drop(core);
+        super::callbacks::clear_session_env_state();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

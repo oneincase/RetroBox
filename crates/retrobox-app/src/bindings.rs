@@ -3311,14 +3311,26 @@ fn start_main_loop(
             {
                 let mut rt = runtime.borrow_mut();
                 rt.ensure_sim();
-                let image = rt.tick_raw().ok().flatten();
+                let delivered = rt.tick_delivered().ok().flatten();
                 let pause = rt.input.take_pause_request();
                 let worker_count_ticks = rt.sim_tick_count().is_none();
-                if image.is_some() && worker_count_ticks {
+                if delivered.is_some() && worker_count_ticks {
                     perf_delivered += 1;
                 }
-                if let Some(image) = image {
-                    rt.pending_picture = Some(image);
+                match delivered {
+                    Some(retrobox_emulator::runtime::DeliveredFrame::Rgba(rgba, w, h)) => {
+                        rt.pending_io_surface = None;
+                        rt.pending_picture = Some((rgba, w, h));
+                    }
+                    Some(retrobox_emulator::runtime::DeliveredFrame::NativeIOSurface {
+                        surface_id,
+                        width,
+                        height,
+                    }) => {
+                        rt.pending_picture = None;
+                        rt.pending_io_surface = Some((surface_id, width, height));
+                    }
+                    None => {}
                 }
                 drop(rt);
                 if pause {

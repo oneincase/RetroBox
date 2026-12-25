@@ -11,6 +11,7 @@
 pub mod enhance;
 pub mod gl_frontend;
 pub mod graphics;
+pub mod metal_frontend;
 pub mod surface;
 pub mod vulkan_context;
 

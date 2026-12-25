@@ -1,10 +1,11 @@
 //! Libretro `retro_environment` C 回调分发器。
 
 use super::callbacks::{
-    apply_geometry_update, apply_system_av_info_update, get_sensor_input, record_core_message,
-    save_directory_ptr, set_rumble_state, set_sensor_state, system_directory_ptr, DISK_CONTROL,
-    FRAME_TIME_CALLBACK, HW_NEGOTIATION, HW_RENDER, HW_SHARED_CONTEXT, KEYBOARD_CALLBACK,
-    PIXEL_FORMAT, ROTATION, SHUTDOWN_REQUESTED, VULKAN_INTERFACE_READY,
+    apply_geometry_update, apply_system_av_info_update, get_sensor_input, hw_render_is_metal,
+    record_core_message, save_directory_ptr, set_rumble_state, set_sensor_state,
+    system_directory_ptr, DISK_CONTROL, FRAME_TIME_CALLBACK, HW_NEGOTIATION, HW_RENDER,
+    HW_SHARED_CONTEXT, KEYBOARD_CALLBACK, METAL_INTERFACE_READY, PIXEL_FORMAT, ROTATION,
+    SHUTDOWN_REQUESTED, VULKAN_INTERFACE_READY,
 };
 use super::ffi::{
     retrobox_log_shim, CoreOptionDefinition, CoreOptionsV1Intl, CoreOptionsV2, CoreOptionsV2Intl,
@@ -21,9 +22,9 @@ use super::ffi::{
     ENV_SET_DISK_CONTROL_INTERFACE, ENV_SET_GEOMETRY, ENV_SET_HW_RENDER,
     ENV_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, ENV_SET_HW_SHARED_CONTEXT, ENV_SET_MESSAGE,
     ENV_SET_MESSAGE_EXT, ENV_SET_PIXEL_FORMAT, ENV_SET_ROTATION, ENV_SET_SYSTEM_AV_INFO,
-    ENV_SET_VARIABLES, ENV_SHUTDOWN, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL,
-    RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
-    RETRO_LOG_INFO,
+    ENV_SET_VARIABLES, ENV_SHUTDOWN, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_METAL,
+    RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3,
+    RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_LOG_INFO,
 };
 use super::options::{
     options, retro_language_id, store_v0_variables, store_v1_intl_defaults,
@@ -35,6 +36,14 @@ use super::render_fit::{
 };
 use super::vfs::{retro_vfs_interface_info, RetroVfsInterface, ENV_GET_VFS_INTERFACE, VFS_INTERFACE};
 use std::ffi::{c_char, c_void, CStr};
+
+static METAL_HW_RENDER_INTERFACE: retrobox_video::metal_frontend::RetroHwRenderInterfaceMetal =
+    retrobox_video::metal_frontend::RetroHwRenderInterfaceMetal {
+        interface_type: retrobox_video::metal_frontend::RETRO_HW_RENDER_INTERFACE_METAL,
+        interface_version: retrobox_video::metal_frontend::RETRO_HW_RENDER_INTERFACE_METAL_VERSION,
+        handle: std::ptr::null_mut(),
+        set_iosurface: Some(retrobox_video::metal_frontend::set_iosurface_callback),
+    };
 
 pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
     match command {
@@ -275,6 +284,13 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                     .write(callback);
                 *HW_RENDER.lock().unwrap() = Some(callback);
                 true
+            } else if requested.context_type == RETRO_HW_CONTEXT_METAL {
+                if !retrobox_video::metal_frontend::metal_hw_available() {
+                    *HW_RENDER.lock().unwrap() = None;
+                    return false;
+                }
+                *HW_RENDER.lock().unwrap() = Some(requested);
+                true
             } else if requested.context_type
                 != retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN
             {
@@ -303,6 +319,10 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                         .write(retrobox_video::vulkan_context::RETRO_HW_CONTEXT_VULKAN);
                     true
                 }
+                PreferredHwContext::Metal => {
+                    data.cast::<u32>().write(RETRO_HW_CONTEXT_METAL);
+                    true
+                }
                 PreferredHwContext::OpenGlCore => {
                     data.cast::<u32>().write(RETRO_HW_CONTEXT_OPENGL_CORE);
                     true
@@ -326,6 +346,14 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             true
         }
         ENV_GET_HW_RENDER_INTERFACE if !data.is_null() => {
+            if hw_render_is_metal() {
+                if !*METAL_INTERFACE_READY.lock().unwrap() {
+                    return false;
+                }
+                let ptr = (&raw const METAL_HW_RENDER_INTERFACE).cast::<c_void>();
+                data.cast::<*const c_void>().write(ptr);
+                return true;
+            }
             let ready = *VULKAN_INTERFACE_READY.lock().unwrap();
             if !ready {
                 return false;

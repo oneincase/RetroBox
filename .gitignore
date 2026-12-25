@@ -11,6 +11,7 @@
 *.dll
 *.so
 /platforms/*/jre/
+/platforms/*/licenses/
 /platforms/*/PPSSPP/
 /platforms/*/*.jar
 

@@ -1,0 +1,587 @@
+diff --git a/Makefile b/Makefile
+index 12aadf4..64211a3 100644
+--- a/Makefile
++++ b/Makefile
+@@ -160,7 +160,7 @@ else ifeq ($(platform), osx)
+    FLAGS   += $(TARGET_RULE)
+    LDFLAGS += $(TARGET_RULE) -Wl,-dead_strip
+    LIBS += -framework AppKit -framework CoreFoundation -framework Foundation \
+-	-framework IOKit -framework Security -framework Metal -framework QuartzCore \
++	-framework IOSurface -framework IOKit -framework Security -framework Metal -framework QuartzCore \
+ 	-lobjc
+ 
+ # iOS / tvOS
+diff --git a/src/Cafe/HW/Latte/Renderer/Metal/MetalLayerHandle.cpp b/src/Cafe/HW/Latte/Renderer/Metal/MetalLayerHandle.cpp
+index ddc9417..f7219c5 100644
+--- a/src/Cafe/HW/Latte/Renderer/Metal/MetalLayerHandle.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Metal/MetalLayerHandle.cpp
+@@ -21,6 +21,8 @@ MetalLayerHandle::~MetalLayerHandle()
+ 
+ void MetalLayerHandle::Resize(const Vector2i& size)
+ {
++    if (!m_layer)
++        return;
+     m_layer->setDrawableSize(CGSize{(float)size.x * m_layerScaleX, (float)size.y * m_layerScaleY});
+ }
+ 
+@@ -28,6 +30,8 @@ bool MetalLayerHandle::AcquireDrawable()
+ {
+     if (m_drawable)
+         return true;
++    if (!m_layer)
++        return false;
+ 
+     m_drawable = m_layer->nextDrawable();
+     if (!m_drawable)
+diff --git a/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp b/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp
+index 6f94b26..e59a3e3 100644
+--- a/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.cpp
+@@ -22,6 +22,10 @@
+ #include "Cafe/HW/Latte/Core/FetchShader.h"
+ #include "Cafe/HW/Latte/Core/LatteConst.h"
+ #include "config/CemuConfig.h"
++#include "libretro/LibretroDRC.h"
++
++#include <CoreFoundation/CoreFoundation.h>
++#include <IOSurface/IOSurface.h>
+ 
+ #define EVENT_VALUE_WRAP 4096
+ 
+@@ -46,7 +50,7 @@ std::vector<MetalRenderer::DeviceInfo> MetalRenderer::GetDevices()
+     return result;
+ }
+ 
+-MetalRenderer::MetalRenderer() : Renderer(RendererAPI::Metal)
++MetalRenderer::MetalRenderer(bool headless) : Renderer(RendererAPI::Metal), m_headless(headless)
+ {
+     // Options
+ 
+@@ -269,6 +273,7 @@ MetalRenderer::MetalRenderer() : Renderer(RendererAPI::Metal)
+ 
+ MetalRenderer::~MetalRenderer()
+ {
++    DestroyPresentationImage();
+     if (m_isAppleGPU)
+         delete m_copyBufferToBufferPipeline;
+     //delete m_copyTextureToTexturePipeline;
+@@ -306,6 +311,8 @@ MetalRenderer::~MetalRenderer()
+ 
+ void MetalRenderer::InitializeLayer(const Vector2i& size, bool mainWindow)
+ {
++    if (m_headless)
++        return;
+     auto& layer = GetLayer(mainWindow);
+     layer = MetalLayerHandle(m_device, size, mainWindow);
+     layer.GetLayer()->setPixelFormat(MTL::PixelFormatBGRA8Unorm);
+@@ -313,11 +320,15 @@ void MetalRenderer::InitializeLayer(const Vector2i& size, bool mainWindow)
+ 
+ void MetalRenderer::ShutdownLayer(bool mainWindow)
+ {
++    if (m_headless)
++        return;
+     GetLayer(mainWindow) = MetalLayerHandle();
+ }
+ 
+ void MetalRenderer::ResizeLayer(const Vector2i& size, bool mainWindow)
+ {
++    if (m_headless)
++        return;
+     GetLayer(mainWindow).Resize(size);
+ }
+ 
+@@ -329,14 +340,20 @@ void MetalRenderer::Initialize()
+ 
+ void MetalRenderer::Shutdown()
+ {
+-    // TODO: should shutdown both layers
+     CommitCommandBuffer();
++    if (m_headless)
++    {
++        Flush(true);
++        DestroyPresentationImage();
++    }
+     Renderer::Shutdown();
+     RendererShaderMtl::Shutdown();
+ }
+ 
+ bool MetalRenderer::IsPadWindowActive()
+ {
++    if (m_headless)
++        return LibretroDRC_Layout() != LibretroScreenLayout::Tv;
+     return (GetLayer(false).GetLayer() != nullptr);
+ }
+ 
+@@ -351,6 +368,8 @@ bool MetalRenderer::GetVRAMInfo(int& usageInMB, int& totalInMB) const
+ 
+ void MetalRenderer::ClearColorbuffer(bool padView)
+ {
++    if (m_headless)
++        return;
+     if (!AcquireDrawable(!padView))
+         return;
+ 
+@@ -359,6 +378,8 @@ void MetalRenderer::ClearColorbuffer(bool padView)
+ 
+ void MetalRenderer::DrawEmptyFrame(bool mainWindow)
+ {
++    if (m_headless)
++        return;
+     if (!BeginFrame(mainWindow))
+ 		return;
+ 	SwapBuffers(mainWindow, !mainWindow);
+@@ -366,6 +387,52 @@ void MetalRenderer::DrawEmptyFrame(bool mainWindow)
+ 
+ void MetalRenderer::SwapBuffers(bool swapTV, bool swapDRC)
+ {
++    if (m_headless)
++    {
++        if (m_framePending && m_compositeTexture && m_presentWidth > 0 && m_presentHeight > 0)
++        {
++            const uint32 slot = m_presentRingCursor % PRESENT_RING_SIZE;
++            MTL::Texture* targetTex = m_presentTextures[slot];
++            if (targetTex)
++            {
++                auto blitEncoder = GetBlitCommandEncoder();
++                blitEncoder->copyFromTexture(
++                    m_compositeTexture, 0, 0, MTL::Origin(0, 0, 0),
++                    MTL::Size(m_presentWidth, m_presentHeight, 1),
++                    targetTex, 0, 0, MTL::Origin(0, 0, 0));
++                EndEncoding();
++            }
++            CommitCommandBuffer();
++            if (!m_executingCommandBuffers.empty())
++                m_executingCommandBuffers.back()->waitUntilCompleted();
++            ProcessFinishedCommandBuffers();
++
++            {
++                std::lock_guard<std::mutex> lock(m_presentMutex);
++                m_publishedSlot = slot;
++                m_publishedSurfaceId = m_presentSurfaceIds[slot];
++                m_publishedWidth = m_presentWidth;
++                m_publishedHeight = m_presentHeight;
++            }
++            m_presentRingCursor++;
++            m_framePending = false;
++            extern void libretro_signal_frame_ready(uint32_t width, uint32_t height);
++            libretro_signal_frame_ready(m_presentWidth, m_presentHeight);
++        }
++        else
++        {
++            CommitCommandBuffer();
++        }
++
++        m_performanceMonitor.ResetPerFrameData();
++        if (swapTV)
++        {
++            extern void libretro_frame_gate_wait();
++            libretro_frame_gate_wait();
++        }
++        return;
++    }
++
+     if (swapTV)
+         SwapBuffer(true);
+     if (swapDRC)
+@@ -460,10 +527,285 @@ void MetalRenderer::HandleScreenshotRequest(LatteTextureView* texView, bool padV
+ 		SaveScreenshot(rgb_data, width, height, !padView);
+ }
+ 
++static void MetalPresentSizeFor(bool padView, uint32& width, uint32& height)
++{
++    if (!padView && !LatteTexture_graphicPackSetsResolution())
++        LibretroDRC_DefaultOutputSize(width, height);
++    if (LibretroDRC_Layout() == LibretroScreenLayout::BothScreens)
++    {
++        LibretroDRC_NoteScreenSize(padView, width, height);
++        LibretroDRC_PackedSize(width, height);
++    }
++}
++
++void MetalRenderer::DestroyPresentationImage()
++{
++    std::lock_guard<std::mutex> lock(m_presentMutex);
++    m_publishedSlot = 0;
++    m_publishedSurfaceId = 0;
++    m_publishedWidth = 0;
++    m_publishedHeight = 0;
++    m_presentHasContent = false;
++    m_framePending = false;
++    m_presentWidth = 0;
++    m_presentHeight = 0;
++    m_presentArrangement = {};
++
++    for (uint32 i = 0; i < PRESENT_RING_SIZE; i++)
++    {
++        if (m_presentTextures[i])
++        {
++            m_presentTextures[i]->release();
++            m_presentTextures[i] = nullptr;
++        }
++        if (m_presentSurfaces[i])
++        {
++            CFRelease(m_presentSurfaces[i]);
++            m_presentSurfaces[i] = nullptr;
++        }
++        m_presentSurfaceIds[i] = 0;
++    }
++    if (m_compositeSRGBView)
++    {
++        m_compositeSRGBView->release();
++        m_compositeSRGBView = nullptr;
++    }
++    if (m_compositeTexture)
++    {
++        m_compositeTexture->release();
++        m_compositeTexture = nullptr;
++    }
++}
++
++void MetalRenderer::CreatePresentationImage(uint32 width, uint32 height)
++{
++    if (!m_device || width == 0 || height == 0)
++        return;
++
++    Flush(true);
++    ProcessFinishedCommandBuffers();
++    DestroyPresentationImage();
++
++    NS_STACK_SCOPED MTL::TextureDescriptor* compDesc = MTL::TextureDescriptor::texture2DDescriptor(
++        MTL::PixelFormatBGRA8Unorm, width, height, false);
++    compDesc->setUsage(MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead | MTL::TextureUsagePixelFormatView);
++    compDesc->setStorageMode(m_hasUnifiedMemory ? MTL::StorageModeShared : MTL::StorageModePrivate);
++    m_compositeTexture = m_device->newTexture(compDesc);
++    if (!m_compositeTexture)
++    {
++        cemuLog_log(LogType::Force, "Metal: failed to create {}x{} composite texture", width, height);
++        return;
++    }
++    m_compositeSRGBView = m_compositeTexture->newTextureView(MTL::PixelFormatBGRA8Unorm_sRGB);
++
++    const int32_t w32 = (int32_t)width;
++    const int32_t h32 = (int32_t)height;
++    const int32_t bpe = 4;
++    const int32_t bpr = w32 * 4;
++    const int32_t bgraFmt = 'BGRA';
++
++    NS_STACK_SCOPED MTL::TextureDescriptor* ringDesc = MTL::TextureDescriptor::texture2DDescriptor(
++        MTL::PixelFormatBGRA8Unorm, width, height, false);
++    ringDesc->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageShaderWrite | MTL::TextureUsageRenderTarget);
++    ringDesc->setStorageMode(m_hasUnifiedMemory ? MTL::StorageModeShared : MTL::StorageModeManaged);
++
++    for (uint32 i = 0; i < PRESENT_RING_SIZE; i++)
++    {
++        CFMutableDictionaryRef props = CFDictionaryCreateMutable(
++            kCFAllocatorDefault, 6, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++        CFNumberRef cfW = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &w32);
++        CFNumberRef cfH = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &h32);
++        CFNumberRef cfBpe = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &bpe);
++        CFNumberRef cfBpr = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &bpr);
++        CFNumberRef cfFmt = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &bgraFmt);
++        CFDictionarySetValue(props, kIOSurfaceWidth, cfW);
++        CFDictionarySetValue(props, kIOSurfaceHeight, cfH);
++        CFDictionarySetValue(props, kIOSurfaceBytesPerElement, cfBpe);
++        CFDictionarySetValue(props, kIOSurfaceBytesPerRow, cfBpr);
++        CFDictionarySetValue(props, kIOSurfacePixelFormat, cfFmt);
++        CFDictionarySetValue(props, CFSTR("IOSurfaceIsGlobal"), kCFBooleanTrue);
++        CFRelease(cfW);
++        CFRelease(cfH);
++        CFRelease(cfBpe);
++        CFRelease(cfBpr);
++        CFRelease(cfFmt);
++
++        IOSurfaceRef surf = IOSurfaceCreate(props);
++        CFRelease(props);
++        if (!surf)
++        {
++            cemuLog_log(LogType::Force, "Metal: IOSurfaceCreate({}x{}) failed on slot {}", width, height, i);
++            DestroyPresentationImage();
++            return;
++        }
++        MTL::Texture* tex = m_device->newTexture(ringDesc, surf, 0);
++        if (!tex)
++        {
++            CFRelease(surf);
++            cemuLog_log(LogType::Force, "Metal: newTexture(iosurface) failed on slot {}", i);
++            DestroyPresentationImage();
++            return;
++        }
++        m_presentSurfaces[i] = surf;
++        m_presentTextures[i] = tex;
++        m_presentSurfaceIds[i] = IOSurfaceGetID(surf);
++    }
++
++    m_presentWidth = width;
++    m_presentHeight = height;
++    m_presentArrangement = {};
++    m_presentHasContent = false;
++    m_framePending = false;
++    ClearColorTextureInternal(m_compositeTexture, 0, 0, 0.0f, 0.0f, 0.0f, 1.0f);
++    CommitCommandBuffer();
++    Flush(true);
++    ProcessFinishedCommandBuffers();
++}
++
++uint32 MetalRenderer::GetPresentedIOSurfaceID() const
++{
++    std::lock_guard<std::mutex> lock(m_presentMutex);
++    return m_publishedSurfaceId;
++}
++
++void MetalRenderer::GetPresentedIOSurfaceSize(uint32& width, uint32& height) const
++{
++    std::lock_guard<std::mutex> lock(m_presentMutex);
++    width = m_publishedWidth;
++    height = m_publishedHeight;
++}
++
++bool MetalRenderer::CopyPresentedXRGB8888(std::vector<uint32>& outPixels, uint32& outWidth, uint32& outHeight)
++{
++    uint32 slot = 0;
++    uint32 w = 0;
++    uint32 h = 0;
++    IOSurfaceRef surf = nullptr;
++    {
++        std::lock_guard<std::mutex> lock(m_presentMutex);
++        slot = m_publishedSlot;
++        w = m_publishedWidth;
++        h = m_publishedHeight;
++        if (w == 0 || h == 0 || slot >= PRESENT_RING_SIZE)
++            return false;
++        surf = m_presentSurfaces[slot];
++        if (!surf)
++            return false;
++        CFRetain(surf);
++    }
++
++    if (IOSurfaceLock(surf, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess)
++    {
++        CFRelease(surf);
++        return false;
++    }
++
++    const uint8_t* base = (const uint8_t*)IOSurfaceGetBaseAddress(surf);
++    const size_t stride = IOSurfaceGetBytesPerRow(surf);
++    if (!base || stride < (size_t)w * 4)
++    {
++        IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, nullptr);
++        CFRelease(surf);
++        return false;
++    }
++
++    outPixels.resize((size_t)w * (size_t)h);
++    for (uint32 y = 0; y < h; y++)
++    {
++        const uint32* srcRow = (const uint32*)(base + (size_t)y * stride);
++        uint32* dstRow = outPixels.data() + (size_t)y * (size_t)w;
++        for (uint32 x = 0; x < w; x++)
++            dstRow[x] = srcRow[x] | 0xFF000000u;
++    }
++
++    IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, nullptr);
++    CFRelease(surf);
++    outWidth = w;
++    outHeight = h;
++    return true;
++}
++
+ void MetalRenderer::DrawBackbufferQuad(LatteTextureView* texView, RendererOutputShader* shader, bool useLinearTexFilter,
+ 								sint32 imageX, sint32 imageY, sint32 imageWidth, sint32 imageHeight,
+ 								bool padView, bool clearBackground)
+ {
++    if (m_headless)
++    {
++        if (!LibretroDRC_ShouldRenderScreen(padView) || !texView || !m_compositeTexture)
++            return;
++        auto* base = static_cast<LatteTextureMtl*>(texView->baseTexture);
++        if (!base || !base->GetTexture())
++            return;
++        sint32 srcWidth = 0, srcHeight = 0;
++        base->GetEffectiveSize(srcWidth, srcHeight, 0);
++        if (LibretroDRC_OutputFollowsScreen(padView))
++        {
++            constexpr uint32 maxWidth = 1280 * 4, maxHeight = (720 + 480) * 4;
++            uint32 w = (uint32)srcWidth, h = (uint32)srcHeight;
++            MetalPresentSizeFor(padView, w, h);
++            if (w >= 16 && h >= 16 && w <= maxWidth && h <= maxHeight && (w != m_presentWidth || h != m_presentHeight))
++            {
++                cemuLog_log(LogType::Force, "Metal: the {} picture is {}x{}; presenting at {}x{}",
++                    padView ? "GamePad" : "TV", srcWidth, srcHeight, w, h);
++                CreatePresentationImage(w, h);
++                if (!m_compositeTexture)
++                    return;
++            }
++        }
++
++        const std::array<int, 10> arrangement = LibretroDRC_Arrangement((int)m_presentWidth, (int)m_presentHeight);
++        if (arrangement != m_presentArrangement)
++        {
++            ClearColorTextureInternal(m_compositeTexture, 0, 0, 0.0f, 0.0f, 0.0f, 1.0f);
++            LibretroDRC_NotePresentClear();
++            m_presentArrangement = arrangement;
++        }
++
++        int dx = 0, dy = 0, dw = (int)m_presentWidth, dh = (int)m_presentHeight;
++        LibretroDRC_ComputeViewport(padView, (int)m_presentWidth, (int)m_presentHeight, dx, dy, dw, dh);
++        if (dw <= 0 || dh <= 0)
++            return;
++
++        MTL::Texture* presentTexture = static_cast<LatteTextureViewMtl*>(texView)->GetRGBAView();
++        const bool useSRGB = (padView ? LatteGPUState.drcBufferUsesSRGB : LatteGPUState.tvBufferUsesSRGB) && m_compositeSRGBView;
++
++        NS_STACK_SCOPED MTL::RenderPassDescriptor* renderPassDescriptor = MTL::RenderPassDescriptor::alloc()->init();
++        auto colorAttachment = renderPassDescriptor->colorAttachments()->object(0);
++        colorAttachment->setTexture(useSRGB ? m_compositeSRGBView : m_compositeTexture);
++        colorAttachment->setLoadAction(MTL::LoadActionLoad);
++        colorAttachment->setStoreAction(MTL::StoreActionStore);
++
++        auto renderCommandEncoder = GetTemporaryRenderCommandEncoder(renderPassDescriptor);
++
++        uint8 shaderIndex = 255;
++        if (shader == RendererOutputShader::s_copy_shader) shaderIndex = 0;
++        else if (shader == RendererOutputShader::s_bicubic_shader) shaderIndex = 1;
++        else if (shader == RendererOutputShader::s_hermit_shader) shaderIndex = 2;
++        else if (shader == RendererOutputShader::s_copy_shader_ud) shaderIndex = 3;
++        else if (shader == RendererOutputShader::s_bicubic_shader_ud) shaderIndex = 4;
++        else if (shader == RendererOutputShader::s_hermit_shader_ud) shaderIndex = 5;
++
++        uint8 shaderType = shaderIndex % 3;
++        auto renderPipelineState = m_outputShaderCache->GetPipeline(shader, shaderIndex, useSRGB);
++
++        renderCommandEncoder->setRenderPipelineState(renderPipelineState);
++        renderCommandEncoder->setFragmentTexture(presentTexture, 0);
++        renderCommandEncoder->setFragmentSamplerState((useLinearTexFilter ? m_linearSampler : m_nearestSampler), 0);
++
++        float outputSize[2] = {(float)dw, (float)dh};
++        if (shaderType == 2)
++            renderCommandEncoder->setFragmentBytes(outputSize, sizeof(outputSize), 0);
++
++        renderCommandEncoder->setViewport(MTL::Viewport{(double)dx, (double)dy, (double)dw, (double)dh, 0.0, 1.0});
++        renderCommandEncoder->setScissorRect(MTL::ScissorRect{(uint32)dx, (uint32)dy, (uint32)dw, (uint32)dh});
++        renderCommandEncoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0), NS::UInteger(3));
++        EndEncoding();
++
++        m_presentHasContent = true;
++        m_framePending = true;
++        return;
++    }
++
+     if (!AcquireDrawable(!padView))
+         return;
+ 
+@@ -522,6 +864,8 @@ void MetalRenderer::DrawBackbufferQuad(LatteTextureView* texView, RendererOutput
+ 
+ bool MetalRenderer::BeginFrame(bool mainWindow)
+ {
++    if (m_headless)
++        return false;
+     return AcquireDrawable(mainWindow);
+ }
+ 
+diff --git a/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.h b/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.h
+index d3a2619..aec47ff 100644
+--- a/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.h
++++ b/src/Cafe/HW/Latte/Renderer/Metal/MetalRenderer.h
+@@ -136,11 +136,16 @@ enum class MetalEncoderType
+     Blit,
+ };
+ 
++#include <IOSurface/IOSurfaceRef.h>
++#include <array>
++#include <mutex>
++
+ class MetalRenderer : public Renderer
+ {
+ public:
+     static constexpr uint32 OCCLUSION_QUERY_POOL_SIZE = 1024;
+     static constexpr uint32 TEXTURE_READBACK_SIZE = 32 * 1024 * 1024; // 32 MB
++    static constexpr uint32 PRESENT_RING_SIZE = 4;
+ 
+     struct DeviceInfo
+     {
+@@ -150,13 +155,24 @@ public:
+ 
+     static std::vector<DeviceInfo> GetDevices();
+ 
+-    MetalRenderer();
++    explicit MetalRenderer(bool headless = false);
+ 	~MetalRenderer() override;
+ 
+ 	static MetalRenderer* GetInstance() {
+ 	    return static_cast<MetalRenderer*>(g_renderer.get());
+ 	}
+ 
++	// Headless offscreen presentation state (libretro Step 2 SHM + Step 3 IOSurface)
++	void CreatePresentationImage(uint32 width, uint32 height);
++	void DestroyPresentationImage();
++	uint32 GetPresentedIOSurfaceID() const;
++	void GetPresentedIOSurfaceSize(uint32& width, uint32& height) const;
++	bool CopyPresentedXRGB8888(std::vector<uint32>& outPixels, uint32& outWidth, uint32& outHeight);
++
++	uint32 m_presentWidth = 0;
++	uint32 m_presentHeight = 0;
++	bool m_presentHasContent = false;
++
+ 	// Helper functions
+ 	MTL::Device* GetDevice() const {
+         return m_device;
+@@ -538,6 +554,22 @@ private:
+ 	bool m_captureFrame = false;
+ 	bool m_capturing = false;
+ 
++	// Headless offscreen composite & IOSurface ring (libretro)
++	bool m_headless = false;
++	bool m_framePending = false;
++	std::array<int, 10> m_presentArrangement{};
++	MTL::Texture* m_compositeTexture = nullptr;
++	MTL::Texture* m_compositeSRGBView = nullptr;
++	std::array<IOSurfaceRef, PRESENT_RING_SIZE> m_presentSurfaces{};
++	std::array<MTL::Texture*, PRESENT_RING_SIZE> m_presentTextures{};
++	std::array<uint32, PRESENT_RING_SIZE> m_presentSurfaceIds{};
++	uint32 m_presentRingCursor = 0;
++	mutable std::mutex m_presentMutex;
++	uint32 m_publishedSlot = 0;
++	uint32 m_publishedSurfaceId = 0;
++	uint32 m_publishedWidth = 0;
++	uint32 m_publishedHeight = 0;
++
+ 	// Helpers
+ 	MetalLayerHandle& GetLayer(bool mainWindow)
+ 	{
+diff --git a/src/libretro/libretro_metal.h b/src/libretro/libretro_metal.h
+new file mode 100644
+index 0000000..ad79509
+--- /dev/null
++++ b/src/libretro/libretro_metal.h
+@@ -0,0 +1,31 @@
++#ifndef LIBRETRO_METAL_H__
++#define LIBRETRO_METAL_H__
++
++#include "libretro.h"
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define RETRO_HW_RENDER_INTERFACE_METAL_VERSION 1
++
++/* Submits the latest Metal IOSurface ID for zero-copy cross-process or
++ * same-process frontend composition before video_cb(RETRO_HW_FRAME_BUFFER_VALID).
++ */
++typedef void (RETRO_CALLCONV *retro_metal_set_iosurface_t)(
++	void *handle, uint32_t io_surface_id, uint32_t width, uint32_t height, uint32_t flags);
++
++struct retro_hw_render_interface_metal
++{
++	enum retro_hw_render_interface_type interface_type;
++	unsigned interface_version;
++	void *handle;
++	retro_metal_set_iosurface_t set_iosurface;
++};
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif

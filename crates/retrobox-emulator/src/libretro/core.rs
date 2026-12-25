@@ -2,10 +2,11 @@
 
 use super::callbacks::{
     apply_pointer_state, audio_sample, audio_sample_batch, callbacks, clear_hw_render,
-    clear_session_env_state, hw_render_callback, hw_render_is_gl, hw_render_negotiation,
-    hw_render_requested, hw_shared_context_requested, input_poll, input_state, live_av_info,
-    peek_core_error_message, reset_rumble, seed_initial_av_info, video_refresh, CORE_LOST,
-    DISK_CONTROL, FRAME_TIME_CALLBACK, PIXEL_FORMAT, ROTATION, VULKAN_INTERFACE_READY,
+    clear_session_env_state, hw_render_callback, hw_render_is_gl, hw_render_is_metal,
+    hw_render_negotiation, hw_render_requested, hw_shared_context_requested, input_poll,
+    input_state, live_av_info, peek_core_error_message, reset_rumble, seed_initial_av_info,
+    video_refresh, CORE_LOST, DISK_CONTROL, FRAME_TIME_CALLBACK, METAL_INTERFACE_READY,
+    PIXEL_FORMAT, ROTATION, VULKAN_INTERFACE_READY,
 };
 use super::env::environment;
 use super::ffi::{
@@ -534,6 +535,10 @@ impl LibretroCore {
             retrobox_video::gl_frontend::make_current();
             retrobox_video::gl_frontend::request_fbo_size(w, h, callback.depth, callback.stencil);
             eprintln!("[gl] OpenGL hw render context ready (FBO {w}x{h})");
+        } else if hw_render_is_metal() {
+            retrobox_video::metal_frontend::clear_submitted_frame();
+            *METAL_INTERFACE_READY.lock().unwrap() = true;
+            eprintln!("[metal] Headless Metal IOSurface hw render context ready");
         } else {
             let negotiation = hw_render_negotiation();
             *VULKAN_INTERFACE_READY.lock().unwrap() = true;
@@ -574,6 +579,12 @@ impl LibretroCore {
                     destroy();
                 }
             }
+        } else if hw_render_is_metal() {
+            if *METAL_INTERFACE_READY.lock().unwrap() {
+                if let Some(destroy) = hw_render_callback().and_then(|cb| cb.context_destroy) {
+                    destroy();
+                }
+            }
         } else if *VULKAN_INTERFACE_READY.lock().unwrap() {
             if let Some(destroy) = hw_render_callback().and_then(|cb| cb.context_destroy) {
                 destroy();
@@ -584,6 +595,9 @@ impl LibretroCore {
     unsafe fn teardown_hw_frontend(&mut self) {
         if hw_render_is_gl() {
             retrobox_video::gl_frontend::take_frontend_and_teardown();
+        } else if hw_render_is_metal() {
+            *METAL_INTERFACE_READY.lock().unwrap() = false;
+            retrobox_video::metal_frontend::clear_submitted_frame();
         } else {
             *VULKAN_INTERFACE_READY.lock().unwrap() = false;
             retrobox_video::vulkan_frontend::take_frontend();
@@ -591,6 +605,7 @@ impl LibretroCore {
         clear_hw_render();
         let mut st = callbacks().lock().unwrap();
         st.last_hw_rgba = None;
+        st.last_hw_iosurface = None;
         st.last_sw_frame = None;
         st.sw_duped = false;
     }
@@ -629,7 +644,7 @@ impl LibretroCore {
         } else {
             None
         };
-        if !hw_render_is_gl() && hw_render_requested() {
+        if !hw_render_is_gl() && !hw_render_is_metal() && hw_render_requested() {
             retrobox_video::vulkan_frontend::advance_sync_index();
         }
         let frame_time = *FRAME_TIME_CALLBACK.lock().unwrap();
@@ -676,6 +691,22 @@ impl LibretroCore {
         }
         if let Some(hw) = hw_frame {
             if hw.duped {
+                if hw_render_is_metal() {
+                    if let Some((sid, w, h)) = state.last_hw_iosurface {
+                        return (
+                            Some(VideoFrame {
+                                width: w,
+                                height: h,
+                                pitch: 0,
+                                format: PixelFormat::Rgba8,
+                                rotation: *ROTATION.lock().unwrap(),
+                                pixels: Vec::new(),
+                                io_surface_id: sid,
+                            }),
+                            audio,
+                        );
+                    }
+                }
                 let last = state.last_hw_rgba.clone();
                 if let Some((rgba, w, h)) = last {
                     return (
@@ -686,10 +717,54 @@ impl LibretroCore {
                             format: PixelFormat::Rgba8,
                             rotation: *ROTATION.lock().unwrap(),
                             pixels: rgba,
+                            io_surface_id: 0,
                         }),
                         audio,
                     );
                 }
+            } else if hw_render_is_metal() {
+                let Some(mf) = retrobox_video::metal_frontend::take_submitted_frame() else {
+                    return (None, audio);
+                };
+                let force_shm = std::env::var_os("RETROBOX_WIIU_METAL_SHM")
+                    .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                if force_shm {
+                    let Some(rgba) = retrobox_video::metal_frontend::readback_iosurface_id_rgba(
+                        mf.io_surface_id,
+                        mf.width,
+                        mf.height,
+                    ) else {
+                        return (None, audio);
+                    };
+                    state.last_hw_iosurface = None;
+                    state.last_hw_rgba = Some((rgba.clone(), mf.width, mf.height));
+                    return (
+                        Some(VideoFrame {
+                            width: mf.width,
+                            height: mf.height,
+                            pitch: mf.width as usize * 4,
+                            format: PixelFormat::Rgba8,
+                            rotation: *ROTATION.lock().unwrap(),
+                            pixels: rgba,
+                            io_surface_id: 0,
+                        }),
+                        audio,
+                    );
+                }
+                state.last_hw_iosurface = Some((mf.io_surface_id, mf.width, mf.height));
+                state.last_hw_rgba = None;
+                return (
+                    Some(VideoFrame {
+                        width: mf.width,
+                        height: mf.height,
+                        pitch: 0,
+                        format: PixelFormat::Rgba8,
+                        rotation: *ROTATION.lock().unwrap(),
+                        pixels: Vec::new(),
+                        io_surface_id: mf.io_surface_id,
+                    }),
+                    audio,
+                );
             } else if hw_render_is_gl() {
                 let Some(rgba) = retrobox_video::gl_frontend::read_pixels(0, hw.width, hw.height)
                 else {
@@ -704,6 +779,7 @@ impl LibretroCore {
                         format: PixelFormat::Rgba8,
                         rotation: *ROTATION.lock().unwrap(),
                         pixels: rgba,
+                        io_surface_id: 0,
                     }),
                     audio,
                 );
@@ -719,6 +795,7 @@ impl LibretroCore {
                         format: PixelFormat::Rgba8,
                         rotation: *ROTATION.lock().unwrap(),
                         pixels: rb.rgba,
+                        io_surface_id: 0,
                     }),
                     audio,
                 );

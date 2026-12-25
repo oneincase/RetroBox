@@ -36,7 +36,11 @@ def main() -> int:
         ROOT / "AGENTS.md",
         *sorted((ROOT / "docs").glob("*.md")),
         *sorted((ROOT / "prototype").glob("*.md")),
-        *sorted((ROOT / "platforms").rglob("*.md")),
+        *[
+            p
+            for p in sorted((ROOT / "platforms").rglob("*.md"))
+            if "licenses" not in p.parts
+        ],
     ]:
         if candidate.is_file():
             md_files.append(candidate)

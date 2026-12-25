@@ -94,6 +94,7 @@ pub(super) const RETRO_HW_CONTEXT_OPENGL: u32 = 1;
 pub(super) const RETRO_HW_CONTEXT_OPENGLES2: u32 = 2;
 pub(super) const RETRO_HW_CONTEXT_OPENGL_CORE: u32 = 3;
 pub(super) const RETRO_HW_CONTEXT_OPENGLES3: u32 = 4;
+pub(super) const RETRO_HW_CONTEXT_METAL: u32 = retrobox_video::metal_frontend::RETRO_HW_CONTEXT_METAL;
 
 #[repr(C)]
 pub(super) struct Variable {
@@ -175,6 +176,8 @@ pub struct VideoFrame {
     /// SET_ROTATION 报告的显示旋转（0-3，逆时针 90 度步进），由前端转正后显示
     pub rotation: u32,
     pub pixels: Vec<u8>,
+    /// macOS 15+ 原生 Metal 跨进程 `IOSurface` 零拷贝 ID（0 表示使用 `pixels` 内存缓冲）。
+    pub io_surface_id: u32,
 }
 
 #[derive(Debug)]

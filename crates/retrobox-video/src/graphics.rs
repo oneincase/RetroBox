@@ -127,6 +127,8 @@ pub type Picture=(Arc<Vec<u8>>,u32,u32);
 #[derive(Clone)]
 pub struct EnhanceJob {
     pub data: Arc<Vec<u8>>,
+    /// macOS 15+ 跨进程零拷贝输入 `IOSurfaceID`（非 0 时优先在工作线程 GPU 直采，0 表示使用 `data`）。
+    pub io_surface_id: u32,
     pub meta: crate::enhance::FrameMeta,
     pub params: [u32; 8], // [src_w, src_h, dst_w, dst_h, effect, strength, linear, crop]
     pub enhance: crate::enhance::EnhanceOptions,
@@ -291,9 +293,10 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
             let mut mask_cache: Option<RetroMaskCache> = None;
             for job in jobs {
                 let [sw, sh, dw, dh, effect, strength, _linear, crop] = job.params;
-                let use_baseline_only = job.bypass_enhance
-                    || (job.enhance.super_res == crate::enhance::SuperResMode::Off
-                        && job.enhance.frame_gen == crate::enhance::FrameGenMode::Off);
+                let use_baseline_only = job.io_surface_id == 0
+                    && (job.bypass_enhance
+                        || (job.enhance.super_res == crate::enhance::SuperResMode::Off
+                            && job.enhance.frame_gen == crate::enhance::FrameGenMode::Off));
                 if use_baseline_only {
                     pipeline.reset_all_history();
                     mask_cache = None;
@@ -328,13 +331,73 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                     }
                 }
 
-                let (cropped, vw, vh) = crop_rgba_bytes(&job.data, sw, sh, crop);
+                // 若来源是 macOS 跨进程 IOSurfaceID 且无裁剪/强原图旁路，优先直转 GpuTexture 在 GPU 端消费，
+                // 避免在工作线程执行任何 CPU 像素拷贝。
+                #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+                let mut native_lease_guard: Option<crate::enhance::NativeSurfaceLease> = None;
+                let mut tried_iosurface_gpu = false;
+                let (vw, vh, payload) = if job.io_surface_id != 0 && crop == 0 && !job.bypass_enhance {
+                    let surf_ptr = crate::metal_frontend::lookup_iosurface_id_retained(job.io_surface_id);
+                    if surf_ptr != 0 {
+                        tried_iosurface_gpu = true;
+                        #[cfg(target_os = "macos")]
+                        {
+                            native_lease_guard = Some(unsafe {
+                                crate::enhance::NativeSurfaceLease::new(
+                                    surf_ptr,
+                                    crate::enhance::macos::release_iosurface_ptr_raw,
+                                )
+                            });
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let _ = &native_lease_guard;
+                        }
+                        (
+                            sw,
+                            sh,
+                            crate::enhance::FramePayload::GpuTexture {
+                                handle: crate::enhance::NativeTextureHandle::AppleMetal {
+                                    mtl_texture_ptr: 0,
+                                    io_surface_ptr: surf_ptr,
+                                },
+                                width: sw,
+                                height: sh,
+                                layout: crate::enhance::PixelLayout::Bgra8Unorm,
+                                sync: crate::enhance::SyncContract::default(),
+                            },
+                        )
+                    } else {
+                        let readback = crate::metal_frontend::readback_iosurface_id_rgba(
+                            job.io_surface_id,
+                            sw,
+                            sh,
+                        )
+                        .unwrap_or_else(|| vec![0; sw as usize * sh as usize * 4]);
+                        let (cropped, cvw, cvh) = crop_rgba_bytes(&Arc::new(readback), sw, sh, crop);
+                        let p = crate::enhance::FramePayload::from_rgba(cropped, cvw, cvh);
+                        (cvw, cvh, p)
+                    }
+                } else if job.io_surface_id != 0 {
+                    let readback = crate::metal_frontend::readback_iosurface_id_rgba(
+                        job.io_surface_id,
+                        sw,
+                        sh,
+                    )
+                    .unwrap_or_else(|| vec![0; sw as usize * sh as usize * 4]);
+                    let (cropped, cvw, cvh) = crop_rgba_bytes(&Arc::new(readback), sw, sh, crop);
+                    let p = crate::enhance::FramePayload::from_rgba(cropped, cvw, cvh);
+                    (cvw, cvh, p)
+                } else {
+                    let (cropped, cvw, cvh) = crop_rgba_bytes(&job.data, sw, sh, crop);
+                    let p = crate::enhance::FramePayload::from_rgba(cropped, cvw, cvh);
+                    (cvw, cvh, p)
+                };
                 let mut meta = job.meta.clone();
                 meta.crop_px = 0;
-                let payload = crate::enhance::FramePayload::from_rgba(cropped, vw, vh);
                 let retro = crate::enhance::RetroFilterSpec {
-                    effect: if effect <= 3 { effect } else { 0 },
-                    strength,
+                    effect: if effect <= 3 && !job.bypass_enhance { effect } else { 0 },
+                    strength: if job.bypass_enhance { 0 } else { strength },
                     vis_width: vw,
                     vis_height: vh,
                 };
@@ -343,10 +406,30 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                     &meta,
                     [dw, dh],
                     job.enhance,
-                    false,
+                    job.bypass_enhance,
                     retro,
                     job.zero_copy_present,
                 );
+                if result.frames.is_empty() && tried_iosurface_gpu {
+                    if let Some(rgba) = crate::metal_frontend::readback_iosurface_id_rgba(
+                        job.io_surface_id,
+                        sw,
+                        sh,
+                    ) {
+                        let (cropped, cvw, cvh) = crop_rgba_bytes(&Arc::new(rgba), sw, sh, crop);
+                        let fallback_payload = crate::enhance::FramePayload::from_rgba(cropped, cvw, cvh);
+                        result = pipeline.process_frame_with_options(
+                            &fallback_payload,
+                            &meta,
+                            [dw, dh],
+                            job.enhance,
+                            job.bypass_enhance,
+                            retro,
+                            job.zero_copy_present,
+                        );
+                    }
+                }
+                drop(native_lease_guard);
                 if effect > 0 && effect <= 3 && !result.telemetry.retro_applied_on_gpu {
                     let can_reuse_cache = result.telemetry.bypassed_duplicate
                         && result.frames.len() == 1
@@ -602,6 +685,7 @@ mod tests {
         enhance.super_res = crate::enhance::SuperResMode::PixelArt;
         let job1 = EnhanceJob {
             data: Arc::clone(&src),
+            io_surface_id: 0,
             meta: crate::enhance::FrameMeta {
                 frame_seq: 1,
                 reset_epoch: 1,
@@ -620,6 +704,7 @@ mod tests {
 
         let job2 = EnhanceJob {
             data: Arc::clone(&src),
+            io_surface_id: 0,
             meta: crate::enhance::FrameMeta {
                 frame_seq: 2,
                 reset_epoch: 1,

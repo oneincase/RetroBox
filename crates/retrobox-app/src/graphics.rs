@@ -50,6 +50,7 @@ fn should_bypass_to_raw_surface(
 struct RenderJobSignature {
     w: u32,
     h: u32,
+    io_surface_id: u32,
     surface: [u32; 2],
     params: [u32; 8],
     enhance: retrobox_video::enhance::EnhanceOptions,
@@ -77,6 +78,21 @@ impl OutputFrame {
         }
     }
 
+    fn from_native(
+        native: NativeTextureHandle,
+        lease: Arc<NativeSurfaceLease>,
+        dims: [u32; 2],
+        linear: bool,
+    ) -> Self {
+        Self {
+            rgba: Arc::new(Vec::new()),
+            dims,
+            linear,
+            native: Some(native),
+            lease: Some(lease),
+        }
+    }
+
     fn from_scheduled(frame: &ScheduledFrame, linear: bool) -> Self {
         Self {
             rgba: Arc::clone(&frame.rgba),
@@ -90,6 +106,7 @@ impl OutputFrame {
 
 struct SubmittedState {
     data: Arc<Vec<u8>>,
+    io_surface_id: u32,
     sig: RenderJobSignature,
 }
 
@@ -111,6 +128,8 @@ pub struct Display {
     scope: String,
     current: String,
     last: Option<Picture>,
+    last_io_surface: Option<(u32, u32, u32)>,
+    raw_io_slot: u32,
     last_meta: Option<FrameMeta>,
     sample: Picture,
     params: [u32; 8],
@@ -200,6 +219,8 @@ impl Display{
             scope:"*".into(),
             current:String::new(),
             last:None,
+            last_io_surface:None,
+            raw_io_slot:0,
             last_meta:None,
             sample:graphics::test_card(),
             params:[0;8],
@@ -267,6 +288,8 @@ impl Display{
             [pw, ph]
         } else if let Some((_, lw, lh)) = &self.last {
             [*lw, *lh]
+        } else if let Some((_, sw, sh)) = self.last_io_surface {
+            [sw, sh]
         } else {
             [0, 0]
         };
@@ -380,6 +403,7 @@ impl Display{
             match rt.hw_backend() {
                 retrobox_emulator::runtime::core_process::HW_BACKEND_GL => "OpenGL".to_owned(),
                 retrobox_emulator::runtime::core_process::HW_BACKEND_VULKAN => "Vulkan".to_owned(),
+                retrobox_emulator::runtime::core_process::HW_BACKEND_METAL => "Metal".to_owned(),
                 _ => match enh_gpu {
                     Some(gpu) => {
                         if en {
@@ -601,6 +625,42 @@ impl Display{
         self.presented = None;
     }
 
+    fn make_raw_iosurface_frame(
+        &mut self,
+        sid: u32,
+        w: u32,
+        h: u32,
+        linear: bool,
+    ) -> Option<OutputFrame> {
+        if sid == 0 || w == 0 || h == 0 {
+            return None;
+        }
+        if crate::macos_shell::zero_copy_gl_ready() {
+            let surf_ptr = retrobox_video::metal_frontend::lookup_iosurface_id_retained(sid);
+            if surf_ptr != 0 {
+                let slot = self.raw_io_slot % 8;
+                self.raw_io_slot = self.raw_io_slot.wrapping_add(1);
+                let lease = Arc::new(unsafe {
+                    NativeSurfaceLease::new(
+                        surf_ptr,
+                        retrobox_video::metal_frontend::release_iosurface_ptr_raw,
+                    )
+                });
+                return Some(OutputFrame::from_native(
+                    NativeTextureHandle::AppleMetal {
+                        mtl_texture_ptr: slot as usize,
+                        io_surface_ptr: surf_ptr,
+                    },
+                    lease,
+                    [w, h],
+                    linear,
+                ));
+            }
+        }
+        retrobox_video::metal_frontend::readback_iosurface_id_rgba(sid, w, h)
+            .map(|rgba| OutputFrame::from_rgba(Arc::new(rgba), [w, h], linear))
+    }
+
     fn submit_enhance_job(
         &mut self,
         job: EnhanceJob,
@@ -613,7 +673,11 @@ impl Display{
             self.generation = self.generation.saturating_sub(1);
         } else {
             self.last_meta = None;
-            self.submitted = Some(SubmittedState { data, sig });
+            self.submitted = Some(SubmittedState {
+                data,
+                io_surface_id: sig.io_surface_id,
+                sig,
+            });
         }
     }
 
@@ -656,7 +720,13 @@ impl Display{
 
     /// 计算几何并发送处理任务；无滤镜且无增强且 1:1 时直接走零处理基线路径。
     fn send(&mut self,ui:&AppWindow,rt:&Runtime){
-        let Some((data,w,h)) = self.last.clone() else { return };
+        let (data, w, h, io_surface_id) = if let Some((sid, sw, sh)) = self.last_io_surface {
+            (Arc::new(Vec::new()), sw, sh, sid)
+        } else if let Some((data, sw, sh)) = self.last.clone() {
+            (data, sw, sh, 0)
+        } else {
+            return;
+        };
         let nds = rt.platform == "nds";
         let scope = self.render_scope(rt);
         let platform = if rt.has_game() { rt.platform.as_str() } else { self.platform(rt) };
@@ -680,6 +750,7 @@ impl Display{
         let sig = RenderJobSignature {
             w,
             h,
+            io_surface_id,
             surface,
             params: self.params,
             enhance: o.enhance,
@@ -690,18 +761,30 @@ impl Display{
             && (self.processed.is_some() || self.generation > self.applied)
             && self.submitted.as_ref().is_some_and(|prev| {
                 prev.sig == sig
-                    && (Arc::ptr_eq(&prev.data, &data)
-                        || (data.len() <= EXACT_DEDUP_MAX_BYTES
-                            && prev.data.as_slice() == data.as_slice()))
+                    && if io_surface_id != 0 {
+                        prev.io_surface_id == io_surface_id
+                    } else {
+                        Arc::ptr_eq(&prev.data, &data)
+                            || (data.len() <= EXACT_DEDUP_MAX_BYTES
+                                && prev.data.as_slice() == data.as_slice())
+                    }
             })
         {
             return;
         }
         if should_bypass_to_raw_surface(o.effect, o.crop, surface, [w, h], &o.enhance) {
-            // 无滤镜基线：跳过处理线程，源帧直接交由 Slint 缩放
+            // 无滤镜基线：跳过处理线程，源帧 / IOSurface 直接交由 Slint 呈现
             self.invalidate_output();
-            self.processed = Some(OutputFrame::from_rgba(Arc::clone(&data), [w, h], o.linear));
-            self.submitted = Some(SubmittedState { data, sig });
+            self.processed = if io_surface_id != 0 {
+                self.make_raw_iosurface_frame(io_surface_id, w, h, o.linear)
+            } else {
+                Some(OutputFrame::from_rgba(Arc::clone(&data), [w, h], o.linear))
+            };
+            self.submitted = Some(SubmittedState {
+                data,
+                io_surface_id,
+                sig,
+            });
             self.repaint = true;
             return;
         }
@@ -723,6 +806,7 @@ impl Display{
         let zero_copy_present = crate::macos_shell::zero_copy_gl_ready() && !bypass_enhance;
         let job = EnhanceJob {
             data: Arc::clone(&data),
+            io_surface_id,
             meta,
             params,
             enhance: o.enhance,
@@ -754,6 +838,7 @@ impl Display{
             match rt.hw_backend() {
                 retrobox_emulator::runtime::core_process::HW_BACKEND_GL => "OpenGL · ",
                 retrobox_emulator::runtime::core_process::HW_BACKEND_VULKAN => "Vulkan · ",
+                retrobox_emulator::runtime::core_process::HW_BACKEND_METAL => "Metal · ",
                 _ if rt.platform == "psp" => {
                     if en {
                         "Software (1×) · "
@@ -828,18 +913,40 @@ impl Display{
         if !rt.has_game() && !self.current.is_empty() {
             self.current.clear();
             self.last = None;
+            self.last_io_surface = None;
             self.last_meta = None;
             self.params = [0; 8];
             self.invalidate_output();
             ui.set_gfx_info("".into());
         }
-        if let Some((rgba,w,h)) = rt.pending_picture.take() {
+        if let Some((sid, w, h)) = rt.pending_io_surface.take() {
+            let key = game_key(rt);
+            if self.current != key {
+                self.current = key;
+                self.invalidate_output();
+            }
+            self.last = None;
+            let frame_unchanged = self.last_io_surface == Some((sid, w, h));
+            if !frame_unchanged {
+                self.last_io_surface = Some((sid, w, h));
+                if ui.get_gfx_original() {
+                    self.repaint = true;
+                }
+            }
+            if let Some(meta) = rt.pending_frame_meta.take() {
+                self.last_meta = Some(meta);
+            }
+            if !frame_unchanged || self.paced_queue.is_empty() {
+                self.dirty = true;
+            }
+        } else if let Some((rgba,w,h)) = rt.pending_picture.take() {
             let key = game_key(rt);
             if self.current != key {
                 // 换游戏：上一游戏未取回的处理结果全部作废
                 self.current = key;
                 self.invalidate_output();
             }
+            self.last_io_surface = None;
             let frame_unchanged = self.last.as_ref().is_some_and(|(prev, pw, ph)| {
                 *pw == w
                     && *ph == h
@@ -879,12 +986,17 @@ impl Display{
         // 等），下一 tick 主动重算（用户 2026-12-23 报告：街机画面停在旧尺寸
         // 缩在左上）。正常时 expected == params，无额外重发。
         if !self.dirty {
-            if let Some((_, w, h)) = &self.last {
+            let src_dims = self
+                .last
+                .as_ref()
+                .map(|(_, w, h)| (*w, *h))
+                .or_else(|| self.last_io_surface.map(|(_, w, h)| (w, h)));
+            if let Some((w, h)) = src_dims {
                 let nds = rt.platform == "nds";
                 let scope = self.render_scope(rt);
                 let platform = if rt.has_game() { rt.platform.as_str() } else { self.platform(rt) };
                 let o = self.draft.effective(&scope, platform).normalize(nds);
-                let expected = graphics::viewport([*w, *h], area, o, rt.display_aspect);
+                let expected = graphics::viewport([w, h], area, o, rt.display_aspect);
                 if expected != [self.params[2], self.params[3]] {
                     self.dirty = true;
                 }
@@ -923,9 +1035,13 @@ impl Display{
         if self.repaint {
             self.repaint = false;
             if want_original {
-                // 按住 X 查看原图：源缓冲按同一目标矩形显示
-                if let Some((data,w,h)) = self.last.clone() {
-                    let [_,_,dw,dh,_,_,linear,_] = self.params;
+                // 按住 X 查看原图：源缓冲 / 源 IOSurface 按同一目标矩形显示
+                let [_,_,dw,dh,_,_,linear,_] = self.params;
+                if let Some((sid, w, h)) = self.last_io_surface {
+                    if let Some(orig) = self.make_raw_iosurface_frame(sid, w, h, linear != 0) {
+                        self.show_frame(ui, &orig, dw, dh);
+                    }
+                } else if let Some((data,w,h)) = self.last.clone() {
                     let orig = OutputFrame::from_rgba(data, [w, h], linear != 0);
                     self.show_frame(ui, &orig, dw, dh);
                 }
@@ -1031,9 +1147,14 @@ impl Display{
                 }
             }
         }
-        self.last
-            .as_ref()
-            .map(|(data, w, h)| (Arc::clone(data), *w, *h))
+        if let Some((data, w, h)) = &self.last {
+            return Some((Arc::clone(data), *w, *h));
+        }
+        if let Some((sid, w, h)) = self.last_io_surface {
+            return retrobox_video::metal_frontend::readback_iosurface_id_rgba(sid, w, h)
+                .map(|rgba| (Arc::new(rgba), w, h));
+        }
+        None
     }
 
     /// 截取当前渲染帧（优先滤镜后，否则源帧）并异步保存到 `<root>/screenshots/`。
@@ -1268,6 +1389,7 @@ pub(crate) fn render_for_test(data:Arc<Vec<u8>>,params:[u32;8])->Option<Vec<u8>>
 pub(crate) fn job_for_test(data:Arc<Vec<u8>>,params:[u32;8])->EnhanceJob{
     EnhanceJob{
         data,
+        io_surface_id:0,
         meta:FrameMeta::default(),
         params,
         enhance:Default::default(),
@@ -1475,6 +1597,7 @@ fn perf_info_and_submit_track_fg_backends_backpressure_and_1x_sharpen() {
     let sig = RenderJobSignature {
         w: 2,
         h: 2,
+        io_surface_id: 0,
         surface: [2, 2],
         params: [2, 2, 2, 2, 0, 0, 0, 0],
         enhance: enh,

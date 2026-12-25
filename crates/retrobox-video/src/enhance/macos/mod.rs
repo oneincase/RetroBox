@@ -24,6 +24,15 @@ unsafe extern "C" {
         out_metalfx_fi: *mut bool,
         out_max_dim: *mut u32,
     );
+    fn rb_macos_device_available() -> bool;
+    fn rb_macos_lookup_iosurface_id(io_surface_id: u32) -> usize;
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn rb_macos_create_global_iosurface_bgra(
+        w: u32,
+        h: u32,
+        rgba: *const u8,
+        out_sid: *mut u32,
+    ) -> usize;
     fn rb_macos_iosurface_release(ptr: usize);
     fn rb_macos_iosurface_readback(ptr: usize, w: u32, h: u32, out_rgba: *mut u8) -> bool;
     fn rb_macos_upscale(
@@ -45,7 +54,27 @@ unsafe extern "C" {
         out_io_surface: *mut usize,
         out_io_slot: *mut u32,
     ) -> bool;
+    fn rb_macos_upscale_iosurface(
+        raw: *mut c_void,
+        in_surf_ptr: usize,
+        in_w: u32,
+        in_h: u32,
+        out_w: u32,
+        out_h: u32,
+        mode: u32,
+        sharpness: u32,
+        retro_effect: u32,
+        retro_strength: u32,
+        retro_vis_w: u32,
+        retro_vis_h: u32,
+        prefer_native: bool,
+        out_rgba: *mut u8,
+        out_used_metalfx: *mut bool,
+        out_io_surface: *mut usize,
+        out_io_slot: *mut u32,
+    ) -> bool;
     fn rb_macos_fi_push(raw: *mut c_void, rgba: *const u8, w: u32, h: u32) -> bool;
+    fn rb_macos_fi_push_iosurface(raw: *mut c_void, in_surf_ptr: usize, w: u32, h: u32) -> bool;
     fn rb_macos_fi_interp(
         raw: *mut c_void,
         w: u32,
@@ -65,6 +94,41 @@ unsafe extern "C" {
     fn rb_macos_display_max_fps() -> f64;
     fn rb_macos_thermal_state() -> u32;
     fn rb_macos_low_power_mode() -> bool;
+}
+
+/// 探测宿主是否支持原生 Metal 设备（`MTLCreateSystemDefaultDevice`）。
+pub fn device_available() -> bool {
+    unsafe { rb_macos_device_available() }
+}
+
+/// 根据跨进程全局 `IOSurfaceID` 获取并持有 +1 `IOSurfaceRef`。
+pub fn lookup_iosurface_id(io_surface_id: u32) -> usize {
+    unsafe { rb_macos_lookup_iosurface_id(io_surface_id) }
+}
+
+/// 释放持有的 `IOSurfaceRef`。
+pub unsafe fn release_iosurface_ptr(ptr: usize) {
+    rb_macos_iosurface_release(ptr);
+}
+
+/// 提供给 `NativeSurfaceLease` 的 C ABI 释放回调。
+pub unsafe extern "C" fn release_iosurface_ptr_raw(ptr: usize) {
+    rb_macos_iosurface_release(ptr);
+}
+
+/// 测试辅助：创建全局可见 BGRA `IOSurface` 並写入测试 RGBA 数据。
+#[cfg(test)]
+pub(crate) fn create_global_iosurface_bgra(w: u32, h: u32, rgba: &[u8]) -> Option<(u32, usize)> {
+    if w == 0 || h == 0 || rgba.len() != w as usize * h as usize * 4 {
+        return None;
+    }
+    let mut sid = 0u32;
+    let ptr = unsafe { rb_macos_create_global_iosurface_bgra(w, h, rgba.as_ptr(), &mut sid) };
+    if ptr == 0 || sid == 0 {
+        None
+    } else {
+        Some((sid, ptr))
+    }
 }
 
 /// 按需从 macOS `IOSurfaceRef` 读回 RGBA8 像素（仅截图/设为封面时触发，热路径零拷贝）。
@@ -226,13 +290,42 @@ impl SuperResPass for MacosSuperResPass {
         _meta: &FrameMeta,
         output: &mut FrameTarget,
     ) -> Result<PassMetrics, EnhanceError> {
-        let Some((rgba, sw, sh)) = input.as_cpu_rgba() else {
-            return Err(EnhanceError::CapabilityMissing(
-                "macOS MetalFX staging bridge requires RGBA8 buffer".into(),
-            ));
+        let (sw, sh, cpu_rgba, in_io_surface) = match input {
+            FramePayload::CpuBuffer {
+                data,
+                width,
+                height,
+                layout: PixelLayout::Rgba8Unorm,
+                ..
+            } => {
+                if *width == 0
+                    || *height == 0
+                    || data.len() != *width as usize * *height as usize * 4
+                {
+                    return Err(EnhanceError::InvalidDimensions {
+                        width: *width,
+                        height: *height,
+                    });
+                }
+                (*width, *height, Some(data.as_slice()), 0usize)
+            }
+            FramePayload::GpuTexture {
+                handle:
+                    NativeTextureHandle::AppleMetal {
+                        io_surface_ptr, ..
+                    },
+                width,
+                height,
+                ..
+            } if *io_surface_ptr != 0 => (*width, *height, None, *io_surface_ptr),
+            _ => {
+                return Err(EnhanceError::CapabilityMissing(
+                    "macOS MetalFX requires RGBA8 buffer or AppleMetal IOSurface".into(),
+                ));
+            }
         };
         let (dw, dh) = (self.spec.output_width, self.spec.output_height);
-        if sw == 0 || sh == 0 || dw == 0 || dh == 0 || rgba.len() != sw as usize * sh as usize * 4 {
+        if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
             return Err(EnhanceError::InvalidDimensions { width: dw, height: dh });
         }
 
@@ -249,6 +342,11 @@ impl SuperResPass for MacosSuperResPass {
         } else {
             vec![0u8; dw as usize * dh as usize * 4]
         };
+        let out_ptr = if prefer_native {
+            std::ptr::null_mut()
+        } else {
+            out.as_mut_ptr()
+        };
         let mut used_mfx = false;
         let mut io_surface = 0usize;
         let mut io_slot = 0u32;
@@ -259,29 +357,47 @@ impl SuperResPass for MacosSuperResPass {
                 return Err(EnhanceError::DeviceLost("macOS Metal context dropped".into()));
             };
             unsafe {
-                rb_macos_upscale(
-                    raw.ptr,
-                    rgba.as_ptr(),
-                    sw,
-                    sh,
-                    dw,
-                    dh,
-                    mode_flag,
-                    self.sharpness,
-                    retro.effect,
-                    retro.strength,
-                    retro.vis_width,
-                    retro.vis_height,
-                    prefer_native,
-                    if prefer_native {
-                        std::ptr::null_mut()
-                    } else {
-                        out.as_mut_ptr()
-                    },
-                    &mut used_mfx,
-                    &mut io_surface,
-                    &mut io_slot,
-                )
+                if let Some(rgba) = cpu_rgba {
+                    rb_macos_upscale(
+                        raw.ptr,
+                        rgba.as_ptr(),
+                        sw,
+                        sh,
+                        dw,
+                        dh,
+                        mode_flag,
+                        self.sharpness,
+                        retro.effect,
+                        retro.strength,
+                        retro.vis_width,
+                        retro.vis_height,
+                        prefer_native,
+                        out_ptr,
+                        &mut used_mfx,
+                        &mut io_surface,
+                        &mut io_slot,
+                    )
+                } else {
+                    rb_macos_upscale_iosurface(
+                        raw.ptr,
+                        in_io_surface,
+                        sw,
+                        sh,
+                        dw,
+                        dh,
+                        mode_flag,
+                        self.sharpness,
+                        retro.effect,
+                        retro.strength,
+                        retro.vis_width,
+                        retro.vis_height,
+                        prefer_native,
+                        out_ptr,
+                        &mut used_mfx,
+                        &mut io_surface,
+                        &mut io_slot,
+                    )
+                }
             }
         };
         if !ok {
@@ -352,19 +468,57 @@ impl FrameInterpPass for MacosFrameInterpPass {
         frame: &FramePayload,
         _meta: &FrameMeta,
     ) -> Result<(), EnhanceError> {
-        let Some((rgba, w, h)) = frame.as_cpu_rgba() else {
-            return Err(EnhanceError::CapabilityMissing(
-                "macOS MCFI requires RGBA8 buffer".into(),
-            ));
+        let ok = match frame {
+            FramePayload::CpuBuffer {
+                data,
+                width,
+                height,
+                layout: PixelLayout::Rgba8Unorm,
+                ..
+            } => {
+                if *width != self.spec.width
+                    || *height != self.spec.height
+                    || data.len() != *width as usize * *height as usize * 4
+                {
+                    return Err(EnhanceError::InvalidDimensions {
+                        width: *width,
+                        height: *height,
+                    });
+                }
+                let guard = self.ctx.lock().unwrap();
+                let Some(raw) = guard.as_ref() else {
+                    return Err(EnhanceError::DeviceLost("macOS Metal context dropped".into()));
+                };
+                unsafe { rb_macos_fi_push(raw.ptr, data.as_ptr(), *width, *height) }
+            }
+            FramePayload::GpuTexture {
+                handle:
+                    NativeTextureHandle::AppleMetal {
+                        io_surface_ptr, ..
+                    },
+                width,
+                height,
+                ..
+            } if *io_surface_ptr != 0 => {
+                if *width != self.spec.width || *height != self.spec.height {
+                    return Err(EnhanceError::InvalidDimensions {
+                        width: *width,
+                        height: *height,
+                    });
+                }
+                let guard = self.ctx.lock().unwrap();
+                let Some(raw) = guard.as_ref() else {
+                    return Err(EnhanceError::DeviceLost("macOS Metal context dropped".into()));
+                };
+                unsafe { rb_macos_fi_push_iosurface(raw.ptr, *io_surface_ptr, *width, *height) }
+            }
+            _ => {
+                return Err(EnhanceError::CapabilityMissing(
+                    "macOS MCFI requires RGBA8 buffer or AppleMetal IOSurface".into(),
+                ));
+            }
         };
-        if w != self.spec.width || h != self.spec.height {
-            return Err(EnhanceError::InvalidDimensions { width: w, height: h });
-        }
-        let guard = self.ctx.lock().unwrap();
-        let Some(raw) = guard.as_ref() else {
-            return Err(EnhanceError::DeviceLost("macOS Metal context dropped".into()));
-        };
-        if !unsafe { rb_macos_fi_push(raw.ptr, rgba.as_ptr(), w, h) } {
+        if !ok {
             return Err(EnhanceError::BackendFailure("Metal frame push failed".into()));
         }
         self.pushed += 1;

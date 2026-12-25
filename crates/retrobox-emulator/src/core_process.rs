@@ -142,6 +142,10 @@ fn probe_shm_available_bytes() -> Option<u64> {
 pub const HW_BACKEND_SW: u8 = 0;
 pub const HW_BACKEND_GL: u8 = 1;
 pub const HW_BACKEND_VULKAN: u8 = 2;
+pub const HW_BACKEND_METAL: u8 = 3;
+
+/// `FRAME` 响应 `hdr[0]` 标记该帧通过 macOS 跨进程 `IOSurfaceID`（4 字节 LE）零拷贝交付。
+const SHM_SLOT_IOSURFACE_ID: u8 = 0xFE;
 
 #[cfg(unix)]
 static SHM_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -468,6 +472,7 @@ impl Drop for ShmMapping {
 
 pub struct Output {
     pub image: Option<(Vec<u8>, u32, u32)>,
+    pub io_surface: Option<(u32, u32, u32)>,
     pub audio: Vec<i16>,
     pub aspect: f32,
 }
@@ -970,6 +975,7 @@ fn decode_ports(buf: &[u8]) -> [ControllerInput; MAX_CONTROLLER_PORTS] {
 #[cfg(any(unix, windows))]
 struct FrameReply {
     image: Option<(Vec<u8>, u32, u32)>,
+    io_surface: Option<(u32, u32, u32)>,
     audio: Vec<i16>,
     aspect: f32,
     core_lost: bool,
@@ -1034,8 +1040,14 @@ fn send_frame_rpc(
         None
     };
 
-    let image = match (w, h) {
-        (0, 0) => None,
+    let (image, io_surface) = match (w, h) {
+        (0, 0) => (None, None),
+        (1..=8192, 1..=8192) if shm_slot == SHM_SLOT_IOSURFACE_ID => {
+            let mut id_bytes = [0u8; 4];
+            s.read_exact(&mut id_bytes)?;
+            let sid = u32::from_le_bytes(id_bytes);
+            (None, (sid != 0).then_some((sid, w, h)))
+        }
         (1..=8192, 1..=8192) if u64::from(w) * u64::from(h) * 4 <= 64 * 1024 * 1024 => {
             let nbytes = (w as usize) * (h as usize) * 4;
             let pixels = if shm_slot < SHM_SLOTS as u8 {
@@ -1046,7 +1058,7 @@ fn send_frame_rpc(
                 s.read_exact(&mut pixels)?;
                 pixels
             };
-            Some((pixels, w, h))
+            (Some((pixels, w, h)), None)
         }
         _ => return Err(invalid()),
     };
@@ -1066,6 +1078,7 @@ fn send_frame_rpc(
     };
     Ok(FrameReply {
         image,
+        io_surface,
         audio,
         aspect,
         core_lost,
@@ -1111,6 +1124,7 @@ fn handle_control(
                 }
                 Output {
                     image: f.image,
+                    io_surface: f.io_surface,
                     audio: f.audio,
                     aspect: f.aspect,
                 }
@@ -1346,13 +1360,32 @@ fn actor_loop(
                         *state.worker_lost.lock().unwrap() = Some("核心请求关闭会话".to_owned());
                     }
                 }
-                if let Some((rgba, w, h)) = reply.image {
+                if let Some((sid, w, h)) = reply.io_surface {
+                    let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    let mut q = state.frames.lock().unwrap();
+                    q.push_back(SimFrame {
+                        width: w,
+                        height: h,
+                        rgba: Vec::new(),
+                        io_surface_id: sid,
+                        aspect: reply.aspect,
+                        audio: reply.audio,
+                        sample_rate: rate,
+                        frame_seq: seq,
+                        pts_ns,
+                        speed_multiplier: speed,
+                    });
+                    while q.len() > FRAME_QUEUE_CAPACITY {
+                        q.pop_front();
+                    }
+                } else if let Some((rgba, w, h)) = reply.image {
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut q = state.frames.lock().unwrap();
                     q.push_back(SimFrame {
                         width: w,
                         height: h,
                         rgba,
+                        io_surface_id: 0,
                         aspect: reply.aspect,
                         audio: reply.audio,
                         sample_rate: rate,
@@ -1370,6 +1403,7 @@ fn actor_loop(
                         width: 0,
                         height: 0,
                         rgba: Vec::new(),
+                        io_surface_id: 0,
                         aspect: reply.aspect,
                         audio: reply.audio,
                         sample_rate: rate,
@@ -2030,6 +2064,8 @@ impl Drop for Remote {
 fn current_hw_backend() -> u8 {
     if crate::libretro::hw_render_is_gl() {
         HW_BACKEND_GL
+    } else if crate::libretro::hw_render_is_metal() {
+        HW_BACKEND_METAL
     } else if crate::libretro::hw_render_requested() {
         HW_BACKEND_VULKAN
     } else {
@@ -2312,9 +2348,17 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                         }
                     })
                     .unwrap_or(0.);
-                let (rgba, w, h) = frame.as_ref().map(super::frame_to_rgba).unwrap_or_default();
+                let io_surface_id = frame.as_ref().map_or(0, |f| f.io_surface_id);
+                let (rgba, w, h) = if io_surface_id != 0 {
+                    let f = frame.as_ref().unwrap();
+                    (Vec::new(), f.width, f.height)
+                } else {
+                    frame.as_ref().map(super::frame_to_rgba).unwrap_or_default()
+                };
                 let disc_now = crate::libretro::disc_status();
-                let used_slot = if !rgba.is_empty() {
+                let used_slot = if io_surface_id != 0 {
+                    SHM_SLOT_IOSURFACE_ID
+                } else if !rgba.is_empty() {
                     if let Some(m) = shm.as_mut() {
                         if m.write_slot(shm_slot, &rgba) {
                             let used = shm_slot as u8;
@@ -2357,7 +2401,9 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     hdr.extend_from_slice(&total.to_le_bytes());
                 }
                 s.write_all(&hdr)?;
-                if !rgba.is_empty() && used_slot == u8::MAX {
+                if io_surface_id != 0 {
+                    s.write_all(&io_surface_id.to_le_bytes())?;
+                } else if !rgba.is_empty() && used_slot == u8::MAX {
                     s.write_all(&rgba)?;
                 }
                 let bytes: Vec<_> = audio
@@ -2777,6 +2823,7 @@ mod tests {
                     width: 1,
                     height: 1,
                     rgba: vec![seq as u8; 4],
+                    io_surface_id: 0,
                     aspect: 1.0,
                     audio: Vec::new(),
                     sample_rate: 44100.0,
@@ -2923,5 +2970,51 @@ mod tests {
             assert!(t0.elapsed() < Duration::from_millis(80));
         }
         let _ = client_thread.join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn frame_rpc_decodes_zero_copy_iosurface_id_without_pixel_payload() {
+        let (mut parent_sock, mut child_sock) =
+            std::os::unix::net::UnixStream::pair().expect("unix stream pair");
+        let server = thread::spawn(move || {
+            let mut req = [0u8; 7 + PORTS_WIRE_LEN];
+            child_sock.read_exact(&mut req).expect("read request");
+            assert_eq!(req[0], FRAME);
+            let mut hdr = Vec::with_capacity(32);
+            hdr.push(SHM_SLOT_IOSURFACE_ID);
+            hdr.push(0); // status_flags
+            hdr.push(HW_BACKEND_METAL);
+            hdr.push(0); // has_disc
+            hdr.extend_from_slice(&1280u32.to_le_bytes());
+            hdr.extend_from_slice(&720u32.to_le_bytes());
+            hdr.extend_from_slice(&(16.0f32 / 9.0f32).to_bits().to_le_bytes());
+            hdr.extend_from_slice(&123u64.to_le_bytes());
+            hdr.extend_from_slice(&0u16.to_le_bytes());
+            hdr.extend_from_slice(&0u16.to_le_bytes());
+            child_sock.write_all(&hdr).expect("write hdr");
+            child_sock
+                .write_all(&0xDEAD_BEEFu32.to_le_bytes())
+                .expect("write surface id");
+            let audio_samples = [12i16, -34i16, 56, -78];
+            let audio_bytes: Vec<u8> = audio_samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+            send(&mut child_sock, &audio_bytes).expect("write audio");
+        });
+
+        let ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        let reply = send_frame_rpc(
+            &mut parent_sock,
+            None,
+            &ports,
+            None,
+            Duration::from_secs(2),
+        )
+        .expect("rpc reply");
+        server.join().unwrap();
+
+        assert!(reply.image.is_none());
+        assert_eq!(reply.io_surface, Some((0xDEAD_BEEF, 1280, 720)));
+        assert_eq!(reply.hw_backend, HW_BACKEND_METAL);
+        assert_eq!(reply.audio, vec![12, -34, 56, -78]);
     }
 }

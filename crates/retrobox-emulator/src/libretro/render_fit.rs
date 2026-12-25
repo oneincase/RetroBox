@@ -92,6 +92,8 @@ pub enum CoreRenderBackend {
     OpenGlCompat,
     /// 严格要求最低版本号的现代 OpenGL Core 上下文（如 GLideN64/Dolphin/DC 3.3+、PCSX2 4.2+、Citra 4.3+）。
     OpenGlCore { min_major: u8, min_minor: u8 },
+    /// Apple 原生 Metal（如 macOS 15+ Cemu 离屏 Metal + cross-process IOSurface 零拷贝）。
+    Metal,
     /// Libretro Vulkan 硬件渲染（在 macOS/iOS 经 MoltenVK 转译 Metal）。
     Vulkan,
     /// Mupen64Plus-Next ParaLLEl-RDP + ParaLLEl-RSP（要求硬件 Vulkan + Compute）。
@@ -108,6 +110,7 @@ pub enum PreferredHwContext {
     OpenGlCompat = 1,
     OpenGlCore = 2,
     Vulkan = 3,
+    Metal = 4,
 }
 
 impl PreferredHwContext {
@@ -116,6 +119,7 @@ impl PreferredHwContext {
             1 => Self::OpenGlCompat,
             2 => Self::OpenGlCore,
             3 => Self::Vulkan,
+            4 => Self::Metal,
             _ => Self::None,
         }
     }
@@ -127,6 +131,7 @@ impl PreferredHwContext {
 
 /// 运行时图形能力探针抽象（运行时惰性探测；单元测试直接传入静态值）。
 pub trait CapabilityProbe {
+    fn metal_hw(&self) -> bool;
     fn vulkan_hw(&self) -> bool;
     fn vulkan_compute(&self) -> bool;
     fn gl_core(&self, min_major: u8, min_minor: u8) -> bool;
@@ -135,6 +140,7 @@ pub trait CapabilityProbe {
     fn supports(&self, backend: CoreRenderBackend) -> bool {
         match backend {
             CoreRenderBackend::Software => true,
+            CoreRenderBackend::Metal => self.metal_hw(),
             CoreRenderBackend::Vulkan => self.vulkan_hw(),
             CoreRenderBackend::VulkanParallelRdp | CoreRenderBackend::VulkanParallelGs => {
                 self.vulkan_hw() && self.vulkan_compute()
@@ -151,6 +157,7 @@ pub trait CapabilityProbe {
 /// 静态能力快照（单元测试或离线矩阵校验使用）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BackendCapabilities {
+    pub metal_hw: bool,
     pub vulkan_hw: bool,
     pub vulkan_compute: bool,
     pub gl_core_33: bool,
@@ -163,6 +170,7 @@ pub struct BackendCapabilities {
 impl BackendCapabilities {
     pub fn all_desktop() -> Self {
         Self {
+            metal_hw: true,
             vulkan_hw: true,
             vulkan_compute: true,
             gl_core_33: true,
@@ -175,6 +183,7 @@ impl BackendCapabilities {
 
     pub fn macos_typical() -> Self {
         Self {
+            metal_hw: true,
             vulkan_hw: true,
             vulkan_compute: true,
             gl_core_33: true,
@@ -187,6 +196,7 @@ impl BackendCapabilities {
 
     pub fn software_only() -> Self {
         Self {
+            metal_hw: false,
             vulkan_hw: false,
             vulkan_compute: false,
             gl_core_33: false,
@@ -199,6 +209,10 @@ impl BackendCapabilities {
 }
 
 impl CapabilityProbe for BackendCapabilities {
+    fn metal_hw(&self) -> bool {
+        self.metal_hw
+    }
+
     fn vulkan_hw(&self) -> bool {
         self.vulkan_hw
     }
@@ -224,6 +238,7 @@ impl CapabilityProbe for BackendCapabilities {
 /// 惰性桌面/运行时探针：仅当当前平台候选链实际触及对应后端时才触发真实 GL/Vulkan 探测，
 /// 避免纯 2D/SW 核心启动付出额外无头上下文开销。
 pub struct RuntimeCapabilityProbe {
+    metal_hw: OnceCell<bool>,
     vulkan_hw: OnceCell<bool>,
     vulkan_compute: OnceCell<bool>,
     gl_core_33: OnceCell<bool>,
@@ -236,6 +251,7 @@ pub struct RuntimeCapabilityProbe {
 impl RuntimeCapabilityProbe {
     pub fn new() -> Self {
         Self {
+            metal_hw: OnceCell::new(),
             vulkan_hw: OnceCell::new(),
             vulkan_compute: OnceCell::new(),
             gl_core_33: OnceCell::new(),
@@ -248,6 +264,12 @@ impl RuntimeCapabilityProbe {
 }
 
 impl CapabilityProbe for RuntimeCapabilityProbe {
+    fn metal_hw(&self) -> bool {
+        *self
+            .metal_hw
+            .get_or_init(retrobox_video::metal_frontend::metal_hw_available)
+    }
+
     fn vulkan_hw(&self) -> bool {
         *self
             .vulkan_hw
@@ -317,6 +339,7 @@ pub fn candidates_for(platform_id: &str, host_os: HostOs) -> &'static [CoreRende
         B::Software,
     ];
     const VK_RDP_THEN_SW: &[B] = &[B::VulkanParallelRdp, B::Software];
+    const MTL_THEN_VK: &[B] = &[B::Metal, B::Vulkan];
     const VK_ONLY: &[B] = &[B::Vulkan];
     const VK_THEN_GL43: &[B] = &[
         B::Vulkan,
@@ -376,9 +399,9 @@ pub fn candidates_for(platform_id: &str, host_os: HostOs) -> &'static [CoreRende
             HostOs::Windows | HostOs::Linux | HostOs::Other => VK_THEN_GL43,
         },
         "wiiu" => match host_os {
-            // M3.2 基线：macOS 走 MoltenVK (Vulkan，M3.3 切原生 Metal)；
+            // M3.3：macOS 15+ 优先原生 Metal（离屏复合 + 跨进程 IOSurface 零拷贝），回退 MoltenVK (Vulkan)；
             // Win/Linux 首选 Vulkan，次选 OpenGL 4.5 (回退 4.1) 并强制 SET_HW_SHARED_CONTEXT。
-            HostOs::MacOs | HostOs::Ios => VK_ONLY,
+            HostOs::MacOs | HostOs::Ios => MTL_THEN_VK,
             HostOs::Android | HostOs::HarmonyOs => VK_THEN_GL_COMPAT,
             HostOs::Windows | HostOs::Linux | HostOs::Other => VK_THEN_GL45_THEN_GL41,
         },
@@ -474,6 +497,7 @@ fn parse_override(
             _ => None,
         },
         "wiiu" => match lower.as_str() {
+            "metal" if host_os.is_apple() => Some(CoreRenderBackend::Metal),
             "vulkan" => Some(CoreRenderBackend::Vulkan),
             "opengl" | "gl" => Some(if matches!(host_os, HostOs::Android | HostOs::HarmonyOs) {
                 CoreRenderBackend::OpenGlCompat
@@ -589,15 +613,19 @@ fn build_selection(
         CoreRenderBackend::Software => PreferredHwContext::None,
         CoreRenderBackend::OpenGlCompat => PreferredHwContext::OpenGlCompat,
         CoreRenderBackend::OpenGlCore { .. } => PreferredHwContext::OpenGlCore,
+        CoreRenderBackend::Metal => PreferredHwContext::Metal,
         CoreRenderBackend::Vulkan
         | CoreRenderBackend::VulkanParallelRdp
         | CoreRenderBackend::VulkanParallelGs => PreferredHwContext::Vulkan,
     };
 
     // macOS/iOS OpenGL 止步 4.1：3DS (GLSL 430)、PSV (Vita3K GL 4.3)、Wii U (macOS 核心未编入 GL) 与 PS2 (GL 4.2+)
-    // 在选定 Vulkan 后绝不可静默接受 Core 回调请求的 GL 上下文，否则直接 C++ 断言崩溃。
+    // 在选定 Metal/Vulkan 后绝不可静默接受 Core 回调请求的 GL 上下文，否则直接 C++ 断言崩溃。
     let reject_gl_hw_render = host_os.is_apple()
-        && preferred_hw == PreferredHwContext::Vulkan
+        && matches!(
+            preferred_hw,
+            PreferredHwContext::Vulkan | PreferredHwContext::Metal
+        )
         && matches!(platform_id, "3ds" | "ps2" | "psv" | "wiiu");
 
     if platform_id == "3ds" && host_os.is_apple() && backend != CoreRenderBackend::Vulkan {
@@ -610,9 +638,12 @@ fn build_selection(
             "PS Vita (Vita3K) 在 Apple 平台仅支持 Vulkan/MoltenVK（macOS OpenGL 4.1 低于要求的 4.3）；请移除 RETROBOX_PSV_BACKEND=opengl 后重试".to_owned(),
         );
     }
-    if platform_id == "wiiu" && host_os.is_apple() && backend != CoreRenderBackend::Vulkan {
+    if platform_id == "wiiu"
+        && host_os.is_apple()
+        && !matches!(backend, CoreRenderBackend::Metal | CoreRenderBackend::Vulkan)
+    {
         diagnostic = Some(
-            "Wii U (Cemu) M3.2 基线在 Apple 平台仅支持 Vulkan/MoltenVK（M3.3 接入原生 Metal；核心未编入 macOS OpenGL）；请移除 RETROBOX_WIIU_BACKEND=opengl 后重试".to_owned(),
+            "Wii U (Cemu) 在 Apple 平台仅支持原生 Metal 或 Vulkan/MoltenVK（核心未编入 macOS OpenGL）；请移除 RETROBOX_WIIU_BACKEND=opengl 后重试".to_owned(),
         );
     }
     if platform_id == "ps2" && host_os.is_apple() && matches!(backend, CoreRenderBackend::OpenGlCore { .. }) && explicit_override {
@@ -639,7 +670,7 @@ fn build_selection(
                 options.push(("mupen64plus-rdp-plugin", "angrylion"));
                 options.push(("mupen64plus-rsp-plugin", "parallel"));
             }
-            CoreRenderBackend::VulkanParallelGs => {}
+            CoreRenderBackend::VulkanParallelGs | CoreRenderBackend::Metal => {}
         },
         "3ds" => {
             options.push(("citra_use_hw_shaders", "disabled"));
@@ -673,6 +704,7 @@ fn build_selection(
             options.push(("cemu_async_shader_compile", "enabled"));
             options.push(("cemu_audio_thread", "disabled"));
             match backend {
+                CoreRenderBackend::Metal => options.push(("cemu_gpu_api", "Metal")),
                 CoreRenderBackend::Vulkan => options.push(("cemu_gpu_api", "Vulkan")),
                 CoreRenderBackend::OpenGlCore { .. } | CoreRenderBackend::OpenGlCompat => {
                     options.push(("cemu_gpu_api", "OpenGL"));
@@ -696,7 +728,9 @@ fn build_selection(
                 options.push(("ppsspp_software_rendering", "enabled"));
                 options.push(("ppsspp_auto_frameskip", "enabled"));
             }
-            CoreRenderBackend::VulkanParallelRdp | CoreRenderBackend::VulkanParallelGs => {}
+            CoreRenderBackend::VulkanParallelRdp
+            | CoreRenderBackend::VulkanParallelGs
+            | CoreRenderBackend::Metal => {}
         },
         "ps2" => match backend {
             CoreRenderBackend::Vulkan => options.push(("pcsx2_renderer", "Vulkan")),
@@ -705,7 +739,7 @@ fn build_selection(
                 options.push(("pcsx2_renderer", "OpenGL"));
             }
             CoreRenderBackend::Software => options.push(("pcsx2_renderer", "Software (SW)")),
-            CoreRenderBackend::VulkanParallelRdp => {}
+            CoreRenderBackend::VulkanParallelRdp | CoreRenderBackend::Metal => {}
         },
         "gc" => {
             if backend != CoreRenderBackend::Software {
@@ -871,6 +905,7 @@ mod tests {
 
         // Windows 缺 Vulkan 但有 OpenGL 4.2+ 时应落在 OpenGL，而非跌软渲染
         let win_gl42_only = BackendCapabilities {
+            metal_hw: false,
             vulkan_hw: false,
             vulkan_compute: false,
             gl_core_33: true,
@@ -1001,6 +1036,54 @@ mod tests {
         );
         assert!(!citra_win_41.hw_render_allowed);
         assert!(citra_win_41.diagnostic.is_some());
+    }
+
+    #[test]
+    fn wiiu_prefers_metal_then_vulkan_on_macos_and_vulkan_then_gl45_on_win_linux() {
+        let caps = BackendCapabilities::macos_typical();
+        let mac_mtl = resolve_backend("wiiu", HostOs::MacOs, &caps, None, None);
+        assert_eq!(mac_mtl.backend, CoreRenderBackend::Metal);
+        assert_eq!(mac_mtl.preferred_hw, PreferredHwContext::Metal);
+        assert!(mac_mtl.hw_render_allowed);
+        assert!(mac_mtl.reject_gl_hw_render);
+        assert!(mac_mtl.options.contains(&("cemu_gpu_api", "Metal")));
+
+        // 覆盖回退 Step 1 MoltenVK
+        let mac_vk_ovr = resolve_backend("wiiu", HostOs::MacOs, &caps, Some("vulkan"), None);
+        assert_eq!(mac_vk_ovr.backend, CoreRenderBackend::Vulkan);
+        assert_eq!(mac_vk_ovr.preferred_hw, PreferredHwContext::Vulkan);
+        assert!(mac_vk_ovr.options.contains(&("cemu_gpu_api", "Vulkan")));
+
+        // Metal 不可用时自动降级 MoltenVK
+        let no_metal = BackendCapabilities {
+            metal_hw: false,
+            ..caps
+        };
+        let mac_vk_fallback = resolve_backend("wiiu", HostOs::MacOs, &no_metal, None, None);
+        assert_eq!(mac_vk_fallback.backend, CoreRenderBackend::Vulkan);
+
+        // Windows/Linux 不选 Metal，按 Vulkan -> OpenGL 4.5 -> 4.1 推进
+        let desktop = BackendCapabilities::all_desktop();
+        let lin_vk = resolve_backend("wiiu", HostOs::Linux, &desktop, None, None);
+        assert_eq!(lin_vk.backend, CoreRenderBackend::Vulkan);
+        let lin_gl = resolve_backend(
+            "wiiu",
+            HostOs::Linux,
+            &BackendCapabilities {
+                vulkan_hw: false,
+                vulkan_compute: false,
+                ..desktop
+            },
+            None,
+            None,
+        );
+        assert_eq!(
+            lin_gl.backend,
+            CoreRenderBackend::OpenGlCore {
+                min_major: 4,
+                min_minor: 5,
+            }
+        );
     }
 
     #[test]

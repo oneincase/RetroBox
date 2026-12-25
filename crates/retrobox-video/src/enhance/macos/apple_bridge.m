@@ -487,6 +487,7 @@ typedef struct {
 @property (nonatomic, assign) uint32_t srInH;
 @property (nonatomic, assign) uint32_t srOutW;
 @property (nonatomic, assign) uint32_t srOutH;
+@property (nonatomic, assign) MTLPixelFormat srInFmt;
 @property (nonatomic, strong) id<NSObject> spatialScalerObj;
 @property (nonatomic, strong) id<MTLTexture> srInTex;
 @property (nonatomic, strong) id<MTLTexture> srOutTex;
@@ -700,8 +701,17 @@ static bool rb_acquire_io_slot(RbMacosCtx *ctx, uint32_t w, uint32_t h, int *out
     return (*outTex != nil && *outSurf != NULL);
 }
 
-static bool rb_ensure_sr_resources(RbMacosCtx *ctx, uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH) {
-    if (ctx.srInW == inW && ctx.srInH == inH && ctx.srOutW == outW && ctx.srOutH == outH && ctx.srOutTex != nil) {
+static bool rb_ensure_sr_resources(
+    RbMacosCtx *ctx,
+    uint32_t inW,
+    uint32_t inH,
+    uint32_t outW,
+    uint32_t outH,
+    MTLPixelFormat inFmt
+) {
+    if (ctx.srInW == inW && ctx.srInH == inH && ctx.srOutW == outW && ctx.srOutH == outH
+        && ctx.srInFmt == inFmt && ctx.srOutTex != nil
+        && (inFmt != MTLPixelFormatRGBA8Unorm || (ctx.srInTex != nil && ctx.srUploadBuf != nil))) {
         return true;
     }
 
@@ -713,7 +723,7 @@ static bool rb_ensure_sr_resources(RbMacosCtx *ctx, uint32_t inW, uint32_t inH, 
         Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
         if (ctx.hasMetalFxSpatial && cls != Nil && outW >= inW && outH >= inH) {
             MTLFXSpatialScalerDescriptor *desc = [[cls alloc] init];
-            desc.colorTextureFormat = MTLPixelFormatRGBA8Unorm;
+            desc.colorTextureFormat = inFmt;
             desc.outputTextureFormat = MTLPixelFormatRGBA8Unorm;
             desc.inputWidth = inW;
             desc.inputHeight = inH;
@@ -729,14 +739,21 @@ static bool rb_ensure_sr_resources(RbMacosCtx *ctx, uint32_t inW, uint32_t inH, 
         }
     }
 
-    id<MTLTexture> inTex = rb_make_private_tex(ctx.device, inW, inH, inUsage);
+    id<MTLTexture> inTex = nil;
+    id<MTLBuffer> upBuf = nil;
+    if (inFmt == MTLPixelFormatRGBA8Unorm) {
+        inTex = rb_make_private_tex(ctx.device, inW, inH, inUsage);
+        size_t inBytes = (size_t)inW * (size_t)inH * 4;
+        upBuf = [ctx.device newBufferWithLength:inBytes options:MTLResourceStorageModeShared];
+        if (!inTex || !upBuf) {
+            return false;
+        }
+    }
     id<MTLTexture> outTex = rb_make_private_tex(ctx.device, outW, outH, outUsage);
     id<MTLTexture> postTex = rb_make_private_tex(ctx.device, outW, outH, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-    size_t inBytes = (size_t)inW * (size_t)inH * 4;
     size_t outBytes = (size_t)outW * (size_t)outH * 4;
-    id<MTLBuffer> upBuf = [ctx.device newBufferWithLength:inBytes options:MTLResourceStorageModeShared];
     id<MTLBuffer> rdBuf = [ctx.device newBufferWithLength:outBytes options:MTLResourceStorageModeShared];
-    if (!inTex || !outTex || !postTex || !upBuf || !rdBuf) {
+    if (!outTex || !postTex || !rdBuf) {
         return false;
     }
 
@@ -744,12 +761,30 @@ static bool rb_ensure_sr_resources(RbMacosCtx *ctx, uint32_t inW, uint32_t inH, 
     ctx.srInH = inH;
     ctx.srOutW = outW;
     ctx.srOutH = outH;
+    ctx.srInFmt = inFmt;
     ctx.srInTex = inTex;
     ctx.srOutTex = outTex;
     ctx.srPostTex = postTex;
     ctx.srUploadBuf = upBuf;
     ctx.srReadbackBuf = rdBuf;
     return true;
+}
+
+static id<MTLTexture> rb_wrap_iosurface_bgra_read(
+    id<MTLDevice> dev,
+    IOSurfaceRef surf,
+    uint32_t w,
+    uint32_t h
+) {
+    if (!dev || !surf || w == 0 || h == 0) return nil;
+    if (IOSurfaceGetWidth(surf) < w || IOSurfaceGetHeight(surf) < h) return nil;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                    width:w
+                                                                                   height:h
+                                                                                mipmapped:NO];
+    desc.storageMode = dev.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
+    desc.usage = MTLTextureUsageShaderRead;
+    return [dev newTextureWithDescriptor:desc iosurface:surf plane:0];
 }
 
 static uint32_t rb_clamp_u32(uint32_t v, uint32_t lo, uint32_t hi) {
@@ -780,8 +815,8 @@ static bool rb_ensure_fi_resources(RbMacosCtx *ctx, uint32_t w, uint32_t h) {
     uint32_t l1W = 0, l1H = 0, l0W = 0, l0H = 0;
     rb_compute_pyramid_dims(w, h, &l1W, &l1H, &l0W, &l0H);
 
-    id<MTLTexture> t0 = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderRead);
-    id<MTLTexture> t1 = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderRead);
+    id<MTLTexture> t0 = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+    id<MTLTexture> t1 = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
     id<MTLTexture> luma0 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l0W, l0H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
     id<MTLTexture> luma1 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l1W, l1H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
     id<MTLTexture> flow0 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l0W, l0H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
@@ -885,6 +920,74 @@ void rb_macos_ctx_caps(void *raw, bool *out_metalfx_spatial, bool *out_metalfx_f
     }
 }
 
+bool rb_macos_device_available(void) {
+    @autoreleasepool {
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        return dev != nil;
+    }
+}
+
+uintptr_t rb_macos_lookup_iosurface_id(uint32_t io_surface_id) {
+    if (io_surface_id == 0) {
+        return 0;
+    }
+    IOSurfaceRef surf = IOSurfaceLookup(io_surface_id);
+    return (uintptr_t)surf;
+}
+
+uintptr_t rb_macos_create_global_iosurface_bgra(
+    uint32_t w,
+    uint32_t h,
+    const uint8_t *rgba,
+    uint32_t *out_sid
+) {
+    if (w == 0 || h == 0 || !rgba || !out_sid) {
+        return 0;
+    }
+    @autoreleasepool {
+        size_t bytesPerRow = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)w * 4);
+        size_t allocSize = IOSurfaceAlignProperty(kIOSurfaceAllocSize, bytesPerRow * (size_t)h);
+        NSDictionary *props = @{
+            (id)kIOSurfaceWidth: @(w),
+            (id)kIOSurfaceHeight: @(h),
+            (id)kIOSurfaceBytesPerElement: @4,
+            (id)kIOSurfaceBytesPerRow: @(bytesPerRow),
+            (id)kIOSurfaceAllocSize: @(allocSize),
+            (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA'),
+            @"IOSurfaceIsGlobal": @YES,
+        };
+        IOSurfaceRef surf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+        if (!surf) {
+            return 0;
+        }
+        if (IOSurfaceLock(surf, 0, NULL) != kIOReturnSuccess) {
+            CFRelease(surf);
+            return 0;
+        }
+        uint8_t *base = (uint8_t *)IOSurfaceGetBaseAddress(surf);
+        size_t dstStride = IOSurfaceGetBytesPerRow(surf);
+        if (!base || dstStride < (size_t)w * 4) {
+            IOSurfaceUnlock(surf, 0, NULL);
+            CFRelease(surf);
+            return 0;
+        }
+        for (uint32_t y = 0; y < h; ++y) {
+            const uint8_t *srow = rgba + (size_t)y * (size_t)w * 4;
+            uint8_t *drow = base + (size_t)y * dstStride;
+            for (uint32_t x = 0; x < w; ++x) {
+                size_t i = (size_t)x * 4;
+                drow[i + 0] = srow[i + 2];
+                drow[i + 1] = srow[i + 1];
+                drow[i + 2] = srow[i + 0];
+                drow[i + 3] = srow[i + 3];
+            }
+        }
+        IOSurfaceUnlock(surf, 0, NULL);
+        *out_sid = IOSurfaceGetID(surf);
+        return (uintptr_t)surf;
+    }
+}
+
 void rb_macos_iosurface_release(uintptr_t ptr) {
     if (ptr != 0) {
         CFRelease((IOSurfaceRef)(void *)ptr);
@@ -923,6 +1026,121 @@ bool rb_macos_iosurface_readback(uintptr_t ptr, uint32_t w, uint32_t h, uint8_t 
     return true;
 }
 
+static bool rb_run_sr_command(
+    RbMacosCtx *ctx,
+    id<MTLCommandBuffer> cmd,
+    id<MTLTexture> inputTex,
+    uint32_t in_w,
+    uint32_t in_h,
+    uint32_t out_w,
+    uint32_t out_h,
+    uint32_t mode,
+    uint32_t sharpness,
+    uint32_t retro_effect,
+    uint32_t retro_strength,
+    uint32_t retro_vis_w,
+    uint32_t retro_vis_h,
+    bool prefer_native,
+    uint8_t *out_rgba,
+    bool *out_used_metalfx,
+    uintptr_t *out_io_surface,
+    uint32_t *out_io_slot
+) {
+    id<MTLTexture> ioTex = nil;
+    IOSurfaceRef ioSurf = NULL;
+    int ioSlot = 0;
+    if (prefer_native) {
+        if (!rb_acquire_io_slot(ctx, out_w, out_h, &ioSlot, &ioTex, &ioSurf)) {
+            return false;
+        }
+    }
+
+    RbMetalParams params = {
+        .src_w = in_w,
+        .src_h = in_h,
+        .dst_w = out_w,
+        .dst_h = out_h,
+        .mode = mode,
+        .sharpness = sharpness,
+        .alpha = 0.0f,
+        .split_y_px = 0,
+        .retro_effect = retro_effect,
+        .retro_strength = retro_strength,
+        .retro_vis_w = retro_vis_w,
+        .retro_vis_h = retro_vis_h,
+        .flow_w = 0,
+        .flow_h = 0,
+        .pad0 = 0,
+        .pad1 = 0,
+    };
+
+    bool usedMetalFx = false;
+    id<MTLTexture> finalTex = prefer_native ? ioTex : ctx.srOutTex;
+
+    if ((mode == 0 || mode == 3) && ctx.spatialScalerObj != nil && out_w >= in_w && out_h >= in_h) {
+        if (@available(macOS 13.0, *)) {
+            id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)ctx.spatialScalerObj;
+            scaler.colorTexture = inputTex;
+            scaler.inputContentWidth = in_w;
+            scaler.inputContentHeight = in_h;
+            scaler.outputTexture = ctx.srOutTex;
+            [scaler encodeToCommandBuffer:cmd];
+            usedMetalFx = true;
+
+            if (sharpness > 0 || retro_effect > 0 || prefer_native) {
+                id<MTLTexture> dst = prefer_native ? ioTex : ctx.srPostTex;
+                id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
+                [comp setComputePipelineState:ctx.psoRcasRetro];
+                [comp setTexture:ctx.srOutTex atIndex:0];
+                [comp setTexture:dst atIndex:1];
+                [comp setBytes:&params length:sizeof(params) atIndex:0];
+                [comp dispatchThreadgroups:MTLSizeMake((out_w + 7) / 8, (out_h + 7) / 8, 1)
+                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                [comp endEncoding];
+                finalTex = dst;
+            }
+        }
+    }
+
+    if (!usedMetalFx) {
+        id<MTLComputePipelineState> pso = ctx.psoEasu;
+        if (mode == 1) {
+            pso = ctx.psoPixelArt;
+        } else if (mode == 2) {
+            pso = ctx.psoBaseline;
+        }
+        id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
+        [comp setComputePipelineState:pso];
+        [comp setTexture:inputTex atIndex:0];
+        [comp setTexture:finalTex atIndex:1];
+        [comp setBytes:&params length:sizeof(params) atIndex:0];
+        [comp dispatchThreadgroups:MTLSizeMake((out_w + 7) / 8, (out_h + 7) / 8, 1)
+             threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [comp endEncoding];
+    }
+
+    if (!prefer_native) {
+        rb_readback_tex(cmd, finalTex, ctx.srReadbackBuf, out_w, out_h);
+    }
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.status != MTLCommandBufferStatusCompleted) {
+        return false;
+    }
+
+    if (prefer_native) {
+        CFRetain(ioSurf);
+        if (out_io_surface) *out_io_surface = (uintptr_t)ioSurf;
+        if (out_io_slot) *out_io_slot = (uint32_t)ioSlot;
+    } else {
+        memcpy(out_rgba, [ctx.srReadbackBuf contents], (size_t)out_w * (size_t)out_h * 4);
+        if (out_io_surface) *out_io_surface = 0;
+        if (out_io_slot) *out_io_slot = 0;
+    }
+    if (out_used_metalfx) *out_used_metalfx = usedMetalFx;
+    return true;
+}
+
 // mode: 0 = spatial, 1 = pixel_art, 2 = baseline_bilinear (SuperRes Off), 3 = quality
 bool rb_macos_upscale(
     void *raw,
@@ -951,107 +1169,60 @@ bool rb_macos_upscale(
     }
     @autoreleasepool {
         RbMacosCtx *ctx = (__bridge RbMacosCtx *)raw;
-        if (!rb_ensure_sr_resources(ctx, in_w, in_h, out_w, out_h)) {
+        if (!rb_ensure_sr_resources(ctx, in_w, in_h, out_w, out_h, MTLPixelFormatRGBA8Unorm)) {
             return false;
         }
-
-        id<MTLTexture> ioTex = nil;
-        IOSurfaceRef ioSurf = NULL;
-        int ioSlot = 0;
-        if (prefer_native) {
-            if (!rb_acquire_io_slot(ctx, out_w, out_h, &ioSlot, &ioTex, &ioSurf)) {
-                return false;
-            }
-        }
-
         id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
         if (!cmd) return false;
         rb_upload_rgba_to_tex(cmd, ctx.srUploadBuf, in_rgba, in_w, in_h, ctx.srInTex);
+        return rb_run_sr_command(
+            ctx, cmd, ctx.srInTex, in_w, in_h, out_w, out_h,
+            mode, sharpness, retro_effect, retro_strength, retro_vis_w, retro_vis_h,
+            prefer_native, out_rgba, out_used_metalfx, out_io_surface, out_io_slot);
+    }
+}
 
-        RbMetalParams params = {
-            .src_w = in_w,
-            .src_h = in_h,
-            .dst_w = out_w,
-            .dst_h = out_h,
-            .mode = mode,
-            .sharpness = sharpness,
-            .alpha = 0.0f,
-            .split_y_px = 0,
-            .retro_effect = retro_effect,
-            .retro_strength = retro_strength,
-            .retro_vis_w = retro_vis_w,
-            .retro_vis_h = retro_vis_h,
-            .flow_w = 0,
-            .flow_h = 0,
-            .pad0 = 0,
-            .pad1 = 0,
-        };
-
-        bool usedMetalFx = false;
-        id<MTLTexture> finalTex = prefer_native ? ioTex : ctx.srOutTex;
-
-        if ((mode == 0 || mode == 3) && ctx.spatialScalerObj != nil && out_w >= in_w && out_h >= in_h) {
-            if (@available(macOS 13.0, *)) {
-                id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)ctx.spatialScalerObj;
-                scaler.colorTexture = ctx.srInTex;
-                scaler.inputContentWidth = in_w;
-                scaler.inputContentHeight = in_h;
-                scaler.outputTexture = ctx.srOutTex;
-                [scaler encodeToCommandBuffer:cmd];
-                usedMetalFx = true;
-
-                if (sharpness > 0 || retro_effect > 0 || prefer_native) {
-                    id<MTLTexture> dst = prefer_native ? ioTex : ctx.srPostTex;
-                    id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
-                    [comp setComputePipelineState:ctx.psoRcasRetro];
-                    [comp setTexture:ctx.srOutTex atIndex:0];
-                    [comp setTexture:dst atIndex:1];
-                    [comp setBytes:&params length:sizeof(params) atIndex:0];
-                    [comp dispatchThreadgroups:MTLSizeMake((out_w + 7) / 8, (out_h + 7) / 8, 1)
-                         threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-                    [comp endEncoding];
-                    finalTex = dst;
-                }
-            }
-        }
-
-        if (!usedMetalFx) {
-            id<MTLComputePipelineState> pso = ctx.psoEasu;
-            if (mode == 1) {
-                pso = ctx.psoPixelArt;
-            } else if (mode == 2) {
-                pso = ctx.psoBaseline;
-            }
-            id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
-            [comp setComputePipelineState:pso];
-            [comp setTexture:ctx.srInTex atIndex:0];
-            [comp setTexture:finalTex atIndex:1];
-            [comp setBytes:&params length:sizeof(params) atIndex:0];
-            [comp dispatchThreadgroups:MTLSizeMake((out_w + 7) / 8, (out_h + 7) / 8, 1)
-                 threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-            [comp endEncoding];
-        }
-
-        if (!prefer_native) {
-            rb_readback_tex(cmd, finalTex, ctx.srReadbackBuf, out_w, out_h);
-        }
-        [cmd commit];
-        [cmd waitUntilCompleted];
-        if (cmd.status != MTLCommandBufferStatusCompleted) {
+bool rb_macos_upscale_iosurface(
+    void *raw,
+    uintptr_t in_surf_ptr,
+    uint32_t in_w,
+    uint32_t in_h,
+    uint32_t out_w,
+    uint32_t out_h,
+    uint32_t mode,
+    uint32_t sharpness,
+    uint32_t retro_effect,
+    uint32_t retro_strength,
+    uint32_t retro_vis_w,
+    uint32_t retro_vis_h,
+    bool prefer_native,
+    uint8_t *out_rgba,
+    bool *out_used_metalfx,
+    uintptr_t *out_io_surface,
+    uint32_t *out_io_slot
+) {
+    if (!raw || in_surf_ptr == 0 || in_w == 0 || in_h == 0 || out_w == 0 || out_h == 0) {
+        return false;
+    }
+    if (!prefer_native && !out_rgba) {
+        return false;
+    }
+    @autoreleasepool {
+        RbMacosCtx *ctx = (__bridge RbMacosCtx *)raw;
+        IOSurfaceRef inSurf = (IOSurfaceRef)(void *)in_surf_ptr;
+        if (!rb_ensure_sr_resources(ctx, in_w, in_h, out_w, out_h, MTLPixelFormatBGRA8Unorm)) {
             return false;
         }
-
-        if (prefer_native) {
-            CFRetain(ioSurf);
-            if (out_io_surface) *out_io_surface = (uintptr_t)ioSurf;
-            if (out_io_slot) *out_io_slot = (uint32_t)ioSlot;
-        } else {
-            memcpy(out_rgba, [ctx.srReadbackBuf contents], (size_t)out_w * (size_t)out_h * 4);
-            if (out_io_surface) *out_io_surface = 0;
-            if (out_io_slot) *out_io_slot = 0;
+        id<MTLTexture> inTex = rb_wrap_iosurface_bgra_read(ctx.device, inSurf, in_w, in_h);
+        if (!inTex) {
+            return false;
         }
-        if (out_used_metalfx) *out_used_metalfx = usedMetalFx;
-        return true;
+        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+        if (!cmd) return false;
+        return rb_run_sr_command(
+            ctx, cmd, inTex, in_w, in_h, out_w, out_h,
+            mode, sharpness, retro_effect, retro_strength, retro_vis_w, retro_vis_h,
+            prefer_native, out_rgba, out_used_metalfx, out_io_surface, out_io_slot);
     }
 }
 
@@ -1074,7 +1245,67 @@ bool rb_macos_fi_push(void *raw, const uint8_t *rgba, uint32_t w, uint32_t h) {
         rb_upload_rgba_to_tex(cmd, upBuf, rgba, w, h, targetCurr);
         [cmd commit];
 
-        // 上传成功提交后再轮换纹理指针，避免失败时损坏历史槽位。
+        ctx.fiPrevTex = ctx.fiCurrTex;
+        ctx.fiCurrTex = targetCurr;
+        ctx.fiSlot ^= 1u;
+        if (slot == 0) {
+            ctx.fiPendingCmd0 = cmd;
+        } else {
+            ctx.fiPendingCmd1 = cmd;
+        }
+        ctx.fiFlowDirty = YES;
+        return true;
+    }
+}
+
+bool rb_macos_fi_push_iosurface(void *raw, uintptr_t in_surf_ptr, uint32_t w, uint32_t h) {
+    if (!raw || in_surf_ptr == 0 || w == 0 || h == 0) return false;
+    @autoreleasepool {
+        RbMacosCtx *ctx = (__bridge RbMacosCtx *)raw;
+        if (!rb_ensure_fi_resources(ctx, w, h)) return false;
+
+        uint32_t slot = ctx.fiSlot & 1u;
+        id<MTLCommandBuffer> pending = (slot == 0) ? ctx.fiPendingCmd0 : ctx.fiPendingCmd1;
+        if (pending) {
+            [pending waitUntilCompleted];
+        }
+
+        IOSurfaceRef inSurf = (IOSurfaceRef)(void *)in_surf_ptr;
+        id<MTLTexture> inTex = rb_wrap_iosurface_bgra_read(ctx.device, inSurf, w, h);
+        if (!inTex) return false;
+
+        id<MTLTexture> targetCurr = ctx.fiPrevTex;
+        id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
+        if (!cmd) return false;
+
+        RbMetalParams p = {
+            .src_w = w,
+            .src_h = h,
+            .dst_w = w,
+            .dst_h = h,
+            .mode = 2,
+            .sharpness = 0,
+            .alpha = 0.0f,
+            .split_y_px = 0,
+            .retro_effect = 0,
+            .retro_strength = 0,
+            .retro_vis_w = 0,
+            .retro_vis_h = 0,
+            .flow_w = 0,
+            .flow_h = 0,
+            .pad0 = 0,
+            .pad1 = 0,
+        };
+        id<MTLComputeCommandEncoder> c = [cmd computeCommandEncoder];
+        [c setComputePipelineState:ctx.psoBaseline];
+        [c setTexture:inTex atIndex:0];
+        [c setTexture:targetCurr atIndex:1];
+        [c setBytes:&p length:sizeof(p) atIndex:0];
+        [c dispatchThreadgroups:MTLSizeMake((w + 7) / 8, (h + 7) / 8, 1)
+             threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [c endEncoding];
+        [cmd commit];
+
         ctx.fiPrevTex = ctx.fiCurrTex;
         ctx.fiCurrTex = targetCurr;
         ctx.fiSlot ^= 1u;

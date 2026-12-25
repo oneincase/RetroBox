@@ -64,7 +64,7 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
 | GameCube | `gc` | dolphin_libretro.dylib | `RETROBOX_GC_CORE` | GPL-2.0+ |
 | PS2 | `ps2` | pcsx2_libretro.dylib | `RETROBOX_PS2_CORE` | GPL-3.0 |
 | PS Vita | `psv` | vita3k_libretro.dylib | `RETROBOX_PSV_CORE` | GPL-2.0+（`WizzardSK/vita3k-libretro`，需 `vita3k/firmware.pup`） |
-| Wii U | `wiiu` | cemu_libretro.dylib（兼容 `parallel_gx2_libretro`） | `RETROBOX_WIIU_CORE` | MPL-2.0（`libretro/parallel-gx2`，加密盘需 `*.key`/`Cemu/keys.txt`） |
+| Wii U | `wiiu` | cemu_libretro.dylib（兼容 `parallel_gx2_libretro`） | `RETROBOX_WIIU_CORE` | MPL-2.0（`libretro/parallel-gx2` + macOS 原生 Metal/`IOSurface` 补丁，加密盘需 `*.key`/`Cemu/keys.txt`） |
 | Flash | `flash` | ruffle_libretro.dylib | `RETROBOX_FLASH_CORE` | MIT / Apache-2.0 |
 | J2ME | `java` | freej2me_libretro.dylib | `RETROBOX_JAVA_CORE` | GPL-3.0 |
 

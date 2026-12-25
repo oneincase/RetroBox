@@ -6,9 +6,9 @@ use super::ffi::{
     DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD, DEVICE_MOUSE, DEVICE_POINTER,
     MAX_CONTROLLER_PORTS, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_DEVICE_ID_ANALOG_BUTTON,
     RETRO_DEVICE_ID_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X,
-    RETRO_DEVICE_ID_ANALOG_Y, RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2,
-    RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_LOG_ERROR, RETRO_LOG_WARN,
-    RETRO_RUMBLE_STRONG, RETRO_RUMBLE_WEAK,
+    RETRO_DEVICE_ID_ANALOG_Y, RETRO_HW_CONTEXT_METAL, RETRO_HW_CONTEXT_OPENGL,
+    RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
+    RETRO_LOG_ERROR, RETRO_LOG_WARN, RETRO_RUMBLE_STRONG, RETRO_RUMBLE_WEAK,
 };
 use std::ffi::{c_char, c_void, CString};
 use std::path::PathBuf;
@@ -94,6 +94,8 @@ pub(super) struct CallbackState {
     pub(super) hw_frame: Option<HwFrame>,
     /// 最近一次 HW 帧回读的 RGBA（dupe 帧复用）。
     pub(super) last_hw_rgba: Option<(Vec<u8>, u32, u32)>,
+    /// 最近一次 macOS Metal `IOSurface` 零拷贝帧 ID（dupe 帧复用）。
+    pub(super) last_hw_iosurface: Option<(u32, u32, u32)>,
     /// 软件渲染核心经 GET_CAN_DUPE 发送 `NULL` 时标记重复上一帧。
     pub(super) sw_duped: bool,
     pub(super) last_sw_frame: Option<VideoFrame>,
@@ -208,6 +210,8 @@ pub(super) static HW_NEGOTIATION: Mutex<
 > = Mutex::new(None);
 /// 前端是否已经向核心提供了 Vulkan 接口（GET_HW_RENDER_INTERFACE 可答）。
 pub(super) static VULKAN_INTERFACE_READY: Mutex<bool> = Mutex::new(false);
+/// 前端是否已就绪 macOS Metal IOSurface 零拷贝接口。
+pub(super) static METAL_INTERFACE_READY: Mutex<bool> = Mutex::new(false);
 
 pub(super) fn callbacks() -> &'static Mutex<CallbackState> {
     CALLBACKS.get_or_init(|| Mutex::new(CallbackState::default()))
@@ -482,6 +486,14 @@ pub fn hw_render_is_gl() -> bool {
     )
 }
 
+/// 当前 hw render 请求是否为 macOS Metal `IOSurface`（前端以 `metal_frontend` 应答）。
+pub fn hw_render_is_metal() -> bool {
+    matches!(
+        hw_render_callback().map(|cb| cb.context_type),
+        Some(t) if t == RETRO_HW_CONTEXT_METAL
+    )
+}
+
 /// 当前核心是否请求了硬件渲染（Vulkan 与 OpenGL 系核心共用）。
 pub fn hw_render_requested() -> bool {
     HW_RENDER
@@ -506,6 +518,7 @@ pub fn clear_hw_render() {
     *HW_RENDER.lock().unwrap() = None;
     *HW_NEGOTIATION.lock().unwrap() = None;
     *VULKAN_INTERFACE_READY.lock().unwrap() = false;
+    *METAL_INTERFACE_READY.lock().unwrap() = false;
 }
 
 pub(super) unsafe extern "C" fn video_refresh(
@@ -561,6 +574,7 @@ pub(super) unsafe extern "C" fn video_refresh(
         format,
         rotation,
         pixels,
+        io_surface_id: 0,
     };
     let mut st = callbacks().lock().unwrap();
     st.frame_dims = (width, height);
