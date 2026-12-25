@@ -2,7 +2,7 @@
 
 use super::validators::{dir_entry_lba, playstation_pvd};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// 多个光盘平台共享的扩展名（ps1 也认领 cue/chd）。按内容消歧。
 pub(super) fn shared_disc_extension(extension: &str) -> bool {
@@ -264,6 +264,144 @@ pub(super) fn sniff_disc_platform(path: &Path) -> Option<&'static str> {
         "iso" => sniff_gamecube_iso(path),
         "gcm" | "rvz" | "ciso" | "wia" | "gcz" | "wbfs" | "tgc" | "dol" => Some("gc"),
         _ => None, // chd: 无廉价魔数
+    }
+}
+
+/// 验证 Wii U `.wua`（ZArchive）末尾 144 字节页脚：version `0x61bf3a01`、magic `0x169f52d6` 与匹配的文件长度。
+pub(super) fn sniff_wua_file(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < 144 || file.seek(SeekFrom::Start(len - 144)).is_err() {
+        return false;
+    }
+    let mut footer = [0u8; 144];
+    if file.read_exact(&mut footer).is_err() {
+        return false;
+    }
+    let declared_size = u64::from_be_bytes(footer[128..136].try_into().unwrap());
+    let version = u32::from_be_bytes(footer[136..140].try_into().unwrap());
+    let magic = u32::from_be_bytes(footer[140..144].try_into().unwrap());
+    declared_size == len && version == 0x61bf3a01 && magic == 0x169f52d6
+}
+
+/// 检测 Wii U 原始盘镜像（`.iso` 消歧，排在 GC / PS2 / PS1 之后、PSP 之前）：
+/// 排除 ISO9660 `CD001` 后，匹配 `"WUP-"` 盘头或标准 23.3 GiB WUD 字节尺（25_025_314_816）。
+pub(super) fn sniff_wiiu_iso(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    const WUD_EXACT_BYTES: u64 = 25_025_314_816;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len == WUD_EXACT_BYTES {
+        return true;
+    }
+    let mut head = [0u8; 4];
+    if file.read_exact(&mut head).is_err() || &head != b"WUP-" {
+        return false;
+    }
+    if len >= 0x8006 && file.seek(SeekFrom::Start(0x8001)).is_ok() {
+        let mut cd = [0u8; 5];
+        if file.read_exact(&mut cd).is_ok() && &cd == b"CD001" {
+            return false;
+        }
+    }
+    true
+}
+
+/// `.elf` 与 PSP 共享扩展名：按 ELF32 e_machine 消歧（BE `0x0014` PPC → `wiiu`，LE `0x0008` MIPS → `psp`）。
+pub(super) fn sniff_elf_platform(path: &Path) -> Option<&'static str> {
+    let mut head = [0u8; 20];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    if n < 20 || &head[..4] != b"\x7FELF" {
+        return None;
+    }
+    if head[4] == 1 && head[5] == 2 && u16::from_be_bytes([head[18], head[19]]) == 0x0014 {
+        Some("wiiu")
+    } else if head[5] == 1 && u16::from_le_bytes([head[18], head[19]]) == 0x0008 {
+        Some("psp")
+    } else {
+        None
+    }
+}
+
+/// 检测 Wii U Loadiine 解包游戏目录（含 `content/` + `meta/meta.xml` + `code/*.rpx`），返回首个主 `.rpx` 路径。
+pub fn is_wiiu_loadiine_dir(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let find_ci = |parent: &Path, target: &str| -> Option<PathBuf> {
+        let direct = parent.join(target);
+        if direct.exists() {
+            return Some(direct);
+        }
+        std::fs::read_dir(parent)
+            .ok()?
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(target))
+            })
+            .map(|e| e.path())
+    };
+    let content_dir = find_ci(dir, "content")?;
+    if !content_dir.is_dir() {
+        return None;
+    }
+    let meta_dir = find_ci(dir, "meta")?;
+    if !meta_dir.is_dir() || !find_ci(&meta_dir, "meta.xml")?.is_file() {
+        return None;
+    }
+    let code_dir = find_ci(dir, "code")?;
+    if !code_dir.is_dir() {
+        return None;
+    }
+    let mut rpxs: Vec<PathBuf> = std::fs::read_dir(&code_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("rpx"))
+        })
+        .collect();
+    rpxs.sort();
+    rpxs.into_iter().next()
+}
+
+/// 检测 Wii U NUS/WUP 解包目录（含 `title.tmd` 且同级存在 `.app` 或 `title.tik`），返回 `title.tmd` 路径。
+pub fn is_wiiu_nus_dir(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut tmd = None;
+    let mut has_payload = false;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name == "title.tmd" {
+            tmd = Some(p);
+        } else if name == "title.tik" || name.ends_with(".app") {
+            has_payload = true;
+        }
+    }
+    if has_payload {
+        tmd
+    } else {
+        None
     }
 }
 

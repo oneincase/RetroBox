@@ -84,7 +84,7 @@ try {
         throw "Missing Windows cores in $CoreSrc : $($Missing -join ', '). Run build-cores-windows.ps1 first or pass -AllowPartialCores for CI."
     }
 
-    foreach ($dll in @("vita3k_libretro.dll")) {
+    foreach ($dll in @("vita3k_libretro.dll", "cemu_libretro.dll")) {
         $src = Join-Path $CoreSrc $dll
         if (Test-Path $src) {
             Copy-Item -Force $src (Join-Path $Stage "cores\$dll")

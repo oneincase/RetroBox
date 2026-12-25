@@ -561,6 +561,7 @@ fn auto_thumbnail_repos(platform: &str, path: &Path) -> &'static [&'static str] 
         }
         "arcade" => &["MAME", "FBNeo_-_Arcade_Games"],
         "psv" => &["Sony_-_PlayStation_Vita"],
+        "wiiu" => &["Nintendo_-_Wii_U"],
         _ => &[],
     }
 }
@@ -862,6 +863,7 @@ fn auto_dat_specs(platform: &str, path: &Path) -> &'static [DatSpec] {
         "ps2" => PS2,
         "psp" => PSP,
         "psv" => PSV,
+        "wiiu" => WIIU,
         "atari2600" => A2600,
         "wonderswan" => if matches!(ext.as_str(), "wsc" | "pc2") { WSC } else { WS },
         "ngp" => if matches!(ext.as_str(), "ngc" | "ngpc") { NGPC } else { NGP },
@@ -872,6 +874,11 @@ fn auto_dat_specs(platform: &str, path: &Path) -> &'static [DatSpec] {
 const PSV: &[DatSpec] = &[DatSpec {
     rel_dir: "metadat/no-intro",
     name: "Sony - PlayStation Vita",
+    cache_prefix: "nointro",
+}];
+const WIIU: &[DatSpec] = &[DatSpec {
+    rel_dir: "dat",
+    name: "Nintendo - Wii U",
     cache_prefix: "nointro",
 }];
 
@@ -1533,9 +1540,9 @@ mod tests {
     #[test]
     fn auto_provider_covers_all_supported_libretro_platforms_and_redump_titles() {
         let supported = [
-            "nes", "nds", "gb", "gba", "snes", "megadrive", "pce", "arcade", "ps1", "psp", "psv", "3ds",
-            "sms", "gg", "atari2600", "wonderswan", "ngp", "pcfx", "segacd", "32x", "saturn",
-            "dreamcast", "n64", "gc", "ps2",
+            "nes", "nds", "gb", "gba", "snes", "megadrive", "pce", "arcade", "ps1", "psp", "psv",
+            "wiiu", "3ds", "sms", "gg", "atari2600", "wonderswan", "ngp", "pcfx", "segacd", "32x",
+            "saturn", "dreamcast", "n64", "gc", "ps2",
         ];
         let dir = std::env::temp_dir().join(format!(
             "retrobox-auto-all-{}-{}",

@@ -59,6 +59,7 @@ CORES=(
   "PS2:pcsx2_libretro.dylib"
   "3DS:citra_libretro.dylib"
   "PSV:vita3k_libretro.dylib"
+  "WIIU:cemu_libretro.dylib"
   "FLASH:ruffle_libretro.dylib"
   "JAVA:freej2me_libretro.dylib"
 )

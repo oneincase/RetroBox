@@ -20,6 +20,7 @@ FILTER="${1:-all}"
 FETCH_BUILDBOT="${FETCH_BUILDBOT:-1}"
 BUILD_CITRA_VULKAN="${BUILD_CITRA_VULKAN:-0}"
 BUILD_VITA3K="${BUILD_VITA3K:-0}"
+BUILD_CEMU="${BUILD_CEMU:-0}"
 SKIP_JRE="${SKIP_JRE:-0}"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
@@ -146,6 +147,26 @@ if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) 
   )
 fi
 
+if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; then
+  cemu_dir="$SRC_ROOT/parallel-gx2"
+  if [[ ! -d "$cemu_dir/.git" ]]; then
+    git clone --recursive --depth=1 -b libretro https://github.com/libretro/parallel-gx2.git "$cemu_dir"
+  fi
+  (
+    cd "$cemu_dir"
+    git submodule update --init --recursive --depth=1
+    for patch in "$SCRIPT_DIR"/cemu-libretro-*.patch; do
+      [[ -f "$patch" ]] && apply_patch_safe "$cemu_dir" "$patch"
+    done
+    MACOS_MINVER=15.0 MACOSX_DEPLOYMENT_TARGET=15.0 make -j"$JOBS" platform=osx arch=arm64
+    built="$(find . -maxdepth 2 -name 'parallel_gx2_libretro.dylib' -o -name 'cemu_libretro.dylib' | head -n 1 || true)"
+    [[ -n "$built" ]] || { echo "ERROR: parallel_gx2_libretro.dylib missing after build" >&2; exit 1; }
+    cp -f "$built" "$OUT_DIR/cemu_libretro.dylib"
+    codesign -f -s - "$OUT_DIR/cemu_libretro.dylib" >/dev/null 2>&1 || true
+    echo "  + cemu_libretro.dylib"
+  )
+fi
+
 # 准备 PPSSPP 必需开源 assets 与 Homebrew libMoltenVK.dylib（供 CI 与本地洁净环境）
 if [[ ! -d "$OUT_DIR/PPSSPP/assets" ]]; then
   ppsspp_dir="$SRC_ROOT/ppsspp-assets"
@@ -178,6 +199,7 @@ fi
 if [[ "$FILTER" == "all" ]]; then
   expected_list=("${BUILDBOT_CORES[@]}" fbneo_libretro.dylib ruffle_libretro.dylib freej2me_libretro.dylib)
   [[ "$BUILD_VITA3K" == "1" ]] && expected_list+=(vita3k_libretro.dylib)
+  [[ "$BUILD_CEMU" == "1" ]] && expected_list+=(cemu_libretro.dylib)
   missing=0
   for expected in "${expected_list[@]}"; do
     if [[ ! -f "$OUT_DIR/$expected" ]]; then
@@ -214,4 +236,5 @@ RetroBox macOS arm64 core provenance (24 cores / 26 platforms):
 - Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-{macos,jdk9-compat,hide-dock}.patch)
 - Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro, macOS 15.0+)
+- ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, macOS 15.0+)
 EOF

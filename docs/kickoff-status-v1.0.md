@@ -1,5 +1,25 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 M3.2（`EMU-008`）：Wii U（`cemu_libretro` / `parallel-gx2`）基线接入（2026-12-25）
+
+### 完成清单
+- **平台档案、多格式消歧与兼容核查找（[`profiles.rs`](../crates/retrobox-domain/src/platform/profiles.rs) / [`disc.rs`](../crates/retrobox-domain/src/platform/disc.rs) / [`validators.rs`](../crates/retrobox-domain/src/platform/validators.rs) / [`resolve.rs`](../crates/retrobox-domain/src/platform/resolve.rs)）**：
+  - 新增第 28 个平台 `"wiiu"`（`WIIU`，`default_core_stem: "cemu_libretro"`，`needs_bios: false`、`touch: true`、`parked_unload: false`），并让 `resolve_core_path_with_exe` 支持优先查找 `cemu_libretro` 并在缺失时回退查找上游产出的 `parallel_gx2_libretro`；
+  - 新增 `sniff_wua_file`（精确校验 ZArchive 144 字节页脚 version `0x61bf3a01` + magic `0x169f52d6` + 长度）、`valid_wiiu_rom`（`WUX0` 圧縮盘头、`0xCAFE` RPX / `0x0014` PowerPC ELF、`WUP-` 盘头、`title.tmd` RSA 头与大包懒加载签名放行）、`sniff_wiiu_iso`（在 GC / PS2 / PS1 之后、PSP 之前消歧 `WUP-` 与 25_025_314_816B WUD）、`sniff_elf_platform`（BE PPC vs LE MIPS `.elf` 区分）以及 `is_wiiu_loadiine_dir` / `is_wiiu_nus_dir`。
+- **游戏库扫描、`meta.xml` 标题与元数据 DAT（[`catalog.rs`](../crates/retrobox-library/src/catalog.rs) / [`metadata.rs`](../crates/retrobox-library/src/metadata.rs) / [`bios.rs`](../crates/retrobox-platform/src/bios.rs)）**：
+  - `collect_roms` 与 `is_bios_file` 识别 Loadiine（`code/*.rpx`+`content/`+`meta/meta.xml`）与 NUS（`title.tmd`+`.app`/`title.tik`）目录边界，解析 `meta.xml` `<longname_en>`/`<shortname_en>` 实体转义标题，并过滤 `mlc01`/`graphicPacks`/`customGraphicPacks`/`shaderCache`/`keys.txt`（保留用户 `roms/cemu/` 目录可扫）；
+  - `REQ_WIIU` 注册可选提示 `Cemu/keys.txt`；`metadata.rs` 接入 `Nintendo_-_Wii_U` 缩略图仓与官方 verified `dat/Nintendo - Wii U.dat`。
+- **后端矩阵、`ContentClass` 双屏与全量 Cemu 选项翻译（[`render_fit.rs`](../crates/retrobox-emulator/src/libretro/render_fit.rs) / [`options.rs`](../crates/retrobox-emulator/src/libretro/options.rs) / [`options_zh.rs`](../crates/retrobox-emulator/src/libretro/options_zh.rs) / [`enhance/options.rs`](../crates/retrobox-video/src/enhance/options.rs)）**：
+  - `render_fit` 新增 Apple Step 1 MoltenVK（Vulkan v2 协商 + `cemu_gpu_api = Vulkan`、`cemu_async_shader_compile = enabled`、`cemu_audio_thread = disabled`、`reject_gl_hw_render = true`）与 Win/Linux `Vulkan -> OpenGL 4.5 -> 4.1`（探测精确扩展至 `gl_core_45`）；
+  - 接入 `cemu_internal_resolution`（`0.25x`..`3x`）、45+ 个 `cemu_*` 核心选项简体中文翻译、`Both Screens` 等竖堆双屏 `ContentClass::DualScreen` 分割保护，以及 `WIIU` 28 平台图标/GamePad 触摸与切屏提示；
+  - `build-cores-{macos,linux,windows}.{sh,ps1}` 与 `build-{macos,linux,windows}` 新增 `libretro/parallel-gx2`（`branch=libretro`）克隆与编译脚本（macOS 传 `MACOS_MINVER=15.0`、Linux 使用 `gcc-12/g++-12` 并走 `GLIBC <= 2.35` 门禁、Windows 走 MSYS2 MINGW64），产物统一归档为 `cemu_libretro.*`（实机核心二进制与 Vulkan 出帧待 CI 编译或本地实装后在 M3.3/M3.4 验证）。
+
+### 验证结果
+- `bash -n prototype/scripts/build-*.sh prototype/scripts/build-cores-*.sh` & `python3 prototype/scripts/check-docs.py`：**0 错误 / 0 断链**。
+- `RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo xwin check --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `cargo test --workspace --no-fail-fast`：**251 passed, 0 failed, 42 ignored**（`retrobox-app` 58 passed / 38 ignored、`retrobox-domain` 22 passed、`retrobox-emulator` 66 passed、`retrobox-library` 33 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-video` 45 passed / 3 ignored；新增 `wiiu_wua_wux_wud_iso_elf_rpx_tmd_identification`、`wiiu_resolves_cemu_with_parallel_gx2_fallback`、`wiiu_scan_loadiine_nus_and_skips_mlc01` 与 Wii U `render_fit` / `bios` / `options_zh` 测试）。
+
 ## v0.3 M3.1（`EMU-007`）：PS Vita（`vita3k_libretro`）全链路接入（2026-12-25）
 
 ### 完成清单

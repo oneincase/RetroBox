@@ -73,6 +73,7 @@ fi
 
 OPTIONAL_CORES=(
   vita3k_libretro.so
+  cemu_libretro.so
 )
 for so in "${OPTIONAL_CORES[@]}"; do
   if [[ -f "$CORES_SRC/$so" ]]; then

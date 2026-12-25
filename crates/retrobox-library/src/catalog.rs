@@ -454,10 +454,10 @@ impl GameLibrary {
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
-        let title = if profile.id == "psv" {
-            psv_title(path).unwrap_or_else(|| default_title(path))
-        } else {
-            default_title(path)
+        let title = match profile.id {
+            "psv" => psv_title(path).unwrap_or_else(|| default_title(path)),
+            "wiiu" => wiiu_title(path).unwrap_or_else(|| default_title(path)),
+            _ => default_title(path),
         };
         Some(GameEntry {
             id,
@@ -642,6 +642,20 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
         }
         return Ok(());
     }
+    if root.is_dir() {
+        if let Some(rpx) = platforms::is_wiiu_loadiine_dir(root) {
+            if platforms::profile_for_path(&rpx).is_some() && !is_bios_file(&rpx) {
+                output.push(rpx);
+            }
+            return Ok(());
+        }
+        if let Some(tmd) = platforms::is_wiiu_nus_dir(root) {
+            if platforms::profile_for_path(&tmd).is_some() && !is_bios_file(&tmd) {
+                output.push(tmd);
+            }
+            return Ok(());
+        }
+    }
     for item in fs::read_dir(root)? {
         let item = item?;
         let path = item.path();
@@ -649,7 +663,17 @@ fn collect_roms(root: &Path, output: &mut Vec<PathBuf>) -> io::Result<()> {
             if path.file_name().is_some_and(|n| {
                 matches!(
                     n.to_string_lossy().to_ascii_lowercase().as_str(),
-                    "bios" | "vita3k" | "ux0" | "uma0" | "gro0" | "grw0"
+                    "bios"
+                        | "vita3k"
+                        | "ux0"
+                        | "uma0"
+                        | "gro0"
+                        | "grw0"
+                        | "mlc01"
+                        | "graphicpacks"
+                        | "customgraphicpacks"
+                        | "shadercache"
+                        | "sysdata"
                 )
             }) {
                 continue; // BIOS 与核心内置虚拟存储目录不是游戏
@@ -715,10 +739,31 @@ pub fn is_bios_file(path: &Path) -> bool {
     {
         return true;
     }
-    // 位于 bios / 核心虚拟存储目录下（任何层级，Windows 路径可能混用 `/` 与 `\`）
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("keys.txt"))
+    {
+        return true;
+    }
+    // 位于 bios / 核心虚拟存储目录下（任何层级，Windows 路径可能混用 `/` 与 `\`；注意保留用户 `roms/cemu/` 目录）
     path.parent().map(|p| p.to_string_lossy().to_ascii_lowercase()).is_some_and(|p| {
-        p.split(['/', '\\'])
-            .any(|seg| matches!(seg, "bios" | "vita3k" | "ux0" | "uma0" | "gro0" | "grw0"))
+        p.split(['/', '\\']).any(|seg| {
+            matches!(
+                seg,
+                "bios"
+                    | "vita3k"
+                    | "ux0"
+                    | "uma0"
+                    | "gro0"
+                    | "grw0"
+                    | "mlc01"
+                    | "graphicpacks"
+                    | "customgraphicpacks"
+                    | "shadercache"
+                    | "sysdata"
+            )
+        })
     })
 }
 
@@ -727,6 +772,63 @@ fn default_title(path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("Game")
         .to_owned()
+}
+
+fn decode_xml_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_meta_xml_title(xml: &str) -> Option<String> {
+    for tag in ["longname_en", "shortname_en", "longname_ja", "shortname_ja"] {
+        let open = format!("<{tag}");
+        let close = format!("</{tag}>");
+        if let Some(start) = xml.find(&open) {
+            if let Some(gt) = xml[start..].find('>') {
+                let body_start = start + gt + 1;
+                if let Some(end) = xml[body_start..].find(&close) {
+                    let cleaned = decode_xml_entities(&xml[body_start..body_start + end]);
+                    if !cleaned.is_empty() {
+                        return Some(cleaned);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn wiiu_title(path: &Path) -> Option<String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ext == "rpx" {
+        if let Some(title_root) = path.parent().and_then(|p| p.parent()) {
+            for rel in ["meta/meta.xml", "META/meta.xml"] {
+                if let Ok(xml) = fs::read_to_string(title_root.join(rel)) {
+                    if let Some(t) = parse_meta_xml_title(&xml) {
+                        return Some(t);
+                    }
+                }
+            }
+            if let Some(dir_name) = title_root.file_name().and_then(|n| n.to_str()) {
+                return Some(dir_name.to_owned());
+            }
+        }
+    } else if ext == "tmd" {
+        if let Some(dir_name) = path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
+            return Some(dir_name.to_owned());
+        }
+    }
+    None
 }
 
 /// 从 Sony `\0PSF` (`param.sfo`) 二进制解析游戏标题（优先 `TITLE`，其次 `STITLE`）。
@@ -1324,6 +1426,53 @@ mod tests {
                 "expected extracted icon0 cover for {}",
                 entry.title
             );
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wiiu_scan_loadiine_nus_and_skips_mlc01() {
+        let root = temp_dir();
+        let index = root.join("library.tsv");
+
+        // 1. Loadiine directory inside user's `roms/cemu/` folder (must scan)
+        let loadiine = root.join("roms/cemu/Zelda_BOTW");
+        fs::create_dir_all(loadiine.join("code")).unwrap();
+        fs::create_dir_all(loadiine.join("content")).unwrap();
+        fs::create_dir_all(loadiine.join("meta")).unwrap();
+        let mut rpx = vec![0u8; 64];
+        rpx[..9].copy_from_slice(&[0x7F, b'E', b'L', b'F', 1, 2, 1, 0xCA, 0xFE]);
+        rpx[18..20].copy_from_slice(&0x0014u16.to_be_bytes());
+        fs::write(loadiine.join("code/U-King.rpx"), &rpx).unwrap();
+        fs::write(
+            loadiine.join("meta/meta.xml"),
+            "<menu><longname_en type=\"string\">The Legend of Zelda:\nBreath &amp; Wild</longname_en></menu>",
+        )
+        .unwrap();
+
+        // 2. NUS unpacked directory (`title.tmd` + `.app`)
+        let nus = root.join("roms/cemu/Mario Kart 8 [USA]");
+        fs::create_dir_all(&nus).unwrap();
+        let mut tmd = vec![0u8; 512];
+        tmd[..4].copy_from_slice(&[0x00, 0x01, 0x00, 0x04]);
+        fs::write(nus.join("title.tmd"), &tmd).unwrap();
+        fs::write(nus.join("00000001.app"), [0u8; 32]).unwrap();
+
+        // 3. `mlc01` / `keys.txt` must be ignored
+        let mlc_rpx = root.join("roms/cemu/mlc01/usr/title/00050000/1010ec00/code");
+        fs::create_dir_all(&mlc_rpx).unwrap();
+        fs::write(mlc_rpx.join("menu.rpx"), &rpx).unwrap();
+        fs::write(root.join("roms/keys.txt"), b"abcd").unwrap();
+        assert!(is_bios_file(&root.join("roms/keys.txt")));
+
+        let mut lib = GameLibrary::open(&index).unwrap();
+        let added = lib.scan_and_upsert(&root.join("roms")).unwrap();
+        assert_eq!(added, 2);
+        let titles: Vec<&str> = lib.entries().iter().map(|e| e.title.as_str()).collect();
+        assert!(titles.contains(&"The Legend of Zelda: Breath & Wild"), "got {titles:?}");
+        assert!(titles.contains(&"Mario Kart 8 [USA]"), "got {titles:?}");
+        for entry in lib.entries() {
+            assert_eq!(entry.platform, "wiiu");
         }
         let _ = fs::remove_dir_all(root);
     }

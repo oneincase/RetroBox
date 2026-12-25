@@ -549,6 +549,17 @@ const PSV_LABELS: [&str; 4] = [
     "3× (2880×1632)",
     "4× (3840×2176)",
 ];
+/// Wii U（parallel-gx2 / Cemu libretro）：`cemu_internal_resolution` 0.25x–3x。
+const WIIU_VALUES: [&str; 7] = ["0.25x", "0.5x", "0.75x", "native", "1.5x", "2x", "3x"];
+const WIIU_LABELS: [&str; 7] = [
+    "0.25× (320×180)",
+    "0.5× (640×360)",
+    "0.75× (960×540)",
+    "1× Native (1280×720)",
+    "1.5× (1920×1080)",
+    "2× (2560×1440)",
+    "3× (3840×2160)",
+];
 
 /// 返回已核对过的核心内部渲染选项。MAME 选项只作用于 vector 游戏。
 pub fn internal_resolution_capability(platform: &str) -> Option<InternalResolutionCapability> {
@@ -592,6 +603,11 @@ pub fn internal_resolution_capability(platform: &str) -> Option<InternalResoluti
             key: "vita3k_resolution_multiplier",
             values: &PSV_VALUES,
             labels: &PSV_LABELS,
+        }),
+        "wiiu" => Some(InternalResolutionCapability {
+            key: "cemu_internal_resolution",
+            values: &WIIU_VALUES,
+            labels: &WIIU_LABELS,
         }),
         _ => None,
     }

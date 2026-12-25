@@ -246,3 +246,35 @@ pub(super) fn valid_psv_rom(rom: &[u8]) -> bool {
     }
     rom.len() >= 64 && (rom.starts_with(b"SCE\0") || rom.starts_with(b"\x7FELF"))
 }
+
+/// Wii U（`.wua`/`.wux`/`.wud`/`.iso`/`.rpx`/`.elf`/`title.tmd`）：
+/// 大文件（> LAZY_ROM_LIMIT）经 `profile_for_path` 确认容器签名后仅传 1 MiB 校验头；
+/// 小文件严格检查 ZArchive / WUX0 / ELF(PPC RPX/ELF) / WUD("WUP-") / TMD 头。
+pub(super) fn valid_wiiu_rom(rom: &[u8]) -> bool {
+    if rom.len() < 32 || looks_like_archive(rom) {
+        return false;
+    }
+    if rom.starts_with(&[0x57, 0x55, 0x58, 0x30, 0x2E, 0xD0, 0x99, 0x10]) {
+        return true;
+    }
+    // RPX (ELF32 big-endian OSABI 0xCAFE) 或 PowerPC ELF32（e_machine = 0x0014）
+    if rom.starts_with(b"\x7FELF")
+        && rom[4] == 1
+        && rom[5] == 2
+        && (rom[6..9] == [1, 0xCA, 0xFE] || rom[18..20] == [0x00, 0x14])
+    {
+        return true;
+    }
+    if rom.starts_with(b"WUP-") {
+        return true;
+    }
+    if rom.len() >= 144
+        && rom[rom.len() - 8..] == [0x61, 0xBF, 0x3A, 0x01, 0x16, 0x9F, 0x52, 0xD6]
+    {
+        return true;
+    }
+    if rom.len() >= 484 && rom.starts_with(&[0x00, 0x01, 0x00]) {
+        return true;
+    }
+    rom.len() == super::profiles::ROM_HEAD_BYTES as usize
+}

@@ -84,7 +84,36 @@ pub fn resolve_core_path_with_exe(
         }
     }
     let dev = dev_core_dir.join(&filename);
-    dev.exists().then_some(dev)
+    if dev.exists() {
+        return Some(dev);
+    }
+    // Wii U 上游源码默认产出名为 `parallel_gx2_libretro`，构建脚本重命名为 `cemu_libretro`；
+    // 运行时兼容两者：先找 `cemu_libretro`，找不到时回退查找 `parallel_gx2_libretro`。
+    if profile.id == "wiiu" {
+        let alt = core_filename_for_os("parallel_gx2_libretro", target_os);
+        if let Some(exe_dir) = exe.and_then(|p| p.parent()) {
+            for candidate in [
+                Some(exe_dir.join("cores").join(&alt)),
+                Some(exe_dir.join(&alt)),
+                exe_dir.parent().map(|p| p.join("Resources").join(&alt)),
+                exe_dir
+                    .parent()
+                    .map(|p| p.join("lib/retrobox/cores").join(&alt)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if candidate.exists() {
+                    return Some(candidate);
+                }
+            }
+        }
+        let dev_alt = dev_core_dir.join(&alt);
+        if dev_alt.exists() {
+            return Some(dev_alt);
+        }
+    }
+    None
 }
 
 /// 核心动态库解析入口：环境变量 → 当前可执行文件对应的三端打包布局 → 开发目录锚点。
@@ -186,6 +215,39 @@ mod tests {
 
         if let Some(v) = prev {
             std::env::set_var(gb.core_env_var, v);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wiiu_resolves_cemu_with_parallel_gx2_fallback() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("retrobox-wiiu-core-{stamp}"));
+        let dev = root.join("dev");
+        std::fs::create_dir_all(&dev).unwrap();
+        let wiiu = profile_for("wiiu").unwrap();
+        let prev = std::env::var_os(wiiu.core_env_var);
+        std::env::remove_var(wiiu.core_env_var);
+
+        let pgx = dev.join("parallel_gx2_libretro.dylib");
+        std::fs::write(&pgx, b"").unwrap();
+        assert_eq!(
+            resolve_core_path_with_exe(wiiu, None, &dev, "macos"),
+            Some(pgx)
+        );
+
+        let cemu = dev.join("cemu_libretro.dylib");
+        std::fs::write(&cemu, b"").unwrap();
+        assert_eq!(
+            resolve_core_path_with_exe(wiiu, None, &dev, "macos"),
+            Some(cemu)
+        );
+
+        if let Some(v) = prev {
+            std::env::set_var(wiiu.core_env_var, v);
         }
         let _ = std::fs::remove_dir_all(&root);
     }

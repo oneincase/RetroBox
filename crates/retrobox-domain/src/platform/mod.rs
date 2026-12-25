@@ -6,7 +6,7 @@ mod profiles;
 mod resolve;
 mod validators;
 
-pub use disc::is_vita_title_dir;
+pub use disc::{is_vita_title_dir, is_wiiu_loadiine_dir, is_wiiu_nus_dir};
 pub use profiles::{
     core_filename_for_os, display_for, profile_for, profile_for_extension, profile_for_path,
     PlatformProfile, RomValidator, LAZY_ROM_LIMIT, PROFILES, ROM_HEAD_BYTES, SUPPORTED_EXTENSIONS,
@@ -53,13 +53,14 @@ mod tests {
             "ps2",
             "flash",
             "java",
-            // v0.3：PS Vita
+            // v0.3：PS Vita / Wii U
             "psv",
+            "wiiu",
         ] {
             assert!(profile_for(id).is_some(), "missing profile: {id}");
         }
-        assert_eq!(PROFILES.len(), 27);
-        for id in ["nds", "3ds", "flash", "java", "psv"] {
+        assert_eq!(PROFILES.len(), 28);
+        for id in ["nds", "3ds", "flash", "java", "psv", "wiiu"] {
             assert!(
                 profile_for(id).unwrap().touch,
                 "expected touch support enabled for {id}"
@@ -616,6 +617,80 @@ mod tests {
         assert!(valid_psv_rom(&pkg));
         assert!(valid_psv_rom(&self_hdr));
         assert!(!valid_psv_rom(b"bad"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wiiu_wua_wux_wud_iso_elf_rpx_tmd_identification() {
+        let dir = std::env::temp_dir().join(format!("retrobox-wiiu-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("loadiine/code")).unwrap();
+        std::fs::create_dir_all(dir.join("loadiine/content")).unwrap();
+        std::fs::create_dir_all(dir.join("loadiine/meta")).unwrap();
+        std::fs::create_dir_all(dir.join("nus")).unwrap();
+
+        // 1) .wua (ZArchive 144B footer)
+        let wua = dir.join("game.wua");
+        let mut wua_bytes = vec![0u8; 256];
+        let total = wua_bytes.len() as u64;
+        wua_bytes[240..248].copy_from_slice(&total.to_be_bytes());
+        wua_bytes[248..252].copy_from_slice(&0x61bf3a01u32.to_be_bytes());
+        wua_bytes[252..256].copy_from_slice(&0x169f52d6u32.to_be_bytes());
+        std::fs::write(&wua, &wua_bytes).unwrap();
+        assert_eq!(profile_for_path(&wua).unwrap().id, "wiiu");
+        assert!(valid_wiiu_rom(&wua_bytes));
+        let bad_wua = dir.join("bad.wua");
+        std::fs::write(&bad_wua, b"not a zarchive").unwrap();
+        assert!(profile_for_path(&bad_wua).is_none());
+
+        // 2) .wux & .wud & WUP- .iso (vs GC / PS1 / PSP .iso)
+        let wux = dir.join("disc.wux");
+        let mut wux_bytes = vec![0u8; 64];
+        wux_bytes[..8].copy_from_slice(&[0x57, 0x55, 0x58, 0x30, 0x2E, 0xD0, 0x99, 0x10]);
+        std::fs::write(&wux, &wux_bytes).unwrap();
+        assert_eq!(profile_for_path(&wux).unwrap().id, "wiiu");
+        assert!(valid_wiiu_rom(&wux_bytes));
+
+        let wiiu_iso = dir.join("wiiu.iso");
+        let mut wup = b"WUP-P-TEST".to_vec();
+        wup.resize(64, 0);
+        std::fs::write(&wiiu_iso, &wup).unwrap();
+        assert_eq!(profile_for_path(&wiiu_iso).unwrap().id, "wiiu");
+        assert!(valid_wiiu_rom(&wup));
+
+        // 3) PowerPC .elf -> wiiu vs MIPS .elf -> psp
+        let ppc_elf = dir.join("homebrew.elf");
+        let mut ppc = vec![0u8; 64];
+        ppc[..7].copy_from_slice(&[0x7F, b'E', b'L', b'F', 1, 2, 1]);
+        ppc[18..20].copy_from_slice(&0x0014u16.to_be_bytes());
+        std::fs::write(&ppc_elf, &ppc).unwrap();
+        assert_eq!(profile_for_path(&ppc_elf).unwrap().id, "wiiu");
+        assert!(valid_wiiu_rom(&ppc));
+
+        let psp_elf = dir.join("psp.elf");
+        let mut mips = vec![0u8; 64];
+        mips[..7].copy_from_slice(&[0x7F, b'E', b'L', b'F', 1, 1, 1]);
+        mips[18..20].copy_from_slice(&0x0008u16.to_le_bytes());
+        std::fs::write(&psp_elf, &mips).unwrap();
+        assert_eq!(profile_for_path(&psp_elf).unwrap().id, "psp");
+
+        // 4) Loadiine & NUS directory boundaries
+        let rpx = dir.join("loadiine/code/main.rpx");
+        let mut rpx_bytes = vec![0u8; 64];
+        rpx_bytes[..9].copy_from_slice(&[0x7F, b'E', b'L', b'F', 1, 2, 1, 0xCA, 0xFE]);
+        std::fs::write(&rpx, &rpx_bytes).unwrap();
+        std::fs::write(dir.join("loadiine/meta/meta.xml"), "<menu/>").unwrap();
+        assert_eq!(is_wiiu_loadiine_dir(&dir.join("loadiine")), Some(rpx.clone()));
+        assert_eq!(profile_for_path(&rpx).unwrap().id, "wiiu");
+
+        let tmd = dir.join("nus/title.tmd");
+        let mut tmd_bytes = vec![0u8; 512];
+        tmd_bytes[..4].copy_from_slice(&[0x00, 0x01, 0x00, 0x04]);
+        std::fs::write(&tmd, &tmd_bytes).unwrap();
+        std::fs::write(dir.join("nus/00000000.app"), [0u8; 16]).unwrap();
+        assert_eq!(is_wiiu_nus_dir(&dir.join("nus")), Some(tmd.clone()));
+        assert_eq!(profile_for_path(&tmd).unwrap().id, "wiiu");
+        assert!(profile_for_path(&dir.join("nus/notes.tmd")).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

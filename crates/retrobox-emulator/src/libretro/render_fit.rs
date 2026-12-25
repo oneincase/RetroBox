@@ -156,6 +156,7 @@ pub struct BackendCapabilities {
     pub gl_core_33: bool,
     pub gl_core_42: bool,
     pub gl_core_43: bool,
+    pub gl_core_45: bool,
     pub gl_compat: bool,
 }
 
@@ -167,6 +168,7 @@ impl BackendCapabilities {
             gl_core_33: true,
             gl_core_42: true,
             gl_core_43: true,
+            gl_core_45: true,
             gl_compat: true,
         }
     }
@@ -178,6 +180,7 @@ impl BackendCapabilities {
             gl_core_33: true,
             gl_core_42: false,
             gl_core_43: false,
+            gl_core_45: false,
             gl_compat: true,
         }
     }
@@ -189,6 +192,7 @@ impl BackendCapabilities {
             gl_core_33: false,
             gl_core_42: false,
             gl_core_43: false,
+            gl_core_45: false,
             gl_compat: false,
         }
     }
@@ -205,7 +209,8 @@ impl CapabilityProbe for BackendCapabilities {
 
     fn gl_core(&self, min_major: u8, min_minor: u8) -> bool {
         match (min_major, min_minor) {
-            (4, 3..) | (5.., _) => self.gl_core_43,
+            (4, 5..) | (5.., _) => self.gl_core_45,
+            (4, 3..=4) => self.gl_core_43,
             (4, 2) => self.gl_core_42,
             _ => self.gl_core_33,
         }
@@ -224,6 +229,7 @@ pub struct RuntimeCapabilityProbe {
     gl_core_33: OnceCell<bool>,
     gl_core_42: OnceCell<bool>,
     gl_core_43: OnceCell<bool>,
+    gl_core_45: OnceCell<bool>,
     gl_compat: OnceCell<bool>,
 }
 
@@ -235,6 +241,7 @@ impl RuntimeCapabilityProbe {
             gl_core_33: OnceCell::new(),
             gl_core_42: OnceCell::new(),
             gl_core_43: OnceCell::new(),
+            gl_core_45: OnceCell::new(),
             gl_compat: OnceCell::new(),
         }
     }
@@ -255,7 +262,10 @@ impl CapabilityProbe for RuntimeCapabilityProbe {
 
     fn gl_core(&self, min_major: u8, min_minor: u8) -> bool {
         match (min_major, min_minor) {
-            (4, 3..) | (5.., _) => *self
+            (4, 5..) | (5.., _) => *self
+                .gl_core_45
+                .get_or_init(|| retrobox_video::gl_frontend::gl_core_version_supported(4, 5)),
+            (4, 3..=4) => *self
                 .gl_core_43
                 .get_or_init(|| retrobox_video::gl_frontend::gl_core_version_supported(4, 3)),
             (4, 2) => *self
@@ -315,6 +325,17 @@ pub fn candidates_for(platform_id: &str, host_os: HostOs) -> &'static [CoreRende
             min_minor: 3,
         },
     ];
+    const VK_THEN_GL45_THEN_GL41: &[B] = &[
+        B::Vulkan,
+        B::OpenGlCore {
+            min_major: 4,
+            min_minor: 5,
+        },
+        B::OpenGlCore {
+            min_major: 4,
+            min_minor: 1,
+        },
+    ];
     const VK_THEN_GL_COMPAT: &[B] = &[B::Vulkan, B::OpenGlCompat];
     const VK_THEN_GL_COMPAT_THEN_SW: &[B] = &[B::Vulkan, B::OpenGlCompat, B::Software];
     const VK_THEN_PGS_THEN_SW: &[B] = &[B::Vulkan, B::VulkanParallelGs, B::Software];
@@ -354,6 +375,13 @@ pub fn candidates_for(platform_id: &str, host_os: HostOs) -> &'static [CoreRende
             HostOs::Android | HostOs::HarmonyOs => VK_THEN_GL_COMPAT,
             HostOs::Windows | HostOs::Linux | HostOs::Other => VK_THEN_GL43,
         },
+        "wiiu" => match host_os {
+            // M3.2 基线：macOS 走 MoltenVK (Vulkan，M3.3 切原生 Metal)；
+            // Win/Linux 首选 Vulkan，次选 OpenGL 4.5 (回退 4.1) 并强制 SET_HW_SHARED_CONTEXT。
+            HostOs::MacOs | HostOs::Ios => VK_ONLY,
+            HostOs::Android | HostOs::HarmonyOs => VK_THEN_GL_COMPAT,
+            HostOs::Windows | HostOs::Linux | HostOs::Other => VK_THEN_GL45_THEN_GL41,
+        },
         "psp" => VK_THEN_GL_COMPAT_THEN_SW,
         "ps2" => match host_os {
             // macOS OpenGL 止步 4.1（缺 GL_ARB_shading_language_420pack），禁止退到 GL；
@@ -390,6 +418,7 @@ pub fn env_var_for(platform_id: &str) -> Option<&'static str> {
         "n64" => Some("RETROBOX_N64_BACKEND"),
         "3ds" => Some("RETROBOX_3DS_BACKEND"),
         "psv" => Some("RETROBOX_PSV_BACKEND"),
+        "wiiu" => Some("RETROBOX_WIIU_BACKEND"),
         "psp" => Some("RETROBOX_PSP_BACKEND"),
         "ps2" => Some("RETROBOX_PS2_BACKEND"),
         "gc" => Some("RETROBOX_GC_BACKEND"),
@@ -440,6 +469,18 @@ fn parse_override(
                 CoreRenderBackend::OpenGlCore {
                     min_major: 4,
                     min_minor: 3,
+                }
+            }),
+            _ => None,
+        },
+        "wiiu" => match lower.as_str() {
+            "vulkan" => Some(CoreRenderBackend::Vulkan),
+            "opengl" | "gl" => Some(if matches!(host_os, HostOs::Android | HostOs::HarmonyOs) {
+                CoreRenderBackend::OpenGlCompat
+            } else {
+                CoreRenderBackend::OpenGlCore {
+                    min_major: 4,
+                    min_minor: 5,
                 }
             }),
             _ => None,
@@ -502,7 +543,7 @@ fn parse_override(
 }
 
 fn core_supports_software(platform_id: &str) -> bool {
-    !matches!(platform_id, "dreamcast" | "flash" | "3ds" | "gc" | "psv")
+    !matches!(platform_id, "dreamcast" | "flash" | "3ds" | "gc" | "psv" | "wiiu")
 }
 
 /// 根据「平台 × OS × 能力探针 × 环境变量覆盖」计算唯一权威渲染方案。
@@ -553,11 +594,11 @@ fn build_selection(
         | CoreRenderBackend::VulkanParallelGs => PreferredHwContext::Vulkan,
     };
 
-    // macOS/iOS OpenGL 止步 4.1：3DS (GLSL 430)、PSV (Vita3K GL 4.3) 与 PS2 (GL 4.2+)
+    // macOS/iOS OpenGL 止步 4.1：3DS (GLSL 430)、PSV (Vita3K GL 4.3)、Wii U (macOS 核心未编入 GL) 与 PS2 (GL 4.2+)
     // 在选定 Vulkan 后绝不可静默接受 Core 回调请求的 GL 上下文，否则直接 C++ 断言崩溃。
     let reject_gl_hw_render = host_os.is_apple()
         && preferred_hw == PreferredHwContext::Vulkan
-        && matches!(platform_id, "3ds" | "ps2" | "psv");
+        && matches!(platform_id, "3ds" | "ps2" | "psv" | "wiiu");
 
     if platform_id == "3ds" && host_os.is_apple() && backend != CoreRenderBackend::Vulkan {
         diagnostic = Some(
@@ -567,6 +608,11 @@ fn build_selection(
     if platform_id == "psv" && host_os.is_apple() && backend != CoreRenderBackend::Vulkan {
         diagnostic = Some(
             "PS Vita (Vita3K) 在 Apple 平台仅支持 Vulkan/MoltenVK（macOS OpenGL 4.1 低于要求的 4.3）；请移除 RETROBOX_PSV_BACKEND=opengl 后重试".to_owned(),
+        );
+    }
+    if platform_id == "wiiu" && host_os.is_apple() && backend != CoreRenderBackend::Vulkan {
+        diagnostic = Some(
+            "Wii U (Cemu) M3.2 基线在 Apple 平台仅支持 Vulkan/MoltenVK（M3.3 接入原生 Metal；核心未编入 macOS OpenGL）；请移除 RETROBOX_WIIU_BACKEND=opengl 后重试".to_owned(),
         );
     }
     if platform_id == "ps2" && host_os.is_apple() && matches!(backend, CoreRenderBackend::OpenGlCore { .. }) && explicit_override {
@@ -619,6 +665,17 @@ fn build_selection(
                 CoreRenderBackend::Vulkan => options.push(("vita3k_backend_renderer", "Vulkan")),
                 CoreRenderBackend::OpenGlCore { .. } | CoreRenderBackend::OpenGlCompat => {
                     options.push(("vita3k_backend_renderer", "OpenGL"));
+                }
+                _ => {}
+            }
+        }
+        "wiiu" => {
+            options.push(("cemu_async_shader_compile", "enabled"));
+            options.push(("cemu_audio_thread", "disabled"));
+            match backend {
+                CoreRenderBackend::Vulkan => options.push(("cemu_gpu_api", "Vulkan")),
+                CoreRenderBackend::OpenGlCore { .. } | CoreRenderBackend::OpenGlCompat => {
+                    options.push(("cemu_gpu_api", "OpenGL"));
                 }
                 _ => {}
             }
@@ -819,6 +876,7 @@ mod tests {
             gl_core_33: true,
             gl_core_42: true,
             gl_core_43: false,
+            gl_core_45: false,
             gl_compat: true,
         };
         let win_ps2 = resolve_backend("ps2", HostOs::Windows, &win_gl42_only, None, None);

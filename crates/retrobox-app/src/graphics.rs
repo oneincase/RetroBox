@@ -937,7 +937,7 @@ impl Display{
 
     /// A 应用：草稿提交为本层覆盖并异步落盘（失败保留内存值并提示重试）。
     fn apply(&mut self,ui:&AppWindow,rt:&mut Runtime){
-        if matches!(rt.platform.as_str(), "psp" | "psv") && rt.has_game() {
+        if matches!(rt.platform.as_str(), "psp" | "psv" | "wiiu") && rt.has_game() {
             let key = game_key(rt);
             let quality = |o: Options| (o.internal, o.anisotropy, o.upscale, o.msaa);
             if quality(self.profiles.effective(&key, &rt.platform))

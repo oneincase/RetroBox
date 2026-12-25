@@ -224,7 +224,12 @@ pub fn content_class_for_platform(platform: &str, width: u32, height: u32) -> Co
             split_y_px: height / 2,
             gap_px: 0,
         },
-        "ps1" | "n64" | "psp" | "dreamcast" | "gc" | "ps2" | "3ds" | "psv" => {
+        // Wii U `Both Screens` (1280×1200 竖向拼接 TV 720 + DRC 480) 等竖堆双屏形态：保护 TV/DRC 边界不跨屏光流
+        "wiiu" if height.saturating_mul(4) > width.saturating_mul(3) => ContentClass::DualScreen {
+            split_y_px: (height * 3) / 5,
+            gap_px: 0,
+        },
+        "ps1" | "n64" | "psp" | "dreamcast" | "gc" | "ps2" | "3ds" | "psv" | "wiiu" => {
             ContentClass::Render3D
         }
         "flash" | "java" => ContentClass::VectorOrMixed,
@@ -236,7 +241,7 @@ pub fn content_class_for_platform(platform: &str, width: u32, height: u32) -> Co
 pub fn platform_default_enhance(platform: &str) -> EnhanceOptions {
     let mut opts = EnhanceOptions::default();
     match platform {
-        "ps1" | "n64" | "psp" | "dreamcast" | "gc" | "ps2" | "3ds" | "psv" => {
+        "ps1" | "n64" | "psp" | "dreamcast" | "gc" | "ps2" | "3ds" | "psv" | "wiiu" => {
             opts.super_res = SuperResMode::Auto;
             opts.sharpness = 40;
         }

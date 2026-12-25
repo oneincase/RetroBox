@@ -126,6 +126,9 @@ const REQ_PSV: &[BiosRequirement] = &[
     req("vita3k/preinst.pup", &["vita3k/preinst.pup"], &[], false, true),
     req("vita3k/font.pup", &["vita3k/font.pup"], &[], false, false),
 ];
+const REQ_WIIU: &[BiosRequirement] = &[
+    req("Cemu/keys.txt", &["Cemu/keys.txt", "cemu/keys.txt"], &[], false, false),
+];
 
 const fn spec(platform: &'static str, display_name: &'static str, requirements: &'static [BiosRequirement]) -> PlatformBiosSpec {
     PlatformBiosSpec { platform, display_name, requirements }
@@ -160,6 +163,7 @@ pub const PLATFORM_BIOS: &[PlatformBiosSpec] = &[
     spec("flash", "FLASH", &[]),
     spec("java", "JAVA", &[]),
     spec("psv", "PSV", REQ_PSV),
+    spec("wiiu", "WIIU", REQ_WIIU),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -475,8 +479,9 @@ mod tests {
         fs::write(dir.join("vita3k/firmware.pup"), [0u8; 16]).unwrap();
         fs::write(dir.join("vita3k/preinst.pup"), [0u8; 16]).unwrap();
 
+        // Wii U (keys.txt 可选) + 常规就绪检查
         let report = BiosReport::inspect(&dir);
-        for platform in ["segacd", "pcfx", "3ds", "ps2", "psp", "ps1", "psv"] {
+        for platform in ["segacd", "pcfx", "3ds", "ps2", "psp", "ps1", "psv", "wiiu"] {
             assert!(report.is_platform_ready(platform), "{platform} 应就绪: {}", report.details());
         }
         assert!(!report.is_platform_ready("saturn"));

@@ -10,6 +10,7 @@ param(
     [switch]$FetchBuildbot,
     [switch]$BuildCitraVulkan,
     [switch]$BuildVita3k,
+    [switch]$BuildCemu,
     [switch]$SkipJre
 )
 
@@ -217,6 +218,27 @@ if ($Filter -eq "vita3k" -or ($BuildVita3k -and $Filter -eq "all")) {
     } finally { Pop-Location }
 }
 
+if ($Filter -eq "cemu" -or ($BuildCemu -and $Filter -eq "all")) {
+    $cemuDir = Join-Path $SrcRoot "parallel-gx2"
+    if (-not (Test-Path (Join-Path $cemuDir ".git"))) {
+        git clone --recursive --depth=1 -b libretro https://github.com/libretro/parallel-gx2.git $cemuDir
+    }
+    Push-Location $cemuDir
+    try {
+        git submodule update --init --recursive --depth=1
+        $makeCmd = (Get-Command make.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+        if (-not $makeCmd -and (Test-Path "C:\msys64\usr\bin\make.exe")) { $makeCmd = "C:\msys64\usr\bin\make.exe" }
+        if (-not $makeCmd) { throw "MSYS2 make.exe not found; parallel-gx2 requires MSYS2 MINGW64 toolchain." }
+        if (Test-Path "C:\msys64\mingw64\bin\gcc.exe") { $env:Path = "C:\msys64\mingw64\bin;C:\msys64\usr\bin;$env:Path" }
+        & $makeCmd "platform=win" "-j$((Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors)"
+        if ($LASTEXITCODE -ne 0) { throw "parallel-gx2 make build failed with $LASTEXITCODE" }
+        $builtDll = Get-ChildItem -Path "." -Depth 1 -File | Where-Object { $_.Name -in @("parallel_gx2_libretro.dll", "cemu_libretro.dll") } | Select-Object -First 1
+        if (-not $builtDll) { throw "parallel_gx2_libretro.dll missing after build" }
+        Copy-Item -Force $builtDll.FullName (Join-Path $OutDir "cemu_libretro.dll")
+        Write-Host "  + cemu_libretro.dll"
+    } finally { Pop-Location }
+}
+
 $PpssppAssetsOut = Join-Path $OutDir "PPSSPP\assets"
 if (-not (Test-Path $PpssppAssetsOut)) {
     $ppssppDir = Join-Path $SrcRoot "ppsspp-assets"
@@ -247,6 +269,7 @@ if (-not $SkipJre) {
 if ($Filter -eq "all") {
     $expectedList = $BuildbotCores + @("ruffle_libretro.dll", "freej2me_libretro.dll")
     if ($BuildVita3k) { $expectedList += "vita3k_libretro.dll" }
+    if ($BuildCemu) { $expectedList += "cemu_libretro.dll" }
     $missingCores = @()
     foreach ($dll in $expectedList) {
         if (-not (Test-Path (Join-Path $OutDir $dll))) { $missingCores += $dll }
@@ -284,6 +307,7 @@ RetroBox Windows x86_64 core provenance (24 cores / 26 platforms):
 - Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)
 - Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro)
+- ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, MSYS2 MINGW64)
 "@
 
 # Dependency audit: disallow unexpected unbundled runtime DLLs (e.g. non-static MinGW runtimes).

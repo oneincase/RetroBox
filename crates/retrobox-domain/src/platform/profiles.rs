@@ -1,8 +1,9 @@
 //! 平台档案表及扩展名/路径查找接口。
 
 use super::disc::{
-    is_vita_title_dir, shared_disc_extension, sniff_disc_platform, sniff_gamecube_iso,
-    sniff_playstation_iso, sniff_ps2_iso, sniff_zip_platform,
+    is_vita_title_dir, shared_disc_extension, sniff_disc_platform, sniff_elf_platform,
+    sniff_gamecube_iso, sniff_playstation_iso, sniff_ps2_iso, sniff_wiiu_iso, sniff_wua_file,
+    sniff_zip_platform,
 };
 use super::validators::*;
 use std::path::Path;
@@ -437,6 +438,22 @@ pub const PROFILES: &[PlatformProfile] = &[
         parked_unload: false,
         validator: valid_psv_rom,
     },
+    PlatformProfile {
+        id: "wiiu",
+        display_name: "WIIU",
+        // `.iso` 与 GC/PS2/PSP 共用，`.elf` 与 PSP 共用（按 PowerPC BE 0x0014 消歧）；
+        // `.tmd` 仅匹配目录内的 `title.tmd`（NUS/WUP 格式），不收录任意 `.tmd` 文件。
+        extensions: &["wua", "wud", "wux", "iso", "rpx", "elf", "tmd"],
+        default_core_stem: "cemu_libretro",
+        core_env_var: "RETROBOX_WIIU_CORE",
+        rom_env_var: "RETROBOX_WIIU_ROM",
+        fallback_sample_rate: 48000.0,
+        expected_fps: (28.0, 62.0),
+        needs_bios: false,
+        touch: true,
+        parked_unload: false,
+        validator: valid_wiiu_rom,
+    },
 ];
 
 /// 所有支持平台接受收集的 ROM 扩展名。
@@ -451,8 +468,8 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "gcm", "rvz", "ciso", "wia", "gcz", "wbfs", "tgc", "dol",
     // v0.5.44 PS2（.iso 与 PSP/GC 共用，按 BOOT2 消歧）/ Flash（SWF）/ J2ME（jar）
     "swf", "jar",
-    // v0.3 PS Vita（Vita3K）
-    "vpk", "pkg",
+    // v0.3 PS Vita（Vita3K）与 Wii U（Cemu / parallel-gx2）
+    "vpk", "pkg", "wua", "wud", "wux", "rpx", "tmd",
 ];
 
 pub fn core_filename_for_os(stem: &str, target_os: &str) -> String {
@@ -506,6 +523,25 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
         }
         if sniff_playstation_iso(path) {
             return None;
+        }
+        if sniff_wiiu_iso(path) {
+            return profile_for("wiiu");
+        }
+    }
+    if extension == "wua" {
+        return sniff_wua_file(path).then(|| profile_for("wiiu")).flatten();
+    }
+    if extension == "tmd" {
+        return path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("title.tmd"))
+            .then(|| profile_for("wiiu"))
+            .flatten();
+    }
+    if extension == "elf" {
+        if let Some(id) = sniff_elf_platform(path) {
+            return profile_for(id);
         }
     }
     // zip 归档默认归街机（zip/7z 扩展在 arcade 档案）：先按中央目录消歧 PS1 整盘 zip 與 Vita NoNpDrm zip。

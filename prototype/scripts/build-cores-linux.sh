@@ -14,6 +14,7 @@ FILTER="${1:-all}"
 FETCH_BUILDBOT="${FETCH_BUILDBOT:-0}"
 BUILD_CITRA_VULKAN="${BUILD_CITRA_VULKAN:-0}"
 BUILD_VITA3K="${BUILD_VITA3K:-0}"
+BUILD_CEMU="${BUILD_CEMU:-0}"
 MAX_GLIBC="${MAX_GLIBC:-2.35}"
 SKIP_JRE="${SKIP_JRE:-0}"
 
@@ -165,6 +166,25 @@ if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) 
   )
 fi
 
+if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; then
+  cemu_dir="$SRC_ROOT/parallel-gx2"
+  if [[ ! -d "$cemu_dir/.git" ]]; then
+    git clone --recursive --depth=1 -b libretro https://github.com/libretro/parallel-gx2.git "$cemu_dir"
+  fi
+  (
+    cd "$cemu_dir"
+    git submodule update --init --recursive --depth=1
+    cc="${CC:-$(command -v gcc-12 || command -v gcc || true)}"
+    cxx="${CXX:-$(command -v g++-12 || command -v g++ || true)}"
+    make -j"$(nproc)" CC="$cc" CXX="$cxx"
+    built="$(find . -maxdepth 2 -name 'parallel_gx2_libretro.so' -o -name 'cemu_libretro.so' | head -n 1 || true)"
+    [[ -n "$built" ]] || { echo "ERROR: parallel_gx2_libretro.so missing after build" >&2; exit 1; }
+    strip --strip-unneeded "$built" || true
+    cp -f "$built" "$OUT_DIR/cemu_libretro.so"
+    echo "  + cemu_libretro.so"
+  )
+fi
+
 if [[ ! -d "$OUT_DIR/PPSSPP/assets" ]]; then
   ppsspp_dir="$SRC_ROOT/ppsspp-assets"
   if [[ ! -d "$ppsspp_dir" ]]; then
@@ -220,6 +240,7 @@ RetroBox Linux x86_64 core provenance (24 cores / 26 platforms):
 - Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)
 - Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro, Ubuntu 22.04 GLIBC <= 2.35)
+- ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, Ubuntu 22.04 GLIBC <= 2.35)
 EOF
 
 # 审计 .so 动态库依赖与 GLIBC 符号版本上限（严禁引入 > Ubuntu 22.04 GLIBC_2.35 符号）
