@@ -626,8 +626,8 @@ impl Session {
                 };
                 ui.set_game_frame(slint::Image::default());
                 ui.set_psv_rear_touch(false);
-                ui.set_wiiu_screen_mode(
-                    crate::bindings::wiiu_screen_mode_label(
+                ui.set_screen_view_mode(
+                    crate::bindings::screen_view_mode_label(
                         &runtime.borrow(),
                         ui.get_is_english(),
                     )
@@ -1023,7 +1023,7 @@ impl Session {
         runtime.borrow().audio.flush();
         ui.set_game_frame(slint::Image::default());
         ui.set_psv_rear_touch(false);
-        ui.set_wiiu_screen_mode("".into());
+        ui.set_screen_view_mode("".into());
         ui.set_current_can_save_state(true);
         ui.set_disc_index(0);
         ui.set_disc_total(0);

@@ -98,9 +98,11 @@ fn publish_rom_folders(ui: &AppWindow, folders: &[PathBuf]) {
 
 
 use gameplay::bind_gameplay_actions;
-pub(crate) use gameplay::{publish_core_options, wiiu_screen_mode_label};
+pub(crate) use gameplay::{publish_core_options, screen_view_mode_label};
 #[cfg(test)]
-pub(crate) use gameplay::{core_option_category, map_stylus_coords};
+pub(crate) use gameplay::{
+    core_option_category, format_3ds_screen_mode, map_stylus_coords, next_3ds_screen_preset,
+};
 use library::bind_library_actions;
 use navigation::{bind_navigation_and_settings, sync_input_runtime};
 pub(crate) use navigation::{apply_bios_report, apply_core_report, publish_key_bindings};
@@ -494,7 +496,10 @@ pub(crate) fn run(
 
 #[cfg(test)]
 mod batch3a_tests {
-    use super::{compute_loop_interval_ms, core_option_category, map_stylus_coords};
+    use super::{
+        compute_loop_interval_ms, core_option_category, format_3ds_screen_mode, map_stylus_coords,
+        next_3ds_screen_preset,
+    };
 
     #[test]
     fn compute_loop_interval_drops_to_250ms_on_idle() {
@@ -526,8 +531,52 @@ mod batch3a_tests {
             Some((0.3, 0.4))
         );
         assert_eq!(
+            map_stylus_coords("3ds", Some("single:top"), 0.5, 0.5),
+            None
+        );
+        assert_eq!(
+            map_stylus_coords("3ds", None, 0.5, 0.75),
+            Some((0.5, 0.75))
+        );
+        assert_eq!(
             map_stylus_coords("nds", None, -0.1, 0.4),
             None
+        );
+    }
+
+    #[test]
+    fn three_ds_screen_view_cycles_presets_and_formats_labels() {
+        let (l1, s1) = next_3ds_screen_preset("Default Top-Bottom Screen", "Top");
+        assert_eq!((l1, s1), ("Large Screen, Small Screen", "Top"));
+        assert_eq!(format_3ds_screen_mode(l1, s1, false), "大上小下");
+        assert_eq!(format_3ds_screen_mode(l1, s1, true), "Lg Top");
+
+        let (l2, s2) = next_3ds_screen_preset(l1, s1);
+        assert_eq!((l2, s2), ("Single Screen Only", "Top"));
+        assert_eq!(format_3ds_screen_mode(l2, s2, false), "主屏 (上)");
+        assert_eq!(format_3ds_screen_mode(l2, s2, true), "Top");
+
+        let (l3, s3) = next_3ds_screen_preset(l2, s2);
+        assert_eq!((l3, s3), ("Single Screen Only", "Bottom"));
+        assert_eq!(format_3ds_screen_mode(l3, s3, false), "副屏 (下)");
+        assert_eq!(format_3ds_screen_mode(l3, s3, true), "Bottom");
+
+        let (l4, s4) = next_3ds_screen_preset(l3, s3);
+        assert_eq!((l4, s4), ("Side by Side", "Top"));
+        assert_eq!(format_3ds_screen_mode(l4, s4, false), "左右双屏");
+
+        let (l5, s5) = next_3ds_screen_preset(l4, s4);
+        assert_eq!((l5, s5), ("Default Top-Bottom Screen", "Top"));
+        assert_eq!(format_3ds_screen_mode(l5, s5, false), "上下双屏");
+
+        // 非预设的 Bottom 变体（如用户在核心选项里手选“大下小上”）也能顺滑步进到下一档
+        assert_eq!(
+            next_3ds_screen_preset("Large Screen, Small Screen", "Bottom"),
+            ("Single Screen Only", "Top")
+        );
+        assert_eq!(
+            format_3ds_screen_mode("Large Screen, Small Screen", "Bottom", false),
+            "大下小上"
         );
     }
 }

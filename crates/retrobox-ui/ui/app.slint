@@ -189,7 +189,7 @@ export component AppWindow inherits Window {
     in-out property <int> disc-total: 0;
     in-out property <bool> touch-controls: false;
     in-out property <int> touch-opacity: 75;
-    in-out property <string> wiiu-screen-mode: "";
+    in-out property <string> screen-view-mode: "";
     in-out property <bool> psv-rear-touch: false;
     in-out property <[SaveSlotInfo]> save-slots: [];
     in-out property <bool> core-options-open: false;
@@ -238,7 +238,7 @@ export component AppWindow inherits Window {
     callback step-core-option(string, int);
     callback reset-core-options();
     callback filter-core-options();
-    callback toggle-wiiu-screen-view();
+    callback toggle-screen-view();
     callback toggle-psv-rear-touch();
     callback open-game-graphics();
     callback pick-custom-cover();
@@ -506,7 +506,7 @@ export component AppWindow inherits Window {
             else if n == 6 { exit-game(!current-can-save-state); }
             else if n == 8 { open-graphics(); }
             else if n == 10 {
-                if current-game-platform == "WIIU" { toggle-wiiu-screen-view(); }
+                if current-game-platform == "WIIU" || current-game-platform == "3DS" { toggle-screen-view(); }
                 else if current-game-platform == "PSV" { toggle-psv-rear-touch(); }
             }
             else if n == 11 { toggle-mute(); }
@@ -770,7 +770,7 @@ export component AppWindow inherits Window {
                         menu-index = Math.max(0, menu-index - 1);
                     }
                 } else {
-                    let has-plat = current-game-platform == "WIIU" || current-game-platform == "PSV";
+                    let has-plat = current-game-platform == "WIIU" || current-game-platform == "3DS" || current-game-platform == "PSV";
                     if menu-index >= 15 {
                         menu-index = menu-index == 15 ? 11 : menu-index == 16 ? 13 : 14;
                     } else if menu-index >= 11 {
@@ -799,7 +799,7 @@ export component AppWindow inherits Window {
                         menu-index = Math.min(5, menu-index + 1);
                     }
                 } else {
-                    let has-plat = current-game-platform == "WIIU" || current-game-platform == "PSV";
+                    let has-plat = current-game-platform == "WIIU" || current-game-platform == "3DS" || current-game-platform == "PSV";
                     if menu-index >= 15 {
                         // already on bottom toolbar row
                     } else if menu-index >= 11 {
@@ -1511,7 +1511,7 @@ export component AppWindow inherits Window {
                 maximized <=> root.maximized; full-screen: root.full-screen;
                 muted: root.audio-muted; fast-forward: root.fast-forward;
                 touch-controls: root.touch-controls; touch-opacity: root.touch-opacity / 100.0;
-                wiiu-screen-mode: root.wiiu-screen-mode;
+                screen-view-mode: root.screen-view-mode;
                 psv-rear-touch: root.psv-rear-touch;
                 external-strip-hover: root.mac-lights-hovered;
                 use-mac-traffic-lights: root.use-mac-traffic-lights;
@@ -1524,7 +1524,7 @@ export component AppWindow inherits Window {
                 cycle-speed => { root.cycle-speed(); }
                 take-screenshot => { root.take-screenshot(); }
                 save-and-exit-game => { if !root.busy { root.exit-game(!root.current-can-save-state); } }
-                toggle-wiiu-screen-view => { root.toggle-wiiu-screen-view(); }
+                toggle-screen-view => { root.toggle-screen-view(); }
                 toggle-psv-rear-touch => { root.toggle-psv-rear-touch(); }
                 minimize-window => { root.minimize-window(); }
                 request-app-exit => { root.request-app-exit(); }
@@ -1756,7 +1756,7 @@ export component AppWindow inherits Window {
             pending-action <=> root.pending-action; confirm-focus <=> root.confirm-focus;
             muted: root.audio-muted; volume: root.audio-volume; fast-forward: root.fast-forward;
             disc-index: root.disc-index; disc-total: root.disc-total;
-            wiiu-screen-mode: root.wiiu-screen-mode;
+            screen-view-mode: root.screen-view-mode;
             psv-rear-touch: root.psv-rear-touch;
             select-action(n) => { root.select-action(n); }
             confirm-action => { root.confirm-action(); }
@@ -1774,7 +1774,7 @@ export component AppWindow inherits Window {
             take-screenshot => { root.take-screenshot(); }
             capture-frame-as-cover => { root.capture-frame-as-cover(); }
             cycle-disc => { root.cycle-disc(); }
-            toggle-wiiu-screen-view => { root.toggle-wiiu-screen-view(); }
+            toggle-screen-view => { root.toggle-screen-view(); }
             toggle-psv-rear-touch => { root.toggle-psv-rear-touch(); }
             focus-home => { root.focus-home(); }
         }

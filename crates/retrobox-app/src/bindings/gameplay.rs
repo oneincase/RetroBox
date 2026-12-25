@@ -78,31 +78,101 @@ pub(crate) fn core_option_category(key: &str) -> &'static str {
     "system"
 }
 
-/// 依据 Wii U 核心选项 `cemu_screen_layout1` 格式化快捷切换角标文案。
-pub(crate) fn wiiu_screen_mode_label(rt: &Runtime, en: bool) -> String {
-    if rt.platform != "wiiu" {
-        return String::new();
-    }
-    let entries = rt.core_option_entries();
-    let Some(entry) = entries.iter().find(|e| e.key == "cemu_screen_layout1") else {
-        return if en { "TV/Pad" } else { "双屏" }.to_owned();
-    };
-    let v = entry.current_value.trim().to_ascii_lowercase();
-    if v.contains("gamepad") || v.contains("drc") {
-        "GamePad".to_owned()
-    } else if v.starts_with("tv") || v == "default screen" {
-        if en { "TV" } else { "TV 主屏" }.to_owned()
-    } else if v.contains("both") || v.contains("separated") {
-        if en { "Split" } else { "双屏" }.to_owned()
+/// 3DS 主/副屏快捷切换预设顺序（结合 `citra_layout_option` 与 `citra_swap_screen`）。
+const CITRA_SCREEN_PRESETS: [(&str, &str); 5] = [
+    ("Default Top-Bottom Screen", "Top"),
+    ("Large Screen, Small Screen", "Top"),
+    ("Single Screen Only", "Top"),
+    ("Single Screen Only", "Bottom"),
+    ("Side by Side", "Top"),
+];
+
+/// 将 3DS `(citra_layout_option, citra_swap_screen)` 格式化为紧凑快捷切换角标文案。
+pub(crate) fn format_3ds_screen_mode(layout: &str, swap: &str, en: bool) -> String {
+    let l = layout.trim().to_ascii_lowercase();
+    let bottom = swap.trim().eq_ignore_ascii_case("bottom");
+    if l.contains("single") {
+        if bottom {
+            if en { "Bottom" } else { "副屏 (下)" }.to_owned()
+        } else {
+            if en { "Top" } else { "主屏 (上)" }.to_owned()
+        }
+    } else if l.contains("large") {
+        if bottom {
+            if en { "Lg Bot" } else { "大下小上" }.to_owned()
+        } else {
+            if en { "Lg Top" } else { "大上小下" }.to_owned()
+        }
+    } else if l.contains("side") {
+        if bottom {
+            if en { "Side R" } else { "右左双屏" }.to_owned()
+        } else {
+            if en { "Side" } else { "左右双屏" }.to_owned()
+        }
+    } else if bottom {
+        if en { "Bot/Top" } else { "下上双屏" }.to_owned()
     } else {
-        entry.display_value_label(&entry.current_value, en)
+        if en { "Top/Bot" } else { "上下双屏" }.to_owned()
     }
 }
 
-/// 平台触控坐标修正：在 Wii U 纯 TV 视图（未展示 GamePad）下屏蔽误触点击。
+/// 计算 3DS 一键切换的下一个 `(citra_layout_option, citra_swap_screen)` 组合。
+pub(crate) fn next_3ds_screen_preset(layout: &str, swap: &str) -> (&'static str, &'static str) {
+    let exact = CITRA_SCREEN_PRESETS.iter().position(|(l, s)| {
+        l.eq_ignore_ascii_case(layout.trim()) && s.eq_ignore_ascii_case(swap.trim())
+    });
+    let idx = exact.or_else(|| {
+        CITRA_SCREEN_PRESETS
+            .iter()
+            .position(|(l, _)| l.eq_ignore_ascii_case(layout.trim()))
+    });
+    match idx {
+        Some(i) => CITRA_SCREEN_PRESETS[(i + 1) % CITRA_SCREEN_PRESETS.len()],
+        None => CITRA_SCREEN_PRESETS[0],
+    }
+}
+
+/// 依据 Wii U (`cemu_screen_layout1`) 或 3DS (`citra_layout_option` + `citra_swap_screen`) 格式化快捷切换角标文案。
+pub(crate) fn screen_view_mode_label(rt: &Runtime, en: bool) -> String {
+    match rt.platform.as_str() {
+        "wiiu" => {
+            let entries = rt.core_option_entries();
+            let Some(entry) = entries.iter().find(|e| e.key == "cemu_screen_layout1") else {
+                return if en { "TV/Pad" } else { "双屏" }.to_owned();
+            };
+            let v = entry.current_value.trim().to_ascii_lowercase();
+            if v.contains("gamepad") || v.contains("drc") {
+                "GamePad".to_owned()
+            } else if v.starts_with("tv") || v == "default screen" {
+                if en { "TV" } else { "TV 主屏" }.to_owned()
+            } else if v.contains("both") || v.contains("separated") {
+                if en { "Split" } else { "双屏" }.to_owned()
+            } else {
+                entry.display_value_label(&entry.current_value, en)
+            }
+        }
+        "3ds" => {
+            let entries = rt.core_option_entries();
+            let layout = entries
+                .iter()
+                .find(|e| e.key == "citra_layout_option")
+                .map(|e| e.current_value.as_str())
+                .unwrap_or("Default Top-Bottom Screen");
+            let swap = entries
+                .iter()
+                .find(|e| e.key == "citra_swap_screen")
+                .map(|e| e.current_value.as_str())
+                .unwrap_or("Top");
+            format_3ds_screen_mode(layout, swap, en)
+        }
+        _ => String::new(),
+    }
+}
+
+/// 平台触控坐标修正：在 Wii U 纯 TV 视图（未展示 GamePad）或 3DS 仅上屏视图（下屏隐藏）下屏蔽误触点击。
 pub(crate) fn map_stylus_coords(
     platform: &str,
-    cemu_layout: Option<&str>,
+    screen_layout: Option<&str>,
     x: f32,
     y: f32,
 ) -> Option<(f32, f32)> {
@@ -110,13 +180,19 @@ pub(crate) fn map_stylus_coords(
         return None;
     }
     if platform == "wiiu" {
-        if let Some(layout) = cemu_layout {
+        if let Some(layout) = screen_layout {
             let v = layout.trim().to_ascii_lowercase();
             if (v.starts_with("tv") || v == "default screen")
                 && !v.contains("both")
                 && !v.contains("gamepad")
                 && !v.contains("separated")
             {
+                return None;
+            }
+        }
+    } else if platform == "3ds" {
+        if let Some(layout) = screen_layout {
+            if layout.eq_ignore_ascii_case("single:top") {
                 return None;
             }
         }
@@ -127,7 +203,7 @@ pub(crate) fn map_stylus_coords(
 
 pub(crate) fn publish_core_options(ui: &AppWindow, rt: &Runtime) {
     let en = ui.get_is_english();
-    ui.set_wiiu_screen_mode(wiiu_screen_mode_label(rt, en).into());
+    ui.set_screen_view_mode(screen_view_mode_label(rt, en).into());
     let entries = rt.core_option_entries();
     ui.set_core_options_total(entries.len() as i32);
     let query = ui.get_core_options_query().trim().to_ascii_lowercase();
@@ -187,6 +263,23 @@ pub(super) fn bind_gameplay_actions(
                     .into_iter()
                     .find(|e| e.key == "cemu_screen_layout1")
                     .map(|e| e.current_value)
+            } else if rt.platform == "3ds" {
+                let entries = rt.core_option_entries();
+                let l = entries
+                    .iter()
+                    .find(|e| e.key == "citra_layout_option")
+                    .map(|e| e.current_value.as_str())
+                    .unwrap_or("");
+                let s = entries
+                    .iter()
+                    .find(|e| e.key == "citra_swap_screen")
+                    .map(|e| e.current_value.as_str())
+                    .unwrap_or("Top");
+                if l.to_ascii_lowercase().contains("single") && !s.eq_ignore_ascii_case("bottom") {
+                    Some("single:top".to_owned())
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -292,10 +385,10 @@ pub(super) fn bind_gameplay_actions(
                         );
                         (
                             rt.active_game_id.clone(),
-                            wiiu_screen_mode_label(&rt, ui.get_is_english()),
+                            screen_view_mode_label(&rt, ui.get_is_english()),
                         )
                     };
-                    ui.set_wiiu_screen_mode(wiiu_mode.into());
+                    ui.set_screen_view_mode(wiiu_mode.into());
                     if let Some(id) = id {
                         inspect_slots_into_ui(&ui, &session.engine, id);
                     }
@@ -347,7 +440,7 @@ pub(super) fn bind_gameplay_actions(
         }
     });
 
-    ui.on_toggle_wiiu_screen_view({
+    ui.on_toggle_screen_view({
         let ui_handle = ui.as_weak();
         let runtime = Rc::clone(runtime);
         let io = io.clone();
@@ -356,6 +449,74 @@ pub(super) fn bind_gameplay_actions(
                 return;
             };
             let rt = runtime.borrow();
+            if rt.platform == "3ds" {
+                let entries = rt.core_option_entries();
+                let cur_layout = entries
+                    .iter()
+                    .find(|e| e.key == "citra_layout_option")
+                    .map(|e| e.current_value.as_str())
+                    .unwrap_or("Default Top-Bottom Screen");
+                let cur_swap = entries
+                    .iter()
+                    .find(|e| e.key == "citra_swap_screen")
+                    .map(|e| e.current_value.as_str())
+                    .unwrap_or("Top");
+                let (next_layout, next_swap) = next_3ds_screen_preset(cur_layout, cur_swap);
+                let has_layout = entries.iter().any(|e| e.key == "citra_layout_option");
+                let has_swap = entries.iter().any(|e| e.key == "citra_swap_screen");
+                if !has_layout && !has_swap {
+                    return;
+                }
+                if let Some(remote) = rt.remote.clone() {
+                    io.run_core(
+                        move || {
+                            if has_layout {
+                                remote.set_core_option("citra_layout_option", next_layout)?;
+                            }
+                            if has_swap {
+                                remote.set_core_option("citra_swap_screen", next_swap)?;
+                            }
+                            Ok::<(), String>(())
+                        },
+                        move |ui, rt, res| {
+                            if res.is_ok() {
+                                let rt_ref = rt.borrow();
+                                publish_core_options(ui, &rt_ref);
+                                let mode = screen_view_mode_label(&rt_ref, ui.get_is_english());
+                                ui.set_screen_view_mode(mode.clone().into());
+                                ui.set_toast(
+                                    if ui.get_is_english() {
+                                        format!("3DS Screen: {mode}")
+                                    } else {
+                                        format!("3DS 主/副屏：{mode}")
+                                    }
+                                    .into(),
+                                );
+                            }
+                        },
+                    );
+                } else {
+                    if has_layout {
+                        let _ = rt.set_core_option("citra_layout_option", next_layout);
+                    }
+                    if has_swap {
+                        let _ = rt.set_core_option("citra_swap_screen", next_swap);
+                    }
+                    publish_core_options(&ui, &rt);
+                    let mode = screen_view_mode_label(&rt, ui.get_is_english());
+                    ui.set_screen_view_mode(mode.clone().into());
+                    ui.set_toast(
+                        if ui.get_is_english() {
+                            format!("3DS Screen: {mode}")
+                        } else {
+                            format!("3DS 主/副屏：{mode}")
+                        }
+                        .into(),
+                    );
+                }
+                return;
+            }
+
             let entries = rt.core_option_entries();
             let Some(entry) = entries.into_iter().find(|e| e.key == "cemu_screen_layout1") else {
                 return;
@@ -386,8 +547,8 @@ pub(super) fn bind_gameplay_actions(
                         if res.is_ok() {
                             let rt_ref = rt.borrow();
                             publish_core_options(ui, &rt_ref);
-                            let mode = wiiu_screen_mode_label(&rt_ref, ui.get_is_english());
-                            ui.set_wiiu_screen_mode(mode.clone().into());
+                            let mode = screen_view_mode_label(&rt_ref, ui.get_is_english());
+                            ui.set_screen_view_mode(mode.clone().into());
                             ui.set_toast(
                                 if ui.get_is_english() {
                                     format!("Wii U Screen: {mode}")
@@ -402,8 +563,8 @@ pub(super) fn bind_gameplay_actions(
             } else {
                 let _ = rt.set_core_option("cemu_screen_layout1", &next_val);
                 publish_core_options(&ui, &rt);
-                let mode = wiiu_screen_mode_label(&rt, ui.get_is_english());
-                ui.set_wiiu_screen_mode(mode.clone().into());
+                let mode = screen_view_mode_label(&rt, ui.get_is_english());
+                ui.set_screen_view_mode(mode.clone().into());
                 ui.set_toast(
                     if ui.get_is_english() {
                         format!("Wii U Screen: {mode}")

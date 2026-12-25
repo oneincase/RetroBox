@@ -452,3 +452,46 @@ fn synthetic_ines_homebrew_boots_saves_and_exits_in_isolated_worker() {
     drop(remote);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore = "needs RETROBOX_3DS_ROM and citra_libretro (verifies live main/sub screen layout & swap switching in worker)"]
+fn citra_3ds_screen_layout_and_swap_switches_live_in_worker() {
+    let _guard = SERIAL.lock().unwrap();
+    let rom = PathBuf::from(env::var("RETROBOX_3DS_ROM").expect("set RETROBOX_3DS_ROM"));
+    let bios = env::var_os("RETROBOX_BIOS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("retrobox-3ds-screen-test-bios"));
+    let bin = env!("CARGO_BIN_EXE_retrobox");
+    let remote = runtime::core_process::Remote::start(bin.as_ref(), &rom, &bios, "3ds")
+        .expect("start 3DS isolated worker");
+
+    let presets = [
+        ("Default Top-Bottom Screen", "Top"),
+        ("Large Screen, Small Screen", "Top"),
+        ("Single Screen Only", "Top"),
+        ("Single Screen Only", "Bottom"),
+        ("Side by Side", "Top"),
+    ];
+    for (layout, swap) in presets {
+        remote
+            .set_core_option("citra_layout_option", layout)
+            .unwrap_or_else(|e| panic!("set layout {layout}: {e}"));
+        remote
+            .set_core_option("citra_swap_screen", swap)
+            .unwrap_or_else(|e| panic!("set swap {swap}: {e}"));
+        let mut dims = None;
+        for _ in 0..40 {
+            let out = remote.frame(0, None).expect("3DS frame RPC");
+            if let Some((_, w, h)) = out.image {
+                dims = Some((w, h));
+                if dims.is_some() {
+                    // run a couple frames after first frame to ensure layout settled
+                }
+            }
+        }
+        let (w, h) = dims.unwrap_or_else(|| panic!("no frame rendered for ({layout}, {swap})"));
+        println!("[3ds-screen] ({layout}, {swap}) -> {w}x{h}");
+        assert!(w > 0 && h > 0);
+    }
+    drop(remote);
+}

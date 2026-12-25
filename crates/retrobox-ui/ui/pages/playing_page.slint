@@ -44,7 +44,7 @@ export component PlayingPage inherits Rectangle {
     in property <bool> touch-controls: false;
     in property <float> touch-opacity: 0.75;
     in property <string> key-prompt-style: "auto";
-    in property <string> wiiu-screen-mode: "";
+    in property <string> screen-view-mode: "";
     in property <bool> psv-rear-touch: false;
     in property <bool> external-strip-hover: false;
     in property <bool> use-mac-traffic-lights: true;
@@ -58,7 +58,7 @@ export component PlayingPage inherits Rectangle {
     callback cycle-speed();
     callback take-screenshot();
     callback save-and-exit-game();
-    callback toggle-wiiu-screen-view();
+    callback toggle-screen-view();
     callback toggle-psv-rear-touch();
     callback minimize-window();
     callback request-app-exit();
@@ -67,7 +67,7 @@ export component PlayingPage inherits Rectangle {
     callback end-window-drag();
 
     property <bool> caption-hovered: false;
-    property <bool> wiiu-btn-hovered: false;
+    property <bool> screen-btn-hovered: false;
     changed maximized => { root.caption-hovered = false; }
     changed pause-open => { root.caption-hovered = false; }
     changed use-mac-traffic-lights => { root.caption-hovered = false; }
@@ -76,7 +76,7 @@ export component PlayingPage inherits Rectangle {
         || mute-btn.has-hover
         || speed-btn.has-hover
         || shot-btn.has-hover
-        || wiiu-btn-hovered
+        || screen-btn-hovered
         || save-exit-btn.has-hover
         || caption-hovered);
     changed active-strip-hover => { root.strip-hovered = self.active-strip-hover; }
@@ -254,19 +254,23 @@ export component PlayingPage inherits Rectangle {
                     Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "camera"; }
                     shot-btn := TouchArea { mouse-cursor: pointer; clicked => { root.take-screenshot(); } }
                 }
-                if root.current-game-platform == "WIIU" : Rectangle {
-                    width: wiiu-btn-lbl.preferred-width + 20px; height: 34px; border-radius: 10px;
-                    background: wiiu-layout-btn.has-hover ? #FFFFFF24 : #FFFFFF12;
+                if root.current-game-platform == "WIIU" || root.current-game-platform == "3DS" : Rectangle {
+                    width: screen-btn-lbl.preferred-width + 20px; height: 34px; border-radius: 10px;
+                    background: screen-layout-btn.has-hover ? #FFFFFF24 : #FFFFFF12;
                     border-width: 1px; border-color: Theme.border-subtle;
-                    wiiu-btn-lbl := Text {
+                    screen-btn-lbl := Text {
                         x: 10px; height: parent.height;
-                        text: root.wiiu-screen-mode != "" ? root.wiiu-screen-mode : UiText.tx(is-english, "TV/Pad", "分屏");
+                        text: root.screen-view-mode != ""
+                            ? root.screen-view-mode
+                            : (root.current-game-platform == "3DS"
+                                ? UiText.tx(is-english, "Top/Bot", "主/副屏")
+                                : UiText.tx(is-english, "TV/Pad", "分屏"));
                         color: Theme.status-info; font-size: Theme.font-meta; font-weight: 700; vertical-alignment: center;
                     }
-                    wiiu-layout-btn := TouchArea {
+                    screen-layout-btn := TouchArea {
                         mouse-cursor: pointer;
-                        changed has-hover => { root.wiiu-btn-hovered = self.has-hover; }
-                        clicked => { root.toggle-wiiu-screen-view(); }
+                        changed has-hover => { root.screen-btn-hovered = self.has-hover; }
+                        clicked => { root.toggle-screen-view(); }
                     }
                 }
             }

@@ -1,5 +1,19 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 3DS 主/副屏快捷切换（与 Wii U 对齐，2026-12-25）
+
+### 完成清单
+- **3DS 游玩态顶栏与暂停菜单主/副屏一键切换（[`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`gameplay.rs`](../crates/retrobox-app/src/bindings/gameplay.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs)）**：
+  - 将原 Wii U 专用的 `wiiu-screen-mode` / `toggle-wiiu-screen-view` 泛化为 `screen-view-mode` / `toggle-screen-view`，在 `PlayingPage` 顶部悬停条及 `DetailPauseOverlay` 暂停快捷栏（`menu-index 10`，键盘/手柄 `↑ ↓` 可达）同时支持 `WIIU` 与 `3DS`；
+  - 3DS 联动 `citra_layout_option` 与 `citra_swap_screen` 顺滑轮换 5 档视图：**上下双屏**（`Default Top-Bottom Screen / Top`）→ **大上小下**（`Large Screen, Small Screen / Top`）→ **主屏 (上)**（`Single Screen Only / Top`）→ **副屏 (下)**（`Single Screen Only / Bottom`）→ **左右双屏**（`Side by Side / Top`），并兼容展示核心选项中手动选中的 `Bottom` 变体；
+  - 扩展 `map_stylus_coords` 在 3DS 仅上屏模式（`Single Screen Only + Top`，下屏隐藏）下自动屏蔽误触点击，仅副屏及双屏布局正常透传触摸输入；同步更新 [`docs/slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md) 与 UI/单测覆盖。
+
+### 验证结果
+- `RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` & `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+- `RUSTFLAGS="-D warnings" cargo test --locked --workspace --no-fail-fast --quiet`：**295 passed, 0 failed, 45 ignored**（`retrobox-app` 75 passed / 40 ignored，`retrobox-domain` 23 passed，`retrobox-emulator` 80 passed / 1 ignored，`retrobox-library` 38 passed，`retrobox-platform` 8 passed，`retrobox-save` 8 passed，`retrobox-sync` 15 passed / 1 ignored，`retrobox-video` 48 passed / 3 ignored）。
+- 实机 3DS 独立子进程验证（`citra_3ds_screen_layout_and_swap_switches_live_in_worker`，《生化危机 启示录》）：5 档视图实时热切无崩溃，帧几何依次精确响应 `400×480` → `1920×960` → `400×240` → `320×240` → `720×240`。
+- `python3 prototype/scripts/check-docs.py`：**Verified 44 markdown files: 0 broken relative links**。
+
 ## v0.3 Wii U 内部分辨率默认档位对齐（修复继承全局 `internal = 1` 误跌落至 `0.25x` 模糊问题，2026-12-25）
 
 ### 根因与修复

@@ -3449,9 +3449,9 @@ fn batch3a_core_options_filter_and_psv_wiiu_quick_actions_work() {
             }
         }
     });
-    let wiiu_toggles = Rc::new(Cell::new(0u32));
-    ui.on_toggle_wiiu_screen_view({
-        let c = wiiu_toggles.clone();
+    let screen_toggles = Rc::new(Cell::new(0u32));
+    ui.on_toggle_screen_view({
+        let c = screen_toggles.clone();
         move || c.set(c.get() + 1)
     });
 
@@ -3498,7 +3498,7 @@ fn batch3a_core_options_filter_and_psv_wiiu_quick_actions_work() {
     assert!(ui.get_psv_rear_touch());
 
     ui.set_current_game_platform("WIIU".into());
-    ui.set_wiiu_screen_mode("Split".into());
+    ui.set_screen_view_mode("Split".into());
     ui.set_pause_open(true);
     settle();
     // Wii U Pause 快捷栏顶部居中（y ≈ 562）点击 TV/GamePad 切换
@@ -3513,7 +3513,46 @@ fn batch3a_core_options_filter_and_psv_wiiu_quick_actions_work() {
         button: PointerEventButton::Left,
     });
     settle();
-    assert_eq!(wiiu_toggles.get(), 1);
+    assert_eq!(screen_toggles.get(), 1);
+
+    // 3DS Pause 快捷栏与顶部游玩条同样支持主/副屏切换
+    ui.set_current_game_platform("3DS".into());
+    ui.set_screen_view_mode("上下双屏".into());
+    ui.set_pause_open(true);
+    settle();
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: wiiu_btn });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: wiiu_btn,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: wiiu_btn,
+        button: PointerEventButton::Left,
+    });
+    settle();
+    assert_eq!(screen_toggles.get(), 2);
+
+    // 3DS 游玩态顶栏悬停条：先悬停顶边唤出控制带，再点击主/副屏切换胶囊
+    ui.set_pause_open(false);
+    ui.set_use_mac_traffic_lights(true);
+    settle();
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(362.0, 6.0),
+    });
+    settle();
+    // macOS 红绿灯留白 98 + Menu(~72)+8 + Mute(34)+8 + Speed(56)+8 + Shot(34)+8 = ~326；胶囊中心约 x=362, y=22
+    let top_3ds_btn = slint::LogicalPosition::new(362.0, 22.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: top_3ds_btn });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: top_3ds_btn,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: top_3ds_btn,
+        button: PointerEventButton::Left,
+    });
+    settle();
+    assert_eq!(screen_toggles.get(), 3);
 }
 
 #[test]
@@ -3771,11 +3810,11 @@ fn batch4b_focus_scroll_gamepad_reachability_and_confirm_dialog_fixes() {
 
     // 2) Pause overlay toolbar focus navigation on Wii U at 760x480
     ui.window().set_size(slint::LogicalSize::new(760.0, 480.0));
-    let wiiu_toggles = Rc::new(Cell::new(0u32));
+    let screen_toggles = Rc::new(Cell::new(0u32));
     let speed_cycles = Rc::new(Cell::new(0u32));
     let core_opt_opens = Rc::new(Cell::new(0u32));
-    ui.on_toggle_wiiu_screen_view({
-        let c = wiiu_toggles.clone();
+    ui.on_toggle_screen_view({
+        let c = screen_toggles.clone();
         move || c.set(c.get() + 1)
     });
     ui.on_cycle_speed({
@@ -3801,7 +3840,7 @@ fn batch4b_focus_scroll_gamepad_reachability_and_confirm_dialog_fixes() {
     ui.invoke_ui_action("down".into());
     assert_eq!(ui.get_menu_index(), 10, "down from Display enters Wii U TV/GamePad quick button");
     ui.invoke_ui_action("confirm".into());
-    assert_eq!(wiiu_toggles.get(), 1);
+    assert_eq!(screen_toggles.get(), 1);
     ui.invoke_ui_action("down".into());
     assert_eq!(ui.get_menu_index(), 11);
     ui.invoke_ui_action("right".into());
@@ -3812,6 +3851,28 @@ fn batch4b_focus_scroll_gamepad_reachability_and_confirm_dialog_fixes() {
     assert_eq!(ui.get_menu_index(), 15, "down from Speed enters Core Options");
     ui.invoke_ui_action("confirm".into());
     assert_eq!(core_opt_opens.get(), 1);
+    ui.set_pause_open(false);
+    settle();
+
+    // 2b) 3DS Pause overlay toolbar keyboard/gamepad focus reaches menu-index 10 (主/副屏切换)
+    ui.set_current_game_platform("3DS".into());
+    ui.set_current_can_save_state(true);
+    ui.set_pause_open(true);
+    settle();
+    assert_eq!(ui.get_menu_index(), 0);
+    // 无 exit-error 时跳过 index 7：0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 8 共 7 次 down
+    for _ in 0..7 {
+        ui.invoke_ui_action("down".into());
+    }
+    assert_eq!(ui.get_menu_index(), 8);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 10, "down from Display enters 3DS Top/Bottom quick button");
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(screen_toggles.get(), 2);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 11);
+    ui.invoke_ui_action("up".into());
+    assert_eq!(ui.get_menu_index(), 10);
     ui.set_pause_open(false);
 
     // 3) CoreOptionsOverlay LB/RB category cycling & C search focus
