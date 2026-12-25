@@ -48,6 +48,10 @@ export component AppWindow inherits Window {
     in-out property <string> update-status-text: "";
     in-out property <int> update-progress: 0;
     in-out property <string> update-latest-version: "";
+    in-out property <string> update-notes: "";
+    in-out property <string> update-mirror-url: "";
+    in-out property <bool> update-auto-check: true;
+    in-out property <string> update-skipped-version: "";
     in-out property <bool> perf-enabled: false;
     in-out property <string> perf-position: "top-right";
     in property <string> perf-text: "";
@@ -118,6 +122,7 @@ export component AppWindow inherits Window {
     in property <int> core-total: 0;
     in property <bool> cores-complete: true;
     in-out property <bool> settings-show-cores: false;
+    in-out property <int> controller-mapper-view: 0;
     in property <string> core-dir-hint: "";
     in-out property <string> current-game-title: "";
     in-out property <string> current-game-platform: "";
@@ -253,6 +258,10 @@ export component AppWindow inherits Window {
     callback reset-all-display();
     callback cycle-update-channel(int);
     callback check-or-apply-update();
+    callback cancel-update-download();
+    callback skip-update-version();
+    callback toggle-auto-check-updates();
+    callback save-update-mirror(string);
 
     // ── 窗口退出确认状态 ──
     in-out property <bool> app-exit-confirm-open: false;
@@ -453,12 +462,14 @@ export component AppWindow inherits Window {
         return 0;
     }
     pure function detail-focus-count() -> int {
-        if (settings-category == 0) { return 9; }
+        if (settings-category == 0) {
+            return (update-state == "available" || update-state == "downloading") ? 12 : 11;
+        }
         if (settings-category == 1) { return 5 + rom-folders.length; }
-        if (settings-category == 2) { return 4 + sync-backups.length; }
+        if (settings-category == 2) { return (sync-mode == "webdav" ? 6 : 4) + sync-backups.length; }
         if (settings-category == 3) { return manual-open ? 7 : 4; }
-        if (settings-category == 4) { return 3 + bios-files.length; }
-        if (settings-category == 5) { return 7 + key-bindings.length; }
+        if (settings-category == 4) { return settings-show-cores ? (3 + core-files.length) : (3 + bios-files.length); }
+        if (settings-category == 5) { return 8 + key-bindings.length; }
         if (settings-category == 7) { return 1; }
         return 2;
     }
@@ -670,8 +681,8 @@ export component AppWindow inherits Window {
             if (action == "left" && ui-zone == 2 && (settings-category != 3 || ui-index <= 1)
                 && !(settings-category == 0 && (ui-index == 2 || ui-index == 4 || ui-index == 7))
                 && !(settings-category == 1 && ui-index == 2)
-                && !(settings-category == 4 && ui-index == 2)
-                && !(settings-category == 5 && (ui-index == 1 || ui-index == 2 || ui-index == 5))) {
+                && !(settings-category == 4 && ((ui-index == 2 && !settings-show-cores) || (ui-index == 2 && settings-show-cores)))
+                && !(settings-category == 5 && (ui-index == 1 || ui-index == 2 || ui-index == 5 || ui-index == 7 + key-bindings.length || (ui-index == 0 && controller-mapper-view == 1)))) {
                 ui-zone = 1; ui-index = settings-category; return;
             }
             if ui-zone == 2 && (action == "left" || action == "right") {
@@ -680,10 +691,21 @@ export component AppWindow inherits Window {
                 if settings-category == 0 && ui-index == 4 { step-volume(d * 10); return; }
                 if settings-category == 0 && ui-index == 7 { cycle-update-channel(d); return; }
                 if settings-category == 1 && ui-index == 2 { cycle-cover-mode(d); return; }
-                if settings-category == 4 && ui-index == 2 { cycle-bios-filter(d); return; }
+                if settings-category == 4 && ui-index == 0 && action == "right" {
+                    settings-show-cores = !settings-show-cores; return;
+                }
+                if settings-category == 4 && ui-index == 2 {
+                    if settings-show-cores { settings-show-cores = false; ui-index = 0; }
+                    else { cycle-bios-filter(d); }
+                    return;
+                }
+                if settings-category == 5 && ui-index == 0 {
+                    controller-mapper-view = action == "right" ? 1 : 0; return;
+                }
                 if settings-category == 5 && ui-index == 1 { cycle-prompt-style(d); return; }
                 if settings-category == 5 && ui-index == 2 { step-deadzone(d * 5); return; }
                 if settings-category == 5 && ui-index == 5 { step-touch-opacity(d * 10); return; }
+                if settings-category == 5 && ui-index == 7 + key-bindings.length { cycle-input-platform(d); return; }
             }
             if action == "left" && ui-zone == 2 && settings-category == 3 && manual-open && ui-index >= 2 && ui-index <= 4 {
                 ui-index = Math.max(2, ui-index - 1); return;
@@ -832,6 +854,12 @@ export component AppWindow inherits Window {
             else if index == 6 { about-open = true; }
             else if index == 7 { cycle-update-channel(1); }
             else if index == 8 { check-or-apply-update(); }
+            else if index == 9 { toggle-auto-check-updates(); }
+            else if index == 10 { save-update-mirror(update-mirror-url); }
+            else if index == 11 {
+                if update-state == "downloading" { cancel-update-download(); }
+                else if update-state == "available" { skip-update-version(); }
+            }
         } else if settings-category == 1 {
             if index == 0 { scan-library(); }
             else if index == 1 { choose-rom(); }
@@ -842,9 +870,17 @@ export component AppWindow inherits Window {
         } else if settings-category == 2 {
             if index == 0 { toggle-sync-mode(); }
             else if index == 1 { choose-local-sync-dir(); }
-            else if index == 2 { sync-all-saves(); }
-            else if index == 3 { sync-now(); }
-            else if index >= 4 && index - 4 < sync-backups.length { restore-backup(sync-backups[index - 4].file-name); }
+            else if sync-mode == "webdav" {
+                if index == 2 { save-webdav-config(webdav-url, webdav-user, webdav-password, sync-passphrase); test-webdav(); }
+                else if index == 3 { save-webdav-config(webdav-url, webdav-user, webdav-password, sync-passphrase); }
+                else if index == 4 { sync-all-saves(); }
+                else if index == 5 { sync-now(); }
+                else if index >= 6 && index - 6 < sync-backups.length { restore-backup(sync-backups[index - 6].file-name); }
+            } else {
+                if index == 2 { sync-all-saves(); }
+                else if index == 3 { sync-now(); }
+                else if index >= 4 && index - 4 < sync-backups.length { restore-backup(sync-backups[index - 4].file-name); }
+            }
         } else if settings-category == 3 {
             if index == 0 { if pairing-status == "waiting" { cancel-pairing(); } else { create-pairing(); } }
             else if index == 1 { manual-open = !manual-open; }
@@ -854,21 +890,38 @@ export component AppWindow inherits Window {
             else if (manual-open && index == 5) || (!manual-open && index == 2) { rotate-pairing-key(); }
             else if (manual-open && index == 6) || (!manual-open && index == 3) { unpair-device(); }
         } else if settings-category == 4 {
-            if index == 0 { choose-bios(); }
-            else if index == 1 { open-bios-folder(); }
-            else if index == 2 { cycle-bios-filter(1); }
+            if settings-show-cores {
+                if index == 0 { open-cores-folder(); }
+                else if index == 1 { refresh-system-readiness(); }
+                else if index == 2 { settings-show-cores = false; ui-index = 0; }
+            } else {
+                if index == 0 { choose-bios(); }
+                else if index == 1 { open-bios-folder(); }
+                else if index == 2 { cycle-bios-filter(1); }
+            }
         } else if settings-category == 5 {
-            if index == 1 { cycle-prompt-style(1); }
+            if index == 0 { controller-mapper-view = 1 - controller-mapper-view; }
+            else if index == 1 { cycle-prompt-style(1); }
             else if index == 2 { step-deadzone(5); }
             else if index == 3 { toggle-rumble(); }
             else if index == 4 { toggle-touch-controls(); }
             else if index == 5 { step-touch-opacity(10); }
             else if index == 6 { reset-key-bindings(); }
-            else if index >= 7 && index - 7 < key-bindings.length { start-key-capture(key-bindings[index - 7].action); }
+            else if index == 7 + key-bindings.length { cycle-input-platform(1); }
+            else if index >= 7 && index - 7 < key-bindings.length {
+                if controller-mapper-view == 0 {
+                    capturing-target = "pad";
+                    start-pad-capture(pad-bindings.length > index - 7 ? pad-bindings[index - 7].action : key-bindings[index - 7].action);
+                } else {
+                    capturing-target = "key";
+                    start-key-capture(key-bindings[index - 7].action);
+                }
+            }
         }
     }
     function settings-secondary(index: int) {
         if (settings-category == 3) { if pairing-status == "waiting" { cancel-pairing(); } else { create-pairing(); } }
+        else if (settings-category == 4) { settings-show-cores = !settings-show-cores; ui-index = 0; }
     }
     function drawer-activate(index: int) {
         close-drawer-restore();
@@ -1221,6 +1274,7 @@ export component AppWindow inherits Window {
                 is-english: root.is-english; win-height: root.height;
                 settings-category <=> root.settings-category; ui-zone <=> root.ui-zone; ui-index <=> root.ui-index;
                 settings-show-cores <=> root.settings-show-cores;
+                controller-mapper-view <=> root.controller-mapper-view;
                 manual-open <=> root.manual-open; text-edit-active <=> root.text-edit-active;
                 pairing-host <=> root.pairing-host; pairing-pin <=> root.pairing-pin;
                 pairing-focus-request <=> root.pairing-focus-request;
@@ -1229,6 +1283,10 @@ export component AppWindow inherits Window {
                 update-channel: root.update-channel; update-state: root.update-state;
                 update-status-text: root.update-status-text; update-progress: root.update-progress;
                 update-latest-version: root.update-latest-version;
+                update-notes: root.update-notes;
+                update-mirror-url <=> root.update-mirror-url;
+                update-auto-check: root.update-auto-check;
+                update-skipped-version: root.update-skipped-version;
                 audio-volume: root.audio-volume; audio-muted: root.audio-muted;
                 library-status: root.library-status; cover-mode: root.cover-mode;
                 metadata-url <=> root.metadata-url; metadata-token <=> root.metadata-token;
@@ -1266,6 +1324,10 @@ export component AppWindow inherits Window {
                 open-about => { root.about-open = true; }
                 cycle-update-channel(d) => { root.cycle-update-channel(d); }
                 check-or-apply-update => { root.check-or-apply-update(); }
+                cancel-update-download => { root.cancel-update-download(); }
+                skip-update-version => { root.skip-update-version(); }
+                toggle-auto-check-updates => { root.toggle-auto-check-updates(); }
+                save-update-mirror(u) => { root.save-update-mirror(u); }
                 scan-library => { root.scan-library(); }
                 choose-rom => { root.choose-rom(); }
                 cycle-cover-mode(d) => { root.cycle-cover-mode(d); }

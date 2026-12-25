@@ -107,6 +107,49 @@ pub trait SyncProvider {
     fn backup_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError>;
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RotationMigrationReport {
+    pub migrated: usize,
+    pub skipped_missing: usize,
+    pub failed: usize,
+}
+
+/// 轮换配对密钥后，使用旧密钥解密已知云端槽位并用新密钥带 `If-Match` 原地重加密（SYNC-009）。
+pub fn migrate_webdav_encryption(
+    local_root: impl Into<PathBuf>,
+    url: &str,
+    username: String,
+    password: String,
+    old_passphrase: &str,
+    new_passphrase: &str,
+    slots: &[(String, u32)],
+) -> Result<RotationMigrationReport, SyncError> {
+    if new_passphrase.trim().is_empty() || new_passphrase == "prototype-change-me" {
+        return Err(SyncError::Crypto("invalid replacement encryption key".into()));
+    }
+    let provider = WebDavProvider::new(
+        local_root,
+        url,
+        username,
+        password,
+        old_passphrase.to_owned(),
+    )?;
+    let new_key = EnvelopeKey::from_password(new_passphrase);
+    let mut seen = std::collections::HashSet::new();
+    let mut report = RotationMigrationReport::default();
+    for (game_id, slot) in slots {
+        if !seen.insert((game_id.clone(), *slot)) {
+            continue;
+        }
+        match provider.reencrypt_remote_slot(game_id, *slot, &new_key) {
+            Ok(true) => report.migrated += 1,
+            Ok(false) => report.skipped_missing += 1,
+            Err(_) => report.failed += 1,
+        }
+    }
+    Ok(report)
+}
+
 #[derive(Clone, Debug)]
 pub struct LocalFolderProvider {
     root: PathBuf,
@@ -484,15 +527,16 @@ impl WebDavProvider {
         }
         Ok(Some(artifact))
     }
-    fn write_remote_http(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
-        let encrypted = self
-            .encryption
-            .encrypt(&encode_artifact(artifact))
-            .map_err(SyncError::Crypto)?;
+    fn write_encrypted_remote_http(
+        &self,
+        game_id: &str,
+        slot: u32,
+        encrypted: Vec<u8>,
+    ) -> Result<(), SyncError> {
         if encrypted.len() > 64 * 1024 * 1024 {
             return Err(SyncError::Network("save too large".into()));
         }
-        let url = self.remote_url(&artifact.game_id, artifact.slot);
+        let url = self.remote_url(game_id, slot);
         let (_, revision) = self
             .revision
             .lock()
@@ -524,6 +568,31 @@ impl WebDavProvider {
             )));
         }
         Ok(())
+    }
+
+    fn write_remote_http(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        let encrypted = self
+            .encryption
+            .encrypt(&encode_artifact(artifact))
+            .map_err(SyncError::Crypto)?;
+        self.write_encrypted_remote_http(&artifact.game_id, artifact.slot, encrypted)
+    }
+
+    /// 用新密钥重加密远端已有槽位（依赖前置 GET 拿到的强 ETag，避免盲覆盖）。
+    pub fn reencrypt_remote_slot(
+        &self,
+        game_id: &str,
+        slot: u32,
+        new_key: &EnvelopeKey,
+    ) -> Result<bool, SyncError> {
+        let Some(artifact) = self.read_remote_http(game_id, slot)? else {
+            return Ok(false);
+        };
+        let encrypted = new_key
+            .encrypt(&encode_artifact(&artifact))
+            .map_err(SyncError::Crypto)?;
+        self.write_encrypted_remote_http(game_id, slot, encrypted)?;
+        Ok(true)
     }
 
     pub fn test_connection(&self) -> Result<(), SyncError> {

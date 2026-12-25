@@ -760,6 +760,10 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), UpdateError> {
             }
         } else {
             fs::copy(entry.path(), &target).map_err(|e| UpdateError::Io(e.to_string()))?;
+            #[cfg(unix)]
+            if let Ok(meta) = fs::metadata(entry.path()) {
+                let _ = fs::set_permissions(&target, meta.permissions());
+            }
         }
     }
     Ok(())
@@ -780,6 +784,139 @@ fn find_app_bundle_in(root: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn has_windows_exe(dir: &Path) -> bool {
+    dir.join("RetroBox.exe").is_file() || dir.join("retrobox.exe").is_file()
+}
+
+pub(crate) fn find_portable_root_in(root: &Path) -> Option<PathBuf> {
+    if has_windows_exe(root) {
+        return Some(root.to_path_buf());
+    }
+    let entries = fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && has_windows_exe(&path) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn has_linux_tree(dir: &Path) -> bool {
+    dir.join("AppRun").is_file()
+        || dir.join("usr/bin/retrobox").is_file()
+        || dir.join("bin/retrobox").is_file()
+}
+
+pub(crate) fn find_linux_tar_root_in(root: &Path) -> Option<PathBuf> {
+    if has_linux_tree(root) {
+        return Some(root.to_path_buf());
+    }
+    let entries = fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && has_linux_tree(&path) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn prepare_linux_tar_apply(
+    extracted_root: &Path,
+    current_exe: Option<&Path>,
+) -> Result<(PathBuf, PathBuf), UpdateError> {
+    let staged_root = find_linux_tar_root_in(extracted_root).ok_or_else(|| {
+        UpdateError::InvalidManifest("missing RetroBox Linux payload inside tarball".into())
+    })?;
+    let exe = current_exe.ok_or_else(|| {
+        UpdateError::UnsupportedPlatform("unable to determine current Linux executable".into())
+    })?;
+    let exe_dir = exe.parent().ok_or_else(|| {
+        UpdateError::UnsupportedPlatform("unable to determine Linux executable parent".into())
+    })?;
+    let parent2 = exe_dir.parent().ok_or_else(|| {
+        UpdateError::UnsupportedPlatform("unable to determine Linux install root".into())
+    })?;
+    let parent3 = parent2.parent();
+
+    // `package-linux.sh` lays out `RetroBox.AppDir/{AppRun, usr/bin/retrobox}` so
+    // replacing the `.AppDir` keeps both `AppRun` and `usr/` atomic together.
+    if let Some(appdir) = parent3.filter(|p| {
+        p.join("AppRun").is_file()
+            || p.extension().and_then(|e| e.to_str()) == Some("AppDir")
+            || parent2.file_name().and_then(|n| n.to_str()) == Some("usr")
+    }) {
+        return Ok((staged_root, appdir.to_path_buf()));
+    }
+
+    // Fallback for `<prefix>/bin/retrobox` layout when tarball holds `<AppDir>/usr/...`.
+    if !parent2.join("usr").exists() && staged_root.join("usr/bin/retrobox").is_file() {
+        return Ok((staged_root.join("usr"), parent2.to_path_buf()));
+    }
+    Ok((staged_root, parent2.to_path_buf()))
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn build_windows_portable_apply_script(
+    pid: u32,
+    src_dir: &Path,
+    dst_dir: &Path,
+    backup_dir: &Path,
+    exe_name: &str,
+) -> String {
+    format!(
+        "@echo off\r\n\
+         setlocal EnableExtensions\r\n\
+         set /a _tries=0\r\n\
+         :wait_pid\r\n\
+         tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+         if not errorlevel 1 (\r\n\
+           set /a _tries+=1\r\n\
+           if %_tries% lss 25 (\r\n\
+             ping 127.0.0.1 -n 2 >nul\r\n\
+             goto wait_pid\r\n\
+           )\r\n\
+         )\r\n\
+         if exist \"{bak}\" rmdir /S /Q \"{bak}\" >nul 2>&1\r\n\
+         mkdir \"{bak}\" >nul 2>&1\r\n\
+         robocopy \"{dst}\" \"{bak}\" /E /XD data updates /XF portable.txt >nul\r\n\
+         robocopy \"{src}\" \"{dst}\" /E /PURGE /R:5 /W:1 /XD data updates /XF portable.txt >nul\r\n\
+         if errorlevel 8 (\r\n\
+           robocopy \"{bak}\" \"{dst}\" /E /XD data updates /XF portable.txt >nul\r\n\
+         )\r\n\
+         if exist \"{bak}\" rmdir /S /Q \"{bak}\" >nul 2>&1\r\n\
+         start \"\" \"{dst}\\{exe}\"\r\n\
+         del \"%~f0\" >nul 2>&1\r\n",
+        pid = pid,
+        src = src_dir.display(),
+        dst = dst_dir.display(),
+        bak = backup_dir.display(),
+        exe = exe_name
+    )
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn build_windows_installer_wait_script(pid: u32, installer_path: &Path) -> String {
+    format!(
+        "@echo off\r\n\
+         set /a _tries=0\r\n\
+         :wait_pid\r\n\
+         tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+         if not errorlevel 1 (\r\n\
+           set /a _tries+=1\r\n\
+           if %_tries% lss 25 (\r\n\
+             ping 127.0.0.1 -n 2 >nul\r\n\
+             goto wait_pid\r\n\
+           )\r\n\
+         )\r\n\
+         start \"\" \"{installer}\"\r\n\
+         del \"%~f0\" >nul 2>&1\r\n",
+        pid = pid,
+        installer = installer_path.display()
+    )
 }
 
 /// 生成供应用退出前执行、失败自动回滚并重启新版本的本地计划。
@@ -833,23 +970,42 @@ pub fn apply_staged_package(
         DesktopPackageMode::LinuxTarball => {
             let extracted = stage_root.join("extracted");
             unpack_verified_archive(package_path, &available.artifact.kind, &extracted)?;
-            let install_root = current_exe
-                .and_then(|p| p.parent())
-                .and_then(|p| p.parent())
-                .ok_or_else(|| {
-                    UpdateError::UnsupportedPlatform("unable to determine Linux install root".into())
-                })?;
-            let backup = stage_root.join("install.rollback");
+            let (mut staged_root, install_root) =
+                prepare_linux_tar_apply(&extracted, current_exe)?;
+            // If portable mode places `data/updates` inside `install_root`, keep staging/backup
+            // outside `install_root` so atomic directory swap cannot rename a folder into itself.
+            let external_root = std::env::temp_dir().join(format!(
+                "retrobox-linux-upd-{}-{}",
+                std::process::id(),
+                sanitize_version_dir(&available.manifest.version)
+            ));
+            let backup = if stage_root.starts_with(&install_root) {
+                let relocated = external_root.join("staged");
+                if external_root.exists() {
+                    let _ = fs::remove_dir_all(&external_root);
+                }
+                copy_dir_recursive(&staged_root, &relocated)?;
+                staged_root = relocated;
+                external_root.join("install.rollback")
+            } else {
+                stage_root.join("install.rollback")
+            };
             apply_tree_with_rollback(
-                &extracted,
-                install_root,
+                &staged_root,
+                &install_root,
                 &backup,
                 &["data", "portable.txt"],
                 false,
             )?;
+            let _ = fs::remove_dir_all(&external_root);
+            let relaunch_target = if install_root.join("AppRun").is_file() {
+                Some(install_root.join("AppRun"))
+            } else {
+                current_exe.map(Path::to_path_buf)
+            };
             Ok(ApplyReport {
                 version: available.manifest.version.clone(),
-                relaunch_target: current_exe.map(Path::to_path_buf),
+                relaunch_target,
                 requires_external_helper: false,
             })
         }
@@ -863,9 +1019,14 @@ pub fn apply_staged_package(
         DesktopPackageMode::WindowsPortable => {
             let extracted = stage_root.join("extracted");
             unpack_verified_archive(package_path, &available.artifact.kind, &extracted)?;
+            let portable_root = find_portable_root_in(&extracted).ok_or_else(|| {
+                UpdateError::InvalidManifest(
+                    "missing RetroBox.exe inside Windows portable archive".into(),
+                )
+            })?;
             Ok(ApplyReport {
                 version: available.manifest.version.clone(),
-                relaunch_target: Some(extracted),
+                relaunch_target: Some(portable_root),
                 requires_external_helper: true,
             })
         }
@@ -882,6 +1043,10 @@ pub fn spawn_relaunch_or_helper(
     };
     #[cfg(target_os = "windows")]
     if report.requires_external_helper {
+        let pid = std::process::id();
+        let temp_dir = std::env::temp_dir();
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if target.is_dir() {
             let install_dir = current_exe
                 .and_then(|p| p.parent())
@@ -890,20 +1055,17 @@ pub fn spawn_relaunch_or_helper(
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
                 .unwrap_or("retrobox.exe");
-            // 借助 cmd /C 延迟等待主进程释放句柄，执行事务性目录更新与失败回滚。
-            let script = install_dir
-                .parent()
-                .unwrap_or(install_dir)
-                .join(format!("retrobox-apply-{}.cmd", std::process::id()));
-            let body = format!(
-                "@echo off\r\nping 127.0.0.1 -n 3 >nul\r\nrobocopy \"{src}\" \"{dst}\" /E /R:4 /W:1 /XD data >nul\r\nstart \"\" \"{dst}\\{exe}\"\r\ndel \"%~f0\" >nul 2>&1\r\n",
-                src = target.display(),
-                dst = install_dir.display(),
-                exe = exe_name
+            // 借助 %TEMP% 中的批处理等待主进程释放锁，完成备份 -> 同步替换 -> 失败回滚 -> 重启。
+            let backup_dir = temp_dir.join(format!("retrobox-rollback-{pid}"));
+            let script = temp_dir.join(format!("retrobox-apply-{pid}.cmd"));
+            let body = build_windows_portable_apply_script(
+                pid,
+                target,
+                install_dir,
+                &backup_dir,
+                exe_name,
             );
             fs::write(&script, body.as_bytes()).map_err(|e| UpdateError::Io(e.to_string()))?;
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             std::process::Command::new("cmd")
                 .args(["/C", &script.to_string_lossy()])
                 .creation_flags(CREATE_NO_WINDOW)
@@ -911,8 +1073,13 @@ pub fn spawn_relaunch_or_helper(
                 .map_err(|e| UpdateError::Io(e.to_string()))?;
             return Ok(());
         } else {
-            // NSIS / InnoSetup 安装器：带静默/更新参数拉起安装向导
-            std::process::Command::new(target)
+            // NSIS 安装器：等待主进程退出释放文件锁后拉起安装向导
+            let script = temp_dir.join(format!("retrobox-installer-{pid}.cmd"));
+            let body = build_windows_installer_wait_script(pid, target);
+            fs::write(&script, body.as_bytes()).map_err(|e| UpdateError::Io(e.to_string()))?;
+            std::process::Command::new("cmd")
+                .args(["/C", &script.to_string_lossy()])
+                .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| UpdateError::Io(e.to_string()))?;
             return Ok(());
@@ -1350,6 +1517,120 @@ mod tests {
         assert_eq!(fs::read(&img_target).unwrap(), b"old-appimage");
         apply_single_file_with_rollback(&img_staged, &img_target, &img_backup, false).unwrap();
         assert_eq!(fs::read(&img_target).unwrap(), b"new-appimage");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn packaged_windows_portable_zip_and_linux_tarball_unwrap_cleanly() {
+        let root = std::env::temp_dir().join(format!("retrobox-pkg-unwrap-{}", rand::random::<u64>()));
+        fs::create_dir_all(&root).unwrap();
+
+        // 1. Windows portable zip with wrapper `RetroBox/` directory (as produced by package-windows.ps1)
+        let win_zip = root.join("win-portable.zip");
+        {
+            let f = File::create(&win_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("RetroBox/RetroBox.exe", opts).unwrap();
+            zw.write_all(b"MZ-new").unwrap();
+            zw.start_file("RetroBox/portable.txt", opts).unwrap();
+            zw.write_all(b"portable").unwrap();
+            zw.finish().unwrap();
+        }
+        let win_avail = UpdateAvailable {
+            manifest: ReleaseManifest {
+                schema: 1,
+                version: "0.2.5".into(),
+                channel: "stable".into(),
+                published_at: "2026-12-25T00:00:00Z".into(),
+                notes_en: "notes".into(),
+                notes_zh: "更新说明".into(),
+                min_updater_version: String::new(),
+                artifacts: BTreeMap::new(),
+                signature_ed25519: String::new(),
+            },
+            artifact_key: "windows-x86_64-portable".into(),
+            artifact: ReleaseArtifact {
+                url: "https://example.invalid/win.zip".into(),
+                sha256: String::new(),
+                size_bytes: 0,
+                kind: "portable-zip".into(),
+            },
+            package_mode: DesktopPackageMode::WindowsPortable,
+        };
+        let win_data = root.join("win-data");
+        let win_report = apply_staged_package(&win_data, &win_avail, &win_zip, None).unwrap();
+        assert!(win_report.requires_external_helper);
+        let staged_win_root = win_report.relaunch_target.unwrap();
+        assert_eq!(staged_win_root.file_name().and_then(|s| s.to_str()), Some("RetroBox"));
+        assert_eq!(fs::read(staged_win_root.join("RetroBox.exe")).unwrap(), b"MZ-new");
+
+        let cmd = build_windows_portable_apply_script(
+            4242,
+            &staged_win_root,
+            Path::new(r"C:\Apps\RetroBox"),
+            Path::new(r"C:\Temp\bak"),
+            "RetroBox.exe",
+        );
+        assert!(cmd.contains("PID eq 4242"));
+        assert!(cmd.contains("/PURGE"));
+        assert!(cmd.contains("/XD data updates"));
+        assert!(cmd.contains("/XF portable.txt"));
+        assert!(cmd.contains("if errorlevel 8"));
+
+        let nsis_cmd = build_windows_installer_wait_script(4242, Path::new(r"C:\Temp\RetroBox-setup.exe"));
+        assert!(nsis_cmd.contains("PID eq 4242"));
+        assert!(nsis_cmd.contains("RetroBox-setup.exe"));
+
+        // 2. Linux tarball with `RetroBox.AppDir/{AppRun, usr/bin/retrobox}` + portable `data/` inside AppDir
+        let tar_path = root.join("linux.tar.gz");
+        {
+            let f = File::create(&tar_path).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            for (rel, body, mode) in [
+                ("RetroBox.AppDir/AppRun", b"#!/bin/sh\necho new\n".as_slice(), 0o755),
+                ("RetroBox.AppDir/usr/bin/retrobox", b"ELF-new".as_slice(), 0o755),
+            ] {
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_size(body.len() as u64);
+                hdr.set_mode(mode);
+                hdr.set_cksum();
+                builder.append_data(&mut hdr, rel, body).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        let appdir = root.join("RetroBox.AppDir");
+        fs::create_dir_all(appdir.join("usr/bin")).unwrap();
+        fs::create_dir_all(appdir.join("data/saves")).unwrap();
+        fs::write(appdir.join("AppRun"), b"#!/bin/sh\necho old\n").unwrap();
+        fs::write(appdir.join("usr/bin/retrobox"), b"ELF-old").unwrap();
+        fs::write(appdir.join("portable.txt"), b"keep").unwrap();
+        fs::write(appdir.join("data/saves/sm64.srm"), b"SAVE_OK").unwrap();
+
+        let linux_avail = UpdateAvailable {
+            artifact: ReleaseArtifact {
+                url: "https://example.invalid/linux.tar.gz".into(),
+                sha256: String::new(),
+                size_bytes: 0,
+                kind: "tar-gz".into(),
+            },
+            package_mode: DesktopPackageMode::LinuxTarball,
+            ..win_avail
+        };
+        let linux_report = apply_staged_package(
+            &appdir.join("data"),
+            &linux_avail,
+            &tar_path,
+            Some(&appdir.join("usr/bin/retrobox")),
+        )
+        .unwrap();
+        assert!(!linux_report.requires_external_helper);
+        assert_eq!(linux_report.relaunch_target, Some(appdir.join("AppRun")));
+        assert_eq!(fs::read(appdir.join("usr/bin/retrobox")).unwrap(), b"ELF-new");
+        assert_eq!(fs::read(appdir.join("data/saves/sm64.srm")).unwrap(), b"SAVE_OK");
+        assert!(appdir.join("portable.txt").is_file());
 
         let _ = fs::remove_dir_all(&root);
     }

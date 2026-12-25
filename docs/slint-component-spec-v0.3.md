@@ -41,3 +41,12 @@
 | `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（5 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可） |
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |
 | `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率预览（非 PSP 13 行 / PSP 16 行） |
+
+## 4. 跨平台窗口兼容与设置页焦点扩展（v0.2.0）
+
+- **跨平台无边框壳**：Windows 持续剥离 `WS_CAPTION` 并按工作区限幅最大化；Linux 写入 `_MOTIF_WM_HINTS` / `_GTK_HIDE_TITLEBAR_WHEN_MAXIMIZED`、在 [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) 通过 `winit` `drag_window()` 适配 Wayland 原生拖拽、无混成器 X11 会话自动回退系统装饰避免黑边；[`build-linux.sh`](../prototype/scripts/build-linux.sh) 随包暂存 Noto CJK 字体与独立 `fonts.conf`。
+- **设置页与控制器焦点可达性**：
+  - 分类 0「常规与音频」保留 `ui-index 0..8` 兼容性，扩展启动自动检查开关（`9`）、自定义 HTTPS 镜像保存（`10`）、下载取消 / 跳过版本与双语更新日志展示（`11`），并在启动 3 秒后静默检查；
+  - 分类 2「存档与云同步」在 `WebDAV` 模式暴露 `Test`（`2`）与 `Save`（`3`）焦点；
+  - 分类 4「核心与 BIOS」支持 `X`/`F`（`secondary`）或 `→` 在 BIOS/Cores 视图间键盘/手柄切换，核心清单列表支持上下焦点与 `cores-scroll-y` 自动跟随；
+  - 分类 5「手柄与按键」支持 `ui-index 0` 切换手柄/键盘视图（手柄视图按 `A`/Confirm 触发 `start-pad-capture`），并在 `ui-index = 7 + key-bindings.length` 暴露平台作用域 `← →` 焦点切换。

@@ -3,8 +3,8 @@
 use super::callbacks::{
     apply_pointer_state, audio_sample, audio_sample_batch, callbacks, clear_hw_render,
     hw_render_callback, hw_render_is_gl, hw_render_negotiation, hw_render_requested, input_poll,
-    input_state, video_refresh, CORE_LOST, DISK_CONTROL, FRAME_TIME_CALLBACK, PIXEL_FORMAT,
-    ROTATION, VULKAN_INTERFACE_READY,
+    input_state, reset_rumble, video_refresh, CORE_LOST, DISK_CONTROL, FRAME_TIME_CALLBACK,
+    PIXEL_FORMAT, ROTATION, VULKAN_INTERFACE_READY,
 };
 use super::env::environment;
 use super::ffi::{
@@ -335,7 +335,9 @@ impl LibretroCore {
             (self.init)();
             self.java_started = false;
         }
-        self.java_started = true;
+        if self.profile_id == "java" {
+            self.java_started = true;
+        }
         let mut current = CURRENT_PROFILE.lock().unwrap();
         if *current != self.profile_id {
             *current = self.profile_id.clone();
@@ -438,6 +440,7 @@ impl LibretroCore {
             });
         }
         {
+            reset_rumble();
             let mut st = callbacks().lock().unwrap();
             st.pointer = None;
             st.mouse_pos = (0, 0);
@@ -467,6 +470,10 @@ impl LibretroCore {
     }
 
     pub unsafe fn unload_rom(&mut self) {
+        reset_rumble();
+        if let Ok(mut st) = callbacks().lock() {
+            st.audio_samples.clear();
+        }
         if self.game_loaded {
             let gl = hw_render_is_gl();
             let _gl_restore = if gl {
@@ -749,6 +756,15 @@ impl LibretroCore {
         } else {
             Ok(())
         }
+    }
+
+    /// 核心是否声明了电池 SRAM（`RETRO_MEMORY_SAVE_RAM` 指针非空且大小 > 0）。
+    pub unsafe fn has_sram(&self) -> bool {
+        let (Some(get_data), Some(get_size)) = (self.get_memory_data, self.get_memory_size) else {
+            return false;
+        };
+        let size = get_size(RETRO_MEMORY_SAVE_RAM);
+        size > 0 && !get_data(RETRO_MEMORY_SAVE_RAM).is_null()
     }
 
     /// 读取核心 SRAM（电池存档，RETRO_MEMORY_SAVE_RAM）。未支持或为空返回 None。

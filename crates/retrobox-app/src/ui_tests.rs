@@ -2,6 +2,7 @@ use super::*;
 use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
 use retrobox_app::app_context::load_platform_core;
 use slint::platform::{Key, WindowEvent};
+use std::cell::Cell;
 
 fn window() -> AppWindow {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
@@ -1235,8 +1236,172 @@ fn p3_settings_key_capture_and_preferences_wiring() {
     ui.invoke_capture_key("SPACE".into());
     assert_eq!(
         *captured.borrow(),
-        vec![("a".to_owned(), "z".to_owned()), ("a".to_owned(), "space".to_owned())]
+        vec![("a".to_owned(), "z".to_owned()), ("a".to_owned(), "space".into())]
     );
+}
+
+#[test]
+fn settings_focus_navigation_covers_updater_webdav_cores_and_mapper() {
+    let ui = window();
+    ui.set_current_page("settings".into());
+
+    // 1) Category 0: updater auto-check toggle (9), mirror URL save (10), cancel/skip (11)
+    ui.set_settings_category(0);
+    ui.set_ui_zone(2);
+    ui.set_update_auto_check(true);
+    let auto_toggles = Rc::new(Cell::new(0));
+    let saved_mirrors = Rc::new(RefCell::new(Vec::new()));
+    let cancels = Rc::new(Cell::new(0));
+    let skips = Rc::new(Cell::new(0));
+    ui.on_toggle_auto_check_updates({
+        let weak = ui.as_weak();
+        let auto_toggles = auto_toggles.clone();
+        move || {
+            auto_toggles.set(auto_toggles.get() + 1);
+            let ui = weak.unwrap();
+            ui.set_update_auto_check(!ui.get_update_auto_check());
+        }
+    });
+    ui.on_save_update_mirror({
+        let saved_mirrors = saved_mirrors.clone();
+        move |u| saved_mirrors.borrow_mut().push(u.to_string())
+    });
+    ui.on_cancel_update_download({
+        let cancels = cancels.clone();
+        move || cancels.set(cancels.get() + 1)
+    });
+    ui.on_skip_update_version({
+        let skips = skips.clone();
+        move || skips.set(skips.get() + 1)
+    });
+
+    ui.set_ui_index(9);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(auto_toggles.get(), 1);
+    assert!(!ui.get_update_auto_check());
+
+    ui.set_update_mirror_url("https://mirror.example.com/release-v1.json".into());
+    ui.set_ui_index(10);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(
+        *saved_mirrors.borrow(),
+        vec!["https://mirror.example.com/release-v1.json"]
+    );
+
+    ui.set_update_state("downloading".into());
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_ui_index(), 11);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(cancels.get(), 1);
+
+    ui.set_update_state("available".into());
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(skips.get(), 1);
+
+    // 2) Category 2: WebDAV mode exposes Test (2) and Save (3) before Sync All (4)
+    ui.set_settings_category(2);
+    ui.set_sync_mode("webdav".into());
+    ui.set_ui_zone(2);
+    let tested = Rc::new(Cell::new(0));
+    let saved_dav = Rc::new(Cell::new(0));
+    let synced_all = Rc::new(Cell::new(0));
+    ui.on_test_webdav({
+        let tested = tested.clone();
+        move || tested.set(tested.get() + 1)
+    });
+    ui.on_save_webdav_config({
+        let saved_dav = saved_dav.clone();
+        move |_, _, _, _| saved_dav.set(saved_dav.get() + 1)
+    });
+    ui.on_sync_all_saves({
+        let synced_all = synced_all.clone();
+        move || synced_all.set(synced_all.get() + 1)
+    });
+    ui.set_ui_index(2);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(tested.get(), 1);
+    assert_eq!(saved_dav.get(), 1);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_ui_index(), 3);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(saved_dav.get(), 2);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_ui_index(), 4);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(synced_all.get(), 1);
+
+    // 3) Category 4: switch BIOS -> Cores via X/secondary and navigate full Core list
+    let cores: Vec<CoreFileInfo> = (0..10)
+        .map(|i| CoreFileInfo {
+            platform: "nes".into(),
+            display_name: format!("Platform {i}").into(),
+            filename: format!("core_{i}.dylib").into(),
+            env_var: format!("RETROBOX_CORE_{i}").into(),
+            ok: i % 2 == 0,
+        })
+        .collect();
+    ui.set_core_files(ModelRc::new(VecModel::from(cores)));
+    ui.set_settings_category(4);
+    ui.set_settings_show_cores(false);
+    ui.set_ui_zone(2);
+    ui.set_ui_index(0);
+    ui.invoke_ui_action("secondary".into());
+    assert!(ui.get_settings_show_cores());
+    assert_eq!(ui.get_ui_index(), 0);
+    for _ in 0..16 {
+        ui.invoke_ui_action("down".into());
+    }
+    assert_eq!(ui.get_ui_index(), 12);
+    ui.set_ui_index(2);
+    ui.invoke_ui_action("confirm".into());
+    assert!(!ui.get_settings_show_cores());
+
+    // 4) Category 5: Pad/Keys toggle (0), pad/key binding capture (7..), and Platform Scope (23)
+    let bindings_rows: Vec<KeyBindingItem> = retrobox_emulator::keymap::ACTION_DEFAULTS
+        .iter()
+        .map(|(act, _, def)| KeyBindingItem {
+            action: (*act).into(),
+            label: (*act).into(),
+            key_name: def.to_ascii_uppercase().into(),
+        })
+        .collect();
+    ui.set_key_bindings(ModelRc::new(VecModel::from(bindings_rows.clone())));
+    ui.set_pad_bindings(ModelRc::new(VecModel::from(bindings_rows)));
+    ui.set_settings_category(5);
+    ui.set_controller_mapper_view(0);
+    ui.set_ui_zone(2);
+
+    let pad_caps = Rc::new(RefCell::new(Vec::new()));
+    let key_caps = Rc::new(RefCell::new(Vec::new()));
+    let plat_steps = Rc::new(RefCell::new(Vec::new()));
+    ui.on_start_pad_capture({
+        let pad_caps = pad_caps.clone();
+        move |a| pad_caps.borrow_mut().push(a.to_string())
+    });
+    ui.on_start_key_capture({
+        let key_caps = key_caps.clone();
+        move |a| key_caps.borrow_mut().push(a.to_string())
+    });
+    ui.on_cycle_input_platform({
+        let plat_steps = plat_steps.clone();
+        move |d| plat_steps.borrow_mut().push(d)
+    });
+
+    ui.set_ui_index(7);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(*pad_caps.borrow(), vec!["up"]);
+
+    ui.set_ui_index(0);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_controller_mapper_view(), 1);
+    ui.set_ui_index(7);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(*key_caps.borrow(), vec!["up"]);
+
+    ui.set_ui_index(23);
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("left".into());
+    assert_eq!(*plat_steps.borrow(), vec![1, -1]);
 }
 
 #[test]

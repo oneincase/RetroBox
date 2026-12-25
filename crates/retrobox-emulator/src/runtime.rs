@@ -3,15 +3,16 @@
 use crate::libretro::{LibretroCore, PixelFormat, PointerInput, VideoFrame};
 use retrobox_domain::platform as platforms;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Repeat, Ticks};
 use gilrs::{Button, EventType, Gilrs};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::Path,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// 把核心帧转换为 RGBA 并按 SET_ROTATION 转正，返回（像素, 宽, 高）。
@@ -114,27 +115,66 @@ struct StereoQueue {
     phase: f64,
     rate: f64,
     audible: usize,
+    last_sample: [i16; 2],
+    drc_skew: f64,
+    callback_ticks: u64,
+    underruns: u64,
+    overruns: u64,
 }
 impl StereoQueue {
+    fn target_frames(rate: f64) -> f64 {
+        let r = rate.max(4000.0);
+        (r * 0.050).clamp(512.0, r / 8.0)
+    }
+
+    fn compute_drc_skew(buffered_frames: usize, rate: f64) -> f64 {
+        let target = Self::target_frames(rate);
+        let fill_err = (((buffered_frames as f64) - target) / target).clamp(-1.0, 1.0);
+        fill_err * 0.005
+    }
+
+    fn effective_step(&self, output_rate: f64) -> f64 {
+        (self.rate * (1.0 + self.drc_skew)) / output_rate.max(4000.0)
+    }
+
     fn next_frame(&mut self, output_rate: f64) -> [i16; 2] {
+        self.callback_ticks = self.callback_ticks.saturating_add(1);
         if self.frames.len() < 2 {
-            return [0, 0];
+            if self.audible > 0 {
+                self.underruns = self.underruns.saturating_add(1);
+            }
+            // 欠载时按 15/16 平滑衰减到静音，消除硬切零点的爆音脉冲。
+            self.last_sample = [
+                (i32::from(self.last_sample[0]) * 15 / 16) as i16,
+                (i32::from(self.last_sample[1]) * 15 / 16) as i16,
+            ];
+            return self.last_sample;
         }
         let a = self.frames[0];
         let b = self.frames[1];
         let result = std::array::from_fn(|i| {
             (a[i] as f64 + self.phase * (b[i] as f64 - a[i] as f64)) as i16
         });
-        self.phase += self.rate / output_rate;
+        self.phase += self.effective_step(output_rate);
         while self.phase >= 1.0 {
             self.frames.pop_front();
             self.phase -= 1.0;
         }
+        self.last_sample = result;
         if result != [0, 0] {
             self.audible += 1;
         }
         result
     }
+}
+
+pub(crate) fn compute_drc_offset_ns(buffered_frames: usize, rate: f64, audio_active: bool) -> i64 {
+    if !audio_active {
+        return 0;
+    }
+    let target = StereoQueue::target_frames(rate);
+    let err = (((buffered_frames as f64) - target) / target).clamp(-1.0, 1.0);
+    (err * 1_200_000.0).round() as i64
 }
 
 pub struct AudioOutput {
@@ -143,6 +183,7 @@ pub struct AudioOutput {
     muted: Arc<AtomicBool>,
     _stream: Option<cpal::Stream>,
     submitted_frames: AtomicUsize,
+    pacing_offset_ns: AtomicI64,
 }
 
 impl AudioOutput {
@@ -168,6 +209,7 @@ impl AudioOutput {
             muted,
             _stream: stream,
             submitted_frames: AtomicUsize::new(0),
+            pacing_offset_ns: AtomicI64::new(0),
         }
     }
 
@@ -187,27 +229,55 @@ impl AudioOutput {
         self.muted.load(Ordering::Relaxed)
     }
 
+    pub fn pacing_offset_ns(&self) -> i64 {
+        self.pacing_offset_ns.load(Ordering::Relaxed)
+    }
+
+    pub fn underruns(&self) -> u64 {
+        self.queue.lock().unwrap().underruns
+    }
+
+    pub fn overruns(&self) -> u64 {
+        self.queue.lock().unwrap().overruns
+    }
+
     pub fn push(&self, samples: &[i16], rate: f64) {
         self.submitted_frames
             .fetch_add(samples.len() / 2, Ordering::Relaxed);
+        let nominal_rate = rate.max(4000.0);
         let mut queue = self.queue.lock().unwrap();
-        if queue.rate != rate {
-            *queue = StereoQueue {
-                rate,
-                ..Default::default()
-            };
+        if (queue.rate - nominal_rate).abs() > 1.0 {
+            queue.frames.clear();
+            queue.phase = 0.0;
+            queue.rate = nominal_rate;
+            queue.last_sample = [0, 0];
         }
         queue
             .frames
             .extend(samples.chunks_exact(2).map(|s| [s[0], s[1]]));
-        let excess = queue.frames.len().saturating_sub(rate as usize / 8);
-        queue.frames.drain(..excess);
+        let max_cap = (nominal_rate as usize / 8).max(1024);
+        let excess = queue.frames.len().saturating_sub(max_cap);
+        if excess > 0 {
+            queue.overruns = queue.overruns.saturating_add(excess as u64);
+            queue.frames.drain(..excess);
+        }
+        let active = self._stream.is_some() && queue.callback_ticks > 0;
+        queue.drc_skew = if active {
+            StereoQueue::compute_drc_skew(queue.frames.len(), nominal_rate)
+        } else {
+            0.0
+        };
+        let offset = compute_drc_offset_ns(queue.frames.len(), nominal_rate, active);
+        self.pacing_offset_ns.store(offset, Ordering::Relaxed);
     }
 
     pub fn flush(&self) {
+        self.pacing_offset_ns.store(0, Ordering::Relaxed);
         let mut queue = self.queue.lock().unwrap();
         queue.frames.clear();
         queue.phase = 0.0;
+        queue.drc_skew = 0.0;
+        queue.last_sample = [0, 0];
     }
     /// Stereo frames accepted from the core, independent of output hardware playback.
     pub fn submitted_frames(&self) -> usize {
@@ -331,6 +401,10 @@ pub struct InputPoller {
     custom_gamepad_buttons: BTreeMap<String, String>,
     platform_custom_gamepad_buttons: BTreeMap<String, BTreeMap<String, String>>,
     active_platform: String,
+    rumble_enabled: bool,
+    rumble_state: (u16, u16),
+    rumble_effect: Mutex<Option<Effect>>,
+    rumble_refreshed_at: Option<Instant>,
 }
 
 impl InputPoller {
@@ -351,6 +425,10 @@ impl InputPoller {
             custom_gamepad_buttons: BTreeMap::new(),
             platform_custom_gamepad_buttons: BTreeMap::new(),
             active_platform: String::new(),
+            rumble_enabled: true,
+            rumble_state: (0, 0),
+            rumble_effect: Mutex::new(None),
+            rumble_refreshed_at: None,
         }
     }
 
@@ -372,6 +450,103 @@ impl InputPoller {
             custom_gamepad_buttons: BTreeMap::new(),
             platform_custom_gamepad_buttons: BTreeMap::new(),
             active_platform: String::new(),
+            rumble_enabled: true,
+            rumble_state: (0, 0),
+            rumble_effect: Mutex::new(None),
+            rumble_refreshed_at: None,
+        }
+    }
+
+    pub fn set_rumble_enabled(&mut self, enabled: bool) {
+        self.rumble_enabled = enabled;
+        if !enabled {
+            self.set_rumble(0, 0);
+        }
+    }
+
+    pub fn rumble_state(&self) -> (u16, u16) {
+        if self.rumble_enabled {
+            self.rumble_state
+        } else {
+            (0, 0)
+        }
+    }
+
+    pub fn stop_active_rumble(&self) {
+        if let Ok(mut guard) = self.rumble_effect.lock() {
+            if let Some(effect) = guard.take() {
+                let _ = effect.stop();
+            }
+        }
+    }
+
+    pub fn set_rumble(&mut self, strong: u16, weak: u16) {
+        let target = if self.rumble_enabled {
+            (strong, weak)
+        } else {
+            (0, 0)
+        };
+        if target == (0, 0) {
+            self.stop_active_rumble();
+            self.rumble_state = (0, 0);
+            self.rumble_refreshed_at = None;
+            return;
+        }
+        let changed = self.rumble_state != target;
+        let stale = self
+            .rumble_refreshed_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(180));
+        if !changed && !stale {
+            return;
+        }
+        self.stop_active_rumble();
+        self.rumble_state = target;
+        self.rumble_refreshed_at = Some(Instant::now());
+
+        let Some(gilrs) = self.gilrs.as_mut() else {
+            return;
+        };
+        let ff_ids: Vec<_> = gilrs
+            .gamepads()
+            .filter_map(|(id, gp)| gp.is_ff_supported().then_some(id))
+            .collect();
+        if ff_ids.is_empty() {
+            return;
+        }
+        let dur = Ticks::from_ms(300);
+        let scheduling = Replay {
+            after: Ticks::from_ms(0),
+            play_for: dur,
+            with_delay: Ticks::from_ms(0),
+        };
+        let mut builder = EffectBuilder::new();
+        if target.0 > 0 {
+            builder.add_effect(BaseEffect {
+                kind: BaseEffectType::Strong {
+                    magnitude: target.0,
+                },
+                scheduling,
+                envelope: Default::default(),
+            });
+        }
+        if target.1 > 0 {
+            builder.add_effect(BaseEffect {
+                kind: BaseEffectType::Weak {
+                    magnitude: target.1,
+                },
+                scheduling,
+                envelope: Default::default(),
+            });
+        }
+        if let Ok(effect) = builder
+            .repeat(Repeat::For(dur))
+            .gamepads(&ff_ids)
+            .finish(gilrs)
+        {
+            let _ = effect.play();
+            if let Ok(mut guard) = self.rumble_effect.lock() {
+                *guard = Some(effect);
+            }
         }
     }
 
@@ -514,6 +689,7 @@ impl InputPoller {
     }
 
     pub fn clear_desktop(&mut self) {
+        self.set_rumble(0, 0);
         self.ui_repeat.clear();
         self.buttons = 0;
         self.pause_requested = false;
@@ -734,7 +910,12 @@ pub struct Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         // 应用退出时也不能调用驻留核心的 retro_unload_game。
-        // 先停后台模拟线程，否则它可能还在锁里跑 run_frame。
+        // 先停后台模拟线程、清零音频与震动，并等待隔离子进程树完全回收。
+        self.input.stop_active_rumble();
+        self.audio.flush();
+        if let Some(remote) = self.remote.take() {
+            remote.shutdown_and_wait();
+        }
         if let Some(sim) = self.sim.take() {
             sim.stop();
         }
@@ -1019,6 +1200,8 @@ impl Runtime {
 
     pub fn unload_game(&mut self) {
         self.input.clear_desktop();
+        self.input.stop_active_rumble();
+        self.audio.flush();
         self.identity_cache = None;
         self.nominal_fps_cache = None;
         self.supports_save_state_cache = false;
@@ -1029,12 +1212,13 @@ impl Runtime {
         if let Some(remote) = self.remote.take() {
             remote.shutdown_async();
         }
+        let had_game = self.active_game_id.take().is_some();
+        // 先无条件停掉后台模拟线程（含 parked_unload 核心，避免退出 NDS 等驻留核心后后台继续跑帧产音）。
+        let exited_cleanly = self.sim.take().is_none_or(|sim| sim.stop());
         let parked_unload = self
             .platform_profile()
             .is_some_and(|profile| profile.parked_unload);
-        if self.active_game_id.take().is_some() && !parked_unload {
-            // 停掉后台模拟线程（有界等待：若核心已卡死，立即移交后台回收器以免拖死 UI）。
-            let exited_cleanly = self.sim.take().is_none_or(|sim| sim.stop());
+        if had_game && !parked_unload {
             if exited_cleanly {
                 if let Some(core) = self.cores.get(&self.platform) {
                     if let Ok(mut guard) = Self::lock_core_bounded(core, Duration::from_millis(120)) {
@@ -1046,6 +1230,7 @@ impl Runtime {
                 self.loaded_games.remove(&self.platform);
             }
         }
+        self.audio.flush();
     }
 
     fn restore_boot(&mut self, platform: &str) -> Result<(), String> {
@@ -1285,6 +1470,9 @@ impl Runtime {
 
     /// 非阻塞暂停/恢复模拟推进（用于退出确认弹窗等瞬时交互，绝不在 UI 线程 join）。
     pub fn set_sim_paused(&self, paused: bool) {
+        if paused {
+            self.input.stop_active_rumble();
+        }
         if let Some(remote) = &self.remote {
             remote.set_paused(paused);
         }
@@ -1378,6 +1566,7 @@ impl Runtime {
         if let Some(remote) = self.remote.clone() {
             if remote.is_sim_active() {
                 remote.send_input(buttons, point);
+                remote.set_pacing_offset_ns(self.audio.pacing_offset_ns());
                 let mut picture = None;
                 let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
                 let reset_epoch = self.current_reset_epoch();
@@ -1386,11 +1575,14 @@ impl Runtime {
                         picture = Some(pic);
                     }
                 }
+                let (strong, weak) = remote.rumble();
+                self.input.set_rumble(strong, weak);
                 return Ok(picture);
             }
         }
         if let Some(sim) = self.sim.take() {
             sim.send_input(buttons, point);
+            sim.set_pacing_offset_ns(self.audio.pacing_offset_ns());
             let mut picture = None;
             let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
             let reset_epoch = self.current_reset_epoch();
@@ -1400,6 +1592,8 @@ impl Runtime {
                 }
             }
             self.sim = Some(sim);
+            let (strong, weak) = crate::libretro::rumble_state();
+            self.input.set_rumble(strong, weak);
             return Ok(picture);
         }
         let Some(core) = self.active_core() else {
@@ -1409,6 +1603,8 @@ impl Runtime {
         core.set_input(buttons);
         core.set_pointer(point);
         let (frame, audio) = unsafe { core.run_frame() };
+        let (strong, weak) = crate::libretro::rumble_state();
+        self.input.set_rumble(strong, weak);
         // 音频采样率来自核心报告的 av_info，缺失时回退到平台档案常量
         let rate = core
             .av_info()
@@ -1775,4 +1971,64 @@ fn cached_core_caps_avoid_mutex_and_reset_on_unload() {
     assert_eq!(rt.identity(), None);
     assert_eq!(rt.core_fps(), None);
     assert!(!rt.supports_save_state());
+}
+
+#[test]
+fn unload_game_flushes_audio_and_stops_rumble_for_parked_and_regular_platforms() {
+    let mut rt = Runtime::new(|_| Err("no core".into()));
+    rt.platform = "nds".into();
+    rt.active_game_id = Some("nds-game".into());
+    rt.loaded_games.insert("nds".into(), "nds-game".into());
+    rt.audio.push(&[1200, -1200, 1400, -1400], 32768.0);
+    rt.input.set_rumble(30_000, 15_000);
+    assert_eq!(rt.input.rumble_state(), (30_000, 15_000));
+
+    rt.unload_game();
+
+    assert!(!rt.has_game());
+    assert_eq!(rt.input.rumble_state(), (0, 0));
+    assert_eq!(rt.audio.pacing_offset_ns(), 0);
+    // 驻留核心保留已装载槽位，但其音频/震动必须被彻底清空。
+    assert!(rt.loaded_games.contains_key("nds"));
+    let mut guard = rt.audio.queue.lock().unwrap();
+    assert!(guard.frames.is_empty());
+    assert_eq!(guard.last_sample, [0, 0]);
+    assert_eq!(guard.next_frame(48_000.0), [0, 0]);
+}
+
+#[test]
+fn stereo_queue_drc_smooth_underrun_and_rumble_toggle_gate() {
+    let mut q = StereoQueue {
+        rate: 48_000.0,
+        audible: 10,
+        last_sample: [1600, -1600],
+        ..Default::default()
+    };
+    // Underrun decays smoothly rather than hard-cutting straight to [0, 0].
+    let decayed = q.next_frame(48_000.0);
+    assert_eq!(decayed, [1500, -1500]);
+    assert_eq!(q.underruns, 1);
+
+    // High buffer fill speeds consumption slightly; low fill slows slightly.
+    assert!(StereoQueue::compute_drc_skew(4800, 48_000.0) > 0.0);
+    assert!(StereoQueue::compute_drc_skew(400, 48_000.0) < 0.0);
+    q.drc_skew = StereoQueue::compute_drc_skew(4800, 48_000.0);
+    assert!(q.effective_step(48_000.0) > 1.0);
+    q.drc_skew = StereoQueue::compute_drc_skew(400, 48_000.0);
+    assert!(q.effective_step(48_000.0) < 1.0);
+
+    assert_eq!(compute_drc_offset_ns(4800, 48_000.0, false), 0);
+    assert!(compute_drc_offset_ns(4800, 48_000.0, true) > 0);
+    assert!(compute_drc_offset_ns(400, 48_000.0, true) < 0);
+
+    let mut input = InputPoller::new_headless();
+    input.set_rumble(50_000, 20_000);
+    assert_eq!(input.rumble_state(), (50_000, 20_000));
+    input.set_rumble_enabled(false);
+    assert_eq!(input.rumble_state(), (0, 0));
+    input.set_rumble(50_000, 20_000);
+    assert_eq!(input.rumble_state(), (0, 0));
+    input.set_rumble_enabled(true);
+    input.set_rumble(12_000, 8_000);
+    assert_eq!(input.rumble_state(), (12_000, 8_000));
 }

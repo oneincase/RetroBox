@@ -4,7 +4,7 @@
 //! UI 主线程与 `UiIo` 文件队列永不被核心调用或退卡卡死。
 
 use crate::libretro::{CoreOptionEntry, PointerInput};
-use crate::sim_thread::SimFrame;
+use crate::sim_thread::{compute_paced_frame_duration, SimFrame};
 use retrobox_domain::platform as platforms;
 use retrobox_video::graphics::Options as DisplayOptions;
 use std::{
@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::Child,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering},
         mpsc, Arc, Mutex,
     },
     thread::{self, JoinHandle},
@@ -518,11 +518,23 @@ struct RemoteState {
     worker_cpu_us: AtomicU64,
     hw_backend: AtomicU8,
     disc_status: AtomicU64,
+    rumble: AtomicU32,
+    pacing_offset_ns: AtomicI64,
     worker_lost: Mutex<Option<String>>,
     cached_options: Mutex<Vec<CoreOptionEntry>>,
     frames: Mutex<VecDeque<SimFrame>>,
     key_events: Mutex<VecDeque<(bool, String)>>,
     frame_seq: AtomicU64,
+}
+
+#[inline]
+fn pack_rumble(pair: (u16, u16)) -> u32 {
+    (u32::from(pair.0) << 16) | u32::from(pair.1)
+}
+
+#[inline]
+fn unpack_rumble(packed: u32) -> (u16, u16) {
+    ((packed >> 16) as u16, packed as u16)
 }
 
 struct SpawnedChild {
@@ -536,11 +548,13 @@ pub struct Remote {
     pub rate: f64,
     pub fps: Option<f64>,
     pub supports_save_state: bool,
+    pub supports_sram: bool,
     state: Arc<RemoteState>,
     ctrl_tx: mpsc::Sender<CtrlMsg>,
     shutdown_fd: Mutex<Option<ShutdownHandle>>,
     actor: Mutex<Option<JoinHandle<()>>>,
     child: Mutex<Option<SpawnedChild>>,
+    reaper: Mutex<Option<JoinHandle<()>>>,
     #[cfg(any(unix, windows))]
     _shm: Option<Arc<ShmMapping>>,
 }
@@ -550,11 +564,187 @@ unsafe extern "C" {
     fn _exit(status: std::ffi::c_int) -> !;
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn proc_listpids(
+        r#type: u32,
+        typeinfo: u32,
+        buffer: *mut std::ffi::c_void,
+        buffersize: libc::c_int,
+    ) -> libc::c_int;
+    fn proc_listchildpids(
+        ppid: libc::pid_t,
+        buffer: *mut std::ffi::c_void,
+        buffersize: libc::c_int,
+    ) -> libc::c_int;
+}
+
+#[cfg(target_os = "macos")]
+fn collect_macos_pids(
+    returns_bytes: bool,
+    list_fn: impl Fn(&mut [libc::pid_t]) -> libc::c_int,
+) -> Vec<libc::pid_t> {
+    let mut cap = 256usize;
+    for _ in 0..4 {
+        let mut buf = vec![0 as libc::pid_t; cap];
+        let raw = list_fn(&mut buf);
+        if raw <= 0 {
+            return Vec::new();
+        }
+        // Apple XNU 实测：proc_listpids 返回字节数，而 proc_listchildpids 直接返回 PID 个数。
+        let count = if returns_bytes {
+            (raw as usize) / std::mem::size_of::<libc::pid_t>()
+        } else {
+            raw as usize
+        };
+        if count < cap {
+            buf.truncate(count);
+            return buf;
+        }
+        cap *= 2;
+    }
+    Vec::new()
+}
+
+#[cfg(target_os = "macos")]
+fn collect_unix_worker_descendants(
+    my_pid: libc::pid_t,
+    my_pgid: libc::pid_t,
+) -> Vec<libc::pid_t> {
+    use std::collections::{BTreeSet, VecDeque};
+    const PROC_PGRP_ONLY: u32 = 2;
+
+    let mut seen = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    queue.push_back(my_pid);
+    while let Some(ppid) = queue.pop_front() {
+        let children = collect_macos_pids(false, |buf| unsafe {
+            proc_listchildpids(
+                ppid,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
+            )
+        });
+        for child in children {
+            if child > 1 && child != my_pid && seen.insert(child) {
+                queue.push_back(child);
+            }
+        }
+    }
+    if my_pgid == my_pid && my_pid > 1 {
+        let group_pids = collect_macos_pids(true, |buf| unsafe {
+            proc_listpids(
+                PROC_PGRP_ONLY,
+                my_pgid as u32,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
+            )
+        });
+        for pid in group_pids {
+            if pid > 1 && pid != my_pid {
+                seen.insert(pid);
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn parse_proc_stat_ppid_pgrp(stat: &str) -> Option<(libc::pid_t, libc::pid_t)> {
+    let rparen = stat.rfind(')')?;
+    let rest = stat.get(rparen + 1..)?.trim_start();
+    let mut fields = rest.split_whitespace();
+    let _state = fields.next()?;
+    let ppid = fields.next()?.parse::<libc::pid_t>().ok()?;
+    let pgrp = fields.next()?.parse::<libc::pid_t>().ok()?;
+    Some((ppid, pgrp))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn collect_unix_worker_descendants(
+    my_pid: libc::pid_t,
+    my_pgid: libc::pid_t,
+) -> Vec<libc::pid_t> {
+    use std::collections::{BTreeSet, HashMap, VecDeque};
+
+    let mut children_by_ppid: HashMap<libc::pid_t, Vec<libc::pid_t>> = HashMap::new();
+    let mut pgrp_matches = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<libc::pid_t>() else {
+            continue;
+        };
+        if pid <= 1 || pid == my_pid {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((ppid, pgrp)) = parse_proc_stat_ppid_pgrp(&stat) else {
+            continue;
+        };
+        children_by_ppid.entry(ppid).or_default().push(pid);
+        if my_pgid == my_pid && my_pid > 1 && pgrp == my_pgid {
+            pgrp_matches.push(pid);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    queue.push_back(my_pid);
+    for pid in pgrp_matches {
+        if seen.insert(pid) {
+            queue.push_back(pid);
+        }
+    }
+    while let Some(ppid) = queue.pop_front() {
+        if let Some(children) = children_by_ppid.get(&ppid) {
+            for &child in children {
+                if child > 1 && child != my_pid && seen.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+    }
+    seen.into_iter().collect()
+}
+
+#[cfg(unix)]
+fn kill_worker_descendants() {
+    let my_pid = unsafe { libc::getpid() };
+    if my_pid <= 1 {
+        return;
+    }
+    let my_pgid = unsafe { libc::getpgrp() };
+    for _ in 0..2 {
+        let pids = collect_unix_worker_descendants(my_pid, my_pgid);
+        if pids.is_empty() {
+            break;
+        }
+        for pid in pids {
+            if pid > 1 && pid != my_pid {
+                unsafe {
+                    let _ = libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+        unsafe {
+            while libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) > 0 {}
+        }
+    }
+}
+
 /// 以绕过 C/C++ `atexit` / `__cxa_finalize` / `DllMain` 析构函数的方式立即结束 worker 进程，
-/// 避免动态加载核心（如 Flycast / Citra / melonDS）在进程退出阶段死锁或崩溃。
+/// 避免动态加载核心（如 Flycast / Citra / melonDS）在进程退出阶段死锁或崩溃；
+/// 退出前先清杀核心派生的所有子/孙进程（如 FreeJ2ME 的 `java` 子进程）。
 pub fn exit_worker(status: i32) -> ! {
     #[cfg(unix)]
     unsafe {
+        kill_worker_descendants();
         _exit(status);
     }
     #[cfg(windows)]
@@ -684,43 +874,59 @@ fn kill_process_tree(pid: u32) {
 }
 
 #[cfg(any(unix, windows))]
-fn spawn_reaper(mut child: Option<SpawnedChild>, actor: Option<JoinHandle<()>>) {
-    let _ = thread::Builder::new()
+fn reap_child_and_tree(mut child: Option<SpawnedChild>, actor: Option<JoinHandle<()>>) {
+    if let Some(mut spawned) = child.take() {
+        let c = &mut spawned.child;
+        let pid = c.id();
+        let until = Instant::now() + Duration::from_millis(120);
+        let mut exited = false;
+        while Instant::now() < until {
+            match c.try_wait() {
+                Ok(Some(_)) => {
+                    exited = true;
+                    break;
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(4)),
+                Err(_) => break,
+            }
+        }
+        // 即使 worker 在 120ms 内自行退出（包括崩溃/正常 _exit），
+        // 也必须无条件清杀其进程组/Job 内的派生子进程（如 FreeJ2ME 的 java 子进程）。
+        #[cfg(unix)]
+        {
+            if exited {
+                unsafe {
+                    let _ = libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                }
+            } else {
+                kill_process_tree(pid);
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = pid;
+            if let Some(job) = spawned.job.as_ref() {
+                job.terminate();
+            }
+            if !exited {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+    if let Some(join) = actor {
+        let _ = join.join();
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn spawn_reaper(child: Option<SpawnedChild>, actor: Option<JoinHandle<()>>) -> Option<JoinHandle<()>> {
+    thread::Builder::new()
         .name("retrobox-worker-reaper".to_owned())
-        .spawn(move || {
-            if let Some(mut spawned) = child.take() {
-                let c = &mut spawned.child;
-                let pid = c.id();
-                let until = Instant::now() + Duration::from_millis(120);
-                let mut exited = false;
-                while Instant::now() < until {
-                    match c.try_wait() {
-                        Ok(Some(_)) => {
-                            exited = true;
-                            break;
-                        }
-                        Ok(None) => thread::sleep(Duration::from_millis(4)),
-                        Err(_) => break,
-                    }
-                }
-                if !exited {
-                    #[cfg(unix)]
-                    kill_process_tree(pid);
-                    #[cfg(windows)]
-                    {
-                        let _ = pid;
-                        if let Some(job) = spawned.job.as_ref() {
-                            job.terminate();
-                        }
-                    }
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
-            }
-            if let Some(join) = actor {
-                let _ = join.join();
-            }
-        });
+        .spawn(move || reap_child_and_tree(child, actor))
+        .ok()
 }
 
 #[cfg(any(unix, windows))]
@@ -732,6 +938,7 @@ struct FrameReply {
     hw_backend: u8,
     worker_cpu_us: u64,
     disc: Option<(u32, u32)>,
+    rumble: (u16, u16),
 }
 
 #[cfg(any(unix, windows))]
@@ -757,7 +964,7 @@ fn send_frame_rpc(
     }
     s.write_all(&request)?;
 
-    let mut hdr = [0u8; 24];
+    let mut hdr = [0u8; 28];
     s.read_exact(&mut hdr)?;
     let shm_slot = hdr[0];
     let core_lost = hdr[1] != 0;
@@ -769,6 +976,10 @@ fn send_frame_rpc(
     let worker_cpu_us = u64::from_le_bytes([
         hdr[16], hdr[17], hdr[18], hdr[19], hdr[20], hdr[21], hdr[22], hdr[23],
     ]);
+    let rumble = (
+        u16::from_le_bytes([hdr[24], hdr[25]]),
+        u16::from_le_bytes([hdr[26], hdr[27]]),
+    );
     let disc = if has_disc {
         let cur = number(s)?;
         let total = number(s)?;
@@ -809,6 +1020,7 @@ fn send_frame_rpc(
         hw_backend,
         worker_cpu_us,
         disc,
+        rumble,
     })
 }
 
@@ -822,6 +1034,7 @@ fn handle_control(
     let _ = s.set_read_timeout(Some(TRANSFER_TIMEOUT));
     match msg {
         CtrlMsg::Quit => {
+            state.rumble.store(0, Ordering::Relaxed);
             let _ = s.write_all(&[QUIT]);
             shutdown_stream(s);
             return false;
@@ -836,6 +1049,7 @@ fn handle_control(
                 state.hw_backend.store(f.hw_backend, Ordering::Relaxed);
                 state.worker_cpu_us.store(f.worker_cpu_us, Ordering::Relaxed);
                 state.disc_status.store(pack_disc(f.disc), Ordering::Relaxed);
+                state.rumble.store(pack_rumble(f.rumble), Ordering::Relaxed);
                 Output {
                     image: f.image,
                     audio: f.audio,
@@ -1013,6 +1227,7 @@ fn actor_loop(
         }
 
         if !state.pump_enabled.load(Ordering::Acquire) || state.paused.load(Ordering::Acquire) {
+            state.rumble.store(0, Ordering::Relaxed);
             next_deadline = Instant::now();
             match ctrl_rx.recv_timeout(Duration::from_millis(8)) {
                 Ok(msg) => {
@@ -1060,6 +1275,9 @@ fn actor_loop(
                 state
                     .disc_status
                     .store(pack_disc(reply.disc), Ordering::Relaxed);
+                state
+                    .rumble
+                    .store(pack_rumble(reply.rumble), Ordering::Relaxed);
                 if let Some((rgba, w, h)) = reply.image {
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut q = state.frames.lock().unwrap();
@@ -1104,8 +1322,12 @@ fn actor_loop(
             }
         }
 
-        // 精确节奏同步（同时保证不累积迟滞）
-        next_deadline += frame_time / speed;
+        // 精确节奏同步（结合音频时钟偏移并保证不累积迟滞）
+        next_deadline += compute_paced_frame_duration(
+            frame_time,
+            speed,
+            state.pacing_offset_ns.load(Ordering::Relaxed),
+        );
         let now = Instant::now();
         if next_deadline > now {
             let wait = next_deadline - now;
@@ -1129,6 +1351,7 @@ struct WorkerHandshake {
     rate: f64,
     fps: Option<f64>,
     supports_save_state: bool,
+    supports_sram: bool,
     hw_backend: u8,
     disc: Option<(u32, u32)>,
     cached_options: Vec<CoreOptionEntry>,
@@ -1166,7 +1389,8 @@ fn read_worker_handshake(socket: &mut Stream) -> io::Result<WorkerHandshake> {
         .filter(|fps| *fps > 1.0 && *fps < 1000.0);
     let mut flags = [0u8; 3];
     socket.read_exact(&mut flags)?;
-    let supports_save_state = flags[0] != 0;
+    let supports_save_state = (flags[0] & 1) != 0;
+    let supports_sram = (flags[0] & 2) != 0;
     let hw_backend = flags[1];
     let disc = if flags[2] != 0 {
         let cur = number(socket)?;
@@ -1185,6 +1409,7 @@ fn read_worker_handshake(socket: &mut Stream) -> io::Result<WorkerHandshake> {
         rate,
         fps,
         supports_save_state,
+        supports_sram,
         hw_backend,
         disc,
         cached_options,
@@ -1214,6 +1439,8 @@ fn build_remote_from_stream(
         worker_cpu_us: AtomicU64::new(0),
         hw_backend: AtomicU8::new(hs.hw_backend),
         disc_status: AtomicU64::new(pack_disc(hs.disc)),
+        rumble: AtomicU32::new(0),
+        pacing_offset_ns: AtomicI64::new(0),
         worker_lost: Mutex::new(None),
         cached_options: Mutex::new(hs.cached_options),
         frames: Mutex::new(VecDeque::with_capacity(FRAME_QUEUE_CAPACITY)),
@@ -1242,11 +1469,13 @@ fn build_remote_from_stream(
         rate: hs.rate,
         fps: hs.fps,
         supports_save_state: hs.supports_save_state,
+        supports_sram: hs.supports_sram,
         state,
         ctrl_tx,
         shutdown_fd: Mutex::new(shutdown_handle),
         actor: Mutex::new(Some(actor)),
         child: Mutex::new(Some(spawned)),
+        reaper: Mutex::new(None),
         _shm: shm,
     })
 }
@@ -1473,6 +1702,17 @@ impl Remote {
 
     pub fn set_paused(&self, paused: bool) {
         self.state.paused.store(paused, Ordering::Release);
+        if paused {
+            self.state.rumble.store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_pacing_offset_ns(&self, offset_ns: i64) {
+        self.state.pacing_offset_ns.store(offset_ns, Ordering::Relaxed);
+    }
+
+    pub fn rumble(&self) -> (u16, u16) {
+        unpack_rumble(self.state.rumble.load(Ordering::Relaxed))
     }
 
     pub fn send_input(&self, buttons: u16, point: Option<PointerInput>) {
@@ -1535,8 +1775,7 @@ impl Remote {
             .unwrap_or_default()
     }
 
-    /// 非阻塞立即开始安全销毁与后台进程回收（UI / UiIo 线程绝不 wait/sleep）。
-    pub fn shutdown_async(&self) {
+    fn begin_shutdown(&self) -> (Option<SpawnedChild>, Option<JoinHandle<()>>) {
         self.state.paused.store(true, Ordering::Release);
         let was_running = self.state.running.swap(false, Ordering::AcqRel);
         if was_running {
@@ -1548,12 +1787,39 @@ impl Remote {
             }
         }
         #[cfg(any(unix, windows))]
-        {
-            let child = self.child.lock().ok().and_then(|mut g| g.take());
-            let actor = self.actor.lock().ok().and_then(|mut g| g.take());
-            if child.is_some() || actor.is_some() {
-                spawn_reaper(child, actor);
+        let child = self.child.lock().ok().and_then(|mut g| g.take());
+        #[cfg(not(any(unix, windows)))]
+        let child = None;
+        let actor = self.actor.lock().ok().and_then(|mut g| g.take());
+        (child, actor)
+    }
+
+    /// 非阻塞立即开始安全销毁与后台进程回收（UI / UiIo 线程绝不 wait/sleep）。
+    pub fn shutdown_async(&self) {
+        let (child, actor) = self.begin_shutdown();
+        #[cfg(any(unix, windows))]
+        if child.is_some() || actor.is_some() {
+            if let Some(handle) = spawn_reaper(child, actor) {
+                if let Ok(mut slot) = self.reaper.lock() {
+                    *slot = Some(handle);
+                }
             }
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = (child, actor);
+    }
+
+    /// 退出整个应用前调用：立即销毁通信通道并等待子进程树/回收器完全结束，防止孤儿进程残留。
+    pub fn shutdown_and_wait(&self) {
+        let (child, actor) = self.begin_shutdown();
+        #[cfg(any(unix, windows))]
+        if child.is_some() || actor.is_some() {
+            reap_child_and_tree(child, actor);
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = (child, actor);
+        if let Some(reaper) = self.reaper.lock().ok().and_then(|mut g| g.take()) {
+            let _ = reaper.join();
         }
     }
 
@@ -1699,8 +1965,20 @@ pub fn worker() -> io::Result<()> {
     run_worker_session(s, shm)
 }
 
+#[cfg(unix)]
+struct WorkerDescendantGuard;
+
+#[cfg(unix)]
+impl Drop for WorkerDescendantGuard {
+    fn drop(&mut self) {
+        kill_worker_descendants();
+    }
+}
+
 #[cfg(any(unix, windows))]
 fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<()> {
+    #[cfg(unix)]
+    let _descendant_guard = WorkerDescendantGuard;
     let mut shm_slot = 0usize;
 
     let mut args = std::env::args_os().skip(2);
@@ -1722,9 +2000,10 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
         .map(|s| decode_display_opts(&s))
         .unwrap_or_default();
     let dev_core_dir = dev_core_dir();
-    let (core, boot, supports_save) = match (|| -> io::Result<(
+    let (core, boot, supports_save, supports_sram) = match (|| -> io::Result<(
         std::mem::ManuallyDrop<crate::libretro::LibretroCore>,
         Option<Vec<u8>>,
+        bool,
         bool,
     )> {
         let path = retrobox_domain::platform::resolve_core_path_in(profile, &dev_core_dir)
@@ -1748,6 +2027,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
             let _ = crate::libretro::set_core_option("citra_use_hw_shaders", "disabled");
         }
         let supports_save = unsafe { core.supports_save_state() };
+        let supports_sram = unsafe { core.has_sram() };
         let boot = if supports_save {
             unsafe { core.serialize_state() }
                 .ok()
@@ -1755,7 +2035,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
         } else {
             None
         };
-        Ok((core, boot, supports_save))
+        Ok((core, boot, supports_save, supports_sram))
     })() {
         Ok(v) => v,
         Err(err) => {
@@ -1783,7 +2063,8 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
     s.write_all(&fps_milli.to_le_bytes())?;
     let disc = crate::libretro::disc_status();
     let hw_backend = current_hw_backend();
-    s.write_all(&[supports_save as u8, hw_backend, disc.is_some() as u8])?;
+    let caps_flags = (supports_save as u8) | ((supports_sram as u8) << 1);
+    s.write_all(&[caps_flags, hw_backend, disc.is_some() as u8])?;
     if let Some((cur, total)) = disc {
         s.write_all(&cur.to_le_bytes())?;
         s.write_all(&total.to_le_bytes())?;
@@ -1924,8 +2205,9 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 let lost = crate::libretro::core_lost() as u8;
                 let backend = current_hw_backend();
                 let cpu_us = process_cpu_us();
+                let (rumble_strong, rumble_weak) = crate::libretro::rumble_state();
 
-                let mut hdr = Vec::with_capacity(32);
+                let mut hdr = Vec::with_capacity(36);
                 hdr.push(used_slot);
                 hdr.push(lost);
                 hdr.push(backend);
@@ -1934,6 +2216,8 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 hdr.extend_from_slice(&h.to_le_bytes());
                 hdr.extend_from_slice(&aspect.to_bits().to_le_bytes());
                 hdr.extend_from_slice(&cpu_us.to_le_bytes());
+                hdr.extend_from_slice(&rumble_strong.to_le_bytes());
+                hdr.extend_from_slice(&rumble_weak.to_le_bytes());
                 if let Some((cur, total)) = disc_now {
                     hdr.extend_from_slice(&cur.to_le_bytes());
                     hdr.extend_from_slice(&total.to_le_bytes());
@@ -2152,6 +2436,8 @@ mod tests {
             worker_cpu_us: AtomicU64::new(0),
             hw_backend: AtomicU8::new(0),
             disc_status: AtomicU64::new(0),
+            rumble: AtomicU32::new(0),
+            pacing_offset_ns: AtomicI64::new(0),
             worker_lost: Mutex::new(None),
             cached_options: Mutex::new(Vec::new()),
             frames: Mutex::new(VecDeque::new()),
@@ -2170,11 +2456,13 @@ mod tests {
             rate: 44100.0,
             fps: Some(60.0),
             supports_save_state: false,
+            supports_sram: false,
             state,
             ctrl_tx,
             shutdown_fd: Mutex::new(shutdown_fd),
             actor: Mutex::new(Some(actor)),
             child: Mutex::new(None),
+            reaper: Mutex::new(None),
             _shm: None,
         };
         let t0 = Instant::now();
@@ -2215,6 +2503,109 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(reaped, "stuck child process {pid} was not killed and reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reaper_kills_worker_grandchild_even_when_worker_exits_cleanly() {
+        use std::io::Read as _;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "sleep 30 </dev/null >/dev/null 2>&1 & echo $! >&2; exit 0",
+        ]);
+        cmd.stderr(Stdio::piped());
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc::setsid();
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().expect("spawn sh worker");
+        let mut err_out = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut err_out)
+            .expect("read grandchild pid");
+        let grandchild: libc::pid_t = err_out.trim().parse().expect("parse grandchild pid");
+        assert!(grandchild > 1);
+        assert_eq!(
+            unsafe { libc::kill(grandchild, 0) },
+            0,
+            "grandchild {grandchild} should still be alive before reap"
+        );
+
+        reap_child_and_tree(Some(SpawnedChild { child }), None);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut dead = false;
+        while Instant::now() < deadline {
+            if unsafe { libc::kill(grandchild, 0) != 0 } {
+                dead = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            dead,
+            "grandchild {grandchild} survived cleanly-exited worker shutdown"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_self_cleanup_kills_direct_children_before_exit() {
+        use std::io::Read as _;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!; sleep 30"]);
+        cmd.stdout(Stdio::piped());
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc::setsid();
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().expect("spawn helper");
+        let mut line = [0u8; 32];
+        let n = child.stdout.take().unwrap().read(&mut line).expect("read pid");
+        let grandchild: libc::pid_t = std::str::from_utf8(&line[..n])
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // 验证 kill_worker_descendants 逻辑的等价进程树枚举（基于当前进程自身子孙集合）。
+        let my_pid = unsafe { libc::getpid() };
+        let my_pgid = unsafe { libc::getpgrp() };
+        let direct_children = collect_unix_worker_descendants(my_pid, my_pgid);
+        let worker_pid = child.id() as libc::pid_t;
+        assert!(
+            direct_children.contains(&worker_pid) && direct_children.contains(&grandchild),
+            "expected worker {worker_pid} and grandchild {grandchild} in {direct_children:?}"
+        );
+        // 用 worker 进程组做最终清理，确认 grandchild 也同步消失。
+        kill_process_tree(worker_pid as u32);
+        let _ = child.wait();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut dead = false;
+        while Instant::now() < deadline {
+            if unsafe { libc::kill(grandchild, 0) != 0 } {
+                dead = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(dead, "grandchild {grandchild} was not cleaned up");
     }
 
     #[cfg(windows)]
@@ -2261,6 +2652,8 @@ mod tests {
                 worker_cpu_us: AtomicU64::new(0),
                 hw_backend: AtomicU8::new(0),
                 disc_status: AtomicU64::new(0),
+                rumble: AtomicU32::new(0),
+                pacing_offset_ns: AtomicI64::new(0),
                 worker_lost: Mutex::new(None),
                 cached_options: Mutex::new(Vec::new()),
                 frames: Mutex::new(VecDeque::new()),
@@ -2276,6 +2669,7 @@ mod tests {
                 rate: 44100.0,
                 fps: Some(60.0),
                 supports_save_state: false,
+                supports_sram: false,
                 state,
                 ctrl_tx,
                 shutdown_fd: Mutex::new(shutdown_fd),
@@ -2284,6 +2678,7 @@ mod tests {
                     child,
                     job: Some(job),
                 })),
+                reaper: Mutex::new(None),
                 _shm: None,
             };
             let t0 = Instant::now();

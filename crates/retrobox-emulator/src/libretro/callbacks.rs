@@ -5,11 +5,50 @@ use super::ffi::{
     RetroFrameTimeCallback, VideoFrame, DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD,
     DEVICE_MOUSE, DEVICE_POINTER, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_OPENGL,
     RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE,
+    RETRO_RUMBLE_STRONG, RETRO_RUMBLE_WEAK,
 };
 use std::ffi::{c_char, c_void, CString};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+pub(super) static RUMBLE_STATE: AtomicU32 = AtomicU32::new(0);
+
+/// Reset cached port-0 rumble motor strengths `(strong, weak)` to `(0, 0)`.
+pub fn reset_rumble() {
+    RUMBLE_STATE.store(0, Ordering::Relaxed);
+}
+
+/// Latest port-0 rumble motor strengths `(strong, weak)` reported by the core.
+pub fn rumble_state() -> (u16, u16) {
+    let packed = RUMBLE_STATE.load(Ordering::Relaxed);
+    ((packed >> 16) as u16, packed as u16)
+}
+
+pub(super) unsafe extern "C" fn set_rumble_state(
+    port: u32,
+    effect: u32,
+    strength: u16,
+) -> bool {
+    if port != 0 {
+        return false;
+    }
+    match effect {
+        RETRO_RUMBLE_STRONG => {
+            let _ = RUMBLE_STATE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some((u32::from(strength) << 16) | (cur & 0xFFFF))
+            });
+            true
+        }
+        RETRO_RUMBLE_WEAK => {
+            let _ = RUMBLE_STATE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some((cur & 0xFFFF_0000) | u32::from(strength))
+            });
+            true
+        }
+        _ => false,
+    }
+}
 
 /// 核心的 retro_run 是否因未捕获的 C++ 异常而失效；置位后不再调用该核心，
 /// 重新装载游戏时清零。

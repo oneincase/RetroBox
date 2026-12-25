@@ -93,6 +93,10 @@ pub(crate) struct AppPrefs {
     pub(crate) update_channel: String,
     #[serde(default)]
     pub(crate) update_mirror_url: String,
+    #[serde(default = "default_true")]
+    pub(crate) auto_check_updates: bool,
+    #[serde(default)]
+    pub(crate) skipped_update_version: String,
     pub(crate) custom_keys: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) platform_custom_keys: BTreeMap<String, BTreeMap<String, String>>,
@@ -126,6 +130,8 @@ impl Default for AppPrefs {
             touch_opacity: default_touch_opacity(),
             update_channel: default_update_channel(),
             update_mirror_url: String::new(),
+            auto_check_updates: true,
+            skipped_update_version: String::new(),
             custom_keys: BTreeMap::new(),
             platform_custom_keys: BTreeMap::new(),
             custom_gamepad_buttons: BTreeMap::new(),
@@ -213,35 +219,46 @@ fn canonicalize_clean(path: &Path) -> PathBuf {
     retrobox_domain::platform::strip_windows_verbatim_prefix(&raw)
 }
 
-/// 根据环境覆盖、应用偏好与密钥库构造同步后端。
-pub(crate) fn build_sync_provider(
+#[derive(Clone, Debug)]
+pub(crate) struct WebDavParams {
+    pub(crate) local_root: PathBuf,
+    pub(crate) url: String,
+    pub(crate) username: String,
+    pub(crate) password: String,
+    pub(crate) passphrase: String,
+    pub(crate) uses_pairing_key: bool,
+}
+
+/// 解析 WebDAV 同步连接参数与主加密口令（环境覆盖或应用设置 + 系统钥匙串）。
+pub(crate) fn resolve_webdav_params(
     default_root: &Path,
     prefs: &AppPrefs,
     store: &dyn CredentialStore,
-) -> Result<Box<dyn SyncProvider + Send + Sync>, &'static str> {
+) -> Result<Option<WebDavParams>, &'static str> {
     let local_root = prefs
         .local_sync_dir
         .as_deref()
         .unwrap_or(default_root)
         .to_path_buf();
     if let Ok(url) = env::var("RETROBOX_WEBDAV_URL") {
-        let passphrase = match env::var("RETROBOX_SYNC_PASSWORD") {
-            Ok(v) => v,
-            Err(_) => store
-                .get(pairing::KEY)
-                .map_err(|_| "storage")?
-                .ok_or("key")?,
+        let (passphrase, uses_pairing_key) = match env::var("RETROBOX_SYNC_PASSWORD") {
+            Ok(v) => (v, false),
+            Err(_) => (
+                store
+                    .get(pairing::KEY)
+                    .map_err(|_| "storage")?
+                    .ok_or("key")?,
+                true,
+            ),
         };
-        return Ok(Box::new(
-            WebDavProvider::new(
-                local_root,
-                url,
-                env::var("RETROBOX_WEBDAV_USER").unwrap_or_default(),
-                env::var("RETROBOX_WEBDAV_PASSWORD").unwrap_or_default(),
-                passphrase,
-            )
-            .map_err(|_| "config")?,
-        ));
+        return Ok(Some(WebDavParams {
+            local_root,
+            url,
+            username: env::var("RETROBOX_WEBDAV_USER").unwrap_or_default(),
+            password: env::var("RETROBOX_WEBDAV_PASSWORD").unwrap_or_default(),
+            passphrase,
+            uses_pairing_key,
+        }));
     }
 
     if prefs.sync_mode == "webdav" {
@@ -256,28 +273,60 @@ pub(crate) fn build_sync_provider(
                 .flatten()
                 .unwrap_or_default(),
         };
-        let passphrase = match env::var("RETROBOX_SYNC_PASSWORD") {
-            Ok(v) if !v.trim().is_empty() => v,
-            _ => store
-                .get(SECRET_SYNC_PASSPHRASE)
-                .ok()
-                .flatten()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| store.get(pairing::KEY).ok().flatten())
-                .ok_or("key")?,
+        let manual = env::var("RETROBOX_SYNC_PASSWORD")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                store
+                    .get(SECRET_SYNC_PASSPHRASE)
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let (passphrase, uses_pairing_key) = match manual {
+            Some(v) => (v, false),
+            None => (
+                store.get(pairing::KEY).ok().flatten().ok_or("key")?,
+                true,
+            ),
         };
+        return Ok(Some(WebDavParams {
+            local_root,
+            url: prefs.webdav_url.trim().to_owned(),
+            username: prefs.webdav_user.trim().to_owned(),
+            password,
+            passphrase,
+            uses_pairing_key,
+        }));
+    }
+
+    Ok(None)
+}
+
+/// 根据环境覆盖、应用偏好与密钥库构造同步后端。
+pub(crate) fn build_sync_provider(
+    default_root: &Path,
+    prefs: &AppPrefs,
+    store: &dyn CredentialStore,
+) -> Result<Box<dyn SyncProvider + Send + Sync>, &'static str> {
+    if let Some(params) = resolve_webdav_params(default_root, prefs, store)? {
         return Ok(Box::new(
             WebDavProvider::new(
-                local_root,
-                prefs.webdav_url.trim(),
-                prefs.webdav_user.trim().to_owned(),
-                password,
-                passphrase,
+                params.local_root,
+                params.url,
+                params.username,
+                params.password,
+                params.passphrase,
             )
             .map_err(|_| "config")?,
         ));
     }
 
+    let local_root = prefs
+        .local_sync_dir
+        .as_deref()
+        .unwrap_or(default_root)
+        .to_path_buf();
     Ok(Box::new(
         LocalFolderProvider::new(local_root).map_err(|_| "failed")?,
     ))
@@ -330,6 +379,8 @@ mod tests {
             touch_opacity: 60,
             update_channel: "beta".into(),
             update_mirror_url: "https://mirror.example.com/release-v1.json".into(),
+            auto_check_updates: false,
+            skipped_update_version: "0.2.5".into(),
             ..Default::default()
         };
         prefs.custom_keys.insert("up".into(), "w".into());

@@ -14,8 +14,8 @@
 
 | 版本 | 目标定位 | 目标平台 | 核心分发策略 | 主要交付物 |
 |---|---|---|---|---|
-| **v0.1（当前基线）** | macOS 桌面单端成型 | macOS（Apple Silicon `arm64`） | `platforms/macos/` 预编译 25 个核心动态库打包入 `RetroBox.app/Contents/Resources/` | `RetroBox.app` / DMG，26 平台档案与全平台子进程隔离、`PerfHud`、中文化核心选项、MetalFX 画质增强 |
-| **v0.2（本计划重点）** | **桌面三端齐备、全核内置与自更新** | **Windows（`x86_64`）+ Linux（`x86_64`）+ macOS（`arm64`）**（Win/Linux ARM 架构延后补齐） | **全部 26 平台 / 25 个核心及必需运行时资产（`freebios`、`PPSSPP/assets`、`freej2me-lr.jar` + 内置精简 `jlink` JRE、补丁版 `citra` / `ruffle`）随包全量内置** | Windows `x86_64` 便携 `.zip` + NSIS 安装包；Linux `x86_64` `AppImage` + `.tar.gz`；**基于 GitHub Releases 的三端软件内版本更新（验签/下载/热替换/回滚）**；三端 CI 流水线 |
+| **v0.1（当前基线）** | macOS 桌面单端成型 | macOS（Apple Silicon `arm64`） | `platforms/macos/` 预编译 24 枚核心动态库打包入 `RetroBox.app/Contents/Resources/` | `RetroBox.app` / DMG，26 平台档案与全平台子进程隔离、`PerfHud`、中文化核心选项、MetalFX 画质增强 |
+| **v0.2（本计划重点）** | **桌面三端齐备、全核内置与自更新** | **Windows（`x86_64`）+ Linux（`x86_64`）+ macOS（`arm64`）**（Win/Linux ARM 架构延后补齐） | **全部 26 平台 / 24 枚核心及必需运行时资产（`freebios`、`PPSSPP/assets`、`freej2me-lr.jar` + 内置精简 `jlink` JRE、补丁版 `citra` / `ruffle`）随包全量内置** | Windows `x86_64` 便携 `.zip` + NSIS 安装包；Linux `x86_64` `AppImage` + `.tar.gz`；**基于 GitHub Releases 的三端软件内版本更新（验签/下载/热替换/回滚）**；三端 CI 流水线 |
 | **v0.3（下一版本）** | **移动端务实适配版本** | **iOS（`arm64`，双通道：`App Store` + `侧载 JIT`）+ Android（`arm64-v8a`，可选 `armeabi-v7a`）** | **按移动端真实算力/沙箱/JIT 约束分档内置（不强求与 PC 26 平台 1:1 一致）**：Android 分批/AAB 按需包；iOS 签名 Embedded `.framework` 分 `App Store 合规` 与 `侧载 JIT` 双通道矩阵 | Android APK/AAB（承接 `platforms/android/`）；iOS IPA（App Store 合规包 + 侧载 JIT 包）；移动端触控/生命周期/热控/商店合规闭环 |
 
 ### 1.2 不可突破的既有红线
@@ -45,9 +45,9 @@
 
 ## 3. v0.2“全部核心内置”专项构建与资产打包方案
 
-v0.2 要求**全部 26 个平台对应的 25 个核心动态库及必需内嵌运行时随安装包开箱即用**。不能再像 v0.1 那样依赖用户自备核心或手动把运行资源放进 BIOS 目录。
+v0.2 要求**全部 26 个平台对应的 24 枚核心动态库（SMS/GG/Sega CD 复用 `genesis_plus_gx_libretro`；街机含主力 FBNeo + 备选 MAME 2003-Plus 共 24 枚）及必需内嵌运行时随安装包开箱即用**。不能再像 v0.1 那样依赖用户自备核心或手动把运行资源放进 BIOS 目录。
 
-### 3.1 26 平台 / 25 核心全量内置矩阵
+### 3.1 26 平台 / 24 核心全量内置矩阵
 
 > 说明：SMS / Game Gear / Sega CD 与 Mega Drive 共用 `genesis_plus_gx_libretro`；街机同时内置 `fbneo_libretro`（主力，支持 zip/7z）与 `mame2003_plus_libretro`（老 romset 备选，zip-only）。
 
@@ -252,14 +252,14 @@ usr/
    - `python3 prototype/scripts/check-docs.py`
    - `RUSTFLAGS="-D warnings" cargo check --workspace --all-targets`
    - `cargo test --workspace`（全量默认单测 + 无头 UI 测试，Windows/Linux 必须 0 失败）
-   - 核心缓存层（Hash 锁定上游 commit，变更补丁自动重编核心）+ 打包产物结构校验脚本（验证全部 25 核心与 `freebios`/`PPSSPP/assets`/`freej2me-lr.jar`/`freej2me-jre`/`licenses/` 齐备）。
+   - 核心缓存层（Hash 锁定上游 commit，变更补丁自动重编核心）+ 打包产物结构校验脚本（验证全部 24 枚核心与 `freebios`/`PPSSPP/assets`/`freej2me-lr.jar`/`freej2me-jre`/`licenses/` 齐备）。
    - 自动生成三端签名更新清单 `release-v1.json` 并发布至 GitHub Releases（含平台包 SHA-256 与 Ed25519 签名）。
 
 ---
 
 ## 5. 桌面三端软件内版本更新架构（macOS + Windows + Linux，`OPS-002`）
 
-由于 RetroBox 含 GPL-3.0 与非商业定位核心、依赖自建分发渠道而非单一封闭应用商店，且 v0.2 **全部 25 个核心随主程序一起内置**，**macOS / Windows / Linux 三个 PC 端必须具备统一的软件内检查更新、下载验签、无损替换与回滚能力**（对应 [`final-development-backlog-v1.0.md`](./final-development-backlog-v1.0.md) `OPS-002`）。
+由于 RetroBox 含 GPL-3.0 与非商业定位核心、依赖自建分发渠道而非单一封闭应用商店，且 v0.2 **全部 24 枚核心随主程序一起内置**，**macOS / Windows / Linux 三个 PC 端必须具备统一的软件内检查更新、下载验签、无损替换与回滚能力**（对应 [`final-development-backlog-v1.0.md`](./final-development-backlog-v1.0.md) `OPS-002`）。
 
 ### 5.1 统一更新模型与安全验签
 
@@ -276,7 +276,7 @@ usr/
      - `version`（SemVer）、`min_supported_version`、`published_at`
      - `release_notes_zh` / `release_notes_en`
      - `url`（GitHub Release 附件 HTTPS 直链）、`size_bytes`、`sha256`、`ed25519_sig`
-   - **双层强校验**：客户端内嵌唯一发行方 Ed25519 公钥，**先验 manifest 签名再提示更新，安装包下载完成后校验字节长度 + SHA-256 + Ed25519 签名**，即使加速镜像或中间网络异常也无法篡改内置的 25 个核心二进制。
+   - **双层强校验**：客户端内嵌唯一发行方 Ed25519 公钥，**先验 manifest 签名再提示更新，安装包下载完成后校验字节长度 + SHA-256 + Ed25519 签名**，即使加速镜像或中间网络异常也无法篡改内置的 24 枚核心二进制。
 3. **用户数据零破坏保证**：
    - 更新过程仅替换**程序二进制、内置 `cores/` 与包内只读模板资产**；用户的 `library.tsv`、`saves/`、`screenshots/`、`bios/`、`app-prefs-v1.json` 与系统钥匙串/凭据均存放在包外应用数据目录，升级或回滚绝不触碰用户数据。
    - 仅在版本升级首次启动时，由 `seed_bundled_bios()` 按版本标记增量同步包内新增开源资产（如 `freebios`、`PPSSPP/assets`、`freej2me-lr.jar`），不覆盖用户自放 BIOS。
@@ -332,7 +332,7 @@ SHA-256 + Ed25519 验签通过 → 进入「准备重启安装」
 | **M2.1 编译通畅与路径/凭据收口** | `default_core_stem` 去 `.dylib`、数据目录 (`LOCALAPPDATA`/`XDG`)、UNC 剥离、`build.rs` 切 `cc` crate、`keyring` 跨端启用、取消配对平台拦截、统一版本号 | 无 | 4 天 | Windows & Linux 均可执行 `cargo check --workspace --all-targets` 0 警告、`cargo test --workspace` 全绿 |
 | **M2.2 Windows & Linux 子进程隔离** | Windows Named Pipe + `CreateFileMappingW` + Job Object + `TerminateProcess` 实现；Linux `/dev/shm` 自适应降级测试；取消 `--retrobox-core-worker` Unix 限制 | M2.1 | 6 天 | Windows/Linux 压测强制 kill/退卡 0 僵尸/孤儿进程（含 FreeJ2ME 子 Java），不阻塞 UI 队列 |
 | **M2.3 跨平台 GL/Vulkan/画质增强** | `gl_frontend` 接入 WGL（Win）与 EGL Surfaceless（Linux）；`vulkan_platform` 多 GPU 选卡；激活 `portable.wgpu` 超分/插帧与刷新率/电池宿主 | M2.1 | 7 天 | Windows（NVIDIA/AMD/Intel）与 Linux（Mesa/NV）实机跑通 N64(GL)、PSP(Vulkan)、GC(Vulkan)、3DS(Vulkan/GL) 与滤镜切换 |
-| **M2.4 25 核心全量编译与内置改造** | `build-cores-windows.ps1` / `build-cores-linux.sh`；修复 `freej2me` 参数偏移；内置 `PPSSPP/assets`、`freebios`、`freej2me-lr.jar`+`jlink` JRE、补丁版 Citra/Ruffle | M2.2, M2.3 | 10 天 | 两端各自产出全部 25 个自包含核心；`multicore_runtime` 门控冒烟测试在 Win/Linux 实机 26 平台全过 |
+| **M2.4 24 核心全量编译与内置改造** | `build-cores-windows.ps1` / `build-cores-linux.sh`；修复 `freej2me` 参数偏移；内置 `PPSSPP/assets`、`freebios`、`freej2me-lr.jar`+`jlink` JRE、补丁版 Citra/Ruffle | M2.2, M2.3 | 10 天 | 两端各自产出全部 24 枚自包含核心；`multicore_runtime` 门控冒烟测试在 Win/Linux 实机 26 平台全过 |
 | **M2.5 桌面三端软件内更新（`OPS-002`）** | 签名 `release-v1.json` 规范与 Ed25519/SHA-256 校验、后台断点下载与 UI 进度条、macOS `.app`/Win 安装&便携/Linux `AppImage` 替换器与回滚 | M2.1 | 6 天 | macOS / Windows / Linux 均通过「本地 HTTPS 测试服务器模拟跨版本升级 + 伪造签名拦截 + 失败回滚 + 用户存档/库零丢失」全套回归 |
 | **M2.6 桌面外壳、字体、打包与发布候选** | Win/Linux 右上角控制按钮、拖拽（`GetCursorPos`/`drag_window`）、图标/Manifest、CJK 字体、`.desktop`/AppImage/NSIS 打包、三端 CI、全量许可归档 | M2.1–M2.5 | 7 天 | 在干净 Windows 10/11 与 Ubuntu/Fedora/SteamOS 虚拟机/实机完成安装、导入 ROM、26 平台启动、软件内升级、存档/WebDAV 同步、长跑 10 分钟音频无爆音全链路验收 |
 

@@ -54,6 +54,7 @@ export component SettingsPage inherits Rectangle {
     in-out property <int> ui-index;
     in-out property <bool> manual-open;
     in-out property <bool> settings-show-cores: false;
+    in-out property <int> controller-mapper-view: 0;
     in-out property <bool> text-edit-active;
     in-out property <string> pairing-host;
     in-out property <string> pairing-pin;
@@ -70,6 +71,10 @@ export component SettingsPage inherits Rectangle {
     in property <string> update-status-text: "";
     in property <int> update-progress: 0;
     in property <string> update-latest-version: "";
+    in property <string> update-notes: "";
+    in-out property <string> update-mirror-url: "";
+    in property <bool> update-auto-check: true;
+    in property <string> update-skipped-version: "";
 
     // 库与封面元数据
     in property <string> library-status;
@@ -128,6 +133,7 @@ export component SettingsPage inherits Rectangle {
 
     in-out property <int> pairing-focus-request: -1;
     in-out property <length> firmware-scroll-y: 0px;
+    in-out property <length> cores-scroll-y: 0px;
     in-out property <length> cat-scroll-y: 0px;
 
     callback open-graphics();
@@ -141,6 +147,10 @@ export component SettingsPage inherits Rectangle {
     callback open-about();
     callback cycle-update-channel(int);
     callback check-or-apply-update();
+    callback cancel-update-download();
+    callback skip-update-version();
+    callback toggle-auto-check-updates();
+    callback save-update-mirror(string);
     callback scan-library();
     callback choose-rom();
     callback cycle-cover-mode(int);
@@ -178,19 +188,28 @@ export component SettingsPage inherits Rectangle {
     callback settings-activate(int);
     callback focus-home();
 
-    changed settings-category => { cat-scroll-y = 0px; firmware-scroll-y = 0px; }
+    changed settings-category => { cat-scroll-y = 0px; firmware-scroll-y = 0px; cores-scroll-y = 0px; }
 
     changed ui-index => {
         if settings-category == 4 && ui-zone == 2 && ui-index >= 3 {
             let row = ui-index - 3;
             let row-y = 6px + row * 52px;
             let view-h = Math.max(46px, self.height - 256px);
-            let cur = -root.firmware-scroll-y;
-            let target = row-y < cur ? row-y
-                : (row-y + 46px > cur + view-h ? row-y + 46px - view-h : cur);
-            let content-h = Math.max(view-h, 8px + root.bios-files.length * 52px);
-            let max-scroll = Math.max(0px, content-h - view-h);
-            root.firmware-scroll-y = -Math.max(0px, Math.min(max-scroll, target));
+            if !root.settings-show-cores {
+                let cur = -root.firmware-scroll-y;
+                let target = row-y < cur ? row-y
+                    : (row-y + 46px > cur + view-h ? row-y + 46px - view-h : cur);
+                let content-h = Math.max(view-h, 8px + root.bios-files.length * 52px);
+                let max-scroll = Math.max(0px, content-h - view-h);
+                root.firmware-scroll-y = -Math.max(0px, Math.min(max-scroll, target));
+            } else {
+                let cur = -root.cores-scroll-y;
+                let target = row-y < cur ? row-y
+                    : (row-y + 46px > cur + view-h ? row-y + 46px - view-h : cur);
+                let content-h = Math.max(view-h, 8px + root.core-files.length * 52px);
+                let max-scroll = Math.max(0px, content-h - view-h);
+                root.cores-scroll-y = -Math.max(0px, Math.min(max-scroll, target));
+            }
         }
     }
 
@@ -251,7 +270,9 @@ export component SettingsPage inherits Rectangle {
                 title: UiText.tx(is-english, "General & Audio", "常规与音频");
                 Flickable {
                     x: 20px; y: 66px; width: parent.width - 40px; height: parent.height - 80px;
-                    content-width: self.width; content-height: Math.max(self.height, 9 * 78px);
+                    content-y <=> root.cat-scroll-y;
+                    content-width: self.width;
+                    content-height: Math.max(self.height, 11 * 78px + (update-notes != "" || update-state == "downloading" || update-state == "available" ? 90px : 0px));
                     VerticalLayout {
                         width: parent.width; spacing: 8px; alignment: start;
                         InlineSettingsRow {
@@ -350,6 +371,82 @@ export component SettingsPage inherits Rectangle {
                             focused: ui-zone == 2 && ui-index == 8;
                             accent: update-state == "available" || update-state == "ready";
                             clicked => { root.check-or-apply-update(); }
+                        }
+                        if update-notes != "" || update-state == "available" || update-state == "downloading" || update-state == "ready" : Rectangle {
+                            height: update-notes != "" ? 86px : 46px;
+                            border-radius: 12px;
+                            background: #0F1A2C99;
+                            border-width: ui-zone == 2 && ui-index == 11 ? 2px : 1px;
+                            border-color: ui-zone == 2 && ui-index == 11 ? Theme.focus-ring : Theme.border-subtle;
+                            VerticalLayout {
+                                padding: 10px; spacing: 6px;
+                                if update-state == "downloading" : Rectangle {
+                                    height: 6px; border-radius: 3px; background: #1E293B;
+                                    Rectangle {
+                                        width: parent.width * Math.max(0, Math.min(100, update-progress)) / 100;
+                                        height: parent.height; border-radius: 3px; background: Theme.status-info;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: update-notes != "" ? update-notes
+                                            : update-state == "downloading" ? UiText.tx(is-english, "Downloading signed package... you can cancel safely.", "正在分段下载并校验签名更新包，可随时取消。")
+                                            : UiText.tx(is-english, "Verified package staged.", "已校验签名更新包。");
+                                        color: Theme.text-secondary; font-size: Theme.font-meta; wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                    if update-state == "downloading" : PillButton {
+                                        width: 112px; height: 32px;
+                                        label: UiText.tx(is-english, "Cancel", "取消下载");
+                                        focused: ui-zone == 2 && ui-index == 11;
+                                        clicked => { root.cancel-update-download(); }
+                                    }
+                                    if update-state == "available" : PillButton {
+                                        width: 120px; height: 32px;
+                                        label: UiText.tx(is-english, "Skip Version", "跳过此版本");
+                                        focused: ui-zone == 2 && ui-index == 11;
+                                        clicked => { root.skip-update-version(); }
+                                    }
+                                }
+                            }
+                        }
+                        InlineSettingsRow {
+                            label: UiText.tx(is-english, "Auto-check updates", "启动自动检查更新");
+                            detail: update-skipped-version != ""
+                                ? UiText.tx(is-english, "Check GitHub Releases silently at startup (skipped v" + update-skipped-version + ")", "启动后后台静默检查 GitHub Releases（已跳过 v" + update-skipped-version + "）")
+                                : UiText.tx(is-english, "Silently check for signed updates after launch", "启动应用后在后台静默检查已签名的新版本");
+                            status-text: update-auto-check ? UiText.tx(is-english, "On", "开") : UiText.tx(is-english, "Off", "关");
+                            status-color: update-auto-check ? Theme.status-ok : Theme.text-tertiary;
+                            action-label: update-auto-check ? UiText.tx(is-english, "Off", "关闭") : UiText.tx(is-english, "On", "开启");
+                            focused: ui-zone == 2 && ui-index == 9;
+                            clicked => { root.toggle-auto-check-updates(); }
+                        }
+                        Rectangle {
+                            height: 62px; border-radius: 12px; background: #101C2E55;
+                            border-width: ui-zone == 2 && ui-index == 10 ? 2px : 1px;
+                            border-color: ui-zone == 2 && ui-index == 10 ? Theme.focus-ring : Theme.border-subtle;
+                            HorizontalLayout {
+                                padding: 10px; spacing: 10px;
+                                Rectangle {
+                                    horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
+                                    if root.update-mirror-url == "" : Text { x: 10px; text: UiText.tx(is-english, "Custom update manifest HTTPS URL / mirror (optional)", "自定义更新清单 HTTPS 地址 / 镜像源（留空走官方 GitHub）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                    TextInput {
+                                        x: 10px; width: parent.width - 20px; height: parent.height;
+                                        color: white; single-line: true; vertical-alignment: center;
+                                        text <=> root.update-mirror-url;
+                                        changed has-focus => { text-edit-active = self.has-focus; }
+                                        accepted => { focus-home(); root.save-update-mirror(root.update-mirror-url); }
+                                    }
+                                }
+                                PillButton {
+                                    width: 104px; height: 40px; accent: true;
+                                    focused: ui-zone == 2 && ui-index == 10;
+                                    label: UiText.tx(is-english, "Save", "保存镜像");
+                                    clicked => { focus-home(); root.save-update-mirror(root.update-mirror-url); }
+                                }
+                            }
                         }
                     }
                 }
@@ -496,8 +593,8 @@ export component SettingsPage inherits Rectangle {
                                 }
                                 HorizontalLayout {
                                     height: 36px; spacing: 10px; alignment: end;
-                                    PillButton { width: 120px; height: 36px; label: UiText.tx(is-english, "Test", "测试连接"); clicked => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); root.test-webdav(); } }
-                                    PillButton { width: 120px; height: 36px; accent: true; label: UiText.tx(is-english, "Save", "保存配置"); clicked => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); } }
+                                    PillButton { width: 120px; height: 36px; label: UiText.tx(is-english, "Test", "测试连接"); focused: ui-zone == 2 && ui-index == 2; clicked => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); root.test-webdav(); } }
+                                    PillButton { width: 120px; height: 36px; accent: true; label: UiText.tx(is-english, "Save", "保存配置"); focused: ui-zone == 2 && ui-index == 3; clicked => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); } }
                                 }
                             }
                         }
@@ -507,14 +604,14 @@ export component SettingsPage inherits Rectangle {
                             status-text: UiText.sync-pill-text(is-english, sync-status);
                             status-color: UiText.sync-pill-color(sync-status);
                             action-label: UiText.tx(is-english, "Sync All", "全部同步");
-                            focused: ui-zone == 2 && ui-index == 2;
+                            focused: ui-zone == 2 && ui-index == (sync-mode == "webdav" ? 4 : 2);
                             clicked => { root.sync-all-saves(); }
                         }
                         InlineSettingsRow {
                             label: UiText.tx(is-english, "Sync active slot · Slot ", "同步当前游戏 · 槽位 ") + (root.slot + 1);
                             detail: UiText.tx(is-english, "Sync only the currently running game slot", "仅同步当前正在游玩游戏的选中槽位");
                             action-label: UiText.tx(is-english, "Sync Slot", "同步当前");
-                            focused: ui-zone == 2 && ui-index == 3;
+                            focused: ui-zone == 2 && ui-index == (sync-mode == "webdav" ? 5 : 3);
                             clicked => { root.sync-now(); }
                         }
                         if sync-backups.length > 0 : Text {
@@ -523,8 +620,8 @@ export component SettingsPage inherits Rectangle {
                         }
                         for bk[i] in sync-backups : Rectangle {
                             height: 52px; border-radius: 10px; background: #0E1A2C88;
-                            border-width: ui-zone == 2 && ui-index == 4 + i ? 2px : 1px;
-                            border-color: ui-zone == 2 && ui-index == 4 + i ? Theme.focus-ring : Theme.border-subtle;
+                            border-width: ui-zone == 2 && ui-index == (sync-mode == "webdav" ? 6 : 4) + i ? 2px : 1px;
+                            border-color: ui-zone == 2 && ui-index == (sync-mode == "webdav" ? 6 : 4) + i ? Theme.focus-ring : Theme.border-subtle;
                             Text { x: 14px; y: 6px; width: parent.width - 116px; overflow: elide; text: bk.label; color: Theme.text-primary; font-size: Theme.font-small; font-weight: 700; }
                             Text { x: 14px; y: 27px; width: parent.width - 116px; overflow: elide; text: bk.detail; color: Theme.text-tertiary; font-size: Theme.font-meta; }
                             PillButton { x: parent.width - 96px; y: 8px; width: 84px; height: 34px; label: UiText.tx(is-english, "Restore", "恢复"); clicked => { root.restore-backup(bk.file-name); } }
@@ -795,36 +892,42 @@ export component SettingsPage inherits Rectangle {
                             : UiText.tx(is-english, "Missing ", "缺失 ") + (core-total - core-ok-count) + " (" + core-ok-count + "/" + core-total + ")";
                         status-color: cores-complete ? Theme.status-ok : #F87171;
                         action-label: UiText.tx(is-english, "Open dir", "打开目录");
+                        focused: ui-zone == 2 && ui-index == 0;
                         clicked => { root.open-cores-folder(); }
                     }
                     HorizontalLayout {
                         x: 20px; y: 146px; width: parent.width - 40px; height: 34px; spacing: 10px;
                         PillButton {
-                            width: 190px; height: 34px;
-                            label: UiText.tx(is-english, "Open cores folder", "打开核心目录");
-                            clicked => { root.open-cores-folder(); }
+                            horizontal-stretch: 1; height: 34px;
+                            label: UiText.tx(is-english, "Refresh readiness", "刷新核心 / BIOS");
+                            focused: ui-zone == 2 && ui-index == 1;
+                            clicked => { root.refresh-system-readiness(); }
                         }
                         PillButton {
-                            width: 190px; height: 34px;
-                            label: UiText.tx(is-english, "Refresh readiness", "刷新核心 / BIOS");
-                            clicked => { root.refresh-system-readiness(); }
+                            horizontal-stretch: 1; height: 34px;
+                            label: UiText.tx(is-english, "‹ Switch to BIOS view ›", "‹ 切换至 BIOS 视图 ›");
+                            focused: ui-zone == 2 && ui-index == 2;
+                            clicked => { root.settings-show-cores = false; ui-index = 0; }
                         }
                     }
                     Text {
                         x: 24px; y: 190px;
-                        text: UiText.tx(is-english, "Per-platform core checklist (missing shown in red)", "各平台核心就绪清单（红色为缺失）");
+                        text: UiText.tx(is-english, "Per-platform core checklist — ↑↓ scroll (X toggles BIOS/Cores)", "各平台核心就绪清单（↑↓ 滚动 · X 键可切换 BIOS/核心）");
                         color: Theme.text-tertiary; font-size: Theme.font-meta;
                     }
                     Flickable {
                         x: 20px; y: 214px; width: parent.width - 40px; height: Math.max(80px, parent.height - 228px);
                         content-width: self.width;
                         content-height: Math.max(self.height, 8px + root.core-files.length * 52px);
+                        content-y <=> root.cores-scroll-y;
                         for core[i] in root.core-files : Rectangle {
                             y: 6px + i * 52px; width: parent.width; height: 46px;
                             border-radius: 10px;
-                            background: core.ok ? #0E1A2C88 : #3B121266;
-                            border-width: core.ok ? 0px : 1px;
-                            border-color: #F8717166;
+                            background: ui-zone == 2 && ui-index == i + 3
+                                ? (core.ok ? #FFFFFF22 : #6B1D1D99)
+                                : (core.ok ? #0E1A2C88 : #3B121266);
+                            border-width: ui-zone == 2 && ui-index == i + 3 ? 1.5px : (core.ok ? 0px : 1px);
+                            border-color: ui-zone == 2 && ui-index == i + 3 ? Theme.focus-ring : #F8717166;
                             Rectangle { x: 8px; y: (parent.height - 8px) / 2; width: 8px; height: 8px; border-radius: 9999px; background: core.ok ? Theme.status-ok : #F87171; }
                             Text {
                                 x: 24px; y: 4px; width: parent.width - 36px; overflow: elide;
@@ -838,6 +941,7 @@ export component SettingsPage inherits Rectangle {
                                     : UiText.tx(is-english, "Missing · Put into ", "缺失 · 请放入 ") + core-dir-hint + UiText.tx(is-english, " or set ", " 或设置 ") + core.env-var;
                                 color: Theme.text-secondary; font-size: Theme.font-meta;
                             }
+                            TouchArea { clicked => { ui-zone = 2; ui-index = i + 3; } }
                         }
                     }
                 }
@@ -866,6 +970,7 @@ export component SettingsPage inherits Rectangle {
                     pad-bindings: root.pad-bindings;
                     capturing-action: root.capturing-action;
                     capturing-target <=> root.capturing-target;
+                    mapper-view <=> root.controller-mapper-view;
                     ui-zone: root.ui-zone;
                     ui-index: root.ui-index;
                     cycle-prompt-style(d) => { root.cycle-prompt-style(d); }

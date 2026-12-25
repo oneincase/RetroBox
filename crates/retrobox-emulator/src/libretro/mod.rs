@@ -11,8 +11,8 @@ mod vfs;
 
 pub use callbacks::{
     clear_hw_render, core_lost, disc_status, hw_render_callback, hw_render_is_gl,
-    hw_render_negotiation, hw_render_requested, retrobox_note_core_log, send_keyboard_event,
-    set_disc_index, set_system_directory,
+    hw_render_negotiation, hw_render_requested, reset_rumble, retrobox_note_core_log,
+    rumble_state, send_keyboard_event, set_disc_index, set_system_directory,
 };
 pub use core::LibretroCore;
 pub(crate) use core::extract_zip_disc;
@@ -923,5 +923,34 @@ mod frontend_tests {
         }
         *super::callbacks::ROTATION.lock().unwrap() = 0;
         seed_core_options(platforms::profile_for("nes").unwrap());
+    }
+
+    #[test]
+    fn rumble_interface_tracks_strong_and_weak_motors_on_port_zero() {
+        let _guard = GLOBALS.lock().unwrap();
+        reset_rumble();
+        assert_eq!(rumble_state(), (0, 0));
+
+        let mut iface = super::ffi::RetroRumbleInterface {
+            set_rumble_state: None,
+        };
+        let supported = unsafe {
+            environment(
+                super::ffi::ENV_GET_RUMBLE_INTERFACE,
+                (&mut iface as *mut super::ffi::RetroRumbleInterface).cast(),
+            )
+        };
+        assert!(supported);
+        let setter = iface.set_rumble_state.expect("set_rumble_state callback");
+        unsafe {
+            assert!(setter(0, super::ffi::RETRO_RUMBLE_STRONG, 42_000));
+            assert!(setter(0, super::ffi::RETRO_RUMBLE_WEAK, 15_000));
+            // Port != 0 is cleanly rejected without disturbing port 0 motors.
+            assert!(!setter(1, super::ffi::RETRO_RUMBLE_STRONG, 65_535));
+        }
+        assert_eq!(rumble_state(), (42_000, 15_000));
+
+        reset_rumble();
+        assert_eq!(rumble_state(), (0, 0));
     }
 }

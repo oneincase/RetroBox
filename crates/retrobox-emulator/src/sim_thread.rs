@@ -11,7 +11,7 @@
 use crate::libretro::{LibretroCore, PointerInput};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -49,8 +49,20 @@ pub struct SimThread {
     /// 新视频帧数会因核心重复帧 video_cb(NULL) 而偏低）。
     ticks: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
+    pacing_offset_ns: Arc<AtomicI64>,
     done_rx: Mutex<Option<Receiver<()>>>,
     join: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// Compute effective per-frame pacing duration with bounded audio-clock skew when `speed == 1`.
+pub(crate) fn compute_paced_frame_duration(base_frame: Duration, speed: u32, offset_ns: i64) -> Duration {
+    let base = base_frame / speed.max(1);
+    if speed > 1 || offset_ns == 0 {
+        return base;
+    }
+    let clamped = offset_ns.clamp(-1_500_000, 1_500_000);
+    let adjusted_ns = (base.as_nanos() as i128 + i128::from(clamped)).max(1_000_000) as u64;
+    Duration::from_nanos(adjusted_ns)
 }
 
 impl SimThread {
@@ -69,6 +81,8 @@ impl SimThread {
         let thread_ticks = Arc::clone(&ticks);
         let paused = Arc::new(AtomicBool::new(false));
         let thread_paused = Arc::clone(&paused);
+        let pacing_offset_ns = Arc::new(AtomicI64::new(0));
+        let thread_pacing = Arc::clone(&pacing_offset_ns);
         let join = thread::Builder::new()
             .name("retrobox-sim".to_owned())
             .spawn(move || {
@@ -79,6 +93,7 @@ impl SimThread {
                     thread_produced,
                     thread_ticks,
                     thread_paused,
+                    thread_pacing,
                     capacity,
                 );
                 let _ = done_tx.send(());
@@ -90,9 +105,14 @@ impl SimThread {
             produced,
             ticks,
             paused,
+            pacing_offset_ns,
             done_rx: Mutex::new(Some(done_rx)),
             join: Mutex::new(Some(join)),
         }
+    }
+
+    pub fn set_pacing_offset_ns(&self, offset_ns: i64) {
+        self.pacing_offset_ns.store(offset_ns, Ordering::Relaxed);
     }
 
     pub fn send_input(&self, buttons: u16, point: Option<PointerInput>) {
@@ -171,6 +191,7 @@ fn sim_loop(
     produced: Arc<AtomicU64>,
     ticks: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
+    pacing_offset_ns: Arc<AtomicI64>,
     capacity: usize,
 ) {
     let av = core.lock().ok().and_then(|c| c.av_info());
@@ -272,8 +293,12 @@ fn sim_loop(
             }, capacity);
         }
 
-        // 3) frame pacing：按 deadline 排程（支持 1×/2×/4× 快进；最后 1ms 自旋补准）。
-        next_deadline += frame_time / speed.max(1);
+        // 3) frame pacing：按音频时钟偏移 + deadline 排程（支持 1×/2×/4× 快进；最后 1ms 自旋补准）。
+        next_deadline += compute_paced_frame_duration(
+            frame_time,
+            speed,
+            pacing_offset_ns.load(Ordering::Relaxed),
+        );
         let now = Instant::now();
         if next_deadline > now {
             let wait = next_deadline - now;
@@ -355,6 +380,7 @@ mod tests {
             produced: Arc::new(AtomicU64::new(0)),
             ticks: Arc::new(AtomicU64::new(0)),
             paused: Arc::new(AtomicBool::new(false)),
+            pacing_offset_ns: Arc::new(AtomicI64::new(0)),
             done_rx: Mutex::new(Some(done_rx)),
             join: Mutex::new(Some(join)),
         };
@@ -363,5 +389,21 @@ mod tests {
         assert!(!exited);
         assert!(t0.elapsed() < Duration::from_millis(120));
         gate.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn audio_clock_pacing_bounds_apply_only_at_1x_speed() {
+        let base = Duration::from_nanos(16_666_667);
+        assert_eq!(compute_paced_frame_duration(base, 1, 0), base);
+        assert_eq!(
+            compute_paced_frame_duration(base, 1, 500_000),
+            Duration::from_nanos(17_166_667)
+        );
+        assert_eq!(
+            compute_paced_frame_duration(base, 1, -9_000_000),
+            Duration::from_nanos(15_166_667)
+        );
+        // Fast-forward speed ignores audio-clock offset and runs strictly accelerated.
+        assert_eq!(compute_paced_frame_duration(base, 2, 1_000_000), base / 2);
     }
 }

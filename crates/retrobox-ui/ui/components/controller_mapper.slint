@@ -508,9 +508,11 @@ export component ControllerMapper inherits Rectangle {
             Rectangle {
                 height: 36px;
                 border-radius: 10px;
-                background: #0D172999;
-                border-width: 1px;
-                border-color: root.input-platform != "all" && root.input-platform-customized ? Theme.status-ok : Theme.border-subtle;
+                background: ui-zone == 2 && ui-index == 7 + key-bindings.length ? #FFFFFF22 : #0D172999;
+                border-width: ui-zone == 2 && ui-index == 7 + key-bindings.length ? 2px : 1px;
+                border-color: ui-zone == 2 && ui-index == 7 + key-bindings.length
+                    ? Theme.focus-ring
+                    : (root.input-platform != "all" && root.input-platform-customized ? Theme.status-ok : Theme.border-subtle);
                 HorizontalLayout {
                     x: 0px;
                     y: (parent.height - 24px) / 2;

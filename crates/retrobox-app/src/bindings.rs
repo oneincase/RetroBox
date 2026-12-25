@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::prefs::{
-    build_sync_provider, normalize_perf_position, AppPrefs, SECRET_METADATA_TOKEN,
-    SECRET_SYNC_PASSPHRASE, SECRET_WEBDAV_PASSWORD,
+    build_sync_provider, normalize_perf_position, resolve_webdav_params, AppPrefs,
+    SECRET_METADATA_TOKEN, SECRET_SYNC_PASSPHRASE, SECRET_WEBDAV_PASSWORD,
 };
 use retrobox_emulator::keymap::{effective_overrides, ACTION_DEFAULTS, GAMEPAD_BUTTON_DEFAULTS};
 use retrobox_emulator::libretro::set_core_language_english;
@@ -191,6 +191,7 @@ pub(crate) fn apply_custom_gamepad_binding(
 }
 
 fn sync_input_runtime(rt: &mut Runtime, prefs: &AppPrefs) {
+    rt.input.set_rumble_enabled(prefs.rumble_enabled);
     rt.input.set_input_bindings(
         prefs.custom_keys.clone(),
         prefs.platform_custom_keys.clone(),
@@ -809,12 +810,14 @@ fn bind_navigation_and_settings(
 
     ui.on_toggle_rumble({
         let ui_handle = ui.as_weak();
+        let runtime = Rc::clone(runtime);
         let prefs = Arc::clone(prefs);
         let root = root.to_path_buf();
         move || {
             if let Some(ui) = ui_handle.upgrade() {
                 let next = !ui.get_rumble_enabled();
                 ui.set_rumble_enabled(next);
+                runtime.borrow_mut().input.set_rumble_enabled(next);
                 let mut guard = prefs.lock().unwrap();
                 guard.rumble_enabled = next;
                 guard.save_async(root.clone());
@@ -1533,6 +1536,106 @@ fn bind_library_actions(
     });
 }
 
+struct PendingLaunch {
+    source: ui_io::LaunchSource,
+    slot: i32,
+    game_id: String,
+    engine: Engine,
+}
+
+type PendingLaunchSlot = Arc<Mutex<Option<PendingLaunch>>>;
+
+fn map_sync_error_code(err: &sync::SyncError) -> &'static str {
+    match err {
+        sync::SyncError::Unauthorized => "auth",
+        sync::SyncError::Crypto(_) => "decrypt",
+        sync::SyncError::Network(_) => "network",
+        sync::SyncError::Changed => "changed",
+        sync::SyncError::Io(_) => "failed",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_game_with_sync_check(
+    ui: &AppWindow,
+    runtime: &Rc<RefCell<Runtime>>,
+    session: &ui_io::Session,
+    prefs: &SharedPrefs,
+    store: &credentials::NativeCredentialStore,
+    root: &Path,
+    pending_launch: &PendingLaunchSlot,
+    source: ui_io::LaunchSource,
+    slot: i32,
+) {
+    let snapshot = prefs.lock().unwrap().clone();
+    let is_webdav = snapshot.sync_mode == "webdav" || env::var_os("RETROBOX_WEBDAV_URL").is_some();
+    if !is_webdav || slot < 0 {
+        session.launch(ui, &runtime.borrow(), source, slot);
+        return;
+    }
+    let en = ui.get_is_english();
+    let store_bg = store.clone();
+    let root_bg = root.to_path_buf();
+    let precheck: ui_io::PreLaunchSyncHook = Box::new(move |game_id, target_slot| {
+        let provider = match build_sync_provider(&root_bg, &snapshot, &store_bg) {
+            Ok(p) => p,
+            Err(_) => {
+                return ui_io::PreLaunchSyncResult::Proceed(Some(
+                    if en {
+                        "Cloud sync unconfigured — launched locally"
+                    } else {
+                        "云同步未配置完整，已使用本地存档启动"
+                    }
+                    .into(),
+                ));
+            }
+        };
+        let sync_eng = Engine::new(provider);
+        match sync_eng.sync(game_id, target_slot, None) {
+            Ok(SyncStatus::Conflict) => ui_io::PreLaunchSyncResult::Conflict(sync_eng),
+            Ok(SyncStatus::Synced) | Ok(SyncStatus::LocalOnly) => {
+                ui_io::PreLaunchSyncResult::Proceed(None)
+            }
+            Ok(SyncStatus::Syncing) | Ok(SyncStatus::Failed) => {
+                ui_io::PreLaunchSyncResult::Proceed(None)
+            }
+            Err(sync::SyncError::Network(_)) => ui_io::PreLaunchSyncResult::Proceed(Some(
+                if en {
+                    "Cloud offline — launched with local save"
+                } else {
+                    "云端离线，已使用本地存档启动"
+                }
+                .into(),
+            )),
+            Err(_) => ui_io::PreLaunchSyncResult::Proceed(Some(
+                if en {
+                    "Cloud save unavailable — launched with local save"
+                } else {
+                    "云同步暂不可用，已使用本地存档启动"
+                }
+                .into(),
+            )),
+        }
+    });
+    let pending_on_conflict = Arc::clone(pending_launch);
+    session.launch_with_precheck(
+        ui,
+        &runtime.borrow(),
+        source,
+        slot,
+        Some(precheck),
+        Box::new(move |ui, eng, game_id, source, slot| {
+            *pending_on_conflict.lock().unwrap() = Some(PendingLaunch {
+                source,
+                slot,
+                game_id,
+                engine: eng,
+            });
+            ui.set_sync_status("conflict".into());
+        }),
+    );
+}
+
 fn bind_gameplay_actions(
     ui: &AppWindow,
     runtime: &Rc<RefCell<Runtime>>,
@@ -1540,6 +1643,9 @@ fn bind_gameplay_actions(
     io: &ui_io::UiIo,
     root: &Path,
     session: &ui_io::Session,
+    prefs: &SharedPrefs,
+    store: &credentials::NativeCredentialStore,
+    pending_launch: &PendingLaunchSlot,
 ) {
     ui.on_stylus({
         let runtime = Rc::clone(runtime);
@@ -1568,11 +1674,20 @@ fn bind_gameplay_actions(
         let runtime = runtime.clone();
         let weak = ui.as_weak();
         let session = session.clone();
+        let prefs = Arc::clone(prefs);
+        let store = store.clone();
+        let root = root.to_path_buf();
+        let pending_launch = Arc::clone(pending_launch);
         move |id, slot| {
             if let Some(ui) = weak.upgrade() {
-                session.launch(
+                launch_game_with_sync_check(
                     &ui,
-                    &runtime.borrow(),
+                    &runtime,
+                    &session,
+                    &prefs,
+                    &store,
+                    &root,
+                    &pending_launch,
                     ui_io::LaunchSource::Library(id.to_string()),
                     slot,
                 );
@@ -1583,9 +1698,23 @@ fn bind_gameplay_actions(
         let runtime = runtime.clone();
         let weak = ui.as_weak();
         let session = session.clone();
+        let prefs = Arc::clone(prefs);
+        let store = store.clone();
+        let root = root.to_path_buf();
+        let pending_launch = Arc::clone(pending_launch);
         move || {
             if let (Some(ui), Some(path)) = (weak.upgrade(), choose_rom()) {
-                session.launch(&ui, &runtime.borrow(), ui_io::LaunchSource::File(path), -1);
+                launch_game_with_sync_check(
+                    &ui,
+                    &runtime,
+                    &session,
+                    &prefs,
+                    &store,
+                    &root,
+                    &pending_launch,
+                    ui_io::LaunchSource::File(path),
+                    -1,
+                );
             }
         }
     });
@@ -1612,6 +1741,7 @@ fn bind_gameplay_actions(
                         inspect_slots_into_ui(&ui, &session.engine, id);
                     }
                     runtime.borrow_mut().stop_sim();
+                    runtime.borrow().audio.flush();
                 } else {
                     runtime.borrow_mut().start_sim();
                 }
@@ -2123,6 +2253,8 @@ fn bind_gameplay_actions(
 #[derive(Default)]
 struct DragState {
     active: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    drag_triggered: bool,
     start_win_logical: Option<(f64, f64)>,
     start_cursor_pt: Option<(f64, f64)>,
     used_os_cursor: bool,
@@ -2221,6 +2353,7 @@ pub(crate) fn bind_window_drag_controls(ui: &AppWindow) {
             let pos = ui.window().position();
             *state.borrow_mut() = DragState {
                 active: true,
+                drag_triggered: false,
                 start_win_logical: Some((pos.x as f64 / scale, pos.y as f64 / scale)),
                 start_cursor_pt: mac_cursor::global_cursor_points(scale),
                 used_os_cursor: false,
@@ -2237,6 +2370,19 @@ pub(crate) fn bind_window_drag_controls(ui: &AppWindow) {
             let mut s = state.borrow_mut();
             if !s.active {
                 return;
+            }
+            #[cfg(target_os = "linux")]
+            if !s.drag_triggered && (dx.abs() >= 1.5 || dy.abs() >= 1.5) {
+                use slint::winit_030::WinitWindowAccessor;
+                if ui
+                    .window()
+                    .with_winit_window(|win| win.drag_window().is_ok())
+                    .unwrap_or(false)
+                {
+                    s.drag_triggered = true;
+                    s.active = false;
+                    return;
+                }
             }
             let Some(start_win) = s.start_win_logical else {
                 return;
@@ -2408,6 +2554,8 @@ fn bind_sync_and_pairing(
     root: &Path,
     prefs: &SharedPrefs,
     pairing_deadline: &Arc<Mutex<Option<std::time::Instant>>>,
+    session: &ui_io::Session,
+    pending_launch: &PendingLaunchSlot,
 ) {
     let sync_slot = {
         let weak = ui.as_weak();
@@ -2440,13 +2588,9 @@ fn bind_sync_and_pairing(
                         let provider = build_sync_provider(&root, &prefs_snapshot, &store)?;
                         Engine::new(provider)
                     };
-                    let status = engine.sync(&id, slot, decision).map_err(|err| match err {
-                        sync::SyncError::Unauthorized => "auth",
-                        sync::SyncError::Crypto(_) => "decrypt",
-                        sync::SyncError::Network(_) => "network",
-                        sync::SyncError::Changed => "changed",
-                        sync::SyncError::Io(_) => "failed",
-                    })?;
+                    let status = engine
+                        .sync(&id, slot, decision)
+                        .map_err(|err| map_sync_error_code(&err))?;
                     if status == SyncStatus::Conflict {
                         *pending = Some(engine);
                     }
@@ -2459,12 +2603,51 @@ fn bind_sync_and_pairing(
     };
     let sync_now = sync_slot.clone();
     ui.on_sync_now(move || sync_now(None));
-    ui.on_resolve_conflict(move |choice| {
-        sync_slot(Some(if choice == "local" {
-            ConflictChoice::KeepLocal
-        } else {
-            ConflictChoice::UseRemote
-        }))
+    ui.on_resolve_conflict({
+        let weak = ui.as_weak();
+        let pending_launch = Arc::clone(pending_launch);
+        let session = session.clone();
+        move |choice| {
+            let conflict_choice = if choice == "local" {
+                ConflictChoice::KeepLocal
+            } else {
+                ConflictChoice::UseRemote
+            };
+            if let Some(pending) = pending_launch.lock().unwrap().take() {
+                let Some(ui) = weak.upgrade() else { return };
+                ui.set_sync_status(status_name(SyncStatus::Syncing));
+                let weak_done = weak.clone();
+                let session_done = session.clone();
+                std::thread::spawn(move || {
+                    let res = pending
+                        .engine
+                        .sync(&pending.game_id, pending.slot as u32, Some(conflict_choice))
+                        .map(|s| s.as_str())
+                        .map_err(|err| map_sync_error_code(&err));
+                    match res {
+                        Ok(status) => {
+                            let session_launch = session_done.clone();
+                            let source = pending.source;
+                            let slot = pending.slot;
+                            session_done.io.run(
+                                || (),
+                                move |ui, rt, ()| {
+                                    ui.set_sync_status(status.into());
+                                    session_launch.launch(ui, &rt.borrow(), source, slot);
+                                },
+                            );
+                        }
+                        Err(err) => {
+                            let _ = weak_done.upgrade_in_event_loop(move |ui| {
+                                ui.set_sync_status(err.into());
+                            });
+                        }
+                    }
+                });
+                return;
+            }
+            sync_slot(Some(conflict_choice));
+        }
     });
 
     ui.on_toggle_sync_mode({
@@ -2746,22 +2929,86 @@ fn bind_sync_and_pairing(
     ui.on_rotate_pairing_key({
         let weak = ui.as_weak();
         let store = store.clone();
+        let engine = Arc::clone(engine);
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        let runtime = Rc::clone(runtime);
         move || {
             let store = store.clone();
             let weak = weak.clone();
+            let engine = Arc::clone(&engine);
+            let snapshot = prefs.lock().unwrap().clone();
+            let root = root.clone();
+            let active_game = runtime.borrow().active_game_id.clone();
             std::thread::spawn(move || {
+                let webdav_before = resolve_webdav_params(&root, &snapshot, &store).ok().flatten();
                 let res = pairing::rotate_key(&store);
+                let migration = match (&res, webdav_before) {
+                    (Ok(new_key), Some(params)) if params.uses_pairing_key => {
+                        let mut slots: Vec<(String, u32)> = engine
+                            .lock()
+                            .unwrap()
+                            .list_local_slots()
+                            .into_iter()
+                            .map(|s| (s.game_id, s.slot))
+                            .collect();
+                        if let Some(gid) = active_game {
+                            for slot in [0, 1, 2, retrobox_domain::save::AUTO_SLOT] {
+                                slots.push((gid.clone(), slot));
+                            }
+                        }
+                        Some(sync::migrate_webdav_encryption(
+                            &params.local_root,
+                            &params.url,
+                            params.username,
+                            params.password,
+                            &params.passphrase,
+                            new_key,
+                            &slots,
+                        ))
+                    }
+                    _ => None,
+                };
                 let _ = weak.upgrade_in_event_loop(move |ui| match res {
                     Ok(_) => {
                         ui.set_pairing_status("rotated".into());
-                        ui.set_toast(
-                            if ui.get_is_english() {
-                                "Encryption key rotated"
-                            } else {
-                                "已轮换加密密钥"
+                        let en = ui.get_is_english();
+                        let toast = match migration {
+                            Some(Ok(rep)) if rep.failed > 0 => {
+                                if en {
+                                    format!(
+                                        "Key rotated · Re-encrypted {} cloud save(s), {} failed",
+                                        rep.migrated, rep.failed
+                                    )
+                                } else {
+                                    format!(
+                                        "已轮换密钥 · 已重加密 {} 份云端存档，{} 份失败",
+                                        rep.migrated, rep.failed
+                                    )
+                                }
                             }
-                            .into(),
-                        );
+                            Some(Ok(rep)) if rep.migrated > 0 => {
+                                if en {
+                                    format!(
+                                        "Encryption key rotated & re-encrypted {} cloud save(s)",
+                                        rep.migrated
+                                    )
+                                } else {
+                                    format!(
+                                        "已轮换密钥，并重加密 {} 份云端存档",
+                                        rep.migrated
+                                    )
+                                }
+                            }
+                            _ => {
+                                if en {
+                                    "Encryption key rotated".to_owned()
+                                } else {
+                                    "已轮换加密密钥".to_owned()
+                                }
+                            }
+                        };
+                        ui.set_toast(toast.into());
                     }
                     Err(e) => show_load_error(&ui, &e),
                 });
@@ -3077,13 +3324,13 @@ fn start_main_loop(
                     ui.invoke_toggle_pause();
                 }
             }
-            let worker_lost = {
-                let rt = runtime.borrow();
-                rt.take_worker_lost()
-                    .map(|reason| (reason, rt.platform.clone()))
-            };
-            if let Some((reason, platform)) = worker_lost {
-                if ui.get_current_page() == "playing" && !ui.get_busy() {
+            if ui.get_current_page() == "playing" && !ui.get_busy() {
+                let worker_lost = {
+                    let rt = runtime.borrow();
+                    rt.take_worker_lost()
+                        .map(|reason| (reason, rt.platform.clone()))
+                };
+                if let Some((reason, platform)) = worker_lost {
                     let display_name = platforms::display_for(&platform);
                     eprintln!("{display_name} worker stopped: {reason}");
                     session.leave(&ui, &runtime, false);
@@ -3378,6 +3625,9 @@ pub(crate) fn run(
     ui.set_native_frame(native_frame);
     ui.set_app_version(crate::updater::CURRENT_APP_VERSION.into());
     ui.set_update_channel(initial_prefs.update_channel.clone().into());
+    ui.set_update_mirror_url(initial_prefs.update_mirror_url.clone().into());
+    ui.set_update_auto_check(initial_prefs.auto_check_updates);
+    ui.set_update_skipped_version(initial_prefs.skipped_update_version.clone().into());
     ui.set_is_english(initial_prefs.language_en);
     set_core_language_english(initial_prefs.language_en);
     ui.set_perf_enabled(perf_on);
@@ -3500,6 +3750,7 @@ pub(crate) fn run(
     let prefs = Arc::new(Mutex::new(initial_prefs));
     let latest_bios = Arc::new(Mutex::new(bios_report));
     let pairing_deadline = Arc::new(Mutex::new(None));
+    let pending_launch: PendingLaunchSlot = Arc::new(Mutex::new(None));
     bind_navigation_and_settings(
         &ui,
         &runtime,
@@ -3514,12 +3765,32 @@ pub(crate) fn run(
         perf_config,
     );
     bind_library_actions(&ui, &session, &metadata_queue, &prefs, &root);
-    bind_gameplay_actions(&ui, &runtime, &display, &io, &root, &session);
+    bind_gameplay_actions(
+        &ui,
+        &runtime,
+        &display,
+        &io,
+        &root,
+        &session,
+        &prefs,
+        &store,
+        &pending_launch,
+    );
     crate::window_shell::configure_frameless_window(&ui, native_frame);
     bind_window_drag_controls(&ui);
     bind_window_exit_controls(&ui, &runtime, &session);
     bind_software_updater(&ui, &runtime, &root, &prefs);
-    bind_sync_and_pairing(&ui, &runtime, &engine, &store, &root, &prefs, &pairing_deadline);
+    bind_sync_and_pairing(
+        &ui,
+        &runtime,
+        &engine,
+        &store,
+        &root,
+        &prefs,
+        &pairing_deadline,
+        &session,
+        &pending_launch,
+    );
     let _timer = start_main_loop(
         &ui,
         runtime,
@@ -3552,6 +3823,130 @@ fn bind_software_updater(
     use std::sync::atomic::AtomicBool;
     let state = Arc::new(Mutex::new(UpdaterCoordinator::default()));
     let cancel = Arc::new(AtomicBool::new(false));
+
+    ui.on_cancel_update_download({
+        let ui_handle = ui.as_weak();
+        let cancel = Arc::clone(&cancel);
+        move || {
+            cancel.store(true, Ordering::Release);
+            if let Some(ui) = ui_handle.upgrade() {
+                let en = ui.get_is_english();
+                ui.set_update_status_text(
+                    if en {
+                        "Cancelling download..."
+                    } else {
+                        "正在取消下载..."
+                    }
+                    .into(),
+                );
+            }
+        }
+    });
+
+    ui.on_skip_update_version({
+        let ui_handle = ui.as_weak();
+        let prefs = Arc::clone(prefs);
+        let state = Arc::clone(&state);
+        let root = root.to_path_buf();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else {
+                return;
+            };
+            let ver = ui.get_update_latest_version().to_string();
+            if ver.trim().is_empty() {
+                return;
+            }
+            {
+                let mut g = prefs.lock().unwrap();
+                g.skipped_update_version = ver.clone();
+                g.save_async(root.clone());
+            }
+            if let Ok(mut s) = state.lock() {
+                if !s.in_flight {
+                    s.available = None;
+                    s.staged_package = None;
+                }
+            }
+            let en = ui.get_is_english();
+            ui.set_update_skipped_version(ver.clone().into());
+            ui.set_update_state("idle".into());
+            ui.set_update_progress(0);
+            ui.set_update_latest_version("".into());
+            ui.set_update_notes("".into());
+            ui.set_update_status_text(
+                if en {
+                    format!("Skipped v{ver}; press Check anytime to inspect manually")
+                } else {
+                    format!("已跳过 v{ver}；随时点击“检查更新”可重新拉取")
+                }
+                .into(),
+            );
+        }
+    });
+
+    ui.on_toggle_auto_check_updates({
+        let ui_handle = ui.as_weak();
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move || {
+            let Some(ui) = ui_handle.upgrade() else {
+                return;
+            };
+            let next = !ui.get_update_auto_check();
+            ui.set_update_auto_check(next);
+            let mut g = prefs.lock().unwrap();
+            g.auto_check_updates = next;
+            g.save_async(root.clone());
+        }
+    });
+
+    ui.on_save_update_mirror({
+        let ui_handle = ui.as_weak();
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        move |raw_url| {
+            let Some(ui) = ui_handle.upgrade() else {
+                return;
+            };
+            let trimmed = raw_url.trim().to_owned();
+            let en = ui.get_is_english();
+            let allow_http = env::var("RETROBOX_UPDATE_ALLOW_HTTP").as_deref() == Ok("1");
+            if !trimmed.is_empty() {
+                if let Err(err) = crate::updater::validate_transport_url(&trimmed, allow_http) {
+                    ui.set_update_state("error".into());
+                    ui.set_update_status_text(
+                        if en {
+                            format!("Invalid mirror URL: {err}")
+                        } else {
+                            format!("镜像地址无效：{err}")
+                        }
+                        .into(),
+                    );
+                    return;
+                }
+            }
+            ui.set_update_mirror_url(trimmed.clone().into());
+            {
+                let mut g = prefs.lock().unwrap();
+                g.update_mirror_url = trimmed.clone();
+                g.save_async(root.clone());
+            }
+            ui.set_update_status_text(
+                if trimmed.is_empty() {
+                    if en {
+                        "Using official GitHub Releases mirror"
+                    } else {
+                        "已恢复默认 GitHub Releases 官方更新源"
+                    }
+                } else if en {
+                    "Saved custom HTTPS update mirror"
+                } else {
+                    "已保存自定义 HTTPS 更新镜像源"
+                }
+                .into(),
+            );
+        }
+    });
 
     ui.on_cycle_update_channel({
         let ui_handle = ui.as_weak();
@@ -3763,9 +4158,22 @@ fn bind_software_updater(
                                     );
                                 }
                                 Err(err) => {
-                                    ui.set_update_state("error".into());
-                                    ui.set_update_progress(0);
-                                    ui.set_update_status_text(err.to_string().into());
+                                    if matches!(err, crate::updater::UpdateError::Cancelled) {
+                                        ui.set_update_state("available".into());
+                                        ui.set_update_progress(0);
+                                        ui.set_update_status_text(
+                                            if en {
+                                                "Download cancelled (partial file kept for resume)"
+                                            } else {
+                                                "已取消下载（已保留断点分片，可稍后继续）"
+                                            }
+                                            .into(),
+                                        );
+                                    } else {
+                                        ui.set_update_state("error".into());
+                                        ui.set_update_progress(0);
+                                        ui.set_update_status_text(err.to_string().into());
+                                    }
                                 }
                             }
                         });
@@ -3856,6 +4264,7 @@ fn bind_software_updater(
                                 };
                                 ui.set_update_state("available".into());
                                 ui.set_update_latest_version(v.clone().into());
+                                ui.set_update_notes(note.trim().into());
                                 ui.set_update_status_text(
                                     if note.trim().is_empty() {
                                         if en {
@@ -3871,6 +4280,7 @@ fn bind_software_updater(
                             }
                             Err(err) => {
                                 ui.set_update_state("error".into());
+                                ui.set_update_notes("".into());
                                 ui.set_update_status_text(err.to_string().into());
                             }
                         }
@@ -3878,4 +4288,91 @@ fn bind_software_updater(
                 });
         }
     });
+
+    // 启动后 3 秒静默后台检查更新（尊重 auto_check_updates、跳过版本与离线静默不报错）
+    if env::var("RETROBOX_NO_AUTO_UPDATE").as_deref() != Ok("1") {
+        let weak = ui.as_weak();
+        let prefs = Arc::clone(prefs);
+        let state_bg = Arc::clone(&state);
+        let allow_http = env::var("RETROBOX_UPDATE_ALLOW_HTTP").as_deref() == Ok("1");
+        let _ = std::thread::Builder::new()
+            .name("retrobox-updater-autocheck".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let (auto_on, channel, mirror, skipped) = {
+                    let g = prefs.lock().unwrap();
+                    (
+                        g.auto_check_updates,
+                        crate::updater::UpdateChannel::parse(&g.update_channel),
+                        g.update_mirror_url.clone(),
+                        g.skipped_update_version.clone(),
+                    )
+                };
+                if !auto_on {
+                    return;
+                }
+                let Ok(pubkey) = crate::updater::default_pubkey_bytes() else {
+                    return;
+                };
+                let Ok(url) = crate::updater::manifest_url_for(channel, &mirror, allow_http) else {
+                    return;
+                };
+                let exe = env::current_exe().ok();
+                let appimage = env::var("APPIMAGE").ok();
+                let mode = crate::updater::detect_package_mode(
+                    env::consts::OS,
+                    exe.as_deref(),
+                    appimage.as_deref(),
+                );
+                let Ok(crate::updater::UpdateCheckOutcome::Available(avail)) =
+                    crate::updater::check_for_update_at(
+                        &url,
+                        crate::updater::CURRENT_APP_VERSION,
+                        &pubkey,
+                        env::consts::OS,
+                        env::consts::ARCH,
+                        mode,
+                        allow_http,
+                    )
+                else {
+                    return;
+                };
+                if !skipped.is_empty() && avail.manifest.version == skipped {
+                    return;
+                }
+                if let Ok(mut guard) = state_bg.lock() {
+                    if guard.in_flight || guard.available.is_some() {
+                        return;
+                    }
+                    guard.available = Some(avail.clone());
+                }
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if ui.get_update_state() != "idle" {
+                        return;
+                    }
+                    let en = ui.get_is_english();
+                    let v = avail.manifest.version.clone();
+                    let note = if en {
+                        avail.manifest.notes_en.clone()
+                    } else {
+                        avail.manifest.notes_zh.clone()
+                    };
+                    ui.set_update_state("available".into());
+                    ui.set_update_latest_version(v.clone().into());
+                    ui.set_update_notes(note.trim().into());
+                    ui.set_update_status_text(
+                        if note.trim().is_empty() {
+                            if en {
+                                format!("New release v{v} available")
+                            } else {
+                                format!("发现新版本 v{v}，可立即下载")
+                            }
+                        } else {
+                            format!("v{v} · {}", note.trim())
+                        }
+                        .into(),
+                    );
+                });
+            });
+    }
 }

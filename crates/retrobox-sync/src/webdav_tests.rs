@@ -158,3 +158,87 @@ fn webdav_has_local_forwards_without_network_through_box() {
     assert!(!engine.has_local("nds-test", 1));
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn rotate_encryption_reencrypts_webdav_save_end_to_end() {
+    let root = temp();
+    let old_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let new_key = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let artifact = SaveArtifact::new("g1", "snes", "snes9x", 0, b"ROTATED_PAYLOAD".to_vec());
+    let old_ciphertext = EnvelopeKey::from_password(old_key)
+        .encrypt(&encode_artifact(&artifact))
+        .unwrap();
+
+    // Server expects: GET (returns old ciphertext + ETag "v1"), PUT with If-Match: "v1" (captures new ciphertext),
+    // then GET (serves captured new ciphertext) when verified by a peer.
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let expected_old = old_ciphertext.clone();
+    let srv = thread::spawn(move || {
+        let mut stored = expected_old;
+        for step in 0..3 {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut headers = String::new();
+            while reader.read_line(&mut headers).unwrap() > 0 && !headers.ends_with("\r\n\r\n") {}
+            let lower = headers.to_ascii_lowercase();
+            if step == 0 || step == 2 {
+                assert!(lower.starts_with("get /g1_slot0.sav"), "{headers}");
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nETag: \"v1\"\r\n\r\n",
+                    stored.len()
+                )
+                .unwrap();
+                stream.write_all(&stored).unwrap();
+            } else {
+                assert!(lower.starts_with("put /g1_slot0.sav"), "{headers}");
+                assert!(lower.contains("if-match: \"v1\""), "{headers}");
+                let len: usize = lower
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                stored.resize(len, 0);
+                reader.read_exact(&mut stored).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\nETag: \"v2\"\r\n\r\n"
+                )
+                .unwrap();
+            }
+        }
+        stored
+    });
+
+    let report = migrate_webdav_encryption(
+        &root,
+        &url,
+        "alice".into(),
+        "pw".into(),
+        old_key,
+        new_key,
+        &[("g1".into(), 0), ("g1".into(), 0)],
+    )
+    .unwrap();
+    assert_eq!(
+        report,
+        RotationMigrationReport {
+            migrated: 1,
+            skipped_missing: 0,
+            failed: 0,
+        }
+    );
+
+    // Peer using new key decrypts rotated remote save cleanly; old key no longer decrypts it.
+    let peer = client(&root.join("peer"), &url, new_key);
+    assert_eq!(peer.sync("g1", 0, None).unwrap(), SyncStatus::Synced);
+    assert_eq!(
+        peer.load_local("g1", 0).unwrap().unwrap().bytes,
+        b"ROTATED_PAYLOAD"
+    );
+    let body = srv.join().unwrap();
+    assert!(EnvelopeKey::from_password(old_key).decrypt(&body).is_err());
+    let _ = fs::remove_dir_all(root);
+}

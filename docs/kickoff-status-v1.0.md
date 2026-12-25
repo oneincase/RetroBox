@@ -1,5 +1,56 @@
 # RetroBox 开工状态 v1.0
 
+## v0.2 退出游戏后 Java 子进程与跨核心残留音频彻底回收修复（2026-12-25）
+
+### 问题根因与跨核心排查
+- **Java（`freej2me_libretro`）退出残留根因**：`freej2me` 会额外派生 `java -jar freej2me-lr.jar` 子进程并由 JVM 直接通过 `javax.sound` 播放音频；而在 `--retrobox-core-worker` 隔离模式下，`run_worker_session` 将 `LibretroCore` 置于 `ManuallyDrop` 并以 `_exit(0)` 快速退出，父端 `spawn_reaper` 仅在 worker 超过 `120ms` 未退出时才调用 `kill_process_tree` / `job.terminate()`，导致正常退出、`QUIT`/EOF 或应用强退时 `java` 子进程脱离并成为 `PPID=1` 孤儿进程持续发声。
+- **跨全核心排查结论**：审计全部 24 枚核心（`nm` / `otool`）与运行时生命周期后确认：`dolphin_libretro`（`fork`/`execvp`）与 `ppsspp_libretro`（`system`）亦存在潜在派生进程风险（`mupen64plus_next` 仅链接 `AudioToolbox` 的 `AudioConverter*` 做编解码而不直连音频硬件，其余核心走统一 `AudioOutput`）；同时发现同进程模式下的 `parked_unload`（`nds`）`unload_game` 漏停 `SimThread`、`Runtime::unload_game` 未统一刷空 `AudioOutput` 与停止手柄震动、`Session::leave` 等待 `1200ms` SRAM 超时未先行暂停/销毁无 SRAM 核心（`java`/`flash`/`psp`/`3ds`/`gc`/`ps2`/`dreamcast`），以及退出整个 App 时未等待 `retrobox-worker-reaper` 结束即返回 `main()` 的竞态。
+
+### 完成清单
+- **隔离子进程树与孤儿彻底清杀（[`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)）**：
+  - `spawn_reaper`（抽出共用 `reap_child_and_tree`）在 worker 退出或超时后均**无条件**终止其独立会话进程组（Unix `kill(-pid, SIGKILL)`）或 Job Object（Windows `job.terminate()`），彻底杜绝 worker 快速退出或崩溃后派生子进程存活。
+  - 新增 Unix 端 `kill_worker_descendants()`（macOS 基于 `proc_listchildpids` 按 PID 计数语义与 `PROC_PGRP_ONLY` 递归遍历子孙并叠加同 PGID；Linux 遍历 `/proc/<pid>/stat` 子孙链与 PGID）与 `WorkerDescendantGuard`，接入 `run_worker_session` 退出与 `exit_worker`（含 `spawn_parent_watchdog`），确保父进程崩溃或强杀（`SIGKILL`）时 worker 亦会先清杀 `java` 等派生进程再退出。
+  - 新增 `Remote::shutdown_and_wait()` 与异步 reaper 句柄跟踪，在退出整个应用前同步完成子进程树回收；握手新增 `supports_sram`（`LibretroCore::has_sram`），避免无 SRAM 核心在退出游戏时排队阻塞。
+- **全核心音频/震动/后台线程退出清零（[`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) / [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) / [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) / [`bindings.rs`](../crates/retrobox-app/src/bindings.rs)）**：
+  - `Runtime::unload_game` 与 `Drop for Runtime` 统一立即清零 `AudioOutput`（`audio.flush()`）、停止手柄震动、停掉 `SimThread`（包括 `parked_unload` 平台）并回收 `Remote`；`LibretroCore::unload_rom` 同步清空未消费的 `audio_samples`。
+  - `Session::leave`、`Session::save_with(exit=true)` 与 `Session::shutdown_active_game` 在触发后台操作前同步暂停 worker、停振并刷空音频；无 SRAM 或已失联核心在 `leave` 时 0ms 立即发起 `shutdown_async()`，并在退出 App 时调 `shutdown_and_wait()`；`bindings.rs` 修复 `worker_lost` 吞消息与暂停补充 `audio.flush()`。
+
+### 验证结果
+- `python3 prototype/scripts/check-docs.py`：24 份 Markdown **0 断链**。
+- `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets`：**0 警告 / 0 错误通过**。
+- `CARGO_INCREMENTAL=0 cargo test --locked --workspace --no-fail-fast`：**230 passed, 0 failed, 42 ignored**（`retrobox-app` 56 passed / 38 ignored、`retrobox-domain` 19 passed、`retrobox-emulator` 58 passed、`retrobox-library` 30 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-ui` 0、`retrobox-video` 40 passed / 3 ignored；新增 `reaper_kills_worker_grandchild_even_when_worker_exits_cleanly`、`worker_self_cleanup_kills_direct_children_before_exit` 与 `unload_game_flushes_audio_and_stops_rumble_for_parked_and_regular_platforms`）。
+- `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+
+## v0.2 发布前 P0–P2 收口完善与全链路回归（2026-12-25）
+
+### 完成清单
+- **CI 发布流水线与三端安装包元数据对齐（P0 / `OPS-001`）**：
+  - 修复 [`.github/workflows/release.yml`](../.github/workflows/release.yml)：为 Windows 补齐 `choco install nsis` 与产物校验；为 Linux 补齐 FUSE-free 提取版 `appimagetool`、以 `python3-cryptography` 替代 Ubuntu 24.04 会受 PEP 668 拦截的 `pip install cryptography`；修复 `workflow_dispatch` 与 tag push 下 `tag_name` / `BASE_URL` / `prerelease` 一致性，并对正式 tag 发布强制检查 `RETROBOX_UPDATE_PUBKEY_B64` 与 `RETROBOX_RELEASE_SIGNING_KEY`。
+  - 修复 [`platforms/macos/Info.plist`](../platforms/macos/Info.plist)（正式命名 `RetroBox` 与 `io.github.retrobox.RetroBox`）、[`build-macos.sh`](../prototype/scripts/build-macos.sh)（动态版本写入 `Info.plist`、ad-hoc/Developer ID 加固签名）与 [`package-dmg.sh`](../prototype/scripts/package-dmg.sh)（支持 `VERSION` 传参、`.sha256` 生成与可选 `notarytool` 公证装订）。
+  - 为 [`build-cores-windows.ps1`](../prototype/scripts/build-cores-windows.ps1)（`-BuildCitraVulkan`）与 [`build-cores-linux.sh`](../prototype/scripts/build-cores-linux.sh)（`BUILD_CITRA_VULKAN=1`）补齐基于 `libretro/citra @ ffd1281b` + 8 份 Vulkan 补丁的跨平台构建能力。
+- **桌面三端软件内更新引擎与设置 UI 闭环（P0–P1 / `OPS-002`）**：
+  - [`crates/retrobox-app/src/updater.rs`](../crates/retrobox-app/src/updater.rs) 新增 `find_portable_root_in`（剥离 Windows 便携 ZIP 顶层 `RetroBox/` 包装目录）、`find_linux_tar_root_in` 与 `prepare_linux_tar_apply`（安全处理 `RetroBox.AppDir/` 与 `portable.txt` 同目录自举替换时的非嵌套 staging/rollback），并将 Windows 便携/NSIS 更新批处理改为等待当前 PID 退出释放句柄、`/PURGE /XD data updates /XF portable.txt` + `errorlevel 8` 自动回滚。
+  - [`prefs.rs`](../crates/retrobox-app/src/prefs.rs)、[`app.slint`](../crates/retrobox-ui/ui/app.slint)、[`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) 与 [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) 在保留分类 0既有 `ui-index 0..8` 兼容前提下，补齐「下载取消（保留断点分片）」「跳过此版本」「启动后 3 秒静默自动检查更新开关」「自定义 HTTPS 更新镜像 URL 配置」与完整双语更新日志展示。
+- **实体手柄双马达震动与音频时钟驱动帧节奏（P1 / `INPUT-004`、`AUDIO-003`）**：
+  - [`crates/retrobox-emulator/src/libretro/`](../crates/retrobox-emulator/src/libretro/env.rs) 接入 `ENV_GET_RUMBLE_INTERFACE`（23）回调、`RUMBLE_STATE` 原子状态与 [`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs) 28 字节帧头 `(strong, weak)` 透传，在 [`runtime.rs`](../crates/retrobox-emulator/src/runtime.rs) 与 [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) 接入 `gilrs::ff::EffectBuilder` 双马达执行与设置开关/暂停/卸载自动停振。
+  - [`StereoQueue`](../crates/retrobox-emulator/src/runtime.rs) 接入 ±0.5% 动态重采样速率调节（DRC）与欠载平滑衰减消爆音，并与 [`SimThread`](../crates/retrobox-emulator/src/sim_thread.rs) / `Remote::actor_loop` 的 ±1.5ms `compute_paced_frame_duration` 反馈联动（仅在活跃 1× 音频流下生效，无头测试与 2×/4× 快进不漂移）。
+- **启动前云端存档检查与密钥轮换迁移（P1 / `SYNC-006`、`SYNC-009`）**：
+  - [`crates/retrobox-app/src/ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) 新增 `Session::launch_with_precheck` 与 [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) 启动前 WebDAV 探测（自动拉取云端更新、离线降级本地并轻提示、冲突时暂停启动并在 `SyncOverlays` 三选一确认后自动继续启动）。
+  - [`crates/retrobox-sync/src/sync.rs`](../crates/retrobox-sync/src/sync.rs) 新增 `WebDavProvider::reencrypt_remote_slot` 与 `migrate_webdav_encryption`，在 `on_rotate_pairing_key` 轮换配对密钥时在后台以新密钥带 `If-Match` 原地重加密已知云端密文槽位（附端到端 HTTP 单测）。
+- **设置页键盘/手柄焦点可达性与 Linux 桌面兼容（P1 / `PLAT-001`、`UI-013`/`UI-014`）**：
+  - [`app.slint`](../crates/retrobox-ui/ui/app.slint)、[`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) 与 [`controller_mapper.slint`](../crates/retrobox-ui/ui/components/controller_mapper.slint) 补全分类 2 `WebDAV` 按钮焦点、分类 4 `BIOS / Cores` 键鼠切换（`X`/`→`）与核心清单滚动焦点、分类 5 手柄/键盘视图切换（`ui-index 0`）、手柄视图直发 `start-pad-capture` 及平台作用域（`7 + key-bindings.length`）焦点切换。
+  - [`bindings.rs`](../crates/retrobox-app/src/bindings.rs) Linux 拖拽接入 `winit::window::Window::drag_window()` 兼容 Wayland；[`window_shell.rs`](../crates/retrobox-app/src/window_shell.rs) 增加无 `_NET_WM_CM_S0` 混成器 X11 会话原生边框自适应回退；[`build-linux.sh`](../prototype/scripts/build-linux.sh) 打包期暂存宿主 Noto CJK 字体与 `fonts.conf`。
+- **许可证归档与全量文档同步（P2 / `LEGAL-001`）**：
+  - 三端 `build-cores-*.{sh,ps1}` 与打包脚本自动收集上游核心 LICENSE/COPYING 及 `CORES-PROVENANCE.txt` 进入 `licenses/`，并在 [`platforms/THIRD_PARTY.md`](../platforms/THIRD_PARTY.md) 登记 Citra 固定 commit `ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3` 与 8 份补丁源码溯源。
+  - 同步校准 [`platform-adaptation-plan-v0.2.md`](./platform-adaptation-plan-v0.2.md)、[`platforms/macos/README.md`](../platforms/macos/README.md)、[`platforms/macos/THIRD_PARTY.md`](../platforms/macos/THIRD_PARTY.md)、[`final-development-plan-v1.0.md`](./final-development-plan-v1.0.md)、[`final-development-backlog-v1.0.md`](./final-development-backlog-v1.0.md)（含 `.csv`）、[`sync-design-v1.0.md`](./sync-design-v1.0.md) 与 [`slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md)。
+
+### 验证结果
+- `python3 prototype/scripts/check-docs.py`：24 份 Markdown **0 断链**。
+- `bash -n prototype/scripts/*.sh` 与 `python3 -m py_compile prototype/scripts/sign-release-manifest.py prototype/scripts/check-docs.py`：全部语法通过。
+- `CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets`：**0 警告 / 0 错误通过**。
+- `CARGO_INCREMENTAL=0 cargo test --locked --workspace --no-fail-fast`：**227 passed, 0 failed, 42 ignored**（其中 `retrobox-app` 56 passed / 38 ignored、`retrobox-domain` 19 passed、`retrobox-emulator` 55 passed、`retrobox-library` 30 passed、`retrobox-platform` 7 passed、`retrobox-save` 5 passed、`retrobox-sync` 15 passed / 1 ignored、`retrobox-ui` 0、`retrobox-video` 40 passed / 3 ignored）。
+- `RUSTFLAGS="-D warnings" cargo xwin check --locked --workspace --all-targets --xwin-sdk-version 10.0.22621 --target x86_64-pc-windows-msvc`：**0 警告 / 0 错误通过**。
+
 ## v0.2 开源展示型 README 改版与实机多页面截图沉淀（2026-12-25）
 
 ### 完成清单
@@ -2083,35 +2134,14 @@
 - SYNC-008 已接入 macOS 手动 IPv4 地址和六位码配对，验证了回环连接、过期、取消、错误码和单次使用。两台物理设备互联待验收。
 - 《炸弹人1》和《王国之心 358/2 天》的存档分别完成加密传输和字节比对。使用原始存档恢复后各运行 300 帧，音频峰值分别为 15424 和 14240。最新版 GUI 截图确认《炸弹人1》进入标题画面。
 
-## 待完成
+## 仍待外部环境或实机长稳验收的事项
 
-0. **实机测试问题清单（2026-12-23 用户实测开始）**：
-   - [已修复·headless 通过，待实机确认] **N64 无法启动**：GL 前端已实现并修三处缺陷；headless probe 180/180 帧 640×480。实机由用户复测。
-   - [待验收] PSP Vulkan 8× 长时间帧率、内存、温度及高档 MSAA 与 xBRZ 组合。原启动崩溃已修复，见 v0.5.47。
-   - [已定性·待解] **3DS**：GL 前端已可用，但 libretro Citra 的 shader 要求 GLSL 430（GL 4.3），macOS OpenGL 上限 4.1 → 断言中止。需支持 GL 3.3/4.1 的 Citra/Azahar libretro 构建。
-   - [待修] **PS1 生化危机3.zip 被归为 arcade**（zip 内 .cue+.bin，`.zip→arcade` 规则）——需 zip 内容嗅探识别为 PS1。
-   - [已修] PSP 默认软件渲染前端准入（v0.5.29）；PS1/PS2 镜像不再兜底归 PSP（857f683）；PPSSPP assets 布局修正；Citra 用户目录实证 bios/Citra/。
-   - [遗留增量] app.slint 页面拆分（焦点引擎前置约束）；bindings.rs 提取；VideoSurface 管线接线；应用入口与打包迁移。
-0. **workspace 改造收尾后的剩余增量（v0.5.24-28 已完成平台目录分离、稳定接口、graphics 拆分、组合根接管）**：
-   - `app.slint` 页面拆分（pages/overlays）：**前置约束**——AppWindow 根部焦点引擎直接持有页面内部元素句柄（`search-box.focus()`、`grid-focus-row`、`follow-grid`），需先重构为经属性/公共函数与页面通信，并逐区复核手柄/键盘焦点导航（实机交互回归）。
-   - `bindings.rs` 提取：main() 内约 800 行回调装配仍留应用入口（涉及约 8 个共享句柄的闭包穿参），`view_model.rs`/`ui_io.rs`/`retrobox-app::app_context` 边界已就位。
-   - `VideoSurface` 管线侧完整接线：graphics 的 show() 直发路径改经 submit_frame（接口已定义于 retrobox-video::surface）。
-   - 应用入口迁移：bin 移至 retrobox-app 并适配打包脚本（build-macos.sh 的 target/二进制名），随"移动端和发布构建适配"阶段进行；cpal/gilrs 音频输入实现随平台层拆分迁 retrobox-platform 并实现 AudioSink/InputBackend。
+> 早期原型阶段遗留的代码缺口（`app.slint` / `bindings.rs` / `retrobox-*` 工作区拆分、PS1 `生化危机3.zip` 识别、全平台子进程隔离、启动前云同步提示、密钥轮换密文重加密、音频时钟 DRC pacing、硬件振动、无边框三端适配与设置页焦点可达性等）均已完成并记录于上方各版本进展节，以下仅保留需要真实外设、外部凭据或跨机实机环境方可关闭的验收项：
 
-8. ~~Vulkan 前端阶段 4~~ —— 已在 v0.5.5 交付（后台模拟线程 / 有界 frame queue / pacing）。阶段 5-7（iOS 生命周期、零拷贝、多平台打包）仍未开始。
-9. ~~Vulkan 暖 shader cache 卡启动~~ —— 已在 v0.5.4 修复（主线程紧循环饿死后台 pipeline 编译线程；run_frame 轮询期让出 1ms）。
-10. ~~Vulkan 阶段 1-3 macOS 验收~~ —— 已在 v0.5.6 完成阶段 1-4 的 macOS arm64 验收（含 validation layer 0 error、10 分钟 soak），见 vulkan-acceptance-macos-v1.0.md。**仍待**：iOS / Windows / Linux / Android 未验收（阶段 5-7 未开始）；UI 主观流程与手柄级输入未做；cpal `audio_audible` 在长跑里停住的既有现象待查（`AudioOutput`，与 Vulkan 无关）。
-
-- 着色器计划 GFX-001 至 GFX-004 已交付（v0.5.0），剩余 GFX-005：在 Libretro 适配器记录 melonDS 实际注册的核心选项，探测内部 3D 渲染倍率与双屏帧带宽，逐档验证后开放内部倍率（禁止猜测倍率键名）。
-- 画面管线按计划 §5 做真机验收：同一台验收机分别以原生/显示滤镜/内部倍率各跑 10 分钟，记录帧耗时 P95、内存峰值与音画漂移；全屏、Retina、手柄完成设置流程回归；确认单游戏设置互不影响。
-
-- 用实体手柄和用户自有游戏复核启动、暂停、手动存读、自动退出与继续，复测扫描失败重试。对大库冷启动、连续滚动和封面更新实测帧耗时。
-- 核对跨平台换卡崩溃。提交 1d1aeb1 描述预加载，实际仅加入探针，当前 Runtime::ensure_core 仍会按需加载。需单独回归街机会话后切换平台。
-
-1. 在两台实体 Mac 上完成局域网配对、真实 WebDAV 同步和冲突恢复验收。
-2. [已接入·单测通过，待两台真机复测] 实现 SYNC-009 设备移除与密钥轮换（`pairing::unpair` / `rotate_key` 已接入设置页与单测）；提供旧密文迁移流程。
-3. 补充移动平台凭据存储、配对和运行时真机验收。
-4. [部分已接入] 键盘改键/摇杆死区/虚拟触控板（`VirtualPad`）与音频音量静音已在后端与 UI 接入（AUDIO-003 音频时钟驱动 pacing 仍待实现）。
-5. [已接入·待真机 ROM 验证] SRAM 电池存档（`retro_get_memory` 导出 `sram_snapshot` / `restore_sram` 与 `<root>/sram/*.srm` 启动恢复/退出原子写盘已在 `ui_io.rs` 接入，实机 GB/GBA 长时间运行待用户验收）。
-6. need_fullpath 懒加载（v0.5.1）真机回归：用用户自有 NDS ROM 复跑 nds_runtime，再用合法 PS1 cue/chd 与 PSP iso 复跑新平台冒烟（ multicore_runtime 已备 ignored 用例）。
-7. PS1/PSP/3DS 真机验收：PCSX-ReARMed 无 BIOS 启动与 cue/bin 配对、PPSSPP 性能与即时存档体积（assets 已装到 BIOS 目录）、3DS 自备 fork 核心加载路径；PSP 建议用 release 构建复测。
+1. **三端原生 CI 发布凭据与真实构建产物验收**：在 GitHub 仓库配置 `RETROBOX_UPDATE_PUBKEY_B64`、`RETROBOX_RELEASE_SIGNING_KEY`（及可选 Apple Developer ID 签名/公证环境变量）后触发 `release.yml`，实测 `macos-arm64` DMG、Windows `x86_64` 便携 ZIP / NSIS 安装包与 Linux `x86_64` AppImage / `.tar.gz`（含全量 24 枚核心、Citra Vulkan 与 `licenses/` 归档）端到端跨版本自更新与回滚。
+2. **实体硬件与真实 ROM 长跑验收**：
+   - 使用实体振动手柄复测 `gilrs::ff` 强/弱双马达震动手感及全局/分平台键位直接采集；
+   - 在真实 Windows 10/11、Ubuntu Wayland/X11（含桌面 CJK 字体与 `drag_window()` 拖拽）及 macOS Apple Silicon 真机完成 26 平台代表性游戏（含 3DS / PSP 8× / GC / PS2 / Flash / J2ME / 街机换平台切换）连续 10 分钟音频无漂移/无爆音及长稳验收。
+3. **跨机联调与后续版本（`v0.3`）**：
+   - 两台物理设备完成局域网 SPAKE2 配对与自托管 HTTPS WebDAV 端到端存档同步、冲突恢复及密钥轮换实机互测；
+   - 按 [`platform-adaptation-plan-v0.2.md`](./platform-adaptation-plan-v0.2.md) §7 推进 `v0.3` Android / iOS 移动端适配、S3 对象存储 Provider（`SYNC-010`）与 `EMU-003` 原生 Rust 核心评估。

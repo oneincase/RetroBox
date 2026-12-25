@@ -138,5 +138,6 @@ trait SyncProvider {
 - 配对码派生的共享加密密钥
 - WebDAV Provider 的加密编码路径、配对和冲突回归测试
 - v0.5.96 新增：`WebDavProvider::test_connection` 与设置页 HTTPS WebDAV 表单配置（密码与加密口令入系统钥匙串，不落明文 JSON）、`SyncEngine::{list_local_slots, list_backups, restore_backup}` 支持设置页全库批量同步与备份列表恢复、`pairing::{unpair, rotate_key}`（SYNC-009）支持本机设备移除与密钥轮换及冲突弹窗三选一键盘/手柄焦点操作
+- v0.2.0 新增：**启动前云端存档检查（SYNC-006）**：WebDAV 启用且选中槽位时，在核心启动前先在后台探测远端存档，自动拉取无冲突更新、网络离线不阻断本地游玩，发现差异时暂停启动并在 `SyncOverlays` 提供冲突三选一自动续传；**密钥轮换迁移（SYNC-009）**：`WebDavProvider::reencrypt_remote_slot` 与 `migrate_webdav_encryption` 结合 `rotate_key` 自动使用新密钥带 `If-Match` 原地重加密已知云端密文槽位（附 E2E HTTP 单测）
 
-当前方案不依赖真实账号服务。两台物理设备的实机配对互联、自托管 HTTPS WebDAV 长期回归及旧密文迁移向导仍待实机验收与补全。
+当前方案不依赖真实账号服务。两台物理设备的实机配对互联与自托管 HTTPS WebDAV 长期回归仍待实机验收。

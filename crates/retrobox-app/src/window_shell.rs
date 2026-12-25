@@ -4,10 +4,19 @@
 
 use crate::AppWindow;
 
-/// 是否通过环境变量显式启用原生系统窗口边框（调试/排障回退开关）。
+/// 是否通过环境变量或无混成器 X11 环境启用原生系统窗口边框。
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) fn use_native_frame() -> bool {
-    std::env::var("RETROBOX_WINDOW_DECORATED").as_deref() == Ok("1")
+    if let Ok(raw) = std::env::var("RETROBOX_WINDOW_DECORATED") {
+        return raw.trim() == "1";
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some() {
+            return !imp::has_x11_compositor();
+        }
+    }
+    false
 }
 
 /// 根据显示器工作区 `work` 与总区 `monitor`（均为 `(left, top, right, bottom)`）
@@ -230,6 +239,9 @@ mod imp {
     const XA_CARDINAL: c_ulong = 6;
 
     struct X11Api {
+        open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void,
+        close_display: unsafe extern "C" fn(*mut c_void) -> c_int,
+        get_selection_owner: unsafe extern "C" fn(*mut c_void, c_ulong) -> c_ulong,
         intern_atom: unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_ulong,
         change_property: unsafe extern "C" fn(
             *mut c_void,
@@ -256,20 +268,57 @@ mod imp {
                 if handle.is_null() {
                     return None;
                 }
+                let open_sym = libc::dlsym(handle, b"XOpenDisplay\0".as_ptr().cast::<c_char>());
+                let close_sym = libc::dlsym(handle, b"XCloseDisplay\0".as_ptr().cast::<c_char>());
+                let owner_sym =
+                    libc::dlsym(handle, b"XGetSelectionOwner\0".as_ptr().cast::<c_char>());
                 let intern_sym = libc::dlsym(handle, b"XInternAtom\0".as_ptr().cast::<c_char>());
                 let change_sym =
                     libc::dlsym(handle, b"XChangeProperty\0".as_ptr().cast::<c_char>());
                 let flush_sym = libc::dlsym(handle, b"XFlush\0".as_ptr().cast::<c_char>());
-                if intern_sym.is_null() || change_sym.is_null() || flush_sym.is_null() {
+                if open_sym.is_null()
+                    || close_sym.is_null()
+                    || owner_sym.is_null()
+                    || intern_sym.is_null()
+                    || change_sym.is_null()
+                    || flush_sym.is_null()
+                {
                     return None;
                 }
                 Some(X11Api {
+                    open_display: std::mem::transmute(open_sym),
+                    close_display: std::mem::transmute(close_sym),
+                    get_selection_owner: std::mem::transmute(owner_sym),
                     intern_atom: std::mem::transmute(intern_sym),
                     change_property: std::mem::transmute(change_sym),
                     flush: std::mem::transmute(flush_sym),
                 })
             })
             .as_ref()
+    }
+
+    pub(super) fn has_x11_compositor() -> bool {
+        let Some(api) = load_x11_api() else {
+            return true;
+        };
+        unsafe {
+            let dpy = (api.open_display)(std::ptr::null());
+            if dpy.is_null() {
+                return true;
+            }
+            let cm_atom = (api.intern_atom)(
+                dpy,
+                b"_NET_WM_CM_S0\0".as_ptr().cast::<c_char>(),
+                0,
+            );
+            let owner = if cm_atom != 0 {
+                (api.get_selection_owner)(dpy, cm_atom)
+            } else {
+                0
+            };
+            (api.close_display)(dpy);
+            owner != 0
+        }
     }
 
     pub(super) fn install(ui: &AppWindow) {
@@ -373,4 +422,16 @@ mod imp {
     use crate::AppWindow;
 
     pub(super) fn install(_ui: &AppWindow) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frameless_helpers_produce_valid_geometry_and_hints() {
+        assert_eq!(compute_work_area_minmax((10, 20, 1930, 1060), (0, 0, 1920, 1080)), ((10, 20), (1920, 1040)));
+        assert_eq!(strip_caption_style_bits(0x00FF_0000, 0x00C0_0000), 0x003F_0000);
+        assert_eq!(motif_frameless_hints_payload(), [2, 0, 0, 0, 0]);
+    }
 }

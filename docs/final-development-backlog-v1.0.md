@@ -39,24 +39,24 @@
 | GFX-005 | P2 | 评估核心硬件渲染路径 | GFX, BE | GFX-002, EMU-003 | 8 天 | 评估报告和原型 | 明确哪些核心使用软件帧，哪些核心可使用硬件帧 |
 | AUDIO-001 | P0 | 实现跨平台音频设备层 | AUDIO, PLAT | ARC-003 | 4 天 | AudioSink 实现 | Windows、macOS、Linux 设备可枚举和播放测试音频 |
 | AUDIO-002 | P0 | 实现环形缓冲和采样率转换 | AUDIO | AUDIO-001 | 4 天 | 音频缓冲模块 | 连续运行 10 分钟无明显爆音，缓冲欠载可记录 |
-| AUDIO-003 | P1 | 实现音频时钟驱动帧同步 | AUDIO, GFX | AUDIO-002, GFX-002 | 5 天 | 同步策略 | 代表性游戏运行 10 分钟，音画无持续漂移 |
+| AUDIO-003 | P1 | 实现音频时钟驱动帧同步 | AUDIO, GFX | AUDIO-002, GFX-002 | 5 天 | 已实现 `StereoQueue` 动态重采样速率调节（DRC ±0.5% + 平滑欠载衰减）与音画时钟偏移反馈驱动 `SimThread`/`Remote` 帧节奏（v0.2.0 单测通过） | 代表性游戏在实机三端运行 10 分钟，音画无持续漂移 |
 | INPUT-001 | P0 | 定义统一输入模型和映射格式 | BE, PLAT | ARC-003 | 3 天 | 输入模型、JSON/TOML 映射格式 | 键盘、手柄和触摸都能转换到统一 InputState |
 | INPUT-002 | P0 | 实现桌面键盘和手柄输入 | PLAT, BE | INPUT-001 | 5 天 | 桌面输入后端 | 热插拔、按键映射和多手柄识别通过测试 |
 | INPUT-003 | P1 | 实现移动触摸和虚拟按键 | PLAT, UI | INPUT-001, UI-002 | 5 天 | 触摸输入层 | 横屏触摸按键可配置，长按和多点触控正常 |
-| INPUT-004 | P1 | 实现振动和手柄配置界面 | PLAT, UI | INPUT-002, UI-004 | 4 天 | 交互式 Pro 手柄蓝图 + 65% 机械键盘视图（ControllerMapper，点击自定义与冲突互换）、死区可视化、震动开关与提示风格（v0.5.102） | 设备支持时振动可触发，自定义映射与单测回归通过；实体手柄实机验收待续 |
+| INPUT-004 | P1 | 实现振动和手柄配置界面 | PLAT, UI | INPUT-002, UI-004 | 4 天 | 交互式 Pro 手柄蓝图 + 65% 机械键盘视图（ControllerMapper）+ Libretro `ENV_GET_RUMBLE_INTERFACE`（23）、Worker IPC 与 `gilrs::ff` 双马达震动闭环（v0.2.0） | 自定义映射、Libretro/UI 单测全通；实体振动手柄实机手感验收待续 |
 | LIB-001 | P0 | 建立本地游戏库数据模型 | BE | ARC-001 | 4 天 | SQLite 或等价数据层 | 游戏、平台、哈希、封面、游玩时间可增删改查 |
 | LIB-002 | P0 | 实现 ROM 扫描和哈希 | BE | LIB-001 | 5 天 | NES 文件夹扫描器、SHA-256 索引和持久化已完成 | 重复文件、未知扩展名和扫描中断有明确结果 |
 | LIB-003 | P1 | 实现封面、平台识别和筛选 | BE, UI | LIB-002, UI-003 | 6 天 | 动态游戏卡片、封面缓存、在线元数据队列、服务适配器、鉴权、限流、TTL 缓存、桌面/iOS 安全存储、Android Keystore JNI 桥接、macOS App 打包、平台识别、标题/平台搜索、收藏、最近排序和动态主页已完成 | 按平台、收藏、最近游玩和搜索可筛选 |
 | EMU-001 | P0 | 接入一个 Libretro 核心 | BE | ARC-002, ARC-004 | 6 天 | Libretro NES adapter v0.2 已完成 ABI、ROM、回调、wgpu、cpal、运行循环和手柄输入 | 可加载合法测试 ROM，视频、音频和输入均连通 |
 | EMU-002 | P0 | 实现核心生命周期、错误码和退出 | BE | EMU-001 | 4 天 | 核心状态机 + 全平台 `--retrobox-core-worker` 子进程隔离、独立 `retrobox-remote-sim` 帧泵、4K `shm_open` 双缓冲、非阻塞退卡/`reaper` 防僵尸与 `UiIo` 双泳道解耦（v0.5.106） | 加载失败、ROM 不兼容、核心挂死与退出均不阻塞 UI 或 `UiIo`；卡死核心可秒退并自动清理回收（待多平台实机长稳复测） |
-| EMU-003 | P0 | 接入一个 Rust 原生核心 | BE | ARC-002, GFX-002, AUDIO-002 | 7 天 | Native core adapter | 原生核心与 Libretro 核心共用启动、存档和输入流程 |
+| EMU-003 | P0 | 接入一个 Rust 原生核心 | BE | ARC-002, GFX-002, AUDIO-002 | 7 天 | （v0.2 策略调整：统一走 Libretro 独立工作进程 ABI + 全开源 Rust Ruffle，原生 Rust 核心评估延后至 v0.3+） | 若启用原生核心，需共用启动、存档和输入流程 |
 | EMU-004 | P1 | 扩展 NES、GB、SNES、GBA、MD、PCE | BE | EMU-001, EMU-002 | 15 天 | S 级核心包已完成：六平台接入 Gambatte/mGBA/Snes9x/Genesis Plus GX/Beetle PCE，开源 ROM 集成测试与画面帧验证通过（每平台≥1 样例，3 样例扩充待续） | 每个平台至少 3 个合法测试样例通过 |
 | EMU-005 | P1 | 接入 PS1 并验证 BIOS 策略 | BE, LEGAL | EMU-002, ARC-004 | 8 天 | PS1 核心和 BIOS 提示 | 无 BIOS、错误 BIOS、合法 BIOS 三种状态提示正确 |
 | EMU-006 | P1 | 扩展 PS2、Flash、J2ME 三平台 | BE | EMU-002, ARC-004 | 5 天 | 平台档案+`.iso` BOOT2 消歧+三平台校验器+构建配方+门控冒烟测试已完成（kickoff-status v0.5.51） | 每平台至少 1 个合法测试样例通过真实核心冒烟（PS2 另需用户 BIOS；实机验收待续） |
 | SAVE-001 | P0 | 实现即时存档序列化接口 | BE | ARC-002, EMU-002 | 5 天 | Libretro NES 保存、读取和退出卸载流程已完成 | 保存、读取、覆盖和版本不兼容提示通过 |
 | SAVE-002 | P1 | 实现自动存档、原子写入和备份 | BE | SAVE-001, LIB-001 | 5 天 | 存档管理器 | 模拟器强制退出后不产生半写入存档 |
 | SAVE-003 | P2 | 实现截图和云同步接口 | BE, OPS | SAVE-002 | 8 天 | 可插拔同步接口 | 本地备份、冲突检测和恢复测试通过 |
-| PLAT-001 | P0 | Windows/macOS/Linux 桌面壳 | PLAT | GFX-001, AUDIO-001, INPUT-002 | 8 天 | 三平台可执行构建 | 安装、启动、文件选择、全屏和退出通过 |
+| PLAT-001 | P0 | Windows/macOS/Linux 桌面壳 | PLAT | GFX-001, AUDIO-001, INPUT-002 | 8 天 | 三端可执行构建、`window_shell.rs`（Win32/Linux 无边框最大化与无混成器 X11 自适应）、Wayland `drag_window()` 与 Linux CJK 字体随包暂存（v0.2.0） | CI 交叉/本地构建通过；Windows/Linux 实机安装、启动与全屏待复测 |
 | PLAT-002 | P1 | Android 平台壳和 ARM64 构建 | PLAT | GFX-001, AUDIO-001, INPUT-003 | 8 天 | APK/AAB、文件导入 | 真机启动、导入、运行、触摸和蓝牙手柄通过 |
 | PLAT-003 | P1 | iOS 平台壳和核心打包 | PLAT, LEGAL | GFX-001, AUDIO-001, INPUT-003, ARC-004 | 10 天 | iOS 构建和核心清单 | 真机启动、文件导入、运行，核心加载方式可审核追踪 |
 | PLAT-004 | P1 | 移动端性能和电池策略 | PLAT, GFX, AUDIO | PLAT-002, PLAT-003 | 6 天 | 降频、后台、温度策略 | 30 分钟运行无明显失控发热，后台可恢复 |
@@ -64,10 +64,10 @@
 | QA-002 | P0 | 建立核心回归测试 | QA, BE | EMU-001, EMU-003 | 6 天 | 自动/半自动回归脚本 | 加载、运行、输入、存档和退出回归可重复执行 |
 | QA-003 | P1 | 建立性能基线和帧时间采集 | QA, GFX, AUDIO | GFX-003, AUDIO-003 | 5 天 | 性能报告模板 | 能输出帧时间、音频欠载、内存和设备信息 |
 | QA-004 | P1 | 发布候选测试和崩溃验证 | QA, OPS | PLAT-001, PLAT-002, PLAT-003 | 8 天 | RC 验收报告 | P0/P1 缺陷清零，阻塞问题有明确回归记录 |
-| OPS-001 | P0 | CI 构建和代码质量检查 | OPS, TL | ARC-001 | 4 天 | CI workflow | PR 自动执行格式化、静态检查、单测和桌面构建 |
-| OPS-002 | P1 | 签名、打包和自动更新 | OPS, PLAT | PLAT-001 | 6 天 | 安装包和更新通道 | 测试渠道能升级、回滚并保留用户数据 |
+| OPS-001 | P0 | CI 构建和代码质量检查 | OPS, TL | ARC-001 | 4 天 | `.github/workflows/{ci,cores-ci,release}.yml`（含 docs lint、`#![deny(warnings)]`、Windows NSIS/ZIP、Linux AppImage/tar.gz 与 macOS DMG） | PR 与发布 tag 流水线自动检查并通过（待仓库注入正式签名私钥后跑通全发布） |
+| OPS-002 | P1 | 签名、打包和自动更新 | OPS, PLAT | PLAT-001 | 6 天 | `updater.rs` + `sign-release-manifest.py` + 设置页自动检查/取消下载/跳过版本/自定义 HTTPS 镜像与多目录/PID 替换回滚（v0.2.0） | 本地 HTTPS/压缩包回归单测通过；线上 GitHub Release 跨版本升级实机验收待续 |
 | OPS-003 | P1 | 崩溃报告和诊断日志 | OPS, QA | OPS-001 | 4 天 | 脱敏日志和崩溃报告 | 能定位平台、核心、后端和错误码，不记录 ROM 内容 |
-| LEGAL-001 | P0 | 完成核心许可证复核 | LEGAL | ARC-004, ARC-005 | 5 天 | 发布许可证包 | 发布包内每个核心都有许可证文本和归属信息 |
+| LEGAL-001 | P0 | 完成核心许可证复核 | LEGAL | ARC-004, ARC-005 | 5 天 | 三端打包脚本自动归档 `licenses/`（上游 COPYING/LICENSE + `CORES-PROVENANCE.txt` + `THIRD_PARTY.md` 精确 Citra commit 与补丁列表） | 发布包内全部 24 枚核心均随附完整许可与溯源清单 |
 | LEGAL-002 | P1 | 完成商店隐私和内容说明 | LEGAL, OPS | PLAT-002, PLAT-003 | 5 天 | 隐私政策、商店材料 | ROM/BIOS 不上传，权限用途和数据收集说明一致 |
 
 ## 依赖关系摘要
@@ -154,10 +154,10 @@ OPS-001、PLAT-001、QA-001、QA-002，然后并行推进 PLAT-002、PLAT-003、
 | SYNC-003 | P1 | 实现 SyncProvider 抽象 | BE, TL | SYNC-001 | 3 天 | Provider 接口和本地文件夹实现 | 业务层不依赖云厂商，上传和下载可回归 |
 | SYNC-004 | P1 | 实现冲突检测和备份恢复 | BE, QA | SYNC-002, SYNC-003 | 6 天 | 冲突处理器 | 双设备冲突不自动覆盖，三种用户选择均可恢复 |
 | SYNC-005 | P1 | 实现同步设置和状态组件 | UI, BE | UI-008, SYNC-002 | 5 天 | 5 态云图标+设置页 WebDAV 配置/连接测试/全库批量同步/备份恢复面板（v0.5.96） | 界面状态与本地同步/备份恢复接口接入；真实云端待验收 |
-| SYNC-006 | P1 | 实现启动前云端存档提示 | UI, BE | SYNC-004, UI-010 | 4 天 | 冲突三选一浮层完整键盘/手柄焦点导航（v0.5.96） | 三种用户选择可在无头 UI 与同步引擎中正常触发 |
+| SYNC-006 | P1 | 实现启动前云端存档提示 | UI, BE | SYNC-004, UI-010 | 4 天 | `Session::launch_with_precheck` 与 `bindings.rs` 启动前 WebDAV 探测（自动拉取/离线本地降级/冲突暂停并接入三选一浮层续传，v0.2.0） | 无头 UI、离线回落与同步引擎冲突测试通过；真实远程库端到端待实机复测 |
 | SYNC-007 | P2 | 接入 WebDAV provider | BE, PLAT | SYNC-003, LEGAL-002 | 8 天 | WebDAVProvider（含 test_connection、HTTPS/Keychain 配置、端到端加密）（v0.5.96） | 本机 HTTP 集成测试通过；自托管 HTTPS 实机待验收 |
 | SYNC-008 | P1 | 实现首次配对码和共享密钥派生 | BE, UI | SYNC-003, SYNC-005 | 5 天 | SPAKE2 配对码（5 分钟 UI 倒计时）与手动 IPv4/PIN 输入校验（v0.5.96） | 回环回归通过；双机实机互联待验收 |
-| SYNC-009 | P1 | 实现设备移除和密钥轮换 | BE, UI, QA | SYNC-008 | 5 天 | pairing::unpair / rotate_key（SYNC-009）与设置页解除配对/轮换按钮（v0.5.96） | 单测验证移除后密钥删除及轮换后生成新 256-bit 密钥，旧密文迁移待补 |
+| SYNC-009 | P1 | 实现设备移除和密钥轮换 | BE, UI, QA | SYNC-008 | 5 天 | `pairing::unpair`/`rotate_key` + `migrate_webdav_encryption` 轮换后原地 `If-Match` 重加密云端存档（v0.2.0） | 单测验证移除、轮换新 256-bit 密钥与 WebDAV E2E 重加密迁移 |
 | SYNC-010 | P2 | 接入 S3 provider | BE, OPS | SYNC-003 | 8 天 | S3 provider | S3 兼容服务可完成加密对象存储流程 |
 
 

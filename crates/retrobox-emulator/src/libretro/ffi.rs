@@ -37,6 +37,9 @@ pub(super) const RETRO_LANGUAGE_ENGLISH: u32 = 0;
 pub(super) const RETRO_LANGUAGE_CHINESE_SIMPLIFIED: u32 = 12;
 pub(super) const ENV_SET_DISK_CONTROL_INTERFACE: u32 = 13;
 pub(super) const ENV_SET_DISK_CONTROL_EXT_INTERFACE: u32 = 58;
+pub(super) const ENV_GET_RUMBLE_INTERFACE: u32 = 23;
+pub(super) const RETRO_RUMBLE_STRONG: u32 = 0;
+pub(super) const RETRO_RUMBLE_WEAK: u32 = 1;
 pub(super) const RETRO_MEMORY_SAVE_RAM: u32 = 0;
 /// 请求前端旋转显示：0/1/2/3 = 0/90/180/270 度逆时针（libretro.h 权威定义）。
 /// 街机竖屏游戏（CPS1 射击等）在核心内部横躺渲染，靠该命令告知纠正方向。
@@ -269,4 +272,12 @@ pub(super) type FrameTimeCallbackFn = unsafe extern "C" fn(i64);
 pub(super) struct RetroFrameTimeCallback {
     pub(super) callback: Option<FrameTimeCallbackFn>,
     pub(super) reference: i64,
+}
+
+pub(super) type SetRumbleStateFn = unsafe extern "C" fn(u32, u32, u16) -> bool;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct RetroRumbleInterface {
+    pub(super) set_rumble_state: Option<SetRumbleStateFn>,
 }

@@ -152,9 +152,38 @@ fn restore(rt: &Runtime, state: SaveArtifact) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[derive(Clone, Debug)]
 pub enum LaunchSource {
     Library(String),
     File(PathBuf),
+}
+
+pub enum PreLaunchSyncResult {
+    Proceed(Option<String>),
+    Conflict(Engine),
+}
+
+pub type PreLaunchSyncHook = Box<dyn FnOnce(&str, u32) -> PreLaunchSyncResult + Send>;
+pub type LaunchConflictHandler =
+    Box<dyn FnOnce(&AppWindow, Engine, String, LaunchSource, i32) + Send>;
+
+struct ReadyLaunchPayload {
+    entry: library::GameEntry,
+    state: Option<SaveArtifact>,
+    remote: Option<(Arc<runtime::core_process::Remote>, Option<Result<(), &'static str>>)>,
+    psp: Option<(Arc<Mutex<retrobox_emulator::libretro::LibretroCore>>, String)>,
+    local: Option<(runtime::PreparedLocalGame, Option<Result<(), &'static str>>)>,
+    precheck_note: Option<String>,
+}
+
+enum LaunchOutcome {
+    Ready(Box<ReadyLaunchPayload>),
+    Conflict {
+        engine: Engine,
+        game_id: String,
+        source: LaunchSource,
+        slot: i32,
+    },
 }
 
 fn restore_remote(
@@ -197,6 +226,18 @@ impl Session {
     }
 
     pub fn launch(&self, ui: &AppWindow, rt: &Runtime, source: LaunchSource, slot: i32) {
+        self.launch_with_precheck(ui, rt, source, slot, None, Box::new(|_, _, _, _, _| {}));
+    }
+
+    pub fn launch_with_precheck(
+        &self,
+        ui: &AppWindow,
+        rt: &Runtime,
+        source: LaunchSource,
+        slot: i32,
+        precheck: Option<PreLaunchSyncHook>,
+        on_conflict: LaunchConflictHandler,
+    ) {
         if ui.get_busy() || ui.get_current_page() == "playing" {
             return;
         }
@@ -209,6 +250,7 @@ impl Session {
         let load_local = rt.local_loader();
         let display_profiles = Arc::clone(&rt.display_profiles);
         let imported = matches!(source, LaunchSource::File(_));
+        let conflict_source = source.clone();
         let bios = PathBuf::from(ui.get_bios_path().as_str());
         let bootable = ui.get_bios_bootable();
         let sram_dir = self.sram_dir.clone();
@@ -265,6 +307,25 @@ impl Session {
                             (entry, bytes)
                         }
                     }
+                };
+                let precheck_note = if slot >= 0 {
+                    if let Some(hook) = precheck {
+                        match hook(&entry.id, slot as u32) {
+                            PreLaunchSyncResult::Proceed(note) => note,
+                            PreLaunchSyncResult::Conflict(conflict_engine) => {
+                                return Ok(LaunchOutcome::Conflict {
+                                    engine: conflict_engine,
+                                    game_id: entry.id,
+                                    source: conflict_source,
+                                    slot,
+                                });
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 };
                 let state = retrobox_save::probe_launch_slot(
                     &engine.lock().unwrap(),
@@ -345,41 +406,65 @@ impl Session {
                 } else {
                     None
                 };
-                Ok::<_, String>((entry, state, sram_bytes, remote, psp, local))
+                Ok::<_, String>(LaunchOutcome::Ready(Box::new(ReadyLaunchPayload {
+                    entry,
+                    state,
+                    remote,
+                    psp,
+                    local,
+                    precheck_note,
+                })))
             },
             move |ui, runtime, result| {
                 ui.set_busy(false);
                 ui.set_detail_open(false);
-                let result = result.and_then(|(entry, state, _sram_bytes, remote, psp, local)| {
-                    let restored = if let Some((core, restored)) = remote {
-                        let mut rt = runtime.borrow_mut();
-                        rt.platform = entry.platform.clone();
-                        rt.active_game_id = Some(entry.id.clone());
-                        rt.remote = Some(core);
-                        rt.frame_pending = false;
-                        rt.bump_reset_epoch();
-                        restored
-                    } else if let Some(loaded) = psp {
-                        runtime.borrow_mut().attach_psp(loaded, entry.id.clone());
-                        state.map(|state| restore(&runtime.borrow(), state))
-                    } else if let Some((prepared, restored)) = local {
-                        let mut rt = runtime.borrow_mut();
-                        rt.attach_local(prepared);
-                        if matches!(restored, Some(Ok(()))) {
-                            rt.audio.flush();
-                        }
-                        restored
-                    } else {
-                        None
-                    };
-                    Ok((entry, restored))
-                });
-                let (entry, restored) = match result {
-                    Ok(pair) => pair,
+                let payload = match result {
+                    Ok(LaunchOutcome::Conflict {
+                        engine,
+                        game_id,
+                        source,
+                        slot,
+                    }) => {
+                        on_conflict(ui, engine, game_id, source, slot);
+                        return;
+                    }
+                    Ok(LaunchOutcome::Ready(payload)) => payload,
                     Err(error) => {
                         show_load_error(ui, &error);
                         return;
                     }
+                };
+                let ReadyLaunchPayload {
+                    entry,
+                    state,
+                    remote,
+                    psp,
+                    local,
+                    precheck_note,
+                } = *payload;
+                let restored = if let Some((core, restored)) = remote {
+                    let mut rt = runtime.borrow_mut();
+                    rt.audio.flush();
+                    rt.platform = entry.platform.clone();
+                    rt.active_game_id = Some(entry.id.clone());
+                    if let Some(prev) = rt.remote.replace(core) {
+                        prev.shutdown_async();
+                    }
+                    rt.frame_pending = false;
+                    rt.bump_reset_epoch();
+                    restored
+                } else if let Some(loaded) = psp {
+                    runtime.borrow_mut().attach_psp(loaded, entry.id.clone());
+                    state.map(|state| restore(&runtime.borrow(), state))
+                } else if let Some((prepared, restored)) = local {
+                    let mut rt = runtime.borrow_mut();
+                    rt.attach_local(prepared);
+                    if matches!(restored, Some(Ok(()))) {
+                        rt.audio.flush();
+                    }
+                    restored
+                } else {
+                    None
                 };
                 ui.set_game_frame(slint::Image::default());
                 ui.set_current_game_title(entry.title.clone().into());
@@ -400,6 +485,9 @@ impl Session {
                 ui.set_current_page("playing".into());
                 ui.set_sync_status("idle".into());
                 ui.set_state_message("".into());
+                if let Some(note) = precheck_note {
+                    ui.set_toast(note.into());
+                }
                 // 阶段 4：本地核心走后台模拟线程（UI 线程不再同步 retro_run）。
                 runtime.borrow_mut().start_sim();
                 if let Some(result) = restored {
@@ -532,6 +620,11 @@ impl Session {
             return;
         };
         let remote = rt.remote.clone();
+        if exit || quit_app {
+            rt.input.stop_active_rumble();
+            rt.audio.flush();
+            rt.set_sim_paused(true);
+        }
         let local = remote
             .is_none()
             .then(|| rt.serialize_state().ok())
@@ -588,31 +681,41 @@ impl Session {
         }
         let (remote, active_id) = {
             let mut rt = runtime.borrow_mut();
+            rt.input.stop_active_rumble();
+            rt.audio.flush();
+            if let Some(core) = rt.remote.as_ref() {
+                core.set_paused(true);
+            }
             (rt.remote.take(), rt.active_game_id.clone())
         };
         if let Some(core) = remote {
             let sram_dir = self.sram_dir.clone();
             let io = self.io.clone();
             // 立即恢复 UI 控制权并返回页面：绝不在 UI 或 UiIo 上同步等待子进程回收。
-            // 若后台 worker 仍健康，则异步短超时取回 SRAM 后再销毁句柄（shutdown_async 在 Drop 中触发）。
+            // 若核心不带 Libretro SRAM（如 FreeJ2ME / Ruffle / PPSSPP / Citra 等）或已失联，
+            // 同步发起即时销毁，避免 java 等子进程等待 SRAM 查询队列继续出声。
             self.finish_leave(ui, runtime, saved);
-            io.run_core(
-                move || {
-                    if let Some(id) = active_id {
-                        if let Some(bytes) = core.sram_snapshot() {
-                            write_sram_atomic(&sram_dir, &id, &bytes);
+            if !core.supports_sram || core.is_core_lost() {
+                core.shutdown_async();
+            } else {
+                io.run_core(
+                    move || {
+                        if let Some(id) = active_id {
+                            if let Some(bytes) = core.sram_snapshot() {
+                                write_sram_atomic(&sram_dir, &id, &bytes);
+                            }
                         }
-                    }
-                    core.shutdown_async();
-                },
-                |_, _, ()| {},
-            );
+                        core.shutdown_async();
+                    },
+                    |_, _, ()| {},
+                );
+            }
         } else {
             self.finish_leave(ui, runtime, saved);
         }
     }
 
-    /// 退出整个 App 前的安全核心卸载（保存电池 SRAM、非阻塞销毁子进程并停止模拟线程）。
+    /// 退出整个 App 前的安全核心卸载（保存电池 SRAM、同步回收子进程树并停止模拟线程）。
     pub fn shutdown_active_game(
         &self,
         ui: &AppWindow,
@@ -621,6 +724,11 @@ impl Session {
     ) {
         let (remote, id, local_sram) = {
             let mut rt_b = runtime.borrow_mut();
+            rt_b.input.stop_active_rumble();
+            rt_b.audio.flush();
+            if let Some(core) = rt_b.remote.as_ref() {
+                core.set_paused(true);
+            }
             let remote = rt_b.remote.take();
             let id = rt_b.active_game_id.clone();
             let local_sram = if remote.is_none() {
@@ -635,12 +743,14 @@ impl Session {
             ui.set_busy(true);
             self.io.run_core(
                 move || {
-                    if let Some(id) = id {
-                        if let Some(bytes) = core.sram_snapshot() {
-                            write_sram_atomic(&sram_dir, &id, &bytes);
+                    if core.supports_sram && !core.is_core_lost() {
+                        if let Some(id) = id {
+                            if let Some(bytes) = core.sram_snapshot() {
+                                write_sram_atomic(&sram_dir, &id, &bytes);
+                            }
                         }
                     }
-                    core.shutdown_async();
+                    core.shutdown_and_wait();
                 },
                 move |ui, runtime, ()| {
                     ui.set_busy(false);
@@ -745,5 +855,24 @@ mod tests {
 
         let ps2 = platforms::profile_for("ps2").unwrap();
         assert!(check_launch_readiness(Some(ps2), true, true).is_ok());
+    }
+
+    #[test]
+    fn prelaunch_sync_conflict_halts_launch_and_preserves_state() {
+        use retrobox_sync::sync::SyncProvider;
+        let dir = std::env::temp_dir().join(format!("retrobox-prelaunch-{}", rand::random::<u64>()));
+        let provider = retrobox_sync::sync::LocalFolderProvider::new(&dir).unwrap();
+        let eng = Engine::new(Box::new(provider));
+        let local = retrobox_domain::save::SaveArtifact::new("g1", "nes", "fceumm", 0, b"L".to_vec());
+        let remote = retrobox_domain::save::SaveArtifact::new("g1", "nes", "fceumm", 0, b"R".to_vec());
+        eng.save_local(&local).unwrap();
+        let _ = retrobox_sync::sync::LocalFolderProvider::new(&dir)
+            .unwrap()
+            .write_remote(&remote);
+        assert_eq!(eng.sync("g1", 0, None).unwrap(), retrobox_sync::sync::SyncStatus::Conflict);
+
+        let result = PreLaunchSyncResult::Conflict(eng);
+        assert!(matches!(result, PreLaunchSyncResult::Conflict(_)));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
