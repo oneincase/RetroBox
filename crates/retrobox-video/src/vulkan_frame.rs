@@ -19,6 +19,8 @@ pub struct FrameSlot {
     pub staging_buffer: vk::Buffer,
     pub staging_memory: vk::DeviceMemory,
     pub staging_size: vk::DeviceSize,
+    /// 持久映射的 host-visible staging 指针（避免每帧重复 vkMapMemory/vkUnmapMemory）。
+    pub mapped_ptr: *mut u8,
     /// 上一帧提交时用的宽度/高度（诊断）。
     pub width: u32,
     pub height: u32,
@@ -45,13 +47,52 @@ pub fn format_layout(format: vk::Format) -> Option<(u8, bool)> {
     }
 }
 
+/// 单遍流式拷贝 BGRA8 → 不透明 RGBA8（32-bit 字位操作利于 LLVM SIMD 向量化，避免先拷贝再原地二次遍历）。
+pub fn copy_bgra_to_rgba_opaque(src: &[u8], dst: &mut [u8]) {
+    let n = src.len().min(dst.len()) & !3;
+    for (s, d) in src[..n].chunks_exact(4).zip(dst[..n].chunks_exact_mut(4)) {
+        let px = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+        let out = (px & 0x0000_FF00)
+            | ((px & 0x00FF_0000) >> 16)
+            | ((px & 0x0000_00FF) << 16)
+            | 0xFF00_0000;
+        d.copy_from_slice(&out.to_le_bytes());
+    }
+}
+
+/// 单遍流式拷贝 RGBA8 → 不透明 RGBA8（alpha 强制 255）。
+pub fn copy_rgba_opaque(src: &[u8], dst: &mut [u8]) {
+    let n = src.len().min(dst.len()) & !3;
+    for (s, d) in src[..n].chunks_exact(4).zip(dst[..n].chunks_exact_mut(4)) {
+        let px = u32::from_le_bytes([s[0], s[1], s[2], s[3]]) | 0xFF00_0000;
+        d.copy_from_slice(&px.to_le_bytes());
+    }
+}
+
+/// 单遍流式拷贝 `VK_FORMAT_A2B10G10R10_UNORM_PACK32` → 不透明 RGBA8（Dolphin GC Vulkan 路径）。
+pub fn copy_a2b10g10r10_to_rgba_opaque(src: &[u8], dst: &mut [u8]) {
+    let n = src.len().min(dst.len()) & !3;
+    for (s, d) in src[..n].chunks_exact(4).zip(dst[..n].chunks_exact_mut(4)) {
+        let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+        let r = (v >> 2) & 0xFF;
+        let g = (v >> 12) & 0xFF;
+        let b = (v >> 22) & 0xFF;
+        let out = r | (g << 8) | (b << 16) | 0xFF00_0000;
+        d.copy_from_slice(&out.to_le_bytes());
+    }
+}
+
 /// 把 BGRA 排布转为 RGBA 缓冲（原地交换 R/B）。
 pub fn bgra_to_rgba_in_place(pixels: &mut [u8]) {
     for chunk in pixels.chunks_exact_mut(4) {
-        chunk.swap(0, 2);
+        let px = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         // PPSSPP 的 swapchain alpha 通常是 0（只在部分画面有值）。显示层用
         // RGBA8888 直接交给 Slint，alpha=0 会变成全透明；统一按不透明处理。
-        chunk[3] = 255;
+        let out = (px & 0x0000_FF00)
+            | ((px & 0x00FF_0000) >> 16)
+            | ((px & 0x0000_00FF) << 16)
+            | 0xFF00_0000;
+        chunk.copy_from_slice(&out.to_le_bytes());
     }
 }
 
@@ -60,20 +101,19 @@ pub fn bgra_to_rgba_in_place(pixels: &mut [u8]) {
 pub fn a2b10g10r10_to_rgba_in_place(pixels: &mut [u8]) {
     for chunk in pixels.chunks_exact_mut(4) {
         let v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        let r = ((v & 0x3ff) >> 2) as u8;
-        let g = (((v >> 10) & 0x3ff) >> 2) as u8;
-        let b = (((v >> 20) & 0x3ff) >> 2) as u8;
-        chunk[0] = r;
-        chunk[1] = g;
-        chunk[2] = b;
-        chunk[3] = 255;
+        let r = (v >> 2) & 0xFF;
+        let g = (v >> 12) & 0xFF;
+        let b = (v >> 22) & 0xFF;
+        let out = r | (g << 8) | (b << 16) | 0xFF00_0000;
+        chunk.copy_from_slice(&out.to_le_bytes());
     }
 }
 
 /// 已经是 RGBA 的路径也强制 alpha = 255。
 pub fn force_opaque(pixels: &mut [u8]) {
     for chunk in pixels.chunks_exact_mut(4) {
-        chunk[3] = 255;
+        let px = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) | 0xFF00_0000;
+        chunk.copy_from_slice(&px.to_le_bytes());
     }
 }
 
@@ -125,6 +165,32 @@ mod tests {
         let mut pixels = vec![1, 2, 3, 0, 4, 5, 6, 0];
         force_opaque(&mut pixels);
         assert_eq!(pixels, vec![1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    #[test]
+    fn single_pass_copy_kernels_match_in_place_converters() {
+        let src_bgra = vec![0x11, 0x22, 0x33, 0x00, 0xAA, 0xBB, 0xCC, 0x7F];
+        let mut dst = vec![0u8; src_bgra.len()];
+        copy_bgra_to_rgba_opaque(&src_bgra, &mut dst);
+        let mut expected = src_bgra.clone();
+        bgra_to_rgba_in_place(&mut expected);
+        assert_eq!(dst, expected);
+
+        let src_rgba = vec![1, 2, 3, 0, 4, 5, 6, 12];
+        copy_rgba_opaque(&src_rgba, &mut dst);
+        let mut expected_rgba = src_rgba.clone();
+        force_opaque(&mut expected_rgba);
+        assert_eq!(dst, expected_rgba);
+
+        let p0: u32 = 0x3ff | (0x200 << 10) | (0x100 << 20) | (0x2 << 30);
+        let p1: u32 = 0x040 | (0x180 << 10) | (0x3c0 << 20) | (0x0 << 30);
+        let mut src_10 = Vec::new();
+        src_10.extend_from_slice(&p0.to_le_bytes());
+        src_10.extend_from_slice(&p1.to_le_bytes());
+        copy_a2b10g10r10_to_rgba_opaque(&src_10, &mut dst);
+        let mut expected_10 = src_10.clone();
+        a2b10g10r10_to_rgba_in_place(&mut expected_10);
+        assert_eq!(dst, expected_10);
     }
 
     #[test]

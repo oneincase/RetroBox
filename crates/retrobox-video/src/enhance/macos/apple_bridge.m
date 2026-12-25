@@ -519,6 +519,7 @@ typedef struct {
 @property (nonatomic, assign) uint32_t srOutH;
 @property (nonatomic, assign) MTLPixelFormat srInFmt;
 @property (nonatomic, strong) id<NSObject> spatialScalerObj;
+@property (nonatomic, strong) id<NSObject> spatialScalerBgraObj;
 @property (nonatomic, strong) id<MTLTexture> srInTex;
 @property (nonatomic, strong) id<MTLTexture> srOutTex;
 @property (nonatomic, strong) id<MTLTexture> srPostTex;
@@ -695,7 +696,7 @@ static bool rb_ensure_io_ring(RbMacosCtx *ctx, uint32_t w, uint32_t h) {
                                                                                  height:h
                                                                               mipmapped:NO];
     td.storageMode = ctx.device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
-    td.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+    td.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
 
     for (int i = 0; i < RB_IOSURFACE_SLOTS; ++i) {
         IOSurfaceRef surf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
@@ -704,6 +705,10 @@ static bool rb_ensure_io_ring(RbMacosCtx *ctx, uint32_t w, uint32_t h) {
             return false;
         }
         id<MTLTexture> tex = [ctx.device newTextureWithDescriptor:td iosurface:surf plane:0];
+        if (!tex) {
+            td.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+            tex = [ctx.device newTextureWithDescriptor:td iosurface:surf plane:0];
+        }
         if (!tex) {
             CFRelease(surf);
             [ctx releaseIoSurfaces];
@@ -749,6 +754,7 @@ static bool rb_ensure_sr_resources(
     MTLTextureUsage outUsage =
         MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
     id<MTLFXSpatialScaler> pendingScaler = nil;
+    id<MTLFXSpatialScaler> pendingBgraScaler = nil;
     if (@available(macOS 13.0, *)) {
         Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
         if (ctx.hasMetalFxSpatial && cls != Nil && outW >= inW && outH >= inH) {
@@ -765,6 +771,13 @@ static bool rb_ensure_sr_resources(
                 inUsage |= scaler.colorTextureUsage;
                 outUsage |= scaler.outputTextureUsage;
                 pendingScaler = scaler;
+            }
+            // 直出 BGRA IOSurface 缩放器：当锐化与复古滤镜均关闭时跳过额外的 rcas_and_retro 全屏拷贝 pass。
+            desc.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+            id<MTLFXSpatialScaler> bgraScaler = [desc newSpatialScalerWithDevice:ctx.device];
+            if (bgraScaler != nil) {
+                inUsage |= bgraScaler.colorTextureUsage;
+                pendingBgraScaler = bgraScaler;
             }
         }
     }
@@ -788,6 +801,7 @@ static bool rb_ensure_sr_resources(
     }
 
     ctx.spatialScalerObj = pendingScaler;
+    ctx.spatialScalerBgraObj = pendingBgraScaler;
     ctx.srInW = inW;
     ctx.srInH = inH;
     ctx.srOutW = outW;
@@ -932,6 +946,7 @@ void rb_macos_ctx_destroy(void *raw) {
         if (ctx.fiPendingCmd1) [ctx.fiPendingCmd1 waitUntilCompleted];
         [ctx releaseIoSurfaces];
         ctx.spatialScalerObj = nil;
+        ctx.spatialScalerBgraObj = nil;
         ctx.probePixelBuf = nil;
         ctx.probeLumaBuf = nil;
         ctx.queue = nil;
@@ -1006,14 +1021,11 @@ uintptr_t rb_macos_create_global_iosurface_bgra(
             return 0;
         }
         for (uint32_t y = 0; y < h; ++y) {
-            const uint8_t *srow = rgba + (size_t)y * (size_t)w * 4;
-            uint8_t *drow = base + (size_t)y * dstStride;
+            const uint32_t *srow = (const uint32_t *)(rgba + (size_t)y * (size_t)w * 4);
+            uint32_t *drow = (uint32_t *)(base + (size_t)y * dstStride);
             for (uint32_t x = 0; x < w; ++x) {
-                size_t i = (size_t)x * 4;
-                drow[i + 0] = srow[i + 2];
-                drow[i + 1] = srow[i + 1];
-                drow[i + 2] = srow[i + 0];
-                drow[i + 3] = srow[i + 3];
+                uint32_t px = srow[x];
+                drow[x] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16);
             }
         }
         IOSurfaceUnlock(surf, 0, NULL);
@@ -1047,14 +1059,11 @@ bool rb_macos_iosurface_readback(uintptr_t ptr, uint32_t w, uint32_t h, uint8_t 
         return false;
     }
     for (uint32_t y = 0; y < h; ++y) {
-        const uint8_t *srow = base + (size_t)y * srcStride;
-        uint8_t *drow = out_rgba + (size_t)y * (size_t)w * 4;
+        const uint32_t *srow = (const uint32_t *)(base + (size_t)y * srcStride);
+        uint32_t *drow = (uint32_t *)(out_rgba + (size_t)y * (size_t)w * 4);
         for (uint32_t x = 0; x < w; ++x) {
-            size_t i = (size_t)x * 4;
-            drow[i + 0] = srow[i + 2];
-            drow[i + 1] = srow[i + 1];
-            drow[i + 2] = srow[i + 0];
-            drow[i + 3] = 255;
+            uint32_t px = srow[x];
+            drow[x] = (px & 0x0000FF00u) | ((px & 0x00FF0000u) >> 16) | ((px & 0x000000FFu) << 16) | 0xFF000000u;
         }
     }
     IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, NULL);
@@ -1114,25 +1123,39 @@ static bool rb_run_sr_command(
 
     if ((mode == 0 || mode == 3) && ctx.spatialScalerObj != nil && out_w >= in_w && out_h >= in_h) {
         if (@available(macOS 13.0, *)) {
-            id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)ctx.spatialScalerObj;
-            scaler.colorTexture = inputTex;
-            scaler.inputContentWidth = in_w;
-            scaler.inputContentHeight = in_h;
-            scaler.outputTexture = ctx.srOutTex;
-            [scaler encodeToCommandBuffer:cmd];
-            usedMetalFx = true;
+            if (prefer_native && sharpness == 0 && retro_effect == 0 && ctx.spatialScalerBgraObj != nil) {
+                id<MTLFXSpatialScaler> bgraScaler = (id<MTLFXSpatialScaler>)ctx.spatialScalerBgraObj;
+                if ((ioTex.usage & bgraScaler.outputTextureUsage) == bgraScaler.outputTextureUsage) {
+                    bgraScaler.colorTexture = inputTex;
+                    bgraScaler.inputContentWidth = in_w;
+                    bgraScaler.inputContentHeight = in_h;
+                    bgraScaler.outputTexture = ioTex;
+                    [bgraScaler encodeToCommandBuffer:cmd];
+                    usedMetalFx = true;
+                    finalTex = ioTex;
+                }
+            }
+            if (!usedMetalFx) {
+                id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)ctx.spatialScalerObj;
+                scaler.colorTexture = inputTex;
+                scaler.inputContentWidth = in_w;
+                scaler.inputContentHeight = in_h;
+                scaler.outputTexture = ctx.srOutTex;
+                [scaler encodeToCommandBuffer:cmd];
+                usedMetalFx = true;
 
-            if (sharpness > 0 || retro_effect > 0 || prefer_native) {
-                id<MTLTexture> dst = prefer_native ? ioTex : ctx.srPostTex;
-                id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
-                [comp setComputePipelineState:ctx.psoRcasRetro];
-                [comp setTexture:ctx.srOutTex atIndex:0];
-                [comp setTexture:dst atIndex:1];
-                [comp setBytes:&params length:sizeof(params) atIndex:0];
-                [comp dispatchThreadgroups:MTLSizeMake((out_w + 7) / 8, (out_h + 7) / 8, 1)
-                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-                [comp endEncoding];
-                finalTex = dst;
+                if (sharpness > 0 || retro_effect > 0 || prefer_native) {
+                    id<MTLTexture> dst = prefer_native ? ioTex : ctx.srPostTex;
+                    id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
+                    [comp setComputePipelineState:ctx.psoRcasRetro];
+                    [comp setTexture:ctx.srOutTex atIndex:0];
+                    [comp setTexture:dst atIndex:1];
+                    [comp setBytes:&params length:sizeof(params) atIndex:0];
+                    [comp dispatchThreadgroups:MTLSizeMake((out_w + 7) / 8, (out_h + 7) / 8, 1)
+                         threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                    [comp endEncoding];
+                    finalTex = dst;
+                }
             }
         }
     }

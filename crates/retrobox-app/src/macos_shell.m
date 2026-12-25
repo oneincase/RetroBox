@@ -77,6 +77,7 @@ typedef struct {
     GLuint tex2d[RB_GL_SLOTS];
     uint32_t texW[RB_GL_SLOTS];
     uint32_t texH[RB_GL_SLOTS];
+    bool slotVerified[RB_GL_SLOTS];
 } RbGlIosurfaceState;
 
 static RbGlIosurfaceState g_gl_state = {0};
@@ -193,7 +194,8 @@ bool rb_gl_iosurface_blit(uintptr_t io_surface_ptr, uint32_t width, uint32_t hei
     bool ok = (cglErr == kCGLNoError);
     if (ok) {
         glBindTexture(GL_TEXTURE_2D, g_gl_state.tex2d[slot]);
-        if (g_gl_state.texW[slot] != width || g_gl_state.texH[slot] != height) {
+        bool resized = (g_gl_state.texW[slot] != width || g_gl_state.texH[slot] != height);
+        if (resized) {
             glTexImage2D(
                 GL_TEXTURE_2D,
                 0,
@@ -207,6 +209,7 @@ bool rb_gl_iosurface_blit(uintptr_t io_surface_ptr, uint32_t width, uint32_t hei
             );
             g_gl_state.texW[slot] = width;
             g_gl_state.texH[slot] = height;
+            g_gl_state.slotVerified[slot] = false;
         }
 
         glBindFramebuffer(GL_READ_FRAMEBUFFER, g_gl_state.readFbo);
@@ -214,16 +217,22 @@ bool rb_gl_iosurface_blit(uintptr_t io_surface_ptr, uint32_t width, uint32_t hei
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_gl_state.drawFbo);
         glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_gl_state.tex2d[slot], 0);
 
-        if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
-            glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        // 仅在首次绑定或尺寸变化时校验 FBO 完整性，避免每帧两次 glCheckFramebufferStatus 触发 CGL 驱动刷新。
+        if (!g_gl_state.slotVerified[slot]) {
+            if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
+                glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+                g_gl_state.slotVerified[slot] = true;
+            } else {
+                ok = false;
+            }
+        }
+        if (ok) {
             glBlitFramebuffer(
                 0, 0, (GLint)width, (GLint)height,
                 0, 0, (GLint)width, (GLint)height,
                 GL_COLOR_BUFFER_BIT,
                 GL_NEAREST
             );
-        } else {
-            ok = false;
         }
     }
 

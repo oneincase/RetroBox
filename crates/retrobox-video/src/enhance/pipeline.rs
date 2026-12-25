@@ -446,8 +446,11 @@ impl EnhancementPipeline {
             ..Default::default()
         };
 
-        // Stage 0: 节律去重与场景切换检测（CPU 帧直接采样；Metal IOSurface 零拷贝走 64×64 GPU 探针）
-        let need_cadence = !bypass_all && (eff_sr != SuperResMode::Off || eff_fg != FrameGenMode::Off);
+        // Stage 0: 节律去重与场景切换检测（CPU 帧直接采样；Metal IOSurface 零拷贝走 64×64 GPU 探针）。
+        // 当插帧关闭且走原生零拷贝直出（stage1_native）时，Stage 1 不会命中 CPU SR 缓存也无光流状态，
+        // 跳过同步 64×64 GPU 探针可消除每帧一次完整的 Metal commandBuffer + waitUntilCompleted 空泡。
+        let need_cadence = !bypass_all
+            && (eff_fg != FrameGenMode::Off || (eff_sr != SuperResMode::Off && !prefer_native));
         let (is_duplicate, scene_cut) = if !need_cadence {
             let prev_epoch = self.last_reset_epoch.replace(meta.reset_epoch);
             let epoch_changed = prev_epoch.is_some_and(|prev| prev != meta.reset_epoch);

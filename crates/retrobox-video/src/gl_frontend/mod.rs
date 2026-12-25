@@ -602,24 +602,32 @@ pub fn ensure_fbo(width: u32, height: u32, depth: bool, stencil: bool) {
     });
 }
 
-pub fn read_pixels(framebuffer: u32, width: u32, height: u32) -> Option<Vec<u8>> {
-    if width == 0 || height == 0 {
-        return None;
+pub fn read_pixels_into(framebuffer: u32, width: u32, height: u32, dst: &mut [u8]) -> bool {
+    let Some(need) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return false;
+    };
+    if need == 0 || dst.len() < need {
+        return false;
     }
     if framebuffer == 0 {
         let (depth, stencil) = frontend_ref(|f| (f.depth, f.stencil)).unwrap_or((false, false));
         ensure_fbo(width, height, depth, stencil);
     }
-    let (default_fb, procs) = frontend_ref(|f| (f.framebuffer, f.procs))?;
+    let Some((default_fb, procs)) = frontend_ref(|f| (f.framebuffer, f.procs)) else {
+        return false;
+    };
     let fb = if framebuffer == 0 {
         default_fb
     } else {
         framebuffer
     };
     if fb == 0 {
-        return None;
+        return false;
     }
-    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    let pixels = &mut dst[..need];
     unsafe {
         (procs.bind_framebuffer)(GL_READ_FRAMEBUFFER, fb);
         (procs.read_pixels)(
@@ -641,7 +649,16 @@ pub fn read_pixels(framebuffer: u32, width: u32, height: u32) -> Option<Vec<u8>>
         let (a, b) = pixels.split_at_mut(bottom_start);
         a[top_start..top_start + stride].swap_with_slice(&mut b[..stride]);
     }
-    Some(pixels)
+    true
+}
+
+pub fn read_pixels(framebuffer: u32, width: u32, height: u32) -> Option<Vec<u8>> {
+    let need = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if need == 0 {
+        return None;
+    }
+    let mut pixels = vec![0u8; need];
+    read_pixels_into(framebuffer, width, height, &mut pixels).then_some(pixels)
 }
 
 unsafe extern "C" fn get_proc_address_cb(name: *const c_char) -> *const c_void {

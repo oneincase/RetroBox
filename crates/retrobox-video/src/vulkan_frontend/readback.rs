@@ -177,6 +177,13 @@ pub fn readback_current(width: u32, height: u32) -> Option<crate::vulkan_frame::
     unsafe { frontend.readback(width, height) }
 }
 
+/// 零分配回读：把当前帧 `set_image` 交来的 image 直接单遍转码写入调用方缓冲（如 SHM 槽位）。
+pub fn readback_current_into(width: u32, height: u32, dst: &mut [u8]) -> Option<(u32, u32)> {
+    let guard = FRONTEND.lock().unwrap();
+    let frontend = guard.0.as_ref()?;
+    unsafe { frontend.readback_into(width, height, dst) }
+}
+
 pub(super) fn build_frontend(dev: VulkanDevice, sync_mask: u32) -> Box<VulkanFrontend> {
     let mut frontend = Box::new(VulkanFrontend {
         dev,
@@ -269,6 +276,7 @@ impl VulkanFrontend {
                 staging_buffer: ash::vk::Buffer::null(),
                 staging_memory: ash::vk::DeviceMemory::null(),
                 staging_size: 0,
+                mapped_ptr: std::ptr::null_mut(),
                 width: 0,
                 height: 0,
                 in_flight: false,
@@ -308,20 +316,27 @@ impl VulkanFrontend {
             .dev
             .instance
             .get_physical_device_memory_properties(self.dev.physical_device);
-        let mut found = None;
+        let desired_cached = ash::vk::MemoryPropertyFlags::HOST_VISIBLE
+            | ash::vk::MemoryPropertyFlags::HOST_COHERENT
+            | ash::vk::MemoryPropertyFlags::HOST_CACHED;
+        let desired_basic = ash::vk::MemoryPropertyFlags::HOST_VISIBLE
+            | ash::vk::MemoryPropertyFlags::HOST_COHERENT;
+        let mut found_cached = None;
+        let mut found_basic = None;
         for i in 0..mem_props.memory_type_count as usize {
-            let ty = mem_props.memory_types[i];
-            if req.memory_type_bits & (1 << i) != 0
-                && ty.property_flags.contains(
-                    ash::vk::MemoryPropertyFlags::HOST_VISIBLE
-                        | ash::vk::MemoryPropertyFlags::HOST_COHERENT,
-                )
-            {
-                found = Some(i as u32);
+            if req.memory_type_bits & (1 << i) == 0 {
+                continue;
+            }
+            let flags = mem_props.memory_types[i].property_flags;
+            if flags.contains(desired_cached) && found_cached.is_none() {
+                found_cached = Some(i as u32);
                 break;
             }
+            if flags.contains(desired_basic) && found_basic.is_none() {
+                found_basic = Some(i as u32);
+            }
         }
-        let Some(mem_index) = found else {
+        let Some(mem_index) = found_cached.or(found_basic) else {
             device.destroy_buffer(buffer, None);
             eprintln!("[vulkan] no host-visible memory type for staging");
             return;
@@ -347,9 +362,18 @@ impl VulkanFrontend {
             eprintln!("[vulkan] bind staging memory failed: {e:?}");
             return;
         }
+        // 持久映射整块 staging memory，避免每帧重复 vkMapMemory/vkUnmapMemory 系统开销。
+        let mapped_ptr = device
+            .map_memory(memory, 0, ash::vk::WHOLE_SIZE, ash::vk::MemoryMapFlags::empty())
+            .map(|p| p.cast::<u8>())
+            .unwrap_or(std::ptr::null_mut());
         let mut reader = self.reader.borrow_mut();
         // 调用方已等待旧槽位的 fence。容量取缓冲区的逻辑长度，不能用对齐后的分配大小。
         let slot = &mut reader.slots[slot_index];
+        if !slot.mapped_ptr.is_null() && slot.staging_memory != ash::vk::DeviceMemory::null() {
+            device.unmap_memory(slot.staging_memory);
+            slot.mapped_ptr = std::ptr::null_mut();
+        }
         if slot.staging_buffer != ash::vk::Buffer::null() {
             device.destroy_buffer(slot.staging_buffer, None);
             device.free_memory(slot.staging_memory, None);
@@ -357,6 +381,7 @@ impl VulkanFrontend {
         slot.staging_buffer = buffer;
         slot.staging_memory = memory;
         slot.staging_size = need;
+        slot.mapped_ptr = mapped_ptr;
     }
 
     /// 阶段 3：把核心最近一次 set_image 的图像读回为 RGBA。
@@ -367,15 +392,39 @@ impl VulkanFrontend {
         width: u32,
         height: u32,
     ) -> Option<crate::vulkan_frame::ReadbackFrame> {
+        let need = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        if need == 0 {
+            return None;
+        }
+        let mut rgba = vec![0u8; need];
+        let (w, h) = self.readback_into(width, height, &mut rgba)?;
+        Some(crate::vulkan_frame::ReadbackFrame {
+            width: w,
+            height: h,
+            rgba,
+        })
+    }
+
+    /// 零分配单遍回读：直接把 GPU staging 图像转换写入 `dst[..width*height*4]`。
+    pub unsafe fn readback_into(
+        &self,
+        width: u32,
+        height: u32,
+        dst: &mut [u8],
+    ) -> Option<(u32, u32)> {
         let image = self.callbacks.image.lock().ok()?.take()?;
         if width == 0 || height == 0 {
+            return None;
+        }
+        let need = (width as u64).checked_mul(height as u64)?.checked_mul(4)?;
+        let need_usize = usize::try_from(need).ok()?;
+        if dst.len() < need_usize {
             return None;
         }
         self.ensure_reader_ready();
         let count = self.reader.borrow().slots.len();
         let slot_index = (self.callbacks.sync_index.load(Ordering::Acquire) as usize)
             .checked_rem(count)?;
-        let need = (width as u64).checked_mul(height as u64)?.checked_mul(4)?;
         if reader_slot_in_flight(&self.reader, slot_index) {
             let fence = self.reader.borrow().slots[slot_index].fence;
             self.dev
@@ -409,7 +458,7 @@ impl VulkanFrontend {
         if raw_image == ash::vk::Image::null() {
             return None;
         }
-        let (pool, cb, fence, staging) = {
+        let (pool, cb, fence, staging, memory, mapped_ptr) = {
             let reader = self.reader.borrow();
             let slot = &reader.slots[slot_index];
             (
@@ -417,6 +466,8 @@ impl VulkanFrontend {
                 slot.command_buffer,
                 slot.fence,
                 slot.staging_buffer,
+                slot.staging_memory,
+                slot.mapped_ptr,
             )
         };
         if staging == ash::vk::Buffer::null()
@@ -429,17 +480,23 @@ impl VulkanFrontend {
         device
             .reset_command_pool(pool, ash::vk::CommandPoolResetFlags::empty())
             .ok()?;
-        let begin = ash::vk::CommandBufferBeginInfo::default();
+        let begin = ash::vk::CommandBufferBeginInfo {
+            flags: ash::vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT,
+            ..Default::default()
+        };
         if device.begin_command_buffer(cb, &begin).is_err() {
             return None;
         }
 
+        let core_access = ash::vk::AccessFlags::MEMORY_READ
+            | ash::vk::AccessFlags::MEMORY_WRITE
+            | ash::vk::AccessFlags::SHADER_READ
+            | ash::vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+            | ash::vk::AccessFlags::TRANSFER_WRITE;
         // 1) image layout → TRANSFER_SRC_OPTIMAL
         let barrier_src = ash::vk::ImageMemoryBarrier {
             s_type: ash::vk::StructureType::IMAGE_MEMORY_BARRIER,
-            src_access_mask: ash::vk::AccessFlags::MEMORY_READ
-                | ash::vk::AccessFlags::SHADER_READ
-                | ash::vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            src_access_mask: core_access,
             dst_access_mask: ash::vk::AccessFlags::TRANSFER_READ,
             old_layout: image.layout,
             new_layout: ash::vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
@@ -494,9 +551,7 @@ impl VulkanFrontend {
             old_layout: ash::vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             new_layout: image.layout,
             src_access_mask: ash::vk::AccessFlags::TRANSFER_READ,
-            dst_access_mask: ash::vk::AccessFlags::MEMORY_READ
-                | ash::vk::AccessFlags::SHADER_READ
-                | ash::vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            dst_access_mask: core_access,
             ..barrier_src
         };
         device.cmd_pipeline_barrier(
@@ -516,20 +571,23 @@ impl VulkanFrontend {
             p_command_buffers: &cb,
             ..Default::default()
         };
-        // vkQueueWaitIdle 本身也需要主机侧互斥。连续保护等待与提交，
-        // 让核心不能在两者之间插入工作。共享队列提交后靠队列内的
-        // barrier 排序；独立队列需等复制完成后才能让核心复用图像。
+        // 共享队列（所有 context negotiation 核心）内由队列 FIFO 顺序与上方 ALL_COMMANDS→TRANSFER
+        // barrier 保证可见性，跳过多余的 vkQueueWaitIdle 以消除每帧双重 CPU↔GPU 同步空泡；
+        // 仅当回读位于独立队列时才需先等渲染队列排空并跨等复制完成。
+        let shared_queue = self.dev.queue == self.dev.readback_queue;
         let queue = self.callbacks.queue.readback();
-        if let Err(e) = device.queue_wait_idle(self.dev.queue) {
-            eprintln!("[vulkan] queue_wait_idle before readback failed: {e:?}");
-            return None;
+        if !shared_queue {
+            if let Err(e) = device.queue_wait_idle(self.dev.queue) {
+                eprintln!("[vulkan] queue_wait_idle before readback failed: {e:?}");
+                return None;
+            }
         }
         if let Err(e) = device.queue_submit(self.dev.readback_queue, &[submit], fence) {
             eprintln!("[vulkan] queue_submit readback failed: {e:?}");
             return None;
         }
         self.reader.borrow_mut().slots[slot_index].in_flight = true;
-        let separate_queue = (self.dev.queue != self.dev.readback_queue).then_some(queue);
+        let separate_queue = (!shared_queue).then_some(queue);
         let completed = device.wait_for_fences(&[fence], true, u64::MAX);
         drop(separate_queue);
         if let Err(e) = completed {
@@ -543,28 +601,28 @@ impl VulkanFrontend {
             reader.slots[slot_index].height = height;
         }
 
-        // 4) 读 staging memory（host coherent）
-        let memory = {
-            let reader = self.reader.borrow();
-            reader.slots[slot_index].staging_memory
-        };
-        let ptr = device
-            .map_memory(memory, 0, need, ash::vk::MemoryMapFlags::empty())
-            .ok()?;
-        let mut rgba = std::slice::from_raw_parts(ptr as *const u8, need as usize).to_vec();
-        device.unmap_memory(memory);
-        if is_a2b10 {
-            crate::vulkan_frame::a2b10g10r10_to_rgba_in_place(&mut rgba);
-        } else if bgra {
-            crate::vulkan_frame::bgra_to_rgba_in_place(&mut rgba);
+        // 4) 单遍读 staging memory（优先持久映射 + HOST_CACHED）并直接转码写入目标缓冲
+        let (src_ptr, temp_mapped) = if !mapped_ptr.is_null() {
+            (mapped_ptr as *const u8, false)
         } else {
-            crate::vulkan_frame::force_opaque(&mut rgba);
+            let p = device
+                .map_memory(memory, 0, need, ash::vk::MemoryMapFlags::empty())
+                .ok()?;
+            (p as *const u8, true)
+        };
+        let src = std::slice::from_raw_parts(src_ptr, need_usize);
+        let out = &mut dst[..need_usize];
+        if is_a2b10 {
+            crate::vulkan_frame::copy_a2b10g10r10_to_rgba_opaque(src, out);
+        } else if bgra {
+            crate::vulkan_frame::copy_bgra_to_rgba_opaque(src, out);
+        } else {
+            crate::vulkan_frame::copy_rgba_opaque(src, out);
         }
-        Some(crate::vulkan_frame::ReadbackFrame {
-            width,
-            height,
-            rgba,
-        })
+        if temp_mapped {
+            device.unmap_memory(memory);
+        }
+        Some((width, height))
     }
 }
 
@@ -593,6 +651,10 @@ impl Drop for VulkanFrontend {
         let device = &self.dev.device;
         for slot in self.reader.borrow().slots.iter() {
             unsafe {
+                if !slot.mapped_ptr.is_null() && slot.staging_memory != ash::vk::DeviceMemory::null()
+                {
+                    device.unmap_memory(slot.staging_memory);
+                }
                 if slot.staging_buffer != ash::vk::Buffer::null() {
                     device.destroy_buffer(slot.staging_buffer, None);
                 }
