@@ -34,7 +34,8 @@ jobs:
       - name: Check shell script syntax
         run: bash -n prototype/scripts/*.sh
       - name: Validate workflow YAML files
-        run: ruby -ryaml -e 'Dir[".github/workflows/*.yml"].sort.each { |f| YAML.load_file(f); puts "OK #{f}" }'
+        run: |
+          ruby -ryaml -e 'Dir[".github/workflows/*.yml"].sort.each { |f| YAML.load_file(f); puts "OK #{f}" }'
 
   rust-check-and-test:
     strategy:

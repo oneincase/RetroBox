@@ -54,6 +54,10 @@ else
     fi
   done
 fi
+if ! command -v glslang >/dev/null 2>&1 && ! command -v glslangValidator >/dev/null 2>&1; then
+  echo "ERROR: glslang (or glslangValidator) not found; install via 'brew install glslang' so patched Vulkan shaders compile." >&2
+  exit 1
+fi
 MVK_PREFIX="$(brew --prefix molten-vk 2>/dev/null || echo /opt/homebrew/opt/molten-vk)"
 cmake -G Ninja -S . -B build-macos \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \

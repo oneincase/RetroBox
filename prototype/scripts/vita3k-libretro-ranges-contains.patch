@@ -1,0 +1,164 @@
+diff --git a/vita3k/config/src/settings.cpp b/vita3k/config/src/settings.cpp
+index 89c9418..9650fda 100644
+--- a/vita3k/config/src/settings.cpp
++++ b/vita3k/config/src/settings.cpp
+@@ -407,7 +407,7 @@ std::vector<std::pair<std::string, bool>> get_modules_list(
+         }
+ 
+         for (auto &m : modules)
+-            m.second = std::ranges::contains(lle_modules, m.first);
++            m.second = ([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(lle_modules, m.first);
+ 
+         std::ranges::sort(modules, [](const auto &a, const auto &b) {
+             if (a.second == b.second)
+diff --git a/vita3k/module/src/load_module.cpp b/vita3k/module/src/load_module.cpp
+index b083fd3..1e2d07b 100644
+--- a/vita3k/module/src/load_module.cpp
++++ b/vita3k/module/src/load_module.cpp
+@@ -169,13 +169,13 @@ bool is_lle_module(SceSysmoduleModuleId module_id, EmuEnvState &emuenv) {
+ 
+     if (have_paths) {
+         if (emuenv.cfg.current_config.modules_mode != ModulesMode::MANUAL) {
+-            if (std::ranges::contains(auto_lle_modules, module_id))
++            if (([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(auto_lle_modules, module_id))
+                 return true;
+         }
+ 
+         if (emuenv.cfg.current_config.modules_mode != ModulesMode::AUTOMATIC) {
+             for (auto path : paths) {
+-                if (std::ranges::contains(emuenv.cfg.current_config.lle_modules, path))
++                if (([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(emuenv.cfg.current_config.lle_modules, path))
+                     return true;
+             }
+         }
+@@ -199,11 +199,11 @@ bool is_lle_module(const std::string &module_name, EmuEnvState &emuenv) {
+     if (auto_lle_module_names.empty())
+         auto_lle_module_names = init_auto_lle_module_names();
+     if (emuenv.cfg.current_config.modules_mode != ModulesMode::AUTOMATIC) {
+-        if (std::ranges::contains(emuenv.cfg.current_config.lle_modules, module_name))
++        if (([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(emuenv.cfg.current_config.lle_modules, module_name))
+             return true;
+     }
+     if (emuenv.cfg.current_config.modules_mode != ModulesMode::MANUAL) {
+-        if (std::ranges::contains(auto_lle_module_names, module_name))
++        if (([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(auto_lle_module_names, module_name))
+             return true;
+     }
+     return false;
+diff --git a/vita3k/modules/SceSysmem/SceSysmem.cpp b/vita3k/modules/SceSysmem/SceSysmem.cpp
+index 9b1df48..8769256 100644
+--- a/vita3k/modules/SceSysmem/SceSysmem.cpp
++++ b/vita3k/modules/SceSysmem/SceSysmem.cpp
+@@ -145,7 +145,7 @@ EXPORT(SceUID, sceKernelAllocMemBlock, const char *pName, SceKernelMemBlockType
+         // An app can't choose an address, a physical address or a base block
+         constexpr SceUInt32 ALLOWED_ATTRS = SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_ENABLE_OPEN
+             | SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_PHYCONT;
+-        if (!std::ranges::contains(OPT_SIZES, optp->size))
++        if (!([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(OPT_SIZES, optp->size))
+             return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT_SIZE);
+         // The last word of the largest option must be 0
+         if (optp->size == sizeof(SceKernelAllocMemBlockOpt) && optp->reserved[9] != 0)
+diff --git a/vita3k/modules/SceSysmodule/SceSysmodule.cpp b/vita3k/modules/SceSysmodule/SceSysmodule.cpp
+index a7ced6a..238f8ed 100644
+--- a/vita3k/modules/SceSysmodule/SceSysmodule.cpp
++++ b/vita3k/modules/SceSysmodule/SceSysmodule.cpp
+@@ -191,7 +191,7 @@ EXPORT(int, sceSysmoduleIsLoadedInternal, SceSysmoduleInternalModuleId module_id
+         return RET_ERROR(SCE_SYSMODULE_ERROR_INVALID_VALUE);
+ 
+     std::lock_guard<std::mutex> guard(emuenv.kernel.mutex);
+-    if (std::ranges::contains(emuenv.kernel.loaded_internal_sysmodules, module_id))
++    if (([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(emuenv.kernel.loaded_internal_sysmodules, module_id))
+         return SCE_SYSMODULE_LOADED;
+     else
+         return RET_ERROR(SCE_SYSMODULE_ERROR_UNLOADED);
+diff --git a/vita3k/ngs/src/ngs.cpp b/vita3k/ngs/src/ngs.cpp
+index b06f4f6..3de155d 100644
+--- a/vita3k/ngs/src/ngs.cpp
++++ b/vita3k/ngs/src/ngs.cpp
+@@ -219,7 +219,7 @@ bool Voice::remove_patch(const MemState &mem, const Ptr<Patch> patch) {
+     const std::lock_guard<std::mutex> guard(*voice_mutex);
+     bool found = false;
+     for (auto &patches_1 : patches) {
+-        if (std::ranges::contains(patches_1, patch)) {
++        if (([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(patches_1, patch)) {
+             found = true;
+             break;
+         }
+diff --git a/vita3k/ngs/src/route.cpp b/vita3k/ngs/src/route.cpp
+index fff2007..92b004d 100644
+--- a/vita3k/ngs/src/route.cpp
++++ b/vita3k/ngs/src/route.cpp
+@@ -33,7 +33,7 @@ bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue,
+             continue;
+ 
+         Voice *dest = patch->dest.get(mem);
+-        if (!dest || !std::ranges::contains(voice_queue, dest))
++        if (!dest || !([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(voice_queue, dest))
+             continue;
+ 
+         const std::lock_guard<std::mutex> guard(*dest->voice_mutex);
+diff --git a/vita3k/overlay/src/display_manager.cpp b/vita3k/overlay/src/display_manager.cpp
+index 5d8e1ce..d8f09e7 100644
+--- a/vita3k/overlay/src/display_manager.cpp
++++ b/vita3k/overlay/src/display_manager.cpp
+@@ -97,7 +97,7 @@ void display_manager::dispose(const std::vector<uint32_t> &uids) {
+     }
+ 
+     std::erase_if(m_dirty_list, [&uids](const std::shared_ptr<overlay> &e) {
+-        return std::ranges::contains(uids, e->uid);
++        return ([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(uids, e->uid);
+     });
+ }
+ 
+diff --git a/vita3k/shader/include/shader/decoder_detail.h b/vita3k/shader/include/shader/decoder_detail.h
+index d2a346c..4b61269 100644
+--- a/vita3k/shader/include/shader/decoder_detail.h
++++ b/vita3k/shader/include/shader/decoder_detail.h
+@@ -90,7 +90,7 @@ private:
+             }
+         }
+ 
+-        assert(!std::ranges::contains(masks, 0));
++        assert(!([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(masks, 0));
+ 
+         return std::make_tuple(masks, shifts);
+     }
+diff --git a/vita3k/util/include/util/vector_utils.h b/vita3k/util/include/util/vector_utils.h
+index 59a065d..ee1991f 100644
+--- a/vita3k/util/include/util/vector_utils.h
++++ b/vita3k/util/include/util/vector_utils.h
+@@ -62,7 +62,7 @@ size_t find_index(const T &v, const V &value) {
+ 
+ template <typename T, typename V>
+ bool push_if_not_exists(T &v, const V &value) {
+-    if (!std::ranges::contains(v, value)) {
++    if (std::ranges::find(v, value) == v.end()) {
+         v.push_back(value);
+         return false;
+     } else {
+diff --git a/vita3k/util/src/android_driver.cpp b/vita3k/util/src/android_driver.cpp
+index 1be53bd..7909e4b 100644
+--- a/vita3k/util/src/android_driver.cpp
++++ b/vita3k/util/src/android_driver.cpp
+@@ -330,7 +330,7 @@ bool is_safe_driver_relative_path(const fs::path &relative_path) {
+     if (relative_path.empty() || relative_path == "." || relative_path.is_absolute())
+         return false;
+ 
+-    return !std::ranges::contains(relative_path, "..");
++    return !([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(relative_path, "..");
+ }
+ 
+ std::optional<std::string> read_driver_library_name_from_meta(const fs::path &meta_path) {
+diff --git a/vita3k/util/src/tracy.cpp b/vita3k/util/src/tracy.cpp
+index 4a5a587..2edf123 100644
+--- a/vita3k/util/src/tracy.cpp
++++ b/vita3k/util/src/tracy.cpp
+@@ -83,7 +83,7 @@ void load_from(const std::vector<std::string> &active_modules_str) {
+ void cleanup(std::vector<std::string> &active_modules_str) {
+     // remove if not found in tracy_available_advanced_profiling_modules
+     std::erase_if(active_modules_str, [](const std::string &module) {
+-        return !std::ranges::contains(get_tracy_available_advanced_profiling_modules(), module);
++        return !([&](const auto &_rb_c, const auto &_rb_v) { return std::ranges::find(_rb_c, _rb_v) != std::ranges::end(_rb_c); })(get_tracy_available_advanced_profiling_modules(), module);
+     });
+ }
+ 

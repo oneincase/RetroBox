@@ -191,7 +191,7 @@ jobs:
         if: ${{ steps.cores-state.outputs.ready != 'true' }}
         run: |
           for attempt in 1 2 3; do
-            if brew install molten-vk ant cmake ninja openssl@3; then
+            if brew install molten-vk ant cmake ninja openssl@3 glslang; then
               break
             fi
             [[ "$attempt" -lt 3 ]] || exit 1
@@ -401,7 +401,7 @@ jobs:
         run: |
           $pkgs = @()
           if ("${{ steps.cores-state.outputs.ready }}" -ne "true") {
-            $pkgs += @("ant", "ninja", "strawberryperl")
+            $pkgs += @("ant", "ninja", "strawberryperl", "nasm")
           }
           if ("${{ steps.cfg.outputs.package_release }}" -eq "true") {
             $pkgs += "nsis"
@@ -415,6 +415,7 @@ jobs:
             }
           }
           "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Cache Vita3K vcpkg dependencies

@@ -292,11 +292,17 @@ if ($Filter -eq "vita3k" -or ($BuildVita3k -and $Filter -eq "all")) {
     $prevPath = $env:Path
     $prevMsystem = $env:MSYSTEM
     try {
-        # Keep Vita3K on pure MSVC + Strawberry Perl without MSYS2/MinGW PATH leakage.
+        # Keep Vita3K on pure MSVC + Strawberry Perl + NASM without MSYS2/MinGW PATH leakage.
         Remove-Item Env:\MSYSTEM -ErrorAction SilentlyContinue
         $env:Path = (($env:Path -split ';') | Where-Object { $_ -and $_ -notlike "*\msys64\*" -and $_ -notlike "*\Strawberry\c\*" }) -join ';'
+        if (Test-Path "C:\Program Files\NASM\nasm.exe") {
+            $env:Path = "C:\Program Files\NASM;$env:Path"
+        }
         if (Test-Path "C:\Strawberry\perl\bin\perl.exe") {
             $env:Path = "C:\Strawberry\perl\bin;$env:Path"
+        }
+        if (-not (Get-Command nasm.exe -ErrorAction SilentlyContinue)) {
+            throw "nasm.exe not found in PATH; install NASM (e.g. choco install nasm) for Vita3K static OpenSSL."
         }
         $vcpkgRoot = if ($env:VCPKG_ROOT) { $env:VCPKG_ROOT } elseif ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } elseif (Test-Path "C:\vcpkg") { "C:\vcpkg" } else { "" }
         if ($vcpkgRoot -and (Test-Path (Join-Path $vcpkgRoot ".git")) -and (Test-Path "vcpkg.json")) {

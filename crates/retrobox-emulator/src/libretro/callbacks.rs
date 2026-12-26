@@ -35,6 +35,18 @@ pub fn port_rumble_states() -> [(u16, u16); MAX_CONTROLLER_PORTS] {
     })
 }
 
+#[inline]
+fn update_rumble_bits(slot: &std::sync::atomic::AtomicU32, keep_mask: u32, shift: u32, strength: u16) {
+    let mut cur = slot.load(Ordering::Relaxed);
+    loop {
+        let next = (cur & keep_mask) | (u32::from(strength) << shift);
+        match slot.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(prev) => cur = prev,
+        }
+    }
+}
+
 pub(super) unsafe extern "C" fn set_rumble_state(
     port: u32,
     effect: u32,
@@ -45,19 +57,11 @@ pub(super) unsafe extern "C" fn set_rumble_state(
     };
     match effect {
         RETRO_RUMBLE_STRONG => {
-            let _ = slot.fetch_update(
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-                |cur| Some((u32::from(strength) << 16) | (cur & 0xFFFF)),
-            );
+            update_rumble_bits(slot, 0x0000_FFFF, 16, strength);
             true
         }
         RETRO_RUMBLE_WEAK => {
-            let _ = slot.fetch_update(
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-                |cur| Some((cur & 0xFFFF_0000) | u32::from(strength)),
-            );
+            update_rumble_bits(slot, 0xFFFF_0000, 0, strength);
             true
         }
         _ => false,

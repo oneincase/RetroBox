@@ -201,6 +201,7 @@ if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) 
   clone_pinned_repo https://github.com/WizzardSK/vita3k-libretro.git "$vita3k_dir" "$VITA3K_REV" --recursive --depth=1 -b libretro
   (
     cd "$vita3k_dir"
+    apply_patch_safe "$vita3k_dir" "$SCRIPT_DIR/vita3k-libretro-ranges-contains.patch"
     cc="${CC:-$(command -v clang-20 || command -v clang || true)}"
     cxx="${CXX:-$(command -v clang++-20 || command -v clang++ || true)}"
     [[ -n "$cc" && -n "$cxx" ]] || { echo "ERROR: Vita3K requires clang-20/clang++-20 (C++23)" >&2; exit 1; }
@@ -240,7 +241,7 @@ if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; 
     apply_patch_safe "$cemu_dir" "$SCRIPT_DIR/cemu-libretro-04-addon-titles.patch"
     cc="${CC:-$(command -v gcc-12 || command -v gcc || true)}"
     cxx="${CXX:-$(command -v g++-12 || command -v g++ || true)}"
-    make -j"$JOBS" CC="$cc" CXX="$cxx" LDFLAGS="-static-libgcc -static-libstdc++"
+    make -j"$JOBS" CC="$cc" CXX="$cxx"
     built="$(find . -maxdepth 2 -name 'parallel_gx2_libretro.so' -o -name 'cemu_libretro.so' | head -n 1 || true)"
     [[ -n "$built" ]] || { echo "ERROR: parallel_gx2_libretro.so missing after build" >&2; exit 1; }
     strip --strip-unneeded "$built" || true
