@@ -155,7 +155,13 @@ fn startup_timeout_with_addons(platform: &str, rom: &Path, addon_hints: &[PathBu
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
     };
-    if platform == "wiiu" && (is_zip(rom) || addon_hints.iter().any(|p| is_zip(p))) {
+    let zip_disc_platform = matches!(
+        platform,
+        "wiiu" | "saturn" | "ps1" | "segacd" | "dreamcast" | "pcfx"
+    );
+    if (zip_disc_platform && is_zip(rom))
+        || (platform == "wiiu" && addon_hints.iter().any(|p| is_zip(p)))
+    {
         ZIP_EXTRACT_STARTUP_TIMEOUT
     } else {
         STARTUP_TIMEOUT

@@ -9,6 +9,7 @@ use std::sync::Mutex;
 unsafe extern "C" {
     fn retrobox_macos_set_dock_icon(rgba_premul: *const u8, width: u32, height: u32);
     fn retrobox_macos_minimize_key_window();
+    fn retrobox_macos_configure_frameless_window(ns_view_ptr: *mut std::ffi::c_void);
     fn rb_gl_iosurface_init() -> bool;
     fn rb_gl_iosurface_tex_id(slot: u32) -> u32;
     fn rb_gl_iosurface_context_ready() -> bool;
@@ -181,5 +182,26 @@ pub(crate) fn minimize_window(ui: &AppWindow) {
     {
         use slint::ComponentHandle;
         ui.window().set_minimized(true);
+    }
+}
+
+/// 为 macOS 无边框窗口启用 `borderless_game` 全屏模式并隐藏原生标题栏/系统菜单栏遮挡。
+pub(crate) fn configure_frameless_fullscreen(win: &slint::winit_030::winit::window::Window) {
+    #[cfg(target_os = "macos")]
+    {
+        use slint::winit_030::winit::platform::macos::WindowExtMacOS;
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        win.set_borderless_game(true);
+        if let Ok(handle) = win.window_handle() {
+            if let RawWindowHandle::AppKit(raw) = handle.as_raw() {
+                unsafe {
+                    retrobox_macos_configure_frameless_window(raw.ns_view.as_ptr());
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = win;
     }
 }

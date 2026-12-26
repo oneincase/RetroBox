@@ -953,4 +953,93 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn zip_disc_bin_only_sniffs_saturn_without_breaking_arcade_zip() {
+        use flate2::{write::DeflateEncoder, Compression};
+        use std::io::Write;
+
+        // 构造极简单条目 Deflate ZIP（无需引入额外 dev-dependency）
+        fn build_deflate_zip(entry_name: &str, payload: &[u8]) -> Vec<u8> {
+            let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(payload).unwrap();
+            let comp = enc.finish().unwrap();
+            let name_b = entry_name.as_bytes();
+            let mut out = Vec::new();
+            // Local file header
+            out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+            out.extend_from_slice(&20u16.to_le_bytes()); // version
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&8u16.to_le_bytes()); // deflate
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes()); // crc
+            out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_b);
+            out.extend_from_slice(&comp);
+
+            let cd_offset = out.len() as u32;
+            // Central directory header
+            out.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&8u16.to_le_bytes()); // deflate
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes()); // local header offset = 0
+            out.extend_from_slice(name_b);
+            let cd_size = (out.len() as u32) - cd_offset;
+
+            // EOCD
+            out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&cd_size.to_le_bytes());
+            out.extend_from_slice(&cd_offset.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out
+        }
+
+        let dir = std::env::temp_dir().join(format!("retrobox-saturn-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut saturn_bin = vec![0u8; 8192];
+        saturn_bin[..16].copy_from_slice(&[
+            0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x02,
+            0x00, 0x01,
+        ]);
+        saturn_bin[16..31].copy_from_slice(b"SEGA SEGASATURN");
+        let saturn_zip = dir.join("shining3.bin.zip");
+        std::fs::write(&saturn_zip, build_deflate_zip("game.bin", &saturn_bin)).unwrap();
+        assert_eq!(sniff_zip_platform(&saturn_zip), Some("saturn"));
+        assert_eq!(profile_for_path(&saturn_zip).map(|p| p.id), Some("saturn"));
+        assert!(valid_lazy_rom_path(
+            profile_for("saturn").unwrap(),
+            &saturn_zip,
+            &[]
+        ));
+
+        let arcade_zip = dir.join("mslug.zip");
+        std::fs::write(&arcade_zip, build_deflate_zip("201-p1.bin", &[0x55u8; 8192])).unwrap();
+        assert_eq!(sniff_zip_platform(&arcade_zip), None);
+        assert_eq!(profile_for_path(&arcade_zip).map(|p| p.id), Some("arcade"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

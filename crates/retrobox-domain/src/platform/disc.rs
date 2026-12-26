@@ -252,11 +252,12 @@ fn file_contains(path: &Path, needle: &[u8], limit: u64) -> bool {
     false
 }
 
-/// 扫 zip 中央目录（只读 EOCD / ZIP64 EOCD + 中央目录文件名区，不解压、不依赖 zip crate）消歧：
-/// - 含 `.cue`/`.chd`/`.ccd`/`.toc`/`.m3u` → `"ps1"`（优先于 PSN/自制 zip）
+/// 扫 zip 中央目录（只读 EOCD / ZIP64 EOCD + 中央目录文件名区，不整包解压）消歧：
 /// - 含 `eboot.bin` 或 `sce_sys/param.sfo` → `"psv"`（VPK 或 NoNpDrm Vita 归档）
 /// - 含 Wii U NUS（同级 `title.tmd` + `title.tik`/`*.app`）、Loadiine（`code/*.rpx` + `meta/meta.xml`/`content/`）
 ///   或 `.wua`/`.wud`/`.wux` → `"wiiu"`
+/// - 含 `.bin`/`.iso`/`.img` 时轻量解包前 64 KiB 识别光盘魔数（`saturn` / `segacd` / `dreamcast` / `ps1`）
+/// - 含 `.cue`/`.chd`/`.ccd`/`.toc`/`.m3u` 且魔数未命中时回退 `"ps1"`
 /// - 否则 → None（交街机 archive 归属）
 pub fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
     use std::collections::HashSet;
@@ -321,6 +322,8 @@ pub fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
     let mut seen = 0u64;
     let mut looks_like_psv = false;
     let mut looks_like_wiiu = false;
+    let mut has_disc_sheet = false;
+    let mut disc_image_entries: Vec<(u16, u64, u64)> = Vec::new();
     let mut nus_tmd_dirs: HashSet<String> = HashSet::new();
     let mut nus_payload_dirs: HashSet<String> = HashSet::new();
     let mut loadiine_rpx_roots: HashSet<String> = HashSet::new();
@@ -329,9 +332,13 @@ pub fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
         if cd[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
             break;
         }
+        let method = u16::from_le_bytes([cd[pos + 10], cd[pos + 11]]);
+        let comp_size = u32::from_le_bytes([cd[pos + 20], cd[pos + 21], cd[pos + 22], cd[pos + 23]]) as u64;
+        let uncomp_size = u32::from_le_bytes([cd[pos + 24], cd[pos + 25], cd[pos + 26], cd[pos + 27]]) as u64;
         let name_len = u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]) as usize;
         let extra_len = u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]) as usize;
         let comment_len = u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]) as usize;
+        let local_offset = u32::from_le_bytes([cd[pos + 42], cd[pos + 43], cd[pos + 44], cd[pos + 45]]) as u64;
         let name_end = pos + 46 + name_len;
         if name_end > cd.len() {
             break;
@@ -347,7 +354,17 @@ pub fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
                 .iter()
                 .any(|ext| trimmed.ends_with(ext))
             {
-                return Some("ps1");
+                has_disc_sheet = true;
+            }
+            if [".bin", ".iso", ".img"]
+                .iter()
+                .any(|ext| trimmed.ends_with(ext))
+                && (uncomp_size == 0xFFFF_FFFF || uncomp_size >= 4096)
+                && local_offset != 0xFFFF_FFFF
+                && comp_size != 0xFFFF_FFFF
+                && disc_image_entries.len() < 4
+            {
+                disc_image_entries.push((method, comp_size, local_offset));
             }
             let (parent, file_part) = match trimmed.rsplit_once('/') {
                 Some((p, f)) => (p, f),
@@ -411,7 +428,59 @@ pub fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
     {
         return Some("wiiu");
     }
+    for (method, comp_size, local_offset) in disc_image_entries {
+        if let Some(plat) = sniff_zip_disc_entry(&mut file, local_offset, method, comp_size) {
+            return Some(plat);
+        }
+    }
+    if has_disc_sheet {
+        return Some("ps1");
+    }
     None
+}
+
+fn sniff_zip_disc_entry(
+    file: &mut std::fs::File,
+    local_offset: u64,
+    method: u16,
+    comp_size: u64,
+) -> Option<&'static str> {
+    use std::io::{Seek, SeekFrom};
+    file.seek(SeekFrom::Start(local_offset)).ok()?;
+    let mut lfh = [0u8; 30];
+    file.read_exact(&mut lfh).ok()?;
+    if lfh[0..4] != [0x50, 0x4b, 0x03, 0x04] {
+        return None;
+    }
+    let name_len = u16::from_le_bytes([lfh[26], lfh[27]]) as i64;
+    let extra_len = u16::from_le_bytes([lfh[28], lfh[29]]) as i64;
+    file.seek(SeekFrom::Current(name_len + extra_len)).ok()?;
+    let mut head = vec![0u8; 65536];
+    let n = match method {
+        0 => {
+            let mut limited = file.by_ref().take(comp_size.min(head.len() as u64));
+            read_up_to(&mut limited, &mut head)
+        }
+        8 => {
+            let limited = file.by_ref().take(comp_size.min(256 * 1024));
+            let mut decoder = flate2::read::DeflateDecoder::new(limited);
+            read_up_to(&mut decoder, &mut head)
+        }
+        _ => return None,
+    };
+    sniff_disc_magic(&head[..n])
+}
+
+fn read_up_to(reader: &mut impl Read, buf: &mut [u8]) -> usize {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(k) => filled += k,
+            Err(_) => break,
+        }
+    }
+    filled
 }
 
 /// 仅凭中央目录路径线索检测 `.zip` 是否显式仅包含 Wii U 更新档 / DLC / 系统数据（不含本体或镜像）。

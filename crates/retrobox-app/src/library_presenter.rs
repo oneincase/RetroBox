@@ -116,6 +116,18 @@ pub(crate) fn sync_core_missing_into_ui(ui: &AppWindow) {
     }
 }
 
+/// 按 UI 展示名（`display_name`）英文字母顺序返回平台档案列表。
+pub(crate) fn ordered_profiles_alphabetical() -> Vec<&'static platforms::PlatformProfile> {
+    let mut list: Vec<&'static platforms::PlatformProfile> = platforms::PROFILES.iter().collect();
+    list.sort_by(|a, b| {
+        a.display_name
+            .to_ascii_lowercase()
+            .cmp(&b.display_name.to_ascii_lowercase())
+            .then_with(|| a.id.cmp(b.id))
+    });
+    list
+}
+
 thread_local! {
     static GRID_WINDOW_UPDATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // 索引与扁平模型同时发布，后台封面回投无需逐项读取整个 Slint 模型。
@@ -531,7 +543,8 @@ pub(crate) fn refresh_library(
                     row
                 })
                 .collect();
-            let cards: Vec<PlatformCard> = platforms::PROFILES
+            let ordered_profiles = ordered_profiles_alphabetical();
+            let cards: Vec<PlatformCard> = ordered_profiles
                 .iter()
                 .filter_map(|profile| {
                     let count = counts.get(profile.id).copied().unwrap_or(0);
@@ -555,7 +568,7 @@ pub(crate) fn refresh_library(
                     })
                 });
             let chips: Vec<PlatformChip> = {
-                let active: Vec<PlatformChip> = platforms::PROFILES
+                let active: Vec<PlatformChip> = ordered_profiles
                     .iter()
                     .filter(|profile| counts.get(profile.id).copied().unwrap_or(0) > 0)
                     .map(|profile| PlatformChip {
@@ -566,7 +579,7 @@ pub(crate) fn refresh_library(
                     })
                     .collect();
                 if active.is_empty() {
-                    platforms::PROFILES
+                    ordered_profiles
                         .iter()
                         .map(|profile| PlatformChip {
                             id: profile.id.into(),
@@ -735,3 +748,19 @@ pub(crate) fn apply_cover_update(
 
 #[cfg(test)]
 mod scale_tests;
+
+#[cfg(test)]
+mod order_tests {
+    use super::ordered_profiles_alphabetical;
+
+    #[test]
+    fn ordered_profiles_are_strictly_alphabetical_by_display_name() {
+        let list = ordered_profiles_alphabetical();
+        assert_eq!(list.len(), retrobox_domain::platform::PROFILES.len());
+        for pair in list.windows(2) {
+            let a = pair[0].display_name.to_ascii_lowercase();
+            let b = pair[1].display_name.to_ascii_lowercase();
+            assert!(a <= b, "expected {a} <= {b}");
+        }
+    }
+}

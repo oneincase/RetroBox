@@ -7,3 +7,5 @@ license = "GPL-3.0"
 [dependencies]
 # 存档工件完整性哈希（SaveArtifact::new / hash_bytes）
 sha2 = "0.10"
+# 只读窥视光盘 .bin.zip 头部魔数（Saturn / SegaCD / PS1 消歧，无需整包解压）
+flate2 = "1"

@@ -1110,6 +1110,48 @@ fn wiiu_real_mods_discovery_staging_and_cemu_mount_smoke() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+#[ignore = "requires RETROBOX_SATURN_ROM (.bin.zip) and RETROBOX_BIOS_DIR (verifies Saturn zip detection & boot)"]
+fn saturn_bin_zip_detects_synthesizes_cue_and_renders() {
+    let _guard = SERIAL.lock().unwrap();
+    let rom = PathBuf::from(env::var("RETROBOX_SATURN_ROM").expect("set RETROBOX_SATURN_ROM"));
+    let bios = PathBuf::from(env::var("RETROBOX_BIOS_DIR").expect("set RETROBOX_BIOS_DIR"));
+    let prof = retrobox_domain::platform::profile_for_path(&rom).expect("profile for saturn zip");
+    assert_eq!(prof.id, "saturn");
+
+    let save_dir = std::env::temp_dir().join(format!("retrobox-saturn-smoke-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&save_dir);
+    std::fs::create_dir_all(&save_dir).unwrap();
+
+    let remote = runtime::core_process::Remote::start_with_dirs(
+        env!("CARGO_BIN_EXE_retrobox").as_ref(),
+        &rom,
+        &bios,
+        Some(&save_dir),
+        "saturn",
+        retrobox_video::graphics::Options::default(),
+    )
+    .expect("start Saturn worker");
+
+    let mut frames = 0usize;
+    let mut dims = (0u32, 0u32);
+    for _ in 0..180 {
+        let out = remote.frame(0, None).expect("saturn worker frame");
+        if let Some((_, w, h)) = out.image {
+            dims = (w, h);
+            frames += 1;
+            if frames >= 10 {
+                break;
+            }
+        }
+    }
+    println!("[saturn-launch] dims={dims:?} frames={frames} identity={}", remote.identity);
+    assert!(frames >= 5, "Saturn ROM produced {frames} frames");
+    remote.shutdown_and_wait();
+    drop(remote);
+    let _ = std::fs::remove_dir_all(&save_dir);
+}
+
 /// QA-003 长稳回归，合成样本只写临时目录，不依赖商业游戏。
 #[test]
 #[ignore = "10-minute isolated FCEUmm soak with generated iNES sample"]

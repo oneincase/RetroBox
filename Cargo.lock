@@ -5008,6 +5008,7 @@ dependencies = [
 name = "retrobox-domain"
 version = "0.3.0"
 dependencies = [
+ "flate2",
  "sha2",
 ]
 

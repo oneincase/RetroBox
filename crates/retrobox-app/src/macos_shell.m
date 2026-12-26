@@ -7,6 +7,7 @@
 #import <OpenGL/CGLIOSurface.h>
 #import <OpenGL/OpenGL.h>
 #import <OpenGL/gl3.h>
+#import <objc/runtime.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -65,6 +66,111 @@ void retrobox_macos_minimize_key_window(void) {
         minimize();
     } else {
         dispatch_async(dispatch_get_main_queue(), minimize);
+    }
+}
+
+static void rb_apply_frameless_fullscreen_chrome(NSWindow *win) {
+    if (!win) {
+        return;
+    }
+    win.titleVisibility = NSWindowTitleHidden;
+    win.titlebarAppearsTransparent = YES;
+    NSWindowStyleMask mask = [win styleMask];
+    if ((mask & NSWindowStyleMaskTitled) != 0 && (mask & NSWindowStyleMaskFullSizeContentView) == 0) {
+        [win setStyleMask:(mask | NSWindowStyleMaskFullSizeContentView)];
+    }
+    NSButton *closeBtn = [win standardWindowButton:NSWindowCloseButton];
+    if (closeBtn) [closeBtn setHidden:YES];
+    NSButton *minBtn = [win standardWindowButton:NSWindowMiniaturizeButton];
+    if (minBtn) [minBtn setHidden:YES];
+    NSButton *zoomBtn = [win standardWindowButton:NSWindowZoomButton];
+    if (zoomBtn) [zoomBtn setHidden:YES];
+}
+
+static void rb_apply_game_fullscreen_presentation(BOOL inFullscreen) {
+    NSApplication *app = [NSApplication sharedApplication];
+    if (inFullscreen) {
+        [app setPresentationOptions:(NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar)];
+    } else {
+        [app setPresentationOptions:NSApplicationPresentationDefault];
+    }
+}
+
+@interface RbFullscreenObserver : NSObject
+@property (nonatomic, weak) NSWindow *targetWindow;
+@end
+
+@implementation RbFullscreenObserver
+
+- (void)handleWillEnterFullScreen:(NSNotification *)note {
+    (void)note;
+    rb_apply_frameless_fullscreen_chrome(self.targetWindow);
+    rb_apply_game_fullscreen_presentation(YES);
+}
+
+- (void)handleDidEnterFullScreen:(NSNotification *)note {
+    (void)note;
+    rb_apply_frameless_fullscreen_chrome(self.targetWindow);
+    rb_apply_game_fullscreen_presentation(YES);
+}
+
+- (void)handleWillExitFullScreen:(NSNotification *)note {
+    (void)note;
+    rb_apply_game_fullscreen_presentation(NO);
+    rb_apply_frameless_fullscreen_chrome(self.targetWindow);
+}
+
+- (void)handleDidExitFullScreen:(NSNotification *)note {
+    (void)note;
+    rb_apply_game_fullscreen_presentation(NO);
+    rb_apply_frameless_fullscreen_chrome(self.targetWindow);
+}
+
+- (void)handleAppDidBecomeActive:(NSNotification *)note {
+    (void)note;
+    NSWindow *win = self.targetWindow;
+    if (win && ([win styleMask] & NSWindowStyleMaskFullScreen) != 0) {
+        rb_apply_frameless_fullscreen_chrome(win);
+        rb_apply_game_fullscreen_presentation(YES);
+    }
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+@end
+
+static const void *kRbFullscreenObserverKey = &kRbFullscreenObserverKey;
+
+void retrobox_macos_configure_frameless_window(void *ns_view_ptr) {
+    if (!ns_view_ptr) {
+        return;
+    }
+    NSView *view = (__bridge NSView *)ns_view_ptr;
+    NSWindow *win = [view window];
+    if (!win) {
+        return;
+    }
+    void (^setup)(void) = ^{
+        win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+        if (!objc_getAssociatedObject(win, kRbFullscreenObserverKey)) {
+            RbFullscreenObserver *obs = [[RbFullscreenObserver alloc] init];
+            obs.targetWindow = win;
+            NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+            [nc addObserver:obs selector:@selector(handleWillEnterFullScreen:) name:NSWindowWillEnterFullScreenNotification object:win];
+            [nc addObserver:obs selector:@selector(handleDidEnterFullScreen:) name:NSWindowDidEnterFullScreenNotification object:win];
+            [nc addObserver:obs selector:@selector(handleWillExitFullScreen:) name:NSWindowWillExitFullScreenNotification object:win];
+            [nc addObserver:obs selector:@selector(handleDidExitFullScreen:) name:NSWindowDidExitFullScreenNotification object:win];
+            [nc addObserver:obs selector:@selector(handleAppDidBecomeActive:) name:NSApplicationDidBecomeActiveNotification object:[NSApplication sharedApplication]];
+            objc_setAssociatedObject(win, kRbFullscreenObserverKey, obs, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        rb_apply_frameless_fullscreen_chrome(win);
+    };
+    if ([NSThread isMainThread]) {
+        setup();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), setup);
     }
 }
 

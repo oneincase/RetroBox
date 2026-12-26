@@ -1509,6 +1509,42 @@ mod frontend_tests {
     }
 
     #[test]
+    fn extract_zip_disc_synthesizes_cue_for_bin_only_saturn_zip() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!(
+            "retrobox-saturn-extract-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let zip_path = dir.join("shining3.bin.zip");
+        let mut bin_data = vec![0u8; 4096];
+        bin_data[..16].copy_from_slice(&[
+            0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x02,
+            0x00, 0x01,
+        ]);
+        bin_data[16..31].copy_from_slice(b"SEGA SEGASATURN");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("track.bin", opts).unwrap();
+            zw.write_all(&bin_data).unwrap();
+            zw.finish().unwrap();
+        }
+
+        let cue = extract_zip_disc(&zip_path).expect("synthesize cue for bin-only saturn zip");
+        assert_eq!(cue.extension().and_then(|e| e.to_str()), Some("cue"));
+        let cue_text = std::fs::read_to_string(&cue).unwrap();
+        assert!(cue_text.contains("FILE \"track.bin\" BINARY"));
+        assert!(cue_text.contains("TRACK 01 MODE1/2352"));
+        assert!(cue.parent().unwrap().join("track.bin").is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn extract_zip_wiiu_supports_nus_loadiine_wua_and_rejects_traversal() {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!("retrobox-wiiu-zip-test-{}", std::process::id()));

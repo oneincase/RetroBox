@@ -48,8 +48,9 @@ fn emit_startup_progress(step: u8, pct: i32, detail: &str) {
     });
 }
 
-/// 把含 .cue 的整盘 zip 解包到临时缓存目录，返回解出的 .cue 路径。
-/// 缓存目录：<temp>/retrobox-zip-disc/<文件名>-<大小>/（已存在则复用）。
+/// 把含 .cue/.chd 或单 .bin 光盘镜像的 zip 解包到临时缓存目录，返回可加载的 .cue/.chd 路径。
+/// 若 zip 内仅含 `.bin`/`.img`/`.iso` 而缺少 `.cue`，自动根据首扇区头生成 `disc.cue`。
+/// 缓存目录：<temp>/retrobox-zip-disc/<文件名>-<大小>/（已存在且含就绪标记则复用）。
 pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     let stem = path
@@ -59,38 +60,37 @@ pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
     let cache = std::env::temp_dir()
         .join("retrobox-zip-disc")
         .join(format!("{}-{}", stem, meta.len()));
-    let mut cue_path: Option<PathBuf> = None;
-    if cache.exists() {
-        if let Ok(entries) = std::fs::read_dir(&cache) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
-                    cue_path = Some(p);
-                    break;
-                }
-            }
+    let marker = cache.join(".retrobox-ready");
+    if marker.is_file() {
+        if let Some(target) = find_cached_disc_entry(&cache) {
+            return Ok(target);
         }
     }
-    if let Some(found) = cue_path {
-        return Ok(found);
-    }
+    let _ = std::fs::remove_dir_all(&cache);
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let mut cue_path: Option<PathBuf> = None;
+    let mut chd_path: Option<PathBuf> = None;
+    let mut bin_paths: Vec<PathBuf> = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
         if entry.is_dir() {
             continue;
         }
-        // 只取盘映像条目（cue/bin/img/mdf/chd/sub）；忽略嵌套目录（扁平化）。
+        // 只取盘映像条目（cue/bin/img/mdf/chd/sub/iso）；忽略嵌套目录（扁平化）。
         let name = entry
             .name()
+            .replace('\\', "/")
             .rsplit('/')
             .next()
             .unwrap_or("entry")
             .to_owned();
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
         let lower = name.to_ascii_lowercase();
-        let keep = [".cue", ".bin", ".img", ".mdf", ".chd", ".sub"]
+        let keep = [".cue", ".bin", ".img", ".mdf", ".chd", ".sub", ".iso"]
             .iter()
             .any(|ext| lower.ends_with(ext));
         if !keep {
@@ -99,11 +99,80 @@ pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
         let out_path = cache.join(&name);
         let mut out = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
         std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-        if lower.ends_with(".cue") {
+        if lower.ends_with(".cue") && cue_path.is_none() {
             cue_path = Some(out_path);
+        } else if lower.ends_with(".chd") && chd_path.is_none() {
+            chd_path = Some(out_path);
+        } else if lower.ends_with(".bin") || lower.ends_with(".img") || lower.ends_with(".iso") {
+            bin_paths.push(out_path);
         }
     }
-    cue_path.ok_or_else(|| "zip 内没有 .cue 光盘描述文件".to_owned())
+    let resolved = if let Some(cue) = cue_path {
+        cue
+    } else if let Some(chd) = chd_path {
+        chd
+    } else if !bin_paths.is_empty() {
+        bin_paths.sort();
+        let primary = &bin_paths[0];
+        let cue = synthesize_cue_for_bin(&cache, primary)?;
+        cue
+    } else {
+        let _ = std::fs::remove_dir_all(&cache);
+        return Err("zip 内没有 .cue / .bin 光盘镜像文件".to_owned());
+    };
+    let _ = std::fs::write(&marker, b"ok");
+    Ok(resolved)
+}
+
+fn find_cached_disc_entry(cache: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(cache).ok()?;
+    let mut chd = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+            if ext.eq_ignore_ascii_case("cue") {
+                return Some(p);
+            }
+            if ext.eq_ignore_ascii_case("chd") && chd.is_none() {
+                chd = Some(p);
+            }
+        }
+    }
+    chd
+}
+
+fn synthesize_cue_for_bin(cache: &Path, bin_path: &Path) -> Result<PathBuf, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(bin_path).map_err(|e| e.to_string())?;
+    let mut head = [0u8; 32];
+    let n = f.read(&mut head).map_err(|e| e.to_string())?;
+    let sync = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
+    let track_mode = if n >= 16 && head[..12] == sync {
+        if head[15] == 2 {
+            "MODE2/2352"
+        } else {
+            "MODE1/2352"
+        }
+    } else {
+        "MODE1/2048"
+    };
+    let file_name = bin_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "invalid bin filename".to_owned())?;
+    let cue_name = format!(
+        "{}.cue",
+        bin_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("disc")
+    );
+    let cue_path = cache.join(cue_name);
+    let cue_text = format!(
+        "FILE \"{file_name}\" BINARY\n  TRACK 01 {track_mode}\n    INDEX 01 00:00:00\n"
+    );
+    std::fs::write(&cue_path, cue_text).map_err(|e| e.to_string())?;
+    Ok(cue_path)
 }
 
 fn wiiu_zip_cache_key(path: &Path, len: u64) -> String {
@@ -1689,6 +1758,12 @@ impl LibretroCore {
                 let (target, addons) = extract_zip_wiiu_with_addons(original_path)?;
                 embedded_wiiu_addons = addons;
                 Some(target)
+            } else if matches!(
+                self.profile_id.as_str(),
+                "saturn" | "ps1" | "segacd" | "dreamcast" | "pcfx"
+            ) {
+                emit_startup_progress(1, 28, "");
+                Some(extract_zip_disc(original_path)?)
             } else {
                 emit_startup_progress(1, 28, "");
                 extract_zip_disc(original_path).ok()

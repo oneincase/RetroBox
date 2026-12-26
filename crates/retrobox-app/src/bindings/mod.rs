@@ -406,8 +406,8 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
         &owned,
     );
 
-    let chips: Vec<PlatformChip> = platforms::PROFILES
-        .iter()
+    let chips: Vec<PlatformChip> = crate::library_presenter::ordered_profiles_alphabetical()
+        .into_iter()
         .map(|profile| PlatformChip {
             id: profile.id.into(),
             label: profile.display_name.into(),

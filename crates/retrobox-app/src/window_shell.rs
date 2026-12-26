@@ -420,7 +420,24 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use crate::AppWindow;
+    use slint::ComponentHandle;
+    use slint::winit_030::WinitWindowAccessor;
+
+    pub(super) fn install(ui: &AppWindow) {
+        let weak = ui.as_weak();
+        let _ = slint::spawn_local(async move {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Ok(win) = ui.window().winit_window().await {
+                crate::macos_shell::configure_frameless_fullscreen(&win);
+            }
+        });
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 mod imp {
     use crate::AppWindow;
 

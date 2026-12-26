@@ -10,6 +10,9 @@
     <key>CFBundleShortVersionString</key><string>0.3.0</string>
     <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+    <key>LSSupportsGameMode</key><true/>
+    <key>GCSupportsGameMode</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>在同一局域网中通过配对码连接你的另一台 RetroBox 设备。</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
