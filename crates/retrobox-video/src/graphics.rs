@@ -728,6 +728,7 @@ mod tests {
         tx.send(job2).unwrap();
         let out2 = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
         assert!(out2.telemetry.bypassed_duplicate);
+        assert_eq!(out1.telemetry.retro_applied_on_gpu, out2.telemetry.retro_applied_on_gpu);
         assert!(Arc::ptr_eq(&out1.frames[0].rgba, &out2.frames[0].rgba));
     }
 }

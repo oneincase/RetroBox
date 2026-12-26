@@ -66,6 +66,7 @@ type SrCacheEntry = (
     RetroFilterSpec,
     Arc<Vec<u8>>,
     &'static str,
+    bool, // 缓存像素是否已由 GPU 应用复古掩膜
 );
 
 fn scale_content_class(cls: ContentClass, in_h: u32, out_h: u32) -> ContentClass {
@@ -319,6 +320,7 @@ impl EnhancementPipeline {
                             retro,
                             Arc::clone(&arc),
                             backend_id,
+                            target.retro_applied_on_gpu,
                         ));
                     } else if native.is_some() {
                         self.last_sr_cache = None;
@@ -531,7 +533,7 @@ impl EnhancementPipeline {
                 };
                 let stage1_native = prefer_native && !fg_active;
                 if is_duplicate && !stage1_native {
-                    if let Some((c_spec, c_pref, c_mode, c_sharp, c_retro, cached, c_backend)) =
+                    if let Some((c_spec, c_pref, c_mode, c_sharp, c_retro, cached, c_backend, masked)) =
                         &self.last_sr_cache
                     {
                         if *c_spec == sr_spec
@@ -541,6 +543,7 @@ impl EnhancementPipeline {
                             && *c_retro == stage1_retro
                         {
                             telemetry.active_sr_backend = c_backend;
+                            telemetry.retro_applied_on_gpu = *masked;
                             (Arc::clone(cached), sr_target_w, sr_target_h, None, None)
                         } else {
                             self.run_sr_stage(
