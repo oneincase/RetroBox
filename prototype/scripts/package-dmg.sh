@@ -12,7 +12,21 @@ rm -rf "$STAGE" "$DMG" "${DMG}.sha256"
 mkdir -p "$STAGE"
 cp -R "$WORKSPACE/target/RetroBox.app" "$STAGE/RetroBox.app"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "RetroBox" -srcfolder "$STAGE" -ov -format ULFO "$DMG"
+attempt=1
+max_attempts=5
+while true; do
+  if hdiutil create -volname "RetroBox" -srcfolder "$STAGE" -ov -format ULFO "$DMG"; then
+    break
+  fi
+  if [[ "$attempt" -ge "$max_attempts" ]]; then
+    echo "ERROR: hdiutil create failed after $max_attempts attempts" >&2
+    exit 1
+  fi
+  echo "WARN: hdiutil create failed (attempt $attempt/$max_attempts), retrying in 4s..." >&2
+  rm -f "$DMG"
+  sleep 4
+  attempt=$((attempt + 1))
+done
 rm -rf "$STAGE"
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
   codesign --force --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$DMG"

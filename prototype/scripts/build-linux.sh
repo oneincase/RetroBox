@@ -82,8 +82,10 @@ for so in "${OPTIONAL_CORES[@]}"; do
   fi
 done
 
-if [[ -x "$CORES_SRC/jre/bin/java" ]]; then
+if [[ -f "$CORES_SRC/jre/bin/java" ]]; then
   cp -R "$CORES_SRC/jre" "$APPDIR/usr/lib/retrobox/jre"
+  chmod +x "$APPDIR/usr/lib/retrobox/jre/bin/"* 2>/dev/null || true
+  find "$APPDIR/usr/lib/retrobox/jre" -type f \( -name '*.so*' -o -name 'jspawnhelper' -o -name 'jexec' \) -exec chmod +x {} + 2>/dev/null || true
 fi
 if [[ -f "$CORES_SRC/freej2me-lr.jar" ]]; then
   cp -f "$CORES_SRC/freej2me-lr.jar" "$APPDIR/usr/share/retrobox/bios/freej2me-lr.jar"

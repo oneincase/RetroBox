@@ -22,7 +22,10 @@ BUILD_CITRA_VULKAN="${BUILD_CITRA_VULKAN:-0}"
 BUILD_VITA3K="${BUILD_VITA3K:-0}"
 BUILD_CEMU="${BUILD_CEMU:-0}"
 SKIP_JRE="${SKIP_JRE:-0}"
+CLEAN_CORE_BUILD_DIRS="${CLEAN_CORE_BUILD_DIRS:-0}"
+VITA3K_USE_LTO="${VITA3K_USE_LTO:-0}"
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+VITA3K_JOBS="${VITA3K_JOBS:-$JOBS}"
 
 FBNEO_REV="${FBNEO_REV:-a559778bdc4566fe6fa6c27947a320200faf7778}"
 RUFFLE_REV="${RUFFLE_REV:-e7a2498f8791ad286e3772cf199814b1722bb75f}"
@@ -33,18 +36,50 @@ PPSSPP_REV="${PPSSPP_REV:-7b4ddb426bbe9e287bb7f19b0cfaebb4ea0d41d8}"
 
 mkdir -p "$SRC_ROOT" "$OUT_DIR"
 
+retry_cmd() {
+  local attempt=1
+  local max_attempts=4
+  while true; do
+    if "$@"; then
+      return 0
+    fi
+    if [[ "$attempt" -ge "$max_attempts" ]]; then
+      echo "ERROR: command failed after $max_attempts attempts: $*" >&2
+      return 1
+    fi
+    echo "WARN: command failed (attempt $attempt/$max_attempts), retrying in $((attempt * 5))s..." >&2
+    sleep $((attempt * 5))
+    attempt=$((attempt + 1))
+  done
+}
+
 clone_pinned_repo() {
   local url="$1"
   local dir="$2"
   local rev="$3"
   shift 3
+  local with_submodules=0
+  local clone_args=()
+  for arg in "$@"; do
+    if [[ "$arg" == "--recursive" ]]; then
+      with_submodules=1
+    else
+      clone_args+=("$arg")
+    fi
+  done
   if [[ ! -d "$dir/.git" ]]; then
-    git clone "$@" "$url" "$dir"
+    rm -rf "$dir"
+    retry_cmd git clone --no-checkout ${clone_args[@]+"${clone_args[@]}"} "$url" "$dir"
   fi
   (
     cd "$dir"
-    git fetch --depth 1 origin "$rev"
-    git checkout -q "$rev"
+    retry_cmd git fetch --depth 1 origin "$rev"
+    git checkout -qf "$rev"
+    if [[ "$with_submodules" == "1" ]]; then
+      git submodule sync --recursive
+      retry_cmd git submodule update --init --recursive --depth=1 \
+        || retry_cmd git submodule update --init --recursive
+    fi
   )
 }
 
@@ -79,7 +114,7 @@ if [[ "$FETCH_BUILDBOT" == "1" ]]; then
     [[ "$FILTER" != "all" && "$dylib" != *"$FILTER"* ]] && continue
     [[ "$dylib" == "citra_libretro.dylib" && "$BUILD_CITRA_VULKAN" == "1" ]] && continue
     tmp="/tmp/${dylib}.zip"
-    curl -fsSL "$BUILDBOT_BASE/${dylib}.zip" -o "$tmp"
+    retry_cmd curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 300 "$BUILDBOT_BASE/${dylib}.zip" -o "$tmp"
     unzip -oq "$tmp" -d "$OUT_DIR"
     rm -f "$tmp"
     strip -x "$OUT_DIR/$dylib" >/dev/null 2>&1 || true
@@ -92,13 +127,14 @@ apply_patch_safe() {
   local repo="$1"
   local patch="$2"
   [[ -f "$patch" ]] || return 0
-  if git -C "$repo" apply --check "$patch" 2>/dev/null; then
-    git -C "$repo" apply "$patch"
+  if git -C "$repo" apply --reverse --check "$patch" >/dev/null 2>&1; then
+    return 0
   fi
+  git -C "$repo" apply "$patch"
 }
 
 if [[ "$BUILD_CITRA_VULKAN" == "1" && ( "$FILTER" == "all" || "$FILTER" == "citra" ) ]]; then
-  bash "$SCRIPT_DIR/build-citra-vulkan.sh"
+  CLEAN_CORE_BUILD_DIRS="$CLEAN_CORE_BUILD_DIRS" bash "$SCRIPT_DIR/build-citra-vulkan.sh"
 fi
 
 if [[ "$FILTER" == "all" || "$FILTER" == "fbneo" ]]; then
@@ -109,6 +145,7 @@ if [[ "$FILTER" == "all" || "$FILTER" == "fbneo" ]]; then
   cp -f "$fbneo_dir/src/burner/libretro/fbneo_libretro.dylib" "$OUT_DIR/"
   strip -x "$OUT_DIR/fbneo_libretro.dylib" >/dev/null 2>&1 || true
   codesign -f -s - "$OUT_DIR/fbneo_libretro.dylib" >/dev/null 2>&1 || true
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$fbneo_dir/src/burner/libretro/obj" "$fbneo_dir/obj"
 fi
 
 if [[ "$FILTER" == "all" || "$FILTER" == "ruffle" ]]; then
@@ -116,12 +153,21 @@ if [[ "$FILTER" == "all" || "$FILTER" == "ruffle" ]]; then
   clone_pinned_repo https://github.com/JesseTG/ruffle_libretro.git "$ruffle_dir" "$RUFFLE_REV" --recursive --depth=1
   apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-wgpu-core-vulkan.patch"
   apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-navigator.patch"
+  ruffle_ssl_env=()
+  if command -v brew >/dev/null 2>&1; then
+    ssl_prefix="$(brew --prefix openssl@3 2>/dev/null || brew --prefix openssl 2>/dev/null || true)"
+    if [[ -n "$ssl_prefix" && -f "$ssl_prefix/lib/libssl.a" && -f "$ssl_prefix/lib/libcrypto.a" ]]; then
+      ruffle_ssl_env=(OPENSSL_STATIC=1 OPENSSL_DIR="$ssl_prefix")
+    fi
+  fi
   # 上游旧依赖存在编译警告，不能继承工作区 RUSTFLAGS="-D warnings"。
-  (cd "$ruffle_dir" && env -u RUSTFLAGS cargo build --release -p ruffle_libretro)
+  (cd "$ruffle_dir" && env -u RUSTFLAGS ${ruffle_ssl_env[@]+"${ruffle_ssl_env[@]}"} cargo build --release -p ruffle_libretro)
   cp -f "$ruffle_dir/target/release/libruffle_libretro.dylib" "$OUT_DIR/ruffle_libretro.dylib"
+  install_name_tool -id @rpath/ruffle_libretro.dylib "$OUT_DIR/ruffle_libretro.dylib" 2>/dev/null || true
   strip -x "$OUT_DIR/ruffle_libretro.dylib" >/dev/null 2>&1 || true
   python3 "$SCRIPT_DIR/fix-macho-string-align.py" "$OUT_DIR/ruffle_libretro.dylib"
   codesign -f -s - "$OUT_DIR/ruffle_libretro.dylib" >/dev/null 2>&1 || true
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$ruffle_dir/target"
 fi
 
 if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
@@ -142,6 +188,7 @@ if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
   else
     echo "WARNING: ant not found; skipped freej2me-lr.jar build." >&2
   fi
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$j2me_dir/build" "$j2me_dir/src/libretro/"*.o
 fi
 
 if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) ]]; then
@@ -149,13 +196,16 @@ if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) 
   clone_pinned_repo https://github.com/WizzardSK/vita3k-libretro.git "$vita3k_dir" "$VITA3K_REV" --recursive --depth=1 -b libretro
   (
     cd "$vita3k_dir"
-    git submodule update --init --recursive --depth=1
     ccache_args=()
     if ! command -v ccache >/dev/null 2>&1; then
       ccache_args=(-DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER=)
     fi
-    cmake --preset ci-macos-arm64 -DBUILD_LIBRETRO=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 "${ccache_args[@]}"
-    cmake --build build/ci-macos-arm64 --config Release --target vita3k_libretro -j"$JOBS"
+    lto_args=()
+    if [[ "$VITA3K_USE_LTO" != "1" ]]; then
+      lto_args=(-DUSE_LTO=NEVER)
+    fi
+    retry_cmd cmake --preset ci-macos-arm64 -DBUILD_LIBRETRO=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 ${lto_args[@]+"${lto_args[@]}"} ${ccache_args[@]+"${ccache_args[@]}"}
+    cmake --build build/ci-macos-arm64 --config Release --target vita3k_libretro -j"$VITA3K_JOBS"
     built="$(find build/ci-macos-arm64 -name 'vita3k_libretro.dylib' | grep -i release | head -n 1 || true)"
     [[ -n "$built" ]] || built="$(find build/ci-macos-arm64 -name 'vita3k_libretro.dylib' | head -n 1 || true)"
     [[ -n "$built" ]] || { echo "ERROR: vita3k_libretro.dylib missing after build" >&2; exit 1; }
@@ -164,6 +214,7 @@ if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) 
     codesign -f -s - "$OUT_DIR/vita3k_libretro.dylib" >/dev/null 2>&1 || true
     echo "  + vita3k_libretro.dylib"
   )
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$vita3k_dir/build"
 fi
 
 if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; then
@@ -171,7 +222,6 @@ if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; 
   clone_pinned_repo https://github.com/libretro/parallel-gx2.git "$cemu_dir" "$CEMU_REV" --recursive --depth=1 -b libretro
   (
     cd "$cemu_dir"
-    git submodule update --init --recursive --depth=1
     for patch in "$SCRIPT_DIR"/cemu-libretro-*.patch; do
       [[ -f "$patch" ]] && apply_patch_safe "$cemu_dir" "$patch"
     done
@@ -179,10 +229,12 @@ if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; 
     built="$(find . -maxdepth 2 -name 'parallel_gx2_libretro.dylib' -o -name 'cemu_libretro.dylib' | head -n 1 || true)"
     [[ -n "$built" ]] || { echo "ERROR: parallel_gx2_libretro.dylib missing after build" >&2; exit 1; }
     cp -f "$built" "$OUT_DIR/cemu_libretro.dylib"
+    install_name_tool -id @rpath/cemu_libretro.dylib "$OUT_DIR/cemu_libretro.dylib" 2>/dev/null || true
     strip -x "$OUT_DIR/cemu_libretro.dylib" >/dev/null 2>&1 || true
     codesign -f -s - "$OUT_DIR/cemu_libretro.dylib" >/dev/null 2>&1 || true
     echo "  + cemu_libretro.dylib"
   )
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$cemu_dir/obj"
 fi
 
 # 准备 PPSSPP 必需开源 assets 与 Homebrew libMoltenVK.dylib（供 CI 与本地洁净环境）
@@ -198,6 +250,7 @@ if [[ ! -f "$OUT_DIR/libMoltenVK.dylib" ]] && command -v brew >/dev/null 2>&1; t
   mvk_prefix="$(brew --prefix molten-vk 2>/dev/null || true)"
   if [[ -n "$mvk_prefix" && -f "$mvk_prefix/lib/libMoltenVK.dylib" ]]; then
     cp -f "$mvk_prefix/lib/libMoltenVK.dylib" "$OUT_DIR/libMoltenVK.dylib"
+    install_name_tool -id @rpath/libMoltenVK.dylib "$OUT_DIR/libMoltenVK.dylib" 2>/dev/null || true
     codesign -f -s - "$OUT_DIR/libMoltenVK.dylib" >/dev/null 2>&1 || true
     echo "  + libMoltenVK.dylib (from Homebrew)"
   fi
@@ -227,6 +280,24 @@ if [[ "$FILTER" == "all" ]]; then
   echo "[cores-macos] Verified ${#expected_list[@]} macOS core(s) under $OUT_DIR"
 fi
 
+# 审计全部核心动态库不得链接 Homebrew / 本机绝对路径运行库
+for dylib in "$OUT_DIR"/*_libretro.dylib; do
+  [[ -e "$dylib" ]] || continue
+  while IFS= read -r dep_line; do
+    dep="${dep_line%% (*}"
+    dep="${dep#"${dep%%[![:space:]]*}"}"
+    case "$dep" in
+      /System/Library/*|/usr/lib/*|@loader_path/*|@rpath/*|@executable_path/*|*_libretro.dylib)
+        ;;
+      /*)
+        echo "ERROR: $(basename "$dylib") links non-system dylib: $dep" >&2
+        exit 1
+        ;;
+    esac
+  done < <(otool -L "$dylib" | tail -n +2)
+done
+echo "[cores-macos] Mach-O dependency audit passed."
+
 # 归档开源许可证与核心构建溯源清单（LEGAL-001）
 LIC_OUT="$OUT_DIR/licenses"
 rm -rf "$LIC_OUT"
@@ -253,5 +324,5 @@ RetroBox macOS arm64 core provenance (26 cores / 28 platforms):
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-{macos,jdk9-compat,hide-dock}.patch)
 - Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro, macOS 15.0+)
 - ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, macOS 15.0+)
-  Patches: prototype/scripts/cemu-libretro-{01-metal-headless,02-metal-backend}.patch
+  Patches: prototype/scripts/cemu-libretro-{01-metal-headless,02-metal-backend,03-metal-fragcoord-and-respack,04-addon-titles}.patch
 EOF

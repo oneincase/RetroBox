@@ -14,168 +14,42 @@ on:
         type: choice
         options: [stable, beta]
         default: stable
+      force_rebuild_cores:
+        description: "Bypass cached cores and rebuild/refetch from scratch"
+        type: boolean
+        default: false
+      cores_run_id:
+        description: "Optional cores-ci run ID to reuse uploaded cores-<os> artifacts"
+        type: string
+        default: ""
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  macos-arm64:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Check release config
-        shell: bash
-        env:
-          RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
-        run: |
-          if [[ "${{ github.event_name }}" == "push" && -z "${RETROBOX_UPDATE_PUBKEY_B64:-}" ]]; then
-            echo "::error::Repository variable RETROBOX_UPDATE_PUBKEY_B64 must be configured for tagged releases." >&2
-            exit 1
-          fi
-      - name: Build macOS cores & DMG
-        env:
-          RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
-          BUILD_CITRA_VULKAN: "1"
-          BUILD_VITA3K: "1"
-          BUILD_CEMU: "1"
-        run: |
-          brew install molten-vk ant cmake ninja
-          VERSION="${{ github.event.inputs.version || github.ref_name }}"
-          VERSION="${VERSION#v}"
-          export VERSION
-          bash prototype/scripts/build-cores-macos.sh
-          bash prototype/scripts/package-dmg.sh
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent target/RetroBox.app "dist/RetroBox-${VERSION}-macos-arm64.app.zip"
-          cp "target/RetroBox-${VERSION}-macos-arm64.dmg" "dist/RetroBox-${VERSION}-macos-arm64.dmg"
-          cp target/*.sha256 dist/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-macos-arm64
-          path: dist/*
-
-  windows-x86_64:
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Cache Vita3K vcpkg dependencies
-        uses: actions/cache@v4
-        with:
-          path: C:/vcpkg-cache
-          key: vcpkg-win-x64-${{ github.ref }}
-          restore-keys: vcpkg-win-x64-
-      - uses: ilammy/msvc-dev-cmd@v1
-      - name: Install Windows Ant, Ninja, Perl, MinGW & NSIS tools
-        shell: pwsh
-        run: |
-          choco install -y --no-progress ant nsis ninja strawberryperl
-          if (Test-Path "C:\msys64\usr\bin\bash.exe") {
-            & "C:\msys64\usr\bin\bash.exe" -lc "pacman -Sy --noconfirm --needed make mingw-w64-x86_64-gcc"
-          } elseif (-not (Get-Command mingw32-make.exe -ErrorAction SilentlyContinue)) {
-            choco install -y --no-progress mingw
-          }
-          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Fetch/Build Windows cores, trimmed JRE & package
-        shell: pwsh
-        env:
-          RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
-          VCPKG_ROOT: C:\vcpkg
-          VCPKG_DEFAULT_BINARY_CACHE: C:\vcpkg-cache
-          VCPKG_MAX_CONCURRENCY: "2"
-        run: |
-          if ("${{ github.event_name }}" -eq "push" -and -not $env:RETROBOX_UPDATE_PUBKEY_B64) {
-            throw "Repository variable RETROBOX_UPDATE_PUBKEY_B64 must be configured for tagged releases."
-          }
-          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-          ./prototype/scripts/build-cores-windows.ps1 -FetchBuildbot -BuildVita3k -BuildCemu
-          $ver = "${{ github.event.inputs.version || github.ref_name }}".TrimStart('v')
-          ./prototype/scripts/package-windows.ps1 -Version $ver
-          $zipPath = "target\RetroBox-$ver-windows-x86_64-portable.zip"
-          $exePath = "target\RetroBox-$ver-windows-x86_64-setup.exe"
-          if (-not (Test-Path $zipPath)) { throw "Missing portable ZIP: $zipPath" }
-          if (-not (Test-Path $exePath)) { throw "Missing NSIS installer: $exePath" }
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item $zipPath dist\
-          Copy-Item $exePath dist\
-          Copy-Item target\*.sha256 dist\ -ErrorAction SilentlyContinue
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-windows-x86_64
-          path: dist/*
-
-  linux-x86_64:
+  preflight:
+    name: Release Preflight & Config Gate
     runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Install build & packaging deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config libudev-dev libasound2-dev libfontconfig1-dev \
-            libegl1-mesa-dev libegl-dev libgl-dev mesa-vulkan-drivers libdbus-1-dev \
-            unzip curl fuse libfuse2 fonts-noto-cjk ant binutils python3-cryptography \
-            ninja-build lld g++ g++-12 gcc-12 wget lsb-release software-properties-common gnupg
-          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-          sudo bash /tmp/llvm.sh 20
-          rm -f /tmp/llvm.sh
-      - name: Install appimagetool (FUSE-free extracted)
-        run: |
-          curl -fsSL -o /tmp/appimagetool.AppImage \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x /tmp/appimagetool.AppImage
-          (cd /tmp && ./appimagetool.AppImage --appimage-extract >/dev/null)
-          echo "APPIMAGETOOL=/tmp/squashfs-root/AppRun" >> "$GITHUB_ENV"
-      - name: Fetch/Build Linux cores, trimmed JRE & package
-        env:
-          RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
-        run: |
-          if [[ "${{ github.event_name }}" == "push" && -z "${RETROBOX_UPDATE_PUBKEY_B64:-}" ]]; then
-            echo "::error::Repository variable RETROBOX_UPDATE_PUBKEY_B64 must be configured for tagged releases." >&2
-            exit 1
-          fi
-          FETCH_BUILDBOT=1 BUILD_VITA3K=1 BUILD_CEMU=1 bash prototype/scripts/build-cores-linux.sh
-          VERSION="${{ github.event.inputs.version || github.ref_name }}"
-          VERSION="${VERSION#v}"
-          VERSION="$VERSION" bash prototype/scripts/package-linux.sh
-          tar_path="target/RetroBox-${VERSION}-linux-x86_64.tar.gz"
-          appimg_path="target/RetroBox-${VERSION}-linux-x86_64.AppImage"
-          test -f "$tar_path"
-          test -f "$appimg_path"
-          mkdir -p dist
-          cp "$tar_path" "$appimg_path" target/*.sha256 dist/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-linux-x86_64
-          path: dist/*
-
-  publish-signed-manifest:
-    needs: [macos-arm64, windows-x86_64, linux-x86_64]
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist-all
-          merge-multiple: true
-      - name: Compute release metadata
+      - name: Validate release metadata & signing config
         id: meta
+        env:
+          RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
+          RETROBOX_RELEASE_SIGNING_KEY: ${{ secrets.RETROBOX_RELEASE_SIGNING_KEY }}
         run: |
+          python3 prototype/scripts/check-docs.py
+          bash -n prototype/scripts/*.sh
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             VERSION="${{ github.event.inputs.version }}"
             VERSION="${VERSION#v}"
@@ -199,26 +73,77 @@ jobs:
               PRERELEASE="false"
             fi
           fi
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            if [[ -z "${RETROBOX_UPDATE_PUBKEY_B64:-}" ]]; then
+              echo "::error::Repository variable RETROBOX_UPDATE_PUBKEY_B64 must be configured for tagged releases." >&2
+              exit 1
+            fi
+            if [[ -z "${RETROBOX_RELEASE_SIGNING_KEY:-}" ]]; then
+              echo "::error::Secret RETROBOX_RELEASE_SIGNING_KEY must be configured for tagged releases." >&2
+              exit 1
+            fi
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+  build-and-verify:
+    needs: [preflight]
+    uses: ./.github/workflows/cores-ci.yml
+    with:
+      platform: all
+      core_filter: all
+      version: ${{ needs.preflight.outputs.version }}
+      package_release: true
+      build_citra_vulkan: true
+      force_rebuild_cores: ${{ github.event_name == 'workflow_dispatch' && inputs.force_rebuild_cores == true }}
+      cores_run_id: ${{ github.event_name == 'workflow_dispatch' && inputs.cores_run_id || '' }}
+      update_pubkey_b64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 || '' }}
+
+  publish-signed-manifest:
+    needs: [preflight, build-and-verify]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist-all
+          merge-multiple: true
       - name: Sign release-v1.json manifest
         env:
           RETROBOX_RELEASE_SIGNING_KEY: ${{ secrets.RETROBOX_RELEASE_SIGNING_KEY }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-cryptography
-          VERSION="${{ steps.meta.outputs.version }}"
-          CHANNEL="${{ steps.meta.outputs.channel }}"
-          TAG="${{ steps.meta.outputs.tag }}"
+          sudo apt-get install -y --no-install-recommends python3-cryptography
+          VERSION="${{ needs.preflight.outputs.version }}"
+          CHANNEL="${{ needs.preflight.outputs.channel }}"
+          TAG="${{ needs.preflight.outputs.tag }}"
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
-          ARGS=()
-          [[ -f "dist-all/RetroBox-${VERSION}-macos-arm64.app.zip" ]] && ARGS+=(--artifact "macos-aarch64-app-zip=app-zip=dist-all/RetroBox-${VERSION}-macos-arm64.app.zip")
-          [[ -f "dist-all/RetroBox-${VERSION}-windows-x86_64-portable.zip" ]] && ARGS+=(--artifact "windows-x86_64-portable=portable-zip=dist-all/RetroBox-${VERSION}-windows-x86_64-portable.zip")
-          [[ -f "dist-all/RetroBox-${VERSION}-windows-x86_64-setup.exe" ]] && ARGS+=(--artifact "windows-x86_64-installer=nsis-installer=dist-all/RetroBox-${VERSION}-windows-x86_64-setup.exe")
-          [[ -f "dist-all/RetroBox-${VERSION}-linux-x86_64.AppImage" ]] && ARGS+=(--artifact "linux-x86_64-appimage=appimage=dist-all/RetroBox-${VERSION}-linux-x86_64.AppImage")
-          [[ -f "dist-all/RetroBox-${VERSION}-linux-x86_64.tar.gz" ]] && ARGS+=(--artifact "linux-x86_64-tar=tar-gz=dist-all/RetroBox-${VERSION}-linux-x86_64.tar.gz")
+          for f in \
+            "dist-all/RetroBox-${VERSION}-macos-arm64.app.zip" \
+            "dist-all/RetroBox-${VERSION}-macos-arm64.dmg" \
+            "dist-all/RetroBox-${VERSION}-windows-x86_64-portable.zip" \
+            "dist-all/RetroBox-${VERSION}-windows-x86_64-setup.exe" \
+            "dist-all/RetroBox-${VERSION}-linux-x86_64.AppImage" \
+            "dist-all/RetroBox-${VERSION}-linux-x86_64.tar.gz"
+          do
+            if [[ ! -f "$f" ]]; then
+              echo "::error::Missing expected release artifact: $f" >&2
+              exit 1
+            fi
+          done
+          ARGS=(
+            --artifact "macos-aarch64-app-zip=app-zip=dist-all/RetroBox-${VERSION}-macos-arm64.app.zip"
+            --artifact "windows-x86_64-portable=portable-zip=dist-all/RetroBox-${VERSION}-windows-x86_64-portable.zip"
+            --artifact "windows-x86_64-installer=nsis-installer=dist-all/RetroBox-${VERSION}-windows-x86_64-setup.exe"
+            --artifact "linux-x86_64-appimage=appimage=dist-all/RetroBox-${VERSION}-linux-x86_64.AppImage"
+            --artifact "linux-x86_64-tar=tar-gz=dist-all/RetroBox-${VERSION}-linux-x86_64.tar.gz"
+          )
           if [[ -n "${RETROBOX_RELEASE_SIGNING_KEY:-}" ]]; then
             python3 prototype/scripts/sign-release-manifest.py \
               --version "$VERSION" \
@@ -236,6 +161,6 @@ jobs:
       - name: Upload GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          prerelease: ${{ needs.preflight.outputs.prerelease == 'true' }}
           files: dist-all/*

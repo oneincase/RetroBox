@@ -63,6 +63,8 @@ CORES=(
   "FLASH:ruffle_libretro.dylib"
   "JAVA:freej2me_libretro.dylib"
 )
+STRICT_CORES="${STRICT_CORES:-0}"
+missing_cores=0
 for entry in "${CORES[@]}"; do
   platform="${entry%%:*}"
   dylib="${entry#*:}"
@@ -72,9 +74,14 @@ for entry in "${CORES[@]}"; do
     cp "$source_path" "$APP/Contents/Resources/$dylib"
     chmod +x "$APP/Contents/Resources/$dylib"
   else
+    missing_cores=$((missing_cores + 1))
     echo "Warning: no bundled $platform core at $source_path. Set $override_var to include one." >&2
   fi
 done
+if [[ "$missing_cores" -gt 0 && "$STRICT_CORES" == "1" ]]; then
+  echo "ERROR: $missing_cores macOS core(s) missing while STRICT_CORES=1" >&2
+  exit 1
+fi
 # PPSSPP and the frontend both look in Contents/Frameworks first; symlink in
 # Resources shares the exact same binary with cores linked to @loader_path.
 if [[ -f "$WORKSPACE/platforms/macos/libMoltenVK.dylib" ]]; then
@@ -102,9 +109,11 @@ if [[ -d "$WORKSPACE/platforms/macos/freebios" ]]; then
   cp "$WORKSPACE/platforms/macos/freebios/bios9.bin" "$APP/Contents/Resources/bios/bios9.bin"
   cp "$WORKSPACE/platforms/macos/freebios/README.txt" "$APP/Contents/Resources/bios/README.txt"
 fi
-if [[ -x "$WORKSPACE/platforms/macos/jre/bin/java" ]]; then
+if [[ -f "$WORKSPACE/platforms/macos/jre/bin/java" ]]; then
   rm -rf "$APP/Contents/Resources/jre"
   cp -R "$WORKSPACE/platforms/macos/jre" "$APP/Contents/Resources/jre"
+  chmod +x "$APP/Contents/Resources/jre/bin/"* 2>/dev/null || true
+  find "$APP/Contents/Resources/jre" -type f \( -name '*.dylib' -o -name 'jspawnhelper' -o -name 'jexec' \) -exec chmod +x {} + 2>/dev/null || true
 fi
 if [[ -f "$WORKSPACE/platforms/macos/freej2me-lr.jar" ]]; then
   mkdir -p "$APP/Contents/Resources/bios"

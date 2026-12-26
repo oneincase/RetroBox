@@ -11,7 +11,8 @@ param(
     [switch]$BuildCitraVulkan,
     [switch]$BuildVita3k,
     [switch]$BuildCemu,
-    [switch]$SkipJre
+    [switch]$SkipJre,
+    [switch]$CleanBuildDirs
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,6 +21,7 @@ $Workspace = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
 $SrcRoot   = Join-Path $Workspace "cores-src"
 $OutDir    = Join-Path $Workspace "platforms\windows-x86_64"
 $JreOut    = Join-Path $OutDir "jre"
+$ShouldClean = $CleanBuildDirs -or ($env:CLEAN_CORE_BUILD_DIRS -eq "1")
 
 New-Item -ItemType Directory -Force -Path $SrcRoot, $OutDir | Out-Null
 
@@ -29,6 +31,25 @@ $Vita3kRev   = if ($env:VITA3K_REV)   { $env:VITA3K_REV }   else { "ce7eba3f2e15
 $CemuRev     = if ($env:CEMU_REV)     { $env:CEMU_REV }     else { "4276022ee50d1164c0c224b99d7dc9b1bca268cd" }
 $PpssppRev   = if ($env:PPSSPP_REV)   { $env:PPSSPP_REV }   else { "7b4ddb426bbe9e287bb7f19b0cfaebb4ea0d41d8" }
 
+function Invoke-Retry {
+    param(
+        [scriptblock]$Action,
+        [string]$Label = "operation",
+        [int]$MaxAttempts = 4
+    )
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        try {
+            & $Action
+            return
+        } catch {
+            if ($attempt -ge $MaxAttempts) { throw }
+            $delay = $attempt * 5
+            Write-Warning "$Label failed (attempt $attempt/$MaxAttempts): $($_.Exception.Message). Retrying in ${delay}s..."
+            Start-Sleep -Seconds $delay
+        }
+    }
+}
+
 function Clone-PinnedRepo {
     param(
         [string]$Url,
@@ -36,16 +57,44 @@ function Clone-PinnedRepo {
         [string]$Rev,
         [string[]]$ExtraArgs
     )
+    $withSubmodules = $false
+    $cloneArgs = @()
+    foreach ($arg in $ExtraArgs) {
+        if ($arg -eq "--recursive") {
+            $withSubmodules = $true
+        } else {
+            $cloneArgs += $arg
+        }
+    }
     if (-not (Test-Path (Join-Path $Dir ".git"))) {
-        & git clone @ExtraArgs $Url $Dir
-        if ($LASTEXITCODE -ne 0) { throw "git clone $Url failed" }
+        if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
+        Invoke-Retry -Label "git clone $Url" -Action {
+            & git clone --no-checkout @cloneArgs $Url $Dir
+            if ($LASTEXITCODE -ne 0) { throw "git clone $Url failed ($LASTEXITCODE)" }
+        }
     }
     Push-Location $Dir
     try {
-        & git fetch --depth=1 origin $Rev
-        if ($LASTEXITCODE -ne 0) { throw "git fetch $Rev in $Dir failed" }
-        & git checkout -q $Rev
+        Invoke-Retry -Label "git fetch $Rev in $Dir" -Action {
+            & git fetch --depth=1 origin $Rev
+            if ($LASTEXITCODE -ne 0) { throw "git fetch $Rev in $Dir failed ($LASTEXITCODE)" }
+        }
+        & git checkout -qf $Rev
         if ($LASTEXITCODE -ne 0) { throw "git checkout $Rev in $Dir failed" }
+        if ($withSubmodules) {
+            & git submodule sync --recursive
+            try {
+                Invoke-Retry -Label "git submodule update (shallow) in $Dir" -Action {
+                    & git submodule update --init --recursive --depth=1
+                    if ($LASTEXITCODE -ne 0) { throw "shallow submodule update failed ($LASTEXITCODE)" }
+                }
+            } catch {
+                Invoke-Retry -Label "git submodule update (full) in $Dir" -Action {
+                    & git submodule update --init --recursive
+                    if ($LASTEXITCODE -ne 0) { throw "submodule update failed ($LASTEXITCODE)" }
+                }
+            }
+        }
     } finally { Pop-Location }
 }
 
@@ -91,7 +140,9 @@ if ($FetchBuildbot) {
         if ($BuildCitraVulkan -and $dll -eq "citra_libretro.dll") { continue }
         $zipUrl = "$BuildbotBase/$dll.zip"
         $zipTmp = Join-Path $env:TEMP "$dll.zip"
-        Invoke-WebRequest -Uri $zipUrl -OutFile $zipTmp -UseBasicParsing
+        Invoke-Retry -Label "download $dll.zip" -Action {
+            Invoke-WebRequest -Uri $zipUrl -OutFile $zipTmp -UseBasicParsing
+        }
         Expand-Archive -Path $zipTmp -DestinationPath $OutDir -Force
         Remove-Item -Force $zipTmp -ErrorAction SilentlyContinue
         Write-Host "  + $dll"
@@ -100,17 +151,9 @@ if ($FetchBuildbot) {
 
 if ($BuildCitraVulkan -and ($Filter -eq "all" -or $Filter -eq "citra")) {
     $citraDir = Join-Path $SrcRoot "citra-libretro"
-    if (-not (Test-Path (Join-Path $citraDir ".git"))) {
-        git clone --depth=1 https://github.com/libretro/citra.git $citraDir
-        Push-Location $citraDir
-        try {
-            git fetch --depth=1 origin ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
-            git checkout -q ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
-        } finally { Pop-Location }
-    }
+    Clone-PinnedRepo -Url "https://github.com/libretro/citra.git" -Dir $citraDir -Rev "ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3" -ExtraArgs @("--recursive", "--depth=1")
     Push-Location $citraDir
     try {
-        git submodule update --init --recursive --depth=1
         $citraPatches = @(
             "macos-vulkan","queue","validation","savestate",
             "devicelost","d16rg8","swshaders","reload3ds"
@@ -120,7 +163,10 @@ if ($BuildCitraVulkan -and ($Filter -eq "all" -or $Filter -eq "citra")) {
             foreach ($p in $citraPatches) {
                 $pf = Join-Path $ScriptDir "citra-libretro-$p.patch"
                 git apply --reverse --check $pf 2>$null
-                if ($LASTEXITCODE -ne 0) { git apply $pf }
+                if ($LASTEXITCODE -ne 0) {
+                    git apply $pf
+                    if ($LASTEXITCODE -ne 0) { throw "citra patch $p failed" }
+                }
             }
         }
         $cmakeArgs = @(
@@ -142,6 +188,7 @@ if ($BuildCitraVulkan -and ($Filter -eq "all" -or $Filter -eq "citra")) {
         if (-not $builtDll) { throw "citra_libretro.dll missing after build" }
         Copy-Item -Force $builtDll.FullName (Join-Path $OutDir "citra_libretro.dll")
     } finally { Pop-Location }
+    if ($ShouldClean) { Remove-Item -Recurse -Force (Join-Path $citraDir "build-win") -ErrorAction SilentlyContinue }
 }
 
 # Self-built cores requiring local patches (Ruffle wgpu, FreeJ2ME bridge + jar)
@@ -149,10 +196,10 @@ function Invoke-PatchSafe([string]$RepoDir, [string]$PatchFile) {
     if (-not (Test-Path $PatchFile)) { return }
     Push-Location $RepoDir
     try {
-        git apply --check $PatchFile 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            git apply $PatchFile
-        }
+        git apply --reverse --check $PatchFile 2>$null
+        if ($LASTEXITCODE -eq 0) { return }
+        git apply $PatchFile
+        if ($LASTEXITCODE -ne 0) { throw "git apply $PatchFile failed in $RepoDir ($LASTEXITCODE)" }
     } finally {
         Pop-Location
     }
@@ -165,16 +212,31 @@ if ($Filter -eq "all" -or $Filter -eq "ruffle") {
     Invoke-PatchSafe $ruffleDir (Join-Path $ScriptDir "ruffle-libretro-navigator.patch")
     Push-Location $ruffleDir
     $prevRustflags = $env:RUSTFLAGS
+    $prevVcpkgRoot = $env:VCPKG_ROOT
+    $prevVcpkgCache = $env:VCPKG_DEFAULT_BINARY_CACHE
+    $prevPath = $env:Path
+    $prevMsystem = $env:MSYSTEM
     try {
-        # Upstream ruffle crates emit warnings; clear workspace -D warnings during core build.
+        # Upstream ruffle crates emit warnings and should not pick up Vita3K's VCPKG_ROOT or MSYS2.
         $env:RUSTFLAGS = ""
-        cargo build --release -p ruffle_libretro
-        if ($LASTEXITCODE -ne 0) { throw "cargo build ruffle_libretro failed with $LASTEXITCODE" }
+        Remove-Item Env:\VCPKG_ROOT -ErrorAction SilentlyContinue
+        Remove-Item Env:\VCPKG_DEFAULT_BINARY_CACHE -ErrorAction SilentlyContinue
+        Remove-Item Env:\MSYSTEM -ErrorAction SilentlyContinue
+        $env:Path = (($env:Path -split ';') | Where-Object { $_ -and $_ -notlike "*\msys64\*" -and $_ -notlike "*\Strawberry\c\*" }) -join ';'
+        Invoke-Retry -Label "cargo build ruffle_libretro" -Action {
+            cargo build --release -p ruffle_libretro
+            if ($LASTEXITCODE -ne 0) { throw "cargo build ruffle_libretro failed with $LASTEXITCODE" }
+        }
         Copy-Item -Force "target\release\ruffle_libretro.dll" (Join-Path $OutDir "ruffle_libretro.dll")
     } finally {
-        $env:RUSTFLAGS = $prevRustflags
+        $env:Path = $prevPath
+        if ($null -ne $prevMsystem) { $env:MSYSTEM = $prevMsystem } else { Remove-Item Env:\MSYSTEM -ErrorAction SilentlyContinue }
+        if ($null -ne $prevRustflags) { $env:RUSTFLAGS = $prevRustflags } else { Remove-Item Env:\RUSTFLAGS -ErrorAction SilentlyContinue }
+        if ($null -ne $prevVcpkgRoot) { $env:VCPKG_ROOT = $prevVcpkgRoot }
+        if ($null -ne $prevVcpkgCache) { $env:VCPKG_DEFAULT_BINARY_CACHE = $prevVcpkgCache }
         Pop-Location
     }
+    if ($ShouldClean) { Remove-Item -Recurse -Force (Join-Path $ruffleDir "target") -ErrorAction SilentlyContinue }
 }
 
 if ($Filter -eq "all" -or $Filter -eq "freej2me") {
@@ -184,61 +246,106 @@ if ($Filter -eq "all" -or $Filter -eq "freej2me") {
     Invoke-PatchSafe $j2meDir (Join-Path $ScriptDir "freej2me-hide-dock.patch")
     $prevPath = $env:Path
     try {
-        $mingwMake = (Get-Command mingw32-make.exe -ErrorAction SilentlyContinue).Source
-        if (-not $mingwMake -and (Test-Path "C:\msys64\mingw64\bin\mingw32-make.exe")) {
-            $env:Path = "C:\msys64\mingw64\bin;$env:Path"
+        if (Test-Path "C:\msys64\mingw64\bin\gcc.exe") {
+            $env:Path = "C:\msys64\mingw64\bin;C:\msys64\usr\bin;$env:Path"
+        }
+        $mingwMake = $null
+        if (Test-Path "C:\msys64\mingw64\bin\mingw32-make.exe") {
             $mingwMake = "C:\msys64\mingw64\bin\mingw32-make.exe"
+        } elseif (Test-Path "C:\msys64\usr\bin\make.exe") {
+            $mingwMake = "C:\msys64\usr\bin\make.exe"
+        } else {
+            $mingwMake = (Get-Command mingw32-make.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         }
         if (-not $mingwMake) {
-            throw "mingw32-make.exe not found; install MSYS2/MinGW64 to compile freej2me_libretro.dll"
+            throw "mingw32-make.exe / MSYS2 make.exe not found; install MSYS2 MinGW64 (mingw-w64-x86_64-gcc & mingw-w64-x86_64-make)"
         }
         # GCC 15 defaults to gnu23 where empty `bool isRunning();` rejects arguments.
-        & $mingwMake -C (Join-Path $j2meDir "src\libretro") "platform=win" "CC=gcc -std=gnu17" "CXX=g++"
+        & $mingwMake -C (Join-Path $j2meDir "src\libretro") "platform=win" "CC=gcc -std=gnu17" "CXX=g++" "LDFLAGS=-static -lm"
         if ($LASTEXITCODE -ne 0) { throw "freej2me native DLL build failed with $LASTEXITCODE" }
         Copy-Item -Force (Join-Path $j2meDir "src\libretro\freej2me_libretro.dll") (Join-Path $OutDir "freej2me_libretro.dll")
 
-        $antCmd = (Get-Command ant -ErrorAction SilentlyContinue).Source
+        $antCmd = (Get-Command ant -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         if ($antCmd) {
             Push-Location $j2meDir
             try {
                 & $antCmd
                 if ($LASTEXITCODE -ne 0) { throw "ant freej2me-lr.jar build failed with $LASTEXITCODE" }
                 $jarPath = Join-Path $j2meDir "build\freej2me-lr.jar"
-                if (Test-Path $jarPath) {
-                    Copy-Item -Force $jarPath (Join-Path $OutDir "freej2me-lr.jar")
-                }
+                if (-not (Test-Path $jarPath)) { throw "freej2me-lr.jar missing after ant build" }
+                Copy-Item -Force $jarPath (Join-Path $OutDir "freej2me-lr.jar")
             } finally { Pop-Location }
         } else {
             Write-Warning "ant not found; skipped freej2me-lr.jar build."
         }
     } finally { $env:Path = $prevPath }
+    if ($ShouldClean) {
+        Remove-Item -Recurse -Force (Join-Path $j2meDir "build") -ErrorAction SilentlyContinue
+        Remove-Item -Force (Join-Path $j2meDir "src\libretro\*.o") -ErrorAction SilentlyContinue
+    }
 }
 
 if ($Filter -eq "vita3k" -or ($BuildVita3k -and $Filter -eq "all")) {
     $vita3kDir = Join-Path $SrcRoot "vita3k-libretro"
     Clone-PinnedRepo -Url "https://github.com/WizzardSK/vita3k-libretro.git" -Dir $vita3kDir -Rev $Vita3kRev -ExtraArgs @("--recursive", "--depth=1", "-b", "libretro")
     Push-Location $vita3kDir
+    $prevPath = $env:Path
+    $prevMsystem = $env:MSYSTEM
     try {
-        git submodule update --init --recursive --depth=1
+        # Keep Vita3K on pure MSVC + Strawberry Perl without MSYS2/MinGW PATH leakage.
+        Remove-Item Env:\MSYSTEM -ErrorAction SilentlyContinue
+        $env:Path = (($env:Path -split ';') | Where-Object { $_ -and $_ -notlike "*\msys64\*" -and $_ -notlike "*\Strawberry\c\*" }) -join ';'
+        if (Test-Path "C:\Strawberry\perl\bin\perl.exe") {
+            $env:Path = "C:\Strawberry\perl\bin;$env:Path"
+        }
+        $vcpkgRoot = if ($env:VCPKG_ROOT) { $env:VCPKG_ROOT } elseif ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } elseif (Test-Path "C:\vcpkg") { "C:\vcpkg" } else { "" }
+        if ($vcpkgRoot -and (Test-Path (Join-Path $vcpkgRoot ".git")) -and (Test-Path "vcpkg.json")) {
+            $vcpkgJson = Get-Content -Raw "vcpkg.json" | ConvertFrom-Json
+            $baseline = $vcpkgJson.'builtin-baseline'
+            if ($baseline) {
+                & git -C $vcpkgRoot cat-file -e "$baseline^{commit}" 2>$null
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Host "[cores-win] Fetching vcpkg baseline commit $baseline in $vcpkgRoot"
+                    Invoke-Retry -Label "git fetch vcpkg baseline" -Action {
+                        & git -C $vcpkgRoot fetch --depth=1 origin $baseline
+                        if ($LASTEXITCODE -ne 0) {
+                            & git -C $vcpkgRoot fetch origin
+                            if ($LASTEXITCODE -ne 0) { throw "vcpkg baseline fetch failed" }
+                        }
+                    }
+                }
+            }
+        }
         $cmakeArgs = @("--preset", "windows-ninja", "-DBUILD_LIBRETRO=ON")
-        if ($env:VCPKG_ROOT) {
-            $toolchain = Join-Path $env:VCPKG_ROOT "scripts\buildsystems\vcpkg.cmake"
+        if ($env:VITA3K_USE_LTO -ne "1") {
+            $cmakeArgs += "-DUSE_LTO=NEVER"
+        }
+        if ($vcpkgRoot) {
+            $toolchain = Join-Path $vcpkgRoot "scripts\buildsystems\vcpkg.cmake"
             if (Test-Path $toolchain) {
                 $cmakeArgs += @("-DCMAKE_TOOLCHAIN_FILE=$toolchain", "-DVCPKG_TARGET_TRIPLET=x64-windows-static-md")
             }
         }
-        $perlExe = (Get-Command perl.exe -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike "*\Git\*" } | Select-Object -First 1).Source
+        $perlExe = (Get-Command perl.exe -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike "*\Git\*" -and $_.Source -notlike "*\msys64\*" } | Select-Object -First 1).Source
         if (-not $perlExe -and (Test-Path "C:\Strawberry\perl\bin\perl.exe")) { $perlExe = "C:\Strawberry\perl\bin\perl.exe" }
         if ($perlExe) { $cmakeArgs += "-DPERL_EXECUTABLE=$perlExe" }
-        & cmake @cmakeArgs
-        if ($LASTEXITCODE -ne 0) { throw "cmake configure vita3k_libretro failed" }
-        & cmake --build build\windows-ninja --config Release --target vita3k_libretro --parallel
+        Invoke-Retry -Label "cmake configure vita3k_libretro" -Action {
+            & cmake @cmakeArgs
+            if ($LASTEXITCODE -ne 0) { throw "cmake configure vita3k_libretro failed ($LASTEXITCODE)" }
+        }
+        $vita3kJobs = if ($env:VITA3K_JOBS) { $env:VITA3K_JOBS } else { [Math]::Min(4, [Math]::Max(1, (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors)) }
+        & cmake --build build\windows-ninja --config Release --target vita3k_libretro --parallel $vita3kJobs
         if ($LASTEXITCODE -ne 0) { throw "cmake build vita3k_libretro failed" }
         $builtDll = Get-ChildItem -Path "build\windows-ninja" -Recurse -Filter "vita3k_libretro.dll" | Select-Object -First 1
         if (-not $builtDll) { throw "vita3k_libretro.dll missing after build" }
         Copy-Item -Force $builtDll.FullName (Join-Path $OutDir "vita3k_libretro.dll")
         Write-Host "  + vita3k_libretro.dll"
-    } finally { Pop-Location }
+    } finally {
+        $env:Path = $prevPath
+        if ($null -ne $prevMsystem) { $env:MSYSTEM = $prevMsystem } else { Remove-Item Env:\MSYSTEM -ErrorAction SilentlyContinue }
+        Pop-Location
+    }
+    if ($ShouldClean) { Remove-Item -Recurse -Force (Join-Path $vita3kDir "build") -ErrorAction SilentlyContinue }
 }
 
 if ($Filter -eq "cemu" -or ($BuildCemu -and $Filter -eq "all")) {
@@ -246,23 +353,38 @@ if ($Filter -eq "cemu" -or ($BuildCemu -and $Filter -eq "all")) {
     Clone-PinnedRepo -Url "https://github.com/libretro/parallel-gx2.git" -Dir $cemuDir -Rev $CemuRev -ExtraArgs @("--recursive", "--depth=1", "-b", "libretro")
     Push-Location $cemuDir
     $prevPath = $env:Path
+    $prevMsystem = $env:MSYSTEM
+    $prevChere = $env:CHERE_INVOKING
+    $prevMsysPathType = $env:MSYS2_PATH_TYPE
     try {
-        git submodule update --init --recursive --depth=1
         Invoke-PatchSafe $cemuDir (Join-Path $ScriptDir "cemu-libretro-04-addon-titles.patch")
-        $makeCmd = (Get-Command make.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-        if (-not $makeCmd -and (Test-Path "C:\msys64\usr\bin\make.exe")) { $makeCmd = "C:\msys64\usr\bin\make.exe" }
-        if (-not $makeCmd) { throw "MSYS2 make.exe not found; parallel-gx2 requires MSYS2 MINGW64 toolchain." }
-        if (Test-Path "C:\msys64\mingw64\bin\gcc.exe") { $env:Path = "C:\msys64\mingw64\bin;C:\msys64\usr\bin;$env:Path" }
-        & $makeCmd "platform=win" "-j$((Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors)"
-        if ($LASTEXITCODE -ne 0) { throw "parallel-gx2 make build failed with $LASTEXITCODE" }
+        $jobs = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
+        $msysBash = "C:\msys64\usr\bin\bash.exe"
+        if ((Test-Path $msysBash) -and (Test-Path "C:\msys64\mingw64\bin\gcc.exe")) {
+            $env:MSYSTEM = "MINGW64"
+            $env:CHERE_INVOKING = "1"
+            $env:MSYS2_PATH_TYPE = "minimal"
+            & $msysBash -lc "export PATH=/mingw64/bin:/usr/bin:`$PATH; unset CC CXX CFLAGS CXXFLAGS LDFLAGS INCLUDE LIB; make platform=win -j$jobs"
+            if ($LASTEXITCODE -ne 0) { throw "parallel-gx2 MSYS2 MINGW64 make build failed with $LASTEXITCODE" }
+        } else {
+            $makeCmd = (Get-Command make.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+            if (-not $makeCmd) { throw "MSYS2 bash/make.exe not found; parallel-gx2 requires MSYS2 MINGW64 toolchain." }
+            if (Test-Path "C:\msys64\mingw64\bin\gcc.exe") { $env:Path = "C:\msys64\mingw64\bin;C:\msys64\usr\bin;$env:Path" }
+            & $makeCmd "platform=win" "-j$jobs"
+            if ($LASTEXITCODE -ne 0) { throw "parallel-gx2 make build failed with $LASTEXITCODE" }
+        }
         $builtDll = Get-ChildItem -Path "." -Depth 1 -File | Where-Object { $_.Name -in @("parallel_gx2_libretro.dll", "cemu_libretro.dll") } | Select-Object -First 1
         if (-not $builtDll) { throw "parallel_gx2_libretro.dll missing after build" }
         Copy-Item -Force $builtDll.FullName (Join-Path $OutDir "cemu_libretro.dll")
         Write-Host "  + cemu_libretro.dll"
     } finally {
         $env:Path = $prevPath
+        if ($null -ne $prevMsystem) { $env:MSYSTEM = $prevMsystem } else { Remove-Item Env:\MSYSTEM -ErrorAction SilentlyContinue }
+        if ($null -ne $prevChere) { $env:CHERE_INVOKING = $prevChere } else { Remove-Item Env:\CHERE_INVOKING -ErrorAction SilentlyContinue }
+        if ($null -ne $prevMsysPathType) { $env:MSYS2_PATH_TYPE = $prevMsysPathType } else { Remove-Item Env:\MSYS2_PATH_TYPE -ErrorAction SilentlyContinue }
         Pop-Location
     }
+    if ($ShouldClean) { Remove-Item -Recurse -Force (Join-Path $cemuDir "obj") -ErrorAction SilentlyContinue }
 }
 
 $PpssppAssetsOut = Join-Path $OutDir "PPSSPP\assets"
@@ -332,15 +454,16 @@ RetroBox Windows x86_64 core provenance (26 cores / 28 platforms):
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)
 - Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro)
 - ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, MSYS2 MINGW64)
+  Patches: prototype/scripts/cemu-libretro-04-addon-titles.patch
 "@
 
 # Dependency audit: disallow unexpected unbundled runtime DLLs (e.g. non-static MinGW runtimes).
 $AllowedSystemDlls = @(
     "kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "shell32.dll",
-    "ole32.dll", "oleaut32.dll", "ws2_32.dll", "winmm.dll", "opengl32.dll",
+    "ole32.dll", "oleaut32.dll", "ws2_32.dll", "wsock32.dll", "winmm.dll", "opengl32.dll",
     "d3d9.dll", "d3d11.dll", "d3d12.dll", "d3dcompiler_47.dll", "dxgi.dll",
     "dwmapi.dll", "vulkan-1.dll", "imm32.dll", "comdlg32.dll", "version.dll",
-    "setupapi.dll", "bcrypt.dll", "crypt32.dll", "wintrust.dll", "shlwapi.dll",
+    "setupapi.dll", "cfgmgr32.dll", "bcrypt.dll", "crypt32.dll", "wintrust.dll", "shlwapi.dll",
     "iphlpapi.dll", "userenv.dll", "dbghelp.dll", "psapi.dll", "rpcrt4.dll",
     "secur32.dll", "winhttp.dll", "powrprof.dll", "avrt.dll", "dsound.dll",
     "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll", "mf.dll", "mfplat.dll",

@@ -11,6 +11,9 @@ on:
         type: boolean
         default: true
 
+permissions:
+  contents: read
+
 concurrency:
   group: desktop-ci-${{ github.ref }}
   cancel-in-progress: true
@@ -21,10 +24,17 @@ env:
 
 jobs:
   docs-lint:
+    name: Docs & Script Lint
     runs-on: ubuntu-22.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: python3 prototype/scripts/check-docs.py
+      - name: Check Markdown links
+        run: python3 prototype/scripts/check-docs.py
+      - name: Check shell script syntax
+        run: bash -n prototype/scripts/*.sh
+      - name: Validate workflow YAML files
+        run: ruby -ryaml -e 'Dir[".github/workflows/*.yml"].sort.each { |f| YAML.load_file(f); puts "OK #{f}" }'
 
   rust-check-and-test:
     strategy:
@@ -37,6 +47,7 @@ jobs:
             name: Linux x86_64
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
@@ -52,7 +63,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             pkg-config libudev-dev libasound2-dev libfontconfig1-dev \
             libegl1-mesa-dev libgl-dev libdbus-1-dev \
             libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0
@@ -67,6 +78,7 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_macos }}
     name: macOS arm64
     runs-on: macos-15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 

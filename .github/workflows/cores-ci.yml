@@ -1,6 +1,45 @@
 name: RetroBox Cores & Bundle CI
 
+# 仅在打核心验证/发布标签（cores-* 或由 release.yml 响应 v*.*.* 标签调用）时自动触发核心编译；
+# 支持 workflow_dispatch 手动按平台或单核心调试，绝不在普通分支 push / PR 上拉起。
 on:
+  push:
+    tags:
+      - "cores-*"
+  workflow_call:
+    inputs:
+      platform:
+        description: "Desktop platform(s) to build cores and verify bundles"
+        type: string
+        default: all
+      core_filter:
+        description: "Core filter ('all' or single core such as 'vita3k', 'cemu', 'ruffle')"
+        type: string
+        default: all
+      version:
+        description: "Bundle/package version (without leading v; empty reads Cargo.toml)"
+        type: string
+        default: ""
+      package_release:
+        description: "Build release installers/archives and upload dist artifacts"
+        type: boolean
+        default: false
+      build_citra_vulkan:
+        description: "Build patched Vulkan Citra from source on macOS"
+        type: boolean
+        default: true
+      force_rebuild_cores:
+        description: "Bypass cached cores and rebuild/refetch from scratch"
+        type: boolean
+        default: false
+      cores_run_id:
+        description: "Optional workflow run ID to reuse uploaded cores-<os> artifacts"
+        type: string
+        default: ""
+      update_pubkey_b64:
+        description: "Optional Ed25519 updater public key embedded into release binaries"
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       platform:
@@ -8,6 +47,34 @@ on:
         type: choice
         options: [all, macos, windows, linux]
         default: all
+      core_filter:
+        description: "Core filter ('all' or single core such as 'vita3k', 'cemu', 'ruffle')"
+        type: string
+        default: all
+      build_citra_vulkan:
+        description: "Build patched Vulkan Citra from source on macOS"
+        type: boolean
+        default: true
+      package_release:
+        description: "Also build release installers/archives and upload artifacts"
+        type: boolean
+        default: false
+      force_rebuild_cores:
+        description: "Bypass cached cores and rebuild/refetch from scratch"
+        type: boolean
+        default: false
+      cores_run_id:
+        description: "Optional workflow run ID to reuse uploaded cores-<os> artifacts"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cores-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,15 +82,105 @@ env:
 
 jobs:
   macos-arm64:
-    if: inputs.platform == 'all' || inputs.platform == 'macos'
+    if: ${{ (inputs.platform || 'all') == 'all' || inputs.platform == 'macos' }}
     name: macOS arm64 Cores & Bundle
     runs-on: macos-15
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve version & build flags
+        id: cfg
+        run: |
+          ver="${{ inputs.version }}"
+          ver="${ver#v}"
+          if [[ -z "$ver" ]]; then
+            ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/retrobox-app/Cargo.toml | head -n 1)"
+          fi
+          citra_vulkan="${{ format('{0}', inputs.build_citra_vulkan) == 'false' && '0' || '1' }}"
+          pkg_release="${{ format('{0}', inputs.package_release) == 'true' && 'true' || 'false' }}"
+          force_rebuild="${{ format('{0}', inputs.force_rebuild_cores) == 'true' && 'true' || 'false' }}"
+          cores_run_id="$(printf '%s' '${{ inputs.cores_run_id }}' | tr -d '[:space:]')"
+          cache_epoch="${{ vars.CORES_CACHE_EPOCH || 'v1' }}"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "core_filter=${{ inputs.core_filter || 'all' }}" >> "$GITHUB_OUTPUT"
+          echo "build_citra_vulkan=$citra_vulkan" >> "$GITHUB_OUTPUT"
+          echo "package_release=$pkg_release" >> "$GITHUB_OUTPUT"
+          echo "force_rebuild=$force_rebuild" >> "$GITHUB_OUTPUT"
+          echo "cores_run_id=$cores_run_id" >> "$GITHUB_OUTPUT"
+          echo "cache_epoch=$cache_epoch" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse core bundle from specified workflow run
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: cores-macos-arm64
+          path: platforms/macos
+          run-id: ${{ steps.cfg.outputs.cores_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore cached macOS core bundle
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id == '' && steps.cfg.outputs.force_rebuild != 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            platforms/macos/*_libretro.dylib
+            platforms/macos/libMoltenVK.dylib
+            platforms/macos/freej2me-lr.jar
+            platforms/macos/jre
+            platforms/macos/PPSSPP
+            platforms/macos/licenses
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/*.patch') }}-
+
+      - name: Check reusable macOS core bundle completeness
+        id: cores-state
+        run: |
+          if [[ "${{ steps.cfg.outputs.core_filter }}" != "all" || "${{ steps.cfg.outputs.force_rebuild }}" == "true" ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "rebuilt=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -d platforms/macos/jre/bin ]]; then
+            find platforms/macos/jre/bin -type f ! -perm -u+x -exec chmod +x {} + || true
+            find platforms/macos/jre -type f \( -name 'jspawnhelper' -o -name 'jexec' \) ! -perm -u+x -exec chmod +x {} + || true
+          fi
+          for f in platforms/macos/*_libretro.dylib; do
+            [[ -f "$f" && ! -x "$f" ]] && chmod +x "$f" || true
+          done
+          expected=(
+            fceumm_libretro.dylib melonds_libretro.dylib gambatte_libretro.dylib mgba_libretro.dylib
+            snes9x_libretro.dylib genesis_plus_gx_libretro.dylib mednafen_pce_libretro.dylib
+            fbneo_libretro.dylib mame2003_plus_libretro.dylib pcsx_rearmed_libretro.dylib
+            ppsspp_libretro.dylib stella2014_libretro.dylib mednafen_wswan_libretro.dylib
+            mednafen_ngp_libretro.dylib mednafen_pcfx_libretro.dylib mednafen_saturn_libretro.dylib
+            picodrive_libretro.dylib mupen64plus_next_libretro.dylib parallel_dc_libretro.dylib
+            dolphin_libretro.dylib pcsx2_libretro.dylib citra_libretro.dylib
+            vita3k_libretro.dylib cemu_libretro.dylib ruffle_libretro.dylib freej2me_libretro.dylib
+          )
+          missing=0
+          for dylib in "${expected[@]}"; do
+            [[ -f "platforms/macos/$dylib" ]] || missing=$((missing + 1))
+          done
+          [[ -f platforms/macos/libMoltenVK.dylib ]] || missing=$((missing + 1))
+          [[ -f platforms/macos/freej2me-lr.jar ]] || missing=$((missing + 1))
+          [[ -x platforms/macos/jre/bin/java ]] || missing=$((missing + 1))
+          [[ -d platforms/macos/PPSSPP/assets ]] || missing=$((missing + 1))
+          [[ -f platforms/macos/licenses/CORES-PROVENANCE.txt ]] || missing=$((missing + 1))
+          if [[ "$missing" -eq 0 ]]; then
+            echo "[cores-ci] Reusing cached/downloaded macOS core bundle (all 26 cores + JRE + assets present)."
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "rebuilt=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "[cores-ci] macOS core cache miss/incomplete ($missing item(s) missing); building from scratch."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "rebuilt=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: actions/setup-java@v4
+        if: ${{ steps.cores-state.outputs.ready != 'true' }}
         with:
           distribution: temurin
           java-version: "21"
@@ -31,80 +188,276 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Install macOS core build dependencies
-        run: brew install molten-vk ant cmake ninja
+        if: ${{ steps.cores-state.outputs.ready != 'true' }}
+        run: |
+          for attempt in 1 2 3; do
+            if brew install molten-vk ant cmake ninja openssl@3; then
+              break
+            fi
+            [[ "$attempt" -lt 3 ]] || exit 1
+            sleep 5
+          done
 
-      - name: Build & fetch all 26 macOS cores + JRE
+      - name: Build & fetch macOS cores + JRE
+        if: ${{ steps.cores-state.outputs.ready != 'true' }}
         env:
           BUILD_VITA3K: "1"
           BUILD_CEMU: "1"
-        run: bash prototype/scripts/build-cores-macos.sh
+          BUILD_CITRA_VULKAN: ${{ steps.cfg.outputs.build_citra_vulkan }}
+          CLEAN_CORE_BUILD_DIRS: "1"
+          VITA3K_JOBS: "4"
+          VITA3K_USE_LTO: "0"
+        run: bash prototype/scripts/build-cores-macos.sh "${{ steps.cfg.outputs.core_filter }}"
 
       - name: Verify all 28 platform cores load cleanly & export Libretro ABI
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
 
       - name: Verify macOS app bundle with all 26 cores
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
+        env:
+          VERSION: ${{ steps.cfg.outputs.version }}
+          STRICT_CORES: "1"
+          RETROBOX_UPDATE_PUBKEY_B64: ${{ inputs.update_pubkey_b64 || vars.RETROBOX_UPDATE_PUBKEY_B64 }}
         run: |
           bash prototype/scripts/test-macos.sh
           test -f target/RetroBox.app/Contents/Resources/ruffle_libretro.dylib
           test -f target/RetroBox.app/Contents/Resources/freej2me_libretro.dylib
           test -f target/RetroBox.app/Contents/Resources/vita3k_libretro.dylib
           test -f target/RetroBox.app/Contents/Resources/cemu_libretro.dylib
+          test -f target/RetroBox.app/Contents/Resources/citra_libretro.dylib
+          test -f target/RetroBox.app/Contents/Frameworks/libMoltenVK.dylib
           test -x target/RetroBox.app/Contents/Resources/jre/bin/java
 
+      - name: Package macOS release DMG & app archive
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.package_release == 'true' }}
+        env:
+          VERSION: ${{ steps.cfg.outputs.version }}
+          STRICT_CORES: "1"
+          RETROBOX_UPDATE_PUBKEY_B64: ${{ inputs.update_pubkey_b64 || vars.RETROBOX_UPDATE_PUBKEY_B64 }}
+        run: |
+          bash prototype/scripts/package-dmg.sh
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent target/RetroBox.app "dist/RetroBox-${VERSION}-macos-arm64.app.zip"
+          cp "target/RetroBox-${VERSION}-macos-arm64.dmg" "dist/RetroBox-${VERSION}-macos-arm64.dmg"
+          cp target/*.sha256 dist/ 2>/dev/null || true
+          test -f "dist/RetroBox-${VERSION}-macos-arm64.app.zip"
+          test -f "dist/RetroBox-${VERSION}-macos-arm64.dmg"
+
+      - name: Save macOS core bundle to cache
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cores-state.outputs.rebuilt == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            platforms/macos/*_libretro.dylib
+            platforms/macos/libMoltenVK.dylib
+            platforms/macos/freej2me-lr.jar
+            platforms/macos/jre
+            platforms/macos/PPSSPP
+            platforms/macos/licenses
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+
+      - name: Upload reusable macOS core bundle artifact
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cores-macos-arm64
+          retention-days: 30
+          if-no-files-found: error
+          path: |
+            platforms/macos/*_libretro.dylib
+            platforms/macos/libMoltenVK.dylib
+            platforms/macos/freej2me-lr.jar
+            platforms/macos/jre
+            platforms/macos/PPSSPP
+            platforms/macos/licenses
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.package_release == 'true' }}
+        with:
+          name: release-macos-arm64
+          path: dist/*
+
   windows-x86_64:
-    if: inputs.platform == 'all' || inputs.platform == 'windows'
+    if: ${{ (inputs.platform || 'all') == 'all' || inputs.platform == 'windows' }}
     name: Windows x86_64 Cores & Bundle
     runs-on: windows-2022
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve version & build flags
+        id: cfg
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.version }}".TrimStart('v')
+          if (-not $ver) {
+            $m = [regex]::Match((Get-Content -Raw crates/retrobox-app/Cargo.toml), '(?m)^version = "([^"]+)"')
+            $ver = $m.Groups[1].Value
+          }
+          $citraVulkan = if ("${{ format('{0}', inputs.build_citra_vulkan) }}" -eq "false") { "0" } else { "1" }
+          $pkgRelease = if ("${{ format('{0}', inputs.package_release) }}" -eq "true") { "true" } else { "false" }
+          $forceRebuild = if ("${{ format('{0}', inputs.force_rebuild_cores) }}" -eq "true") { "true" } else { "false" }
+          $coresRunId = "${{ inputs.cores_run_id }}".Trim()
+          $cacheEpoch = "${{ vars.CORES_CACHE_EPOCH || 'v1' }}"
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "core_filter=${{ inputs.core_filter || 'all' }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "build_citra_vulkan=$citraVulkan" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "package_release=$pkgRelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "force_rebuild=$forceRebuild" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "cores_run_id=$coresRunId" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "cache_epoch=$cacheEpoch" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Reuse core bundle from specified workflow run
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: cores-windows-x86_64
+          path: platforms/windows-x86_64
+          run-id: ${{ steps.cfg.outputs.cores_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore cached Windows core bundle
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id == '' && steps.cfg.outputs.force_rebuild != 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: platforms/windows-x86_64
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/*.patch') }}-
+
+      - name: Check reusable Windows core bundle completeness
+        id: cores-state
+        shell: pwsh
+        run: |
+          if ("${{ steps.cfg.outputs.core_filter }}" -ne "all" -or "${{ steps.cfg.outputs.force_rebuild }}" -eq "true") {
+            "ready=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            "rebuilt=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            exit 0
+          }
+          $expected = @(
+            "fceumm_libretro.dll","melonds_libretro.dll","gambatte_libretro.dll","mgba_libretro.dll",
+            "snes9x_libretro.dll","genesis_plus_gx_libretro.dll","mednafen_pce_libretro.dll",
+            "fbneo_libretro.dll","mame2003_plus_libretro.dll","pcsx_rearmed_libretro.dll",
+            "ppsspp_libretro.dll","stella2014_libretro.dll","mednafen_wswan_libretro.dll",
+            "mednafen_ngp_libretro.dll","mednafen_pcfx_libretro.dll","mednafen_saturn_libretro.dll",
+            "picodrive_libretro.dll","mupen64plus_next_libretro.dll","parallel_dc_libretro.dll",
+            "dolphin_libretro.dll","pcsx2_libretro.dll","citra_libretro.dll",
+            "vita3k_libretro.dll","cemu_libretro.dll","ruffle_libretro.dll","freej2me_libretro.dll"
+          )
+          $missing = 0
+          foreach ($dll in $expected) {
+            if (-not (Test-Path "platforms/windows-x86_64/$dll")) { $missing++ }
+          }
+          if (-not (Test-Path "platforms/windows-x86_64/freej2me-lr.jar")) { $missing++ }
+          if (-not (Test-Path "platforms/windows-x86_64/jre/bin/javaw.exe")) { $missing++ }
+          if (-not (Test-Path "platforms/windows-x86_64/PPSSPP/assets")) { $missing++ }
+          if (-not (Test-Path "platforms/windows-x86_64/licenses/CORES-PROVENANCE.txt")) { $missing++ }
+          if ($missing -eq 0) {
+            Write-Host "[cores-ci] Reusing cached/downloaded Windows core bundle (all 26 cores + JRE + assets present)."
+            "ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            "rebuilt=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } else {
+            Write-Host "[cores-ci] Windows core cache miss/incomplete ($missing item(s) missing); building from scratch."
+            "ready=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            "rebuilt=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: actions/setup-java@v4
+        if: ${{ steps.cores-state.outputs.ready != 'true' }}
         with:
           distribution: temurin
           java-version: "21"
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Cache Vita3K vcpkg dependencies
-        uses: actions/cache@v4
+      - name: Setup MSYS2 MINGW64 toolchain
+        if: ${{ steps.cores-state.outputs.ready != 'true' }}
+        uses: msys2/setup-msys2@v2
         with:
-          path: C:/vcpkg-cache
-          key: vcpkg-win-x64-${{ github.ref }}
-          restore-keys: vcpkg-win-x64-
+          msystem: MINGW64
+          update: false
+          path-type: minimal
+          install: make git mingw-w64-x86_64-gcc mingw-w64-x86_64-make
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Install Windows Ant, Ninja, Perl & MSYS2 MinGW tools
+      - name: Verify MSVC toolchain precedence & clear MSYSTEM
         shell: pwsh
         run: |
-          choco install -y --no-progress ant ninja strawberryperl
-          if (Test-Path "C:\msys64\usr\bin\bash.exe") {
-            & "C:\msys64\usr\bin\bash.exe" -lc "pacman -Sy --noconfirm --needed make mingw-w64-x86_64-gcc"
-          } elseif (-not (Get-Command mingw32-make.exe -ErrorAction SilentlyContinue)) {
-            choco install -y --no-progress mingw
+          # Prevent MSYSTEM=MINGW64 from leaking into vcpkg/cargo; build-cores-windows.ps1 scopes MSYS2 per-core.
+          "MSYSTEM=" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $linkPath = (Get-Command link.exe -ErrorAction Stop).Source
+          Write-Host "Using linker: $linkPath"
+          if ($linkPath -like "*\msys64\*") {
+            throw "MSYS2 link.exe shadowed MSVC link.exe ($linkPath)"
+          }
+
+      - name: Install Windows core build & NSIS tools
+        if: ${{ steps.cores-state.outputs.ready != 'true' || steps.cfg.outputs.package_release == 'true' }}
+        shell: pwsh
+        run: |
+          $pkgs = @()
+          if ("${{ steps.cores-state.outputs.ready }}" -ne "true") {
+            $pkgs += @("ant", "ninja", "strawberryperl")
+          }
+          if ("${{ steps.cfg.outputs.package_release }}" -eq "true") {
+            $pkgs += "nsis"
+          }
+          if ($pkgs.Count -gt 0) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              choco install -y --no-progress @pkgs
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -ge 3) { throw "choco install failed ($LASTEXITCODE)" }
+              Start-Sleep -Seconds 5
+            }
           }
           "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Build & fetch all 26 Windows cores + JRE
+      - name: Cache Vita3K vcpkg dependencies
+        if: ${{ steps.cores-state.outputs.ready != 'true' && (steps.cfg.outputs.core_filter == 'all' || steps.cfg.outputs.core_filter == 'vita3k') }}
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg-cache
+          key: vcpkg-win-x64-ce7eba3f2e15
+          restore-keys: vcpkg-win-x64-
+
+      - name: Build & fetch Windows cores + JRE
+        if: ${{ steps.cores-state.outputs.ready != 'true' }}
         shell: pwsh
         env:
-          VCPKG_ROOT: C:\vcpkg
           VCPKG_DEFAULT_BINARY_CACHE: C:\vcpkg-cache
           VCPKG_MAX_CONCURRENCY: "2"
+          VITA3K_JOBS: "4"
+          VITA3K_USE_LTO: "0"
         run: |
+          if (-not $env:VCPKG_ROOT) {
+            $env:VCPKG_ROOT = if ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } else { "C:\vcpkg" }
+          }
           New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-          ./prototype/scripts/build-cores-windows.ps1 -FetchBuildbot -BuildVita3k -BuildCemu
+          ./prototype/scripts/build-cores-windows.ps1 `
+            -Filter "${{ steps.cfg.outputs.core_filter }}" `
+            -FetchBuildbot -BuildVita3k -BuildCemu -CleanBuildDirs
 
       - name: Verify all 28 platform cores load cleanly & export Libretro ABI
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
 
-      - name: Verify Windows staging bundle with all 26 cores
+      - name: Verify Windows staging & release packages with all 26 cores
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         shell: pwsh
+        env:
+          RETROBOX_UPDATE_PUBKEY_B64: ${{ inputs.update_pubkey_b64 || vars.RETROBOX_UPDATE_PUBKEY_B64 }}
         run: |
-          ./prototype/scripts/build-windows.ps1
+          $ver = "${{ steps.cfg.outputs.version }}"
+          if ("${{ steps.cfg.outputs.package_release }}" -eq "true") {
+            ./prototype/scripts/package-windows.ps1 -Version $ver
+          } else {
+            ./prototype/scripts/build-windows.ps1
+          }
           if (-not (Test-Path "target/win-dist/RetroBox.exe")) { throw "Missing staged RetroBox.exe" }
           if (-not (Test-Path "target/win-dist/cores/ruffle_libretro.dll")) { throw "Missing ruffle_libretro.dll" }
           if (-not (Test-Path "target/win-dist/cores/freej2me_libretro.dll")) { throw "Missing freej2me_libretro.dll" }
@@ -112,48 +465,210 @@ jobs:
           if (-not (Test-Path "target/win-dist/cores/cemu_libretro.dll")) { throw "Missing cemu_libretro.dll" }
           if (-not (Test-Path "target/win-dist/jre/bin/javaw.exe")) { throw "Missing bundled JRE javaw.exe" }
           & target/win-dist/RetroBox.exe --export-icon-png target/ci-win-icon.png
-          if (-not (Test-Path "target/ci-win-icon.png")) { throw "Icon export failed on Windows" }
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "target/ci-win-icon.png")) { throw "Icon export failed on Windows" }
+          if ("${{ steps.cfg.outputs.package_release }}" -eq "true") {
+            $zipPath = "target\RetroBox-$ver-windows-x86_64-portable.zip"
+            $exePath = "target\RetroBox-$ver-windows-x86_64-setup.exe"
+            if (-not (Test-Path $zipPath)) { throw "Missing portable ZIP: $zipPath" }
+            if (-not (Test-Path $exePath)) { throw "Missing NSIS installer: $exePath" }
+            New-Item -ItemType Directory -Force -Path dist | Out-Null
+            Copy-Item $zipPath dist\
+            Copy-Item $exePath dist\
+            Copy-Item target\*.sha256 dist\ -ErrorAction SilentlyContinue
+          }
+
+      - name: Save Windows core bundle to cache
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cores-state.outputs.rebuilt == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: platforms/windows-x86_64
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+
+      - name: Upload reusable Windows core bundle artifact
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cores-windows-x86_64
+          path: platforms/windows-x86_64
+          retention-days: 30
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.package_release == 'true' }}
+        with:
+          name: release-windows-x86_64
+          path: dist/*
 
   linux-x86_64:
-    if: inputs.platform == 'all' || inputs.platform == 'linux'
+    if: ${{ (inputs.platform || 'all') == 'all' || inputs.platform == 'linux' }}
     name: Linux x86_64 Cores & Bundle
     runs-on: ubuntu-22.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve version & build flags
+        id: cfg
+        run: |
+          ver="${{ inputs.version }}"
+          ver="${ver#v}"
+          if [[ -z "$ver" ]]; then
+            ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/retrobox-app/Cargo.toml | head -n 1)"
+          fi
+          pkg_release="${{ format('{0}', inputs.package_release) == 'true' && 'true' || 'false' }}"
+          force_rebuild="${{ format('{0}', inputs.force_rebuild_cores) == 'true' && 'true' || 'false' }}"
+          cores_run_id="$(printf '%s' '${{ inputs.cores_run_id }}' | tr -d '[:space:]')"
+          cache_epoch="${{ vars.CORES_CACHE_EPOCH || 'v1' }}"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "core_filter=${{ inputs.core_filter || 'all' }}" >> "$GITHUB_OUTPUT"
+          echo "package_release=$pkg_release" >> "$GITHUB_OUTPUT"
+          echo "force_rebuild=$force_rebuild" >> "$GITHUB_OUTPUT"
+          echo "cores_run_id=$cores_run_id" >> "$GITHUB_OUTPUT"
+          echo "cache_epoch=$cache_epoch" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse core bundle from specified workflow run
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: cores-linux-x86_64
+          path: platforms/linux-x86_64
+          run-id: ${{ steps.cfg.outputs.cores_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore cached Linux core bundle
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id == '' && steps.cfg.outputs.force_rebuild != 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: platforms/linux-x86_64
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/*.patch') }}-
+
+      - name: Check reusable Linux core bundle completeness
+        id: cores-state
+        run: |
+          if [[ "${{ steps.cfg.outputs.core_filter }}" != "all" || "${{ steps.cfg.outputs.force_rebuild }}" == "true" ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "rebuilt=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -d platforms/linux-x86_64/jre/bin ]]; then
+            find platforms/linux-x86_64/jre/bin -type f ! -perm -u+x -exec chmod +x {} + || true
+            find platforms/linux-x86_64/jre -type f \( -name '*.so*' -o -name 'jspawnhelper' -o -name 'jexec' \) ! -perm -u+x -exec chmod +x {} + || true
+          fi
+          for f in platforms/linux-x86_64/*_libretro.so; do
+            [[ -f "$f" && ! -x "$f" ]] && chmod +x "$f" || true
+          done
+          expected=(
+            fceumm_libretro.so melonds_libretro.so gambatte_libretro.so mgba_libretro.so
+            snes9x_libretro.so genesis_plus_gx_libretro.so mednafen_pce_libretro.so
+            fbneo_libretro.so mame2003_plus_libretro.so pcsx_rearmed_libretro.so
+            ppsspp_libretro.so stella2014_libretro.so mednafen_wswan_libretro.so
+            mednafen_ngp_libretro.so mednafen_pcfx_libretro.so mednafen_saturn_libretro.so
+            picodrive_libretro.so mupen64plus_next_libretro.so parallel_dc_libretro.so
+            dolphin_libretro.so pcsx2_libretro.so citra_libretro.so
+            vita3k_libretro.so cemu_libretro.so ruffle_libretro.so freej2me_libretro.so
+          )
+          missing=0
+          for so in "${expected[@]}"; do
+            [[ -f "platforms/linux-x86_64/$so" ]] || missing=$((missing + 1))
+          done
+          [[ -f platforms/linux-x86_64/freej2me-lr.jar ]] || missing=$((missing + 1))
+          [[ -x platforms/linux-x86_64/jre/bin/java ]] || missing=$((missing + 1))
+          [[ -d platforms/linux-x86_64/PPSSPP/assets ]] || missing=$((missing + 1))
+          [[ -f platforms/linux-x86_64/licenses/CORES-PROVENANCE.txt ]] || missing=$((missing + 1))
+          if [[ "$missing" -eq 0 ]]; then
+            echo "[cores-ci] Reusing cached/downloaded Linux core bundle (all 26 cores + JRE + assets present)."
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "rebuilt=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "[cores-ci] Linux core cache miss/incomplete ($missing item(s) missing); building from scratch."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "rebuilt=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: actions/setup-java@v4
+        if: ${{ steps.cores-state.outputs.ready != 'true' }}
         with:
           distribution: temurin
           java-version: "21"
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install Linux system libraries & core build tools
+      - name: Reclaim runner disk space
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config libudev-dev libasound2-dev libfontconfig1-dev \
-            libegl1-mesa-dev libegl-dev libgl-dev mesa-vulkan-drivers libdbus-1-dev \
-            fonts-noto-cjk ant binutils unzip curl xvfb desktop-file-utils \
-            libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0 libglu1-mesa \
-            ninja-build lld g++ g++-12 gcc-12 wget lsb-release software-properties-common gnupg
-          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-          sudo bash /tmp/llvm.sh 20
-          rm -f /tmp/llvm.sh
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h .
 
-      - name: Build & fetch all 26 Linux cores + JRE
+      - name: Install Linux runtime & Rust dependencies
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+              pkg-config libudev-dev libasound2-dev libfontconfig1-dev \
+              libegl1-mesa-dev libegl-dev libgl-dev libgl1-mesa-dri mesa-vulkan-drivers \
+              libdbus-1-dev libssl-dev libusb-1.0-0 \
+              fonts-noto-cjk binutils unzip curl xvfb xauth desktop-file-utils \
+              libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxkbcommon-x11-0 libglu1-mesa
+            then
+              break
+            fi
+            [[ "$attempt" -lt 3 ]] || exit 1
+            sleep 5
+          done
+
+      - name: Install Linux core build compilers & LLVM 20
+        if: ${{ steps.cores-state.outputs.ready != 'true' }}
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get install -y --no-install-recommends \
+              libcurl4-openssl-dev ant ninja-build g++ g++-12 gcc-12 wget \
+              lsb-release software-properties-common gnupg ca-certificates
+            then
+              break
+            fi
+            [[ "$attempt" -lt 3 ]] || exit 1
+            sleep 5
+          done
+          for attempt in 1 2 3; do
+            if wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh && sudo bash /tmp/llvm.sh 20; then
+              break
+            fi
+            [[ "$attempt" -lt 3 ]] || exit 1
+            sleep 5
+          done
+          rm -f /tmp/llvm.sh
+          sudo ln -sf /usr/bin/ld.lld-20 /usr/bin/ld.lld
+
+      - name: Install appimagetool (FUSE-free extracted)
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.package_release == 'true' }}
+        run: |
+          curl -fsSL --retry 4 --retry-all-errors --retry-delay 3 -o /tmp/appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool.AppImage
+          (cd /tmp && ./appimagetool.AppImage --appimage-extract >/dev/null)
+          echo "APPIMAGETOOL=/tmp/squashfs-root/AppRun" >> "$GITHUB_ENV"
+
+      - name: Build & fetch Linux cores + JRE
+        if: ${{ steps.cores-state.outputs.ready != 'true' }}
         env:
           FETCH_BUILDBOT: "1"
           BUILD_VITA3K: "1"
           BUILD_CEMU: "1"
-        run: bash prototype/scripts/build-cores-linux.sh
+          CLEAN_CORE_BUILD_DIRS: "1"
+          VITA3K_JOBS: "4"
+          VITA3K_USE_LTO: "0"
+        run: bash prototype/scripts/build-cores-linux.sh "${{ steps.cfg.outputs.core_filter }}"
 
       - name: Verify all 28 platform cores load cleanly & export Libretro ABI
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
 
       - name: Verify Linux AppDir bundle with all 26 cores & Xvfb smoke
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
+        env:
+          VERSION: ${{ steps.cfg.outputs.version }}
+          RETROBOX_UPDATE_PUBKEY_B64: ${{ inputs.update_pubkey_b64 || vars.RETROBOX_UPDATE_PUBKEY_B64 }}
         run: |
           bash prototype/scripts/package-linux.sh
           test -x target/RetroBox.AppDir/AppRun
@@ -163,9 +678,39 @@ jobs:
           test -f target/RetroBox.AppDir/usr/lib/retrobox/cores/cemu_libretro.so
           test -x target/RetroBox.AppDir/usr/lib/retrobox/jre/bin/java
           desktop-file-validate target/RetroBox.AppDir/usr/share/applications/retrobox.desktop
-          (cd target && sha256sum -c RetroBox-0.3.0-linux-x86_64.tar.gz.sha256)
+          (cd target && sha256sum -c "RetroBox-${VERSION}-linux-x86_64.tar.gz.sha256")
           target/RetroBox.AppDir/AppRun --export-icon-png target/ci-linux-icon.png
           rc=0
-          RETROBOX_DATA_DIR="$(mktemp -d)" timeout 4s xvfb-run -a -s "-screen 0 1280x800x24" \
-            target/RetroBox.AppDir/AppRun || rc=$?
+          LIBGL_ALWAYS_SOFTWARE=1 RETROBOX_DATA_DIR="$(mktemp -d)" timeout 4s \
+            xvfb-run -a -s "-screen 0 1280x800x24" target/RetroBox.AppDir/AppRun || rc=$?
           test "$rc" -eq 124 -o "$rc" -eq 0
+          if [[ "${{ steps.cfg.outputs.package_release }}" == "true" ]]; then
+            tar_path="target/RetroBox-${VERSION}-linux-x86_64.tar.gz"
+            appimg_path="target/RetroBox-${VERSION}-linux-x86_64.AppImage"
+            test -f "$tar_path"
+            test -f "$appimg_path"
+            mkdir -p dist
+            cp "$tar_path" "$appimg_path" target/*.sha256 dist/
+          fi
+
+      - name: Save Linux core bundle to cache
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cores-state.outputs.rebuilt == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: platforms/linux-x86_64
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+
+      - name: Upload reusable Linux core bundle artifact
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cores-linux-x86_64
+          path: platforms/linux-x86_64
+          retention-days: 30
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.package_release == 'true' }}
+        with:
+          name: release-linux-x86_64
+          path: dist/*

@@ -64,7 +64,7 @@
 | QA-002 | P0 | 建立核心回归测试 | QA, BE | EMU-001, EMU-003 | 6 天 | 自动/半自动回归脚本 | 加载、运行、输入、存档和退出回归可重复执行 |
 | QA-003 | P1 | 建立性能基线和帧时间采集 | QA, GFX, AUDIO | GFX-003, AUDIO-003 | 5 天 | 性能报告模板 | 能输出帧时间、音频欠载、内存和设备信息 |
 | QA-004 | P1 | 发布候选测试和崩溃验证 | QA, OPS | PLAT-001, PLAT-002, PLAT-003 | 8 天 | RC 验收报告 | P0/P1 缺陷清零，阻塞问题有明确回归记录 |
-| OPS-001 | P0 | CI 构建和代码质量检查 | OPS, TL | ARC-001 | 4 天 | `.github/workflows/{ci,cores-ci,release}.yml`（含 docs lint、`#![deny(warnings)]`、Windows NSIS/ZIP、Linux AppImage/tar.gz 与 macOS DMG） | PR 与发布 tag 流水线自动检查并通过（待仓库注入正式签名私钥后跑通全发布） |
+| OPS-001 | P0 | CI 构建和代码质量检查 | OPS, TL | ARC-001 | 4 天 | `.github/workflows/{ci,cores-ci,release}.yml`（日常分支/PR 仅做 docs/脚本 lint + `#![deny(warnings)]` + 单测；核心编译通过 `workflow_call` 复用且仅在 `cores-*` / `v*.*.*` 标签触发，内置三端核心 `actions/cache` 与 30 天独立 `cores-<os>` 产物复用、`preflight` 凭据预检、三端构建加固与 ABI 探针门禁） | PR 检查与标签触发三端核心/打包流水线自动通过（待仓库注入正式签名私钥后跑通全发布） |
 | OPS-002 | P1 | 签名、打包和自动更新 | OPS, PLAT | PLAT-001 | 6 天 | `updater.rs` + `sign-release-manifest.py` + 设置页自动检查/取消下载/跳过版本/自定义 HTTPS 镜像与多目录/PID 替换回滚（v0.2.0） | 本地 HTTPS/压缩包回归单测通过；线上 GitHub Release 跨版本升级实机验收待续 |
 | OPS-003 | P1 | 崩溃报告和诊断日志 | OPS, QA | OPS-001 | 4 天 | 脱敏日志和崩溃报告 | 能定位平台、核心、后端和错误码，不记录 ROM 内容 |
 | LEGAL-001 | P0 | 完成核心许可证复核 | LEGAL | ARC-004, ARC-005 | 5 天 | 三端打包脚本自动归档 `licenses/`（上游 COPYING/LICENSE + `CORES-PROVENANCE.txt` + `THIRD_PARTY.md` 精确 Citra commit 与补丁列表） | 发布包内全部 24 枚核心均随附完整许可与溯源清单 |

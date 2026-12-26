@@ -1,5 +1,25 @@
 # RetroBox 开工状态 v1.0
 
+## v0.3 三端核心 CI 健壮化、仅打标签触发与核心产物复用（2026-12-26）
+
+### 根因排查与流水线重构
+1. **收敛为“仅打标签触发核心编译 + 跨运行复用核心”的单通道流水线（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) / [`.github/workflows/cores-ci.yml`](../.github/workflows/cores-ci.yml) / [`.github/workflows/release.yml`](../.github/workflows/release.yml)）**：
+   - [`ci.yml`](../.github/workflows/ci.yml) 仅监听 `push`（`branches: [main]`）、`pull_request` 与 `workflow_dispatch`，新增 `bash -n prototype/scripts/*.sh` 与 YAML 语法校验，绝不触发核心拉取与编译；
+   - [`cores-ci.yml`](../.github/workflows/cores-ci.yml) 改为 `push: tags: ["cores-*"]` + `workflow_call` + `workflow_dispatch`（支持 `platform`、`core_filter`、`force_rebuild_cores` 与 `cores_run_id`），核心编译只在推送 `cores-*` 验证标签、由 `release.yml` 响应 `v*.*.*` 发布标签调用或手动调试时触发；
+   - **三端核心缓存与独立核心包复用**：在 `macos-arm64`、`windows-x86_64` 与 `linux-x86_64` 作业均接入 `actions/cache/restore@v4` + `save@v4`（按对应平台构建脚本与 `*.patch` 哈希复用全 26 枚核心、精简 JRE、`freej2me-lr.jar`、`PPSSPP/assets`、`licenses/` 及 macOS `libMoltenVK.dylib`，经完整性校验门禁后跳过重型编译器安装与源码编译，但**仍强制跑完 28 平台 ABI 探针与包体冒烟**；验证通过后才回写缓存），同时每次全核运行上传 30 天保留的独立 `cores-{macos-arm64,windows-x86_64,linux-x86_64}` 产物，支持本地下载或通过 `cores_run_id` 在 `cores-ci.yml` / `release.yml` 间跨运行复用；
+   - [`release.yml`](../.github/workflows/release.yml)（`push: tags: ["v*.*.*"]` + `workflow_dispatch`）新增 5 秒 `preflight` 凭据与文档/脚本预检门禁（在重型编译前立即校验 `RETROBOX_UPDATE_PUBKEY_B64` 与 `RETROBOX_RELEASE_SIGNING_KEY`），通过 `workflow_call` 复用 `cores-ci.yml` 并限定下载 `pattern: release-*`（不污染正式 GitHub Release 附件），完成 6 产物校验与 `release-v1.json` 签名发布；同步精简更新 [`README.md`](../README.md) 聚焦 v0.3.0 特性、快速开始与标签/核心复用说明。
+2. **修复三端核心编译隐性失败与下载产物权限恢复（[`build-cores-macos.sh`](../prototype/scripts/build-cores-macos.sh) / [`build-citra-vulkan.sh`](../prototype/scripts/build-citra-vulkan.sh) / [`build-cores-linux.sh`](../prototype/scripts/build-cores-linux.sh) / [`build-cores-windows.ps1`](../prototype/scripts/build-cores-windows.ps1) / [`package-dmg.sh`](../prototype/scripts/package-dmg.sh) / [`build-macos.sh`](../prototype/scripts/build-macos.sh) / [`build-linux.sh`](../prototype/scripts/build-linux.sh)）**：
+   - **跨平台通用加固与产物复用适配**：将 `clone_pinned_repo` 改为先 `--no-checkout` 检出锁定 SHA 再 `submodule sync/update`（避免 `--recursive` 先拉取分支头子模块导致检出失败），为 `git` / `curl` / `Invoke-WebRequest` / `cmake` 配置与 `hdiutil create` 增加指数退避重试；将 `apply_patch_safe` / `Invoke-PatchSafe` 改为先 `--reverse --check` 判重、真正冲突时严格失败退出；新增 `CLEAN_CORE_BUILD_DIRS=1`（`-CleanBuildDirs`）释放 CI 磁盘；[`build-macos.sh`](../prototype/scripts/build-macos.sh) 与 [`build-linux.sh`](../prototype/scripts/build-linux.sh) 对随包 JRE 改为按常规文件检入并自动恢复 `+x` 权限，兼容直接解压 CI 上传的 `cores-*` zip 包；
+   - **macOS (`macos-15`)**：修复 Bash 3.2 `set -u` 下空数组扩展报错（改用 `${arr[@]+"${arr[@]}"}`）；CI 增装 `openssl@3` 并对 `ruffle_libretro` 启用 `OPENSSL_STATIC=1` 消除对本机 `/opt/homebrew/opt/openssl@*` 的动态库硬编码依赖；`build-citra-vulkan.sh` 兼容任意 Homebrew `MoltenVK` 前缀重写 `@loader_path/libMoltenVK.dylib`；新增 `otool -L` 非系统动态库审计门禁与 `build-macos.sh` `STRICT_CORES=1`；
+   - **Linux (`ubuntu-22.04`)**：补齐 `libssl-dev` / `libcurl4-openssl-dev`（`vita3k` 与 `ruffle` 编译依赖）、`libusb-1.0-0`（buildbot `dolphin_libretro.so` 运行库）、`libgl1-mesa-dri` 与 `xauth`（`xvfb-run` 软渲染冒烟）；修复 `llvm.sh 20` 安装后 `ld.lld` 仍指向 `lld-14` 的链接器错配（链接 `ld.lld -> ld.lld-20` 并显式传递 `-fuse-ld=lld-20`），新增 `clang++-20` `#include <expected>` 编译前置探针并默认 `VITA3K_USE_LTO=0` 控制峰值内存；移除硬编码 `0.3.0` 校验并增加磁盘回收步骤；
+   - **Windows (`windows-2022`)**：改用 `msys2/setup-msys2@v2` 安装 `mingw-w64-x86_64-gcc` 与 `mingw-w64-x86_64-make`（修复缺少 `mingw32-make.exe` 与旧版 MSYS2 `pacman` 密钥故障），清除全局 `MSYSTEM` 泄漏并验证 MSVC `link.exe` 优先；`parallel-gx2`（`cemu`）改经 `C:\msys64\usr\bin\bash.exe -lc` 干净跑在 `MINGW64` 下，`freej2me` 优先使用 MSYS2 工具链并静态链接 `LDFLAGS=-static -lm`；`vita3k` 与 `ruffle` 剔除 `msys64`/`Strawberry\c` 路径污染，`vita3k` 自动拉取缺失的 `vcpkg` `builtin-baseline` 提交并显式注入 Strawberry Perl，跨分支/标签复用 `vcpkg-win-x64-ce7eba3f2e15` 缓存并默认 `VITA3K_USE_LTO=0`。
+
+### 验证结果
+- **macOS 本地脚本实测（`/bin/bash` 3.2.57）**：`FETCH_BUILDBOT=0 SKIP_JRE=1 CLEAN_CORE_BUILD_DIRS=1 /bin/bash prototype/scripts/build-cores-macos.sh ruffle` 编译完成并静态嵌入 OpenSSL，全部 macOS 核心通过 `otool -L` 非系统动态库审计。
+- **28 平台 / 26 核心 ABI 探针（`cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture`）**：**1 passed, 0 failed**（实测加载含新编 `ruffle_libretro.dylib` 在内的全部 28 平台核心）。
+- **工作区检查与全量测试（`RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` + `RUSTFLAGS="-D warnings" cargo test --locked --workspace -- --test-threads=1 --quiet`）**：**321 passed, 0 failed, 47 ignored**（0 编译警告 / 0 错误）。
+- **脚本与文档校验**：`bash -n prototype/scripts/*.sh` 通过、Ruby `YAML.load_file` 校验 `.github/workflows/{ci,cores-ci,release}.yml` 通过、`python3 prototype/scripts/check-docs.py`（44 份 Markdown，0 断链）通过；云端推送及 `cores-*` 标签三端流水线待推送后实时跟踪确认。
+
 ## v0.3 独立作用域输入重塑、启动/退出过渡页与 Wii U / PSV 内嵌封面完善（2026-12-26）
 
 ### 核心变更

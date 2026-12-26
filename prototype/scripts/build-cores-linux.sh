@@ -17,6 +17,10 @@ BUILD_VITA3K="${BUILD_VITA3K:-0}"
 BUILD_CEMU="${BUILD_CEMU:-0}"
 MAX_GLIBC="${MAX_GLIBC:-2.35}"
 SKIP_JRE="${SKIP_JRE:-0}"
+CLEAN_CORE_BUILD_DIRS="${CLEAN_CORE_BUILD_DIRS:-0}"
+VITA3K_USE_LTO="${VITA3K_USE_LTO:-0}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+VITA3K_JOBS="${VITA3K_JOBS:-$JOBS}"
 
 FBNEO_REV="${FBNEO_REV:-a559778bdc4566fe6fa6c27947a320200faf7778}"
 RUFFLE_REV="${RUFFLE_REV:-e7a2498f8791ad286e3772cf199814b1722bb75f}"
@@ -27,18 +31,50 @@ PPSSPP_REV="${PPSSPP_REV:-7b4ddb426bbe9e287bb7f19b0cfaebb4ea0d41d8}"
 
 mkdir -p "$SRC_ROOT" "$OUT_DIR"
 
+retry_cmd() {
+  local attempt=1
+  local max_attempts=4
+  while true; do
+    if "$@"; then
+      return 0
+    fi
+    if [[ "$attempt" -ge "$max_attempts" ]]; then
+      echo "ERROR: command failed after $max_attempts attempts: $*" >&2
+      return 1
+    fi
+    echo "WARN: command failed (attempt $attempt/$max_attempts), retrying in $((attempt * 5))s..." >&2
+    sleep $((attempt * 5))
+    attempt=$((attempt + 1))
+  done
+}
+
 clone_pinned_repo() {
   local url="$1"
   local dir="$2"
   local rev="$3"
   shift 3
+  local with_submodules=0
+  local clone_args=()
+  for arg in "$@"; do
+    if [[ "$arg" == "--recursive" ]]; then
+      with_submodules=1
+    else
+      clone_args+=("$arg")
+    fi
+  done
   if [[ ! -d "$dir/.git" ]]; then
-    git clone "$@" "$url" "$dir"
+    rm -rf "$dir"
+    retry_cmd git clone --no-checkout ${clone_args[@]+"${clone_args[@]}"} "$url" "$dir"
   fi
   (
     cd "$dir"
-    git fetch --depth 1 origin "$rev"
-    git checkout -q "$rev"
+    retry_cmd git fetch --depth 1 origin "$rev"
+    git checkout -qf "$rev"
+    if [[ "$with_submodules" == "1" ]]; then
+      git submodule sync --recursive
+      retry_cmd git submodule update --init --recursive --depth=1 \
+        || retry_cmd git submodule update --init --recursive
+    fi
   )
 }
 
@@ -79,7 +115,7 @@ if [[ "$FETCH_BUILDBOT" == "1" ]]; then
     [[ "$FILTER" != "all" && "$so" != *"$FILTER"* ]] && continue
     [[ "$so" == "citra_libretro.so" && "$BUILD_CITRA_VULKAN" == "1" ]] && continue
     tmp="/tmp/${so}.zip"
-    curl -fsSL "$BUILDBOT_BASE/${so}.zip" -o "$tmp"
+    retry_cmd curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 300 "$BUILDBOT_BASE/${so}.zip" -o "$tmp"
     unzip -oq "$tmp" -d "$OUT_DIR"
     rm -f "$tmp"
     echo "  + $so"
@@ -88,14 +124,9 @@ fi
 
 if [[ "$BUILD_CITRA_VULKAN" == "1" && ( "$FILTER" == "all" || "$FILTER" == "citra" ) ]]; then
   citra_dir="$SRC_ROOT/citra-libretro"
-  if [[ ! -d "$citra_dir/.git" ]]; then
-    git clone --depth=1 https://github.com/libretro/citra.git "$citra_dir"
-    (cd "$citra_dir" && git fetch --depth=1 origin ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3 \
-      && git checkout -q ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3)
-  fi
+  clone_pinned_repo https://github.com/libretro/citra.git "$citra_dir" ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3 --recursive --depth=1
   (
     cd "$citra_dir"
-    git submodule update --init --recursive --depth=1
     if ! git apply --reverse --check "$SCRIPT_DIR/citra-libretro-reload3ds.patch" >/dev/null 2>&1; then
       for name in macos-vulkan queue validation savestate devicelost d16rg8 swshaders reload3ds; do
         patch="$SCRIPT_DIR/citra-libretro-$name.patch"
@@ -109,26 +140,29 @@ if [[ "$BUILD_CITRA_VULKAN" == "1" && ( "$FILTER" == "all" || "$FILTER" == "citr
       -DENABLE_LIBRETRO=ON -DENABLE_QT=OFF -DENABLE_SDL2=OFF -DENABLE_WEB_SERVICE=OFF \
       -DENABLE_SCRIPTING=OFF -DENABLE_OPENAL=OFF -DENABLE_LIBUSB=OFF -DENABLE_CUBEB=OFF \
       -DENABLE_TESTS=OFF -DENABLE_OPT=OFF
-    ninja -C build-linux -j"$(nproc)" citra_libretro
+    ninja -C build-linux -j"$JOBS" citra_libretro
     cp -f build-linux/citra_libretro.so "$OUT_DIR/citra_libretro.so"
   )
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$citra_dir/build-linux"
 fi
 
 apply_patch_safe() {
   local repo="$1"
   local patch="$2"
   [[ -f "$patch" ]] || return 0
-  if git -C "$repo" apply --check "$patch" 2>/dev/null; then
-    git -C "$repo" apply "$patch"
+  if git -C "$repo" apply --reverse --check "$patch" >/dev/null 2>&1; then
+    return 0
   fi
+  git -C "$repo" apply "$patch"
 }
 
 if [[ "$FILTER" == "all" || "$FILTER" == "fbneo" ]]; then
   fbneo_dir="$SRC_ROOT/FBNeo"
   clone_pinned_repo https://github.com/libretro/FBNeo.git "$fbneo_dir" "$FBNEO_REV" --depth=1
   apply_patch_safe "$fbneo_dir" "$SCRIPT_DIR/fbneo-neomahjong-dip-offset.patch"
-  make -C "$fbneo_dir/src/burner/libretro" -j"$(nproc)"
+  make -C "$fbneo_dir/src/burner/libretro" -j"$JOBS"
   cp -f "$fbneo_dir/src/burner/libretro/fbneo_libretro.so" "$OUT_DIR/"
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$fbneo_dir/src/burner/libretro/obj" "$fbneo_dir/obj"
 fi
 
 if [[ "$FILTER" == "all" || "$FILTER" == "ruffle" ]]; then
@@ -136,8 +170,12 @@ if [[ "$FILTER" == "all" || "$FILTER" == "ruffle" ]]; then
   clone_pinned_repo https://github.com/JesseTG/ruffle_libretro.git "$ruffle_dir" "$RUFFLE_REV" --recursive --depth=1
   apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-wgpu-core-vulkan.patch"
   apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-navigator.patch"
-  (cd "$ruffle_dir" && env -u RUSTFLAGS cargo build --release -p ruffle_libretro)
+  if ! (cd "$ruffle_dir" && env -u RUSTFLAGS OPENSSL_STATIC=1 cargo build --release -p ruffle_libretro); then
+    echo "WARN: static OpenSSL ruffle build failed; retrying with system shared OpenSSL" >&2
+    (cd "$ruffle_dir" && env -u RUSTFLAGS cargo build --release -p ruffle_libretro)
+  fi
   cp -f "$ruffle_dir/target/release/libruffle_libretro.so" "$OUT_DIR/ruffle_libretro.so"
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$ruffle_dir/target"
 fi
 
 if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
@@ -145,7 +183,7 @@ if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
   clone_pinned_repo https://github.com/hex007/freej2me.git "$j2me_dir" "$FREEJ2ME_REV" --depth=1
   apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-jdk9-compat.patch"
   apply_patch_safe "$j2me_dir" "$SCRIPT_DIR/freej2me-hide-dock.patch"
-  make -C "$j2me_dir/src/libretro" CC="gcc -std=gnu17" -j"$(nproc)"
+  make -C "$j2me_dir/src/libretro" CC="gcc -std=gnu17" -j"$JOBS"
   cp -f "$j2me_dir/src/libretro/freej2me_libretro.so" "$OUT_DIR/"
   if command -v ant >/dev/null 2>&1; then
     (cd "$j2me_dir" && ant)
@@ -155,6 +193,7 @@ if [[ "$FILTER" == "all" || "$FILTER" == "freej2me" ]]; then
   else
     echo "WARNING: ant not found; skipped freej2me-lr.jar build." >&2
   fi
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$j2me_dir/build" "$j2me_dir/src/libretro/"*.o
 fi
 
 if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) ]]; then
@@ -162,15 +201,27 @@ if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) 
   clone_pinned_repo https://github.com/WizzardSK/vita3k-libretro.git "$vita3k_dir" "$VITA3K_REV" --recursive --depth=1 -b libretro
   (
     cd "$vita3k_dir"
-    git submodule update --init --recursive --depth=1
     cc="${CC:-$(command -v clang-20 || command -v clang || true)}"
     cxx="${CXX:-$(command -v clang++-20 || command -v clang++ || true)}"
     [[ -n "$cc" && -n "$cxx" ]] || { echo "ERROR: Vita3K requires clang-20/clang++-20 (C++23)" >&2; exit 1; }
-    cmake --preset linux-ninja-clang -DBUILD_LIBRETRO=ON \
+    if ! printf '#include <expected>\nstd::expected<int, int> ok() { return 1; }\n' | "$cxx" -std=c++23 -x c++ -fsyntax-only - >/dev/null 2>&1; then
+      echo "ERROR: $cxx -std=c++23 cannot compile <expected>; install libstdc++-12-dev / g++-12 or newer." >&2
+      exit 1
+    fi
+    linker_flags="-Wl,-Bsymbolic"
+    if command -v ld.lld-20 >/dev/null 2>&1; then
+      linker_flags="-fuse-ld=lld-20 -Wl,-Bsymbolic"
+    fi
+    lto_args=()
+    if [[ "$VITA3K_USE_LTO" != "1" ]]; then
+      lto_args=(-DUSE_LTO=NEVER)
+    fi
+    retry_cmd cmake --preset linux-ninja-clang -DBUILD_LIBRETRO=ON \
       -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \
       -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_LINKER_TYPE=LLD \
-      -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Bsymbolic -DVITA3K_FORCE_CUSTOM_BOOST=ON
-    cmake --build build/linux-ninja-clang --config Release --target vita3k_libretro -j"$(nproc)"
+      -DCMAKE_SHARED_LINKER_FLAGS="$linker_flags" -DVITA3K_FORCE_CUSTOM_BOOST=ON \
+      ${lto_args[@]+"${lto_args[@]}"}
+    cmake --build build/linux-ninja-clang --config Release --target vita3k_libretro -j"$VITA3K_JOBS"
     built="$(find build/linux-ninja-clang -name 'vita3k_libretro.so' | grep -i release | head -n 1 || true)"
     [[ -n "$built" ]] || built="$(find build/linux-ninja-clang -name 'vita3k_libretro.so' | head -n 1 || true)"
     [[ -n "$built" ]] || { echo "ERROR: vita3k_libretro.so missing after build" >&2; exit 1; }
@@ -178,6 +229,7 @@ if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) 
     cp -f "$built" "$OUT_DIR/vita3k_libretro.so"
     echo "  + vita3k_libretro.so"
   )
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$vita3k_dir/build"
 fi
 
 if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; then
@@ -185,19 +237,17 @@ if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; 
   clone_pinned_repo https://github.com/libretro/parallel-gx2.git "$cemu_dir" "$CEMU_REV" --recursive --depth=1 -b libretro
   (
     cd "$cemu_dir"
-    git submodule update --init --recursive --depth=1
-    if [[ -f "$SCRIPT_DIR/cemu-libretro-04-addon-titles.patch" ]] && git -C "$cemu_dir" apply --check "$SCRIPT_DIR/cemu-libretro-04-addon-titles.patch" 2>/dev/null; then
-      git -C "$cemu_dir" apply "$SCRIPT_DIR/cemu-libretro-04-addon-titles.patch"
-    fi
+    apply_patch_safe "$cemu_dir" "$SCRIPT_DIR/cemu-libretro-04-addon-titles.patch"
     cc="${CC:-$(command -v gcc-12 || command -v gcc || true)}"
     cxx="${CXX:-$(command -v g++-12 || command -v g++ || true)}"
-    make -j"$(nproc)" CC="$cc" CXX="$cxx" LDFLAGS="-static-libgcc -static-libstdc++"
+    make -j"$JOBS" CC="$cc" CXX="$cxx" LDFLAGS="-static-libgcc -static-libstdc++"
     built="$(find . -maxdepth 2 -name 'parallel_gx2_libretro.so' -o -name 'cemu_libretro.so' | head -n 1 || true)"
     [[ -n "$built" ]] || { echo "ERROR: parallel_gx2_libretro.so missing after build" >&2; exit 1; }
     strip --strip-unneeded "$built" || true
     cp -f "$built" "$OUT_DIR/cemu_libretro.so"
     echo "  + cemu_libretro.so"
   )
+  [[ "$CLEAN_CORE_BUILD_DIRS" == "1" ]] && rm -rf "$cemu_dir/obj"
 fi
 
 if [[ ! -d "$OUT_DIR/PPSSPP/assets" ]]; then
@@ -257,6 +307,7 @@ RetroBox Linux x86_64 core provenance (26 cores / 28 platforms):
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)
 - Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro, Ubuntu 22.04 GLIBC <= 2.35)
 - ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, Ubuntu 22.04 GLIBC <= 2.35)
+  Patches: prototype/scripts/cemu-libretro-04-addon-titles.patch
 EOF
 
 # 剥离所有核心动态库冗余本地符号并审计 ELF 依赖与 GLIBC <= 2.35 上限
@@ -271,7 +322,7 @@ if command -v readelf >/dev/null 2>&1; then
     [[ -e "$so" ]] || continue
     while IFS= read -r needed; do
       case "$needed" in
-        libc.so*|libm.so*|libdl.so*|libpthread.so*|librt.so*|libstdc++.so*|libgcc_s.so*|ld-linux-*|libz.so*|libGL.so*|libOpenGL.so*|libEGL.so*|libvulkan.so*|libX11.so*|libasound.so*)
+        libc.so*|libm.so*|libmvec.so*|libdl.so*|libpthread.so*|librt.so*|libstdc++.so*|libgcc_s.so*|ld-linux-*|libz.so*|liblzma.so*|libGL.so*|libOpenGL.so*|libEGL.so*|libvulkan.so*|libX11.so*|libXext.so*|libXi.so*|libxcb*.so*|libudev.so*|libusb-1.0.so*|libasound.so*)
           ;;
         *)
           if [[ ! -f "$OUT_DIR/$needed" ]]; then
