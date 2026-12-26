@@ -242,3 +242,109 @@ fn rotate_encryption_reencrypts_webdav_save_end_to_end() {
     assert!(EnvelopeKey::from_password(old_key).decrypt(&body).is_err());
     let _ = fs::remove_dir_all(root);
 }
+
+#[derive(Default)]
+struct TestStore(std::sync::Mutex<std::collections::HashMap<String, String>>);
+impl retrobox_domain::credentials::CredentialStore for TestStore {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().unwrap().get(key).cloned())
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.0.lock().unwrap().insert(key.into(), value.into());
+        Ok(())
+    }
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(key);
+        Ok(())
+    }
+}
+
+#[test]
+fn rotation_retries_lost_put_response_for_remote_only_slot_without_replacing_old_key_early() {
+    use retrobox_domain::credentials::CredentialStore;
+    let root = temp();
+    let store = TestStore::default();
+    let original = crate::pairing::new_key();
+    store.set(crate::pairing::KEY, &original).unwrap();
+    let artifact = SaveArtifact::new("remote-only", "nes", "core", 9, vec![2, 7, 1]);
+    let mut body = EnvelopeKey::from_password(&original)
+        .encrypt(&encode_artifact(&artifact))
+        .unwrap();
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/dav", socket.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        let inventory = br#"<D:multistatus xmlns:D="DAV:">
+            <D:response><D:href>/dav/</D:href><D:propstat><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+            <D:response><D:href>/dav/remote-only_slot9.sav</D:href><D:propstat><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+        </D:multistatus>"#;
+        for method in [
+            "propfind", "get", "put", "propfind", "get", "get", "propfind",
+        ] {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut headers = String::new();
+            while reader.read_line(&mut headers).unwrap() > 0 && !headers.ends_with("\r\n\r\n") {}
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.starts_with(method));
+            let mut payload = vec![
+                0;
+                headers
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .map(|v| v.parse::<usize>().unwrap())
+                    .unwrap_or_default()
+            ];
+            reader.read_exact(&mut payload).unwrap();
+            if method == "put" {
+                assert!(headers.contains("if-match: \"v1\""));
+                body = payload;
+                continue; // 已保存新密文，模拟响应到达客户端前断线
+            }
+            let (code, data): (u16, &[u8]) = if method == "propfind" {
+                assert!(headers.contains("depth: 1"));
+                (207, inventory)
+            } else {
+                assert!(headers.starts_with("get /dav/remote-only_slot9.sav "));
+                (200, &body)
+            };
+            write!(stream,"HTTP/1.1 {code} OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",data.len()).unwrap();
+            stream.write_all(data).unwrap();
+        }
+        body
+    });
+    let rotate =
+        || WebDavProvider::rotate_pairing_key(&store, &root, &url, "user".into(), "pw".into());
+    assert!(rotate().is_err());
+    assert!(rotation_pending(&store).unwrap());
+    assert_eq!(store.get(crate::pairing::KEY).unwrap().unwrap(), original);
+    assert!(
+        WebDavProvider::rotate_pairing_key(&store, &root, &url, "other".into(), "pw".into())
+            .is_err()
+    );
+    assert_eq!(rotate().unwrap(), 1);
+    assert!(!rotation_pending(&store).unwrap());
+    let current = store.get(crate::pairing::KEY).unwrap().unwrap();
+    assert_ne!(current, original);
+    let decrypted = EnvelopeKey::from_password(current)
+        .decrypt(&worker.join().unwrap())
+        .unwrap();
+    assert_eq!(decrypted, encode_artifact(&artifact));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rotation_refuses_incomplete_webdav_inventory_before_staging() {
+    use retrobox_domain::credentials::CredentialStore;
+    let root = temp();
+    let store = TestStore::default();
+    let original = crate::pairing::new_key();
+    store.set(crate::pairing::KEY, &original).unwrap();
+    let (url, worker) = server(vec![("propfind", 207, b"<multistatus/>".to_vec())]);
+    assert!(
+        WebDavProvider::rotate_pairing_key(&store, &root, &url, "a".into(), "b".into()).is_err()
+    );
+    assert_eq!(store.get(crate::pairing::KEY).unwrap().unwrap(), original);
+    assert!(!rotation_pending(&store).unwrap());
+    worker.join().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

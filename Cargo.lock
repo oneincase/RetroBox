@@ -5068,6 +5068,7 @@ dependencies = [
  "reqwest",
  "retrobox-domain",
  "retrobox-platform",
+ "roxmltree",
  "spake2",
 ]
 

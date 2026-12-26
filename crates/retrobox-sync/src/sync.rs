@@ -1,6 +1,8 @@
 use crate::crypto::EnvelopeKey;
+mod rotation;
 use reqwest::blocking::Client;
 use retrobox_domain::save::hash_bytes;
+pub use rotation::rotation_pending;
 use std::{fs, io, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,7 +127,9 @@ pub fn migrate_webdav_encryption(
     slots: &[(String, u32)],
 ) -> Result<RotationMigrationReport, SyncError> {
     if new_passphrase.trim().is_empty() || new_passphrase == "prototype-change-me" {
-        return Err(SyncError::Crypto("invalid replacement encryption key".into()));
+        return Err(SyncError::Crypto(
+            "invalid replacement encryption key".into(),
+        ));
     }
     let provider = WebDavProvider::new(
         local_root,

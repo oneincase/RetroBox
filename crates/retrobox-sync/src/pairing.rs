@@ -139,13 +139,13 @@ pub fn unpair(store: &dyn CredentialStore) -> std::result::Result<(), String> {
     store.delete(KEY)
 }
 
+pub(crate) fn new_key() -> String {
+    format!("{:032x}{:032x}", rand::random::<u128>(), rand::random::<u128>())
+}
+
 /// 轮换配对/加密密钥（SYNC-009：丢弃旧密钥并写入新的 256-bit 随机密钥）。
 pub fn rotate_key(store: &dyn CredentialStore) -> std::result::Result<String, String> {
-    let key = format!(
-        "{:032x}{:032x}",
-        rand::random::<u128>(),
-        rand::random::<u128>()
-    );
+    let key = new_key();
     store.set(KEY, &key)?;
     Ok(key)
 }
