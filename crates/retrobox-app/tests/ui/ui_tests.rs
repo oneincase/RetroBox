@@ -4994,3 +4994,26 @@ fn wiiu_warmup_shows_progress_and_yields_to_pause() {
     ui.set_warmup_stage(-1);
     assert!(!ui.get_warmup_visible());
 }
+
+#[test]
+fn wiiu_mods_loading_blocks_stale_actions_but_allows_back() {
+    let ui = window();
+    ui.set_wiiu_mods_open(true);
+    ui.set_wiiu_mods_loading(true);
+    ui.set_wiiu_mods(ModelRc::new(VecModel::from(vec![WiiuModItem {
+        id: "test-pack".into(),
+        name: "测试包".into(),
+        ..Default::default()
+    }])));
+    let toggles = Rc::new(Cell::new(0));
+    let events = toggles.clone();
+    ui.on_toggle_wiiu_mod(move |_| events.set(events.get() + 1));
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(toggles.get(), 0);
+    ui.invoke_ui_action("back".into());
+    assert!(!ui.get_wiiu_mods_open());
+    ui.set_wiiu_mods_open(true);
+    ui.set_wiiu_mods_loading(false);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(toggles.get(), 1);
+}

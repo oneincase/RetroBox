@@ -10,7 +10,7 @@ import { PillButton } from "components/pill_button.slint";
 import {
     LibraryGame, LibraryGameRow, PlatformChip, PlatformCard, BiosFileInfo, CoreFileInfo,
     SaveSlotInfo, CoreOptionItem, PerfSample, SyncBackupItem, RomFolderItem, KeyBindingItem,
-    ConnectedPadItem, PortDeviceOption
+    ConnectedPadItem, PortDeviceOption, WiiuModItem
 } from "models.slint";
 import { UiText } from "state/helpers.slint";
 import { HomePage } from "pages/home_page.slint";
@@ -24,6 +24,7 @@ import { GfxOverlay } from "pages/gfx_overlay.slint";
 import { SyncOverlays } from "pages/sync_overlays.slint";
 import { ExitConfirmOverlay } from "pages/exit_confirm_overlay.slint";
 import { CoreOptionsOverlay } from "pages/core_options_overlay.slint";
+import { WiiuModsOverlay } from "pages/wiiu_mods_overlay.slint";
 import { AboutOverlay } from "pages/about_overlay.slint";
 import { LaunchExitOverlay } from "pages/launch_exit_overlay.slint";
 
@@ -225,6 +226,19 @@ export component AppWindow inherits Window {
     in-out property <string> core-options-query: "";
     in-out property <string> core-options-category: "all";
     in property <int> core-options-total: 0;
+    in-out property <bool> wiiu-mods-open: false;
+    in-out property <string> wiiu-mods-game-title: "";
+    in-out property <bool> wiiu-mods-in-session: false;
+    in-out property <bool> wiiu-mods-loading: false;
+    in-out property <[WiiuModItem]> wiiu-mods: [];
+    in-out property <int> wiiu-mods-index: 0;
+    in-out property <string> wiiu-mods-session-summary: "";
+    in-out property <string> wiiu-mods-conflict-summary: "";
+    in-out property <string> wiiu-mods-jpja-hint: "";
+    in-out property <int> detail-wiiu-mods-count: 0;
+    in-out property <int> detail-wiiu-mods-enabled-count: 0;
+    in-out property <string> detail-wiiu-mods-summary: "";
+    in-out property <int> pause-wiiu-mods-count: 0;
     in-out property <bool> about-open: false;
     in-out property <string> sync-mode: "local";
     in-out property <string> local-sync-dir: "";
@@ -305,6 +319,13 @@ export component AppWindow inherits Window {
     callback step-core-option(string, int);
     callback reset-core-options();
     callback filter-core-options();
+    callback open-wiiu-mods();
+    callback toggle-wiiu-mod(string);
+    callback move-wiiu-mod(string, int);
+    callback add-wiiu-mod-folder();
+    callback add-wiiu-mod-zip();
+    callback remove-wiiu-mod-external(string);
+    callback rescan-wiiu-mods();
     callback toggle-screen-view();
     callback toggle-psv-rear-touch();
     callback open-game-graphics();
@@ -521,7 +542,7 @@ export component AppWindow inherits Window {
     private property <bool> header-tl-raw: header-top-left-hover || mac-lights-hovered;
     private property <bool> settings-back-hovered: false;
     private property <bool> settings-back-hold: false;
-    private property <bool> traffic-revealed: root.use-mac-traffic-lights && !app-exit-confirm-open && !confirm-dialog-open && !about-open && !gfx-open && !core-options-open && !pause-input-open && !drawer-open && !detail-open && !pause-open && (current-page == "playing" ? (playing-strip-hover || mac-lights-hovered) : (header-tl-raw || (current-page == "settings" && settings-back-hold)));
+    private property <bool> traffic-revealed: root.use-mac-traffic-lights && !app-exit-confirm-open && !confirm-dialog-open && !about-open && !gfx-open && !core-options-open && !wiiu-mods-open && !pause-input-open && !drawer-open && !detail-open && !pause-open && (current-page == "playing" ? (playing-strip-hover || mac-lights-hovered) : (header-tl-raw || (current-page == "settings" && settings-back-hold)));
 
     changed header-tl-raw => {
         if (current-page == "settings") {
@@ -598,7 +619,7 @@ export component AppWindow inherits Window {
     }
     function select-action(n: int) {
         if busy { return; }
-        if detail-open && !current-can-save-state && ((n >= 1 && n <= 3) || n == 13) { return; }
+        if detail-open && !current-can-save-state && ((n >= 1 && n <= 3) || (n == 13 && detail.platform != "WIIU")) { return; }
         if pause-open && !current-can-save-state && ((n >= 1 && n <= 4) || n == 16) { return; }
         menu-index = n;
         if detail-open {
@@ -611,7 +632,7 @@ export component AppWindow inherits Window {
             else if n == 10 { open-game-graphics(); }
             else if n == 11 { pick-custom-cover(); }
             else if n == 12 { detail-pause.start-rename(); }
-            else if n == 13 { ask-confirm-delete-slot(); }
+            else if n == 13 { if !current-can-save-state && detail.platform == "WIIU" { open-wiiu-mods(); } else { ask-confirm-delete-slot(); } }
             else if n == 14 { open-rom-folder(); }
             else if n == 15 { ask-confirm-remove-game(); }
         } else if pause-open {
@@ -632,6 +653,7 @@ export component AppWindow inherits Window {
             else if n == 16 { ask-confirm-delete-slot(); }
             else if n == 17 && disc-total > 1 { cycle-disc(); }
             else if n == 18 { open-pause-input(); }
+            else if n == 19 && current-game-platform == "WIIU" { open-wiiu-mods(); }
         }
     }
     function confirm-action() {
@@ -771,7 +793,7 @@ export component AppWindow inherits Window {
                 }
                 return accept;
             }
-            if current-page == "playing" && !pause-open && !pause-input-open && !gfx-open && !core-options-open && !app-exit-confirm-open && !confirm-dialog-open {
+            if current-page == "playing" && !pause-open && !pause-input-open && !gfx-open && !core-options-open && !wiiu-mods-open && !app-exit-confirm-open && !confirm-dialog-open {
                 if !event.repeat {
                     if event.text == Key.Escape { toggle-pause(); }
                     else if !root.keyboard-passthrough && event.text == Key.F7 && root.core-has-motion { trigger-motion-shake(); }
@@ -787,7 +809,7 @@ export component AppWindow inherits Window {
             accept
         }
         key-released(event) => {
-            if current-page == "playing" && !pause-open && !pause-input-open && !gfx-open && !core-options-open && !app-exit-confirm-open && !confirm-dialog-open { keyboard-input(game-key(event.text), false); }
+            if current-page == "playing" && !pause-open && !pause-input-open && !gfx-open && !core-options-open && !wiiu-mods-open && !app-exit-confirm-open && !confirm-dialog-open { keyboard-input(game-key(event.text), false); }
             accept
         }
     }
@@ -852,6 +874,17 @@ export component AppWindow inherits Window {
             else if action == "left" || action == "right" { mapper-adjust(pause-input-index, action == "left" ? -1 : 1); }
             else if action == "confirm" { mapper-activate(pause-input-index); }
             return;
+        }
+        if wiiu-mods-open {
+            if action == "back" || action == "menu" { wiiu-mods-open = false; focus-home(); }
+            else if wiiu-mods-loading { return; }
+            else if action == "up" { wiiu-mods-index = Math.max(0, wiiu-mods-index - 1); }
+            else if action == "down" { wiiu-mods-index = Math.min(Math.max(0, wiiu-mods.length - 1), wiiu-mods-index + 1); }
+            else if action == "confirm" && wiiu-mods-index < wiiu-mods.length {
+                toggle-wiiu-mod(wiiu-mods[wiiu-mods-index].id);
+            } else if (action == "left" || action == "right") && wiiu-mods-index < wiiu-mods.length {
+                move-wiiu-mod(wiiu-mods[wiiu-mods-index].id, action == "left" ? -1 : 1);
+            }
             return;
         }
         if core-options-open {
@@ -913,7 +946,8 @@ export component AppWindow inherits Window {
             } else if action == "up" {
                 if detail-open {
                     if menu-index >= 13 {
-                        menu-index = menu-index == 13 ? 10 : menu-index == 14 ? (current-can-save-state ? 11 : 10) : 12;
+                        let has-left-btn = current-can-save-state || detail.platform == "WIIU";
+                        menu-index = menu-index == 13 ? 10 : menu-index == 14 ? (has-left-btn ? 11 : 10) : 12;
                     } else if menu-index >= 10 {
                         menu-index = 5;
                     } else if !current-can-save-state && menu-index == 4 {
@@ -923,10 +957,12 @@ export component AppWindow inherits Window {
                     }
                 } else {
                     let has-plat = UiText.supports-screen-switch(current-game-platform) || current-game-platform == "PSV";
-                    if menu-index >= 15 {
+                    if menu-index == 19 {
+                        menu-index = 8;
+                    } else if menu-index >= 15 {
                         menu-index = menu-index == 15 ? 11 : menu-index == 18 ? 12 : menu-index == 16 ? 13 : 14;
                     } else if menu-index >= 11 {
-                        menu-index = has-plat ? 10 : 8;
+                        menu-index = has-plat ? (current-game-platform == "WIIU" && menu-index >= 13 ? 19 : 10) : 8;
                     } else if menu-index == 10 {
                         menu-index = 8;
                     } else if !current-can-save-state {
@@ -942,7 +978,8 @@ export component AppWindow inherits Window {
                     if menu-index >= 13 {
                         // already on bottom toolbar row
                     } else if menu-index >= 10 {
-                        menu-index = menu-index == 10 ? (current-can-save-state ? 13 : 14) : menu-index == 11 ? 14 : 15;
+                        let has-left-btn = current-can-save-state || detail.platform == "WIIU";
+                        menu-index = menu-index == 10 ? (has-left-btn ? 13 : 14) : menu-index == 11 ? 14 : 15;
                     } else if menu-index == 5 {
                         menu-index = 10;
                     } else if !current-can-save-state && menu-index == 0 {
@@ -952,7 +989,9 @@ export component AppWindow inherits Window {
                     }
                 } else {
                     let has-plat = UiText.supports-screen-switch(current-game-platform) || current-game-platform == "PSV";
-                    if menu-index >= 15 {
+                    if menu-index == 19 {
+                        menu-index = 14;
+                    } else if menu-index >= 15 {
                         // already on bottom toolbar row
                     } else if menu-index >= 11 {
                         menu-index = menu-index <= 12 ? 15
@@ -976,13 +1015,15 @@ export component AppWindow inherits Window {
                         if menu-index <= 12 {
                             menu-index = action == "left" ? Math.max(10, menu-index - 1) : Math.min(12, menu-index + 1);
                         } else {
-                            let min-b = current-can-save-state ? 13 : 14;
+                            let min-b = (current-can-save-state || detail.platform == "WIIU") ? 13 : 14;
                             menu-index = action == "left" ? Math.max(min-b, menu-index - 1) : Math.min(15, menu-index + 1);
                         }
                     } else {
-                        if menu-index >= 11 && menu-index <= 14 {
+                        if (menu-index == 10 || menu-index == 19) && current-game-platform == "WIIU" {
+                            menu-index = action == "right" ? 19 : 10;
+                        } else if menu-index >= 11 && menu-index <= 14 {
                             menu-index = action == "left" ? Math.max(11, menu-index - 1) : Math.min(14, menu-index + 1);
-                        } else if menu-index >= 15 {
+                        } else if menu-index >= 15 && menu-index != 19 {
                             if action == "left" {
                                 menu-index = menu-index == 17 ? (current-can-save-state ? 16 : 18)
                                     : menu-index == 16 ? 18
@@ -1961,10 +2002,15 @@ export component AppWindow inherits Window {
             disc-index: root.disc-index; disc-total: root.disc-total;
             screen-view-mode: root.screen-view-mode;
             psv-rear-touch: root.psv-rear-touch;
+            detail-wiiu-mods-count: root.detail-wiiu-mods-count;
+            detail-wiiu-mods-enabled-count: root.detail-wiiu-mods-enabled-count;
+            detail-wiiu-mods-summary: root.detail-wiiu-mods-summary;
+            pause-wiiu-mods-count: root.pause-wiiu-mods-count;
             select-action(n) => { root.select-action(n); }
             confirm-action => { root.confirm-action(); }
             delete-selected-slot => { root.ask-confirm-delete-slot(); }
             open-core-options => { root.open-core-options(); }
+            open-wiiu-mods => { root.open-wiiu-mods(); }
             open-game-graphics => { root.open-game-graphics(); }
             pick-custom-cover => { root.pick-custom-cover(); }
             rename-game-prompt(t) => { root.rename-game-prompt(t); }
@@ -2109,6 +2155,27 @@ export component AppWindow inherits Window {
             filter-changed => { root.filter-core-options(); }
             focus-home => { root.focus-home(); }
             close => { root.core-options-open = false; root.focus-home(); }
+        }
+
+        wiiu-mods-overlay := WiiuModsOverlay {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english;
+            open <=> root.wiiu-mods-open;
+            game-title: root.wiiu-mods-game-title;
+            in-session: root.wiiu-mods-in-session;
+            loading: root.wiiu-mods-loading;
+            mods: root.wiiu-mods;
+            selected-index <=> root.wiiu-mods-index;
+            session-summary: root.wiiu-mods-session-summary;
+            conflict-summary: root.wiiu-mods-conflict-summary;
+            jpja-hint: root.wiiu-mods-jpja-hint;
+            toggle-mod(id) => { root.toggle-wiiu-mod(id); }
+            move-mod(id, d) => { root.move-wiiu-mod(id, d); }
+            add-folder => { root.add-wiiu-mod-folder(); }
+            add-zip => { root.add-wiiu-mod-zip(); }
+            remove-external(id) => { root.remove-wiiu-mod-external(id); }
+            rescan => { root.rescan-wiiu-mods(); }
+            close => { root.wiiu-mods-open = false; root.focus-home(); }
         }
 
         SyncOverlays {

@@ -5,6 +5,7 @@ mod library;
 mod navigation;
 mod sync;
 mod updater;
+mod wiiu_mods;
 mod window;
 
 use super::*;
@@ -506,7 +507,9 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
         ui.set_current_game_touch(platforms::profile_for(&entry.platform).is_some_and(|p| p.touch));
     }
 
-    let io = ui_io::UiIo::new(&ui, runtime.clone());
+    let prefs = Arc::new(Mutex::new(initial_prefs));
+    let mut io = ui_io::UiIo::new(&ui, runtime.clone());
+    io.prefs = Some(Arc::clone(&prefs));
     let display = graphics::bind(&ui, &io, runtime.clone(), root.join("display-v1.json"));
     let session = ui_io::Session {
         io: io.clone(),
@@ -518,7 +521,6 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
         session.launch(&ui, &runtime.borrow(), ui_io::LaunchSource::File(path), -1);
     }
 
-    let prefs = Arc::new(Mutex::new(initial_prefs));
     let latest_bios = Arc::new(Mutex::new(bios_report));
     let pairing_deadline = Arc::new(Mutex::new(None));
     let pending_launch: PendingLaunchSlot = Arc::new(Mutex::new(None));
@@ -549,6 +551,7 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
         &store,
         &pending_launch,
     );
+    wiiu_mods::bind_wiiu_mods_actions(&ui, &runtime, &session, &prefs, &root);
     let library_save_dirty = Arc::new(AtomicBool::new(false));
     bind_window_drag_controls(&ui);
     bind_window_exit_controls(&ui, &runtime, &session);

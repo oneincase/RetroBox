@@ -1,0 +1,327 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "../components/icon.slint";
+import { PillButton } from "../components/pill_button.slint";
+import { WiiuModItem } from "../models.slint";
+import { UiText } from "../state/helpers.slint";
+
+export component WiiuModsOverlay inherits Rectangle {
+    in property <bool> is-english;
+    in-out property <bool> open;
+    in property <string> game-title: "";
+    in property <bool> in-session: false;
+    in property <bool> loading: false;
+    in property <[WiiuModItem]> mods: [];
+    in property <string> session-summary: "";
+    in property <string> conflict-summary: "";
+    in property <string> jpja-hint: "";
+    in-out property <int> selected-index: 0;
+    in-out property <length> scroll-y: 0px;
+
+    callback toggle-mod(string);
+    callback move-mod(string, int);
+    callback add-folder();
+    callback add-zip();
+    callback remove-external(string);
+    callback rescan();
+    callback close();
+
+    changed open => {
+        if open {
+            scroll-y = 0px;
+        }
+    }
+
+    changed selected-index => {
+        if open && mods.length > 0 {
+            let row-y = selected-index * 76px;
+            let modal-h = Math.min(580px, root.height - 48px);
+            let header-reserve = (in-session ? 34px : 0px)
+                + (conflict-summary != "" ? 36px : 0px)
+                + (jpja-hint != "" ? 32px : 0px);
+            let view-h = Math.max(80px, modal-h - 166px - header-reserve);
+            let cur = -scroll-y;
+            let target = row-y < cur ? row-y
+                : (row-y + 70px > cur + view-h ? row-y + 70px - view-h : cur);
+            let max-s = Math.max(0px, mods.length * 76px - view-h);
+            scroll-y = -Math.max(0px, Math.min(max-s, target));
+        }
+    }
+
+    Rectangle {
+        visible: open;
+        width: parent.width; height: parent.height;
+        background: Theme.scrim;
+        TouchArea { clicked => { root.close(); } }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Math.min(760px, parent.width - 48px);
+            height: Math.min(580px, parent.height - 48px);
+            border-radius: 18px;
+            background: Theme.bg-surface;
+            border-width: 1px; border-color: Theme.border-subtle;
+            TouchArea {}
+
+            // 标题栏
+            Text {
+                x: 24px; y: 16px; width: parent.width - 88px; overflow: elide;
+                text: UiText.tx(is-english, "Wii U Mods & Translations", "Wii U 汉化包与 Mod");
+                color: Theme.text-primary; font-size: Theme.font-title; font-weight: 800;
+            }
+            Text {
+                x: 24px; y: 44px; width: parent.width - 88px; overflow: elide;
+                text: game-title;
+                color: Theme.text-secondary; font-size: Theme.font-small;
+            }
+            Rectangle {
+                x: parent.width - 56px; y: 16px; width: 36px; height: 36px; border-radius: 10px;
+                background: close-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                Icon { x: 8px; y: 8px; width: 20px; height: 20px; name: "win-close"; }
+                close-ta := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+            }
+
+            // 内容主体（提示条 + 列表 + 底部工具栏）
+            VerticalLayout {
+                x: 24px; y: 70px;
+                width: parent.width - 48px;
+                height: parent.height - 86px;
+                spacing: 8px;
+
+                if in-session : Rectangle {
+                    height: 30px; border-radius: 8px;
+                    background: #1E3A5F99;
+                    border-width: 1px; border-color: #60A5FA66;
+                    Text {
+                        x: 10px; width: parent.width - 20px; height: parent.height;
+                        vertical-alignment: center; overflow: elide;
+                        color: #BFDBFE; font-size: 12px; font-weight: 600;
+                        text: session-summary != ""
+                            ? session-summary
+                            : UiText.tx(is-english, "No mods mounted in this session · Changes apply on restart", "当前会话未挂载 Mod · 修改将于重启游戏后生效");
+                    }
+                }
+
+                if conflict-summary != "" : Rectangle {
+                    height: 34px; border-radius: 8px;
+                    background: #451A03CC;
+                    border-width: 1px; border-color: Theme.status-warn;
+                    Text {
+                        x: 10px; width: parent.width - 20px; height: parent.height;
+                        vertical-alignment: center; overflow: elide;
+                        color: #FDE68A; font-size: 12px; font-weight: 600;
+                        text: conflict-summary;
+                    }
+                }
+
+                if jpja-hint != "" : Rectangle {
+                    height: 28px; border-radius: 8px;
+                    background: #0F2942AA;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    Text {
+                        x: 10px; width: parent.width - 20px; height: parent.height;
+                        vertical-alignment: center; overflow: elide;
+                        color: Theme.text-secondary; font-size: 11px;
+                        text: jpja-hint;
+                    }
+                }
+
+                // Mod 列表区域
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 12px;
+                    background: Theme.bg-canvas;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    clip: true;
+
+                    if loading : Text {
+                        width: parent.width; height: parent.height;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        color: Theme.text-secondary; font-size: Theme.font-body;
+                        text: UiText.tx(is-english, "Scanning Wii U mods…", "正在扫描 Wii U 汉化包与 Mod…");
+                    }
+
+                    if !loading && mods.length == 0 : VerticalLayout {
+                        alignment: center;
+                        padding: 24px;
+                        spacing: 6px;
+                        Text {
+                            horizontal-alignment: center;
+                            color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700;
+                            text: UiText.tx(is-english, "No translation packs or mods found", "未在游戏目录发现汉化包或 Mod");
+                        }
+                        Text {
+                            horizontal-alignment: center; wrap: word-wrap;
+                            color: Theme.text-secondary; font-size: Theme.font-small;
+                            text: UiText.tx(is-english,
+                                "Supports SDCafiine, Cemu Graphic Packs (rules.txt), content/aoc override folders, and .zip archives. Use the buttons below to add external packs.",
+                                "支持 SDCafiine、Cemu Graphic Pack (rules.txt)、裸 content/aoc 覆盖目录及 .zip 压缩包。也可点击下方按钮手动添加外部目录或压缩包。");
+                        }
+                    }
+
+                    if !loading && mods.length > 0 : Flickable {
+                        x: 8px; y: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height - 16px;
+                        content-width: self.width;
+                        content-height: Math.max(self.height, mods.length * 76px);
+                        content-y <=> root.scroll-y;
+
+                        for item[i] in mods : Rectangle {
+                            x: 0px; y: i * 76px;
+                            width: parent.width; height: 70px;
+                            border-radius: 10px;
+                            background: selected-index == i
+                                ? Theme.bg-surface-hover
+                                : (row-ta.has-hover ? #1B2A4488 : Theme.bg-surface);
+                            border-width: selected-index == i ? 2px : 1px;
+                            border-color: selected-index == i
+                                ? Theme.focus-ring
+                                : (item.enabled ? #38BDF866 : Theme.border-subtle);
+
+                            row-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.selected-index = i;
+                                    root.toggle-mod(item.id);
+                                }
+                            }
+
+                            // 启用状态徽章
+                            Rectangle {
+                                x: 10px; y: 19px; width: 58px; height: 32px; border-radius: 8px;
+                                background: item.enabled ? Theme.accent : #1E293B;
+                                border-width: 1px;
+                                border-color: item.enabled ? Theme.accent : Theme.border-subtle;
+                                Text {
+                                    width: parent.width; height: parent.height;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                    color: item.enabled ? #061322 : Theme.text-secondary;
+                                    font-size: 11px; font-weight: 800;
+                                    text: item.enabled
+                                        ? (item.priority-label != "" ? item.priority-label : UiText.tx(is-english, "ON", "开启"))
+                                        : UiText.tx(is-english, "OFF", "关闭");
+                                }
+                            }
+
+                            // 名称与标签行
+                            HorizontalLayout {
+                                x: 78px; y: 10px;
+                                width: parent.width - (item.external ? 204px : 172px);
+                                height: 22px; spacing: 6px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center; overflow: elide;
+                                    color: Theme.text-primary; font-size: 13px; font-weight: 700;
+                                    text: item.name;
+                                }
+                                Rectangle {
+                                    width: 72px; height: 18px; border-radius: 5px;
+                                    background: #1E293B;
+                                    border-width: 1px; border-color: Theme.border-subtle;
+                                    Text {
+                                        width: parent.width; height: parent.height;
+                                        horizontal-alignment: center; vertical-alignment: center;
+                                        color: Theme.text-secondary; font-size: 10px; font-weight: 600;
+                                        text: item.format-badge;
+                                    }
+                                }
+                                if item.active-now : Rectangle {
+                                    width: 52px; height: 18px; border-radius: 5px;
+                                    background: #064E3B;
+                                    border-width: 1px; border-color: #34D399;
+                                    Text {
+                                        width: parent.width; height: parent.height;
+                                        horizontal-alignment: center; vertical-alignment: center;
+                                        color: #A7F3D0; font-size: 10px; font-weight: 700;
+                                        text: UiText.tx(is-english, "Active", "已挂载");
+                                    }
+                                }
+                                if item.external : Rectangle {
+                                    width: 46px; height: 18px; border-radius: 5px;
+                                    background: #312E81;
+                                    border-width: 1px; border-color: #818CF8;
+                                    Text {
+                                        width: parent.width; height: parent.height;
+                                        horizontal-alignment: center; vertical-alignment: center;
+                                        color: #C7D2FE; font-size: 10px; font-weight: 600;
+                                        text: UiText.tx(is-english, "Ext", "外部");
+                                    }
+                                }
+                            }
+
+                            // 摘要与冲突/路径行
+                            Text {
+                                x: 78px; y: 36px;
+                                width: parent.width - (item.external ? 204px : 172px);
+                                height: 22px; vertical-alignment: center; overflow: elide;
+                                color: item.conflict-note != "" ? #FCD34D : Theme.text-secondary;
+                                font-size: 11px;
+                                text: item.conflict-note != ""
+                                    ? item.conflict-note
+                                    : (item.summary + (item.path-hint != "" ? "  ·  " + item.path-hint : ""));
+                            }
+
+                            // 右侧优先级调整与移除外部按钮
+                            HorizontalLayout {
+                                x: parent.width - (item.external ? 116px : 82px);
+                                y: 19px;
+                                width: item.external ? 106px : 72px;
+                                height: 32px; spacing: 4px;
+
+                                PillButton {
+                                    width: 34px; height: 32px; font-size: 12px;
+                                    label: "↑";
+                                    clicked => { root.selected-index = i; root.move-mod(item.id, -1); }
+                                }
+                                PillButton {
+                                    width: 34px; height: 32px; font-size: 12px;
+                                    label: "↓";
+                                    clicked => { root.selected-index = i; root.move-mod(item.id, 1); }
+                                }
+                                if item.external : PillButton {
+                                    width: 30px; height: 32px; font-size: 12px;
+                                    label: "×";
+                                    clicked => { root.remove-external(item.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 底部操作栏
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    PillButton {
+                        horizontal-stretch: 1; height: 36px;
+                        label: UiText.tx(is-english, "Add Mod Folder…", "添加外部目录…");
+                        clicked => { root.add-folder(); }
+                    }
+                    PillButton {
+                        horizontal-stretch: 1; height: 36px;
+                        label: UiText.tx(is-english, "Add Mod .zip…", "添加 .zip 包…");
+                        clicked => { root.add-zip(); }
+                    }
+                    PillButton {
+                        width: 96px; height: 36px;
+                        label: UiText.tx(is-english, "Rescan", "重新扫描");
+                        clicked => { root.rescan(); }
+                    }
+                    PillButton {
+                        width: 92px; height: 36px; accent: true;
+                        label: UiText.tx(is-english, "Done", "完成");
+                        clicked => { root.close(); }
+                    }
+                }
+
+                Text {
+                    height: 16px; overflow: elide;
+                    color: Theme.text-tertiary; font-size: 11px;
+                    text: UiText.tx(is-english,
+                        "↑↓ Select   Enter / A Toggle   ← → Priority (later overrides earlier)   Esc / B Close",
+                        "↑↓ 选择   Enter / A 开关   ← → 调整覆盖优先级（靠后者生效）   Esc / B 关闭");
+                }
+            }
+        }
+    }
+}

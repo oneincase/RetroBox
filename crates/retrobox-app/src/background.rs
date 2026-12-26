@@ -19,6 +19,7 @@ pub(crate) enum Task {
     LocalDir,
     Backups,
     InspectSlots,
+    ModConflicts,
     Bios,
     Covers,
     CoverMode,
@@ -86,7 +87,7 @@ pub(crate) fn submit(task: Task, work: impl FnOnce() + Send + 'static) {
         Task::Covers | Task::CoverMode | Task::Metadata => {
             LIBRARY.get_or_init(|| Lane::start("retrobox-covers"))
         }
-        Task::InspectSlots | Task::Backups | Task::Bios => {
+        Task::ModConflicts | Task::InspectSlots | Task::Backups | Task::Bios => {
             INSPECT.get_or_init(|| Lane::start("retrobox-inspect"))
         }
         _ => SYNC.get_or_init(|| Lane::start("retrobox-sync")),

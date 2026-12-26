@@ -1,5 +1,9 @@
 # RetroBox UI 审计与整改记录 v0.3
 
+## Wii U 汉化包与 Mod
+
+`wiiu_mods_loading_blocks_stale_actions_but_allows_back` 验证加载时无法切换旧条目，返回可用，加载完成后确认键生效。扫描和冲突提示按请求版本回投，同名包按 ID 区分。
+
 ## Wii U 缓存预热
 
 `wiiu_warmup_shows_progress_and_yields_to_pause` 覆盖未知总数、管线进度、暂停隐藏、恢复和结束。进度来自后台帧通道，UI 心跳只读内存快照，计数或秒数变化时才更新文本。

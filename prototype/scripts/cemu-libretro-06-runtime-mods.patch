@@ -1,0 +1,93 @@
+diff --git a/src/libretro/CemuLibretro.cpp b/src/libretro/CemuLibretro.cpp
+--- a/src/libretro/CemuLibretro.cpp
++++ b/src/libretro/CemuLibretro.cpp
+@@ -3786,6 +3786,57 @@
+ 	}
+ }
+ 
++static std::vector<fs::path> s_runtime_mod_paths;
++
++static void libretro_collect_runtime_mod_paths_from_env()
++{
++	s_runtime_mod_paths.clear();
++	const char* raw = std::getenv("RETROBOX_WIIU_MOD_PATHS");
++	if (!raw || !*raw)
++		return;
++	std::string_view view(raw);
++	size_t pos = 0;
++	while (pos < view.size())
++	{
++		size_t nl = view.find('\n', pos);
++		if (nl == std::string_view::npos)
++			nl = view.size();
++		std::string_view line = view.substr(pos, nl - pos);
++		if (!line.empty() && line.back() == '\r')
++			line.remove_suffix(1);
++		if (!line.empty())
++			s_runtime_mod_paths.emplace_back(_utf8ToPath(std::string(line)));
++		pos = nl + 1;
++	}
++}
++
++static void libretro_load_and_enable_runtime_mods()
++{
++	for (const fs::path& modPath : s_runtime_mod_paths)
++	{
++		const size_t before = GraphicPack2::GetGraphicPacks().size();
++		GraphicPack2::LoadGraphicPack(modPath);
++		const auto& packs = GraphicPack2::GetGraphicPacks();
++		if (packs.size() > before)
++		{
++			for (size_t i = before; i < packs.size(); ++i)
++			{
++				auto& gp = packs[i];
++				gp->SetEnabled(true);
++				gp->UpdatePresetVisibility();
++				gp->ValidatePresetSelections();
++				libretro_log(RETRO_LOG_INFO, "enabled runtime Wii U mod: %s (%s)\n",
++					gp->GetName().c_str(), _pathToUtf8(modPath).c_str());
++			}
++		}
++		else
++		{
++			libretro_log(RETRO_LOG_WARN, "failed to load runtime Wii U mod from %s\n",
++				_pathToUtf8(modPath).c_str());
++		}
++	}
++}
++
+ // Loads the packs and sets them up for the title about to start: the ones
+ // that enable themselves (workarounds), then the title's pack options. Run at
+ // launch and again at a reset, so a pack changed in the options applies on
+@@ -3799,6 +3850,7 @@
+ 			gp->SetEnabled(true);
+ 	}
+ 	libretro_apply_pack_options();
++	libretro_load_and_enable_runtime_mods();
+ 	libretro_log(RETRO_LOG_INFO, "Loaded %d graphic packs\n", (int)GraphicPack2::GetGraphicPacks().size());
+ }
+ 
+@@ -6069,6 +6121,7 @@
+ 
+ 	libretro_reset_install_switches();
+ 	s_extra_addon_paths.clear();
++	s_runtime_mod_paths.clear();
+ 
+ 	// Keys for the software keyboard, and for the name entry of Rename Active Account
+ 	{
+@@ -6412,6 +6465,7 @@
+ 	// context_reset has built a renderer for it to run on.
+ 	s_game_path = game->path;
+ 	libretro_collect_extra_addon_paths_from_env();
++	libretro_collect_runtime_mod_paths_from_env();
+ 
+ 	// An update's or DLC's title.tmd is content to install, not to boot.
+ 	// Reading it decrypts it, and the crypto is otherwise set up only by
+@@ -6622,6 +6676,7 @@
+ 	s_views_map_rejected = false;
+ 	libretro_reset_install_switches();
+ 	s_extra_addon_paths.clear();
++	s_runtime_mod_paths.clear();
+ 
+ 	// Before anything else: stop handing the frontend audio. This used to be
+ 	// the line that mattered, back when Cemu's AX thread called the frontend

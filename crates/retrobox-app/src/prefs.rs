@@ -117,6 +117,17 @@ impl ScopedInputConfig {
     }
 }
 
+/// 单个 Wii U 游戏的汉化包 / Mod 持久化偏好（按基础 Title ID 或游戏 ID 索引）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct WiiuGameModPrefs {
+    /// 已启用的 Mod ID 列表（顺序即覆盖优先级，索引越大 `fsPriority` 越高）。
+    /// `None` 表示首次尚未配置（若仅发现 1 个汉化包则默认开启）；`Some(vec![])` 表示用户显式全部关闭。
+    pub(crate) enabled: Option<Vec<String>>,
+    /// 用户手动关联的外部 Mod 目录或 `.zip` 文件路径。
+    pub(crate) extra_paths: Vec<PathBuf>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct AppPrefs {
@@ -168,6 +179,9 @@ pub(crate) struct AppPrefs {
     /// 界面手柄控制权（`"any"` 任意已连接手柄 | `"p1"` 仅限 P1）。
     #[serde(default = "default_ui_pad_scope")]
     pub(crate) ui_pad_scope: String,
+    /// 按 Wii U 游戏（基础 Title ID / 游戏 ID）保存的汉化包与 Mod 按需开关与外部路径。
+    #[serde(default)]
+    pub(crate) wiiu_game_mods: BTreeMap<String, WiiuGameModPrefs>,
     // 旧版字段仅作反序列化兼容保留（加载 v1 时按约定统一重置为新独立方案）
     #[serde(default, skip_serializing)]
     pub(crate) custom_keys: BTreeMap<String, String>,
@@ -210,6 +224,7 @@ impl Default for AppPrefs {
             port_pad_assignments: default_port_assignments(),
             keyboard_port: default_keyboard_port(),
             ui_pad_scope: default_ui_pad_scope(),
+            wiiu_game_mods: BTreeMap::new(),
             custom_keys: BTreeMap::new(),
             platform_custom_keys: BTreeMap::new(),
             custom_gamepad_buttons: BTreeMap::new(),

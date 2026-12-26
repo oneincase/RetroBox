@@ -10,6 +10,8 @@ type Job = Box<dyn FnOnce() -> Completion + Send>;
 
 #[derive(Clone)]
 pub struct UiIo {
+    // 启动读取内存中的同一份偏好，避免异步落盘前启动仍使用旧配置。
+    pub(crate) prefs: Option<Arc<Mutex<crate::prefs::AppPrefs>>>,
     local: mpsc::Sender<Job>,
     core: mpsc::Sender<Job>,
 }
@@ -83,6 +85,7 @@ impl UiIo {
         Self::spawn_lane("retrobox-ui-io", local_rx, completed.clone(), ui.as_weak());
         Self::spawn_lane("retrobox-core-io", core_rx, completed, ui.as_weak());
         Self {
+            prefs: None,
             local: local_tx,
             core: core_tx,
         }
@@ -149,6 +152,60 @@ pub(crate) fn core_save_dir_for(sram_dir: &Path, platform: &str) -> PathBuf {
 
 static ACTIVE_SCOPED_GAMES: OnceLock<Mutex<HashMap<String, (PathBuf, Option<String>)>>> =
     OnceLock::new();
+
+#[derive(Default)]
+struct ActiveWiiuModsState {
+    staged: Option<retrobox_emulator::wiiu_mods::StagedWiiuMods>,
+    mounted_ids: Vec<String>,
+    mounted_names: Vec<String>,
+}
+
+static ACTIVE_WIIU_MODS: OnceLock<Mutex<ActiveWiiuModsState>> = OnceLock::new();
+
+fn replace_active_wiiu_mods(
+    staged: Option<retrobox_emulator::wiiu_mods::StagedWiiuMods>,
+    mounted_ids: Vec<String>,
+    mounted_names: Vec<String>,
+) {
+    if let Ok(mut guard) = ACTIVE_WIIU_MODS
+        .get_or_init(|| Mutex::new(ActiveWiiuModsState::default()))
+        .lock()
+    {
+        let previous = std::mem::replace(&mut guard.staged, staged);
+        guard.mounted_ids = mounted_ids;
+        guard.mounted_names = mounted_names;
+        drop(guard);
+        if let Some(previous) = previous {
+            previous.cleanup();
+        }
+    }
+}
+
+pub(crate) fn clear_active_wiiu_mods() {
+    replace_active_wiiu_mods(None, Vec::new(), Vec::new());
+}
+
+pub(crate) fn active_wiiu_mounted_mod_ids() -> Vec<String> {
+    ACTIVE_WIIU_MODS
+        .get_or_init(|| Mutex::new(ActiveWiiuModsState::default()))
+        .lock()
+        .map(|g| g.mounted_ids.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn active_wiiu_mounted_mod_names() -> Vec<String> {
+    ACTIVE_WIIU_MODS
+        .get_or_init(|| Mutex::new(ActiveWiiuModsState::default()))
+        .lock()
+        .map(|g| g.mounted_names.clone())
+        .unwrap_or_default()
+}
+
+/// 解析 Wii U 游戏用于持久化 Mod 偏好的稳定键（优先 16 位基础 Title ID，否则回退 game_id）。
+pub(crate) fn wiiu_mod_prefs_key(rom_path: &Path, game_id: &str) -> String {
+    retrobox_emulator::wiiu_mods::resolve_game_base_title_id(rom_path)
+        .unwrap_or_else(|| game_id.to_owned())
+}
 
 pub(crate) fn scoped_core_id(platform: &str) -> &str {
     match platform {
@@ -242,6 +299,7 @@ pub type LaunchConflictHandler =
     Box<dyn FnOnce(&AppWindow, Engine, String, LaunchSource, i32, u32) + Send>;
 
 struct ReadyLaunchPayload {
+    input_config: Option<crate::prefs::ScopedInputConfig>,
     entry: library::GameEntry,
     state: Option<SaveArtifact>,
     remote: Option<(Arc<runtime::core_process::Remote>, Option<Result<(), &'static str>>)>,
@@ -554,6 +612,7 @@ impl Session {
         let conflict_source = source.clone();
         let bios = PathBuf::from(ui.get_bios_path().as_str());
         let bootable = ui.get_bios_bootable();
+        let shared_prefs = self.io.prefs.clone();
         let sram_dir = self.sram_dir.clone();
         self.io.run_core(
             move || {
@@ -737,6 +796,12 @@ impl Session {
                         );
                     }
                 }
+                let prefs_root = sram_dir.parent().unwrap_or(&sram_dir);
+                let prefs = shared_prefs
+                    .as_ref()
+                    .map(|prefs| prefs.lock().unwrap().clone())
+                    .unwrap_or_else(|| crate::prefs::AppPrefs::load(prefs_root));
+                let input_config = prefs.scoped_inputs.get(&entry.platform).cloned();
                 let remote = if runtime::core_process::uses_isolated_worker(&entry.platform) {
                     let exe = env::current_exe().map_err(|e| e.to_string())?;
                     #[cfg(debug_assertions)]
@@ -750,6 +815,67 @@ impl Session {
                     let wiiu_addon_hints = if entry.platform == "wiiu" {
                         catalog.lock().unwrap().wiiu_addons_for_game(&entry.path)
                     } else {
+                        Vec::new()
+                    };
+                    let wiiu_mod_paths = if entry.platform == "wiiu" {
+                        let cache_root = prefs_root.join("cache");
+                        retrobox_emulator::wiiu_mods::prune_stale_stage_dirs(&cache_root);
+                        let mod_key = wiiu_mod_prefs_key(&entry.path, &entry.id);
+                        let mod_prefs = prefs
+                            .wiiu_game_mods
+                            .get(&mod_key)
+                            .or_else(|| prefs.wiiu_game_mods.get(&entry.id));
+                        let extra_paths = mod_prefs
+                            .map(|p| p.extra_paths.as_slice())
+                            .unwrap_or(&[]);
+                        let discovered = retrobox_emulator::wiiu_mods::discover_wiiu_mods(
+                            &entry.path,
+                            extra_paths,
+                        );
+                        let effective_ids = retrobox_emulator::wiiu_mods::resolve_effective_enabled(
+                            &discovered,
+                            mod_prefs.and_then(|p| p.enabled.as_deref()),
+                        );
+                        let mut enabled_entries = Vec::with_capacity(effective_ids.len());
+                        for id in &effective_ids {
+                            if let Some(m) = discovered.iter().find(|d| &d.id == id) {
+                                enabled_entries.push(m.clone());
+                            }
+                        }
+                        if enabled_entries.is_empty() {
+                            clear_active_wiiu_mods();
+                            Vec::new()
+                        } else {
+                            let mounted_ids: Vec<String> =
+                                enabled_entries.iter().map(|m| m.id.clone()).collect();
+                            let mounted_names: Vec<String> =
+                                enabled_entries.iter().map(|m| m.name.clone()).collect();
+                            match retrobox_emulator::wiiu_mods::stage_wiiu_mods(
+                                &mod_key,
+                                &enabled_entries,
+                                &cache_root,
+                            ) {
+                                Ok(staged) => {
+                                    let paths = staged.mount_paths.clone();
+                                    replace_active_wiiu_mods(
+                                        Some(staged),
+                                        mounted_ids,
+                                        mounted_names,
+                                    );
+                                    paths
+                                }
+                                Err(err) => {
+                                    eprintln!(
+                                        "[wiiu-mods] staging failed for {}: {err}",
+                                        entry.id
+                                    );
+                                    clear_active_wiiu_mods();
+                                    Vec::new()
+                                }
+                            }
+                        }
+                    } else {
+                        clear_active_wiiu_mods();
                         Vec::new()
                     };
                     let core_name = core_engine_label(&entry.platform);
@@ -769,12 +895,10 @@ impl Session {
                     );
                     let mut last_sent_pct = -1i32;
                     let mut last_sent_at = std::time::Instant::now();
-                    let launch_port_devices: [Option<u32>; 4] = sram_dir
-                        .parent()
-                        .map(crate::prefs::AppPrefs::load)
-                        .and_then(|p| p.scoped_inputs.get(&entry.platform).map(|c| c.port_devices))
+                    let launch_port_devices = input_config.as_ref()
+                        .map(|c| c.port_devices)
                         .unwrap_or([None; 4]);
-                    let core = runtime::core_process::Remote::start_with_dirs_addons_devices_and_progress(
+                    let core = runtime::core_process::Remote::start_with_dirs_addons_mods_devices_and_progress(
                         &exe,
                         &entry.path,
                         &bios,
@@ -782,6 +906,7 @@ impl Session {
                         &entry.platform,
                         opts,
                         &wiiu_addon_hints,
+                        &wiiu_mod_paths,
                         &launch_port_devices,
                         &mut |step, pct, detail| {
                             if step == 1 && pct >= 0 {
@@ -887,6 +1012,7 @@ impl Session {
                     None
                 };
                 Ok::<_, String>(LaunchOutcome::Ready(Box::new(ReadyLaunchPayload {
+                    input_config,
                     entry,
                     state,
                     remote,
@@ -912,12 +1038,15 @@ impl Session {
                     }
                     Ok(LaunchOutcome::Ready(payload)) => payload,
                     Err(error) => {
+                        session.io.run_core(clear_active_wiiu_mods, |_, _, _| {});
+                        ui.set_pause_wiiu_mods_count(0);
                         ui.set_transition_mode("".into());
                         show_load_error(ui, &error);
                         return;
                     }
                 };
                 let ReadyLaunchPayload {
+                    input_config,
                     entry,
                     state,
                     remote,
@@ -955,9 +1084,8 @@ impl Session {
                 } else {
                     None
                 };
-                if let Some(root) = session.sram_dir.parent() {
-                    let loaded_prefs = crate::prefs::AppPrefs::load(root);
-                    let cfg = loaded_prefs.scoped_inputs.get(&entry.platform);
+                {
+                    let cfg = input_config.as_ref();
                     let mode = cfg
                         .and_then(|c| c.motion_mode.as_deref())
                         .map(retrobox_emulator::runtime::MotionInputMode::from_str)
@@ -974,14 +1102,15 @@ impl Session {
                         retrobox_emulator::keymap::core_profile(&entry.platform).supports_motion
                             || rt.sensor_active_mask() != 0,
                     );
-                } else {
-                    ui.set_core_has_motion(
-                        retrobox_emulator::keymap::core_profile(&entry.platform).supports_motion
-                            || runtime.borrow().sensor_active_mask() != 0,
-                    );
                 }
                 ui.set_game_frame(slint::Image::default());
                 ui.set_psv_rear_touch(false);
+                ui.set_pause_wiiu_mods_count(if entry.platform == "wiiu" {
+                    active_wiiu_mounted_mod_names().len() as i32
+                } else {
+                    0
+                });
+                ui.set_wiiu_mods_open(false);
                 ui.set_screen_view_mode(
                     crate::bindings::screen_view_mode_label(
                         &runtime.borrow(),
@@ -1292,6 +1421,7 @@ impl Session {
                             );
                         }
                         core.shutdown_and_wait();
+                        clear_active_wiiu_mods();
                         let mut updated_id = None;
                         if scoped_save {
                             if let Some(id) = active_id {
@@ -1423,6 +1553,7 @@ impl Session {
                         }
                     }
                     core.shutdown_and_wait();
+                    clear_active_wiiu_mods();
                     if retrobox_save::uses_scoped_save_dir(&platform) {
                         if let Some(id) = id.as_ref() {
                             if let Some((rom_path, hint)) =
@@ -1498,9 +1629,12 @@ impl Session {
         runtime.borrow_mut().unload_game();
         runtime.borrow_mut().input.clear_desktop();
         runtime.borrow().audio.flush();
+        self.io.run_core(clear_active_wiiu_mods, |_, _, _| {});
         ui.set_game_frame(slint::Image::default());
         ui.set_psv_rear_touch(false);
         ui.set_screen_view_mode("".into());
+        ui.set_pause_wiiu_mods_count(0);
+        ui.set_wiiu_mods_open(false);
         ui.set_current_can_save_state(true);
         ui.set_disc_index(0);
         ui.set_disc_total(0);

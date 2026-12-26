@@ -28,11 +28,16 @@ export component DetailPauseOverlay inherits Rectangle {
     in property <int> disc-total: 0;
     in property <string> screen-view-mode: "";
     in property <bool> psv-rear-touch: false;
+    in property <int> detail-wiiu-mods-count: 0;
+    in property <int> detail-wiiu-mods-enabled-count: 0;
+    in property <string> detail-wiiu-mods-summary: "";
+    in property <int> pause-wiiu-mods-count: 0;
 
     callback select-action(int);
     callback confirm-action();
     callback delete-selected-slot();
     callback open-core-options();
+    callback open-wiiu-mods();
     callback open-game-graphics();
     callback pick-custom-cover();
     callback rename-game-prompt(string);
@@ -189,12 +194,15 @@ export component DetailPauseOverlay inherits Rectangle {
                 }
                 if !(detail-open && (detail.core-missing || detail.bios-missing)) : Text {
                     x: 104px; y: 68px; width: 236px; overflow: elide;
-                    color: Theme.text-secondary; font-size: Theme.font-meta;
-                    text: !can-save-state
-                        ? (detail.save-count > 0
-                            ? UiText.tx(is-english, "Native save synced", "原生存档已同步")
-                            : UiText.tx(is-english, "No synced save yet", "暂未同步原生存档"))
-                        : (detail.has-auto ? UiText.tx(is-english, "Auto save ready", "自动存档就绪") : UiText.tx(is-english, "Total saves: ", "本机存档数: ") + detail.save-count);
+                    color: detail.platform == "WIIU" && detail-wiiu-mods-enabled-count > 0 ? Theme.status-ok : Theme.text-secondary;
+                    font-size: Theme.font-meta;
+                    text: detail.platform == "WIIU" && detail-wiiu-mods-summary != ""
+                        ? detail-wiiu-mods-summary
+                        : (!can-save-state
+                            ? (detail.save-count > 0
+                                ? UiText.tx(is-english, "Native save synced", "原生存档已同步")
+                                : UiText.tx(is-english, "No synced save yet", "暂未同步原生存档"))
+                            : (detail.has-auto ? UiText.tx(is-english, "Auto save ready", "自动存档就绪") : UiText.tx(is-english, "Total saves: ", "本机存档数: ") + detail.save-count));
                 }
                 if detail-open && (detail.core-missing || detail.bios-missing) : Rectangle {
                     x: 104px; y: 64px; width: 236px; height: 26px; border-radius: 7px;
@@ -276,6 +284,13 @@ export component DetailPauseOverlay inherits Rectangle {
                 HorizontalLayout {
                     width: parent.width; height: 36px; spacing: 8px;
                     if can-save-state : PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 13; label: UiText.tx(is-english, "Del slot", "删槽位"); clicked => { root.delete-selected-slot(); } }
+                    if !can-save-state && detail.platform == "WIIU" : PillButton {
+                        horizontal-stretch: 1; height: 36px; focused: menu-index == 13;
+                        accent: detail-wiiu-mods-enabled-count > 0;
+                        label: UiText.tx(is-english, "Mods", "汉化/Mod")
+                            + (detail-wiiu-mods-count > 0 ? " (" + detail-wiiu-mods-enabled-count + "/" + detail-wiiu-mods-count + ")" : "");
+                        clicked => { root.open-wiiu-mods(); }
+                    }
                     PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 14; label: UiText.tx(is-english, "Folder", "目录"); clicked => { root.open-rom-folder(); } }
                     PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 15; label: UiText.tx(is-english, "Remove", "移出库"); clicked => { root.remove-from-library(); } }
                 }
@@ -318,11 +333,21 @@ export component DetailPauseOverlay inherits Rectangle {
                 width: 352px;
                 height: root.has-plat-quick ? 126px : 84px;
                 spacing: 6px;
-                if current-game-platform == "WIIU" : PillButton {
-                    width: parent.width; height: 36px; focused: menu-index == 10;
-                    label: UiText.tx(is-english, "TV / GamePad", "切换 TV / GamePad")
-                        + (root.screen-view-mode != "" ? " · " + root.screen-view-mode : "");
-                    clicked => { root.toggle-screen-view(); }
+                if current-game-platform == "WIIU" : HorizontalLayout {
+                    width: parent.width; height: 36px; spacing: 6px;
+                    PillButton {
+                        horizontal-stretch: 2; height: 36px; focused: menu-index == 10;
+                        label: UiText.tx(is-english, "TV / GamePad", "切换 TV / GamePad")
+                            + (root.screen-view-mode != "" ? " · " + root.screen-view-mode : "");
+                        clicked => { root.toggle-screen-view(); }
+                    }
+                    PillButton {
+                        horizontal-stretch: 1; height: 36px; focused: menu-index == 19;
+                        accent: root.pause-wiiu-mods-count > 0;
+                        label: UiText.tx(is-english, "Mods", "汉化/Mod")
+                            + (root.pause-wiiu-mods-count > 0 ? " (" + root.pause-wiiu-mods-count + ")" : "");
+                        clicked => { root.open-wiiu-mods(); }
+                    }
                 }
                 if current-game-platform == "3DS" || current-game-platform == "NDS" : PillButton {
                     width: parent.width; height: 36px; focused: menu-index == 10;

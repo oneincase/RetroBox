@@ -1,4 +1,4 @@
-> Wii U 预热进度、双摇杆键盘映射、分设备重置、交换确认和平台选择请查阅[现行审计记录](./ui-audit-and-optimization-v0.3.md)。
+> Wii U 汉化包、Mod 管理、预热进度、双摇杆键盘映射、分设备重置、交换确认和平台选择请查阅[现行审计记录](./ui-audit-and-optimization-v0.3.md)。
 > 当前手动槽与交互请查阅[现行组件规格](./slint-component-spec-v0.3.md)。下文保留历史布局。
 > NDS 顶栏和暂停菜单的主/副屏快捷切换见[现行审计记录](./ui-audit-and-optimization-v0.3.md)。
 >

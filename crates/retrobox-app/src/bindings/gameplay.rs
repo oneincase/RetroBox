@@ -872,9 +872,13 @@ pub(super) fn bind_gameplay_actions(
     ui.on_inspect_slots_for({
         let ui_handle = ui.as_weak();
         let engine = Arc::clone(&session.engine);
+        let session = session.clone();
+        let prefs = Arc::clone(prefs);
         move |game_id| {
             if let Some(ui) = ui_handle.upgrade() {
-                inspect_slots_into_ui(&ui, &engine, game_id.to_string());
+                let gid = game_id.to_string();
+                inspect_slots_into_ui(&ui, &engine, gid.clone());
+                super::wiiu_mods::refresh_detail_summary(&ui, &session, &prefs, &gid);
             }
         }
     });

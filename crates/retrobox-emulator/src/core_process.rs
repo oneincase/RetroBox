@@ -1619,6 +1619,34 @@ impl Remote {
         port_devices: &[Option<u32>],
         on_progress: &mut dyn FnMut(u8, i32, &str),
     ) -> io::Result<Self> {
+        Self::start_with_dirs_addons_mods_devices_and_progress(
+            exe,
+            rom,
+            bios,
+            save_dir,
+            platform,
+            display,
+            addon_hints,
+            &[],
+            port_devices,
+            on_progress,
+        )
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_dirs_addons_mods_devices_and_progress(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
+        platform: &str,
+        display: DisplayOptions,
+        addon_hints: &[PathBuf],
+        wiiu_mod_paths: &[PathBuf],
+        port_devices: &[Option<u32>],
+        on_progress: &mut dyn FnMut(u8, i32, &str),
+    ) -> io::Result<Self> {
         use std::{
             os::unix::process::CommandExt,
             process::{Command, Stdio},
@@ -1670,6 +1698,14 @@ impl Remote {
                 .collect::<Vec<_>>()
                 .join("\n");
             cmd.env(ENV_WIIU_ADDON_HINTS, joined);
+        }
+        if wiiu_mod_paths.is_empty() {
+            cmd.env_remove(crate::wiiu_mods::ENV_WIIU_MOD_PATHS);
+        } else {
+            cmd.env(
+                crate::wiiu_mods::ENV_WIIU_MOD_PATHS,
+                crate::wiiu_mods::encode_mod_paths_env(wiiu_mod_paths),
+            );
         }
         if port_devices.iter().any(|d| d.is_some()) {
             let joined = port_devices
@@ -1841,6 +1877,34 @@ impl Remote {
         port_devices: &[Option<u32>],
         on_progress: &mut dyn FnMut(u8, i32, &str),
     ) -> io::Result<Self> {
+        Self::start_with_dirs_addons_mods_devices_and_progress(
+            exe,
+            rom,
+            bios,
+            save_dir,
+            platform,
+            display,
+            addon_hints,
+            &[],
+            port_devices,
+            on_progress,
+        )
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_dirs_addons_mods_devices_and_progress(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
+        platform: &str,
+        display: DisplayOptions,
+        addon_hints: &[PathBuf],
+        wiiu_mod_paths: &[PathBuf],
+        port_devices: &[Option<u32>],
+        on_progress: &mut dyn FnMut(u8, i32, &str),
+    ) -> io::Result<Self> {
         use std::process::{Command, Stdio};
         let _profile = platforms::profile_for(platform).ok_or_else(invalid)?;
         if let Some(dir) = save_dir {
@@ -1885,6 +1949,14 @@ impl Remote {
                 .collect::<Vec<_>>()
                 .join("\n");
             cmd.env(ENV_WIIU_ADDON_HINTS, joined);
+        }
+        if wiiu_mod_paths.is_empty() {
+            cmd.env_remove(crate::wiiu_mods::ENV_WIIU_MOD_PATHS);
+        } else {
+            cmd.env(
+                crate::wiiu_mods::ENV_WIIU_MOD_PATHS,
+                crate::wiiu_mods::encode_mod_paths_env(wiiu_mod_paths),
+            );
         }
         if port_devices.iter().any(|d| d.is_some()) {
             let joined = port_devices
@@ -1979,6 +2051,23 @@ impl Remote {
         _: Option<&Path>,
         _: &str,
         _: DisplayOptions,
+        _: &[PathBuf],
+        _: &[Option<u32>],
+        _: &mut dyn FnMut(u8, i32, &str),
+    ) -> io::Result<Self> {
+        Err(io::Error::Unsupported.into())
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_dirs_addons_mods_devices_and_progress(
+        _: &Path,
+        _: &Path,
+        _: &Path,
+        _: Option<&Path>,
+        _: &str,
+        _: DisplayOptions,
+        _: &[PathBuf],
         _: &[PathBuf],
         _: &[Option<u32>],
         _: &mut dyn FnMut(u8, i32, &str),

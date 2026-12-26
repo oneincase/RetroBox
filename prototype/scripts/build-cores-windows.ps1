@@ -364,6 +364,7 @@ if ($Filter -eq "cemu" -or ($BuildCemu -and $Filter -eq "all")) {
     $prevMsysPathType = $env:MSYS2_PATH_TYPE
     try {
         Invoke-PatchSafe $cemuDir (Join-Path $ScriptDir "cemu-libretro-04-addon-titles.patch")
+        Invoke-PatchSafe $cemuDir (Join-Path $ScriptDir "cemu-libretro-06-runtime-mods.patch")
         Invoke-PatchSafe $cemuDir (Join-Path $ScriptDir "cemu-libretro-07-shader-warmup.patch")
         $jobs = (Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
         $msysBash = "C:\msys64\usr\bin\bash.exe"
@@ -461,7 +462,7 @@ RetroBox Windows x86_64 core provenance (26 cores / 28 platforms):
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)
 - Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro)
 - ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, MSYS2 MINGW64)
-  Patches: prototype/scripts/cemu-libretro-{04-addon-titles,07-shader-warmup}.patch
+  Patches: prototype/scripts/cemu-libretro-{04-addon-titles,06-runtime-mods,07-shader-warmup}.patch
 "@
 
 # Dependency audit: disallow unexpected unbundled runtime DLLs (e.g. non-static MinGW runtimes).

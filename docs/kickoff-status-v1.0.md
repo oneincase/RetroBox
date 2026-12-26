@@ -1,5 +1,13 @@
 # RetroBox 开工状态 v1.0
 
+## Wii U 汉化包与 Mod 按需挂载（2026-12-26）
+
+- 新增 [wiiu_mods.rs](../crates/retrobox-emulator/src/wiiu_mods.rs)：自动识别 Wii U 标准 Graphic Pack（`rules.txt`）、SDCafiine（`sdcafiine/<16位TID>/[子Mod]/{content,aoc,code}`）、同级裸 `content/`/`aoc/` 覆盖目录以及包含上述结构的 `.zip` 归档，跳过 `.exe` 补丁器与本体/Update/DLC 目录；首次扫描到某个游戏仅有唯一 1 个汉化包/Mod 时默认开启，多包时默认不自动勾选以避免冲突。
+- 启动期在 `cache/wiiu-mods-stage/` 零拷贝生成轻量 `rules.txt`（带递增 `fsPriority`）与目录软链（`.zip` 按需缓存解压），通过 `RETROBOX_WIIU_MOD_PATHS` 透传给独立核心子进程并在退出时清理；新增 [cemu-libretro-06-runtime-mods.patch](../prototype/scripts/cemu-libretro-06-runtime-mods.patch) 接入三端构建脚本，macOS 本地已增量重编并签名 `platforms/macos/cemu_libretro.dylib`。
+- 持久化至 `app-prefs-v1.json` 的 `wiiu_game_mods`（按 16 位基础 Title ID 索引）；新增 [wiiu_mods_overlay.slint](../crates/retrobox-ui/ui/pages/wiiu_mods_overlay.slint) 与 [bindings/wiiu_mods.rs](../crates/retrobox-app/src/bindings/wiiu_mods.rs)，在游戏详情抽屉与运行中暂停菜单均可打开（暂停菜单展示当前会话已挂载列表并提示修改将于重新进入游戏后生效），支持开关、上下调整覆盖优先级、手动添加外部目录/压缩包、同名文件冲突提示与 `JPja` 日版主机语言提示。
+- 启动时从共享偏好读取 Mod 和端口配置，避免异步写入与启动竞争。目录扫描和冲突检测走后台队列，丢弃过时结果，按 Mod ID 更新提示。ZIP 在私有目录解压完成后再发布，设置 65,536 项、2 GiB 解压上限和 1 MiB 规则文件上限。失败时清理暂存，递归扫描跳过符号链接循环。
+- 本轮默认 `cargo test` 共 371 通过、0 失败、58 忽略。包含弹层加载时阻止误操作、ZIP 失败清理和目录循环回归（共 7 项 `wiiu_mods` 核心单测覆盖 SDCafiine/裸覆盖/GraphicPack/ZIP/冲突与唯一包默认开启）；`cemu_core_exposes_metal_gpu_api_and_passes_abi`（`--ignored`）通过。Windows/Linux 编译与带真实汉化包的游戏内中文文本实机画面待实机启动复核。
+
 ## Wii U 着色器和图形管线预热（2026-12-26）
 
 - Cemu 在首帧调用内加载缓存。Wii U 初始帧允许连续等待 20 分钟，收到缓存进度后续期，单次帧头等待上限 45 分钟。常规帧仍为 6 秒，其他平台初始帧仍为 90 秒。预热超过 1 秒后显示当前阶段、条目计数、百分比和耗时，未知总数时显示等待动画。
