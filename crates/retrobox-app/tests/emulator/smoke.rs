@@ -919,6 +919,197 @@ fn wiiu_real_folder_dedup_and_addon_launch_smoke() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+#[ignore = "requires RETROBOX_WIIU_DIR pointing to real Wii U folder (verifies mod discovery, staging, and Cemu mount)"]
+fn wiiu_real_mods_discovery_staging_and_cemu_mount_smoke() {
+    use retrobox_emulator::wiiu_mods::{
+        detect_mod_conflicts, discover_wiiu_mods, resolve_effective_enabled, stage_wiiu_mods,
+        WiiuModFormat,
+    };
+    use retrobox_library::catalog::GameLibrary;
+
+    let _guard = SERIAL.lock().unwrap();
+    let wiiu_dir = PathBuf::from(env::var("RETROBOX_WIIU_DIR").expect("set RETROBOX_WIIU_DIR"));
+    let root =
+        std::env::temp_dir().join(format!("retrobox-wiiu-mods-verify-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    let index = root.join("library.tsv");
+    let mut lib = GameLibrary::open(&index).expect("open temp index");
+    lib.scan_and_upsert(&wiiu_dir).expect("scan real wiiu dir");
+
+    let mut botw_entry = None;
+    let mut ww_entry = None;
+    let mut ff_entry = None;
+    for e in lib.entries() {
+        let mods = discover_wiiu_mods(&e.path, &[]);
+        println!(
+            "[wiiu-mods-scan] title={:?} mods={:?}",
+            e.title,
+            mods.iter()
+                .map(|m| (&m.name, m.format, m.file_count, m.touches_jpja))
+                .collect::<Vec<_>>()
+        );
+        if e.title.contains("Breath Of The Wild") || e.path.to_string_lossy().contains("101C9300") {
+            botw_entry = Some((e.clone(), mods));
+        } else if e.title.contains("Wind Waker") || e.path.to_string_lossy().contains("10143400") {
+            ww_entry = Some((e.clone(), mods));
+        } else if e.title.contains("Fatal Frame") || e.path.to_string_lossy().contains("1014D200")
+        {
+            ff_entry = Some((e.clone(), mods));
+        }
+    }
+
+    let (botw, botw_mods) = botw_entry.expect("BOTW missing");
+    assert!(!botw_mods.is_empty(), "expected at least 1 mod for BOTW");
+    let sdcafiine_mod = botw_mods
+        .iter()
+        .find(|m| m.format == WiiuModFormat::Sdcafiine)
+        .expect("expected 1 SDCafiine mod for BOTW")
+        .clone();
+    assert!(sdcafiine_mod.touches_jpja);
+    let single_only = vec![sdcafiine_mod.clone()];
+    assert_eq!(
+        resolve_effective_enabled(&single_only, None),
+        vec![sdcafiine_mod.id.clone()],
+        "unique BOTW translation pack should default to enabled"
+    );
+    let linkle_mod = botw_mods
+        .iter()
+        .find(|m| m.name.contains("Linkle Mod") || m.name.contains("林可儿主体"))
+        .cloned();
+    let mut active_mods = vec![sdcafiine_mod.clone()];
+    if let Some(linkle) = linkle_mod {
+        println!("[wiiu-mods] also mounting Linkle Mod: {}", linkle.name);
+        active_mods.push(linkle);
+    }
+    let active_ids: Vec<String> = active_mods.iter().map(|m| m.id.clone()).collect();
+    let conflicts = detect_mod_conflicts(&botw_mods, &active_ids);
+    println!("[wiiu-mods-conflicts] {:?}", conflicts);
+
+    if let Some((_, ww_mods)) = ww_entry {
+        assert!(!ww_mods.is_empty(), "expected at least 1 mod for Wind Waker HD");
+        let bare = ww_mods
+            .iter()
+            .find(|m| m.format == WiiuModFormat::BareOverride)
+            .expect("expected BareOverride mod for Wind Waker HD");
+        assert_eq!(
+            resolve_effective_enabled(std::slice::from_ref(bare), None),
+            vec![bare.id.clone()]
+        );
+    }
+    if let Some((_, ff_mods)) = ff_entry {
+        assert!(
+            ff_mods.is_empty(),
+            "Fatal Frame .exe patcher must not be treated as mountable mod: {ff_mods:?}"
+        );
+    }
+
+    let cache_dir = root.join("cache");
+    let staged = stage_wiiu_mods("00050000101c9300", &active_mods, &cache_dir).unwrap();
+    assert_eq!(staged.mount_paths.len(), active_mods.len());
+    let rules_txt = std::fs::read_to_string(staged.mount_paths[0].join("rules.txt")).unwrap();
+    println!("[wiiu-mods-stage] rules.txt[0]:\n{rules_txt}");
+    assert!(staged.mount_paths[0]
+        .join("content/Pack/Bootup_JPja.pack")
+        .is_file());
+
+    let addons = lib.wiiu_addons_for_game(&botw.path);
+    let bios_dir = env::var_os("RETROBOX_BIOS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("bios"));
+    let save_dir = root.join("save");
+    std::fs::create_dir_all(&bios_dir).unwrap();
+    std::fs::create_dir_all(&save_dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_retrobox");
+    let remote = runtime::core_process::Remote::start_with_dirs_addons_mods_devices_and_progress(
+        bin.as_ref(),
+        &botw.path,
+        &bios_dir,
+        Some(&save_dir),
+        "wiiu",
+        retrobox_video::graphics::Options::default(),
+        &addons,
+        &staged.mount_paths,
+        &[None; 4],
+        &mut |step, pct, detail| {
+            println!("[wiiu-mods-progress] step={step} pct={pct} detail={detail}");
+        },
+    )
+    .expect("start Wii U worker with staged Chinese mod");
+
+    let capture_path = env::var_os("RETROBOX_WIIU_CAPTURE_PNG").map(PathBuf::from);
+    let capture_min_frames = env::var("RETROBOX_WIIU_CAPTURE_MIN_FRAMES")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(30);
+    let mut frames = 0usize;
+    let mut dims = (0u32, 0u32);
+    let mut captured_rgba: Option<(Vec<u8>, u32, u32)> = None;
+    let max_iters = if capture_path.is_some() { 900 } else { 900 };
+    for _ in 0..max_iters {
+        let out = remote.frame(0, None).expect("wiiu worker frame");
+        if let Some((rgba, w, h)) = out.image {
+            dims = (w, h);
+            frames += 1;
+            if capture_path.is_some() && frames >= capture_min_frames {
+                let bright = rgba
+                    .chunks_exact(4)
+                    .step_by(31)
+                    .filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 180)
+                    .take(20)
+                    .count();
+                if bright >= 10 {
+                    captured_rgba = Some((rgba, w, h));
+                    break;
+                }
+            } else if capture_path.is_none() && frames >= 5 {
+                break;
+            }
+        } else if let Some((sid, w, h)) = out.io_surface {
+            assert_ne!(sid, 0);
+            dims = (w, h);
+            frames += 1;
+            #[cfg(target_os = "macos")]
+            if capture_path.is_some() && frames >= capture_min_frames {
+                if let Some(rgba) =
+                    retrobox_video::metal_frontend::readback_iosurface_id_rgba(sid, w, h)
+                {
+                    let bright = rgba
+                        .chunks_exact(4)
+                        .step_by(31)
+                        .filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 180)
+                        .take(20)
+                        .count();
+                    if bright >= 10 {
+                        captured_rgba = Some((rgba, w, h));
+                        break;
+                    }
+                }
+            }
+            if capture_path.is_none() && frames >= 5 {
+                break;
+            }
+        }
+    }
+    if let (Some(path), Some((rgba, w, h))) = (capture_path.as_ref(), captured_rgba) {
+        if let Some(img) = image::RgbaImage::from_raw(w, h, rgba) {
+            let _ = img.save(path);
+            println!("[wiiu-mods-capture] saved {w}x{h} frame to {}", path.display());
+        }
+    }
+    println!(
+        "[wiiu-mods-launch] hw_backend={} dims={dims:?} frames={frames}",
+        remote.hw_backend()
+    );
+    assert!(frames > 0, "BOTW with staged mod produced 0 frames");
+    remote.shutdown_and_wait();
+    drop(remote);
+    staged.cleanup();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// QA-003 长稳回归，合成样本只写临时目录，不依赖商业游戏。
 #[test]
 #[ignore = "10-minute isolated FCEUmm soak with generated iNES sample"]

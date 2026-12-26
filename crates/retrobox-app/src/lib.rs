@@ -92,6 +92,7 @@ fn configure_platform_ui_backend() {
 
 /// 桌面应用完整启动入口（CLI worker/--export-icon-png 拦截、GUI 初始化、服务装配与主循环）。
 pub fn run_desktop() -> Result<(), slint::PlatformError> {
+    runtime::core_process::raise_nofile_limit();
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(runtime::core_process::FLAG)) {
         let code = match runtime::core_process::worker() {
             Ok(()) => 0,

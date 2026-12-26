@@ -63,9 +63,43 @@ fn spawn_parent_watchdog() {
         });
 }
 
+/// 提升当前进程的软文件描述符上限（macOS 经 Finder/Dock/`open` 启动默认仅 256，
+/// 不足以同时打开 Wii U NUS 本体 + 大型更新包 + DLC 的数百个 `.app` 内容文件）。
+pub fn raise_nofile_limit() {
+    #[cfg(unix)]
+    unsafe {
+        let mut rl = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) != 0 {
+            return;
+        }
+        const TARGETS: &[libc::rlim_t] = &[65536, 16384, 10240, 4096];
+        for &want in TARGETS {
+            let capped = if rl.rlim_max == libc::RLIM_INFINITY {
+                want
+            } else {
+                want.min(rl.rlim_max)
+            };
+            if capped <= rl.rlim_cur {
+                return;
+            }
+            let next = libc::rlimit {
+                rlim_cur: capped,
+                rlim_max: rl.rlim_max,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &next) == 0 {
+                return;
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 pub fn worker() -> io::Result<()> {
     use std::os::fd::AsFd;
+    raise_nofile_limit();
     spawn_parent_watchdog();
     let s = if let Ok(raw_str) = std::env::var(ENV_IPC_FD) {
         let fd = raw_str.trim().parse::<i32>().map_err(|_| invalid())?;

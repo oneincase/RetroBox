@@ -29,7 +29,7 @@ mod wire;
 use wire::*;
 #[path = "core_process/worker.rs"]
 mod worker;
-pub use worker::worker;
+pub use worker::{raise_nofile_limit, worker};
 pub(crate) use worker::report_warmup;
 #[path = "core_process/lifecycle.rs"]
 mod lifecycle;

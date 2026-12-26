@@ -5,8 +5,8 @@
 - 新增 [wiiu_mods.rs](../crates/retrobox-emulator/src/wiiu_mods.rs)：自动识别 Wii U 标准 Graphic Pack（`rules.txt`）、SDCafiine（`sdcafiine/<16位TID>/[子Mod]/{content,aoc,code}`）、同级裸 `content/`/`aoc/` 覆盖目录以及包含上述结构的 `.zip` 归档，跳过 `.exe` 补丁器与本体/Update/DLC 目录；首次扫描到某个游戏仅有唯一 1 个汉化包/Mod 时默认开启，多包时默认不自动勾选以避免冲突。
 - 启动期在 `cache/wiiu-mods-stage/` 零拷贝生成轻量 `rules.txt`（带递增 `fsPriority`）与目录软链（`.zip` 按需缓存解压），通过 `RETROBOX_WIIU_MOD_PATHS` 透传给独立核心子进程并在退出时清理；新增 [cemu-libretro-06-runtime-mods.patch](../prototype/scripts/cemu-libretro-06-runtime-mods.patch) 接入三端构建脚本，macOS 本地已增量重编并签名 `platforms/macos/cemu_libretro.dylib`。
 - 持久化至 `app-prefs-v1.json` 的 `wiiu_game_mods`（按 16 位基础 Title ID 索引）；新增 [wiiu_mods_overlay.slint](../crates/retrobox-ui/ui/pages/wiiu_mods_overlay.slint) 与 [bindings/wiiu_mods.rs](../crates/retrobox-app/src/bindings/wiiu_mods.rs)，在游戏详情抽屉与运行中暂停菜单均可打开（暂停菜单展示当前会话已挂载列表并提示修改将于重新进入游戏后生效），支持开关、上下调整覆盖优先级、手动添加外部目录/压缩包、同名文件冲突提示与 `JPja` 日版主机语言提示。
-- 启动时从共享偏好读取 Mod 和端口配置，避免异步写入与启动竞争。目录扫描和冲突检测走后台队列，丢弃过时结果，按 Mod ID 更新提示。ZIP 在私有目录解压完成后再发布，设置 65,536 项、2 GiB 解压上限和 1 MiB 规则文件上限。失败时清理暂存，递归扫描跳过符号链接循环。
-- 本轮默认 `cargo test` 共 371 通过、0 失败、58 忽略。包含弹层加载时阻止误操作、ZIP 失败清理和目录循环回归（共 7 项 `wiiu_mods` 核心单测覆盖 SDCafiine/裸覆盖/GraphicPack/ZIP/冲突与唯一包默认开启）；`cemu_core_exposes_metal_gpu_api_and_passes_abi`（`--ignored`）通过。Windows/Linux 编译与带真实汉化包的游戏内中文文本实机画面待实机启动复核。
+- 启动时从共享偏好读取 Mod 和端口配置，避免异步写入与启动竞争。目录扫描和冲突检测走后台队列，丢弃过时结果，按 Mod ID 更新提示。ZIP 在私有目录解压完成后再发布，设置 65,536 项、2 GiB 解压上限和 1 MiB 规则文件上限。失败时清理暂存，递归扫描跳过符号链接循环。另在桌面入口与独立核心子进程加入 Unix `raise_nofile_limit()`，修复 macOS `open`/Finder 默认 `RLIMIT_NOFILE=256` 导致《旷野之息》NUS 本体+更新+DLC 打开超 350 个 `.app` 文件触达 `EMFILE` 从而报错 `status 2` 的问题。
+- 本轮默认 `cargo test` 共 372 通过、0 失败、59 忽略（含新增 `unix_raise_nofile_limit_ensures_headroom_for_wiiu_nus` 与 7 项 `wiiu_mods` 核心单测）；`cemu_core_exposes_metal_gpu_api_and_passes_abi` 与 `ulimit -S -n 256` 受限环境下的 `wiiu_real_mods_discovery_staging_and_cemu_mount_smoke`（均 `--ignored`）实机通过，验证《旷野之息》`Sdcafiine` 简中汉化包自动发现、默认启用、软链暂存并激活 `RetroBox/Mods/...` 出帧（1280×720 Metal），《风之杖 HD》裸覆盖包识别、《零：濡鸦之巫女》`.exe` 跳过均符合预期。Windows/Linux 编译与进入游戏内中文剧情画面待交互实测复核。
 
 ## Wii U 着色器和图形管线预热（2026-12-26）
 

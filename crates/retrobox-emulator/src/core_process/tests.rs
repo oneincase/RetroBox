@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn unix_raise_nofile_limit_ensures_headroom_for_wiiu_nus() {
+    #[cfg(unix)]
+    {
+        raise_nofile_limit();
+        unsafe {
+            let mut rl = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl), 0);
+            let min_expected = if rl.rlim_max == libc::RLIM_INFINITY {
+                4096
+            } else {
+                4096.min(rl.rlim_max)
+            };
+            assert!(
+                rl.rlim_cur >= min_expected,
+                "expected rlim_cur >= {min_expected}, got {}",
+                rl.rlim_cur
+            );
+        }
+    }
+}
+
+#[test]
 fn worker_startup_error_and_eof_are_readable() {
     let mut msg = STARTUP_ERR_PREFIX.to_vec();
     msg.extend_from_slice("缺少 NES 核心".as_bytes());
