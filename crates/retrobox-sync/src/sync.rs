@@ -183,12 +183,14 @@ impl LocalFolderProvider {
         slot: u32,
     ) -> Result<Option<SaveArtifact>, SyncError> {
         let stem = Self::stem(game_id, slot);
+        let _lock = Self::lock_dir(&dir)?;
         let data_path = dir.join(format!("{stem}.sav"));
         let meta_path = dir.join(format!("{stem}.meta"));
         if !data_path.exists() && !meta_path.exists() {
             return Ok(None);
         }
         let bytes = fs::read(data_path)?;
+        Self::recover_metadata(&dir, &stem, &bytes)?;
         let meta = fs::read_to_string(meta_path)?;
         let fields = parse_metadata(&meta);
         let invalid = || {
@@ -209,16 +211,106 @@ impl LocalFolderProvider {
         artifact.updated_at = field("updated_at")?.parse().map_err(|_| invalid())?;
         Ok(Some(artifact))
     }
+    // 调用方持目录锁。数据已发布但元数据未改名时，严格核对内容与目标文件名。
+    fn recover_metadata(dir: &std::path::Path, stem: &str, bytes: &[u8]) -> io::Result<()> {
+        let pending = dir.join(format!("{stem}.meta.tmp"));
+        if !pending.is_file() || bytes.is_empty() || dir.join(format!("{stem}.sav.tmp")).exists() {
+            return Ok(());
+        }
+        let text = fs::read_to_string(&pending)?;
+        let fields = parse_metadata(&text);
+        let (Some(game), Some(slot), Some(updated)) = (
+            fields.get("game_id"),
+            fields.get("slot").and_then(|s| s.parse::<u32>().ok()),
+            fields.get("updated_at").and_then(|s| s.parse::<u64>().ok()),
+        ) else {
+            return Ok(());
+        };
+        let hash = hash_bytes(bytes);
+        if (stem == Self::stem(game, slot) || stem == format!("{game}_{slot}_{updated}_{hash}"))
+            && fields.get("content_hash") == Some(&hash)
+            && fields.contains_key("platform")
+            && fields.contains_key("core_id")
+        {
+            fs::rename(pending, dir.join(format!("{stem}.meta")))?;
+        }
+        Ok(())
+    }
+
+    fn recover_pending(dir: &std::path::Path, stem: &str) {
+        if !dir.join(format!("{stem}.meta.tmp")).is_file() {
+            return;
+        }
+        let Ok(_lock) = Self::lock_dir(dir) else {
+            return;
+        };
+        if let Ok(bytes) = fs::read(dir.join(format!("{stem}.sav"))) {
+            let _ = Self::recover_metadata(dir, stem, &bytes);
+        }
+    }
+
+    // 正常列表只读元数据，遇到中断的发布才读取对应存档。使用集合避免改名后重复列出。
+    fn metadata_paths(dir: &std::path::Path) -> std::collections::BTreeSet<PathBuf> {
+        let mut paths = std::collections::BTreeSet::new();
+        let Ok(entries) = fs::read_dir(dir) else {
+            return paths;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Some(stem) = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_suffix(".meta.tmp"))
+            {
+                Self::recover_pending(dir, stem);
+                paths.insert(path.with_extension(""));
+            } else if path.extension().is_some_and(|ext| ext == "meta") {
+                paths.insert(path);
+            }
+        }
+        paths
+    }
+
     fn write_to(&self, dir: PathBuf, artifact: &SaveArtifact) -> Result<(), SyncError> {
-        fs::create_dir_all(&dir)?;
+        Self::write_pair(
+            &dir,
+            &Self::stem(&artifact.game_id, artifact.slot),
+            artifact,
+        )
+    }
+
+    fn lock_dir(dir: &std::path::Path) -> io::Result<fs::File> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(".write.lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn write_pair(
+        dir: &std::path::Path,
+        stem: &str,
+        artifact: &SaveArtifact,
+    ) -> Result<(), SyncError> {
+        fs::create_dir_all(dir)?;
+        let _lock = Self::lock_dir(dir)?;
         if artifact.bytes.is_empty() || hash_bytes(&artifact.bytes) != artifact.content_hash {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid save").into());
         }
-        let stem = Self::stem(&artifact.game_id, artifact.slot);
         let tmp_data = dir.join(format!("{stem}.sav.tmp"));
         let tmp_meta = dir.join(format!("{stem}.meta.tmp"));
-        fs::write(&tmp_data, &artifact.bytes)?;
-        fs::write(&tmp_meta, artifact.metadata())?;
+        use std::io::Write;
+        for (path, data) in [
+            (&tmp_data, artifact.bytes.as_slice()),
+            (&tmp_meta, artifact.metadata().as_bytes()),
+        ] {
+            let mut file = fs::File::create(path)?;
+            file.write_all(data)?;
+            file.sync_all()?;
+        }
         fs::rename(tmp_data, dir.join(format!("{stem}.sav")))?;
         fs::rename(tmp_meta, dir.join(format!("{stem}.meta")))?;
         Ok(())
@@ -232,12 +324,13 @@ impl SyncProvider for LocalFolderProvider {
     fn has_local(&self, game_id: &str, slot: u32) -> bool {
         let stem = Self::stem(game_id, slot);
         let dir = self.local_dir();
-        dir.join(format!("{stem}.sav")).exists()
-            && dir.join(format!("{stem}.meta")).exists()
+        Self::recover_pending(&dir, &stem);
+        dir.join(format!("{stem}.sav")).exists() && dir.join(format!("{stem}.meta")).exists()
     }
     fn local_slot_info(&self, game_id: &str, slot: u32) -> Option<LocalSlotRef> {
         let stem = Self::stem(game_id, slot);
         let dir = self.local_dir();
+        Self::recover_pending(&dir, &stem);
         let data_path = dir.join(format!("{stem}.sav"));
         let meta_path = dir.join(format!("{stem}.meta"));
         let size_bytes = fs::metadata(&data_path).ok()?.len();
@@ -254,8 +347,9 @@ impl SyncProvider for LocalFolderProvider {
     fn delete_local(&self, game_id: &str, slot: u32) -> Result<bool, SyncError> {
         let stem = Self::stem(game_id, slot);
         let dir = self.local_dir();
+        let _lock = Self::lock_dir(&dir)?;
         let mut removed = false;
-        for ext in ["sav", "meta"] {
+        for ext in ["sav", "meta", "sav.tmp", "meta.tmp"] {
             let path = dir.join(format!("{stem}.{ext}"));
             if path.exists() {
                 fs::remove_file(path)?;
@@ -265,15 +359,8 @@ impl SyncProvider for LocalFolderProvider {
         Ok(removed)
     }
     fn list_local_slots(&self) -> Vec<LocalSlotRef> {
-        let Ok(entries) = fs::read_dir(self.local_dir()) else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("meta") {
-                continue;
-            }
+        for path in Self::metadata_paths(&self.local_dir()) {
             let Ok(meta) = fs::read_to_string(&path) else {
                 continue;
             };
@@ -309,15 +396,8 @@ impl SyncProvider for LocalFolderProvider {
         out
     }
     fn list_backups(&self) -> Vec<BackupEntry> {
-        let Ok(entries) = fs::read_dir(self.backup_dir()) else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("meta") {
-                continue;
-            }
+        for path in Self::metadata_paths(&self.backup_dir()) {
             let Ok(meta) = fs::read_to_string(&path) else {
                 continue;
             };
@@ -358,22 +438,26 @@ impl SyncProvider for LocalFolderProvider {
     }
     fn restore_backup(&self, file_name: &str) -> Result<SaveArtifact, SyncError> {
         let dir = self.backup_dir();
+        if file_name.is_empty() || file_name.contains(['/', '\\', ':']) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid backup name").into());
+        }
+        let lock = Self::lock_dir(&dir)?;
         let sav_path = dir.join(format!("{file_name}.sav"));
         let meta_path = dir.join(format!("{file_name}.meta"));
         let bytes = fs::read(&sav_path)?;
         let meta = fs::read_to_string(&meta_path)?;
         let fields = parse_metadata(&meta);
-        let invalid = || {
-            io::Error::new(io::ErrorKind::InvalidData, "invalid backup save")
-        };
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid backup save");
         let field = |k: &str| fields.get(k).map(String::as_str).ok_or_else(invalid);
         let game_id = field("game_id")?;
         let slot: u32 = field("slot")?.parse().map_err(|_| invalid())?;
-        let mut artifact = SaveArtifact::new(game_id, field("platform")?, field("core_id")?, slot, bytes);
+        let mut artifact =
+            SaveArtifact::new(game_id, field("platform")?, field("core_id")?, slot, bytes);
         if field("content_hash")? != artifact.content_hash {
             return Err(invalid().into());
         }
         artifact.updated_at = field("updated_at")?.parse().map_err(|_| invalid())?;
+        drop(lock);
         self.write_local(&artifact)?;
         Ok(artifact)
     }
@@ -393,12 +477,11 @@ impl SyncProvider for LocalFolderProvider {
         self.write_to(self.remote_dir(), artifact)
     }
     fn backup_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
-        let backup = self.backup_dir().join(format!(
-            "{}_{}_{}_{}.sav",
+        let stem = format!(
+            "{}_{}_{}_{}",
             artifact.game_id, artifact.slot, artifact.updated_at, artifact.content_hash
-        ));
-        fs::write(backup, &artifact.bytes)?;
-        Ok(())
+        );
+        Self::write_pair(&self.backup_dir(), &stem, artifact)
     }
 }
 
@@ -747,7 +830,7 @@ impl<P: SyncProvider> SyncEngine<P> {
     pub fn load_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         self.provider.read_local(game_id, slot)
     }
-    /// 轻量存在性探测（不读内容）。列表计数展示用。
+    /// 列表计数只探测文件，发现上次写入中断时才读取存档以校验元数据。
     pub fn has_local(&self, game_id: &str, slot: u32) -> bool {
         self.provider.has_local(game_id, slot)
     }
@@ -942,7 +1025,53 @@ mod tests {
                 .unwrap(),
             SyncStatus::Synced
         );
+        let backup = engine.list_backups().pop().unwrap();
+        let meta = root
+            .join("backups")
+            .join(format!("{}.meta", backup.file_name));
+        fs::rename(&meta, meta.with_extension("meta.tmp")).unwrap();
+        let backups = engine.list_backups();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            engine.restore_backup(&backups[0].file_name).unwrap().bytes,
+            remote.bytes
+        );
+        assert_eq!(
+            engine.load_local("test-game", 0).unwrap().unwrap().bytes,
+            remote.bytes
+        );
+        assert_eq!(engine.list_backups().len(), 2);
+        assert_eq!(
+            engine.restore_backup("test-game_slot0").unwrap().bytes,
+            local.bytes
+        );
+        assert!(engine.restore_backup("../local/test-game_slot0").is_err());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn interrupted_publish_recovers_only_matching_metadata_for_all_slots() {
+        let root = temp_root();
+        let p = LocalFolderProvider::new(&root).unwrap();
+        for slot in (0..10).chain([99, 100]) {
+            let a = SaveArtifact::new("test", "nes", "core", slot, vec![slot as u8]);
+            p.write_local(&a).unwrap();
+            let meta = root.join(format!("local/test_slot{slot}.meta"));
+            let tmp = meta.with_extension("meta.tmp");
+            fs::rename(&meta, &tmp).unwrap();
+            if slot == 9 {
+                assert!(p.has_local("test", slot));
+            } else if slot == 100 {
+                assert!(p.list_local_slots().iter().any(|s| s.slot == slot));
+            }
+            assert_eq!(p.read_local("test", slot).unwrap().unwrap().bytes, a.bytes);
+            assert!(meta.exists() && !tmp.exists());
+            fs::write(&tmp, a.metadata().replace("game_id=test", "game_id=other")).unwrap();
+            fs::remove_file(&meta).unwrap();
+            assert!(p.read_local("test", slot).is_err());
+            assert!(!meta.exists());
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
