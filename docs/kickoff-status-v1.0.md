@@ -1,5 +1,9 @@
 # RetroBox 开工状态 v1.0
 
+## 图片无损压缩（2026-12-26）
+
+- 9 张界面截图与 1 张设计稿合计由 3,489,637 字节降至 2,721,417 字节，逐图解码对比原文件，尺寸和 RGBA 像素一致。
+
 ## macOS 实机排查：键盘映射恢复、Wii U 封面与性能补丁、近 1× 超分跳过与 Ruffle 崩溃修复（2026-12-26）
 
 - **全核心键盘映射修复**（`crates/retrobox-app/src/prefs.rs`）：`AppPrefs::keyboard_port` 原先使用 `#[serde(default)]` 导致旧配置升级写入 `null` 并默认禁用键盘；改为 `default_keyboard_port() -> Some(0)`，将 `input_schema_version` 升至 `3` 自动恢复 v2 遗留的 `None` 同时保留 v3 显式禁用。
