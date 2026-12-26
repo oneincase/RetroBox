@@ -2,7 +2,7 @@
 use super::*;
 use retrobox_domain::save::{SaveArtifact, NATIVE_SAVE_SLOT};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
 use std::sync::{mpsc, OnceLock};
 
 type Completion = Box<dyn FnOnce(&AppWindow, &Rc<RefCell<Runtime>>) + Send>;
@@ -53,9 +53,8 @@ impl UiIo {
         let (completed, replies) = mpsc::channel::<Completion>();
         let weak = ui.as_weak();
         let pending = Rc::new(RefCell::new(VecDeque::<Completion>::new()));
-        let retry_scheduled = Arc::new(AtomicBool::new(false));
+        let retry_for_ui = Rc::new(Cell::new(false));
         let pending_for_ui = Rc::clone(&pending);
-        let retry_for_ui = Arc::clone(&retry_scheduled);
         let weak_for_retry = weak.clone();
         ui.on_complete_io(move || {
             let Some(ui) = weak.upgrade() else { return };
@@ -64,13 +63,14 @@ impl UiIo {
             }
             loop {
                 if runtime.try_borrow().is_err() {
-                    if !pending_for_ui.borrow().is_empty() && !retry_for_ui.swap(true, Ordering::AcqRel) {
+                    if !pending_for_ui.borrow().is_empty() && !retry_for_ui.replace(true) {
                         let weak = weak_for_retry.clone();
-                        let retry = Arc::clone(&retry_for_ui);
-                        std::thread::spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_millis(2));
-                            retry.store(false, Ordering::Release);
-                            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_complete_io());
+                        let retry = Rc::clone(&retry_for_ui);
+                        slint::Timer::single_shot(std::time::Duration::from_millis(2), move || {
+                            retry.set(false);
+                            if let Some(ui) = weak.upgrade() {
+                                ui.invoke_complete_io();
+                            }
                         });
                     }
                     return;

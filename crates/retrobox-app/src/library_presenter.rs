@@ -349,7 +349,9 @@ pub(crate) fn inspect_slots_into_ui(
 ) {
     let weak = ui.as_weak();
     let engine = Arc::clone(engine);
-    std::thread::spawn(move || {
+    static LAST_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let request = LAST_REQUEST.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    crate::background::submit(crate::background::Task::InspectSlots, move || {
         let details = {
             let guard = engine.lock().unwrap();
             retrobox_save::inspect_game_slots(&*guard, &game_id)
@@ -377,7 +379,9 @@ pub(crate) fn inspect_slots_into_ui(
             })
             .collect();
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            ui.set_save_slots(ModelRc::new(VecModel::from(slots)));
+            if request == LAST_REQUEST.load(Ordering::Relaxed) {
+                ui.set_save_slots(ModelRc::new(VecModel::from(slots)));
+            }
         });
     });
 }

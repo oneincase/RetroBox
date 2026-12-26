@@ -49,6 +49,26 @@ pub(super) fn backfill_embedded_covers(library: &Arc<Mutex<GameLibrary>>) -> Vec
     extracted
 }
 
+/// 后台逐张解码，限制已解码但尚未显示的封面数。窗口关闭时中止回投。
+pub(super) fn publish_covers(weak: &slint::Weak<AppWindow>, covers: Vec<(String, PathBuf)>) {
+    let (ack, received) = std::sync::mpsc::channel();
+    for (index, (id, path)) in covers.into_iter().enumerate() {
+        if index >= 4 && received.recv_timeout(std::time::Duration::from_secs(5)).is_err() {
+            break;
+        }
+        let pixels = decode_cover_buffer(Some(&path));
+        let bg = pixels.as_ref().map(|b| backdrop_cached(Some(&path), b));
+        let ack = ack.clone();
+        if weak.upgrade_in_event_loop(move |ui| {
+            update_grid_cover_path(&id, path);
+            apply_cover_update(&ui, &id, pixels, bg);
+            let _ = ack.send(());
+        }).is_err() {
+            break;
+        }
+    }
+}
+
 fn run_folder_scan(
     ui: &AppWindow,
     session: &ui_io::Session,
@@ -242,7 +262,7 @@ pub(super) fn bind_library_actions(
             let metadata = metadata.clone();
             let library = Arc::clone(&library);
             let mode = next.to_owned();
-            std::thread::spawn(move || {
+            submit(Task::CoverMode, move || {
                 metadata.reconfigure(&mode, &custom_url, &credentials::default_store());
                 if metadata.enabled() {
                     let missing: Vec<_> = library
@@ -281,7 +301,7 @@ pub(super) fn bind_library_actions(
             let metadata = metadata.clone();
             let library = Arc::clone(&library);
             let weak = ui.as_weak();
-            std::thread::spawn(move || {
+            submit(Task::Metadata, move || {
                 let store = credentials::default_store();
                 if token.is_empty() {
                     let _ = store.delete(SECRET_METADATA_TOKEN);
@@ -330,36 +350,27 @@ pub(super) fn bind_library_actions(
         move || {
             let Some(ui) = weak.upgrade() else { return };
             let metadata_enabled = metadata.enabled();
-            let has_local_eligible = library.lock().unwrap().entries().iter().any(|e| {
-                retrobox_library::cover_extract::supports_embedded_cover(&e.platform)
-                    && e.cover_path.as_ref().is_none_or(|p| !p.exists())
-            });
-            if !metadata_enabled && !has_local_eligible {
-                ui.set_toast(
-                    if ui.get_is_english() {
-                        "Enable Auto or Custom metadata mode first"
-                    } else {
-                        "请先开启自动或自定义封面模式"
-                    }
-                    .into(),
-                );
-                return;
-            }
             let metadata = metadata.clone();
             let library = Arc::clone(&library);
             let weak = ui.as_weak();
-            std::thread::spawn(move || {
+            submit(Task::Covers, move || {
+                if !metadata_enabled {
+                    let entries = library.lock().unwrap().entries().to_vec();
+                    if !entries.iter().any(|e| {
+                        retrobox_library::cover_extract::supports_embedded_cover(&e.platform)
+                            && e.cover_path.as_ref().is_none_or(|p| !p.exists())
+                    }) {
+                        let _ = weak.upgrade_in_event_loop(|ui| ui.set_toast(
+                            if ui.get_is_english() { "Enable Auto or Custom metadata mode first" }
+                            else { "请先开启自动或自定义封面模式" }.into()
+                        ));
+                        return;
+                    }
+                }
                 // 先在本地无锁提取 Wii U / PSV / PSP / Java 内嵌封面（离线/关闭在线抓图也可用）
                 let backfilled = backfill_embedded_covers(&library);
-                let mut decoded_updates = Vec::with_capacity(backfilled.len());
-                for (id, cover_path) in &backfilled {
-                    let pixels = decode_cover_buffer(Some(cover_path.as_path()));
-                    let bg = pixels
-                        .as_ref()
-                        .map(|b| backdrop_cached(Some(cover_path.as_path()), b));
-                    decoded_updates.push((id.clone(), cover_path.clone(), pixels, bg));
-                }
                 let embedded_count = backfilled.len();
+                publish_covers(&weak, backfilled);
                 let queued_count = if metadata_enabled {
                     let entries: Vec<_> = library
                         .lock()
@@ -378,10 +389,6 @@ pub(super) fn bind_library_actions(
                     0
                 };
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    for (id, path, pixels, bg) in decoded_updates {
-                        update_grid_cover_path(&id, path);
-                        apply_cover_update(&ui, &id, pixels, bg);
-                    }
                     let msg = match (ui.get_is_english(), embedded_count, queued_count) {
                         (true, e, q) if e > 0 && q > 0 => {
                             format!("Extracted {e} built-in covers · Queued {q} for lookup")

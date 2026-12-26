@@ -47,7 +47,7 @@ pub(crate) fn refresh_backups_into_ui(
     let en = ui.get_is_english();
     let engine = Arc::clone(engine);
     let library = Arc::clone(library);
-    std::thread::spawn(move || {
+    submit(Task::Backups, move || {
         let titles: std::collections::HashMap<String, String> = library
             .lock()
             .unwrap()

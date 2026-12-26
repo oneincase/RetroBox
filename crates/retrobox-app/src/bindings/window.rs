@@ -178,8 +178,6 @@ pub(crate) fn bind_window_exit_controls(
     ui: &AppWindow,
     runtime: &Rc<RefCell<Runtime>>,
     session: &ui_io::Session,
-    library: &Arc<Mutex<GameLibrary>>,
-    library_save_dirty: &Arc<AtomicBool>,
 ) {
     let exit_allowed = Arc::new(AtomicBool::new(false));
     let paused_for_exit = Rc::new(Cell::new(false));
@@ -269,22 +267,13 @@ pub(crate) fn bind_window_exit_controls(
         let runtime = Rc::clone(runtime);
         let session = session.clone();
         let exit_allowed = Arc::clone(&exit_allowed);
-        let library = Arc::clone(library);
-        let library_save_dirty = Arc::clone(library_save_dirty);
         move |save_first| {
             let Some(ui) = weak.upgrade() else { return };
             if ui.get_busy() {
                 return;
             }
-            fn finish_quit(
-                ui: &AppWindow,
-                exit_allowed: &Arc<AtomicBool>,
-                library: &Arc<Mutex<GameLibrary>>,
-                library_save_dirty: &Arc<AtomicBool>,
-            ) {
-                if library_save_dirty.swap(false, Ordering::AcqRel) {
-                    let _ = library.lock().unwrap().save();
-                }
+            // 事件循环结束后由 DesktopSession 统一等待后台落盘。
+            fn finish_quit(ui: &AppWindow, exit_allowed: &Arc<AtomicBool>) {
                 exit_allowed.store(true, Ordering::Release);
                 ui.set_app_exit_confirm_open(false);
                 let _ = ui.window().hide();
@@ -297,15 +286,11 @@ pub(crate) fn bind_window_exit_controls(
             if save_first && has_game && can_save {
                 let session_inner = session.clone();
                 let exit_allowed_inner = Arc::clone(&exit_allowed);
-                let flush_lib = Arc::clone(&library);
-                let flush_dirty = Arc::clone(&library_save_dirty);
                 session.save_for_app_exit(&ui, &runtime.borrow(), move |ui, rt, saved| {
                     if saved {
                         let exit_allowed_done = Arc::clone(&exit_allowed_inner);
-                        let flush_lib_done = Arc::clone(&flush_lib);
-                        let flush_dirty_done = Arc::clone(&flush_dirty);
                         session_inner.shutdown_active_game(ui, rt, move |ui| {
-                            finish_quit(ui, &exit_allowed_done, &flush_lib_done, &flush_dirty_done);
+                            finish_quit(ui, &exit_allowed_done);
                         });
                     } else {
                         ui.set_app_exit_save_failed(true);
@@ -314,13 +299,11 @@ pub(crate) fn bind_window_exit_controls(
                 });
             } else if has_game {
                 let exit_allowed_inner = Arc::clone(&exit_allowed);
-                let flush_lib = Arc::clone(&library);
-                let flush_dirty = Arc::clone(&library_save_dirty);
                 session.shutdown_active_game(&ui, &runtime, move |ui| {
-                    finish_quit(ui, &exit_allowed_inner, &flush_lib, &flush_dirty);
+                    finish_quit(ui, &exit_allowed_inner);
                 });
             } else {
-                finish_quit(&ui, &exit_allowed, &library, &library_save_dirty);
+                finish_quit(&ui, &exit_allowed);
             }
         }
     });

@@ -92,6 +92,8 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
 
 ## 4. 分阶段实施计划
 
+`AppContext<()>::prepare` 在启动线程准备服务，`attach_runtime` 在事件循环装配运行时。封面和检查队列各使用单个工作线程。
+
 ### v0.3 核心与运行时拆分边界
 
 - `retrobox-emulator/src/core_process.rs` 保留宿主控制与传输调度。`core_process/wire.rs` 承担协议编解码，`worker.rs` 运行子进程，`shm_unix.rs` 封装 Unix 共享内存，`lifecycle.rs` 管理进程树与存档目录回收，`tests.rs` 保留原测试。Windows 后端继续位于 `core_process_win.rs`。

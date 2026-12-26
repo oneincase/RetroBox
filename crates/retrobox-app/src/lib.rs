@@ -6,6 +6,7 @@
 //! platform / video / ui）并承载桌面 UI 绑定与会话编排（Phase 5 已收口至此）。
 
 pub mod app_context;
+mod background;
 #[doc(hidden)]
 pub mod bindings;
 #[doc(hidden)]
@@ -121,7 +122,5 @@ pub fn run_desktop() -> Result<(), slint::PlatformError> {
         .spawn(|| {
             let _ = vulkan_frontend::startup_probe();
         });
-    // 服务装配（数据目录/BIOS/凭据/引擎/库/元数据队列/运行时）统一由组合根完成。
-    let ctx = AppContext::assemble();
-    bindings::run(ui, ctx)
+    bindings::run(ui)
 }

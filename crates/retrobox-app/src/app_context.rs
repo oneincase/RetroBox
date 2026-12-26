@@ -25,7 +25,7 @@ use std::{
 pub type Engine = SyncEngine<Box<dyn SyncProvider + Send + Sync>>;
 
 /// 组装完成的应用服务集合。字段与应用层一一对应，按需解构。
-pub struct AppContext {
+pub struct AppContext<R = Rc<RefCell<Runtime>>> {
     /// 数据根目录（RETROBOX_DATA_DIR 或平台默认目录）。
     pub root: PathBuf,
     pub bios_dir: PathBuf,
@@ -36,12 +36,18 @@ pub struct AppContext {
     pub engine: Arc<Mutex<Engine>>,
     pub library: Arc<Mutex<GameLibrary>>,
     pub metadata_queue: MetadataQueue,
-    pub runtime: Rc<RefCell<Runtime>>,
+    pub runtime: R,
 }
 
 impl AppContext {
-    /// 读取环境与本地配置，装配全部应用服务（无 UI 副作用）。
     pub fn assemble() -> Self {
+        AppContext::prepare().expect("initialize application services").attach_runtime()
+    }
+}
+
+impl AppContext<()> {
+    /// 仅在启动线程装配文件、目录与后台服务，禁止将 UI 运行时跨线程移动。
+    pub(crate) fn prepare() -> Result<Self, String> {
         let root = env::var("RETROBOX_DATA_DIR")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -59,10 +65,10 @@ impl AppContext {
                     .filter(|p| !p.as_os_str().is_empty())
             })
             .unwrap_or_else(|| root.join("bios"));
-        std::fs::create_dir_all(&bios_dir).expect("cannot create BIOS directory");
+        std::fs::create_dir_all(&bios_dir).map_err(|e| format!("BIOS directory: {e}"))?;
         seed_bundled_bios(&bios_dir);
         let _ = std::fs::write(&bios_config, bios_dir.to_string_lossy().as_bytes());
-        set_system_directory(&bios_dir).expect("cannot configure BIOS directory");
+        set_system_directory(&bios_dir)?;
         let bios_report = BiosReport::inspect(&bios_dir);
         let save_dir = env::var("RETROBOX_SAVE_DIR")
             .ok()
@@ -70,22 +76,27 @@ impl AppContext {
             .map(PathBuf::from)
             .unwrap_or_else(|| root.join("core-saves"));
         let _ = std::fs::create_dir_all(&save_dir);
-        set_save_directory(&save_dir).expect("cannot configure save directory");
+        set_save_directory(&save_dir)?;
         let store = NativeCredentialStore::new(
             "com.retrobox.sync",
             env::var("RETROBOX_DEVICE_ID").unwrap_or_else(|_| root.to_string_lossy().into_owned()),
         );
         let provider: Box<dyn SyncProvider + Send + Sync> =
-            Box::new(LocalFolderProvider::new(&root).expect("cannot initialize local save provider"));
+            Box::new(LocalFolderProvider::new(&root).map_err(|e| format!("Save directory: {e}"))?);
         let engine = Arc::new(Mutex::new(Engine::new(provider)));
         let library = Arc::new(Mutex::new(
-            GameLibrary::open(root.join("library.tsv")).expect("cannot open game library"),
+            GameLibrary::open(root.join("library.tsv")).map_err(|e| format!("Game library: {e}"))?,
         ));
         // 凭据经 CredentialStore 端口注入元数据服务（实现来自 retrobox-platform）；
         // 封面入队延迟到应用层读取 cover_mode 后于后台执行，避免禁用自动封面时仍误入队。
         let metadata_queue = MetadataQueue::from_env(root.join("cover-cache"), &default_store());
+        Ok(Self { root, bios_dir, bios_config, bios_report, store, engine, library, metadata_queue, runtime: () })
+    }
+
+    pub(crate) fn attach_runtime(self) -> AppContext {
+        let Self { root, bios_dir, bios_config, bios_report, store, engine, library, metadata_queue, .. } = self;
         let runtime = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
-        Self { root, bios_dir, bios_config, bios_report, store, engine, library, metadata_queue, runtime }
+        AppContext { root, bios_dir, bios_config, bios_report, store, engine, library, metadata_queue, runtime }
     }
 }
 

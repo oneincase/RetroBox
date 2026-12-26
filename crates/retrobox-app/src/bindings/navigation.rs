@@ -601,6 +601,7 @@ pub(super) fn bind_navigation_and_settings(
     });
 
     ui.on_toggle_perf({
+        let io = io.clone();
         let ui_handle = ui.as_weak();
         let prefs = Arc::clone(prefs);
         let root = root.to_path_buf();
@@ -608,7 +609,8 @@ pub(super) fn bind_navigation_and_settings(
             if let Some(ui) = ui_handle.upgrade() {
                 let on = !ui.get_perf_enabled();
                 ui.set_perf_enabled(on);
-                let _ = std::fs::write(&perf_config, if on { "1" } else { "0" });
+                let config = perf_config.clone();
+                io.run(move || { let _ = std::fs::write(config, if on { "1" } else { "0" }); }, |_, _, _| {});
                 let mut guard = prefs.lock().unwrap();
                 guard.perf_monitor = on;
                 guard.save_async(root.clone());
@@ -745,11 +747,12 @@ pub(super) fn bind_navigation_and_settings(
     });
 
     ui.on_open_cores_folder({
-        move || {
+        let io = io.clone();
+        move || io.run(|| {
             let dir = retrobox_platform::cores::preferred_core_dir();
             let _ = std::fs::create_dir_all(&dir);
             open_in_file_manager(&dir);
-        }
+        }, |_, _, _| {})
     });
 
     ui.on_refresh_system_readiness({
@@ -800,7 +803,7 @@ pub(super) fn bind_navigation_and_settings(
                 let report = latest_bios.lock().unwrap().clone();
                 let weak = ui.as_weak();
                 let library = Arc::clone(&library);
-                std::thread::spawn(move || {
+                submit(Task::Bios, move || {
                     let owned = owned_platform_set(&library);
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         apply_bios_report(&ui, &report, next, &owned);

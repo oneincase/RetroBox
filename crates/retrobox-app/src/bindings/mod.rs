@@ -8,6 +8,7 @@ mod updater;
 mod window;
 
 use super::*;
+use crate::background::{submit, Task};
 use crate::prefs::{
     build_sync_provider, normalize_perf_position, resolve_webdav_params, AppPrefs,
     SECRET_METADATA_TOKEN, SECRET_SYNC_PASSPHRASE, SECRET_WEBDAV_PASSWORD,
@@ -185,64 +186,163 @@ fn process_cpu_seconds() -> f64 {
 }
 
 
-fn boot_from_env(
-    ui: &AppWindow,
-    runtime: &Rc<RefCell<Runtime>>,
-    bios_report: &BiosReport,
-) -> (Option<(String, String)>, Option<PathBuf>) {
-    let mut boot_rom_path: Option<String> = None;
-    let mut isolated_boot = None;
+fn boot_from_env(ui: &AppWindow, bios_report: &BiosReport) -> Option<PathBuf> {
     for profile in PROFILES {
-        let Ok(rom_path) = env::var(profile.rom_env_var) else {
-            continue;
-        };
+        let Ok(path) = env::var(profile.rom_env_var) else { continue };
         if profile.needs_bios && !bios_report.is_platform_ready(profile.id) {
-            ui.set_library_status(
-                format!("{} BIOS/固件缺失，请先到设置页配置", profile.display_name).into(),
-            );
+            ui.set_library_status(format!("{} BIOS/固件缺失，请先到设置页配置", profile.display_name).into());
             continue;
         }
-        if retrobox_emulator::runtime::core_process::uses_isolated_worker(profile.id) || profile.id == "psp" {
-            isolated_boot = Some(PathBuf::from(rom_path));
-            break;
-        }
-        let hash = GameLibrary::hash_file(&rom_path)
-            .unwrap_or_else(|error| panic!("cannot hash {}: {error}", profile.rom_env_var));
-        let result = runtime.borrow_mut().load_rom(
-            &rom_path,
-            profile.id,
-            format!("{}-{:.16}", profile.id, hash),
-        );
-        match result {
-            Ok(()) => {
-                boot_rom_path = Some(rom_path);
-                ui.set_current_game_title(display_game_title(boot_rom_path.as_ref().unwrap()).into());
-                ui.set_current_game_platform(profile.display_name.into());
-                ui.set_current_game_touch(profile.touch);
-                ui.set_state_message("".into());
-                ui.set_sync_status("idle".into());
-                ui.set_current_page("playing".into());
-                runtime.borrow_mut().start_sim();
-                break;
-            }
-            Err(error) => {
-                ui.set_library_status(format!("Load failed: {error}").into());
-            }
-        }
+        // 与文件选择共用后台启动链路，避免进程内调试模式在 UI 线程做整盘哈希。
+        return Some(PathBuf::from(path));
     }
-    let boot_catalog_update = runtime
-        .borrow()
-        .active_game_id
-        .clone()
-        .zip(boot_rom_path);
-    (boot_catalog_update, isolated_boot)
+    None
 }
 
+struct Startup {
+    ctx: AppContext<()>,
+    prefs: AppPrefs,
+    perf_on: bool,
+    pairing_status: &'static str,
+    owned: HashSet<String>,
+    recent: Option<retrobox_library::catalog::GameEntry>,
+}
 
-pub(crate) fn run(
-    ui: AppWindow,
-    ctx: crate::AppContext,
-) -> Result<(), slint::PlatformError> {
+fn prepare_startup() -> Result<Startup, String> {
+    let ctx = AppContext::prepare()?;
+    let prefs = AppPrefs::load(&ctx.root);
+    let perf_on = prefs.perf_monitor || std::fs::read_to_string(ctx.root.join("performance-monitor.txt"))
+        .is_ok_and(|v| v.trim() == "1");
+    if let Some(dir) = &prefs.local_sync_dir {
+        let provider = LocalFolderProvider::new(dir).map_err(|e| format!("Save directory: {e}"))?;
+        *ctx.engine.lock().unwrap() = Engine::new(Box::new(provider));
+    }
+    let pairing_status = match retrobox_sync::sync::rotation_pending(&ctx.store) {
+        Ok(true) => "rotation-pending",
+        Err(_) => "storage",
+        Ok(false) => match ctx.store.get(pairing::KEY) {
+            Ok(Some(_)) => "paired",
+            Ok(None) => "unpaired",
+            Err(_) => "storage",
+        },
+    };
+    let owned = owned_platform_set(&ctx.library);
+    let recent = ctx.library.lock().unwrap().filter("", None, false, true).into_iter().next();
+    Ok(Startup { ctx, prefs, perf_on, pairing_status, owned, recent })
+}
+
+struct DesktopSession {
+    _timer: Rc<slint::Timer>,
+    library: Arc<Mutex<GameLibrary>>,
+    dirty: Arc<AtomicBool>,
+}
+
+pub(crate) fn run(ui: AppWindow) -> Result<(), slint::PlatformError> {
+    let native_frame = crate::window_shell::use_native_frame();
+    ui.set_use_mac_traffic_lights(cfg!(target_os = "macos") && !native_frame);
+    ui.set_native_frame(native_frame);
+    crate::window_shell::configure_frameless_window(&ui, native_frame);
+    ui.set_busy(true);
+    let vsync_active = Arc::new(AtomicBool::new(false));
+    let notifier_ui = ui.as_weak();
+    let notifier_vsync = Arc::clone(&vsync_active);
+    let corner_mask: RefCell<Option<crate::gl_corner_mask::GlCornerMask>> = RefCell::new(None);
+    let _ = ui.window().set_rendering_notifier(move |state, api| match state {
+        slint::RenderingState::RenderingSetup => {
+            if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
+                crate::macos_shell::on_gl_rendering_setup();
+                if let Some(prev) = corner_mask.borrow_mut().take() {
+                    prev.teardown();
+                }
+                let installed = crate::gl_corner_mask::GlCornerMask::setup(get_proc_address);
+                let active = installed.is_some();
+                *corner_mask.borrow_mut() = installed;
+                if let Some(ui) = notifier_ui.upgrade() {
+                    if ui.get_gl_corner_mask_active() != active {
+                        ui.set_gl_corner_mask_active(active);
+                    }
+                }
+            }
+        }
+        slint::RenderingState::BeforeRendering => {
+            crate::macos_shell::flush_pending_iosurface_blit();
+        }
+        slint::RenderingState::AfterRendering => {
+            if let Some(ui) = notifier_ui.upgrade() {
+                if let Some(mask) = corner_mask.borrow().as_ref() {
+                    if crate::gl_corner_mask::should_apply_corner_mask(
+                        ui.window().is_maximized(),
+                        ui.window().is_fullscreen(),
+                        ui.get_native_frame(),
+                    ) {
+                        let size = ui.window().size();
+                        let scale = ui.window().scale_factor();
+                        if let Some(params) = crate::gl_corner_mask::compute_corner_mask_params(
+                            size.width,
+                            size.height,
+                            scale,
+                            crate::gl_corner_mask::WINDOW_CORNER_RADIUS_LOGICAL,
+                        ) {
+                            mask.apply(params);
+                        }
+                    }
+                }
+                if notifier_vsync.load(Ordering::Acquire) {
+                    ui.window().request_redraw();
+                }
+            }
+        }
+        slint::RenderingState::RenderingTeardown => {
+            crate::macos_shell::on_gl_rendering_teardown();
+            if let Some(mask) = corner_mask.borrow_mut().take() {
+                mask.teardown();
+            }
+            if let Some(ui) = notifier_ui.upgrade() {
+                if ui.get_gl_corner_mask_active() {
+                    ui.set_gl_corner_mask_active(false);
+                }
+            }
+        }
+        _ => {}
+    });
+
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Startup, String>>(1);
+    let session = Rc::new(RefCell::new(None));
+    let current = session.clone();
+    let weak = ui.as_weak();
+    ui.on_startup_ready(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Ok(result) = rx.try_recv() else { return };
+        ui.set_busy(false);
+        match result {
+            Ok(startup) => *current.borrow_mut() = Some(bind_desktop(ui, startup, vsync_active.clone())),
+            Err(message) => {
+                show_load_error(&ui, &message);
+                ui.on_request_app_exit(|| { let _ = slint::quit_event_loop(); });
+            }
+        }
+    });
+    let weak = ui.as_weak();
+    std::thread::Builder::new().name("retrobox-startup".into()).spawn(move || {
+        let prepared = std::panic::catch_unwind(prepare_startup)
+            .unwrap_or_else(|_| Err("RetroBox initialization failed".into()));
+        if tx.send(prepared).is_ok() {
+            let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_startup_ready());
+        }
+    }).map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+    let result = ui.run();
+    if let Some(desktop) = session.take() {
+        if desktop.dirty.swap(false, Ordering::AcqRel) {
+            let library = desktop.library;
+            // 事件循环已退出，等待最后一次后台落盘完成。
+            let _ = std::thread::spawn(move || library.lock().unwrap().save()).join();
+        }
+    }
+    result
+}
+
+fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) -> DesktopSession {
+    let Startup { ctx, prefs: initial_prefs, perf_on, pairing_status, owned, recent } = startup;
     let crate::AppContext {
         root,
         bios_dir: _,
@@ -253,19 +353,10 @@ pub(crate) fn run(
         library,
         metadata_queue,
         runtime,
-    } = ctx;
-        let initial_prefs = AppPrefs::load(&root);
+    } = ctx.attach_runtime();
     let perf_config = root.join("performance-monitor.txt");
-    let perf_on = initial_prefs.perf_monitor
-        || std::fs::read_to_string(&perf_config)
-            .map(|v| v.trim() == "1")
-            .unwrap_or(false);
-
-    let native_frame = crate::window_shell::use_native_frame();
-    ui.set_use_mac_traffic_lights(cfg!(target_os = "macos") && !native_frame);
-    ui.set_native_frame(native_frame);
-    ui.set_app_version(crate::updater::CURRENT_APP_VERSION.into());
     ui.set_manual_slot_count(retrobox_save::MANUAL_SLOTS.len() as i32);
+    ui.set_app_version(crate::updater::CURRENT_APP_VERSION.into());
     ui.set_update_channel(initial_prefs.update_channel.clone().into());
     ui.set_update_mirror_url(initial_prefs.update_mirror_url.clone().into());
     ui.set_update_auto_check(initial_prefs.auto_check_updates);
@@ -284,9 +375,6 @@ pub(crate) fn run(
     );
     if let Some(dir) = &initial_prefs.local_sync_dir {
         ui.set_local_sync_dir(dir.to_string_lossy().into_owned().into());
-        if let Ok(provider) = LocalFolderProvider::new(dir) {
-            *engine.lock().unwrap() = Engine::new(Box::new(provider));
-        }
     }
     ui.set_webdav_url(initial_prefs.webdav_url.clone().into());
     ui.set_webdav_user(initial_prefs.webdav_user.clone().into());
@@ -307,14 +395,14 @@ pub(crate) fn run(
         publish_connected_pads(&ui, &mut rt);
     }
 
-    let (boot_catalog_update, isolated_boot) = boot_from_env(&ui, &runtime, &bios_report);
+    let boot = boot_from_env(&ui, &bios_report);
 
-    let owned_platforms = owned_platform_set(&library);
+
     apply_bios_report(
         &ui,
         &bios_report,
         initial_prefs.bios_filter_mode,
-        &owned_platforms,
+        &owned,
     );
 
     let chips: Vec<PlatformChip> = platforms::PROFILES
@@ -327,11 +415,7 @@ pub(crate) fn run(
         })
         .collect();
     ui.set_platform_chips(ModelRc::new(VecModel::from(chips)));
-    ui.set_pairing_status(if store.get(pairing::KEY).ok().flatten().is_some() {
-        "paired".into()
-    } else {
-        "unpaired".into()
-    });
+    ui.set_pairing_status(pairing_status.into());
     let cover_mode = if env::var("RETROBOX_METADATA_URL").is_ok() {
         "custom".to_owned()
     } else if env::var("RETROBOX_METADATA_AUTO").as_deref() == Ok("off") {
@@ -406,22 +490,7 @@ pub(crate) fn run(
 
                 // 后台补全存量 Wii U / PSV / PSP / Java 条目的内置封面（不持锁 IO）
                 let backfilled = library::backfill_embedded_covers(&lib_bg);
-                if !backfilled.is_empty() {
-                    let mut decoded = Vec::with_capacity(backfilled.len());
-                    for (id, cover_path) in backfilled {
-                        let pixels = decode_cover_buffer(Some(cover_path.as_path()));
-                        let bg = pixels
-                            .as_ref()
-                            .map(|b| backdrop_cached(Some(cover_path.as_path()), b));
-                        decoded.push((id, cover_path, pixels, bg));
-                    }
-                    let _ = weak_startup.upgrade_in_event_loop(move |ui| {
-                        for (id, path, pixels, bg) in decoded {
-                            update_grid_cover_path(&id, path);
-                            apply_cover_update(&ui, &id, pixels, bg);
-                        }
-                    });
-                }
+                library::publish_covers(&weak_startup, backfilled);
 
                 if reconfigure_needed {
                     m_queue.reconfigure(&mode_bg, &url_cfg, &credentials::default_store());
@@ -436,20 +505,10 @@ pub(crate) fn run(
     }
     refresh_library(&ui, &library, &engine, "");
     refresh_backups_into_ui(&ui, &engine, &library);
-    if !runtime.borrow().has_game() {
-        if let Some(entry) = library
-            .lock()
-            .unwrap()
-            .filter("", None, false, true)
-            .into_iter()
-            .next()
-        {
-            ui.set_current_game_title(entry.title.into());
-            ui.set_current_game_platform(platforms::display_for(&entry.platform).into());
-            ui.set_current_game_touch(
-                platforms::profile_for(&entry.platform).is_some_and(|p| p.touch),
-            );
-        }
+    if let Some(entry) = recent {
+        ui.set_current_game_title(entry.title.into());
+        ui.set_current_game_platform(platforms::display_for(&entry.platform).into());
+        ui.set_current_game_touch(platforms::profile_for(&entry.platform).is_some_and(|p| p.touch));
     }
 
     let io = ui_io::UiIo::new(&ui, runtime.clone());
@@ -460,18 +519,7 @@ pub(crate) fn run(
         engine: engine.clone(),
         sram_dir: root.join("sram"),
     };
-    if let Some((id, path)) = boot_catalog_update {
-        let library = library.clone();
-        io.run(
-            move || {
-                let mut catalog = library.lock().unwrap();
-                let _ = catalog.scan_and_upsert(&path);
-                let _ = catalog.mark_played(&id);
-            },
-            |_, _, _| {},
-        );
-    }
-    if let Some(path) = isolated_boot {
+    if let Some(path) = boot {
         session.launch(&ui, &runtime.borrow(), ui_io::LaunchSource::File(path), -1);
     }
 
@@ -507,9 +555,8 @@ pub(crate) fn run(
         &pending_launch,
     );
     let library_save_dirty = Arc::new(AtomicBool::new(false));
-    crate::window_shell::configure_frameless_window(&ui, native_frame);
     bind_window_drag_controls(&ui);
-    bind_window_exit_controls(&ui, &runtime, &session, &library, &library_save_dirty);
+    bind_window_exit_controls(&ui, &runtime, &session);
     bind_software_updater(&ui, &runtime, &root, &prefs, Arc::clone(&updater_state));
     bind_sync_and_pairing(
         &ui,
@@ -522,69 +569,6 @@ pub(crate) fn run(
         &session,
         &pending_launch,
     );
-    let vsync_active = Arc::new(AtomicBool::new(false));
-    let notifier_ui = ui.as_weak();
-    let notifier_vsync = Arc::clone(&vsync_active);
-    let corner_mask: RefCell<Option<crate::gl_corner_mask::GlCornerMask>> = RefCell::new(None);
-    let _ = ui.window().set_rendering_notifier(move |state, api| match state {
-        slint::RenderingState::RenderingSetup => {
-            if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
-                crate::macos_shell::on_gl_rendering_setup();
-                if let Some(prev) = corner_mask.borrow_mut().take() {
-                    prev.teardown();
-                }
-                let installed = crate::gl_corner_mask::GlCornerMask::setup(get_proc_address);
-                let active = installed.is_some();
-                *corner_mask.borrow_mut() = installed;
-                if let Some(ui) = notifier_ui.upgrade() {
-                    if ui.get_gl_corner_mask_active() != active {
-                        ui.set_gl_corner_mask_active(active);
-                    }
-                }
-            }
-        }
-        slint::RenderingState::BeforeRendering => {
-            crate::macos_shell::flush_pending_iosurface_blit();
-        }
-        slint::RenderingState::AfterRendering => {
-            if let Some(ui) = notifier_ui.upgrade() {
-                if let Some(mask) = corner_mask.borrow().as_ref() {
-                    if crate::gl_corner_mask::should_apply_corner_mask(
-                        ui.window().is_maximized(),
-                        ui.window().is_fullscreen(),
-                        ui.get_native_frame(),
-                    ) {
-                        let size = ui.window().size();
-                        let scale = ui.window().scale_factor();
-                        if let Some(params) = crate::gl_corner_mask::compute_corner_mask_params(
-                            size.width,
-                            size.height,
-                            scale,
-                            crate::gl_corner_mask::WINDOW_CORNER_RADIUS_LOGICAL,
-                        ) {
-                            mask.apply(params);
-                        }
-                    }
-                }
-                if notifier_vsync.load(Ordering::Acquire) {
-                    ui.window().request_redraw();
-                }
-            }
-        }
-        slint::RenderingState::RenderingTeardown => {
-            crate::macos_shell::on_gl_rendering_teardown();
-            if let Some(mask) = corner_mask.borrow_mut().take() {
-                mask.teardown();
-            }
-            if let Some(ui) = notifier_ui.upgrade() {
-                if ui.get_gl_corner_mask_active() {
-                    ui.set_gl_corner_mask_active(false);
-                }
-            }
-        }
-        _ => {}
-    });
-
     let _timer = start_main_loop(
         &ui,
         runtime,
@@ -600,13 +584,8 @@ pub(crate) fn run(
 
     slint::Timer::single_shot(Duration::from_millis(80), crate::macos_shell::apply_dock_icon);
 
-    let run_res = ui.run();
-    if library_save_dirty.swap(false, Ordering::AcqRel) {
-        let _ = library.lock().unwrap().save();
-    }
-    run_res
+    DesktopSession { _timer, library, dirty: library_save_dirty }
 }
-
 
 #[cfg(test)]
 mod batch3a_tests {

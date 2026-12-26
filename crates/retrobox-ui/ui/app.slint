@@ -530,6 +530,7 @@ export component AppWindow inherits Window {
     in-out property <string> toast;
     in-out property <string> return-page: "home";
     in-out property <bool> pad-input;
+    callback startup-ready;
     callback complete-io;
     callback start-game(string, int);
     callback sort-library;
