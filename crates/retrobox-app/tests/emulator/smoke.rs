@@ -704,6 +704,13 @@ fn wiiu_real_folder_dedup_and_addon_launch_smoke() {
         .expect("expected a Wii U base entry with addons")
         .clone();
     let addons = lib.wiiu_addons_for_game(&botw.path);
+    let botw_cover = retrobox_library::cover_extract::extract_cover("wiiu", &botw.path)
+        .expect("BOTW NUS title.tmd should yield embedded PNG cover");
+    assert!(
+        botw_cover.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "BOTW extracted cover should be valid PNG"
+    );
+    println!("[wiiu-cover] botw extracted embedded PNG: {} bytes", botw_cover.len());
     assert!(
         addons.len() >= 2,
         "expected update+DLC addons for {:?}, got {addons:?}",

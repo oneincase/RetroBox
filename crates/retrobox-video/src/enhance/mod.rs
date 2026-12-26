@@ -594,6 +594,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn near_native_scale_skips_super_res_stage() {
+        let mut pipe = EnhancementPipeline::new(build_default_registry());
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::Spatial,
+            quality: SuperResQuality::TargetOutput,
+            sharpness: 35,
+            frame_gen: FrameGenMode::Off,
+            latency_policy: LatencyPolicy::Standard,
+            thermal_policy: ThermalPolicy::Locked,
+            backend: BackendPreference::PortableCpu,
+        };
+        let meta = FrameMeta {
+            frame_seq: 1,
+            reset_epoch: 1,
+            pts_ns: 0,
+            nominal_fps: 60.0,
+            content_class: ContentClass::Render3D,
+            ..Default::default()
+        };
+        // 320×180 -> 320×181（差 1px，< 5% 放大）：应自动跳过超分，不激活超分后端
+        let near_input = FramePayload::from_rgba(synthetic_moving_box(320, 180, 100, 90), 320, 180);
+        let near_out = pipe.process_frame_with_options(
+            &near_input,
+            &meta,
+            [320, 181],
+            opts,
+            false,
+            RetroFilterSpec::default(),
+            false,
+        );
+        assert_eq!(near_out.telemetry.effective_sr, SuperResMode::Off);
+        assert_eq!(near_out.telemetry.active_sr_backend, "none");
+
+        // 320×180 -> 640×360（2× 放大）：应正常激活超分
+        let up_out = pipe.process_frame_with_options(
+            &near_input,
+            &FrameMeta {
+                frame_seq: 2,
+                pts_ns: 16_666_667,
+                ..meta
+            },
+            [640, 360],
+            opts,
+            false,
+            RetroFilterSpec::default(),
+            false,
+        );
+        assert_eq!(up_out.telemetry.effective_sr, SuperResMode::Spatial);
+        assert_ne!(up_out.telemetry.active_sr_backend, "none");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_metal_1440p_pyramid_flow_and_iosurface_zero_copy_are_realtime() {

@@ -1,5 +1,16 @@
 # RetroBox 开工状态 v1.0
 
+## macOS 实机排查：键盘映射恢复、Wii U 封面与性能补丁、近 1× 超分跳过与 Ruffle 崩溃修复（2026-12-26）
+
+- **全核心键盘映射修复**（`crates/retrobox-app/src/prefs.rs`）：`AppPrefs::keyboard_port` 原先使用 `#[serde(default)]` 导致旧配置升级写入 `null` 并默认禁用键盘；改为 `default_keyboard_port() -> Some(0)`，将 `input_schema_version` 升至 `3` 自动恢复 v2 遗留的 `None` 同时保留 v3 显式禁用。
+- **Wii U WUP/NUS 内嵌封面提取**（`crates/retrobox-library/src/cover_extract.rs`）：纯 Rust 实现 AES-128-CBC + `title.tik` / `title.tmd` / FST（`00000000.app`，兼容原始与哈希簇）读取，自动提取 `meta/iconTex.{png,tga}` / `bootTvTex.{png,tga}` 并转 PNG。已在本地 3 款加密 NUS 游戏实测回填，并在 `wiiu_real_folder_dedup_and_addon_launch_smoke` 中补充真机封面断言。
+- **核心预热超时与错误透传**（`crates/retrobox-emulator/src/core_process.rs`、`log_shim.c`、`libretro/callbacks.rs`）：首帧预热超时由 `25s` 提至 `90s` 并持续至首张有效视频帧到达，避免大型着色器缓存冷加载触发 `WouldBlock`；将 `RETRO_LOG_ERROR` 写入 `last_core_message`，在核心请求关闭时直接展示真实报错。
+- **Cemu macOS ARM64 性能补丁**（`prototype/scripts/cemu-libretro-05-macos-perf.patch`）：① `MetalRenderer` 改用 3 槽 `IOSurface` 异步提交（仅复用 2 帧前旧槽位时 `waitUntilCompleted`）；② `host_fiber.c` 新增 Apple ARM64 用户态汇编纤程切换（消除每次 PPC 纤程切换的 4 次 `ucontext` 系统调用）；③ `CemuLibretro.cpp` 在 `__APPLE__` 下将无交换帧等待预算收紧至 60%（~10ms），消除 30fps 游戏因 `semaphore_timedwait` 唤醒抖动导致的 ~50.2 FPS 掉速。实机验证《荒野之息》`retro_run` 稳定 60Hz 满速，CPU 占用显著下降。
+- **近 1× 分辨率跳过超分**（`crates/retrobox-video/src/enhance/pipeline.rs`）：当目标输出相对内渲染放大不足 5%（如 `2560×1440 → 2560×1441`）时自动关闭超分阶段，避免全 3D 核心白耗 MetalFX 预算。新增 `near_native_scale_skips_super_res_stage` 回归测试。
+- **Flash / Ruffle `SIGBUS` 修复**（`crates/retrobox-emulator/src/libretro/env.rs`）：`ENV_SET_INPUT_DESCRIPTORS` 增加端口/设备/索引/ID 合法性边界检查，防止 `rust_libretro` 无 NULL 哨兵描述符表越界解引用崩溃。新增 `env_set_input_descriptors_stops_on_unterminated_garbage_entry` 回归测试并在真机 SWF 上验证消除 `SIGBUS`。
+
+macOS arm64 本次工作区测试 **332 通过，0 失败，49 忽略**。
+
 ## QA-004 Linux EGL 显示连接生命周期（2026-12-26）
 
 桌面作业 160504571948 在共享 GL 上下文创建时偶发失败。默认 EGL display 为进程共享，探针和会话只释放各自的 surface 与 context，避免误终止其他线程的显示连接。新增交错释放后创建共享上下文回归，Linux CI 将以四线程重复运行 5 轮。Linux x86_64 视频测试目标交叉检查与工作流语法检查通过，实跑以远端作业为准。

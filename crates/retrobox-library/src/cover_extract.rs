@@ -248,6 +248,9 @@ fn extract_wiiu(rom: &Path) -> Option<Vec<u8>> {
             }
             cur = dir.parent();
         }
+        if is_tmd {
+            return extract_wiiu_nus_icon_png(rom);
+        }
         return None;
     }
 
@@ -435,6 +438,361 @@ fn find_slice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
+}
+
+// ============================================================================
+// Wii U WUP/NUS (title.tmd + title.tik + 00000000.app FST) 内嵌图标提取
+// ============================================================================
+
+const WIIU_COMMON_KEY: [u8; 16] = [
+    0xD7, 0xB0, 0x04, 0x02, 0x65, 0x9B, 0xA2, 0xAB,
+    0xD2, 0xCB, 0x0D, 0xB2, 0x7F, 0xA2, 0xB6, 0x56,
+];
+
+const AES_SBOX: [u8; 256] = [
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+];
+
+const AES_INV_SBOX: [u8; 256] = [
+    0x52, 0x09, 0x6a, 0xd5, 0x30, 0x36, 0xa5, 0x38, 0xbf, 0x40, 0xa3, 0x9e, 0x81, 0xf3, 0xd7, 0xfb,
+    0x7c, 0xe3, 0x39, 0x82, 0x9b, 0x2f, 0xff, 0x87, 0x34, 0x8e, 0x43, 0x44, 0xc4, 0xde, 0xe9, 0xcb,
+    0x54, 0x7b, 0x94, 0x32, 0xa6, 0xc2, 0x23, 0x3d, 0xee, 0x4c, 0x95, 0x0b, 0x42, 0xfa, 0xc3, 0x4e,
+    0x08, 0x2e, 0xa1, 0x66, 0x28, 0xd9, 0x24, 0xb2, 0x76, 0x5b, 0xa2, 0x49, 0x6d, 0x8b, 0xd1, 0x25,
+    0x72, 0xf8, 0xf6, 0x64, 0x86, 0x68, 0x98, 0x16, 0xd4, 0xa4, 0x5c, 0xcc, 0x5d, 0x65, 0xb6, 0x92,
+    0x6c, 0x70, 0x48, 0x50, 0xfd, 0xed, 0xb9, 0xda, 0x5e, 0x15, 0x46, 0x57, 0xa7, 0x8d, 0x9d, 0x84,
+    0x90, 0xd8, 0xab, 0x00, 0x8c, 0xbc, 0xd3, 0x0a, 0xf7, 0xe4, 0x58, 0x05, 0xb8, 0xb3, 0x45, 0x06,
+    0xd0, 0x2c, 0x1e, 0x8f, 0xca, 0x3f, 0x0f, 0x02, 0xc1, 0xaf, 0xbd, 0x03, 0x01, 0x13, 0x8a, 0x6b,
+    0x3a, 0x91, 0x11, 0x41, 0x4f, 0x67, 0xdc, 0xea, 0x97, 0xf2, 0xcf, 0xce, 0xf0, 0xb4, 0xe6, 0x73,
+    0x96, 0xac, 0x74, 0x22, 0xe7, 0xad, 0x35, 0x85, 0xe2, 0xf9, 0x37, 0xe8, 0x1c, 0x75, 0xdf, 0x6e,
+    0x47, 0xf1, 0x1a, 0x71, 0x1d, 0x29, 0xc5, 0x89, 0x6f, 0xb7, 0x62, 0x0e, 0xaa, 0x18, 0xbe, 0x1b,
+    0xfc, 0x56, 0x3e, 0x4b, 0xc6, 0xd2, 0x79, 0x20, 0x9a, 0xdb, 0xc0, 0xfe, 0x78, 0xcd, 0x5a, 0xf4,
+    0x1f, 0xdd, 0xa8, 0x33, 0x88, 0x07, 0xc7, 0x31, 0xb1, 0x12, 0x10, 0x59, 0x27, 0x80, 0xec, 0x5f,
+    0x60, 0x51, 0x7f, 0xa9, 0x19, 0xb5, 0x4a, 0x0d, 0x2d, 0xe5, 0x7a, 0x9f, 0x93, 0xc9, 0x9c, 0xef,
+    0xa0, 0xe0, 0x3b, 0x4d, 0xae, 0x2a, 0xf5, 0xb0, 0xc8, 0xeb, 0xbb, 0x3c, 0x83, 0x53, 0x99, 0x61,
+    0x17, 0x2b, 0x04, 0x7e, 0xba, 0x77, 0xd6, 0x26, 0xe1, 0x69, 0x14, 0x63, 0x55, 0x21, 0x0c, 0x7d,
+];
+
+#[inline]
+fn gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut p = 0u8;
+    for _ in 0..8 {
+        if (b & 1) != 0 {
+            p ^= a;
+        }
+        let hi = a & 0x80;
+        a <<= 1;
+        if hi != 0 {
+            a ^= 0x1b;
+        }
+        b >>= 1;
+    }
+    p
+}
+
+fn aes128_expand_key(key: &[u8; 16]) -> [[u8; 16]; 11] {
+    const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+    let mut rk = [[0u8; 16]; 11];
+    rk[0] = *key;
+    for r in 1..=10 {
+        let prev = rk[r - 1];
+        let mut t = [
+            AES_SBOX[prev[13] as usize] ^ RCON[r - 1],
+            AES_SBOX[prev[14] as usize],
+            AES_SBOX[prev[15] as usize],
+            AES_SBOX[prev[12] as usize],
+        ];
+        for i in 0..4 {
+            t[i] ^= prev[i];
+            rk[r][i] = t[i];
+        }
+        for col in 1..4 {
+            let base = col * 4;
+            for i in 0..4 {
+                t[i] ^= prev[base + i];
+                rk[r][base + i] = t[i];
+            }
+        }
+    }
+    rk
+}
+
+fn aes128_decrypt_block(rk: &[[u8; 16]; 11], block: &[u8; 16]) -> [u8; 16] {
+    let mut s = *block;
+    for i in 0..16 {
+        s[i] ^= rk[10][i];
+    }
+    for round in (1..10).rev() {
+        // InvShiftRows
+        let t = s;
+        s[1] = t[13];
+        s[5] = t[1];
+        s[9] = t[5];
+        s[13] = t[9];
+        s[2] = t[10];
+        s[6] = t[14];
+        s[10] = t[2];
+        s[14] = t[6];
+        s[3] = t[7];
+        s[7] = t[11];
+        s[11] = t[15];
+        s[15] = t[3];
+        // InvSubBytes + AddRoundKey
+        for i in 0..16 {
+            s[i] = AES_INV_SBOX[s[i] as usize] ^ rk[round][i];
+        }
+        // InvMixColumns
+        for col in 0..4 {
+            let b = col * 4;
+            let (s0, s1, s2, s3) = (s[b], s[b + 1], s[b + 2], s[b + 3]);
+            s[b] = gf_mul(s0, 14) ^ gf_mul(s1, 11) ^ gf_mul(s2, 13) ^ gf_mul(s3, 9);
+            s[b + 1] = gf_mul(s0, 9) ^ gf_mul(s1, 14) ^ gf_mul(s2, 11) ^ gf_mul(s3, 13);
+            s[b + 2] = gf_mul(s0, 13) ^ gf_mul(s1, 9) ^ gf_mul(s2, 14) ^ gf_mul(s3, 11);
+            s[b + 3] = gf_mul(s0, 11) ^ gf_mul(s1, 13) ^ gf_mul(s2, 9) ^ gf_mul(s3, 14);
+        }
+    }
+    // Final round: InvShiftRows + InvSubBytes + AddRoundKey(0)
+    let t = s;
+    s[1] = t[13];
+    s[5] = t[1];
+    s[9] = t[5];
+    s[13] = t[9];
+    s[2] = t[10];
+    s[6] = t[14];
+    s[10] = t[2];
+    s[14] = t[6];
+    s[3] = t[7];
+    s[7] = t[11];
+    s[11] = t[15];
+    s[15] = t[3];
+    for i in 0..16 {
+        s[i] = AES_INV_SBOX[s[i] as usize] ^ rk[0][i];
+    }
+    s
+}
+
+fn aes128_cbc_decrypt_in_place(key: &[u8; 16], iv: &[u8; 16], data: &mut [u8]) {
+    let rk = aes128_expand_key(key);
+    let mut prev = *iv;
+    for chunk in data.chunks_exact_mut(16) {
+        let ct: [u8; 16] = chunk.try_into().unwrap();
+        let mut pt = aes128_decrypt_block(&rk, &ct);
+        for i in 0..16 {
+            pt[i] ^= prev[i];
+        }
+        chunk.copy_from_slice(&pt);
+        prev = ct;
+    }
+}
+
+struct NusTmdContent {
+    cid: u32,
+    index: u16,
+    ctype: u16,
+}
+
+fn parse_nus_tmd_contents(tmd: &[u8]) -> Option<Vec<NusTmdContent>> {
+    if tmd.len() < 4 {
+        return None;
+    }
+    let sig_type = u32::from_be_bytes([tmd[0], tmd[1], tmd[2], tmd[3]]);
+    let header_off = match sig_type {
+        0x0001_0003 => 0x240usize,
+        0x0001_0004 => 0x140usize,
+        0x0001_0005 => 0x080usize,
+        _ => return None,
+    };
+    let cnt_slice = tmd.get(header_off + 0x9E..header_off + 0xA0)?;
+    let count = u16::from_be_bytes([cnt_slice[0], cnt_slice[1]]) as usize;
+    let table_off = header_off + 0xC4 + 64 * 36;
+    if count == 0 || tmd.len() < table_off + count * 48 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let rec = &tmd[table_off + i * 48..table_off + (i + 1) * 48];
+        out.push(NusTmdContent {
+            cid: u32::from_be_bytes([rec[0], rec[1], rec[2], rec[3]]),
+            index: u16::from_be_bytes([rec[4], rec[5]]),
+            ctype: u16::from_be_bytes([rec[6], rec[7]]),
+        });
+    }
+    Some(out)
+}
+
+fn decrypt_nus_title_key(tik: &[u8]) -> Option<[u8; 16]> {
+    if tik.len() < 0x220 {
+        return None;
+    }
+    let tid = &tik[0x1DC..0x1E4];
+    if tid[0] != 0x00 || tid[1] != 0x05 {
+        return None;
+    }
+    let mut iv = [0u8; 16];
+    iv[..8].copy_from_slice(tid);
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&tik[0x1BF..0x1CF]);
+    aes128_cbc_decrypt_in_place(&WIIU_COMMON_KEY, &iv, &mut key);
+    Some(key)
+}
+
+fn extract_wiiu_nus_icon_png(tmd_path: &Path) -> Option<Vec<u8>> {
+    let dir = tmd_path.parent()?;
+    let tik_path = find_ci_child(dir, "title.tik").filter(|p| p.is_file())?;
+    let tik = read_bounded_file(&tik_path, 64 * 1024)?;
+    let title_key = decrypt_nus_title_key(&tik)?;
+
+    let tmd = read_bounded_file(tmd_path, 4 * 1024 * 1024)?;
+    let contents = parse_nus_tmd_contents(&tmd)?;
+    let fst_content = contents.iter().find(|c| c.index == 0)?;
+    let fst_path = find_ci_child(dir, &format!("{:08x}.app", fst_content.cid))
+        .filter(|p| p.is_file())?;
+    let mut fst = read_bounded_file(&fst_path, MAX_EMBEDDED_ICON_BYTES)?;
+    let aligned_fst_len = fst.len() & !15;
+    if aligned_fst_len < 0x40 {
+        return None;
+    }
+    fst.truncate(aligned_fst_len);
+    aes128_cbc_decrypt_in_place(&title_key, &[0u8; 16], &mut fst);
+    if &fst[0..4] != b"FST\0" {
+        return None;
+    }
+    let offset_factor = u32::from_be_bytes([fst[4], fst[5], fst[6], fst[7]]) as u64;
+    let cluster_count = u32::from_be_bytes([fst[8], fst[9], fst[10], fst[11]]) as usize;
+    if offset_factor == 0 || cluster_count == 0 || cluster_count >= 0x1000 {
+        return None;
+    }
+    let entries_off = 0x20usize.checked_add(cluster_count.checked_mul(0x20)?)?;
+    if entries_off + 16 > fst.len() || (fst[entries_off] & 1) == 0 {
+        return None;
+    }
+    let entry_count = u32::from_be_bytes([
+        fst[entries_off + 8],
+        fst[entries_off + 9],
+        fst[entries_off + 10],
+        fst[entries_off + 11],
+    ]) as usize;
+    let names_off = entries_off.checked_add(entry_count.checked_mul(16)?)?;
+    if entry_count == 0 || names_off >= fst.len() {
+        return None;
+    }
+    let names = &fst[names_off..];
+
+    // 遍历 FST 寻找根目录 `meta/` 下的 `iconTex.{png,tga}` 或 `bootTvTex.{png,tga}`
+    let mut dir_stack: Vec<(usize, bool)> = vec![(entry_count, false)]; // (end_idx, is_meta_dir)
+    let mut best: Option<(u8, bool, u64, usize, u16)> = None; // (rank, is_png, offset, size, cluster)
+    for i in 1..entry_count {
+        while dir_stack.len() > 1 && i >= dir_stack.last().unwrap().0 {
+            dir_stack.pop();
+        }
+        let e = &fst[entries_off + i * 16..entries_off + (i + 1) * 16];
+        let type_name = u32::from_be_bytes([e[0], e[1], e[2], e[3]]);
+        let flags = (type_name >> 24) as u8;
+        let name_off = (type_name & 0x00FF_FFFF) as usize;
+        let name_bytes = names.get(name_off..)?;
+        let nul = name_bytes.iter().position(|&b| b == 0)?;
+        let name = std::str::from_utf8(&name_bytes[..nul]).ok()?;
+        let is_dir = (flags & 1) != 0;
+        let is_link = (flags & 0x80) != 0;
+        if is_dir {
+            let end_idx = u32::from_be_bytes([e[8], e[9], e[10], e[11]]) as usize;
+            let is_meta = dir_stack.len() == 1 && name.eq_ignore_ascii_case("meta");
+            dir_stack.push((end_idx.min(entry_count), is_meta));
+            continue;
+        }
+        if is_link || !dir_stack.last().is_some_and(|&(_, in_meta)| in_meta) {
+            continue;
+        }
+        let (rank, is_png) = if name.eq_ignore_ascii_case("iconTex.png") {
+            (0u8, true)
+        } else if name.eq_ignore_ascii_case("iconTex.tga") {
+            (1u8, false)
+        } else if name.eq_ignore_ascii_case("bootTvTex.png") {
+            (2u8, true)
+        } else if name.eq_ignore_ascii_case("bootTvTex.tga") {
+            (3u8, false)
+        } else {
+            continue;
+        };
+        let file_off = u32::from_be_bytes([e[4], e[5], e[6], e[7]]) as u64 * offset_factor;
+        let file_size = u32::from_be_bytes([e[8], e[9], e[10], e[11]]) as usize;
+        let cluster = u16::from_be_bytes([e[14], e[15]]);
+        if file_size == 0 || file_size as u64 > MAX_EMBEDDED_ICON_BYTES || usize::from(cluster) >= cluster_count {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(br, ..)| rank < *br) {
+            best = Some((rank, is_png, file_off, file_size, cluster));
+        }
+    }
+
+    let (_, is_png, file_off, file_size, cluster) = best?;
+    let hash_mode = fst[0x20 + usize::from(cluster) * 0x20 + 0x14];
+    let content = contents.iter().find(|c| c.index == cluster)?;
+    let app_path =
+        find_ci_child(dir, &format!("{:08x}.app", content.cid)).filter(|p| p.is_file())?;
+    let mut file = std::fs::File::open(&app_path).ok()?;
+    let hashed = hash_mode == 2 || (content.ctype & 2) != 0;
+
+    let raw = if hashed {
+        const HASHED_BLOCK: u64 = 0x10000;
+        const HASH_HEADER: usize = 0x400;
+        const HASHED_DATA: usize = 0xFC00;
+        let mut out = Vec::with_capacity(file_size);
+        let mut hash_buf = vec![0u8; HASH_HEADER];
+        let mut data_buf = vec![0u8; HASHED_DATA];
+        while out.len() < file_size {
+            let pos = file_off.checked_add(out.len() as u64)?;
+            let blk = pos / HASHED_DATA as u64;
+            let within = (pos % HASHED_DATA as u64) as usize;
+            file.seek(SeekFrom::Start(blk.checked_mul(HASHED_BLOCK)?)).ok()?;
+            file.read_exact(&mut hash_buf).ok()?;
+            file.read_exact(&mut data_buf).ok()?;
+            aes128_cbc_decrypt_in_place(&title_key, &[0u8; 16], &mut hash_buf);
+            let h0_off = ((blk % 16) as usize) * 20;
+            let data_iv: [u8; 16] = hash_buf[h0_off..h0_off + 16].try_into().ok()?;
+            aes128_cbc_decrypt_in_place(&title_key, &data_iv, &mut data_buf);
+            let take = (HASHED_DATA - within).min(file_size - out.len());
+            out.extend_from_slice(&data_buf[within..within + take]);
+        }
+        out
+    } else {
+        let aligned_start = file_off & !15;
+        let delta = (file_off - aligned_start) as usize;
+        let aligned_len = (delta + file_size + 15) & !15;
+        let mut iv = [0u8; 16];
+        if aligned_start == 0 {
+            iv[0] = (cluster >> 8) as u8;
+            iv[1] = cluster as u8;
+        } else {
+            file.seek(SeekFrom::Start(aligned_start - 16)).ok()?;
+            file.read_exact(&mut iv).ok()?;
+        }
+        let mut buf = vec![0u8; aligned_len];
+        file.seek(SeekFrom::Start(aligned_start)).ok()?;
+        file.read_exact(&mut buf).ok()?;
+        aes128_cbc_decrypt_in_place(&title_key, &iv, &mut buf);
+        buf[delta..delta + file_size].to_vec()
+    };
+
+    if is_png {
+        raw.starts_with(b"\x89PNG\r\n\x1a\n").then_some(raw)
+    } else {
+        tga_to_png(&raw)
+    }
 }
 
 // ============================================================================
@@ -1118,6 +1476,173 @@ mod tests {
         assert_eq!(&rgba16[0..4], &[255, 0, 0, 255]);
         assert_eq!(&rgba16[12..16], &[0, 0, 0, 0]);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn aes128_encrypt_block(rk: &[[u8; 16]; 11], block: &[u8; 16]) -> [u8; 16] {
+        let mut s = *block;
+        for i in 0..16 {
+            s[i] ^= rk[0][i];
+        }
+        for round in 1..10 {
+            for b in &mut s {
+                *b = AES_SBOX[*b as usize];
+            }
+            let t = s;
+            s[1] = t[5];
+            s[5] = t[9];
+            s[9] = t[13];
+            s[13] = t[1];
+            s[2] = t[10];
+            s[6] = t[14];
+            s[10] = t[2];
+            s[14] = t[6];
+            s[3] = t[15];
+            s[7] = t[3];
+            s[11] = t[7];
+            s[15] = t[11];
+            for col in 0..4 {
+                let b = col * 4;
+                let (s0, s1, s2, s3) = (s[b], s[b + 1], s[b + 2], s[b + 3]);
+                s[b] = gf_mul(s0, 2) ^ gf_mul(s1, 3) ^ s2 ^ s3;
+                s[b + 1] = s0 ^ gf_mul(s1, 2) ^ gf_mul(s2, 3) ^ s3;
+                s[b + 2] = s0 ^ s1 ^ gf_mul(s2, 2) ^ gf_mul(s3, 3);
+                s[b + 3] = gf_mul(s0, 3) ^ s1 ^ s2 ^ gf_mul(s3, 2);
+            }
+            for i in 0..16 {
+                s[i] ^= rk[round][i];
+            }
+        }
+        for b in &mut s {
+            *b = AES_SBOX[*b as usize];
+        }
+        let t = s;
+        s[1] = t[5];
+        s[5] = t[9];
+        s[9] = t[13];
+        s[13] = t[1];
+        s[2] = t[10];
+        s[6] = t[14];
+        s[10] = t[2];
+        s[14] = t[6];
+        s[3] = t[15];
+        s[7] = t[3];
+        s[11] = t[7];
+        s[15] = t[11];
+        for i in 0..16 {
+            s[i] ^= rk[10][i];
+        }
+        s
+    }
+
+    fn aes128_cbc_encrypt(key: &[u8; 16], iv: &[u8; 16], plain: &[u8]) -> Vec<u8> {
+        let rk = aes128_expand_key(key);
+        let padded_len = (plain.len() + 15) & !15;
+        let mut buf = vec![0u8; padded_len];
+        buf[..plain.len()].copy_from_slice(plain);
+        let mut prev = *iv;
+        for chunk in buf.chunks_exact_mut(16) {
+            let mut blk = [0u8; 16];
+            for i in 0..16 {
+                blk[i] = chunk[i] ^ prev[i];
+            }
+            let ct = aes128_encrypt_block(&rk, &blk);
+            chunk.copy_from_slice(&ct);
+            prev = ct;
+        }
+        buf
+    }
+
+    #[test]
+    fn wiiu_nus_title_tmd_extracts_encrypted_icon_tga_to_png() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("retrobox_wiiu_nus_{nonce}"));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let title_id: [u8; 8] = [0x00, 0x05, 0x00, 0x00, 0x10, 0x1c, 0x93, 0x00];
+        let title_key: [u8; 16] = *b"0123456789abcdef";
+
+        // 1. title.tik
+        let mut tik = vec![0u8; 0x220];
+        tik[0x1DC..0x1E4].copy_from_slice(&title_id);
+        let mut tik_iv = [0u8; 16];
+        tik_iv[..8].copy_from_slice(&title_id);
+        let enc_key = aes128_cbc_encrypt(&WIIU_COMMON_KEY, &tik_iv, &title_key);
+        tik[0x1BF..0x1CF].copy_from_slice(&enc_key[..16]);
+        std::fs::write(root.join("title.tik"), &tik).unwrap();
+
+        // 2. 2x2 TGA payload in cluster 1 (raw mode)
+        let rgba = [
+            255u8, 0, 0, 255,
+            0, 255, 0, 255,
+            0, 0, 255, 255,
+            255, 255, 0, 255,
+        ];
+        let tga = make_tga_32(2, 2, true, &rgba);
+        let mut cluster1_iv = [0u8; 16];
+        cluster1_iv[1] = 1;
+        let enc_app1 = aes128_cbc_encrypt(&title_key, &cluster1_iv, &tga);
+        std::fs::write(root.join("00000001.app"), &enc_app1).unwrap();
+
+        // 3. FST (cluster 0: FST, cluster 1: raw meta content)
+        let mut fst = Vec::new();
+        // Header (0x20)
+        fst.extend_from_slice(b"FST\0");
+        fst.extend_from_slice(&1u32.to_be_bytes()); // offset_factor = 1
+        fst.extend_from_slice(&2u32.to_be_bytes()); // 2 clusters
+        fst.extend_from_slice(&[0u8; 20]);
+        // Cluster 0 + Cluster 1 (each 0x20 bytes, hash_mode = 0)
+        fst.extend_from_slice(&[0u8; 0x40]);
+        // Entries (3 entries: 0=root, 1=meta, 2=iconTex.tga)
+        let mut names = vec![0u8]; // offset 0 = ""
+        let meta_name_off = names.len() as u32;
+        names.extend_from_slice(b"meta\0");
+        let icon_name_off = names.len() as u32;
+        names.extend_from_slice(b"iconTex.tga\0");
+        // Entry 0: root dir (end=3)
+        fst.extend_from_slice(&((1u32 << 24) | 0).to_be_bytes());
+        fst.extend_from_slice(&0u32.to_be_bytes());
+        fst.extend_from_slice(&3u32.to_be_bytes());
+        fst.extend_from_slice(&0u32.to_be_bytes());
+        // Entry 1: meta dir (parent=0, end=3)
+        fst.extend_from_slice(&((1u32 << 24) | meta_name_off).to_be_bytes());
+        fst.extend_from_slice(&0u32.to_be_bytes());
+        fst.extend_from_slice(&3u32.to_be_bytes());
+        fst.extend_from_slice(&0u32.to_be_bytes());
+        // Entry 2: iconTex.tga (file, offset=0, size=tga.len(), cluster=1)
+        fst.extend_from_slice(&icon_name_off.to_be_bytes());
+        fst.extend_from_slice(&0u32.to_be_bytes());
+        fst.extend_from_slice(&(tga.len() as u32).to_be_bytes());
+        fst.extend_from_slice(&0u16.to_be_bytes());
+        fst.extend_from_slice(&1u16.to_be_bytes());
+        fst.extend_from_slice(&names);
+        let enc_fst = aes128_cbc_encrypt(&title_key, &[0u8; 16], &fst);
+        std::fs::write(root.join("00000000.app"), &enc_fst).unwrap();
+
+        // 4. title.tmd (sig_type=0x00010004, 2 contents)
+        let mut tmd = vec![0u8; 0xB04 + 2 * 48];
+        tmd[0..4].copy_from_slice(&0x0001_0004u32.to_be_bytes());
+        tmd[0x18C..0x194].copy_from_slice(&title_id);
+        tmd[0x1DE..0x1E0].copy_from_slice(&2u16.to_be_bytes());
+        // Content 0: cid=0, index=0, type=1
+        tmd[0xB04..0xB08].copy_from_slice(&0u32.to_be_bytes());
+        tmd[0xB08..0xB0A].copy_from_slice(&0u16.to_be_bytes());
+        tmd[0xB0A..0xB0C].copy_from_slice(&1u16.to_be_bytes());
+        tmd[0xB0C..0xB14].copy_from_slice(&(enc_fst.len() as u64).to_be_bytes());
+        // Content 1: cid=1, index=1, type=1
+        tmd[0xB34..0xB38].copy_from_slice(&1u32.to_be_bytes());
+        tmd[0xB38..0xB3A].copy_from_slice(&1u16.to_be_bytes());
+        tmd[0xB3A..0xB3C].copy_from_slice(&1u16.to_be_bytes());
+        tmd[0xB3C..0xB44].copy_from_slice(&(enc_app1.len() as u64).to_be_bytes());
+        let tmd_path = root.join("title.tmd");
+        std::fs::write(&tmd_path, &tmd).unwrap();
+
+        let png = extract_cover("wiiu", &tmd_path).expect("NUS title.tmd iconTex.tga -> PNG");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(&png[16..24], &[0, 0, 0, 2, 0, 0, 0, 2]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

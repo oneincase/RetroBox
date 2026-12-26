@@ -6,8 +6,8 @@
 #include <stdio.h>
 #include <stdarg.h>
 
-/* libretro.rs 的日志回调：用于检测 device lost 等致命日志并置核心失效标记。 */
-extern void retrobox_note_core_log(const char *text);
+/* libretro.rs 的日志回调：用于检测 device lost 等致命日志并置核心失效标记，同时保留 ERROR 日志供界面展示。 */
+extern void retrobox_note_core_log(unsigned level, const char *text);
 
 /* 对应 retro_log_level：0=DEBUG 1=INFO 2=WARN 3=ERROR */
 void retrobox_log_shim(unsigned level, const char *fmt, ...)
@@ -19,5 +19,5 @@ void retrobox_log_shim(unsigned level, const char *fmt, ...)
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     fprintf(stderr, "[core/%s] %s\n", names[level & 3u], buf);
-    retrobox_note_core_log(buf);
+    retrobox_note_core_log(level, buf);
 }

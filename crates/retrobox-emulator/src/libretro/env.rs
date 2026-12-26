@@ -162,6 +162,15 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                     if item.description.is_null() {
                         break;
                     }
+                    // 防御部分核心（如 rust-libretro / Ruffle）传入缺少 NULL 哨兵的描述符数组：
+                    // 若端口/设备/按键字段已超出合法 Libretro 范围，立即终止遍历，避免越界读野指针触发 SIGBUS。
+                    if item.port >= 16
+                        || (item.device & 0xFF) > 6
+                        || item.index >= 64
+                        || item.id >= 1024
+                    {
+                        break;
+                    }
                     let desc = CStr::from_ptr(item.description).to_string_lossy().into_owned();
                     if item.port < MAX_CONTROLLER_PORTS as u32 && !desc.is_empty() {
                         out.push(CoreInputDescriptor {

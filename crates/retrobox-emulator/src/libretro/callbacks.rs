@@ -85,7 +85,7 @@ pub fn core_lost() -> bool {
 /// 线程 device lost 被补丁 catch 后只打 critical 日志（不经过 retro_run 的
 /// 异常守卫 — 它在 worker 线程抛，守卫抓不到），这里据此置 CORE_LOST。
 #[no_mangle]
-pub extern "C" fn retrobox_note_core_log(text: *const c_char) {
+pub extern "C" fn retrobox_note_core_log(level: u32, text: *const c_char) {
     if text.is_null() {
         return;
     }
@@ -98,6 +98,9 @@ pub extern "C" fn retrobox_note_core_log(text: *const c_char) {
         || lower.contains("vulkanworker exception")
     {
         session().core_lost.store(true, Ordering::Relaxed);
+    }
+    if level >= RETRO_LOG_ERROR {
+        record_core_message(level, message.to_owned());
     }
 }
 

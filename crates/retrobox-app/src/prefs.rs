@@ -69,6 +69,9 @@ fn default_port_assignments() -> [String; 4] {
 fn default_ui_pad_scope() -> String {
     "any".into()
 }
+fn default_keyboard_port() -> Option<u8> {
+    Some(0)
+}
 
 /// 单个作用域（`"ui"` 或核心 ID）的独立输入配置：不与“全局默认”混用或继承。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,7 +163,7 @@ pub(crate) struct AppPrefs {
     #[serde(default = "default_port_assignments")]
     pub(crate) port_pad_assignments: [String; 4],
     /// 桌面键盘分配到的玩家端口（`0..=3` 或 `None` 禁用）。
-    #[serde(default)]
+    #[serde(default = "default_keyboard_port")]
     pub(crate) keyboard_port: Option<u8>,
     /// 界面手柄控制权（`"any"` 任意已连接手柄 | `"p1"` 仅限 P1）。
     #[serde(default = "default_ui_pad_scope")]
@@ -202,10 +205,10 @@ impl Default for AppPrefs {
             update_mirror_url: String::new(),
             auto_check_updates: true,
             skipped_update_version: String::new(),
-            input_schema_version: 2,
+            input_schema_version: 3,
             scoped_inputs: BTreeMap::new(),
             port_pad_assignments: default_port_assignments(),
-            keyboard_port: Some(0),
+            keyboard_port: default_keyboard_port(),
             ui_pad_scope: default_ui_pad_scope(),
             custom_keys: BTreeMap::new(),
             platform_custom_keys: BTreeMap::new(),
@@ -250,12 +253,19 @@ impl AppPrefs {
         prefs.update_channel = normalize_update_channel(&prefs.update_channel).to_owned();
         if prefs.input_schema_version < 2 {
             // 决策 2B：升级自旧版全局继承方案时，干净初始化为“UI + 各核心最佳默认”。
-            prefs.input_schema_version = 2;
+            prefs.input_schema_version = 3;
             prefs.scoped_inputs.clear();
             prefs.custom_keys.clear();
             prefs.platform_custom_keys.clear();
             prefs.custom_gamepad_buttons.clear();
             prefs.platform_custom_gamepad_buttons.clear();
+            prefs.keyboard_port = Some(0);
+        } else if prefs.input_schema_version == 2 {
+            // 修复 v2 早期缺失 default_keyboard_port 导致的升级误置为 None（禁用桌面键盘）问题。
+            prefs.input_schema_version = 3;
+            if prefs.keyboard_port.is_none() {
+                prefs.keyboard_port = Some(0);
+            }
         }
         if !matches!(prefs.ui_pad_scope.as_str(), "any" | "p1") {
             prefs.ui_pad_scope = default_ui_pad_scope();
@@ -551,8 +561,8 @@ mod tests {
         let loaded = AppPrefs::load(&dir);
         assert_eq!(loaded, prefs);
 
-        // 旧版 v1 JSON（含 custom_keys / platform_custom_keys 且无 input_schema_version）
-        // 加载时清空旧全局方案并初始化为 v2 全独立方案（决策 2B）。
+        // 旧版 v1 JSON（含 custom_keys / platform_custom_keys 且无 input_schema_version / keyboard_port）
+        // 加载时清空旧全局方案并初始化为全独立方案，同时桌面键盘默认归属 P1（Some(0)）。
         let legacy_path = AppPrefs::path(&dir);
         fs::write(
             &legacy_path,
@@ -560,8 +570,37 @@ mod tests {
         )
         .unwrap();
         let migrated = AppPrefs::load(&dir);
-        assert_eq!(migrated.input_schema_version, 2);
+        assert_eq!(migrated.input_schema_version, 3);
         assert!(migrated.scoped_inputs.is_empty());
+        assert_eq!(migrated.keyboard_port, Some(0));
+
+        // 早期 v2 JSON 因缺省反序列化误写入 keyboard_port: null，升级到 v3 时恢复 P1 且保留自定义键位。
+        fs::write(
+            &legacy_path,
+            r#"{"input_schema_version":2,"keyboard_port":null,"scoped_inputs":{"nes":{"keys":{"a":"k"}}}}"#,
+        )
+        .unwrap();
+        let recovered = AppPrefs::load(&dir);
+        assert_eq!(recovered.input_schema_version, 3);
+        assert_eq!(recovered.keyboard_port, Some(0));
+        assert_eq!(
+            recovered
+                .scoped_inputs
+                .get("nes")
+                .and_then(|c| c.keys.get("a"))
+                .map(String::as_str),
+            Some("k")
+        );
+
+        // v3 中用户主动禁用桌面键盘（keyboard_port: null）应被保留。
+        fs::write(
+            &legacy_path,
+            r#"{"input_schema_version":3,"keyboard_port":null}"#,
+        )
+        .unwrap();
+        let intentionally_disabled = AppPrefs::load(&dir);
+        assert_eq!(intentionally_disabled.input_schema_version, 3);
+        assert_eq!(intentionally_disabled.keyboard_port, None);
         let _ = fs::remove_dir_all(&dir);
     }
 

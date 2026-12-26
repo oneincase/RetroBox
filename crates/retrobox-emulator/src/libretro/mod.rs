@@ -406,6 +406,42 @@ mod frontend_tests {
     }
 
     #[test]
+    fn env_set_input_descriptors_stops_on_unterminated_garbage_entry() {
+        use super::context::session;
+        use super::ffi::{RetroInputDescriptor, ENV_SET_INPUT_DESCRIPTORS};
+        use std::ffi::{c_char, CString};
+
+        let _guard = globals_guard();
+        let label = CString::new("Confirm").unwrap();
+        // 模拟 Ruffle / rust_libretro 缺少 NULL 哨兵：紧跟有效条目的越界字段携带非法指针，不应解引用崩溃
+        let descriptors = [
+            RetroInputDescriptor {
+                port: 0,
+                device: 1,
+                index: 0,
+                id: 8,
+                description: label.as_ptr(),
+            },
+            RetroInputDescriptor {
+                port: 0x100,
+                device: 0x46,
+                index: 0,
+                id: 0,
+                description: 0x0000_0046_0000_0100usize as *const c_char,
+            },
+        ];
+        assert!(unsafe {
+            environment(
+                ENV_SET_INPUT_DESCRIPTORS,
+                descriptors.as_ptr().cast_mut().cast(),
+            )
+        });
+        let saved = session().input_descriptors.lock().unwrap().clone();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].description, "Confirm");
+    }
+
+    #[test]
     fn env_reports_dupe_and_writes_update_flag_once() {
         let _guard = globals_guard();
         let mut dupe = false;

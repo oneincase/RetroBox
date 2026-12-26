@@ -425,7 +425,19 @@ impl EnhancementPipeline {
         let [in_w, in_h] = input.dimensions();
         let out_w = target_dims[0].max(1);
         let out_h = target_dims[1].max(1);
-        let (eff_sr, eff_fg) = self.resolve_modes(options, meta, tier, bypass_all);
+        let (mut eff_sr, eff_fg) = self.resolve_modes(options, meta, tier, bypass_all);
+        if eff_sr != SuperResMode::Off && in_w > 0 && in_h > 0 {
+            let [sr_w, sr_h] = options
+                .quality
+                .resolve_output_dims(in_w, in_h, out_w, out_h);
+            // 源/目标分辨率差值不足 5%（如 2560×1440 → 2560×1441 的 1px 舍入误差）时自动跳过超分，
+            // 避免所有 3D 核心在原生高分下为几像素白跑一整遍 MetalFX / 超分 Pass。
+            if sr_w.saturating_mul(20) <= in_w.saturating_mul(21)
+                && sr_h.saturating_mul(20) <= in_h.saturating_mul(21)
+            {
+                eff_sr = SuperResMode::Off;
+            }
+        }
 
         let fg_throttled = options.frame_gen != FrameGenMode::Off
             && !bypass_all

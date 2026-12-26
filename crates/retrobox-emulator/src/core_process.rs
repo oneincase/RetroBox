@@ -120,7 +120,7 @@ const LIMIT: usize = 128 * 1024 * 1024;
 const FRAME_QUEUE_CAPACITY: usize = 3;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 const ZIP_EXTRACT_STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
-const WARMUP_FRAME_TIMEOUT: Duration = Duration::from_secs(25);
+const WARMUP_FRAME_TIMEOUT: Duration = Duration::from_secs(90);
 const STEADY_FRAME_TIMEOUT: Duration = Duration::from_secs(6);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -1064,6 +1064,7 @@ fn actor_loop(
     let mut frame_time = Duration::from_secs_f64(1.0 / fps);
     let mut next_deadline = Instant::now();
     let mut scratch = FrameScratch::default();
+    let mut first_video_seen = false;
 
     while state.running.load(Ordering::Acquire) {
         // 1) 优先处理全部排队控制请求（读/写档、换碟、核心选项、退出）
@@ -1132,7 +1133,7 @@ fn actor_loop(
             state.point.load(Ordering::Relaxed)
         });
         let speed = state.speed.load(Ordering::Relaxed).clamp(1, 4);
-        let timeout = if tick_idx <= 30 {
+        let timeout = if tick_idx <= 30 || !first_video_seen {
             WARMUP_FRAME_TIMEOUT
         } else {
             STEADY_FRAME_TIMEOUT
@@ -1153,6 +1154,7 @@ fn actor_loop(
                     frame_time = next_ft;
                 }
                 if let Some((sid, w, h)) = reply.io_surface {
+                    first_video_seen = true;
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut q = state.frames.lock().unwrap();
                     q.push_back(SimFrame {
@@ -1172,6 +1174,7 @@ fn actor_loop(
                         q.pop_front();
                     }
                 } else if let Some((rgba, w, h)) = reply.image {
+                    first_video_seen = true;
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut q = state.frames.lock().unwrap();
                     q.push_back(SimFrame {
