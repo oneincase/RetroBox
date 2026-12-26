@@ -3,8 +3,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORKSPACE="$(cd "$ROOT/.." && pwd)"
+VERSION="${VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$WORKSPACE/crates/retrobox-app/Cargo.toml" | head -n 1)}"
+export RETROBOX_RELEASE_VERSION="${VERSION:?missing app version}"
 cd "$WORKSPACE"
-VERSION="${VERSION:-0.3.0}"
 VERSION="$VERSION" "$ROOT/scripts/build-macos.sh"
 STAGE="$WORKSPACE/target/dmg-staging"
 DMG="$WORKSPACE/target/RetroBox-${VERSION}-macos-arm64.dmg"

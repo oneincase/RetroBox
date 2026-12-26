@@ -211,6 +211,9 @@ pub(super) fn bind_software_updater(
                 return;
             };
             let current = crate::updater::UpdateChannel::parse(ui.get_update_channel().as_str());
+            if state.lock().map_or(true, |s| s.in_flight) {
+                return;
+            }
             let next = current.toggle();
             ui.set_update_channel(next.as_str().into());
             if let Ok(mut s) = state.lock() {
@@ -467,33 +470,14 @@ pub(super) fn bind_software_updater(
             let _ = std::thread::Builder::new()
                 .name("retrobox-updater-check".into())
                 .spawn(move || {
-                    let result = (|| -> Result<crate::updater::UpdateCheckOutcome, crate::updater::UpdateError> {
-                        let url = crate::updater::manifest_url_for(channel, &mirror, allow_http)?;
-                        let pubkey = crate::updater::default_pubkey_bytes()?;
-                        let exe = env::current_exe().ok();
-                        let appimage = env::var("APPIMAGE").ok();
-                        let mode = crate::updater::detect_package_mode(
-                            env::consts::OS,
-                            exe.as_deref(),
-                            appimage.as_deref(),
-                        );
-                        crate::updater::check_for_update_at(
-                            &url,
-                            crate::updater::CURRENT_APP_VERSION,
-                            &pubkey,
-                            env::consts::OS,
-                            env::consts::ARCH,
-                            mode,
-                            allow_http,
-                        )
-                    })();
-                    if let Ok(mut guard) = state_done.lock() {
-                        guard.in_flight = false;
-                        if let Ok(crate::updater::UpdateCheckOutcome::Available(ref avail)) = result {
-                            guard.available = Some(avail.clone());
-                        }
-                    }
+                    let result = crate::updater::check_for_updates(channel, &mirror, allow_http);
                     let _ = weak.upgrade_in_event_loop(move |ui| {
+                        if let Ok(mut guard) = state_done.lock() {
+                            guard.in_flight = false;
+                            if let Ok(crate::updater::UpdateCheckOutcome::Available(ref avail)) = result {
+                                guard.available = Some(avail.clone());
+                            }
+                        }
                         let en = ui.get_is_english();
                         match result {
                             Ok(crate::updater::UpdateCheckOutcome::UpToDate { current, .. }) => {
@@ -564,45 +548,24 @@ pub(super) fn bind_software_updater(
                 if !auto_on {
                     return;
                 }
-                let Ok(pubkey) = crate::updater::default_pubkey_bytes() else {
-                    return;
-                };
-                let Ok(url) = crate::updater::manifest_url_for(channel, &mirror, allow_http) else {
-                    return;
-                };
-                let exe = env::current_exe().ok();
-                let appimage = env::var("APPIMAGE").ok();
-                let mode = crate::updater::detect_package_mode(
-                    env::consts::OS,
-                    exe.as_deref(),
-                    appimage.as_deref(),
-                );
                 let Ok(crate::updater::UpdateCheckOutcome::Available(avail)) =
-                    crate::updater::check_for_update_at(
-                        &url,
-                        crate::updater::CURRENT_APP_VERSION,
-                        &pubkey,
-                        env::consts::OS,
-                        env::consts::ARCH,
-                        mode,
-                        allow_http,
-                    )
+                    crate::updater::check_for_updates(channel, &mirror, allow_http)
                 else {
                     return;
                 };
                 if !skipped.is_empty() && avail.manifest.version == skipped {
                     return;
                 }
-                if let Ok(mut guard) = state_bg.lock() {
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if ui.get_update_state() != "idle" || ui.get_update_channel() != channel.as_str() {
+                        return;
+                    }
+                    let Ok(mut guard) = state_bg.lock() else { return };
                     if guard.in_flight || guard.available.is_some() {
                         return;
                     }
                     guard.available = Some(avail.clone());
-                }
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if ui.get_update_state() != "idle" {
-                        return;
-                    }
+                    drop(guard);
                     let en = ui.get_is_english();
                     let v = avail.manifest.version.clone();
                     let note = if en {

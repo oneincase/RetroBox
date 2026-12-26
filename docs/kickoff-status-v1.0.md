@@ -1,5 +1,10 @@
 # RetroBox 开工状态 v1.0
 
+## 桌面 Beta 版本与自动更新（2026-12-27）
+
+- OPS-002 后续修复。首轮 `b8542e0` 的版本比较基线为 `0.3.0`，后续应用基线调整为 `0.3.1`。三端打包注入完整 SemVer，设置、关于和更新器使用同一版本。新配置按构建选择频道，保留已有设置。默认 Beta 源比较签名预发布与正式版，稳定源拒绝预发布。
+- 本地 `cargo test --locked` 380 通过、0 失败、60 忽略。临时公钥编译 `0.3.1-beta.2`，验证正确参数通过，错版本和错公钥失败，更新器 5 项通过。
+
 ## Metal Flow 插帧抖动、拖影与边缘闪烁系统性修复（2026-12-27）
 
 - **节律识别、宿主去重联动与高刷定时器稳定化**：更新 [resource.rs](../crates/retrobox-video/src/enhance/resource.rs)、[runtime.rs](../crates/retrobox-emulator/src/runtime.rs)、[cadence.rs](../crates/retrobox-video/src/enhance/cadence.rs)、[pipeline.rs](../crates/retrobox-video/src/enhance/pipeline.rs)、[graphics/mod.rs](../crates/retrobox-app/src/graphics/mod.rs)、[profile.rs](../crates/retrobox-app/src/graphics/profile.rs)、[presenter.rs](../crates/retrobox-app/src/graphics/presenter.rs) 与 [sync.rs](../crates/retrobox-app/src/bindings/sync.rs)。`FrameMeta` 新增 `host_dup_frames` 回传被呈现层去重跳过的重复帧计数，配合 `observe_fingerprint_with_seq_dups` 精确区分「工作线程背压丢帧（不污染 60fps 估计）」与「Cemu 60Hz 输出下的 30 FPS 游戏重复帧（准确锁定 `30.0 FPS -> 4× Metal Flow · 120Hz`）」；在 `nominal_fps >= 22` 时屏蔽 `>55ms`（`<18.2 FPS`）加载页/切换停顿样本并将频率下限抬升至 `20.0 FPS`，解决游戏启动/读档期曾锁死 `15 FPS` 导致插帧仅产出 `~60 FPS` 且队列频繁清空丢关键帧的问题。另修复主循环每 4ms 重置 `SingleShot` `pace_timer` 的重臂问题（仅在 `!pace_timer.running()` 时启动），且在入队延后呈递或等待 `tail_due` 时抑制 `repaint` 二次重复刷新。

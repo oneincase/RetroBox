@@ -19,7 +19,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CURRENT_APP_VERSION: &str = match option_env!("RETROBOX_RELEASE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// Run against the staged executable before publishing. Never use runtime overrides here.
+pub fn verify_release_build(version: &str, public_key: &str) -> bool {
+    CURRENT_APP_VERSION == version
+        && EMBEDDED_RELEASE_PUBKEY_B64 == public_key
+        && !public_key.is_empty()
+}
 
 pub const DEFAULT_GITHUB_REPO: &str = "oneincase/RetroBox";
 
@@ -268,7 +278,7 @@ pub fn is_newer_version(current: &str, candidate: &str) -> Result<bool, UpdateEr
         .map_err(|e| UpdateError::InvalidManifest(format!("invalid current version: {e}")))?;
     let cand = Version::parse(candidate.trim().trim_start_matches('v'))
         .map_err(|e| UpdateError::InvalidManifest(format!("invalid candidate version: {e}")))?;
-    Ok(cand > cur)
+    Ok(cand.cmp_precedence(&cur).is_gt())
 }
 
 pub fn detect_package_mode(
@@ -356,8 +366,60 @@ fn http_client() -> Result<reqwest::blocking::Client, UpdateError> {
         .map_err(|e| UpdateError::Network(e.to_string()))
 }
 
+fn validate_channel(channel: UpdateChannel, actual: &str, version: &str) -> Result<(), UpdateError> {
+    let parsed = Version::parse(version)
+        .map_err(|e| UpdateError::InvalidManifest(e.to_string()))?;
+    if actual != channel.as_str() || parsed.pre.is_empty() != (channel == UpdateChannel::Stable) {
+        return Err(UpdateError::InvalidManifest(format!(
+            "expected {} release, got {actual} {version}", channel.as_str()
+        )));
+    }
+    Ok(())
+}
+
+/// A beta subscription also receives stable promotions. Never bypass a custom mirror.
+pub fn check_for_updates(
+    channel: UpdateChannel,
+    mirror: &str,
+    allow_http: bool,
+) -> Result<UpdateCheckOutcome, UpdateError> {
+    let key = default_pubkey_bytes()?;
+    let exe = std::env::current_exe().ok();
+    let appimage = std::env::var("APPIMAGE").ok();
+    let mode = detect_package_mode(std::env::consts::OS, exe.as_deref(), appimage.as_deref());
+    let check = |selected| {
+        let url = manifest_url_for(selected, mirror, allow_http)?;
+        check_for_update_at(
+            &url, selected, CURRENT_APP_VERSION, &key, std::env::consts::OS,
+            std::env::consts::ARCH, mode, allow_http,
+        )
+    };
+    let primary = check(channel);
+    if channel == UpdateChannel::Stable || !mirror.trim().is_empty()
+        || std::env::var("RETROBOX_UPDATE_MANIFEST_URL").is_ok_and(|v| !v.trim().is_empty())
+    {
+        return primary;
+    }
+    prefer_newer_release(primary, check(UpdateChannel::Stable))
+}
+
+fn prefer_newer_release(
+    primary: Result<UpdateCheckOutcome, UpdateError>,
+    stable: Result<UpdateCheckOutcome, UpdateError>,
+) -> Result<UpdateCheckOutcome, UpdateError> {
+    match (&primary, stable) {
+        (Ok(UpdateCheckOutcome::Available(beta)), Ok(UpdateCheckOutcome::Available(stable)))
+            if is_newer_version(&beta.manifest.version, &stable.manifest.version)? =>
+                Ok(UpdateCheckOutcome::Available(stable)),
+        (Ok(UpdateCheckOutcome::UpToDate { .. }) | Err(UpdateError::Network(_)),
+            Ok(stable @ UpdateCheckOutcome::Available(_))) => Ok(stable),
+        _ => primary,
+    }
+}
+
 pub fn check_for_update_at(
     manifest_url: &str,
+    channel: UpdateChannel,
     current_version: &str,
     pubkey_bytes: &[u8],
     target_os: &str,
@@ -382,6 +444,7 @@ pub fn check_for_update_at(
         .map_err(|e| UpdateError::InvalidManifest(e.to_string()))?;
 
     verify_manifest_signature(&manifest, pubkey_bytes)?;
+    validate_channel(channel, &manifest.channel, &manifest.version)?;
     if !manifest.min_updater_version.trim().is_empty()
         && is_newer_version(current_version, &manifest.min_updater_version)?
     {
@@ -1296,6 +1359,7 @@ mod tests {
         // 伪造/空签名必须被拦截：
         let bad_res = check_for_update_at(
             &format!("{bad_srv}/release-v1.json"),
+            UpdateChannel::Stable,
             "0.2.0",
             &pubkey,
             "macos",
@@ -1368,6 +1432,7 @@ mod tests {
 
         let found = check_for_update_at(
             &format!("http://{srv_addr}/release-v1.json"),
+            UpdateChannel::Stable,
             "0.2.0",
             &pubkey,
             "macos",
@@ -1458,6 +1523,63 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn signed_beta_and_stable_feeds_select_the_newest_available_build() {
+        let seed = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(seed.as_ref()).unwrap();
+        let check = |version: &str, actual: &str, expected: UpdateChannel| {
+            let mut manifest = ReleaseManifest {
+                schema: 1,
+                version: version.into(),
+                channel: actual.into(),
+                published_at: String::new(),
+                notes_en: String::new(),
+                notes_zh: String::new(),
+                min_updater_version: String::new(),
+                artifacts: BTreeMap::from([("macos-aarch64-app-zip".into(), ReleaseArtifact {
+                    kind: "app-zip".into(),
+                    url: "https://example.invalid/update.zip".into(),
+                    sha256: "a".repeat(64),
+                    size_bytes: 1,
+                })]),
+                signature_ed25519: String::new(),
+            };
+            sign_manifest(&mut manifest, &pair);
+            let url = spawn_mock_update_server(serde_json::to_vec(&manifest).unwrap(), vec![], 1);
+            check_for_update_at(
+                &format!("{url}/release-v1.json"), expected, "0.3.1-beta.1",
+                pair.public_key().as_ref(), "macos", "aarch64", DesktopPackageMode::MacAppBundle, true,
+            )
+        };
+        use UpdateChannel::{Beta, Stable};
+        assert!(matches!(check("0.3.1-beta.2", "beta", Stable), Err(UpdateError::InvalidManifest(_))));
+        let stable = || check("0.3.1", "stable", Stable);
+        for (beta, expected) in [
+            ("0.3.1-beta.1", "0.3.1"),
+            ("0.3.1-rc.1", "0.3.1"),
+            ("0.3.2-beta.1", "0.3.2-beta.1"),
+        ] {
+            let result = prefer_newer_release(check(beta, "beta", Beta), stable()).unwrap();
+            let UpdateCheckOutcome::Available(update) = result else { panic!("expected update") };
+            assert_eq!(update.manifest.version, expected);
+        }
+    }
+
+    #[test]
+    fn beta_promotes_to_stable_without_cross_channel_or_metadata_updates() {
+        use UpdateChannel::{Beta, Stable};
+        assert!(validate_channel(Beta, "beta", "0.3.1-rc.1").is_ok());
+        assert!(validate_channel(Stable, "stable", "0.3.1").is_ok());
+        assert!(validate_channel(Stable, "beta", "0.3.1-beta.1").is_err());
+        assert!(validate_channel(Stable, "stable", "0.3.1-beta.1").is_err());
+        assert!(validate_channel(Beta, "beta", "0.3.1").is_err());
+        assert!(is_newer_version("0.3.0", "0.3.1-beta.1").unwrap());
+        assert!(is_newer_version("0.3.1-beta.2", "0.3.1-beta.10").unwrap());
+        assert!(is_newer_version("0.3.1-rc.1", "0.3.1").unwrap());
+        assert!(!is_newer_version("0.3.1", "0.3.1+build").unwrap());
+        assert!(!is_newer_version("0.3.1", "0.3.1-beta.1").unwrap());
     }
 
     #[test]

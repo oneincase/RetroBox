@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"          # prototype/
 WORKSPACE="$(cd "$ROOT/.." && pwd)"               # 仓库根（workspace target 所在）
+VERSION="${VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$WORKSPACE/crates/retrobox-app/Cargo.toml" | head -n 1)}"
+export RETROBOX_RELEASE_VERSION="${VERSION:?missing app version}"
 cd "$WORKSPACE"
 if [[ "${1:-}" == "--debug" ]]; then
   cargo build -p retrobox-app --bin retrobox
@@ -11,14 +13,13 @@ else
   cargo build --release -p retrobox-app --bin retrobox
   profile=release
 fi
-VERSION="${VERSION:-0.3.0}"
 APP="$WORKSPACE/target/RetroBox.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$WORKSPACE/target/$profile/retrobox" "$APP/Contents/MacOS/retrobox"
 cp "$WORKSPACE/platforms/macos/Info.plist" "$APP/Contents/Info.plist"
 if [[ -x /usr/libexec/PlistBuddy ]]; then
-  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION%%-*}" "$APP/Contents/Info.plist"
 fi
 cp "$WORKSPACE/platforms/macos/RetroBox.entitlements" "$APP/Contents/Resources/RetroBox.entitlements"
 ICON_TMP="$WORKSPACE/target/retrobox-icon-gen"

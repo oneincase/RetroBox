@@ -5,8 +5,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE="$(cd "$SCRIPT_DIR/../.." && pwd)"
+VERSION="${VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$WORKSPACE/crates/retrobox-app/Cargo.toml" | head -n 1)}"
+export RETROBOX_RELEASE_VERSION="${VERSION:?missing app version}"
 TARGET_DIR="${CARGO_TARGET_DIR:-$WORKSPACE/target}"
-VERSION="${VERSION:-0.3.0}"
 APPDIR="$TARGET_DIR/RetroBox.AppDir"
 TAR_OUT="$TARGET_DIR/RetroBox-${VERSION}-linux-x86_64.tar.gz"
 APPIMAGE_OUT="$TARGET_DIR/RetroBox-${VERSION}-linux-x86_64.AppImage"

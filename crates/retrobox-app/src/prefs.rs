@@ -49,7 +49,11 @@ fn default_touch_opacity() -> u32 {
     75
 }
 fn default_update_channel() -> String {
-    "stable".into()
+    if crate::updater::CURRENT_APP_VERSION.contains('-') {
+        "beta".into()
+    } else {
+        "stable".into()
+    }
 }
 pub(crate) fn normalize_update_channel(raw: &str) -> &'static str {
     if raw.trim().eq_ignore_ascii_case("beta") {

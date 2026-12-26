@@ -127,6 +127,8 @@ trait SyncProvider {
 
 ## 已实现的网络与安全原型
 
+桌面应用更新与存档同步使用独立密钥。更新器先验证 Ed25519 清单签名，再核对频道和 SemVer 预发布标识。默认 Beta 订阅同时检查正式版，稳定频道只接受正式版，自定义镜像只访问指定清单。
+
 ### HTTPS 断线与重启回归
 
 运行 `python3 prototype/scripts/verify-webdav-https.py`，需要 Python 3、OpenSSL 及 Cargo。脚本使用临时目录创建一次性 CA 和服务端证书，服务只监听 127.0.0.1 的随机端口。仅测试构建为该地址信任临时 CA，仍校验证书与主机名，无需改动系统信任或钥匙串。

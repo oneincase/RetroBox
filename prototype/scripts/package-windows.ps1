@@ -5,7 +5,7 @@ emitting SHA-256 checksum files under target/.
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.3.0",
+    [string]$Version = "",
     [switch]$AllowPartialCores
 )
 
@@ -13,10 +13,20 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Workspace = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
 $Stage     = Join-Path $Workspace "target\win-dist"
+if (-not $Version) {
+    $Version = [regex]::Match((Get-Content -Raw (Join-Path $Workspace "crates/retrobox-app/Cargo.toml")), '(?m)^version = "([^"]+)"').Groups[1].Value
+    if (-not $Version) { throw "Missing app version" }
+}
 $PortableZip = Join-Path $Workspace "target\RetroBox-$Version-windows-x86_64-portable.zip"
 $InstallerExe = Join-Path $Workspace "target\RetroBox-$Version-windows-x86_64-setup.exe"
 
-& (Join-Path $ScriptDir "build-windows.ps1") -AllowPartialCores:$AllowPartialCores
+$previousVersion = $env:RETROBOX_RELEASE_VERSION
+try {
+    $env:RETROBOX_RELEASE_VERSION = $Version
+    & (Join-Path $ScriptDir "build-windows.ps1") -AllowPartialCores:$AllowPartialCores
+} finally {
+    $env:RETROBOX_RELEASE_VERSION = $previousVersion
+}
 
 # Portable ZIP includes portable.txt so all saves/library remain side-by-side in data/
 $PortableStage = Join-Path $Workspace "target\win-portable-stage"
