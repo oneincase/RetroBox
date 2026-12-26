@@ -354,7 +354,7 @@ pub(crate) fn inspect_slots_into_ui(
             let guard = engine.lock().unwrap();
             retrobox_save::inspect_game_slots(&*guard, &game_id)
         };
-        let slots: Vec<SaveSlotInfo> = (0u32..3)
+        let slots: Vec<SaveSlotInfo> = retrobox_save::MANUAL_SLOTS.into_iter()
             .map(|idx| {
                 let d = details.iter().find(|s| s.slot == idx);
                 match d {

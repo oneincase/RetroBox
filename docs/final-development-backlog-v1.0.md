@@ -54,7 +54,7 @@
 | EMU-005 | P1 | 接入 PS1 并验证 BIOS 策略 | BE, LEGAL | EMU-002, ARC-004 | 8 天 | PS1 核心和 BIOS 提示 | 无 BIOS、错误 BIOS、合法 BIOS 三种状态提示正确 |
 | EMU-006 | P1 | 扩展 PS2、Flash、J2ME 三平台 | BE | EMU-002, ARC-004 | 5 天 | 平台档案+`.iso` BOOT2 消歧+三平台校验器+构建配方+门控冒烟测试已完成（kickoff-status v0.5.51） | 每平台至少 1 个合法测试样例通过真实核心冒烟（PS2 另需用户 BIOS；实机验收待续） |
 | SAVE-001 | P0 | 实现即时存档序列化接口 | BE | ARC-002, EMU-002 | 5 天 | Libretro NES 保存、读取和退出卸载流程已完成 | 保存、读取、覆盖和版本不兼容提示通过 |
-| SAVE-002 | P1 | 实现自动存档、原子写入和备份 | BE | SAVE-001, LIB-001 | 5 天 | 存档管理器 | 模拟器强制退出后不产生半写入存档 |
+| SAVE-002 | P1 | 实现自动存档、原子写入和备份 | BE | SAVE-001, LIB-001 | 5 天 | 10 个手动槽、自动存档、槽位详情、删除、备份恢复与电池 SRAM 原子持久化 | 模拟数据发布后元数据改名前中断并校验恢复，实机强退待验收 |
 | SAVE-003 | P2 | 实现截图和云同步接口 | BE, OPS | SAVE-002 | 8 天 | 可插拔同步接口 | 本地备份、冲突检测和恢复测试通过 |
 | PLAT-001 | P0 | Windows/macOS/Linux 桌面壳 | PLAT | GFX-001, AUDIO-001, INPUT-002 | 8 天 | 三端可执行构建、`window_shell.rs`（Win32/Linux 无边框最大化与无混成器 X11 自适应）、Wayland `drag_window()` 与 Linux CJK 字体随包暂存（v0.2.0） | CI 交叉/本地构建通过；Windows/Linux 实机安装、启动与全屏待复测 |
 | PLAT-002 | P1 | Android 平台壳和 ARM64 构建 | PLAT | GFX-001, AUDIO-001, INPUT-003 | 8 天 | （v0.3 策略调整：移动端计划暂缓延后至 v0.4+，保留 `platforms/android/` 原型资产）APK/AAB、文件导入 | 真机启动、导入、运行、触摸和蓝牙手柄通过 |

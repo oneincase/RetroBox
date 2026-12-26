@@ -110,9 +110,10 @@ export component DetailPauseOverlay inherits Rectangle {
         return state-message == "exit-error" ? 9 : 8;
     }
 
+    property <string> slot-number: (slot < 9 ? "0" : "") + (slot + 1);
     property <SaveSlotInfo> selected-slot-info: slot < save-slots.length
         ? save-slots[slot]
-        : { slot: slot, label: "Slot 0" + (slot + 1), exists: false, detail: "", core-id: "" };
+        : { slot: slot, label: "Slot " + slot-number, exists: false, detail: "", core-id: "" };
     property <bool> rename-editing: false;
     property <string> rename-draft: "";
     in-out property <length> list-scroll-y: 0px;
@@ -183,8 +184,8 @@ export component DetailPauseOverlay inherits Rectangle {
                     text: !can-save-state
                         ? UiText.tx(is-english, "In-game save only (no savestates)", "使用游戏内原生存档（无即时存档）")
                         : (selected-slot-info.exists
-                            ? UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + " · " + selected-slot-info.detail
-                            : UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + UiText.tx(is-english, " · Empty", " · 空槽位"));
+                            ? UiText.tx(is-english, "Slot ", "槽位 ") + slot-number + " · " + selected-slot-info.detail
+                            : UiText.tx(is-english, "Slot ", "槽位 ") + slot-number + UiText.tx(is-english, " · Empty", " · 空槽位"));
                 }
                 if !(detail-open && (detail.core-missing || detail.bios-missing)) : Text {
                     x: 104px; y: 68px; width: 236px; overflow: elide;
@@ -223,7 +224,7 @@ export component DetailPauseOverlay inherits Rectangle {
                 text: !can-save-state && state-message == ""
                     ? UiText.tx(is-english, "Save states are unsupported on this platform", "当前平台不支持即时存档")
                     : state-message == "" && selected-slot-info.exists
-                        ? UiText.tx(is-english, "Slot 0", "槽位 0") + (slot + 1) + " · " + selected-slot-info.detail
+                        ? UiText.tx(is-english, "Slot ", "槽位 ") + slot-number + " · " + selected-slot-info.detail
                     : UiText.state-label(is-english, state-message, slot);
             }
 
@@ -239,13 +240,13 @@ export component DetailPauseOverlay inherits Rectangle {
                 for item[i] in (detail-open ? [
                     UiText.tx(is-english, "Play / continue", "开始或继续游戏"),
                     UiText.tx(is-english, "Start fresh", "从头开始"),
-                    UiText.tx(is-english, "◀   Slot 0", "◀   手动槽位 0") + (slot + 1) + (selected-slot-info.exists ? " ●" : " ○") + "   ▶",
+                    UiText.tx(is-english, "◀   Slot ", "◀   手动槽位 ") + slot-number + (selected-slot-info.exists ? " ●" : " ○") + "   ▶",
                     UiText.tx(is-english, "Load slot", "读取选中槽位"),
                     detail.favorite ? UiText.tx(is-english, "Remove favorite", "取消收藏") : UiText.tx(is-english, "Favorite", "加入收藏"),
                     UiText.tx(is-english, "Close", "关闭")
                 ] : [
                     UiText.tx(is-english, "Resume", "继续游戏"),
-                    UiText.tx(is-english, "◀   Slot 0", "◀   手动槽位 0") + (slot + 1) + (selected-slot-info.exists ? " ●" : " ○") + "   ▶",
+                    UiText.tx(is-english, "◀   Slot ", "◀   手动槽位 ") + slot-number + (selected-slot-info.exists ? " ●" : " ○") + "   ▶",
                     UiText.tx(is-english, "Save slot", "保存到选中槽位"),
                     UiText.tx(is-english, "Load slot", "读取选中槽位"),
                     UiText.tx(is-english, "Restore auto save", "读取自动存档"),

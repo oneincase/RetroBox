@@ -1,3 +1,5 @@
+> 当前手动槽与交互请查阅[现行组件规格](./slint-component-spec-v0.3.md)。下文保留历史布局。
+>
 > ⚠️ 本文描述 v0.2 旧版布局（左侧边栏 + 固定网格）。UI 已于 2026-12-22 重构为 Steam 大屏模式 v0.3（三段式壳层/虚拟化网格/手柄焦点引擎），现行结构以 [`kickoff-status-v1.0.md`](./kickoff-status-v1.0.md) 与 [`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint) 为准，本文仅作历史参考。
 >
 > 当前实现补注（v0.4.1；后续已迁入 `crates/retrobox-ui/ui/`）：`components/` 定义主题、卡片、按钮与设置行，`app.slint` 管理焦点、页面、详情与暂停菜单。首页先选中横卡，再点击选中项启动。游戏库单击卡片启动，星标切换收藏，省略号打开详情。游戏库和收藏都用分区 2，焦点按扁平索引移动，刷新以游戏 ID 找回位置。Slint 的 `content-y` 向下滚动时为负。

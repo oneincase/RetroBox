@@ -208,6 +208,14 @@ fn keyboard_routes_game_keys_and_pause_has_confirmation() {
     press(Key::DownArrow.into());
     press(Key::RightArrow.into());
     assert_eq!(ui.get_slot(), 1);
+    assert_eq!(ui.get_manual_slot_count() as usize, retrobox_save::MANUAL_SLOTS.len());
+    for expected in (2..10).chain([0]) {
+        press(Key::RightArrow.into());
+        assert_eq!(ui.get_slot(), expected);
+    }
+    press(Key::LeftArrow.into());
+    assert_eq!(ui.get_slot(), 9);
+    ui.set_slot(1);
     press(Key::DownArrow.into());
     snapshot(&ui, "pause");
     press(Key::Return.into());

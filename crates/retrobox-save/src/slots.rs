@@ -1,16 +1,16 @@
-//! 存档槽位策略与存在性统计：集中管理手动槽位（0-2）与自动槽位（99）语义。
+//! 存档槽位策略与存在性统计：集中管理手动槽位（0-9）与自动槽位（99）语义。
 
 use retrobox_domain::save::{AUTO_SLOT, NATIVE_SAVE_SLOT};
 use retrobox_sync::sync::{SyncEngine, SyncProvider};
 use std::collections::HashMap;
 
-/// 手动存档槽位（Slot 0/1/2）
-pub const MANUAL_SLOTS: [u32; 3] = [0, 1, 2];
+/// 手动存档槽位（Slot 01–10）
+pub const MANUAL_SLOTS: [u32; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
-/// 全部即时存档槽位（手动 0-2 + 自动 99）
-pub const ALL_SLOTS: [u32; 4] = [0, 1, 2, AUTO_SLOT];
+/// 全部即时存档槽位（手动 0-9 + 自动 99）
+pub const ALL_SLOTS: [u32; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, AUTO_SLOT];
 
-/// 单款游戏的本地存档槽位统计（只做轻量 stat，不读内容/不校验哈希）。
+/// 单款游戏的本地存档槽位统计（通常只探测文件，中断恢复时校验内容）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SaveAvailability {
     pub count: i32,
@@ -27,7 +27,7 @@ pub struct SlotDetail {
     pub core_id: String,
 }
 
-/// 探测单个游戏在全部槽位（0-2 + 自动 99）上的元数据详情。
+/// 探测单个游戏在全部槽位（0-9 + 自动 99）上的元数据详情。
 pub fn inspect_game_slots<P: SyncProvider>(
     engine: &SyncEngine<P>,
     game_id: &str,
@@ -62,9 +62,9 @@ pub fn delete_local_slot<P: SyncProvider>(
     engine.delete_local(game_id, slot)
 }
 
-/// 判断传入的槽位号是否为手动槽位（0-2）。
+/// 判断传入的槽位号是否为手动槽位（0-9）。
 pub fn is_manual_slot(slot: i32) -> bool {
-    (0..3).contains(&slot)
+    MANUAL_SLOTS.contains(&(slot as u32))
 }
 
 /// 根据是否自动槽位与 UI 当前选中槽位解析实际目标槽位号。
@@ -128,12 +128,34 @@ mod tests {
         assert!(!is_manual_slot(-1));
         assert!(is_manual_slot(0));
         assert!(is_manual_slot(2));
-        assert!(!is_manual_slot(3));
+        assert!(is_manual_slot(3));
+        assert!(is_manual_slot(9));
+        assert!(!is_manual_slot(10));
+        assert_eq!(ALL_SLOTS[..10], MANUAL_SLOTS);
         assert!(!is_manual_slot(AUTO_SLOT as i32));
 
         assert_eq!(resolve_slot(true, 1), AUTO_SLOT);
         assert_eq!(resolve_slot(false, 2), 2);
         assert_eq!(resolve_slot(false, -1), 0);
+    }
+
+    #[test]
+    fn ten_manual_slots_survive_reopen_without_affecting_auto_save() {
+        let root = temp_dir("ten-slots");
+        let open = || SyncEngine::new(LocalFolderProvider::new(&root).unwrap());
+        let engine = open();
+        for slot in ALL_SLOTS {
+            crate::manager::save_local_slot(&engine, "g", "nes", "core", slot, vec![slot as u8]).unwrap();
+        }
+        drop(engine);
+        let engine = open();
+        for slot in ALL_SLOTS {
+            assert_eq!(engine.load_local("g", slot).unwrap().unwrap().bytes, [slot as u8]);
+        }
+        assert!(delete_local_slot(&engine, "g", 9).unwrap());
+        assert!(!engine.has_local("g", 9));
+        assert!(engine.has_local("g", AUTO_SLOT));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -175,7 +197,7 @@ mod tests {
             .unwrap();
 
         let details = inspect_game_slots(&engine, "g1");
-        assert_eq!(details.len(), 4);
+        assert_eq!(details.len(), 11);
         assert!(!details[0].exists);
         assert!(details[1].exists);
         assert_eq!(details[1].size_bytes, 4);

@@ -265,6 +265,7 @@ pub(crate) fn run(
     ui.set_use_mac_traffic_lights(cfg!(target_os = "macos") && !native_frame);
     ui.set_native_frame(native_frame);
     ui.set_app_version(crate::updater::CURRENT_APP_VERSION.into());
+    ui.set_manual_slot_count(retrobox_save::MANUAL_SLOTS.len() as i32);
     ui.set_update_channel(initial_prefs.update_channel.clone().into());
     ui.set_update_mirror_url(initial_prefs.update_mirror_url.clone().into());
     ui.set_update_auto_check(initial_prefs.auto_check_updates);

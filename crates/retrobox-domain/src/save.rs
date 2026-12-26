@@ -7,7 +7,7 @@ use std::io::{BufReader, Read};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 自动存档槽位号（手动槽位为 0-2）
+/// 自动存档槽位号（手动槽位为 0-9）
 pub const AUTO_SLOT: u32 = 99;
 
 /// 原生目录存档快照槽位号（供 PSV `ux0/user/00/savedata/<tid>` 与 Wii U `mlc01/usr/save/<tid>` 复用同步管线）
