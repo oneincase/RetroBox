@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c1027">
+  <meta name="description" content="RetroBox 是开源的跨平台复古游戏模拟器，在 macOS、Windows 和 Linux 上管理游戏、调整画面和同步存档。">
+  <title>RetroBox · 跨平台复古游戏模拟器</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2036%2028%22%3E%3Cpath%20fill%3D%22%23ff8057%22%20d%3D%22M6%202h8v3h8V2h8v3h3v6h3v14h-3v3h-6v-3h-3v-3H12v3H9v3H3v-3H0V11h3V5h3z%22/%3E%0A%20%20%20%20%3Cpath%20fill%3D%22%2316172e%22%20d%3D%22M8%209h3v3h3v3h-3v3H8v-3H5v-3h3zm14%205h4v4h-4zm5-5h4v4h-4z%22/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="logo" viewBox="0 0 36 28">
+    <path fill="#ff8057" d="M6 2h8v3h8V2h8v3h3v6h3v14h-3v3h-6v-3h-3v-3H12v3H9v3H3v-3H0V11h3V5h3z"/>
+    <path fill="#16172e" d="M8 9h3v3h3v3h-3v3H8v-3H5v-3h3zm14 5h4v4h-4zm5-5h4v4h-4z"/>
+  </symbol>
+  <symbol id="git" viewBox="0 0 24 24"><path fill="currentColor" d="M12 0a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.3 1.9 1.3 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6A4.7 4.7 0 0 1 5.6 8c-.1-.3-.6-1.6.1-3.3 0 0 1-.3 3.4 1.3a11 11 0 0 1 6 0c2.3-1.6 3.3-1.3 3.3-1.3.7 1.7.2 3 .1 3.3a4.7 4.7 0 0 1 1.3 3.4c0 4.7-2.8 5.7-5.5 6 .4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A12 12 0 0 0 12 0"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2"/><path fill="currentColor" d="M10 7.5v9l7-4.5z"/></symbol>
+  <symbol id="get" viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M3 15v6h18v-6" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2.3"/></symbol>
+</svg>
+<div id="home">
+  <canvas aria-hidden="true"></canvas>
+  <header class="wrap">
+    <a class="brand" href="#home"><svg><use href="#logo"/></svg>RetroBox</a>
+    <button class="menu" aria-label="导航菜单" aria-controls="nav" aria-expanded="false">☰</button>
+    <nav id="nav">
+      <a href="#home">首页</a><a href="#features">功能亮点</a><a href="#platforms">支持平台</a><a href="#preview">界面预览</a><a href="#faq">常见问题</a>
+    </nav>
+    <a class="button git" href="https://github.com/oneincase/RetroBox"><svg><use href="#git"/></svg>GitHub <span>↗</span></a>
+  </header>
+  <main class="wrap hero">
+    <div class="intro">
+      <div class="label"><i></i>开源跨平台模拟器 <small>v0.3.0</small></div>
+      <h1>经典游戏，<br><em>随时接着玩。</em></h1>
+      <p>把 28 个平台的游戏装进一个游戏库。<br>即时存档、画面增强，换台电脑也能继续。</p>
+      <div class="buttons">
+        <a class="button primary" href="#download"><svg><use href="#get"/></svg>获取 RetroBox</a>
+        <a class="button" href="#preview" data-zoom><svg><use href="#play"/></svg>预览界面</a>
+      </div>
+      <div class="systems">
+        <svg viewBox="0 0 24 24"><path d="M18 1q-5 .4-5.5 5Q17 6 18 1M20 8c-3-4-6-1-8-1S6 4 3.5 9s2 14 5 14c2 0 2-1 4-1s3 1 4 1q3 0 5-6c-4-2-5-6-1.5-9"/></svg> macOS
+        <svg viewBox="0 0 24 24"><path d="M1 4l9-1.3V11H1zm11-1.6L23 1v10H12zM1 13h9v8.3L1 20zm11 0h11v10l-11-1.5z"/></svg> Windows
+        <svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 0C5 0 9 6 5 11l-3 6 2-1-3 5 6 2 3-1h4l3 1 6-2-3-5 2 1-3-6c-4-5 0-11-7-11M9 5h2v2H9zm4 0h2v2h-2zm-4 4 3-1 3 1-3 2zm0 2 3 1 3-1 2 6-3 3h-4l-3-3z"/></svg> Linux
+      </div>
+    </div>
+    <div class="device">
+      <div class="shell">
+        <div class="left">
+          <b class="led"></b>
+          <div class="pad"><b></b></div>
+          <div class="speaker"></div>
+        </div>
+        <button class="screen" data-zoom aria-label="放大当前界面"><img src="screenshots/home.png" alt="RetroBox 首页" width="1280" height="720"></button>
+        <div class="right">
+          <div class="keys"><b>X</b><b>Y</b><b>A</b><b>B</b></div>
+          <button data-step="-1" aria-label="上一张截图"></button>
+          <button data-step="1" aria-label="下一张截图"></button>
+        </div>
+        <strong>RetroBox</strong>
+      </div>
+    </div>
+  </main>
+</div>
+<section id="features" class="wrap">
+  <article><svg viewBox="0 0 24 24"><path d="M2 3h14v2h3v2h2v15H2z"/><path class="cut" d="M6 3h9v7H6zm0 11h11v8H6z"/><path d="M11 4h2v4h-2zM8 16h7v2H8z"/></svg><h2>即时存档</h2><p>10 个槽位，随时读档</p></article>
+  <article><svg viewBox="0 0 24 24"><path d="M1 3h22v16H13v1h5v2H6v-2h5v-1H1z"/><path class="cut" d="M3 5h18v11H3z"/><path d="M5 7h2v2H5zm12 0h2v2h-2zM7 9h10v2h2v4h-2v-2H7v2H5v-4h2z"/><path class="cut" d="M9 11h2v1H9zm5 0h2v1h-2z"/></svg><h2>画面增强</h2><p>CRT、LCD 与 xBR 滤镜</p></article>
+  <article><svg viewBox="0 0 36 28"><use href="#logo"/></svg><h2>多人同玩</h2><p>最多连接 4 个手柄</p></article>
+  <article><svg viewBox="0 0 24 24"><path d="M1 11h2V8h4V5h2V3h7v2h2v4h3v2h2v7h-2v2H3v-2H1z"/><path class="cut" d="M7 13h2v-2h2V9h2v2h2v2h2v2h-4v4h-2v-4H7z"/></svg><h2>加密同步</h2><p>通过 WebDAV 同步存档</p></article>
+</section>
+<section id="platforms" class="wrap block">
+  <div class="label">01 / PLATFORMS</div>
+  <h2>支持平台</h2>
+  <p>从家用机到街机，26 枚模拟核心覆盖 28 个平台。</p>
+  <div class="filters"></div>
+  <ul class="platforms"></ul>
+  <a class="link" href="https://github.com/oneincase/RetroBox#支持平台28-平台--26-核心">查看平台与核心对照表 ↗</a>
+</section>
+<section id="preview" class="wrap block">
+  <div class="label">02 / GALLERY</div>
+  <h2>界面预览</h2>
+  <div class="gallery">
+    <div class="choices"></div>
+    <button data-zoom aria-label="放大截图"><img src="screenshots/home.png" width="1280" height="720" alt="RetroBox 首页"></button>
+  </div>
+</section>
+<section id="faq" class="wrap block">
+  <div class="label">03 / FAQ</div><h2>常见问题</h2>
+  <details><summary>安装后，如何开始游戏？</summary><p>在游戏库中添加存放游戏的目录，扫描完成后选择游戏启动。RetroBox 不附带商业 ROM 或商业 BIOS，请自行准备有权使用的文件。部分平台还需要在核心设置中配置 BIOS。</p></details>
+  <details><summary>可以在两台电脑间继续同一个进度吗？</summary><p>可以。在两台电脑上配置同一个 WebDAV 存储并完成设备配对，先在原设备同步存档，再在另一台电脑同步后载入。即时存档依赖模拟核心，建议两端保持核心版本一致。</p></details>
+  <details><summary>所有游戏都支持即时存档和四人游玩吗？</summary><p>即时存档取决于核心支持。手柄可分配到 P1 至 P4，实际可用人数取决于游戏和平台。你也可以为不同平台单独设置键盘和手柄映射。</p></details>
+  <details><summary>RetroBox 免费吗？</summary><p>RetroBox 免费开源，主项目采用 GPL-3.0 许可证。第三方核心分别遵循各自的许可，部分仅限非商业用途。<a href="https://github.com/oneincase/RetroBox/blob/main/platforms/macos/THIRD_PARTY.md">查看第三方许可 ↗</a></p></details>
+</section>
+<section id="download" class="block">
+  <div class="wrap">
+    <div class="label">04 / GET RETROBOX</div><h2>获取 RetroBox</h2>
+    <p>适用于 macOS（Apple Silicon）、Windows 和 Linux（x86_64）。<br>安装包发布后可在 GitHub Releases 获取。当前可按快速开始指南从源码构建。</p>
+    <div class="buttons">
+      <a class="button primary" href="https://github.com/oneincase/RetroBox#快速开始">快速开始 ↗</a>
+      <a class="button" href="https://github.com/oneincase/RetroBox/releases">GitHub Releases ↗</a>
+    </div>
+  </div>
+</section>
+<footer class="wrap"><a class="brand" href="#home"><svg><use href="#logo"/></svg>RetroBox</a>
+  <a href="https://github.com/oneincase/RetroBox/issues">问题反馈 ↗</a>
+  <a href="https://github.com/oneincase/RetroBox/blob/main/LICENSE">GPL-3.0</a>
+</footer>
+<dialog aria-label="界面大图">
+  <img alt="">
+  <div><button data-step="-1" aria-label="上一张">←</button><span aria-live="polite"></span><button data-step="1" aria-label="下一张">→</button><button autofocus aria-label="关闭">×</button></div>
+</dialog>
+</body>
+</html>

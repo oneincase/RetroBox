@@ -1,0 +1,38 @@
+name: RetroBox Pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+      - name: Stage website
+        run: |
+          mkdir -p _site/screenshots
+          cp docs/index.html docs/site.css docs/site.js _site/
+          cp docs/screenshots/{home,library,detail-saves,playing-hud,gfx-shaders,core-options,controller-gamepad,controller-keyboard,settings-cores-bios}.png _site/screenshots/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
