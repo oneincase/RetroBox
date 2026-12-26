@@ -336,6 +336,29 @@ impl GameLibrary {
         &self.entries
     }
 
+    /// 与无筛选的最近游玩排序一致，只克隆首页实际需要的条目。
+    pub fn recent_entries(&self, limit: usize) -> Vec<GameEntry> {
+        use std::{cmp::Reverse, collections::BinaryHeap};
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut best = BinaryHeap::with_capacity(limit.min(self.entries.len()));
+        for (index, entry) in self.entries.iter().enumerate() {
+            let key = (Reverse(entry.last_played_at), entry.title.as_str(), index);
+            if best.len() < limit {
+                best.push(key);
+            } else if let Some(mut last) = best.peek_mut() {
+                if key < *last {
+                    *last = key;
+                }
+            }
+        }
+        best.into_sorted_vec()
+            .into_iter()
+            .map(|(_, _, index)| self.entries[index].clone())
+            .collect()
+    }
+
     pub fn wiiu_addons(&self) -> &[WiiuAddonEntry] {
         &self.wiiu_addons
     }
@@ -400,6 +423,10 @@ impl GameLibrary {
                     continue;
                 }
                 if favorites_only && !entry.favorite {
+                    continue;
+                }
+                if parts.is_empty() {
+                    scored.push((0, entry));
                     continue;
                 }
                 let title_lower = entry.title.to_ascii_lowercase();
@@ -2032,6 +2059,30 @@ mod tests {
         assert_eq!(lib.filter("ysiv", None, false, false)[0].title, "Ys IV The Dawn of Ys CN");
         // 有子串命中时不出 fuzzy 噪声
         assert_eq!(lib.filter("dead", None, false, false).len(), 1);
+    }
+
+    #[test]
+    fn limited_recent_matches_stable_order_including_ties() {
+        let library = GameLibrary {
+            index_path: PathBuf::new(),
+            entries: (0..100).map(|i| GameEntry {
+                id: i.to_string(),
+                title: format!("Game {}", i % 3),
+                platform: "nes".into(),
+                path: PathBuf::new(),
+                sha256: String::new(),
+                size: 0,
+                modified_at: 0,
+                cover_path: None,
+                favorite: false,
+                last_played_at: i % 5,
+            }).collect(),
+            wiiu_addons: Vec::new(),
+        };
+        let sorted = library.filter("", None, false, true);
+        for limit in [0, 1, 6, 18, 100, usize::MAX] {
+            assert_eq!(library.recent_entries(limit), sorted[..limit.min(sorted.len())]);
+        }
     }
 
     #[test]

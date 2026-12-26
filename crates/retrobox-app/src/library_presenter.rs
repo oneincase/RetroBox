@@ -448,11 +448,7 @@ pub(crate) fn refresh_library(
                         .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
                 });
             }
-            let recent = library_guard
-                .filter("", None, false, true)
-                .into_iter()
-                .take(6)
-                .collect::<Vec<_>>();
+            let recent = library_guard.recent_entries(6);
             // 平台计数直接借用 entries，不再 clone 整表（键用 owned 便于 drop）。
             let counts: HashMap<String, i32> = {
                 let mut m = HashMap::new();

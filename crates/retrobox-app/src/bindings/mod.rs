@@ -227,7 +227,7 @@ fn prepare_startup() -> Result<Startup, String> {
         },
     };
     let owned = owned_platform_set(&ctx.library);
-    let recent = ctx.library.lock().unwrap().filter("", None, false, true).into_iter().next();
+    let recent = ctx.library.lock().unwrap().recent_entries(1).pop();
     Ok(Startup { ctx, prefs, perf_on, pairing_status, owned, recent })
 }
 
@@ -461,12 +461,7 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
                     };
                     if changed > 0 {
                         let owned = owned_platform_set(&lib_bg);
-                        let top_recent = lib_bg
-                            .lock()
-                            .unwrap()
-                            .filter("", None, false, true)
-                            .into_iter()
-                            .next();
+                        let top_recent = lib_bg.lock().unwrap().recent_entries(1).pop();
                         let lib_ui = Arc::clone(&lib_bg);
                         let eng_ui = Arc::clone(&eng_bg);
                         let _ = weak_startup.upgrade_in_event_loop(move |ui| {
