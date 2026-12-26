@@ -243,7 +243,6 @@ impl InputPoller {
         poller
     }
 
-    #[cfg(test)]
     pub(super) fn new_headless() -> Self {
         Self {
             gilrs: None,
@@ -1131,7 +1130,7 @@ fn platform_key_defaults_and_unsupported_save_state() {
     input.clear_desktop();
 
     // 无游戏时 Runtime 报告不支持即时存档（退出流程走直接退出分支）
-    let rt = Runtime::new(|_| Err("no core".into()));
+    let rt = Runtime::new_headless(|_| Err("no core".into()));
     assert!(!rt.supports_save_state());
 }
 

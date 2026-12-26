@@ -83,16 +83,22 @@ pub struct AudioOutput {
 
 impl AudioOutput {
     pub fn new() -> Self {
+        Self::with_device(true)
+    }
+
+    pub(super) fn with_device(enabled: bool) -> Self {
         let queue = Arc::new(Mutex::new(StereoQueue::default()));
         let volume = Arc::new(AtomicU32::new(100));
         let muted = Arc::new(AtomicBool::new(false));
-        let stream = build_audio_stream(
+        let stream = if enabled {
+            build_audio_stream(
             Arc::clone(&queue),
             Arc::clone(&volume),
             Arc::clone(&muted),
         )
         .map_err(|e| eprintln!("Audio init failed: {e}"))
-        .ok();
+        .ok()
+        } else { None };
         if let Some(stream) = &stream {
             if let Err(e) = stream.play() {
                 eprintln!("Audio playback failed: {e}");
@@ -298,7 +304,7 @@ fn resamples_stereo_without_merging_channels() {
 
 #[test]
 fn unload_game_flushes_audio_and_stops_rumble_for_parked_and_regular_platforms() {
-    let mut rt = Runtime::new(|_| Err("no core".into()));
+    let mut rt = Runtime::new_headless(|_| Err("no core".into()));
     rt.platform = "nds".into();
     rt.active_game_id = Some("nds-game".into());
     rt.loaded_games.insert("nds".into(), "nds-game".into());

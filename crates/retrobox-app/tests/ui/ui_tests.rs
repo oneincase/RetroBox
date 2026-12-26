@@ -466,7 +466,7 @@ fn nds_save_exit_switch_and_resume() {
     ui.set_bios_bootable(true);
     ui.set_current_page("library".into());
     ui.show().unwrap();
-    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let rt = Rc::new(RefCell::new(Runtime::new_headless(load_platform_core)));
     let provider = retrobox_sync::sync::LocalFolderProvider::new(&root).unwrap();
     let session = ui_io::Session {
         io: ui_io::UiIo::new(&ui, rt.clone()),
@@ -578,7 +578,7 @@ fn platform_strip_reveals_focused_and_selected_chip() {
 fn psp_quality_panel_routes_controls_and_cancel_discards_draft() {
     use slint::Model;
     let ui = window();
-    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let rt = Rc::new(RefCell::new(Runtime::new_headless(load_platform_core)));
     let io = ui_io::UiIo::new(&ui, rt.clone());
     let path = std::env::temp_dir().join(format!("retrobox-{}.json", rand::random::<u64>()));
     let _display = graphics::bind(&ui, &io, rt.clone(), path.clone());
@@ -607,7 +607,7 @@ fn enhance_panel_controls_super_res_sharpness_and_frame_gen() {
     use retrobox_video::enhance::{FrameGenMode, SuperResMode};
     use slint::Model;
     let ui = window();
-    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let rt = Rc::new(RefCell::new(Runtime::new_headless(load_platform_core)));
     let io = ui_io::UiIo::new(&ui, rt.clone());
     let path = std::env::temp_dir().join(format!("retrobox-enh-{}.json", rand::random::<u64>()));
     let _display = graphics::bind(&ui, &io, rt.clone(), path.clone());
@@ -1622,7 +1622,7 @@ fn top_bar_drag_and_playing_save_exit_controls() {
 #[test]
 fn display_skips_duplicate_frame_jobs_and_reuploads_until_frame_or_option_changes() {
     let ui = window();
-    let rt_rc = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let rt_rc = Rc::new(RefCell::new(Runtime::new_headless(load_platform_core)));
     let io = ui_io::UiIo::new(&ui, rt_rc.clone());
     let path = std::env::temp_dir().join(format!("retrobox-dedup-{}.json", rand::random::<u64>()));
     let display = graphics::bind(&ui, &io, rt_rc.clone(), path.clone());
@@ -1890,7 +1890,7 @@ fn ui_io_core_lane_does_not_block_local_lane() {
     use std::time::Instant;
     i_slint_backend_testing::init_integration_test_with_system_time();
     let ui = AppWindow::new().unwrap();
-    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let rt = Rc::new(RefCell::new(Runtime::new_headless(load_platform_core)));
     let io = ui_io::UiIo::new(&ui, rt);
     let release_core = Arc::new(AtomicBool::new(false));
     let gate = Arc::clone(&release_core);
@@ -2061,7 +2061,7 @@ fn capture_frame_as_cover_updates_catalog_and_models() {
     let library = Arc::new(Mutex::new(catalog));
 
     let ui = window();
-    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let rt = Rc::new(RefCell::new(Runtime::new_headless(load_platform_core)));
     let io = ui_io::UiIo::new(&ui, Rc::clone(&rt));
 
     let item = retrobox_ui::LibraryGame {
@@ -3644,7 +3644,7 @@ fn batch4a_p0_pairing_escape_gfx_conflict_zorder_and_toast_fixes() {
     assert!(!ui.get_text_edit_active(), "Escape must exit WebDAV TextInput cleanly");
 
     // 3) P0-3: Detail Display targets per-game/platform scope, previews edited scope, Reset row Enter resets without closing
-    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let rt = Rc::new(RefCell::new(Runtime::new_headless(load_platform_core)));
     let io = ui_io::UiIo::new(&ui, Rc::clone(&rt));
     let path = env::temp_dir().join(format!("retrobox-4a-gfx-{}.json", rand::random::<u64>()));
     let display = graphics::bind(&ui, &io, Rc::clone(&rt), path.clone());
@@ -4386,7 +4386,7 @@ fn playing_page_preserves_transparent_rounded_corners_and_clears_when_fullscreen
 #[test]
 fn gfx_overlay_supports_ps2_internal_and_live_ps2_psv_anisotropy() {
     let ui = window();
-    let rt = Rc::new(RefCell::new(Runtime::new(load_platform_core)));
+    let rt = Rc::new(RefCell::new(Runtime::new_headless(load_platform_core)));
     let dir = env::temp_dir().join(format!("retrobox-gfx-ps2-psv-{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
     let io = ui_io::UiIo::new(&ui, Rc::clone(&rt));

@@ -430,7 +430,7 @@ fn interpolated_frames_schedule_into_pacing_queue_and_trigger_high_refresh() {
 fn perf_info_distinguishes_core_and_display_render_badges() {
     let mut display = Display::new();
     display.params = [256, 224, 1280, 1120, 0, 0, 0, 0];
-    let mut rt = Runtime::new(|_| Err("unused".into()));
+    let mut rt = Runtime::new_headless(|_| Err("unused".into()));
     rt.platform = "snes".into();
 
     display.telemetry = Some(EnhancementTelemetry {
@@ -462,7 +462,7 @@ fn perf_info_distinguishes_core_and_display_render_badges() {
 fn perf_info_and_submit_track_fg_backends_backpressure_and_1x_sharpen() {
     let mut display = Display::new();
     display.params = [256, 224, 1280, 1120, 0, 0, 0, 0];
-    let mut rt = Runtime::new(|_| Err("unused".into()));
+    let mut rt = Runtime::new_headless(|_| Err("unused".into()));
     rt.platform = "snes".into();
 
     // SuperRes::Off + FrameGen 开启：应显示插帧后端且保持非高刷降档

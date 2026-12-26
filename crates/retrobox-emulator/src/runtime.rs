@@ -346,6 +346,19 @@ impl Drop for Runtime {
 
 impl Runtime {
     pub fn new(loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>) -> Self {
+        Self::with_devices(loader, AudioOutput::new(), InputPoller::new())
+    }
+
+    /// 保留运行时逻辑和音频缓冲，不打开系统声卡或注册实体手柄。
+    pub fn new_headless(loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>) -> Self {
+        Self::with_devices(loader, AudioOutput::with_device(false), InputPoller::new_headless())
+    }
+
+    fn with_devices(
+        loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>,
+        audio: AudioOutput,
+        input: InputPoller,
+    ) -> Self {
         Self {
             remote: None,
             frame_pending: false,
@@ -363,8 +376,8 @@ impl Runtime {
             pending_io_surface: None,
             pending_frame_meta: None,
             display_aspect: 0.,
-            audio: AudioOutput::new(),
-            input: InputPoller::new(),
+            audio,
+            input,
             loader,
             sim: None,
             speed: 1,
@@ -1347,7 +1360,7 @@ fn rotates_rgba_counter_clockwise_per_rotation_value() {
 
 #[test]
 fn cached_core_caps_avoid_mutex_and_reset_on_unload() {
-    let mut rt = Runtime::new(|_| Err("no core".into()));
+    let mut rt = Runtime::new_headless(|_| Err("no core".into()));
     rt.active_game_id = Some("g1".into());
     rt.identity_cache = Some("Citra".into());
     rt.nominal_fps_cache = Some(59.83);
