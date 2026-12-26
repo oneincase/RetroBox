@@ -676,7 +676,9 @@ fn read_wiiu_cache_ready(
         }
     }
     // 刷新完成标记写入时间以维持 LRU 顺序
-    let _ = std::fs::write(&marker_path, rel.as_bytes());
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&marker_path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
     Some((candidate, addons))
 }
 
@@ -698,6 +700,15 @@ fn commit_wiiu_zip_plan<R: std::io::Read + std::io::Seek>(
     }
 
     std::fs::create_dir_all(base_dir).map_err(|e| format_wiiu_extract_io_error(&e))?;
+    // 清理 staging、LRU 淘汰和发布必须跨进程互斥，否则会删除另一个 worker 正在写入的目录。
+    let lock = std::fs::OpenOptions::new()
+        .read(true).write(true).create(true).truncate(false)
+        .open(base_dir.join(".extract.lock"))
+        .map_err(|e| format_wiiu_extract_io_error(&e))?;
+    lock.lock().map_err(|e| format_wiiu_extract_io_error(&e))?;
+    if let Some(existing) = read_wiiu_cache_ready(cache, require_addons_marker) {
+        return Ok(existing);
+    }
     prepare_wiiu_cache_space(base_dir, cache, needed_bytes)?;
     let staging = base_dir.join(format!(
         ".staging-{cache_key}-{}-{}",
