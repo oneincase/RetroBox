@@ -736,3 +736,6 @@ pub(crate) fn apply_cover_update(
         }
     }
 }
+
+#[cfg(test)]
+mod scale_tests;
