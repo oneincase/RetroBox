@@ -8,6 +8,7 @@ import base64
 import datetime
 import hashlib
 import json
+import os
 import pathlib
 import sys
 
@@ -79,7 +80,8 @@ def main() -> int:
         default=[],
         help="Spec formatted as KEY=KIND=/path/to/file",
     )
-    ap.add_argument("--signing-key-b64", default="")
+    ap.add_argument("--signing-key-b64", default=os.getenv("RETROBOX_RELEASE_SIGNING_KEY", ""))
+    ap.add_argument("--verify-key-b64", default=os.getenv("RETROBOX_UPDATE_PUBKEY_B64", ""))
     ap.add_argument("--output", required=True)
     args = ap.parse_args()
 
@@ -92,6 +94,8 @@ def main() -> int:
         key, kind, file_str = parts
         fpath = pathlib.Path(file_str)
         digest, size = sha256_file(fpath)
+        if not size or key in artifacts:
+            raise SystemExit(f"Empty or duplicate release artifact: {key}")
         artifacts[key] = {
             "kind": kind,
             "url": f"{base}/{fpath.name}",
@@ -112,10 +116,13 @@ def main() -> int:
         "artifacts": artifacts,
     }
     payload = canonical_signing_bytes(manifest)
-    if args.signing_key_b64.strip():
-        manifest["signature_ed25519"] = sign_ed25519(payload, args.signing_key_b64)
-    else:
-        manifest["signature_ed25519"] = ""
+    if not args.signing_key_b64.strip() or not artifacts:
+        raise SystemExit("Signing key and release artifacts are required")
+    manifest["signature_ed25519"] = sign_ed25519(payload, args.signing_key_b64)
+    if args.verify_key_b64:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        key = Ed25519PublicKey.from_public_bytes(base64.b64decode(args.verify_key_b64, validate=True))
+        key.verify(base64.b64decode(manifest["signature_ed25519"]), payload)
 
     out_path = pathlib.Path(args.output)
     out_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

@@ -3,6 +3,11 @@ name: RetroBox Desktop CI
 on:
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      include_macos:
+        type: boolean
+        default: true
   pull_request:
   workflow_dispatch:
     inputs:
@@ -15,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-ci-${{ github.ref }}
+  group: desktop-ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -29,6 +34,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Test release gates
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-cryptography
+          /usr/bin/python3 prototype/scripts/test_release_gate.py
       - name: Check Markdown links
         run: python3 prototype/scripts/check-docs.py
       - name: Check shell script syntax

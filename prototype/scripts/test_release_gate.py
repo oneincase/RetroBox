@@ -1,0 +1,71 @@
+"""Offline release checks. All keys are ephemeral."""
+import base64
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from release_gate import metadata, verify_keys
+
+
+def keys():
+    seed = os.urandom(32)
+    public = Ed25519PrivateKey.from_private_bytes(seed).public_key()
+    raw = public.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return base64.b64encode(raw).decode(), base64.b64encode(seed).decode()
+
+
+class ReleaseGateTests(unittest.TestCase):
+    def test_manual_and_tag_routes(self):
+        for channel in (None, "stable"):
+            self.assertEqual(metadata("v0.3.1", channel, "0.3.1")["tag"], "v0.3.1")
+        for channel in (None, "beta"):
+            for version in ("0.3.1-beta.2", "v0.3.1-rc.1"):
+                self.assertEqual(metadata(version, channel, "0.3.1")["tag"], "beta-latest")
+
+    def test_reject_mislabelled_or_invalid_builds(self):
+        for raw, channel in [("0.3.1", "beta"), ("0.3.1-beta.1", "stable"),
+                             ("0.3.0", "stable"), ("0.3.1-beta.01", None),
+                             ("0.3.1\ntag=test", None), ("0.3.1+meta", None)]:
+            with self.assertRaises(ValueError):
+                metadata(raw, channel, "0.3.1")
+
+    def test_require_matching_keys(self):
+        public, private = keys()
+        verify_keys(public, private)
+        with self.assertRaises(InvalidSignature):
+            verify_keys(public, keys()[1])
+        for pair in [(public, ""), ("", private)]:
+            with self.assertRaises(ValueError):
+                verify_keys(*pair)
+
+    def test_manifest_round_trip(self):
+        public, private = keys()
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder) / "test.dmg"
+            output = Path(folder) / "release-v1.json"
+            cmd = [sys.executable, str(Path(__file__).with_name("sign-release-manifest.py")),
+                   "--version", "0.3.1", "--base-url", "https://example.invalid",
+                   "--artifact", f"macos-aarch64-dmg=dmg={archive}", "--output", str(output)]
+            env = dict(os.environ, RETROBOX_UPDATE_PUBKEY_B64=public,
+                       RETROBOX_RELEASE_SIGNING_KEY=private)
+            archive.write_bytes(b"")
+            self.assertNotEqual(subprocess.run(cmd, env=env, capture_output=True).returncode, 0)
+            archive.write_bytes(b"sample")
+            subprocess.run(cmd, env=env, check=True)
+            manifest = json.loads(output.read_text())
+            self.assertEqual(manifest["artifacts"]["macos-aarch64-dmg"]["size_bytes"], 6)
+            self.assertTrue(manifest["signature_ed25519"])
+            env["RETROBOX_UPDATE_PUBKEY_B64"] = keys()[0]
+            self.assertNotEqual(subprocess.run(cmd, env=env, capture_output=True).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

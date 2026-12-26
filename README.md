@@ -132,7 +132,7 @@ python3 prototype/scripts/check-docs.py
 |---|---|---|
 | [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) | `push (main)` / `pull_request` / 手动 | Rust `-D warnings` 静态检查、全工作区单元测试（含 `retrobox-ui` 测试）、Shell / YAML / Markdown 断链校验；**不编译核心**。 |
 | [`.github/workflows/cores-ci.yml`](./.github/workflows/cores-ci.yml) | **`cores-*` 标签** / `release.yml` 调用 / 手动 | 三端（`macos-15` / `windows-2022` / `ubuntu-22.04`）核心构建、`all_bundled_cores_pass_abi_and_loader_probe` 与包体冒烟。<br/>• **缓存复用**：`actions/cache/restore` + `save` 按 `build-cores-*` 与 `*.patch` 哈希缓存 26 核心 + JRE + PPSSPP/FreeJ2ME 资产 + `licenses/`，命中并校验完整即跳过编译器安装与编译，直接跑当前代码 ABI 探针与打包（支持 `force_rebuild_cores=true` 强制重建）。<br/>• **产物复用**：每次全核运行上传 30 天保留的 `cores-macos-arm64`、`cores-windows-x86_64`、`cores-linux-x86_64`，可供本地下载或传入 `cores_run_id` 跨运行直接复用。 |
-| [`.github/workflows/release.yml`](./.github/workflows/release.yml) | **`v*.*.*` 标签** / 手动 | 5 秒 `preflight` 凭据预检 → `workflow_call` 复用 `cores-ci.yml`（命中缓存时几分钟内直出包体）→ 校验 6 份安装包并签名发布 `release-v1.json`。 |
+| [`.github/workflows/release.yml`](./.github/workflows/release.yml) | **`v*.*.*` 标签** / 手动 | 校验版本、频道和签名密钥，核对三端程序内置版本与公钥，签名覆盖六包。Beta / RC 发布至 `beta-latest`，正式版还需同提交 Desktop CI 通过，只创建待验收草稿。[发布步骤](./docs/desktop-release-readiness-v1.0.md) |
 
 ---
 

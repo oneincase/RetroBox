@@ -252,6 +252,9 @@ jobs:
           RETROBOX_UPDATE_PUBKEY_B64: ${{ inputs.update_pubkey_b64 || vars.RETROBOX_UPDATE_PUBKEY_B64 }}
         run: |
           bash prototype/scripts/package-dmg.sh
+          if [[ -n "$RETROBOX_UPDATE_PUBKEY_B64" ]]; then
+            target/RetroBox.app/Contents/MacOS/retrobox --verify-release-build "$VERSION" "$RETROBOX_UPDATE_PUBKEY_B64"
+          fi
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent target/RetroBox.app "dist/RetroBox-${VERSION}-macos-arm64.app.zip"
           cp "target/RetroBox-${VERSION}-macos-arm64.dmg" "dist/RetroBox-${VERSION}-macos-arm64.dmg"
@@ -467,6 +470,10 @@ jobs:
           $ver = "${{ steps.cfg.outputs.version }}"
           if ("${{ steps.cfg.outputs.package_release }}" -eq "true") {
             ./prototype/scripts/package-windows.ps1 -Version $ver
+            if ($env:RETROBOX_UPDATE_PUBKEY_B64) {
+              $probe = Start-Process -FilePath "target/win-dist/RetroBox.exe" -ArgumentList @("--verify-release-build", $ver, $env:RETROBOX_UPDATE_PUBKEY_B64) -Wait -PassThru
+              if ($probe.ExitCode -ne 0) { throw "Embedded release metadata mismatch" }
+            }
           } else {
             ./prototype/scripts/build-windows.ps1
           }
@@ -704,6 +711,9 @@ jobs:
           RETROBOX_UPDATE_PUBKEY_B64: ${{ inputs.update_pubkey_b64 || vars.RETROBOX_UPDATE_PUBKEY_B64 }}
         run: |
           bash prototype/scripts/package-linux.sh
+          if [[ -n "$RETROBOX_UPDATE_PUBKEY_B64" ]]; then
+            target/RetroBox.AppDir/AppRun --verify-release-build "$VERSION" "$RETROBOX_UPDATE_PUBKEY_B64"
+          fi
           test -x target/RetroBox.AppDir/AppRun
           test -f target/RetroBox.AppDir/usr/lib/retrobox/cores/ruffle_libretro.so
           test -f target/RetroBox.AppDir/usr/lib/retrobox/cores/freej2me_libretro.so

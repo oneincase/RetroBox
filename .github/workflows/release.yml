@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.3.0 or 0.3.1-beta.1)"
+        description: "Release version (e.g. 0.3.1 or 0.3.1-beta.1)"
         required: true
       channel:
         description: "Update channel"
         type: choice
         options: [stable, beta]
-        default: stable
+        default: beta
       force_rebuild_cores:
         description: "Bypass cached cores and rebuild/refetch from scratch"
         type: boolean
@@ -28,7 +28,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: desktop-release
   cancel-in-progress: false
 
 jobs:
@@ -40,54 +40,31 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       channel: ${{ steps.meta.outputs.channel }}
       tag: ${{ steps.meta.outputs.tag }}
-      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
+      - name: Install signing dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-cryptography
       - name: Validate release metadata & signing config
         id: meta
         env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          CORES_RUN_ID: ${{ inputs.cores_run_id }}
           RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
           RETROBOX_RELEASE_SIGNING_KEY: ${{ secrets.RETROBOX_RELEASE_SIGNING_KEY }}
         run: |
           python3 prototype/scripts/check-docs.py
           for script in prototype/scripts/*.sh; do bash -n "$script" || exit 1; done
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            VERSION="${{ github.event.inputs.version }}"
-            VERSION="${VERSION#v}"
-            CHANNEL="${{ github.event.inputs.channel }}"
-            if [[ "$VERSION" == *-* ]]; then CHANNEL="beta"; fi
-            if [[ "$CHANNEL" == "beta" ]]; then
-              TAG="beta-latest"
-              PRERELEASE="true"
-            else
-              TAG="v${VERSION}"
-              PRERELEASE="false"
-            fi
-          else
-            TAG="${{ github.ref_name }}"
-            VERSION="${TAG#v}"
-            if [[ "$VERSION" == *-* ]]; then
-              CHANNEL="beta"
-              PRERELEASE="true"
-            else
-              CHANNEL="stable"
-              PRERELEASE="false"
-            fi
-          fi
-          if [[ "${{ github.event_name }}" == "push" ]]; then
-            if [[ -z "${RETROBOX_UPDATE_PUBKEY_B64:-}" ]]; then
-              echo "::error::Repository variable RETROBOX_UPDATE_PUBKEY_B64 must be configured for tagged releases." >&2
-              exit 1
-            fi
-            if [[ -z "${RETROBOX_RELEASE_SIGNING_KEY:-}" ]]; then
-              echo "::error::Secret RETROBOX_RELEASE_SIGNING_KEY must be configured for tagged releases." >&2
-              exit 1
-            fi
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          /usr/bin/python3 prototype/scripts/release_gate.py
+
+  desktop-ci:
+    needs: preflight
+    if: needs.preflight.outputs.channel == 'stable'
+    uses: ./.github/workflows/ci.yml
+    with:
+      include_macos: true
 
   build-and-verify:
     needs: [preflight]
@@ -103,7 +80,12 @@ jobs:
       update_pubkey_b64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 || '' }}
 
   publish-signed-manifest:
-    needs: [preflight, build-and-verify]
+    needs: [preflight, desktop-ci, build-and-verify]
+    if: >-
+      ${{ !cancelled() && needs.preflight.result == 'success' &&
+          needs.build-and-verify.result == 'success' &&
+          (needs.desktop-ci.result == 'success' ||
+           (needs.preflight.outputs.channel == 'beta' && needs.desktop-ci.result == 'skipped')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
@@ -115,12 +97,16 @@ jobs:
           pattern: release-*
           path: dist-all
           merge-multiple: true
-      - name: Sign release-v1.json manifest
-        env:
-          RETROBOX_RELEASE_SIGNING_KEY: ${{ secrets.RETROBOX_RELEASE_SIGNING_KEY }}
+      - name: Install signing dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-cryptography
+      - name: Sign release-v1.json manifest
+        env:
+          RETROBOX_RELEASE_SIGNING_KEY: ${{ secrets.RETROBOX_RELEASE_SIGNING_KEY }}
+          RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
+        run: |
+          : "${RETROBOX_UPDATE_PUBKEY_B64:?missing verification key}"
           VERSION="${{ needs.preflight.outputs.version }}"
           CHANNEL="${{ needs.preflight.outputs.channel }}"
           TAG="${{ needs.preflight.outputs.tag }}"
@@ -133,35 +119,42 @@ jobs:
             "dist-all/RetroBox-${VERSION}-linux-x86_64.AppImage" \
             "dist-all/RetroBox-${VERSION}-linux-x86_64.tar.gz"
           do
-            if [[ ! -f "$f" ]]; then
+            if [[ ! -s "$f" ]]; then
               echo "::error::Missing expected release artifact: $f" >&2
               exit 1
             fi
           done
           ARGS=(
+            --artifact "macos-aarch64-dmg=dmg=dist-all/RetroBox-${VERSION}-macos-arm64.dmg"
             --artifact "macos-aarch64-app-zip=app-zip=dist-all/RetroBox-${VERSION}-macos-arm64.app.zip"
             --artifact "windows-x86_64-portable=portable-zip=dist-all/RetroBox-${VERSION}-windows-x86_64-portable.zip"
             --artifact "windows-x86_64-installer=nsis-installer=dist-all/RetroBox-${VERSION}-windows-x86_64-setup.exe"
             --artifact "linux-x86_64-appimage=appimage=dist-all/RetroBox-${VERSION}-linux-x86_64.AppImage"
             --artifact "linux-x86_64-tar=tar-gz=dist-all/RetroBox-${VERSION}-linux-x86_64.tar.gz"
           )
-          if [[ -n "${RETROBOX_RELEASE_SIGNING_KEY:-}" ]]; then
-            python3 prototype/scripts/sign-release-manifest.py \
-              --version "$VERSION" \
-              --channel "$CHANNEL" \
-              --base-url "$BASE_URL" \
-              "${ARGS[@]}" \
-              --signing-key-b64 "${RETROBOX_RELEASE_SIGNING_KEY}" \
-              --output dist-all/release-v1.json
-          elif [[ "${{ github.event_name }}" == "push" ]]; then
-            echo "::error::Secret RETROBOX_RELEASE_SIGNING_KEY must be configured for tagged releases." >&2
-            exit 1
-          else
-            echo "WARNING: RETROBOX_RELEASE_SIGNING_KEY secret not set; skipping release-v1.json signing on manual dispatch."
+          /usr/bin/python3 prototype/scripts/sign-release-manifest.py \
+            --version "$VERSION" --channel "$CHANNEL" --base-url "$BASE_URL" \
+            "${ARGS[@]}" --output dist-all/release-v1.json
+      - name: Create stable draft for acceptance
+        if: needs.preflight.outputs.channel == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            existing=$(git ls-remote --tags origin "refs/tags/$TAG")
+            if [[ -n "$existing" ]]; then
+              echo "::error::Tag already exists. Use the original tag workflow."
+              exit 1
+            fi
           fi
-      - name: Upload GitHub Release assets
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --generate-notes dist-all/*
+      - name: Publish beta update feed
+        if: needs.preflight.outputs.channel == 'beta'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.preflight.outputs.tag }}
-          prerelease: ${{ needs.preflight.outputs.prerelease == 'true' }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          fail_on_unmatched_files: true
           files: dist-all/*
