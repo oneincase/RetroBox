@@ -469,8 +469,7 @@ jobs:
           if (-not (Test-Path "target/win-dist/cores/vita3k_libretro.dll")) { throw "Missing vita3k_libretro.dll" }
           if (-not (Test-Path "target/win-dist/cores/cemu_libretro.dll")) { throw "Missing cemu_libretro.dll" }
           if (-not (Test-Path "target/win-dist/jre/bin/javaw.exe")) { throw "Missing bundled JRE javaw.exe" }
-          & target/win-dist/RetroBox.exe --export-icon-png target/ci-win-icon.png
-          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "target/ci-win-icon.png")) { throw "Icon export failed on Windows" }
+          ./prototype/scripts/export-windows-icon.ps1 -Executable target/win-dist/RetroBox.exe -Destination target/ci-win-icon.png
           if ("${{ steps.cfg.outputs.package_release }}" -eq "true") {
             $zipPath = "target\RetroBox-$ver-windows-x86_64-portable.zip"
             $exePath = "target\RetroBox-$ver-windows-x86_64-setup.exe"

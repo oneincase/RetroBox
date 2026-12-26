@@ -84,6 +84,11 @@ jobs:
           RUST_MIN_STACK: "8388608"
         run: cargo test --locked --workspace --no-fail-fast -- --test-threads=1
 
+      - name: Check Windows GUI icon export with spaces in the path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./prototype/scripts/export-windows-icon.ps1 -Executable target/debug/retrobox.exe -Destination "target/icon test/desktop.png"
+
   macos-check-and-test:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_macos }}
     name: macOS arm64

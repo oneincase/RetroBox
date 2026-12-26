@@ -47,7 +47,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Initial cargo build failed" }
 
     if (-not $BuiltSinglePass) {
-        & $Exe --export-icon-png $IconPng
+        & (Join-Path $ScriptDir "export-windows-icon.ps1") -Executable $Exe -Destination $IconPng
         if (Get-Command magick -ErrorAction SilentlyContinue) {
             & magick $IconPng -define icon:auto-resize=256,128,64,48,32,16 $IconIco
         } elseif (Get-Command python -ErrorAction SilentlyContinue) {
