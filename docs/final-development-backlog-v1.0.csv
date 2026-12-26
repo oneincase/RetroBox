@@ -60,7 +60,7 @@ SYNC-001,P0,定义 SaveArtifact 和版本元数据,"BE, TL","SAVE-001, LIB-001",
 SYNC-002,P0,实现本地同步队列和哈希校验,BE,"SYNC-001, SAVE-002",5 天,同步队列,离线写入可排队，重启后队列不丢失
 SYNC-003,P1,实现 SyncProvider 抽象,"BE, TL",SYNC-001,3 天,Provider 接口和本地文件夹实现,业务层不依赖云厂商，上传和下载可回归
 SYNC-004,P1,实现冲突检测和备份恢复,"BE, QA","SYNC-002, SYNC-003",6 天,冲突三选一与数据和元信息成对备份,保留本地后可从列表恢复远端版本及上一代本地版本，双机待验收
-SYNC-005,P1,实现同步设置和状态组件,"UI, BE","UI-008, SYNC-002",5 天,"5 态云图标+设置页 WebDAV 配置/连接测试/全库批量同步/备份恢复面板（v0.5.96）",界面状态与本地同步/备份恢复接口接入；真实云端待验收
+SYNC-005,P1,实现同步设置和状态组件,"UI, BE","UI-008, SYNC-002",5 天,同步状态、WebDAV 设置、独立连接测试、全库同步与备份恢复面板,测试连接不触发保存，真实云端待验收
 SYNC-006,P1,实现启动前云端存档提示,"UI, BE","SYNC-004, UI-010",4 天,"Session::launch_with_precheck 与 bindings.rs 启动前 WebDAV 探测（自动拉取/离线本地降级/冲突暂停并接入三选一浮层续传，v0.2.0）",无头 UI、离线回落与同步引擎冲突测试通过；真实远程库端到端待实机复测
 SYNC-007,P2,接入 WebDAV provider,"BE, PLAT","SYNC-003, LEGAL-002",8 天,"WebDAVProvider（含 test_connection、HTTPS/Keychain 配置、端到端加密）（v0.5.96）",本机 HTTP 集成测试通过；自托管 HTTPS 实机待验收
 SYNC-008,P1,实现首次配对码和共享密钥派生,"BE, UI","SYNC-003, SYNC-005",5 天,"SPAKE2 配对码（5 分钟 UI 倒计时）与手动 IPv4/PIN 输入校验（v0.5.96）",回环回归通过；双机实机互联待验收

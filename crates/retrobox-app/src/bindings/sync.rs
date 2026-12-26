@@ -414,37 +414,52 @@ pub(super) fn bind_sync_and_pairing(
             let Some(ui) = weak.upgrade() else { return };
             let url = url.trim().to_owned();
             let user = user.trim().to_owned();
-            {
-                let mut guard = prefs.lock().unwrap();
-                guard.sync_mode = "webdav".into();
-                guard.webdav_url = url.clone();
-                guard.webdav_user = user;
-                guard.save_async(root.clone());
+            if url.is_empty() {
+                ui.set_toast(if ui.get_is_english() { "Enter WebDAV URL" } else { "请输入 WebDAV HTTPS 地址" }.into());
+                return;
             }
-            ui.set_sync_mode("webdav".into());
-            ui.set_webdav(true);
+            let prefs = Arc::clone(&prefs);
+            let root = root.clone();
             let store = store.clone();
             let password = password.to_string();
             let passphrase = passphrase.to_string();
             let weak = ui.as_weak();
-            std::thread::spawn(move || {
-                if !password.is_empty() {
-                    let _ = store.set(SECRET_WEBDAV_PASSWORD, &password);
-                }
-                if !passphrase.is_empty() {
-                    let _ = store.set(SECRET_SYNC_PASSPHRASE, &passphrase);
-                }
+            submit(Task::SaveDav, move || {
+                let result = (|| -> Result<(), String> {
+                    let _guard = crate::prefs::cloud_gate()?;
+                    let same_account = {
+                        let current = prefs.lock().unwrap();
+                        current.webdav_url.trim_end_matches('/') == url.trim_end_matches('/')
+                            && current.webdav_user == user
+                    };
+                    if sync::rotation_pending(&store)? && (!same_account || !passphrase.is_empty()) {
+                        return Err("请先使用原账户完成配对密钥轮换".into());
+                    }
+                    if !same_account && password.is_empty() && store.get(SECRET_WEBDAV_PASSWORD)?.is_some() {
+                        return Err("更换 WebDAV 地址或用户时请重新输入密码".into());
+                    }
+                    if !password.is_empty() {
+                        store.set(SECRET_WEBDAV_PASSWORD, &password)?;
+                    }
+                    if !passphrase.is_empty() {
+                        store.set(SECRET_SYNC_PASSPHRASE, &passphrase)?;
+                    }
+                    let mut guard = prefs.lock().unwrap();
+                    guard.sync_mode = "webdav".into();
+                    guard.webdav_url = url;
+                    guard.webdav_user = user;
+                    guard.save_async(root);
+                    Ok(())
+                })();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_toast(
-                        if url.is_empty() {
-                            if ui.get_is_english() { "Enter WebDAV URL" } else { "请输入 WebDAV HTTPS 地址" }
-                        } else if ui.get_is_english() {
-                            "WebDAV settings saved"
-                        } else {
-                            "已保存 WebDAV 与密钥库配置"
-                        }
-                        .into(),
-                    );
+                    if let Err(e) = result { return show_load_error(&ui, &e); }
+                    ui.set_sync_mode("webdav".into());
+                    ui.set_webdav(true);
+                    ui.set_toast(if ui.get_is_english() {
+                        "WebDAV settings saved"
+                    } else {
+                        "已保存 WebDAV 与密钥库配置"
+                    }.into());
                 });
             });
         }
@@ -458,6 +473,8 @@ pub(super) fn bind_sync_and_pairing(
         move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut snapshot = prefs.lock().unwrap().clone();
+            let same_account = snapshot.webdav_url.trim_end_matches('/') == ui.get_webdav_url().trim().trim_end_matches('/')
+                && snapshot.webdav_user == ui.get_webdav_user().trim();
             snapshot.sync_mode = "webdav".into();
             snapshot.webdav_url = ui.get_webdav_url().trim().to_owned();
             snapshot.webdav_user = ui.get_webdav_user().trim().to_owned();
@@ -466,32 +483,19 @@ pub(super) fn bind_sync_and_pairing(
             let store = store.clone();
             let root = root.clone();
             let weak = ui.as_weak();
-            std::thread::spawn(move || {
+            submit(Task::TestDav, move || {
                 let res = (|| -> Result<(), String> {
-                    if !pw_in.is_empty() {
-                        let _ = store.set(SECRET_WEBDAV_PASSWORD, &pw_in);
-                    }
-                    if !pp_in.is_empty() {
-                        let _ = store.set(SECRET_SYNC_PASSPHRASE, &pp_in);
-                    }
-                    let pass = if !pw_in.is_empty() {
+                    let pass = if pw_in.is_empty() && same_account {
+                        store.get(SECRET_WEBDAV_PASSWORD)?.unwrap_or_default()
+                    } else {
                         pw_in
-                    } else {
-                        store
-                            .get(SECRET_WEBDAV_PASSWORD)
-                            .ok()
-                            .flatten()
-                            .unwrap_or_default()
                     };
-                    let key = if !pp_in.is_empty() {
+                    let key = if !pp_in.trim().is_empty() {
                         pp_in
+                    } else if let Some(saved) = store.get(SECRET_SYNC_PASSPHRASE)?.filter(|s| !s.trim().is_empty()) {
+                        saved
                     } else {
-                        store
-                            .get(SECRET_SYNC_PASSPHRASE)
-                            .ok()
-                            .flatten()
-                            .filter(|s| !s.trim().is_empty())
-                            .or_else(|| store.get(pairing::KEY).ok().flatten())
+                        store.get(pairing::KEY)?
                             .ok_or_else(|| "Missing encryption passphrase or pairing key".to_owned())?
                     };
                     let dav = WebDavProvider::new(

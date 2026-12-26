@@ -1223,7 +1223,7 @@ export component AppWindow inherits Window {
             if index == 0 { toggle-sync-mode(); }
             else if index == 1 { choose-local-sync-dir(); }
             else if sync-mode == "webdav" {
-                if index == 2 { save-webdav-config(webdav-url, webdav-user, webdav-password, sync-passphrase); test-webdav(); }
+                if index == 2 { test-webdav(); }
                 else if index == 3 { save-webdav-config(webdav-url, webdav-user, webdav-password, sync-passphrase); }
                 else if index == 4 { sync-all-saves(); }
                 else if index == 5 { sync-now(); }

@@ -412,24 +412,19 @@ pub(crate) fn resolve_webdav_params(
             Ok(v) => v,
             Err(_) => store
                 .get(SECRET_WEBDAV_PASSWORD)
-                .ok()
-                .flatten()
+                .map_err(|_| "storage")?
                 .unwrap_or_default(),
         };
-        let manual = env::var("RETROBOX_SYNC_PASSWORD")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                store
-                    .get(SECRET_SYNC_PASSPHRASE)
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty())
-            });
+        let manual = match env::var("RETROBOX_SYNC_PASSWORD").ok().filter(|s| !s.trim().is_empty()) {
+            Some(value) => Some(value),
+            None => store.get(SECRET_SYNC_PASSPHRASE)
+                .map_err(|_| "storage")?
+                .filter(|s| !s.trim().is_empty()),
+        };
         let (passphrase, uses_pairing_key) = match manual {
             Some(v) => (v, false),
             None => (
-                store.get(pairing::KEY).ok().flatten().ok_or("key")?,
+                store.get(pairing::KEY).map_err(|_| "storage")?.ok_or("key")?,
                 true,
             ),
         };
@@ -446,6 +441,12 @@ pub(crate) fn resolve_webdav_params(
     Ok(None)
 }
 
+// 启动前检查在核心线程执行，同步及迁移在串行同步线程执行。
+pub(crate) fn cloud_gate() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    GATE.try_lock().map_err(|_| "云同步繁忙，请稍后重试".to_string())
+}
+
 /// 根据环境覆盖、应用偏好与密钥库构造同步后端。
 pub(crate) fn build_sync_provider(
     default_root: &Path,
@@ -453,6 +454,9 @@ pub(crate) fn build_sync_provider(
     store: &dyn CredentialStore,
 ) -> Result<Box<dyn SyncProvider + Send + Sync>, &'static str> {
     if let Some(params) = resolve_webdav_params(default_root, prefs, store)? {
+        if retrobox_sync::sync::rotation_pending(store).map_err(|_| "storage")? {
+            return Err("changed");
+        }
         return Ok(Box::new(
             WebDavProvider::new(
                 params.local_root,
@@ -590,6 +594,28 @@ mod tests {
         store.set(SECRET_SYNC_PASSPHRASE, "my-strong-secret").unwrap();
         assert!(build_sync_provider(&dir, &prefs, &store).is_ok());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_manual_secret_must_not_fall_back_to_pairing_key() {
+        struct Locked;
+        impl CredentialStore for Locked {
+            fn get(&self, key: &str) -> Result<Option<String>, String> {
+                match key {
+                    SECRET_SYNC_PASSPHRASE => Err("locked".into()),
+                    pairing::KEY => Ok(Some("existing".into())),
+                    _ => Ok(None),
+                }
+            }
+            fn set(&self, _: &str, _: &str) -> Result<(), String> { unreachable!() }
+            fn delete(&self, _: &str) -> Result<(), String> { unreachable!() }
+        }
+        let prefs = AppPrefs {
+            sync_mode: "webdav".into(),
+            webdav_url: "https://dav.example.com".into(),
+            ..Default::default()
+        };
+        assert_eq!(resolve_webdav_params(Path::new("."), &prefs, &Locked).err(), Some("storage"));
     }
 
     #[test]

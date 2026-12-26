@@ -684,7 +684,7 @@ export component SettingsPage inherits Rectangle {
                                 }
                                 HorizontalLayout {
                                     height: 36px; spacing: 10px; alignment: end;
-                                    PillButton { width: 120px; height: 36px; label: UiText.tx(is-english, "Test", "测试连接"); focused: ui-zone == 2 && ui-index == 2; clicked => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); root.test-webdav(); } }
+                                    PillButton { width: 120px; height: 36px; label: UiText.tx(is-english, "Test", "测试连接"); focused: ui-zone == 2 && ui-index == 2; clicked => { focus-home(); root.test-webdav(); } }
                                     PillButton { width: 120px; height: 36px; accent: true; label: UiText.tx(is-english, "Save", "保存配置"); focused: ui-zone == 2 && ui-index == 3; clicked => { focus-home(); root.save-webdav-config(root.webdav-url, root.webdav-user, root.webdav-password, root.sync-passphrase); } }
                                 }
                             }

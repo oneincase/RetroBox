@@ -1354,11 +1354,11 @@ fn settings_focus_navigation_covers_updater_webdav_cores_and_mapper() {
     ui.set_ui_index(2);
     ui.invoke_ui_action("confirm".into());
     assert_eq!(tested.get(), 1);
-    assert_eq!(saved_dav.get(), 1);
+    assert_eq!(saved_dav.get(), 0, "test connection must not persist credentials");
     ui.invoke_ui_action("down".into());
     assert_eq!(ui.get_ui_index(), 3);
     ui.invoke_ui_action("confirm".into());
-    assert_eq!(saved_dav.get(), 2);
+    assert_eq!(saved_dav.get(), 1);
     ui.invoke_ui_action("down".into());
     assert_eq!(ui.get_ui_index(), 4);
     ui.invoke_ui_action("confirm".into());
