@@ -813,3 +813,77 @@ fn wiiu_real_folder_dedup_and_addon_launch_smoke() {
     drop(remote);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// QA-003 长稳回归，合成样本只写临时目录，不依赖商业游戏。
+#[test]
+#[ignore = "10-minute isolated FCEUmm soak with generated iNES sample"]
+fn synthetic_nes_ten_minute_soak() {
+    use std::time::{Duration, Instant};
+    let _guard = SERIAL.lock().unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "retrobox-soak-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let rom = root.join("sample.nes");
+    std::fs::write(&rom, build_minimal_homebrew_ines_rom()).unwrap();
+    let launch = || {
+        runtime::core_process::Remote::start(
+            env!("CARGO_BIN_EXE_retrobox").as_ref(),
+            &rom,
+            &root,
+            "nes",
+        )
+        .unwrap()
+    };
+    let core = launch();
+    let start = Instant::now();
+    let period = Duration::from_nanos(1_000_000_000 / 60);
+    let mut next = start;
+    let mut timings = Vec::with_capacity(36_000);
+    let mut frames = 0;
+    let mut samples = 0;
+    let mut saved = Vec::new();
+    for minute in 1..=10 {
+        let previous = (frames, samples);
+        while start.elapsed() < Duration::from_secs(minute * 60) {
+            let before = Instant::now();
+            let output = core.frame(u16::from(frames % 120 < 10), None).unwrap();
+            timings.push(before.elapsed().as_micros());
+            if let Some((pixels, width, height)) = output.image {
+                assert!(width == 256 && matches!(height, 224 | 240));
+                assert_eq!(pixels.len(), (width * height * 4) as usize);
+                frames += 1;
+            }
+            samples += output.audio.len();
+            next = (next + period).max(Instant::now());
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        assert!(frames > previous.0 && samples > previous.1);
+        saved = core.save().unwrap();
+        assert!(!saved.is_empty());
+        core.restore(Some(&saved)).unwrap();
+        eprintln!(
+            "[soak] minute={minute} frames={frames} audio_samples={samples} save_bytes={}",
+            saved.len()
+        );
+    }
+    core.shutdown_and_wait();
+    drop(core);
+    let reopened = launch();
+    reopened.frame(0, None).unwrap();
+    reopened.restore(Some(&saved)).unwrap();
+    assert!((0..45).any(|_| reopened.frame(0, None).unwrap().image.is_some()));
+    reopened.shutdown_and_wait();
+    drop(reopened);
+    timings.sort_unstable();
+    eprintln!(
+        "[soak] rpc_calls={} p95_us={} p99_us={} elapsed={:?}",
+        timings.len(),
+        timings[timings.len() * 95 / 100],
+        timings[timings.len() * 99 / 100],
+        start.elapsed()
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
