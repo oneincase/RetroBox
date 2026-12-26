@@ -7,8 +7,16 @@ type Work = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Task {
+    SyncSlot,
+    Resolve,
+    SyncAll,
+    Restore,
+    Rotate,
+    Unpair,
+    Pair,
     SaveDav,
     TestDav,
+    LocalDir,
     Backups,
     InspectSlots,
     Bios,
@@ -25,7 +33,12 @@ struct Queue {
 
 impl Queue {
     fn push(&mut self, task: Task, work: Work) {
-        if self.active == Some(task) && matches!(task, Task::TestDav | Task::Covers) {
+        if self.active == Some(task)
+            && matches!(
+                task,
+                Task::Rotate | Task::TestDav | Task::Unpair | Task::Covers
+            )
+        {
             return;
         }
         if let Some(i) = self.jobs.iter().position(|(t, _)| *t == task) {
@@ -86,14 +99,14 @@ pub(crate) fn submit(task: Task, work: impl FnOnce() + Send + 'static) {
 mod tests {
     use super::*;
     #[test]
-    fn pending_refresh_uses_latest_snapshot_and_connection_test_never_queues_twice() {
+    fn pending_refresh_uses_latest_snapshot_and_rotation_never_queues_twice() {
         let mut q = Queue {
-            active: Some(Task::TestDav),
+            active: Some(Task::Rotate),
             ..Default::default()
         };
         let seen = Arc::new(Mutex::new(0));
         for i in 1..=100 {
-            q.push(Task::TestDav, Box::new(|| panic!("duplicate")));
+            q.push(Task::Rotate, Box::new(|| panic!("duplicate")));
             let seen = seen.clone();
             q.push(
                 Task::InspectSlots,

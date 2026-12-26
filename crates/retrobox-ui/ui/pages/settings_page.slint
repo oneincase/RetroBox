@@ -747,6 +747,8 @@ export component SettingsPage inherits Rectangle {
                                 pairing-status == "joining" ? UiText.tx(is-english, "Connecting…", "正在连接…") :
                                 pairing-status == "cancelled" ? UiText.tx(is-english, "Invitation cancelled", "已取消本次邀请") :
                                 pairing-status == "unpaired" ? UiText.tx(is-english, "Not paired yet. Create a code or pair by IP.", "尚未配对，可生成配对码或输入另一台设备 IP。") :
+                                pairing-status == "rotating" ? UiText.tx(is-english, "Verifying cloud saves…", "正在迁移并验证云存档…") :
+                                pairing-status == "rotation-pending" ? UiText.tx(is-english, "Rotation paused. Retry rotation to resume syncing.", "密钥轮换未完成，请再次点击轮换以恢复同步。") :
                                 pairing-status == "rotated" ? UiText.tx(is-english, "Encryption key rotated. Re-pair other devices.", "已生成新加密密钥，请在其他设备重新配对。") :
                                 pairing-status == "expired" ? UiText.tx(is-english, "Code expired. Create a new one.", "配对码已过期，请重新生成") :
                                 pairing-status == "invalid" ? UiText.tx(is-english, "Invalid IP or 6-digit code. Check and retry.", "IP 或 6 位配对码无效，请核对后重试") :

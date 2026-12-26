@@ -123,9 +123,11 @@ trait SyncProvider {
 
 ## 版本建议
 
-当前原型已经实现本地文件夹 Provider、WebDAV Provider、SHA-256 哈希、原子写入、冲突检测、备份、加密和中英文冲突弹窗。首次配对码已经接入原型，S3、系统安全存储和真实设备移除仍待实现。
+当前原型已经实现本地文件夹 Provider、WebDAV Provider、SHA-256 哈希、原子写入、冲突检测、备份、加密和中英文冲突弹窗。首次配对码已经接入原型，桌面凭据已接入系统安全存储。S3 与服务端撤销其他设备仍待实现。
 
 ## 已实现的网络与安全原型
+
+- 迁移中断时暂停普通 WebDAV 同步、解绑及重新配对。在原账户再次点击轮换可继续。遇到已迁移对象会用候选密钥验证，不要求重复上传。提交后清理记录前退出也可重试。使用独立手动加密口令的云存档不随配对密钥轮换。
 
 - SYNC-005。测试连接只读取表单与凭据，地址或用户变化时不复用旧 WebDAV 密码。保存配置在后台写凭据，失败时反馈错误。读取手动加密口令失败时停止构建后端，避免误用配对密钥。
 
@@ -146,7 +148,7 @@ trait SyncProvider {
 - 配对码派生的共享加密密钥
 - WebDAV Provider 的加密编码路径、配对和冲突回归测试
 - v0.5.96 新增：`WebDavProvider::test_connection` 与设置页 HTTPS WebDAV 表单配置（密码与加密口令入系统钥匙串，不落明文 JSON）、`SyncEngine::{list_local_slots, list_backups, restore_backup}` 支持设置页全库批量同步与备份列表恢复、`pairing::{unpair, rotate_key}`（SYNC-009）支持本机设备移除与密钥轮换及冲突弹窗三选一键盘/手柄焦点操作
-- v0.2.0 新增：**启动前云端存档检查（SYNC-006）**：WebDAV 启用且选中槽位时，在核心启动前先在后台探测远端存档，自动拉取无冲突更新、网络离线不阻断本地游玩，发现差异时暂停启动并在 `SyncOverlays` 提供冲突三选一自动续传；**密钥轮换迁移（SYNC-009）**：`WebDavProvider::reencrypt_remote_slot` 与 `migrate_webdav_encryption` 结合 `rotate_key` 自动使用新密钥带 `If-Match` 原地重加密已知云端密文槽位（附 E2E HTTP 单测）
+- v0.2.0 新增：**启动前云端存档检查（SYNC-006）**：WebDAV 启用且选中槽位时，在核心启动前先在后台探测远端存档，自动拉取无冲突更新、网络离线不阻断本地游玩，发现差异时暂停启动并在 `SyncOverlays` 提供冲突三选一自动续传；**密钥轮换迁移（SYNC-009）**：`WebDavProvider::reencrypt_remote_slot` 与 `migrate_webdav_encryption` 结合 `rotate_key` 曾用于已知槽位的原地重加密。当前设置页使用上文的可重试迁移流程
 - v0.3.0 Batch 3C 新增：**PSV / Wii U 作用域目录原生存档同步（`NATIVE_SAVE_SLOT = 100`）**：通过 `retrobox-save::scoped_dir` 将 PSV `ux0/user/00/savedata/<TITLE_ID>` 与 Wii U `mlc01/usr/save/<high8>/<low8>`（严格排除升级包 `usr/title`、`shaderCache`、`addcont`、临时文件与符号链接，禁止路径穿越）打包为确定性 `RBDS` v1 工件无缝复用 `SyncEngine`、`WebDavProvider` 加密传输、启动前冲突检测、退出自动捕获、备份列表恢复与密钥轮换重加密；游戏详情页对无即时存档平台明确区分显示原生存档同步状态
 
 当前方案不依赖真实账号服务。两台物理设备的实机配对互联与自托管 HTTPS WebDAV 长期回归仍待实机验收。

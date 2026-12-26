@@ -117,6 +117,11 @@ pub(crate) fn launch_game_with_sync_check(
     let store_bg = store.clone();
     let root_bg = root.to_path_buf();
     let precheck: ui_io::PreLaunchSyncHook = Box::new(move |game_id, target_slot| {
+        let Ok(_guard) = crate::prefs::cloud_gate() else {
+            return ui_io::PreLaunchSyncResult::Proceed(Some(
+                if en { "Cloud busy — launched locally" } else { "云同步正在进行，已使用本地存档启动" }.into()
+            ));
+        };
         let provider = match build_sync_provider(&root_bg, &snapshot, &store_bg) {
             Ok(p) => p,
             Err(_) => {
@@ -229,7 +234,7 @@ pub(super) fn bind_sync_and_pairing(
                 pending.clone(),
                 session_sync.clone(),
             );
-            std::thread::spawn(move || {
+            submit(Task::SyncSlot, move || {
                 let result = (|| {
                     if decision.is_none() && use_scoped {
                         if let Some((rom_path, hint)) =
@@ -248,11 +253,10 @@ pub(super) fn bind_sync_and_pairing(
                             );
                         }
                     }
-                    let mut pending = pending.lock().unwrap();
                     let engine = if decision.is_some() {
-                        pending.take().ok_or("changed")?
+                        pending.lock().unwrap().take().ok_or("changed")?
                     } else {
-                        *pending = None;
+                        *pending.lock().unwrap() = None;
                         let provider = build_sync_provider(&root, &prefs_snapshot, &store)?;
                         Engine::new(provider)
                     };
@@ -260,12 +264,17 @@ pub(super) fn bind_sync_and_pairing(
                         .sync(&id, slot, decision)
                         .map_err(|err| map_sync_error_code(&err))?;
                     if status == SyncStatus::Conflict {
-                        *pending = Some(engine);
+                        *pending.lock().unwrap() = Some(engine);
                     }
                     Ok::<_, &'static str>(status.as_str())
                 })()
                 .unwrap_or_else(|err| err);
-                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_sync_status(result.into()));
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_sync_status(result.into());
+                    if result == "synced" {
+                        refresh_backups_into_ui(&ui, &session_sync.engine, &session_sync.library);
+                    }
+                });
             });
         }
     };
@@ -295,7 +304,7 @@ pub(super) fn bind_sync_and_pairing(
                 ui.set_sync_status(status_name(SyncStatus::Syncing));
                 let weak_done = weak.clone();
                 let session_done = session.clone();
-                std::thread::spawn(move || {
+                submit(Task::Resolve, move || {
                     let res = pending
                         .engine
                         .sync(&pending.game_id, pending.sync_slot, Some(conflict_choice))
@@ -380,7 +389,7 @@ pub(super) fn bind_sync_and_pairing(
             let engine = Arc::clone(&engine);
             let library_local = Arc::clone(&library_local);
             let weak = ui.as_weak();
-            std::thread::spawn(move || {
+            submit(Task::LocalDir, move || {
                 match LocalFolderProvider::new(&dir) {
                     Ok(provider) => {
                         *engine.lock().unwrap() = Engine::new(Box::new(provider));
@@ -544,7 +553,7 @@ pub(super) fn bind_sync_and_pairing(
                 store.clone(),
                 root.clone(),
             );
-            std::thread::spawn(move || {
+            submit(Task::SyncAll, move || {
                 let slots = engine.lock().unwrap().list_local_slots();
                 let total = slots.len();
                 let mut ok = 0usize;
@@ -604,18 +613,15 @@ pub(super) fn bind_sync_and_pairing(
         let session_restore = session.clone();
         move |file_name| {
             let Some(ui) = weak.upgrade() else { return };
+            if ui.get_busy() { return; }
+            ui.set_busy(true);
             let engine = Arc::clone(&engine);
             let session_restore = session_restore.clone();
             let file_name = file_name.to_string();
             let weak = ui.as_weak();
-            std::thread::spawn(move || {
-                let res = {
-                    let guard = engine.lock().unwrap();
-                    guard
-                        .restore_backup(&file_name)
-                        .and_then(|artifact| guard.save_local(&artifact).map(|()| artifact))
-                };
-                if let Ok(ref artifact) = res {
+            submit(Task::Restore, move || {
+                let res = engine.lock().unwrap().restore_backup(&file_name);
+                let res = res.map_err(|e| e.to_string()).and_then(|artifact| {
                     if artifact.slot == retrobox_domain::save::NATIVE_SAVE_SLOT
                         && retrobox_save::uses_scoped_save_dir(&artifact.platform)
                     {
@@ -628,32 +634,41 @@ pub(super) fn bind_sync_and_pairing(
                                 &session_restore.sram_dir,
                                 &artifact.platform,
                             );
-                            let _ = retrobox_save::restore_scoped_save_dir(
+                            retrobox_save::restore_scoped_save_dir(
                                 &platform_save_dir,
                                 &rom_path,
                                 hint.as_deref(),
-                                artifact,
-                            );
+                                &artifact,
+                            ).map_err(|e| format!("原生槽位已恢复，写入游戏目录失败 {e}"))?;
+                        } else {
+                            return Err("原生槽位已恢复，找不到对应游戏目录".into());
                         }
                     }
-                }
-                let _ = weak.upgrade_in_event_loop(move |ui| match res {
-                    Ok(artifact) => {
-                        refresh_backups_into_ui(&ui, &engine, &session_restore.library);
-                        let msg = if artifact.slot == retrobox_domain::save::NATIVE_SAVE_SLOT {
-                            if ui.get_is_english() {
-                                "Restored native save backup".to_owned()
+                    Ok(artifact)
+                });
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_busy(false);
+                    refresh_backups_into_ui(&ui, &engine, &session_restore.library);
+                    match res {
+                        Ok(artifact) => {
+                            let msg = if artifact.slot == retrobox_domain::save::NATIVE_SAVE_SLOT {
+                                if ui.get_is_english() {
+                                    "Restored native save backup".to_owned()
+                                } else {
+                                    "已恢复原生存档备份".to_owned()
+                                }
+                            } else if artifact.slot == retrobox_domain::save::AUTO_SLOT {
+                                if ui.get_is_english() { "Restored auto save".to_owned() }
+                                else { "已恢复自动存档".to_owned() }
+                            } else if ui.get_is_english() {
+                                format!("Restored backup to Slot {:02}", artifact.slot + 1)
                             } else {
-                                "已恢复原生存档备份".to_owned()
-                            }
-                        } else if ui.get_is_english() {
-                            format!("Restored backup to Slot {:02}", artifact.slot + 1)
-                        } else {
-                            format!("已恢复备份至槽位 {:02}", artifact.slot + 1)
-                        };
-                        ui.set_toast(msg.into());
+                                format!("已恢复备份至槽位 {:02}", artifact.slot + 1)
+                            };
+                            ui.set_toast(msg.into());
+                        }
+                        Err(e) => show_load_error(&ui, &e),
                     }
-                    Err(e) => show_load_error(&ui, &e.to_string()),
                 });
             });
         }
@@ -662,94 +677,48 @@ pub(super) fn bind_sync_and_pairing(
     ui.on_rotate_pairing_key({
         let weak = ui.as_weak();
         let store = store.clone();
-        let engine = Arc::clone(engine);
         let prefs = Arc::clone(prefs);
         let root = root.to_path_buf();
-        let runtime = Rc::clone(runtime);
         move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if matches!(ui.get_pairing_status().as_str(), "waiting" | "joining" | "rotating")
+                || matches!(ui.get_sync_status().as_str(), "syncing" | "conflict") {
+                return;
+            }
+            ui.set_pairing_status("rotating".into());
             let store = store.clone();
             let weak = weak.clone();
-            let engine = Arc::clone(&engine);
             let snapshot = prefs.lock().unwrap().clone();
             let root = root.clone();
-            let active_game = runtime.borrow().active_game_id.clone();
-            std::thread::spawn(move || {
-                let webdav_before = resolve_webdav_params(&root, &snapshot, &store).ok().flatten();
-                let res = pairing::rotate_key(&store);
-                let migration = match (&res, webdav_before) {
-                    (Ok(new_key), Some(params)) if params.uses_pairing_key => {
-                        let mut slots: Vec<(String, u32)> = engine
-                            .lock()
-                            .unwrap()
-                            .list_local_slots()
-                            .into_iter()
-                            .map(|s| (s.game_id, s.slot))
-                            .collect();
-                        if let Some(gid) = active_game {
-                            for slot in [
-                                0,
-                                1,
-                                2,
-                                retrobox_domain::save::AUTO_SLOT,
-                                retrobox_domain::save::NATIVE_SAVE_SLOT,
-                            ] {
-                                slots.push((gid.clone(), slot));
-                            }
-                        }
-                        Some(sync::migrate_webdav_encryption(
-                            &params.local_root,
-                            &params.url,
-                            params.username,
-                            params.password,
-                            &params.passphrase,
-                            new_key,
-                            &slots,
-                        ))
+            submit(Task::Rotate, move || {
+                let result = (|| -> Result<usize, String> {
+                    let _guard = crate::prefs::cloud_gate()?;
+                    let params = resolve_webdav_params(&root, &snapshot, &store)
+                        .map_err(|_| "请检查 WebDAV 与密钥库配置后重试")?;
+                    if let Some(p) = params.filter(|p| p.uses_pairing_key) {
+                        return WebDavProvider::rotate_pairing_key(
+                            &store, &p.local_root, &p.url, p.username, p.password,
+                        );
                     }
-                    _ => None,
-                };
-                let _ = weak.upgrade_in_event_loop(move |ui| match res {
-                    Ok(_) => {
+                    if sync::rotation_pending(&store)? {
+                        return Err("请恢复原 WebDAV 配置并继续上次轮换".into());
+                    }
+                    pairing::rotate_key(&store).map(|_| 0)
+                })();
+                let paused = sync::rotation_pending(&store).unwrap_or(true);
+                let _ = weak.upgrade_in_event_loop(move |ui| match result {
+                    Ok(count) => {
                         ui.set_pairing_status("rotated".into());
-                        let en = ui.get_is_english();
-                        let toast = match migration {
-                            Some(Ok(rep)) if rep.failed > 0 => {
-                                if en {
-                                    format!(
-                                        "Key rotated · Re-encrypted {} cloud save(s), {} failed",
-                                        rep.migrated, rep.failed
-                                    )
-                                } else {
-                                    format!(
-                                        "已轮换密钥 · 已重加密 {} 份云端存档，{} 份失败",
-                                        rep.migrated, rep.failed
-                                    )
-                                }
-                            }
-                            Some(Ok(rep)) if rep.migrated > 0 => {
-                                if en {
-                                    format!(
-                                        "Encryption key rotated & re-encrypted {} cloud save(s)",
-                                        rep.migrated
-                                    )
-                                } else {
-                                    format!(
-                                        "已轮换密钥，并重加密 {} 份云端存档",
-                                        rep.migrated
-                                    )
-                                }
-                            }
-                            _ => {
-                                if en {
-                                    "Encryption key rotated".to_owned()
-                                } else {
-                                    "已轮换加密密钥".to_owned()
-                                }
-                            }
-                        };
-                        ui.set_toast(toast.into());
+                        ui.set_toast(if ui.get_is_english() {
+                            format!("Pairing key rotated · {count} cloud saves verified")
+                        } else {
+                            format!("配对密钥已轮换，已验证 {count} 份云存档")
+                        }.into());
                     }
-                    Err(e) => show_load_error(&ui, &e),
+                    Err(e) => {
+                        ui.set_pairing_status(if paused { "rotation-pending" } else { "storage" }.into());
+                        show_load_error(&ui, &e);
+                    }
                 });
             });
         }
@@ -761,8 +730,10 @@ pub(super) fn bind_sync_and_pairing(
         move || {
             let store = store.clone();
             let weak = weak.clone();
-            std::thread::spawn(move || {
-                let res = pairing::unpair(&store);
+            submit(Task::Unpair, move || {
+                let res = sync::rotation_pending(&store).and_then(|pending| {
+                    if pending { Err("请先完成密钥轮换".to_owned()) } else { pairing::unpair(&store) }
+                });
                 let _ = weak.upgrade_in_event_loop(move |ui| match res {
                     Ok(()) => {
                         ui.set_pairing_status("unpaired".into());
@@ -821,35 +792,32 @@ pub(super) fn bind_sync_and_pairing(
                 ui.set_pairing_status("override".into());
                 return;
             }
-            if !store.is_native_keyring_available() {
-                ui.set_pairing_status("storage".into());
-                return;
-            }
-            let invite = if peer.is_none() {
-                let Ok(invite) = pairing::Invitation::new() else {
-                    ui.set_pairing_status("network".into());
-                    return;
-                };
-                *cancel.borrow_mut() = Some(invite.cancelled.clone());
-                *pairing_deadline.lock().unwrap() =
-                    Some(std::time::Instant::now() + Duration::from_secs(300));
-                ui.set_pairing_seconds_left(300);
-                ui.set_local_address(invite.address.to_string().into());
-                ui.set_pairing_code(invite.code.to_string().into());
-                ui.set_pairing_status("waiting".into());
-                Some(invite)
-            } else {
-                ui.set_pairing_status("joining".into());
-                None
-            };
+            let cancelled = Arc::new(AtomicBool::new(false));
+            *cancel.borrow_mut() = Some(cancelled.clone());
+            ui.set_pairing_status(if peer.is_none() { "waiting" } else { "joining" }.into());
             let (weak, store, pairing_deadline) =
                 (weak.clone(), store.clone(), Arc::clone(&pairing_deadline));
-            std::thread::spawn(move || {
-                let result = match (invite, peer) {
-                    (Some(invite), _) => invite.serve(&store),
-                    (_, Some((address, code))) => pairing::join(&address, &code, &store),
-                    _ => Err("invalid"),
-                };
+            submit(Task::Pair, move || {
+                let result = (|| {
+                    if !store.is_native_keyring_available() || sync::rotation_pending(&store).unwrap_or(true) {
+                        return Err("storage");
+                    }
+                    if cancelled.load(Ordering::Acquire) { return Err("cancelled"); }
+                    if let Some((address, code)) = peer {
+                        return pairing::join(&address, &code, &store);
+                    }
+                    let mut invite = pairing::Invitation::new()?;
+                    invite.cancelled = cancelled;
+                    let address = invite.address.clone();
+                    let code = invite.code.clone();
+                    *pairing_deadline.lock().unwrap() = Some(std::time::Instant::now() + Duration::from_secs(300));
+                    weak.upgrade_in_event_loop(move |ui| {
+                        ui.set_pairing_seconds_left(300);
+                        ui.set_local_address(address.into());
+                        ui.set_pairing_code(code.into());
+                    }).map_err(|_| "cancelled")?;
+                    invite.serve(&store)
+                })();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     *pairing_deadline.lock().unwrap() = None;
                     ui.set_pairing_seconds_left(0);

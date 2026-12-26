@@ -157,7 +157,7 @@ OPS-001、PLAT-001、QA-001、QA-002，然后并行推进 PLAT-002、PLAT-003、
 | SYNC-006 | P1 | 实现启动前云端存档提示 | UI, BE | SYNC-004, UI-010 | 4 天 | `Session::launch_with_precheck` 与 `bindings.rs` 启动前 WebDAV 探测（自动拉取/离线本地降级/冲突暂停并接入三选一浮层续传，v0.2.0） | 无头 UI、离线回落与同步引擎冲突测试通过；真实远程库端到端待实机复测 |
 | SYNC-007 | P2 | 接入 WebDAV provider | BE, PLAT | SYNC-003, LEGAL-002 | 8 天 | WebDAVProvider（含 test_connection、HTTPS/Keychain 配置、端到端加密）（v0.5.96） | 本机 HTTP 集成测试通过；自托管 HTTPS 实机待验收 |
 | SYNC-008 | P1 | 实现首次配对码和共享密钥派生 | BE, UI | SYNC-003, SYNC-005 | 5 天 | SPAKE2 配对码（5 分钟 UI 倒计时）与手动 IPv4/PIN 输入校验（v0.5.96） | 回环回归通过；双机实机互联待验收 |
-| SYNC-009 | P1 | 实现设备移除和密钥轮换 | BE, UI, QA | SYNC-008 | 5 天 | `pairing::unpair`/`rotate_key` + `migrate_webdav_encryption` 轮换后原地 `If-Match` 重加密云端存档（v0.2.0） | 单测验证移除、轮换新 256-bit 密钥与 WebDAV E2E 重加密迁移 |
+| SYNC-009 | P1 | 实现设备移除和密钥轮换 | BE, UI, QA | SYNC-008 | 5 天 | 本机解绑与配对密钥轮换，WebDAV 盘点远端并条件写入、读回验证和中断续传 | 回环测试覆盖仅远端槽位、写入响应丢失与清单异常，双机撤销待验收 |
 | SYNC-010 | P2 | 接入 S3 provider | BE, OPS | SYNC-003 | 8 天 | S3 provider | S3 兼容服务可完成加密对象存储流程 |
 
 ## v0.3 桌面扩展：PS Vita 与 Wii U（Cemu / Mac Metal）新增任务

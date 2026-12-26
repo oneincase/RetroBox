@@ -92,6 +92,8 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
 
 ## 4. 分阶段实施计划
 
+- `AppContext<()>::prepare` 在启动线程准备服务，`attach_runtime` 在事件循环装配运行时。`background.rs` 将同步、封面和检查任务分为三条串行队列。后续优先拆分 UI 回归用例、扫描索引、Libretro 装载与会话调度，逐项保持现有测试可执行。
+
 `AppContext<()>::prepare` 在启动线程准备服务，`attach_runtime` 在事件循环装配运行时。封面和检查队列各使用单个工作线程。
 
 ### v0.3 核心与运行时拆分边界
