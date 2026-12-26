@@ -9,7 +9,7 @@
 1. 将网页、截图和 [Pages 工作流](../.github/workflows/pages.yml) 合入 GitHub 的 main 分支。
 2. 在仓库 Settings → Pages → Build and deployment 中将 Source 选为 GitHub Actions。
 3. 在 Actions → RetroBox Pages 中选择 Run workflow，指定 main 并运行。后续更新也需要手动运行。
-4. 从任务的 github-pages 环境打开发布地址。默认预计为 [RetroBox 项目站点](https://oneincase.github.io/RetroBox/)。检查导航、手机菜单、截图切换、源码和版本入口。
+4. 从任务的 github-pages 环境打开发布地址。当前地址为 [RetroBox 项目站点](https://oneincase.github.io/RetroBox/)。检查导航、手机菜单、截图切换、源码和版本入口。
 
 工作流只复制 index.html、site.css、site.js 和 screenshots 目录下明确列出的 9 张 PNG。请勿将内部截图放入这个目录。所有站内资源使用相对路径，兼容项目子目录。
 
