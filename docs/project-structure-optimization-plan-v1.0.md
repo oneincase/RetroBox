@@ -92,6 +92,11 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
 
 ## 4. 分阶段实施计划
 
+### v0.3 核心与运行时拆分边界
+
+- `retrobox-emulator/src/core_process.rs` 保留宿主控制与传输调度。`core_process/wire.rs` 承担协议编解码，`worker.rs` 运行子进程，`shm_unix.rs` 封装 Unix 共享内存，`lifecycle.rs` 管理进程树与存档目录回收，`tests.rs` 保留原测试。Windows 后端继续位于 `core_process_win.rs`。
+- `runtime/audio.rs` 负责音频缓冲、重采样与时序，`runtime/input.rs` 负责手柄、按键与体感。父模块维持调用入口。分模块后用合成 NES 样本验证跨进程出帧、存读档与退出。
+
 ### Phase 0：文档归整、引用漂移修复与构建物清理（已完成 — v0.5.88）
 
 - **范围**：
