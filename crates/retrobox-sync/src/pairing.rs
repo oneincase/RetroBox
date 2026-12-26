@@ -192,6 +192,20 @@ fn receive(stream: &mut TcpStream, key: &EnvelopeKey) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
+pub(crate) fn pair_loopback(host: &dyn CredentialStore, peer: &dyn CredentialStore) {
+    let invite = Invitation::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
+    let std::net::SocketAddr::V4(addr) = invite.listener.local_addr().unwrap() else {
+        unreachable!();
+    };
+    let code = invite.code.clone();
+    std::thread::scope(|scope| {
+        let server = scope.spawn(move || invite.serve(host));
+        connect(addr, &code, peer).unwrap();
+        server.join().unwrap().unwrap();
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;

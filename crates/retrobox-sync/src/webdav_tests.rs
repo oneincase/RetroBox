@@ -348,3 +348,121 @@ fn rotation_refuses_incomplete_webdav_inventory_before_staging() {
     worker.join().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+/// 测试用凭据只保留到外层 TemporaryDirectory 关闭，模拟应用重启。
+struct FixtureStore(PathBuf);
+impl retrobox_domain::credentials::CredentialStore for FixtureStore {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        match fs::read_to_string(self.0.join(key)) {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        fs::create_dir_all(&self.0).map_err(|e| e.to_string())?;
+        fs::write(self.0.join(key), value).map_err(|e| e.to_string())
+    }
+    fn delete(&self, key: &str) -> Result<(), String> {
+        fs::remove_file(self.0.join(key)).map_err(|e| e.to_string())
+    }
+}
+
+// 仅测试构建、指定回环端口使用临时 CA，仍校验证书链和主机名。
+pub(super) fn fixture_client(
+    builder: reqwest::blocking::ClientBuilder,
+    url: &reqwest::Url,
+) -> reqwest::blocking::ClientBuilder {
+    let Some(dir) = std::env::var_os("RETROBOX_TEST_DAV_ROOT") else {
+        return builder;
+    };
+    let Ok(port) = std::env::var("RETROBOX_TEST_DAV_PORT") else {
+        return builder;
+    };
+    if url.as_str().trim_end_matches('/') != format!("https://127.0.0.1:{port}/dav") {
+        return builder;
+    }
+    let ca = fs::read(PathBuf::from(dir).join("ca.pem")).unwrap();
+    builder
+        .no_proxy()
+        .add_root_certificate(reqwest::Certificate::from_pem(&ca).unwrap())
+}
+
+#[test]
+#[ignore = "run python3 prototype/scripts/verify-webdav-https.py"]
+fn https_rotation_restart() {
+    use retrobox_domain::credentials::CredentialStore;
+    let root = PathBuf::from(std::env::var_os("RETROBOX_TEST_DAV_ROOT").unwrap());
+    let port: u16 = std::env::var("RETROBOX_TEST_DAV_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let url = format!("https://127.0.0.1:{port}/dav");
+    let (a, b) = (FixtureStore(root.join("a")), FixtureStore(root.join("b")));
+    let connect =
+        |s: &FixtureStore| client(&s.0, &url, &s.get(crate::pairing::KEY).unwrap().unwrap());
+    let rotate = || WebDavProvider::rotate_pairing_key(&a, &a.0, &url, "test".into(), "pw".into());
+    let save = |id: &str, slot, v| SaveArtifact::new(id, "nes", "test", slot, vec![v; 256]);
+    match std::env::var("RETROBOX_TEST_DAV_PHASE").unwrap().as_str() {
+        "seed" => {
+            crate::pairing::pair_loopback(&a, &b);
+            let alice = connect(&a);
+            let bob = connect(&b);
+            alice.provider.test_connection().unwrap();
+            alice.save_local(&save("home", 9, 1)).unwrap();
+            assert_eq!(alice.sync("home", 9, None).unwrap(), SyncStatus::Synced);
+            bob.sync("home", 9, None).unwrap();
+            assert_eq!(
+                bob.load_local("home", 9).unwrap().unwrap().bytes,
+                vec![1; 256]
+            );
+            bob.save_local(&save("home", 9, 2)).unwrap();
+            assert_eq!(bob.sync("home", 9, None).unwrap(), SyncStatus::Conflict);
+            bob.sync("home", 9, Some(ConflictChoice::KeepLocal))
+                .unwrap();
+            let backup = bob
+                .list_backups()
+                .into_iter()
+                .find(|s| s.file_name != "home_slot9")
+                .unwrap();
+            assert_eq!(
+                bob.restore_backup(&backup.file_name).unwrap().bytes,
+                vec![1; 256]
+            );
+            bob.save_local(&save("away", 99, 3)).unwrap();
+            bob.sync("away", 99, None).unwrap();
+            assert!(alice.load_local("away", 99).unwrap().is_none());
+        }
+        "interrupt" => {
+            assert!(rotate().is_err());
+            assert!(rotation_pending(&a).unwrap());
+            assert!(a.get(crate::pairing::KEY).unwrap() == b.get(crate::pairing::KEY).unwrap());
+        }
+        "resume" => {
+            assert!(rotation_pending(&a).unwrap());
+            assert_eq!(rotate().unwrap(), 2);
+            assert!(!rotation_pending(&a).unwrap());
+            assert!(matches!(
+                connect(&b).sync("home", 9, None),
+                Err(SyncError::Crypto(_))
+            ));
+            crate::pairing::unpair(&b).unwrap();
+            crate::pairing::pair_loopback(&a, &b);
+            let bob = connect(&b);
+            assert_eq!(bob.sync("home", 9, None).unwrap(), SyncStatus::Conflict);
+            bob.sync("home", 9, Some(ConflictChoice::UseRemote))
+                .unwrap();
+            assert_eq!(
+                bob.load_local("home", 9).unwrap().unwrap().bytes,
+                vec![2; 256]
+            );
+            let alice = connect(&a);
+            alice.sync("away", 99, None).unwrap();
+            assert_eq!(
+                alice.load_local("away", 99).unwrap().unwrap().bytes,
+                vec![3; 256]
+            );
+        }
+        _ => panic!("unknown fixture stage"),
+    }
+}

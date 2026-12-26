@@ -529,10 +529,13 @@ impl WebDavProvider {
         {
             return Err(SyncError::Network("invalid WebDAV settings".into()));
         }
+        let client = Client::builder();
+        #[cfg(test)]
+        let client = webdav_tests::fixture_client(client, &url);
         Ok(Self {
             revision: Default::default(),
             local: LocalFolderProvider::new(local_root)?,
-            client: Client::builder()
+            client: client
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(std::time::Duration::from_secs(5))
                 .timeout(std::time::Duration::from_secs(30))
