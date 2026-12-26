@@ -62,9 +62,9 @@
 
 | 目标端 | 运行与打包形态 | 状态 |
 |---|---|---|
-| **macOS (Apple Silicon arm64)** | `.app` + `.dmg`（Metal / Vulkan via MoltenVK + 内置 JRE） | 本机核心加载验证通过，长稳待验收 |
-| **Windows (x86_64)** | 便携 `.zip` + NSIS `.exe`（D3D11 / Vulkan + 内置 JRE） | 待三端 CI 与实机验收 |
-| **Linux (x86_64)** | `.tar.gz` + `.AppImage`（OpenGL / Vulkan + 内置 JRE） | 待三端 CI 与实机验收 |
+| **macOS (Apple Silicon arm64)** | `.app` + `.dmg`（Metal / Vulkan via MoltenVK + 内置 JRE） | 桌面与打包 CI 通过，代表游戏长稳待验收 |
+| **Windows (x86_64)** | 便携 `.zip` + NSIS `.exe`（D3D11 / Vulkan + 内置 JRE） | 桌面与打包 CI 通过，实机验收待完成 |
+| **Linux (x86_64)** | `.tar.gz` + `.AppImage`（OpenGL / Vulkan + 内置 JRE） | 桌面与打包 CI 通过，实机验收待完成 |
 | **Android / iOS** | 保留 Android 宿主与跨平台接口 | 延至 v0.4+ |
 
 <details>

@@ -1,5 +1,15 @@
 # RetroBox 开工状态 v1.0
 
+## OPS-001 三端桌面、核心与打包复验（2026-12-26）
+
+- [桌面 CI 51901513261](https://github.com/oneincase/RetroBox/actions/runs/51901513261) 在 `bf5f538` 通过。按各作业的 Cargo 汇总，macOS 329 通过、0 失败、49 忽略，Linux 323 通过、0 失败、47 忽略，Windows 315 通过、0 失败、45 忽略。[桌面 CI 51906430026](https://github.com/oneincase/RetroBox/actions/runs/51906430026) 在 `efa5c74` 再次全绿。
+- [macOS 核心与打包](https://github.com/oneincase/RetroBox/actions/runs/51901512561/job/160465835596)及 [Windows 核心与打包](https://github.com/oneincase/RetroBox/actions/runs/51901512561/job/160465835573) 在 `bf5f538` 通过。Windows 图标导出和安装包检查通过。原生音频和手柄初始化移出无设备逻辑测试后，访问冲突未再出现。仍需在真实硬件验证。
+- 同轮 Linux 在 Dolphin 缺少 GLIBCXX_3.4.31 时失败。[Linux 单独复验](https://github.com/oneincase/RetroBox/actions/runs/51906430707/job/160481464329) 在 `efa5c74` 通过，覆盖 Jammy 运行库、28 项配置及 26 个库、AppDir、Xvfb 启动和两种打包格式。三端均已上传核心包与分发验证产物，未创建正式发布。
+
+### 待完成
+
+真实设备 HTTPS 同步与系统凭据故障、物理音频和手柄回归、真实封面库冷启动、多平台合法游戏长稳及真实安装、签名升级与回滚仍需独立验收。
+
 ## OPS-001 Linux Dolphin C++ 运行库（2026-12-26）
 
 Linux 作业 160465835228 在加载 Dolphin 时缺少 GLIBCXX_3.4.31。改为从 Jammy 工具链仓库提取运行库与许可，核验 glibc 上限并逐个检查依赖，AppDir 内携带相同运行库。分平台重试与全量验证分开，避免取消其他平台。待 Linux CI 复验。
