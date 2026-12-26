@@ -32,7 +32,7 @@ jobs:
       - name: Check Markdown links
         run: python3 prototype/scripts/check-docs.py
       - name: Check shell script syntax
-        run: bash -n prototype/scripts/*.sh
+        run: for script in prototype/scripts/*.sh; do bash -n "$script" || exit 1; done
       - name: Validate workflow YAML files
         run: |
           ruby -ryaml -e 'Dir[".github/workflows/*.yml"].sort.each { |f| YAML.load_file(f); puts "OK #{f}" }'
@@ -52,7 +52,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.97.1'
 
       - uses: Swatinem/rust-cache@v2
 
@@ -73,7 +75,14 @@ jobs:
         run: cargo check --locked --workspace --all-targets
 
       - name: Run workspace unit & UI tests
-        run: cargo test --locked --workspace --no-fail-fast --quiet
+        if: runner.os == 'Linux'
+        run: cargo test --locked --workspace --no-fail-fast
+
+      - name: Run Windows tests serially to isolate native crashes
+        if: runner.os == 'Windows'
+        env:
+          RUST_MIN_STACK: "8388608"
+        run: cargo test --locked --workspace --no-fail-fast -- --test-threads=1
 
   macos-check-and-test:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_macos }}
@@ -83,7 +92,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.97.1'
 
       - uses: Swatinem/rust-cache@v2
 
@@ -91,4 +102,4 @@ jobs:
         run: cargo check --locked --workspace --all-targets
 
       - name: Run workspace unit & UI tests
-        run: cargo test --locked --workspace --no-fail-fast --quiet
+        run: cargo test --locked --workspace --no-fail-fast

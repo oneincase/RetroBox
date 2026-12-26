@@ -217,7 +217,12 @@ if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) 
     if [[ "$VITA3K_USE_LTO" != "1" ]]; then
       lto_args=(-DUSE_LTO=NEVER)
     fi
-    retry_cmd cmake --preset linux-ninja-clang -DBUILD_LIBRETRO=ON \
+    python_bin="$(command -v python3.12 || command -v python3 || true)"
+    if [[ -z "$python_bin" ]] || ! "$python_bin" -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+      echo "ERROR: Vita3K language catalog generation requires Python 3.12+" >&2
+      exit 1
+    fi
+    retry_cmd cmake --preset linux-ninja-clang -DPython3_EXECUTABLE="$python_bin" -DBUILD_LIBRETRO=ON \
       -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx" \
       -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_LINKER_TYPE=LLD \
       -DCMAKE_SHARED_LINKER_FLAGS="$linker_flags" -DVITA3K_FORCE_CUSTOM_BOOST=ON \

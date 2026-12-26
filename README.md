@@ -95,10 +95,10 @@
 
 ### 环境要求
 
-- **Rust**：`stable`（支持 Cargo workspace，`--locked` 模式构建）
-- **macOS**：macOS 14+、Xcode Command Line Tools；编译/打包可选 `cmake`、`ninja`、`ant`、`molten-vk`、`openssl@3`、JDK 21
-- **Windows**：Visual Studio Build Tools（MSVC x64）、MSYS2 `MINGW64`、`ant`、`ninja`、Strawberry Perl、NSIS、JDK 21
-- **Linux**：Ubuntu 22.04+，OpenGL / EGL / Vulkan / ALSA / udev / D-Bus / X11 / libusb / libssl 开发包、`clang-20` + `lld-20`、`ant`、JDK 21
+- **Rust**：`1.97.1`（与桌面 CI 基线一致，支持 Cargo workspace，`--locked` 模式构建）
+- **macOS**：macOS 15+、Xcode Command Line Tools；编译/打包可选 `cmake`、`ninja`、`ant`、`molten-vk`、`glslang`、`openssl@3`、JDK 21
+- **Windows**：Visual Studio Build Tools（MSVC x64）、MSYS2 `MINGW64`、`ant`、`ninja`、Strawberry Perl、NASM、NSIS、JDK 21
+- **Linux**：Ubuntu 22.04+，OpenGL / EGL / Vulkan / ALSA / udev / D-Bus / X11 / libusb / libssl 开发包、Python 3.12+、`clang-20` + `lld-20`、`ant`、JDK 21
 
 ### 本地编译核心与运行（或直接复用 CI 核心）
 

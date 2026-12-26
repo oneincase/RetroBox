@@ -262,6 +262,7 @@ fn new_platform_cores_load_and_match_profile_extensions() {
 #[ignore = "probes all bundled platform core binaries from platforms/<os> (or env) for ABI, dependencies, and extension overlap"]
 fn all_bundled_cores_pass_abi_and_loader_probe() {
     let mut probed = 0usize;
+    let mut libraries = std::collections::HashSet::new();
     for profile in platforms::PROFILES {
         let path = resolve_core_path(profile).unwrap_or_else(|| {
             panic!(
@@ -277,9 +278,23 @@ fn all_bundled_cores_pass_abi_and_loader_probe() {
             profile.id,
             path.display()
         );
+        if profile.id == "arcade" {
+            // 街机备用核心没有独立平台档案，和 FBNeo 一起校验。
+            let alternate = platforms::PlatformProfile {
+                default_core_stem: "mame2003_plus_libretro",
+                ..*profile
+            };
+            let mame = path.with_file_name(alternate.default_core_filename());
+            let identity = libretro::LibretroCore::probe_abi(&mame, &alternate)
+                .unwrap_or_else(|err| panic!("{}: {err}", mame.display()));
+            eprintln!("[core-probe] arcade-alt -> {} ({identity})", mame.display());
+            libraries.insert(mame);
+        }
+        libraries.insert(path);
         probed += 1;
     }
     assert_eq!(probed, platforms::PROFILES.len());
+    assert_eq!(libraries.len(), 26, "expected all distinct bundled libraries");
 }
 
 /// 真实 ROM + 生产 `--retrobox-core-worker` 隔离工作进程端到端验证：

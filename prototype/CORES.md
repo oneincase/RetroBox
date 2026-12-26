@@ -1,5 +1,7 @@
 # Libretro 核心接入（多平台）
 
+构建与加载验收补注（2026-12-26）。Linux 构建 Vita3K 语言目录需要 Python 3.12 或更高版本。脚本优先查找 `python3.12`，再检查 `python3`，并将解释器路径传给 CMake 的 `Python3_EXECUTABLE`。本机探针遍历 28 项平台配置，额外加载街机备选 MAME 2003-Plus，去重后要求 26 个核心库。探针不需要游戏文件。
+
 原型提供平台无关的 Libretro ABI 适配器（`crates/retrobox-emulator/src/libretro/`）。平台差异集中在
 `crates/retrobox-domain/src/platform/` 的 `PlatformProfile` 表：扩展名、默认核心文件、环境变量、
 ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在这里维护；**各系统 × 各宿主 OS 的渲染后端最优适配顺序、
@@ -246,7 +248,7 @@ BUILD_VITA3K=1 BUILD_CEMU=1 ./prototype/scripts/build-cores-macos.sh
 # Windows (x86_64, MSYS2/MinGW64 + MSVC + vcpkg + jlink JRE)
 pwsh ./prototype/scripts/build-cores-windows.ps1 -FetchBuildbot -BuildVita3k -BuildCemu
 
-# Linux (x86_64, Ubuntu 22.04 GLIBC <= 2.35, Clang 20 / GCC 12 + jlink JRE)
+# Linux (x86_64, Ubuntu 22.04 GLIBC <= 2.35, Clang 20 / GCC 12 + jlink JRE, Vita3K requires Python 3.12+)
 FETCH_BUILDBOT=1 BUILD_VITA3K=1 BUILD_CEMU=1 ./prototype/scripts/build-cores-linux.sh
 ```
 

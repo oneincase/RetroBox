@@ -49,7 +49,7 @@ jobs:
           RETROBOX_RELEASE_SIGNING_KEY: ${{ secrets.RETROBOX_RELEASE_SIGNING_KEY }}
         run: |
           python3 prototype/scripts/check-docs.py
-          bash -n prototype/scripts/*.sh
+          for script in prototype/scripts/*.sh; do bash -n "$script" || exit 1; done
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             VERSION="${{ github.event.inputs.version }}"
             VERSION="${VERSION#v}"
