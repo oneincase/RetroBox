@@ -47,6 +47,12 @@ static METAL_HW_RENDER_INTERFACE: retrobox_video::metal_frontend::RetroHwRenderI
 
 pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
     match command {
+        // Cemu / RetroBox private cache progress, sent from the GPU thread.
+        0x52425750 if !data.is_null() => {
+            let [stage, done, total] = unsafe { data.cast::<[u32; 3]>().read_unaligned() };
+            crate::runtime::core_process::report_warmup(stage, done, total);
+            true
+        }
         ENV_GET_VARIABLE if !data.is_null() => {
             let var = &mut *data.cast::<Variable>();
             var.value = std::ptr::null();

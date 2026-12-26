@@ -175,6 +175,7 @@ fn shm_mapping_roundtrip_and_nonblocking_actor_shutdown_while_worker_hangs() {
     // 在毫秒级解除阻塞并立即释放句柄，绝不拖死 UI 或后台队列。
     let (s_parent, s_child) = Stream::pair().unwrap();
     let state = Arc::new(RemoteState {
+        warmup: None,
         rate: 44100.0,
         fps: 60.0,
         live_fps_milli: AtomicU32::new(60_000),
@@ -372,6 +373,7 @@ fn worker_self_cleanup_kills_direct_children_before_exit() {
 
 fn headless_remote() -> Remote {
     let state = Arc::new(RemoteState {
+        warmup: None,
         rate: 44100.0,
         fps: 60.0,
         live_fps_milli: AtomicU32::new(60_000),
@@ -539,6 +541,7 @@ fn windows_pipe_shm_and_nonblocking_shutdown_roundtrip() {
             .expect("accept pipe");
         let shutdown_fd = Some(parent.shutdown_handle());
         let state = Arc::new(RemoteState {
+            warmup: None,
             rate: 44100.0,
             fps: 60.0,
             live_fps_milli: AtomicU32::new(60_000),
@@ -807,6 +810,7 @@ fn step_frame_applies_av_update_and_telemetry_identically_to_actor_loop() {
     });
 
     let state = Arc::new(RemoteState {
+        warmup: None,
         rate: 48_000.0,
         fps: 60.0,
         live_fps_milli: AtomicU32::new(60_000),
@@ -887,6 +891,7 @@ fn receive_into_rejects_oversized_payload_and_truncated_stream() {
 fn step_frame_handles_eof_and_truncated_av_update_without_hanging() {
     fn mk_state() -> Arc<RemoteState> {
         Arc::new(RemoteState {
+            warmup: None,
             rate: 48_000.0,
             fps: 60.0,
             live_fps_milli: AtomicU32::new(60_000),
@@ -1171,6 +1176,7 @@ fn step_frame_reads_multi_rumble_and_sensor_status_tail() {
         child_sock.write_all(&reply).expect("write multi rumble frame");
     });
     let state = Arc::new(RemoteState {
+        warmup: None,
         rate: 48_000.0,
         fps: 60.0,
         live_fps_milli: AtomicU32::new(60_000),
@@ -1225,4 +1231,89 @@ fn step_frame_reads_multi_rumble_and_sensor_status_tail() {
     assert_eq!(unpack_rumble(state.port_rumble[2].load(Ordering::Relaxed)), (555, 666));
     assert_eq!(unpack_rumble(state.port_rumble[3].load(Ordering::Relaxed)), (0, 0));
     assert_eq!(state.sensor_active_mask.load(Ordering::Relaxed), 0b11);
+}
+
+#[test]
+fn wiiu_warmup_allows_long_cache_loads_but_caps_a_stuck_frame() {
+    let minute = Duration::from_secs(60);
+    assert!(warmup_budget(Duration::ZERO).unwrap() > 16 * minute);
+    assert_eq!(warmup_budget(16 * minute).unwrap(), 20 * minute);
+    assert_eq!(warmup_budget(44 * minute).unwrap(), minute);
+    assert_eq!(
+        warmup_budget(45 * minute).unwrap_err().kind(),
+        io::ErrorKind::TimedOut
+    );
+    assert_eq!(WARMUP_FRAME_TIMEOUT, Duration::from_secs(90));
+    assert_eq!(STEADY_FRAME_TIMEOUT, Duration::from_secs(6));
+}
+
+#[cfg(unix)]
+#[test]
+fn wiiu_warmup_packets_precede_video_and_clear_on_reply_or_disconnect() {
+    let (parent, mut child) = Stream::pair().unwrap();
+    let slot = WarmupSlot::default();
+    let observer = slot.clone();
+    let server = thread::spawn(move || {
+        let mut req = [0; 7 + PORTS_WIRE_LEN];
+        child.read_exact(&mut req).unwrap();
+        let mut started = None;
+        for (stage, done, total) in [(0u8, 0u32, 0u32), (1, 5, 10), (2, 7, 13)] {
+            if stage != 0 {
+                let mut hdr = [0; 28];
+                hdr[0] = FRAME_WARMUP;
+                hdr[1] = stage;
+                hdr[4..8].copy_from_slice(&done.to_le_bytes());
+                hdr[8..12].copy_from_slice(&total.to_le_bytes());
+                child.write_all(&hdr).unwrap();
+            }
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                let current = *observer.lock().unwrap();
+                if let Some(p) = current.filter(|p| p.stage == stage) {
+                    assert_eq!((p.done, p.total), (done, total));
+                    assert_eq!(*started.get_or_insert(p.started), p.started);
+                    break;
+                }
+                assert!(Instant::now() < until, "missing stage {stage}");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let mut hdr = [0; 28];
+        hdr[0] = SHM_SLOT_IOSURFACE_ID;
+        hdr[4..8].copy_from_slice(&1280u32.to_le_bytes());
+        hdr[8..12].copy_from_slice(&720u32.to_le_bytes());
+        child.write_all(&hdr).unwrap();
+        child.write_all(&77u32.to_le_bytes()).unwrap();
+        send(&mut child, &[]).unwrap();
+        child.read_exact(&mut req).unwrap();
+    });
+    let mut socket = BufferedStream::new(parent);
+    let mut scratch = FrameScratch {
+        warmup: Some(slot.clone()),
+        ..Default::default()
+    };
+    let ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+    let reply = send_frame_rpc_with_scratch(
+        &mut socket,
+        None,
+        &ports,
+        None,
+        WIIU_WARMUP_IDLE,
+        &mut scratch,
+    )
+    .unwrap();
+    assert_eq!(reply.io_surface, Some((77, 1280, 720)));
+    assert!(slot.lock().unwrap().is_none());
+    assert!(send_frame_rpc_with_scratch(
+        &mut socket,
+        None,
+        &ports,
+        None,
+        STEADY_FRAME_TIMEOUT,
+        &mut scratch,
+    )
+    .is_err());
+    assert_eq!(scratch.last_timeout, Some(STEADY_FRAME_TIMEOUT));
+    assert!(slot.lock().unwrap().is_none());
+    server.join().unwrap();
 }

@@ -2,6 +2,23 @@
 
 use super::*;
 
+// Only the worker owns this socket. Hand it to the GPU callback strictly
+// during retro_run so progress and the final frame can never interleave.
+static WARMUP_STREAM: Mutex<Option<Stream>> = Mutex::new(None);
+
+pub(crate) fn report_warmup(stage: u32, done: u32, total: u32) {
+    if let Ok(mut guard) = WARMUP_STREAM.lock() {
+        if let Some(stream) = guard.as_mut() {
+            let mut hdr = [0u8; 28];
+            hdr[0] = FRAME_WARMUP;
+            hdr[1] = stage as u8;
+            hdr[4..8].copy_from_slice(&done.to_le_bytes());
+            hdr[8..12].copy_from_slice(&total.to_le_bytes());
+            let _ = stream.write_all(&hdr);
+        }
+    }
+}
+
 fn process_cpu_us() -> u64 {
     #[cfg(unix)]
     unsafe {
@@ -355,10 +372,18 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     y: py,
                     pressed: ptr_flag == 1,
                 }));
-                let (worker_frame, audio) = unsafe {
+                let mut run = || unsafe {
                     core.run_frame_into_shm(|need| {
                         shm.as_mut().and_then(|m| m.slot_mut(shm_slot, need))
                     })
+                };
+                let (worker_frame, audio) = if profile.id == "wiiu" {
+                    *WARMUP_STREAM.lock().unwrap() = Some(s);
+                    let result = run();
+                    s = WARMUP_STREAM.lock().unwrap().take().unwrap();
+                    result
+                } else {
+                    run()
                 };
                 let base_aspect = core.av_info().map_or(0., |info| info.aspect_ratio);
                 let aspect_for_rot = |rot: u32| -> f32 {

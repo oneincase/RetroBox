@@ -3,7 +3,7 @@ import { CoverFallback } from "../components/cover_fallback.slint";
 
 export component LaunchExitOverlay inherits Rectangle {
     in property <bool> is-english: false;
-    in property <string> mode: ""; // "" | "launching" | "exiting"
+    in property <string> mode: ""; // "" | "launching" | "warmup" | "exiting"
     in property <string> title: "";
     in property <string> platform: "";
     in property <color> art-color: #3A4B62;
@@ -16,7 +16,7 @@ export component LaunchExitOverlay inherits Rectangle {
     in property <int> progress-percent: -1;
     in property <bool> reduce-motion: false;
 
-    property <bool> is-launch: mode == "launching";
+    property <bool> is-launch: mode == "launching" || mode == "warmup";
     property <bool> is-exit: mode == "exiting";
     property <bool> is-square-art: root.cover.width > 0
         && (root.cover.width <= 64
@@ -215,6 +215,10 @@ export component LaunchExitOverlay inherits Rectangle {
                     root.is-english ? "1. Save State" : "1. 保存进度",
                     root.is-english ? "2. Flush Sync" : "2. 存档落盘",
                     root.is-english ? "3. Clean Exit" : "3. 安全释放"
+                ] : root.mode == "warmup" ? [
+                    root.is-english ? "1. Start" : "1. 启动",
+                    root.is-english ? "2. Shaders" : "2. 着色器",
+                    root.is-english ? "3. Pipelines" : "3. 图形管线"
                 ] : [
                     root.is-english ? "1. Verify" : "1. 环境校验",
                     root.is-english ? "2. Prepare" : "2. 解包同步",
@@ -260,7 +264,7 @@ export component LaunchExitOverlay inherits Rectangle {
                     if root.progress-percent >= 0 : Rectangle {
                         x: 0px;
                         y: 0px;
-                        width: parent.width * Math.max(0.04, Math.min(1.0, root.progress-percent / 100.0));
+                        width: parent.width * Math.max(root.mode == "warmup" ? 0.0 : 0.04, Math.min(1.0, root.progress-percent / 100.0));
                         height: parent.height;
                         border-radius: 3px;
                         background: @linear-gradient(90deg, root.theme-glow, #FFFFFFCC);

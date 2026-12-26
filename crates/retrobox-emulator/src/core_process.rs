@@ -30,6 +30,7 @@ use wire::*;
 #[path = "core_process/worker.rs"]
 mod worker;
 pub use worker::worker;
+pub(crate) use worker::report_warmup;
 #[path = "core_process/lifecycle.rs"]
 mod lifecycle;
 pub use lifecycle::exit_worker;
@@ -121,6 +122,10 @@ const FRAME_QUEUE_CAPACITY: usize = 3;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 const ZIP_EXTRACT_STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
 const WARMUP_FRAME_TIMEOUT: Duration = Duration::from_secs(90);
+// Cemu 在 retro_run 内同步编译缓存。旧核心没有进度包，也要给首帧留足时间。
+const WIIU_WARMUP_IDLE: Duration = Duration::from_secs(20 * 60);
+const WIIU_WARMUP_LIMIT: Duration = Duration::from_secs(45 * 60);
+const FRAME_WARMUP: u8 = 0xfc;
 const STEADY_FRAME_TIMEOUT: Duration = Duration::from_secs(6);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -349,7 +354,18 @@ enum CtrlMsg {
     Quit,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct WarmupProgress {
+    pub started: Instant,
+    pub stage: u8,
+    pub done: u32,
+    pub total: u32,
+}
+
+type WarmupSlot = Arc<Mutex<Option<WarmupProgress>>>;
+
 struct RemoteState {
+    warmup: Option<WarmupSlot>,
     rate: f64,
     fps: f64,
     /// 运行期实时标称帧率（milli-fps，例如 30000 = 30.0 FPS；随 `SET_SYSTEM_AV_INFO` 更新）。
@@ -379,6 +395,16 @@ struct RemoteState {
     frames: Mutex<VecDeque<SimFrame>>,
     key_events: Mutex<VecDeque<(bool, String)>>,
     frame_seq: AtomicU64,
+}
+
+impl RemoteState {
+    fn warmup_timeout(&self) -> Duration {
+        if self.warmup.is_some() {
+            WIIU_WARMUP_IDLE
+        } else {
+            WARMUP_FRAME_TIMEOUT
+        }
+    }
 }
 
 #[inline]
@@ -543,6 +569,7 @@ struct FrameReply {
 #[cfg(any(unix, windows))]
 #[derive(Default)]
 struct FrameScratch {
+    warmup: Option<WarmupSlot>,
     last_timeout: Option<Duration>,
     audio_raw: Vec<u8>,
     /// 4 槽可回收大帧缓冲池：当下游不再持有引用 (`Arc::get_mut`) 时直接复用已常驻物理页，
@@ -573,6 +600,77 @@ impl FrameScratch {
         }
         Ok(arc)
     }
+}
+
+fn warmup_budget(elapsed: Duration) -> io::Result<Duration> {
+    let remaining = WIIU_WARMUP_LIMIT.saturating_sub(elapsed);
+    if remaining.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Cemu warmup timed out",
+        ));
+    }
+    Ok(remaining.min(WIIU_WARMUP_IDLE))
+}
+
+// A cache update is a fixed-size intermediate frame header, never a video slot.
+#[cfg(any(unix, windows))]
+fn read_frame_header(
+    s: &mut BufferedStream<Stream>,
+    scratch: &mut FrameScratch,
+    timeout: Duration,
+    hdr: &mut [u8; 28],
+) -> io::Result<()> {
+    let Some(slot) = &scratch.warmup else {
+        s.read_exact(hdr)?;
+        if hdr[0] == FRAME_WARMUP {
+            return Err(invalid());
+        }
+        return Ok(());
+    };
+    let started = Instant::now();
+    let mut last_stage = 0;
+    if timeout == WIIU_WARMUP_IDLE {
+        *slot.lock().unwrap() = Some(WarmupProgress {
+            started,
+            stage: 0,
+            done: 0,
+            total: 0,
+        });
+    }
+    let result = loop {
+        if let Err(err) = s.read_exact(hdr) {
+            break Err(err);
+        }
+        if hdr[0] != FRAME_WARMUP {
+            break Ok(());
+        }
+        let stage = hdr[1];
+        if !matches!(stage, 1 | 2) {
+            break Err(invalid());
+        }
+        let done = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
+        let total = u32::from_le_bytes(hdr[8..12].try_into().unwrap());
+        if last_stage != stage {
+            #[cfg(debug_assertions)]
+            eprintln!("[Cemu] cache stage={stage} entries={total}");
+            last_stage = stage;
+        }
+        *slot.lock().unwrap() = Some(WarmupProgress {
+            started,
+            stage,
+            done,
+            total,
+        });
+        match warmup_budget(started.elapsed()) {
+            Ok(budget) => ensure_read_timeout(s, &mut scratch.last_timeout, budget),
+            Err(err) => break Err(err),
+        }
+    };
+    if timeout == WIIU_WARMUP_IDLE || last_stage != 0 {
+        *slot.lock().unwrap() = None;
+    }
+    result
 }
 
 #[cfg(any(unix, windows))]
@@ -682,7 +780,7 @@ fn send_frame_rpc_with_scratch(
     s.write_all(&request)?;
 
     let mut hdr = [0u8; 28];
-    s.read_exact(&mut hdr)?;
+    read_frame_header(s, scratch, read_timeout, &mut hdr)?;
     let shm_slot = hdr[0];
     let status_flags = hdr[1];
     let core_lost = (status_flags & FRAME_STATUS_CORE_LOST) != 0;
@@ -842,7 +940,7 @@ fn handle_control(
                 shm,
                 &ports,
                 point,
-                WARMUP_FRAME_TIMEOUT,
+                state.warmup_timeout(),
                 scratch,
             )
             .map(|f| {
@@ -1063,7 +1161,10 @@ fn actor_loop(
     let mut rate = state.rate;
     let mut frame_time = Duration::from_secs_f64(1.0 / fps);
     let mut next_deadline = Instant::now();
-    let mut scratch = FrameScratch::default();
+    let mut scratch = FrameScratch {
+        warmup: state.warmup.clone(),
+        ..Default::default()
+    };
     let mut first_video_seen = false;
 
     while state.running.load(Ordering::Acquire) {
@@ -1134,7 +1235,7 @@ fn actor_loop(
         });
         let speed = state.speed.load(Ordering::Relaxed).clamp(1, 4);
         let timeout = if tick_idx <= 30 || !first_video_seen {
-            WARMUP_FRAME_TIMEOUT
+            state.warmup_timeout()
         } else {
             STEADY_FRAME_TIMEOUT
         };
@@ -1355,6 +1456,7 @@ fn build_remote_from_stream(
     shm: Option<Arc<ShmMapping>>,
     spawned: SpawnedChild,
     hs: WorkerHandshake,
+    is_wiiu: bool,
     quit_grace: Duration,
     save_dir: Option<PathBuf>,
 ) -> io::Result<Remote> {
@@ -1363,6 +1465,7 @@ fn build_remote_from_stream(
         .map(|f| (f * 1000.0).round() as u32)
         .unwrap_or(0);
     let state = Arc::new(RemoteState {
+        warmup: is_wiiu.then(WarmupSlot::default),
         rate: hs.rate,
         fps: hs.fps.unwrap_or(60.0),
         live_fps_milli: AtomicU32::new(init_fps_milli),
@@ -1428,6 +1531,10 @@ fn build_remote_from_stream(
 }
 
 impl Remote {
+    pub fn warmup_progress(&self) -> Option<WarmupProgress> {
+        *self.state.warmup.as_ref()?.lock().ok()?
+    }
+
     pub fn start(exe: &Path, rom: &Path, bios: &Path, platform: &str) -> io::Result<Self> {
         Self::start_with_dirs(exe, rom, bios, None, platform, DisplayOptions::default())
     }
@@ -1658,6 +1765,7 @@ impl Remote {
             shm,
             spawned,
             hs,
+            platform.eq_ignore_ascii_case("wiiu"),
             quit_grace_window_for_platform(platform),
             save_dir.map(Path::to_path_buf),
         )
@@ -1831,6 +1939,7 @@ impl Remote {
             shm,
             spawned,
             hs,
+            platform.eq_ignore_ascii_case("wiiu"),
             quit_grace_window_for_platform(platform),
             save_dir.map(Path::to_path_buf),
         )
@@ -2209,7 +2318,12 @@ impl Remote {
         point: Option<PointerInput>,
     ) -> io::Result<Output> {
         let ports = *ports;
-        self.request(WARMUP_FRAME_TIMEOUT, |reply| CtrlMsg::StepFrame {
+        let timeout = if self.state.warmup.is_some() {
+            WIIU_WARMUP_LIMIT + CONTROL_TIMEOUT
+        } else {
+            WARMUP_FRAME_TIMEOUT
+        };
+        self.request(timeout, |reply| CtrlMsg::StepFrame {
             ports,
             point,
             reply,

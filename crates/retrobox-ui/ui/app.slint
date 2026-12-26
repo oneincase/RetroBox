@@ -139,6 +139,12 @@ export component AppWindow inherits Window {
     in-out property <image> active-game-cover;
     in-out property <image> active-game-backdrop;
     in-out property <color> active-game-art-color: #3A4B62;
+    in-out property <int> warmup-stage: -1;
+    in-out property <int> warmup-percent: -1;
+    in-out property <string> warmup-detail;
+    out property <bool> warmup-visible: warmup-stage >= 0 && current-page == "playing"
+        && current-game-platform == "WIIU" && !pause-open && !app-exit-confirm-open
+        && !busy && transition-mode == "";
     in-out property <string> transition-mode: "";
     in-out property <string> transition-title: "";
     in-out property <string> transition-platform: "";
@@ -1356,6 +1362,7 @@ export component AppWindow inherits Window {
 
     changed settings-category => { if settings-category != 5 { capturing-action = ""; picker-index = -1; } manual-open = false; focus-home(); }
     changed current-page => {
+        if current-page != "playing" { warmup-stage = -1; }
         picker-index = -1;
         capturing-action = "";
         manual-open = false;
@@ -2209,17 +2216,20 @@ export component AppWindow inherits Window {
         LaunchExitOverlay {
             width: parent.width; height: parent.height;
             is-english: root.is-english;
-            mode: root.transition-mode;
-            title: root.transition-title;
-            platform: root.transition-platform;
+            mode: root.warmup-visible ? "warmup" : root.transition-mode;
+            title: root.warmup-visible ? root.current-game-title : root.transition-title;
+            platform: root.warmup-visible ? "Wii U" : root.transition-platform;
             art-color: root.transition-art-color;
             cover: root.transition-cover;
             backdrop: root.transition-backdrop;
-            core-name: root.transition-core-name;
-            phase-label: root.transition-phase;
-            detail-label: root.transition-detail;
-            step-index: root.transition-step;
-            progress-percent: root.transition-progress;
+            core-name: root.warmup-visible ? "Cemu" : root.transition-core-name;
+            phase-label: !root.warmup-visible ? root.transition-phase
+                : root.warmup-stage == 1 ? root.tx("Warming up shaders", "正在预热着色器")
+                : root.warmup-stage == 2 ? root.tx("Compiling graphics pipelines", "正在编译图形管线")
+                : root.tx("Preparing first frame…", "正在准备首帧…");
+            detail-label: root.warmup-visible ? root.warmup-detail : root.transition-detail;
+            step-index: root.warmup-visible ? root.warmup-stage : root.transition-step;
+            progress-percent: root.warmup-visible ? root.warmup-percent : root.transition-progress;
             reduce-motion: root.reduce-motion;
         }
         if busy && transition-mode == "" : Rectangle {

@@ -1,5 +1,9 @@
 # RetroBox UI 审计与整改记录 v0.3
 
+## Wii U 缓存预热
+
+`wiiu_warmup_shows_progress_and_yields_to_pause` 覆盖未知总数、管线进度、暂停隐藏、恢复和结束。进度来自后台帧通道，UI 心跳只读内存快照，计数或秒数变化时才更新文本。
+
 ## 映射器交互回归
 
 - Wii U 的 W 与方向键下曾与十字键共用输入。现通过 `wiiu_keyboard_moves_and_looks_without_sending_dpad_down` 从 Slint 发出组合键，检查左右摇杆、数字键和松开回中，并复查键盘视图可采集右摇杆下。核心回调层另测独立的十字键与双摇杆。

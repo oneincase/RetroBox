@@ -1,0 +1,60 @@
+diff --git a/src/libretro/CemuLibretro.cpp b/src/libretro/CemuLibretro.cpp
+--- a/src/libretro/CemuLibretro.cpp
++++ b/src/libretro/CemuLibretro.cpp
+@@ -190,6 +190,14 @@
+ #endif
+ static retro_environment_t environ_cb = nullptr;
+ 
++// RetroBox private environment message. Other frontends can ignore it.
++void libretro_report_warmup(uint32_t stage, uint32_t done, uint32_t total)
++{
++	uint32_t values[] = {stage, done, total};
++	if (environ_cb)
++		environ_cb(0x52425750u, values);
++}
++
+ // Defined further down, beside the cheat entry points they exist for.
+ static void libretro_publish_memory_maps();
+ static void libretro_clear_memory_maps();
+diff --git a/src/Cafe/HW/Latte/Core/LatteShaderCache.cpp b/src/Cafe/HW/Latte/Core/LatteShaderCache.cpp
+--- a/src/Cafe/HW/Latte/Core/LatteShaderCache.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteShaderCache.cpp
+@@ -40,6 +40,7 @@
+ 
+ // Defined at global scope by the libretro glue (src/libretro/CemuLibretro.cpp).
+ bool libretro_gpu_context_gone();
++void libretro_report_warmup(uint32_t stage, uint32_t done, uint32_t total);
+ 
+ #define SHADER_CACHE_COMPILE_QUEUE_SIZE		(32)
+ 
+@@ -313,7 +314,21 @@
+ 
+ void LatteShaderCache_ShowProgress(const std::function <bool(void)>& loadUpdateFunc, bool isPipelines)
+ {
+-	(void)isPipelines;
++	auto nextReport = std::chrono::steady_clock::now();
++	uint32_t last = UINT32_MAX;
++	auto report = [&](bool force) {
++		const auto now = std::chrono::steady_clock::now();
++		if (!force && now < nextReport)
++			return;
++		nextReport = now + std::chrono::milliseconds(150);
++		const auto& state = g_shaderCacheLoaderState;
++		const uint32_t done = isPipelines ? state.loadedPipelines : state.loadedShaderFiles;
++		const auto total = isPipelines ? state.pipelineFileCount : state.shaderFileCount;
++		if (done != last)
++			libretro_report_warmup(isPipelines ? 2 : 1, done, total > 0 ? total : 0);
++		last = done;
++	};
++	report(true);
+ 
+ 	while (true)
+ 	{
+@@ -338,6 +353,7 @@
+ 		if (Latte_IsGpuPauseRequested())
+ 			break;
+ 		bool r = loadUpdateFunc();
++		report(!r);
+ 		if (!r)
+ 			break;
+ 

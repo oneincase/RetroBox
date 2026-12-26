@@ -244,6 +244,7 @@ if [[ "$FILTER" == "cemu" || ( "$BUILD_CEMU" == "1" && "$FILTER" == "all" ) ]]; 
   (
     cd "$cemu_dir"
     apply_patch_safe "$cemu_dir" "$SCRIPT_DIR/cemu-libretro-04-addon-titles.patch"
+    apply_patch_safe "$cemu_dir" "$SCRIPT_DIR/cemu-libretro-07-shader-warmup.patch"
     cc="${CC:-$(command -v gcc-12 || command -v gcc || true)}"
     cxx="${CXX:-$(command -v g++-12 || command -v g++ || true)}"
     make -j"$JOBS" CC="$cc" CXX="$cxx"
@@ -313,7 +314,7 @@ RetroBox Linux x86_64 core provenance (26 cores / 28 platforms):
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)
 - Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro, Ubuntu 22.04 GLIBC <= 2.35)
 - ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, Ubuntu 22.04 GLIBC <= 2.35)
-  Patches: prototype/scripts/cemu-libretro-04-addon-titles.patch
+  Patches: prototype/scripts/cemu-libretro-{04-addon-titles,07-shader-warmup}.patch
 EOF
 
 # 剥离所有核心动态库冗余本地符号并审计 ELF 依赖与 GLIBC <= 2.35 上限

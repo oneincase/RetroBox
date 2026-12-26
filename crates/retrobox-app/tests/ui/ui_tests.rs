@@ -4973,3 +4973,24 @@ fn wiiu_keyboard_moves_and_looks_without_sending_dpad_down() {
     assert_eq!(ui.get_capturing_target(), "key");
     assert_eq!(ui.get_controller_mapper_view(), 1);
 }
+
+#[test]
+fn wiiu_warmup_shows_progress_and_yields_to_pause() {
+    let ui = window();
+    ui.set_current_page("playing".into());
+    ui.set_current_game_platform("WIIU".into());
+    ui.set_current_game_title("塞尔达传说 旷野之息".into());
+    ui.set_warmup_stage(0);
+    assert!(ui.get_warmup_visible());
+    snapshot(&ui, "wiiu-waiting");
+    ui.set_warmup_stage(2);
+    ui.set_warmup_percent(65);
+    ui.set_warmup_detail("6500 / 10000    ·    10:32".into());
+    snapshot(&ui, "wiiu-warmup");
+    ui.set_pause_open(true);
+    assert!(!ui.get_warmup_visible());
+    ui.set_pause_open(false);
+    assert!(ui.get_warmup_visible());
+    ui.set_warmup_stage(-1);
+    assert!(!ui.get_warmup_visible());
+}

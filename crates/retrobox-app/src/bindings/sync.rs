@@ -3,6 +3,35 @@
 use super::*;
 use retrobox_sync::sync;
 
+fn warmup_detail(done: u32, total: u32, seconds: u64, en: bool) -> (i32, String) {
+    let elapsed = format!("{:02}:{:02}", seconds / 60, seconds % 60);
+    if total > 0 && done <= total {
+        let percent = u64::from(done) * 100 / u64::from(total);
+        (
+            percent as i32,
+            format!("{done} / {total}    ·    {elapsed}"),
+        )
+    } else if en {
+        (
+            -1,
+            format!("Large caches can take several minutes    ·    {elapsed}"),
+        )
+    } else {
+        (-1, format!("大型缓存可能需要十几分钟    ·    {elapsed}"))
+    }
+}
+
+#[test]
+fn wiiu_warmup_uses_stage_counts_and_elapsed_time() {
+    assert_eq!(
+        warmup_detail(6500, 10000, 632, false),
+        (65, "6500 / 10000    ·    10:32".into())
+    );
+    assert_eq!(warmup_detail(0, 0, 632, true).0, -1);
+    assert_eq!(warmup_detail(8, 7, 632, false).0, -1);
+    assert_eq!(warmup_detail(u32::MAX - 1, u32::MAX, 2, true).0, 99);
+}
+
 #[doc(hidden)]
 pub fn format_backup_row_with_title(
     b: &sync::BackupEntry,
@@ -867,6 +896,7 @@ pub(super) fn start_main_loop(
         let mut perf_presented: Option<u64> = None;
         let mut perf_cpu = process_cpu_seconds();
         let mut perf_delivered = 0u64;
+        let mut last_warmup = None;
         let mut perf_shown = String::new();
         let mut perf_game_key: Option<String> = None;
         let mut perf_fps_window: VecDeque<f64> = VecDeque::with_capacity(PERF_HISTORY_LEN);
@@ -1098,6 +1128,23 @@ pub(super) fn start_main_loop(
             {
                 let mut rt = runtime.borrow_mut();
                 rt.ensure_sim();
+                if ui.get_current_game_platform() == "WIIU" {
+                    let progress = rt.remote.as_ref().and_then(|r| r.warmup_progress());
+                    if let Some(p) = progress.filter(|p| p.started.elapsed().as_secs() >= 1) {
+                        let seconds = p.started.elapsed().as_secs();
+                        let key = (p.started, p.stage, p.done, p.total, seconds, ui.get_is_english());
+                        if last_warmup != Some(key) || ui.get_warmup_stage() < 0 {
+                            last_warmup = Some(key);
+                            let (percent, detail) =
+                                warmup_detail(p.done, p.total, seconds, ui.get_is_english());
+                            ui.set_warmup_stage(i32::from(p.stage));
+                            ui.set_warmup_percent(percent);
+                            ui.set_warmup_detail(detail.into());
+                        }
+                    } else if ui.get_warmup_stage() >= 0 {
+                        ui.set_warmup_stage(-1);
+                    }
+                }
                 let delivered = rt.tick_delivered().ok().flatten();
                 let pause = rt.input.take_pause_request();
                 let worker_count_ticks = rt.sim_tick_count().is_none();

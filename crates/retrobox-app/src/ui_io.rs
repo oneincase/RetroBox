@@ -757,7 +757,7 @@ impl Session {
                         &progress_weak,
                         "launching",
                         2,
-                        25,
+                        if entry.platform == "wiiu" { -1 } else { 25 },
                         if en {
                             format!("Initializing {core_name} core…")
                         } else if core_name.is_empty() {
@@ -814,7 +814,7 @@ impl Session {
                                     &progress_weak,
                                     "launching",
                                     2,
-                                    pct.max(82),
+                                    if entry.platform == "wiiu" { -1 } else { pct.max(82) },
                                     phase,
                                     String::new(),
                                 );
