@@ -412,7 +412,6 @@ impl VulkanFrontend {
         height: u32,
         dst: &mut [u8],
     ) -> Option<(u32, u32)> {
-        let image = self.callbacks.image.lock().ok()?.take()?;
         if width == 0 || height == 0 {
             return None;
         }
@@ -421,6 +420,10 @@ impl VulkanFrontend {
         if dst.len() < need_usize {
             return None;
         }
+        // 在取出 pending image 之前先获取队列锁，防止核心线程（如 Citra VulkanPresent）
+        // 在分辨率切换重建 swapchain 时并发销毁 raw_image，导致 cmd_copy_image_to_buffer UAF。
+        let queue = self.callbacks.queue.readback();
+        let image = self.callbacks.image.lock().ok()?.take()?;
         self.ensure_reader_ready();
         let count = self.reader.borrow().slots.len();
         let slot_index = (self.callbacks.sync_index.load(Ordering::Acquire) as usize)
@@ -575,7 +578,6 @@ impl VulkanFrontend {
         // barrier 保证可见性，跳过多余的 vkQueueWaitIdle 以消除每帧双重 CPU↔GPU 同步空泡；
         // 仅当回读位于独立队列时才需先等渲染队列排空并跨等复制完成。
         let shared_queue = self.dev.queue == self.dev.readback_queue;
-        let queue = self.callbacks.queue.readback();
         if !shared_queue {
             if let Err(e) = device.queue_wait_idle(self.dev.queue) {
                 eprintln!("[vulkan] queue_wait_idle before readback failed: {e:?}");

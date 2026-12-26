@@ -318,7 +318,7 @@ cat > "$LIC_OUT/CORES-PROVENANCE.txt" <<'EOF'
 RetroBox macOS arm64 core provenance (26 cores / 28 platforms):
 - Buildbot nightly cores: https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/
 - Citra (Vulkan patches): https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
-  Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch
+  Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds,resscale}.patch
 - FBNeo: https://github.com/libretro/FBNeo (+ fbneo-neomahjong-dip-offset.patch)
 - Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-{macos,jdk9-compat,hide-dock}.patch)

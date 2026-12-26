@@ -558,6 +558,28 @@ const WIIU_LABELS: [&str; 4] = [
 /// PS2（pcsx2_libretro）：`pcsx2_upscale_multiplier` 1x (Native) / 2x / 4x / 8x（重启/重开游戏生效）。
 const PS2_VALUES: [&str; 4] = ["1x (Native)", "2x", "4x", "8x"];
 const PS2_LABELS: [&str; 4] = ["1× Native", "2×", "4×", "8×"];
+/// Nintendo 3DS（citra_libretro）：`citra_resolution_factor` 1×–8×（上屏原生 400×240，
+/// 核心提供 1×–10×，这里取与界面 internal 上限 8 对齐的 1×–8×）。
+const CITRA_VALUES: [&str; 8] = [
+    "1x (Native)",
+    "2x",
+    "3x",
+    "4x",
+    "5x",
+    "6x",
+    "7x",
+    "8x",
+];
+const CITRA_LABELS: [&str; 8] = [
+    "1× (400×240)",
+    "2× (800×480)",
+    "3× (1200×720)",
+    "4× (1600×960)",
+    "5× (2000×1200)",
+    "6× (2400×1440)",
+    "7× (2800×1680)",
+    "8× (3200×1920)",
+];
 
 pub struct AnisotropyCapability {
     pub key: &'static str,
@@ -669,6 +691,11 @@ pub fn internal_resolution_capability(platform: &str) -> Option<InternalResoluti
             key: "pcsx2_upscale_multiplier",
             values: &PS2_VALUES,
             labels: &PS2_LABELS,
+        }),
+        "3ds" => Some(InternalResolutionCapability {
+            key: "citra_resolution_factor",
+            values: &CITRA_VALUES,
+            labels: &CITRA_LABELS,
         }),
         _ => None,
     }

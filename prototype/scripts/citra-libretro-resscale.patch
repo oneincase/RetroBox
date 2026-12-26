@@ -1,0 +1,176 @@
+diff --git a/src/citra_libretro/vulkan/vk_swapchain.cpp b/src/citra_libretro/vulkan/vk_swapchain.cpp
+index b3df1ca..3342eb9 100644
+--- a/src/citra_libretro/vulkan/vk_swapchain.cpp
++++ b/src/citra_libretro/vulkan/vk_swapchain.cpp
+@@ -324,24 +324,43 @@ void Swapchain::SetSurfaceProperties() {
+ }
+ 
+ void Swapchain::Destroy() {
+-    vk::Device device = instance.GetDevice();
+-    for (u32 i = 0; i < image_count; i++) {
+-        device.destroySemaphore(image_acquired[i]);
+-        device.destroySemaphore(present_ready[i]);
+-    }
+-    // These headless images are allocated by Create, not owned by a WSI swapchain.
+-    for (u32 i = 0; i < chain.count; ++i) {
+-        auto& image = chain.images[i];
+-        device.destroyImageView(image.retro_image.image_view);
+-        device.destroyImage(image.handle);
+-        device.freeMemory(image.memory);
+-        image = {};
++    auto destroy_resources = [&]() {
++        vk::Device device = instance.GetDevice();
++        if (vulkan && vulkan->set_image) {
++            vulkan->set_image(vulkan->handle, nullptr, 0, nullptr, VK_QUEUE_FAMILY_IGNORED);
++        }
++        if (chain.count > 0 || image_count > 0) {
++            try {
++                device.waitIdle();
++            } catch (const std::exception& e) {
++                LOG_WARNING(Render_Vulkan, "Swapchain::Destroy waitIdle failed: {}", e.what());
++            }
++        }
++        for (u32 i = 0; i < image_count; i++) {
++            device.destroySemaphore(image_acquired[i]);
++            device.destroySemaphore(present_ready[i]);
++        }
++        // These headless images are allocated by Create, not owned by a WSI swapchain.
++        for (u32 i = 0; i < chain.count; ++i) {
++            auto& image = chain.images[i];
++            device.destroyImageView(image.retro_image.image_view);
++            device.destroyImage(image.handle);
++            device.freeMemory(image.memory);
++            image = {};
++        }
++        chain.count = 0;
++        images.clear();
++        frame_index = image_index = image_count = 0;
++        image_acquired.clear();
++        present_ready.clear();
++    };
++
++    if (vulkan && vulkan->lock_queue && vulkan->unlock_queue) {
++        QueueGuard guard;
++        destroy_resources();
++    } else {
++        destroy_resources();
+     }
+-    chain.count = 0;
+-    images.clear();
+-    frame_index = image_index = image_count = 0;
+-    image_acquired.clear();
+-    present_ready.clear();
+ }
+ 
+ void Swapchain::RefreshSemaphores() {
+diff --git a/src/common/slot_vector.h b/src/common/slot_vector.h
+index 1969afe..29e46cb 100644
+--- a/src/common/slot_vector.h
++++ b/src/common/slot_vector.h
+@@ -43,6 +43,11 @@ public:
+         delete[] values;
+     }
+ 
++    [[nodiscard]] bool is_valid(SlotId id) const noexcept {
++        return static_cast<bool>(id) && (id.index / 64 < stored_bitset.size()) &&
++               (((stored_bitset[id.index / 64] >> (id.index % 64)) & 1) != 0);
++    }
++
+     [[nodiscard]] T& operator[](SlotId id) noexcept {
+         ValidateIndex(id);
+         return values[id.index].object;
+diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
+index e9a1eae..d83d30f 100644
+--- a/src/video_core/rasterizer_cache/rasterizer_cache.h
++++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
+@@ -1235,6 +1235,13 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
+         // the point is to avoid thousands of small writes every frame if the cpu decides to
+         // access that region, anything higher than 8 you're guaranteed it comes from a service
+         const auto interval = size <= 8 ? region : region & flush_interval;
++        if (!slot_surfaces.is_valid(surface_id)) {
++            LOG_WARNING(HW_GPU,
++                        "FlushRegion: stale erased surface {} over {:#x}-{:#x}, skipping",
++                        surface_id.index, interval.lower(), interval.upper());
++            flushed_intervals += interval;
++            continue;
++        }
+         Surface& surface = slot_surfaces[surface_id];
+         if (!surface.IsRegionValid(interval)) {
+             // Savestate 恢复过渡窗口：owner surface 只部分覆盖待 flush 区间。
+diff --git a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
+index 42f339b..c5b6a99 100644
+--- a/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
++++ b/src/video_core/renderer_vulkan/vk_texture_runtime.cpp
+@@ -803,16 +803,25 @@ Surface::~Surface() {
+     if (!handles[0].image_view) {
+         return;
+     }
+-    for (const auto& [alloc, image, image_view] : handles) {
++    for (auto& [alloc, image, image_view] : handles) {
+         if (image_view) {
+             runtime->FreeDescriptorSetsWithImage(*image_view);
++            image_view.reset();
+         }
+         if (image) {
+             vmaDestroyImage(instance->GetAllocator(), image, alloc);
++            image = VK_NULL_HANDLE;
++            alloc = VK_NULL_HANDLE;
+         }
+     }
+     if (copy_handle.image_view) {
++        runtime->FreeDescriptorSetsWithImage(*copy_handle.image_view);
++        copy_handle.image_view.reset();
++    }
++    if (copy_handle.image) {
+         vmaDestroyImage(instance->GetAllocator(), copy_handle.image, copy_handle.alloc);
++        copy_handle.image = VK_NULL_HANDLE;
++        copy_handle.alloc = VK_NULL_HANDLE;
+     }
+ }
+ 
+@@ -982,10 +991,21 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
+ void Surface::Download(const VideoCore::BufferTextureCopy& download,
+                        const VideoCore::StagingData& staging) {
+     SCOPE_EXIT({
+-        scheduler->Finish();
++        try {
++            scheduler->Finish();
++        } catch (const std::exception& e) {
++            LOG_CRITICAL(Render_Vulkan, "Surface::Download Finish exception: {}", e.what());
++        } catch (...) {
++            LOG_CRITICAL(Render_Vulkan, "Surface::Download Finish unknown exception");
++        }
+         runtime->download_buffer.Commit(staging.size);
+     });
+ 
++    if (!Image(0)) {
++        LOG_WARNING(Render_Vulkan, "Surface::Download: null source image, skipping");
++        return;
++    }
++
+     runtime->renderpass_cache.EndRendering();
+ 
+     if (pixel_format == PixelFormat::D24S8) {
+@@ -1070,6 +1090,22 @@ void Surface::ScaleUp(u32 new_scale) {
+         return;
+     }
+ 
++    if (handles[1].image) {
++        runtime->renderpass_cache.EndRendering();
++        scheduler->Finish();
++        if (handles[1].image_view) {
++            runtime->FreeDescriptorSetsWithImage(*handles[1].image_view);
++            handles[1].image_view.reset();
++        }
++        vmaDestroyImage(instance->GetAllocator(), handles[1].image, handles[1].alloc);
++        handles[1].image = VK_NULL_HANDLE;
++        handles[1].alloc = VK_NULL_HANDLE;
++        framebuffers[1].reset();
++        depth_view.reset();
++        stencil_view.reset();
++        storage_view.reset();
++    }
++
+     res_scale = new_scale;
+ 
+     const bool is_mutable = pixel_format == VideoCore::PixelFormat::RGBA8;

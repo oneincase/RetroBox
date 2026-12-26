@@ -378,6 +378,24 @@ mod frontend_tests {
             snapshot.get("vita3k_resolution_multiplier"),
             Some(&"2".to_owned())
         );
+        assert_eq!(
+            internal_resolution_option("3ds"),
+            Some("citra_resolution_factor")
+        );
+        let cap = internal_resolution_capability("3ds").unwrap();
+        assert_eq!(cap.values.len(), 8);
+        assert_eq!(cap.values[0], "1x (Native)");
+        assert_eq!(cap.values[3], "4x");
+        assert_eq!(cap.values[7], "8x");
+        seed_core_options(platforms::profile_for("3ds").unwrap());
+        assert!(set_internal_resolution("3ds", 4).unwrap());
+        let snapshot = core_options_snapshot()
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        assert_eq!(
+            snapshot.get("citra_resolution_factor"),
+            Some(&"4x".to_owned())
+        );
         for platform in [
             "sms",
             "gg",

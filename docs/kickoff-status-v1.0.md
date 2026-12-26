@@ -1,5 +1,17 @@
 # RetroBox 开工状态 v1.0
 
+## 3DS 内部分辨率实时切换防闪退与「画质与着色器」接入（2026-12-26）
+
+- **Citra Vulkan 分辨率切换崩溃修复**（`prototype/scripts/citra-libretro-resscale.patch`，已接入三端构建脚本）：
+  1. `SlotVector::is_valid` + `RasterizerCache::FlushRegion`：切换 `citra_resolution_factor` 触发 `UnregisterAll() -> FlushAll()` 时，跳过 `dirty_regions` 中已注销回收的悬空 `surface_id`，避免 `vkCmdCopyImageToBuffer` 解引用已销毁的 `MVKImage`（`SIGSEGV`）。
+  2. `Surface::~Surface` / `Surface::ScaleUp` / `Surface::Download`：析构时清零 `VkImage` 句柄；`ScaleUp` 覆写 `handles[1]` 前先 `Finish()` 并释放旧视图与 `framebuffers[1]`；`Surface::Download` 的 `SCOPE_EXIT { scheduler->Finish(); }` 捕获异常，防止 `noexcept` 析构直接 `std::terminate`（`SIGABRT`）。
+  3. `LibRetro::Vulkan::Swapchain::Destroy`：持 `QueueGuard`、先 `set_image(nullptr)` + `device.waitIdle()` 再销毁 swapchain 图像，消除与前端回读的并发 UAF。
+- **Vulkan 前端回读锁与 NULL 清空**（`crates/retrobox-video/src/vulkan_frontend/{queue_lock,readback}.rs`）：`set_image_cb` 支持 `NULL` 清空待回读图像；`readback_into` 将 `queue.readback()` 提前到取出 `PendingImage` 之前。新增 `set_image_null_clears_pending_image` 单测。
+- **「画质与着色器」接入 3DS 内部分辨率**（`crates/retrobox-emulator/src/libretro/options.rs`）：新增 `3ds` -> `citra_resolution_factor`（`1× (400×240)` 至 `8× (3200×1920)`），自动支持界面调节、实时生效、按游戏/平台持久化与开局预写入。
+- **真机回归**：`citra_3ds_resolution_factor_4x_live_smoke`（需 `RETROBOX_3DS_ROM`，默认 `ignored`）在《生化危机：启示录》上连续验证 `1x -> 2x -> 4x -> 1x -> 4x` 共 1,200 帧切换通过（零崩溃）。
+
+macOS arm64 本次工作区测试 **333 通过，0 失败，50 忽略**。
+
 ## 静态官网（2026-12-26）
 
 - [官网](index.html) 复用 9 张界面截图，提供 28 个平台分类、截图放大与键盘切换、常见问题和源码入口。Edge 本地验证 320、390、768、901、1024、1440 像素宽度的导航、筛选、截图和折叠问答，覆盖直接打开与项目子路径托管。

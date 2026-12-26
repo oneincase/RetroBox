@@ -512,6 +512,39 @@ fn citra_3ds_screen_layout_and_swap_switches_live_in_worker() {
 }
 
 #[test]
+#[ignore = "needs RETROBOX_3DS_ROM and citra_libretro (verifies live 1x -> 2x -> 4x resolution switching in worker)"]
+fn citra_3ds_resolution_factor_4x_live_smoke() {
+    let _guard = SERIAL.lock().unwrap();
+    let rom = PathBuf::from(env::var("RETROBOX_3DS_ROM").expect("set RETROBOX_3DS_ROM"));
+    let bios = env::var_os("RETROBOX_BIOS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("retrobox-3ds-res4x-test-bios"));
+    let bin = env!("CARGO_BIN_EXE_retrobox");
+    let remote = runtime::core_process::Remote::start(bin.as_ref(), &rom, &bios, "3ds")
+        .expect("start 3DS isolated worker");
+
+    for factor in ["1x (Native)", "2x", "4x", "1x (Native)", "4x"] {
+        remote
+            .set_core_option("citra_resolution_factor", factor)
+            .unwrap_or_else(|e| panic!("set citra_resolution_factor={factor}: {e}"));
+        let mut dims = None;
+        for f in 0..240 {
+            let buttons = if f % 20 < 4 { 1u16 << 8 } else { 0 }; // A button to advance past logos into 3D
+            let out = remote
+                .frame(buttons, None)
+                .unwrap_or_else(|e| panic!("3DS frame RPC failed at {factor} frame {f}: {e}"));
+            if let Some((_, w, h)) = out.image {
+                dims = Some((w, h));
+            }
+        }
+        let (w, h) = dims.unwrap_or_else(|| panic!("no frame rendered for {factor}"));
+        println!("[3ds-res] {factor} -> {w}x{h}");
+        assert!(w > 0 && h > 0);
+    }
+    drop(remote);
+}
+
+#[test]
 #[ignore = "needs real ROMs (RETROBOX_3DS_ROM / _GC_ROM / _PS2_ROM / _PSV_ROM / _DREAMCAST_ROM / _WIIU_ROM)"]
 fn worker_verifies_3ds_defaults_gc_speed_and_ps2_psv_live_af() {
     let _guard = SERIAL.lock().unwrap();

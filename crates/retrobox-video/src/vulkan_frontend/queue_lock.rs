@@ -131,8 +131,9 @@ pub(super) unsafe extern "C" fn set_image_cb(
     _semaphores: *const ash::vk::Semaphore,
     _src_queue_family: u32,
 ) {
-    if let (Some(c), Some(image)) = (callbacks(handle), image.as_ref()) {
-        *c.image.lock().unwrap_or_else(|e| e.into_inner()) = Some(PendingImage {
+    if let Some(c) = callbacks(handle) {
+        let mut slot = c.image.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = image.as_ref().map(|image| PendingImage {
             image: image.create_info.image,
             format: image.create_info.format,
             layout: image.image_layout,

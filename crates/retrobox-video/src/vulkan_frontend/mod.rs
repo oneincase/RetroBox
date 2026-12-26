@@ -274,6 +274,30 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn set_image_null_clears_pending_image() {
+        use ash::vk::Handle;
+        let callbacks = Box::new(queue_lock::Callbacks::new(0b111));
+        let handle = std::ptr::from_ref(&*callbacks).cast_mut().cast();
+        let img = crate::vulkan_context::RetroVulkanImage {
+            image_view: ash::vk::ImageView::null(),
+            image_layout: ash::vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            create_info: ash::vk::ImageViewCreateInfo {
+                image: ash::vk::Image::from_raw(42),
+                format: ash::vk::Format::B8G8R8A8_UNORM,
+                ..Default::default()
+            },
+        };
+        unsafe {
+            set_image_cb(handle, &img, 0, std::ptr::null(), 0);
+        }
+        assert!(callbacks.image.lock().unwrap().is_some());
+        unsafe {
+            set_image_cb(handle, std::ptr::null(), 0, std::ptr::null(), 0);
+        }
+        assert!(callbacks.image.lock().unwrap().is_none());
+    }
 }
 
 #[cfg(test)]
