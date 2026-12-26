@@ -21,10 +21,12 @@ pub struct FrameSlot {
     pub staging_size: vk::DeviceSize,
     /// 持久映射的 host-visible staging 指针（避免每帧重复 vkMapMemory/vkUnmapMemory）。
     pub mapped_ptr: *mut u8,
-    /// 上一帧提交时用的宽度/高度（诊断）。
+    /// 上一帧提交时用的宽度/高度/格式（供 1 帧流水线异步回读复用）。
     pub width: u32,
     pub height: u32,
+    pub format: vk::Format,
     pub in_flight: bool,
+    pub has_data: bool,
 }
 
 /// 读回结果：尺寸 + RGBA 字节。
@@ -119,12 +121,15 @@ pub fn force_opaque(pixels: &mut [u8]) {
 
 pub struct FrameReader {
     pub slots: Vec<FrameSlot>,
+    /// 最近一次提交复制的槽位索引，供下一帧走 1 帧异步流水线回读。
+    pub last_slot: Option<usize>,
 }
 
 impl FrameReader {
     pub fn new(slot_count: usize) -> Self {
         Self {
             slots: Vec::with_capacity(slot_count),
+            last_slot: None,
         }
     }
 }

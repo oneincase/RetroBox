@@ -1,5 +1,20 @@
 # RetroBox 开工状态 v1.0
 
+## 显示着色器扩展（待完成）
+
+按[显示着色器扩展计划 v1.0](./shader-effects-plan-v1.0.md)，先统一效果编号与后端回退，再实现 GB 四色、琥珀单色、街机荫罩和掌机 RGB 点阵。空间与动态效果分批推进，均待实现和验收。
+
+## Vulkan 前端 1 帧异步流水线回读（PS2 等全 Vulkan 核心加速，2026-12-26）
+
+- **瓶颈定位**：Apple M5 实机采样《旺达与巨象》（`pcsx2_libretro` 2× `1024×896`）显示主线程 43% 时间耗在 `VulkanFrontend::readback_into` 同步 `vkWaitForFences`，导致 CPU（`retro_run`）与 GPU（MoltenVK 渲染）串行。
+- **优化实现**（`crates/retrobox-video/src/vulkan_frame.rs`、`crates/retrobox-video/src/vulkan_frontend/readback.rs`）：共享队列且 `slots >= 2` 时启用 1 帧异步双缓冲回读——本帧提交 `vkCmdCopyImageToBuffer` 至当前槽位后，立即回收并拷贝上一帧已在 GPU 并行完成的槽位；首帧与分辨率切换仍同步等待保证即时可见。对 PS2 / GC / 3DS / PSV / N64 / Dreamcast 等全部 Vulkan 核心生效。
+- **实机对比**（`ps2_sotc_2x_perf_bench`，默认 `ignored`，《旺达与巨象》第 1500–2100 帧 3D 场景）：
+  - 2×（`1024×896`）：平均 **17.26 ms → 9.99 ms**（57.9 → 100.1 FPS），P50 **21.49 ms → 11.40 ms**，P95 **25.97 ms → 14.29 ms**。
+  - 1×（`512×448`）：平均 **13.94 ms → 8.30 ms**（71.7 → 120.5 FPS），P50 **17.10 ms → 9.33 ms**。
+  - 3DS 1×/2×/4× 实时切换回归 `citra_3ds_resolution_factor_4x_live_smoke` 同步复验通过（7.53 s → 5.66 s）。
+
+macOS arm64 本次工作区测试 **333 通过，0 失败，51 忽略**。
+
 ## 3DS 内部分辨率实时切换防闪退与「画质与着色器」接入（2026-12-26）
 
 - **Citra Vulkan 分辨率切换崩溃修复**（`prototype/scripts/citra-libretro-resscale.patch`，已接入三端构建脚本）：

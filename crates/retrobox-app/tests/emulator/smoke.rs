@@ -545,6 +545,71 @@ fn citra_3ds_resolution_factor_4x_live_smoke() {
 }
 
 #[test]
+#[ignore = "needs RETROBOX_PS2_ROM and PS2 BIOS (benchmarks PS2 2x performance and core options)"]
+fn ps2_sotc_2x_perf_bench() {
+    let _guard = SERIAL.lock().unwrap();
+    let rom = PathBuf::from(env::var("RETROBOX_PS2_ROM").expect("set RETROBOX_PS2_ROM"));
+    let bios = PathBuf::from(
+        env::var_os("RETROBOX_BIOS_DIR").unwrap_or_else(|| std::ffi::OsString::from(".")),
+    );
+    let save_tmp = std::env::temp_dir().join("retrobox-ps2-sotc-bench-save");
+    let _ = std::fs::create_dir_all(&save_tmp);
+    let bin = env!("CARGO_BIN_EXE_retrobox");
+    let run_case = |label: &str, internal: u32, extra_opts: &[(&str, &str)]| {
+        let remote = runtime::core_process::Remote::start_with_dirs(
+            bin.as_ref(),
+            &rom,
+            &bios,
+            Some(&save_tmp),
+            "ps2",
+            retrobox_video::graphics::Options {
+                internal,
+                ..Default::default()
+            },
+        )
+        .expect("start ps2 worker");
+        for &(k, v) in extra_opts {
+            remote.set_core_option(k, v).unwrap();
+        }
+        let mut dims = (0u32, 0u32);
+        let mut times_3d = Vec::with_capacity(600);
+        for f in 0..2100u32 {
+            let btn = if f > 120 && f % 30 < 4 {
+                if (f / 30) % 2 == 0 {
+                    1u16 << 8
+                } else {
+                    1u16 << 3
+                }
+            } else {
+                0
+            };
+            let t0 = std::time::Instant::now();
+            let out = remote.frame(btn, None).expect("ps2 frame");
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if let Some((_, w, h)) = out.image {
+                dims = (w, h);
+            }
+            if f >= 1500 {
+                times_3d.push(ms);
+            }
+        }
+        times_3d.sort_by(|a, b| a.total_cmp(b));
+        let avg = times_3d.iter().sum::<f64>() / times_3d.len() as f64;
+        let p50 = times_3d[times_3d.len() / 2];
+        let p95 = times_3d[(times_3d.len() * 95) / 100];
+        let max = *times_3d.last().unwrap();
+        println!(
+            "[ps2-3d] {label:32} dims={dims:?} avg={avg:5.2}ms ({:5.1} FPS) p50={p50:5.2}ms p95={p95:5.2}ms max={max:5.1}ms",
+            1000.0 / avg
+        );
+        drop(remote);
+    };
+
+    run_case("1. 1x Native (Vulkan)", 1, &[]);
+    run_case("2. 2x Vulkan (pipelined)", 2, &[]);
+}
+
+#[test]
 #[ignore = "needs real ROMs (RETROBOX_3DS_ROM / _GC_ROM / _PS2_ROM / _PSV_ROM / _DREAMCAST_ROM / _WIIU_ROM)"]
 fn worker_verifies_3ds_defaults_gc_speed_and_ps2_psv_live_af() {
     let _guard = SERIAL.lock().unwrap();

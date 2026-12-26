@@ -279,10 +279,15 @@ impl VulkanFrontend {
                 mapped_ptr: std::ptr::null_mut(),
                 width: 0,
                 height: 0,
+                format: ash::vk::Format::UNDEFINED,
                 in_flight: false,
+                has_data: false,
             });
         }
-        *self.reader.borrow_mut() = crate::vulkan_frame::FrameReader { slots };
+        *self.reader.borrow_mut() = crate::vulkan_frame::FrameReader {
+            slots,
+            last_slot: None,
+        };
         self.reader_ready.set(true);
     }
 
@@ -461,7 +466,7 @@ impl VulkanFrontend {
         if raw_image == ash::vk::Image::null() {
             return None;
         }
-        let (pool, cb, fence, staging, memory, mapped_ptr) = {
+        let (pool, cb, fence, staging) = {
             let reader = self.reader.borrow();
             let slot = &reader.slots[slot_index];
             (
@@ -469,8 +474,6 @@ impl VulkanFrontend {
                 slot.command_buffer,
                 slot.fence,
                 slot.staging_buffer,
-                slot.staging_memory,
-                slot.mapped_ptr,
             )
         };
         if staging == ash::vk::Buffer::null()
@@ -588,41 +591,83 @@ impl VulkanFrontend {
             eprintln!("[vulkan] queue_submit readback failed: {e:?}");
             return None;
         }
-        self.reader.borrow_mut().slots[slot_index].in_flight = true;
-        let separate_queue = (!shared_queue).then_some(queue);
-        let completed = device.wait_for_fences(&[fence], true, u64::MAX);
-        drop(separate_queue);
-        if let Err(e) = completed {
-            eprintln!("[vulkan] readback fence failed: {e:?}");
-            return None;
-        }
-        {
+        let read_slot = {
             let mut reader = self.reader.borrow_mut();
-            reader.slots[slot_index].in_flight = false;
-            reader.slots[slot_index].width = width;
-            reader.slots[slot_index].height = height;
+            let prev = reader.last_slot;
+            {
+                let cur = &mut reader.slots[slot_index];
+                cur.in_flight = true;
+                cur.has_data = true;
+                cur.width = width;
+                cur.height = height;
+                cur.format = format;
+            }
+            reader.last_slot = Some(slot_index);
+            // 共享队列且拥有 ≥2 个独立回读槽位时启用 1 帧异步流水线：本帧提交拷贝后
+            // 立即回收上一帧已在 GPU 并行完成的槽位，消除每帧同步 wait_for_fences 的 CPU↔GPU 串行空泡。
+            // 首帧或分辨率变化时同步等待当前槽位，保证首帧与切换即时可见。
+            if shared_queue && count >= 2 {
+                match prev {
+                    Some(p)
+                        if p != slot_index
+                            && reader.slots[p].has_data
+                            && reader.slots[p].width == width
+                            && reader.slots[p].height == height =>
+                    {
+                        p
+                    }
+                    _ => slot_index,
+                }
+            } else {
+                slot_index
+            }
+        };
+        let (read_fence, read_in_flight, read_memory, read_mapped_ptr, read_format) = {
+            let reader = self.reader.borrow();
+            let s = &reader.slots[read_slot];
+            (s.fence, s.in_flight, s.staging_memory, s.mapped_ptr, s.format)
+        };
+        let separate_queue = (!shared_queue).then_some(queue);
+        if read_in_flight {
+            let completed = device.wait_for_fences(&[read_fence], true, u64::MAX);
+            drop(separate_queue);
+            if let Err(e) = completed {
+                eprintln!("[vulkan] readback fence failed: {e:?}");
+                return None;
+            }
+            self.reader.borrow_mut().slots[read_slot].in_flight = false;
+        } else {
+            drop(separate_queue);
         }
 
         // 4) 单遍读 staging memory（优先持久映射 + HOST_CACHED）并直接转码写入目标缓冲
-        let (src_ptr, temp_mapped) = if !mapped_ptr.is_null() {
-            (mapped_ptr as *const u8, false)
+        let read_is_a2b10 = read_format == ash::vk::Format::A2B10G10R10_UNORM_PACK32;
+        let read_bgra = if read_is_a2b10 {
+            false
+        } else {
+            crate::vulkan_frame::format_layout(read_format)
+                .map(|(_, b)| b)
+                .unwrap_or(bgra)
+        };
+        let (src_ptr, temp_mapped) = if !read_mapped_ptr.is_null() {
+            (read_mapped_ptr as *const u8, false)
         } else {
             let p = device
-                .map_memory(memory, 0, need, ash::vk::MemoryMapFlags::empty())
+                .map_memory(read_memory, 0, need, ash::vk::MemoryMapFlags::empty())
                 .ok()?;
             (p as *const u8, true)
         };
         let src = std::slice::from_raw_parts(src_ptr, need_usize);
         let out = &mut dst[..need_usize];
-        if is_a2b10 {
+        if read_is_a2b10 {
             crate::vulkan_frame::copy_a2b10g10r10_to_rgba_opaque(src, out);
-        } else if bgra {
+        } else if read_bgra {
             crate::vulkan_frame::copy_bgra_to_rgba_opaque(src, out);
         } else {
             crate::vulkan_frame::copy_rgba_opaque(src, out);
         }
         if temp_mapped {
-            device.unmap_memory(memory);
+            device.unmap_memory(read_memory);
         }
         Some((width, height))
     }
