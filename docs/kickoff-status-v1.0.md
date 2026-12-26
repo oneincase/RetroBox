@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## QA-004 Linux EGL 显示连接生命周期（2026-12-26）
+
+桌面作业 160504571948 在共享 GL 上下文创建时偶发失败。默认 EGL display 为进程共享，探针和会话只释放各自的 surface 与 context，避免误终止其他线程的显示连接。新增交错释放后创建共享上下文回归，Linux CI 将以四线程重复运行 5 轮。Linux x86_64 视频测试目标交叉检查与工作流语法检查通过，实跑以远端作业为准。
+
+macOS arm64 本次工作区测试 **329 通过，0 失败，49 忽略**。
+
 ## OPS-001 三端桌面、核心与打包复验（2026-12-26）
 
 - [桌面 CI 51901513261](https://github.com/oneincase/RetroBox/actions/runs/51901513261) 在 `bf5f538` 通过。按各作业的 Cargo 汇总，macOS 329 通过、0 失败、49 忽略，Linux 323 通过、0 失败、47 忽略，Windows 315 通过、0 失败、45 忽略。[桌面 CI 51906430026](https://github.com/oneincase/RetroBox/actions/runs/51906430026) 在 `efa5c74` 再次全绿。

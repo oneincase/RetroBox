@@ -42,7 +42,6 @@ const EGL_PLATFORM_SURFACELESS_MESA: EglEnum = 0x31DD;
 struct EglApi {
     get_display: unsafe extern "C" fn(*mut c_void) -> EglDisplay,
     initialize: unsafe extern "C" fn(EglDisplay, *mut c_int, *mut c_int) -> EglBoolean,
-    terminate: unsafe extern "C" fn(EglDisplay) -> EglBoolean,
     query_string: unsafe extern "C" fn(EglDisplay, c_int) -> *const c_char,
     bind_api: unsafe extern "C" fn(EglEnum) -> EglBoolean,
     choose_config: unsafe extern "C" fn(
@@ -90,7 +89,6 @@ fn load_egl() -> Result<&'static EglApi, String> {
             Ok(EglApi {
                 get_display: sym(lib, c"eglGetDisplay")?,
                 initialize: sym(lib, c"eglInitialize")?,
-                terminate: sym(lib, c"eglTerminate")?,
                 query_string: sym(lib, c"eglQueryString")?,
                 bind_api: sym(lib, c"eglBindAPI")?,
                 choose_config: sym(lib, c"eglChooseConfig")?,
@@ -141,7 +139,6 @@ pub(super) struct ContextStorage {
     surface: EglSurface,
     ctx: EglContext,
     is_es: bool,
-    owns_display: bool,
 }
 
 fn create_context_with_options(
@@ -184,10 +181,10 @@ fn create_context_with_share(
 ) -> Result<ContextStorage, String> {
     let egl = load_egl()?;
     unsafe {
-        let (dpy, config, share_ctx, is_es, owns_display) = if let Some((dpy, cfg, ctx, es)) = share
+        let (dpy, config, share_ctx, is_es) = if let Some((dpy, cfg, ctx, es)) = share
         {
             let _ = (egl.bind_api)(if es { EGL_OPENGL_ES_API } else { EGL_OPENGL_API });
-            (dpy, cfg, ctx, es, false)
+            (dpy, cfg, ctx, es)
         } else {
             let client_exts = (egl.query_string)(std::ptr::null_mut(), EGL_EXTENSIONS);
             let mut dpy = std::ptr::null_mut();
@@ -212,6 +209,8 @@ fn create_context_with_share(
             if dpy.is_null() {
                 return Err("eglGetDisplay 返回空（无可用 EGL display）".into());
             }
+            // 默认 display 由整个进程共享，反复 eglInitialize 不增加引用计数。
+            // 探针和工作线程只销毁自己的 context/surface，不终止其他线程仍在用的连接。
             let mut maj = 0;
             let mut min = 0;
             if (egl.initialize)(dpy, &mut maj, &mut min) == EGL_FALSE {
@@ -223,7 +222,6 @@ fn create_context_with_share(
                 if !allow_es_and_legacy_fallback
                     || (egl.bind_api)(EGL_OPENGL_ES_API) == EGL_FALSE
                 {
-                    let _ = (egl.terminate)(dpy);
                     return Err("eglBindAPI 不支持 OpenGL（或 OpenGL ES）".into());
                 }
                 is_es = true;
@@ -263,11 +261,10 @@ fn create_context_with_share(
                     == EGL_FALSE
                     || num_cfg == 0
                 {
-                    let _ = (egl.terminate)(dpy);
                     return Err("eglChooseConfig 无匹配配置".into());
                 }
             }
-            (dpy, config, std::ptr::null_mut(), is_es, true)
+            (dpy, config, std::ptr::null_mut(), is_es)
         };
 
         let dpy_exts = (egl.query_string)(dpy, EGL_EXTENSIONS);
@@ -279,9 +276,6 @@ fn create_context_with_share(
             let pb_attribs = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
             let s = (egl.create_pbuffer_surface)(dpy, config, pb_attribs.as_ptr());
             if s.is_null() {
-                if owns_display {
-                    let _ = (egl.terminate)(dpy);
-                }
                 return Err("eglCreatePbufferSurface 失败".into());
             }
             s
@@ -319,9 +313,6 @@ fn create_context_with_share(
             if !surface.is_null() {
                 let _ = (egl.destroy_surface)(dpy, surface);
             }
-            if owns_display {
-                let _ = (egl.terminate)(dpy);
-            }
             return Err("eglCreateContext 创建失败".into());
         }
 
@@ -332,7 +323,6 @@ fn create_context_with_share(
             surface,
             ctx,
             is_es,
-            owns_display,
         })
     }
 }
@@ -451,9 +441,6 @@ pub(super) fn teardown_context(s: ContextStorage, previous: SavedContext) {
             if !s.surface.is_null() {
                 let _ = (egl.destroy_surface)(s.dpy, s.surface);
             }
-            if s.owns_display {
-                let _ = (egl.terminate)(s.dpy);
-            }
         }
     }
 }
@@ -504,4 +491,28 @@ pub(super) fn raw_proc_address(name: *const c_char) -> *mut c_void {
         }
     }
     std::ptr::null_mut()
+}
+
+#[test]
+fn probe_teardown_keeps_live_display_available_for_sharing() {
+    let previous = capture_current();
+    let Ok(primary) = create_context(true, 3, 2) else {
+        // 纯无头机器可能没有可用 EGL 驱动。
+        return;
+    };
+    make_current(&primary);
+    let primary_addr = context_address(&primary);
+    assert_eq!(current_address(), primary_addr);
+    std::thread::spawn(|| {
+        let probe = create_context(true, 3, 2).expect("second EGL user");
+        teardown_context(probe, capture_current());
+    })
+    .join()
+    .unwrap();
+    let shared = create_shared_context(&primary, true, 3, 2).expect("live primary display");
+    make_current(&shared);
+    assert_eq!(current_address(), context_address(&shared));
+    teardown_context(shared, previous);
+    teardown_context(primary, previous);
+    assert_eq!(current_address(), previous.ctx as usize);
 }

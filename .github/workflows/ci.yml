@@ -78,6 +78,15 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --locked --workspace --no-fail-fast
 
+      - name: Repeat concurrent EGL lifecycle regression
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          for pass in 1 2 3 4 5; do
+            cargo test --locked -p retrobox-video --lib gl_frontend:: -- --test-threads=4
+          done
+
       - name: Run Windows tests serially to isolate native crashes
         if: runner.os == 'Windows'
         env:
