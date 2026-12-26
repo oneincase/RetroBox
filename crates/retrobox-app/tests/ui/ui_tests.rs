@@ -3553,7 +3553,7 @@ fn batch3a_core_options_filter_and_psv_wiiu_quick_actions_work() {
         position: slint::LogicalPosition::new(362.0, 6.0),
     });
     settle();
-    // macOS 红绿灯留白 98 + Menu(~72)+8 + Mute(34)+8 + Speed(56)+8 + Shot(34)+8 = ~326；胶囊中心约 x=362, y=22
+    // 菜单和分屏按钮分别至少 72、76px，避免无中文字体时点击落在按钮之外。
     let top_3ds_btn = slint::LogicalPosition::new(362.0, 22.0);
     ui.window().dispatch_event(WindowEvent::PointerMoved { position: top_3ds_btn });
     ui.window().dispatch_event(WindowEvent::PointerPressed {

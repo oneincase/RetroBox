@@ -264,7 +264,7 @@ export component PlayingPage inherits Rectangle {
                 x: root.use-mac-traffic-lights ? 98px : 14px;
                 y: 5px; width: self.preferred-width; height: 34px; spacing: 8px;
                 Rectangle {
-                    width: pause-label.preferred-width + 40px; height: 34px; border-radius: 17px;
+                    width: Math.max(72px, pause-label.preferred-width + 40px); height: 34px; border-radius: 17px;
                     background: pause-btn.has-hover ? #FFFFFF28 : #FFFFFF14;
                     border-width: 1px; border-color: Theme.border-subtle;
                     Icon { x: 10px; y: 8px; width: 18px; height: 18px; name: "pause"; }
@@ -291,7 +291,7 @@ export component PlayingPage inherits Rectangle {
                     shot-btn := TouchArea { mouse-cursor: pointer; clicked => { root.take-screenshot(); } }
                 }
                 if root.current-game-platform == "WIIU" || root.current-game-platform == "3DS" : Rectangle {
-                    width: screen-btn-lbl.preferred-width + 20px; height: 34px; border-radius: 10px;
+                    width: Math.max(76px, screen-btn-lbl.preferred-width + 20px); height: 34px; border-radius: 10px;
                     background: screen-layout-btn.has-hover ? #FFFFFF24 : #FFFFFF12;
                     border-width: 1px; border-color: Theme.border-subtle;
                     screen-btn-lbl := Text {
