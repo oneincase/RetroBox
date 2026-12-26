@@ -2,7 +2,7 @@
 
 <img src="crates/retrobox-ui/assets/retrobox-icon.svg" alt="RetroBox Logo" width="84" height="84" />
 
-# RetroBox (openemu-plus)
+# RetroBox
 
 **Rust + Slint 跨平台复古游戏模拟器 · v0.3.0**
 
@@ -27,8 +27,8 @@
 
 - **28 平台 / 26 枚 Libretro 核心开箱即用**：覆盖 FC/SFC/GB/GBA/NDS/3DS/N64/GC/Wii U、PS1/PSP/PS2/PS Vita、MD/32X/SS/DC、PCE/PC-FX/WSwan/NGP/Atari 2600、FBNeo/MAME 2003-Plus 街机以及 Adobe Flash（Ruffle）与 Java J2ME（FreeJ2ME + 内置精简 JRE）；已随附开源 NDS BIOS（[freebios](./platforms/macos/freebios/README.txt)），不含商业 ROM / BIOS。
 - **跨平台原生界面与硬件渲染**：基于 Rust + Slint 构筑轻量界面（UI 线程严禁批量磁盘 IO 与网络阻塞），核心独立子进程崩溃隔离；支持 macOS Metal `IOSurface` 零拷贝、3DS 硬件着色器默认加速、Wii U Cemu 更新档 / DLC 自动索引合并及分辨率包自动匹配、PS2/PSV 动态各向异性过滤，以及零离屏 FBO 的 OpenGL 轻量四角圆角遮罩。
-- **独立作用域外设、体感与存档系统**：UI 与全部 28 个核心各自维护独立键位与映射作用域；支持多手柄 UUID 端口（`P1–P4`）指派、分端口震动、物理/虚拟体感与陀螺仪输入、暂停菜单一键快速改键、10 槽即时存档缩略图、压缩 ROM 智能解包及启动/退出过渡状态流。
-- **端到端加密云同步与签名更新**：采用 `X25519` + `XChaCha20-Poly1305` + `Argon2id`（凭据入 macOS Keychain / Windows Credential Manager / Linux Secret Service），支持 S3 / R2、WebDAV 与局域网互配同步，并通过 Ed25519 签名校验应用内自动更新。
+- **独立作用域外设、体感与存档系统**：UI 与全部 28 个平台各自维护独立键位与映射作用域；支持多手柄 UUID 端口（`P1–P4`）指派、分端口震动、鼠标与右摇杆模拟体感、暂停菜单一键快速改键、10 槽即时存档与槽位详情、压缩 ROM 智能解包及启动/退出过渡状态流。
+- **端到端加密云同步与签名更新**：采用 `SPAKE2` 配对和 `ChaCha20-Poly1305` + `Argon2id` 存档加密（凭据入 macOS Keychain / Windows Credential Manager / Linux Secret Service），支持本地目录与 WebDAV 同步、局域网配对，并通过 Ed25519 签名校验应用内自动更新。
 
 <details>
 <summary>界面预览（游戏库 / 存档详情 / 游玩与画质 / 核心选项 / 手柄与核心设置）</summary>
@@ -49,7 +49,7 @@
     <td width="50%" align="center"><img src="docs/screenshots/settings-cores-bios.png" alt="核心与 BIOS 体检" /><br/><sub>核心状态、BIOS 校验与硬件后备状态</sub></td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="docs/screenshots/controller-gamepad.png" alt="多手柄绑定" /><br/><sub>28 核心独立手柄绑定与 P1–P4 端口分配</sub></td>
+    <td width="50%" align="center"><img src="docs/screenshots/controller-gamepad.png" alt="多手柄绑定" /><br/><sub>28 平台独立手柄绑定与 P1–P4 端口分配</sub></td>
     <td width="50%" align="center"><img src="docs/screenshots/controller-keyboard.png" alt="独立键盘映射" /><br/><sub>UI 与各核心独立键盘快捷键及直通开关</sub></td>
   </tr>
 </table>
@@ -62,10 +62,10 @@
 
 | 目标端 | 运行与打包形态 | 状态 |
 |---|---|---|
-| **macOS (Apple Silicon arm64)** | `.app` + `.dmg`（Metal / Vulkan via MoltenVK + 内置 JRE） | 实机验证完成 |
-| **Windows (x86_64)** | 便携 `.zip` + NSIS `.exe`（D3D11 / Vulkan + 内置 JRE） | CI 构建验证 |
-| **Linux (x86_64)** | `.tar.gz` + `.AppImage`（OpenGL / Vulkan + 内置 JRE） | CI 构建验证 |
-| **Android / iOS** | 适配底座（`crates/retrobox-mobile`、`platforms/android`） | v0.3 适配预留 |
+| **macOS (Apple Silicon arm64)** | `.app` + `.dmg`（Metal / Vulkan via MoltenVK + 内置 JRE） | 本机核心加载验证通过，长稳待验收 |
+| **Windows (x86_64)** | 便携 `.zip` + NSIS `.exe`（D3D11 / Vulkan + 内置 JRE） | 待三端 CI 与实机验收 |
+| **Linux (x86_64)** | `.tar.gz` + `.AppImage`（OpenGL / Vulkan + 内置 JRE） | 待三端 CI 与实机验收 |
+| **Android / iOS** | 保留 Android 宿主与跨平台接口 | 延至 v0.4+ |
 
 <details>
 <summary>展开查看全部 28 个模拟平台与内置核心对照表</summary>
@@ -140,14 +140,14 @@ python3 prototype/scripts/check-docs.py
 
 ```text
 RetroBox/
-├── crates/retrobox-{app,ui,domain,emulator,library,platform,save,sync,video,mobile}/
+├── crates/retrobox-{app,ui,domain,emulator,library,platform,save,sync,video}/
 ├── platforms/{macos,windows,linux,android}/   # 打包清单、开源 freebios 与本地核心放置目录
 ├── prototype/scripts/                         # 三端拉核/编译/补丁/打包/签名与文档检查脚本
 ├── .github/workflows/{ci,cores-ci,release}.yml
 └── docs/                                      # 架构、状态、规格与开发计划文档
 ```
 
-- **进度与规范**：[开工状态](./docs/kickoff-status-v1.0.md) · [最终开发计划](./docs/final-development-plan-v1.0.md) · [开发任务 Backlog](./docs/final-development-backlog-v1.0.md)
+- **进度与规范**：[项目分析与改进建议](./docs/project-analysis-and-recommendations-v1.0.md) · [开工状态](./docs/kickoff-status-v1.0.md) · [最终开发计划](./docs/final-development-plan-v1.0.md) · [开发任务 Backlog](./docs/final-development-backlog-v1.0.md)
 - **平台与核心**：[核心说明](./prototype/CORES.md) · [第三方组件许可](./platforms/THIRD_PARTY.md) · [v0.3 平台适配](./docs/platform-adaptation-plan-v0.3.md) · [PSV / Cemu 接入](./docs/v0.3-psv-cemu-integration-plan-v1.0.md) · [渲染后端适配](./docs/rendering-backend-fit-v1.0.md)
 - **界面与同步**：[Slint UI 规格 v0.3](./docs/slint-component-spec-v0.3.md) · [端到端加密云同步设计](./docs/sync-design-v1.0.md)
 

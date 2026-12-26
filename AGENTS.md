@@ -1,4 +1,4 @@
-# RetroBox（openemu-plus）Agent 工作规范
+# RetroBox Agent 工作规范
 
 Rust + Slint 跨平台复古游戏模拟器。桌面应用与集成测试在 `crates/retrobox-app/`（其余服务 crate 在 `crates/`），核心/打包脚本在 `prototype/scripts/`，规划、设计与状态文档在 `docs/`。在本仓库工作时必须遵守以下规则。
 
