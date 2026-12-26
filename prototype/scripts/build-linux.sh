@@ -117,11 +117,19 @@ if compgen -G "$FONT_OUT/*" >/dev/null 2>&1; then
 FCONF
 fi
 
+if [[ -s "$CORES_SRC/runtime/libstdc++.so.6" ]]; then
+  test -s "$CORES_SRC/licenses/libstdc++-copyright"
+  install -Dm644 "$CORES_SRC/runtime/libstdc++.so.6" "$APPDIR/usr/lib/retrobox/runtime/libstdc++.so.6"
+fi
+
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-export LD_LIBRARY_PATH="$HERE/usr/lib/retrobox/cores:${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="$HERE/usr/lib/retrobox/cores${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [[ -f "$HERE/usr/lib/retrobox/runtime/libstdc++.so.6" ]]; then
+  export LD_LIBRARY_PATH="$HERE/usr/lib/retrobox/runtime:$LD_LIBRARY_PATH"
+fi
 if [[ -d "$HERE/usr/lib/retrobox/jre/bin" ]]; then
   export JAVA_HOME="$HERE/usr/lib/retrobox/jre"
   export PATH="$JAVA_HOME/bin:$PATH"

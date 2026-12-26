@@ -1,5 +1,7 @@
 # Bundled emulator cores and third-party material
 
+Linux 专用 C++ 运行库见[跨平台许可清单](../THIRD_PARTY.md)，不随 macOS 应用分发。
+
 RetroBox bundles third-party emulator cores and open-source runtime components built via `prototype/scripts/build-cores-macos.sh` / `build-cores.sh` / `build-citra-vulkan.sh` (see the cross-platform inventory in [`platforms/THIRD_PARTY.md`](../THIRD_PARTY.md)). The application never bundles game ROMs or proprietary commercial BIOS images; users supply legally obtained ROMs and required proprietary firmware.
 
 ## Vulkan runtime

@@ -73,7 +73,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: cores-ci-${{ github.workflow }}-${{ github.ref }}
+  group: cores-ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 env:
@@ -671,6 +671,21 @@ jobs:
           VITA3K_USE_LTO: "0"
         run: bash prototype/scripts/build-cores-linux.sh "${{ steps.cfg.outputs.core_filter }}"
 
+      - name: Stage compatible Jammy C++ runtime and verify dependencies
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
+        run: |
+          if [[ ! -s platforms/linux-x86_64/runtime/libstdc++.so.6 || ! -s platforms/linux-x86_64/licenses/libstdc++-copyright ]]; then
+            sudo add-apt-repository --no-update -y ppa:ubuntu-toolchain-r/test
+            sudo apt-get -o Acquire::Retries=3 update
+            bash prototype/scripts/stage-linux-runtime.sh
+          fi
+          export LD_LIBRARY_PATH="$PWD/platforms/linux-x86_64/runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          for core in platforms/linux-x86_64/*_libretro.so; do
+            deps=$(ldd "$core")
+            if grep -q 'not found' <<< "$deps"; then echo "$core"; echo "$deps"; exit 1; fi
+          done
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+
       - name: Verify all 28 platform cores load cleanly & export Libretro ABI
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
@@ -697,6 +712,10 @@ jobs:
           test -x target/RetroBox.AppDir/usr/lib/retrobox/jre/bin/java
           desktop-file-validate target/RetroBox.AppDir/usr/share/applications/retrobox.desktop
           (cd target && sha256sum -c "RetroBox-${VERSION}-linux-x86_64.tar.gz.sha256")
+          test -f target/RetroBox.AppDir/usr/lib/retrobox/runtime/libstdc++.so.6
+          unset LD_LIBRARY_PATH
+          LD_LIBRARY_PATH="$PWD/target/RetroBox.AppDir/usr/lib/retrobox/runtime" ldd target/RetroBox.AppDir/usr/lib/retrobox/cores/dolphin_libretro.so > target/dolphin-deps.txt
+          if grep -q "not found" target/dolphin-deps.txt; then cat target/dolphin-deps.txt; exit 1; fi
           target/RetroBox.AppDir/AppRun --export-icon-png target/ci-linux-icon.png
           rc=0
           LIBGL_ALWAYS_SOFTWARE=1 RETROBOX_DATA_DIR="$(mktemp -d)" timeout 4s \

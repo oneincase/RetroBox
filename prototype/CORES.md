@@ -1,5 +1,7 @@
 # Libretro 核心接入（多平台）
 
+Linux 的 Dolphin 需要 GLIBCXX_3.4.31。在 Jammy 启用 Ubuntu Toolchain PPA 后运行 `bash prototype/scripts/stage-linux-runtime.sh`，只提取运行库与许可，不覆盖系统库。探针使用 `platforms/linux-x86_64/runtime`，AppRun 使用随包 runtime，glibc 上限仍为 2.35。
+
 构建与加载验收补注（2026-12-26）。Linux 构建 Vita3K 语言目录需要 Python 3.12 或更高版本。脚本优先查找 `python3.12`，再检查 `python3`，并将解释器路径传给 CMake 的 `Python3_EXECUTABLE`。本机探针遍历 28 项平台配置，额外加载街机备选 MAME 2003-Plus，去重后要求 26 个核心库。探针不需要游戏文件。
 
 原型提供平台无关的 Libretro ABI 适配器（`crates/retrobox-emulator/src/libretro/`）。平台差异集中在

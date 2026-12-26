@@ -6,6 +6,8 @@ For full macOS historical build notes see [`platforms/macos/THIRD_PARTY.md`](./m
 
 ## Runtime & Platform Dependencies
 
+- Linux AppDir includes the Jammy GCC libstdc++ runtime (GPL with GCC Runtime Library Exception). See `usr/share/licenses/retrobox/libstdc++-copyright` and `libstdc++-version` for the package notices and version. Source packages are available from the [Ubuntu Toolchain archive](https://launchpad.net/~ubuntu-toolchain-r/+archive/ubuntu/test).
+
 - **Vulkan**:
   - **macOS**: `libMoltenVK.dylib` (KhronosGroup/MoltenVK, Apache-2.0; license text bundled as `MoltenVK-LICENSE`).
   - **Windows / Linux**: Dynamically loads system `vulkan-1.dll` / `libvulkan.so.1` ICD drivers without redistribution of proprietary GPU vendor DLLs.

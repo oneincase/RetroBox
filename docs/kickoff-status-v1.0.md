@@ -1,5 +1,11 @@
 # RetroBox 开工状态 v1.0
 
+## OPS-001 Linux Dolphin C++ 运行库（2026-12-26）
+
+Linux 作业 160465835228 在加载 Dolphin 时缺少 GLIBCXX_3.4.31。改为从 Jammy 工具链仓库提取运行库与许可，核验 glibc 上限并逐个检查依赖，AppDir 内携带相同运行库。分平台重试与全量验证分开，避免取消其他平台。待 Linux CI 复验。
+
+macOS arm64 本次工作区测试 **329 通过，0 失败，49 忽略**。
+
 ## QA-002 合成 NES 十分钟长稳验收（2026-12-26）
 
 Apple M5、macOS 27.3。用 `cargo test --locked -p retrobox-app --test runtime_smoke synthetic_nes_ten_minute_soak -- --ignored --nocapture` 单独执行，1 通过、0 失败、0 忽略。FCEUmm 独立进程共 35,999 次帧请求，35,999 帧，音频采样值 57,500,222。每分钟 1 次存读档共 10 次，退出重开恢复成功。同步帧请求耗时 P95 为 1.666 ms、P99 为 1.765 ms。采样量不代表扬声器播放或音频无欠载。其他平台长稳和真实游戏仍待验收。
