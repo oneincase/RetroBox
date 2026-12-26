@@ -3463,8 +3463,9 @@ fn batch3a_core_options_filter_and_psv_wiiu_quick_actions_work() {
     ui.set_core_options_open(true);
     ui.set_core_options_total(4);
     settle();
-    // 中文默认标签宽 ~40px：“全部 / 画面 / 音频 / 输入 / 系统” 右对齐于 x=976，“音频”约占 838..878
-    let audio_chip = slint::LogicalPosition::new(858.0, 159.0);
+    // 720px 弹窗居中，最右边距 24px，中文分类按钮宽 48px，间距 8px。
+    let right = ui.window().size().width as f32 / 2.0 + 360.0 - 24.0;
+    let audio_chip = slint::LogicalPosition::new(right - 2.0 * (48.0 + 8.0) - 24.0, 159.0);
     ui.window().dispatch_event(WindowEvent::PointerMoved {
         position: audio_chip,
     });

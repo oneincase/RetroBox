@@ -129,7 +129,7 @@ export component CoreOptionsOverlay inherits Rectangle {
                     { id: "input", label: UiText.tx(is-english, "Input", "输入") },
                     { id: "system", label: UiText.tx(is-english, "System", "系统") },
                 ] : Rectangle {
-                    width: cat-txt.preferred-width + 16px; height: 34px; border-radius: 9px;
+                    width: root.is-english ? 68px : 48px; height: 34px; border-radius: 9px;
                     background: root.category == cat.id ? Theme.accent : Theme.bg-elevated;
                     border-width: 1px; border-color: root.category == cat.id ? Theme.accent : Theme.border-subtle;
                     cat-txt := Text {
