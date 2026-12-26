@@ -19,8 +19,34 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+/// 两次核心采样之间只锁存新按下的数字键，轴和持续按键取最新值。
+#[derive(Default)]
+pub(crate) struct PortBuffer {
+    latest: [ControllerInput; MAX_CONTROLLER_PORTS],
+    pending: [u16; MAX_CONTROLLER_PORTS],
+}
+
+impl PortBuffer {
+    pub(crate) fn update(&mut self, ports: [ControllerInput; MAX_CONTROLLER_PORTS]) {
+        for (i, port) in ports.iter().enumerate() {
+            self.pending[i] |= port.buttons & !self.latest[i].buttons;
+        }
+        self.latest = ports;
+    }
+
+    pub(crate) fn sample(&mut self) -> [ControllerInput; MAX_CONTROLLER_PORTS] {
+        let mut ports = self.latest;
+        for (port, pending) in ports.iter_mut().zip(&mut self.pending) {
+            port.buttons |= std::mem::take(pending);
+        }
+        ports
+    }
+}
+
 /// UI → 模拟线程的命令。
 pub enum SimCmd {
+    ClearPorts,
+    CancelTouch,
     /// 本帧的输入（全端口按键+双模拟摇杆、指针/触笔位置）。
     Inputs([ControllerInput; MAX_CONTROLLER_PORTS], Option<PointerInput>),
     /// 全端口 6 轴体感数据（加速度计 + 陀螺仪）。
@@ -136,6 +162,14 @@ impl SimThread {
         let _ = self.cmd_tx.send(SimCmd::Inputs(ports, point));
     }
 
+    pub(crate) fn cancel_touch(&self) {
+        let _ = self.cmd_tx.send(SimCmd::CancelTouch);
+    }
+
+    pub(crate) fn clear_ports(&self) {
+        let _ = self.cmd_tx.send(SimCmd::ClearPorts);
+    }
+
     pub fn send_sensors(&self, sensors: [SensorState; MAX_CONTROLLER_PORTS]) {
         let _ = self.cmd_tx.send(SimCmd::Sensors(sensors));
     }
@@ -227,7 +261,7 @@ fn sim_loop(
     let aspect = av.map_or(0.0, |a| a.aspect_ratio);
     let mut frame_time = Duration::from_secs_f64(1.0 / fps);
 
-    let mut ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+    let mut ports = PortBuffer::default();
     let mut point: Option<PointerInput> = None;
     let mut latched_tap: Option<PointerInput> = None;
     let mut sensors = [NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS];
@@ -240,13 +274,20 @@ fn sim_loop(
         loop {
             match cmd_rx.try_recv() {
                 Ok(SimCmd::Inputs(p_in, p)) => {
-                    ports = p_in;
+                    ports.update(p_in);
                     if let Some(next) = p {
                         if next.pressed && !point.is_some_and(|prev| prev.pressed) {
                             latched_tap = Some(next);
                         }
                     }
                     point = p;
+                }
+                Ok(cmd @ (SimCmd::ClearPorts | SimCmd::CancelTouch)) => {
+                    if matches!(cmd, SimCmd::ClearPorts) {
+                        ports = PortBuffer::default();
+                    }
+                    point = None;
+                    latched_tap = None;
                 }
                 Ok(SimCmd::Sensors(s_in)) => {
                     sensors = s_in;
@@ -271,7 +312,7 @@ fn sim_loop(
         let frame_point = latched_tap.take().or(point);
         let (frame_opt, audio, live_aspect, live_rate, live_fps) = {
             let core = core.lock().unwrap();
-            core.set_inputs(&ports);
+            core.set_inputs(&ports.sample());
             core.set_sensors(&sensors);
             core.set_pointer(frame_point);
             let (vf, au) = unsafe { core.run_frame() };

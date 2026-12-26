@@ -159,6 +159,7 @@ export component SettingsPage inherits Rectangle {
     callback step-touch-opacity(int);
     callback cycle-input-platform(int);
     callback select-input-platform(string);
+    callback open-input-picker();
     callback reset-key-bindings();
     callback start-key-capture(string);
     callback start-pad-capture(string);
@@ -1129,6 +1130,7 @@ export component SettingsPage inherits Rectangle {
                     toggle-touch-controls => { root.toggle-touch-controls(); }
                     step-touch-opacity(d) => { root.step-touch-opacity(d); }
                     cycle-input-platform(d) => { root.cycle-input-platform(d); }
+                    open-input-picker => { root.open-input-picker(); }
                     select-input-platform(p) => { root.select-input-platform(p); }
                     reset-key-bindings => { root.reset-key-bindings(); }
                     start-key-capture(a) => { root.start-key-capture(a); }

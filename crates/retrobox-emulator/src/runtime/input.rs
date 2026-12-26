@@ -9,10 +9,102 @@ use std::{collections::BTreeMap, sync::OnceLock};
 struct PadSlotState {
     id: Option<GamepadId>,
     raw_buttons: u16,
+    pending_buttons: u16,
     lx: f32,
     ly: f32,
     rx: f32,
     ry: f32,
+}
+
+impl PadSlotState {
+    fn press(&mut self, button: Button, gameplay: bool, p1: bool) -> bool {
+        let mask = raw_gamepad_mask(button);
+        self.raw_buttons |= mask;
+        if gameplay {
+            self.pending_buttons |= mask;
+            if p1 && pause_chord(self.raw_buttons, button) {
+                let chord = raw_gamepad_mask(Button::Select) | raw_gamepad_mask(Button::Start);
+                self.raw_buttons &= !chord;
+                self.pending_buttons &= !chord;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum NavSource {
+    Button(Button),
+    Stick(gilrs::Axis),
+}
+
+/// 同向输入共享连发计时，松开时只移除对应的设备和控件。
+#[derive(Default)]
+struct NavRepeat {
+    held: Vec<(usize, NavSource, &'static str)>,
+    next: Option<Instant>,
+}
+
+impl NavRepeat {
+    fn update(
+        &mut self,
+        id: usize,
+        source: NavSource,
+        action: Option<&'static str>,
+        now: Instant,
+    ) -> Option<&'static str> {
+        if self
+            .held
+            .iter()
+            .any(|&(i, src, a)| i == id && src == source && Some(a) == action)
+        {
+            return None;
+        }
+        self.held.retain(|&(i, src, _)| i != id || src != source);
+        let action = action?;
+        let same = self.held.last().is_some_and(|h| h.2 == action);
+        self.held.push((id, source, action));
+        if same {
+            return None;
+        }
+        self.next = Some(now + Duration::from_millis(320));
+        Some(action)
+    }
+
+    fn stick(
+        &mut self,
+        id: usize,
+        axis: gilrs::Axis,
+        value: f32,
+        dz: f32,
+        now: Instant,
+    ) -> Option<&'static str> {
+        let (negative, positive) = match axis {
+            gilrs::Axis::LeftStickX => ("left", "right"),
+            gilrs::Axis::LeftStickY => ("down", "up"),
+            _ => return None,
+        };
+        let source = NavSource::Stick(axis);
+        let dir = if value < 0.0 { negative } else { positive };
+        let held = self.held.contains(&(id, source, dir));
+        let threshold = dz.max(0.2) * if held { 0.7 } else { 1.0 };
+        self.update(id, source, (value.abs() >= threshold).then_some(dir), now)
+    }
+
+    fn due(&mut self, now: Instant) -> Option<&'static str> {
+        let action = self.held.last()?.2;
+        if now < self.next? {
+            return None;
+        }
+        self.next = Some(now + Duration::from_millis(120));
+        Some(action)
+    }
+
+    fn clear(&mut self) {
+        self.held.clear();
+        self.next = None;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,14 +283,13 @@ pub struct InputPoller {
     keyboard_port: Option<u8>,
     ui_pad_scope: String,
     last_active_pad_uuid: Option<String>,
-    keyboard: u16,
+    held_keys: BTreeMap<String, u32>,
     virtual_buttons: u16,
-    pending_kb: u16,
+    pending_kb: u32,
     pending_virt: u16,
     stylus: Option<PointerInput>,
     tap: Option<PointerInput>,
-    /// 界面导航：按住的手柄动作 → 上次触发时间（连发节流 180ms）
-    ui_repeat: HashMap<&'static str, Instant>,
+    ui_repeat: NavRepeat,
     pause_requested: bool,
     deadzone: f32,
     scoped_keys: BTreeMap<String, BTreeMap<String, String>>,
@@ -221,13 +312,13 @@ impl InputPoller {
             keyboard_port: Some(0),
             ui_pad_scope: "any".to_owned(),
             last_active_pad_uuid: None,
-            keyboard: 0,
+            held_keys: BTreeMap::new(),
             virtual_buttons: 0,
             pending_kb: 0,
             pending_virt: 0,
             stylus: None,
             tap: None,
-            ui_repeat: HashMap::new(),
+            ui_repeat: NavRepeat::default(),
             pause_requested: false,
             deadzone: 0.35,
             scoped_keys: BTreeMap::new(),
@@ -252,13 +343,13 @@ impl InputPoller {
             keyboard_port: Some(0),
             ui_pad_scope: "any".to_owned(),
             last_active_pad_uuid: None,
-            keyboard: 0,
+            held_keys: BTreeMap::new(),
             virtual_buttons: 0,
             pending_kb: 0,
             pending_virt: 0,
             stylus: None,
             tap: None,
-            ui_repeat: HashMap::new(),
+            ui_repeat: NavRepeat::default(),
             pause_requested: false,
             deadzone: 0.35,
             scoped_keys: BTreeMap::new(),
@@ -409,11 +500,17 @@ impl InputPoller {
         keys: BTreeMap<String, BTreeMap<String, String>>,
         pads: BTreeMap<String, BTreeMap<String, String>>,
     ) {
+        if self.scoped_pads != pads {
+            self.ui_repeat.clear();
+        }
         self.scoped_keys = keys;
         self.scoped_pads = pads;
     }
 
     pub fn set_port_assignments(&mut self, assignments: [String; MAX_CONTROLLER_PORTS]) {
+        if self.port_assignments != assignments {
+            self.ui_repeat.clear();
+        }
         self.port_assignments = assignments;
         self.sync_connected_pads();
         self.reconcile_port_slots();
@@ -432,6 +529,9 @@ impl InputPoller {
     }
 
     pub fn set_ui_pad_scope(&mut self, scope: &str) {
+        if !self.ui_pad_scope.eq_ignore_ascii_case(scope) {
+            self.ui_repeat.clear();
+        }
         self.ui_pad_scope = if scope.eq_ignore_ascii_case("p1") {
             "p1".to_owned()
         } else {
@@ -611,6 +711,15 @@ impl InputPoller {
                 used_ids.push(entry.id);
             }
         }
+        self.ui_repeat.held.retain(|&(id, _, _)| {
+            if self.ui_pad_scope == "p1" {
+                next[0].id.map(usize::from) == Some(id)
+            } else {
+                self.connected_pads
+                    .iter()
+                    .any(|pad| usize::from(pad.id) == id)
+            }
+        });
         self.pad_slots = next;
     }
 
@@ -704,7 +813,7 @@ impl InputPoller {
 
     fn pump_gamepad_events(&mut self, emit_ui_actions: bool) -> Vec<&'static str> {
         use gilrs::{Axis, EventType};
-        const REPEAT: Duration = Duration::from_millis(180);
+
         let mut events = Vec::new();
         let mut topology_changed = false;
         if let Some(gilrs) = &mut self.gilrs {
@@ -721,6 +830,9 @@ impl InputPoller {
         let now = Instant::now();
         let mut actions: Vec<&'static str> = Vec::new();
         for event in events {
+            if topology_changed && !self.connected_pads.iter().any(|pad| pad.id == event.id) {
+                continue;
+            }
             match event.event {
                 EventType::ButtonPressed(button, _) => {
                     if let Some(entry) = self.connected_pads.iter().find(|e| e.id == event.id) {
@@ -728,23 +840,22 @@ impl InputPoller {
                     }
                     let slot_idx = self.slot_index_for_pad(event.id);
                     if let Some(slot_idx) = slot_idx {
-                        self.pad_slots[slot_idx].raw_buttons |= raw_gamepad_mask(button);
-                        if !emit_ui_actions
-                            && slot_idx == 0
-                            && pause_chord(self.pad_slots[0].raw_buttons, button)
-                        {
-                            self.pause_requested = true;
-                            self.pad_slots[0].raw_buttons &= !(raw_gamepad_mask(Button::Select)
-                                | raw_gamepad_mask(Button::Start));
-                        }
+                        self.pause_requested |=
+                            self.pad_slots[slot_idx].press(button, !emit_ui_actions, slot_idx == 0);
                     }
                     let allow_ui = self.ui_pad_scope != "p1" || slot_idx == Some(0);
                     if emit_ui_actions && allow_ui {
                         if let Some(action) = self.ui_button_action(button) {
                             if matches!(action, "left" | "right" | "up" | "down") {
-                                self.ui_repeat.insert(action, now);
+                                actions.extend(self.ui_repeat.update(
+                                    event.id.into(),
+                                    NavSource::Button(button),
+                                    Some(action),
+                                    now,
+                                ));
+                            } else {
+                                actions.push(action);
                             }
-                            actions.push(action);
                         }
                     }
                 }
@@ -754,9 +865,12 @@ impl InputPoller {
                         self.pad_slots[slot_idx].raw_buttons &= !raw_gamepad_mask(button);
                     }
                     if emit_ui_actions {
-                        if let Some(action) = self.ui_button_action(button) {
-                            self.ui_repeat.remove(action);
-                        }
+                        self.ui_repeat.update(
+                            event.id.into(),
+                            NavSource::Button(button),
+                            None,
+                            now,
+                        );
                     }
                 }
                 EventType::AxisChanged(axis, value, _) => {
@@ -773,57 +887,26 @@ impl InputPoller {
                     }
                     let allow_ui = self.ui_pad_scope != "p1" || slot_idx == Some(0);
                     if emit_ui_actions && allow_ui {
-                        let (negative, positive) = match axis {
-                            Axis::LeftStickX => ("left", "right"),
-                            Axis::LeftStickY => ("down", "up"),
-                            _ => continue,
-                        };
-                        let dz = self.deadzone.max(0.2);
-                        for (action, held) in [(negative, value <= -dz), (positive, value >= dz)] {
-                            if !held {
-                                self.ui_repeat.remove(action);
-                            } else if let std::collections::hash_map::Entry::Vacant(entry) =
-                                self.ui_repeat.entry(action)
-                            {
-                                entry.insert(now);
-                                actions.push(action);
-                            }
-                        }
+                        actions.extend(self.ui_repeat.stick(
+                            event.id.into(),
+                            axis,
+                            value,
+                            self.deadzone,
+                            now,
+                        ));
                     }
-                }
-                EventType::Disconnected => {
-                    self.connected_pads.retain(|e| e.id != event.id);
-                    if let Some(pos) = self.pad_slots.iter().position(|s| s.id == Some(event.id)) {
-                        self.pad_slots[pos] = PadSlotState::default();
-                        if pos == 0 {
-                            self.ui_repeat.clear();
-                        }
-                    } else if emit_ui_actions {
-                        self.ui_repeat.clear();
-                    }
-                    self.reconcile_port_slots();
                 }
                 _ => {}
             }
         }
         if emit_ui_actions && actions.is_empty() {
-            let mut due: Option<&'static str> = None;
-            for (action, last) in self.ui_repeat.iter() {
-                if now.duration_since(*last) >= REPEAT {
-                    due = Some(action);
-                    break;
-                }
-            }
-            if let Some(action) = due {
-                self.ui_repeat.insert(action, now);
-                actions.push(action);
-            }
+            actions.extend(self.ui_repeat.due(now));
         }
         actions
     }
 
     /// 界面导航手柄动作（在非游戏页和暂停时调用；游戏页由 tick 消费同一事件队列）。
-    /// 含 180ms 连发节流，并持续同步物理手柄插槽按下/松开状态防止恢复游戏时粘键。
+    /// 首次等待 320ms，再每 120ms 连发，并持续同步物理手柄插槽按下/松开状态防止恢复游戏时粘键。
     pub fn ui_gamepad_actions(&mut self) -> Vec<&'static str> {
         self.pump_gamepad_events(true)
     }
@@ -837,19 +920,27 @@ impl InputPoller {
         self.ui_repeat.clear();
         for slot in &mut self.pad_slots {
             slot.raw_buttons = 0;
+            slot.pending_buttons = 0;
             slot.lx = 0.0;
             slot.ly = 0.0;
             slot.rx = 0.0;
             slot.ry = 0.0;
         }
         self.pause_requested = false;
-        self.keyboard = 0;
+        for key in self.held_keys.keys() {
+            crate::libretro::send_keyboard_event(false, key);
+        }
+        self.held_keys.clear();
         self.virtual_buttons = 0;
         self.pending_kb = 0;
         self.pending_virt = 0;
+        self.cancel_touch();
+        self.motion.recenter();
+    }
+
+    pub fn cancel_touch(&mut self) {
         self.stylus = None;
         self.tap = None;
-        self.motion.recenter();
     }
 
     pub fn touch(&mut self, x: f32, y: f32, down: bool) {
@@ -902,46 +993,35 @@ impl InputPoller {
         if topology_changed {
             self.sync_connected_pads();
         }
-        if captured.is_some() {
-            self.ui_repeat.clear();
-        }
+        self.ui_repeat.clear();
         captured
     }
 
     /// 纯单核心键盘映射（互不继承全局/其它核心），并同步直传 core keyboard callback。
     pub fn set_keyboard_key_for(&mut self, platform: &str, key: &str, pressed: bool) {
-        let overrides = self
-            .scoped_keys
-            .get(platform)
-            .unwrap_or_else(|| empty_binding_map());
-        let bit = crate::keymap::resolve_scope_bit(platform, key, overrides)
-            .map(|b| 1u16 << b)
-            .unwrap_or(0);
+        let key = key.to_ascii_lowercase();
         if pressed {
-            self.keyboard |= bit;
+            let overrides = self
+                .scoped_keys
+                .get(platform)
+                .unwrap_or_else(|| empty_binding_map());
+            let bit = crate::keymap::keyboard_mask(platform, &key, overrides);
             self.pending_kb |= bit;
+            crate::libretro::send_keyboard_event(true, &key);
+            self.held_keys.insert(key, bit);
         } else {
-            self.keyboard &= !bit;
+            self.held_keys.remove(&key);
+            crate::libretro::send_keyboard_event(false, &key);
         }
-        crate::libretro::send_keyboard_event(pressed, key);
     }
 
-    fn slot_index_for_pad(&mut self, id: GamepadId) -> Option<usize> {
-        if let Some(pos) = self.pad_slots.iter().position(|s| s.id == Some(id)) {
-            return Some(pos);
-        }
-        self.sync_connected_pads();
-        if let Some(pos) = self.pad_slots.iter().position(|s| s.id == Some(id)) {
-            return Some(pos);
-        }
-        if let Some(free) = self.pad_slots.iter().position(|s| s.id.is_none()) {
-            self.pad_slots[free] = PadSlotState {
-                id: Some(id),
-                ..Default::default()
-            };
-            return Some(free);
-        }
-        None
+    pub(super) fn held_keys(&self) -> impl Iterator<Item = &str> {
+        self.held_keys.keys().map(String::as_str)
+    }
+
+    fn slot_index_for_pad(&self, id: GamepadId) -> Option<usize> {
+        // 热插拔已在整批事件前完成分配，不能让断开前的排队事件重新占用空端口。
+        self.pad_slots.iter().position(|slot| slot.id == Some(id))
     }
 
     pub fn poll(&mut self) -> u16 {
@@ -967,21 +1047,25 @@ impl InputPoller {
             .scoped_pads
             .get(platform)
             .unwrap_or_else(|| empty_binding_map());
-        let kb_extra = self.keyboard | std::mem::take(&mut self.pending_kb);
+        let kb_extra = self
+            .held_keys
+            .values()
+            .fold(std::mem::take(&mut self.pending_kb), |mask, bit| mask | bit);
         let virt_extra = self.virtual_buttons | std::mem::take(&mut self.pending_virt);
         let right_stick_as_motion = self.motion.right_stick_as_motion();
         let mut out =
             [crate::libretro::ControllerInput::default(); MAX_CONTROLLER_PORTS];
         for (idx, dst) in out.iter_mut().enumerate() {
-            let slot = self.pad_slots[idx];
-            let pad_bits = resolve_gamepad_bits(platform, slot.raw_buttons, pad_overrides);
+            let slot = &mut self.pad_slots[idx];
+            let raw = slot.raw_buttons | std::mem::take(&mut slot.pending_buttons);
+            let pad_bits = resolve_gamepad_bits(platform, raw, pad_overrides);
             let kb_for_port = if self.keyboard_port == Some(idx as u8) {
                 kb_extra
             } else {
                 0
             };
             let virt_for_port = if idx == 0 { virt_extra } else { 0 };
-            dst.buttons = pad_bits | kb_for_port | virt_for_port;
+            dst.buttons = pad_bits | (kb_for_port as u16) | virt_for_port;
             dst.lx = normalize_axis_with_deadzone(slot.lx, self.deadzone, false);
             dst.ly = normalize_axis_with_deadzone(slot.ly, self.deadzone, true);
             if idx == 0 && right_stick_as_motion {
@@ -990,6 +1074,19 @@ impl InputPoller {
             } else {
                 dst.rx = normalize_axis_with_deadzone(slot.rx, self.deadzone, false);
                 dst.ry = normalize_axis_with_deadzone(slot.ry, self.deadzone, true);
+            }
+            // 键盘只接管正在操作的轴。右摇杆体感只消耗物理摇杆，键盘仍能转视角。
+            if kb_for_port >> 16 != 0 {
+                let mut directions = kb_for_port >> 16;
+                for axis in [&mut dst.lx, &mut dst.ly, &mut dst.rx, &mut dst.ry] {
+                    *axis = match directions & 3 {
+                        1 => -i16::MAX,
+                        2 => i16::MAX,
+                        3 => 0,
+                        _ => *axis,
+                    };
+                    directions >>= 2;
+                }
             }
         }
         out
@@ -1111,6 +1208,9 @@ fn quick_input_survives_one_frame_and_clears() {
     assert_eq!(input.stylus, None);
     input.touch(1.1, 0.5, true);
     assert_eq!(input.stylus, None);
+    input.touch(0.5, 0.9, true);
+    input.cancel_touch();
+    assert_eq!(input.take_pointer(), None);
     input.set_keyboard_key("up", true);
     input.clear_desktop();
     assert_eq!(input.poll(), 0);
@@ -1263,4 +1363,100 @@ fn per_port_rumble_tracks_four_ports_independently() {
     );
     poller.set_rumble_enabled(false);
     assert_eq!(poller.port_rumble_states(), [(0, 0); MAX_CONTROLLER_PORTS]);
+}
+
+#[test]
+fn keyboard_aliases_release_independently_and_clear_unmapped_keys() {
+    let mut input = InputPoller::new_headless();
+    input.set_keyboard_key_for("nes", "up", true);
+    input.set_keyboard_key_for("nes", "W", true);
+    assert_eq!(input.poll_for("nes"), 1 << 4);
+    input.set_keyboard_key_for("nes", "up", false);
+    assert_eq!(input.poll_for("nes"), 1 << 4);
+    input.set_keyboard_key_for("nes", "w", false);
+    assert_eq!(input.poll_for("nes"), 0);
+    input.set_keyboard_key_for("nes", "p", true);
+    assert_eq!(input.held_keys().collect::<Vec<_>>(), ["p"]);
+    input.clear_desktop();
+    assert_eq!(input.held_keys().count(), 0);
+}
+
+#[test]
+fn quick_pad_tap_survives_both_sampling_stages_without_leaking_pause_chord() {
+    let mut input = InputPoller::new_headless();
+    let mut buffer = crate::sim_thread::PortBuffer::default();
+    let slot = &mut input.pad_slots[0];
+    assert!(!slot.press(Button::Select, true, true));
+    assert!(slot.press(Button::Start, true, true));
+    let slot = &mut input.pad_slots[2];
+    slot.press(Button::South, true, false);
+    slot.raw_buttons = 0;
+    slot.lx = 1.0;
+    buffer.update(input.poll_ports("nes"));
+    input.pad_slots[2].lx = 0.0;
+    buffer.update(input.poll_ports("nes"));
+    let frame = buffer.sample();
+    assert_eq!(frame[0].buttons, 0);
+    assert_eq!(frame[2].buttons, 1);
+    assert_eq!(frame[2].lx, 0);
+    assert_eq!(buffer.sample()[2].buttons, 0);
+    input.pad_slots[1].press(Button::East, true, false);
+    buffer.update(input.poll_ports("nes"));
+    assert_eq!(buffer.sample()[1].buttons, 1 << 8);
+    buffer.update(input.poll_ports("nes"));
+    input.clear_desktop();
+    buffer.update(input.poll_ports("nes"));
+    assert_eq!(buffer.sample()[1].buttons, 0);
+}
+
+#[test]
+fn menu_repeat_uses_hysteresis_and_tracks_each_source() {
+    use gilrs::Axis::LeftStickX;
+    let mut nav = NavRepeat::default();
+    let t = Instant::now();
+    let right = NavSource::Button(Button::DPadRight);
+    assert_eq!(nav.stick(1, LeftStickX, 0.36, 0.35, t), Some("right"));
+    assert_eq!(nav.stick(1, LeftStickX, 0.31, 0.35, t), None);
+    assert_eq!(nav.stick(1, LeftStickX, 0.36, 0.35, t), None);
+    assert_eq!(nav.update(1, right, Some("right"), t), None);
+    nav.stick(1, LeftStickX, 0.0, 0.35, t);
+    nav.update(2, right, None, t);
+    assert_eq!(nav.due(t + Duration::from_millis(319)), None);
+    assert_eq!(nav.due(t + Duration::from_millis(320)), Some("right"));
+    assert_eq!(nav.due(t + Duration::from_millis(439)), None);
+    assert_eq!(nav.due(t + Duration::from_millis(440)), Some("right"));
+    nav.update(1, right, None, t);
+    assert_eq!(nav.due(t + Duration::from_secs(1)), None);
+}
+
+#[test]
+fn wiiu_custom_sticks_follow_keyboard_port_and_preserve_physical_axes() {
+    let mut poller = InputPoller::new_headless();
+    poller.set_keyboard_port(Some(1));
+    poller.pad_slots[1].lx = -1.0;
+    poller.pad_slots[1].ry = 1.0;
+    let custom = BTreeMap::from([
+        ("rs_right".into(), "p".into()),
+        ("ls_up".into(), "v".into()),
+    ]);
+    poller.set_scoped_bindings(BTreeMap::from([("wiiu".into(), custom)]), BTreeMap::new());
+    for key in ["w", "right"] {
+        poller.set_keyboard_key_for("wiiu", key, true);
+    }
+    let p = poller.poll_ports("wiiu")[1];
+    assert_eq!((p.ly, p.rx, p.buttons), (0, 0, 0));
+    for key in ["v", "p"] {
+        poller.set_keyboard_key_for("wiiu", key, true);
+    }
+    let ports = poller.poll_ports("wiiu");
+    assert_eq!(ports[0], crate::libretro::ControllerInput::default());
+    let p = ports[1];
+    assert_eq!((p.lx, p.ly, p.rx, p.ry), (-32767, -32767, 32767, -32767));
+    poller.set_keyboard_port(None);
+    let p = poller.poll_ports("wiiu")[1];
+    assert_eq!((p.ly, p.rx), (0, 0));
+    poller.clear_desktop();
+    poller.set_keyboard_port(Some(0));
+    poller.set_keyboard_key_for("nes", "w", true);
+    assert_eq!(poller.poll_for("nes"), 1 << 4);
 }

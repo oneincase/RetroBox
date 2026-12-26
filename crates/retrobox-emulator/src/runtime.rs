@@ -563,7 +563,7 @@ impl Runtime {
         self.loaded_games
             .insert(prepared.platform.clone(), prepared.game_id.clone());
         if prepared.restore_boot_only {
-            self.input.clear_desktop();
+            self.clear_controls();
             self.audio.flush();
         }
         self.platform = prepared.platform.clone();
@@ -572,10 +572,34 @@ impl Runtime {
         self.bump_reset_epoch();
     }
 
+    /// 布局改变时丢弃旧坐标和未消费的点击，保留仍按住的按键。
+    pub fn cancel_touch(&mut self) {
+        self.input.cancel_touch();
+        if let Some(remote) = &self.remote {
+            remote.cancel_touch();
+        }
+        if let Some(sim) = &self.sim {
+            sim.cancel_touch();
+        }
+    }
+
+    /// 失焦、暂停或重置时同时释放核心直通键和两条模拟路径的待采样按键。
+    pub fn clear_controls(&mut self) {
+        if let Some(remote) = &self.remote {
+            for key in self.input.held_keys() {
+                remote.push_key_event(false, key);
+            }
+            remote.clear_ports();
+        }
+        if let Some(sim) = &self.sim {
+            sim.clear_ports();
+        }
+        self.input.clear_desktop();
+    }
+
     /// 当前平台的默认键盘键位（基线 + 平台专属键）。
     pub fn set_keyboard_key(&mut self, key: &str, pressed: bool) {
-        let platform = self.platform.clone();
-        self.input.set_keyboard_key_for(&platform, key, pressed);
+        self.input.set_keyboard_key_for(&self.platform, key, pressed);
         if let Some(remote) = &self.remote {
             remote.push_key_event(pressed, key);
         }
@@ -627,7 +651,7 @@ impl Runtime {
     }
 
     pub fn unload_game(&mut self) {
-        self.input.clear_desktop();
+        self.clear_controls();
         self.input.stop_active_rumble();
         self.audio.flush();
         self.identity_cache = None;
@@ -697,7 +721,7 @@ impl Runtime {
     }
     pub fn restart(&mut self) -> Result<(), String> {
         if self.has_game() {
-            self.input.clear_desktop();
+            self.clear_controls();
             self.audio.flush();
             if self.platform_profile().is_some_and(|p| p.parked_unload) {
                 let platform = self.platform.clone();

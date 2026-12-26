@@ -292,10 +292,10 @@ const GC_ACTIONS: &[ActionSpec] = &[
 ];
 
 const WIIU_ACTIONS: &[ActionSpec] = &[
-    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "up", "dpad_up"),
-    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "down", "dpad_down"),
-    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "left", "dpad_left"),
-    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "right", "dpad_right"),
+    act("up", Some(BIT_UP), "D-Pad Up", "十字键 上", "t", "dpad_up"),
+    act("down", Some(BIT_DOWN), "D-Pad Down", "十字键 下", "g", "dpad_down"),
+    act("left", Some(BIT_LEFT), "D-Pad Left", "十字键 左", "f", "dpad_left"),
+    act("right", Some(BIT_RIGHT), "D-Pad Right", "十字键 右", "h", "dpad_right"),
     act("a", Some(BIT_A), "A (Right)", "A 键（右）", "j", "east"),
     act("b", Some(BIT_B), "B (Bottom)", "B 键（下）", "k", "south"),
     act("x", Some(BIT_X), "X (Top)", "X 键（上）", "u", "north"),
@@ -308,6 +308,14 @@ const WIIU_ACTIONS: &[ActionSpec] = &[
     act("r2", Some(BIT_R2), "ZR Trigger", "ZR 扳机", "2", "r2"),
     act("l3", Some(BIT_L3), "L3 (Left Stick)", "L3 按下左摇杆", "3", "l3"),
     act("r3", Some(BIT_R3), "R3 / Blow Mic", "R3 / 麦克风", "4", "r3"),
+    act("ls_up", None, "Move Up (LS)", "移动 上（左摇杆）", "w", ""),
+    act("ls_down", None, "Move Down (LS)", "移动 下（左摇杆）", "s", ""),
+    act("ls_left", None, "Move Left (LS)", "移动 左（左摇杆）", "a", ""),
+    act("ls_right", None, "Move Right (LS)", "移动 右（左摇杆）", "d", ""),
+    act("rs_up", None, "Look Up (RS)", "视角 上（右摇杆）", "up", ""),
+    act("rs_down", None, "Look Down (RS)", "视角 下（右摇杆）", "down", ""),
+    act("rs_left", None, "Look Left (RS)", "视角 左（右摇杆）", "left", ""),
+    act("rs_right", None, "Look Right (RS)", "视角 右（右摇杆）", "right", ""),
 ];
 
 const SEGA_MD_ACTIONS: &[ActionSpec] = &[
@@ -656,7 +664,7 @@ pub const CORE_INPUT_PROFILES: &[CoreInputProfile] = &[
         scope: "wiiu",
         layout: CorePadLayout::ModernDual,
         actions: WIIU_ACTIONS,
-        key_aliases: WASD_2BTN_ALIASES,
+        key_aliases: &[("z", "a"), ("x", "b")],
         has_analog_sticks: true,
         right_stick_as_c_buttons: false,
         supports_rumble: true,
@@ -664,8 +672,8 @@ pub const CORE_INPUT_PROFILES: &[CoreInputProfile] = &[
         supports_touch: true,
         supports_keyboard_callback: false,
         supports_psv_rear_touch: false,
-        summary_en: "Wii U GamePad / Pro Controller with Gyro, DRC Touch & Multi-Pad",
-        summary_zh: "Wii U GamePad / Pro 手柄布局：支持六轴体感陀螺仪、DRC 触屏与 P1-P4 多人模式",
+        summary_en: "Wii U · Left stick moves, right stick controls the camera. D-pad is independent.",
+        summary_zh: "Wii U · 左摇杆移动，右摇杆转视角，十字键独立操作。支持体感与触控。",
     },
     CoreInputProfile {
         scope: "megadrive",
@@ -981,20 +989,18 @@ pub fn resolve_scope_bit(
         return None;
     }
     let profile = core_profile(scope);
-    let lower = key.to_ascii_lowercase();
     for spec in profile.actions {
         let Some(bit) = spec.bit else { continue };
         let eff = overrides
             .get(spec.action)
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_else(|| spec.default_key.to_owned());
-        if eff == lower {
+            .map_or(spec.default_key, String::as_str);
+        if eff.eq_ignore_ascii_case(key) {
             return Some(bit);
         }
     }
     // 次要默认别名：仅在该动作未被自定义覆盖时生效
     for (alias, target_action) in profile.key_aliases {
-        if *alias == lower && !overrides.contains_key(*target_action) {
+        if alias.eq_ignore_ascii_case(key) && !overrides.contains_key(*target_action) {
             if let Some(bit) = profile
                 .actions
                 .iter()
@@ -1008,24 +1014,52 @@ pub fn resolve_scope_bit(
     None
 }
 
+/// 低 16 位是 RetroPad 数字键。高 8 位只在前端表示两支摇杆各四个方向，
+/// 顺序为左、右、上、下，生成 ControllerInput 时转换为独立的有符号轴。
+pub(crate) fn keyboard_mask(scope: &str, key: &str, overrides: &BTreeMap<String, String>) -> u32 {
+    if let Some(bit) = resolve_scope_bit(scope, key, overrides) {
+        return 1 << bit;
+    }
+    if scope != "wiiu" {
+        return 0;
+    }
+    for spec in WIIU_ACTIONS.iter().filter(|s| s.bit.is_none()) {
+        let bound = overrides
+            .get(spec.action)
+            .map_or(spec.default_key, String::as_str);
+        if bound.eq_ignore_ascii_case(key) {
+            return match spec.action {
+                "ls_left" => 1 << 16,
+                "ls_right" => 1 << 17,
+                "ls_up" => 1 << 18,
+                "ls_down" => 1 << 19,
+                "rs_left" => 1 << 20,
+                "rs_right" => 1 << 21,
+                "rs_up" => 1 << 22,
+                "rs_down" => 1 << 23,
+                _ => 0,
+            };
+        }
+    }
+    0
+}
+
 /// 在 UI 作用域下将按键解析为导航动作名（`"up"`, `"confirm"`, `"back"`, ...）。
 pub fn resolve_ui_key_action(
     key: &str,
     overrides: &BTreeMap<String, String>,
 ) -> Option<&'static str> {
     let profile = core_profile(SCOPE_UI);
-    let lower = key.to_ascii_lowercase();
     for spec in profile.actions {
         let eff = overrides
             .get(spec.action)
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_else(|| spec.default_key.to_owned());
-        if eff == lower {
+            .map_or(spec.default_key, String::as_str);
+        if eff.eq_ignore_ascii_case(key) {
             return Some(ui_nav_token(spec.action));
         }
     }
     for (alias, target_action) in profile.key_aliases {
-        if *alias == lower && !overrides.contains_key(*target_action) {
+        if alias.eq_ignore_ascii_case(key) && !overrides.contains_key(*target_action) {
             return Some(ui_nav_token(target_action));
         }
     }
@@ -1038,13 +1072,11 @@ pub fn resolve_ui_pad_action(
     overrides: &BTreeMap<String, String>,
 ) -> Option<&'static str> {
     let profile = core_profile(SCOPE_UI);
-    let lower = button_code.to_ascii_lowercase();
     for spec in profile.actions {
         let eff = overrides
             .get(spec.action)
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_else(|| spec.default_pad.to_owned());
-        if !eff.is_empty() && eff == lower {
+            .map_or(spec.default_pad, String::as_str);
+        if !eff.is_empty() && eff.eq_ignore_ascii_case(button_code) {
             return Some(ui_nav_token(spec.action));
         }
     }
@@ -1073,7 +1105,16 @@ pub fn ui_nav_token(action: &str) -> &'static str {
 
 /// 按规范物理键位码返回唯一的原始物理掩码位（`0..16`）。
 pub fn canonical_pad_bit(code: &str) -> Option<u8> {
-    match code.trim().to_ascii_lowercase().as_str() {
+    // 默认值和已保存的规范码直接匹配，避免轮询时为每个动作分配字符串。
+    let code = code.trim();
+    let lower;
+    let code = if code.bytes().any(|b| b.is_ascii_uppercase()) {
+        lower = code.to_ascii_lowercase();
+        lower.as_str()
+    } else {
+        code
+    };
+    match code {
         "dpad_up" => Some(BIT_UP),
         "dpad_down" => Some(BIT_DOWN),
         "dpad_left" => Some(BIT_LEFT),
@@ -1131,6 +1172,7 @@ pub fn default_key_map(scope: &str) -> BTreeMap<String, String> {
 pub fn default_pad_map(scope: &str) -> BTreeMap<String, String> {
     scope_actions(scope)
         .iter()
+        .filter(|s| !s.default_pad.is_empty())
         .map(|s| (s.action.to_owned(), s.default_pad.to_owned()))
         .collect()
 }

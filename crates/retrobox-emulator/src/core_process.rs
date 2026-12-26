@@ -357,7 +357,7 @@ struct RemoteState {
     running: AtomicBool,
     pump_enabled: AtomicBool,
     paused: AtomicBool,
-    ports: Mutex<[ControllerInput; MAX_CONTROLLER_PORTS]>,
+    ports: Mutex<crate::sim_thread::PortBuffer>,
     point: AtomicU64,
     tap_point: AtomicU64,
     speed: AtomicU32,
@@ -1125,7 +1125,7 @@ fn actor_loop(
 
         let tick_idx = state.ticks.fetch_add(1, Ordering::Relaxed) + 1;
         let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
-        let ports = *state.ports.lock().unwrap();
+        let ports = state.ports.lock().unwrap().sample();
         let latched_tap = state.tap_point.swap(0, Ordering::AcqRel);
         let point = unpack_point(if latched_tap != 0 {
             latched_tap
@@ -1369,7 +1369,7 @@ fn build_remote_from_stream(
         running: AtomicBool::new(true),
         pump_enabled: AtomicBool::new(false),
         paused: AtomicBool::new(false),
-        ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
+        ports: Mutex::default(),
         point: AtomicU64::new(0),
         tap_point: AtomicU64::new(0),
         speed: AtomicU32::new(1),
@@ -1961,7 +1961,7 @@ impl Remote {
         point: Option<PointerInput>,
     ) {
         if let Ok(mut guard) = self.state.ports.lock() {
-            *guard = *ports;
+            guard.update(*ports);
         }
         let packed = pack_point(point);
         let prev = self.state.point.swap(packed, Ordering::Relaxed);
@@ -1972,6 +1972,18 @@ impl Remote {
 
     pub fn set_speed(&self, speed: u32) {
         self.state.speed.store(speed.clamp(1, 4), Ordering::Relaxed);
+    }
+
+    pub(crate) fn cancel_touch(&self) {
+        self.state.point.store(0, Ordering::Release);
+        self.state.tap_point.store(0, Ordering::Release);
+    }
+
+    pub(crate) fn clear_ports(&self) {
+        self.cancel_touch();
+        if let Ok(mut ports) = self.state.ports.lock() {
+            *ports = Default::default();
+        }
     }
 
     pub fn push_key_event(&self, down: bool, key: &str) {

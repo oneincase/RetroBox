@@ -181,7 +181,7 @@ fn shm_mapping_roundtrip_and_nonblocking_actor_shutdown_while_worker_hangs() {
         running: AtomicBool::new(true),
         pump_enabled: AtomicBool::new(true),
         paused: AtomicBool::new(false),
-        ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
+        ports: Mutex::default(),
         point: AtomicU64::new(0),
         tap_point: AtomicU64::new(0),
         speed: AtomicU32::new(1),
@@ -370,8 +370,7 @@ fn worker_self_cleanup_kills_direct_children_before_exit() {
     assert!(dead, "grandchild {grandchild} was not cleaned up");
 }
 
-#[test]
-fn remote_try_frame_drains_in_strict_fifo_order() {
+fn headless_remote() -> Remote {
     let state = Arc::new(RemoteState {
         rate: 44100.0,
         fps: 60.0,
@@ -379,7 +378,7 @@ fn remote_try_frame_drains_in_strict_fifo_order() {
         running: AtomicBool::new(false),
         pump_enabled: AtomicBool::new(false),
         paused: AtomicBool::new(false),
-        ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
+        ports: Mutex::default(),
         point: AtomicU64::new(0),
         tap_point: AtomicU64::new(0),
         speed: AtomicU32::new(1),
@@ -402,8 +401,55 @@ fn remote_try_frame_drains_in_strict_fifo_order() {
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
     });
+    let (ctrl_tx, _ctrl_rx) = mpsc::channel();
+    Remote {
+        identity: "fifo-test".into(),
+        rate: 44100.0,
+        fps: Some(60.0),
+        supports_save_state: false,
+        supports_sram: false,
+        state,
+        ctrl_tx,
+        shutdown_fd: Mutex::new(None),
+        actor: Mutex::new(None),
+        child: Mutex::new(None),
+        reaper: Mutex::new(None),
+        quit_grace: DEFAULT_QUIT_GRACE_WINDOW,
+        save_dir: None,
+        #[cfg(any(unix, windows))]
+        _shm: None,
+    }
+}
+
+#[test]
+fn clear_controls_releases_remote_keys_and_discards_unsampled_buttons() {
+    let remote = Arc::new(headless_remote());
+    let mut runtime = crate::runtime::Runtime::new_headless(|_| unreachable!());
+    runtime.remote = Some(remote.clone());
+    runtime.set_keyboard_key("p", true);
+    let touch = Some(PointerInput { x: 10, y: 20, pressed: true });
+    remote.send_input(1, touch);
+    runtime.cancel_touch();
+    assert_eq!(remote.state.point.load(Ordering::Acquire), 0);
+    assert_eq!(remote.state.tap_point.load(Ordering::Acquire), 0);
+    assert_eq!(remote.state.ports.lock().unwrap().sample()[0].buttons, 1);
+    remote.send_input(2, touch);
+    runtime.clear_controls();
+    assert_eq!(remote.state.point.load(Ordering::Acquire), 0);
+    assert_eq!(remote.state.tap_point.load(Ordering::Acquire), 0);
+    assert_eq!(remote.state.ports.lock().unwrap().sample()[0].buttons, 0);
+    let events = remote.state.key_events.lock().unwrap();
+    assert_eq!(
+        events.iter().cloned().collect::<Vec<_>>(),
+        [(true, "p".into()), (false, "p".into())]
+    );
+}
+
+#[test]
+fn remote_try_frame_drains_in_strict_fifo_order() {
+    let remote = headless_remote();
     {
-        let mut q = state.frames.lock().unwrap();
+        let mut q = remote.state.frames.lock().unwrap();
         for seq in 1..=3u64 {
             q.push_back(SimFrame {
                 width: 1,
@@ -420,24 +466,6 @@ fn remote_try_frame_drains_in_strict_fifo_order() {
             });
         }
     }
-    let (ctrl_tx, _ctrl_rx) = mpsc::channel();
-    let remote = Remote {
-        identity: "fifo-test".into(),
-        rate: 44100.0,
-        fps: Some(60.0),
-        supports_save_state: false,
-        supports_sram: false,
-        state,
-        ctrl_tx,
-        shutdown_fd: Mutex::new(None),
-        actor: Mutex::new(None),
-        child: Mutex::new(None),
-        reaper: Mutex::new(None),
-        quit_grace: DEFAULT_QUIT_GRACE_WINDOW,
-        save_dir: None,
-        #[cfg(any(unix, windows))]
-        _shm: None,
-    };
     assert_eq!(remote.try_frame().unwrap().frame_seq, 1);
     assert_eq!(remote.try_frame().unwrap().frame_seq, 2);
     assert_eq!(remote.try_frame().unwrap().frame_seq, 3);
@@ -517,7 +545,7 @@ fn windows_pipe_shm_and_nonblocking_shutdown_roundtrip() {
             running: AtomicBool::new(true),
             pump_enabled: AtomicBool::new(true),
             paused: AtomicBool::new(false),
-            ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
+            ports: Mutex::default(),
             point: AtomicU64::new(0),
             tap_point: AtomicU64::new(0),
             speed: AtomicU32::new(1),
@@ -785,7 +813,7 @@ fn step_frame_applies_av_update_and_telemetry_identically_to_actor_loop() {
         running: AtomicBool::new(true),
         pump_enabled: AtomicBool::new(false),
         paused: AtomicBool::new(false),
-        ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
+        ports: Mutex::default(),
         point: AtomicU64::new(0),
         tap_point: AtomicU64::new(0),
         speed: AtomicU32::new(1),
@@ -865,7 +893,7 @@ fn step_frame_handles_eof_and_truncated_av_update_without_hanging() {
             running: AtomicBool::new(true),
             pump_enabled: AtomicBool::new(false),
             paused: AtomicBool::new(false),
-            ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
+            ports: Mutex::default(),
             point: AtomicU64::new(0),
             tap_point: AtomicU64::new(0),
             speed: AtomicU32::new(1),
@@ -1149,7 +1177,7 @@ fn step_frame_reads_multi_rumble_and_sensor_status_tail() {
         running: AtomicBool::new(true),
         pump_enabled: AtomicBool::new(false),
         paused: AtomicBool::new(false),
-        ports: Mutex::new([ControllerInput::default(); MAX_CONTROLLER_PORTS]),
+        ports: Mutex::default(),
         point: AtomicU64::new(0),
         tap_point: AtomicU64::new(0),
         speed: AtomicU32::new(1),

@@ -2132,15 +2132,14 @@ impl LibretroCore {
     }
 
     pub fn set_inputs(&self, ports: &[ControllerInput; MAX_CONTROLLER_PORTS]) {
-        callbacks().lock().unwrap().ports = *ports;
+        callbacks().lock().unwrap().set_ports(&self.profile_id, ports);
     }
 
     pub fn set_input(&self, buttons: u16) {
         let mut st = callbacks().lock().unwrap();
-        st.ports[0] = ControllerInput {
-            buttons,
-            ..Default::default()
-        };
+        let mut ports = st.ports;
+        ports[0] = ControllerInput { buttons, ..Default::default() };
+        st.set_ports(&self.profile_id, &ports);
     }
 
     pub unsafe fn run_frame(&self) -> (Option<VideoFrame>, AudioChunk) {

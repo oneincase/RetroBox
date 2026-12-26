@@ -929,7 +929,8 @@ pub(super) fn start_main_loop(
                             drop(rt);
                             ui.invoke_capture_pad_button(code.into());
                         }
-                    } else if gamepad_known || rt.input.has_gamepad() {
+                    } else {
+                        // 无已知设备时也要在时钟周期消费 Connected 事件。
                         let actions: Vec<&'static str> = rt.input.ui_gamepad_actions();
                         drop(rt);
                         for action in actions {

@@ -1,3 +1,4 @@
+> Wii U 双摇杆键盘映射、分设备重置、交换确认和平台选择请查阅[现行组件规格](./slint-component-spec-v0.3.md)。
 > 当前手动槽与交互请查阅[现行组件规格](./slint-component-spec-v0.3.md)。下文保留历史布局。
 >
 > ⚠️ 本文描述 v0.2 旧版布局（左侧边栏 + 固定网格）。UI 已于 2026-12-22 重构为 Steam 大屏模式 v0.3（三段式壳层/虚拟化网格/手柄焦点引擎），现行结构以 [`kickoff-status-v1.0.md`](./kickoff-status-v1.0.md) 与 [`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint) 为准，本文仅作历史参考。

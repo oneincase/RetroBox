@@ -4707,3 +4707,216 @@ fn per_core_input_pause_entry_multipads_motion_and_custom_ui_keys_work() {
     settle();
     assert!(ui.get_drawer_open(), "remapped UI start key ('p') must open menu drawer");
 }
+
+#[test]
+fn remapped_navigation_repeats_only_direction_actions() {
+    let ui = window();
+    ui.set_current_page("playing".into());
+    ui.set_pause_open(true);
+    ui.set_ui_key_right("d".into());
+    ui.set_ui_key_a("right".into());
+    settle();
+    ui.invoke_ui_action("down".into());
+    ui.window().dispatch_event(WindowEvent::KeyPressRepeated { text: "d".into() });
+    settle();
+    assert_eq!(ui.get_slot(), 1);
+    ui.window().dispatch_event(WindowEvent::KeyPressRepeated { text: Key::RightArrow.into() });
+    settle();
+    assert_eq!(ui.get_pending_action(), -1);
+    assert!(ui.get_pause_open());
+}
+
+#[test]
+fn mapper_picker_and_paused_controls_are_navigable_without_mouse() {
+    use retrobox_emulator::keymap::{all_scope_ids, scope_actions};
+    let ui = window();
+    let scopes = all_scope_ids();
+    ui.set_input_scopes(ModelRc::new(VecModel::from(
+        scopes
+            .iter()
+            .map(|id| PlatformChip {
+                id: (*id).into(),
+                label: platforms::display_for(id).into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    let rows = |pad: bool| {
+        ModelRc::new(VecModel::from(
+            scope_actions("nes")
+                .iter()
+                .map(|s| KeyBindingItem {
+                    action: s.action.into(),
+                    label: s.label_zh.into(),
+                    key_name: (if pad { s.default_pad } else { s.default_key })
+                        .to_ascii_uppercase()
+                        .into(),
+                    hint: "".into(),
+                })
+                .collect::<Vec<_>>(),
+        ))
+    };
+    ui.set_key_bindings(rows(false));
+    ui.set_pad_bindings(rows(true));
+    ui.set_input_platform_label("NES".into());
+    ui.set_input_platform("nes".into());
+    ui.set_input_scope_index(1);
+    ui.on_select_input_platform({
+        let weak = ui.as_weak();
+        move |id| weak.unwrap().set_input_platform(id)
+    });
+    ui.on_start_key_capture({
+        let weak = ui.as_weak();
+        move |action| weak.unwrap().set_capturing_action(action)
+    });
+    ui.on_start_pad_capture({
+        let weak = ui.as_weak();
+        move |action| weak.unwrap().set_capturing_action(action)
+    });
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(5);
+    settle();
+    ui.set_ui_zone(2);
+    ui.set_ui_index(2);
+    let nav = |action: &str| {
+        ui.invoke_ui_action(action.into());
+        settle();
+    };
+    nav("confirm");
+    assert_eq!(ui.get_picker_index(), 1);
+    nav("down");
+    assert_eq!(ui.get_picker_index(), 6);
+    snapshot(&ui, "mapper-picker");
+    nav("back");
+    assert_eq!(ui.get_input_platform(), "nes");
+    nav("confirm");
+    nav("right");
+    nav("confirm");
+    assert_eq!(ui.get_input_platform(), scopes[2]);
+    assert_eq!(ui.get_picker_index(), -1);
+    ui.set_input_platform("nes".into());
+    ui.set_ui_index(7);
+    nav("right");
+    assert_eq!(ui.get_controller_mapper_view(), 1);
+    nav("confirm");
+    assert_eq!(ui.get_capturing_action(), "a");
+    snapshot(&ui, "mapper-keys");
+    ui.set_controller_mapper_view(0);
+    settle();
+    assert_eq!(ui.get_capturing_action(), "");
+    assert_eq!(ui.get_capturing_target(), "");
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(780., 350.),
+        delta_x: 0.,
+        delta_y: -540.,
+    });
+    snapshot(&ui, "mapper-table");
+    let position = slint::LogicalPosition::new(1140., 444.);
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    settle();
+    assert_eq!(ui.get_controller_mapper_view(), 1);
+    assert_eq!(ui.get_capturing_action(), "a");
+    assert_eq!(ui.get_capturing_target(), "key");
+    nav("back");
+    ui.set_controller_mapper_view(0);
+    ui.window().set_size(slint::PhysicalSize::new(1000, 620));
+    ui.set_current_page("playing".into());
+    ui.set_pause_open(true);
+    settle();
+    ui.set_pause_input_open(true);
+    settle();
+    nav("down");
+    nav("down");
+    assert_eq!(ui.get_pause_input_index(), 3);
+    nav("confirm");
+    assert_eq!(ui.get_capturing_action(), "up");
+    assert_eq!(ui.get_capturing_target(), "pad");
+    snapshot(&ui, "mapper-paused");
+    nav("back");
+    assert!(ui.get_pause_input_open());
+    nav("right");
+    nav("confirm");
+    assert_eq!(ui.get_capturing_target(), "key");
+    nav("back");
+    nav("up");
+    assert_eq!(ui.get_pause_input_index(), 1);
+    nav("confirm");
+    assert_eq!(ui.get_confirm_dialog_kind(), "reset-keys");
+    assert!(ui.get_confirm_dialog_body().contains("键盘"));
+    nav("back");
+    assert_eq!(ui.get_input_platform(), "nes");
+}
+
+#[test]
+fn wiiu_keyboard_moves_and_looks_without_sending_dpad_down() {
+    use retrobox_emulator::keymap::scope_actions;
+    let ui = window();
+    let rt = Rc::new(RefCell::new(Runtime::new_headless(|_| unreachable!())));
+    rt.borrow_mut().platform = "wiiu".into();
+    ui.on_keyboard_input({
+        let rt = rt.clone();
+        move |text, pressed| rt.borrow_mut().set_keyboard_key(text.as_str(), pressed)
+    });
+    ui.set_current_page("playing".into());
+    ui.set_current_game_platform("WIIU".into());
+    settle();
+    let keys: [SharedString; 2] = ["w".into(), Key::DownArrow.into()];
+    for text in &keys {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    }
+    let port = rt.borrow_mut().input.poll_ports("wiiu")[0];
+    assert_eq!((port.buttons, port.ly, port.ry), (0, -32767, 32767));
+    for text in keys {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    assert_eq!(
+        rt.borrow_mut().input.poll_ports("wiiu")[0],
+        Default::default()
+    );
+    let rows = |pad: bool| {
+        ModelRc::new(VecModel::from(
+            scope_actions("wiiu")
+                .iter()
+                .filter(|s| !pad || !s.default_pad.is_empty())
+                .map(|s| KeyBindingItem {
+                    action: s.action.into(),
+                    label: s.label_zh.into(),
+                    key_name: (if pad { s.default_pad } else { s.default_key })
+                        .to_ascii_uppercase()
+                        .into(),
+                    hint: "".into(),
+                })
+                .collect::<Vec<_>>(),
+        ))
+    };
+    ui.set_key_bindings(rows(false));
+    ui.set_pad_bindings(rows(true));
+    ui.set_input_platform("wiiu".into());
+    ui.set_input_platform_label("Wii U".into());
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(5);
+    ui.set_controller_mapper_view(1);
+    settle();
+    snapshot(&ui, "wiiu-keyboard");
+    let weak = ui.as_weak();
+    ui.on_start_key_capture(move |a| weak.unwrap().set_capturing_action(a));
+    ui.set_ui_zone(2);
+    ui.set_ui_index(3 + 21);
+    ui.invoke_ui_action("left".into());
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert_eq!(ui.get_capturing_action(), "rs_down");
+    assert_eq!(ui.get_capturing_target(), "key");
+    assert_eq!(ui.get_controller_mapper_view(), 1);
+}

@@ -1,3 +1,4 @@
+> Wii U 双摇杆键盘映射、分设备重置、交换确认和平台选择请查阅[现行审计记录](./ui-audit-and-optimization-v0.3.md)。
 > 当前手动槽与交互请查阅[现行组件规格](./slint-component-spec-v0.3.md)。下文保留历史布局。
 >
 > ⚠️ 本文为 v0.2 旧版 UI 的审计记录。UI 已重构为 v0.3 大屏模式，现行状态见 [`kickoff-status-v1.0.md`](./kickoff-status-v1.0.md)。

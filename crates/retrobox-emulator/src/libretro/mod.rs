@@ -1198,6 +1198,60 @@ mod frontend_tests {
     }
 
     #[test]
+    fn wiiu_keyboard_movement_camera_and_dpad_reach_independent_core_inputs() {
+        use super::callbacks::input_state;
+        use super::ffi::{DEVICE_ANALOG, DEVICE_ID_JOYPAD_MASK, DEVICE_JOYPAD};
+        let _guard = globals_guard();
+        super::callbacks::clear_session_env_state();
+        let mut rt = crate::runtime::Runtime::new_headless(|_| unreachable!());
+        rt.platform = "wiiu".into();
+        let max = i16::MAX;
+        for (keys, axes, mask) in [
+            ("w down", [0, -max, 0, max], 0),
+            ("s up", [0, max, 0, -max], 0),
+            ("a right", [-max, 0, max, 0], 0),
+            ("d left", [max, 0, -max, 0], 0),
+            ("w d up left j", [max, -max, -max, -max], 1 << 8),
+            ("w s left right", [0; 4], 0),
+            ("t", [0; 4], 1 << 4),
+            ("g", [0; 4], 1 << 5),
+            ("f", [0; 4], 1 << 6),
+            ("h", [0; 4], 1 << 7),
+            ("w right g", [0, -max, max, 0], 1 << 5),
+        ] {
+            for key in keys.split_whitespace() {
+                rt.set_keyboard_key(key, true);
+            }
+            let ports = rt.input.poll_ports("wiiu");
+            callbacks().lock().unwrap().set_ports("wiiu", &ports);
+            unsafe {
+                assert_eq!(
+                    input_state(0, DEVICE_JOYPAD, 0, DEVICE_ID_JOYPAD_MASK),
+                    mask,
+                    "{keys}"
+                );
+                assert_eq!(
+                    input_state(0, DEVICE_JOYPAD, 0, 5),
+                    (mask >> 5) & 1,
+                    "{keys}"
+                );
+                for (i, expected) in axes.into_iter().enumerate() {
+                    assert_eq!(
+                        input_state(0, DEVICE_ANALOG, i as u32 / 2, i as u32 % 2),
+                        expected,
+                        "{keys}"
+                    );
+                }
+            }
+            for key in keys.split_whitespace() {
+                rt.set_keyboard_key(key, false);
+            }
+            assert_eq!(rt.input.poll_ports("wiiu")[0], ControllerInput::default());
+        }
+        super::callbacks::clear_session_env_state();
+    }
+
+    #[test]
     fn dual_analog_and_multiport_input_state_propagate_independently() {
         use super::callbacks::input_state;
         let _guard = globals_guard();

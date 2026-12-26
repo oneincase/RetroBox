@@ -256,6 +256,13 @@ export component AppWindow inherits Window {
     in-out property <[PortDeviceOption]> port1-device-options: [];
     in-out property <string> port1-device-label: "";
     in-out property <bool> pause-input-open: false;
+    in-out property <int> pause-input-index: 0;
+    changed pause-input-open => { pause-input-index = 0; capturing-action = ""; }
+    changed controller-mapper-view => {
+        if capturing-action != "" && (capturing-target == "pad") != (controller-mapper-view == 0) {
+            capturing-action = "";
+        }
+    }
     in-out property <string> ui-key-up: "up";
     in-out property <string> ui-key-down: "down";
     in-out property <string> ui-key-left: "left";
@@ -325,6 +332,20 @@ export component AppWindow inherits Window {
     callback reset-key-bindings();
     callback cycle-input-platform(int);
     callback select-input-platform(string);
+    in-out property <[PlatformChip]> input-scopes;
+    in-out property <int> input-scope-index;
+    in-out property <int> picker-index: -1;
+    function open-input-picker() {
+        if pause-input-open || input-scopes.length == 0 { return; }
+        capturing-action = "";
+        focus-home();
+        picker-index = input-scope-index;
+    }
+    function pick-input-scope(idx: int) {
+        if idx < 0 || idx >= input-scopes.length { return; }
+        picker-index = -1;
+        select-input-platform(input-scopes[idx].id);
+    }
     callback start-key-capture(string);
     callback start-pad-capture(string);
     callback capture-key(string);
@@ -399,6 +420,7 @@ export component AppWindow inherits Window {
         else if kind == "rotate-key" { rotate-pairing-key(); }
         else if kind == "unpair" { unpair-device(); }
         else if kind == "reset-display" { reset-all-display(); }
+        else if kind == "swap-binding" && swap-scope == input-platform { accept-binding-swap(swap-action, arg, swap-pad); }
         else if kind == "reset-keys" { reset-key-bindings(); }
         else if kind == "reset-core-options" { reset-core-options(); }
     }
@@ -444,13 +466,28 @@ export component AppWindow inherits Window {
             tx("Clear all global, per-platform, and per-game display and shader overrides?", "确定清空全部全局、平台和单游戏的自定义画面与着色器覆盖并恢复默认？"),
             tx("Reset All", "全部重置"));
     }
+    pure public function pad-caption(code: string) -> string {
+        return UiText.format-pad-code(key-prompt-style, code);
+    }
+    callback accept-binding-swap(string, string, bool);
+    private property <string> swap-action;
+    private property <string> swap-scope;
+    private property <bool> swap-pad;
+    public function ask-binding-swap(act: string, code: string, pad: bool, body: string) {
+        swap-action = act;
+        swap-scope = input-platform;
+        swap-pad = pad;
+        ask-confirm("swap-binding", code,
+            pad ? tx("Swap controller buttons?", "交换手柄按键？") : tx("Swap keyboard keys?", "交换键盘按键？"),
+            body, tx("Swap", "交换"));
+    }
     function ask-confirm-reset-keys() {
-        let is-ui = input-platform == "ui" || input-platform == "" || input-platform == "all";
+        capturing-action = "";
         ask-confirm("reset-keys", "",
-            is-ui ? tx("Reset UI Shortcuts", "重置前端界面键位") : tx("Reset Core Bindings", "重置本核心键位"),
-            is-ui
-                ? tx("Restore desktop UI navigation keys and gamepad actions to defaults?", "确定将前端界面导航键盘与手柄键位恢复默认？")
-                : tx("Restore mappings for ", "确定将 ") + input-platform-label + tx(" back to its tailored core defaults?", " 恢复为本核心专属默认映射？（不会影响其他核心）"),
+            controller-mapper-view == 0 ? tx("Reset controller buttons", "重置手柄按键") : tx("Reset keyboard keys", "重置键盘按键"),
+            input-platform-label + (controller-mapper-view == 0
+                ? tx(" · Restore default controller buttons? Keyboard and other settings will stay unchanged.", " · 恢复默认手柄按键？保留键盘映射和其他设置。")
+                : tx(" · Restore default keyboard keys? Controller and other settings will stay unchanged.", " · 恢复默认键盘按键？保留手柄映射和其他设置。")),
             tx("Reset", "确认重置"));
     }
     function ask-confirm-reset-core-options() {
@@ -699,17 +736,20 @@ export component AppWindow inherits Window {
         if low == root.ui-key-down { return "down"; }
         if low == root.ui-key-left { return "left"; }
         if low == root.ui-key-right { return "right"; }
-        if low == root.ui-key-a || (root.ui-key-a == "enter" && k == Key.Space) { return "confirm"; }
+        if low == root.ui-key-a { return "confirm"; }
         if k == Key.Escape || low == root.ui-key-b { return "back"; }
-        if k == Key.Backspace { return "backspace"; }
         if low == root.ui-key-l { return "shoulder-left"; }
         if low == root.ui-key-r { return "shoulder-right"; }
-        if low == root.ui-key-x || (root.ui-key-x == "x" && k == Key.F) { return "secondary"; }
-        if low == root.ui-key-y || (root.ui-key-y == "v" && k == Key.Y) { return "tertiary"; }
+        if low == root.ui-key-x { return "secondary"; }
+        if low == root.ui-key-y { return "tertiary"; }
         if low == root.ui-key-select { return "search"; }
         if low == root.ui-key-start { return "menu"; }
         if low == root.ui-key-l2 { return "trigger-left"; }
         if low == root.ui-key-r2 { return "trigger-right"; }
+        if root.ui-key-a == "enter" && k == Key.Space { return "confirm"; }
+        if root.ui-key-x == "x" && low == "f" { return "secondary"; }
+        if root.ui-key-y == "v" && low == "y" { return "tertiary"; }
+        if k == Key.Backspace { return "backspace"; }
         return k;
     }
 
@@ -732,8 +772,11 @@ export component AppWindow inherits Window {
                     else if !root.keyboard-passthrough && event.text == Key.F8 && root.core-has-motion { toggle-right-stick-tilt(); }
                     else { keyboard-input(game-key(event.text), true); }
                 }
-            } else if !event.repeat || event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow {
-                nav(key-name(event.text));
+            } else {
+                let action = key-name(event.text);
+                if !event.repeat || action == "up" || action == "down" || action == "left" || action == "right" {
+                    nav(action);
+                }
             }
             accept
         }
@@ -781,12 +824,28 @@ export component AppWindow inherits Window {
             }
             return;
         }
+        if picker-index >= 0 {
+            if action == "back" || action == "menu" { picker-index = -1; }
+            else if action == "confirm" { pick-input-scope(picker-index); }
+            else if action == "up" && picker-index >= 5 { picker-index -= 5; }
+            else if action == "down" && Math.floor(picker-index / 5) < Math.floor((input-scopes.length - 1) / 5) {
+                picker-index = Math.min(input-scopes.length - 1, picker-index + 5);
+            }
+            else if action == "left" { picker-index = Math.max(0, picker-index - 1); }
+            else if action == "right" { picker-index = Math.min(input-scopes.length - 1, picker-index + 1); }
+            return;
+        }
         if capturing-action != "" {
             if action == "back" { capturing-action = ""; capturing-target = ""; }
             return;
         }
         if pause-input-open {
             if action == "back" || action == "menu" { close-pause-input(); }
+            else if action == "up" { pause-input-index = pause-input-index == 3 ? 1 : Math.max(0, pause-input-index - 1); }
+            else if action == "down" { pause-input-index = pause-input-index == 1 ? 3 : Math.min(7 + key-bindings.length, pause-input-index + 1); }
+            else if action == "left" || action == "right" { mapper-adjust(pause-input-index, action == "left" ? -1 : 1); }
+            else if action == "confirm" { mapper-activate(pause-input-index); }
+            return;
             return;
         }
         if core-options-open {
@@ -1010,7 +1069,7 @@ export component AppWindow inherits Window {
                 && !(settings-category == 1 && ui-index == 2)
                 && !(settings-category == 2 && sync-mode == "webdav" && ui-index == 3)
                 && !(settings-category == 4 && ui-index == 2)
-                && !(settings-category == 5 && (ui-index == 1 || ui-index == 2 || ui-index == cat5-base || ui-index == cat5-base + 1 || ui-index == cat5-base + 4 || (ui-index == 0 && controller-mapper-view == 1)))) {
+                && !(settings-category == 5 && (ui-index == 1 || ui-index == 2 || (ui-index >= 3 && ui-index < cat5-base) || ui-index == cat5-base || ui-index == cat5-base + 1 || ui-index == cat5-base + 4 || (ui-index == 0 && controller-mapper-view == 1)))) {
                 ui-zone = 1; ui-index = settings-category; return;
             }
             if ui-zone == 2 && (action == "left" || action == "right") {
@@ -1033,12 +1092,9 @@ export component AppWindow inherits Window {
                     }
                 }
                 if settings-category == 5 {
-                    if ui-index == 0 { controller-mapper-view = action == "right" ? 1 : 0; return; }
                     if ui-index == 1 && action == "left" { ui-index = 0; return; }
-                    if ui-index == 2 { cycle-input-platform(d); return; }
-                    if ui-index == cat5-base { cycle-prompt-style(d); return; }
-                    if ui-index == cat5-base + 1 { step-deadzone(d * 5); return; }
-                    if ui-index == cat5-base + 4 { step-touch-opacity(d * 10); return; }
+                    mapper-adjust(ui-index, d);
+                    return;
                 }
             }
             if action == "left" && ui-zone == 2 && settings-category == 3 {
@@ -1252,26 +1308,38 @@ export component AppWindow inherits Window {
                 else if index == 2 { cycle-bios-filter(1); }
             }
         } else if settings-category == 5 {
-            let base = 3 + key-bindings.length;
-            if index == 0 { controller-mapper-view = 1 - controller-mapper-view; }
-            else if index == 1 { ask-confirm-reset-keys(); }
-            else if index == 2 { cycle-input-platform(1); }
-            else if index >= 3 && index < base {
-                let bi = index - 3;
-                if controller-mapper-view == 0 {
-                    capturing-target = "pad";
-                    start-pad-capture(pad-bindings.length > bi ? pad-bindings[bi].action : key-bindings[bi].action);
-                } else {
-                    capturing-target = "key";
-                    start-key-capture(key-bindings[bi].action);
-                }
-            }
-            else if index == base { cycle-prompt-style(1); }
-            else if index == base + 1 { step-deadzone(5); }
-            else if index == base + 2 { toggle-rumble(); }
-            else if index == base + 3 { toggle-touch-controls(); }
-            else if index == base + 4 { step-touch-opacity(10); }
+            mapper-activate(index);
         }
+    }
+    function mapper-activate(index: int) {
+        let base = 3 + key-bindings.length;
+        if index == 0 { controller-mapper-view = 1 - controller-mapper-view; }
+        else if index == 1 { ask-confirm-reset-keys(); }
+        else if index == 2 && !pause-input-open { open-input-picker(); }
+        else if index >= 3 && index < base {
+            let bi = index - 3;
+            if controller-mapper-view == 0 && bi < pad-bindings.length {
+                capturing-target = "pad";
+                start-pad-capture(pad-bindings[bi].action);
+            } else {
+                controller-mapper-view = 1;
+                capturing-target = "key";
+                start-key-capture(key-bindings[bi].action);
+            }
+        }
+        else if index == base { cycle-prompt-style(1); }
+        else if index == base + 1 { step-deadzone(5); }
+        else if index == base + 2 { toggle-rumble(); }
+        else if index == base + 3 { toggle-touch-controls(); }
+        else if index == base + 4 { step-touch-opacity(10); }
+    }
+    function mapper-adjust(index: int, d: int) {
+        let base = 3 + key-bindings.length;
+        if index == 0 || (index >= 3 && index < base) { controller-mapper-view = d > 0 ? 1 : 0; }
+        else if index == 2 && !pause-input-open { cycle-input-platform(d); }
+        else if index == base { cycle-prompt-style(d); }
+        else if index == base + 1 { step-deadzone(d * 5); }
+        else if index == base + 4 { step-touch-opacity(d * 10); }
     }
     function settings-secondary(index: int) {
         if (settings-category == 3) { if pairing-status == "waiting" { cancel-pairing(); } else { create-pairing(); } }
@@ -1286,8 +1354,10 @@ export component AppWindow inherits Window {
         else if (index == 4) { about-open = true; }
     }
 
-    changed settings-category => { manual-open = false; focus-home(); }
+    changed settings-category => { if settings-category != 5 { capturing-action = ""; picker-index = -1; } manual-open = false; focus-home(); }
     changed current-page => {
+        picker-index = -1;
+        capturing-action = "";
         manual-open = false;
         if current-page != "library" { search-bar-open = false; }
         header-top-left-hover = false;
@@ -1732,6 +1802,7 @@ export component AppWindow inherits Window {
                 toggle-touch-controls => { root.toggle-touch-controls(); }
                 step-touch-opacity(d) => { root.step-touch-opacity(d); }
                 cycle-input-platform(d) => { root.cycle-input-platform(d); }
+                open-input-picker => { root.open-input-picker(); }
                 select-input-platform(p) => { root.select-input-platform(p); }
                 reset-key-bindings => { root.ask-confirm-reset-keys(); }
                 start-key-capture(a) => { root.start-key-capture(a); }
@@ -1970,7 +2041,8 @@ export component AppWindow inherits Window {
                     capturing-target <=> root.capturing-target;
                     mapper-view <=> root.controller-mapper-view;
                     ui-zone: 2;
-                    ui-index: 0;
+                    ui-index: root.pause-input-index;
+                    focus-item(idx) => { root.pause-input-index = idx; }
                     cycle-prompt-style(d) => { root.cycle-prompt-style(d); }
                     step-deadzone(d) => { root.step-deadzone(d); }
                     toggle-rumble => { root.toggle-rumble(); }
@@ -1997,7 +2069,6 @@ export component AppWindow inherits Window {
                     toggle-keyboard-passthrough => { root.toggle-keyboard-passthrough(); }
                     cycle-port-device(p, d) => { root.cycle-port-device(p, d); }
                     swap-ps-confirm => { root.swap-ps-confirm(); }
-                    focus-item(idx) => { root.ui-zone = 2; root.ui-index = idx; }
                 }
             }
         }
@@ -2049,10 +2120,54 @@ export component AppWindow inherits Window {
             close => { root.about-open = false; }
         }
 
+        if picker-index >= 0 : Rectangle {
+            width: parent.width; height: parent.height; background: Theme.scrim;
+            TouchArea { clicked => { root.picker-index = -1; } }
+            Rectangle {
+                width: Math.min(840px, parent.width - 48px);
+                height: 94px + 54px * Math.ceil(root.input-scopes.length / 5);
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                background: Theme.bg-surface; border-radius: 18px;
+                border-width: 1px; border-color: Theme.border-subtle;
+                TouchArea {}
+                Text {
+                    x: 24px; y: 18px;
+                    text: tx("Choose a control profile", "选择改键范围");
+                    color: Theme.text-primary; font-size: 19px; font-weight: 800;
+                }
+                Text {
+                    x: 24px; y: 46px;
+                    text: tx("Menu and system bindings are independent.", "界面导航和各游戏平台的键位分别保存。");
+                    color: Theme.text-secondary; font-size: 12px;
+                }
+                PillButton {
+                    x: parent.width - 112px; y: 23px; width: 90px; height: 30px;
+                    label: tx("Cancel", "取消"); clicked => { root.picker-index = -1; }
+                }
+                for scope[i] in root.input-scopes : Rectangle {
+                    width: (parent.width - 80px) / 5; height: 46px;
+                    x: 24px + Math.mod(i, 5) * (self.width + 8px);
+                    y: 78px + Math.floor(i / 5) * 54px;
+                    border-radius: 9px;
+                    background: i == root.input-scope-index ? #17506A : pick-ta.has-hover || i == root.picker-index ? #304664 : #16263E;
+                    border-width: root.picker-index == i ? 2px : 1px;
+                    border-color: root.picker-index == i ? Theme.focus-ring : Theme.border-subtle;
+                    Text {
+                        x: 5px; width: parent.width - 10px; height: parent.height;
+                        text: scope.id == "ui" ? tx("Menu navigation", "界面导航") : scope.label;
+                        color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide;
+                        vertical-alignment: center; horizontal-alignment: center;
+                    }
+                    pick-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick-input-scope(i); } }
+                }
+            }
+        }
+
         ConfirmDialog {
             width: parent.width; height: parent.height;
             is-english: root.is-english;
             open: root.confirm-dialog-open;
+            danger: root.confirm-dialog-kind != "swap-binding";
             title: root.confirm-dialog-title;
             body: root.confirm-dialog-body;
             confirm-label: root.confirm-dialog-confirm-label;

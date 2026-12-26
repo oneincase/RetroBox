@@ -309,7 +309,7 @@ pub(super) fn bind_gameplay_actions(
     });
     ui.on_clear_controls({
         let runtime = Rc::clone(runtime);
-        move || runtime.borrow_mut().input.clear_desktop()
+        move || runtime.borrow_mut().clear_controls()
     });
     ui.on_keyboard_input({
         let runtime = Rc::clone(runtime);
@@ -398,7 +398,7 @@ pub(super) fn bind_gameplay_actions(
                         inspect_slots_into_ui(&ui, &session.engine, id);
                     }
                     let mut rt = runtime.borrow_mut();
-                    rt.input.clear_desktop();
+                    rt.clear_controls();
                     publish_connected_pads(&ui, &mut rt);
                     rt.stop_sim();
                     rt.audio.flush();
@@ -406,7 +406,7 @@ pub(super) fn bind_gameplay_actions(
                     ui.set_pause_input_open(false);
                     ui.set_capturing_action("".into());
                     let mut rt = runtime.borrow_mut();
-                    rt.input.clear_desktop();
+                    rt.clear_controls();
                     if rt.platform == "psv" && ui.get_psv_rear_touch() {
                         rt.input.set_virtual_button(12, true);
                     }
@@ -1155,7 +1155,7 @@ pub(super) fn bind_gameplay_actions(
                         if result.is_ok() {
                             rt.borrow().bump_reset_epoch();
                             rt.borrow().audio.flush();
-                            rt.borrow_mut().input.clear_desktop();
+                            rt.borrow_mut().clear_controls();
                             ui.set_pause_open(false);
                             ui.set_state_message("".into());
                         } else {

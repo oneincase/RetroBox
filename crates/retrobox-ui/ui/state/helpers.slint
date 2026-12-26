@@ -55,6 +55,34 @@ export global UiText {
             : tx(is-english, "Keys", "键盘");
     }
 
+    pure public function face-glyph(key-prompt-style: string, a: string) -> string {
+        if key-prompt-style == "ps" {
+            return a == "a" ? "×" : a == "b" ? "○" : a == "x" ? "□" : a == "y" ? "△" : a;
+        }
+        if key-prompt-style == "switch" {
+            return a == "a" ? "B" : a == "b" ? "A" : a == "x" ? "Y" : a == "y" ? "X" : a;
+        }
+        return a == "a" ? "A" : a == "b" ? "B" : a == "x" ? "X" : a == "y" ? "Y" : a;
+    }
+
+    pure public function format-pad-code(key-prompt-style: string, code: string) -> string {
+        if code == "SOUTH" { return face-glyph(key-prompt-style, "a"); }
+        if code == "EAST" { return face-glyph(key-prompt-style, "b"); }
+        if code == "WEST" { return face-glyph(key-prompt-style, "x"); }
+        if code == "NORTH" { return face-glyph(key-prompt-style, "y"); }
+        if code == "L1" { return key-prompt-style == "switch" ? "L" : "L1"; }
+        if code == "R1" { return key-prompt-style == "switch" ? "R" : "R1"; }
+        if code == "L2" { return key-prompt-style == "switch" ? "ZL" : "L2"; }
+        if code == "R2" { return key-prompt-style == "switch" ? "ZR" : "R2"; }
+        if code == "START" { return key-prompt-style == "switch" ? "+" : "STA"; }
+        if code == "SELECT" { return key-prompt-style == "switch" ? "-" : "SEL"; }
+        if code == "DPAD_UP" { return "▲"; }
+        if code == "DPAD_DOWN" { return "▼"; }
+        if code == "DPAD_LEFT" { return "◀"; }
+        if code == "DPAD_RIGHT" { return "▶"; }
+        return code;
+    }
+
     pure public function prompt-cap(style: string, pad-input: bool, logical: string) -> string {
         let mode = style == "auto" ? (pad-input ? "xbox" : "keyboard") : style;
         if mode == "keyboard" {

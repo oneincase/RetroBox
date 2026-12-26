@@ -114,6 +114,8 @@ pub(super) struct CallbackState {
     pub(super) last_sw_meta: Option<(u32, u32, u32)>,
     pub(super) audio_samples: Vec<i16>,
     pub(super) ports: [ControllerInput; MAX_CONTROLLER_PORTS],
+    /// Wii U 的十字键有独立用途，禁止将其复制到居中的左摇杆。
+    independent_dpad: bool,
     pub(super) pointer: Option<PointerInput>,
     pub(super) frame_dims: (u32, u32),
     pub(super) mouse_pos: (i32, i32),
@@ -128,6 +130,17 @@ pub(super) struct CallbackState {
     /// 软件渲染核心经 GET_CAN_DUPE 发送 `NULL` 时标记重复上一帧。
     pub(super) sw_duped: bool,
     pub(super) last_sw_frame: Option<VideoFrame>,
+}
+
+impl CallbackState {
+    pub(super) fn set_ports(
+        &mut self,
+        profile: &str,
+        ports: &[ControllerInput; MAX_CONTROLLER_PORTS],
+    ) {
+        self.independent_dpad = profile == "wiiu";
+        self.ports = *ports;
+    }
 }
 
 /// 将屏幕显示坐标逆旋转回核心原始帧坐标系（匹配 SET_ROTATION 的逆时针旋转角度）。
@@ -703,7 +716,10 @@ pub(super) unsafe extern "C" fn input_state(
     if port as usize >= MAX_CONTROLLER_PORTS {
         return 0;
     }
-    let ctrl = callbacks().lock().unwrap().ports[port as usize];
+    let (ctrl, independent_dpad) = {
+        let state = callbacks().lock().unwrap();
+        (state.ports[port as usize], state.independent_dpad)
+    };
     match device {
         DEVICE_JOYPAD => {
             if id == DEVICE_ID_JOYPAD_MASK {
@@ -725,14 +741,14 @@ pub(super) unsafe extern "C" fn input_state(
             };
             match (_index, id) {
                 (RETRO_DEVICE_ID_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) => {
-                    if ctrl.lx != 0 || ctrl.ly != 0 {
+                    if independent_dpad || ctrl.lx != 0 || ctrl.ly != 0 {
                         ctrl.lx
                     } else {
                         pressed(7).saturating_sub(pressed(6)) // 右-左
                     }
                 }
                 (RETRO_DEVICE_ID_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y) => {
-                    if ctrl.lx != 0 || ctrl.ly != 0 {
+                    if independent_dpad || ctrl.lx != 0 || ctrl.ly != 0 {
                         ctrl.ly
                     } else {
                         pressed(5).saturating_sub(pressed(4)) // 下-上

@@ -94,6 +94,7 @@ component MechKeyCap inherits Rectangle {
     callback key-clicked(string, string);
 
     property <bool> is-bound: bound-action != "";
+    property <bool> compact: root.height < 32px;
 
     // 键帽底部凹槽阴影
     border-radius: 7px;
@@ -120,27 +121,28 @@ component MechKeyCap inherits Rectangle {
         animate background { duration: Theme.anim-fast; }
 
         Text {
-            x: 5px; y: 3px;
-            width: parent.width - 10px;
+            x: compact ? 1px : 5px; y: compact ? 0px : 3px;
+            width: parent.width - (compact ? 2px : 10px);
+            horizontal-alignment: compact ? center : left;
             text: root.key-label;
             color: !interactive ? Theme.text-tertiary : is-bound ? white : Theme.text-secondary;
-            font-size: root.key-label.character-count > 2 ? 9px : 11px;
+            font-size: compact ? (root.key-label.character-count > 2 ? 7.5px : 9px) : root.key-label.character-count > 2 ? 9px : 11px;
             font-weight: is-bound ? 800 : 600;
             overflow: elide;
         }
 
         if is-bound : Rectangle {
-            x: parent.width - self.width - 4px;
-            y: parent.height - self.height - 3px;
-            width: Math.min(parent.width - 6px, badge-txt.preferred-width + 8px);
-            height: 14px;
+            x: compact ? (parent.width - self.width) / 2 : parent.width - self.width - 4px;
+            y: parent.height - self.height - (compact ? 1px : 3px);
+            width: Math.min(parent.width - (compact ? 2px : 6px), badge-txt.preferred-width + (compact ? 4px : 8px));
+            height: compact ? 10px : 14px;
             border-radius: 4px;
             background: bound-color;
             badge-txt := Text {
-                x: 4px; width: parent.width - 8px; height: parent.height;
+                x: 1px; width: parent.width - 2px; height: parent.height;
                 text: root.bound-badge;
                 color: #070B14;
-                font-size: 8.5px;
+                font-size: compact ? 7.5px : 8.5px;
                 font-weight: 900;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -204,6 +206,7 @@ export component ControllerMapper inherits Rectangle {
     callback step-touch-opacity(int);
     callback cycle-input-platform(int);
     callback select-input-platform(string);
+    callback open-input-picker();
     callback reset-key-bindings();
     callback start-key-capture(string);
     callback start-pad-capture(string);
@@ -242,6 +245,14 @@ export component ControllerMapper inherits Rectangle {
             : list.length > 13 && list[13].action == a ? 13
             : list.length > 14 && list[14].action == a ? 14
             : list.length > 15 && list[15].action == a ? 15
+            : list.length > 16 && list[16].action == a ? 16
+            : list.length > 17 && list[17].action == a ? 17
+            : list.length > 18 && list[18].action == a ? 18
+            : list.length > 19 && list[19].action == a ? 19
+            : list.length > 20 && list[20].action == a ? 20
+            : list.length > 21 && list[21].action == a ? 21
+            : list.length > 22 && list[22].action == a ? 22
+            : list.length > 23 && list[23].action == a ? 23
             : -1;
     }
 
@@ -301,7 +312,8 @@ export component ControllerMapper inherits Rectangle {
     }
 
     pure function short-cap(k: string) -> string {
-        return k == "BACKSPACE" ? "DEL"
+        return k == "ESCAPE" ? "ESC"
+            : k == "BACKSPACE" ? "DEL"
             : k == "ENTER" ? "ENT"
             : k == "SPACE" ? "SPC"
             : k == "TAB" ? "TAB"
@@ -345,38 +357,21 @@ export component ControllerMapper inherits Rectangle {
     }
 
     pure function format-pad-code(code: string) -> string {
-        if code == "SOUTH" { return face-glyph("a"); }
-        if code == "EAST" { return face-glyph("b"); }
-        if code == "WEST" { return face-glyph("x"); }
-        if code == "NORTH" { return face-glyph("y"); }
-        if code == "L1" { return key-prompt-style == "switch" ? "L" : "L1"; }
-        if code == "R1" { return key-prompt-style == "switch" ? "R" : "R1"; }
-        if code == "L2" { return key-prompt-style == "switch" ? "ZL" : "L2"; }
-        if code == "R2" { return key-prompt-style == "switch" ? "ZR" : "R2"; }
-        if code == "START" { return key-prompt-style == "switch" ? "+" : "STA"; }
-        if code == "SELECT" { return key-prompt-style == "switch" ? "-" : "SEL"; }
-        if code == "DPAD_UP" { return "▲"; }
-        if code == "DPAD_DOWN" { return "▼"; }
-        if code == "DPAD_LEFT" { return "◀"; }
-        if code == "DPAD_RIGHT" { return "▶"; }
-        return code;
+        return UiText.format-pad-code(key-prompt-style, code);
     }
 
     pure function pad-for(a: string) -> string {
+        if stick-action(a) { return action-badge(a); }
         return format-pad-code(raw-pad-for(a));
     }
 
     pure function face-glyph(a: string) -> string {
-        if key-prompt-style == "ps" {
-            return a == "a" ? "×" : a == "b" ? "○" : a == "x" ? "□" : a == "y" ? "△" : a;
-        }
-        if key-prompt-style == "switch" {
-            return a == "a" ? "B" : a == "b" ? "A" : a == "x" ? "Y" : a == "y" ? "X" : a;
-        }
-        return a == "a" ? "A" : a == "b" ? "B" : a == "x" ? "X" : a == "y" ? "Y" : a;
+        return UiText.face-glyph(key-prompt-style, a);
     }
 
     pure function action-color(a: string) -> color {
+        if a.starts-with("ls_") { return #55E2AE; }
+        if a.starts-with("rs_") { return #C1A0FF; }
         return a == "up" || a == "down" || a == "left" || a == "right" ? #38BDF8
             : a == "a" ? #34D399
             : a == "b" ? #FF455E
@@ -387,7 +382,15 @@ export component ControllerMapper inherits Rectangle {
             : #60A5FA;
     }
 
+    pure function stick-action(a: string) -> bool {
+        return a.starts-with("ls_") || a.starts-with("rs_");
+    }
+
     pure function action-badge(a: string) -> string {
+        if stick-action(a) {
+            return (a.starts-with("ls_") ? "L" : "R") +
+                (a.ends-with("up") ? "↑" : a.ends-with("down") ? "↓" : a.ends-with("left") ? "←" : "→");
+        }
         return a == "up" ? "▲"
             : a == "down" ? "▼"
             : a == "left" ? "◀"
@@ -449,11 +452,26 @@ export component ControllerMapper inherits Rectangle {
             : raw-key-for("r2") == code ? "r2"
             : raw-key-for("l3") == code ? "l3"
             : raw-key-for("r3") == code ? "r3"
+            : raw-key-for("ls_up") == code ? "ls_up"
+            : raw-key-for("ls_down") == code ? "ls_down"
+            : raw-key-for("ls_left") == code ? "ls_left"
+            : raw-key-for("ls_right") == code ? "ls_right"
+            : raw-key-for("rs_up") == code ? "rs_up"
+            : raw-key-for("rs_down") == code ? "rs_down"
+            : raw-key-for("rs_left") == code ? "rs_left"
+            : raw-key-for("rs_right") == code ? "rs_right"
             : "";
     }
 
+    property <string> focused-action: ui-zone == 2 && ui-index >= 3 && ui-index < bottom-base
+        ? key-bindings[ui-index - 3].action : "";
+    property <string> selected-action: capturing-action != "" ? capturing-action : focused-action;
+
     function trigger-action(a: string) {
         if !has-action(a) { return; }
+        if stick-action(a) { root.mapper-view = 1; }
+        // 从对照表开始改键时也要让按键图和取消入口回到视口。
+        root.scroll-y = -Math.min(96px, Math.max(0px, 96px + root.stage-h - root.height));
         let idx = action-index(a);
         if idx >= 0 {
             root.focus-item(3 + idx);
@@ -475,7 +493,7 @@ export component ControllerMapper inherits Rectangle {
             return;
         }
         if capturing-action != "" {
-            root.capturing-target = "key";
+            if capturing-target != "key" { return; }
             root.capture-key(code.to-lowercase());
         } else if bound != "" {
             trigger-action(bound);
@@ -487,8 +505,9 @@ export component ControllerMapper inherits Rectangle {
     property <length> unit-w: Math.max(22px, Math.min(41px, (stage-w - 86px) / 15));
     property <length> key-gap: Math.max(2px, Math.min(4px, (stage-w - 24px - 15 * unit-w) / 14));
     property <length> kb-row-w: 15 * unit-w + 14 * key-gap;
-    property <length> key-h: Math.max(25px, Math.min(34px, unit-w * 0.83));
-    property <length> stage-h: mapper-view == 0 ? Math.max(244px, 268px * pad-scale + 74px) : Math.max(228px, 90px + 5 * key-h + 4 * key-gap);
+    property <length> key-h: Math.max(28px, Math.min(34px, unit-w * 0.83));
+    property <length> stick-row-h: mapper-view == 1 && has-action("ls_up") && key-bindings.length > 16 ? 34px : 0px;
+    property <length> stage-h: mapper-view == 0 ? Math.max(244px, 268px * pad-scale + 74px) : stick-row-h + Math.max(228px, 90px + 5 * key-h + 4 * key-gap);
     property <int> bottom-base: 3 + key-bindings.length;
 
     changed ui-index => {
@@ -544,15 +563,15 @@ export component ControllerMapper inherits Rectangle {
                     width: Math.max(60px, parent.width - (stage-w < 540px ? 288px : 334px));
                     text: gamepad-connected
                         ? (gamepad-name != "" ? gamepad-name : UiText.tx(is-english, "Gamepad Ready", "手柄已连接"))
-                        : UiText.tx(is-english, "Keyboard & Virtual Controller", "桌面键盘 · 手柄映射就绪");
+                        : UiText.tx(is-english, "No controller", "未连接手柄");
                     color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide;
                 }
                 Text {
                     x: 30px; y: 23px;
                     width: Math.max(60px, parent.width - (stage-w < 540px ? 288px : 334px));
                     text: gamepad-connected
-                        ? UiText.tx(is-english, "Controller & keyboard work seamlessly together", "手柄与键盘可随时无缝协同操控")
-                        : UiText.tx(is-english, "Connect a Bluetooth/USB controller anytime", "连接任意蓝牙/USB 手柄即可自动识别");
+                        ? UiText.tx(is-english, "Choose an action, then press a button", "选择动作后按下新键，改动自动保存")
+                        : UiText.tx(is-english, "On-screen mapping available", "可用屏幕按钮预设手柄键位");
                     color: Theme.text-tertiary; font-size: 11px; overflow: elide;
                 }
 
@@ -586,7 +605,7 @@ export component ControllerMapper inherits Rectangle {
                         }
                         mode-ta := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.focus-item(0); root.mapper-view = mi; }
+                            clicked => { root.cancel-capture(); root.focus-item(0); root.mapper-view = mi; }
                         }
                     }
                 }
@@ -597,7 +616,8 @@ export component ControllerMapper inherits Rectangle {
                     width: stage-w < 540px ? 78px : 86px;
                     height: 30px;
                     border-radius: 15px;
-                    label: UiText.tx(is-english, "Reset", "恢复默认");
+                    label: root.mapper-view == 0 ? UiText.tx(is-english, "Reset pad", "重置手柄") : UiText.tx(is-english, "Reset keys", "重置键盘");
+                    font-size: 11px;
                     focused: ui-zone == 2 && ui-index == 1;
                     clicked => { root.focus-item(1); root.reset-key-bindings(); }
                 }
@@ -620,13 +640,13 @@ export component ControllerMapper inherits Rectangle {
                     padding-left: 12px; padding-right: 10px; spacing: 8px;
                     Text {
                         height: 24px;
-                        text: UiText.tx(is-english, "Scope:", "独立作用域:");
+                        text: UiText.tx(is-english, "Apply to", "应用于");
                         color: Theme.text-secondary; font-size: 12px; font-weight: 700; vertical-alignment: center;
                     }
                     if !root.scope-locked : PillButton {
                         width: 78px; height: 24px; font-size: 11px;
                         selected: root.input-platform == "ui" || root.input-platform == "all" || root.input-platform == "";
-                        label: UiText.tx(is-english, "UI Nav", "前端界面");
+                        label: UiText.tx(is-english, "Menu", "界面导航");
                         clicked => { root.select-input-platform("ui"); }
                     }
                     if !root.scope-locked : PillButton {
@@ -636,17 +656,25 @@ export component ControllerMapper inherits Rectangle {
                     }
                     Rectangle {
                         horizontal-stretch: 1; height: 24px; border-radius: 8px;
-                        background: #070C17; border-width: 1px; border-color: Theme.border-subtle;
+                        background: picker-ta.has-hover && !scope-locked ? #223958 : #070C17;
+                        border-width: 1px; border-color: Theme.border-subtle;
                         Text {
                             x: 8px; width: parent.width - 16px; height: parent.height;
-                            text: (root.input-platform == "ui" || root.input-platform == "all" || root.input-platform == "")
-                                ? UiText.tx(is-english, "UI Shortcuts & Menu (Independent · Use ‹ › to pick any Core)", "前端界面快捷键（独立不串扰 · 点击 ‹ › 切换各核心专属映射）")
-                                : (root.input-platform-label + " · " + (root.input-platform-customized
-                                    ? UiText.tx(is-english, "Custom Core Profile", "已定制本核心专属映射")
-                                    : UiText.tx(is-english, "Core Bespoke Default (Independent)", "本核心专属默认（各核心独立不继承）")));
+                            text: (root.input-platform == "ui" || root.input-platform == "all" || root.input-platform == ""
+                                ? UiText.tx(is-english, "Menu navigation", "界面导航")
+                                : root.input-platform-label)
+                                + "   ·   " + (root.input-platform-customized
+                                    ? UiText.tx(is-english, "Custom", "已自定义")
+                                    : UiText.tx(is-english, "Default", "默认键位"))
+                                + (scope-locked ? "" : stage-w < 600px ? "  ▾" : UiText.tx(is-english, "     Choose system  ▾", "     选择平台  ▾"));
                             color: root.input-platform-customized ? Theme.status-ok : Theme.text-primary;
                             font-size: 11.5px; font-weight: 700;
                             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                        }
+                        picker-ta := TouchArea {
+                            enabled: !root.scope-locked;
+                            mouse-cursor: pointer;
+                            clicked => { root.focus-item(2); root.open-input-picker(); }
                         }
                     }
                     if !root.scope-locked : PillButton {
@@ -681,16 +709,17 @@ export component ControllerMapper inherits Rectangle {
                     cap-text := Text {
                         x: 14px; width: parent.width - (capturing-action != "" ? 76px : 28px); height: parent.height;
                         text: capturing-action != ""
-                            ? (capturing-target == "pad"
-                                ? UiText.tx(is-english,
-                                    "Binding gamepad [" + action-name-display(capturing-action) + "] — Press controller button or pick below (Esc cancels)",
-                                    "正在自定义手柄 [" + action-name-display(capturing-action) + "] — 请按实体手柄按键或点下方目标键（按 Esc 取消）")
-                                : UiText.tx(is-english,
-                                    "Binding key [" + action-name-display(capturing-action) + "] — Press a physical key or click any keycap (Esc cancels)",
-                                    "正在自定义按键 [" + action-name-display(capturing-action) + "] — 请按键盘按键或点击下方键帽（Esc 取消）"))
-                            : (mapper-view == 0
-                                ? UiText.tx(is-english, "Click any button on the controller to remap its physical gamepad input", "点击手柄任意键帽即可自定义手柄按键映射（上方可切全局或单平台）")
-                                : UiText.tx(is-english, "Click a highlighted key or select an action chip above to rebind keyboard key", "点击上方动作标签或下方高亮键帽即可自由改键（支持按单平台覆盖）"));
+                            ? action-name-display(capturing-action) + "   " +
+                                (capturing-target == "pad"
+                                    ? pad-for(capturing-action) + UiText.tx(is-english, "  →  Press a new button · Same to cancel", "  →  按新键或点击下方按钮，原键取消")
+                                    : key-for(capturing-action) + UiText.tx(is-english, "  →  Press a key or click a keycap", "  →  按新键或点击键帽"))
+                                + "    ·    Esc"
+                            : focused-action != ""
+                                ? action-name-display(focused-action) + "    ·    " +
+                                    UiText.tx(is-english, "Pad  ", "手柄  ") + pad-for(focused-action)
+                                    + "    /    " + UiText.tx(is-english, "Key  ", "键盘  ") + key-for(focused-action)
+                                    + (stick-action(focused-action) ? UiText.tx(is-english, "    ·    Confirm to edit key", "    ·    确认修改键盘键位") : stage-w >= 540px ? UiText.tx(is-english, "    ·    ← → Switch    Confirm to edit", "    ·    ← → 切换设备    确认改键") : "")
+                                : UiText.tx(is-english, "Choose an action to edit · Swaps require confirmation", "选择动作开始改键 · 按键已占用时会先确认交换");
                         color: capturing-action != "" ? #FFD6DD : Theme.text-secondary;
                         font-size: 11.5px; font-weight: capturing-action != "" ? 700 : 500;
                         horizontal-alignment: center; vertical-alignment: center;
@@ -1023,10 +1052,10 @@ export component ControllerMapper inherits Rectangle {
                         width: Math.max(18px, Math.min(38px, (parent.width - (parent.tight-bar ? 32px : 62px)) / 16));
                         height: 26px; border-radius: 6px;
                         property <bool> active-pad-cap: capturing-action != "" && capturing-target == "pad";
-                        property <bool> is-current: active-pad-cap && raw-pad-for(capturing-action).to-lowercase() == btn.code;
+                        property <bool> is-current: selected-action != "" && raw-pad-for(selected-action).to-lowercase() == btn.code;
                         background: is-current ? #FF455E44 : (btn-ta.has-hover && active-pad-cap ? #253654 : #121E33);
                         border-width: is-current ? 1.5px : 1px;
-                        border-color: active-pad-cap ? (is-current ? Theme.accent : action-color(btn.act)) : #FFFFFF20;
+                        border-color: is-current ? Theme.accent : active-pad-cap ? action-color(btn.act) : #FFFFFF20;
                         Text {
                             text: format-pad-code(btn.code.to-uppercase());
                             color: active-pad-cap ? white : Theme.text-secondary;
@@ -1084,10 +1113,40 @@ export component ControllerMapper inherits Rectangle {
                         }
                     }
 
+                    if stick-row-h > 0px : HorizontalLayout {
+                        y: 32px; width: parent.width; height: 26px; spacing: 6px; alignment: center;
+                        for group in [
+                            {label: UiText.tx(is-english, "Move", "移动"), prefix: "ls_"},
+                            {label: UiText.tx(is-english, "Look", "视角"), prefix: "rs_"},
+                            {label: UiText.tx(is-english, "D-pad", "十字键"), prefix: ""}
+                        ] : HorizontalLayout {
+                            spacing: 2px;
+                            Text {
+                                width: stage-w < 540px ? 34px : 58px;
+                                text: group.label; color: action-color(group.prefix + "up");
+                                font-size: stage-w < 540px ? 10px : 12px; font-weight: 700;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            for dir in ["up", "left", "down", "right"] : Rectangle {
+                                property <string> act: group.prefix + dir;
+                                width: Math.max(19px, Math.min(40px, (stage-w - (stage-w < 540px ? 156px : 228px)) / 12));
+                                height: 26px; border-radius: 6px;
+                                background: ta.has-hover || selected-action == act ? #304664 : #16263E;
+                                border-width: 1px; border-color: selected-action == act ? Theme.focus-ring : action-color(act);
+                                Text {
+                                    text: key-for(parent.act); color: Theme.text-primary;
+                                    font-size: self.text.character-count > 2 ? 9px : 12px; font-weight: 700;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                                ta := TouchArea { mouse-cursor: pointer; clicked => { trigger-action(parent.act); } }
+                            }
+                        }
+                    }
+
                     // 5 行 15u 机械键盘矩阵
                     VerticalLayout {
                         x: (parent.width - kb-row-w) / 2;
-                        y: 34px;
+                        y: 34px + stick-row-h;
                         width: kb-row-w;
                         spacing: key-gap;
                         alignment: start;
@@ -1118,7 +1177,7 @@ export component ControllerMapper inherits Rectangle {
                                 bound-action: ba;
                                 bound-badge: action-badge(ba);
                                 bound-color: action-color(ba);
-                                active-capture: ba != "" && capturing-action == ba;
+                                active-capture: ba != "" && selected-action == ba;
                                 key-clicked(code, bound) => { handle-keycap-click(code, bound); }
                             }
                         }
@@ -1149,7 +1208,7 @@ export component ControllerMapper inherits Rectangle {
                                 bound-action: ba;
                                 bound-badge: action-badge(ba);
                                 bound-color: action-color(ba);
-                                active-capture: ba != "" && capturing-action == ba;
+                                active-capture: ba != "" && selected-action == ba;
                                 key-clicked(code, bound) => { handle-keycap-click(code, bound); }
                             }
                         }
@@ -1179,7 +1238,7 @@ export component ControllerMapper inherits Rectangle {
                                 bound-action: ba;
                                 bound-badge: action-badge(ba);
                                 bound-color: action-color(ba);
-                                active-capture: ba != "" && capturing-action == ba;
+                                active-capture: ba != "" && selected-action == ba;
                                 key-clicked(code, bound) => { handle-keycap-click(code, bound); }
                             }
                         }
@@ -1210,7 +1269,7 @@ export component ControllerMapper inherits Rectangle {
                                 bound-action: ba;
                                 bound-badge: action-badge(ba);
                                 bound-color: action-color(ba);
-                                active-capture: ba != "" && capturing-action == ba;
+                                active-capture: ba != "" && selected-action == ba;
                                 key-clicked(code, bound) => { handle-keycap-click(code, bound); }
                             }
                         }
@@ -1236,7 +1295,7 @@ export component ControllerMapper inherits Rectangle {
                                 bound-action: ba;
                                 bound-badge: action-badge(ba);
                                 bound-color: action-color(ba);
-                                active-capture: ba != "" && capturing-action == ba;
+                                active-capture: ba != "" && selected-action == ba;
                                 key-clicked(code, bound) => { handle-keycap-click(code, bound); }
                             }
                         }
@@ -1513,31 +1572,65 @@ export component ControllerMapper inherits Rectangle {
                         }
                     }
 
-                    // 本核心每个逻辑键位的语义说明与当前映射预览
-                    if root.key-bindings.length > 0 : VerticalLayout {
-                        spacing: 3px;
-                        for b in root.key-bindings : Rectangle {
-                            height: 22px; border-radius: 6px;
-                            background: capturing-action == b.action ? #FF455E22 : #0A1324AA;
+
+                }
+            }
+
+            if root.key-bindings.length > 0 : Rectangle {
+                height: bindings-col.preferred-height + 24px;
+                border-radius: 13px;
+                background: #101C2E88;
+                border-width: 1px; border-color: Theme.border-subtle;
+                bindings-col := VerticalLayout {
+                    x: 12px; y: 12px; width: parent.width - 24px; spacing: 4px;
+                    HorizontalLayout {
+                        height: 24px; spacing: 6px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: UiText.tx(is-english, "Action", "动作") + "   ·   " + root.input-platform-label;
+                            color: Theme.text-primary; font-weight: 750; font-size: 12px; overflow: elide; vertical-alignment: center;
+                        }
+                        for title in [UiText.tx(is-english, "Controller", "手柄"), UiText.tx(is-english, "Keyboard", "键盘")] : Text {
+                            width: stage-w < 540px ? 78px : 110px;
+                            text: title; color: Theme.text-secondary; font-size: 12px; font-weight: 700;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                    for b in root.key-bindings : HorizontalLayout {
+                        height: 30px; spacing: 6px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            background: selected-action == b.action ? #233953 : #0A1324AA;
+                            border-radius: 7px;
                             HorizontalLayout {
                                 x: 8px; width: parent.width - 16px; spacing: 8px;
                                 Text {
-                                    width: 148px; text: b.label;
-                                    color: Theme.text-primary; font-size: 11px; font-weight: 700; overflow: elide; vertical-alignment: center;
+                                    width: 32px; text: action-badge(b.action);
+                                    color: action-color(b.action); font-size: 12px; font-weight: 800;
+                                    vertical-alignment: center; horizontal-alignment: center;
                                 }
                                 Text {
-                                    horizontal-stretch: 1;
-                                    text: b.hint != "" ? b.hint : (root.mapper-view == 0 ? pad-for(b.action) : b.key-name);
-                                    color: Theme.text-tertiary; font-size: 10.5px; overflow: elide; vertical-alignment: center;
-                                }
-                                Text {
-                                    text: (mapper-view == 0 ? pad-for(b.action) : short-cap(b.key-name));
-                                    color: Theme.status-info; font-size: 11px; font-weight: 800; vertical-alignment: center;
+                                    horizontal-stretch: 1; text: b.label + (b.hint != "" ? "   ·   " + b.hint : "");
+                                    color: Theme.text-primary; font-size: 12px; font-weight: 600; overflow: elide; vertical-alignment: center;
                                 }
                             }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { trigger-action(b.action); }
+                            TouchArea { mouse-cursor: pointer; clicked => { trigger-action(b.action); } }
+                        }
+                        for device in [0, 1] : Rectangle {
+                            width: stage-w < 540px ? 78px : 110px;
+                            border-radius: 7px;
+                            property <bool> selected: selected-action == b.action && mapper-view == device;
+                            background: cell.has-hover ? #284160 : self.selected ? #24415D : #15243A;
+                            border-width: 1px; border-color: self.selected ? Theme.focus-ring : Theme.border-subtle;
+                            Text {
+                                text: parent.selected && capturing-action != "" ? "…" : device == 0 ? pad-for(b.action) : b.key-name;
+                                color: device == 0 ? #83D9FF : #D4DFFF; font-size: 12px; font-weight: 750;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            cell := TouchArea {
+                                enabled: device == 1 || !stick-action(b.action);
+                                mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
+                                clicked => { root.mapper-view = device; trigger-action(b.action); }
                             }
                         }
                     }
