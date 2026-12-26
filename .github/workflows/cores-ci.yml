@@ -215,6 +215,19 @@ jobs:
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
 
+      - name: Save macOS core bundle to cache
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cores-state.outputs.rebuilt == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            platforms/macos/*_libretro.dylib
+            platforms/macos/libMoltenVK.dylib
+            platforms/macos/freej2me-lr.jar
+            platforms/macos/jre
+            platforms/macos/PPSSPP
+            platforms/macos/licenses
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+
       - name: Verify macOS app bundle with all 26 cores
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         env:
@@ -245,19 +258,6 @@ jobs:
           cp target/*.sha256 dist/ 2>/dev/null || true
           test -f "dist/RetroBox-${VERSION}-macos-arm64.app.zip"
           test -f "dist/RetroBox-${VERSION}-macos-arm64.dmg"
-
-      - name: Save macOS core bundle to cache
-        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cores-state.outputs.rebuilt == 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            platforms/macos/*_libretro.dylib
-            platforms/macos/libMoltenVK.dylib
-            platforms/macos/freej2me-lr.jar
-            platforms/macos/jre
-            platforms/macos/PPSSPP
-            platforms/macos/licenses
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
 
       - name: Upload reusable macOS core bundle artifact
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
@@ -451,6 +451,13 @@ jobs:
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
 
+      - name: Save Windows core bundle to cache
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cores-state.outputs.rebuilt == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: platforms/windows-x86_64
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+
       - name: Verify Windows staging & release packages with all 26 cores
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         shell: pwsh
@@ -480,13 +487,6 @@ jobs:
             Copy-Item $exePath dist\
             Copy-Item target\*.sha256 dist\ -ErrorAction SilentlyContinue
           }
-
-      - name: Save Windows core bundle to cache
-        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cores-state.outputs.rebuilt == 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: platforms/windows-x86_64
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
 
       - name: Upload reusable Windows core bundle artifact
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
@@ -675,6 +675,13 @@ jobs:
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
 
+      - name: Save Linux core bundle to cache
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cores-state.outputs.rebuilt == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: platforms/linux-x86_64
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+
       - name: Verify Linux AppDir bundle with all 26 cores & Xvfb smoke
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         env:
@@ -703,13 +710,6 @@ jobs:
             mkdir -p dist
             cp "$tar_path" "$appimg_path" target/*.sha256 dist/
           fi
-
-      - name: Save Linux core bundle to cache
-        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cores-state.outputs.rebuilt == 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: platforms/linux-x86_64
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
 
       - name: Upload reusable Linux core bundle artifact
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
