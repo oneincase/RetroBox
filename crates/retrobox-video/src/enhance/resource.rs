@@ -117,6 +117,8 @@ pub struct FrameMeta {
     pub crop_px: u32,
     pub aux_depth: Option<u64>,
     pub aux_motion_vectors: Option<u64>,
+    /// Number of host-side duplicate ticks collapsed before this keyframe arrived.
+    pub host_dup_frames: u32,
 }
 
 impl Default for FrameMeta {
@@ -132,6 +134,7 @@ impl Default for FrameMeta {
             crop_px: 0,
             aux_depth: None,
             aux_motion_vectors: None,
+            host_dup_frames: 0,
         }
     }
 }

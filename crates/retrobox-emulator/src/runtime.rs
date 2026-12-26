@@ -1025,6 +1025,7 @@ impl Runtime {
                 crop_px: 0,
                 aux_depth: None,
                 aux_motion_vectors: None,
+                host_dup_frames: 0,
             });
             if frame.io_surface_id != 0 {
                 let lease = frame
@@ -1176,6 +1177,7 @@ impl Runtime {
                 crop_px: 0,
                 aux_depth: None,
                 aux_motion_vectors: None,
+                host_dup_frames: 0,
             });
             if frame.io_surface_id != 0 {
                 DeliveredFrame::NativeIOSurface {

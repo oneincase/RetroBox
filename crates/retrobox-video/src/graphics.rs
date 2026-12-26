@@ -303,8 +303,14 @@ struct RetroMaskCache {
     masked_rgba: Arc<Vec<u8>>,
 }
 
-/// 启动含超分/插帧编排的增强工作线程（UI 线程只做 try_send/try_recv）。
+/// 启动含超分/插帧编排的增强工作线程（UI 线程只做 try_send/try_recv），可选回调用于结果就绪后立即唤醒事件循环。
 pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::sync::mpsc::Receiver<EnhanceOutput>) {
+    spawn_enhance_worker_with_wakeup(None)
+}
+
+pub fn spawn_enhance_worker_with_wakeup(
+    on_output: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::sync::mpsc::Receiver<EnhanceOutput>) {
     let (tx, jobs) = std::sync::mpsc::sync_channel::<EnhanceJob>(2);
     let (out_tx, rx) = std::sync::mpsc::sync_channel::<EnhanceOutput>(2);
     std::thread::Builder::new()
@@ -356,12 +362,20 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                                 telemetry.used_gpu = out.gpu;
                                 telemetry.retro_applied_on_gpu = frame.retro_applied_on_gpu;
                                 telemetry.source_fps = job.meta.nominal_fps;
-                                let _ = out_tx.send(EnhanceOutput {
-                                    job,
-                                    frames: vec![frame],
-                                    telemetry,
-                                    gpu: out.gpu,
-                                });
+                                if out_tx
+                                    .send(EnhanceOutput {
+                                        job,
+                                        frames: vec![frame],
+                                        telemetry,
+                                        gpu: out.gpu,
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                if let Some(wake) = &on_output {
+                                    wake();
+                                }
                                 continue;
                             }
                         }
@@ -549,6 +563,9 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                     .is_err()
                 {
                     break;
+                }
+                if let Some(wake) = &on_output {
+                    wake();
                 }
             }
         })

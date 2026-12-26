@@ -274,6 +274,7 @@ impl Display {
             linear,
         });
         self.presented_frames = self.presented_frames.saturating_add(1);
+        self.last_present_at = Some(Instant::now());
     }
 
     // 已出队的工作也可能仍在 GPU 上运行。抬高代号下限，拒绝迟到结果。
@@ -290,6 +291,8 @@ impl Display {
         self.fallback = false;
         self.submitted = None;
         self.presented = None;
+        self.last_present_at = None;
+        self.skipped_dup_frames = 0;
     }
 
     fn make_raw_iosurface_frame(
@@ -319,8 +322,8 @@ impl Display {
             });
             if let Some(lease) = lease {
                 let surf_ptr = lease.raw_ptr();
-                // 裸帧零拷贝使用独立的 GL 纹理槽 8..15，与 MetalFX/MCFI 增强环 0..7 彻底隔离防竞争。
-                let slot = 8 + (self.raw_io_slot % 8);
+                // 裸帧零拷贝使用独立的 GL 纹理槽 16..31，与 MetalFX/MCFI 增强环 0..15 彻底隔离防竞争。
+                let slot = 16 + (self.raw_io_slot % 16);
                 self.raw_io_slot = self.raw_io_slot.wrapping_add(1);
                 return Some(OutputFrame::from_native(
                     NativeTextureHandle::AppleMetal {
@@ -349,6 +352,7 @@ impl Display {
             self.generation = self.generation.saturating_sub(1);
         } else {
             self.last_meta = None;
+            self.skipped_dup_frames = 0;
             self.submitted = Some(SubmittedState {
                 data,
                 io_surface_id: sig.io_surface_id,
@@ -381,26 +385,119 @@ impl Display {
         self.curve = (effect == 10 && strength > 0 && !out.job.bypass_enhance)
             .then_some((strength, sw, sh, crop, out.job.regions, [out.frames[0].width,out.frames[0].height]));
         let linear = linear != 0;
-        self.paced_queue.clear();
-
         let first = &out.frames[0];
-        self.processed = Some(OutputFrame::from_scheduled(first, linear));
-        if out.frames.len() > 1 {
-            let interval = Duration::from_secs_f64(
-                1.0 / f64::from(out.telemetry.source_fps.clamp(15.0, 60.0)),
-            );
-            let lead = Duration::from_micros(1800);
+        if out.frames.len() == 1 {
+            self.paced_queue.clear();
+            self.processed = Some(OutputFrame::from_scheduled(first, linear));
+        } else {
+            let source_fps = out.telemetry.source_fps.clamp(15.0, 120.0);
+            let interval = Duration::from_secs_f64(1.0 / f64::from(source_fps));
+            let slot_step = interval / (out.frames.len() as u32).max(1);
+            let lead = Duration::from_micros(900);
             let now = Instant::now();
             let base_alpha = first.alpha;
-            for frame in &out.frames[1..] {
-                let raw_delay = interval.mul_f32((frame.alpha - base_alpha).clamp(0.0, 1.0));
-                let delay = raw_delay.saturating_sub(lead);
-                self.paced_queue
-                    .push_back((now + delay, OutputFrame::from_scheduled(frame, linear)));
+
+            let tail_due = (self.paced_queue.len() == 1)
+                .then(|| self.paced_queue.front().map(|(d, _)| *d))
+                .flatten()
+                .filter(|d| *d <= now + slot_step);
+
+            if let Some(prev_due) = tail_due {
+                let base_offset = prev_due.saturating_duration_since(now) + slot_step;
+                for frame in &out.frames {
+                    let raw_delay = interval.mul_f32((frame.alpha - base_alpha).clamp(0.0, 1.0));
+                    let delay = (base_offset + raw_delay)
+                        .saturating_sub(lead)
+                        .min(interval + slot_step);
+                    self.paced_queue
+                        .push_back((now + delay, OutputFrame::from_scheduled(frame, linear)));
+                }
+            } else {
+                self.paced_queue.clear();
+                let hold_offset = self
+                    .last_present_at
+                    .and_then(|last| {
+                        let elapsed = now.saturating_duration_since(last);
+                        let min_hold = slot_step.mul_f32(0.65);
+                        (elapsed < min_hold)
+                            .then(|| (slot_step.saturating_sub(elapsed)).min(slot_step.mul_f32(0.55)))
+                    })
+                    .unwrap_or(Duration::ZERO);
+                if hold_offset > Duration::from_millis(1) {
+                    for frame in &out.frames {
+                        let raw_delay = interval.mul_f32((frame.alpha - base_alpha).clamp(0.0, 1.0));
+                        let delay = (hold_offset + raw_delay).saturating_sub(lead);
+                        self.paced_queue
+                            .push_back((now + delay, OutputFrame::from_scheduled(frame, linear)));
+                    }
+                    self.telemetry = Some(out.telemetry);
+                    self.repaint = false;
+                    return;
+                } else {
+                    self.processed = Some(OutputFrame::from_scheduled(first, linear));
+                    for frame in &out.frames[1..] {
+                        let raw_delay = interval.mul_f32((frame.alpha - base_alpha).clamp(0.0, 1.0));
+                        let delay = raw_delay.saturating_sub(lead);
+                        self.paced_queue
+                            .push_back((now + delay, OutputFrame::from_scheduled(frame, linear)));
+                    }
+                }
+            }
+            if tail_due.is_some() {
+                self.telemetry = Some(out.telemetry);
+                self.repaint = false;
+                return;
             }
         }
         self.telemetry = Some(out.telemetry);
         self.repaint = true;
+    }
+
+    pub(crate) fn next_paced_due(&self) -> Option<Instant> {
+        self.paced_queue.front().map(|(due, _)| *due)
+    }
+
+    fn pop_due_paced_frame(&mut self, now: Instant) -> Option<OutputFrame> {
+        let mut due_frame = None;
+        while let Some((due, _)) = self.paced_queue.front() {
+            if *due <= now {
+                due_frame = self.paced_queue.pop_front();
+            } else {
+                break;
+            }
+        }
+        due_frame.map(|(_, frame)| frame)
+    }
+
+    pub(crate) fn pump_paced_frame(&mut self, ui: &AppWindow) -> bool {
+        let Some(frame) = self.pop_due_paced_frame(Instant::now()) else {
+            return false;
+        };
+        self.processed = Some(frame);
+        if !ui.get_gfx_original() {
+            if let Some(ref f) = self.processed {
+                let f = f.clone();
+                self.repaint = false;
+                self.show_frame(ui, &f, self.params[2], self.params[3]);
+                ui.window().request_redraw();
+            }
+        }
+        true
+    }
+
+    pub(crate) fn drain_and_show_enhanced(&mut self, ui: &AppWindow) {
+        let _ = self.pump_paced_frame(ui);
+        while let Ok(out) = self.rx.try_recv() {
+            self.accept_output(out);
+        }
+        let _ = self.pump_paced_frame(ui);
+        if self.repaint && !ui.get_gfx_original() {
+            if let Some(frame) = self.processed.clone() {
+                self.repaint = false;
+                self.show_frame(ui, &frame, self.params[2], self.params[3]);
+                ui.window().request_redraw();
+            }
+        }
     }
 
     pub(crate) fn stylus_uv(&self, x: f32, y: f32) -> Option<(f32, f32)> {
@@ -515,7 +612,7 @@ impl Display {
         self.generation += 1;
         let mut params = sig.params;
         params[2..4].copy_from_slice(&surface);
-        let meta = self.last_meta.clone().unwrap_or_else(|| FrameMeta {
+        let mut meta = self.last_meta.clone().unwrap_or_else(|| FrameMeta {
             frame_seq: self.generation,
             reset_epoch: rt.current_reset_epoch(),
             pts_ns: self.generation * 16_666_667,
@@ -526,7 +623,9 @@ impl Display {
             crop_px: o.crop,
             aux_depth: None,
             aux_motion_vectors: None,
+            host_dup_frames: 0,
         });
+        meta.host_dup_frames = self.skipped_dup_frames;
         let zero_copy_present = crate::macos_shell::zero_copy_gl_ready() && !bypass_enhance;
         let job = EnhanceJob {
             regions: sig.regions,
@@ -576,6 +675,8 @@ impl Display {
                 if ui.get_gfx_original() {
                     self.repaint = true;
                 }
+            } else {
+                self.skipped_dup_frames = self.skipped_dup_frames.saturating_add(1);
             }
             if let Some(meta) = rt.pending_frame_meta.take() {
                 self.last_meta = Some(meta);
@@ -601,6 +702,8 @@ impl Display {
                 if ui.get_gfx_original() {
                     self.repaint = true;
                 }
+            } else {
+                self.skipped_dup_frames = self.skipped_dup_frames.saturating_add(1);
             }
             if let Some(meta) = rt.pending_frame_meta.take() {
                 self.last_meta = Some(meta);
@@ -660,19 +763,15 @@ impl Display {
                 }
             }
         }
+        let now = Instant::now();
+        if let Some(frame) = self.pop_due_paced_frame(now) {
+            self.processed = Some(frame);
+            self.repaint = true;
+        }
         while let Ok(out) = self.rx.try_recv() {
             self.accept_output(out);
         }
-        let now = Instant::now();
-        let mut due_frame = None;
-        while let Some((due, _)) = self.paced_queue.front() {
-            if *due <= now {
-                due_frame = self.paced_queue.pop_front();
-            } else {
-                break;
-            }
-        }
-        if let Some((_, frame)) = due_frame {
+        if let Some(frame) = self.pop_due_paced_frame(Instant::now()) {
             self.processed = Some(frame);
             self.repaint = true;
         }

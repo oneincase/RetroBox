@@ -5,7 +5,11 @@ use super::*;
 impl Display {
     #[doc(hidden)]
     pub fn new()->Self{
-        let (tx,rx)=graphics::spawn_enhance_worker();
+        Self::new_with_wakeup(None)
+    }
+
+    pub(super) fn new_with_wakeup(on_output: Option<std::sync::Arc<dyn Fn() + Send + Sync>>)->Self{
+        let (tx,rx)=graphics::spawn_enhance_worker_with_wakeup(on_output);
         Self{
             tx,
             rx,
@@ -18,6 +22,7 @@ impl Display {
             last_io_surface:None,
             raw_io_slot:0,
             last_meta:None,
+            skipped_dup_frames:0,
             sample:graphics::test_card(),
             params:[0;8],
             generation:0,
@@ -44,6 +49,7 @@ impl Display {
             submitted:None,
             presented:None,
             presented_frames: 0,
+            last_present_at: None,
             showing_sample: false,
         }
     }

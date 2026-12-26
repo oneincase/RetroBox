@@ -181,6 +181,7 @@ pub struct Display {
     pub(super) last_io_surface: Option<(u32, u32, u32, Option<Arc<NativeSurfaceLease>>)>,
     pub(super) raw_io_slot: u32,
     pub(super) last_meta: Option<FrameMeta>,
+    pub(super) skipped_dup_frames: u32,
     pub(super) sample: Picture,
     pub(super) params: [u32; 8],
     pub(crate) generation: u64,
@@ -208,6 +209,7 @@ pub struct Display {
     pub(super) submitted: Option<SubmittedState>,
     pub(super) presented: Option<PresentedState>,
     pub(super) presented_frames: u64,
+    pub(super) last_present_at: Option<Instant>,
     pub(super) showing_sample: bool,
 }
 
@@ -266,7 +268,11 @@ pub(super) fn render_surface(
 
 
 pub fn bind(ui:&AppWindow,io:&UiIo,runtime:Rc<RefCell<Runtime>>,path:PathBuf)->Rc<RefCell<Display>>{
-    let mut display = Display::new();
+    let weak_wake = ui.as_weak();
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = weak_wake.upgrade_in_event_loop(|ui| ui.invoke_flush_display());
+    });
+    let mut display = Display::new_with_wakeup(Some(wake));
     display.path = path.clone();
     display.io = Some(io.clone());
     match std::fs::read(&path).map_err(|e| e.to_string())
@@ -451,6 +457,46 @@ fn interpolated_frames_schedule_into_pacing_queue_and_trigger_high_refresh() {
     });
     assert_eq!(display.paced_queue.len(), 1);
     assert_eq!(display.processed.as_ref().unwrap().rgba[0], 10);
+
+    // 若新一批插帧结果在上一关键帧尚差几毫秒到期时提前到达，不得直接清空丢弃前一批关键帧
+    display.accept_output(EnhanceOutput {
+        job: EnhanceJob { generation: 3, ..job_for_test(Arc::new(vec![0; 4]), [1,1,2,2,0,0,1,0]) },
+        frames: vec![
+            retrobox_video::enhance::ScheduledFrame {
+                retro_applied_on_gpu: false,
+                alpha: 0.5,
+                rgba: Arc::new(vec![30; 16]),
+                width: 2,
+                height: 2,
+                native_handle: None,
+                native_lease: None,
+            },
+            retrobox_video::enhance::ScheduledFrame {
+                retro_applied_on_gpu: false,
+                alpha: 1.0,
+                rgba: Arc::new(vec![40; 16]),
+                width: 2,
+                height: 2,
+                native_handle: None,
+                native_lease: None,
+            },
+        ],
+        telemetry: EnhancementTelemetry {
+            active_sr_backend: "apple.metalfx",
+            active_fg_backend: "apple.mcfi",
+            effective_sr: SuperResMode::Spatial,
+            effective_fg: FrameGenMode::MatchDisplayHz,
+            source_fps: 60.0,
+            display_max_hz: 120.0,
+            interp_factor: 2,
+            ..Default::default()
+        },
+        gpu: true,
+    });
+    assert_eq!(display.paced_queue.len(), 3);
+    assert_eq!(display.paced_queue[0].1.rgba[0], 20);
+    assert_eq!(display.paced_queue[1].1.rgba[0], 30);
+    assert_eq!(display.paced_queue[2].1.rgba[0], 40);
 }
 
 #[test]

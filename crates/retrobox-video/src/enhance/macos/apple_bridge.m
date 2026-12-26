@@ -16,7 +16,7 @@
 #include <stdatomic.h>
 #include <time.h>
 
-#define RB_IOSURFACE_SLOTS 8
+#define RB_IOSURFACE_SLOTS 16
 
 static NSString *const kRetroBoxMetalMsl =
 @"#include <metal_stdlib>\n"
@@ -356,6 +356,38 @@ static NSString *const kRetroBoxMetalMsl =
 "    out_tex.write(float4(clamp(c, 0.0f, 1.0f), 1.0f), gid);\n"
 "}\n"
 "\n"
+"inline float opp_chroma3(float3 c) {\n"
+"    return 0.5f * (c.r - c.b) + 0.25f * (c.g - 0.5f * (c.r + c.b));\n"
+"}\n"
+"\n"
+"inline float4 sample_lc(texture2d<float, access::sample> tex, float2 uv, float min_v, float max_v) {\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 q = float2(clamp(uv.x, 0.0f, 1.0f), clamp(uv.y, min_v, max_v));\n"
+"    return tex.sample(lin, q);\n"
+"}\n"
+"\n"
+"inline float lc_sad_3x3(\n"
+"    texture2d<float, access::sample> tex,\n"
+"    float2 uv,\n"
+"    float2 v_texel,\n"
+"    float2 inv_dst,\n"
+"    float min_v,\n"
+"    float max_v)\n"
+"{\n"
+"    float2 p_center = uv - 0.5f * v_texel * inv_dst;\n"
+"    float2 c_center = uv + 0.5f * v_texel * inv_dst;\n"
+"    float sad = 0.0f;\n"
+"    for (int sy = -1; sy <= 1; ++sy) {\n"
+"        for (int sx = -1; sx <= 1; ++sx) {\n"
+"            float2 off = float2(float(sx), float(sy)) * inv_dst;\n"
+"            float4 a = sample_lc(tex, p_center + off, min_v, max_v);\n"
+"            float4 b = sample_lc(tex, c_center + off, min_v, max_v);\n"
+"            sad += fabs(a.x - b.y) + 0.5f * fabs(a.z - b.w);\n"
+"        }\n"
+"    }\n"
+"    return sad;\n"
+"}\n"
+"\n"
 "kernel void fi_downsample_luma(\n"
 "    texture2d<float, access::sample> prev_tex [[texture(0)]],\n"
 "    texture2d<float, access::sample> curr_tex [[texture(1)]],\n"
@@ -368,63 +400,87 @@ static NSString *const kRetroBoxMetalMsl =
 "    float2 inv = 1.0f / float2(p.dst);\n"
 "    float2 uv = (float2(gid) + 0.5f) * inv;\n"
 "    float2 d = 0.25f * inv;\n"
-"    float lp = 0.25f * (\n"
-"        luma3(prev_tex.sample(lin, uv + float2(-d.x, -d.y)).rgb) +\n"
-"        luma3(prev_tex.sample(lin, uv + float2( d.x, -d.y)).rgb) +\n"
-"        luma3(prev_tex.sample(lin, uv + float2(-d.x,  d.y)).rgb) +\n"
-"        luma3(prev_tex.sample(lin, uv + float2( d.x,  d.y)).rgb)\n"
-"    );\n"
-"    float lc = 0.25f * (\n"
-"        luma3(curr_tex.sample(lin, uv + float2(-d.x, -d.y)).rgb) +\n"
-"        luma3(curr_tex.sample(lin, uv + float2( d.x, -d.y)).rgb) +\n"
-"        luma3(curr_tex.sample(lin, uv + float2(-d.x,  d.y)).rgb) +\n"
-"        luma3(curr_tex.sample(lin, uv + float2( d.x,  d.y)).rgb)\n"
-"    );\n"
-"    luma_out.write(float4(lp, lc, 0.0f, 1.0f), gid);\n"
+"    float3 p0 = prev_tex.sample(lin, uv + float2(-d.x, -d.y)).rgb;\n"
+"    float3 p1 = prev_tex.sample(lin, uv + float2( d.x, -d.y)).rgb;\n"
+"    float3 p2 = prev_tex.sample(lin, uv + float2(-d.x,  d.y)).rgb;\n"
+"    float3 p3 = prev_tex.sample(lin, uv + float2( d.x,  d.y)).rgb;\n"
+"    float3 pavg = 0.25f * (p0 + p1 + p2 + p3);\n"
+"    float3 c0 = curr_tex.sample(lin, uv + float2(-d.x, -d.y)).rgb;\n"
+"    float3 c1 = curr_tex.sample(lin, uv + float2( d.x, -d.y)).rgb;\n"
+"    float3 c2 = curr_tex.sample(lin, uv + float2(-d.x,  d.y)).rgb;\n"
+"    float3 c3 = curr_tex.sample(lin, uv + float2( d.x,  d.y)).rgb;\n"
+"    float3 cavg = 0.25f * (c0 + c1 + c2 + c3);\n"
+"    luma_out.write(float4(luma3(pavg), luma3(cavg), opp_chroma3(pavg), opp_chroma3(cavg)), gid);\n"
 "}\n"
 "\n"
-"inline float2 fetch_luma2(texture2d<float, access::read> tex, int2 pos, int min_y, int max_y, uint2 dims) {\n"
-"    int2 q = int2(clamp(pos.x, 0, int(dims.x) - 1), clamp(pos.y, min_y, max_y));\n"
-"    return tex.read(uint2(q)).xy;\n"
+"kernel void fi_downsample_mip(\n"
+"    texture2d<float, access::sample> src_luma [[texture(0)]],\n"
+"    texture2d<float, access::write> dst_luma [[texture(1)]],\n"
+"    constant EnhanceParams &p [[buffer(0)]],\n"
+"    uint2 gid [[thread_position_in_grid]])\n"
+"{\n"
+"    if (gid.x >= p.dst.x || gid.y >= p.dst.y) return;\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 inv = 1.0f / float2(p.dst);\n"
+"    float2 uv = (float2(gid) + 0.5f) * inv;\n"
+"    float2 d = 0.25f * inv;\n"
+"    float4 s = 0.25f * (\n"
+"        src_luma.sample(lin, uv + float2(-d.x, -d.y)) +\n"
+"        src_luma.sample(lin, uv + float2( d.x, -d.y)) +\n"
+"        src_luma.sample(lin, uv + float2(-d.x,  d.y)) +\n"
+"        src_luma.sample(lin, uv + float2( d.x,  d.y))\n"
+"    );\n"
+"    dst_luma.write(s, gid);\n"
 "}\n"
 "\n"
 "kernel void fi_flow_coarse(\n"
-"    texture2d<float, access::read> luma0 [[texture(0)]],\n"
+"    texture2d<float, access::sample> luma0 [[texture(0)]],\n"
 "    texture2d<float, access::write> flow0 [[texture(1)]],\n"
 "    constant EnhanceParams &p [[buffer(0)]],\n"
 "    uint2 gid [[thread_position_in_grid]])\n"
 "{\n"
 "    if (gid.x >= p.dst.x || gid.y >= p.dst.y) return;\n"
-"    int2 ip = int2(gid);\n"
 "    bool split_on = p.split_y_px > 0u;\n"
 "    int min_y = (split_on && gid.y >= p.split_y_px) ? int(p.split_y_px) : 0;\n"
 "    int max_y = (split_on && gid.y < p.split_y_px) ? int(p.split_y_px) - 1 : int(p.dst.y) - 1;\n"
+"    float2 inv_dst = 1.0f / float2(p.dst);\n"
+"    float2 uv = (float2(gid) + 0.5f) * inv_dst;\n"
+"    float min_v = (float(min_y) + 0.5f) * inv_dst.y;\n"
+"    float max_v = (float(max_y) + 0.5f) * inv_dst.y;\n"
 "\n"
-"    float zero_sad = 0.0f;\n"
-"    for (int sy = -1; sy <= 1; ++sy) {\n"
-"        for (int sx = -1; sx <= 1; ++sx) {\n"
-"            float2 lc = fetch_luma2(luma0, ip + int2(sx, sy), min_y, max_y, p.dst);\n"
-"            zero_sad += fabs(lc.x - lc.y);\n"
-"        }\n"
+"    float zero_sad = lc_sad_3x3(luma0, uv, float2(0.0f), inv_dst, min_v, max_v);\n"
+"    if (zero_sad <= 0.008f) {\n"
+"        flow0.write(float4(0.0f, 0.0f, zero_sad / 9.0f, zero_sad), gid);\n"
+"        return;\n"
 "    }\n"
 "\n"
 "    int2 best_v = int2(0, 0);\n"
-"    float best_sad = zero_sad;\n"
-"    if (zero_sad > 0.025f) {\n"
-"        for (int vy = -5; vy <= 5; ++vy) {\n"
-"            for (int vx = -5; vx <= 5; ++vx) {\n"
-"                if (vx == 0 && vy == 0) continue;\n"
-"                float sad = 0.004f * float(abs(vx) + abs(vy));\n"
-"                for (int sy = -1; sy <= 1; ++sy) {\n"
-"                    for (int sx = -1; sx <= 1; ++sx) {\n"
-"                        float a = fetch_luma2(luma0, ip + int2(sx, sy) - int2(vx, vy) / 2, min_y, max_y, p.dst).x;\n"
-"                        float b = fetch_luma2(luma0, ip + int2(sx, sy) + int2(vx, vy) - int2(vx, vy) / 2, min_y, max_y, p.dst).y;\n"
-"                        sad += fabs(a - b);\n"
-"                    }\n"
-"                }\n"
+"    float best_sad = max(0.0f, zero_sad * 0.94f - 0.004f);\n"
+"    for (int vy = -10; vy <= 10; vy += 2) {\n"
+"        for (int vx = -10; vx <= 10; vx += 2) {\n"
+"            if (vx == 0 && vy == 0) continue;\n"
+"            float2 fv = float2(float(vx), float(vy));\n"
+"            float sad = lc_sad_3x3(luma0, uv, fv, inv_dst, min_v, max_v)\n"
+"                + 0.00012f * float(abs(vx) + abs(vy));\n"
+"            if (sad < best_sad) {\n"
+"                best_sad = sad;\n"
+"                best_v = int2(vx, vy);\n"
+"            }\n"
+"        }\n"
+"    }\n"
+"\n"
+"    if (best_v.x != 0 || best_v.y != 0) {\n"
+"        int2 seed = best_v;\n"
+"        for (int dy = -1; dy <= 1; ++dy) {\n"
+"            for (int dx = -1; dx <= 1; ++dx) {\n"
+"                if (dx == 0 && dy == 0) continue;\n"
+"                int2 cand = seed + int2(dx, dy);\n"
+"                float2 fv = float2(cand);\n"
+"                float sad = lc_sad_3x3(luma0, uv, fv, inv_dst, min_v, max_v)\n"
+"                    + 0.00012f * float(abs(cand.x) + abs(cand.y));\n"
 "                if (sad < best_sad) {\n"
 "                    best_sad = sad;\n"
-"                    best_v = int2(vx, vy);\n"
+"                    best_v = cand;\n"
 "                }\n"
 "            }\n"
 "        }\n"
@@ -436,63 +492,120 @@ static NSString *const kRetroBoxMetalMsl =
 "}\n"
 "\n"
 "kernel void fi_flow_refine(\n"
-"    texture2d<float, access::read> luma1 [[texture(0)]],\n"
+"    texture2d<float, access::sample> luma1 [[texture(0)]],\n"
 "    texture2d<float, access::read> flow0 [[texture(1)]],\n"
 "    texture2d<float, access::write> flow1 [[texture(2)]],\n"
 "    constant EnhanceParams &p [[buffer(0)]],\n"
 "    uint2 gid [[thread_position_in_grid]])\n"
 "{\n"
 "    if (gid.x >= p.dst.x || gid.y >= p.dst.y) return;\n"
-"    int2 ip = int2(gid);\n"
 "    bool split_on = p.split_y_px > 0u;\n"
 "    int min_y = (split_on && gid.y >= p.split_y_px) ? int(p.split_y_px) : 0;\n"
 "    int max_y = (split_on && gid.y < p.split_y_px) ? int(p.split_y_px) - 1 : int(p.dst.y) - 1;\n"
+"    float2 inv_dst = 1.0f / float2(p.dst);\n"
+"    float2 uv = (float2(gid) + 0.5f) * inv_dst;\n"
+"    float min_v = (float(min_y) + 0.5f) * inv_dst.y;\n"
+"    float max_v = (float(max_y) + 0.5f) * inv_dst.y;\n"
+"\n"
+"    float zero_sad = lc_sad_3x3(luma1, uv, float2(0.0f), inv_dst, min_v, max_v);\n"
+"    if (zero_sad <= 0.008f) {\n"
+"        flow1.write(float4(0.0f, 0.0f, zero_sad / 9.0f, zero_sad), gid);\n"
+"        return;\n"
+"    }\n"
 "\n"
 "    float2 full_to_l1 = float2(p.dst) / float2(p.src);\n"
 "    float2 l1_to_full = float2(p.src) / float2(p.dst);\n"
-"    int2 c_pos = int2((float2(gid) + 0.5f) * (float2(p.flow_dims) / float2(p.dst)));\n"
-"    c_pos = clamp(c_pos, int2(0), int2(p.flow_dims) - 1);\n"
-"    float2 seed_full = flow0.read(uint2(c_pos)).xy;\n"
-"    int2 seed_l1 = int2(round(seed_full * full_to_l1));\n"
+"    int split_py = split_on ? int(round(float(p.split_y_px) * (float(p.flow_dims.y) / float(p.dst.y)))) : 0;\n"
+"    if (split_on) split_py = clamp(split_py, 1, int(p.flow_dims.y) - 1);\n"
+"    int min_py = (split_on && gid.y >= p.split_y_px) ? split_py : 0;\n"
+"    int max_py = (split_on && gid.y < p.split_y_px) ? (split_py - 1) : (int(p.flow_dims.y) - 1);\n"
+"    int2 lo_p = int2(0, min_py);\n"
+"    int2 hi_p = int2(int(p.flow_dims.x) - 1, max_py);\n"
+"    int2 c_pos = clamp(int2((float2(gid) + 0.5f) * (float2(p.flow_dims) * inv_dst)), lo_p, hi_p);\n"
 "\n"
-"    float zero_sad = 0.0f;\n"
-"    for (int sy = -1; sy <= 1; ++sy) {\n"
-"        for (int sx = -1; sx <= 1; ++sx) {\n"
-"            float2 lc = fetch_luma2(luma1, ip + int2(sx, sy), min_y, max_y, p.dst);\n"
-"            zero_sad += fabs(lc.x - lc.y);\n"
+"    float2 cands[6];\n"
+"    cands[0] = flow0.read(uint2(c_pos)).xy * full_to_l1;\n"
+"    cands[1] = flow0.read(uint2(clamp(c_pos + int2(-1,  0), lo_p, hi_p))).xy * full_to_l1;\n"
+"    cands[2] = flow0.read(uint2(clamp(c_pos + int2( 1,  0), lo_p, hi_p))).xy * full_to_l1;\n"
+"    cands[3] = flow0.read(uint2(clamp(c_pos + int2( 0, -1), lo_p, hi_p))).xy * full_to_l1;\n"
+"    cands[4] = flow0.read(uint2(clamp(c_pos + int2( 0,  1), lo_p, hi_p))).xy * full_to_l1;\n"
+"    cands[5] = float2(0.0f);\n"
+"\n"
+"    float2 best_seed = cands[0];\n"
+"    float best_sad = 1e9f;\n"
+"    for (int i = 0; i < 6; ++i) {\n"
+"        bool dup = false;\n"
+"        for (int j = 0; j < i; ++j) {\n"
+"            float2 diff = cands[i] - cands[j];\n"
+"            if (dot(diff, diff) < 0.09f) { dup = true; break; }\n"
+"        }\n"
+"        if (dup) continue;\n"
+"        float sad = lc_sad_3x3(luma1, uv, cands[i], inv_dst, min_v, max_v)\n"
+"            + 0.0001f * (fabs(cands[i].x) + fabs(cands[i].y));\n"
+"        if (sad < best_sad) {\n"
+"            best_sad = sad;\n"
+"            best_seed = cands[i];\n"
 "        }\n"
 "    }\n"
 "\n"
-"    int2 best_v = int2(0, 0);\n"
-"    float best_sad = zero_sad;\n"
-"    if (zero_sad > 0.025f) {\n"
-"        for (int dy = -1; dy <= 1; ++dy) {\n"
-"            for (int dx = -1; dx <= 1; ++dx) {\n"
-"                int2 dv = seed_l1 + int2(dx, dy);\n"
-"                float sad = 0.002f * float(abs(dv.x) + abs(dv.y));\n"
-"                int2 half_dv = int2(round(float2(dv) * 0.5f));\n"
-"                int2 rem_dv = dv - half_dv;\n"
-"                for (int sy = -1; sy <= 1; ++sy) {\n"
-"                    for (int sx = -1; sx <= 1; ++sx) {\n"
-"                        float a = fetch_luma2(luma1, ip + int2(sx, sy) - half_dv, min_y, max_y, p.dst).x;\n"
-"                        float b = fetch_luma2(luma1, ip + int2(sx, sy) + rem_dv, min_y, max_y, p.dst).y;\n"
-"                        sad += fabs(a - b);\n"
-"                    }\n"
-"                }\n"
-"                if (sad < best_sad) {\n"
-"                    best_sad = sad;\n"
-"                    best_v = dv;\n"
-"                }\n"
+"    int2 base_v = int2(round(best_seed));\n"
+"    int2 best_v = base_v;\n"
+"    float sad_grid[3][3];\n"
+"    int best_dx = 0;\n"
+"    int best_dy = 0;\n"
+"    float best_local_sad = 1e9f;\n"
+"    for (int dy = -1; dy <= 1; ++dy) {\n"
+"        for (int dx = -1; dx <= 1; ++dx) {\n"
+"            int2 dv = base_v + int2(dx, dy);\n"
+"            float2 fdv = float2(dv);\n"
+"            float sad = lc_sad_3x3(luma1, uv, fdv, inv_dst, min_v, max_v)\n"
+"                + 0.0001f * float(abs(dv.x) + abs(dv.y));\n"
+"            sad_grid[dy + 1][dx + 1] = sad;\n"
+"            if (sad < best_local_sad) {\n"
+"                best_local_sad = sad;\n"
+"                best_v = dv;\n"
+"                best_dx = dx;\n"
+"                best_dy = dy;\n"
 "            }\n"
 "        }\n"
 "    }\n"
-"    float2 out_full = float2(best_v) * l1_to_full;\n"
-"    flow1.write(float4(out_full.x, out_full.y, best_sad / 9.0f, zero_sad), gid);\n"
+"\n"
+"    float sub_x = 0.0f;\n"
+"    float sub_y = 0.0f;\n"
+"    if (p.mode != 0u) {\n"
+"        if (best_dx == 0) {\n"
+"            float sxm = sad_grid[best_dy + 1][0];\n"
+"            float sc  = sad_grid[best_dy + 1][1];\n"
+"            float sxp = sad_grid[best_dy + 1][2];\n"
+"            float denom = sxm - 2.0f * sc + sxp;\n"
+"            if (denom > 1e-4f && sc <= sxm && sc <= sxp) {\n"
+"                sub_x = clamp(0.5f * (sxm - sxp) / denom, -0.49f, 0.49f);\n"
+"            }\n"
+"        }\n"
+"        if (best_dy == 0) {\n"
+"            float sym = sad_grid[0][best_dx + 1];\n"
+"            float sc  = sad_grid[1][best_dx + 1];\n"
+"            float syp = sad_grid[2][best_dx + 1];\n"
+"            float denom = sym - 2.0f * sc + syp;\n"
+"            if (denom > 1e-4f && sc <= sym && sc <= syp) {\n"
+"                sub_y = clamp(0.5f * (sym - syp) / denom, -0.49f, 0.49f);\n"
+"            }\n"
+"        }\n"
+"    }\n"
+"\n"
+"    float2 out_v_lvl = float2(best_v) + float2(sub_x, sub_y);\n"
+"    if (best_sad < best_local_sad && dot(best_seed, best_seed) < 0.09f) {\n"
+"        out_v_lvl = float2(0.0f);\n"
+"        best_local_sad = zero_sad;\n"
+"    }\n"
+"    float2 out_full = out_v_lvl * l1_to_full;\n"
+"    flow1.write(float4(out_full.x, out_full.y, best_local_sad / 9.0f, zero_sad), gid);\n"
 "}\n"
 "\n"
 "kernel void fi_flow_smooth(\n"
-"    texture2d<float, access::read> flow1 [[texture(0)]],\n"
-"    texture2d<float, access::write> flow_out [[texture(1)]],\n"
+"    texture2d<float, access::read> flow_in [[texture(0)]],\n"
+"    texture2d<float, access::read> luma_guide [[texture(1)]],\n"
+"    texture2d<float, access::write> flow_out [[texture(2)]],\n"
 "    constant EnhanceParams &p [[buffer(0)]],\n"
 "    uint2 gid [[thread_position_in_grid]])\n"
 "{\n"
@@ -502,19 +615,48 @@ static NSString *const kRetroBoxMetalMsl =
 "    int min_y = (split_on && gid.y >= p.split_y_px) ? int(p.split_y_px) : 0;\n"
 "    int max_y = (split_on && gid.y < p.split_y_px) ? int(p.split_y_px) - 1 : int(p.dst.y) - 1;\n"
 "\n"
-"    float4 center = fetch_rgba(flow1, ip, min_y, max_y, p.dst);\n"
-"    float2 sum_v = float2(0.0f);\n"
-"    float sum_sad = 0.0f;\n"
-"    float w_sum = 0.0f;\n"
+"    float4 center = fetch_rgba(flow_in, ip, min_y, max_y, p.dst);\n"
+"    float4 lcenter = fetch_rgba(luma_guide, ip, min_y, max_y, p.dst);\n"
+"    float2 nbr_v[8];\n"
+"    float nbr_sad[8];\n"
+"    float nbr_w[8];\n"
+"    float2 avg_v = float2(0.0f);\n"
+"    float avg_sad = 0.0f;\n"
+"    float w_nbr = 0.0f;\n"
+"    int k = 0;\n"
 "    for (int oy = -1; oy <= 1; ++oy) {\n"
 "        for (int ox = -1; ox <= 1; ++ox) {\n"
-"            float4 nb = fetch_rgba(flow1, ip + int2(ox, oy), min_y, max_y, p.dst);\n"
-"            float w = (ox == 0 && oy == 0) ? 2.0f : 1.0f;\n"
-"            w /= (1.0f + nb.z * 12.0f);\n"
-"            sum_v += nb.xy * w;\n"
-"            sum_sad += nb.z * w;\n"
-"            w_sum += w;\n"
+"            if (ox == 0 && oy == 0) continue;\n"
+"            int2 nip = ip + int2(ox, oy);\n"
+"            float4 nb = fetch_rgba(flow_in, nip, min_y, max_y, p.dst);\n"
+"            float4 lnb = fetch_rgba(luma_guide, nip, min_y, max_y, p.dst);\n"
+"            float d_luma = fabs(lcenter.x - lnb.x) + fabs(lcenter.y - lnb.y);\n"
+"            float d_chroma = fabs(lcenter.z - lnb.z) + fabs(lcenter.w - lnb.w);\n"
+"            float d_col = d_luma + 0.5f * d_chroma;\n"
+"            float w = exp(-d_col * d_col * 18.0f) / (1.0f + nb.z * 14.0f);\n"
+"            nbr_v[k] = nb.xy;\n"
+"            nbr_sad[k] = nb.z;\n"
+"            nbr_w[k] = w;\n"
+"            avg_v += nb.xy * w;\n"
+"            avg_sad += nb.z * w;\n"
+"            w_nbr += w;\n"
+"            k++;\n"
 "        }\n"
+"    }\n"
+"    float inv_wn = 1.0f / max(w_nbr, 1e-4f);\n"
+"    float2 consensus_v = avg_v * inv_wn;\n"
+"    float consensus_sad = avg_sad * inv_wn;\n"
+"    bool outlier = (w_nbr > 0.2f) && (length(center.xy - consensus_v) > 3.0f) && (center.z >= consensus_sad * 0.85f);\n"
+"    float w_c = outlier ? 0.0f : (2.2f / (1.0f + center.z * 14.0f));\n"
+"    float2 sum_v = center.xy * w_c;\n"
+"    float sum_sad = center.z * w_c;\n"
+"    float w_sum = w_c;\n"
+"    for (int i = 0; i < 8; ++i) {\n"
+"        float2 dv = nbr_v[i] - consensus_v;\n"
+"        float w = nbr_w[i] * exp(-dot(dv, dv) * 0.015f);\n"
+"        sum_v += nbr_v[i] * w;\n"
+"        sum_sad += nbr_sad[i] * w;\n"
+"        w_sum += w;\n"
 "    }\n"
 "    flow_out.write(float4(sum_v / max(w_sum, 1e-4f), sum_sad / max(w_sum, 1e-4f), center.w), gid);\n"
 "}\n"
@@ -545,6 +687,29 @@ static NSString *const kRetroBoxMetalMsl =
 "    }\n"
 "}\n"
 "\n"
+"inline float3 crisp_clamp_fast(\n"
+"    texture2d<float, access::sample> tex,\n"
+"    float2 uv,\n"
+"    float3 c,\n"
+"    float2 inv_src,\n"
+"    float min_v,\n"
+"    float max_v,\n"
+"    float sharp_k)\n"
+"{\n"
+"    if (sharp_k <= 0.001f) return c;\n"
+"    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 q = float2(clamp(uv.x, 0.0f, 1.0f), clamp(uv.y, min_v, max_v));\n"
+"    float3 n = tex.sample(lin, float2(q.x, clamp(q.y - inv_src.y, min_v, max_v))).rgb;\n"
+"    float3 s = tex.sample(lin, float2(q.x, clamp(q.y + inv_src.y, min_v, max_v))).rgb;\n"
+"    float3 w = tex.sample(lin, float2(clamp(q.x - inv_src.x, 0.0f, 1.0f), q.y)).rgb;\n"
+"    float3 e = tex.sample(lin, float2(clamp(q.x + inv_src.x, 0.0f, 1.0f), q.y)).rgb;\n"
+"    float3 mn = min(c, min(min(n, s), min(w, e)));\n"
+"    float3 mx = max(c, max(max(n, s), max(w, e)));\n"
+"    float3 pad = (mx - mn) * 0.30f;\n"
+"    float3 blur = 0.25f * (n + s + w + e);\n"
+"    return clamp(c + (c - blur) * sharp_k, max(float3(0.0f), mn - pad), min(float3(1.0f), mx + pad));\n"
+"}\n"
+"\n"
 "kernel void fi_warp_and_present(\n"
 "    texture2d<float, access::sample> prev_tex [[texture(0)]],\n"
 "    texture2d<float, access::sample> curr_tex [[texture(1)]],\n"
@@ -555,11 +720,25 @@ static NSString *const kRetroBoxMetalMsl =
 "{\n"
 "    if (gid.x >= p.src.x || gid.y >= p.src.y) return;\n"
 "    constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    constexpr sampler flowNear(coord::normalized, address::clamp_to_edge, filter::nearest);\n"
 "    float2 inv_src = 1.0f / float2(p.src);\n"
 "    float2 uv = (float2(gid) + 0.5f) * inv_src;\n"
+"    float crt_vignette = 1.0f;\n"
+"    if (p.mode == 4u) {\n"
+"        float2 q = uv * 2.0f - 1.0f;\n"
+"        float r2 = dot(q, q);\n"
+"        float a = float(min(p.retro_strength, 100u)) * 0.01f;\n"
+"        float2 warped = 0.5f + q * (0.5f + 0.045f * a * r2);\n"
+"        if (any(warped < 0.0f) || any(warped > 1.0f)) {\n"
+"            out_tex.write(float4(0.0f, 0.0f, 0.0f, 1.0f), gid);\n"
+"            return;\n"
+"        }\n"
+"        uv = clamp(warped, 0.5f * inv_src, 1.0f - 0.5f * inv_src);\n"
+"        crt_vignette = 1.0f - 0.2f * a * r2;\n"
+"    }\n"
 "\n"
 "    if (p.alpha >= 0.999f) {\n"
-"        float3 c = curr_tex.sample(lin, uv).rgb;\n"
+"        float3 c = curr_tex.sample(lin, uv).rgb * crt_vignette;\n"
 "        c = apply_retro_mask_msl(c, gid, p.src, p.retro_effect, p.retro_strength, p.retro_vis);\n"
 "        out_tex.write(float4(clamp(c, 0.0f, 1.0f), 1.0f), gid);\n"
 "        return;\n"
@@ -569,20 +748,99 @@ static NSString *const kRetroBoxMetalMsl =
 "    float min_v = (split_on && gid.y >= p.split_y_px) ? (float(p.split_y_px) + 0.5f) * inv_src.y : 0.0f;\n"
 "    float max_v = (split_on && gid.y < p.split_y_px) ? (float(p.split_y_px) - 0.5f) * inv_src.y : 1.0f;\n"
 "\n"
-"    float4 mv = flow_tex.sample(lin, uv);\n"
-"    float2 uv0 = uv - (mv.xy * p.alpha) * inv_src;\n"
-"    float2 uv1 = uv + (mv.xy * (1.0f - p.alpha)) * inv_src;\n"
-"    uv0 = clamp(uv0, float2(0.0f, min_v), float2(1.0f, max_v));\n"
-"    uv1 = clamp(uv1, float2(0.0f, min_v), float2(1.0f, max_v));\n"
+"    float4 mv_c = flow_tex.sample(lin, uv);\n"
+"    float2 uv0 = clamp(uv - (mv_c.xy * p.alpha) * inv_src, float2(0.0f, min_v), float2(1.0f, max_v));\n"
+"    float2 uv1 = clamp(uv + (mv_c.xy * (1.0f - p.alpha)) * inv_src, float2(0.0f, min_v), float2(1.0f, max_v));\n"
+"    float3 best_c0 = prev_tex.sample(lin, uv0).rgb;\n"
+"    float3 best_c1 = curr_tex.sample(lin, uv1).rgb;\n"
+"    float2 best_v = mv_c.xy;\n"
+"    float best_occ = length(best_c0 - best_c1);\n"
 "\n"
-"    float3 c0 = prev_tex.sample(lin, uv0).rgb;\n"
-"    float3 c1 = curr_tex.sample(lin, uv1).rgb;\n"
-"    float3 warped = mix(c0, c1, p.alpha);\n"
+"    if (best_occ >= 0.06f) {\n"
+"        float3 s0 = prev_tex.sample(lin, uv).rgb;\n"
+"        float3 s1 = curr_tex.sample(lin, uv).rgb;\n"
+"        float err_0 = length(s0 - s1);\n"
+"        if (err_0 < 0.055f && best_occ > err_0 * 2.5f + 0.10f) {\n"
+"            float3 stat_rgb = mix(s0, s1, p.alpha) * crt_vignette;\n"
+"            stat_rgb = apply_retro_mask_msl(stat_rgb, gid, p.src, p.retro_effect, p.retro_strength, p.retro_vis);\n"
+"            out_tex.write(float4(clamp(stat_rgb, 0.0f, 1.0f), 1.0f), gid);\n"
+"            return;\n"
+"        }\n"
+"        if (best_occ >= 0.08f || mv_c.z >= 0.08f) {\n"
+"            float2 fstep_n = 2.0f / float2(max(p.flow_dims, uint2(1u)));\n"
+"            float2 mv_l = flow_tex.sample(flowNear, float2(clamp(uv.x - fstep_n.x, 0.0f, 1.0f), clamp(uv.y, min_v, max_v))).xy;\n"
+"            float2 mv_r = flow_tex.sample(flowNear, float2(clamp(uv.x + fstep_n.x, 0.0f, 1.0f), clamp(uv.y, min_v, max_v))).xy;\n"
+"            float2 mv_u = flow_tex.sample(flowNear, float2(uv.x, clamp(uv.y - fstep_n.y, min_v, max_v))).xy;\n"
+"            float2 mv_d = flow_tex.sample(flowNear, float2(uv.x, clamp(uv.y + fstep_n.y, min_v, max_v))).xy;\n"
+"            float mv_edge = max(max(length(mv_l - mv_c.xy), length(mv_r - mv_c.xy)),\n"
+"                                max(length(mv_u - mv_c.xy), length(mv_d - mv_c.xy)));\n"
+"            if (mv_edge >= 2.5f) {\n"
+"                float2 cands[4] = { mv_l, mv_r, mv_u, mv_d };\n"
+"                float err_orig = best_occ;\n"
+"                float best_score = best_occ;\n"
+"                for (int i = 0; i < 4; ++i) {\n"
+"                    float2 dv = cands[i] - best_v;\n"
+"                    if (dot(dv, dv) < 0.25f) continue;\n"
+"                    float2 u0 = clamp(uv - (cands[i] * p.alpha) * inv_src, float2(0.0f, min_v), float2(1.0f, max_v));\n"
+"                    float2 u1 = clamp(uv + (cands[i] * (1.0f - p.alpha)) * inv_src, float2(0.0f, min_v), float2(1.0f, max_v));\n"
+"                    float3 t0 = prev_tex.sample(lin, u0).rgb;\n"
+"                    float3 t1 = curr_tex.sample(lin, u1).rgb;\n"
+"                    float raw_occ = length(t0 - t1);\n"
+"                    float score = raw_occ + 0.0015f * length(cands[i] - mv_c.xy);\n"
+"                    if (raw_occ < 0.16f && score < err_orig * 0.80f && score < best_score) {\n"
+"                        best_score = score;\n"
+"                        best_occ = raw_occ;\n"
+"                        best_v = cands[i];\n"
+"                        uv0 = u0;\n"
+"                        uv1 = u1;\n"
+"                        best_c0 = t0;\n"
+"                        best_c1 = t1;\n"
+"                    }\n"
+"                }\n"
+"            }\n"
+"        }\n"
+"    }\n"
 "\n"
-"    float occ = fabs(luma3(c0) - luma3(c1));\n"
-"    float conf = (1.0f - smoothstep(0.14f, 0.45f, mv.z)) * (1.0f - smoothstep(0.22f, 0.65f, occ));\n"
-"    float3 fallback = mix(prev_tex.sample(lin, uv).rgb, curr_tex.sample(lin, uv).rgb, p.alpha);\n"
-"    float3 final_rgb = mix(fallback, warped, conf);\n"
+"    float mid = 2.0f * min(p.alpha, 1.0f - p.alpha);\n"
+"    float motion_gate = smoothstep(0.8f, 3.0f, length(best_v));\n"
+"    float dom_target = (p.alpha <= 0.49f) ? 0.06f : 0.94f;\n"
+"    float blend_w = mix(p.alpha, dom_target, mid * motion_gate);\n"
+"\n"
+"    if (best_occ > 0.11f) {\n"
+"        float occ_strength = smoothstep(0.11f, 0.28f, best_occ);\n"
+"        float d0 = length(flow_tex.sample(lin, uv0).xy - best_v);\n"
+"        float d1 = length(flow_tex.sample(lin, uv1).xy - best_v);\n"
+"        float d_bias = d0 - d1;\n"
+"\n"
+"        float2 fstep6 = 6.0f / float2(max(p.flow_dims, uint2(1u)));\n"
+"        float2 mv_l6 = flow_tex.sample(flowNear, float2(clamp(uv.x - fstep6.x, 0.0f, 1.0f), clamp(uv.y, min_v, max_v))).xy;\n"
+"        float2 mv_r6 = flow_tex.sample(flowNear, float2(clamp(uv.x + fstep6.x, 0.0f, 1.0f), clamp(uv.y, min_v, max_v))).xy;\n"
+"        float2 mv_u6 = flow_tex.sample(flowNear, float2(uv.x, clamp(uv.y - fstep6.y, min_v, max_v))).xy;\n"
+"        float2 mv_d6 = flow_tex.sample(flowNear, float2(uv.x, clamp(uv.y + fstep6.y, min_v, max_v))).xy;\n"
+"        float div_wide = (mv_r6.x - mv_l6.x) + (mv_d6.y - mv_u6.y);\n"
+"\n"
+"        if (d_bias > 1.25f) {\n"
+"            float w = occ_strength * smoothstep(1.25f, 4.5f, d_bias);\n"
+"            blend_w = mix(blend_w, 1.0f, w);\n"
+"        } else if (d_bias < -1.25f) {\n"
+"            float w = occ_strength * smoothstep(1.25f, 4.5f, -d_bias);\n"
+"            blend_w = mix(blend_w, 0.0f, w);\n"
+"        } else if (div_wide > 1.2f) {\n"
+"            float w = occ_strength * smoothstep(1.2f, 4.5f, div_wide);\n"
+"            blend_w = mix(blend_w, 1.0f, w);\n"
+"        } else if (div_wide < -1.2f) {\n"
+"            float w = occ_strength * smoothstep(1.2f, 4.5f, -div_wide);\n"
+"            blend_w = mix(blend_w, 0.0f, w);\n"
+"        }\n"
+"    }\n"
+"\n"
+"    float sharp_k = mix(0.28f, 0.46f, mid * motion_gate);\n"
+"    if (blend_w >= 0.5f) {\n"
+"        best_c1 = crisp_clamp_fast(curr_tex, uv1, best_c1, inv_src, min_v, max_v, sharp_k);\n"
+"    } else {\n"
+"        best_c0 = crisp_clamp_fast(prev_tex, uv0, best_c0, inv_src, min_v, max_v, sharp_k);\n"
+"    }\n"
+"    float3 final_rgb = mix(best_c0, best_c1, blend_w) * crt_vignette;\n"
 "    final_rgb = apply_retro_mask_msl(final_rgb, gid, p.src, p.retro_effect, p.retro_strength, p.retro_vis);\n"
 "    out_tex.write(float4(clamp(final_rgb, 0.0f, 1.0f), 1.0f), gid);\n"
 "}\n";
@@ -618,6 +876,7 @@ typedef struct {
 @property (nonatomic, strong) id<MTLComputePipelineState> psoEasu;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoRcasRetro;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoDownLuma;
+@property (nonatomic, strong) id<MTLComputePipelineState> psoDownMip;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoFlowCoarse;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoFlowRefine;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoFlowSmooth;
@@ -646,6 +905,8 @@ typedef struct {
 // Frame Interpolation 分级金字塔与环槽缓存
 @property (nonatomic, assign) uint32_t fiW;
 @property (nonatomic, assign) uint32_t fiH;
+@property (nonatomic, assign) uint32_t fiL2W;
+@property (nonatomic, assign) uint32_t fiL2H;
 @property (nonatomic, assign) uint32_t fiL1W;
 @property (nonatomic, assign) uint32_t fiL1H;
 @property (nonatomic, assign) uint32_t fiL0W;
@@ -655,8 +916,12 @@ typedef struct {
 @property (nonatomic, strong) id<MTLTexture> fiCurrTex;
 @property (nonatomic, strong) id<MTLTexture> fiLumaTex0;
 @property (nonatomic, strong) id<MTLTexture> fiLumaTex1;
+@property (nonatomic, strong) id<MTLTexture> fiLumaTex2;
 @property (nonatomic, strong) id<MTLTexture> fiFlowTex0;
+@property (nonatomic, strong) id<MTLTexture> fiFlowSmooth0Tex;
 @property (nonatomic, strong) id<MTLTexture> fiFlowTex1;
+@property (nonatomic, strong) id<MTLTexture> fiFlowSmooth1Tex;
+@property (nonatomic, strong) id<MTLTexture> fiFlowTex2;
 @property (nonatomic, strong) id<MTLTexture> fiFlowSmoothTex;
 @property (nonatomic, strong) id<MTLTexture> fiOutTex;
 @property (nonatomic, strong) id<MTLBuffer> fiUploadBuf0;
@@ -846,7 +1111,15 @@ static bool rb_acquire_io_slot(RbMacosCtx *ctx, uint32_t w, uint32_t h, int *out
         return false;
     }
     int slot = (int)(ctx.ioCursor % RB_IOSURFACE_SLOTS);
-    ctx.ioCursor = (ctx.ioCursor + 1) % RB_IOSURFACE_SLOTS;
+    for (uint32_t probe = 0; probe < RB_IOSURFACE_SLOTS; ++probe) {
+        int cand = (int)((ctx.ioCursor + probe) % RB_IOSURFACE_SLOTS);
+        IOSurfaceRef s = [ctx ioSurfaceAtSlot:cand];
+        if (s != NULL && CFGetRetainCount(s) <= 1) {
+            slot = cand;
+            break;
+        }
+    }
+    ctx.ioCursor = (uint32_t)((slot + 1) % RB_IOSURFACE_SLOTS);
     *outSlot = slot;
     *outTex = ctx.ioTextures[slot];
     *outSurf = [ctx ioSurfaceAtSlot:slot];
@@ -953,17 +1226,24 @@ static uint32_t rb_clamp_u32(uint32_t v, uint32_t lo, uint32_t hi) {
     return (v < lo) ? lo : (v > hi ? hi : v);
 }
 
-static void rb_compute_pyramid_dims(uint32_t w, uint32_t h, uint32_t *outL1W, uint32_t *outL1H, uint32_t *outL0W, uint32_t *outL0H) {
-    uint32_t div = 1u;
-    if (w > 1280u || h > 800u) {
-        div = 4u;
+static void rb_compute_pyramid_dims(uint32_t w, uint32_t h, uint32_t *outL2W, uint32_t *outL2H, uint32_t *outL1W, uint32_t *outL1H, uint32_t *outL0W, uint32_t *outL0H) {
+    uint32_t l2W, l2H;
+    if (w >= 1920u || h >= 1200u) {
+        l2W = rb_clamp_u32((w + 2u) / 3u, 16u, 960u);
+        l2H = rb_clamp_u32((h + 2u) / 3u, 16u, 540u);
     } else if (w > 640u || h > 400u) {
-        div = 2u;
+        l2W = rb_clamp_u32((w + 1u) / 2u, 16u, 960u);
+        l2H = rb_clamp_u32((h + 1u) / 2u, 16u, 540u);
+    } else {
+        l2W = rb_clamp_u32(w, 16u, 960u);
+        l2H = rb_clamp_u32(h, 16u, 540u);
     }
-    uint32_t l1W = rb_clamp_u32((w + div - 1u) / div, 16u, 640u);
-    uint32_t l1H = rb_clamp_u32((h + div - 1u) / div, 16u, 480u);
-    uint32_t l0W = rb_clamp_u32((l1W + 1u) / 2u, 8u, 320u);
-    uint32_t l0H = rb_clamp_u32((l1H + 1u) / 2u, 8u, 240u);
+    uint32_t l1W = rb_clamp_u32((l2W + 1u) / 2u, 16u, 480u);
+    uint32_t l1H = rb_clamp_u32((l2H + 1u) / 2u, 16u, 270u);
+    uint32_t l0W = rb_clamp_u32((l1W + 1u) / 2u, 8u, 240u);
+    uint32_t l0H = rb_clamp_u32((l1H + 1u) / 2u, 8u, 135u);
+    *outL2W = l2W;
+    *outL2H = l2H;
     *outL1W = l1W;
     *outL1H = l1H;
     *outL0W = l0W;
@@ -971,30 +1251,37 @@ static void rb_compute_pyramid_dims(uint32_t w, uint32_t h, uint32_t *outL1W, ui
 }
 
 static bool rb_ensure_fi_resources(RbMacosCtx *ctx, uint32_t w, uint32_t h) {
-    if (ctx.fiW == w && ctx.fiH == h && ctx.fiCurrTex != nil && ctx.fiPrevTex != nil && ctx.fiFlowSmoothTex != nil) {
+    if (ctx.fiW == w && ctx.fiH == h && ctx.fiCurrTex != nil && ctx.fiPrevTex != nil && ctx.fiFlowSmoothTex != nil && ctx.fiLumaTex2 != nil) {
         return true;
     }
-    uint32_t l1W = 0, l1H = 0, l0W = 0, l0H = 0;
-    rb_compute_pyramid_dims(w, h, &l1W, &l1H, &l0W, &l0H);
+    uint32_t l2W = 0, l2H = 0, l1W = 0, l1H = 0, l0W = 0, l0H = 0;
+    rb_compute_pyramid_dims(w, h, &l2W, &l2H, &l1W, &l1H, &l0W, &l0H);
 
-    id<MTLTexture> t0 = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-    id<MTLTexture> t1 = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-    id<MTLTexture> luma0 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l0W, l0H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-    id<MTLTexture> luma1 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l1W, l1H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-    id<MTLTexture> flow0 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l0W, l0H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-    id<MTLTexture> flow1 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l1W, l1H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-    id<MTLTexture> flowS = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l1W, l1H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-    id<MTLTexture> outTex = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+    MTLTextureUsage rw = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    id<MTLTexture> t0 = rb_make_private_tex(ctx.device, w, h, rw);
+    id<MTLTexture> t1 = rb_make_private_tex(ctx.device, w, h, rw);
+    id<MTLTexture> luma0 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l0W, l0H, rw);
+    id<MTLTexture> luma1 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l1W, l1H, rw);
+    id<MTLTexture> luma2 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l2W, l2H, rw);
+    id<MTLTexture> flow0 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l0W, l0H, rw);
+    id<MTLTexture> flowS0 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l0W, l0H, rw);
+    id<MTLTexture> flow1 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l1W, l1H, rw);
+    id<MTLTexture> flowS1 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l1W, l1H, rw);
+    id<MTLTexture> flow2 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l2W, l2H, rw);
+    id<MTLTexture> flowS = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l2W, l2H, rw);
+    id<MTLTexture> outTex = rb_make_private_tex(ctx.device, w, h, rw);
 
     size_t bytes = (size_t)w * (size_t)h * 4;
     id<MTLBuffer> u0 = [ctx.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     id<MTLBuffer> u1 = [ctx.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     id<MTLBuffer> rd = [ctx.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-    if (!t0 || !t1 || !luma0 || !luma1 || !flow0 || !flow1 || !flowS || !outTex || !u0 || !u1 || !rd) {
+    if (!t0 || !t1 || !luma0 || !luma1 || !luma2 || !flow0 || !flowS0 || !flow1 || !flowS1 || !flow2 || !flowS || !outTex || !u0 || !u1 || !rd) {
         return false;
     }
     ctx.fiW = w;
     ctx.fiH = h;
+    ctx.fiL2W = l2W;
+    ctx.fiL2H = l2H;
     ctx.fiL1W = l1W;
     ctx.fiL1H = l1H;
     ctx.fiL0W = l0W;
@@ -1004,8 +1291,12 @@ static bool rb_ensure_fi_resources(RbMacosCtx *ctx, uint32_t w, uint32_t h) {
     ctx.fiCurrTex = t1;
     ctx.fiLumaTex0 = luma0;
     ctx.fiLumaTex1 = luma1;
+    ctx.fiLumaTex2 = luma2;
     ctx.fiFlowTex0 = flow0;
+    ctx.fiFlowSmooth0Tex = flowS0;
     ctx.fiFlowTex1 = flow1;
+    ctx.fiFlowSmooth1Tex = flowS1;
+    ctx.fiFlowTex2 = flow2;
     ctx.fiFlowSmoothTex = flowS;
     ctx.fiOutTex = outTex;
     ctx.fiSpatialTex = nil;
@@ -1040,13 +1331,14 @@ void *rb_macos_ctx_create(void) {
         ctx.psoEasu = rb_make_pso(device, lib, @"easu_spatial_sr");
         ctx.psoRcasRetro = rb_make_pso(device, lib, @"rcas_and_retro");
         ctx.psoDownLuma = rb_make_pso(device, lib, @"fi_downsample_luma");
+        ctx.psoDownMip = rb_make_pso(device, lib, @"fi_downsample_mip");
         ctx.psoFlowCoarse = rb_make_pso(device, lib, @"fi_flow_coarse");
         ctx.psoFlowRefine = rb_make_pso(device, lib, @"fi_flow_refine");
         ctx.psoFlowSmooth = rb_make_pso(device, lib, @"fi_flow_smooth");
         ctx.psoWarpPresent = rb_make_pso(device, lib, @"fi_warp_and_present");
         ctx.psoProbe64 = rb_make_pso(device, lib, @"probe_frame_64x64");
         if (!ctx.psoBaseline || !ctx.psoPixelArt || !ctx.psoEasu || !ctx.psoRcasRetro ||
-            !ctx.psoDownLuma || !ctx.psoFlowCoarse || !ctx.psoFlowRefine ||
+            !ctx.psoDownLuma || !ctx.psoDownMip || !ctx.psoFlowCoarse || !ctx.psoFlowRefine ||
             !ctx.psoFlowSmooth || !ctx.psoWarpPresent || !ctx.psoProbe64) {
             return NULL;
         }
@@ -1585,37 +1877,48 @@ bool rb_macos_fi_interp(
         id<MTLCommandBuffer> cmd = [ctx.queue commandBuffer];
         if (!cmd) return false;
 
-        // 仅当关键帧对更新且相位不是直出关键帧 (alpha >= 0.999) 时重算金字塔光流，同一帧对出多相位复用同一平滑光流场。
+        // 仅当关键帧对更新且相位不是直出关键帧 (alpha >= 0.999) 时重算三级分层光流金字塔，同一帧对出多相位复用同一平滑光流场。
         bool didEncodeFlow = false;
         if (ctx.fiFlowDirty && alpha < 0.999f) {
             didEncodeFlow = true;
-            // 1a) L1 Luma
+            // 1a) Full -> L2 (Luma + Opponent Chroma)
             {
-                RbMetalParams p = { .src_w = w, .src_h = h, .dst_w = ctx.fiL1W, .dst_h = ctx.fiL1H };
+                RbMetalParams p = { .src_w = w, .src_h = h, .dst_w = ctx.fiL2W, .dst_h = ctx.fiL2H };
                 id<MTLComputeCommandEncoder> c = [cmd computeCommandEncoder];
                 [c setComputePipelineState:ctx.psoDownLuma];
                 [c setTexture:ctx.fiPrevTex atIndex:0];
                 [c setTexture:ctx.fiCurrTex atIndex:1];
-                [c setTexture:ctx.fiLumaTex1 atIndex:2];
+                [c setTexture:ctx.fiLumaTex2 atIndex:2];
+                [c setBytes:&p length:sizeof(p) atIndex:0];
+                [c dispatchThreadgroups:MTLSizeMake((ctx.fiL2W + 7) / 8, (ctx.fiL2H + 7) / 8, 1)
+                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                [c endEncoding];
+            }
+            // 1b) L2 -> L1 hierarchical mip
+            {
+                RbMetalParams p = { .src_w = ctx.fiL2W, .src_h = ctx.fiL2H, .dst_w = ctx.fiL1W, .dst_h = ctx.fiL1H };
+                id<MTLComputeCommandEncoder> c = [cmd computeCommandEncoder];
+                [c setComputePipelineState:ctx.psoDownMip];
+                [c setTexture:ctx.fiLumaTex2 atIndex:0];
+                [c setTexture:ctx.fiLumaTex1 atIndex:1];
                 [c setBytes:&p length:sizeof(p) atIndex:0];
                 [c dispatchThreadgroups:MTLSizeMake((ctx.fiL1W + 7) / 8, (ctx.fiL1H + 7) / 8, 1)
                      threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                 [c endEncoding];
             }
-            // 1b) L0 Luma (从全尺寸双线性下采样避免连续采样偏差)
+            // 1c) L1 -> L0 hierarchical mip
             {
-                RbMetalParams p = { .src_w = w, .src_h = h, .dst_w = ctx.fiL0W, .dst_h = ctx.fiL0H };
+                RbMetalParams p = { .src_w = ctx.fiL1W, .src_h = ctx.fiL1H, .dst_w = ctx.fiL0W, .dst_h = ctx.fiL0H };
                 id<MTLComputeCommandEncoder> c = [cmd computeCommandEncoder];
-                [c setComputePipelineState:ctx.psoDownLuma];
-                [c setTexture:ctx.fiPrevTex atIndex:0];
-                [c setTexture:ctx.fiCurrTex atIndex:1];
-                [c setTexture:ctx.fiLumaTex0 atIndex:2];
+                [c setComputePipelineState:ctx.psoDownMip];
+                [c setTexture:ctx.fiLumaTex1 atIndex:0];
+                [c setTexture:ctx.fiLumaTex0 atIndex:1];
                 [c setBytes:&p length:sizeof(p) atIndex:0];
                 [c dispatchThreadgroups:MTLSizeMake((ctx.fiL0W + 7) / 8, (ctx.fiL0H + 7) / 8, 1)
                      threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                 [c endEncoding];
             }
-            // 2) L0 Coarse Flow
+            // 2a) L0 Wide Coarse Flow
             {
                 RbMetalParams p = {
                     .src_w = w,
@@ -1633,13 +1936,33 @@ bool rb_macos_fi_interp(
                      threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                 [c endEncoding];
             }
-            // 3) L1 Refine Flow
+            // 2b) L0 Cross-Bilateral Smooth
+            {
+                RbMetalParams p = {
+                    .src_w = w,
+                    .src_h = h,
+                    .dst_w = ctx.fiL0W,
+                    .dst_h = ctx.fiL0H,
+                    .split_y_px = rb_scale_split_y(split_y_px, h, ctx.fiL0H),
+                };
+                id<MTLComputeCommandEncoder> c = [cmd computeCommandEncoder];
+                [c setComputePipelineState:ctx.psoFlowSmooth];
+                [c setTexture:ctx.fiFlowTex0 atIndex:0];
+                [c setTexture:ctx.fiLumaTex0 atIndex:1];
+                [c setTexture:ctx.fiFlowSmooth0Tex atIndex:2];
+                [c setBytes:&p length:sizeof(p) atIndex:0];
+                [c dispatchThreadgroups:MTLSizeMake((ctx.fiL0W + 7) / 8, (ctx.fiL0H + 7) / 8, 1)
+                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                [c endEncoding];
+            }
+            // 3a) L1 Multi-Candidate Refine
             {
                 RbMetalParams p = {
                     .src_w = w,
                     .src_h = h,
                     .dst_w = ctx.fiL1W,
                     .dst_h = ctx.fiL1H,
+                    .mode = 0u,
                     .split_y_px = rb_scale_split_y(split_y_px, h, ctx.fiL1H),
                     .flow_w = ctx.fiL0W,
                     .flow_h = ctx.fiL0H,
@@ -1647,14 +1970,14 @@ bool rb_macos_fi_interp(
                 id<MTLComputeCommandEncoder> c = [cmd computeCommandEncoder];
                 [c setComputePipelineState:ctx.psoFlowRefine];
                 [c setTexture:ctx.fiLumaTex1 atIndex:0];
-                [c setTexture:ctx.fiFlowTex0 atIndex:1];
+                [c setTexture:ctx.fiFlowSmooth0Tex atIndex:1];
                 [c setTexture:ctx.fiFlowTex1 atIndex:2];
                 [c setBytes:&p length:sizeof(p) atIndex:0];
                 [c dispatchThreadgroups:MTLSizeMake((ctx.fiL1W + 7) / 8, (ctx.fiL1H + 7) / 8, 1)
                      threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                 [c endEncoding];
             }
-            // 4) L1 Spatial Consensus Smoothing
+            // 3b) L1 Cross-Bilateral Smooth
             {
                 RbMetalParams p = {
                     .src_w = w,
@@ -1666,23 +1989,69 @@ bool rb_macos_fi_interp(
                 id<MTLComputeCommandEncoder> c = [cmd computeCommandEncoder];
                 [c setComputePipelineState:ctx.psoFlowSmooth];
                 [c setTexture:ctx.fiFlowTex1 atIndex:0];
-                [c setTexture:ctx.fiFlowSmoothTex atIndex:1];
+                [c setTexture:ctx.fiLumaTex1 atIndex:1];
+                [c setTexture:ctx.fiFlowSmooth1Tex atIndex:2];
                 [c setBytes:&p length:sizeof(p) atIndex:0];
                 [c dispatchThreadgroups:MTLSizeMake((ctx.fiL1W + 7) / 8, (ctx.fiL1H + 7) / 8, 1)
+                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                [c endEncoding];
+            }
+            // 4a) L2 Sub-pixel Parabolic Refine (1/2 full res)
+            {
+                RbMetalParams p = {
+                    .src_w = w,
+                    .src_h = h,
+                    .dst_w = ctx.fiL2W,
+                    .dst_h = ctx.fiL2H,
+                    .mode = 1u,
+                    .split_y_px = rb_scale_split_y(split_y_px, h, ctx.fiL2H),
+                    .flow_w = ctx.fiL1W,
+                    .flow_h = ctx.fiL1H,
+                };
+                id<MTLComputeCommandEncoder> c = [cmd computeCommandEncoder];
+                [c setComputePipelineState:ctx.psoFlowRefine];
+                [c setTexture:ctx.fiLumaTex2 atIndex:0];
+                [c setTexture:ctx.fiFlowSmooth1Tex atIndex:1];
+                [c setTexture:ctx.fiFlowTex2 atIndex:2];
+                [c setBytes:&p length:sizeof(p) atIndex:0];
+                [c dispatchThreadgroups:MTLSizeMake((ctx.fiL2W + 7) / 8, (ctx.fiL2H + 7) / 8, 1)
+                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                [c endEncoding];
+            }
+            // 4b) L2 Edge-Preserving Consensus Smooth (single fast pass)
+            {
+                RbMetalParams p = {
+                    .src_w = w,
+                    .src_h = h,
+                    .dst_w = ctx.fiL2W,
+                    .dst_h = ctx.fiL2H,
+                    .split_y_px = rb_scale_split_y(split_y_px, h, ctx.fiL2H),
+                };
+                id<MTLComputeCommandEncoder> c = [cmd computeCommandEncoder];
+                [c setComputePipelineState:ctx.psoFlowSmooth];
+                [c setTexture:ctx.fiFlowTex2 atIndex:0];
+                [c setTexture:ctx.fiLumaTex2 atIndex:1];
+                [c setTexture:ctx.fiFlowSmoothTex atIndex:2];
+                [c setBytes:&p length:sizeof(p) atIndex:0];
+                [c dispatchThreadgroups:MTLSizeMake((ctx.fiL2W + 7) / 8, (ctx.fiL2H + 7) / 8, 1)
                      threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                 [c endEncoding];
             }
         }
 
         bool spatial = retro_effect >= 8 && retro_effect <= 13 && retro_strength > 0;
-        id<MTLTexture> dstTex = prefer_native && !spatial ? ioTex : ctx.fiOutTex;
+        bool single_crt_inline = (w >= 640u && h >= 400u && retro_effect == 10u && retro_strength > 0u
+            && split_y_px == 0u && regions != NULL && regions[0] == 0u && regions[1] == 0u
+            && regions[2] == w && regions[3] == h && regions[6] == 0u && regions[10] == 0u);
+        bool post_spatial = spatial && !single_crt_inline;
+        id<MTLTexture> dstTex = prefer_native && !post_spatial ? ioTex : ctx.fiOutTex;
         {
             RbMetalParams params = {
                 .src_w = w,
                 .src_h = h,
                 .dst_w = w,
                 .dst_h = h,
-                .mode = 3,
+                .mode = single_crt_inline ? 4u : 3u,
                 .sharpness = 0,
                 .alpha = alpha,
                 .split_y_px = split_y_px,
@@ -1690,28 +2059,34 @@ bool rb_macos_fi_interp(
                 .retro_strength = retro_strength,
                 .retro_vis_w = retro_vis_w,
                 .retro_vis_h = retro_vis_h,
-                .flow_w = ctx.fiL1W,
-                .flow_h = ctx.fiL1H,
+                .flow_w = ctx.fiL2W,
+                .flow_h = ctx.fiL2H,
                 .pad0 = step_us,
                 .pad1 = phase_us,
             };
-            id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
-            [comp setComputePipelineState:ctx.psoWarpPresent];
-            [comp setTexture:ctx.fiPrevTex atIndex:0];
-            [comp setTexture:ctx.fiCurrTex atIndex:1];
-            [comp setTexture:ctx.fiFlowSmoothTex atIndex:2];
-            [comp setTexture:dstTex atIndex:3];
-            [comp setBytes:&params length:sizeof(params) atIndex:0];
-            [comp dispatchThreadgroups:MTLSizeMake((w + 7) / 8, (h + 7) / 8, 1)
-                 threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-            [comp endEncoding];
-            if (spatial) {
-                if (!prefer_native && !ctx.fiSpatialTex) {
-                    ctx.fiSpatialTex = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderWrite);
-                }
-                id<MTLTexture> dest = prefer_native ? ioTex : ctx.fiSpatialTex;
-                if (!rb_spatial_display(ctx, cmd, dstTex, dest, &params, regions)) return false;
+            if (alpha >= 0.999f && post_spatial) {
+                id<MTLTexture> dest = prefer_native ? ioTex : (ctx.fiSpatialTex ?: (ctx.fiSpatialTex = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderWrite)));
+                if (!rb_spatial_display(ctx, cmd, ctx.fiCurrTex, dest, &params, regions)) return false;
                 dstTex = dest;
+            } else {
+                id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
+                [comp setComputePipelineState:ctx.psoWarpPresent];
+                [comp setTexture:ctx.fiPrevTex atIndex:0];
+                [comp setTexture:ctx.fiCurrTex atIndex:1];
+                [comp setTexture:ctx.fiFlowSmoothTex atIndex:2];
+                [comp setTexture:dstTex atIndex:3];
+                [comp setBytes:&params length:sizeof(params) atIndex:0];
+                [comp dispatchThreadgroups:MTLSizeMake((w + 7) / 8, (h + 7) / 8, 1)
+                     threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                [comp endEncoding];
+                if (post_spatial) {
+                    if (!prefer_native && !ctx.fiSpatialTex) {
+                        ctx.fiSpatialTex = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderWrite);
+                    }
+                    id<MTLTexture> dest = prefer_native ? ioTex : ctx.fiSpatialTex;
+                    if (!rb_spatial_display(ctx, cmd, dstTex, dest, &params, regions)) return false;
+                    dstTex = dest;
+                }
             }
         }
 

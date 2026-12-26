@@ -18,7 +18,7 @@ pub enum CadenceDecision {
     },
 }
 
-const HISTORY_CAP: usize = 8;
+const HISTORY_CAP: usize = 12;
 
 /// 对输入帧执行低开销网格指纹去重并估算真实内容刷新率（稳健识别 20/24/25/30/50/60Hz）。
 #[derive(Debug)]
@@ -27,6 +27,7 @@ pub struct CadenceTracker {
     last_dims: (u32, u32),
     last_epoch: u64,
     last_keyframe_pts_ns: Option<u64>,
+    last_observed_seq: Option<u64>,
     nominal_fps: f32,
     ema_interval_ns: f64,
     recent_intervals: [u64; HISTORY_CAP],
@@ -34,6 +35,7 @@ pub struct CadenceTracker {
     recent_cursor: usize,
     dup_streak: u32,
     locked_fps: Option<f32>,
+    mismatch_streak: u32,
 }
 
 impl Default for CadenceTracker {
@@ -49,6 +51,7 @@ impl CadenceTracker {
             last_dims: (0, 0),
             last_epoch: 0,
             last_keyframe_pts_ns: None,
+            last_observed_seq: None,
             nominal_fps: 60.0,
             ema_interval_ns: 1_000_000_000.0 / 60.0,
             recent_intervals: [0; HISTORY_CAP],
@@ -56,6 +59,7 @@ impl CadenceTracker {
             recent_cursor: 0,
             dup_streak: 0,
             locked_fps: None,
+            mismatch_streak: 0,
         }
     }
 
@@ -63,11 +67,13 @@ impl CadenceTracker {
         self.last_fingerprint = None;
         self.last_dims = (0, 0);
         self.last_keyframe_pts_ns = None;
+        self.last_observed_seq = None;
         self.recent_intervals = [0; HISTORY_CAP];
         self.recent_len = 0;
         self.recent_cursor = 0;
         self.dup_streak = 0;
         self.locked_fps = None;
+        self.mismatch_streak = 0;
     }
 
     fn push_interval(&mut self, dt_ns: u64) {
@@ -87,13 +93,14 @@ impl CadenceTracker {
     }
 
     fn snap_standard_fps(raw_fps: f32, nominal_fps: f32) -> f32 {
+        let min_fps = if nominal_fps >= 22.0 { 20.0 } else { 15.0 };
         let candidates = [20.0f32, 24.0, 25.0, 30.0, 50.0, 60.0, nominal_fps];
         for &target in &candidates {
-            if target >= 15.0 && (raw_fps - target).abs() / target <= 0.085 {
+            if target >= min_fps && (raw_fps - target).abs() / target <= 0.085 {
                 return target;
             }
         }
-        raw_fps.clamp(15.0, 120.0)
+        raw_fps.clamp(min_fps, 120.0)
     }
 
     pub fn effective_fps(&self) -> f32 {
@@ -131,6 +138,45 @@ impl CadenceTracker {
         reset_epoch: u64,
         nominal_fps: f32,
     ) -> CadenceDecision {
+        self.observe_fingerprint_with_seq(fp, width, height, pts_ns, reset_epoch, nominal_fps, 0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_fingerprint_with_seq(
+        &mut self,
+        fp: u64,
+        width: u32,
+        height: u32,
+        pts_ns: u64,
+        reset_epoch: u64,
+        nominal_fps: f32,
+        frame_seq: u64,
+    ) -> CadenceDecision {
+        self.observe_fingerprint_with_seq_dups(
+            fp,
+            width,
+            height,
+            pts_ns,
+            reset_epoch,
+            nominal_fps,
+            frame_seq,
+            0,
+        )
+    }
+
+    /// Observe a frame summary while accounting for `host_dup_frames` skipped on the UI host.
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_fingerprint_with_seq_dups(
+        &mut self,
+        fp: u64,
+        width: u32,
+        height: u32,
+        pts_ns: u64,
+        reset_epoch: u64,
+        nominal_fps: f32,
+        frame_seq: u64,
+        host_dup_frames: u32,
+    ) -> CadenceDecision {
         let nom = if nominal_fps.is_finite() && nominal_fps > 5.0 {
             nominal_fps
         } else {
@@ -143,6 +189,7 @@ impl CadenceTracker {
             self.last_epoch = reset_epoch;
             self.last_dims = (width, height);
             self.last_keyframe_pts_ns = None;
+            self.last_observed_seq = None;
             self.nominal_fps = nom;
             self.ema_interval_ns = 1_000_000_000.0 / f64::from(nom);
             self.recent_intervals = [0; HISTORY_CAP];
@@ -150,8 +197,17 @@ impl CadenceTracker {
             self.recent_cursor = 0;
             self.dup_streak = 0;
             self.locked_fps = None;
+            self.mismatch_streak = 0;
         } else {
             self.nominal_fps = nom;
+        }
+
+        let seq_gap = frame_seq != 0
+            && self
+                .last_observed_seq
+                .is_some_and(|prev| frame_seq > prev.saturating_add(1 + u64::from(host_dup_frames)));
+        if frame_seq != 0 {
+            self.last_observed_seq = Some(frame_seq);
         }
 
         if !epoch_reset && self.last_fingerprint == Some(fp) {
@@ -163,28 +219,49 @@ impl CadenceTracker {
         }
 
         let prev_dup_streak = self.dup_streak;
+        let effective_prev_dups = prev_dup_streak.saturating_add(host_dup_frames);
         self.dup_streak = 0;
         self.last_fingerprint = Some(fp);
+        let max_interval_ns = if self.nominal_fps >= 22.0 {
+            55_000_000
+        } else {
+            110_000_000
+        };
         let mut stale_history = false;
         let interval_ns = match self.last_keyframe_pts_ns {
             Some(prev) if pts_ns > prev => {
                 let dt = pts_ns - prev;
                 // 超过 220ms 或连续 >= 12 帧静态停顿（菜单/对话/切换）视为不连续，重置光流历史而不污染帧率估计。
-                if dt > 220_000_000 || prev_dup_streak >= 12 {
+                if dt > 220_000_000 || effective_prev_dups >= 12 {
                     stale_history = true;
-                } else if (4_000_000..=110_000_000).contains(&dt) {
-                    // 仅在 9~250fps 合理间隔且非长时间静止（prev_dup_streak <= 3）时更新节奏窗口，
-                    // 防止角色站立 4~8 帧或偶发顿帧把 60fps 误拖成 40fps 触发 2x/3x 抽搐。
+                } else if seq_gap && effective_prev_dups == 0 {
+                    // 核心连续输出了未重复帧但中间帧被背压/抽帧跳过：不能把跳帧后的 2× 间隔误判为 30fps。
+                } else if (4_000_000..=max_interval_ns).contains(&dt) {
+                    // 仅在合理间隔且非长时间静止时更新节奏窗口，防止过场加载(<18fps)或短暂卡顿把帧率拉低。
                     let is_transient_hold =
-                        prev_dup_streak >= 3 && (dt as f64) > self.ema_interval_ns * 2.4;
+                        effective_prev_dups >= 3 && (dt as f64) > self.ema_interval_ns * 2.4;
                     if !is_transient_hold {
                         self.push_interval(dt);
                         let med = self.median_interval_ns();
                         self.ema_interval_ns = self.ema_interval_ns * 0.70 + med * 0.30;
-                        if self.recent_len >= 4 {
+                        if self.recent_len >= 6 {
                             let secs = (med / 1_000_000_000.0).max(1e-4);
-                            let snapped = Self::snap_standard_fps((1.0 / secs) as f32, self.nominal_fps);
-                            self.locked_fps = Some(snapped);
+                            let snapped =
+                                Self::snap_standard_fps((1.0 / secs) as f32, self.nominal_fps);
+                            if let Some(locked) = self.locked_fps {
+                                if (snapped - locked).abs() / locked.max(1.0) > 0.12 {
+                                    self.mismatch_streak = self.mismatch_streak.saturating_add(1);
+                                    if self.mismatch_streak >= 4 {
+                                        self.locked_fps = Some(snapped);
+                                        self.mismatch_streak = 0;
+                                    }
+                                } else {
+                                    self.mismatch_streak = 0;
+                                }
+                            } else {
+                                self.locked_fps = Some(snapped);
+                                self.mismatch_streak = 0;
+                            }
                         }
                     }
                 }
@@ -265,4 +342,99 @@ pub(crate) fn fingerprint_packed_rgba_64x64(samples: &[u32; 4096]) -> u64 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_seq_gaps_do_not_poison_60fps_into_30fps_and_unlocks_on_transition() {
+        let mut tracker = CadenceTracker::new();
+        // 即使因 worker 背压每两帧丢一帧 (frame_seq=1,3,5,7,9...)，也不得锁死在 30fps 触发 4× 抖动
+        for i in 0..10u64 {
+            let seq = i * 2 + 1;
+            tracker.observe_fingerprint_with_seq(100 + i, 64, 64, seq * 16_666_667, 1, 60.0, seq);
+        }
+        assert!(
+            (tracker.effective_fps() - 60.0).abs() < 1.0,
+            "dropped frames poisoned effective_fps={}",
+            tracker.effective_fps()
+        );
+
+        // 先在真实 30fps 过场锁频，随后切回 60fps 实机游玩必须自动解锁回到 60fps
+        let mut seq = 1u64;
+        for i in 0..12u64 {
+            tracker.observe_fingerprint_with_seq(200 + i, 64, 64, i * 33_333_333, 2, 60.0, seq);
+            seq += 1;
+        }
+        assert!((tracker.effective_fps() - 30.0).abs() < 1.0);
+
+        let base_pts = 12 * 33_333_333;
+        for i in 1..=20u64 {
+            tracker.observe_fingerprint_with_seq(
+                500 + i,
+                64,
+                64,
+                base_pts + i * 16_666_667,
+                2,
+                60.0,
+                seq,
+            );
+            seq += 1;
+        }
+        assert!(
+            (tracker.effective_fps() - 60.0).abs() < 1.0,
+            "locked 30fps failed to unlock on 60fps gameplay: {}",
+            tracker.effective_fps()
+        );
+    }
+
+    #[test]
+    fn host_dup_frames_recover_30fps_from_loading_screen_stutter() {
+        let mut tracker = CadenceTracker::new();
+        // Simulate 15 FPS loading screen spikes (>55ms) followed by 30 FPS inside 60Hz host loop
+        // where even ticks are deduplicated by the UI presenter (`host_dup_frames = 1`).
+        let mut pts = 0u64;
+        let mut seq = 1u64;
+        for i in 0..8u64 {
+            pts += 66_666_667;
+            seq += 4;
+            tracker.observe_fingerprint_with_seq_dups(
+                1000 + i,
+                64,
+                64,
+                pts,
+                1,
+                60.0,
+                seq,
+                3,
+            );
+        }
+        assert!(
+            tracker.effective_fps() >= 20.0,
+            "15fps loading screen poisoned floor: {}",
+            tracker.effective_fps()
+        );
+
+        for i in 0..16u64 {
+            pts += 33_333_333;
+            seq += 2;
+            tracker.observe_fingerprint_with_seq_dups(
+                2000 + i,
+                64,
+                64,
+                pts,
+                1,
+                60.0,
+                seq,
+                1,
+            );
+        }
+        assert!(
+            (tracker.effective_fps() - 30.0).abs() < 1.0,
+            "30fps with host_dup_frames=1 failed to settle: {}",
+            tracker.effective_fps()
+        );
+    }
 }

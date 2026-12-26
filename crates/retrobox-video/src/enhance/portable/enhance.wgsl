@@ -371,10 +371,13 @@ fn main_warp_present(@builtin(global_invocation_id) id: vec3<u32>) {
     let c_curr = sample_curr_bilinear(p_curr, min_y, max_y);
     let warped = mix(c_prev, c_curr, alpha);
 
-    let occ = abs(luma(c_prev) - luma(c_curr));
-    let conf = (1.0 - smoothstep(0.14, 0.45, mv.z)) * (1.0 - smoothstep(0.22, 0.65, occ));
-    let fallback = mix(fetch_prev_clamped(pos, min_y, max_y), fetch_curr_clamped(pos, min_y, max_y), alpha);
-    var out_rgb = mix(fallback, warped, conf);
+    let occ = length(c_prev - c_curr);
+    var out_rgb = warped;
+    if occ > 0.28 && dot(mv.xy, mv.xy) >= 2.25 {
+        let fail_mix = smoothstep(0.28, 0.50, occ);
+        let crisp = select(fetch_prev_clamped(pos, min_y, max_y), fetch_curr_clamped(pos, min_y, max_y), alpha >= 0.5);
+        out_rgb = mix(out_rgb, crisp, fail_mix);
+    }
     out_rgb = apply_retro_mask_wgsl(out_rgb, id.xy, p.dst);
     dst_pixels[id.y * p.dst.x + id.x] = pack4x8unorm(vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
 }

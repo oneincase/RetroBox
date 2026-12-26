@@ -865,6 +865,45 @@ pub(super) fn bind_sync_and_pairing(
 }
 
 
+fn arm_pace_timer(
+    pace_timer: &Rc<slint::Timer>,
+    display: &Rc<RefCell<graphics::Display>>,
+    ui_handle: &slint::Weak<AppWindow>,
+) {
+    loop {
+        let due = match display.try_borrow() {
+            Ok(disp) => disp.next_paced_due(),
+            Err(_) => return,
+        };
+        let Some(due) = due else {
+            pace_timer.stop();
+            return;
+        };
+        let now = std::time::Instant::now();
+        if due <= now {
+            if let (Some(ui), Ok(mut disp)) = (ui_handle.upgrade(), display.try_borrow_mut()) {
+                if !disp.pump_paced_frame(&ui) {
+                    return;
+                }
+            } else {
+                return;
+            }
+            continue;
+        }
+        let delay = due.saturating_duration_since(now);
+        let pt = Rc::clone(pace_timer);
+        let disp = Rc::clone(display);
+        let uh = ui_handle.clone();
+        pace_timer.start(slint::TimerMode::SingleShot, delay, move || {
+            if let (Some(ui), Ok(mut d)) = (uh.upgrade(), disp.try_borrow_mut()) {
+                d.pump_paced_frame(&ui);
+            }
+            arm_pace_timer(&pt, &disp, &uh);
+        });
+        return;
+    }
+}
+
 pub(super) fn start_main_loop(
     ui: &AppWindow,
     runtime: Rc<RefCell<Runtime>>,
@@ -878,9 +917,21 @@ pub(super) fn start_main_loop(
     vsync_active: Arc<AtomicBool>,
 ) -> Rc<slint::Timer> {
     let timer = Rc::new(slint::Timer::default());
+    let pace_timer = Rc::new(slint::Timer::default());
     let timer_weak = Rc::downgrade(&timer);
     let mut current_interval_ms = 16u64;
     let metadata_dirty_batches = Arc::new(AtomicU32::new(0));
+    {
+        let uh = ui.as_weak();
+        let disp = Rc::clone(&display);
+        let pt = Rc::clone(&pace_timer);
+        ui.on_flush_display(move || {
+            if let (Some(ui), Ok(mut d)) = (uh.upgrade(), disp.try_borrow_mut()) {
+                d.drain_and_show_enhanced(&ui);
+            }
+            arm_pace_timer(&pt, &disp, &uh);
+        });
+    }
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), {
         let ui_handle = ui.as_weak();
         let mut last_clock_at = std::time::Instant::now() - Duration::from_secs(2);
@@ -1241,14 +1292,26 @@ pub(super) fn start_main_loop(
             } else {
                 (compute_loop_interval_ms(false, 16, active_ui), false)
             };
+            if playing_unpaused && continuous_vsync {
+                if !pace_timer.running() {
+                    arm_pace_timer(&pace_timer, &display, &ui_handle);
+                }
+            } else {
+                pace_timer.stop();
+            }
+            let loop_interval_ms = if playing_unpaused && continuous_vsync {
+                desired_interval_ms.min(4)
+            } else {
+                desired_interval_ms
+            };
             vsync_active.store(continuous_vsync, Ordering::Release);
             if continuous_vsync {
                 ui.window().request_redraw();
             }
-            if desired_interval_ms != current_interval_ms {
-                current_interval_ms = desired_interval_ms;
+            if loop_interval_ms != current_interval_ms {
+                current_interval_ms = loop_interval_ms;
                 if let Some(t) = timer_weak.upgrade() {
-                    t.set_interval(Duration::from_millis(desired_interval_ms));
+                    t.set_interval(Duration::from_millis(loop_interval_ms));
                 }
             }
             if runtime.borrow().core_lost()

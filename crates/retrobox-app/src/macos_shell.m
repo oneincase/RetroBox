@@ -12,7 +12,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define RB_GL_SLOTS 16
+#define RB_GL_SLOTS 32
 
 void retrobox_macos_set_dock_icon(const uint8_t *rgba_premul, uint32_t width, uint32_t height) {
     if (!rgba_premul || width == 0 || height == 0) {

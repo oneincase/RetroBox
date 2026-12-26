@@ -734,4 +734,80 @@ mod tests {
             out_zc.telemetry.last_sr_us, out_zc.telemetry.last_fg_us, out_zc.telemetry.used_zero_copy
         );
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_metal_fast_pan_and_edge_occlusion_suppresses_double_ghost() {
+        let mut pipe = EnhancementPipeline::new(build_default_registry());
+        let opts = EnhanceOptions {
+            super_res: SuperResMode::Spatial,
+            quality: SuperResQuality::TargetOutput,
+            sharpness: 0,
+            frame_gen: FrameGenMode::Fixed2x,
+            latency_policy: LatencyPolicy::Standard,
+            thermal_policy: ThermalPolicy::Locked,
+            backend: BackendPreference::PlatformNative,
+        };
+        // 640x360 -> 2560x1440 (4×), 高亮物体高速右移 64px（超出旧 ±40px 粗搜索上限）
+        let make_frame = |box_cx: i32| -> Arc<Vec<u8>> {
+            let (w, h) = (640u32, 360u32);
+            let mut rgba = vec![0u8; w as usize * h as usize * 4];
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    let idx = (y as usize * w as usize + x as usize) * 4;
+                    let bg = (16 + ((x * 3 + y * 5) & 7)) as u8;
+                    rgba[idx] = bg;
+                    rgba[idx + 1] = bg.saturating_add(6);
+                    rgba[idx + 2] = bg;
+                    rgba[idx + 3] = 255;
+                    if (x - box_cx).abs() <= 14 && (y - 180).abs() <= 14 {
+                        rgba[idx] = 240;
+                        rgba[idx + 1] = 220;
+                        rgba[idx + 2] = 60;
+                    }
+                }
+            }
+            Arc::new(rgba)
+        };
+        let f0 = FramePayload::from_rgba(make_frame(200), 640, 360);
+        let f1 = FramePayload::from_rgba(make_frame(216), 640, 360);
+        let m0 = FrameMeta {
+            frame_seq: 1,
+            reset_epoch: 1,
+            pts_ns: 0,
+            nominal_fps: 60.0,
+            content_class: ContentClass::Render3D,
+            ..Default::default()
+        };
+        let _ = pipe.process_frame_with_options(&f0, &m0, [2560, 1440], opts, false, RetroFilterSpec::default(), false);
+        let out = pipe.process_frame_with_options(
+            &f1,
+            &FrameMeta {
+                frame_seq: 2,
+                pts_ns: 16_666_667,
+                ..m0
+            },
+            [2560, 1440],
+            opts,
+            false,
+            RetroFilterSpec::default(),
+            false,
+        );
+        assert_eq!(out.frames.len(), 2);
+        let mid = &out.frames[0].rgba;
+        let cx_mid = centroid_x(mid, 2560, 1440);
+        // 200->800, 216->864 (64px 全分横移)，中间帧质心应居中于 832 附近
+        assert!(
+            (816.0..=848.0).contains(&cx_mid),
+            "fast 64px motion mid centroid drifted: cx_mid={cx_mid}"
+        );
+        // 物体尾部刚暴露的背景(x=755)与头部前方即将遮挡的背景(x=910)不应残留半透明拖影
+        let mid_row = 720usize * 2560usize * 4;
+        let trail_spot = mid[mid_row + 755 * 4];
+        let lead_spot = mid[mid_row + 910 * 4];
+        assert!(
+            trail_spot < 40 && lead_spot < 40,
+            "double-ghost leaked around fast moving object: trail={trail_spot}, lead={lead_spot}"
+        );
+    }
 }

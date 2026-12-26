@@ -20,7 +20,7 @@ unsafe extern "C" {
 static GL_ZERO_COPY_READY: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "macos")]
-const GL_IOSURFACE_SLOT_COUNT: usize = 16;
+const GL_IOSURFACE_SLOT_COUNT: usize = 32;
 
 #[cfg(target_os = "macos")]
 #[derive(Clone)]

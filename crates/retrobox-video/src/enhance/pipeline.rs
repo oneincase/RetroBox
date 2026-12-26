@@ -377,13 +377,15 @@ impl EnhancementPipeline {
         grid_fn: impl FnOnce() -> [u8; 256],
     ) -> (bool, bool) {
         self.last_reset_epoch = Some(meta.reset_epoch);
-        match self.cadence.observe_fingerprint(
+        match self.cadence.observe_fingerprint_with_seq_dups(
             fp,
             w,
             h,
             meta.pts_ns,
             meta.reset_epoch,
             meta.nominal_fps,
+            meta.frame_seq,
+            meta.host_dup_frames,
         ) {
             CadenceDecision::DuplicateFrame { effective_fps, .. } => {
                 telemetry.source_fps = effective_fps;
@@ -797,9 +799,13 @@ impl EnhancementPipeline {
                     let mut retro = retro;
                     retro.time = retro.time.segment(start, 1.);
                     stage2_retro.time = retro.time;
-                    // 对齐 Stage 3：若开启了原生零拷贝或 GPU 复古掩膜，通过 alpha=1.0 直接输出当前关键帧（零拷贝且与插帧统一纹理格式）
+                    // 对齐 Stage 3：若需要 GPU 复古掩膜或 Stage 1 尚未产出可安全持有的零拷贝表面（如直接透传源 IOSurface），
+                    // 再通过 alpha=1.0 输出当前关键帧；当 Stage 1 超分已安全产出无掩膜零拷贝 IOSurface 时直接复用，省去一次全屏拷贝与同步等待。
+                    let key_needs_fi_pass = stage2_retro.effect > 0
+                        || (stage2_native
+                            && (eff_sr == SuperResMode::Off || sr_native.is_none()));
                     if !needs_post_scale
-                        && (stage2_native || stage2_retro.effect > 0)
+                        && key_needs_fi_pass
                         && fg_backend != "portable.cpu"
                     {
                         let mut key_target = if stage2_native {
