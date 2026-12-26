@@ -531,6 +531,14 @@ mod tests {
         let out_dup = pipe.process_frame(&p1, &m1_dup, [64, 64], opts, false);
         assert!(out_dup.telemetry.bypassed_duplicate);
         assert!(out_dup.telemetry.keep_pacing);
+        let preview = pipe.process_frame_with_options(
+            &p1, &m1_dup, [64, 64], opts, false,
+            RetroFilterSpec { effect: 4, strength: 100, vis_width: 64, vis_height: 64, time: Default::default() },
+            false,
+        );
+        assert!(!preview.telemetry.keep_pacing);
+        assert_eq!(preview.frames.len(), 1);
+        assert_eq!(preview.frames[0].alpha, 1.0);
     }
 
     #[test]
@@ -558,6 +566,7 @@ mod tests {
             strength: 80,
             vis_width: 32,
             vis_height: 32,
+            time: Default::default(),
         };
         let _ = pipe.process_frame_with_options(&f0, &m0, [64, 64], opts, false, retro, false);
         let out1 = pipe.process_frame_with_options(
@@ -675,6 +684,7 @@ mod tests {
             strength: 50,
             vis_width: 320,
             vis_height: 240,
+            time: Default::default(),
         };
         let _ = pipe.process_frame_with_options(&f0, &m0, [2560, 1440], opts, false, retro, false);
         let out_cpu = pipe.process_frame_with_options(

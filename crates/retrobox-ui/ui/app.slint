@@ -615,7 +615,7 @@ export component AppWindow inherits Window {
             else if n == 6 { exit-game(!current-can-save-state); }
             else if n == 8 { open-graphics(); }
             else if n == 10 {
-                if current-game-platform == "WIIU" || current-game-platform == "3DS" { toggle-screen-view(); }
+                if UiText.supports-screen-switch(current-game-platform) { toggle-screen-view(); }
                 else if current-game-platform == "PSV" { toggle-psv-rear-touch(); }
             }
             else if n == 11 { toggle-mute(); }
@@ -916,7 +916,7 @@ export component AppWindow inherits Window {
                         menu-index = Math.max(0, menu-index - 1);
                     }
                 } else {
-                    let has-plat = current-game-platform == "WIIU" || current-game-platform == "3DS" || current-game-platform == "PSV";
+                    let has-plat = UiText.supports-screen-switch(current-game-platform) || current-game-platform == "PSV";
                     if menu-index >= 15 {
                         menu-index = menu-index == 15 ? 11 : menu-index == 18 ? 12 : menu-index == 16 ? 13 : 14;
                     } else if menu-index >= 11 {
@@ -945,7 +945,7 @@ export component AppWindow inherits Window {
                         menu-index = Math.min(5, menu-index + 1);
                     }
                 } else {
-                    let has-plat = current-game-platform == "WIIU" || current-game-platform == "3DS" || current-game-platform == "PSV";
+                    let has-plat = UiText.supports-screen-switch(current-game-platform) || current-game-platform == "PSV";
                     if menu-index >= 15 {
                         // already on bottom toolbar row
                     } else if menu-index >= 11 {

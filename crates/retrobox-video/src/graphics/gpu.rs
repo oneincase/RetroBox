@@ -1,4 +1,4 @@
-use super::{Job, Output};
+use super::{Job, Output, temporal::{DisplayParams, History}};
 use std::sync::mpsc;
 use wgpu::*;
 
@@ -15,6 +15,7 @@ pub(super) struct Renderer {
     device: Device,
     queue: Queue,
     pipeline: ComputePipeline,
+    spatial: super::spatial::SpatialPass,
     buffers: Option<Buffers>,
 }
 
@@ -23,13 +24,17 @@ impl Renderer {
         let adapter = pollster::block_on(Instance::default().request_adapter(&RequestAdapterOptions::default())).ok_or("no GPU")?;
         let (device,queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default(),None)).map_err(|e|e.to_string())?;
         device.push_error_scope(ErrorFilter::Validation);
-        let shader = device.create_shader_module(include_wgsl!("display.wgsl"));
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("display.wgsl"),
+            source: ShaderSource::Wgsl(concat!(include_str!("effects.wgsl"), include_str!("display.wgsl")).into()),
+        });
         let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
             label: Some("RetroBox display"), layout:None, module:&shader,
             entry_point:"main", compilation_options:Default::default(),
         });
+        let spatial = super::spatial::SpatialPass::new(&device);
         if let Some(e)=pollster::block_on(device.pop_error_scope()){return Err(e.to_string());}
-        Ok(Self{device,queue,pipeline,buffers:None})
+        Ok(Self{device,queue,pipeline,spatial,buffers:None})
     }
     fn allocate(&self, size:[u64;2]) -> Buffers {
         let make=|size,usage|self.device.create_buffer(&BufferDescriptor{label:None,size,usage,mapped_at_creation:false});
@@ -47,11 +52,18 @@ impl Renderer {
         });
         Buffers{size,input,output,read,params,bind}
     }
+    #[cfg(test)]
     fn render(&mut self,job:&Job)->Result<Vec<u8>,String>{
+        self.render_timed(job, DisplayParams::default())
+    }
+    fn render_timed(&mut self,job:&Job,time:DisplayParams)->Result<Vec<u8>,String>{
         let [sw,sh,w,h,..]=job.params;
         let size=[sw as u64*sh as u64*4,w as u64*h as u64*4];
         if size.iter().any(|&n|n==0||n>self.device.limits().max_storage_buffer_binding_size as u64) || job.data.len() as u64!=size[0]{return Err("invalid frame size".into());}
-        if self.buffers.as_ref().map(|b|b.size)!=Some(size){self.buffers=Some(self.allocate(size));}
+        if self.buffers.as_ref().map(|b|b.size)!=Some(size){
+            self.spatial.reset_source();
+            self.buffers=Some(self.allocate(size));
+        }
         let b=self.buffers.as_ref().unwrap();
         self.queue.write_buffer(&b.input,0,&job.data);
         let bytes:Vec<_>=job.params.iter().flat_map(|v|v.to_le_bytes()).collect();
@@ -63,7 +75,11 @@ impl Renderer {
             pass.set_bind_group(0,&b.bind,&[]);
             pass.dispatch_workgroups(w.div_ceil(8),h.div_ceil(8),1);
         }
-        encoder.copy_buffer_to_buffer(&b.output,0,&b.read,0,size[1]);
+        let [_,_,_,_,mode,strength,_,crop] = job.params;
+        let vis = [sw,sh].map(|v| v.saturating_sub(2 * crop).max(1));
+        let result = self.spatial.encode(&self.device, &self.queue, &mut encoder, &b.output,
+            [w,h,mode,strength,vis[0],vis[1],time.step,time.phase],time.regions);
+        encoder.copy_buffer_to_buffer(result,0,&b.read,0,size[1]);
         self.queue.submit([encoder.finish()]);
         let slice=b.read.slice(..);
         let (tx,rx)=mpsc::channel();
@@ -78,21 +94,39 @@ impl Renderer {
 }
 
 pub(super) fn worker(input:mpsc::Receiver<Job>,out:mpsc::SyncSender<Output>){
+    let mut previous = None;
+    timed_worker(input.into_iter().map(move |job| {
+        let dt = previous.replace((job.params,job.generation)).and_then(|(params,seq)| {
+            let n = job.generation.checked_sub(seq)?;
+            (params == job.params && n < 16).then(|| 1 + n as u32 * 16_667)
+        }).unwrap_or(0);
+        let time = DisplayParams { regions: Default::default(), step: dt, phase: job.generation.wrapping_mul(16_667) as u32 };
+        (job,time)
+    }),out);
+}
+
+pub(super) fn timed_worker(input:impl IntoIterator<Item=(Job,DisplayParams)>,out:mpsc::SyncSender<Output>){
+    let mut history = History::default();
     let mut gpu=std::panic::catch_unwind(Renderer::new).ok().and_then(|r|r.map_err(|e|eprintln!("Display GPU: {e}")).ok());
-    for job in input {
+    for (job,time) in input {
         let mut from_gpu=false;
-        let pixels = match gpu.as_mut() {
-            Some(g) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||g.render(&job))).ok().and_then(Result::ok) {
+        let mut pixels = match gpu.as_mut() {
+            Some(g) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||g.render_timed(&job,time))).ok().and_then(Result::ok) {
                 Some(pixels) => { from_gpu=true; Some(pixels) }
-                None => { gpu=None; cpu::render(&job) }
+                None => { gpu=None; cpu::render_regions(&job,time.regions) }
             },
-            None => cpu::render(&job),
+            None => cpu::render_regions(&job,time.regions),
         };
+        if !from_gpu {
+            if let Some(data) = pixels.as_mut() {
+                history.apply(data, job.params[2], job.params[4], job.params[5], time);
+            }
+        }
         if out.send(Output{job,pixels,gpu:from_gpu}).is_err(){break;}
     }
 }
 
-/// 纯 CPU 回退路径：与 display.wgsl 逐项同式（最近邻/双线性、裁剪、四种滤镜），
+/// 纯 CPU 回退路径：与 display.wgsl 逐项同式（最近邻/双线性、裁剪、显示滤镜），
 /// 保证 GPU 不可用时观感一致、验收断言两路通用。
 pub(crate) mod cpu {
     use super::Job;
@@ -103,6 +137,9 @@ pub(crate) mod cpu {
     }
 
     pub(crate) fn render(job:&Job)->Option<Vec<u8>>{
+        render_regions(job, Default::default())
+    }
+    pub(crate) fn render_regions(job:&Job,regions:super::super::regions::Regions)->Option<Vec<u8>>{
         let [sw,sh,w,h,mode,strength,linear,crop]=job.params;
         if sw==0||sh==0||w==0||h==0||w>4096||h>4096||job.data.len()!=sw as usize*sh as usize*4{return None;}
         let visible=[(sw.saturating_sub(2*crop)).max(1) as f32,(sh.saturating_sub(2*crop)).max(1) as f32];
@@ -158,6 +195,12 @@ pub(crate) mod cpu {
                 out[at..at+3].iter_mut().zip(c).for_each(|(o,v)|*o=(v*255.).round() as u8);
                 out[at+3]=255;
             }
+        }
+        if super::super::effects::spatial(mode) {
+            super::super::spatial::apply_regions(&mut out, visible.map(|v| v as u32), [w as u32, h as u32], mode, strength,regions);
+        }
+        if matches!(mode, 4..=7) {
+            super::super::effects::apply(&mut out, visible.map(|v| v as u32), [w as u32, h as u32], mode, strength);
         }
         Some(out)
     }
@@ -237,9 +280,13 @@ mod tests{
         assert_eq!(&gpu.render(&job).unwrap()[..4], &[213,175,95,255]);
         job.params[4]=0;
         let plain=gpu.render(&job).unwrap();
-        for n in 1..=3{
+        for n in 1..=10{
             job.params[4]=n;
-            assert_ne!(plain,gpu.render(&job).unwrap());
+            let rendered = gpu.render(&job).unwrap();
+            assert_ne!(plain,rendered);
+            if n >= 4 {
+                assert!(rendered.iter().zip(cpu::render(&job).unwrap()).all(|(a,b)| a.abs_diff(b) <= 2));
+            }
             job.params[5]=0;
             assert_eq!(plain,gpu.render(&job).unwrap());
             job.params[5]=100;

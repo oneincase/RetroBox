@@ -37,6 +37,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         c *= (1.0 - amount * (0.55 * beam + 0.45 * corner)) * (1.0 - 0.20 * amount * (1.0 - mask));
     } else if p.mode == 3u {
         c *= 1.0 - amount * smoothstep(0.55, 1.0, max(edge.x,edge.y)) * smoothstep(1.5,3.0,min(scale.x,scale.y));
+    } else if p.mode >= 4u && p.mode <= 7u {
+        c = display_effect(c, id.xy, p.dst, vec2<u32>(visible), p.mode, p.strength);
     } else if p.mode == 99u {
         c = 1.0 - c;
     }

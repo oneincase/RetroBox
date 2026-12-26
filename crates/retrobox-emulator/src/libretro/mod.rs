@@ -27,6 +27,10 @@ pub use ffi::{
     HwFrame, PixelFormat, PointerInput, SensorState, VideoFrame, MAX_CONTROLLER_PORTS,
     NEUTRAL_SENSOR_STATE,
 };
+pub fn core_option_value(key: &str) -> Option<String> {
+    options::options().lock().ok()?.get(key).map(|v| v.to_string_lossy().into_owned())
+}
+
 pub use options::{
     anisotropy_capability, core_language_is_english, core_option_entries, core_options_snapshot,
     internal_resolution_capability, internal_resolution_option, reset_core_options,

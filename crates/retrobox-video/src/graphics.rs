@@ -5,7 +5,11 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
+pub mod effects;
 pub mod gpu;
+pub mod regions;
+pub mod spatial;
+pub mod temporal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -22,7 +26,7 @@ impl Options {
     pub fn normalize(mut self,nds:bool)->Self{
         self.aspect=if nds{0}else{self.aspect.min(4)};
         self.zoom=self.zoom.min(7);
-        self.effect=self.effect.min(3);
+        self.effect=effects::known_id(self.effect);
         self.strength=self.strength.min(100);
         self.crop=if nds{0}else{self.crop.min(8)};
         self.internal=self.internal.clamp(1,8);
@@ -50,7 +54,7 @@ impl Options {
             2=>self.aspect=cycle(self.aspect,5),
             3=>self.zoom=cycle(self.zoom,8),
             4=>self.linear=!self.linear,
-            5=>self.effect=cycle(self.effect,4),
+            5=>self.effect=cycle(self.effect,effects::COUNT),
             6=>self.strength=(self.strength as i32+d*5).clamp(0,100) as u32,
             7=>self.crop=cycle(self.crop/2,5)*2,
             8 => {
@@ -133,10 +137,13 @@ pub type Picture=(Arc<Vec<u8>>,u32,u32);
 /// 结合画质增强（Stage 1 超分 + Stage 2 插帧）与复古显示滤镜（Stage 3）的统一后台任务。
 #[derive(Clone)]
 pub struct EnhanceJob {
+    pub regions: regions::Regions,
     pub data: Arc<Vec<u8>>,
     /// macOS 15+ 跨进程零拷贝输入 `IOSurfaceID`（非 0 时优先在工作线程 GPU 直采，0 表示使用 `data`）。
     pub io_surface_id: u32,
     pub meta: crate::enhance::FrameMeta,
+    /// Pausable presentation clock, independent of core timestamps used by optical flow.
+    pub display_ns: Option<u64>,
     pub params: [u32; 8], // [src_w, src_h, dst_w, dst_h, effect, strength, linear, crop]
     pub enhance: crate::enhance::EnhanceOptions,
     pub bypass_enhance: bool,
@@ -190,6 +197,14 @@ pub fn apply_retro_mask_in_place(
     }
     let (dw, dh) = (dst_w as usize, dst_h as usize);
     if rgba.len() < dw * dh * 4 {
+        return;
+    }
+    if effects::spatial(effect) {
+        spatial::apply(&mut rgba[..dw * dh * 4], [vis_w, vis_h], [dst_w, dst_h], effect, strength);
+        return;
+    }
+    if matches!(effect, 4..=7) {
+        effects::apply(&mut rgba[..dw * dh * 4], [vis_w, vis_h], [dst_w, dst_h], effect, strength);
         return;
     }
     let scale_x = dst_w as f32 / vis_w as f32;
@@ -277,6 +292,7 @@ pub fn apply_retro_mask_in_place(
 }
 
 struct RetroMaskCache {
+    regions: regions::Regions,
     src_rgba: Arc<Vec<u8>>,
     vw: u32,
     vh: u32,
@@ -296,26 +312,39 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
         .spawn(move || {
             let mut pipeline =
                 crate::enhance::EnhancementPipeline::new(crate::enhance::build_default_registry());
-            let (legacy_tx, legacy_rx) = spawn_worker();
+            let (legacy_tx, inputs) = std::sync::mpsc::sync_channel(1);
+            let (results, legacy_rx) = std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || gpu::timed_worker(inputs, results));
+            let mut clock = temporal::Clock::default();
+            let mut history = temporal::History::default();
             let mut mask_cache: Option<RetroMaskCache> = None;
             for job in jobs {
-                let [sw, sh, dw, dh, effect, strength, _linear, crop] = job.params;
+                let [sw, sh, dw, dh, effect, strength, linear, crop] = job.params;
+                let effect = if job.bypass_enhance || strength == 0 || (effects::temporal(effect) && job.meta.speed_multiplier != 1) {
+                    0
+                } else {
+                    effects::known_id(effect)
+                };
                 let use_baseline_only = job.io_surface_id == 0
                     && (job.bypass_enhance
                         || (job.enhance.super_res == crate::enhance::SuperResMode::Off
                             && job.enhance.frame_gen == crate::enhance::FrameGenMode::Off));
-                if use_baseline_only {
+                let time = clock.next(&job, effect, use_baseline_only);
+                if use_baseline_only || (effects::temporal(effect) && time.step == 0) {
                     pipeline.reset_all_history();
+                }
+                if use_baseline_only {
                     mask_cache = None;
                     let legacy_job = Job {
                         data: Arc::clone(&job.data),
-                        params: job.params,
+                        params: [sw, sh, dw, dh, effect, strength, linear, crop],
                         generation: job.generation,
                     };
-                    if legacy_tx.send(legacy_job).is_ok() {
+                    if legacy_tx.send((legacy_job, time)).is_ok() {
                         if let Ok(out) = legacy_rx.recv() {
                             if let Some(pixels) = out.pixels {
                                 let frame = crate::enhance::ScheduledFrame {
+                                    retro_applied_on_gpu: out.gpu && effects::active(effect, strength, [sw.saturating_sub(2 * crop), sh.saturating_sub(2 * crop)], [dw, dh]),
                                     alpha: 1.0,
                                     rgba: Arc::new(pixels),
                                     width: dw,
@@ -325,6 +354,7 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                                 };
                                 let mut telemetry = crate::enhance::EnhancementTelemetry::default();
                                 telemetry.used_gpu = out.gpu;
+                                telemetry.retro_applied_on_gpu = frame.retro_applied_on_gpu;
                                 telemetry.source_fps = job.meta.nominal_fps;
                                 let _ = out_tx.send(EnhanceOutput {
                                     job,
@@ -400,10 +430,11 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                 let mut meta = job.meta.clone();
                 meta.crop_px = 0;
                 let retro = crate::enhance::RetroFilterSpec {
-                    effect: if effect <= 3 && !job.bypass_enhance { effect } else { 0 },
+                    effect,
                     strength: if job.bypass_enhance { 0 } else { strength },
                     vis_width: vw,
                     vis_height: vh,
+                    time,
                 };
                 let mut result = pipeline.process_frame_with_options(
                     &payload,
@@ -434,7 +465,19 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                     }
                 }
                 drop(payload);
-                if effect > 0 && effect <= 3 && !result.telemetry.retro_applied_on_gpu {
+                if effects::temporal(effect) {
+                    mask_cache = None;
+                    let mut start = 0.0;
+                    for frame in &mut result.frames {
+                        if !frame.retro_applied_on_gpu && !frame.rgba.is_empty() {
+                            history.apply(Arc::make_mut(&mut frame.rgba).as_mut_slice(), frame.width, effect,
+                                strength, time.segment(start,frame.alpha));
+                        } else {
+                            history = temporal::History::default();
+                        }
+                        start = frame.alpha;
+                    }
+                } else if effect > 0 && result.frames.iter().any(|f| !f.retro_applied_on_gpu) {
                     let can_reuse_cache = result.telemetry.bypassed_duplicate
                         && result.frames.len() == 1
                         && !result.frames[0].rgba.is_empty()
@@ -444,6 +487,7 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                                 && c.vh == vh
                                 && c.dst_w == result.frames[0].width
                                 && c.dst_h == result.frames[0].height
+                                && c.regions == job.regions
                                 && c.effect == effect
                                 && c.strength == strength
                         });
@@ -454,24 +498,31 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                     } else {
                         let single_frame = result.frames.len() == 1;
                         for frame in &mut result.frames {
-                            if frame.rgba.is_empty() {
+                            if frame.retro_applied_on_gpu || frame.rgba.is_empty()
+                                || !effects::active(effect, strength, [vw, vh], [frame.width, frame.height])
+                            {
                                 continue;
                             }
                             let src_ref = Arc::clone(&frame.rgba);
                             let mut buf = (*frame.rgba).clone();
-                            apply_retro_mask_in_place(
-                                &mut buf,
-                                vw,
-                                vh,
-                                frame.width,
-                                frame.height,
-                                effect,
-                                strength,
-                            );
+                            if effects::spatial(effect) {
+                                spatial::apply_regions(&mut buf,[vw,vh],[frame.width,frame.height],effect,strength,job.regions);
+                            } else {
+                                apply_retro_mask_in_place(
+                                    &mut buf,
+                                    vw,
+                                    vh,
+                                    frame.width,
+                                    frame.height,
+                                    effect,
+                                    strength,
+                                );
+                            }
                             let masked = Arc::new(buf);
                             frame.rgba = Arc::clone(&masked);
                             if single_frame {
                                 mask_cache = Some(RetroMaskCache {
+                                    regions: job.regions,
                                     src_rgba: src_ref,
                                     vw,
                                     vh,
@@ -484,7 +535,7 @@ pub fn spawn_enhance_worker() -> (std::sync::mpsc::SyncSender<EnhanceJob>, std::
                             }
                         }
                     }
-                } else if effect == 0 || result.telemetry.retro_applied_on_gpu {
+                } else {
                     mask_cache = None;
                 }
                 let gpu = result.telemetry.used_gpu;
@@ -541,7 +592,12 @@ pub fn spawn_worker()->(std::sync::mpsc::SyncSender<Job>,std::sync::mpsc::Receiv
 
 /// 纯 CPU 滤镜渲染（测试与无 GPU 环境校验用；与 display.wgsl 逐项同式）。
 pub fn cpu_render(job:&Job)->Option<Vec<u8>>{
-    gpu::cpu::render(job)
+    let mut pixels = gpu::cpu::render(job)?;
+    if job.params[4] == 13 {
+        let time = temporal::DisplayParams { regions: Default::default(), step: 0, phase: job.generation.wrapping_mul(16_667) as u32 };
+        temporal::History::default().apply(&mut pixels, job.params[2], 13, job.params[5], time);
+    }
+    Some(pixels)
 }
 
 #[cfg(test)]
@@ -693,6 +749,8 @@ mod tests {
         let job1 = EnhanceJob {
             data: Arc::clone(&src),
             io_surface_id: 0,
+            regions: Default::default(),
+            display_ns: None,
             meta: crate::enhance::FrameMeta {
                 frame_seq: 1,
                 reset_epoch: 1,
@@ -712,6 +770,8 @@ mod tests {
         let job2 = EnhanceJob {
             data: Arc::clone(&src),
             io_surface_id: 0,
+            regions: Default::default(),
+            display_ns: None,
             meta: crate::enhance::FrameMeta {
                 frame_seq: 2,
                 reset_epoch: 1,

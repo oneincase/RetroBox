@@ -27,6 +27,8 @@ pub struct EnhancedFrameSet {
 
 #[derive(Clone, Debug)]
 pub struct ScheduledFrame {
+    /// Per-output flag: interpolation and the final keyframe can use different backends.
+    pub retro_applied_on_gpu: bool,
     pub alpha: f32,
     pub rgba: Arc<Vec<u8>>,
     pub width: u32,
@@ -96,6 +98,7 @@ pub struct EnhancementPipeline {
     fi_pass: Option<Box<dyn FrameInterpPass>>,
     fi_spec: Option<(FrameInterpInputSpec, BackendPreference)>,
     fi_keyframes_pushed: u64,
+    last_display: Option<(RetroFilterSpec, [u32; 2])>,
     last_reset_epoch: Option<u64>,
     last_sr_cache: Option<SrCacheEntry>,
     started_at: Instant,
@@ -115,6 +118,7 @@ impl EnhancementPipeline {
             fi_pass: None,
             fi_spec: None,
             fi_keyframes_pushed: 0,
+            last_display: None,
             last_reset_epoch: None,
             last_sr_cache: None,
             started_at: Instant::now(),
@@ -131,6 +135,7 @@ impl EnhancementPipeline {
         self.cadence.reset();
         self.scene_cut.reset();
         self.fi_keyframes_pushed = 0;
+        self.last_display = None;
         self.last_reset_epoch = None;
         self.last_sr_cache = None;
         if let Some(sr) = self.sr_pass.as_mut() {
@@ -288,6 +293,7 @@ impl EnhancementPipeline {
         u32,
         Option<NativeTextureHandle>,
         Option<Arc<NativeSurfaceLease>>,
+        bool,
     ) {
         self.ensure_sr_pass(sr_spec, options, eff_sr);
         let mut target = if prefer_native {
@@ -325,7 +331,7 @@ impl EnhancementPipeline {
                     } else if native.is_some() {
                         self.last_sr_cache = None;
                     }
-                    return (arc, target.width, target.height, native, lease);
+                    return (arc, target.width, target.height, native, lease, target.retro_applied_on_gpu);
                 }
             } else {
                 self.sr_pass = None;
@@ -334,9 +340,9 @@ impl EnhancementPipeline {
         }
         self.last_sr_cache = None;
         if let Some((rgba, w, h)) = input.as_cpu_rgba() {
-            (Arc::new(rgba.to_vec()), w, h, None, None)
+            (Arc::new(rgba.to_vec()), w, h, None, None, false)
         } else {
-            (Arc::new(Vec::new()), 0, 0, None, None)
+            (Arc::new(Vec::new()), 0, 0, None, None, false)
         }
     }
 
@@ -410,6 +416,13 @@ impl EnhancementPipeline {
     ) -> EnhancedFrameSet {
         self.handle_lifecycle_events();
 
+        let temporal = crate::graphics::effects::temporal(retro.effect);
+        // Same-size layout changes must not interpolate two different screen arrangements.
+        if self.last_display.is_some_and(|(prev, _)| prev.time.regions != retro.time.regions) {
+            self.reset_all_history();
+        }
+        let display = (retro, target_dims);
+        let display_changed = self.last_display.replace(display) != Some(display);
         let now_ms = self.started_at.elapsed().as_millis() as u64;
         let thermal_level = self.registry.host().thermal_status();
         let power_mode = self.registry.host().power_mode();
@@ -528,7 +541,7 @@ impl EnhancementPipeline {
             [out_w, out_h]
         };
 
-        let (sr_rgba, sr_w, sr_h, sr_native, sr_lease) =
+        let (sr_rgba, sr_w, sr_h, sr_native, sr_lease, sr_masked) =
             if eff_sr != SuperResMode::Off && in_w > 0 && in_h > 0 {
                 let sr_spec = SuperResInputSpec {
                     input_width: in_w,
@@ -544,7 +557,7 @@ impl EnhancementPipeline {
                     retro
                 };
                 let stage1_native = prefer_native && !fg_active;
-                if is_duplicate && !stage1_native {
+                if is_duplicate && !stage1_native && !temporal {
                     if let Some((c_spec, c_pref, c_mode, c_sharp, c_retro, cached, c_backend, masked)) =
                         &self.last_sr_cache
                     {
@@ -556,7 +569,7 @@ impl EnhancementPipeline {
                         {
                             telemetry.active_sr_backend = c_backend;
                             telemetry.retro_applied_on_gpu = *masked;
-                            (Arc::clone(cached), sr_target_w, sr_target_h, None, None)
+                            (Arc::clone(cached), sr_target_w, sr_target_h, None, None, *masked)
                         } else {
                             self.run_sr_stage(
                                 sr_spec,
@@ -626,7 +639,7 @@ impl EnhancementPipeline {
                 )
             } else if let Some((rgba, w, h)) = input.as_cpu_rgba() {
                 self.last_sr_cache = None;
-                (Arc::new(rgba.to_vec()), w, h, None, None)
+                (Arc::new(rgba.to_vec()), w, h, None, None, false)
             } else if let FramePayload::GpuTexture {
                 handle,
                 width,
@@ -636,10 +649,10 @@ impl EnhancementPipeline {
             } = input
             {
                 self.last_sr_cache = None;
-                (Arc::new(Vec::new()), *width, *height, Some(*handle), lease.clone())
+                (Arc::new(Vec::new()), *width, *height, Some(*handle), lease.clone(), false)
             } else {
                 self.last_sr_cache = None;
-                (Arc::new(Vec::new()), 0, 0, None, None)
+                (Arc::new(Vec::new()), 0, 0, None, None, false)
             };
 
         if sr_w == 0 || sr_h == 0 || (sr_rgba.is_empty() && sr_native.is_none()) {
@@ -700,13 +713,20 @@ impl EnhancementPipeline {
                 if is_duplicate && self.fi_keyframes_pushed >= 2 && self.fi_pass.is_some() {
                     telemetry.active_fg_backend = fg_backend;
                     telemetry.interp_factor = (phases.len() + 1) as u32;
-                    telemetry.keep_pacing = true;
+                    // A paused preview needs a fresh keyframe even if its source is unchanged.
+                    telemetry.keep_pacing = !display_changed && !temporal;
                 } else if !is_duplicate && self.fi_keyframes_pushed >= 2 && self.fi_pass.is_some() {
                     telemetry.active_fg_backend = fg_backend;
                     telemetry.interp_factor = (phases.len() + 1) as u32;
                     let mut fg_us_sum = 0u64;
                     let mut key_pushed_via_gpu = false;
+                    let mut start = 0.;
                     for &alpha in &phases {
+                        let mut stage2_retro = stage2_retro;
+                        let mut retro = retro;
+                        retro.time = retro.time.segment(start, alpha);
+                        stage2_retro.time = retro.time;
+                        start = alpha;
                         let mut interp_target = if stage2_native {
                             FrameTarget::new_native(sr_w, sr_h, stage2_retro)
                         } else {
@@ -738,7 +758,7 @@ impl EnhancementPipeline {
                                         quality: options.quality,
                                         content_class: meta.content_class,
                                     };
-                                    let (s_rgba, sw, sh, s_nat, s_lease) = self.run_sr_stage(
+                                    let (s_rgba, sw, sh, s_nat, s_lease, s_masked) = self.run_sr_stage(
                                         post_spec,
                                         &options,
                                         SuperResMode::Off,
@@ -755,6 +775,7 @@ impl EnhancementPipeline {
                                         width: sw,
                                         height: sh,
                                         native_handle: s_nat,
+                                        retro_applied_on_gpu: s_masked,
                                         native_lease: s_lease,
                                     });
                                 } else {
@@ -764,6 +785,7 @@ impl EnhancementPipeline {
                                         width: sr_w,
                                         height: sr_h,
                                         native_handle: interp_target.native_handle,
+                                        retro_applied_on_gpu: interp_target.retro_applied_on_gpu,
                                         native_lease: interp_target.native_lease,
                                     });
                                 }
@@ -771,6 +793,10 @@ impl EnhancementPipeline {
                         }
                     }
 
+                    let mut stage2_retro = stage2_retro;
+                    let mut retro = retro;
+                    retro.time = retro.time.segment(start, 1.);
+                    stage2_retro.time = retro.time;
                     // 对齐 Stage 3：若开启了原生零拷贝或 GPU 复古掩膜，通过 alpha=1.0 直接输出当前关键帧（零拷贝且与插帧统一纹理格式）
                     if !needs_post_scale
                         && (stage2_native || stage2_retro.effect > 0)
@@ -798,6 +824,7 @@ impl EnhancementPipeline {
                                     width: sr_w,
                                     height: sr_h,
                                     native_handle: key_target.native_handle,
+                                    retro_applied_on_gpu: key_target.retro_applied_on_gpu,
                                     native_lease: key_target.native_lease,
                                 });
                                 key_pushed_via_gpu = true;
@@ -814,7 +841,7 @@ impl EnhancementPipeline {
                             quality: options.quality,
                             content_class: meta.content_class,
                         };
-                        let (k_rgba, kw, kh, k_nat, k_lease) = self.run_sr_stage(
+                        let (k_rgba, kw, kh, k_nat, k_lease, k_masked) = self.run_sr_stage(
                             post_spec,
                             &options,
                             SuperResMode::Off,
@@ -832,6 +859,7 @@ impl EnhancementPipeline {
                                 width: kw,
                                 height: kh,
                                 native_handle: k_nat,
+                                retro_applied_on_gpu: k_masked,
                                 native_lease: k_lease,
                             });
                             key_pushed_via_gpu = true;
@@ -852,7 +880,7 @@ impl EnhancementPipeline {
                     }
                 }
             }
-            if scheduled.is_empty() && needs_post_scale && !telemetry.keep_pacing {
+            if scheduled.is_empty() && (needs_post_scale || temporal || (sr_native.is_some() && retro.effect != 0)) && !telemetry.keep_pacing {
                 let key_payload =
                     build_stage_payload(&sr_rgba, sr_w, sr_h, sr_native, &sr_lease);
                 let post_spec = SuperResInputSpec {
@@ -863,7 +891,7 @@ impl EnhancementPipeline {
                     quality: options.quality,
                     content_class: meta.content_class,
                 };
-                let (k_rgba, kw, kh, k_nat, k_lease) = self.run_sr_stage(
+                let (k_rgba, kw, kh, k_nat, k_lease, k_masked) = self.run_sr_stage(
                     post_spec,
                     &options,
                     SuperResMode::Off,
@@ -881,6 +909,7 @@ impl EnhancementPipeline {
                         width: kw,
                         height: kh,
                         native_handle: k_nat,
+                        retro_applied_on_gpu: k_masked,
                         native_lease: k_lease,
                     });
                 }
@@ -898,6 +927,7 @@ impl EnhancementPipeline {
                     width: sr_w,
                     height: sr_h,
                     native_handle: sr_native,
+                    retro_applied_on_gpu: sr_masked,
                     native_lease: sr_lease,
                 });
             }
@@ -908,6 +938,7 @@ impl EnhancementPipeline {
                 width: sr_w,
                 height: sr_h,
                 native_handle: sr_native,
+                retro_applied_on_gpu: sr_masked,
                 native_lease: sr_lease,
             });
         }

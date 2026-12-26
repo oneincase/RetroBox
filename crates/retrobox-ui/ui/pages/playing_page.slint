@@ -290,7 +290,7 @@ export component PlayingPage inherits Rectangle {
                     Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "camera"; }
                     shot-btn := TouchArea { mouse-cursor: pointer; clicked => { root.take-screenshot(); } }
                 }
-                if root.current-game-platform == "WIIU" || root.current-game-platform == "3DS" : Rectangle {
+                if UiText.supports-screen-switch(root.current-game-platform) : Rectangle {
                     width: Math.max(76px, screen-btn-lbl.preferred-width + 20px); height: 34px; border-radius: 10px;
                     background: screen-layout-btn.has-hover ? #FFFFFF24 : #FFFFFF12;
                     border-width: 1px; border-color: Theme.border-subtle;
@@ -298,7 +298,7 @@ export component PlayingPage inherits Rectangle {
                         x: 10px; height: parent.height;
                         text: root.screen-view-mode != ""
                             ? root.screen-view-mode
-                            : (root.current-game-platform == "3DS"
+                            : (root.current-game-platform == "3DS" || root.current-game-platform == "NDS"
                                 ? UiText.tx(is-english, "Top/Bot", "主/副屏")
                                 : UiText.tx(is-english, "TV/Pad", "分屏"));
                         color: Theme.status-info; font-size: Theme.font-meta; font-weight: 700; vertical-alignment: center;

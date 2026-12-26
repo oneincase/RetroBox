@@ -5,6 +5,10 @@ export global UiText {
         return is-english ? en : zh;
     }
 
+    pure public function supports-screen-switch(platform: string) -> bool {
+        return platform == "NDS" || platform == "3DS" || platform == "WIIU";
+    }
+
     pure public function supports-touch(platform: string) -> bool {
         return platform == "NDS" || platform == "3DS" || platform == "FLASH" || platform == "JAVA" || platform == "PSV" || platform == "WIIU";
     }

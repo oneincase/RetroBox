@@ -48,6 +48,9 @@ unsafe extern "C" {
         retro_strength: u32,
         retro_vis_w: u32,
         retro_vis_h: u32,
+        step_us: u32,
+        phase_us: u32,
+        regions: *const u32,
         prefer_native: bool,
         out_rgba: *mut u8,
         out_used_metalfx: *mut bool,
@@ -67,6 +70,9 @@ unsafe extern "C" {
         retro_strength: u32,
         retro_vis_w: u32,
         retro_vis_h: u32,
+        step_us: u32,
+        phase_us: u32,
+        regions: *const u32,
         prefer_native: bool,
         out_rgba: *mut u8,
         out_used_metalfx: *mut bool,
@@ -85,6 +91,9 @@ unsafe extern "C" {
         retro_strength: u32,
         retro_vis_w: u32,
         retro_vis_h: u32,
+        step_us: u32,
+        phase_us: u32,
+        regions: *const u32,
         prefer_native: bool,
         out_rgba: *mut u8,
         out_io_surface: *mut usize,
@@ -410,6 +419,9 @@ impl SuperResPass for MacosSuperResPass {
                         retro.strength,
                         retro.vis_width,
                         retro.vis_height,
+                        retro.time.step,
+                        retro.time.phase,
+                        retro.time.regions.pixels(dw,dh).as_ptr().cast(),
                         prefer_native,
                         out_ptr,
                         &mut used_mfx,
@@ -430,6 +442,9 @@ impl SuperResPass for MacosSuperResPass {
                         retro.strength,
                         retro.vis_width,
                         retro.vis_height,
+                        retro.time.step,
+                        retro.time.phase,
+                        retro.time.regions.pixels(dw,dh).as_ptr().cast(),
                         prefer_native,
                         out_ptr,
                         &mut used_mfx,
@@ -458,7 +473,9 @@ impl SuperResPass for MacosSuperResPass {
         } else {
             PixelLayout::Rgba8Unorm
         };
-        output.retro_applied_on_gpu = retro.effect > 0;
+        output.retro_applied_on_gpu = crate::graphics::effects::active(
+            retro.effect, retro.strength, [retro.vis_width, retro.vis_height], [output.width, output.height],
+        );
         if prefer_native && io_surface != 0 {
             output.rgba_out = Vec::new();
             output.native_handle = Some(NativeTextureHandle::AppleMetal {
@@ -611,6 +628,9 @@ impl FrameInterpPass for MacosFrameInterpPass {
                     retro.strength,
                     retro.vis_width,
                     retro.vis_height,
+                    retro.time.step,
+                    retro.time.phase,
+                    retro.time.regions.pixels(w,h).as_ptr().cast(),
                     prefer_native,
                     if prefer_native {
                         std::ptr::null_mut()
@@ -632,7 +652,9 @@ impl FrameInterpPass for MacosFrameInterpPass {
         } else {
             PixelLayout::Rgba8Unorm
         };
-        output.retro_applied_on_gpu = retro.effect > 0;
+        output.retro_applied_on_gpu = crate::graphics::effects::active(
+            retro.effect, retro.strength, [retro.vis_width, retro.vis_height], [output.width, output.height],
+        );
         if prefer_native && io_surface != 0 {
             output.rgba_out = Vec::new();
             output.native_handle = Some(NativeTextureHandle::AppleMetal {

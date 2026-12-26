@@ -30,6 +30,11 @@ impl Display {
             paced_queue:VecDeque::new(),
             telemetry:None,
             shown_original:false,
+            display_time:Duration::ZERO,
+            last_play_tick:None,
+            last_effect_time:Duration::ZERO,
+            reduce_motion:false,
+            curve:None,
             repaint:true,
             hint:false,
             last_area:[0,0],
@@ -102,7 +107,6 @@ impl Display {
         let scope=if self.scope=="*"{if en{"Global".to_owned()}else{"全局默认".to_owned()}}else if self.scope.starts_with("game/"){if en{"This game".to_owned()}else{"当前游戏".to_owned()}}else{platforms::display_for(p)};
         let presets=if en{["Pixel","Soft","Arcade","CRT","LCD","Custom"]}else{["清晰像素","柔和平滑","街机扫描线","CRT 显像管","LCD 网格","自定义"]};
         let ratio=if en{["Original","Core","4:3","Stretch","Wide Fill"]}else{["原始比例","核心推荐","4:3","拉伸铺满","横屏铺满"]};
-        let effects=if en{["Off","Scanlines","CRT","LCD"]}else{["关闭","扫描线","CRT 显像管","LCD 网格"]};
         let internal = retrobox_emulator::libretro::internal_resolution_capability(p)
             .map(|cap| cap.label_for(o.internal).to_owned());
         let sr_label = match (o.enhance.super_res, en) {
@@ -128,7 +132,7 @@ impl Display {
         let mut values:Vec<String>=vec![scope.into(),presets[o.preset()].into(),ratio[o.aspect as usize].into(),
             match o.zoom{0=>if en{"Fit"}else{"适应窗口"}.into(),1=>if en{"Integer"}else{"自动整数"}.into(),n=>format!("{}×",n-1)},
             match (o.linear,en){(true,true)=>"Bilinear",(true,false)=>"双线性",(false,true)=>"Nearest",_=>"最近邻"}.into(),
-            effects[o.effect as usize].into(),format!("{}%",o.strength),
+            graphics::effects::label(o.effect, en).into(),format!("{}%",o.strength),
             if p=="nds"{if en{"Locked"}else{"双屏锁定"}.into()}else{format!("{} px",o.crop)},
             if let Some(label) = internal {
                 let kind = match (p, en) {
@@ -166,7 +170,16 @@ impl Display {
             platforms::display_for(p)
         };
         ui.set_gfx_scope_platform(scope_platform.into());
-        ui.set_gfx_values(Rc::new(VecModel::from(values.into_iter().map(SharedString::from).collect::<Vec<_>>())).into());
+        let model = ui.get_gfx_values();
+        if model.row_count() == values.len() {
+            for (index, value) in values.into_iter().enumerate() {
+                if model.row_data(index).as_deref() != Some(value.as_str()) {
+                    model.set_row_data(index, value.into());
+                }
+            }
+        } else {
+            ui.set_gfx_values(Rc::new(VecModel::from(values.into_iter().map(SharedString::from).collect::<Vec<_>>())).into());
+        }
     }
     pub(super) fn edit(&mut self,ui:&AppWindow,rt:&Runtime,row:i32,d:i32){
         match row {
@@ -227,7 +240,7 @@ impl Display {
     /// 若与当前界面已呈现实例完全相同且 Slint 仍持有有效图像，跳过重复纹理上传。
 
     pub(super) fn refresh_info(&mut self,ui:&AppWindow,rt:&Runtime){
-        let [w,h,_,dh,effect,_,_,_] = self.params;
+        let [w,h,dw,dh,effect,strength,_,crop] = self.params;
         if w == 0 { return; }
         let en = ui.get_is_english();
         let mult = dh as f32 / h.max(1) as f32;
@@ -239,7 +252,23 @@ impl Display {
         let hint = if self.hint {
             if en {" · scaled to fit"} else {" · 空间不足按适配显示"}
         } else { "" };
-        let back = if self.fallback && effect >= 2 {
+        let surface = self.processed.as_ref().map_or([dw, dh], |frame| frame.dims);
+        let visible = [w,h].map(|v| v.saturating_sub(2 * crop).max(1));
+        let back = if ui.get_gfx_original() || strength == 0 {
+            ""
+        } else if effect == 13 && ui.get_reduce_motion() {
+            if en {" · VHS disabled by Reduce Motion"} else {" · 已减少动态效果，录像带已停用"}
+        } else if graphics::effects::temporal(effect) && rt.speed() != 1 {
+            if en {" · Disabled in fast-forward"} else {" · 快进时停用"}
+        } else if matches!(effect,8..=10 | 13) && self.display_regions(rt,[w,h],crop).is_none() {
+            if en {" · Unsupported screen layout"} else {" · 当前屏幕布局暂不支持此效果"}
+        } else if effect == 0 {
+            ""
+        } else if matches!(effect, 6 | 7) && !graphics::effects::active(effect, strength, visible, surface) {
+            if en {" · Mask needs >2×"} else {" · 点阵需超过 2×"}
+        } else if self.fallback && matches!(effect, 4..=13) {
+            if en {" · CPU filter"} else {" · CPU 滤镜"}
+        } else if self.fallback && matches!(effect, 2 | 3) {
             if en {" · CPU fallback approximates CRT/LCD"} else {" · CPU 回退近似 CRT/LCD"}
         } else { "" };
         let backend = if rt.has_game() && self.current == game_key(rt) {
@@ -307,10 +336,25 @@ impl Display {
         } else {
             String::new()
         };
+        let group = if ui.get_gfx_index() == 5 && back.is_empty() {
+            match (effect, en) {
+                (1..=3, true) => " · Classic",
+                (1..=3, false) => " · 经典",
+                (4..=5, true) => " · Palette",
+                (4..=5, false) => " · 调色",
+                (6..=7, true) => " · Screen mask",
+                (6..=7, false) => " · 屏幕纹理",
+                (8..=10, true) => " · Analog video",
+                (8..=10, false) => " · 模拟视频",
+                (11..=13, true) => " · Motion",
+                (11..=13, false) => " · 动态效果",
+                _ => "",
+            }
+        } else { "" };
         let info = if en {
-            format!("{backend}Source {w}×{h} · Display {mult_s}{enh_badge}{hint}{back}")
+            format!("{backend}Source {w}×{h} · Display {mult_s}{back}{group}{enh_badge}{hint}")
         } else {
-            format!("{backend}源 {w}×{h} · 显示 {mult_s}{enh_badge}{hint}{back}")
+            format!("{backend}源 {w}×{h} · 显示 {mult_s}{back}{group}{enh_badge}{hint}")
         };
         if ui.get_gfx_info().as_str() != info { ui.set_gfx_info(info.into()); }
     }

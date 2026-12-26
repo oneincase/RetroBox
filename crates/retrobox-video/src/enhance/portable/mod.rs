@@ -33,6 +33,7 @@ struct SharedWgpuEngine {
     queue: Queue,
     bind_layout: BindGroupLayout,
     sr_pipeline: ComputePipeline,
+    spatial: crate::graphics::spatial::SpatialPass,
     flow_coarse_pipeline: ComputePipeline,
     flow_smooth_pipeline: ComputePipeline,
     warp_present_pipeline: ComputePipeline,
@@ -64,7 +65,10 @@ impl SharedWgpuEngine {
             pollster::block_on(adapter.request_device(&DeviceDescriptor::default(), None))
                 .map_err(|e| e.to_string())?;
         device.push_error_scope(ErrorFilter::Validation);
-        let shader = device.create_shader_module(include_wgsl!("enhance.wgsl"));
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("enhance.wgsl"),
+            source: ShaderSource::Wgsl(concat!(include_str!("../../graphics/effects.wgsl"), include_str!("enhance.wgsl")).into()),
+        });
         if let Some(err) = pollster::block_on(device.pop_error_scope()) {
             return Err(format!("enhance.wgsl shader compile error: {err}"));
         }
@@ -148,6 +152,7 @@ impl SharedWgpuEngine {
                 compilation_options: Default::default(),
             })
         };
+        let spatial = crate::graphics::spatial::SpatialPass::new(&device);
         let sr_pipeline = make_pipe("main_sr", "RetroBox enhance SR");
         let flow_coarse_pipeline = make_pipe("main_flow_coarse", "RetroBox enhance Flow Coarse");
         let flow_smooth_pipeline = make_pipe("main_flow_smooth", "RetroBox enhance Flow Smooth");
@@ -160,6 +165,7 @@ impl SharedWgpuEngine {
             queue,
             bind_layout,
             sr_pipeline,
+            spatial,
             flow_coarse_pipeline,
             flow_smooth_pipeline,
             warp_present_pipeline,
@@ -260,6 +266,7 @@ impl SharedWgpuEngine {
             .map(|b| (b.curr_bytes, b.prev_bytes, b.dst_bytes, b.flow_bytes))
             != Some((curr_bytes, prev_bytes, dst_bytes, flow_bytes))
         {
+            self.spatial.reset_source();
             self.buffers = Some(self.allocate(curr_bytes, prev_bytes, dst_bytes, flow_bytes));
             self.fi_curr_is_uploaded = false;
             self.fi_flow_dirty = true;
@@ -373,7 +380,9 @@ impl SharedWgpuEngine {
             pass.set_bind_group(0, &b.bind, &[]);
             pass.dispatch_workgroups(dw.div_ceil(8), dh.div_ceil(8), 1);
         }
-        encoder.copy_buffer_to_buffer(&b.dst, 0, &b.read, 0, dst_bytes);
+        let result = self.spatial.encode(&self.device, &self.queue, &mut encoder, &b.dst,
+            [dw, dh, retro.effect, retro.strength, retro.vis_width, retro.vis_height, retro.time.step, retro.time.phase],retro.time.regions);
+        encoder.copy_buffer_to_buffer(result, 0, &b.read, 0, dst_bytes);
         self.queue.submit([encoder.finish()]);
         self.readback_dst(self.buffers.as_ref().unwrap())
     }
@@ -448,7 +457,9 @@ impl SharedWgpuEngine {
             pass.set_bind_group(0, &b.bind, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
-        encoder.copy_buffer_to_buffer(&b.dst, 0, &b.read, 0, bytes);
+        let result = self.spatial.encode(&self.device, &self.queue, &mut encoder, &b.dst,
+            [w, h, retro.effect, retro.strength, retro.vis_width, retro.vis_height, retro.time.step, retro.time.phase],retro.time.regions);
+        encoder.copy_buffer_to_buffer(result, 0, &b.read, 0, bytes);
         self.queue.submit([encoder.finish()]);
         self.readback_dst(self.buffers.as_ref().unwrap())
     }
@@ -593,7 +604,9 @@ impl SuperResPass for WgpuSuperResPass {
         output.width = dw;
         output.height = dh;
         output.layout = PixelLayout::Rgba8Unorm;
-        output.retro_applied_on_gpu = retro.effect > 0;
+        output.retro_applied_on_gpu = crate::graphics::effects::active(
+            retro.effect, retro.strength, [retro.vis_width, retro.vis_height], [output.width, output.height],
+        );
         output.rgba_out = pixels;
         Ok(PassMetrics {
             pass_us: t0.elapsed().as_micros() as u64,
@@ -690,7 +703,9 @@ impl FrameInterpPass for WgpuFrameInterpPass {
         output.width = self.spec.width;
         output.height = self.spec.height;
         output.layout = PixelLayout::Rgba8Unorm;
-        output.retro_applied_on_gpu = retro.effect > 0;
+        output.retro_applied_on_gpu = crate::graphics::effects::active(
+            retro.effect, retro.strength, [retro.vis_width, retro.vis_height], [output.width, output.height],
+        );
         output.rgba_out = pixels;
         Ok(PassMetrics {
             pass_us: t0.elapsed().as_micros() as u64,

@@ -36,16 +36,16 @@ fn fetch_curr(pos: vec2<i32>) -> vec3<f32> {
 
 fn fetch_prev_clamped(pos: vec2<i32>, min_y: i32, max_y: i32) -> vec3<f32> {
     let q = vec2<u32>(
-        clamp(pos.x, 0, i32(p.src.x) - 1),
-        clamp(pos.y, min_y, max_y),
+        u32(clamp(pos.x, 0, i32(p.src.x) - 1)),
+        u32(clamp(pos.y, min_y, max_y)),
     );
     return unpack4x8unorm(src_prev[q.y * p.src.x + q.x]).rgb;
 }
 
 fn fetch_curr_clamped(pos: vec2<i32>, min_y: i32, max_y: i32) -> vec3<f32> {
     let q = vec2<u32>(
-        clamp(pos.x, 0, i32(p.src.x) - 1),
-        clamp(pos.y, min_y, max_y),
+        u32(clamp(pos.x, 0, i32(p.src.x) - 1)),
+        u32(clamp(pos.y, min_y, max_y)),
     );
     return unpack4x8unorm(src_curr[q.y * p.src.x + q.x]).rgb;
 }
@@ -82,6 +82,9 @@ fn color_dist(a: vec3<f32>, b: vec3<f32>) -> f32 {
 fn apply_retro_mask_wgsl(rgb: vec3<f32>, gid: vec2<u32>, dst: vec2<u32>) -> vec3<f32> {
     if p.retro_effect == 0u || p.retro_strength == 0u || p.retro_vis.x == 0u || p.retro_vis.y == 0u || dst.x == 0u || dst.y == 0u {
         return rgb;
+    }
+    if p.retro_effect >= 4u && p.retro_effect <= 7u {
+        return display_effect(rgb, gid, dst, p.retro_vis, p.retro_effect, p.retro_strength);
     }
     let scale = vec2<f32>(dst) / vec2<f32>(p.retro_vis);
     let amount = f32(min(p.retro_strength, 100u)) * 0.01 * smoothstep(1.0, 2.0, scale.y);

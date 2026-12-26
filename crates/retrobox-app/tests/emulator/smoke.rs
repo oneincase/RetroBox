@@ -992,3 +992,285 @@ fn synthetic_nes_ten_minute_soak() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[ignore = "requires melonDS, RETROBOX_NDS_ROM and a temporary RETROBOX_BIOS_DIR"]
+fn nds_screen_layout_switches_live_in_worker() {
+    let _guard = SERIAL.lock().unwrap();
+    let rom = PathBuf::from(env::var_os("RETROBOX_NDS_ROM").unwrap());
+    let bios = PathBuf::from(env::var_os("RETROBOX_BIOS_DIR").unwrap());
+    let saves = bios.join("nds-layout-test-saves");
+    std::fs::create_dir_all(&saves).unwrap();
+    let remote = runtime::core_process::Remote::start_with_dirs(
+        env!("CARGO_BIN_EXE_retrobox").as_ref(), &rom, &bios, Some(&saves), "nds", Default::default(),
+    ).expect("start melonDS worker");
+    let key = "melonds_screen_layout";
+    let entry = remote.cached_core_options().into_iter().find(|e| e.key == key).unwrap();
+    println!("melonDS layouts: {:?}", entry.values);
+    for layout in ["Top/Bottom", "Hybrid Top", "Top Only", "Bottom Only", "Left/Right", "Top/Bottom"] {
+        assert!(entry.values.iter().any(|(v, _)| v == layout));
+        // Exercise the pause-menu path as well as live changes.
+        let paused = layout == "Bottom Only";
+        if paused {
+            remote.set_paused(true);
+        }
+        remote.set_core_option(key, layout).expect("update NDS layout");
+        assert_eq!(remote.cached_core_option_value(key).as_deref(), Some(layout));
+        if paused {
+            remote.set_paused(false);
+        }
+        let mut dims = None;
+        for _ in 0..30 {
+            if let Some((_, w, h)) = remote.frame(0, None).expect("NDS frame").image {
+                dims = Some((w, h));
+            }
+        }
+        let size = dims.expect("NDS frame after layout change");
+        println!("[nds-screen] {layout} -> {size:?}");
+        match layout {
+            "Top/Bottom" => assert_eq!(size, (256, 384)),
+            "Hybrid Top" => assert!(size.0 > 512 && size.1 == 384),
+            "Top Only" | "Bottom Only" => assert_eq!(size, (256, 192)),
+            "Left/Right" => assert_eq!(size, (512, 192)),
+            _ => unreachable!(),
+        }
+        assert_eq!(remote.cached_core_option_value(key).as_deref(), Some(layout));
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "requires RETROBOX_TEST_PLATFORM, matching RETROBOX_<PLATFORM>_ROM, core and temporary RETROBOX_BIOS_DIR"]
+fn dual_screen_shader() {
+    let _guard = SERIAL.lock().unwrap();
+    let platform = env::var("RETROBOX_TEST_PLATFORM").unwrap();
+    let rom =
+        PathBuf::from(env::var_os(format!("RETROBOX_{}_ROM", platform.to_uppercase())).unwrap());
+    let bios = PathBuf::from(env::var_os("RETROBOX_BIOS_DIR").unwrap());
+    let saves = bios.join("display-test-saves");
+    std::fs::create_dir_all(&saves).unwrap();
+    let remote = runtime::core_process::Remote::start_with_dirs(
+        env!("CARGO_BIN_EXE_retrobox").as_ref(),
+        &rom,
+        &bios,
+        Some(&saves),
+        &platform,
+        Default::default(),
+    )
+    .expect("start worker");
+    let key = match platform.as_str() {
+        "nds" => "melonds_screen_layout",
+        "3ds" => "citra_layout_option",
+        "wiiu" => "cemu_screen_layout1",
+        _ => panic!("unknown platform"),
+    };
+    let entry = remote
+        .cached_core_options()
+        .into_iter()
+        .find(|e| e.key == key)
+        .unwrap();
+    use retrobox_video::{
+        enhance::*,
+        graphics::{regions::Regions, spawn_enhance_worker, EnhanceJob},
+    };
+    use std::sync::Arc;
+    let (tx, rx) = spawn_enhance_worker();
+    let mut seq = 0;
+    let mut count = 0;
+    let expected = match platform.as_str() {
+        "nds" | "3ds" => 160,
+        _ => 120,
+    };
+    for (layout, _) in entry.values {
+        for &bottom in if platform == "3ds" {
+            &[false, true][..]
+        } else {
+            &[false][..]
+        } {
+            remote.set_core_option(key, &layout).unwrap();
+            if platform == "3ds" {
+                remote
+                    .set_core_option("citra_swap_screen", if bottom { "Bottom" } else { "Top" })
+                    .unwrap();
+            }
+            let mut frame = None;
+            for n in 0..1200 {
+                // Advance 3DS startup prompts in the isolated test save directory.
+                let out = remote
+                    .frame(
+                        if platform == "3ds" && n > 90 && n % 45 < 4 {
+                            1 << 8
+                        } else {
+                            0
+                        },
+                        None,
+                    )
+                    .unwrap();
+                if n < 24 {
+                    continue;
+                }
+                let img = out.image.or_else(|| {
+                    let (id, w, h) = out.io_surface?;
+                    retrobox_video::metal_frontend::readback_iosurface_id_rgba(id, w, h)
+                        .map(|data| (data, w, h))
+                });
+                let Some((data, w, h)) = img else { continue };
+                if data
+                    .chunks_exact(4)
+                    .step_by(17)
+                    .any(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 525)
+                    && data
+                        .chunks_exact(4)
+                        .step_by(17)
+                        .filter(|p| p[0].abs_diff(p[1]) > 8 || p[1].abs_diff(p[2]) > 8)
+                        .take(10)
+                        .count()
+                        == 10
+                {
+                    frame = Some((data, w, h));
+                    break;
+                }
+            }
+            // Let the title finish its startup transition before changing the Citra surface again.
+            if platform == "3ds" && layout == "Single Screen Only" && !bottom {
+                for _ in 0..60 {
+                    remote.frame(0, None).unwrap();
+                }
+            }
+            let (data, w, h) =
+                frame.unwrap_or_else(|| panic!("no color frame {layout} bottom={bottom}"));
+            println!("mode {layout} bottom={bottom} {w}x{h}");
+            assert_eq!(
+                remote.cached_core_option_value(key).as_deref(),
+                Some(layout.as_str())
+            );
+            if platform == "3ds" {
+                assert_eq!(
+                    remote
+                        .cached_core_option_value("citra_swap_screen")
+                        .as_deref(),
+                    Some(if bottom { "Bottom" } else { "Top" })
+                );
+            }
+            let regions = Regions::resolve(&platform, &layout, bottom, [w, h], 0).unwrap();
+            let rects = regions.pixels(w, h);
+            // Exercise the same inverse transform as the presenter and the worker input RPC.
+            let touch = match (platform.as_str(), layout.as_str()) {
+                ("nds", "Top Only") | ("wiiu", "Default Screen") => None,
+                ("3ds", "Single Screen Only") if !bottom => None,
+                ("nds", "Top/Bottom" | "Left/Right") => Some(1),
+                ("nds", "Hybrid Top") => Some(2),
+                ("3ds", "Default Top-Bottom Screen") => Some(1),
+                ("3ds", "Large Screen, Small Screen" | "Side by Side") if !bottom => Some(1),
+                ("wiiu", "Both Screens" | "Side by Side" | "Top Bottom") => Some(1),
+                _ => Some(0),
+            };
+            if let Some(i) = touch {
+                let [l, t, r, b] = rects[i].map(|v| v as f32);
+                let (x, y) = ((l + r) / (2. * w as f32), (t + b) / (2. * h as f32));
+                let (u, v) = regions.pointer(x, y, 85, [w, h]).unwrap();
+                assert!((u - x).abs() < 1e-5 && (v - y).abs() < 1e-5);
+                let axis = |n: f32| ((2. * n - 1.) * 32767.).round() as i16;
+                remote
+                    .frame(
+                        0,
+                        Some(libretro::PointerInput {
+                            x: axis(u),
+                            y: axis(v),
+                            pressed: true,
+                        }),
+                    )
+                    .unwrap();
+                remote.frame(0, None).unwrap();
+            }
+            let data = Arc::new(data);
+            let black = Arc::new([0, 0, 0, 255].repeat((w * h) as usize));
+            for native in [false, true] {
+                let mut draw = |effect, source: &Arc<Vec<u8>>, scale: u32| {
+                    seq += 1;
+                    let (dw, dh) = (w * scale / 10, h * scale / 10);
+                    tx.send(EnhanceJob {
+                        data: source.clone(),
+                        regions,
+                        io_surface_id: 0,
+                        meta: FrameMeta {
+                            frame_seq: seq,
+                            pts_ns: seq * 16_667_000,
+                            content_class: content_class_for_platform(&platform, w, h),
+                            ..Default::default()
+                        },
+                        display_ns: None,
+                        params: [w, h, dw, dh, effect, 85, 0, 0],
+                        enhance: EnhanceOptions {
+                            backend: BackendPreference::PlatformNative,
+                            quality: SuperResQuality::TargetOutput,
+                            super_res: if native {
+                                SuperResMode::Spatial
+                            } else {
+                                SuperResMode::Off
+                            },
+                            frame_gen: FrameGenMode::Off,
+                            sharpness: 0,
+                            ..Default::default()
+                        },
+                        zero_copy_present: false,
+                        bypass_enhance: false,
+                        generation: seq,
+                    })
+                    .unwrap();
+                    let out = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+                    let f = out.frames.last().expect("missing output");
+                    if native {
+                        assert!(
+                            out.telemetry.active_sr_backend.starts_with("apple."),
+                            "{}",
+                            out.telemetry.active_sr_backend
+                        );
+                    }
+                    assert_eq!(
+                        (f.width, f.height, f.rgba.len()),
+                        (dw, dh, (dw * dh * 4) as usize)
+                    );
+                    assert!(
+                        out.gpu && (effect == 0 || f.retro_applied_on_gpu),
+                        "GPU effect {effect}"
+                    );
+                    f.rgba.clone()
+                };
+                let base = if native { 15 } else { 10 };
+                let dark = draw(0, &black, base);
+                let clean = draw(0, &data, base);
+                let large = draw(0, &data, 21);
+                for id in 4..=13 {
+                    let mask = matches!(id, 6 | 7);
+                    // Use a black field for reproducible rising LCD and falling phosphor transitions.
+                    if id == 11 {
+                        draw(id, &black, base);
+                    }
+                    if id == 12 {
+                        draw(id, &data, base);
+                    }
+                    let src = if id == 12 { &black } else { &data };
+                    let result = draw(id, src, if mask { 21 } else { base });
+                    let reference = if id == 12 {
+                        &dark
+                    } else if mask {
+                        &large
+                    } else {
+                        &clean
+                    };
+                    let changed = result
+                        .chunks_exact(4)
+                        .zip(reference.chunks_exact(4))
+                        .filter(|(a, b)| a[..3] != b[..3])
+                        .count();
+                    println!("effect {id} native={native} changed={changed}");
+                    assert!(changed > 0, "effect {id} unchanged");
+                    count += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(count, expected);
+    println!("verified {platform} {count}");
+}

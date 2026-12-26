@@ -9,7 +9,7 @@ use retrobox_video::enhance::{
     NativeSurfaceLease, NativeTextureHandle, ScheduledFrame, SuperResMode,
 };
 use retrobox_video::graphics::{
-    self, EnhanceJob, EnhanceOutput, Picture, Profiles,
+    self, regions::Regions, EnhanceJob, EnhanceOutput, Picture, Profiles,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::collections::VecDeque;
@@ -52,6 +52,7 @@ pub(super) fn should_bypass_to_raw_surface(
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct RenderJobSignature {
+    regions: Regions,
     w: u32,
     h: u32,
     io_surface_id: u32,
@@ -193,6 +194,11 @@ pub struct Display {
     pub(super) paced_queue: VecDeque<(Instant, OutputFrame)>,
     pub(super) telemetry: Option<EnhancementTelemetry>,
     pub(super) shown_original: bool,
+    pub(super) display_time: Duration,
+    pub(super) last_play_tick: Option<Instant>,
+    pub(super) last_effect_time: Duration,
+    pub(super) reduce_motion: bool,
+    pub(super) curve: Option<(u32, u32, u32, u32, Regions, [u32;2])>,
     pub(super) repaint: bool,
     pub(super) hint: bool,
     pub(super) last_area: [u32; 2],
@@ -313,9 +319,11 @@ pub fn render_for_test(data: Arc<Vec<u8>>, params: [u32; 8]) -> Option<Vec<u8>> 
 #[cfg(test)]
 pub(crate) fn job_for_test(data:Arc<Vec<u8>>,params:[u32;8])->EnhanceJob{
     EnhanceJob{
+        regions: Regions::default(),
         data,
         io_surface_id:0,
         meta:FrameMeta::default(),
+        display_ns:None,
         params,
         enhance:Default::default(),
         bypass_enhance:false,
@@ -353,6 +361,7 @@ fn late_filter_output_cannot_replace_a_new_session_or_native_frame() {
     let result = |generation| EnhanceOutput {
         job: EnhanceJob { generation, ..job_for_test(Arc::new(vec![0; 4]), [1,1,1,1,0,0,0,0]) },
         frames: vec![retrobox_video::enhance::ScheduledFrame {
+            retro_applied_on_gpu: false,
             alpha: 1.0,
             rgba: Arc::new(vec![0; 4]),
             width: 1,
@@ -372,6 +381,22 @@ fn late_filter_output_cannot_replace_a_new_session_or_native_frame() {
 }
 
 #[test]
+fn curved_display_maps_stylus_back_through_crop_and_rejects_black_corners() {
+    let mut display = Display::new();
+    display.curve = Some((100, 100, 80, 4, Regions::default(), [100,80]));
+    assert_eq!(display.stylus_uv(0.5, 0.5), Some((0.5, 0.5)));
+    assert_eq!(display.stylus_uv(0., 0.), None);
+    let (u,v) = display.stylus_uv(0.75,0.5).unwrap();
+    assert!((u - (4. + 0.755625 * 92.) / 100.).abs() < 1e-5);
+    assert_eq!(v,0.5);
+    display.shown_original = true;
+    assert_eq!(display.stylus_uv(0.,0.), Some((0.,0.)));
+    display.shown_original = false;
+    display.invalidate_output();
+    assert_eq!(display.stylus_uv(0.,0.), Some((0.,0.)));
+}
+
+#[test]
 fn interpolated_frames_schedule_into_pacing_queue_and_trigger_high_refresh() {
     let mut display = Display::new();
     let telemetry = EnhancementTelemetry {
@@ -388,6 +413,7 @@ fn interpolated_frames_schedule_into_pacing_queue_and_trigger_high_refresh() {
         job: EnhanceJob { generation: 1, ..job_for_test(Arc::new(vec![0; 4]), [1,1,2,2,0,0,1,0]) },
         frames: vec![
             retrobox_video::enhance::ScheduledFrame {
+                retro_applied_on_gpu: false,
                 alpha: 0.5,
                 rgba: Arc::new(vec![10; 16]),
                 width: 2,
@@ -396,6 +422,7 @@ fn interpolated_frames_schedule_into_pacing_queue_and_trigger_high_refresh() {
                 native_lease: None,
             },
             retrobox_video::enhance::ScheduledFrame {
+                retro_applied_on_gpu: false,
                 alpha: 1.0,
                 rgba: Arc::new(vec![20; 16]),
                 width: 2,
@@ -520,6 +547,7 @@ fn perf_info_and_submit_track_fg_backends_backpressure_and_1x_sharpen() {
     let (tx, rx) = mpsc::sync_channel(1);
     display.tx = tx;
     let sig = RenderJobSignature {
+        regions: Regions::default(),
         w: 2,
         h: 2,
         io_surface_id: 0,

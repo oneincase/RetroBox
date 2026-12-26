@@ -139,6 +139,7 @@ impl Default for FrameMeta {
 /// 增强阶段可选后置复古显示滤镜（Stage 3：在 GPU 输出前直接合成，消除大尺寸 CPU 克隆与遍历）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RetroFilterSpec {
+    pub time: crate::graphics::temporal::DisplayParams,
     pub effect: u32,
     pub strength: u32,
     pub vis_width: u32,

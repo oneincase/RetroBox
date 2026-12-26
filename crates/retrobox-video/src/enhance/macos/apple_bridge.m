@@ -55,6 +55,31 @@ static NSString *const kRetroBoxMetalMsl =
 "        return rgb;\n"
 "    }\n"
 "    float2 scale = float2(dst) / float2(vis);\n"
+"    float a = float(min(strength, 100u)) * 0.01f;\n"
+"    if (effect == 4u || effect == 5u) {\n"
+"        float3 c = floor(saturate(rgb) * 255.0f + 0.5f);\n"
+"        float y = dot(c, float3(299.0f, 587.0f, 114.0f));\n"
+"        float3 tint = float3(1.0f, 0.72f, 0.30f) * (y / 1000.0f);\n"
+"        if (effect == 4u) {\n"
+"            tint = float3(15, 56, 15);\n"
+"            if (y >= 191250.0f) tint = float3(155, 188, 15);\n"
+"            else if (y >= 127500.0f) tint = float3(139, 172, 15);\n"
+"            else if (y >= 63750.0f) tint = float3(48, 98, 48);\n"
+"        }\n"
+"        return mix(rgb, tint / 255.0f, a);\n"
+"    }\n"
+"    if (effect == 6u || effect == 7u) {\n"
+"        float fade = a * smoothstep(2.0f, 3.0f, min(scale.x, scale.y));\n"
+"        uint channel = (gid.x + gid.y % 2u) % 3u;\n"
+"        float gap = 0.0f;\n"
+"        if (effect == 7u) {\n"
+"            channel = ((2u * gid.x + 1u) * vis.x * 3u / (2u * dst.x)) % 3u;\n"
+"            float fy = fract((float(gid.y) + 0.5f) * float(vis.y) / float(dst.y));\n"
+"            gap = smoothstep(0.65f, 1.0f, fy);\n"
+"        }\n"
+"        float3 mask = select(float3(0.55f), float3(0.0f), uint3(channel) == uint3(0u, 1u, 2u));\n"
+"        return rgb * (1.0f - fade * (mask + 0.35f * gap));\n"
+"    }\n"
 "    float amount = float(min(strength, 100u)) * 0.01f * smoothstep(1.0f, 2.0f, scale.y);\n"
 "    if (amount <= 0.0001f) {\n"
 "        return rgb;\n"
@@ -79,6 +104,95 @@ static NSString *const kRetroBoxMetalMsl =
 "    return rgb;\n"
 "}\n"
 "\n"
+"inline uint tape_hash(uint n) {\n"
+"    uint a = (n ^ (n >> 16u)) * 0x7feb352du;\n"
+"    uint b = (a ^ (a >> 15u)) * 0x846ca68bu;\n"
+"    return b ^ (b >> 16u);\n"
+"}\n"
+"kernel void spatial_display(\n"
+"    texture2d<float, access::sample> src [[texture(0)]],\n"
+"    texture2d<float, access::write> dst [[texture(1)]],\n"
+"    constant uint4 *rects [[buffer(2)]],\n"
+"    device uchar4 *history [[buffer(1)]],\n"
+"    constant EnhanceParams &p [[buffer(0)]],\n"
+"    uint2 gid [[thread_position_in_grid]]) {\n"
+"    if (any(gid >= p.dst)) return;\n"
+"    constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+"    float2 uv = (float2(gid) + 0.5f) / float2(p.dst);\n"
+"    float a = float(min(p.retro_strength,100u)) * 0.01f;\n"
+"    float3 c = src.read(gid).rgb;\n"
+"    uint4 rect = uint4(0);\n"
+"    for (int i=0;i<3;i++) {\n"
+"        if (all(gid>=rects[i].xy) && all(gid<rects[i].zw)) {rect=rects[i]; break;}\n"
+"    }\n"
+"    if (rect.z==0) {dst.write(float4(c,1.0f),gid); return;}\n"
+"    int2 lo=int2(rect.xy), hi=int2(rect.zw)-1;\n"
+"    bool behind=any(rect!=rects[0]);\n"
+"    float3 result = c;\n"
+"    if (p.retro_effect == 13u) {\n"
+"        uint seed = tape_hash((p.pad.y / 16667u) ^ ((gid.y/3u)*131u));\n"
+"        int shift = int(seed%5u)-2;\n"
+"        float grain = (float(tape_hash(seed ^ gid.x ^ (gid.y*719u)) & 255u)-127.5f)*(0.16f/255.0f);\n"
+"        float3 tape;\n"
+"        for (int k=0;k<3;k++) {\n"
+"            int sx=clamp(int(gid.x)+shift+k-1,lo.x,hi.x);\n"
+"            if (behind && all(uint2(sx,gid.y)>=rects[0].xy) && all(uint2(sx,gid.y)<rects[0].zw)) sx=gid.x;\n"
+"            tape[k]=src.read(uint2(sx,gid.y))[k];\n"
+"        }\n"
+"        result = mix(c,tape+grain,a);\n"
+"    } else if (p.retro_effect==11u || p.retro_effect==12u) {\n"
+"        uint index = gid.y*p.dst.x+gid.x;\n"
+"        if (p.pad.x>0u) {\n"
+"            float3 h=float3(history[index].rgb)/255.0f;\n"
+"            float dt=float(p.pad.x-1u)/a;\n"
+"            if (p.pad.x==1u) {\n"
+"                result=h;\n"
+"            } else if (p.retro_effect==11u) {\n"
+"                float3 tau=select(float3(48000.0f),float3(92000.0f),c<h);\n"
+"                float3 diff=fabs(c-h);\n"
+"                result=h+sign(c-h)*min(diff,max(float3(1.0f/255.0f),diff*(1.0f-exp(-dt/tau))));\n"
+"            } else {\n"
+"                float3 decay=exp(-dt/float3(75000.0f,115000.0f,55000.0f));\n"
+"                result=max(c,min(h*decay,h-1.0f/255.0f));\n"
+"            }\n"
+"        }\n"
+"        history[index]=uchar4(uchar3(round(saturate(result)*255.0f)),255);\n"
+"    } else if (p.retro_effect == 8u) {\n"
+"        float3 glow = 0.0f;\n"
+"        for (int j=-1; j<=1; ++j) {\n"
+"            for (int i=-1; i<=1; ++i) {\n"
+"                uint2 q = uint2(clamp(int2(gid)+int2(i,j), lo, hi));\n"
+"                if (behind && all(q>=rects[0].xy) && all(q<rects[0].zw)) q=gid;\n"
+"            float3 v = src.read(q).rgb;\n"
+"                float weight = float((2-abs(i))*(2-abs(j))) / 16.0f;\n"
+"                glow += weight * v * smoothstep(0.45f, 0.9f, luma3(v));\n"
+"            }\n"
+"        }\n"
+"        float gate = smoothstep(1.0f,2.0f,float(p.dst.y)/float(p.retro_vis.y));\n"
+"        float scan = gate * smoothstep(0.45f,1.0f,fract(uv.y * float(p.retro_vis.y)));\n"
+"        result = c * (1.0f - 0.36f*a*scan) + (1.0f-c)*glow*(0.95f*a);\n"
+"    } else if (p.retro_effect == 9u) {\n"
+"        float3 chroma = 0.0f;\n"
+"        for (int i=-2; i<=2; ++i) {\n"
+"            uint2 q = uint2(clamp(int(gid.x)+i, lo.x, hi.x), gid.y);\n"
+"            if (behind && all(q>=rects[0].xy) && all(q<rects[0].zw)) q=gid;\n"
+"            float3 v = src.read(q).rgb;\n"
+"            float weight = float(3-int(abs(i))-min(i,0)) / 12.0f;\n"
+"            chroma += weight * (v-luma3(v));\n"
+"        }\n"
+"        result = mix(c, luma3(c)+chroma, a);\n"
+"    } else {\n"
+"        float2 extent=float2(rect.zw-rect.xy);\n"
+"        float2 q = (float2(gid-rect.xy)+0.5f)/extent*2.0f-1.0f;\n"
+"        float r2 = dot(q,q);\n"
+"        float2 warped = 0.5f + q*(0.5f+0.045f*a*r2);\n"
+"        float2 xy=clamp(float2(rect.xy)+warped*extent,float2(lo)+0.5f,float2(hi)+0.5f);\n"
+"        if (behind && all(xy>float2(rects[0].xy)-0.5f) && all(xy<float2(rects[0].zw)+0.5f)) xy=float2(gid)+0.5f;\n"
+"        result = any(warped < 0.0f) || any(warped > 1.0f) ? float3(0.0f)\n"
+"            : src.sample(linearSampler,xy/float2(p.dst)).rgb*(1.0f-0.2f*a*r2);\n"
+"    }\n"
+"    dst.write(float4(result,1.0f),gid);\n"
+"}\n"
 "kernel void baseline_scale_sr(\n"
 "    texture2d<float, access::sample> in_tex [[texture(0)]],\n"
 "    texture2d<float, access::write> out_tex [[texture(1)]],\n"
@@ -497,6 +611,9 @@ typedef struct {
 @property (nonatomic, strong) id<MTLCommandQueue> queue;
 @property (nonatomic, strong) id<MTLLibrary> library;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoBaseline;
+@property (nonatomic, strong) id<MTLComputePipelineState> psoSpatialDisplay;
+@property (nonatomic, strong) id<MTLTexture> fiSpatialTex;
+@property (nonatomic, strong) id<MTLBuffer> displayHistory;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoPixelArt;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoEasu;
 @property (nonatomic, strong) id<MTLComputePipelineState> psoRcasRetro;
@@ -867,7 +984,7 @@ static bool rb_ensure_fi_resources(RbMacosCtx *ctx, uint32_t w, uint32_t h) {
     id<MTLTexture> flow0 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l0W, l0H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
     id<MTLTexture> flow1 = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l1W, l1H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
     id<MTLTexture> flowS = rb_make_private_tex_fmt(ctx.device, MTLPixelFormatRGBA16Float, l1W, l1H, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-    id<MTLTexture> outTex = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderWrite);
+    id<MTLTexture> outTex = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
 
     size_t bytes = (size_t)w * (size_t)h * 4;
     id<MTLBuffer> u0 = [ctx.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
@@ -891,6 +1008,7 @@ static bool rb_ensure_fi_resources(RbMacosCtx *ctx, uint32_t w, uint32_t h) {
     ctx.fiFlowTex1 = flow1;
     ctx.fiFlowSmoothTex = flowS;
     ctx.fiOutTex = outTex;
+    ctx.fiSpatialTex = nil;
     ctx.fiUploadBuf0 = u0;
     ctx.fiUploadBuf1 = u1;
     ctx.fiPendingCmd0 = nil;
@@ -916,6 +1034,7 @@ void *rb_macos_ctx_create(void) {
         ctx.device = device;
         ctx.queue = queue;
         ctx.library = lib;
+        ctx.psoSpatialDisplay = rb_make_pso(device, lib, @"spatial_display");
         ctx.psoBaseline = rb_make_pso(device, lib, @"baseline_scale_sr");
         ctx.psoPixelArt = rb_make_pso(device, lib, @"pixel_art_sr");
         ctx.psoEasu = rb_make_pso(device, lib, @"easu_spatial_sr");
@@ -1070,6 +1189,30 @@ bool rb_macos_iosurface_readback(uintptr_t ptr, uint32_t w, uint32_t h, uint8_t 
     return true;
 }
 
+static bool rb_spatial_display(RbMacosCtx *ctx, id<MTLCommandBuffer> cmd,
+                               id<MTLTexture> src, id<MTLTexture> dst, const RbMetalParams *params, const uint32_t *regions) {
+    if (!ctx.psoSpatialDisplay || !src || !dst || src == dst) return false;
+    id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
+    bool persistence = params->retro_effect == 11 || params->retro_effect == 12;
+    NSUInteger bytes = persistence ? (NSUInteger)params->dst_w * params->dst_h * 4 : 16;
+    RbMetalParams timed = *params;
+    if (!ctx.displayHistory || ctx.displayHistory.length < bytes) {
+        ctx.displayHistory = [ctx.device newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+        if (!ctx.displayHistory) { [comp endEncoding]; return false; }
+        timed.pad0 = 0;
+    }
+    [comp setBuffer:ctx.displayHistory offset:0 atIndex:1];
+    [comp setComputePipelineState:ctx.psoSpatialDisplay];
+    [comp setTexture:src atIndex:0];
+    [comp setTexture:dst atIndex:1];
+    [comp setBytes:regions length:12*sizeof(uint32_t) atIndex:2];
+    [comp setBytes:&timed length:sizeof(timed) atIndex:0];
+    [comp dispatchThreadgroups:MTLSizeMake((params->dst_w+7)/8, (params->dst_h+7)/8, 1)
+         threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    [comp endEncoding];
+    return true;
+}
+
 static bool rb_run_sr_command(
     RbMacosCtx *ctx,
     id<MTLCommandBuffer> cmd,
@@ -1084,6 +1227,9 @@ static bool rb_run_sr_command(
     uint32_t retro_strength,
     uint32_t retro_vis_w,
     uint32_t retro_vis_h,
+    uint32_t step_us,
+    uint32_t phase_us,
+    const uint32_t *regions,
     bool prefer_native,
     uint8_t *out_rgba,
     bool *out_used_metalfx,
@@ -1114,12 +1260,13 @@ static bool rb_run_sr_command(
         .retro_vis_h = retro_vis_h,
         .flow_w = 0,
         .flow_h = 0,
-        .pad0 = 0,
-        .pad1 = 0,
+        .pad0 = step_us,
+        .pad1 = phase_us,
     };
 
     bool usedMetalFx = false;
-    id<MTLTexture> finalTex = prefer_native ? ioTex : ctx.srOutTex;
+    bool spatial = retro_effect >= 8 && retro_effect <= 13 && retro_strength > 0;
+    id<MTLTexture> finalTex = prefer_native && !spatial ? ioTex : ctx.srOutTex;
 
     if ((mode == 0 || mode == 3) && ctx.spatialScalerObj != nil && out_w >= in_w && out_h >= in_h) {
         if (@available(macOS 13.0, *)) {
@@ -1145,7 +1292,7 @@ static bool rb_run_sr_command(
                 usedMetalFx = true;
 
                 if (sharpness > 0 || retro_effect > 0 || prefer_native) {
-                    id<MTLTexture> dst = prefer_native ? ioTex : ctx.srPostTex;
+                    id<MTLTexture> dst = prefer_native && !spatial ? ioTex : ctx.srPostTex;
                     id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
                     [comp setComputePipelineState:ctx.psoRcasRetro];
                     [comp setTexture:ctx.srOutTex atIndex:0];
@@ -1177,6 +1324,11 @@ static bool rb_run_sr_command(
         [comp endEncoding];
     }
 
+    if (spatial) {
+        id<MTLTexture> dest = prefer_native ? ioTex : (finalTex == ctx.srOutTex ? ctx.srPostTex : ctx.srOutTex);
+        if (!rb_spatial_display(ctx, cmd, finalTex, dest, &params, regions)) return false;
+        finalTex = dest;
+    }
     if (!prefer_native) {
         rb_readback_tex(cmd, finalTex, ctx.srReadbackBuf, out_w, out_h);
     } else if (!ctx.device.hasUnifiedMemory) {
@@ -1217,6 +1369,9 @@ bool rb_macos_upscale(
     uint32_t retro_strength,
     uint32_t retro_vis_w,
     uint32_t retro_vis_h,
+    uint32_t step_us,
+    uint32_t phase_us,
+    const uint32_t *regions,
     bool prefer_native,
     uint8_t *out_rgba,
     bool *out_used_metalfx,
@@ -1239,7 +1394,7 @@ bool rb_macos_upscale(
         rb_upload_rgba_to_tex(cmd, ctx.srUploadBuf, in_rgba, in_w, in_h, ctx.srInTex);
         return rb_run_sr_command(
             ctx, cmd, ctx.srInTex, in_w, in_h, out_w, out_h,
-            mode, sharpness, retro_effect, retro_strength, retro_vis_w, retro_vis_h,
+            mode, sharpness, retro_effect, retro_strength, retro_vis_w, retro_vis_h, step_us, phase_us, regions,
             prefer_native, out_rgba, out_used_metalfx, out_io_surface, out_io_slot);
     }
 }
@@ -1257,6 +1412,9 @@ bool rb_macos_upscale_iosurface(
     uint32_t retro_strength,
     uint32_t retro_vis_w,
     uint32_t retro_vis_h,
+    uint32_t step_us,
+    uint32_t phase_us,
+    const uint32_t *regions,
     bool prefer_native,
     uint8_t *out_rgba,
     bool *out_used_metalfx,
@@ -1283,7 +1441,7 @@ bool rb_macos_upscale_iosurface(
         if (!cmd) return false;
         return rb_run_sr_command(
             ctx, cmd, inTex, in_w, in_h, out_w, out_h,
-            mode, sharpness, retro_effect, retro_strength, retro_vis_w, retro_vis_h,
+            mode, sharpness, retro_effect, retro_strength, retro_vis_w, retro_vis_h, step_us, phase_us, regions,
             prefer_native, out_rgba, out_used_metalfx, out_io_surface, out_io_slot);
     }
 }
@@ -1399,6 +1557,9 @@ bool rb_macos_fi_interp(
     uint32_t retro_strength,
     uint32_t retro_vis_w,
     uint32_t retro_vis_h,
+    uint32_t step_us,
+    uint32_t phase_us,
+    const uint32_t *regions,
     bool prefer_native,
     uint8_t *out_rgba,
     uintptr_t *out_io_surface,
@@ -1513,7 +1674,8 @@ bool rb_macos_fi_interp(
             }
         }
 
-        id<MTLTexture> dstTex = prefer_native ? ioTex : ctx.fiOutTex;
+        bool spatial = retro_effect >= 8 && retro_effect <= 13 && retro_strength > 0;
+        id<MTLTexture> dstTex = prefer_native && !spatial ? ioTex : ctx.fiOutTex;
         {
             RbMetalParams params = {
                 .src_w = w,
@@ -1530,8 +1692,8 @@ bool rb_macos_fi_interp(
                 .retro_vis_h = retro_vis_h,
                 .flow_w = ctx.fiL1W,
                 .flow_h = ctx.fiL1H,
-                .pad0 = 0,
-                .pad1 = 0,
+                .pad0 = step_us,
+                .pad1 = phase_us,
             };
             id<MTLComputeCommandEncoder> comp = [cmd computeCommandEncoder];
             [comp setComputePipelineState:ctx.psoWarpPresent];
@@ -1543,6 +1705,14 @@ bool rb_macos_fi_interp(
             [comp dispatchThreadgroups:MTLSizeMake((w + 7) / 8, (h + 7) / 8, 1)
                  threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
             [comp endEncoding];
+            if (spatial) {
+                if (!prefer_native && !ctx.fiSpatialTex) {
+                    ctx.fiSpatialTex = rb_make_private_tex(ctx.device, w, h, MTLTextureUsageShaderWrite);
+                }
+                id<MTLTexture> dest = prefer_native ? ioTex : ctx.fiSpatialTex;
+                if (!rb_spatial_display(ctx, cmd, dstTex, dest, &params, regions)) return false;
+                dstTex = dest;
+            }
         }
 
         if (!prefer_native) {

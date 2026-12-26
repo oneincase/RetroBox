@@ -2034,6 +2034,13 @@ impl Remote {
         unpack_disc(self.state.disc_status.load(Ordering::Relaxed))
     }
 
+    /// 触笔移动等高频回调仅读单项，不做 IPC 或复制完整选项列表。
+    pub fn cached_core_option_value(&self, key: &str) -> Option<String> {
+        self.state.cached_options.lock().ok()?.iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| entry.current_value.clone())
+    }
+
     /// 从缓存读取全部核心选项（毫秒级非阻塞，永不卡住 UI 线程）。
     pub fn cached_core_options(&self) -> Vec<CoreOptionEntry> {
         self.state

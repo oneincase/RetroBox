@@ -603,6 +603,33 @@ fn psp_quality_panel_routes_controls_and_cancel_discards_draft() {
 }
 
 #[test]
+fn shader_panel_cycles_previews_cancels_and_saves() {
+    use slint::Model;
+    let ui = window();
+    let rt = Rc::new(RefCell::new(Runtime::new_headless(load_platform_core)));
+    let io = ui_io::UiIo::new(&ui, rt.clone());
+    let path = std::env::temp_dir().join(format!("retrobox-shader-{}.json", rand::random::<u64>()));
+    let _display = graphics::bind(&ui, &io, rt.clone(), path.clone());
+    ui.set_gfx_open(true);
+    ui.invoke_graphics(10, 0);
+    ui.set_gfx_index(5);
+    for label in ["扫描线", "CRT 显像管", "LCD 网格", "GB 四色", "琥珀单色", "街机荫罩", "掌机 RGB 点阵", "柔光 CRT", "复合视频", "曲面显像管", "慢响应 LCD", "荧光余辉", "模拟录像带", "关闭"] {
+        ui.invoke_ui_action("right".into());
+        assert_eq!(ui.get_gfx_values().row_data(5).unwrap(), label);
+    }
+    ui.invoke_graphics(12, 0);
+    assert!(rt.borrow().display_profiles.entries.is_empty());
+    ui.set_gfx_open(true);
+    ui.invoke_graphics(10, 0);
+    ui.set_gfx_index(5);
+    ui.invoke_ui_action("left".into());
+    assert_eq!(ui.get_gfx_values().row_data(1).unwrap(), "自定义");
+    ui.invoke_graphics(11, 0);
+    assert_eq!(rt.borrow().display_profiles.effective("*", "nes").effect, 13);
+    std::fs::remove_file(path).ok();
+}
+
+#[test]
 fn enhance_panel_controls_super_res_sharpness_and_frame_gen() {
     use retrobox_video::enhance::{FrameGenMode, SuperResMode};
     use slint::Model;
@@ -3566,6 +3593,32 @@ fn batch3a_core_options_filter_and_psv_wiiu_quick_actions_work() {
     });
     settle();
     assert_eq!(screen_toggles.get(), 3);
+
+    ui.set_current_game_platform("NDS".into());
+    ui.set_screen_view_mode("主屏 (上)".into());
+    let click_screen = |position| {
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        settle();
+    };
+    settle();
+    click_screen(top_3ds_btn);
+    assert_eq!(screen_toggles.get(), 4, "NDS playing strip");
+    ui.set_pause_open(true);
+    settle();
+    click_screen(wiiu_btn);
+    assert_eq!(screen_toggles.get(), 5, "NDS pause shortcut");
+    ui.set_menu_index(8);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 10);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(screen_toggles.get(), 6, "NDS keyboard / pad confirm");
+    assert!(ui.get_pause_open());
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 11);
+    ui.invoke_ui_action("up".into());
+    assert_eq!(ui.get_menu_index(), 10);
 }
 
 #[test]
@@ -3663,7 +3716,7 @@ fn batch4a_p0_pairing_escape_gfx_conflict_zorder_and_toast_fixes() {
     settle();
     assert!(ui.get_gfx_open(), "confirm on Reset row must NOT close GfxOverlay");
     assert_eq!(ui.get_gfx_values().row_data(15).unwrap(), "已继承默认");
-    // Click dedicated ‹ button on row 5 (Shader) -> steps -1 (Off -> LCD), not +1
+    // Click dedicated ‹ button on row 5 (Shader) -> steps -1 (Off -> VHS), not +1
     let row5_before = ui.get_gfx_values().row_data(5).unwrap();
     ui.set_gfx_index(5);
     // panel x = 1280 - 412 - 18 = 850; Flickable x = 860, row width = 388, val-x = 130 -> ‹ center ≈ 862 + 130 + 14 = 1006
@@ -3671,7 +3724,7 @@ fn batch4a_p0_pairing_escape_gfx_conflict_zorder_and_toast_fixes() {
     click_at(1006.0, 235.0);
     let row5_after = ui.get_gfx_values().row_data(5).unwrap();
     assert_ne!(row5_before, row5_after);
-    assert_eq!(row5_after, "LCD 网格", "clicking ‹ on Shader (Off) must decrement to LCD");
+    assert_eq!(row5_after, "模拟录像带", "clicking ‹ on Shader (Off) must wrap to VHS");
     ui.invoke_graphics(12, 0);
     assert!(!ui.get_gfx_open());
     let _ = std::fs::remove_file(path);

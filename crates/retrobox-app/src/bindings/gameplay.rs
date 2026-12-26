@@ -132,9 +132,62 @@ pub(crate) fn next_3ds_screen_preset(layout: &str, swap: &str) -> (&'static str,
     }
 }
 
-/// 依据 Wii U (`cemu_screen_layout1`) 或 3DS (`citra_layout_option` + `citra_swap_screen`) 格式化快捷切换角标文案。
+const NDS_LAYOUT: &str = "melonds_screen_layout";
+const NDS_PRESETS: [(&str, &str, &str); 5] = [
+    ("Top/Bottom", "上下双屏", "Top/Bot"),
+    ("Hybrid Top", "大上小下", "Lg Top"),
+    ("Top Only", "主屏 (上)", "Top"),
+    ("Bottom Only", "副屏 (下)", "Bottom"),
+    ("Left/Right", "左右双屏", "Side"),
+];
+
+fn nds_layout(rt: &Runtime) -> Option<String> {
+    match &rt.remote {
+        Some(remote) => remote.cached_core_option_value(NDS_LAYOUT),
+        None => retrobox_emulator::libretro::core_option_value(NDS_LAYOUT),
+    }
+}
+
+fn nds_label(layout: &str, en: bool) -> &str {
+    NDS_PRESETS.iter().chain([
+        ("Bottom/Top", "下上双屏", "Bot/Top"),
+        ("Hybrid Bottom", "大下小上", "Lg Bot"),
+        ("Right/Left", "右左双屏", "Side R"),
+    ].iter()).find(|(raw, _, _)| raw.eq_ignore_ascii_case(layout.trim()))
+        .map(|(_, zh, english)| if en { *english } else { *zh }).unwrap_or(layout)
+}
+
+fn next_nds_layout(current: &str, choices: &[(String, String)]) -> Option<String> {
+    let start = NDS_PRESETS.iter().position(|(raw, _, _)| raw.eq_ignore_ascii_case(current.trim()))
+        .map_or(0, |i| i + 1);
+    NDS_PRESETS.iter().cycle().skip(start).take(NDS_PRESETS.len())
+        .find_map(|(raw, _, _)| choices.iter()
+            .find(|(v, _)| v.eq_ignore_ascii_case(raw) && !v.eq_ignore_ascii_case(current))
+            .map(|(v, _)| v.clone()))
+}
+
+fn nds_next_option(entries: &[retrobox_emulator::libretro::CoreOptionEntry]) -> Result<String, String> {
+    entries.iter().find(|e| e.key == NDS_LAYOUT)
+        .and_then(|e| next_nds_layout(&e.current_value, &e.values))
+        .ok_or_else(|| "melonDS screen layout unavailable".to_owned())
+}
+
+fn finish_nds_switch(ui: &AppWindow, rt: &Runtime, result: Result<(), String>) {
+    let en = ui.get_is_english();
+    if let Err(error) = result {
+        eprintln!("NDS screen switch: {error}");
+        ui.set_toast(if en { "NDS screen switch failed" } else { "NDS 切屏失败" }.into());
+        return;
+    }
+    let mode = screen_view_mode_label(rt, en);
+    ui.set_screen_view_mode(mode.clone().into());
+    ui.set_toast(if en { format!("NDS Screen: {mode}") } else { format!("NDS 主/副屏：{mode}") }.into());
+}
+
+/// 根据核心实际选项显示游玩顶栏与暂停菜单的当前布局。
 pub(crate) fn screen_view_mode_label(rt: &Runtime, en: bool) -> String {
     match rt.platform.as_str() {
+        "nds" => nds_label(nds_layout(rt).as_deref().unwrap_or("Top/Bottom"), en).to_owned(),
         "wiiu" => {
             let entries = rt.core_option_entries();
             let Some(entry) = entries.iter().find(|e| e.key == "cemu_screen_layout1") else {
@@ -169,7 +222,7 @@ pub(crate) fn screen_view_mode_label(rt: &Runtime, en: bool) -> String {
     }
 }
 
-/// 平台触控坐标修正：在 Wii U 纯 TV 视图（未展示 GamePad）或 3DS 仅上屏视图（下屏隐藏）下屏蔽误触点击。
+/// 纯 TV 或仅上屏时忽略触控。其余布局将整帧归一化坐标交给核心转换。
 pub(crate) fn map_stylus_coords(
     platform: &str,
     screen_layout: Option<&str>,
@@ -190,6 +243,8 @@ pub(crate) fn map_stylus_coords(
                 return None;
             }
         }
+    } else if platform == "nds" && screen_layout.is_some_and(|v| v.eq_ignore_ascii_case("Top Only")) {
+        return None;
     } else if platform == "3ds" {
         if let Some(layout) = screen_layout {
             if layout.eq_ignore_ascii_case("single:top") {
@@ -255,10 +310,13 @@ pub(super) fn bind_gameplay_actions(
     pending_launch: &PendingLaunchSlot,
 ) {
     ui.on_stylus({
+        let display = Rc::clone(display);
         let runtime = Rc::clone(runtime);
         move |x, y, down| {
             let mut rt = runtime.borrow_mut();
-            let layout = if rt.platform == "wiiu" {
+            let layout = if rt.platform == "nds" {
+                nds_layout(&rt)
+            } else if rt.platform == "wiiu" {
                 rt.core_option_entries()
                     .into_iter()
                     .find(|e| e.key == "cemu_screen_layout1")
@@ -283,7 +341,9 @@ pub(super) fn bind_gameplay_actions(
             } else {
                 None
             };
-            match map_stylus_coords(&rt.platform, layout.as_deref(), x, y) {
+            let mapped = display.borrow().stylus_uv(x, y)
+                .and_then(|(u, v)| map_stylus_coords(&rt.platform, layout.as_deref(), u, v));
+            match mapped {
                 Some((mx, my)) => rt.input.touch(mx, my, down),
                 None => rt.input.touch(-1.0, -1.0, false),
             }
@@ -375,7 +435,7 @@ pub(super) fn bind_gameplay_actions(
             if let Some(ui) = ui_handle.upgrade() {
                 let opening = !ui.get_pause_open();
                 if opening {
-                    let (id, wiiu_mode, has_motion, r_tilt) = {
+                    let (id, screen_mode, has_motion, r_tilt) = {
                         let rt = runtime.borrow();
                         rt.audio.flush();
                         eprintln!(
@@ -391,7 +451,7 @@ pub(super) fn bind_gameplay_actions(
                             rt.input.is_right_stick_tilt_active(),
                         )
                     };
-                    ui.set_screen_view_mode(wiiu_mode.into());
+                    ui.set_screen_view_mode(screen_mode.into());
                     ui.set_core_has_motion(has_motion);
                     ui.set_right_stick_tilt_active(r_tilt);
                     if let Some(id) = id {
@@ -544,6 +604,32 @@ pub(super) fn bind_gameplay_actions(
             let Some(ui) = ui_handle.upgrade() else {
                 return;
             };
+            if runtime.borrow().platform == "nds" {
+                let mut rt = runtime.borrow_mut();
+                rt.cancel_touch();
+                if let Some(remote) = rt.remote.clone() {
+                    let session = Arc::downgrade(&remote);
+                    io.run_core(
+                        move || {
+                            // Resolve on the serial core lane so rapid taps see the last completed change.
+                            let next = nds_next_option(&remote.cached_core_options())?;
+                            remote.set_core_option(NDS_LAYOUT, &next)
+                        },
+                        move |ui, rt, result| {
+                            let rt = rt.borrow();
+                            if rt.platform == "nds" && rt.remote.as_ref().is_some_and(|current|
+                                session.ptr_eq(&Arc::downgrade(current))) {
+                                finish_nds_switch(ui, &rt, result);
+                            }
+                        },
+                    );
+                } else {
+                    let result = nds_next_option(&rt.core_option_entries())
+                        .and_then(|next| retrobox_emulator::libretro::set_core_option(NDS_LAYOUT, &next));
+                    finish_nds_switch(&ui, &rt, result);
+                }
+                return;
+            }
             let rt = runtime.borrow();
             if rt.platform == "3ds" {
                 let entries = rt.core_option_entries();
@@ -1191,3 +1277,34 @@ pub(super) fn bind_gameplay_actions(
     });
 }
 
+#[cfg(test)]
+mod nds_tests {
+    use super::*;
+
+    #[test]
+    fn quick_layouts_use_core_values_and_skip_missing_modes() {
+        let mut choices: Vec<_> = NDS_PRESETS.iter()
+            .map(|(v, _, _)| (v.to_string(), "localized".to_owned())).collect();
+        choices.reverse();
+        let mut current = "Top/Bottom".to_owned();
+        for next in ["Hybrid Top", "Top Only", "Bottom Only", "Left/Right", "Top/Bottom"] {
+            current = next_nds_layout(&current, &choices).unwrap();
+            assert_eq!(current, next);
+        }
+        choices.retain(|(v, _)| !v.starts_with("Hybrid"));
+        assert_eq!(next_nds_layout("Top/Bottom", &choices).as_deref(), Some("Top Only"));
+        assert_eq!(next_nds_layout("Bottom/Top", &choices).as_deref(), Some("Top/Bottom"));
+        assert_eq!(next_nds_layout("Top Only", &[]), None);
+        assert_eq!(nds_label("Top Only", false), "主屏 (上)");
+        assert_eq!(nds_label("Bottom Only", true), "Bottom");
+        assert_eq!(nds_label("Hybrid Bottom", false), "大下小上");
+    }
+
+    #[test]
+    fn nds_top_only_suppresses_stylus_without_rescaling_other_layouts() {
+        assert_eq!(map_stylus_coords("nds", Some("Top Only"), 0.4, 0.8), None);
+        for layout in ["Bottom Only", "Top/Bottom", "Left/Right", "Hybrid Top"] {
+            assert_eq!(map_stylus_coords("nds", Some(layout), 0.4, 0.8), Some((0.4, 0.8)));
+        }
+    }
+}

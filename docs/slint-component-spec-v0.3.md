@@ -10,7 +10,14 @@
 
 菜单仅对映射后的方向动作接受键盘重复事件。手柄方向首次输入立即响应，按住 320 ms 后每 120 ms 重复一次，最近按下的方向优先。左摇杆触发阈值取配置死区与 20% 中的较大值，释放阈值为触发值的 70%。
 
+## 游玩顶栏与分屏
+
 游玩顶栏菜单和分屏按钮分别至少 72 和 76px，长文本可继续扩展。
+
+NDS 共用 3DS 的顶栏布局按钮和暂停菜单“切换主/副屏”（焦点 10）。上下键从画面设置进入切屏，再到工具栏。按 Enter 或手柄确认键循环切换，保持暂停状态。角标显示当前布局，切换成功后同步刷新并显示提示。
+
+- 快捷顺序为上下双屏 → 大上小下 → 主屏（上）→ 副屏（下）→ 左右双屏 → 上下双屏。按 melonDS 的 `melonds_screen_layout` 原始值匹配，跳过未提供的模式。反向布局仍可在核心选项中选择。
+- 切换前释放触笔并清空待发送的点击。只显示上屏时屏蔽触控，其他模式向核心传递当前画面的归一化坐标。原 L2 映射保持不变。
 
 配对密钥迁移时显示 `rotating`，上次操作中断时显示 `rotation-pending`。允许在原账户继续。
 
@@ -88,7 +95,7 @@ WebDAV 测试连接只做探测，保存配置写入凭据。切换地址或用�
   - `CoverFallback` 新增 `show-title` 开关消除卡片底部重复标题及与 `No BIOS`/`No Core` 角标叠压；`GameCard` 网格底栏改 2 行书名消除重复平台字样，非焦点/非悬浮卡片禁用隐形收藏/更多点击热区并增加悬浮描边；
   - 首页按 `Esc / B` 改为触发 `request-app-exit()` 退出确认弹窗；空库首页支持 `← →` 切换「扫描文件夹」与「打开单个 ROM」；`LibraryPage` 通过 `search-bar-open` 保持空搜索栏稳定直至显式 `Esc`/清空防点击偏移，且 `follow-grid()` 计入单平台告警条高度；`open-bios-settings(show-cores)` 依当前游戏缺失项精准定位核心或 BIOS 选项卡；
   - `launch_io_error_localized` 与启动校验错误全面双语化，`format_backup_row_with_title` 将备份列表映射为可读游戏名与本地化槽位文案（含原生存档/自动存档），首页 Hero 与 `ExitConfirmOverlay` 修正 PSV/Wii U 原生存档语义；语言切换即时刷新已缓存更新日志与备份文案，顶栏齿轮与设置侧栏分类 0 在有新版本可用/就绪时展示提醒角标。
-- **PSV / Wii U / 3DS 快捷交互与 `CoreOptionsOverlay` 筛选**：`PlayingPage` 窗口态保留完整顶栏拖拽捕获带（非触控 `44px` / 触控 `32px`），游玩页顶栏与暂停页（`menu-index 10`，键盘/手柄可达）统一支持 Wii U `cemu_screen_layout1` 与 3DS `citra_layout_option`（默认单主屏 `Single Screen Only` + `Top`）+ `citra_swap_screen` 一键主/副屏切换（`screen-view-mode` / `toggle-screen-view`，在 Wii U 纯 TV 视图与 3DS 仅上屏视图下自动屏蔽误触点击），支持 PSV `L2` 背部触控锁存；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
+- **PSV / Wii U / 3DS / NDS 快捷交互与 `CoreOptionsOverlay` 筛选**：`PlayingPage` 窗口态保留完整顶栏拖拽捕获带（非触控 `44px` / 触控 `32px`），游玩页顶栏与暂停页（`menu-index 10`，键盘/手柄可达）统一支持 Wii U `cemu_screen_layout1` 与 3DS `citra_layout_option`（默认单主屏 `Single Screen Only` + `Top`）+ `citra_swap_screen` 一键主/副屏切换（`screen-view-mode` / `toggle-screen-view`，在 Wii U 纯 TV 视图与 3DS 仅上屏视图下自动屏蔽误触点击），支持 PSV `L2` 背部触控锁存；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
 
 ## 5. 跨平台窗口兼容与设置页焦点扩展（v0.2.0–v0.3.0）
 

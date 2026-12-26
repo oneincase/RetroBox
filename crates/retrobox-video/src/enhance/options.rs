@@ -216,6 +216,8 @@ impl EnhanceOptions {
 /// 根据平台标识和当前输出尺寸推断默认内容语义。
 pub fn content_class_for_platform(platform: &str, width: u32, height: u32) -> ContentClass {
     match platform {
+        // Only the vertically stacked DS layout has a horizontal seam.
+        "nds" if width >= height => ContentClass::Pixel2D,
         "nds" => ContentClass::DualScreen {
             split_y_px: height / 2,
             gap_px: 0,
@@ -252,4 +254,13 @@ pub fn platform_default_enhance(platform: &str) -> EnhanceOptions {
         _ => {}
     }
     opts
+}
+
+#[test]
+fn nds_only_splits_vertically_stacked_screens() {
+    for (w, h) in [(256, 192), (512, 192), (772, 384)] {
+        assert_eq!(content_class_for_platform("nds", w, h), ContentClass::Pixel2D);
+    }
+    assert_eq!(content_class_for_platform("nds", 256, 384),
+        ContentClass::DualScreen { split_y_px: 192, gap_px: 0 });
 }

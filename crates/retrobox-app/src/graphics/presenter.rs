@@ -3,6 +3,30 @@
 use super::*;
 
 impl Display {
+    pub(super) fn display_regions(
+        &self,
+        rt: &Runtime,
+        size: [u32; 2],
+        crop: u32,
+    ) -> Option<Regions> {
+        if self.showing_sample || !rt.has_game() {
+            return Some(Regions::default());
+        }
+        let key = match rt.platform.as_str() {
+            "nds" => "melonds_screen_layout",
+            "3ds" => "citra_layout_option",
+            "wiiu" => "cemu_screen_layout1",
+            _ => return Some(Regions::default()),
+        };
+        let option = |key: &str| match &rt.remote {
+            Some(remote) => remote.cached_core_option_value(key),
+            None => retrobox_emulator::libretro::core_option_value(key),
+        };
+        let bottom =
+            rt.platform == "3ds" && option("citra_swap_screen").as_deref() == Some("Bottom");
+        Regions::resolve(&rt.platform, &option(key)?, bottom, size, crop)
+    }
+
     pub(crate) fn wants_high_refresh_tick(&self) -> bool {
         self.telemetry.as_ref().is_some_and(|t| {
             t.effective_fg != FrameGenMode::Off
@@ -257,6 +281,10 @@ impl Display {
         self.generation += 1;
         self.applied = self.generation;
         self.processed = None;
+        self.curve = None;
+        self.last_play_tick = None;
+        self.last_effect_time = Duration::ZERO;
+        self.display_time = Duration::ZERO;
         self.paced_queue.clear();
         self.telemetry = None;
         self.fallback = false;
@@ -331,6 +359,13 @@ impl Display {
 
     pub(super) fn accept_output(&mut self, out: EnhanceOutput) {
         if out.job.generation <= self.applied { return; }
+        // Keep normal frame pacing, but never publish a preview for an obsolete shader.
+        if out.job.generation < self.generation && self.submitted.as_ref().is_some_and(|latest| {
+            latest.sig.params[4..6] != out.job.params[4..6]
+                || latest.sig.bypass_enhance != out.job.bypass_enhance
+        }) {
+            return;
+        }
         if out.telemetry.keep_pacing {
             self.applied = out.job.generation;
             self.fallback = !out.gpu;
@@ -342,7 +377,9 @@ impl Display {
         if out.frames.is_empty() { return; }
         self.applied = out.job.generation;
         self.fallback = !out.gpu;
-        let [_,_,_,_,_,_,linear,_] = out.job.params;
+        let [sw,sh,_,_,effect,strength,linear,crop] = out.job.params;
+        self.curve = (effect == 10 && strength > 0 && !out.job.bypass_enhance)
+            .then_some((strength, sw, sh, crop, out.job.regions, [out.frames[0].width,out.frames[0].height]));
         let linear = linear != 0;
         self.paced_queue.clear();
 
@@ -364,6 +401,17 @@ impl Display {
         }
         self.telemetry = Some(out.telemetry);
         self.repaint = true;
+    }
+
+    pub(crate) fn stylus_uv(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let Some((strength, w, h, crop, regions, size)) = self.curve.filter(|_| !self.shown_original) else {
+            return Some((x, y));
+        };
+        let (u, v) = regions.pointer(x, y, strength, size)?;
+        let uncrop = |p: f32, n: u32| {
+            (crop as f32 + p * n.saturating_sub(2 * crop) as f32) / n.max(1) as f32
+        };
+        Some((uncrop(u, w), uncrop(v, h)))
     }
 
     /// 计算几何并发送处理任务；无滤镜且无增强且 1:1 时直接走零处理基线路径。
@@ -396,23 +444,31 @@ impl Display {
         let dst = graphics::viewport([w,h],area,o,rt.display_aspect);
         // 固定倍率放不下时提示实际倍率（计划 §1）；scale 按高度折算，与 viewport 同式
         let visible_h = h.saturating_sub(2*o.crop).max(1) as f32;
+        let regions = if matches!(o.effect,4..=13) {
+            self.display_regions(rt,[w,h],o.crop)
+        } else { Some(Regions::default()) };
+        let restricted = (regions.is_none() && matches!(o.effect,8..=10 | 13))
+            || (o.effect == 13 && ui.get_reduce_motion())
+            || (graphics::effects::temporal(o.effect) && rt.speed() != 1);
         self.hint = o.zoom >= 2 && dst[1] as f32 / visible_h < (o.zoom - 1) as f32 - 0.001;
         self.params = [w,h,dst[0],dst[1],o.effect,o.strength,o.linear as u32,o.crop];
         let bypass_enhance = ui.get_gfx_original();
+        let effect = if bypass_enhance || o.strength == 0 || restricted { 0 } else { o.effect };
         let surface = render_surface(
             [w, h],
             dst,
             ui.window().scale_factor(),
             o.enhance.super_res,
-            o.effect,
+            effect,
             bypass_enhance,
         );
         let sig = RenderJobSignature {
+            regions: regions.unwrap_or_default(),
             w,
             h,
             io_surface_id,
             surface,
-            params: self.params,
+            params: [w, h, dst[0], dst[1], effect, o.strength, o.linear as u32, o.crop],
             enhance: o.enhance,
             bypass_enhance,
             scope_game: if editing {
@@ -421,7 +477,9 @@ impl Display {
                 self.current.clone()
             },
         };
-        if (o.enhance.frame_gen == FrameGenMode::Off
+        let advance = graphics::effects::temporal(effect)
+            && self.display_time != self.last_effect_time && self.paced_queue.is_empty();
+        if !advance && (o.enhance.frame_gen == FrameGenMode::Off
             || !self.paced_queue.is_empty()
             || io_surface_id != 0)
             && (self.processed.is_some() || self.generation > self.applied)
@@ -438,7 +496,7 @@ impl Display {
         {
             return;
         }
-        if should_bypass_to_raw_surface(o.effect, o.crop, surface, [w, h], &o.enhance) {
+        if should_bypass_to_raw_surface(effect, o.crop, surface, [w, h], &o.enhance) {
             // 无滤镜基线：跳过处理线程，源帧 / IOSurface 直接交由 Slint 呈现
             self.invalidate_output();
             self.processed = if io_surface_id != 0 {
@@ -455,7 +513,7 @@ impl Display {
             return;
         }
         self.generation += 1;
-        let mut params = self.params;
+        let mut params = sig.params;
         params[2..4].copy_from_slice(&surface);
         let meta = self.last_meta.clone().unwrap_or_else(|| FrameMeta {
             frame_seq: self.generation,
@@ -471,9 +529,11 @@ impl Display {
         });
         let zero_copy_present = crate::macos_shell::zero_copy_gl_ready() && !bypass_enhance;
         let job = EnhanceJob {
+            regions: sig.regions,
             data: Arc::clone(&data),
             io_surface_id,
             meta,
+            display_ns: Some(self.display_time.as_nanos() as u64),
             params,
             enhance: o.enhance,
             bypass_enhance,
@@ -481,6 +541,9 @@ impl Display {
             generation: self.generation,
         };
         self.submit_enhance_job(job, data, sig);
+        if !self.dirty && graphics::effects::temporal(effect) {
+            self.last_effect_time = self.display_time;
+        }
     }
 
     /// 顶部信息行：实际核心输出、逻辑显示倍率、PSP 后端及激活的超分/插帧遥测。
@@ -612,6 +675,27 @@ impl Display {
         if let Some((_, frame)) = due_frame {
             self.processed = Some(frame);
             self.repaint = true;
+        }
+        let playing = rt.has_game() && ui.get_current_page() == "playing"
+            && !ui.get_pause_open() && !ui.get_app_exit_confirm_open() && !ui.get_busy();
+        if self.reduce_motion != ui.get_reduce_motion() {
+            self.reduce_motion = ui.get_reduce_motion();
+            self.dirty |= self.params[4] == 13;
+        }
+        if playing && graphics::effects::temporal(self.params[4]) {
+            if let Some(prev) = self.last_play_tick.replace(now) {
+                self.display_time += now.saturating_duration_since(prev);
+            }
+            // Audio-only ticks may have no new source image. Decay at most once
+            // per display interval, without overtaking pending interpolated frames.
+            if self.params[5] != 0 && self.paced_queue.is_empty()
+                && self.generation == self.applied
+                && self.display_time.saturating_sub(self.last_effect_time) >= Duration::from_millis(17)
+                && !(self.params[4] == 13 && self.reduce_motion) && rt.speed() == 1 {
+                self.dirty = true;
+            }
+        } else {
+            self.last_play_tick = None;
         }
         let want_original = ui.get_gfx_original();
         if want_original != self.shown_original {
