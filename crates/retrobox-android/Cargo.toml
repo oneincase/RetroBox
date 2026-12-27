@@ -1,0 +1,28 @@
+[package]
+name = "retrobox-android"
+version = "0.3.1"
+edition = "2021"
+license = "GPL-3.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+retrobox-domain = { path = "../retrobox-domain" }
+retrobox-library = { path = "../retrobox-library" }
+serde_json = "1"
+retrobox-emulator = { path = "../retrobox-emulator" }
+retrobox-platform = { path = "../retrobox-platform" }
+jni = "0.21.1"
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-android-activity-06"] }
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+retrobox-sync = { path = "../retrobox-sync" }
+sha2 = "0.10"
+tempfile = "3.20"
+
+[dev-dependencies]
+retrobox-domain = { path = "../retrobox-domain" }
+retrobox-emulator = { path = "../retrobox-emulator" }

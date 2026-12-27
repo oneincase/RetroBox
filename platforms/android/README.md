@@ -1,20 +1,116 @@
-# Android Keystore bridge
+# RetroBox Android A5 跨端同步内测
 
-The Rust Android build calls the Java class `com.retrobox.security.CredentialBridge` through JNI. The host APK packages the Java source under `app/src/main/java` and passes the application context and `JavaVM` to `AndroidKeystoreStore::from_vm_and_context`.
+ARM64 调试包通过 NativeActivity、Slint 1.19.1 和包内 FCEUmm 运行从系统选择器导入的 NES 私有副本。包名为 `com.retrobox.debug`，与发行包隔离。应用不附带 ROM 或 BIOS。支持屏幕按键和 P1 手柄输入。支持本地即时存档与电池 SRAM，支持手动按槽同步。
 
-The bridge stores encrypted values in Android `SharedPreferences`, with the encryption key generated and held by Android Keystore. The Rust layer never writes the key material to disk.
+## 首页、游戏库和收藏
 
-Run the device integration tests with an Android target and an APK shell that registers the bridge:
+0.3.1-a5-ui2 使用桌面版的游戏卡片和导航样式。点首页缩略图切换游戏，点主卡片直接启动。游戏库按可用宽度排成多列。点星标切换收藏，点卡片的「…」或首页的「详情与存档」打开详情。系统返回先关闭确认或详情，再清空搜索，最后从分类回首页。
 
-```bash
-cargo test --target aarch64-linux-android --test android_credentials -- --ignored
+- 顶栏从左到右是搜索、同步、设置和导入。搜索支持名称、NES 或摘要前缀，多个词用空格分开。点击搜索结果标签可以修改关键词，点击叉号清空。搜索在游戏库和收藏间保留。点击排序切换名称和最近游玩，首页始终优先显示最近游戏。
+- 点详情标题旁的铅笔可修改本机显示名，原文件、摘要和存档不变。
+- 设置页横屏分栏，窄屏分类在上。排序、按键大小、位置、透明度保存在本机。按系统返回退出设置或在暂停菜单完成调整后生效并保存。
+
+- 「换封面」通过系统选择器导入 PNG 或 JPEG，最大 12 MiB，每边不超过 4096 像素。仅保存裁切后的本地缩略图。收藏与封面不会上传。
+- 「读取选中槽位」左右切换 0–9，圆点表示检测到存档文件，启动时再校验兼容性。「从头开始」跳过自动即时档，保留游戏原生电池数据。继续游玩后会照常写入自动档。
+- 当前仅提供 NES。配对、账户和冲突确认仍使用 Android 原生对话框。
+
+## 构建
+
+从仓库根目录运行。准备 JDK 21、rustup、Android SDK、命令行工具和 Python 3，设置 ANDROID_HOME 和 JAVA_HOME。首次安装 SDK 组件需自行确认相应许可。脚本使用 Bash、curl、unzip、tar 和 shasum。本轮验证环境为 Apple Silicon、Rust 1.97.1。
+
+```sh
+prototype/scripts/build-android.sh --setup
+# 后续构建
+prototype/scripts/build-android.sh
 ```
 
-Build and run the APK instrumentation suite with the Android SDK and a connected device:
+脚本使用 Gradle 9.5.0、AGP 9.3.3、SDK 37.0、Build Tools 36.0.0、NDK 30.0.16248370、cargo-ndk 4.1.2 和 aarch64-linux-android。首次使用会查找本机 Gradle 或下载到 target 并验证摘要。Gradle 使用 SDK 下的固定 NDK，minSdk 26、targetSdk 35。NDK r28c 缺少当前 Skia 所需的 C++ 符号，链接阶段使用 --no-undefined 阻止生成不可启动的库。
 
-```bash
-gradle :app:assembleDebug
-gradle :app:connectedDebugAndroidTest
+[核心脚本](../../prototype/scripts/build-fceumm-android.sh)首次从上游拉取固定提交的源码归档，按 SHA-256 校验后缓存。Gradle 的 --offline 只控制 Gradle 自身，首次构建仍需要联网。打包时只向 ARM64 目录写入宿主和核心两个 .so。核心源码、构建脚本、作者和许可位于 APK 的 assets/licenses/fceumm/。构建脚本检查 ELF 架构、LOAD 对齐、NativeActivity 入口、核心 ABI 符号、ZIP 对齐和随包材料，并输出包大小。[手动 CI](../../.github/workflows/android.yml)复用同一脚本。静态检查不能替代 16 KiB 设备测试。
+
+## 离线导入与移除
+
+连接已解锁的 ARM64 竖屏测试设备，设置 ANDROID_SERIAL，确保 adb 在 PATH 内。准备有使用权的未压缩 .nes 游戏文件，放在设备的下载目录。安装后打开 RetroBox。
+
+```sh
+adb install -r platforms/android/app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n com.retrobox.debug/com.retrobox.MainActivity
 ```
 
-The instrumented tests cover credential migration, authentication failure without cache creation, and offline cache readability. This workspace does not vendor the Gradle wrapper or Android SDK.
+1. 开启飞行模式，点击「导入游戏」，通过系统文件选择器选取一个本地文件。返回取消或选择伪造扩展名的文件时，条目数应不变。
+2. 每个文件最大 128 MiB。后台边复制边计算 SHA-256，按实际字节和 iNES / NES 2.0 头校验，成功后原子提交到应用私有目录。相同内容只保留一条，同名不同内容可按摘要前缀区分。应用无需全盘权限，也不保存 URI 授权。
+3. 点击卡片启动，首帧后更新最近游玩。退出后移动原文件并结束应用进程，重开后「继续游戏」应从私有副本重新启动最近一款游戏。此入口和点击游戏条目均尝试恢复自动档。
+4. 在详情点击「移出库」后先试取消，再确认。确认只删除本地游戏副本与列表记录，保留源文件和独立存档。卸载应用会清除私有库。A1 的临时测试文件不会自动导入。
+5. 应用禁用系统备份，并分别配置旧版、云备份及设备迁移排除规则。只在隔离设备上用合成数据测试备份恢复和迁移。规则检查不替代实际跨设备迁移。
+
+## 游玩和暂停
+
+- 横屏画面居中，竖屏按键在下方。十字键角落支持斜向，可和 A、B 同时长按。滑出热区松开，滑到其他按键可换键。Select 和 Start 位于底部。
+- 点「暂停」或按系统返回暂停。进入「虚拟按键」切换大小、上下位置和透明度，返回后保存到本机。设置页返回暂停页，暂停页再按返回进入退出确认，取消可继续本局。确认后保存进度再退出。
+- Android 标准手柄方向键、左摇杆、帽开关、A/B、Select、Start 合并到 P1。摇杆按下阈值 0.50，释放阈值 0.35。断连清除对应设备，失焦、旋转和暂停清除全部输入。菜单支持触摸和手柄。LB / RB 切页，方向键或左摇杆选择，A 启动或确认，B 返回，X 详情，Y 收藏，Select 搜索，Start 设置。游戏内 RB 暂停，Start / Select 仍发送给 NES。暂停页 B 继续游戏，保存退出需单独确认。删除和清档仍需触摸确认。
+- 真机验收时，用实体蓝牙手柄按住方向键后断开，检查触屏仍有效，重连后不出现旧按键。分别长按 A/B 时切 Home、锁屏、转屏、返回和恢复，确认画面与声音暂停且没有残留输入。记录机型、系统、手柄型号、按键及死区差异。
+
+## 存档与恢复
+
+- 在暂停页点「存档 / 读档」。点击槽位可在 0–9 间循环，点「保存」覆盖当前槽位并保留上一版。读档成功后返回暂停页再点「继续游戏」。读档会替换本局进度，必要时先另存一个槽位。
+- 每 15 秒、暂停、进入后台和确认退出时保存自动档，检查 SRAM 变化后单独写入。保存失败时，退出确认页保留本局，清理空间后再点「保存并退出」。从后台回来先停在暂停页。系统强制终止时只能恢复上次成功提交的版本。
+- 存档在应用私有的 `files/saves/nes/〈完整内容哈希〉` 下。自动槽为 99，原生电池数据单独保存为 battery。存档内包含元数据，不可直接当成裸 .sav 使用。加载时校验游戏哈希、平台、槽位、内容摘要和即时档的核心版本。主文件校验失败会尝试上一版。无兼容即时档时保留原件，尝试使用长度匹配的原生存档。
+- 「移出库」默认保留存档，重新导入相同内容可继续。要重新开始，可在详情另选「清除存档」并确认。这会删除该游戏的全部本地进度和备份，保留游戏副本。卸载调试包会同时清空应用私有存档。
+
+## 自动验证
+
+测试会切换前后台并重启调试应用。保持屏幕常亮、竖屏且无遮挡。先导入可持续显示画面和发声的真实游戏，并启动一次再退出，使其排在首行。
+
+```sh
+adb install -r platforms/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w com.retrobox.debug.test/androidx.test.runner.AndroidJUnitRunner
+python3 platforms/android/smoke.py --seconds 600 --cycles 5 --require-signal
+```
+
+- 仪器测试检查备份开关和三组排除域，并覆盖 Java 迁移不覆盖已有值、调试入口调用 Rust → JNI → Keystore 读写删除，以及两个遗留缓存冒烟用例。A5 另用受控服务验证元数据客户端的 401 和离线缓存，注入提交失败、密钥服务不可用和损坏密文。
+- smoke.py 点击游戏库第一行，在冷启动后检查 FCEUmm 身份和播放进度，再检查前后台、卸载重载和系统返回重开。短跑默认 10 秒。--require-signal 要求存在非零采样，静音标题页应另用有声样本补测。
+- 日志 t 表示最近一次音频启用后的秒数。frames 为核心产帧，ui 为 Slint 接收的图像数，不等于面板实际刷新次数。submitted 为提交的双声道帧，callbacks 为输出设备请求帧数，audible 为回调取出的非零帧。underruns 和 overruns 按缺少或过量的采样帧计。模拟器的输出计数不能证明实体扬声器音质。
+- 真机另测来电或其他应用抢占音频焦点、插拔耳机和蓝牙音频切换。记录型号、Android 版本、页大小、实际发声、残音和恢复结果。物理设备与模拟器分开签收。
+
+
+### A3 横屏注入回归
+
+仅在 2160×1080、420 dpi 的隔离 ARM64 模拟器运行以下命令。先在游戏库首行准备可用的 NES 游戏。该用例会启动首行、更新最近游玩记录并结束测试进程。普通仪器测试会跳过需要样本的横屏用例。
+
+```sh
+adb shell wm user-rotation lock 1
+adb shell am instrument -w -e playback 1 com.retrobox.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb shell wm user-rotation free
+```
+
+测试先检查肩键切页、详情和设置返回，再检查按 RB 暂停、存档子菜单和返回游戏。测试构造 Android 多点事件、手柄键和轴事件，读取调试宿主最后送往模拟线程的 P1 位掩码。设备增删和窗口焦点由测试调用回调，不能证明真实蓝牙链路和系统事件分发可靠。主机另运行 `cargo test --locked -p retrobox-android` 检查输入合并、短按锁存和文件库。
+
+### A4 恢复回归
+
+仅在独立的 1080×2160、420 dpi ARM64 模拟器运行。开启飞行模式，先用系统选择器导入有使用权的真实游戏，最好支持电池存档。脚本会覆盖首行游戏的槽位 0 和自动档，切换旋转与休眠状态，强制停止调试进程。请使用可丢弃的测试进度。
+
+```sh
+python3 platforms/android/recovery.py --isolated-avd
+adb shell wm user-rotation free
+```
+
+默认验证三轮手动存读、保存退出与冷启动摘要一致，随后各十轮 Home、休眠唤醒、横竖屏往返，最后终止后台进程再恢复。另需手动推进至不同场景再读档，核对画面和操作。模拟器仅记录每秒模拟帧数与标称帧率，不据此判断真机长稳、发热或功耗。
+
+### A5 桌面与手机往返
+
+1. 两端导入内容相同的 NES 游戏。桌面生成一次性配对码，安卓顶栏「云朵 → 加入桌面配对」输入同一局域网内的桌面 IPv4 地址和六位码。
+2. 两端配置同一个 HTTPS WebDAV 目录。桌面使用配对密钥，独立加密口令与安卓配对密钥不互通。安卓「测试并保存」成功后才保存新账户。
+3. 退出游戏后点「详情与存档 → 同步存档与冲突备份」。跨核心版本优先选原生存档 SRAM，桌面普通启动时检查该槽。即时档要求核心版本一致，手动槽同步后可从详情或暂停菜单读档。冲突时可取消、使用云端或保留本机。被替换进度可在同一槽的「冲突备份」离线恢复。
+4. 「移除此设备」清除本机账户与配对，保留游戏和进度。丢失设备时还应撤销服务器授权，在桌面轮换密钥后重新配对。
+
+以下回归需要已安装调试包和仪器测试包的专用 ARM64 模拟器、macOS 桌面核心、Python 3、OpenSSL 及一份按 Start 和 A 后会更新电池存档的本地 NES 游戏。通过 ANDROID_SERIAL 选择模拟器。即时档测试在本机另编与移动端一致的核心，原生存档使用桌面现有核心。
+
+```sh
+mkdir -p target/a5-fceu
+tar -xzf target/android-tools/fceumm-e13f3b0210*/source.tar.gz -C target/a5-fceu --strip-components 1
+(cd target/a5-fceu && make -f Makefile.libretro -j6 platform=osx GIT_VERSION=e13f3b0210)
+python3 platforms/android/roundtrip.py --rom "$NES_ROM" --core target/a5-fceu/fceumm_libretro.dylib
+python3 prototype/scripts/verify-webdav-https.py
+```
+
+往返脚本仅在模拟器运行。使用独立目录和测试凭据，通过 adb reverse 将 38471、38472 端口连接到主机回环服务。脚本结束时清理测试目录与端口转发。轮换脚本独立验证桌面中断恢复。

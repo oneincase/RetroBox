@@ -14,6 +14,13 @@
 - 验证闭环：`RUSTFLAGS="-D warnings" cargo test --locked --offline --workspace --no-fail-fast` 全量通过（**433 通过、0 失败、71 忽略**，含 [`retrobox-app`](../crates/retrobox-app/src/netplay_qr.rs) 二维码编解码、`netplay_session` / `netplay_ui_tests`、`retrobox-netplay` 越界/并发握手回归，与 [`ui_tests.rs`](../crates/retrobox-app/tests/ui/ui_tests.rs) Slint UI 联机测试）；`RUSTFLAGS="-D warnings" cargo test --locked --offline -p retrobox-app --test lan_netplay -- --ignored --skip 100k` **8 项真实 `fceumm_libretro.dylib` QUIC 端到端测试全通过**（含对 `Rematch` 新代次 `local_executed_frame >= 59` 与 `last_verified_digest_frame >= 59` 的双断言验证）。
 - 后续待办：LAN-E/F 在两台物理设备（Mac/桌面）跨真实 Wi-Fi/有线局域网验证实时音画手感、延迟探测与断线恢复验收，以及 100k 帧长稳探针视需要复跑。
 
+## Android A5 界面与桌面交互对齐（2026-12-27）
+
+- 00c6676 工作区，0.3.1-a5-ui（versionCode 7，ARM64 调试签名）。[移动外壳](../crates/retrobox-android/src/library_shell.slint) 复用桌面主题、卡片、图标和胶囊按钮，增加首页缩略条、响应式游戏库、收藏、详情抽屉和本地换封面。详情可继续游戏、跳过自动档启动、左右选手动槽、读档或按槽同步。移出库和清除存档分别确认。
+- API 35 ARM64 模拟器通过系统选择器导入本地游戏与桌面库封面，五款 NES 样本验证横屏五列、竖屏两列、切换主卡、收藏筛选、封面与收藏重启保留。详情读取《最终幻想2－光明篇》槽 0 成功并出帧。调试包在独立模拟器通过手动存读、退出冷启动、Home、休眠、旋转和后台强停恢复各一轮。ROM 与封面未打包。
+- 干净构建、调试签名校验及横屏仪器回归通过。跨进程同步仍以此前专项记录为准。`cargo test --locked --no-fail-fast` 436 通过、0 失败、70 忽略。新增收藏持久化、替换封面失败保留原件测试。搜索、排序、完整设置、菜单手柄操作、大库内存与真机适配待补。
+- **审计收口与全量验证（2026-12-27）**：[`retrobox-android::library::scan`](../crates/retrobox-android/src/library.rs) 标题回退排序改用 `to_lowercase()` 大小写归一化比较，`.gitignore` 排除 Python 编译缓存（`__pycache__/`、`*.pyc`）；本机工作区 `RUSTFLAGS="-D warnings" cargo test --locked --offline --workspace --no-fail-fast` 全量通过（**449 通过、0 失败、72 忽略**），`lan_netplay -- --ignored --skip 100k` **8 通过、0 失败**（跳过 4 项 `100k` 用例），NDK `30.0.16248370` `cargo check --locked --offline -p retrobox-android -p retrobox-platform --target aarch64-linux-android` 与桌面构建/设备脚本语法检查通过。
+
 ## 局域网联机 LAN-C 实时协调、检查点自采与桌面接管（2026-12-27）
 
 - 按[设计提案 v1.0](./lan-netplay-design-v1.0.md) 与[增补设计 v1.1](./lan-netplay-design-v1.1.md) 落地 LAN-C 实时协调器 [`LiveMatchRunner`](../crates/retrobox-netplay/src/live.rs) 与桌面编排器 [`NetplayCoordinator`](../crates/retrobox-app/src/netplay_session.rs)，全程运行于独立协调线程与专属单线程 Tokio UDP reactor，Slint UI 仅通过有界通道及 `<= 4 Hz` 快照节流交互（严禁阻塞 UI 线程）。
@@ -23,6 +30,39 @@
 - 验证闭环：`RUSTFLAGS="-D warnings" cargo test --locked --offline --workspace --no-fail-fast` 全量通过（**435 通过、0 失败、70 忽略**，含 `retrobox-app` 单测 `netplay_session` 2 项与 `retrobox-netplay` 19 项）；`RUSTFLAGS="-D warnings" cargo test --locked --offline -p retrobox-app --test lan_netplay -- --ignored --skip 100k --nocapture` **6 项通过、0 失败**（4 项 `100k` 慢速老化项按 `--skip 100k` 跳过）。
 - 后续待办：完成 LAN-D/E/F 的 Slint 房间创建/大厅/快捷加入 UI 页面、实体双机 Wi-Fi/有线联机音画延迟与长时间对局验收。
 
+## Android A5 跨端同步（2026-12-27，模拟器与桌面测试进程）
+
+- 基于 00c6676 工作区的 0.3.1-a5（versionCode 6，ARM64 debug），通过 adb 安装到 API 35、4 KiB 页模拟器。游戏库支持加入桌面配对、配置 HTTPS WebDAV、测试连接、本机解绑和按槽同步。冲突可取消、保留本机或使用云端，可从本地备份恢复。操作步骤见[内测说明](../platforms/android/README.md)。
+- [真实 ROM 往返](../platforms/android/roundtrip.py)使用本地《最终幻想2－光明篇》，SHA-256 为 `619ce4c5d0acbf8b8baab7dbce9c0873e18c298a3bdc0ba43930ba6a22c8b300`。桌面 0.3.1 测试进程与安卓经 adb 反向转发配对，使用临时 HTTPS 服务。桌面发出槽 0 和原生 SRAM，安卓恢复并输入 420 帧，确认两份进度均变化。断网、认证失败、取消、使用云端、再次推进和保留本机均通过。桌面分别读回新进度并出帧。即时档两端使用 FCEUmm e13f3b0210，SRAM 桌面使用现有 fb919fb 核心。无 ROM、存档或密钥入库。
+- P0-3 在模拟器通过 Rust → JNI → Keystore 跨进程写入、读回、删除和缺失检查。注入提交失败、进程中临时移除密钥服务提供者和损坏密文，确认读写错误可区分且不替换旧值。P1-2 通过受控服务验证 MetadataClient 三次 401、成功缓存后关服并用新客户端读取。配对测试使用隔离凭据，验证重复解绑。桌面独立 [HTTPS 回归](../prototype/scripts/verify-webdav-https.py)已通过轮换中断和重启续迁。
+- 干净构建、对齐和调试签名检查通过。横屏输入首次在竖屏执行失败，确认方向后整套仪器回归通过，跨进程用例单独由往返脚本驱动。真实游戏后台恢复、卸载重载、返回重启各通过 1 轮，10 秒采样音频欠载计数 1386，仍需调优。
+- Android 与同步专项 32 通过、0 失败、3 忽略。最终全量 `cargo test --locked --no-fail-fast` 435 通过、0 失败、70 忽略。过程中局域网联机模块出现断开超时及暂停清键断言间歇失败，最终复测通过，稳定性待跟踪。
+- 未覆盖生产 WebDAV 账户、真实双机界面操作、硬件密钥永久失效、设备撤权和轮换后手机重配。解绑只清理本机，需另行撤销服务器授权。PLAT-002 和双机验收项保持开放。
+
+## Android A4 离线存档与恢复（2026-12-27，模拟器验证）
+
+- [离线内测调试包](../platforms/android/README.md) 在暂停菜单提供 0–9 手动槽。启动时校验私有 ROM 内容，分开加载原生电池 SRAM 和兼容自动档。每 15 秒、暂停、进入后台与确认退出时保存，恢复前台后需手动继续。移除游戏默认保留进度，清除存档有单独确认。
+- 模拟线程在帧边界处理快照，后台会话线程串行落盘，先校验临时文件和备份再原子替换。保留上一份，损坏或不兼容的文件替换前另存。进程被杀后只恢复最后成功提交的进度。
+- 在 API 35、4 KiB 页 ARM64 模拟器上飞行模式全新安装，经系统选择器导入本机游戏库的《最终幻想2－光明篇》。推进场景后从槽位 0 读回先前对话。冷启动读回 8,192 字节 SRAM 和自动档。运行 [A4 回归](../platforms/android/recovery.py)，手动存读、保存退出与冷启动摘要匹配 3 轮，Home、休眠唤醒、横竖屏往返各 10 轮，后台强停后冷启动恢复通过。无 ROM 或存档入库。
+- 临时撤销测试存档目录写权限，确认退出失败时停留在本局，恢复权限后重试成功。部分写入后空间不足、损坏回退和版本隔离通过主机测试。模拟器未实际写满磁盘。另将自动档主文件临时替换为空文件，实际回退载入摘要与上一版一致，随后恢复原件。
+- 最终包在真实游戏场景短跑，20 个约一秒的连续窗口中，模拟线程平均 60.23 帧/秒，核心标称 60.10，20 个窗口均达到标称值的 95%。此为模拟器模拟速度基线，不代表屏幕刷新率或 30 分钟长稳结果。
+- 本轮 `cargo test --locked` 427 通过、0 失败、67 忽略。干净构建与 APK 签名检查通过。首次横屏注入时设备仍为竖屏，确认横屏后 7 项仪器测试全部通过。模拟器结果不替代实体蓝牙手柄、设备迁移、真机性能与功耗验收。PLAT-002 保持开放。
+
+## Android A3 手机操作（2026-12-27，模拟器验证）
+
+- INPUT-003、UI-012、UI-014 的 Android 部分已接入 [NES 虚拟按键](../crates/retrobox-ui/ui/components/virtual_pad.slint)。横竖屏按安全区排布，暂停页可调大小、垂直位置与透明度，设置在应用重开后重置。系统返回从设置或退出确认回到暂停页，游玩时先暂停，再次返回弹出退出确认。尚未保存游戏进度。
+- [Activity](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) 按触点 ID 和设备 ID 采集输入，支持方向、左右斜向、A/B、Select/Start、左摇杆和帽开关。短按锁存至模拟线程。触摸取消与设备断开分别清理对应来源，失焦、暂停与配置变化清键。
+- API 35 ARM64 模拟器竖屏进入游戏、旋转到横屏，检查暂停、调节三项按键设置、返回与退出确认。按[设备检查流程](../platforms/android/README.md)运行仪器测试，7 项通过。横屏注入三指同时按住右上、A、B 一秒，验证送往模拟线程的 P1 状态，以及单指抬起、触摸取消、滑出、摇杆死区、模拟断连重连及焦点变化。未连接实体手柄，保留真机验收项。
+- 干净构建与调试 APK 签名校验通过。本轮 `cargo test --locked` 423 通过、0 失败、67 忽略。播放冒烟检查 10 秒及前后台、卸载重载、返回重开各 3 轮通过。模拟器音频缓冲偶见溢出，继续保留真机音质和调优待办。
+
+## Android A2 离线 NES 游戏库（2026-12-27，模拟器验证）
+
+- [Android 调试宿主](../platforms/android/README.md) 支持 SAF 单文件导入、128 MiB 实际字节上限、iNES / NES 2.0 头与长度检查、SHA-256 去重、私有副本原子提交及启动清理。串行工作线程处理文件和哈希，UI 增量更新。首帧后记录最近游戏。继续入口重新启动游戏，存档恢复及独立删除存档留到 A4。
+- API 35 ARM64、4 KiB 页模拟器飞行模式下，验证选择器返回取消、拒绝无效文件、改名重复不增行、同名不同内容共存、取消与确认移除、保留源文件。删除下载目录源文件、强停重开后，两项记录仍在，最近副本可重新启动。
+- P0-4 已关闭应用备份并配置新旧排除规则。合成数据测试中，LocalTransport 对调试包返回 Backup is not allowed，恢复未处理任何应用包，未完成有效的跨设备恢复。旧系统和设备迁移待验收。
+- Android 构建改为静态链接宿主 C++ 运行库，脚本拒绝遗漏的共享运行库依赖。干净构建和 APK 签名检查通过。仪器测试 5 项通过，含备份开关与三组排除域。播放冒烟 10 秒，前后台、卸载重载、返回重开各 3 轮通过，部分轮次仍有音频缓冲溢出。
+- 本轮 `cargo test --locked` 420 通过、0 失败、67 忽略。含 4 项库测试，覆盖部分写入后空间不足注入、取消、异常残留清理、格式与内容标识。未在设备上实际写满磁盘。
+
 ## 局域网联机 LAN-B 会话状态机、双向准入与 QUIC 传输落地（2026-12-27）
 
 - 按[设计提案 v1.0](./lan-netplay-design-v1.0.md) 与[增补设计 v1.1](./lan-netplay-design-v1.1.md) 新增独立 workspace 成员 [`retrobox-netplay`](../crates/retrobox-netplay/Cargo.toml)（同步记录于[结构拆分计划](./project-structure-optimization-plan-v1.0.md) 与[最终计划差距表](./final-development-plan-v1.0.md)）；不依赖 `retrobox-ui` 与 `retrobox-emulator`，仅依赖 `retrobox-domain` 与仓内既有锁定依赖 `quinn`/`rustls`/`ring`/`tokio`。
@@ -30,6 +70,20 @@
 - 完成传输层闭环：`MemoryNetwork`（可控单向延迟、Control/Input 跨流乱序与断开模拟）与真实 `QuicLanHost`/`QuicLanGuest`（TLS 1.3 + SHA-256 证书指纹锁定 + 禁用 0-RTT + `Control`/`Input` 双流分离 + `NetplayAsyncRuntime`）。
 - 验证闭环：`RUSTFLAGS="-D warnings" cargo test --locked --offline --workspace --no-fail-fast` 全量通过（**420 通过、0 失败、67 忽略**，含 `retrobox-netplay` 9 项单测与 7 项 `lan_b_gate` 集成测试——覆盖未准入前拒发兼容包、过期/撤销/重用邀请拒绝、Path B 双同名客人互斥与真实 QUIC TLS Exporter SAS、不兼容内容与初始摘要失配拒绝、`PauseAt` 先于延迟 `Commit` 到达、>10 秒正常暂停保活、新代次乱序 2 秒超时、`Pausing(B)` 断线退出与错误指纹 TLS 拒接）；`RUSTFLAGS="-D warnings" cargo test --locked --offline -p retrobox-app --test lan_netplay -- --ignored --skip 100k` 4 项真实 `fceumm_libretro.dylib` 用例在 `1.94s` 内全通过（含双独立 QUIC 运行时驱动双 `fceumm_libretro.dylib` 子进程通过 `NetplayFrameGate` 完成检查点 59 `DigestAck`、`PauseAt(59)` 与跨代次 `D=2->3` 恢复一致性）。
 - 待办：推进 LAN-C Slint 房间与局中提示界面、音频时钟微调与节拍对齐，并在两台物理 Mac 上执行真实网络回环延迟与断线恢复验收。
+
+## Android A1 NES 单核出帧（2026-12-27，模拟器验收）
+
+- PLAT-002 已接入[固定版本 FCEUmm](../prototype/NES_CORE.md)，从 ARM64 调试包加载并探测 ABI。复用 LibretroCore、SimThread、AudioOutput，Slint 单次在途回投。仅接受应用私有目录 files/a1.nes。文件准备与验证见[设备说明](../platforms/android/README.md)。
+- 独立源码目录构建的调试包 SHA-256 为 `d0747b15f2a18a1315490fe1f1922052c5878c08be3d8f5ab962f68702879a64`。API 35 ARM64 模拟器，4 KiB 页，1080×2160。临时自制滚动色条与固定音诊断样本 SHA-256 为 `4e1b364628fe864b63705928b3b9f93657ade6389ad05f693af7087621c57032`，未入包或入库。两库静态对齐、APK 签名和核心导出检查通过。
+- 600 秒内 63 个记录点的核心、界面与音频计数持续增长。256×224 软件帧，累计产出 36,098 帧（起始记录为 4），Slint 接收 35,641 次更新，平均 59.40 次/秒。每分钟两次屏幕中央取样，10 组均有变化。分钟采样 PSS 为 71,974–72,246 KiB。
+- 核心 48 kHz，Oboe/AAudio 输出 44.1 kHz。Android 首次预缓冲目标调整至 80 ms。实测非零回调采样帧 26,454,141，欠载 9 帧、溢出 1,463 帧。退出后 AAudio 流 1 关闭成功，随后重载创建流 2 并正常关闭。模拟器未连接主机扬声器，不据此判定真机音质与残音。
+- [设备回归](../platforms/android/smoke.py)后台恢复、退出本局再加载、系统返回重开各 5 轮通过。另以本地 MDFourier 样本检查换文件。工作区 cargo test --locked 共 400 通过、0 失败、66 忽略，Android 仪器测试 4 通过。手动 CI 工作流未在云端执行。PLAT-002 仍待文件导入与手机输入等后续阶段验收。
+
+## Android A0 ARM64 宿主（2026-12-27，真机待验）
+
+- PLAT-002 按[审计版计划](./android-development-plan-v1.1.md)启动。新增 [retrobox-android](../crates/retrobox-android/src/lib.rs) 与[构建脚本](../prototype/scripts/build-android.sh)。NativeActivity 启动 Slint，Gradle 自动打包 cdylib。修复 JNI 借用、返回值与全局引用，统一迁移测试服务名。NDK r28c 的 Skia 符号缺失已改为链接时拦截，r30 构建通过。
+- 用 HEAD 的 crates 与本次 Android 改动在独立空构建目录离线生成 ARM64 调试包。API 35 ARM64 模拟器（4 KiB 页）通过冷启动、点击计数、后台恢复 5 次和返回退出重开 5 次。仪器测试 4 通过，含 Rust → JNI → Keystore 写读删。APK zipalign 和 ELF 16 KiB 静态检查通过。工作区 cargo test --locked 共 399 通过、0 失败、66 忽略。
+- A0 仍需 ARM64 真机按[设备步骤](../platforms/android/README.md)复测。A0 当时尚未接入 NES、游戏导入、同步或发布签名。A5 另验凭据错误分类、跨进程持久化、认证失败和离线缓存。
 
 ## 局域网联机 LAN-A 隔离、帧门控与 FCEUmm 确定性门禁落地（2026-12-27）
 
@@ -3085,4 +3139,5 @@ macOS arm64 本次工作区测试 **321 通过，0 失败，47 忽略**。
    - 在真实 Windows 10/11、Ubuntu 22.04+ Wayland/X11（含桌面 CJK 字体与 `drag_window()` 拖拽）及 macOS 15+ Apple Silicon 真机完成 28 平台代表性游戏（重点覆盖 **PS Vita 合法 `.vpk`、`Wii U` 合法 `.wua`/RPX macOS Metal `IOSurface` 零拷贝 3D 出帧** 及 3DS / PSP 8× / GC / PS2 / Flash / J2ME / 街机换平台切换）连续 10 分钟音频无漂移/无爆音及长稳验收。
 3. **跨机联调与后续版本（`v0.4+`）**：
    - 两台物理设备完成局域网 SPAKE2 配对与自托管 HTTPS WebDAV 端到端存档同步、冲突恢复及密钥轮换实机互测；
+   - Android（`PLAT-002`）按[专项开发计划 v1.1](./android-development-plan-v1.1.md)分阶段验证 ARM64 宿主、NES 离线游玩与存档恢复、桌面同步及 APK/AAB 分发。A0–A5 主流程已通过 ARM64 模拟器验证。P0-4 待补旧系统备份恢复和实际跨设备迁移。仍需真机过测、耳机切换、音频缓冲调优和设备写满测试，A3 待补实体蓝牙手柄热插拔、真机多指长按和小屏安全区。A4 待验收真机断电与存档恢复、最低支持版本设备和 16 KiB 页环境。移动界面待补搜索排序、设置页、菜单手柄操作及大库验证。A5 待补真实局域网配对、自托管 HTTPS、服务端撤权与轮换后真机重新配对。A6 待验证签名 APK、AAB 和升级保留。已核对[五款高负载核心的 Android 构建线索](./android-heavy-core-assessment-v1.0.md)，五款核心的 Android 编译和真机验收待开展。
    - 原 `v0.3` 移动端计划已暂缓延后至 **`v0.4+`**：届时按 [`platform-adaptation-plan-v0.2.md`](./platform-adaptation-plan-v0.2.md) §7 与 [`platform-adaptation-plan-v0.3.md`](./platform-adaptation-plan-v0.3.md) 推进 Android / iOS 移动端适配、S3 对象存储 Provider（`SYNC-010`）与 `EMU-003` 原生 Rust 核心评估。

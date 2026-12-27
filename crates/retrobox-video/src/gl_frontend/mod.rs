@@ -30,8 +30,6 @@ use linux as backend;
 mod unsupported {
     use std::ffi::{c_char, c_void};
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub struct ContextHandle;
     #[derive(Clone, Copy)]
     pub struct SavedContext;
     pub struct ContextStorage;
@@ -46,9 +44,6 @@ mod unsupported {
         _: u32,
     ) -> Result<ContextStorage, String> {
         Err("GL shared frontend is not implemented on this target platform".into())
-    }
-    pub fn context_handle(_: &ContextStorage) -> ContextHandle {
-        ContextHandle
     }
     pub fn context_address(_: &ContextStorage) -> usize {
         0

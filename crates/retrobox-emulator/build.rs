@@ -12,6 +12,10 @@ fn compile_run_guard() {
     println!("cargo:rerun-if-changed=src/run_guard.cpp");
     let mut build = cc::Build::new();
     build.cpp(true).file("src/run_guard.cpp");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        // Match Skia and Oboe. The APK does not ship a shared C++ runtime.
+        build.cpp_link_stdlib("c++_static");
+    }
     if build.get_compiler().is_like_msvc() {
         build.flag("/std:c++17");
     } else {

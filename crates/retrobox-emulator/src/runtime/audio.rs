@@ -12,6 +12,9 @@ struct StereoQueue {
     audible: usize,
     last_sample: [i16; 2],
     drc_skew: f64,
+    // Android may request several large AAudio bursts before the next NES frame.
+    // Hold the first buffer until enough real samples are queued.
+    priming: bool,
     callback_ticks: u64,
     underruns: u64,
     overruns: u64,
@@ -19,7 +22,8 @@ struct StereoQueue {
 impl StereoQueue {
     fn target_frames(rate: f64) -> f64 {
         let r = rate.max(4000.0);
-        (r * 0.050).clamp(512.0, r / 8.0)
+        let seconds = if cfg!(target_os = "android") { 0.080 } else { 0.050 };
+        (r * seconds).clamp(512.0, r / 8.0)
     }
 
     fn compute_drc_skew(buffered_frames: usize, rate: f64) -> f64 {
@@ -34,6 +38,12 @@ impl StereoQueue {
 
     fn next_frame(&mut self, output_rate: f64) -> [i16; 2] {
         self.callback_ticks = self.callback_ticks.saturating_add(1);
+        if self.priming {
+            if self.frames.len() < Self::target_frames(self.rate) as usize {
+                return [0, 0];
+            }
+            self.priming = false;
+        }
         if self.frames.len() < 2 {
             if self.audible > 0 {
                 self.underruns = self.underruns.saturating_add(1);
@@ -155,6 +165,7 @@ impl AudioOutput {
             queue.frames.clear();
             queue.phase = 0.0;
             queue.rate = nominal_rate;
+            queue.priming = cfg!(target_os = "android");
             queue.last_sample = [0, 0];
         }
         queue
@@ -187,6 +198,11 @@ impl AudioOutput {
     /// Stereo frames accepted from the core, independent of output hardware playback.
     pub fn submitted_frames(&self) -> usize {
         self.submitted_frames.load(Ordering::Relaxed)
+    }
+
+    /// Progress even during silence. A disconnected device stops requesting samples.
+    pub fn callback_frames(&self) -> u64 {
+        self.queue.lock().unwrap().callback_ticks
     }
 
     pub fn audible_frames(&self) -> usize {
@@ -291,6 +307,19 @@ impl FromI16 for u16 {
 
 
 
+
+#[test]
+fn startup_preroll_preserves_first_sample_until_target_fill() {
+    let mut q = StereoQueue { rate: 48_000.0, priming: true, ..Default::default() };
+    let target = StereoQueue::target_frames(q.rate) as usize;
+    q.frames.resize(target - 1, [700, -200]);
+    assert_eq!(q.next_frame(q.rate), [0, 0]);
+    assert_eq!(q.frames.len(), target - 1);
+    q.frames.push_back([0, 0]);
+    assert_eq!(q.next_frame(q.rate), [700, -200]);
+    assert!(!q.priming);
+    assert_eq!(q.underruns, 0);
+}
 
 #[test]
 fn resamples_stereo_without_merging_channels() {

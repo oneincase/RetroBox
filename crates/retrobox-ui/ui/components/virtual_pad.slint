@@ -2,6 +2,8 @@ import { Theme } from "../theme.slint";
 import { UiText } from "../state/helpers.slint";
 
 component VirtualPadButton inherits Rectangle {
+    in property <bool> held;
+    in property <bool> passive;
     in property <string> label;
     in property <int> bit;
     in property <float> pad-opacity: 0.75;
@@ -11,9 +13,10 @@ component VirtualPadButton inherits Rectangle {
 
     width: 48px; height: 48px;
     border-radius: circular ? self.width / 2 : 10px;
-    background: ta.pressed ? #FF455E99 : #101A2C99;
+    background: root.passive ? (root.held ? #ff637d : root.circular ? #713349 : #34415c)
+        : ta.pressed ? #FF455E99 : #101A2C99;
     border-width: 1.5px;
-    border-color: ta.pressed ? Theme.focus-ring : #FFFFFF44;
+    border-color: (root.held || ta.pressed) ? Theme.focus-ring : #FFFFFF44;
     opacity: root.pad-opacity;
 
     Text {
@@ -25,6 +28,7 @@ component VirtualPadButton inherits Rectangle {
         vertical-alignment: center;
     }
     ta := TouchArea {
+        enabled: !root.passive;
         pointer-event(ev) => {
             if ev.kind == PointerEventKind.down {
                 root.button-event(root.bit, true);
@@ -139,5 +143,45 @@ export component VirtualPad inherits Rectangle {
         width: 196px; height: 44px; spacing: 24px;
         VirtualPadButton { width: 86px; height: 44px; circular: false; label: "SELECT"; bit: 2; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
         VirtualPadButton { width: 86px; height: 44px; circular: false; label: "START"; bit: 3; pad-opacity: root.pad-opacity; button-event(b, d) => { root.button-event(b, d); } }
+    }
+}
+
+// NES layout shares the button visuals. Android owns pointer IDs and hit testing.
+export component NesVirtualPad inherits Rectangle {
+    in property <length> unit;
+    in property <int> mask;
+    in property <float> pad-opacity;
+    pure function held(bit: int) -> bool { return mod(floor(root.mask / bit), 2) == 1; }
+    VirtualPadButton {
+        x: 1 * root.unit + 1px; y: 0 * root.unit + 1px; width: root.unit - 2px; height: self.width;
+        passive: true; label: "▲"; held: root.held(16); circular: false; pad-opacity: root.pad-opacity;
+    }
+    VirtualPadButton {
+        x: 1 * root.unit + 1px; y: 2 * root.unit + 1px; width: root.unit - 2px; height: self.width;
+        passive: true; label: "▼"; held: root.held(32); circular: false; pad-opacity: root.pad-opacity;
+    }
+    VirtualPadButton {
+        x: 0 * root.unit + 1px; y: 1 * root.unit + 1px; width: root.unit - 2px; height: self.width;
+        passive: true; label: "◀"; held: root.held(64); circular: false; pad-opacity: root.pad-opacity;
+    }
+    VirtualPadButton {
+        x: 2 * root.unit + 1px; y: 1 * root.unit + 1px; width: root.unit - 2px; height: self.width;
+        passive: true; label: "▶"; held: root.held(128); circular: false; pad-opacity: root.pad-opacity;
+    }
+    VirtualPadButton {
+        x: parent.width - 2.7 * root.unit; y: 1.25 * root.unit; width: 1.3 * root.unit; height: self.width;
+        passive: true; label: "B"; held: root.held(1); circular: true; pad-opacity: root.pad-opacity;
+    }
+    VirtualPadButton {
+        x: parent.width - 1.3 * root.unit; y: 0.45 * root.unit; width: 1.3 * root.unit; height: self.width;
+        passive: true; label: "A"; held: root.held(256); circular: true; pad-opacity: root.pad-opacity;
+    }
+    VirtualPadButton {
+        x: parent.width/2 - 84px; y: parent.height - 44px; width: 78px; height: 44px; compact: true;
+        passive: true; label: "SELECT"; held: root.held(4); circular: false; pad-opacity: root.pad-opacity;
+    }
+    VirtualPadButton {
+        x: parent.width/2 + 6px; y: parent.height - 44px; width: 78px; height: 44px; compact: true;
+        passive: true; label: "START"; held: root.held(8); circular: false; pad-opacity: root.pad-opacity;
     }
 }

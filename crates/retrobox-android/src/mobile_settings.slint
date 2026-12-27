@@ -1,0 +1,110 @@
+import { Theme } from "../../retrobox-ui/ui/theme.slint";
+import { Icon } from "../../retrobox-ui/ui/components/icon.slint";
+import { SettingsCard } from "../../retrobox-ui/ui/components/settings_card.slint";
+import { SettingsRow } from "../../retrobox-ui/ui/components/settings_row.slint";
+
+export component MobileSettings inherits Rectangle {
+    in-out property <int> size-index;
+    in-out property <int> position-index;
+    in-out property <int> opacity-index;
+    in-out property <bool> recent;
+    in property <int> total;
+    in property <bool> busy;
+    callback close();
+    callback sync();
+    callback import-file();
+    callback browse();
+    private property <bool> split: self.width > 580px;
+    private property <int> section;
+    private property <int> selection: -1;
+    private property <[string]> names: ["游戏库与封面","存档与云同步","核心与 BIOS","手柄与按键","关于与说明"];
+    private property <[string]> icons: ["folder","cloud","chip","pad","info"];
+    private property <int> count: section == 3 || section == 0 ? 3 : 2;
+    private property <[string]> titles:
+        section == 0 ? ["游戏排序","导入游戏","浏览游戏库"] :
+        section == 1 ? ["配对与 WebDAV","存档与备份"] :
+        section == 2 ? ["NES  ·  FCEUmm","BIOS"] :
+        section == 3 ? ["按键大小","按键位置","按键透明度"] :
+        ["RetroBox  ·  Android","手柄快捷键"];
+    private property <[string]> descriptions:
+        section == 0 ? ["适用于游戏库和收藏","选择本地 .nes 文件","卡片更多菜单可换封面"] :
+        section == 1 ? ["连接测试和设备管理","在游戏详情中按槽同步或恢复"] :
+        section == 2 ? ["随包提供  ·  ARM64","NES 无需外部 BIOS"] :
+        section == 3 ? ["虚拟十字键和 A / B","调整虚拟按键高度","调整游戏中的显示强度"] :
+        ["0.3.1-a5-ui2  ·  ARM64","LB / RB 切页，X 详情，Y 收藏"];
+    function activate(i:int,d:int) {
+        if root.busy {return;}
+        if section == 0 {
+            if i == 0 {recent = !recent;}
+            else if i == 1 {root.import-file();}
+            else {root.browse();}
+        } else if section == 1 {
+            if i == 0 {root.sync();} else {root.browse();}
+        } else if section == 3 {
+            if i == 0 {size-index = mod(size-index+d+3,3);}
+            if i == 1 {position-index = mod(position-index+d+3,3);}
+            if i == 2 {opacity-index = mod(opacity-index+d+3,3);}
+        }
+    }
+    public function reset-focus() {selection = -1;}
+    public function navigate(k:int) {
+        if k == 1 { if selection >= 0 { selection = -1; } else {root.close();} return; }
+        if k == 2048 || k == 4096 { section = mod(section+(k==2048 ? 4 : 1),5); selection = -1; return; }
+        if selection < 0 {
+            if k == 16 || k == 32 {section = mod(section+(k==16 ? 4 : 1),5);}
+            if k == 256 || k == 128 {selection = 0;}
+        } else if k == 16 || k == 32 {selection = mod(selection + (k==16 ? count - 1 : 1),count);}
+        else if k == 64 || k == 128 || k == 256 {root.activate(selection,k==64 ? -1 : 1);}
+    }
+    background: @linear-gradient(165deg,#132845,Theme.bg-canvas);
+    TouchArea {}
+    Rectangle {
+        x: 0px; y: 0px; width: 110px; height: 44px;
+        Icon { x: 0px; name: "chevron-left"; width: 20px; height: 20px; }
+        Text { x: 28px; text: "设置"; color: Theme.text-primary; font-size: 21px; font-weight: 800; }
+        TouchArea { clicked => {root.close();} }
+    }
+    Text { x: parent.width - 140px; width: 138px; y: 0px; height: 44px; horizontal-alignment: right; vertical-alignment: center; text: "RETROBOX"; font-weight: 800; font-size: 14px; color: Theme.text-secondary; }
+    private property <length> nav-width: split ? min(206px,self.width * 0.30) : self.width;
+    private property <length> nav-height: split ? self.height - 56px : 156px;
+    Flickable {
+        x: 0px; y: 54px; width: root.nav-width; height: root.nav-height;
+        content-height: max(self.height,root.split ? 264px : 156px); content-width: self.width;
+        content-y: root.split ? -max(0px,(root.section+1)*52px - self.height) : 0px;
+        for name[i] in root.names: Rectangle {
+            x: root.split ? 0px : mod(i,2)*(self.width+8px); y: (root.split ? i : floor(i/2))*52px;
+            width: root.split ? root.nav-width : (root.nav-width - 8px)/2; height: 44px;
+            border-radius: 10px; background: root.section == i ? Theme.focus-ring : Theme.glass;
+            border-width: 1px; border-color: Theme.border-subtle;
+            Icon { x: 10px; width: 18px; height: 18px; name: root.icons[i]; ink: root.section == i ? Theme.bg-canvas : Theme.text-secondary; }
+            Text { x: 34px; width: parent.width - 37px; text: name; overflow: elide; font-size: 13px; font-weight: 650;
+                color: root.section == i ? Theme.bg-canvas : Theme.text-primary; }
+            TouchArea { clicked => {root.section = i; root.selection = -1;} }
+        }
+    }
+    Flickable {
+        x: root.split ? root.nav-width + 16px : 0px; y: root.split ? 54px : 218px;
+        width: parent.width - self.x; height: max(1px,parent.height - self.y);
+        content-height: max(self.height,card.height); content-width: self.width;
+        content-y: root.selection < 0 ? 0px : -max(0px,68px+(root.selection+1)*78px-self.height);
+        card := SettingsCard {
+            x: 0px; y: 0px; width: root.split ? root.width - root.nav-width - 16px : root.width;
+            card-height: 72px + root.count * 78px; title: root.names[root.section];
+            for n[i] in root.count: SettingsRow {
+                x: 10px; width: parent.width - 20px; y: 64px + i*78px;
+                label: root.titles[i]; detail: root.descriptions[i]; focused: i == root.selection;
+                stepper: root.section == 3 || (root.section == 0 && i == 0);
+                step-value: root.section == 0 ? (root.recent ? "最近" : "名称") :
+                    i == 0 ? ["小","中","大"][root.size-index] :
+                    i == 1 ? ["低","中","高"][root.position-index] : (50+25*root.opacity-index)+"%";
+                action-label: root.section == 0 && i == 1 ? "导入" :
+                    root.section == 0 && i == 2 ? root.total+" 款" :
+                    root.section == 1 ? (i == 0 ? "设置" : "游戏库") : "";
+                status-text: root.section == 2 && i == 0 ? "已内置" : "";
+                status-color: Theme.status-ok;
+                clicked => {root.activate(i,1);}
+                step(d) => {root.activate(i,d);}
+            }
+        }
+    }
+}

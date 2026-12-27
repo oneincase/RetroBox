@@ -7,6 +7,7 @@ export component GameCard inherits Rectangle {
     in property <string> platform;
     in property <color> art-color: #3A4B62;
     in property <bool> focused;
+    in property <bool> touch-controls;
     in property <bool> recent;
     in property <bool> expanded;
     in property <image> cover;
@@ -95,9 +96,10 @@ export component GameCard inherits Rectangle {
                 font-size: 15.5px; font-weight: 650; vertical-alignment: center;
             }
             if !root.recent : Text {
-                x: 13px; y: 7px; width: parent.width - 52px; height: parent.height - 14px;
+                x: root.touch-controls ? 8px : 13px; y: root.touch-controls ? 4px : 7px;
+                width: parent.width - (root.touch-controls ? 49px : 52px); height: parent.height - 2*self.y;
                 wrap: word-wrap; overflow: elide; text: root.title; color: Theme.text-primary;
-                font-size: 14.5px; font-weight: 650; vertical-alignment: center;
+                font-size: root.touch-controls ? 13px : 14.5px; font-weight: 650; vertical-alignment: center;
             }
         }
         Rectangle {
@@ -120,15 +122,15 @@ export component GameCard inherits Rectangle {
                 horizontal-alignment: center; vertical-alignment: center;
             }
         }
-        if root.expanded && body.has-hover : Rectangle {
+        if root.expanded && !root.touch-controls && body.has-hover : Rectangle {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             width: 52px; height: 52px; border-radius: 26px;
             background: #0A0E18B8; border-width: 1.5px; border-color: #FFFFFF66;
             Icon { x: 15px; y: 14px; width: 24px; height: 24px; name: "play"; ink: Theme.text-primary; }
         }
     }
-    property <bool> show-star: root.favorite || root.focused || body.has-hover || star.has-hover;
-    property <bool> show-more: root.focused || body.has-hover || more.has-hover;
+    property <bool> show-star: root.touch-controls || root.favorite || root.focused || body.has-hover || star.has-hover;
+    property <bool> show-more: root.touch-controls || root.focused || body.has-hover || more.has-hover;
     border-radius: Theme.radius-card; border-width: 1px;
     border-color: body.has-hover && !root.focused ? #FFFFFF70 : #FFFFFF33;
     animate border-color { duration: Theme.anim-fast; }

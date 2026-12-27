@@ -76,6 +76,15 @@ impl CredentialStore for EnvironmentCredentialStore {
     }
 }
 
+#[cfg(target_os = "android")]
+pub fn default_store(
+    env: &mut jni::JNIEnv<'_>,
+    context: &jni::objects::JObject<'_>,
+) -> jni::errors::Result<crate::android::credentials::AndroidKeystoreStore> {
+    crate::android::credentials::AndroidKeystoreStore::from_vm_and_context(env, context)
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn default_store() -> NativeCredentialStore {
     let account =
         env::var("RETROBOX_CREDENTIAL_ACCOUNT").unwrap_or_else(|_| "default-device".into());

@@ -3,7 +3,45 @@
 ## LAN-D 局域网联机房间与局中 HUD（2026-12-27）
 
 - [`DrawerOverlay`](../crates/retrobox-ui/ui/pages/drawer_overlay.slint) 扩展为 6 项（索引 `5`：`LAN Netplay (Join / Host)`），[`DetailPauseOverlay`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) 在详情页扩展索引 `16`「LAN Netplay」并在联机局中 `pause-open && netplay-in-match` 时底部渲染同步暂停/HUD 开关/查看房间/房主重开控制条（[`app.slint`](../crates/retrobox-ui/ui/app.slint) Z 序与 `nav()` 纳入 `netplay-open` 及 `text-edit-active` 输入防误退约束）。
-- 新增 [`NetplayRoomOverlay`](../crates/retrobox-ui/ui/pages/netplay_room_overlay.slint) 与 [`NetplayHudOverlay`](../crates/retrobox-ui/ui/pages/netplay_hud_overlay.slint)（配合 [`models.slint`](../crates/retrobox-ui/ui/models.slint) 的 `NetplaySeatInfo` / `NetplayRequestItem` 及 [`netplay_qr.rs`](../crates/retrobox-app/src/netplay_qr.rs) 纯 Rust 二维码 `Image`）：房主区提供 NIC 选择、`D=0..6` 延迟步进、`rbnp1:` 二维码/文字预览/10 分钟过期提示/作废/直连指纹按钮组，并在顶部置顶横幅突出 Path B 6 位 SAS 同意/拒绝列表；客机区提供 Path A/B 切换、后台 OS 剪贴板一键「粘贴 / 智能粘贴」（`Cmd+V` 与按钮均自动识别 `rbnp1:` 邀请码或拆分 `IP:端口 | 指纹`）、NES 库直选/文件选择器挑选合法 ROM、L1 兼容差异、SAS 待审与断线一键重填；对局中右上 HUD 与全局暂停/失步冻结弹窗严格保持非阻塞与 `<= 4 Hz` 快照刷新，局后离房释放 `Remote` 与临时隔离沙盒。
+- 新增 [`NetplayRoomOverlay`](../crates/retrobox-ui/ui/pages/netplay_room_overlay.slint) 与 [`NetplayHudOverlay`](../crates/retrobox-ui/ui/pages/netplay_hud_overlay.slint)（配合 [`models.slint`](../crates/retrobox-ui/ui/models.slint) 的 `NetplaySeatInfo` / `NetplayRequestItem` 及 [`netplay_qr.rs`](../crates/retrobox-app/src/netplay_qr.rs) 纯 Rust 二维码 `Image`）：房主区提供 NIC 选择、`D=0..6` 延迟步进、紧凑不截断的 `rbnp1:` 二维码/文字预览/10 分钟过期提示/作废/直连指纹按钮组，并在顶部置顶横幅突出 Path B 6 位 SAS 同意/拒绝列表；客机区提供 Path A/B 切换、后台 OS 剪贴板一键「粘贴 / 智能粘贴」（`Cmd+V` 与按钮均自动识别 `rbnp1:` 邀请码或拆分 `IP:端口 | 指纹`）、NES 库直选/文件选择器挑选合法 ROM、L1 兼容差异、SAS 待审与断线一键重填；对局中右上 HUD 与全局暂停/失步冻结弹窗严格保持非阻塞与 `<= 4 Hz` 快照刷新，局后离房释放 `Remote` 与临时隔离沙盒。
+
+## Android A5 搜索、设置与手柄导航
+
+游戏库与收藏共用搜索条件及名称 / 最近游玩排序。点击计数标签编辑搜索，叉号清空。详情页铅笔只修改本机标题。顶栏依次放置搜索、同步、设置、导入。输入与同步继续使用带主题的原生对话框。
+
+[移动设置](../crates/retrobox-android/src/mobile_settings.slint) 复用 SettingsCard、SettingsRow，横屏分类在左，窄屏分类在上。支持游戏库与封面、存档与云同步、核心与 BIOS、手柄与按键、关于与说明。排序与虚拟按键偏好跨进程保留。
+
+手柄焦点通过白色外框或白底显示。方向动作长按首延时 320 ms，随后间隔 120 ms。LB / RB 切分类，A 确认，B 返回，X 详情，Y 收藏，Select 搜索，Start 设置。游戏内 RB 暂停，Start 与 Select 保持 NES 语义。详情左右切槽。破坏性操作保留触屏确认。
+
+## Android A5 桌面交互对齐
+
+[LibraryShell](../crates/retrobox-android/src/library_shell.slint) 复用 Theme、GameCard、Icon 和 PillButton。「首页 / 游戏库 / 收藏」在宽屏与品牌同排，窄屏分行。点主卡启动，缩略条切换选中游戏，星标与更多操作在触控模式常显。详情从右侧打开，提供继续、跳过自动档、手动槽读取、同步、收藏、换封面与两项独立删除确认。返回逐层关闭。横屏暂停框靠右，竖屏居中，保留多点虚拟按键。
+
+## Android A5 同步
+
+顶部云朵图标打开 Android 原生对话框，显示配对状态，可加入桌面、配置账户、测试连接或确认解绑。配对和账户窗口禁止截图和表单状态保存。详情的「同步存档与冲突备份」默认选中原生存档，也可指定自动档或手动槽。冲突时可保留本机、使用云端或取消。通过「冲突备份」按摘要恢复本机副本。Slint 仅接收结果提示。
+
+## Android A4 存档与恢复
+
+暂停页新增「存档 / 读档」，点击槽位在 0–9 之间切换。读档后保持暂停，继续时从所选进度运行。切后台或锁屏后回到暂停页。退出确认改为「保存并退出」，失败时保留本局并可重试。游戏库移除副本默认保留存档，另有「清除存档」和独立确认。
+
+## Android A3 手机操作（历史记录）
+
+[NesVirtualPad](../crates/retrobox-ui/ui/components/virtual_pad.slint) 复用 VirtualPadButton。横屏两侧为方向与 A/B，中间显示画面，竖屏在画面下方操作。按安全区留边，底部保留 Select 和 Start。暂停页提供继续、虚拟按键、退出。大小、垂直位置、透明度各三档，保留到本次应用关闭。系统返回先收起设置或确认层，游玩时暂停，再次返回请求退出确认。
+
+## Android A2 离线游戏库（历史记录）
+
+[StartupWindow](../crates/retrobox-android/src/android.rs) 顶部显示条目数、导入和最近游玩入口。导入期间可取消。列表显示 NES 占位图、标题、大小及摘要前缀。点击条目打开单核窗口，首帧后更新最近记录。「继续游戏」重新启动最近的副本。移除需二次确认，保留源文件及存档。启动时初始化一次模型，后续按行增删或移动。
+
+## Android A1 单核窗口（历史记录）
+
+[StartupWindow](../crates/retrobox-android/src/lib.rs) 保留独立移动入口。标题下方为按比例显示的像素画面，底部显示核心标称刷新率、累计产帧和启动或退出按钮。没有样本时显示 files/a1.nes 提示。回调只切换控制状态，后台线程负责加载、音频、像素复制与退出。通过 upgrade_in_event_loop 更新单张图像。
+
+下方 A0 为先前触摸原型记录。
+
+## Android A0 验证窗口
+
+[StartupWindow](../crates/retrobox-android/src/lib.rs) 为独立启动页，显示 ARM64 标记、RetroBox、点击计数与触控测试按钮。触摸只回调 Rust 更新计数。返回退出后重开清零，后台恢复保留计数。游戏库与虚拟手柄在后续阶段接入。
 
 ## Wii U 汉化包与 Mod
 

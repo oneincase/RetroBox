@@ -51,6 +51,9 @@ impl PortBuffer {
 
 /// UI → 模拟线程的命令。
 pub enum SimCmd {
+    /// 在模拟线程帧边界取快照，不在核心锁内读写磁盘。
+    Checkpoint(mpsc::SyncSender<Result<Checkpoint, String>>),
+    Restore(Vec<u8>, mpsc::SyncSender<Result<(), String>>),
     ClearPorts,
     CancelTouch,
     /// 本帧的输入（全端口按键+双模拟摇杆、指针/触笔位置）。
@@ -76,6 +79,11 @@ pub struct SimFrame {
     pub frame_seq: u64,
     pub pts_ns: u64,
     pub speed_multiplier: u32,
+}
+
+pub struct Checkpoint {
+    pub state: Vec<u8>,
+    pub sram: Option<Vec<u8>>,
 }
 
 pub struct SimThread {
@@ -109,6 +117,11 @@ impl SimThread {
     /// 模拟线程与 UI 线程通过这把锁互斥（UI 只在存档/读档/重启等短暂操作时拿它）。
     /// `frame_queue` 是 frame queue 的容量（>=1）。
     pub fn spawn(core: Arc<Mutex<LibretroCore>>, frame_queue: usize) -> Self {
+        Self::spawn_with_pause(core, frame_queue, false)
+    }
+
+    /// Mobile sessions wait for focus and audio before allowing the first frame.
+    pub fn spawn_with_pause(core: Arc<Mutex<LibretroCore>>, frame_queue: usize, initially_paused: bool) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<SimCmd>();
         let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
         let frames = Arc::new(Mutex::new(VecDeque::<SimFrame>::new()));
@@ -118,7 +131,7 @@ impl SimThread {
         let thread_produced = Arc::clone(&produced);
         let ticks = Arc::new(AtomicU64::new(0));
         let thread_ticks = Arc::clone(&ticks);
-        let paused = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(initially_paused));
         let thread_paused = Arc::clone(&paused);
         let pacing_offset_ns = Arc::new(AtomicI64::new(0));
         let thread_pacing = Arc::clone(&pacing_offset_ns);
@@ -150,6 +163,23 @@ impl SimThread {
         }
     }
 
+    /// Blocking request for a background session worker only.
+    pub fn checkpoint(&self) -> Result<Checkpoint, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.cmd_tx.send(SimCmd::Checkpoint(tx)).map_err(|_| "模拟已停止")?;
+        rx.recv_timeout(Duration::from_secs(2)).map_err(|_| "保存超时")?
+    }
+
+    /// The caller must pause playback and validate the slot before loading.
+    pub fn restore_checkpoint(&self, bytes: Vec<u8>) -> Result<(), String> {
+        if !self.paused.load(Ordering::Acquire) {
+            return Err("请先暂停游戏".into());
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.cmd_tx.send(SimCmd::Restore(bytes, tx)).map_err(|_| "模拟已停止")?;
+        rx.recv_timeout(Duration::from_secs(2)).map_err(|_| "读档超时")?
+    }
+
     pub fn set_pacing_offset_ns(&self, offset_ns: i64) {
         self.pacing_offset_ns.store(offset_ns, Ordering::Relaxed);
     }
@@ -172,7 +202,7 @@ impl SimThread {
         let _ = self.cmd_tx.send(SimCmd::CancelTouch);
     }
 
-    pub(crate) fn clear_ports(&self) {
+    pub fn clear_ports(&self) {
         let _ = self.cmd_tx.send(SimCmd::ClearPorts);
     }
 
@@ -279,6 +309,36 @@ fn sim_loop(
         // 1) 收命令（非阻塞）：拿到最新输入；保留本批次内刚按下的 tap 避免快速点击丢失。
         loop {
             match cmd_rx.try_recv() {
+                Ok(SimCmd::Checkpoint(reply)) => {
+                    let core = core.lock().unwrap();
+                    let snapshot = unsafe {
+                        core.serialize_state().map(|state| Checkpoint {
+                            state,
+                            sram: core.sram_snapshot(),
+                        })
+                    };
+                    let _ = reply.send(snapshot);
+                }
+                Ok(SimCmd::Restore(bytes, reply)) => {
+                    let core = core.lock().unwrap();
+                    let result = unsafe {
+                        core.serialize_state().and_then(|original| {
+                            if original.len() != bytes.len() {
+                                return Err("存档长度与核心不兼容".into());
+                            }
+                            if core.unserialize_state(&bytes).is_err() {
+                                core.unserialize_state(&original)?;
+                                return Err("核心拒绝读档".into());
+                            }
+                            Ok(())
+                        })
+                    };
+                    ports.clear();
+                    point = None;
+                    latched_tap = None;
+                    frames.lock().unwrap().clear();
+                    let _ = reply.send(result);
+                }
                 Ok(SimCmd::Inputs(p_in, p)) => {
                     ports.update(p_in);
                     if let Some(next) = p {

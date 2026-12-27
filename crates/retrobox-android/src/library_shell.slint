@@ -1,0 +1,388 @@
+import { MobileSettings } from "mobile_settings.slint";
+import { Theme } from "../../retrobox-ui/ui/theme.slint";
+import { GameCard } from "../../retrobox-ui/ui/components/game_card.slint";
+import { PillButton } from "../../retrobox-ui/ui/components/pill_button.slint";
+import { Icon } from "../../retrobox-ui/ui/components/icon.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct GameRow { key: string, last: string, title: string, detail: string, hash: string, played: bool, favorite: bool, cover: image }
+
+component Caption inherits Text {
+    color: Theme.text-primary; font-size: 16px; font-weight: 650;
+    vertical-alignment: center; overflow: elide;
+}
+
+export component LibraryShell inherits Rectangle {
+    in property <[GameRow]> games;
+    in property <[GameRow]> results;
+    in-out property <string> query;
+    in-out property <bool> recent;
+    in-out property <bool> settings;
+    in-out property <int> size-index;
+    in-out property <int> position-index;
+    in-out property <int> opacity-index;
+    callback persist();
+    callback edit-text(int);
+    in property <string> status;
+    in property <bool> busy;
+    in property <bool> importing;
+    in-out property <int> tab;
+    in-out property <int> detail;
+    in-out property <int> confirm;
+    private property <int> slot;
+    private property <int> hero;
+    private property <bool> wide: self.width > 662px;
+    private property <length> head: wide ? 56px : 106px;
+    private property <length> body: self.height - head;
+    private property <[GameRow]> items: tab == 0 ? games : results;
+    private property <int> index: hero < games.length ? hero : 0;
+    in property <[bool]> slots;
+    callback inspect(int);
+    callback launch(int,int);
+    callback source(int) -> int;
+    callback change(int,bool);
+    callback remove(int,bool);
+    callback cloud(int);
+    callback pick;
+
+    in property <bool> pad-mode;
+    private property <int> cursor;
+    private property <int> action;
+    private property <int> columns: max(1,floor((self.width + 14px)/(root.wide ? 144px : 150px)));
+    private property <int> current: min(root.cursor,root.items.length - 1);
+    private property <length> scroll;
+    private property <length> row-height: (self.width + 14px)/columns * 0.68 + 64px;
+    function reset-grid() {cursor = 0; scroll = 0px;}
+    changed query => {root.reset-grid();}
+    changed recent => {root.reset-grid();}
+    changed tab => {root.reset-grid();}
+    changed detail => {action = 0;}
+    changed settings => {if root.settings {prefs.reset-focus();}}
+    function reveal() {
+        let top = floor(root.current/root.columns)*root.row-height;
+        let visible-h = root.body - 92px;
+        if top + scroll < 0px {scroll = -top;}
+        else if top + root.row-height + scroll > visible-h {scroll = min(0px,visible-h - top - root.row-height);}
+    }
+    function navigate-detail(k:int) {
+        if root.confirm != 0 {
+            if k == 1 || k == 256 {root.confirm = 0;}
+            return;
+        }
+        if k == 1 {detail = -1; return;}
+        if k == 1024 {root.change(detail,false);return;}
+        if k == 16 || k == 32 {action = mod(action+(k==16 ? 7 : 1),8);return;}
+        if k == 64 || k == 128 {
+            action = 2; slot = mod(slot+(k==64 ? 9 : 1),10); return;
+        }
+        if k != 256 {return;}
+        if action == 0 {root.start(detail,-1);}
+        else if action == 1 {root.start(detail,-2);}
+        else if action == 2 {slot = mod(slot+1,10);}
+        else if action == 3 && root.slots.length == 10 && root.slots[slot] {root.start(detail,slot);}
+        else if action == 4 {root.cloud(detail);}
+        else if action == 5 || action == 6 {root.change(detail,action==6);}
+        else if action == 7 {root.edit-text(detail);}
+    }
+    // Android masks match P1 for the D-pad and A/B. X/Y and shoulders stay in the shell.
+    public function navigate(k:int) {
+        if root.busy {return;}
+        if root.settings {prefs.navigate(k);return;}
+        if root.detail >= 0 {root.navigate-detail(k);return;}
+        if k == 2048 || k == 4096 {tab = mod(tab + (k==2048 ? 2 : 1),3);return;}
+        if k == 8 || k == 8192 {settings = true;return;}
+        if k == 4 {root.edit-text(-1);return;}
+        if k == 1 { if query != "" {query = "";} else {tab = 0;} return; }
+        if items.length == 0 {
+            if k == 256 {
+                if query != "" {query = "";}
+                else if tab == 2 {tab = 1;} else {root.pick();}
+            }
+            return;
+        }
+        if k == 64 || k == 128 || k == 16 || k == 32 {
+            if tab == 0 {hero = mod(index+(k==64 || k==16 ? items.length - 1 : 1),items.length);}
+            else {
+                let delta = k==64 ? -1 : k==128 ? 1 : k==16 ? -columns : columns;
+                cursor = clamp(current + delta,0,items.length - 1);
+                root.reveal();
+            }
+            return;
+        }
+        let selected = tab == 0 ? index : root.source(current);
+        if selected < 0 {return;}
+        if k == 256 {root.start(selected,-1);}
+        else if k == 512 {root.open(selected);}
+        else if k == 1024 {root.change(selected,false);}
+    }
+    function start(i:int,s:int) {
+        if !busy && i >= 0 { detail = -1; hero = 0; root.launch(i,s); }
+    }
+    function open(i:int) {
+        if !busy && i >= 0 { slot = 0; detail = i; root.inspect(i); }
+    }
+    Icon { x: 0px; y: 9px; width: 26px; height: 26px; name: "logo"; }
+    Caption { x: 33px; y: 0px; width: 110px; height: 44px; text: "RETROBOX"; font-weight: 850; font-size: 18px; }
+    Rectangle {
+        x: parent.width - self.width; y: 0px; width: min(184px,parent.width - 138px); height: 44px;
+        for symbol[i] in ["search","cloud","gear","folder"]: Rectangle {
+            x: i*self.width; width: parent.width/4;
+            Icon { name: symbol; width: 21px; height: 21px; ink: i == 0 && root.query != "" ? Theme.status-info : Theme.text-primary; }
+            TouchArea { clicked => {
+                if i == 3 {root.pick();}
+                else if !root.busy {
+                    if i == 0 {root.edit-text(-1);}
+                    if i == 1 {root.cloud(-1);}
+                    if i == 2 {root.settings = true;}
+                }
+            } }
+        }
+    }
+    Rectangle {
+        y: root.wide ? 0px : 48px; width: min(parent.width,288px); height: 44px;
+        background: Theme.bg-input; border-radius: 22px;
+        for name[i] in ["首页","游戏库","收藏"]: Rectangle {
+            x: i * self.width; width: parent.width / 3;
+            Rectangle {
+                width: parent.width - 4px; height: 38px; border-radius: 19px;
+                background: root.tab == i ? Theme.focus-ring : transparent;
+                Caption { text: name; font-size: 15px; horizontal-alignment: center;
+                    color: root.tab == i ? Theme.bg-canvas : Theme.text-secondary; }
+            }
+            TouchArea { clicked => { root.tab = i; } }
+        }
+    }
+
+    if root.tab == 0 && root.games.length > 0: Flickable {
+        y: root.head; height: root.body; width: parent.width;
+        content-width: self.width;
+        content-height: max(self.height,home.height);
+        home := Rectangle {
+            x: 0px; y: 0px; width: root.width;
+            property <length> extra: root.games.length > 1 ? 88px : 0px;
+            height: root.wide ? max(art.height + 50px,info.y + info.height) : art.height + 288px + self.extra;
+            property <GameRow> game: root.games[root.index];
+            Icon { x: 1px; y: 4px; name: "pad"; width: 21px; height: 21px; }
+            Caption { x: 30px; y: 0px; height: 28px; text: home.game.played ? "最近游玩" : "可玩游戏"; }
+            if root.games.length > 1: Rectangle {
+                x: art.width - 98px; y: -4px; width: 104px; height: 38px;
+                for symbol[i] in ["chevron-left","chevron-right"]: Rectangle {
+                    x: i*52px; width: 52px;
+                    Icon { name: symbol; width: 20px; height: 20px; }
+                    TouchArea { clicked => { root.hero = mod(root.index + root.games.length + (i == 0 ? -1 : 1),root.games.length); } }
+                }
+            }
+            art := GameCard {
+                x: 6px; y: 42px; width: root.wide ? min(root.width * 0.46,340px) : root.width - 12px;
+                height: root.wide ? min(224px,self.width * 0.66) : min(260px,self.width * 0.66);
+                expanded: true; focused: true; touch-controls: true; platform: "NES";
+                title: home.game.title; favorite: home.game.favorite; cover: home.game.cover;
+                art-color: #33659b;
+                clicked => { root.start(root.index,-1); }
+                favorite-clicked => { if !root.busy { root.change(root.index,false); } }
+                details => { root.open(root.index); }
+            }
+            info := Rectangle {
+                x: root.wide ? art.width + 32px : 0px;
+                y: root.wide ? 6px : art.height + 58px;
+                width: parent.width - self.x; height: root.wide ? 188px + home.extra : 224px + home.extra;
+                Caption { y: 0px; width: parent.width; height: 37px; text: home.game.title; font-size: 24px; font-weight: 800; }
+                Caption { y: 39px; width: parent.width; height: 22px; text: "NES   ·   FCEUmm"; color: Theme.status-info; font-size: 14px; }
+                PillButton { x: 0px; y: 74px; width: (parent.width - 10px)/2; height: 46px;
+                    label: home.game.played ? "继续游戏" : "开始游戏"; accent: true;
+                    clicked => { root.start(root.index,-1); } }
+                PillButton { x: (parent.width + 10px)/2; y: 74px; width: (parent.width - 10px)/2; height: 46px;
+                    label: "详情与存档"; clicked => { root.open(root.index); } }
+                if root.games.length > 1: Flickable {
+                    y: 132px; height: 82px; width: parent.width;
+                    content-width: max(self.width,min(12,root.games.length)*109px);
+                    content-height: self.height;
+                    for n[k] in min(12,root.games.length): Rectangle {
+                        x: k*109px; y: 4px; width: 102px; height: 72px;
+                        background: Theme.bg-surface-hover; border-radius: 10px;
+                        border-width: 2px; border-color: k == root.index ? Theme.focus-ring : Theme.border-subtle;
+                        Rectangle {
+                            width: parent.width - 6px; height: parent.height - 6px; clip: true; border-radius: 8px;
+                            if root.games[k].cover.width > 0: Image {
+                                source: root.games[k].cover; width: parent.width; height: parent.height; image-fit: cover;
+                            }
+                            if root.games[k].cover.width == 0: Caption {
+                                width: parent.width - 10px; horizontal-alignment: center; text: root.games[k].title;
+                                wrap: word-wrap; font-size: 12px;
+                            }
+                        }
+                        TouchArea { clicked => { root.hero = k; } }
+                    }
+                }
+                if !root.wide: Caption { y: 137px + home.extra; width: parent.width; height: 24px; text: "按平台进入"; font-size: 14px; }
+                Rectangle {
+                    y: (root.wide ? 134px : 170px) + home.extra; height: 54px; width: parent.width;
+                    background: Theme.glass; border-color: Theme.border-subtle; border-width: 1px; border-radius: 12px;
+                    Icon { x: 16px; name: "NES"; }
+                    Caption { x: 54px; text: "NES"; }
+                    Caption { x: parent.width - 106px; width: 68px; horizontal-alignment: right; text: root.games.length + " 款"; font-size: 14px; color: Theme.text-secondary; }
+                    Icon { x: parent.width - 32px; name: "chevron-right"; width: 18px; height: 18px; }
+                    TouchArea { clicked => { root.tab = 1; } }
+                }
+            }
+        }
+    }
+    if root.tab != 0: Rectangle {
+        y: root.head; height: 42px;
+        Rectangle {
+            x: 0px; width: min(230px,parent.width - 126px); height: 38px; border-radius: 19px;
+            background: root.query == "" ? Theme.accent : Theme.bg-surface-hover;
+            Caption { x: 13px; width: parent.width - (root.query == "" ? 26px : 56px); height: parent.height;
+                horizontal-alignment: center; font-size: 14px;
+                text: (root.query == "" ? (root.tab == 1 ? "全部游戏" : "我的收藏") : root.query) + "  ·  " + root.items.length; }
+            TouchArea { clicked => { if !root.busy {root.edit-text(-1);} } }
+            if root.query != "": Rectangle {
+                width: 40px; x: parent.width - self.width;
+                Icon {name: "win-close"; width: 16px; height: 16px;}
+                TouchArea {clicked => { root.query = ""; }}
+            }
+        }
+        Rectangle {
+            width: 114px; height: 38px; x: parent.width - self.width;
+            background: Theme.glass; border-width: 1px; border-color: Theme.border-subtle; border-radius: 19px;
+            Icon { x: 12px; name: "sort"; width: 19px; height: 19px; }
+            Caption { x: 39px; width: 72px; font-size: 14px; text: root.recent ? "最近游玩" : "名称"; }
+            TouchArea { clicked => {root.recent = !root.recent; root.persist();} }
+        }
+    }
+    if root.tab != 0 && root.items.length > 0: grid := Rectangle {
+        y: root.head; height: root.body;
+        property <int> cols: root.columns;
+        property <length> pitch: (self.width + 14px)/self.cols;
+
+        ListView {
+            y: 48px; height: parent.height - (root.pad-mode ? 90px : 48px); width: parent.width;
+            content-y <=> root.scroll;
+            for row[r] in ceil(root.items.length / parent.cols): Rectangle {
+                height: root.row-height;
+                for col[c] in grid.cols: Rectangle {
+                    property <int> pos: r * grid.cols + c;
+                    x: c * grid.pitch; width: grid.pitch - 14px;
+                    if pos < root.items.length: GameCard {
+                        property <GameRow> item: root.items[pos];
+                        x: root.pad-mode ? 6px : 0px; y: root.pad-mode ? 6px : 0px;
+                        width: parent.width - 2*self.x; height: parent.height - 16px;
+                        platform: "NES"; focused: root.pad-mode && root.current == pos; title: item.title; favorite: item.favorite; cover: item.cover; touch-controls: true;
+                        clicked => { root.start(root.source(pos),-1); }
+                        details => { root.open(root.source(pos)); }
+                        favorite-clicked => { if !root.busy { root.change(root.source(pos),false); } }
+                    }
+                }
+            }
+        }
+    }
+    if root.items.length == 0 && !root.busy: Rectangle {
+        y: root.head + max(46px,root.body/2 - 72px); height: 180px;
+        Icon { name: root.tab == 2 ? "star-outline" : "pad"; y: 0px; width: 48px; height: 48px; ink: Theme.text-secondary; }
+        Caption { y: 54px; height: 32px; text: root.query != "" ? "没有匹配的游戏" : root.tab == 2 ? "还没有收藏" : "导入你的第一款游戏"; horizontal-alignment: center; }
+        Caption { y: 87px; height: 24px; text: root.query != "" ? "试试其他名称或清空搜索" : root.tab == 2 ? "点游戏卡片上的星标加入收藏" : "未压缩的 .nes 文件，最大 128 MiB"; color: Theme.text-secondary; font-size: 13px; horizontal-alignment: center; }
+        PillButton { y: 126px; width: 160px; label: root.query != "" ? "清空搜索" : root.tab == 2 ? "浏览游戏库" : "导入游戏"; accent: true;
+            clicked => { if root.query != "" {root.query = "";} else if root.tab == 2 { root.tab = 1; } else { root.pick(); } } }
+    }
+
+    if root.pad-mode && root.tab != 0: Rectangle {
+        y: parent.height - 36px; height: 36px; background: Theme.bg-canvas;
+        Caption { text: root.wide ? "LB / RB  切换分类     A  启动     X  详情     Y  收藏     Select  搜索     Start  设置" : "LB / RB 切页    A 启动    X 详情    Y 收藏";
+            horizontal-alignment: center; color: Theme.text-secondary; font-size: 13px; }
+    }
+    if root.detail >= 0 && root.detail < root.games.length: Rectangle {
+        x: -50px; y: -60px; width: root.width + 100px; height: root.height + 120px;
+        background: Theme.scrim;
+        TouchArea { clicked => { if root.confirm != 0 { root.confirm = 0; } else { root.detail = -1; } } }
+        panel := Rectangle {
+            property <GameRow> game: root.games[root.detail];
+            width: min(380px,root.width + 16px);
+            x: root.width + 58px - self.width; y: 60px; height: root.height;
+            background: Theme.bg-surface; border-radius: 16px; border-color: Theme.border-subtle; border-width: 1px;
+            TouchArea {}
+            Caption { x: 18px; y: 15px; height: 20px; text: "游戏详情  /  NES"; font-size: 13px; color: Theme.text-secondary; }
+            Caption { x: 18px; y: 36px; height: 32px; width: parent.width - 120px; text: panel.game.title; font-size: 20px; }
+            Rectangle {
+                x: parent.width - 98px; y: 12px; width: 44px; height: 44px;
+                background: root.pad-mode && root.action == 7 ? Theme.accent : transparent; border-radius: 22px;
+                Icon {name: "edit"; width: 19px; height: 19px;}
+                TouchArea {clicked => {if !root.busy {root.edit-text(root.detail);}}}
+            }
+            Rectangle {
+                x: parent.width - 54px; y: 12px; width: 44px; height: 44px;
+                Icon { name: "win-close"; width: 20px; height: 20px; }
+                TouchArea { clicked => { root.detail = -1; root.confirm = 0; } }
+            }
+            if root.confirm == 0: Flickable {
+                x: 16px; y: 82px; width: parent.width - 32px; height: parent.height - 96px;
+                content-width: self.width; content-height: max(self.height,464px);
+                content-y: !root.pad-mode || root.action == 7 ? 0px : -max(0px,(root.action >= 5 ? 412px : 146px + root.action*51px)-self.height);
+                Rectangle {
+                    x: 0px; y: 0px; width: panel.width - 32px; height: 464px;
+                    Rectangle {
+                        y: 0px; height: 82px; background: Theme.bg-canvas; border-radius: 12px;
+                        Rectangle {
+                            x: 10px; width: 88px; height: 60px; border-radius: 8px; clip: true; background: Theme.bg-surface-hover;
+                            if panel.game.cover.width > 0: Image { source: panel.game.cover; image-fit: cover; width: parent.width; height: parent.height; }
+                            if panel.game.cover.width == 0: Icon { name: "NES"; }
+                        }
+                        Caption { x: 110px; y: 15px; height: 25px; width: parent.width - 116px; text: "FCEUmm"; }
+                        Caption { x: 110px; y: 41px; height: 24px; width: parent.width - 116px; text: panel.game.detail; font-size: 12px; color: Theme.text-secondary; }
+                    }
+                    PillButton { y: 98px; width: parent.width; selected: !root.pad-mode || root.action == 0; label: "开始或继续游戏"; clicked => { root.start(root.detail,-1); } }
+                    PillButton { y: 148px; width: parent.width; selected: root.pad-mode && root.action == 1; label: "从头开始"; clicked => { root.start(root.detail,-2); } }
+                    Rectangle {
+                        y: 198px; height: 44px; border-color: root.pad-mode && root.action == 2 ? Theme.focus-ring : Theme.border-subtle; border-width: 2px; border-radius: 22px;
+                        Caption { text: "手动槽位  " + root.slot + (root.slots.length == 10 ? (root.slots[root.slot] ? "   ●" : "   空") : ""); horizontal-alignment: center; font-size: 15px; }
+                        for symbol[i] in ["chevron-left","chevron-right"]: Rectangle {
+                            x: i * parent.width / 2; width: parent.width / 2;
+                            Icon { name: symbol; x: i == 0 ? 24px : parent.width - 44px; width: 20px; height: 20px; }
+                            TouchArea { clicked => { root.slot = mod(root.slot + (i == 0 ? 9 : 1),10); } }
+                        }
+                    }
+                    PillButton { y: 250px; width: parent.width; selected: root.pad-mode && root.action == 3; label: "读取选中槽位"; property <bool> ready: root.slots.length == 10 && root.slots[root.slot]; opacity: self.ready ? 1 : 0.5; clicked => { if self.ready { root.start(root.detail,root.slot); } } }
+                    PillButton { y: 300px; width: parent.width; selected: root.pad-mode && root.action == 4; label: "同步存档与冲突备份"; clicked => { if !root.busy { root.cloud(root.detail); } } }
+                    for label[i] in [panel.game.favorite ? "取消收藏" : "加入收藏","换封面","清除存档","移出库"]: PillButton {
+                        width: (parent.width - 10px)/2; x: mod(i,2) * (self.width + 10px);
+                        selected: i < 2 && root.pad-mode && root.action == i+5; y: 366px + floor(i/2)*50px; label: label;
+                        clicked => {
+                            if !root.busy {
+                                if i < 2 { root.change(root.detail,i == 1); }
+                                else { root.confirm = i; }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.confirm != 0: Rectangle {
+                x: 16px; y: 84px; width: parent.width - 32px; height: 150px;
+                Caption { y: 0px; height: 32px; text: root.confirm == 2 ? "清除全部存档？" : "从游戏库移除？"; color: Theme.status-danger; font-size: 19px; }
+                Text { y: 36px; width: parent.width; height: 58px; wrap: word-wrap; color: Theme.text-secondary; font-size: 14px;
+                    text: root.confirm == 2 ? "永久删除手动档、自动档、原生存档和备份，保留游戏。" : "移除应用内的游戏副本、封面与收藏，保留原文件和存档。"; }
+                PillButton { x: 0px; y: 100px; width: (parent.width - 10px)/2; label: "取消"; clicked => { root.confirm = 0; } }
+                PillButton { x: (parent.width + 10px)/2; y: 100px; width: (parent.width - 10px)/2; label: root.confirm == 2 ? "确认清除" : "确认移除"; accent: true;
+                    clicked => { if !root.busy { root.remove(root.detail,root.confirm == 2); root.confirm = 0; root.detail = -1; root.hero = 0; } } }
+            }
+        }
+    }
+    function dismiss-settings() {settings = false; root.persist();}
+    prefs := MobileSettings {
+        visible: root.settings;
+        total: root.games.length; busy: root.busy;
+        size-index <=> root.size-index; position-index <=> root.position-index;
+        opacity-index <=> root.opacity-index; recent <=> root.recent;
+        close => {root.dismiss-settings();}
+        browse => {root.dismiss-settings(); root.tab = 1; root.query = "";}
+        import-file => {root.dismiss-settings(); root.pick();}
+        sync => {root.cloud(-1);}
+    }
+    changed status => { showing = root.status != ""; }
+    private property <bool> showing;
+    Timer { running: root.showing && !root.busy; interval: 3000ms; triggered => { root.showing = false; } }
+    if root.showing && !root.busy: Rectangle {
+        y: parent.height - 54px; width: min(400px,parent.width); height: 50px;
+        background: #070f1bf5; border-width: 1px; border-color: Theme.border-subtle; border-radius: 14px;
+        Text { text: root.status; color: Theme.text-primary; width: parent.width - 16px; font-size: 13px;
+            horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; overflow: elide; }
+    }
+}

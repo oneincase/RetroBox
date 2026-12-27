@@ -127,6 +127,18 @@ trait SyncProvider {
 
 ## 已实现的网络与安全原型
 
+Android A2 保持 allowBackup=false，并在 [旧版备份](../platforms/android/app/src/main/res/xml/backup_rules.xml)、[云备份及设备迁移](../platforms/android/app/src/main/res/xml/data_extraction_rules.xml)中排除应用文件、数据库、偏好、设备保护存储和应用外部目录。系统选择器只用于一次性读取，来源 URI 不写入索引。API 35 模拟器拒绝备份，旧版系统恢复与实际设备迁移仍待验证。尚未接入存档网络同步。
+
+Android A4 仅在应用私有目录离线保存。使用完整 ROM SHA-256 隔离目录，手动槽 0–9、自动槽 99、独立电池数据使用本地标记 101。文件封装 SaveArtifact 元数据与原始负载，按平台、游戏哈希、核心名称与版本、槽位和负载摘要检查。SRAM 单独核对游戏和核心实际容量。提交前校验临时文件，保留上一份并原子替换。此本地封装和标记不定义同步协议。A5 仅同步显式选定的槽位，排除 ROM、临时文件、备份和隔离文件。
+
+### Android A5 已实现
+
+Android 通过应用上下文和类加载器取得 JNI 全局引用，在库工作线程使用 AndroidKeyStore。缺失返回空值，异常和持久化失败返回错误。写入前检查原记录可读性，提交失败尝试回滚，保留密文时禁止静默重建密钥。配对与 WebDAV 账户分开保存，账户通过连接测试后才写入。解除配对清除本机账户与共享密钥，保留游戏和进度。服务端撤权与桌面轮换仍需单独执行。
+
+移动端重新核对 ROM 全量摘要，以 nes- 加 SHA-256 前 16 位十六进制字符匹配桌面 ID。即时档要求核心标识和长度一致。槽 101 使用 nes-battery-v1，移动端核对核心返回的容量，桌面端（`WebDavProvider` 与 `LocalFolderProvider` 统一经 `.with_nes_battery`）映射到 `sram/` 下对应的 `.srm` 文件，支持 `read_local` / `has_local` / `local_slot_info` / `delete_local` / `write_local` / `restore_backup` 并在当前同步根目录保留上一代备份（不枚举 `sram/`）。桌面普通 NES 启动走原生存档预检，指定即时槽保持原流程。安卓导入原生存档后防止旧自动档覆盖新进度。
+
+复用加密 WebDAV 与条件写入。两端不同需显式选择，变更后重新检测冲突。移动端在替换前按槽和完整摘要保留被替换版本，允许离线恢复。测试专用回环 CA 只在调试路径使用。
+
 桌面应用更新与存档同步使用独立密钥。更新器先验证 Ed25519 清单签名，再核对频道和 SemVer 预发布标识。默认 Beta 订阅同时检查正式版，稳定频道只接受正式版，自定义镜像只访问指定清单。发布脚本校验签名私钥与内置公钥匹配，六包摘要含 DMG。真实三端发布与回滚验收见[发布计划](./desktop-release-readiness-v1.0.md)。
 
 ### HTTPS 断线与重启回归

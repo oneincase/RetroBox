@@ -1,1 +1,13 @@
-<resources><style name="AppTheme" parent="android:style/Theme.Material.NoActionBar"><item name="android:fontFamily">sans</item><item name="android:colorAccent">#ff5d68</item></style></resources>
+<resources>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#ff455e</item>
+    </style>
+    <style name="RetroDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#ff657d</item>
+        <item name="android:windowBackground">@drawable/dialog_surface</item>
+        <item name="android:textColorPrimary">#f5f7fc</item>
+        <item name="android:textColorSecondary">#b4c2d4</item>
+        <item name="android:backgroundDimAmount">0.75</item>
+    </style>
+</resources>

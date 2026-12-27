@@ -1,5 +1,9 @@
 # RetroBox Bundled Cores & Third-Party Material
 
+## Android ARM64 A1
+
+The Android debug APK includes only the FCEUmm core from the [pinned source revision](https://github.com/libretro/libretro-fceumm/tree/e13f3b02101e8e2a73633dd4f86c5a2ee2def8df). The APK contains the upstream GPL v2 text, authors, unmodified source archive and build script under `assets/licenses/fceumm/`. See [Android build instructions](./android/README.md). No game or BIOS is shipped. The full platform matrix below describes desktop targets.
+
 RetroBox is licensed under GPL-3.0-only and distributed for non-commercial use. No game ROMs or commercial BIOS files are included; users must supply legally obtained ROM files and required proprietary console BIOS images.
 
 For full macOS historical build notes see [`platforms/macos/THIRD_PARTY.md`](./macos/THIRD_PARTY.md).

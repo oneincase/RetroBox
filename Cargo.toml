@@ -11,6 +11,7 @@ members = [
     "crates/retrobox-netplay",
     "crates/retrobox-ui",
     "crates/retrobox-app",
+    "crates/retrobox-android",
 ]
 exclude = ["cores-src"]
 
@@ -33,3 +34,16 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Keep Android smoke builds independent of desktop dependency optimization.
+[profile.mobile]
+strip = "symbols"
+inherits = "dev"
+opt-level = 0
+debug = 0
+
+[profile.mobile.package."*"]
+opt-level = 0
+
+[profile.mobile.package.retrobox-emulator]
+opt-level = 2

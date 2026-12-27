@@ -38,3 +38,13 @@
 Mupen64plus/
 /User/
 /dc/
+
+# Android 本地配置与打包产物
+/platforms/android/.gradle/
+/platforms/android/local.properties
+/platforms/android/build/
+/platforms/android/app/build/
+*.apk
+*.aab
+__pycache__/
+*.pyc

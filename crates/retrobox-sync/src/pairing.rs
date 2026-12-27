@@ -37,6 +37,10 @@ impl Invitation {
         }
         Self::bind(ip, PORT)
     }
+    #[cfg(debug_assertions)]
+    pub fn loopback_fixture() -> Result<Self> {
+        Self::bind(Ipv4Addr::LOCALHOST, PORT)
+    }
     fn bind(ip: Ipv4Addr, port: u16) -> Result<Self> {
         let listener = TcpListener::bind((ip, port)).map_err(|_| "network")?;
         listener.set_nonblocking(true).map_err(|_| "network")?;

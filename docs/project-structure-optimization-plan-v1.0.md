@@ -1,5 +1,19 @@
 # RetroBox 项目结构优化拆分计划 v1.0
 
+## Android A0 宿主边界
+
+工作区新增第 10 个 crate [retrobox-android](../crates/retrobox-android/Cargo.toml)，按 Android 目标启用 Slint NativeActivity 和平台层。桌面 retrobox-app 及其窗口、更新器、子进程依赖不参与移动构建。Gradle 管理 Java、Manifest 和 APK，cargo-ndk 只生成 ARM64 cdylib。A1 由 [session.rs](../crates/retrobox-android/src/session.rs) 调用 retrobox-domain、retrobox-emulator 的 LibretroCore、SimThread 和 AudioOutput，保持桌面入口不变。Android 不创建 POSIX shm_open 映射。
+
+A2 由 [android.rs](../crates/retrobox-android/src/android.rs) 绑定窗口与生命周期，[catalog.rs](../crates/retrobox-android/src/catalog.rs) 通过单个串行工作线程处理 SAF 和库变更，[library.rs](../crates/retrobox-android/src/library.rs) 负责私有目录、内容校验、去重与最近游玩。存储逻辑可独立运行主机测试。
+
+A3 的 [events.rs](../crates/retrobox-android/src/events.rs) 将 Activity 事件回投到 Slint，区分菜单指针和游戏触点。[input.rs](../crates/retrobox-android/src/input.rs) 独立计算热区、设备状态和短按快照，session.rs 将 P1 输入交给 SimThread。移动端直接复用 VirtualPadButton 视觉组件，禁用其独立触摸事件。
+
+A4 在 SimThread 消息循环内处理帧边界快照与恢复。[progress.rs](../crates/retrobox-android/src/progress.rs) 在会话工作线程协调冷启动、原生 SRAM 和即时档，[saves.rs](../crates/retrobox-android/src/saves.rs) 封装版本与完整性检查、原子替换及回退。复用 retrobox-domain 的 SaveArtifact 和 AUTO_SLOT，离线存读不依赖网络。
+
+A5 的 [cloud.rs](../crates/retrobox-android/src/cloud.rs) 在库工作线程处理配对、凭据和连接，[transfer.rs](../crates/retrobox-android/src/transfer.rs) 将单槽映射到 SyncEngine。桌面 [battery.rs](../crates/retrobox-sync/src/sync/battery.rs) 显式映射 NES 电池文件。原生对话框只收集输入，测试入口 checks.rs 限调试构建。
+
+[LibraryShell](../crates/retrobox-android/src/library_shell.slint) 分离移动导航和详情，引用桌面 Slint 共享组件。catalog.rs 负责工作线程读写封面、收藏和探测手动槽，游戏库与收藏共享 SortModel 和 FilterModel，通过两级索引映射回原始游戏。移动设置使用独立 mobile_settings.slint，catalog.rs 串行保存偏好和本机标题。events.rs 将菜单导航与 P1 游戏输入分离。用户触发的封面与收藏结果仅替换对应行。
+
 > 承接 `docs/final-development-plan-v1.0.md` §7「工程结构」与 `docs/kickoff-status-v1.0.md` v0.5.15–v0.5.28 阶段 A–E 拆分成果。本文给出下一阶段收口拆分的现状审计、目标边界、分步方案与验收门禁。本文为实施计划，每完成一阶段须有代码与测试验收后方可在状态文档记为已完成。
 
 ---

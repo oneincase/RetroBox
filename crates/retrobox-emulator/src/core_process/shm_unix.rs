@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[cfg(not(target_os = "android"))]
 static SHM_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(super) struct ShmMapping {
@@ -23,6 +24,18 @@ impl ShmMapping {
     pub(super) fn create_for_platform(platform: &str) -> Option<Self> {
         let slot_bytes = select_shm_slot_bytes_for_platform(probe_shm_available_bytes(), platform)?;
         let total_bytes = SHM_SLOTS * slot_bytes;
+        let fd = Self::create_fd(total_bytes)?;
+        unsafe { Self::map_fd(fd, slot_bytes) }
+    }
+
+    // Android uses the in-process host, never desktop POSIX shared memory.
+    #[cfg(target_os = "android")]
+    fn create_fd(_: usize) -> Option<OwnedFd> {
+        None
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn create_fd(total_bytes: usize) -> Option<OwnedFd> {
         let seq = SHM_SEQ.fetch_add(1, Ordering::Relaxed);
         // macOS PSHMNAMLEN 上限 31 字节：保持名称简短避免 ENAMETOOLONG。
         let name = format!("/rbx-{}-{}\0", std::process::id(), seq);
@@ -41,7 +54,7 @@ impl ShmMapping {
             if libc::ftruncate(fd.as_raw_fd(), total_bytes as libc::off_t) != 0 {
                 return None;
             }
-            Self::map_fd(fd, slot_bytes)
+            Some(fd)
         }
     }
 

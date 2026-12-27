@@ -5,6 +5,40 @@
 - **回归环境**：macOS `TestingBackend` 无头回归 [`ui_tests.rs`](../crates/retrobox-app/tests/ui/ui_tests.rs)（`netplay_*` 2 项：`netplay-room-host-lobby`、`netplay-room-guest-path-b`、`netplay-hud-paused`、`netplay-hud-desynced`、`netplay-in-match-pause-overlay`）及真实 `fceumm_libretro.dylib` QUIC 双端点闭环 [`lan_netplay.rs`](../crates/retrobox-app/tests/emulator/lan_netplay.rs)（房主全流程 + 客机 Path B 手动/SAS 准入流程，共 8 项非 `100k` 实核测试通过）。
 - **重点核验**：主菜单索引 5 与详情页索引 16 键盘/手柄触发正常；`text-edit-active` 置位时 `Esc/Back` 仅清输入焦点不误关房间窗口；`DetailPauseOverlay` 点击「请求全局暂停」(`netplay-sync-pause`) 自动收起本地 Pause 面板交由 `NetplayHudOverlay` 接管焦点；本地暂停浮层打开期间向远端发全中立端口而不单端停机；全部 NIC 过滤、ROM SHA-256、QR 渲染、QUIC 连接/清理与 `.trace` 导出均由 `UiIo::run` 卸载出 UI 线程。
 
+## Android A5 搜索与焦点复测
+
+在 API 35 ARM64 模拟器中，五款本地游戏按名称与最近游玩切换后，检查摘要前缀搜索、进入详情、大小写混合改名、冷启动后小写搜索及收藏交集。测试后恢复原名。修正网格边缘焦点框裁切，横屏验证肩键切页、方向移动、X 详情、Y 收藏和暂停子菜单。按键大小调整后冷启动读回，随后恢复默认值。实体手柄、长列表性能和小屏输入法仍待真机验收。
+
+## Android A5 桌面交互对齐
+
+对照桌面首页、游戏库和详情截图，原安卓列表把管理操作与启动并排，缺少收藏与封面。已迁移到共享卡片和分区导航。API 35 模拟器用五款本地 NES 样本检查竖屏两列、横屏五列、首页缩略条、收藏、详情和手动读档。后续搜索、设置与手柄进展见上节。
+
+## Android A5 同步
+
+API 35 ARM64 模拟器已查看未配对设置与游戏槽位选择框。配对、离线、冲突分支和解绑由隔离仪器测试调用底层服务验证。真实局域网双端表单操作、输入法遮挡与小屏布局仍待实机验收。
+
+## Android A4 存档与恢复
+
+在 API 35 ARM64 模拟器上用真实 NES 游戏推进至不同场景并读回，检查暂停页、槽位和退出结果。通过临时禁止测试目录写入验证失败提示和原地重试。系统返回和手动继续分开处理。小屏、真机锁屏及真实写满待验收。
+
+## Android A3 手机操作（历史记录）
+
+API 35 ARM64 模拟器检查竖屏启动、转横屏、暂停、设置与退出确认。横屏三指事件验证右上与 A/B、单指释放、滑出和取消。Activity 统一采集输入，虚拟按键仅显示状态，避免重复发送。模拟断连和焦点回调通过，实体蓝牙手柄、小屏及异形屏需实测。
+
+## Android A2 离线游戏库
+
+在 API 35 ARM64 竖屏模拟器检查空库、选择取消、无效文件、重复提示、两条记录、最近标记、移除取消和确认。移走源文件并强停后，继续入口仍可启动私有副本。横屏、小屏和手柄导航待验证。
+
+## Android A1 单核窗口（历史记录）
+
+对照 ARM64 模拟器截图修正标题与平台标记交叠、画面只占原始像素大小的问题。按[设备检查流程](../platforms/android/README.md)分别验证缺样本提示、运行画面、暂停和卸载重载。游戏内输入和不同尺寸的真机布局待 A3 验收。
+
+下方 A0 为先前触摸原型记录。
+
+## Android A0 验证窗口
+
+API 35 ARM64 模拟器竖屏检查发现首行标记和计数重叠，已固定首行起点并复核截图。通过[设备脚本](../platforms/android/smoke.py)检查触控、后台返回及退出重开。真机、小屏和横屏布局待复测。
+
 ## Wii U 汉化包与 Mod
 
 `wiiu_mods_loading_blocks_stale_actions_but_allows_back` 验证加载时无法切换旧条目，返回可用，加载完成后确认键生效。扫描和冲突提示按请求版本回投，同名包按 ID 区分。
