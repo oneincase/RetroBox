@@ -24,6 +24,11 @@ trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$build"' EXIT
 cd "$build"
 tar -xzf "$work/source.tar.gz" --strip-components 1
 "$ANDROID_NDK_HOME/ndk-build" -C jni NDK_PROJECT_PATH=.. APP_BUILD_SCRIPT=Android.mk -j4 --no-print-directory APP_ABI=arm64-v8a APP_PLATFORM=android-26 GIT_VERSION=" ${rev:0:10}" V=0
-cp libs/arm64-v8a/libretro.so "$out/arm64-v8a/libfceumm_libretro.so"
+if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} == 1 && -f obj/local/arm64-v8a/libretro.so ]]; then
+    # Preserve unstripped symbols for AGP extractReleaseNativeDebugMetadata + stripReleaseDebugSymbols.
+    cp obj/local/arm64-v8a/libretro.so "$out/arm64-v8a/libfceumm_libretro.so"
+else
+    cp libs/arm64-v8a/libretro.so "$out/arm64-v8a/libfceumm_libretro.so"
+fi
 cp Copying Authors "$root/prototype/scripts/build-fceumm-android.sh" "$assets/"
 cp "$work/source.tar.gz" "$assets/source.tgz"

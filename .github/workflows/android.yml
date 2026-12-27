@@ -1,6 +1,20 @@
 name: RetroBox Android ARM64
 on:
   workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "Build mode (debug or signed release candidate)"
+        type: choice
+        options: [debug, release]
+        default: debug
+      version_code:
+        description: "Optional versionCode override"
+        type: string
+        default: ""
+      version_name:
+        description: "Optional versionName override (e.g. 0.3.1-a6-rc.1 or 0.3.1)"
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -13,9 +27,65 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Build debug APK and verify ARM64 libraries
+      - name: Validate release signing inputs
+        if: inputs.build_mode == 'release'
+        env:
+          KEYSTORE_B64: ${{ secrets.RETROBOX_ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.RETROBOX_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RETROBOX_ANDROID_KEY_ALIAS }}
+        run: |
+          if [[ -z "${KEYSTORE_B64:-}" || -z "${KEYSTORE_PASS:-}" || -z "${KEY_ALIAS:-}" ]]; then
+            echo "::error::Release mode requires RETROBOX_ANDROID_KEYSTORE_B64, RETROBOX_ANDROID_KEYSTORE_PASSWORD, and RETROBOX_ANDROID_KEY_ALIAS secrets." >&2
+            exit 1
+          fi
+      - name: Build Android APK / AAB and verify ARM64 libraries
+        env:
+          KEYSTORE_B64: ${{ secrets.RETROBOX_ANDROID_KEYSTORE_B64 }}
+          RETROBOX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.RETROBOX_ANDROID_KEYSTORE_PASSWORD }}
+          RETROBOX_ANDROID_KEY_ALIAS: ${{ secrets.RETROBOX_ANDROID_KEY_ALIAS }}
+          RETROBOX_ANDROID_KEY_PASSWORD: ${{ secrets.RETROBOX_ANDROID_KEY_PASSWORD }}
         run: |
           rustup toolchain install 1.97.1 --profile minimal
           export RUSTUP_TOOLCHAIN=1.97.1
-          prototype/scripts/build-android.sh --setup
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify platforms/android/app/build/outputs/apk/debug/app-debug.apk
+          args=(--setup)
+          if [[ "${{ inputs.build_mode }}" == "release" ]]; then
+            keystore_file="$RUNNER_TEMP/retrobox-release.keystore"
+            trap 'rm -f "$keystore_file"' EXIT
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keystore_file"
+            export RETROBOX_ANDROID_KEYSTORE_PATH="$keystore_file"
+            args+=(--release)
+          fi
+          if [[ -n "${{ inputs.version_code }}" ]]; then
+            args+=("-PretroboxVersionCode=${{ inputs.version_code }}")
+          fi
+          if [[ -n "${{ inputs.version_name }}" ]]; then
+            args+=("-PretroboxVersionName=${{ inputs.version_name }}")
+          fi
+          prototype/scripts/build-android.sh "${args[@]}"
+          if [[ "${{ inputs.build_mode }}" == "release" ]]; then
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify platforms/android/app/build/outputs/apk/release/app-release.apk
+          else
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify platforms/android/app/build/outputs/apk/debug/app-debug.apk
+          fi
+      - name: Upload debug APK
+        if: inputs.build_mode == 'debug'
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrobox-android-arm64-debug
+          path: |
+            platforms/android/app/build/outputs/apk/debug/app-debug.apk
+            platforms/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload release APK, AAB, and symbols
+        if: inputs.build_mode == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrobox-android-arm64-release
+          path: |
+            target/android-tools/release-artifacts/app-release.apk
+            target/android-tools/release-artifacts/app-release.aab
+            target/android-tools/release-artifacts/native-debug-symbols.zip
+            target/android-tools/release-artifacts/mapping.txt
+          if-no-files-found: error
+          retention-days: 30

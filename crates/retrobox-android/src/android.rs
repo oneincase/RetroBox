@@ -44,6 +44,7 @@ slint::slint! {
     }
     export component StartupWindow inherits Window {
         background: @linear-gradient(168deg,#162e50,Theme.bg-elevated 45%,Theme.bg-canvas);
+        in property <string> version-label: "0.3.1  ·  ARM64";
         in property <image> frame;
         in property <string> status;
         in property <bool> running;
@@ -165,6 +166,7 @@ slint::slint! {
 
         shell := LibraryShell {
             visible: !root.running; pad-mode: root.pad-mode;
+            version-label: root.version-label;
             x: root.side; y: root.top-edge; width: root.pad-width;
             height: root.pad-bottom - root.top-edge;
             games: root.games; results: root.results;
@@ -337,6 +339,8 @@ fn android_main(app: slint::android::AndroidApp) {
     })
     .expect("initialize Android event loop");
     let window = StartupWindow::new().expect("create RetroBox window");
+    let version = option_env!("RETROBOX_ANDROID_VERSION_NAME").unwrap_or(env!("CARGO_PKG_VERSION"));
+    window.set_version_label(format!("{version}  ·  ARM64").into());
     events::bind(&window, &host);
     window.set_games(std::rc::Rc::new(slint::VecModel::<GameRow>::default()).into());
     use slint::ModelExt;

@@ -1,5 +1,17 @@
 plugins { id 'com.android.application' }
 
+def resolvedVersionCode = (findProperty('retroboxVersionCode')
+        ?: System.getenv('RETROBOX_ANDROID_VERSION_CODE')
+        ?: '9').toInteger()
+def resolvedVersionName = (findProperty('retroboxVersionName')
+        ?: System.getenv('RETROBOX_ANDROID_VERSION_NAME')
+        ?: '0.3.1-a6-rc.1').toString()
+
+def keystorePath = findProperty('retroboxKeystorePath') ?: System.getenv('RETROBOX_ANDROID_KEYSTORE_PATH')
+def keystorePassword = findProperty('retroboxKeystorePassword') ?: System.getenv('RETROBOX_ANDROID_KEYSTORE_PASSWORD')
+def keyAliasValue = findProperty('retroboxKeyAlias') ?: System.getenv('RETROBOX_ANDROID_KEY_ALIAS')
+def keyPasswordValue = findProperty('retroboxKeyPassword') ?: System.getenv('RETROBOX_ANDROID_KEY_PASSWORD') ?: keystorePassword
+
 android {
     namespace 'com.retrobox'
     compileSdk 37
@@ -8,13 +20,53 @@ android {
         applicationId 'com.retrobox'
         minSdk 26
         targetSdk 35
-        versionCode 8
-        versionName '0.3.1-a5-ui2'
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk { abiFilters 'arm64-v8a' }
     }
+    signingConfigs {
+        release {
+            if (keystorePath) {
+                storeFile file(keystorePath)
+            }
+            if (keystorePassword) {
+                storePassword keystorePassword
+            }
+            if (keyAliasValue) {
+                keyAlias keyAliasValue
+            }
+            if (keyPasswordValue) {
+                keyPassword keyPasswordValue
+            }
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
     buildTypes {
         debug { applicationIdSuffix '.debug' }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.release
+            ndk { debugSymbolLevel = 'FULL' }
+        }
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    boolean buildingRelease = graph.allTasks.any {
+        def n = it.name.toLowerCase(Locale.ROOT)
+        it.project == project && n.contains('release')
+    }
+    if (buildingRelease) {
+        if (!keystorePath || !file(keystorePath).isFile() || !keystorePassword || !keyAliasValue) {
+            throw new GradleException(
+                    'Release build requires keystore credentials via RETROBOX_ANDROID_KEYSTORE_PATH, ' +
+                            'RETROBOX_ANDROID_KEYSTORE_PASSWORD, and RETROBOX_ANDROID_KEY_ALIAS (or -PretroboxKeystore*).')
+        }
     }
 }
 
@@ -30,7 +82,7 @@ abstract class BuildRust extends Exec {
 
 def repo = rootProject.file('../..')
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
-    def profile = variant.buildType == 'release' ? 'release' : 'mobile'
+    def profile = variant.buildType == 'release' ? 'mobile-release' : 'mobile'
     def sdk = androidComponents.sdkComponents.sdkDirectory.get().asFile
     def rust = tasks.register("cargo${variant.name.capitalize()}", BuildRust) {
         workingDir repo
@@ -40,6 +92,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         environment "ANDROID_NDK_ROOT", new File(sdk, "ndk/30.0.16248370")
         environment 'ANDROID_JAR', new File(sdk, 'platforms/android-37.0/android.jar')
         environment 'CARGO_TARGET_DIR', new File(repo, 'target')
+        environment 'RETROBOX_ANDROID_VERSION_NAME', resolvedVersionName
         doFirst {
             commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '--platform', '26',
                     '-o', jniOutput.get().asFile, 'build', '--locked',
@@ -55,12 +108,40 @@ abstract class BuildFceumm extends Exec {
     @OutputDirectory abstract DirectoryProperty getJniOutput()
     @OutputDirectory abstract DirectoryProperty getSourceAssets()
 }
+
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+abstract class BundleComplianceAssets extends DefaultTask {
+    @InputFiles abstract ConfigurableFileCollection getSourceFiles()
+    @Input abstract MapProperty<String, String> getNameMapping()
+    @OutputDirectory abstract DirectoryProperty getComplianceOutput()
+
+    @TaskAction
+    void generate() {
+        File destDir = complianceOutput.dir('licenses').get().asFile
+        if (!destDir.exists()) {
+            destDir.mkdirs()
+        }
+        Map<String, String> mapping = nameMapping.get()
+        for (File src : sourceFiles.files) {
+            String target = mapping[src.name]
+            if (target == null) {
+                throw new GradleException("Unexpected compliance source file: ${src.name}")
+            }
+            Files.copy(src.toPath(), new File(destDir, target).toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+}
+
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def sdk = androidComponents.sdkComponents.sdkDirectory.get().asFile
+    def isRelease = variant.buildType == 'release'
     def core = tasks.register("fceumm${variant.name.capitalize()}", BuildFceumm) {
         workingDir repo
         inputs.file(new File(repo, "prototype/scripts/build-fceumm-android.sh"))
         environment "ANDROID_NDK_HOME", new File(sdk, "ndk/30.0.16248370")
+        environment "RETROBOX_ANDROID_UNSTRIPPED_CORE", isRelease ? '1' : '0'
         doFirst {
             commandLine 'bash', 'prototype/scripts/build-fceumm-android.sh',
                     jniOutput.get().asFile, sourceAssets.get().asFile
@@ -68,4 +149,22 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     }
     variant.sources.jniLibs.addGeneratedSourceDirectory(core, { it.jniOutput })
     variant.sources.assets.addGeneratedSourceDirectory(core, { it.sourceAssets })
+
+    def legal = tasks.register("licenses${variant.name.capitalize()}", BundleComplianceAssets) {
+        sourceFiles.from(
+                new File(repo, 'LICENSE'),
+                new File(repo, 'platforms/THIRD_PARTY.md'),
+                new File(repo, 'platforms/android/PRIVACY.md'),
+                new File(repo, 'prototype/NES_CORE.md'),
+                new File(repo, 'prototype/scripts/build-android.sh'),
+        )
+        nameMapping.set([
+                'LICENSE': 'RetroBox-LICENSE',
+                'THIRD_PARTY.md': 'THIRD_PARTY.md',
+                'PRIVACY.md': 'PRIVACY.md',
+                'NES_CORE.md': 'NES_CORE.md',
+                'build-android.sh': 'build-android.sh',
+        ])
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(legal, { it.complianceOutput })
 }

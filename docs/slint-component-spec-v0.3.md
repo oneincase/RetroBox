@@ -9,7 +9,7 @@
 
 游戏库与收藏共用搜索条件及名称 / 最近游玩排序。点击计数标签编辑搜索，叉号清空。详情页铅笔只修改本机标题。顶栏依次放置搜索、同步、设置、导入。输入与同步继续使用带主题的原生对话框。
 
-[移动设置](../crates/retrobox-android/src/mobile_settings.slint) 复用 SettingsCard、SettingsRow，横屏分类在左，窄屏分类在上。支持游戏库与封面、存档与云同步、核心与 BIOS、手柄与按键、关于与说明。排序与虚拟按键偏好跨进程保留。
+[移动设置](../crates/retrobox-android/src/mobile_settings.slint) 复用 SettingsCard、SettingsRow，横屏分类在左，窄屏分类在上。支持游戏库与封面、存档与云同步、核心与 BIOS、手柄与按键、关于与说明。排序与虚拟按键偏好跨进程保留；关于页通过 `version-label` 动态注入 `RETROBOX_ANDROID_VERSION_NAME`，并展示「隐私与开源许可」与「禁止系统备份」状态标识。
 
 手柄焦点通过白色外框或白底显示。方向动作长按首延时 320 ms，随后间隔 120 ms。LB / RB 切分类，A 确认，B 返回，X 详情，Y 收藏，Select 搜索，Start 设置。游戏内 RB 暂停，Start 与 Select 保持 NES 语义。详情左右切槽。破坏性操作保留触屏确认。
 

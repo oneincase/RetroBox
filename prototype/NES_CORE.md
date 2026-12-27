@@ -3,7 +3,7 @@
 ## Android A1
 
 - [libretro-fceumm](https://github.com/libretro/libretro-fceumm/tree/e13f3b02101e8e2a73633dd4f86c5a2ee2def8df) 锁定提交 `e13f3b02101e8e2a73633dd4f86c5a2ee2def8df`，源码归档 SHA-256 为 `1db43e7982549d60460e821f48532d140cdf3268658ee68aadea96cd1e27a17a`。源码原样使用，NDK r30 从 jni/ 目录构建，APP_ABI=arm64-v8a、APP_PLATFORM=android-26。
-- 将上游 libretro.so 复制为 libfceumm_libretro.so。仅向系统加载器传入这个受控库名，先探测 ABI 和 NES 扩展名，再校验应用私有副本。A1 使用临时 files/a1.nes，A2 改为从游戏库选择 files/nes/〈SHA-256〉/game.nes。测试文件、BIOS 和密钥不进入 APK 或版本库。
+- 将上游 libretro.so 复制为 libfceumm_libretro.so。仅向系统加载器传入这个受控库名，先探测 ABI 和 NES 扩展名，再校验应用私有副本。A1 使用临时 files/a1.nes，A2 改为从游戏库选择 files/nes/〈SHA-256〉/game.nes。Release 打包时通过 `RETROBOX_ANDROID_UNSTRIPPED_CORE=1` 向 AGP 传递未剥离符号以生成 AAB `BUNDLE-METADATA` 与独立 `native-debug-symbols.zip`，随后由 AGP 自动剥离运行时库并在 `assets/licenses/` 随包附带许可与源码。测试文件、BIOS 和密钥不进入 APK/AAB 或版本库。
 - A1 使用同进程 SimThread，视频最多四帧排队，Slint 最多有一次图像回投在途，音频独立送入 cpal。退出后停止音频、释放焦点并限时等待核心退出。若超时，本进程拒绝开启下一局。
 - [构建和上机步骤](../platforms/android/README.md)仅适用于 Android 调试宿主。下文保留原型及桌面接入说明。
 

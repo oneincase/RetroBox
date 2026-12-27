@@ -1,6 +1,6 @@
-# RetroBox Android A5 跨端同步内测
+# RetroBox Android A6 候选构建与测试指南
 
-ARM64 调试包通过 NativeActivity、Slint 1.19.1 和包内 FCEUmm 运行从系统选择器导入的 NES 私有副本。包名为 `com.retrobox.debug`，与发行包隔离。应用不附带 ROM 或 BIOS。支持屏幕按键和 P1 手柄输入。支持本地即时存档与电池 SRAM，支持手动按槽同步。
+ARM64 宿主通过 NativeActivity、Slint 1.19.1 和包内 FCEUmm 运行从系统选择器导入的 NES 私有副本。Debug 包名为 `com.retrobox.debug`，Release 候选包名为 `com.retrobox`（默认 `0.3.1-a6-rc.1` / `versionCode 9`），两者相互隔离。应用不附带 ROM 或 BIOS，完整数据边界与兼容说明见 [隐私与兼容性声明](./PRIVACY.md)。支持屏幕按键和 P1 手柄输入。支持本地即时存档与电池 SRAM，支持手动按槽同步。
 
 ## 首页、游戏库和收藏
 
@@ -12,21 +12,31 @@ ARM64 调试包通过 NativeActivity、Slint 1.19.1 和包内 FCEUmm 运行从�
 
 - 「换封面」通过系统选择器导入 PNG 或 JPEG，最大 12 MiB，每边不超过 4096 像素。仅保存裁切后的本地缩略图。收藏与封面不会上传。
 - 「读取选中槽位」左右切换 0–9，圆点表示检测到存档文件，启动时再校验兼容性。「从头开始」跳过自动即时档，保留游戏原生电池数据。继续游玩后会照常写入自动档。
-- 当前仅提供 NES。配对、账户和冲突确认仍使用 Android 原生对话框。
+- 当前仅提供 NES。配对、账户和冲突确认仍使用 Android 原生对话框；「关于与说明」动态显示构建版本、隐私声明与许可摘要。
 
 ## 构建
 
 从仓库根目录运行。准备 JDK 21、rustup、Android SDK、命令行工具和 Python 3，设置 ANDROID_HOME 和 JAVA_HOME。首次安装 SDK 组件需自行确认相应许可。脚本使用 Bash、curl、unzip、tar 和 shasum。本轮验证环境为 Apple Silicon、Rust 1.97.1。
 
 ```sh
+# 首次准备工具链与构建 Debug / AndroidTest APK
 prototype/scripts/build-android.sh --setup
-# 后续构建
+
+# 后续 Debug 构建
 prototype/scripts/build-android.sh
+
+# Release 候选签名构建（APK + AAB，凭据仅由环境变量或 -P 注入，禁止入库）
+RETROBOX_ANDROID_KEYSTORE_PATH=/path/to/release.keystore \
+RETROBOX_ANDROID_KEYSTORE_PASSWORD=... \
+RETROBOX_ANDROID_KEY_ALIAS=... \
+  prototype/scripts/build-android.sh --release
 ```
 
-脚本使用 Gradle 9.5.0、AGP 9.3.3、SDK 37.0、Build Tools 36.0.0、NDK 30.0.16248370、cargo-ndk 4.1.2 和 aarch64-linux-android。首次使用会查找本机 Gradle 或下载到 target 并验证摘要。Gradle 使用 SDK 下的固定 NDK，minSdk 26、targetSdk 35。NDK r28c 缺少当前 Skia 所需的 C++ 符号，链接阶段使用 --no-undefined 阻止生成不可启动的库。
+脚本使用 Gradle 9.5.0、AGP 9.3.3、SDK 37.0、Build Tools 36.0.0、NDK 30.0.16248370、cargo-ndk 4.1.2 和 aarch64-linux-android。首次使用会查找本机 Gradle 或下载到 target 并验证摘要。Gradle 使用 SDK 下的固定 NDK，minSdk 26、targetSdk 35；可通过 `-PretroboxVersionCode` / `-PretroboxVersionName`（或 `RETROBOX_ANDROID_VERSION_*`）注入候选版本并同步至界面关于页。NDK r28c 缺少当前 Skia 所需的 C++ 符号，链接阶段使用 --no-undefined 阻止生成不可启动的库。
 
-[核心脚本](../../prototype/scripts/build-fceumm-android.sh)首次从上游拉取固定提交的源码归档，按 SHA-256 校验后缓存。Gradle 的 --offline 只控制 Gradle 自身，首次构建仍需要联网。打包时只向 ARM64 目录写入宿主和核心两个 .so。核心源码、构建脚本、作者和许可位于 APK 的 assets/licenses/fceumm/。构建脚本检查 ELF 架构、LOAD 对齐、NativeActivity 入口、核心 ABI 符号、ZIP 对齐和随包材料，并输出包大小。[手动 CI](../../.github/workflows/android.yml)复用同一脚本。静态检查不能替代 16 KiB 设备测试。
+`--release` 模式使用 `[profile.mobile-release]`（`opt-level = 3` / `lto = "thin"`）与 R8 混淆裁剪（`proguard-rules.pro` 保留 JNI 宿主回调），禁止关闭调试签名校验，并将 R8 `mapping.txt`、独立 `native-debug-symbols.zip` 与包内 `BUNDLE-METADATA/com.android.tools.build.debugsymbols/` 完整原生符号一并归档；同时关闭 `checks.rs` 与所有 `InstrumentedTest` JNI 导出。
+
+[核心脚本](../../prototype/scripts/build-fceumm-android.sh)首次从上游拉取固定提交的源码归档，按 SHA-256 校验后缓存。Gradle 的 --offline 只控制 Gradle 自身，首次构建仍需要联网。APK 与 AAB 仅向 ARM64 目录写入宿主和核心两个 .so，并在 `assets/licenses/` 下打包 `RetroBox-LICENSE`、`THIRD_PARTY.md`、`PRIVACY.md`、`NES_CORE.md`、`build-android.sh` 与 `fceumm/` 上游源码/脚本/许可。构建脚本检查 ELF 架构、LOAD 对齐、NativeActivity 入口、核心 ABI 符号、ZIP 对齐、apksigner v2/v3 签名、清单 `allowBackup=false` 及非 debuggable 标志。[手动 CI](../../.github/workflows/android.yml) 通过 `workflow_dispatch` 的 `build_mode=debug|release` 复用同一脚本。静态检查不能替代 16 KiB 真机与真机长稳测试。
 
 ## 离线导入与移除
 

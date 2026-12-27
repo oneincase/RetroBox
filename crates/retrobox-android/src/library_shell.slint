@@ -13,6 +13,7 @@ component Caption inherits Text {
 }
 
 export component LibraryShell inherits Rectangle {
+    in property <string> version-label: "0.3.1  ·  ARM64";
     in property <[GameRow]> games;
     in property <[GameRow]> results;
     in-out property <string> query;
@@ -368,6 +369,7 @@ export component LibraryShell inherits Rectangle {
     function dismiss-settings() {settings = false; root.persist();}
     prefs := MobileSettings {
         visible: root.settings;
+        version-label: root.version-label;
         total: root.games.length; busy: root.busy;
         size-index <=> root.size-index; position-index <=> root.position-index;
         opacity-index <=> root.opacity-index; recent <=> root.recent;
