@@ -17,6 +17,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.view.WindowManager;
 import com.retrobox.security.CredentialBridge;
 
 public final class MainActivity extends NativeActivity implements InputManager.InputDeviceListener {
@@ -120,9 +121,15 @@ public final class MainActivity extends NativeActivity implements InputManager.I
 
     public static final String SERVICE = "retrobox.metadata";
 
-    private final SyncDialogs dialogs = new SyncDialogs(this);
-    public String syncPrompt(String page, String detail) throws InterruptedException {
-        return dialogs.ask(page, detail);
+    public void setSecureWindow(final boolean secure) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (secure) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+        });
     }
 
     private static final int PICK_NES = 42;
@@ -178,7 +185,6 @@ public final class MainActivity extends NativeActivity implements InputManager.I
 
     @Override protected void onDestroy() {
         results.offer(Uri.EMPTY);
-        dialogs.close();
         getSystemService(InputManager.class).unregisterInputDeviceListener(this);
         super.onDestroy();
     }

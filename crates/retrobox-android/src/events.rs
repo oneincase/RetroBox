@@ -97,15 +97,7 @@ pub fn bind(w: &StartupWindow, host: &Arc<Host>) {
             *menu_axes.borrow_mut() = Controls::default();
         }
         if kind == 9 {
-            let text: slint::SharedString = slint::platform::Key::Back.into();
-            let result = w
-                .window()
-                .dispatch_event_with_result(WindowEvent::KeyPressed { text: text.clone() });
-            w.window().dispatch_event(WindowEvent::KeyReleased { text });
-            if !matches!(
-                result,
-                Ok(slint::platform::WindowEventDispatchResult::Accepted)
-            ) {
+            if !w.invoke_system_back() {
                 let _ = slint::quit_event_loop();
             }
             return;

@@ -54,6 +54,7 @@ pub struct Host {
     pub ready: AtomicBool,
     pub operation: Mutex<Option<Command>>,
     pub input: Mutex<crate::input::Snapshot>,
+    pub dialog_reply: Mutex<Option<std::sync::mpsc::SyncSender<Option<Vec<String>>>>>,
 }
 
 impl Host {
@@ -78,6 +79,7 @@ impl Host {
             ready: AtomicBool::new(false),
             operation: Mutex::default(),
             input: Mutex::default(),
+            dialog_reply: Mutex::default(),
         }))
     }
 
@@ -261,12 +263,18 @@ impl Host {
                     let command = self.operation.lock().unwrap().take();
                     if let Some(command) = command {
                         let exiting = matches!(command, Command::Exit);
+                        let saved = matches!(command, Command::Save(_));
                         let result = progress.execute(&sim, command);
                         if exiting && result.is_ok() {
                             break;
                         }
+                        let updated_slots = (saved && result.is_ok())
+                            .then(|| super::catalog::slot_flags(&self.root, hash));
                         let _ = ui.upgrade_in_event_loop(move |w| {
                             w.set_saving(false);
+                            if let Some(s) = updated_slots {
+                                w.set_slots(std::rc::Rc::new(slint::VecModel::from(s)).into());
+                            }
                             w.set_notice(result.unwrap_or_else(|e| e).into());
                             if exiting {
                                 w.set_menu(2);
@@ -343,7 +351,7 @@ impl Host {
                         "RetroBox A1 t={elapsed} frames={frames} ui={shown} submitted={} callbacks={} audible={audible} underruns={} overruns={}",
                         output.submitted_frames(), output.callback_frames(), output.underruns(), output.overruns()
                     );
-                    let status = format!("NES   /   {:.1} Hz   ·   {} 帧", av.fps, frames);
+                    let status = format!("NES · {:.1} Hz · {} 帧", av.fps, frames);
                     let _ = ui.upgrade_in_event_loop(move |w| w.set_status(status.into()));
                     report = if elapsed < 2 {
                         elapsed + 1

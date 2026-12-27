@@ -16,6 +16,7 @@ export component GameCard inherits Rectangle {
     in property <bool> favorite;
     in property <bool> bios-missing: false;
     in property <bool> core-missing: false;
+    in property <bool> hide-fallback-title: false;
     callback clicked;
     callback favorite-clicked;
     callback details;
@@ -44,7 +45,7 @@ export component GameCard inherits Rectangle {
             if root.cover.width == 0 : CoverFallback {
                 width: parent.width; height: parent.height;
                 title: root.title; platform: root.platform; art-color: root.art-color;
-                show-title: root.expanded && !(root.core-missing || root.bios-missing);
+                show-title: !root.hide-fallback-title && root.expanded && !(root.core-missing || root.bios-missing);
             }
             if root.is-square-art : Rectangle {
                 width: parent.width; height: parent.height; clip: true;

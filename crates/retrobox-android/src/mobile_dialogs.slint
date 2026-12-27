@@ -1,0 +1,388 @@
+import { Theme } from "../../retrobox-ui/ui/theme.slint";
+import { Icon } from "../../retrobox-ui/ui/components/icon.slint";
+import { PillButton } from "../../retrobox-ui/ui/components/pill_button.slint";
+
+component DialogField inherits Rectangle {
+    in property <string> caption;
+    in property <string> placeholder;
+    in property <InputType> mode: text;
+    in property <bool> auto-focus: false;
+    in-out property <string> value;
+    callback submit();
+    public function focus-field() { input.focus(); }
+    init => { if root.auto-focus { input.focus(); } }
+
+    height: 70px;
+    Text {
+        x: 2px; y: 0px; height: 20px; width: parent.width;
+        text: root.caption; color: Theme.text-secondary; font-size: 12.5px; font-weight: 600;
+    }
+    Rectangle {
+        y: 24px; height: 44px; width: parent.width;
+        border-radius: 11px; background: Theme.bg-input;
+        border-width: input.has-focus ? 1.5px : 1px;
+        border-color: input.has-focus ? Theme.status-info : Theme.border-subtle;
+        if input.text == "" && input.preedit-text == "" : Text {
+            x: 12px; width: parent.width - 24px; height: parent.height;
+            text: root.placeholder; color: Theme.text-tertiary;
+            font-size: 14px; vertical-alignment: center; overflow: elide;
+        }
+        input := TextInput {
+            x: 12px; width: parent.width - 24px; height: parent.height;
+            color: Theme.text-primary; font-size: 14px; vertical-alignment: center;
+            single-line: true; input-type: root.mode;
+            text <=> root.value;
+            accepted => { root.submit(); }
+        }
+    }
+}
+
+/// Slint 自绘玻璃态移动弹窗体系（替换 Android 原生系统 AlertDialog）。
+export component MobileDialogs inherits Rectangle {
+    in property <string> kind: ""; // "", "rename", "sync-hub", "pair", "account", "remove", "slots", "backups", "conflict"
+    in property <string> title: "";
+    in property <string> detail: "";
+    in property <int> sync-state: 0; // 0 = 未配对, 1 = 已配对待配置, 2 = WebDAV 已就绪
+    in property <[bool]> slots;
+    in property <[string]> backup-items;
+    in-out property <string> field1;
+    in-out property <string> field2;
+    in-out property <string> field3;
+    in-out property <int> chosen-slot: 101;
+    in property <length> top-inset: 24px;
+    in property <length> bottom-inset: 18px;
+
+    callback cancel();
+    callback submit(string, string, string);
+
+    private property <bool> has-text-input: root.kind == "rename" || root.kind == "pair" || root.kind == "account";
+    private property <length> card-w: min(460px, self.width - 32px);
+    private property <length> max-h: max(220px, self.height - root.top-inset - root.bottom-inset - 24px);
+
+    visible: root.kind != "";
+    if root.kind != "" : Rectangle {
+        width: parent.width; height: parent.height;
+        background: Theme.scrim;
+        TouchArea { clicked => { root.cancel(); } }
+
+        panel := Rectangle {
+            width: root.card-w;
+            height: min(root.max-h,
+                root.kind == "rename" ? 236px :
+                root.kind == "pair" ? 314px :
+                root.kind == "account" ? 394px :
+                root.kind == "remove" ? 232px :
+                root.kind == "conflict" ? 276px :
+                root.kind == "sync-hub" ? 392px :
+                root.kind == "slots" ? 388px : 336px);
+            x: (parent.width - self.width) / 2;
+            y: root.has-text-input
+                ? max(root.top-inset + 12px, min((parent.height - self.height) * 0.28, parent.height - self.height - root.bottom-inset - 12px))
+                : (parent.height - self.height) / 2;
+            border-radius: 20px;
+            background: Theme.bg-surface;
+            border-width: 1.5px;
+            border-color: (root.kind == "conflict" || root.kind == "remove") ? Theme.status-warn : Theme.border-subtle;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #00000088;
+            TouchArea {}
+
+            // Top header bar
+            Text {
+                x: 20px; y: 18px; width: parent.width - 72px; height: 28px; overflow: elide;
+                color: Theme.text-primary; font-size: 19px; font-weight: 800; vertical-alignment: center;
+                text: root.kind == "rename" ? "修改游戏名称"
+                    : root.kind == "sync-hub" ? "同步与设备管理"
+                    : root.kind == "pair" ? "加入桌面配对"
+                    : root.kind == "account" ? "配置 HTTPS WebDAV"
+                    : root.kind == "remove" ? "解除本机配对？"
+                    : root.kind == "slots" ? ("同步 · " + root.title)
+                    : root.kind == "backups" ? "恢复冲突备份"
+                    : "两端进度不同";
+            }
+            Rectangle {
+                x: parent.width - 50px; y: 12px; width: 40px; height: 40px; border-radius: 20px;
+                background: close-ta.has-hover ? Theme.bg-surface-hover : transparent;
+                Icon { name: "win-close"; width: 17px; height: 17px; ink: Theme.text-secondary; }
+                close-ta := TouchArea { clicked => { root.cancel(); } }
+            }
+
+            Flickable {
+                x: 20px; y: 58px;
+                width: parent.width - 40px;
+                height: max(80px, parent.height - 76px);
+                content-width: self.width;
+                content-height: root.kind == "rename" ? 158px
+                    : root.kind == "pair" ? 236px
+                    : root.kind == "account" ? 316px
+                    : root.kind == "remove" ? 156px
+                    : root.kind == "conflict" ? 198px
+                    : root.kind == "sync-hub" ? 314px
+                    : root.kind == "slots" ? 312px
+                    : max(120px, root.backup-items.length * 56px + 56px);
+
+                if root.kind == "rename" : Rectangle {
+                    width: parent.width; height: 158px;
+                    rename-in := DialogField {
+                        y: 0px; width: parent.width; auto-focus: true;
+                        caption: "显示名称（1–80 个可见字符）";
+                        placeholder: "输入游戏名称";
+                        value <=> root.field1;
+                        submit => { if root.field1 != "" { root.submit(root.field1, "", ""); } }
+                    }
+                    Text {
+                        y: 76px; width: parent.width; height: 22px; overflow: elide;
+                        text: "仅修改本机列表标题，不更改原 ROM 或存档目录";
+                        color: Theme.text-tertiary; font-size: 12px;
+                    }
+                    HorizontalLayout {
+                        y: 112px; width: parent.width; height: 42px; spacing: 10px;
+                        PillButton { horizontal-stretch: 1; label: "取消"; clicked => { root.cancel(); } }
+                        PillButton {
+                            horizontal-stretch: 1; accent: true; label: "保存名称";
+                            opacity: root.field1 == "" ? 0.5 : 1.0;
+                            clicked => { if root.field1 != "" { root.submit(root.field1, "", ""); } }
+                        }
+                    }
+                }
+
+                if root.kind == "sync-hub" : Rectangle {
+                    width: parent.width; height: 314px;
+                    Rectangle {
+                        y: 0px; height: 36px; width: parent.width; border-radius: 10px;
+                        background: Theme.glass; border-width: 1px; border-color: Theme.border-subtle;
+                        Icon {
+                            x: 10px; width: 17px; height: 17px;
+                            name: root.sync-state == 2 ? "cloud-ok" : root.sync-state == 1 ? "cloud-warn" : "cloud-idle";
+                            ink: root.sync-state == 2 ? Theme.status-ok : root.sync-state == 1 ? Theme.status-warn : Theme.text-secondary;
+                        }
+                        Text {
+                            x: 34px; width: parent.width - 44px; height: parent.height; overflow: elide; vertical-alignment: center;
+                            color: root.sync-state == 2 ? Theme.status-ok : root.sync-state == 1 ? Theme.status-warn : Theme.text-secondary;
+                            font-size: 13px; font-weight: 700;
+                            text: root.sync-state == 2 ? "当前状态：已配对并配置 WebDAV，可随时按槽同步"
+                                : root.sync-state == 1 ? "当前状态：已配对桌面 · 请继续配置 HTTPS WebDAV"
+                                : "当前状态：尚未配对 · 请先加入局域网桌面配对";
+                        }
+                    }
+                    for action[idx] in [
+                        { id: "pair", icon: "network", title: "加入桌面配对", desc: "输入同局域网桌面 IPv4 地址与 6 位配对码", danger: false },
+                        { id: "account", icon: "cloud", title: "配置 HTTPS WebDAV", desc: "测试连通性后加密保存账户凭据", danger: false },
+                        { id: "test", icon: "cloud-ok", title: "测试连接", desc: "即时校验配对密钥与远端 WebDAV 可用性", danger: false },
+                        { id: "remove", icon: "trash", title: "移除此设备", desc: "清除本机密钥与账户，保留游戏与本地存档", danger: true },
+                    ] : Rectangle {
+                        y: 46px + idx * 66px; height: 58px; width: parent.width; border-radius: 12px;
+                        background: hub-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-canvas;
+                        border-width: 1px;
+                        border-color: action.danger ? #FB718555 : Theme.border-subtle;
+                        Icon {
+                            x: 14px; width: 20px; height: 20px; name: action.icon;
+                            ink: action.danger ? Theme.status-danger : Theme.status-info;
+                        }
+                        Text {
+                            x: 46px; y: 9px; width: parent.width - 78px; overflow: elide;
+                            text: action.title; font-size: 14.5px; font-weight: 700;
+                            color: action.danger ? Theme.status-danger : Theme.text-primary;
+                        }
+                        Text {
+                            x: 46px; y: 31px; width: parent.width - 78px; overflow: elide;
+                            text: action.desc; font-size: 11.5px; color: Theme.text-tertiary;
+                        }
+                        Icon { x: parent.width - 28px; width: 16px; height: 16px; name: "chevron-right"; ink: Theme.text-tertiary; }
+                        hub-ta := TouchArea { clicked => { root.submit(action.id, "", ""); } }
+                    }
+                }
+
+                if root.kind == "pair" : Rectangle {
+                    width: parent.width; height: 236px;
+                    Rectangle {
+                        y: 0px; height: 28px; width: parent.width; border-radius: 8px;
+                        background: #0F233CE0; border-width: 1px; border-color: #38BDF844;
+                        Text {
+                            x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; overflow: elide;
+                            text: "隐私保护：输入窗口已禁止系统截屏，密钥不写入明文"; color: Theme.status-info; font-size: 11.5px; font-weight: 600;
+                        }
+                    }
+                    pair-ip := DialogField {
+                        y: 36px; width: parent.width; auto-focus: true;
+                        caption: "桌面局域网 IPv4 地址";
+                        placeholder: "例如 192.168.1.24";
+                        value <=> root.field1;
+                        submit => { pair-pin.focus-field(); }
+                    }
+                    pair-pin := DialogField {
+                        y: 112px; width: parent.width;
+                        caption: "6 位一次性配对码";
+                        placeholder: "输入桌面显示的数字配对码";
+                        mode: number;
+                        value <=> root.field2;
+                        submit => { root.submit(root.field1, "", root.field2); }
+                    }
+                    HorizontalLayout {
+                        y: 192px; width: parent.width; height: 42px; spacing: 10px;
+                        PillButton { horizontal-stretch: 1; label: "取消"; clicked => { root.cancel(); } }
+                        PillButton { horizontal-stretch: 1; accent: true; label: "立即配对"; clicked => { root.submit(root.field1, "", root.field2); } }
+                    }
+                }
+
+                if root.kind == "account" : Rectangle {
+                    width: parent.width; height: 316px;
+                    Rectangle {
+                        y: 0px; height: 28px; width: parent.width; border-radius: 8px;
+                        background: #0F233CE0; border-width: 1px; border-color: #38BDF844;
+                        Text {
+                            x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; overflow: elide;
+                            text: "仅支持 HTTPS · 密码由 AndroidKeyStore AES-GCM 加密"; color: Theme.status-info; font-size: 11.5px; font-weight: 600;
+                        }
+                    }
+                    dav-url := DialogField {
+                        y: 36px; width: parent.width; auto-focus: true;
+                        caption: "WebDAV HTTPS 地址";
+                        placeholder: "https://example.com/dav";
+                        value <=> root.field1;
+                        submit => { dav-user.focus-field(); }
+                    }
+                    dav-user := DialogField {
+                        y: 112px; width: parent.width;
+                        caption: "用户名";
+                        placeholder: "WebDAV 账号";
+                        value <=> root.field2;
+                        submit => { dav-pass.focus-field(); }
+                    }
+                    dav-pass := DialogField {
+                        y: 188px; width: parent.width;
+                        caption: "密码 / 应用专用密码";
+                        placeholder: "输入密码";
+                        mode: password;
+                        value <=> root.field3;
+                        submit => { root.submit(root.field1, root.field2, root.field3); }
+                    }
+                    HorizontalLayout {
+                        y: 270px; width: parent.width; height: 42px; spacing: 10px;
+                        PillButton { horizontal-stretch: 1; label: "取消"; clicked => { root.cancel(); } }
+                        PillButton { horizontal-stretch: 1; accent: true; label: "测试并保存"; clicked => { root.submit(root.field1, root.field2, root.field3); } }
+                    }
+                }
+
+                if root.kind == "remove" : Rectangle {
+                    width: parent.width; height: 156px;
+                    Text {
+                        y: 0px; width: parent.width; height: 84px; wrap: word-wrap;
+                        color: Theme.text-secondary; font-size: 14px;
+                        text: "清除本机配对密钥与同步账户，已导入的游戏与本地存档完全保留。如需彻底作废旧设备，请在桌面端轮换密钥并撤销服务器授权。";
+                    }
+                    HorizontalLayout {
+                        y: 106px; width: parent.width; height: 42px; spacing: 10px;
+                        PillButton { horizontal-stretch: 1; label: "取消"; clicked => { root.cancel(); } }
+                        PillButton { horizontal-stretch: 1; accent: true; label: "确认解除配对"; clicked => { root.submit("yes", "", ""); } }
+                    }
+                }
+
+                if root.kind == "slots" : Rectangle {
+                    width: parent.width; height: 312px;
+                    // Primary quick targets: SRAM (101) & Auto (99)
+                    HorizontalLayout {
+                        y: 0px; width: parent.width; height: 58px; spacing: 10px;
+                        Rectangle {
+                            horizontal-stretch: 1; border-radius: 12px;
+                            background: root.chosen-slot == 101 ? #1D3554 : Theme.bg-canvas;
+                            border-width: root.chosen-slot == 101 ? 2px : 1px;
+                            border-color: root.chosen-slot == 101 ? Theme.status-info : Theme.border-subtle;
+                            Text { x: 12px; y: 9px; width: parent.width - 24px; text: "原生存档 SRAM"; color: Theme.text-primary; font-size: 14px; font-weight: 750; overflow: elide; }
+                            Text { x: 12px; y: 31px; width: parent.width - 24px; text: "跨核心推荐同步"; color: Theme.status-info; font-size: 11.5px; overflow: elide; }
+                            TouchArea { clicked => { root.chosen-slot = 101; } }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1; border-radius: 12px;
+                            background: root.chosen-slot == 99 ? #1D3554 : Theme.bg-canvas;
+                            border-width: root.chosen-slot == 99 ? 2px : 1px;
+                            border-color: root.chosen-slot == 99 ? Theme.status-info : Theme.border-subtle;
+                            Text { x: 12px; y: 9px; width: parent.width - 24px; text: "自动即时档"; color: Theme.text-primary; font-size: 14px; font-weight: 750; overflow: elide; }
+                            Text { x: 12px; y: 31px; width: parent.width - 24px; text: "同版核心继续进度"; color: Theme.text-secondary; font-size: 11.5px; overflow: elide; }
+                            TouchArea { clicked => { root.chosen-slot = 99; } }
+                        }
+                    }
+                    Text {
+                        y: 70px; width: parent.width; height: 20px;
+                        text: "手动存档槽位（0–9，圆点表示本机已有存档）"; color: Theme.text-secondary; font-size: 12px;
+                    }
+                    for r in 2 : HorizontalLayout {
+                        y: 96px + r * 52px; width: parent.width; height: 44px; spacing: 8px;
+                        for c in 5 : slot-tile := Rectangle {
+                            property <int> s: r * 5 + c;
+                            property <bool> has-save: root.slots.length == 10 && root.slots[self.s];
+                            horizontal-stretch: 1; border-radius: 10px;
+                            background: root.chosen-slot == self.s ? Theme.focus-ring : self.has-save ? #1A2842 : Theme.bg-canvas;
+                            border-width: root.chosen-slot == self.s ? 2px : 1px;
+                            border-color: root.chosen-slot == self.s ? Theme.focus-ring : self.has-save ? #38BDF866 : Theme.border-subtle;
+                            Text {
+                                width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center;
+                                text: slot-tile.has-save ? (slot-tile.s + " ●") : (slot-tile.s + "");
+                                color: root.chosen-slot == slot-tile.s ? Theme.bg-canvas : slot-tile.has-save ? Theme.text-primary : Theme.text-secondary;
+                                font-size: 13.5px; font-weight: 750;
+                            }
+                            TouchArea { clicked => { root.chosen-slot = slot-tile.s; } }
+                        }
+                    }
+                    Text {
+                        y: 208px; width: parent.width; height: 20px; overflow: elide;
+                        text: "已选择：" + (root.chosen-slot == 101 ? "原生存档 SRAM" : root.chosen-slot == 99 ? "自动即时档" : ("手动槽位 " + root.chosen-slot));
+                        color: Theme.text-primary; font-size: 12.5px; font-weight: 700;
+                    }
+                    HorizontalLayout {
+                        y: 242px; width: parent.width; height: 44px; spacing: 10px;
+                        PillButton {
+                            horizontal-stretch: 1; label: "冲突备份恢复";
+                            clicked => { root.submit(root.chosen-slot + "", "backup", ""); }
+                        }
+                        PillButton {
+                            horizontal-stretch: 1; accent: true; label: "立即同步所选";
+                            clicked => { root.submit(root.chosen-slot + "", "", ""); }
+                        }
+                    }
+                }
+
+                if root.kind == "backups" : Rectangle {
+                    width: parent.width; height: max(120px, root.backup-items.length * 56px + 56px);
+                    for item[idx] in root.backup-items : Rectangle {
+                        y: idx * 56px; height: 48px; width: parent.width; border-radius: 12px;
+                        background: bkp-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-canvas;
+                        border-width: 1px; border-color: Theme.border-subtle;
+                        Icon { x: 14px; width: 18px; height: 18px; name: "load"; ink: Theme.status-info; }
+                        Text {
+                            x: 42px; width: parent.width - 110px; height: parent.height; vertical-alignment: center; overflow: elide;
+                            text: "冲突备份 #" + (idx + 1) + "   ·   " + item; color: Theme.text-primary; font-size: 13.5px; font-weight: 650;
+                        }
+                        Text {
+                            x: parent.width - 62px; width: 48px; height: parent.height; horizontal-alignment: right; vertical-alignment: center;
+                            text: "恢复"; color: Theme.status-info; font-size: 13px; font-weight: 700;
+                        }
+                        bkp-ta := TouchArea { clicked => { root.submit(idx + "", "", ""); } }
+                    }
+                    PillButton {
+                        y: root.backup-items.length * 56px + 6px; width: parent.width; label: "返回";
+                        clicked => { root.cancel(); }
+                    }
+                }
+
+                if root.kind == "conflict" : Rectangle {
+                    width: parent.width; height: 198px;
+                    Text {
+                        y: 0px; width: parent.width; height: 76px; wrap: word-wrap;
+                        color: Theme.text-secondary; font-size: 14px;
+                        text: "《" + root.detail + "》的本地进度与远端云端存档不一致。选择保留或替换前会自动备份被覆盖的一方，取消则两端均保持不变。";
+                    }
+                    HorizontalLayout {
+                        y: 92px; width: parent.width; height: 42px; spacing: 10px;
+                        PillButton { horizontal-stretch: 1; label: "保留本机"; clicked => { root.submit("local", "", ""); } }
+                        PillButton { horizontal-stretch: 1; accent: true; label: "使用云端"; clicked => { root.submit("remote", "", ""); } }
+                    }
+                    PillButton {
+                        y: 146px; width: parent.width; label: "暂不处理（取消同步）";
+                        clicked => { root.cancel(); }
+                    }
+                }
+            }
+        }
+    }
+}

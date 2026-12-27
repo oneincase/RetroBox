@@ -1,10 +1,10 @@
 //! Explicit, single-slot sync from the library worker. No credentials in Slint properties.
-use super::session::Host;
+use super::{session::Host, StartupWindow};
 use crate::{
     saves::{Store, BATTERY},
     transfer::Mobile,
 };
-use jni::objects::{JString, JValue};
+use jni::objects::JValue;
 use retrobox_domain::{
     credentials::CredentialStore,
     save::{hash_file, AUTO_SLOT},
@@ -13,41 +13,101 @@ use retrobox_sync::{
     pairing,
     sync::{battery::nes_id, ConflictChoice, SyncEngine, SyncError, SyncStatus, WebDavProvider},
 };
-use std::{path::Path, sync::atomic::Ordering};
+use slint::{ModelRc, SharedString, VecModel, Weak};
+use std::{
+    path::Path,
+    sync::{atomic::Ordering, mpsc},
+};
 
 const ACCOUNT: &str = "android-webdav-v1";
 const LOCKED: &str = "安全存储不可用，请解锁设备后重试";
 const CANCEL: &str = "已取消，同步未执行";
 
-pub(super) fn prompt(host: &Host, page: &str, detail: &str) -> Result<Vec<String>, String> {
+fn set_secure_window(host: &Host, secure: bool) {
+    let Ok(mut env) = host.vm.attach_current_thread() else {
+        return;
+    };
+    let _ = env.call_method(
+        &host.activity,
+        "setSecureWindow",
+        "(Z)V",
+        &[JValue::Bool(u8::from(secure))],
+    );
+    let _ = env.exception_clear();
+}
+
+pub(super) fn sync_state(host: &Host) -> i32 {
+    if host.destroyed.load(Ordering::Acquire) {
+        return 0;
+    }
+    let Ok(mut env) = host.vm.attach_current_thread() else {
+        return 0;
+    };
+    let Ok(store) = retrobox_platform::credentials::default_store(&mut env, host.activity.as_obj())
+    else {
+        let _ = env.exception_clear();
+        return 0;
+    };
+    let Ok(Some(secret)) = store.get(pairing::KEY) else {
+        return 0;
+    };
+    if secret.len() != 64 || !secret.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return 0;
+    }
+    match store.get(ACCOUNT) {
+        Ok(Some(_)) => 2,
+        _ => 1,
+    }
+}
+
+pub(super) fn prompt(
+    host: &Host,
+    ui: &Weak<StartupWindow>,
+    kind: &str,
+    title: &str,
+    detail: &str,
+    backups: &[SharedString],
+) -> Result<Vec<String>, String> {
     if host.destroyed.load(Ordering::Acquire) {
         return Err(CANCEL.into());
     }
-    let mut env = host.vm.attach_current_thread().map_err(|_| CANCEL)?;
-    let answer = env.with_local_frame(8, |env| -> jni::errors::Result<String> {
-        let p = env.new_string(page)?;
-        let d = env.new_string(detail)?;
-        let raw = env
-            .call_method(
-                &host.activity,
-                "syncPrompt",
-                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                &[JValue::Object(&p), JValue::Object(&d)],
-            )?
-            .l()?;
-        let j = JString::from(raw);
-        let s = String::from(env.get_string(&j)?);
-        Ok(s)
-    });
-    if answer.is_err() {
-        let _ = env.exception_clear();
+    let (tx, rx) = mpsc::sync_channel::<Option<Vec<String>>>(1);
+    *host.dialog_reply.lock().unwrap() = Some(tx);
+    let sensitive = matches!(kind, "pair" | "account");
+    if sensitive {
+        set_secure_window(host, true);
     }
-    let fields: Vec<String> =
-        serde_json::from_str(&answer.map_err(|_| CANCEL)?).map_err(|_| CANCEL)?;
-    if fields.is_empty() || host.destroyed.load(Ordering::Acquire) {
+    let k: SharedString = kind.into();
+    let t: SharedString = title.into();
+    let d: SharedString = detail.into();
+    let b: Vec<SharedString> = backups.to_vec();
+    if ui
+        .upgrade_in_event_loop(move |w| {
+            w.set_dialog_title(t);
+            w.set_dialog_detail(d);
+            w.set_dialog_f1(if k == "rename" { w.get_dialog_detail() } else { "".into() });
+            w.set_dialog_f2("".into());
+            w.set_dialog_f3("".into());
+            w.set_dialog_slot(BATTERY as i32);
+            w.set_dialog_backups(ModelRc::new(VecModel::from(b)));
+            w.set_dialog_kind(k);
+        })
+        .is_err()
+    {
+        host.dialog_reply.lock().unwrap().take();
+        if sensitive {
+            set_secure_window(host, false);
+        }
         return Err(CANCEL.into());
     }
-    Ok(fields)
+    let reply = rx.recv().ok().flatten();
+    if sensitive {
+        set_secure_window(host, false);
+    }
+    if host.destroyed.load(Ordering::Acquire) {
+        return Err(CANCEL.into());
+    }
+    reply.filter(|v| !v.is_empty()).ok_or_else(|| CANCEL.into())
 }
 
 fn message(err: SyncError) -> String {
@@ -77,10 +137,14 @@ fn key(store: &dyn CredentialStore) -> Result<String, String> {
         .ok_or_else(|| "请先加入桌面配对".into())
 }
 
-pub fn run(host: &Host, target: Option<(String, String)>) -> Result<String, String> {
+pub fn run(
+    host: &Host,
+    ui: &Weak<StartupWindow>,
+    target: Option<(String, String)>,
+) -> Result<String, String> {
     let mut slot = 0;
     if let Some((hash, title)) = &target {
-        let choice = prompt(host, "slots", title)?;
+        let choice = prompt(host, ui, "slots", title, "", &[])?;
         slot = choice[0].parse::<u32>().map_err(|_| CANCEL)?;
         if choice.get(1).is_some_and(|s| s == "backup") {
             if !matches!(slot, 0..=9 | AUTO_SLOT | BATTERY) {
@@ -98,10 +162,9 @@ pub fn run(host: &Host, target: Option<(String, String)>) -> Result<String, Stri
             }
             let labels = backups
                 .iter()
-                .map(|h| &h[..12])
-                .collect::<Vec<_>>()
-                .join(",");
-            let selected = prompt(host, "backups", &labels)?;
+                .map(|h| SharedString::from(&h[..h.len().min(12)]))
+                .collect::<Vec<_>>();
+            let selected = prompt(host, ui, "backups", title, "", &labels)?;
             let index = selected[0].parse::<usize>().map_err(|_| CANCEL)?;
             local.restore_conflict(slot, backups.get(index).ok_or(CANCEL)?)?;
             return Ok("已恢复本地冲突备份".into());
@@ -115,23 +178,14 @@ pub fn run(host: &Host, target: Option<(String, String)>) -> Result<String, Stri
         })?;
     let root = host.root.join("sync");
     if target.is_none() {
-        let paired = store.get(pairing::KEY).map_err(|_| LOCKED)?.is_some();
-        let action = prompt(
-            host,
-            "settings",
-            if paired {
-                "同步设置 · 已配对"
-            } else {
-                "同步设置 · 未配对"
-            },
-        )?;
+        let action = prompt(host, ui, "sync-hub", "", "", &[])?;
         match action[0].as_str() {
             "pair" => {
-                let form = prompt(host, "pair", "")?;
+                let form = prompt(host, ui, "pair", "", "", &[])?;
                 if form.len() != 3 {
                     return Err(CANCEL.into());
                 }
-                pairing::join(&form[0], &form[2], &store).map_err(|e| match e {
+                pairing::join(form[0].trim(), form[2].trim(), &store).map_err(|e| match e {
                     "storage" => LOCKED,
                     "different" => "已配对其他设备，请先解除本机配对",
                     _ => "配对失败，请检查局域网地址和配对码",
@@ -140,16 +194,17 @@ pub fn run(host: &Host, target: Option<(String, String)>) -> Result<String, Stri
                 return Ok("已配对，请配置 WebDAV".into());
             }
             "remove" => {
-                prompt(host, "remove", "")?;
+                prompt(host, ui, "remove", "", "", &[])?;
                 store.delete(ACCOUNT).map_err(|_| LOCKED)?;
                 pairing::unpair(&store).map_err(|_| LOCKED)?;
                 return Ok("本机已解除配对，保留本地存档".into());
             }
             "account" => {
                 let secret = key(&store)?;
-                let form: [String; 3] = prompt(host, "account", "")?
+                let mut form: [String; 3] = prompt(host, ui, "account", "", "", &[])?
                     .try_into()
                     .map_err(|_| CANCEL)?;
+                form[0] = form[0].trim().to_owned();
                 let encoded = serde_json::to_string(&form).map_err(|_| LOCKED)?;
                 provider(&root, form, secret)?
                     .test_connection()
@@ -177,7 +232,7 @@ pub fn run(host: &Host, target: Option<(String, String)>) -> Result<String, Stri
     };
 
     sync_slot(&host.root, remote, &hash, slot, || {
-        let choice = prompt(host, "conflict", &title)?;
+        let choice = prompt(host, ui, "conflict", &title, &title, &[])?;
         match choice[0].as_str() {
             "remote" => Ok(ConflictChoice::UseRemote),
             "local" => Ok(ConflictChoice::KeepLocal),

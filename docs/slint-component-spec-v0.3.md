@@ -1,5 +1,11 @@
 # RetroBox Slint UI 组件与外壳规格 v0.3
 
+## Android UI 全面升级（Slint 自绘弹窗、内嵌搜索与响应式精修，2026-12-28）
+
+- **全 Slint 玻璃态弹窗 [`MobileDialogs`](../crates/retrobox-android/src/mobile_dialogs.slint)**：彻底移除原生 `SyncDialogs.java`，支持 `rename`、`sync-hub`（含 `sync-state` 状态横幅）、`pair`、`account`、`remove`、`slots`（含 `SRAM`/`AUTO` 与 `0–9` 网格）、`backups` 与 `conflict`；`DialogField` 通过 `input.text == "" && input.preedit-text == ""` 防止 IME 预编辑与占位符重叠，并在有输入框时上浮卡片避开软键盘；敏感表单由 Rust 经 JNI [`MainActivity.setSecureWindow`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) 开关 `FLAG_SECURE`。
+- **[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 与 [`GameCard`](../crates/retrobox-ui/ui/components/game_card.slint)**：`GameCard` 新增默认 `false` 的 `hide-fallback-title` 消除首页主卡重复标题；首页重塑空库引导、去掉触控常驻白框 focus 边框并增加 `1 / N` 翻页胶囊；搜索改为页内 `TextInput`（`open-inline-search` 与预编辑占位隐藏）；详情抽屉采用全窗遮罩、`panel.pad-r` 避让横屏右侧系统导航栏，并提供 2×5 `0–9` 槽位圆点网格（`slots[0..9]` 在暂停存读及退出时同步刷新）。
+- **[`MobileSettings`](../crates/retrobox-android/src/mobile_settings.slint)、返回路由与游玩 HUD**：设置页在窄屏改为单行横向可滚胶囊栏消除 `2×3` 空位，并新增实时云同步状态提示；[`StartupWindow::system-back`](../crates/retrobox-android/src/android.rs) 由 [`events.rs`](../crates/retrobox-android/src/events.rs) 直接分派，配合 `search-open`/`dialog-kind` 关闭时恢复 `keys.focus()` 修复 `TextInput` 失焦后按 Back 误退；游玩页横屏左上帧率胶囊限制在 `max(116px, min(196px, 3 * root.unit - 10px))`（单空格格式 `"NES · {:.1} Hz · {} 帧"`），彻底避让 NES 游戏画面区域。
+
 ## LAN-D 局域网联机房间与局中 HUD（2026-12-27）
 
 - [`DrawerOverlay`](../crates/retrobox-ui/ui/pages/drawer_overlay.slint) 扩展为 6 项（索引 `5`：`LAN Netplay (Join / Host)`），[`DetailPauseOverlay`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) 在详情页扩展索引 `16`「LAN Netplay」并在联机局中 `pause-open && netplay-in-match` 时底部渲染同步暂停/HUD 开关/查看房间/房主重开控制条（[`app.slint`](../crates/retrobox-ui/ui/app.slint) Z 序与 `nav()` 纳入 `netplay-open` 及 `text-edit-active` 输入防误退约束）。

@@ -14,7 +14,6 @@ use std::{
 pub enum Command {
     Scan,
     Preferences([u8; 4]),
-    Search(String),
     Rename(usize, String, String),
     Inspect(String),
     Cloud(Option<(String, String)>),
@@ -26,6 +25,16 @@ pub enum Command {
 }
 type Job = (Arc<Host>, Weak<StartupWindow>, Command);
 static QUEUE: OnceLock<mpsc::SyncSender<Job>> = OnceLock::new();
+
+pub(super) fn slot_flags(root: &std::path::Path, hash: &str) -> Vec<bool> {
+    let dir = root.join("saves/nes").join(hash);
+    (0..10)
+        .map(|i| {
+            let p = dir.join(format!("slot-{i}"));
+            p.is_file() || p.with_extension("prev").is_file()
+        })
+        .collect()
+}
 
 pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
     let preferences = matches!(cmd, Command::Preferences(_));
@@ -54,14 +63,8 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                     };
                     let result = match cmd {
                         Command::Preferences(_) => unreachable!(),
-                        Command::Search(query) => {
-                            Ok(match super::cloud::prompt(&host, "search", &query) {
-                                Ok(fields) => Change::Search(fields[0].trim().to_owned()),
-                                Err(_) => Change::Report(String::new()),
-                            })
-                        }
                         Command::Rename(i, hash, title) => {
-                            match super::cloud::prompt(&host, "rename", &title) {
+                            match super::cloud::prompt(&host, &ui, "rename", &title, &title, &[]) {
                                 Ok(fields) => library::rename(&host.root, &hash, &fields[0])
                                     .map(|t| Change::Renamed(i, t)),
                                 Err(_) => Ok(Change::Report(String::new())),
@@ -84,7 +87,7 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                             })
                             .map_err(|_| "无法读取游戏库".to_string()),
                         Command::Cloud(target) => {
-                            super::cloud::run(&host, target).map(Change::Report)
+                            super::cloud::run(&host, &ui, target).map(Change::Report)
                         }
                         Command::Import => pick(&host, None),
                         Command::Favorite(i, h, v) => library::favorite(&host.root, &h, v)
@@ -98,16 +101,10 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                             .map_err(|_| "移除失败，请重试".to_string()),
                     };
                     if !host.destroyed.load(Ordering::Acquire) {
-                        let slots = inspect.map(|h| {
-                            let dir = host.root.join("saves/nes").join(h);
-                            (0..10)
-                                .map(|i| {
-                                    let p = dir.join(format!("slot-{i}"));
-                                    p.is_file() || p.with_extension("prev").is_file()
-                                })
-                                .collect::<Vec<_>>()
-                        });
+                        let sync_state = super::cloud::sync_state(&host);
+                        let slots = inspect.map(|h| slot_flags(&host.root, &h));
                         let _ = ui.upgrade_in_event_loop(move |w| {
+                            w.set_sync_state(sync_state);
                             if let Some(s) = slots {
                                 w.set_slots(std::rc::Rc::new(VecModel::from(s)).into());
                             }
@@ -154,7 +151,6 @@ enum Change {
     Favorite(usize, bool),
     Cover(usize, Pixels),
     Report(String),
-    Search(String),
     Renamed(usize, String),
     Initial([u8; 4], Vec<(Game, Option<Pixels>)>),
     Added(Game),
@@ -184,13 +180,6 @@ fn apply(w: &StartupWindow, change: Result<Change, String>) {
     let games = w.get_games();
     let model = games.as_any().downcast_ref::<VecModel<GameRow>>().unwrap();
     let msg: String = match change {
-        Ok(Change::Search(query)) => {
-            if w.get_tab() == 0 {
-                w.set_tab(1);
-            }
-            w.set_query(query.into());
-            String::new()
-        }
         Ok(Change::Renamed(i, title)) => {
             if let Some(mut g) = model.row_data(i) {
                 g.key = title.to_lowercase().into();

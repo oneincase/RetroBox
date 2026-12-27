@@ -22,6 +22,7 @@ use std::sync::atomic::Ordering;
 slint::slint! {
     #[edition = "1.19"]
     import { LibraryShell, GameRow } from "./src/library_shell.slint";
+    import { Icon } from "../retrobox-ui/ui/components/icon.slint";
     import { Theme } from "../retrobox-ui/ui/theme.slint";
     import { NesVirtualPad } from "../retrobox-ui/ui/components/virtual_pad.slint";
     component Action inherits Rectangle {
@@ -32,6 +33,7 @@ slint::slint! {
         height: 48px;
         border-radius: Theme.radius-chip; border-width: highlighted ? 3px : 1px; border-color: highlighted ? Theme.focus-ring : Theme.border-subtle;
         background: hit.pressed ? #b74860 : secondary ? Theme.bg-surface-hover : Theme.accent;
+        drop-shadow-blur: !secondary && !highlighted ? 16px : 0px; drop-shadow-color: #FF405B55;
         Text {
             text: root.label;
             font-size: 16px;
@@ -45,6 +47,7 @@ slint::slint! {
     export component StartupWindow inherits Window {
         background: @linear-gradient(168deg,#162e50,Theme.bg-elevated 45%,Theme.bg-canvas);
         in property <string> version-label: "0.3.1  ·  ARM64";
+        in property <int> sync-state: 0;
         in property <image> frame;
         in property <string> status;
         in property <bool> running;
@@ -55,9 +58,20 @@ slint::slint! {
         in-out property <bool> recent;
         in-out property <string> query;
         in-out property <bool> settings;
+        in-out property <bool> search-open;
         callback filter(bool,string,bool);
         callback edit-text(int);
         callback persist();
+        in-out property <string> dialog-kind;
+        in-out property <string> dialog-title;
+        in-out property <string> dialog-detail;
+        in property <[string]> dialog-backups;
+        in-out property <string> dialog-f1;
+        in-out property <string> dialog-f2;
+        in-out property <string> dialog-f3;
+        in-out property <int> dialog-slot: 101;
+        callback dialog-cancel();
+        callback dialog-submit(string, string, string);
         changed tab => { root.filter(root.tab == 2,root.query,root.recent); }
         changed query => { root.filter(root.tab == 2,root.query,root.recent); }
         changed recent => { root.filter(root.tab == 2,root.query,root.recent); }
@@ -141,19 +155,28 @@ slint::slint! {
             }
         }
         forward-focus: keys;
+        changed search-open => { if !root.search-open { keys.focus(); } }
+        changed dialog-kind => { if root.dialog-kind == "" { keys.focus(); } }
+        callback system-back() -> bool;
+        system-back => {
+            if root.dialog-kind != "" { root.dialog-cancel(); keys.focus(); return true; }
+            if root.settings { root.settings = false; root.persist(); keys.focus(); return true; }
+            if root.confirm != 0 { root.confirm = 0; keys.focus(); return true; }
+            if root.detail >= 0 { root.detail = -1; keys.focus(); return true; }
+            if !root.running && root.search-open { root.search-open = false; keys.focus(); return true; }
+            if !root.running && root.query != "" { root.query = ""; keys.focus(); return true; }
+            if !root.running && !root.importing && root.tab != 0 { root.tab = 0; keys.focus(); return true; }
+            if root.importing { root.cancel-import(); keys.focus(); return true; }
+            if root.running { root.show-menu(root.menu == 1 ? 2 : 1); return true; }
+            return false;
+        }
         keys := FocusScope {
             key-pressed(e) => {
                 if e.text == Key.Back {
-                    if root.settings { root.settings = false; root.persist(); return accept; }
-                    if root.confirm != 0 { root.confirm = 0; return accept; }
-                    if root.detail >= 0 { root.detail = -1; return accept; }
-                    if !root.running && root.tab != 0 && root.query != "" { root.query = ""; return accept; }
-                    if !root.running && !root.importing && root.tab != 0 { root.tab = 0; return accept; }
-                    if root.importing { root.cancel-import(); return accept; }
-                    if root.running {
-                        if !e.repeat { root.show-menu(root.menu == 1 ? 2 : 1); }
+                    if !e.repeat && root.system-back() {
                         return accept;
                     }
+                    return reject;
                 }
                 return reject;
             }
@@ -167,16 +190,27 @@ slint::slint! {
         shell := LibraryShell {
             visible: !root.running; pad-mode: root.pad-mode;
             version-label: root.version-label;
-            x: root.side; y: root.top-edge; width: root.pad-width;
-            height: root.pad-bottom - root.top-edge;
+            sync-state: root.sync-state;
+            side: root.side; top-edge: root.top-edge; bottom-edge: root.edge;
+            width: parent.width; height: parent.height;
             games: root.games; results: root.results;
-            query <=> root.query; recent <=> root.recent; settings <=> root.settings;
+            query <=> root.query; recent <=> root.recent; settings <=> root.settings; search-open <=> root.search-open;
             size-index <=> root.size-index; opacity-index <=> root.opacity-index; position-index <=> root.position-index;
             persist => {root.persist();}
             edit-text(i) => {root.edit-text(i);}
             tab <=> root.tab; detail <=> root.detail; confirm <=> root.confirm;
             status: root.status; busy: root.busy; importing: root.importing;
             slots: root.slots;
+            dialog-kind <=> root.dialog-kind;
+            dialog-title <=> root.dialog-title;
+            dialog-detail <=> root.dialog-detail;
+            dialog-backups: root.dialog-backups;
+            dialog-f1 <=> root.dialog-f1;
+            dialog-f2 <=> root.dialog-f2;
+            dialog-f3 <=> root.dialog-f3;
+            dialog-slot <=> root.dialog-slot;
+            dialog-cancel => { root.dialog-cancel(); }
+            dialog-submit(a, b, c) => { root.dialog-submit(a, b, c); }
             inspect(i) => { root.inspect(i); }
             source(i) => { return root.source(i); }
             launch(i,s) => { root.play(i,s); }
@@ -204,15 +238,26 @@ slint::slint! {
                 }
             }
             if root.menu == 0: Rectangle {
-                Text {
-                    x: root.side; y: root.top-edge; height: 48px;
-                    text: "NES"; color: Theme.status-info; font-weight: 800; font-size: 18px;
-                    vertical-alignment: center;
+                Rectangle {
+                    x: root.side; y: root.top-edge + 4px;
+                    width: root.wide ? max(116px, min(196px, 3 * root.unit - 10px)) : min(210px, root.pad-width - 108px);
+                    height: 34px;
+                    border-radius: 17px; background: #0B1221BF; border-width: 1px; border-color: Theme.border-subtle;
+                    Text {
+                        x: 10px; width: parent.width - 20px; height: parent.height;
+                        text: root.status == "" ? "NES  ·  FCEUmm" : root.status;
+                        color: Theme.status-info; font-weight: 750; font-size: root.wide ? 11.5px : 13px;
+                        vertical-alignment: center; overflow: elide;
+                    }
                 }
-                Action {
-                    x: parent.width - root.side - 86px; y: root.top-edge;
-                    width: 86px; label: "暂停";
-                    clicked => { root.show-menu(1); }
+                Rectangle {
+                    x: parent.width - root.side - 90px; y: root.top-edge;
+                    width: 90px; height: 42px; border-radius: 21px;
+                    background: pause-hit.pressed ? #FF455E : #141E30D8;
+                    border-width: 1px; border-color: Theme.border-strong;
+                    Icon { x: 14px; width: 16px; height: 16px; name: "pause"; }
+                    Text { x: 35px; width: 46px; height: parent.height; text: "暂停"; color: Theme.text-primary; font-size: 14px; font-weight: 750; vertical-alignment: center; }
+                    pause-hit := TouchArea { clicked => { root.show-menu(1); } }
                 }
                 NesVirtualPad {
                     x: root.side; y: root.pad-top; width: root.pad-width;
@@ -226,10 +271,11 @@ slint::slint! {
                 sheet := Rectangle {
                     width: min(root.pad-width, 374px);
                     x: root.wide ? root.width - root.side - self.width : (root.width - self.width)/2;
-                    height: root.wide ? root.height - root.top-edge - root.edge : 284px;
+                    height: root.wide ? max(248px, root.height - root.top-edge - root.edge) : 284px;
                     y: root.wide ? root.top-edge : (root.height - self.height)/2;
                     border-radius: 18px; border-width: 1px; border-color: Theme.border-subtle;
                     background: Theme.bg-surface;
+                    drop-shadow-blur: 28px; drop-shadow-color: #00000088;
                 }
                 Rectangle {
                     x: sheet.x + (sheet.width - self.width)/2;
@@ -249,7 +295,9 @@ slint::slint! {
                         y: 68px; height: 160px;
                         Action {
                             highlighted: root.pad-mode && root.choice == 0;
-                            y: 0px; label: "槽位  " + root.slot + "     ›"; secondary: true;
+                            y: 0px;
+                            label: "槽位  " + root.slot + ((root.slots.length == 10 && root.slots[root.slot]) ? "  ●     ›" : "  空     ›");
+                            secondary: true;
                             clicked => { if !root.saving { root.slot = mod(root.slot + 1, 10); } }
                         }
                         Action {
@@ -334,6 +382,7 @@ fn android_main(app: slint::android::AndroidApp) {
         PollEvent::Main(MainEvent::Destroy) => {
             lifecycle.destroyed.store(true, Ordering::Release);
             lifecycle.stop.store(true, Ordering::Release);
+            lifecycle.dialog_reply.lock().unwrap().take();
         }
         _ => {}
     })
@@ -388,16 +437,40 @@ fn android_main(app: slint::android::AndroidApp) {
     });
     let weak = window.as_weak();
     let control = host.clone();
+    window.on_dialog_cancel(move || {
+        if let Some(w) = weak.upgrade() {
+            w.set_dialog_kind("".into());
+        }
+        if let Some(tx) = control.dialog_reply.lock().unwrap().take() {
+            let _ = tx.send(None);
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_dialog_submit(move |a, b, c| {
+        if let Some(w) = weak.upgrade() {
+            w.set_dialog_kind("".into());
+        }
+        if let Some(tx) = control.dialog_reply.lock().unwrap().take() {
+            let _ = tx.send(Some(vec![a.into(), b.into(), c.into()]));
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
     window.on_edit_text(move |i| {
         let Some(w) = weak.upgrade() else { return };
-        let cmd = if i < 0 {
-            Command::Search(w.get_query().to_string())
-        } else if let Some(g) = w.get_games().row_data(i as usize) {
-            Command::Rename(i as usize, g.hash.to_string(), g.title.to_string())
-        } else {
+        if i < 0 {
+            w.set_search_open(true);
+            return;
+        }
+        let Some(g) = w.get_games().row_data(i as usize) else {
             return;
         };
-        catalog::submit(&control, &w, cmd);
+        catalog::submit(
+            &control,
+            &w,
+            Command::Rename(i as usize, g.hash.to_string(), g.title.to_string()),
+        );
     });
     let weak = window.as_weak();
     let control = host.clone();
@@ -525,6 +598,7 @@ fn android_main(app: slint::android::AndroidApp) {
     window.run().expect("run RetroBox event loop");
     host.destroyed.store(true, Ordering::Release);
     host.stop.store(true, Ordering::Release);
+    host.dialog_reply.lock().unwrap().take();
 }
 
 // The instrumentation runner invokes this on its test thread, never the UI thread.

@@ -1,5 +1,13 @@
 # RetroBox UI 审计与整改记录 v0.3
 
+## Android UI 全面打磨与模拟器复测（2026-12-28）
+
+- **排查并修复三项实测缺陷**：
+  1. **系统 Back 焦点丢失直退**：使用页内搜索或弹窗 `TextInput` 后隐藏输入框会使 Slint 焦点链脱离 `keys := FocusScope`，导致 `events.rs` `dispatch_event_with_result(Key.Back)` 返回 `Rejected` 进而退出事件循环。改由 [`events.rs`](../crates/retrobox-android/src/events.rs) 直调 [`StartupWindow::system-back`](../crates/retrobox-android/src/android.rs) 并在 `search-open`/`dialog-kind` 收起后恢复 `keys.focus()`；在 `RetroBoxA0` 实测使用 Gboard 搜索及弹窗设置后连按 `KEYCODE_BACK` 均稳定逐层返回且主界面保持存活。
+  2. **IME 预编辑占位符重叠与设置文案微截断**：`LibraryShell` 搜索框与 `MobileDialogs` `DialogField` 占位文本增加 `preedit-text == ""` 条件，避免 Gboard 组合态（`Star`）与提示语重叠；`MobileSettings` 第 0 页第 3 行说明精简为 `"支持换封面与改名"` 后完整无省略号。
+  3. **横屏右系统导航遮挡与游玩 HUD 越界**：`LibraryShell` 详情侧栏引入 `panel.pad-r` 对齐右侧安全区避让导航三键；[`android.rs`](../crates/retrobox-android/src/android.rs) 与 [`session.rs`](../crates/retrobox-android/src/session.rs) 收紧横屏游玩左上角帧率胶囊宽度与空格，在 `2160×1080` 实测完整显示 `"NES · 60.1 Hz · 123 帧"` 且与游戏画面零交叠。
+- **全场景抓图与测试核验**：`RetroBoxA0` 实测通过标准仪器测试 `OK (10 tests)`、横屏 `GameInputInstrumentedTest#landscapeP1`（`-e playback 1`）`OK (1 test)`，以及空库/首页/游戏库/IME 搜索/`sync-hub`/`rename`/详情槽位圆点/竖横屏游玩与暂停菜单截图，并实装验证签名 Release APK（`0.3.1-ui.1`）关于页与 `pair` 弹窗 `FLAG_SECURE` 黑屏防护。
+
 ## LAN-D Slint UI 与联机交互审计回归（2026-12-27）
 
 - **回归环境**：macOS `TestingBackend` 无头回归 [`ui_tests.rs`](../crates/retrobox-app/tests/ui/ui_tests.rs)（`netplay_*` 2 项：`netplay-room-host-lobby`、`netplay-room-guest-path-b`、`netplay-hud-paused`、`netplay-hud-desynced`、`netplay-in-match-pause-overlay`）及真实 `fceumm_libretro.dylib` QUIC 双端点闭环 [`lan_netplay.rs`](../crates/retrobox-app/tests/emulator/lan_netplay.rs)（房主全流程 + 客机 Path B 手动/SAS 准入流程，共 8 项非 `100k` 实核测试通过）。

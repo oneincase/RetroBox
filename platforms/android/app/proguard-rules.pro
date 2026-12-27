@@ -2,10 +2,6 @@
     *;
 }
 
--keep class com.retrobox.SyncDialogs {
-    *;
-}
-
 -keep class com.retrobox.security.CredentialBridge {
     *;
 }

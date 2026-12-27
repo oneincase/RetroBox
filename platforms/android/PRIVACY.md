@@ -8,7 +8,7 @@
 - **用户文件与游戏内容**：通过系统文件选择器（SAF `OPEN_DOCUMENT`）选择的文件仅一次性流式复制到应用私有目录 `files/`，不申请全盘存储权限（无 `READ_EXTERNAL_STORAGE` / `MANAGE_EXTERNAL_STORAGE` 声明），不持久化来源 URI 授权，也不在未确认情况下自动扫描或上传外部目录。
 - **ROM 与 BIOS 声明**：安装包不包含任何商业游戏 ROM 或主机 BIOS。ROM 文件与游戏封面始终仅保存在本机应用私有目录，**绝不上传至 WebDAV 或任何远端服务器**。
 - **系统备份与设备迁移隔离**：`AndroidManifest.xml` 显式关闭 `android:allowBackup="false"`，并通过 `backup_rules.xml` 与 `data_extraction_rules.xml` 排除应用私有文件、数据库、偏好设置、设备保护存储与外部私有目录进入云备份或设备迁移。
-- **安全凭据存储**：桌面配对密钥与 WebDAV 账户信息使用系统 `AndroidKeyStore`（AES-256-GCM）加密后存储在应用私有偏好中；相关输入弹窗设置 `FLAG_SECURE` 防止系统截屏与近期任务缩略图泄漏，并禁止输入法个性化学习与自动填充状态保存。
+- **安全凭据存储**：桌面配对密钥与 WebDAV 账户信息使用系统 `AndroidKeyStore`（AES-256-GCM）加密后存储在应用私有偏好中；相关敏感输入窗口通过 `FLAG_SECURE` 禁止系统截屏与近期任务缩略图泄漏，不保存表单缓存状态。
 - **网络权限用途**：`android.permission.INTERNET` 仅在用户主动触发「加入桌面配对」（局域网 SPAKE2，端口 47120）或「WebDAV 配置 / 存档同步」（仅接受用户明确提供的 `https://` 地址）时使用；应用不会后台静默连接第三方服务器。
 
 ## 2. 兼容范围与支持说明
