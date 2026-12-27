@@ -88,7 +88,16 @@ summary:after {content:"+";float:right;color:var(--accent)}
 details[open] summary:after {content:"−"}
 details p {max-width:780px;margin-top:16px}
 #download {text-align:center;background:radial-gradient(ellipse at bottom,#392449,transparent 80%)}
-#download .label,#download .buttons {justify-content:center}
+#download .label {justify-content:center}
+.downloads {list-style:none;display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin:36px auto 28px;padding:0;max-width:1050px}
+.downloads li {padding:26px clamp(18px,2vw,32px);border:1px solid var(--line);border-radius:14px;background:#16192ee0}
+.downloads h3 {margin:0;font:750 24px/1.4 system-ui}
+.downloads span,.downloads p {font-size:14px;color:var(--muted)}
+.downloads .button {margin:20px 0 16px}
+.downloads p {margin-top:16px;text-align:left;line-height:1.7}
+code {overflow-wrap:anywhere}
+.release-links {display:flex;justify-content:center;flex-wrap:wrap;gap:10px 26px}
+.link:hover {text-decoration:underline;text-underline-offset:4px}
 footer {gap:24px;padding:36px 0;font-size:14px}
 footer .brand {margin-right:auto}
 dialog {padding:0;border:none;background:transparent;width:min(94vw,145vh,1440px);overflow:visible}
@@ -107,6 +116,7 @@ body:has(dialog[open]) {overflow:hidden}
   .choices {display:flex;flex-wrap:wrap}
 }
 @media(max-width:900px) {
+  .downloads {grid-template-columns:1fr;max-width:460px}
   header {height:72px}
   .menu {display:block;order:3;margin-left:20px;font-size:24px}
   nav {display:none;max-height:calc(100dvh - 80px);overflow:auto;position:absolute;top:100%;right:0;padding:15px 34px;background:#141830;box-shadow:0 12px 36px #09081e99;border-radius:10px}
@@ -121,6 +131,7 @@ body:has(dialog[open]) {overflow:hidden}
   .block {padding:52px 0}
 }
 @media(max-width:540px) {
+  #download h2 {font-size:clamp(21px,6vw,30px)}
   .brand {font-size:21px;gap:7px}
   .brand svg {width:31px}
   .git {height:36px;font-size:13px;gap:7px}

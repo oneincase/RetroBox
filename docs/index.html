@@ -7,7 +7,7 @@
   <meta name="description" content="RetroBox 是开源的跨平台复古游戏模拟器，在 macOS、Windows 和 Linux 上管理游戏、调整画面和同步存档。">
   <title>RetroBox · 跨平台复古游戏模拟器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2036%2028%22%3E%3Cpath%20fill%3D%22%23ff8057%22%20d%3D%22M6%202h8v3h8V2h8v3h3v6h3v14h-3v3h-6v-3h-3v-3H12v3H9v3H3v-3H0V11h3V5h3z%22/%3E%0A%20%20%20%20%3Cpath%20fill%3D%22%2316172e%22%20d%3D%22M8%209h3v3h3v3h-3v3H8v-3H5v-3h3zm14%205h4v4h-4zm5-5h4v4h-4z%22/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="site.css?v=0.3.1-rc.1">
   <script src="site.js" defer></script>
 </head>
 <body>
@@ -26,17 +26,17 @@
     <a class="brand" href="#home"><svg><use href="#logo"/></svg>RetroBox</a>
     <button class="menu" aria-label="导航菜单" aria-controls="nav" aria-expanded="false">☰</button>
     <nav id="nav">
-      <a href="#home">首页</a><a href="#features">功能亮点</a><a href="#platforms">支持平台</a><a href="#preview">界面预览</a><a href="#faq">常见问题</a>
+      <a href="#home">首页</a><a href="#features">功能亮点</a><a href="#platforms">支持平台</a><a href="#preview">界面预览</a><a href="#faq">常见问题</a><a href="#download">下载</a>
     </nav>
     <a class="button git" href="https://github.com/oneincase/RetroBox"><svg><use href="#git"/></svg>GitHub <span>↗</span></a>
   </header>
   <main class="wrap hero">
     <div class="intro">
-      <div class="label"><i></i>开源跨平台模拟器 <small>v0.3.0</small></div>
+      <div class="label"><i></i>开源跨平台模拟器 <small>0.3.1 RC1</small></div>
       <h1>经典游戏，<br><em>随时接着玩。</em></h1>
       <p>把 28 个平台的游戏装进一个游戏库。<br>即时存档、画面增强，换台电脑也能继续。</p>
       <div class="buttons">
-        <a class="button primary" href="#download"><svg><use href="#get"/></svg>获取 RetroBox</a>
+        <a class="button primary" href="#download"><svg><use href="#get"/></svg>下载 RC1</a>
         <a class="button" href="#preview" data-zoom><svg><use href="#play"/></svg>预览界面</a>
       </div>
       <div class="systems">
@@ -88,17 +88,40 @@
 <section id="faq" class="wrap block">
   <div class="label">03 / FAQ</div><h2>常见问题</h2>
   <details><summary>安装后，如何开始游戏？</summary><p>在游戏库中添加存放游戏的目录，扫描完成后选择游戏启动。RetroBox 不附带商业 ROM 或商业 BIOS，请自行准备有权使用的文件。部分平台还需要在核心设置中配置 BIOS。</p></details>
+  <details><summary>PS Vita 的固件放在哪里？</summary><p>在设置指定的 BIOS 目录下新建 <code>vita3k</code> 文件夹，放入系统固件 <code>firmware.pup</code> 和预装包 <code>preinst.pup</code>。需要字体包时，将它命名为 <code>font.pup</code> 放在同一目录。</p></details>
   <details><summary>可以在两台电脑间继续同一个进度吗？</summary><p>可以。在两台电脑上配置同一个 WebDAV 存储并完成设备配对，先在原设备同步存档，再在另一台电脑同步后载入。即时存档依赖模拟核心，建议两端保持核心版本一致。</p></details>
   <details><summary>所有游戏都支持即时存档和四人游玩吗？</summary><p>即时存档取决于核心支持。手柄可分配到 P1 至 P4，实际可用人数取决于游戏和平台。你也可以为不同平台单独设置键盘和手柄映射。</p></details>
-  <details><summary>RetroBox 免费吗？</summary><p>RetroBox 免费开源，主项目采用 GPL-3.0 许可证。第三方核心分别遵循各自的许可，部分仅限非商业用途。<a href="https://github.com/oneincase/RetroBox/blob/main/platforms/macos/THIRD_PARTY.md">查看第三方许可 ↗</a></p></details>
+  <details><summary>RetroBox 免费吗？</summary><p>RetroBox 免费开源，主项目采用 GPL-3.0 许可证。第三方核心分别遵循各自的许可，部分仅限非商业用途。<a href="https://github.com/oneincase/RetroBox/blob/main/platforms/THIRD_PARTY.md">查看第三方许可 ↗</a></p></details>
 </section>
 <section id="download" class="block">
   <div class="wrap">
-    <div class="label">04 / GET RETROBOX</div><h2>获取 RetroBox</h2>
-    <p>适用于 macOS（Apple Silicon）、Windows 和 Linux（x86_64）。<br>安装包发布后可在 GitHub Releases 获取。当前可按快速开始指南从源码构建。</p>
-    <div class="buttons">
-      <a class="button primary" href="https://github.com/oneincase/RetroBox#快速开始">快速开始 ↗</a>
-      <a class="button" href="https://github.com/oneincase/RetroBox/releases">GitHub Releases ↗</a>
+    <div class="label">04 / DOWNLOAD</div>
+    <h2>下载 RetroBox 0.3.1 RC1</h2>
+    <p>本次候选版修复了 PS Vita 和街机 ZIP 启动问题，减少了重复画面的传输。<br>升级前请退出应用并备份存档。已安装的用户可在 Beta 频道检查更新。</p>
+    <ul class="downloads">
+      <li>
+        <h3>macOS</h3><span>Apple Silicon</span>
+        <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-macos-arm64.dmg" aria-label="下载 macOS DMG"><svg aria-hidden="true"><use href="#get"/></svg>DMG</a>
+        <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-macos-arm64.app.zip" aria-label="下载 macOS 应用 ZIP">应用 ZIP ↓</a>
+        <p>打开 DMG，将 RetroBox 拖入“应用程序”。本次仅支持 M 系列芯片。</p>
+      </li>
+      <li>
+        <h3>Windows</h3><span>x86_64</span>
+        <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-windows-x86_64-setup.exe" aria-label="下载 Windows 安装版 EXE"><svg aria-hidden="true"><use href="#get"/></svg>安装版 EXE</a>
+        <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-windows-x86_64-portable.zip" aria-label="下载 Windows 便携版 ZIP">便携版 ZIP ↓</a>
+        <p>便携版请完整解压到可写目录，运行 <code>RetroBox.exe</code>。升级时保留 <code>data</code> 和 <code>portable.txt</code>。</p>
+      </li>
+      <li>
+        <h3>Linux</h3><span>x86_64</span>
+        <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-linux-x86_64.AppImage" aria-label="下载 Linux AppImage"><svg aria-hidden="true"><use href="#get"/></svg>AppImage</a>
+        <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-linux-x86_64.tar.gz" aria-label="下载 Linux tar.gz">tar.gz ↓</a>
+        <p>为 AppImage 添加执行权限后运行。若无法挂载，解压 tar.gz 并运行 <code>RetroBox.AppDir/AppRun</code>。</p>
+      </li>
+    </ul>
+    <div class="release-links">
+      <a class="link" href="https://github.com/oneincase/RetroBox/releases/tag/beta-latest">发布说明与已知问题 ↗</a>
+      <a class="link" href="https://github.com/oneincase/RetroBox/blob/main/docs/core-performance-soak-v1.0.md">22 个核心性能实测 ↗</a>
+      <a class="link" href="https://github.com/oneincase/RetroBox#快速开始">从源码构建 ↗</a>
     </div>
   </div>
 </section>

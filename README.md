@@ -4,7 +4,7 @@
 
 # RetroBox
 
-**Rust + Slint 跨平台复古游戏模拟器 · v0.3.0**
+**Rust + Slint 跨平台复古游戏模拟器 · 0.3.1 RC1（候选版）**
 
 独立核心进程隔离 · 硬件渲染 / 着色器 · 多格式存档管理 · 端到端加密云同步 · 28 平台 / 26 核心开箱即用
 
@@ -13,7 +13,7 @@
 [![Release](https://github.com/oneincase/RetroBox/actions/workflows/release.yml/badge.svg)](https://github.com/oneincase/RetroBox/actions/workflows/release.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](./LICENSE)
 
-[核心特性](#核心特性) · [支持平台](#支持平台28-平台--26-核心) · [快速开始](#快速开始) · [CI/CD 与核心复用](#cicd-与核心复用) · [文档索引](#文档索引)
+[官网](https://oneincase.github.io/RetroBox/) · [下载安装](#下载安装) · [核心特性](#核心特性) · [支持平台](#支持平台28-平台--26-核心) · [快速开始](#快速开始) · [CI/CD 与核心复用](#cicd-与核心复用) · [文档索引](#仓库结构与文档索引)
 
 <br/>
 
@@ -22,6 +22,32 @@
 </div>
 
 ---
+
+## 下载安装
+
+**[0.3.1-rc.1 发布说明](https://github.com/oneincase/RetroBox/releases/tag/beta-latest)** · Beta 频道候选版。每个平台任选一个安装包。升级前请在游戏内保存进度，退出 RetroBox 并备份重要存档。
+
+| 系统 | 推荐下载 | 其他格式 |
+|---|---|---|
+| macOS · Apple Silicon | [DMG](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-macos-arm64.dmg) | [应用 ZIP](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-macos-arm64.app.zip) |
+| Windows · x86_64 | [安装版 EXE](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-windows-x86_64-setup.exe) | [便携版 ZIP](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-windows-x86_64-portable.zip) |
+| Linux · x86_64 | [AppImage](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-linux-x86_64.AppImage) | [tar.gz](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-linux-x86_64.tar.gz) |
+
+- **macOS**　打开 DMG，将 RetroBox 拖入“应用程序”。本次仅支持 M 系列芯片。
+- **Windows**　便携版请完整解压到可写目录，运行 `RetroBox.exe`。升级时保留 `data` 和 `portable.txt`。
+- **Linux**　为 AppImage 添加执行权限后运行。若无法挂载，解压 tar.gz 并运行 `RetroBox.AppDir/AppRun`。
+
+首次使用时，在游戏库添加游戏目录，并在核心设置中检查 BIOS。安装包不含商业游戏、商业 BIOS 或密钥。PS Vita 的系统固件和预装包分别放在 BIOS 目录下的 `vita3k/firmware.pup`、`vita3k/preinst.pup`，可选字体包为 `vita3k/font.pup`。
+
+### RC1 更新重点
+
+- 修复 PS Vita 和街机 ZIP 被误当作光盘镜像的问题。Vita3K 按路径加载时，宿主只读取文件头做校验。
+- PSV 在未旋转的 Vulkan 共享内存路径上复用像素完全相同的画面，音频照常交付。优化软件渲染、GameCube 像素转换和多核心音频缓冲复用。
+- 统一三端版本显示，修复候选版升级至正式版时的版本判断。签名更新清单覆盖六个安装包。
+
+在 Apple M5 上，《伊苏 起源》10 分钟测试中有 59.8% 的交付帧复用了上一帧缓冲。该比例不能换算为游戏帧率增幅。PSV 仍有 Dynarmic 异常日志，部分 Flash 内容依赖当前核心不支持的 ActionScript 3 功能。
+
+[22 个核心的帧率与内存实测](./docs/core-performance-soak-v1.0.md) · [原始采样](./docs/core-performance-samples-v1.0.csv)
 
 ## 核心特性
 
@@ -62,7 +88,7 @@
 
 | 目标端 | 运行与打包形态 | 状态 |
 |---|---|---|
-| **macOS (Apple Silicon arm64)** | `.app` + `.dmg`（Metal / Vulkan via MoltenVK + 内置 JRE） | 桌面与打包 CI 通过，代表游戏长稳待验收 |
+| **macOS (Apple Silicon arm64)** | `.app` + `.dmg`（Metal / Vulkan via MoltenVK + 内置 JRE） | 桌面与打包 CI 通过，已完成[部分核心十分钟实测](./docs/core-performance-soak-v1.0.md) |
 | **Windows (x86_64)** | 便携 `.zip` + NSIS `.exe`（D3D11 / Vulkan + 内置 JRE） | 桌面与打包 CI 通过，实机验收待完成 |
 | **Linux (x86_64)** | `.tar.gz` + `.AppImage`（OpenGL / Vulkan + 内置 JRE） | 桌面与打包 CI 通过，实机验收待完成 |
 | **Android / iOS** | 保留 Android 宿主与跨平台接口 | 延至 v0.4+ |
@@ -77,7 +103,7 @@
 | 家用机 | SEGA Mega Drive / 32X / Saturn / Dreamcast | `genesis_plus_gx` / `picodrive` / `mednafen_saturn` / `parallel_dc` | DC 支持 OpenGL / Vulkan 硬件加速 |
 | 家用机 | PC Engine / PC-FX | `mednafen_pce` / `mednafen_pcfx` | 光盘与 HuCard 多格式 |
 | 家用机 | PlayStation 1 / PS2 | `pcsx_rearmed` / `pcsx2` | PS2 支持 D3D11/GL 内部分辨率与动态 AF |
-| 家用机 | Nintendo 64 / GameCube / Wii | `mupen64plus_next` / `dolphin` | GC/Wii 100% 原速校准与硬件渲染 |
+| 家用机 | Nintendo 64 / GameCube / Wii | `mupen64plus_next` / `dolphin` | GC/Wii 硬件渲染 |
 | 家用机 | Wii U | `cemu` (patched `parallel-gx2`) | macOS Metal / Win & Linux Vulkan，自动合并更新档与 DLC |
 | 家用机 | Atari 2600 | `stella2014` | — |
 | 掌机 | GB / GBC / GBA | `gambatte` / `mgba` | RTC / 多槽位即时存档 |
@@ -93,7 +119,9 @@
 
 ## 快速开始
 
-### 环境要求
+以下步骤供从源码构建的开发者使用。直接运行请见[下载安装](#下载安装)。
+
+### 构建环境要求
 
 - **Rust**：`1.97.1`（与桌面 CI 基线一致，支持 Cargo workspace，`--locked` 模式构建）
 - **macOS**：macOS 15+、Xcode Command Line Tools；编译/打包可选 `cmake`、`ninja`、`ant`、`molten-vk`、`glslang`、`openssl@3`、JDK 21
@@ -133,6 +161,7 @@ python3 prototype/scripts/check-docs.py
 | [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) | `push (main)` / `pull_request` / 手动 | Rust `-D warnings` 静态检查、全工作区单元测试（含 `retrobox-ui` 测试）、Shell / YAML / Markdown 断链校验；**不编译核心**。 |
 | [`.github/workflows/cores-ci.yml`](./.github/workflows/cores-ci.yml) | **`cores-*` 标签** / `release.yml` 调用 / 手动 | 三端（`macos-15` / `windows-2022` / `ubuntu-22.04`）核心构建、`all_bundled_cores_pass_abi_and_loader_probe` 与包体冒烟。<br/>• **缓存复用**：`actions/cache/restore` + `save` 按 `build-cores-*` 与 `*.patch` 哈希缓存 26 核心 + JRE + PPSSPP/FreeJ2ME 资产 + `licenses/`，命中并校验完整即跳过编译器安装与编译，直接跑当前代码 ABI 探针与打包（支持 `force_rebuild_cores=true` 强制重建）。<br/>• **产物复用**：每次全核运行上传 30 天保留的 `cores-macos-arm64`、`cores-windows-x86_64`、`cores-linux-x86_64`，可供本地下载或传入 `cores_run_id` 跨运行直接复用。 |
 | [`.github/workflows/release.yml`](./.github/workflows/release.yml) | **`v*.*.*` 标签** / 手动 | 校验版本、频道和签名密钥，核对三端程序内置版本与公钥，签名覆盖六包。Beta / RC 发布至 `beta-latest`，正式版还需同提交 Desktop CI 通过，只创建待验收草稿。[发布步骤](./docs/desktop-release-readiness-v1.0.md) |
+| [`.github/workflows/pages.yml`](./.github/workflows/pages.yml) | 手动选择 `main` | 将官网页面、样式、脚本及截图部署到 [GitHub Pages](https://oneincase.github.io/RetroBox/)。 |
 
 ---
 
@@ -143,7 +172,7 @@ RetroBox/
 ├── crates/retrobox-{app,ui,domain,emulator,library,platform,save,sync,video}/
 ├── platforms/{macos,windows,linux,android}/   # 打包清单、开源 freebios 与本地核心放置目录
 ├── prototype/scripts/                         # 三端拉核/编译/补丁/打包/签名与文档检查脚本
-├── .github/workflows/{ci,cores-ci,release}.yml
+├── .github/workflows/{ci,cores-ci,release,pages}.yml
 └── docs/                                      # 架构、状态、规格与开发计划文档
 ```
 
