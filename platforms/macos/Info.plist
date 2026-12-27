@@ -14,5 +14,9 @@
     <key>LSSupportsGameMode</key><true/>
     <key>GCSupportsGameMode</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>在同一局域网中通过配对码连接你的另一台 RetroBox 设备。</string>
+    <key>NSDesktopFolderUsageDescription</key><string>允许 RetroBox 扫描桌面文件夹中的游戏 ROM 与存档文件。</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>允许 RetroBox 扫描文稿文件夹中的游戏 ROM 与同步目录。</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>允许 RetroBox 扫描下载文件夹中的游戏 ROM 文件。</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>允许 RetroBox 读取外接存储设备中的游戏 ROM 文件。</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
