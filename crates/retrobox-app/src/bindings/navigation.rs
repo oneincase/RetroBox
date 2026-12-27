@@ -913,38 +913,54 @@ pub(super) fn bind_navigation_and_settings(
     });
 
     ui.on_choose_bios({
+        let ui_handle = ui.as_weak();
         let io = io.clone();
         let library = Arc::clone(library);
         let engine = Arc::clone(engine);
         let prefs = Arc::clone(prefs);
         let latest_bios = Arc::clone(latest_bios);
         move || {
-            let Some(path) = rfd::FileDialog::new().pick_folder() else {
-                return;
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let title = if ui.get_is_english() {
+                "Select BIOS / Firmware Folder"
+            } else {
+                "选择 BIOS / 固件文件夹"
             };
+            let io = io.clone();
             let config = bios_config.clone();
             let library_work = Arc::clone(&library);
             let library_done = Arc::clone(&library);
             let engine = Arc::clone(&engine);
             let prefs = Arc::clone(&prefs);
             let latest_bios = Arc::clone(&latest_bios);
-            io.run(
-                move || {
-                    let report = BiosReport::search(&path);
-                    std::fs::write(&config, report.directory.to_string_lossy().as_bytes()).ok()?;
-                    let owned = owned_platform_set(&library_work);
-                    let mode = prefs.lock().unwrap().bios_filter_mode;
-                    Some((report, owned, mode))
-                },
-                move |ui, _, result| match result {
-                    Some((report, owned, mode)) if set_system_directory(&report.directory).is_ok() => {
-                        *latest_bios.lock().unwrap() = report.clone();
-                        apply_bios_report(ui, &report, mode, &owned);
-                        refresh_library(ui, &library_done, &engine, &ui.get_library_query());
-                    }
-                    _ => show_load_error(ui, "BIOS 目录配置失败 / BIOS configuration failed"),
-                },
-            );
+            pick_folder_async(&ui, None, title, move |_ui, path| {
+                let config = config.clone();
+                let library_work = Arc::clone(&library_work);
+                let library_done = Arc::clone(&library_done);
+                let engine = Arc::clone(&engine);
+                let prefs = Arc::clone(&prefs);
+                let latest_bios = Arc::clone(&latest_bios);
+                io.run(
+                    move || {
+                        let report = BiosReport::search(&path);
+                        std::fs::write(&config, report.directory.to_string_lossy().as_bytes())
+                            .ok()?;
+                        let owned = owned_platform_set(&library_work);
+                        let mode = prefs.lock().unwrap().bios_filter_mode;
+                        Some((report, owned, mode))
+                    },
+                    move |ui, _, result| match result {
+                        Some((report, owned, mode))
+                            if set_system_directory(&report.directory).is_ok() =>
+                        {
+                            *latest_bios.lock().unwrap() = report.clone();
+                            apply_bios_report(ui, &report, mode, &owned);
+                            refresh_library(ui, &library_done, &engine, &ui.get_library_query());
+                        }
+                        _ => show_load_error(ui, "BIOS 目录配置失败 / BIOS configuration failed"),
+                    },
+                );
+            });
         }
     });
 

@@ -534,10 +534,20 @@ pub(super) fn bind_wiiu_mods_actions(
             if ui.get_wiiu_mods_loading() {
                 return;
             }
-            let Some(path) = rfd::FileDialog::new().pick_folder() else {
-                return;
+            let title = if ui.get_is_english() {
+                "Select Wii U Mod Folder"
+            } else {
+                "选择 Wii U Mod 文件夹"
             };
-            add_external_mod_path(&ui, &session, &prefs, &state, &root, path);
+            let session = session.clone();
+            let prefs = Arc::clone(&prefs);
+            let state = Arc::clone(&state);
+            let root = root.clone();
+            pick_folder_async(&ui, None, title, move |ui, path| {
+                if !ui.get_wiiu_mods_loading() {
+                    add_external_mod_path(ui, &session, &prefs, &state, &root, path);
+                }
+            });
         }
     });
 
@@ -553,13 +563,27 @@ pub(super) fn bind_wiiu_mods_actions(
             if ui.get_wiiu_mods_loading() {
                 return;
             }
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter("ZIP Mod Archive", &["zip"])
-                .pick_file()
-            else {
-                return;
+            let title = if ui.get_is_english() {
+                "Select Wii U Mod ZIP Archive"
+            } else {
+                "选择 Wii U Mod 压缩包"
             };
-            add_external_mod_path(&ui, &session, &prefs, &state, &root, path);
+            let session = session.clone();
+            let prefs = Arc::clone(&prefs);
+            let state = Arc::clone(&state);
+            let root = root.clone();
+            pick_file_async(
+                &ui,
+                "ZIP Mod Archive",
+                &["zip"],
+                None,
+                title,
+                move |ui, path| {
+                    if !ui.get_wiiu_mods_loading() {
+                        add_external_mod_path(ui, &session, &prefs, &state, &root, path);
+                    }
+                },
+            );
         }
     });
 

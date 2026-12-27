@@ -48,11 +48,7 @@ impl AppContext {
 impl AppContext<()> {
     /// 仅在启动线程装配文件、目录与后台服务，禁止将 UI 运行时跨线程移动。
     pub(crate) fn prepare() -> Result<Self, String> {
-        let root = env::var("RETROBOX_DATA_DIR")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(default_data_dir);
+        let root = resolve_data_root();
         let bios_config = root.join("bios-directory.txt");
         let bios_dir = env::var("RETROBOX_BIOS_DIR")
             .ok()
@@ -147,6 +143,15 @@ fn default_data_dir_with(
     env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(".retrobox-data")
+}
+
+/// 解析应用数据根目录（`RETROBOX_DATA_DIR` 或平台默认目录）。
+pub(crate) fn resolve_data_root() -> PathBuf {
+    env::var("RETROBOX_DATA_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_data_dir)
 }
 
 fn default_data_dir() -> PathBuf {

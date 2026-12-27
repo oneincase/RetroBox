@@ -29,6 +29,95 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 static AUTO_CYCLE_ENABLED: OnceLock<bool> = OnceLock::new();
+static FILE_DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn should_suppress_startup_confirm(guard_active: bool, action: &str) -> bool {
+    guard_active && action == "confirm"
+}
+
+fn pick_path_async(
+    ui: &AppWindow,
+    folder: bool,
+    filter: Option<(&'static str, &'static [&'static str])>,
+    initial_dir: Option<&Path>,
+    title: impl Into<String>,
+    on_picked: impl FnOnce(&AppWindow, PathBuf) + 'static,
+) {
+    if FILE_DIALOG_OPEN.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    struct DialogOpenReset;
+    impl Drop for DialogOpenReset {
+        fn drop(&mut self) {
+            FILE_DIALOG_OPEN.store(false, Ordering::Release);
+        }
+    }
+
+    ui.set_startup_confirm_guard(false);
+    let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
+    if let Some((name, extensions)) = filter {
+        dialog = dialog.add_filter(name, extensions);
+    }
+    if let Some(dir) = initial_dir.filter(|p| p.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    let mut dialog_slot = Some(dialog);
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        let _ = ui.window().with_winit_window(|win| {
+            if let Some(d) = dialog_slot.take() {
+                dialog_slot = Some(d.set_parent(win));
+            }
+        });
+    }
+    let Some(dialog) = dialog_slot else {
+        FILE_DIALOG_OPEN.store(false, Ordering::Release);
+        return;
+    };
+    let weak = ui.as_weak();
+    if slint::spawn_local(async move {
+        let _guard = DialogOpenReset;
+        let picked = if folder {
+            dialog.pick_folder().await
+        } else {
+            dialog.pick_file().await
+        };
+        if let (Some(ui), Some(handle)) = (weak.upgrade(), picked) {
+            on_picked(&ui, handle.path().to_path_buf());
+        }
+    })
+    .is_err()
+    {
+        FILE_DIALOG_OPEN.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) fn pick_folder_async(
+    ui: &AppWindow,
+    initial_dir: Option<&Path>,
+    title: impl Into<String>,
+    on_picked: impl FnOnce(&AppWindow, PathBuf) + 'static,
+) {
+    pick_path_async(ui, true, None, initial_dir, title, on_picked);
+}
+
+pub(crate) fn pick_file_async(
+    ui: &AppWindow,
+    filter_name: &'static str,
+    extensions: &'static [&'static str],
+    initial_dir: Option<&Path>,
+    title: impl Into<String>,
+    on_picked: impl FnOnce(&AppWindow, PathBuf) + 'static,
+) {
+    pick_path_async(
+        ui,
+        false,
+        Some((filter_name, extensions)),
+        initial_dir,
+        title,
+        on_picked,
+    );
+}
 
 const PERF_HISTORY_LEN: usize = 32;
 const PERF_POSITIONS: [&str; 4] = ["top-right", "bottom-right", "bottom-left", "top-left"];
@@ -394,6 +483,9 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
         sync_input_runtime(&mut rt, &initial_prefs);
         publish_key_bindings(&ui, &initial_prefs, Some(&rt));
         publish_connected_pads(&ui, &mut rt);
+        // 清空冷启动残留的游戏手柄/键盘事件，避免首帧误触发“确认”。
+        let _ = rt.input.ui_gamepad_actions();
+        rt.input.clear_desktop();
     }
 
     let boot = boot_from_env(&ui, &bios_report);
@@ -581,6 +673,13 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
     );
 
     slint::Timer::single_shot(Duration::from_millis(80), crate::macos_shell::apply_dock_icon);
+    ui.set_startup_confirm_guard(true);
+    let guard_ui = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(650), move || {
+        if let Some(ui) = guard_ui.upgrade() {
+            ui.set_startup_confirm_guard(false);
+        }
+    });
 
     DesktopSession { _timer, library, dirty: library_save_dirty }
 }

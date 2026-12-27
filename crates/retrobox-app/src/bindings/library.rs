@@ -69,6 +69,38 @@ pub(super) fn publish_covers(weak: &slint::Weak<AppWindow>, covers: Vec<(String,
     }
 }
 
+fn format_panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_owned()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unknown panic".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod panic_guard_tests {
+    use super::format_panic_payload;
+    use crate::bindings::should_suppress_startup_confirm;
+
+    #[test]
+    fn startup_confirm_guard_and_panic_payload_behave_as_expected() {
+        assert!(should_suppress_startup_confirm(true, "confirm"));
+        assert!(!should_suppress_startup_confirm(true, "down"));
+        assert!(!should_suppress_startup_confirm(false, "confirm"));
+
+        let s_ref: Box<dyn std::any::Any + Send> = Box::new("walkdir failed");
+        assert_eq!(format_panic_payload(s_ref.as_ref()), "walkdir failed");
+
+        let s_owned: Box<dyn std::any::Any + Send> = Box::new(String::from("permission panic"));
+        assert_eq!(format_panic_payload(s_owned.as_ref()), "permission panic");
+
+        let non_str: Box<dyn std::any::Any + Send> = Box::new(42i32);
+        assert_eq!(format_panic_payload(non_str.as_ref()), "unknown panic");
+    }
+}
+
 fn run_folder_scan(
     ui: &AppWindow,
     session: &ui_io::Session,
@@ -79,12 +111,6 @@ fn run_folder_scan(
 ) {
     if ui.get_scan_active() {
         return;
-    }
-    {
-        let mut guard = prefs.lock().unwrap();
-        guard.add_rom_folder(path.clone());
-        publish_rom_folders(ui, &guard.rom_folders);
-        guard.save_async(root.to_path_buf());
     }
     ui.set_scan_active(true);
     ui.set_scan_done(0);
@@ -97,56 +123,80 @@ fn run_folder_scan(
         }
         .into(),
     );
-    let (weak, session, metadata) = (ui.as_weak(), session.clone(), metadata.clone());
+    let (weak, session, metadata, prefs, root, path_for_bg) = (
+        ui.as_weak(),
+        session.clone(),
+        metadata.clone(),
+        prefs.clone(),
+        root.to_path_buf(),
+        path.clone(),
+    );
     std::thread::spawn(move || {
-        let result = (|| -> std::io::Result<_> {
-            let (files, wiiu_addons) = GameLibrary::try_collect_rom_paths_with_wiiu_addons(&path)?;
-            let total = files.len();
-            let (mut added, mut skipped) = (0, 0);
-            for (index, file) in files.iter().enumerate() {
-                if let Some(entry) = GameLibrary::build_entry(file) {
-                    if session.library.lock().unwrap().upsert_entry(entry) {
-                        added += 1;
+        let normalized_folder = crate::prefs::canonicalize_clean(&path_for_bg);
+        let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || -> std::io::Result<_> {
+                let (files, wiiu_addons) =
+                    GameLibrary::try_collect_rom_paths_with_wiiu_addons(&path)?;
+                let total = files.len();
+                let (mut added, mut skipped) = (0, 0);
+                for (index, file) in files.iter().enumerate() {
+                    if let Some(entry) = GameLibrary::build_entry(file) {
+                        if session.library.lock().unwrap().upsert_entry(entry) {
+                            added += 1;
+                        }
+                    } else {
+                        skipped += 1;
                     }
-                } else {
-                    skipped += 1;
+                    let done = index + 1;
+                    if done % 20 == 0 || done == total {
+                        let _ = weak.upgrade_in_event_loop(move |ui| {
+                            ui.set_scan_done(done as i32);
+                            ui.set_scan_total(total as i32);
+                        });
+                    }
                 }
-                let done = index + 1;
-                if done % 20 == 0 || done == total {
-                    let _ = weak.upgrade_in_event_loop(move |ui| {
-                        ui.set_scan_done(done as i32);
-                        ui.set_scan_total(total as i32);
-                    });
+                let snapshot = {
+                    let mut guard = session.library.lock().unwrap();
+                    guard.replace_wiiu_addons_under(&path, wiiu_addons);
+                    guard.entries().to_vec()
+                };
+                let plan = retrobox_library::catalog::ReconcilePlan::compute(
+                    &snapshot,
+                    std::slice::from_ref(&path),
+                );
+                let reconciled = {
+                    let mut guard = session.library.lock().unwrap();
+                    let n = guard.apply_reconcile_plan(plan);
+                    guard.save()?;
+                    n
+                };
+                let _ = backfill_embedded_covers(&session.library);
+                if metadata.enabled() {
+                    let entries = session.library.lock().unwrap().entries().to_vec();
+                    for entry in entries {
+                        metadata.enqueue(entry);
+                    }
                 }
+                Ok((normalized_folder, added, skipped, reconciled))
+            },
+        )) {
+            Ok(inner) => inner,
+            Err(payload) => {
+                let detail = format_panic_payload(payload.as_ref());
+                eprintln!("[RetroBox] ROM folder scan panicked: {detail}");
+                Err(std::io::Error::other(format!(
+                    "扫描过程发生内部异常：{detail}"
+                )))
             }
-            let snapshot = {
-                let mut guard = session.library.lock().unwrap();
-                guard.replace_wiiu_addons_under(&path, wiiu_addons);
-                guard.entries().to_vec()
-            };
-            let plan = retrobox_library::catalog::ReconcilePlan::compute(
-                &snapshot,
-                std::slice::from_ref(&path),
-            );
-            let reconciled = {
-                let mut guard = session.library.lock().unwrap();
-                let n = guard.apply_reconcile_plan(plan);
-                guard.save()?;
-                n
-            };
-            let _ = backfill_embedded_covers(&session.library);
-            if metadata.enabled() {
-                let entries = session.library.lock().unwrap().entries().to_vec();
-                for entry in entries {
-                    metadata.enqueue(entry);
-                }
-            }
-            Ok((added, skipped, reconciled))
-        })();
+        };
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_scan_active(false);
             let message = match result {
-                Ok((added, skipped, reconciled)) => {
+                Ok((normalized_folder, added, skipped, reconciled)) => {
+                    let mut guard = prefs.lock().unwrap();
+                    guard.add_rom_folder_normalized(normalized_folder);
+                    publish_rom_folders(&ui, &guard.rom_folders);
+                    guard.save_async(root);
                     refresh_library(
                         &ui,
                         &session.library,
@@ -199,10 +249,20 @@ pub(super) fn bind_library_actions(
             if ui.get_scan_active() {
                 return;
             }
-            let Some(path) = rfd::FileDialog::new().pick_folder() else {
-                return;
+            let title = if ui.get_is_english() {
+                "Select ROM Folder"
+            } else {
+                "选择存放游戏 ROM 的文件夹"
             };
-            run_folder_scan(&ui, &session, &metadata, &prefs, &root, path);
+            let session = session.clone();
+            let metadata = metadata.clone();
+            let prefs = Arc::clone(&prefs);
+            let root = root.clone();
+            pick_folder_async(&ui, None, title, move |ui, path| {
+                if !ui.get_scan_active() {
+                    run_folder_scan(ui, &session, &metadata, &prefs, &root, path);
+                }
+            });
         }
     });
 

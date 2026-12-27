@@ -406,39 +406,48 @@ pub(super) fn bind_sync_and_pairing(
         let root = root.to_path_buf();
         move || {
             let Some(ui) = weak.upgrade() else { return };
-            let Some(dir) = rfd::FileDialog::new().pick_folder() else {
-                return;
+            let title = if ui.get_is_english() {
+                "Select Local Sync Folder"
+            } else {
+                "选择本机同步根目录"
             };
-            {
-                let mut guard = prefs.lock().unwrap();
-                guard.local_sync_dir = Some(dir.clone());
-                guard.save_async(root.clone());
-            }
-            ui.set_local_sync_dir(dir.to_string_lossy().into_owned().into());
+            let initial = prefs.lock().unwrap().local_sync_dir.clone();
             let engine = Arc::clone(&engine);
             let library_local = Arc::clone(&library_local);
-            let weak = ui.as_weak();
-            submit(Task::LocalDir, move || {
-                match LocalFolderProvider::new(&dir) {
-                    Ok(provider) => {
-                        *engine.lock().unwrap() = Engine::new(Box::new(provider));
-                        let _ = weak.upgrade_in_event_loop(move |ui| {
-                            refresh_backups_into_ui(&ui, &engine, &library_local);
-                            ui.set_toast(
-                                if ui.get_is_english() {
-                                    "Local sync directory updated"
-                                } else {
-                                    "已更新本机同步根目录"
-                                }
-                                .into(),
-                            );
-                        });
-                    }
-                    Err(e) => {
-                        let msg = e.to_string();
-                        let _ = weak.upgrade_in_event_loop(move |ui| show_load_error(&ui, &msg));
-                    }
+            let prefs = Arc::clone(&prefs);
+            let root = root.clone();
+            pick_folder_async(&ui, initial.as_deref(), title, move |ui, dir| {
+                {
+                    let mut guard = prefs.lock().unwrap();
+                    guard.local_sync_dir = Some(dir.clone());
+                    guard.save_async(root.clone());
                 }
+                ui.set_local_sync_dir(dir.to_string_lossy().into_owned().into());
+                let engine = Arc::clone(&engine);
+                let library_local = Arc::clone(&library_local);
+                let weak = ui.as_weak();
+                submit(Task::LocalDir, move || {
+                    match LocalFolderProvider::new(&dir) {
+                        Ok(provider) => {
+                            *engine.lock().unwrap() = Engine::new(Box::new(provider));
+                            let _ = weak.upgrade_in_event_loop(move |ui| {
+                                refresh_backups_into_ui(&ui, &engine, &library_local);
+                                ui.set_toast(
+                                    if ui.get_is_english() {
+                                        "Local sync directory updated"
+                                    } else {
+                                        "已更新本机同步根目录"
+                                    }
+                                    .into(),
+                                );
+                            });
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            let _ = weak.upgrade_in_event_loop(move |ui| show_load_error(&ui, &msg));
+                        }
+                    }
+                });
             });
         }
     });
@@ -1015,6 +1024,12 @@ pub(super) fn start_main_loop(
                         let actions: Vec<&'static str> = rt.input.ui_gamepad_actions();
                         drop(rt);
                         for action in actions {
+                            if super::should_suppress_startup_confirm(
+                                ui.get_startup_confirm_guard(),
+                                action,
+                            ) {
+                                continue;
+                            }
                             ui.invoke_ui_action(action.into());
                         }
                     }

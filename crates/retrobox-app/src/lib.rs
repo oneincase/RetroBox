@@ -34,7 +34,7 @@ pub use app_context::{AppContext, Engine};
 
 use cover_cache::*;
 use library_presenter::*;
-use retrobox_domain::platform::{self as platforms, PROFILES, SUPPORTED_EXTENSIONS};
+use retrobox_domain::platform::{self as platforms, PROFILES};
 use retrobox_domain::save::AUTO_SLOT;
 use retrobox_emulator::libretro::set_system_directory;
 use retrobox_emulator::runtime::{self, Runtime};
@@ -57,11 +57,28 @@ use std::{
 };
 use view_model::*;
 
-/// ROM 文件选择对话框（应用交互关切；rfd 不进入运行时 crate，阶段 D/ARC-003）。
-fn choose_rom() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .add_filter("Supported ROM", SUPPORTED_EXTENSIONS)
-        .pick_file()
+/// 发生未捕获 panic 时写入诊断摘要到 `<data_dir>/logs/last-panic.log`（保留默认 stderr 输出）。
+fn install_panic_log_hook() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let log_dir = app_context::resolve_data_root().join("logs");
+            if std::fs::create_dir_all(&log_dir).is_ok() {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let thread = std::thread::current()
+                    .name()
+                    .unwrap_or("unnamed")
+                    .to_owned();
+                let entry = format!("[{ts}] thread={thread} {info}\n");
+                let _ = std::fs::write(log_dir.join("last-panic.log"), entry.as_bytes());
+            }
+            prev(info);
+        }));
+    });
 }
 
 /// Windows 未显式设置 `SLINT_BACKEND` 时先探测 `WGL_ARB_create_context`：
@@ -114,6 +131,7 @@ pub fn run_desktop() -> Result<(), slint::PlatformError> {
         }
         return Ok(());
     }
+    install_panic_log_hook();
     configure_platform_ui_backend();
     let ui = AppWindow::new()?;
     macos_shell::apply_dock_icon();

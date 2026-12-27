@@ -1,5 +1,9 @@
 # RetroBox 开工状态 v1.0
 
+## 桌面端交互加固与扫描异常捕获（2026-12-27）
+
+- **异步文件选择器与冷启动防误触**：[`bindings/mod.rs`](../crates/retrobox-app/src/bindings/mod.rs) 统一通过 `rfd::AsyncFileDialog` + `slint::spawn_local`（`pick_folder_async` / `pick_file_async` + `FILE_DIALOG_OPEN` 防重入锁）替换桌面设置、游戏库、Wii U Mod、自定义封面与同步目录的阻塞弹窗；新增 `startup-confirm-guard`（650ms 与冷启动清空残留手柄动作）防止误触扫描；[`bindings/library.rs`](../crates/retrobox-app/src/bindings/library.rs) 为目录扫描加入 `catch_unwind` 并把路径规范化迁至后台线程，扫描成功后再落盘目录清单；[`lib.rs`](../crates/retrobox-app/src/lib.rs) 注册 `last-panic.log` 诊断钩子（[`ui_tests.rs`](../crates/retrobox-app/tests/ui/ui_tests.rs) 与 `library::panic_guard_tests` 覆盖验证）。
+
 ## PSV 重复帧复用与多核心十分钟实测（2026-12-27）
 
 - 修复 PSV 和街机 ZIP 被误当作光盘镜像的问题。Vita3K 读取完整路径时宿主只校验文件头。PSV 独立进程在未旋转 Vulkan 回读时比对完整像素，重复画面复用宿主缓冲，保留音频交付。

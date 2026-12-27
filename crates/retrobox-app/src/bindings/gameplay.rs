@@ -411,19 +411,38 @@ pub(super) fn bind_gameplay_actions(
         let root = root.to_path_buf();
         let pending_launch = Arc::clone(pending_launch);
         move || {
-            if let (Some(ui), Some(path)) = (weak.upgrade(), choose_rom()) {
-                launch_game_with_sync_check(
-                    &ui,
-                    &runtime,
-                    &session,
-                    &prefs,
-                    &store,
-                    &root,
-                    &pending_launch,
-                    ui_io::LaunchSource::File(path),
-                    -1,
-                );
-            }
+            let Some(ui) = weak.upgrade() else { return };
+            let title = if ui.get_is_english() {
+                "Open ROM File"
+            } else {
+                "选择单个游戏 ROM 文件"
+            };
+            let runtime = runtime.clone();
+            let session = session.clone();
+            let prefs = Arc::clone(&prefs);
+            let store = store.clone();
+            let root = root.clone();
+            let pending_launch = Arc::clone(&pending_launch);
+            pick_file_async(
+                &ui,
+                "Supported ROM",
+                retrobox_domain::platform::SUPPORTED_EXTENSIONS,
+                None,
+                title,
+                move |ui, path| {
+                    launch_game_with_sync_check(
+                        ui,
+                        &runtime,
+                        &session,
+                        &prefs,
+                        &store,
+                        &root,
+                        &pending_launch,
+                        ui_io::LaunchSource::File(path),
+                        -1,
+                    );
+                },
+            );
         }
     });
 
@@ -1066,37 +1085,46 @@ pub(super) fn bind_gameplay_actions(
             if game_id.is_empty() {
                 return;
             }
-            let Some(source) = rfd::FileDialog::new()
-                .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
-                .pick_file()
-            else {
-                return;
+            let title = if ui.get_is_english() {
+                "Select Custom Cover Image"
+            } else {
+                "选择自定义游戏封面"
             };
-            let library = Arc::clone(&session.library);
-            let gid = game_id.clone();
-            session.io.run(
-                move || {
-                    let cached = library
-                        .lock()
-                        .unwrap()
-                        .set_custom_cover(&gid, Some(&source))
-                        .map_err(|e| e.to_string())?;
-                    let (pixels, bg) = reload_cover_and_backdrop(cached.as_deref());
-                    Ok::<_, String>((gid, pixels, bg))
-                },
-                move |ui, _, res| match res {
-                    Ok((gid, pixels, bg)) => {
-                        apply_cover_update(ui, &gid, pixels, bg);
-                        ui.set_toast(
-                            if ui.get_is_english() {
-                                "Custom cover updated"
-                            } else {
-                                "已更新自定义封面"
+            let session = session.clone();
+            pick_file_async(
+                &ui,
+                "Image",
+                &["png", "jpg", "jpeg", "webp"],
+                None,
+                title,
+                move |_ui, source| {
+                    let library = Arc::clone(&session.library);
+                    let gid = game_id.clone();
+                    session.io.run(
+                        move || {
+                            let cached = library
+                                .lock()
+                                .unwrap()
+                                .set_custom_cover(&gid, Some(&source))
+                                .map_err(|e| e.to_string())?;
+                            let (pixels, bg) = reload_cover_and_backdrop(cached.as_deref());
+                            Ok::<_, String>((gid, pixels, bg))
+                        },
+                        move |ui, _, res| match res {
+                            Ok((gid, pixels, bg)) => {
+                                apply_cover_update(ui, &gid, pixels, bg);
+                                ui.set_toast(
+                                    if ui.get_is_english() {
+                                        "Custom cover updated"
+                                    } else {
+                                        "已更新自定义封面"
+                                    }
+                                    .into(),
+                                );
                             }
-                            .into(),
-                        );
-                    }
-                    Err(e) => show_load_error(ui, &e),
+                            Err(e) => show_load_error(ui, &e),
+                        },
+                    );
                 },
             );
         }

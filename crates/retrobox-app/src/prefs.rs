@@ -368,25 +368,36 @@ impl AppPrefs {
         writer.cv.notify_one();
     }
 
+    pub(crate) fn add_rom_folder_normalized(&mut self, normalized: PathBuf) {
+        if !self.rom_folders.iter().any(|p| p == &normalized) {
+            self.rom_folders.push(normalized);
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_rom_folder(&mut self, folder: PathBuf) {
         let normalized = canonicalize_clean(&folder);
         if !self
             .rom_folders
             .iter()
-            .any(|p| canonicalize_clean(p) == normalized)
+            .any(|p| p == &normalized || canonicalize_clean(p) == normalized)
         {
             self.rom_folders.push(normalized);
         }
     }
 
     pub(crate) fn remove_rom_folder(&mut self, folder: &Path) {
+        if self.rom_folders.iter().any(|p| p == folder) {
+            self.rom_folders.retain(|p| p != folder);
+            return;
+        }
         let normalized = canonicalize_clean(folder);
         self.rom_folders
             .retain(|p| canonicalize_clean(p) != normalized && p != folder);
     }
 }
 
-fn canonicalize_clean(path: &Path) -> PathBuf {
+pub(crate) fn canonicalize_clean(path: &Path) -> PathBuf {
     let raw = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     retrobox_domain::platform::strip_windows_verbatim_prefix(&raw)
 }

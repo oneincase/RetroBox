@@ -579,6 +579,7 @@ export component AppWindow inherits Window {
     callback toggle-perf;
     callback cycle-perf-position(int);
     in-out property <bool> busy;
+    in-out property <bool> startup-confirm-guard: false;
     in-out property <int> sort-mode: 0;
     in-out property <int> hero-index;
     in-out property <int> grid-index;
@@ -816,6 +817,10 @@ export component AppWindow inherits Window {
     }
     function nav(action: string) {
         if busy { return; }
+        if startup-confirm-guard {
+            if action == "confirm" { return; }
+            if action != "" { startup-confirm-guard = false; }
+        }
         if app-exit-confirm-open {
             let max-opt = app-exit-has-game && app-exit-can-save && !app-exit-save-failed ? 2 : 1;
             if action == "back" || action == "menu" { cancel-app-exit(); }

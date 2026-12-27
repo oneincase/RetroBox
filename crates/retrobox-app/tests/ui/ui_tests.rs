@@ -5017,3 +5017,38 @@ fn wiiu_mods_loading_blocks_stale_actions_but_allows_back() {
     ui.invoke_ui_action("confirm".into());
     assert_eq!(toggles.get(), 1);
 }
+
+#[test]
+fn startup_confirm_guard_blocks_initial_confirm_and_disarms_on_navigation() {
+    let ui = window();
+    assert!(!ui.get_startup_confirm_guard());
+
+    let scan_calls = Rc::new(Cell::new(0usize));
+    let sc = scan_calls.clone();
+    ui.on_scan_library(move || sc.set(sc.get() + 1));
+
+    ui.set_current_page("home".into());
+    ui.set_ui_zone(1);
+    ui.set_ui_index(0);
+    ui.set_startup_confirm_guard(true);
+    settle();
+
+    // 冷启动防误触生效期间，连续 confirm 不会触发扫描文件夹弹窗
+    ui.invoke_ui_action("confirm".into());
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert_eq!(scan_calls.get(), 0);
+    assert!(ui.get_startup_confirm_guard());
+
+    // 任意有效导航操作会解除防误触，随后确认可正常打开扫描
+    ui.invoke_ui_action("right".into());
+    settle();
+    assert!(!ui.get_startup_confirm_guard());
+
+    ui.set_ui_zone(1);
+    ui.set_ui_index(0);
+    settle();
+    ui.invoke_ui_action("confirm".into());
+    settle();
+    assert_eq!(scan_calls.get(), 1);
+}
