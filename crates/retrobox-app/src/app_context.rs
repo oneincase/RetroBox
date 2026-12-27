@@ -77,8 +77,11 @@ impl AppContext<()> {
             "com.retrobox.sync",
             env::var("RETROBOX_DEVICE_ID").unwrap_or_else(|_| root.to_string_lossy().into_owned()),
         );
-        let provider: Box<dyn SyncProvider + Send + Sync> =
-            Box::new(LocalFolderProvider::new(&root).map_err(|e| format!("Save directory: {e}"))?);
+        let provider: Box<dyn SyncProvider + Send + Sync> = Box::new(
+            LocalFolderProvider::new(&root)
+                .map_err(|e| format!("Save directory: {e}"))?
+                .with_nes_battery(root.join("sram")),
+        );
         let engine = Arc::new(Mutex::new(Engine::new(provider)));
         let library = Arc::new(Mutex::new(
             GameLibrary::open(root.join("library.tsv")).map_err(|e| format!("Game library: {e}"))?,

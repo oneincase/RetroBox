@@ -402,6 +402,7 @@ pub(super) fn bind_sync_and_pairing(
         let weak = ui.as_weak();
         let engine = Arc::clone(engine);
         let library_local = Arc::clone(&session.library);
+        let sram_dir = session.sram_dir.clone();
         let prefs = Arc::clone(prefs);
         let root = root.to_path_buf();
         move || {
@@ -414,6 +415,7 @@ pub(super) fn bind_sync_and_pairing(
             let initial = prefs.lock().unwrap().local_sync_dir.clone();
             let engine = Arc::clone(&engine);
             let library_local = Arc::clone(&library_local);
+            let sram_dir = sram_dir.clone();
             let prefs = Arc::clone(&prefs);
             let root = root.clone();
             pick_folder_async(&ui, initial.as_deref(), title, move |ui, dir| {
@@ -425,11 +427,13 @@ pub(super) fn bind_sync_and_pairing(
                 ui.set_local_sync_dir(dir.to_string_lossy().into_owned().into());
                 let engine = Arc::clone(&engine);
                 let library_local = Arc::clone(&library_local);
+                let sram_dir = sram_dir.clone();
                 let weak = ui.as_weak();
                 submit(Task::LocalDir, move || {
                     match LocalFolderProvider::new(&dir) {
                         Ok(provider) => {
-                            *engine.lock().unwrap() = Engine::new(Box::new(provider));
+                            *engine.lock().unwrap() =
+                                Engine::new(Box::new(provider.with_nes_battery(sram_dir)));
                             let _ = weak.upgrade_in_event_loop(move |ui| {
                                 refresh_backups_into_ui(&ui, &engine, &library_local);
                                 ui.set_toast(
@@ -694,6 +698,12 @@ pub(super) fn bind_sync_and_pairing(
                                     "Restored native save backup".to_owned()
                                 } else {
                                     "已恢复原生存档备份".to_owned()
+                                }
+                            } else if artifact.slot == retrobox_sync::sync::battery::BATTERY_SLOT {
+                                if ui.get_is_english() {
+                                    "Restored NES battery backup".to_owned()
+                                } else {
+                                    "已恢复 NES 电池存档备份".to_owned()
                                 }
                             } else if artifact.slot == retrobox_domain::save::AUTO_SLOT {
                                 if ui.get_is_english() { "Restored auto save".to_owned() }

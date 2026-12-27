@@ -1,4 +1,5 @@
 use crate::crypto::EnvelopeKey;
+pub mod battery;
 mod rotation;
 use reqwest::blocking::Client;
 use retrobox_domain::save::hash_bytes;
@@ -157,11 +158,15 @@ pub fn migrate_webdav_encryption(
 #[derive(Clone, Debug)]
 pub struct LocalFolderProvider {
     root: PathBuf,
+    pub(super) battery_dir: Option<PathBuf>,
 }
 
 impl LocalFolderProvider {
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, SyncError> {
-        let provider = Self { root: root.into() };
+        let provider = Self {
+            root: root.into(),
+            battery_dir: None,
+        };
         fs::create_dir_all(provider.local_dir())?;
         fs::create_dir_all(provider.remote_dir())?;
         fs::create_dir_all(provider.backup_dir())?;
@@ -323,15 +328,30 @@ impl LocalFolderProvider {
 
 impl SyncProvider for LocalFolderProvider {
     fn read_local(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
+        if slot == battery::BATTERY_SLOT {
+            if let Some(dir) = &self.battery_dir {
+                return battery::read(dir, game_id);
+            }
+        }
         self.read_from(self.local_dir(), game_id, slot)
     }
     fn has_local(&self, game_id: &str, slot: u32) -> bool {
+        if slot == battery::BATTERY_SLOT {
+            if let Some(dir) = &self.battery_dir {
+                return battery::has(dir, game_id);
+            }
+        }
         let stem = Self::stem(game_id, slot);
         let dir = self.local_dir();
         Self::recover_pending(&dir, &stem);
         dir.join(format!("{stem}.sav")).exists() && dir.join(format!("{stem}.meta")).exists()
     }
     fn local_slot_info(&self, game_id: &str, slot: u32) -> Option<LocalSlotRef> {
+        if slot == battery::BATTERY_SLOT {
+            if let Some(dir) = &self.battery_dir {
+                return battery::slot_info(dir, game_id);
+            }
+        }
         let stem = Self::stem(game_id, slot);
         let dir = self.local_dir();
         Self::recover_pending(&dir, &stem);
@@ -349,6 +369,11 @@ impl SyncProvider for LocalFolderProvider {
         })
     }
     fn delete_local(&self, game_id: &str, slot: u32) -> Result<bool, SyncError> {
+        if slot == battery::BATTERY_SLOT {
+            if let Some(dir) = &self.battery_dir {
+                return battery::delete(dir, game_id);
+            }
+        }
         let stem = Self::stem(game_id, slot);
         let dir = self.local_dir();
         let _lock = Self::lock_dir(&dir)?;
@@ -462,13 +487,21 @@ impl SyncProvider for LocalFolderProvider {
         }
         artifact.updated_at = field("updated_at")?.parse().map_err(|_| invalid())?;
         drop(lock);
-        self.write_local(&artifact)?;
+        // Desktop battery backups are written only when an explicit NES SRAM root is wired.
+        if slot != battery::BATTERY_SLOT || self.battery_dir.is_some() {
+            self.write_local(&artifact)?;
+        }
         Ok(artifact)
     }
     fn read_remote(&self, game_id: &str, slot: u32) -> Result<Option<SaveArtifact>, SyncError> {
         self.read_from(self.remote_dir(), game_id, slot)
     }
     fn write_local(&self, artifact: &SaveArtifact) -> Result<(), SyncError> {
+        if artifact.slot == battery::BATTERY_SLOT {
+            if let Some(dir) = &self.battery_dir {
+                return battery::replace(dir, artifact, self);
+            }
+        }
         if let Some(previous) = self.read_local(&artifact.game_id, artifact.slot)? {
             if previous.content_hash != artifact.content_hash {
                 // Keep one previous generation per slot, including its original metadata.
@@ -546,6 +579,32 @@ impl WebDavProvider {
             password,
             encryption: EnvelopeKey::from_password(encryption_password),
         })
+    }
+    /// Test-only trust anchor restricted to an isolated loopback endpoint.
+    #[cfg(debug_assertions)]
+    pub fn loopback_fixture(
+        root: &std::path::Path,
+        port: u16,
+        ca: &[u8],
+        secret: String,
+    ) -> Result<Self, SyncError> {
+        let mut dav = Self::new(
+            root,
+            format!("https://127.0.0.1:{port}/dav"),
+            "fixture".into(),
+            "fixture".into(),
+            secret,
+        )?;
+        let cert = reqwest::Certificate::from_pem(ca)
+            .map_err(|_| SyncError::Network("fixture CA".into()))?;
+        dav.client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(10))
+            .add_root_certificate(cert)
+            .build()
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+        Ok(dav)
     }
     fn remote_url(&self, game_id: &str, slot: u32) -> String {
         format!("{}/{}_slot{}.sav", self.base_url, game_id, slot)

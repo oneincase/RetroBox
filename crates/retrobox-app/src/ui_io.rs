@@ -711,6 +711,10 @@ impl Session {
                         ui.set_transition_core_name(core_disp_for_ui.into());
                     }
                 });
+                let profile = platforms::profile_for(&entry.platform);
+                let core_available = profile.is_some_and(|p| {
+                    retrobox_platform::cores::resolve_core_path(p).is_some_and(|path| path.exists())
+                });
                 let platform_save_dir = core_save_dir_for(&sram_dir, &entry.platform);
                 let scoped_save = retrobox_save::uses_scoped_save_dir(&entry.platform);
                 post_transition_update(
@@ -745,6 +749,12 @@ impl Session {
                     Some(slot as u32)
                 } else if scoped_save {
                     Some(NATIVE_SAVE_SLOT)
+                } else if entry.platform == "nes"
+                    && core_available
+                    && retrobox_sync::sync::battery::nes_id(&entry.sha256).as_deref()
+                        == Some(entry.id.as_str())
+                {
+                    Some(retrobox_sync::sync::battery::BATTERY_SLOT)
                 } else {
                     None
                 };
@@ -768,10 +778,6 @@ impl Session {
                     &entry.id,
                     slot,
                 )?;
-                let profile = platforms::profile_for(&entry.platform);
-                let core_available = profile.is_some_and(|p| {
-                    retrobox_platform::cores::resolve_core_path(p).is_some_and(|path| path.exists())
-                });
                 let bios_missing = if entry.platform == "nds" {
                     !bootable
                 } else {

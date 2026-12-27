@@ -304,7 +304,9 @@ fn prepare_startup() -> Result<Startup, String> {
     let perf_on = prefs.perf_monitor || std::fs::read_to_string(ctx.root.join("performance-monitor.txt"))
         .is_ok_and(|v| v.trim() == "1");
     if let Some(dir) = &prefs.local_sync_dir {
-        let provider = LocalFolderProvider::new(dir).map_err(|e| format!("Save directory: {e}"))?;
+        let provider = LocalFolderProvider::new(dir)
+            .map_err(|e| format!("Save directory: {e}"))?
+            .with_nes_battery(ctx.root.join("sram"));
         *ctx.engine.lock().unwrap() = Engine::new(Box::new(provider));
     }
     let pairing_status = match retrobox_sync::sync::rotation_pending(&ctx.store) {

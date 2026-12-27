@@ -1,8 +1,9 @@
 # RetroBox 开工状态 v1.0
 
-## 桌面端交互加固与扫描异常捕获（2026-12-27）
+## 桌面端交互加固与 NES 电池同步补齐（2026-12-27）
 
 - **异步文件选择器与冷启动防误触**：[`bindings/mod.rs`](../crates/retrobox-app/src/bindings/mod.rs) 统一通过 `rfd::AsyncFileDialog` + `slint::spawn_local`（`pick_folder_async` / `pick_file_async` + `FILE_DIALOG_OPEN` 防重入锁）替换桌面设置、游戏库、Wii U Mod、自定义封面与同步目录的阻塞弹窗；新增 `startup-confirm-guard`（650ms 与冷启动清空残留手柄动作）防止误触扫描；[`bindings/library.rs`](../crates/retrobox-app/src/bindings/library.rs) 为目录扫描加入 `catch_unwind` 并把路径规范化迁至后台线程，扫描成功后再落盘目录清单；[`lib.rs`](../crates/retrobox-app/src/lib.rs) 注册 `last-panic.log` 诊断钩子（[`ui_tests.rs`](../crates/retrobox-app/tests/ui/ui_tests.rs) 与 `library::panic_guard_tests` 覆盖验证）。
+- **NES 电池存档（`BATTERY_SLOT = 101`）双端/备份统一**：[`retrobox-sync`](../crates/retrobox-sync/src/sync.rs) 与 [`battery.rs`](../crates/retrobox-sync/src/sync/battery.rs) 在 `LocalFolderProvider` 与 `WebDavProvider` 上统一实现 `read_local` / `has_local` / `local_slot_info` / `delete_local` / `write_local` / `restore_backup`（`list_local_slots` 仍显式不扫描 `sram/`），并在 [`app_context.rs`](../crates/retrobox-app/src/app_context.rs)、[`prefs.rs`](../crates/retrobox-app/src/prefs.rs)、[`bindings/mod.rs`](../crates/retrobox-app/src/bindings/mod.rs)、[`bindings/sync.rs`](../crates/retrobox-app/src/bindings/sync.rs) 与 [`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) 统一绑定 `sram` 根目录及启动预检并消除 `restore_backup` 重复备份覆盖问题。
 
 ## PSV 重复帧复用与多核心十分钟实测（2026-12-27）
 

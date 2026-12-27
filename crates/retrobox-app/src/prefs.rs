@@ -505,7 +505,8 @@ pub(crate) fn build_sync_provider(
                 params.password,
                 params.passphrase,
             )
-            .map_err(|_| "config")?,
+            .map_err(|_| "config")?
+            .with_nes_battery(default_root.join("sram")),
         ));
     }
 
@@ -515,7 +516,9 @@ pub(crate) fn build_sync_provider(
         .unwrap_or(default_root)
         .to_path_buf();
     Ok(Box::new(
-        LocalFolderProvider::new(local_root).map_err(|_| "failed")?,
+        LocalFolderProvider::new(local_root)
+            .map_err(|_| "failed")?
+            .with_nes_battery(default_root.join("sram")),
     ))
 }
 
