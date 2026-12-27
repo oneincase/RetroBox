@@ -7,8 +7,8 @@
   <meta name="description" content="RetroBox 是开源的跨平台复古游戏模拟器，在 macOS、Windows 和 Linux 上管理游戏、调整画面和同步存档。">
   <title>RetroBox · 跨平台复古游戏模拟器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2036%2028%22%3E%3Cpath%20fill%3D%22%23ff8057%22%20d%3D%22M6%202h8v3h8V2h8v3h3v6h3v14h-3v3h-6v-3h-3v-3H12v3H9v3H3v-3H0V11h3V5h3z%22/%3E%0A%20%20%20%20%3Cpath%20fill%3D%22%2316172e%22%20d%3D%22M8%209h3v3h3v3h-3v3H8v-3H5v-3h3zm14%205h4v4h-4zm5-5h4v4h-4z%22/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="site.css?v=0.3.1-rc.1">
-  <script src="site.js" defer></script>
+  <link rel="stylesheet" href="site.css?v=rc1-2">
+  <script src="site.js?v=rc1-2" defer></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -22,6 +22,13 @@
 </svg>
 <div id="home">
   <canvas aria-hidden="true"></canvas>
+  <div class="sky" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="lake" aria-hidden="true"></div>
+  <div class="flock" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="scene-controls">
+    <button id="night" aria-pressed="false" aria-label="月夜模式" title="切换黄昏与月夜"><svg viewBox="0 0 24 24"><path d="M20 15h-4v-2h-3v-3h-2V5h2V2H8v2H5v3H3v9h2v3h3v2h9v-2h3zM19 3h-2v2h-2v2h2v2h2V7h2V5h-2z"/></svg></button>
+    <button id="motion" aria-label="暂停动效" title="暂停动效"><svg viewBox="0 0 24 24"><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg></button>
+  </div>
   <header class="wrap">
     <a class="brand" href="#home"><svg><use href="#logo"/></svg>RetroBox</a>
     <button class="menu" aria-label="导航菜单" aria-controls="nav" aria-expanded="false">☰</button>
@@ -32,7 +39,7 @@
   </header>
   <main class="wrap hero">
     <div class="intro">
-      <div class="label"><i></i>开源跨平台模拟器 <small>0.3.1 RC1</small></div>
+      <a class="label release" href="https://github.com/oneincase/RetroBox/releases/tag/beta-latest"><i></i>开源跨平台模拟器 <small>0.3.1 RC1 ↗</small></a>
       <h1>经典游戏，<br><em>随时接着玩。</em></h1>
       <p>把 28 个平台的游戏装进一个游戏库。<br>即时存档、画面增强，换台电脑也能继续。</p>
       <div class="buttons">
@@ -45,21 +52,34 @@
         <svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 0C5 0 9 6 5 11l-3 6 2-1-3 5 6 2 3-1h4l3 1 6-2-3-5 2 1-3-6c-4-5 0-11-7-11M9 5h2v2H9zm4 0h2v2h-2zm-4 4 3-1 3 1-3 2zm0 2 3 1 3-1 2 6-3 3h-4l-3-3z"/></svg> Linux
       </div>
     </div>
-    <div class="device">
+    <div class="device" role="group" aria-label="互动掌机，方向键切换截图，X 切换滤镜，Y 更换机身配色">
       <div class="shell">
         <div class="left">
           <b class="led"></b>
-          <div class="pad"><b></b></div>
+          <div class="pad"><b></b>
+            <button data-step="-1" aria-label="上一张"></button><button data-step="1" aria-label="下一张"></button>
+            <button data-step="-1" aria-label="向上翻页"></button><button data-step="1" aria-label="向下翻页"></button>
+          </div>
           <div class="speaker"></div>
         </div>
         <button class="screen" data-zoom aria-label="放大当前界面"><img src="screenshots/home.png" alt="RetroBox 首页" width="1280" height="720"></button>
         <div class="right">
-          <div class="keys"><b>X</b><b>Y</b><b>A</b><b>B</b></div>
+          <div class="keys">
+            <button title="切换滤镜" aria-label="X 切换滤镜">X</button><button title="更换机身配色" aria-label="Y 更换机身配色">Y</button>
+            <button data-step="1" title="下一张" aria-label="A 下一张">A</button><button data-step="-1" title="上一张" aria-label="B 上一张">B</button>
+          </div>
           <button data-step="-1" aria-label="上一张截图"></button>
           <button data-step="1" aria-label="下一张截图"></button>
         </div>
         <strong>RetroBox</strong>
+        <span class="feedback" role="status"></span>
       </div>
+    </div>
+    <div class="hints" role="group" aria-label="掌机控制">
+      <button data-step="-1" aria-label="上一张界面">←</button>
+      <button data-step="1" aria-label="下一张界面">→</button>
+      <button data-key="x"><kbd>X</kbd> 滤镜</button>
+      <button data-key="y"><kbd>Y</kbd> 换色</button>
     </div>
   </main>
 </div>
@@ -73,16 +93,27 @@
   <div class="label">01 / PLATFORMS</div>
   <h2>支持平台</h2>
   <p>从家用机到街机，26 枚模拟核心覆盖 28 个平台。</p>
-  <div class="filters"></div>
+  <div class="finder">
+    <div class="filters"></div>
+    <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg><input type="search" placeholder="搜索平台或核心" aria-label="搜索平台或核心"><output></output></label>
+  </div>
   <ul class="platforms"></ul>
+  <p class="empty" hidden>没有匹配的平台。<button>显示全部</button></p>
   <a class="link" href="https://github.com/oneincase/RetroBox#支持平台28-平台--26-核心">查看平台与核心对照表 ↗</a>
 </section>
 <section id="preview" class="wrap block">
   <div class="label">02 / GALLERY</div>
   <h2>界面预览</h2>
+  <div class="toolbar"><p>选择截图，试试不同的屏幕效果。滤镜仅供网页预览。</p><div class="effects" role="group" aria-label="屏幕滤镜"></div></div>
   <div class="gallery">
-    <div class="choices"></div>
-    <button data-zoom aria-label="放大截图"><img src="screenshots/home.png" width="1280" height="720" alt="RetroBox 首页"></button>
+    <div class="choices" role="group" aria-label="预览界面"></div>
+    <div class="viewer"><button data-zoom aria-label="放大截图"><img src="screenshots/home.png" width="1280" height="720" alt="RetroBox 首页"></button>
+      <div class="transport">
+        <button data-step="-1" aria-label="上一张截图">←</button>
+        <span class="caption" aria-live="polite"></span>
+        <button data-step="1" aria-label="下一张截图">→</button>
+      </div>
+    </div>
   </div>
 </section>
 <section id="faq" class="wrap block">
@@ -100,19 +131,19 @@
     <p>本次候选版修复了 PS Vita 和街机 ZIP 启动问题，减少了重复画面的传输。<br>升级前请退出应用并备份存档。已安装的用户可在 Beta 频道检查更新。</p>
     <ul class="downloads">
       <li>
-        <h3>macOS</h3><span>Apple Silicon</span>
+        <h3><svg viewBox="0 0 24 24"><path d="M18 1q-5 .4-5.5 5Q17 6 18 1M20 8c-3-4-6-1-8-1S6 4 3.5 9s2 14 5 14c2 0 2-1 4-1s3 1 4 1q3 0 5-6c-4-2-5-6-1.5-9"/></svg>macOS</h3><span>Apple Silicon</span>
         <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-macos-arm64.dmg" aria-label="下载 macOS DMG"><svg aria-hidden="true"><use href="#get"/></svg>DMG</a>
         <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-macos-arm64.app.zip" aria-label="下载 macOS 应用 ZIP">应用 ZIP ↓</a>
         <p>打开 DMG，将 RetroBox 拖入“应用程序”。本次仅支持 M 系列芯片。</p>
       </li>
       <li>
-        <h3>Windows</h3><span>x86_64</span>
+        <h3><svg viewBox="0 0 24 24"><path d="M1 4l9-1.3V11H1zm11-1.6L23 1v10H12zM1 13h9v8.3L1 20zm11 0h11v10l-11-1.5z"/></svg>Windows</h3><span>x86_64</span>
         <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-windows-x86_64-setup.exe" aria-label="下载 Windows 安装版 EXE"><svg aria-hidden="true"><use href="#get"/></svg>安装版 EXE</a>
         <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-windows-x86_64-portable.zip" aria-label="下载 Windows 便携版 ZIP">便携版 ZIP ↓</a>
         <p>便携版请完整解压到可写目录，运行 <code>RetroBox.exe</code>。升级时保留 <code>data</code> 和 <code>portable.txt</code>。</p>
       </li>
       <li>
-        <h3>Linux</h3><span>x86_64</span>
+        <h3><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 0C5 0 9 6 5 11l-3 6 2-1-3 5 6 2 3-1h4l3 1 6-2-3-5 2 1-3-6c-4-5 0-11-7-11M9 5h2v2H9zm4 0h2v2h-2zm-4 4 3-1 3 1-3 2zm0 2 3 1 3-1 2 6-3 3h-4l-3-3z"/></svg>Linux</h3><span>x86_64</span>
         <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-linux-x86_64.AppImage" aria-label="下载 Linux AppImage"><svg aria-hidden="true"><use href="#get"/></svg>AppImage</a>
         <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-linux-x86_64.tar.gz" aria-label="下载 Linux tar.gz">tar.gz ↓</a>
         <p>为 AppImage 添加执行权限后运行。若无法挂载，解压 tar.gz 并运行 <code>RetroBox.AppDir/AppRun</code>。</p>
@@ -130,7 +161,7 @@
   <a href="https://github.com/oneincase/RetroBox/blob/main/LICENSE">GPL-3.0</a>
 </footer>
 <dialog aria-label="界面大图">
-  <img alt="">
+  <figure><img alt=""></figure>
   <div><button data-step="-1" aria-label="上一张">←</button><span aria-live="polite"></span><button data-step="1" aria-label="下一张">→</button><button autofocus aria-label="关闭">×</button></div>
 </dialog>
 </body>

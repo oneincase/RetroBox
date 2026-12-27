@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="crates/retrobox-ui/assets/retrobox-icon.svg" alt="RetroBox Logo" width="84" height="84" />
+<a href="https://oneincase.github.io/RetroBox/"><img src="crates/retrobox-ui/assets/retrobox-icon.svg" alt="进入 RetroBox 官网" width="84" height="84" /></a>
 
 # RetroBox
+
+[![进入 RetroBox 官网](https://img.shields.io/badge/RetroBox-进入官网%20↗-ff855c?style=for-the-badge)](https://oneincase.github.io/RetroBox/) [![下载 RC1](https://img.shields.io/badge/下载-0.3.1%20RC1-75dfcc?style=for-the-badge)](https://oneincase.github.io/RetroBox/#download)
 
 **Rust + Slint 跨平台复古游戏模拟器 · 0.3.1 RC1（候选版）**
 
@@ -13,11 +15,11 @@
 [![Release](https://github.com/oneincase/RetroBox/actions/workflows/release.yml/badge.svg)](https://github.com/oneincase/RetroBox/actions/workflows/release.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](./LICENSE)
 
-[官网](https://oneincase.github.io/RetroBox/) · [下载安装](#下载安装) · [核心特性](#核心特性) · [支持平台](#支持平台28-平台--26-核心) · [快速开始](#快速开始) · [CI/CD 与核心复用](#cicd-与核心复用) · [文档索引](#仓库结构与文档索引)
+[交互式界面预览](https://oneincase.github.io/RetroBox/#preview) · [下载安装](#下载安装) · [核心特性](#核心特性) · [支持平台](#支持平台28-平台--26-核心) · [快速开始](#快速开始) · [CI/CD 与核心复用](#cicd-与核心复用) · [文档索引](#仓库结构与文档索引)
 
 <br/>
 
-<img src="docs/screenshots/home.png" alt="RetroBox Home" width="86%" />
+<a href="https://oneincase.github.io/RetroBox/"><img src="docs/screenshots/home.png" alt="RetroBox 首页 · 点击进入官网" width="86%" /></a>
 
 </div>
 

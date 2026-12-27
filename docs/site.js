@@ -13,37 +13,112 @@ document.addEventListener('focusin', event => {
 });
 window.matchMedia('(max-width: 900px)').addEventListener('change', () => toggleMenu(false));
 
+const root = document.documentElement;
+const device = select('.device');
+const motion = select('#motion');
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+function setMotion(paused) {
+  root.classList.toggle('paused', paused);
+  motion.title = paused ? '开启动效' : '暂停动效';
+  motion.setAttribute('aria-label', motion.title);
+  motion.querySelector('path').setAttribute('d', paused ? 'M6 3v18l15-9z' : 'M5 4h5v16H5zm9 0h5v16h-5z');
+  device.style.removeProperty('--tilt');
+  device.style.removeProperty('--turn');
+}
+setMotion(reduced.matches);
+reduced.addEventListener('change', e => setMotion(e.matches));
+motion.onclick = () => setMotion(!root.classList.contains('paused'));
+select('#night').onclick = event => {
+  const night = root.classList.toggle('night');
+  event.currentTarget.setAttribute('aria-pressed',night);
+  event.currentTarget.title = night ? '切回黄昏' : '切换月夜';
+  drawLandscape();
+};
+device.addEventListener('pointermove', event => {
+  if (event.pointerType !== 'mouse' || root.classList.contains('paused')) return;
+  const box = device.getBoundingClientRect();
+  device.style.setProperty('--tilt', (0.5 - (event.clientY-box.top)/box.height)*13 + 'deg');
+  device.style.setProperty('--turn', ((event.clientX-box.left)/box.width - 0.5)*15 + 'deg');
+});
+device.onpointerleave = () => {
+  device.style.removeProperty('--tilt');
+  device.style.removeProperty('--turn');
+};
+
 const platforms = {
-  家用机: ['FC / NES', 'SFC / SNES', 'Nintendo 64', 'GameCube / Wii', 'Wii U',
-    'PlayStation', 'PlayStation 2', 'Master System', 'Mega Drive', 'Sega CD',
-    '32X', 'Saturn', 'Dreamcast', 'PC Engine', 'PC-FX', 'Atari 2600'],
-  掌机: ['GB / GBC', 'Game Boy Advance', 'Nintendo DS', 'Nintendo 3DS',
-    'PSP', 'PS Vita', 'Game Gear', 'WonderSwan', 'Neo Geo Pocket'],
-  街机: ['Arcade'],
-  网页与移动端: ['Adobe Flash', 'Java J2ME']
+  家用机: [
+    ['FC / NES','FCEUmm','红白机'], ['SFC / SNES','Snes9x','超任'],
+    ['Nintendo 64','Mupen64Plus-Next','N64'], ['GameCube / Wii','Dolphin','GC NGC'],
+    ['Wii U','Cemu'], ['PlayStation','PCSX-ReARMed','PS1 PSX'],
+    ['PlayStation 2','PCSX2','PS2'], ['Master System','Genesis Plus GX','SMS'],
+    ['Mega Drive','Genesis Plus GX','MD'], ['Sega CD','Genesis Plus GX','MCD'],
+    ['32X','PicoDrive'], ['Saturn','Beetle Saturn','土星 SS'], ['Dreamcast','ParaLLEl DC','DC'],
+    ['PC Engine','Beetle PCE'], ['PC-FX','Beetle PC-FX'], ['Atari 2600','Stella 2014']
+  ],
+  掌机: [
+    ['GB / GBC','Gambatte','Game Boy'], ['Game Boy Advance','mGBA'],
+    ['Nintendo DS','melonDS','NDS'], ['Nintendo 3DS','Citra'], ['PSP','PPSSPP'],
+    ['PS Vita','Vita3K','PSV'], ['Game Gear','Genesis Plus GX','GG'],
+    ['WonderSwan','Beetle WonderSwan','WS'], ['Neo Geo Pocket','Beetle NeoPop','NGP']
+  ],
+  街机: [['Arcade','FBNeo / MAME 2003-Plus','街机']],
+  网页与移动端: [['Adobe Flash','Ruffle','SWF'], ['Java J2ME','FreeJ2ME','JAR']]
 };
 
 function makeOptions(container, labels, choose) {
-  const buttons = labels.map((label, index) => {
+  const buttons = labels.map((label,index) => {
     const button = document.createElement('button');
     button.textContent = label;
     button.onclick = () => choose(index);
     container.append(button);
     return button;
   });
-  return current => buttons.forEach((button, i) => button.setAttribute('aria-pressed', current === i));
+  return current => buttons.forEach((button,i) => button.setAttribute('aria-pressed',current === i));
 }
+
 const groups = ['全部', ...Object.keys(platforms)];
-const markGroup = makeOptions(select('.filters'), groups, index => {
-  markGroup(index);
-  const names = index ? platforms[groups[index]] : Object.values(platforms).flat();
-  select('.platforms').replaceChildren(...names.map(name => {
+const search = select('.search input');
+const tiles = [];
+// Pixel silhouettes for a console, handheld, arcade cabinet and monitor.
+const icons = [
+  'M2 5h20v14H2z M5 8v3h14V8z M5 14v2h3v-2z M16 14v2h3v-2z',
+  'M5 1h14v19h-3v2H5z M8 4v7h8V4z M8 14v2h2v-2z M14 16v2h2v-2z',
+  'M5 1h14v5h-1v6h3v3h-2v7H5v-7H3v-3h3V6H5z M8 6v5h8V6z M7 13v2h3v-2z M14 13v2h3v-2z',
+  'M2 3h20v15h-8v2h4v2H6v-2h4v-2H2z M5 6v9h14V6z'
+];
+for (const [group,entries] of Object.entries(platforms)) {
+  const category = groups.indexOf(group);
+  for (const [name,core,aliases=''] of entries) {
     const item = document.createElement('li');
-    item.textContent = name;
+    item.className = 'type-' + category;
+    item.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path fill-rule="evenodd" d="' +
+      icons[category-1] + '"/></svg><strong></strong><small></small>';
+    item.querySelector('strong').textContent = name;
+    item.querySelector('small').textContent = core;
+    tiles.push({item,category,keywords:[name,core,aliases,group].join(' ').toLowerCase()});
+  }
+}
+let activeGroup = 0;
+function filter(index) {
+  activeGroup = index;
+  markGroup(index);
+  const query = search.value.trim().toLowerCase();
+  const results = tiles.filter(t => (!index || t.category === index) && t.keywords.includes(query));
+  select('.platforms').replaceChildren(...results.map(({item},i) => {
+    item.style.setProperty('--delay', Math.min(i,12)*22 + 'ms');
     return item;
   }));
-});
-select('.filters button').click();
+  select('.search output').textContent = results.length + ' / ' + tiles.length;
+  select('.empty').hidden = results.length > 0;
+}
+const markGroup = makeOptions(select('.filters'),groups,filter);
+search.oninput = () => filter(activeGroup);
+select('.empty button').onclick = () => {
+  search.value = '';
+  filter(0);
+  search.focus();
+};
+filter(0);
 
 const screenshots = [
   ['home', '首页'], ['library', '游戏库'], ['detail-saves', '存档详情'],
@@ -61,7 +136,12 @@ function showShot(index) {
     img.src = 'screenshots/' + file + '.png';
     img.alt = 'RetroBox ' + title;
   });
-  select('dialog span').textContent = (current + 1) + ' / ' + screenshots.length + ' · ' + title;
+  const label = (current+1) + ' / ' + screenshots.length + ' · ' + title;
+  select('.caption').textContent = select('dialog span').textContent = label;
+  if (!root.classList.contains('paused')) {
+    document.querySelectorAll('.screen img, .viewer img').forEach(img =>
+      img.animate([{opacity:.55,transform:'scale(.985)'},{opacity:1,transform:'none'}],{duration:240}));
+  }
 }
 showShot(0);
 document.querySelectorAll('[data-step]').forEach(button => {
@@ -87,10 +167,105 @@ document.addEventListener('keydown', event => {
   if (event.key === 'ArrowRight') showShot(current + 1);
 });
 
+let feedbackTimer;
+function notify(label) {
+  const badge = select('.feedback');
+  badge.textContent = label;
+  clearTimeout(feedbackTimer);
+  feedbackTimer = setTimeout(() => { badge.textContent = ''; }, 1300);
+}
+
+let effect = 0;
+const modes = ['原图','CRT','LCD'];
+function setEffect(index) {
+  effect = index;
+  root.dataset.effect = modes[index];
+  markEffect(index);
+}
+const markEffect = makeOptions(select('.effects'), modes, setEffect);
+setEffect(0);
+select('.keys button:first-child').onclick = () => {
+  setEffect((effect+1)%modes.length);
+  notify(modes[effect]);
+};
+const colors = ['奶油白','薄荷绿','星云紫','蜜桃粉'];
+let color = 0;
+select('.keys button:nth-child(2)').onclick = () => {
+  color = (color+1)%colors.length;
+  device.dataset.color = color;
+  notify(colors[color]);
+};
+for (const button of document.querySelectorAll('[data-key]')) {
+  button.onclick = () => select(button.dataset.key === 'x' ? '.keys button:first-child' : '.keys button:nth-child(2)').click();
+}
+document.addEventListener('keydown', event => {
+  if (dialog.open || event.altKey || event.metaKey || event.ctrlKey ||
+      event.target.closest('input,textarea,select,[contenteditable]')) return;
+  const visible = el => {
+    const r = el.getBoundingClientRect();
+    return r.top < innerHeight && r.bottom > 0;
+  };
+  const hero = visible(device);
+  if (!hero && !visible(select('.viewer'))) return;
+  if (['ArrowLeft','ArrowRight'].includes(event.key)) {
+    event.preventDefault();
+    showShot(current + (event.key === 'ArrowLeft' ? -1 : 1));
+  }
+  const key = event.key.toLowerCase();
+  if (hero && !event.repeat && ['x','y'].includes(key)) {
+    select('.keys button:nth-child(' + (key==='x'?1:2) + ')').click();
+  }
+});
+for (const surface of document.querySelectorAll('.screen, .viewer [data-zoom], dialog figure')) {
+  let origin;
+  surface.addEventListener('touchstart', e => {
+    origin = e.touches.length === 1 ? e.touches[0] : null;
+  }, {passive:true});
+  surface.addEventListener('touchend', e => {
+    if (!origin) return;
+    const dx = e.changedTouches[0].clientX - origin.clientX;
+    const dy = e.changedTouches[0].clientY - origin.clientY;
+    origin = null;
+    if (Math.abs(dx) > Math.max(40, Math.abs(dy)*1.4)) {
+      if (e.cancelable) e.preventDefault();
+      showShot(current + (dx<0 ? 1 : -1));
+    }
+  }, {passive:false});
+}
+
+const enter = new IntersectionObserver(entries => {
+  for (const {target,isIntersecting} of entries) {
+    if (!isIntersecting) continue;
+    target.classList.add('arrived');
+    enter.unobserve(target);
+  }
+});
+document.querySelectorAll('.block h2, .gallery, #features article, .downloads li').forEach(el => enter.observe(el));
+const lake = select('.lake');
+for (let i=0; i<24; i++) {
+  const glint = document.createElement('i');
+  const y = i*17%22;
+  glint.style.cssText = 'bottom:calc(var(--water) - ' + y + 'px);left:' + (Math.sin(i*5)*(56-y)) +
+    'px;width:' + (4+i%9*2) + 'px;height:2px;animation-delay:' + (-i*.38) + 's';
+  lake.append(glint);
+}
+const sky = select('.sky');
+for (let i=0;i<44;i++) {
+  const star = document.createElement('b');
+  star.style.left = (i*37%100)+'%';
+  star.style.top = (i*53%83)+'%';
+  star.style.animationDelay = -(i%11)*.45+'s';
+  sky.append(star);
+}
+new IntersectionObserver(([entry]) => {
+  select('#home').classList.toggle('offscreen', !entry.isIntersecting);
+}).observe(select('#home'));
+
 // Render the landscape once per size on a low-resolution pixel grid.
 const canvas = select('canvas');
 function drawLandscape() {
   const mobile = window.innerWidth <= 900;
+  const night = root.classList.contains('night');
   const scale = mobile ? 2 : 3;
   const w = canvas.width = Math.round(canvas.clientWidth / scale);
   const h = canvas.height = Math.round(canvas.clientHeight / scale);
@@ -102,10 +277,12 @@ function drawLandscape() {
     ctx.fillRect(Math.round(x), Math.round(y), Math.round(width), Math.round(height));
   }
   const horizon = h - (mobile ? 22 : 26);
-  const sun = Math.round(w * (mobile ? .55 : .63));
-  const radius = mobile ? 21 : 25;
+  const sun = Math.round(w * (mobile ? .55 : .76));
+  const radius = mobile ? 22 : 28;
   const sky = ctx.createLinearGradient(0, horizon - 95, 0, horizon);
-  ['#5a359900','#9954bd80','#e5679a','#ff9465'].forEach((c,i) => sky.addColorStop(i/3,c));
+  const skyColors = night ? ['#21307400','#31359688','#2476a1','#74dddc'] :
+    ['#5a359900','#9954bd80','#e5679a','#ff9465'];
+  skyColors.forEach((c,i) => sky.addColorStop(i/3,c));
   rect(0,0,w,h,sky);
   const shade = ctx.createLinearGradient(0,0,w*.62,0);
   shade.addColorStop(0,'#101433ed');
@@ -126,21 +303,31 @@ function drawLandscape() {
   for (let i=0;i<60;i++) {
     const x=rand()*w, y=horizon-10-rand()*63;
     if (!mobile && x<w*.42 && y<horizon-35) continue;
-    const color=rand()>.5?'#ff9a9675':'#f295cd68';
+    const color=night ? (rand()>.5?'#80a3ff47':'#75f0f430') : (rand()>.5?'#ff9a9675':'#f295cd68');
     rect(x,y,rand()*38,1,color);
     rect(x+5,y-2,rand()*18,2,color);
     rect(x-6,y+3,rand()*9,1,color);
   }
   const glow=ctx.createRadialGradient(sun,horizon,10,sun,horizon,90);
-  glow.addColorStop(0,'#ffb460');glow.addColorStop(1,'#ff634000');
+  glow.addColorStop(0,night?'#b2edff':'#ffb460');
+  glow.addColorStop(1,night?'#5178ef00':'#ff634000');
   rect(0,0,w,h,glow);
   for (let y=-radius;y<=radius;y++) {
     const width=Math.round(Math.sqrt(radius**2-y**2));
-    if (y>-10 && (y+10)%5===0) continue;
-    rect(sun-width,horizon-radius*.52+y,width*2,1,y<-9?'#ffeb9b':y<1?'#ffcc78':'#ffa06b');
+    if (!night && y>-10 && (y+10)%5===0) continue;
+    const light = night ? (y<-9?'#f0fcff':y<1?'#d0eeff':'#b7deff') :
+      (y<-9?'#ffeb9b':y<1?'#ffcc78':'#ffa06b');
+    rect(sun-width,horizon-radius*.52+y,width*2,1,light);
   }
   // Successive ridgelines leave a valley for the reflected sunset.
-  ['#ad527f','#733f83','#472f70','#302454'].forEach((color,i) => {
+  if (night) {
+    for (const [x,y,r] of [[-10,-18,4],[-5,-10,2],[10,-16,3],[6,-24,2]]) {
+      rect(sun+x,horizon+y-r,r*2,r*2,'#86b9e04a');
+    }
+  }
+  const ridges = night ? ['#4879af','#304c95','#273474','#1b2350'] :
+    ['#ad527f','#733f83','#472f70','#302454'];
+  ridges.forEach((color,i) => {
     let noise=0;
     for (let x=0;x<w;x++) {
       const distance=Math.abs(x-sun)/w;
@@ -148,7 +335,7 @@ function drawLandscape() {
       noise=.83*noise+rand()*3-1.5;
       const top=horizon-Math.max(0,(distance*115+roughness+noise)*(mobile ? .7 : x<sun ? .62 : 1)-i*9);
       rect(x,top,1,horizon-Math.round(top)+1,color);
-      if (i<3 && Math.cos(x*.061+i*4)*(sun-x)<0) rect(x,top,1,rand()*3,'#ff8e9966');
+      if (i<3 && Math.cos(x*.061+i*4)*(sun-x)<0) rect(x,top,1,rand()*3,night?'#80feff55':'#ff8e9966');
     }
   });
   if (!mobile) {
@@ -158,11 +345,11 @@ function drawLandscape() {
     }
     ctx.globalAlpha = 1;
   }
-  rect(0,horizon,w,35,'#472d69');
+  rect(0,horizon,w,35,night?'#193364':'#472d69');
   for (let i=0;i<350;i++) {
     const y=rand()*28;
     const x=i%3?rand()*w:sun+(rand()-.5)*(55-y);
-    rect(x,horizon+y,rand()*11,1,Math.abs(x-sun)<26?'#ffab79ad':'#b579ba66');
+    rect(x,horizon+y,rand()*11,1,Math.abs(x-sun)<26?(night?'#a6f6ffb0':'#ffab79ad'):(night?'#719aff66':'#b579ba66'));
   }
   function pine(x,y,size,color) {
     rect(x,y-size,1,size,color);
