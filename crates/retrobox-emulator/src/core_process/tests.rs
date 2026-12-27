@@ -229,6 +229,7 @@ fn shm_mapping_roundtrip_and_nonblocking_actor_shutdown_while_worker_hangs() {
         frames: Mutex::new(VecDeque::new()),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
+        netplay: None,
     });
     let (ctrl_tx, ctrl_rx) = mpsc::channel();
     let shutdown_fd = s_parent.try_clone().ok();
@@ -427,6 +428,7 @@ fn headless_remote() -> Remote {
         frames: Mutex::new(VecDeque::new()),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
+        netplay: None,
     });
     let (ctrl_tx, _ctrl_rx) = mpsc::channel();
     Remote {
@@ -595,6 +597,7 @@ fn windows_pipe_shm_and_nonblocking_shutdown_roundtrip() {
             frames: Mutex::new(VecDeque::new()),
             key_events: Mutex::new(VecDeque::new()),
             frame_seq: AtomicU64::new(0),
+            netplay: None,
         });
         let (ctrl_tx, ctrl_rx) = mpsc::channel();
         let actor_state = Arc::clone(&state);
@@ -864,6 +867,7 @@ fn step_frame_applies_av_update_and_telemetry_identically_to_actor_loop() {
         frames: Mutex::new(VecDeque::new()),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
+        netplay: None,
     });
     let mut parent_sock = BufferedStream::new(parent_sock);
     let mut scratch = FrameScratch::default();
@@ -945,6 +949,7 @@ fn step_frame_handles_eof_and_truncated_av_update_without_hanging() {
             frames: Mutex::new(VecDeque::new()),
             key_events: Mutex::new(VecDeque::new()),
             frame_seq: AtomicU64::new(0),
+            netplay: None,
         })
     }
 
@@ -1230,6 +1235,7 @@ fn step_frame_reads_multi_rumble_and_sensor_status_tail() {
         frames: Mutex::new(VecDeque::new()),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
+        netplay: None,
     });
     let mut parent = BufferedStream::new(parent_sock);
     let mut scratch = FrameScratch::default();
@@ -1340,5 +1346,174 @@ fn wiiu_warmup_packets_precede_video_and_clear_on_reply_or_disconnect() {
     .is_err());
     assert_eq!(scratch.last_timeout, Some(STEADY_FRAME_TIMEOUT));
     assert!(slot.lock().unwrap().is_none());
+    server.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn netplay_command_layer_gate_rejects_unauthorized_steps_mutations_and_keeps_quit_responsive() {
+    use retrobox_domain::netplay::{FrameExecutedReport, FrameGate, FrameGateDecision, NETPLAY_PORTS};
+
+    let (parent_sock, mut child_sock) = Stream::pair().unwrap();
+    let frame_calls = Arc::new(AtomicU32::new(0));
+    let frame_calls_srv = Arc::clone(&frame_calls);
+
+    let server = thread::spawn(move || loop {
+        let mut op = [0u8; 1];
+        if child_sock.read_exact(&mut op).is_err() {
+            break;
+        }
+        match op[0] {
+            QUIT => break,
+            WORKER_STATS => {
+                let cnt = u64::from(frame_calls_srv.load(Ordering::Acquire));
+                child_sock.write_all(&cnt.to_le_bytes()).unwrap();
+            }
+            FRAME => {
+                let mut req = [0u8; 6 + PORTS_WIRE_LEN];
+                child_sock.read_exact(&mut req).unwrap();
+                frame_calls_srv.fetch_add(1, Ordering::AcqRel);
+                let mut reply = vec![u8::MAX, 0, HW_BACKEND_SW, 0];
+                reply.extend_from_slice(&0u32.to_le_bytes());
+                reply.extend_from_slice(&0u32.to_le_bytes());
+                reply.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+                reply.extend_from_slice(&0u64.to_le_bytes());
+                reply.extend_from_slice(&0u16.to_le_bytes());
+                reply.extend_from_slice(&0u16.to_le_bytes());
+                reply.extend_from_slice(&0u32.to_le_bytes());
+                child_sock.write_all(&reply).unwrap();
+            }
+            other => panic!("unexpected op forwarded to worker in netplay mode: {other}"),
+        }
+    });
+
+    struct MockGate {
+        decision: Arc<Mutex<FrameGateDecision>>,
+        executed: Arc<Mutex<Vec<FrameExecutedReport>>>,
+    }
+    impl FrameGate for MockGate {
+        fn poll_decision(&mut self) -> FrameGateDecision {
+            *self.decision.lock().unwrap()
+        }
+        fn on_frame_executed(&mut self, report: FrameExecutedReport) {
+            self.executed.lock().unwrap().push(report);
+        }
+    }
+
+    let decision = Arc::new(Mutex::new(FrameGateDecision::Waiting));
+    let executed = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::new(RemoteState {
+        warmup: None,
+        rate: 44_100.0,
+        fps: 60.0,
+        live_fps_milli: AtomicU32::new(60_000),
+        running: AtomicBool::new(true),
+        pump_enabled: AtomicBool::new(false),
+        paused: AtomicBool::new(false),
+        ports: Mutex::default(),
+        point: AtomicU64::new(0),
+        tap_point: AtomicU64::new(0),
+        speed: AtomicU32::new(1),
+        ticks: AtomicU64::new(0),
+        core_lost: AtomicBool::new(false),
+        worker_cpu_us: AtomicU64::new(0),
+        hw_backend: AtomicU8::new(0),
+        disc_status: AtomicU64::new(0),
+        rumble: AtomicU32::new(0),
+        port_rumble: std::array::from_fn(|_| AtomicU32::new(0)),
+        sensor_active_mask: AtomicU8::new(0),
+        sensors: Mutex::new([NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS]),
+        sensors_dirty: AtomicBool::new(false),
+        pacing_offset_ns: AtomicI64::new(0),
+        worker_lost: Mutex::new(None),
+        cached_options: Mutex::new(Vec::new()),
+        input_descriptors: Mutex::new(Vec::new()),
+        controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
+        frames: Mutex::new(VecDeque::new()),
+        key_events: Mutex::new(VecDeque::new()),
+        frame_seq: AtomicU64::new(0),
+        netplay: Some(Mutex::new(NetplayController::new(
+            2,
+            Some(Box::new(MockGate {
+                decision: Arc::clone(&decision),
+                executed: Arc::clone(&executed),
+            })),
+        ))),
+    });
+    let (ctrl_tx, ctrl_rx) = mpsc::channel();
+    let shutdown_fd = parent_sock.try_clone().ok();
+    let actor_state = Arc::clone(&state);
+    let actor = thread::spawn(move || actor_loop(parent_sock, None, actor_state, ctrl_rx));
+    let remote = Remote {
+        identity: "netplay-gate-test".into(),
+        rate: 44_100.0,
+        fps: Some(60.0),
+        supports_save_state: true,
+        supports_sram: true,
+        state,
+        ctrl_tx,
+        shutdown_fd: Mutex::new(shutdown_fd),
+        actor: Mutex::new(Some(actor)),
+        child: Mutex::new(None),
+        reaper: Mutex::new(None),
+        quit_grace: DEFAULT_QUIT_GRACE_WINDOW,
+        save_dir: None,
+        _shm: None,
+    };
+
+    // Initially pump is off -> 0 executions.
+    assert_eq!(remote.worker_exec_count().unwrap(), 0);
+    // Direct StepFrame and all state-mutating commands must be rejected at handle_control.
+    assert_eq!(
+        remote.frame(1, None).err().map(|e| e.kind()),
+        Some(io::ErrorKind::PermissionDenied)
+    );
+    assert!(remote.save().is_err());
+    assert!(remote.restore(None).is_err());
+    assert!(!remote.restore_sram(&[1, 2, 3]));
+    assert!(remote.sram_snapshot().is_none());
+    assert!(remote.set_core_option("k", "v").is_err());
+    assert!(remote.reset_core_options().is_err());
+    assert!(remote.set_disc_index(0).is_err());
+    assert!(!remote.set_controller_port_device(0, 1));
+    assert_eq!(remote.worker_exec_count().unwrap(), 0);
+
+    // Match cannot start before profile warmup_frames (2) are executed.
+    assert!(remote.begin_netplay_match().is_err());
+    assert!(remote.netplay_warmup_step(false).is_ok());
+    assert!(remote.begin_netplay_match().is_err());
+    assert!(remote.netplay_warmup_step(false).is_ok());
+    // Extra warmup beyond profile budget must fail.
+    assert!(remote.netplay_warmup_step(false).is_err());
+    assert_eq!(remote.worker_exec_count().unwrap(), 2);
+
+    // Start match and enable pump while FrameGate returns Waiting -> exec count stays 2!
+    remote.begin_netplay_match().unwrap();
+    remote.start_sim();
+    thread::sleep(Duration::from_millis(25));
+    assert_eq!(remote.worker_exec_count().unwrap(), 2);
+
+    // Grant frame 0 via FrameGate -> executes once; switch to Paused -> stays 3!
+    *decision.lock().unwrap() = FrameGateDecision::Ready {
+        frame: 0,
+        input_epoch: 1,
+        ports: [NetplayPortInput::default(); NETPLAY_PORTS],
+        auth_token: 99,
+    };
+    let until = Instant::now() + Duration::from_secs(1);
+    while executed.lock().unwrap().is_empty() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(5));
+    }
+    *decision.lock().unwrap() = FrameGateDecision::Paused;
+    assert_eq!(executed.lock().unwrap().len(), 1);
+    assert_eq!(remote.worker_exec_count().unwrap(), 3);
+    remote.set_netplay_paused(true);
+    thread::sleep(Duration::from_millis(25));
+    assert_eq!(remote.worker_exec_count().unwrap(), 3);
+
+    // Quit must remain immediately responsive even while paused/waiting.
+    let t0 = Instant::now();
+    remote.shutdown_and_wait();
+    assert!(t0.elapsed() < Duration::from_millis(500));
     server.join().unwrap();
 }

@@ -32,10 +32,19 @@ export component DetailPauseOverlay inherits Rectangle {
     in property <int> detail-wiiu-mods-enabled-count: 0;
     in property <string> detail-wiiu-mods-summary: "";
     in property <int> pause-wiiu-mods-count: 0;
+    in property <bool> netplay-in-match: false;
+    in property <bool> netplay-is-host: false;
+    in property <bool> netplay-hud-enabled: true;
+    in property <string> netplay-hud-summary: "";
 
     callback select-action(int);
     callback confirm-action();
     callback delete-selected-slot();
+    callback open-netplay-for-detail();
+    callback netplay-sync-pause();
+    callback netplay-open-room();
+    callback netplay-toggle-hud();
+    callback netplay-request-rematch();
     callback open-core-options();
     callback open-wiiu-mods();
     callback open-game-graphics();
@@ -124,7 +133,7 @@ export component DetailPauseOverlay inherits Rectangle {
     in-out property <length> list-scroll-y: 0px;
     property <bool> has-plat-quick: pause-open
         && (UiText.supports-screen-switch(current-game-platform) || current-game-platform == "PSV");
-    property <length> footer-reserve: has-plat-quick ? 182px : 144px;
+    property <length> footer-reserve: detail-open ? 186px : (netplay-in-match ? 236px : (has-plat-quick ? 182px : 144px));
 
     changed menu-index => {
         if (detail-open || pause-open) && menu-index >= 0 && menu-index < 10 {
@@ -259,7 +268,9 @@ export component DetailPauseOverlay inherits Rectangle {
                     UiText.tx(is-english, "Load slot", "读取选中槽位"),
                     UiText.tx(is-english, "Restore auto save", "读取自动存档"),
                     UiText.tx(is-english, "Restart", "重启游戏"),
-                    can-save-state ? UiText.tx(is-english, "Save and exit", "自动存档并退出") : UiText.tx(is-english, "Exit game", "退出游戏"),
+                    netplay-in-match
+                        ? UiText.tx(is-english, "Leave LAN Match", "退出联机对局")
+                        : (can-save-state ? UiText.tx(is-english, "Save and exit", "自动存档并退出") : UiText.tx(is-english, "Exit game", "退出游戏")),
                     UiText.tx(is-english, "Exit without saving", "放弃存档并退出"),
                     UiText.tx(is-english, "Display & Shaders", "画面与着色器")
                 ]) : PillButton {
@@ -272,9 +283,18 @@ export component DetailPauseOverlay inherits Rectangle {
                 }
             }
 
-            // ── 详情页扩展工具行（封面/改名/删槽位/显示/文件夹/移除，支持 menu-index 10..15 键盘手柄焦点） ──
+            // ── 详情页局域网联机入口与扩展工具行（menu-index 16 + 10..15） ──
             if detail-open && !rename-editing : VerticalLayout {
-                x: 24px; y: parent.height - 134px; width: 352px; height: 84px; spacing: 8px;
+                x: 24px; y: parent.height - 178px; width: 352px; height: 128px; spacing: 8px;
+                PillButton {
+                    width: parent.width; height: 36px;
+                    accent: UiText.supports-netplay-hint(detail.platform);
+                    focused: menu-index == 16;
+                    label: UiText.supports-netplay-hint(detail.platform)
+                        ? UiText.tx(is-english, "LAN Netplay (2P Co-op · L1)", "局域网联机（同屏双人 · L1）")
+                        : UiText.tx(is-english, "LAN Netplay (Unsupported Core)", "局域网联机（当前核心未验证）");
+                    clicked => { root.open-netplay-for-detail(); }
+                }
                 HorizontalLayout {
                     width: parent.width; height: 36px; spacing: 8px;
                     PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 10; label: UiText.tx(is-english, "Display", "画面"); clicked => { root.open-game-graphics(); } }
@@ -326,10 +346,52 @@ export component DetailPauseOverlay inherits Rectangle {
                 PillButton { width: 84px; height: 40px; accent: true; label: UiText.tx(is-english, "Save", "保存"); clicked => { rename-editing = false; text-edit-active = false; root.focus-home(); root.rename-game-prompt(rename-draft); } }
             }
 
+            // ── 联机对局专属暂停控制条（不阻塞远程推进） ──
+            if pause-open && netplay-in-match : VerticalLayout {
+                x: 24px;
+                y: parent.height - root.footer-reserve + 8px;
+                width: 352px;
+                height: 84px;
+                spacing: 6px;
+                Text {
+                    width: parent.width; height: 18px; overflow: elide;
+                    color: Theme.status-info; font-size: 11.5px; font-weight: 700;
+                    text: root.netplay-hud-summary != ""
+                        ? root.netplay-hud-summary
+                        : UiText.tx(is-english, "Overlay active · Neutral inputs sent, peer running", "本地浮层中 · 自动发中立键且对端不停机");
+                }
+                HorizontalLayout {
+                    width: parent.width; height: 32px; spacing: 6px;
+                    PillButton {
+                        horizontal-stretch: 1; height: 32px; font-size: 11.5px; accent: true;
+                        label: UiText.tx(is-english, "Sync Pause All", "请求全局暂停");
+                        clicked => { root.netplay-sync-pause(); }
+                    }
+                    PillButton {
+                        horizontal-stretch: 1; height: 32px; font-size: 11.5px;
+                        label: UiText.tx(is-english, "LAN HUD: ", "HUD: ") + (root.netplay-hud-enabled ? "ON" : "OFF");
+                        clicked => { root.netplay-toggle-hud(); }
+                    }
+                }
+                HorizontalLayout {
+                    width: parent.width; height: 32px; spacing: 6px;
+                    PillButton {
+                        horizontal-stretch: 1; height: 32px; font-size: 11.5px;
+                        label: UiText.tx(is-english, "Room Info", "查看房间");
+                        clicked => { root.netplay-open-room(); }
+                    }
+                    if root.netplay-is-host : PillButton {
+                        horizontal-stretch: 1; height: 32px; font-size: 11.5px;
+                        label: UiText.tx(is-english, "Rematch", "再来一局");
+                        clicked => { root.netplay-request-rematch(); }
+                    }
+                }
+            }
+
             // ── 暂停页快捷扩展工具栏（支持 menu-index 10..17 键盘/手柄可达） ──
             if pause-open : VerticalLayout {
                 x: 24px;
-                y: parent.height - root.footer-reserve + 8px;
+                y: parent.height - (has-plat-quick ? 174px : 136px);
                 width: 352px;
                 height: root.has-plat-quick ? 126px : 84px;
                 spacing: 6px;

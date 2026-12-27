@@ -4,6 +4,7 @@ use crate::libretro::{
     CoreControllerType, CoreInputDescriptor, LibretroCore, LocalFrame, PixelFormat, PointerInput,
     VideoFrame, MAX_CONTROLLER_PORTS,
 };
+use retrobox_domain::netplay::SessionMode;
 use retrobox_domain::platform as platforms;
 use std::{collections::HashMap, path::Path, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
@@ -349,6 +350,7 @@ pub struct Runtime {
     /// 阶段 4：后台模拟线程（有活跃游戏时存在）。UI 线程不再同步 retro_run。
     pub sim: Option<crate::sim_thread::SimThread>,
     speed: u32,
+    session_mode: SessionMode,
     reset_epoch: std::sync::atomic::AtomicU64,
     sync_frame_seq: u64,
 }
@@ -413,9 +415,29 @@ impl Runtime {
             loader,
             sim: None,
             speed: 1,
+            session_mode: SessionMode::Local,
             reset_epoch: std::sync::atomic::AtomicU64::new(1),
             sync_frame_seq: 0,
         }
+    }
+
+    pub fn set_session_mode(&mut self, mode: SessionMode) {
+        let lan = mode.is_lan_match();
+        self.session_mode = mode;
+        if lan {
+            self.speed = 1;
+            self.input.set_suppress_keyboard_callback(true);
+        } else {
+            self.input.set_suppress_keyboard_callback(false);
+        }
+    }
+
+    pub fn session_mode(&self) -> &SessionMode {
+        &self.session_mode
+    }
+
+    pub fn is_lan_match(&self) -> bool {
+        self.session_mode.is_lan_match()
     }
 
     /// 对核心 Mutex 进行有界尝试加锁：当后台模拟线程在异常 C++ 核心里死锁时，
@@ -450,7 +472,11 @@ impl Runtime {
     }
 
     pub fn set_speed(&mut self, speed: u32) {
-        self.speed = speed.clamp(1, 4);
+        self.speed = if self.is_lan_match() {
+            1
+        } else {
+            speed.clamp(1, 4)
+        };
         if let Some(remote) = &self.remote {
             remote.set_speed(self.speed);
         }
@@ -464,6 +490,9 @@ impl Runtime {
     }
 
     pub fn sram_snapshot(&self) -> Option<Vec<u8>> {
+        if self.is_lan_match() {
+            return None;
+        }
         if let Some(remote) = &self.remote {
             return remote.sram_snapshot();
         }
@@ -473,6 +502,9 @@ impl Runtime {
     }
 
     pub fn restore_sram(&self, data: &[u8]) -> bool {
+        if self.is_lan_match() {
+            return false;
+        }
         if let Some(remote) = &self.remote {
             return remote.restore_sram(data);
         }
@@ -632,8 +664,10 @@ impl Runtime {
     /// 当前平台的默认键盘键位（基线 + 平台专属键）。
     pub fn set_keyboard_key(&mut self, key: &str, pressed: bool) {
         self.input.set_keyboard_key_for(&self.platform, key, pressed);
-        if let Some(remote) = &self.remote {
-            remote.push_key_event(pressed, key);
+        if !self.is_lan_match() {
+            if let Some(remote) = &self.remote {
+                remote.push_key_event(pressed, key);
+            }
         }
     }
 
@@ -724,6 +758,8 @@ impl Runtime {
             }
         }
         self.audio.flush();
+        self.session_mode = SessionMode::Local;
+        self.input.set_suppress_keyboard_callback(false);
     }
 
     fn restore_boot(&mut self, platform: &str) -> Result<(), String> {
@@ -752,6 +788,9 @@ impl Runtime {
             .and_then(|c| c.try_lock().ok().map(|c| c.identity.clone()))
     }
     pub fn restart(&mut self) -> Result<(), String> {
+        if self.is_lan_match() {
+            return Err("LAN match disables single-player core restart".to_owned());
+        }
         if self.has_game() {
             self.clear_controls();
             self.audio.flush();
@@ -769,6 +808,9 @@ impl Runtime {
         Ok(())
     }
     pub fn load_state(&self, bytes: &[u8]) -> Result<(), String> {
+        if self.is_lan_match() {
+            return Err("LAN match disables save state loading".to_owned());
+        }
         let core = self
             .cores
             .get(&self.platform)
@@ -784,6 +826,9 @@ impl Runtime {
     }
 
     pub fn serialize_state(&self) -> Result<Vec<u8>, String> {
+        if self.is_lan_match() {
+            return Err("LAN match disables save state serialization".to_owned());
+        }
         let core = self
             .cores
             .get(&self.platform)
@@ -806,6 +851,9 @@ impl Runtime {
     }
 
     pub fn set_core_option(&self, key: &str, value: &str) -> Result<(), String> {
+        if self.is_lan_match() {
+            return Err("LAN match forbids core option changes".to_owned());
+        }
         let _ = crate::libretro::set_core_option(key, value);
         if let Some(remote) = &self.remote {
             remote.set_core_option(key, value)
@@ -815,6 +863,9 @@ impl Runtime {
     }
 
     pub fn reset_core_options(&self) {
+        if self.is_lan_match() {
+            return;
+        }
         crate::libretro::reset_core_options();
         if let Some(remote) = &self.remote {
             let _ = remote.reset_core_options();
@@ -822,6 +873,9 @@ impl Runtime {
     }
 
     pub fn set_internal_resolution(&self, platform: &str, scale: u32) -> Result<bool, String> {
+        if self.is_lan_match() {
+            return Err("LAN match forbids internal resolution changes".to_owned());
+        }
         let changed = crate::libretro::set_internal_resolution(platform, scale)?;
         if changed {
             if let Some(remote) = &self.remote {
@@ -834,6 +888,9 @@ impl Runtime {
     }
 
     pub fn set_anisotropic_filtering(&self, platform: &str, level: u32) -> Result<bool, String> {
+        if self.is_lan_match() {
+            return Err("LAN match forbids anisotropic filtering changes".to_owned());
+        }
         let changed = crate::libretro::set_anisotropic_filtering(platform, level)?;
         if changed {
             if let Some(remote) = &self.remote {
@@ -899,6 +956,9 @@ impl Runtime {
     }
 
     pub fn set_disc_index(&self, index: u32) -> Result<(u32, u32), String> {
+        if self.is_lan_match() {
+            return Err("LAN match forbids disc swaps".to_owned());
+        }
         if let Some(remote) = &self.remote {
             let pair = remote.set_disc_index(index)?;
             self.bump_reset_epoch();
@@ -932,6 +992,9 @@ impl Runtime {
     }
 
     pub fn set_controller_port_device(&self, port: u32, device_id: u32) -> bool {
+        if self.is_lan_match() {
+            return false;
+        }
         if let Some(remote) = &self.remote {
             return remote.set_controller_port_device(port, device_id);
         }
@@ -973,6 +1036,12 @@ impl Runtime {
             return;
         }
         if let Some(remote) = &self.remote {
+            if self.is_lan_match() {
+                if !remote.is_sim_active() {
+                    remote.start_sim();
+                }
+                return;
+            }
             if !remote.is_sim_active() {
                 remote.set_speed(self.speed);
                 remote.start_sim();
@@ -1107,6 +1176,20 @@ impl Runtime {
         })
     }
 
+    /// 在 `LanMatch` 下采样标准化 10 字节输入（若浮层打开、失焦或抑制控制则返回全中立输入）。
+    pub fn sample_netplay_local_ports(
+        &mut self,
+        suppress_controls: bool,
+    ) -> [retrobox_domain::netplay::NetplayPortInput; retrobox_domain::netplay::NETPLAY_PORTS]
+    {
+        if suppress_controls {
+            [retrobox_domain::netplay::NetplayPortInput::default();
+                retrobox_domain::netplay::NETPLAY_PORTS]
+        } else {
+            self.input.netplay_port_inputs(&self.platform)
+        }
+    }
+
     /// 阶段 4：UI 线程的每 tick 入口（零拷贝 `IOSurfaceID` 或 RGBA 缓冲）。
     ///
     /// 无论远程隔离进程还是后台模拟线程：只把输入送进去，非阻塞取回最新帧——
@@ -1115,14 +1198,21 @@ impl Runtime {
         if !self.has_game() {
             return Ok(None);
         }
+        let lan_match = self.is_lan_match();
         let ports = self.input.poll_ports(&self.platform);
-        let point = self.input.take_pointer();
+        let point = if lan_match {
+            None
+        } else {
+            self.input.take_pointer()
+        };
         if let Some(remote) = self.remote.clone() {
             if remote.is_sim_active() {
-                remote.send_inputs(&ports, point);
-                if remote.sensor_active_mask() != 0 {
-                    let sensors = self.input.step_motion();
-                    remote.set_sensors(&sensors);
+                if !lan_match {
+                    remote.send_inputs(&ports, point);
+                    if remote.sensor_active_mask() != 0 {
+                        let sensors = self.input.step_motion();
+                        remote.set_sensors(&sensors);
+                    }
                 }
                 remote.set_pacing_offset_ns(self.audio.pacing_offset_ns());
                 let mut picture = None;

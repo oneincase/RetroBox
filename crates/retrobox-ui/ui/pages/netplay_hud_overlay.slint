@@ -1,0 +1,145 @@
+import { Theme } from "../theme.slint";
+import { PillButton } from "../components/pill_button.slint";
+import { UiText } from "../state/helpers.slint";
+
+export component NetplayHudOverlay inherits Rectangle {
+    in property <bool> is-english;
+    in property <bool> in-match: false;
+    in property <bool> hud-enabled: true;
+    in property <bool> pause-open: false;
+    in property <bool> is-host: false;
+    in property <string> phase: "running";
+    in property <int> epoch: 1;
+    in property <int> delay-frames: 2;
+    in property <int> assigned-seat: 0;
+    in property <int> verified-frame: -1;
+    in property <int> executed-frame: -1;
+    in property <int> wait-count: 0;
+    in property <int> max-stall-ms: 0;
+    in property <int> audio-underruns: 0;
+    in property <bool> waiting-notice: false;
+    in property <bool> stall-warning: false;
+    in property <bool> desynced: false;
+    in property <int> desync-frame: -1;
+    in property <bool> has-trace: false;
+    in-out property <int> resume-delay: 2;
+
+    callback request-resume(int);
+    callback request-rematch();
+    callback export-trace();
+    callback leave-netplay();
+    callback open-room();
+
+    property <bool> paused-by-room: root.phase == "paused";
+    property <bool> ended-or-stalled: root.phase == "ended" || root.phase == "stalled";
+
+    // ── 顶部/右上角紧凑局中 HUD 状态角标（等待 >150ms / 停顿 >2s / 失步自动亮起；平时可随开关关闭） ──
+    if root.in-match && !root.pause-open && (root.hud-enabled || root.waiting-notice || root.stall-warning || root.desynced || root.paused-by-room || root.ended-or-stalled) : Rectangle {
+        x: parent.width - self.width - 16px;
+        y: 52px;
+        width: Math.min(parent.width - 32px, hud-txt.preferred-width + 24px);
+        height: 28px;
+        border-radius: 14px;
+        background: root.desynced || root.stall-warning || root.ended-or-stalled ? #450A0AE6 : #0A1322E0;
+        border-width: 1px;
+        border-color: root.desynced || root.stall-warning || root.ended-or-stalled ? #F87171
+            : root.waiting-notice || root.paused-by-room ? Theme.status-warn
+            : Theme.border-subtle;
+        hud-txt := Text {
+            x: 12px; height: parent.height; vertical-alignment: center;
+            color: Theme.text-primary; font-size: 11.5px; font-weight: 700;
+            text: "LAN P" + (root.assigned-seat + 1)
+                + " · Ep" + root.epoch
+                + " · D=" + root.delay-frames
+                + " · " + UiText.tx(is-english, "Sync #", "校验 #") + root.verified-frame
+                + " / " + UiText.tx(is-english, "Exec #", "执行 #") + root.executed-frame
+                + (root.wait-count > 0 ? " · W=" + root.wait-count + " (" + root.max-stall-ms + "ms)" : "")
+                + (root.audio-underruns > 0 ? " · AU=" + root.audio-underruns : "");
+        }
+    }
+
+    // ── 全局暂停 / 失步冻结 / 结束浮层 ──
+    if root.in-match && !root.pause-open && (root.desynced || root.paused-by-room || root.ended-or-stalled) : Rectangle {
+        width: parent.width; height: parent.height;
+        background: Theme.scrim;
+        TouchArea {}
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: Math.min(540px, parent.width - 40px);
+            height: root.desynced ? 236px : 216px;
+            border-radius: 18px;
+            background: Theme.bg-surface;
+            border-width: 1.5px;
+            border-color: root.desynced || root.ended-or-stalled ? #F87171 : Theme.status-info;
+
+            VerticalLayout {
+                x: 24px; y: 20px; width: parent.width - 48px; height: parent.height - 40px; spacing: 12px;
+
+                Text {
+                    color: Theme.text-primary; font-size: 20px; font-weight: 800;
+                    text: root.desynced
+                        ? UiText.tx(is-english, "Desync Detected — Match Frozen", "检测到联机失步，局势已冻结")
+                        : root.paused-by-room
+                            ? UiText.tx(is-english, "Synchronized LAN Pause", "联机全员已同步暂停")
+                            : UiText.tx(is-english, "LAN Match Ended", "联机对局已结束");
+                }
+                Text {
+                    color: Theme.text-secondary; font-size: 13px; wrap: word-wrap;
+                    text: root.desynced
+                        ? UiText.tx(is-english,
+                            "First mismatched checkpoint: #",
+                            "首个不一致检查点帧: #") + root.desync-frame
+                            + UiText.tx(is-english, " · Last verified consistent frame: #", " · 最后一致帧: #") + root.verified-frame
+                        : UiText.tx(is-english,
+                            "Current epoch: ",
+                            "当前输入代次: Ep") + root.epoch
+                            + UiText.tx(is-english, " · Executed frame #", " · 当前稳定帧 #") + root.executed-frame
+                            + UiText.tx(is-english, " · Adjust delay before resuming if needed.", " · 恢复前可调整输入延迟帧数。");
+                }
+
+                if root.paused-by-room : HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    Text {
+                        vertical-alignment: center; color: Theme.text-secondary; font-size: 13px;
+                        text: UiText.tx(is-english, "Resume delay:", "恢复输入延迟:");
+                    }
+                    PillButton { width: 36px; height: 34px; label: "−"; clicked => { root.resume-delay = Math.max(0, root.resume-delay - 1); } }
+                    Text {
+                        width: 72px; horizontal-alignment: center; vertical-alignment: center;
+                        color: Theme.text-primary; font-size: 13.5px; font-weight: 700;
+                        text: root.resume-delay + UiText.tx(is-english, " fr", " 帧");
+                    }
+                    PillButton { width: 36px; height: 34px; label: "+"; clicked => { root.resume-delay = Math.min(6, root.resume-delay + 1); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    height: 40px; spacing: 10px;
+                    if root.paused-by-room : PillButton {
+                        horizontal-stretch: 1; height: 40px; accent: true;
+                        label: UiText.tx(is-english, "Resume Match", "恢复对局");
+                        clicked => { root.request-resume(root.resume-delay); }
+                    }
+                    if root.is-host && (root.desynced || root.paused-by-room || root.ended-or-stalled) : PillButton {
+                        horizontal-stretch: 1; height: 40px; accent: root.desynced;
+                        label: UiText.tx(is-english, "Rematch", "再来一局");
+                        clicked => { root.request-rematch(); }
+                    }
+                    if root.desynced && root.has-trace : PillButton {
+                        horizontal-stretch: 1; height: 40px;
+                        label: UiText.tx(is-english, "Export .trace", "导出 .trace");
+                        clicked => { root.export-trace(); }
+                    }
+                    PillButton {
+                        horizontal-stretch: 1; height: 40px;
+                        label: UiText.tx(is-english, "Leave LAN", "退出联机");
+                        clicked => { root.leave-netplay(); }
+                    }
+                }
+            }
+        }
+    }
+}

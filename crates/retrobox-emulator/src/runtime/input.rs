@@ -297,6 +297,7 @@ pub struct InputPoller {
     active_platform: String,
     motion: MotionEngine,
     rumble_enabled: bool,
+    suppress_keyboard_callback: bool,
     port_rumbles: [(u16, u16); MAX_CONTROLLER_PORTS],
     port_rumble_effects: [Mutex<Option<Effect>>; MAX_CONTROLLER_PORTS],
     port_rumble_refreshed_at: [Option<Instant>; MAX_CONTROLLER_PORTS],
@@ -326,6 +327,7 @@ impl InputPoller {
             active_platform: String::new(),
             motion: MotionEngine::default(),
             rumble_enabled: true,
+            suppress_keyboard_callback: false,
             port_rumbles: [(0, 0); MAX_CONTROLLER_PORTS],
             port_rumble_effects: std::array::from_fn(|_| Mutex::new(None)),
             port_rumble_refreshed_at: [None; MAX_CONTROLLER_PORTS],
@@ -357,10 +359,15 @@ impl InputPoller {
             active_platform: String::new(),
             motion: MotionEngine::default(),
             rumble_enabled: true,
+            suppress_keyboard_callback: false,
             port_rumbles: [(0, 0); MAX_CONTROLLER_PORTS],
             port_rumble_effects: std::array::from_fn(|_| Mutex::new(None)),
             port_rumble_refreshed_at: [None; MAX_CONTROLLER_PORTS],
         }
+    }
+
+    pub fn set_suppress_keyboard_callback(&mut self, suppress: bool) {
+        self.suppress_keyboard_callback = suppress;
     }
 
     pub fn set_rumble_enabled(&mut self, enabled: bool) {
@@ -927,8 +934,10 @@ impl InputPoller {
             slot.ry = 0.0;
         }
         self.pause_requested = false;
-        for key in self.held_keys.keys() {
-            crate::libretro::send_keyboard_event(false, key);
+        if !self.suppress_keyboard_callback {
+            for key in self.held_keys.keys() {
+                crate::libretro::send_keyboard_event(false, key);
+            }
         }
         self.held_keys.clear();
         self.virtual_buttons = 0;
@@ -997,7 +1006,12 @@ impl InputPoller {
         captured
     }
 
-    /// 纯单核心键盘映射（互不继承全局/其它核心），并同步直传 core keyboard callback。
+    /// 联机暂停恢复前清空桌面键鼠、手柄锁存与导航连发，防止菜单按键渗入游戏帧。
+    pub fn clear_for_netplay_resume(&mut self) {
+        self.clear_desktop();
+    }
+
+    /// 纯单核心键盘映射（互不继承全局/其它核心），并在允许时同步直传 core keyboard callback。
     pub fn set_keyboard_key_for(&mut self, platform: &str, key: &str, pressed: bool) {
         let key = key.to_ascii_lowercase();
         if pressed {
@@ -1007,12 +1021,30 @@ impl InputPoller {
                 .unwrap_or_else(|| empty_binding_map());
             let bit = crate::keymap::keyboard_mask(platform, &key, overrides);
             self.pending_kb |= bit;
-            crate::libretro::send_keyboard_event(true, &key);
+            if !self.suppress_keyboard_callback {
+                crate::libretro::send_keyboard_event(true, &key);
+            }
             self.held_keys.insert(key, bit);
         } else {
             self.held_keys.remove(&key);
-            crate::libretro::send_keyboard_event(false, &key);
+            if !self.suppress_keyboard_callback {
+                crate::libretro::send_keyboard_event(false, &key);
+            }
         }
+    }
+
+    pub fn netplay_port_inputs(
+        &mut self,
+        platform: &str,
+    ) -> [retrobox_domain::netplay::NetplayPortInput; MAX_CONTROLLER_PORTS] {
+        let ports = self.poll_ports(platform);
+        std::array::from_fn(|i| retrobox_domain::netplay::NetplayPortInput {
+            buttons: ports[i].buttons,
+            lx: ports[i].lx,
+            ly: ports[i].ly,
+            rx: ports[i].rx,
+            ry: ports[i].ry,
+        })
     }
 
     pub(super) fn held_keys(&self) -> impl Iterator<Item = &str> {

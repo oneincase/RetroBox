@@ -3,6 +3,8 @@
 mod gameplay;
 mod library;
 mod navigation;
+#[doc(hidden)]
+pub mod netplay;
 mod sync;
 mod updater;
 mod wiiu_mods;
@@ -646,9 +648,10 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
         &pending_launch,
     );
     wiiu_mods::bind_wiiu_mods_actions(&ui, &runtime, &session, &prefs, &root);
+    let netplay = Arc::new(Mutex::new(netplay::NetplayUiState::new()));
     let library_save_dirty = Arc::new(AtomicBool::new(false));
     bind_window_drag_controls(&ui);
-    bind_window_exit_controls(&ui, &runtime, &session);
+    bind_window_exit_controls(&ui, &runtime, &session, &io, &netplay);
     bind_software_updater(&ui, &runtime, &root, &prefs, Arc::clone(&updater_state));
     bind_sync_and_pairing(
         &ui,
@@ -661,6 +664,7 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
         &session,
         &pending_launch,
     );
+    netplay::bind_netplay_actions(&ui, &runtime, &session, &io, &netplay);
     let _timer = start_main_loop(
         &ui,
         runtime,
@@ -672,6 +676,7 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
         display,
         pairing_deadline,
         vsync_active,
+        netplay,
     );
 
     slint::Timer::single_shot(Duration::from_millis(80), crate::macos_shell::apply_dock_icon);

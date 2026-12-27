@@ -20,6 +20,12 @@ pub mod library_presenter;
 #[doc(hidden)]
 pub mod macos_shell;
 #[doc(hidden)]
+pub mod netplay_probe;
+#[doc(hidden)]
+pub mod netplay_qr;
+#[doc(hidden)]
+pub mod netplay_session;
+#[doc(hidden)]
 pub mod prefs;
 #[doc(hidden)]
 pub mod ui_io;
@@ -130,6 +136,10 @@ pub fn run_desktop() -> Result<(), slint::PlatformError> {
             std::process::exit(1);
         }
         return Ok(());
+    }
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--netplay-probe")) {
+        let args: Vec<std::ffi::OsString> = env::args_os().skip(2).collect();
+        std::process::exit(netplay_probe::run_cli(&args));
     }
     install_panic_log_hook();
     configure_platform_ui_backend();

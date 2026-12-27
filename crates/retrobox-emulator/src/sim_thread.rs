@@ -41,6 +41,12 @@ impl PortBuffer {
         }
         ports
     }
+
+    /// 同时清空最新值与锁存短按（防止暂停前快点或菜单键泄露至恢复后的首个逻辑帧）。
+    pub(crate) fn clear(&mut self) {
+        self.latest = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        self.pending = [0; MAX_CONTROLLER_PORTS];
+    }
 }
 
 /// UI → 模拟线程的命令。
@@ -284,7 +290,7 @@ fn sim_loop(
                 }
                 Ok(cmd @ (SimCmd::ClearPorts | SimCmd::CancelTouch)) => {
                     if matches!(cmd, SimCmd::ClearPorts) {
-                        ports = PortBuffer::default();
+                        ports.clear();
                     }
                     point = None;
                     latched_tap = None;
@@ -524,5 +530,74 @@ mod tests {
         assert_eq!(sim.try_frame().unwrap().frame_seq, 2);
         assert_eq!(sim.try_frame().unwrap().frame_seq, 3);
         assert!(sim.try_frame().is_none());
+    }
+
+    #[test]
+    fn port_buffer_clear_drops_latched_pending_tap_and_resume_stays_clean() {
+        use retrobox_domain::netplay::{LocalSampleBuffer, NetplayPortInput, NETPLAY_PORTS};
+
+        let mut buf = PortBuffer::default();
+        let mut tap = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        tap[0].buttons = 1 << 8;
+        buf.update(tap);
+        // Updating latest to neutral does NOT clear latched `pending`.
+        buf.update([ControllerInput::default(); MAX_CONTROLLER_PORTS]);
+
+        // Clearing on pause must zero both `latest` AND `pending`.
+        buf.clear();
+        assert_eq!(buf.sample()[0].buttons, 0);
+
+        // Simulate tap before pause -> menu button press -> pause/resume clear -> waiting retry.
+        tap[0].buttons = 1 << 3;
+        buf.update(tap);
+        buf.update([ControllerInput::default(); MAX_CONTROLLER_PORTS]);
+
+        let mut net_samples = LocalSampleBuffer::new(1, 2);
+        let to_netplay = |ports: [ControllerInput; MAX_CONTROLLER_PORTS]| -> [NetplayPortInput; NETPLAY_PORTS] {
+            std::array::from_fn(|i| NetplayPortInput {
+                buttons: ports[i].buttons,
+                lx: ports[i].lx,
+                ly: ports[i].ly,
+                rx: ports[i].rx,
+                ry: ports[i].ry,
+            })
+        };
+        // Pre-pause uncommitted target sample (frame 101 in epoch 1)
+        let pre = net_samples.sample_once_for_target(1, 101, || to_netplay(buf.sample())).unwrap();
+        assert_eq!(pre[0].buttons, 1 << 3);
+
+        // Pause menu reuses same key before resume clear:
+        tap[0].buttons = 1 << 3;
+        buf.update(tap);
+        buf.update([ControllerInput::default(); MAX_CONTROLLER_PORTS]);
+
+        // Resume to epoch 2 at barrier B=100, D=2: clear PortBuffer and reset LocalSampleBuffer.
+        buf.clear();
+        net_samples.reset_for_resume(2, Some(100), 2);
+        for fill in 101..=102 {
+            let p = net_samples
+                .sample_once_for_target(2, fill, || to_netplay(buf.sample()))
+                .unwrap();
+            assert_eq!(p[0].buttons, 0);
+        }
+        // First non-fill frame (103) must see zero leaked buttons from pre-pause or menu usage.
+        let first_non_fill = net_samples
+            .sample_once_for_target(2, 103, || to_netplay(buf.sample()))
+            .unwrap();
+        assert_eq!(first_non_fill[0].buttons, 0);
+
+        // Now press button A for frame 104 and ensure waiting retry does NOT re-consume PortBuffer.
+        tap[0].buttons = 1 << 8;
+        buf.update(tap);
+        buf.update([ControllerInput::default(); MAX_CONTROLLER_PORTS]);
+        let s104 = net_samples
+            .sample_once_for_target(2, 104, || to_netplay(buf.sample()))
+            .unwrap();
+        let s104_retry = net_samples
+            .sample_once_for_target(2, 104, || to_netplay(buf.sample()))
+            .unwrap();
+        assert_eq!(s104[0].buttons, 1 << 8);
+        assert_eq!(s104_retry, s104);
+        assert_eq!(buf.sample()[0].buttons, 0);
     }
 }

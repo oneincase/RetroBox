@@ -1,5 +1,10 @@
 # RetroBox Slint UI 组件与外壳规格 v0.3
 
+## LAN-D 局域网联机房间与局中 HUD（2026-12-27）
+
+- [`DrawerOverlay`](../crates/retrobox-ui/ui/pages/drawer_overlay.slint) 扩展为 6 项（索引 `5`：`LAN Netplay (Join / Host)`），[`DetailPauseOverlay`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) 在详情页扩展索引 `16`「LAN Netplay」并在联机局中 `pause-open && netplay-in-match` 时底部渲染同步暂停/HUD 开关/查看房间/房主重开控制条（[`app.slint`](../crates/retrobox-ui/ui/app.slint) Z 序与 `nav()` 纳入 `netplay-open` 及 `text-edit-active` 输入防误退约束）。
+- 新增 [`NetplayRoomOverlay`](../crates/retrobox-ui/ui/pages/netplay_room_overlay.slint) 与 [`NetplayHudOverlay`](../crates/retrobox-ui/ui/pages/netplay_hud_overlay.slint)（配合 [`models.slint`](../crates/retrobox-ui/ui/models.slint) 的 `NetplaySeatInfo` / `NetplayRequestItem` 及 [`netplay_qr.rs`](../crates/retrobox-app/src/netplay_qr.rs) 纯 Rust 二维码 `Image`）：房主区提供 NIC 选择、`D=0..6` 延迟步进、`rbnp1:` 二维码/文字预览/10 分钟过期提示/作废/直连指纹按钮组，并在顶部置顶横幅突出 Path B 6 位 SAS 同意/拒绝列表；客机区提供 Path A/B 切换、后台 OS 剪贴板一键「粘贴 / 智能粘贴」（`Cmd+V` 与按钮均自动识别 `rbnp1:` 邀请码或拆分 `IP:端口 | 指纹`）、NES 库直选/文件选择器挑选合法 ROM、L1 兼容差异、SAS 待审与断线一键重填；对局中右上 HUD 与全局暂停/失步冻结弹窗严格保持非阻塞与 `<= 4 Hz` 快照刷新，局后离房释放 `Remote` 与临时隔离沙盒。
+
 ## Wii U 汉化包与 Mod
 
 详情与暂停菜单进入 Wii U 汉化包和 Mod 列表。上下键移动焦点，确认启用或关闭，左右键排序。运行中改动在下次启动生效，扫描中仍可返回。
@@ -70,7 +75,9 @@ WebDAV 测试连接只做探测，保存配置写入凭据。切换地址或用�
 | `pages/launch_exit_overlay.slint` | `LaunchExitOverlay` | 游戏启动（存档同步 → 归档解压实时百分比 → 核心初始化）与退出（写回原生存档/SRAM）沉浸式双态过渡页（虚化封面背景、3 步时间线、遵循 `reduce-motion`，不设取消启动按钮） |
 | `components/game_card.slint` | `GameCard` | 游戏库卡片，含 Wii U / PSV `1:1` 内嵌图标封面（`is-square-art`：虚化 `backdrop` + 居中完整圆角图标，拒绝裁切） |
 | `components/perf_hud.slint` | `PerfHud` | 半透明多色性能监控浮层：桌面大窗完整双帧率/32 柱趋势图/分辨率/CPU 卡片 + 小窗/触控态单行紧凑胶囊模式（`compact`） |
-| `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库；支持 `1:1` 图标暗底展示）与暂停页（音量/静音、倍速、截图、当前画面设为封面 `capture-frame-as-cover`、核心选项入口、**独立按键与手柄快捷入口 `menu-index 18` → `PauseInputModal`**、多碟切换） |
+| `pages/detail_pause_overlay.slint` | `DetailPauseOverlay` | 详情页（槽位元数据、删槽位、画面、自定义封面、改名、打开目录、移出库；支持 `1:1` 图标暗底展示；**索引 `16` LAN 联机房主开房入口**）与暂停页（音量/静音、倍速、截图、当前画面设为封面 `capture-frame-as-cover`、核心选项入口、**独立按键与手柄快捷入口 `menu-index 18` → `PauseInputModal`**、多碟切换、**联机局中 `netplay-in-match` 同步暂停/HUD/查看房间/重开控制条**） |
+| `pages/netplay_room_overlay.slint` | `NetplayRoomOverlay` | 局域网联机大厅弹窗：Host 开房（网卡过滤选择/延迟 `D` 步进/`rbnp1:` 二维码/作废/Path B SAS 审批）与 Guest 加入（Path A 邀请码 / Path B IP:端口+指纹、本地 NES ROM 选择与 L1 兼容差异、`1P/2P` 席位表、`Test Input` 本地输入闪灯、延迟探测、`Swap`/`Ready`/`Start`） |
+| `pages/netplay_hud_overlay.slint` | `NetplayHudOverlay` | 局域网联机局中右上角轻量化状态 HUD，以及跨端同步全局暂停（可调恢复延迟 `D` / 房主再来一局 / 离房）与失步/断线冻结弹窗（后台写入脱敏 `.trace` 文件） |
 | `components/confirm_dialog.slint` | `ConfirmDialog` | 统一高危操作二次确认弹窗（默认聚焦 Cancel，支持键盘/手柄 `← →` 与 `Esc/Enter`，覆盖删槽位/移出库/移除目录/恢复备份/轮换密钥/解绑/重置画质/重置键位/重置核心选项 9 项动作） |
 | `pages/exit_confirm_overlay.slint` | `ExitConfirmOverlay` | 统一应用退出确认弹窗（空闲、扫描/同步进行中、游戏内保存退出、跳过存档退出及存档失败重试） |
 | `pages/core_options_overlay.slint` | `CoreOptionsOverlay` | 动态核心选项双语（简体中文/英文）列表展示、244px 值选框步进切换、重置默认值与键盘/手柄导航 |
@@ -81,7 +88,7 @@ WebDAV 测试连接只做探测，保存配置写入凭据。切换地址或用�
 | `components/window_chrome.slint` | `WindowDragArea` / `WindowCaptionButtons` | 跨页面共享无边框窗口拖拽热区与 Win/Linux 紧凑窗口控制三键（消除 `AppWindow` / `PlayingPage` 重复实现） |
 | `components/settings_row.slint` | `SettingsRow` | 统一自适应设置条目行组件（合入原 `InlineSettingsRow`，小窗 `<460px` 自动收紧徽章与按钮宽度，并支持双侧 `‹ / ›` 步进器模式 `stepper`） |
 | `components/virtual_pad.slint` | `VirtualPad` | 虚拟触控手柄，覆盖 `PSV`/`WIIU`/`PS1`/`PS2`/`PSP`/`GC`/`3DS`/`N64`/`DC`/`SATURN`/`PC-FX` 扩展触发键 `L2/R2/L3/R3` 与 PS Vita「背部触控 (L2)」锁存按钮 |
-| `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（5 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可） |
+| `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（6 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可、以及 **LAN Netplay 联机入口**） |
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |
 | `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率 / 各向异性过滤预览（PSP 16 行含 xBRZ/MSAA；PS2 / PSV 14 行支持动态各向异性过滤免重开生效；`panel-w` 自适应右栏并显示 PSP/PSV/Wii U/PS2 内部渲染重启生效提示） |
 

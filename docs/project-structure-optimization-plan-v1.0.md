@@ -100,6 +100,7 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
 
 ### v0.3 核心与运行时拆分边界
 
+- 新增 workspace 成员 [`retrobox-netplay`](../crates/retrobox-netplay/Cargo.toml)（独立承载 LAN-B 会话状态机、`SessionFingerprint` 兼容校验、Ed25519 自签证书与离线邀请、QUIC TLS 1.3 双流传输、`PreMatchDelayProbe` / `MatchTelemetry` 与 `NetplayFrameGate` 桥接）：仅依赖 `retrobox-domain` 与现成 `quinn`/`rustls`/`ring`/`tokio` 栈，保持不依赖 `retrobox-ui` 或 `retrobox-emulator`。
 - `retrobox-emulator/src/core_process.rs` 保留宿主控制与传输调度。`core_process/wire.rs` 承担协议编解码，`worker.rs` 运行子进程，`shm_unix.rs` 封装 Unix 共享内存，`lifecycle.rs` 管理进程树与存档目录回收，`tests.rs` 保留原测试。Windows 后端继续位于 `core_process_win.rs`。
 - `runtime/audio.rs` 负责音频缓冲、重采样与时序，`runtime/input.rs` 负责手柄、按键与体感。父模块维持调用入口。分模块后用合成 NES 样本验证跨进程出帧、存读档与退出。
 

@@ -154,10 +154,30 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
     let rom = args.next().ok_or_else(invalid)?;
     let bios_arg = args.next().ok_or_else(invalid)?;
     crate::libretro::set_system_directory(&bios_arg).map_err(io::Error::other)?;
-    let save_arg = std::env::var_os(ENV_SAVE_DIR)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(&bios_arg));
+    let netplay_isolated = std::env::var_os(ENV_NETPLAY_ISOLATED).is_some_and(|v| v == "1");
+    let save_arg = if netplay_isolated {
+        let dir = std::env::var_os(ENV_SAVE_DIR)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "netplay isolated worker requires non-empty RETROBOX_SAVE_DIR",
+                )
+            })?;
+        if retrobox_domain::netplay::paths_overlap(&dir, Path::new(&bios_arg)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "netplay RETROBOX_SAVE_DIR must not overlap system directory",
+            ));
+        }
+        dir
+    } else {
+        std::env::var_os(ENV_SAVE_DIR)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(&bios_arg))
+    };
     crate::libretro::set_save_directory(save_arg).map_err(io::Error::other)?;
     let platform = args.next().ok_or_else(invalid)?;
     let platform = platform.to_string_lossy().into_owned();
@@ -212,7 +232,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
         let _ = crate::libretro::set_anisotropic_filtering(profile.id, display_opts.anisotropy);
         let supports_save = unsafe { core.supports_save_state() };
         let supports_sram = unsafe { core.has_sram() };
-        let boot = if supports_save {
+        let boot = if !netplay_isolated && supports_save {
             unsafe { core.serialize_state() }
                 .ok()
                 .filter(|bytes| !bytes.is_empty())
@@ -272,6 +292,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
     let mut last_extra_rumble = [(0u16, 0u16); MAX_CONTROLLER_PORTS - 1];
     let mut last_sensor_mask = init_sensor_mask;
     let mut telemetry_tick = 0u64;
+    let mut exec_count = 0u64;
     let mut cached_cpu_us = process_cpu_us();
     let mut audio_buffer = Vec::new();
     let mut reply_buf: Vec<u8> = Vec::with_capacity(8192);
@@ -290,25 +311,71 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 drop(s);
                 return Ok(());
             }
-            SAVE => send(
-                &mut s,
-                &unsafe { core.serialize_state() }.unwrap_or_default(),
-            )?,
-            SRAM => send(
-                &mut s,
-                &unsafe { core.sram_snapshot() }.unwrap_or_default(),
-            )?,
+            DIGEST => {
+                let state_opt = unsafe { core.serialize_state() }
+                    .ok()
+                    .filter(|b| !b.is_empty());
+                let sram_opt = unsafe { core.sram_snapshot() };
+                let mut pkt = [0u8; 1 + 4 + 32 + 1 + 4 + 32 + 8];
+                if let Some(ref state_bytes) = state_opt {
+                    pkt[0] = 1;
+                    pkt[1..5].copy_from_slice(&(state_bytes.len() as u32).to_le_bytes());
+                    let hash = retrobox_domain::netplay::sha256_bytes(state_bytes);
+                    pkt[5..37].copy_from_slice(&hash);
+                }
+                if let Some(ref sram_bytes) = sram_opt {
+                    pkt[37] = 1;
+                    pkt[38..42].copy_from_slice(&(sram_bytes.len() as u32).to_le_bytes());
+                    let hash = retrobox_domain::netplay::sha256_bytes(sram_bytes);
+                    pkt[42..74].copy_from_slice(&hash);
+                }
+                pkt[74..82].copy_from_slice(&exec_count.to_le_bytes());
+                s.write_all(&pkt)?;
+                let _ = s.flush();
+            }
+            WORKER_STATS => {
+                s.write_all(&exec_count.to_le_bytes())?;
+                let _ = s.flush();
+            }
+            SAVE => {
+                if netplay_isolated {
+                    send(&mut s, &[])?;
+                } else {
+                    send(
+                        &mut s,
+                        &unsafe { core.serialize_state() }.unwrap_or_default(),
+                    )?;
+                }
+            }
+            SRAM => {
+                if netplay_isolated {
+                    send(&mut s, &[])?;
+                } else {
+                    send(
+                        &mut s,
+                        &unsafe { core.sram_snapshot() }.unwrap_or_default(),
+                    )?;
+                }
+            }
             RESTORE_SRAM => {
                 let data = receive(&mut s, LIMIT)?;
-                let ok = unsafe { core.restore_sram(&data) };
+                let ok = if netplay_isolated {
+                    false
+                } else {
+                    unsafe { core.restore_sram(&data) }
+                };
                 s.write_all(&[ok as u8])?;
             }
             KEY_EVENT => {
                 let mut down = [0u8; 1];
                 s.read_exact(&mut down)?;
                 let key = String::from_utf8(receive(&mut s, 256)?).unwrap_or_default();
-                crate::libretro::send_keyboard_event(down[0] != 0, &key);
-                s.write_all(&[1])?;
+                if netplay_isolated {
+                    s.write_all(&[0])?;
+                } else {
+                    crate::libretro::send_keyboard_event(down[0] != 0, &key);
+                    s.write_all(&[1])?;
+                }
             }
             DISC_STATUS => {
                 if let Some((cur, total)) = crate::libretro::disc_status() {
@@ -321,18 +388,23 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
             }
             DISC_SET => {
                 let idx = number(&mut s)?;
-                match crate::libretro::set_disc_index(idx) {
-                    Ok(()) => {
-                        let (cur, total) = crate::libretro::disc_status().unwrap_or((idx, idx + 1));
-                        let mut payload = Vec::with_capacity(8);
-                        payload.extend_from_slice(&cur.to_le_bytes());
-                        payload.extend_from_slice(&total.to_le_bytes());
-                        s.write_all(&[1])?;
-                        send(&mut s, &payload)?;
-                    }
-                    Err(e) => {
-                        s.write_all(&[0])?;
-                        send(&mut s, e.as_bytes())?;
+                if netplay_isolated {
+                    s.write_all(&[0])?;
+                    send(&mut s, b"disc changes disabled in netplay mode")?;
+                } else {
+                    match crate::libretro::set_disc_index(idx) {
+                        Ok(()) => {
+                            let (cur, total) = crate::libretro::disc_status().unwrap_or((idx, idx + 1));
+                            let mut payload = Vec::with_capacity(8);
+                            payload.extend_from_slice(&cur.to_le_bytes());
+                            payload.extend_from_slice(&total.to_le_bytes());
+                            s.write_all(&[1])?;
+                            send(&mut s, &payload)?;
+                        }
+                        Err(e) => {
+                            s.write_all(&[0])?;
+                            send(&mut s, e.as_bytes())?;
+                        }
                     }
                 }
             }
@@ -343,20 +415,27 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
             OPTIONS_SET => {
                 let key = String::from_utf8(receive(&mut s, 4096)?).map_err(|_| invalid())?;
                 let val = String::from_utf8(receive(&mut s, 4096)?).map_err(|_| invalid())?;
-                match crate::libretro::set_core_option(&key, &val) {
-                    Ok(()) => {
-                        let bytes = encode_options(&crate::libretro::core_option_entries());
-                        s.write_all(&[1])?;
-                        send(&mut s, &bytes)?;
-                    }
-                    Err(e) => {
-                        s.write_all(&[0])?;
-                        send(&mut s, e.as_bytes())?;
+                if netplay_isolated {
+                    s.write_all(&[0])?;
+                    send(&mut s, b"core option changes disabled in netplay mode")?;
+                } else {
+                    match crate::libretro::set_core_option(&key, &val) {
+                        Ok(()) => {
+                            let bytes = encode_options(&crate::libretro::core_option_entries());
+                            s.write_all(&[1])?;
+                            send(&mut s, &bytes)?;
+                        }
+                        Err(e) => {
+                            s.write_all(&[0])?;
+                            send(&mut s, e.as_bytes())?;
+                        }
                     }
                 }
             }
             OPTIONS_RESET => {
-                crate::libretro::reset_core_options();
+                if !netplay_isolated {
+                    crate::libretro::reset_core_options();
+                }
                 let bytes = encode_options(&crate::libretro::core_option_entries());
                 send(&mut s, &bytes)?;
             }
@@ -368,7 +447,11 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 } else {
                     boot.as_deref()
                 };
-                let ok = state.is_some_and(|b| unsafe { core.unserialize_state(b) }.is_ok());
+                let ok = if netplay_isolated {
+                    false
+                } else {
+                    state.is_some_and(|b| unsafe { core.unserialize_state(b) }.is_ok())
+                };
                 s.write_all(&[ok as u8])?;
             }
             SET_CONTROLLER_DEVICE => {
@@ -376,30 +459,46 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 s.read_exact(&mut raw)?;
                 let port = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
                 let dev = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
-                let ok = core.set_controller_port_device(port, dev);
+                let ok = if netplay_isolated {
+                    false
+                } else {
+                    core.set_controller_port_device(port, dev)
+                };
                 s.write_all(&[ok as u8])?;
             }
             SENSORS_SET => {
                 let mut raw = [0u8; MAX_CONTROLLER_PORTS * 6 * 4];
                 s.read_exact(&mut raw)?;
-                let mut sensors = [NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS];
-                for (p_idx, port_chunk) in raw.chunks_exact(24).enumerate() {
-                    for (c_idx, f_chunk) in port_chunk.chunks_exact(4).enumerate() {
-                        sensors[p_idx][c_idx] = f32::from_le_bytes([
-                            f_chunk[0], f_chunk[1], f_chunk[2], f_chunk[3],
-                        ]);
+                if netplay_isolated {
+                    s.write_all(&[0])?;
+                } else {
+                    let mut sensors = [NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS];
+                    for (p_idx, port_chunk) in raw.chunks_exact(24).enumerate() {
+                        for (c_idx, f_chunk) in port_chunk.chunks_exact(4).enumerate() {
+                            sensors[p_idx][c_idx] = f32::from_le_bytes([
+                                f_chunk[0], f_chunk[1], f_chunk[2], f_chunk[3],
+                            ]);
+                        }
                     }
+                    core.set_sensors(&sensors);
+                    s.write_all(&[1])?;
                 }
-                core.set_sensors(&sensors);
-                s.write_all(&[1])?;
             }
             FRAME => {
                 let mut b = [0u8; 6 + PORTS_WIRE_LEN];
                 s.read_exact(&mut b)?;
                 let _port_count = b[0];
-                let ptr_flag = b[1];
-                let px = i16::from_le_bytes([b[2], b[3]]);
-                let py = i16::from_le_bytes([b[4], b[5]]);
+                let ptr_flag = if netplay_isolated { 0 } else { b[1] };
+                let px = if netplay_isolated {
+                    0
+                } else {
+                    i16::from_le_bytes([b[2], b[3]])
+                };
+                let py = if netplay_isolated {
+                    0
+                } else {
+                    i16::from_le_bytes([b[4], b[5]])
+                };
                 let ports = decode_ports(&b[6..]);
                 core.set_inputs(&ports);
                 core.set_pointer((ptr_flag != 0).then(|| PointerInput {
@@ -407,6 +506,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     y: py,
                     pressed: ptr_flag == 1,
                 }));
+                exec_count = exec_count.saturating_add(1);
                 let mut run = || unsafe {
                     core.run_frame_into_shm(std::mem::take(&mut audio_buffer), |need| {
                         shm.as_mut().and_then(|m| m.slot_mut(shm_slot, need))

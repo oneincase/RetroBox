@@ -116,3 +116,18 @@ export struct WiiuModItem {
     priority-label: string,
     conflict-note: string,
 }
+
+export struct NetplaySeatInfo {
+    seat: int,
+    occupied: bool,
+    is-host: bool,
+    display-name: string,
+    input-hint: string,
+    ready: bool,
+}
+
+export struct NetplayRequestItem {
+    conn-id: int,
+    guest-name: string,
+    sas-code: string,
+}

@@ -1,5 +1,10 @@
 # RetroBox UI 审计与整改记录 v0.3
 
+## LAN-D Slint UI 与联机交互审计回归（2026-12-27）
+
+- **回归环境**：macOS `TestingBackend` 无头回归 [`ui_tests.rs`](../crates/retrobox-app/tests/ui/ui_tests.rs)（`netplay_*` 2 项：`netplay-room-host-lobby`、`netplay-room-guest-path-b`、`netplay-hud-paused`、`netplay-hud-desynced`、`netplay-in-match-pause-overlay`）及真实 `fceumm_libretro.dylib` QUIC 双端点闭环 [`lan_netplay.rs`](../crates/retrobox-app/tests/emulator/lan_netplay.rs)（房主全流程 + 客机 Path B 手动/SAS 准入流程，共 8 项非 `100k` 实核测试通过）。
+- **重点核验**：主菜单索引 5 与详情页索引 16 键盘/手柄触发正常；`text-edit-active` 置位时 `Esc/Back` 仅清输入焦点不误关房间窗口；`DetailPauseOverlay` 点击「请求全局暂停」(`netplay-sync-pause`) 自动收起本地 Pause 面板交由 `NetplayHudOverlay` 接管焦点；本地暂停浮层打开期间向远端发全中立端口而不单端停机；全部 NIC 过滤、ROM SHA-256、QR 渲染、QUIC 连接/清理与 `.trace` 导出均由 `UiIo::run` 卸载出 UI 线程。
+
 ## Wii U 汉化包与 Mod
 
 `wiiu_mods_loading_blocks_stale_actions_but_allows_back` 验证加载时无法切换旧条目，返回可用，加载完成后确认键生效。扫描和冲突提示按请求版本回投，同名包按 ID 区分。

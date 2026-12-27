@@ -454,16 +454,20 @@ pub(super) fn bind_gameplay_actions(
             if let Some(ui) = ui_handle.upgrade() {
                 let opening = !ui.get_pause_open();
                 if opening {
-                    let (id, screen_mode, has_motion, r_tilt) = {
+                    let (id, is_lan, screen_mode, has_motion, r_tilt) = {
                         let rt = runtime.borrow();
-                        rt.audio.flush();
-                        eprintln!(
-                            "Paused {:?}, non-silent CPAL output frames: {}",
-                            rt.active_game_id,
-                            rt.audio.audible_frames()
-                        );
+                        let is_lan = rt.is_lan_match();
+                        if !is_lan {
+                            rt.audio.flush();
+                            eprintln!(
+                                "Paused {:?}, non-silent CPAL output frames: {}",
+                                rt.active_game_id,
+                                rt.audio.audible_frames()
+                            );
+                        }
                         (
-                            rt.active_game_id.clone(),
+                            (!is_lan).then(|| rt.active_game_id.clone()).flatten(),
+                            is_lan,
                             screen_view_mode_label(&rt, ui.get_is_english()),
                             core_profile(&rt.platform).supports_motion
                                 || rt.sensor_active_mask() != 0,
@@ -478,18 +482,28 @@ pub(super) fn bind_gameplay_actions(
                     }
                     let mut rt = runtime.borrow_mut();
                     rt.clear_controls();
+                    if is_lan {
+                        // LAN 对局期间开本地浮层仅抑制本地按键输入，绝不停止单端模拟器与音频时钟。
+                        rt.input.clear_for_netplay_resume();
+                    }
                     publish_connected_pads(&ui, &mut rt);
-                    rt.stop_sim();
-                    rt.audio.flush();
+                    if !is_lan {
+                        rt.stop_sim();
+                        rt.audio.flush();
+                    }
                 } else {
                     ui.set_pause_input_open(false);
                     ui.set_capturing_action("".into());
                     let mut rt = runtime.borrow_mut();
                     rt.clear_controls();
-                    if rt.platform == "psv" && ui.get_psv_rear_touch() {
-                        rt.input.set_virtual_button(12, true);
+                    if rt.is_lan_match() {
+                        rt.input.clear_for_netplay_resume();
+                    } else {
+                        if rt.platform == "psv" && ui.get_psv_rear_touch() {
+                            rt.input.set_virtual_button(12, true);
+                        }
+                        rt.start_sim();
                     }
-                    rt.start_sim();
                 }
                 if ui.get_state_message() != "core-lost" {
                     ui.set_state_message("".into());
@@ -783,6 +797,10 @@ pub(super) fn bind_gameplay_actions(
         let runtime = Rc::clone(runtime);
         move || {
             if let Some(ui) = ui_handle.upgrade() {
+                if runtime.borrow().is_lan_match() {
+                    ui.set_fast_forward(1);
+                    return;
+                }
                 let next = match runtime.borrow().speed() {
                     1 => 2,
                     2 => 4,
@@ -836,6 +854,9 @@ pub(super) fn bind_gameplay_actions(
         move || {
             let Some(ui) = ui_handle.upgrade() else { return };
             let rt = runtime.borrow();
+            if rt.is_lan_match() {
+                return;
+            }
             let Some((cur, total)) = rt.disc_status() else {
                 ui.set_toast(
                     if ui.get_is_english() {
@@ -908,6 +929,9 @@ pub(super) fn bind_gameplay_actions(
         let session = session.clone();
         move || {
             let Some(ui) = ui_handle.upgrade() else { return };
+            if runtime.borrow().is_lan_match() {
+                return;
+            }
             let game_id = if ui.get_detail_open() {
                 ui.get_detail().game_id.to_string()
             } else if let Some(id) = runtime.borrow().active_game_id.clone() {
@@ -986,6 +1010,9 @@ pub(super) fn bind_gameplay_actions(
         move |key, delta| {
             let Some(ui) = ui_handle.upgrade() else { return };
             let rt = runtime.borrow();
+            if rt.is_lan_match() {
+                return;
+            }
             let entries = rt.core_option_entries();
             if let Some(entry) = entries.iter().find(|e| e.key == key.as_str()) {
                 if !entry.values.is_empty() {
@@ -1022,6 +1049,9 @@ pub(super) fn bind_gameplay_actions(
         move || {
             if let Some(ui) = ui_handle.upgrade() {
                 let rt = runtime.borrow();
+                if rt.is_lan_match() {
+                    return;
+                }
                 if let Some(remote) = rt.remote.clone() {
                     io.run_core(
                         move || remote.reset_core_options(),
@@ -1266,6 +1296,10 @@ pub(super) fn bind_gameplay_actions(
                 if ui.get_busy() {
                     return;
                 }
+                if runtime.borrow().is_lan_match() {
+                    ui.set_state_message("disabled".into());
+                    return;
+                }
                 if let Some(remote) = runtime.borrow().remote.clone() {
                     ui.set_busy(true);
                     io.run_core(move || remote.restore(None), |ui, rt, result| {
@@ -1298,8 +1332,15 @@ pub(super) fn bind_gameplay_actions(
                 if ui.get_busy() {
                     return;
                 }
-                let supported = runtime.borrow().supports_save_state();
-                if skip_save || !supported {
+                if ui.get_netplay_in_match() {
+                    ui.invoke_netplay_leave_room();
+                    return;
+                }
+                let (supported, lan_match) = {
+                    let rt = runtime.borrow();
+                    (rt.supports_save_state(), rt.is_lan_match())
+                };
+                if skip_save || !supported || lan_match {
                     session.leave(&ui, &runtime, false);
                 } else {
                     session.save(&ui, &runtime.borrow(), true);

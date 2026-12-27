@@ -142,6 +142,10 @@ impl AudioOutput {
         self.queue.lock().unwrap().overruns
     }
 
+    pub fn buffered_frames(&self) -> usize {
+        self.queue.lock().unwrap().frames.len()
+    }
+
     pub fn push(&self, samples: &[i16], rate: f64) {
         self.submitted_frames
             .fetch_add(samples.len() / 2, Ordering::Relaxed);

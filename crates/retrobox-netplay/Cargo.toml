@@ -1,0 +1,15 @@
+[package]
+name = "retrobox-netplay"
+version = "0.3.1"
+edition = "2021"
+license = "GPL-3.0"
+
+[dependencies]
+retrobox-domain = { path = "../retrobox-domain" }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1.16"
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time", "io-util"] }
+ring = "0.17"
+sha2 = "0.10"
+rand = "0.8"

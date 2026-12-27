@@ -178,6 +178,8 @@ pub(crate) fn bind_window_exit_controls(
     ui: &AppWindow,
     runtime: &Rc<RefCell<Runtime>>,
     session: &ui_io::Session,
+    io: &ui_io::UiIo,
+    netplay: &super::netplay::SharedNetplayUi,
 ) {
     let exit_allowed = Arc::new(AtomicBool::new(false));
     let paused_for_exit = Rc::new(Cell::new(false));
@@ -218,15 +220,24 @@ pub(crate) fn bind_window_exit_controls(
                 ui.set_capturing_action("".into());
                 ui.set_capturing_target("".into());
             }
-            let (has_game, can_save) = {
+            let (has_game, is_lan, can_save) = {
                 let rt = runtime.borrow();
-                (rt.has_game(), rt.supports_save_state())
+                (
+                    rt.has_game(),
+                    rt.is_lan_match(),
+                    rt.supports_save_state() && !rt.is_lan_match(),
+                )
             };
-            if has_game && !ui.get_pause_open() {
+            if has_game && !ui.get_pause_open() && !is_lan {
                 runtime.borrow().audio.flush();
                 runtime.borrow().set_sim_paused(true);
                 paused_for_exit.set(true);
             } else {
+                if has_game && is_lan {
+                    let mut rt = runtime.borrow_mut();
+                    rt.clear_controls();
+                    rt.input.clear_for_netplay_resume();
+                }
                 paused_for_exit.set(false);
             }
             ui.set_app_exit_has_game(has_game);
@@ -254,10 +265,14 @@ pub(crate) fn bind_window_exit_controls(
             if paused_for_exit.replace(false) && !ui.get_pause_open() && runtime.borrow().has_game() {
                 let mut rt = runtime.borrow_mut();
                 rt.clear_controls();
-                if rt.platform == "psv" && ui.get_psv_rear_touch() {
-                    rt.input.set_virtual_button(12, true);
+                if rt.is_lan_match() {
+                    rt.input.clear_for_netplay_resume();
+                } else {
+                    if rt.platform == "psv" && ui.get_psv_rear_touch() {
+                        rt.input.set_virtual_button(12, true);
+                    }
+                    rt.set_sim_paused(false);
                 }
-                rt.set_sim_paused(false);
             }
         }
     });
@@ -266,6 +281,8 @@ pub(crate) fn bind_window_exit_controls(
         let weak = ui.as_weak();
         let runtime = Rc::clone(runtime);
         let session = session.clone();
+        let io = io.clone();
+        let netplay = Arc::clone(netplay);
         let exit_allowed = Arc::clone(&exit_allowed);
         move |save_first| {
             let Some(ui) = weak.upgrade() else { return };
@@ -279,11 +296,21 @@ pub(crate) fn bind_window_exit_controls(
                 let _ = ui.window().hide();
                 let _ = slint::quit_event_loop();
             }
-            let (has_game, can_save) = {
+            let (has_game, is_lan, can_save) = {
                 let rt = runtime.borrow();
-                (rt.has_game(), rt.supports_save_state())
+                (
+                    rt.has_game(),
+                    rt.is_lan_match(),
+                    rt.supports_save_state() && !rt.is_lan_match(),
+                )
             };
-            if save_first && has_game && can_save {
+            let netplay_active = netplay.lock().unwrap().coordinator.is_active();
+            if is_lan || netplay_active {
+                let exit_allowed_inner = Arc::clone(&exit_allowed);
+                super::netplay::shutdown_for_app_exit(&ui, &runtime, &netplay, &io, move |ui| {
+                    finish_quit(ui, &exit_allowed_inner);
+                });
+            } else if save_first && has_game && can_save {
                 let session_inner = session.clone();
                 let exit_allowed_inner = Arc::clone(&exit_allowed);
                 session.save_for_app_exit(&ui, &runtime.borrow(), move |ui, rt, saved| {

@@ -299,6 +299,7 @@ pub type LaunchConflictHandler =
     Box<dyn FnOnce(&AppWindow, Engine, String, LaunchSource, i32, u32) + Send>;
 
 struct ReadyLaunchPayload {
+    session_mode: retrobox_domain::netplay::SessionMode,
     input_config: Option<crate::prefs::ScopedInputConfig>,
     entry: library::GameEntry,
     state: Option<SaveArtifact>,
@@ -533,12 +534,56 @@ impl Session {
         );
     }
 
+    pub fn launch_lan_match(
+        &self,
+        ui: &AppWindow,
+        rt: &Runtime,
+        source: LaunchSource,
+        isolation: retrobox_domain::netplay::LanIsolationConfig,
+        audit: Arc<retrobox_domain::netplay::PersonalAccessAudit>,
+    ) {
+        self.launch_with_policy_and_precheck(
+            ui,
+            rt,
+            source,
+            -1,
+            retrobox_domain::netplay::SessionMode::LanMatch(isolation),
+            Some(audit),
+            None,
+            Box::new(|_, _, _, _, _, _| {}),
+        );
+    }
+
     pub fn launch_with_precheck(
         &self,
         ui: &AppWindow,
         rt: &Runtime,
         source: LaunchSource,
         slot: i32,
+        precheck: Option<PreLaunchSyncHook>,
+        on_conflict: LaunchConflictHandler,
+    ) {
+        self.launch_with_policy_and_precheck(
+            ui,
+            rt,
+            source,
+            slot,
+            retrobox_domain::netplay::SessionMode::Local,
+            None,
+            precheck,
+            on_conflict,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_with_policy_and_precheck(
+        &self,
+        ui: &AppWindow,
+        rt: &Runtime,
+        source: LaunchSource,
+        slot: i32,
+        session_mode: retrobox_domain::netplay::SessionMode,
+        audit: Option<Arc<retrobox_domain::netplay::PersonalAccessAudit>>,
         precheck: Option<PreLaunchSyncHook>,
         on_conflict: LaunchConflictHandler,
     ) {
@@ -635,6 +680,14 @@ impl Session {
                     }
                     .to_owned()
                 };
+                // 在解析任何单机存档路径或触发云同步前先行检查联机隔离策略。
+                if let Some(iso) = session_mode.lan_config() {
+                    let core_saves_root = core_save_dir_for(&sram_dir, "__probe__")
+                        .parent()
+                        .unwrap_or(&sram_dir)
+                        .to_path_buf();
+                    iso.validate_against(&sram_dir, &core_saves_root, &bios)?;
+                }
                 // 大镜像（PSP/PS1/3DS，超过 LAZY_ROM_LIMIT）流式校验哈希、不整读进
                 // 内存：bytes 为空时由 need_fullpath 核心按路径加载。
                 let (entry, bytes) = match source {
@@ -715,6 +768,51 @@ impl Session {
                 let core_available = profile.is_some_and(|p| {
                     retrobox_platform::cores::resolve_core_path(p).is_some_and(|path| path.exists())
                 });
+                if let Some(iso) = session_mode.lan_config() {
+                    let netplay_profile = retrobox_domain::netplay::netplay_profile_for(&entry.platform)
+                        .filter(|p| p.level >= retrobox_domain::netplay::NetplayCompatLevel::L1Lockstep)
+                        .ok_or_else(|| {
+                            if en {
+                                format!("{} is not enabled for LAN netplay yet", platforms::display_for(&entry.platform))
+                            } else {
+                                format!("{} 暂未通过局域网联机验证", platforms::display_for(&entry.platform))
+                            }
+                        })?;
+                    let platform_save_dir = core_save_dir_for(&sram_dir, &entry.platform);
+                    iso.validate_against(&sram_dir, &platform_save_dir, &bios)?;
+                    check_launch_readiness(profile, core_available, false)?;
+                    let exe = env::current_exe().map_err(|e| e.to_string())?;
+                    #[cfg(debug_assertions)]
+                    let exe = env::var_os("RETROBOX_TEST_BINARY").map(PathBuf::from).unwrap_or(exe);
+                    let display = platforms::display_for(&entry.platform);
+                    let opts = resolve_launch_display_options(
+                        &display_profiles,
+                        &entry.platform,
+                        &entry.id,
+                    );
+                    let mut isolated_cfg = iso.clone();
+                    isolated_cfg.warmup_frames = netplay_profile.warmup_frames;
+                    let core = runtime::core_process::Remote::start_netplay(
+                        &exe,
+                        &entry.path,
+                        &isolated_cfg,
+                        &entry.platform,
+                        opts,
+                        None,
+                    )
+                    .map_err(|e| format!("{display} 联机核心启动失败：{e}"))?;
+                    let _ = plat_id_for_ui;
+                    return Ok::<_, String>(LaunchOutcome::Ready(Box::new(ReadyLaunchPayload {
+                        session_mode: retrobox_domain::netplay::SessionMode::LanMatch(isolated_cfg),
+                        input_config: None,
+                        entry,
+                        state: None,
+                        remote: Some((Arc::new(core), None)),
+                        psp: None,
+                        local: None,
+                        precheck_note: None,
+                    })));
+                }
                 let platform_save_dir = core_save_dir_for(&sram_dir, &entry.platform);
                 let scoped_save = retrobox_save::uses_scoped_save_dir(&entry.platform);
                 post_transition_update(
@@ -732,6 +830,9 @@ impl Session {
                 );
                 let scoped_hint = if scoped_save {
                     let hint = record_scoped_target(&entry.id, &entry.platform, &entry.path);
+                    if let Some(a) = &audit {
+                        a.personal_scoped_flushes.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    }
                     let _ = retrobox_save::flush_disk_scoped_save_to_engine(
                         &engine.lock().unwrap(),
                         &platform_save_dir,
@@ -749,30 +850,38 @@ impl Session {
                     Some(slot as u32)
                 } else if scoped_save {
                     Some(NATIVE_SAVE_SLOT)
-                } else if entry.platform == "nes"
-                    && core_available
-                    && retrobox_sync::sync::battery::nes_id(&entry.sha256).as_deref()
-                        == Some(entry.id.as_str())
+                } else if entry.platform == "nes" && core_available
+                    && retrobox_sync::sync::battery::nes_id(&entry.sha256).as_deref() == Some(entry.id.as_str())
                 {
                     Some(retrobox_sync::sync::battery::BATTERY_SLOT)
                 } else {
                     None
                 };
                 let precheck_note = match (precheck_slot, precheck) {
-                    (Some(sync_slot), Some(hook)) => match hook(&entry.id, sync_slot) {
-                        PreLaunchSyncResult::Proceed(note) => note,
-                        PreLaunchSyncResult::Conflict(conflict_engine) => {
-                            return Ok(LaunchOutcome::Conflict {
-                                engine: conflict_engine,
-                                game_id: entry.id,
-                                source: conflict_source,
-                                slot,
-                                sync_slot,
-                            });
+                    (Some(sync_slot), Some(hook)) => {
+                        if let Some(a) = &audit {
+                            a.sync_prechecks.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                         }
-                    },
+                        match hook(&entry.id, sync_slot) {
+                            PreLaunchSyncResult::Proceed(note) => note,
+                            PreLaunchSyncResult::Conflict(conflict_engine) => {
+                                return Ok(LaunchOutcome::Conflict {
+                                    engine: conflict_engine,
+                                    game_id: entry.id,
+                                    source: conflict_source,
+                                    slot,
+                                    sync_slot,
+                                });
+                            }
+                        }
+                    }
                     _ => None,
                 };
+                if let Some(a) = &audit {
+                    if slot >= 0 {
+                        a.personal_slot_probes.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    }
+                }
                 let state = retrobox_save::probe_launch_slot(
                     &engine.lock().unwrap(),
                     &entry.id,
@@ -784,9 +893,15 @@ impl Session {
                     is_platform_bios_missing(&entry.platform)
                 };
                 check_launch_readiness(profile, core_available, bios_missing)?;
+                if let Some(a) = &audit {
+                    a.personal_sram_reads.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
                 let sram_bytes = std::fs::read(sram_file(&sram_dir, &entry.id)).ok();
                 let _ = std::fs::create_dir_all(&platform_save_dir);
                 if scoped_save {
+                    if let Some(a) = &audit {
+                        a.personal_scoped_restores.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    }
                     if let Err(err) = retrobox_save::prepare_scoped_save_before_launch(
                         &engine.lock().unwrap(),
                         &platform_save_dir,
@@ -956,9 +1071,17 @@ impl Session {
                     let _ = plat_id_for_ui;
                     let restored = state
                         .as_ref()
-                        .map(|s| restore_remote(&core, &entry.id, &entry.platform, s));
+                        .map(|s| {
+                            if let Some(a) = &audit {
+                                a.restore_state_injections.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                            }
+                            restore_remote(&core, &entry.id, &entry.platform, s)
+                        });
                     if !matches!(restored, Some(Ok(()))) {
                         if let Some(sram) = &sram_bytes {
+                            if let Some(a) = &audit {
+                                a.restore_sram_injections.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                            }
                             let _ = core.restore_sram(sram);
                         }
                     }
@@ -1018,6 +1141,7 @@ impl Session {
                     None
                 };
                 Ok::<_, String>(LaunchOutcome::Ready(Box::new(ReadyLaunchPayload {
+                    session_mode,
                     input_config,
                     entry,
                     state,
@@ -1052,6 +1176,7 @@ impl Session {
                     }
                 };
                 let ReadyLaunchPayload {
+                    session_mode,
                     input_config,
                     entry,
                     state,
@@ -1060,6 +1185,8 @@ impl Session {
                     local,
                     precheck_note,
                 } = *payload;
+                let is_lan_match = session_mode.is_lan_match();
+                runtime.borrow_mut().set_session_mode(session_mode);
                 let restored = if let Some((core, restored)) = remote {
                     let mut rt = runtime.borrow_mut();
                     rt.audio.flush();
@@ -1127,9 +1254,10 @@ impl Session {
                 ui.set_current_game_title(entry.title.clone().into());
                 ui.set_current_game_platform(platforms::display_for(&entry.platform).into());
                 ui.set_current_game_touch(
-                    platforms::profile_for(&entry.platform).is_some_and(|p| p.touch),
+                    !is_lan_match
+                        && platforms::profile_for(&entry.platform).is_some_and(|p| p.touch),
                 );
-                ui.set_current_can_save_state(runtime.borrow().supports_save_state());
+                ui.set_current_can_save_state(!is_lan_match && runtime.borrow().supports_save_state());
                 if let Some((idx, total)) = runtime.borrow().disc_status() {
                     ui.set_disc_index(idx as i32);
                     ui.set_disc_total(total as i32);
@@ -1164,28 +1292,34 @@ impl Session {
                         }
                     }
                 }
-                let library = session.library.clone();
-                session.io.run(
-                    move || {
-                        let mut catalog = library.lock().unwrap();
-                        let id = entry.id.clone();
-                        if imported {
-                            catalog.upsert_entry(entry);
-                        }
-                        catalog.mark_played(&id)
-                    },
-                    |ui, _, result| {
-                        if result.is_err() {
-                            show_load_error(ui, "无法保存游玩记录 / Library write failed");
-                        }
-                    },
-                );
+                if !is_lan_match {
+                    let library = session.library.clone();
+                    session.io.run(
+                        move || {
+                            let mut catalog = library.lock().unwrap();
+                            let id = entry.id.clone();
+                            if imported {
+                                catalog.upsert_entry(entry);
+                            }
+                            catalog.mark_played(&id)
+                        },
+                        |ui, _, result| {
+                            if result.is_err() {
+                                show_load_error(ui, "无法保存游玩记录 / Library write failed");
+                            }
+                        },
+                    );
+                }
             },
         );
     }
 
     pub fn load(&self, ui: &AppWindow, runtime: &Runtime, auto: bool) {
         if ui.get_busy() {
+            return;
+        }
+        if runtime.is_lan_match() {
+            ui.set_state_message("disabled".into());
             return;
         }
         if !runtime.supports_save_state() {
@@ -1259,6 +1393,12 @@ impl Session {
         on_done: Option<Box<dyn FnOnce(&AppWindow, &Rc<RefCell<Runtime>>, bool) + Send>>,
     ) {
         if ui.get_busy() {
+            return;
+        }
+        if rt.is_lan_match() {
+            if !exit && !quit_app {
+                ui.set_state_message("disabled".into());
+            }
             return;
         }
         // 核心不支持即时存档（retro_serialize_size == 0，如 ruffle / FreeJ2ME）：
@@ -1362,7 +1502,7 @@ impl Session {
             return;
         }
         let en = ui.get_is_english();
-        let (remote, active_id, platform) = {
+        let (remote, active_id, platform, lan_isolation) = {
             let mut rt = runtime.borrow_mut();
             rt.input.stop_active_rumble();
             rt.audio.flush();
@@ -1373,6 +1513,7 @@ impl Session {
                 rt.remote.take(),
                 rt.active_game_id.clone(),
                 rt.platform.clone(),
+                rt.session_mode().lan_config().cloned(),
             )
         };
         if let Some(core) = remote {
@@ -1380,7 +1521,7 @@ impl Session {
             let io = self.io.clone();
             let engine = self.engine.clone();
             let library = self.library.clone();
-            let scoped_save = retrobox_save::uses_scoped_save_dir(&platform);
+            let scoped_save = lan_isolation.is_none() && retrobox_save::uses_scoped_save_dir(&platform);
             let session_done = self.clone();
             let weak_progress = ui.as_weak();
             ui.set_busy(true);
@@ -1389,11 +1530,15 @@ impl Session {
                 if saved { 1 } else { 0 },
                 if scoped_save { 35 } else { 55 },
                 if en {
-                    if scoped_save {
+                    if lan_isolation.is_some() {
+                        "Closing isolated netplay session…"
+                    } else if scoped_save {
                         "Flushing native save & closing core…"
                     } else {
                         "Saving battery RAM & closing core…"
                     }
+                } else if lan_isolation.is_some() {
+                    "正在清理联机隔离会话…"
                 } else if scoped_save {
                     "正在安全刷新原生存档与核心…"
                 } else {
@@ -1401,9 +1546,28 @@ impl Session {
                 },
                 "",
             );
-            if scoped_save || (core.supports_sram && !core.is_core_lost()) {
+            if lan_isolation.is_some() || scoped_save || (core.supports_sram && !core.is_core_lost()) {
                 io.run_core(
                     move || {
+                        if let Some(iso) = lan_isolation {
+                            core.shutdown_and_wait();
+                            clear_active_wiiu_mods();
+                            let _ = iso.cleanup();
+                            post_transition_update(
+                                &weak_progress,
+                                "exiting",
+                                2,
+                                92,
+                                if en {
+                                    "Finalizing core shutdown…"
+                                } else {
+                                    "正在安全退出核心…"
+                                }
+                                .to_owned(),
+                                String::new(),
+                            );
+                            return None;
+                        }
                         if core.supports_sram && !core.is_core_lost() {
                             if let Some(id) = active_id.as_ref() {
                                 if let Some(bytes) = core.sram_snapshot() {
@@ -1514,22 +1678,23 @@ impl Session {
         runtime: &Rc<RefCell<Runtime>>,
         done: impl FnOnce(&AppWindow) + Send + 'static,
     ) {
-        let (remote, id, platform, local_sram) = {
+        let (remote, id, platform, local_sram, lan_isolation) = {
             let mut rt_b = runtime.borrow_mut();
             rt_b.input.stop_active_rumble();
             rt_b.audio.flush();
             if let Some(core) = rt_b.remote.as_ref() {
                 core.set_paused(true);
             }
+            let lan_isolation = rt_b.session_mode().lan_config().cloned();
             let remote = rt_b.remote.take();
             let id = rt_b.active_game_id.clone();
             let platform = rt_b.platform.clone();
-            let local_sram = if remote.is_none() {
+            let local_sram = if remote.is_none() && lan_isolation.is_none() {
                 rt_b.sram_snapshot()
             } else {
                 None
             };
-            (remote, id, platform, local_sram)
+            (remote, id, platform, local_sram, lan_isolation)
         };
         let sram_dir = self.sram_dir.clone();
         if let Some(core) = remote {
@@ -1543,7 +1708,13 @@ impl Session {
                 1,
                 55,
                 if en {
-                    "Saving progress & shutting down…"
+                    if lan_isolation.is_some() {
+                        "Closing isolated netplay session…"
+                    } else {
+                        "Saving progress & shutting down…"
+                    }
+                } else if lan_isolation.is_some() {
+                    "正在清理联机隔离会话并关闭…"
                 } else {
                     "正在安全保存进度并关闭…"
                 },
@@ -1551,6 +1722,12 @@ impl Session {
             );
             self.io.run_core(
                 move || {
+                    if let Some(iso) = lan_isolation {
+                        core.shutdown_and_wait();
+                        clear_active_wiiu_mods();
+                        let _ = iso.cleanup();
+                        return;
+                    }
                     if core.supports_sram && !core.is_core_lost() {
                         if let Some(id) = id.as_ref() {
                             if let Some(bytes) = core.sram_snapshot() {
@@ -1624,15 +1801,21 @@ impl Session {
     }
 
     fn finish_leave(&self, ui: &AppWindow, runtime: &Rc<RefCell<Runtime>>, saved: bool) {
-        let sram_pair = {
+        let lan_isolation = runtime.borrow().session_mode().lan_config().cloned();
+        let sram_pair = if lan_isolation.is_none() {
             let rt_b = runtime.borrow();
             rt_b.active_game_id.clone().zip(rt_b.sram_snapshot())
+        } else {
+            None
         };
         let sram_dir = self.sram_dir.clone();
         if let Some((id, bytes)) = sram_pair {
             self.io.run(move || write_sram_atomic(&sram_dir, &id, &bytes), |_, _, _| {});
         }
         runtime.borrow_mut().unload_game();
+        if let Some(iso) = lan_isolation {
+            self.io.run_core(move || { let _ = iso.cleanup(); }, |_, _, _| {});
+        }
         runtime.borrow_mut().input.clear_desktop();
         runtime.borrow().audio.flush();
         self.io.run_core(clear_active_wiiu_mods, |_, _, _| {});

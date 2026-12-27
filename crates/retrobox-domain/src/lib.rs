@@ -9,6 +9,7 @@
 
 pub mod credentials;
 pub mod input;
+pub mod netplay;
 pub mod platform;
 pub mod save;
 

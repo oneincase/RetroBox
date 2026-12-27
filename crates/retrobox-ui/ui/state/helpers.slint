@@ -17,6 +17,31 @@ export global UiText {
         return platform != "PSV" && platform != "WIIU" && platform != "FLASH" && platform != "JAVA";
     }
 
+    pure public function supports-netplay-hint(platform: string) -> bool {
+        return platform == "NES";
+    }
+
+    pure public function netplay-tier-badge(is-english: bool, platform: string) -> string {
+        return platform == "NES"
+            ? tx(is-english, "LAN Ready · L1 (FCEUmm)", "支持局域网联机 · L1 (FCEUmm)")
+            : tx(is-english, "Local Only · Core unverified for LAN", "仅限本地游玩 · 该核心尚未通过联机验证");
+    }
+
+    pure public function netplay-phase-label(is-english: bool, phase: string) -> string {
+        if phase == "listening" { return tx(is-english, "Waiting for guest", "等待客机接入"); }
+        if phase == "connecting" { return tx(is-english, "Connecting…", "正在连接…"); }
+        if phase == "authenticating" { return tx(is-english, "Authenticating…", "正在双向准入校验…"); }
+        if phase == "checking" { return tx(is-english, "Checking compatibility…", "正在比对内容与核心兼容…"); }
+        if phase == "lobby" { return tx(is-english, "Lobby · Waiting for Ready", "房间大厅 · 等待准备"); }
+        if phase == "preparing" { return tx(is-english, "Warming up & verifying init digest…", "正在预热并校验起始摘要…"); }
+        if phase == "running" { return tx(is-english, "In Match (Lockstep)", "局中锁步对战"); }
+        if phase == "paused" { return tx(is-english, "Synchronized Pause", "全员同步暂停"); }
+        if phase == "stalled" { return tx(is-english, "Stalled / Timed out", "连接阻塞或超时"); }
+        if phase == "desynced" { return tx(is-english, "Desync Detected (Frozen)", "检测到失步（已冻结）"); }
+        if phase == "ended" { return tx(is-english, "Match Ended", "联机对局已结束"); }
+        return tx(is-english, "Not Connected", "未创建或加入房间");
+    }
+
     pure public function relative-time(is-english: bool, now-unix: int, seconds: int) -> string {
         if (seconds <= 0) { return ""; }
         let delta = Math.max(0, now-unix - seconds);

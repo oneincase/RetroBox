@@ -10,7 +10,7 @@ import { PillButton } from "components/pill_button.slint";
 import {
     LibraryGame, LibraryGameRow, PlatformChip, PlatformCard, BiosFileInfo, CoreFileInfo,
     SaveSlotInfo, CoreOptionItem, PerfSample, SyncBackupItem, RomFolderItem, KeyBindingItem,
-    ConnectedPadItem, PortDeviceOption, WiiuModItem
+    ConnectedPadItem, PortDeviceOption, WiiuModItem, NetplaySeatInfo, NetplayRequestItem
 } from "models.slint";
 import { UiText } from "state/helpers.slint";
 import { HomePage } from "pages/home_page.slint";
@@ -27,6 +27,8 @@ import { CoreOptionsOverlay } from "pages/core_options_overlay.slint";
 import { WiiuModsOverlay } from "pages/wiiu_mods_overlay.slint";
 import { AboutOverlay } from "pages/about_overlay.slint";
 import { LaunchExitOverlay } from "pages/launch_exit_overlay.slint";
+import { NetplayRoomOverlay } from "pages/netplay_room_overlay.slint";
+import { NetplayHudOverlay } from "pages/netplay_hud_overlay.slint";
 
 export component AppWindow inherits Window {
     preferred-width: 1280px;
@@ -248,6 +250,90 @@ export component AppWindow inherits Window {
     in-out property <string> webdav-password: "";
     in-out property <string> sync-passphrase: "";
     in-out property <string> batch-sync-summary: "";
+
+    // ── LAN 联机房间与局中 HUD 绑定契约（LAN-D） ──
+    in-out property <bool> netplay-open: false;
+    in-out property <bool> netplay-in-match: false;
+    in-out property <string> netplay-role: "host";
+    in-out property <bool> netplay-active: false;
+    in-out property <string> netplay-phase: "idle";
+    in-out property <bool> netplay-in-single-player: false;
+    in-out property <LibraryGame> netplay-game;
+    in-out property <bool> netplay-game-supported: false;
+    in-out property <string> netplay-rom-sha-short: "";
+    in-out property <string> netplay-rom-path-hint: "";
+    in-out property <string> netplay-nickname: "Player";
+    in-out property <[string]> netplay-interfaces: [];
+    in-out property <int> netplay-iface-index: 0;
+    in-out property <int> netplay-delay-frames: 2;
+    in-out property <string> netplay-host-endpoint: "";
+    in-out property <string> netplay-host-fingerprint: "";
+    in-out property <string> netplay-invite-code: "";
+    in-out property <int> netplay-invite-seconds-left: 0;
+    in-out property <image> netplay-invite-qr;
+    in-out property <string> netplay-join-mode: "invite";
+    in-out property <string> netplay-join-invite-input: "";
+    in-out property <string> netplay-join-addr-input: "";
+    in-out property <string> netplay-join-fp-input: "";
+    in-out property <string> netplay-sas-code: "";
+    in-out property <bool> netplay-compat-checked: false;
+    in-out property <bool> netplay-compat-ok: false;
+    in-out property <string> netplay-compat-diffs: "";
+    in-out property <string> netplay-local-match-label: "";
+    in-out property <[NetplaySeatInfo]> netplay-seats: [];
+    in-out property <[NetplayRequestItem]> netplay-pending-requests: [];
+    in-out property <string> netplay-probe-status: "idle";
+    in-out property <string> netplay-probe-summary: "";
+    in-out property <bool> netplay-probe-warning: false;
+    in-out property <int> netplay-test-flash-seat: -1;
+    in-out property <bool> netplay-local-ready: false;
+    in-out property <bool> netplay-can-ready: false;
+    in-out property <bool> netplay-can-start: false;
+    in-out property <string> netplay-error-message: "";
+    in-out property <bool> netplay-hud-enabled: true;
+    in-out property <int> netplay-epoch: 1;
+    in-out property <int> netplay-assigned-seat: 0;
+    in-out property <int> netplay-verified-frame: -1;
+    in-out property <int> netplay-executed-frame: -1;
+    in-out property <int> netplay-wait-count: 0;
+    in-out property <int> netplay-max-stall-ms: 0;
+    in-out property <int> netplay-audio-underruns: 0;
+    in-out property <bool> netplay-waiting-notice: false;
+    in-out property <bool> netplay-stall-warning: false;
+    in-out property <bool> netplay-desynced: false;
+    in-out property <int> netplay-desync-frame: -1;
+    in-out property <bool> netplay-has-trace: false;
+    in-out property <int> netplay-resume-delay: 2;
+    in-out property <string> netplay-hud-summary: "";
+
+    callback open-netplay-for-detail();
+    callback open-netplay-join();
+    callback netplay-switch-role(string);
+    callback netplay-cycle-iface(int);
+    callback netplay-step-delay(int);
+    callback netplay-create-room();
+    callback netplay-refresh-invite();
+    callback netplay-revoke-invite();
+    callback netplay-copy-invite();
+    callback netplay-copy-endpoint();
+    callback netplay-paste-clipboard();
+    callback netplay-approve-request(int);
+    callback netplay-reject-request(int);
+    callback netplay-join-room();
+    callback netplay-pick-local-rom();
+    callback netplay-test-input();
+    callback netplay-swap-seats();
+    callback netplay-toggle-ready();
+    callback netplay-run-probe();
+    callback netplay-start-match();
+    callback netplay-leave-room();
+    callback netplay-exit-single-player-first();
+    callback netplay-request-pause();
+    callback netplay-request-resume(int);
+    callback netplay-request-rematch();
+    callback netplay-export-trace();
+    callback netplay-toggle-hud();
+    callback netplay-open-room();
     in-out property <[SyncBackupItem]> sync-backups: [];
     in-out property <int> bios-filter-mode: 0;
     in-out property <string> key-prompt-style: "auto";
@@ -637,6 +723,7 @@ export component AppWindow inherits Window {
             else if n == 13 { if !current-can-save-state && detail.platform == "WIIU" { open-wiiu-mods(); } else { ask-confirm-delete-slot(); } }
             else if n == 14 { open-rom-folder(); }
             else if n == 15 { ask-confirm-remove-game(); }
+            else if n == 16 { detail-open = false; open-netplay-for-detail(); }
         } else if pause-open {
             if n == 0 { toggle-pause(); }
             else if n == 1 { slot = Math.mod(slot + 1, manual-slot-count); }
@@ -718,7 +805,7 @@ export component AppWindow inherits Window {
 
     // ── 焦点引擎：分区计数与移动 ──
     pure function zone-count(zone: int) -> int {
-        if (drawer-open) { return zone == 0 ? 5 : 0; }
+        if (drawer-open) { return zone == 0 ? 6 : 0; }
         if (zone == 0) { return current-page == "settings" ? 1 : 7; }
         if (current-page == "home") {
             return zone == 1 ? (recent-games.length == 0 ? 2 : recent-games.length)
@@ -881,6 +968,17 @@ export component AppWindow inherits Window {
             else if action == "confirm" { mapper-activate(pause-input-index); }
             return;
         }
+        if netplay-open {
+            if text-edit-active {
+                if action == "back" { focus-home(); }
+                return;
+            }
+            if action == "back" || action == "menu" {
+                if !netplay-active { netplay-open = false; focus-home(); }
+                else if netplay-in-match { netplay-open = false; focus-home(); }
+            }
+            return;
+        }
         if wiiu-mods-open {
             if action == "back" || action == "menu" { wiiu-mods-open = false; focus-home(); }
             else if wiiu-mods-loading { return; }
@@ -953,9 +1051,10 @@ export component AppWindow inherits Window {
                 if detail-open {
                     if menu-index >= 13 {
                         let has-left-btn = current-can-save-state || detail.platform == "WIIU";
-                        menu-index = menu-index == 13 ? 10 : menu-index == 14 ? (has-left-btn ? 11 : 10) : 12;
+                        menu-index = menu-index == 16 ? 5
+                            : menu-index == 13 ? 10 : menu-index == 14 ? (has-left-btn ? 11 : 10) : 12;
                     } else if menu-index >= 10 {
-                        menu-index = 5;
+                        menu-index = 16;
                     } else if !current-can-save-state && menu-index == 4 {
                         menu-index = 0;
                     } else {
@@ -981,13 +1080,15 @@ export component AppWindow inherits Window {
                 }
             } else if action == "down" {
                 if detail-open {
-                    if menu-index >= 13 {
+                    if menu-index >= 13 && menu-index <= 15 {
                         // already on bottom toolbar row
+                    } else if menu-index == 16 {
+                        menu-index = 10;
                     } else if menu-index >= 10 {
                         let has-left-btn = current-can-save-state || detail.platform == "WIIU";
                         menu-index = menu-index == 10 ? (has-left-btn ? 13 : 14) : menu-index == 11 ? 14 : 15;
                     } else if menu-index == 5 {
-                        menu-index = 10;
+                        menu-index = 16;
                     } else if !current-can-save-state && menu-index == 0 {
                         menu-index = 4;
                     } else {
@@ -1072,7 +1173,7 @@ export component AppWindow inherits Window {
         if (drawer-open) {
             if (action == "back") { close-drawer-restore(); }
             else if (action == "up") { ui-index = Math.max(0, ui-index - 1); }
-            else if (action == "down") { ui-index = Math.min(4, ui-index + 1); }
+            else if (action == "down") { ui-index = Math.min(5, ui-index + 1); }
             else if (action == "confirm") { drawer-activate(ui-index); }
             return;
         }
@@ -1405,6 +1506,7 @@ export component AppWindow inherits Window {
         else if (index == 2) { toggle-language(); }
         else if (index == 3) { open-settings-at(0); }
         else if (index == 4) { about-open = true; }
+        else if (index == 5) { open-netplay-join(); }
     }
 
     changed settings-category => { if settings-category != 5 { capturing-action = ""; picker-index = -1; } manual-open = false; focus-home(); }
@@ -2012,9 +2114,18 @@ export component AppWindow inherits Window {
             detail-wiiu-mods-enabled-count: root.detail-wiiu-mods-enabled-count;
             detail-wiiu-mods-summary: root.detail-wiiu-mods-summary;
             pause-wiiu-mods-count: root.pause-wiiu-mods-count;
+            netplay-in-match: root.netplay-in-match;
+            netplay-is-host: root.netplay-role == "host";
+            netplay-hud-enabled: root.netplay-hud-enabled;
+            netplay-hud-summary: root.netplay-hud-summary;
             select-action(n) => { root.select-action(n); }
             confirm-action => { root.confirm-action(); }
             delete-selected-slot => { root.ask-confirm-delete-slot(); }
+            open-netplay-for-detail => { root.detail-open = false; root.open-netplay-for-detail(); }
+            netplay-sync-pause => { root.pause-open = false; root.netplay-request-pause(); }
+            netplay-open-room => { root.pause-open = false; root.netplay-open-room(); }
+            netplay-toggle-hud => { root.netplay-toggle-hud(); }
+            netplay-request-rematch => { root.pause-open = false; root.netplay-request-rematch(); }
             open-core-options => { root.open-core-options(); }
             open-wiiu-mods => { root.open-wiiu-mods(); }
             open-game-graphics => { root.open-game-graphics(); }
@@ -2198,6 +2309,100 @@ export component AppWindow inherits Window {
             app-version: root.app-version;
             open <=> root.about-open;
             close => { root.about-open = false; }
+        }
+
+        if root.current-page == "playing" && root.netplay-in-match : NetplayHudOverlay {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english;
+            in-match: root.netplay-in-match;
+            hud-enabled: root.netplay-hud-enabled;
+            pause-open: root.pause-open || root.netplay-open || root.app-exit-confirm-open;
+            is-host: root.netplay-role == "host";
+            phase: root.netplay-phase;
+            epoch: root.netplay-epoch;
+            delay-frames: root.netplay-delay-frames;
+            assigned-seat: root.netplay-assigned-seat;
+            verified-frame: root.netplay-verified-frame;
+            executed-frame: root.netplay-executed-frame;
+            wait-count: root.netplay-wait-count;
+            max-stall-ms: root.netplay-max-stall-ms;
+            audio-underruns: root.netplay-audio-underruns;
+            waiting-notice: root.netplay-waiting-notice;
+            stall-warning: root.netplay-stall-warning;
+            desynced: root.netplay-desynced;
+            desync-frame: root.netplay-desync-frame;
+            has-trace: root.netplay-has-trace;
+            resume-delay <=> root.netplay-resume-delay;
+            request-resume(d) => { root.netplay-request-resume(d); }
+            request-rematch => { root.netplay-request-rematch(); }
+            export-trace => { root.netplay-export-trace(); }
+            leave-netplay => { root.netplay-leave-room(); }
+            open-room => { root.netplay-open-room(); }
+        }
+
+        netplay-room := NetplayRoomOverlay {
+            width: parent.width; height: parent.height;
+            is-english: root.is-english;
+            open <=> root.netplay-open;
+            text-edit-active <=> root.text-edit-active;
+            role: root.netplay-role;
+            active: root.netplay-active;
+            phase: root.netplay-phase;
+            in-single-player: root.netplay-in-single-player;
+            selected-game: root.netplay-game;
+            game-supported: root.netplay-game-supported;
+            rom-sha-short: root.netplay-rom-sha-short;
+            selected-rom-path-hint: root.netplay-rom-path-hint;
+            nickname <=> root.netplay-nickname;
+            host-interfaces: root.netplay-interfaces;
+            host-iface-index: root.netplay-iface-index;
+            delay-frames <=> root.netplay-delay-frames;
+            host-endpoint: root.netplay-host-endpoint;
+            host-fingerprint: root.netplay-host-fingerprint;
+            invite-code: root.netplay-invite-code;
+            invite-seconds-left: root.netplay-invite-seconds-left;
+            invite-qr: root.netplay-invite-qr;
+            join-mode <=> root.netplay-join-mode;
+            join-invite-input <=> root.netplay-join-invite-input;
+            join-addr-input <=> root.netplay-join-addr-input;
+            join-fp-input <=> root.netplay-join-fp-input;
+            sas-code: root.netplay-sas-code;
+            compat-checked: root.netplay-compat-checked;
+            compat-ok: root.netplay-compat-ok;
+            compat-diffs: root.netplay-compat-diffs;
+            local-match-label: root.netplay-local-match-label;
+            seats: root.netplay-seats;
+            pending-requests: root.netplay-pending-requests;
+            probe-status: root.netplay-probe-status;
+            probe-summary: root.netplay-probe-summary;
+            probe-warning: root.netplay-probe-warning;
+            test-flash-seat: root.netplay-test-flash-seat;
+            local-ready: root.netplay-local-ready;
+            can-ready: root.netplay-can-ready;
+            can-start: root.netplay-can-start;
+            error-message: root.netplay-error-message;
+            close => { root.netplay-open = false; root.focus-home(); }
+            switch-role(r) => { root.netplay-switch-role(r); }
+            cycle-host-iface(d) => { root.netplay-cycle-iface(d); }
+            step-delay(d) => { root.netplay-step-delay(d); }
+            create-room => { root.netplay-create-room(); }
+            refresh-invite => { root.netplay-refresh-invite(); }
+            revoke-invite => { root.netplay-revoke-invite(); }
+            copy-invite => { root.netplay-copy-invite(); }
+            copy-endpoint => { root.netplay-copy-endpoint(); }
+            paste-clipboard => { root.netplay-paste-clipboard(); }
+            approve-request(cid) => { root.netplay-approve-request(cid); }
+            reject-request(cid) => { root.netplay-reject-request(cid); }
+            join-room => { root.netplay-join-room(); }
+            pick-local-rom => { root.netplay-pick-local-rom(); }
+            test-input => { root.netplay-test-input(); }
+            swap-seats => { root.netplay-swap-seats(); }
+            toggle-ready => { root.netplay-toggle-ready(); }
+            run-probe => { root.netplay-run-probe(); }
+            start-match => { root.netplay-start-match(); }
+            leave-room => { root.netplay-leave-room(); }
+            exit-single-player-first => { root.netplay-exit-single-player-first(); }
+            focus-home => { root.focus-home(); }
         }
 
         if picker-index >= 0 : Rectangle {

@@ -23,9 +23,10 @@ export component DrawerOverlay inherits Rectangle {
             { label: is-english ? "切换到中文" : "Switch to English" },
             { label: UiText.tx(is-english, "Settings", "设置") },
             { label: UiText.tx(is-english, "About & Licenses", "关于与开源许可") },
+            { label: UiText.tx(is-english, "LAN Netplay (Join / Host)", "局域网联机（创建 / 加入）") },
         ] : Rectangle {
-            x: 16px; y: 76px + i * 58px;
-            width: parent.width - 32px; height: 48px;
+            x: 16px; y: 76px + i * 50px;
+            width: parent.width - 32px; height: 44px;
             border-radius: 12px;
             background: ui-index == i || item-touch.has-hover ? Theme.bg-surface-hover : transparent;
             border-width: 2px; border-color: ui-index == i ? Theme.focus-ring : transparent;

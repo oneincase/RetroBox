@@ -787,7 +787,7 @@ fn p0_focus_fixes_cover_conflict_drawer_bios_and_manual_pairing() {
     assert_eq!(*choices.borrow(), vec!["remote"]);
     assert_eq!(ui.get_sync_status(), "synced");
 
-    // 2) 抽屉共 5 项（含关于与开源许可），关闭后恢复进入前的焦点
+    // 2) 抽屉末项为局域网联机，上移到关于与开源许可，关闭后恢复原焦点。
     ui.set_current_page("home".into());
     ui.set_recent_games(games(3));
     ui.set_ui_zone(1);
@@ -797,6 +797,8 @@ fn p0_focus_fixes_cover_conflict_drawer_bios_and_manual_pairing() {
     for _ in 0..10 {
         ui.invoke_ui_action("down".into());
     }
+    assert_eq!(ui.get_ui_index(), 5, "focus stops at LAN Netplay");
+    ui.invoke_ui_action("up".into());
     assert_eq!(ui.get_ui_index(), 4);
     ui.invoke_ui_action("confirm".into());
     assert!(!ui.get_drawer_open());
@@ -3830,13 +3832,15 @@ fn batch4b_focus_scroll_gamepad_reachability_and_confirm_dialog_fixes() {
     // Left/right on non-savestate detail must NOT jump to hidden slot row 2
     ui.invoke_ui_action("right".into());
     assert_eq!(ui.get_menu_index(), 0);
-    // Down skips hidden 1..3 -> 4 (Favorite) -> 5 (Close) -> 10 (Display toolbar!)
+    // Down skips hidden 1..3 -> 4 (Favorite) -> 5 (Close) -> 16 (LAN) -> 10 (Display toolbar)
     ui.invoke_ui_action("down".into());
     assert_eq!(ui.get_menu_index(), 4);
     ui.invoke_ui_action("down".into());
     assert_eq!(ui.get_menu_index(), 5);
     ui.invoke_ui_action("down".into());
-    assert_eq!(ui.get_menu_index(), 10, "down from Close enters bottom toolbar Display");
+    assert_eq!(ui.get_menu_index(), 16, "down from Close reaches LAN Netplay");
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 10, "down from LAN reaches the Display toolbar");
     ui.invoke_ui_action("right".into());
     assert_eq!(ui.get_menu_index(), 11);
     ui.invoke_ui_action("right".into());
@@ -5016,6 +5020,167 @@ fn wiiu_mods_loading_blocks_stale_actions_but_allows_back() {
     ui.set_wiiu_mods_loading(false);
     ui.invoke_ui_action("confirm".into());
     assert_eq!(toggles.get(), 1);
+}
+
+#[test]
+fn netplay_drawer_detail_and_room_hud_overlays_cover_host_guest_and_pause_flows() {
+    let ui = window();
+
+    // 1) 从快捷菜单第 6 项（索引 5）进入局域网联机大厅
+    let join_calls = Rc::new(Cell::new(0));
+    let jc = join_calls.clone();
+    ui.on_open_netplay_join(move || jc.set(jc.get() + 1));
+    ui.invoke_ui_action("menu".into());
+    assert!(ui.get_drawer_open());
+    for _ in 0..5 {
+        ui.invoke_ui_action("down".into());
+    }
+    assert_eq!(ui.get_ui_index(), 5);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(join_calls.get(), 1);
+    assert!(!ui.get_drawer_open());
+
+    // 2) 游戏详情页索引 16 可触发开启房主联机面板
+    let detail_calls = Rc::new(Cell::new(0));
+    let dc = detail_calls.clone();
+    ui.on_open_netplay_for_detail(move || dc.set(dc.get() + 1));
+    ui.set_detail(LibraryGame {
+        game_id: "nes-test".into(),
+        title: "TwinBee 2P".into(),
+        platform: "NES".into(),
+        ..Default::default()
+    });
+    ui.set_detail_open(true);
+    ui.set_menu_index(5);
+    ui.invoke_ui_action("down".into());
+    assert_eq!(ui.get_menu_index(), 16);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(detail_calls.get(), 1);
+    assert!(!ui.get_detail_open());
+
+    // 3) NetplayRoomOverlay 支持角色切换、文本输入焦点防误触、SAS 待审展示与座位 render
+    ui.set_netplay_open(true);
+    ui.set_netplay_role("host".into());
+    ui.set_netplay_active(true);
+    ui.set_netplay_phase("lobby".into());
+    ui.set_netplay_compat_checked(true);
+    ui.set_netplay_compat_ok(true);
+    ui.set_netplay_seats(ModelRc::new(VecModel::from(vec![
+        NetplaySeatInfo {
+            seat: 0,
+            occupied: true,
+            is_host: true,
+            display_name: "HostMac".into(),
+            input_hint: "Local Keyboard".into(),
+            ready: true,
+        },
+        NetplaySeatInfo {
+            seat: 1,
+            occupied: true,
+            is_host: false,
+            display_name: "GuestMac".into(),
+            input_hint: "Remote Peer (QUIC)".into(),
+            ready: true,
+        },
+    ])));
+    ui.set_netplay_pending_requests(ModelRc::new(VecModel::from(vec![NetplayRequestItem {
+        conn_id: 3,
+        guest_name: "Visitor".into(),
+        sas_code: "314159".into(),
+    }])));
+    ui.set_netplay_can_ready(true);
+    ui.set_netplay_can_start(true);
+    settle();
+    snapshot(&ui, "netplay-room-host-lobby");
+
+    // 文本输入中按 back/Esc 仅清焦点而不关闭弹窗
+    ui.set_text_edit_active(true);
+    ui.invoke_ui_action("back".into());
+    assert!(ui.get_netplay_open());
+    ui.set_text_edit_active(false);
+    ui.set_netplay_active(false);
+    ui.invoke_ui_action("back".into());
+    assert!(!ui.get_netplay_open());
+
+    // 4) 局中 HUD 暂停与失步覆盖层完整渲染
+    ui.set_current_page("playing".into());
+    ui.set_netplay_in_match(true);
+    ui.set_current_can_save_state(false);
+    ui.set_netplay_role("host".into());
+    ui.set_netplay_phase("paused".into());
+    ui.set_netplay_verified_frame(59);
+    ui.set_netplay_executed_frame(80);
+    settle();
+    snapshot(&ui, "netplay-hud-paused");
+
+    ui.set_netplay_phase("desynced".into());
+    ui.set_netplay_desynced(true);
+    ui.set_netplay_desync_frame(119);
+    ui.set_netplay_has_trace(true);
+    settle();
+    snapshot(&ui, "netplay-hud-desynced");
+}
+
+#[test]
+fn netplay_guest_path_b_compat_diff_and_in_match_pause_strip_flows() {
+    let ui = window();
+
+    // 1) Guest 角色切换（Path A <-> Path B）、单机冲突条与兼容差异摘要渲染
+    ui.set_netplay_open(true);
+    ui.set_netplay_role("guest".into());
+    ui.set_netplay_join_mode("manual".into());
+    ui.set_netplay_in_single_player(true);
+    ui.set_netplay_game_supported(true);
+    ui.set_netplay_game(LibraryGame {
+        game_id: "nes-superc".into(),
+        title: "Super C (USA)".into(),
+        platform: "NES".into(),
+        ..Default::default()
+    });
+    ui.set_netplay_rom_sha_short("a1b2c3d4e5f6".into());
+    ui.set_netplay_join_addr_input("192.168.1.44:52345".into());
+    ui.set_netplay_join_fp_input("0011:2233:4455:6677".into());
+    ui.set_netplay_active(true);
+    ui.set_netplay_phase("authenticating".into());
+    ui.set_netplay_sas_code("654321".into());
+    ui.set_netplay_compat_checked(true);
+    ui.set_netplay_compat_ok(false);
+    ui.set_netplay_compat_diffs("ROM SHA-256 mismatch · mapper differs".into());
+    settle();
+    snapshot(&ui, "netplay-room-guest-path-b");
+
+    // 2) Host 审批 Path B 待审连接（通过 / 拒绝回调路由）
+    let approved = Rc::new(Cell::new(0i32));
+    let rejected = Rc::new(Cell::new(0i32));
+    let ap = approved.clone();
+    let rj = rejected.clone();
+    ui.on_netplay_approve_request(move |cid| ap.set(cid));
+    ui.on_netplay_reject_request(move |cid| rj.set(cid));
+    ui.invoke_netplay_approve_request(7);
+    ui.invoke_netplay_reject_request(9);
+    assert_eq!(approved.get(), 7);
+    assert_eq!(rejected.get(), 9);
+
+    // 3) 联机局中 Pause 浮层控制条渲染并路由请求全局暂停与开房查看
+    ui.set_netplay_open(false);
+    ui.set_current_page("playing".into());
+    ui.set_netplay_in_match(true);
+    ui.set_netplay_role("host".into());
+    ui.set_netplay_phase("running".into());
+    ui.set_netplay_hud_summary("LAN P1 | RTT 8ms | delay 1f".into());
+    ui.set_pause_open(true);
+    let sync_pause_calls = Rc::new(Cell::new(0));
+    let spc = sync_pause_calls.clone();
+    ui.on_netplay_request_pause(move || spc.set(spc.get() + 1));
+    let open_room_calls = Rc::new(Cell::new(0));
+    let orc = open_room_calls.clone();
+    ui.on_netplay_open_room(move || orc.set(orc.get() + 1));
+    settle();
+    snapshot(&ui, "netplay-in-match-pause-overlay");
+    ui.invoke_netplay_request_pause();
+    assert_eq!(sync_pause_calls.get(), 1);
+    ui.invoke_netplay_open_room();
+    assert_eq!(open_room_calls.get(), 1);
 }
 
 #[test]

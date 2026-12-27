@@ -4987,6 +4987,7 @@ dependencies = [
  "retrobox-domain",
  "retrobox-emulator",
  "retrobox-library",
+ "retrobox-netplay",
  "retrobox-platform",
  "retrobox-save",
  "retrobox-sync",
@@ -5040,6 +5041,20 @@ dependencies = [
  "serde_json",
  "sha2",
  "zip",
+]
+
+[[package]]
+name = "retrobox-netplay"
+version = "0.3.1"
+dependencies = [
+ "quinn",
+ "rand 0.8.8",
+ "retrobox-domain",
+ "ring",
+ "rustls",
+ "rustls-pki-types",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

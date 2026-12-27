@@ -239,6 +239,10 @@ pub(super) fn bind_sync_and_pairing(
             }
             let (Some(id), platform, supports_save_state) = ({
                 let rt = runtime.borrow();
+                if rt.is_lan_match() {
+                    ui.set_sync_status("disabled".into());
+                    return;
+                }
                 (
                     rt.active_game_id.clone(),
                     rt.platform.clone(),
@@ -934,6 +938,7 @@ pub(super) fn start_main_loop(
     display: Rc<RefCell<graphics::Display>>,
     pairing_deadline: Arc<Mutex<Option<std::time::Instant>>>,
     vsync_active: Arc<AtomicBool>,
+    netplay: super::netplay::SharedNetplayUi,
 ) -> Rc<slint::Timer> {
     let timer = Rc::new(slint::Timer::default());
     let pace_timer = Rc::new(slint::Timer::default());
@@ -1197,11 +1202,15 @@ pub(super) fn start_main_loop(
                     );
                 }
             }
-            if ui.get_current_page() == "playing"
-                && !ui.get_pause_open()
-                && !ui.get_app_exit_confirm_open()
-                && !ui.get_busy()
-            {
+            let overlay_open = ui.get_pause_open() || ui.get_app_exit_confirm_open();
+            let netplay_active = {
+                let mut np = netplay.lock().unwrap();
+                super::netplay::drive_netplay_main_loop(&ui, &runtime, &mut np, &io, overlay_open);
+                np.coordinator.is_active()
+            };
+            let is_playing = ui.get_current_page() == "playing" && !ui.get_busy();
+            let is_lan = runtime.borrow().is_lan_match();
+            if is_playing && (is_lan || !overlay_open) {
                 let mut rt = runtime.borrow_mut();
                 rt.ensure_sim();
                 if ui.get_current_game_platform() == "WIIU" {
@@ -1244,7 +1253,7 @@ pub(super) fn start_main_loop(
                     None => {}
                 }
                 drop(rt);
-                if pause {
+                if pause && !overlay_open {
                     ui.invoke_toggle_pause();
                 }
             }
@@ -1297,10 +1306,7 @@ pub(super) fn start_main_loop(
                 }
             }
             display.borrow_mut().update(&ui, &mut runtime.borrow_mut());
-            let playing_unpaused = ui.get_current_page() == "playing"
-                && !ui.get_pause_open()
-                && !ui.get_app_exit_confirm_open()
-                && !ui.get_busy();
+            let playing_unpaused = is_playing && (is_lan || !overlay_open);
             let active_ui = ui.get_gamepad_connected()
                 || capturing_pad
                 || ui.get_pairing_status() == "waiting"
@@ -1310,6 +1316,7 @@ pub(super) fn start_main_loop(
                 || metadata_queue.has_pending()
                 || library_save_dirty.load(Ordering::Acquire)
                 || ui.get_scan_active()
+                || netplay_active
                 || auto_cycle;
             let (desired_interval_ms, continuous_vsync) = if playing_unpaused {
                 let disp = display.borrow();

@@ -8,6 +8,10 @@ use crate::libretro::{
     SensorState, MAX_CONTROLLER_PORTS, NEUTRAL_SENSOR_STATE,
 };
 use crate::sim_thread::{compute_paced_frame_duration, SimFrame};
+use retrobox_domain::netplay::{
+    sha256_bytes, ExecutedDigestSnapshot, FrameExecutedReport, FrameGate, FrameGateDecision,
+    LanIsolationConfig, NetplayPortInput, NETPLAY_PORTS,
+};
 use retrobox_domain::platform as platforms;
 use retrobox_video::graphics::Options as DisplayOptions;
 use std::{
@@ -91,6 +95,7 @@ const ENV_SAVE_DIR: &str = "RETROBOX_SAVE_DIR";
 const ENV_DISPLAY_OPTS: &str = "RETROBOX_DISPLAY_OPTS";
 const ENV_WIIU_ADDON_HINTS: &str = "RETROBOX_WIIU_ADDON_HINTS";
 const ENV_PORT_DEVICES: &str = "RETROBOX_PORT_DEVICES";
+const ENV_NETPLAY_ISOLATED: &str = "RETROBOX_NETPLAY_ISOLATED";
 
 const FRAME_STATUS_CORE_LOST: u8 = 1 << 0;
 const FRAME_STATUS_SHUTDOWN: u8 = 1 << 1;
@@ -116,6 +121,8 @@ const DISC_SET: u8 = 12;
 const RESTORE_SRAM: u8 = 13;
 const SET_CONTROLLER_DEVICE: u8 = 14;
 const SENSORS_SET: u8 = 15;
+const DIGEST: u8 = 16;
+const WORKER_STATS: u8 = 17;
 
 const LIMIT: usize = 128 * 1024 * 1024;
 const FRAME_QUEUE_CAPACITY: usize = 3;
@@ -317,11 +324,210 @@ pub struct Output {
     pub aspect: f32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkerDigest {
+    pub supported: bool,
+    pub state_bytes: u32,
+    pub state_sha256: [u8; 32],
+    pub has_sram: bool,
+    pub sram_bytes: u32,
+    pub sram_sha256: [u8; 32],
+    pub exec_count: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetplayStepKind {
+    Warmup,
+    MatchFrame,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetplayControlPhase {
+    PreStart,
+    Running,
+    Paused,
+    Ended,
+}
+
+pub struct NetplayFrameOutput {
+    pub output: Output,
+    pub video_sha256: [u8; 32],
+    pub audio_sha256: [u8; 32],
+}
+
+pub(crate) struct NetplayController {
+    phase: NetplayControlPhase,
+    warmup_target: u32,
+    warmup_done: u32,
+    next_frame: u64,
+    input_epoch: u64,
+    pending_token: u64,
+    token_seq: u64,
+    external_gate: Option<Box<dyn FrameGate>>,
+}
+
+impl NetplayController {
+    pub(crate) fn new(warmup_target: u32, external_gate: Option<Box<dyn FrameGate>>) -> Self {
+        Self {
+            phase: NetplayControlPhase::PreStart,
+            warmup_target,
+            warmup_done: 0,
+            next_frame: 0,
+            input_epoch: 1,
+            pending_token: 0,
+            token_seq: 1,
+            external_gate,
+        }
+    }
+
+    fn alloc_token(&mut self) -> u64 {
+        let tok = self.token_seq;
+        self.token_seq = self.token_seq.wrapping_add(1).max(1);
+        tok
+    }
+
+    fn issue_warmup_ticket(&mut self) -> io::Result<(u64, u64)> {
+        if self.phase != NetplayControlPhase::PreStart {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "warmup only permitted before match start",
+            ));
+        }
+        if self.warmup_done >= self.warmup_target {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "profile warmup frame budget exhausted",
+            ));
+        }
+        let tok = self.alloc_token();
+        self.pending_token = tok;
+        Ok((u64::from(self.warmup_done), tok))
+    }
+
+    fn begin_match(&mut self) -> io::Result<()> {
+        if self.phase != NetplayControlPhase::PreStart {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "match already started or ended",
+            ));
+        }
+        if self.warmup_done < self.warmup_target {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "profile warmup frames incomplete before start",
+            ));
+        }
+        self.phase = NetplayControlPhase::Running;
+        self.next_frame = 0;
+        self.pending_token = 0;
+        Ok(())
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        if paused && self.phase == NetplayControlPhase::Running {
+            self.phase = NetplayControlPhase::Paused;
+            self.pending_token = 0;
+        } else if !paused && self.phase == NetplayControlPhase::Paused {
+            self.phase = NetplayControlPhase::Running;
+        }
+    }
+
+    fn set_epoch(&mut self, new_epoch: u64) {
+        if new_epoch > self.input_epoch {
+            self.input_epoch = new_epoch;
+            self.pending_token = 0;
+        }
+    }
+
+    fn end(&mut self) {
+        self.phase = NetplayControlPhase::Ended;
+        self.pending_token = 0;
+    }
+
+    fn issue_match_ticket(&mut self, frame: u64, epoch: u64) -> io::Result<u64> {
+        if self.phase != NetplayControlPhase::Running {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "netplay match is not in Running phase",
+            ));
+        }
+        if frame != self.next_frame || epoch != self.input_epoch {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "netplay step out of frame/epoch order",
+            ));
+        }
+        let tok = self.alloc_token();
+        self.pending_token = tok;
+        Ok(tok)
+    }
+
+    fn authorize_and_consume(
+        &mut self,
+        kind: NetplayStepKind,
+        frame: u64,
+        epoch: u64,
+        token: u64,
+    ) -> io::Result<()> {
+        if token == 0 || token != self.pending_token {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "unauthorized netplay step token",
+            ));
+        }
+        match kind {
+            NetplayStepKind::Warmup => {
+                if self.phase != NetplayControlPhase::PreStart
+                    || self.warmup_done >= self.warmup_target
+                    || frame != u64::from(self.warmup_done)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "unauthorized netplay warmup step",
+                    ));
+                }
+                self.pending_token = 0;
+                self.warmup_done += 1;
+                Ok(())
+            }
+            NetplayStepKind::MatchFrame => {
+                if self.phase != NetplayControlPhase::Running
+                    || frame != self.next_frame
+                    || epoch != self.input_epoch
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "unauthorized netplay match step",
+                    ));
+                }
+                self.pending_token = 0;
+                self.next_frame += 1;
+                Ok(())
+            }
+        }
+    }
+}
+
 enum CtrlMsg {
     StepFrame {
         ports: [ControllerInput; MAX_CONTROLLER_PORTS],
         point: Option<PointerInput>,
         reply: mpsc::SyncSender<io::Result<Output>>,
+    },
+    AuthorizedStep {
+        kind: NetplayStepKind,
+        frame: u64,
+        epoch: u64,
+        token: u64,
+        ports: [ControllerInput; MAX_CONTROLLER_PORTS],
+        hash_av: bool,
+        reply: mpsc::SyncSender<io::Result<NetplayFrameOutput>>,
+    },
+    Digest {
+        reply: mpsc::SyncSender<io::Result<WorkerDigest>>,
+    },
+    WorkerStats {
+        reply: mpsc::SyncSender<io::Result<u64>>,
     },
     Save {
         reply: mpsc::SyncSender<io::Result<Vec<u8>>>,
@@ -401,9 +607,14 @@ struct RemoteState {
     frames: Mutex<VecDeque<SimFrame>>,
     key_events: Mutex<VecDeque<(bool, String)>>,
     frame_seq: AtomicU64,
+    netplay: Option<Mutex<NetplayController>>,
 }
 
 impl RemoteState {
+    fn is_netplay(&self) -> bool {
+        self.netplay.is_some()
+    }
+
     fn warmup_timeout(&self) -> Duration {
         if self.warmup.is_some() {
             WIIU_WARMUP_IDLE
@@ -913,6 +1124,72 @@ fn send_frame_rpc_with_scratch(
     })
 }
 
+fn netplay_forbidden_io() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "command forbidden during netplay session",
+    )
+}
+
+fn netplay_ports_to_controller(
+    ports: &[NetplayPortInput; NETPLAY_PORTS],
+) -> [ControllerInput; MAX_CONTROLLER_PORTS] {
+    std::array::from_fn(|i| ControllerInput {
+        buttons: ports[i].buttons,
+        lx: ports[i].lx,
+        ly: ports[i].ly,
+        rx: ports[i].rx,
+        ry: ports[i].ry,
+    })
+}
+
+fn hash_av_reply(image: Option<&(Arc<Vec<u8>>, u32, u32)>, audio: &[i16]) -> ([u8; 32], [u8; 32]) {
+    let v_hash = if let Some((pixels, w, h)) = image {
+        let mut buf = Vec::with_capacity(8 + pixels.len());
+        buf.extend_from_slice(&w.to_le_bytes());
+        buf.extend_from_slice(&h.to_le_bytes());
+        buf.extend_from_slice(pixels);
+        sha256_bytes(&buf)
+    } else {
+        [0u8; 32]
+    };
+    let a_hash = if audio.is_empty() {
+        [0u8; 32]
+    } else {
+        let mut raw = Vec::with_capacity(audio.len() * 2);
+        extend_i16_le_bytes(&mut raw, audio);
+        sha256_bytes(&raw)
+    };
+    (v_hash, a_hash)
+}
+
+#[cfg(any(unix, windows))]
+fn send_digest_rpc(s: &mut BufferedStream<Stream>) -> io::Result<WorkerDigest> {
+    s.write_all(&[DIGEST])?;
+    let mut pkt = [0u8; 1 + 4 + 32 + 1 + 4 + 32 + 8];
+    s.read_exact(&mut pkt)?;
+    let supported = pkt[0] != 0;
+    let state_bytes = u32::from_le_bytes([pkt[1], pkt[2], pkt[3], pkt[4]]);
+    let mut state_sha256 = [0u8; 32];
+    state_sha256.copy_from_slice(&pkt[5..37]);
+    let has_sram = pkt[37] != 0;
+    let sram_bytes = u32::from_le_bytes([pkt[38], pkt[39], pkt[40], pkt[41]]);
+    let mut sram_sha256 = [0u8; 32];
+    sram_sha256.copy_from_slice(&pkt[42..74]);
+    let exec_count = u64::from_le_bytes([
+        pkt[74], pkt[75], pkt[76], pkt[77], pkt[78], pkt[79], pkt[80], pkt[81],
+    ]);
+    Ok(WorkerDigest {
+        supported,
+        state_bytes,
+        state_sha256,
+        has_sram,
+        sram_bytes,
+        sram_sha256,
+        exec_count,
+    })
+}
+
 #[cfg(any(unix, windows))]
 fn handle_control(
     s: &mut BufferedStream<Stream>,
@@ -923,9 +1200,13 @@ fn handle_control(
     fps: &mut f64,
     rate: &mut f64,
 ) -> bool {
-    if !matches!(msg, CtrlMsg::Quit | CtrlMsg::StepFrame { .. }) {
+    if !matches!(
+        msg,
+        CtrlMsg::Quit | CtrlMsg::StepFrame { .. } | CtrlMsg::AuthorizedStep { .. }
+    ) {
         ensure_read_timeout(s, &mut scratch.last_timeout, TRANSFER_TIMEOUT);
     }
+    let is_netplay = state.is_netplay();
     match msg {
         CtrlMsg::Quit => {
             state.rumble.store(0, Ordering::Relaxed);
@@ -941,6 +1222,10 @@ fn handle_control(
             point,
             reply,
         } => {
+            if is_netplay {
+                let _ = reply.send(Err(netplay_forbidden_io()));
+                return true;
+            }
             let res = send_frame_rpc_with_scratch(
                 s,
                 shm,
@@ -960,7 +1245,72 @@ fn handle_control(
             });
             let _ = reply.send(res);
         }
+        CtrlMsg::AuthorizedStep {
+            kind,
+            frame,
+            epoch,
+            token,
+            ports,
+            hash_av,
+            reply,
+        } => {
+            let auth_res = match &state.netplay {
+                Some(mtx) => mtx
+                    .lock()
+                    .unwrap()
+                    .authorize_and_consume(kind, frame, epoch, token),
+                None => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "AuthorizedStep requires netplay session",
+                )),
+            };
+            if let Err(err) = auth_res {
+                let _ = reply.send(Err(err));
+                return true;
+            }
+            let res = send_frame_rpc_with_scratch(
+                s,
+                shm,
+                &ports,
+                None,
+                state.warmup_timeout(),
+                scratch,
+            )
+            .map(|f| {
+                let _ = apply_frame_reply_telemetry(state, &f, fps, rate);
+                let (video_sha256, audio_sha256) = if hash_av {
+                    hash_av_reply(f.image.as_ref(), &f.audio)
+                } else {
+                    ([0u8; 32], [0u8; 32])
+                };
+                NetplayFrameOutput {
+                    output: Output {
+                        image: f.image.map(|(arc, w, h)| ((*arc).clone(), w, h)),
+                        io_surface: f.io_surface,
+                        audio: f.audio,
+                        aspect: f.aspect,
+                    },
+                    video_sha256,
+                    audio_sha256,
+                }
+            });
+            let _ = reply.send(res);
+        }
+        CtrlMsg::Digest { reply } => {
+            let _ = reply.send(send_digest_rpc(s));
+        }
+        CtrlMsg::WorkerStats { reply } => {
+            let res = (|| -> io::Result<u64> {
+                s.write_all(&[WORKER_STATS])?;
+                number_u64(s)
+            })();
+            let _ = reply.send(res);
+        }
         CtrlMsg::Save { reply } => {
+            if is_netplay {
+                let _ = reply.send(Err(netplay_forbidden_io()));
+                return true;
+            }
             let res = (|| {
                 s.write_all(&[SAVE])?;
                 let bytes = receive(s, LIMIT)?;
@@ -972,6 +1322,10 @@ fn handle_control(
             let _ = reply.send(res);
         }
         CtrlMsg::Restore { data, reply } => {
+            if is_netplay {
+                let _ = reply.send(Err(netplay_forbidden_io()));
+                return true;
+            }
             let res = (|| {
                 if let Some(data) = data {
                     if data.is_empty() || data.len() > LIMIT {
@@ -992,6 +1346,10 @@ fn handle_control(
             let _ = reply.send(res);
         }
         CtrlMsg::RestoreSram { data, reply } => {
+            if is_netplay {
+                let _ = reply.send(false);
+                return true;
+            }
             let ok = (|| -> io::Result<bool> {
                 if data.is_empty() || data.len() > LIMIT {
                     return Ok(false);
@@ -1006,6 +1364,10 @@ fn handle_control(
             let _ = reply.send(ok);
         }
         CtrlMsg::SramSnapshot { reply } => {
+            if is_netplay {
+                let _ = reply.send(None);
+                return true;
+            }
             let res = (|| -> io::Result<Option<Vec<u8>>> {
                 s.write_all(&[SRAM])?;
                 let bytes = receive(s, LIMIT)?;
@@ -1028,6 +1390,10 @@ fn handle_control(
             let _ = reply.send(res);
         }
         CtrlMsg::OptionsSet { key, value, reply } => {
+            if is_netplay {
+                let _ = reply.send(Err("netplay session forbids core option changes".to_owned()));
+                return true;
+            }
             let res = (|| -> Result<Vec<CoreOptionEntry>, String> {
                 s.write_all(&[OPTIONS_SET]).map_err(|e| e.to_string())?;
                 send(s, key.as_bytes()).map_err(|e| e.to_string())?;
@@ -1048,6 +1414,10 @@ fn handle_control(
             let _ = reply.send(res);
         }
         CtrlMsg::OptionsReset { reply } => {
+            if is_netplay {
+                let _ = reply.send(Err(netplay_forbidden_io()));
+                return true;
+            }
             let res = (|| {
                 s.write_all(&[OPTIONS_RESET])?;
                 let payload = receive(s, LIMIT)?;
@@ -1060,6 +1430,10 @@ fn handle_control(
             let _ = reply.send(res);
         }
         CtrlMsg::SetDisc { index, reply } => {
+            if is_netplay {
+                let _ = reply.send(Err("netplay session forbids disc changes".to_owned()));
+                return true;
+            }
             let res = (|| -> Result<(u32, u32), String> {
                 s.write_all(&[DISC_SET]).map_err(|e| e.to_string())?;
                 s.write_all(&index.to_le_bytes())
@@ -1085,6 +1459,10 @@ fn handle_control(
             device_id,
             reply,
         } => {
+            if is_netplay {
+                let _ = reply.send(false);
+                return true;
+            }
             let ok = (|| -> io::Result<bool> {
                 s.write_all(&[SET_CONTROLLER_DEVICE])?;
                 s.write_all(&port.to_le_bytes())?;
@@ -1217,29 +1595,111 @@ fn actor_loop(
             continue;
         }
 
-        if let Err(err) = flush_key_events(&mut s, &state, &mut scratch.last_timeout) {
-            if state.running.load(Ordering::Acquire) {
-                *state.worker_lost.lock().unwrap() = Some(err.to_string());
+        // 联机会话严禁在未获 FrameGate 授权时私自采样端口、发送键盘回调或推进帧数。
+        let netplay_gate_step: Option<(u64, u64, [ControllerInput; MAX_CONTROLLER_PORTS])> =
+            if let Some(mtx) = &state.netplay {
+                let decision = {
+                    let mut guard = mtx.lock().unwrap();
+                    if guard.phase != NetplayControlPhase::Running {
+                        FrameGateDecision::Paused
+                    } else if let Some(gate) = guard.external_gate.as_mut() {
+                        let d = gate.poll_decision();
+                        if let FrameGateDecision::Ready {
+                            frame,
+                            input_epoch,
+                            ports,
+                            auth_token,
+                        } = d
+                        {
+                            if auth_token != 0
+                                && frame == guard.next_frame
+                                && input_epoch == guard.input_epoch
+                            {
+                                guard.next_frame += 1;
+                                FrameGateDecision::Ready {
+                                    frame,
+                                    input_epoch,
+                                    ports,
+                                    auth_token,
+                                }
+                            } else {
+                                FrameGateDecision::Waiting
+                            }
+                        } else {
+                            if d == FrameGateDecision::End {
+                                guard.end();
+                                state.pump_enabled.store(false, Ordering::Release);
+                            }
+                            d
+                        }
+                    } else {
+                        FrameGateDecision::Waiting
+                    }
+                };
+                match decision {
+                    FrameGateDecision::Ready {
+                        frame,
+                        input_epoch,
+                        ports,
+                        ..
+                    } => Some((frame, input_epoch, netplay_ports_to_controller(&ports))),
+                    FrameGateDecision::Waiting
+                    | FrameGateDecision::Paused
+                    | FrameGateDecision::End => {
+                        match ctrl_rx.recv_timeout(Duration::from_millis(1)) {
+                            Ok(msg) => {
+                                if !handle_control(
+                                    &mut s,
+                                    shm.as_deref(),
+                                    &state,
+                                    msg,
+                                    &mut scratch,
+                                    &mut fps,
+                                    &mut rate,
+                                ) {
+                                    return;
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+
+        if netplay_gate_step.is_none() {
+            if let Err(err) = flush_key_events(&mut s, &state, &mut scratch.last_timeout) {
+                if state.running.load(Ordering::Acquire) {
+                    *state.worker_lost.lock().unwrap() = Some(err.to_string());
+                }
+                return;
             }
-            return;
-        }
-        if let Err(err) = flush_sensors(&mut s, &state, &mut scratch.last_timeout) {
-            if state.running.load(Ordering::Acquire) {
-                *state.worker_lost.lock().unwrap() = Some(err.to_string());
+            if let Err(err) = flush_sensors(&mut s, &state, &mut scratch.last_timeout) {
+                if state.running.load(Ordering::Acquire) {
+                    *state.worker_lost.lock().unwrap() = Some(err.to_string());
+                }
+                return;
             }
-            return;
         }
 
         let tick_idx = state.ticks.fetch_add(1, Ordering::Relaxed) + 1;
         let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
-        let ports = state.ports.lock().unwrap().sample();
-        let latched_tap = state.tap_point.swap(0, Ordering::AcqRel);
-        let point = unpack_point(if latched_tap != 0 {
-            latched_tap
+        let (ports, point, speed) = if let Some((_, _, gated_ports)) = netplay_gate_step {
+            (gated_ports, None, 1u32)
         } else {
-            state.point.load(Ordering::Relaxed)
-        });
-        let speed = state.speed.load(Ordering::Relaxed).clamp(1, 4);
+            let ports = state.ports.lock().unwrap().sample();
+            let latched_tap = state.tap_point.swap(0, Ordering::AcqRel);
+            let point = unpack_point(if latched_tap != 0 {
+                latched_tap
+            } else {
+                state.point.load(Ordering::Relaxed)
+            });
+            let speed = state.speed.load(Ordering::Relaxed).clamp(1, 4);
+            (ports, point, speed)
+        };
         let timeout = if tick_idx <= 30 || !first_video_seen {
             state.warmup_timeout()
         } else {
@@ -1255,6 +1715,44 @@ fn actor_loop(
             &mut scratch,
         ) {
             Ok(reply) => {
+                if let Some((frame, input_epoch, _)) = netplay_gate_step {
+                    let wants_digest = state.netplay.as_ref().is_some_and(|mtx| {
+                        mtx.lock()
+                            .unwrap()
+                            .external_gate
+                            .as_ref()
+                            .is_some_and(|g| g.wants_checkpoint_digest(frame, input_epoch))
+                    });
+                    let digest = if wants_digest {
+                        match send_digest_rpc(&mut s) {
+                            Ok(d) => Some(ExecutedDigestSnapshot {
+                                state_bytes: d.state_bytes,
+                                state_sha256: d.state_sha256,
+                                has_sram: d.has_sram,
+                                sram_bytes: d.sram_bytes,
+                                sram_sha256: d.sram_sha256,
+                                exec_count: d.exec_count,
+                            }),
+                            Err(err) => {
+                                if state.running.load(Ordering::Acquire) {
+                                    *state.worker_lost.lock().unwrap() = Some(err.to_string());
+                                }
+                                return;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(mtx) = &state.netplay {
+                        if let Some(gate) = mtx.lock().unwrap().external_gate.as_mut() {
+                            gate.on_frame_executed(FrameExecutedReport {
+                                frame,
+                                input_epoch,
+                                digest,
+                            });
+                        }
+                    }
+                }
                 if let Some(next_ft) =
                     apply_frame_reply_telemetry(&state, &reply, &mut fps, &mut rate)
                 {
@@ -1349,8 +1847,13 @@ fn actor_loop(
                 std::hint::spin_loop();
             }
         } else {
-            next_deadline = now;
-            thread::yield_now();
+            // 联机抖动恢复：允许至多 2 帧温和追平窗口，超限则重锚防止无限追帧爆速。
+            if state.is_netplay() && now.saturating_duration_since(next_deadline) <= frame_time * 2 {
+                thread::yield_now();
+            } else {
+                next_deadline = now;
+                thread::yield_now();
+            }
         }
     }
 }
@@ -1465,6 +1968,7 @@ fn build_remote_from_stream(
     is_wiiu: bool,
     quit_grace: Duration,
     save_dir: Option<PathBuf>,
+    netplay: Option<NetplayController>,
 ) -> io::Result<Remote> {
     let init_fps_milli = hs
         .fps
@@ -1500,6 +2004,7 @@ fn build_remote_from_stream(
         frames: Mutex::new(VecDeque::with_capacity(FRAME_QUEUE_CAPACITY)),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
+        netplay: netplay.map(Mutex::new),
     });
     let (ctrl_tx, ctrl_rx) = mpsc::channel();
     let actor_state = Arc::clone(&state);
@@ -1653,6 +2158,104 @@ impl Remote {
         port_devices: &[Option<u32>],
         on_progress: &mut dyn FnMut(u8, i32, &str),
     ) -> io::Result<Self> {
+        Self::start_unix_inner(
+            exe,
+            rom,
+            bios,
+            save_dir,
+            platform,
+            display,
+            addon_hints,
+            wiiu_mod_paths,
+            port_devices,
+            false,
+            None,
+            None,
+            on_progress,
+        )
+    }
+
+    /// 联机专用隔离进程启动入口（强制 `ENV_NETPLAY_ISOLATED=1`、独立临时目录、`FrameGate` 与初始关闭帧泵）。
+    pub fn start_netplay(
+        exe: &Path,
+        rom: &Path,
+        isolation: &LanIsolationConfig,
+        platform: &str,
+        display: DisplayOptions,
+        gate: Option<Box<dyn FrameGate>>,
+    ) -> io::Result<Self> {
+        if isolation.save_dir.as_os_str().is_empty()
+            || isolation.system_dir.as_os_str().is_empty()
+            || retrobox_domain::netplay::paths_overlap(&isolation.save_dir, &isolation.system_dir)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid netplay isolation directories",
+            ));
+        }
+        std::fs::create_dir_all(&isolation.save_dir)?;
+        std::fs::create_dir_all(&isolation.system_dir)?;
+        let controller = NetplayController::new(isolation.warmup_frames, gate);
+        #[cfg(unix)]
+        {
+            Self::start_unix_inner(
+                exe,
+                rom,
+                &isolation.system_dir,
+                Some(&isolation.save_dir),
+                platform,
+                display,
+                &[],
+                &[],
+                &[],
+                true,
+                Some(&isolation.isolated_root),
+                Some(controller),
+                &mut |_, _, _| {},
+            )
+        }
+        #[cfg(windows)]
+        {
+            Self::start_windows_inner(
+                exe,
+                rom,
+                &isolation.system_dir,
+                Some(&isolation.save_dir),
+                platform,
+                display,
+                &[],
+                &[],
+                &[],
+                true,
+                Some(&isolation.isolated_root),
+                Some(controller),
+                &mut |_, _, _| {},
+            )
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (exe, rom, platform, display, controller);
+            Err(io::Error::Unsupported.into())
+        }
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    fn start_unix_inner(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
+        platform: &str,
+        display: DisplayOptions,
+        addon_hints: &[PathBuf],
+        wiiu_mod_paths: &[PathBuf],
+        port_devices: &[Option<u32>],
+        netplay_isolated: bool,
+        worker_cwd: Option<&Path>,
+        netplay: Option<NetplayController>,
+        on_progress: &mut dyn FnMut(u8, i32, &str),
+    ) -> io::Result<Self> {
         use std::{
             os::unix::process::CommandExt,
             process::{Command, Stdio},
@@ -1683,6 +2286,9 @@ impl Remote {
             .arg(bios)
             .arg(platform)
             .stdin(Stdio::null());
+        if let Some(cwd) = worker_cwd {
+            cmd.current_dir(cwd);
+        }
         cmd.env(ENV_IPC_FD, "3");
         if shm_fd.is_some() {
             cmd.env(ENV_SHM_FD, "4");
@@ -1690,6 +2296,11 @@ impl Remote {
             cmd.env_remove(ENV_SHM_FD);
         }
         cmd.env(ENV_DISPLAY_OPTS, encode_display_opts(display));
+        if netplay_isolated {
+            cmd.env(ENV_NETPLAY_ISOLATED, "1");
+        } else {
+            cmd.env_remove(ENV_NETPLAY_ISOLATED);
+        }
         if let Some(dir) = save_dir {
             cmd.env(ENV_SAVE_DIR, dir);
         } else {
@@ -1810,6 +2421,7 @@ impl Remote {
             platform.eq_ignore_ascii_case("wiiu"),
             quit_grace_window_for_platform(platform),
             save_dir.map(Path::to_path_buf),
+            netplay,
         )
     }
 
@@ -1911,6 +2523,40 @@ impl Remote {
         port_devices: &[Option<u32>],
         on_progress: &mut dyn FnMut(u8, i32, &str),
     ) -> io::Result<Self> {
+        Self::start_windows_inner(
+            exe,
+            rom,
+            bios,
+            save_dir,
+            platform,
+            display,
+            addon_hints,
+            wiiu_mod_paths,
+            port_devices,
+            false,
+            None,
+            None,
+            on_progress,
+        )
+    }
+
+    #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
+    fn start_windows_inner(
+        exe: &Path,
+        rom: &Path,
+        bios: &Path,
+        save_dir: Option<&Path>,
+        platform: &str,
+        display: DisplayOptions,
+        addon_hints: &[PathBuf],
+        wiiu_mod_paths: &[PathBuf],
+        port_devices: &[Option<u32>],
+        netplay_isolated: bool,
+        worker_cwd: Option<&Path>,
+        netplay: Option<NetplayController>,
+        on_progress: &mut dyn FnMut(u8, i32, &str),
+    ) -> io::Result<Self> {
         use std::process::{Command, Stdio};
         let _profile = platforms::profile_for(platform).ok_or_else(invalid)?;
         if let Some(dir) = save_dir {
@@ -1930,6 +2576,9 @@ impl Remote {
             .arg(bios)
             .arg(platform)
             .stdin(Stdio::null());
+        if let Some(cwd) = worker_cwd {
+            cmd.current_dir(cwd);
+        }
         win_backend::configure_worker_command(&mut cmd);
         cmd.env(win_backend::ENV_IPC_PIPE, accept.pipe_name());
         cmd.env(win_backend::ENV_PARENT_PID, std::process::id().to_string());
@@ -1941,6 +2590,11 @@ impl Remote {
             cmd.env_remove(win_backend::ENV_SHM_SLOT_BYTES);
         }
         cmd.env(ENV_DISPLAY_OPTS, encode_display_opts(display));
+        if netplay_isolated {
+            cmd.env(ENV_NETPLAY_ISOLATED, "1");
+        } else {
+            cmd.env_remove(ENV_NETPLAY_ISOLATED);
+        }
         if let Some(dir) = save_dir {
             cmd.env(ENV_SAVE_DIR, dir);
         } else {
@@ -2020,6 +2674,7 @@ impl Remote {
             platform.eq_ignore_ascii_case("wiiu"),
             quit_grace_window_for_platform(platform),
             save_dir.map(Path::to_path_buf),
+            netplay,
         )
     }
 
@@ -2096,6 +2751,16 @@ impl Remote {
 
     /// 启用后台异步推帧泵（App 运行环使用；单元测试 `smoke.rs` 直接调 `frame()` 时不启用）。
     pub fn start_sim(&self) {
+        if self.state.is_netplay() {
+            let has_gate = self
+                .state
+                .netplay
+                .as_ref()
+                .is_some_and(|m| m.lock().unwrap().external_gate.is_some());
+            if !has_gate {
+                return;
+            }
+        }
         self.state.paused.store(false, Ordering::Release);
         self.state.pump_enabled.store(true, Ordering::Release);
     }
@@ -2104,8 +2769,15 @@ impl Remote {
         self.state.pump_enabled.load(Ordering::Acquire)
     }
 
+    pub fn is_netplay(&self) -> bool {
+        self.state.is_netplay()
+    }
+
     pub fn set_paused(&self, paused: bool) {
         self.state.paused.store(paused, Ordering::Release);
+        if let Some(mtx) = &self.state.netplay {
+            mtx.lock().unwrap().set_paused(paused);
+        }
         if paused {
             self.state.rumble.store(0, Ordering::Relaxed);
             for slot in &self.state.port_rumble {
@@ -2131,6 +2803,9 @@ impl Remote {
     }
 
     pub fn set_sensors(&self, sensors: &[SensorState; MAX_CONTROLLER_PORTS]) {
+        if self.state.is_netplay() {
+            return;
+        }
         if let Ok(mut guard) = self.state.sensors.lock() {
             *guard = *sensors;
             self.state.sensors_dirty.store(true, Ordering::Release);
@@ -2175,7 +2850,12 @@ impl Remote {
     }
 
     pub fn set_speed(&self, speed: u32) {
-        self.state.speed.store(speed.clamp(1, 4), Ordering::Relaxed);
+        let clamped = if self.state.is_netplay() {
+            1
+        } else {
+            speed.clamp(1, 4)
+        };
+        self.state.speed.store(clamped, Ordering::Relaxed);
     }
 
     pub(crate) fn cancel_touch(&self) {
@@ -2183,14 +2863,17 @@ impl Remote {
         self.state.tap_point.store(0, Ordering::Release);
     }
 
-    pub(crate) fn clear_ports(&self) {
+    pub fn clear_ports(&self) {
         self.cancel_touch();
         if let Ok(mut ports) = self.state.ports.lock() {
-            *ports = Default::default();
+            ports.clear();
         }
     }
 
     pub fn push_key_event(&self, down: bool, key: &str) {
+        if self.state.is_netplay() {
+            return;
+        }
         if let Ok(mut q) = self.state.key_events.lock() {
             if q.len() < 64 {
                 q.push_back((down, key.to_owned()));
@@ -2428,6 +3111,97 @@ impl Remote {
             point,
             reply,
         })?
+    }
+
+    /// 联机预热步进（仅在 `PreStart` 阶段执行档案规定的 `warmup_frames`）。
+    pub fn netplay_warmup_step(&self, hash_av: bool) -> io::Result<NetplayFrameOutput> {
+        let Some(mtx) = &self.state.netplay else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a netplay session",
+            ));
+        };
+        let (frame, token) = mtx.lock().unwrap().issue_warmup_ticket()?;
+        let ports = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
+        self.request(WARMUP_FRAME_TIMEOUT, |reply| CtrlMsg::AuthorizedStep {
+            kind: NetplayStepKind::Warmup,
+            frame,
+            epoch: 1,
+            token,
+            ports,
+            hash_av,
+            reply,
+        })?
+    }
+
+    /// 完成预热后进入正式联机开局。
+    pub fn begin_netplay_match(&self) -> io::Result<()> {
+        let Some(mtx) = &self.state.netplay else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a netplay session",
+            ));
+        };
+        mtx.lock().unwrap().begin_match()
+    }
+
+    /// 联机授权单帧推进（`Running` 阶段，顺序校验 `frame` 与 `epoch` 并注入全端口输入）。
+    pub fn step_netplay_frame(
+        &self,
+        frame: u64,
+        epoch: u64,
+        ports: &[NetplayPortInput; NETPLAY_PORTS],
+        hash_av: bool,
+    ) -> io::Result<NetplayFrameOutput> {
+        let Some(mtx) = &self.state.netplay else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a netplay session",
+            ));
+        };
+        let token = mtx.lock().unwrap().issue_match_ticket(frame, epoch)?;
+        let ctrl_ports = netplay_ports_to_controller(ports);
+        self.request(STEADY_FRAME_TIMEOUT, |reply| CtrlMsg::AuthorizedStep {
+            kind: NetplayStepKind::MatchFrame,
+            frame,
+            epoch,
+            token,
+            ports: ctrl_ports,
+            hash_av,
+            reply,
+        })?
+    }
+
+    /// 切换联机暂停状态，同时清零双方待采样端口并同步控制门控阶段。
+    pub fn set_netplay_paused(&self, paused: bool) {
+        self.clear_ports();
+        self.set_paused(paused);
+    }
+
+    /// 更新联机代次（暂停恢复后递增代次并清除待消耗票据）。
+    pub fn set_netplay_epoch(&self, new_epoch: u64) {
+        self.clear_ports();
+        if let Some(mtx) = &self.state.netplay {
+            mtx.lock().unwrap().set_epoch(new_epoch);
+        }
+    }
+
+    /// 结束联机门控，禁止任何后续步进但仍允许只读检查与 `Quit`。
+    pub fn end_netplay(&self) {
+        if let Some(mtx) = &self.state.netplay {
+            mtx.lock().unwrap().end();
+        }
+        self.state.pump_enabled.store(false, Ordering::Release);
+    }
+
+    /// 请求工作子进程返回当前完整逻辑状态和 SRAM 摘要以及已执行帧计数。
+    pub fn digest(&self) -> io::Result<WorkerDigest> {
+        self.request(TRANSFER_TIMEOUT, |reply| CtrlMsg::Digest { reply })?
+    }
+
+    /// 查询工作子进程只读执行计数（不触发核心序列化）。
+    pub fn worker_exec_count(&self) -> io::Result<u64> {
+        self.request(CONTROL_TIMEOUT, |reply| CtrlMsg::WorkerStats { reply })?
     }
 }
 
