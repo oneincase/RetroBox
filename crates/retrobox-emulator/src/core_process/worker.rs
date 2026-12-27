@@ -273,6 +273,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
     let mut last_sensor_mask = init_sensor_mask;
     let mut telemetry_tick = 0u64;
     let mut cached_cpu_us = process_cpu_us();
+    let mut audio_buffer = Vec::new();
     let mut reply_buf: Vec<u8> = Vec::with_capacity(8192);
     loop {
         let mut op = [0];
@@ -407,7 +408,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     pressed: ptr_flag == 1,
                 }));
                 let mut run = || unsafe {
-                    core.run_frame_into_shm(|need| {
+                    core.run_frame_into_shm(std::mem::take(&mut audio_buffer), |need| {
                         shm.as_mut().and_then(|m| m.slot_mut(shm_slot, need))
                     })
                 };
@@ -567,6 +568,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 }
                 reply_buf.extend_from_slice(&(audio_byte_len as u32).to_le_bytes());
                 extend_i16_le_bytes(&mut reply_buf, &audio.samples);
+                audio_buffer = audio.samples;
                 if let Some(msg_text) = core_msg {
                     let mb = msg_text.as_bytes();
                     if mb.len() > LIMIT {

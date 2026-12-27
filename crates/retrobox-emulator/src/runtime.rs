@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use crate::libretro::{
-    CoreControllerType, CoreInputDescriptor, LibretroCore, PixelFormat, PointerInput,
+    CoreControllerType, CoreInputDescriptor, LibretroCore, LocalFrame, PixelFormat, PointerInput,
     VideoFrame, MAX_CONTROLLER_PORTS,
 };
 use retrobox_domain::platform as platforms;
@@ -114,11 +114,45 @@ pub enum DeliveredFrame {
     },
 }
 
-/// 逆时针旋转 RGBA 缓冲 rotation × 90 度，返回旋转后的缓冲与尺寸。
+/// 返回已转正的帧和原始旋转值，后者用于校正显示宽高比。
+pub(crate) fn deliver_local_frame(frame: LocalFrame) -> (DeliveredFrame, u32) {
+    match frame {
+        LocalFrame::SharedRgba { pixels, width, height, rotation } if rotation & 3 == 0 => {
+            (DeliveredFrame::Rgba(pixels, width, height), rotation)
+        }
+        LocalFrame::Owned(vf) if vf.io_surface_id != 0 => (
+            DeliveredFrame::NativeIOSurface {
+                surface_id: vf.io_surface_id,
+                width: vf.width,
+                height: vf.height,
+                lease: retain_iosurface_lease(vf.io_surface_id),
+            },
+            vf.rotation,
+        ),
+        LocalFrame::SharedRgba { pixels, width, height, rotation } => {
+            let (rgba, w, h) = rotated_copy(&pixels, width, height, rotation);
+            (DeliveredFrame::Rgba(Arc::new(rgba), w, h), rotation)
+        }
+        LocalFrame::Owned(vf) => {
+            let rotation = vf.rotation;
+            let (rgba, w, h) = frame_into_rgba(vf);
+            (DeliveredFrame::Rgba(Arc::new(rgba), w, h), rotation)
+        }
+    }
+}
+
 fn rotate_rgba(rgba: &mut Vec<u8>, width: u32, height: u32, rotation: u32) -> (Vec<u8>, u32, u32) {
+    if rotation & 3 == 0 {
+        return (std::mem::take(rgba), width, height);
+    }
+    rotated_copy(rgba, width, height, rotation)
+}
+
+/// 从原帧直接写出旋转结果，无需复制共享的输入缓冲。
+fn rotated_copy(rgba: &[u8], width: u32, height: u32, rotation: u32) -> (Vec<u8>, u32, u32) {
     let (w, h) = (width as usize, height as usize);
     match rotation & 3 {
-        0 => (std::mem::take(rgba), width, height),
+        0 => unreachable!("unrotated frames reuse the original buffer"),
         1 => {
             // 90° CCW：新尺寸 h×w；out[W-1-x][y] = in[y][x]
             let mut output = vec![0u8; w * h * 4];
@@ -222,15 +256,13 @@ fn rgb565_to_rgba_into(
         }
         let source = &pixels[row..src_end];
         for (src, dst) in source.chunks_exact(2).zip(destination.chunks_exact_mut(4)) {
-            let pixel = u16::from_le_bytes([src[0], src[1]]);
-            let red = ((pixel >> 11) & 0x1F) as u32;
-            let green = ((pixel >> 5) & 0x3F) as u32;
-            let blue = (pixel & 0x1F) as u32;
-            let r = (red << 3) | (red >> 2);
-            let g = (green << 2) | (green >> 4);
-            let b = (blue << 3) | (blue >> 2);
-            let out = r | (g << 8) | (b << 16) | 0xFF00_0000;
-            dst.copy_from_slice(&out.to_le_bytes());
+            // 小端 RGB565 分成两个字节，保持 8 位通道运算，便于 SIMD 并行展开。
+            let lo = src[0];
+            let hi = src[1];
+            let r = (hi & 0xf8) | (hi >> 5);
+            let g = ((hi & 7) << 5) | ((lo >> 3) & 0x1c) | ((hi >> 1) & 3);
+            let b = (lo << 3) | ((lo >> 2) & 7);
+            dst.copy_from_slice(&[r, g, b, 255]);
         }
     }
     true
@@ -1137,7 +1169,7 @@ impl Runtime {
         let core = core.lock().unwrap();
         core.set_inputs(&ports);
         core.set_pointer(point);
-        let (frame, audio) = unsafe { core.run_frame() };
+        let (frame, audio) = unsafe { core.run_local_frame() };
         self.input
             .set_port_rumbles(crate::libretro::port_rumble_states());
         // 音频采样率来自核心报告的 av_info，缺失时回退到平台档案常量
@@ -1159,7 +1191,12 @@ impl Runtime {
         self.audio.push(&audio.samples, rate);
         let reset_epoch = self.current_reset_epoch();
         Ok(frame.map(|frame| {
-            self.display_aspect = if frame.rotation % 2 == 1 && aspect > 0. { 1. / aspect } else { aspect };
+            let (width, height) = match &frame {
+                LocalFrame::Owned(vf) => (vf.width, vf.height),
+                LocalFrame::SharedRgba { width, height, .. } => (*width, *height),
+            };
+            let (delivered, rotation) = deliver_local_frame(frame);
+            self.display_aspect = if rotation % 2 == 1 && aspect > 0. { 1. / aspect } else { aspect };
             self.sync_frame_seq = self.sync_frame_seq.wrapping_add(1);
             let pts_ns = ((self.sync_frame_seq as f64) * (1_000_000_000.0 / f64::from(nominal_fps))) as u64;
             self.pending_frame_meta = Some(retrobox_video::enhance::FrameMeta {
@@ -1170,8 +1207,8 @@ impl Runtime {
                 speed_multiplier: self.speed,
                 content_class: retrobox_video::enhance::content_class_for_platform(
                     &self.platform,
-                    frame.width,
-                    frame.height,
+                    width,
+                    height,
                 ),
                 aspect_ratio: self.display_aspect,
                 crop_px: 0,
@@ -1179,17 +1216,7 @@ impl Runtime {
                 aux_motion_vectors: None,
                 host_dup_frames: 0,
             });
-            if frame.io_surface_id != 0 {
-                DeliveredFrame::NativeIOSurface {
-                    surface_id: frame.io_surface_id,
-                    width: frame.width,
-                    height: frame.height,
-                    lease: retain_iosurface_lease(frame.io_surface_id),
-                }
-            } else {
-                let (rgba, w, h) = frame_into_rgba(frame);
-                DeliveredFrame::Rgba(Arc::new(rgba), w, h)
-            }
+            delivered
         }))
     }
 }
@@ -1237,10 +1264,7 @@ fn prepare_local_on_slots(
 ) -> Result<PreparedLocalGame, String> {
     let profile = platforms::profile_for(platform_id)
         .ok_or_else(|| format!("unsupported platform: {platform_id}"))?;
-    let extracted = if path_ref
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-    {
+    let extracted = if crate::libretro::zip_needs_extraction(platform_id, path_ref) {
         crate::libretro::extract_zip_disc(path_ref).ok()
     } else {
         None
@@ -1468,4 +1492,81 @@ fn convert_sw_to_rgba_into_matches_frame_to_rgba_for_xrgb8888_and_rgb565() {
     assert_eq!(&dst_565[4..8], &[0, 255, 0, 255]);
     assert_eq!(&dst_565[8..12], &[0, 0, 255, 255]);
     assert_eq!(&dst_565[12..16], &[255, 255, 255, 255]);
+}
+
+#[test]
+#[ignore = "手动测量软件帧转换耗时，使用 --release --ignored --nocapture"]
+fn benchmark_software_frame_conversion() {
+    use std::hint::black_box;
+    for (w, h) in [(256, 240), (640, 480), (1280, 720)] {
+        for (format, bytes) in [(PixelFormat::Rgb565, 2), (PixelFormat::Xrgb8888, 4)] {
+            let pitch = w as usize * bytes;
+            let pixels: Vec<_> = (0..pitch * h as usize).map(|i| i as u8).collect();
+            let mut out = vec![0; w as usize * h as usize * 4];
+            let frames = 16_000_000 / (w * h);
+            let mut times = [0; 11];
+            for time in &mut times {
+                let start = Instant::now();
+                for _ in 0..frames {
+                    assert!(convert_sw_to_rgba_into(
+                        black_box(&pixels),
+                        w,
+                        h,
+                        pitch,
+                        format,
+                        black_box(&mut out),
+                    ));
+                }
+                *time = start.elapsed().as_nanos() / frames as u128;
+            }
+            times.sort_unstable();
+            println!("{format:?} {w}x{h} median {} ns/frame", times[5]);
+        }
+    }
+}
+
+#[test]
+fn rgb565_matches_bit_replication_for_every_color() {
+    let pixels: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+    let mut out = vec![0; 256 * 256 * 4];
+    assert!(convert_sw_to_rgba_into(
+        &pixels,
+        256,
+        256,
+        512,
+        PixelFormat::Rgb565,
+        &mut out,
+    ));
+    for (value, rgba) in (0..=u16::MAX).zip(out.chunks_exact(4)) {
+        let r = (value >> 11) as u8;
+        let g = ((value >> 5) & 63) as u8;
+        let b = (value & 31) as u8;
+        assert_eq!(
+            rgba,
+            [
+                (r << 3) | (r >> 2),
+                (g << 2) | (g >> 4),
+                (b << 3) | (b >> 2),
+                255
+            ]
+        );
+    }
+}
+
+#[test]
+fn shared_readback_reuses_cache_and_rotates_without_mutating_it() {
+    let cache = Arc::new(vec![1, 2, 3, 255, 4, 5, 6, 255]);
+    let deliver = |rotation| {
+        deliver_local_frame(LocalFrame::SharedRgba {
+            pixels: Arc::clone(&cache),
+            width: 2,
+            height: 1,
+            rotation,
+        })
+    };
+    let (DeliveredFrame::Rgba(frame, 2, 1), 0) = deliver(0) else { panic!() };
+    assert!(Arc::ptr_eq(&cache, &frame));
+    let (DeliveredFrame::Rgba(rotated, 1, 2), 1) = deliver(1) else { panic!() };
+    assert_eq!(rotated.as_slice(), &[4, 5, 6, 255, 1, 2, 3, 255]);
+    assert_eq!(cache.as_slice(), &[1, 2, 3, 255, 4, 5, 6, 255]);
 }

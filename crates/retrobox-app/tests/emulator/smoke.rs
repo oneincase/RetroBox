@@ -318,7 +318,9 @@ fn worker_boots_and_reports_optimal_hw_backend() {
             .unwrap_or_else(|e| panic!("{}: worker start failed: {e}", profile.id));
         let mut frames = 0usize;
         let mut dims = (0u32, 0u32);
+        // Cemu 预热后还需异步启动 GX2，沿用 Wii U 专项测试的启动窗口。
         let max_iters = match profile.id {
+            "wiiu" => 900,
             "psp" | "ps2" | "gc" | "3ds" => 650,
             _ => 180,
         };
@@ -326,7 +328,17 @@ fn worker_boots_and_reports_optimal_hw_backend() {
             let out = remote
                 .frame(if i == 10 { 1 << 3 } else { 0 }, None)
                 .unwrap_or_else(|e| panic!("{}: worker frame {i} failed: {e}", profile.id));
+            if cfg!(target_os = "macos") && profile.id == "wiiu"
+                && remote.hw_backend() == HW_BACKEND_METAL
+                && (out.image.is_some() || out.io_surface.is_some())
+            {
+                let force_shm = env::var_os("RETROBOX_WIIU_METAL_SHM")
+                    .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                assert_eq!(out.image.is_some(), force_shm);
+                assert_eq!(out.io_surface.is_some(), !force_shm);
+            }
             if let Some((pixels, w, h)) = out.image {
+                assert_eq!(pixels.len(), w as usize * h as usize * 4);
                 assert!(!pixels.is_empty());
                 dims = (w, h);
                 frames += 1;
@@ -1506,4 +1518,172 @@ fn dual_screen_shader() {
     }
     assert_eq!(count, expected);
     println!("verified {platform} {count}");
+}
+
+/// 单独运行此测试。每次使用独立的 BIOS 副本和临时存档目录。
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires RETROBOX_SOAK_PLATFORM, ROM and isolated RETROBOX_BIOS_DIR"]
+fn measured_worker_soak() {
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+    let _guard = SERIAL.lock().unwrap();
+    let id = env::var("RETROBOX_SOAK_PLATFORM").unwrap();
+    let profile = platforms::profile_for(&id).unwrap();
+    let rom = PathBuf::from(env::var_os(profile.rom_env_var).unwrap());
+    let bios = PathBuf::from(env::var_os("RETROBOX_BIOS_DIR").unwrap());
+    let save = bios.join(format!("soak-save-{}", std::process::id()));
+    std::fs::create_dir(&save).unwrap();
+    let duration = env::var("RETROBOX_SOAK_SECONDS").map_or(600, |s| s.parse::<u64>().unwrap());
+    assert!(duration >= 10);
+    let core = runtime::core_process::Remote::start_with_dirs(
+        env!("CARGO_BIN_EXE_retrobox").as_ref(),
+        &rom,
+        &bios,
+        Some(&save),
+        &id,
+        retrobox_video::graphics::platform_default(&id),
+    )
+    .expect("start worker");
+    let pid = core.worker_pid().expect("live worker");
+    let memory = || {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
+        // SAFETY: RUSAGE_INFO_V0 与结构体布局一致，仅在系统调用成功后读取。
+        let stats = unsafe {
+            let rc =
+                libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V0, usage.as_mut_ptr().cast());
+            assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+            usage.assume_init()
+        };
+        (
+            stats.ri_resident_size / 1024,
+            stats.ri_phys_footprint / 1024,
+        )
+    };
+    let (initial, footprint) = memory();
+    let scripted = env::var_os("RETROBOX_SOAK_INPUT").is_some();
+    eprintln!(
+        "[probe] {id} init_kib={initial} footprint_kib={footprint} core={} fps={:?}",
+        core.identity,
+        core.live_fps()
+    );
+    eprintln!("[columns] platform seconds rss_kib frames changes queue_gaps fps changed_fps cpu_seconds footprint_kib reused");
+    core.start_sim();
+    let start = Instant::now();
+    let mut first = None;
+    let mut last: Option<(u32, u32, Arc<Vec<u8>>)> = None;
+    let mut reused = 0u64;
+    let mut next_sample = 0;
+    let mut frames = 0u64;
+    let mut changes = 0u64;
+    let mut inputs = 0;
+    let mut last_seq = 0;
+    let mut missed = 0;
+    let mut base_ticks = 0;
+    let mut peak = 0;
+    let mut first_rss = 0;
+    let mut previous = (0, 0, 0.0);
+    loop {
+        assert!(!core.is_core_lost());
+        if let Some(err) = core.take_worker_lost() {
+            panic!("{id} lost: {err}");
+        }
+        while let Some(frame) = core.try_frame() {
+            missed += frame.frame_seq.saturating_sub(last_seq + 1);
+            last_seq = frame.frame_seq;
+            if frame.width == 0 {
+                continue;
+            }
+            let now = Instant::now();
+            if first.is_none() {
+                first = Some(now);
+                base_ticks = core.tick_count();
+                eprintln!(
+                    "[probe] {id} first={:.2} size={}x{} backend={}",
+                    start.elapsed().as_secs_f64(),
+                    frame.width,
+                    frame.height,
+                    core.hw_backend()
+                );
+            }
+            let pixels = if frame.io_surface_id != 0 {
+                Arc::new(
+                    retrobox_video::metal_frontend::readback_iosurface_id_rgba(
+                        frame.io_surface_id,
+                        frame.width,
+                        frame.height,
+                    )
+                    .expect("Metal readback"),
+                )
+            } else {
+                frame.rgba
+            };
+            assert_eq!(
+                pixels.len(),
+                frame.width as usize * frame.height as usize * 4
+            );
+            let pic = (frame.width, frame.height, pixels);
+            if let Some(prev) = &last {
+                if Arc::ptr_eq(&prev.2, &pic.2) {
+                    reused += 1;
+                }
+                if prev != &pic {
+                    changes += 1;
+                }
+            }
+            last = Some(pic);
+            frames += 1;
+        }
+        if let Some(first) = first {
+            let elapsed = first.elapsed().as_secs_f64();
+            // 可选固定输入，默认只测自然播放，避免改动存档。
+            if scripted {
+                let phase = elapsed % 12.0;
+                let buttons = if phase < 0.12 {
+                    1 << 3
+                } else if (3.0..3.12).contains(&phase) {
+                    1 << 8
+                } else if (6.0..6.12).contains(&phase) {
+                    1
+                } else if (9.0..10.0).contains(&phase) {
+                    1 << 7
+                } else {
+                    0
+                };
+                if inputs != buttons {
+                    core.send_input(buttons, None);
+                    inputs = buttons;
+                }
+            }
+            if elapsed >= next_sample as f64 || elapsed >= duration as f64 {
+                let (kb, footprint) = memory();
+                peak = peak.max(kb);
+                if next_sample == 0 {
+                    first_rss = kb;
+                }
+                let dt = if next_sample == 0 {
+                    f64::INFINITY
+                } else {
+                    elapsed - previous.2
+                };
+                eprintln!("[sample] {id} {elapsed:.3} {kb} {frames} {changes} {missed} {:.2} {:.2} {:.2} {footprint} {reused}",
+                    (frames-previous.0) as f64/dt, (changes-previous.1) as f64/dt, core.worker_cpu_seconds());
+                previous = (frames, changes, elapsed);
+                next_sample += 10;
+                if elapsed >= duration as f64 {
+                    eprintln!("[total] {id} {elapsed:.2} {:.2} {:.2} {:.2} {first_rss} {peak} {kb} {missed} {footprint} {reused}",
+                        (core.tick_count()-base_ticks) as f64/elapsed, frames as f64/elapsed, changes as f64/elapsed);
+                    break;
+                }
+            }
+        } else {
+            assert!(start.elapsed().as_secs() < 120, "no first video frame");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    core.shutdown_and_wait();
+    std::fs::remove_dir_all(&save).unwrap();
+    assert!(frames > 1 && changes > 0, "no animated output");
 }

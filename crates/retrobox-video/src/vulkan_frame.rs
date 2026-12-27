@@ -75,12 +75,12 @@ pub fn copy_rgba_opaque(src: &[u8], dst: &mut [u8]) {
 pub fn copy_a2b10g10r10_to_rgba_opaque(src: &[u8], dst: &mut [u8]) {
     let n = src.len().min(dst.len()) & !3;
     for (s, d) in src[..n].chunks_exact(4).zip(dst[..n].chunks_exact_mut(4)) {
-        let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
-        let r = (v >> 2) & 0xFF;
-        let g = (v >> 12) & 0xFF;
-        let b = (v >> 22) & 0xFF;
-        let out = r | (g << 8) | (b << 16) | 0xFF00_0000;
-        d.copy_from_slice(&out.to_le_bytes());
+        // 小端打包的 R/G/B 高八位分别从 bit 2、12、22 开始。
+        // 直接拼相邻字节，便于编译器按 8 位通道向量化。
+        let r = (s[0] >> 2) | (s[1] << 6);
+        let g = (s[1] >> 4) | (s[2] << 4);
+        let b = (s[2] >> 6) | (s[3] << 2);
+        d.copy_from_slice(&[r, g, b, 255]);
     }
 }
 
@@ -196,6 +196,23 @@ mod tests {
         let mut expected_10 = src_10.clone();
         a2b10g10r10_to_rgba_in_place(&mut expected_10);
         assert_eq!(dst, expected_10);
+    }
+
+    #[test]
+    fn packed_10bit_copy_matches_reference_with_unaligned_tail() {
+        let mut src = vec![0];
+        for v in 0..1024u32 {
+            for shift in [0, 10, 20] {
+                src.extend_from_slice(&((v << shift) | ((v & 3) << 30)).to_le_bytes());
+            }
+        }
+        src.extend_from_slice(&[0xff; 7]);
+        let mut expected = src[1..].to_vec();
+        a2b10g10r10_to_rgba_in_place(&mut expected);
+        let mut dst = vec![0xff; src.len() + 1];
+        copy_a2b10g10r10_to_rgba_opaque(&src[1..], &mut dst[1..]);
+        assert_eq!(&dst[1..src.len()], expected);
+        assert_eq!((dst[0], dst[src.len()]), (255, 255));
     }
 
     #[test]

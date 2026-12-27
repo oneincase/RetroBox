@@ -22,7 +22,8 @@ pub use negotiation::new_with_negotiation;
 pub use queue_lock::QueueStats;
 pub use readback::{
     advance_sync_index, install, installed_device_name, interface_pointer, queue_stats,
-    readback_current, readback_current_into, take_frontend, vulkan_available, FrontendSlot,
+    readback_current, readback_current_into, readback_current_or_repeat, take_frontend,
+    vulkan_available, FrontendSlot, ReadbackDelivery,
     VulkanFrontend,
 };
 

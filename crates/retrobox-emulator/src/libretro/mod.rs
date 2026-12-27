@@ -19,7 +19,7 @@ pub use callbacks::{
     set_system_directory, take_core_message,
 };
 pub use core::{set_startup_progress_hook, LibretroCore};
-pub(crate) use core::{extract_zip_disc, WorkerFrame};
+pub(crate) use core::{extract_zip_disc, zip_needs_extraction, LocalFrame, WorkerFrame};
 #[cfg(test)]
 use core::{extract_zip_wiiu, extract_zip_wiiu_with_addons, resolve_wiiu_addon_paths};
 pub use ffi::{
@@ -635,6 +635,30 @@ mod frontend_tests {
         assert!(!HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed));
         seed_core_options(platforms::profile_for("ps1").unwrap());
         assert!(!HW_RENDER_ALLOWED.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn software_dupe_keeps_pixels_and_layout_until_next_refresh() {
+        let _guard = globals_guard();
+        clear_hw_render();
+        let pixels = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        unsafe { super::callbacks::video_refresh(pixels.as_ptr().cast(), 1, 2, 4) };
+        let mut first = {
+            let mut state = callbacks().lock().unwrap();
+            state.sw_pending = None;
+            state.software_frame().unwrap()
+        };
+        first.pixels.fill(0);
+        unsafe { super::callbacks::video_refresh(std::ptr::null(), 0, 0, 0) };
+        let mut state = callbacks().lock().unwrap();
+        assert!(state.sw_duped);
+        let dup = state.software_frame().unwrap();
+        assert_eq!(dup.pixels, pixels);
+        assert_eq!((dup.width, dup.height, dup.pitch), (1, 2, 4));
+        assert_eq!((dup.format, dup.rotation), (first.format, first.rotation));
+        state.last_sw_meta = None;
+        state.sw_duped = false;
+        assert!(state.software_frame().is_none());
     }
 
     #[test]
@@ -1506,6 +1530,17 @@ mod frontend_tests {
         assert!(disc_status().is_none());
         assert!(hw_render_callback().is_none());
         assert_eq!(rumble_state(), (0, 0));
+    }
+
+    #[test]
+    fn vita_and_arcade_keep_bin_archives_intact() {
+        let zip = std::path::Path::new("game.ZIP");
+        for id in ["psv", "arcade"] {
+            assert!(!zip_needs_extraction(id, zip));
+        }
+        for id in ["ps1", "saturn", "wiiu", "dreamcast"] {
+            assert!(zip_needs_extraction(id, zip));
+        }
     }
 
     #[test]

@@ -168,6 +168,27 @@ pub fn readback_iosurface_id_rgba(io_surface_id: u32, width: u32, height: u32) -
     }
 }
 
+/// 将 Metal 回退帧直接写入已分配的共享内存槽位。
+pub fn readback_iosurface_id_rgba_into(
+    io_surface_id: u32, width: u32, height: u32, dst: &mut [u8],
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let ptr = lookup_iosurface_id_retained(io_surface_id);
+        if ptr == 0 {
+            return false;
+        }
+        let ok = crate::enhance::macos::readback_iosurface_rgba_into(ptr, width, height, dst);
+        unsafe { release_iosurface_ptr(ptr) };
+        ok
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (io_surface_id, width, height, dst);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +262,12 @@ mod tests {
         // 验证 Step 2 读回 & IOSurfaceLookup ID 解析通道。
         let readback = readback_iosurface_id_rgba(sid1, w, h).expect("IOSurfaceLookup readback");
         assert_eq!(readback, rgba1);
+        let mut slot = vec![0x55; rgba1.len() + 4];
+        assert!(!readback_iosurface_id_rgba_into(sid1, w, h, &mut slot[..rgba1.len() - 1]));
+        assert!(!readback_iosurface_id_rgba_into(sid1, w, h, &mut slot[1..]));
+        assert!(readback_iosurface_id_rgba_into(sid1, w, h, &mut slot));
+        assert_eq!(&slot[..rgba1.len()], rgba1);
+        assert_eq!(&slot[rgba1.len()..], &[0x55; 4]);
 
         let lookup_payload = |sid: u32| -> (FramePayload, std::sync::Arc<NativeSurfaceLease>) {
             let looked_up = lookup_iosurface_id_retained(sid);

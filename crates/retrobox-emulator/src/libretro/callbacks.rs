@@ -111,7 +111,7 @@ pub(super) struct CallbackState {
     pub(super) sw_scratch: Vec<u8>,
     /// 最近一次 SW 帧元信息 `(width, height, pitch, format, rotation)`（供零拷贝直写 SHM 与 dupe 复用）。
     pub(super) sw_pending: Option<(u32, u32, usize, PixelFormat, u32)>,
-    pub(super) last_sw_meta: Option<(u32, u32, u32)>,
+    pub(super) last_sw_meta: Option<(u32, u32, usize, PixelFormat, u32)>,
     pub(super) audio_samples: Vec<i16>,
     pub(super) ports: [ControllerInput; MAX_CONTROLLER_PORTS],
     /// Wii U 的十字键有独立用途，禁止将其复制到居中的左摇杆。
@@ -129,10 +129,23 @@ pub(super) struct CallbackState {
     pub(super) last_hw_iosurface: Option<(u32, u32, u32)>,
     /// 软件渲染核心经 GET_CAN_DUPE 发送 `NULL` 时标记重复上一帧。
     pub(super) sw_duped: bool,
-    pub(super) last_sw_frame: Option<VideoFrame>,
 }
 
 impl CallbackState {
+    // sw_scratch 在下一次有效软件帧回调前保留原始像素，重复帧只需重新读取。
+    pub(super) fn software_frame(&self) -> Option<VideoFrame> {
+        let (width, height, pitch, format, rotation) = self.last_sw_meta?;
+        Some(VideoFrame {
+            width,
+            height,
+            pitch,
+            format,
+            rotation,
+            pixels: self.sw_scratch.clone(),
+            io_surface_id: 0,
+        })
+    }
+
     pub(super) fn set_ports(
         &mut self,
         profile: &str,
@@ -634,7 +647,7 @@ pub(super) unsafe extern "C" fn video_refresh(
         return;
     }
     if data.is_null() {
-        // dupe：重复上一帧（HW 核心走 last_hw_rgba，SW 核心走 last_sw_frame）。
+        // dupe：重复上一帧（HW 核心走 last_hw_rgba，SW 核心复用 sw_scratch）。
         let mut st = callbacks().lock().unwrap();
         if hw_render_requested() {
             st.hw_frame = Some(HwFrame {
@@ -661,7 +674,7 @@ pub(super) unsafe extern "C" fn video_refresh(
     st.sw_scratch.clear();
     st.sw_scratch.extend_from_slice(raw);
     st.sw_pending = Some((width, height, pitch, format, rotation));
-    st.last_sw_meta = Some((width, height, rotation));
+    st.last_sw_meta = st.sw_pending;
     st.frame_dims = (width, height);
     st.sw_duped = false;
     st.frame = None;

@@ -27,6 +27,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 thread_local! {
     static STARTUP_PROGRESS_CB: RefCell<Option<Box<dyn FnMut(u8, i32, &str)>>> =
@@ -46,6 +47,12 @@ fn emit_startup_progress(step: u8, pct: i32, detail: &str) {
             cb(step, pct, detail);
         }
     });
+}
+
+/// Vita 的 eboot.bin 和街机芯片都是归档内的游戏数据，不能合成光盘 CUE。
+pub(crate) fn zip_needs_extraction(platform: &str, path: &Path) -> bool {
+    !matches!(platform, "psv" | "arcade")
+        && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
 }
 
 /// 把含 .cue/.chd 或单 .bin 光盘镜像的 zip 解包到临时缓存目录，返回可加载的 .cue/.chd 路径。
@@ -1506,8 +1513,34 @@ fn apply_wiiu_addon_env(addon_paths: &[PathBuf]) {
     }
 }
 
-/// 平台无关的 Libretro 动态核心。加载时按平台档案校验扩展名与 ROM，
-/// 加载 ROM 后读取 retro_get_system_av_info 供运行循环对齐采样率和帧率。
+/// 本地硬件回读的像素同时供重复帧缓存和呈现队列使用。
+pub(crate) enum LocalFrame {
+    Owned(VideoFrame),
+    SharedRgba {
+        pixels: Arc<Vec<u8>>,
+        width: u32,
+        height: u32,
+        rotation: u32,
+    },
+}
+
+impl LocalFrame {
+    pub(crate) fn into_owned(self) -> VideoFrame {
+        match self {
+            Self::Owned(frame) => frame,
+            Self::SharedRgba { pixels, width, height, rotation } => VideoFrame {
+                width,
+                height,
+                pitch: width as usize * 4,
+                format: PixelFormat::Rgba8,
+                rotation,
+                pixels: Arc::unwrap_or_clone(pixels),
+                io_surface_id: 0,
+            },
+        }
+    }
+}
+
 /// 独立核心子进程帧输出形态（支持零拷贝直写 SHM、IOSurface 与 dupe 复用）。
 pub(crate) enum WorkerFrame {
     Empty,
@@ -1535,6 +1568,8 @@ pub(crate) enum WorkerFrame {
     },
 }
 
+/// 平台无关的 Libretro 动态核心。加载时按平台档案校验扩展名与 ROM，
+/// 加载 ROM 后读取 retro_get_system_av_info 供运行循环对齐采样率和帧率。
 pub struct LibretroCore {
     _library: Library,
     deinit: DeinitFn,
@@ -1749,10 +1784,7 @@ impl LibretroCore {
     ) -> Result<(), String> {
         let original_path = path.as_ref();
         let mut embedded_wiiu_addons: Vec<PathBuf> = Vec::new();
-        let extracted = if original_path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-        {
+        let extracted = if zip_needs_extraction(&self.profile_id, original_path) {
             if self.profile_id == "wiiu" {
                 emit_startup_progress(1, 18, "");
                 let (target, addons) = extract_zip_wiiu_with_addons(original_path)?;
@@ -1787,7 +1819,10 @@ impl LibretroCore {
         let size = std::fs::metadata(effective_path)
             .map(|meta| meta.len())
             .unwrap_or(0);
-        let bytes = if size > platforms::LAZY_ROM_LIMIT {
+        // Vita3K 按路径自行读取归档，宿主只需校验文件头。
+        let bytes = if size > platforms::LAZY_ROM_LIMIT
+            || (self.profile_id == "psv" && self.need_fullpath)
+        {
             Vec::new()
         } else {
             std::fs::read(effective_path).map_err(|e| e.to_string())?
@@ -1908,7 +1943,7 @@ impl LibretroCore {
             } else {
                 (self.validator)(&head)
             };
-            if !is_zip && !valid {
+            if (!is_zip || matches!(self.profile_id.as_str(), "psv" | "arcade")) && !valid {
                 return Err("invalid ROM header".into());
             }
             self.rom = Vec::new();
@@ -1995,7 +2030,6 @@ impl LibretroCore {
             st.sw_duped = false;
             st.sw_pending = None;
             st.last_sw_meta = None;
-            st.last_sw_frame = None;
             st.last_hw_rgba = None;
             st.last_hw_meta = None;
             st.last_hw_iosurface = None;
@@ -2175,7 +2209,6 @@ impl LibretroCore {
         st.last_hw_rgba = None;
         st.last_hw_meta = None;
         st.last_hw_iosurface = None;
-        st.last_sw_frame = None;
         st.sw_pending = None;
         st.last_sw_meta = None;
         st.sw_duped = false;
@@ -2218,6 +2251,11 @@ impl LibretroCore {
     }
 
     pub unsafe fn run_frame(&self) -> (Option<VideoFrame>, AudioChunk) {
+        let (frame, audio) = self.run_local_frame();
+        (frame.map(LocalFrame::into_owned), audio)
+    }
+
+    pub(crate) unsafe fn run_local_frame(&self) -> (Option<LocalFrame>, AudioChunk) {
         let mut state = callbacks().lock().unwrap();
         state.frame = None;
         state.sw_pending = None;
@@ -2272,157 +2310,75 @@ impl LibretroCore {
         }
         let sw_duped = state.sw_duped;
         state.sw_duped = false;
-        if let Some((width, height, pitch, format, rotation)) = sw_pending {
-            let pixels = state.sw_scratch.clone();
-            let frame = VideoFrame {
-                width,
-                height,
-                pitch,
-                format,
-                rotation,
-                pixels,
-                io_surface_id: 0,
-            };
-            state.last_sw_frame = Some(frame.clone());
-            drop(state);
-            return (Some(frame), audio);
+        if sw_pending.is_some() {
+            return (state.software_frame().map(LocalFrame::Owned), audio);
         }
         if let Some(frame) = state.frame.take() {
             drop(state);
-            return (Some(frame), audio);
+            return (Some(LocalFrame::Owned(frame)), audio);
         }
         if sw_duped && hw_frame.is_none() && !hw_render_requested() {
-            if let Some(dup) = state.last_sw_frame.clone() {
-                return (Some(dup), audio);
+            if let Some(dup) = state.software_frame() {
+                return (Some(LocalFrame::Owned(dup)), audio);
             }
         }
         if let Some(hw) = hw_frame {
+            let rotation = *super::context::session().rotation.lock().unwrap();
+            let surface = |id, width, height| LocalFrame::Owned(VideoFrame {
+                width,
+                height,
+                pitch: 0,
+                format: PixelFormat::Rgba8,
+                rotation,
+                pixels: Vec::new(),
+                io_surface_id: id,
+            });
             if hw.duped {
                 if hw_render_is_metal() {
-                    if let Some((sid, w, h)) = state.last_hw_iosurface {
-                        return (
-                            Some(VideoFrame {
-                                width: w,
-                                height: h,
-                                pitch: 0,
-                                format: PixelFormat::Rgba8,
-                                rotation: *super::context::session().rotation.lock().unwrap(),
-                                pixels: Vec::new(),
-                                io_surface_id: sid,
-                            }),
-                            audio,
-                        );
+                    if let Some((id, w, h)) = state.last_hw_iosurface {
+                        return (Some(surface(id, w, h)), audio);
                     }
                 }
-                if let Some((rgba, w, h)) = state.last_hw_rgba.as_ref() {
-                    return (
-                        Some(VideoFrame {
-                            width: *w,
-                            height: *h,
-                            pitch: *w as usize * 4,
-                            format: PixelFormat::Rgba8,
-                            rotation: *super::context::session().rotation.lock().unwrap(),
-                            pixels: (**rgba).clone(),
-                            io_surface_id: 0,
-                        }),
-                        audio,
-                    );
+                if let Some((pixels, width, height)) = &state.last_hw_rgba {
+                    return (Some(LocalFrame::SharedRgba {
+                        pixels: Arc::clone(pixels),
+                        width: *width,
+                        height: *height,
+                        rotation,
+                    }), audio);
                 }
-            } else if hw_render_is_metal() {
-                let Some(mf) = retrobox_video::metal_frontend::take_submitted_frame() else {
-                    return (None, audio);
-                };
-                let force_shm = std::env::var_os("RETROBOX_WIIU_METAL_SHM")
-                    .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-                if force_shm {
-                    let Some(rgba) = retrobox_video::metal_frontend::readback_iosurface_id_rgba(
-                        mf.io_surface_id,
-                        mf.width,
-                        mf.height,
-                    ) else {
+            } else {
+                let readback = if hw_render_is_metal() {
+                    let Some(mf) = retrobox_video::metal_frontend::take_submitted_frame() else {
                         return (None, audio);
                     };
-                    let shared = std::sync::Arc::new(rgba);
-                    state.last_hw_iosurface = None;
-                    state.last_hw_rgba = Some((std::sync::Arc::clone(&shared), mf.width, mf.height));
-                    state.last_hw_meta = Some((
-                        mf.width,
-                        mf.height,
-                        *super::context::session().rotation.lock().unwrap(),
-                    ));
-                    return (
-                        Some(VideoFrame {
-                            width: mf.width,
-                            height: mf.height,
-                            pitch: mf.width as usize * 4,
-                            format: PixelFormat::Rgba8,
-                            rotation: *super::context::session().rotation.lock().unwrap(),
-                            pixels: (*shared).clone(),
-                            io_surface_id: 0,
-                        }),
-                        audio,
-                    );
-                }
-                state.last_hw_iosurface = Some((mf.io_surface_id, mf.width, mf.height));
-                state.last_hw_rgba = None;
-                state.last_hw_meta = Some((
-                    mf.width,
-                    mf.height,
-                    *super::context::session().rotation.lock().unwrap(),
-                ));
-                return (
-                    Some(VideoFrame {
-                        width: mf.width,
-                        height: mf.height,
-                        pitch: 0,
-                        format: PixelFormat::Rgba8,
-                        rotation: *super::context::session().rotation.lock().unwrap(),
-                        pixels: Vec::new(),
-                        io_surface_id: mf.io_surface_id,
-                    }),
-                    audio,
-                );
-            } else if hw_render_is_gl() {
-                let Some(rgba) = retrobox_video::gl_frontend::read_pixels(0, hw.width, hw.height)
-                else {
-                    return (None, audio);
+                    let force_shm = std::env::var_os("RETROBOX_WIIU_METAL_SHM")
+                        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                    if !force_shm {
+                        state.last_hw_iosurface = Some((mf.io_surface_id, mf.width, mf.height));
+                        state.last_hw_rgba = None;
+                        state.last_hw_meta = Some((mf.width, mf.height, rotation));
+                        return (Some(surface(mf.io_surface_id, mf.width, mf.height)), audio);
+                    }
+                    retrobox_video::metal_frontend::readback_iosurface_id_rgba(
+                        mf.io_surface_id, mf.width, mf.height,
+                    ).map(|rgba| (rgba, mf.width, mf.height))
+                } else if hw_render_is_gl() {
+                    retrobox_video::gl_frontend::read_pixels(0, hw.width, hw.height)
+                        .map(|rgba| (rgba, hw.width, hw.height))
+                } else {
+                    retrobox_video::vulkan_frontend::readback_current(hw.width, hw.height)
+                        .map(|rb| (rb.rgba, rb.width, rb.height))
                 };
-                let shared = std::sync::Arc::new(rgba);
-                let rot = *super::context::session().rotation.lock().unwrap();
-                state.last_hw_rgba = Some((std::sync::Arc::clone(&shared), hw.width, hw.height));
-                state.last_hw_meta = Some((hw.width, hw.height, rot));
-                return (
-                    Some(VideoFrame {
-                        width: hw.width,
-                        height: hw.height,
-                        pitch: hw.width as usize * 4,
-                        format: PixelFormat::Rgba8,
-                        rotation: rot,
-                        pixels: (*shared).clone(),
-                        io_surface_id: 0,
-                    }),
-                    audio,
-                );
-            } else if let Some(rb) =
-                retrobox_video::vulkan_frontend::readback_current(hw.width, hw.height)
-            {
-                let shared = std::sync::Arc::new(rb.rgba);
-                let rot = *super::context::session().rotation.lock().unwrap();
-                state.last_hw_rgba = Some((std::sync::Arc::clone(&shared), rb.width, rb.height));
-                state.last_hw_meta = Some((rb.width, rb.height, rot));
-                return (
-                    Some(VideoFrame {
-                        width: rb.width,
-                        height: rb.height,
-                        pitch: rb.width as usize * 4,
-                        format: PixelFormat::Rgba8,
-                        rotation: rot,
-                        pixels: (*shared).clone(),
-                        io_surface_id: 0,
-                    }),
-                    audio,
-                );
+                if let Some((rgba, width, height)) = readback {
+                    let pixels = Arc::new(rgba);
+                    state.last_hw_iosurface = None;
+                    state.last_hw_rgba = Some((Arc::clone(&pixels), width, height));
+                    state.last_hw_meta = Some((width, height, rotation));
+                    return (Some(LocalFrame::SharedRgba { pixels, width, height, rotation }), audio);
+                }
             }
+            drop(state);
             if hw_render_requested() && audio.samples.is_empty() {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -2434,6 +2390,7 @@ impl LibretroCore {
     /// 并在 dupe 帧上直接回报 `WorkerFrame::Duped`（0 拷贝、0 SHM 写入、0 堆分配）。
     pub(crate) unsafe fn run_frame_into_shm<'s, F>(
         &self,
+        mut audio_buffer: Vec<i16>,
         shm_slot_fn: F,
     ) -> (WorkerFrame, AudioChunk)
     where
@@ -2444,7 +2401,9 @@ impl LibretroCore {
         state.sw_pending = None;
         state.sw_duped = false;
         state.hw_frame = None;
-        state.audio_samples.clear();
+        // 上一帧的样本已写入 IPC 回复，沿用其容量接收本帧的批量或逐样本回调。
+        audio_buffer.clear();
+        state.audio_samples = audio_buffer;
         drop(state);
 
         let _gl_guard = if hw_render_is_gl() {
@@ -2489,6 +2448,9 @@ impl LibretroCore {
         state.sw_duped = false;
 
         if let Some((width, height, pitch, format, rotation)) = sw_pending {
+            // 软件帧会替换宿主缓存，切回 Vulkan 时必须重新交付完整画面。
+            state.last_hw_meta = None;
+            state.last_hw_iosurface = None;
             let need = (width as usize)
                 .saturating_mul(height as usize)
                 .saturating_mul(4);
@@ -2535,7 +2497,7 @@ impl LibretroCore {
         }
 
         if sw_duped && hw_frame.is_none() && !hw_render_requested() {
-            if let Some((w, h, rot)) = state.last_sw_meta {
+            if let Some((w, h, _, _, rot)) = state.last_sw_meta {
                 let (dw, dh) = if rot % 2 == 1 { (h, w) } else { (w, h) };
                 return (
                     WorkerFrame::Duped {
@@ -2580,6 +2542,24 @@ impl LibretroCore {
                     let force_shm = std::env::var_os("RETROBOX_WIIU_METAL_SHM")
                         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
                     if force_shm {
+                        let need = (mf.width as usize)
+                            .saturating_mul(mf.height as usize)
+                            .saturating_mul(4);
+                        if rot & 3 == 0 {
+                            if let Some(dst) = shm_slot_fn(need) {
+                                if retrobox_video::metal_frontend::readback_iosurface_id_rgba_into(
+                                    mf.io_surface_id, mf.width, mf.height, dst,
+                                ) {
+                                    state.last_hw_iosurface = None;
+                                    state.last_hw_meta = Some((mf.width, mf.height, 0));
+                                    return (WorkerFrame::DirectShm {
+                                        width: mf.width,
+                                        height: mf.height,
+                                        rotation: 0,
+                                    }, audio);
+                                }
+                            }
+                        }
                         if let Some(rgba) =
                             retrobox_video::metal_frontend::readback_iosurface_id_rgba(
                                 mf.io_surface_id,
@@ -2681,20 +2661,28 @@ impl LibretroCore {
                 if (rot & 3) == 0 && need > 0 {
                     if let Some(dst) = shm_slot_fn(need) {
                         tried_direct = true;
-                        if let Some((rw, rh)) =
-                            retrobox_video::vulkan_frontend::readback_current_into(
-                                hw.width, hw.height, dst,
-                            )
+                        use retrobox_video::vulkan_frontend::{self, ReadbackDelivery};
+                        // Vita3K 的 Vulkan 呈现线程会在没有新游戏画面时重新提交同一图像。
+                        let delivery = if self.profile_id == "psv"
+                            && state.last_hw_meta == Some((hw.width, hw.height, 0))
                         {
-                            state.last_hw_meta = Some((rw, rh, 0));
-                            return (
-                                WorkerFrame::DirectShm {
-                                    width: rw,
-                                    height: rh,
-                                    rotation: 0,
+                            vulkan_frontend::readback_current_or_repeat(hw.width, hw.height, dst)
+                        } else {
+                            vulkan_frontend::readback_current_into(hw.width, hw.height, dst)
+                                .map(|_| ReadbackDelivery::Written)
+                        };
+                        if let Some(delivery) = delivery {
+                            let (width, height) = (hw.width, hw.height);
+                            state.last_hw_meta = Some((width, height, 0));
+                            let frame = match delivery {
+                                ReadbackDelivery::Written => WorkerFrame::DirectShm {
+                                    width, height, rotation: 0,
                                 },
-                                audio,
-                            );
+                                ReadbackDelivery::Repeat => WorkerFrame::Duped {
+                                    width, height, rotation: 0,
+                                },
+                            };
+                            return (frame, audio);
                         }
                     }
                 }

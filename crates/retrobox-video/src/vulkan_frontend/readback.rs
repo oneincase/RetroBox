@@ -114,6 +114,8 @@ pub struct VulkanFrontend {
     pub reader: std::cell::RefCell<crate::vulkan_frame::FrameReader>,
     /// 是否已经创建回读槽位的设备资源。
     reader_ready: std::cell::Cell<bool>,
+    // 已交付给调用方的上一帧。区别于 last_slot（最近提交、可能仍在飞行）。
+    delivered_slot: std::cell::Cell<Option<usize>>,
 }
 
 // 前端生命周期和回读入口。队列回调只使用接口自带的 handle。
@@ -184,6 +186,38 @@ pub fn readback_current_into(width: u32, height: u32, dst: &mut [u8]) -> Option<
     unsafe { frontend.readback_into(width, height, dst) }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadbackDelivery {
+    Written,
+    Repeat,
+}
+
+/// 调用方保留上次交付的画面时可使用此接口。Repeat 不写 dst，仍须交付当帧音频。
+pub fn readback_current_or_repeat(
+    width: u32,
+    height: u32,
+    dst: &mut [u8],
+) -> Option<ReadbackDelivery> {
+    let guard = FRONTEND.lock().unwrap();
+    let frontend = guard.0.as_ref()?;
+    unsafe { frontend.readback_impl(width, height, dst, true) }
+}
+
+/// 先排除场景变化，最终必须逐字节一致才能省去转换和 IPC 拷贝。
+fn same_pixels(src: &[u8], previous: &[u8]) -> bool {
+    if src.len() != previous.len() {
+        return false;
+    }
+    for i in 1..8 {
+        let offset = src.len() / 8 * i;
+        let end = (offset + 64).min(src.len());
+        if src[offset..end] != previous[offset..end] {
+            return false;
+        }
+    }
+    src == previous
+}
+
 pub(super) fn build_frontend(dev: VulkanDevice, sync_mask: u32) -> Box<VulkanFrontend> {
     let mut frontend = Box::new(VulkanFrontend {
         dev,
@@ -211,6 +245,7 @@ pub(super) fn build_frontend(dev: VulkanDevice, sync_mask: u32) -> Box<VulkanFro
         negotiation_surface: ash::vk::SurfaceKHR::null(),
         reader: std::cell::RefCell::new(crate::vulkan_frame::FrameReader::new(0)),
         reader_ready: std::cell::Cell::new(false),
+        delivered_slot: std::cell::Cell::new(None),
     });
     let handle = std::ptr::from_ref(&*frontend.callbacks).cast_mut().cast();
     LIVE_FRONTEND_HANDLE.store(handle as usize, Ordering::Release);
@@ -417,6 +452,19 @@ impl VulkanFrontend {
         height: u32,
         dst: &mut [u8],
     ) -> Option<(u32, u32)> {
+        self.readback_impl(width, height, dst, false)?;
+        Some((width, height))
+    }
+
+    unsafe fn readback_impl(
+        &self,
+        width: u32,
+        height: u32,
+        dst: &mut [u8],
+        detect_repeat: bool,
+    ) -> Option<ReadbackDelivery> {
+        // 任何失败或普通回读都会中断重复帧链。
+        let previous = self.delivered_slot.take();
         if width == 0 || height == 0 {
             return None;
         }
@@ -658,6 +706,24 @@ impl VulkanFrontend {
             (p as *const u8, true)
         };
         let src = std::slice::from_raw_parts(src_ptr, need_usize);
+        if detect_repeat && !temp_mapped {
+            self.delivered_slot.set(Some(read_slot));
+            if let Some(index) = previous.filter(|&i| i != slot_index && i != read_slot) {
+                let reader = self.reader.borrow();
+                let old = &reader.slots[index];
+                // 前端锁覆盖整个回读。旧槽既不是本次 GPU 写入目标，也没有未完成的提交。
+                // 仅使用已完成、尺寸和格式均匹配的持久映射，不跨调用保留裸指针。
+                if old.has_data && !old.in_flight && !old.mapped_ptr.is_null()
+                    && old.width == width && old.height == height
+                    && old.format == read_format && old.staging_size >= need
+                {
+                    let bytes = std::slice::from_raw_parts(old.mapped_ptr, need_usize);
+                    if same_pixels(src, bytes) {
+                        return Some(ReadbackDelivery::Repeat);
+                    }
+                }
+            }
+        }
         let out = &mut dst[..need_usize];
         if read_is_a2b10 {
             crate::vulkan_frame::copy_a2b10g10r10_to_rgba_opaque(src, out);
@@ -669,7 +735,7 @@ impl VulkanFrontend {
         if temp_mapped {
             device.unmap_memory(read_memory);
         }
-        Some((width, height))
+        Some(ReadbackDelivery::Written)
     }
 }
 
@@ -725,5 +791,18 @@ impl Drop for VulkanFrontend {
             );
             self.dev.instance.destroy_instance(None);
         }
+    }
+}
+
+#[test]
+fn repeated_pixels_require_full_equality_even_outside_probes() {
+    let pixels = vec![17; 4096];
+    let mut other = pixels.clone();
+    assert!(same_pixels(&pixels, &other));
+    assert!(!same_pixels(&pixels, &other[..4092]));
+    for offset in [0, 512, 1783, 4095] {
+        other[offset] ^= 1;
+        assert!(!same_pixels(&pixels, &other));
+        other[offset] ^= 1;
     }
 }

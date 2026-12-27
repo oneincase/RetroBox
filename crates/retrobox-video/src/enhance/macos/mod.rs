@@ -153,9 +153,22 @@ pub fn readback_iosurface_rgba(io_surface_ptr: usize, width: u32, height: u32) -
     if io_surface_ptr == 0 || width == 0 || height == 0 {
         return None;
     }
-    let mut out = vec![0u8; width as usize * height as usize * 4];
-    let ok = unsafe { rb_macos_iosurface_readback(io_surface_ptr, width, height, out.as_mut_ptr()) };
-    ok.then_some(out)
+    let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let mut out = vec![0u8; len];
+    readback_iosurface_rgba_into(io_surface_ptr, width, height, &mut out).then_some(out)
+}
+
+pub(crate) fn readback_iosurface_rgba_into(
+    ptr: usize, width: u32, height: u32, out: &mut [u8],
+) -> bool {
+    let Some(len) = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) else {
+        return false;
+    };
+    // Objective-C 桥按 uint32_t 写入。拒绝不对齐的切片，避免未定义行为。
+    if ptr == 0 || len == 0 || out.len() < len || !out.as_ptr().cast::<u32>().is_aligned() {
+        return false;
+    }
+    unsafe { rb_macos_iosurface_readback(ptr, width, height, out.as_mut_ptr()) }
 }
 
 struct MacosRawCtx {

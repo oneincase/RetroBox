@@ -315,7 +315,7 @@ fn sim_loop(
             core.set_inputs(&ports.sample());
             core.set_sensors(&sensors);
             core.set_pointer(frame_point);
-            let (vf, au) = unsafe { core.run_frame() };
+            let (vf, au) = unsafe { core.run_local_frame() };
             let av_now = core.av_info();
             let live_aspect = av_now.map_or(aspect, |a| a.aspect_ratio);
             let live_rate = av_now
@@ -337,18 +337,12 @@ fn sim_loop(
         if let Some(vf) = frame_opt {
             produced.fetch_add(1, Ordering::Relaxed);
             frame_seq = frame_seq.wrapping_add(1);
-            let rot = vf.rotation;
-            let (rgba, w, h, io_surface_id, io_surface_lease) = if vf.io_surface_id != 0 {
-                (
-                    Arc::new(Vec::new()),
-                    vf.width,
-                    vf.height,
-                    vf.io_surface_id,
-                    crate::runtime::retain_iosurface_lease(vf.io_surface_id),
-                )
-            } else {
-                let (rgba, w, h) = crate::runtime::frame_into_rgba(vf);
-                (Arc::new(rgba), w, h, 0, None)
+            let (delivered, rot) = crate::runtime::deliver_local_frame(vf);
+            let (rgba, w, h, io_surface_id, io_surface_lease) = match delivered {
+                crate::runtime::DeliveredFrame::Rgba(pixels, w, h) => (pixels, w, h, 0, None),
+                crate::runtime::DeliveredFrame::NativeIOSurface {
+                    surface_id, width, height, lease,
+                } => (Arc::new(Vec::new()), width, height, surface_id, lease),
             };
             let mut q = frames.lock().unwrap();
             push_bounded(&mut q, SimFrame {

@@ -2226,6 +2226,11 @@ impl Remote {
         self.state.hw_backend.load(Ordering::Relaxed)
     }
 
+    /// 当前核心进程的系统 PID，供诊断采样使用。移交退出回收后不再返回。
+    pub fn worker_pid(&self) -> Option<u32> {
+        Some(self.child.lock().ok()?.as_ref()?.child.id())
+    }
+
     pub fn worker_cpu_seconds(&self) -> f64 {
         self.state.worker_cpu_us.load(Ordering::Relaxed) as f64 / 1_000_000.0
     }
