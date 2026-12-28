@@ -70,3 +70,8 @@ Slint 的 UI 线程只允许：属性读写、轻量逻辑、单条 UI 更新。
 
 - 文档文件名带版本号（如 v1.0、v0.2）；结构性修订时递增版本另存新文件，不覆写旧版本
 - 新版本文档必须继承旧版本的全部仍有效的约束，只做增量修改
+
+## 本地 AVD 验证规范（硬性要求）
+
+- 启动本地 Android 模拟器（如 `ANDROID_AVD_HOME="$PWD/target/android-tools/avd"` 下的 `RetroBoxA0`）开展 UI、仪器或核心验证时，**必须显式传入 `-gpu host` 启用宿主硬件 GPU 渲染**（无桌面窗口后台运行使用 `-no-window -gpu host`），并在 AVD `config.ini` 保持 `hw.gpu.enabled = yes` 与 `hw.gpu.mode = host`。
+- **禁止使用 `-gpu swiftshader_indirect`、`-gpu software`、`-gpu lavapipe` 等 CPU 软渲染模式**，避免模拟器启动和界面/核心帧呈现过慢。
