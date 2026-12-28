@@ -3,6 +3,9 @@
 use super::*;
 
 pub(crate) fn core_option_category(key: &str) -> &'static str {
+    if key.starts_with("cemu_zgp_") {
+        return "packs";
+    }
     let k = key.to_ascii_lowercase();
     if [
         "audio", "sound", "volume", "mic", "dsp", "aac", "mute", "reverb",
@@ -1007,11 +1010,55 @@ pub(super) fn bind_gameplay_actions(
         let ui_handle = ui.as_weak();
         let runtime = Rc::clone(runtime);
         let io = io.clone();
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let busy = Arc::new(AtomicBool::new(false));
         move |key, delta| {
             let Some(ui) = ui_handle.upgrade() else { return };
             let rt = runtime.borrow();
             if rt.is_lan_match() {
                 return;
+            }
+            if key.starts_with("cemu_zgp_") {
+                if let Some(remote) = rt.remote.clone() {
+                    if busy.swap(true, Ordering::Relaxed) {
+                        return;
+                    }
+                    let pending = busy.clone();
+                    let game = rt.active_game_id.clone();
+                    let key = key.to_string();
+                    let k = key.clone();
+                    let en = ui.get_is_english();
+                    io.run_core(
+                        move || {
+                            let entry = remote.cached_core_options().into_iter()
+                                .find(|e| e.key == k && !e.values.is_empty())
+                                .ok_or_else(|| "Unknown pack".to_string())?;
+                            let cur = entry.values.iter().position(|(v, _)| v == &entry.current_value)
+                                .unwrap_or(0) as i32;
+                            let idx = (cur + delta).rem_euclid(entry.values.len() as i32) as usize;
+                            let value = entry.values[idx].0.clone();
+                            remote.set_core_option(&k, &value)?;
+                            Ok::<_, String>((entry.display_value_label(&value, en), value))
+                        },
+                        move |ui, rt, result| {
+                            pending.store(false, Ordering::Relaxed);
+                            if rt.borrow().active_game_id != game {
+                                return;
+                            }
+                            let Ok((label, value)) = result else {
+                                ui.set_toast(if en { "Could not save graphic pack" } else { "图形包设置保存失败" }.into());
+                                return;
+                            };
+                            let model = ui.get_core_options();
+                            if let Some((i, mut row)) = model.iter().enumerate().find(|(_, r)| r.key == key.as_str()) {
+                                row.current_value = value.into();
+                                row.current_label = label.into();
+                                model.set_row_data(i, row);
+                            }
+                        },
+                    );
+                    return;
+                }
             }
             let entries = rt.core_option_entries();
             if let Some(entry) = entries.iter().find(|e| e.key == key.as_str()) {
@@ -1056,7 +1103,9 @@ pub(super) fn bind_gameplay_actions(
                     io.run_core(
                         move || remote.reset_core_options(),
                         move |ui, rt, res| {
-                            if res.is_ok() {
+                            if res.is_err() {
+                                ui.set_toast(if ui.get_is_english() { "Reset failed" } else { "恢复默认选项失败" }.into());
+                            } else {
                                 publish_core_options(ui, &rt.borrow());
                                 ui.set_toast(
                                     if ui.get_is_english() {

@@ -146,6 +146,12 @@ fn record_core_option_localized(
 ) {
     let current = {
         let mut map = options().lock().unwrap();
+        // A pack update may remove a previously saved preset.
+        if key.starts_with("cemu_zgp_") && map.get(key).is_some_and(|v| {
+            !choices.iter().any(|(raw, _)| raw.as_bytes() == v.as_bytes())
+        }) {
+            map.remove(key);
+        }
         if !map.contains_key(key) {
             if let Ok(value) = CString::new(default_str) {
                 map.insert(key.to_owned(), value);
@@ -235,6 +241,7 @@ unsafe fn store_single_option_localized(
     key: *const c_char,
     desc: *const c_char,
     desc_alt: *const c_char,
+    category: *const c_char,
     info: *const c_char,
     info_alt: *const c_char,
     values: &[CoreOptionValue],
@@ -256,10 +263,17 @@ unsafe fn store_single_option_localized(
     let info_str = opt_cstr(info)
         .or_else(|| opt_cstr(info_alt))
         .unwrap_or_default();
+    let cheat = key.starts_with("cemu_zgp_") && opt_cstr(category).as_deref() == Some("cheats");
     let choices = parse_values(values);
     let (desc_up, info_up, val_up) = match local {
         Some((d, i, v)) => (d.clone(), i.clone(), v.clone()),
         None => (String::new(), String::new(), HashMap::new()),
+    };
+    let (desc_str, desc_up) = if cheat {
+        let zh = if desc_up.is_empty() { &desc_str } else { &desc_up };
+        (format!("[Cheat] {desc_str}"), format!("[金手指] {zh}"))
+    } else {
+        (desc_str, desc_up)
     };
     record_core_option_localized(
         key,
@@ -357,6 +371,7 @@ pub(super) unsafe fn store_v2_intl_defaults(
             key,
             (*us_defs).desc,
             (*us_defs).desc_categorized,
+            (*us_defs).category_key,
             (*us_defs).info,
             (*us_defs).info_categorized,
             &(*us_defs).values,
@@ -403,6 +418,7 @@ pub(super) unsafe fn store_v1_intl_defaults(
         store_single_option_localized(
             key,
             (*us_defs).desc,
+            std::ptr::null(),
             std::ptr::null(),
             (*us_defs).info,
             std::ptr::null(),

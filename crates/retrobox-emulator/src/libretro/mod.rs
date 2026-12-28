@@ -793,6 +793,29 @@ mod frontend_tests {
     }
 
     #[test]
+    fn graphic_pack_v2_preserves_valid_selection_and_rejects_removed_presets() {
+        let _guard = globals_guard();
+        let key = c"cemu_zgp_0123456789abcdef";
+        let raw = key.to_str().unwrap();
+        for (saved, expected) in [("enabled", "enabled"), ("removed", "disabled")] {
+            seed_core_options(platforms::profile_for("wiiu").unwrap());
+            super::set_core_option(raw, saved).unwrap();
+            let mut def = zeroed_v2_def();
+            def.key = key.as_ptr();
+            def.desc = c"Test Pack".as_ptr();
+            def.category_key = c"cheats".as_ptr();
+            def.values[0].value = c"disabled".as_ptr();
+            def.values[1].value = c"enabled".as_ptr();
+            def.default_value = c"disabled".as_ptr();
+            let defs = [def, zeroed_v2_def()];
+            unsafe { super::options::store_v2_option_defaults(defs.as_ptr()) };
+            let row = super::core_option_entries().into_iter().find(|e| e.key == raw).unwrap();
+            assert_eq!(row.current_value, expected);
+            assert!(row.display_desc(false).contains("金手指"));
+        }
+    }
+
+    #[test]
     fn get_language_and_v2_intl_merge_preserve_raw_values_and_localize_ui() {
         let _guard = globals_guard();
         set_core_language_english(false);

@@ -6,6 +6,7 @@ import { UiText } from "../state/helpers.slint";
 
 export component CoreOptionsOverlay inherits Rectangle {
     in property <bool> is-english;
+    in property <bool> wiiu;
     in-out property <bool> open;
     in property <[CoreOptionItem]> options;
     in property <int> total-count: 0;
@@ -78,6 +79,12 @@ export component CoreOptionsOverlay inherits Rectangle {
                 close-ta := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
             }
 
+            if root.wiiu && root.category == "packs" : Text {
+                x: 200px; y: 24px; width: parent.width - 268px; overflow: elide;
+                text: UiText.tx(is-english, "Enable the pack · Relaunch game to apply", "先启用图形包 · 设置按游戏保存，重新启动游戏生效");
+                color: Theme.text-secondary; font-size: Theme.font-small;
+            }
+
             // 搜索框 + 分类筛选条
             HorizontalLayout {
                 x: 24px; y: 62px; width: parent.width - 48px; height: 34px; spacing: 8px;
@@ -122,14 +129,16 @@ export component CoreOptionsOverlay inherits Rectangle {
                         }
                     }
                 }
-                for cat in [
+                for idx in (root.wiiu ? 6 : 5) : Rectangle {
+                    property <{id: string, label: string}> cat: [
                     { id: "all", label: UiText.tx(is-english, "All", "全部") },
                     { id: "video", label: UiText.tx(is-english, "Video", "画面") },
                     { id: "audio", label: UiText.tx(is-english, "Audio", "音频") },
                     { id: "input", label: UiText.tx(is-english, "Input", "输入") },
                     { id: "system", label: UiText.tx(is-english, "System", "系统") },
-                ] : Rectangle {
-                    width: root.is-english ? 68px : 48px; height: 34px; border-radius: 9px;
+                    { id: "packs", label: UiText.tx(is-english, "Packs", "图形包") },
+                    ][idx];
+                    width: root.wiiu ? (root.is-english ? 58px : 52px) : (root.is-english ? 68px : 48px); height: 34px; border-radius: 9px;
                     background: root.category == cat.id ? Theme.accent : Theme.bg-elevated;
                     border-width: 1px; border-color: root.category == cat.id ? Theme.accent : Theme.border-subtle;
                     cat-txt := Text {
@@ -151,7 +160,9 @@ export component CoreOptionsOverlay inherits Rectangle {
 
             if options.length == 0 : Text {
                 x: 24px; y: 164px; width: parent.width - 48px; wrap: word-wrap;
-                text: (root.query != "" || root.category != "all") && root.total-count > 0
+                text: root.category == "packs" && root.query == ""
+                    ? UiText.tx(is-english, "No matching packs. Put extracted packs with rules.txt in Cemu/customGraphicPacks under the system directory and relaunch the game.", "未找到匹配的图形包。可将含 rules.txt 的解压目录放入系统目录下的 Cemu/customGraphicPacks，再重新启动游戏。")
+                    : (root.query != "" || root.category != "all") && root.total-count > 0
                     ? UiText.tx(is-english, "No options match the current filter.", "当前筛选条件下无匹配的核心选项。")
                     : UiText.tx(is-english, "Start a game first, or this core registers no options.", "请先启动一款游戏（部分核心未注册可调选项）。");
                 color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center;

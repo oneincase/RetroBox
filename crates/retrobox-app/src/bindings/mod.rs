@@ -707,6 +707,7 @@ mod batch3a_tests {
 
     #[test]
     fn core_option_category_classifies_known_keys() {
+        assert_eq!(core_option_category("cemu_zgp_0123456789abcdef"), "packs");
         assert_eq!(core_option_category("cemu_audio_channels"), "audio");
         assert_eq!(core_option_category("cemu_screen_layout1"), "video");
         assert_eq!(core_option_category("vita3k_show_touchpad_cursor"), "input");

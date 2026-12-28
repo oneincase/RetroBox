@@ -204,6 +204,8 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
             "3DS 实验路径要求 Vulkan 后端；请移除 RETROBOX_3DS_BACKEND=opengl 后重试",
         ));
     }
+    let mut packs = (platform == "wiiu" && !netplay_isolated)
+        .then(|| super::graphic_packs::PackSettings::open(&save_arg, Path::new(&rom)));
     let display_opts = std::env::var(ENV_DISPLAY_OPTS)
         .map(|s| decode_display_opts(&s))
         .unwrap_or_default();
@@ -242,6 +244,9 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
             unsafe { crate::libretro::LibretroCore::load(path, profile) }
                 .map_err(io::Error::other)?,
         );
+        if let Some(Ok(settings)) = &packs {
+            settings.seed();
+        }
         if let Some(set) = arcade_set {
             let expected = if mame { LAN_MAME_BUILD } else { LAN_FBNEO_BUILD };
             if core.identity != expected {
@@ -469,7 +474,13 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     s.write_all(&[0])?;
                     send(&mut s, b"core option changes disabled in netplay mode")?;
                 } else {
-                    match crate::libretro::set_core_option(&key, &val) {
+                    let save = match &mut packs {
+                        Some(settings) if key.starts_with("cemu_zgp_") => settings.as_mut()
+                            .map_err(|e| e.to_string())
+                            .and_then(|p| p.change(&key, &val, &crate::libretro::core_option_entries())),
+                        _ => Ok(()),
+                    };
+                    match save.and_then(|_| crate::libretro::set_core_option(&key, &val)) {
                         Ok(()) => {
                             let bytes = encode_options(&crate::libretro::core_option_entries());
                             s.write_all(&[1])?;
@@ -483,6 +494,12 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                 }
             }
             OPTIONS_RESET => {
+                if let Some(settings) = &mut packs {
+                    if settings.as_mut().map_or(true, |p| p.reset().is_err()) {
+                        send(&mut s, &[])?;
+                        continue;
+                    }
+                }
                 if !netplay_isolated {
                     crate::libretro::reset_core_options();
                 }

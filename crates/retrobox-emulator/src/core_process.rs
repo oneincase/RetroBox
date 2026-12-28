@@ -31,6 +31,8 @@ use std::{
 #[path = "core_process/wire.rs"]
 mod wire;
 use wire::*;
+#[path = "core_process/graphic_packs.rs"]
+mod graphic_packs;
 #[path = "core_process/worker.rs"]
 mod worker;
 #[path = "core_process/arcade.rs"]
@@ -1463,6 +1465,9 @@ fn handle_control(
             let res = (|| {
                 s.write_all(&[OPTIONS_RESET])?;
                 let payload = receive(s, LIMIT)?;
+                if payload.is_empty() {
+                    return Err(io::Error::other("Cannot reset Cemu graphic pack settings"));
+                }
                 let parsed = decode_options(&payload)?;
                 if let Ok(mut guard) = state.cached_options.lock() {
                     *guard = parsed.clone();

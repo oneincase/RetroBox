@@ -3968,6 +3968,11 @@ fn batch4b_focus_scroll_gamepad_reachability_and_confirm_dialog_fixes() {
     ui.invoke_ui_action("shoulder-left".into());
     assert_eq!(ui.get_core_options_category(), "all");
     assert_eq!(filter_calls.get(), 2);
+    ui.set_current_game_platform("WIIU".into());
+    ui.invoke_ui_action("shoulder-left".into());
+    assert_eq!(ui.get_core_options_category(), "packs");
+    ui.invoke_ui_action("shoulder-right".into());
+    assert_eq!(ui.get_core_options_category(), "all");
     ui.invoke_ui_action("search".into());
     settle();
     assert!(ui.get_text_edit_active(), "C/search must focus CoreOptions filter input");

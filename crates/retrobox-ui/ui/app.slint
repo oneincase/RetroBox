@@ -1016,12 +1016,15 @@ export component AppWindow inherits Window {
                 let idx = core-options-category == "video" ? 1
                     : core-options-category == "audio" ? 2
                     : core-options-category == "input" ? 3
-                    : core-options-category == "system" ? 4 : 0;
-                let next = Math.mod(idx + (action == "shoulder-left" ? 4 : 1), 5);
+                    : core-options-category == "system" ? 4
+                    : core-options-category == "packs" ? 5 : 0;
+                let count = current-game-platform == "WIIU" ? 6 : 5;
+                let next = Math.mod(idx + (action == "shoulder-left" ? count - 1 : 1), count);
                 core-options-category = next == 1 ? "video"
                     : next == 2 ? "audio"
                     : next == 3 ? "input"
-                    : next == 4 ? "system" : "all";
+                    : next == 4 ? "system"
+                    : next == 5 ? "packs" : "all";
                 core-options-index = 0;
                 filter-core-options();
             } else if action == "search" {
@@ -2277,6 +2280,7 @@ export component AppWindow inherits Window {
             selected-index <=> root.core-options-index;
             query <=> root.core-options-query;
             category <=> root.core-options-category;
+            wiiu: root.current-game-platform == "WIIU";
             text-edit-active <=> root.text-edit-active;
             step-option(k, d) => { root.step-core-option(k, d); }
             reset-options => { root.ask-confirm-reset-core-options(); }
