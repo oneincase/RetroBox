@@ -81,8 +81,13 @@ impl StereoQueue {
         self.last_sample = [0, 0];
     }
 
-    fn max_capacity(rate: f64, _netplay: bool) -> usize {
-        (rate.max(4000.0) as usize / 8).max(1024)
+    fn max_capacity(rate: f64, netplay: bool) -> usize {
+        let divisor = if !netplay && cfg!(target_os = "android") {
+            4
+        } else {
+            8
+        };
+        (rate.max(4000.0) as usize / divisor).max(1024)
     }
 
     fn target_frames(rate: f64, netplay: bool) -> f64 {

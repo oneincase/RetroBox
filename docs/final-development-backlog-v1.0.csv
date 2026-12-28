@@ -34,7 +34,7 @@ SAVE-001,P0,实现即时存档序列化接口,BE,"ARC-002, EMU-002",5 天,Libret
 SAVE-002,P1,实现自动存档、原子写入和备份,BE,"SAVE-001, LIB-001",5 天,10 个手动槽、自动存档、槽位详情、删除、备份恢复与电池 SRAM 原子持久化，Android A4 加入独立本地存储,模拟写入中断并校验恢复，Android 模拟器强停恢复通过，实机强退及写满待验收
 SAVE-003,P2,实现截图和云同步接口,"BE, OPS",SAVE-002,8 天,"渲染帧 PNG 异步截图、本地备份恢复、批量同步与冲突恢复接口（v0.5.96）",截图、本地备份与冲突测试通过；真机 WebDAV 长期回归待续
 PLAT-001,P0,Windows/macOS/Linux 桌面壳,PLAT,"GFX-001, AUDIO-001, INPUT-002",8 天,"三端可执行构建、window_shell.rs（Win32/Linux 无边框最大化与无混成器 X11 自适应）、Wayland drag_window() 与 Linux CJK 字体随包暂存（v0.2.0）",CI 交叉/本地构建通过；Windows/Linux 实机安装、启动与全屏待复测
-PLAT-002,P1,Android 平台壳和 ARM64 构建,PLAT,"GFX-001, AUDIO-001, INPUT-003",8 天,"（v0.4+ Android A0–A6 已完成 ARM64 宿主、retrobox-android、SAF 导入、NES 游玩存档、A6 签名 Release APK/AAB 与 R8/符号/启动图标闭环；待与 iOS 协同）APK/AAB、文件导入",模拟器冷启动、导入、存读、同步、Release v9→v10 升级及 16 KiB 静态校验通过；真机 16 KiB、实体蓝牙手柄及 bundletool 拆分包分发待验收
+PLAT-002,P1,Android 平台壳和 ARM64 构建,PLAT,"GFX-001, AUDIO-001, INPUT-003",8 天,"（v0.4+ Android A0–A6 已完成 ARM64 宿主、retrobox-android、SAF 导入（卡带/N64 128 MiB + Arcade/PS1/NDS/PSP 2 GiB）、14 核心 / 16 平台（NES·GB/GBC·GBA·SNES·MD·SMS·GG·PCE·2600·WS·NGP·Arcade·N64 GLES3·PS1·NDS·PSP GLES3）游玩/3D 摇杆与 N64 C-Pad 及 PS1 DualShock（Layout 3/4/5）及 NDS 切屏触屏触控笔/.fbneo-* 原始 setname 硬链接启动/128 MiB 状态存档/随包 freebios、A6 签名 Release APK/AAB 与 R8/14 核心 .so.dbg/启动图标闭环；待与 iOS 协同）APK/AAB、文件导入",模拟器冷启动、导入、存读（含 N64/PS1 SRAM 与 PSP 72 MiB 自动续玩）、同步、全部 14 核心出帧（含 NDS 触屏金→品红→金实测）、Release APK/AAB（303,557,581 B / 252,629,402 B）及 16 KiB 静态校验通过；真机 16 KiB、真实多碟光盘/3D 商业游戏热功耗、实体蓝牙手柄及 bundletool 拆分包分发待验收
 PLAT-003,P1,iOS 平台壳和核心打包,"PLAT, LEGAL","GFX-001, AUDIO-001, INPUT-003, ARC-004",10 天,（v0.3 策略调整：移动端计划暂缓延后至 v0.4+）iOS 构建和核心清单,真机启动、文件导入、运行，核心加载方式可审核追踪
 PLAT-004,P1,移动端性能和电池策略,"PLAT, GFX, AUDIO","PLAT-002, PLAT-003",6 天,"Android Release 构建链路与独立调试符号已接入，真机降频、后台、温度阈值待测（iOS 延后至 v0.4+）",模拟器 600 秒与 A4 帧率基线通过；真机 30 分钟运行无明显失控发热、后台切换与音频欠载调优待验收
 QA-001,P0,建立测试样例和兼容性矩阵,"QA, BE",ARC-005,4 天,测试集、设备矩阵,每个平台、核心、图形后端有责任人和测试结果字段
@@ -45,7 +45,7 @@ OPS-001,P0,CI 构建和代码质量检查,"OPS, TL",ARC-001,4 天,".github/workf
 OPS-002,P1,签名、打包和自动更新,"OPS, PLAT",PLAT-001,6 天,"updater.rs + sign-release-manifest.py + 设置页自动检查/取消下载/跳过版本/自定义 HTTPS 镜像与多目录/PID 替换回滚（v0.2.0）",本地 HTTPS/压缩包回归单测通过；线上 GitHub Release 跨版本升级实机验收待续
 OPS-003,P1,崩溃报告和诊断日志,"OPS, QA",OPS-001,4 天,脱敏日志和崩溃报告,能定位平台、核心、后端和错误码，不记录 ROM 内容
 LEGAL-001,P0,完成核心许可证复核,LEGAL,"ARC-004, ARC-005",5 天,"三端打包脚本自动归档 licenses/（上游 COPYING/LICENSE + CORES-PROVENANCE.txt + THIRD_PARTY.md 精确 Citra commit 与补丁列表）",发布包内全部 24 枚核心均随附完整许可与溯源清单
-LEGAL-002,P1,完成商店隐私和内容说明,"LEGAL, OPS","PLAT-002, PLAT-003",5 天,"Android PRIVACY.md、allowBackup=false 及随包 assets/licenses/（GPL-3.0/2.0/第三方/FCEUmm 源码与脚本）已完成；iOS 随移动端计划延后",Android 包内校验 ROM/BIOS 不上传、权限说明与禁止备份规则一致；商店上架审核材料与 iOS 说明待续
+LEGAL-002,P1,完成商店隐私和内容说明,"LEGAL, OPS","PLAT-002, PLAT-003",5 天,"Android PRIVACY.md、allowBackup=false 及随包 assets/licenses/（GPL-3.0/2.0/GPL-2.0+/MPL-2.0 与非商业自定义全部 14 核心源码归档/脚本/补丁/许可、开放 PPSSPP/assets 与洁净 BSD-2-Clause freebios）已完成；iOS 随移动端计划延后",Android 包内校验 ROM/商业 BIOS 不上传、非商业分发声明与禁止备份规则一致；商店上架审核材料与 iOS 说明待续
 UI-006,P0,定义首页四种状态：已有游戏、空库、扫描中、扫描失败,"UI, BE, QA","UI-001, LIB-002",3 天,状态图和交互规格,四种状态均有主操作、错误提示和恢复路径（扫描互斥与结果反馈已接入，待真实目录验收）
 UI-007,P0,定义手柄焦点导航规则和快捷键,"UI, PLAT, QA",INPUT-001,3 天,焦点地图、按键规范,无鼠标完成首页到启动、暂停、保存和退出（桌面输入回归已接入，待实体手柄验收）。Android 模拟器已验证菜单手柄注入与返回游戏
 UI-008,P0,将原型拆成可复用 Slint 组件,UI,"UI-002, UI-005",6 天,"组件、页面与应用图标、MacTrafficLights / PerfHud / ControllerMapper / 26 平台矢量 PlatformIcon / VirtualPad / CoreOptionsOverlay / AboutOverlay / ExitConfirmOverlay（v0.5.96–v0.5.104）",组件脱离整图依赖，无边框圆角 760×480–1280×720 编译与无头回归通过

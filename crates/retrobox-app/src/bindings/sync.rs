@@ -705,9 +705,9 @@ pub(super) fn bind_sync_and_pairing(
                                 }
                             } else if artifact.slot == retrobox_sync::sync::battery::BATTERY_SLOT {
                                 if ui.get_is_english() {
-                                    "Restored NES battery backup".to_owned()
+                                    "Restored cartridge battery backup".to_owned()
                                 } else {
-                                    "已恢复 NES 电池存档备份".to_owned()
+                                    "已恢复电池存档备份".to_owned()
                                 }
                             } else if artifact.slot == retrobox_domain::save::AUTO_SLOT {
                                 if ui.get_is_english() { "Restored auto save".to_owned() }

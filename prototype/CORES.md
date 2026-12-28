@@ -8,9 +8,35 @@ macOS、Linux、Windows 和 Android 共用[固定源码与编译参数](scripts/
 
 沿用已有 FCEUmm、Snes9x、Genesis Plus GX、Beetle PCE 和 Stella 2014。MD 联机要求 Genesis Plus GX v1.7.4 51348f6、标准 YM2612 状态布局和可解析的 `z80_irq_callback` 符号。更换构建需重验布局与双进程一致性，不能只改版本白名单。除卡带外，FBNeo b59dfea 开放 59.630 Hz 的独立 CPS1 / CPS2 游戏归档。Neo Geo 使用同一 FBNeo 构建，要求可解析的 kNetGame 符号，并额外加载同目录的 neogeo.zip 或 neogeo.7z。已验证游戏保留固定配置，其他原名街机归档可由隔离进程自动探测 FBNeo 和 MAME 2003-Plus 457f5c7，房主可在建房前切换核心，开发环境可用 RETROBOX_MAME_CORE 指定核心。MAME 原生读取 ZIP，macOS 也可将 7z 临时转成 ZIP。依赖索引来自固定的 FBNeo 驱动导出接口及 MAME GameDriver、RomModule 数据，更新构建后需复核 prototype/scripts/arcade-dependencies.py 并重新生成。MAME 的 PGM 联机进程需要构建 457f5c7 的 memory_install_read16_handler 和 memory_install_write16_handler 导出，按模拟帧推进日历。升级时需复核 ABI、CPU 编号与日历寄存器地址。两端自行提供匹配的父集、BIOS 与 CHD，具体布局见[街机依赖](../docs/lan-netplay-design-v1.1.md#街机父集bios-与-chd2026-12-28)。双方须保留相同集合名与归档字节，具体扩展名与实测范围见[联机设计](../docs/lan-netplay-design-v1.1.md#桌面多核心联机2026-12-28)。单机可加载的其他格式和核心仍需单独验证。
 
-## Android A1 单核构建
+## Android ARM64 多核心构建
 
-ARM64 调试包只带 FCEUmm。Gradle 调用[专用构建脚本](./scripts/build-fceumm-android.sh)，校验并使用固定提交的上游源码，桌面预编译库不参与此构建。宿主使用 Libretro ABI v1、软件帧和同进程单会话，绕开桌面 worker。见 [NES 核心说明](./NES_CORE.md)和[设备验证](../platforms/android/README.md)。
+ARM64 APK/AAB 现已内置 **21 款 Libretro 核心**（覆盖 **23 个平台**、GB/GBC/WS/NGP 变体及卡带/街机/光盘/双屏/3D 扩展名，含 Dreamcast `Flycast`、GameCube `Dolphin`、Nintendo 3DS `Citra`、N64 `Mupen64Plus-Next`、PSP `PPSSPP` OpenGL ES 3.0 / Vulkan 硬件渲染、PS1 `PCSX ReARMed`、`melonDS`、`FBNeo`、`MAME 2003-Plus`、`PicoDrive`、`Beetle Saturn`、`Beetle PC-FX`、`Snes9x` 与 `Genesis Plus GX`），由 Gradle 调用[`build-cores-android.sh`](./scripts/build-cores-android.sh) 与 [`build-fceumm-android.sh`](./scripts/build-fceumm-android.sh) 从固定上游提交源码构建，全程启用 NDK r30（`30.0.16248370`）、`android-26`、`c++_static` 与 `-Wl,-z,max-page-size=16384`，不引入 `libc++_shared.so`：
+
+| 平台 | `.so` 文件 | 上游仓库 | 锁定提交 | 源码归档 SHA-256 / 打包方式 | 许可证 | 虚拟布局 |
+|---|---|---|---|---|---|---|
+| NES / FDS (`nes`) | `libfceumm_libretro.so` | `libretro/libretro-fceumm` | `e13f3b0210` | `1db43e7982549d60460e821f48532d140cdf3268658ee68aadea96cd1e27a17a` | GPL-2.0 | Classic (B/A) |
+| GB / GBC (`gb`) | `libgambatte_libretro.so` | `libretro/Gambatte-libretro` | `5ab5012179` | `a3191daedd1f7f27b5f6ccd5a298ef1829083a0599f340eeee968907836102c3` | GPL-2.0 | Classic (B/A) |
+| GBA (`gba`) | `libmgba_libretro.so` | `libretro/mgba` | `0756cfb071` | `c4364e8f998c265d6af75362185ffb55cd2903aa2b951d86e2bee8b0d21034f8` | MPL-2.0 | Shoulders (L/R + B/A) |
+| SNES (`snes`) | `libsnes9x_libretro.so` | `libretro/snes9x` | `af870e0e46` | `fb00fd185361db48c699550730ec6cd0523e068fdd017632b9d5c951719b4448` | Snes9x 非商业 | Extended (L/R + X/Y/B/A) |
+| MD / Sega CD / SMS / GG (`megadrive`/`segacd`/`sms`/`gg`) | `libgenesis_plus_gx_libretro.so` | `libretro/Genesis-Plus-GX` | `5d0164bc3f` | `d8999bce1aee68488f95e02e21b2000406cc91611768c93c84a4aa9925e78b90` | GPGX 非商业 | Extended / Classic |
+| Sega 32X (`32x`) | `libpicodrive_libretro.so` | `libretro/picodrive` | `dbdec26359` | Git + 子模块随包归档 (`source.tgz`) | PicoDrive 非商业 | Extended (L/R + X/Y/B/A) |
+| Saturn (`saturn`) | `libmednafen_saturn_libretro.so` | `libretro/beetle-saturn-libretro` | `863e8760cc` | `bd46716265c6311fde598f0668224fa4774a4b4649066237981f54dd328d93d5` | GPL-2.0 | Extended (L/R + X/Y/B/A) |
+| PC-FX (`pcfx`) | `libmednafen_pcfx_libretro.so` | `libretro/beetle-pcfx-libretro` | `c1650bad5f` | `479b00626f98bf94b60b1041cbfe622b7eb80af280e642fa73ae1a5dfab018d1` | GPL-2.0 | Extended (L/R + X/Y/B/A) |
+| PCE (`pce`) | `libmednafen_pce_libretro.so` | `libretro/beetle-pce-libretro` | `5cafa6cdf0` | `041635cd51085deceb3e7273786c4976cd87eb1002caf14a9d6907b8d41660e5` | GPL-2.0 | Extended (L/R + X/Y/B/A) |
+| Atari 2600 (`atari2600`) | `libstella2014_libretro.so` | `libretro/stella2014-libretro` | `7d1361e407` | `c0f5e53f3c21e7760e434784634d44a02e57a30917da5279cfd3add4736afd82` | GPL-2.0 | Classic (B/A) |
+| WonderSwan (`wonderswan`) | `libmednafen_wswan_libretro.so` | `libretro/beetle-wswan-libretro` | `77d26500ac` | `7f20c166817acabcec5ad682ced4a567fa9de536027f18c3da520a79c19a4149` | GPL-2.0 | Extended (L/R + X/Y/B/A) |
+| NGP / NGPC (`ngp`) | `libmednafen_ngp_libretro.so` | `libretro/beetle-ngp-libretro` | `a50d5ac288` | `ffeabf2a357548f3a55423d542c31bb1e08571d81d7104f8213df3bfa2eb9c9f` | GPL-2.0 | Classic (B/A) |
+| Arcade 主力 (`arcade`) | `libfbneo_libretro.so` | `libretro/FBNeo` | `a559778bdc` | `7be409cbe4db22a36d32840c267d9db85f9d6466486be9c611b5032a62b38279` | FBNeo 非商业 | Extended (L/R + X/Y/B/A) |
+| Arcade 兼容 (`arcade`) | `libmame2003_plus_libretro.so` | `libretro/mame2003-plus-libretro` | `d8f78d701e` | `a9e1986043efa24fef6c670f3c3a0d4202c2ab3cd6ef454cf55541e4523a6568` | MAME 开源 | Extended (L/R + X/Y/B/A) |
+| N64 (`n64`) | `libmupen64plus_next_libretro.so` | `libretro/mupen64plus-libretro-nx` | `8623e490a8` | `8a1221f45668effab37a0d1cf70585e8eb5b0402637c1dafbed9b6893f0c3533` | GPL-2.0 | N64 (L/Z/R + 摇杆/十字 + C-Pad) |
+| PS1 (`ps1`) | `libpcsx_rearmed_libretro.so` | `libretro/pcsx_rearmed` | `e18c574694` | `cab06e724c17d0b5122dcfa735d548f92fc5debc17a3a726ab792b8572024aff` | GPL-3.0 | ConsolePS1 (L1/L2/R1/R2 + 摇杆/十字 + △□×○) |
+| NDS (`nds`) | `libmelonds_libretro.so` | `libretro/melonds` | `e67278ed38` | `3133286d8df21cbff639f7cb6669ff4c36fa6c7e73e91c2dc7eeccb0305cccb2` | GPL-3.0 | Extended + `切屏` + 触屏触控笔 |
+| PSP (`psp`) | `libppsspp_libretro.so` | `libretro/ppsspp` | `7b4ddb426b` | `b380a0d44adc663741366eb76085383add0d11ef99e7be08d60ed8071f77f352` | GPL-2.0+ | Handheld3D (L/R + 摇杆/十字 + △□×○) |
+| Dreamcast (`dreamcast`) | `libflycast_libretro.so` | `flyinghead/flycast` | `b515623c6a` | Git + 子模块随包归档 (`9ef9c6f6a6d2...fa478f3`) | GPL-2.0 | Handheld3D (L/R + 摇杆/十字 + △□×○) |
+| GameCube (`gc`) | `libdolphin_libretro.so` | `libretro/dolphin` | `d53ba41be2` | Git + 子模块随包归档 (`76452532f835...c547e`) | GPL-2.0+ | ConsoleNintendo3D (L/Z/R/ZR + 摇杆 + ABXY) |
+| 3DS (`3ds`) | `libcitra_libretro.so` | `libretro/citra` | `ffd1281b76` | Git + 子模块随包归档 (`afcd6b7d523d...5bee00`) | GPL-2.0 | ConsoleNintendo3D + `切屏` + 触屏触控笔 |
+
+Android 宿主在 `crates/retrobox-android/src/platforms.rs` 维护统一 23 平台档案映射（包含街机双核选择 `fbneo`/`mame2003_plus`、光盘幻数消歧及 `.gdi`/`.rvz`/`.3ds` 校验），复用 `retrobox-domain` ROM 头校验与大文件流式导入，通过 `gl_frontend::android`（动态 `libEGL.so` / `libGLESv3.so` 无头 PBuffer）与 `vulkan_platform::android`（`libvulkan.so` 协商入口）承接 3D 硬件渲染，支持 `ConsolePS1` DualShock、`ConsoleNintendo3D`（GC `L/Z/R/ZR`、3DS `L/ZL/R/ZR` + `切屏` + 触屏触控笔）与 `melonDS` 五档 `切屏` + 多点触控笔穿透，并在 `netplay_worker.rs` 中以进程内 `AndroidInProcessWorker` 隔离 `<app_root>/lan-tmp/` 承接全套 LAN 联机。本地库/即时档/核心 SRAM 目录按 `files/<platform>/<sha256>/` 与 `files/saves/<platform>/<sha256>/` 隔离（并通过 [`battery.rs`](../crates/retrobox-sync/src/sync/battery.rs) 统一跨端 `BATTERY_SLOT=101` 电池同步标识）。全 21 核心均已随包归档对应源码压缩包 `source.tgz`（PSP 附 `SUBMODULES.txt` 与 `assets/PPSSPP/assets`、Dolphin 附 `assets/dolphin-emu/Sys/{totaldb.dsy,codehandler.bin}`、NDS 附洁净开源 BSD-2-Clause `assets/freebios/{bios7.bin,bios9.bin}` 与 `freebios-README.txt`、FBNeo 附 `fbneo-neomahjong-dip-offset.patch`、Citra 附 9 项补丁）、构建脚本与许可证至 `assets/licenses/<core>/`；详细测试见[NES 核心说明](./NES_CORE.md)和[设备验证](../platforms/android/README.md)。
 
 Linux 的 Dolphin 需要 GLIBCXX_3.4.31。在 Jammy 启用 Ubuntu Toolchain PPA 后运行 `bash prototype/scripts/stage-linux-runtime.sh`，只提取运行库与许可，不覆盖系统库。探针使用 `platforms/linux-x86_64/runtime`，AppRun 使用随包 runtime，glibc 上限仍为 2.35。
 

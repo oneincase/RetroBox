@@ -104,7 +104,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
 
 // Keep executable code in the APK's ABI split. Ship the exact core sources
 // and license separately as data, never load code from the content directory.
-abstract class BuildFceumm extends Exec {
+abstract class BuildCores extends Exec {
     @OutputDirectory abstract DirectoryProperty getJniOutput()
     @OutputDirectory abstract DirectoryProperty getSourceAssets()
 }
@@ -137,13 +137,17 @@ abstract class BundleComplianceAssets extends DefaultTask {
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def sdk = androidComponents.sdkComponents.sdkDirectory.get().asFile
     def isRelease = variant.buildType == 'release'
-    def core = tasks.register("fceumm${variant.name.capitalize()}", BuildFceumm) {
+    def core = tasks.register("cores${variant.name.capitalize()}", BuildCores) {
         workingDir repo
+        inputs.file(new File(repo, "prototype/scripts/build-cores-android.sh"))
         inputs.file(new File(repo, "prototype/scripts/build-fceumm-android.sh"))
+        inputs.file(new File(repo, "prototype/scripts/build-fceumm.sh"))
+        inputs.file(new File(repo, "prototype/scripts/fbneo-neomahjong-dip-offset.patch"))
+        inputs.dir(new File(repo, "platforms/macos/freebios"))
         environment "ANDROID_NDK_HOME", new File(sdk, "ndk/30.0.16248370")
         environment "RETROBOX_ANDROID_UNSTRIPPED_CORE", isRelease ? '1' : '0'
         doFirst {
-            commandLine 'bash', 'prototype/scripts/build-fceumm-android.sh',
+            commandLine 'bash', 'prototype/scripts/build-cores-android.sh',
                     jniOutput.get().asFile, sourceAssets.get().asFile
         }
     }
@@ -156,14 +160,18 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
                 new File(repo, 'platforms/THIRD_PARTY.md'),
                 new File(repo, 'platforms/android/PRIVACY.md'),
                 new File(repo, 'prototype/NES_CORE.md'),
+                new File(repo, 'prototype/CORES.md'),
                 new File(repo, 'prototype/scripts/build-android.sh'),
+                new File(repo, 'prototype/scripts/build-cores-android.sh'),
         )
         nameMapping.set([
                 'LICENSE': 'RetroBox-LICENSE',
                 'THIRD_PARTY.md': 'THIRD_PARTY.md',
                 'PRIVACY.md': 'PRIVACY.md',
                 'NES_CORE.md': 'NES_CORE.md',
+                'CORES.md': 'CORES.md',
                 'build-android.sh': 'build-android.sh',
+                'build-cores-android.sh': 'build-cores-android.sh',
         ])
     }
     variant.sources.assets.addGeneratedSourceDirectory(legal, { it.complianceOutput })

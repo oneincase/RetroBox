@@ -55,18 +55,28 @@ pub(crate) fn zip_needs_extraction(platform: &str, path: &Path) -> bool {
         && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
 }
 
-/// 把含 .cue/.chd 或单 .bin 光盘镜像的 zip 解包到临时缓存目录，返回可加载的 .cue/.chd 路径。
+fn zip_disc_cache_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("RETROBOX_CACHE_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(dir).join("zip-disc");
+    }
+    if cfg!(target_os = "android") {
+        if let Some(sys) = super::callbacks::system_directory_path() {
+            return sys.join("cache").join("zip-disc");
+        }
+    }
+    std::env::temp_dir().join("retrobox-zip-disc")
+}
+
+/// 把含 .m3u/.cue/.chd 或单 .bin 光盘镜像的 zip 解包到临时缓存目录，返回可加载的入口路径。
 /// 若 zip 内仅含 `.bin`/`.img`/`.iso` 而缺少 `.cue`，自动根据首扇区头生成 `disc.cue`。
-/// 缓存目录：<temp>/retrobox-zip-disc/<文件名>-<大小>/（已存在且含就绪标记则复用）。
+/// 缓存目录：<cache>/retrobox-zip-disc/<文件名>-<大小>/（已存在且含就绪标记则复用）。
 pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("disc");
-    let cache = std::env::temp_dir()
-        .join("retrobox-zip-disc")
-        .join(format!("{}-{}", stem, meta.len()));
+    let cache = zip_disc_cache_root().join(format!("{}-{}", stem, meta.len()));
     let marker = cache.join(".retrobox-ready");
     if marker.is_file() {
         if let Some(target) = find_cached_disc_entry(&cache) {
@@ -77,6 +87,7 @@ pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let mut m3u_path: Option<PathBuf> = None;
     let mut cue_path: Option<PathBuf> = None;
     let mut chd_path: Option<PathBuf> = None;
     let mut bin_paths: Vec<PathBuf> = Vec::new();
@@ -85,7 +96,7 @@ pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
         if entry.is_dir() {
             continue;
         }
-        // 只取盘映像条目（cue/bin/img/mdf/chd/sub/iso）；忽略嵌套目录（扁平化）。
+        // 只取盘映像条目（m3u/cue/bin/img/mdf/chd/sub/iso）；忽略嵌套目录（扁平化）。
         let name = entry
             .name()
             .replace('\\', "/")
@@ -97,7 +108,7 @@ pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
             continue;
         }
         let lower = name.to_ascii_lowercase();
-        let keep = [".cue", ".bin", ".img", ".mdf", ".chd", ".sub", ".iso"]
+        let keep = [".m3u", ".cue", ".bin", ".img", ".mdf", ".chd", ".sub", ".iso"]
             .iter()
             .any(|ext| lower.ends_with(ext));
         if !keep {
@@ -106,7 +117,9 @@ pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
         let out_path = cache.join(&name);
         let mut out = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
         std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-        if lower.ends_with(".cue") && cue_path.is_none() {
+        if lower.ends_with(".m3u") && m3u_path.is_none() {
+            m3u_path = Some(out_path);
+        } else if lower.ends_with(".cue") && cue_path.is_none() {
             cue_path = Some(out_path);
         } else if lower.ends_with(".chd") && chd_path.is_none() {
             chd_path = Some(out_path);
@@ -114,7 +127,9 @@ pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
             bin_paths.push(out_path);
         }
     }
-    let resolved = if let Some(cue) = cue_path {
+    let resolved = if let Some(m3u) = m3u_path {
+        m3u
+    } else if let Some(cue) = cue_path {
         cue
     } else if let Some(chd) = chd_path {
         chd
@@ -133,19 +148,22 @@ pub(crate) fn extract_zip_disc(path: &Path) -> Result<PathBuf, String> {
 
 fn find_cached_disc_entry(cache: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(cache).ok()?;
+    let mut cue = None;
     let mut chd = None;
     for entry in entries.flatten() {
         let p = entry.path();
         if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-            if ext.eq_ignore_ascii_case("cue") {
+            if ext.eq_ignore_ascii_case("m3u") {
                 return Some(p);
             }
-            if ext.eq_ignore_ascii_case("chd") && chd.is_none() {
+            if ext.eq_ignore_ascii_case("cue") && cue.is_none() {
+                cue = Some(p);
+            } else if ext.eq_ignore_ascii_case("chd") && chd.is_none() {
                 chd = Some(p);
             }
         }
     }
-    chd
+    cue.or(chd)
 }
 
 fn synthesize_cue_for_bin(cache: &Path, bin_path: &Path) -> Result<PathBuf, String> {
@@ -2111,26 +2129,36 @@ impl LibretroCore {
     }
 
     pub unsafe fn unload_rom(&mut self) {
+        self.unload_rom_impl(false);
+    }
+
+    unsafe fn unload_rom_impl(&mut self, deinit_before_teardown: bool) {
         reset_rumble();
         if let Ok(mut st) = callbacks().lock() {
             st.audio_samples.clear();
         }
+        let gl = hw_render_is_gl();
+        let _gl_restore = if gl {
+            Some(retrobox_video::gl_frontend::begin_teardown_restore_guard())
+        } else {
+            None
+        };
         if self.game_loaded {
-            let gl = hw_render_is_gl();
-            let _gl_restore = if gl {
-                Some(retrobox_video::gl_frontend::begin_teardown_restore_guard())
-            } else {
-                None
-            };
             // Libretro 规范：context_destroy 必须在 retro_unload_game 之前调用
             // （PPSSPP 等核心在 unload_game 内部释放核心态后不再容许二次销毁），
-            // 而底层 GL/Vulkan 设备保留到 unload_game 完成后再销毁。
+            // 而底层 GL/Vulkan 设备保留到 unload_game / deinit 完成后再销毁。
             self.destroy_hw_context();
             (self.unload_game)();
-            self.teardown_hw_frontend();
             self.game_loaded = false;
             self.av_info = None;
         }
+        if deinit_before_teardown {
+            if gl && retrobox_video::gl_frontend::frontend_ready() {
+                retrobox_video::gl_frontend::make_current();
+            }
+            (self.deinit)();
+        }
+        self.teardown_hw_frontend();
         clear_session_env_state();
         std::env::remove_var("RETROBOX_WIIU_ADDON_PATHS");
     }
@@ -2202,6 +2230,11 @@ impl LibretroCore {
             if let Some(context_reset) = callback.context_reset {
                 context_reset();
             }
+        }
+        // 释放建置线程对 GL/EGL 上下文的当前绑定，确保随后派生的 SimThread（retrobox-sim）
+        // 在首次运行帧时能够顺利抢占 EGLContext 而不触发 EGL_BAD_ACCESS。
+        if hw_render_is_gl() {
+            retrobox_video::gl_frontend::cgl_set(0);
         }
         Ok(())
     }
@@ -2294,7 +2327,8 @@ impl LibretroCore {
         state.sw_pending = None;
         state.sw_duped = false;
         state.hw_frame = None;
-        state.audio_samples.clear();
+        // Do NOT clear `state.audio_samples` here: cores with background execution threads
+        // (such as PPSSPP with `useEmuThread` on GLES) emit `audio_sample_batch` between frames.
         drop(state);
         let _gl_guard = if hw_render_is_gl() {
             Some(retrobox_video::gl_frontend::make_current_guard())
@@ -2397,7 +2431,7 @@ impl LibretroCore {
                         mf.io_surface_id, mf.width, mf.height,
                     ).map(|rgba| (rgba, mf.width, mf.height))
                 } else if hw_render_is_gl() {
-                    retrobox_video::gl_frontend::read_pixels(0, hw.width, hw.height)
+                    retrobox_video::gl_frontend::read_opaque_pixels(0, hw.width, hw.height)
                         .map(|rgba| (rgba, hw.width, hw.height))
                 } else {
                     retrobox_video::vulkan_frontend::readback_current(hw.width, hw.height)
@@ -2434,9 +2468,14 @@ impl LibretroCore {
         state.sw_pending = None;
         state.sw_duped = false;
         state.hw_frame = None;
-        // 上一帧的样本已写入 IPC 回复，沿用其容量接收本帧的批量或逐样本回调。
+        // 上一帧的样本已写入 IPC 回复；仅在空闲时交换进复用缓冲，保留异步核心线程期间已推入的音频。
         audio_buffer.clear();
-        state.audio_samples = audio_buffer;
+        if state.audio_samples.is_empty() {
+            state.audio_samples = audio_buffer;
+        } else {
+            audio_buffer.extend_from_slice(&state.audio_samples);
+            state.audio_samples = audio_buffer;
+        }
         drop(state);
 
         let _gl_guard = if hw_render_is_gl() {
@@ -2644,7 +2683,7 @@ impl LibretroCore {
                 if (rot & 3) == 0 && need > 0 {
                     if let Some(dst) = shm_slot_fn(need) {
                         tried_direct = true;
-                        if retrobox_video::gl_frontend::read_pixels_into(
+                        if retrobox_video::gl_frontend::read_opaque_pixels_into(
                             0, hw.width, hw.height, dst,
                         ) {
                             state.last_hw_meta = Some((hw.width, hw.height, 0));
@@ -2661,7 +2700,7 @@ impl LibretroCore {
                 }
                 if !tried_direct {
                     if let Some(rgba) =
-                        retrobox_video::gl_frontend::read_pixels(0, hw.width, hw.height)
+                        retrobox_video::gl_frontend::read_opaque_pixels(0, hw.width, hw.height)
                     {
                         state.last_hw_meta = Some((hw.width, hw.height, rot));
                         let vf = VideoFrame {
@@ -2800,6 +2839,7 @@ impl LibretroCore {
         if !(self.unserialize)(data.as_ptr().cast(), data.len()) {
             Err("Libretro unserialization failed".into())
         } else {
+            callbacks().lock().unwrap().audio_samples.clear();
             Ok(())
         }
     }
@@ -2846,8 +2886,7 @@ impl LibretroCore {
 impl Drop for LibretroCore {
     fn drop(&mut self) {
         unsafe {
-            self.unload_rom();
-            (self.deinit)();
+            self.unload_rom_impl(true);
         }
     }
 }

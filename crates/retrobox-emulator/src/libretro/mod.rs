@@ -12,6 +12,7 @@ pub mod render_fit;
 mod vfs;
 
 pub use callbacks::capture_arcade_load;
+pub(crate) use callbacks::clear_audio_samples;
 pub fn set_pgm_clock_frame(frame: u64) {
     pgm_clock::set_frame(frame);
 }

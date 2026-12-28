@@ -2,156 +2,531 @@ import { Theme } from "../../retrobox-ui/ui/theme.slint";
 import { Icon } from "../../retrobox-ui/ui/components/icon.slint";
 import { SettingsCard } from "../../retrobox-ui/ui/components/settings_card.slint";
 import { SettingsRow } from "../../retrobox-ui/ui/components/settings_row.slint";
+import { UiText } from "../../retrobox-ui/ui/state/helpers.slint";
 
+export struct BiosRow {
+    platform: string,
+    name: string,
+    detail: string,
+    ready: bool,
+    required: bool,
+    invalid: bool,
+}
+
+/// 移动端设置页（与 PC SettingsPage 双栏布局、白底亮条与核心/BIOS 状态徽章及双语 EN/ZH 对齐）
 export component MobileSettings inherits Rectangle {
+    in-out property <bool> is-english: false;
     in property <string> version-label: "0.3.1  ·  ARM64";
-    in property <int> sync-state: 0; // 0=未配对, 1=已配对, 2=WebDAV已就绪
+    in property <int> sync-state: 0; // 0=未配对, 1=已配对, 2=WebDAV已就绪, 3=轮换中
+    in property <bool> has-backdrop-cover: false;
+    in property <image> backdrop-art;
+    in property <bool> landscape: true;
     in property <length> side: 18px;
     in property <length> top-edge: 24px;
     in property <length> bottom-edge: 18px;
     in-out property <int> size-index;
     in-out property <int> position-index;
     in-out property <int> opacity-index;
+    in-out property <int> arcade-core: 0;
+    in-out property <int> prompt-style: 0;
+    in-out property <int> deadzone-pct: 15;
+    in-out property <bool> ps-swap: false;
+    in-out property <bool> rumble-enabled: true;
+    in-out property <bool> motion-enabled: true;
     in-out property <bool> recent;
+    in-out property <bool> cover-auto: true;
+    in property <string> bios-summary;
+    in property <[BiosRow]> bios-rows;
+    in property <int> bios-ok-req: 0;
+    in property <int> bios-total-req: 0;
     in property <int> total;
     in property <bool> busy;
     callback close();
+    callback persist-prefs();
+    callback toggle-landscape();
     callback sync();
     callback import-file();
+    callback import-folder();
+    callback refresh-covers();
+    callback import-bios();
+    callback open-input-mapper();
     callback browse();
 
     private property <length> inner-w: max(1px, self.width - 2 * root.side);
-    private property <bool> split: root.inner-w > 580px;
+    private property <bool> split: root.inner-w > 540px;
     private property <int> section;
     private property <int> selection: -1;
-    private property <[string]> names: ["游戏库与封面","存档与云同步","核心与 BIOS","手柄与按键","关于与说明"];
-    private property <[string]> icons: ["folder","cloud","chip","pad","info"];
-    private property <int> count: section == 3 || section == 0 || section == 4 ? 3 : 2;
+    private property <[string]> names: root.is-english
+        ? ["General & Input", "Library & Covers", "Sync & Saves", "Cores & BIOS", "About"]
+        : ["常规与操控", "游戏库与封面", "存档与云同步", "核心与 BIOS", "关于与说明"];
+    private property <[string]> icons: ["gear", "folder", "cloud", "chip", "info"];
+    private property <[string]> core-titles: [
+        "NES  ·  FCEUmm",
+        "GB / GBC  ·  Gambatte",
+        "GBA  ·  mGBA",
+        "SNES  ·  Snes9x",
+        "MD/CD/SMS/GG · Genesis Plus GX",
+        "32X  ·  PicoDrive",
+        "Saturn  ·  Beetle Saturn",
+        "PC-FX  ·  Beetle PC-FX",
+        "PCE  ·  Beetle PCE",
+        "Atari 2600  ·  Stella 2014",
+        "WonderSwan  ·  Beetle WSwan",
+        "NGP / NGPC  ·  Beetle NGP",
+        root.is-english ? "Arcade Main · FBNeo" : "街机主力  ·  FBNeo",
+        root.is-english ? "Arcade Alt · MAME 2003-Plus" : "街机兼容  ·  MAME 2003-Plus",
+        "N64  ·  Mupen64Plus-Next",
+        "PS1  ·  PCSX ReARMed",
+        "NDS  ·  melonDS",
+        "PSP  ·  PPSSPP",
+        "Dreamcast  ·  Flycast",
+        "GameCube  ·  Dolphin",
+        "3DS  ·  Citra",
+    ];
+    private property <[string]> core-descs: root.is-english ? [
+        "Commit e13f3b0210 · GPL-2.0 · HLE boot",
+        "Commit 5ab5012179 · GPL-2.0 · No BIOS",
+        "Commit 0756cfb071 · MPL-2.0 · No BIOS",
+        "Commit af870e0e46 · Snes9x Non-Commercial",
+        "Commit 5d0164bc3f · MD/MegaCD/SMS/GG",
+        "Commit dbdec26359 · PicoDrive 32X",
+        "Commit 863e8760cc · GPL-2.0 · Saturn BIOS",
+        "Commit c1650bad5f · GPL-2.0 · pcfx.rom",
+        "Commit 5cafa6cdf0 · GPL-2.0 · HuCard",
+        "Commit 7d1361e407 · GPL-2.0 · No BIOS",
+        "Commit 77d26500ac · GPL-2.0 · No BIOS",
+        "Commit a50d5ac288 · GPL-2.0 · No BIOS",
+        "Commit a559778bdc · FBNeo Non-Commercial",
+        "Commit d8f78d701e · MAME · CHD support",
+        "GLES 3 / ParaLLEl · 8623e490 · GPL-2.0",
+        "Dynarec / NEON · e18c5746 · GPL-2.0+",
+        "ARM64 JIT / Dual Screen · e67278ed · GPL-3.0",
+        "GLES / Vulkan · 7b4ddb42 · GPL-2.0+",
+        "GLES 3 / Vulkan · b515623c · GPL-2.0",
+        "GLES 3 / Vulkan · d53ba41b · GPL-2.0+",
+        "GLES 3 / Vulkan · ffd1281b · GPL-2.0",
+    ] : [
+        "提交 e13f3b0210 · GPL-2.0 · HLE 启动",
+        "提交 5ab5012179 · GPL-2.0 · 无 BIOS",
+        "提交 0756cfb071 · MPL-2.0 · 无 BIOS",
+        "提交 af870e0e46 · Snes9x 非商业开源",
+        "提交 5d0164bc3f · MD/MegaCD/SMS/GG",
+        "提交 dbdec26359 · PicoDrive 32X",
+        "提交 863e8760cc · GPL-2.0 · 需 Saturn BIOS",
+        "提交 c1650bad5f · GPL-2.0 · 需 pcfx.rom",
+        "提交 5cafa6cdf0 · GPL-2.0 · HuCard",
+        "提交 7d1361e407 · GPL-2.0 · 无 BIOS",
+        "提交 77d26500ac · GPL-2.0 · 无 BIOS",
+        "提交 a50d5ac288 · GPL-2.0 · 无 BIOS",
+        "提交 a559778bdc · FBNeo 非商业开源",
+        "提交 d8f78d701e · MAME 开源 · 支持 CHD",
+        "GLES 3 / ParaLLEl · 8623e490 · GPL-2.0",
+        "Dynarec / NEON · e18c5746 · GPL-2.0+",
+        "ARM64 JIT / 双屏 · e67278ed · GPL-3.0",
+        "GLES / Vulkan · 7b4ddb42 · GPL-2.0+",
+        "GLES 3 / Vulkan · b515623c · GPL-2.0",
+        "GLES 3 / Vulkan · d53ba41b · GPL-2.0+",
+        "GLES 3 / Vulkan · ffd1281b · GPL-2.0",
+    ];
+    private property <int> count: section == 3 ? (2 + root.bios-rows.length + 21) : (section == 0 ? 12 : (section == 1 ? 4 : (section == 4 ? 3 : 2)));
     private property <[string]> titles:
-        section == 0 ? ["默认排序","导入游戏","浏览游戏库"] :
-        section == 1 ? ["配对与 WebDAV","存档与备份规则"] :
-        section == 2 ? ["NES  ·  FCEUmm","系统 BIOS"] :
-        section == 3 ? ["按键大小","垂直位置","显示透明度"] :
-        ["RetroBox  ·  Android","隐私与开源许可","手柄快捷键"];
+        section == 0 ? (root.is-english ? [
+            "Orientation Lock",
+            "Touch Pad Size",
+            "Touch Pad Height",
+            "Touch Opacity",
+            "Default Sort",
+            "Button Prompt Style",
+            "Analog Deadzone",
+            "PS × ↔ ○ Confirm Swap",
+            "Rumble Feedback",
+            "6-Axis Motion & Stick Tilt",
+            "P1–P4 Ports & Per-Core Remap",
+            "Language · 界面语言",
+        ] : [
+            "屏幕方向锁定",
+            "虚拟按键大小",
+            "虚拟按键位置",
+            "按键透明度",
+            "默认列表排序",
+            "按键提示图标风格",
+            "手柄摇杆死区",
+            "PlayStation × ↔ ○ 确认互换",
+            "震动反馈（手柄 / 机身马达）",
+            "6 轴体感与右摇杆倾斜",
+            "手柄端口 P1–P4 与分核心重映射",
+            "界面语言 · Language",
+        ]) :
+        section == 1 ? (root.is-english
+            ? ["Auto Fetch Covers", "Fill Missing Covers Now", "Scan Folder (Batch Import)", "Import Single Game"]
+            : ["自动补全游戏封面", "立即补全缺失封面", "扫描文件夹批量导入", "导入单个游戏"]) :
+        section == 2 ? (root.is-english
+            ? ["Desktop Pairing, WebDAV & Library Sync", "Local Saves & Privacy Boundary"]
+            : ["配对、WebDAV 与整库同步", "本地存档与隐私边界"]) :
+        section == 3 ? (root.is-english
+            ? ["Import / Scan BIOS & Firmware", "Default Arcade Core"]
+            : ["导入 / 扫描系统 BIOS 与固件", "街机默认核心（Arcade）"]) :
+        (root.is-english
+            ? ["RetroBox  ·  Android", "Privacy & Open-Source Licenses", "Gamepad & Touch Shortcuts"]
+            : ["RetroBox  ·  Android", "隐私保护与开源许可", "手柄与触摸快捷键"]);
     private property <[string]> descriptions:
-        section == 0 ? ["同时作用于游戏库和收藏筛选","导入未压缩的 .nes 文件（≤ 128 MiB）","支持换封面与改名"] :
-        section == 1 ? ["配置桌面局域网配对与加密同步","自动禁用 Android 系统备份与迁移"] :
-        section == 2 ? ["arm64-v8a 原生内置（提交 e13f3b0210）","NES 平台无需额外外部 BIOS 文件"] :
-        section == 3 ? ["调整虚拟十字键与 A / B 键尺寸","调整虚拟手柄相对底边高度","调整游玩界面按键不透明度"] :
-        [root.version-label,"纯本地离线 · 禁止备份 · 随包附源码许可","LB / RB 切页 · X 详情 · Y 收藏 · Select 搜索"];
-    function activate(i:int,d:int) {
-        if root.busy {return;}
+        section == 0 ? (root.is-english ? [
+            "Strictly lock orientation regardless of device rotation",
+            "Adjust virtual D-pad, face and shoulder button size",
+            "Adjust vertical offset of virtual controls",
+            "Adjust opacity of on-screen touch controls",
+            "Applies to both Library and Favorites sorting",
+            "Applies to touch pad and HUD glyphs (Auto/Xbox/PS/Switch)",
+            "Filter analog stick drift near center",
+            "Quickly swap Japanese ○ and Western × confirmation (PS1/PSP)",
+            "Trigger controller or phone linear motor haptics",
+            "Accelerometer/gyro motion sensors and right-stick tilt",
+            "Configure P1–P4 controllers, physical remap and test rumble",
+            "Switch RetroBox UI & core language (English / 简体中文)"
+        ] : [
+            "严格锁定所选方向，不受手机重力旋转影响",
+            "调整虚拟方向键、动作键与肩键尺寸",
+            "调整虚拟手柄相对底边高度",
+            "调整游玩界面按键不透明度",
+            "同时作用于游戏库与收藏排序",
+            "同步作用于虚拟按键与界面提示徽章（自动/Xbox/PS/Switch）",
+            "过滤硬件摇杆零点微漂移，减小误触发",
+            "日版 ○ 确认与欧美版 × 确认快速切换（PS1 / PSP）",
+            "游玩支持震动核心时触发手柄或机身线性马达",
+            "支持 GBA/NDS 重力/陀螺仪感应及右摇杆模拟倾斜",
+            "查看已连接手柄、分配 P1–P4 端口并按核心重映射实体按键",
+            "切换应用界面及 Libretro 核心默认语言（简体中文 / English）"
+        ]) :
+        section == 1 ? (root.is-english ? [
+            "Extract embedded icons and fetch missing box art online",
+            "Backfill missing thumbnails in background",
+            "Recursively import ROMs & .m3u/.cue multi-disc folders",
+            "Import a single ROM, disc image, or archive (2D ≤128 MiB / CD ≤2 GiB)"
+        ] : [
+            "自动提取内嵌图标并联网检索缺失封面",
+            "后台为缺少封面的游戏提取/下载缩略图",
+            "批量递归导入目录内 ROM 及 .m3u/.cue 多碟光盘",
+            "导入单文件 ROM、光盘或压缩包（2D ≤128 MiB / CD ≤2 GiB）"
+        ]) :
+        section == 2 ? (root.is-english
+            ? ["Manage desktop pairing, HTTPS WebDAV, full library sync & key rotation", "Android auto-backup & cloud device migration disabled"]
+            : ["管理桌面配对、HTTPS WebDAV、整库同步与密钥轮换", "自动禁用 Android 系统备份与云端迁移"]) :
+        section == 3 ? (root.is-english ? [
+            "Supports scph5501 / bios_CD / sega_101 / pcfx.rom / bios7 / neogeo.zip; NDS freebios built-in",
+            "Auto prefers FBNeo; MAME-exclusive & CHD sets route to MAME 2003-Plus"
+        ] : [
+            "支持 scph5501 / bios_CD / sega_101 / pcfx.rom / bios7 / neogeo.zip；内置 NDS freebios",
+            "自动优先 FBNeo，MAME 独占与 CHD 游戏自动切换 MAME 2003-Plus"
+        ]) :
+        (root.is-english
+            ? [root.version-label, "Local-first · No cloud backup · Full core sources & licenses bundled", "LB / RB Switch Tab · A Launch · X Details · Y Favorite · Select Search · Swipe"]
+            : [root.version-label, "纯本地离线 · 禁止备份 · 随包附完整开源源码许可", "LB / RB 切页 · A 启动 · X 详情 · Y 收藏 · Select 搜索 · 滑屏浏览"]);
+
+    function activate(i: int, d: int) {
+        if root.busy { return; }
         if section == 0 {
-            if i == 0 {recent = !recent;}
-            else if i == 1 {root.import-file();}
-            else {root.browse();}
+            if i == 0 { root.toggle-landscape(); }
+            else if i == 1 { size-index = mod(size-index + d + 3, 3); root.persist-prefs(); }
+            else if i == 2 { position-index = mod(position-index + d + 3, 3); root.persist-prefs(); }
+            else if i == 3 { opacity-index = mod(opacity-index + d + 3, 3); root.persist-prefs(); }
+            else if i == 4 { recent = !recent; root.persist-prefs(); }
+            else if i == 5 { prompt-style = mod(prompt-style + d + 4, 4); root.persist-prefs(); }
+            else if i == 6 { deadzone-pct = clamp(deadzone-pct + d * 5, 10, 50); root.persist-prefs(); }
+            else if i == 7 { ps-swap = !ps-swap; root.persist-prefs(); }
+            else if i == 8 { rumble-enabled = !rumble-enabled; root.persist-prefs(); }
+            else if i == 9 { motion-enabled = !motion-enabled; root.persist-prefs(); }
+            else if i == 10 { root.open-input-mapper(); }
+            else if i == 11 { is-english = !is-english; root.persist-prefs(); }
         } else if section == 1 {
-            if i == 0 {root.sync();} else {root.browse();}
+            if i == 0 { cover-auto = !cover-auto; root.persist-prefs(); }
+            else if i == 1 { root.refresh-covers(); }
+            else if i == 2 { root.import-folder(); }
+            else { root.import-file(); }
+        } else if section == 2 {
+            if i == 0 { root.sync(); } else { root.browse(); }
         } else if section == 3 {
-            if i == 0 {size-index = mod(size-index+d+3,3);}
-            if i == 1 {position-index = mod(position-index+d+3,3);}
-            if i == 2 {opacity-index = mod(opacity-index+d+3,3);}
+            if i == 1 { arcade-core = mod(arcade-core + d + 3, 3); root.persist-prefs(); }
+            else if i == 0 || (i >= 2 && i < 2 + root.bios-rows.length) { root.import-bios(); }
         }
     }
-    public function reset-focus() {selection = -1;}
-    public function navigate(k:int) {
-        if k == 1 { if selection >= 0 { selection = -1; } else {root.close();} return; }
-        if k == 2048 || k == 4096 { section = mod(section+(k==2048 ? 4 : 1),5); selection = -1; return; }
+    public function reset-focus() { selection = -1; }
+    public function navigate(k: int) {
+        if k == 1 { if selection >= 0 { selection = -1; } else { root.close(); } return; }
+        if k == 2048 || k == 4096 { section = mod(section + (k == 2048 ? 4 : 1), 5); selection = -1; return; }
         if selection < 0 {
-            if k == 16 || k == 32 {section = mod(section+(k==16 ? 4 : 1),5);}
-            if k == 256 || k == 128 {selection = 0;}
-        } else if k == 16 || k == 32 {selection = mod(selection + (k==16 ? count - 1 : 1),count);}
-        else if k == 64 || k == 128 || k == 256 {root.activate(selection,k==64 ? -1 : 1);}
+            if k == 16 || k == 32 { section = mod(section + (k == 16 ? 4 : 1), 5); }
+            if k == 256 || k == 128 { selection = 0; }
+        } else if k == 16 || k == 32 { selection = mod(selection + (k == 16 ? count - 1 : 1), count); }
+        else if k == 64 || k == 128 || k == 256 { root.activate(selection, k == 64 ? -1 : 1); }
     }
 
-    background: @linear-gradient(165deg,#132845,Theme.bg-canvas);
+    // Atmospheric backdrop matching PC SettingsPage
+    Rectangle {
+        width: parent.width; height: parent.height; clip: true;
+        background: @linear-gradient(165deg, #102038, Theme.bg-canvas);
+        if root.has-backdrop-cover : Image {
+            source: root.backdrop-art; image-fit: ImageFit.cover;
+            width: parent.width * 1.18;
+            height: max(parent.height * 1.18, self.width * self.source.height / max(1, self.source.width));
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) * 0.25;
+            opacity: 0.16;
+        }
+        Rectangle {
+            width: parent.width; height: parent.height;
+            background: @linear-gradient(180deg, #070E1CBD 0%, #091121F2 100%);
+        }
+    }
     TouchArea {}
 
-    // Header
+    // Header matching PC `SettingsPage` (`← Settings  RETROBOX` + right EN/ZH & About pills)
     Rectangle {
-        x: root.side; y: root.top-edge; width: root.inner-w; height: 48px;
+        x: root.side; y: root.top-edge; width: root.inner-w; height: 42px;
         Rectangle {
-            x: 0px; y: 4px; width: 108px; height: 40px; border-radius: 20px;
-            background: back-ta.has-hover ? Theme.bg-surface-hover : Theme.glass;
-            border-width: 1px; border-color: Theme.border-subtle;
-            Icon { x: 10px; name: "chevron-left"; width: 18px; height: 18px; }
-            Text { x: 34px; text: "设置"; color: Theme.text-primary; font-size: 16px; font-weight: 750; vertical-alignment: center; height: parent.height; }
+            x: 0px; y: 3px; width: 102px; height: 36px; border-radius: 18px;
+            background: back-ta.has-hover ? Theme.bg-surface-hover : transparent;
+            Icon { x: 8px; name: "chevron-left"; width: 18px; height: 18px; }
+            Text {
+                x: 32px; width: 64px; height: parent.height;
+                text: UiText.tx(root.is-english, "Settings", "设置");
+                color: Theme.text-primary; font-size: 16px; font-weight: 800; vertical-alignment: center; overflow: elide;
+            }
             back-ta := TouchArea { clicked => { root.close(); } }
         }
         Rectangle {
-            x: parent.width - 134px; y: 4px; width: 134px; height: 40px;
-            Icon { x: 6px; y: 9px; width: 22px; height: 22px; name: "logo"; }
-            Text { x: 34px; width: 98px; height: parent.height; vertical-alignment: center; text: "RETROBOX"; font-weight: 850; font-size: 15px; color: Theme.text-secondary; }
+            x: 106px; y: 8px; width: 88px; height: 26px; border-radius: 7px;
+            background: #16243AD0; border-width: 1px; border-color: Theme.border-subtle;
+            Text { width: parent.width; height: parent.height; text: "RETROBOX"; font-weight: 850; font-size: 11px; color: Theme.text-secondary; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Rectangle {
+            x: parent.width - self.width - 114px; y: 5px; width: 68px; height: 32px; border-radius: 16px;
+            background: lang-ta.has-hover ? Theme.bg-surface-hover : Theme.glass;
+            border-width: 1px; border-color: root.is-english ? Theme.status-info : Theme.border-subtle;
+            Text {
+                width: parent.width; height: parent.height;
+                text: root.is-english ? "EN/中" : "中/EN";
+                color: root.is-english ? Theme.status-info : Theme.text-secondary;
+                font-size: 11.5px; font-weight: 750; horizontal-alignment: center; vertical-alignment: center;
+            }
+            lang-ta := TouchArea { clicked => { root.is-english = !root.is-english; root.persist-prefs(); } }
+        }
+        Rectangle {
+            x: parent.width - self.width; y: 5px; width: 108px; height: 32px; border-radius: 16px;
+            background: abt-ta.has-hover ? Theme.bg-surface-hover : Theme.glass;
+            border-width: 1px; border-color: Theme.border-subtle;
+            Icon { x: 10px; y: 8px; width: 15px; height: 15px; name: "info"; ink: Theme.text-secondary; }
+            Text {
+                x: 30px; width: parent.width - 38px; height: parent.height;
+                text: UiText.tx(root.is-english, "About", "关于与说明");
+                color: Theme.text-secondary; font-size: 12px; font-weight: 650; vertical-alignment: center; overflow: elide;
+            }
+            abt-ta := TouchArea { clicked => { root.section = 4; root.selection = -1; } }
         }
     }
 
-    private property <length> nav-width: split ? min(214px, root.inner-w * 0.30) : root.inner-w;
-    // Sidebar on wide / landscape, horizontal pill strip on narrow / portrait (no orphan grid cell!)
+    private property <length> nav-width: split ? min(204px, root.inner-w * 0.28) : root.inner-w;
+
     if root.split : Flickable {
-        x: root.side; y: root.top-edge + 58px; width: root.nav-width; height: max(1px, parent.height - self.y - root.bottom-edge);
-        content-height: max(self.height, 268px); content-width: self.width;
-        content-y: -max(0px, (root.section + 1) * 52px - self.height);
+        mouse-drag-pan-enabled: true;
+        x: root.side; y: root.top-edge + 50px; width: root.nav-width; height: max(1px, parent.height - self.y - root.bottom-edge);
+        content-height: max(self.height, 260px); content-width: self.width;
+        property <int> track-sec: root.section;
+        changed track-sec => {
+            self.content-y = -max(0px, (self.track-sec + 1) * 50px - self.height);
+        }
         for name[i] in root.names : Rectangle {
-            x: 0px; y: i * 52px; width: root.nav-width; height: 44px;
-            border-radius: 12px; background: root.section == i ? Theme.focus-ring : Theme.glass;
-            border-width: 1px; border-color: Theme.border-subtle;
-            Icon { x: 12px; width: 18px; height: 18px; name: root.icons[i]; ink: root.section == i ? Theme.bg-canvas : Theme.text-secondary; }
-            Text { x: 38px; width: parent.width - 46px; text: name; overflow: elide; font-size: 13.5px; font-weight: 700;
-                color: root.section == i ? Theme.bg-canvas : Theme.text-primary; vertical-alignment: center; height: parent.height; }
-            TouchArea { clicked => { root.section = i; root.selection = -1; } }
+            x: 0px; y: i * 50px; width: root.nav-width; height: 42px;
+            border-radius: 11px;
+            background: root.section == i ? #FFFFFF : (nav-ta.has-hover ? Theme.bg-surface-hover : Theme.glass);
+            border-width: 1px; border-color: root.section == i ? #FFFFFF : Theme.border-subtle;
+            if root.section == i : Rectangle {
+                x: 3px; y: 9px; width: 4px; height: 24px; border-radius: 2px;
+                background: Theme.status-info;
+            }
+            Icon { x: 14px; width: 17px; height: 17px; name: root.icons[i]; ink: root.section == i ? #0A1223 : Theme.text-secondary; }
+            Text {
+                x: 38px; width: parent.width - 46px; text: name; overflow: elide; font-size: 13.5px; font-weight: 700;
+                color: root.section == i ? #0A1223 : Theme.text-primary; vertical-alignment: center; height: parent.height;
+            }
+            nav-ta := TouchArea { clicked => { root.section = i; root.selection = -1; } }
         }
     }
 
     if !root.split : Flickable {
-        x: root.side; y: root.top-edge + 58px; width: root.inner-w; height: 46px;
-        content-height: 46px; content-width: max(self.width, 670px);
-        content-x: -min(max(0px, 670px - self.width), max(0px, root.section * 136px - self.width * 0.35));
+        mouse-drag-pan-enabled: true;
+        x: root.side; y: root.top-edge + 50px; width: root.inner-w; height: 44px;
+        content-height: 44px; content-width: max(self.width, 670px);
+        property <int> track-sec: root.section;
+        changed track-sec => {
+            self.content-x = -min(max(0px, 670px - self.width), max(0px, self.track-sec * 136px - self.width * 0.35));
+        }
         for name[i] in root.names : Rectangle {
-            x: i * 136px; y: 2px; width: 128px; height: 40px;
-            border-radius: 20px;
-            background: root.section == i ? Theme.focus-ring : Theme.glass;
+            x: i * 136px; y: 2px; width: 128px; height: 38px;
+            border-radius: 19px;
+            background: root.section == i ? #FFFFFF : Theme.glass;
             border-width: 1px; border-color: Theme.border-subtle;
-            Icon { x: 12px; width: 16px; height: 16px; name: root.icons[i]; ink: root.section == i ? Theme.bg-canvas : Theme.text-secondary; }
+            Icon { x: 12px; width: 16px; height: 16px; name: root.icons[i]; ink: root.section == i ? #0A1223 : Theme.text-secondary; }
             Text {
                 x: 34px; width: parent.width - 42px; height: parent.height;
                 text: name; overflow: elide; font-size: 12.5px; font-weight: 700;
-                color: root.section == i ? Theme.bg-canvas : Theme.text-primary; vertical-alignment: center;
+                color: root.section == i ? #0A1223 : Theme.text-primary; vertical-alignment: center;
             }
             TouchArea { clicked => { root.section = i; root.selection = -1; } }
         }
     }
 
+    // Right Detail Container
     Flickable {
-        x: root.split ? root.side + root.nav-width + 18px : root.side;
-        y: root.split ? root.top-edge + 58px : root.top-edge + 114px;
-        width: root.split ? root.inner-w - root.nav-width - 18px : root.inner-w;
+        mouse-drag-pan-enabled: true;
+        x: root.split ? root.side + root.nav-width + 16px : root.side;
+        y: root.split ? root.top-edge + 50px : root.top-edge + 104px;
+        width: root.split ? root.inner-w - root.nav-width - 16px : root.inner-w;
         height: max(1px, parent.height - self.y - root.bottom-edge);
         content-height: max(self.height, card.height + 12px); content-width: self.width;
-        content-y: root.selection < 0 ? 0px : -max(0px, 68px + (root.selection + 1) * 80px - self.height);
+        property <int> track-sec: root.section;
+        property <int> track-sel: root.selection;
+        changed track-sec => { self.content-y = 0px; }
+        changed track-sel => {
+            if self.track-sel >= 0 {
+                self.content-y = -max(0px, 68px + (self.track-sel + 1) * 78px - self.height);
+            }
+        }
         card := SettingsCard {
             x: 0px; y: 0px; width: parent.width;
-            card-height: 76px + root.count * 80px; title: root.names[root.section];
-            for n[i] in root.count: SettingsRow {
-                x: 10px; width: parent.width - 20px; y: 66px + i * 80px;
+            card-height: root.section == 3
+                ? (142px + (2 + root.bios-rows.length + 21) * 78px)
+                : ((root.section == 4 ? 156px : 72px) + root.count * 78px);
+            title: root.section == 3
+                ? (root.split ? UiText.tx(root.is-english, "All-Platform Cores & BIOS", "全平台核心与 BIOS") : UiText.tx(root.is-english, "Cores & BIOS", "核心与 BIOS"))
+                : root.names[root.section];
+
+            if root.section == 3 : Rectangle {
+                x: parent.width - (root.split ? 228px : 186px); y: 14px;
+                width: root.split ? 96px : 82px; height: 26px; border-radius: 13px;
+                background: #0D2D24; border-width: 1px; border-color: Theme.status-ok;
+                Text {
+                    width: parent.width; height: parent.height;
+                    text: UiText.tx(root.is-english, "Cores 21/21", "核心 21/21");
+                    color: Theme.status-ok; font-size: root.split ? 12px : 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            if root.section == 3 : Rectangle {
+                property <bool> all-req: root.bios-total-req > 0 && root.bios-ok-req >= root.bios-total-req;
+                x: parent.width - (root.split ? 124px : 98px); y: 14px;
+                width: root.split ? 110px : 88px; height: 26px; border-radius: 13px;
+                background: all-req ? #0D2D24 : #2A200C;
+                border-width: 1px; border-color: all-req ? Theme.status-ok : Theme.status-warn;
+                Text {
+                    width: parent.width; height: parent.height;
+                    text: root.bios-total-req > 0
+                        ? (UiText.tx(root.is-english, "Req ", "必需 ") + root.bios-ok-req + "/" + root.bios-total-req)
+                        : UiText.tx(root.is-english, "freebios ok", "freebios 就绪");
+                    color: all-req ? Theme.status-ok : Theme.status-warn;
+                    font-size: root.split ? 12px : 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                }
+            }
+
+            if root.section == 4 : Rectangle {
+                x: 10px; y: 58px; width: parent.width - 20px; height: 80px; border-radius: 12px;
+                background: #101C2E99; border-width: 1px; border-color: Theme.border-subtle;
+                Image { x: 16px; y: 18px; width: 44px; height: 44px; source: @image-url("../../retrobox-ui/assets/retrobox-icon.svg"); image-fit: contain; }
+                Text {
+                    x: 74px; y: 18px; width: parent.width - 90px; overflow: elide;
+                    text: UiText.tx(root.is-english, "RetroBox · Multi-Platform Android Emulator", "RetroBox · Android 跨平台复古游戏模拟器");
+                    color: Theme.text-primary; font-size: 15px; font-weight: 800;
+                }
+                Text {
+                    x: 74px; y: 42px; width: parent.width - 90px; overflow: elide;
+                    text: root.version-label + UiText.tx(root.is-english, " · GPL-3.0 · 23 Platforms · 21 Cores", " · GPL-3.0 · 23 平台 · 21 核心");
+                    color: Theme.text-secondary; font-size: 12px;
+                }
+            }
+
+            for n[i] in (root.section != 3 ? root.count : 0) : SettingsRow {
+                x: 10px; width: parent.width - 20px; y: (root.section == 4 ? 148px : 62px) + i * 78px;
                 label: root.titles[i]; detail: root.descriptions[i]; focused: i == root.selection;
-                stepper: root.section == 3 || (root.section == 0 && i == 0);
-                step-value: root.section == 0 ? (root.recent ? "最近" : "名称") :
-                    i == 0 ? ["小","中","大"][root.size-index] :
-                    i == 1 ? ["低","中","高"][root.position-index] : (50 + 25 * root.opacity-index) + "%";
-                action-label: root.section == 0 && i == 1 ? "导入" :
-                    root.section == 0 && i == 2 ? "前往查看" :
-                    root.section == 1 && i == 0 ? "管理同步" :
-                    root.section == 1 && i == 1 ? "查看" : "";
-                status-text: root.section == 0 && i == 2 ? (root.total + " 款") :
-                    root.section == 1 && i == 0 ? (root.sync-state == 2 ? "WebDAV 已就绪" : root.sync-state == 1 ? "已配对" : "未配对") :
-                    root.section == 1 && i == 1 ? "已禁用系统备份" :
-                    root.section == 2 && i == 0 ? "已内置" :
-                    root.section == 4 && i == 1 ? "GPL-3.0 / 2.0" : "";
-                status-color: (root.section == 1 && i == 0 && root.sync-state == 1) ? Theme.status-warn
-                    : (root.section == 1 && i == 0 && root.sync-state == 0) ? Theme.text-secondary
+                stepper: (root.section == 0 && i != 10) || (root.section == 1 && i == 0);
+                step-value: root.section == 0 ? (
+                        i == 0 ? (root.landscape ? UiText.tx(root.is-english, "Landscape", "横屏锁定") : UiText.tx(root.is-english, "Portrait", "竖屏锁定"))
+                        : i == 1 ? (root.is-english ? ["Small", "Med", "Large"][root.size-index] : ["小", "中", "大"][root.size-index])
+                        : i == 2 ? (root.is-english ? ["Low", "Med", "High"][root.position-index] : ["低", "中", "高"][root.position-index])
+                        : i == 3 ? (50 + 25 * root.opacity-index) + "%"
+                        : i == 4 ? (root.recent ? UiText.tx(root.is-english, "Recent", "最近") : UiText.tx(root.is-english, "Title", "名称"))
+                        : i == 5 ? [UiText.tx(root.is-english, "Auto", "自动"), "Xbox", "PS", "Switch"][root.prompt-style]
+                        : i == 6 ? (root.deadzone-pct + "%")
+                        : i == 7 ? (root.ps-swap ? UiText.tx(root.is-english, "Swapped", "已互换") : UiText.tx(root.is-english, "Standard", "标准"))
+                        : i == 8 ? (root.rumble-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
+                        : i == 9 ? (root.motion-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
+                        : (root.is-english ? "English" : "简体中文")
+                    ) : (root.cover-auto ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"));
+                action-label: (root.section == 0 && i == 10) ? UiText.tx(root.is-english, "Configure", "配置") :
+                    root.section == 1 && i == 1 ? UiText.tx(root.is-english, "Fill", "补全") :
+                    root.section == 1 && i == 2 ? UiText.tx(root.is-english, "Folder", "选目录") :
+                    root.section == 1 && i == 3 ? UiText.tx(root.is-english, "File", "选文件") :
+                    root.section == 2 && i == 0 ? UiText.tx(root.is-english, "Sync Hub", "管理同步") :
+                    root.section == 2 && i == 1 ? UiText.tx(root.is-english, "Library", "回游戏库") : "";
+                status-text: root.section == 1 && i == 2 ? (root.is-english ? (root.total + " games") : ("库内 " + root.total + " 款")) :
+                    root.section == 2 && i == 0 ? (root.sync-state == 3 ? UiText.tx(root.is-english, "Rotating", "轮换待续")
+                        : root.sync-state == 2 ? UiText.tx(root.is-english, "Synced", "已同步")
+                        : root.sync-state == 1 ? UiText.tx(root.is-english, "Paired", "已配对")
+                        : UiText.tx(root.is-english, "Unpaired", "未配对")) :
+                    root.section == 2 && i == 1 ? UiText.tx(root.is-english, "No Backup", "禁系统备份") :
+                    root.section == 4 && i == 1 ? UiText.tx(root.is-english, "Sources OK", "含开源源码") : "";
+                status-color: (root.section == 2 && i == 0 && (root.sync-state == 1 || root.sync-state == 3)) ? Theme.status-warn
+                    : (root.section == 2 && i == 0 && root.sync-state == 0) ? Theme.text-secondary
                     : Theme.status-ok;
                 clicked => { root.activate(i, 1); }
                 step(d) => { root.activate(i, d); }
+            }
+
+            if root.section == 3 : Rectangle {
+                width: parent.width; height: parent.height;
+                SettingsRow {
+                    x: 10px; width: parent.width - 20px; y: 62px;
+                    label: root.titles[0]; detail: root.descriptions[0]; focused: root.selection == 0;
+                    action-label: UiText.tx(root.is-english, "Import", "导入");
+                    status-text: root.bios-summary == "" ? UiText.tx(root.is-english, "Tap Import", "点击导入") : root.bios-summary;
+                    status-color: Theme.status-ok;
+                    clicked => { root.activate(0, 1); }
+                }
+                SettingsRow {
+                    x: 10px; width: parent.width - 20px; y: 140px;
+                    label: root.titles[1]; detail: root.descriptions[1]; focused: root.selection == 1;
+                    stepper: true;
+                    step-value: [UiText.tx(root.is-english, "Auto (Best)", "自动 (推荐)"), "FBNeo", "MAME 2003+"][root.arcade-core];
+                    clicked => { root.activate(1, 1); }
+                    step(d) => { root.activate(1, d); }
+                }
+                Text {
+                    x: 16px; y: 224px; width: parent.width - 32px; height: 22px;
+                    text: UiText.tx(root.is-english, "BIOS / Firmware Audit (Tap missing items to import)", "BIOS / 固件巡检清单（点击缺失项即可导入）");
+                    color: Theme.text-secondary; font-size: 12px; font-weight: 700; vertical-alignment: center;
+                }
+                for b[bi] in root.bios-rows : SettingsRow {
+                    x: 10px; width: parent.width - 20px; y: 252px + bi * 78px;
+                    label: b.platform + "  ·  " + b.name;
+                    detail: b.detail;
+                    focused: (2 + bi) == root.selection;
+                    action-label: b.ready ? "" : UiText.tx(root.is-english, "Import", "导入");
+                    status-text: b.ready ? UiText.tx(root.is-english, "Ready", "已就绪")
+                        : (b.invalid ? UiText.tx(root.is-english, "Bad Size", "大小不匹配")
+                        : (b.required ? UiText.tx(root.is-english, "Missing (Req)", "必需缺失")
+                        : UiText.tx(root.is-english, "Optional", "可选未导入")));
+                    status-color: b.ready ? Theme.status-ok : ((b.invalid || b.required) ? Theme.status-warn : Theme.text-secondary);
+                    clicked => { root.import-bios(); }
+                }
+                Text {
+                    x: 16px; y: 258px + root.bios-rows.length * 78px; width: parent.width - 32px; height: 22px;
+                    text: UiText.tx(root.is-english, "Bundled ARM64 Native Cores (21 Cores · 23 Platforms)", "已打包 ARM64 原生核心（21 核心 · 23 平台）");
+                    color: Theme.text-secondary; font-size: 12px; font-weight: 700; vertical-alignment: center;
+                }
+                for ct[ci] in root.core-titles : SettingsRow {
+                    x: 10px; width: parent.width - 20px; y: 286px + (root.bios-rows.length + ci) * 78px;
+                    label: ct;
+                    detail: root.core-descs[ci];
+                    focused: (2 + root.bios-rows.length + ci) == root.selection;
+                    status-text: UiText.tx(root.is-english, "Ready", "核心就绪");
+                    status-color: Theme.status-ok;
+                }
             }
         }
     }

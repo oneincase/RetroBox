@@ -9,20 +9,26 @@ publish = false
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
-retrobox-domain = { path = "../retrobox-domain" }
-retrobox-library = { path = "../retrobox-library" }
-serde_json = "1"
 retrobox-emulator = { path = "../retrobox-emulator" }
-retrobox-platform = { path = "../retrobox-platform" }
 jni = "0.21.1"
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-android-activity-06"] }
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+libc = "0.2"
+mdns-sd = { version = "0.23.1", default-features = false }
+rand = "0.8"
+retrobox-domain = { path = "../retrobox-domain" }
+retrobox-library = { path = "../retrobox-library" }
+retrobox-netplay = { path = "../retrobox-netplay" }
+retrobox-platform = { path = "../retrobox-platform" }
 retrobox-sync = { path = "../retrobox-sync" }
+retrobox-video = { path = "../retrobox-video" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.10"
 tempfile = "3.20"
+zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-retrobox-domain = { path = "../retrobox-domain" }
 retrobox-emulator = { path = "../retrobox-emulator" }

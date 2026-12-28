@@ -256,6 +256,17 @@ pub fn set_system_directory(path: impl Into<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+/// Returns the configured Libretro system directory as a Rust `PathBuf`, if set.
+pub(super) fn system_directory_path() -> Option<PathBuf> {
+    let guard = session().system_directory.lock().ok()?;
+    let raw = guard.to_str().ok()?;
+    if raw.is_empty() || raw == "." {
+        None
+    } else {
+        Some(PathBuf::from(raw))
+    }
+}
+
 /// Returns the C-string pointer for the configured Libretro system/assets directory.
 pub(super) fn system_directory_ptr() -> *const c_char {
     let s = session();
@@ -714,23 +725,42 @@ pub(super) unsafe extern "C" fn video_refresh(
     st.frame = None;
 }
 
+const MAX_CALLBACK_AUDIO_SAMPLES: usize = 48_000 * 2 * 2;
+
+pub(crate) fn clear_audio_samples() {
+    if let Ok(mut st) = callbacks().lock() {
+        st.audio_samples.clear();
+    }
+}
+
+fn push_bounded_audio(samples: &mut Vec<i16>, incoming: &[i16]) {
+    let incoming = if incoming.len() > MAX_CALLBACK_AUDIO_SAMPLES {
+        let start = (incoming.len() - MAX_CALLBACK_AUDIO_SAMPLES) & !1;
+        &incoming[start..]
+    } else {
+        incoming
+    };
+    let total = samples.len().saturating_add(incoming.len());
+    if total > MAX_CALLBACK_AUDIO_SAMPLES {
+        let drop_len = ((total - MAX_CALLBACK_AUDIO_SAMPLES) + 1) & !1;
+        let drain_end = drop_len.min(samples.len());
+        samples.drain(..drain_end);
+    }
+    samples.extend_from_slice(incoming);
+}
+
 pub(super) unsafe extern "C" fn audio_sample(left: i16, right: i16) {
-    callbacks()
-        .lock()
-        .unwrap()
-        .audio_samples
-        .extend_from_slice(&[left, right]);
+    let mut st = callbacks().lock().unwrap();
+    push_bounded_audio(&mut st.audio_samples, &[left, right]);
 }
 
 pub(super) unsafe extern "C" fn audio_sample_batch(data: *const i16, frames: usize) -> usize {
     if data.is_null() {
         return 0;
     }
-    callbacks()
-        .lock()
-        .unwrap()
-        .audio_samples
-        .extend_from_slice(std::slice::from_raw_parts(data, frames.saturating_mul(2)));
+    let slice = std::slice::from_raw_parts(data, frames.saturating_mul(2));
+    let mut st = callbacks().lock().unwrap();
+    push_bounded_audio(&mut st.audio_samples, slice);
     frames
 }
 
@@ -821,5 +851,29 @@ mod arcade_error_tests {
         assert_eq!(missing_arcade_file("[FBNeo] ROM at index 4 with name a.bin and CRC 0x123 is required"), Some("a.bin"));
         assert_eq!(missing_arcade_file("[MAME 2003+] ../other NOT FOUND"), None);
         assert_eq!(missing_arcade_file("[MAME 2003+] readroms failed"), None);
+    }
+
+    #[test]
+    fn async_thread_audio_samples_are_preserved_and_bounded() {
+        let mut buf = Vec::new();
+        push_bounded_audio(&mut buf, &[10, -10, 20, -20]);
+        push_bounded_audio(&mut buf, &[30, -30]);
+        assert_eq!(buf, vec![10, -10, 20, -20, 30, -30]);
+
+        let large = vec![7i16; MAX_CALLBACK_AUDIO_SAMPLES + 12];
+        push_bounded_audio(&mut buf, &large);
+        assert_eq!(buf.len(), MAX_CALLBACK_AUDIO_SAMPLES);
+        assert_eq!(buf.len() % 2, 0);
+
+        push_bounded_audio(&mut buf, &[99, -99]);
+        assert_eq!(buf.len(), MAX_CALLBACK_AUDIO_SAMPLES);
+        assert_eq!(&buf[buf.len() - 2..], &[99, -99]);
+
+        clear_audio_samples();
+        let batch = [120i16, -120i16, 240i16, -240i16];
+        let accepted = unsafe { audio_sample_batch(batch.as_ptr(), 2) };
+        assert_eq!(accepted, 2);
+        let taken = std::mem::take(&mut callbacks().lock().unwrap().audio_samples);
+        assert_eq!(taken, batch);
     }
 }

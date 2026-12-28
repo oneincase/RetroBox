@@ -1,6 +1,7 @@
 import { Theme } from "../../retrobox-ui/ui/theme.slint";
 import { Icon } from "../../retrobox-ui/ui/components/icon.slint";
 import { PillButton } from "../../retrobox-ui/ui/components/pill_button.slint";
+import { UiText } from "../../retrobox-ui/ui/state/helpers.slint";
 
 component DialogField inherits Rectangle {
     in property <string> caption;
@@ -37,12 +38,13 @@ component DialogField inherits Rectangle {
     }
 }
 
-/// Slint 自绘玻璃态移动弹窗体系（替换 Android 原生系统 AlertDialog）。
+/// Slint 自绘玻璃态移动弹窗体系（支持完整双语 EN / ZH）。
 export component MobileDialogs inherits Rectangle {
-    in property <string> kind: ""; // "", "rename", "sync-hub", "pair", "account", "remove", "slots", "backups", "conflict"
+    in property <bool> is-english: false;
+    in property <string> kind: ""; // "", "rename", "sync-hub", "pair", "account", "remove", "slots", "backups", "conflict", "prelaunch-conflict", "import-mode", "bios-mode"
     in property <string> title: "";
     in property <string> detail: "";
-    in property <int> sync-state: 0; // 0 = 未配对, 1 = 已配对待配置, 2 = WebDAV 已就绪
+    in property <int> sync-state: 0; // 0 = 未配对, 1 = 已配对待配置, 2 = WebDAV 已就绪, 3 = 密钥轮换待续传
     in property <[bool]> slots;
     in property <[string]> backup-items;
     in-out property <string> field1;
@@ -72,8 +74,9 @@ export component MobileDialogs inherits Rectangle {
                 root.kind == "pair" ? 314px :
                 root.kind == "account" ? 394px :
                 root.kind == "remove" ? 232px :
-                root.kind == "conflict" ? 276px :
-                root.kind == "sync-hub" ? 392px :
+                (root.kind == "conflict" || root.kind == "prelaunch-conflict") ? 276px :
+                (root.kind == "import-mode" || root.kind == "bios-mode") ? 216px :
+                root.kind == "sync-hub" ? 452px :
                 root.kind == "slots" ? 388px : 336px);
             x: (parent.width - self.width) / 2;
             y: root.has-text-input
@@ -82,23 +85,24 @@ export component MobileDialogs inherits Rectangle {
             border-radius: 20px;
             background: Theme.bg-surface;
             border-width: 1.5px;
-            border-color: (root.kind == "conflict" || root.kind == "remove") ? Theme.status-warn : Theme.border-subtle;
+            border-color: (root.kind == "conflict" || root.kind == "prelaunch-conflict" || root.kind == "remove") ? Theme.status-warn : Theme.border-subtle;
             drop-shadow-blur: 28px;
             drop-shadow-color: #00000088;
             TouchArea {}
 
-            // Top header bar
             Text {
                 x: 20px; y: 18px; width: parent.width - 72px; height: 28px; overflow: elide;
                 color: Theme.text-primary; font-size: 19px; font-weight: 800; vertical-alignment: center;
-                text: root.kind == "rename" ? "修改游戏名称"
-                    : root.kind == "sync-hub" ? "同步与设备管理"
-                    : root.kind == "pair" ? "加入桌面配对"
-                    : root.kind == "account" ? "配置 HTTPS WebDAV"
-                    : root.kind == "remove" ? "解除本机配对？"
-                    : root.kind == "slots" ? ("同步 · " + root.title)
-                    : root.kind == "backups" ? "恢复冲突备份"
-                    : "两端进度不同";
+                text: root.kind == "rename" ? UiText.tx(root.is-english, "Rename Game", "修改游戏名称")
+                    : root.kind == "sync-hub" ? UiText.tx(root.is-english, "Sync & Devices", "同步与设备管理")
+                    : root.kind == "pair" ? UiText.tx(root.is-english, "Join Desktop Pairing", "加入桌面配对")
+                    : root.kind == "account" ? UiText.tx(root.is-english, "HTTPS WebDAV Account", "配置 HTTPS WebDAV")
+                    : root.kind == "remove" ? UiText.tx(root.is-english, "Unpair This Device?", "解除本机配对？")
+                    : root.kind == "slots" ? (UiText.tx(root.is-english, "Sync · ", "同步 · ") + root.title)
+                    : root.kind == "backups" ? UiText.tx(root.is-english, "Restore Conflict Backup", "恢复冲突备份")
+                    : root.kind == "import-mode" ? UiText.tx(root.is-english, "Import Local Games", "导入本地游戏")
+                    : root.kind == "bios-mode" ? UiText.tx(root.is-english, "Import System BIOS", "导入系统 BIOS")
+                    : UiText.tx(root.is-english, "Progress Conflict", "两端进度不同");
             }
             Rectangle {
                 x: parent.width - 50px; y: 12px; width: 40px; height: 40px; border-radius: 20px;
@@ -109,6 +113,7 @@ export component MobileDialogs inherits Rectangle {
 
             Flickable {
                 x: 20px; y: 58px;
+                mouse-drag-pan-enabled: true;
                 width: parent.width - 40px;
                 height: max(80px, parent.height - 76px);
                 content-width: self.width;
@@ -116,8 +121,9 @@ export component MobileDialogs inherits Rectangle {
                     : root.kind == "pair" ? 236px
                     : root.kind == "account" ? 316px
                     : root.kind == "remove" ? 156px
-                    : root.kind == "conflict" ? 198px
-                    : root.kind == "sync-hub" ? 314px
+                    : (root.kind == "conflict" || root.kind == "prelaunch-conflict") ? 198px
+                    : (root.kind == "import-mode" || root.kind == "bios-mode") ? 136px
+                    : root.kind == "sync-hub" ? 446px
                     : root.kind == "slots" ? 312px
                     : max(120px, root.backup-items.length * 56px + 56px);
 
@@ -125,21 +131,21 @@ export component MobileDialogs inherits Rectangle {
                     width: parent.width; height: 158px;
                     rename-in := DialogField {
                         y: 0px; width: parent.width; auto-focus: true;
-                        caption: "显示名称（1–80 个可见字符）";
-                        placeholder: "输入游戏名称";
+                        caption: UiText.tx(root.is-english, "Display Title (1–80 chars)", "显示名称（1–80 个可见字符）");
+                        placeholder: UiText.tx(root.is-english, "Enter game title", "输入游戏名称");
                         value <=> root.field1;
                         submit => { if root.field1 != "" { root.submit(root.field1, "", ""); } }
                     }
                     Text {
                         y: 76px; width: parent.width; height: 22px; overflow: elide;
-                        text: "仅修改本机列表标题，不更改原 ROM 或存档目录";
+                        text: UiText.tx(root.is-english, "Changes list title only; ROM & save folders stay intact", "仅修改本机列表标题，不更改原 ROM 或存档目录");
                         color: Theme.text-tertiary; font-size: 12px;
                     }
                     HorizontalLayout {
                         y: 112px; width: parent.width; height: 42px; spacing: 10px;
-                        PillButton { horizontal-stretch: 1; label: "取消"; clicked => { root.cancel(); } }
+                        PillButton { horizontal-stretch: 1; label: UiText.tx(root.is-english, "Cancel", "取消"); clicked => { root.cancel(); } }
                         PillButton {
-                            horizontal-stretch: 1; accent: true; label: "保存名称";
+                            horizontal-stretch: 1; accent: true; label: UiText.tx(root.is-english, "Save Title", "保存名称");
                             opacity: root.field1 == "" ? 0.5 : 1.0;
                             clicked => { if root.field1 != "" { root.submit(root.field1, "", ""); } }
                         }
@@ -147,29 +153,56 @@ export component MobileDialogs inherits Rectangle {
                 }
 
                 if root.kind == "sync-hub" : Rectangle {
-                    width: parent.width; height: 314px;
+                    width: parent.width; height: 446px;
                     Rectangle {
                         y: 0px; height: 36px; width: parent.width; border-radius: 10px;
                         background: Theme.glass; border-width: 1px; border-color: Theme.border-subtle;
                         Icon {
                             x: 10px; width: 17px; height: 17px;
-                            name: root.sync-state == 2 ? "cloud-ok" : root.sync-state == 1 ? "cloud-warn" : "cloud-idle";
-                            ink: root.sync-state == 2 ? Theme.status-ok : root.sync-state == 1 ? Theme.status-warn : Theme.text-secondary;
+                            name: root.sync-state == 2 ? "cloud-ok" : (root.sync-state == 1 || root.sync-state == 3) ? "cloud-warn" : "cloud-idle";
+                            ink: root.sync-state == 2 ? Theme.status-ok : (root.sync-state == 1 || root.sync-state == 3) ? Theme.status-warn : Theme.text-secondary;
                         }
                         Text {
                             x: 34px; width: parent.width - 44px; height: parent.height; overflow: elide; vertical-alignment: center;
-                            color: root.sync-state == 2 ? Theme.status-ok : root.sync-state == 1 ? Theme.status-warn : Theme.text-secondary;
+                            color: root.sync-state == 2 ? Theme.status-ok : (root.sync-state == 1 || root.sync-state == 3) ? Theme.status-warn : Theme.text-secondary;
                             font-size: 13px; font-weight: 700;
-                            text: root.sync-state == 2 ? "当前状态：已配对并配置 WebDAV，可随时按槽同步"
-                                : root.sync-state == 1 ? "当前状态：已配对桌面 · 请继续配置 HTTPS WebDAV"
-                                : "当前状态：尚未配对 · 请先加入局域网桌面配对";
+                            text: root.sync-state == 3 ? UiText.tx(root.is-english, "Status: Key rotation pending", "当前状态：密钥轮换待续传 · 请继续完成轮换")
+                                : root.sync-state == 2 ? UiText.tx(root.is-english, "Status: Paired & WebDAV ready", "当前状态：已配对并配置 WebDAV，可按槽/启动同步")
+                                : root.sync-state == 1 ? UiText.tx(root.is-english, "Status: Paired · Configure HTTPS WebDAV", "当前状态：已配对桌面 · 请继续配置 HTTPS WebDAV")
+                                : UiText.tx(root.is-english, "Status: Unpaired · Join LAN pairing", "当前状态：尚未配对 · 请先加入局域网桌面配对");
                         }
                     }
                     for action[idx] in [
-                        { id: "pair", icon: "network", title: "加入桌面配对", desc: "输入同局域网桌面 IPv4 地址与 6 位配对码", danger: false },
-                        { id: "account", icon: "cloud", title: "配置 HTTPS WebDAV", desc: "测试连通性后加密保存账户凭据", danger: false },
-                        { id: "test", icon: "cloud-ok", title: "测试连接", desc: "即时校验配对密钥与远端 WebDAV 可用性", danger: false },
-                        { id: "remove", icon: "trash", title: "移除此设备", desc: "清除本机密钥与账户，保留游戏与本地存档", danger: true },
+                        {
+                            id: "pair", icon: "network",
+                            title: root.sync-state >= 1 ? UiText.tx(root.is-english, "Update Desktop Pairing", "更新桌面配对码") : UiText.tx(root.is-english, "Join Desktop Pairing", "加入桌面配对"),
+                            desc: UiText.tx(root.is-english, "Enter desktop LAN IPv4 & 6-digit PIN", "输入同局域网桌面 IPv4 地址与 6 位配对码"), danger: false
+                        },
+                        {
+                            id: "account", icon: "cloud",
+                            title: UiText.tx(root.is-english, "Configure HTTPS WebDAV", "配置 HTTPS WebDAV"),
+                            desc: UiText.tx(root.is-english, "Verify endpoint and store in KeyStore", "测试连通性后加密保存账户凭据"), danger: false
+                        },
+                        {
+                            id: "test", icon: "cloud-ok",
+                            title: UiText.tx(root.is-english, "Test Connection", "测试连接"),
+                            desc: UiText.tx(root.is-english, "Verify pairing keys and WebDAV availability", "即时校验配对密钥与远端 WebDAV 可用性"), danger: false
+                        },
+                        {
+                            id: "rotate", icon: "restart",
+                            title: root.sync-state == 3 ? UiText.tx(root.is-english, "Resume Key Rotation", "继续未完成的密钥轮换") : UiText.tx(root.is-english, "Rotate Cloud Keys", "轮换云端配对密钥"),
+                            desc: UiText.tx(root.is-english, "Re-encrypt and verify remote cloud saves", "重新加密并校验全部远端云存档"), danger: false
+                        },
+                        {
+                            id: "all", icon: "cloud",
+                            title: UiText.tx(root.is-english, "Sync Entire Library", "整库同步存档"),
+                            desc: UiText.tx(root.is-english, "Compare & sync auto + SRAM saves for all games", "批量比对并同步本机已有游戏的自动档与原生存档"), danger: false
+                        },
+                        {
+                            id: "remove", icon: "trash",
+                            title: UiText.tx(root.is-english, "Unpair This Device", "移除此设备"),
+                            desc: UiText.tx(root.is-english, "Delete local sync keys; keep games & saves", "清除本机密钥与账户，保留游戏与本地存档"), danger: true
+                        },
                     ] : Rectangle {
                         y: 46px + idx * 66px; height: 58px; width: parent.width; border-radius: 12px;
                         background: hub-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-canvas;
@@ -189,7 +222,27 @@ export component MobileDialogs inherits Rectangle {
                             text: action.desc; font-size: 11.5px; color: Theme.text-tertiary;
                         }
                         Icon { x: parent.width - 28px; width: 16px; height: 16px; name: "chevron-right"; ink: Theme.text-tertiary; }
-                        hub-ta := TouchArea { clicked => { root.submit(action.id, "", ""); } }
+                        hub-ta := TouchArea { clicked => { root.submit(action.id == "pair" && root.sync-state >= 1 ? "rejoin" : action.id, "", ""); } }
+                    }
+                }
+
+                if root.kind == "import-mode" || root.kind == "bios-mode" : Rectangle {
+                    width: parent.width; height: 136px;
+                    for item[idx] in (root.kind == "import-mode" ? [
+                        { id: "file", icon: "pad", title: UiText.tx(root.is-english, "Import Single File", "导入单个游戏文件"), desc: UiText.tx(root.is-english, "Supports 23 platforms: ROM / CHD / Arcade / Disc / 3DS", "支持 23 平台单文件 ROM / 光盘 CHD / 街机包 / GC / 3DS") },
+                        { id: "folder", icon: "folder", title: UiText.tx(root.is-english, "Scan Folder (Batch)", "扫描文件夹批量导入"), desc: UiText.tx(root.is-english, "Recursively import ROMs & .cue/.m3u multi-disc sets", "递归导入目录内全部 ROM，支持 .cue/.bin 与 .m3u 多碟光盘") },
+                    ] : [
+                        { id: "bios-file", icon: "chip", title: UiText.tx(root.is-english, "Import Single BIOS File", "导入单个 BIOS 文件"), desc: UiText.tx(root.is-english, "Pick scph5501.bin / neogeo.zip / sega_101.bin / pcfx.rom", "选择 scph5501.bin / neogeo.zip / sega_101.bin / pcfx.rom 等") },
+                        { id: "bios-folder", icon: "folder", title: UiText.tx(root.is-english, "Scan BIOS Folder", "扫描 BIOS 目录批量导入"), desc: UiText.tx(root.is-english, "Auto-detect & validate BIOS/firmware across folder", "自动识别目录内各平台匹配大小的 BIOS 与固件文件") },
+                    ]) : Rectangle {
+                        y: idx * 68px; height: 60px; width: parent.width; border-radius: 12px;
+                        background: mode-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-canvas;
+                        border-width: 1px; border-color: Theme.border-subtle;
+                        Icon { x: 14px; width: 20px; height: 20px; name: item.icon; ink: Theme.status-info; }
+                        Text { x: 46px; y: 10px; width: parent.width - 78px; overflow: elide; text: item.title; font-size: 14.5px; font-weight: 700; color: Theme.text-primary; }
+                        Text { x: 46px; y: 32px; width: parent.width - 78px; overflow: elide; text: item.desc; font-size: 11.5px; color: Theme.text-tertiary; }
+                        Icon { x: parent.width - 28px; width: 16px; height: 16px; name: "chevron-right"; ink: Theme.text-tertiary; }
+                        mode-ta := TouchArea { clicked => { root.submit(item.id, "", ""); } }
                     }
                 }
 
@@ -200,28 +253,29 @@ export component MobileDialogs inherits Rectangle {
                         background: #0F233CE0; border-width: 1px; border-color: #38BDF844;
                         Text {
                             x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; overflow: elide;
-                            text: "隐私保护：输入窗口已禁止系统截屏，密钥不写入明文"; color: Theme.status-info; font-size: 11.5px; font-weight: 600;
+                            text: UiText.tx(root.is-english, "Privacy: Screenshots disabled · Keys stored hardware-backed", "隐私保护：输入窗口已禁止系统截屏，密钥不写入明文");
+                            color: Theme.status-info; font-size: 11.5px; font-weight: 600;
                         }
                     }
                     pair-ip := DialogField {
                         y: 36px; width: parent.width; auto-focus: true;
-                        caption: "桌面局域网 IPv4 地址";
-                        placeholder: "例如 192.168.1.24";
+                        caption: UiText.tx(root.is-english, "Desktop LAN IPv4 Address", "桌面局域网 IPv4 地址");
+                        placeholder: UiText.tx(root.is-english, "e.g. 192.168.1.24", "例如 192.168.1.24");
                         value <=> root.field1;
                         submit => { pair-pin.focus-field(); }
                     }
                     pair-pin := DialogField {
                         y: 112px; width: parent.width;
-                        caption: "6 位一次性配对码";
-                        placeholder: "输入桌面显示的数字配对码";
+                        caption: UiText.tx(root.is-english, "6-Digit One-Time PIN", "6 位一次性配对码");
+                        placeholder: UiText.tx(root.is-english, "Enter numeric PIN shown on desktop", "输入桌面显示的数字配对码");
                         mode: number;
                         value <=> root.field2;
                         submit => { root.submit(root.field1, "", root.field2); }
                     }
                     HorizontalLayout {
                         y: 192px; width: parent.width; height: 42px; spacing: 10px;
-                        PillButton { horizontal-stretch: 1; label: "取消"; clicked => { root.cancel(); } }
-                        PillButton { horizontal-stretch: 1; accent: true; label: "立即配对"; clicked => { root.submit(root.field1, "", root.field2); } }
+                        PillButton { horizontal-stretch: 1; label: UiText.tx(root.is-english, "Cancel", "取消"); clicked => { root.cancel(); } }
+                        PillButton { horizontal-stretch: 1; accent: true; label: UiText.tx(root.is-english, "Pair Now", "立即配对"); clicked => { root.submit(root.field1, "", root.field2); } }
                     }
                 }
 
@@ -232,35 +286,36 @@ export component MobileDialogs inherits Rectangle {
                         background: #0F233CE0; border-width: 1px; border-color: #38BDF844;
                         Text {
                             x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; overflow: elide;
-                            text: "仅支持 HTTPS · 密码由 AndroidKeyStore AES-GCM 加密"; color: Theme.status-info; font-size: 11.5px; font-weight: 600;
+                            text: UiText.tx(root.is-english, "HTTPS Only · Encrypted via AndroidKeyStore AES-GCM", "仅支持 HTTPS · 密码由 AndroidKeyStore AES-GCM 加密");
+                            color: Theme.status-info; font-size: 11.5px; font-weight: 600;
                         }
                     }
                     dav-url := DialogField {
                         y: 36px; width: parent.width; auto-focus: true;
-                        caption: "WebDAV HTTPS 地址";
+                        caption: UiText.tx(root.is-english, "WebDAV HTTPS URL", "WebDAV HTTPS 地址");
                         placeholder: "https://example.com/dav";
                         value <=> root.field1;
                         submit => { dav-user.focus-field(); }
                     }
                     dav-user := DialogField {
                         y: 112px; width: parent.width;
-                        caption: "用户名";
-                        placeholder: "WebDAV 账号";
+                        caption: UiText.tx(root.is-english, "Username", "用户名");
+                        placeholder: UiText.tx(root.is-english, "WebDAV username", "WebDAV 账号");
                         value <=> root.field2;
                         submit => { dav-pass.focus-field(); }
                     }
                     dav-pass := DialogField {
                         y: 188px; width: parent.width;
-                        caption: "密码 / 应用专用密码";
-                        placeholder: "输入密码";
+                        caption: UiText.tx(root.is-english, "Password / App Password", "密码 / 应用专用密码");
+                        placeholder: UiText.tx(root.is-english, "Enter password", "输入密码");
                         mode: password;
                         value <=> root.field3;
                         submit => { root.submit(root.field1, root.field2, root.field3); }
                     }
                     HorizontalLayout {
                         y: 270px; width: parent.width; height: 42px; spacing: 10px;
-                        PillButton { horizontal-stretch: 1; label: "取消"; clicked => { root.cancel(); } }
-                        PillButton { horizontal-stretch: 1; accent: true; label: "测试并保存"; clicked => { root.submit(root.field1, root.field2, root.field3); } }
+                        PillButton { horizontal-stretch: 1; label: UiText.tx(root.is-english, "Cancel", "取消"); clicked => { root.cancel(); } }
+                        PillButton { horizontal-stretch: 1; accent: true; label: UiText.tx(root.is-english, "Test & Save", "测试并保存"); clicked => { root.submit(root.field1, root.field2, root.field3); } }
                     }
                 }
 
@@ -269,18 +324,19 @@ export component MobileDialogs inherits Rectangle {
                     Text {
                         y: 0px; width: parent.width; height: 84px; wrap: word-wrap;
                         color: Theme.text-secondary; font-size: 14px;
-                        text: "清除本机配对密钥与同步账户，已导入的游戏与本地存档完全保留。如需彻底作废旧设备，请在桌面端轮换密钥并撤销服务器授权。";
+                        text: UiText.tx(root.is-english,
+                            "Remove local pairing keys and WebDAV credentials. Games and saves remain untouched. Rotate keys on desktop to revoke server access.",
+                            "清除本机配对密钥与同步账户，已导入的游戏与本地存档完全保留。如需彻底作废旧设备，请在桌面端轮换密钥并撤销服务器授权。");
                     }
                     HorizontalLayout {
                         y: 106px; width: parent.width; height: 42px; spacing: 10px;
-                        PillButton { horizontal-stretch: 1; label: "取消"; clicked => { root.cancel(); } }
-                        PillButton { horizontal-stretch: 1; accent: true; label: "确认解除配对"; clicked => { root.submit("yes", "", ""); } }
+                        PillButton { horizontal-stretch: 1; label: UiText.tx(root.is-english, "Cancel", "取消"); clicked => { root.cancel(); } }
+                        PillButton { horizontal-stretch: 1; accent: true; label: UiText.tx(root.is-english, "Confirm Unpair", "确认解除配对"); clicked => { root.submit("yes", "", ""); } }
                     }
                 }
 
                 if root.kind == "slots" : Rectangle {
                     width: parent.width; height: 312px;
-                    // Primary quick targets: SRAM (101) & Auto (99)
                     HorizontalLayout {
                         y: 0px; width: parent.width; height: 58px; spacing: 10px;
                         Rectangle {
@@ -288,8 +344,8 @@ export component MobileDialogs inherits Rectangle {
                             background: root.chosen-slot == 101 ? #1D3554 : Theme.bg-canvas;
                             border-width: root.chosen-slot == 101 ? 2px : 1px;
                             border-color: root.chosen-slot == 101 ? Theme.status-info : Theme.border-subtle;
-                            Text { x: 12px; y: 9px; width: parent.width - 24px; text: "原生存档 SRAM"; color: Theme.text-primary; font-size: 14px; font-weight: 750; overflow: elide; }
-                            Text { x: 12px; y: 31px; width: parent.width - 24px; text: "跨核心推荐同步"; color: Theme.status-info; font-size: 11.5px; overflow: elide; }
+                            Text { x: 12px; y: 9px; width: parent.width - 24px; text: UiText.tx(root.is-english, "Battery SRAM", "原生存档 SRAM"); color: Theme.text-primary; font-size: 14px; font-weight: 750; overflow: elide; }
+                            Text { x: 12px; y: 31px; width: parent.width - 24px; text: UiText.tx(root.is-english, "Cross-core safe", "跨核心推荐同步"); color: Theme.status-info; font-size: 11.5px; overflow: elide; }
                             TouchArea { clicked => { root.chosen-slot = 101; } }
                         }
                         Rectangle {
@@ -297,14 +353,15 @@ export component MobileDialogs inherits Rectangle {
                             background: root.chosen-slot == 99 ? #1D3554 : Theme.bg-canvas;
                             border-width: root.chosen-slot == 99 ? 2px : 1px;
                             border-color: root.chosen-slot == 99 ? Theme.status-info : Theme.border-subtle;
-                            Text { x: 12px; y: 9px; width: parent.width - 24px; text: "自动即时档"; color: Theme.text-primary; font-size: 14px; font-weight: 750; overflow: elide; }
-                            Text { x: 12px; y: 31px; width: parent.width - 24px; text: "同版核心继续进度"; color: Theme.text-secondary; font-size: 11.5px; overflow: elide; }
+                            Text { x: 12px; y: 9px; width: parent.width - 24px; text: UiText.tx(root.is-english, "Auto Save State", "自动即时档"); color: Theme.text-primary; font-size: 14px; font-weight: 750; overflow: elide; }
+                            Text { x: 12px; y: 31px; width: parent.width - 24px; text: UiText.tx(root.is-english, "Same core resume", "同版核心继续进度"); color: Theme.text-secondary; font-size: 11.5px; overflow: elide; }
                             TouchArea { clicked => { root.chosen-slot = 99; } }
                         }
                     }
                     Text {
                         y: 70px; width: parent.width; height: 20px;
-                        text: "手动存档槽位（0–9，圆点表示本机已有存档）"; color: Theme.text-secondary; font-size: 12px;
+                        text: UiText.tx(root.is-english, "Manual Slots (0–9, dot indicates local data)", "手动存档槽位（0–9，圆点表示本机已有存档）");
+                        color: Theme.text-secondary; font-size: 12px;
                     }
                     for r in 2 : HorizontalLayout {
                         y: 96px + r * 52px; width: parent.width; height: 44px; spacing: 8px;
@@ -326,17 +383,20 @@ export component MobileDialogs inherits Rectangle {
                     }
                     Text {
                         y: 208px; width: parent.width; height: 20px; overflow: elide;
-                        text: "已选择：" + (root.chosen-slot == 101 ? "原生存档 SRAM" : root.chosen-slot == 99 ? "自动即时档" : ("手动槽位 " + root.chosen-slot));
+                        text: UiText.tx(root.is-english, "Selected: ", "已选择：")
+                            + (root.chosen-slot == 101 ? UiText.tx(root.is-english, "Battery SRAM", "原生存档 SRAM")
+                            : root.chosen-slot == 99 ? UiText.tx(root.is-english, "Auto Save State", "自动即时档")
+                            : (UiText.tx(root.is-english, "Slot ", "手动槽位 ") + root.chosen-slot));
                         color: Theme.text-primary; font-size: 12.5px; font-weight: 700;
                     }
                     HorizontalLayout {
                         y: 242px; width: parent.width; height: 44px; spacing: 10px;
                         PillButton {
-                            horizontal-stretch: 1; label: "冲突备份恢复";
+                            horizontal-stretch: 1; label: UiText.tx(root.is-english, "Conflict Backups", "冲突备份恢复");
                             clicked => { root.submit(root.chosen-slot + "", "backup", ""); }
                         }
                         PillButton {
-                            horizontal-stretch: 1; accent: true; label: "立即同步所选";
+                            horizontal-stretch: 1; accent: true; label: UiText.tx(root.is-english, "Sync Selected", "立即同步所选");
                             clicked => { root.submit(root.chosen-slot + "", "", ""); }
                         }
                     }
@@ -351,35 +411,46 @@ export component MobileDialogs inherits Rectangle {
                         Icon { x: 14px; width: 18px; height: 18px; name: "load"; ink: Theme.status-info; }
                         Text {
                             x: 42px; width: parent.width - 110px; height: parent.height; vertical-alignment: center; overflow: elide;
-                            text: "冲突备份 #" + (idx + 1) + "   ·   " + item; color: Theme.text-primary; font-size: 13.5px; font-weight: 650;
+                            text: UiText.tx(root.is-english, "Backup #", "冲突备份 #") + (idx + 1) + "   ·   " + item; color: Theme.text-primary; font-size: 13.5px; font-weight: 650;
                         }
                         Text {
                             x: parent.width - 62px; width: 48px; height: parent.height; horizontal-alignment: right; vertical-alignment: center;
-                            text: "恢复"; color: Theme.status-info; font-size: 13px; font-weight: 700;
+                            text: UiText.tx(root.is-english, "Restore", "恢复"); color: Theme.status-info; font-size: 13px; font-weight: 700;
                         }
                         bkp-ta := TouchArea { clicked => { root.submit(idx + "", "", ""); } }
                     }
                     PillButton {
-                        y: root.backup-items.length * 56px + 6px; width: parent.width; label: "返回";
+                        y: root.backup-items.length * 56px + 6px; width: parent.width; label: UiText.tx(root.is-english, "Back", "返回");
                         clicked => { root.cancel(); }
                     }
                 }
 
-                if root.kind == "conflict" : Rectangle {
+                if root.kind == "conflict" || root.kind == "prelaunch-conflict" : Rectangle {
                     width: parent.width; height: 198px;
                     Text {
                         y: 0px; width: parent.width; height: 76px; wrap: word-wrap;
                         color: Theme.text-secondary; font-size: 14px;
-                        text: "《" + root.detail + "》的本地进度与远端云端存档不一致。选择保留或替换前会自动备份被覆盖的一方，取消则两端均保持不变。";
+                        text: root.is-english
+                            ? ("Local and cloud progress for \"" + root.detail + "\" differ. Overwritten side is automatically backed up first.")
+                            : ("《" + root.detail + "》的本地进度与远端云端存档不一致。选择保留或替换前会自动备份被覆盖的一方，取消则两端均保持不变。");
                     }
                     HorizontalLayout {
                         y: 92px; width: parent.width; height: 42px; spacing: 10px;
-                        PillButton { horizontal-stretch: 1; label: "保留本机"; clicked => { root.submit("local", "", ""); } }
-                        PillButton { horizontal-stretch: 1; accent: true; label: "使用云端"; clicked => { root.submit("remote", "", ""); } }
+                        PillButton { horizontal-stretch: 1; label: UiText.tx(root.is-english, "Keep Local", "保留本机"); clicked => { root.submit("local", "", ""); } }
+                        PillButton { horizontal-stretch: 1; accent: true; label: UiText.tx(root.is-english, "Use Cloud", "使用云端"); clicked => { root.submit("remote", "", ""); } }
                     }
                     PillButton {
-                        y: 146px; width: parent.width; label: "暂不处理（取消同步）";
-                        clicked => { root.cancel(); }
+                        y: 146px; width: parent.width;
+                        label: root.kind == "prelaunch-conflict"
+                            ? UiText.tx(root.is-english, "Skip Sync (Launch Local)", "跳过同步（仅本地启动）")
+                            : UiText.tx(root.is-english, "Cancel", "暂不处理（取消同步）");
+                        clicked => {
+                            if root.kind == "prelaunch-conflict" {
+                                root.submit("skip", "", "");
+                            } else {
+                                root.cancel();
+                            }
+                        }
                     }
                 }
             }

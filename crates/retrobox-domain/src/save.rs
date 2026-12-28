@@ -269,12 +269,13 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// 流式计算本地文件 SHA-256 十六进制摘要（64 KiB 缓冲，供固件与大体积镜像复用）。
+/// 流式计算本地文件 SHA-256 十六进制摘要（1 MiB 缓冲，供固件与大体积镜像复用）。
 pub fn hash_file(path: &Path) -> std::io::Result<String> {
+    const BUF_LEN: usize = 1024 * 1024;
     let file = std::fs::File::open(path)?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut reader = BufReader::with_capacity(BUF_LEN, file);
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; BUF_LEN];
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {

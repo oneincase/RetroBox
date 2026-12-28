@@ -1,5 +1,6 @@
 //! Single-writer offline storage. Each file contains both SaveArtifact metadata and payload.
 use retrobox_domain::save::{hash_bytes, hash_file, SaveArtifact, AUTO_SLOT};
+use retrobox_sync::sync::battery::{battery_core_id, supports_battery_platform};
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -7,13 +8,22 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const LIMIT: u64 = 16 * 1024 * 1024;
-use retrobox_sync::sync::battery::BATTERY_ID as SRAM_ID;
+const LIMIT: u64 = 512 * 1024 * 1024;
 pub use retrobox_sync::sync::battery::BATTERY_SLOT as BATTERY;
 
-pub fn erase(root: &Path, game: &str) -> Result<(), String> {
-    assert!(game.len() == 64 && game.bytes().all(|c| c.is_ascii_hexdigit()));
-    let dir = root.join("saves/nes").join(game);
+fn validate_key(platform: &str, game: &str) -> Result<(), String> {
+    if !supports_battery_platform(platform) {
+        return Err(format!("不支持该平台存档: {platform}"));
+    }
+    if game.len() != 64 || !game.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("无效的游戏存档标识".into());
+    }
+    Ok(())
+}
+
+pub fn erase(root: &Path, platform: &str, game: &str) -> Result<(), String> {
+    validate_key(platform, game)?;
+    let dir = root.join("saves").join(platform).join(game);
     if !dir.try_exists().map_err(disk)? {
         return Ok(());
     }
@@ -28,6 +38,7 @@ pub fn erase(root: &Path, game: &str) -> Result<(), String> {
 
 pub struct Store {
     dir: PathBuf,
+    platform: String,
     game: String,
     core: String,
 }
@@ -41,9 +52,9 @@ fn disk(e: io::Error) -> String {
 }
 
 impl Store {
-    pub fn open(root: &Path, game: &str, core: &str) -> Result<Self, String> {
-        assert!(game.len() == 64 && game.bytes().all(|c| c.is_ascii_hexdigit()));
-        let dir = root.join("saves/nes").join(game);
+    pub fn open(root: &Path, platform: &str, game: &str, core: &str) -> Result<Self, String> {
+        validate_key(platform, game)?;
+        let dir = root.join("saves").join(platform).join(game);
         let tombstone = dir.with_extension("deleted");
         if tombstone.try_exists().map_err(disk)? {
             fs::remove_dir_all(tombstone).map_err(disk)?;
@@ -57,6 +68,7 @@ impl Store {
         }
         Ok(Self {
             dir,
+            platform: platform.into(),
             game: game.into(),
             core: core.into(),
         })
@@ -70,11 +82,11 @@ impl Store {
         }
     }
 
-    fn identity(&self, slot: u32) -> &str {
+    fn identity(&self, slot: u32) -> String {
         if slot == BATTERY {
-            SRAM_ID
+            battery_core_id(&self.platform)
         } else {
-            &self.core
+            self.core.clone()
         }
     }
 
@@ -87,7 +99,7 @@ impl Store {
         let bytes = &data[split + 2..];
         let mut lines = meta.lines();
         if lines.next() != Some(&format!("game_id={}", self.game))
-            || lines.next() != Some("platform=nes")
+            || lines.next() != Some(&format!("platform={}", self.platform))
             || lines.next() != Some(&format!("core_id={}", self.identity(slot)))
             || lines.next() != Some(&format!("slot={slot}"))
         {
@@ -130,7 +142,13 @@ impl Store {
         if self.read(slot, &path).ok().flatten().as_ref() == Some(&bytes) {
             return Ok(());
         }
-        let artifact = SaveArtifact::new(&self.game, "nes", self.identity(slot), slot, bytes);
+        let artifact = SaveArtifact::new(
+            &self.game,
+            &self.platform,
+            &self.identity(slot),
+            slot,
+            bytes,
+        );
         let mut tmp = NamedTempFile::with_prefix_in(".pending-", &self.dir).map_err(disk)?;
         writeln!(tmp, "{}", artifact.metadata()).map_err(disk)?;
         tmp.write_all(&artifact.bytes).map_err(disk)?;
@@ -227,7 +245,13 @@ impl Store {
                 return Ok(());
             }
         }
-        let artifact = SaveArtifact::new(&self.game, "nes", self.identity(slot), slot, bytes);
+        let artifact = SaveArtifact::new(
+            &self.game,
+            &self.platform,
+            &self.identity(slot),
+            slot,
+            bytes,
+        );
         let mut tmp = tempfile::Builder::new()
             .prefix(".pending-")
             .tempfile_in(&self.dir)
@@ -269,22 +293,27 @@ mod tests {
     #[test]
     fn erase_only_removes_selected_progress() {
         let dir = tempfile::tempdir().unwrap();
-        let open = |id: &str| Store::open(dir.path(), &id.repeat(64), "core").unwrap();
-        let first = open("a");
-        let second = open("b");
+        let open = |plat: &str, id: &str| {
+            Store::open(dir.path(), plat, &id.repeat(64), "core").unwrap()
+        };
+        let first = open("nes", "a");
+        let second = open("nes", "b");
+        let third = open("gba", "a");
         first.commit(BATTERY, vec![1]).unwrap();
         first.commit(1, vec![2]).unwrap();
         second.commit(AUTO_SLOT, vec![3]).unwrap();
-        erase(dir.path(), &first.game).unwrap();
-        assert!(open("a").load(1).unwrap().is_none());
-        assert!(open("a").load(BATTERY).unwrap().is_none());
+        third.commit(0, vec![9]).unwrap();
+        erase(dir.path(), "nes", &first.game).unwrap();
+        assert!(open("nes", "a").load(1).unwrap().is_none());
+        assert!(open("nes", "a").load(BATTERY).unwrap().is_none());
         assert_eq!(second.load(AUTO_SLOT).unwrap(), Some(vec![3]));
+        assert_eq!(third.load(0).unwrap(), Some(vec![9]));
     }
 
     #[test]
     fn interrupted_and_full_writes_keep_last_commit() {
         let dir = tempfile::tempdir().unwrap();
-        let open = || Store::open(dir.path(), &"a".repeat(64), "fceu@1").unwrap();
+        let open = || Store::open(dir.path(), "nes", &"a".repeat(64), "fceu@1").unwrap();
         let db = open();
         db.commit(AUTO_SLOT, vec![1, 2]).unwrap();
         let e = db
@@ -304,7 +333,7 @@ mod tests {
     #[test]
     fn fallback_survives_repeated_save_after_corruption() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Store::open(dir.path(), &"a".repeat(64), "fceu@1").unwrap();
+        let db = Store::open(dir.path(), "gb", &"a".repeat(64), "gambatte@1").unwrap();
         for v in [1, 2, 2] {
             db.commit(0, vec![v]).unwrap();
         }
@@ -317,7 +346,7 @@ mod tests {
     #[test]
     fn slots_hash_version_and_battery_are_independent() {
         let dir = tempfile::tempdir().unwrap();
-        let open = |c: &str| Store::open(dir.path(), &"a".repeat(64), c).unwrap();
+        let open = |c: &str| Store::open(dir.path(), "nes", &"a".repeat(64), c).unwrap();
         let db = open("fceu@1");
         db.commit(0, vec![1]).unwrap();
         db.commit(BATTERY, vec![2]).unwrap();
@@ -326,8 +355,24 @@ mod tests {
         assert_eq!(other.load(BATTERY).unwrap(), Some(vec![2]));
         fs::copy(db.path(0), db.path(1)).unwrap();
         assert!(db.load(1).is_err());
-        let foreign = Store::open(dir.path(), &"b".repeat(64), "fceu@1").unwrap();
+        let foreign = Store::open(dir.path(), "nes", &"b".repeat(64), "fceu@1").unwrap();
         fs::copy(db.path(0), foreign.path(0)).unwrap();
         assert!(foreign.load(0).is_err());
+    }
+
+    #[test]
+    fn stage2_and_stage3_platforms_open_save_and_erase_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = "d".repeat(64);
+        for plat in ["pcfx", "segacd", "32x", "saturn", "dreamcast", "gc", "3ds"] {
+            let db = Store::open(dir.path(), plat, &hash, "core@v1").unwrap();
+            db.commit(BATTERY, vec![11, 22]).unwrap();
+            db.commit(AUTO_SLOT, vec![33, 44]).unwrap();
+            assert_eq!(db.load(BATTERY).unwrap(), Some(vec![11, 22]));
+            assert_eq!(db.load(AUTO_SLOT).unwrap(), Some(vec![33, 44]));
+            erase(dir.path(), plat, &hash).unwrap();
+        }
+        assert!(Store::open(dir.path(), "unknown-plat", &hash, "core@v1").is_err());
+        assert!(Store::open(dir.path(), "saturn", "bad-hash", "core@v1").is_err());
     }
 }

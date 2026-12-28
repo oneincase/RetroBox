@@ -2,7 +2,7 @@
 use crate::saves::{Store, BATTERY};
 use retrobox_domain::save::{hash_bytes, SaveArtifact, AUTO_SLOT};
 use retrobox_sync::sync::{
-    battery::{nes_id, BATTERY_ID},
+    battery::{battery_core_id, battery_game_id},
     SyncError, SyncProvider,
 };
 use std::io;
@@ -10,6 +10,7 @@ use std::io;
 pub struct Mobile<P> {
     pub remote: P,
     pub local: Store,
+    pub platform: String,
     pub game: String,
     pub core: String,
     pub slot: u32,
@@ -28,22 +29,22 @@ impl<P: SyncProvider> Mobile<P> {
         if slot != self.slot
             || !matches!(slot, 0..=9 | AUTO_SLOT | BATTERY)
             || self.size == 0
-            || nes_id(&self.game).as_deref() != Some(id)
+            || battery_game_id(&self.platform, &self.game).as_deref() != Some(id)
         {
             return Err(invalid());
         }
         Ok(())
     }
-    fn identity(&self) -> &str {
+    fn identity(&self) -> String {
         if self.slot == BATTERY {
-            BATTERY_ID
+            battery_core_id(&self.platform)
         } else {
-            &self.core
+            self.core.clone()
         }
     }
     fn validate(&self, a: &SaveArtifact) -> Result<(), SyncError> {
         self.check(&a.game_id, a.slot)?;
-        if a.platform != "nes"
+        if a.platform != self.platform
             || a.core_id != self.identity()
             || a.bytes.len() != self.size
             || hash_bytes(&a.bytes) != a.content_hash
@@ -59,7 +60,7 @@ impl<P: SyncProvider> SyncProvider for Mobile<P> {
         let Some(bytes) = self.local.primary(slot).map_err(disk)? else {
             return Ok(None);
         };
-        let a = SaveArtifact::new(id, "nes", self.identity(), slot, bytes);
+        let a = SaveArtifact::new(id, &self.platform, &self.identity(), slot, bytes);
         self.validate(&a)?;
         Ok(Some(a))
     }
@@ -98,13 +99,14 @@ mod tests {
     fn independent_offline_changes_require_a_current_decision_and_backup() {
         let tmp = tempfile::tempdir().unwrap();
         let game = "a".repeat(64);
-        let id = nes_id(&game).unwrap();
+        let id = battery_game_id("nes", &game).unwrap();
         let remote = LocalFolderProvider::new(tmp.path().join("desktop")).unwrap();
-        let local = || Store::open(tmp.path(), &game, "core@v1").unwrap();
+        let local = || Store::open(tmp.path(), "nes", &game, "core@v1").unwrap();
         let make = |data| SaveArtifact::new(&id, "nes", "core@v1", 0, vec![data]);
         let engine = SyncEngine::new(Mobile {
             remote: remote.clone(),
             local: local(),
+            platform: "nes".into(),
             game: game.clone(),
             core: "core@v1".into(),
             slot: 0,
@@ -135,20 +137,21 @@ mod tests {
         assert_eq!(remote.read_remote(&id, 0).unwrap().unwrap().bytes, [4]);
     }
     #[test]
-    fn blocked_slots_and_wrong_core_never_replace_local_progress() {
+    fn blocked_slots_and_wrong_core_and_platform_never_replace_local_progress() {
         let tmp = tempfile::tempdir().unwrap();
         let game = "b".repeat(64);
-        let id = nes_id(&game).unwrap();
+        let id = battery_game_id("gba", &game).unwrap();
         let remote = LocalFolderProvider::new(tmp.path().join("remote")).unwrap();
         remote
-            .write_remote(&SaveArtifact::new(&id, "nes", "old", 0, vec![7]))
+            .write_remote(&SaveArtifact::new(&id, "gba", "old", 0, vec![7]))
             .unwrap();
-        let local = Store::open(tmp.path(), &game, "current").unwrap();
+        let local = Store::open(tmp.path(), "gba", &game, "mgba@1").unwrap();
         let mobile = Mobile {
             remote,
             local,
+            platform: "gba".into(),
             game,
-            core: "current".into(),
+            core: "mgba@1".into(),
             slot: 0,
             size: 1,
         };

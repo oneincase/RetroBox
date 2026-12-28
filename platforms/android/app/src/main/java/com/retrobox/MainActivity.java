@@ -1,18 +1,44 @@
 package com.retrobox;
 
 import android.app.NativeActivity;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.input.InputManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import android.content.res.AssetManager;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.concurrent.ArrayBlockingQueue;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
@@ -20,19 +46,165 @@ import android.media.AudioManager;
 import android.view.WindowManager;
 import com.retrobox.security.CredentialBridge;
 
-public final class MainActivity extends NativeActivity implements InputManager.InputDeviceListener {
+public final class MainActivity extends NativeActivity implements InputManager.InputDeviceListener, SensorEventListener {
     static { System.loadLibrary("retrobox_android"); }
 
     // The native queue bypasses Activity dispatch. Use one event path for both
     // gameplay and Slint widgets, preserving the Android pointer/device IDs.
     private native void nativeEvent(int kind, int id, float x, float y);
+    private native void nativeTextKey(int action, int special, String text);
     private static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3,
-            PRESS = 4, RELEASE = 5, AXES = 6, REMOVE = 7, RESET = 8, BACK = 9;
+            PRESS = 4, RELEASE = 5, AXES = 6, REMOVE = 7, RESET = 8, BACK = 9, R_AXES = 10;
+
+    @SuppressWarnings("deprecation")
+    private void applyImmersiveStatusBar() {
+        Window window = getWindow();
+        if (window == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = window.getAttributes();
+            if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(lp);
+            }
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        View decor = window.getDecorView();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.statusBars());
+                controller.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            decor.setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        applyImmersiveStatusBar();
+        getWindow().getDecorView().post(this::applyImmersiveStatusBar);
         getWindow().takeInputQueue(null);
         getSystemService(InputManager.class).registerInputDeviceListener(this, null);
+    }
+
+    private volatile boolean motionWanted = false;
+    private final float[] motionState = new float[] { 0f, 9.81f, 0f, 0f, 0f, 0f };
+
+    private void syncSensorRegistration(boolean enable) {
+        try {
+            SensorManager sm = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+            if (sm == null) return;
+            sm.unregisterListener(this);
+            if (enable && motionWanted) {
+                Sensor accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+                Sensor gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+                if (accel != null) sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME);
+                if (gyro != null) sm.registerListener(this, gyro, SensorManager.SENSOR_DELAY_GAME);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public void setMotionEnabled(boolean enabled) {
+        motionWanted = enabled;
+        runOnUiThread(() -> {
+            if (!isDestroyed() && !isFinishing()) {
+                syncSensorRegistration(enabled);
+            }
+        });
+    }
+
+    public float[] pollMotion() {
+        synchronized (motionState) {
+            return motionState.clone();
+        }
+    }
+
+    @Override public void onSensorChanged(SensorEvent event) {
+        if (event == null || event.values == null || event.values.length < 3) return;
+        synchronized (motionState) {
+            if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER) {
+                motionState[0] = event.values[0];
+                motionState[1] = event.values[1];
+                motionState[2] = event.values[2];
+            } else if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
+                motionState[3] = event.values[0];
+                motionState[4] = event.values[1];
+                motionState[5] = event.values[2];
+            }
+        }
+    }
+
+    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+    public String[] listGamepads() {
+        ArrayList<String> list = new ArrayList<>();
+        try {
+            for (int id : InputDevice.getDeviceIds()) {
+                InputDevice dev = InputDevice.getDevice(id);
+                if (dev == null || dev.isVirtual()) continue;
+                int src = dev.getSources();
+                boolean isPad = (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                        || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+                if (!isPad) continue;
+                String name = dev.getName();
+                if (name == null || name.isEmpty()) name = "Gamepad #" + id;
+                list.add(id + "\t" + name.replace('\t', ' ').replace('\n', ' '));
+            }
+        } catch (Throwable ignored) {}
+        return list.toArray(new String[0]);
+    }
+
+    @SuppressWarnings("deprecation")
+    public void setRumble(int deviceId, int strong, int weak) {
+        try {
+            int peak = Math.max(Math.max(0, strong), Math.max(0, weak));
+            int avg = (Math.max(strong, weak) * 2 + Math.min(strong, weak)) / 3;
+            int amp = peak <= 0 ? 0 : Math.max(24, Math.min(255, (avg * 255) / 65535));
+            Vibrator target = null;
+            if (deviceId > 0) {
+                InputDevice dev = InputDevice.getDevice(deviceId);
+                if (dev != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        VibratorManager vm = dev.getVibratorManager();
+                        if (vm != null && vm.getVibratorIds().length > 0) {
+                            target = vm.getDefaultVibrator();
+                        }
+                    } else {
+                        Vibrator dv = dev.getVibrator();
+                        if (dv != null && dv.hasVibrator()) target = dv;
+                    }
+                }
+            }
+            if (target == null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                    if (vm != null) target = vm.getDefaultVibrator();
+                } else {
+                    target = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+                }
+            }
+            if (target == null || !target.hasVibrator()) return;
+            if (amp == 0) {
+                target.cancel();
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                target.vibrate(VibrationEffect.createOneShot(180, amp));
+            } else {
+                target.vibrate(180);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        applyImmersiveStatusBar();
+        syncSensorRegistration(motionWanted);
     }
 
     @Override public void onInputDeviceAdded(int id) { onInputDeviceRemoved(id); }
@@ -40,11 +212,16 @@ public final class MainActivity extends NativeActivity implements InputManager.I
     @Override public void onInputDeviceRemoved(int id) { nativeEvent(REMOVE, id, 0, 0); }
 
     @Override public void onWindowFocusChanged(boolean focused) {
-        if (!focused) nativeEvent(RESET, 0, 0, 0);
+        if (focused) {
+            applyImmersiveStatusBar();
+        } else {
+            nativeEvent(RESET, 0, 0, 0);
+        }
         super.onWindowFocusChanged(focused);
     }
 
     @Override protected void onPause() {
+        syncSensorRegistration(false);
         nativeEvent(RESET, 0, 0, 0);
         super.onPause();
     }
@@ -52,6 +229,7 @@ public final class MainActivity extends NativeActivity implements InputManager.I
     @Override public void onConfigurationChanged(android.content.res.Configuration config) {
         nativeEvent(RESET, 0, 0, 0);
         super.onConfigurationChanged(config);
+        applyImmersiveStatusBar();
     }
 
     @Override public void onBackPressed() { nativeEvent(BACK, 0, 0, 0); }
@@ -95,19 +273,60 @@ public final class MainActivity extends NativeActivity implements InputManager.I
             case KeyEvent.KEYCODE_BUTTON_Y: return 1024;
             case KeyEvent.KEYCODE_BUTTON_L1: return 2048;
             case KeyEvent.KEYCODE_BUTTON_R1: return 4096;
+            case KeyEvent.KEYCODE_BUTTON_L2: return 16384;
+            case KeyEvent.KEYCODE_BUTTON_R2: return 32768;
+            case KeyEvent.KEYCODE_BUTTON_THUMBL: return 65536;
+            case KeyEvent.KEYCODE_BUTTON_THUMBR: return 131072;
             case KeyEvent.KEYCODE_BUTTON_MODE:
             case KeyEvent.KEYCODE_MENU: return 8192;
             default: return 0;
         }
     }
 
+    static int specialKey(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_DEL: return 1;
+            case KeyEvent.KEYCODE_FORWARD_DEL: return 2;
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER: return 3;
+            case KeyEvent.KEYCODE_TAB: return 4;
+            case KeyEvent.KEYCODE_ESCAPE: return 5;
+            case KeyEvent.KEYCODE_MOVE_HOME: return 6;
+            case KeyEvent.KEYCODE_MOVE_END: return 7;
+            default: return 0;
+        }
+    }
+
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         int bit = button(e.getKeyCode());
-        if (bit == 0 || e.getAction() == KeyEvent.ACTION_MULTIPLE)
+        if (bit != 0 && e.getAction() != KeyEvent.ACTION_MULTIPLE) {
+            if (e.getRepeatCount() == 0 || e.getAction() == KeyEvent.ACTION_UP)
+                nativeEvent(e.getAction() == KeyEvent.ACTION_UP ? RELEASE : PRESS, e.getDeviceId(), bit, 0);
+            return true;
+        }
+        int action = e.getAction();
+        if (action == KeyEvent.ACTION_MULTIPLE) {
+            String chars = e.getCharacters();
+            if (chars != null && !chars.isEmpty()) {
+                nativeTextKey(3, 0, chars);
+                return true;
+            }
             return super.dispatchKeyEvent(e);
-        if (e.getRepeatCount() == 0 || e.getAction() == KeyEvent.ACTION_UP)
-            nativeEvent(e.getAction() == KeyEvent.ACTION_UP ? RELEASE : PRESS, e.getDeviceId(), bit, 0);
-        return true;
+        }
+        if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
+            int special = specialKey(e.getKeyCode());
+            int evAction = action == KeyEvent.ACTION_UP ? 2 : (e.getRepeatCount() > 0 ? 1 : 0);
+            if (special != 0) {
+                nativeTextKey(evAction, special, "");
+                return true;
+            }
+            int ch = e.getUnicodeChar();
+            if (ch > 0 && (ch & KeyCharacterMap.COMBINING_ACCENT) == 0 && !Character.isISOControl(ch)) {
+                nativeTextKey(evAction, 0, new String(Character.toChars(ch)));
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(e);
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
@@ -116,6 +335,11 @@ public final class MainActivity extends NativeActivity implements InputManager.I
         float hx = e.getAxisValue(MotionEvent.AXIS_HAT_X);
         float hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
         nativeEvent(AXES, e.getDeviceId(), hx == 0 ? e.getX() : hx, hy == 0 ? e.getY() : hy);
+        float rzX = e.getAxisValue(MotionEvent.AXIS_Z);
+        float rzY = e.getAxisValue(MotionEvent.AXIS_RZ);
+        if (rzX != 0f || rzY != 0f) {
+            nativeEvent(R_AXES, e.getDeviceId(), rzX, rzY);
+        }
         return true;
     }
 
@@ -133,12 +357,14 @@ public final class MainActivity extends NativeActivity implements InputManager.I
     }
 
     private static final int PICK_NES = 42;
+    private static final int PICK_TREE = 43;
     private final ArrayBlockingQueue<Uri> results = new ArrayBlockingQueue<>(1);
     private InputStream input;
 
     // Called only from the serial Rust library worker. The main looper only
     // launches the picker and forwards its result. No persisted URI grant.
     public String pickNes(boolean cover) throws Exception {
+        results.clear();
         runOnUiThread(() -> {
             if (isDestroyed() || isFinishing()) {
                 results.offer(Uri.EMPTY);
@@ -159,10 +385,134 @@ public final class MainActivity extends NativeActivity implements InputManager.I
             if (cursor == null || !cursor.moveToFirst() || cursor.isNull(0))
                 throw new IOException("Missing display name");
             String name = cursor.getString(0);
+            closeNes();
             input = getContentResolver().openInputStream(uri);
             if (input == null) throw new IOException("No stream");
             return name;
         }
+    }
+
+    public String pickTree() throws Exception {
+        results.clear();
+        runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing()) {
+                results.offer(Uri.EMPTY);
+                return;
+            }
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_TREE);
+            } catch (android.content.ActivityNotFoundException unavailable) {
+                results.offer(Uri.EMPTY);
+            }
+        });
+        Uri uri = results.take();
+        if (uri == Uri.EMPTY) return null;
+        if (!"content".equals(uri.getScheme())) throw new IOException("Unsupported URI");
+        return uri.toString();
+    }
+
+    public String[] listTreeFiles(String treeUriStr) throws IOException {
+        Uri treeUri = Uri.parse(treeUriStr);
+        String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        ArrayList<String> files = new ArrayList<>();
+        ArrayDeque<String[]> queue = new ArrayDeque<>();
+        queue.add(new String[] { rootDocId, "", "0" });
+        final String[] cols = new String[] {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        while (!queue.isEmpty() && files.size() < 5000) {
+            String[] cur = queue.poll();
+            String docId = cur[0];
+            String relDir = cur[1];
+            int depth = Integer.parseInt(cur[2]);
+            Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
+            try (Cursor cursor = getContentResolver().query(childrenUri, cols, null, null, null)) {
+                if (cursor == null) continue;
+                while (cursor.moveToNext() && files.size() < 5000) {
+                    String childId = cursor.getString(0);
+                    String name = cursor.getString(1);
+                    String mime = cursor.getString(2);
+                    if (childId == null || name == null || name.startsWith(".")) continue;
+                    String safeName = name.replace('\t', ' ').replace('\n', ' ');
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                        if (depth < 6) {
+                            String nextRel = relDir.isEmpty() ? safeName : (relDir + "/" + safeName);
+                            queue.add(new String[] { childId, nextRel, Integer.toString(depth + 1) });
+                        }
+                    } else {
+                        Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId);
+                        files.add(relDir + "\t" + safeName + "\t" + docUri.toString());
+                    }
+                }
+            }
+        }
+        return files.toArray(new String[0]);
+    }
+
+    public void openTreeDocument(String docUriStr) throws IOException {
+        closeNes();
+        input = getContentResolver().openInputStream(Uri.parse(docUriStr));
+        if (input == null) throw new IOException("No stream");
+    }
+
+    public String saveScreenshot(String fileName, byte[] pngBytes) throws IOException {
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
+            values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/RetroBox");
+            values.put(MediaStore.Images.Media.IS_PENDING, 1);
+            Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new IOException("MediaStore insert failed");
+            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null) throw new IOException("Screenshot stream failed");
+                out.write(pngBytes);
+            }
+            values.clear();
+            values.put(MediaStore.Images.Media.IS_PENDING, 0);
+            getContentResolver().update(uri, values, null, null);
+            return "Pictures/RetroBox/" + fileName;
+        }
+        File dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+        if (dir == null) dir = new File(getFilesDir(), "screenshots");
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdir failed");
+        File outFile = new File(dir, fileName);
+        try (FileOutputStream out = new FileOutputStream(outFile)) {
+            out.write(pngBytes);
+            out.getFD().sync();
+        }
+        return outFile.getAbsolutePath();
+    }
+
+    public String saveTrace(String fileName, byte[] traceBytes) throws IOException {
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+            values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/RetroBox");
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new IOException("MediaStore trace insert failed");
+            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null) throw new IOException("Trace stream failed");
+                out.write(traceBytes);
+            }
+            values.clear();
+            values.put(MediaStore.Downloads.IS_PENDING, 0);
+            getContentResolver().update(uri, values, null, null);
+            return "Download/RetroBox/" + fileName;
+        }
+        File dir = getExternalFilesDir("netplay-traces");
+        if (dir == null) dir = new File(getFilesDir(), "netplay-traces");
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdir failed");
+        File outFile = new File(dir, fileName);
+        try (FileOutputStream out = new FileOutputStream(outFile)) {
+            out.write(traceBytes);
+            out.getFD().sync();
+        }
+        return outFile.getAbsolutePath();
     }
 
     public int readNes(byte[] buffer, int length) throws IOException {
@@ -177,7 +527,7 @@ public final class MainActivity extends NativeActivity implements InputManager.I
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
-        if (code == PICK_NES) {
+        if (code == PICK_NES || code == PICK_TREE) {
             Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
             results.offer(uri == null ? Uri.EMPTY : uri);
         }
@@ -214,6 +564,142 @@ public final class MainActivity extends NativeActivity implements InputManager.I
             request = null;
         }
         hasFocus = false;
+    }
+
+    // Unpack bundled open PPSSPP assets (fonts, flash0, shaders) lazily onto private storage.
+    // Must only be called from the background retro-session worker thread.
+    public void copyPpssppAssets(String destDir) throws IOException {
+        File sentinel = new File(destDir, "ppge_atlas.zim");
+        if (sentinel.isFile()) {
+            return;
+        }
+        copyAssetTree(getAssets(), "PPSSPP/assets", new File(destDir));
+    }
+
+    // Seed bundled open-source NDS freebios (bios7.bin / bios9.bin) lazily into system dir.
+    // Must only be called from the background retro-session worker thread.
+    public void copyFreebiosAssets(String destDir) throws IOException {
+        File dir = new File(destDir);
+        if (new File(dir, "bios7.bin").isFile() && new File(dir, "bios9.bin").isFile()) {
+            return;
+        }
+        copyAssetTree(getAssets(), "freebios", dir);
+    }
+
+    // Seed bundled Dolphin GameCube Sys assets (shaders, GameSettings, fonts) lazily into system dir.
+    // Must only be called from the background retro-session worker thread.
+    public void copyDolphinAssets(String destDir) throws IOException {
+        File sentinel = new File(destDir, "totaldb.dsy");
+        if (sentinel.isFile()) {
+            return;
+        }
+        copyAssetTree(getAssets(), "dolphin-emu/Sys", new File(destDir));
+    }
+
+    private final java.util.Map<android.view.Surface, android.graphics.SurfaceTexture> offscreenVulkanSurfaces =
+        new java.util.IdentityHashMap<>();
+
+    // Offscreen Surface backed by a detached SurfaceTexture for Vulkan surface negotiation (e.g. Dolphin).
+    public android.view.Surface createOffscreenVulkanSurface(int width, int height) {
+        android.graphics.SurfaceTexture st = new android.graphics.SurfaceTexture(false);
+        st.setDefaultBufferSize(Math.max(1, width), Math.max(1, height));
+        android.view.Surface surface = new android.view.Surface(st);
+        synchronized (offscreenVulkanSurfaces) {
+            offscreenVulkanSurfaces.put(surface, st);
+        }
+        return surface;
+    }
+
+    public void releaseOffscreenVulkanSurface(android.view.Surface surface) {
+        if (surface == null) {
+            return;
+        }
+        android.graphics.SurfaceTexture st;
+        synchronized (offscreenVulkanSurfaces) {
+            st = offscreenVulkanSurfaces.remove(surface);
+        }
+        try {
+            surface.release();
+        } catch (Throwable ignored) {}
+        if (st != null) {
+            try {
+                st.release();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public void copyToClipboard(String text) {
+        if (text == null) return;
+        runOnUiThread(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("RetroBox", text));
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    public String pasteFromClipboard() {
+        try {
+            final String[] holder = new String[1];
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            runOnUiThread(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null && cm.hasPrimaryClip()) {
+                        ClipData clip = cm.getPrimaryClip();
+                        if (clip != null && clip.getItemCount() > 0) {
+                            CharSequence cs = clip.getItemAt(0).coerceToText(this);
+                            if (cs != null) holder[0] = cs.toString();
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                latch.countDown();
+            });
+            latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return holder[0] == null ? "" : holder[0];
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void copyAssetTree(AssetManager assets, String assetPath, File target) throws IOException {
+        String[] children = assets.list(assetPath);
+        if (children == null || children.length == 0) {
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw new IOException("mkdir failed: " + parent);
+            }
+            if (target.isFile()) {
+                return;
+            }
+            try (InputStream in = assets.open(assetPath);
+                 FileOutputStream out = new FileOutputStream(target)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+                out.getFD().sync();
+            }
+            return;
+        }
+        if (!target.exists() && !target.mkdirs()) {
+            throw new IOException("mkdir failed: " + target);
+        }
+        for (String child : children) {
+            copyAssetTree(assets, assetPath + "/" + child, new File(target, child));
+        }
+    }
+
+    public void setLandscapeLocked(boolean landscape) {
+        runOnUiThread(() -> {
+            setRequestedOrientation(
+                landscape ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            );
+            applyImmersiveStatusBar();
+        });
     }
 
     public static void migrateEnvironmentCredential(Context context, String key, String value) {

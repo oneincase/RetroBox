@@ -87,7 +87,7 @@ export component CoreOptionsOverlay inherits Rectangle {
                     border-width: 1px;
                     border-color: filter-input.has-focus ? Theme.focus-ring : Theme.border-subtle;
                     Icon { x: 9px; y: 9px; width: 15px; height: 15px; name: "search"; ink: Theme.text-tertiary; }
-                    if root.query == "" : Text {
+                    if root.query == "" && filter-input.preedit-text == "" : Text {
                         x: 29px; width: parent.width - 56px; height: parent.height;
                         text: UiText.tx(is-english, "Filter option name or key…", "搜索核心选项名称 / 关键字…");
                         color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; overflow: elide;
@@ -158,6 +158,7 @@ export component CoreOptionsOverlay inherits Rectangle {
             }
 
             if options.length > 0 : Flickable {
+                mouse-drag-pan-enabled: true;
                 x: 24px; y: 112px; width: parent.width - 48px; height: parent.height - 178px;
                 content-width: self.width;
                 content-height: Math.max(self.height, options.length * 68px);

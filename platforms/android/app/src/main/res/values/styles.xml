@@ -2,5 +2,6 @@
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#ff455e</item>
+        <item name="android:windowFullscreen">true</item>
     </style>
 </resources>

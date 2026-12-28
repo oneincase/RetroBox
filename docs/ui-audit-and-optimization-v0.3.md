@@ -4,6 +4,38 @@
 
 联机验收时保持两个窗口可见，检查渲染间隔、同帧匹配率和预计音画差。重复重绘只计一次，覆盖待显示帧会降低匹配率。窗口遮挡、最小化和显示器刷新率可能影响结果。正式游戏界面的滤镜、浮层和屏幕输出仍需单独复验。
 
+## Android 阶段 3 UI 对齐、共享联机浮层与桌面兼容性复审（2026-12-28）
+
+- **全仓文案与核心列表一致性审查**：自审发现 `MobileSettings`「核心与 BIOS」及关于页仍停留阶段 2 的 `18/18` 核心与 `20` 平台、`MobileDialogs` 导入引导仍写 `20` 平台，随即补全 `Dreamcast · Flycast`、`GameCube · Dolphin` 与 `3DS · Citra` 三行核心规格及双语 `21/21` 核心 / `23` 平台标识，确保与 [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 及 [`platforms.rs`](../crates/retrobox-android/src/platforms.rs) 完全一致。
+- **本机 `RetroBoxA0`（`-gpu host`）模拟器实机复审与闭环修复（2026-12-28）**：
+  1. **横屏顶栏 `[联机]` 挤碰 `[收藏]`**：[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) `header-right-w` 此前写死 `314px`，加入 `[联机]` 后与居中胶囊 `[收藏]` 碰撞；改绑 `right-tools.width` 并收紧按钮间距后实拍复核间隙清晰。
+  2. **窄屏竖屏（`1080×2160`）联机浮层顶栏裁切与关于页副标题截断**：[`NetplayRoomOverlay`](../crates/retrobox-ui/ui/pages/netplay_room_overlay.slint) `room-card.narrow`（`< 660px`）改为两行顶栏防止「加入房间/关闭」切出画外并精简延迟提示；[`MobileSettings`](../crates/retrobox-android/src/mobile_settings.slint) 调整关于页副标题为 `· GPL-3.0 · 23 平台 · 21 核心` 完整可见。
+  3. **外接键盘 / `adb input` 文本按键丢失、IME preedit 占位重叠与 `ended` 卡片溢出**：定位到 [`MainActivity`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) `takeInputQueue(null)` 使非手柄键位未进 `WindowEvent::KeyPressed`，新增 `nativeTextKey`（[`events.rs`](../crates/retrobox-android/src/events.rs)）转发字符与退格/回车/Escape 等控制键；为 [`NetplayRoomOverlay`](../crates/retrobox-ui/ui/pages/netplay_room_overlay.slint) `inv-input` 与 [`CoreOptionsOverlay`](../crates/retrobox-ui/ui/pages/core_options_overlay.slint) `filter-input` 补充 `preedit-text == ""` 条件消除安卓软键盘拼音/组合输入与占位符叠字，并将 `ended` 提示卡固定高度改为 `max(112px, status-box.preferred-height + 20px)` 防止「返回重填」底边溢出。
+  4. **模拟器实拍与最终验证**：完成 21/21 ARM64 核心 ABI 加载、SAF 7 ROM/8 BIOS 导入、6 核心 `~60 FPS` 实玩与阶段 2 面板抓图，以及 `Mac Host (127.0.0.1)` ↔ `RetroBoxA0 APK Guest (10.0.2.2)` Path B QUIC 实时匹配（SAS `366734`、`300/300` 帧、HUD `60.1 FPS`）；最终定版代码复跑全工作区 `--lib` `432 通过 / 13 忽略`、`ui_tests` `53 通过 / 2 忽略`、`cargo ndk check` 零告警、`app-debug.apk` `809,085,568 B` 与 `RetroBoxA0` `am instrument OK (10 tests)`（`0.143s`）；小米 15 真机商业 3D 游戏与实体 Wi-Fi 联机待下次连接设备签收。
+
+## Android PSP 真机性能、音频连续性与顶部居中性能监控复审（2026-12-28）
+
+- **小米 15（`24129PN74C`）实机复测定位与修复**：
+  1. **左上角监控栏截断与布局不统一**：旧版左上角气泡仅显示静态 `59.9 Hz` 且被截断为 `PSP · 59.9 Hz ·...`。改用 [`StartupWindow`](../crates/retrobox-android/src/android.rs) 顶部居中单行 `24px` 玻璃态小字胶囊，实时反映 `1Hz` 测量帧率、绿/橙/红状态圆点、平台与输出分辨率（`480×272`）；横竖屏实拍均居中显示且完全避让右上「↻」/「暂停」与前置挖孔安全区。
+  2. **PSP《战神：斯巴达之魂》帧率卡顿与声音断续**：对比前后真机探针日志确认旧版音频 99% 被 `core.rs` 每帧清空丢失（`underruns` 每 10 秒 +44 万）、`-O0` 调试 UI/音频占用 `120%+` CPU 导致 UI 仅 ~54 FPS，以及 15 秒一次的 40 MB `slot-99` 自动保存停顿。完成异步音频有界队列保留、`ppsspp_audio_latency=medium`、Android 音频上限 `rate/4`、`[profile.mobile]` `opt-level = 2` 及重型核心 `60s` 自动存盘后，复测达到 `60.x FPS` 零丢帧（`frames = ui`）、连续音频（`t=20..50` `0` 新增溢流、仅 `93` 帧轻微欠载）与 `am instrument` `OK (10 tests)` 全通过。
+
+## Android 桌面级 UI 改版与系统状态栏隐藏真机审视（2026-12-28）
+
+- **真机实拍审视与闭环修复（小米 15 `24129PN74C`，`2670×1200` / `1200×2670`）**：
+  1. **系统自带状态栏丑陋遮挡**：在 `styles.xml` 与 `MainActivity.applyImmersiveStatusBar()` 隐藏 `statusBars()` 并开启 `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`，实测冷启、横/竖屏切屏与游玩全场景彻底隐藏时钟/电量/5G 状态栏，同时按 `safe-area-insets` 避让前置相机挖孔。
+  2. **顶栏工具簇与居中页签重叠**：横屏实拍发现右侧 `[↻ 横]` 挤压「收藏」胶囊，现通过 `header-left-w`/`header-right-w` 钳位居中胶囊 `x` 并收紧按钮间距彻底留出安全空隙；同步在紧凑横屏收紧 `home-track` 使「最近游玩 / Hero / 按平台进入」三段一屏完整呈现。
+  3. **首页误上下滚动与卡片标题过短看不清**：实拍复测发现外层 `Flickable` 在首页触发了约 50dp 的多余上下滚动，且底栏 `•••` 按钮占去卡片右半宽度致使游戏名只显示 3–6 个字。现将 [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 首页改为固定全屏视口 `Rectangle`（经上下滑动截图对比确认零位移），同时在 [`GameCard`](../crates/retrobox-ui/ui/components/game_card.slint) `touch-controls` 模式下将 `★` 与 `•••` 按钮紧凑移至左上角、底栏改用 `11.5px`/`12px` 左起顶部对齐双行展示，`2410 - 战神-斯巴达之魂` / `Biohazard 3 - Last Escape` 等全称清晰完整可读。
+  4. **暂停抽屉底行截断、设置首栏缺图标与竖屏徽章防撞**：收紧横屏 Pause 抽屉 `body-y` 与 `PillButton` 行高使「退出游戏」整钮露于安全区之内；修正 `mobile_settings.slint` 首行图标名 `"settings"` -> `"gear"` 并收窄 `!split` 模式 `核心 14/14` / `BIOS 已接入` 徽章间距；复核共享 [`CoreOptionsOverlay`](../crates/retrobox-ui/ui/pages/core_options_overlay.slint) 触控滚动、《战神》游玩、保存退出与 `am instrument` `OK (10 tests)`（`0.622s`）。
+
+## Android 小米 15 真机界面与体现实测审计（`24129PN74C`，2026-12-28）
+
+- **真机实测暴露并闭环修复的问题**：
+  1. **方向未默认锁定横屏且缺快捷锁定切换**：补齐 Manifest 默认 `landscape` + `MainActivity.setLandscapeLocked(boolean)` 与顶栏右上角「横/竖屏锁定」按钮，实测从 `2670×1200`（`SCREEN_ORIENTATION_LANDSCAPE`）一键切换锁定 `1200×2670`（`SCREEN_ORIENTATION_PORTRAIT`）与「已锁定竖屏」提示并切回。
+  2. **SAF 大目录扫描无进度、锁死设置且需重启才可见**：改用悬浮进度胶囊+红色取消键，开放扫描期间设置访问，并用 `push_game_if_missing` 实测导入 PSP 文件夹后库数量由 `23 -> 25` 实时显现（含内嵌 `ICON0.PNG` 封面）。
+  3. **全站页面无法触摸滚动 & 缺游戏库平台筛选栏**：定位为 `ListView`/`Flickable` 缺 `mouse-drag-pan-enabled: true` 及单向 `content-x`/`content-y` 属性锁死回弹；修复后在游戏库 17 平台筛选条、游戏网格、设置页、详情抽屉与暂停菜单均抓图复核手势滑动顺畅。
+  4. **虚拟按键左/右箭头显示异常**：Python `cmap` 检查确认小米 `MiSansVF.ttf` 缺少 `U+25C0`/`U+25B6`，改为纯矢量 `Path` 后 `▲▼◀▶` 与 PS `△□○×` 全部锐利对称。
+  5. **异常 ROM 退出受阻与 PSP 实机亮度/启动耗时隐患**：新增「强制退出（不保存）」直接终止会话并区分退出文案；另实测《战神：斯巴达之魂》揭出 Adreno 830 OpenGL 读回 `A < 255` 叠加黑底变暗与 `[profile.mobile]` `opt-level = 0` / 开局复算 1.7 GB 哈希致启动 `~83s` 两项深层问题，修复后实测开局缩短至 `0.20s` 且标题选单与角色细节以满亮度 60 FPS 呈现，仪器测试 `OK (10 tests)`（`0.645s`）全过。
+
 ## LAN-E7 联机音频连续性
 
 [客机 Slint 实核回归](../crates/retrobox-app/tests/emulator/lan_netplay.rs)在检查点通过后暂时停止界面取帧，要求播放队列累计提交量继续增加至少 8000 个立体声采样帧。验证范围为核心到队列，真实扬声器听感另验。
@@ -24,6 +56,27 @@
 
 [桌面实核测试](../crates/retrobox-app/tests/emulator/lan_netplay.rs)在客机出现有效画面且检查点通过后让房主退出。客机主动离房前已显示结束原因、返回房间、解除核心绑定并退出联机运行模式。离房后复核个人 SRAM 和同步目录快照，检查两端隔离目录无残留。该场景使用本机回环 QUIC 与 FCEUmm。
 
+## Android 小米 15 真机阶段 2/3 界面视觉与触控审计（2026-12-28）
+
+- **已修复并复核截图通过的 2 项真机界面缺陷**：
+  1. **顶栏 `RETROBOX` 品牌胶囊裁切**：在 `520 dpi`（`2670×1200`）真机顶栏左侧原定宽标签出现末字略挤，于 [`library_shell.slint`](../crates/retrobox-android/src/library_shell.slint) 改按 `max(116px, self.preferred-width)` 并联动 `header-left-w` 后完整清晰、与居中三页签胶囊零碰撞。
+  2. **Layout 5/6 `[摇杆/十字]` 切换胶囊遮挡 3D 视口**：GC《风之杖》、PS1《Magic Castle》与 3DS《死或生》横屏下切换胶囊原靠中遮压画面；于 [`virtual_pad.slint`](../crates/retrobox-ui/ui/components/virtual_pad.slint) 与 [`input.rs`](../crates/retrobox-android/src/input.rs) 移至 `2.16 * unit..=3.34 * unit` 并排 `Z/ZL` 右侧，真机实拍主视野零遮挡。
+- **阶段 2/3 新增浮层实机抓图与待细节打磨观察**：
+  - 实机核验 SAF 全目录增量扫描底部不阻塞进度条（`library=75`）、`CoreOptionsOverlay` 中文核心选项/分类/搜索、`GfxOverlay` 着色器预览、`MobileInputOverlay` 手柄路由与死区控制、`NetplayRoomOverlay` QR 二维码建房/邀请码入房与 `NetplayHudOverlay`（`LAN P2 · Ep1 · D=3 · 校验 #179 / 执行 #209 · AU=2`）均显示清晰可触控。
+  - **遗留观察（不阻断主流程）**：设置「核心与 BIOS」的 `< MAME 2... >` 步进器值略微省略，联机「绑定网卡」两侧步进图标在小米真机字体下偶现 `▯` 缺失字形回退，后续 UI 微调可替换为 Slint 矢量 `Icon`。
+
+## Android 阶段 1 真机界面审计（小米 15 `24129PN74C`，2026-12-28）
+
+- **真机截图暴露并闭环修复的问题**：
+  1. **HyperOS 简体中文方块字（Tofu）**：首次在 `24129PN74C`（SDK 37）冷启动截图发现「页/戏/库/开/单/导」等简体专有字形显示为 `▯`。定位为 Slint `fontique` 后端未给 `zh-Hans` 写入 `Script::Hani` 回退而由 `zh-Hant`（`MiSansTCVF.ttf`）抢占 `Hani`。在 [`android.rs`](../crates/retrobox-android/src/android.rs) 通过 `StartupWindow` `default-font-family: root.ui-font` 自动选定 `MiSans VF`（校验字形覆盖率 `80/80` 唯一字形，无缺失）并回退 `Noto Sans CJK SC`，重装截屏确认首屏汉字全部清晰无缺字。
+  2. **欢迎卡三按钮窄屏省略号截断**：真机 393dp 竖屏下三按钮宽度过大导致文字挤压截断，改用等宽三列与简洁文案（`导入游戏` / `扫描目录` / `云同步`）后无省略号无溢出；同步复测 `am instrument` 全通过（`OK (10 tests)`）。
+
+## Android 14 核心 / 16 平台与 PS1·NDS 界面实测（2026-12-28）
+
+- **实机抓图复测（`RetroBoxA0` `-gpu host`）**：
+  1. **经典扩容 7 平台卡带/街机/光盘/双屏实机呈像与控制**：通测 SAF 真实导入及运行 `arcade`（`FBNeo` `dotrikun`、`256x192`、`60.0 Hz`）、`snes`（`Snes9x`、`256x224`、`60.1 Hz`）、`megadrive`（`Genesis Plus GX`、`256x192`、`59.9 Hz`）、`sms`（`256x192`）、`gg`（`160x144`）、`ps1`（`PCSX ReARMed`、`256x240`、`60.0 Hz`，`L1/L2/[十字]/R2/R1` + `△□○×` 与 `131,072 B` SRAM 自动保存）及 `nds`（`melonDS`、`256x384`、`59.9 Hz`）。
+  2. **NDS 顶栏 `切屏`、多点触控笔与 UI 排版收口**：验证 `切屏·上下` → `切屏·主屏` → `切屏·副屏` 与两次冷重启自动续玩，通过合成 ARM7 `EXTKEYIN` 测例抓图实证 `08_nds_gold_idle`（纯金底屏）→ 长按底屏 `08b_nds_magenta_touch`（即时变品红）→ 松手恢复 `08f_nds_gold_released`（回纯金）；修复空库欢迎卡副标题折行及设置「核心与 BIOS」行文案省略号后，复测标准仪器测试 `OK (10 tests)` 与签名 Release APK（`0.3.1-a6-rc.1`，`119ms` 冷启动）空库欢迎页均视觉无缺陷。
+
 ## 父集和主板 BIOS 实测（2026-12-28）
 
 mpatrolut + mpatrol、bonzeadv + cchip、kov + pgm 已跑通本机 Slint + QUIC 主客机流程。primrag2 实核日志确认 MAME 打开 CHD 和差分文件，缺 at28c16 导致游戏集装载失败，未完成磁盘游戏的双端开局。
@@ -35,6 +88,12 @@ mpatrolut + mpatrol、bonzeadv + cchip、kov + pgm 已跑通本机 Slint + QUIC 
 ## Neo Geo 和 MAME 大厅复核（2026-12-28）
 
 用 mslug 和 snowbros 分别以房主和客机身份跑通 Slint + QUIC 本机双端实核流程，覆盖自动匹配、开局、暂停恢复、重开与退出。街机按键沿用 5 / Select 投币、Enter / Start 开始。双机网络及手柄实测仍待完成。
+
+## Android 3D 控制布局（N64 · PSP）与 9 核心界面实测（2026-12-28）
+
+- **实机抓图复测（`RetroBoxA0` `-gpu host`）**：
+  1. **N64（`Layout 4`）与 PSP（`Layout 3`）竖屏游玩层**：顶部仅保留 `N64 · 60.0 Hz · N 帧` / `PSP · 59.9 Hz · N 帧` 状态胶囊与 `暂停` 按钮；下方肩键条精排 `L`/`Z`/`摇杆↔十字`/`R`，实机触控点击可即时在左模拟摇杆圆环与十字方向键间切换，N64 右侧 `C-Pad`（金色方向菱形）与 `B/A`、PSP `△□×○` 均无重叠与越界，16:9 / 4:3 GLES3 画面居于视口中心。
+  2. **暂停弹窗、存档进度提示与 9 核心设置列表**：修复 PPSSPP 72 MiB 状态触发 `存档尺寸异常` 后，暂停弹窗完整显示 `PSP · 59.9 Hz · 125 帧`，确认「保存并退出」展示 `正在处理...` 并在落盘后返回游戏库；设置「核心与 BIOS」向下滚动完整展示全部 9 款核心（含 `N64 · Mupen64Plus-Next`、`PSP · PPSSPP`）与「系统 BIOS · 无需」徽标，标准 `am instrument`（`OK (10 tests)`）与 Release APK 冷启动界面（9 核心引导页）均抓图核验通过。
 
 ## FBNeo 联机复核（2026-12-28）
 
@@ -48,6 +107,12 @@ Slint 渲染用例覆盖四种新增平台的房主页面和客机缺少 SNES �
 
 - 使用软件渲染器检查空大厅、附近房间列表、缺少本地文件及房主开房状态。调整邀请码提示和输入框间距，保持「加入房间」与输入区相邻。列表使用测试端点，网络发现另行实测。
 - `ui_tests netplay` 3 项通过。真实 FCEUmm 客机用例在库中额外放入另一款 NES 游戏，断言入房前没有预选游戏，房主批准后命中正确游戏 ID，并完成双方准备、开局和离房。
+
+## Android 多核心 UI、多布局虚拟按键与横竖屏复测（2026-12-28）
+
+- **全 7 核心多平台界面与触控布局逐帧实测**：在 `RetroBoxA0` 写入横跨 NES/GB/GBC/GBA/PCE/Atari 2600/WS/NGP 的 8 款合成游戏后核验：
+  1. **多平台图标与卡片变体**：游戏库卡片、首页缩略条、「按平台进入」胶囊与详情抽屉均准确展示 `NES`、`GB`、`GBC`、`GBA`、`PCE`、`2600`、`WSC`、`NGPC` 矢量轮廓及徽标，`GB/C` 胶囊点击过滤、详情抽屉核心名（如 `mGBA`、`Beetle PCE`）与设置「核心与 BIOS」7 核心滚动清单无遮挡无省略号。
+  2. **多布局肩键与菱形键排布校核**：将 `Layout 2`（PCE/WS）右动作菱形圆心收紧至 `cx = width - 1.35 * unit`、`r = 0.75 * unit`，保证最窄 `5.8 * unit` 竖屏下西侧 `Y` 键与十字键之间仍有 `≥ 0.2 * unit` 安全间隙；实测 GBA（`L`/`R`）与 PCE/WSC（`L`/`R` + `X/Y/B/A`）在横屏 `2160×1080` 与竖屏 `1080×2160` 均清晰显示于视口下方，与顶部状态胶囊及游戏画面零交叠，且标准 `landscapeP1` 仪器回归零影响（`OK (1 test)`）。
 
 ## Android UI 全面打磨与模拟器复测（2026-12-28）
 
@@ -95,6 +160,10 @@ API 35 ARM64 模拟器检查竖屏启动、转横屏、暂停、设置与退出�
 ## Android A0 验证窗口
 
 API 35 ARM64 模拟器竖屏检查发现首行标记和计数重叠，已固定首行起点并复核截图。通过[设备脚本](../platforms/android/smoke.py)检查触控、后台返回及退出重开。真机、小屏和横屏布局待复测。
+
+## 桌面 Wii U 图形包
+
+仅 Wii U 创建第六个分类按钮，避免隐藏按钮占用其他平台的搜索栏空间。回归覆盖鼠标命中音频分类、手柄从全部向左进入图形包再向右返回。调节期间合并重复输入，工作线程保存后只更新对应行。待实机复测长预设名称及自定义图形包覆盖效果。
 
 ## Wii U 汉化包与 Mod
 

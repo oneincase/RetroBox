@@ -4,6 +4,73 @@
 
 仅在联机验收命令启用 `--render` 时创建 [LanPreview](../crates/retrobox-app/src/lan_accept/presentation.rs)。房主和客机窗口标题区分角色，480 × 450 逻辑像素，等比像素化显示。后台准备 RGBA 像素并合并待显示帧，事件循环更新图片和序号，渲染完成时非阻塞回传序号与时间。
 
+## Android 阶段 3 高负载 3D 布局、响应式联机浮层与 21 核心 UI（2026-12-28）
+
+- **[`NesVirtualPad`](../crates/retrobox-ui/ui/components/virtual_pad.slint) `Layout 6`（`ConsoleNintendo3D`：`gc` / `3ds`）**：新增 `pad-layout == 6` 与 `gc-z-label` 属性，顶部五键肩条排布 `L` / `Z`（GameCube，或 `ZL` 3DS）/ `摇杆↔十字` 切换 / `ZR` / `R`，搭配 Switch 语义菱形动作键（`use-switch`）；3DS 复用游玩顶栏 `cycle-screen-mode()` 切屏与 `map_viewport_pointer` 多点触控笔穿透。
+- **共享联机浮层响应式窄屏适配（[`NetplayRoomOverlay`](../crates/retrobox-ui/ui/pages/netplay_room_overlay.slint)、[`NetplayHudOverlay`](../crates/retrobox-ui/ui/pages/netplay_hud_overlay.slint)）**：新增 `top-inset`、`bottom-inset`、`side-inset` 安全区属性并全容器启用 `mouse-drag-pan-enabled: true`；`NetplayRoomOverlay` 新增 `room-card.narrow: self.width < 660px`（`content-height: 910px`，窄屏顶栏切换两行防止角色与关闭钮溢边），在移动端竖屏/窄屏下自动将左栏（房主/客机设置）与右栏（附近房间/玩家席位）纵向叠放，同时保持桌面端 `>= 660px` 双栏像素布局不变；补齐 `inv-input.preedit-text == ""` 防 IME preedit 重叠，并令 `active` 状态卡高度随 `max(112px, status-box.preferred-height + 20px)` 自适应折行后的「返回重填」按钮（同步补齐 [`CoreOptionsOverlay`](../crates/retrobox-ui/ui/pages/core_options_overlay.slint) `filter-input.preedit-text == ""`）。
+- **[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint)、[`MobileSettings`](../crates/retrobox-android/src/mobile_settings.slint)、[`MobileDialogs`](../crates/retrobox-android/src/mobile_dialogs.slint)、[`MainActivity`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) 与 [`StartupWindow`](../crates/retrobox-android/src/android.rs)**：库过滤栏与引导页更新至 `21` ARM64 核心 / `23` 平台（补全 `DC`/`GC`/`3DS` 芯片与 `Flycast`/`Dolphin`/`Citra` 说明，补齐 `MobileSettings` `Cores 21/21` 与无截断 `23 平台 · 21 核心` 关于副标题，及 `MobileDialogs` `23 平台` 描述）；顶栏 `header-right-w` 动态绑定 `right-tools.width` 容纳入库后的 `LAN` 按钮，详情抽屉增加「LAN Netplay」建房入口；[`StartupWindow`](../crates/retrobox-android/src/android.rs) 挂载 `NetplayRoomOverlay`、`NetplayHudOverlay` 与联机暂停控制栏（与单机运行互斥）；[`MainActivity.dispatchKeyEvent`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) 与 [`events.rs`](../crates/retrobox-android/src/events.rs) 新增 `nativeTextKey` 透传硬件/ADB `KeyEvent` 文本与编辑键到 Slint `TextInput`。
+
+## Android 顶部居中单行性能监控栏（2026-12-28）
+
+- **单行 PC `PerfHud` 风格玻璃态胶囊**：[`StartupWindow`](../crates/retrobox-android/src/android.rs) 移除旧版左上角静态 Hz/`帧` 截断气泡，新增 `perf-tone`/`perf-fps`/`perf-platform`/`perf-res` 专属属性并在 `menu == 0` 顶部居中渲染 `24px` 高度单行胶囊（背景线性渐变 `#070E1CD8 → #0F1D32C8`、`#FFFFFF26` 描边、`14px` 投影；`6px` 健康圆点 `#34D399`/`#FBBF24`/`#FB7185` + `10.5px` 实时 `FPS` + `10px` 平台徽章 + 实时渲染分辨率 + 倍速后缀）。横屏位于 `top-edge + 4px` 且钳位避让右上按钮群；竖屏置于右上控制带下方 `top-edge + 46px`（同步将竖屏 `view-y` 调至 `top-edge + 74px`）保证严密水平居中且不与 NDS「切屏」/「↻」/「暂停」碰撞；由 [`session.rs`](../crates/retrobox-android/src/session.rs) 与 [`platforms.rs`](../crates/retrobox-android/src/platforms.rs) `format_perf_pill` 每秒推送而不打扰库弹窗 `status`。
+
+## Android 桌面视觉对齐、沉浸状态栏与共享 CoreOptionsOverlay（2026-12-28）
+
+- **全应用沉浸态与安全区**：[`MainActivity`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) 隐藏系统 `statusBars()` 并启用 `SHORT_EDGES`；[`StartupWindow`](../crates/retrobox-android/src/android.rs) 将 `top-edge` 设为横屏 `max(14px, safe-area-insets.top)`、竖屏 `max(18px, safe-area-insets.top)`，既保留异形挖孔保护又彻底移除顶部状态栏遮挡；[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 顶栏三页签居中胶囊在 `header-left-w`/`header-right-w` 之间钳位永不挤压右侧工具簇。
+- **首页/库/详情/设置桌面 parity 改造**：[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 采用渐变封面虚化大底图、固定视口不可上下滚动的三段式首页（仅「最近游玩」轮播与带真实计数的 `PlatformStat` 平台卡可横向滑动，按 `compact-h` 自适应横竖屏比例）、40px 单条平台胶囊 + 排序药丸、`< 手动槽位 0N >` 矢量箭头步进详情抽屉；[`MobileSettings`](../crates/retrobox-android/src/mobile_settings.slint) 对齐 `SettingsPage` 双栏（白底+青色高亮条，`"gear"` 图标）与自适应防撞 `核心 14/14` / `BIOS 已接入` 顶部徽章。
+- **游玩 Pause/Exit、共享 `CoreOptionsOverlay` 与 `GameCard` 触摸字幕修复**：`menu == 1` 改为桌面风格右抽屉并精缩行高确保横屏完整可见，`menu == 5` 直连桌面 [`CoreOptionsOverlay`](../crates/retrobox-ui/ui/pages/core_options_overlay.slint)（已启 `mouse-drag-pan-enabled: true`）；[`GameCard`](../crates/retrobox-ui/ui/components/game_card.slint) 在 `touch-controls` 模式下将 `★` 与 `•••` 按钮收拢到封面左上角，底栏 `40px`/`46px` 专用于 `11.5px`/`12px` 左起顶部对齐双行完整书名展示（保持 PC 桌面非触控卡片行为不变）。
+
+## Android 触摸滚动、锁定横竖屏、17 平台筛选栏、矢量按键与强制退出（2026-12-28）
+
+- **全站触摸滑动契约（`mouse-drag-pan-enabled: true` + `changed track-*`）**：因桌面端/Android 触摸桥统一派发左键按压指针事件，Material `ListView`/`ScrollView` 默认 `mouse-drag-pan-enabled: false` 与单向绑定 `content-x`/`content-y` 会导致真机触摸滑不动；现将 [`library_shell.slint`](../crates/retrobox-android/src/library_shell.slint) 游戏网格从 `ListView` 替换为显式开启 `mouse-drag-pan-enabled: true` 的 `Flickable`，为 [`mobile_settings.slint`](../crates/retrobox-android/src/mobile_settings.slint)、[`mobile_dialogs.slint`](../crates/retrobox-android/src/mobile_dialogs.slint) 与 [`android.rs`](../crates/retrobox-android/src/android.rs) 所有可滚容器开启 `mouse-drag-pan-enabled: true`，并改用 `changed track-*` 回调驱动跳转位置；同步在 `tab != 0` 顶部植入对齐桌面 `LibraryPage` 的 17 平台可横向滚动筛选胶囊条。
+- **锁定方向切换、实时扫描胶囊与强制退出**：[`Icon`](../crates/retrobox-ui/ui/components/icon.slint) 新增 `"rotate"` 矢量图标并挂接至主界面与游玩态右上角（调用 `toggle-landscape()` / `MainActivity.setLandscapeLocked`，不受重力感应切屏）；[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 解禁扫描期设置/搜索/切屏并底部悬浮显示当前扫描文件名与红色「取消」按钮；[`StartupWindow`](../crates/retrobox-android/src/android.rs) `menu == 2` 增加红色「强制退出（不保存）」（`save-action(4, 0)`）。
+- **[`NesVirtualPad`](../crates/retrobox-ui/ui/components/virtual_pad.slint) 矢量图标改造**：将十字方向键、`△□○×` 与 N64 C-Pad 方向统一改用纯 Slint `Path` 绘制，彻底消除 HyperOS 等定制 ROM 系统字体缺字导致的菱形/方框错乱。
+
+## Android 阶段 1 UI（批量扫描·BIOS·云预检·暂停快控·核心选项，2026-12-28）
+
+- **[`StartupWindow`](../crates/retrobox-android/src/android.rs) 暂停页扩容（`menu == 1`）、核心选项模态面板（`menu == 5`）与系统字体适配**：暂停菜单扩展 `核心选项`、`倍速 · 1×/2×/4×`、`音量 − / 静音 / +`、`屏幕截图`、`设为封面` 与条件显示的 `切换光盘 · 第 X/Y 张`（保持前 3 项位置兼容仪器测试 `menuState == 14` 断言），所有磁盘/PNG/MediaStore/封面写入均派发后台工作线程；`menu == 5` 展示 `CoreOptionItem`（全部/画面/音频/输入/系统筛选胶囊、`TextInput` 实时搜索、左右步进与恢复默认），并将 `shell` 及游玩浮层包裹进同一 `FocusScope` 确保软键盘焦点下的 `Key.Back` 返回流畅；新增 `ui-font` 属性并在启动时按系统字库绑定 `default-font-family`（小米澎湃 OS 选 `MiSans VF`、通用 Android 选 `Noto Sans CJK SC`）解决 `fontique` 回退到繁体字库产生的简体方块问题。
+- **[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint)、[`MobileSettings`](../crates/retrobox-android/src/mobile_settings.slint) 与 [`MobileDialogs`](../crates/retrobox-android/src/mobile_dialogs.slint)**：顶栏目录图标与空库欢迎卡接入 `导入游戏` / `扫描目录` / `云同步` 三连操作及 `"import-mode"` / `"bios-mode"` 选择弹窗；设置第 0 页加入 `自动补全封面` 开关与 `立即补全`/`选目录`/`选文件` 入口，第 2 页首行加入实时状态汇总的 `导入 / 扫描系统 BIOS 与固件`；`sync-hub` 增加 `sync_state == 3`（轮换待续传）与 `整库同步存档`，并补充 `"prelaunch-conflict"`（含「跳过同步，仅本地启动」）。
+
+## Android 经典扩容控制布局（PS1 DualShock·NDS 切屏/触控）与 14 核心界面（2026-12-28）
+
+- **[`NesVirtualPad`](../crates/retrobox-ui/ui/components/virtual_pad.slint) `Layout 5`（ConsolePS1）与 `melonDS` 多点触控笔**：新增 `pad-layout == 5`（PS1：`L1` / `L2` / `摇杆↔十字` 切换 / `R2` / `R1` 顶部五键肩条 + PlayStation `△□○×` 菱形动作键），[`input.rs`](../crates/retrobox-android/src/input.rs) 按 `analog-mode` 同步切换端口 0 设备类型（DualShock `261` ↔ 标准手柄 `1`），[`events.rs`](../crates/retrobox-android/src/events.rs) 放行 `BUTTON_L2`/`BUTTON_R2` (`4096`/`8192`)；为 NDS（`melonDS`）在 [`android.rs`](../crates/retrobox-android/src/android.rs) 游玩顶栏增设 `切屏·上下/主屏/副屏/左右/大副` 轮换胶囊（调用 `cycle-screen-mode()` 切换 5 档核心选项）并在 `touch-screen` 启用时将游戏视口区域的多点触控独立路由为 `stylus_finger`，通过 `map_viewport_pointer` 线性映射至 `-32767..=32767` Libretro `RETRO_DEVICE_POINTER`（与虚拟按键并发不互相打断）。
+- **[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 与 [`MobileSettings`](../crates/retrobox-android/src/mobile_settings.slint)**：首页「按平台进入」筛选胶囊扩展覆盖全部 16 平台（`NES`、`GB/C`、`GBA`、`SNES`、`MD`、`SMS`、`GG`、`PCE`、`2600`、`WS`、`NGP`、`ARCADE`、`N64`、`PS1`、`NDS`、`PSP`），精修空库欢迎卡副标题消除汉字中间断行；设置页「核心与 BIOS」完整展示 **14 款 ARM64 核心**及洁净开源 `freebios` / `PPSSPP` 资产状态并精简行描述消除省略号截断。
+
+## 街机依赖匹配（2026-12-28）
+
+大厅提示通过游戏归档启动，父集和 BIOS 与归档同目录，CHD 放在游戏集同名子目录。客机自动匹配时跳过依赖摘要不符的同名候选，仍可手选重试。探测错误展示驱动声明的依赖名称。若核心明确报出缺少的归档成员，保留最多六个不含路径的文件名。Slint 只处理状态和提示，磁盘读取、复制、摘要计算和核心预检均在后台执行。
+
+## 街机联机核心切换（2026-12-28）
+
+房主选中未收录的街机归档后，游戏卡显示实际核心和“实验性”。建房前可在选 ROM 按钮下切换 FBNeo 或 MAME。检测期间显示“检测中…”，失败保留原核心并提示原因。客机按房主要求自动匹配，不能独立切换。加载核心、读取文件、计算摘要及临时格式转换都在后台执行。
+
+## Neo Geo 和 MAME 房间（2026-12-28）
+
+街机详情统一进入游戏集检查。房间按游戏集显示 FBNeo · CPS1 / CPS2、FBNeo · Neo Geo 或 MAME 2003-Plus，客机缺游戏时显示所需核心和游戏集名。Neo Geo 检查游戏同目录的 neogeo.zip 或 neogeo.7z，缺少或不匹配时提示重选。所有文件检查、格式转换和摘要计算均在后台进行。
+
+## Android 3D 多布局虚拟控制与 9 核心界面扩展（2026-12-28）
+
+- **[`NesVirtualPad`](../crates/retrobox-ui/ui/components/virtual_pad.slint) `Layout 3 / Layout 4` 与模拟摇杆**：新增 `pad-layout == 3`（PSP：`L` / `摇杆↔十字` 切换 / `R` + 圆形摇杆底座与平滑跟随滑块 + `△□×○` 菱形动作键）与 `pad-layout == 4`（N64：`L` / `Z` / `摇杆↔十字` / `R` + 可切换左摇杆与十字键 + 右侧金色 `C-Pad` 上下左右 + `B/A` + 居中 `START`），由 [`input.rs`](../crates/retrobox-android/src/input.rs) 统一映射触摸坐标、`MainActivity` `AXIS_Z`/`AXIS_RZ` 右摇杆与 [`session.rs`](../crates/retrobox-android/src/session.rs) 完整双摇杆轴量透传，保持 `pad-layout == 0` 既有回归坐标与 R1 暂停兼容。
+- **[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 与 [`MobileSettings`](../crates/retrobox-android/src/mobile_settings.slint)**：首页「按平台进入」筛选胶囊扩展 `N64`、`PSP`；空库引导更新 9 核心（含 `.z64/.n64/.v64/.iso/.cso/.pbp`）；设置页「核心与 BIOS」完整列明 **9 款 ARM64 核心**（新增 `N64 · Mupen64Plus-Next` GLES 3 / ParaLLEl-RDP 与 `PSP · PPSSPP` GLES / Vulkan）及开放随包资源说明。
+
+## 桌面街机联机（2026-12-28）
+
+街机详情提供 CPS1 / CPS2 游戏集检查。房主可以从库中选择或手选 ZIP / 7z，超出支持范围时列出允许的游戏集名。客机获准后按平台及归档摘要匹配，缺文件时显示 FBNeo 和所需游戏集名。在两端使用相同文件，保留原始游戏集名。房间显示 FBNeo 联机等级和默认投币、开始键。
+
+## 桌面联机平台选择（2026-12-28）
+
+房主从游戏详情建房或手选卡带，房间显示对应核心和联机等级。MD 对应 Genesis Plus GX，文件选择器接受 .md 与 .gen，复用该核心的 SMS、GG 和光盘格式不在联机范围。客机可直接加入。获准后根据房主平台与 SHA-256 查找本机卡带，缺失时显示所需平台和摘要前缀，允许在房内重选。选错文件不进入准备状态。文件读取、核心预检和网络操作都在后台执行。
+
+## 桌面联机大厅增量（2026-12-28）
+
+- 快捷菜单第六项为「局域网联机大厅」。客机左栏填写昵称，选择邀请码或地址直连，右栏列出附近公开房间。打开时搜索，每 8 秒刷新，也可点刷新。搜索合并在途请求，最多显示 32 个端点，按行增删改。点选端点清空旧指纹，仍需输入房主指纹或粘贴完整直连信息。
+- 房主从游戏详情开房或手选本地文件，默认私有，可在创建前打开「附近可见」。房间有空位才发布。入房后双方看到座位和兼容状态。客机获准后按完整摘要后台匹配，没找到时显示目标摘要前缀和「选本地 ROM」，选错可在原房间重试，兼容通过后才能准备。
+
+## Android 多平台载体、多布局虚拟按键与设置核心列表（2026-12-28）
+
+- **[`NesVirtualPad`](../crates/retrobox-ui/ui/components/virtual_pad.slint) 与 `pad-layout` 分级触控命中**：新增 `pad-layout` 属性与 `StartupWindow.pad-extra`（`0` 为经典双键 NES/GB/GBC/2600/NGP，零像素变动兼容已有回归；`1` 为 GBA 在方向键与 B/A 上方增设 `L`/`R` 42px 肩键条；`2` 为 PCE/WonderSwan 在 `L`/`R` 下方映射互不重叠的 `X/Y/B/A` 四键菱形），与 Rust [`input::hit_layout`](../crates/retrobox-android/src/input.rs) 精确坐标对齐；游玩过程中允许手柄 `L1`/`L2`/`R2`/`X`/`Y` 直接透传至核心（仅 `R1`/`MODE` 保留触发暂停）。
+- **[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint)、[`PlatformIcon`](../crates/retrobox-ui/ui/components/platform_icon.slint) 与 [`MobileSettings`](../crates/retrobox-android/src/mobile_settings.slint)**：`GameRow` 扩展 `platform`、`badge`、`icon`、`core`、`ext` 字段；`PlatformIcon` 与 `CoverFallback` 新增 `GBC`、`WSC`、`NGPC` 变体映射；首页新增水平滚动「按平台进入」筛选胶囊条（点击平台名即刻切换至游戏库并筛选对应平台）；空库引导与设置「核心与 BIOS」列表完整展示内置 7 款 ARM64 核心及各自提交与许可。
+
 ## Android UI 全面升级（Slint 自绘弹窗、内嵌搜索与响应式精修，2026-12-28）
 
 - **全 Slint 玻璃态弹窗 [`MobileDialogs`](../crates/retrobox-android/src/mobile_dialogs.slint)**：彻底移除原生 `SyncDialogs.java`，支持 `rename`、`sync-hub`（含 `sync-state` 状态横幅）、`pair`、`account`、`remove`、`slots`（含 `SRAM`/`AUTO` 与 `0–9` 网格）、`backups` 与 `conflict`；`DialogField` 通过 `input.text == "" && input.preedit-text == ""` 防止 IME 预编辑与占位符重叠，并在有输入框时上浮卡片避开软键盘；敏感表单由 Rust 经 JNI [`MainActivity.setSecureWindow`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) 开关 `FLAG_SECURE`。
@@ -14,6 +81,23 @@
 
 - [`DrawerOverlay`](../crates/retrobox-ui/ui/pages/drawer_overlay.slint) 扩展为 6 项（索引 `5`：`LAN Netplay (Join / Host)`），[`DetailPauseOverlay`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint) 在详情页扩展索引 `16`「LAN Netplay」并在联机局中 `pause-open && netplay-in-match` 时底部渲染同步暂停/HUD 开关/查看房间/房主重开控制条（[`app.slint`](../crates/retrobox-ui/ui/app.slint) Z 序与 `nav()` 纳入 `netplay-open` 及 `text-edit-active` 输入防误退约束）。
 - 新增 [`NetplayRoomOverlay`](../crates/retrobox-ui/ui/pages/netplay_room_overlay.slint) 与 [`NetplayHudOverlay`](../crates/retrobox-ui/ui/pages/netplay_hud_overlay.slint)（配合 [`models.slint`](../crates/retrobox-ui/ui/models.slint) 的 `NetplaySeatInfo` / `NetplayRequestItem` 及 [`netplay_qr.rs`](../crates/retrobox-app/src/netplay_qr.rs) 纯 Rust 二维码 `Image`）：房主区提供 NIC 选择、`D=0..6` 延迟步进、紧凑不截断的 `rbnp1:` 二维码/文字预览/10 分钟过期提示/作废/直连指纹按钮组，并在顶部置顶横幅突出 Path B 6 位 SAS 同意/拒绝列表；客机区提供 Path A/B 切换、后台 OS 剪贴板一键「粘贴 / 智能粘贴」（`Cmd+V` 与按钮均自动识别 `rbnp1:` 邀请码或拆分 `IP:端口 | 指纹`）、NES 库直选/文件选择器挑选合法 ROM、L1 兼容差异、SAS 待审与断线一键重填；对局中右上 HUD 与全局暂停/失步冻结弹窗严格保持非阻塞与 `<= 4 Hz` 快照刷新，局后离房释放 `Remote` 与临时隔离沙盒。
+
+### LAN-E6 联机音频计数
+
+联机 HUD 的 AU 显示本局连续音频欠载事件数，零时隐藏。开局预缓冲及主动暂停不增加计数，重新缓冲只计一次，重开归零。
+
+### LAN-E4 失步提示与轨迹导出
+
+准备阶段初始摘要不一致时，房间错误栏和局内浮层提示核对核心版本、设置及初始状态。不把协议占位帧 0 作为已执行的故障帧显示。运行中失步先显示冻结状态，只有收到完整轨迹字节后才显示导出按钮并提示可导出。关闭记录、后台处理中和记录失败时不承诺可导出。
+
+### LAN-E3 邀请状态
+
+刷新或撤销成功入队时立即隐藏邀请码、二维码并将倒计时归零。仅显示房主已确认且仍有效的邀请。快速连续操作期间忽略旧快照，复制时再次确认。已使用、过期或房间满员的邀请不再展示。入队失败提示错误并保留原显示。
+
+### LAN-E2 异常结束
+
+- 对局中收到 Ending 或 Closing，桌面端解除当前联机视图与远端核心的绑定，清空画面和控制状态，关闭暂停层，返回主页并打开房间，保留结束原因。用户可以离房。失步仍保留既有诊断和导出入口。
+- 核心创建、预热、进程回收、目录清理和传输重试均在后台执行。大厅指令入队失败显示错误，撤销失败保留可重试的邀请令牌。
 
 ## Android A5 搜索、设置与手柄导航
 
@@ -52,6 +136,10 @@
 ## Android A0 验证窗口
 
 [StartupWindow](../crates/retrobox-android/src/lib.rs) 为独立启动页，显示 ARM64 标记、RetroBox、点击计数与触控测试按钮。触摸只回调 Rust 更新计数。返回退出后重开清零，后台恢复保留计数。游戏库与虚拟手柄在后续阶段接入。
+
+## 桌面 Wii U 图形包
+
+桌面 Wii U 暂停菜单 → 核心选项 → 图形包。LB/RB 循环六个分类，左右切换开关和预设。启用对应图形包后，重新启动游戏应用设置。核心上报的金手指带独立文字标识。没有匹配项时显示自定义包目录。恢复核心默认值也清除当前游戏的图形包选择。
 
 ## Wii U 汉化包与 Mod
 
@@ -168,3 +256,8 @@ WebDAV 测试连接只做探测，保存配置写入凭据。切换地址或用�
   - 分类 2「存档与云同步」在 `WebDAV` 模式暴露 `Test`（`2`）与 `Save`（`3`）焦点并支持 `← →` 互切；
   - 分类 4「核心与 BIOS」支持 `X`/`F`（`secondary`）或 `→` 在 BIOS/Cores 视图间键盘/手柄切换，支持 `1 → 2` 水平切换与列表焦点 `firmware-scroll-y` / `cores-scroll-y` 自动跟随；
   - 分类 5「手柄与按键」自上而下排布 `0` 手柄/键盘视图切换、`1` 恢复默认/重置平台、`2` 平台作用域、`3..3+N-1` 动作映射（手柄视图按 `A`/Confirm 触发 `start-pad-capture`）、`3+N..7+N` 底部四项调校卡并支持自动滚随。
+
+## 6. 移动端高 DPI 适配与阶段 3 触控/弹窗布局补记（v0.3 · 小米 15 实机校验）
+
+- **`LibraryShell` 品牌槽宽与安全避让**：[`library_shell.slint`](../crates/retrobox-android/src/library_shell.slint) 顶栏左区按 `max(116px, brand.preferred-width)` 自适应扩展 `header-left-w`，在 Android `520 dpi` 密度下确保 `"RETROBOX"` 徽标与居中分页条及 `[联机]` 按钮均不截断与不重叠。
+- **`VirtualPad` Layout 5/6 肩键与 `[摇杆/十字]` 避让**：[`virtual_pad.slint`](../crates/retrobox-ui/ui/components/virtual_pad.slint) 将 `PS1`/`GC`/`3DS` 横屏 `[摇杆/十字]` 切换开关定位于 `x: 2.16 * unit; width: 1.18 * unit` 并与 [`input.rs`](../crates/retrobox-android/src/input.rs) 命中范围保持严格同源，为中央游戏画面留出完整视区。

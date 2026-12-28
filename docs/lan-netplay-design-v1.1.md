@@ -150,6 +150,12 @@ python3 prototype/scripts/lan_accept.py loopback "$EXE" "$NES_ROM" "$NEW_DIRECTO
 python3 -B prototype/scripts/test_lan_accept.py
 ```
 
+## Android 全 UI 局域网联机实现（2026-12-28）
+
+- **进程内隔离执行与 SELinux 合规**：Android NativeActivity 单进程宿主在 [`netplay_worker.rs`](../crates/retrobox-android/src/netplay_worker.rs) 中实现 `AndroidInProcessWorker`（单专用线程 `retro-netplay-core` 承载加载、预热、门控步进与安全释放），通过 `LanIsolationConfig::create_under` 在 `<app_root>/lan-tmp/` 创建每局独占隔离沙盒（绝不触碰 `std::env::temp_dir()` `/data/local/tmp`），并通过 [`android.rs`](../crates/retrobox-android/src/android.rs) 阻止在单机游戏运行中同时启动 LAN 会话。
+- **局域网发现、配对与跨格式适配**：[`netplay_lobby.rs`](../crates/retrobox-android/src/netplay_lobby.rs) 通过 `libc::getifaddrs` 仅枚举并绑定合法 RFC1918/ULA 私网与环回地址并接通 mDNS `_retrobox._udp.local.`；[`AndroidManifest.xml`](../platforms/android/app/src/main/AndroidManifest.xml) 新增 `ACCESS_WIFI_STATE` 与 `CHANGE_WIFI_MULTICAST_STATE`；[`netplay_worker.rs`](../crates/retrobox-android/src/netplay_worker.rs) 复用桌面端 FBNeo Neo Geo `kNetGame`、MAME PGM `0xc00006` 虚拟日历与 Genesis Plus GX MD 指针偏移摘要，[`netplay.rs`](../crates/retrobox-android/src/netplay.rs) 将重活统一投递至有界后台线程池并提供 SAF 单 ROM 回退选择、纯 Rust 二维码、`rbnp1:` 剪贴板解析与 [`MainActivity.saveTrace`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java)（MediaStore `Downloads` 导出诊断轨迹）。
+- **共享响应式 Slint UI 与当前验证**：[`NetplayRoomOverlay`](../crates/retrobox-ui/ui/pages/netplay_room_overlay.slint) 与 [`NetplayHudOverlay`](../crates/retrobox-ui/ui/pages/netplay_hud_overlay.slint) 适配手机窄屏（`< 660px` 纵向叠放 + 安全边距 + 触控平移）且不改动桌面双栏布局；`retrobox-android::netplay_worker::tests::android_lan_isolation_under_app_root_and_live_quic_loopback_work` 已通过本机隔离目录 QUIC 主客回环及多局检查点校验，物理机双端联机实测待连接小米 15 设备后补齐。
+
 - 默认 108600 帧。短测可在两端追加 `--frames 7200`，比较时去掉 `--long`。双方帧数必须一致，为 60 的倍数，范围 60 至 5184000。单端退出码 0 表示采集结束，质量结论取决于双报告比较。长测要求双方采集各满 1800 秒。分别记录有线、Wi-Fi 和交换主客角色的结果，另核对两台实体设备、安装包版本及实际网络接口。脚本无法证明物理拓扑。
 - [应用入口](../crates/retrobox-app/src/lan_accept.rs)通过 `--lan-accept` 启动独立核心和真实 QUIC，固定延迟 3 帧，每 60 帧验证。全程流式摘要覆盖序号、画面尺寸、RGBA、采样率、PCM 长度及数据。局标识来自一次性证书指纹的摘要。报告不写地址、邀请码、游戏路径或原始音画。只在结束时写报告，异常杀进程产生的空文件不可用。
 - 每 3600 帧及末尾余段记录窗口内取帧间隔 P99 和最大值，其他窗口字段为累计值。全局 `frame_gap_us` 依次为 P50、P95、P99 和最大值。`gate_wait` 从首次等待门控到获得授权计一次，包含等输入和限制领先帧数的时间。两类分位数均按毫秒向上分桶，分别超过 249 ms 和 30 ms 时以实际最大值保守估计。短等待与 `waits` 长停顿分开统计。

@@ -850,8 +850,10 @@ impl Session {
                     Some(slot as u32)
                 } else if scoped_save {
                     Some(NATIVE_SAVE_SLOT)
-                } else if entry.platform == "nes" && core_available
-                    && retrobox_sync::sync::battery::nes_id(&entry.sha256).as_deref() == Some(entry.id.as_str())
+                } else if core_available
+                    && retrobox_sync::sync::battery::battery_game_id(&entry.platform, &entry.sha256)
+                        .as_deref()
+                        == Some(entry.id.as_str())
                 {
                     Some(retrobox_sync::sync::battery::BATTERY_SLOT)
                 } else {

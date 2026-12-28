@@ -767,6 +767,9 @@ pub(super) fn apply_psp_options(
     ] {
         map.insert(key.to_owned(), CString::new(value).unwrap());
     }
+    // 默认中等音频缓冲（64 样本混音块 vs low=16），显著降低 PSP 音频中断密度与欠载爆音；用户可自行覆盖。
+    map.entry("ppsspp_audio_latency".to_owned())
+        .or_insert_with(|| CString::new("medium").unwrap());
 }
 
 /// 按平台档案与当前宿主 OS 最优适配矩阵重置核心选项表，确保核心注册默认值之前

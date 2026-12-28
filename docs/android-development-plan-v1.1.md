@@ -118,4 +118,10 @@ A4 验收基础流程和生命周期，附 A3 手柄结果与 P0-4 备份恢复�
 - **第二批**优先 GB/GBC（Gambatte）、GBA（mGBA），复用小文件导入，重点验证 SRAM、不同屏幕比例和切换游戏。其余 Tier 1 按许可与测试样本逐个纳入。NDS 增加双屏触控和 BIOS 验收，光盘平台先补目录授权、多文件映射、随机读取和权限失效恢复。
 - **第三批**单独评估 PSP、N64、Dreamcast。先验证 GLES/Vulkan、资源打包、热控和崩溃恢复，再决定是否采用独立进程 Service。原生库随签名包或代码模块交付，资源包仅放数据。重型核心或分发条件未通过时留在实验构建。
 - **高负载核心预研**按[五款核心接入评估](./android-heavy-core-assessment-v1.0.md)先验证 GameCube、3DS，同期预检 PS2，随后验证 PS Vita 与 Wii U。通过真机验收后再决定发行批次。
-- **后续另排**包括 J2ME、局域网联机、画质增强和自动更新。首轮不承诺桌面全平台覆盖，也不以 S3 或 iOS 完成为 Android 内测前置条件。
+- **后续另排**包括 J2ME、画质增强与更多桌面独占核心。高负载 3D 扩展与 LAN 联机已完成阶段 2/3 代码实现、主机/NDK 检查与离线多核心打包，真机实拍与长稳验收将在下次连接小米 15 设备时开展。
+
+## 6. 阶段 2 / 阶段 3 增量实现对齐说明（2026-12-28）
+
+- **全 21 核心 / 23 平台覆盖**：[`build-cores-android.sh`](../prototype/scripts/build-cores-android.sh) 与 [`platforms.rs`](../crates/retrobox-android/src/platforms.rs) 在阶段 1（14 核 / 16 平台）与阶段 2（+`PicoDrive`/`Beetle Saturn`/`Beetle PC-FX`/`MAME 2003-Plus` + `Sega CD`）基础上，阶段 3A 新增构建并校验 `libflycast_libretro.so`（Dreamcast `.gdi`/`.cdi`/`.chd`）、`libdolphin_libretro.so`（GameCube `.iso`/`.rvz` 等 + 随包 `assets/dolphin-emu/Sys/{totaldb.dsy,codehandler.bin}`）与 `libcitra_libretro.so`（Nintendo 3DS `.3ds`/`.cci`/`.cxi`）；全数保持 `c++_static`、ARM64 `android-26`、`0x4000` ELF `LOAD` 页对齐与 7 项 Libretro 符号导出，[`virtual_pad.slint`](../crates/retrobox-ui/ui/components/virtual_pad.slint) 新增 `Layout 6`（`ConsoleNintendo3D`）。
+- **Android 全 UI 局域网双人联机（阶段 3B/3C）**：新增 [`netplay_lobby.rs`](../crates/retrobox-android/src/netplay_lobby.rs)（`libc::getifaddrs` 枚举私网/环回接口 + `_retrobox._udp.local.` mDNS 发布与浏览）、[`netplay_worker.rs`](../crates/retrobox-android/src/netplay_worker.rs)（进程内单线程 `AndroidInProcessWorker`，使用 `LanIsolationConfig::create_under` 将沙盒隔离在 `<app_root>/lan-tmp/`，严禁使用 Android 无权限的 `/data/local/tmp`，接通 QUIC 帧门控与 FBNeo/MAME/MD 联机时钟/摘要适配）与 [`netplay.rs`](../crates/retrobox-android/src/netplay.rs)（3 线程有界后台池、SAF 客机单文件回退选择器、系统剪贴板、MediaStore Downloads `.trace` 导出 `MainActivity.saveTrace`），并在 [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 与 [`StartupWindow`](../crates/retrobox-android/src/android.rs) 挂载响应式 `NetplayRoomOverlay` / `NetplayHudOverlay`（与单机运行严格互斥）。
+- **当前验证边界**：本阶段已完成全工作区主机单测、桌面 `ui_tests`、ARM64 `cargo ndk check`、主机 QUIC 回环单测及 `build-android.sh --offline` 全 21 核心 APK 离线构建校验；小米 15 真机对阶段 2 与阶段 3（Dreamcast/GC/3DS 硬件呈像、双机 LAN QUIC/mDNS 联机、高负载长稳/温控）将在下轮连接真机后实测签收。

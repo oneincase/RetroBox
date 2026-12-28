@@ -43,6 +43,30 @@ pub(super) fn valid_nds_rom(_rom: &[u8]) -> bool {
     true
 }
 
+/// 判断是否为包含有效光盘条目扩展名的 `.m3u` 播放列表文本。
+fn looks_like_m3u_playlist(rom: &[u8]) -> bool {
+    if rom.is_empty() || rom.len() > 64 * 1024 {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(rom) else {
+        return false;
+    };
+    let text = text.trim_start_matches('\u{feff}');
+    text.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return false;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        [
+            ".cue", ".chd", ".ccd", ".toc", ".iso", ".img", ".pbp", ".bin", ".mdf", ".ecm",
+            ".gdi", ".cdi",
+        ]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+    })
+}
+
 /// PS1：cue 是小文本（引用 bin），chd 有 MComprHD 魔数；iso/img/mdf 弱校验
 /// 交给核心拒绝。注意 `.bin` 无可靠归属（会被其他平台的镜像引用），不参与识别。
 pub(super) fn valid_psx_rom(rom: &[u8]) -> bool {
@@ -51,6 +75,9 @@ pub(super) fn valid_psx_rom(rom: &[u8]) -> bool {
     }
     if rom.starts_with(b"MComprHD") {
         return !chd_head_is_non_optical(rom); // 排除 GDDD/GDID 街机硬盘等非光盘 CHD
+    }
+    if looks_like_m3u_playlist(rom) {
+        return true;
     }
     let head = &rom[..rom.len().min(64)];
     let ascii = head
@@ -95,6 +122,9 @@ pub(super) fn valid_disc_rom(rom: &[u8]) -> bool {
     if rom.starts_with(b"MComprHD") {
         return !chd_head_is_non_optical(rom); // 排除非光盘 CHD
     }
+    if looks_like_m3u_playlist(rom) {
+        return true;
+    }
     let head = &rom[..rom.len().min(64)];
     let ascii = head
         .iter()
@@ -119,10 +149,44 @@ pub(super) fn valid_n64_rom(rom: &[u8]) -> bool {
     )
 }
 
+fn looks_like_gdi_descriptor(rom: &[u8]) -> bool {
+    if rom.is_empty() || rom.len() > 64 * 1024 {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(rom) else {
+        return false;
+    };
+    let mut lines = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    let Ok(track_count) = first.parse::<u16>() else {
+        return false;
+    };
+    if track_count == 0 || track_count > 99 {
+        return false;
+    }
+    lines.any(|line| {
+        let mut cols = line.split_whitespace();
+        matches!(
+            (cols.next(), cols.next(), cols.next(), cols.next(), cols.next()),
+            (Some(a), Some(b), Some(c), Some(d), Some(_))
+                if a.chars().all(|ch| ch.is_ascii_digit())
+                    && b.chars().all(|ch| ch.is_ascii_digit())
+                    && c.chars().all(|ch| ch.is_ascii_digit())
+                    && d.chars().all(|ch| ch.is_ascii_digit())
+        )
+    })
+}
+
 /// Dreamcast：GDI 是文本（列出音轨），CDI 二进制，CHD 有 MComprHD 魔数。
 /// 用通用光盘弱校验即可（交给核心拒绝）。
 pub(super) fn valid_dreamcast_rom(rom: &[u8]) -> bool {
-    valid_disc_rom(rom)
+    valid_disc_rom(rom) || looks_like_gdi_descriptor(rom)
 }
 
 /// GameCube 盘头魔数（Dolphin DiscUtils::GAMECUBE_DISC_MAGIC）：偏移 0x1C，大端 u32。

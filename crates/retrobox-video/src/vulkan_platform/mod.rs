@@ -12,6 +12,8 @@ pub mod macos;
 pub mod windows;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod linux;
+#[cfg(target_os = "android")]
+pub mod android;
 
 #[cfg(target_os = "macos")]
 pub use macos::{DEVICE_EXTENSIONS, INSTANCE_EXTENSIONS, INSTANCE_FLAGS};
@@ -19,21 +21,26 @@ pub use macos::{DEVICE_EXTENSIONS, INSTANCE_EXTENSIONS, INSTANCE_FLAGS};
 pub use windows::{DEVICE_EXTENSIONS, INSTANCE_EXTENSIONS, INSTANCE_FLAGS};
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub use linux::{DEVICE_EXTENSIONS, INSTANCE_EXTENSIONS, INSTANCE_FLAGS};
+#[cfg(target_os = "android")]
+pub use android::{DEVICE_EXTENSIONS, INSTANCE_EXTENSIONS, INSTANCE_FLAGS};
 #[cfg(not(any(
     target_os = "macos",
     target_os = "windows",
+    target_os = "android",
     all(target_os = "linux", not(target_env = "ohos"))
 )))]
 pub const INSTANCE_EXTENSIONS: &[&str] = &[];
 #[cfg(not(any(
     target_os = "macos",
     target_os = "windows",
+    target_os = "android",
     all(target_os = "linux", not(target_env = "ohos"))
 )))]
 pub const INSTANCE_FLAGS: ash::vk::InstanceCreateFlags = ash::vk::InstanceCreateFlags::empty();
 #[cfg(not(any(
     target_os = "macos",
     target_os = "windows",
+    target_os = "android",
     all(target_os = "linux", not(target_env = "ohos"))
 )))]
 pub const DEVICE_EXTENSIONS: &[&str] = &[];
@@ -77,9 +84,14 @@ fn platform_default_candidates() -> Vec<String> {
     {
         linux::search_paths()
     }
+    #[cfg(target_os = "android")]
+    {
+        android::search_paths()
+    }
     #[cfg(not(any(
         target_os = "macos",
         target_os = "windows",
+        target_os = "android",
         all(target_os = "linux", not(target_env = "ohos"))
     )))]
     {

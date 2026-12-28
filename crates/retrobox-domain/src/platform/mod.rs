@@ -402,6 +402,7 @@ mod tests {
             (&b"SEGADISCSYSTEM"[..], "segacd"),
             (&b"SEGA SEGASATURN"[..], "saturn"),
             (&b"SEGA SEGAKATANA"[..], "dreamcast"),
+            (&b"PC-FX:Hu_CD-ROM"[..], "pcfx"),
             (&b"PLAYSTATION"[..], "ps1"),
         ] {
             let bin = dir.join("track01.bin");
@@ -422,6 +423,30 @@ mod tests {
                 String::from_utf8_lossy(magic)
             );
         }
+        // 多轨分文件与单文件混轨 PC-FX 镜像（Track 01 为音频，Track 02 为 PC-FX 数据轨）
+        std::fs::write(dir.join("track01_audio.bin"), vec![0u8; 4096]).unwrap();
+        let mut pcfx_track = vec![0u8; 4096];
+        pcfx_track[..15].copy_from_slice(b"PC-FX:Hu_CD-ROM");
+        std::fs::write(dir.join("track02_data.bin"), &pcfx_track).unwrap();
+        let split_cue = dir.join("pcfx_split.cue");
+        std::fs::write(
+            &split_cue,
+            "FILE \"track01_audio.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\nFILE \"track02_data.bin\" BINARY\n  TRACK 02 MODE1/2352\n    INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        assert_eq!(profile_for_path(&split_cue).unwrap().id, "pcfx");
+
+        let mut mixed_bin = vec![0u8; 8192];
+        mixed_bin[4096..4096 + 15].copy_from_slice(b"PC-FX:Hu_CD-ROM");
+        std::fs::write(dir.join("mixed.bin"), &mixed_bin).unwrap();
+        let mixed_cue = dir.join("pcfx_mixed.cue");
+        std::fs::write(
+            &mixed_cue,
+            "FILE \"mixed.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 MODE1/2352\n    INDEX 01 00:01:00\n",
+        )
+        .unwrap();
+        assert_eq!(profile_for_path(&mixed_cue).unwrap().id, "pcfx");
+
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1032,6 +1057,18 @@ mod tests {
         assert!(valid_lazy_rom_path(
             profile_for("saturn").unwrap(),
             &saturn_zip,
+            &[]
+        ));
+
+        let pcfx_zip = dir.join("blox.bin.zip");
+        let mut pcfx_bin = vec![0u8; 8192];
+        pcfx_bin[..15].copy_from_slice(b"PC-FX:Hu_CD-ROM");
+        std::fs::write(&pcfx_zip, build_deflate_zip("blox.bin", &pcfx_bin)).unwrap();
+        assert_eq!(sniff_zip_platform(&pcfx_zip), Some("pcfx"));
+        assert_eq!(profile_for_path(&pcfx_zip).map(|p| p.id), Some("pcfx"));
+        assert!(valid_lazy_rom_path(
+            profile_for("pcfx").unwrap(),
+            &pcfx_zip,
             &[]
         ));
 

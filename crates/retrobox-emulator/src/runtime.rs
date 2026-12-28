@@ -107,12 +107,19 @@ pub(crate) fn retain_iosurface_lease(
 #[derive(Debug)]
 pub enum DeliveredFrame {
     Rgba(Arc<Vec<u8>>, u32, u32),
-        NativeIOSurface {
+    NativeIOSurface {
         surface_id: u32,
         width: u32,
         height: u32,
         lease: Option<std::sync::Arc<retrobox_video::enhance::NativeSurfaceLease>>,
     },
+}
+
+/// 将单帧 `VideoFrame` 转为已转正的 RGBA8888 缓冲，返回 `(rgba, width, height, orig_rotation)`。
+pub fn video_frame_to_rgba(frame: VideoFrame) -> (Vec<u8>, u32, u32, u32) {
+    let rotation = frame.rotation;
+    let (rgba, w, h) = frame_into_rgba(frame);
+    (rgba, w, h, rotation)
 }
 
 /// 返回已转正的帧和原始旋转值，后者用于校正显示宽高比。

@@ -1,4 +1,4 @@
-//! Explicit NES battery mapping for desktop WebDAV. Never enumerate the SRAM directory.
+//! Explicit cartridge battery mapping for desktop WebDAV. Never enumerate the SRAM directory.
 use super::{LocalFolderProvider, LocalSlotRef, SaveArtifact, SyncError, SyncProvider, WebDavProvider};
 use std::{
     fs,
@@ -10,13 +10,56 @@ use std::{
 pub const BATTERY_SLOT: u32 = 101;
 pub const BATTERY_ID: &str = "nes-battery-v1";
 
+pub fn supports_battery_platform(platform: &str) -> bool {
+    matches!(
+        platform,
+        "nes"
+            | "gb"
+            | "gba"
+            | "snes"
+            | "megadrive"
+            | "pce"
+            | "sms"
+            | "gg"
+            | "atari2600"
+            | "wonderswan"
+            | "ngp"
+            | "pcfx"
+            | "segacd"
+            | "32x"
+            | "saturn"
+            | "dreamcast"
+            | "arcade"
+            | "n64"
+            | "gc"
+            | "ps1"
+            | "psp"
+            | "nds"
+            | "3ds"
+    )
+}
+
+pub fn battery_game_id(platform: &str, hash: &str) -> Option<String> {
+    (supports_battery_platform(platform)
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then(|| format!("{platform}-{}", &hash[..16]))
+}
+
+pub fn battery_core_id(platform: &str) -> String {
+    if platform == "nes" {
+        BATTERY_ID.to_owned()
+    } else {
+        format!("{platform}-battery-v1")
+    }
+}
+
 pub fn nes_id(hash: &str) -> Option<String> {
-    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| format!("nes-{}", &hash[..16]))
+    battery_game_id("nes", hash)
 }
 
 fn invalid() -> SyncError {
-    io::Error::new(io::ErrorKind::InvalidData, "incompatible NES battery").into()
+    io::Error::new(io::ErrorKind::InvalidData, "incompatible cartridge battery").into()
 }
 
 impl LocalFolderProvider {
@@ -33,18 +76,21 @@ impl WebDavProvider {
     }
 }
 
-fn battery_path(dir: &Path, game: &str) -> Result<PathBuf, SyncError> {
-    if game.len() != 20
-        || !game.starts_with("nes-")
-        || !game[4..].bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err(invalid());
-    }
-    Ok(dir.join(format!("{game}.srm")))
+fn parse_game_id(game: &str) -> Option<&str> {
+    let (platform, hex) = game.split_once('-')?;
+    (supports_battery_platform(platform)
+        && hex.len() == 16
+        && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then_some(platform)
+}
+
+fn battery_path<'a>(dir: &Path, game: &'a str) -> Result<(PathBuf, &'a str), SyncError> {
+    let platform = parse_game_id(game).ok_or_else(invalid)?;
+    Ok((dir.join(format!("{game}.srm")), platform))
 }
 
 pub(super) fn has(dir: &Path, game: &str) -> bool {
-    let Ok(path) = battery_path(dir, game) else {
+    let Ok((path, _)) = battery_path(dir, game) else {
         return false;
     };
     fs::metadata(path)
@@ -53,7 +99,7 @@ pub(super) fn has(dir: &Path, game: &str) -> bool {
 }
 
 pub(super) fn slot_info(dir: &Path, game: &str) -> Option<LocalSlotRef> {
-    let path = battery_path(dir, game).ok()?;
+    let (path, platform) = battery_path(dir, game).ok()?;
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || !(1..=2_097_152).contains(&meta.len()) {
         return None;
@@ -69,12 +115,12 @@ pub(super) fn slot_info(dir: &Path, game: &str) -> Option<LocalSlotRef> {
         slot: BATTERY_SLOT,
         updated_at,
         size_bytes: meta.len(),
-        core_id: BATTERY_ID.to_owned(),
+        core_id: battery_core_id(platform),
     })
 }
 
 pub(super) fn delete(dir: &Path, game: &str) -> Result<bool, SyncError> {
-    let path = battery_path(dir, game)?;
+    let (path, _) = battery_path(dir, game)?;
     if path.try_exists()? {
         fs::remove_file(path)?;
         return Ok(true);
@@ -83,7 +129,7 @@ pub(super) fn delete(dir: &Path, game: &str) -> Result<bool, SyncError> {
 }
 
 pub(super) fn read(dir: &Path, game: &str) -> Result<Option<SaveArtifact>, SyncError> {
-    let path = battery_path(dir, game)?;
+    let (path, platform) = battery_path(dir, game)?;
     if !path.try_exists()? {
         return Ok(None);
     }
@@ -92,8 +138,8 @@ pub(super) fn read(dir: &Path, game: &str) -> Result<Option<SaveArtifact>, SyncE
     }
     Ok(Some(SaveArtifact::new(
         game,
-        "nes",
-        BATTERY_ID,
+        platform,
+        &battery_core_id(platform),
         BATTERY_SLOT,
         fs::read(path)?,
     )))
@@ -103,16 +149,16 @@ pub fn replace(
     a: &SaveArtifact,
     backups: &LocalFolderProvider,
 ) -> Result<(), SyncError> {
+    let (path, platform) = battery_path(directory, &a.game_id)?;
     if a.slot != BATTERY_SLOT
-        || a.core_id != BATTERY_ID
-        || a.platform != "nes"
+        || a.platform != platform
+        || a.core_id != battery_core_id(platform)
         || a.bytes.is_empty()
         || a.bytes.len() > 2_097_152
         || super::hash_bytes(&a.bytes) != a.content_hash
     {
         return Err(invalid());
     }
-    let path = battery_path(directory, &a.game_id)?;
     if let Some(old) = read(directory, &a.game_id)? {
         if old.bytes.len() != a.bytes.len() {
             return Err(invalid());
@@ -192,5 +238,50 @@ mod tests {
         assert_eq!(fs::read(sram_dir.join(format!("{id}.srm"))).unwrap(), [10, 20]);
         assert_eq!(provider.list_backups().len(), 2);
         assert!(!root.path().join("backups").exists());
+    }
+
+    #[test]
+    fn non_nes_cartridge_platforms_share_battery_sync_and_reject_mismatches() {
+        let root = tempfile::tempdir().unwrap();
+        let sram_dir = root.path().join("sram");
+        let dav = LocalFolderProvider::new(root.path()).unwrap().with_nes_battery(sram_dir.clone());
+        for plat in [
+            "gb",
+            "gba",
+            "snes",
+            "megadrive",
+            "pce",
+            "sms",
+            "gg",
+            "atari2600",
+            "wonderswan",
+            "ngp",
+            "pcfx",
+            "segacd",
+            "32x",
+            "saturn",
+            "dreamcast",
+            "arcade",
+            "n64",
+            "gc",
+            "ps1",
+            "psp",
+            "nds",
+            "3ds",
+        ] {
+            let hash = "c".repeat(64);
+            let id = battery_game_id(plat, &hash).unwrap();
+            let core = battery_core_id(plat);
+            let save = SaveArtifact::new(&id, plat, &core, BATTERY_SLOT, vec![7, 8, 9]);
+            dav.write_local(&save).unwrap();
+            assert_eq!(fs::read(sram_dir.join(format!("{id}.srm"))).unwrap(), [7, 8, 9]);
+            assert_eq!(
+                dav.read_local(&id, BATTERY_SLOT).unwrap().unwrap().platform,
+                plat
+            );
+            let wrong_plat = SaveArtifact::new(&id, "nes", &core, BATTERY_SLOT, vec![7, 8, 9]);
+            assert!(dav.write_local(&wrong_plat).is_err());
+        }
+        assert!(battery_game_id("psv", &"c".repeat(64)).is_none());
     }
 }

@@ -198,6 +198,7 @@ pub(super) fn sniff_playstation_iso(path: &Path) -> bool {
 /// - `SEGADISCSYSTEM` → segacd
 /// - `SEGA SEGASATURN` → saturn
 /// - `SEGA SEGAKATANA` → dreamcast
+/// - `PC-FX:Hu_CD-ROM` → pcfx
 /// - `PLAYSTATION` → ps1
 fn sniff_disc_magic(bytes: &[u8]) -> Option<&'static str> {
     if bytes.windows(14).any(|w| w == b"SEGADISCSYSTEM") {
@@ -206,6 +207,8 @@ fn sniff_disc_magic(bytes: &[u8]) -> Option<&'static str> {
         Some("saturn")
     } else if bytes.windows(15).any(|w| w == b"SEGA SEGAKATANA") {
         Some("dreamcast")
+    } else if bytes.windows(15).any(|w| w == b"PC-FX:Hu_CD-ROM") {
+        Some("pcfx")
     } else if bytes.windows(11).any(|w| w == b"PLAYSTATION") {
         Some("ps1")
     } else {
@@ -256,7 +259,7 @@ fn file_contains(path: &Path, needle: &[u8], limit: u64) -> bool {
 /// - 含 `eboot.bin` 或 `sce_sys/param.sfo` → `"psv"`（VPK 或 NoNpDrm Vita 归档）
 /// - 含 Wii U NUS（同级 `title.tmd` + `title.tik`/`*.app`）、Loadiine（`code/*.rpx` + `meta/meta.xml`/`content/`）
 ///   或 `.wua`/`.wud`/`.wux` → `"wiiu"`
-/// - 含 `.bin`/`.iso`/`.img` 时轻量解包前 64 KiB 识别光盘魔数（`saturn` / `segacd` / `dreamcast` / `ps1`）
+/// - 含 `.bin`/`.iso`/`.img` 时轻量解包前 64 KiB 识别光盘魔数（`saturn` / `segacd` / `dreamcast` / `pcfx` / `ps1`）
 /// - 含 `.cue`/`.chd`/`.ccd`/`.toc`/`.m3u` 且魔数未命中时回退 `"ps1"`
 /// - 否则 → None（交街机 archive 归属）
 pub fn sniff_zip_platform(path: &Path) -> Option<&'static str> {
@@ -687,20 +690,32 @@ pub(super) fn sniff_disc_platform(path: &Path) -> Option<&'static str> {
         }
         "cue" => {
             let text = std::fs::read_to_string(path).ok()?;
-            let file = parse_cue_first_file(&text)?;
-            let child = dir.join(file);
+            let files = parse_cue_files(&text);
+            let first = files.first()?;
             let mut buf = [0u8; 4096];
-            let n = std::fs::File::open(&child).ok()?.read(&mut buf).ok()?;
-            if let Some(id) = sniff_disc_magic(&buf[..n]) {
-                return Some(id);
+            // 多轨分文件镜像（如 Redump PC-FX 音轨 1 在前、数据轨 2 在后）依次查前几个 FILE 的首 4 KiB。
+            for file in files.iter().take(8) {
+                let child = dir.join(file);
+                if let Ok(mut f) = std::fs::File::open(&child) {
+                    if let Ok(n) = f.read(&mut buf) {
+                        if let Some(id) = sniff_disc_magic(&buf[..n]) {
+                            return Some(id);
+                        }
+                    }
+                }
             }
-            // PCE-CD SuperCD 镜像无 ISO9660 PVD（首轨为音频，系统卡数据在盘
-            // 前部），特征为 "PC Engine CD-ROM SYSTEM" 字符串（实测 Ys IV，
-            // 2026-12-23）。此前此类 cue 兜底归 PS1，PCSX 拒绝加载。
-            if cue_first_track_is_audio(&text)
-                && file_contains(&child, b"PC Engine CD-ROM SYSTEM", 16 * 1024 * 1024)
-            {
-                return Some("pce");
+            let child = dir.join(first);
+            if cue_first_track_is_audio(&text) {
+                // PCE-CD SuperCD 镜像无 ISO9660 PVD（首轨为音频，系统卡数据在盘
+                // 前部），特征为 "PC Engine CD-ROM SYSTEM" 字符串（实测 Ys IV，
+                // 2026-12-23）。此前此类 cue 兜底归 PS1，PCSX 拒绝加载。
+                if file_contains(&child, b"PC Engine CD-ROM SYSTEM", 16 * 1024 * 1024) {
+                    return Some("pce");
+                }
+                // 单 bin 多轨混合模式的 PC-FX 镜像（首轨为音频警告轨，数据轨紧随其后）。
+                if file_contains(&child, b"PC-FX:Hu_CD-ROM", 16 * 1024 * 1024) {
+                    return Some("pcfx");
+                }
             }
             // PS2 光盘（cue+bin）：PVD 与 SYSTEM.CNF 都在头部 4 KiB 之外，
             // 用盘前部（16 MiB 内）的 BOOT2 引导行识别（PS1 的 SYSTEM.CNF
@@ -1359,18 +1374,27 @@ pub(super) fn sniff_ps2_iso(path: &Path) -> bool {
     cnf[..n].windows(5).any(|w| w == b"BOOT2")
 }
 
-/// 从 cue/toc 文本里取第一个 `FILE "..."` 的文件名。
-fn parse_cue_first_file(text: &str) -> Option<String> {
+/// 从 cue/toc 文本里按出现顺序提取去重后的 `FILE "..."` 文件名。
+fn parse_cue_files(text: &str) -> Vec<String> {
+    let mut files = Vec::new();
     for line in text.lines() {
         let t = line.trim_start();
         if t.len() > 5 && t[..4].eq_ignore_ascii_case("FILE") {
             let rest = t[4..].trim_start();
             if let Some(stripped) = rest.strip_prefix('"') {
                 if let Some(end) = stripped.find('"') {
-                    return Some(stripped[..end].to_owned());
+                    let name = stripped[..end].to_owned();
+                    if !files.contains(&name) {
+                        files.push(name);
+                    }
                 }
             }
         }
     }
-    None
+    files
+}
+
+/// 从 cue/toc 文本里取第一个 `FILE "..."` 的文件名。
+fn parse_cue_first_file(text: &str) -> Option<String> {
+    parse_cue_files(text).into_iter().next()
 }

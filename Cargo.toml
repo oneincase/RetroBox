@@ -39,14 +39,35 @@ strip = "symbols"
 [profile.mobile]
 strip = "symbols"
 inherits = "dev"
-opt-level = 0
+opt-level = 2
 debug = 0
 
 [profile.mobile.package."*"]
-opt-level = 0
+opt-level = 2
 
 [profile.mobile.package.retrobox-emulator]
 opt-level = 2
+
+[profile.mobile.package.retrobox-video]
+opt-level = 2
+
+[profile.mobile.package.retrobox-domain]
+opt-level = 2
+
+[profile.mobile.package.retrobox-library]
+opt-level = 2
+
+[profile.mobile.package.sha2]
+opt-level = 3
+
+[profile.mobile.package.digest]
+opt-level = 3
+
+[profile.mobile.package.flate2]
+opt-level = 3
+
+[profile.mobile.package.miniz_oxide]
+opt-level = 3
 
 [profile.mobile-release]
 inherits = "release"

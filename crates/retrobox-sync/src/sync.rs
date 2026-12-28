@@ -656,7 +656,7 @@ impl WebDavProvider {
                     && !bytes[1..bytes.len() - 1].contains(&b'"')
             })
             .cloned();
-        const LIMIT: u64 = 64 * 1024 * 1024;
+        const LIMIT: u64 = 128 * 1024 * 1024;
         use std::io::Read;
         let mut encrypted = Vec::new();
         response
@@ -682,7 +682,7 @@ impl WebDavProvider {
         slot: u32,
         encrypted: Vec<u8>,
     ) -> Result<(), SyncError> {
-        if encrypted.len() > 64 * 1024 * 1024 {
+        if encrypted.len() > 128 * 1024 * 1024 {
             return Err(SyncError::Network("save too large".into()));
         }
         let url = self.remote_url(game_id, slot);

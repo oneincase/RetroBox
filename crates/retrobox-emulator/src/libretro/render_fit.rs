@@ -763,7 +763,16 @@ fn build_selection(
                 options.push(("dolphin_renderer", "Hardware"));
                 // 2 = Async (UberShaders)：消除同步编译着色器导致的 70ms+ p99 卡顿
                 options.push(("dolphin_shader_compilation_mode", "2"));
-                options.push(("dolphin_gpu_texture_decoding", "enabled"));
+                // Android Adreno Vulkan 在 StateTracker::UpdateComputeDescriptorSet 执行
+                // GPU 纹理计算着色器时会在 vkUpdateDescriptorSets 触发空指针段错误；移动端改走 CPU 解码。
+                options.push((
+                    "dolphin_gpu_texture_decoding",
+                    if matches!(host_os, HostOs::Android | HostOs::HarmonyOs) {
+                        "disabled"
+                    } else {
+                        "enabled"
+                    },
+                ));
                 // 降低默认日志噪音（2 = Warning），关闭频繁刷屏通道
                 options.push(("dolphin_log_level", "2"));
                 options.push(("dolphin_log_boot_enabled", "disabled"));
@@ -1135,6 +1144,9 @@ mod tests {
         assert!(gc.options.contains(&("dolphin_gpu_texture_decoding", "enabled")));
         assert!(gc.options.contains(&("dolphin_log_level", "2")));
         assert!(gc.options.contains(&("dolphin_log_video_enabled", "disabled")));
+
+        let gc_android = resolve_backend("gc", HostOs::Android, &caps, None, None);
+        assert!(gc_android.options.contains(&("dolphin_gpu_texture_decoding", "disabled")));
 
         let citra = resolve_backend("3ds", HostOs::MacOs, &caps, None, None);
         assert!(citra.options.contains(&("citra_use_hw_shaders", "enabled")));

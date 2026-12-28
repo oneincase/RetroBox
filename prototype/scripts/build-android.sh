@@ -67,7 +67,18 @@ verify_archive() {
     tmp_dir=$(mktemp -d "$tools/verify.XXXXXX")
     trap 'rm -rf "$tmp_dir"' RETURN
 
-    for name in retrobox_android fceumm_libretro; do
+    local cores=(
+        fceumm gambatte mgba mednafen_pce stella2014 mednafen_wswan mednafen_ngp
+        mupen64plus_next ppsspp pcsx_rearmed melonds snes9x genesis_plus_gx fbneo
+        picodrive mednafen_saturn mednafen_pcfx mame2003_plus
+        flycast dolphin citra
+    )
+    local names=(retrobox_android)
+    for core in "${cores[@]}"; do
+        names+=("${core}_libretro")
+    done
+
+    for name in "${names[@]}"; do
         local lib="$tmp_dir/lib$name.so"
         unzip -p "$archive" "${prefix}lib/arm64-v8a/lib$name.so" > "$lib"
         "$bin/llvm-readelf" -h "$lib" | grep 'Machine:.*AArch64'
@@ -81,8 +92,10 @@ verify_archive() {
     done
 
     grep ' T ANativeActivity_onCreate$' "$tools/libretrobox_android.so.symbols"
-    for symbol in retro_api_version retro_init retro_get_system_info retro_load_game retro_run retro_unload_game retro_deinit; do
-        grep -E " T ${symbol}(@@[^ ]+)?$" "$tools/libfceumm_libretro.so.symbols"
+    for core in "${cores[@]}"; do
+        for symbol in retro_api_version retro_init retro_get_system_info retro_load_game retro_run retro_unload_game retro_deinit; do
+            grep -E " T ${symbol}(@@[^ ]+)?$" "$tools/lib${core}_libretro.so.symbols"
+        done
     done
     if [[ $is_release == 1 ]]; then
         if grep -E 'Java_com_retrobox_(Cloud|CredentialBridge|GameInput)InstrumentedTest_' "$tools/libretrobox_android.so.symbols"; then
@@ -95,12 +108,108 @@ verify_archive() {
         "${prefix}assets/licenses/fceumm/Copying" \
         "${prefix}assets/licenses/fceumm/Authors" \
         "${prefix}assets/licenses/fceumm/build-fceumm-android.sh" \
+        "${prefix}assets/licenses/fceumm/build-fceumm.sh" \
+        "${prefix}assets/licenses/fceumm/build.txt" \
         "${prefix}assets/licenses/fceumm/source.tgz" \
+        "${prefix}assets/licenses/gambatte/COPYING" \
+        "${prefix}assets/licenses/gambatte/build-cores-android.sh" \
+        "${prefix}assets/licenses/gambatte/source.tgz" \
+        "${prefix}assets/licenses/mgba/LICENSE" \
+        "${prefix}assets/licenses/mgba/build-cores-android.sh" \
+        "${prefix}assets/licenses/mgba/source.tgz" \
+        "${prefix}assets/licenses/mednafen_pce/COPYING" \
+        "${prefix}assets/licenses/mednafen_pce/build-cores-android.sh" \
+        "${prefix}assets/licenses/mednafen_pce/source.tgz" \
+        "${prefix}assets/licenses/stella2014/license.txt" \
+        "${prefix}assets/licenses/stella2014/build-cores-android.sh" \
+        "${prefix}assets/licenses/stella2014/source.tgz" \
+        "${prefix}assets/licenses/mednafen_wswan/COPYING" \
+        "${prefix}assets/licenses/mednafen_wswan/build-cores-android.sh" \
+        "${prefix}assets/licenses/mednafen_wswan/source.tgz" \
+        "${prefix}assets/licenses/mednafen_ngp/COPYING" \
+        "${prefix}assets/licenses/mednafen_ngp/build-cores-android.sh" \
+        "${prefix}assets/licenses/mednafen_ngp/source.tgz" \
+        "${prefix}assets/licenses/mupen64plus_next/LICENSE" \
+        "${prefix}assets/licenses/mupen64plus_next/build-cores-android.sh" \
+        "${prefix}assets/licenses/mupen64plus_next/source.tgz" \
+        "${prefix}assets/licenses/ppsspp/LICENSE.TXT" \
+        "${prefix}assets/licenses/ppsspp/COPYING.GPLv2" \
+        "${prefix}assets/licenses/ppsspp/COPYING.LGPLv2.1" \
+        "${prefix}assets/licenses/ppsspp/SUBMODULES.txt" \
+        "${prefix}assets/licenses/ppsspp/build-cores-android.sh" \
+        "${prefix}assets/licenses/ppsspp/source.tgz" \
+        "${prefix}assets/licenses/pcsx_rearmed/COPYING" \
+        "${prefix}assets/licenses/pcsx_rearmed/lightrec-COPYING" \
+        "${prefix}assets/licenses/pcsx_rearmed/libchdr-LICENSE.txt" \
+        "${prefix}assets/licenses/pcsx_rearmed/SUBMODULES.txt" \
+        "${prefix}assets/licenses/pcsx_rearmed/build-cores-android.sh" \
+        "${prefix}assets/licenses/pcsx_rearmed/source.tgz" \
+        "${prefix}assets/licenses/melonds/LICENSE" \
+        "${prefix}assets/licenses/melonds/license_dolphin.txt" \
+        "${prefix}assets/licenses/melonds/build-cores-android.sh" \
+        "${prefix}assets/licenses/melonds/source.tgz" \
+        "${prefix}assets/licenses/snes9x/LICENSE" \
+        "${prefix}assets/licenses/snes9x/snes_ntsc-license.txt" \
+        "${prefix}assets/licenses/snes9x/build-cores-android.sh" \
+        "${prefix}assets/licenses/snes9x/source.tgz" \
+        "${prefix}assets/licenses/genesis_plus_gx/LICENSE.txt" \
+        "${prefix}assets/licenses/genesis_plus_gx/build-cores-android.sh" \
+        "${prefix}assets/licenses/genesis_plus_gx/source.tgz" \
+        "${prefix}assets/licenses/fbneo/license.txt" \
+        "${prefix}assets/licenses/fbneo/ymfm_LICENSE.txt" \
+        "${prefix}assets/licenses/fbneo/fbneo-neomahjong-dip-offset.patch" \
+        "${prefix}assets/licenses/fbneo/build-cores-android.sh" \
+        "${prefix}assets/licenses/fbneo/source.tgz" \
+        "${prefix}assets/licenses/picodrive/COPYING" \
+        "${prefix}assets/licenses/picodrive/SUBMODULES.txt" \
+        "${prefix}assets/licenses/picodrive/build-cores-android.sh" \
+        "${prefix}assets/licenses/picodrive/source.tgz" \
+        "${prefix}assets/licenses/mednafen_saturn/COPYING" \
+        "${prefix}assets/licenses/mednafen_saturn/build-cores-android.sh" \
+        "${prefix}assets/licenses/mednafen_saturn/source.tgz" \
+        "${prefix}assets/licenses/mednafen_pcfx/COPYING" \
+        "${prefix}assets/licenses/mednafen_pcfx/build-cores-android.sh" \
+        "${prefix}assets/licenses/mednafen_pcfx/source.tgz" \
+        "${prefix}assets/licenses/mame2003_plus/LICENSE.md" \
+        "${prefix}assets/licenses/mame2003_plus/build-cores-android.sh" \
+        "${prefix}assets/licenses/mame2003_plus/source.tgz" \
+        "${prefix}assets/licenses/flycast/LICENSE" \
+        "${prefix}assets/licenses/flycast/SUBMODULES.txt" \
+        "${prefix}assets/licenses/flycast/build-cores-android.sh" \
+        "${prefix}assets/licenses/flycast/source.tgz" \
+        "${prefix}assets/licenses/dolphin/COPYING" \
+        "${prefix}assets/licenses/dolphin/SUBMODULES.txt" \
+        "${prefix}assets/licenses/dolphin/build-cores-android.sh" \
+        "${prefix}assets/licenses/dolphin/source.tgz" \
+        "${prefix}assets/licenses/citra/license.txt" \
+        "${prefix}assets/licenses/citra/SUBMODULES.txt" \
+        "${prefix}assets/licenses/citra/citra-libretro-macos-vulkan.patch" \
+        "${prefix}assets/licenses/citra/citra-libretro-queue.patch" \
+        "${prefix}assets/licenses/citra/citra-libretro-validation.patch" \
+        "${prefix}assets/licenses/citra/citra-libretro-savestate.patch" \
+        "${prefix}assets/licenses/citra/citra-libretro-devicelost.patch" \
+        "${prefix}assets/licenses/citra/citra-libretro-d16rg8.patch" \
+        "${prefix}assets/licenses/citra/citra-libretro-swshaders.patch" \
+        "${prefix}assets/licenses/citra/citra-libretro-reload3ds.patch" \
+        "${prefix}assets/licenses/citra/citra-libretro-resscale.patch" \
+        "${prefix}assets/licenses/citra/build-cores-android.sh" \
+        "${prefix}assets/licenses/citra/source.tgz" \
+        "${prefix}assets/dolphin-emu/Sys/totaldb.dsy" \
+        "${prefix}assets/dolphin-emu/Sys/codehandler.bin" \
+        "${prefix}assets/freebios/bios7.bin" \
+        "${prefix}assets/freebios/bios9.bin" \
+        "${prefix}assets/freebios/README.txt" \
+        "${prefix}assets/licenses/freebios-README.txt" \
+        "${prefix}assets/PPSSPP/assets/ppge_atlas.zim" \
+        "${prefix}assets/PPSSPP/assets/ppge_atlas.meta" \
+        "${prefix}assets/PPSSPP/assets/flash0/font/jpn0.pgf" \
         "${prefix}assets/licenses/RetroBox-LICENSE" \
         "${prefix}assets/licenses/THIRD_PARTY.md" \
         "${prefix}assets/licenses/PRIVACY.md" \
         "${prefix}assets/licenses/NES_CORE.md" \
-        "${prefix}assets/licenses/build-android.sh"
+        "${prefix}assets/licenses/CORES.md" \
+        "${prefix}assets/licenses/build-android.sh" \
+        "${prefix}assets/licenses/build-cores-android.sh"
 }
 
 mkdir -p "$tools"
@@ -135,6 +244,26 @@ if [[ $release_mode == 1 ]]; then
         'base/dex/classes.dex' \
         'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libretrobox_android.so.dbg' \
         'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libfceumm_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libgambatte_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmgba_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmednafen_pce_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libstella2014_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmednafen_wswan_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmednafen_ngp_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmupen64plus_next_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libppsspp_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libpcsx_rearmed_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmelonds_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libsnes9x_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libgenesis_plus_gx_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libfbneo_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libpicodrive_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmednafen_saturn_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmednafen_pcfx_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libmame2003_plus_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libflycast_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libdolphin_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libcitra_libretro.so.dbg' \
         'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map'
     if command -v bundletool >/dev/null 2>&1; then
         bundletool validate --bundle="$aab"

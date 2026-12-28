@@ -1,0 +1,365 @@
+import { Theme } from "../../retrobox-ui/ui/theme.slint";
+import { Icon } from "../../retrobox-ui/ui/components/icon.slint";
+import { PillButton } from "../../retrobox-ui/ui/components/pill_button.slint";
+import { SettingsRow } from "../../retrobox-ui/ui/components/settings_row.slint";
+import { UiText } from "../../retrobox-ui/ui/state/helpers.slint";
+
+export struct GamepadDeviceRow {
+    id: int,
+    name: string,
+    port-index: int, // 0=自动, 1=P1, 2=P2, 3=P3, 4=P4
+    assigned-port: int, // 0..3
+}
+
+export struct PadActionRow {
+    action: string,
+    label: string,
+    pad-code: string,
+    pad-label: string,
+    customized: bool,
+}
+
+/// 移动端手柄端口分配（P1–P4）、分核心物理按键重映射、震动测试与 6 轴体感设置浮层。
+export component MobileInputOverlay inherits Rectangle {
+    in property <bool> is-english: false;
+    in property <string> key-prompt-style: "auto";
+    in property <string> scope-label: "NES";
+    in property <string> scope-summary: "";
+    in property <bool> scope-is-ps: false;
+    in property <[GamepadDeviceRow]> devices;
+    in property <[PadActionRow]> actions;
+    in property <string> capturing-action: "";
+    in property <string> capturing-label: "";
+    in-out property <int> deadzone-pct: 15;
+    in-out property <int> prompt-style: 0;
+    in-out property <bool> ps-swap: false;
+    in-out property <bool> rumble-enabled: true;
+    in-out property <bool> motion-enabled: true;
+    in-out property <bool> stick-motion: true;
+    in property <length> side: 18px;
+    in property <length> top-edge: 24px;
+    in property <length> bottom-edge: 18px;
+
+    callback close();
+    callback cycle-scope(int);
+    callback step-device-port(int, int);
+    callback refresh-devices();
+    callback start-capture(string, string);
+    callback cancel-capture();
+    callback reset-scope();
+    callback test-rumble(int);
+    callback recenter-motion();
+    callback persist-prefs();
+
+    private property <length> inner-w: max(1px, self.width - 2 * root.side);
+    private property <bool> wide: root.inner-w > 580px;
+    private property <length> pref-h: root.wide ? 236px : 374px;
+    private property <length> dev-h: max(68px, root.devices.length * 64px);
+    private property <length> act-h: max(68px, root.actions.length * 52px);
+
+    background: Theme.bg-canvas;
+    TouchArea {}
+
+    // Header
+    Rectangle {
+        x: root.side; y: root.top-edge; width: root.inner-w; height: 42px;
+        Rectangle {
+            x: 0px; y: 3px; width: 102px; height: 36px; border-radius: 18px;
+            background: back-ta.has-hover ? Theme.bg-surface-hover : Theme.glass;
+            border-width: 1px; border-color: Theme.border-subtle;
+            Icon { x: 10px; name: "chevron-left"; width: 17px; height: 17px; }
+            Text {
+                x: 32px; width: parent.width - 38px; height: parent.height;
+                text: UiText.tx(root.is-english, "Back", "返回");
+                color: Theme.text-primary; font-size: 14px; font-weight: 750; vertical-alignment: center;
+            }
+            back-ta := TouchArea { clicked => { root.close(); } }
+        }
+        Text {
+            x: 114px; y: 0px; width: max(60px, parent.width - 224px); height: parent.height;
+            text: UiText.tx(root.is-english, "Controllers & Remapping", "手柄端口与分核心映射");
+            color: Theme.text-primary; font-size: root.wide ? 17px : 15px; font-weight: 800;
+            vertical-alignment: center; overflow: elide;
+        }
+        PillButton {
+            x: parent.width - 102px; y: 3px; width: 102px; height: 36px; font-size: 12.5px;
+            label: UiText.tx(root.is-english, "Refresh Pads", "刷新手柄");
+            clicked => { root.refresh-devices(); }
+        }
+    }
+
+    // Core Scope Stepper Pill Bar
+    Rectangle {
+        x: root.side; y: root.top-edge + 48px; width: root.inner-w; height: 42px;
+        border-radius: 14px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+        Rectangle {
+            x: 6px; y: 4px; width: 38px; height: 34px; border-radius: 17px;
+            background: sc-dec.pressed ? Theme.bg-surface-hover : Theme.glass;
+            Icon { name: "chevron-left"; width: 16px; height: 16px; }
+            sc-dec := TouchArea { clicked => { root.cycle-scope(-1); } }
+        }
+        Text {
+            x: 50px; y: 3px; width: max(40px, parent.width - (root.wide ? 220px : 172px)); height: 20px;
+            text: UiText.tx(root.is-english, "Core Scope: ", "当前核心：") + root.scope-label;
+            color: Theme.text-primary; font-size: 13.5px; font-weight: 800; overflow: elide; vertical-alignment: center;
+        }
+        Text {
+            x: 50px; y: 22px; width: max(40px, parent.width - (root.wide ? 220px : 172px)); height: 16px;
+            text: root.scope-summary;
+            color: Theme.text-secondary; font-size: 11px; overflow: elide; vertical-alignment: center;
+        }
+        Rectangle {
+            x: parent.width - (root.wide ? 164px : 118px); y: 5px; width: root.wide ? 112px : 68px; height: 32px;
+            border-radius: 16px; background: rst-ta.pressed ? Theme.bg-surface-hover : #7F1D1DCC;
+            border-width: 1px; border-color: #FB718566;
+            Text {
+                width: parent.width; height: parent.height;
+                text: UiText.tx(root.is-english, "Reset Core", "恢复默认");
+                color: white; font-size: 11.5px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            rst-ta := TouchArea { clicked => { root.reset-scope(); } }
+        }
+        Rectangle {
+            x: parent.width - 44px; y: 4px; width: 38px; height: 34px; border-radius: 17px;
+            background: sc-inc.pressed ? Theme.bg-surface-hover : Theme.glass;
+            Icon { name: "chevron-right"; width: 16px; height: 16px; }
+            sc-inc := TouchArea { clicked => { root.cycle-scope(1); } }
+        }
+    }
+
+    Flickable {
+        mouse-drag-pan-enabled: true;
+        x: root.side; y: root.top-edge + 98px;
+        width: root.inner-w; height: max(80px, parent.height - self.y - root.bottom-edge);
+        content-width: self.width;
+        content-height: 180px + root.pref-h + root.dev-h + root.act-h;
+
+        // 1. P1–P4 Connected Gamepads
+        Text {
+            x: 2px; y: 0px; width: parent.width; height: 22px;
+            text: UiText.tx(root.is-english, "Connected Gamepads (P1–P4 Port Routing)", "已连接实体手柄（P1–P4 端口路由）");
+            color: Theme.text-secondary; font-size: 12px; font-weight: 750; vertical-alignment: center;
+        }
+        if root.devices.length == 0 : Rectangle {
+            x: 0px; y: 26px; width: parent.width; height: 56px;
+            border-radius: 12px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+            Text {
+                x: 14px; width: parent.width - 28px; height: parent.height;
+                text: UiText.tx(root.is-english,
+                    "No Bluetooth/USB controller detected — Touch pad drives P1; plug controllers anytime for P1–P4",
+                    "未检测到实体手柄 — 当前使用触屏手柄操作 P1，接入蓝牙/USB 手柄后可分配 P1–P4");
+                color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; wrap: word-wrap;
+            }
+        }
+        for dev[di] in root.devices : Rectangle {
+            x: 0px; y: 26px + di * 64px; width: parent.width; height: 58px;
+            border-radius: 12px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+            Icon { x: 12px; y: 19px; width: 20px; height: 20px; name: "pad"; ink: Theme.status-info; }
+            Text {
+                x: 42px; y: 8px; width: max(60px, parent.width - 246px); height: 22px;
+                text: dev.name; color: Theme.text-primary; font-size: 13.5px; font-weight: 750; overflow: elide;
+            }
+            Text {
+                x: 42px; y: 30px; width: max(60px, parent.width - 246px); height: 18px;
+                text: UiText.tx(root.is-english, "Active Slot: P", "当前端口：P") + (dev.assigned-port + 1) + " · ID " + dev.id;
+                color: Theme.status-ok; font-size: 11.5px; overflow: elide;
+            }
+            PillButton {
+                x: parent.width - 196px; y: 12px; width: 72px; height: 34px; font-size: 12px;
+                label: UiText.tx(root.is-english, "Rumble", "震动");
+                clicked => { root.test-rumble(dev.id); }
+            }
+            Rectangle {
+                x: parent.width - 116px; y: 12px; width: 106px; height: 34px; border-radius: 17px;
+                background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
+                Rectangle {
+                    x: 2px; y: 2px; width: 28px; height: 30px; border-radius: 15px;
+                    Text { width: parent.width; height: parent.height; text: "‹"; color: Theme.text-primary; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { root.step-device-port(dev.id, -1); } }
+                }
+                Text {
+                    x: 28px; width: 50px; height: parent.height;
+                    text: dev.port-index == 0 ? UiText.tx(root.is-english, "Auto", "自动") : ("P" + dev.port-index);
+                    color: Theme.status-info; font-size: 12.5px; font-weight: 750;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                Rectangle {
+                    x: parent.width - 30px; y: 2px; width: 28px; height: 30px; border-radius: 15px;
+                    Text { width: parent.width; height: parent.height; text: "›"; color: Theme.text-primary; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { root.step-device-port(dev.id, 1); } }
+                }
+            }
+        }
+
+        // 2. Deadzone, Prompt Style, Rumble & Motion Toggles
+        Text {
+            x: 2px; y: 38px + root.dev-h; width: parent.width; height: 22px;
+            text: UiText.tx(root.is-english, "Analog Deadzone, Prompts, Rumble & 6-Axis Motion", "摇杆死区、图标风格、震动与 6 轴体感");
+            color: Theme.text-secondary; font-size: 12px; font-weight: 750; vertical-alignment: center;
+        }
+        Rectangle {
+            x: 0px; y: 64px + root.dev-h; width: parent.width; height: root.pref-h;
+            border-radius: 14px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+            property <length> col-w: root.wide ? (parent.width - 28px) / 2 : (parent.width - 20px);
+            for item[pi] in [
+                {
+                    title: UiText.tx(root.is-english, "Analog Deadzone", "摇杆死区"),
+                    val: root.deadzone-pct + "%",
+                    step: true
+                },
+                {
+                    title: UiText.tx(root.is-english, "Button Prompts", "按键图标风格"),
+                    val: [UiText.tx(root.is-english, "Auto", "自动"), "Xbox", "PS", "Switch"][root.prompt-style],
+                    step: true
+                },
+                {
+                    title: UiText.tx(root.is-english, "PS × ↔ ○ Swap", "PS × ↔ ○ 确认互换"),
+                    val: root.ps-swap ? UiText.tx(root.is-english, "Swapped", "已互换") : UiText.tx(root.is-english, "Standard", "默认"),
+                    step: true
+                },
+                {
+                    title: UiText.tx(root.is-english, "Rumble Feedback", "震动反馈（手柄/马达）"),
+                    val: root.rumble-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"),
+                    step: true
+                },
+                {
+                    title: UiText.tx(root.is-english, "6-Axis Sensors", "6 轴陀螺仪/重力体感"),
+                    val: root.motion-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"),
+                    step: true
+                },
+                {
+                    title: UiText.tx(root.is-english, "Right-Stick Motion", "右摇杆模拟倾斜 / 校准"),
+                    val: root.stick-motion ? UiText.tx(root.is-english, "Active · Zero", "开启 · 校准") : UiText.tx(root.is-english, "Off · Zero", "关闭 · 校准"),
+                    step: true
+                },
+            ] : Rectangle {
+                x: root.wide ? (10px + mod(pi, 2) * (parent.col-w + 8px)) : 10px;
+                y: root.wide ? (10px + floor(pi / 2) * 74px) : (10px + pi * 60px);
+                width: parent.col-w; height: root.wide ? 66px : 54px;
+                border-radius: 10px; background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
+                Text {
+                    x: 12px; y: 0px; width: parent.width - 134px; height: parent.height;
+                    text: item.title; color: Theme.text-primary; font-size: 13px; font-weight: 650;
+                    vertical-alignment: center; overflow: elide;
+                }
+                Rectangle {
+                    x: parent.width - 122px; y: (parent.height - 34px) / 2; width: 114px; height: 34px;
+                    border-radius: 17px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+                    Rectangle {
+                        x: 2px; y: 2px; width: 26px; height: 30px; border-radius: 15px;
+                        Text { width: parent.width; height: parent.height; text: "‹"; color: Theme.status-info; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea {
+                            clicked => {
+                                if pi == 0 { root.deadzone-pct = max(10, root.deadzone-pct - 5); }
+                                else if pi == 1 { root.prompt-style = mod(root.prompt-style + 3, 4); }
+                                else if pi == 2 { root.ps-swap = !root.ps-swap; }
+                                else if pi == 3 { root.rumble-enabled = !root.rumble-enabled; }
+                                else if pi == 4 { root.motion-enabled = !root.motion-enabled; }
+                                else { root.recenter-motion(); }
+                                root.persist-prefs();
+                            }
+                        }
+                    }
+                    Text {
+                        x: 26px; width: 62px; height: parent.height;
+                        text: item.val; color: Theme.status-info; font-size: 11.5px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                    }
+                    TouchArea {
+                        x: 28px; width: 58px; height: parent.height;
+                        clicked => {
+                            if pi == 3 { root.test-rumble(-1); }
+                            else if pi == 5 { root.stick-motion = !root.stick-motion; root.persist-prefs(); }
+                            else if pi == 0 { root.deadzone-pct = root.deadzone-pct >= 50 ? 10 : root.deadzone-pct + 5; root.persist-prefs(); }
+                            else if pi == 1 { root.prompt-style = mod(root.prompt-style + 1, 4); root.persist-prefs(); }
+                            else if pi == 2 { root.ps-swap = !root.ps-swap; root.persist-prefs(); }
+                            else { root.motion-enabled = !root.motion-enabled; root.persist-prefs(); }
+                        }
+                    }
+                    Rectangle {
+                        x: parent.width - 28px; y: 2px; width: 26px; height: 30px; border-radius: 15px;
+                        Text { width: parent.width; height: parent.height; text: "›"; color: Theme.status-info; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea {
+                            clicked => {
+                                if pi == 0 { root.deadzone-pct = min(50, root.deadzone-pct + 5); }
+                                else if pi == 1 { root.prompt-style = mod(root.prompt-style + 1, 4); }
+                                else if pi == 2 { root.ps-swap = !root.ps-swap; }
+                                else if pi == 3 { root.rumble-enabled = !root.rumble-enabled; }
+                                else if pi == 4 { root.motion-enabled = !root.motion-enabled; }
+                                else { root.stick-motion = !root.stick-motion; }
+                                root.persist-prefs();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Per-Core Gamepad Button Remap Table
+        Text {
+            x: 2px; y: 78px + root.dev-h + root.pref-h; width: parent.width; height: 22px;
+            text: UiText.tx(root.is-english, "Per-Core Controller Button Mapping (Tap a row then press controller button)", "分核心实体按键重映射（点击条目后按下手柄任意按键，自动处理冲突互换）");
+            color: Theme.text-secondary; font-size: 12px; font-weight: 750; vertical-alignment: center; overflow: elide;
+        }
+        for act[ai] in root.actions : Rectangle {
+            x: 0px; y: 104px + root.dev-h + root.pref-h + ai * 52px;
+            width: parent.width; height: 46px; border-radius: 11px;
+            background: (root.capturing-action == act.action) ? #1B365D : (act-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-surface);
+            border-width: (root.capturing-action == act.action) ? 2px : 1px;
+            border-color: (root.capturing-action == act.action) ? Theme.focus-ring : (act.customized ? #38BDF866 : Theme.border-subtle);
+            Text {
+                x: 14px; width: parent.width - 172px; height: parent.height;
+                text: act.label; color: Theme.text-primary; font-size: 13.5px; font-weight: 650;
+                vertical-alignment: center; overflow: elide;
+            }
+            Rectangle {
+                x: parent.width - 146px; y: 8px; width: 134px; height: 30px; border-radius: 15px;
+                background: act.customized ? #12334D : Theme.bg-canvas;
+                border-width: 1px; border-color: act.customized ? Theme.status-info : Theme.border-subtle;
+                Text {
+                    width: parent.width - 12px; x: 6px; height: parent.height;
+                    text: (root.capturing-action == act.action)
+                        ? UiText.tx(root.is-english, "Press key…", "请按手柄键…")
+                        : act.pad-label;
+                    color: (root.capturing-action == act.action) ? Theme.status-warn : (act.customized ? Theme.status-info : Theme.text-primary);
+                    font-size: 12px; font-weight: 750;
+                    horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                }
+            }
+            act-ta := TouchArea { clicked => { root.start-capture(act.action, act.label); } }
+        }
+    }
+
+    // Active Capture Prompt Modal
+    if root.capturing-action != "" : Rectangle {
+        width: parent.width; height: parent.height; background: Theme.scrim;
+        TouchArea { clicked => { root.cancel-capture(); } }
+        Rectangle {
+            width: min(380px, parent.width - 36px); height: 176px;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            border-radius: 18px; background: Theme.bg-surface;
+            border-width: 1.5px; border-color: Theme.status-info;
+            drop-shadow-blur: 24px; drop-shadow-color: #00000099;
+            TouchArea {}
+            Icon { x: (parent.width - 28px) / 2; y: 18px; width: 28px; height: 28px; name: "pad"; ink: Theme.status-info; }
+            Text {
+                x: 18px; y: 54px; width: parent.width - 36px; height: 24px;
+                text: UiText.tx(root.is-english, "Bind: ", "正在绑定：") + root.capturing-label;
+                color: Theme.text-primary; font-size: 16px; font-weight: 800;
+                horizontal-alignment: center; overflow: elide;
+            }
+            Text {
+                x: 18px; y: 82px; width: parent.width - 36px; height: 28px;
+                text: UiText.tx(root.is-english, "Press any button on your controller now", "请立即按下实体手柄上的任意按键");
+                color: Theme.text-secondary; font-size: 12.5px;
+                horizontal-alignment: center; overflow: elide;
+            }
+            PillButton {
+                x: (parent.width - 140px) / 2; y: 118px; width: 140px; height: 38px;
+                label: UiText.tx(root.is-english, "Cancel", "取消");
+                clicked => { root.cancel-capture(); }
+            }
+        }
+    }
+}

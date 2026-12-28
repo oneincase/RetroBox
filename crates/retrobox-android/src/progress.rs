@@ -2,15 +2,21 @@
 use crate::saves::{Store, BATTERY};
 use retrobox_domain::save::{hash_bytes, AUTO_SLOT};
 use retrobox_emulator::{libretro::LibretroCore, sim_thread::SimThread};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub enum Command {
     Save(u32),
     Load(u32),
+    CycleDisc,
     Exit,
+    ForceExit,
 }
 
 pub struct Progress {
+    root: PathBuf,
+    platform: String,
+    hash: String,
+    core_id: String,
     store: Store,
     battery: Option<Vec<u8>>,
 }
@@ -18,12 +24,13 @@ pub struct Progress {
 impl Progress {
     pub fn open(
         root: &Path,
+        platform: &str,
         hash: &str,
         identity: &str,
         core: &LibretroCore,
         slot: i32,
     ) -> Result<(Self, Option<String>), String> {
-        let store = Store::open(root, hash, identity)?;
+        let store = Store::open(root, platform, hash, identity)?;
         let mut warning = None;
         let mut battery = None;
         // The core has loaded the ROM but ownership has not yet moved to SimThread.
@@ -51,12 +58,20 @@ impl Progress {
             };
             let loaded = auto.and_then(|state| {
                 if let Some(data) = state {
-                    let initial = core.serialize_state()?;
-                    if initial.len() != data.len() {
-                        return Err("长度不匹配".into());
+                    // Dolphin 等重型核心在首次 retro_run 前尚未进入 Running 状态（retro_serialize_size == 0，
+                    // retro_unserialize 也会直接返回 false）；先推进一帧激活模拟线程后再读入即时档。
+                    if !core.supports_save_state() {
+                        let _ = core.run_frame();
                     }
+                    let initial = if matches!(platform, "gc" | "3ds") {
+                        None
+                    } else {
+                        core.serialize_state().ok()
+                    };
                     if core.unserialize_state(&data).is_err() {
-                        core.unserialize_state(&initial)?;
+                        if let Some(ref init) = initial {
+                            let _ = core.unserialize_state(init);
+                        }
                         return Err("核心拒绝".into());
                     }
                     if slot >= 0 {
@@ -81,11 +96,27 @@ impl Progress {
                 );
             }
         }
-        Ok((Self { store, battery }, warning))
+        let sram_len = battery.as_ref().map(|b| b.len()).or_else(|| unsafe {
+            core.sram_snapshot().map(|s| s.len())
+        });
+        super::session::write_probe_meta_partial(root, platform, hash, identity, sram_len, None);
+        Ok((
+            Self {
+                root: root.to_path_buf(),
+                platform: platform.to_owned(),
+                hash: hash.to_owned(),
+                core_id: identity.to_owned(),
+                store,
+                battery,
+            },
+            warning,
+        ))
     }
 
     pub fn save(&mut self, sim: &SimThread, slot: u32) -> Result<(), String> {
         let snapshot = sim.checkpoint()?;
+        let sram_len = snapshot.sram.as_ref().map(|b| b.len());
+        let state_len = Some(snapshot.state.len());
         if let Some(bytes) = snapshot.sram {
             if self.battery.as_ref() != Some(&bytes) {
                 self.store.commit(BATTERY, bytes.clone())?;
@@ -95,6 +126,14 @@ impl Progress {
         }
         let digest = hash_bytes(&snapshot.state);
         self.store.commit(slot, snapshot.state)?;
+        super::session::write_probe_meta_partial(
+            &self.root,
+            &self.platform,
+            &self.hash,
+            &self.core_id,
+            sram_len,
+            state_len,
+        );
         println!("RetroBox A4 committed slot={slot} {digest}");
         Ok(())
     }
@@ -112,10 +151,19 @@ impl Progress {
                 self.save(sim, slot)?;
                 Ok(format!("已保存到槽位 {slot}"))
             }
+            Command::CycleDisc => {
+                let Some((cur, total)) = sim.disc_status() else {
+                    return Err("当前游戏没有可切换的多张光盘".into());
+                };
+                let next = (cur + 1) % total;
+                let (idx, num) = sim.set_disc_index(next)?;
+                Ok(format!("已切换到第 {} / {} 张光盘", idx + 1, num))
+            }
             Command::Exit => {
                 self.save(sim, AUTO_SLOT)?;
                 Ok("退出前已保存".into())
             }
+            Command::ForceExit => Ok("已强制退出游戏".into()),
         }
     }
 }

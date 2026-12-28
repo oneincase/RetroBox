@@ -89,6 +89,11 @@ pub(super) unsafe fn destroy_negotiation_surface(
 ) {
     if surface != ash::vk::SurfaceKHR::null() {
         ash::khr::surface::Instance::new(entry, instance).destroy_surface(surface, None);
+        #[cfg(target_os = "android")]
+        {
+            use ash::vk::Handle;
+            vulkan_platform::android::release_surface_window(surface.as_raw());
+        }
     }
 }
 
@@ -156,8 +161,41 @@ fn create_win32_surface_for(
     unsafe { ext.create_win32_surface(&info, None) }.ok()
 }
 
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-fn create_linux_headless_surface_for(
+#[cfg(target_os = "android")]
+fn create_android_surface_for(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+) -> Option<ash::vk::SurfaceKHR> {
+    if let Some(headless) = create_headless_surface_for(entry, instance) {
+        return Some(headless);
+    }
+    let handle = vulkan_platform::android::acquire_window()?;
+    if unsafe {
+        super::instance::instance_function_available(entry, instance, c"vkCreateAndroidSurfaceKHR")
+    } {
+        use ash::vk::Handle;
+        let ext = ash::khr::android_surface::Instance::new(entry, instance);
+        let info = ash::vk::AndroidSurfaceCreateInfoKHR {
+            window: handle.window.cast(),
+            ..Default::default()
+        };
+        match unsafe { ext.create_android_surface(&info, None) } {
+            Ok(surface) => {
+                eprintln!("[vulkan] offscreen Android SurfaceTexture surface created for negotiation");
+                vulkan_platform::android::track_surface_window(surface.as_raw(), handle);
+                return Some(surface);
+            }
+            Err(e) => {
+                eprintln!("[vulkan] vkCreateAndroidSurfaceKHR failed: {e:?}");
+            }
+        }
+    }
+    unsafe { (handle.release)(handle.window, handle.userdata) };
+    None
+}
+
+#[cfg(any(target_os = "android", all(target_os = "linux", not(target_env = "ohos"))))]
+fn create_headless_surface_for(
     entry: &ash::Entry,
     instance: &ash::Instance,
 ) -> Option<ash::vk::SurfaceKHR> {
@@ -187,13 +225,18 @@ fn prepare_negotiation_surface(
     {
         create_win32_surface_for(entry, instance).unwrap_or(ash::vk::SurfaceKHR::null())
     }
+    #[cfg(target_os = "android")]
+    {
+        create_android_surface_for(entry, instance).unwrap_or(ash::vk::SurfaceKHR::null())
+    }
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
-        create_linux_headless_surface_for(entry, instance).unwrap_or(ash::vk::SurfaceKHR::null())
+        create_headless_surface_for(entry, instance).unwrap_or(ash::vk::SurfaceKHR::null())
     }
     #[cfg(not(any(
         target_os = "macos",
         target_os = "windows",
+        target_os = "android",
         all(target_os = "linux", not(target_env = "ohos"))
     )))]
     {

@@ -609,7 +609,7 @@ pub fn valid_lazy_rom_path(profile: &PlatformProfile, path: &Path, head: &[u8]) 
                 return sniff_zip_platform(path) == Some("wiiu");
             }
         }
-        if matches!(profile.id, "ps1" | "saturn" | "segacd" | "dreamcast") && ext == "zip" {
+        if matches!(profile.id, "ps1" | "saturn" | "segacd" | "dreamcast" | "pcfx") && ext == "zip" {
             return sniff_zip_platform(path) == Some(profile.id);
         }
         if ext == "chd" && is_non_console_chd(path) {

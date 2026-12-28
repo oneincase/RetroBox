@@ -401,7 +401,9 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                     true
                 }
                 PreferredHwContext::OpenGlCompat => {
-                    data.cast::<u32>().write(RETRO_HW_CONTEXT_OPENGL);
+                    data.cast::<u32>().write(preferred_gl_compat_context(
+                        super::render_fit::HostOs::current(),
+                    ));
                     true
                 }
                 PreferredHwContext::None => {
@@ -438,5 +440,30 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
             true
         }
         _ => false,
+    }
+}
+
+fn preferred_gl_compat_context(host_os: super::render_fit::HostOs) -> u32 {
+    if matches!(
+        host_os,
+        super::render_fit::HostOs::Android | super::render_fit::HostOs::HarmonyOs
+    ) {
+        RETRO_HW_CONTEXT_OPENGLES3
+    } else {
+        RETRO_HW_CONTEXT_OPENGL
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::libretro::render_fit::HostOs;
+
+    #[test]
+    fn preferred_gl_compat_context_uses_gles3_on_mobile_hosts() {
+        assert_eq!(preferred_gl_compat_context(HostOs::Android), RETRO_HW_CONTEXT_OPENGLES3);
+        assert_eq!(preferred_gl_compat_context(HostOs::HarmonyOs), RETRO_HW_CONTEXT_OPENGLES3);
+        assert_eq!(preferred_gl_compat_context(HostOs::Linux), RETRO_HW_CONTEXT_OPENGL);
+        assert_eq!(preferred_gl_compat_context(HostOs::Windows), RETRO_HW_CONTEXT_OPENGL);
     }
 }

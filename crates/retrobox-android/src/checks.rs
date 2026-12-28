@@ -75,7 +75,7 @@ fn advance(dir: &Path, hash: &str) -> Result<(), String> {
             retrobox_domain::platform::profile_for("nes").unwrap(),
         )?;
         core.load_rom(rom)?;
-        let local = crate::saves::Store::open(dir, hash, &core.identity)?;
+        let local = crate::saves::Store::open(dir, "nes", hash, &core.identity)?;
         let battery = local
             .primary(crate::saves::BATTERY)?
             .ok_or("missing SRAM")?;
@@ -164,7 +164,7 @@ fn run(store: &dyn CredentialStore, root: &Path, op: &str, arg: &str) -> Result<
     let dav = WebDavProvider::loopback_fixture(&dir, 38472, &ca, key).map_err(|_| "client")?;
     let slot = arg.parse().map_err(|_| "slot")?;
     let mut conflict = false;
-    let result = super::cloud::sync_slot(&dir, dav, hash.trim(), slot, || {
+    let result = super::cloud::sync_slot(&dir, dav, "nes", hash.trim(), slot, || {
         conflict = true;
         match op {
             "remote" => Ok(ConflictChoice::UseRemote),

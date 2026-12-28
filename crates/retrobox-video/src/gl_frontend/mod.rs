@@ -22,9 +22,15 @@ mod linux;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use linux as backend;
 
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+use android as backend;
+
 #[cfg(not(any(
     target_os = "macos",
     target_os = "windows",
+    target_os = "android",
     all(target_os = "linux", not(target_env = "ohos"))
 )))]
 mod unsupported {
@@ -65,6 +71,7 @@ mod unsupported {
 #[cfg(not(any(
     target_os = "macos",
     target_os = "windows",
+    target_os = "android",
     all(target_os = "linux", not(target_env = "ohos"))
 )))]
 use unsupported as backend;
@@ -350,9 +357,14 @@ pub fn gl_compat_supported() -> bool {
     {
         linux::probe_compat_egl_context()
     }
+    #[cfg(target_os = "android")]
+    {
+        android::probe_gles_context(3, 0) || android::probe_gles_context(2, 0)
+    }
     #[cfg(not(any(
         target_os = "windows",
         target_os = "macos",
+        target_os = "android",
         all(target_os = "linux", not(target_env = "ohos"))
     )))]
     {
@@ -656,6 +668,36 @@ pub fn read_pixels(framebuffer: u32, width: u32, height: u32) -> Option<Vec<u8>>
     read_pixels_into(framebuffer, width, height, &mut pixels).then_some(pixels)
 }
 
+/// 将 GL 帧缓冲读取为不透明 RGBA（alpha 强制 0xFF），避免核心写入非 255 alpha 导致前端半透发暗。
+pub fn read_opaque_pixels_into(framebuffer: u32, width: u32, height: u32, dst: &mut [u8]) -> bool {
+    if !read_pixels_into(framebuffer, width, height, dst) {
+        return false;
+    }
+    if let Some(need) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+    {
+        clamp_opaque_alpha(&mut dst[..need]);
+    }
+    true
+}
+
+/// 分配并返回不透明 RGBA 帧，供 Libretro GL 核心输出到视频管线或 UI 图像。
+pub fn read_opaque_pixels(framebuffer: u32, width: u32, height: u32) -> Option<Vec<u8>> {
+    let need = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if need == 0 {
+        return None;
+    }
+    let mut pixels = vec![0u8; need];
+    read_opaque_pixels_into(framebuffer, width, height, &mut pixels).then_some(pixels)
+}
+
+fn clamp_opaque_alpha(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        px[3] = 0xff;
+    }
+}
+
 unsafe extern "C" fn get_proc_address_cb(name: *const c_char) -> *const c_void {
     get_proc_address(name)
 }
@@ -741,5 +783,15 @@ mod tests {
         assert!(!core_43, "macOS OpenGL caps at 4.1 Core");
         let _ = core_43;
         assert_eq!(backend::current_address(), before);
+    }
+
+    #[test]
+    fn clamp_opaque_alpha_forces_full_alpha_on_every_pixel() {
+        let mut rgba = vec![10, 20, 30, 0, 200, 150, 100, 42, 255, 255, 255, 255];
+        clamp_opaque_alpha(&mut rgba);
+        assert_eq!(
+            rgba,
+            vec![10, 20, 30, 255, 200, 150, 100, 255, 255, 255, 255, 255]
+        );
     }
 }

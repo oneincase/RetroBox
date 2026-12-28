@@ -58,8 +58,14 @@ pub enum SimCmd {
     CancelTouch,
     /// 本帧的输入（全端口按键+双模拟摇杆、指针/触笔位置）。
     Inputs([ControllerInput; MAX_CONTROLLER_PORTS], Option<PointerInput>),
+    /// 切换控制器端口设备类型（如 PS1 标准手柄 ↔ DualShock）。
+    SetControllerPort(u32, u32),
     /// 全端口 6 轴体感数据（加速度计 + 陀螺仪）。
     Sensors([SensorState; MAX_CONTROLLER_PORTS]),
+    /// 查询多碟光盘状态（当前盘序号, 总盘数）。
+    DiscStatus(mpsc::SyncSender<Option<(u32, u32)>>),
+    /// 在模拟线程帧边界安全切换多碟光盘索引。
+    SetDiscIndex(u32, mpsc::SyncSender<Result<(u32, u32), String>>),
     /// 调节快进倍速（1× / 2× / 4×）。
     SetSpeed(u32),
     /// 请求退出模拟线程。
@@ -169,7 +175,7 @@ impl SimThread {
     pub fn checkpoint(&self) -> Result<Checkpoint, String> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.cmd_tx.send(SimCmd::Checkpoint(tx)).map_err(|_| "模拟已停止")?;
-        rx.recv_timeout(Duration::from_secs(2)).map_err(|_| "保存超时")?
+        rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "保存超时")?
     }
 
     /// The caller must pause playback and validate the slot before loading.
@@ -179,7 +185,7 @@ impl SimThread {
         }
         let (tx, rx) = mpsc::sync_channel(1);
         self.cmd_tx.send(SimCmd::Restore(bytes, tx)).map_err(|_| "模拟已停止")?;
-        rx.recv_timeout(Duration::from_secs(2)).map_err(|_| "读档超时")?
+        rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "读档超时")?
     }
 
     pub fn set_pacing_offset_ns(&self, offset_ns: i64) {
@@ -200,6 +206,10 @@ impl SimThread {
         let _ = self.cmd_tx.send(SimCmd::Inputs(ports, point));
     }
 
+    pub fn set_controller_port(&self, port: u32, device_id: u32) {
+        let _ = self.cmd_tx.send(SimCmd::SetControllerPort(port, device_id));
+    }
+
     pub(crate) fn cancel_touch(&self) {
         let _ = self.cmd_tx.send(SimCmd::CancelTouch);
     }
@@ -214,6 +224,21 @@ impl SimThread {
 
     pub fn set_speed(&self, speed: u32) {
         let _ = self.cmd_tx.send(SimCmd::SetSpeed(speed.clamp(1, 4)));
+    }
+
+    pub fn disc_status(&self) -> Option<(u32, u32)> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.cmd_tx.send(SimCmd::DiscStatus(tx)).ok()?;
+        rx.recv_timeout(Duration::from_secs(1)).ok().flatten()
+    }
+
+    pub fn set_disc_index(&self, index: u32) -> Result<(u32, u32), String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.cmd_tx
+            .send(SimCmd::SetDiscIndex(index, tx))
+            .map_err(|_| "模拟已停止".to_owned())?;
+        rx.recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "换碟超时".to_owned())?
     }
 
     /// 非阻塞暂停/恢复模拟循环，避免 UI 弹出关闭确认框时同步 `join()` 死等卡住核心。
@@ -305,6 +330,7 @@ fn sim_loop(
     let mut sensors = [NEUTRAL_SENSOR_STATE; MAX_CONTROLLER_PORTS];
     let mut speed: u32 = 1;
     let mut frame_seq: u64 = 0;
+    let mut was_paused = false;
     let mut next_deadline = Instant::now();
 
     loop {
@@ -325,9 +351,6 @@ fn sim_loop(
                     let core = core.lock().unwrap();
                     let result = unsafe {
                         core.serialize_state().and_then(|original| {
-                            if original.len() != bytes.len() {
-                                return Err("存档长度与核心不兼容".into());
-                            }
                             if core.unserialize_state(&bytes).is_err() {
                                 core.unserialize_state(&original)?;
                                 return Err("核心拒绝读档".into());
@@ -357,8 +380,23 @@ fn sim_loop(
                     point = None;
                     latched_tap = None;
                 }
+                Ok(SimCmd::SetControllerPort(port, device_id)) => {
+                    let _ = core.lock().unwrap().set_controller_port_device(port, device_id);
+                }
                 Ok(SimCmd::Sensors(s_in)) => {
                     sensors = s_in;
+                }
+                Ok(SimCmd::DiscStatus(reply)) => {
+                    let _core = core.lock().unwrap();
+                    let _ = reply.send(crate::libretro::disc_status());
+                }
+                Ok(SimCmd::SetDiscIndex(idx, reply)) => {
+                    let _core = core.lock().unwrap();
+                    let res = crate::libretro::set_disc_index(idx).map(|()| {
+                        crate::libretro::disc_status().unwrap_or((idx, idx.saturating_add(1)))
+                    });
+                    next_deadline = Instant::now();
+                    let _ = reply.send(res);
                 }
                 Ok(SimCmd::SetSpeed(s)) => {
                     speed = s.clamp(1, 4);
@@ -370,9 +408,15 @@ fn sim_loop(
         }
 
         if paused.load(Ordering::Acquire) {
+            was_paused = true;
             next_deadline = Instant::now();
             thread::sleep(Duration::from_millis(4));
             continue;
+        }
+        if was_paused {
+            was_paused = false;
+            crate::libretro::clear_audio_samples();
+            next_deadline = Instant::now();
         }
 
         // 2) 跑一帧（含 Vulkan 回读）。

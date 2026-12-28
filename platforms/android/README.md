@@ -1,18 +1,18 @@
-# RetroBox Android A6 候选构建与测试指南
+# RetroBox Android 多核心构建与测试指南
 
-ARM64 宿主通过 NativeActivity、Slint 1.19.1 和包内 FCEUmm 运行从系统选择器导入的 NES 私有副本。Debug 包名为 `com.retrobox.debug`，Release 候选包名为 `com.retrobox`（默认 `0.3.1-a6-rc.1` / `versionCode 9`），两者相互隔离。应用不附带 ROM 或 BIOS，完整数据边界与兼容说明见 [隐私与兼容性声明](./PRIVACY.md)。支持屏幕按键和 P1 手柄输入。支持本地即时存档与电池 SRAM，支持手动按槽同步。
+ARM64 宿主通过 NativeActivity、Slint 1.19.1 与内置 21 款 Libretro 核心（覆盖 23 大平台，含 Sega CD/32X/Saturn/PC-FX/MAME 2003-Plus、Dreamcast `Flycast`、GameCube `Dolphin` 与 Nintendo 3DS `Citra`）运行从系统选择器导入的各平台游戏私有副本。Debug 包名为 `com.retrobox.debug`，Release 候选包名为 `com.retrobox`（默认 `0.3.1-a6-rc.1` / `versionCode 9`），两者相互隔离。应用不附带游戏 ROM 或商业 BIOS，完整数据边界与兼容说明见 [隐私与兼容性声明](./PRIVACY.md)。支持 7 套多布局屏幕按键（Classic / L+R 肩键 / 4 键菱形 / Handheld3D PSP&DC / ConsoleN64 / ConsolePS1 / ConsoleNintendo3D GC&3DS）、NDS/3DS `切屏` 布局轮换与触屏触控笔、P1–P4 手柄输入与 6 轴体感、局域网双人联机（LAN Netplay），以及本地即时存档与跨端 SRAM/槽位同步。
 
 ## 首页、游戏库和收藏
 
-0.3.1-a5-ui2 使用桌面版的游戏卡片和导航样式。点首页缩略图切换游戏，点主卡片直接启动。游戏库按可用宽度排成多列。点星标切换收藏，点卡片的「…」或首页的「详情与存档」打开详情。系统返回先关闭确认或详情，再清空搜索，最后从分类回首页。
+0.3.1 延续桌面卡片与响应式导航样式。首页固定视口展示最近游玩与平台入口，底部「按平台进入」胶囊栏覆盖全 23 大平台（`NES`、`GB/C`、`GBA`、`SNES`、`MD`、`CD`、`32X`、`SS`、`PC-FX`、`SMS`、`GG`、`PCE`、`2600`、`WS`、`NGP`、`ARCADE`、`N64`、`PS1`、`NDS`、`PSP`、`DC`、`GC`、`3DS`）。游戏库按可用宽度排成多列，每张卡片展示对应平台图标、变体徽标与核心名称。
 
-- 顶栏从左到右是搜索、同步、设置和导入。点击搜索或手柄 Select 展开页内实时搜索框，支持名称、NES 或摘要前缀，多个词用空格分开；点「完成」收起焦点、叉号清空，或按系统返回逐层清除关键词。点击排序切换名称和最近游玩，首页始终优先显示最近游戏。
-- 点详情标题旁的铅笔可修改本机显示名，原文件、摘要和存档不变。
-- 设置页横屏分栏，窄屏分类在上。排序、按键大小、位置、透明度保存在本机。按系统返回退出设置或在暂停菜单完成调整后生效并保存。
+- 顶栏从左到右依次覆盖搜索、局域网联机（LAN）、同步、设置和导入（以及方向锁定切换）。点击搜索或手柄 Select 展开页内实时搜索框，支持名称、平台/变体缩写或摘要前缀，多个词用空格分开；点「完成」收起焦点、叉号清空，或按系统返回逐层清除关键词。点击排序切换名称和最近游玩，首页始终优先显示最近游戏。
+- 点详情标题旁的铅笔可修改本机显示名，原文件、摘要和存档不变（街机包额外保存原始 `setname` 并在启动前硬链接隔离运行目录供 FBNeo 识别驱动）。详情与顶栏亦提供「LAN Netplay」入口，支持同局域网房主开房（二维码/邀请码/mDNS 发现）与客机匹配本地游戏开局（与单机运行互斥，隔离根目录 `<app_root>/lan-tmp/`）。
+- 设置页横屏分栏，窄屏分类在上。「核心与 BIOS」列明内置 21 款 ARM64 核心及各自锁定提交、渲染后端、GPL/MPL/非商业许可与 `PPSSPP`/`freebios`/`dolphin-emu/Sys` 资源状态。排序、按键大小、位置、透明度保存在本机。按系统返回退出设置或在暂停菜单完成调整后生效并保存。
 
 - 「换封面」通过系统选择器导入 PNG 或 JPEG，最大 12 MiB，每边不超过 4096 像素。仅保存裁切后的本地缩略图。收藏与封面不会上传。
 - 「读取选中槽位」通过详情页 2×5 `0–9` 网格选槽，圆点表示检测到本地或暂停保存的存档文件，启动时再校验兼容性。「从头开始」跳过自动即时档，保留游戏原生电池数据。继续游玩后会照常写入自动档。
-- 当前仅提供 NES。搜索采用页内实时输入框，重命名、配对、HTTPS WebDAV 账户、按槽同步与冲突恢复已统一由 Slint 自绘玻璃态弹窗承载（配对与账户页面动态开启系统 `FLAG_SECURE` 防截屏）；「关于与说明」动态显示构建版本、隐私声明与许可摘要。
+- 搜索采用页内实时输入框，重命名、配对、HTTPS WebDAV 账户、按槽同步与冲突恢复已统一由 Slint 自绘玻璃态弹窗承载（配对与账户页面动态开启系统 `FLAG_SECURE` 防截屏）；「关于与说明」动态显示构建版本、隐私声明与 `GPL / MPL 源码` 摘要。
 
 ## 构建
 
@@ -36,7 +36,7 @@ RETROBOX_ANDROID_KEY_ALIAS=... \
 
 `--release` 模式使用 `[profile.mobile-release]`（`opt-level = 3` / `lto = "thin"`）与 R8 混淆裁剪（`proguard-rules.pro` 保留 JNI 宿主回调），禁止关闭调试签名校验，并将 R8 `mapping.txt`、独立 `native-debug-symbols.zip` 与包内 `BUNDLE-METADATA/com.android.tools.build.debugsymbols/` 完整原生符号一并归档；同时关闭 `checks.rs` 与所有 `InstrumentedTest` JNI 导出。
 
-[核心脚本](../../prototype/scripts/build-fceumm-android.sh)首次从上游拉取固定提交的源码归档，按 SHA-256 校验后缓存。Gradle 的 --offline 只控制 Gradle 自身，首次构建仍需要联网。APK 与 AAB 仅向 ARM64 目录写入宿主和核心两个 .so，并在 `assets/licenses/` 下打包 `RetroBox-LICENSE`、`THIRD_PARTY.md`、`PRIVACY.md`、`NES_CORE.md`、`build-android.sh` 与 `fceumm/` 上游源码/脚本/许可。构建脚本检查 ELF 架构、LOAD 对齐、NativeActivity 入口、核心 ABI 符号、ZIP 对齐、apksigner v2/v3 签名、清单 `allowBackup=false` 及非 debuggable 标志。[手动 CI](../../.github/workflows/android.yml) 通过 `workflow_dispatch` 的 `build_mode=debug|release` 复用同一脚本。静态检查不能替代 16 KiB 真机与真机长稳测试。
+[多核心脚本](../../prototype/scripts/build-cores-android.sh)（内部调用 [FCEUmm 脚本](../../prototype/scripts/build-fceumm-android.sh)）首次从上游拉取 21 个核心固定提交的源码归档（含 PPSSPP 子模块与 `assets/PPSSPP/assets`、`dolphin-emu/Sys/{totaldb.dsy,codehandler.bin}`、`assets/freebios/{bios7.bin,bios9.bin}` 与 `fbneo`/`citra` 补丁），按 SHA-256 校验后缓存。Gradle 的 --offline 只控制 Gradle 自身；首次拉取缺失源码需联网，已缓存后支持全离线构建。APK 与 AAB 向 `arm64-v8a` 目录写入宿主与全部 21 个核心 `.so`（共 22 枚 ELF），并在 `assets/licenses/` 下打包 `RetroBox-LICENSE`、`THIRD_PARTY.md`、`PRIVACY.md`、`NES_CORE.md`、`CORES.md`、`freebios-README.txt`、`build-android.sh`、`build-cores-android.sh` 与各核心子目录的源码/脚本/许可。构建脚本检查全部 22 个 ELF 的架构、`0x4000` LOAD 对齐、NativeActivity 入口、全 21 核心 ABI 符号、全量许可/资产归档、ZIP 对齐、apksigner v2/v3 签名、清单 `allowBackup=false`、非 debuggable 标志及 AAB 全部 21 枚核心与宿主原生 `.so.dbg` 符号目录。[手动 CI](../../.github/workflows/android.yml) 通过 `workflow_dispatch` 的 `build_mode=debug|release` 复用同一脚本。静态检查不能替代 16 KiB 真机与真机长稳测试。
 
 ## 离线导入与移除
 
@@ -48,7 +48,7 @@ adb shell am start -n com.retrobox.debug/com.retrobox.MainActivity
 ```
 
 1. 开启飞行模式，点击「导入游戏」，通过系统文件选择器选取一个本地文件。返回取消或选择伪造扩展名的文件时，条目数应不变。
-2. 每个文件最大 128 MiB。后台边复制边计算 SHA-256，按实际字节和 iNES / NES 2.0 头校验，成功后原子提交到应用私有目录。相同内容只保留一条，同名不同内容可按摘要前缀区分。应用无需全盘权限，也不保存 URI 授权。
+2. 卡带类及 N64 平台单文件最大 128 MiB，Arcade / PS1 / NDS / PSP 镜像支持流式导入上限 2 GiB（本地存档单槽上限 128 MiB）。后台边复制边计算 SHA-256，按平台规则与文件头校验（支持 `.nes/.fds/.unf/.unif/.gb/.gbc/.gba/.sfc/.smc/.swc/.fig/.md/.gen/.smd/.bin/.sms/.gg/.pce/.a26/.mvc/.ws/.wsc/.pc2/.ngp/.ngc/.ngpc/.npc/.zip/.7z/.z64/.n64/.v64/.img/.mdf/.ecm/.chd/.nds/.dsi/.iso/.cso/.pbp` 及测试用 `.elf`，拒绝 GameCube / 街机 `GDDD` CHD 魔数、`.nds` 伪装归档或 `.cue`），成功后原子提交到 `files/<platform>/<hash>/game.<ext>`。相同内容只保留一条，同名不同内容可按摘要前缀区分。应用无需全盘权限，也不保存 URI 授权。
 3. 点击卡片启动，首帧后更新最近游玩。退出后移动原文件并结束应用进程，重开后「继续游戏」应从私有副本重新启动最近一款游戏。此入口和点击游戏条目均尝试恢复自动档。
 4. 在详情点击「移出库」后先试取消，再确认。确认只删除本地游戏副本与列表记录，保留源文件和独立存档。卸载应用会清除私有库。A1 的临时测试文件不会自动导入。
 5. 应用禁用系统备份，并分别配置旧版、云备份及设备迁移排除规则。只在隔离设备上用合成数据测试备份恢复和迁移。规则检查不替代实际跨设备迁移。
@@ -64,14 +64,16 @@ adb shell am start -n com.retrobox.debug/com.retrobox.MainActivity
 
 - 在暂停页点「存档 / 读档」。点击槽位可在 0–9 间循环，点「保存」覆盖当前槽位并保留上一版。读档成功后返回暂停页再点「继续游戏」。读档会替换本局进度，必要时先另存一个槽位。
 - 每 15 秒、暂停、进入后台和确认退出时保存自动档，检查 SRAM 变化后单独写入。保存失败时，退出确认页保留本局，清理空间后再点「保存并退出」。从后台回来先停在暂停页。系统强制终止时只能恢复上次成功提交的版本。
-- 存档在应用私有的 `files/saves/nes/〈完整内容哈希〉` 下。自动槽为 99，原生电池数据单独保存为 battery。存档内包含元数据，不可直接当成裸 .sav 使用。加载时校验游戏哈希、平台、槽位、内容摘要和即时档的核心版本。主文件校验失败会尝试上一版。无兼容即时档时保留原件，尝试使用长度匹配的原生存档。
+- 存档在应用私有的 `files/saves/<platform>/〈完整内容哈希〉` 下，核心原生目录位于 `files/core-saves/<platform>/〈哈希〉`。自动槽为 99，原生电池数据单独保存为 battery（跨端统一通过 `battery_game_id` 标识 `BATTERY_SLOT = 101`）。存档内包含元数据，不可直接当成裸 .sav 使用。加载时校验游戏哈希、平台、槽位、内容摘要和即时档的核心版本。主文件校验失败会尝试上一版。无兼容即时档时保留原件，尝试使用长度匹配的原生存档。
 - 「移出库」默认保留存档，重新导入相同内容可继续。要重新开始，可在详情另选「清除存档」并确认。这会删除该游戏的全部本地进度和备份，保留游戏副本。卸载调试包会同时清空应用私有存档。
 
 ## 自动验证
 
-测试会切换前后台并重启调试应用。保持屏幕常亮、竖屏且无遮挡。先导入可持续显示画面和发声的真实游戏，并启动一次再退出，使其排在首行。
+测试会切换前后台并重启调试应用。保持屏幕常亮、竖屏且无遮挡。若使用本地隔离模拟器 `RetroBoxA0`（`ANDROID_AVD_HOME="$PWD/target/android-tools/avd"`），**必须显式传入 `-gpu host` 启用硬件 GPU 渲染**（禁止使用 `swiftshader_indirect` 等软渲染模式，确保启动与画面呈现速度）；先导入可持续显示画面和发声的真实游戏，并启动一次再退出，使其排在首行。
 
 ```sh
+ANDROID_AVD_HOME="$PWD/target/android-tools/avd" "$ANDROID_HOME/emulator/emulator" \
+  -avd RetroBoxA0 -no-snapshot -no-boot-anim -gpu host -screen no-touch -read-only
 adb install -r platforms/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w com.retrobox.debug.test/androidx.test.runner.AndroidJUnitRunner
 python3 platforms/android/smoke.py --seconds 600 --cycles 5 --require-signal
@@ -113,13 +115,11 @@ adb shell wm user-rotation free
 3. 退出游戏后点「详情与存档 → 同步存档与冲突备份」。跨核心版本优先选原生存档 SRAM，桌面普通启动时检查该槽。即时档要求核心版本一致，手动槽同步后可从详情或暂停菜单读档。冲突时可取消、使用云端或保留本机。被替换进度可在同一槽的「冲突备份」离线恢复。
 4. 「移除此设备」清除本机账户与配对，保留游戏和进度。丢失设备时还应撤销服务器授权，在桌面轮换密钥后重新配对。
 
-以下回归需要已安装调试包和仪器测试包的专用 ARM64 模拟器、macOS 桌面核心、Python 3、OpenSSL 及一份按 Start 和 A 后会更新电池存档的本地 NES 游戏。通过 ANDROID_SERIAL 选择模拟器。即时档测试在本机另编与移动端一致的核心，原生存档使用桌面现有核心。
+以下回归需要已安装调试包和仪器测试包的专用 ARM64 模拟器、macOS 桌面核心、Python 3、OpenSSL 及一份按 Start 和 A 后会更新电池存档的本地 NES 游戏。通过 ANDROID_SERIAL 选择模拟器。LAN-E5 起桌面与移动端使用同源 FCEUmm。先按[构建说明](../../prototype/NES_CORE.md#lan-e5-发行核心)更新两端，旧版即时档另行保留。
 
 ```sh
-mkdir -p target/a5-fceu
-tar -xzf target/android-tools/fceumm-e13f3b0210*/source.tar.gz -C target/a5-fceu --strip-components 1
-(cd target/a5-fceu && make -f Makefile.libretro -j6 platform=osx GIT_VERSION=e13f3b0210)
-python3 platforms/android/roundtrip.py --rom "$NES_ROM" --core target/a5-fceu/fceumm_libretro.dylib
+bash prototype/scripts/build-cores-macos.sh fceumm
+python3 platforms/android/roundtrip.py --rom "$NES_ROM" --core platforms/macos/fceumm_libretro.dylib
 python3 prototype/scripts/verify-webdav-https.py
 ```
 
