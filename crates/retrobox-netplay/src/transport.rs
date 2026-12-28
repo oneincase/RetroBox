@@ -38,6 +38,7 @@ impl NetplayAsyncRuntime {
         let thread = std::thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
+                crate::prioritize_lan_thread();
                 let rt = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -134,6 +135,7 @@ pub enum TransportError {
     HandshakeFailed(String),
     CertificateMismatch,
     Protocol(ProtocolError),
+    QueueFull,
     Closed,
     Io(String),
 }
@@ -149,6 +151,7 @@ impl fmt::Display for TransportError {
                 write!(f, "remote host certificate fingerprint mismatch")
             }
             Self::Protocol(p) => write!(f, "{p}"),
+            Self::QueueFull => write!(f, "QUIC send queue full"),
             Self::Closed => write!(f, "QUIC connection closed"),
             Self::Io(e) => write!(f, "transport io error: {e}"),
         }
@@ -421,6 +424,12 @@ pub fn export_tls_sas_material(conn: &quinn::Connection) -> Result<[u8; 32], Tra
     Ok(out)
 }
 
+fn lobby_transport() -> Arc<quinn::TransportConfig> {
+    let mut config = quinn::TransportConfig::default();
+    config.keep_alive_interval(Some(std::time::Duration::from_secs(5)));
+    Arc::new(config)
+}
+
 pub fn build_quic_server_config(
     identity: &RoomIdentity,
 ) -> Result<quinn::ServerConfig, TransportError> {
@@ -439,7 +448,9 @@ pub fn build_quic_server_config(
 
     let quic_crypto = QuicServerConfig::try_from(server_tls)
         .map_err(|e| TransportError::HandshakeFailed(format!("quinn server crypto: {e}")))?;
-    Ok(quinn::ServerConfig::with_crypto(Arc::new(quic_crypto)))
+    let mut config = quinn::ServerConfig::with_crypto(Arc::new(quic_crypto));
+    config.transport_config(lobby_transport());
+    Ok(config)
 }
 
 pub fn build_quic_client_config(
@@ -459,11 +470,14 @@ pub fn build_quic_client_config(
 
     let quic_crypto = QuicClientConfig::try_from(client_tls)
         .map_err(|e| TransportError::HandshakeFailed(format!("quinn client crypto: {e}")))?;
-    Ok(quinn::ClientConfig::new(Arc::new(quic_crypto)))
+    let mut config = quinn::ClientConfig::new(Arc::new(quic_crypto));
+    config.transport_config(lobby_transport());
+    Ok(config)
 }
 
 #[derive(Clone)]
 pub struct QuicPeerChannel {
+    wake: crate::CoordinatorWake,
     ctrl_tx: mpsc::Sender<(WireHeader, NetMessage)>,
     input_tx: mpsc::Sender<(WireHeader, NetMessage)>,
     recv_rx: Arc<tokio::sync::Mutex<mpsc::Receiver<(StreamKind, WireHeader, NetMessage)>>>,
@@ -473,6 +487,10 @@ pub struct QuicPeerChannel {
 }
 
 impl QuicPeerChannel {
+    pub(crate) fn bind_coordinator(&self) {
+        self.wake.bind();
+    }
+
     async fn establish_client(conn: quinn::Connection) -> Result<Self, TransportError> {
         let exporter = export_tls_sas_material(&conn)?;
         let (mut ctrl_send, ctrl_recv) = conn
@@ -534,42 +552,56 @@ impl QuicPeerChannel {
         let (input_tx, mut input_out_rx) = mpsc::channel::<(WireHeader, NetMessage)>(1024);
         let (recv_tx, recv_rx) = mpsc::channel::<(StreamKind, WireHeader, NetMessage)>(1024);
 
+        let writer = conn.clone();
         tokio::spawn(async move {
             while let Some((h, m)) = ctrl_out_rx.recv().await {
                 if write_framed(&mut ctrl_send, h, &m).await.is_err() {
-                    break;
+                    writer.close(1u32.into(), b"netplay stream write failed");
+                    return;
                 }
             }
             let _ = ctrl_send.finish();
         });
+        let writer = conn.clone();
         tokio::spawn(async move {
             while let Some((h, m)) = input_out_rx.recv().await {
                 if write_framed(&mut input_send, h, &m).await.is_err() {
-                    break;
+                    writer.close(1u32.into(), b"netplay stream write failed");
+                    return;
                 }
             }
             let _ = input_send.finish();
         });
 
+        let wake = crate::CoordinatorWake::default();
+        let control_wake = wake.clone();
+        let input_wake = wake.clone();
         let rtx_c = recv_tx.clone();
+        let reader = conn.clone();
         tokio::spawn(async move {
             while let Ok(Some((h, m))) = read_framed(&mut ctrl_recv).await {
                 if rtx_c.send((StreamKind::Control, h, m)).await.is_err() {
                     break;
                 }
+                control_wake.notify();
             }
+            reader.close(1u32.into(), b"netplay stream ended");
         });
+        let reader = conn.clone();
         tokio::spawn(async move {
             while let Ok(Some((h, m))) = read_framed(&mut input_recv).await {
                 if recv_tx.send((StreamKind::Input, h, m)).await.is_err() {
                     break;
                 }
+                input_wake.notify();
             }
+            reader.close(1u32.into(), b"netplay stream ended");
         });
 
         Self {
             ctrl_tx,
             input_tx,
+            wake,
             recv_rx: Arc::new(tokio::sync::Mutex::new(recv_rx)),
             tls_exporter_32,
             conn,
@@ -602,8 +634,25 @@ impl QuicPeerChannel {
             StreamKind::Control => &self.ctrl_tx,
             StreamKind::Input => &self.input_tx,
         };
-        tx.try_send((header, msg))
-            .map_err(|_| TransportError::Closed)
+        tx.try_send((header, msg)).map_err(queue_error)
+    }
+
+    // 仅由独立协调线程调用。队满时等待同一条消息，禁止后续帧越过它。
+    pub(crate) fn send_critical(
+        &self, stream: StreamKind, header: WireHeader, msg: NetMessage,
+    ) -> Result<(), TransportError> {
+        if self.is_closed() {
+            return Err(TransportError::Closed);
+        }
+        let tx = match stream {
+            StreamKind::Control => &self.ctrl_tx,
+            StreamKind::Input => &self.input_tx,
+        };
+        let result = enqueue_critical(tx, (header, msg), std::time::Duration::from_millis(50));
+        if result.is_err() {
+            self.close(1, b"netplay send failed");
+        }
+        result
     }
 
     pub async fn recv(&self) -> Option<(StreamKind, WireHeader, NetMessage)> {
@@ -719,5 +768,170 @@ impl QuicLanGuest {
             }
         })?;
         QuicPeerChannel::establish_client(conn).await
+    }
+}
+
+fn queue_error<T>(err: mpsc::error::TrySendError<T>) -> TransportError {
+    match err {
+        mpsc::error::TrySendError::Full(_) => TransportError::QueueFull,
+        mpsc::error::TrySendError::Closed(_) => TransportError::Closed,
+    }
+}
+
+fn enqueue_critical<T>(
+    tx: &mpsc::Sender<T>,
+    mut value: T,
+    budget: std::time::Duration,
+) -> Result<(), TransportError> {
+    let started = std::time::Instant::now();
+    loop {
+        match tx.try_send(value) {
+            Ok(()) => return Ok(()),
+            Err(mpsc::error::TrySendError::Full(item)) if started.elapsed() < budget => {
+                value = item;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(err) => return Err(queue_error(err)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn full_stream_preserves_order_or_reports_failure() {
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(1).unwrap();
+        assert!(matches!(
+            enqueue_critical(&tx, 2, Duration::from_millis(5)),
+            Err(TransportError::QueueFull)
+        ));
+        let consumer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            assert_eq!(rx.blocking_recv(), Some(1));
+            assert_eq!(rx.blocking_recv(), Some(2));
+        });
+        enqueue_critical(&tx, 2, Duration::from_secs(1)).unwrap();
+        consumer.join().unwrap();
+        assert!(matches!(
+            enqueue_critical(&tx, 3, Duration::ZERO),
+            Err(TransportError::Closed)
+        ));
+    }
+
+    #[test]
+    fn critical_packets_wait_in_order_and_stalled_stream_closes_both_peers() {
+        use crate::protocol::PauseReason;
+        use retrobox_domain::netplay::{NetplayPortInput, NETPLAY_PORTS};
+
+        let runtime = NetplayAsyncRuntime::start("test-backpressure").unwrap();
+        for blocked in [StreamKind::Input, StreamKind::Control] {
+            let (_endpoint, host, mut guest) = runtime.run_blocking(async {
+                let identity = RoomIdentity::generate_ephemeral().unwrap();
+                let endpoint = QuicLanHost::bind("127.0.0.1:0".parse().unwrap(), &identity).unwrap();
+                let connect = tokio::spawn(QuicLanGuest::connect(
+                    endpoint.local_addr,
+                    identity.cert_fingerprint,
+                ));
+                let (_, host) = endpoint.accept_peer().await.unwrap();
+                (endpoint, host, connect.await.unwrap().unwrap())
+            });
+            // Replace just the outbound queues, leaving the real connection and
+            // both pumps alive so that the peer must observe a transport close.
+            let _original = guest.clone();
+            let (tx, mut rx) = mpsc::channel(1);
+            match blocked {
+                StreamKind::Input => guest.input_tx = tx,
+                StreamKind::Control => guest.ctrl_tx = tx,
+            }
+            let packets = [
+                NetMessage::Input {
+                    epoch: 1,
+                    target_frame: 2,
+                    seat: 1,
+                    port_input: NetplayPortInput::default(),
+                },
+                NetMessage::Commit {
+                    epoch: 1,
+                    frame: 2,
+                    ports: [NetplayPortInput::default(); NETPLAY_PORTS],
+                },
+                NetMessage::Digest {
+                    epoch: 1,
+                    checkpoint_frame: 59,
+                    input_chain_sha256: [0; 32],
+                    state_sha256: [1; 32],
+                    sram_sha256: [2; 32],
+                },
+                NetMessage::PauseAt {
+                    epoch: 1,
+                    barrier_frame: 59,
+                    reason: PauseReason::UserMenu,
+                },
+                NetMessage::Resume {
+                    prev_epoch: 1,
+                    new_epoch: 2,
+                    barrier_frame: 59,
+                    new_delay: 3,
+                    start_delay_ms: 0,
+                },
+            ];
+            for msg in packets
+                .into_iter()
+                .filter(|m| m.msg_type().stream_kind() == blocked)
+            {
+                let header = WireHeader {
+                    major: crate::PROTOCOL_MAJOR,
+                    msg_type: msg.msg_type(),
+                    room_id: [1; 16],
+                    epoch: 1,
+                    seq: 1,
+                };
+                guest.try_send(blocked, header, msg.clone()).unwrap();
+                assert_eq!(
+                    guest.try_send(blocked, header, msg.clone()),
+                    Err(TransportError::QueueFull)
+                );
+                let next = WireHeader { seq: 2, ..header };
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        std::thread::sleep(Duration::from_millis(3));
+                        assert_eq!(rx.blocking_recv(), Some((header, msg.clone())));
+                    });
+                    guest.send_critical(blocked, next, msg.clone()).unwrap();
+                });
+                assert_eq!(rx.try_recv().unwrap(), (next, msg));
+            }
+            let msg = match blocked {
+                StreamKind::Input => NetMessage::Progress {
+                    epoch: 1,
+                    local_executed_frame: 60,
+                },
+                StreamKind::Control => NetMessage::Leave {
+                    reason: "done".into(),
+                },
+            };
+            let header = WireHeader {
+                major: crate::PROTOCOL_MAJOR,
+                msg_type: msg.msg_type(),
+                room_id: [1; 16],
+                epoch: 1,
+                seq: 3,
+            };
+            guest.try_send(blocked, header, msg.clone()).unwrap();
+            assert_eq!(
+                guest.send_critical(blocked, header, msg),
+                Err(TransportError::QueueFull)
+            );
+            assert!(guest.is_closed());
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while !host.is_closed() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(host.is_closed());
+        }
     }
 }

@@ -109,7 +109,6 @@ if (Test-Path $FreeJ2mePatch) {
 
 $BuildbotBase = "https://buildbot.libretro.com/nightly/windows/x86_64/latest"
 $BuildbotCores = @(
-    "fceumm_libretro.dll",
     "melonds_libretro.dll",
     "gambatte_libretro.dll",
     "mgba_libretro.dll",
@@ -132,6 +131,19 @@ $BuildbotCores = @(
     "dolphin_libretro.dll",
     "pcsx2_libretro.dll"
 )
+
+if ($Filter -in @("all", "fceumm", "fceumm_libretro.dll")) {
+    $bash = if ($env:RETROBOX_MSYS_BASH) { $env:RETROBOX_MSYS_BASH } else { "C:\msys64\usr\bin\bash.exe" }
+    if (-not (Test-Path $bash)) { throw "FCEUmm requires MSYS2 MINGW64" }
+    Push-Location $Workspace
+    try {
+        & $bash -c 'export PATH=/mingw64/bin:/usr/bin:$PATH; unset CC; bash prototype/scripts/build-fceumm.sh windows platforms/windows-x86_64 platforms/windows-x86_64/licenses'
+        if ($LASTEXITCODE -ne 0) { throw "FCEUmm build or state probe failed" }
+    } finally {
+        Pop-Location
+    }
+    if ($Filter -ne "all") { return }
+}
 
 if ($FetchBuildbot) {
     Write-Host "[cores-win] Fetching nightly x86_64 cores from Libretro buildbot -> $OutDir"
@@ -421,7 +433,7 @@ if (-not $SkipJre) {
 }
 
 if ($Filter -eq "all") {
-    $expectedList = $BuildbotCores + @("ruffle_libretro.dll", "freej2me_libretro.dll")
+    $expectedList = $BuildbotCores + @("fceumm_libretro.dll", "ruffle_libretro.dll", "freej2me_libretro.dll")
     if ($BuildVita3k) { $expectedList += "vita3k_libretro.dll" }
     if ($BuildCemu) { $expectedList += "cemu_libretro.dll" }
     $missingCores = @()
@@ -436,7 +448,9 @@ if ($Filter -eq "all") {
 
 # 归档开源许可证与核心构建溯源清单（LEGAL-001）
 $LicOut = Join-Path $OutDir "licenses"
-if (Test-Path $LicOut) { Remove-Item -Recurse -Force $LicOut }
+if (Test-Path $LicOut) {
+    Get-ChildItem -LiteralPath $LicOut -Force | Where-Object { $_.Name -ne "fceumm" } | Remove-Item -Recurse -Force
+}
 New-Item -ItemType Directory -Force -Path $LicOut | Out-Null
 $RootLicense = Join-Path $Workspace "LICENSE"
 if (Test-Path $RootLicense) { Copy-Item -Force $RootLicense (Join-Path $LicOut "RetroBox-LICENSE") }
@@ -455,7 +469,8 @@ foreach ($repo in Get-ChildItem -Path $SrcRoot -Directory -ErrorAction SilentlyC
 }
 Set-Content -Path (Join-Path $LicOut "CORES-PROVENANCE.txt") -Encoding Ascii -Value @"
 RetroBox Windows x86_64 core provenance (26 cores / 28 platforms):
-- Buildbot nightly cores: https://buildbot.libretro.com/nightly/windows/x86_64/latest/
+- FCEUmm: libretro/libretro-fceumm (see fceumm/build.txt and source.tgz)
+- Other Buildbot nightly cores: https://buildbot.libretro.com/nightly/windows/x86_64/latest/
 - Citra fork base: https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
   Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds,resscale}.patch
 - Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)

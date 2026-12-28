@@ -255,6 +255,17 @@ export component AppWindow inherits Window {
     in-out property <bool> netplay-open: false;
     in-out property <bool> netplay-in-match: false;
     in-out property <string> netplay-role: "host";
+    in-out property <[string]> netplay-nearby;
+    in-out property <bool> netplay-searching;
+    in-out property <bool> netplay-public;
+    in-out property <bool> netplay-connecting;
+    in-out property <bool> netplay-needs-game;
+    callback netplay-refresh-rooms();
+    in-out property <string> netplay-required-platform;
+    in-out property <string> netplay-arcade-label;
+    in-out property <string> netplay-next-core;
+    callback netplay-switch-arcade();
+    callback netplay-find-game(string, string, string);
     in-out property <bool> netplay-active: false;
     in-out property <string> netplay-phase: "idle";
     in-out property <bool> netplay-in-single-player: false;
@@ -2331,6 +2342,7 @@ export component AppWindow inherits Window {
             stall-warning: root.netplay-stall-warning;
             desynced: root.netplay-desynced;
             desync-frame: root.netplay-desync-frame;
+            hud-summary: root.netplay-hud-summary;
             has-trace: root.netplay-has-trace;
             resume-delay <=> root.netplay-resume-delay;
             request-resume(d) => { root.netplay-request-resume(d); }
@@ -2346,10 +2358,20 @@ export component AppWindow inherits Window {
             open <=> root.netplay-open;
             text-edit-active <=> root.text-edit-active;
             role: root.netplay-role;
+            nearby: root.netplay-nearby;
+            searching: root.netplay-searching;
+            public-room <=> root.netplay-public;
+            connecting: root.netplay-connecting;
+            required-platform: root.netplay-required-platform;
+            needs-game: root.netplay-needs-game;
+            refresh-rooms => { root.netplay-refresh-rooms(); }
             active: root.netplay-active;
             phase: root.netplay-phase;
             in-single-player: root.netplay-in-single-player;
             selected-game: root.netplay-game;
+            arcade-label: root.netplay-arcade-label;
+            next-core: root.netplay-next-core;
+            switch-arcade => { root.netplay-switch-arcade(); }
             game-supported: root.netplay-game-supported;
             rom-sha-short: root.netplay-rom-sha-short;
             selected-rom-path-hint: root.netplay-rom-path-hint;

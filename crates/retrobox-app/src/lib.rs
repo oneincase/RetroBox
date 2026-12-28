@@ -20,6 +20,8 @@ pub mod library_presenter;
 #[doc(hidden)]
 pub mod macos_shell;
 #[doc(hidden)]
+mod netplay_lobby;
+mod lan_accept;
 pub mod netplay_probe;
 #[doc(hidden)]
 pub mod netplay_qr;
@@ -136,6 +138,9 @@ pub fn run_desktop() -> Result<(), slint::PlatformError> {
             std::process::exit(1);
         }
         return Ok(());
+    }
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--lan-accept")) {
+        std::process::exit(lan_accept::run());
     }
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--netplay-probe")) {
         let args: Vec<std::ffi::OsString> = env::args_os().skip(2).collect();

@@ -7,6 +7,7 @@ license = "GPL-3.0"
 [dependencies]
 retrobox-domain = { path = "../retrobox-domain" }
 retrobox-video = { path = "../retrobox-video" }
+sha2 = "0.10"
 libloading = "0.8"
 cpal = "0.15"
 gilrs = "0.10"

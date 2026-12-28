@@ -1840,7 +1840,7 @@ fn fceumm_lan_c_injected_desync_halts_cleanly_and_exports_trace() {
 
     // 等待第 59 帧检查点触发失步检测与局势冻结
     let h_desync = poll_live_until(&host, "desync detected at 59", Duration::from_secs(12), |s| {
-        matches!(s.phase, Some(SessionPhase::Desynced { .. }))
+        matches!(s.phase, Some(SessionPhase::Desynced { .. })) && s.exported_trace_bytes.is_some()
     });
     assert!(matches!(
         h_desync.phase,
@@ -1864,6 +1864,9 @@ fn fceumm_lan_c_injected_desync_halts_cleanly_and_exports_trace() {
         })
     ));
 
+    assert!(g_desync.exported_trace_bytes.is_none());
+    assert!(!format_live_hud_banner(&g_desync, true).unwrap().contains(".trace"));
+
     // 通过 NetplayCoordinator 写出脱敏 .trace 文件并验证其离线结构
     let trace_dir = dir.path().join("traces");
     let mut coord = NetplayCoordinator::new();
@@ -1886,14 +1889,46 @@ fn fceumm_lan_c_injected_desync_halts_cleanly_and_exports_trace() {
 #[test]
 #[ignore = "needs fceumm_libretro in platforms/"]
 fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_loop() {
-    run_on_slint_thread(|| {
-    let dir = TempDirGuard::new("fceumm-land-ui");
-    let rom_bytes = HomebrewSample::BatterySram2p.build_ines_rom();
-    let rom_path = dir.path().join("battery_sram_2p.nes");
-    std::fs::write(&rom_path, &rom_bytes).unwrap();
-    let rom_hex = HomebrewSample::BatterySram2p.rom_sha256_hex();
+    exercise_host_lobby("nes", HomebrewSample::BatterySram2p.build_ines_rom());
+}
 
-    // 预置个人库、个人 SRAM 与引擎：验证通过真实 Slint 详情入口进联机绝不改动个人存档。
+fn peer_fingerprint(path: &Path, bytes: &[u8]) -> SessionFingerprint {
+    let profile = retrobox_domain::netplay::lan_game_profile(path).unwrap();
+    if profile.platform == "arcade" {
+        return retrobox_app::netplay_session::inspect_lan_game(
+            Path::new(env!("CARGO_BIN_EXE_retrobox")), path, bytes,
+        ).unwrap();
+    }
+    let core = load_platform_core(retrobox_domain::platform::profile_for(profile.platform).unwrap()).unwrap();
+    let fps = match profile.platform {
+        "nes" => 60_098,
+        "snes" => 60_099,
+        "megadrive" => 59_923,
+        "pce" => 59_826,
+        "atari2600" => 59_920,
+        _ => unreachable!(),
+    };
+    SessionFingerprint::for_profile(
+        profile, bytes, core.identity.clone(), "NTSC", fps, FieldPresenceDigest::Missing,
+    )
+}
+
+fn exercise_host_lobby(ext: &'static str, rom_bytes: Vec<u8>) {
+    exercise_host_file(format!("test.{ext}"), rom_bytes);
+}
+
+fn exercise_host_file(name: String, rom_bytes: Vec<u8>) {
+    exercise_host_route(name, rom_bytes, None);
+}
+
+fn exercise_host_route(name: String, rom_bytes: Vec<u8>, route: Option<retrobox_domain::netplay::ArcadeRoute>) {
+    run_on_slint_thread(move || {
+    let dir = TempDirGuard::new("land-host-ui");
+    let rom_path = dir.path().join(name);
+    std::fs::write(&rom_path, &rom_bytes).unwrap();
+    let rom_hex = hex32(&sha256_bytes(&rom_bytes));
+    lan_multicore::stage_test_bios(&rom_path);
+    let platform = retrobox_domain::netplay::lan_game_profile(&rom_path).unwrap().platform;
     let sram_dir = dir.path().join("sram");
     std::fs::create_dir_all(&sram_dir).unwrap();
     let lib_root = dir.path().join("library");
@@ -1932,7 +1967,7 @@ fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_l
     let detail_card = retrobox_ui::LibraryGame {
         game_id: entry.id.clone().into(),
         title: entry.title.clone().into(),
-        platform: "NES".into(),
+        platform: retrobox_domain::platform::display_for(platform).into(),
         ..Default::default()
     };
     ui.set_detail(detail_card);
@@ -1982,25 +2017,19 @@ fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_l
         }
     };
 
-    // 用 Slint Timer 推进事件循环，验证完整房主 UI <-> 真实 FCEUmm QUIC 客机闭环
+    // 用 Slint Timer 推进事件循环，验证完整房主 UI <-> 真实 QUIC 客机闭环
     let stage = Rc::new(RefCell::new(0u32));
     let guest_holder: Rc<RefCell<Option<LiveMatchRunner>>> = Rc::new(RefCell::new(None));
     let guest_prefix = format!("lan-d-guest-{}", std::process::id());
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_retrobox"));
-    let profile = netplay_profile_for("nes").unwrap();
-    let fp_guest = build_nes_fingerprint_from_rom(
-        &rom_bytes,
-        retrobox_app::app_context::load_platform_core(
-            retrobox_domain::platform::profile_for("nes").unwrap(),
-        )
-        .unwrap()
-        .identity
-        .clone(),
-        "NTSC",
-        60_098,
-        FieldPresenceDigest::Missing,
-    );
-
+    let profile = netplay_profile_for(platform).unwrap();
+    let fp_guest = if let Some(route) = route {
+        retrobox_app::netplay_session::inspect_lan_game_with_route(
+            Path::new(env!("CARGO_BIN_EXE_retrobox")), &rom_path, &rom_bytes, Some(route),
+        ).unwrap()
+    } else {
+        peer_fingerprint(&rom_path, &rom_bytes)
+    };
     let pause_check_exec = Rc::new(RefCell::new(-1i32));
     let ui_weak = ui.as_weak();
     let guest_cell = Rc::clone(&guest_holder);
@@ -2026,8 +2055,10 @@ fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_l
         pump_ui_once();
     };
 
+    let mut did_switch = false;
     let mut did_create = false;
     let mut did_spawn_guest = false;
+    let mut replaced_invite = None;
     let mut did_probe = false;
     let mut did_start = false;
     let mut opened_pause = false;
@@ -2039,7 +2070,7 @@ fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_l
     while !*ff.borrow() {
         assert!(
             started.elapsed() < Duration::from_secs(40),
-            "LAN-D UI + FCEUmm close-loop timed out at flags: create={did_create} guest={did_spawn_guest} probe={did_probe} start={did_start} pause={opened_pause} sync_pause={did_sync_pause} resume={did_resume} rematch={did_rematch} leave={did_leave} page={} phase={} err={}",
+            "LAN-D UI + {platform} close-loop timed out at flags: create={did_create} guest={did_spawn_guest} probe={did_probe} start={did_start} pause={opened_pause} sync_pause={did_sync_pause} resume={did_resume} rematch={did_rematch} leave={did_leave} page={} phase={} err={}",
             ui.get_current_page(),
             ui.get_netplay_phase(),
             ui.get_netplay_error_message(),
@@ -2047,6 +2078,16 @@ fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_l
         step_event_loop(10);
 
         if !did_create && ui.get_netplay_game_supported() && ui.get_netplay_interfaces().row_count() > 0 {
+            if route == Some(retrobox_domain::netplay::ArcadeRoute::Mame) {
+                if !did_switch {
+                    assert_eq!(ui.get_netplay_next_core(), "MAME");
+                    ui.invoke_netplay_switch_arcade();
+                    did_switch = true;
+                    continue;
+                }
+                if ui.get_netplay_next_core() == "..." { continue; }
+                assert!(ui.get_netplay_arcade_label().starts_with("MAME"), "{}", ui.get_netplay_error_message());
+            }
             let ifaces = ui.get_netplay_interfaces();
             let lo_idx = (0..ifaces.row_count())
                 .find(|&idx| ifaces.row_data(idx).unwrap().contains("127.0.0.1"))
@@ -2059,6 +2100,21 @@ fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_l
         }
         if did_create && !did_spawn_guest && ui.get_netplay_active() && !ui.get_netplay_invite_code().is_empty() {
             assert!(ui.get_netplay_invite_qr().size().width >= 45);
+            if platform == "nes" {
+                if let Some(old) = &replaced_invite {
+                    assert_ne!(old, &ui.get_netplay_invite_code());
+                    assert!(ui.get_netplay_invite_seconds_left() > 0);
+                } else {
+                    replaced_invite = Some(ui.get_netplay_invite_code());
+                    ui.invoke_netplay_refresh_invite();
+                    ui.invoke_netplay_revoke_invite();
+                    ui.invoke_netplay_refresh_invite();
+                    assert!(ui.get_netplay_invite_code().is_empty());
+                    assert_eq!(ui.get_netplay_invite_qr().size().width, 0);
+                    assert_eq!(ui.get_netplay_invite_seconds_left(), 0);
+                    continue;
+                }
+            }
             let inv = OfflineInvite::decode_compact(
                 ui.get_netplay_invite_code().as_str(),
                 SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
@@ -2076,12 +2132,12 @@ fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_l
                     rom_sha256_hex: rom_hex_g.clone(),
                     record_trace: false,
                 },
-                remote_worker_factory(
+                retrobox_app::netplay_session::remote_worker_factory_with_handle(
                     bin.clone(),
                     rom_path_g.clone(),
                     gp.clone(),
                     profile.warmup_frames,
-                    DisplayOptions::default(),
+                    DisplayOptions::default(), None, Some(fp_g.clone()),
                 ),
             )
             .unwrap();
@@ -2090,6 +2146,9 @@ fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_l
             continue;
         }
         if did_spawn_guest && !did_probe && ui.get_netplay_phase() == "lobby" {
+            assert!(ui.get_netplay_invite_code().is_empty());
+            assert_eq!(ui.get_netplay_invite_qr().size().width, 0);
+            assert_eq!(ui.get_netplay_invite_seconds_left(), 0);
             if let Some(g) = guest_cell.borrow().as_ref() {
                 let _ = g.send(LiveCommand::SetReady(true));
             }
@@ -2155,6 +2214,10 @@ fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_l
             did_leave = true;
             continue;
         }
+        if ui.get_netplay_in_match() {
+            assert_eq!(runtime.borrow().platform, platform);
+            assert_eq!(ui.get_current_game_platform().as_str(), retrobox_domain::platform::display_for(platform));
+        }
         if did_leave && !ui.get_netplay_in_match() && !ui.get_netplay_active() {
             *ff.borrow_mut() = true;
         }
@@ -2179,19 +2242,47 @@ fn fceumm_lan_d_slint_host_ui_to_quic_guest_full_open_play_pause_rematch_leave_l
 #[test]
 #[ignore = "needs fceumm_libretro in platforms/"]
 fn fceumm_lan_d_slint_guest_ui_path_b_manual_sas_approval_start_and_leave_loop() {
-    run_on_slint_thread(|| {
-    let dir = TempDirGuard::new("fceumm-land-guest-ui");
-    let rom_bytes = HomebrewSample::BatterySram2p.build_ines_rom();
-    let rom_path = dir.path().join("battery_sram_2p.nes");
-    std::fs::write(&rom_path, &rom_bytes).unwrap();
-    let rom_hex = HomebrewSample::BatterySram2p.rom_sha256_hex();
+    exercise_guest_lobby("nes", HomebrewSample::BatterySram2p.build_ines_rom());
+}
 
+fn exercise_guest_lobby(ext: &'static str, rom_bytes: Vec<u8>) {
+    exercise_guest_file(format!("test.{ext}"), rom_bytes);
+}
+
+fn exercise_guest_file(name: String, rom_bytes: Vec<u8>) {
+    exercise_guest_route(name, rom_bytes, None);
+}
+
+fn exercise_guest_route(name: String, rom_bytes: Vec<u8>, route: Option<retrobox_domain::netplay::ArcadeRoute>) {
+    exercise_guest_exit(name, rom_bytes, route, false);
+}
+
+#[test]
+#[ignore = "needs fceumm_libretro in platforms/"]
+fn fceumm_guest_detaches_after_host_disconnect_before_leaving_room() {
+    exercise_guest_exit("test.nes".into(), HomebrewSample::BatterySram2p.build_ines_rom(), None, true);
+}
+
+fn exercise_guest_exit(
+    name: String, rom_bytes: Vec<u8>,
+    route: Option<retrobox_domain::netplay::ArcadeRoute>, disconnect: bool,
+) {
+    run_on_slint_thread(move || {
+    let dir = TempDirGuard::new("land-guest-ui");
+    let rom_path = dir.path().join(name);
+    std::fs::write(&rom_path, &rom_bytes).unwrap();
+    let rom_hex = hex32(&sha256_bytes(&rom_bytes));
+    lan_multicore::stage_test_bios(&rom_path);
+    let platform = retrobox_domain::netplay::lan_game_profile(&rom_path).unwrap().platform;
     let sram_dir = dir.path().join("sram");
     std::fs::create_dir_all(&sram_dir).unwrap();
     let sync_root = dir.path().join("sync");
     std::fs::create_dir_all(&sync_root).unwrap();
 
     let mut lib = GameLibrary::open(dir.path().join("library.tsv")).unwrap();
+    let other = dir.path().join("aaa_other_game.nes");
+    std::fs::write(&other, HomebrewSample::JoypadEcho.build_ines_rom()).unwrap();
+    lib.upsert_entry(GameLibrary::build_entry(&other).unwrap());
     let entry = GameLibrary::build_entry(&rom_path).unwrap();
     lib.upsert_entry(entry.clone());
     lib.save().unwrap();
@@ -2199,20 +2290,15 @@ fn fceumm_lan_d_slint_guest_ui_path_b_manual_sas_approval_start_and_leave_loop()
     let sram_before = snapshot_tree_files(&sram_dir);
     let sync_before = snapshot_tree_files(&sync_root);
 
-    // 1) 启动真实 FCEUmm 房主作为远端对端（允许 Path B 手动直连 + SAS 审校）
-    let profile = netplay_profile_for("nes").unwrap();
-    let core = retrobox_app::app_context::load_platform_core(
-        retrobox_domain::platform::profile_for("nes").unwrap(),
-    )
-    .unwrap();
-    let mut fp_host = build_nes_fingerprint_from_rom(
-        &rom_bytes,
-        core.identity.clone(),
-        "NTSC",
-        60_098,
-        FieldPresenceDigest::Missing,
-    );
-    fp_host.max_players = profile.max_players;
+    // 1) 启动真实核心房主作为远端对端（允许 Path B 手动直连 + SAS 审校）
+    let profile = netplay_profile_for(platform).unwrap();
+    let fp_host = if let Some(route) = route {
+        retrobox_app::netplay_session::inspect_lan_game_with_route(
+            Path::new(env!("CARGO_BIN_EXE_retrobox")), &rom_path, &rom_bytes, Some(route),
+        ).unwrap()
+    } else {
+        peer_fingerprint(&rom_path, &rom_bytes)
+    };
     let id = retrobox_netplay::invite::RoomIdentity::generate_ephemeral().unwrap();
     let host_prefix = format!("lan-d-pathb-host-{}", std::process::id());
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_retrobox"));
@@ -2224,7 +2310,7 @@ fn fceumm_lan_d_slint_guest_ui_path_b_manual_sas_approval_start_and_leave_loop()
                 host_name: "PathBHost".into(),
                 room_id: [0x55; 16],
                 host_cert_fingerprint: id.cert_fingerprint,
-                fingerprint: fp_host,
+                fingerprint: fp_host.clone(),
                 delay_frames: 1,
                 warmup_frames: profile.warmup_frames,
                 checkpoint_interval: profile.checkpoint_interval,
@@ -2235,12 +2321,12 @@ fn fceumm_lan_d_slint_guest_ui_path_b_manual_sas_approval_start_and_leave_loop()
             rom_sha256_hex: rom_hex,
             record_trace: false,
         },
-        remote_worker_factory(
+        retrobox_app::netplay_session::remote_worker_factory_with_handle(
             bin,
             rom_path.clone(),
             host_prefix.clone(),
             profile.warmup_frames,
-            DisplayOptions::default(),
+            DisplayOptions::default(), None, Some(fp_host.clone()),
         ),
     )
     .unwrap();
@@ -2320,6 +2406,7 @@ fn fceumm_lan_d_slint_guest_ui_path_b_manual_sas_approval_start_and_leave_loop()
     let mut did_ready = false;
     let mut did_host_start = false;
     let mut did_leave = false;
+    let mut disconnected = false;
     let mut finished = false;
 
     while !finished {
@@ -2332,7 +2419,8 @@ fn fceumm_lan_d_slint_guest_ui_path_b_manual_sas_approval_start_and_leave_loop()
         );
         step_event_loop(10);
 
-        if !did_join && ui.get_netplay_game_supported() {
+        if !did_join {
+            assert!(!ui.get_netplay_game_supported(), "joining must not require a preselected ROM");
             ui.set_netplay_role("guest".into());
             ui.set_netplay_join_mode("manual".into());
             ui.set_netplay_nickname("MacGuestUi".into());
@@ -2356,6 +2444,8 @@ fn fceumm_lan_d_slint_guest_ui_path_b_manual_sas_approval_start_and_leave_loop()
             }
         }
         if did_approve_sas && !did_ready && ui.get_netplay_phase() == "lobby" {
+            assert_eq!(ui.get_netplay_game().game_id.as_str(), entry.id);
+            assert!(!ui.get_netplay_needs_game());
             if !ui.get_netplay_local_ready() {
                 ui.invoke_netplay_toggle_ready();
             }
@@ -2379,9 +2469,39 @@ fn fceumm_lan_d_slint_guest_ui_path_b_manual_sas_approval_start_and_leave_loop()
             && ui.get_netplay_verified_frame() >= 30
             && ui.get_game_frame().size().width > 0
         {
+            if disconnect {
+                if !disconnected {
+                    host.send(LiveCommand::Shutdown("host left".into())).unwrap();
+                    disconnected = true;
+                }
+                continue;
+            }
+            // Withhold video consumption beyond the six-frame queue capacity.
+            // The authorized simulation thread must continue to supply PCM.
+            let before = runtime.borrow().audio.submitted_frames();
+            assert!(runtime.borrow().remote.as_ref().unwrap().has_lan_audio());
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while runtime.borrow().audio.submitted_frames() < before + 8000 {
+                assert!(Instant::now() < deadline, "audio blocked behind the Slint consumer");
+                std::thread::sleep(Duration::from_millis(5));
+            }
             ui.invoke_netplay_leave_room();
             did_leave = true;
             continue;
+        }
+        if disconnected && !did_leave && ui.get_netplay_phase() == "ended" {
+            assert!(ui.get_netplay_open());
+            assert!(!ui.get_netplay_in_match());
+            assert!(!ui.get_netplay_error_message().is_empty());
+            assert!(!runtime.borrow().is_lan_match());
+            assert!(runtime.borrow().remote.is_none());
+            assert!(!runtime.borrow().has_game());
+            ui.invoke_netplay_leave_room();
+            did_leave = true;
+        }
+        if ui.get_netplay_in_match() {
+            assert_eq!(runtime.borrow().platform, platform);
+            assert_eq!(ui.get_current_game_platform().as_str(), retrobox_domain::platform::display_for(platform));
         }
         if did_leave && !ui.get_netplay_in_match() && !ui.get_netplay_active() {
             finished = true;
@@ -2398,4 +2518,157 @@ fn fceumm_lan_d_slint_guest_ui_path_b_manual_sas_approval_start_and_leave_loop()
     assert_no_temp_isolation_dirs_with_prefix(&host_prefix);
     assert_no_temp_isolation_dirs_with_prefix(&format!("lan-guest-{}", std::process::id()));
     });
+}
+
+mod lan_multicore;
+#[test]
+#[ignore = "requires RETROBOX_LAN_NES_ROM and the pinned FCEUmm release core"]
+fn lan_e5_real_game_quic_av_continuity() {
+    use retrobox_app::netplay_session::{inspect_lan_game, remote_worker_factory_with_handle};
+    let rom =
+        PathBuf::from(std::env::var_os("RETROBOX_LAN_NES_ROM").expect("supply a local NES game"));
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_retrobox"));
+    let bytes = std::fs::read(&rom).unwrap();
+    let fp = inspect_lan_game(&exe, &rom, &bytes).unwrap();
+    assert_eq!(fp.platform, "nes");
+    assert_eq!(fp, inspect_lan_game(&exe, &rom, &bytes).unwrap());
+    let rom_hex = hex32(&sha256_bytes(&bytes));
+    let warmup = netplay_profile_for("nes").unwrap().warmup_frames;
+    let slots = [Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None))];
+    let factory = |index: usize| {
+        remote_worker_factory_with_handle(
+            exe.clone(),
+            rom.clone(),
+            format!("e5-{}-{index}", std::process::id()),
+            warmup,
+            DisplayOptions::default(),
+            Some(slots[index].clone()),
+            Some(fp.clone()),
+        )
+    };
+    let id = RoomIdentity::generate_ephemeral().unwrap();
+    let (host, init) = LiveMatchRunner::start_host(
+        LiveHostLaunchConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            identity: id.clone(),
+            host_cfg: HostConfig {
+                host_name: "host".into(),
+                room_id: rand::random(),
+                host_cert_fingerprint: id.cert_fingerprint,
+                fingerprint: fp.clone(),
+                delay_frames: 3,
+                warmup_frames: warmup,
+                checkpoint_interval: 60,
+                allow_manual_endpoints: false,
+                digest_timeout_ms: 5000,
+                liveness_timeout_ms: 10000,
+            },
+            rom_sha256_hex: rom_hex.clone(),
+            record_trace: true,
+        },
+        factory(0),
+    )
+    .unwrap();
+    host.send(LiveCommand::IssueInvite {
+        seat_token: rand::random(),
+        ttl_secs: 120,
+    })
+    .unwrap();
+    let snapshot = poll_live_until(&host, "invite", Duration::from_secs(5), |s| {
+        s.last_invite_code.is_some()
+    });
+    let invitation = OfflineInvite::decode_compact(
+        snapshot.last_invite_code.as_deref().unwrap(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    let (guest, _) = LiveMatchRunner::start_guest(
+        LiveGuestLaunchConfig {
+            server_addr: init.local_addr.unwrap(),
+            expected_host_cert_fp: id.cert_fingerprint,
+            guest_name: "guest".into(),
+            join_mode: GuestJoinMode::OfflineInvite(invitation),
+            fingerprint: fp.clone(),
+            rom_sha256_hex: rom_hex,
+            record_trace: true,
+        },
+        factory(1),
+    )
+    .unwrap();
+    poll_live_until(&guest, "compatibility", Duration::from_secs(5), |s| {
+        s.compat_report.as_ref().is_some_and(|r| r.compatible)
+    });
+    for peer in [&host, &guest] {
+        peer.send(LiveCommand::SetReady(true)).unwrap();
+    }
+    poll_live_until(&host, "ready", Duration::from_secs(5), |s| {
+        s.seats.len() == 2 && s.seats.iter().all(|seat| seat.ready)
+    });
+    host.send(LiveCommand::StartMatch).unwrap();
+    for peer in [&host, &guest] {
+        poll_live_until(peer, "running", Duration::from_secs(10), |s| {
+            s.phase == Some(SessionPhase::Running)
+        });
+    }
+    let workers = slots.map(|s| s.lock().unwrap().take().unwrap().remote);
+    let frames = std::env::var("RETROBOX_LAN_FRAMES").map_or(3600, |v| v.parse::<u64>().unwrap());
+    assert!(frames >= 60 && frames.is_multiple_of(60));
+    let start = Instant::now();
+    let mut samples = 0;
+    let mut audible = false;
+    let mut changed = false;
+    let mut previous = None;
+    let mut gaps = Vec::new();
+    let mut last = start;
+    for seq in 1..=frames {
+        let ports = scripted_2p_input(seq, 42);
+        for peer in [&host, &guest] {
+            peer.send(LiveCommand::SetLocalInputs {
+                ports,
+                suppressed: false,
+            })
+            .unwrap();
+        }
+        let [a, b] = workers.each_ref().map(|remote| loop {
+            if let Some(frame) = remote.try_frame() {
+                break frame;
+            }
+            assert!(last.elapsed() < Duration::from_secs(5), "stalled at {seq}");
+            std::thread::sleep(Duration::from_millis(1));
+        });
+        gaps.push(last.elapsed().as_micros());
+        last = Instant::now();
+        assert_eq!((a.frame_seq, b.frame_seq), (seq, seq));
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        assert!(!a.rgba.is_empty() && a.rgba == b.rgba, "video at {seq}");
+        assert!(a.sample_rate > 0.0 && a.sample_rate == b.sample_rate);
+        assert!(!a.audio.is_empty() && a.audio == b.audio, "audio at {seq}");
+        samples += a.audio.len() / 2;
+        audible |= a.audio.iter().any(|&v| v != 0);
+        if let Some(old) = previous.replace(a.rgba) {
+            changed |= old != b.rgba;
+        }
+    }
+    assert!(
+        changed && audible,
+        "game must output changing video and non-silent audio"
+    );
+    gaps.sort_unstable();
+    eprintln!(
+        "frames={frames} samples={samples} elapsed={:?} pair_p99_us={} max_us={}",
+        start.elapsed(),
+        gaps[gaps.len() * 99 / 100],
+        gaps.last().unwrap()
+    );
+    for peer in [&host, &guest] {
+        let snap = poll_live_until(peer, "final checkpoint", Duration::from_secs(5), |s| {
+            s.telemetry.last_verified_digest_frame >= frames as i64 - 1
+        });
+        assert_eq!(snap.telemetry.first_failed_digest_frame, None);
+    }
+    guest.shutdown("finished");
+    host.shutdown("finished");
 }

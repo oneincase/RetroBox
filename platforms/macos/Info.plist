@@ -13,7 +13,8 @@
     <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
     <key>LSSupportsGameMode</key><true/>
     <key>GCSupportsGameMode</key><true/>
-    <key>NSLocalNetworkUsageDescription</key><string>在同一局域网中通过配对码连接你的另一台 RetroBox 设备。</string>
+    <key>NSLocalNetworkUsageDescription</key><string>在局域网中发现和创建联机房间、连接其他玩家，或用配对码连接自己的设备。</string>
+    <key>NSBonjourServices</key><array><string>_retrobox._udp</string></array>
     <key>NSDesktopFolderUsageDescription</key><string>允许 RetroBox 扫描桌面文件夹中的游戏 ROM 与存档文件。</string>
     <key>NSDocumentsFolderUsageDescription</key><string>允许 RetroBox 扫描文稿文件夹中的游戏 ROM 与同步目录。</string>
     <key>NSDownloadsFolderUsageDescription</key><string>允许 RetroBox 扫描下载文件夹中的游戏 ROM 文件。</string>

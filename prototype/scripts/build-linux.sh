@@ -12,6 +12,9 @@ FREEBIOS="$WORKSPACE/platforms/macos/freebios"
 ALLOW_PARTIAL_CORES="${ALLOW_PARTIAL_CORES:-0}"
 
 cd "$WORKSPACE"
+if [[ "$ALLOW_PARTIAL_CORES" != 1 ]]; then
+  bash "$SCRIPT_DIR/build-fceumm.sh" linux "$CORES_SRC" "$CORES_SRC/licenses" --verify
+fi
 cargo build --release -p retrobox-app --bin retrobox
 
 rm -rf "$APPDIR"

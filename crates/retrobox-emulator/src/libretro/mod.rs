@@ -7,9 +7,14 @@ mod env;
 mod ffi;
 mod options;
 mod options_zh;
+pub(crate) mod pgm_clock;
 pub mod render_fit;
 mod vfs;
 
+pub use callbacks::capture_arcade_load;
+pub fn set_pgm_clock_frame(frame: u64) {
+    pgm_clock::set_frame(frame);
+}
 pub use callbacks::{
     apply_sensor_states, captured_controller_info, captured_input_descriptors, clear_hw_render,
     core_lost, core_shutdown_requested, disc_status, hw_render_callback, hw_render_is_gl,

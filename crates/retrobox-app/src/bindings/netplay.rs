@@ -6,17 +6,18 @@
 //! - 主循环仅通过 `NetplayCoordinator::tick_main_loop` 非阻塞推入输入并按 `<= 4 Hz` 刷新界面。
 
 use super::*;
+use crate::netplay_lobby;
 use crate::netplay_qr::render_qr_slint_image;
 use crate::netplay_session::{
-    build_nes_fingerprint_from_rom, copy_text_to_clipboard, format_live_hud_banner,
+    copy_text_to_clipboard, format_live_hud_banner, inspect_lan_game_for_room,
     list_lan_bind_candidates, paste_text_from_clipboard, remote_worker_factory_with_handle,
     LanBindInterface, NetplayCoordinator, SpawnedWorkerHandle,
 };
 use rand::RngCore;
 use retrobox_domain::netplay::{
-    netplay_profile_for, sha256_bytes, PersonalAccessAudit, SessionMode,
+    lan_game_profile, sha256_bytes, PersonalAccessAudit, SessionMode,
 };
-use retrobox_netplay::compat::{FieldPresenceDigest, SessionFingerprint};
+use retrobox_netplay::compat::SessionFingerprint;
 use retrobox_netplay::diagnostics::DelayProbeConfig;
 use retrobox_netplay::invite::{
     format_fingerprint, parse_fingerprint, InviteError, OfflineInvite, RoomIdentity,
@@ -27,6 +28,7 @@ use retrobox_netplay::live::{
 use retrobox_netplay::protocol::{PauseReason, SeatOwner};
 use retrobox_netplay::session::{GuestJoinMode, HostConfig, SessionPhase};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const UI_INVITE_TTL_SECS: u64 = 600;
@@ -97,12 +99,25 @@ pub struct NetplaySelectedGame {
 
 type SeatRenderKey = (i32, bool, bool, String, String, bool);
 
+#[derive(Default)]
+struct RoomListing {
+    revision: AtomicU64,
+    handle: Mutex<Option<netplay_lobby::Listing>>,
+}
+
 pub struct NetplayUiState {
+    listing: Arc<RoomListing>,
+    listed: bool,
+    required_game: Option<(String, String, Option<String>)>,
+    required_files: Option<String>,
+    required_route: Option<retrobox_domain::netplay::ArcadeRoute>,
+    required_bios: Option<[u8; 32]>,
+    guest_game: Arc<Mutex<Option<NetplaySelectedGame>>>,
     pub coordinator: NetplayCoordinator,
     pub pending_worker: Arc<Mutex<Option<SpawnedWorkerHandle>>>,
     pub interfaces: Vec<LanBindInterface>,
     pub selected_game: Option<NetplaySelectedGame>,
-    pub current_invite_token: Option<[u8; 16]>,
+    pub requested_invite_revision: u64,
     pub last_rendered_invite_code: String,
     pub last_phase: Option<SessionPhase>,
     pub entered_playing_epoch: u64,
@@ -117,11 +132,18 @@ pub struct NetplayUiState {
 impl NetplayUiState {
     pub fn new() -> Self {
         Self {
+            listing: Arc::default(),
+            listed: false,
+            required_game: None,
+            required_files: None,
+            required_route: None,
+            required_bios: None,
+            guest_game: Arc::default(),
             coordinator: NetplayCoordinator::new(),
             pending_worker: Arc::new(Mutex::new(None)),
             interfaces: Vec::new(),
             selected_game: None,
-            current_invite_token: None,
+            requested_invite_revision: 0,
             last_rendered_invite_code: String::new(),
             last_phase: None,
             entered_playing_epoch: 0,
@@ -193,11 +215,14 @@ fn resolve_worker_executable() -> Result<PathBuf, String> {
     Ok(exe)
 }
 
-fn resolve_nes_core_version() -> Result<String, String> {
-    let profile = platforms::profile_for("nes")
-        .ok_or_else(|| "NES platform profile unavailable".to_owned())?;
-    let core = crate::app_context::load_platform_core(profile)?;
-    Ok(core.identity.clone())
+fn unsupported_lan_game(path: &Path) -> String {
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("chd")) {
+        "请选街机游戏的 ZIP 或 7z 归档，CHD 放入游戏集同名文件夹".into()
+    } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("7z")) {
+        "请选择保留原始游戏集名称的街机 ZIP 或 7z 归档".into()
+    } else {
+        "支持 NES、SNES、MD、PCE、Atari 2600 卡带及FBNeo、MAME 街机归档".into()
+    }
 }
 
 fn build_selected_game_from_path(
@@ -205,22 +230,16 @@ fn build_selected_game_from_path(
     title: String,
     platform: &str,
     rom_path: &Path,
+    route: Option<retrobox_domain::netplay::ArcadeRoute>,
+    required_files: Option<bool>,
 ) -> Result<NetplaySelectedGame, String> {
     let norm_plat = platform.to_ascii_lowercase();
-    if netplay_profile_for(&norm_plat).is_none() {
-        return Err("当前版本仅支持 NES (FCEUmm) 局域网联机（其他核心处于 L0 未验证阶段）".into());
+    if !lan_game_profile(rom_path).is_some_and(|p| p.platform == norm_plat) {
+        return Err(unsupported_lan_game(rom_path));
     }
-    let rom_bytes =
-        std::fs::read(rom_path).map_err(|e| format!("读取本地 ROM 失败 ({}): {e}", rom_path.display()))?;
-    let sha_hex = hex_string(&sha256_bytes(&rom_bytes));
-    let core_version = resolve_nes_core_version()?;
-    let fp = build_nes_fingerprint_from_rom(
-        &rom_bytes,
-        core_version.clone(),
-        "NTSC",
-        60_098,
-        FieldPresenceDigest::Missing,
-    );
+    let rom_bytes = std::fs::read(rom_path).map_err(|e| format!("读取本地 ROM 失败：{e}"))?;
+    let fp = inspect_lan_game_for_room(&resolve_worker_executable()?, rom_path, &rom_bytes, route, required_files)?;
+    let sha_hex = hex_string(&fp.content_sha256);
     Ok(NetplaySelectedGame {
         game_id,
         title,
@@ -231,14 +250,74 @@ fn build_selected_game_from_path(
     })
 }
 
+// 初局和重开均由后台协调器重新校验，防止选定后本地文件被替换。
+fn checked_worker_factory(
+    game: &NetplaySelectedGame,
+    mut spawn: retrobox_netplay::live::WorkerFactory,
+) -> retrobox_netplay::live::WorkerFactory {
+    let path = game.rom_path.clone();
+    let expected = game.fingerprint.content_sha256;
+    Box::new(move |gate| {
+        let bytes = std::fs::read(&path).map_err(|e| format!("读取联机游戏失败：{e}"))?;
+        if sha256_bytes(&bytes) != expected {
+            return Err("本地游戏文件已变化，请重新匹配".into());
+        }
+        spawn(gate)
+    })
+}
+
+fn accept_local_game(ui: &AppWindow, state: &mut NetplayUiState, game: NetplaySelectedGame) {
+    if let Some((platform, required, set)) = &state.required_game {
+        if state.required_files.as_deref() != game.fingerprint.arcade_files() {
+            ui.set_netplay_error_message("父集、BIOS 或 CHD 与房主不一致，请核对依赖文件后重新选择游戏归档".into());
+            return;
+        }
+        if state.required_bios.is_some_and(|hash| {
+            game.fingerprint.bios_digest != retrobox_netplay::compat::FieldPresenceDigest::Present(hash)
+        }) {
+            ui.set_netplay_error_message("Neo Geo BIOS 与房主不一致，请核对游戏同目录的 neogeo.zip 或 neogeo.7z 后重选游戏".into());
+            return;
+        }
+        if set.as_deref() != game.fingerprint.arcade_set() {
+            ui.set_netplay_error_message("请选择与房主游戏集名称相同的街机归档".into());
+            return;
+        }
+        if game.platform != *platform || game.rom_sha256_hex != *required {
+            ui.set_netplay_error_message("请选择与房主平台和 SHA-256 一致的游戏文件".into());
+            return;
+        }
+        *state.guest_game.lock().unwrap() = Some(game.clone());
+        if let Err(e) = state.coordinator.send(LiveCommand::SelectGame(Box::new(game.fingerprint.clone()))) {
+            ui.set_netplay_error_message(e.into());
+            return;
+        }
+        ui.set_netplay_needs_game(false);
+    }
+    ui.set_netplay_error_message("".into());
+    apply_selected_game_to_ui(ui, state, game);
+}
+
+fn next_arcade_core(game: &NetplaySelectedGame) -> &'static str {
+    use retrobox_domain::netplay::{arcade_fps_milli, ArcadeRoute};
+    match (game.fingerprint.arcade_set(), game.fingerprint.arcade_route()) {
+        (Some(set), Some(route)) if arcade_fps_milli(set).is_none() => {
+            if route == ArcadeRoute::Mame { "FBNeo" } else { "MAME" }
+        }
+        _ => "",
+    }
+}
+
 fn apply_selected_game_to_ui(ui: &AppWindow, state: &mut NetplayUiState, game: NetplaySelectedGame) {
-    let supported = netplay_profile_for(&game.platform).is_some();
+    let supported = lan_game_profile(&game.rom_path).is_some();
     let short_sha: String = game.rom_sha256_hex.chars().take(12).collect();
     let mut item = LibraryGame::default();
     item.game_id = game.game_id.clone().into();
     item.title = game.title.clone().into();
     item.platform = platforms::display_for(&game.platform).into();
     item.art_color = Color::from_rgb_u8(42, 68, 102);
+    let board = game.fingerprint.arcade_set().zip(game.fingerprint.arcade_route()).map(|(set, route)| route.label(set));
+    ui.set_netplay_arcade_label(board.unwrap_or_default().into());
+    ui.set_netplay_next_core(next_arcade_core(&game).into());
     ui.set_netplay_game(item);
     ui.set_netplay_game_supported(supported);
     ui.set_netplay_rom_sha_short(short_sha.into());
@@ -314,21 +393,19 @@ pub(crate) fn publish_netplay_snapshot_to_ui(
         ui.set_netplay_host_fingerprint(format_fingerprint(&fp).into());
     }
 
-    let inv_code = snap.last_invite_code.as_deref().unwrap_or("");
+    let left_s = snap.last_invite_expires_unix_s.unwrap_or(0).saturating_sub(unix_now_s());
+    let inv_code = if snap.invite_revision == state.requested_invite_revision && left_s > 0 {
+        snap.last_invite_code.as_deref().unwrap_or("")
+    } else {
+        ""
+    };
     if inv_code != state.last_rendered_invite_code {
         state.last_rendered_invite_code = inv_code.to_owned();
         ui.set_netplay_invite_code(inv_code.into());
-        if inv_code.is_empty() {
-            ui.set_netplay_invite_qr(slint::Image::default());
-        } else if let Some(img) = render_qr_slint_image(inv_code) {
-            ui.set_netplay_invite_qr(img);
-        }
+        let qr = if inv_code.is_empty() { None } else { render_qr_slint_image(inv_code) };
+        ui.set_netplay_invite_qr(qr.unwrap_or_default());
     }
-    let left_s = snap
-        .last_invite_expires_unix_s
-        .map(|exp| exp.saturating_sub(unix_now_s()) as i32)
-        .unwrap_or(0);
-    ui.set_netplay_invite_seconds_left(left_s);
+    ui.set_netplay_invite_seconds_left(if inv_code.is_empty() { 0 } else { left_s.min(i32::MAX as u64) as i32 });
 
     if let Some(sas) = snap.local_sas_code {
         ui.set_netplay_sas_code(format!("{sas:06}").into());
@@ -475,8 +552,12 @@ pub(crate) fn publish_netplay_snapshot_to_ui(
         ui.set_netplay_pending_requests(ModelRc::from(Rc::new(VecModel::from(reqs))));
     }
 
-    if let Some(err) = &snap.last_error {
+    if snap.telemetry.initial_digest_mismatch {
+        ui.set_netplay_error_message(ui.get_netplay_hud_summary());
+    } else if let Some(err) = &snap.last_error {
         ui.set_netplay_error_message(err.clone().into());
+    } else if snap.phase == Some(SessionPhase::Preparing) {
+        ui.set_netplay_error_message("".into());
     }
 
     if let Some(until) = state.test_flash_until {
@@ -529,6 +610,65 @@ pub fn drive_netplay_main_loop(
     if let Some(snap) = snap_opt {
         publish_netplay_snapshot_to_ui(ui, state, &snap);
 
+        if snap.phase != Some(SessionPhase::Checking) {
+            ui.set_netplay_needs_game(false);
+        }
+        if snap.is_host {
+            let available = ui.get_netplay_public() && snap.epoch == 0
+                && matches!(snap.phase, Some(SessionPhase::Listening | SessionPhase::Checking | SessionPhase::Lobby))
+                && !snap.seat_owners.iter().any(|o| matches!(o, SeatOwner::Guest { .. }));
+            if available != state.listed {
+                state.listed = available;
+                let listing = Arc::clone(&state.listing);
+                let revision = listing.revision.fetch_add(1, Ordering::AcqRel) + 1;
+                let addr = snap.local_addr.filter(|_| available);
+                io.run(move || {
+                    let mut handle = listing.handle.lock().unwrap();
+                    if listing.revision.load(Ordering::Acquire) != revision { return Ok(()); }
+                    *handle = None;
+                    if let Some(addr) = addr {
+                        *handle = Some(netplay_lobby::publish(addr)?);
+                    }
+                    Ok::<_, String>(())
+                }, |ui, _, result| {
+                    if let Err(e) = result {
+                        ui.set_netplay_error_message(format!("附近房间发布失败，可使用邀请码：{e}").into());
+                    }
+                });
+            }
+        } else if state.required_game.is_none() && snap.phase == Some(SessionPhase::Checking) {
+            if let (Some(hash), Some(platform)) = (snap.required_game, snap.required_platform.as_ref()) {
+                let digest = hex_string(&hash);
+                ui.set_netplay_rom_sha_short(digest[..12].into());
+                state.required_files.clone_from(&snap.required_files);
+                state.required_route = snap.required_route;
+                state.required_bios = snap.required_bios;
+                state.required_game = Some((platform.clone(), digest.clone(), snap.required_arcade_set.clone()));
+                let label = snap.required_arcade_set.as_ref()
+                    .zip(snap.required_route).map(|(set, route)| format!("{} · {set}", route.label(set)))
+                    .unwrap_or_else(|| platforms::display_for(platform).to_owned());
+                ui.set_netplay_required_platform(label.into());
+                ui.invoke_netplay_find_game(platform.as_str().into(), digest.into(), state.session_gen.to_string().into());
+            }
+        }
+
+        // Leave the final reason visible in the room. Never join a worker on Slint.
+        if matches!(snap.phase, Some(SessionPhase::Ending | SessionPhase::Closing))
+            && ui.get_netplay_in_match()
+        {
+            let remote = detach_lan_game(runtime);
+            if let Some(remote) = remote {
+                io.run(move || drop(remote), |_, _, _| {});
+            }
+            state.entered_playing_epoch = 0;
+            ui.set_netplay_in_match(false);
+            ui.set_pause_open(false);
+            ui.set_current_page("home".into());
+            ui.set_game_frame(slint::Image::default());
+            ui.set_netplay_open(true);
+            return;
+        }
+
         // 检查工作子进程是否已随 MatchStarted / Rematch 就绪并需挂载到 Runtime。
         if matches!(snap.phase, Some(SessionPhase::Running))
             && state.entered_playing_epoch != snap.epoch
@@ -537,14 +677,16 @@ pub fn drive_netplay_main_loop(
                 let mut rt = runtime.borrow_mut();
                 rt.audio.flush();
                 rt.set_session_mode(SessionMode::LanMatch(worker.isolation));
-                rt.platform = "nes".into();
-                rt.input.set_active_platform("nes");
+                let platform = &worker.platform;
+                rt.platform = platform.clone();
+                rt.input.set_active_platform(platform);
                 rt.input.clear_for_netplay_resume();
                 rt.active_game_id = state
                     .selected_game
                     .as_ref()
                     .map(|g| g.game_id.clone())
-                    .or_else(|| Some("lan-nes".into()));
+                    .or_else(|| Some(format!("lan-{platform}")));
+                worker.remote.attach_lan_audio(&rt.audio, u64::MAX);
                 rt.remote = Some(worker.remote);
                 rt.pending_io_surface = None;
                 rt.pending_picture = None;
@@ -556,7 +698,7 @@ pub fn drive_netplay_main_loop(
                     .selected_game
                     .as_ref()
                     .map(|g| (g.title.clone(), platforms::display_for(&g.platform).to_owned()))
-                    .unwrap_or_else(|| ("LAN Netplay".into(), "NES".into()));
+                    .unwrap_or_else(|| ("LAN Netplay".into(), platforms::display_for(platform)));
                 ui.set_current_game_title(title.into());
                 ui.set_current_game_platform(plat_disp.into());
                 ui.set_current_game_touch(false);
@@ -573,31 +715,47 @@ pub fn drive_netplay_main_loop(
         }
     }
 
-    // 若已不在 playing（且并非 Lobby）且仍挂载着关闭态会话，则保持由用户点击退出或重开，不强跳页面。
-    let _ = io;
+}
+
+// LAN workers own their process and isolation. Detaching a view must not unload
+// a parked single-player core or run its synchronous shutdown path.
+fn detach_lan_game(runtime: &Rc<RefCell<Runtime>>) -> Option<Arc<retrobox_emulator::runtime::core_process::Remote>> {
+    let mut rt = runtime.borrow_mut();
+    if !rt.is_lan_match() {
+        return None;
+    }
+    let remote = rt.remote.take();
+    rt.input.stop_active_rumble();
+    rt.clear_controls();
+    rt.audio.flush();
+    rt.active_game_id = None;
+    rt.pending_io_surface = None;
+    rt.pending_picture = None;
+    rt.frame_pending = false;
+    rt.bump_reset_epoch();
+    rt.set_session_mode(SessionMode::Local);
+    remote
 }
 
 struct LanCleanupHandles {
+    listing: Arc<RoomListing>,
     runner: Option<LiveMatchRunner>,
     remote: Option<Arc<retrobox_emulator::runtime::core_process::Remote>>,
-    isolation: Option<retrobox_domain::netplay::LanIsolationConfig>,
 }
 
 impl LanCleanupHandles {
     fn is_empty(&self) -> bool {
-        self.runner.is_none() && self.remote.is_none() && self.isolation.is_none()
+        self.runner.is_none() && self.remote.is_none()
     }
 
     fn shutdown_blocking(self, reason: &str) {
+        self.listing.handle.lock().unwrap().take();
         if let Some(runner) = self.runner {
             runner.shutdown(reason);
         }
         if let Some(remote) = self.remote {
             remote.end_netplay();
             remote.shutdown_and_wait();
-        }
-        if let Some(iso) = self.isolation {
-            let _ = iso.cleanup();
         }
     }
 }
@@ -612,24 +770,27 @@ fn take_cleanup_handles(
         st.session_gen = st.session_gen.wrapping_add(1);
         st.last_phase = None;
         st.entered_playing_epoch = 0;
-        st.current_invite_token = None;
+        st.requested_invite_revision = 0;
         st.last_rendered_invite_code.clear();
         st.last_rendered_seats.clear();
         st.last_rendered_requests.clear();
-        *st.pending_worker.lock().unwrap() = None;
+        st.pending_worker = Arc::default();
+        st.required_game = None;
+        st.required_files = None;
+        st.required_route = None;
+        st.required_bios = None;
+        ui.set_netplay_required_platform("".into());
+        st.guest_game = Arc::default();
+        st.listed = false;
+        st.listing.revision.fetch_add(1, Ordering::AcqRel);
+        ui.set_netplay_needs_game(false);
+        ui.set_netplay_public(false);
         let runner = st.coordinator.take_runner_for_bg_shutdown();
-        let mut rt = runtime.borrow_mut();
-        rt.input.stop_active_rumble();
-        rt.clear_controls();
-        rt.audio.flush();
-        let remote = rt.remote.take();
-        let isolation = rt.session_mode().lan_config().cloned();
-        rt.set_session_mode(SessionMode::Local);
-        rt.unload_game();
+        let remote = detach_lan_game(runtime);
         LanCleanupHandles {
+            listing: std::mem::take(&mut st.listing),
             runner,
             remote,
-            isolation,
         }
     };
 
@@ -702,7 +863,111 @@ pub fn bind_netplay_actions(
     io: &ui_io::UiIo,
     netplay: &SharedNetplayUi,
 ) {
-    // 详情页 -> 打开房主联机界面（后台读库与校验 NES ROM，绝不在 UI 线程做 IO）
+    ui.set_netplay_nearby(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
+    // One bounded discovery worker per window. Waiting for multicast responses
+    // must not delay clipboard reads, room joins, or library matching.
+    let (refresh, requests) = std::sync::mpsc::sync_channel::<()>(1);
+    let target = ui.as_weak();
+    let _ = std::thread::Builder::new()
+        .name("retrobox-lobby-discovery".into())
+        .spawn(move || {
+            for () in requests {
+                let result = netplay_lobby::browse();
+                if target.upgrade_in_event_loop(move |ui| {
+                    use slint::Model;
+                    ui.set_netplay_searching(false);
+                    let model = ui.get_netplay_nearby();
+                    let Some(rows) = model.as_any().downcast_ref::<VecModel<SharedString>>() else {
+                        return;
+                    };
+                    let rooms = result.unwrap_or_else(|e| {
+                        if !ui.get_netplay_active() && ui.get_netplay_role() == "guest" {
+                            ui.set_netplay_error_message(format!("搜索失败，可使用邀请码：{e}").into());
+                        }
+                        Vec::new()
+                    });
+                    while rows.row_count() > rooms.len() {
+                        rows.remove(rows.row_count() - 1);
+                    }
+                    for (i, endpoint) in rooms.into_iter().enumerate() {
+                        let label = SharedString::from(endpoint.to_string());
+                        if i == rows.row_count() {
+                            rows.push(label);
+                        } else if rows.row_data(i).as_ref() != Some(&label) {
+                            rows.set_row_data(i, label);
+                        }
+                    }
+                }).is_err() {
+                    break;
+                }
+            }
+        });
+    ui.on_netplay_refresh_rooms({
+        let weak = ui.as_weak();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_netplay_searching() || ui.get_netplay_active() { return; }
+            if refresh.try_send(()).is_ok() {
+                ui.set_netplay_searching(true);
+            } else {
+                ui.set_netplay_error_message("附近房间搜索不可用，请使用邀请码".into());
+            }
+        }
+    });
+
+    ui.on_netplay_find_game({
+        let io = io.clone();
+        let library = Arc::clone(&session.library);
+        let np = Arc::clone(netplay);
+        move |platform, digest, generation| {
+            let library = Arc::clone(&library);
+            let np = Arc::clone(&np);
+            let lookup = Arc::clone(&np);
+            io.run(move || {
+                let (route, set, bios, files) = {
+                    let st = lookup.lock().unwrap();
+                    (st.required_route, st.required_game.as_ref().and_then(|g| g.2.clone()), st.required_bios, st.required_files.clone())
+                };
+                let entries: Vec<_> = library.lock().unwrap().entries().iter()
+                    .filter(|e| e.platform.eq_ignore_ascii_case(&platform) && e.sha256.eq_ignore_ascii_case(&digest))
+                    .cloned().collect();
+                let mut last_error = None;
+                for e in entries {
+                    if set.is_some() && retrobox_domain::netplay::lan_arcade_set(&e.path) != set {
+                        continue;
+                    }
+                    match build_selected_game_from_path(e.id, e.title, &e.platform, &e.path, route, Some(files.is_some())) {
+                        Ok(game) if game.fingerprint.arcade_files() != files.as_deref() => {
+                            last_error = Some("父集、BIOS 或 CHD 与房主不一致，请核对后重选游戏归档".into());
+                        }
+                        Ok(game) if bios.is_some_and(|hash| game.fingerprint.bios_digest
+                            != retrobox_netplay::compat::FieldPresenceDigest::Present(hash)) => {
+                            last_error = Some("Neo Geo BIOS 与房主不一致，请检查游戏同目录的 BIOS 后重选".into());
+                        }
+                        Ok(game) if game.rom_sha256_hex == digest.as_str() => return Ok(Some(game)),
+                        Ok(_) => last_error = Some("本地文件已变化，请重新选择".to_owned()),
+                        Err(e) => last_error = Some(e),
+                    }
+                }
+                last_error.map_or(Ok(None), Err)
+            }, move |ui, _, result| {
+                let mut st = np.lock().unwrap();
+                if generation.parse::<u64>() != Ok(st.session_gen)
+                    || st.last_phase != Some(SessionPhase::Checking)
+                {
+                    return;
+                }
+                ui.set_netplay_needs_game(true);
+                match result {
+                    Ok(Some(game)) => accept_local_game(ui, &mut st, game),
+                    Ok(None) => {}
+                    Err(err) => ui.set_netplay_error_message(err.into()),
+                }
+            });
+        }
+    });
+
+    // 详情页 -> 打开房主联机界面（后台读库与校验联机卡带，绝不在 UI 线程做 IO）
     ui.on_open_netplay_for_detail({
         let weak = ui.as_weak();
         let runtime = Rc::clone(runtime);
@@ -711,6 +976,10 @@ pub fn bind_netplay_actions(
         let netplay = Arc::clone(netplay);
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            if netplay.lock().unwrap().coordinator.is_active() || ui.get_netplay_connecting() {
+                ui.set_netplay_open(true);
+                return;
+            }
             let detail = ui.get_detail();
             let game_id = detail.game_id.to_string();
             let has_solo = {
@@ -721,7 +990,15 @@ pub fn bind_netplay_actions(
             ui.set_netplay_role("host".into());
             ui.set_netplay_error_message("".into());
             ui.set_netplay_open(true);
-            netplay.lock().unwrap().is_host_role = true;
+            {
+                let mut st = netplay.lock().unwrap();
+                st.is_host_role = true;
+                st.selected_game = None;
+                ui.set_netplay_game(LibraryGame::default());
+                ui.set_netplay_game_supported(false);
+                ui.set_netplay_local_match_label("".into());
+                ui.set_netplay_rom_sha_short("".into());
+            }
 
             let library = Arc::clone(&session.library);
             let np = Arc::clone(&netplay);
@@ -736,13 +1013,14 @@ pub fn bind_netplay_actions(
                         .find(|e| e.id == game_id)
                         .cloned();
                     let game_res = entry.map(|e| {
-                        build_selected_game_from_path(e.id, e.title, &e.platform, &e.path)
+                        build_selected_game_from_path(e.id, e.title, &e.platform, &e.path, None, None)
                     });
                     (ifaces, game_res)
                 },
                 move |ui, _, (ifaces, game_res)| {
                     let mut st = np.lock().unwrap();
                     apply_interfaces_to_ui(ui, &mut st, ifaces);
+                    if !st.is_host_role || st.op_in_flight || st.coordinator.is_active() { return; }
                     match game_res {
                         Some(Ok(g)) => apply_selected_game_to_ui(ui, &mut st, g),
                         Some(Err(err)) => {
@@ -763,7 +1041,6 @@ pub fn bind_netplay_actions(
     ui.on_open_netplay_join({
         let weak = ui.as_weak();
         let runtime = Rc::clone(runtime);
-        let session = session.clone();
         let io = io.clone();
         let netplay = Arc::clone(netplay);
         move || {
@@ -781,36 +1058,12 @@ pub fn bind_netplay_actions(
             ui.set_netplay_error_message("".into());
             ui.set_netplay_open(true);
 
-            let library = Arc::clone(&session.library);
+            if active { return; }
             let np = Arc::clone(&netplay);
-            let needs_default_game = netplay.lock().unwrap().selected_game.is_none();
-            io.run(
-                move || {
-                    let ifaces = list_lan_bind_candidates();
-                    let default_nes = if needs_default_game {
-                        library
-                            .lock()
-                            .unwrap()
-                            .entries()
-                            .iter()
-                            .find(|e| e.platform.eq_ignore_ascii_case("nes"))
-                            .cloned()
-                            .and_then(|e| {
-                                build_selected_game_from_path(e.id, e.title, &e.platform, &e.path).ok()
-                            })
-                    } else {
-                        None
-                    };
-                    (ifaces, default_nes)
-                },
-                move |ui, _, (ifaces, default_nes)| {
-                    let mut st = np.lock().unwrap();
-                    apply_interfaces_to_ui(ui, &mut st, ifaces);
-                    if let Some(g) = default_nes {
-                        apply_selected_game_to_ui(ui, &mut st, g);
-                    }
-                },
-            );
+            io.run(list_lan_bind_candidates, move |ui, _, ifaces| {
+                apply_interfaces_to_ui(ui, &mut np.lock().unwrap(), ifaces);
+            });
+            ui.invoke_netplay_refresh_rooms();
         }
     });
 
@@ -828,10 +1081,15 @@ pub fn bind_netplay_actions(
         let netplay = Arc::clone(netplay);
         move |role| {
             let Some(ui) = weak.upgrade() else { return };
-            if netplay.lock().unwrap().coordinator.is_active() {
+            let busy = {
+                let st = netplay.lock().unwrap();
+                st.op_in_flight || st.coordinator.is_active()
+            };
+            if busy {
                 return;
             }
             netplay.lock().unwrap().is_host_role = role == "host";
+            if role == "guest" { ui.invoke_netplay_refresh_rooms(); }
             ui.set_netplay_role(role);
             ui.set_netplay_error_message("".into());
         }
@@ -869,23 +1127,75 @@ pub fn bind_netplay_actions(
         }
     });
 
+    ui.on_netplay_switch_arcade({
+        let weak = ui.as_weak();
+        let io = io.clone();
+        let netplay = Arc::clone(netplay);
+        move || {
+            use retrobox_domain::netplay::ArcadeRoute;
+            let Some(ui) = weak.upgrade() else { return };
+            let (game, generation) = {
+                let mut st = netplay.lock().unwrap();
+                if st.op_in_flight || st.coordinator.is_active() || !st.is_host_role {
+                    return;
+                }
+                let Some(game) = st.selected_game.clone() else { return };
+                if next_arcade_core(&game).is_empty() { return; }
+                st.op_in_flight = true;
+                (game, st.session_gen)
+            };
+            let np = Arc::clone(&netplay);
+            let path = game.rom_path.clone();
+            ui.set_netplay_next_core("...".into());
+            ui.set_netplay_error_message("".into());
+            io.run(move || {
+                let route = if game.fingerprint.arcade_route() == Some(ArcadeRoute::Mame) {
+                    ArcadeRoute::FbNeo
+                } else {
+                    ArcadeRoute::Mame
+                };
+                build_selected_game_from_path(game.game_id, game.title, &game.platform, &game.rom_path, Some(route), None)
+            }, move |ui, _, result| {
+                let mut st = np.lock().unwrap();
+                if st.session_gen != generation { return; }
+                st.op_in_flight = false;
+                let Some(current) = &st.selected_game else { return };
+                if current.rom_path != path { return; }
+                match result {
+                    Ok(game) => apply_selected_game_to_ui(ui, &mut st, game),
+                    Err(e) => {
+                        ui.set_netplay_next_core(next_arcade_core(current).into());
+                        ui.set_netplay_error_message(format!("切换失败，已保留原核心。{e}").into());
+                    }
+                }
+            });
+        }
+    });
+
     ui.on_netplay_pick_local_rom({
         let weak = ui.as_weak();
         let io = io.clone();
         let netplay = Arc::clone(netplay);
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            let expected_generation = netplay.lock().unwrap().session_gen;
+            let required = netplay.lock().unwrap().required_game.clone();
+            let (route, required_files) = {
+                let st = netplay.lock().unwrap();
+                (st.required_route, st.required_route.map(|_| st.required_files.is_some()))
+            };
             let title = if ui.get_is_english() {
-                "Select Local NES ROM"
+                "Select LAN cartridge"
             } else {
-                "选择本地 NES ROM"
+                "选择联机游戏文件"
             };
             let io = io.clone();
             let np = Arc::clone(&netplay);
             pick_file_async(
                 &ui,
-                "NES ROM",
-                &["nes", "NES", "unf", "UNF"],
+                "NES / SNES / MD / PCE / Atari 2600 / FBNeo / MAME",
+                &["nes", "NES", "unf", "UNF", "unif", "UNIF", "sfc", "SFC", "smc", "SMC",
+                  "md", "MD", "gen", "GEN", "pce", "PCE", "a26", "A26", "zip", "ZIP", "7z", "7Z"],
                 None,
                 title,
                 move |ui, picked| {
@@ -893,24 +1203,42 @@ pub fn bind_netplay_actions(
                     let np_done = Arc::clone(&np);
                     io.run(
                         move || {
+                            let platform = lan_game_profile(&picked).ok_or_else(|| unsupported_lan_game(&picked))?.platform;
+                            if let Some((expected, _, set)) = required.as_ref() {
+                                if let Some(id) = set {
+                                    if retrobox_domain::netplay::lan_arcade_set(&picked).as_deref() != Some(id.as_str()) {
+                                        return Err(format!("请选择房主使用的 {id}.zip 或 {id}.7z"));
+                                    }
+                                }
+                                if expected != platform {
+                                    return Err(format!("请选择 {} 游戏", platforms::display_for(expected)));
+                                }
+                            }
                             let title = picked
                                 .file_stem()
                                 .and_then(|s| s.to_str())
-                                .unwrap_or("NES ROM")
+                                .unwrap_or("ROM")
                                 .to_owned();
                             build_selected_game_from_path(
                                 format!("lan-{}", title),
                                 title,
-                                "nes",
+                                platform,
                                 &picked,
+                                route,
+                                required_files,
                             )
                         },
-                        move |ui, _, res| match res {
-                            Ok(game) => {
-                                let mut st = np_done.lock().unwrap();
-                                apply_selected_game_to_ui(ui, &mut st, game);
+                        move |ui, _, res| {
+                            let mut st = np_done.lock().unwrap();
+                            if st.session_gen != expected_generation
+                                || (st.coordinator.is_active() && !ui.get_netplay_needs_game())
+                            {
+                                return;
                             }
-                            Err(e) => ui.set_netplay_error_message(e.into()),
+                            match res {
+                                Ok(game) => accept_local_game(ui, &mut st, game),
+                                Err(e) => ui.set_netplay_error_message(e.into()),
+                            }
                         },
                     );
                 },
@@ -931,7 +1259,7 @@ pub fn bind_netplay_actions(
                 return;
             }
             let Some(game) = netplay.lock().unwrap().selected_game.clone() else {
-                ui.set_netplay_error_message("请先选择一个本地 NES 游戏文件".into());
+                ui.set_netplay_error_message("请先选择本地联机游戏文件".into());
                 return;
             };
             let bind_ip = {
@@ -942,15 +1270,19 @@ pub fn bind_netplay_actions(
                     .map(|i| i.ip)
                     .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
             };
+            if ui.get_netplay_public() && bind_ip.is_loopback() {
+                ui.set_netplay_error_message("附近可见需要选择局域网网卡，当前为本机回环地址".into());
+                return;
+            }
             let delay_frames = ui.get_netplay_delay_frames().clamp(0, 6) as u32;
             let host_name = {
                 let raw = ui.get_netplay_nickname().trim().to_owned();
                 if raw.is_empty() { "Host".into() } else { raw }
             };
-            let display_opts = runtime.borrow().display_profiles.effective("nes", "nes");
+            let display_opts = runtime.borrow().display_profiles.effective(&game.platform, &game.platform);
             let (pending_slot, expected_gen) = {
                 let mut st = netplay.lock().unwrap();
-                if st.op_in_flight {
+                if st.op_in_flight || st.coordinator.is_active() {
                     return;
                 }
                 st.op_in_flight = true;
@@ -964,21 +1296,21 @@ pub fn bind_netplay_actions(
             io.run(
                 move || {
                     let bin = resolve_worker_executable()?;
-                    let profile = netplay_profile_for("nes")
-                        .ok_or_else(|| "missing NES netplay profile".to_owned())?;
+                    let profile = lan_game_profile(&game.rom_path).ok_or("不支持该联机平台")?;
                     let id = RoomIdentity::generate_ephemeral().map_err(|e| e.to_string())?;
                     let mut room_id = [0u8; 16];
                     rand::thread_rng().fill_bytes(&mut room_id);
-                    let mut fp = game.fingerprint.clone();
-                    fp.max_players = profile.max_players;
+                    let fp = game.fingerprint.clone();
                     let factory = remote_worker_factory_with_handle(
                         bin,
                         game.rom_path.clone(),
-                        format!("lan-host-{}", std::process::id()),
+                        format!("lan-host-{}-{expected_gen}", std::process::id()),
                         profile.warmup_frames,
                         display_opts,
                         Some(pending_slot),
+                        Some(fp.clone()),
                     );
+                    let factory = checked_worker_factory(&game, factory);
                     let (runner, init_snap) = LiveMatchRunner::start_host(
                         LiveHostLaunchConfig {
                             bind_addr: SocketAddr::new(bind_ip, 0),
@@ -1003,22 +1335,22 @@ pub fn bind_netplay_actions(
                     .map_err(|e| e.to_string())?;
                     let mut tok = [0u8; 16];
                     rand::thread_rng().fill_bytes(&mut tok);
-                    let _ = runner.send(LiveCommand::IssueInvite {
+                    runner.send(LiveCommand::IssueInvite {
                         seat_token: tok,
                         ttl_secs: UI_INVITE_TTL_SECS,
-                    });
-                    Ok::<_, String>((runner, init_snap, tok))
+                    }).map_err(str::to_owned)?;
+                    Ok::<_, String>((runner, init_snap))
                 },
                 move |ui, _, res| {
                     let obsolete = {
                         let mut st = np.lock().unwrap();
                         st.op_in_flight = false;
                         match res {
-                            Ok((runner, init_snap, tok)) => {
+                            Ok((runner, init_snap)) => {
                                 if st.session_gen != expected_gen {
                                     Some(Ok(runner))
                                 } else {
-                                    st.current_invite_token = Some(tok);
+                                    st.requested_invite_revision = 1;
                                     st.last_rendered_invite_code.clear();
                                     st.last_rendered_seats.clear();
                                     st.last_rendered_requests.clear();
@@ -1063,22 +1395,23 @@ pub fn bind_netplay_actions(
                 ui.set_netplay_error_message("请先退出当前单机游戏后再加入联机房间".into());
                 return;
             }
-            let Some(game) = netplay.lock().unwrap().selected_game.clone() else {
-                ui.set_netplay_error_message("请先点击「选本地ROM」选择您的合法 NES 卡带文件".into());
-                return;
-            };
+            let guest_game = Arc::new(Mutex::new(None::<NetplaySelectedGame>));
             let guest_name = {
                 let raw = ui.get_netplay_nickname().trim().to_owned();
                 if raw.is_empty() { "Guest".into() } else { raw }
             };
             let mode_str = ui.get_netplay_join_mode().to_string();
+            if mode_str == "invite" && ui.get_netplay_join_invite_input().trim().is_empty() {
+                ui.set_netplay_error_message("请先粘贴邀请码，或从附近房间选择地址直连".into());
+                return;
+            }
             let inv_raw = ui.get_netplay_join_invite_input().to_string();
             let addr_raw = ui.get_netplay_join_addr_input().to_string();
             let fp_raw = ui.get_netplay_join_fp_input().to_string();
-            let display_opts = runtime.borrow().display_profiles.effective("nes", "nes");
+            let display_profiles = Arc::clone(&runtime.borrow().display_profiles);
             let (pending_slot, expected_gen) = {
                 let mut st = netplay.lock().unwrap();
-                if st.op_in_flight {
+                if st.op_in_flight || st.coordinator.is_active() {
                     return;
                 }
                 st.op_in_flight = true;
@@ -1088,12 +1421,11 @@ pub fn bind_netplay_actions(
             let np = Arc::clone(&netplay);
             let io_cleanup = io.clone();
             ui.set_netplay_error_message("".into());
-
+            ui.set_netplay_connecting(true);
+            netplay.lock().unwrap().guest_game = Arc::clone(&guest_game);
             io.run(
                 move || {
                     let bin = resolve_worker_executable()?;
-                    let profile = netplay_profile_for("nes")
-                        .ok_or_else(|| "missing NES netplay profile".to_owned())?;
                     let (server_addr, expected_fp, join_mode) = if mode_str == "invite" {
                         let compact: String = inv_raw.split_whitespace().collect();
                         let inv = OfflineInvite::decode_compact(&compact, unix_now_s())
@@ -1119,24 +1451,30 @@ pub fn bind_netplay_actions(
                             },
                         )
                     };
-                    let mut fp = game.fingerprint.clone();
-                    fp.max_players = profile.max_players;
-                    let factory = remote_worker_factory_with_handle(
-                        bin,
-                        game.rom_path.clone(),
-                        format!("lan-guest-{}", std::process::id()),
-                        profile.warmup_frames,
-                        display_opts,
-                        Some(pending_slot),
-                    );
+                    let mut worker = None;
+                    let factory: retrobox_netplay::live::WorkerFactory = Box::new(move |gate| {
+                        if worker.is_none() {
+                            let game = guest_game.lock().unwrap().clone().ok_or("尚未匹配本地游戏")?;
+                            let profile = lan_game_profile(&game.rom_path).ok_or("不支持该联机平台")?;
+                            let display_opts = display_profiles.effective(profile.platform, profile.platform);
+                            let spawn = remote_worker_factory_with_handle(
+                                bin.clone(), game.rom_path.clone(),
+                                format!("lan-guest-{}-{expected_gen}", std::process::id()),
+                                profile.warmup_frames, display_opts, Some(Arc::clone(&pending_slot)),
+                                Some(game.fingerprint.clone()),
+                            );
+                            worker = Some(checked_worker_factory(&game, spawn));
+                        }
+                        worker.as_mut().ok_or("联机核心未准备好")?(gate)
+                    });
                     let (runner, init_snap) = LiveMatchRunner::start_guest(
                         LiveGuestLaunchConfig {
                             server_addr,
                             expected_host_cert_fp: expected_fp,
                             guest_name,
                             join_mode,
-                            fingerprint: fp,
-                            rom_sha256_hex: game.rom_sha256_hex.clone(),
+                            fingerprint: None,
+                            rom_sha256_hex: String::new(),
                             record_trace: true,
                         },
                         factory,
@@ -1145,6 +1483,7 @@ pub fn bind_netplay_actions(
                     Ok::<_, String>((runner, init_snap))
                 },
                 move |ui, _, res| {
+                    ui.set_netplay_connecting(false);
                     let obsolete = {
                         let mut st = np.lock().unwrap();
                         st.op_in_flight = false;
@@ -1153,6 +1492,11 @@ pub fn bind_netplay_actions(
                                 if st.session_gen != expected_gen {
                                     Some(Ok(runner))
                                 } else {
+                                    st.selected_game = None;
+                                    ui.set_netplay_game(LibraryGame::default());
+                                    ui.set_netplay_game_supported(false);
+                                    ui.set_netplay_local_match_label("".into());
+                                    ui.set_netplay_rom_sha_short("".into());
                                     st.entered_playing_epoch = 0;
                                     st.last_rendered_seats.clear();
                                     st.last_rendered_requests.clear();
@@ -1184,35 +1528,32 @@ pub fn bind_netplay_actions(
         }
     });
 
-    ui.on_netplay_refresh_invite({
+    let change_invitation = {
         let weak = ui.as_weak();
         let netplay = Arc::clone(netplay);
-        move || {
+        move |cmd| {
             let Some(ui) = weak.upgrade() else { return };
-            let mut tok = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut tok);
             let mut st = netplay.lock().unwrap();
-            if let Some(old) = st.current_invite_token.replace(tok) {
-                let _ = st.coordinator.send(LiveCommand::RevokeInvite { seat_token: old });
-            }
-            if let Err(e) = st.coordinator.send(LiveCommand::IssueInvite {
-                seat_token: tok,
-                ttl_secs: UI_INVITE_TTL_SECS,
-            }) {
-                ui.set_netplay_error_message(e.into());
+            match st.coordinator.send(cmd) {
+                Ok(()) => {
+                    st.requested_invite_revision = st.requested_invite_revision.wrapping_add(1);
+                    st.last_rendered_invite_code.clear();
+                    ui.set_netplay_invite_code("".into());
+                    ui.set_netplay_invite_qr(slint::Image::default());
+                    ui.set_netplay_invite_seconds_left(0);
+                }
+                Err(err) => ui.set_netplay_error_message(err.into()),
             }
         }
+    };
+    ui.on_netplay_refresh_invite({
+        let change = change_invitation.clone();
+        move || change(LiveCommand::IssueInvite {
+            seat_token: rand::random(),
+            ttl_secs: UI_INVITE_TTL_SECS,
+        })
     });
-
-    ui.on_netplay_revoke_invite({
-        let netplay = Arc::clone(netplay);
-        move || {
-            let mut st = netplay.lock().unwrap();
-            if let Some(tok) = st.current_invite_token.take() {
-                let _ = st.coordinator.send(LiveCommand::RevokeInvite { seat_token: tok });
-            }
-        }
-    });
+    ui.on_netplay_revoke_invite(move || change_invitation(LiveCommand::RevokeCurrentInvite));
 
     ui.on_netplay_copy_invite({
         let weak = ui.as_weak();
@@ -1220,20 +1561,18 @@ pub fn bind_netplay_actions(
         let netplay = Arc::clone(netplay);
         move || {
             let Some(ui) = weak.upgrade() else { return };
-            let mut code = ui.get_netplay_invite_code().to_string();
-            if code.is_empty() {
+            let code = {
                 let mut st = netplay.lock().unwrap();
-                if let Some(snap) = st.coordinator.refresh_snapshot_now() {
-                    publish_netplay_snapshot_to_ui(&ui, &mut st, &snap);
-                }
-                code = ui.get_netplay_invite_code().to_string();
-            }
+                let Some(snap) = st.coordinator.refresh_snapshot_now() else { return };
+                publish_netplay_snapshot_to_ui(&ui, &mut st, &snap);
+                ui.get_netplay_invite_code().to_string()
+            };
             if code.is_empty() {
                 ui.set_toast(
                     if ui.get_is_english() {
-                        "Invite token initializing, try again in 1s"
+                        "No active invite. Refresh and try again."
                     } else {
-                        "邀请码生成中，请稍候 1 秒再复制"
+                        "暂无有效邀请码，请刷新后重试"
                     }
                     .into(),
                 );
@@ -1341,24 +1680,24 @@ pub fn bind_netplay_actions(
     });
 
     ui.on_netplay_approve_request({
+        let weak = ui.as_weak();
         let netplay = Arc::clone(netplay);
         move |cid| {
-            let _ = netplay
-                .lock()
-                .unwrap()
-                .coordinator
-                .send(LiveCommand::ApproveManualConnection { conn_id: cid as u64 });
+            let Some(ui) = weak.upgrade() else { return };
+            if let Err(err) = netplay.lock().unwrap().coordinator.send(LiveCommand::ApproveManualConnection { conn_id: cid as u64 }) {
+                ui.set_netplay_error_message(err.into());
+            }
         }
     });
 
     ui.on_netplay_reject_request({
+        let weak = ui.as_weak();
         let netplay = Arc::clone(netplay);
         move |cid| {
-            let _ = netplay
-                .lock()
-                .unwrap()
-                .coordinator
-                .send(LiveCommand::RejectManualConnection { conn_id: cid as u64 });
+            let Some(ui) = weak.upgrade() else { return };
+            if let Err(err) = netplay.lock().unwrap().coordinator.send(LiveCommand::RejectManualConnection { conn_id: cid as u64 }) {
+                ui.set_netplay_error_message(err.into());
+            }
         }
     });
 
@@ -1376,9 +1715,13 @@ pub fn bind_netplay_actions(
     });
 
     ui.on_netplay_swap_seats({
+        let weak = ui.as_weak();
         let netplay = Arc::clone(netplay);
         move || {
-            let _ = netplay.lock().unwrap().coordinator.send(LiveCommand::SwapSeats);
+            let Some(ui) = weak.upgrade() else { return };
+            if let Err(err) = netplay.lock().unwrap().coordinator.send(LiveCommand::SwapSeats) {
+                ui.set_netplay_error_message(err.into());
+            }
         }
     });
 
@@ -1388,7 +1731,9 @@ pub fn bind_netplay_actions(
         move || {
             let Some(ui) = weak.upgrade() else { return };
             let next = !ui.get_netplay_local_ready();
-            let _ = netplay.lock().unwrap().coordinator.send(LiveCommand::SetReady(next));
+            if let Err(err) = netplay.lock().unwrap().coordinator.send(LiveCommand::SetReady(next)) {
+                ui.set_netplay_error_message(err.into());
+            }
         }
     });
 
@@ -1397,12 +1742,11 @@ pub fn bind_netplay_actions(
         let netplay = Arc::clone(netplay);
         move || {
             let Some(ui) = weak.upgrade() else { return };
-            ui.set_netplay_probe_status("probing".into());
-            let _ = netplay
-                .lock()
-                .unwrap()
-                .coordinator
-                .send(LiveCommand::RunDelayProbe(DelayProbeConfig::default()));
+            if let Err(err) = netplay.lock().unwrap().coordinator.send(LiveCommand::RunDelayProbe(DelayProbeConfig::default())) {
+                ui.set_netplay_error_message(err.into());
+            } else {
+                ui.set_netplay_probe_status("probing".into());
+            }
         }
     });
 
@@ -1418,33 +1762,37 @@ pub fn bind_netplay_actions(
     });
 
     ui.on_netplay_request_pause({
+        let weak = ui.as_weak();
         let netplay = Arc::clone(netplay);
         move || {
-            let _ = netplay
-                .lock()
-                .unwrap()
-                .coordinator
-                .send(LiveCommand::RequestPause(PauseReason::UserMenu));
+            let Some(ui) = weak.upgrade() else { return };
+            if let Err(err) = netplay.lock().unwrap().coordinator.send(LiveCommand::RequestPause(PauseReason::UserMenu)) {
+                ui.set_netplay_error_message(err.into());
+            }
         }
     });
 
     ui.on_netplay_request_resume({
+        let weak = ui.as_weak();
         let netplay = Arc::clone(netplay);
         move |delay| {
-            let _ = netplay
-                .lock()
-                .unwrap()
-                .coordinator
-                .send(LiveCommand::RequestResume {
-                    new_delay: delay.clamp(0, 6) as u32,
-                });
+            let Some(ui) = weak.upgrade() else { return };
+            if let Err(err) = netplay.lock().unwrap().coordinator.send(LiveCommand::RequestResume {
+                new_delay: delay.clamp(0, 6) as u32,
+            }) {
+                ui.set_netplay_error_message(err.into());
+            }
         }
     });
 
     ui.on_netplay_request_rematch({
+        let weak = ui.as_weak();
         let netplay = Arc::clone(netplay);
         move || {
-            let _ = netplay.lock().unwrap().coordinator.send(LiveCommand::RequestRematch);
+            let Some(ui) = weak.upgrade() else { return };
+            if let Err(err) = netplay.lock().unwrap().coordinator.send(LiveCommand::RequestRematch) {
+                ui.set_netplay_error_message(err.into());
+            }
         }
     });
 
@@ -1543,12 +1891,14 @@ mod netplay_ui_tests {
     }
 
     #[test]
-    fn build_selected_game_rejects_unverified_non_nes_platforms() {
+    fn build_selected_game_rejects_unverified_platforms() {
         let err = build_selected_game_from_path(
             "g1".into(),
-            "SNES Sample".into(),
-            "snes",
-            Path::new("/tmp/missing.sfc"),
+            "SMS Sample".into(),
+            "sms",
+            Path::new("/tmp/missing.sms"),
+            None,
+            None,
         )
         .unwrap_err();
         assert!(err.contains("NES"));

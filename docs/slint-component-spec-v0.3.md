@@ -1,5 +1,9 @@
 # RetroBox Slint UI 组件与外壳规格 v0.3
 
+## LAN-E9 桌面联机验收窗口
+
+仅在联机验收命令启用 `--render` 时创建 [LanPreview](../crates/retrobox-app/src/lan_accept/presentation.rs)。房主和客机窗口标题区分角色，480 × 450 逻辑像素，等比像素化显示。后台准备 RGBA 像素并合并待显示帧，事件循环更新图片和序号，渲染完成时非阻塞回传序号与时间。
+
 ## Android UI 全面升级（Slint 自绘弹窗、内嵌搜索与响应式精修，2026-12-28）
 
 - **全 Slint 玻璃态弹窗 [`MobileDialogs`](../crates/retrobox-android/src/mobile_dialogs.slint)**：彻底移除原生 `SyncDialogs.java`，支持 `rename`、`sync-hub`（含 `sync-state` 状态横幅）、`pair`、`account`、`remove`、`slots`（含 `SRAM`/`AUTO` 与 `0–9` 网格）、`backups` 与 `conflict`；`DialogField` 通过 `input.text == "" && input.preedit-text == ""` 防止 IME 预编辑与占位符重叠，并在有输入框时上浮卡片避开软键盘；敏感表单由 Rust 经 JNI [`MainActivity.setSecureWindow`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) 开关 `FLAG_SECURE`。

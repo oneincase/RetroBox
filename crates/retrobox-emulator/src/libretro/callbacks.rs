@@ -439,10 +439,44 @@ pub(super) fn apply_system_av_info_update(info: SystemAvInfo) {
     }
 }
 
+// Both pinned arcade cores can overwrite the useful filename with a generic
+// failure before retro_load_game returns. Collect only names on the loader thread.
+thread_local! {
+    static ARCADE_MISSING: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn capture_arcade_load<T>(load: impl FnOnce() -> T) -> (T, Vec<String>) {
+    ARCADE_MISSING.with(|v| v.replace(Some(Vec::new())));
+    let result = load();
+    (result, ARCADE_MISSING.with(|v| v.take().unwrap_or_default()))
+}
+
+fn missing_arcade_file(text: &str) -> Option<&str> {
+    let name = if let Some(msg) = text.strip_prefix("[MAME 2003+] ") {
+        msg.strip_suffix("NOT FOUND")?.trim()
+    } else {
+        let msg = text.strip_prefix("[FBNeo] ROM at index ")?.strip_suffix(" is required")?;
+        msg.split_once(" with name ")?.1.split_once(" and CRC ")?.0
+    };
+    (!name.is_empty() && name.len() <= 100 && !name.contains("..")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b" ._-()".contains(&b))).then_some(name)
+}
+
 pub(super) fn record_core_message(level: u32, text: String) {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return;
+    }
+    if level >= RETRO_LOG_ERROR {
+        ARCADE_MISSING.with(|slot| {
+            if let Some(names) = slot.borrow_mut().as_mut() {
+                if let Some(name) = missing_arcade_file(trimmed) {
+                    if names.len() < 6 && !names.iter().any(|s| s == name) {
+                        names.push(name.to_owned());
+                    }
+                }
+            }
+        });
     }
     if level >= RETRO_LOG_WARN {
         eprintln!("[core-msg level={level}] {trimmed}");
@@ -774,5 +808,18 @@ pub(super) unsafe extern "C" fn input_state(
             }
         }
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod arcade_error_tests {
+    use super::*;
+
+    #[test]
+    fn arcade_loader_retains_missing_file_names_without_paths() {
+        assert_eq!(missing_arcade_file("[MAME 2003+] at28c16      NOT FOUND"), Some("at28c16"));
+        assert_eq!(missing_arcade_file("[FBNeo] ROM at index 4 with name a.bin and CRC 0x123 is required"), Some("a.bin"));
+        assert_eq!(missing_arcade_file("[MAME 2003+] ../other NOT FOUND"), None);
+        assert_eq!(missing_arcade_file("[MAME 2003+] readroms failed"), None);
     }
 }

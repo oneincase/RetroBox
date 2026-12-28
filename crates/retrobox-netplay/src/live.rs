@@ -13,7 +13,7 @@ use crate::session::{
     GuestJoinMode, GuestSession, HostConfig, HostSession, NetplayFrameGate, SessionAction,
     SessionEvent, SessionPhase,
 };
-use crate::timeline::OfflineTraceLog;
+use crate::timeline::TraceRecorder;
 use crate::transport::{NetplayAsyncRuntime, QuicLanGuest, QuicLanHost, QuicPeerChannel, TransportError};
 use retrobox_domain::netplay::{
     ExecutedDigestSnapshot, NetplayPortInput, NETPLAY_PORTS,
@@ -36,6 +36,7 @@ const DELAY_PROBE_PING_TIMEOUT: Duration = Duration::from_secs(2);
 pub trait NetplayWorkerControl: Send {
     fn warmup_and_initial_digest(&mut self, warmup_frames: u32) -> Result<ExecutedDigestSnapshot, String>;
     fn start_gated(&mut self);
+    fn core_lost(&self) -> bool { false }
     fn set_paused(&mut self, paused: bool);
     fn set_epoch(&mut self, new_epoch: u64);
     fn clear_ports(&mut self);
@@ -47,6 +48,12 @@ pub type WorkerFactory =
 
 #[derive(Clone, Debug, Default)]
 pub struct LiveStatusSnapshot {
+    pub required_game: Option<[u8; 32]>,
+    pub required_platform: Option<String>,
+    pub required_arcade_set: Option<String>,
+    pub required_files: Option<String>,
+    pub required_route: Option<retrobox_domain::netplay::ArcadeRoute>,
+    pub required_bios: Option<[u8; 32]>,
     pub is_host: bool,
     pub local_addr: Option<SocketAddr>,
     pub cert_fingerprint: Option<[u8; 32]>,
@@ -64,6 +71,11 @@ pub struct LiveStatusSnapshot {
     pub waiting_notice: bool,
     pub stall_warning: bool,
     pub telemetry: MatchTelemetry,
+    pub retained_commits: usize,
+    pub retained_gate_commits: usize,
+    pub retained_samples: usize,
+    /// Number of invite operations processed on this runner, including rejected requests.
+    pub invite_revision: u64,
     pub last_invite_code: Option<String>,
     pub last_invite_expires_unix_s: Option<u64>,
     pub last_error: Option<String>,
@@ -72,10 +84,12 @@ pub struct LiveStatusSnapshot {
 
 #[derive(Clone, Debug)]
 pub enum LiveCommand {
+    SelectGame(Box<SessionFingerprint>),
     IssueInvite {
         seat_token: [u8; 16],
         ttl_secs: u64,
     },
+    RevokeCurrentInvite,
     RevokeInvite {
         seat_token: [u8; 16],
     },
@@ -112,17 +126,42 @@ pub struct LiveHostLaunchConfig {
     pub record_trace: bool,
 }
 
-pub struct LiveGuestLaunchConfig {
+pub struct LiveGuestLaunchConfig<F = SessionFingerprint> {
     pub server_addr: SocketAddr,
     pub expected_host_cert_fp: [u8; 32],
     pub guest_name: String,
     pub join_mode: GuestJoinMode,
-    pub fingerprint: SessionFingerprint,
+    pub fingerprint: F,
     pub rom_sha256_hex: String,
     pub record_trace: bool,
 }
 
+// The UI publishes samples, not frame-numbered Input packets. Only replace
+// these snapshots. Control commands retain FIFO order and shutdown has priority.
+#[derive(Default)]
+struct Latest {
+    inputs: Option<LiveCommand>,
+    audio: Option<LiveCommand>,
+    shutdown: Option<LiveCommand>,
+}
+
+struct Commands {
+    rx: mpsc::Receiver<LiveCommand>,
+    latest: Arc<Mutex<Latest>>,
+}
+
+impl Commands {
+    fn batch(&self) -> impl Iterator<Item = LiveCommand> + '_ {
+        let latest = std::mem::take(&mut *self.latest.lock().unwrap());
+        [latest.shutdown, latest.inputs, latest.audio]
+            .into_iter()
+            .flatten()
+            .chain(self.rx.try_iter().take(256))
+    }
+}
+
 pub struct LiveMatchRunner {
+    latest: Arc<Mutex<Latest>>,
     cmd_tx: mpsc::SyncSender<LiveCommand>,
     status: Arc<Mutex<LiveStatusSnapshot>>,
     thread: Option<JoinHandle<()>>,
@@ -133,15 +172,29 @@ impl LiveMatchRunner {
         cfg: LiveHostLaunchConfig,
         worker_factory: WorkerFactory,
     ) -> Result<(Self, LiveStatusSnapshot), TransportError> {
+        Self::start_host_with_prepare_timeout(cfg, worker_factory, PREPARE_TIMEOUT)
+    }
+
+    /// Deadline covers local loading, warmup and the peer's initialization.
+    pub fn start_host_with_prepare_timeout(
+        cfg: LiveHostLaunchConfig,
+        worker_factory: WorkerFactory,
+        timeout: Duration,
+    ) -> Result<(Self, LiveStatusSnapshot), TransportError> {
+        let worker_factory = Preparation::new(worker_factory, timeout);
         let async_rt = NetplayAsyncRuntime::start("netplay-host-io")?;
         let id_clone = cfg.identity.clone();
         let bind_addr = cfg.bind_addr;
-        let host_quic =
-            async_rt.run_blocking(async move { QuicLanHost::bind(bind_addr, &id_clone) })?;
+        let host_quic = async_rt.run_blocking(async move { QuicLanHost::bind(bind_addr, &id_clone) })?;
         let actual_addr = host_quic.local_addr;
         let cert_fp = cfg.identity.cert_fingerprint;
 
-        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<LiveCommand>(256);
+        let (cmd_tx, rx) = mpsc::sync_channel::<LiveCommand>(256);
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        let cmd_rx = Commands {
+            rx,
+            latest: latest.clone(),
+        };
         let init_status = LiveStatusSnapshot {
             is_host: true,
             local_addr: Some(actual_addr),
@@ -162,6 +215,7 @@ impl LiveMatchRunner {
         let thread = thread::Builder::new()
             .name("retrobox-netplay-host".into())
             .spawn(move || {
+                crate::prioritize_lan_thread();
                 run_host_loop(async_rt, host_quic, cfg, worker_factory, cmd_rx, status_bg);
             })
             .map_err(|e| TransportError::Io(e.to_string()))?;
@@ -169,6 +223,7 @@ impl LiveMatchRunner {
         Ok((
             Self {
                 cmd_tx,
+                latest,
                 status,
                 thread: Some(thread),
             },
@@ -176,16 +231,31 @@ impl LiveMatchRunner {
         ))
     }
 
-    pub fn start_guest(
-        cfg: LiveGuestLaunchConfig,
+    pub fn start_guest<F: Into<Option<SessionFingerprint>> + Send + 'static>(
+        cfg: LiveGuestLaunchConfig<F>,
         worker_factory: WorkerFactory,
     ) -> Result<(Self, LiveStatusSnapshot), TransportError> {
+        Self::start_guest_with_prepare_timeout(cfg, worker_factory, PREPARE_TIMEOUT)
+    }
+
+    /// Deadline covers local loading, warmup and the host's Start message.
+    pub fn start_guest_with_prepare_timeout<F: Into<Option<SessionFingerprint>> + Send + 'static>(
+        cfg: LiveGuestLaunchConfig<F>,
+        worker_factory: WorkerFactory,
+        timeout: Duration,
+    ) -> Result<(Self, LiveStatusSnapshot), TransportError> {
+        let worker_factory = Preparation::new(worker_factory, timeout);
         let async_rt = NetplayAsyncRuntime::start("netplay-guest-io")?;
         let srv = cfg.server_addr;
         let fp = cfg.expected_host_cert_fp;
         let guest_chan = async_rt.run_blocking(async move { QuicLanGuest::connect(srv, fp).await })?;
 
-        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<LiveCommand>(256);
+        let (cmd_tx, rx) = mpsc::sync_channel::<LiveCommand>(256);
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        let cmd_rx = Commands {
+            rx,
+            latest: latest.clone(),
+        };
         let init_status = LiveStatusSnapshot {
             is_host: false,
             cert_fingerprint: Some(cfg.expected_host_cert_fp),
@@ -198,6 +268,7 @@ impl LiveMatchRunner {
         let thread = thread::Builder::new()
             .name("retrobox-netplay-guest".into())
             .spawn(move || {
+                crate::prioritize_lan_thread();
                 run_guest_loop(async_rt, guest_chan, cfg, worker_factory, cmd_rx, status_bg);
             })
             .map_err(|e| TransportError::Io(e.to_string()))?;
@@ -205,6 +276,7 @@ impl LiveMatchRunner {
         Ok((
             Self {
                 cmd_tx,
+                latest,
                 status,
                 thread: Some(thread),
             },
@@ -213,17 +285,34 @@ impl LiveMatchRunner {
     }
 
     pub fn send(&self, cmd: LiveCommand) -> Result<(), &'static str> {
-        self.cmd_tx
-            .try_send(cmd)
-            .map_err(|_| "netplay control queue full or closed")
+        if self.thread.as_ref().is_none_or(JoinHandle::is_finished) {
+            return Err("netplay control queue closed");
+        }
+        match cmd {
+            LiveCommand::SetLocalInputs { .. } => self.latest.lock().unwrap().inputs = Some(cmd),
+            LiveCommand::UpdateAudioStats { .. } => self.latest.lock().unwrap().audio = Some(cmd),
+            LiveCommand::Shutdown(_) => self.latest.lock().unwrap().shutdown = Some(cmd),
+            _ => self.cmd_tx.try_send(cmd).map_err(|e| match e {
+                mpsc::TrySendError::Full(_) => "netplay control queue full",
+                mpsc::TrySendError::Disconnected(_) => "netplay control queue closed",
+            })?,
+        }
+        Ok(())
     }
 
     pub fn snapshot(&self) -> LiveStatusSnapshot {
-        self.status.lock().unwrap().clone()
+        let mut snapshot = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if self.thread.as_ref().is_some_and(JoinHandle::is_finished)
+            && !matches!(snapshot.phase, Some(SessionPhase::Closing | SessionPhase::Ending))
+        {
+            snapshot.phase = Some(SessionPhase::Ending);
+            snapshot.last_error = Some("netplay runner stopped".into());
+        }
+        snapshot
     }
 
     pub fn shutdown(mut self, reason: impl Into<String>) {
-        let _ = self.cmd_tx.send(LiveCommand::Shutdown(reason.into()));
+        let _ = self.send(LiveCommand::Shutdown(reason.into()));
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -232,7 +321,9 @@ impl LiveMatchRunner {
 
 impl Drop for LiveMatchRunner {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.send(LiveCommand::Shutdown("runner dropped".into()));
+        if self.thread.is_some() {
+            let _ = self.send(LiveCommand::Shutdown("runner dropped".into()));
+        }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -252,10 +343,124 @@ struct ActiveWorkerState {
     wait_started_at: Option<Instant>,
 }
 
+impl Drop for ActiveWorkerState {
+    fn drop(&mut self) {
+        self.gate.end();
+        self.worker.end_and_shutdown();
+    }
+}
+
 fn shutdown_active_worker(active: &mut Option<ActiveWorkerState>) {
-    if let Some(mut st) = active.take() {
-        st.gate.end();
-        st.worker.end_and_shutdown();
+    drop(active.take());
+}
+
+// A blocked loader must not prevent disconnects, deadlines or leaving the room.
+// A cancelled task retains its permit until it actually exits, even across rooms.
+static PREPARE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+const PREPARE_TIMEOUT: Duration = Duration::from_secs(60);
+type Prepared = Result<(ActiveWorkerState, ExecutedDigestSnapshot), String>;
+
+struct PendingWorker {
+    gate: NetplayFrameGate,
+    result: mpsc::Receiver<(WorkerFactory, Prepared)>,
+}
+
+struct Preparation {
+    factory: Option<WorkerFactory>,
+    pending: Option<PendingWorker>,
+    started: Option<(u64, Instant)>,
+    timeout: Duration,
+}
+
+impl Preparation {
+    fn new(factory: WorkerFactory, timeout: Duration) -> Self {
+        Self {
+            factory: Some(factory),
+            pending: None,
+            started: None,
+            timeout,
+        }
+    }
+
+    fn begin(&mut self, epoch: u64, delay: u32, warmup: u32, interval: u32) -> Result<(), String> {
+        let permit = PREPARE_SLOTS.try_acquire().map_err(|_| "core preparation busy")?;
+        let mut factory = self.factory.take().ok_or("core preparation already pending")?;
+        let gate = NetplayFrameGate::new_for_epoch(epoch, delay, interval);
+        gate.bind_coordinator();
+        let cancel = gate.clone();
+        let (tx, result) = mpsc::sync_channel(1);
+        self.started = Some((epoch, Instant::now()));
+        thread::Builder::new()
+            .name("retrobox-netplay-prepare".into())
+            .spawn(move || {
+                let _permit = permit;
+                let ready = (|| {
+                    let worker = factory(gate.clone())?;
+                    let mut state = ActiveWorkerState {
+                        gate,
+                        worker,
+                        next_target_to_sample: u64::from(delay),
+                        last_progress_at: Instant::now(),
+                        in_wait_stall: false,
+                        wait_started_at: None,
+                    };
+                    if state.gate.is_ended() {
+                        return Err("core preparation cancelled".into());
+                    }
+                    let init = state.worker.warmup_and_initial_digest(warmup)?;
+                    state.worker.set_epoch(epoch);
+                    Ok((state, init))
+                })();
+                // Dropping the receiver revokes this exact launch. A late worker is
+                // destroyed here and cannot be published to the next room.
+                let _ = tx.send((factory, ready));
+            })
+            .map_err(|e| e.to_string())?;
+        self.pending = Some(PendingWorker { gate: cancel, result });
+        Ok(())
+    }
+
+    fn cancel(&mut self) {
+        if let Some(task) = self.pending.take() {
+            task.gate.end();
+        }
+        self.started = None;
+    }
+
+    fn expired(&self) -> bool {
+        self.started
+            .is_some_and(|(_, since)| since.elapsed() >= self.timeout)
+    }
+
+    fn poll(&mut self, phase: SessionPhase, epoch: u64) -> Option<Prepared> {
+        let (expected, _) = self.started?;
+        if phase != SessionPhase::Preparing || expected != epoch {
+            self.cancel();
+            return None;
+        }
+        // Keep the deadline after local success until the peer is ready too.
+        if self.expired() {
+            self.cancel();
+            return Some(Err("core initialization timed out".into()));
+        }
+        match self.pending.as_ref()?.result.try_recv() {
+            Ok((factory, result)) => {
+                self.pending = None;
+                self.factory = Some(factory);
+                Some(result)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.cancel();
+                Some(Err("core preparation task stopped".into()))
+            }
+        }
+    }
+}
+
+impl Drop for Preparation {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -353,14 +558,87 @@ impl PendingDelayProbe {
     }
 }
 
-fn append_trace_commits(trace: &mut Option<OfflineTraceLog>, frame: u64, ports: [NetplayPortInput; NETPLAY_PORTS]) {
-    let Some(t) = trace.as_mut() else {
-        return;
+fn frozen_trace(
+    trace: &mut Option<TraceRecorder>,
+    phase: SessionPhase,
+    initial_mismatch: bool,
+    last_err: &mut Option<String>,
+) -> Option<Arc<[u8]>> {
+    let SessionPhase::Desynced { checkpoint_frame, .. } = phase else {
+        if phase == SessionPhase::Running && last_err.is_none() {
+            if let Some(error) = trace.as_ref().and_then(TraceRecorder::error) {
+                *last_err = Some(error.into());
+            }
+        }
+        return None;
     };
-    if t.frames.len() == frame as usize {
-        t.frames.push(ports);
-    } else if (frame as usize) < t.frames.len() {
-        t.frames[frame as usize] = ports;
+    // Frame zero is also the wire sentinel for a failed warmup comparison.
+    if initial_mismatch {
+        if last_err.as_deref() != Some("initial state or SRAM mismatch before frame 0") {
+            *last_err = Some("initial state or SRAM mismatch before frame 0".into());
+        }
+        return None;
+    }
+    match trace.as_mut()?.freeze(checkpoint_frame)? {
+        Ok(bytes) => Some(bytes),
+        Err(error) => {
+            *last_err = Some(format!("desync at frame {checkpoint_frame}: {error}"));
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+struct RoomInvite {
+    current: Option<(OfflineInvite, String)>,
+    revision: u64,
+    next_prune_ms: u64,
+}
+
+impl RoomInvite {
+    fn revoke(&mut self, session: &mut HostSession) {
+        if let Some((invite, _)) = self.current.take() {
+            session.revoke_invite(invite.seat_token);
+        }
+    }
+
+    fn replace(
+        &mut self,
+        session: &mut HostSession,
+        invite: OfflineInvite,
+        wall: Duration,
+        now_ms: u64,
+    ) -> Result<(), &'static str> {
+        if !session.can_issue_invite(invite.seat_token) {
+            return Err("invite unavailable: room full, closed or token already issued");
+        }
+        let code = invite.encode_compact().map_err(|_| "invalid invite endpoint")?;
+        // Align the monotonic admission deadline with the whole-second wire expiry.
+        let remaining = Duration::from_secs(invite.expires_unix_s)
+            .checked_sub(wall)
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .filter(|ms| *ms > 0)
+            .ok_or("invalid invite lifetime")?;
+        let deadline = now_ms.checked_add(remaining).ok_or("invalid invite lifetime")?;
+        // No fallible step or receive between revocation and publication.
+        self.revoke(session);
+        session.issue_invite(invite.seat_token, deadline);
+        self.current = Some((invite, code));
+        Ok(())
+    }
+
+    fn reconcile(&mut self, session: &mut HostSession, now_ms: u64, unix_s: u64) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(i, _)| unix_s >= i.expires_unix_s || !session.invite_active(i.seat_token, now_ms))
+        {
+            self.revoke(session);
+        }
+        if now_ms >= self.next_prune_ms {
+            session.prune_expired_invites(now_ms);
+            self.next_prune_ms = now_ms.saturating_add(1000);
+        }
     }
 }
 
@@ -368,19 +646,16 @@ fn run_host_loop(
     async_rt: NetplayAsyncRuntime,
     host_quic: QuicLanHost,
     cfg: LiveHostLaunchConfig,
-    mut worker_factory: WorkerFactory,
-    cmd_rx: mpsc::Receiver<LiveCommand>,
+    mut worker_factory: Preparation,
+    cmd_rx: Commands,
     status: Arc<Mutex<LiveStatusSnapshot>>,
 ) {
     let bind_addr = host_quic.local_addr;
     let rom_hash_bytes = hex_to_32(&cfg.rom_sha256_hex);
-    let mut trace_log = cfg.record_trace.then_some(OfflineTraceLog {
-        rom_sha256: rom_hash_bytes,
-        frames: Vec::new(),
-    });
+    let mut trace_log = cfg.record_trace.then(|| TraceRecorder::new(rom_hash_bytes));
     let mut session = HostSession::new(cfg.host_cfg, &cfg.rom_sha256_hex);
     let mut channels: BTreeMap<u64, QuicPeerChannel> = BTreeMap::new();
-    let (accept_tx, accept_rx) = mpsc::channel::<(u64, QuicPeerChannel)>();
+    let (accept_tx, accept_rx) = mpsc::sync_channel::<(u64, QuicPeerChannel)>(MAX_PENDING_HANDSHAKES);
     let host_ep = Arc::new(host_quic);
     let ep_bg = Arc::clone(&host_ep);
     let handshake_slots = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_HANDSHAKES));
@@ -402,7 +677,9 @@ fn run_host_loop(
                                 .await
                         {
                             let cid = cid_gen.fetch_add(1, Ordering::AcqRel);
-                            let _ = tx.send((cid, chan));
+                            if let Err(mpsc::TrySendError::Full((_, chan))) = tx.try_send((cid, chan)) {
+                                chan.close(1, b"host busy");
+                            }
                         }
                     });
                 }
@@ -420,18 +697,17 @@ fn run_host_loop(
     let mut compat_last: Option<CompatibilityReport> = None;
     let mut probe_last: Option<DelayProbeSummary> = None;
     let mut seats_last: Vec<SeatAssignment> = Vec::new();
-    let mut last_invite: Option<String> = None;
-    let mut last_invite_expires_unix_s: Option<u64> = None;
+    let mut invitation = RoomInvite::default();
     let mut last_err: Option<String> = None;
     let mut last_ping_ms = 0u64;
-    let mut audio_underruns = 0u64;
 
     loop {
         let now_ms = started.elapsed().as_millis() as u64;
 
         // 1. 接收新 QUIC 连接
-        while let Ok((cid, chan)) = accept_rx.try_recv() {
+        for (cid, chan) in accept_rx.try_iter().take(MAX_PENDING_HANDSHAKES) {
             let exporter = chan.tls_exporter_32;
+            chan.bind_coordinator();
             channels.insert(cid, chan);
             let acts = session.on_connect(cid, exporter, now_ms);
             dispatch_host_actions(
@@ -440,43 +716,42 @@ fn run_host_loop(
                 &mut session,
                 &mut worker_factory,
                 &mut active,
-                &mut trace_log,
                 &mut compat_last,
                 &mut seats_last,
                 &mut last_err,
             );
         }
 
+        invitation.reconcile(&mut session, now_ms, SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs());
+
         // 2. 消费来自上层应用的非阻塞指令
         let mut should_exit = false;
-        while let Ok(cmd) = cmd_rx.try_recv() {
+        for cmd in cmd_rx.batch() {
             match cmd {
+                LiveCommand::SelectGame(_) => {}
                 LiveCommand::IssueInvite {
                     seat_token,
                     ttl_secs,
                 } => {
-                    let unix_now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    session.issue_invite(seat_token, now_ms + ttl_secs * 1000);
+                    invitation.revision = invitation.revision.wrapping_add(1);
+                    let wall = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
                     let inv = OfflineInvite {
                         protocol_major: crate::PROTOCOL_MAJOR,
                         endpoint: bind_addr,
                         room_id: session.room_id(),
                         host_cert_fingerprint: cfg.identity.cert_fingerprint,
                         seat_token,
-                        expires_unix_s: unix_now + ttl_secs,
+                        expires_unix_s: wall.as_secs().saturating_add(ttl_secs),
                     };
-                    if let Ok(code) = inv.encode_compact() {
-                        last_invite = Some(code);
-                        last_invite_expires_unix_s = Some(inv.expires_unix_s);
-                    }
+                    last_err = invitation.replace(&mut session, inv, wall, now_ms).err().map(str::to_owned);
+                }
+                LiveCommand::RevokeCurrentInvite => {
+                    invitation.revision = invitation.revision.wrapping_add(1);
+                    invitation.revoke(&mut session);
                 }
                 LiveCommand::RevokeInvite { seat_token } => {
+                    invitation.revision = invitation.revision.wrapping_add(1);
                     session.revoke_invite(seat_token);
-                    last_invite = None;
-                    last_invite_expires_unix_s = None;
                 }
                 LiveCommand::ApproveManualConnection { conn_id } => {
                     let acts = session.approve_manual_connection(conn_id);
@@ -486,7 +761,6 @@ fn run_host_loop(
                         &mut session,
                         &mut worker_factory,
                         &mut active,
-                        &mut trace_log,
                         &mut compat_last,
                         &mut seats_last,
                         &mut last_err,
@@ -500,7 +774,6 @@ fn run_host_loop(
                         &mut session,
                         &mut worker_factory,
                         &mut active,
-                        &mut trace_log,
                         &mut compat_last,
                         &mut seats_last,
                         &mut last_err,
@@ -514,7 +787,6 @@ fn run_host_loop(
                         &mut session,
                         &mut worker_factory,
                         &mut active,
-                        &mut trace_log,
                         &mut compat_last,
                         &mut seats_last,
                         &mut last_err,
@@ -528,7 +800,6 @@ fn run_host_loop(
                         &mut session,
                         &mut worker_factory,
                         &mut active,
-                        &mut trace_log,
                         &mut compat_last,
                         &mut seats_last,
                         &mut last_err,
@@ -559,21 +830,21 @@ fn run_host_loop(
                     }
                 }
                 LiveCommand::StartMatch | LiveCommand::RequestRematch => {
-                    if matches!(cmd, LiveCommand::RequestRematch) {
-                        shutdown_active_worker(&mut active);
-                        if let Some(t) = trace_log.as_mut() {
-                            t.frames.clear();
-                        }
+                    if matches!(session.phase, SessionPhase::Preparing | SessionPhase::Closing | SessionPhase::Ending) {
+                        continue;
                     }
                     match session.start_prepare() {
                         Ok(acts) => {
+                            shutdown_active_worker(&mut active);
+                            if let Some(t) = trace_log.as_mut() {
+                                t.reset();
+                            }
                             dispatch_host_actions(
                                 acts,
                                 &channels,
                                 &mut session,
                                 &mut worker_factory,
                                 &mut active,
-                                &mut trace_log,
                                 &mut compat_last,
                                 &mut seats_last,
                                 &mut last_err,
@@ -596,7 +867,6 @@ fn run_host_loop(
                         &mut session,
                         &mut worker_factory,
                         &mut active,
-                        &mut trace_log,
                         &mut compat_last,
                         &mut seats_last,
                         &mut last_err,
@@ -611,7 +881,6 @@ fn run_host_loop(
                                 &mut session,
                                 &mut worker_factory,
                                 &mut active,
-                                &mut trace_log,
                                 &mut compat_last,
                                 &mut seats_last,
                                 &mut last_err,
@@ -621,8 +890,9 @@ fn run_host_loop(
                     }
                 }
                 LiveCommand::UpdateAudioStats { underruns } => {
-                    audio_underruns = underruns;
-                    session.telemetry.audio_underruns = underruns;
+                    if matches!(session.phase, SessionPhase::Running | SessionPhase::Pausing { .. } | SessionPhase::Paused { .. }) {
+                        session.telemetry.audio_underruns = underruns;
+                    }
                 }
                 LiveCommand::Shutdown(reason) => {
                     let acts = session.close_room(&reason);
@@ -632,7 +902,6 @@ fn run_host_loop(
                         &mut session,
                         &mut worker_factory,
                         &mut active,
-                        &mut trace_log,
                         &mut compat_last,
                         &mut seats_last,
                         &mut last_err,
@@ -643,6 +912,7 @@ fn run_host_loop(
             }
         }
         if should_exit {
+            worker_factory.cancel();
             shutdown_active_worker(&mut active);
             thread::sleep(Duration::from_millis(25));
             for ch in channels.values() {
@@ -656,7 +926,10 @@ fn run_host_loop(
         // 3. 排空各路 QUIC 收包（Control + Input）与检测断线
         let cids: Vec<u64> = channels.keys().copied().collect();
         for cid in cids {
-            loop {
+            for _ in 0..256 {
+                if worker_factory.expired() {
+                    break;
+                }
                 let next = channels.get(&cid).and_then(|c| c.try_recv());
                 let Some((_st, hdr, msg)) = next else {
                     break;
@@ -696,7 +969,6 @@ fn run_host_loop(
                     &mut session,
                     &mut worker_factory,
                     &mut active,
-                    &mut trace_log,
                     &mut compat_last,
                     &mut seats_last,
                     &mut last_err,
@@ -714,7 +986,6 @@ fn run_host_loop(
                     &mut session,
                     &mut worker_factory,
                     &mut active,
-                    &mut trace_log,
                     &mut compat_last,
                     &mut seats_last,
                     &mut last_err,
@@ -723,6 +994,36 @@ fn run_host_loop(
         }
 
         // 4. 消费 FrameGate 执行回执 + 精准检查点摘要
+        if active.as_ref().is_some_and(|st| st.worker.core_lost()) {
+            let reason = "Host core stopped unexpectedly";
+            last_err = Some(reason.into());
+            let acts = session.close_room(reason);
+            dispatch_host_actions(
+                acts, &channels, &mut session, &mut worker_factory, &mut active,
+                &mut compat_last, &mut seats_last, &mut last_err,
+            );
+            shutdown_active_worker(&mut active);
+        }
+        if let Some(result) = worker_factory.poll(session.phase, session.epoch()) {
+            let acts = match result {
+                Ok((worker, init)) => {
+                    active = Some(worker);
+                    session.on_local_initialized(init.state_sha256, init.sram_sha256)
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                    session.close_room("Host core initialization failed")
+                }
+            };
+            dispatch_host_actions(
+                acts, &channels, &mut session, &mut worker_factory, &mut active,
+                &mut compat_last, &mut seats_last, &mut last_err,
+            );
+            if matches!(session.phase, SessionPhase::Closing | SessionPhase::Ending) {
+                shutdown_active_worker(&mut active);
+            }
+        }
+
         if let Some(gate) = active.as_ref().map(|s| s.gate.clone()) {
             let reports = gate.drain_executed_reports();
             for rep in reports {
@@ -735,8 +1036,12 @@ fn run_host_loop(
                     }
                     st.in_wait_stall = false;
                 }
-                if let Some((_, committed_ports)) = session.peer_state.committed.get(&rep.frame).copied() {
-                    append_trace_commits(&mut trace_log, rep.frame, committed_ports);
+                if let Some(&(ep, ports)) = session.peer_state.committed.get(&rep.frame) {
+                    if ep == rep.input_epoch {
+                        if let Some(trace) = &mut trace_log {
+                            trace.record(rep.frame, ports);
+                        }
+                    }
                 }
                 let acts = session.on_local_executed(rep.frame, rep.input_epoch);
                 dispatch_host_actions(
@@ -745,11 +1050,13 @@ fn run_host_loop(
                     &mut session,
                     &mut worker_factory,
                     &mut active,
-                    &mut trace_log,
                     &mut compat_last,
                     &mut seats_last,
                     &mut last_err,
                 );
+                if active.is_none() {
+                    break;
+                }
                 if let Some(dig) = rep.digest {
                     let d_acts = session.submit_local_digest(
                         rep.frame,
@@ -763,7 +1070,6 @@ fn run_host_loop(
                         &mut session,
                         &mut worker_factory,
                         &mut active,
-                        &mut trace_log,
                         &mut compat_last,
                         &mut seats_last,
                         &mut last_err,
@@ -805,7 +1111,6 @@ fn run_host_loop(
                             &mut session,
                             &mut worker_factory,
                             &mut active,
-                            &mut trace_log,
                             &mut compat_last,
                             &mut seats_last,
                             &mut last_err,
@@ -842,7 +1147,7 @@ fn run_host_loop(
             last_err = Some("delay probe timed out".into());
         }
 
-        if matches!(session.phase, SessionPhase::Paused { .. })
+        if matches!(session.phase, SessionPhase::Preparing | SessionPhase::Paused { .. })
             && now_ms.saturating_sub(last_ping_ms) >= PING_KEEPALIVE_INTERVAL_MS
         {
             last_ping_ms = now_ms;
@@ -871,11 +1176,13 @@ fn run_host_loop(
             &mut session,
             &mut worker_factory,
             &mut active,
-            &mut trace_log,
             &mut compat_last,
             &mut seats_last,
             &mut last_err,
         );
+
+        invitation.reconcile(&mut session, started.elapsed().as_millis() as u64,
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs());
 
         // 7. 刷新无锁状态快照
         let waiting_ms = active
@@ -883,6 +1190,17 @@ fn run_host_loop(
             .filter(|_| session.phase == SessionPhase::Running)
             .map(|s| s.last_progress_at.elapsed().as_millis() as u64)
             .unwrap_or(0);
+        let frozen = frozen_trace(
+            &mut trace_log,
+            session.phase,
+            session.telemetry.initial_digest_mismatch,
+            &mut last_err,
+        );
+        let gate_commits = active.as_ref().map_or(0, |st| {
+            let (count, waits) = st.gate.metrics();
+            session.telemetry.gate_wait = waits;
+            count
+        });
         {
             let mut snap = status.lock().unwrap();
             snap.phase = Some(session.phase);
@@ -895,22 +1213,25 @@ fn run_host_loop(
                 snap.seats = seats_last.clone();
             }
             snap.pending_manual_requests = session.pending_manual_connections();
+            if session.phase == SessionPhase::Listening {
+                compat_last = None;
+                probe_last = None;
+            }
             snap.compat_report = compat_last.clone();
             snap.probe_summary = probe_last.clone();
             snap.waiting_notice = waiting_ms >= 150;
             snap.stall_warning = waiting_ms >= 2_000;
+            snap.retained_commits = session.peer_state.committed.len();
+            snap.retained_gate_commits = gate_commits;
+            snap.retained_samples = session.host_sample_buf.cached_count();
             snap.telemetry = session.telemetry.clone();
-            snap.telemetry.audio_underruns = audio_underruns;
             snap.telemetry.pre_match_probe_p99_us = probe_last.as_ref().map(|p| p.p99_us);
-            snap.last_invite_code = last_invite.clone();
-            snap.last_invite_expires_unix_s = last_invite_expires_unix_s;
+            snap.invite_revision = invitation.revision;
+            snap.last_invite_code = invitation.current.as_ref().map(|(_, code)| code.clone());
+            snap.last_invite_expires_unix_s = invitation.current.as_ref().map(|(i, _)| i.expires_unix_s);
             snap.last_error = last_err.clone();
             if matches!(session.phase, SessionPhase::Desynced { .. }) {
-                if let Some(t) = &trace_log {
-                    if snap.exported_trace_bytes.is_none() {
-                        snap.exported_trace_bytes = Some(Arc::from(t.encode()));
-                    }
-                }
+                snap.exported_trace_bytes = frozen;
             } else if !matches!(session.phase, SessionPhase::Ending | SessionPhase::Closing) {
                 snap.exported_trace_bytes = None;
             }
@@ -921,7 +1242,7 @@ fn run_host_loop(
         } else {
             LOOP_POLL_IDLE_MS
         };
-        thread::sleep(Duration::from_millis(sleep_ms));
+        thread::park_timeout(Duration::from_millis(sleep_ms));
     }
 }
 
@@ -930,9 +1251,8 @@ fn dispatch_host_actions(
     actions: Vec<SessionAction>,
     channels: &BTreeMap<u64, QuicPeerChannel>,
     session: &mut HostSession,
-    worker_factory: &mut WorkerFactory,
+    worker_factory: &mut Preparation,
     active: &mut Option<ActiveWorkerState>,
-    trace_log: &mut Option<OfflineTraceLog>,
     compat_last: &mut Option<CompatibilityReport>,
     seats_last: &mut Vec<SeatAssignment>,
     last_err: &mut Option<String>,
@@ -946,6 +1266,20 @@ fn dispatch_host_actions(
                 header,
                 msg,
             } => {
+                let sent = channels.get(&conn_id).ok_or(TransportError::Closed)
+                    .and_then(|ch| ch.send_critical(stream, header, msg.clone()));
+                if let Err(err) = sent {
+                    let disconnected = session.on_disconnect(conn_id);
+                    if session.phase == SessionPhase::Ending {
+                        worker_factory.cancel();
+                        shutdown_active_worker(active);
+                        *last_err = Some(format!("{stream:?}: {err}"));
+                        return;
+                    }
+                    deferred_host_acts.extend(disconnected);
+                    continue;
+                }
+                // Never authorize a frame locally until its Commit has been queued.
                 if let Some(st) = active.as_ref() {
                     match &msg {
                         NetMessage::Commit {
@@ -954,7 +1288,6 @@ fn dispatch_host_actions(
                             ports,
                         } => {
                             st.gate.push_commit(*epoch, *frame, *ports);
-                            append_trace_commits(trace_log, *frame, *ports);
                         }
                         NetMessage::ClusterProgress {
                             epoch,
@@ -965,13 +1298,10 @@ fn dispatch_host_actions(
                         _ => {}
                     }
                 }
-                if let Some(ch) = channels.get(&conn_id) {
-                    let _ = ch.try_send(stream, header, msg);
-                }
             }
             SessionAction::Close { conn_id, reject } => {
                 if let Some(ch) = channels.get(&conn_id) {
-                    if reject.is_some() {
+                    if reject.is_some() || session.phase == SessionPhase::Closing {
                         ch.close_after_flush(0, b"rejected or closed");
                     } else {
                         ch.close(0, b"rejected or closed");
@@ -988,40 +1318,15 @@ fn dispatch_host_actions(
                     checkpoint_interval,
                     seat_owners: _,
                 } => {
+                    *last_err = None;
                     shutdown_active_worker(active);
-                    let gate = NetplayFrameGate::new_for_epoch(
-                        epoch,
-                        delay_frames,
-                        checkpoint_interval,
-                    );
-                    for f in 0..u64::from(delay_frames) {
-                        gate.push_commit(epoch, f, [NetplayPortInput::default(); NETPLAY_PORTS]);
-                    }
-                    match worker_factory(gate.clone()) {
-                        Ok(mut worker) => match worker.warmup_and_initial_digest(warmup_frames) {
-                            Ok(init) => {
-                                worker.set_epoch(epoch);
-                                deferred_host_acts.extend(
-                                    session.on_local_initialized(init.state_sha256, init.sram_sha256),
-                                );
-                                *active = Some(ActiveWorkerState {
-                                    gate,
-                                    worker,
-                                    next_target_to_sample: u64::from(delay_frames),
-                                    last_progress_at: Instant::now(),
-                                    in_wait_stall: false,
-                                    wait_started_at: None,
-                                });
-                            }
-                            Err(e) => {
-                                *last_err = Some(e);
-                                worker.end_and_shutdown();
-                            }
-                        },
-                        Err(e) => *last_err = Some(e),
+                    if let Err(err) = worker_factory.begin(epoch, delay_frames, warmup_frames, checkpoint_interval) {
+                        *last_err = Some(err);
+                        deferred_host_acts.extend(session.close_room("Host core initialization failed"));
                     }
                 }
                 SessionEvent::MatchStarted { .. } => {
+                    worker_factory.cancel();
                     if let Some(st) = active.as_mut() {
                         st.last_progress_at = Instant::now();
                         st.worker.start_gated();
@@ -1069,6 +1374,7 @@ fn dispatch_host_actions(
                 }
                 SessionEvent::StalledDetected { reason } | SessionEvent::Ended { reason, .. } => {
                     *last_err = Some(reason);
+                    worker_factory.cancel();
                     shutdown_active_worker(active);
                 }
                 _ => {}
@@ -1082,7 +1388,6 @@ fn dispatch_host_actions(
             session,
             worker_factory,
             active,
-            trace_log,
             compat_last,
             seats_last,
             last_err,
@@ -1090,19 +1395,17 @@ fn dispatch_host_actions(
     }
 }
 
-fn run_guest_loop(
+fn run_guest_loop<F: Into<Option<SessionFingerprint>>>(
     _async_rt: NetplayAsyncRuntime,
     chan: QuicPeerChannel,
-    cfg: LiveGuestLaunchConfig,
-    mut worker_factory: WorkerFactory,
-    cmd_rx: mpsc::Receiver<LiveCommand>,
+    cfg: LiveGuestLaunchConfig<F>,
+    mut worker_factory: Preparation,
+    cmd_rx: Commands,
     status: Arc<Mutex<LiveStatusSnapshot>>,
 ) {
+    chan.bind_coordinator();
     let rom_hash_bytes = hex_to_32(&cfg.rom_sha256_hex);
-    let mut trace_log = cfg.record_trace.then_some(OfflineTraceLog {
-        rom_sha256: rom_hash_bytes,
-        frames: Vec::new(),
-    });
+    let mut trace_log = cfg.record_trace.then(|| TraceRecorder::new(rom_hash_bytes));
     let mut session = GuestSession::new(
         1,
         cfg.guest_name,
@@ -1120,7 +1423,6 @@ fn run_guest_loop(
     let mut seats_last: Vec<SeatAssignment> = Vec::new();
     let mut last_err: Option<String> = None;
     let mut last_ping_ms = 0u64;
-    let mut audio_underruns = 0u64;
     let mut pending_ready: Option<bool> = None;
 
     let init_acts = session.on_tls_connected(chan.tls_exporter_32, 0);
@@ -1138,8 +1440,19 @@ fn run_guest_loop(
     loop {
         let now_ms = started.elapsed().as_millis() as u64;
         let mut should_exit = false;
-        while let Ok(cmd) = cmd_rx.try_recv() {
+        for cmd in cmd_rx.batch() {
             match cmd {
+                LiveCommand::SelectGame(fp) => {
+                    let hash = fp.content_sha256;
+                    let acts = session.select_game(*fp);
+                    if !acts.is_empty() {
+                        if let Some(trace) = &mut trace_log {
+                            trace.rom_sha256 = hash;
+                        }
+                        dispatch_guest_actions(acts, &chan, &mut session, &mut worker_factory,
+                            &mut active, &mut compat_last, &mut seats_last, &mut last_err);
+                    }
+                }
                 LiveCommand::SetReady(ready) => {
                     if session.phase == SessionPhase::Lobby {
                         let acts = session.set_ready(ready);
@@ -1208,8 +1521,9 @@ fn run_guest_loop(
                     );
                 }
                 LiveCommand::UpdateAudioStats { underruns } => {
-                    audio_underruns = underruns;
-                    session.telemetry.audio_underruns = underruns;
+                    if matches!(session.phase, SessionPhase::Running | SessionPhase::Pausing { .. } | SessionPhase::Paused { .. }) {
+                        session.telemetry.audio_underruns = underruns;
+                    }
                 }
                 LiveCommand::Shutdown(reason) => {
                     let acts = session.leave(reason);
@@ -1230,6 +1544,7 @@ fn run_guest_loop(
             }
         }
         if should_exit {
+            worker_factory.cancel();
             shutdown_active_worker(&mut active);
             // 给底层 Tokio/Quinn reactor 留出发送 Leave 控制帧与 CONNECTION_CLOSE 的时间再销毁端点。
             thread::sleep(Duration::from_millis(25));
@@ -1238,7 +1553,11 @@ fn run_guest_loop(
             break;
         }
 
-        while let Some((_st, hdr, msg)) = chan.try_recv() {
+        for _ in 0..256 {
+            if worker_factory.expired() {
+                break;
+            }
+            let Some((_st, hdr, msg)) = chan.try_recv() else { break };
             if let NetMessage::Ping {
                 ping_id,
                 sent_mono_us,
@@ -1298,7 +1617,6 @@ fn run_guest_loop(
                     } => {
                         if *epoch <= session.peer_state.input_epoch {
                             st.gate.push_commit(*epoch, *frame, *ports);
-                            append_trace_commits(&mut trace_log, *frame, *ports);
                         }
                     }
                     NetMessage::ClusterProgress {
@@ -1312,6 +1630,11 @@ fn run_guest_loop(
                 }
             }
             let acts = session.on_message(hdr, msg, started.elapsed().as_millis() as u64);
+            if acts.iter().any(|a| matches!(a, SessionAction::Event(SessionEvent::PrepareMatch { .. }))) {
+                if let Some(trace) = &mut trace_log {
+                    trace.reset();
+                }
+            }
             dispatch_guest_actions(
                 acts,
                 &chan,
@@ -1358,6 +1681,36 @@ fn run_guest_loop(
             );
         }
 
+        if active.as_ref().is_some_and(|st| st.worker.core_lost()) {
+            let reason = "Guest core stopped unexpectedly";
+            last_err = Some(reason.into());
+            let acts = session.leave(reason);
+            dispatch_guest_actions(
+                acts, &chan, &mut session, &mut worker_factory, &mut active,
+                &mut compat_last, &mut seats_last, &mut last_err,
+            );
+            shutdown_active_worker(&mut active);
+        }
+        if let Some(result) = worker_factory.poll(session.phase, session.peer_state.input_epoch) {
+            let acts = match result {
+                Ok((worker, init)) => {
+                    active = Some(worker);
+                    session.report_initialized(init.state_sha256, init.sram_sha256)
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                    session.leave("Guest core initialization failed")
+                }
+            };
+            dispatch_guest_actions(
+                acts, &chan, &mut session, &mut worker_factory, &mut active,
+                &mut compat_last, &mut seats_last, &mut last_err,
+            );
+            if matches!(session.phase, SessionPhase::Closing | SessionPhase::Ending) {
+                shutdown_active_worker(&mut active);
+            }
+        }
+
         if let Some(gate) = active.as_ref().map(|s| s.gate.clone()) {
             let reports = gate.drain_executed_reports();
             for rep in reports {
@@ -1369,6 +1722,13 @@ fn run_guest_loop(
                             .record_stall(ws.elapsed().as_millis() as u64);
                     }
                     st.in_wait_stall = false;
+                }
+                if let Some(&(ep, ports)) = session.peer_state.committed.get(&rep.frame) {
+                    if ep == rep.input_epoch {
+                        if let Some(trace) = &mut trace_log {
+                            trace.record(rep.frame, ports);
+                        }
+                    }
                 }
                 let acts = session.on_frame_executed(
                     rep.frame,
@@ -1385,6 +1745,9 @@ fn run_guest_loop(
                     &mut seats_last,
                     &mut last_err,
                 );
+                if active.is_none() {
+                    break;
+                }
                 if let Some(dig) = rep.digest {
                     let d_acts = session.send_checkpoint_digest(
                         rep.input_epoch,
@@ -1457,7 +1820,7 @@ fn run_guest_loop(
             last_err = Some("delay probe timed out".into());
         }
 
-        if matches!(session.phase, SessionPhase::Paused { .. })
+        if matches!(session.phase, SessionPhase::Preparing | SessionPhase::Paused { .. })
             && now_ms.saturating_sub(last_ping_ms) >= PING_KEEPALIVE_INTERVAL_MS
         {
             last_ping_ms = now_ms;
@@ -1495,9 +1858,26 @@ fn run_guest_loop(
             .filter(|_| session.phase == SessionPhase::Running)
             .map(|s| s.last_progress_at.elapsed().as_millis() as u64)
             .unwrap_or(0);
+        let frozen = frozen_trace(
+            &mut trace_log,
+            session.phase,
+            session.telemetry.initial_digest_mismatch,
+            &mut last_err,
+        );
+        let gate_commits = active.as_ref().map_or(0, |st| {
+            let (count, waits) = st.gate.metrics();
+            session.telemetry.gate_wait = waits;
+            count
+        });
         {
             let mut snap = status.lock().unwrap();
             snap.phase = Some(session.phase);
+            snap.required_game = session.required_game;
+            snap.required_platform.clone_from(&session.required_platform);
+            snap.required_arcade_set.clone_from(&session.required_arcade_set);
+            snap.required_files.clone_from(&session.required_files);
+            snap.required_route = session.required_route;
+            snap.required_bios = session.required_bios;
             snap.local_sas_code = session.local_sas_code();
             snap.epoch = session.peer_state.input_epoch;
             snap.delay_frames = session.peer_state.delay_frames;
@@ -1511,16 +1891,14 @@ fn run_guest_loop(
             snap.probe_summary = probe_last.clone();
             snap.waiting_notice = waiting_ms >= 150;
             snap.stall_warning = waiting_ms >= 2_000;
+            snap.retained_commits = session.peer_state.committed.len();
+            snap.retained_gate_commits = gate_commits;
+            snap.retained_samples = session.sample_buf.cached_count();
             snap.telemetry = session.telemetry.clone();
-            snap.telemetry.audio_underruns = audio_underruns;
             snap.telemetry.pre_match_probe_p99_us = probe_last.as_ref().map(|p| p.p99_us);
             snap.last_error = last_err.clone();
             if matches!(session.phase, SessionPhase::Desynced { .. }) {
-                if let Some(t) = &trace_log {
-                    if snap.exported_trace_bytes.is_none() {
-                        snap.exported_trace_bytes = Some(Arc::from(t.encode()));
-                    }
-                }
+                snap.exported_trace_bytes = frozen;
             } else if !matches!(session.phase, SessionPhase::Ending | SessionPhase::Closing) {
                 snap.exported_trace_bytes = None;
             }
@@ -1531,7 +1909,7 @@ fn run_guest_loop(
         } else {
             LOOP_POLL_IDLE_MS
         };
-        thread::sleep(Duration::from_millis(sleep_ms));
+        thread::park_timeout(Duration::from_millis(sleep_ms));
     }
 }
 
@@ -1540,7 +1918,7 @@ fn dispatch_guest_actions(
     actions: Vec<SessionAction>,
     chan: &QuicPeerChannel,
     session: &mut GuestSession,
-    worker_factory: &mut WorkerFactory,
+    worker_factory: &mut Preparation,
     active: &mut Option<ActiveWorkerState>,
     compat_last: &mut Option<CompatibilityReport>,
     seats_last: &mut Vec<SeatAssignment>,
@@ -1555,7 +1933,17 @@ fn dispatch_guest_actions(
                 msg,
                 ..
             } => {
-                let _ = chan.try_send(stream, header, msg);
+                let leaving = matches!(msg, NetMessage::Leave { .. });
+                if let Err(err) = chan.send_critical(stream, header, msg) {
+                    worker_factory.cancel();
+                    shutdown_active_worker(active);
+                    session.on_disconnect();
+                    *last_err = Some(format!("{stream:?}: {err}"));
+                    return;
+                }
+                if leaving {
+                    chan.close_after_flush(0, b"guest left");
+                }
             }
             SessionAction::Close { .. } => {
                 chan.close(0, b"guest closing");
@@ -1570,40 +1958,15 @@ fn dispatch_guest_actions(
                     checkpoint_interval,
                     seat_owners: _,
                 } => {
+                    *last_err = None;
                     shutdown_active_worker(active);
-                    let gate = NetplayFrameGate::new_for_epoch(
-                        epoch,
-                        delay_frames,
-                        checkpoint_interval,
-                    );
-                    for f in 0..u64::from(delay_frames) {
-                        gate.push_commit(epoch, f, [NetplayPortInput::default(); NETPLAY_PORTS]);
-                    }
-                    match worker_factory(gate.clone()) {
-                        Ok(mut worker) => match worker.warmup_and_initial_digest(warmup_frames) {
-                            Ok(init) => {
-                                worker.set_epoch(epoch);
-                                deferred_guest_acts.extend(
-                                    session.report_initialized(init.state_sha256, init.sram_sha256),
-                                );
-                                *active = Some(ActiveWorkerState {
-                                    gate,
-                                    worker,
-                                    next_target_to_sample: u64::from(delay_frames),
-                                    last_progress_at: Instant::now(),
-                                    in_wait_stall: false,
-                                    wait_started_at: None,
-                                });
-                            }
-                            Err(e) => {
-                                *last_err = Some(e);
-                                worker.end_and_shutdown();
-                            }
-                        },
-                        Err(e) => *last_err = Some(e),
+                    if let Err(err) = worker_factory.begin(epoch, delay_frames, warmup_frames, checkpoint_interval) {
+                        *last_err = Some(err);
+                        deferred_guest_acts.extend(session.leave("Guest core initialization failed"));
                     }
                 }
                 SessionEvent::MatchStarted { .. } => {
+                    worker_factory.cancel();
                     if let Some(st) = active.as_mut() {
                         st.last_progress_at = Instant::now();
                         st.worker.start_gated();
@@ -1664,10 +2027,13 @@ fn dispatch_guest_actions(
                 SessionEvent::StalledDetected { reason }
                 | SessionEvent::Ended { reason, .. } => {
                     *last_err = Some(reason);
+                    worker_factory.cancel();
                     shutdown_active_worker(active);
                 }
                 SessionEvent::Rejected { reason, .. } => {
                     *last_err = Some(reason);
+                    worker_factory.cancel();
+                    shutdown_active_worker(active);
                 }
                 _ => {}
             },
@@ -1703,4 +2069,54 @@ fn hex_to_32(hex: &str) -> [u8; 32] {
         *slot = (nibble(bytes[i * 2]) << 4) | nibble(bytes[i * 2 + 1]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshots_cannot_displace_controls_and_shutdown_bypasses_full_queue() {
+        let (cmd_tx, rx) = mpsc::sync_channel(1);
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        let commands = Commands {
+            rx,
+            latest: latest.clone(),
+        };
+        let (done, wait) = mpsc::channel();
+        let runner = LiveMatchRunner {
+            cmd_tx,
+            latest,
+            status: Arc::default(),
+            thread: Some(thread::spawn(move || {
+                let _ = wait.recv_timeout(Duration::from_secs(2));
+            })),
+        };
+        for underruns in 0..1000 {
+            runner.send(LiveCommand::UpdateAudioStats { underruns }).unwrap();
+            runner
+                .send(LiveCommand::SetLocalInputs {
+                    ports: [NetplayPortInput::default(); NETPLAY_PORTS],
+                    suppressed: underruns == 999,
+                })
+                .unwrap();
+        }
+        runner.send(LiveCommand::RequestRematch).unwrap();
+        assert_eq!(
+            runner.send(LiveCommand::StartMatch),
+            Err("netplay control queue full")
+        );
+        runner.send(LiveCommand::Shutdown("leave".into())).unwrap();
+        let batch: Vec<_> = commands.batch().collect();
+        assert!(matches!(
+            batch.as_slice(),
+            [
+                LiveCommand::Shutdown(_),
+                LiveCommand::SetLocalInputs { suppressed: true, .. },
+                LiveCommand::UpdateAudioStats { underruns: 999 },
+                LiveCommand::RequestRematch,
+            ]
+        ));
+        done.send(()).unwrap();
+    }
 }

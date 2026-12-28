@@ -1656,6 +1656,39 @@ unsafe fn open_and_probe(
 }
 
 impl LibretroCore {
+    // FBNeo b59dfea reads the host clock during Neo Geo cartridge initialization,
+    // before the first serialize call normally switches kNetGame on.
+    pub fn init_fbneo_netplay_clock(&mut self) -> Result<(), String> {
+        if self.identity != retrobox_domain::netplay::LAN_FBNEO_BUILD {
+            return Err("未验证的 FBNeo 构建".into());
+        }
+        // SAFETY: this build exports int kNetGame. Only called before load_game
+        // on the isolated worker's sole core thread, while the library is alive.
+        unsafe {
+            let flag = self._library.get::<*mut std::ffi::c_int>(b"kNetGame\0")
+                .map_err(|_| "FBNeo 缺少联机时钟支持")?;
+            if flag.is_null() {
+                return Err("FBNeo 联机时钟不可用".into());
+            }
+            **flag = 1;
+        }
+        Ok(())
+    }
+
+    pub fn install_pgm_netplay_clock(&self) -> Result<(), String> {
+        if self.identity != retrobox_domain::netplay::LAN_MAME_BUILD {
+            return Err("未验证的 MAME 构建".into());
+        }
+        super::pgm_clock::install(&self._library)
+    }
+
+    pub fn md_irq_address(&self) -> Option<u64> {
+        // Only compare the address. Never call the core's internal callback.
+        unsafe { self._library.get::<*const ()>(b"z80_irq_callback\0") }
+            .ok()
+            .map(|symbol| *symbol as usize as u64)
+    }
+
     /// 仅探测动态库能否由 OS 加载器打开、导出 Libretro ABI v1 且声明支持该平台扩展名，
     /// 不调用 `retro_init()`，适用于无头 CI 对全 28 平台（26 核心）做依赖与签名验收。
     pub fn probe_abi(path: impl AsRef<Path>, profile: &PlatformProfile) -> Result<String, String> {
@@ -1777,7 +1810,7 @@ impl LibretroCore {
         self.load_rom_with_display(path, display)
     }
 
-    pub(crate) unsafe fn load_rom_with_display(
+    pub unsafe fn load_rom_with_display(
         &mut self,
         path: impl AsRef<Path>,
         display: retrobox_video::graphics::Options,

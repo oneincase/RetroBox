@@ -227,6 +227,7 @@ fn shm_mapping_roundtrip_and_nonblocking_actor_shutdown_while_worker_hangs() {
         input_descriptors: Mutex::new(Vec::new()),
         controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
         frames: Mutex::new(VecDeque::new()),
+        lan_audio: Default::default(),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
         netplay: None,
@@ -239,6 +240,7 @@ fn shm_mapping_roundtrip_and_nonblocking_actor_shutdown_while_worker_hangs() {
     // 等 actor 发出第一帧请求并阻塞在 socket read 上
     thread::sleep(Duration::from_millis(20));
     let remote = Remote {
+        arcade_files: None,
         identity: "hung-test".into(),
         rate: 44100.0,
         fps: Some(60.0),
@@ -426,12 +428,14 @@ fn headless_remote() -> Remote {
         input_descriptors: Mutex::new(Vec::new()),
         controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
         frames: Mutex::new(VecDeque::new()),
+        lan_audio: Default::default(),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
         netplay: None,
     });
     let (ctrl_tx, _ctrl_rx) = mpsc::channel();
     Remote {
+        arcade_files: None,
         identity: "fifo-test".into(),
         rate: 44100.0,
         fps: Some(60.0),
@@ -481,6 +485,7 @@ fn remote_try_frame_drains_in_strict_fifo_order() {
         let mut q = remote.state.frames.lock().unwrap();
         for seq in 1..=3u64 {
             q.push_back(SimFrame {
+                queued_at: Instant::now(),
                 width: 1,
                 height: 1,
                 rgba: Arc::new(vec![seq as u8; 4]),
@@ -595,6 +600,7 @@ fn windows_pipe_shm_and_nonblocking_shutdown_roundtrip() {
             input_descriptors: Mutex::new(Vec::new()),
             controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
             frames: Mutex::new(VecDeque::new()),
+            lan_audio: Default::default(),
             key_events: Mutex::new(VecDeque::new()),
             frame_seq: AtomicU64::new(0),
             netplay: None,
@@ -604,6 +610,7 @@ fn windows_pipe_shm_and_nonblocking_shutdown_roundtrip() {
         let actor = thread::spawn(move || actor_loop(parent, None, actor_state, ctrl_rx));
         thread::sleep(Duration::from_millis(20));
         let remote = Remote {
+            arcade_files: None,
             identity: "win-hung-test".into(),
             rate: 44100.0,
             fps: Some(60.0),
@@ -865,6 +872,7 @@ fn step_frame_applies_av_update_and_telemetry_identically_to_actor_loop() {
         input_descriptors: Mutex::new(Vec::new()),
         controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
         frames: Mutex::new(VecDeque::new()),
+        lan_audio: Default::default(),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
         netplay: None,
@@ -947,6 +955,7 @@ fn step_frame_handles_eof_and_truncated_av_update_without_hanging() {
             input_descriptors: Mutex::new(Vec::new()),
             controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
             frames: Mutex::new(VecDeque::new()),
+            lan_audio: Default::default(),
             key_events: Mutex::new(VecDeque::new()),
             frame_seq: AtomicU64::new(0),
             netplay: None,
@@ -1233,6 +1242,7 @@ fn step_frame_reads_multi_rumble_and_sensor_status_tail() {
         input_descriptors: Mutex::new(Vec::new()),
         controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
         frames: Mutex::new(VecDeque::new()),
+        lan_audio: Default::default(),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
         netplay: None,
@@ -1430,6 +1440,7 @@ fn netplay_command_layer_gate_rejects_unauthorized_steps_mutations_and_keeps_qui
         input_descriptors: Mutex::new(Vec::new()),
         controller_info: Mutex::new(std::array::from_fn(|_| Vec::new())),
         frames: Mutex::new(VecDeque::new()),
+        lan_audio: Default::default(),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
         netplay: Some(Mutex::new(NetplayController::new(
@@ -1445,6 +1456,7 @@ fn netplay_command_layer_gate_rejects_unauthorized_steps_mutations_and_keeps_qui
     let actor_state = Arc::clone(&state);
     let actor = thread::spawn(move || actor_loop(parent_sock, None, actor_state, ctrl_rx));
     let remote = Remote {
+        arcade_files: None,
         identity: "netplay-gate-test".into(),
         rate: 44_100.0,
         fps: Some(60.0),

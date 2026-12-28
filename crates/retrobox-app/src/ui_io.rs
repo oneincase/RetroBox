@@ -769,8 +769,8 @@ impl Session {
                     retrobox_platform::cores::resolve_core_path(p).is_some_and(|path| path.exists())
                 });
                 if let Some(iso) = session_mode.lan_config() {
-                    let netplay_profile = retrobox_domain::netplay::netplay_profile_for(&entry.platform)
-                        .filter(|p| p.level >= retrobox_domain::netplay::NetplayCompatLevel::L1Lockstep)
+                    let netplay_profile = retrobox_domain::netplay::lan_game_profile(&entry.path)
+                        .filter(|p| p.platform == entry.platform && p.level >= retrobox_domain::netplay::NetplayCompatLevel::L1Lockstep)
                         .ok_or_else(|| {
                             if en {
                                 format!("{} is not enabled for LAN netplay yet", platforms::display_for(&entry.platform))

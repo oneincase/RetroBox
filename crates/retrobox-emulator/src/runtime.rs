@@ -107,7 +107,7 @@ pub(crate) fn retain_iosurface_lease(
 #[derive(Debug)]
 pub enum DeliveredFrame {
     Rgba(Arc<Vec<u8>>, u32, u32),
-    NativeIOSurface {
+        NativeIOSurface {
         surface_id: u32,
         width: u32,
         height: u32,
@@ -423,6 +423,7 @@ impl Runtime {
 
     pub fn set_session_mode(&mut self, mode: SessionMode) {
         let lan = mode.is_lan_match();
+        self.audio.set_netplay(lan);
         self.session_mode = mode;
         if lan {
             self.speed = 1;
@@ -758,8 +759,7 @@ impl Runtime {
             }
         }
         self.audio.flush();
-        self.session_mode = SessionMode::Local;
-        self.input.set_suppress_keyboard_callback(false);
+        self.set_session_mode(SessionMode::Local);
     }
 
     fn restore_boot(&mut self, platform: &str) -> Result<(), String> {
@@ -1108,7 +1108,9 @@ impl Runtime {
         nominal_fps: f32,
         reset_epoch: u64,
     ) -> Option<DeliveredFrame> {
-        self.audio.push(&frame.audio, frame.sample_rate);
+        if !self.is_lan_match() || !self.remote.as_ref().is_some_and(|r| r.is_paused() || r.has_lan_audio()) {
+            self.audio.push(&frame.audio, frame.sample_rate);
+        }
         if frame.width > 0 && frame.height > 0 {
             self.display_aspect = frame.aspect;
             self.pending_frame_meta = Some(retrobox_video::enhance::FrameMeta {
@@ -1214,7 +1216,14 @@ impl Runtime {
                         remote.set_sensors(&sensors);
                     }
                 }
-                remote.set_pacing_offset_ns(self.audio.pacing_offset_ns());
+                if !remote.has_lan_audio() {
+                    if lan_match && remote.is_paused() {
+                        self.audio.flush();
+                        remote.set_pacing_offset_ns(0);
+                    } else {
+                        remote.set_pacing_offset_ns(self.audio.pacing_offset_ns());
+                    }
+                }
                 let mut picture = None;
                 let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
                 let reset_epoch = self.current_reset_epoch();

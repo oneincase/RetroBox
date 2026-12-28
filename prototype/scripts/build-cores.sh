@@ -41,6 +41,7 @@ JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 mkdir -p "$SRC" "$OUT"
 
 declare -a CORES=(
+  "fceumm|pinned|fceumm_libretro.dylib"
   "gambatte|https://github.com/libretro/Gambatte-libretro.git|gambatte_libretro.dylib"
   "mgba|https://github.com/libretro/mgba.git|mgba_libretro.dylib"
   "snes9x|https://github.com/libretro/snes9x.git|snes9x_libretro.dylib"
@@ -76,6 +77,10 @@ for entry in "${CORES[@]}"; do
   for w in "${WANT[@]}"; do [ "$w" = "$name" ] && skip=false; done
   $skip && continue
 
+  if [[ "$name" == fceumm ]]; then
+    bash "$ROOT/prototype/scripts/build-fceumm.sh" macos "$OUT" "$OUT/licenses" || FAILED+=("fceumm")
+    continue
+  fi
   echo "=== [$name] clone: $repo"
   if [ ! -d "$SRC/$name" ]; then
     git clone --depth 1 "$repo" "$SRC/$name" || { FAILED+=("$name(clone)"); continue; }

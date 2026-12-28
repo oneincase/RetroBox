@@ -118,23 +118,115 @@ impl SessionFingerprint {
         fps_milli: u32,
         init_sram_digest: FieldPresenceDigest,
     ) -> Self {
+        Self::for_profile(
+            retrobox_domain::netplay::NES_FCEUMM_NETPLAY_PROFILE, content_bytes,
+            core_version, region, fps_milli, init_sram_digest,
+        )
+    }
+
+    pub fn for_profile(
+        profile: retrobox_domain::netplay::NetplayProfile,
+        content_bytes: &[u8],
+        core_version: impl Into<String>,
+        region: impl Into<String>,
+        fps_milli: u32,
+        init_sram_digest: FieldPresenceDigest,
+    ) -> Self {
         Self {
             schema_version: FINGERPRINT_SCHEMA_VERSION,
             protocol_major: 1,
-            platform: "nes".to_owned(),
-            core_id: "fceumm_libretro".to_owned(),
+            platform: profile.platform.to_owned(),
+            core_id: profile.core_stem.to_owned(),
             core_version: core_version.into(),
             single_file_content: true,
             content_sha256: sha256_bytes(content_bytes),
             content_size: content_bytes.len() as u64,
             region: region.into(),
             fps_milli,
-            max_players: 2,
+            max_players: profile.max_players,
             controller_types: [1, 1, 0, 0],
             locked_options: BTreeMap::new(),
             bios_digest: FieldPresenceDigest::Missing,
             init_sram_digest,
         }
+    }
+
+    // Retain the original FBNeo wire keys so CPS peers stay compatible.
+    fn arcade_keys(&self) -> (&'static str, &'static str) {
+        if self.core_id == retrobox_domain::netplay::LAN_MAME_STEM {
+            ("mame-set", "mame-options")
+        } else {
+            ("fbneo-set", "fbneo-options")
+        }
+    }
+
+    pub fn bind_arcade_set(&mut self, set: &str, options: [u8; 32]) {
+        let (game, settings) = self.arcade_keys();
+        self.locked_options.insert(game.into(), OptionValueState::Explicit(set.into()));
+        let digest = options.iter().map(|b| format!("{b:02x}")).collect();
+        self.locked_options.insert(settings.into(), OptionValueState::Default(digest));
+    }
+
+    pub fn arcade_set(&self) -> Option<&str> {
+        match self.locked_options.get(self.arcade_keys().0) {
+            Some(OptionValueState::Explicit(set)) if self.platform == "arcade"
+                && retrobox_domain::netplay::arcade_set_id(set) == Some(set.as_str()) => Some(set),
+            _ => None,
+        }
+    }
+
+    pub fn bind_arcade_files(&mut self, digest: Option<[u8; 32]>) {
+        self.locked_options.remove("arcade-files-v1");
+        if let Some(bytes) = digest {
+            let hex = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            self.locked_options.insert("arcade-files-v1".into(), OptionValueState::Explicit(hex));
+        }
+    }
+
+    pub fn arcade_files(&self) -> Option<&str> {
+        match self.locked_options.get("arcade-files-v1") {
+            Some(OptionValueState::Explicit(hex)) if self.platform == "arcade"
+                && hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) => Some(hex),
+            _ => None,
+        }
+    }
+
+    pub fn arcade_route(&self) -> Option<retrobox_domain::netplay::ArcadeRoute> {
+        use retrobox_domain::netplay::{ArcadeRoute, LAN_MAME_STEM};
+        self.arcade_set()?;
+        match (self.core_id.as_str(), &self.bios_digest) {
+            (LAN_MAME_STEM, FieldPresenceDigest::Missing) => Some(ArcadeRoute::Mame),
+            ("fbneo_libretro", FieldPresenceDigest::Present(_)) => Some(ArcadeRoute::NeoGeo),
+            ("fbneo_libretro", FieldPresenceDigest::Missing) => Some(ArcadeRoute::FbNeo),
+            _ => None,
+        }
+    }
+
+    pub fn profile(&self) -> Option<retrobox_domain::netplay::NetplayProfile> {
+        if self.platform == "arcade" {
+            return Some(self.arcade_route()?.profile());
+        }
+        netplay_profile_for(&self.platform)
+    }
+
+    pub fn matches_arcade_state(&self, set: &str, options: [u8; 32], files: Option<[u8; 32]>) -> bool {
+        let mut expected = self.clone();
+        expected.bind_arcade_set(set, options);
+        expected.bind_arcade_files(files);
+        self.arcade_set() == expected.arcade_set()
+            && self.locked_options == expected.locked_options
+    }
+
+    pub(crate) fn valid_arcade_profile(&self) -> bool {
+        use retrobox_domain::netplay::{ArcadeRoute, LAN_FBNEO_BUILD, LAN_MAME_BUILD};
+        let Some(set) = self.arcade_set() else { return false; };
+        let Some(route) = self.arcade_route() else { return false; };
+        let expected = if route == ArcadeRoute::Mame { LAN_MAME_BUILD } else { LAN_FBNEO_BUILD };
+        self.core_version == expected && route.accepts(set, self.fps_milli)
+            && self.region == "NTSC"
+            && matches!(self.locked_options.get(self.arcade_keys().1),
+                Some(OptionValueState::Default(digest)) if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+            && self.locked_options.len() == 2 + usize::from(self.arcade_files().is_some())
     }
 
     pub fn canonical_bytes(&self) -> Vec<u8> {
@@ -196,9 +288,12 @@ pub fn compare_fingerprints(
     guest: &SessionFingerprint,
 ) -> CompatibilityReport {
     let mut diffs = Vec::new();
-    let profile = netplay_profile_for(&host.platform);
+    let profile = host.profile();
     let matched_profile_id = match profile {
-        Some(p) if p.level != NetplayCompatLevel::L0Disabled && p.core_stem == host.core_id => {
+        Some(p) if p.level != NetplayCompatLevel::L0Disabled
+            && p.core_stem == host.core_id && p.max_players == host.max_players
+            && (p.platform != "arcade" || (host.valid_arcade_profile() && guest.valid_arcade_profile()))
+            && host.controller_types == [1, 1, 0, 0] => {
             format!("{}/{}", p.platform, p.core_stem)
         }
         _ => {
@@ -337,6 +432,112 @@ pub fn compare_fingerprints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experimental_sets_bind_core_measured_timing_and_canonical_driver() {
+        use retrobox_domain::netplay::{ArcadeRoute, LAN_FBNEO_BUILD, LAN_MAME_BUILD};
+        let mut fb = SessionFingerprint::for_profile(ArcadeRoute::FbNeo.profile(),
+            b"archive", LAN_FBNEO_BUILD, "NTSC", 59_630, FieldPresenceDigest::Missing);
+        let mut mame = SessionFingerprint::for_profile(ArcadeRoute::Mame.profile(),
+            b"archive", LAN_MAME_BUILD, "NTSC", 59_633, FieldPresenceDigest::Missing);
+        fb.bind_arcade_set("1944", [1; 32]);
+        mame.bind_arcade_set("1944", [1; 32]);
+        assert!(compare_fingerprints(&fb, &fb).compatible);
+        assert!(compare_fingerprints(&mame, &mame).compatible);
+        assert!(!compare_fingerprints(&fb, &mame).compatible);
+        let mut other = mame.clone();
+        other.fps_milli += 1;
+        assert!(!compare_fingerprints(&mame, &other).compatible);
+        for fps in [0, 29_999, 75_001, u32::MAX] {
+            other.fps_milli = fps;
+            assert!(!compare_fingerprints(&other, &other).compatible);
+        }
+        for invalid in ["", "A", "../other", "a/b", "a.b", "bios", "neogeo", &"a".repeat(65)] {
+            fb.bind_arcade_set(invalid, [1; 32]);
+            assert!(!compare_fingerprints(&fb, &fb).compatible);
+        }
+    }
+
+    #[test]
+    fn arcade_file_manifest_must_match_and_be_canonical() {
+        use retrobox_domain::netplay::{ArcadeRoute, LAN_MAME_BUILD};
+        let mut fp = SessionFingerprint::for_profile(ArcadeRoute::Mame.profile(),
+            b"archive", LAN_MAME_BUILD, "NTSC", 60_000, FieldPresenceDigest::Missing);
+        fp.bind_arcade_set("primrag2", [1;32]);
+        let bare = fp.clone();
+        fp.bind_arcade_files(Some([2;32]));
+        assert!(compare_fingerprints(&fp, &fp).compatible);
+        assert!(!compare_fingerprints(&bare,&fp).compatible);
+        let mut other = fp.clone();
+        other.bind_arcade_files(Some([3;32]));
+        assert!(!compare_fingerprints(&fp,&other).compatible);
+        for invalid in ["../private", &"X".repeat(64), &"0".repeat(65)] {
+            other.locked_options.insert("arcade-files-v1".into(), OptionValueState::Explicit(invalid.into()));
+            assert!(!compare_fingerprints(&other,&other).compatible);
+        }
+    }
+
+    #[test]
+    fn arcade_requires_verified_build_set_and_factory_dip() {
+        let mut fp = SessionFingerprint::for_profile(netplay_profile_for("arcade").unwrap(),
+            b"archive", retrobox_domain::netplay::LAN_FBNEO_BUILD, "NTSC", 59_630, FieldPresenceDigest::Missing);
+        assert!(!compare_fingerprints(&fp, &fp).compatible);
+        fp.bind_arcade_set("sf2", [1; 32]);
+        assert!(compare_fingerprints(&fp, &fp).compatible);
+        let mut other = fp.clone();
+        other.bind_arcade_set("dino", [1; 32]);
+        assert!(!compare_fingerprints(&fp, &other).compatible);
+        other.bind_arcade_set("kof97", [1; 32]);
+        assert!(!compare_fingerprints(&other, &other).compatible);
+        other = fp.clone();
+        other.core_version = "MAME".into();
+        assert!(!compare_fingerprints(&other, &other).compatible);
+        other = fp.clone();
+        other.bind_arcade_set("sf2", [2; 32]);
+        assert!(!compare_fingerprints(&fp, &other).compatible);
+        fp.locked_options.remove("fbneo-options");
+        assert!(!compare_fingerprints(&fp, &fp).compatible);
+    }
+
+    #[test]
+    fn neo_geo_needs_matching_bios_and_mame_needs_its_own_build() {
+        use retrobox_domain::netplay::{arcade_profile, LAN_FBNEO_BUILD, LAN_MAME_BUILD};
+        let mut neo = SessionFingerprint::for_profile(arcade_profile("kof97").unwrap(),
+            b"archive", LAN_FBNEO_BUILD, "NTSC", 59_180, FieldPresenceDigest::Missing);
+        neo.bind_arcade_set("kof97", [1; 32]);
+        assert!(!compare_fingerprints(&neo, &neo).compatible);
+        neo.bios_digest = FieldPresenceDigest::Present([2; 32]);
+        assert!(compare_fingerprints(&neo, &neo).compatible);
+        let mut wrong = neo.clone();
+        wrong.bios_digest = FieldPresenceDigest::Present([3; 32]);
+        assert!(!compare_fingerprints(&neo, &wrong).compatible);
+        let mut mame = SessionFingerprint::for_profile(arcade_profile("snowbros").unwrap(),
+            b"archive", LAN_MAME_BUILD, "NTSC", 57_500, FieldPresenceDigest::Missing);
+        mame.bind_arcade_set("snowbros", [1; 32]);
+        assert!(compare_fingerprints(&mame, &mame).compatible);
+        mame.core_version = LAN_FBNEO_BUILD.into();
+        assert!(!compare_fingerprints(&mame, &mame).compatible);
+    }
+
+    #[test]
+    fn cartridge_profiles_bind_platform_core_timing_and_seats() {
+        for platform in ["nes", "snes", "megadrive", "pce", "atari2600"] {
+            let profile = netplay_profile_for(platform).unwrap();
+            let fp = SessionFingerprint::for_profile(
+                profile, b"local", "test", "NTSC", 60_000, FieldPresenceDigest::Missing,
+            );
+            assert!(compare_fingerprints(&fp, &fp).compatible);
+            let mut wrong = fp.clone();
+            wrong.fps_milli = 50_000;
+            assert!(!compare_fingerprints(&fp, &wrong).compatible);
+            wrong = fp.clone();
+            wrong.core_id = "different_libretro".into();
+            assert!(!compare_fingerprints(&wrong, &wrong).compatible);
+            wrong = fp.clone();
+            wrong.max_players = 4;
+            assert!(!compare_fingerprints(&wrong, &wrong).compatible);
+        }
+    }
 
     #[test]
     fn fingerprint_distinguishes_missing_empty_and_default_states_and_rejects_mismatches() {

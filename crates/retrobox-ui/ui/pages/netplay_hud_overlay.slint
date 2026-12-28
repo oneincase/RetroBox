@@ -21,8 +21,10 @@ export component NetplayHudOverlay inherits Rectangle {
     in property <bool> stall-warning: false;
     in property <bool> desynced: false;
     in property <int> desync-frame: -1;
+    in property <string> hud-summary;
     in property <bool> has-trace: false;
     in-out property <int> resume-delay: 2;
+    in property <length> top-inset: 0px;
 
     callback request-resume(int);
     callback request-rematch();
@@ -36,7 +38,7 @@ export component NetplayHudOverlay inherits Rectangle {
     // ── 顶部/右上角紧凑局中 HUD 状态角标（等待 >150ms / 停顿 >2s / 失步自动亮起；平时可随开关关闭） ──
     if root.in-match && !root.pause-open && (root.hud-enabled || root.waiting-notice || root.stall-warning || root.desynced || root.paused-by-room || root.ended-or-stalled) : Rectangle {
         x: parent.width - self.width - 16px;
-        y: 52px;
+        y: 52px + root.top-inset;
         width: Math.min(parent.width - 32px, hud-txt.preferred-width + 24px);
         height: 28px;
         border-radius: 14px;
@@ -86,7 +88,8 @@ export component NetplayHudOverlay inherits Rectangle {
                 }
                 Text {
                     color: Theme.text-secondary; font-size: 13px; wrap: word-wrap;
-                    text: root.desynced
+                    text: root.desynced && root.executed-frame < 0 ? root.hud-summary
+                        : root.desynced
                         ? UiText.tx(is-english,
                             "First mismatched checkpoint: #",
                             "首个不一致检查点帧: #") + root.desync-frame

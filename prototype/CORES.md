@@ -1,5 +1,13 @@
 # Libretro 核心接入（多平台）
 
+## FCEUmm 发行构建
+
+macOS、Linux、Windows 和 Android 共用[固定源码与编译参数](scripts/build-fceumm.sh)。版本、归档校验值见下表 NES 行。桌面构建须通过 660 帧状态与音画探针，Android 可通过真机逐字节复核。完整打包校验产物与来源，详见 [NES 核心说明](NES_CORE.md#lan-e5-发行核心)。其他核心的获取方式保持不变。
+
+## 桌面局域网双人联机
+
+沿用已有 FCEUmm、Snes9x、Genesis Plus GX、Beetle PCE 和 Stella 2014。MD 联机要求 Genesis Plus GX v1.7.4 51348f6、标准 YM2612 状态布局和可解析的 `z80_irq_callback` 符号。更换构建需重验布局与双进程一致性，不能只改版本白名单。除卡带外，FBNeo b59dfea 开放 59.630 Hz 的独立 CPS1 / CPS2 游戏归档。Neo Geo 使用同一 FBNeo 构建，要求可解析的 kNetGame 符号，并额外加载同目录的 neogeo.zip 或 neogeo.7z。已验证游戏保留固定配置，其他原名街机归档可由隔离进程自动探测 FBNeo 和 MAME 2003-Plus 457f5c7，房主可在建房前切换核心，开发环境可用 RETROBOX_MAME_CORE 指定核心。MAME 原生读取 ZIP，macOS 也可将 7z 临时转成 ZIP。依赖索引来自固定的 FBNeo 驱动导出接口及 MAME GameDriver、RomModule 数据，更新构建后需复核 prototype/scripts/arcade-dependencies.py 并重新生成。MAME 的 PGM 联机进程需要构建 457f5c7 的 memory_install_read16_handler 和 memory_install_write16_handler 导出，按模拟帧推进日历。升级时需复核 ABI、CPU 编号与日历寄存器地址。两端自行提供匹配的父集、BIOS 与 CHD，具体布局见[街机依赖](../docs/lan-netplay-design-v1.1.md#街机父集bios-与-chd2026-12-28)。双方须保留相同集合名与归档字节，具体扩展名与实测范围见[联机设计](../docs/lan-netplay-design-v1.1.md#桌面多核心联机2026-12-28)。单机可加载的其他格式和核心仍需单独验证。
+
 ## Android A1 单核构建
 
 ARM64 调试包只带 FCEUmm。Gradle 调用[专用构建脚本](./scripts/build-fceumm-android.sh)，校验并使用固定提交的上游源码，桌面预编译库不参与此构建。宿主使用 Libretro ABI v1、软件帧和同进程单会话，绕开桌面 worker。见 [NES 核心说明](./NES_CORE.md)和[设备验证](../platforms/android/README.md)。

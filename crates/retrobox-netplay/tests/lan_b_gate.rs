@@ -333,15 +333,20 @@ fn lobby_seat_swap_clears_ready_and_initial_digest_mismatch_blocks_start() {
     net.pump(&mut host, &mut [&mut g]);
     assert!(matches!(host.phase, SessionPhase::Desynced { .. }));
     assert!(matches!(g.phase, SessionPhase::Desynced { .. }));
+    for telemetry in [&host.telemetry, &g.telemetry] {
+        assert!(telemetry.initial_digest_mismatch);
+        assert_eq!(telemetry.first_failed_digest_frame, None);
+    }
 }
 
-#[test]
-fn blockers_2_and_3_cross_stream_reordering_pause_resume_and_timeout() {
+fn ready_pair(delay: u32) -> (HostSession, GuestSession, MemoryNetwork) {
     let rom = b"NES\x1a\x01\x01\x00\x00";
     let rom_hex = rom_sha_hex(rom);
     let id = RoomIdentity::generate_ephemeral().unwrap();
     let room_id = [0x55; 16];
-    let mut host = HostSession::new(sample_host_cfg(&id, rom, room_id), &rom_hex);
+    let mut cfg = sample_host_cfg(&id, rom, room_id);
+    cfg.delay_frames = delay;
+    let mut host = HostSession::new(cfg, &rom_hex);
     let tok = [0x44; 16];
     host.issue_invite(tok, 100_000);
     let mut g = GuestSession::new(
@@ -366,6 +371,113 @@ fn blockers_2_and_3_cross_stream_reordering_pause_resume_and_timeout() {
     let ha = host.set_host_ready(true);
     net.enqueue_host_actions(ha);
     net.pump(&mut host, &mut [&mut g]);
+    (host, g, net)
+}
+
+#[test]
+fn prepare_and_rematch_keep_input_chain_when_initial_commits_cross_control() {
+    // 在同一连接上开局、重开。仅改变跨流时序，保持 Input 流内顺序。
+    for (delay, early) in [(2, 2), (2, 1), (2, 0), (0, 0)] {
+        let (mut host, mut g, mut net) = ready_pair(delay);
+        let mut gate = NetplayFrameGate::new(delay, 60);
+        for epoch in 1..=2 {
+            let (mut inputs, control): (Vec<_>, Vec<_>) = host.start_prepare().unwrap()
+                .into_iter()
+                .partition(|a| matches!(a, SessionAction::Send { stream: StreamKind::Input, .. }));
+            assert_eq!(inputs.len(), delay as usize);
+            let late = inputs.split_off(early);
+            net.enqueue_host_actions(inputs);
+            net.pump(&mut host, &mut [&mut g]);
+            net.enqueue_host_actions(control);
+            net.pump(&mut host, &mut [&mut g]);
+            gate.reset_for_rematch(epoch, delay, 60);
+            assert_eq!(g.peer_state.committed, host.peer_state.committed,
+                "Prepare must seed all neutral frames: epoch={epoch}, early={early}");
+            net.enqueue_host_actions(host.on_local_initialized([1; 32], [2; 32]));
+            net.enqueue_guest_actions(1, g.report_initialized([1; 32], [2; 32]));
+            net.pump(&mut host, &mut [&mut g]);
+            assert_eq!(g.phase, SessionPhase::Running);
+            // 余下的中立帧在 Start 后才到达，必须幂等。
+            net.enqueue_host_actions(late);
+            net.pump(&mut host, &mut [&mut g]);
+            for f in 0..120 {
+                let target = f + u64::from(delay);
+                net.enqueue_host_actions(host.submit_local_input(target, NetplayPortInput::from_buttons(f as u16 + 1)));
+                net.enqueue_guest_actions(1, g.sample_and_send_input(target, || {
+                    [NetplayPortInput::from_buttons(epoch as u16); NETPLAY_PORTS]
+                }));
+                net.pump(&mut host, &mut [&mut g]);
+                let (ep, ports) = g.peer_state.committed[&f];
+                assert_eq!((ep, ports), host.peer_state.committed[&f]);
+                if f >= u64::from(delay) {
+                    assert!(gate.push_commit(ep, f, ports));
+                }
+                gate.push_cluster_progress(epoch, f as i64 - 1);
+                assert!(matches!(gate.poll_decision(), FrameGateDecision::Ready {
+                    frame, input_epoch, ports: actual, ..
+                } if (frame, input_epoch, actual) == (f, epoch, ports)));
+                gate.on_frame_executed(retrobox_domain::netplay::FrameExecutedReport {
+                    frame: f, input_epoch: epoch, digest: None,
+                });
+                net.enqueue_host_actions(host.on_local_executed(f, epoch));
+                net.enqueue_guest_actions(1, g.on_frame_executed(f, epoch, net.now_ms));
+                net.pump(&mut host, &mut [&mut g]);
+                if (f + 1) % 60 == 0 {
+                    net.enqueue_host_actions(host.submit_local_digest(f, [3; 32], [4; 32], net.now_ms));
+                    net.enqueue_guest_actions(1, g.send_checkpoint_digest(epoch, f, [3; 32], [4; 32], net.now_ms));
+                    net.pump(&mut host, &mut [&mut g]);
+                    assert_eq!(host.peer_state.cursors.last_verified_digest_frame, f as i64);
+                    assert_eq!(g.peer_state.cursors.last_verified_digest_frame, f as i64);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn conflicting_neutral_commit_ends_guest_before_or_after_prepare() {
+    for early in [false, true] {
+        let (mut host, mut guest, mut net) = ready_pair(2);
+        let mut prep = host.start_prepare().unwrap();
+        for action in &mut prep {
+            if let SessionAction::Send { msg: NetMessage::Commit { frame: 0, ports, .. }, .. } = action {
+                ports[0] = NetplayPortInput::from_buttons(1);
+            }
+        }
+        net.hold_control_deliveries = early;
+        net.enqueue_host_actions(prep);
+        net.pump(&mut host, &mut [&mut guest]);
+        net.hold_control_deliveries = false;
+        net.pump(&mut host, &mut [&mut guest]);
+        assert_eq!(guest.phase, SessionPhase::Closing);
+        assert_eq!(guest.peer_state.cursors.local_executed_frame, -1);
+    }
+}
+
+#[test]
+fn missing_commit_never_advances_execution_or_input_chain() {
+    let (mut host, mut guest, mut net) = ready_pair(0);
+    net.enqueue_host_actions(host.start_prepare().unwrap());
+    net.pump(&mut host, &mut [&mut guest]);
+    net.enqueue_host_actions(host.on_local_initialized([1; 32], [2; 32]));
+    net.enqueue_guest_actions(1, guest.report_initialized([1; 32], [2; 32]));
+    net.pump(&mut host, &mut [&mut guest]);
+    assert_eq!(guest.phase, SessionPhase::Running);
+    let initial = guest.input_chain.current_hash();
+    assert!(guest.on_frame_executed(0, 1, net.now_ms).iter().any(|a|
+        matches!(a, SessionAction::Send { msg: NetMessage::Leave { .. }, .. })));
+    assert_eq!(guest.peer_state.cursors.local_executed_frame, -1);
+    assert_eq!(guest.input_chain.current_hash(), initial);
+    assert!(host.on_local_executed(0, 1).iter().any(|a|
+        matches!(a, SessionAction::Send { msg: NetMessage::End { .. }, .. })));
+    assert_eq!(host.peer_state.cursors.local_executed_frame, -1);
+    assert_eq!(host.host_input_chain.current_hash(), initial);
+}
+
+#[test]
+fn blockers_2_and_3_cross_stream_reordering_pause_resume_and_timeout() {
+    let (mut host, mut g, mut net) = ready_pair(2);
+    let room_id = g.room_id();
     let prep = host.start_prepare().unwrap();
     net.enqueue_host_actions(prep);
     net.pump(&mut host, &mut [&mut g]);
@@ -1115,4 +1227,162 @@ fn nonblocking_host_accepts_good_peer_even_with_stalled_udp_peer() {
     drop(inv);
     g_chan.close(0, b"done");
     host.shutdown("done");
+}
+
+#[test]
+fn lobby_guest_can_correct_game_without_reusing_invite() {
+    let rom = b"local-game";
+    let id = RoomIdentity::generate_ephemeral().unwrap();
+    let room_id = [7; 16];
+    let token = [9; 16];
+    let mut host = HostSession::new(sample_host_cfg(&id, rom, room_id), rom_sha_hex(rom));
+    host.issue_invite(token, 10_000);
+    let mut guest = GuestSession::new(
+        1,
+        "Guest",
+        GuestJoinMode::OfflineInvite(OfflineInvite {
+            protocol_major: 1,
+            endpoint: "127.0.0.1:49152".parse().unwrap(),
+            room_id,
+            host_cert_fingerprint: id.cert_fingerprint,
+            seat_token: token,
+            expires_unix_s: 99_999,
+        }),
+        None,
+        "",
+    );
+    let mut net = MemoryNetwork::new(100);
+    assert!(guest.required_game.is_none());
+    net.connect_guest(&mut host, &mut guest, [1; 32]);
+    net.pump(&mut host, &mut [&mut guest]);
+    assert_eq!(guest.required_game, Some(sha256_bytes(rom)));
+    assert_eq!(guest.required_platform.as_deref(), Some("nes"));
+    let mut wrong_system = sample_fp(rom);
+    wrong_system.platform = "snes".into();
+    wrong_system.core_id = "snes9x_libretro".into();
+    assert!(guest.select_game(wrong_system).is_empty());
+    assert_eq!(guest.phase, SessionPhase::Checking);
+    assert!(guest.select_game(sample_fp(b"wrong")).is_empty());
+    assert!(guest.set_ready(true).is_empty());
+    assert!(host.start_prepare().is_err());
+    net.enqueue_guest_actions(1, guest.select_game(sample_fp(rom)));
+    net.pump(&mut host, &mut [&mut guest]);
+    assert_eq!(guest.phase, SessionPhase::Lobby);
+    assert!(guest.select_game(sample_fp(rom)).is_empty());
+}
+
+#[test]
+fn long_match_bounds_history_without_changing_input_chain() {
+    use retrobox_domain::netplay::{InputChainHasher, NETPLAY_HISTORY_FRAMES};
+    let (mut host, mut guest, mut net) = ready_pair(2);
+    net.enqueue_host_actions(host.start_prepare().unwrap());
+    net.pump(&mut host, &mut [&mut guest]);
+    net.enqueue_host_actions(host.on_local_initialized([1; 32], [2; 32]));
+    net.enqueue_guest_actions(1, guest.report_initialized([1; 32], [2; 32]));
+    net.pump(&mut host, &mut [&mut guest]);
+
+    let mut reference = InputChainHasher::new(&rom_sha_hex(b"NES\x1a\x01\x01\x00\x00"), 1);
+    let mut peak = [0; 4];
+    for frame in 0..100_000u64 {
+        let target = frame + 2;
+        let local = host
+            .host_sample_buf
+            .sample_once_for_target(1, target, || {
+                [NetplayPortInput::from_buttons(target as u16); NETPLAY_PORTS]
+            })
+            .unwrap();
+        net.enqueue_host_actions(host.submit_local_input(target, local[0]));
+        net.enqueue_guest_actions(
+            1,
+            guest.sample_and_send_input(target, || {
+                [NetplayPortInput::from_buttons(!(target as u16)); NETPLAY_PORTS]
+            }),
+        );
+        net.pump(&mut host, &mut [&mut guest]);
+        let mut ports = [NetplayPortInput::default(); NETPLAY_PORTS];
+        if frame >= 2 {
+            ports[0] = NetplayPortInput::from_buttons(frame as u16);
+            ports[1] = NetplayPortInput::from_buttons(!(frame as u16));
+        }
+        reference.advance(frame, 1, &ports);
+        for (slot, count) in peak.iter_mut().zip([
+            host.peer_state.committed.len(),
+            guest.peer_state.committed.len(),
+            host.host_sample_buf.cached_count(),
+            guest.sample_buf.cached_count(),
+        ]) {
+            *slot = (*slot).max(count);
+        }
+        net.enqueue_host_actions(host.on_local_executed(frame, 1));
+        net.enqueue_guest_actions(1, guest.on_frame_executed(frame, 1, net.now_ms));
+        net.pump(&mut host, &mut [&mut guest]);
+        if (frame + 1) % 60 == 0 {
+            net.enqueue_host_actions(host.submit_local_digest(frame, [3; 32], [4; 32], net.now_ms));
+            net.enqueue_guest_actions(
+                1,
+                guest.send_checkpoint_digest(1, frame, [3; 32], [4; 32], net.now_ms),
+            );
+            net.pump(&mut host, &mut [&mut guest]);
+            assert_eq!(host.peer_state.cursors.last_verified_digest_frame, frame as i64);
+            assert_eq!(guest.peer_state.cursors.last_verified_digest_frame, frame as i64);
+            assert!(guest.peer_state.pending_checkpoints.is_empty());
+            assert!(host.peer_state.pending_checkpoints.is_empty());
+        }
+        net.host_events.clear();
+        net.guest_events.clear();
+    }
+    assert_eq!(host.host_input_chain.current_hash(), reference.current_hash());
+    assert_eq!(guest.input_chain.current_hash(), reference.current_hash());
+    assert_eq!(
+        peak,
+        [NETPLAY_HISTORY_FRAMES + 3, NETPLAY_HISTORY_FRAMES + 3, 3, 3]
+    );
+    assert!(guest
+        .sample_and_send_input(77, || panic!("resampled retired input"))
+        .is_empty());
+    assert!(!host
+        .peer_state
+        .on_commit(1, 77, [NetplayPortInput::default(); NETPLAY_PORTS]));
+}
+
+#[test]
+fn overlapping_ack_deadlines_and_terminal_outcomes_are_independent() {
+    for outcome in ["timeout", "disconnect", "desync"] {
+        let (mut host, mut guest, mut net) = ready_pair(2);
+        net.enqueue_host_actions(host.start_prepare().unwrap());
+        net.pump(&mut host, &mut [&mut guest]);
+        net.enqueue_host_actions(host.on_local_initialized([1; 32], [2; 32]));
+        net.enqueue_guest_actions(1, guest.report_initialized([1; 32], [2; 32]));
+        net.pump(&mut host, &mut [&mut guest]);
+        let header = |msg_type| WireHeader {
+            major: 1, msg_type, room_id: [0x55; 16], epoch: 1, seq: 100,
+        };
+        guest.send_checkpoint_digest(1, 59, [1; 32], [2; 32], 1000);
+        guest.send_checkpoint_digest(1, 119, [1; 32], [2; 32], 4000);
+        guest.on_message(header(MsgType::DigestAck), NetMessage::DigestAck {
+            epoch: 1, last_verified_digest_frame: 59,
+        }, 5000);
+        assert!(guest.tick(6001).is_empty());
+        assert_eq!(guest.phase, SessionPhase::Running);
+        match outcome {
+            "timeout" => {
+                guest.send_checkpoint_digest(1, 119, [1; 32], [2; 32], 8000);
+                assert!(!guest.tick(9001).is_empty());
+                assert_eq!(guest.phase, SessionPhase::Stalled);
+            }
+            "disconnect" => {
+                guest.on_disconnect();
+                assert_eq!(guest.phase, SessionPhase::Ending);
+            }
+            _ => {
+                guest.on_message(header(MsgType::Desync), NetMessage::Desync {
+                    epoch: 1, checkpoint_frame: 119, last_verified_digest_frame: 59,
+                }, 6100);
+                assert!(matches!(guest.phase, SessionPhase::Desynced { .. }));
+            }
+        }
+        let terminal = guest.phase;
+        assert!(guest.tick(30000).is_empty());
+        assert_eq!(guest.phase, terminal);
+    }
 }

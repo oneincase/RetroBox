@@ -65,6 +65,12 @@ CORES=(
   "JAVA:freej2me_libretro.dylib"
 )
 STRICT_CORES="${STRICT_CORES:-0}"
+if [[ "$STRICT_CORES" == 1 ]]; then
+  bash "$ROOT/scripts/build-fceumm.sh" macos "$WORKSPACE/platforms/macos" "$WORKSPACE/platforms/macos/licenses" --verify
+  if [[ -n "${RETROBOX_NES_CORE_SOURCE:-}" ]]; then
+    cmp "$RETROBOX_NES_CORE_SOURCE" "$WORKSPACE/platforms/macos/fceumm_libretro.dylib"
+  fi
+fi
 missing_cores=0
 for entry in "${CORES[@]}"; do
   platform="${entry%%:*}"

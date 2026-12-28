@@ -68,6 +68,8 @@ pub enum SimCmd {
 
 /// 模拟线程 → UI 的一帧（RGBA 已转好，或携带 macOS 跨进程 `IOSurface` 零拷贝 ID；音频随帧带过来）。
 pub struct SimFrame {
+    /// Host monotonic time at video enqueue, independent of simulated PTS.
+    pub queued_at: Instant,
     pub width: u32,
     pub height: u32,
     pub rgba: Arc<Vec<u8>>,
@@ -412,6 +414,7 @@ fn sim_loop(
             };
             let mut q = frames.lock().unwrap();
             push_bounded(&mut q, SimFrame {
+                queued_at: Instant::now(),
                 width: w,
                 height: h,
                 rgba,
@@ -436,6 +439,7 @@ fn sim_loop(
             // width/height=0 表示音频专用帧；tick_raw 不把它当画面。
             let mut q = frames.lock().unwrap();
             push_bounded(&mut q, SimFrame {
+                queued_at: Instant::now(),
                 width: 0,
                 height: 0,
                 rgba: Arc::new(Vec::new()),
@@ -488,6 +492,7 @@ mod tests {
 
     fn frame(tag: u32) -> SimFrame {
         SimFrame {
+            queued_at: Instant::now(),
             width: 1,
             height: 1,
             rgba: Arc::new(vec![tag as u8; 4]),

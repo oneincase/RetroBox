@@ -84,6 +84,150 @@
 
 **新增验收用例**：在测试中显式构造 7 个场景——① `PauseAt(100)` 先于 `Commit(100)` 到达、② 延迟最后一帧 `B`、③ 正常暂停超过 10 秒、④ 恢复时变更延迟 `D`、⑤ 旧代次 `Input` 在恢复后迟到、⑥ 恰好在 60 帧检查点处暂停、⑦ `Pausing(B)` 屏障等待期间对端断线——逐项断言无重复执行、无旧按键残留、已执行检查点正确结算、正常长暂停不误判掉线且断线无永久等待。
 
+#### LAN-E1 首局与同房重开
+
+   - 房主、客机与执行门控按同一份 `Prepare(epoch, D)` 建立空白时间线，并将 `[0, D)` 预填为全端口中立输入。D 为 0 时从第 0 帧接收真实输入。预填不授权提前执行，仍须完成初始化摘要比对并收到对应代次的 `Start`。
+   - 房主照常发送初始 `Commit`。客机隔离先到的提交，收到 `Prepare` 后校验代次对应的帧号与内容。相同输入重复到达不重复推进摘要，冲突或执行回执缺少本代次提交时终止。等待 `Prepare` 或 `Resume` 的提前提交最多 12 条，超时沿用 2 秒。
+   - 每次重新准备时重置输入链。客机依据执行回执记录当局轨迹，避免遗漏提前到达的中立帧。暂停恢复只切换代次，沿用当前局的输入链。消息格式和协议版本保持不变。
+   - [内存网络回归](../crates/retrobox-netplay/tests/lan_b_gate.rs)在同一连接连续开两局，每局验证第 59、119 帧。[实时 QUIC 回归](../crates/retrobox-netplay/tests/lan_c_live.rs)另覆盖暂停恢复后重开、真实失步注入及双方轨迹比对。
+
+#### LAN-E2 关键消息、准备期限与异常退出
+
+- [传输](../crates/retrobox-netplay/src/transport.rs)仍使用 Control 和 Input 两条可靠流。协调线程对会话动作按流保序入队。队满时保留原消息，每毫秒重试，等待预算 50 ms。持续队满、写失败或任一读流结束会关闭连接。房主在提交成功入队后才把正常运行帧交给本地门控。入队不代表对端已执行，双方仍按检查点确认一致性。探测与周期心跳可丢弃，不能代替提交或摘要。
+- [协调器](../crates/retrobox-netplay/src/live.rs)将尚未分配帧号的本地控制器状态和音频统计分别保留最新值。控制指令队列容量 256，入队失败向调用方返回错误。离房单独传递，优先于待处理指令。网络收包每轮每连接最多 256 条，避免持续收包拖延退出和超时检查。
+- 准备阶段从本地处理 PrepareMatch 开始计时，默认 60 秒，覆盖加载、预热、初始摘要和等待另一端就绪。重开重新计时。准备期间保持心跳，心跳不延长准备期限。核心任务在后台运行，同一进程最多 8 项。每次准备有独立回传通道和代次检查。超时或取消关闭门控并撤销回传。正在执行的阻塞调用须返回后才能释放对应资源与并发名额。
+- 创建或预热失败时只在本端显示具体诊断，通过 End 或 Leave 通知另一端，不传本地路径。核心丢失、对端断开、取消和迟到结果均走门控停止和 Worker 回收。每局用独占创建的目录，重名另选，清理不得跟随符号链接。桌面句柄在正式开始时才发布，销毁时只撤销本实例尚未挂载的句柄。
+- [回归用例](../crates/retrobox-netplay/tests/lan_c_live.rs)使用缩短到 300 ms 的期限注入加载、预热或等待对端超时。另有容量 1 的双流拥塞测试、本机 Slint 与 FCEUmm 断开清场测试。50 ms 和 60 秒为工程初值，仍需双机弱网、大型街机介质和慢盘验收。
+
+#### LAN-E3 长局缓存、诊断轨迹与邀请确认
+
+- [锁步状态](../crates/retrobox-domain/src/netplay.rs)保留最近 600 个已执行帧和待执行提交。已执行采样释放，针对旧帧的重试不能再次读取控制器。房主[时间线](../crates/retrobox-netplay/src/timeline.rs)最多保留 600 项已提交输入，窗口内仍检测重复与冲突，已淘汰输入不得重新进入待提交表。暂停恢复按新代次重置收集器。帧门控把检查点随执行回执交给会话，未确认摘要由会话单独跟踪。
+- 开启轨迹记录时，双方按执行回执从帧 0 连续写入匿名临时文件，使用 32 KiB 写缓冲。每帧 40 字节，60 Hz 每小时约 8.64 MB。暂停恢复沿用当前文件，重开释放旧文件。失步后在快照锁外读取到故障检查点（含），仅将冻结结果放入快照。沿用 RBTRACE1 格式。缺帧、写入或读取失败时报告错误并拒绝导出不完整文件。临时磁盘用量和失步导出时的内存用量随局长增加。
+- [实时房主](../crates/retrobox-netplay/src/live.rs)只公布一份当前邀请。刷新为单条命令，先检查空位、令牌、编码与有效期，成功后在同一轮操作内撤销旧码并发布新码。失败保留有效旧码。按令牌撤销旧邀请不影响新码。实际入座、过期、撤销或关闭后清除显示，定期回收过期记录。房主按协议整秒到期时间换算单调时钟期限，兼顾系统时钟前跳。
+- [桌面房间](../crates/retrobox-app/src/bindings/netplay.rs)以房主已处理的邀请指令序号核对请求，确认前隐藏旧码、二维码和倒计时。复制时重新读取快照。入队失败保留当前状态并提示。命令与快照序号只在本机使用，未修改联机协议。
+- 默认回归覆盖 100,000 帧的内存网络、时间线和门控。[回环 QUIC 长测](../crates/retrobox-netplay/tests/lan_c_live.rs)可通过 `cargo test --locked --offline -p retrobox-netplay --test lan_c_live live_100k_trace_and_rematch -- --ignored --nocapture` 单独执行，使用两个模拟 Worker，在第 100019 帧注入失步，重开后在第 59 帧再次注入，分别逐字节核对主客机轨迹。
+
+#### LAN-E4 双机实核与故障处理
+
+- [会话](../crates/retrobox-netplay/src/session.rs)按输入代次与检查点分别保留最早的本地执行或发送时刻。ACK 到达后仅清除对应项。慢链路上连续存在未确认帧时，已确认的旧帧不能触发新帧超时。重复发送不延长原期限。失步、停顿、结束和关闭后停止客机超时检查，保留首个故障原因。忽略过时代次的失步通知。
+- 预热摘要不一致仍沿用协议的帧 0 标记。准备阶段的两端分别设置 `initial_digest_mismatch`，不计作已执行帧的摘要失败，不生成输入轨迹。真正执行第 0 帧后失步仍按普通检查点处理。重开清理旧错误及标志。
+- [轨迹写入](../crates/retrobox-netplay/src/timeline.rs)从协调循环移到独立线程。每 128 帧投递一批，队列容量 32 批，进程最多 8 个写入任务。临时文件创建、写入、冻结时截取和关闭均在后台进行。协调器只尝试入队和轮询结果。磁盘积压超过容量、文件失败或无可用线程时放弃本局轨迹并报告错误，禁止导出残缺文件，对局继续。重开丢弃旧结果通道，迟到结果不会覆盖新局。阻塞中的磁盘调用返回前仍占用任务名额。
+- [内存网络](../crates/retrobox-netplay/tests/lan_b_gate.rs)验证交叠 ACK、重复发送与终态。[真实 QUIC 回环](../crates/retrobox-netplay/tests/lan_c_live.rs)每 47 个 UDP 包丢弃 1 个，通过第 119 帧后双向断流，检查双方工作线程退出及重新建房。另测准备阶段初始摘要不一致。磁盘单测阻塞临时文件创建，覆盖排队上限、迟到结果、打开失败与重开。双实体机配置与实测数据见[验收记录](./kickoff-status-v1.0.md#lan-e4-双机实核弱网慢盘与异常断连)。
+
+#### LAN-E5 FCEUmm 发行构建与音画回归
+
+- 统一[源码归档、编译参数和版本串](../prototype/NES_CORE.md#lan-e5-发行核心)。每次从经过 SHA-256 校验的归档解包到独立目录。CI 缓存纳入构建脚本与探针，恢复旧产物时校验来源和二进制。保留原有联机指纹、初始摘要、SRAM 和逐检查点比对，禁止用版本别名或跳过校验放行。
+- [状态探针](../prototype/scripts/fceumm-state-probe.c)生成 mapper 0 测试程序，轮询两只手柄并写入 SRAM。预热 60 帧后对比序列化状态和 SRAM，之后每 60 帧采集一次共 10 次。音画数据包括每个检查点的有效像素行和全程立体声采样。桌面构建分别对照固定摘要。升级核心时先在各目标独立复核，再更新基线。Android 真机比对见[脚本](../prototype/scripts/test-fceumm-android.sh)。
+- [实际游戏回归](../crates/retrobox-app/tests/emulator/lan_netplay.rs)通过两次独立探测构造指纹，启动两个隔离进程和本机 QUIC 对局。逐帧比对序号、尺寸、RGBA、采样率和音频，要求画面变化、音频非静音、双方验证到最后检查点。使用能输出声音和动态画面的本地 NES 游戏，帧数取 60 的正整数倍。此测试消费工作进程输出，未测量声卡和显示器延迟。
+
+```sh
+RETROBOX_LAN_NES_ROM="$NES_ROM" RETROBOX_LAN_FRAMES=3600 cargo test --locked --offline -p retrobox-app --test lan_netplay lan_e5_real_game -- --ignored --nocapture
+target/debug/retrobox --netplay-probe --rom "$NES_ROM" --frames 10020 --runs 2 --checkpoint 60 --av-interval 1
+```
+
+实测平台、游戏数量和待验收范围见[状态文档](./kickoff-status-v1.0.md#lan-e5-fceumm-跨平台状态与音画)。
+
+#### LAN-E6 实时音画与双桌面验收
+
+[桌面播放队列](../crates/retrobox-emulator/src/runtime/audio.rs)在 E6 阶段先积累 48 ms 音频，桌面动态速率控制目标为 67 ms。当前参数和供音路径见 LAN-E7、LAN-E8、LAN-E9。欠载时衰减至静音，缓冲恢复到目标后再消费。一次连续缺口只记一个事件。主动暂停清队列，恢复重新预缓冲，重开和离房清除本局计数。此策略用额外音频延迟换取短时抖动余量，实际声画延迟需在设备上测量。
+
+[核心进程](../crates/retrobox-emulator/src/core_process.rs)仍逐帧等待门控授权。保留最多两帧的计划时间偏差，每次最多缩短四分之一帧间隔，更长停顿从当前时刻重新计时。联机队列最多保留 6 帧及对应 PCM，单机仍为 3 帧。超过上限淘汰旧帧，验收按序号缺口判失败。
+
+**双端操作**
+
+在两台桌面设备安装同一版本的 RetroBox 及 LAN-E5 固定核心，各自准备相同、能持续产生动态画面和音频的 NES 文件。确认系统默认音频输出可用。使用 Python 3 和[验收脚本](../prototype/scripts/lan_accept.py)，分别指定本机发行可执行文件、游戏路径和全新的报告文件。房主使用实际局域网地址，客机在 120 秒内通过私密渠道获取并粘贴一次性邀请码。禁止录屏、记录终端输出或提交邀请码。仅交换 JSON。
+
+```sh
+# 房主
+python3 prototype/scripts/lan_accept.py host "$EXE" "$NES_ROM" host.json --bind "$LAN_IP"
+# 客机
+python3 prototype/scripts/lan_accept.py guest "$EXE" "$NES_ROM" guest.json
+# 两份报告收齐后
+python3 prototype/scripts/lan_accept.py compare host.json guest.json --long
+# 单机回环短测。目录须为新路径，邀请码只走进程管道
+python3 prototype/scripts/lan_accept.py loopback "$EXE" "$NES_ROM" "$NEW_DIRECTORY" --frames 7200
+# 不需要设备的报告回归
+python3 -B prototype/scripts/test_lan_accept.py
+```
+
+- 默认 108600 帧。短测可在两端追加 `--frames 7200`，比较时去掉 `--long`。双方帧数必须一致，为 60 的倍数，范围 60 至 5184000。单端退出码 0 表示采集结束，质量结论取决于双报告比较。长测要求双方采集各满 1800 秒。分别记录有线、Wi-Fi 和交换主客角色的结果，另核对两台实体设备、安装包版本及实际网络接口。脚本无法证明物理拓扑。
+- [应用入口](../crates/retrobox-app/src/lan_accept.rs)通过 `--lan-accept` 启动独立核心和真实 QUIC，固定延迟 3 帧，每 60 帧验证。全程流式摘要覆盖序号、画面尺寸、RGBA、采样率、PCM 长度及数据。局标识来自一次性证书指纹的摘要。报告不写地址、邀请码、游戏路径或原始音画。只在结束时写报告，异常杀进程产生的空文件不可用。
+- 每 3600 帧及末尾余段记录窗口内取帧间隔 P99 和最大值，其他窗口字段为累计值。全局 `frame_gap_us` 依次为 P50、P95、P99 和最大值。`gate_wait` 从首次等待门控到获得授权计一次，包含等输入和限制领先帧数的时间。两类分位数均按毫秒向上分桶，分别超过 249 ms 和 30 ms 时以实际最大值保守估计。短等待与 `waits` 长停顿分开统计。
+- `cache_peaks` 按会话提交、门控提交、本地采样排列，约每 100 ms 采样，沿用长局回归的 613、613、13 上限。窗口内累计检查点和门控等待总量不可倒退。`peak_rss_bytes` 是 macOS/Linux 验收主进程累计峰值，未含核心子进程，其他平台为空。`callback_frames` 为静音输出时声卡请求的采样帧数。`underruns` 统计缺失的输出采样帧，含重新缓冲期间，`overruns` 统计丢弃的输入采样帧，`starvation_events` 为欠载次数。
+- 本轮暂定 NTSC 正常网络门槛为全局和各窗口 59–62 FPS、取帧间隔 P99 ≤ 34 ms、最大 ≤ 100 ms，窗口内音频回调必须推进。两端须同局同版本、固定核心、满帧且无缺口、验证到末帧、音画摘要与采样帧总数一致，画面有变化、PCM 有信号、无欠载或溢出。强负载及故障注入使用相同判定并单列失败。
+- 该入口绕过 Slint，实际驱动静音 CPAL 回调。仍需在发行界面单独验收显示器呈现、扬声器听感、手柄响应、暂停、重开和断连。实测见[状态记录](./kickoff-status-v1.0.md#lan-e6-实时音画与双桌面验收)。
+
+#### LAN-E7 高负载音频连续性与发行长测
+
+以下为 E7 阶段方案，缓冲回落、可选压力上限与双桌面检查已由 E8 更新。
+
+桌面 LAN 的[音频队列](../crates/retrobox-emulator/src/runtime/audio.rs)改由[模拟线程](../crates/retrobox-emulator/src/core_process.rs)在授权执行后直接写入。设备和 CPAL 流仍由原线程持有。挂载时与帧发布共用队列锁，按序补入尚在队列中的至多六帧，之后 Slint 取图不会重复提交 PCM。画面淘汰不再同时丢弃已提交的音频。核心仍须等待门控，缺失的模拟帧不会凭空补音。旧对局的音频提交和暂停操作按本地代次丢弃。
+
+- 当前联机预缓冲 64 ms，桌面常规速率控制目标 84 ms，常规容量 125 ms。预缓冲和目标相较 E6 分别增加 16 和 17 ms。开始消费后若下次提交前仅剩不足 40 ms 音频，目标提升至 108 ms，容量提升至 150 ms。通过速率控制逐步补足，期间持续播放。保留至暂停清空、采样率改变、重开或离房，最多比常规目标额外增加 24 ms。该机制无法保证抵御首次突发长停顿，设备实际延迟需另测。欠载时间继续计入缺失采样帧，恢复时约 3 ms 渐入。暂停清空缓冲，恢复重新预缓冲。macOS 的联机模拟线程及隔离核心请求交互级调度优先级，系统调度仍可能延迟。
+- 使用同一机器、同一发行二进制和游戏分别做普通与压力回环。压力进程数取本机逻辑核数与 32 的较小值，命令示例按 10 核设置。每进程循环执行整数求和，限时 90 秒，测试结束时回收，工作进程提前退出判失败。仅允许 60–3600 帧的压力回环。不要在常规长测同时运行压力任务。
+- 报告 v2 同时记录逐帧收到的立体声采样帧、实际入队量和静音处理前的非零输出采样帧。某个窗口末尾模拟线程可能领先于读取端，允许已提交量暂时领先。最终入队量须等于收到量，并有非零回调输出。保留 E6 的丢帧、欠载、溢出、帧间隔、缓存和检查点门槛。普通比较仍支持成对的 v1 报告。
+- 两台桌面分别按 E6 的 host 与 guest 命令运行，使用默认 108600 帧，每次新建报告。有线及 Wi-Fi 分开验证并互换角色。E7 的 `--desktop` 要求 v2、关闭调试断言、非回环端点、每端至少 1800 秒。它无法排除同一机器使用私网地址，也无法验证安装包来源。须人工核实设备、发行包、网络接口、手柄、显示器和扬声器。普通 `--long` 仅额外核对时长。
+
+```sh
+python3 prototype/scripts/lan_accept.py loopback "$EXE" "$NES_ROM" "$LOAD_DIR" --frames 3600 --load-workers 10
+python3 prototype/scripts/lan_accept.py loopback "$EXE" "$NES_ROM" "$LONG_DIR" --frames 108600
+python3 prototype/scripts/lan_accept.py compare "$LONG_DIR/host.json" "$LONG_DIR/guest.json" --long
+# 仅用于两台桌面的发行报告
+python3 prototype/scripts/lan_accept.py compare host.json guest.json --desktop
+```
+
+[验收记录](./kickoff-status-v1.0.md#lan-e7-高负载音频与发行长测)区分同机压力、回环长测和双桌面实机。
+
+#### LAN-E8 极端负载调度与音画队列延迟
+
+- [QUIC 收包线程](../crates/retrobox-netplay/src/transport.rs)将控制或输入消息成功入队、[帧门控](../crates/retrobox-netplay/src/session.rs)发布执行结果后唤醒对应[会话协调线程](../crates/retrobox-netplay/src/live.rs)。通知可合并，消息仍由原队列保存。保留运行期 1 ms、空闲期 8 ms 超时轮询处理计时器和其他命令。macOS 协调线程和 QUIC 运行时请求与模拟线程相同的交互调度级别，操作系统仍决定实际调度。
+- [帧时钟](../crates/retrobox-emulator/src/core_process.rs)在门控授权后允许分步追回最多五个帧周期的延迟，每个周期最多缩短四分之一。超过五个周期重新计时。音频速率控制已要求放慢且仍落后超过四分之一周期时清除积欠，避免恢复阶段追帧导致音频溢出。保持每个逻辑帧都需要授权。
+- [播放队列](../crates/retrobox-emulator/src/runtime/audio.rs)保留 64 ms 开始播放、84 ms 常规目标和 108 ms 抖动目标。进入额外缓冲后，若入队前余量连续 12 秒音频都不低于 55 ms，回到常规目标并通过速率控制逐步消化额外缓冲。按收到的采样帧累计稳定时长。低于 55 ms 重置计时，低于 40 ms 时仍启用额外缓冲。暂停、换采样率和重开清空计时。
+- [报告 v3](../crates/retrobox-app/src/lan_accept.rs)按整局及每 3600 帧记录 `audio_queue_us` 与 `video_queue_us`。依次为 P50、P95、P99 和最大值，单位微秒。音频值为取帧时排队采样帧数除以源采样率，包含尚未播放的当前音频。视频值为模拟端帧入队到验收线程取走的单调时钟间隔。两者均为软件队列统计，不能直接相减推算声画同步，也不覆盖显示器、声卡和扬声器延迟。
+- 本轮新增暂定门槛为整局及每窗口音频排队时长 P95 不超过 125 ms、视频排队时长 P99 不超过 17 ms。沿用 E6、E7 的完整性和播放质量门槛。普通比较支持同版 v1、v2、v3 报告。E8 的双桌面 `--desktop` 需要 v3（E9 起改用 v4 与显示窗口），客机检查房主地址是否属于本地接口，若相同或无法确认则拒绝。仅记录判断结果。仍需核实设备独立性、网络路径和包来源。
+- 依照 E6 两台桌面的 host 和 guest 命令采集默认 108600 帧。先后使用有线、Wi-Fi 并互换角色，每轮使用新的输出路径。回环压力测试为可选操作，最多每逻辑核三个计算进程且总数不超过 32，仍限 3600 帧和 90 秒，以下按 10 核举例。其他负载需单独记录，避免将同样的进程数等同于同样的调度压力。
+
+```sh
+python3 prototype/scripts/lan_accept.py loopback "$EXE" "$NES_ROM" "$LOAD_DIR" --frames 3600 --load-workers 30
+python3 prototype/scripts/lan_accept.py compare host.json guest.json --desktop
+python3 -B prototype/scripts/test_lan_accept.py
+```
+
+确定性时钟、缓冲回落、通知和报告回归随默认测试及 Python 测试运行。实际结果见[状态记录](./kickoff-status-v1.0.md#lan-e8-极端负载调度与音画队列延迟)。
+
+#### LAN-E9 编译、索引和磁盘叠加验收
+
+[混合负载脚本](../prototype/scripts/lan_mixed_load.py)在 macOS 单机双进程回环上同时执行以下工作。准备已编译的发行可执行文件、与 E5 一致的核心、同一款有活动画面和持续声音的 NES 游戏，以及位于 Spotlight 可索引卷上的现有临时目录。目录不应位于云同步区，默认使用仓库的 `target`。脚本只创建并回收自己的随机子目录。结果目录须为新路径。
+
+- 并行使用系统 Clang 以 `-O2` 编译合成 C 代码，每路反复覆盖一个独立目标文件，最多两倍逻辑核且不超过 20 路。不会清理项目构建缓存。
+- 每秒更新 128 个合成文本文件并执行 `mdimport -i`，结束后等待 `mdfind` 返回对应目录下的完整文件集合。统计导入请求和最终确认的文件数，未逐次证明服务端已处理每个版本。不会修改系统索引设置。
+- 每半秒最多写入 16 MiB，使用 `F_NOCACHE`、`fsync` 并逐块回读比对。始终复用同一文件。单次最多启动 90 秒的负载，子进程另有超时。默认 3600 帧，允许 600–3600 帧且为 60 的倍数。
+- 等所有工作线程都完成首轮才开始对局采集，`load.json` 统计双端进程运行区间的完成量，含建联和退出。各路至少完成两次，必须确认 128 个文件，仍须通过主客机报告比较。工作进程启动失败、索引不可用或负载提前结束均不能放行。不同设备上同样的任务数不等于相同压力。
+
+```sh
+python3 -B prototype/scripts/lan_mixed_load.py "$EXE" "$NES_ROM" "$MIX_DIR" --jobs 12 --render
+python3 -B prototype/scripts/lan_mixed_load.py "$EXE" "$NES_ROM" "$MAX_DIR" --jobs 20 --render
+python3 -B prototype/scripts/lan_accept.py loopback "$EXE" "$NES_ROM" "$LONG_DIR" --frames 108600 --render
+```
+
+**双桌面发行检查**沿用 E6 的邀请保密要求。使用同一版本的发行包，在两台机器分别运行房主和客机命令，保持窗口正常显示，不要遮挡或最小化。交换角色及切换网络都需要新的报告。默认 108600 帧，时长仍以两端各满 1800 秒判定。
+
+```sh
+python3 -B prototype/scripts/lan_accept.py host "$EXE" "$NES_ROM" host.json --bind "$LAN_IP" --render
+python3 -B prototype/scripts/lan_accept.py guest "$EXE" "$NES_ROM" guest.json --render
+python3 -B prototype/scripts/lan_accept.py compare host.json guest.json --desktop
+```
+
+**v4 时序报告**保留 E8 门槛。普通比较兼容同版 v1 至 v4，`--desktop` 必须为 v4 且两端都启用 `--render`。指标数组依次为 P50、P95、P99、最大值，单位微秒。统计只保留有界时序记录，不写入游戏画面、原始音频或路径。
+
+- `playout_us` 从核心帧入队到该批首个源采样帧被音频回调消费的预计播放时间，含回调内偏移和 CPAL 提供的预计播放延迟。每一批都须有记录。输出保持静音，不改变系统音量。
+- `render_us` 从同一入队时刻到 Slint 验收窗口的 AfterRendering 回调。`render_gap_us` 记录不同帧实际渲染完成的间隔。验收窗口只保留最新待显示帧，合并显示更新与工作进程输出缺帧分别检查。
+- `absolute_skew_us` 仅配对同帧号的两端时刻，统计绝对差。`video_later` 是视频时间晚于预计播放的次数。该组合不含真实扬声器出声、显示器扫描输出及完整大厅界面的增强渲染开销。物理端到端延迟仍需外部采集。
+- 本轮暂定 P95 预计播放延迟 ≤ 140 ms，开启显示时还要求同帧匹配达到总数的 90%、渲染延迟 P95 ≤ 34 ms、渲染间隔 P99 ≤ 50 ms 且最大 ≤ 150 ms、同帧绝对差 P95 ≤ 125 ms。所有阈值均为工程回归条件，仍需实际体验验收。
+
+[播放队列](../crates/retrobox-emulator/src/runtime/audio.rs)维持 84 ms 常规目标。第一次余量低于 40 ms 时，若尚有至少 25 ms 则先增至 96 ms。低于 25 ms、欠载恢复或再次跌破低水位时增至 108 ms。保持健康水位累计 5 秒后退回 96 ms，12 秒后回到常规目标，均通过速率调节过渡。详见[验收记录](./kickoff-status-v1.0.md#lan-e9-编译索引和磁盘叠加验收)。
+
+
 ---
 
 ## 2. LAN-A 必须覆盖的现有代码路径与隔离合同
@@ -118,3 +262,99 @@
 3. **分阶段放行标准**：
    - 显式拆开**第一阶段（同一构建双 Mac 同端组合）**与**第二阶段（Windows / Linux / 跨端混合组合）**的签收门禁，先签收双 Mac 再逐个开放跨系统组合。
    - 稳定网络验收除“30 分钟零失步”外，强制采集并记录：**等待 `Commit` 次数、最长单次停顿时长、音频欠载（underrun）次数、本地按键到呈现分位数（`p50`/`p95`/`p99`）**；首轮实机试跑后以实测分位数确定后续版本阈值（零失步本身不证明可玩性）。
+
+## 桌面大厅实现补充（2026-12-28）
+
+1. 公开发现采用 `_retrobox._udp.local.`，默认关闭。房主仅在所选局域网地址上发布随机实例名、随机主机名、端点、协议大版本和空位。发现仅填入地址，禁止把发现记录当作身份凭证。指纹、昵称、邀请码和游戏信息不写入发现记录。房间满员、开局或离开时撤销发布。
+2. 准入完成后，房主在控制流的 `Admit` 后发送 `Compatibility { requested_seats: 0 }`，约定零表示房主提供游戏及兼容指纹。已预选游戏的客机仍可直接提交兼容信息。大厅客机等收到房间指纹后，在本地按平台和 SHA-256 索引查找并重读文件校验，仅在摘要匹配后发送 `requested_seats: 1` 的本机指纹。双方按原兼容规则判定。未找到游戏或选错文件时保留本次准入，允许手选重试，不传游戏文件。
+3. QUIC 每 5 秒保活，手动审批仍有独立期限。获准后 10 秒仍未收到游戏信息的大厅客机提示检查房主版本并关闭连接，该期限不限制收到指纹后的本地选文件时间。
+
+## 桌面多核心联机（2026-12-28）
+
+| 平台 | 核心 | 单文件卡带 | 指纹帧率（毫赫兹） |
+|---|---|---|---|
+| NES | FCEUmm | .nes / .unf / .unif | 保留原协议值 60098 |
+| SNES | Snes9x | .sfc / .smc | 样例 60099 |
+| MD | Genesis Plus GX v1.7.4 51348f6 | .md / .gen | 样例 59923 |
+| PC Engine | Beetle PCE | .pce | 样例 59826 |
+| Atari 2600 | Stella 2014 | .a26 | 样例 59920 |
+
+- 双方使用[平台配置](../crates/retrobox-domain/src/netplay.rs)选择核心。后台通过隔离的核心进程读取身份和帧率，仅接受预期核心与 59–61 Hz，按 NTSC 配置处理。新增平台按核心报告值取整到毫赫兹。卡带压缩包、光盘及 50 Hz 模式暂未开放。FBNeo 归档的独立规则见下文。
+- 客机先核对平台和文件摘要，再提交兼容指纹。双方须通过核心版本、时序、控制器等兼容检查。双人锁步使用两帧预热和每 60 帧一次的状态检查。核心启动或预热返回错误时通知对端中止。
+- [实核回归](../crates/retrobox-app/tests/emulator/lan_multicore.rs)使用现场生成的双手柄、视频寄存器和内存混合样例。分别向两端口注入差异，三个新增核心均能定位到第 17 帧。MD 后续验证见下节。仍需补做双机网络、实际游戏和特殊芯片验收。
+- 2026-12-28 在同一台 Mac 上运行 `--netplay-probe`，9 个自制样例各 3 次冷启动，每次 100,000 帧、1,667 个检查点，全部通过。每个核心的基础样例另含关闭中间摘要的对照。该结果限于双进程确定性，双机长局仍按 LAN-E/F 验收。
+
+## MD 双进程初始摘要修复（2026-12-28）
+
+同一自制卡带预热两帧后，两份序列化状态中有 164 个字节不同。逐字段对照 Genesis Plus GX 51348f6 的 `core/sound/ym2612.c` 和 `core/state.c`，差异来自 6 个声道各 4 个 DT 指针、5 个连接指针和 Z80 的中断回调。进程间的加载地址会变化。
+
+- [隔离 Worker](../crates/retrobox-emulator/src/core_process/worker.rs) 在启动时检查核心身份、64 位小端布局、1,036,288 字节状态长度、`GENPLUS-GX 1.7.6` 状态头以及回调字段与实际导出符号的对应关系。缺少符号或布局不符时拒绝启动 MD 联机。
+- [摘要处理](../crates/retrobox-emulator/src/core_process/md_digest.rs) 对预热和后续检查点采用同一规则。仅在一次性摘要缓冲区中将 55 个指针槽中的非空地址转换为相对回调地址的偏移，保留算法 5 的空连接。音频路由、寄存器、工作内存和 SRAM 仍参与比对。单机存档及运行中的核心内存不受影响。
+- 三组自制卡带均在第 137 帧注入输入差异并准确定位。双端大厅分别以 .md 和 .gen 验证主客流程，两个手柄端口分别在第 17 帧注入差异并定位。验证环境为本机 macOS arm64。
+- MD 长测中，双手柄、工作内存、FM 寄存器样例各通过 3 次 100,000 帧冷启动，每轮 1,667 个检查点。双手柄样例另通过关闭中间摘要的对照。
+
+## FBNeo 双人锁步（2026-12-28）
+
+| 板型 | 已验证的游戏集名 | 核心与帧率 |
+|---|---|---|
+| CPS1（含 QSound） | `sf2`、`dino`、`captcomm`、`wof`、`punisher` | FinalBurn Neo v1.0.0.03 b59dfea，59.630 Hz |
+| CPS2 | `sfa2`、`ddsom` | 同上 |
+
+- 这是单文件卡带以外的受限扩展。[游戏集表](../crates/retrobox-domain/src/netplay.rs)检查文件名与 .zip / .7z 后缀。独立游戏集按标准小写游戏集名加载。拆分集和独立磁盘按下文的依赖规则准备。个人机台存档不参与联机。其他游戏集可尝试下文的实验性检测。
+- 双方必须具有相同的归档字节。重新压缩即使内容相同也需要重新匹配。兼容指纹记录归档 SHA-256、集合名、核心构建、时序及按键名排序的核心原始选项值摘要（含动态 DIP）。启动、重开时再次检查临时副本和核心选项。游戏文件不通过网络分发。
+- 仅开放两个网络座位。各端用本地数字控制器操作自己的座位。默认按 5 或手柄 Select 投币，Enter 或 Start 开始。按键映射沿用街机配置，机台服务和测试键不参与本地联机采样。
+- 实核测试需本地提供完整游戏集。设置 `RETROBOX_CPS_DIR` 指向归档目录后运行 `cargo test -p retrobox-app --test lan_netplay fbneo_cps -- --ignored`。短测覆盖 7 个游戏集，先投币和开始，再于第 568 帧分别改变 1P 或 2P 输入。大厅用例使用 sf2、sfa2，长测使用 sf2、sfa2、dino。不要把归档或 BIOS 提交到仓库。
+
+## Neo Geo 和 MAME 双人锁步（2026-12-28）
+
+已验证的桌面街机按原始游戏集名选择核心。下表扩展此前 CPS 的范围。不同构建、时序、游戏集、归档摘要、机台选项或 BIOS 摘要不允许对局。文件必须由双方在本机提供。
+
+| 核心 | 游戏集 | 实测帧率（Hz） |
+|---|---|---|
+| FBNeo b59dfea · Neo Geo | `mslug`、`mslug2`、`kof97`、`kof98`、`samsho2`、`fatfury2` | 59.180 |
+| MAME 2003-Plus 457f5c7 | `snowbros` | 57.500 |
+| MAME 2003-Plus 457f5c7 | `gunbird` | 59.300 |
+| MAME 2003-Plus 457f5c7 | `mk2` | 53.205 |
+| MAME 2003-Plus 457f5c7 | `ssriders`、`gunbird2`、`s1945ii`、`s1945iii`、`pbobble`、`silkworm`、`grdians`、`arabianm` | 60.000 |
+
+- Neo Geo 的时钟在装载时初始化。FBNeo b59dfea 的 `BurnGetLocalTime` 在联机模式下使用固定起点，常规的首次状态序列化才设置联机标记，晚于装载。[隔离进程](../crates/retrobox-emulator/src/core_process/worker.rs)在装载前检查构建并设置核心导出的 `kNetGame`。不屏蔽任何序列化字段，也不改系统时间。更换构建需重验导出符号、数据类型与初始化时序。
+- [归档隔离](../crates/retrobox-emulator/src/core_process/arcade.rs)为 Neo Geo 额外复制与游戏同目录的 `neogeo.zip` 或 `neogeo.7z`，两者同时存在时优先 ZIP。比较实际使用的 BIOS 归档摘要，重开时再次检查。双方不得混用重新压缩过的文件。
+- MAME 直接读取 ZIP。macOS 可用系统 bsdtar 在临时目录内把 7z 转成 ZIP，单个转换输出上限 512 MiB，不解包到游戏目录。双方仍比对原始归档。锁步不执行快照恢复。当前核心报告部分存储区映射未纳入快照，不能仅靠序列化摘要排除所有失步，离线探针还在检查点对照音画摘要。暂不支持回滚和快照重连。
+- 本机实核测试设置 `RETROBOX_ARCADE_DIR` 指向自备游戏集目录，运行 `cargo test -p retrobox-app --test lan_netplay neo_geo_and_mame -- --ignored`。短测分别改变第 568 帧 1P 和 2P 输入，检查此前摘要一致、此后可区分。长测对两个核心各选三组，另跑 mslug 和 snowbros 关闭中途摘要的对照。
+
+## 街机归档自动检测（2026-12-28）
+
+以上 24 个游戏集保留原有实测配置。其他游戏集可在桌面大厅尝试双人锁步，界面标注“实验性”。双端匹配通过只说明当前核心可以装载并读取状态，具体游戏的双人输入、长局确定性和特殊控制器仍需单独检查。
+
+1. 游戏集名取自 ZIP / 7z 文件主名，统一转小写，限 1–64 个 ASCII 字符，首字符为字母或数字，其余可含下划线和连字符。排除常见独立 BIOS 名称。克隆版和磁盘游戏的依赖由本地驱动索引解析。
+2. 房主[后台探测](../crates/retrobox-app/src/netplay_session.rs)优先选择 FBNeo，再尝试 MAME 2003-Plus。按驱动声明检查父集、主板 BIOS 和磁盘。每次使用独立临时目录和独立进程。MAME 在 macOS 以外需要 ZIP。名单外归档可在建房前切换核心，切换失败保留原选择。
+3. [兼容检查](../crates/retrobox-netplay/src/compat.rs)沿用固定构建、控制器及机台设置校验。未收录游戏使用核心报告的 30–75 Hz 帧率，精确到毫赫兹，双方必须相同。客机按房主的核心 ID、游戏集名、原始归档摘要、BIOS 和附加文件摘要匹配。重开前复核沙盒副本、核心、帧率与选项，双方初始摘要相符后开局。
+4. 自备归档后设置 `RETROBOX_ARCADE_DIR`，执行 `cargo test -p retrobox-app --test lan_netplay open_arcade -- --ignored`。仅运行 `open_arcade_probe` 时可用 `RETROBOX_PROBE_SETS` 指定逗号分隔的游戏集名，设置 `RETROBOX_PROBE_MAME=1` 可单测 MAME。探测失败时检查 ROM 版本、文件完整性及核心是否支持该驱动。
+
+## 街机父集、BIOS 与 CHD（2026-12-28）
+
+从大厅选择子集或游戏本体的 ZIP / 7z。以下目录树列出三种放置示例。实际文件名和版本取决于驱动。
+
+```text
+街机/
+  mpatrolut.7z
+  mpatrol.7z
+  kov.7z
+  pgm.zip
+  primrag2.7z
+  coh1000w.zip
+  primrag2/
+    primrag2.chd
+```
+
+- [本地驱动索引](../crates/retrobox-emulator/src/core_process/arcade-deps.tsv)记录 FBNeo b59dfea 与 MAME 2003-Plus 457f5c7 的父集、主板名及磁盘名，只负责查找依赖。索引外的独立归档仍可检测。更换构建时先核对 ABI，再用[生成脚本](../prototype/scripts/arcade-dependencies.py)从受信任的对应核心重新导出。
+- [隔离准备](../crates/retrobox-emulator/src/core_process/arcade.rs)对无磁盘的游戏先尝试直接加载，失败后再加入驱动声明且本地存在的父集和 BIOS，优先选择同目录同名 ZIP，其次为 7z。两个核心对同一游戏的依赖可能不同。MAME 在 macOS 可临时转换主归档及附加归档，其他平台使用 ZIP。
+- 磁盘驱动按驱动声明的文件名先检查游戏集子目录，再查父集子目录，最后查同目录的同名 CHD。FBNeo 第一块磁盘也可在游戏集子目录以游戏集名命名。多盘按驱动顺序处理，缺盘停止。只把选中的文件复制到隔离目录，磁盘使用独立副本，差分文件留在临时会话内。大磁盘需预留副本空间，建房检测、开局和重开均有磁盘开销。
+- [会话指纹](../crates/retrobox-netplay/src/compat.rs)保留 FBNeo Neo Geo 原有 BIOS 字段。其他父集、主板归档和 CHD 在复制时流式计算 SHA-256，将规范相对名长度、名称、内容摘要按固定顺序汇总为 `arcade-files-v1`。不传输文件或绝对路径。客机遵循房主选用的核心和附加文件模式，摘要不符可以重选。开局和重开重新复制并比对，之后仍需双方初始状态一致。旧版本无法匹配带新依赖字段的会话。
+- 设置 `RETROBOX_ARCADE_DIR` 后可运行 `cargo test -p retrobox-app --test lan_netplay arcade_dependencies_lobby -- --ignored`，需自备 mpatrolut、mpatrol、bonzeadv、cchip、kov、pgm。CHD 实际兼容性还受核心支持的游戏版本和状态序列化能力限制。
+
+### MAME PGM 联机时钟与冷启动检查
+
+- MAME 2003-Plus 457f5c7 的 PGM 机台在锁存日历时读取主机本地时间。隔离联机进程在装载游戏后、预热前，通过该版本的 16 位程序空间处理接口为 CPU 0 的 `0xc00006–0xc00007` 注册[模拟日历](../crates/retrobox-emulator/src/libretro/pgm_clock.rs)。从 2000-01-01 零时开始，每 60 个已执行帧推进一秒。等待、暂停和宿主时区不影响时钟。不改变系统时间、单机模式或其他机台。时钟版本计入机台选项摘要，缺少接口时停止加载。
+- 本地预检保留核心明确报告的缺件名称，最多显示六项，过滤路径。缺少 ROM 内部文件时仍要求使用完整匹配的归档，不补写占位内容。
+- 运行 `RETROBOX_MEDIA_SETS=kov,orlegend,mpatrolut,bonzeadv cargo test -p retrobox-app --test lan_netplay arcade_media_cold_start -- --ignored` 可复测。先设置 `RETROBOX_ARCADE_DIR` 指向自备归档。每个样本在两次冷启动之间比较依赖摘要、预热后的状态和 SRAM，随后注入两端投币与开始输入，每 60 帧检查一次，持续 600 帧。也可指定有完整依赖的 CHD 游戏集名。

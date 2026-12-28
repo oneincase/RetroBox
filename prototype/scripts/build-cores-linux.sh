@@ -86,7 +86,6 @@ fi
 
 BUILDBOT_BASE="https://buildbot.libretro.com/nightly/linux/x86_64/latest"
 BUILDBOT_CORES=(
-  fceumm_libretro.so
   melonds_libretro.so
   gambatte_libretro.so
   mgba_libretro.so
@@ -108,6 +107,11 @@ BUILDBOT_CORES=(
   dolphin_libretro.so
   pcsx2_libretro.so
 )
+
+if [[ "$FILTER" == all || "$FILTER" == fceumm || "$FILTER" == fceumm_libretro.so ]]; then
+  bash "$SCRIPT_DIR/build-fceumm.sh" linux "$OUT_DIR" "$OUT_DIR/licenses"
+  [[ "$FILTER" == all ]] || exit 0
+fi
 
 if [[ "$FETCH_BUILDBOT" == "1" ]]; then
   echo "[cores-linux] Fetching nightly x86_64 cores from Libretro buildbot -> $OUT_DIR"
@@ -276,7 +280,7 @@ if [[ "$SKIP_JRE" != "1" ]] && command -v jlink >/dev/null 2>&1; then
 fi
 
 if [[ "$FILTER" == "all" ]]; then
-  expected_list=("${BUILDBOT_CORES[@]}" fbneo_libretro.so ruffle_libretro.so freej2me_libretro.so)
+  expected_list=("${BUILDBOT_CORES[@]}" fceumm_libretro.so fbneo_libretro.so ruffle_libretro.so freej2me_libretro.so)
   [[ "$BUILD_VITA3K" == "1" ]] && expected_list+=(vita3k_libretro.so)
   [[ "$BUILD_CEMU" == "1" ]] && expected_list+=(cemu_libretro.so)
   missing=0
@@ -292,7 +296,10 @@ fi
 
 # 归档开源许可证与核心构建溯源清单（LEGAL-001）
 LIC_OUT="$OUT_DIR/licenses"
-rm -rf "$LIC_OUT"
+# Keep the verified FCEUmm source bundle across partial builds.
+if [[ -d "$LIC_OUT" ]]; then
+  find "$LIC_OUT" -mindepth 1 -maxdepth 1 ! -name fceumm -exec rm -r {} +
+fi
 mkdir -p "$LIC_OUT"
 [[ -f "$WORKSPACE/LICENSE" ]] && cp -f "$WORKSPACE/LICENSE" "$LIC_OUT/RetroBox-LICENSE"
 [[ -f "$WORKSPACE/platforms/THIRD_PARTY.md" ]] && cp -f "$WORKSPACE/platforms/THIRD_PARTY.md" "$LIC_OUT/THIRD_PARTY.md"
@@ -307,7 +314,8 @@ for repo in "$SRC_ROOT"/*; do
 done
 cat > "$LIC_OUT/CORES-PROVENANCE.txt" <<'EOF'
 RetroBox Linux x86_64 core provenance (26 cores / 28 platforms):
-- Buildbot nightly cores: https://buildbot.libretro.com/nightly/linux/x86_64/latest/
+- FCEUmm: libretro/libretro-fceumm (see fceumm/build.txt and source.tgz)
+- Other Buildbot nightly cores: https://buildbot.libretro.com/nightly/linux/x86_64/latest/
 - Citra fork base: https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
   Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds,resscale}.patch
 - FBNeo: https://github.com/libretro/FBNeo (+ fbneo-neomahjong-dip-offset.patch)
@@ -322,6 +330,7 @@ EOF
 if command -v strip >/dev/null 2>&1; then
   for so in "$OUT_DIR"/*.so; do
     [[ -e "$so" ]] || continue
+    [[ "$so" == */fceumm_libretro.so ]] && continue
     strip --strip-unneeded "$so" >/dev/null 2>&1 || true
   done
 fi

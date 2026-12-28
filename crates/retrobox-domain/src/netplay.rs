@@ -55,6 +55,15 @@ pub struct LanIsolationConfig {
 impl LanIsolationConfig {
     /// 在系统临时目录下构造独立且不随符号链接清理的联机沙盒目录。
     pub fn create_under_temp(session_id: &str, warmup_frames: u32) -> io::Result<Self> {
+        Self::create_under(&std::env::temp_dir(), session_id, warmup_frames)
+    }
+
+    /// 在指定可写父目录下构造联机沙盒目录（Android 上用于避开 `/data/local/tmp`）。
+    pub fn create_under(
+        temp_base: &Path,
+        session_id: &str,
+        warmup_frames: u32,
+    ) -> io::Result<Self> {
         let clean_id: String = session_id
             .chars()
             .map(|c| {
@@ -71,21 +80,33 @@ impl LanIsolationConfig {
                 "empty netplay session_id",
             ));
         }
-        let isolated_root = std::env::temp_dir()
-            .join("retrobox-lan-sessions")
-            .join(format!("{clean_id}-{}", std::process::id()));
-        if isolated_root.exists() {
-            remove_dir_no_follow(&isolated_root)?;
+        // A cancelled launch can still be unwinding while the next room starts.
+        // Claim a new directory atomically; never remove another launch's files.
+        static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+        let parent = temp_base.join("retrobox-lan-sessions");
+        std::fs::create_dir_all(&parent)?;
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
         }
+        let isolated_root = loop {
+            let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!("{clean_id}-{id}-{}", std::process::id()));
+            match builder.create(&candidate) {
+                Ok(()) => break candidate,
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        };
         let save_dir = isolated_root.join("save");
         let system_dir = isolated_root.join("system");
         let cache_dir = isolated_root.join("cache");
-        for dir in [&isolated_root, &save_dir, &system_dir, &cache_dir] {
-            std::fs::create_dir_all(dir)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        for dir in [&save_dir, &system_dir, &cache_dir] {
+            if let Err(err) = builder.create(dir) {
+                let _ = remove_dir_no_follow(&isolated_root);
+                return Err(err);
             }
         }
         Ok(Self {
@@ -280,6 +301,7 @@ pub enum NetplayCompatLevel {
 pub struct NetplayProfile {
     pub platform: &'static str,
     pub core_stem: &'static str,
+    pub library_name: &'static str,
     pub level: NetplayCompatLevel,
     pub max_players: u8,
     pub warmup_frames: u32,
@@ -293,6 +315,7 @@ pub struct NetplayProfile {
 pub const NES_FCEUMM_NETPLAY_PROFILE: NetplayProfile = NetplayProfile {
     platform: "nes",
     core_stem: "fceumm_libretro",
+    library_name: "FCEUmm",
     level: NetplayCompatLevel::L1Lockstep,
     max_players: 2,
     warmup_frames: 2,
@@ -306,8 +329,164 @@ pub const NES_FCEUMM_NETPLAY_PROFILE: NetplayProfile = NetplayProfile {
 pub fn netplay_profile_for(platform: &str) -> Option<NetplayProfile> {
     match platform {
         "nes" => Some(NES_FCEUMM_NETPLAY_PROFILE),
+        "arcade" => Some(NetplayProfile {
+            platform: "arcade",
+            core_stem: "fbneo_libretro",
+            library_name: "FinalBurn Neo",
+            ..NES_FCEUMM_NETPLAY_PROFILE
+        }),
+        "megadrive" => Some(NetplayProfile {
+            platform: "megadrive",
+            core_stem: "genesis_plus_gx_libretro",
+            library_name: "Genesis Plus GX",
+            ..NES_FCEUMM_NETPLAY_PROFILE
+        }),
+        "snes" => Some(NetplayProfile {
+            platform: "snes",
+            core_stem: "snes9x_libretro",
+            library_name: "Snes9x",
+            ..NES_FCEUMM_NETPLAY_PROFILE
+        }),
+        "pce" => Some(NetplayProfile {
+            platform: "pce",
+            core_stem: "mednafen_pce_libretro",
+            library_name: "Beetle PCE",
+            ..NES_FCEUMM_NETPLAY_PROFILE
+        }),
+        "atari2600" => Some(NetplayProfile {
+            platform: "atari2600",
+            core_stem: "stella2014_libretro",
+            library_name: "Stella 2014",
+            ..NES_FCEUMM_NETPLAY_PROFILE
+        }),
         _ => None,
     }
+}
+
+/// Drivers are selected by the archive stem, not just the container type.
+pub const LAN_CPS_SETS: &[&str] = &["sf2", "dino", "captcomm", "wof", "punisher", "sfa2", "ddsom"];
+pub const LAN_FBNEO_BUILD: &str = "FinalBurn Neo@v1.0.0.03  GITb59dfea";
+
+pub const LAN_NEO_GEO_SETS: &[&str] = &["mslug", "kof97", "mslug2", "samsho2", "kof98", "fatfury2"];
+pub const LAN_MAME_SETS: &[&str] = &["snowbros", "ssriders", "gunbird", "gunbird2", "s1945ii", "s1945iii", "pbobble", "silkworm", "grdians", "mk2", "arabianm"];
+pub const LAN_MAME_BUILD: &str = "MAME 2003-Plus@ 457f5c7";
+pub const LAN_MAME_STEM: &str = "mame2003_plus_libretro";
+
+/// Look up only in a background worker. Prefer a ZIP when both are present.
+pub fn neo_geo_bios(rom: &std::path::Path) -> Option<PathBuf> {
+    ["neogeo.zip", "neogeo.7z", "NEOGEO.ZIP", "NEOGEO.7Z"].iter()
+        .map(|name| rom.with_file_name(name)).find(|p| p.is_file())
+}
+
+/// Archive names are driver IDs. Eligibility is decided by the isolated core.
+pub fn lan_arcade_set(path: &std::path::Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("zip") && !ext.eq_ignore_ascii_case("7z") {
+        return None;
+    }
+    let set = path.file_stem()?.to_str()?.to_ascii_lowercase();
+    arcade_set_id(&set)?;
+    if !cfg!(target_os = "macos") && LAN_MAME_SETS.contains(&set.as_str()) && ext.eq_ignore_ascii_case("7z") {
+        return None;
+    }
+    Some(set)
+}
+
+pub fn arcade_set_id(stem: &str) -> Option<&str> {
+    (stem.len() <= 64 && stem.as_bytes().first()?.is_ascii_alphanumeric()
+        && stem.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        && !matches!(stem, "neogeo" | "bios" | "pgm" | "qsound" | "qsound_hle" | "cps3"))
+        .then_some(stem)
+}
+
+pub fn arcade_fps_milli(set: &str) -> Option<u32> {
+    match arcade_set_id(set)? {
+        "snowbros" => Some(57_500),
+        "mk2" => Some(53_205),
+        "gunbird" => Some(59_300),
+        id if LAN_MAME_SETS.contains(&id) => Some(60_000),
+        id if LAN_NEO_GEO_SETS.contains(&id) => Some(59_180),
+        id if LAN_CPS_SETS.contains(&id) => Some(59_630),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArcadeRoute {
+    FbNeo,
+    NeoGeo,
+    Mame,
+}
+
+impl ArcadeRoute {
+    pub fn preferred(set: &str) -> Self {
+        if LAN_MAME_SETS.contains(&set) {
+            Self::Mame
+        } else if LAN_NEO_GEO_SETS.contains(&set) {
+            Self::NeoGeo
+        } else {
+            Self::FbNeo
+        }
+    }
+
+    pub fn profile(self) -> NetplayProfile {
+        let mut profile = netplay_profile_for("arcade").expect("arcade profile");
+        if self == Self::Mame {
+            profile.core_stem = LAN_MAME_STEM;
+            profile.library_name = "MAME 2003-Plus";
+        }
+        profile
+    }
+
+    pub fn accepts(self, set: &str, fps: u32) -> bool {
+        arcade_set_id(set).is_some() && match arcade_fps_milli(set) {
+            Some(expected) => self == Self::preferred(set) && fps == expected,
+            None => (30_000..=75_000).contains(&fps),
+        }
+    }
+
+    pub fn label(self, set: &str) -> &'static str {
+        match (self, arcade_fps_milli(set).is_some()) {
+            (Self::Mame, true) => "MAME 2003-Plus",
+            (Self::NeoGeo, true) => "FBNeo · Neo Geo",
+            (Self::FbNeo, true) => "FBNeo · CPS1 / CPS2",
+            (Self::Mame, false) => "MAME 2003-Plus · 实验性",
+            (Self::NeoGeo, false) => "FBNeo · Neo Geo · 实验性",
+            (Self::FbNeo, false) => "FBNeo · 实验性",
+        }
+    }
+}
+
+pub fn arcade_label(set: &str) -> &'static str {
+    ArcadeRoute::preferred(set).label(set)
+}
+
+pub fn arcade_profile(set: &str) -> Option<NetplayProfile> {
+    Some(ArcadeRoute::preferred(arcade_set_id(set)?).profile())
+}
+
+pub fn isolated_arcade_path(iso: &LanIsolationConfig, rom: &std::path::Path) -> Option<PathBuf> {
+    let set = lan_arcade_set(rom)?;
+    let ext = rom.extension()?.to_str()?.to_ascii_lowercase();
+    Some(iso.cache_dir.join("arcade").join(format!("{set}.{ext}")))
+}
+
+pub fn lan_game_profile(path: &std::path::Path) -> Option<NetplayProfile> {
+    if let Some(set) = lan_arcade_set(path) {
+        return arcade_profile(&set);
+    }
+    cartridge_profile(path)
+}
+
+/// Use the same extension mapping as the library. A disc or archive is never a LAN cartridge.
+pub fn cartridge_profile(path: &std::path::Path) -> Option<NetplayProfile> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(extension.as_str(), "nes" | "unf" | "unif" | "sfc" | "smc" | "md" | "gen" | "pce" | "a26") {
+        return None;
+    }
+    let platform = crate::platform::profile_for_extension(&extension)?;
+    let profile = netplay_profile_for(platform.id)?;
+    (profile.core_stem == platform.default_core_stem).then_some(profile)
 }
 
 /// 标准化单端口 10 字节控制器输入（独立于本地键盘/手柄映射与 UI 类型）。
@@ -434,6 +613,9 @@ pub trait FrameGate: Send {
     }
 }
 
+/// Retained executed frames for duplicate/conflict checks. Pending digests have separate storage.
+pub const NETPLAY_HISTORY_FRAMES: usize = 600;
+
 /// 单调采样锁存缓冲：
 /// 1. 同一 `(epoch, target_frame)` 在等待 `Commit` 重试时绝不二次调用底层 `PortBuffer` 采样；
 /// 2. 暂停或恢复切换代次时同时清空旧代次与未提交采样，并在 `B+1..=B+D`（或开局 `0..D`）输出中立填充。
@@ -441,6 +623,7 @@ pub trait FrameGate: Send {
 pub struct LocalSampleBuffer {
     current_epoch: u64,
     fill_until_inclusive: Option<u64>,
+    retired_before: u64,
     sampled: BTreeMap<(u64, u64), [NetplayPortInput; NETPLAY_PORTS]>,
 }
 
@@ -450,6 +633,7 @@ impl LocalSampleBuffer {
         Self {
             current_epoch: initial_epoch,
             fill_until_inclusive,
+            retired_before: 0,
             sampled: BTreeMap::new(),
         }
     }
@@ -473,7 +657,7 @@ impl LocalSampleBuffer {
     where
         F: FnOnce() -> [NetplayPortInput; NETPLAY_PORTS],
     {
-        if epoch != self.current_epoch {
+        if epoch != self.current_epoch || target_frame < self.retired_before {
             return None;
         }
         if self.is_neutral_fill(target_frame) {
@@ -502,6 +686,7 @@ impl LocalSampleBuffer {
                 && committed_barrier_frame.is_some_and(|b| b >= 0 && frame <= b as u64)
         });
         self.current_epoch = new_epoch;
+        self.retired_before = committed_barrier_frame.map_or(0, |b| b.saturating_add(1).max(0) as u64);
         self.fill_until_inclusive = if new_delay == 0 {
             None
         } else {
@@ -516,6 +701,18 @@ impl LocalSampleBuffer {
         self.sampled.retain(|&(ep, frame), _| {
             ep < epoch || (ep == epoch && barrier_frame.is_some_and(|b| b >= 0 && frame <= b as u64))
         });
+    }
+
+    /// 已执行输入由提交历史负责去重。过期请求不能重新读取控制器。
+    pub fn retire_executed(&mut self, epoch: u64, frame: u64) {
+        if epoch == self.current_epoch {
+            self.retired_before = self.retired_before.max(frame.saturating_add(1));
+            while self.sampled.first_key_value().is_some_and(|(&(ep, f), _)| {
+                (ep, f) < (epoch, self.retired_before)
+            }) {
+                self.sampled.pop_first();
+            }
+        }
     }
 
     pub fn cached_count(&self) -> usize {
@@ -614,6 +811,11 @@ impl LockstepPeerState {
             if *prev_ep >= epoch {
                 return true;
             }
+        }
+        // A retired frame cannot become a fresh commit. Bound unsolicited future frames too.
+        let next = self.cursors.local_executed_frame.saturating_add(1) as u64;
+        if frame < next || frame >= next.saturating_add(NETPLAY_HISTORY_FRAMES as u64) {
+            return false;
         }
         self.committed.insert(frame, (epoch, ports));
         while self
@@ -754,6 +956,10 @@ impl LockstepPeerState {
     pub fn mark_executed(&mut self, frame: u64, epoch: u64) {
         if frame as i64 > self.cursors.local_executed_frame {
             self.cursors.local_executed_frame = frame as i64;
+            let first = frame.saturating_add(1).saturating_sub(NETPLAY_HISTORY_FRAMES as u64);
+            while self.committed.first_key_value().is_some_and(|(&f, _)| f < first) {
+                self.committed.pop_first();
+            }
         }
         let interval = u64::from(self.checkpoint_interval);
         if (frame + 1).is_multiple_of(interval) {
@@ -806,6 +1012,12 @@ impl HostAdmissionGate {
         self.revoked_invites.insert(token);
     }
 
+    pub fn forget_expired_invite(&mut self, token: [u8; 16]) {
+        self.valid_invites.remove(&token);
+        self.revoked_invites.remove(&token);
+        self.used_invites.remove(&token);
+    }
+
     pub fn admit_with_invite(
         &mut self,
         room_id: [u8; 16],
@@ -834,6 +1046,13 @@ impl HostAdmissionGate {
     pub fn submit_manual_request(&mut self, conn_id: u64, guest_name: &str, sas: u64) {
         self.pending_connections
             .insert(conn_id, (guest_name.to_owned(), sas));
+    }
+
+    pub fn forget_connection(&mut self, conn_id: u64) {
+        self.pending_connections.remove(&conn_id);
+        if self.approved_connection == Some(conn_id) {
+            self.approved_connection = None;
+        }
     }
 
     pub fn approve_connection(&mut self, conn_id: u64) -> bool {
@@ -919,6 +1138,19 @@ mod tests {
             .is_ok());
 
         let _ = remove_dir_no_follow(&root);
+    }
+
+    #[test]
+    fn overlapping_launches_with_same_name_own_separate_directories() {
+        let old = LanIsolationConfig::create_under_temp("quick-rejoin", 2).unwrap();
+        std::fs::write(old.save_dir.join("old"), b"old").unwrap();
+        let next = LanIsolationConfig::create_under_temp("quick-rejoin", 2).unwrap();
+        assert_ne!(old.isolated_root, next.isolated_root);
+        assert!(old.save_dir.join("old").exists());
+        std::fs::write(next.save_dir.join("next"), b"next").unwrap();
+        old.cleanup().unwrap();
+        assert!(next.save_dir.join("next").exists());
+        next.cleanup().unwrap();
     }
 
     #[cfg(unix)]

@@ -19,7 +19,7 @@ use retrobox_domain::netplay::{
     FrameExecutedReport, FrameGate, FrameGateDecision, HostAdmissionGate, InputChainHasher,
     LocalSampleBuffer, LockstepPeerState, NetplayPortInput, NETPLAY_PORTS,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
@@ -139,27 +139,46 @@ pub enum SessionAction {
 struct FrameGateInner {
     peer_state: LockstepPeerState,
     ended: bool,
+    waiting_since: Option<std::time::Instant>,
+    waits: crate::diagnostics::GateWaitStats,
     executed_reports: VecDeque<FrameExecutedReport>,
 }
 
 /// 线程安全联机帧门控适配器：直接实现 `retrobox_domain::netplay::FrameGate`，不持锁阻塞网络。
 #[derive(Clone, Debug)]
 pub struct NetplayFrameGate {
+    wake: crate::CoordinatorWake,
     inner: Arc<Mutex<FrameGateInner>>,
 }
 
+// Prepare 与 Commit 分属两条流。初始中立窗口由 Prepare 决定，不能依赖到包顺序。
+fn prepared_peer(epoch: u64, delay: u32, interval: u32) -> LockstepPeerState {
+    let mut peer = LockstepPeerState::new(delay, interval);
+    peer.input_epoch = epoch;
+    for frame in 0..u64::from(delay) {
+        peer.on_commit(epoch, frame, [NetplayPortInput::default(); NETPLAY_PORTS]);
+    }
+    peer
+}
+
 impl NetplayFrameGate {
+    pub(crate) fn bind_coordinator(&self) {
+        self.wake.bind();
+    }
+
     pub fn new(delay_frames: u32, checkpoint_interval: u32) -> Self {
         Self::new_for_epoch(1, delay_frames, checkpoint_interval)
     }
 
     pub fn new_for_epoch(epoch: u64, delay_frames: u32, checkpoint_interval: u32) -> Self {
-        let mut peer_state = LockstepPeerState::new(delay_frames, checkpoint_interval.max(1));
-        peer_state.input_epoch = epoch.max(1);
+        let peer_state = prepared_peer(epoch.max(1), delay_frames.min(MAX_DELAY_FRAMES), checkpoint_interval);
         Self {
+            wake: Default::default(),
             inner: Arc::new(Mutex::new(FrameGateInner {
                 peer_state,
                 ended: false,
+                waiting_since: None,
+                waits: Default::default(),
                 executed_reports: VecDeque::new(),
             })),
         }
@@ -211,6 +230,7 @@ impl NetplayFrameGate {
             sample_buf,
         );
         if ok {
+            g.waiting_since = None;
             for offset in 1..=u64::from(new_delay) {
                 let fill_f = (barrier_frame + offset as i64).max(0) as u64;
                 g.peer_state.on_commit(
@@ -231,6 +251,10 @@ impl NetplayFrameGate {
             .on_digest_mismatch(checkpoint_frame);
     }
 
+    pub fn is_ended(&self) -> bool {
+        self.inner.lock().unwrap().ended
+    }
+
     pub fn end(&self) {
         self.inner.lock().unwrap().ended = true;
     }
@@ -239,13 +263,12 @@ impl NetplayFrameGate {
         let mut g = self.inner.lock().unwrap();
         g.ended = false;
         g.executed_reports.clear();
-        g.peer_state = LockstepPeerState::new(delay_frames, checkpoint_interval.max(1));
-        g.peer_state.input_epoch = epoch;
-        for f in 0..u64::from(delay_frames) {
-            let _ = g
-                .peer_state
-                .on_commit(epoch, f, [NetplayPortInput::default(); NETPLAY_PORTS]);
-        }
+        g.peer_state = prepared_peer(epoch, delay_frames.min(MAX_DELAY_FRAMES), checkpoint_interval);
+    }
+
+    pub(crate) fn metrics(&self) -> (usize, crate::diagnostics::GateWaitStats) {
+        let g = self.inner.lock().unwrap();
+        (g.peer_state.committed.len(), g.waits)
     }
 
     pub fn local_executed_frame(&self) -> i64 {
@@ -268,7 +291,20 @@ impl FrameGate for NetplayFrameGate {
         if g.ended {
             return FrameGateDecision::End;
         }
-        g.peer_state.poll_next_decision()
+        let decision = g.peer_state.poll_next_decision();
+        match &decision {
+            FrameGateDecision::Waiting => {
+                g.waiting_since.get_or_insert_with(std::time::Instant::now);
+            }
+            FrameGateDecision::Ready { .. } => {
+                if let Some(start) = g.waiting_since.take() {
+                    let us = start.elapsed().as_micros() as u64;
+                    g.waits.record(us);
+                }
+            }
+            _ => g.waiting_since = None,
+        }
+        decision
     }
 
     fn wants_checkpoint_digest(&self, frame: u64, input_epoch: u64) -> bool {
@@ -283,7 +319,11 @@ impl FrameGate for NetplayFrameGate {
     fn on_frame_executed(&mut self, report: FrameExecutedReport) {
         let mut g = self.inner.lock().unwrap();
         g.peer_state.mark_executed(report.frame, report.input_epoch);
+        // The session, not the gate, owns network DigestAck tracking.
+        g.peer_state.pending_checkpoints.remove(&(report.input_epoch, report.frame));
         g.executed_reports.push_back(report);
+        drop(g);
+        self.wake.notify();
     }
 }
 
@@ -532,6 +572,25 @@ impl HostSession {
         }
     }
 
+    pub(crate) fn can_issue_invite(&self, token: [u8; 16]) -> bool {
+        self.allow_new_joins && self.free_guest_seat().is_some() && !self.invites.contains_key(&token)
+    }
+
+    pub(crate) fn invite_active(&self, token: [u8; 16], now_ms: u64) -> bool {
+        self.allow_new_joins && self.free_guest_seat().is_some()
+            && self.invites.get(&token).is_some_and(|t| !t.used && !t.revoked && now_ms < t.expires_ms)
+    }
+
+    pub(crate) fn prune_expired_invites(&mut self, now_ms: u64) {
+        self.invites.retain(|&token, t| {
+            if now_ms < t.expires_ms {
+                return true;
+            }
+            self.admission_gate.forget_expired_invite(token);
+            false
+        });
+    }
+
     pub fn issue_invite(&mut self, token: [u8; 16], expires_ms: u64) {
         self.invites.insert(
             token,
@@ -546,9 +605,11 @@ impl HostSession {
 
     pub fn revoke_invite(&mut self, token: [u8; 16]) {
         if let Some(t) = self.invites.get_mut(&token) {
-            t.revoked = true;
+            if !t.used {
+                t.revoked = true;
+                self.admission_gate.revoke_invite(token);
+            }
         }
-        self.admission_gate.revoke_invite(token);
     }
 
     pub fn on_connect(
@@ -737,18 +798,10 @@ impl HostSession {
         self.host_local_init_digest = None;
         self.telemetry.reset_for_new_match();
         self.timeline = TimelineHostCollector::new(self.epoch, self.seat_owners);
-        self.peer_state = LockstepPeerState::new(
-            self.cfg.delay_frames,
-            self.cfg.checkpoint_interval,
-        );
-        self.peer_state.input_epoch = self.epoch;
+        self.peer_state = prepared_peer(self.epoch, self.cfg.delay_frames, self.cfg.checkpoint_interval);
         self.host_sample_buf = LocalSampleBuffer::new(self.epoch, self.cfg.delay_frames);
         self.host_input_chain = InputChainHasher::new(&self.rom_sha256_hex, self.epoch);
 
-        for f in 0..u64::from(self.cfg.delay_frames) {
-            let neutral = [NetplayPortInput::default(); NETPLAY_PORTS];
-            let _ = self.peer_state.on_commit(self.epoch, f, neutral);
-        }
         self.timeline.reset_epoch(self.epoch, u64::from(self.cfg.delay_frames));
 
         for c in self.conns.values_mut() {
@@ -825,6 +878,7 @@ impl HostSession {
                     break;
                 }
                 if *init_state != host_st || *init_sram != host_sr {
+                    self.telemetry.initial_digest_mismatch = true;
                     self.phase = SessionPhase::Desynced {
                         checkpoint_frame: 0,
                         last_verified_digest: -1,
@@ -908,9 +962,17 @@ impl HostSession {
         if epoch != self.epoch {
             return Vec::new();
         }
-        if let Some((_, ports)) = self.peer_state.committed.get(&frame).copied() {
-            let _ = self.host_input_chain.advance(frame, epoch, &ports);
-        }
+        let Some(&(_, ports)) = self.peer_state.committed.get(&frame).filter(|(ep, _)| *ep == epoch) else {
+            let reason = "executed frame missing Commit";
+            let mut actions = self.close_room(reason);
+            actions.push(SessionAction::Event(SessionEvent::Ended {
+                final_consistent_frame: self.peer_state.cursors.last_verified_digest_frame,
+                reason: reason.into(),
+            }));
+            return actions;
+        };
+        self.host_input_chain.advance(frame, epoch, &ports);
+        self.host_sample_buf.retire_executed(epoch, frame);
         self.peer_state.mark_executed(frame, epoch);
         self.telemetry.local_executed_frame = self.peer_state.cursors.local_executed_frame;
         let mut actions = self.recompute_cluster_min_executed();
@@ -1166,6 +1228,7 @@ impl HostSession {
         let Some(removed) = self.conns.remove(&conn_id) else {
             return Vec::new();
         };
+        self.admission_gate.forget_connection(conn_id);
         let was_admitted = matches!(removed.stage, HostPeerStage::Admitted { .. });
         if !was_admitted {
             return Vec::new();
@@ -1201,6 +1264,10 @@ impl HostSession {
                     if *o == (SeatOwner::Guest { participant_id }) {
                         *o = SeatOwner::Empty;
                     }
+                }
+                if self.epoch == 0 && self.admitted_conn_ids().is_empty() {
+                    self.phase = SessionPhase::Listening;
+                    self.host_ready = false;
                 }
                 self.seats_revision += 1;
                 let msg = self.build_seats_message();
@@ -1277,6 +1344,7 @@ impl HostSession {
         self.phase = SessionPhase::Closing;
         self.allow_new_joins = false;
         self.invites.clear();
+        self.admission_gate = HostAdmissionGate::new(self.cfg.room_id);
         let mut actions = self.broadcast_admitted(NetMessage::End {
             final_consistent_frame: self.peer_state.cursors.last_verified_digest_frame,
             reason: reason.to_owned(),
@@ -1455,6 +1523,11 @@ impl HostSession {
                         host_display_name: self.cfg.host_name.clone(),
                     },
                 )];
+                // Only an admitted peer may learn the required game. Zero seats denotes a host offer.
+                actions.push(self.send(conn_id, NetMessage::Compatibility {
+                    fingerprint: self.cfg.fingerprint.clone(),
+                    requested_seats: 0,
+                }));
                 self.seats_revision += 1;
                 let seats_msg = self.build_seats_message();
                 actions.extend(self.broadcast_admitted(seats_msg));
@@ -1637,7 +1710,8 @@ impl HostSession {
                         let ckpt_interval = u64::from(self.cfg.checkpoint_interval.max(1));
                         let max_future_frame = (self.peer_state.cursors.local_executed_frame.max(0) as u64)
                             .saturating_add(ckpt_interval.saturating_mul(4));
-                        let valid_epoch = epoch == self.epoch;
+                        let valid_epoch = epoch == self.epoch
+                            || self.peer_state.pending_checkpoints.contains(&(epoch, checkpoint_frame));
                         let valid_phase = matches!(
                             self.phase,
                             SessionPhase::Running | SessionPhase::Pausing { .. } | SessionPhase::Paused { .. }
@@ -1729,7 +1803,14 @@ pub struct GuestSession {
     pub conn_id: u64,
     guest_name: String,
     join_mode: GuestJoinMode,
-    fingerprint: SessionFingerprint,
+    fingerprint: Option<SessionFingerprint>,
+    pub required_game: Option<[u8; 32]>,
+    pub required_platform: Option<String>,
+    pub required_arcade_set: Option<String>,
+    pub required_files: Option<String>,
+    pub required_route: Option<retrobox_domain::netplay::ArcadeRoute>,
+    pub required_bios: Option<[u8; 32]>,
+    waiting_offer_since: Option<u64>,
     rom_sha256_hex: String,
     pub phase: SessionPhase,
     room_id: [u8; 16],
@@ -1746,12 +1827,12 @@ pub struct GuestSession {
     pub input_chain: InputChainHasher,
     pub telemetry: MatchTelemetry,
     warmup_frames: u32,
+    initialized: bool,
     early_epoch_commits: BTreeMap<(u64, u64), [NetplayPortInput; NETPLAY_PORTS]>,
     early_epoch_since_ms: Option<u64>,
-    digest_pending_since_ms: Option<u64>,
     digest_timeout_ms: u64,
     liveness_timeout_ms: u64,
-    pending_digests_local: BTreeSet<(u64, u64)>,
+    pending_digests_local: BTreeMap<(u64, u64), u64>,
 }
 
 impl GuestSession {
@@ -1759,7 +1840,7 @@ impl GuestSession {
         conn_id: u64,
         guest_name: impl Into<String>,
         join_mode: GuestJoinMode,
-        fingerprint: SessionFingerprint,
+        fingerprint: impl Into<Option<SessionFingerprint>>,
         rom_sha256_hex: impl Into<String>,
     ) -> Self {
         let mut client_pub = [0u8; 32];
@@ -1775,7 +1856,14 @@ impl GuestSession {
             conn_id,
             guest_name: guest_name.into(),
             join_mode,
-            fingerprint,
+            fingerprint: fingerprint.into(),
+            required_game: None,
+            required_platform: None,
+            required_arcade_set: None,
+            required_files: None,
+            required_route: None,
+            required_bios: None,
+            waiting_offer_since: None,
             rom_sha256_hex: rom_hex.clone(),
             phase: SessionPhase::Connecting,
             room_id: initial_room,
@@ -1792,12 +1880,12 @@ impl GuestSession {
             input_chain: InputChainHasher::new(&rom_hex, 1),
             telemetry: MatchTelemetry::default(),
             warmup_frames: 2,
+            initialized: false,
             early_epoch_commits: BTreeMap::new(),
             early_epoch_since_ms: None,
-            digest_pending_since_ms: None,
             digest_timeout_ms: DEFAULT_DIGEST_TIMEOUT_MS,
             liveness_timeout_ms: DEFAULT_LIVENESS_TIMEOUT_MS,
-            pending_digests_local: BTreeSet::new(),
+            pending_digests_local: BTreeMap::new(),
         }
     }
 
@@ -1917,6 +2005,22 @@ impl GuestSession {
         }
     }
 
+    pub fn select_game(&mut self, fp: SessionFingerprint) -> Vec<SessionAction> {
+        if self.phase != SessionPhase::Checking || self.fingerprint.is_some()
+            || self.required_game != Some(fp.content_sha256)
+            || self.required_platform.as_deref() != Some(fp.platform.as_str())
+            || self.required_files.as_deref() != fp.arcade_files()
+            || self.required_route != fp.arcade_route()
+            || self.required_arcade_set.as_deref() != fp.arcade_set()
+            || self.required_bios.is_some_and(|hash| fp.bios_digest != crate::compat::FieldPresenceDigest::Present(hash))
+        {
+            return Vec::new();
+        }
+        self.rom_sha256_hex = fp.content_sha256.iter().map(|b| format!("{b:02x}")).collect();
+        self.fingerprint = Some(fp.clone());
+        vec![self.send(NetMessage::Compatibility { fingerprint: fp, requested_seats: 1 }, 0)]
+    }
+
     pub fn set_ready(&mut self, ready: bool) -> Vec<SessionAction> {
         if self.phase != SessionPhase::Lobby {
             return Vec::new();
@@ -1938,6 +2042,7 @@ impl GuestSession {
         if self.phase != SessionPhase::Preparing {
             return Vec::new();
         }
+        self.initialized = true;
         let ep = self.peer_state.input_epoch;
         vec![self.send(
             NetMessage::Initialized {
@@ -1975,13 +2080,24 @@ impl GuestSession {
         )]
     }
 
+    fn input_fault(&mut self, reason: &str) -> Vec<SessionAction> {
+        let mut actions = self.leave(reason);
+        actions.push(SessionAction::Event(SessionEvent::Ended {
+            final_consistent_frame: self.peer_state.cursors.last_verified_digest_frame,
+            reason: reason.into(),
+        }));
+        actions
+    }
+
     pub fn on_frame_executed(&mut self, frame: u64, epoch: u64, now_ms: u64) -> Vec<SessionAction> {
         if epoch != self.peer_state.input_epoch {
             return Vec::new();
         }
-        if let Some((_, ports)) = self.peer_state.committed.get(&frame).copied() {
-            let _ = self.input_chain.advance(frame, epoch, &ports);
-        }
+        let Some(&(_, ports)) = self.peer_state.committed.get(&frame).filter(|(ep, _)| *ep == epoch) else {
+            return self.input_fault("executed frame missing Commit");
+        };
+        self.input_chain.advance(frame, epoch, &ports);
+        self.sample_buf.retire_executed(epoch, frame);
         self.peer_state.mark_executed(frame, epoch);
         self.telemetry.local_executed_frame = self.peer_state.cursors.local_executed_frame;
         let mut actions = vec![self.send(
@@ -1992,8 +2108,7 @@ impl GuestSession {
             epoch,
         )];
         if (frame + 1).is_multiple_of(u64::from(self.peer_state.checkpoint_interval)) {
-            self.pending_digests_local.insert((epoch, frame));
-            self.digest_pending_since_ms.get_or_insert(now_ms);
+            self.pending_digests_local.entry((epoch, frame)).or_insert(now_ms);
         }
         if let retrobox_domain::netplay::PausePhase::Paused { barrier_frame } = self.peer_state.phase {
             if matches!(self.phase, SessionPhase::Pausing { .. }) {
@@ -2018,8 +2133,7 @@ impl GuestSession {
         sram_sha256: [u8; 32],
         now_ms: u64,
     ) -> Vec<SessionAction> {
-        self.pending_digests_local.insert((epoch, checkpoint_frame));
-        self.digest_pending_since_ms.get_or_insert(now_ms);
+        self.pending_digests_local.entry((epoch, checkpoint_frame)).or_insert(now_ms);
         vec![self.send(
             NetMessage::Digest {
                 epoch,
@@ -2033,27 +2147,45 @@ impl GuestSession {
     }
 
     pub fn tick(&mut self, now_ms: u64) -> Vec<SessionAction> {
+        // Pending ACKs cannot arrive after a frozen match or a link teardown.
+        if matches!(self.phase, SessionPhase::Desynced { .. } | SessionPhase::Ending
+            | SessionPhase::Closing | SessionPhase::Stalled)
+        {
+            return Vec::new();
+        }
+        if self.phase == SessionPhase::Checking && self.waiting_offer_since
+            .is_some_and(|start| now_ms.saturating_sub(start) >= DEFAULT_HANDSHAKE_TIMEOUT_MS)
+        {
+            self.phase = SessionPhase::Closing;
+            return vec![
+                SessionAction::Event(SessionEvent::Rejected {
+                    code: RejectCode::InvalidState,
+                    reason: "未收到房间游戏信息，请确认房主已更新至支持联机大厅的版本".into(),
+                }),
+                SessionAction::Close { conn_id: self.conn_id, reject: None },
+            ];
+        }
         if let Some(since) = self.early_epoch_since_ms {
             if now_ms.saturating_sub(since) > DEFAULT_EARLY_EPOCH_WAIT_MS {
                 self.early_epoch_commits.clear();
                 self.early_epoch_since_ms = None;
                 self.phase = SessionPhase::Stalled;
                 return vec![SessionAction::Event(SessionEvent::StalledDetected {
-                    reason: "next-epoch Commit arrived before control-stream Resume (2s timeout)"
+                    reason: "Commit arrived before control-stream Prepare/Resume (2s timeout)"
                         .into(),
                 })];
             }
         }
-        if let Some(since) = self.digest_pending_since_ms {
-            if !self.pending_digests_local.is_empty()
-                && now_ms.saturating_sub(since) > self.digest_timeout_ms
-            {
-                self.peer_state.on_digest_timeout();
-                self.phase = SessionPhase::Stalled;
-                return vec![SessionAction::Event(SessionEvent::StalledDetected {
-                    reason: "checkpoint digest ACK deadline exceeded".into(),
-                })];
-            }
+        // A slow but advancing link can have overlapping checkpoints for minutes.
+        // Only a still-unacknowledged checkpoint may expire.
+        if self.pending_digests_local.values().any(|&since|
+            now_ms.saturating_sub(since) > self.digest_timeout_ms)
+        {
+            self.peer_state.on_digest_timeout();
+            self.phase = SessionPhase::Stalled;
+            return vec![SessionAction::Event(SessionEvent::StalledDetected {
+                reason: "checkpoint digest ACK deadline exceeded".into(),
+            })];
         }
         if matches!(
             self.phase,
@@ -2082,7 +2214,7 @@ impl GuestSession {
 
     pub fn on_message(
         &mut self,
-        _hdr: WireHeader,
+        hdr: WireHeader,
         msg: NetMessage,
         now_ms: u64,
     ) -> Vec<SessionAction> {
@@ -2112,20 +2244,50 @@ impl GuestSession {
                 assigned_seat,
                 host_display_name: _,
             } => {
+                if self.phase != SessionPhase::Authenticating || hdr.room_id != self.room_id {
+                    return Vec::new();
+                }
                 self.participant_id = Some(participant_id);
                 self.assigned_seat = Some(assigned_seat);
                 self.phase = SessionPhase::Checking;
-                let compat = NetMessage::Compatibility {
-                    fingerprint: self.fingerprint.clone(),
-                    requested_seats: 1,
-                };
-                vec![
-                    SessionAction::Event(SessionEvent::Admitted {
-                        participant_id,
-                        assigned_seat,
-                    }),
-                    self.send(compat, 0),
-                ]
+                let mut actions = vec![SessionAction::Event(SessionEvent::Admitted {
+                    participant_id, assigned_seat,
+                })];
+                if self.fingerprint.is_none() {
+                    self.waiting_offer_since = Some(now_ms);
+                }
+                if let Some(fingerprint) = self.fingerprint.clone() {
+                    actions.push(self.send(NetMessage::Compatibility { fingerprint, requested_seats: 1 }, 0));
+                }
+                actions
+            }
+            NetMessage::Compatibility { fingerprint, requested_seats: 0 }
+                if self.phase == SessionPhase::Checking && self.fingerprint.is_none()
+                    && self.required_game.is_none() && hdr.room_id == self.room_id =>
+            {
+                self.waiting_offer_since = None;
+                if !fingerprint.profile()
+                    .is_some_and(|p| p.core_stem == fingerprint.core_id)
+                    || (fingerprint.platform == "arcade" && !fingerprint.valid_arcade_profile())
+                {
+                    self.phase = SessionPhase::Closing;
+                    return vec![
+                        SessionAction::Event(SessionEvent::Rejected {
+                            code: RejectCode::IncompatibleContent,
+                            reason: "当前版本不支持该联机核心".into(),
+                        }),
+                        SessionAction::Close { conn_id: self.conn_id, reject: None },
+                    ];
+                }
+                if let crate::compat::FieldPresenceDigest::Present(hash) = fingerprint.bios_digest {
+                    self.required_bios = Some(hash);
+                }
+                self.required_files = fingerprint.arcade_files().map(str::to_owned);
+                self.required_route = fingerprint.arcade_route();
+                self.required_arcade_set = fingerprint.arcade_set().map(str::to_owned);
+                self.required_platform = Some(fingerprint.platform);
+                self.required_game = Some(fingerprint.content_sha256);
+                Vec::new()
             }
             NetMessage::Reject { code, reason } => {
                 self.phase = SessionPhase::Closing;
@@ -2147,6 +2309,9 @@ impl GuestSession {
                     matched_profile_id,
                     diff_fields,
                 };
+                if self.phase != SessionPhase::Checking || self.fingerprint.is_none() {
+                    return Vec::new();
+                }
                 if compatible {
                     self.phase = SessionPhase::Lobby;
                 } else {
@@ -2184,7 +2349,7 @@ impl GuestSession {
                 checkpoint_interval,
                 seat_owners,
             } => {
-                if epoch == 0
+                if self.fingerprint.is_none() || epoch == 0
                     || delay_frames > MAX_DELAY_FRAMES
                     || checkpoint_interval == 0
                     || checkpoint_interval > MAX_CHECKPOINT_INTERVAL
@@ -2195,16 +2360,22 @@ impl GuestSession {
                         reason: "invalid Prepare parameters".into(),
                     })];
                 }
+                let peer = prepared_peer(epoch, delay_frames, checkpoint_interval);
+                // 开局前房主只会发中立窗口。不能用重建状态掩盖先到的冲突。
+                if self.early_epoch_commits.iter().any(|(&(ep, frame), ports)| {
+                    ep == epoch && peer.committed.get(&frame) != Some(&(epoch, *ports))
+                }) {
+                    return self.input_fault("invalid initial Commit");
+                }
                 self.phase = SessionPhase::Preparing;
+                self.initialized = false;
                 self.warmup_frames = warmup_frames;
                 self.seat_owners = seat_owners;
                 self.pending_digests_local.clear();
-                self.digest_pending_since_ms = None;
                 self.early_epoch_commits.clear();
                 self.early_epoch_since_ms = None;
                 self.telemetry.reset_for_new_match();
-                self.peer_state = LockstepPeerState::new(delay_frames, checkpoint_interval);
-                self.peer_state.input_epoch = epoch;
+                self.peer_state = peer;
                 self.peer_state.last_liveness_ms = now_ms;
                 self.sample_buf = LocalSampleBuffer::new(epoch, delay_frames);
                 self.input_chain = InputChainHasher::new(&self.rom_sha256_hex, epoch);
@@ -2220,7 +2391,7 @@ impl GuestSession {
                 epoch,
                 countdown_ms: _,
             } => {
-                if epoch == self.peer_state.input_epoch {
+                if self.phase == SessionPhase::Preparing && self.initialized && epoch == self.peer_state.input_epoch {
                     self.phase = SessionPhase::Running;
                     vec![SessionAction::Event(SessionEvent::MatchStarted { epoch })]
                 } else {
@@ -2232,13 +2403,26 @@ impl GuestSession {
                 frame,
                 ports,
             } => {
-                if epoch > self.peer_state.input_epoch {
-                    // 控制流 Resume 晚于新代次数据流 Commit 到达时按代次有界隔离暂存。
-                    self.early_epoch_commits.insert((epoch, frame), ports);
+                // 首局 Lobby 的占位代次也是 1。先到的输入不能写入占位状态。
+                if epoch > self.peer_state.input_epoch || self.phase == SessionPhase::Lobby {
+                    if self.early_epoch_commits.insert((epoch, frame), ports)
+                        .is_some_and(|prev| prev != ports)
+                    {
+                        return self.input_fault("conflicting early Commit");
+                    }
+                    if self.early_epoch_commits.len() > crate::timeline::MAX_INPUT_AHEAD_FRAMES as usize {
+                        return self.input_fault("too many early Commits");
+                    }
                     self.early_epoch_since_ms.get_or_insert(now_ms);
                     return Vec::new();
                 }
-                self.peer_state.on_commit(epoch, frame, ports);
+                if !self.peer_state.on_commit(epoch, frame, ports)
+                    && self.peer_state.phase == retrobox_domain::netplay::PausePhase::Faulted
+                    && matches!(self.phase, SessionPhase::Preparing | SessionPhase::Running
+                        | SessionPhase::Pausing { .. } | SessionPhase::Paused { .. })
+                {
+                    return self.input_fault("conflicting Commit");
+                }
                 Vec::new()
             }
             NetMessage::ClusterProgress {
@@ -2261,13 +2445,9 @@ impl GuestSession {
                 epoch,
                 last_verified_digest_frame,
             } => {
-                if epoch == self.peer_state.input_epoch && last_verified_digest_frame >= 0 {
-                    let cf = last_verified_digest_frame as u64;
+                let cf = last_verified_digest_frame as u64;
+                if last_verified_digest_frame >= 0 && self.pending_digests_local.remove(&(epoch, cf)).is_some() {
                     self.peer_state.on_digest_ack(epoch, cf);
-                    self.pending_digests_local.remove(&(epoch, cf));
-                    if self.pending_digests_local.is_empty() {
-                        self.digest_pending_since_ms = None;
-                    }
                     self.telemetry.last_verified_digest_frame =
                         self.peer_state.cursors.last_verified_digest_frame;
                     return vec![SessionAction::Event(SessionEvent::ProgressUpdated {
@@ -2280,14 +2460,19 @@ impl GuestSession {
                 Vec::new()
             }
             NetMessage::Desync {
-                epoch: _,
+                epoch,
                 checkpoint_frame,
                 last_verified_digest_frame,
             } => {
-                self.peer_state.on_digest_mismatch(checkpoint_frame);
-                self.telemetry
-                    .first_failed_digest_frame
-                    .get_or_insert(checkpoint_frame);
+                if epoch != self.peer_state.input_epoch {
+                    return Vec::new();
+                }
+                if self.phase == SessionPhase::Preparing {
+                    self.telemetry.initial_digest_mismatch = true;
+                } else {
+                    self.peer_state.on_digest_mismatch(checkpoint_frame);
+                    self.telemetry.first_failed_digest_frame.get_or_insert(checkpoint_frame);
+                }
                 self.phase = SessionPhase::Desynced {
                     checkpoint_frame,
                     last_verified_digest: last_verified_digest_frame,
@@ -2359,6 +2544,11 @@ impl GuestSession {
                     return Vec::new();
                 }
                 self.phase = SessionPhase::Running;
+                // 与执行门控一致，Resume 先到时也能立即计算中立帧的输入链。
+                for offset in 1..=i64::from(new_delay) {
+                    self.peer_state.on_commit(new_epoch, (barrier_frame + offset) as u64,
+                        [NetplayPortInput::default(); NETPLAY_PORTS]);
+                }
                 // 排水早先在输入流先到的属于 new_epoch 的 Commit，并拒绝更早过期缓存。
                 let to_apply: Vec<(u64, [NetplayPortInput; NETPLAY_PORTS])> = self
                     .early_epoch_commits
@@ -2371,7 +2561,9 @@ impl GuestSession {
                     self.early_epoch_since_ms = None;
                 }
                 for (f, ports) in to_apply {
-                    self.peer_state.on_commit(new_epoch, f, ports);
+                    if !self.peer_state.on_commit(new_epoch, f, ports) {
+                        return self.input_fault("conflicting resume Commit");
+                    }
                 }
                 vec![SessionAction::Event(SessionEvent::Resumed {
                     prev_epoch,
@@ -2391,6 +2583,44 @@ impl GuestSession {
                 })]
             }
             _ => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod long_gate_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_polls_count_as_one_completed_gate_wait() {
+        let mut gate = NetplayFrameGate::new(0, 60);
+        for _ in 0..3 {
+            assert_eq!(gate.poll_decision(), FrameGateDecision::Waiting);
+        }
+        assert_eq!(gate.metrics().1.count, 0);
+        assert!(gate.push_commit(1, 0, [NetplayPortInput::default(); NETPLAY_PORTS]));
+        assert!(matches!(gate.poll_decision(), FrameGateDecision::Ready { .. }));
+        let stats = gate.metrics().1;
+        assert_eq!(stats.count, 1);
+        assert_eq!(stats.total_us, stats.max_us);
+    }
+
+    #[test]
+    fn gate_keeps_only_recent_commits_and_hands_checkpoints_to_session() {
+        let mut gate = NetplayFrameGate::new(0, 60);
+        for frame in 0..100_000 {
+            assert!(gate.push_commit(1, frame, [NetplayPortInput::default(); NETPLAY_PORTS]));
+            gate.push_cluster_progress(1, frame as i64 - 1);
+            assert!(matches!(gate.poll_decision(), FrameGateDecision::Ready { frame: f, .. } if f == frame));
+            gate.on_frame_executed(FrameExecutedReport {
+                frame,
+                input_epoch: 1,
+                digest: None,
+            });
+            assert_eq!(gate.drain_executed_reports().len(), 1);
+            let g = gate.inner.lock().unwrap();
+            assert!(g.peer_state.committed.len() <= crate::timeline::MAX_DIAGNOSTIC_HISTORY_FRAMES);
+            assert!(g.peer_state.pending_checkpoints.is_empty());
         }
     }
 }

@@ -156,6 +156,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
     crate::libretro::set_system_directory(&bios_arg).map_err(io::Error::other)?;
     let netplay_isolated = std::env::var_os(ENV_NETPLAY_ISOLATED).is_some_and(|v| v == "1");
     let save_arg = if netplay_isolated {
+        super::prioritize_lan_thread();
         let dir = std::env::var_os(ENV_SAVE_DIR)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
@@ -178,10 +179,23 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(&bios_arg))
     };
-    crate::libretro::set_save_directory(save_arg).map_err(io::Error::other)?;
+    crate::libretro::set_save_directory(save_arg.clone()).map_err(io::Error::other)?;
     let platform = args.next().ok_or_else(invalid)?;
     let platform = platform.to_string_lossy().into_owned();
     let profile = platforms::profile_for(&platform).ok_or_else(invalid)?;
+    use retrobox_domain::netplay::{lan_arcade_set, LAN_CPS_SETS, LAN_MAME_STEM, LAN_MAME_BUILD, LAN_FBNEO_BUILD};
+    let arcade_set = if netplay_isolated && platform == "arcade" {
+        Some(lan_arcade_set(Path::new(&rom)).ok_or_else(invalid)?)
+    } else { None };
+    let mame = arcade_set.is_some()
+        && std::env::var("RETROBOX_NETPLAY_CORE").as_deref() == Ok(LAN_MAME_STEM);
+    let pgm_clock = mame && arcade_set.as_deref().is_some_and(super::arcade::mame_pgm);
+    let mut selected = *profile;
+    if mame {
+        selected.default_core_stem = LAN_MAME_STEM;
+        selected.core_env_var = "RETROBOX_MAME_CORE";
+    }
+    let profile = &selected;
     if cfg!(target_os = "macos")
         && profile.id == "3ds"
         && !crate::libretro::three_ds_vulkan_requested()
@@ -211,6 +225,7 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
         Option<Vec<u8>>,
         bool,
         bool,
+        Option<u64>,
     )> {
         let path = retrobox_domain::platform::resolve_core_path_in(profile, &dev_core_dir)
             .ok_or_else(|| {
@@ -227,7 +242,30 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
             unsafe { crate::libretro::LibretroCore::load(path, profile) }
                 .map_err(io::Error::other)?,
         );
-        unsafe { core.load_rom_with_display(rom, display_opts) }.map_err(io::Error::other)?;
+        if let Some(set) = arcade_set {
+            let expected = if mame { LAN_MAME_BUILD } else { LAN_FBNEO_BUILD };
+            if core.identity != expected {
+                return Err(io::Error::other(format!("街机联机需要 {expected}，当前为 {}", core.identity)));
+            }
+            if !mame && !LAN_CPS_SETS.contains(&set.as_str()) {
+                core.init_fbneo_netplay_clock().map_err(io::Error::other)?;
+            }
+        }
+        if netplay_isolated && platform == "arcade" {
+            let (result, missing) = crate::libretro::capture_arcade_load(|| unsafe {
+                core.load_rom_with_display(rom, display_opts)
+            });
+            // FBNeo can present an error screen as a loaded game with no state.
+            if !missing.is_empty() && (result.is_err() || !unsafe { core.supports_save_state() }) {
+                return Err(io::Error::other(format!("游戏集缺少必要文件：{}", missing.join("、"))));
+            }
+            result.map_err(io::Error::other)?;
+            if pgm_clock {
+                core.install_pgm_netplay_clock().map_err(io::Error::other)?;
+            }
+        } else {
+            unsafe { core.load_rom_with_display(rom, display_opts) }.map_err(io::Error::other)?;
+        }
         let _ = crate::libretro::set_internal_resolution(profile.id, display_opts.internal);
         let _ = crate::libretro::set_anisotropic_filtering(profile.id, display_opts.anisotropy);
         let supports_save = unsafe { core.supports_save_state() };
@@ -239,11 +277,19 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
         } else {
             None
         };
-        Ok((core, boot, supports_save, supports_sram))
+        let md_irq = if netplay_isolated && platform == "megadrive" {
+            let irq = core.md_irq_address();
+            let mut state = unsafe { core.serialize_state() }.map_err(io::Error::other)?;
+            super::md_digest::normalize(&mut state, &core.identity, irq).map_err(io::Error::other)?;
+            irq
+        } else {
+            None
+        };
+        Ok((core, boot, supports_save, supports_sram, md_irq))
     })();
     crate::libretro::set_startup_progress_hook(None);
     let mut s = ipc_slot.lock().unwrap().take().unwrap();
-    let (mut core, boot, supports_save, supports_sram) = match load_res {
+    let (mut core, boot, supports_save, supports_sram, md_irq) = match load_res {
         Ok(v) => v,
         Err(err) => {
             let mut payload = STARTUP_ERR_PREFIX.to_vec();
@@ -317,10 +363,14 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     .filter(|b| !b.is_empty());
                 let sram_opt = unsafe { core.sram_snapshot() };
                 let mut pkt = [0u8; 1 + 4 + 32 + 1 + 4 + 32 + 8];
-                if let Some(ref state_bytes) = state_opt {
+                if let Some(mut state_bytes) = state_opt {
+                    if md_irq.is_some() {
+                        super::md_digest::normalize(&mut state_bytes, &core.identity, md_irq)
+                            .map_err(io::Error::other)?;
+                    }
                     pkt[0] = 1;
                     pkt[1..5].copy_from_slice(&(state_bytes.len() as u32).to_le_bytes());
-                    let hash = retrobox_domain::netplay::sha256_bytes(state_bytes);
+                    let hash = retrobox_domain::netplay::sha256_bytes(&state_bytes);
                     pkt[5..37].copy_from_slice(&hash);
                 }
                 if let Some(ref sram_bytes) = sram_opt {
@@ -506,6 +556,9 @@ fn run_worker_session(mut s: Stream, mut shm: Option<ShmMapping>) -> io::Result<
                     y: py,
                     pressed: ptr_flag == 1,
                 }));
+                if pgm_clock {
+                    crate::libretro::pgm_clock::set_frame(exec_count);
+                }
                 exec_count = exec_count.saturating_add(1);
                 let mut run = || unsafe {
                     core.run_frame_into_shm(std::mem::take(&mut audio_buffer), |need| {

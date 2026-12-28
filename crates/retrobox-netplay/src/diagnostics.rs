@@ -123,9 +123,12 @@ pub struct MatchTelemetry {
     pub local_executed_frame: i64,
     pub cluster_min_executed_frame: i64,
     pub last_verified_digest_frame: i64,
+    pub initial_digest_mismatch: bool,
     pub first_failed_digest_frame: Option<u64>,
     pub pre_match_probe_p99_us: Option<u64>,
     pub wait_commit_count: u64,
+    /// Completed gate waits, including brief waits below the stall threshold.
+    pub gate_wait: GateWaitStats,
     pub max_stall_ms: u64,
     pub audio_underruns: u64,
     input_to_present_us: VecDeque<u64>,
@@ -137,9 +140,11 @@ impl Default for MatchTelemetry {
             local_executed_frame: -1,
             cluster_min_executed_frame: -1,
             last_verified_digest_frame: -1,
+            initial_digest_mismatch: false,
             first_failed_digest_frame: None,
             pre_match_probe_p99_us: None,
             wait_commit_count: 0,
+            gate_wait: GateWaitStats::default(),
             max_stall_ms: 0,
             audio_underruns: 0,
             input_to_present_us: VecDeque::new(),
@@ -184,7 +189,7 @@ impl MatchTelemetry {
     pub fn redacted_summary(&self) -> String {
         let (p50, p95, p99) = self.input_to_present_quantiles_us();
         format!(
-            "exec={} cluster_min={} digest_ok={} failed_ckpt={:?} pre_p99_us={:?} waits={} max_stall_ms={} underruns={} input_present_us={}/{}/{}",
+            "exec={} cluster_min={} digest_ok={} failed_ckpt={:?} pre_p99_us={:?} waits={} max_stall_ms={} underruns={} gate_count={} gate_total_us={} gate_p99_us={} input_present_us={}/{}/{}",
             self.local_executed_frame,
             self.cluster_min_executed_frame,
             self.last_verified_digest_frame,
@@ -193,6 +198,9 @@ impl MatchTelemetry {
             self.wait_commit_count,
             self.max_stall_ms,
             self.audio_underruns,
+            self.gate_wait.count,
+            self.gate_wait.total_us,
+            self.gate_wait.percentile_us(99),
             p50,
             p95,
             p99,
@@ -258,4 +266,45 @@ mod tests {
         assert!(text.contains("max_stall_ms=18"));
         assert!(text.contains("underruns=2"));
     }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GateWaitStats {
+    pub count: u64,
+    pub total_us: u64,
+    pub max_us: u64,
+    bins: [u64; 32],
+}
+
+impl GateWaitStats {
+    pub(crate) fn record(&mut self, us: u64) {
+        self.count += 1;
+        self.total_us = self.total_us.saturating_add(us);
+        self.max_us = self.max_us.max(us);
+        self.bins[us.div_ceil(1000).min(31) as usize] += 1;
+    }
+
+    /// Upper bound in microseconds. Waits above 30 ms share the overflow bucket.
+    pub fn percentile_us(&self, p: u64) -> u64 {
+        let mut rank = (self.count * p.min(100)).div_ceil(100);
+        for (i, &n) in self.bins.iter().take(31).enumerate() {
+            if rank <= n {
+                return (i as u64 * 1000).min(self.max_us);
+            }
+            rank -= n;
+        }
+        self.max_us
+    }
+}
+
+#[test]
+fn wait_percentiles_bound_the_tail() {
+    let mut stats = GateWaitStats::default();
+    assert_eq!(stats.percentile_us(99), 0);
+    for _ in 0..99 {
+        stats.record(1200);
+    }
+    stats.record(83001);
+    assert_eq!(stats.percentile_us(99), 2000);
+    assert_eq!(stats.percentile_us(100), 83001);
 }

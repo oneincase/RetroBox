@@ -1,5 +1,26 @@
 # NES Libretro 核心接入
 
+## 桌面局域网兼容
+
+FCEUmm 沿用独立的联机临时目录和双手柄配置。加载卡带后检查实际核心身份和帧率，NES 兼容指纹沿用 60,098 毫赫兹。新增平台共用联机流程，各自使用对应核心和帧率。MD 的摘要处理和 街机的原名归档自动检测、父集和磁盘隔离、核心切换、Neo Geo 时钟初始化及投币按键映射均不应用于 FCEUmm。
+
+## LAN-E5 发行核心
+
+四端共享 [FCEUmm 构建脚本](scripts/build-fceumm.sh)。来源、提交、归档校验值见下节。桌面不再从滚动 nightly 获取该核心。统一启用 NTSC 和 32 位前端像素格式，关闭 HD Pack，使用有符号 char，禁用 fast-math 和浮点收缩。桌面使用 GNU C17 和上游发行优化，Android 仍使用 NDK release、API 26 和 ARM64 ABI。未要求不同 ABI 的库文件本身相同。
+
+在仓库根目录按本机平台运行一条命令。
+
+```sh
+bash prototype/scripts/build-cores-macos.sh fceumm
+bash prototype/scripts/build-cores-linux.sh fceumm
+pwsh ./prototype/scripts/build-cores-windows.ps1 -Filter fceumm
+bash prototype/scripts/build-cores-android.sh target/fceu-jni target/fceu-assets fceumm
+```
+
+Windows 使用 MSYS2 MINGW64，Android 需设置 `ANDROID_NDK_HOME`。桌面构建在独立临时目录运行[自制测试卡带探针](scripts/fceumm-state-probe.c)，验证初始状态、检查点和音画摘要后才替换库。发行包校验构建脚本、探针、源码包与核心校验记录。macOS 使用 `STRICT_CORES=1`，Linux 与 Windows 使用完整打包模式。开发时仍可单独覆盖核心路径。旧版即时存档使用不同状态布局，未验证直接迁移，升级前请保留原核心与存档备份。
+
+Mac 或 Linux 主机连接一台 ARM64 Android 设备后运行 `bash prototype/scripts/test-fceumm-android.sh`。可通过 `ANDROID_SERIAL` 指定设备。脚本会重新编译并逐字节比对三组输出，清理本轮临时目录，不安装应用。实际游戏回归与验收边界见 [LAN-E5](../docs/lan-netplay-design-v1.1.md#lan-e5-fceumm-发行构建与音画回归)。
+
 ## Android A1
 
 - [libretro-fceumm](https://github.com/libretro/libretro-fceumm/tree/e13f3b02101e8e2a73633dd4f86c5a2ee2def8df) 锁定提交 `e13f3b02101e8e2a73633dd4f86c5a2ee2def8df`，源码归档 SHA-256 为 `1db43e7982549d60460e821f48532d140cdf3268658ee68aadea96cd1e27a17a`。源码原样使用，NDK r30 从 jni/ 目录构建，APP_ABI=arm64-v8a、APP_PLATFORM=android-26。
@@ -14,9 +35,7 @@
 ## 构建核心
 
 ```bash
-git clone --recursive https://github.com/libretro/libretro-fceumm.git
-cd libretro-fceumm
-make -f Makefile
+bash prototype/scripts/build-cores-macos.sh fceumm
 ```
 
 不同操作系统生成的动态库后缀可能是 `.dylib`、`.so` 或 `.dll`。请使用与当前目标平台和 CPU 架构匹配的文件。

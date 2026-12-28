@@ -17,6 +17,9 @@ $FreeBios  = Join-Path $Workspace "platforms\macos\freebios"
 
 Push-Location $Workspace
 try {
+    if (-not $AllowPartialCores) {
+        & (Join-Path $ScriptDir "verify-fceumm-windows.ps1")
+    }
     $Exe = Join-Path $Workspace "target\release\retrobox.exe"
     $IconSvg = Join-Path $Workspace "crates\retrobox-ui\assets\retrobox-icon.svg"
     $IconPng = Join-Path $Workspace "target\retrobox-icon.png"

@@ -18,10 +18,15 @@ export global UiText {
     }
 
     pure public function supports-netplay-hint(platform: string) -> bool {
-        return platform == "NES";
+        return platform == "NES" || platform == "SNES" || platform == "MD" || platform == "PCE" || platform == "2600";
     }
 
     pure public function netplay-tier-badge(is-english: bool, platform: string) -> string {
+        if platform == "ARCADE" { return "LAN · L1 · FBNeo / MAME"; }
+        if platform == "MD" { return "LAN · L1 · Genesis Plus GX"; }
+        if platform == "SNES" { return "LAN · L1 · Snes9x"; }
+        if platform == "PCE" { return "LAN · L1 · Beetle PCE"; }
+        if platform == "2600" { return "LAN · L1 · Stella 2014"; }
         return platform == "NES"
             ? tx(is-english, "LAN Ready · L1 (FCEUmm)", "支持局域网联机 · L1 (FCEUmm)")
             : tx(is-english, "Local Only · Core unverified for LAN", "仅限本地游玩 · 该核心尚未通过联机验证");

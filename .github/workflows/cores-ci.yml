@@ -130,8 +130,8 @@ jobs:
             platforms/macos/jre
             platforms/macos/PPSSPP
             platforms/macos/licenses
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
-          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/*.patch') }}-
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-
 
       - name: Check reusable macOS core bundle completeness
         id: cores-state
@@ -167,6 +167,7 @@ jobs:
           [[ -x platforms/macos/jre/bin/java ]] || missing=$((missing + 1))
           [[ -d platforms/macos/PPSSPP/assets ]] || missing=$((missing + 1))
           [[ -f platforms/macos/licenses/CORES-PROVENANCE.txt ]] || missing=$((missing + 1))
+          bash prototype/scripts/build-fceumm.sh macos platforms/macos platforms/macos/licenses --verify || missing=$((missing + 1))
           if [[ "$missing" -eq 0 ]]; then
             echo "[cores-ci] Reusing cached/downloaded macOS core bundle (all 26 cores + JRE + assets present)."
             echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -226,7 +227,7 @@ jobs:
             platforms/macos/jre
             platforms/macos/PPSSPP
             platforms/macos/licenses
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
 
       - name: Verify macOS app bundle with all 26 cores
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
@@ -327,8 +328,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: platforms/windows-x86_64
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
-          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/*.patch') }}-
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-
 
       - name: Check reusable Windows core bundle completeness
         id: cores-state
@@ -358,6 +359,14 @@ jobs:
           if (-not (Test-Path "platforms/windows-x86_64/PPSSPP/assets")) { $missing++ }
           if (-not (Test-Path "platforms/windows-x86_64/licenses/CORES-PROVENANCE.txt")) { $missing++ }
           if ($missing -eq 0) {
+            try {
+              & ./prototype/scripts/verify-fceumm-windows.ps1
+            } catch {
+              Write-Warning "FCEUmm cache requires a rebuild: $_"
+              $missing++
+            }
+          }
+          if ($missing -eq 0) {
             Write-Host "[cores-ci] Reusing cached/downloaded Windows core bundle (all 26 cores + JRE + assets present)."
             "ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
             "rebuilt=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
@@ -386,7 +395,12 @@ jobs:
           msystem: MINGW64
           update: false
           path-type: minimal
-          install: make git mingw-w64-x86_64-gcc mingw-w64-x86_64-make
+          install: make git curl tar gzip mingw-w64-x86_64-gcc mingw-w64-x86_64-make
+
+      - name: Locate the configured FCEUmm build shell
+        if: ${{ steps.cores-state.outputs.ready != 'true' }}
+        shell: msys2 {0}
+        run: echo "RETROBOX_MSYS_BASH=$(cygpath -w /usr/bin/bash.exe)" >> "$GITHUB_ENV"
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -459,7 +473,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: platforms/windows-x86_64
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
 
       - name: Verify Windows staging & release packages with all 26 cores
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
@@ -551,8 +565,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: platforms/linux-x86_64
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
-          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/*.patch') }}-
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-
 
       - name: Check reusable Linux core bundle completeness
         id: cores-state
@@ -587,6 +601,7 @@ jobs:
           [[ -x platforms/linux-x86_64/jre/bin/java ]] || missing=$((missing + 1))
           [[ -d platforms/linux-x86_64/PPSSPP/assets ]] || missing=$((missing + 1))
           [[ -f platforms/linux-x86_64/licenses/CORES-PROVENANCE.txt ]] || missing=$((missing + 1))
+          bash prototype/scripts/build-fceumm.sh linux platforms/linux-x86_64 platforms/linux-x86_64/licenses --verify || missing=$((missing + 1))
           if [[ "$missing" -eq 0 ]]; then
             echo "[cores-ci] Reusing cached/downloaded Linux core bundle (all 26 cores + JRE + assets present)."
             echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -702,7 +717,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: platforms/linux-x86_64
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
 
       - name: Verify Linux AppDir bundle with all 26 cores & Xvfb smoke
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}

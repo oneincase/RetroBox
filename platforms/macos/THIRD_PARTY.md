@@ -1,6 +1,8 @@
 # Bundled emulator cores and third-party material
 
-Android A1 has a separate FCEUmm source pin and packaging process. See the [cross-platform notice](../THIRD_PARTY.md). The macOS core bundle is unchanged.
+Desktop LAN play now also uses the existing Snes9x, Genesis Plus GX (v1.7.4 51348f6), Beetle PCE, Stella 2014, FinalBurn Neo (b59dfea) and MAME 2003-Plus (457f5c7) cores alongside FCEUmm. The LAN dependency index contains driver identifiers, parent and BIOS relationships, and disk names exported from these two arcade builds. Players supply their own matching archives and disks locally. This change adds no core binaries or game files and leaves the distribution and license terms below unchanged.
+
+FCEUmm uses the [same source pin](../THIRD_PARTY.md) on macOS, Linux, Windows and Android. The bundle includes the verified upstream source archive, license, authors, flags and build script under `licenses/fceumm/`.
 
 Linux 专用 C++ 运行库见[跨平台许可清单](../THIRD_PARTY.md)，不随 macOS 应用分发。
 
@@ -18,7 +20,7 @@ The macOS validation script uses [Khronos Vulkan Validation Layers](https://gith
 
 | Core | Platform | Upstream | License | License file | Distribution notes |
 |---|---|---|---|---|---|
-| fceumm | NES / FDS | libretro-fceumm | GPL-2.0 | `fceumm-COPYING` | freely redistributable with source offer |
+| fceumm | NES / FDS | libretro-fceumm | GPL-2.0 | `licenses/fceumm/Copying` | freely redistributable with source offer |
 | melonDS | NDS | libretro-melonds | GPL-3.0 | upstream COPYING | freely redistributable |
 | Gambatte | GB / GBC | libretro/Gambatte-libretro | GPL-2.0 | upstream COPYING | freely redistributable |
 | mGBA | GBA | libretro/mgba | MPL-2.0 | upstream LICENSE | freely redistributable |

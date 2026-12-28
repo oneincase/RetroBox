@@ -5217,3 +5217,48 @@ fn startup_confirm_guard_blocks_initial_confirm_and_disarms_on_navigation() {
     settle();
     assert_eq!(scan_calls.get(), 1);
 }
+
+#[test]
+fn netplay_lobby_discovery_and_manual_game_fallback() {
+    let ui = window();
+    ui.set_netplay_open(true);
+    ui.set_netplay_role("guest".into());
+    assert!(!ui.get_netplay_public());
+    assert!(!ui.get_netplay_game_supported());
+    snapshot(&ui, "lobby-empty");
+    ui.set_netplay_nearby(ModelRc::new(VecModel::from(vec![
+        SharedString::from("192.168.1.17:45233"),
+        SharedString::from("192.168.1.20:51230"),
+    ])));
+    snapshot(&ui, "lobby-nearby");
+    ui.set_netplay_active(true);
+    ui.set_netplay_phase("checking".into());
+    ui.set_netplay_needs_game(true);
+    ui.set_netplay_required_platform("SNES".into());
+    ui.set_netplay_rom_sha_short("abcdef012345".into());
+    snapshot(&ui, "lobby-missing-game");
+    ui.set_netplay_active(false);
+    ui.set_netplay_needs_game(false);
+    ui.set_netplay_phase("idle".into());
+    ui.set_netplay_role("host".into());
+    ui.set_netplay_public(true);
+    ui.set_netplay_rom_sha_short("".into());
+    ui.set_netplay_required_platform("".into());
+    snapshot(&ui, "lobby-host");
+    ui.set_netplay_game_supported(true);
+    for platform in ["SNES", "MD", "PCE", "2600", "ARCADE"] {
+        ui.set_netplay_game(LibraryGame {
+            game_id: "local".into(),
+            title: "Two Player Test".into(),
+            platform: platform.into(),
+            ..Default::default()
+        });
+        snapshot(&ui, &format!("lobby-host-{platform}"));
+        if platform == "ARCADE" {
+            for set in ["kof97", "snowbros"] {
+                ui.set_netplay_arcade_label(retrobox_domain::netplay::arcade_label(set).into());
+                snapshot(&ui, &format!("lobby-host-{set}"));
+            }
+        }
+    }
+}

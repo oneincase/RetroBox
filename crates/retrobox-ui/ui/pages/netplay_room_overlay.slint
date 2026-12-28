@@ -9,12 +9,18 @@ export component NetplayRoomOverlay inherits Rectangle {
     in property <bool> is-english;
     in-out property <bool> open: false;
     in-out property <bool> text-edit-active: false;
+    in property <length> top-inset: 0px;
+    in property <length> bottom-inset: 0px;
+    in property <length> side-inset: 16px;
     in property <string> role: "host"; // "host" | "guest"
     in property <bool> active: false;
     in property <string> phase: "idle";
     in property <bool> in-single-player: false;
 
     in property <LibraryGame> selected-game;
+    in property <string> arcade-label;
+    in property <string> next-core;
+    callback switch-arcade();
     in property <bool> game-supported: false;
     in property <string> rom-sha-short: "";
     in property <string> selected-rom-path-hint: "";
@@ -52,6 +58,13 @@ export component NetplayRoomOverlay inherits Rectangle {
     in property <bool> can-start: false;
     in property <string> error-message: "";
 
+    in property <[string]> nearby;
+    in property <bool> searching;
+    in property <bool> connecting;
+    in property <string> required-platform;
+    in property <bool> needs-game;
+    in-out property <bool> public-room;
+    callback refresh-rooms();
     callback close();
     callback switch-role(string);
     callback cycle-host-iface(int);
@@ -75,16 +88,23 @@ export component NetplayRoomOverlay inherits Rectangle {
     callback exit-single-player-first();
     callback focus-home();
 
+    Timer {
+        interval: 8s;
+        running: root.open && root.role == "guest" && !root.active && !root.connecting;
+        triggered => { root.refresh-rooms(); }
+    }
+
     if root.open : Rectangle {
         width: parent.width; height: parent.height;
         background: Theme.scrim;
         TouchArea { clicked => { if !root.active { root.close(); } } }
 
-        Rectangle {
-            x: Math.max(16px, (parent.width - self.width) / 2);
-            y: Math.max(16px, (parent.height - self.height) / 2);
-            width: Math.min(1040px, parent.width - 32px);
-            height: Math.min(672px, parent.height - 32px);
+        room-card := Rectangle {
+            property <bool> narrow: self.width < 660px;
+            x: Math.max(root.side-inset, (parent.width - self.width) / 2);
+            y: Math.max(root.top-inset + 8px, (parent.height - self.height - root.bottom-inset + root.top-inset) / 2);
+            width: Math.min(1040px, Math.max(240px, parent.width - 2 * root.side-inset));
+            height: Math.min(672px, Math.max(220px, parent.height - root.top-inset - root.bottom-inset - 16px));
             border-radius: 18px;
             background: #0D1729FA;
             border-width: 1px;
@@ -93,16 +113,17 @@ export component NetplayRoomOverlay inherits Rectangle {
             drop-shadow-color: #000000AA;
             TouchArea {}
 
-            // ── 顶栏：标题 + L1 级别徽标 + 创建/加入角色切换 + 关闭 ──
+            // ── 顶栏：标题 + L1 级别徽标 + 创建/加入角色切换 + 关闭（窄屏自动两行防裁切）──
             HorizontalLayout {
-                x: 20px; y: 14px; width: parent.width - 40px; height: 38px; spacing: 10px;
-                Icon { y: 8px; width: 22px; height: 22px; name: "network"; ink: Theme.status-info; }
+                x: room-card.narrow ? 14px : 20px; y: 14px;
+                width: parent.width - (room-card.narrow ? 28px : 40px); height: 34px; spacing: 8px;
+                Icon { y: 6px; width: 22px; height: 22px; name: "network"; ink: Theme.status-info; }
                 Text {
-                    text: UiText.tx(is-english, "LAN Netplay · Same-Screen Co-op", "局域网联机 · 同屏双人");
-                    color: Theme.text-primary; font-size: 18px; font-weight: 800; vertical-alignment: center;
+                    text: UiText.tx(is-english, "LAN Lobby", "局域网联机大厅");
+                    color: Theme.text-primary; font-size: room-card.narrow ? 16.5px : 18px; font-weight: 800; vertical-alignment: center;
                 }
                 Rectangle {
-                    y: 6px; width: phase-pill-txt.preferred-width + 20px; height: 26px; border-radius: 13px;
+                    y: 4px; width: phase-pill-txt.preferred-width + 18px; height: 26px; border-radius: 13px;
                     background: root.phase == "desynced" || root.phase == "stalled" ? #7F1D1D
                         : root.phase == "lobby" || root.phase == "running" ? #14532D
                         : #1E293B;
@@ -111,13 +132,13 @@ export component NetplayRoomOverlay inherits Rectangle {
                         : root.phase == "lobby" || root.phase == "running" ? Theme.status-ok
                         : Theme.border-subtle;
                     phase-pill-txt := Text {
-                        x: 10px; height: parent.height; vertical-alignment: center;
+                        x: 9px; height: parent.height; vertical-alignment: center;
                         text: UiText.netplay-phase-label(is-english, root.phase);
-                        color: Theme.text-primary; font-size: 12px; font-weight: 700;
+                        color: Theme.text-primary; font-size: 11.5px; font-weight: 700;
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if !root.active : HorizontalLayout {
+                if !room-card.narrow && !root.active : HorizontalLayout {
                     spacing: 6px;
                     PillButton {
                         width: 126px; height: 32px; font-size: Theme.font-small;
@@ -132,7 +153,7 @@ export component NetplayRoomOverlay inherits Rectangle {
                         clicked => { root.focus-home(); root.switch-role("guest"); }
                     }
                 }
-                PillButton {
+                if !room-card.narrow : PillButton {
                     width: 104px; height: 32px; font-size: Theme.font-small;
                     label: root.active
                         ? UiText.tx(is-english, "Hide (Esc)", "收起 (Esc)")
@@ -141,21 +162,44 @@ export component NetplayRoomOverlay inherits Rectangle {
                 }
             }
 
-            Rectangle { x: 20px; y: 58px; width: parent.width - 40px; height: 1px; background: Theme.border-subtle; }
+            if room-card.narrow : HorizontalLayout {
+                x: 14px; y: 52px; width: parent.width - 28px; height: 32px; spacing: 6px;
+                if !root.active : PillButton {
+                    horizontal-stretch: 1; height: 32px; font-size: 12.5px;
+                    selected: root.role == "host";
+                    label: UiText.tx(is-english, "Host Room", "创建房间");
+                    clicked => { root.focus-home(); root.switch-role("host"); }
+                }
+                if !root.active : PillButton {
+                    horizontal-stretch: 1; height: 32px; font-size: 12.5px;
+                    selected: root.role == "guest";
+                    label: UiText.tx(is-english, "Join Room", "加入房间");
+                    clicked => { root.focus-home(); root.switch-role("guest"); }
+                }
+                PillButton {
+                    width: root.active ? parent.width : 82px; height: 32px; font-size: 12.5px;
+                    label: root.active
+                        ? UiText.tx(is-english, "Hide", "收起")
+                        : UiText.tx(is-english, "Close", "关闭");
+                    clicked => { root.focus-home(); root.close(); }
+                }
+            }
+
+            Rectangle { x: room-card.narrow ? 14px : 20px; y: room-card.narrow ? 92px : 58px; width: parent.width - (room-card.narrow ? 28px : 40px); height: 1px; background: Theme.border-subtle; }
 
             // ── 单机冲突拦截条：正在运行单机时禁止直接切联机 ──
             if root.in-single-player : Rectangle {
-                x: 20px; y: 68px; width: parent.width - 40px; height: 54px; border-radius: 12px;
+                x: room-card.narrow ? 14px : 20px; y: room-card.narrow ? 100px : 68px; width: parent.width - (room-card.narrow ? 28px : 40px); height: 54px; border-radius: 12px;
                 background: #451A03EE; border-width: 1px; border-color: Theme.status-warn;
                 Text {
-                    x: 16px; width: parent.width - 210px; height: parent.height; wrap: word-wrap; vertical-alignment: center;
-                    color: #FDE68A; font-size: 13px; font-weight: 600;
+                    x: 12px; width: parent.width - (room-card.narrow ? 146px : 206px); height: parent.height; wrap: word-wrap; vertical-alignment: center;
+                    color: #FDE68A; font-size: room-card.narrow ? 11.5px : 13px; font-weight: 600;
                     text: UiText.tx(is-english,
                         "A single-player session is currently running. Save and close it cleanly before starting a clean isolated LAN room.",
                         "当前正在运行单机游戏，无法直接转为联机。请先保存并正常退卡，再启动隔离联机房间。");
                 }
                 PillButton {
-                    x: parent.width - 182px; y: 9px; width: 168px; height: 36px; accent: true; font-size: Theme.font-small;
+                    x: parent.width - (room-card.narrow ? 128px : 182px); y: 9px; width: room-card.narrow ? 118px : 168px; height: 36px; accent: true; font-size: room-card.narrow ? 11.5px : Theme.font-small;
                     label: UiText.tx(is-english, "Save & Leave Solo", "保存并退出单机");
                     clicked => { root.exit-single-player-first(); }
                 }
@@ -163,7 +207,9 @@ export component NetplayRoomOverlay inherits Rectangle {
 
             // ── Path B 手动连接待审横幅（置顶显式展示，绝不隐藏在滚动区下方） ──
             if root.role == "host" && root.pending-requests.length > 0 : VerticalLayout {
-                x: 20px; y: root.in-single-player ? 128px : 66px; width: parent.width - 40px; spacing: 6px;
+                x: room-card.narrow ? 14px : 20px;
+                y: (room-card.narrow ? 100px : 66px) + (root.in-single-player ? 62px : 0px);
+                width: parent.width - (room-card.narrow ? 28px : 40px); spacing: 6px;
                 for req in root.pending-requests : Rectangle {
                     width: parent.width; height: 50px; border-radius: 10px;
                     background: #173456FA; border-width: 1.5px; border-color: Theme.status-info;
@@ -191,33 +237,37 @@ export component NetplayRoomOverlay inherits Rectangle {
                 }
             }
 
-            // ── 双栏主体区（紧凑排版 + 小窗纵滚保底，关键操作免滚动直达） ──
-            Flickable {
-                x: 20px;
-                y: (root.in-single-player ? 128px : 66px)
+            // ── 双栏主体区（紧凑排版 + 窄屏竖向叠放 + 触控纵滚保底，关键操作免滚动直达） ──
+            body-scroll := Flickable {
+                mouse-drag-pan-enabled: true;
+                x: room-card.narrow ? 14px : 20px;
+                y: (room-card.narrow ? 100px : 66px)
+                    + (root.in-single-player ? 62px : 0px)
                     + (root.role == "host" && root.pending-requests.length > 0 ? (root.pending-requests.length * 56px + 4px) : 0px);
-                width: parent.width - 40px;
+                width: parent.width - (room-card.narrow ? 28px : 40px);
                 height: parent.height - self.y - (root.error-message != "" ? 58px : 14px);
                 content-width: self.width;
-                content-height: Math.max(self.height, 412px);
+                content-height: room-card.narrow ? 910px : Math.max(self.height, 412px);
 
-                HorizontalLayout {
+                Rectangle {
                     width: parent.width;
-                    spacing: 16px;
+                    height: body-scroll.content-height;
 
                     // ═══ 左栏：游戏选择 / 房主邀请与准入 / 客机连接设置 ═══
                     Rectangle {
-                        horizontal-stretch: 1;
+                        x: 0px; y: 0px;
+                        width: room-card.narrow ? parent.width : (parent.width - 16px) / 2;
+                        height: room-card.narrow ? 444px : parent.height;
                         border-radius: 14px;
                         background: Theme.bg-surface;
                         border-width: 1px;
                         border-color: Theme.border-subtle;
 
                         VerticalLayout {
-                            x: 14px; y: 14px; width: parent.width - 28px; height: parent.height - 28px; spacing: 10px;
+                            x: 14px; y: 14px; width: parent.width - 28px; height: parent.height - 28px; spacing: 10px; alignment: start;
 
-                            // 选定游戏/本地 ROM 摘要卡
-                            Rectangle {
+                            if root.role == "host" || root.active : game-card := Rectangle {
+                                property <bool> can-switch: !root.active && root.role == "host" && root.selected-game.game-id != "" && root.next-core != "";
                                 width: parent.width; height: 84px; border-radius: 12px;
                                 background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
                                 if root.selected-game.cover.width > 0 : Image {
@@ -227,36 +277,47 @@ export component NetplayRoomOverlay inherits Rectangle {
                                 }
                                 if root.selected-game.cover.width == 0 : CoverFallback {
                                     x: 8px; y: 8px; width: 68px; height: 68px;
-                                    title: root.selected-game.title != "" ? root.selected-game.title : "NES";
-                                    platform: root.selected-game.platform != "" ? root.selected-game.platform : "NES";
+                                    title: root.selected-game.title != "" ? root.selected-game.title : root.required-platform;
+                                    platform: root.selected-game.platform != "" ? root.selected-game.platform : root.required-platform;
                                     art-color: root.selected-game.game-id != "" ? root.selected-game.art-color : #263B59;
                                     show-title: false;
                                 }
                                 Text {
-                                    x: 86px; y: 10px; width: parent.width - (root.role == "guest" && !root.active ? 200px : 96px);
+                                    x: 86px; y: 10px; width: parent.width - (!root.active || root.needs-game ? 200px : 96px);
                                     overflow: elide; color: Theme.text-primary; font-size: 15px; font-weight: 750;
                                     text: root.selected-game.title != ""
                                         ? root.selected-game.title
-                                        : UiText.tx(is-english, "No local NES ROM selected", "尚未选择本地 NES 游戏");
+                                        : root.role == "guest"
+                                            ? (root.needs-game ? UiText.tx(is-english, "Select matching game", "请选择相同版本的游戏") + " · " + root.required-platform : UiText.tx(is-english, "Waiting for game", "等待房间游戏信息"))
+                                            : UiText.tx(is-english, "Choose a cartridge", "选择联机游戏");
                                 }
                                 Text {
-                                    x: 86px; y: 34px; width: parent.width - (root.role == "guest" && !root.active ? 200px : 96px);
+                                    x: 86px; y: 34px; width: parent.width - (!root.active || root.needs-game ? 200px : 96px);
                                     overflow: elide; font-size: 12px; font-weight: 600;
                                     color: root.game-supported ? Theme.status-ok : Theme.status-warn;
                                     text: root.selected-game.game-id != ""
-                                        ? UiText.netplay-tier-badge(is-english, root.selected-game.platform)
-                                        : UiText.tx(is-english, "Pick a local NES cartridge file to match", "请先从库中选择或浏览本地 NES 卡带文件");
+                                        ? (root.selected-game.platform == "ARCADE" && root.arcade-label != ""
+                                            ? "LAN · L1 · " + root.arcade-label
+                                            : UiText.netplay-tier-badge(is-english, root.selected-game.platform))
+                                        : root.role == "guest" ? UiText.tx(is-english, "Matched by SHA-256", "获准后按摘要自动匹配游戏库")
+                                            : "NES · SNES · MD · PCE · 2600 · ARCADE";
                                 }
                                 Text {
-                                    x: 86px; y: 56px; width: parent.width - 96px; overflow: elide;
+                                    x: 86px; y: 56px; width: parent.width - (parent.can-switch ? 200px : 96px); overflow: elide;
                                     color: Theme.text-tertiary; font-size: 11px;
                                     text: (root.rom-sha-short != "" ? "SHA-256: " + root.rom-sha-short + " · " : "")
                                         + UiText.tx(is-english, "Isolated temp save (zero personal data)", "临时隔离沙盒（零接触个人存档）");
                                 }
-                                if !root.active : PillButton {
-                                    x: parent.width - 106px; y: 24px; width: 96px; height: 34px; font-size: 12px;
+                                if !root.active || root.needs-game : PillButton {
+                                    x: parent.width - 106px; y: parent.can-switch ? 7px : 24px; width: 96px; height: 34px; font-size: 12px;
                                     label: UiText.tx(is-english, "Pick ROM", "选本地ROM");
                                     clicked => { root.focus-home(); root.pick-local-rom(); }
+                                }
+                                if game-card.can-switch : PillButton {
+                                    x: parent.width - 106px; y: 44px; width: 96px; height: 32px; font-size: 12px;
+                                    label: root.next-core == "..." ? UiText.tx(is-english, "Checking…", "检测中…")
+                                        : UiText.tx(is-english, "Try ", "切换到 ") + root.next-core;
+                                    clicked => { root.focus-home(); root.switch-arcade(); }
                                 }
                             }
 
@@ -287,7 +348,13 @@ export component NetplayRoomOverlay inherits Rectangle {
 
                             // ── 房主分支 ──
                             if root.role == "host" && !root.active : VerticalLayout {
-                                spacing: 10px;
+                                spacing: 7px;
+                                PillButton {
+                                    height: 32px; selected: root.public-room;
+                                    label: root.public-room ? UiText.tx(is-english, "Visible on LAN · Approval required", "附近可见 · 直连需审批")
+                                        : UiText.tx(is-english, "Private · Show on LAN", "私有房间 · 点击设为附近可见");
+                                    clicked => { root.public-room = !root.public-room; }
+                                }
                                 HorizontalLayout {
                                     height: 36px; spacing: 8px;
                                     Text {
@@ -323,7 +390,7 @@ export component NetplayRoomOverlay inherits Rectangle {
                                     }
                                     PillButton { width: 34px; height: 32px; label: "−"; clicked => { root.step-delay(-1); } }
                                     Rectangle {
-                                        width: 112px; height: 32px; border-radius: 9px;
+                                        width: room-card.narrow || room-card.width < 880px ? 72px : 112px; height: 32px; border-radius: 9px;
                                         background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
                                         Text {
                                             width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center;
@@ -333,14 +400,14 @@ export component NetplayRoomOverlay inherits Rectangle {
                                     }
                                     PillButton { width: 34px; height: 32px; label: "+"; clicked => { root.step-delay(1); } }
                                     Text {
-                                        horizontal-stretch: 1; vertical-alignment: center; font-size: 11.5px; color: Theme.text-tertiary; overflow: elide;
-                                        text: UiText.tx(is-english, "Private LAN · 0-RTT disabled · Ed25519 TLS", "默认私有房 · 禁用 0-RTT · Ed25519 加密");
+                                        horizontal-stretch: 1; vertical-alignment: center; font-size: 11px; color: Theme.text-tertiary; overflow: elide;
+                                        text: UiText.tx(is-english, "Higher on lag", "卡顿时调高");
                                     }
                                 }
 
                                 PillButton {
                                     width: parent.width; height: 42px; accent: root.game-supported && !root.in-single-player;
-                                    label: UiText.tx(is-english, "Create Isolated LAN Room", "创建隔离联机房间");
+                                    label: UiText.tx(is-english, "Create room", "创建房间");
                                     clicked => { root.focus-home(); root.create-room(); }
                                 }
                             }
@@ -419,28 +486,32 @@ export component NetplayRoomOverlay inherits Rectangle {
 
                             // ── 客机分支 ──
                             if root.role == "guest" : VerticalLayout {
-                                spacing: 8px;
+                                spacing: 12px; alignment: start;
+                                if !root.active : Text {
+                                    color: Theme.text-primary; font-size: 16px; font-weight: 750;
+                                    text: UiText.tx(is-english, "Join a room", "加入房间");
+                                }
                                 if !root.active : HorizontalLayout {
                                     height: 32px; spacing: 8px;
                                     PillButton {
                                         horizontal-stretch: 1; height: 32px; font-size: 12px;
                                         selected: root.join-mode == "invite";
-                                        label: UiText.tx(is-english, "Path A · Paste Invite (rbnp1:)", "路径 A · 粘贴邀请码 (rbnp1:)");
+                                        label: UiText.tx(is-english, "Invite code", "邀请码加入");
                                         clicked => { root.join-mode = "invite"; }
                                     }
                                     PillButton {
                                         horizontal-stretch: 1; height: 32px; font-size: 12px;
                                         selected: root.join-mode == "manual";
-                                        label: UiText.tx(is-english, "Path B · Manual Endpoint + Cert", "路径 B · 手输端点与证书指纹");
+                                        label: UiText.tx(is-english, "Direct connection", "地址直连");
                                         clicked => { root.join-mode = "manual"; }
                                     }
                                 }
 
                                 if !root.active && root.join-mode == "invite" : VerticalLayout {
-                                    spacing: 6px;
+                                    spacing: 8px; alignment: start;
                                     Text {
                                         color: Theme.text-secondary; font-size: 12px;
-                                        text: UiText.tx(is-english, "Offline Invite Code (one-time token + host fingerprint):", "离线一次性邀请码（内含地址、令牌与房主指纹）：");
+                                        text: UiText.tx(is-english, "Paste the one-time invite from your host.", "粘贴房主分享的一次性邀请码。");
                                     }
                                     HorizontalLayout {
                                         height: 38px; spacing: 6px;
@@ -448,7 +519,7 @@ export component NetplayRoomOverlay inherits Rectangle {
                                             horizontal-stretch: 1; height: 38px; border-radius: 9px;
                                             background: Theme.bg-input; border-width: 1px;
                                             border-color: inv-input.has-focus ? Theme.focus-ring : Theme.border-subtle;
-                                            if inv-input.text == "" : Text {
+                                            if inv-input.text == "" && inv-input.preedit-text == "" : Text {
                                                 x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; overflow: elide;
                                                 color: Theme.text-tertiary; font-size: 12px;
                                                 text: UiText.tx(is-english, "Paste rbnp1:... invite code here", "点击右侧「粘贴」或按 Cmd+V 填入 rbnp1: 邀请码");
@@ -478,7 +549,7 @@ export component NetplayRoomOverlay inherits Rectangle {
                                 }
 
                                 if !root.active && root.join-mode == "manual" : VerticalLayout {
-                                    spacing: 6px;
+                                    spacing: 8px; alignment: start;
                                     HorizontalLayout {
                                         height: 36px; spacing: 8px;
                                         Text { width: 82px; text: UiText.tx(is-english, "Endpoint", "房主地址"); color: Theme.text-secondary; font-size: 12.5px; vertical-alignment: center; }
@@ -532,16 +603,33 @@ export component NetplayRoomOverlay inherits Rectangle {
 
                                 if !root.active : PillButton {
                                     width: parent.width; height: 42px;
-                                    accent: !root.in-single-player && root.game-supported;
-                                    label: UiText.tx(is-english, "Connect & Verify Fingerprint", "连接并校验证书与兼容清单");
+                                    accent: !root.in-single-player && !root.connecting;
+                                    label: root.connecting ? UiText.tx(is-english, "Connecting…", "正在连接…")
+                                        : UiText.tx(is-english, "Join room", "加入房间");
                                     clicked => { root.focus-home(); root.join-room(); }
+                                }
+                                if !root.active : Rectangle {
+                                    height: 112px; border-radius: 12px; background: Theme.bg-canvas;
+                                    VerticalLayout {
+                                        x: 14px; y: 12px; width: parent.width - 28px; spacing: 8px;
+                                        Text {
+                                            color: Theme.status-info; font-size: 13px; font-weight: 700;
+                                            text: UiText.tx(is-english, "Before you play", "开局前");
+                                        }
+                                        Text {
+                                            wrap: word-wrap; color: Theme.text-secondary; font-size: 13px;
+                                            text: root.join-mode == "invite"
+                                                ? UiText.tx(is-english, "Pick the original game archive. Keep matching parent and BIOS archives beside it and CHDs in the set folder.", "请选择原名街机归档。父集和 BIOS 放在同目录，CHD 放入游戏集同名文件夹，双方文件须一致。")
+                                                : UiText.tx(is-english, "Paste the host’s direct connection details to fill both fields. Compare the six digits before approval.", "粘贴房主复制的直连信息可同时填入地址和指纹。连接后，请与房主核对六位数字。");
+                                        }
+                                    }
                                 }
 
                                 if root.active : Rectangle {
-                                    width: parent.width; height: root.phase == "ended" ? 132px : 112px; border-radius: 12px;
+                                    width: parent.width; height: max(112px, status-box.preferred-height + 20px); border-radius: 12px;
                                     background: Theme.bg-canvas; border-width: 1px;
                                     border-color: root.phase == "ended" ? #F87171 : (root.sas-code != "" ? Theme.status-info : Theme.border-subtle);
-                                    VerticalLayout {
+                                    status-box := VerticalLayout {
                                         x: 12px; y: 10px; width: parent.width - 24px; spacing: 6px;
                                         Text {
                                             color: Theme.text-primary; font-size: 14px; font-weight: 800;
@@ -561,7 +649,8 @@ export component NetplayRoomOverlay inherits Rectangle {
                                                         ? (root.compat-ok
                                                             ? UiText.tx(is-english, "Game digest, core profile & timing match host.", "游戏摘要、核心版本与运行档案完全一致。")
                                                             : UiText.tx(is-english, "Incompatible: ", "检测到不兼容差异：") + root.compat-diffs)
-                                                        : UiText.tx(is-english, "Exchanging canonical SessionFingerprint…", "正在交换规范会话指纹…"));
+                                                        : root.needs-game ? UiText.tx(is-english, "Choose a matching local ROM above.", "游戏库中没有匹配项，请在上方选择本地 ROM。")
+                                                            : UiText.tx(is-english, "Matching local game…", "正在匹配本地游戏…"));
                                         }
                                         if root.local-match-label != "" && root.phase != "ended" : Text {
                                             color: Theme.status-ok; font-size: 12px; font-weight: 600;
@@ -578,9 +667,66 @@ export component NetplayRoomOverlay inherits Rectangle {
                         }
                     }
 
-                    // ═══ 右栏：房间兼容态 / 座位 / 延迟探测 / 开局与离房控制 ═══
-                    Rectangle {
-                        horizontal-stretch: 1;
+                    if root.role == "guest" && !root.active : Rectangle {
+                        x: room-card.narrow ? 0px : (parent.width + 16px) / 2;
+                        y: room-card.narrow ? 458px : 0px;
+                        width: room-card.narrow ? parent.width : (parent.width - 16px) / 2;
+                        height: room-card.narrow ? 440px : parent.height;
+                        border-radius: 14px;
+                        background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            x: 16px; y: 16px; width: parent.width - 32px; height: parent.height - 32px; spacing: 12px;
+                            HorizontalLayout {
+                                height: 34px;
+                                Text {
+                                    text: UiText.tx(is-english, "Nearby rooms", "附近房间") + "  ·  " + root.nearby.length;
+                                    vertical-alignment: center; color: Theme.text-primary; font-size: 16px; font-weight: 750;
+                                }
+                                PillButton {
+                                    width: 92px; height: 32px;
+                                    label: root.searching ? UiText.tx(is-english, "Scanning…", "搜索中…") : UiText.tx(is-english, "Refresh", "刷新");
+                                    clicked => { root.refresh-rooms(); }
+                                }
+                            }
+                            Text {
+                                wrap: word-wrap; color: Theme.text-secondary; font-size: 13px;
+                                text: UiText.tx(is-english, "After approval, RetroBox matches your library automatically. Games are never transferred.", "获准后自动匹配本地游戏库，无需提前选游戏。联机不会传输游戏文件。");
+                            }
+                            if root.nearby.length == 0 : Rectangle {
+                                vertical-stretch: 1; background: Theme.bg-canvas; border-radius: 12px;
+                                Text {
+                                    width: parent.width - 36px; x: 18px; height: parent.height;
+                                    wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center;
+                                    color: Theme.text-secondary; font-size: 13px;
+                                    text: root.searching ? UiText.tx(is-english, "Looking for public rooms…", "正在搜索局域网内的公开房间…")
+                                        : UiText.tx(is-english, "No public rooms found. Ask the host to enable visibility or paste an invite.", "未发现公开房间。请让房主开启「附近可见」，或在左侧粘贴邀请码。");
+                                }
+                            }
+                            if root.nearby.length > 0 : Flickable {
+                                mouse-drag-pan-enabled: true;
+                                vertical-stretch: 1; content-width: self.width;
+                                content-height: root.nearby.length * 52px;
+                                for endpoint[index] in root.nearby : PillButton {
+                                    y: index * 52px; width: parent.width; height: 44px; font-size: 13px;
+                                    selected: root.join-mode == "manual" && root.join-addr-input == endpoint;
+                                    label: UiText.tx(is-english, "Room ", "房间 ") + (index + 1) + "    ·    " + endpoint + "   →";
+                                    clicked => {
+                                        root.focus-home(); root.join-mode = "manual";
+                                        root.join-addr-input = endpoint; root.join-fp-input = "";
+                                    }
+                                }
+                            }
+                            Text {
+                                wrap: word-wrap; color: Theme.text-tertiary; font-size: 12px;
+                                text: UiText.tx(is-english, "Select a room, enter the host’s certificate fingerprint, then compare the six digits.", "点选房间可填入地址。向房主获取证书指纹，连接后核对六位数字。");
+                            }
+                        }
+                    }
+                    if root.role == "host" || root.active : Rectangle {
+                        x: room-card.narrow ? 0px : (parent.width + 16px) / 2;
+                        y: room-card.narrow ? 458px : 0px;
+                        width: room-card.narrow ? parent.width : (parent.width - 16px) / 2;
+                        height: room-card.narrow ? 440px : parent.height;
                         border-radius: 14px;
                         background: Theme.bg-surface;
                         border-width: 1px;
@@ -611,7 +757,7 @@ export component NetplayRoomOverlay inherits Rectangle {
                                     Text {
                                         width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center;
                                         color: root.game-supported ? Theme.status-ok : Theme.status-warn; font-size: 11.5px; font-weight: 700;
-                                        text: root.game-supported ? UiText.tx(is-english, "Core L1 ✓", "核心兼容 ✓") : UiText.tx(is-english, "Core L0", "未验证核心");
+                                        text: root.game-supported ? UiText.tx(is-english, "Core L1 ✓", "核心兼容 ✓") : UiText.tx(is-english, "Check pending", "核心待检");
                                     }
                                 }
                                 Rectangle {
@@ -688,7 +834,9 @@ export component NetplayRoomOverlay inherits Rectangle {
                                     color: root.probe-warning ? Theme.status-warn : Theme.text-secondary; font-size: 11px;
                                     text: root.probe-warning
                                         ? UiText.tx(is-english, "High RTT (>4 frames). Prefer wired or 5GHz LAN.", "链路延迟偏高（>4 帧），建议改用有线或 5GHz。")
-                                        : UiText.tx(is-english, "Probe peer RTT in lobby for optimal delay.", "双方入座后点击测速以推荐最优帧延迟 D。");
+                                        : root.selected-game.platform == "ARCADE"
+                                            ? UiText.tx(is-english, "Coin: 5 / Select · Start: Enter / Start", "默认投币 5 / Select · 开始 Enter / Start")
+                                            : UiText.tx(is-english, "Probe peer RTT in lobby for optimal delay.", "双方入座后点击测速以推荐最优帧延迟 D。");
                                 }
                                 if root.active : PillButton {
                                     x: parent.width - 108px; y: 15px; width: 96px; height: 34px; font-size: 11.5px;
@@ -719,7 +867,7 @@ export component NetplayRoomOverlay inherits Rectangle {
                                     PillButton {
                                         horizontal-stretch: 1; height: 34px; font-size: 12px;
                                         selected: root.local-ready;
-                                        label: root.local-ready
+                                        label: !root.can-ready ? UiText.tx(is-english, "Waiting", "等待匹配") : root.local-ready
                                             ? UiText.tx(is-english, "Unready", "取消准备")
                                             : UiText.tx(is-english, "Ready", "准备就绪");
                                         clicked => { if root.can-ready { root.toggle-ready(); } }
@@ -731,7 +879,7 @@ export component NetplayRoomOverlay inherits Rectangle {
                                         horizontal-stretch: 2; height: 38px; font-size: 13px;
                                         accent: root.can-start;
                                         label: UiText.tx(is-english, "Start LAN Match", "开始联机对战");
-                                        clicked => { root.start-match(); }
+                                        clicked => { if root.can-start { root.start-match(); } }
                                     }
                                     PillButton {
                                         horizontal-stretch: 1; height: 38px; font-size: 13px;

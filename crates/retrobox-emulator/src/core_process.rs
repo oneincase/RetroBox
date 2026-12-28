@@ -33,6 +33,10 @@ mod wire;
 use wire::*;
 #[path = "core_process/worker.rs"]
 mod worker;
+#[path = "core_process/arcade.rs"]
+pub mod arcade;
+#[path = "core_process/md_digest.rs"]
+pub mod md_digest;
 pub use worker::{raise_nofile_limit, worker};
 pub(crate) use worker::report_warmup;
 #[path = "core_process/lifecycle.rs"]
@@ -126,6 +130,24 @@ const WORKER_STATS: u8 = 17;
 
 const LIMIT: usize = 128 * 1024 * 1024;
 const FRAME_QUEUE_CAPACITY: usize = 3;
+// A queued SimFrame owns its PCM too. Allow a brief consumer stall in LAN mode.
+const LAN_FRAME_QUEUE_CAPACITY: usize = 6;
+
+fn trim_frame_queue<T>(queue: &mut VecDeque<T>, lan: bool) {
+    let cap = if lan { LAN_FRAME_QUEUE_CAPACITY } else { FRAME_QUEUE_CAPACITY };
+    while queue.len() > cap {
+        queue.pop_front();
+    }
+}
+
+#[test]
+fn lan_retains_short_backlog_with_a_hard_limit() {
+    let mut frames = VecDeque::from([1, 2, 3, 4, 5, 6, 7]);
+    trim_frame_queue(&mut frames, true);
+    assert_eq!(frames, [2, 3, 4, 5, 6, 7]);
+    trim_frame_queue(&mut frames, false);
+    assert_eq!(frames, [5, 6, 7]);
+}
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 const ZIP_EXTRACT_STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
 const WARMUP_FRAME_TIMEOUT: Duration = Duration::from_secs(90);
@@ -356,6 +378,8 @@ pub struct NetplayFrameOutput {
 }
 
 pub(crate) struct NetplayController {
+    arcade_files: Option<[u8; 32]>,
+    arcade_route: Option<retrobox_domain::netplay::ArcadeRoute>,
     phase: NetplayControlPhase,
     warmup_target: u32,
     warmup_done: u32,
@@ -369,6 +393,8 @@ pub(crate) struct NetplayController {
 impl NetplayController {
     pub(crate) fn new(warmup_target: u32, external_gate: Option<Box<dyn FrameGate>>) -> Self {
         Self {
+            arcade_files: None,
+            arcade_route: None,
             phase: NetplayControlPhase::PreStart,
             warmup_target,
             warmup_done: 0,
@@ -605,12 +631,27 @@ struct RemoteState {
     input_descriptors: Mutex<Vec<CoreInputDescriptor>>,
     controller_info: Mutex<[Vec<CoreControllerType>; MAX_CONTROLLER_PORTS]>,
     frames: Mutex<VecDeque<SimFrame>>,
+    lan_audio: OnceLock<super::audio::LanAudioFeed>,
     key_events: Mutex<VecDeque<(bool, String)>>,
     frame_seq: AtomicU64,
     netplay: Option<Mutex<NetplayController>>,
 }
 
 impl RemoteState {
+    fn publish_frame(&self, frames: &mut VecDeque<SimFrame>) {
+        self.feed_audio(frames.back().unwrap());
+        trim_frame_queue(frames, self.is_netplay());
+    }
+
+    fn feed_audio(&self, frame: &SimFrame) {
+        if let Some(feed) = self.lan_audio.get() {
+            if !self.paused.load(Ordering::Acquire) {
+                let offset = feed.submit(frame.frame_seq, &frame.audio, frame.sample_rate);
+                self.pacing_offset_ns.store(offset, Ordering::Relaxed);
+            }
+        }
+    }
+
     fn is_netplay(&self) -> bool {
         self.netplay.is_some()
     }
@@ -641,6 +682,7 @@ struct SpawnedChild {
 }
 
 pub struct Remote {
+    pub arcade_files: Option<[u8; 32]>,
     pub identity: String,
     pub rate: f64,
     pub fps: Option<f64>,
@@ -1536,6 +1578,9 @@ fn actor_loop(
     state: Arc<RemoteState>,
     ctrl_rx: mpsc::Receiver<CtrlMsg>,
 ) {
+    if state.is_netplay() {
+        prioritize_lan_thread();
+    }
     let mut s = BufferedStream::new(raw_s);
     let mut fps = if state.fps > 1.0 && state.fps < 1000.0 {
         state.fps
@@ -1687,6 +1732,7 @@ fn actor_loop(
 
         let tick_idx = state.ticks.fetch_add(1, Ordering::Relaxed) + 1;
         let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
+        let authorized_at = netplay_gate_step.as_ref().map(|_| Instant::now());
         let (ports, point, speed) = if let Some((_, _, gated_ports)) = netplay_gate_step {
             (gated_ports, None, 1u32)
         } else {
@@ -1763,6 +1809,7 @@ fn actor_loop(
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut q = state.frames.lock().unwrap();
                     q.push_back(SimFrame {
+                        queued_at: Instant::now(),
                         width: w,
                         height: h,
                         rgba: Arc::new(Vec::new()),
@@ -1775,14 +1822,13 @@ fn actor_loop(
                         pts_ns,
                         speed_multiplier: speed,
                     });
-                    while q.len() > FRAME_QUEUE_CAPACITY {
-                        q.pop_front();
-                    }
+                    state.publish_frame(&mut q);
                 } else if let Some((rgba, w, h)) = reply.image {
                     first_video_seen = true;
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut q = state.frames.lock().unwrap();
                     q.push_back(SimFrame {
+                        queued_at: Instant::now(),
                         width: w,
                         height: h,
                         rgba,
@@ -1795,13 +1841,12 @@ fn actor_loop(
                         pts_ns,
                         speed_multiplier: speed,
                     });
-                    while q.len() > FRAME_QUEUE_CAPACITY {
-                        q.pop_front();
-                    }
+                    state.publish_frame(&mut q);
                 } else if !reply.audio.is_empty() {
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let mut q = state.frames.lock().unwrap();
                     q.push_back(SimFrame {
+                        queued_at: Instant::now(),
                         width: 0,
                         height: 0,
                         rgba: Arc::new(Vec::new()),
@@ -1814,9 +1859,7 @@ fn actor_loop(
                         pts_ns,
                         speed_multiplier: speed,
                     });
-                    while q.len() > FRAME_QUEUE_CAPACITY {
-                        q.pop_front();
-                    }
+                    state.publish_frame(&mut q);
                 }
                 if reply.shutdown_requested {
                     return;
@@ -1831,29 +1874,32 @@ fn actor_loop(
         }
 
         // 精确节奏同步（结合音频时钟偏移并保证不累积迟滞；收窄自旋尾至 300µs 减少空转 CPU）
-        next_deadline += compute_paced_frame_duration(
+        let step = compute_paced_frame_duration(
             frame_time,
             speed,
             state.pacing_offset_ns.load(Ordering::Relaxed),
         );
+        let wake = if let Some(start) = authorized_at {
+            lan_next_wake(&mut next_deadline, start, step, step > frame_time)
+        } else {
+            next_deadline += step;
+            next_deadline
+        };
         let now = Instant::now();
-        if next_deadline > now {
-            let wait = next_deadline - now;
+        if wake > now {
+            let wait = wake - now;
             let spin = Duration::from_micros(300);
             if wait > spin {
                 thread::sleep(wait - spin);
             }
-            while Instant::now() < next_deadline {
+            while Instant::now() < wake {
                 std::hint::spin_loop();
             }
         } else {
-            // 联机抖动恢复：允许至多 2 帧温和追平窗口，超限则重锚防止无限追帧爆速。
-            if state.is_netplay() && now.saturating_duration_since(next_deadline) <= frame_time * 2 {
-                thread::yield_now();
-            } else {
+            if authorized_at.is_none() {
                 next_deadline = now;
-                thread::yield_now();
             }
+            thread::yield_now();
         }
     }
 }
@@ -1974,6 +2020,7 @@ fn build_remote_from_stream(
         .fps
         .map(|f| (f * 1000.0).round() as u32)
         .unwrap_or(0);
+    let arcade_files = netplay.as_ref().and_then(|c| c.arcade_files);
     let state = Arc::new(RemoteState {
         warmup: is_wiiu.then(WarmupSlot::default),
         rate: hs.rate,
@@ -2002,6 +2049,7 @@ fn build_remote_from_stream(
         input_descriptors: Mutex::new(hs.input_descriptors),
         controller_info: Mutex::new(hs.controller_info),
         frames: Mutex::new(VecDeque::with_capacity(FRAME_QUEUE_CAPACITY)),
+        lan_audio: OnceLock::new(),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
         netplay: netplay.map(Mutex::new),
@@ -2024,6 +2072,7 @@ fn build_remote_from_stream(
     };
 
     Ok(Remote {
+        arcade_files,
         identity: hs.identity,
         rate: hs.rate,
         fps: hs.fps,
@@ -2184,6 +2233,34 @@ impl Remote {
         display: DisplayOptions,
         gate: Option<Box<dyn FrameGate>>,
     ) -> io::Result<Self> {
+        Self::start_netplay_with_route(exe, rom, isolation, platform, display, gate, None)
+    }
+
+    pub fn start_netplay_with_route(
+        exe: &Path,
+        rom: &Path,
+        isolation: &LanIsolationConfig,
+        platform: &str,
+        display: DisplayOptions,
+        gate: Option<Box<dyn FrameGate>>,
+        route: Option<retrobox_domain::netplay::ArcadeRoute>,
+    ) -> io::Result<Self> {
+        let extras = platform == "arcade" && retrobox_domain::netplay::lan_arcade_set(rom)
+            .is_some_and(|set| arcade::dependency_attempts(&set, route.unwrap_or_else(|| retrobox_domain::netplay::ArcadeRoute::preferred(&set))) == [true]);
+        Self::start_netplay_with_files(exe, rom, isolation, platform, display, gate, route, extras)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_netplay_with_files(
+        exe: &Path,
+        rom: &Path,
+        isolation: &LanIsolationConfig,
+        platform: &str,
+        display: DisplayOptions,
+        gate: Option<Box<dyn FrameGate>>,
+        route: Option<retrobox_domain::netplay::ArcadeRoute>,
+        extras: bool,
+    ) -> io::Result<Self> {
         if isolation.save_dir.as_os_str().is_empty()
             || isolation.system_dir.as_os_str().is_empty()
             || retrobox_domain::netplay::paths_overlap(&isolation.save_dir, &isolation.system_dir)
@@ -2195,7 +2272,17 @@ impl Remote {
         }
         std::fs::create_dir_all(&isolation.save_dir)?;
         std::fs::create_dir_all(&isolation.system_dir)?;
-        let controller = NetplayController::new(isolation.warmup_frames, gate);
+        let mut controller = NetplayController::new(isolation.warmup_frames, gate);
+        let staged;
+        let rom = if platform == "arcade" {
+            let set = retrobox_domain::netplay::lan_arcade_set(rom).ok_or_else(invalid)?;
+            let route = route.unwrap_or_else(|| retrobox_domain::netplay::ArcadeRoute::preferred(&set));
+            controller.arcade_route = Some(route);
+            (staged, controller.arcade_files) = arcade::stage(isolation, rom, route, extras)?;
+            staged.as_path()
+        } else {
+            rom
+        };
         #[cfg(unix)]
         {
             Self::start_unix_inner(
@@ -2298,6 +2385,8 @@ impl Remote {
         cmd.env(ENV_DISPLAY_OPTS, encode_display_opts(display));
         if netplay_isolated {
             cmd.env(ENV_NETPLAY_ISOLATED, "1");
+            cmd.env("RETROBOX_NETPLAY_CORE", netplay.as_ref()
+                .and_then(|c| c.arcade_route).map_or("", |r| r.profile().core_stem));
         } else {
             cmd.env_remove(ENV_NETPLAY_ISOLATED);
         }
@@ -2592,6 +2681,8 @@ impl Remote {
         cmd.env(ENV_DISPLAY_OPTS, encode_display_opts(display));
         if netplay_isolated {
             cmd.env(ENV_NETPLAY_ISOLATED, "1");
+            cmd.env("RETROBOX_NETPLAY_CORE", netplay.as_ref()
+                .and_then(|c| c.arcade_route).map_or("", |r| r.profile().core_stem));
         } else {
             cmd.env_remove(ENV_NETPLAY_ISOLATED);
         }
@@ -2773,8 +2864,36 @@ impl Remote {
         self.state.is_netplay()
     }
 
+    /// Serialize attachment with publication so the pending prefix is fed exactly once.
+    pub fn attach_lan_audio(&self, output: &super::AudioOutput, last_seq: u64) {
+        if !self.is_netplay() {
+            return;
+        }
+        let frames = self.state.frames.lock().unwrap();
+        if self.state.lan_audio.set(output.lan_feed(last_seq)).is_ok() {
+            for frame in frames.iter() {
+                self.state.feed_audio(frame);
+            }
+        }
+    }
+
+    pub fn has_lan_audio(&self) -> bool {
+        self.state.lan_audio.get().is_some()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.state.paused.load(Ordering::Acquire)
+    }
+
     pub fn set_paused(&self, paused: bool) {
         self.state.paused.store(paused, Ordering::Release);
+        if paused {
+            if let Some(feed) = self.state.lan_audio.get() {
+                let _frames = self.state.frames.lock().unwrap();
+                feed.pause();
+                self.set_pacing_offset_ns(0);
+            }
+        }
         if let Some(mtx) = &self.state.netplay {
             mtx.lock().unwrap().set_paused(paused);
         }
@@ -3211,6 +3330,76 @@ impl Drop for Remote {
     }
 }
 
+// Keep the ideal clock separate from the earliest safe wake. Discarding the
+// whole delay on every late commit makes repeated short waits drain the audio.
+fn lan_next_wake(
+    deadline: &mut Instant,
+    start: Instant,
+    step: Duration,
+    above_audio_target: bool,
+) -> Instant {
+    // Recover bounded scheduler gaps over several authorized frames. Rebasing
+    // at two frames permanently lost ~50 ms on every 60 ms scheduling stall.
+    let late = start.saturating_duration_since(*deadline);
+    // A positive pacing adjustment means PCM has already recovered. Retire
+    // residual debt before a refill turns into an overflow. Keep small jitter.
+    if late > step * 5 || (above_audio_target && late > step / 4) {
+        *deadline = start;
+    }
+    *deadline += step;
+    (*deadline).max(start + step - step / 4)
+}
+
+#[test]
+fn lan_caps_catch_up_after_commit_wait() {
+    let t = Instant::now();
+    let ms = Duration::from_millis;
+    let mut deadline = t;
+    let mut start = t + ms(12);
+    for expected in [24, 36, 48, 64] {
+        start = lan_next_wake(&mut deadline, start, ms(16), false);
+        assert_eq!(start, t + ms(expected));
+    }
+    assert_eq!(lan_next_wake(&mut deadline, t + ms(150), ms(16), false), t + ms(166));
+}
+
+#[test]
+fn lan_retires_catch_up_debt_after_audio_refill() {
+    let mut deadline = Instant::now();
+    let start = deadline + Duration::from_millis(55);
+    let step = Duration::from_millis(17);
+    assert_eq!(lan_next_wake(&mut deadline, start, step, true), start + step);
+    assert_eq!(deadline, start + step);
+}
+
+#[test]
+fn repeated_sixty_ms_stalls_recover_without_bursts_or_clock_drift() {
+    let step = Duration::from_millis(16);
+    let origin = Instant::now();
+    let mut deadline = origin;
+    let mut start = origin;
+    for i in 0..360 {
+        if i % 30 == 0 {
+            start += Duration::from_millis(60);
+        }
+        let wake = lan_next_wake(&mut deadline, start, step, false);
+        assert!(wake >= start + step * 3 / 4);
+        start = wake;
+        if i % 30 == 29 {
+            assert_eq!(start, origin + step * (i + 1));
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "core_process/tests.rs"]
 mod tests;
+
+
+fn prioritize_lan_thread() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: only changes the calling thread, with a valid QoS and relative priority.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}

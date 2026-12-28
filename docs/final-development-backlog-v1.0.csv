@@ -71,3 +71,12 @@ EMU-007,P1,接入 PS Vita 核心（vita3k_libretro）,"BE, PLAT, LEGAL",INPUT-00
 EMU-008,P1,接入 Wii U 基线（cemu_libretro / parallel-gx2）,"BE, PLAT, LEGAL",INPUT-005,7 天,"代码/UI/脚本已落地（v0.3 M3.2）：wiiu 档案（兼容 cemu_libretro/parallel_gx2_libretro）、.wua/.wux/.wud/.iso/.elf/Loadiine/NUS 消歧、REQ_WIIU 可选 keys.txt、Apple MoltenVK 基线与 Win/Linux GL 4.5、cemu_* 翻译与构建配方",cargo test 全工作区与 cargo xwin 通过；三端 probe_abi、MoltenVK 实机出帧与切屏验证待核心编译后复测（M3.3 切原生 Metal）
 GFX-006,P1,实现 macOS 15+ Cemu 原生 Metal 离屏 SHM 与跨进程 IOSurface 零拷贝,"GFX, BE, PLAT",EMU-008,10 天,"已落地（v0.3 M3.3）：parallel-gx2 补丁（cemu-libretro-{01-metal-headless,02-metal-backend}.patch，无 NSView 离屏 m_compositeTexture + 4 槽全局 'BGRA' IOSurface 环 + Step 2 SHM + RETRO_HW_CONTEXT_METAL=13 / RETRO_HW_RENDER_INTERFACE_METAL=8）、跨进程 SHM_SLOT_IOSURFACE_ID=0xFE 与 apple_bridge.m 零拷贝 MetalFX/光流/CGLTexImageIOSurface2D",已编译 cemu_libretro.dylib 通过 ABI 与默认 Metal 实测；IOSurfaceLookup->MetalFX/光流及 IPC 零拷贝单测通过；合法 Wii U ROM 实机 3D 几何着色器出帧与吞吐对比待 QA 阶段配合游戏镜像复验
 QA-005,P1,完成 v0.3 28 平台打包、文档/图标/中文化与 10 分钟长稳验收,"QA, UI, OPS","EMU-007, GFX-006",5 天,"代码与工程收口已落地（v0.3 M3.4–M3.5）：.wua/Loadiine 内嵌 iconTex.{png,tga} 提取、全工作区/Info.plist (15.0/0.3.0)/三端清单与打包脚本升版、ubuntu-22.04/macos-15/windows-2022 全 26 核 CI、licenses/ 归档与 macOS vita3k_libretro.dylib/cemu_libretro.dylib 实编打包","check-docs.py 0 断链、cargo test --locked 与 cargo xwin 全过、28 平台 ABI 探针全通、RetroBox.app 装配通过；Linux Ubuntu 22.04 readelf/Windows CI 与合法 PSV/Wii U ROM 10 分钟长稳待复测"
+LAN-E1,P1,修复开局与同房重开的跨流乱序失步,"BE, QA",LAN-B、LAN-C,—,已完成会话与门控统一预填、冲突检查和回归测试,初始提交提前、迟到及零延迟场景均通过两局第 59、119 帧核对，冲突输入停止执行
+LAN-E2,P1,联机关键消息可靠入队、核心准备超时与退出清理,"BE, QA",LAN-E1,—,已完成有界保序等待、后台准备、迟到结果隔离和异常清场,队满时有序交付或断开，初始化超时双方结束，断开后客机返回房间且个人存档不变
+LAN-E3,P2,长局缓存回收、完整失步轨迹与邀请状态一致性,"BE, QA",LAN-E2,—,已完成滚动淘汰、临时文件记录和房主邀请确认,10 万帧缓存有界，重开前后双方轨迹逐字节一致，撤销及过期旧码不可用
+LAN-E4,P1,双机实核长局、弱网、慢盘和异常断连,"BE, QA",LAN-E3,—,已完成 NES 无界面双机专项与回归，发行端完整矩阵待验收,检查点独立计时，慢盘不阻塞锁步，异常断流退出后可重建，初始摘要不一致不导出伪轨迹
+LAN-E5,P1,统一 FCEUmm 发行核心与跨平台初始状态，验证实际游戏音画,"BE, QA",LAN-E4,—,构建统一及现有环境回归完成，Windows 与双桌面真机待验收,固定源码与编译选项，核对初始摘要、SRAM、检查点和音画，拒绝过期发行核心
+LAN-E6,P1,优化实时音画并补齐长局统计与双桌面发行验收工具,"BE, QA",LAN-E5,—,已实现缓冲恢复、等待统计和双报告校验，双桌面实机待验收,按窗口核对帧间隔、音频回调、欠载与缓存，检查同局音画一致及末帧验证
+LAN-E7,P1,高负载音频连续性和双桌面发行长测,"BE, QA",LAN-E6,—,受控压力与同机 30 分钟回环通过，极端负载及双桌面实机待验收,界面停取画面时继续提交音频，核对每端 PCM、欠载与帧间隔，区分回环长测和双桌面发行报告
+LAN-E8,P1,极端负载下音频调度、队列延迟与双桌面验收,"BE, QA",LAN-E7,—,连续停顿、超额并发及 30 分钟回环通过，双桌面实机待验收,验证反复调度停顿、超额 CPU 并发和缓冲回落，双桌面拒绝同机接口与缺失延迟统计
+LAN-E9,P1,编译、系统索引和磁盘叠加负载及同帧音画验收,"BE, QA",LAN-E8,—,已接入混合负载与 v4 时序检查，双桌面实机待验收,验证并发编译、索引覆盖、磁盘回读和音画连续性，双桌面要求可见窗口及同帧时序

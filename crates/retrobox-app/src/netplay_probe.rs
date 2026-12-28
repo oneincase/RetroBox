@@ -172,8 +172,9 @@ impl ProbeConfig {
     pub fn for_rom(exe_path: PathBuf, rom_path: PathBuf) -> Self {
         Self {
             exe_path,
+            platform: retrobox_domain::netplay::lan_game_profile(&rom_path)
+                .map_or("unknown", |p| p.platform).to_owned(),
             rom_path,
-            platform: "nes".to_owned(),
             frames: 100_000,
             runs: 3,
             checkpoint_interval: 60,
@@ -257,6 +258,19 @@ pub fn scripted_2p_input(frame: u64, seed: u64) -> [NetplayPortInput; 4] {
         NetplayPortInput::default(),
         NetplayPortInput::default(),
     ]
+}
+
+fn probe_input(cfg: &ProbeConfig, frame: u64) -> [NetplayPortInput; 4] {
+    if cfg.platform == "arcade" && frame < 620 {
+        let buttons = match frame {
+            220..=229 | 260..=269 | 300..=309 | 340..=349 => BTN_SELECT,
+            380..=389 | 440..=449 | 520..=529 => BTN_START,
+            _ => 0,
+        };
+        let pad = NetplayPortInput::from_buttons(buttons);
+        return [pad, pad, Default::default(), Default::default()];
+    }
+    scripted_2p_input(frame, cfg.trace_seed)
 }
 
 fn apply_fault_injection(
@@ -458,7 +472,7 @@ pub fn localize_first_diverging_frame(
                 }));
             }
             for f in 0..=mid {
-                let ports_a = scripted_2p_input(f, cfg.trace_seed);
+                let ports_a = probe_input(cfg, f);
                 let ports_b = apply_fault_injection(ports_a, f, cfg.fault_injection_b);
                 let need_av = cfg.check_av_equality && f >= lo;
                 let (oa, ob) = step_both(&ra, &rb, f, 1, &ports_a, &ports_b, need_av)?;
@@ -559,7 +573,7 @@ fn run_single_pair(
         let mut final_audio = [0u8; 32];
 
         for f in 0..cfg.frames {
-            let ports_a = scripted_2p_input(f, cfg.trace_seed);
+            let ports_a = probe_input(cfg, f);
             let ports_b = apply_fault_injection(ports_a, f, cfg.fault_injection_b);
             let _ = chain.advance(f, 1, &ports_a);
             let is_last = f + 1 == cfg.frames;
@@ -904,12 +918,17 @@ fn run_and_print(name: &str, cfg: &ProbeConfig, verify_localize: bool) -> Result
                 );
             }
             if verify_localize {
-                let target_f = (cfg.frames / 2).min(137);
+                let target_f = if cfg.platform == "arcade" { 568 } else { (cfg.frames / 2).min(137) };
                 let mut bad_cfg = cfg.clone();
                 bad_cfg.frames = target_f + 40;
                 bad_cfg.runs = 1;
                 bad_cfg.switch_control = false;
-                bad_cfg.fault_injection_b = Some((target_f, 1, BTN_A));
+                let button = match cfg.platform.as_str() {
+                    "nes" => BTN_A,
+                    "arcade" => BTN_RIGHT | BTN_B,
+                    _ => BTN_RIGHT,
+                };
+                bad_cfg.fault_injection_b = Some((target_f, 1, button));
                 match run_dual_process_probe(&bad_cfg) {
                     Ok(_) => {
                         eprintln!("FAIL verify_localize: injected fault at frame {target_f} did not trigger mismatch");

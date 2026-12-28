@@ -5,7 +5,7 @@ use retrobox_domain::netplay::{NetplayPortInput, NETPLAY_PORTS};
 use std::collections::{BTreeMap, VecDeque};
 
 pub const MAX_INPUT_AHEAD_FRAMES: u64 = 12;
-pub const MAX_DIAGNOSTIC_HISTORY_FRAMES: usize = 600;
+pub use retrobox_domain::netplay::NETPLAY_HISTORY_FRAMES as MAX_DIAGNOSTIC_HISTORY_FRAMES;
 const TRACE_MAGIC: &[u8; 8] = b"RBTRACE1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +44,7 @@ impl TimelineHostCollector {
         self.epoch = new_epoch;
         self.next_commit_frame = resume_from_frame;
         self.pending.clear();
+        self.committed.clear();
         self.conflict_frozen = false;
     }
 
@@ -100,7 +101,21 @@ impl TimelineHostCollector {
             };
         }
 
-        let slots = self.pending.entry(target_frame).or_insert([None; NETPLAY_PORTS]);
+        if target_frame < self.next_commit_frame
+            || target_frame
+                > self
+                    .next_commit_frame
+                    .saturating_add(MAX_INPUT_AHEAD_FRAMES)
+        {
+            return InputIntakeOutcome::OutOfWindow {
+                frame: target_frame,
+                min_executed: min_executed_frame,
+            };
+        }
+        let slots = self
+            .pending
+            .entry(target_frame)
+            .or_insert([None; NETPLAY_PORTS]);
         if let Some(prev) = slots[seat as usize] {
             if prev == input {
                 return InputIntakeOutcome::DuplicateIdempotent;
@@ -139,6 +154,9 @@ impl TimelineHostCollector {
                 ports[idx] = slots[idx].unwrap_or_default();
             }
             self.committed.insert(f, ports);
+            if self.committed.len() > MAX_DIAGNOSTIC_HISTORY_FRAMES {
+                self.committed.pop_first();
+            }
             self.next_commit_frame += 1;
             ready.push((f, ports));
         }
@@ -195,13 +213,7 @@ impl OfflineTraceLog {
         out.extend_from_slice(&self.rom_sha256);
         out.extend_from_slice(&(self.frames.len() as u64).to_be_bytes());
         for ports in &self.frames {
-            for p in ports {
-                out.extend_from_slice(&p.buttons.to_be_bytes());
-                out.extend_from_slice(&p.lx.to_be_bytes());
-                out.extend_from_slice(&p.ly.to_be_bytes());
-                out.extend_from_slice(&p.rx.to_be_bytes());
-                out.extend_from_slice(&p.ry.to_be_bytes());
-            }
+            out.extend_from_slice(&trace_frame(ports));
         }
         out
     }
@@ -236,9 +248,345 @@ impl OfflineTraceLog {
     }
 }
 
+// Only this thread may touch the temporary file, including flush on Drop.
+// A cancelled room retains its permit until any pending disk operation returns.
+static TRACE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+const TRACE_BATCH: usize = 128;
+const QUEUED_BATCHES: usize = 32;
+type FrozenTrace = std::sync::Arc<[u8]>;
+type TraceResult = Result<FrozenTrace, &'static str>;
+
+enum TraceJob {
+    Append(Vec<u8>),
+    #[cfg(test)]
+    Barrier(std::sync::mpsc::Sender<()>),
+    Finish {
+        checkpoint: u64,
+        tail: Vec<u8>,
+    },
+}
+
+struct TraceWriter {
+    jobs: std::sync::mpsc::SyncSender<TraceJob>,
+    result: std::sync::mpsc::Receiver<TraceResult>,
+}
+
+impl TraceWriter {
+    fn start(
+        hash: [u8; 32],
+        open: impl FnOnce() -> std::io::Result<std::fs::File> + Send + 'static,
+    ) -> Result<Self, &'static str> {
+        use std::io::Write;
+        let permit = TRACE_SLOTS
+            .try_acquire()
+            .map_err(|_| "trace writers busy")?;
+        let (jobs, rx) = std::sync::mpsc::sync_channel(QUEUED_BATCHES);
+        let (tx, result) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("retrobox-trace".into())
+            .spawn(move || {
+                let _permit = permit;
+                let run = || {
+                    let file = open().map_err(|_| "trace temporary file unavailable")?;
+                    let mut buf = std::io::BufWriter::with_capacity(32 * 1024, file);
+                    while let Ok(job) = rx.recv() {
+                        let bytes = match &job {
+                            #[cfg(test)]
+                            TraceJob::Barrier(done) => {
+                                let _ = done.send(());
+                                continue;
+                            }
+                            TraceJob::Append(bytes) | TraceJob::Finish { tail: bytes, .. } => bytes,
+                        };
+                        buf.write_all(bytes).map_err(|_| "trace write failed")?;
+                        if let TraceJob::Finish { checkpoint, .. } = job {
+                            return read_prefix(buf, hash, checkpoint);
+                        }
+                    }
+                    Err("trace cancelled")
+                };
+                let _ = tx.send(run());
+            })
+            .map_err(|_| "trace writer unavailable")?;
+        Ok(Self { jobs, result })
+    }
+}
+
+pub(crate) struct TraceRecorder {
+    pub rom_sha256: [u8; 32],
+    frames: u64,
+    batch: Vec<u8>,
+    writer: Option<TraceWriter>,
+    finishing: bool,
+    result: Option<TraceResult>,
+}
+
+impl TraceRecorder {
+    pub fn new(rom_sha256: [u8; 32]) -> Self {
+        Self {
+            rom_sha256,
+            frames: 0,
+            batch: Vec::new(),
+            writer: None,
+            finishing: false,
+            result: None,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new(self.rom_sha256);
+    }
+
+    pub fn error(&self) -> Option<&'static str> {
+        self.result.as_ref().and_then(|r| r.as_ref().err().copied())
+    }
+
+    fn finish(&mut self, result: TraceResult) {
+        self.result = Some(result);
+        self.writer = None;
+    }
+
+    fn enqueue(&mut self, job: TraceJob) {
+        use std::sync::mpsc::TrySendError;
+        if self.writer.is_none() {
+            match TraceWriter::start(self.rom_sha256, tempfile::tempfile) {
+                Ok(writer) => self.writer = Some(writer),
+                Err(e) => return self.finish(Err(e)),
+            }
+        }
+        let writer = self.writer.as_ref().unwrap();
+        match writer.jobs.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => self.finish(Err("trace incomplete: disk queue full")),
+            Err(TrySendError::Disconnected(_)) => {
+                let result = writer
+                    .result
+                    .try_recv()
+                    .unwrap_or(Err("trace writer stopped"));
+                self.finish(result);
+            }
+        }
+    }
+
+    pub fn record(&mut self, frame: u64, ports: [NetplayPortInput; NETPLAY_PORTS]) {
+        if self.result.is_some() || self.finishing {
+            return;
+        }
+        if frame != self.frames {
+            return self.finish(Err("trace incomplete: non-contiguous execution"));
+        }
+        self.batch.extend_from_slice(&trace_frame(&ports));
+        self.frames += 1;
+        if self.batch.len() == TRACE_BATCH * 40 {
+            let batch = std::mem::take(&mut self.batch);
+            self.enqueue(TraceJob::Append(batch));
+        }
+    }
+
+    pub fn freeze(&mut self, checkpoint: u64) -> Option<TraceResult> {
+        use std::sync::mpsc::TryRecvError;
+        if self.result.is_none() && !self.finishing {
+            if checkpoint >= self.frames {
+                self.finish(Err("trace incomplete: checkpoint not executed"));
+            } else {
+                self.finishing = true;
+                let tail = std::mem::take(&mut self.batch);
+                self.enqueue(TraceJob::Finish { checkpoint, tail });
+            }
+        }
+        if let Some(writer) = &self.writer {
+            match writer.result.try_recv() {
+                Ok(result) => self.finish(result),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => self.finish(Err("trace writer stopped")),
+            }
+        }
+        self.result.clone()
+    }
+}
+
+fn read_prefix(
+    mut buf: std::io::BufWriter<std::fs::File>,
+    hash: [u8; 32],
+    checkpoint: u64,
+) -> TraceResult {
+    use std::io::{Read, Seek, Write};
+    let count = checkpoint + 1;
+    let len = usize::try_from(count)
+        .ok()
+        .and_then(|n| n.checked_mul(40))
+        .and_then(|n| n.checked_add(48))
+        .ok_or("trace length overflow")?;
+    buf.flush().map_err(|_| "trace flush failed")?;
+    let file = buf.get_mut();
+    file.rewind().map_err(|_| "trace seek failed")?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| "trace too large")?;
+    bytes.extend_from_slice(TRACE_MAGIC);
+    bytes.extend_from_slice(&hash);
+    bytes.extend_from_slice(&count.to_be_bytes());
+    bytes.resize(len, 0);
+    file.read_exact(&mut bytes[48..])
+        .map_err(|_| "trace read failed")?;
+    Ok(std::sync::Arc::<[u8]>::from(bytes))
+}
+
+fn trace_frame(ports: &[NetplayPortInput; NETPLAY_PORTS]) -> [u8; 40] {
+    let mut out = [0; 40];
+    for (bytes, port) in out.chunks_exact_mut(10).zip(ports) {
+        bytes[..2].copy_from_slice(&port.buttons.to_be_bytes());
+        for (dst, axis) in bytes[2..]
+            .chunks_exact_mut(2)
+            .zip([port.lx, port.ly, port.rx, port.ry])
+        {
+            dst.copy_from_slice(&axis.to_be_bytes());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_inputs_cannot_repopulate_history_or_survive_resume() {
+        let mut seats = [SeatOwner::Empty; NETPLAY_PORTS];
+        seats[0] = SeatOwner::Host;
+        let mut timeline = TimelineHostCollector::new(1, seats);
+        let input = NetplayPortInput::from_buttons(1);
+        for frame in 0..100_000 {
+            assert_eq!(
+                timeline.push_input(1, frame, 0, SeatOwner::Host, input, frame as i64 - 1),
+                InputIntakeOutcome::Accepted
+            );
+            assert_eq!(timeline.drain_ready_commits().len(), 1);
+            assert!(timeline.committed.len() <= MAX_DIAGNOSTIC_HISTORY_FRAMES);
+        }
+        assert!(matches!(
+            timeline.push_input(1, 1, 0, SeatOwner::Host, input, 99_999),
+            InputIntakeOutcome::OutOfWindow { .. }
+        ));
+        assert!(timeline.pending.is_empty());
+        assert_eq!(
+            timeline.push_input(1, 99_999, 0, SeatOwner::Host, input, 99_999),
+            InputIntakeOutcome::DuplicateIdempotent
+        );
+        timeline.reset_epoch(2, 100_003);
+        assert!(timeline.committed.is_empty());
+    }
+
+    fn await_trace(trace: &mut TraceRecorder, checkpoint: u64) -> TraceResult {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(result) = trace.freeze(checkpoint) {
+                return result;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn blocked_trace_disk_is_bounded_and_does_not_hold_up_rematch() {
+        let mut trace = TraceRecorder::new([7; 32]);
+        let (release, blocked) = std::sync::mpsc::channel();
+        trace.writer = Some(
+            TraceWriter::start(trace.rom_sha256, move || {
+                let _ = blocked.recv_timeout(std::time::Duration::from_secs(5));
+                tempfile::tempfile()
+            })
+            .unwrap(),
+        );
+        let ports = [NetplayPortInput::default(); NETPLAY_PORTS];
+        for frame in 0..(TRACE_BATCH * (QUEUED_BATCHES + 1)) as u64 {
+            trace.record(frame, ports);
+        }
+        assert_eq!(trace.error(), Some("trace incomplete: disk queue full"));
+        assert_eq!(
+            trace.freeze(59),
+            Some(Err("trace incomplete: disk queue full"))
+        );
+        trace.reset();
+        trace.record(0, ports);
+        let bytes = await_trace(&mut trace, 0).unwrap();
+        assert_eq!(OfflineTraceLog::decode(&bytes).unwrap().frames, vec![ports]);
+        release.send(()).unwrap();
+        assert_eq!(trace.freeze(0), Some(Ok(bytes)));
+    }
+
+    #[test]
+    fn slow_disk_freeze_polls_without_blocking_and_reports_io_failure() {
+        let mut trace = TraceRecorder::new([7; 32]);
+        let (release, blocked) = std::sync::mpsc::channel();
+        trace.writer = Some(
+            TraceWriter::start(trace.rom_sha256, move || {
+                blocked
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                Err(std::io::Error::other("simulated slow disk error"))
+            })
+            .unwrap(),
+        );
+        trace.record(0, [NetplayPortInput::default(); NETPLAY_PORTS]);
+        assert!(trace.freeze(0).is_none());
+        release.send(()).unwrap();
+        assert_eq!(
+            await_trace(&mut trace, 0),
+            Err("trace temporary file unavailable")
+        );
+    }
+
+    #[test]
+    fn trace_spools_long_match_trims_tail_and_refuses_gaps() {
+        let mut trace = TraceRecorder::new([1; 32]);
+        let mut expected = OfflineTraceLog {
+            rom_sha256: [1; 32],
+            frames: Vec::new(),
+        };
+        for frame in 0..100_000 {
+            let ports = [NetplayPortInput {
+                buttons: frame as u16,
+                lx: -32768,
+                ly: -42,
+                rx: 3,
+                ry: 32767,
+            }; NETPLAY_PORTS];
+            trace.record(frame, ports);
+            // This CPU-only producer can generate 100k frames in milliseconds.
+            // Synchronize with the writer independently of scheduler speed.
+            // The blocked-disk case above exercises the real saturation policy.
+            if (frame + 1).is_multiple_of((TRACE_BATCH * QUEUED_BATCHES / 2) as u64) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                trace.enqueue(TraceJob::Barrier(tx));
+                rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            }
+            if frame <= 99_959 {
+                expected.frames.push(ports);
+            }
+        }
+        assert!(trace.batch.len() < TRACE_BATCH * 40);
+        assert_eq!(
+            &*await_trace(&mut trace, 99_959).unwrap(),
+            expected.encode()
+        );
+        trace.reset();
+        trace.record(0, [NetplayPortInput::default(); NETPLAY_PORTS]);
+        assert_eq!(
+            OfflineTraceLog::decode(&await_trace(&mut trace, 0).unwrap())
+                .unwrap()
+                .frames
+                .len(),
+            1
+        );
+        trace.reset();
+        trace.record(1, [NetplayPortInput::default(); NETPLAY_PORTS]);
+        assert!(await_trace(&mut trace, 1).is_err());
+        trace.reset();
+        assert!(await_trace(&mut trace, 0).is_err());
+    }
 
     #[test]
     fn collector_enforces_seat_ownership_idempotency_window_and_conflict_freeze() {
@@ -253,22 +601,50 @@ mod tests {
         );
         // Unauthorized guest trying to write host seat 0 is rejected.
         assert_eq!(
-            col.push_input(1, 0, 0, SeatOwner::Guest { participant_id: 2 }, NetplayPortInput::from_buttons(1), -1),
+            col.push_input(
+                1,
+                0,
+                0,
+                SeatOwner::Guest { participant_id: 2 },
+                NetplayPortInput::from_buttons(1),
+                -1
+            ),
             InputIntakeOutcome::UnauthorizedSeat { seat: 0 }
         );
         assert_eq!(
-            col.push_input(1, 0, 0, SeatOwner::Host, NetplayPortInput::from_buttons(1), -1),
+            col.push_input(
+                1,
+                0,
+                0,
+                SeatOwner::Host,
+                NetplayPortInput::from_buttons(1),
+                -1
+            ),
             InputIntakeOutcome::Accepted
         );
         assert!(col.drain_ready_commits().is_empty()); // waiting for seat 1
 
         // Identical duplicate packet is idempotent.
         assert_eq!(
-            col.push_input(1, 0, 0, SeatOwner::Host, NetplayPortInput::from_buttons(1), -1),
+            col.push_input(
+                1,
+                0,
+                0,
+                SeatOwner::Host,
+                NetplayPortInput::from_buttons(1),
+                -1
+            ),
             InputIntakeOutcome::DuplicateIdempotent
         );
         assert_eq!(
-            col.push_input(1, 0, 1, SeatOwner::Guest { participant_id: 2 }, NetplayPortInput::from_buttons(4), -1),
+            col.push_input(
+                1,
+                0,
+                1,
+                SeatOwner::Guest { participant_id: 2 },
+                NetplayPortInput::from_buttons(4),
+                -1
+            ),
             InputIntakeOutcome::Accepted
         );
         let ready = col.drain_ready_commits();
@@ -279,7 +655,14 @@ mod tests {
 
         // Out of MAX_INPUT_AHEAD_FRAMES window (12) is rejected.
         assert_eq!(
-            col.push_input(1, 14, 0, SeatOwner::Host, NetplayPortInput::from_buttons(0), 0),
+            col.push_input(
+                1,
+                14,
+                0,
+                SeatOwner::Host,
+                NetplayPortInput::from_buttons(0),
+                0
+            ),
             InputIntakeOutcome::OutOfWindow {
                 frame: 14,
                 min_executed: 0,
@@ -288,7 +671,14 @@ mod tests {
 
         // Conflicting input for already committed frame 0 freezes timeline.
         assert_eq!(
-            col.push_input(1, 0, 1, SeatOwner::Guest { participant_id: 2 }, NetplayPortInput::from_buttons(9), 0),
+            col.push_input(
+                1,
+                0,
+                1,
+                SeatOwner::Guest { participant_id: 2 },
+                NetplayPortInput::from_buttons(9),
+                0
+            ),
             InputIntakeOutcome::ConflictFrozen { frame: 0, seat: 1 }
         );
         assert!(col.conflict_frozen);

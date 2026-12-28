@@ -290,7 +290,9 @@ export component DetailPauseOverlay inherits Rectangle {
                     width: parent.width; height: 36px;
                     accent: UiText.supports-netplay-hint(detail.platform);
                     focused: menu-index == 16;
-                    label: UiText.supports-netplay-hint(detail.platform)
+                    label: detail.platform == "ARCADE"
+                        ? UiText.tx(is-english, "LAN · Check arcade set", "局域网联机（检查街机游戏集）")
+                        : UiText.supports-netplay-hint(detail.platform)
                         ? UiText.tx(is-english, "LAN Netplay (2P Co-op · L1)", "局域网联机（同屏双人 · L1）")
                         : UiText.tx(is-english, "LAN Netplay (Unsupported Core)", "局域网联机（当前核心未验证）");
                     clicked => { root.open-netplay-for-detail(); }
