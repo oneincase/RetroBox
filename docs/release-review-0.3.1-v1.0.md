@@ -20,15 +20,15 @@
 
 - P1-02 拒绝缺少便携标记或混有卸载程序的目录。移除清理命令，保留同卷备份，启动命令失败时尝试恢复。已验证脚本结构，新增 Windows 原生复制回归，待远端执行及实包文件占用测试。正式签名包仍须单独验收。
 
-- P1-06 Unix 和 Windows 的核心启动入口在等待旧核心保存超时后返回可重试错误。修正最后一个回收任务退出与新任务注册的竞态。双任务占用同目录满四秒触发超时，其他目录及释放后重试通过。 实机仍须单独验收。
+- P1-06 Unix 和 Windows 的核心启动入口在等待旧核心保存超时后返回可重试错误。修正最后一个回收任务退出与新任务注册的竞态。双任务占用同目录满四秒触发超时，其他目录及释放后重试通过。实机仍须单独验收。
 
-- P1-05 退出游戏或应用时等待电池存档写入。失败时保留暂停的核心并提示重试。模拟目录不可用和连续两次替换失败，确认旧档不变、新档分别留在 .srm.pending-*，重试成功。待实机核对提示和暂停恢复。 实机仍须单独验收。
+- P1-05 退出游戏或应用时等待电池存档写入。失败时保留暂停的核心并提示重试。模拟目录不可用和连续两次替换失败，确认旧档不变、新档分别留在 .srm.pending-*，重试成功。待实机核对提示和暂停恢复。实机仍须单独验收。
 
-- P1-04 应用包和 AppImage 使用独立同卷暂存及回滚目录，启动命令失败时恢复旧版。已验证模拟应用恢复和 AppImage 已有备份保护。仍缺断电恢复、低空间实测和新进程健康回执。 正式签名包仍须单独验收。
+- P1-04 应用包和 AppImage 使用独立同卷暂存及回滚目录，启动命令失败时恢复旧版。已验证模拟应用恢复和 AppImage 已有备份保护。仍缺断电恢复、低空间实测和新进程健康回执。正式签名包仍须单独验收。
 
 ## 冻结候选前
 
-1. [修复前的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52524966353) 中 Linux 和文档通过，Windows 失败，macOS 取消。本轮将 [LAN 枚举](../crates/retrobox-android/src/netplay_lobby.rs#L40) 的可变变量限制在 Unix 分支，针对先前的 Windows unused_mut 报错。[复跑](https://github.com/oneincase/RetroBox/actions/runs/52529061505)中 macOS、Linux、文档通过，Windows 暴露桌面 netplay_session 四处同类告警，已补平台限定。P0-04 增加独立重跑。核对日志中适配器及 `upscale and MCFI verified`，若无后端提前返回则不计为 GPU 验收。仍需 Windows 实体 GPU 证据。
+1. [修复前的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52524966353) 中 Linux 和文档通过，Windows 失败，macOS 取消。本轮将 [LAN 枚举](../crates/retrobox-android/src/netplay_lobby.rs#L40) 的可变变量限制在 Unix 分支，针对先前的 Windows unused_mut 报错。[复跑](https://github.com/oneincase/RetroBox/actions/runs/52529061505)中 macOS、Linux、文档通过，Windows 暴露桌面 netplay_session 四处同类告警，已补平台限定。P0-04 增加独立重跑。核对日志中适配器及 `upscale and MCFI verified`，若无后端提前返回则不计为 GPU 验收。[第二轮 Windows](https://github.com/oneincase/RetroBox/actions/runs/52531295164/job/162525144010) 独立重跑已见完成标记，使用 Microsoft Basic Render Driver（DX12、CPU）。全量检查在联机测试导入处失败，已限定 Unix。仍需串行全量和 Windows 实体 GPU 证据。
 2. 在最终发布 SHA 上复跑三端 CI，Beta 工作流会跳过内置桌面 CI，需独立核验。不能用本机通过代替远端结果。
 3. GitHub [公开 RC1](https://github.com/oneincase/RetroBox/releases/tag/beta-latest) 为 Latest、prerelease=false，另有空的同名草稿。实取[稳定清单](https://github.com/oneincase/RetroBox/releases/latest/download/release-v1.json)返回 beta / 0.3.1-rc.1，[稳定客户端会拒绝](../crates/retrobox-app/src/updater.rs#L369)。先归档 RC1，核对两条 Release 的 ID 和标签指向，修正预发布标记，复验无稳定版时的提示。下一轮 Beta 核对标签实际 SHA 和资产。正式版只从验收 SHA 创建 v0.3.1 草稿，签收后再设 Latest。
 4. [原审计第 3 节](pre-release-code-audit-v1.0.md)逐项补关闭证据。P1-01 至 04 覆盖 macOS ZIP 软链接、Windows 便携目录清理、安装模式严格匹配和回滚失败。P1-05 至 09 覆盖 SRAM 写入报错、旧核心保存完成、同步账户切换一致性、手柄切换 UI 等待及核心来源固定。未逐项重做故障注入。
