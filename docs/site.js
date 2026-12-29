@@ -49,7 +49,7 @@ const platforms = {
   家用机: [
     ['FC / NES','FCEUmm','红白机'], ['SFC / SNES','Snes9x','超任'],
     ['Nintendo 64','Mupen64Plus-Next','N64'], ['GameCube / Wii','Dolphin','GC NGC'],
-    ['Wii U','Cemu'], ['PlayStation','PCSX-ReARMed','PS1 PSX'],
+    ['Wii U','Cemu','NUS Loadiine WUA'], ['PlayStation','PCSX-ReARMed','PS1 PSX'],
     ['PlayStation 2','PCSX2','PS2'], ['Master System','Genesis Plus GX','SMS'],
     ['Mega Drive','Genesis Plus GX','MD'], ['Sega CD','Genesis Plus GX','MCD'],
     ['32X','PicoDrive'], ['Saturn','Beetle Saturn','土星 SS'], ['Dreamcast','ParaLLEl DC','DC'],
@@ -58,11 +58,11 @@ const platforms = {
   掌机: [
     ['GB / GBC','Gambatte','Game Boy'], ['Game Boy Advance','mGBA'],
     ['Nintendo DS','melonDS','NDS'], ['Nintendo 3DS','Citra'], ['PSP','PPSSPP'],
-    ['PS Vita','Vita3K','PSV'], ['Game Gear','Genesis Plus GX','GG'],
+    ['PS Vita','Vita3K','PSV VPK'], ['Game Gear','Genesis Plus GX','GG'],
     ['WonderSwan','Beetle WonderSwan','WS'], ['Neo Geo Pocket','Beetle NeoPop','NGP']
   ],
   街机: [['Arcade','FBNeo / MAME 2003-Plus','街机']],
-  网页与移动端: [['Adobe Flash','Ruffle','SWF'], ['Java J2ME','FreeJ2ME','JAR']]
+  网页与移动端: [['Adobe Flash','Ruffle','SWF Flash'], ['Java J2ME','FreeJ2ME','JAR Java J2ME Android']]
 };
 
 function makeOptions(container, labels, choose) {

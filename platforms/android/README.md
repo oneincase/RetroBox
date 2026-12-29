@@ -1,14 +1,14 @@
 # RetroBox Android 多核心构建与测试指南
 
-ARM64 宿主通过 NativeActivity、Slint 1.19.1 与内置 21 款 Libretro 核心（覆盖 23 大平台，含 Sega CD/32X/Saturn/PC-FX/MAME 2003-Plus、Dreamcast `Flycast`、GameCube `Dolphin` 与 Nintendo 3DS `Citra`）运行从系统选择器导入的各平台游戏私有副本。Debug 包名为 `com.retrobox.debug`，Release 候选包名为 `com.retrobox`（默认 `0.3.1-a6-rc.1` / `versionCode 9`），两者相互隔离。应用不附带游戏 ROM 或商业 BIOS，完整数据边界与兼容说明见 [隐私与兼容性声明](./PRIVACY.md)。支持 7 套多布局屏幕按键（Classic / L+R 肩键 / 4 键菱形 / Handheld3D PSP&DC / ConsoleN64 / ConsolePS1 / ConsoleNintendo3D GC&3DS）、NDS/3DS `切屏` 布局轮换与触屏触控笔、P1–P4 手柄输入与 6 轴体感、局域网双人联机（LAN Netplay），以及本地即时存档与跨端 SRAM/槽位同步。
+ARM64 宿主通过 NativeActivity、Slint 1.19.1 与内置 **26 款 Libretro 核心（覆盖 28 大平台，与桌面端全面对齐）**运行从系统选择器或目录扫描导入的各平台游戏私有副本。在原 21 核心基础上新增 **PS2（`PCSX2`）**、**Wii U（`Cemu`）**、**PS Vita（`Vita3K`）**、**Flash（`Ruffle`）** 与 **Java J2ME（`FreeJ2ME`，经独立 `:j2me` 进程 [`FreeJ2meService`](./app/src/main/java/com/retrobox/j2me/FreeJ2meService.java) 与 `assets/freej2me/freej2me-android.dex` 宿主执行）**。Debug 包名为 `com.retrobox.debug`，Release 候选包名为 `com.retrobox`（默认 `0.3.1-a6-rc.1` / `versionCode 9`），两者相互隔离。应用不附带游戏 ROM 或商业 BIOS，完整数据边界与兼容说明见 [隐私与兼容性声明](./PRIVACY.md)。支持默认横屏锁定切换（`OrientationLockHelper`）、7 套多布局屏幕按键（含 Xbox / PS / Switch 提示与 4 键菱形）、NDS / 3DS / Wii U `切屏` 布局轮换、Flash 虚拟键盘与触控笔、P1–P4 手柄输入与 6 轴体感、局域网双人联机（LAN Netplay），以及本地即时存档（含非即时档平台保护）与跨端 SRAM/槽位同步。
 
 ## 首页、游戏库和收藏
 
-0.3.1 延续桌面卡片与响应式导航样式。首页固定视口展示最近游玩与平台入口，底部「按平台进入」胶囊栏覆盖全 23 大平台（`NES`、`GB/C`、`GBA`、`SNES`、`MD`、`CD`、`32X`、`SS`、`PC-FX`、`SMS`、`GG`、`PCE`、`2600`、`WS`、`NGP`、`ARCADE`、`N64`、`PS1`、`NDS`、`PSP`、`DC`、`GC`、`3DS`）。游戏库按可用宽度排成多列，每张卡片展示对应平台图标、变体徽标与核心名称。
+0.3.1 延续桌面卡片与响应式导航样式。首页固定视口展示最近游玩与平台入口，底部「按平台进入」胶囊栏覆盖全 28 大平台（`NES`、`GB/C`、`GBA`、`SNES`、`MD`、`CD`、`32X`、`SS`、`PC-FX`、`SMS`、`GG`、`PCE`、`2600`、`WS`、`NGP`、`ARCADE`、`N64`、`PS1`、`PSP`、`NDS`、`DC`、`GC`、`3DS`、`PS2`、`Wii U`、`PSV`、`Flash`、`Java`）。游戏库按可用宽度排成多列，每张卡片展示对应平台图标、变体徽标与核心名称。
 
-- 顶栏从左到右依次覆盖搜索、局域网联机（LAN）、同步、设置和导入（以及方向锁定切换）。点击搜索或手柄 Select 展开页内实时搜索框，支持名称、平台/变体缩写或摘要前缀，多个词用空格分开；点「完成」收起焦点、叉号清空，或按系统返回逐层清除关键词。点击排序切换名称和最近游玩，首页始终优先显示最近游戏。
-- 点详情标题旁的铅笔可修改本机显示名，原文件、摘要和存档不变（街机包额外保存原始 `setname` 并在启动前硬链接隔离运行目录供 FBNeo 识别驱动）。详情与顶栏亦提供「LAN Netplay」入口，支持同局域网房主开房（二维码/邀请码/mDNS 发现）与客机匹配本地游戏开局（与单机运行互斥，隔离根目录 `<app_root>/lan-tmp/`）。
-- 设置页横屏分栏，窄屏分类在上。「核心与 BIOS」列明内置 21 款 ARM64 核心及各自锁定提交、渲染后端、GPL/MPL/非商业许可与 `PPSSPP`/`freebios`/`dolphin-emu/Sys` 资源状态。排序、按键大小、位置、透明度保存在本机。按系统返回退出设置或在暂停菜单完成调整后生效并保存。
+- 顶栏从左到右依次覆盖搜索、局域网联机（LAN）、同步、设置和导入（以及横/竖屏方向锁定切换）。点击搜索或手柄 Select 展开页内实时搜索框，支持名称、平台/变体缩写或摘要前缀，多个词用空格分开；点「完成」收起焦点、叉号清空，或按系统返回逐层清除关键词。点击排序切换名称和最近游玩，首页始终优先显示最近游戏。
+- 点详情标题旁的铅笔可修改本机显示名，原文件、摘要和存档不变（街机包额外保存原始 `setname` 并在启动前硬链接隔离运行目录供 FBNeo 识别驱动；Wii U NUS `title.tmd` / Loadiine `.rpx` 与 PS Vita 解包目录经目录扫描以 `bundle` 形式导入）。详情与顶栏亦提供「LAN Netplay」入口，支持同局域网房主开房（二维码/邀请码/mDNS 发现）与客机匹配本地游戏开局（与单机运行互斥，隔离根目录 `<app_root>/lan-tmp/`）。
+- 设置页横屏分栏，窄屏分类在上。「核心与 BIOS」显示 **`核心 26/26`**，列明内置 26 款 ARM64 核心及各自锁定提交、渲染后端（含 PS2 `VK_KHR_push_descriptor` / GLES 3.1 / 软件自适应回退）、GPL/MPL/非商业许可与 `PPSSPP`/`freebios`/`dolphin-emu/Sys`/`pcsx2/bios`/`vita3k/*.pup`/`Cemu/keys.txt` 资源状态。排序、按键大小、位置、透明度保存在本机。按系统返回退出设置或在暂停菜单完成调整后生效并保存。
 
 - 「换封面」通过系统选择器导入 PNG 或 JPEG，最大 12 MiB，每边不超过 4096 像素。仅保存裁切后的本地缩略图。收藏与封面不会上传。
 - 「读取选中槽位」通过详情页 2×5 `0–9` 网格选槽，圆点表示检测到本地或暂停保存的存档文件，启动时再校验兼容性。「从头开始」跳过自动即时档，保留游戏原生电池数据。继续游玩后会照常写入自动档。
@@ -36,7 +36,7 @@ RETROBOX_ANDROID_KEY_ALIAS=... \
 
 `--release` 模式使用 `[profile.mobile-release]`（`opt-level = 3` / `lto = "thin"`）与 R8 混淆裁剪（`proguard-rules.pro` 保留 JNI 宿主回调），禁止关闭调试签名校验，并将 R8 `mapping.txt`、独立 `native-debug-symbols.zip` 与包内 `BUNDLE-METADATA/com.android.tools.build.debugsymbols/` 完整原生符号一并归档；同时关闭 `checks.rs` 与所有 `InstrumentedTest` JNI 导出。
 
-[多核心脚本](../../prototype/scripts/build-cores-android.sh)（内部调用 [FCEUmm 脚本](../../prototype/scripts/build-fceumm-android.sh)）首次从上游拉取 21 个核心固定提交的源码归档（含 PPSSPP 子模块与 `assets/PPSSPP/assets`、`dolphin-emu/Sys/{totaldb.dsy,codehandler.bin}`、`assets/freebios/{bios7.bin,bios9.bin}` 与 `fbneo`/`citra` 补丁），按 SHA-256 校验后缓存。Gradle 的 --offline 只控制 Gradle 自身；首次拉取缺失源码需联网，已缓存后支持全离线构建。APK 与 AAB 向 `arm64-v8a` 目录写入宿主与全部 21 个核心 `.so`（共 22 枚 ELF），并在 `assets/licenses/` 下打包 `RetroBox-LICENSE`、`THIRD_PARTY.md`、`PRIVACY.md`、`NES_CORE.md`、`CORES.md`、`freebios-README.txt`、`build-android.sh`、`build-cores-android.sh` 与各核心子目录的源码/脚本/许可。构建脚本检查全部 22 个 ELF 的架构、`0x4000` LOAD 对齐、NativeActivity 入口、全 21 核心 ABI 符号、全量许可/资产归档、ZIP 对齐、apksigner v2/v3 签名、清单 `allowBackup=false`、非 debuggable 标志及 AAB 全部 21 枚核心与宿主原生 `.so.dbg` 符号目录。[手动 CI](../../.github/workflows/android.yml) 通过 `workflow_dispatch` 的 `build_mode=debug|release` 复用同一脚本。静态检查不能替代 16 KiB 真机与真机长稳测试。
+[多核心脚本](../../prototype/scripts/build-cores-android.sh)（内部调用 [FCEUmm 脚本](../../prototype/scripts/build-fceumm-android.sh)）首次从上游拉取 26 个核心固定提交的源码归档（含 PPSSPP 子模块与 `assets/PPSSPP/assets`、`dolphin-emu/Sys/{totaldb.dsy,codehandler.bin}`、`assets/freebios/{bios7.bin,bios9.bin}`、`assets/freej2me/freej2me-android.dex` 及 `fbneo`/`citra`/`cemu`/`vita3k`/`ruffle`/`freej2me` 补丁），按 SHA-256 校验后缓存。Gradle 的 --offline 只控制 Gradle 自身；首次拉取缺失源码需联网，已缓存后支持全离线构建。APK 与 AAB 向 `arm64-v8a` 目录写入宿主与全部 26 个核心 `.so`（共 27 枚 ELF，零 `libc++_shared.so` 依赖），并在 `assets/licenses/` 下打包 `RetroBox-LICENSE`、`THIRD_PARTY.md`、`PRIVACY.md`、`NES_CORE.md`、`CORES.md`、`freebios-README.txt`、`build-android.sh`、`build-cores-android.sh` 与各核心子目录的源码/脚本/许可。构建脚本检查全部 27 个 ELF 的架构、`0x4000` LOAD 对齐、NativeActivity 入口、全 26 核心 ABI 符号、全量许可/DEX/资产归档、ZIP 对齐、apksigner v2/v3 签名、清单 `allowBackup=false`、非 debuggable 标志及 AAB 全部 26 枚核心与宿主原生 `.so.dbg` 符号目录。[手动 CI](../../.github/workflows/android.yml) 通过 `workflow_dispatch` 的 `build_mode=debug|release` 复用同一脚本；全 26 核心已于 `RetroBoxA0`（`-gpu host`）及 **小米 15（`24129PN74C` / Android 17 / Adreno 830）** 完成仪器测试（`OK (15 tests)`）与实机运行验证，静态检查不能替代 `16 KiB` 内核页真机与长时间热控测试。
 
 ## 离线导入与移除
 

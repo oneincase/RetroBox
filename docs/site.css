@@ -33,9 +33,9 @@ p {color:var(--muted);margin:0;line-height:1.85}
 .intro p {font-size:clamp(16px,1.28vw,19px);color:#d4d7ec}
 .buttons {gap:16px;margin:32px 0 23px}
 .primary {background:linear-gradient(#ff9968,#ff7850);border-color:#ffae82;color:#211327;box-shadow:0 4px #b5443e,0 8px 26px #eb5a4933}
-.systems {gap:8px;color:#d1d2e7;font:500 14px system-ui}
+.systems {gap:8px;flex-wrap:wrap;color:#d1d2e7;font:500 14px system-ui}
 .systems svg {width:17px;height:17px}
-.systems svg:not(:first-child) {margin-left:13px}
+.systems svg:not(:first-child) {margin-left:10px}
 .device {width:57%;container-type:inline-size;transform:rotate(-6deg) translateY(-1vw);perspective:1100px;filter:drop-shadow(-2px 28px 20px #08052580)}
 .shell {height:48cqw;background:linear-gradient(165deg,#fff9e8,#ece4da 70%,#d4c6bf);border-radius:8cqw 8cqw 10cqw 10cqw;position:relative;display:flex;align-items:center;box-shadow:inset 0 .65cqw .3cqw #fffef9,inset 0 -.6cqw .45cqw #baafa9,0 .45cqw #82797b,0 1.7cqw #a89fa3,0 2.2cqw #655f70,0 2.5cqw #24203a}
 .shell:before,.shell:after {content:"";position:absolute;top:-1.15cqw;width:17%;height:1.25cqw;background:#373548;border-radius:3cqw 3cqw 0 0;z-index:-1;box-shadow:inset 0 .4cqw #777586}
@@ -88,7 +88,7 @@ details[open] summary:after {content:"−"}
 details p {max-width:780px;margin-top:16px}
 #download {text-align:center;background:radial-gradient(ellipse at bottom,#392449,transparent 80%)}
 #download .label {justify-content:center}
-.downloads {list-style:none;display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin:36px auto 28px;padding:0;max-width:1050px}
+.downloads {list-style:none;display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin:36px auto 28px;padding:0;max-width:1220px}
 .downloads li {padding:26px clamp(18px,2vw,32px);border:1px solid var(--line);border-radius:14px;background:#16192ee0}
 .downloads h3 {margin:0;font:750 24px/1.4 system-ui}
 .downloads span,.downloads p {font-size:14px;color:var(--muted)}
@@ -112,6 +112,7 @@ body:has(dialog[open]) {overflow:hidden}
   .button {padding:0 15px}
   article {column-gap:10px}
   article svg {width:32px}
+  .downloads {grid-template-columns:repeat(2,1fr);max-width:760px}
   .gallery {grid-template-columns:1fr}
   .choices {display:flex;flex-wrap:wrap}
 }
