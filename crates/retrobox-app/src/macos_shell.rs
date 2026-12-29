@@ -71,7 +71,7 @@ pub(crate) fn prepare_iosurface_image(
     height: u32,
     slot: u32,
     lease: Option<std::sync::Arc<retrobox_video::enhance::NativeSurfaceLease>>,
-) -> Option<slint::Image> {
+) -> Option<(slint::Image, std::num::NonZeroU32)> {
     #[cfg(target_os = "macos")]
     {
         let idx = slot as usize;
@@ -102,7 +102,7 @@ pub(crate) fn prepare_iosurface_image(
         }
         .origin(slint::BorrowedOpenGLTextureOrigin::TopLeft)
         .build();
-        Some(img)
+        Some((img, tex_id))
     }
     #[cfg(not(target_os = "macos"))]
     {

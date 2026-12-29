@@ -7,6 +7,7 @@ mod env;
 mod ffi;
 mod options;
 mod options_zh;
+mod psp_audio;
 pub(crate) mod pgm_clock;
 pub mod render_fit;
 mod vfs;
@@ -24,7 +25,7 @@ pub use callbacks::{
     send_keyboard_event, sensor_active_mask, set_disc_index, set_save_directory,
     set_system_directory, take_core_message,
 };
-pub use core::{set_startup_progress_hook, LibretroCore};
+pub use core::{set_startup_progress_hook, DetachedCoreLibrary, LibretroCore};
 pub(crate) use core::{extract_zip_disc, zip_needs_extraction, LocalFrame, WorkerFrame};
 #[cfg(test)]
 use core::{extract_zip_wiiu, extract_zip_wiiu_with_addons, resolve_wiiu_addon_paths};
@@ -707,7 +708,7 @@ mod frontend_tests {
             std::ffi::CString::new("Save hardware shader cache to disk; enabled|disabled").unwrap();
         let k_layout = std::ffi::CString::new("citra_layout_option").unwrap();
         let v_layout = std::ffi::CString::new(
-            "Screen layout positioning; Default Top-Bottom Screen|Side by Side",
+            "Screen layout positioning; Single Screen Only|Default Top-Bottom Screen|Side by Side",
         )
         .unwrap();
         let vars = [
@@ -741,7 +742,7 @@ mod frontend_tests {
         );
         assert_eq!(
             snapshot.get("citra_layout_option"),
-            Some(&"Single Screen Only".to_owned())
+            Some(&"Default Top-Bottom Screen".to_owned())
         );
         assert_eq!(snapshot.get("citra_swap_screen"), Some(&"Top".to_owned()));
 

@@ -68,6 +68,8 @@ pub enum SimCmd {
     SetDiscIndex(u32, mpsc::SyncSender<Result<(u32, u32), String>>),
     /// 调节快进倍速（1× / 2× / 4×）。
     SetSpeed(u32),
+    /// 向核心键盘回调发送按压/释放事件（用于 Ruffle Flash / FreeJ2ME 等核心）。
+    Keyboard(bool, String),
     /// 请求退出模拟线程。
     Quit,
 }
@@ -105,6 +107,7 @@ pub struct SimThread {
     ticks: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     pacing_offset_ns: Arc<AtomicI64>,
+    core: Mutex<Option<Arc<Mutex<LibretroCore>>>>,
     done_rx: Mutex<Option<Receiver<()>>>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
@@ -115,7 +118,10 @@ pub(crate) fn compute_paced_frame_duration(base_frame: Duration, speed: u32, off
     if speed > 1 || offset_ns == 0 {
         return base;
     }
-    let clamped = offset_ns.clamp(-1_500_000, 1_500_000);
+    // Normal DRC requests at most 1.2 ms. Citra can request a longer
+    // drain interval after a burst, never more than a nominal frame.
+    let max_delay = (base.as_nanos().min(12_000_000)) as i64;
+    let clamped = offset_ns.clamp(-1_500_000, max_delay);
     let adjusted_ns = (base.as_nanos() as i128 + i128::from(clamped)).max(1_000_000) as u64;
     Duration::from_nanos(adjusted_ns)
 }
@@ -143,6 +149,7 @@ impl SimThread {
         let thread_paused = Arc::clone(&paused);
         let pacing_offset_ns = Arc::new(AtomicI64::new(0));
         let thread_pacing = Arc::clone(&pacing_offset_ns);
+        let retained_core = Arc::clone(&core);
         let join = thread::Builder::new()
             .name("retrobox-sim".to_owned())
             .spawn(move || {
@@ -156,6 +163,11 @@ impl SimThread {
                     thread_pacing,
                     capacity,
                 );
+                // Bionic/POSIX 线程退出前需解除 EGLCurrent，便于宿主线程接管析构而不触发 EGL_BAD_ACCESS；
+                // 同时保持 SimThread 持有核心 Arc 直到线程彻底跑完 pthread_key 清理后再触发 dlclose。
+                if crate::libretro::hw_render_is_gl() {
+                    retrobox_video::gl_frontend::cgl_set(0);
+                }
                 let _ = done_tx.send(());
             })
             .expect("spawn sim thread");
@@ -166,6 +178,7 @@ impl SimThread {
             ticks,
             paused,
             pacing_offset_ns,
+            core: Mutex::new(Some(retained_core)),
             done_rx: Mutex::new(Some(done_rx)),
             join: Mutex::new(Some(join)),
         }
@@ -226,6 +239,10 @@ impl SimThread {
         let _ = self.cmd_tx.send(SimCmd::SetSpeed(speed.clamp(1, 4)));
     }
 
+    pub fn send_keyboard_event(&self, down: bool, key: &str) {
+        let _ = self.cmd_tx.send(SimCmd::Keyboard(down, key.to_owned()));
+    }
+
     pub fn disc_status(&self) -> Option<(u32, u32)> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.cmd_tx.send(SimCmd::DiscStatus(tx)).ok()?;
@@ -270,27 +287,51 @@ impl SimThread {
     }
 
     pub fn stop_with_timeout(&self, timeout: Duration) -> bool {
+        let (exited, core_ref) = self.stop_core_join(timeout);
+        drop(core_ref);
+        exited
+    }
+
+    /// 停止模拟线程、等待其完成 TLS 析构并卸载核心，但剥离动态库句柄交由调用方在所有使用过它的线程退出后再 `dlclose`。
+    pub fn stop_and_unload_detaching(
+        &self,
+        timeout: Duration,
+    ) -> Option<crate::libretro::DetachedCoreLibrary> {
+        let (exited, core_ref) = self.stop_core_join(timeout);
+        if !exited {
+            return None;
+        }
+        let arc = core_ref?;
+        let Ok(mut guard) = arc.lock() else {
+            return None;
+        };
+        Some(unsafe { guard.unload_and_detach_library() })
+    }
+
+    fn stop_core_join(&self, timeout: Duration) -> (bool, Option<Arc<Mutex<LibretroCore>>>) {
         self.paused.store(true, Ordering::Release);
         let _ = self.cmd_tx.send(SimCmd::Quit);
         let join = self.join.lock().ok().and_then(|mut g| g.take());
         let done_rx = self.done_rx.lock().ok().and_then(|mut g| g.take());
+        let core_ref = self.core.lock().ok().and_then(|mut g| g.take());
         let Some(join) = join else {
-            return true;
+            return (true, core_ref);
         };
         let exited = done_rx
             .map(|rx| rx.recv_timeout(timeout).is_ok())
             .unwrap_or(false);
         if exited {
             let _ = join.join();
-            true
+            (true, core_ref)
         } else {
-            // 核心仍卡在 retro_run() 中：在独立回收线程里收尾，立即把控制权还给 UI。
+            // 核心仍卡在 retro_run() 中：在独立回收线程里等其退出后再释放 Arc，绝不提前卸载其代码页。
             let _ = thread::Builder::new()
                 .name("retrobox-sim-reaper".to_owned())
                 .spawn(move || {
                     let _ = join.join();
+                    drop(core_ref);
                 });
-            false
+            (false, None)
         }
     }
 }
@@ -400,6 +441,9 @@ fn sim_loop(
                 }
                 Ok(SimCmd::SetSpeed(s)) => {
                     speed = s.clamp(1, 4);
+                }
+                Ok(SimCmd::Keyboard(down, key)) => {
+                    crate::libretro::send_keyboard_event(down, &key);
                 }
                 Ok(SimCmd::Quit) => return,
                 Err(TryRecvError::Empty) => break,
@@ -525,8 +569,29 @@ fn sim_loop(
 /// 有界 frame queue 入队：超过 capacity 丢最旧的帧。
 fn push_bounded(queue: &mut VecDeque<SimFrame>, frame: SimFrame, capacity: usize) {
     queue.push_back(frame);
+    trim_local_frames(queue, capacity);
+}
+
+/// Video may skip ahead while the consumer is busy. Carry at most 50 ms
+/// of stereo PCM in the oldest remaining frame, never across rate/speed changes.
+pub(crate) fn trim_local_frames(queue: &mut VecDeque<SimFrame>, capacity: usize) {
     while queue.len() > capacity {
-        queue.pop_front();
+        let mut old = queue.pop_front().unwrap();
+        let Some(next) = queue.front_mut() else { break };
+        if old.audio.is_empty()
+            || old.speed_multiplier != 1
+            || next.speed_multiplier != 1
+            || old.sample_rate != next.sample_rate
+        {
+            continue;
+        }
+        let limit = (next.sample_rate.clamp(0.0, 192_000.0) * 0.050) as usize * 2;
+        let keep = limit.saturating_sub(next.audio.len()).min(old.audio.len()) & !1;
+        if keep > 0 {
+            old.audio.drain(..old.audio.len() - keep);
+            old.audio.extend_from_slice(&next.audio);
+            next.audio = old.audio;
+        }
     }
 }
 
@@ -564,6 +629,31 @@ mod tests {
     }
 
     #[test]
+    fn dropped_video_preserves_recent_pcm_in_order_at_normal_speed() {
+        let mut q = VecDeque::new();
+        for i in 1..=6 {
+            let mut f = frame(i);
+            f.audio = vec![i as i16; 735 * 2];
+            push_bounded(&mut q, f, 2);
+        }
+        assert_eq!(q.len(), 2);
+        let pcm = &q[0].audio;
+        assert_eq!(pcm.len(), 2205 * 2);
+        assert_eq!([pcm[0], pcm[1470], pcm[2940]], [3, 4, 5]);
+        assert_eq!(q[1].audio, vec![6; 1470]);
+        let mut changed = frame(7);
+        changed.sample_rate = 48000.0;
+        changed.audio = vec![7; 1600];
+        push_bounded(&mut q, changed, 1);
+        assert_eq!(q[0].audio, vec![7; 1600]);
+        let mut fast = frame(8);
+        fast.sample_rate = 48000.0;
+        fast.speed_multiplier = 2;
+        push_bounded(&mut q, fast, 1);
+        assert!(q[0].audio.is_empty());
+    }
+
+    #[test]
     fn frame_queue_keeps_all_below_capacity() {
         let mut q = VecDeque::new();
         push_bounded(&mut q, frame(7), 4);
@@ -589,6 +679,7 @@ mod tests {
             ticks: Arc::new(AtomicU64::new(0)),
             paused: Arc::new(AtomicBool::new(false)),
             pacing_offset_ns: Arc::new(AtomicI64::new(0)),
+            core: Mutex::new(None),
             done_rx: Mutex::new(Some(done_rx)),
             join: Mutex::new(Some(join)),
         };
@@ -632,6 +723,7 @@ mod tests {
             ticks: Arc::new(AtomicU64::new(3)),
             paused: Arc::new(AtomicBool::new(false)),
             pacing_offset_ns: Arc::new(AtomicI64::new(0)),
+            core: Mutex::new(None),
             done_rx: Mutex::new(None),
             join: Mutex::new(None),
         };

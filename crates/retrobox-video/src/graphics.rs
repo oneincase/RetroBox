@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
+pub mod color;
 pub mod effects;
 pub mod gpu;
 pub mod regions;
@@ -14,13 +15,16 @@ pub mod temporal;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
+    // Old profiles infer the unfiltered preset once, before editing sampling.
+    pub pixel_preset: Option<bool>,
+    pub color: color::Color,
     pub aspect:u32, pub zoom:u32, pub linear:bool, pub effect:u32, pub strength:u32, pub crop:u32, pub internal:u32,
     // PSP option indices. Old display-v1 profiles inherit PPSSPP defaults.
     pub anisotropy:u32, pub upscale:u32, pub msaa:u32,
     pub enhance: crate::enhance::EnhanceOptions,
 }
 impl Default for Options {
-    fn default()->Self{Self{aspect:0,zoom:0,linear:true,effect:0,strength:50,crop:0,internal:1,anisotropy:4,upscale:0,msaa:0,enhance:crate::enhance::EnhanceOptions::default()}}
+    fn default()->Self{Self{color:color::Color::default(),pixel_preset:None,aspect:0,zoom:0,linear:true,effect:0,strength:50,crop:0,internal:1,anisotropy:4,upscale:0,msaa:0,enhance:crate::enhance::EnhanceOptions::default()}}
 }
 impl Options {
     pub fn normalize(mut self,nds:bool)->Self{
@@ -34,18 +38,29 @@ impl Options {
         self.upscale=self.upscale.min(4);
         self.msaa=self.msaa.min(3);
         self.enhance=self.enhance.normalize();
+        self.color = self.color.normalized();
         self
     }
     pub fn preset(self)->usize {
-        match (self.zoom,self.linear,self.effect){
-            (1,false,0)=>0,(0,true,0)=>1,(1,false,1)=>2,(_,_,2)=>3,(_,_,3)=>4,_=>5
+        if self.effect == 0 {
+            usize::from(!self.pixel_preset.unwrap_or(!self.linear))
+        } else {
+            effects::known_id(self.effect) as usize + 1
+        }
+    }
+    pub fn preset_label(self, en: bool) -> &'static str {
+        match (self.preset(), en) {
+            (0, true) => "Pixel", (0, false) => "清晰像素",
+            (1, true) => "Soft", (1, false) => "柔和平滑",
+            _ => effects::label(self.effect, en),
         }
     }
     pub fn adjust(&mut self,row:i32,d:i32,internal_count:u32){
         let cycle=|n:u32,count:i32|(n as i32+d).rem_euclid(count) as u32;
         match row {
             1=>{
-                let i=cycle(self.preset().min(4) as u32,5);
+                let i=cycle(self.preset() as u32,effects::COUNT + 1);
+                self.pixel_preset=Some(i==0);
                 self.zoom=if i==1{0}else{1};
                 self.linear=i==1||i==3;
                 self.effect=i.saturating_sub(1);
@@ -53,8 +68,10 @@ impl Options {
             }
             2=>self.aspect=cycle(self.aspect,5),
             3=>self.zoom=cycle(self.zoom,8),
-            4=>self.linear=!self.linear,
-            5=>self.effect=cycle(self.effect,effects::COUNT),
+            4=>{
+                self.pixel_preset.get_or_insert(!self.linear);
+                self.linear=!self.linear;
+            }
             6=>self.strength=(self.strength as i32+d*5).clamp(0,100) as u32,
             7=>self.crop=cycle(self.crop/2,5)*2,
             8 => {
@@ -68,22 +85,21 @@ impl Options {
             16=>self.enhance.cycle_super_res(d),
             17=>self.enhance.sharpness=(self.enhance.sharpness as i32+d*5).clamp(0,100) as u32,
             18=>self.enhance.cycle_frame_gen(d),
+            19..=21=>self.color.adjust(row,d),
             _=>{}
         }
     }
 }
 
-/// 各平台默认画质与着色器预设（用户未覆盖时的兜底）——「逐个平台适配」：
-/// 掌机给像素清晰 + LCD 网格；经典家用机/街机给 CRT 显像管；3D 主机默认
-/// 关闭滤镜并提升内部渲染倍率（核心支持内部分辨率时生效）。
+/// 所有平台出厂均关闭滤镜，保留各自的比例、采样方式和内部倍率。
 pub fn platform_default(platform:&str)->Options{
     let mut o=Options::default();
     match platform {
         // 掌机像素屏
-        "gb" | "gba" | "wonderswan" | "ngp" => { o.aspect=4; o.linear=false; o.zoom=1; o.effect=3; o.strength=55; }
+        "gb" | "gba" | "wonderswan" | "ngp" => { o.aspect=4; o.linear=false; o.zoom=1; o.strength=55; }
         // 经典家用机 / 街机（横屏默认铺满，竖屏 TATE 保持比例）
         "nes" | "snes" | "megadrive" | "pce" | "sms" | "gg" | "segacd" | "32x"
-        | "saturn" | "pcfx" | "atari2600" | "arcade" => { o.aspect=4; o.linear=false; o.effect=2; o.strength=50; }
+        | "saturn" | "pcfx" | "atari2600" | "arcade" => { o.aspect=4; o.linear=false; }
         // 3D 主机/掌机：无滤镜，内部倍率 2×
         "ps1" | "psp" | "n64" | "dreamcast" | "gc" => { o.aspect=4; o.internal=2; }
         "psv" | "ps2" => { o.aspect=4; o.anisotropy=0; }
@@ -676,6 +692,22 @@ mod tests {
     }
 
     #[test]
+    fn preset_is_stable_after_tuning_and_reload() {
+        let mut o = Options::default();
+        for _ in 0..=effects::COUNT {
+            let selected = o.preset();
+            for row in [2, 3, 4, 6, 7, 8] {
+                o.adjust(row, 1, 8);
+                assert_eq!(o.preset(), selected);
+            }
+            o = serde_json::from_slice(&serde_json::to_vec(&o).unwrap()).unwrap();
+            assert_eq!(o.preset(), selected);
+            o.adjust(1, 1, 8);
+        }
+        assert_eq!(o.preset(), 1);
+    }
+
+    #[test]
     fn old_psp_profiles_keep_resolution_and_safe_quality_defaults() {
         let mut o: Options = serde_json::from_str(r#"{"internal":8}"#).unwrap();
         assert_eq!((o.internal, o.anisotropy, o.upscale, o.msaa), (8,4,0,0));
@@ -692,8 +724,8 @@ mod tests {
         // 优先级：单游戏 > 平台 > 全局默认
         assert_eq!(p.effective("game/nes/core/h1","nes").effect,2);
         assert_eq!(p.effective("game/nes/core/h2","nes").effect,1);
-        // 未覆盖时落平台默认：GB 是 LCD 网格（3），不再一律 Off
-        assert_eq!(p.effective("game/nes/core/h2","gb").effect,3);
+        // 无覆盖时关闭滤镜，显式设置仍按层级生效。
+        assert_eq!(p.effective("game/gb/core/h2","gb").effect,0);
         // 版本化文件 + 临时文件原子替换 + 回读
         let dir = std::env::temp_dir().join(format!("retrobox-display-test-{}",std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -712,9 +744,9 @@ mod tests {
     fn platform_default_presets_cover_handheld_console_3d() {
         use super::platform_default;
         let gb = platform_default("gb");
-        assert_eq!((gb.aspect, gb.linear, gb.zoom, gb.effect), (4, false, 1, 3));
+        assert_eq!((gb.aspect, gb.linear, gb.zoom, gb.effect), (4, false, 1, 0));
         let nes = platform_default("nes");
-        assert_eq!((nes.aspect, nes.linear, nes.effect), (4, false, 2));
+        assert_eq!((nes.aspect, nes.linear, nes.effect), (4, false, 0));
         let ps1 = platform_default("ps1");
         assert_eq!((ps1.aspect, ps1.internal, ps1.effect), (4, 2, 0));
         assert_eq!(platform_default("3ds"), Options::default());
@@ -725,7 +757,7 @@ mod tests {
         assert_eq!(platform_default("flash").aspect, 4);
         // effective 在无任何覆盖时落平台默认
         let p = Profiles::default();
-        assert_eq!(p.effective("game/gb/x/y", "gb").effect, 3);
+        assert_eq!(p.effective("game/gb/x/y", "gb").effect, 0);
         assert_eq!(p.effective("game/nes/x/y", "nes").aspect, 4);
     }
 

@@ -1,0 +1,203 @@
+--- a/src/backend/audio.rs
++++ b/src/backend/audio.rs
+@@ -5,51 +5,39 @@
+ use ruffle_core::tag_utils::SwfSlice;
+ use std::time::Duration;
+ 
++// The frontend calls Player::tick once per retro_run. Ruffle schedules
++// movie frames internally, independently of the audio device clock.
++pub const RUN_HZ: u32 = 60;
++
+ pub struct RetroAudioBackend {
+     mixer: AudioMixer,
+-    playing: bool,
+-    output: [i16; Self::MAX_SAMPLES],
+-    output_samplerate: u32,
+-    fps: f64,
++    mix: Vec<f32>,
++    output: Vec<i16>,
+ }
+ 
+ impl RetroAudioBackend {
+-    pub const MAX_SAMPLES: usize = 8192;
+-
+     pub fn new(num_output_channels: u8, output_samplerate: u32) -> Self {
+         #[cfg(feature = "profiler")]
+         profiling::scope!("RetroAudioBackend::new");
+-        let mixer = AudioMixer::new(num_output_channels, output_samplerate);
+-
++        // Both supported rates (44100 and 48000) divide evenly by RUN_HZ.
++        let len = (output_samplerate / RUN_HZ) as usize * usize::from(num_output_channels);
+         Self {
+-            mixer,
+-            playing: false,
+-            output: [0; Self::MAX_SAMPLES],
+-            output_samplerate,
+-            fps: 0.0,
++            mixer: AudioMixer::new(num_output_channels, output_samplerate),
++            mix: vec![0.0; len],
++            output: vec![0; len],
+         }
+     }
+ 
+-    pub fn current_samples(&self) -> Option<&[i16]> {
+-        if !self.fps.is_finite() || self.fps < 1.0 {
+-            None
+-        } else {
+-            let num_samples = ((self.output_samplerate as usize) / (self.fps as usize)) * 2;
+-
+-            Some(&self.output[..num_samples.min(Self::MAX_SAMPLES)])
+-        }
+-
+-        // samples per frame = samples per second / frames per second
++    pub fn current_samples(&self) -> &[i16] {
++        &self.output
+     }
+ }
+ 
+ impl AudioBackend for RetroAudioBackend {
+-    fn play(&mut self) {
+-        self.playing = true;
+-    }
++    fn play(&mut self) {}
+ 
+     fn pause(&mut self) {
+-        self.playing = false;
++        self.output.fill(0);
+     }
+ 
+     fn register_sound(&mut self, swf_sound: &Sound) -> Result<SoundHandle, RegisterError> {
+@@ -137,22 +125,23 @@
+     fn tick(&mut self) {
+         #[cfg(feature = "profiler")]
+         profiling::scope!("RetroAudioBackend::tick");
+-        if self.fps.is_finite() && self.fps > 1.0 {
+-            let num_samples = ((self.output_samplerate as usize) / (self.fps as usize)) * 2;
+-            let interval = &mut self.output[..num_samples.min(Self::MAX_SAMPLES)];
+-
+-            #[cfg(feature = "profiler")]
+-            profiling::scope!("AudioMixer::mix");
+-            self.mixer.mix(interval);
++        // dasp adds voices in the destination type. i16 addition can wrap
++        // before the frontend has a chance to apply its volume control.
++        self.mixer.mix(&mut self.mix);
++        for (&sample, out) in self.mix.iter().zip(&mut self.output) {
++            // Unity gain through 90%, then a smooth approach to full scale.
++            let excess = (sample.abs() - 0.9).max(0.0);
++            let limited = if excess > 0.0 {
++                sample.signum() * (0.9 + excess / (1.0 + 10.0 * excess))
++            } else {
++                sample
++            };
++            *out = (limited * 32768.0).round() as i16;
+         }
+     }
+ 
+-    fn set_frame_rate(&mut self, frame_rate: f64) {
+-        self.fps = frame_rate;
+-    }
+-
+     fn position_resolution(&self) -> Option<Duration> {
+-        Some(Duration::from_secs_f64(f64::from(Self::MAX_SAMPLES as u32) / f64::from(self.output_samplerate)))
++        Some(Duration::from_secs_f64(1.0 / f64::from(RUN_HZ)))
+     }
+ 
+     fn volume(&self) -> f32 {
+@@ -167,3 +156,52 @@
+         self.mixer.get_sample_history()
+     }
+ }
++
++#[test]
++fn one_second_of_pcm_is_independent_of_movie_rate() {
++    for rate in [44100, 48000] {
++        let mut audio = RetroAudioBackend::new(2, rate);
++        for fps in [8.0, 12.0, 23.976, 30.0, 59.94, 120.0] {
++            audio.set_frame_rate(fps);
++            let mut frames = 0;
++            for _ in 0..RUN_HZ {
++                audio.tick();
++                frames += audio.current_samples().len() / 2;
++            }
++            assert_eq!(frames, rate as usize);
++        }
++        audio.output.fill(1234);
++        audio.pause();
++        assert!(audio.current_samples().iter().all(|&s| s == 0));
++    }
++}
++
++#[test]
++fn overlapping_loud_sounds_keep_their_polarity() {
++    use ruffle_core::swf::{AudioCompression, SoundEvent};
++    let mut audio = RetroAudioBackend::new(2, 44100);
++    let pcm = [0, 96, 0, 160].repeat(1024); // +0.75 left, -0.75 right
++    let sound = audio.register_sound(&Sound {
++        id: 1,
++        format: SoundFormat {
++            compression: AudioCompression::Uncompressed,
++            sample_rate: 44100,
++            is_stereo: true,
++            is_16_bit: true,
++        },
++        num_samples: 1024,
++        data: &pcm,
++    }).unwrap();
++    for _ in 0..2 {
++        audio.start_sound(sound, &SoundInfo {
++            event: SoundEvent::Event,
++            in_sample: None,
++            out_sample: None,
++            num_loops: 1,
++            envelope: None,
++        }).unwrap();
++    }
++    audio.tick();
++    let samples = audio.current_samples();
++    assert!(samples[100] > 31000 && samples[101] < -31000, "{:?}", &samples[100..102]);
++}
+--- a/src/core/core.rs
++++ b/src/core/core.rs
+@@ -34,7 +34,7 @@
+ use rust_libretro::{anyhow, environment};
+ use thiserror::Error as ThisError;
+ 
+-use crate::backend::audio::RetroAudioBackend;
++use crate::backend::audio::{RetroAudioBackend, RUN_HZ};
+ use crate::backend::log::RetroLogBackend;
+ use crate::backend::navigator::RetroNavigatorBackend;
+ use crate::backend::render::opengl::OpenGlWgpuRenderBackend;
+@@ -221,7 +221,7 @@
+         #[cfg(feature = "profiler")]
+         profiling::scope!("retro_load_game");
+         ctx.set_pixel_format(PixelFormat::XRGB8888)?;
+-        ctx.enable_frame_time_callback((1000000.0f64 / 60.0).round() as retro_usec_t)?;
++        ctx.enable_frame_time_callback((1000000.0f64 / f64::from(RUN_HZ)).round() as retro_usec_t)?;
+ 
+         enable_hw_render(ctx, self.frontend_preferred_hw_render)?;
+         enable_hw_render_negotiation_interface(ctx, self.frontend_preferred_hw_render)?;
+@@ -256,7 +256,7 @@
+                 aspect_ratio: (dimensions.width as f32) / (dimensions.height as f32),
+             },
+             timing: retro_system_timing {
+-                fps: f64::from(movie.frame_rate()),
++                fps: f64::from(RUN_HZ),
+                 sample_rate: self.config.sample_rate as f64,
+             },
+         });
+@@ -607,13 +607,13 @@
+             .downcast_ref::<RetroAudioBackend>()
+             .expect("Unexpected AudioBackend implementation");
+ 
+-        if let Some(samples) = audio.current_samples() {
++        {
+             let ctx = AudioContext::from(ctx);
+ 
+             #[cfg(feature = "profiler")]
+             profiling::scope!("retro_audio_sample_batch_t");
+ 
+-            ctx.batch_audio_samples(&samples[..]);
++            ctx.batch_audio_samples(audio.current_samples());
+         }
+     }
+ 

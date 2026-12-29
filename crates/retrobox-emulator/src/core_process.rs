@@ -642,7 +642,12 @@ struct RemoteState {
 impl RemoteState {
     fn publish_frame(&self, frames: &mut VecDeque<SimFrame>) {
         self.feed_audio(frames.back().unwrap());
-        trim_frame_queue(frames, self.is_netplay());
+        if self.is_netplay() {
+            // LAN audio has already been submitted independently.
+            trim_frame_queue(frames, true);
+        } else {
+            crate::sim_thread::trim_local_frames(frames, FRAME_QUEUE_CAPACITY);
+        }
     }
 
     fn feed_audio(&self, frame: &SimFrame) {
@@ -684,6 +689,7 @@ struct SpawnedChild {
 }
 
 pub struct Remote {
+    pub graphic_pack_paths: HashMap<String, String>,
     pub arcade_files: Option<[u8; 32]>,
     pub identity: String,
     pub rate: f64,
@@ -2016,11 +2022,16 @@ fn build_remote_from_stream(
     shm: Option<Arc<ShmMapping>>,
     spawned: SpawnedChild,
     hs: WorkerHandshake,
-    is_wiiu: bool,
+    wiiu_system: Option<&Path>,
     quit_grace: Duration,
     save_dir: Option<PathBuf>,
     netplay: Option<NetplayController>,
 ) -> io::Result<Remote> {
+    // Called on the launch lane after Cemu has installed the bundled rules.
+    let graphic_pack_paths = wiiu_system
+        .map(|dir| graphic_packs::pack_paths(dir, &hs.cached_options))
+        .unwrap_or_default();
+    let is_wiiu = wiiu_system.is_some();
     let init_fps_milli = hs
         .fps
         .map(|f| (f * 1000.0).round() as u32)
@@ -2077,6 +2088,7 @@ fn build_remote_from_stream(
     };
 
     Ok(Remote {
+        graphic_pack_paths,
         arcade_files,
         identity: hs.identity,
         rate: hs.rate,
@@ -2512,7 +2524,7 @@ impl Remote {
             shm,
             spawned,
             hs,
-            platform.eq_ignore_ascii_case("wiiu"),
+            platform.eq_ignore_ascii_case("wiiu").then_some(bios),
             quit_grace_window_for_platform(platform),
             save_dir.map(Path::to_path_buf),
             netplay,
@@ -2767,7 +2779,7 @@ impl Remote {
             shm,
             spawned,
             hs,
-            platform.eq_ignore_ascii_case("wiiu"),
+            platform.eq_ignore_ascii_case("wiiu").then_some(bios),
             quit_grace_window_for_platform(platform),
             save_dir.map(Path::to_path_buf),
             netplay,

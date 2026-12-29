@@ -147,7 +147,7 @@ export component PerfHud inherits Rectangle {
         }
     }
 
-    // 主指标双卡：实际帧率 + 插帧帧率
+    // 主指标双卡：直出帧率 + 插帧后输出
     Rectangle {
         x: 10px;
         y: 34px;
@@ -171,7 +171,7 @@ export component PerfHud inherits Rectangle {
             x: 19px;
             y: 5px;
             width: 112px;
-            text: UiText.tx(root.is-english, "CORE FPS", "实际帧率");
+            text: UiText.tx(root.is-english, "DIRECT FPS", "直出帧率");
             color: #94A3B8;
             font-size: 9px;
             font-weight: 700;
@@ -236,7 +236,7 @@ export component PerfHud inherits Rectangle {
             x: 19px;
             y: 5px;
             width: 112px;
-            text: UiText.tx(root.is-english, "INTERP FPS", "插帧帧率");
+            text: UiText.tx(root.is-english, "FG · Beta", "插帧 · Beta");
             color: #94A3B8;
             font-size: 9px;
             font-weight: 700;

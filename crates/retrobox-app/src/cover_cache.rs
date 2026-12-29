@@ -10,6 +10,7 @@ use std::{
 /// 列表/最近游玩行数据（后台线程解码产物，`SharedPixelBuffer` 可跨线程传递）。
 pub(crate) struct GameRowData {
     pub(crate) game_id: String,
+    pub(crate) lan_supported: bool,
     pub(crate) title: String,
     pub(crate) platform: String,
     pub(crate) rgb: [u8; 3],
@@ -100,6 +101,11 @@ static BACKDROP_CACHE: OnceLock<
 fn backdrop_cache(
 ) -> &'static Mutex<BoundedLru<(String, u64), slint::SharedPixelBuffer<slint::Rgba8Pixel>>> {
     BACKDROP_CACHE.get_or_init(|| Mutex::new(BoundedLru::new(BACKDROP_CACHE_LIMIT)))
+}
+
+pub(crate) fn clear_cover_cache() {
+    cover_cache().lock().unwrap().remove_if(|_| true);
+    backdrop_cache().lock().unwrap().remove_if(|_| true);
 }
 
 pub(crate) fn invalidate_cover_cache(path: &Path) {

@@ -5091,6 +5091,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "flate2",
+ "glow 0.13.1",
  "i-slint-backend-testing",
  "if-addrs",
  "image",

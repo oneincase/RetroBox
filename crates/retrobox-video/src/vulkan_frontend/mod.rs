@@ -15,8 +15,8 @@ mod readback;
 
 pub use device::{create_device, is_software_adapter, is_software_device_summary, VulkanDevice};
 pub use instance::{
-    log_probe, probe, startup_probe, vulkan_compute_usable, vulkan_hardware_usable, vulkan_usable,
-    DeviceInfo, FrontendError, Probe,
+    log_probe, probe, startup_probe, vulkan_compute_usable, vulkan_hardware_usable,
+    vulkan_push_descriptor_usable, vulkan_usable, DeviceInfo, FrontendError, Probe,
 };
 pub use negotiation::new_with_negotiation;
 pub use queue_lock::QueueStats;
@@ -133,6 +133,7 @@ mod tests {
                     graphics_queue_family: Some(0),
                     supports_compute: true,
                     supports_transfer: true,
+                    supports_push_descriptor: true,
                 },
                 DeviceInfo {
                     name: "AMD Radeon RX 7800 XT".into(),
@@ -144,20 +145,24 @@ mod tests {
                     graphics_queue_family: Some(0),
                     supports_compute: true,
                     supports_transfer: true,
+                    supports_push_descriptor: true,
                 },
             ],
         };
         assert!(p_hw.has_hardware_device());
         assert!(p_hw.has_compute_hardware_device());
+        assert!(p_hw.has_push_descriptor_hardware_device());
         let p_no_compute = Probe {
             devices: vec![DeviceInfo {
                 supports_compute: false,
+                supports_push_descriptor: false,
                 ..p_hw.devices[1].clone()
             }],
             ..p_hw.clone()
         };
         assert!(p_no_compute.has_hardware_device());
         assert!(!p_no_compute.has_compute_hardware_device());
+        assert!(!p_no_compute.has_push_descriptor_hardware_device());
         let p_sw_only = Probe {
             devices: vec![p_hw.devices[0].clone()],
             ..p_hw.clone()

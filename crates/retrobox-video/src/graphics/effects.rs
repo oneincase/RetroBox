@@ -129,8 +129,9 @@ mod tests {
         for id in 0..14 {
             let o = loaded.effective(&id.to_string(), "gb");
             assert_eq!(o.effect, id);
-            if id >= 4 {
-                assert_eq!(o.preset(), 5);
+            if id > 0 {
+                assert_eq!(o.preset(), id as usize + 1);
+                assert_eq!(o.preset_label(false), label(id, false));
             }
         }
         assert_eq!(loaded.effective("14", "gb").effect, 0);

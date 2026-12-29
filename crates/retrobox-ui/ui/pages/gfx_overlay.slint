@@ -34,14 +34,14 @@ export component GfxOverlay inherits Rectangle {
         ? Math.max(80px, root.height - (root.pad-top + 72px + root.preview-h) - root.pad-bot - 12px - 76px)
         : Math.max(80px, root.height - (root.top-inset > 0px ? root.top-inset + 18px : 36px) - root.pad-bot - 76px);
     property <length> row-step: Math.max(36px, (root.list-h - 4px) / Math.max(1, gfx-values.length));
-    property <bool> reopen-notice: gfx-values.length == (root.show-enhance ? 16 : 13) || root.current-platform == "PSV" || root.current-platform == "WIIU" || root.current-platform == "PSP" || root.current-platform == "PS2";
+    property <bool> reopen-notice: gfx-values.length == (root.show-enhance ? 18 : 15) || root.current-platform == "PSV" || root.current-platform == "WIIU" || root.current-platform == "PSP" || root.current-platform == "PS2";
 
     changed gfx-index => {
         if gfx-values.length > 0 {
             let row-y = gfx-index * root.row-step;
             let view-h = root.list-h;
             let cur = -root.scroll-y;
-            let target = row-y < cur ? row-y
+            let target = gfx-index <= 1 ? 0px : row-y < cur ? row-y
                 : (row-y + root.row-step > cur + view-h ? row-y + root.row-step - view-h : cur);
             let max-s = Math.max(0px, gfx-values.length * root.row-step - view-h);
             root.scroll-y = -Math.max(0px, Math.min(max-s, target));
@@ -100,7 +100,11 @@ export component GfxOverlay inherits Rectangle {
         x: parent.width < 920px ? 184px : 212px; y: parent.height - root.pad-bot - 52px;
         width: Math.max(80px, parent.width - root.panel-w - self.x - 16px); overflow: elide;
         color: Theme.text-secondary; font-size: 13px;
-        text: root.reopen-notice
+        text: root.show-enhance && root.gfx-index == root.gfx-values.length - 5
+            ? UiText.tx(is-english, "Beta · Frame generation is unstable. Keep it off.", "插帧为 Beta 功能，可能出现伪影和卡顿，不建议开启")
+            : root.current-platform == "WIIU"
+            ? UiText.tx(is-english, "Pack resolution takes priority · Relaunch to apply", "图形包分辨率优先于内部倍率 · 重启游戏生效")
+            : root.reopen-notice
             ? UiText.tx(is-english, "Backend/internal changes apply after reopening game", "核心内部/后端分辨率设置在重新打开游戏后生效")
             : UiText.tx(is-english, "↑ ↓ Select · ← → Adjust", "↑ ↓ 选择项目 · ← → 调整参数");
     }
@@ -118,29 +122,30 @@ export component GfxOverlay inherits Rectangle {
             content-y <=> root.scroll-y;
             for value[i] in gfx-values : Rectangle {
                 property <int> core-extra: root.show-enhance
-                    ? (gfx-values.length == 16 ? 3 : (gfx-values.length == 14 ? 1 : 0))
-                    : (gfx-values.length == 13 ? 3 : (gfx-values.length == 11 ? 1 : 0));
-                property <int> enh-idx: i - (9 + core-extra);
+                    ? gfx-values.length - 15 : gfx-values.length - 12;
+                property <int> enh-idx: i - (8 + core-extra) + (root.show-enhance ? 0 : 3);
                 property <string> title: i == gfx-values.length - 1 ? UiText.tx(is-english, "Reset", "恢复继承") :
-                    i < 9 ? [
+                    i < 8 ? [
                         UiText.tx(is-english, "Save to", "应用范围"),
-                        UiText.tx(is-english, "Preset", "预设"),
+                        UiText.tx(is-english, "Shader preset", "着色器预设"),
                         UiText.tx(is-english, "Aspect", "画面比例"),
                         UiText.tx(is-english, "Zoom", "显示倍率"),
                         UiText.tx(is-english, "Sampling", "采样方式"),
-                        UiText.tx(is-english, "Shader", "着色器"),
                         UiText.tx(is-english, "Strength", "滤镜强度"),
                         UiText.tx(is-english, "Crop", "裁剪边缘"),
                         UiText.tx(is-english, "Internal", "内部渲染")
                     ][i] :
-                    (i < 9 + core-extra) ? [
+                    (i < 8 + core-extra) ? [
                         UiText.tx(is-english, "Anisotropy", "各向异性过滤"),
                         UiText.tx(is-english, "xBRZ", "纹理放大"),
                         UiText.tx(is-english, "MSAA", "多重采样抗锯齿")
-                    ][i - 9] : [
+                    ][i - 8] : [
                         UiText.tx(is-english, "Super Res", "超分辨率"),
                         UiText.tx(is-english, "Sharpness", "锐化增强"),
-                        UiText.tx(is-english, "Frame Gen", "流畅插帧")
+                        UiText.tx(is-english, "FG · Beta", "插帧 · Beta"),
+                        UiText.tx(is-english, "Saturation", "饱和度"),
+                        UiText.tx(is-english, "Contrast", "对比度"),
+                        UiText.tx(is-english, "Gamma", "伽马")
                     ][enh-idx];
                 property <bool> is-reset: i == gfx-values.length - 1;
                 property <length> val-x: Math.min(130px, parent.width * 0.42);

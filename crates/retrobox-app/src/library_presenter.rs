@@ -314,6 +314,7 @@ pub fn rebuild_grid(ui: &AppWindow) {
 fn to_library_item(row: &GameRowData) -> LibraryGame {
     LibraryGame {
         game_id: row.game_id.clone().into(),
+        lan_supported: row.lan_supported,
         title: row.title.clone().into(),
         platform: row.platform.clone().into(),
         art_color: Color::from_rgb_u8(row.rgb[0], row.rgb[1], row.rgb[2]),
@@ -491,6 +492,8 @@ pub(crate) fn refresh_library(
                 };
                 GameRowData {
                     game_id: entry.id.clone(),
+                    lan_supported: retrobox_domain::netplay::lan_game_profile(&entry.path)
+                        .is_some_and(|profile| profile.platform == entry.platform),
                     title: entry.title.clone(),
                     platform: platforms::display_for(&entry.platform),
                     rgb,

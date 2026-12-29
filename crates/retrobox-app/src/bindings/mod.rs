@@ -1,6 +1,7 @@
 //! Slint UI 回调装配、环境引导与动态主循环编排。
 
 mod gameplay;
+mod pack_tree;
 mod library;
 mod navigation;
 #[doc(hidden)]
@@ -345,6 +346,7 @@ pub(crate) fn run(ui: AppWindow) -> Result<(), slint::PlatformError> {
         slint::RenderingState::RenderingSetup => {
             if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
                 crate::macos_shell::on_gl_rendering_setup();
+                crate::graphics::color_gl::setup(get_proc_address);
                 if let Some(prev) = corner_mask.borrow_mut().take() {
                     prev.teardown();
                 }
@@ -360,15 +362,12 @@ pub(crate) fn run(ui: AppWindow) -> Result<(), slint::PlatformError> {
         }
         slint::RenderingState::BeforeRendering => {
             crate::macos_shell::flush_pending_iosurface_blit();
+            crate::graphics::color_gl::flush();
         }
         slint::RenderingState::AfterRendering => {
             if let Some(ui) = notifier_ui.upgrade() {
                 if let Some(mask) = corner_mask.borrow().as_ref() {
-                    if crate::gl_corner_mask::should_apply_corner_mask(
-                        ui.window().is_maximized(),
-                        ui.window().is_fullscreen(),
-                        ui.get_native_frame(),
-                    ) {
+                    if ui.get_rounded_window() {
                         let size = ui.window().size();
                         let scale = ui.window().scale_factor();
                         if let Some(params) = crate::gl_corner_mask::compute_corner_mask_params(
@@ -387,6 +386,7 @@ pub(crate) fn run(ui: AppWindow) -> Result<(), slint::PlatformError> {
             }
         }
         slint::RenderingState::RenderingTeardown => {
+            crate::graphics::color_gl::teardown();
             crate::macos_shell::on_gl_rendering_teardown();
             if let Some(mask) = corner_mask.borrow_mut().take() {
                 mask.teardown();
@@ -588,7 +588,10 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
                     m_queue.reconfigure(&mode_bg, &url_cfg, &credentials::default_store());
                 }
                 if m_queue.enabled() {
-                    let entries = lib_bg.lock().unwrap().entries().to_vec();
+                    let entries: Vec<_> = {
+                        let lib = lib_bg.lock().unwrap();
+                        lib.metadata_candidates().cloned().collect()
+                    };
                     for entry in entries {
                         m_queue.enqueue(entry);
                     }

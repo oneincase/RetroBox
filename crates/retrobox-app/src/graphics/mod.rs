@@ -17,6 +17,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use ui_io::UiIo;
 
+pub(crate) mod color_gl;
+mod display_color;
 mod presenter;
 mod profile;
 
@@ -31,8 +33,7 @@ pub(super) fn image_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Image {
 use super::*;
 
 const EXACT_DEDUP_MAX_BYTES: usize = 1_048_576;
-const MAX_HIDPI_ENHANCE_W: f32 = 2560.0;
-const MAX_HIDPI_ENHANCE_H: f32 = 1600.0;
+const MAX_ENHANCE_EDGE: f32 = 8192.0;
 
 pub(super) fn should_bypass_to_raw_surface(
     effect: u32,
@@ -65,6 +66,7 @@ pub(super) struct RenderJobSignature {
 
 #[derive(Clone)]
 pub(super) struct OutputFrame {
+    generated: bool,
     rgba: Arc<Vec<u8>>,
     dims: [u32; 2],
     linear: bool,
@@ -75,6 +77,7 @@ pub(super) struct OutputFrame {
 impl OutputFrame {
     pub(super) fn from_rgba(rgba: Arc<Vec<u8>>, dims: [u32; 2], linear: bool) -> Self {
         Self {
+            generated: false,
             rgba,
             dims,
             linear,
@@ -90,6 +93,7 @@ impl OutputFrame {
         linear: bool,
     ) -> Self {
         Self {
+            generated: false,
             rgba: Arc::new(Vec::new()),
             dims,
             linear,
@@ -100,6 +104,7 @@ impl OutputFrame {
 
     pub(super) fn from_scheduled(frame: &ScheduledFrame, linear: bool) -> Self {
         Self {
+            generated: frame.alpha < 1.0,
             rgba: Arc::clone(&frame.rgba),
             dims: [frame.width, frame.height],
             linear,
@@ -170,6 +175,8 @@ pub(super) fn resolve_captured_rgba(captured: CapturedFrame) -> Option<(Arc<Vec<
 
 
 pub struct Display {
+    color: display_color::Management,
+    software: display_color::Software,
     pub(super) tx: mpsc::SyncSender<EnhanceJob>,
     pub(super) rx: mpsc::Receiver<EnhanceOutput>,
     pub(super) profiles: Profiles,
@@ -208,6 +215,7 @@ pub struct Display {
     pub(super) dirty_labels: bool,
     pub(super) submitted: Option<SubmittedState>,
     pub(super) presented: Option<PresentedState>,
+    pub(super) direct_frames: u64,
     pub(super) presented_frames: u64,
     pub(super) last_present_at: Option<Instant>,
     pub(super) showing_sample: bool,
@@ -215,6 +223,7 @@ pub struct Display {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DisplayPerfInfo {
+    pub direct_frames: u64,
     pub presented_frames: u64,
     pub render_res: String,
     pub upscale_res: String,
@@ -235,7 +244,7 @@ pub(super) fn game_key(rt:&Runtime)->String{
 
 // Slint layout uses logical pixels. Keep high-res native core detail (PSP/N64/GC/DC)
 // up to physical display density without oversampling, and render SuperRes / retro
-// shader outputs at physical Retina resolution (capped for 4K/5K displays) to avoid
+// shader outputs at physical Retina resolution (bounded by the Metal texture limit) to avoid
 // a secondary Slint bilinear upscale pass.
 pub(super) fn render_surface(
     src: [u32; 2],
@@ -246,9 +255,7 @@ pub(super) fn render_surface(
     bypass_enhance: bool,
 ) -> [u32; 2] {
     let density = if density.is_finite() { density.max(1.0) } else { 1.0 };
-    if density <= 1.01 {
-        return dst;
-    }
+
     let dw = dst[0].max(1) as f32;
     let dh = dst[1].max(1) as f32;
     let native_factor = density
@@ -256,13 +263,8 @@ pub(super) fn render_surface(
         .min(src[1] as f32 / dh)
         .max(1.0);
     let enhance_active = !bypass_enhance && (super_res != SuperResMode::Off || effect > 0);
-    let enhance_factor = if enhance_active {
-        let cap = (MAX_HIDPI_ENHANCE_W / dw).min(MAX_HIDPI_ENHANCE_H / dh);
-        density.min(cap).max(1.0)
-    } else {
-        1.0
-    };
-    let factor = native_factor.max(enhance_factor);
+    let factor = if enhance_active { density } else { native_factor };
+    let factor = factor.min(MAX_ENHANCE_EDGE / dw.max(dh));
     dst.map(|v| (v as f32 * factor).round().max(1.0) as u32)
 }
 
@@ -349,11 +351,14 @@ fn psp_retina_keeps_native_detail_without_upscaling() {
 }
 
 #[test]
-fn hidpi_surface_scales_super_res_and_caps_5k() {
+fn hidpi_surface_tracks_physical_viewport_and_preserves_aspect() {
     assert_eq!(render_surface([256, 224], [940, 720], 2.0, SuperResMode::Auto, 0, false), [1880, 1440]);
     assert_eq!(render_surface([256, 224], [1280, 720], 2.0, SuperResMode::PixelArt, 0, false), [2560, 1440]);
-    // 5K 窗口上限：不再膨胀至 5120×2880
-    assert_eq!(render_surface([256, 224], [2560, 1440], 2.0, SuperResMode::Auto, 0, false), [2560, 1440]);
+    assert_eq!(render_surface([1920, 1080], [1728, 972], 2.0, SuperResMode::Auto, 0, false), [3456, 1944]);
+    assert_eq!(render_surface([1920, 1080], [2304, 1296], 1.5, SuperResMode::Auto, 0, false), [3456, 1944]);
+    assert_eq!(render_surface([1920, 1080], [5120, 2880], 2.0, SuperResMode::Auto, 0, false), [8192, 4608]);
+    assert_eq!(render_surface([256, 224], [2560, 1440], 2.0, SuperResMode::Auto, 0, false), [5120, 2880]);
+    assert_eq!(render_surface([1920, 1080], [10240, 5760], 1.0, SuperResMode::Auto, 0, false), [8192, 4608]);
     // 原图对比或无增强无滤镜的低分辨率内容保持逻辑尺寸
     assert_eq!(render_surface([256, 224], [940, 720], 2.0, SuperResMode::Auto, 2, true), [940, 720]);
     assert_eq!(render_surface([256, 224], [940, 720], 2.0, SuperResMode::Off, 0, false), [940, 720]);
@@ -497,6 +502,8 @@ fn interpolated_frames_schedule_into_pacing_queue_and_trigger_high_refresh() {
     assert_eq!(display.paced_queue[0].1.rgba[0], 20);
     assert_eq!(display.paced_queue[1].1.rgba[0], 30);
     assert_eq!(display.paced_queue[2].1.rgba[0], 40);
+    assert!(display.paced_queue[1].1.generated);
+    assert!(!display.paced_queue[2].1.generated);
 }
 
 #[test]
@@ -578,7 +585,7 @@ fn perf_info_and_submit_track_fg_backends_backpressure_and_1x_sharpen() {
     assert!(!display.wants_continuous_vsync());
     assert_eq!(display.desired_tick_interval_ms(), 8);
 
-    // 1:1 开启锐化的 SuperRes 不应被旁路（默认 Auto + sharpness=35 也不旁路）
+    // 1:1 开启锐化的 SuperRes 不应被旁路（默认 Auto + sharpness=20 也不旁路）
     let mut enh = retrobox_video::enhance::EnhanceOptions::default();
     assert!(!should_bypass_to_raw_surface(0, 0, [256, 224], [256, 224], &enh));
     enh.super_res = SuperResMode::Off;

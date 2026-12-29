@@ -136,6 +136,8 @@ export component SettingsPage inherits Rectangle {
     callback apply-metadata-config(string, string);
     callback fetch-missing-covers();
     callback clean-library();
+    callback ask-remove-all-games();
+    callback ask-remove-all-covers();
     callback rescan-rom-folder(string);
     callback remove-rom-folder(string);
     callback toggle-sync-mode();
@@ -201,9 +203,9 @@ export component SettingsPage inherits Rectangle {
             let view-h = Math.max(80px, self.height - 80px);
             let custom-h = cover-mode == "custom" ? 62px : 0px;
             let row-y = ui-index <= 2 ? ui-index * 78px
-                : (ui-index <= 4 ? ui-index * 78px + custom-h : 5 * 78px + custom-h + 24px + (ui-index - 5) * 62px);
-            let row-h = ui-index < 5 ? 70px : 54px;
-            let total-h = 5 * 78px + custom-h + (rom-folders.length > 0 ? 24px + rom-folders.length * 62px : 0px);
+                : (ui-index <= 6 ? ui-index * 78px + custom-h : 7 * 78px + custom-h + 24px + (ui-index - 7) * 62px);
+            let row-h = ui-index < 7 ? 70px : 54px;
+            let total-h = 7 * 78px + custom-h + (rom-folders.length > 0 ? 24px + rom-folders.length * 62px : 0px);
             let cur = -root.cat-scroll-y;
             let target = row-y < cur ? row-y
                 : (row-y + row-h > cur + view-h ? row-y + row-h - view-h : cur);
@@ -585,14 +587,28 @@ export component SettingsPage inherits Rectangle {
                             focused: ui-zone == 2 && ui-index == 4;
                             clicked => { root.clean-library(); }
                         }
+                        SettingsRow {
+                            label: UiText.tx(is-english, "Remove all games", "移除所有游戏");
+                            detail: UiText.tx(is-english, "Keep ROM files, saves and scan folders", "仅清空游戏库记录，保留 ROM、存档和扫描目录");
+                            action-label: UiText.tx(is-english, "Remove", "移除");
+                            focused: ui-zone == 2 && ui-index == 5;
+                            clicked => { root.ask-remove-all-games(); }
+                        }
+                        SettingsRow {
+                            label: UiText.tx(is-english, "Remove all covers", "移除所有封面");
+                            detail: UiText.tx(is-english, "Remove cached and custom covers, keeping originals", "清除缓存和自定义封面，保留原图和游戏记录");
+                            action-label: UiText.tx(is-english, "Remove", "移除");
+                            focused: ui-zone == 2 && ui-index == 6;
+                            clicked => { root.ask-remove-all-covers(); }
+                        }
                         if rom-folders.length > 0 : Text {
                             text: UiText.tx(is-english, "Remembered ROM folders", "已添加的 ROM 目录");
                             color: Theme.text-tertiary; font-size: Theme.font-meta;
                         }
                         for folder[i] in rom-folders : Rectangle {
                             height: 54px; border-radius: 10px; background: #0E1A2C88;
-                            border-width: ui-zone == 2 && ui-index == 5 + i ? 2px : 1px;
-                            border-color: ui-zone == 2 && ui-index == 5 + i ? Theme.focus-ring : Theme.border-subtle;
+                            border-width: ui-zone == 2 && ui-index == 7 + i ? 2px : 1px;
+                            border-color: ui-zone == 2 && ui-index == 7 + i ? Theme.focus-ring : Theme.border-subtle;
                             Text { x: 14px; y: 6px; width: parent.width - 196px; overflow: elide; text: folder.name; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 600; }
                             Text { x: 14px; y: 28px; width: parent.width - 196px; overflow: elide; text: folder.path; color: Theme.text-tertiary; font-size: Theme.font-meta; }
                             PillButton { x: parent.width - 174px; y: 9px; width: 78px; height: 34px; label: UiText.tx(is-english, "Scan", "重扫"); clicked => { root.rescan-rom-folder(folder.path); } }

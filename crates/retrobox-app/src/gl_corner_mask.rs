@@ -356,12 +356,6 @@ pub struct CornerMaskParams {
     pub pad_px: f32,
 }
 
-/// 判断当前窗口状态是否需要应用无边框圆角遮罩。
-#[doc(hidden)]
-pub fn should_apply_corner_mask(maximized: bool, full_screen: bool, native_frame: bool) -> bool {
-    !maximized && !full_screen && !native_frame
-}
-
 /// 根据物理帧缓冲尺寸、缩放倍率与逻辑圆角半径计算四角遮罩像素参数。
 #[doc(hidden)]
 pub fn compute_corner_mask_params(
@@ -744,6 +738,9 @@ impl GlCornerMask {
 }
 
 #[cfg(test)]
+pub(crate) static GL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -796,11 +793,6 @@ mod tests {
         );
         assert_eq!(shader_candidates(true), &[ShaderVariant::Glsl100]);
 
-        assert!(should_apply_corner_mask(false, false, false));
-        assert!(!should_apply_corner_mask(true, false, false));
-        assert!(!should_apply_corner_mask(false, true, false));
-        assert!(!should_apply_corner_mask(false, false, true));
-
         assert!(!gl_supports_core_vao("2.1 Metal - 89.4"));
         assert!(gl_supports_core_vao("3.2 Metal - 89.4"));
         assert!(gl_supports_core_vao("4.1 INTEL-22.5.11"));
@@ -811,10 +803,7 @@ mod tests {
     #[test]
     fn real_opengl_corner_mask_clears_four_corners_and_preserves_interior() {
         use retrobox_video::gl_frontend;
-        use std::sync::Mutex;
-
-        static TEST_LOCK: Mutex<()> = Mutex::new(());
-        let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _guard = GL_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
 
         for (core_profile, major, minor) in [(true, 3, 2), (false, 2, 1)] {
             let Ok(frontend) = gl_frontend::create(core_profile, true, false, major, minor) else {

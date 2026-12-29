@@ -134,6 +134,8 @@ pub trait CapabilityProbe {
     fn metal_hw(&self) -> bool;
     fn vulkan_hw(&self) -> bool;
     fn vulkan_compute(&self) -> bool;
+    fn vulkan_push_descriptor(&self) -> bool;
+    fn gles_version(&self, min_major: u8, min_minor: u8) -> bool;
     fn gl_core(&self, min_major: u8, min_minor: u8) -> bool;
     fn gl_compat(&self) -> bool;
 
@@ -160,6 +162,8 @@ pub struct BackendCapabilities {
     pub metal_hw: bool,
     pub vulkan_hw: bool,
     pub vulkan_compute: bool,
+    pub vulkan_push_descriptor: bool,
+    pub gles_31: bool,
     pub gl_core_33: bool,
     pub gl_core_42: bool,
     pub gl_core_43: bool,
@@ -173,6 +177,8 @@ impl BackendCapabilities {
             metal_hw: true,
             vulkan_hw: true,
             vulkan_compute: true,
+            vulkan_push_descriptor: true,
+            gles_31: true,
             gl_core_33: true,
             gl_core_42: true,
             gl_core_43: true,
@@ -186,6 +192,8 @@ impl BackendCapabilities {
             metal_hw: true,
             vulkan_hw: true,
             vulkan_compute: true,
+            vulkan_push_descriptor: true,
+            gles_31: false,
             gl_core_33: true,
             gl_core_42: false,
             gl_core_43: false,
@@ -199,6 +207,8 @@ impl BackendCapabilities {
             metal_hw: false,
             vulkan_hw: false,
             vulkan_compute: false,
+            vulkan_push_descriptor: false,
+            gles_31: false,
             gl_core_33: false,
             gl_core_42: false,
             gl_core_43: false,
@@ -221,6 +231,18 @@ impl CapabilityProbe for BackendCapabilities {
         self.vulkan_compute
     }
 
+    fn vulkan_push_descriptor(&self) -> bool {
+        self.vulkan_push_descriptor
+    }
+
+    fn gles_version(&self, min_major: u8, min_minor: u8) -> bool {
+        if (min_major, min_minor) >= (3, 1) {
+            self.gles_31
+        } else {
+            self.gl_compat
+        }
+    }
+
     fn gl_core(&self, min_major: u8, min_minor: u8) -> bool {
         match (min_major, min_minor) {
             (4, 5..) | (5.., _) => self.gl_core_45,
@@ -241,6 +263,8 @@ pub struct RuntimeCapabilityProbe {
     metal_hw: OnceCell<bool>,
     vulkan_hw: OnceCell<bool>,
     vulkan_compute: OnceCell<bool>,
+    vulkan_push_descriptor: OnceCell<bool>,
+    gles_31: OnceCell<bool>,
     gl_core_33: OnceCell<bool>,
     gl_core_42: OnceCell<bool>,
     gl_core_43: OnceCell<bool>,
@@ -254,6 +278,8 @@ impl RuntimeCapabilityProbe {
             metal_hw: OnceCell::new(),
             vulkan_hw: OnceCell::new(),
             vulkan_compute: OnceCell::new(),
+            vulkan_push_descriptor: OnceCell::new(),
+            gles_31: OnceCell::new(),
             gl_core_33: OnceCell::new(),
             gl_core_42: OnceCell::new(),
             gl_core_43: OnceCell::new(),
@@ -280,6 +306,22 @@ impl CapabilityProbe for RuntimeCapabilityProbe {
         *self
             .vulkan_compute
             .get_or_init(retrobox_video::vulkan_frontend::vulkan_compute_usable)
+    }
+
+    fn vulkan_push_descriptor(&self) -> bool {
+        *self
+            .vulkan_push_descriptor
+            .get_or_init(retrobox_video::vulkan_frontend::vulkan_push_descriptor_usable)
+    }
+
+    fn gles_version(&self, min_major: u8, min_minor: u8) -> bool {
+        if (min_major, min_minor) >= (3, 1) {
+            *self
+                .gles_31
+                .get_or_init(|| retrobox_video::gl_frontend::gles_version_supported(3, 1))
+        } else {
+            self.gl_compat()
+        }
     }
 
     fn gl_core(&self, min_major: u8, min_minor: u8) -> bool {
@@ -518,9 +560,13 @@ fn parse_override(
         "ps2" => match lower.as_str() {
             "vulkan" => Some(CoreRenderBackend::Vulkan),
             "parallel-gs" | "parallel" => Some(CoreRenderBackend::VulkanParallelGs),
-            "opengl" | "gl" => Some(CoreRenderBackend::OpenGlCore {
-                min_major: 4,
-                min_minor: 2,
+            "opengl" | "gl" => Some(if matches!(host_os, HostOs::Android | HostOs::HarmonyOs) {
+                CoreRenderBackend::OpenGlCompat
+            } else {
+                CoreRenderBackend::OpenGlCore {
+                    min_major: 4,
+                    min_minor: 2,
+                }
             }),
             "software" | "sw" => Some(CoreRenderBackend::Software),
             _ => None,
@@ -585,7 +631,20 @@ pub fn resolve_backend(
     let mut diagnostic = None;
     let chosen = if let Some(forced) = explicit {
         forced
-    } else if let Some(&best) = candidates.iter().find(|&&cand| probe.supports(cand)) {
+    } else if let Some(&best) = candidates.iter().find(|&&cand| {
+        if platform_id == "ps2" {
+            if cand == CoreRenderBackend::Vulkan && !probe.vulkan_push_descriptor() {
+                return false;
+            }
+            if cand == CoreRenderBackend::OpenGlCompat
+                && matches!(host_os, HostOs::Android | HostOs::HarmonyOs)
+                && !probe.gles_version(3, 1)
+            {
+                return false;
+            }
+        }
+        probe.supports(cand)
+    }) {
         best
     } else if core_supports_software(platform_id) {
         CoreRenderBackend::Software
@@ -678,7 +737,7 @@ fn build_selection(
         }
         "3ds" => {
             options.push(("citra_use_hw_shaders", "enabled"));
-            options.push(("citra_layout_option", "Single Screen Only"));
+            options.push(("citra_layout_option", "Default Top-Bottom Screen"));
             options.push(("citra_swap_screen", "Top"));
             // Citra 磁盘 Vulkan pipeline cache 在 load_rom 阶段同步编译全部缓存管线，
             // 会把 MoltenVK 启动拖到 12-20+ 秒；默认关闭以避免启动冻结。
@@ -946,6 +1005,8 @@ mod tests {
             metal_hw: false,
             vulkan_hw: false,
             vulkan_compute: false,
+            vulkan_push_descriptor: false,
+            gles_31: false,
             gl_core_33: true,
             gl_core_42: true,
             gl_core_43: false,
@@ -975,6 +1036,45 @@ mod tests {
         let pgs = resolve_backend("ps2", HostOs::MacOs, &mac_caps, Some("parallel-gs"), None);
         assert_eq!(pgs.backend, CoreRenderBackend::VulkanParallelGs);
         assert!(pgs.options.contains(&("pcsx2_renderer", "paraLLEl-GS")));
+
+        // Android 设备若 Vulkan 缺少 VK_KHR_push_descriptor（如虚拟 GPU / 旧驱动），自动跳过 Vulkan 选 GLES / SW
+        let android_no_push_desc = BackendCapabilities {
+            vulkan_push_descriptor: false,
+            ..BackendCapabilities::all_desktop()
+        };
+        let android_gl = resolve_backend("ps2", HostOs::Android, &android_no_push_desc, None, None);
+        assert_eq!(android_gl.backend, CoreRenderBackend::OpenGlCompat);
+        assert!(android_gl.options.contains(&("pcsx2_renderer", "OpenGL")));
+        assert_eq!(android_gl.preferred_hw, PreferredHwContext::OpenGlCompat);
+
+        // Android 设备既缺 push_descriptor 又只有 OpenGL ES 3.0（不足 3.1）时，自动降级到 Software (SW)
+        let android_es30_only = BackendCapabilities {
+            gles_31: false,
+            ..android_no_push_desc
+        };
+        let android_es30_sw = resolve_backend("ps2", HostOs::Android, &android_es30_only, None, None);
+        assert_eq!(android_es30_sw.backend, CoreRenderBackend::Software);
+        assert!(!android_es30_sw.hw_render_allowed);
+        assert!(android_es30_sw.options.contains(&("pcsx2_renderer", "Software (SW)")));
+
+        let android_no_gl_no_push = BackendCapabilities {
+            gles_31: false,
+            gl_compat: false,
+            gl_core_33: false,
+            ..android_no_push_desc
+        };
+        let android_sw = resolve_backend("ps2", HostOs::Android, &android_no_gl_no_push, None, None);
+        assert_eq!(android_sw.backend, CoreRenderBackend::Software);
+        assert!(android_sw.options.contains(&("pcsx2_renderer", "Software (SW)")));
+
+        let android_gl_ovr = resolve_backend(
+            "ps2",
+            HostOs::Android,
+            &BackendCapabilities::software_only(),
+            Some("opengl"),
+            None,
+        );
+        assert_eq!(android_gl_ovr.backend, CoreRenderBackend::OpenGlCompat);
     }
 
     #[test]
@@ -1150,7 +1250,7 @@ mod tests {
 
         let citra = resolve_backend("3ds", HostOs::MacOs, &caps, None, None);
         assert!(citra.options.contains(&("citra_use_hw_shaders", "enabled")));
-        assert!(citra.options.contains(&("citra_layout_option", "Single Screen Only")));
+        assert!(citra.options.contains(&("citra_layout_option", "Default Top-Bottom Screen")));
         assert!(citra.options.contains(&("citra_swap_screen", "Top")));
         assert!(citra.options.contains(&("citra_use_hw_shader_cache", "disabled")));
 

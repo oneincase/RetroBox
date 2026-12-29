@@ -17,10 +17,6 @@ export global UiText {
         return platform != "PSV" && platform != "WIIU" && platform != "FLASH" && platform != "JAVA";
     }
 
-    pure public function supports-netplay-hint(platform: string) -> bool {
-        return platform == "NES" || platform == "SNES" || platform == "MD" || platform == "PCE" || platform == "2600";
-    }
-
     pure public function netplay-tier-badge(is-english: bool, platform: string) -> string {
         if platform == "ARCADE" { return "LAN · L1 · FBNeo / MAME"; }
         if platform == "MD" { return "LAN · L1 · Genesis Plus GX"; }

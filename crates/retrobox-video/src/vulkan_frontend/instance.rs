@@ -14,6 +14,7 @@ pub struct DeviceInfo {
     pub graphics_queue_family: Option<u32>,
     pub supports_compute: bool,
     pub supports_transfer: bool,
+    pub supports_push_descriptor: bool,
 }
 
 /// 初始化失败：带阶段，便于日志定位与软件回退决策。
@@ -157,6 +158,15 @@ impl Probe {
                 && !super::device::is_software_device_summary(&d.device_type, &d.name)
         })
     }
+
+    /// 是否存在支持 `VK_KHR_push_descriptor` 的硬件 GPU（PCSX2 Vulkan 后端必需）。
+    pub fn has_push_descriptor_hardware_device(&self) -> bool {
+        self.devices.iter().any(|d| {
+            d.graphics_queue_family.is_some()
+                && d.supports_push_descriptor
+                && !super::device::is_software_device_summary(&d.device_type, &d.name)
+        })
+    }
 }
 
 /// 阶段 1 的探测：加载 loader、创建 instance、枚举物理设备。
@@ -202,7 +212,7 @@ unsafe fn enumerate_devices(entry: &ash::Entry, instance: &ash::Instance) -> Vec
     };
     physicals
         .into_iter()
-        .map(|physical| unsafe { describe_device(instance, physical) })
+        .map(|physical| unsafe { describe_device(entry, instance, physical) })
         .collect()
 }
 
@@ -222,7 +232,11 @@ pub(super) unsafe fn destroy_instance_if_available(entry: &ash::Entry, instance:
     }
 }
 
-unsafe fn describe_device(instance: &ash::Instance, physical: ash::vk::PhysicalDevice) -> DeviceInfo {
+unsafe fn describe_device(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+    physical: ash::vk::PhysicalDevice,
+) -> DeviceInfo {
     let properties = unsafe { instance.get_physical_device_properties(physical) };
     let name = properties
         .device_name_as_c_str()
@@ -240,6 +254,20 @@ unsafe fn describe_device(instance: &ash::Instance, physical: ash::vk::PhysicalD
             supports_transfer = flags.contains(ash::vk::QueueFlags::TRANSFER);
         }
     }
+    let supports_push_descriptor = if unsafe {
+        instance_function_available(entry, instance, c"vkEnumerateDeviceExtensionProperties")
+    } {
+        unsafe { instance.enumerate_device_extension_properties(physical) }
+            .map(|exts| {
+                exts.iter().any(|ext| {
+                    ext.extension_name_as_c_str()
+                        .is_ok_and(|s| s == c"VK_KHR_push_descriptor")
+                })
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
     DeviceInfo {
         name,
         vendor_id: properties.vendor_id,
@@ -250,6 +278,7 @@ unsafe fn describe_device(instance: &ash::Instance, physical: ash::vk::PhysicalD
         graphics_queue_family: graphics,
         supports_compute,
         supports_transfer,
+        supports_push_descriptor,
     }
 }
 
@@ -324,6 +353,15 @@ pub fn vulkan_compute_usable() -> bool {
     static COMPUTE_USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *COMPUTE_USABLE.get_or_init(|| match probe() {
         Ok(probe) => probe.has_compute_hardware_device(),
+        Err(_) => false,
+    })
+}
+
+/// 启动探测能否枚举到支持 `VK_KHR_push_descriptor` 的非软件 Vulkan 硬件 GPU（PCSX2 Vulkan 必需）。
+pub fn vulkan_push_descriptor_usable() -> bool {
+    static PUSH_DESC_USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PUSH_DESC_USABLE.get_or_init(|| match probe() {
+        Ok(probe) => probe.has_push_descriptor_hardware_device(),
         Err(_) => false,
     })
 }

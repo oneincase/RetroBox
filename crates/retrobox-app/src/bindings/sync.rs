@@ -970,7 +970,6 @@ pub(super) fn start_main_loop(
         let mut perf_frames: Option<u64> = None;
         let mut perf_presented: Option<u64> = None;
         let mut perf_cpu = process_cpu_seconds();
-        let mut perf_delivered = 0u64;
         let mut last_warmup = None;
         let mut perf_shown = String::new();
         let mut perf_game_key: Option<String> = None;
@@ -1232,10 +1231,6 @@ pub(super) fn start_main_loop(
                 }
                 let delivered = rt.tick_delivered().ok().flatten();
                 let pause = rt.input.take_pause_request();
-                let worker_count_ticks = rt.sim_tick_count().is_none();
-                if delivered.is_some() && worker_count_ticks {
-                    perf_delivered += 1;
-                }
                 match delivered {
                     Some(retrobox_emulator::runtime::DeliveredFrame::Rgba(rgba, w, h)) => {
                         rt.pending_io_surface = None;
@@ -1394,10 +1389,9 @@ pub(super) fn start_main_loop(
                 let elapsed = now.duration_since(perf_at).as_secs_f64();
                 let (frames, core_fps, speed, info, cpu_total) = {
                     let rt = runtime.borrow();
-                    let frames = rt.sim_tick_count().unwrap_or(perf_delivered);
                     let info = display.borrow().perf_info(&rt, en);
                     let cpu_total = process_cpu_seconds() + rt.worker_cpu_seconds();
-                    (frames, rt.core_fps(), rt.speed().max(1), info, cpu_total)
+                    (info.direct_frames, rt.core_fps(), rt.speed().max(1), info, cpu_total)
                 };
                 if perf_game_key != active_session_key {
                     perf_game_key = active_session_key;
@@ -1415,7 +1409,7 @@ pub(super) fn start_main_loop(
                     if ui.get_perf_fps_value().is_empty() {
                         ui.set_perf_fps_value("--".into());
                         ui.set_perf_fps_tone(0);
-                        ui.set_perf_fps_meta("-- ms · --%".into());
+                        ui.set_perf_fps_meta("-- ms".into());
                         ui.set_perf_interp_value(if en { "Off" } else { "未开启" }.into());
                         ui.set_perf_interp_meta(
                             if info.fg_active {
@@ -1457,13 +1451,9 @@ pub(super) fn start_main_loop(
                     };
                     let fps_meta = if fps > 0.0 {
                         let ms = 1000.0 / fps;
-                        if core_fps.is_some() {
-                            format!("{ms:.1} ms · {pct:.0}%")
-                        } else {
-                            format!("{ms:.1} ms")
-                        }
+                        format!("{ms:.1} ms")
                     } else {
-                        "-- ms · --%".to_owned()
+                        "-- ms".to_owned()
                     };
                     let (interp_val, interp_meta) = if info.fg_active {
                         let shown_interp = out_fps;
@@ -1497,17 +1487,7 @@ pub(super) fn start_main_loop(
                     } else {
                         (
                             if en { "Off" } else { "未开启" }.to_owned(),
-                            if out_fps >= 1.0 {
-                                if en {
-                                    format!("{out_fps:.1} FPS out")
-                                } else {
-                                    format!("{out_fps:.1} FPS 直出")
-                                }
-                            } else if en {
-                                "Static dedup".to_owned()
-                            } else {
-                                "静态帧复用".to_owned()
-                            },
+                            if en { "Beta · Not advised" } else { "Beta · 不建议开启" }.to_owned(),
                         )
                     };
                     let cpu_text = if info.thermal_throttled {

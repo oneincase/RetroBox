@@ -191,6 +191,7 @@ PATCHEOF
       (cd "$SRC/$name" && git apply "$ROOT/prototype/scripts/ruffle-libretro-wgpu-core-vulkan.patch")
       echo "=== [$name] patch navigator（fetch/loadXML 的 async executor 驱动）"
       (cd "$SRC/$name" && git apply "$ROOT/prototype/scripts/ruffle-libretro-navigator.patch")
+      (cd "$SRC/$name" && git apply "$ROOT/prototype/scripts/ruffle-libretro-audio.patch")
       echo "=== [$name] build (cargo build --release，需 Rust 工具链)"
       (cd "$SRC/$name" && cargo build --release)
       echo "=== [$name] fix Mach-O LINKEDIT string pool alignment（macOS 27 ld bug）+ re-sign"

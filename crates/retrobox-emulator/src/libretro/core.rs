@@ -15,7 +15,7 @@ use super::ffi::{
     SetAudioFn, SetControllerPortDeviceFn, SetEnvironmentFn, SetInputPollFn, SetInputStateFn,
     SetVideoFn, SystemAvInfo, SystemInfo, UnloadGameFn, UnserializeFn, VideoFrame, API_VERSION,
     DEVICE_JOYPAD, MAX_CONTROLLER_PORTS, RETRO_HW_CONTEXT_OPENGLES3,
-    RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_MEMORY_SAVE_RAM,
+    RETRO_HW_CONTEXT_OPENGLES_VERSION, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_MEMORY_SAVE_RAM,
 };
 use super::options::{
     anisotropy_capability, apply_psp_options, internal_resolution_capability, options,
@@ -47,6 +47,52 @@ fn emit_startup_progress(step: u8, pct: i32, detail: &str) {
             cb(step, pct, detail);
         }
     });
+}
+
+/// Vita3K treats the path saved in a copied BIOS folder as a live migration
+/// source, and can remove it after copying. RetroBox exposes the same folder
+/// for system and core assets, so no cross-directory move is expected.
+fn check_vita_storage(system: &Path) -> Result<(), String> {
+    let root = system.join("vita3k");
+    let journal = root.join("libretro_move.txt");
+    if journal.try_exists().map_err(|e| e.to_string())? {
+        return Err(format!("Vita3K 存在未完成的目录迁移，请先备份并核对 {}", journal.display()));
+    }
+    let note = root.join("storage_location.txt");
+    let saved = match std::fs::read_to_string(&note) {
+        Ok(saved) => saved,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("读取 Vita3K 存储位置失败：{e}")),
+    };
+    let source = saved.lines().next().unwrap_or_default();
+    if !source.is_empty() && Path::new(source) != root {
+        return Err(format!(
+            "Vita3K 存储位置指向其他目录，已阻止自动迁移。请先备份并核对 {}",
+            note.display()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn vita_storage_rejects_copied_paths_and_pending_moves_without_touching_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("vita3k");
+    let original = temp.path().join("original");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&original).unwrap();
+    let marker = original.join("marker");
+    std::fs::write(&marker, b"preserved").unwrap();
+    let note = root.join("storage_location.txt");
+    check_vita_storage(temp.path()).unwrap();
+    std::fs::write(&note, original.to_str().unwrap()).unwrap();
+    assert!(check_vita_storage(temp.path()).is_err());
+    assert_eq!(std::fs::read(&marker).unwrap(), b"preserved");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), original.to_str().unwrap());
+    std::fs::write(&note, root.to_str().unwrap()).unwrap();
+    check_vita_storage(temp.path()).unwrap();
+    std::fs::write(root.join("libretro_move.txt"), b"from\tother").unwrap();
+    assert!(check_vita_storage(temp.path()).is_err());
 }
 
 /// Vita 的 eboot.bin 和街机芯片都是归档内的游戏数据，不能合成光盘 CUE。
@@ -1589,7 +1635,7 @@ pub(crate) enum WorkerFrame {
 /// 平台无关的 Libretro 动态核心。加载时按平台档案校验扩展名与 ROM，
 /// 加载 ROM 后读取 retro_get_system_av_info 供运行循环对齐采样率和帧率。
 pub struct LibretroCore {
-    _library: Library,
+    _library: Option<Library>,
     deinit: DeinitFn,
     unload_game: UnloadGameFn,
     run: RunFn,
@@ -1603,6 +1649,7 @@ pub struct LibretroCore {
     rom: Vec<u8>,
     rom_path: CString,
     game_loaded: bool,
+    deinited: bool,
     video_settings: (u32, u32),
     profile_id: String,
     initial_options: HashMap<String, CString>,
@@ -1616,17 +1663,27 @@ pub struct LibretroCore {
     java_started: bool,
 }
 
+/// 已与核心宿主解绑的动态库句柄；用于延后到曾执行过核心代码的线程完成退出及 TLS 清理后再 `dlclose`。
+pub struct DetachedCoreLibrary {
+    #[allow(dead_code)] // 仅持有所属 libloading::Library，直到所有工作线程退出后再随 Drop 释放。
+    _library: Option<Library>,
+}
+
+unsafe impl Send for DetachedCoreLibrary {}
+
 // 阶段 4：`LibretroCore` 会被移入后台模拟线程（`sim_thread.rs`）。
 // 它的内部全是 DLL 句柄 / 函数指针 / 普通数据；libretro 回调本身是进程级
 // 全局状态，所以「同一时刻只有一个线程碰它」由所有权保证（移入线程后
 // 只能回到 UI 线程时 join 结束），不需要 Sync 的并发访问。
 unsafe impl Send for LibretroCore {}
 
-unsafe fn open_and_probe(
+unsafe fn open_and_probe_with_slot(
     path: &Path,
     profile: &PlatformProfile,
-) -> Result<(Library, SystemInfo, String), String> {
+    out_lib: &mut Option<Library>,
+) -> Result<(SystemInfo, String), String> {
     let library = Library::new(path).map_err(|e| e.to_string())?;
+    let library = out_lib.insert(library);
     let api: Symbol<ApiVersionFn> = library
         .get(b"retro_api_version\0")
         .map_err(|e| e.to_string())?;
@@ -1670,7 +1727,16 @@ unsafe fn open_and_probe(
             CStr::from_ptr(info.library_version).to_string_lossy()
         )
     };
-    Ok((library, info, identity))
+    Ok((info, identity))
+}
+
+unsafe fn open_and_probe(
+    path: &Path,
+    profile: &PlatformProfile,
+) -> Result<(Library, SystemInfo, String), String> {
+    let mut lib = None;
+    let (info, identity) = open_and_probe_with_slot(path, profile, &mut lib)?;
+    Ok((lib.unwrap(), info, identity))
 }
 
 impl LibretroCore {
@@ -1683,7 +1749,9 @@ impl LibretroCore {
         // SAFETY: this build exports int kNetGame. Only called before load_game
         // on the isolated worker's sole core thread, while the library is alive.
         unsafe {
-            let flag = self._library.get::<*mut std::ffi::c_int>(b"kNetGame\0")
+            let lib = self._library.as_ref().ok_or("核心动态库已分离")?;
+            let flag = lib
+                .get::<*mut std::ffi::c_int>(b"kNetGame\0")
                 .map_err(|_| "FBNeo 缺少联机时钟支持")?;
             if flag.is_null() {
                 return Err("FBNeo 联机时钟不可用".into());
@@ -1697,12 +1765,14 @@ impl LibretroCore {
         if self.identity != retrobox_domain::netplay::LAN_MAME_BUILD {
             return Err("未验证的 MAME 构建".into());
         }
-        super::pgm_clock::install(&self._library)
+        let lib = self._library.as_ref().ok_or("核心动态库已分离")?;
+        super::pgm_clock::install(lib)
     }
 
     pub fn md_irq_address(&self) -> Option<u64> {
         // Only compare the address. Never call the core's internal callback.
-        unsafe { self._library.get::<*const ()>(b"z80_irq_callback\0") }
+        let lib = self._library.as_ref()?;
+        unsafe { lib.get::<*const ()>(b"z80_irq_callback\0") }
             .ok()
             .map(|symbol| *symbol as usize as u64)
     }
@@ -1710,8 +1780,26 @@ impl LibretroCore {
     /// 仅探测动态库能否由 OS 加载器打开、导出 Libretro ABI v1 且声明支持该平台扩展名，
     /// 不调用 `retro_init()`，适用于无头 CI 对全 28 平台（26 核心）做依赖与签名验收。
     pub fn probe_abi(path: impl AsRef<Path>, profile: &PlatformProfile) -> Result<String, String> {
-        let (_library, _info, identity) = unsafe { open_and_probe(path.as_ref(), profile)? };
-        Ok(identity)
+        let path = path.as_ref();
+        // 部分核心（如 Ruffle）在 retro_get_system_info 初始化日志/STD 时会向当前线程登记
+        // pthread_key TLS 析构器；在独立探测线程完成退出及 TLS 清理后再 dlclose，避免悬垂回调。
+        let (lib_after_thread, result) = std::thread::scope(|s| {
+            let handle = std::thread::Builder::new()
+                .name("retro-probe".to_owned())
+                .spawn_scoped(s, || {
+                    let mut lib = None;
+                    let res = unsafe {
+                        open_and_probe_with_slot(path, profile, &mut lib).map(|(_info, id)| id)
+                    };
+                    (lib, res)
+                });
+            match handle {
+                Ok(h) => h.join().unwrap_or_else(|_| (None, Err("probe 线程异常中止".into()))),
+                Err(e) => (None, Err(e.to_string())),
+            }
+        });
+        drop(lib_after_thread);
+        result
     }
 
     /// 加载核心并校验它声明支持该平台的扩展名。
@@ -1786,7 +1874,7 @@ impl LibretroCore {
         init();
         let fallback_extension = profile.extensions.first().copied().unwrap_or("rom");
         Ok(Self {
-            _library: library,
+            _library: Some(library),
             deinit,
             unload_game,
             run,
@@ -1805,6 +1893,7 @@ impl LibretroCore {
             rom: Vec::new(),
             rom_path: CString::new(format!("legal-rom.{fallback_extension}")).unwrap(),
             game_loaded: false,
+            deinited: false,
             profile_id: profile.id.to_owned(),
             initial_options: options().lock().unwrap().clone(),
             video_settings: (
@@ -1919,6 +2008,10 @@ impl LibretroCore {
         display: retrobox_video::graphics::Options,
         resolve_wiiu_addons: bool,
     ) -> Result<(), String> {
+        if self.profile_id == "psv" {
+            let system = super::callbacks::system_directory_path().unwrap_or_else(|| PathBuf::from("."));
+            check_vita_storage(&system)?;
+        }
         if self.game_loaded {
             self.unload_rom();
         }
@@ -2135,7 +2228,7 @@ impl LibretroCore {
     unsafe fn unload_rom_impl(&mut self, deinit_before_teardown: bool) {
         reset_rumble();
         if let Ok(mut st) = callbacks().lock() {
-            st.audio_samples.clear();
+            st.clear_audio();
         }
         let gl = hw_render_is_gl();
         let _gl_restore = if gl {
@@ -2152,15 +2245,25 @@ impl LibretroCore {
             self.game_loaded = false;
             self.av_info = None;
         }
-        if deinit_before_teardown {
+        if deinit_before_teardown && !self.deinited {
             if gl && retrobox_video::gl_frontend::frontend_ready() {
                 retrobox_video::gl_frontend::make_current();
             }
             (self.deinit)();
+            self.deinited = true;
         }
         self.teardown_hw_frontend();
         clear_session_env_state();
         std::env::remove_var("RETROBOX_WIIU_ADDON_PATHS");
+    }
+
+    /// 卸载游戏并释放硬件渲染前端，但保留底层 `Library` 句柄交给调用方，
+    /// 确保所有运行过核心代码的线程退出并跑完 TLS/pthread_key 析构后再 `dlclose`。
+    pub unsafe fn unload_and_detach_library(&mut self) -> DetachedCoreLibrary {
+        self.unload_rom_impl(true);
+        DetachedCoreLibrary {
+            _library: self._library.take(),
+        }
     }
 
     /// 核心在 retro_load_game 中请求了硬件渲染 context 时，创建前端并调 context_reset。
@@ -2179,7 +2282,9 @@ impl LibretroCore {
                 .unwrap_or((320, 240));
             let core_profile = matches!(
                 callback.context_type,
-                RETRO_HW_CONTEXT_OPENGL_CORE | RETRO_HW_CONTEXT_OPENGLES3
+                RETRO_HW_CONTEXT_OPENGL_CORE
+                    | RETRO_HW_CONTEXT_OPENGLES3
+                    | RETRO_HW_CONTEXT_OPENGLES_VERSION
             );
             let frontend = retrobox_video::gl_frontend::create(
                 core_profile,
@@ -2365,7 +2470,7 @@ impl LibretroCore {
         let hw_frame = state.hw_frame.take();
         let sw_pending = state.sw_pending.take();
         let audio = AudioChunk {
-            samples: std::mem::take(&mut state.audio_samples),
+            samples: state.take_audio(&self.profile_id),
         };
         if hw_frame.is_none() && sw_pending.is_none() && state.frame.is_none() && hw_render_requested() {
             drop(state);
@@ -2514,7 +2619,7 @@ impl LibretroCore {
         let hw_frame = state.hw_frame.take();
         let sw_pending = state.sw_pending.take();
         let audio = AudioChunk {
-            samples: std::mem::take(&mut state.audio_samples),
+            samples: state.take_audio(&self.profile_id),
         };
         let sw_duped = state.sw_duped;
         state.sw_duped = false;
@@ -2839,7 +2944,7 @@ impl LibretroCore {
         if !(self.unserialize)(data.as_ptr().cast(), data.len()) {
             Err("Libretro unserialization failed".into())
         } else {
-            callbacks().lock().unwrap().audio_samples.clear();
+            callbacks().lock().unwrap().clear_audio();
             Ok(())
         }
     }

@@ -62,7 +62,8 @@ impl Display {
         } else {
             [0, 0]
         };
-        let scale_label = if w > 0 {
+        // Cemu packs can override the requested multiplier. Show the received surface.
+        let scale_label = if w > 0 && rt.platform != "wiiu" {
             let key = game_key(rt);
             let opts = rt.display_profiles.effective(&key, &rt.platform);
             retrobox_emulator::libretro::internal_resolution_capability(&rt.platform).and_then(
@@ -184,6 +185,7 @@ impl Display {
             }
         };
         DisplayPerfInfo {
+            direct_frames: self.direct_frames,
             presented_frames: self.presented_frames,
             render_res,
             upscale_res,
@@ -226,40 +228,54 @@ impl Display {
             return;
         }
 
+        let controls = if ui.get_gfx_original() { Default::default() } else { self.color.controls };
+        let colored = |rgba: &Arc<Vec<u8>>, texture| {
+            color_gl::image(rgba, texture, frame.dims, controls, self.color.cube.clone())
+        };
+        let needs_color = self.color.cube.is_some() || controls != Default::default();
+        let mut fallback = None;
         let image = if let Some(NativeTextureHandle::AppleMetal {
             mtl_texture_ptr,
             io_surface_ptr,
         }) = frame.native
         {
-            if let Some(img) = crate::macos_shell::prepare_iosurface_image(
-                io_surface_ptr,
-                bw,
-                bh,
-                mtl_texture_ptr as u32,
-                frame.lease.clone(),
-            ) {
-                img
+            let imported = if !needs_color || color_gl::available() {
+                crate::macos_shell::prepare_iosurface_image(
+                    io_surface_ptr, bw, bh, mtl_texture_ptr as u32, frame.lease.clone(),
+                )
             } else {
-                #[cfg(target_os = "macos")]
-                if let Some(rgba) =
-                    retrobox_video::enhance::macos::readback_iosurface_rgba(io_surface_ptr, bw, bh)
-                {
-                    image_from_rgba(bw, bh, &rgba)
-                } else {
-                    return;
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    return;
-                }
+                None
+            };
+            if let Some((img, texture)) = imported {
+                Some(colored(&frame.rgba, Some(texture)).unwrap_or(img))
+            } else {
+                fallback = Some(CapturedFrame::IoSurface {
+                    surf_ptr: io_surface_ptr, io_surface_id: 0, w: bw, h: bh, lease: frame.lease.clone(),
+                });
+                None
             }
         } else if !frame.rgba.is_empty() {
-            image_from_rgba(bw, bh, &frame.rgba)
+            if !needs_color {
+                Some(image_from_rgba(bw, bh, &frame.rgba))
+            } else if let Some(img) = colored(&frame.rgba, None) {
+                Some(img)
+            } else {
+                fallback = Some(CapturedFrame::Cpu(frame.rgba.clone(), bw, bh));
+                None
+            }
         } else {
             return;
         };
 
-        ui.set_game_frame(image);
+        if let Some(src) = fallback {
+            if !self.software.submit(src, frame.dims, controls, self.color.cube.clone()) {
+                self.repaint = true;
+                return;
+            }
+        } else if let Some(image) = image {
+            self.software.invalidate();
+            ui.set_game_frame(image);
+        }
         ui.set_display_w(dw as f32);
         ui.set_display_h(dh as f32);
         ui.set_gfx_nearest(!linear);
@@ -273,6 +289,7 @@ impl Display {
             dh,
             linear,
         });
+        if !frame.generated { self.direct_frames = self.direct_frames.saturating_add(1); }
         self.presented_frames = self.presented_frames.saturating_add(1);
         self.last_present_at = Some(Instant::now());
     }
@@ -537,6 +554,12 @@ impl Display {
         let nds = platform == "nds";
         let o = self.draft.effective(&scope,platform).normalize(nds);
         let content_class = content_class_for_platform(platform, w, h);
+        if self.color.controls != o.color {
+            self.software.invalidate();
+            self.color.controls = o.color;
+            self.presented = None;
+            self.repaint = true;
+        }
         let area = [(ui.get_canvas_w().max(1.)) as u32,(ui.get_canvas_h().max(1.)) as u32];
         let dst = graphics::viewport([w,h],area,o,rt.display_aspect);
         // 固定倍率放不下时提示实际倍率（计划 §1）；scale 按高度折算，与 viewport 同式
@@ -649,6 +672,7 @@ impl Display {
 
     pub fn update(&mut self,ui:&AppWindow,rt:&mut Runtime){
         if !rt.has_game() && !self.current.is_empty() {
+            self.software.invalidate();
             self.current.clear();
             self.last = None;
             self.last_io_surface = None;
@@ -661,6 +685,7 @@ impl Display {
             self.showing_sample = false;
             let key = game_key(rt);
             if self.current != key {
+                self.software.invalidate();
                 self.current = key;
                 self.invalidate_output();
             }
@@ -686,6 +711,7 @@ impl Display {
             let key = game_key(rt);
             if self.current != key {
                 // 换游戏：上一游戏未取回的处理结果全部作废
+                self.software.invalidate();
                 self.current = key;
                 self.invalidate_output();
             }
@@ -796,8 +822,15 @@ impl Display {
         } else {
             self.last_play_tick = None;
         }
+        if (rt.has_game() || ui.get_gfx_open()) && self.color.poll(ui) {
+            self.software.invalidate();
+            self.presented = None;
+            self.repaint = true;
+        }
         let want_original = ui.get_gfx_original();
         if want_original != self.shown_original {
+            self.presented = None;
+            self.software.invalidate();
             self.shown_original = want_original;
             self.repaint = true;
             if !want_original && self.submitted.as_ref().is_some_and(|s| s.sig.bypass_enhance) {
@@ -805,6 +838,11 @@ impl Display {
             }
         }
         if self.dirty { self.dirty = false; self.send(ui,rt); }
+        if let Some(([w, h], bytes)) = self.software.take() {
+            if rt.has_game() || ui.get_gfx_open() {
+                ui.set_game_frame(image_from_rgba(w, h, &bytes));
+            }
+        }
         if ui.get_gfx_open() {
             if self.dirty_labels {
                 self.dirty_labels = false;

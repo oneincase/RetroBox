@@ -11,6 +11,8 @@ impl Display {
     pub(super) fn new_with_wakeup(on_output: Option<std::sync::Arc<dyn Fn() + Send + Sync>>)->Self{
         let (tx,rx)=graphics::spawn_enhance_worker_with_wakeup(on_output);
         Self{
+            color: Default::default(),
+            software: Default::default(),
             tx,
             rx,
             profiles:Profiles::default(),
@@ -48,6 +50,7 @@ impl Display {
             dirty_labels:true,
             submitted:None,
             presented:None,
+            direct_frames: 0,
             presented_frames: 0,
             last_present_at: None,
             showing_sample: false,
@@ -111,7 +114,6 @@ impl Display {
         let p=self.platform(rt);
         let o=self.draft.effective(&self.scope,p).normalize(p=="nds");
         let scope=if self.scope=="*"{if en{"Global".to_owned()}else{"全局默认".to_owned()}}else if self.scope.starts_with("game/"){if en{"This game".to_owned()}else{"当前游戏".to_owned()}}else{platforms::display_for(p)};
-        let presets=if en{["Pixel","Soft","Arcade","CRT","LCD","Custom"]}else{["清晰像素","柔和平滑","街机扫描线","CRT 显像管","LCD 网格","自定义"]};
         let ratio=if en{["Original","Core","4:3","Stretch","Wide Fill"]}else{["原始比例","核心推荐","4:3","拉伸铺满","横屏铺满"]};
         let internal = retrobox_emulator::libretro::internal_resolution_capability(p)
             .map(|cap| cap.label_for(o.internal).to_owned());
@@ -135,10 +137,10 @@ impl Display {
             (FrameGenMode::MatchDisplayHz, true) => "Auto Hz",
             (FrameGenMode::MatchDisplayHz, false) => "匹配高刷",
         };
-        let mut values:Vec<String>=vec![scope.into(),presets[o.preset()].into(),ratio[o.aspect as usize].into(),
+        let mut values:Vec<String>=vec![scope.into(),o.preset_label(en).into(),ratio[o.aspect as usize].into(),
             match o.zoom{0=>if en{"Fit"}else{"适应窗口"}.into(),1=>if en{"Integer"}else{"自动整数"}.into(),n=>format!("{}×",n-1)},
             match (o.linear,en){(true,true)=>"Bilinear",(true,false)=>"双线性",(false,true)=>"Nearest",_=>"最近邻"}.into(),
-            graphics::effects::label(o.effect, en).into(),format!("{}%",o.strength),
+            format!("{}%",o.strength),
             if p=="nds"{if en{"Locked"}else{"双屏锁定"}.into()}else{format!("{} px",o.crop)},
             if let Some(label) = internal {
                 let kind = match (p, en) {
@@ -151,6 +153,7 @@ impl Display {
             format!("{}%", o.enhance.sharpness),
             fg_label.into(),
             match (self.draft.entries.contains_key(&self.scope),en){(true,true)=>"Reset",(true,false)=>"重置此层",(false,true)=>"Default",_=>"已继承默认"}.into()];
+        values.splice(11..11, o.color.labels());
         let off = if en { "Off" } else { "关闭" };
         let label = |choices: &[&str], index: u32| {
             if index == 0 {
@@ -161,14 +164,14 @@ impl Display {
         };
         if p == "psp" {
             use retrobox_emulator::libretro::{PSP_AF, PSP_MSAA, PSP_UPSCALE};
-            values.splice(9..9, [
+            values.splice(8..8, [
                 label(&PSP_AF, o.anisotropy),
                 label(&PSP_UPSCALE, o.upscale),
                 label(&PSP_MSAA, o.msaa),
             ]);
         } else if matches!(p, "ps2" | "psv") {
             use retrobox_emulator::libretro::PSP_AF;
-            values.splice(9..9, [label(&PSP_AF, o.anisotropy)]);
+            values.splice(8..8, [label(&PSP_AF, o.anisotropy)]);
         }
         let scope_platform = if p == "*" {
             String::new()
@@ -212,7 +215,7 @@ impl Display {
                 self.scope=scopes[(i as i32+d).rem_euclid(scopes.len() as i32) as usize].clone();
             }
             9=>{self.draft.entries.remove(&self.scope);}
-            1..=8 | 13..=18=>{
+            1..=8 | 13..=21=>{
                 let p=self.platform(rt).to_owned();
                 if row == 13 && !matches!(p.as_str(), "psp" | "ps2" | "psv") { return; }
                 if (14..=15).contains(&row) && p != "psp" { return; }
@@ -342,7 +345,7 @@ impl Display {
         } else {
             String::new()
         };
-        let group = if ui.get_gfx_index() == 5 && back.is_empty() {
+        let group = if ui.get_gfx_index() == 1 && back.is_empty() {
             match (effect, en) {
                 (1..=3, true) => " · Classic",
                 (1..=3, false) => " · 经典",
@@ -419,6 +422,7 @@ impl Display {
         if !rt.has_game() && self.showing_sample {
             self.last = None;
             self.processed = None;
+            self.software.invalidate();
             self.showing_sample = false;
             ui.set_game_frame(slint::Image::default());
         }
@@ -438,6 +442,7 @@ impl Display {
         if !rt.has_game() && self.showing_sample {
             self.last = None;
             self.processed = None;
+            self.software.invalidate();
             self.showing_sample = false;
             ui.set_game_frame(slint::Image::default());
         }

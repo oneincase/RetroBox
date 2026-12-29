@@ -240,8 +240,9 @@ pub struct MetadataQueue {
     client: Arc<Mutex<Option<MetadataClient>>>,
     sender: mpsc::Sender<MetadataResult>,
     receiver: Arc<Mutex<mpsc::Receiver<MetadataResult>>>,
-    entry_sender: mpsc::Sender<GameEntry>,
-    entry_receiver: Arc<Mutex<mpsc::Receiver<GameEntry>>>,
+    generation: Arc<std::sync::atomic::AtomicUsize>,
+    entry_sender: mpsc::Sender<(usize, GameEntry)>,
+    entry_receiver: Arc<Mutex<mpsc::Receiver<(usize, GameEntry)>>>,
     workers: Arc<std::sync::atomic::AtomicUsize>,
     pending_jobs: Arc<std::sync::atomic::AtomicUsize>,
     cache_dir: PathBuf,
@@ -282,6 +283,7 @@ impl MetadataQueue {
             client: Arc::new(Mutex::new(client)),
             sender,
             receiver: Arc::new(Mutex::new(receiver)),
+            generation: Default::default(),
             entry_sender,
             entry_receiver: Arc::new(Mutex::new(entry_receiver)),
             workers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -312,6 +314,11 @@ impl MetadataQueue {
         self.pending_jobs.load(std::sync::atomic::Ordering::Acquire) > 0
     }
 
+    /// Invalidate queued lookups without waiting for network requests or the receiver lock.
+    pub fn cancel_pending(&self) {
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
     pub fn enqueue(&self, entry: GameEntry) {
         let Some(client) = self.client.lock().unwrap().clone() else {
             return;
@@ -322,7 +329,7 @@ impl MetadataQueue {
         }
         use std::sync::atomic::Ordering;
         self.pending_jobs.fetch_add(1, Ordering::Release);
-        let _ = self.entry_sender.send(entry);
+        let _ = self.entry_sender.send((self.generation.load(Ordering::Acquire), entry));
         // 懒生成工作线程，总数不超过 MAX_METADATA_WORKERS
         if self.workers.fetch_add(1, Ordering::SeqCst) < MAX_METADATA_WORKERS {
             let client = client.clone();
@@ -331,9 +338,10 @@ impl MetadataQueue {
             let entry_receiver = Arc::clone(&self.entry_receiver);
             let workers = Arc::clone(&self.workers);
             let pending_jobs = Arc::clone(&self.pending_jobs);
+            let generation = Arc::clone(&self.generation);
             std::thread::spawn(move || {
                 loop {
-                    let entry = match entry_receiver
+                    let (epoch, entry) = match entry_receiver
                         .lock()
                         .unwrap()
                         .recv_timeout(Duration::from_secs(2))
@@ -341,6 +349,10 @@ impl MetadataQueue {
                         Ok(entry) => entry,
                         Err(_) => break, // 空闲超时退出，线程数回落
                     };
+                    if generation.load(Ordering::Acquire) != epoch {
+                        pending_jobs.fetch_sub(1, Ordering::Release);
+                        continue;
+                    }
                     let result = match client.lookup(&entry) {
                         Ok(Some(record)) => {
                             let candidates = client
@@ -355,6 +367,9 @@ impl MetadataQueue {
                                 })
                                 .unwrap_or_default();
                             let cover_path = record.cover_url.as_deref().and_then(|url| {
+                                if generation.load(Ordering::Acquire) != epoch {
+                                    return None;
+                                }
                                 download_cover_with_fallbacks(
                                     &client,
                                     url,
@@ -382,7 +397,9 @@ impl MetadataQueue {
                             error,
                         },
                     };
-                    let _ = sender.send(result);
+                    if generation.load(Ordering::Acquire) == epoch {
+                        let _ = sender.send(result);
+                    }
                     pending_jobs.fetch_sub(1, Ordering::Release);
                 }
                 workers.fetch_sub(1, Ordering::SeqCst);

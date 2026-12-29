@@ -8,7 +8,7 @@ use super::ffi::{
     PIXEL_RGB565, RETRO_DEVICE_ID_ANALOG_BUTTON, RETRO_DEVICE_ID_ANALOG_LEFT,
     RETRO_DEVICE_ID_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, RETRO_DEVICE_ID_ANALOG_Y,
     RETRO_HW_CONTEXT_METAL, RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2,
-    RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_LOG_ERROR, RETRO_LOG_WARN,
+    RETRO_HW_CONTEXT_OPENGLES3, RETRO_HW_CONTEXT_OPENGLES_VERSION, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_LOG_ERROR, RETRO_LOG_WARN,
     RETRO_RUMBLE_STRONG, RETRO_RUMBLE_WEAK,
 };
 use std::ffi::{c_char, c_void, CString};
@@ -113,6 +113,7 @@ pub(super) struct CallbackState {
     pub(super) sw_pending: Option<(u32, u32, usize, PixelFormat, u32)>,
     pub(super) last_sw_meta: Option<(u32, u32, usize, PixelFormat, u32)>,
     pub(super) audio_samples: Vec<i16>,
+    psp_audio: super::psp_audio::PspAudio,
     pub(super) ports: [ControllerInput; MAX_CONTROLLER_PORTS],
     /// Wii U 的十字键有独立用途，禁止将其复制到居中的左摇杆。
     independent_dpad: bool,
@@ -132,6 +133,20 @@ pub(super) struct CallbackState {
 }
 
 impl CallbackState {
+    pub(super) fn take_audio(&mut self, profile: &str) -> Vec<i16> {
+        let mut samples = std::mem::take(&mut self.audio_samples);
+        if profile == "psp" {
+            self.psp_audio.process(&mut samples);
+        }
+        samples
+    }
+
+    pub(super) fn clear_audio(&mut self) {
+        self.audio_samples.clear();
+        self.psp_audio = Default::default();
+    }
+
+
     // sw_scratch 在下一次有效软件帧回调前保留原始像素，重复帧只需重新读取。
     pub(super) fn software_frame(&self) -> Option<VideoFrame> {
         let (width, height, pitch, format, rotation) = self.last_sw_meta?;
@@ -628,6 +643,7 @@ pub fn hw_render_is_gl() -> bool {
             RETRO_HW_CONTEXT_OPENGL
                 | RETRO_HW_CONTEXT_OPENGLES2
                 | RETRO_HW_CONTEXT_OPENGLES3
+                | RETRO_HW_CONTEXT_OPENGLES_VERSION
                 | RETRO_HW_CONTEXT_OPENGL_CORE
         )
     )
@@ -729,7 +745,7 @@ const MAX_CALLBACK_AUDIO_SAMPLES: usize = 48_000 * 2 * 2;
 
 pub(crate) fn clear_audio_samples() {
     if let Ok(mut st) = callbacks().lock() {
-        st.audio_samples.clear();
+        st.clear_audio();
     }
 }
 

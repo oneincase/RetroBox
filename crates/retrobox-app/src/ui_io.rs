@@ -325,8 +325,14 @@ fn restore_remote(
     id: &str,
     platform: &str,
     state: &SaveArtifact,
+    cold_start: bool,
 ) -> Result<(), &'static str> {
     retrobox_save::validate_state_compatibility(state, id, platform, Some(&remote.identity))?;
+    // Mupen64Plus initializes the emulated machine on retro_run. Before
+    // then it rejects even its own states. Never advance an active session.
+    if cold_start && platform == "n64" && remote.identity.starts_with("Mupen64Plus-Next@") {
+        remote.frame(0, None).map_err(|_| "core-lost")?;
+    }
     remote
         .restore(Some(&state.bytes))
         .map_err(|_| "incompatible")
@@ -1077,7 +1083,7 @@ impl Session {
                             if let Some(a) = &audit {
                                 a.restore_state_injections.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                             }
-                            restore_remote(&core, &entry.id, &entry.platform, s)
+                            restore_remote(&core, &entry.id, &entry.platform, s, true)
                         });
                     if !matches!(restored, Some(Ok(()))) {
                         if let Some(sram) = &sram_bytes {
@@ -1142,6 +1148,16 @@ impl Session {
                 } else {
                     None
                 };
+                // Do not enter a blank session that could autosave over rejected progress.
+                if matches!(remote.as_ref(), Some((_, Some(Err(_)))))
+                    || matches!(local.as_ref(), Some((_, Some(Err(_)))))
+                {
+                    return Err(if en {
+                        "Could not restore the state. The original was kept. Start fresh from game details or use the previous core."
+                    } else {
+                        "即时存档恢复失败，原档已保留。可从游戏详情重新开始，或用原核心版本读档。"
+                    }.to_owned());
+                }
                 Ok::<_, String>(LaunchOutcome::Ready(Box::new(ReadyLaunchPayload {
                     session_mode,
                     input_config,
@@ -1340,7 +1356,7 @@ impl Session {
             move || {
                 let state = retrobox_save::load_local_slot(&engine.lock().unwrap(), &id, slot)?;
                 if let Some(core) = remote {
-                    restore_remote(&core, &id, &platform, &state)?;
+                    restore_remote(&core, &id, &platform, &state, false)?;
                     Ok(None)
                 } else {
                     Ok(Some(state))

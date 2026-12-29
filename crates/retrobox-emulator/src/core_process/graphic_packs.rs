@@ -115,3 +115,131 @@ mod tests {
         assert!(open("a.wud").values.is_empty());
     }
 }
+
+// Mirror CemuLibretro.cpp::libretro_pack_option_key. The UI path is not the
+// physical folder. Match the enable option only, then associate its presets
+// in the same order Cemu publishes them, without guessing from translated names.
+fn switch_key(folder: &str, custom: bool, presets: bool) -> String {
+    let prefix = if custom { "custom\x1f" } else { "" };
+    let category = if presets { "\x1eenabled" } else { "" };
+    let hash = format!("{prefix}{folder}\x1f{category}")
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+    format!("cemu_zgp_{hash:016x}")
+}
+
+fn definition_path(file: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    fs::File::open(file)
+        .ok()?
+        .take(16384)
+        .read_to_end(&mut head)
+        .ok()?;
+    let mut definition = false;
+    for line in String::from_utf8_lossy(&head)
+        .trim_start_matches('\u{feff}')
+        .lines()
+    {
+        let line = line.trim();
+        if line.starts_with('[') {
+            definition = line.eq_ignore_ascii_case("[Definition]");
+        }
+        if !definition {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("path") {
+            continue;
+        }
+        let value = value.trim().trim_matches('"').replace('\\', "/");
+        let (_, path) = value.split_once('/')?;
+        let path = path.trim_matches('/');
+        return (!path.is_empty()).then(|| path.to_owned());
+    }
+    None
+}
+
+pub(super) fn pack_paths(
+    system: &Path,
+    entries: &[CoreOptionEntry],
+) -> std::collections::HashMap<String, String> {
+    use std::collections::{HashMap, HashSet};
+    let mut wanted: HashSet<_> = entries
+        .iter()
+        .filter(|e| {
+            e.key.starts_with("cemu_zgp_")
+                && e.values
+                    .iter()
+                    .map(|v| v.0.as_str())
+                    .eq(["disabled", "enabled"])
+        })
+        .map(|e| e.key.as_str())
+        .collect();
+    let mut paths = HashMap::new();
+    if wanted.is_empty() {
+        return paths;
+    }
+    let root = if system.ends_with("Cemu") {
+        system.to_owned()
+    } else {
+        system.join("Cemu")
+    };
+    for (custom, folder) in [(true, "customGraphicPacks"), (false, "graphicPacks")] {
+        let base = root.join(folder);
+        let mut dirs = vec![base.clone()];
+        while let Some(parent) = dirs.pop() {
+            let Ok(children) = fs::read_dir(parent) else {
+                continue;
+            };
+            for item in children.flatten() {
+                if !item.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let dir = item.path();
+                let rel = dir
+                    .strip_prefix(&base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                for presets in [false, true] {
+                    let key = switch_key(&rel, custom, presets);
+                    if wanted.remove(key.as_str()) {
+                        if let Some(path) = definition_path(&dir.join("rules.txt")) {
+                            paths.insert(key, path);
+                        }
+                    }
+                }
+                if wanted.is_empty() {
+                    return paths;
+                }
+                dirs.push(dir);
+            }
+        }
+    }
+    paths
+}
+
+#[test]
+fn cemu_path_follows_virtual_folder_and_custom_namespace() {
+    assert_eq!(
+        switch_key("BreathOfTheWild/Mods/FPS++", false, true),
+        "cemu_zgp_61452ee91e4c9f79"
+    );
+    assert_ne!(
+        switch_key("Graphics", true, false),
+        switch_key("Graphics", false, false)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rules.txt");
+    fs::write(
+        &file,
+        "\u{feff}[Definition]\npath = \"Title/Mods/Nested/FPS++\"\n[Preset]\npath = bad",
+    )
+    .unwrap();
+    assert_eq!(definition_path(&file).as_deref(), Some("Mods/Nested/FPS++"));
+}

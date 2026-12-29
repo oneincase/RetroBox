@@ -39,16 +39,27 @@ export component CoreOptionsOverlay inherits Rectangle {
     changed category => { scroll-y = 0px; }
     changed query => { scroll-y = 0px; }
 
-    changed selected-index => {
+    property <length> list-height: Math.max(64px, Math.min(560px, root.height - 48px) - 178px);
+    property <length> max-scroll: Math.max(0px, options.length * 68px - list-height);
+    function reveal-selection() {
         if open && options.length > 0 {
             let row-y = selected-index * 68px;
-            let modal-h = Math.min(560px, root.height - 48px);
-            let view-h = Math.max(64px, modal-h - 178px);
-            let cur = -scroll-y;
-            let target = row-y < cur ? row-y
-                : (row-y + 62px > cur + view-h ? row-y + 62px - view-h : cur);
-            let max-s = Math.max(0px, options.length * 68px - view-h);
-            scroll-y = -Math.max(0px, Math.min(max-s, target));
+            let target = Math.min(row-y, Math.max(-scroll-y, row-y + 64px - list-height));
+            scroll-y = -Math.max(0px, Math.min(max-scroll, target));
+        } else {
+            scroll-y = 0px;
+        }
+    }
+    changed selected-index => { reveal-selection(); }
+    changed max-scroll => {
+        // Keep the first child visible on expansion and clamp after a collapse.
+        if open && options.length > 0 && selected-index < options.length
+            && options[selected-index].key.starts-with("pack-group/") {
+            let row-y = selected-index * 68px;
+            scroll-y = -Math.max(0px, Math.min(max-scroll,
+                Math.min(row-y, Math.max(-scroll-y, row-y + 132px - list-height))));
+        } else {
+            reveal-selection();
         }
     }
 
@@ -81,7 +92,7 @@ export component CoreOptionsOverlay inherits Rectangle {
 
             if root.wiiu && root.category == "packs" : Text {
                 x: 200px; y: 24px; width: parent.width - 268px; overflow: elide;
-                text: UiText.tx(is-english, "Enable the pack · Relaunch game to apply", "先启用图形包 · 设置按游戏保存，重新启动游戏生效");
+                text: UiText.tx(is-english, "Enable the pack · Relaunch game to apply", "点击分组展开 · 启用后重启游戏生效");
                 color: Theme.text-secondary; font-size: Theme.font-small;
             }
 
@@ -168,33 +179,54 @@ export component CoreOptionsOverlay inherits Rectangle {
                 color: Theme.text-secondary; font-size: Theme.font-body; horizontal-alignment: center;
             }
 
-            if options.length > 0 : Flickable {
+            if options.length > 0 : Rectangle {
+                x: 24px; y: 112px; width: parent.width - 48px; height: root.list-height;
+                clip: true;
+                if root.max-scroll > 0px : Rectangle {
+                    x: parent.width - 5px; width: 4px; height: parent.height;
+                    background: Theme.border-subtle; border-radius: 2px;
+                    Rectangle {
+                        height: Math.max(24px, parent.height * (root.list-height / (root.list-height + root.max-scroll)));
+                        y: (parent.height - self.height) * Math.clamp(-root.scroll-y / Math.max(1px, root.max-scroll), 0, 1);
+                        width: parent.width; background: Theme.status-info; border-radius: 2px;
+                    }
+                }
+                Flickable {
                 mouse-drag-pan-enabled: true;
-                x: 24px; y: 112px; width: parent.width - 48px; height: parent.height - 178px;
+                x: 0px; y: 0px; width: parent.width - 12px; height: parent.height;
                 content-width: self.width;
                 content-height: Math.max(self.height, options.length * 68px);
                 content-y <=> root.scroll-y;
                 for opt[i] in options : Rectangle {
-                    y: i * 68px; width: parent.width; height: 60px;
+                    x: 0px; y: i * 68px; width: parent.width; height: 60px;
                     border-radius: 12px;
                     background: selected-index == i ? #FFFFFF22 : Theme.bg-elevated;
                     border-width: selected-index == i ? 2px : 1px;
                     border-color: selected-index == i ? Theme.focus-ring : Theme.border-subtle;
-                    property <length> val-w: Math.min(244px, parent.width * 0.38);
+                    property <bool> folder: opt.key.starts-with("pack-group/");
+                    property <length> val-w: folder ? 90px : Math.min(244px, parent.width * 0.38);
                     TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { selected-index = i; }
+                        clicked => {
+                            selected-index = i;
+                            if folder { root.step-option(opt.key, 0); }
+                        }
                     }
                     Text {
-                        x: 14px; y: 8px; width: parent.width - val-w - 30px; overflow: elide;
+                        x: 14px; y: 8px; height: 22px; width: parent.width - val-w - 30px; overflow: elide;
                         text: opt.desc; color: Theme.text-primary; font-size: Theme.font-body; font-weight: 700;
                     }
                     Text {
-                        x: 14px; y: 34px; width: parent.width - val-w - 30px; overflow: elide;
+                        x: 14px; y: 34px; height: 20px; width: parent.width - val-w - 30px; overflow: elide;
                         text: opt.info != "" ? opt.info : opt.key;
                         color: Theme.text-tertiary; font-size: Theme.font-meta;
                     }
-                    Rectangle {
+                    if folder : Text {
+                        x: parent.width - val-w - 16px; width: val-w; height: parent.height;
+                        vertical-alignment: center; horizontal-alignment: right;
+                        color: Theme.status-info; font-size: Theme.font-small; text: opt.current-label;
+                    }
+                    if !folder : Rectangle {
                         x: parent.width - val-w - 10px; y: 12px; width: val-w; height: 36px;
                         border-radius: 9px; background: Theme.bg-input;
                         border-width: 1px; border-color: Theme.border-subtle;
@@ -237,12 +269,16 @@ export component CoreOptionsOverlay inherits Rectangle {
                         }
                     }
                 }
+                }
             }
 
             HorizontalLayout {
                 x: 24px; y: parent.height - 56px; width: parent.width - 48px; height: 42px; spacing: 12px; alignment: space-between;
                 if parent.width >= 560px : Text {
-                    text: UiText.tx(is-english, "↑↓ Select · ← → Change · LB/RB Cat · X Reset", "↑↓ 选择 · ← → 调节 · LB/RB 分类 · X 重置");
+                    horizontal-stretch: 1; min-width: 0px; overflow: elide; wrap: word-wrap;
+                    text: root.category == "packs" && root.selected-index >= 0 && root.selected-index < root.options.length
+                        ? root.options[root.selected-index].desc + "  " + root.options[root.selected-index].current-label
+                        : UiText.tx(is-english, "↑↓ Select · ← → Change · LB/RB Cat · X Reset", "↑↓ 选择 · ← → 调节 · LB/RB 分类 · X 重置");
                     color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center;
                 }
                 HorizontalLayout {

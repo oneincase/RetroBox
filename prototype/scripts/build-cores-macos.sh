@@ -157,6 +157,7 @@ if [[ "$FILTER" == "all" || "$FILTER" == "ruffle" ]]; then
   clone_pinned_repo https://github.com/JesseTG/ruffle_libretro.git "$ruffle_dir" "$RUFFLE_REV" --recursive --depth=1
   apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-wgpu-core-vulkan.patch"
   apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-navigator.patch"
+  apply_patch_safe "$ruffle_dir" "$SCRIPT_DIR/ruffle-libretro-audio.patch"
   ruffle_ssl_env=()
   if command -v brew >/dev/null 2>&1; then
     ssl_prefix="$(brew --prefix openssl@3 2>/dev/null || brew --prefix openssl 2>/dev/null || true)"
@@ -198,6 +199,7 @@ fi
 if [[ "$FILTER" == "vita3k" || ( "$BUILD_VITA3K" == "1" && "$FILTER" == "all" ) ]]; then
   vita3k_dir="$SRC_ROOT/vita3k-libretro"
   clone_pinned_repo https://github.com/WizzardSK/vita3k-libretro.git "$vita3k_dir" "$VITA3K_REV" --recursive --depth=1 -b libretro
+  apply_patch_safe "$vita3k_dir" "$SCRIPT_DIR/vita3k-libretro-macos-texture-cache.patch"
   (
     cd "$vita3k_dir"
     ccache_args=()
@@ -328,9 +330,9 @@ RetroBox macOS arm64 core provenance (26 cores / 28 platforms):
 - Citra (Vulkan patches): https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
   Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds,resscale}.patch
 - FBNeo: https://github.com/libretro/FBNeo (+ fbneo-neomahjong-dip-offset.patch)
-- Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch)
+- Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch, ruffle-libretro-audio.patch)
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-{macos,jdk9-compat,hide-dock}.patch)
-- Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro, macOS 15.0+)
+- Vita3K (PS Vita, opt-in / v0.3): https://github.com/WizzardSK/vita3k-libretro (branch libretro, macOS 15.0+, vita3k-libretro-macos-texture-cache.patch)
 - ParaLLEl GX2 / Cemu (Wii U, opt-in / v0.3): https://github.com/libretro/parallel-gx2 (branch libretro, macOS 15.0+)
-  Patches: prototype/scripts/cemu-libretro-{01-metal-headless,02-metal-backend,03-metal-fragcoord-and-respack,04-addon-titles,05-macos-perf,06-runtime-mods,07-shader-warmup}.patch
+  Patches: prototype/scripts/cemu-libretro-{01-metal-headless,02-metal-backend,03-metal-fragcoord-and-respack,04-addon-titles,05-macos-perf,06-runtime-mods,07-shader-warmup,08-macos-idle}.patch
 EOF

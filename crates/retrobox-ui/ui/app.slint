@@ -50,6 +50,8 @@ export component AppWindow inherits Window {
     in-out property <string> current-page: "home";
     in-out property <bool> use-mac-traffic-lights: true;
     in-out property <bool> native-frame: false;
+    // 最大化仍是窗口。仅独占全屏和系统原生边框不使用自绘圆角。
+    out property <bool> rounded-window: !root.full-screen && !root.native-frame;
     in-out property <bool> gl-corner-mask-active: false;
     in-out property <string> app-version: "0.3.0";
     in-out property <bool> is-english: false;
@@ -102,10 +104,11 @@ export component AppWindow inherits Window {
     function adjust-graphics(index: int, delta: int) {
         graphics(
             index == gfx-values.length - 1 ? 9
-            : index < 9 ? index
-            : gfx-values.length == 16 ? index + 4
-            : gfx-values.length == 14 ? (index == 9 ? 13 : index + 6)
-            : index + 7,
+            : index < 5 ? index
+            : index < 8 ? index + 1
+            : gfx-values.length == 18 ? index + 5
+            : gfx-values.length == 16 ? (index == 8 ? 13 : index + 7)
+            : index + 8,
             delta
         );
     }
@@ -224,6 +227,7 @@ export component AppWindow inherits Window {
     in-out property <bool> psv-rear-touch: false;
     in-out property <[SaveSlotInfo]> save-slots: [];
     in-out property <bool> core-options-open: false;
+    in-out property <[string]> expanded-pack-groups;
     in-out property <[CoreOptionItem]> core-options: [];
     in-out property <int> core-options-index: 0;
     in-out property <string> core-options-query: "";
@@ -435,6 +439,8 @@ export component AppWindow inherits Window {
     callback apply-metadata-config(string, string);
     callback fetch-missing-covers();
     callback clean-library();
+    callback remove-all-games();
+    callback remove-all-covers();
     callback rescan-rom-folder(string);
     callback remove-rom-folder(string);
     callback toggle-sync-mode();
@@ -540,6 +546,8 @@ export component AppWindow inherits Window {
         close-confirm();
         if kind == "delete-slot" { delete-selected-slot(); }
         else if kind == "remove-game" { remove-from-library(); }
+        else if kind == "remove-all-games" { remove-all-games(); }
+        else if kind == "remove-all-covers" { remove-all-covers(); }
         else if kind == "remove-rom-folder" { remove-rom-folder(arg); }
         else if kind == "restore-backup" { restore-backup(arg); }
         else if kind == "rotate-key" { rotate-pairing-key(); }
@@ -554,6 +562,18 @@ export component AppWindow inherits Window {
             tx("Delete Save Slot", "删除存档槽位"),
             tx("Permanently delete Slot ", "确定永久删除槽位 ") + (slot < 9 ? "0" : "") + (slot + 1) + tx(" save file? This cannot be undone.", " 的即时存档？此操作不可撤销。"),
             tx("Delete", "删除"));
+    }
+    function ask-confirm-remove-all-covers() {
+        ask-confirm("remove-all-covers", "",
+            tx("Remove all covers", "移除所有封面"),
+            tx("Remove cached and custom covers? Originals stay. Use Fetch missing covers to resume lookup.", "将移除缓存和自定义封面，保留原图。可通过「补全缺失封面」恢复自动获取。确定移除？"),
+            tx("Remove", "移除"));
+    }
+    function ask-confirm-remove-all-games() {
+        ask-confirm("remove-all-games", "",
+            tx("Remove all games", "移除所有游戏"),
+            tx("Clear library entries, favorites and play history? ROMs, saves and folders will stay.", "将清空游戏库、收藏和游玩记录。ROM、存档和扫描目录会保留。确定移除？"),
+            tx("Remove", "移除"));
     }
     function ask-confirm-remove-game() {
         ask-confirm("remove-game", "",
@@ -734,7 +754,7 @@ export component AppWindow inherits Window {
             else if n == 13 { if !current-can-save-state && detail.platform == "WIIU" { open-wiiu-mods(); } else { ask-confirm-delete-slot(); } }
             else if n == 14 { open-rom-folder(); }
             else if n == 15 { ask-confirm-remove-game(); }
-            else if n == 16 { detail-open = false; open-netplay-for-detail(); }
+            else if n == 16 && detail.lan-supported { detail-open = false; open-netplay-for-detail(); }
         } else if pause-open {
             if n == 0 { toggle-pause(); }
             else if n == 1 { slot = Math.mod(slot + 1, manual-slot-count); }
@@ -840,7 +860,7 @@ export component AppWindow inherits Window {
         if (settings-category == 0) {
             return (update-state == "available" || update-state == "downloading") ? 11 : 10;
         }
-        if (settings-category == 1) { return 5 + rom-folders.length; }
+        if (settings-category == 1) { return 7 + rom-folders.length; }
         if (settings-category == 2) { return (sync-mode == "webdav" ? 6 : 4) + sync-backups.length; }
         if (settings-category == 3) { return manual-open ? 7 : 4; }
         if (settings-category == 4) { return settings-show-cores ? (3 + core-files.length) : (3 + bios-files.length); }
@@ -1010,6 +1030,9 @@ export component AppWindow inherits Window {
             if action == "back" || action == "menu" { core-options-open = false; focus-home(); }
             else if action == "up" { core-options-index = Math.max(0, core-options-index - 1); }
             else if action == "down" { core-options-index = Math.min(Math.max(0, core-options.length - 1), core-options-index + 1); }
+            else if action == "confirm" && core-options-index < core-options.length && core-options[core-options-index].key.starts-with("pack-group/") {
+                step-core-option(core-options[core-options-index].key, 0);
+            }
             else if (action == "left" || action == "right") && core-options-index < core-options.length {
                 step-core-option(core-options[core-options-index].key, action == "left" ? -1 : 1);
             } else if action == "shoulder-left" || action == "shoulder-right" {
@@ -1068,7 +1091,7 @@ export component AppWindow inherits Window {
                         menu-index = menu-index == 16 ? 5
                             : menu-index == 13 ? 10 : menu-index == 14 ? (has-left-btn ? 11 : 10) : 12;
                     } else if menu-index >= 10 {
-                        menu-index = 16;
+                        menu-index = detail.lan-supported ? 16 : 5;
                     } else if !current-can-save-state && menu-index == 4 {
                         menu-index = 0;
                     } else {
@@ -1102,7 +1125,7 @@ export component AppWindow inherits Window {
                         let has-left-btn = current-can-save-state || detail.platform == "WIIU";
                         menu-index = menu-index == 10 ? (has-left-btn ? 13 : 14) : menu-index == 11 ? 14 : 15;
                     } else if menu-index == 5 {
-                        menu-index = 16;
+                        menu-index = detail.lan-supported ? 16 : 10;
                     } else if !current-can-save-state && menu-index == 0 {
                         menu-index = 4;
                     } else {
@@ -1442,7 +1465,9 @@ export component AppWindow inherits Window {
             else if index == 2 { cycle-cover-mode(1); }
             else if index == 3 { fetch-missing-covers(); }
             else if index == 4 { clean-library(); }
-            else if index >= 5 && index - 5 < rom-folders.length { rescan-rom-folder(rom-folders[index - 5].path); }
+            else if index == 5 { ask-confirm-remove-all-games(); }
+            else if index == 6 { ask-confirm-remove-all-covers(); }
+            else if index >= 7 && index - 7 < rom-folders.length { rescan-rom-folder(rom-folders[index - 7].path); }
         } else if settings-category == 2 {
             if index == 0 { toggle-sync-mode(); }
             else if index == 1 { choose-local-sync-dir(); }
@@ -1563,8 +1588,8 @@ export component AppWindow inherits Window {
     // ─────────── 无边框圆角主壳层 ───────────
     Rectangle {
         width: parent.width; height: parent.height;
-        border-radius: root.maximized || root.full-screen || root.native-frame ? 0px : Theme.radius-window;
-        clip: !root.maximized && !root.full-screen && !root.native-frame && !root.gl-corner-mask-active;
+        border-radius: root.rounded-window ? Theme.radius-window : 0px;
+        clip: root.rounded-window && !root.gl-corner-mask-active;
         background: current-page == "playing" ? #000000 : Theme.bg-canvas;
 
         if current-page != "playing" : Rectangle {
@@ -1950,6 +1975,8 @@ export component AppWindow inherits Window {
                 apply-metadata-config(u, t) => { root.apply-metadata-config(u, t); }
                 fetch-missing-covers => { root.fetch-missing-covers(); }
                 clean-library => { root.clean-library(); }
+                ask-remove-all-games => { root.ask-confirm-remove-all-games(); }
+                ask-remove-all-covers => { root.ask-confirm-remove-all-covers(); }
                 rescan-rom-folder(p) => { root.rescan-rom-folder(p); }
                 remove-rom-folder(p) => { root.ask-confirm-remove-rom-folder(p); }
                 toggle-sync-mode => { root.toggle-sync-mode(); }
@@ -2542,7 +2569,7 @@ export component AppWindow inherits Window {
         }
 
         // 无边框圆角窗口外框微描边（不拦截点击）
-        if !root.maximized && !root.full-screen && !root.native-frame : Rectangle {
+        if root.rounded-window : Rectangle {
             width: parent.width; height: parent.height;
             border-radius: Theme.radius-window;
             border-width: 1px;

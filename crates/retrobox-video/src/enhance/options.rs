@@ -126,7 +126,7 @@ impl Default for EnhanceOptions {
         Self {
             super_res: SuperResMode::Auto,
             quality: SuperResQuality::TargetOutput,
-            sharpness: 35,
+            sharpness: 20,
             frame_gen: FrameGenMode::Off,
             latency_policy: LatencyPolicy::Standard,
             thermal_policy: ThermalPolicy::AutoAdapt,
@@ -245,7 +245,7 @@ pub fn platform_default_enhance(platform: &str) -> EnhanceOptions {
     match platform {
         "ps1" | "n64" | "psp" | "dreamcast" | "gc" | "ps2" | "3ds" | "psv" | "wiiu" => {
             opts.super_res = SuperResMode::Auto;
-            opts.sharpness = 40;
+            opts.sharpness = 25;
         }
         "nds" => {
             opts.super_res = SuperResMode::PixelArt;

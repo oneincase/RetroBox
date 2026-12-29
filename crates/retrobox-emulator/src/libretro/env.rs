@@ -25,7 +25,7 @@ use super::ffi::{
     ENV_SET_ROTATION, ENV_SET_SYSTEM_AV_INFO, ENV_SET_VARIABLES, ENV_SHUTDOWN,
     MAX_CONTROLLER_PORTS, PIXEL_RGB565, PIXEL_XRGB8888, RETRO_HW_CONTEXT_METAL,
     RETRO_HW_CONTEXT_OPENGL, RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3,
-    RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_LOG_INFO,
+    RETRO_HW_CONTEXT_OPENGLES_VERSION, RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_LOG_INFO,
 };
 use super::options::{
     options, retro_language_id, store_v0_variables, store_v1_intl_defaults,
@@ -336,6 +336,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                 RETRO_HW_CONTEXT_OPENGL
                     | RETRO_HW_CONTEXT_OPENGLES2
                     | RETRO_HW_CONTEXT_OPENGLES3
+                    | RETRO_HW_CONTEXT_OPENGLES_VERSION
                     | RETRO_HW_CONTEXT_OPENGL_CORE
             );
             if gl_requested && REJECT_GL_HW_RENDER.load(std::sync::atomic::Ordering::Relaxed) {
@@ -344,6 +345,34 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
                 eprintln!(
                     "[render-fit] 拒绝 OpenGL 回退请求（context_type={}）：当前系统配置严格要求 Vulkan",
                     requested.context_type
+                );
+                *session().hw_render.lock().unwrap() = None;
+                return false;
+            }
+            if cfg!(target_os = "android")
+                && matches!(
+                    requested.context_type,
+                    RETRO_HW_CONTEXT_OPENGL | RETRO_HW_CONTEXT_OPENGL_CORE
+                )
+            {
+                // Android 仅提供 OpenGL ES，拒绝桌面 OpenGL / OpenGL Core，迫使 PCSX2 等核心降级探测 OPENGLES_VERSION。
+                eprintln!(
+                    "[render-fit] Android 拒绝桌面 OpenGL 上下文请求（context_type={}）",
+                    requested.context_type
+                );
+                *session().hw_render.lock().unwrap() = None;
+                return false;
+            }
+            if cfg!(target_os = "android")
+                && requested.context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION
+                && !retrobox_video::gl_frontend::gles_version_supported(
+                    requested.version_major,
+                    requested.version_minor,
+                )
+            {
+                eprintln!(
+                    "[render-fit] Android OpenGL ES {}.{} 低于核心最低版本要求，拒绝硬件上下文",
+                    requested.version_major, requested.version_minor
                 );
                 *session().hw_render.lock().unwrap() = None;
                 return false;

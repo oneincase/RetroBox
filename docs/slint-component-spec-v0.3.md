@@ -1,8 +1,17 @@
 # RetroBox Slint UI 组件与外壳规格 v0.3
 
+## 桌面游戏库与封面批量移除
+
+「游戏库清理维护」下方依次显示「移除所有游戏」「移除所有封面」。两行使用独立确认对话框，默认取消。手柄焦点索引分别为 5 和 6，已添加目录从 7 开始。鼠标和手柄走相同确认流程。扫描期间提示等待。
+
 ## LAN-E9 桌面联机验收窗口
 
 仅在联机验收命令启用 `--render` 时创建 [LanPreview](../crates/retrobox-app/src/lan_accept/presentation.rs)。房主和客机窗口标题区分角色，480 × 450 逻辑像素，等比像素化显示。后台准备 RGBA 像素并合并待显示帧，事件循环更新图片和序号，渲染完成时非阻塞回传序号与时间。
+
+## Android 横/竖屏锁定 180° 同向自动反转（2026-12-29）
+
+- [`AndroidManifest.xml`](../platforms/android/app/src/main/AndroidManifest.xml)、[`OrientationLockHelper.java`](../platforms/android/app/src/main/java/com/retrobox/OrientationLockHelper.java) 与 [`MainActivity.java`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java)：锁定横屏切换至 `SCREEN_ORIENTATION_SENSOR_LANDSCAPE`（Manifest 默认 `"sensorLandscape"`），锁定竖屏由 `OrientationEventListener`（`±35°` 锥角 / `180 ms` 去抖 / `350 ms` 冷却）驱动 `SCREEN_ORIENTATION_PORTRAIT` ↔ `SCREEN_ORIENTATION_REVERSE_PORTRAIT`（无传感器回退 `SENSOR_PORTRAIT`），配合 `DisplayManager.DisplayListener` 在 180° 翻转后清理在途触摸并 `requestApplyInsets()` 刷新挖孔/导航栏 `safe-area-insets`。
+- [`MobileSettings`](../crates/retrobox-android/src/mobile_settings.slint) 将第 0 项「屏幕方向锁定 / Orientation Lock」描述更新为「锁定横或竖屏，反转手机时自动翻转」/「Keep H/V lock; flip 180° on turn」（控制窄屏单行完整可见）。
 
 ## Android 阶段 3 高负载 3D 布局、响应式联机浮层与 21 核心 UI（2026-12-28）
 
@@ -137,9 +146,13 @@
 
 [StartupWindow](../crates/retrobox-android/src/lib.rs) 为独立启动页，显示 ARM64 标记、RetroBox、点击计数与触控测试按钮。触摸只回调 Rust 更新计数。返回退出后重开清零，后台恢复保留计数。游戏库与虚拟手柄在后续阶段接入。
 
+## 显示与详情交互
+
+各平台出厂默认关闭滤镜，已保存的作用域设置优先。着色器预设合并清晰像素、柔和平滑与 13 种滤镜，调节采样、倍率和强度时保持所选预设。桌面插帧标明 Beta，选中时提示不建议开启。性能主卡及趋势只统计实际呈现的非生成帧，插帧开启时副卡报告包含生成帧的总输出。游戏详情仅展示匹配联机配置的入口。
+
 ## 桌面 Wii U 图形包
 
-桌面 Wii U 暂停菜单 → 核心选项 → 图形包。LB/RB 循环六个分类，左右切换开关和预设。启用对应图形包后，重新启动游戏应用设置。核心上报的金手指带独立文字标识。没有匹配项时显示自定义包目录。恢复核心默认值也清除当前游戏的图形包选择。
+桌面 Wii U 暂停菜单 → 图形包 / 核心选项，默认进入图形包。按 Cemu 虚拟路径分组，点击或确认键切换展开，左右键收起或展开。搜索时显示命中的完整层级，清空后恢复折叠状态。LB/RB 循环六个分类，左右切换开关和预设。启用对应图形包后，重新启动游戏应用设置。核心上报的金手指带独立文字标识。没有匹配项时显示自定义包目录。恢复核心默认值也清除当前游戏的图形包选择。
 
 ## Wii U 汉化包与 Mod
 
@@ -188,7 +201,7 @@ WebDAV 测试连接只做探测，保存配置写入凭据。切换地址或用�
 - `AppWindow`（[`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint)）：
   - `no-frame: !root.native-frame`（默认 `false`，支持 `RETROBOX_WINDOW_DECORATED=1` 回退原生边框）、`background: transparent`、`resize-border-width: root.maximized || root.full-screen ? 0px : 6px`
   - 原生无边框最大化防护（[`crates/retrobox-app/src/window_shell.rs`](../crates/retrobox-app/src/window_shell.rs)）：Windows 通过 Win32 子类持续剥离 `WS_CAPTION`、按 `MONITORINFO.rcWork` 限制 `WM_GETMINMAXINFO` / `WM_NCCALCSIZE` 并屏蔽 `WM_NCACTIVATE` / `WM_NCPAINT` 非客户区重绘；Linux 在窗口建立与最大化切换时重申 `set_decorations(false)` 并写入 `_MOTIF_WM_HINTS` 与 `_GTK_HIDE_TITLEBAR_WHEN_MAXIMIZED`
-  - 外壳剪裁圆角：`root.maximized || root.full-screen || root.native-frame ? 0px : 14px`（`Theme.radius-window`），桌面建议尺寸 `1280×720`，最小尺寸 `760×480`；OpenGL 渲染时由 [`gl_corner_mask.rs`](../crates/retrobox-app/src/gl_corner_mask.rs) 在 `AfterRendering` 对四个 `14px` 圆角小方块执行 `GL_ZERO, GL_ONE_MINUS_SRC_ALPHA` SDF 裁剪并置位 `gl-corner-mask-active`，同时关闭外壳整窗 `clip` 避免每帧全屏离屏 FBO 拷贝开销且确保游玩页画面/浮层不覆盖四角圆角；软件渲染等非 GL 后端自动保持 `clip: true` 回退
+  - 外壳剪裁圆角：普通和最大化无边框窗口共用 `rounded-window`，圆角 14px。独占全屏和系统原生边框关闭自绘圆角（`Theme.radius-window`），桌面建议尺寸 `1280×720`，最小尺寸 `760×480`；OpenGL 渲染时由 [`gl_corner_mask.rs`](../crates/retrobox-app/src/gl_corner_mask.rs) 在 `AfterRendering` 对四个 `14px` 圆角小方块执行 `GL_ZERO, GL_ONE_MINUS_SRC_ALPHA` SDF 裁剪并置位 `gl-corner-mask-active`，同时关闭外壳整窗 `clip` 避免每帧全屏离屏 FBO 拷贝开销且确保游玩页画面/浮层不覆盖四角圆角；软件渲染等非 GL 后端自动保持 `clip: true` 回退
   - 非游玩页顶栏（`64px`）与游玩页窗口态顶栏（非触控 `44px` / 触控 `32px`，悬停统一展开 `44px` 控制带；全屏收窄至 `12px`/`24px` 避免遮挡顶边操作）均挂载顶栏 `TouchArea` 拖拽手势（超过 `3px` 触发 `begin-window-drag` / `step-window-drag` / `end-window-drag`，保留 `double-clicked => root.maximized` 双击切换最大化）
   - **右上角已移除最大化与关闭按钮**；改由左上角 [`MacTrafficLights`](../crates/retrobox-ui/ui/components/mac_traffic_lights.slint) 承载 macOS 三大键（关闭触发 `request-app-exit()`、黄色最小化通过 `macos_shell::minimize_window` 补齐 `Miniaturizable` 掩码后 `miniaturize:`、绿色切换 macOS 独占全屏 `root.full-screen`）。非游玩页仅当鼠标悬浮在左上角热区（`x < 104px, y < 54px`）时平滑显现，并将顶栏左端品牌徽标 / 设置返回栏（避让至 `104px` 并保持悬浮稳定不回缩）平滑右移避让；游玩页顶部悬停控制带固定从 `x: 98px` 起排布并与 `MacTrafficLights`（`14..88px`）同带协同显隐、互不抢位
   - 游玩页顶栏（[`pages/playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint)）右上角仅保留当前游戏 **快速保存并退出** 图标按钮（`save-exit`，带悬停文字提示，支持即时存档核心自动保存后退出，不支持核心直接退出），且标题区从左侧控制组右侧 `16px` 起排布不发生文字与按钮重叠
@@ -226,7 +239,7 @@ WebDAV 测试连接只做探测，保存配置写入凭据。切换地址或用�
 | `components/virtual_pad.slint` | `VirtualPad` | 虚拟触控手柄，覆盖 `PSV`/`WIIU`/`PS1`/`PS2`/`PSP`/`GC`/`3DS`/`N64`/`DC`/`SATURN`/`PC-FX` 扩展触发键 `L2/R2/L3/R3` 与 PS Vita「背部触控 (L2)」锁存按钮 |
 | `pages/drawer_overlay.slint` | `DrawerOverlay` | 右侧快捷抽屉（6 项，含扫描、打开单个 ROM、切换语言、设置、关于与许可、以及 **LAN Netplay 联机入口**） |
 | `pages/sync_overlays.slint` | `SyncOverlays` | 同步中提示及冲突三选一弹窗（键盘/手柄 `conflict-focus` 选择与确认） |
-| `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率 / 各向异性过滤预览（PSP 16 行含 xBRZ/MSAA；PS2 / PSV 14 行支持动态各向异性过滤免重开生效；`panel-w` 自适应右栏并显示 PSP/PSV/Wii U/PS2 内部渲染重启生效提示） |
+| `pages/gfx_overlay.slint` | `GfxOverlay` | 按游戏/平台/全局分层的画面滤镜、比例、缩放、超分辨率/锐化/插帧与 3D 渲染分辨率 / 各向异性过滤预览（桌面 PSP 18 行含 xBRZ/MSAA，PS2 / PSV 16 行支持动态各向异性过滤免重开生效；`panel-w` 自适应右栏并显示 PSP/PSV/Wii U/PS2 内部渲染重启生效提示） |
 
 ## 4. `760×480` 响应式收口、P0–P2 全批交互契约加固与 PSV / Wii U 增强（v0.3 Batch 3A / 4A–4D）
 
@@ -246,7 +259,7 @@ WebDAV 测试连接只做探测，保存配置写入凭据。切换地址或用�
   - `CoverFallback` 新增 `show-title` 开关消除卡片底部重复标题及与 `No BIOS`/`No Core` 角标叠压；`GameCard` 网格底栏改 2 行书名消除重复平台字样，非焦点/非悬浮卡片禁用隐形收藏/更多点击热区并增加悬浮描边；
   - 首页按 `Esc / B` 改为触发 `request-app-exit()` 退出确认弹窗；空库首页支持 `← →` 切换「扫描文件夹」与「打开单个 ROM」；`LibraryPage` 通过 `search-bar-open` 保持空搜索栏稳定直至显式 `Esc`/清空防点击偏移，且 `follow-grid()` 计入单平台告警条高度；`open-bios-settings(show-cores)` 依当前游戏缺失项精准定位核心或 BIOS 选项卡；
   - `launch_io_error_localized` 与启动校验错误全面双语化，`format_backup_row_with_title` 将备份列表映射为可读游戏名与本地化槽位文案（含原生存档/自动存档），首页 Hero 与 `ExitConfirmOverlay` 修正 PSV/Wii U 原生存档语义；语言切换即时刷新已缓存更新日志与备份文案，顶栏齿轮与设置侧栏分类 0 在有新版本可用/就绪时展示提醒角标。
-- **PSV / Wii U / 3DS / NDS 快捷交互与 `CoreOptionsOverlay` 筛选**：`PlayingPage` 窗口态保留完整顶栏拖拽捕获带（非触控 `44px` / 触控 `32px`），游玩页顶栏与暂停页（`menu-index 10`，键盘/手柄可达）统一支持 Wii U `cemu_screen_layout1` 与 3DS `citra_layout_option`（默认单主屏 `Single Screen Only` + `Top`）+ `citra_swap_screen` 一键主/副屏切换（`screen-view-mode` / `toggle-screen-view`，在 Wii U 纯 TV 视图与 3DS 仅上屏视图下自动屏蔽误触点击），支持 PSV `L2` 背部触控锁存；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
+- **PSV / Wii U / 3DS / NDS 快捷交互与 `CoreOptionsOverlay` 筛选**：`PlayingPage` 窗口态保留完整顶栏拖拽捕获带（非触控 `44px` / 触控 `32px`），游玩页顶栏与暂停页（`menu-index 10`，键盘/手柄可达）统一支持 Wii U `cemu_screen_layout1` 与 3DS `citra_layout_option`（默认上下双屏 `Default Top-Bottom Screen` + `Top`）+ `citra_swap_screen` 一键主/副屏切换（`screen-view-mode` / `toggle-screen-view`，在 Wii U 纯 TV 视图与 3DS 仅上屏视图下自动屏蔽误触点击），支持 PSV `L2` 背部触控锁存；`CoreOptionsOverlay` 新增关键字搜索与 `All / Video / Audio / Input / System` 分类筛选。
 
 ## 5. 跨平台窗口兼容与设置页焦点扩展（v0.2.0–v0.3.0）
 
@@ -261,3 +274,9 @@ WebDAV 测试连接只做探测，保存配置写入凭据。切换地址或用�
 
 - **`LibraryShell` 品牌槽宽与安全避让**：[`library_shell.slint`](../crates/retrobox-android/src/library_shell.slint) 顶栏左区按 `max(116px, brand.preferred-width)` 自适应扩展 `header-left-w`，在 Android `520 dpi` 密度下确保 `"RETROBOX"` 徽标与居中分页条及 `[联机]` 按钮均不截断与不重叠。
 - **`VirtualPad` Layout 5/6 肩键与 `[摇杆/十字]` 避让**：[`virtual_pad.slint`](../crates/retrobox-ui/ui/components/virtual_pad.slint) 将 `PS1`/`GC`/`3DS` 横屏 `[摇杆/十字]` 切换开关定位于 `x: 2.16 * unit; width: 1.18 * unit` 并与 [`input.rs`](../crates/retrobox-android/src/input.rs) 命中范围保持严格同源，为中央游戏画面留出完整视区。
+
+### GfxOverlay 色彩设置补充
+
+「恢复继承」前依次显示饱和度、对比度和伽马。前两项范围 0%～200%，每步 5 个百分点，默认 100%。伽马范围 0.50～2.00，每步 0.05，默认 1.00。全局、平台、游戏均支持预览、取消和应用。按住原图对照键时停用手动调节，保留显示器色彩补偿。
+
+桌面通常有 15 行，PSP 有 18 行，PS2 和 PSV 有 16 行。Android 通常有 12 行，PSP 有 15 行。恢复继承始终位于末行。

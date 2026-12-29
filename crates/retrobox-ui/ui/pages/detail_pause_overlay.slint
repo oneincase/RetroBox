@@ -133,7 +133,7 @@ export component DetailPauseOverlay inherits Rectangle {
     in-out property <length> list-scroll-y: 0px;
     property <bool> has-plat-quick: pause-open
         && (UiText.supports-screen-switch(current-game-platform) || current-game-platform == "PSV");
-    property <length> footer-reserve: detail-open ? 186px : (netplay-in-match ? 236px : (has-plat-quick ? 182px : 144px));
+    property <length> footer-reserve: detail-open ? (detail.lan-supported ? 186px : 142px) : (netplay-in-match ? 236px : (has-plat-quick ? 182px : 144px));
 
     changed menu-index => {
         if (detail-open || pause-open) && menu-index >= 0 && menu-index < 10 {
@@ -285,16 +285,15 @@ export component DetailPauseOverlay inherits Rectangle {
 
             // ── 详情页局域网联机入口与扩展工具行（menu-index 16 + 10..15） ──
             if detail-open && !rename-editing : VerticalLayout {
-                x: 24px; y: parent.height - 178px; width: 352px; height: 128px; spacing: 8px;
-                PillButton {
+                x: 24px; y: parent.height - self.height - 50px; width: 352px;
+                height: detail.lan-supported ? 128px : 84px; spacing: 8px;
+                if detail.lan-supported : PillButton {
                     width: parent.width; height: 36px;
-                    accent: UiText.supports-netplay-hint(detail.platform);
+                    accent: true;
                     focused: menu-index == 16;
                     label: detail.platform == "ARCADE"
                         ? UiText.tx(is-english, "LAN · Check arcade set", "局域网联机（检查街机游戏集）")
-                        : UiText.supports-netplay-hint(detail.platform)
-                        ? UiText.tx(is-english, "LAN Netplay (2P Co-op · L1)", "局域网联机（同屏双人 · L1）")
-                        : UiText.tx(is-english, "LAN Netplay (Unsupported Core)", "局域网联机（当前核心未验证）");
+                        : UiText.tx(is-english, "LAN Netplay (2P Co-op · L1)", "局域网联机（同屏双人 · L1）");
                     clicked => { root.open-netplay-for-detail(); }
                 }
                 HorizontalLayout {
@@ -435,7 +434,7 @@ export component DetailPauseOverlay inherits Rectangle {
                 }
                 HorizontalLayout {
                     width: parent.width; height: 36px; spacing: 6px;
-                    PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 15; label: UiText.tx(is-english, "Core Options", "核心选项"); clicked => { root.open-core-options(); } }
+                    PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 15; label: root.current-game-platform == "WIIU" ? UiText.tx(is-english, "Packs / Core", "图形包 / 核心选项") : UiText.tx(is-english, "Core Options", "核心选项"); clicked => { root.open-core-options(); } }
                     PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 18; label: UiText.tx(is-english, "Controls", "按键手柄"); clicked => { root.open-pause-input(); } }
                     if can-save-state : PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 16; label: UiText.tx(is-english, "Del slot", "删槽位"); clicked => { root.delete-selected-slot(); } }
                     if disc-total > 1 : PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 17; label: UiText.tx(is-english, "Disc ", "换碟 ") + (disc-index + 1) + "/" + disc-total; clicked => { root.cycle-disc(); } }

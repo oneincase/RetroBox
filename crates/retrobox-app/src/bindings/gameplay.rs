@@ -266,7 +266,13 @@ pub(crate) fn publish_core_options(ui: &AppWindow, rt: &Runtime) {
     ui.set_core_options_total(entries.len() as i32);
     let query = ui.get_core_options_query().trim().to_ascii_lowercase();
     let category = ui.get_core_options_category();
-    let rows: Vec<CoreOptionItem> = entries
+    let rows: Vec<CoreOptionItem> = if category == "packs" {
+        let empty = std::collections::HashMap::new();
+        let paths = rt.remote.as_ref().map(|r| &r.graphic_pack_paths).unwrap_or(&empty);
+        let expanded = ui.get_expanded_pack_groups().iter().collect::<Vec<_>>();
+        pack_tree::rows(entries, paths, &expanded, &query, en)
+    } else {
+        entries
         .into_iter()
         .filter(|e| category == "all" || core_option_category(&e.key) == category.as_str())
         .filter_map(|e| {
@@ -290,7 +296,8 @@ pub(crate) fn publish_core_options(ui: &AppWindow, rt: &Runtime) {
                 choices_text: choices_text.into(),
             })
         })
-        .collect();
+        .collect()
+    };
     let len = rows.len() as i32;
     ui.set_core_options(ModelRc::new(VecModel::from(rows)));
     if len == 0 {
@@ -988,7 +995,9 @@ pub(super) fn bind_gameplay_actions(
         move || {
             if let Some(ui) = ui_handle.upgrade() {
                 ui.set_core_options_query("".into());
-                ui.set_core_options_category("all".into());
+                ui.set_expanded_pack_groups(ModelRc::default());
+                let category = if ui.get_current_game_platform() == "WIIU" { "packs" } else { "all" };
+                ui.set_core_options_category(category.into());
                 publish_core_options(&ui, &runtime.borrow());
                 ui.set_core_options_index(0);
                 ui.set_core_options_open(true);
@@ -1016,6 +1025,20 @@ pub(super) fn bind_gameplay_actions(
             let Some(ui) = ui_handle.upgrade() else { return };
             let rt = runtime.borrow();
             if rt.is_lan_match() {
+                return;
+            }
+            if key.starts_with("pack-group/") {
+                if !ui.get_core_options_query().trim().is_empty() { return; }
+                let mut groups = ui.get_expanded_pack_groups().iter().collect::<Vec<_>>();
+                if let Some(i) = groups.iter().position(|g| g == &key) {
+                    if delta > 0 { return; }
+                    groups.remove(i);
+                } else {
+                    if delta < 0 { return; }
+                    groups.push(key);
+                }
+                ui.set_expanded_pack_groups(ModelRc::new(VecModel::from(groups)));
+                publish_core_options(&ui, &rt);
                 return;
             }
             if key.starts_with("cemu_zgp_") {

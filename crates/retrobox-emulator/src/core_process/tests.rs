@@ -240,6 +240,7 @@ fn shm_mapping_roundtrip_and_nonblocking_actor_shutdown_while_worker_hangs() {
     // 等 actor 发出第一帧请求并阻塞在 socket read 上
     thread::sleep(Duration::from_millis(20));
     let remote = Remote {
+        graphic_pack_paths: Default::default(),
         arcade_files: None,
         identity: "hung-test".into(),
         rate: 44100.0,
@@ -435,6 +436,7 @@ fn headless_remote() -> Remote {
     });
     let (ctrl_tx, _ctrl_rx) = mpsc::channel();
     Remote {
+        graphic_pack_paths: Default::default(),
         arcade_files: None,
         identity: "fifo-test".into(),
         rate: 44100.0,
@@ -610,6 +612,7 @@ fn windows_pipe_shm_and_nonblocking_shutdown_roundtrip() {
         let actor = thread::spawn(move || actor_loop(parent, None, actor_state, ctrl_rx));
         thread::sleep(Duration::from_millis(20));
         let remote = Remote {
+            graphic_pack_paths: Default::default(),
             arcade_files: None,
             identity: "win-hung-test".into(),
             rate: 44100.0,
@@ -1456,6 +1459,7 @@ fn netplay_command_layer_gate_rejects_unauthorized_steps_mutations_and_keeps_qui
     let actor_state = Arc::clone(&state);
     let actor = thread::spawn(move || actor_loop(parent_sock, None, actor_state, ctrl_rx));
     let remote = Remote {
+        graphic_pack_paths: Default::default(),
         arcade_files: None,
         identity: "netplay-gate-test".into(),
         rate: 44_100.0,

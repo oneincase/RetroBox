@@ -118,6 +118,7 @@ pub(super) const RETRO_HW_CONTEXT_OPENGL: u32 = 1;
 pub(super) const RETRO_HW_CONTEXT_OPENGLES2: u32 = 2;
 pub(super) const RETRO_HW_CONTEXT_OPENGL_CORE: u32 = 3;
 pub(super) const RETRO_HW_CONTEXT_OPENGLES3: u32 = 4;
+pub(super) const RETRO_HW_CONTEXT_OPENGLES_VERSION: u32 = 5;
 pub(super) const RETRO_HW_CONTEXT_METAL: u32 = retrobox_video::metal_frontend::RETRO_HW_CONTEXT_METAL;
 
 #[repr(C)]

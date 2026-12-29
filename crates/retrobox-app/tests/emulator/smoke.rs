@@ -641,7 +641,7 @@ fn worker_verifies_3ds_defaults_gc_speed_and_ps2_psv_live_af() {
                 .map(|o| o.current_value.as_str())
         };
         assert_eq!(val("citra_use_hw_shaders"), Some("enabled"));
-        assert_eq!(val("citra_layout_option"), Some("Single Screen Only"));
+        assert_eq!(val("citra_layout_option"), Some("Default Top-Bottom Screen"));
         assert_eq!(val("citra_swap_screen"), Some("Top"));
         assert_eq!(val("citra_use_hw_shader_cache"), Some("disabled"));
         let mut frame_dims = None;
@@ -651,8 +651,9 @@ fn worker_verifies_3ds_defaults_gc_speed_and_ps2_psv_live_af() {
                 break;
             }
         }
-        println!("[verify-3ds] single-top frame={frame_dims:?}");
-        assert!(frame_dims.is_some());
+        println!("[verify-3ds] top-bottom frame={frame_dims:?}");
+        let (w, h) = frame_dims.expect("3DS should produce a stacked frame");
+        assert!(w > 0 && w * 6 == h * 5, "expected 400:480, got {w}x{h}");
         verified += 1;
         drop(remote);
     }

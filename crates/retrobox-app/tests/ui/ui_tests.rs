@@ -585,13 +585,13 @@ fn psp_quality_panel_routes_controls_and_cancel_discards_draft() {
     ui.set_gfx_open(true);
     ui.invoke_graphics(10, 0);
     for _ in 0..=PROFILES.len() {
-        if ui.get_gfx_values().row_count() == 16 { break; }
+        if ui.get_gfx_values().row_count() == 18 { break; }
         ui.invoke_graphics(0, 1);
     }
-    assert_eq!(ui.get_gfx_values().row_count(), 16);
-    for (index, expected) in [(9, "8x"), (10, "2x"), (11, "x2")] {
+    assert_eq!(ui.get_gfx_values().row_count(), 18);
+    for (index, expected) in [(8, "8x"), (9, "2x"), (10, "x2")] {
         ui.set_gfx_index(index);
-        ui.invoke_ui_action(if index == 9 { "left" } else { "right" }.into());
+        ui.invoke_ui_action(if index == 8 { "left" } else { "right" }.into());
         assert!(ui.get_gfx_open());
         assert_eq!(ui.get_gfx_values().row_data(index as usize).unwrap(), expected);
     }
@@ -600,6 +600,15 @@ fn psp_quality_panel_routes_controls_and_cancel_discards_draft() {
     assert!(!ui.get_gfx_open());
     assert!(rt.borrow().display_profiles.entries.is_empty());
     assert!(!path.exists());
+}
+
+#[test]
+fn all_platforms_start_without_a_display_filter() {
+    let profiles = retrobox_video::graphics::Profiles::default();
+    for platform in PROFILES.iter() {
+        let scope = format!("game/{}/test/default", platform.id);
+        assert_eq!(profiles.effective(&scope, platform.id).effect, 0, "{}", platform.id);
+    }
 }
 
 #[test]
@@ -612,18 +621,23 @@ fn shader_panel_cycles_previews_cancels_and_saves() {
     let _display = graphics::bind(&ui, &io, rt.clone(), path.clone());
     ui.set_gfx_open(true);
     ui.invoke_graphics(10, 0);
-    ui.set_gfx_index(5);
-    for label in ["扫描线", "CRT 显像管", "LCD 网格", "GB 四色", "琥珀单色", "街机荫罩", "掌机 RGB 点阵", "柔光 CRT", "复合视频", "曲面显像管", "慢响应 LCD", "荧光余辉", "模拟录像带", "关闭"] {
+    ui.set_gfx_index(1);
+    for label in ["扫描线", "CRT 显像管", "LCD 网格", "GB 四色", "琥珀单色", "街机荫罩", "掌机 RGB 点阵", "柔光 CRT", "复合视频", "曲面显像管", "慢响应 LCD", "荧光余辉", "模拟录像带", "清晰像素"] {
         ui.invoke_ui_action("right".into());
-        assert_eq!(ui.get_gfx_values().row_data(5).unwrap(), label);
+        assert_eq!(ui.get_gfx_values().row_data(1).unwrap(), label);
     }
     ui.invoke_graphics(12, 0);
     assert!(rt.borrow().display_profiles.entries.is_empty());
     ui.set_gfx_open(true);
     ui.invoke_graphics(10, 0);
-    ui.set_gfx_index(5);
+    ui.set_gfx_index(1);
     ui.invoke_ui_action("left".into());
-    assert_eq!(ui.get_gfx_values().row_data(1).unwrap(), "自定义");
+    ui.invoke_ui_action("left".into());
+    for index in [2, 3, 4, 5, 6] {
+        ui.set_gfx_index(index);
+        ui.invoke_ui_action("right".into());
+        assert_eq!(ui.get_gfx_values().row_data(1).unwrap(), "模拟录像带");
+    }
     ui.invoke_graphics(11, 0);
     assert_eq!(rt.borrow().display_profiles.effective("*", "nes").effect, 13);
     std::fs::remove_file(path).ok();
@@ -640,24 +654,29 @@ fn enhance_panel_controls_super_res_sharpness_and_frame_gen() {
     let _display = graphics::bind(&ui, &io, rt.clone(), path.clone());
     ui.set_gfx_open(true);
     ui.invoke_graphics(10, 0);
-    assert_eq!(ui.get_gfx_values().row_count(), 13);
+    assert_eq!(ui.get_gfx_values().row_count(), 15);
 
-    // 9: Super Res (Auto -> PixelArt), 10: Sharpness (35% -> 40%), 11: Frame Gen (Off -> 2x)
+    // 9: Super Res (Auto -> PixelArt), 10: Sharpness (20% -> 25%), 11: Frame Gen (Off -> 2x)
+    ui.set_gfx_index(8);
+    ui.invoke_ui_action("right".into());
+    assert_eq!(ui.get_gfx_values().row_data(8).unwrap(), "像素边缘");
     ui.set_gfx_index(9);
     ui.invoke_ui_action("right".into());
-    assert_eq!(ui.get_gfx_values().row_data(9).unwrap(), "像素边缘");
+    assert_eq!(ui.get_gfx_values().row_data(9).unwrap(), "25%");
     ui.set_gfx_index(10);
     ui.invoke_ui_action("right".into());
-    assert_eq!(ui.get_gfx_values().row_data(10).unwrap(), "40%");
-    ui.set_gfx_index(11);
-    ui.invoke_ui_action("right".into());
-    assert_eq!(ui.get_gfx_values().row_data(11).unwrap(), "2× 插帧");
+    assert_eq!(ui.get_gfx_values().row_data(10).unwrap(), "2× 插帧");
+    for index in 11..=13 {
+        ui.set_gfx_index(index);
+        ui.invoke_ui_action("right".into());
+    }
 
     ui.invoke_graphics(11, 0);
     assert!(!ui.get_gfx_open());
     let effective = rt.borrow().display_profiles.effective("*", "nes");
     assert_eq!(effective.enhance.super_res, SuperResMode::PixelArt);
-    assert_eq!(effective.enhance.sharpness, 40);
+    assert_eq!(effective.enhance.sharpness, 25);
+    assert_eq!(effective.color.labels(), ["105%", "105%", "1.05"]);
     assert_eq!(effective.enhance.frame_gen, FrameGenMode::Fixed2x);
     std::fs::remove_file(path).ok();
 }
@@ -2160,6 +2179,47 @@ fn window_shell_helpers_clamp_work_area_and_strip_caption_bits() {
 }
 
 #[test]
+fn settings_bulk_removal_requires_explicit_confirmation() {
+    let ui = window();
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(1);
+    settle();
+    ui.set_ui_zone(2);
+    ui.set_rom_folders(ModelRc::new(VecModel::from(vec![RomFolderItem {
+        name: "Test".into(),
+        path: "/test".into(),
+    }])));
+    ui.set_ui_index(5);
+    settle();
+    let calls = Rc::new(Cell::new(0));
+    let games = calls.clone();
+    ui.on_remove_all_games(move || games.set(games.get() + 1));
+    let covers = calls.clone();
+    ui.on_remove_all_covers(move || covers.set(covers.get() + 10));
+    let scan = calls.clone();
+    ui.on_rescan_rom_folder(move |path| {
+        assert_eq!(path, "/test");
+        scan.set(scan.get() + 100);
+    });
+    for (kind, before, after) in [("remove-all-games", 0, 1), ("remove-all-covers", 1, 11)] {
+        ui.invoke_ui_action("confirm".into());
+        assert_eq!(ui.get_confirm_dialog_kind(), kind);
+        ui.invoke_ui_action("confirm".into());
+        assert!(!ui.get_confirm_dialog_open());
+        assert_eq!(calls.get(), before);
+        ui.invoke_ui_action("confirm".into());
+        ui.invoke_ui_action("right".into());
+        ui.invoke_ui_action("confirm".into());
+        assert_eq!(calls.get(), after);
+        ui.invoke_ui_action("down".into());
+    }
+    assert_eq!(ui.get_ui_index(), 7);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(calls.get(), 111);
+    snapshot(&ui, "library-bulk");
+}
+
+#[test]
 fn settings_esc_and_gamepad_b_return_to_main_page() {
     let ui = window();
     ui.set_before_settings("home".into());
@@ -2650,6 +2710,7 @@ fn batch1_pairing_button_and_detail_rename_guards_work() {
         save_count: 0,
         has_auto: false,
         bios_missing: false,
+        lan_supported: false,
         core_missing: false,
     };
     ui.set_library_games(ModelRc::new(VecModel::from(vec![wiiu_item])));
@@ -3142,6 +3203,7 @@ fn generate_readme_showcase_screenshots() {
             has_auto,
             save_count: saves,
             bios_missing: false,
+            lan_supported: false,
             core_missing: false,
         });
     }
@@ -3300,6 +3362,7 @@ fn generate_readme_showcase_screenshots() {
             "空间超分",
             "45%",
             "2× 插帧",
+            "100%", "100%", "1.00",
             "重置此层",
         ]
         .iter()
@@ -3706,27 +3769,24 @@ fn batch4a_p0_pairing_escape_gfx_conflict_zorder_and_toast_fixes() {
     ui.set_gfx_open(true);
     display.borrow_mut().open_for_detail(&ui, &rt.borrow(), "PSP", "psp-test-1");
     settle();
-    assert_eq!(ui.get_gfx_values().row_count(), 16, "PSP detail Display must show 16 PSP rows");
+    assert_eq!(ui.get_gfx_values().row_count(), 18, "PSP detail Display must show 18 PSP rows");
     assert_eq!(ui.get_gfx_values().row_data(0).unwrap(), "当前游戏");
     assert_eq!(ui.get_gfx_scope_platform(), "PSP");
     // Modify Preset on per-game scope, then confirm on Reset row -> resets layer without closing GfxOverlay
     ui.set_gfx_index(1);
     ui.invoke_ui_action("right".into());
-    assert_eq!(ui.get_gfx_values().row_data(15).unwrap(), "重置此层");
-    ui.set_gfx_index(15);
+    assert_eq!(ui.get_gfx_values().row_data(17).unwrap(), "重置此层");
+    ui.set_gfx_index(17);
     ui.invoke_ui_action("confirm".into());
     settle();
     assert!(ui.get_gfx_open(), "confirm on Reset row must NOT close GfxOverlay");
-    assert_eq!(ui.get_gfx_values().row_data(15).unwrap(), "已继承默认");
-    // Click dedicated ‹ button on row 5 (Shader) -> steps -1 (Off -> VHS), not +1
-    let row5_before = ui.get_gfx_values().row_data(5).unwrap();
-    ui.set_gfx_index(5);
-    // panel x = 1280 - 412 - 18 = 850; Flickable x = 860, row width = 388, val-x = 130 -> ‹ center ≈ 862 + 130 + 14 = 1006
-    // Flickable y = 28, height = 608 -> row-step = 604/16 = 37.75 -> row 5 center y ≈ 28 + 5.5 * 37.75 ≈ 235
-    click_at(1006.0, 235.0);
-    let row5_after = ui.get_gfx_values().row_data(5).unwrap();
-    assert_ne!(row5_before, row5_after);
-    assert_eq!(row5_after, "模拟录像带", "clicking ‹ on Shader (Off) must wrap to VHS");
+    assert_eq!(ui.get_gfx_values().row_data(17).unwrap(), "已继承默认");
+    // First preset step from Soft goes to Pixel, the next wraps to VHS.
+    ui.set_gfx_index(1);
+    click_at(1006.0, 88.0);
+    assert_eq!(ui.get_gfx_values().row_data(1).unwrap(), "清晰像素");
+    click_at(1006.0, 88.0);
+    assert_eq!(ui.get_gfx_values().row_data(1).unwrap(), "模拟录像带");
     ui.invoke_graphics(12, 0);
     assert!(!ui.get_gfx_open());
     let _ = std::fs::remove_file(path);
@@ -3832,15 +3892,16 @@ fn batch4b_focus_scroll_gamepad_reachability_and_confirm_dialog_fixes() {
     // Left/right on non-savestate detail must NOT jump to hidden slot row 2
     ui.invoke_ui_action("right".into());
     assert_eq!(ui.get_menu_index(), 0);
-    // Down skips hidden 1..3 -> 4 (Favorite) -> 5 (Close) -> 16 (LAN) -> 10 (Display toolbar)
+    // Down skips hidden 1..3 -> 4 (Favorite) -> 5 (Close) -> 10 (Display toolbar)
     ui.invoke_ui_action("down".into());
     assert_eq!(ui.get_menu_index(), 4);
     ui.invoke_ui_action("down".into());
     assert_eq!(ui.get_menu_index(), 5);
     ui.invoke_ui_action("down".into());
-    assert_eq!(ui.get_menu_index(), 16, "down from Close reaches LAN Netplay");
+    assert_eq!(ui.get_menu_index(), 10, "unsupported core skips LAN");
+    ui.invoke_ui_action("up".into());
+    assert_eq!(ui.get_menu_index(), 5);
     ui.invoke_ui_action("down".into());
-    assert_eq!(ui.get_menu_index(), 10, "down from LAN reaches the Display toolbar");
     ui.invoke_ui_action("right".into());
     assert_eq!(ui.get_menu_index(), 11);
     ui.invoke_ui_action("right".into());
@@ -3971,6 +4032,22 @@ fn batch4b_focus_scroll_gamepad_reachability_and_confirm_dialog_fixes() {
     ui.set_current_game_platform("WIIU".into());
     ui.invoke_ui_action("shoulder-left".into());
     assert_eq!(ui.get_core_options_category(), "packs");
+    let folder_steps = Rc::new(Cell::new(0));
+    ui.on_step_core_option({
+        let steps = folder_steps.clone();
+        move |key, delta| {
+            assert_eq!(key, "pack-group/Graphics");
+            assert_eq!(delta, 0);
+            steps.set(steps.get() + 1);
+        }
+    });
+    ui.set_core_options(ModelRc::new(VecModel::from(vec![CoreOptionItem {
+        key: "pack-group/Graphics".into(),
+        ..Default::default()
+    }])));
+    ui.set_core_options_index(0);
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(folder_steps.get(), 1);
     ui.invoke_ui_action("shoulder-right".into());
     assert_eq!(ui.get_core_options_category(), "all");
     ui.invoke_ui_action("search".into());
@@ -4413,7 +4490,7 @@ fn playing_page_preserves_transparent_rounded_corners_and_clears_when_fullscreen
                     assert_eq!(
                         at(cx, cy).a,
                         255,
-                        "{label}: fullscreen/maximized corner ({cx}, {cy}) must be opaque"
+                        "{label}: fullscreen corner ({cx}, {cy}) must be opaque"
                     );
                 }
             }
@@ -4426,6 +4503,15 @@ fn playing_page_preserves_transparent_rounded_corners_and_clears_when_fullscreen
 
     check_corners(&ui, true, true, "playing-windowed");
     snapshot(&ui, "playing-rounded-corners");
+    assert!(ui.get_rounded_window());
+    ui.window().set_maximized(true);
+    assert!(ui.window().is_maximized());
+    assert!(ui.get_rounded_window());
+    check_corners(&ui, true, true, "playing-maximized");
+    snapshot(&ui, "playing-maximized");
+    ui.set_native_frame(true);
+    assert!(!ui.get_rounded_window());
+    ui.set_native_frame(false);
 
     ui.set_pause_open(true);
     check_corners(&ui, true, false, "playing-pause-open");
@@ -4436,8 +4522,13 @@ fn playing_page_preserves_transparent_rounded_corners_and_clears_when_fullscreen
     ui.set_gfx_open(false);
 
     ui.window().set_fullscreen(true);
+    assert!(!ui.get_rounded_window());
     check_corners(&ui, false, true, "playing-fullscreen");
+    snapshot(&ui, "playing-fullscreen");
     ui.window().set_fullscreen(false);
+    assert!(ui.get_rounded_window());
+    check_corners(&ui, true, true, "playing-restored-maximized");
+    ui.window().set_maximized(false);
     check_corners(&ui, true, true, "playing-restored-windowed");
 
     ui.set_current_game_title("Crazy Taxi".into());
@@ -4476,17 +4567,17 @@ fn gfx_overlay_supports_ps2_internal_and_live_ps2_psv_anisotropy() {
         ui.invoke_graphics(10, 0);
         settle();
 
-        assert_eq!(ui.get_gfx_values().row_count(), 14, "{disp_name} Display must show 14 rows");
-        assert_eq!(ui.get_gfx_values().row_data(8).unwrap(), expect_internal);
-        assert_eq!(ui.get_gfx_values().row_data(9).unwrap(), "关闭");
-        assert_eq!(ui.get_gfx_values().row_data(13).unwrap(), "已继承默认");
+        assert_eq!(ui.get_gfx_values().row_count(), 16, "{disp_name} Display must show 16 rows");
+        assert_eq!(ui.get_gfx_values().row_data(7).unwrap(), expect_internal);
+        assert_eq!(ui.get_gfx_values().row_data(8).unwrap(), "关闭");
+        assert_eq!(ui.get_gfx_values().row_data(15).unwrap(), "已继承默认");
 
         // 行 9 = 各向异性过滤（经 app.slint adjust-graphics 映射至 row 13），切换为 2x 并应用：不弹重开提示
-        ui.set_gfx_index(9);
+        ui.set_gfx_index(8);
         ui.set_toast("".into());
         ui.invoke_ui_action("right".into());
         settle();
-        assert_eq!(ui.get_gfx_values().row_data(9).unwrap(), "2x");
+        assert_eq!(ui.get_gfx_values().row_data(8).unwrap(), "2x");
         ui.invoke_graphics(11, 0);
         settle();
         assert!(ui.get_toast().is_empty(), "{disp_name} live AF change must not require reopen");
@@ -4495,8 +4586,8 @@ fn gfx_overlay_supports_ps2_internal_and_live_ps2_psv_anisotropy() {
         ui.set_gfx_open(true);
         ui.invoke_graphics(10, 0);
         settle();
-        assert_eq!(ui.get_gfx_values().row_data(9).unwrap(), "2x");
-        ui.set_gfx_index(8);
+        assert_eq!(ui.get_gfx_values().row_data(8).unwrap(), "2x");
+        ui.set_gfx_index(7);
         ui.invoke_ui_action("right".into());
         settle();
         ui.invoke_graphics(11, 0);
@@ -4581,6 +4672,7 @@ fn square_wiiu_and_psv_icon_covers_render_with_soft_backdrop() {
             has_auto: true,
             save_count: 1,
             bios_missing: false,
+            lan_supported: false,
             core_missing: false,
         },
         LibraryGame {
@@ -4595,6 +4687,7 @@ fn square_wiiu_and_psv_icon_covers_render_with_soft_backdrop() {
             has_auto: false,
             save_count: 0,
             bios_missing: false,
+            lan_supported: false,
             core_missing: false,
         },
     ];
@@ -5052,6 +5145,7 @@ fn netplay_drawer_detail_and_room_hud_overlays_cover_host_guest_and_pause_flows(
     ui.set_detail(LibraryGame {
         game_id: "nes-test".into(),
         title: "TwinBee 2P".into(),
+        lan_supported: true,
         platform: "NES".into(),
         ..Default::default()
     });
@@ -5266,4 +5360,53 @@ fn netplay_lobby_discovery_and_manual_game_fallback() {
             }
         }
     }
+}
+
+#[test]
+fn small_pack_list_reaches_last_row_and_reclaims_space_on_collapse() {
+    use slint::platform::PointerEventButton;
+    let ui = window();
+    ui.window().set_size(slint::PhysicalSize::new(760, 480));
+    ui.set_current_game_platform("WIIU".into());
+    ui.set_core_options_category("packs".into());
+    ui.set_core_options_open(true);
+    let rows = |n: usize| ModelRc::new(VecModel::from(
+        (0..n).map(|i| CoreOptionItem {
+            key: format!("pack-group/{i}").into(),
+            desc: format!("▸  分组 {i}").into(),
+            info: "2 项设置".into(),
+            current_label: "展开".into(),
+            ..Default::default()
+        }).collect::<Vec<_>>()
+    ));
+    let hit = Rc::new(RefCell::new(String::new()));
+    ui.on_step_core_option({
+        let hit = hit.clone();
+        move |key, delta| {
+            assert_eq!(delta, 0);
+            *hit.borrow_mut() = key.to_string();
+        }
+    });
+    let click = |y| {
+        let position = slint::LogicalPosition::new(170., y);
+        let button = PointerEventButton::Left;
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        settle();
+    };
+    ui.set_core_options(rows(24));
+    settle();
+    for _ in 1..24 {
+        ui.invoke_ui_action("down".into());
+        settle();
+    }
+    snapshot(&ui, "pack-list-bottom");
+    click(352.);
+    assert_eq!(*hit.borrow(), "pack-group/23");
+    ui.set_core_options_index(2);
+    ui.set_core_options(rows(3));
+    snapshot(&ui, "pack-list-collapsed");
+    click(164.);
+    assert_eq!(*hit.borrow(), "pack-group/0");
 }

@@ -1,0 +1,57 @@
+--- a/src/util/helpers/Semaphore.h
++++ b/src/util/helpers/Semaphore.h
+@@ -95,6 +95,11 @@
+ 		m_wake.WaitUntil([this] { return m_count.load(std::memory_order_acquire) == 0; });
+ 	}
+ 
++	void waitUntilNonZeroFor(std::chrono::microseconds budget)
++	{
++		m_wake.WaitUntil([this] { return !isZero(); }, std::chrono::steady_clock::now() + budget);
++	}
++
+ 	void waitUntilNonZero()
+ 	{
+ 		m_wake.WaitUntil([this] { return m_count.load(std::memory_order_acquire) != 0; });
+--- a/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp
++++ b/src/Cafe/OS/libs/coreinit/coreinit_Thread.cpp
+@@ -1,4 +1,5 @@
+ #include "Cafe/OS/common/OSCommon.h"
++#include "Cafe/CafeSystem.h"
+ #include "Cafe/HW/Espresso/PPCCallback.h"
+ #include "Cafe/OS/RPL/rpl.h"
+ #include "Cafe/OS/libs/coreinit/coreinit_Thread.h"
+@@ -1369,6 +1370,12 @@
+ 	{
+ 		bool isMainCore = g_isMulticoreMode == false || t_assignedCoreIndex == 1;
+ 		sint32 coreIndex = t_assignedCoreIndex;
++#if defined(__APPLE__) && defined(__aarch64__)
++		const uint64 title = CafeSystem::GetForegroundTitleId();
++		const bool boundedIdle = isMainCore && g_isMulticoreMode &&
++			(title == 0x00050000101c9300ULL || title == 0x00050000101c9400ULL || title == 0x00050000101c9500ULL);
++		unsigned emptyPolls = 0;
++#endif
+ 		__OSUnlockScheduler();
+ 		while (true)
+ 		{
+@@ -1408,6 +1415,21 @@
+ 				}
+ 				__OSIdleTimeSkip();
+ 				__OSCheckSystemEvents();
++#if defined(__APPLE__) && defined(__aarch64__)
++				// Core 1 also services timed events. Park only after repeated empty
++				// polls, outside the scheduler lock. New work wakes it immediately.
++				if (boundedIdle && g_coreRunQueueThreadCount[coreIndex].isZero() &&
++					PPCTimer_getCap() != ~0ull && !PPCTimer_isAtCap())
++				{
++					if (++emptyPolls >= 16)
++					{
++						g_coreRunQueueThreadCount[coreIndex].waitUntilNonZeroFor(std::chrono::microseconds(60));
++						emptyPolls = 0;
++					}
++				}
++				else
++					emptyPolls = 0;
++#endif
+ 				if(g_isMulticoreMode == false)
+ 					coreIndex = (coreIndex + 1) % 3;
+ 			}

@@ -343,6 +343,20 @@ pub fn modern_gl_core_supported() -> bool {
     gl_core_version_supported(3, 3)
 }
 
+/// 探测当前 Android/HarmonyOS 环境是否支持指定最低版本的 OpenGL ES 无头上下文
+///（例如 PCSX2 `GSDeviceOGL` 要求 GLES >= 3.1 + GLSL ES 3.10）。
+pub fn gles_version_supported(min_major: u32, min_minor: u32) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        android::probe_gles_context(min_major, min_minor)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (min_major, min_minor);
+        false
+    }
+}
+
 /// 探测当前桌面环境是否能创建基础 OpenGL 兼容/ES 无头上下文（供 PPSSPP / Ruffle 等使用）。
 pub fn gl_compat_supported() -> bool {
     #[cfg(target_os = "windows")]

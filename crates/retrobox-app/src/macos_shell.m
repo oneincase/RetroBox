@@ -366,3 +366,37 @@ void rb_gl_iosurface_teardown(void) {
     }
     memset(&g_gl_state, 0, sizeof(g_gl_state));
 }
+
+// The OpenGL backing layer presents device RGB. Use the window's actual display,
+// including when a user moves the game to an external monitor.
+uint32_t rb_window_display(void *view) {
+    NSWindow *window = ((__bridge NSView *)view).window;
+    return [window.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+}
+
+// Called only by the profile worker. A one-row image preserves cube ordering.
+bool rb_display_cube(uint32_t display, const uint8_t *input, uint8_t *output, size_t count) {
+    CGColorSpaceRef dst = CGDisplayCopyColorSpace(display);
+    if (!dst) return false;
+    CGColorSpaceRef src = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    bool ok = false;
+    if (src && CGColorSpaceGetModel(dst) == kCGColorSpaceModelRGB && !CFEqual(src, dst)) {
+        CGBitmapInfo flags = (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big;
+        CGDataProviderRef data = CGDataProviderCreateWithData(NULL, input, 4 * count, NULL);
+        CGImageRef img = data ? CGImageCreate(count, 1, 8, 32, count * 4, src, flags, data,
+                                               NULL, false, kCGRenderingIntentRelativeColorimetric) : NULL;
+        CGContextRef ctx = CGBitmapContextCreate(output, count, 1, 8, count * 4, dst, flags);
+        if (img && ctx) {
+            CGContextSetRenderingIntent(ctx, kCGRenderingIntentRelativeColorimetric);
+            CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, count, 1), img);
+            ok = true;
+        }
+        if (ctx) CGContextRelease(ctx);
+        if (img) CGImageRelease(img);
+        if (data) CGDataProviderRelease(data);
+    }
+    if (src) CGColorSpaceRelease(src);
+    CGColorSpaceRelease(dst);
+    return ok;
+}

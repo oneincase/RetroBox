@@ -8,8 +8,7 @@ pub(super) fn backfill_embedded_covers(library: &Arc<Mutex<GameLibrary>>) -> Vec
         let guard = library.lock().unwrap();
         let cache_dir = guard.cache_dir();
         let candidates: Vec<(String, String, PathBuf, String)> = guard
-            .entries()
-            .iter()
+            .metadata_candidates()
             .filter(|entry| {
                 retrobox_library::cover_extract::supports_embedded_cover(&entry.platform)
                     && entry.cover_path.as_ref().is_none_or(|p| !p.exists())
@@ -42,6 +41,7 @@ pub(super) fn backfill_embedded_covers(library: &Arc<Mutex<GameLibrary>>) -> Vec
     if !extracted.is_empty() {
         let mut guard = library.lock().unwrap();
         let changed = guard.apply_backfilled_covers(&extracted);
+        extracted.retain(|(id, _)| !guard.cover_removed(id));
         if changed > 0 {
             let _ = guard.save();
         }
@@ -172,7 +172,8 @@ fn run_folder_scan(
                 };
                 let _ = backfill_embedded_covers(&session.library);
                 if metadata.enabled() {
-                    let entries = session.library.lock().unwrap().entries().to_vec();
+                    let entries: Vec<_> = session.library.lock().unwrap()
+                        .metadata_candidates().cloned().collect();
                     for entry in entries {
                         metadata.enqueue(entry);
                     }
@@ -328,8 +329,7 @@ pub(super) fn bind_library_actions(
                     let missing: Vec<_> = library
                         .lock()
                         .unwrap()
-                        .entries()
-                        .iter()
+                        .metadata_candidates()
                         .filter(|e| e.cover_path.is_none())
                         .cloned()
                         .collect();
@@ -374,8 +374,7 @@ pub(super) fn bind_library_actions(
                     let missing: Vec<_> = library
                         .lock()
                         .unwrap()
-                        .entries()
-                        .iter()
+                        .metadata_candidates()
                         .filter(|e| e.cover_path.is_none())
                         .cloned()
                         .collect();
@@ -427,6 +426,12 @@ pub(super) fn bind_library_actions(
                         return;
                     }
                 }
+                if let Err(err) = library.lock().unwrap().resume_cover_fetch() {
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        show_load_error(&ui, &format!("恢复封面补全失败 / Cover lookup failed: {err}"));
+                    });
+                    return;
+                }
                 // 先在本地无锁提取 Wii U / PSV / PSP / Java 内嵌封面（离线/关闭在线抓图也可用）
                 let backfilled = backfill_embedded_covers(&library);
                 let embedded_count = backfilled.len();
@@ -435,8 +440,7 @@ pub(super) fn bind_library_actions(
                     let entries: Vec<_> = library
                         .lock()
                         .unwrap()
-                        .entries()
-                        .iter()
+                        .metadata_candidates()
                         .filter(|e| e.cover_path.as_ref().is_none_or(|p| !p.exists()))
                         .cloned()
                         .collect();
@@ -466,6 +470,65 @@ pub(super) fn bind_library_actions(
             });
         }
     });
+
+    let remove_all = |covers: bool| {
+        let queue = metadata_queue.clone();
+        let weak = ui.as_weak();
+        let session = session.clone();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_busy() || ui.get_scan_active() {
+                ui.set_toast(if ui.get_is_english() {
+                    "Wait for the current operation to finish"
+                } else {
+                    "请等待当前操作完成后再移除"
+                }.into());
+                return;
+            }
+            ui.set_busy(true);
+            let library = Arc::clone(&session.library);
+            let done = session.clone();
+            let queue = queue.clone();
+            session.io.run(
+                move || -> std::io::Result<_> {
+                    let mut lib = library.lock().unwrap();
+                    let count = if covers {
+                        lib.remove_all_covers()?
+                    } else {
+                        lib.remove_all_games()?
+                    };
+                    queue.cancel_pending();
+                    let cleaned = if covers { lib.clear_cover_files() } else { Ok(()) };
+                    drop(lib);
+                    crate::cover_cache::clear_cover_cache();
+                    Ok((count, cleaned))
+                },
+                move |ui, _, result| {
+                    ui.set_busy(false);
+                    match result {
+                        Ok((count, cleaned)) => {
+                            ui.set_fallback_background(Default::default());
+                            ui.set_detail(Default::default());
+                            refresh_library(ui, &done.library, &done.engine, &ui.get_library_query());
+                            let msg = match (ui.get_is_english(), covers) {
+                                (true, true) => format!("Removed {count} covers"),
+                                (true, false) => format!("Removed {count} games from library"),
+                                (false, true) => format!("已移除 {count} 张封面"),
+                                (false, false) => format!("已移除 {count} 款游戏"),
+                            };
+                            ui.set_toast(msg.into());
+                            if let Err(err) = cleaned {
+                                show_load_error(ui, &format!("封面已移除，缓存未清理完 / Cache cleanup incomplete: {err}"));
+                            }
+                        }
+                        Err(err) => show_load_error(ui, &format!("移除失败 / Removal failed: {err}")),
+                    }
+                },
+            );
+        }
+    };
+    ui.on_remove_all_games(remove_all(false));
+    ui.on_remove_all_covers(remove_all(true));
 
     ui.on_clean_library({
         let session = session.clone();

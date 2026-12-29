@@ -55,7 +55,7 @@ pub fn save_profiles(root: &Path, profiles: &Profiles) -> io::Result<()> {
     profiles.write(&root.join(DISPLAY_FILE))
 }
 
-/// 移动端无桌面 超分辨率/插帧 选项，PSP 共 13 行（含各向异性/xBRZ/MSAA），其余平台共 10 行。
+/// 移动端无桌面 超分辨率/插帧 选项，PSP 共 15 行（含各向异性/xBRZ/MSAA），其余平台共 12 行。
 pub fn format_values(
     profiles: &Profiles,
     scope: &str,
@@ -70,11 +70,6 @@ pub fn format_values(
         if english { "This game" } else { "当前游戏" }.to_owned()
     } else {
         platforms::find(p).map_or_else(|| p.to_ascii_uppercase(), |m| m.badge.to_owned())
-    };
-    let presets = if english {
-        ["Pixel", "Soft", "Arcade", "CRT", "LCD", "Custom"]
-    } else {
-        ["清晰像素", "柔和平滑", "街机扫描线", "CRT 显像管", "LCD 网格", "自定义"]
     };
     let ratios = if english {
         ["Original", "Core", "4:3", "Stretch", "Wide Fill"]
@@ -124,11 +119,10 @@ pub fn format_values(
 
     let mut values = vec![
         scope_txt,
-        presets[o.preset()].to_owned(),
+        o.preset_label(english).to_owned(),
         ratios[o.aspect as usize].to_owned(),
         zoom_txt,
         samp_txt,
-        shader_txt.clone(),
         strength_txt,
         crop_txt,
         internal_txt,
@@ -147,6 +141,7 @@ pub fn format_values(
         values.push(opt_label(&PSP_UPSCALE, o.upscale));
         values.push(opt_label(&PSP_MSAA, o.msaa));
     }
+    values.extend(o.color.labels());
     values.push(reset_txt);
 
     let plat_label = platforms::find(p).map_or("RetroBox", |m| m.badge);
@@ -168,7 +163,7 @@ pub fn adjust_row(
     delta: i32,
 ) -> Options {
     let p = scope_platform(scope, platform).to_owned();
-    let reset_row = if p == "psp" { 12 } else { 9 };
+    let reset_row = if p == "psp" { 14 } else { 11 };
     if row == 0 {
         let scopes = available_scopes(platform, detail_scope);
         let cur = scopes.iter().position(|s| s == scope).unwrap_or(0);
@@ -178,8 +173,10 @@ pub fn adjust_row(
         draft.entries.remove(scope.as_str());
     } else {
         let mapped = match row {
-            1..=8 => Some(row),
-            9..=11 if p == "psp" => Some(row + 4),
+            1..=4 => Some(row),
+            5..=7 => Some(row + 1),
+            8..=10 if p == "psp" => Some(row + 5),
+            i if (reset_row-3..reset_row).contains(&i) => Some(22+i-reset_row),
             _ => None,
         };
         if let Some(opt_row) = mapped {
@@ -253,6 +250,17 @@ impl FrameProcessor {
         opts: Options,
         speed: u32,
         original: bool,
+    ) -> (Arc<Vec<u8>>, u32, u32, u32, u32, bool) {
+        let (mut buf, w, h, dw, dh, nearest) = self.render(rgba, src_w, src_h, area, aspect, opts, speed, original);
+        if !original && opts.color != Default::default() {
+            opts.color.apply(Arc::make_mut(&mut buf).as_mut_slice());
+        }
+        (buf, w, h, dw, dh, nearest)
+    }
+
+    fn render(
+        &mut self, rgba: &Arc<Vec<u8>>, src_w: u32, src_h: u32, area: [u32; 2],
+        aspect: f32, opts: Options, speed: u32, original: bool,
     ) -> (Arc<Vec<u8>>, u32, u32, u32, u32, bool) {
         if src_w == 0 || src_h == 0 || rgba.is_empty() {
             return (Arc::clone(rgba), src_w, src_h, area[0].max(1), area[1].max(1), true);
@@ -367,12 +375,12 @@ mod tests {
         assert_eq!(scope, detail);
 
         // Adjust shader to CRT (effect=2) & strength
-        let mut opts = adjust_row(&mut profiles, &mut scope, "ps1", Some(&detail), 5, 2);
+        let mut opts = adjust_row(&mut profiles, &mut scope, "ps1", Some(&detail), 1, 2);
         assert!(opts.effect > 0);
-        opts = adjust_row(&mut profiles, &mut scope, "ps1", Some(&detail), 6, 1);
+        opts = adjust_row(&mut profiles, &mut scope, "ps1", Some(&detail), 5, 1);
         assert!(profiles.entries.contains_key(&detail));
         let (values, info) = format_values(&profiles, &detail, "ps1", false);
-        assert_eq!(values.len(), 10);
+        assert_eq!(values.len(), 12);
         assert!(info.contains("PS1"));
 
         save_profiles(root, &profiles).unwrap();
@@ -380,14 +388,32 @@ mod tests {
         assert_eq!(reloaded.effective(&detail, "ps1"), opts);
 
         // Reset restores inheritance
-        adjust_row(&mut profiles, &mut scope, "ps1", Some(&detail), 9, 0);
+        adjust_row(&mut profiles, &mut scope, "ps1", Some(&detail), 11, 0);
         assert!(!profiles.entries.contains_key(&detail));
 
-        // PSP shows 13 rows (including Anisotropy, xBRZ, MSAA)
+        // PSP shows 15 rows (including Anisotropy, xBRZ, MSAA)
         let (psp_vals, _) = format_values(&profiles, "psp", "psp", false);
-        assert_eq!(psp_vals.len(), 13);
-        let psp_af = adjust_row(&mut profiles, &mut "psp".to_owned(), "psp", None, 9, -1);
+        assert_eq!(psp_vals.len(), 15);
+        let psp_af = adjust_row(&mut profiles, &mut "psp".to_owned(), "psp", None, 8, -1);
         assert_eq!(psp_af.anisotropy, 3);
+    }
+
+    #[test]
+    fn mobile_color_rows_preserve_original_and_reset_by_scope() {
+        let mut profiles = Profiles::default();
+        for (platform, first) in [("psp", 11), ("ps1", 8)] {
+            let mut scope = platform.to_owned();
+            let opts = adjust_row(&mut profiles, &mut scope, platform, None, first, -20);
+            let src = Arc::new(vec![200, 80, 60, 255]);
+            let mut proc = FrameProcessor::default();
+            let gray = proc.process(&src, 1, 1, [1, 1], 1., opts, 1, false).0;
+            assert_eq!(gray[0], gray[1]);
+            assert_eq!(gray[1], gray[2]);
+            let orig = proc.process(&src, 1, 1, [1, 1], 1., opts, 1, true).0;
+            assert_eq!(orig.as_slice(), &[200, 80, 60, 255]);
+            let reset = adjust_row(&mut profiles, &mut scope, platform, None, first + 3, 0);
+            assert_eq!(reset.color, Default::default());
+        }
     }
 
     #[test]

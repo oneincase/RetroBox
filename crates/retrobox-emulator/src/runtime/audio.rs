@@ -40,6 +40,14 @@ impl PlayoutProbe {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum LocalTiming {
+    #[default]
+    Standard,
+    Flash,
+    Citra,
+}
+
 #[derive(Default)]
 struct StereoQueue {
     probe: Option<PlayoutProbe>,
@@ -53,8 +61,11 @@ struct StereoQueue {
     // Hold the first buffer until enough real samples are queued.
     priming: bool,
     netplay: bool,
+    timing: LocalTiming,
     generation: u64,
     fade_in: usize,
+    playing: bool,
+    discontinuity: bool,
     rebuffering: bool,
     jitter_reserve: bool,
     deep_reserve: bool,
@@ -69,7 +80,7 @@ impl StereoQueue {
         self.jitter_reserve = false;
         self.deep_reserve = false;
         self.stable_frames = 0;
-        self.priming = self.netplay || cfg!(target_os = "android");
+        self.priming = self.netplay || self.timing != LocalTiming::Standard || cfg!(target_os = "android");
         self.rebuffering = false;
         self.frames.clear();
         if let Some(probe) = &mut self.probe {
@@ -77,6 +88,8 @@ impl StereoQueue {
         }
         self.phase = 0.0;
         self.fade_in = 0;
+        self.playing = false;
+        self.discontinuity = false;
         self.drc_skew = 0.0;
         self.last_sample = [0, 0];
     }
@@ -102,8 +115,14 @@ impl StereoQueue {
         (r * seconds).clamp(512.0, (r / 8.0).max(512.0))
     }
 
+    fn citra(&self) -> bool {
+        !self.netplay && self.timing == LocalTiming::Citra
+    }
+
     fn playback_target(&self) -> f64 {
-        if self.jitter_reserve {
+        if self.citra() {
+            (self.rate * 0.080).max(512.0)
+        } else if self.jitter_reserve {
             let target = if self.deep_reserve { 0.108 } else { 0.096 };
             (self.rate * target).max(512.0)
         } else {
@@ -141,7 +160,7 @@ impl StereoQueue {
             }
         }
         if self.frames.len() < 2 || self.rebuffering {
-            if self.netplay && !self.rebuffering {
+            if self.playing && !self.rebuffering {
                 self.starvation_events = self.starvation_events.saturating_add(1);
                 self.rebuffering = true;
                 self.priming = true;
@@ -156,6 +175,11 @@ impl StereoQueue {
             ];
             return self.last_sample;
         }
+        if self.discontinuity {
+            self.fade_in = (output_rate * 0.003).round() as usize;
+            self.discontinuity = false;
+        }
+        self.playing = true;
         let a = self.frames[0];
         let b = self.frames[1];
         let mut result: [i16; 2] = std::array::from_fn(|i| {
@@ -227,7 +251,9 @@ fn enqueue(queue: &mut StereoQueue, samples: &[i16], rate: f64, device: bool) ->
     queue
         .frames
         .extend(samples.chunks_exact(2).map(|s| [s[0], s[1]]));
-    let max_cap = if queue.jitter_reserve {
+    let max_cap = if queue.citra() {
+        (nominal_rate * 0.200) as usize
+    } else if queue.jitter_reserve {
         ((nominal_rate * 0.150) as usize).max(1024)
     } else {
         StereoQueue::max_capacity(nominal_rate, queue.netplay)
@@ -236,6 +262,8 @@ fn enqueue(queue: &mut StereoQueue, samples: &[i16], rate: f64, device: bool) ->
     if excess > 0 {
         queue.overruns = queue.overruns.saturating_add(excess as u64);
         queue.frames.drain(..excess);
+        // A hard capacity cut can splice opposite waveform peaks together.
+        queue.discontinuity = queue.playing && !queue.netplay;
     }
     let active = device && queue.callback_ticks > 0;
     let target = queue.playback_target();
@@ -244,7 +272,16 @@ fn enqueue(queue: &mut StereoQueue, samples: &[i16], rate: f64, device: bool) ->
     } else {
         0.0
     };
-    compute_drc_offset_ns(queue.frames.len(), target, active)
+    let offset = compute_drc_offset_ns(queue.frames.len(), target, active);
+    if active && queue.citra() {
+        // Citra runs until it submits a video frame. Multiple DSP blocks can
+        // arrive per call. Let the device drain excess PCM without pitch shifts.
+        let ahead = (queue.frames.len() as f64 - target) / nominal_rate;
+        if ahead > 0.0 {
+            return offset.max((ahead * 0.30 * 1e9).min(12_000_000.0) as i64);
+        }
+    }
+    offset
 }
 
 // The device stays on its owner thread. Only this match may feed its queue.
@@ -357,7 +394,22 @@ impl AudioOutput {
     }
 
     pub fn push(&self, samples: &[i16], rate: f64) {
+        self.push_for_platform(samples, rate, "");
+    }
+
+    pub fn push_for_platform(&self, samples: &[i16], rate: f64, platform: &str) {
         let mut queue = self.queue.lock().unwrap();
+        // Flash can stall while ActionScript or vector rendering runs. Prime
+        // before playback and reuse the fade-in after a genuine underrun.
+        let timing = match platform {
+            "flash" => LocalTiming::Flash,
+            "3ds" => LocalTiming::Citra,
+            _ => LocalTiming::Standard,
+        };
+        if queue.timing != timing {
+            queue.timing = timing;
+            queue.clear_playback();
+        }
         self.submitted_frames.fetch_add(samples.len() / 2, Ordering::Relaxed);
         let offset = enqueue(&mut queue, samples, rate, self._stream.is_some());
         self.pacing_offset_ns.store(offset, Ordering::Relaxed);
@@ -514,7 +566,7 @@ trait FromI16 {
 }
 impl FromI16 for f32 {
     fn from_i16(value: i16) -> Self {
-        value as f32 / i16::MAX as f32
+        value as f32 / 32768.0
     }
 }
 impl FromI16 for i16 {
@@ -784,4 +836,107 @@ fn lan_mild_dip_and_repeated_stalls_have_distinct_reserve_targets() {
     assert_eq!(q.underruns + q.overruns, 0);
     q.clear_playback();
     assert!(!q.deep_reserve && !q.jitter_reserve);
+}
+
+#[test]
+fn flash_primes_and_fades_in_after_a_render_stall() {
+    let audio = AudioOutput::with_device(false);
+    let batch = [16000; 1600];
+    let rate = 48000.0;
+    audio.push_for_platform(&batch, rate, "flash");
+    assert_eq!(audio.queue.lock().unwrap().next_frame(rate), [0, 0]);
+    for _ in 0..4 {
+        audio.push_for_platform(&batch, rate, "flash");
+    }
+    {
+        let mut q = audio.queue.lock().unwrap();
+        assert_eq!(q.next_frame(rate), [16000; 2]);
+        for _ in 0..4400 {
+            q.next_frame(rate);
+        }
+        assert_eq!(q.starvation_events, 1);
+        assert_eq!(q.last_sample, [0, 0]);
+    }
+    audio.push_for_platform(&batch, rate, "flash");
+    assert_eq!(audio.queue.lock().unwrap().next_frame(rate), [0, 0]);
+    for _ in 0..4 {
+        audio.push_for_platform(&batch, rate, "flash");
+    }
+    {
+        let mut q = audio.queue.lock().unwrap();
+        assert!((1..200).contains(&q.next_frame(rate)[0]));
+        for _ in 0..144 {
+            q.next_frame(rate);
+        }
+        assert_eq!(q.last_sample, [16000; 2]);
+    }
+    audio.push_for_platform(&batch, rate, "nes");
+    assert_eq!(audio.buffered_frames(), 800);
+    assert!(audio.queue.lock().unwrap().timing == LocalTiming::Standard);
+}
+
+#[test]
+fn local_audio_smooths_stalls_and_capacity_cuts_at_core_rates() {
+    for rate in [31400.0, 32040.0, 32728.0, 32768.0, 44100.0, 48000.0, 65536.0] {
+        let mut q = StereoQueue::default();
+        let target = StereoQueue::target_frames(rate, false) as usize;
+        let batch = vec![24000; target * 2];
+        enqueue(&mut q, &batch, rate, false);
+        assert_eq!(q.next_frame(48000.0), [24000; 2]);
+        q.frames.clear();
+        for _ in 0..240 {
+            q.next_frame(48000.0);
+        }
+        assert_eq!(q.starvation_events, 1);
+        enqueue(&mut q, &batch[..batch.len() - 2], rate, false);
+        assert_eq!(q.next_frame(48000.0), [0; 2]);
+        enqueue(&mut q, &[24000; 2], rate, false);
+        assert!((1..200).contains(&q.next_frame(48000.0)[0]));
+        for _ in 0..144 {
+            q.next_frame(48000.0);
+        }
+        assert_eq!(q.last_sample, [24000; 2]);
+        let cap = StereoQueue::max_capacity(rate, false);
+        enqueue(&mut q, &vec![-24000; cap * 2], rate, false);
+        assert!(q.overruns > 0);
+        assert!(q.next_frame(48000.0)[0] > 23000);
+        for _ in 0..144 {
+            q.next_frame(48000.0);
+        }
+        assert_eq!(q.last_sample, [-24000; 2]);
+        q.clear_playback();
+        q.next_frame(48000.0);
+        assert!(!q.rebuffering);
+    }
+    assert_eq!(f32::from_i16(i16::MIN), -1.0);
+}
+
+#[test]
+fn citra_bursts_drain_without_sample_drops_or_fast_forward_delays() {
+    use crate::sim_thread::compute_paced_frame_duration;
+    let mut q = StereoQueue {
+        timing: LocalTiming::Citra,
+        ..Default::default()
+    };
+    let rate = 32728.0;
+    let base = Duration::from_secs_f64(1.0 / 60.0);
+    let mut max_offset = 0;
+    let mut device_frames = 0.0;
+    // Citra emits multiples of 160 samples, sometimes skipping two calls.
+    let bursts = [1120, 480, 480, 1120, 480, 640, 480, 1120, 640, 480, 480, 640, 1600, 0, 0];
+    for frames in bursts.into_iter().cycle().take(600) {
+        let offset = enqueue(&mut q, &vec![800; frames * 2], rate, true);
+        max_offset = max_offset.max(offset);
+        let step = compute_paced_frame_duration(base, 1, offset);
+        device_frames += step.as_secs_f64() * 48000.0;
+        while device_frames >= 1.0 {
+            q.next_frame(48000.0);
+            device_frames -= 1.0;
+        }
+    }
+    assert!((1_500_001..=12_000_000).contains(&max_offset));
+    assert_eq!(compute_paced_frame_duration(base, 2, max_offset), base / 2);
+    assert_eq!(q.overruns, 0);
+    assert_eq!(q.starvation_events, 0);
+    assert!(q.audible > 400000);
 }

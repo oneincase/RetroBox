@@ -64,6 +64,11 @@ fn run_platform_smoke_opts(platform_id: &str, frames: usize, round_trip_state: b
     assert!(av.base_width > 0 && av.base_height > 0, "empty geometry");
 
     let mut frames_seen = 0;
+    let mut flash_video = [false; 2];
+    if platform_id == "flash" {
+        assert_eq!(av.fps, 60.0);
+        assert!(matches!(av.sample_rate as u32, 44100 | 48000));
+    }
     let mut audio_frames = 0usize;
     for i in 0..frames {
         core.set_input(if i == 0 { 1 << 3 } else { 0 }); // start 键触发标题画面推进
@@ -72,13 +77,24 @@ fn run_platform_smoke_opts(platform_id: &str, frames: usize, round_trip_state: b
             assert!(frame.width > 0 && frame.height > 0);
             assert!(frame.pixels.len() >= frame.pitch * frame.height as usize);
             frames_seen += 1;
+            if platform_id == "flash" {
+                flash_video[usize::from(i >= frames / 2)] = true;
+            }
+        }
+        if platform_id == "flash" {
+            assert_eq!(audio.samples.len(), 2 * (av.sample_rate as usize / 60), "tick {i}");
         }
         audio_frames += audio.samples.len() / 2;
     }
-    assert!(
-        frames_seen >= frames / 2,
-        "core produced too few frames: {frames_seen}/{frames}"
-    );
+    if platform_id == "flash" {
+        // Ruffle only redraws at movie cadence, even with 60 audio ticks/s.
+        assert_eq!(flash_video, [true, true], "movie must draw in both halves");
+    } else {
+        assert!(
+            frames_seen >= frames / 2,
+            "core produced too few frames: {frames_seen}/{frames}"
+        );
+    }
     assert!(audio_frames > 0, "core produced no audio");
 
     if round_trip_state {

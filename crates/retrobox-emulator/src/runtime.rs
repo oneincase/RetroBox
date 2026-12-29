@@ -1116,7 +1116,7 @@ impl Runtime {
         reset_epoch: u64,
     ) -> Option<DeliveredFrame> {
         if !self.is_lan_match() || !self.remote.as_ref().is_some_and(|r| r.is_paused() || r.has_lan_audio()) {
-            self.audio.push(&frame.audio, frame.sample_rate);
+            self.audio.push_for_platform(&frame.audio, frame.sample_rate, &self.platform);
         }
         if frame.width > 0 && frame.height > 0 {
             self.display_aspect = frame.aspect;
@@ -1294,7 +1294,7 @@ impl Runtime {
             .map(|info| info.fps)
             .filter(|fps| *fps > 1.0 && *fps < 1000.0)
             .unwrap_or(60.0) as f32;
-        self.audio.push(&audio.samples, rate);
+        self.audio.push_for_platform(&audio.samples, rate, &self.platform);
         let reset_epoch = self.current_reset_epoch();
         Ok(frame.map(|frame| {
             let (width, height) = match &frame {

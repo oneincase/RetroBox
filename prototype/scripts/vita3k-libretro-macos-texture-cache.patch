@@ -1,0 +1,18 @@
+diff --git a/vita3k/renderer/src/vulkan/renderer.cpp b/vita3k/renderer/src/vulkan/renderer.cpp
+index ba31b43..966d403 100644
+--- a/vita3k/renderer/src/vulkan/renderer.cpp
++++ b/vita3k/renderer/src/vulkan/renderer.cpp
+@@ -1367,7 +1367,13 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
+ 
+     pipeline_cache.init(support_rasterized_order_access);
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++    // Use texture hashes on Apple Silicon. Write trapping on 16 KiB host pages
++    // faults inside unrelated native writes sharing a page with a guest texture.
++    texture_cache.init(false, texture_folder(), game_id);
++#else
+     texture_cache.init(true, texture_folder(), game_id);
++#endif
+ }
+ 
+ void VKState::cleanup() {
