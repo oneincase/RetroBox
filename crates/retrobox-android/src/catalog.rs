@@ -371,6 +371,11 @@ fn platform_art_color(platform: &str) -> slint::Color {
         "dreamcast" => (46, 86, 128),
         "gc" => (76, 56, 124),
         "3ds" => (116, 46, 74),
+        "ps2" => (40, 56, 118),
+        "wiiu" => (32, 108, 134),
+        "psv" => (42, 74, 126),
+        "flash" => (132, 48, 48),
+        "java" => (126, 74, 42),
         _ => (58, 75, 98),
     };
     slint::Color::from_rgb_u8(r, g, b)
@@ -542,6 +547,10 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
             match host.start(w.as_weak(), platform.clone(), hash.clone(), ext, index, slot) {
                 Ok(()) => {
                     w.set_menu(0);
+                    w.set_can_savestate(!matches!(
+                        platform.as_str(),
+                        "psv" | "wiiu" | "flash" | "java"
+                    ));
                     w.set_active_index(index as i32);
                     w.set_active_platform(platform.into());
                     w.set_active_hash(hash.into());
@@ -1060,6 +1069,14 @@ fn supported_scan_ext(ext: &str) -> bool {
             | "3ds"
             | "cci"
             | "cxi"
+            | "wua"
+            | "wud"
+            | "wux"
+            | "rpx"
+            | "vpk"
+            | "pkg"
+            | "swf"
+            | "jar"
     )
 }
 
@@ -1131,6 +1148,255 @@ fn pick_folder_games(host: &Arc<Host>, ui: &Weak<StartupWindow>) -> Result<Chang
     let push_live_game = |game: Game| {
         let _ = ui.upgrade_in_event_loop(move |w| push_game_if_missing(&w, game));
     };
+
+    let collect_subtree_bundle = |root_dir: &str| {
+        let prefix = if root_dir.is_empty() {
+            String::new()
+        } else {
+            format!("{root_dir}/")
+        };
+        let mut keys = Vec::new();
+        let mut bundle: Vec<(String, LazySource)> = Vec::new();
+        for (rel_dir, files) in &by_dir {
+            let sub_dir = if root_dir.is_empty() {
+                rel_dir.as_str()
+            } else if rel_dir == root_dir {
+                ""
+            } else if let Some(rest) = rel_dir.strip_prefix(&prefix) {
+                rest
+            } else {
+                continue;
+            };
+            for (fname, furi) in files {
+                let rel_path = if sub_dir.is_empty() {
+                    fname.clone()
+                } else {
+                    format!("{sub_dir}/{fname}")
+                };
+                keys.push((rel_dir.clone(), fname.to_ascii_lowercase()));
+                bundle.push((rel_path, LazySource::uri(host.clone(), furi.clone(), buf.clone())));
+            }
+        }
+        (keys, bundle)
+    };
+    let ci_dir_member = |dir: &str, want: &str| -> Option<String> {
+        by_key
+            .get(&(dir.to_owned(), want.to_ascii_lowercase()))
+            .map(|(_, uri)| uri.clone())
+    };
+    let ci_subdir = |parent: &str, child_want: &str| -> Option<String> {
+        let prefix = if parent.is_empty() {
+            String::new()
+        } else {
+            format!("{parent}/")
+        };
+        by_dir.keys().find_map(|d| {
+            let name = if parent.is_empty() {
+                d.as_str()
+            } else {
+                d.strip_prefix(&prefix)?
+            };
+            if !name.contains('/') && name.eq_ignore_ascii_case(child_want) {
+                Some(d.clone())
+            } else {
+                None
+            }
+        })
+    };
+
+    // Pass 0a: PS Vita decrypted title directories (`eboot.bin` + `sce_sys/param.sfo`)
+    let dir_keys: Vec<String> = by_dir.keys().cloned().collect();
+    for root_dir in &dir_keys {
+        if cancelled() {
+            break;
+        }
+        let eboot_key = (root_dir.clone(), "eboot.bin".to_owned());
+        if consumed.contains(&eboot_key) || !by_key.contains_key(&eboot_key) {
+            continue;
+        }
+        let Some(sce_sys_dir) = ci_subdir(root_dir, "sce_sys") else {
+            continue;
+        };
+        let Some(sfo_uri) = ci_dir_member(&sce_sys_dir, "param.sfo") else {
+            continue;
+        };
+        let title = read_uri_bytes(host, &buf, &sfo_uri, 1024 * 1024)
+            .ok()
+            .and_then(|sfo| retrobox_domain::save::parse_param_sfo_field(&sfo, &["TITLE", "STITLE"]))
+            .map(|s| s.trim().replace('\n', " "))
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                root_dir
+                    .rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| "PS Vita Game".to_owned());
+        step += 1;
+        report_progress(&title, step);
+        let (keys, bundle) = collect_subtree_bundle(root_dir);
+        for k in keys {
+            consumed.insert(k);
+        }
+        match library::import_title_bundle(&host.root, "psv", &title, "eboot.bin", bundle, cancelled) {
+            Ok((game, true)) => {
+                added_count += 1;
+                push_live_game(game);
+            }
+            Ok((_, false)) => skipped += 1,
+            Err(_) => failed += 1,
+        }
+    }
+
+    // Pass 0b: Wii U NUS (`title.tmd`) & Loadiine (`code/*.rpx` + `content`/`meta`) directories
+    for root_dir in &dir_keys {
+        if cancelled() {
+            break;
+        }
+        let lower_dir = root_dir.to_ascii_lowercase();
+        let skip_hint = lower_dir.contains("汉化")
+            || lower_dir.split('/').any(|s| s == "mods" || s.starts_with("patch"));
+        if let Some(tmd_uri) = ci_dir_member(root_dir, "title.tmd") {
+            let tmd_key = (root_dir.clone(), "title.tmd".to_owned());
+            if consumed.contains(&tmd_key) {
+                continue;
+            }
+            let (keys, bundle) = collect_subtree_bundle(root_dir);
+            let is_addon = skip_hint
+                || read_uri_bytes(host, &buf, &tmd_uri, 1024 * 1024)
+                    .ok()
+                    .and_then(|b| retrobox_domain::save::parse_tmd_info(&b))
+                    .is_some_and(|(tid, _)| {
+                        matches!(
+                            retrobox_domain::save::classify_wiiu_title_id(&tid),
+                            retrobox_domain::save::WiiuTitleKind::Update
+                                | retrobox_domain::save::WiiuTitleKind::Dlc
+                        )
+                    });
+            for k in keys {
+                consumed.insert(k);
+            }
+            if is_addon {
+                continue;
+            }
+            let title = ci_subdir(root_dir, "meta")
+                .and_then(|md| ci_dir_member(&md, "meta.xml"))
+                .and_then(|u| read_uri_bytes(host, &buf, &u, 512 * 1024).ok())
+                .and_then(|xml_bytes| {
+                    let xml = String::from_utf8_lossy(&xml_bytes);
+                    retrobox_domain::save::parse_meta_xml_tag(
+                        &xml,
+                        &[
+                            "longname_zhs",
+                            "longname_zht",
+                            "longname_en",
+                            "longname_ja",
+                            "shortname_en",
+                            "shortname_ja",
+                        ],
+                    )
+                })
+                .map(|s| s.trim().replace('\n', " "))
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    root_dir
+                        .rsplit('/')
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                })
+                .unwrap_or_else(|| "Wii U Game".to_owned());
+            step += 1;
+            report_progress(&title, step);
+            match library::import_title_bundle(&host.root, "wiiu", &title, "title.tmd", bundle, cancelled) {
+                Ok((game, true)) => {
+                    added_count += 1;
+                    push_live_game(game);
+                }
+                Ok((_, false)) => skipped += 1,
+                Err(_) => failed += 1,
+            }
+            continue;
+        }
+        let Some(code_dir) = ci_subdir(root_dir, "code") else {
+            continue;
+        };
+        if ci_subdir(root_dir, "content").is_none() && ci_subdir(root_dir, "meta").is_none() {
+            continue;
+        }
+        let Some(rpx_name) = by_dir.get(&code_dir).and_then(|files| {
+            files
+                .iter()
+                .find(|(n, _)| n.to_ascii_lowercase().ends_with(".rpx"))
+                .map(|(n, _)| n.clone())
+        }) else {
+            continue;
+        };
+        let rpx_key = (code_dir.clone(), rpx_name.to_ascii_lowercase());
+        if consumed.contains(&rpx_key) {
+            continue;
+        }
+        let meta_xml_str = ci_subdir(root_dir, "meta")
+            .and_then(|md| ci_dir_member(&md, "meta.xml"))
+            .and_then(|u| read_uri_bytes(host, &buf, &u, 512 * 1024).ok())
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+        let is_addon = skip_hint
+            || meta_xml_str
+                .as_deref()
+                .and_then(|xml| retrobox_domain::save::parse_wiiu_meta_xml(xml).0)
+                .is_some_and(|tid| {
+                    matches!(
+                        retrobox_domain::save::classify_wiiu_title_id(&tid),
+                        retrobox_domain::save::WiiuTitleKind::Update
+                            | retrobox_domain::save::WiiuTitleKind::Dlc
+                    )
+                });
+        let (keys, bundle) = collect_subtree_bundle(root_dir);
+        for k in keys {
+            consumed.insert(k);
+        }
+        if is_addon {
+            continue;
+        }
+        let title = meta_xml_str
+            .as_deref()
+            .and_then(|xml| {
+                retrobox_domain::save::parse_meta_xml_tag(
+                    xml,
+                    &[
+                        "longname_zhs",
+                        "longname_zht",
+                        "longname_en",
+                        "longname_ja",
+                        "shortname_en",
+                        "shortname_ja",
+                    ],
+                )
+            })
+            .map(|s| s.trim().replace('\n', " "))
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                root_dir
+                    .rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| rpx_name.trim_end_matches(".rpx").to_owned());
+        let code_seg = code_dir.rsplit('/').next().unwrap_or("code");
+        let entry_rel = format!("{code_seg}/{rpx_name}");
+        step += 1;
+        report_progress(&title, step);
+        match library::import_title_bundle(&host.root, "wiiu", &title, &entry_rel, bundle, cancelled) {
+            Ok((game, true)) => {
+                added_count += 1;
+                push_live_game(game);
+            }
+            Ok((_, false)) => skipped += 1,
+            Err(_) => failed += 1,
+        }
+    }
 
     // Pass 1: `.m3u` multi-disc playlists
     for (rel_dir, files) in &by_dir {
@@ -1456,15 +1722,20 @@ fn pick_bios(host: &Arc<Host>, folder: bool) -> Result<Change, String> {
     let buf = new_shared_transfer_buf(host)?;
     let mut imported = Vec::new();
     let mut errors = Vec::new();
-    for (_, name, uri) in entries {
+    for (rel_dir, name, uri) in entries {
         if host.cancel.load(Ordering::Acquire) || host.destroyed.load(Ordering::Acquire) {
             break;
         }
-        if !library::is_known_bios_filename(&name) {
+        let in_ps2_dir = rel_dir
+            .trim()
+            .replace('\\', "/")
+            .to_ascii_lowercase()
+            .ends_with("pcsx2/bios");
+        if !library::is_known_bios_filename(&name) && !in_ps2_dir {
             continue;
         }
         let reader = LazySource::uri(host.clone(), uri, buf.clone());
-        match library::import_bios_file(&host.root, &name, reader) {
+        match library::import_bios_in_dir(&host.root, &rel_dir, &name, reader) {
             Ok(Some(canonical)) => imported.push(canonical),
             Ok(None) => {}
             Err(e) => errors.push(e),

@@ -1,0 +1,202 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 538a4fe..d050809 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -10,14 +10,12 @@ crate_type = ["cdylib"]
+ # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+ 
+ [dependencies]
+-arboard = "3.2.0"
+ ash = "0.37.1"
+ bytemuck = { version = "1.13.1", features = ["derive"] }
+ euclid = "0.22.7"
+ futures = "0.3.28"
+ gc-arena = { git = "https://github.com/kyren/gc-arena", rev = "fcc8764362d25f8724912dd7f09f2405779ec053" }
+ glow = "0.11.2"
+-isahc = "1.7.2"
+ libc = "0.2.139"
+ log = "0.4.17"
+ profiling = { version = "1.0", features = ["tracy-client"], optional = true }
+@@ -33,7 +31,6 @@ thiserror = "1.0.38"
+ tracy-client = "0.15.1"
+ tracy-client-sys = {version = "0.20.0", features = ["manual-lifetime", "delayed-init"]}
+ url = "2.3.1"
+-webbrowser = "0.8.2"
+ wgpu = { version = "0.16", features = [ "angle", "expose-ids" ] }
+ wgpu-core = { version = "0.16", features = ["vulkan", "gles"] }
+ wgpu-hal = { version = "0.16", features = ["gles", "vulkan"] }
+@@ -73,4 +70,9 @@ opt-level = 3
+ opt-level = 3
+ 
+ [build-dependencies]
+-built = "0.5"
+\ No newline at end of file
++built = "0.5"
++
++[target.'cfg(not(target_os = "android"))'.dependencies]
++arboard = "3.2.0"
++isahc = "1.7.2"
++webbrowser = "0.8.2"
+diff --git a/src/backend/navigator.rs b/src/backend/navigator.rs
+index aa0fd34..f62211e 100644
+--- a/src/backend/navigator.rs
++++ b/src/backend/navigator.rs
+@@ -1,5 +1,6 @@
+ //! Navigator backend for web
+ 
++#[cfg(not(target_os = "android"))]
+ use isahc::{
+     config::RedirectPolicy, prelude::*, AsyncReadResponseExt, HttpClient, Request as IsahcRequest,
+ };
+@@ -26,6 +27,7 @@ pub struct RetroNavigatorBackend {
+     base_url: Url,
+ 
+     // Client to use for network requests
++    #[cfg(not(target_os = "android"))]
+     client: Option<Rc<HttpClient>>,
+ 
+     upgrade_to_https: bool,
+@@ -41,12 +43,16 @@ impl RetroNavigatorBackend {
+         proxy: Option<Url>,
+         upgrade_to_https: bool,
+     ) -> Self {
+-        let proxy = proxy.and_then(|url| url.as_str().parse().ok());
+-        let builder = HttpClient::builder()
+-            .proxy(proxy)
+-            .redirect_policy(RedirectPolicy::Follow);
+-
+-        let client = builder.build().ok().map(Rc::new);
++        #[cfg(not(target_os = "android"))]
++        let client = {
++            let proxy = proxy.and_then(|url| url.as_str().parse().ok());
++            let builder = HttpClient::builder()
++                .proxy(proxy)
++                .redirect_policy(RedirectPolicy::Follow);
++            builder.build().ok().map(Rc::new)
++        };
++        #[cfg(target_os = "android")]
++        let _ = proxy;
+         let mut base_url = movie_url;
+ 
+         // Force replace the last segment with empty. //
+@@ -60,6 +66,7 @@ impl RetroNavigatorBackend {
+ 
+         Self {
+             channel,
++            #[cfg(not(target_os = "android"))]
+             client,
+             base_url,
+             upgrade_to_https,
+@@ -108,10 +115,13 @@ impl NavigatorBackend for RetroNavigatorBackend {
+ 
+         let processed_url = self.pre_process_url(modified_url);
+ 
++        #[cfg(not(target_os = "android"))]
+         match webbrowser::open(processed_url.as_ref()) {
+             Ok(_output) => {}
+             Err(e) => log::error!("Could not open URL {}: {}", processed_url.as_str(), e),
+         };
++        #[cfg(target_os = "android")]
++        log::info!("Browser navigation skipped on Android: {}", processed_url.as_str());
+     }
+ 
+     fn fetch(&self, request: Request) -> OwnedFuture<Response, Error> {
+@@ -126,6 +136,7 @@ impl NavigatorBackend for RetroNavigatorBackend {
+ 
+         let processed_url = self.pre_process_url(full_url);
+ 
++        #[cfg(not(target_os = "android"))]
+         let client = self.client.clone();
+ 
+         match processed_url.scheme() {
+@@ -162,6 +173,9 @@ impl NavigatorBackend for RetroNavigatorBackend {
+ 
+                 Ok(Response { url, body })
+             }),
++            #[cfg(target_os = "android")]
++            _ => Box::pin(async move { Err(Error::FetchError("HTTP disabled on Android".to_string())) }),
++            #[cfg(not(target_os = "android"))]
+             _ => Box::pin(async move {
+                 let client =
+                     client.ok_or_else(|| Error::FetchError("Network unavailable".to_string()))?;
+diff --git a/src/backend/render/vulkan/util.rs b/src/backend/render/vulkan/util.rs
+index 8059e96..631aa08 100644
+--- a/src/backend/render/vulkan/util.rs
++++ b/src/backend/render/vulkan/util.rs
+@@ -150,19 +150,31 @@ pub fn get_android_sdk_version() -> anyhow::Result<u32> {
+ 
+     #[cfg(target_os = "android")]
+     return {
+-        let properties = android_system_properties::AndroidSystemProperties::new();
+-        // See: https://developer.android.com/reference/android/os/Build.VERSION_CODES
+-        if let Some(val) = properties.get("ro.build.version.sdk") {
+-            match val.parse::<u32>() {
+-                Ok(sdk_ver) => sdk_ver,
++        let mut buf = [0u8; 92];
++        extern "C" {
++            fn __system_property_get(
++                name: *const std::ffi::c_char,
++                value: *mut std::ffi::c_char,
++            ) -> std::ffi::c_int;
++        }
++        let len = unsafe {
++            __system_property_get(
++                b"ro.build.version.sdk\0".as_ptr().cast(),
++                buf.as_mut_ptr().cast(),
++            )
++        };
++        if len > 0 {
++            let val = String::from_utf8_lossy(&buf[..len as usize]);
++            match val.trim().parse::<u32>() {
++                Ok(sdk_ver) => Ok(sdk_ver),
+                 Err(err) => {
+                     log::error!("Couldn't parse Android's ro.build.version.sdk system property ({val}): {err}");
+-                    0
++                    Ok(0)
+                 }
+             }
+         } else {
+             log::error!("Couldn't read Android's ro.build.version.sdk system property");
+-            0
++            Ok(0)
+         }
+     };
+ }
+diff --git a/src/backend/ui.rs b/src/backend/ui.rs
+index bfa0fff..7674bb0 100644
+--- a/src/backend/ui.rs
++++ b/src/backend/ui.rs
+@@ -1,3 +1,4 @@
++#[cfg(not(target_os = "android"))]
+ use arboard::Clipboard;
+ use log::{error, warn, info};
+ use ruffle_core::backend::ui::{FullscreenError, MouseCursor, UiBackend};
+@@ -14,6 +15,7 @@ Interactivity will be missing or limited.";
+ const DOWNLOAD_FAILED_MESSAGE: &str = "Ruffle failed to open or download this file.";
+ 
+ pub struct RetroUiBackend {
++    #[cfg(not(target_os = "android"))]
+     clipboard: Clipboard,
+     cursor_visible: bool,
+     cursor: MouseCursor,
+@@ -23,6 +25,7 @@ pub struct RetroUiBackend {
+ impl RetroUiBackend {
+     pub fn new(environment: Arc<Cell<retro_environment_t>>) -> Self {
+         Self {
++            #[cfg(not(target_os = "android"))]
+             clipboard: Clipboard::new().unwrap(),
+             cursor_visible: true,
+             cursor: MouseCursor::Arrow,
+@@ -49,9 +52,12 @@ impl UiBackend for RetroUiBackend {
+     }
+ 
+     fn set_clipboard_content(&mut self, content: String) {
++        #[cfg(not(target_os = "android"))]
+         if let Err(error) = self.clipboard.set_text(content) {
+             error!("[ruffle] Failed to set clipboard content: {error}");
+         }
++        #[cfg(target_os = "android")]
++        let _ = content;
+     }
+ 
+     fn set_fullscreen(&mut self, _is_full: bool) -> Result<(), FullscreenError> {

@@ -266,6 +266,56 @@ pub const PLATFORMS: &[MobilePlatform] = &[
         search_terms: "3ds n3ds nintendo citra",
         pad_layout: PadLayout::ConsoleNintendo3D,
     },
+    MobilePlatform {
+        id: "ps2",
+        badge: "PS2",
+        core_name: "PCSX2",
+        core_lib: "libpcsx2_libretro.so",
+        default_ext: "iso",
+        extensions: &["iso"],
+        search_terms: "ps2 playstation 2 sony pcsx2",
+        pad_layout: PadLayout::ConsolePS1,
+    },
+    MobilePlatform {
+        id: "wiiu",
+        badge: "Wii U",
+        core_name: "Cemu",
+        core_lib: "libcemu_libretro.so",
+        default_ext: "wua",
+        extensions: &["wua", "wud", "wux", "iso", "rpx", "elf", "tmd"],
+        search_terms: "wiiu wii u nintendo cemu",
+        pad_layout: PadLayout::ConsoleNintendo3D,
+    },
+    MobilePlatform {
+        id: "psv",
+        badge: "PSV",
+        core_name: "Vita3K",
+        core_lib: "libvita3k_libretro.so",
+        default_ext: "vpk",
+        extensions: &["vpk", "pkg", "zip"],
+        search_terms: "psv ps vita sony vita3k",
+        pad_layout: PadLayout::ConsolePS1,
+    },
+    MobilePlatform {
+        id: "flash",
+        badge: "Flash",
+        core_name: "Ruffle",
+        core_lib: "libruffle_libretro.so",
+        default_ext: "swf",
+        extensions: &["swf"],
+        search_terms: "flash swf adobe ruffle",
+        pad_layout: PadLayout::Extended,
+    },
+    MobilePlatform {
+        id: "java",
+        badge: "Java",
+        core_name: "FreeJ2ME",
+        core_lib: "libfreej2me_libretro.so",
+        default_ext: "jar",
+        extensions: &["jar"],
+        search_terms: "java j2me midp freej2me",
+        pad_layout: PadLayout::Extended,
+    },
 ];
 
 pub fn all() -> &'static [MobilePlatform] {
@@ -321,9 +371,15 @@ pub fn display_for(id: &str) -> &'static str {
 
 pub const PSP_ROM_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 pub const FOUR_GIB_ROM_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+pub const EIGHT_GIB_ROM_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
+pub const THIRTY_TWO_GIB_ROM_LIMIT: u64 = 32 * 1024 * 1024 * 1024;
 
 pub fn max_rom_bytes(id: &str) -> u64 {
-    if id == "3ds" {
+    if id == "wiiu" {
+        THIRTY_TWO_GIB_ROM_LIMIT
+    } else if matches!(id, "ps2" | "psv") {
+        EIGHT_GIB_ROM_LIMIT
+    } else if id == "3ds" {
         FOUR_GIB_ROM_LIMIT
     } else if matches!(
         id,
@@ -380,7 +436,7 @@ pub fn arcade_core_for_mode(setname: Option<&str>, mode: u8) -> (&'static str, &
 pub fn autosave_interval_secs(id: &str) -> u64 {
     if matches!(
         id,
-        "psp" | "nds" | "ps1" | "n64" | "3ds" | "psv" | "wiiu" | "dc" | "dreamcast" | "gc" | "saturn"
+        "psp" | "nds" | "ps1" | "n64" | "3ds" | "ps2" | "psv" | "wiiu" | "dc" | "dreamcast" | "gc" | "saturn"
     ) {
         60
     } else {
@@ -427,7 +483,7 @@ mod tests {
 
     #[test]
     fn android_registry_aligns_with_domain_profiles() {
-        assert_eq!(all().len(), 23);
+        assert_eq!(all().len(), 28);
         for p in all() {
             let dp = domain_profile(p.id).expect("missing domain profile");
             let expected_lib = if p.id == "dreamcast" {
@@ -441,7 +497,9 @@ mod tests {
                 if matches!(*ext, "cue" | "ccd" | "toc" | "m3u" | "chd") {
                     assert!(by_extension(ext).is_some());
                 } else if *ext == "iso" {
-                    assert!(matches!(by_extension(ext).unwrap().id, "psp" | "gc"));
+                    assert!(matches!(by_extension(ext).unwrap().id, "psp" | "gc" | "ps2" | "wiiu"));
+                } else if matches!(*ext, "zip" | "elf") {
+                    assert!(by_extension(ext).is_some());
                 } else {
                     assert_eq!(by_extension(ext).unwrap().id, p.id);
                 }
@@ -452,6 +510,8 @@ mod tests {
         assert_eq!(max_rom_bytes("snes"), LAZY_ROM_LIMIT);
         assert_eq!(max_rom_bytes("32x"), LAZY_ROM_LIMIT);
         assert_eq!(max_rom_bytes("n64"), LAZY_ROM_LIMIT);
+        assert_eq!(max_rom_bytes("flash"), LAZY_ROM_LIMIT);
+        assert_eq!(max_rom_bytes("java"), LAZY_ROM_LIMIT);
         assert_eq!(max_rom_bytes("psp"), PSP_ROM_LIMIT);
         assert_eq!(max_rom_bytes("ps1"), PSP_ROM_LIMIT);
         assert_eq!(max_rom_bytes("segacd"), PSP_ROM_LIMIT);
@@ -462,11 +522,18 @@ mod tests {
         assert_eq!(max_rom_bytes("dreamcast"), PSP_ROM_LIMIT);
         assert_eq!(max_rom_bytes("gc"), PSP_ROM_LIMIT);
         assert_eq!(max_rom_bytes("3ds"), FOUR_GIB_ROM_LIMIT);
+        assert_eq!(max_rom_bytes("ps2"), EIGHT_GIB_ROM_LIMIT);
+        assert_eq!(max_rom_bytes("psv"), EIGHT_GIB_ROM_LIMIT);
+        assert_eq!(max_rom_bytes("wiiu"), THIRTY_TWO_GIB_ROM_LIMIT);
         assert_eq!(by_extension("pbp").unwrap().id, "psp");
         assert_eq!(by_extension("chd").unwrap().id, "ps1");
         assert_eq!(by_extension("gdi").unwrap().id, "dreamcast");
         assert_eq!(by_extension("rvz").unwrap().id, "gc");
         assert_eq!(by_extension("3ds").unwrap().id, "3ds");
+        assert_eq!(by_extension("wua").unwrap().id, "wiiu");
+        assert_eq!(by_extension("vpk").unwrap().id, "psv");
+        assert_eq!(by_extension("swf").unwrap().id, "flash");
+        assert_eq!(by_extension("jar").unwrap().id, "java");
         assert_eq!(by_extension("cue").unwrap().id, "ps1");
         assert_eq!(by_extension("32x").unwrap().id, "32x");
         assert_eq!(by_extension("zip").unwrap().id, "arcade");

@@ -1,6 +1,6 @@
 //! Single-writer offline storage. Each file contains both SaveArtifact metadata and payload.
 use retrobox_domain::save::{hash_bytes, hash_file, SaveArtifact, AUTO_SLOT};
-use retrobox_sync::sync::battery::{battery_core_id, supports_battery_platform};
+use retrobox_sync::sync::battery::battery_core_id;
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -12,7 +12,7 @@ const LIMIT: u64 = 512 * 1024 * 1024;
 pub use retrobox_sync::sync::battery::BATTERY_SLOT as BATTERY;
 
 fn validate_key(platform: &str, game: &str) -> Result<(), String> {
-    if !supports_battery_platform(platform) {
+    if crate::platforms::find(platform).is_none() {
         return Err(format!("不支持该平台存档: {platform}"));
     }
     if game.len() != 64 || !game.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -100,7 +100,8 @@ impl Store {
         let mut lines = meta.lines();
         if lines.next() != Some(&format!("game_id={}", self.game))
             || lines.next() != Some(&format!("platform={}", self.platform))
-            || lines.next() != Some(&format!("core_id={}", self.identity(slot)))
+            || !lines.next().and_then(|line| line.strip_prefix("core_id="))
+                .is_some_and(|saved| retrobox_domain::save::matches_save_core(slot, saved, &self.identity(slot)))
             || lines.next() != Some(&format!("slot={slot}"))
         {
             return Err("存档不兼容，已保留原件".into());
@@ -351,7 +352,8 @@ mod tests {
         db.commit(0, vec![1]).unwrap();
         db.commit(BATTERY, vec![2]).unwrap();
         let other = open("fceu@2");
-        assert!(other.load(0).is_err());
+        assert_eq!(other.load(0).unwrap(), Some(vec![1]));
+        assert!(open("different@2").load(0).is_err());
         assert_eq!(other.load(BATTERY).unwrap(), Some(vec![2]));
         fs::copy(db.path(0), db.path(1)).unwrap();
         assert!(db.load(1).is_err());
@@ -364,7 +366,10 @@ mod tests {
     fn stage2_and_stage3_platforms_open_save_and_erase_without_panicking() {
         let dir = tempfile::tempdir().unwrap();
         let hash = "d".repeat(64);
-        for plat in ["pcfx", "segacd", "32x", "saturn", "dreamcast", "gc", "3ds"] {
+        for plat in [
+            "pcfx", "segacd", "32x", "saturn", "dreamcast", "gc", "3ds", "ps2", "wiiu", "psv",
+            "flash", "java",
+        ] {
             let db = Store::open(dir.path(), plat, &hash, "core@v1").unwrap();
             db.commit(BATTERY, vec![11, 22]).unwrap();
             db.commit(AUTO_SLOT, vec![33, 44]).unwrap();

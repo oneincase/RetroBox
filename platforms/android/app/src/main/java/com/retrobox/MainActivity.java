@@ -28,9 +28,16 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.database.Cursor;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
+import android.view.Display;
+import android.view.OrientationEventListener;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -86,12 +93,118 @@ public final class MainActivity extends NativeActivity implements InputManager.I
         }
     }
 
+    private final OrientationLockHelper orientationLock = new OrientationLockHelper();
+    private final Handler orientationHandler = new Handler(Looper.getMainLooper());
+    private OrientationEventListener orientationEventListener;
+    private DisplayManager displayManager;
+    private boolean activityResumed = false;
+    private int lastDisplayRotation = -1;
+
+    private final Runnable orientationFlipTask = () -> {
+        if (isDestroyed() || isFinishing() || !activityResumed) return;
+        handleOrientationEvaluation(orientationLock.onDwellElapsed(
+                SystemClock.uptimeMillis(),
+                isDisplayPortrait(),
+                getCurrentDisplayRotation()));
+    };
+
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) {}
+        @Override public void onDisplayRemoved(int displayId) {}
+        @Override public void onDisplayChanged(int displayId) {
+            if (displayId != Display.DEFAULT_DISPLAY || isDestroyed() || isFinishing()) return;
+            int rotation = getCurrentDisplayRotation();
+            if (rotation >= 0 && rotation != lastDisplayRotation) {
+                lastDisplayRotation = rotation;
+                nativeEvent(RESET, 0, 0, 0);
+                applyImmersiveStatusBar();
+                View decor = getWindow() != null ? getWindow().getDecorView() : null;
+                if (decor != null) {
+                    decor.requestApplyInsets();
+                }
+                handleOrientationEvaluation(orientationLock.reevaluate(
+                        SystemClock.uptimeMillis(),
+                        isDisplayPortrait(),
+                        rotation));
+            }
+        }
+    };
+
+    @SuppressWarnings("deprecation")
+    private int getCurrentDisplayRotation() {
+        try {
+            Display display = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? getDisplay()
+                    : getWindowManager().getDefaultDisplay();
+            if (display != null) {
+                return display.getRotation();
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private boolean isDisplayPortrait() {
+        Configuration cfg = getResources().getConfiguration();
+        return cfg != null && cfg.orientation == Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    private void handleOrientationEvaluation(OrientationLockHelper.Evaluation eval) {
+        switch (eval.action) {
+            case SCHEDULE:
+                orientationHandler.removeCallbacks(orientationFlipTask);
+                orientationHandler.postDelayed(orientationFlipTask, eval.delayMs);
+                break;
+            case CANCEL:
+                orientationHandler.removeCallbacks(orientationFlipTask);
+                break;
+            case COMMIT:
+                orientationHandler.removeCallbacks(orientationFlipTask);
+                if (getRequestedOrientation() != eval.requestedOrientation) {
+                    setRequestedOrientation(eval.requestedOrientation);
+                    applyImmersiveStatusBar();
+                }
+                break;
+            case NONE:
+            default:
+                break;
+        }
+    }
+
+    private void syncOrientationListener() {
+        if (orientationEventListener == null) return;
+        boolean wantListener = activityResumed
+                && !orientationLock.isLandscapeLocked()
+                && orientationEventListener.canDetectOrientation();
+        if (wantListener) {
+            orientationEventListener.enable();
+        } else {
+            orientationHandler.removeCallbacks(orientationFlipTask);
+            orientationEventListener.disable();
+            orientationLock.onSensorDisabled();
+        }
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         applyImmersiveStatusBar();
         getWindow().getDecorView().post(this::applyImmersiveStatusBar);
         getWindow().takeInputQueue(null);
         getSystemService(InputManager.class).registerInputDeviceListener(this, null);
+        lastDisplayRotation = getCurrentDisplayRotation();
+        displayManager = getSystemService(DisplayManager.class);
+        if (displayManager != null) {
+            displayManager.registerDisplayListener(displayListener, orientationHandler);
+        }
+        orientationEventListener = new OrientationEventListener(this, SensorManager.SENSOR_DELAY_UI) {
+            @Override public void onOrientationChanged(int orientation) {
+                if (isDestroyed() || isFinishing() || !activityResumed) return;
+                handleOrientationEvaluation(orientationLock.onSensorAngle(
+                        orientation,
+                        SystemClock.uptimeMillis(),
+                        isDisplayPortrait(),
+                        getCurrentDisplayRotation()));
+            }
+        };
     }
 
     private volatile boolean motionWanted = false;
@@ -203,8 +316,10 @@ public final class MainActivity extends NativeActivity implements InputManager.I
 
     @Override protected void onResume() {
         super.onResume();
+        activityResumed = true;
         applyImmersiveStatusBar();
         syncSensorRegistration(motionWanted);
+        syncOrientationListener();
     }
 
     @Override public void onInputDeviceAdded(int id) { onInputDeviceRemoved(id); }
@@ -221,6 +336,8 @@ public final class MainActivity extends NativeActivity implements InputManager.I
     }
 
     @Override protected void onPause() {
+        activityResumed = false;
+        syncOrientationListener();
         syncSensorRegistration(false);
         nativeEvent(RESET, 0, 0, 0);
         super.onPause();
@@ -230,6 +347,11 @@ public final class MainActivity extends NativeActivity implements InputManager.I
         nativeEvent(RESET, 0, 0, 0);
         super.onConfigurationChanged(config);
         applyImmersiveStatusBar();
+        lastDisplayRotation = getCurrentDisplayRotation();
+        handleOrientationEvaluation(orientationLock.reevaluate(
+                SystemClock.uptimeMillis(),
+                config.orientation == Configuration.ORIENTATION_PORTRAIT,
+                lastDisplayRotation));
     }
 
     @Override public void onBackPressed() { nativeEvent(BACK, 0, 0, 0); }
@@ -534,9 +656,39 @@ public final class MainActivity extends NativeActivity implements InputManager.I
     }
 
     @Override protected void onDestroy() {
+        activityResumed = false;
+        orientationHandler.removeCallbacks(orientationFlipTask);
+        if (orientationEventListener != null) {
+            orientationEventListener.disable();
+        }
+        if (displayManager != null) {
+            displayManager.unregisterDisplayListener(displayListener);
+        }
         results.offer(Uri.EMPTY);
         getSystemService(InputManager.class).unregisterInputDeviceListener(this);
         super.onDestroy();
+        if (j2meHost != null) {
+            j2meHost.kill(-1);
+        }
+    }
+
+    private com.retrobox.j2me.FreeJ2meHost j2meHost;
+
+    private synchronized com.retrobox.j2me.FreeJ2meHost ensureJ2meHost() {
+        if (j2meHost == null) {
+            j2meHost = new com.retrobox.j2me.FreeJ2meHost(this);
+        }
+        return j2meHost;
+    }
+
+    public int[] spawnJ2meProcess(String[] argv) {
+        return ensureJ2meHost().spawn(argv);
+    }
+
+    public void killJ2meProcess(int sessionId) {
+        if (j2meHost != null) {
+            j2meHost.kill(sessionId);
+        }
     }
 
     // Only the session worker requests/releases focus. Android delivers changes
@@ -695,9 +847,15 @@ public final class MainActivity extends NativeActivity implements InputManager.I
 
     public void setLandscapeLocked(boolean landscape) {
         runOnUiThread(() -> {
-            setRequestedOrientation(
-                landscape ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            );
+            if (isDestroyed() || isFinishing()) return;
+            orientationHandler.removeCallbacks(orientationFlipTask);
+            boolean canDetect = orientationEventListener != null
+                    && orientationEventListener.canDetectOrientation();
+            int requested = orientationLock.setLandscapeLocked(landscape, canDetect);
+            if (getRequestedOrientation() != requested) {
+                setRequestedOrientation(requested);
+            }
+            syncOrientationListener();
             applyImmersiveStatusBar();
         });
     }

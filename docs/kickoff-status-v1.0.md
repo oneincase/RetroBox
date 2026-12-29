@@ -1,5 +1,101 @@
 # RetroBox 开工状态 v1.0
 
+## Android 全平台追平：26 核心 / 28 平台补齐与 5 平台 AVD 实测（2026-12-29）
+
+- **26 核心 / 28 平台与桌面端全面追平**：
+  - [`prototype/scripts/build-cores-android.sh`](../prototype/scripts/build-cores-android.sh)、[`prototype/scripts/build-android.sh`](../prototype/scripts/build-android.sh) 与 [`platforms/android/app/build.gradle`](../platforms/android/app/build.gradle) 新增构建、打包与合规校验 5 款 ARM64 核心（合计 **26 核心 / 28 平台 / 27 枚 ELF**，全程 `android-26`、`c++_static` 与 `0x4000` 页对齐）：`libpcsx2_libretro.so`（PS2，`libretro/parallel-ps2` `a28c11eaa7`）、`libcemu_libretro.so`（Wii U，`libretro/parallel-gx2` `2cd86b5072` + 3 项补丁）、`libvita3k_libretro.so`（PS Vita，`WizzardSK/vita3k-libretro` `ce7eba3f2e` + `vita3k-libretro-android.patch`）、`libruffle_libretro.so`（Flash，`JesseTG/ruffle_libretro` `e7a2498f87` + Cargo 工作区隔离与 `-landroid`）、`libfreej2me_libretro.so` 与 `assets/freej2me/freej2me-android.dex`（Java J2ME，`hex007/freej2me` `eb4ac87e9a` + JDK 9 兼容/`freej2me-android.patch` 26 项补丁）。
+  - Android 宿主（[`crates/retrobox-android`](../crates/retrobox-android/Cargo.toml)）完成全 28 平台档案与目录/流式导入（`ps2`/`psv` 8 GiB、`wiiu` 32 GiB、`elf`/`wua`/`wud`/`wux`/`rpx`/`vpk`/`pkg`/`swf`/`jar` 嗅探与 PSV/Wii U 目录式标题包 `bundle` 扫描）、BIOS 导入（`ps2`/`psv`/`wiiu`）、非即时档平台适配（[`progress.rs`](../crates/retrobox-android/src/progress.rs)/[`cloud.rs`](../crates/retrobox-android/src/cloud.rs)/[`session.rs`](../crates/retrobox-android/src/session.rs)）、Wii U 电视/GamePad 动态切屏、Flash 虚拟键盘映射（[`SimThread::send_keyboard_event`](../crates/retrobox-emulator/src/sim_thread.rs)），以及 `:j2me` 独立隔离服务进程 [`FreeJ2meService`](../platforms/android/app/src/main/java/com/retrobox/j2me/FreeJ2meService.java) / [`j2me.rs`](../crates/retrobox-android/src/j2me.rs)。
+- **跨层排障与运行期加固**：
+  1. **Ruffle (`flash`) 链接与 TLS 退出 `SIGSEGV`**：补齐 `-C link-arg=-landroid` 修复 `ANativeWindow_setBuffersGeometry` 缺失；定位到 Android Bionic 下 `dlopen`/`retro_get_system_info`/`retro_run` 在 `retro-session` 与 `retrobox-sim` 登记的 `pthread_key` 析构在线程退出前若提前 `dlclose` 会触发 `SIGSEGV`，在 [`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs)（`DetachedCoreLibrary` 与 scoped 探测 `probe_abi`）、[`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs)（`stop_and_unload_detaching` 先等模拟线程退出再卸载）与 [`session.rs`](../crates/retrobox-android/src/session.rs)（`retro-reaper` 在工作线程退出后再释放库句柄）闭环修复。
+  2. **FreeJ2ME (`java`) `InMemoryDexClassLoader` 类加载**：修复 `freej2me-android.patch` 中 `MIDletLoader` 父加载器未继承 `freej2me-android.dex` 导致 `NoClassDefFoundError: javax.microedition.midlet.MIDlet` 及 `findClass` 与 `dexLoader` 递归栈溢出问题（显式传 `MIDletLoader.class.getClassLoader()` 并加入 `ThreadLocal<Boolean>` 防重入守卫）。
+  3. **Vita3K (`psv`) Android 15 字库崩溃**：[`vita3k-libretro-android.patch`](../prototype/scripts/vita3k-libretro-android.patch) 在 `vita3k/overlay/src/font.cpp` 跳过无任一子字表通过 `stbtt_InitFont` 的 CFF2 可变集合字体（如 Android 15 `/system/fonts/NotoSansCJK-Regular.ttc`），消除缺少 `font.pup` 安装 `preinst.pup` 时的 `SIGSEGV`，稳定回落至 `/system/fonts/Roboto-Regular.ttf`。
+  4. **PCSX2 (`ps2`) Vulkan/GLES 协商与回退**：在 [`vulkan_frontend/instance.rs`](../crates/retrobox-video/src/vulkan_frontend/instance.rs) 新增 `VK_KHR_push_descriptor` 探测、[`gl_frontend/mod.rs`](../crates/retrobox-video/src/gl_frontend/mod.rs) 新增 `gles_version_supported`、[`env.rs`](../crates/retrobox-emulator/src/libretro/env.rs) 在 Android 拒绝桌面 `OPENGL`/`OPENGL_CORE` 并校验 `RETRO_HW_CONTEXT_OPENGLES_VERSION`（`3.1`），并在 [`render_fit.rs`](../crates/retrobox-emulator/src/libretro/render_fit.rs) 按 `Vulkan (push_descriptor) -> OpenGlCompat (GLES >= 3.1) -> Software (SW)` 自动选优，确保在缺扩展的 `RetroBoxA0` 上稳妥回退至软件渲染而非黑屏报错。
+- **验证与实测结果（全部在最终代码后复测通过）**：
+  - 主机与交叉检查：`RUSTFLAGS="-D warnings" cargo test --offline --locked --workspace --lib --no-fail-fast` 通过 **`460 passed, 0 failed, 13 ignored`**（含 `retrobox-android` 34、`retrobox-app` 64+1i、`retrobox-domain` 33、`retrobox-emulator` 147+2i、`retrobox-library` 45、`retrobox-netplay` 26、`retrobox-platform` 8、`retrobox-save` 10、`retrobox-sync` 22+2i、`retrobox-ui` 0、`retrobox-video` 71+8i）；`RUSTFLAGS="-D warnings" cargo test --offline --locked -p retrobox-app --test ui_tests --no-fail-fast` 通过 **`56 passed, 0 failed, 2 ignored`**；`RUSTFLAGS="-D warnings" cargo ndk -t arm64-v8a --platform 26 check -p retrobox-android --offline --locked` 零告警通过。
+  - 构建与仪器测试：[`build-android.sh --offline`](../prototype/scripts/build-android.sh) 构建 `platforms/android/app/build/outputs/apk/debug/app-debug.apk`（`1,017,277,977` 字节），通过 27 枚 ELF `0x4000` 对齐与 ABI 符号核验、无 `libc++_shared.so`、`zipalign -c -P 16 4` 与 133 项资产/DEX 校验；`RetroBoxA0`（`-no-window -gpu host`）安装重测 `am instrument` 通过 **`OK (15 tests)`**（`0.15s`）。
+  - **5 个新增平台 AVD（`-gpu host`）与真机小米 15（`38a4fe3d` / `24129PN74C` · Android `17` SDK `37` · `PAGESIZE=4096` · Qualcomm `Adreno (TM) 830` / GLES `3.2 V@0800.75.1` / Vulkan `0800.75.1`）实测**：
+    - `RetroBoxA0`（`-no-window -gpu host`）：Wii U《风之杖 HD》（Vulkan `1280×720`、`切屏·GamePad` `854×480`、`30.0 FPS`；于首版 26 核 Debug APK 验证）、Java《斩妖伏魔录3》（`:j2me` `240×320` `~31.1 FPS`）、Flash《拳皇18》（Vulkan `660×485` `~35–40 FPS`）、PS Vita《伊苏 起源》（无 `font.pup` 安装固件、`960×544` Vulkan `~60.0 FPS`）、PS2《旺达与巨象》（`Software (SW)` `512×448` `~60.0 FPS`、`slot=99`）。
+    - **小米 15 真机（`38a4fe3d`）全流程推送 ROM/BIOS 后实机验收**：重装当前 `app-debug.apk`（`1,017,277,977 B`）与测试包执行 `am instrument` 通过 **`OK (15 tests)`**（`0.689s`）；已向 `/sdcard/RetroBoxTest/` 及应用私有目录完整写入 5 平台样本与 `pcsx2/bios/`、`vita3k/{firmware,preinst,font}.pup`、`Cemu/keys.txt`（保留机身既有 21 平台游戏与存档），设置页实拍显示 `核心 26/26` / `已打包 ARM64 原生核心（26 核心 · 28 平台）`、库内共 `80` 款游戏；逐一实机冷启与退卡无一崩溃或 `SIGSEGV`：
+      - **Java（`FreeJ2ME`，`斩妖伏魔录3.jar`）**：显示内嵌封面、`:j2me` 隔离进程绘制 `240×320`《斩妖伏魔录3》音量确认画面（`30.96–31.26 FPS` / 目标 `30.00`，`0` 音频欠载）、暂停展示「不支持即时档」并完成二级弹窗退出；
+      - **Flash（`Ruffle`，`拳皇18_fixed.swf`）**：Adreno 830 Vulkan（`wgpu_core` 稳定提交、`660×485`）升速稳定至 `59.70–60.88 FPS`（实拍 `60.4 FPS`，`0` 欠载），验证延后 `dlclose` / `pthread_key` 安全退卡；
+      - **PS Vita（`Vita3K`，`伊苏 起源[PCSH10049][简体中文][Mai][3.65].zip`）**：提取封面、`preinst(pd0)/firmware(vs0)/font(sa0)` 全数 `YES`、Vulkan `960×544` 稳定 `59.40–60.77 FPS`（实拍 `60.8 FPS` 角色开场立绘，`0` 欠载）、`Guest shutdown begin (display_abort=0)` 正常卸载；
+      - **Wii U（`Cemu`，风之杖 HD NUS `title.tmd`）**：提取封面、Adreno 830 Vulkan（`AdrenoVK-0 0800.75.1`）生成 `nn_save` 存档并在 `1280×720`（`30.1 FPS`、`measured=29.44–30.10`、`audible=362552`）完成「存档已创建」画面展示及「切屏·电视 ↔ 切屏·GamePad（`854×480`、`30.1 FPS`）」切换与保存退出；
+      - **PS2（`PCSX2`，`旺达与巨象.iso` `SCAJ-20146`）**：直接启用 **`VK_KHR_push_descriptor` 硬件 Vulkan**（`Adreno (TM) 830`）与 ARM64 EE/IOP/microVU1 JIT（存在非致命的 `320 MB main / 305 MB code` 距域告警但 JIT 与 fastmem 正常运行），实测 `512×448` 语言菜单与 **`slot=99` 自动存盘/冷启直达恢复**、虚拟 `○`/`×` 触控进入 SCE 片头与**高空飞鹰 3D 场景（`59.8 FPS`、`0` 欠载）**并验证 `保存并退出` 写回。
+    - 仍待：`16 KiB` 物理内核页手机实测（`24129PN74C` 为 4096 B 页）与 `--release` 26 核心 APK/AAB 签名出包；PS2/Wii U/Vita 长时热稳及 PS2 320/305 MB 重编译距域可后续按需继续优化。
+
+## 3DS 上下双屏与出厂滤镜
+
+3DS 初始布局为上下双屏，主屏在上，保留布局切换。桌面与 Android 的 28 个平台在没有配置覆盖时均关闭显示滤镜，保留各自的采样方式、画面比例和内部倍率。已保存的全局、平台与游戏设置不变。
+
+macOS 隔离启动《生化危机 启示录》和《死或生 多重维度》，两款首帧均为 400×480。前者另通过五种布局切换测试。Android ARM64 mobile 构建成功。工作区 `cargo test` 通过 551 项、失败 0 项、忽略 98 项，包含遍历全部平台的默认滤镜测试。
+
+## SDR 游戏画面色彩管理与调节
+
+- 将核心输出按 sRGB 处理。macOS 通过 Core Graphics、Windows 通过 WCS 在后台为所在显示器生成 33³ 查找表。窗口移动后重新匹配显示器，原屏配置定期复查。OpenGL 在普通 RGBA 或 IOSurface 纹理呈现前校色，软件回退在有界工作队列处理。显示器补偿只作用于游戏图像，核心、存档、截图及封面数据不写入设备颜色。Android 沿用系统默认 SDR 输出。
+- 全局、平台和单游戏范围均可调节饱和度、对比度与伽马。原图对照保留显示器补偿，绕过手动调节。通用锐化默认值改为 20%，3D 增强推荐值改为 25%，已有显式设置保留。
+- 本机 Mac 内置 XDR 屏使用与应用相同的 Slint 渲染后端、GL 呈现代码和显示器转换表做色块窗口测试。输入红 (200,80,60)、绿 (80,180,90)、蓝 (70,100,190)、灰 (128,128,128)，窗口采样转回 sRGB 得 (200,80,61)、(80,180,90)、(71,100,190)、(128,128,128)。IOSurface 红块与 RGBA 同值。饱和度为零的红块三个通道均为 105。
+- Android ARM64 mobile 构建通过。RetroBoxA0 使用宿主 GPU，临时 Slint 测试应用截图四个色块与输入一致，去饱和后灰阶为 104、152、100、128。Windows WCS 函数已在 x64 和 ARM64 的独立工程通过目标编译检查，未运行 Windows 应用。工作区 `cargo test` 通过 550 项、失败 0 项、忽略 98 项。
+
+## PSP 单声道破音与 macOS Vita3K 纹理写保护复测
+
+- **PSP**。PPSSPP 同一游戏的 600 次调用中，左声道连续采样差超过 50000 的情况稳定出现 17 次。切换延迟选项及 CPU 选项后仍可复现，暂未证实解码器或混音器发生整数回绕。在本地和独立进程取出音频时，仅对突跳超过 40960 且超过另一声道两倍的通道启用短时平滑，128 个采样帧内恢复原信号。可能减弱极强的单侧瞬态。三次复测均为 441408 个立体声采样帧，突跳为 0，左声道最大相邻差从 63618 降至 40734。另一款游戏运行 1200 次有声，突跳为 0。尚未做人工听感验收。
+- **PS Vita**。Apple Silicon 上用同一游戏与存档副本测试。原核心的默认双缓冲在 960 帧内记录 145 条 Dynarmic `Unhandled EXC_BAD_ACCESS`，切换页表或关闭映射仍会出现。部分地址落在系统 `_platform_memmove`，Vita3K 的访存处理器可接管，因此日志条数不代表崩溃次数。macOS 构建补丁启用 Vulkan 纹理哈希校验，避免通过写保护识别纹理更新，保留异常报告。相同固件下旧核心对照 960 帧出现 114 条，新核心两轮各 960 帧和连续 3600 帧均为 0，均有音视频输出。纹理校验的额外开销和其他游戏长稳表现仍待验证。
+- **Vita 目录保护**。复制 BIOS 目录会带入 `storage_location.txt` 的绝对路径，Vita3K 可能将原目录迁入副本并清理源文件。RetroBox 装载前拒绝外部迁移来源及未完成的迁移日志。仅以系统固件、字体和独立存档副本复测 1440 帧有音视频输出，未覆盖预装应用分区。
+- macOS 开发版构建、核心签名校验及补丁应用检查通过。`cargo test` 546 通过、0 失败、98 忽略。以下逐项检查为修复前的基线。
+
+## 非 Flash 核心音频逐项检查
+
+本轮在 macOS Apple Silicon 上分别加载 25 个非 Flash 核心。Genesis Plus GX 分四个平台检查，街机分别检查 FBNeo 和 MAME 2003 Plus。测试使用本机游戏、独立存档和缓存目录，记录 libretro 回调的统计量。各行取一次代表性运行。突跳指同声道相邻 16 位样本差的绝对值超过 50000，仅用于筛查。峰值取双声道最大绝对值。采样帧为左右声道一对，调用数指 `retro_run` 次数。
+
+| 核心 | 平台 | 调用数 | 采样率 Hz | 最大批次（帧） | 峰值 | 突跳次数 | 观察 |
+|---|---|---:|---:|---:|---:|---:|---|
+| FCEUmm | NES | 600 | 48000 | 799 | 28474 | 0 | 有声，未见同类突跳。 |
+| melonDS | NDS | 600 | 32768 | 548 | 14432 | 0 | 有声，未见同类突跳。 |
+| Gambatte | GB / GBC | 600 | 32768 | 1077 | 8116 | 0 | 有声，未见同类突跳。 |
+| mGBA | GBA | 600 | 65536 | 1100 | 16992 | 0 | 有声，未见同类突跳。 |
+| Snes9x | SNES | 600 | 32040 | 824 | 10145 | 0 | 有声，未见同类突跳。 |
+| Genesis Plus GX | Mega Drive | 600 | 44100 | 736 | 6397 | 0 | 有声，未见同类突跳。 |
+| Genesis Plus GX | SMS | 600 | 44100 | 736 | 10251 | 0 | 有声，未见同类突跳。 |
+| Genesis Plus GX | Game Gear | 600 | 44100 | 736 | 3608 | 0 | 有声，未见同类突跳。 |
+| Genesis Plus GX | Sega CD | 600 | 44100 | 888 | 11677 | 0 | 有声，未见同类突跳。 |
+| Mednafen PCE | PCE | 600 | 44100 | 739 | 21366 | 0 | 有声，未见同类突跳。 |
+| FBNeo | 街机 | 600 | 48002.15 | 805 | 11545 | 0 | 有声，未见同类突跳。 |
+| MAME 2003 Plus | 街机 | 600 | 48000 | 800 | 10730 | 0 | 有声，未见同类突跳。 |
+| PCSX-ReARMed | PS1 | 1020 | 44100 | 6550 | 2 | 0 | 峰值仅 2，另两次为静音。首批 6550 帧，后续供给稳定。 |
+| PPSSPP | PSP | 600 | 44100 | 896 | 32767 | 17 | 同一游戏两次均出现 17 次左声道突跳，均在批次内部。 |
+| Citra | 3DS | 600 | 32728 | 2560 | 24124 | 0 | 批次在 0 到 2560 帧之间，详见下文回放。 |
+| Stella 2014 | Atari 2600 | 600 | 31400 | 524 | 15110 | 0 | 有声，未见同类突跳。 |
+| Mednafen WonderSwan | WS | 600 | 44100 | 732 | 32767 | 0 | 174 个通道采样达到或超过绝对值 32767，未见大幅突跳。 |
+| Mednafen NGP | NGP | 600 | 44100 | 736 | 6510 | 0 | 有声，未见同类突跳。 |
+| Mednafen PC-FX | PC-FX | 600 | 44100 | 738 | 13328 | 0 | 有声，未见同类突跳。 |
+| PicoDrive | 32X | 600 | 44100 | 735 | 29099 | 0 | 有声，未见同类突跳。 |
+| Mednafen Saturn | Saturn | 600 | 44100 | 760 | 10171 | 0 | 有声，未见同类突跳。 |
+| ParaLLEl-DC | Dreamcast | 600 | 44100 | 792 | 5565 | 0 | 有声，未见同类突跳。 |
+| Mupen64Plus-Next | N64 | 600 | 44100 | 773 | 21909 | 0 | 开头连续 101 次未提交，后续供给接近标称。 |
+| Dolphin | GameCube | 600 | 48000 | 1602 | 1033 | 0 | 有单次空批，后续批次补齐。 |
+| PCSX2 | PS2 | 2700 | 48000 | 801 | 0 | — | 两款游戏各采 2700 次，均仅收到静音。 |
+| FreeJ2ME | Java | 1200 | 44100 | — | — | — | 未收到 PCM。JAR 的 WAV 播放器使用 Java Sound，需单独听测。 |
+| Vita3K | PS Vita | 600 | 48000 | 1600 | 5466 | 0 | 第二款游戏复测有声，启动阶段 80 次空批。 |
+| Cemu | Wii U | 600 | 48000 | 1600 | 28303 | 0 | 启动阶段有空批，切到 30 FPS 后末 300 次平均约 1600 帧。 |
+
+- 共用播放路径修复。单机常速丢弃旧画面时，将最近的同采样率音频顺序合并到下一帧，合并后不超过 50 ms。快进、采样率切换和联机不合并。播放欠载时先衰减，再预缓冲并淡入，容量截断时也从上次输出平滑过渡。浮点设备输出将 -32768 映射为 -1。
+- Citra 按画面提交结束一轮模拟，DSP 可能一次送出多个音频块。单机采用 80 ms 目标、200 ms 容量及最多 12 ms 的额外等待。将一次实测的 600 个批次长度按 60 Hz 基准回放，模拟 48 kHz 设备消费并逐次应用队列节奏反馈。普通策略因超出容量丢失 18853 个采样帧，Citra 策略丢失 0 个。两组回放均无欠载。这是队列模拟结果，实际设备和游戏速度仍需长测。
+- PPSSPP 的本地源码使用 32 位累加和饱和转换。记录到的突跳集中于同一小段，尚不能判定为整数回绕，未修改其原始波形。Vita3K 复测有声时日志仍出现 `EXC_BAD_ACCESS`，本次仅确认音频输出，稳定性待查。
+- Android 的 Dreamcast 使用 Flycast。检查本地源码可见 AICA 混音有饱和限制，libretro 分批提交立体声。Android、Windows 和 Linux 本轮未实机验证。短时统计无法排除其他场景的破音。PS1、PS2 和 Java 仍需有效音源验收。
+- 本次 `cargo test` 543 通过、0 失败、98 忽略。新增测试覆盖画面丢弃时保留 PCM、七种采样率的欠载与容量截断恢复、Citra 突发供音和快进节奏。
+
+## Flash 音效叠加与低帧率播放修复
+
+- Ruffle 核心改用浮点混音和软限幅，防止响亮音效叠加时 16 位整数回绕。核心按 60 Hz 提交音频，影片仍按自身帧率绘制。前端对 Flash 启用预缓冲，欠载后重新缓冲并淡入。
+- macOS 实测自制双路同相 440 Hz 测试 SWF。60 FPS 下采集 120 次回调，左声道相邻采样差值绝对值超过 50000 的次数由 1760 降至 0，最大差值由 63304 降至 3080。8 FPS 和 60 FPS 新核心均在 120 次回调输出 88200 个立体声采样帧（44.1 kHz）。
+- 8、23.976、30、60 FPS 四组 SWF 通过 macOS 核心冒烟测试。Ruffle 音频单测 2 项通过，覆盖双采样率及双声道峰值。仓库 `cargo test` 539 通过、0 失败、98 忽略，含模拟卡顿恢复测试。具体游戏听感及其他系统实机待验。
+
+## 桌面游戏库与封面批量移除
+
+桌面「设置 → 游戏库与封面」可分别移除所有游戏和所有封面，确认默认选中取消。清空库记录保留 ROM、存档和已添加目录。清理封面仅删除应用缓存副本，保留源文件，对原有游戏暂停启动补图，手动补全可恢复。
+
+临时库测试 `bulk_removal_preserves_sources_and_survives_reopen` 覆盖写入失败、重新打开索引、阻止延迟回填及恢复补全。Slint 测试 `settings_bulk_removal_requires_explicit_confirmation` 覆盖两项取消、确认和首个目录重扫。
+
 ## LAN-E9 编译、索引和磁盘叠加验收
 
 - 在 10 逻辑核 Mac 上以本地 NES 游戏和 FCEUmm 发行核心、两个 release 进程、静音 CPAL 和两个 Slint 验收窗口进行[混合负载测试](./lan-netplay-design-v1.1.md#lan-e9-编译索引和磁盘叠加验收)。编译合成 C 文件，Spotlight 导入合成文本，磁盘同步写入后逐块回读。首轮通配查询未确认索引，舍弃。改为限定内容类型并等待文件集合完整。E8 无窗口基线重跑 12 路也能通过，两轮工作量不同，不能将性能差异全部归因于缓冲调整。
@@ -50,6 +146,16 @@
 - [实际游戏 QUIC 回归](../crates/retrobox-app/tests/emulator/lan_netplay.rs)选取其中 1 款在 Mac 双进程回环测试。双方逐帧序号连续，画面尺寸、RGBA、采样率与 PCM 一致，画面变化且有非静音输出。3,600 帧耗时 59.878 秒，每端 2,875,095 个立体声采样帧。测试线程取得相邻成对帧的间隔 P99 为 21.122 ms，最大 32.742 ms。双方验证到帧 3599。未测物理显示器和扬声器。
 - 本轮 `cargo test --locked --offline --workspace --no-fail-fast` 498 通过、0 失败、98 忽略。另跑桌面 FCEUmm 9 通过、0 失败、30 过滤，实际游戏回环 1 通过、0 失败、38 过滤。详见[回归命令与口径](./lan-netplay-design-v1.1.md#lan-e5-fceumm-发行构建与音画回归)。
 - 待完成项包括 Windows 原生编译与探针、完整安装包、两台独立桌面设备的有线及 Wi-Fi 30 分钟对局、音频欠载和呈现延迟检查。容器仅验证跨系统核心输出，未作为第二台桌面主机参与 QUIC 对局。
+
+## Android 横/竖屏锁定 180° 同向自动反转（2026-12-29）
+
+- **锁定横/竖屏下的同向 180° 自动翻转**：
+  - [`AndroidManifest.xml`](../platforms/android/app/src/main/AndroidManifest.xml) 默认 `android:screenOrientation` 由 `"landscape"` 更新为 `"sensorLandscape"`，冷启即可按实际握持方向匹配正向或反向横屏。
+  - 新增 [`OrientationLockHelper.java`](../platforms/android/app/src/main/java/com/retrobox/OrientationLockHelper.java) 并在 [`MainActivity.java`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) 接入 `DisplayManager.DisplayListener` 与 `OrientationEventListener`（仅在竖屏锁定且前台恢复时启用）：锁定横屏（`landscape = true`）调用 `ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE` 自动在 `ROTATION_90` ↔ `ROTATION_270` 间切换；锁定竖屏（`landscape = false`）时针对手机普遍 `config_allowAllRotations=false` 导致 `SCREEN_ORIENTATION_SENSOR_PORTRAIT` 无法翻入倒置竖屏的限制，以 `±35°` 锥角、`180 ms` 驻留去抖与 `350 ms` 冷却在 `SCREEN_ORIENTATION_PORTRAIT` ↔ `SCREEN_ORIENTATION_REVERSE_PORTRAIT` 间自动切换（无方向传感器时回退 `SCREEN_ORIENTATION_SENSOR_PORTRAIT`），且两侧侧倾 `90°`/`270°` 与平放均保持当前横/竖屏状态不变。
+  - `DisplayListener.onDisplayChanged` 捕获 180° 翻转（Android 不触发 `onConfigurationChanged`）并清空在途触摸输入、重申沉浸式状态栏、触发 `requestApplyInsets()` 刷新挖孔安全区，同时重估待决方向；[`mobile_settings.slint`](../crates/retrobox-android/src/mobile_settings.slint) 同步更新「屏幕方向锁定」中英文说明（实拍确认竖屏窄列完整无省略）。
+- **验证结果**：
+  - 新增 [`OrientationLockInstrumentedTest.java`](../platforms/android/app/src/androidTest/java/com/retrobox/OrientationLockInstrumentedTest.java)（Manifest `sensorLandscape`、横/竖屏状态机、`180 ms` 去抖、侧倾抗干扰、横转竖重估与平板自然横屏适配、无传感器回退 5 项测试）；`RetroBoxA0`（`-no-window -gpu host`）实测 `am instrument` **`OK (15 tests)`**（`0.189s`），并在系统自动旋转关闭（`accelerometer_rotation=0`）与开启（`1`）下实测主界/游玩横屏 `ROTATION_90 ↔ ROTATION_270` 与竖屏 `ROTATION_0 ↔ ROTATION_180` 自动反转（侧倾均不切换横竖状态）及倒置冷启恢复。
+  - `RUSTFLAGS="-D warnings" cargo ndk -t arm64-v8a --platform 26 check -p retrobox-android --offline --locked` 零告警通过；`cargo test --offline --locked --workspace --lib --no-fail-fast` **`447 passed, 0 failed, 13 ignored`**；[`build-android.sh --offline`](../prototype/scripts/build-android.sh) 构建 `app-debug.apk`（`835,702,703 B`）通过 `zipalign` 与 105 项校验。
 
 ## Android 小米 15 真机全量 21 核心实测与阶段 2/3 闭环签收（2026-12-28）
 
@@ -430,11 +536,31 @@ LAN-E5 已补充三端核心状态与音画比对。待完成项包括双桌面�
 - **平台类型按英文字母排序**：更新 [library_presenter.rs](../crates/retrobox-app/src/library_presenter.rs) 与 [bindings/mod.rs](../crates/retrobox-app/src/bindings/mod.rs)，新增 `ordered_profiles_alphabetical()` 按展示名称不区分大小写字母序统一排序首页平台卡片与游戏库/收藏页平台筛选芯片（含启动初始化路径）。
 - **验证汇总**：本轮默认 `cargo test --quiet` 共 375 通过、0 失败、60 忽略（含新增单测 `zip_disc_bin_only_sniffs_saturn_without_breaking_arcade_zip`、`extract_zip_disc_synthesizes_cue_for_bin_only_saturn_zip`、`ordered_profiles_are_strictly_alphabetical_by_display_name`），`python3 prototype/scripts/check-docs.py` 文档链接校验通过。
 
+## 桌面最大化圆角（2026-12-29）
+
+无边框窗口最大化后保留 14px 圆角与描边，独占全屏使用直角。Slint 窗口切换快照与 OpenGL 遮罩测试通过。cargo test 共 536 通过、0 失败、98 忽略。
+
+## 同一模拟器核心跨构建恢复即时存档（2026-12-29）
+
+- 手动槽 0–9 和自动槽 99 允许同一 Libretro 库跨构建尝试载入。保留游戏、平台、槽位、摘要和核心名校验，由核心决定是否接受数据。桌面跨版本写回时将旧档及原始元数据单独备份，后续普通退出不会滚动替换这份备份。默认的隔离进程启动读档失败时停止启动，避免空进度覆盖旧档。
+- Mupen64Plus-Next 冷启动直接加载同版本自动档失败，先执行一帧后可读回。游戏中手动读档不预跑。
+- macOS 独立测试目录使用本机自动槽副本，按实际槽位读取、兼容判定、隔离核心载入、运行 30 帧并重新序列化。首批 15 个平台 20 份均成功，其中 8 份来自不同构建。补测更新后的街机、Saturn 和新增 DC 档也成功，共覆盖 21 款游戏。未核对每份游戏的具体剧情进度。cargo test 536 通过、0 失败、98 忽略。尚未在 Android 设备验证跨版本恢复。
+
+## 桌面显示与游戏详情复测（2026-12-29）
+
+- 《荒野之息》实机展开 Mods 和 FPS++，列表滚动后可见子选项。760×480 界面测试点击第 24 项，收起到 3 项后能点击首项。性能主卡、帧时间和趋势使用前端实际呈现的非生成帧计数，停止使用模拟步数。插帧保留手动开关，标为 Beta 并提示不建议开启。
+- 《零》详情无联机入口，CRT 显像管强度 65% 调到 70% 仍显示原预设，取消预览。联机入口按游戏路径与平台匹配联机配置，焦点跳过不支持项。自动化覆盖 NES 入口、预设调参及读档、插帧与关键帧分类。cargo test 共 534 通过、0 失败、98 忽略。
+
 ## 桌面 Wii U 图形包
 
-- 暂停 → 核心选项 → 图形包支持搜索、手柄分类切换和调整 Cemu 上报的开关与预设。V2 金手指选项单独标注。调节由核心工作队列执行，结果回投更新单行。
+- 暂停 → 图形包 / 核心选项默认显示可折叠的 Cemu 目录，支持搜索、手柄分类切换和调整 Cemu 上报的开关与预设。V2 金手指选项单独标注。调节由核心工作队列执行，结果回投更新单行。
 - [核心子进程](../crates/retrobox-emulator/src/core_process/graphic_packs.rs)在 Wii U 存档根目录的 `graphic-pack-options/` 按基础 Title ID 保存选择，无法识别时使用游戏路径摘要。下次启动游戏时通过核心选项恢复，已移除的预设回退到默认值。重置核心选项同时清除本游戏的选择。
 - 验证覆盖 V2 选项注册、失效预设、跨游戏隔离、重置、鼠标与手柄导航。本机 Cemu ABI 与 Metal 选项专项测试通过。`cargo test --locked --offline --workspace --no-fail-fast` 共 530 通过、0 失败、98 忽略（已修复联机模块 `coordinator_wake_retains_early_notification_and_coalesces` 用例 `mpsc::Receiver::recv()` 抢占 `thread::unpark` 令牌的偶发超时）。
+- 2026-12-29 macOS 开发版界面验收。三款游戏均可从暂停直接进入图形包。《风之杖 HD》展开和收起 Graphics，含 Resolution 和 Shadow Resolution。《零》展开 Mods 可见 60FPS。《荒野之息》展开 Graphics 可见已开启和 Full HD 预设。核心 1920×1080，窗口 MetalFX 2560×1440，最大化与独占全屏均为 3024×1702，与当前窗口物理宽度 3024 一致。3456 像素宽和 5K 由尺寸计算测试覆盖。本次 cargo test 532 通过、0 失败、98 忽略。
+- 2026-12-29 日版实机核心加载，按 Cemu 虚拟路径去重，《荒野之息》40 个路径 / 135 项设置，《风之杖 HD》11 / 34，《零 ～濡鸦之巫女～》7 / 12。分组来自启动阶段匹配的 rules.txt，未匹配项回退到其他。搜索显示匹配项的父级。
+- Apple M5、Metal、《荒野之息》v208 + DLC，独立存档初始台地固定视角，内部 3×、FPS++ 60，比较原核心和 08 空闲等待补丁。每组从首帧后第 35 秒起采 16 秒，记录 Cemu Game FPS 和 worker 的 proc_pid_rusage 能耗差值，未包含前端 MetalFX，也不代表整机功耗。
+  - 图形包 1920×1080，实收同尺寸。平均 59.91 → 60.01 FPS，补丁后 59.7–60.2，CPU 268% → 211%，每秒进程能耗均值 9.34 → 7.23 J。
+  - 图形包 3200×1800，实收同尺寸。平均 51.36 → 49.76 FPS，CPU 272% → 237%，每秒进程能耗均值 7.70 → 5.66 J。该档未满足 60 FPS，待验收其他场景和长时间稳定性。
 - 2026-12-28 实测《荒野之息》日版 v208 + DLC，Apple M5、Cemu Metal、独立存档副本、核心内部倍率原生。通过 RetroBox 子进程接口调整图形包，退出后用新进程读回开关和预设。初始台地同一存档静止视角，按输出帧尺寸与 Cemu Game FPS 连续 10 次采样，默认 1280×720 平均 29.76 FPS，首次重启 1920×1080 + FPS++ 20 档平均 20.0 FPS，再次重启 1920×1080 + 60 档平均 60.0 FPS。移除测试设置后恢复默认。该轮未覆盖桌面菜单点击、战斗或长时间运行。
 - 桌面界面复测使用工作区开发版和日常游戏库。在暂停 → 核心选项 → 图形包中开启 Graphics、选择 1920×1080 (Full HD)，开启 FPS++ 并选定 60FPS Limit。退出至首页再启动同一日版游戏，两项开关与预设均保留。性能面板显示内渲染 1920×1080、插帧未开启、60.0 FPS 直出。
 - 待完成：自定义包替换、内部倍率联动及 Windows/Linux 实机复测。
@@ -565,6 +691,8 @@ macOS arm64 本次工作区测试 **329 通过，0 失败，49 忽略**。
 - 同轮 Linux 在 Dolphin 缺少 GLIBCXX_3.4.31 时失败。[Linux 单独复验](https://github.com/oneincase/RetroBox/actions/runs/51906430707/job/160481464329) 在 `efa5c74` 通过，覆盖 Jammy 运行库、28 项配置及 26 个库、AppDir、Xvfb 启动和两种打包格式。三端均已上传核心包与分发验证产物，未创建正式发布。
 
 ### 待完成
+
+- 在 Windows 验证 WCS 实际窗口输出和系统自动颜色管理，补测外接屏换屏、Android 广色域实体设备及完整游戏长局帧率。
 
 真实设备 HTTPS 同步与系统凭据故障、物理音频和手柄回归、真实封面库冷启动、多平台合法游戏长稳及真实安装、签名升级与回滚仍需独立验收。
 
@@ -1647,7 +1775,7 @@ macOS arm64 本次工作区测试 **321 通过，0 失败，47 忽略**。
 - **像素边缘超分保真修复（[`apple_bridge.m`](../crates/retrobox-video/src/enhance/macos/apple_bridge.m) / [`enhance.wgsl`](../crates/retrobox-video/src/enhance/portable/enhance.wgsl) / [`cpu.rs`](../crates/retrobox-video/src/enhance/portable/cpu.rs)）**：
   - 将 `pixel_art_sr` / `pixel_art_sample` / `upscale_cpu` 的角部平滑条件从纯亮度差改为 RGB 最大通道色距 + Scale2x/EPX 正交对边约束（`n != s && w != e`），避免 1px 中文点阵笔画与 1px 棋盘格抖动被削角，同时避免等亮度异色边缘误混并跳过非放大尺寸下的角部混合。
 - **HiDPI 物理分辨率渲染与全管线重复帧去重（[`crates/retrobox-app/src/graphics.rs`](../crates/retrobox-app/src/graphics/mod.rs) / [`crates/retrobox-video/src/graphics.rs`](../crates/retrobox-video/src/graphics.rs)）**：
-  - 将原 PSP 专用逻辑扩展为通用 `render_surface`：高分辨率 3D 核心（`src > dst`）在所有平台按显示器 `scale_factor` 保留原生细节；超分或复古着色器启用时按 Retina 物理像素渲染（上限 `2560×1600`），避免 Slint 二次双线性放大导致文字/像素边缘发虚，并在窗口跨屏缩放变化时自动重算。
+  - 将原 PSP 专用逻辑扩展为通用 `render_surface`：高分辨率 3D 核心（`src > dst`）在所有平台按显示器 `scale_factor` 保留原生细节；超分或复古着色器启用时按 Retina 物理像素渲染（按实际视口等比缩放，最长边保护值 8192 像素），避免 Slint 二次双线性放大导致文字/像素边缘发虚，并在窗口跨屏缩放变化时自动重算。
   - 在 `Display::update` / `Display::send` / `Display::show` 与 `spawn_enhance_worker` 补充多级去重与缓存：静态画面（`FrameGenMode::Off` 且 `<= 1 MiB` 源帧精确比对一致）跳过增强线程派发；`Display::show` 通过 `Arc::ptr_eq` 跳过重复 `SharedPixelBuffer` 拷贝与 Slint 纹理上传；`spawn_enhance_worker` 缓存重复帧的 Stage 3 复古掩膜输出；优化 `apply_retro_mask_in_place`（CRT 3 相孔径格栅常量查表与 LCD 行列预计算，去除内层循环 `cos` 调用）。
 - **验证**：
   - `python3 prototype/scripts/check-docs.py`：21 份 Markdown 0 断链。
@@ -1761,7 +1889,7 @@ macOS arm64 本次工作区测试 **321 通过，0 失败，47 忽略**。
 ## v0.5.96 无边框极简双键窗口与 UI 全流程补全（P0–P3，2026-12-24）
 
 - **P0 无边框圆角窗口、极简双键与退出确认**：
-  - [`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint)：采用无系统菜单栏无边框透明窗口设计（`no-frame: true`、`background: transparent`、`14px` 圆角窗口与 `0px` 最大化/全屏圆角切换），顶栏支持拖拽移动（`WindowMoveArea`）、双击空白处切换最大化/还原，右上角仅保留「最大化/还原」与「关闭退出」极简 2 键；桌面最小尺寸放宽至 `760×480`。
+  - [`crates/retrobox-ui/ui/app.slint`](../crates/retrobox-ui/ui/app.slint)：采用无系统菜单栏无边框透明窗口设计（`no-frame: true`、`background: transparent`、普通和最大化窗口保留 `14px` 圆角，独占全屏使用直角），顶栏支持拖拽移动（`WindowMoveArea`）、双击空白处切换最大化/还原，右上角仅保留「最大化/还原」与「关闭退出」极简 2 键；桌面最小尺寸放宽至 `760×480`。
   - [`crates/retrobox-ui/ui/pages/exit_confirm_overlay.slint`](../crates/retrobox-ui/ui/pages/exit_confirm_overlay.slint) + [`crates/retrobox-app/src/bindings.rs`](../crates/retrobox-app/src/bindings/mod.rs)：拦截右上角关闭与系统 `close_requested` 弹出退出确认浮层（空闲 / 扫描与同步进行中 / 游戏中支持自动存档退出 / 不支持即时存档平台 / 自动存档失败重试与强退），支持键盘与手柄方向键导航；[`ui_io.rs`](../crates/retrobox-app/src/ui_io.rs) 新增 `save_for_app_exit` 与 `shutdown_active_game` 安全卸载流程。
   - 修复 P0 焦点与交互问题：`SyncOverlays` 冲突弹窗键盘/手柄 `conflict-focus`（0..2）选择；`SettingsPage` 手动 IP 配对 IPv4 + 6 位数字 PIN 校验、5 分钟倒计时递减与手柄名前端展示；`Graphics` 取消时还原核心内部分辨率；游戏库平台芯片仅展示有游戏平台（空库回退全平台）。
 - **P1/P2/P3 视觉体系、核心运行控制、完整设置与持久化**：
@@ -3433,5 +3561,5 @@ macOS arm64 本次工作区测试 **321 通过，0 失败，47 忽略**。
    - 在真实 Windows 10/11、Ubuntu 22.04+ Wayland/X11（含桌面 CJK 字体与 `drag_window()` 拖拽）及 macOS 15+ Apple Silicon 真机完成 28 平台代表性游戏（重点覆盖 **PS Vita 合法 `.vpk`、`Wii U` 合法 `.wua`/RPX macOS Metal `IOSurface` 零拷贝 3D 出帧** 及 3DS / PSP 8× / GC / PS2 / Flash / J2ME / 街机换平台切换）连续 10 分钟音频无漂移/无爆音及长稳验收。
 3. **跨机联调与后续版本（`v0.4+`）**：
    - 两台物理设备完成局域网 SPAKE2 配对与自托管 HTTPS WebDAV 端到端存档同步、冲突恢复及密钥轮换实机互测；
-   - Android（`PLAT-002` / `PLAT-004` / `LEGAL-002`）按[专项开发计划 v1.1](./android-development-plan-v1.1.md)完成 A0–A5 模拟器验证及 A6 ARM64 Release 签名 APK/AAB、R8/ProGuard、独立调试符号、启动图标与 `assets/licenses/` 合规打包和模拟器 `v9 → v10` 覆盖升级验证。仍需补齐真机（含 16 KiB 页设备与最低支持版本）30 分钟温控/功耗与音频欠载基线、耳机切换、真机断电写满、实体蓝牙手柄热插拔、多机真实局域网配对/HTTPS 同步、独立 `bundletool` 拆分包安装，以及使用正式发布密钥签名出包。P0-4 待补旧系统备份恢复和实际跨设备迁移；[五款高负载核心的 Android 构建线索](./android-heavy-core-assessment-v1.0.md)与第二批便携核心仍待真机预研。
+   - Android（`PLAT-002` / `PLAT-004` / `LEGAL-002`）按[专项开发计划 v1.1](./android-development-plan-v1.1.md)已完成全 26 核心 / 28 平台追平、A0–A5 能力落地、`RetroBoxA0` 15 项仪器测试及 **小米 15（`38a4fe3d` / `Adreno 830`）真机全 5 新增核心（含 `VK_KHR_push_descriptor` 硬件 Vulkan PS2 60 FPS、`Cemu` Vulkan 切屏、`Vita3K` Vulkan 60 FPS、`Ruffle` Vulkan 60 FPS 与 `FreeJ2ME` `:j2me` 30 FPS）端到端实测与 `am instrument OK (15 tests)`**；仍待 `16 KiB` 页真机复测、多机真实配对/HTTPS 同步、正式发布签名 `--release` AAB/APK 出包与 `bundletool` 校验。P0-4 待补旧系统备份恢复和实际跨设备迁移。
    - 原 `v0.3` 移动端计划已暂缓延后至 **`v0.4+`**：届时按 [`platform-adaptation-plan-v0.2.md`](./platform-adaptation-plan-v0.2.md) §7 与 [`platform-adaptation-plan-v0.3.md`](./platform-adaptation-plan-v0.3.md) 推进 Android / iOS 移动端适配、S3 对象存储 Provider（`SYNC-010`）与 `EMU-003` 原生 Rust 核心评估。

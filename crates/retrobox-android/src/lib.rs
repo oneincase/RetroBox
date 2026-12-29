@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+mod j2me;
 #[cfg(any(target_os = "android", test))]
 mod library;
 #[cfg(any(target_os = "android", test))]

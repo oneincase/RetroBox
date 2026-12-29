@@ -1,0 +1,93 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0d87f9c..2728c9f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2,9 +2,10 @@ cmake_minimum_required(VERSION 3.22)
+ 
+ if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+ 	set(ANDROID 1)
+-	set(VCPKG_TARGET_ANDROID 1)
+-	# this file must be included before everything else
+-	include("cmake/vcpkg_android.cmake")
++	if(DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQUAL "")
++		set(VCPKG_TARGET_ANDROID 1)
++		include("cmake/vcpkg_android.cmake")
++	endif()
+ endif()
+ 
+ project(Vita3K)
+diff --git a/external/ffmpeg/CMakeLists.txt b/external/ffmpeg/CMakeLists.txt
+index 5737d0b..e950de3 100644
+--- a/external/ffmpeg/CMakeLists.txt
++++ b/external/ffmpeg/CMakeLists.txt
+@@ -43,11 +43,13 @@ else ()
+ endif()
+ 
+ # Compute current short git commit SHA
+-execute_process(
+-	COMMAND git rev-parse --short HEAD
+-	WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+-	OUTPUT_VARIABLE FFMPEG_GIT_SHA
+-	OUTPUT_STRIP_TRAILING_WHITESPACE)
++if(NOT FFMPEG_GIT_SHA)
++	execute_process(
++		COMMAND git rev-parse --short HEAD
++		WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
++		OUTPUT_VARIABLE FFMPEG_GIT_SHA
++		OUTPUT_STRIP_TRAILING_WHITESPACE)
++endif()
+ 
+ # Download prebuilt ffmpeg
+ if(NOT EXISTS "${CMAKE_BINARY_DIR}/external/ffmpeg.zip")
+diff --git a/vita3k/overlay/src/font.cpp b/vita3k/overlay/src/font.cpp
+index b18398e..0aade3e 100644
+--- a/vita3k/overlay/src/font.cpp
++++ b/vita3k/overlay/src/font.cpp
+@@ -46,9 +46,16 @@ static bool file_exists(const std::string &path) {
+ 
+ void codepage::initialize_glyphs(char32_t codepage_id, float font_size, const std::vector<uint8_t> &ttf_data, int font_index) {
+     glyph_base = (codepage_id * 256);
+-    glyph_data.resize(bitmap_width * bitmap_height);
++    glyph_data.resize(bitmap_width * bitmap_height, 0);
+     pack_info.resize(256);
+ 
++    const int offset = ttf_data.empty() ? -1 : stbtt_GetFontOffsetForIndex(ttf_data.data(), font_index);
++    stbtt_fontinfo check_info;
++    if (offset < 0 || !stbtt_InitFont(&check_info, ttf_data.data(), offset)) {
++        LOG_ERROR("Overlay font: skipping unsupported font index {}", font_index);
++        return;
++    }
++
+     stbtt_pack_context context;
+     if (!stbtt_PackBegin(&context, glyph_data.data(), bitmap_width, bitmap_height, 0, 1, nullptr)) {
+         LOG_ERROR("Font packing failed");
+@@ -271,12 +278,15 @@ codepage *font::initialize_codepage(char32_t c) {
+         // Try all font indices in the file
+         const int num_fonts = stbtt_GetNumberOfFonts(bytes.data());
+         const int max_indices = (num_fonts > 0) ? num_fonts : 1;
++        int first_valid_index = -1;
+         for (int fi = 0; fi < max_indices; fi++) {
+             stbtt_fontinfo info;
+             const int offset = stbtt_GetFontOffsetForIndex(bytes.data(), fi);
+             if (offset < 0)
+                 break;
+             if (stbtt_InitFont(&info, bytes.data(), offset) != 0) {
++                if (first_valid_index < 0)
++                    first_valid_index = fi;
+                 if (stbtt_FindGlyphIndex(&info, c) != 0) {
+                     font_found = true;
+                     found_font_index = fi;
+@@ -286,10 +296,11 @@ codepage *font::initialize_codepage(char32_t c) {
+         }
+ 
+         if (!font_found) {
+-            if (fallback_bytes.empty()) {
++            // Skip fonts with no stb_truetype-supported subfont (e.g. CFF2 variable TTCs on Android 15+)
++            if (fallback_bytes.empty() && first_valid_index >= 0) {
+                 fallback_bytes = std::move(bytes);
+                 fallback_file = file_path;
+-                fallback_font_index = 0;
++                fallback_font_index = first_valid_index;
+             }
+             bytes.clear();
+         } else {

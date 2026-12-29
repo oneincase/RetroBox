@@ -140,6 +140,7 @@ impl NetplayUiState {
 fn game_to_library_item(g: &AndroidLanSelectedGame, cover: Image, art: Color) -> LibraryGame {
     LibraryGame {
         game_id: g.game_id.clone().into(),
+        lan_supported: true,
         title: g.title.clone().into(),
         platform: crate::platforms::display_for(&g.platform).into(),
         art_color: art,

@@ -345,7 +345,9 @@ fn sync_all_games(
         if supports_battery_platform(&game.platform) {
             slots.push(BATTERY);
         }
-        slots.push(AUTO_SLOT);
+        if !matches!(game.platform.as_str(), "psv" | "wiiu" | "flash" | "java") {
+            slots.push(AUTO_SLOT);
+        }
         for slot in slots {
             let Ok(remote) = provider(sync_root, remote_creds.clone(), secret.clone()) else {
                 skipped += 1;
@@ -417,7 +419,9 @@ pub(super) fn prelaunch_sync(
         if supports_battery_platform(platform) {
             targets.push(BATTERY);
         }
-        targets.push(AUTO_SLOT);
+        if !matches!(platform, "psv" | "wiiu" | "flash" | "java") {
+            targets.push(AUTO_SLOT);
+        }
     }
 
     let mut synced_any = false;
@@ -425,8 +429,9 @@ pub(super) fn prelaunch_sync(
         let mut skip_local = false;
         let mut conflict_cancelled = false;
         let res = (|| -> Result<SyncStatus, SyncError> {
-            let id = battery_game_id(platform, hash)
-                .ok_or_else(|| SyncError::Io(std::io::Error::other("invalid game id")))?;
+            let Some(id) = battery_game_id(platform, hash) else {
+                return Ok(SyncStatus::LocalOnly);
+            };
             let rom = crate::library::rom_for(&host.root, platform, hash);
             if hash_file(&rom).map_err(|_| SyncError::Io(std::io::Error::other("missing rom")))? != hash {
                 return Err(SyncError::Changed);
@@ -527,7 +532,7 @@ fn sync_slot_inner(
     if slot == BATTERY && !supports_battery_platform(platform) {
         return Err("该平台暂不支持原生存档同步".into());
     }
-    let id = battery_game_id(platform, hash).ok_or("无效的游戏标识")?;
+    let id = battery_game_id(platform, hash).ok_or("该平台暂不支持云同步")?;
     let rom = crate::library::rom_for(root, platform, hash);
     if hash_file(&rom).map_err(|_| "本地游戏不可用")? != hash {
         return Err("游戏内容已变化".into());

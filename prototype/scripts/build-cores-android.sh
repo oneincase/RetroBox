@@ -29,6 +29,7 @@ else
         mupen64plus_next ppsspp pcsx_rearmed melonds snes9x genesis_plus_gx fbneo
         picodrive mednafen_saturn mednafen_pcfx mame2003_plus
         flycast dolphin citra
+        pcsx2 cemu vita3k ruffle freej2me
     )
 fi
 
@@ -1031,6 +1032,358 @@ PY
     cp "$work/source-bundle.tgz" "$lic_dir/source.tgz"
 }
 
+build_pcsx2() {
+    local rev="a28c11eaa79e4a25cc7d593d1af1c4c96d698007"
+    local sha="a639133aec0b2dc2c16350dba877d788925f9a0fb1001ab69620e289651bb0d5"
+    fetch_source "pcsx2" "libretro/parallel-ps2" "$rev" "$sha"
+    local work="$root/target/android-tools/pcsx2-$rev"
+    local lic_dir="$assets/licenses/pcsx2"
+    mkdir -p "$lic_dir"
+    local build
+    build=$(mktemp -d "$work/build.XXXXXX")
+    trap 'rm -rf "$build"' RETURN
+
+    tar -xzf "$work/source.tar.gz" --strip-components 1 -C "$build"
+    local cmake_build_type="Release"
+    if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} == 1 ]]; then
+        cmake_build_type="RelWithDebInfo"
+    fi
+    cmake -G Ninja -S "$build" -B "$build/build-android" \
+        -DCMAKE_TOOLCHAIN_FILE="$toolchain_cmake" \
+        -DANDROID_ABI=arm64-v8a \
+        -DANDROID_PLATFORM=android-26 \
+        -DANDROID_STL=c++_static \
+        -DCMAKE_BUILD_TYPE="$cmake_build_type" \
+        -DLIBRETRO=ON \
+        -DDISABLE_ADVANCE_SIMD=ON \
+        -DUSE_VULKAN=ON \
+        -DUSE_OPENGL=ON \
+        -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384"
+    cmake --build "$build/build-android" -j"$jobs"
+    local dst="$out/arm64-v8a/libpcsx2_libretro.so"
+    cp "$build/build-android/bin/pcsx2_libretro.so" "$dst"
+    if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} != 1 ]]; then
+        "$llvm_bin/llvm-strip" --strip-unneeded "$dst"
+    fi
+    cp "$build/COPYING.GPLv3" "$lic_dir/COPYING.GPLv3"
+    cp "$script_dir/build-cores-android.sh" "$lic_dir/"
+    cp "$work/source.tar.gz" "$lic_dir/source.tgz"
+}
+
+build_cemu() {
+    local rev="2cd86b5072c58cdb467d88bf80273ad499ba0a5c"
+    local work="$root/target/android-tools/cemu-$rev"
+    local lic_dir="$assets/licenses/cemu"
+    mkdir -p "$work" "$lic_dir"
+    local cache="$work/src-cache"
+    if [[ ! -f "$cache/src/libretro/CemuLibretro.cpp" || ! -f "$cache/dependencies/Vulkan-Headers/CMakeLists.txt" ]]; then
+        rm -rf "$cache"
+        git clone --no-checkout https://github.com/libretro/parallel-gx2.git "$cache"
+        git -C "$cache" fetch --depth=1 origin "$rev"
+        git -C "$cache" checkout --force "$rev"
+        git -C "$cache" submodule update --init --recursive --depth=1
+    fi
+    git -C "$cache" submodule status > "$lic_dir/SUBMODULES.txt"
+
+    local build
+    build=$(mktemp -d "$work/build.XXXXXX")
+    trap 'rm -rf "$build"' RETURN
+    tar -cf - -C "$cache" --exclude=".git" . | tar -xf - -C "$build"
+    for p in 04-addon-titles 06-runtime-mods 07-shader-warmup; do
+        patch -d "$build" -p1 < "$script_dir/cemu-libretro-$p.patch"
+    done
+    if [[ ! -f "$work/source-bundle.tgz" ]]; then
+        local bundle_tmp="$work/source-bundle.tmp.$$"
+        tar -czf "$bundle_tmp" -C "$build" \
+            --exclude="obj" \
+            --exclude="dependencies/metal-cpp" \
+            --exclude="test" \
+            --exclude=".github" \
+            .
+        mv "$bundle_tmp" "$work/source-bundle.tgz"
+    fi
+    local cemu_dbg=""
+    if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} == 1 ]]; then
+        cemu_dbg="-g"
+    fi
+    local ndk_prebuilt
+    ndk_prebuilt=$(dirname "$llvm_bin")
+    make -C "$build" -j"$jobs" \
+        platform=android-arm64 \
+        ANDROID_API=26 \
+        NO_SUBMODULE_FETCH=1 \
+        ANDROID_NDK_LLVM="$ndk_prebuilt" \
+        DEBUG=0 \
+        EXTRA_FLAGS="$cemu_dbg" \
+        LDFLAGS="-fPIC -shared -Wl,--no-undefined -Wl,--version-script=src/libretro/link.T -Wl,-z,noexecstack -static-libstdc++ -Wl,-z,max-page-size=16384"
+    local dst="$out/arm64-v8a/libcemu_libretro.so"
+    cp "$build/parallel_gx2_libretro_android.so" "$dst"
+    if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} != 1 ]]; then
+        "$llvm_bin/llvm-strip" --strip-unneeded "$dst"
+    fi
+    cp "$build/LICENSE.txt" "$lic_dir/LICENSE.txt"
+    for p in 04-addon-titles 06-runtime-mods 07-shader-warmup; do
+        cp "$script_dir/cemu-libretro-$p.patch" "$lic_dir/"
+    done
+    cp "$script_dir/build-cores-android.sh" "$lic_dir/"
+    cp "$work/source-bundle.tgz" "$lic_dir/source.tgz"
+}
+
+build_vita3k() {
+    local rev="ce7eba3f2e15b0d300730075f2b0acb16af9495f"
+    local work="$root/target/android-tools/vita3k-$rev"
+    local lic_dir="$assets/licenses/vita3k"
+    mkdir -p "$work/deps" "$lic_dir"
+    local cache="$work/src-cache"
+    if [[ ! -f "$cache/CMakeLists.txt" || ! -f "$cache/external/boost/boost/version.hpp" ]]; then
+        rm -rf "$cache"
+        git clone --no-checkout -b libretro https://github.com/WizzardSK/vita3k-libretro.git "$cache"
+        git -C "$cache" fetch --depth=1 origin "$rev"
+        git -C "$cache" checkout --force "$rev"
+        git -C "$cache" submodule update --init --recursive --depth=1
+    fi
+    git -C "$cache" submodule status > "$lic_dir/SUBMODULES.txt"
+
+    local ssl_ver="3.6.1"
+    local ssl_sha="b1bfedcd5b289ff22aee87c9d600f515767ebf45f77168cb6d64f231f518a82e"
+    local ssl_tgz="$work/deps/openssl-$ssl_ver.tar.gz"
+    if [[ ! -f "$ssl_tgz" ]]; then
+        curl -fsSL --retry 3 "https://github.com/openssl/openssl/releases/download/openssl-$ssl_ver/openssl-$ssl_ver.tar.gz" -o "$ssl_tgz.part"
+        echo "$ssl_sha  $ssl_tgz.part" | shasum -a 256 -c -
+        mv "$ssl_tgz.part" "$ssl_tgz"
+    fi
+    echo "$ssl_sha  $ssl_tgz" | shasum -a 256 -c -
+
+    local ssl_out="$work/openssl-out"
+    if [[ ! -f "$ssl_out/lib/libssl.a" || ! -f "$ssl_out/lib/libcrypto.a" ]]; then
+        local ssl_build
+        ssl_build=$(mktemp -d "$work/ssl.XXXXXX")
+        tar -xzf "$ssl_tgz" --strip-components 1 -C "$ssl_build"
+        (
+            cd "$ssl_build"
+            export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+            export PATH="$llvm_bin:$PATH"
+            ./Configure android-arm64 -D__ANDROID_API__=26 no-shared no-tests --prefix="$ssl_out" --libdir=lib
+            make -j"$jobs" build_libs
+            make install_dev
+        )
+        rm -rf "$ssl_build"
+    fi
+
+    local curl_rev="68720b4837284335b2d63cb358f8f6ce65f5bc55"
+    local curl_sha="93cce13a8f65bf83e27a277916fb69917736fb578a8e6c24630175d506f9d4e5"
+    local curl_tgz="$work/deps/curl-$curl_rev.tar.gz"
+    local curl_src="$work/curl-src"
+    if [[ ! -f "$curl_tgz" ]]; then
+        curl -fsSL --retry 3 "https://codeload.github.com/curl/curl/tar.gz/$curl_rev" -o "$curl_tgz.part"
+        echo "$curl_sha  $curl_tgz.part" | shasum -a 256 -c -
+        mv "$curl_tgz.part" "$curl_tgz"
+    fi
+    echo "$curl_sha  $curl_tgz" | shasum -a 256 -c -
+    if [[ ! -f "$curl_src/CMakeLists.txt" ]]; then
+        rm -rf "$curl_src"
+        mkdir -p "$curl_src"
+        tar -xzf "$curl_tgz" --strip-components 1 -C "$curl_src"
+    fi
+
+    local ff_sha="c4dfabaf8e216fddae946edfd970e9e28f4be34c4ba14ad60e42b1570c11b218"
+    local ff_zip="$work/deps/ffmpeg-android-arm64.zip"
+    if [[ ! -f "$ff_zip" ]]; then
+        curl -fsSL --retry 3 "https://github.com/Vita3K/ffmpeg-core/releases/download/eaf918c/ffmpeg-android-arm64.zip" -o "$ff_zip.part"
+        echo "$ff_sha  $ff_zip.part" | shasum -a 256 -c -
+        mv "$ff_zip.part" "$ff_zip"
+    fi
+    echo "$ff_sha  $ff_zip" | shasum -a 256 -c -
+
+    local build
+    build=$(mktemp -d "$work/build.XXXXXX")
+    trap 'rm -rf "$build"' RETURN
+    tar -cf - -C "$cache" --exclude=".git" . | tar -xf - -C "$build"
+    patch -d "$build" -p1 < "$script_dir/vita3k-libretro-android.patch"
+    if [[ ! -f "$work/source-bundle.tgz" ]]; then
+        local bundle_tmp="$work/source-bundle.tmp.$$"
+        tar -czf "$bundle_tmp" -C "$build" \
+            --exclude="build-android" \
+            --exclude="external/boost/doc" \
+            --exclude="external/boost/libs/*/test" \
+            .
+        mv "$bundle_tmp" "$work/source-bundle.tgz"
+    fi
+
+    local zlib_out="$build/zlib-out"
+    mkdir -p "$zlib_out/obj"
+    local z_cc="$llvm_bin/aarch64-linux-android26-clang"
+    for zc in adler32.c compress.c crc32.c deflate.c gzclose.c gzlib.c gzread.c gzwrite.c infback.c inffast.c inflate.c inftrees.c trees.c uncompr.c zutil.c; do
+        "$z_cc" -O3 -fPIC -DZ_HAVE_UNISTD_H -c "$build/external/psvpfstools/zlib/$zc" -o "$zlib_out/obj/${zc%.c}.o"
+    done
+    "$llvm_bin/llvm-ar" rcs "$zlib_out/libz.a" "$zlib_out/obj"/*.o
+
+    local cmake_build_type="Release"
+    if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} == 1 ]]; then
+        cmake_build_type="RelWithDebInfo"
+    fi
+    local py_bin
+    py_bin=$(command -v python3.12 || command -v python3)
+    cmake -G Ninja -S "$build" -B "$build/build-android" \
+        -DCMAKE_TOOLCHAIN_FILE="$toolchain_cmake" \
+        -DANDROID_ABI=arm64-v8a \
+        -DANDROID_PLATFORM=android-26 \
+        -DANDROID_STL=c++_static \
+        -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+        -DCMAKE_BUILD_TYPE="$cmake_build_type" \
+        -DUSE_VITA3K_UPDATE=OFF \
+        -DVITA3K_FORCE_CUSTOM_BOOST=ON \
+        -DVITA3K_FORCE_SYSTEM_BOOST=OFF \
+        -DBoost_INCLUDE_DIR="$build/external/boost" \
+        -DOPENSSL_ROOT_DIR="$ssl_out" \
+        -DOPENSSL_INCLUDE_DIR="$ssl_out/include" \
+        -DOPENSSL_SSL_LIBRARY="$ssl_out/lib/libssl.a" \
+        -DOPENSSL_CRYPTO_LIBRARY="$ssl_out/lib/libcrypto.a" \
+        -DZLIB_INCLUDE_DIR="$build/external/psvpfstools/zlib" \
+        -DZLIB_LIBRARY="$zlib_out/libz.a" \
+        -DFFMPEG_GIT_SHA=eaf918c \
+        -DSDL_SYSTEM_ICONV=OFF \
+        -DPython3_EXECUTABLE="$py_bin" \
+        -DFETCHCONTENT_SOURCE_DIR_CURL="$curl_src" \
+        -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384"
+    mkdir -p "$build/build-android/external"
+    cp "$ff_zip" "$build/build-android/external/ffmpeg.zip"
+    cmake --build "$build/build-android" -j"$jobs" --target vita3k_libretro
+    local dst="$out/arm64-v8a/libvita3k_libretro.so"
+    cp "$build/build-android/lib/vita3k_libretro.so" "$dst"
+    if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} != 1 ]]; then
+        "$llvm_bin/llvm-strip" --strip-unneeded "$dst"
+    fi
+    cp "$build/COPYING.txt" "$lic_dir/COPYING.txt"
+    cp "$script_dir/vita3k-libretro-android.patch" "$lic_dir/"
+    cp "$script_dir/build-cores-android.sh" "$lic_dir/"
+    cp "$work/source-bundle.tgz" "$lic_dir/source.tgz"
+}
+
+build_ruffle() {
+    local rev="e7a2498f8791ad286e3772cf199814b1722bb75f"
+    local sha="a2e9329a978067b4ed5fe06f79880b41555b787a2ace89cd03ac1be8e57f3bdc"
+    fetch_source "ruffle" "JesseTG/ruffle_libretro" "$rev" "$sha"
+    local work="$root/target/android-tools/ruffle-$rev"
+    local lic_dir="$assets/licenses/ruffle"
+    mkdir -p "$lic_dir"
+    local build
+    build=$(mktemp -d "$work/build.XXXXXX")
+    trap 'rm -rf "$build"' RETURN
+
+    tar -xzf "$work/source.tar.gz" --strip-components 1 -C "$build"
+    patch -d "$build" -p1 < "$script_dir/ruffle-libretro-wgpu-core-vulkan.patch"
+    patch -d "$build" -p1 < "$script_dir/ruffle-libretro-navigator.patch"
+    patch -d "$build" -p1 < "$script_dir/ruffle-libretro-audio.patch"
+    patch -d "$build" -p1 < "$script_dir/ruffle-libretro-android.patch"
+    printf '\n[workspace]\n' >> "$build/Cargo.toml"
+
+    local ndk_prebuilt
+    ndk_prebuilt=$(dirname "$llvm_bin")
+    local ndk_sysroot="$ndk_prebuilt/sysroot"
+    (
+        cd "$build"
+        env -u RUSTFLAGS \
+            LIBCLANG_PATH="$ndk_prebuilt/lib" \
+            CC_aarch64_linux_android="$llvm_bin/aarch64-linux-android26-clang" \
+            CXX_aarch64_linux_android="$llvm_bin/aarch64-linux-android26-clang++" \
+            AR_aarch64_linux_android="$llvm_bin/llvm-ar" \
+            CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$llvm_bin/aarch64-linux-android26-clang" \
+            CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-landroid" \
+            BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android26 -D__ANDROID_MIN_SDK_VERSION__=26 -I$ndk_sysroot/usr/include -I$ndk_sysroot/usr/include/aarch64-linux-android" \
+            CARGO_TARGET_DIR="$work/cargo-target" \
+            cargo build --release --target aarch64-linux-android
+    )
+    local dst="$out/arm64-v8a/libruffle_libretro.so"
+    cp "$work/cargo-target/aarch64-linux-android/release/libruffle_libretro.so" "$dst"
+    if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} != 1 ]]; then
+        "$llvm_bin/llvm-strip" --strip-unneeded "$dst"
+    fi
+    printf "ruffle_libretro license: MIT OR Apache-2.0 (see Cargo.toml)\n" > "$lic_dir/LICENSE.txt"
+    cp "$script_dir/ruffle-libretro-wgpu-core-vulkan.patch" \
+        "$script_dir/ruffle-libretro-navigator.patch" \
+        "$script_dir/ruffle-libretro-audio.patch" \
+        "$script_dir/ruffle-libretro-android.patch" \
+        "$script_dir/build-cores-android.sh" \
+        "$lic_dir/"
+    cp "$work/source.tar.gz" "$lic_dir/source.tgz"
+}
+
+build_freej2me() {
+    local rev="eb4ac87e9a0b212ba701691eb67ee4892b2b1173"
+    local sha="a94aa6ea0cf86dc5165e54489e5c2406b5a4ee8d8defa41749c2d1b30842f06c"
+    fetch_source "freej2me" "hex007/freej2me" "$rev" "$sha"
+    local work="$root/target/android-tools/freej2me-$rev"
+    local lic_dir="$assets/licenses/freej2me"
+    mkdir -p "$lic_dir" "$assets/freej2me"
+
+    local dx_sha="b29c1c21e52ed6238cd3fed39d880a17ecf2360118604548cea8821be6801e1c"
+    local dx_jar="$root/target/android-tools/dalvik-dx-9.0.0_r3.jar"
+    if [[ ! -f "$dx_jar" ]]; then
+        curl -fsSL --retry 3 "https://repo1.maven.org/maven2/com/jakewharton/android/repackaged/dalvik-dx/9.0.0_r3/dalvik-dx-9.0.0_r3.jar" -o "$dx_jar.part"
+        echo "$dx_sha  $dx_jar.part" | shasum -a 256 -c -
+        mv "$dx_jar.part" "$dx_jar"
+    fi
+    echo "$dx_sha  $dx_jar" | shasum -a 256 -c -
+
+    local build
+    build=$(mktemp -d "$work/build.XXXXXX")
+    trap 'rm -rf "$build"' RETURN
+    tar -xzf "$work/source.tar.gz" --strip-components 1 -C "$build"
+    patch -d "$build" -p1 < "$script_dir/freej2me-jdk9-compat.patch"
+    patch -d "$build" -p1 < "$script_dir/freej2me-android.patch"
+
+    local dbg_flag="-O3"
+    if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} == 1 ]]; then
+        dbg_flag="-O2 -g"
+    fi
+    local dst="$out/arm64-v8a/libfreej2me_libretro.so"
+    (
+        cd "$build/src/libretro"
+        # shellcheck disable=SC2086
+        "$llvm_bin/aarch64-linux-android26-clang" $dbg_flag -fPIC -shared \
+            -Wall -Wno-unused-parameter -D__LIBRETRO__ -I. -Ideps/libretro-common/include \
+            -Wl,-z,noexecstack -Wl,--version-script=link.T -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
+            freej2me_libretro.c bundled_jre.c \
+            deps/libretro-common/file/file_path.c \
+            deps/libretro-common/compat/compat_strl.c \
+            deps/libretro-common/compat/compat_strcasestr.c \
+            -lm -ldl -o "$dst"
+    )
+    if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} != 1 ]]; then
+        "$llvm_bin/llvm-strip" --strip-unneeded "$dst"
+    fi
+
+    local sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+    local android_jar
+    android_jar=$(ls -1d "$sdk_root"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1 || true)
+    local d8_jar
+    d8_jar=$(ls -1d "$sdk_root"/build-tools/*/lib/d8.jar 2>/dev/null | sort -V | tail -n 1 || true)
+    [[ -f "$android_jar" && -f "$d8_jar" ]] || {
+        echo "Missing Android SDK android.jar or d8.jar under $sdk_root" >&2
+        exit 1
+    }
+    rm -f "$build/src/org/recompile/freej2me/FreeJ2ME.java" "$build/src/org/recompile/freej2me/Anbu.java"
+    rm -rf "$build/src/org/objectweb/asm/xml" "$build/j2me-classes" "$build/j2me-dex"
+    mkdir -p "$build/j2me-classes" "$build/j2me-dex"
+    find "$build/src" -name "*.java" > "$build/j2me-sources.txt"
+    javac -Xlint:-options -source 8 -target 8 -encoding UTF-8 \
+        -bootclasspath "$android_jar" -cp "$dx_jar" \
+        -d "$build/j2me-classes" @"$build/j2me-sources.txt"
+    jar cf "$build/freej2me-android.jar" -C "$build/j2me-classes" .
+    java -cp "$d8_jar" com.android.tools.r8.D8 \
+        --min-api 26 --lib "$android_jar" --output "$build/j2me-dex" \
+        "$build/freej2me-android.jar" "$dx_jar"
+    cp -f "$build/j2me-dex/classes.dex" "$assets/freej2me/freej2me-android.dex"
+
+    cp "$build/LICENSE" "$lic_dir/LICENSE"
+    cp "$script_dir/freej2me-jdk9-compat.patch" \
+        "$script_dir/freej2me-android.patch" \
+        "$script_dir/build-cores-android.sh" \
+        "$lic_dir/"
+    cp "$work/source.tar.gz" "$lic_dir/source.tgz"
+}
+
 for core in "${want[@]}"; do
     echo "[build-cores-android] Building $core (arm64-v8a)..."
     case "$core" in
@@ -1123,6 +1476,21 @@ for core in "${want[@]}"; do
             ;;
         citra)
             build_citra
+            ;;
+        pcsx2)
+            build_pcsx2
+            ;;
+        cemu)
+            build_cemu
+            ;;
+        vita3k)
+            build_vita3k
+            ;;
+        ruffle)
+            build_ruffle
+            ;;
+        freej2me)
+            build_freej2me
             ;;
         *)
             echo "Unknown Android core: $core" >&2

@@ -82,6 +82,11 @@ export component MobileSettings inherits Rectangle {
         "Dreamcast  ·  Flycast",
         "GameCube  ·  Dolphin",
         "3DS  ·  Citra",
+        "PS2  ·  PCSX2",
+        "Wii U  ·  Cemu",
+        "PS Vita  ·  Vita3K",
+        "Flash  ·  Ruffle",
+        "Java (J2ME)  ·  FreeJ2ME",
     ];
     private property <[string]> core-descs: root.is-english ? [
         "Commit e13f3b0210 · GPL-2.0 · HLE boot",
@@ -105,6 +110,11 @@ export component MobileSettings inherits Rectangle {
         "GLES 3 / Vulkan · b515623c · GPL-2.0",
         "GLES 3 / Vulkan · d53ba41b · GPL-2.0+",
         "GLES 3 / Vulkan · ffd1281b · GPL-2.0",
+        "Commit a28c11ea · GPL-3.0 · PS2 BIOS",
+        "Commit 2cd86b50 · Vulkan · MPL-2.0",
+        "Commit ce7eba3f · Vulkan · GPL-2.0+",
+        "Commit e7a2498f · Vulkan/SW · MIT/Apache",
+        "Commit eb4ac87e · MIDP · GPL-3.0",
     ] : [
         "提交 e13f3b0210 · GPL-2.0 · HLE 启动",
         "提交 5ab5012179 · GPL-2.0 · 无 BIOS",
@@ -127,8 +137,13 @@ export component MobileSettings inherits Rectangle {
         "GLES 3 / Vulkan · b515623c · GPL-2.0",
         "GLES 3 / Vulkan · d53ba41b · GPL-2.0+",
         "GLES 3 / Vulkan · ffd1281b · GPL-2.0",
+        "提交 a28c11ea · GPL-3.0 · 需 PS2 BIOS",
+        "提交 2cd86b50 · Vulkan · MPL-2.0",
+        "提交 ce7eba3f · Vulkan · GPL-2.0+",
+        "提交 e7a2498f · Vulkan/SW · MIT/Apache",
+        "提交 eb4ac87e · MIDP · GPL-3.0",
     ];
-    private property <int> count: section == 3 ? (2 + root.bios-rows.length + 21) : (section == 0 ? 12 : (section == 1 ? 4 : (section == 4 ? 3 : 2)));
+    private property <int> count: section == 3 ? (2 + root.bios-rows.length + 26) : (section == 0 ? 12 : (section == 1 ? 4 : (section == 4 ? 3 : 2)));
     private property <[string]> titles:
         section == 0 ? (root.is-english ? [
             "Orientation Lock",
@@ -171,7 +186,7 @@ export component MobileSettings inherits Rectangle {
             : ["RetroBox  ·  Android", "隐私保护与开源许可", "手柄与触摸快捷键"]);
     private property <[string]> descriptions:
         section == 0 ? (root.is-english ? [
-            "Strictly lock orientation regardless of device rotation",
+            "Keep H/V lock; flip 180° on turn",
             "Adjust virtual D-pad, face and shoulder button size",
             "Adjust vertical offset of virtual controls",
             "Adjust opacity of on-screen touch controls",
@@ -184,7 +199,7 @@ export component MobileSettings inherits Rectangle {
             "Configure P1–P4 controllers, physical remap and test rumble",
             "Switch RetroBox UI & core language (English / 简体中文)"
         ] : [
-            "严格锁定所选方向，不受手机重力旋转影响",
+            "锁定横或竖屏，反转手机时自动翻转",
             "调整虚拟方向键、动作键与肩键尺寸",
             "调整虚拟手柄相对底边高度",
             "调整游玩界面按键不透明度",
@@ -393,7 +408,7 @@ export component MobileSettings inherits Rectangle {
         card := SettingsCard {
             x: 0px; y: 0px; width: parent.width;
             card-height: root.section == 3
-                ? (142px + (2 + root.bios-rows.length + 21) * 78px)
+                ? (142px + (2 + root.bios-rows.length + 26) * 78px)
                 : ((root.section == 4 ? 156px : 72px) + root.count * 78px);
             title: root.section == 3
                 ? (root.split ? UiText.tx(root.is-english, "All-Platform Cores & BIOS", "全平台核心与 BIOS") : UiText.tx(root.is-english, "Cores & BIOS", "核心与 BIOS"))
@@ -405,7 +420,7 @@ export component MobileSettings inherits Rectangle {
                 background: #0D2D24; border-width: 1px; border-color: Theme.status-ok;
                 Text {
                     width: parent.width; height: parent.height;
-                    text: UiText.tx(root.is-english, "Cores 21/21", "核心 21/21");
+                    text: UiText.tx(root.is-english, "Cores 26/26", "核心 26/26");
                     color: Theme.status-ok; font-size: root.split ? 12px : 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center;
                 }
             }
@@ -436,7 +451,7 @@ export component MobileSettings inherits Rectangle {
                 }
                 Text {
                     x: 74px; y: 42px; width: parent.width - 90px; overflow: elide;
-                    text: root.version-label + UiText.tx(root.is-english, " · GPL-3.0 · 23 Platforms · 21 Cores", " · GPL-3.0 · 23 平台 · 21 核心");
+                    text: root.version-label + UiText.tx(root.is-english, " · GPL-3.0 · 28 Platforms · 26 Cores", " · GPL-3.0 · 28 平台 · 26 核心");
                     color: Theme.text-secondary; font-size: 12px;
                 }
             }
@@ -516,7 +531,7 @@ export component MobileSettings inherits Rectangle {
                 }
                 Text {
                     x: 16px; y: 258px + root.bios-rows.length * 78px; width: parent.width - 32px; height: 22px;
-                    text: UiText.tx(root.is-english, "Bundled ARM64 Native Cores (21 Cores · 23 Platforms)", "已打包 ARM64 原生核心（21 核心 · 23 平台）");
+                    text: UiText.tx(root.is-english, "Bundled ARM64 Native Cores (26 Cores · 28 Platforms)", "已打包 ARM64 原生核心（26 核心 · 28 平台）");
                     color: Theme.text-secondary; font-size: 12px; font-weight: 700; vertical-alignment: center;
                 }
                 for ct[ci] in root.core-titles : SettingsRow {

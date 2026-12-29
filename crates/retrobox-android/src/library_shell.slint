@@ -586,7 +586,7 @@ export component LibraryShell inherits Rectangle {
             }
             Text {
                 x: 78px; y: 46px; width: parent.width - 100px; height: 32px; wrap: word-wrap;
-                text: UiText.tx(root.is-english, "21 ARM64 Native Cores · 23 Platforms · GLES/Vulkan/Shaders · LAN & Gamepads", "内置 21 款 ARM64 开源核心 · 覆盖 23 大平台 · 支持滤镜着色与局域网联机");
+                text: UiText.tx(root.is-english, "26 ARM64 Native Cores · 28 Platforms · GLES/Vulkan/Shaders · LAN & Gamepads", "内置 26 款 ARM64 开源核心 · 覆盖 28 大平台 · 支持滤镜着色与局域网联机");
                 color: Theme.status-info; font-size: 12.5px; font-weight: 600;
             }
             Rectangle {
@@ -597,8 +597,8 @@ export component LibraryShell inherits Rectangle {
                     Text {
                         wrap: word-wrap; color: Theme.text-primary; font-size: 13px;
                         text: UiText.tx(root.is-english,
-                            "1. Import ROMs, disc images (.cue/.gdi/.iso/.chd), or Arcade bundles with auto-verification.",
-                            "1. 导入 ROM / 光盘映像 / 街机包（支持 23 大平台与常见压缩包），自动校验去重。");
+                            "1. Import ROMs, disc images (.cue/.gdi/.iso/.chd), PSV/Wii U, Flash or Java bundles.",
+                            "1. 导入 ROM / 光盘映像 / 街机包（支持 28 大平台与常见压缩包），自动校验去重。");
                     }
                     Text {
                         wrap: word-wrap; color: Theme.text-secondary; font-size: 13px;
@@ -654,11 +654,16 @@ export component LibraryShell inherits Rectangle {
                 { label: "DC", id: "dreamcast" },
                 { label: "GC", id: "gc" },
                 { label: "3DS", id: "3ds" },
+                { label: "PS2", id: "ps2" },
+                { label: "Wii U", id: "wiiu" },
+                { label: "PSV", id: "psv" },
+                { label: "Flash", id: "flash" },
+                { label: "Java", id: "java" },
             ];
             property <length> pill-w: 58px;
             property <length> all-w: 64px;
             property <length> chip-gap: 4px;
-            property <length> strip-w: 8px + all-w + 23 * (pill-w + chip-gap);
+            property <length> strip-w: 8px + all-w + 28 * (pill-w + chip-gap);
             strip-flick := Flickable {
                 mouse-drag-pan-enabled: true;
                 x: 0px; y: 0px; width: parent.width; height: parent.height;

@@ -1,0 +1,1584 @@
+diff --git a/src/javax/microedition/lcdui/game/LayerManager.java b/src/javax/microedition/lcdui/game/LayerManager.java
+index 495385c..4274c3c 100644
+--- a/src/javax/microedition/lcdui/game/LayerManager.java
++++ b/src/javax/microedition/lcdui/game/LayerManager.java
+@@ -18,7 +18,7 @@ package javax.microedition.lcdui.game;
+ 
+ import java.util.ArrayList;
+ 
+-import java.awt.Shape;
++import org.recompile.awt.Shape;
+ 
+ import javax.microedition.lcdui.Image;
+ import javax.microedition.lcdui.Graphics;
+diff --git a/src/libretro/freej2me_libretro.c b/src/libretro/freej2me_libretro.c
+index b9b981b..82afb30 100755
+--- a/src/libretro/freej2me_libretro.c
++++ b/src/libretro/freej2me_libretro.c
+@@ -15,12 +15,18 @@
+ 	along with FreeJ2ME.  If not, see http://www.gnu.org/licenses/
+ */
+ #include <stdio.h>
++#include <stdarg.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
+ #include <errno.h>
+ #include <signal.h>
+-#ifdef __linux__
++#if defined(__ANDROID__)
++#include <dlfcn.h>
++#include <poll.h>
++#include <sys/ioctl.h>
++#include <sys/types.h>
++#elif defined(__linux__)
+ #include <sys/types.h>
+ #include <sys/wait.h>
+ #elif _WIN32
+@@ -59,7 +65,9 @@ static void fallback_log(enum retro_log_level level, const char *fmt, ...)
+ {
+    (void)level;
+    va_list va;
++   va_start(va, fmt);
+    vfprintf(stderr, fmt, va);
++   va_end(va);
+ }
+ 
+ void retro_set_environment_core_info(retro_environment_t fn)
+@@ -94,7 +102,25 @@ void retro_set_input_state(retro_input_state_t fn) { InputState = fn; }
+ /* Global variables */
+ struct retro_game_geometry Geometry;
+ 
+-#ifdef __linux__
++#if defined(__ANDROID__)
++typedef int (*RetroboxJ2meSpawnFn)(int argc, const char *const *argv, int *out_read_fd, int *out_write_fd);
++typedef void (*RetroboxJ2meKillFn)(int session_id);
++static void *find_retrobox_android_symbol(const char *sym)
++{
++	void *handle = dlopen("libretrobox_android.so", RTLD_NOLOAD);
++	if (handle)
++	{
++		void *fn = dlsym(handle, sym);
++		if (fn) return fn;
++	}
++	return dlsym(RTLD_DEFAULT, sym);
++}
++bool isRunning(int pid);
++int javaOpen(char *cmd, char **params);
++int javaProcess = -1;
++int pRead[2] = {-1, -1};
++int pWrite[2] = {-1, -1};
++#elif defined(__linux__)
+ bool isRunning(pid_t pid);
+ pid_t javaOpen(char *cmd, char **params);
+ pid_t javaProcess;
+@@ -430,7 +456,19 @@ static void check_variables(bool first_time_startup)
+ }
+ 
+ /* Core exit function */
+-#ifdef __linux__
++#if defined(__ANDROID__)
++void quit(int state)
++{
++	(void)state;
++	RetroboxJ2meKillFn kill_fn = (RetroboxJ2meKillFn)find_retrobox_android_symbol("retrobox_android_j2me_kill");
++	if (javaProcess > 0 && kill_fn)
++		kill_fn(javaProcess);
++	javaProcess = -1;
++	if (pRead[0] >= 0) { close(pRead[0]); pRead[0] = -1; }
++	if (pWrite[1] >= 0) { close(pWrite[1]); pWrite[1] = -1; }
++	booted = false;
++}
++#elif defined(__linux__)
+ void quit(int state)
+ {
+ 	if(isRunning(javaProcess))
+@@ -453,7 +491,7 @@ void quit(int state)
+ static void Keyboard(bool down, unsigned keycode, uint32_t character, uint16_t key_modifiers)
+ {
+ 	unsigned char event[5] = {down, (keycode>>24)&0xFF, (keycode>>16)&0xFF, (keycode>>8)&0xFF, keycode&0xFF };
+-
++	if (pWrite[1] < 0 || !booted) return;
+ 	write_to_pipe(pWrite[1], event, 5);
+ }
+ 
+@@ -483,12 +521,14 @@ void retro_init(void)
+ 	sprintf(soundArg,  "%d",  soundEnabled);
+ 
+ 	/* start java process */
+-	char *javapath;
++	char *javapath = ".";
+ 	Environ(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &javapath);
++	if (!javapath) { javapath = "."; }
+ 	char *outPath = malloc(sizeof(char) * PATH_MAX_LENGTH);
+ 	fill_pathname_join(outPath, javapath, "freej2me-lr.jar", PATH_MAX_LENGTH);
+ 	/* A Java runtime from an archive in system/freej2me_system, unpacked there
+ 	 * too (bundled_jre.c); without one, the java on PATH */
++#if !defined(__ANDROID__)
+ 	{
+ 		char archiveDir[PATH_MAX_LENGTH];
+ 		fill_pathname_join(archiveDir, javapath, "freej2me_system", sizeof(archiveDir));
+@@ -499,18 +539,38 @@ void retro_init(void)
+ 			strcpy(javaExe, "java");
+ #endif
+ 	}
++#else
++	strcpy(javaExe, "android-art");
++#endif
+ 	char *params[] = { javaExe, "-jar", outPath, resArg[0], resArg[1], rotateArg, phoneArg, fpsArg, soundArg, NULL };
+ 
+ 	log_fn(RETRO_LOG_INFO, "Passing params: %s | %s | %s | %s | %s | %s \n", *(params+3),
+ 		*(params+4), *(params+5), *(params+6), *(params+7), *(params+8));
+ 	log_fn(RETRO_LOG_INFO, "Preparing to open FreeJ2ME's Java app (make sure freej2me-lr.jar is inside system/).\n");
+ 
+-#ifdef __linux__
++#if defined(__ANDROID__)
++	javaProcess = javaOpen(params[0], params);
++	int t = 0;
++	int status = 0;
++	if (javaProcess == -2)
++	{
++		struct retro_keyboard_callback kb = { Keyboard };
++		Environ(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &kb);
++		return;
++	}
++	while(status<1 && isRunning(javaProcess))
++	{
++		status = read_from_pipe(pRead[0], &t, 1);
++		if(status<0 && errno != EAGAIN) { quit(EXIT_FAILURE); }
++	}
++	if(!isRunning(javaProcess)) { quit(EXIT_FAILURE); }
++#elif defined(__linux__)
+ 	javaProcess = javaOpen(params[0], params);
+ #elif _WIN32
+ 	javaOpen(params[2], params);
+ #endif
+ 
++#if !defined(__ANDROID__)
+ 	/* wait for java process */
+ 	int t = 0;
+ 	int status = 0;
+@@ -532,6 +592,7 @@ void retro_init(void)
+ 	if(!isRunning()) { quit(EXIT_FAILURE); }
+ #endif
+ 
++#endif
+ 	/* Setup keyboard input */
+ 	struct retro_keyboard_callback kb = { Keyboard };
+ 	Environ(RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK, &kb);
+@@ -545,15 +606,23 @@ bool retro_load_game(const struct retro_game_info *info)
+ 	/* Game info is passed to a global variable to enable restarts */
+ 	gameinfo = *info;
+ 	/* Send savepath to java */
+-	char *savepath;
++#if defined(__ANDROID__)
++	if (javaProcess <= 0 || !isRunning(javaProcess))
++	{
++		log_fn(RETRO_LOG_ERROR, "Android J2ME bridge unavailable for %s\n", info && info->path ? info->path : "(null)");
++		return false;
++	}
++#endif
++	char *savepath = NULL;
+ 	Environ(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &savepath);
+-	len = strlen(savepath);
++	len = savepath ? strlen(savepath) : 0;
+ 
+ 	if(len==0)
+ 	{
+ 		Environ(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &savepath);
+-		len = strlen(savepath);
++		len = savepath ? strlen(savepath) : 0;
+ 	}
++	if (!savepath) { savepath = "."; len = 1; }
+ 
+ 	len += 10;
+ 
+@@ -982,7 +1051,53 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {  }
+ 
+ 
+ /* Java Process */
+-#ifdef __linux__
++#if defined(__ANDROID__)
++int javaOpen(char *cmd, char **params)
++{
++	RetroboxJ2meSpawnFn spawn_fn = (RetroboxJ2meSpawnFn)find_retrobox_android_symbol("retrobox_android_j2me_spawn");
++	int argc = 0;
++	int read_fd = -1;
++	int write_fd = -1;
++	int sid = -1;
++	(void)cmd;
++	if (!spawn_fn)
++	{
++		log_fn(RETRO_LOG_INFO, "retrobox_android_j2me_spawn not loaded; deferring Android J2ME launch.\n");
++		return -2;
++	}
++	while (params && params[argc]) argc++;
++	sid = spawn_fn(argc, (const char *const *)params, &read_fd, &write_fd);
++	if (sid <= 0 || read_fd < 0 || write_fd < 0)
++	{
++		log_fn(RETRO_LOG_ERROR, "retrobox_android_j2me_spawn failed (sid=%d).\n", sid);
++		return -1;
++	}
++	pRead[0] = read_fd;
++	pRead[1] = -1;
++	pWrite[0] = -1;
++	pWrite[1] = write_fd;
++	booted = true;
++	log_fn(RETRO_LOG_INFO, "Connected Android J2ME service session=%d.\n", sid);
++	return sid;
++}
++
++bool isRunning(int pid)
++{
++	struct pollfd pfd;
++	int avail = 0;
++	if (pid <= 0 || pRead[0] < 0)
++		return false;
++	pfd.fd = pRead[0];
++	pfd.events = POLLERR | POLLHUP;
++	pfd.revents = 0;
++	if (poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)))
++	{
++		if (ioctl(pRead[0], FIONREAD, &avail) != 0 || avail == 0)
++			return false;
++	}
++	return true;
++}
++#elif defined(__linux__)
+ pid_t javaOpen(char *cmd, char **params)
+ {
+     pid_t pid;
+diff --git a/src/org/recompile/awt/Canvas.java b/src/org/recompile/awt/Canvas.java
+new file mode 100644
+index 0000000..8b4ff75
+--- /dev/null
++++ b/src/org/recompile/awt/Canvas.java
+@@ -0,0 +1,2 @@
++package org.recompile.awt;
++public class Canvas {}
+diff --git a/src/org/recompile/awt/Color.java b/src/org/recompile/awt/Color.java
+new file mode 100644
+index 0000000..f2b005f
+--- /dev/null
++++ b/src/org/recompile/awt/Color.java
+@@ -0,0 +1,29 @@
++package org.recompile.awt;
++
++public class Color {
++    public static final Color BLACK = new Color(0, 0, 0);
++    public static final Color WHITE = new Color(255, 255, 255);
++    public static final Color RED = new Color(255, 0, 0);
++    public static final Color GREEN = new Color(0, 255, 0);
++    public static final Color BLUE = new Color(0, 0, 255);
++
++    private final int argb;
++
++    public Color(int r, int g, int b) {
++        this(r, g, b, 255);
++    }
++
++    public Color(int r, int g, int b, int a) {
++        this.argb = ((a & 0xFF) << 24) | ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF);
++    }
++
++    public Color(int rgb, boolean hasAlpha) {
++        this.argb = hasAlpha ? rgb : (0xFF000000 | rgb);
++    }
++
++    public int getRGB() { return argb; }
++    public int getAlpha() { return (argb >>> 24) & 0xFF; }
++    public int getRed() { return (argb >>> 16) & 0xFF; }
++    public int getGreen() { return (argb >>> 8) & 0xFF; }
++    public int getBlue() { return argb & 0xFF; }
++}
+diff --git a/src/org/recompile/awt/Font.java b/src/org/recompile/awt/Font.java
+new file mode 100644
+index 0000000..bafcc3e
+--- /dev/null
++++ b/src/org/recompile/awt/Font.java
+@@ -0,0 +1,50 @@
++package org.recompile.awt;
++
++import android.graphics.Typeface;
++import java.util.Map;
++import org.recompile.awt.font.TextAttribute;
++
++public class Font {
++    public static final String SANS_SERIF = "SansSerif";
++    public static final String MONOSPACED = "Monospace";
++    public static final int PLAIN = 0;
++    public static final int BOLD = 1;
++    public static final int ITALIC = 2;
++
++    private final String name;
++    private final int style;
++    private final int size;
++    private final boolean underline;
++    private final Typeface typeface;
++
++    public Font(String name, int style, int size) {
++        this(name, style, size, false);
++    }
++
++    private Font(String name, int style, int size, boolean underline) {
++        this.name = name == null ? SANS_SERIF : name;
++        this.style = style;
++        this.size = Math.max(8, size);
++        this.underline = underline;
++        Typeface base = MONOSPACED.equals(this.name) ? Typeface.MONOSPACE : Typeface.SANS_SERIF;
++        int tfStyle = Typeface.NORMAL;
++        if ((style & BOLD) != 0 && (style & ITALIC) != 0) tfStyle = Typeface.BOLD_ITALIC;
++        else if ((style & BOLD) != 0) tfStyle = Typeface.BOLD;
++        else if ((style & ITALIC) != 0) tfStyle = Typeface.ITALIC;
++        this.typeface = Typeface.create(base, tfStyle);
++    }
++
++    public Font deriveFont(Map<?, ?> attrs) {
++        boolean ul = this.underline;
++        if (attrs != null && attrs.containsKey(TextAttribute.UNDERLINE)) {
++            ul = TextAttribute.UNDERLINE_ON.equals(attrs.get(TextAttribute.UNDERLINE));
++        }
++        return new Font(name, style, size, ul);
++    }
++
++    public String getName() { return name; }
++    public int getStyle() { return style; }
++    public int getSize() { return size; }
++    public boolean isUnderline() { return underline; }
++    public Typeface getTypeface() { return typeface; }
++}
+diff --git a/src/org/recompile/awt/FontMetrics.java b/src/org/recompile/awt/FontMetrics.java
+new file mode 100644
+index 0000000..dbd3974
+--- /dev/null
++++ b/src/org/recompile/awt/FontMetrics.java
+@@ -0,0 +1,31 @@
++package org.recompile.awt;
++
++import android.graphics.Paint;
++
++public class FontMetrics {
++    private final Paint paint;
++    private final Paint.FontMetricsInt fm;
++
++    public FontMetrics(Paint sourcePaint) {
++        this.paint = new Paint(sourcePaint);
++        this.fm = this.paint.getFontMetricsInt();
++    }
++
++    public int stringWidth(String str) {
++        if (str == null || str.isEmpty()) return 0;
++        return Math.round(paint.measureText(str));
++    }
++
++    public int getAscent() {
++        return Math.max(1, -fm.ascent);
++    }
++
++    public int getDescent() {
++        return Math.max(0, fm.descent);
++    }
++
++    public int getHeight() {
++        int h = fm.descent - fm.ascent;
++        return Math.max(1, h);
++    }
++}
+diff --git a/src/org/recompile/awt/Graphics.java b/src/org/recompile/awt/Graphics.java
+new file mode 100644
+index 0000000..f7838a8
+--- /dev/null
++++ b/src/org/recompile/awt/Graphics.java
+@@ -0,0 +1,28 @@
++package org.recompile.awt;
++
++import org.recompile.awt.geom.AffineTransform;
++
++public abstract class Graphics {
++    public abstract void clearRect(int x, int y, int width, int height);
++    public abstract void setBackground(Color color);
++    public abstract void setColor(Color color);
++    public abstract void setFont(Font font);
++    public abstract FontMetrics getFontMetrics();
++    public abstract void setClip(int x, int y, int width, int height);
++    public abstract void clipRect(int x, int y, int width, int height);
++    public abstract Rectangle getClipBounds();
++    public abstract void translate(int x, int y);
++    public abstract void drawLine(int x1, int y1, int x2, int y2);
++    public abstract void drawRect(int x, int y, int width, int height);
++    public abstract void fillRect(int x, int y, int width, int height);
++    public abstract void drawRoundRect(int x, int y, int width, int height, int arcWidth, int arcHeight);
++    public abstract void fillRoundRect(int x, int y, int width, int height, int arcWidth, int arcHeight);
++    public abstract void drawArc(int x, int y, int width, int height, int startAngle, int arcAngle);
++    public abstract void fillArc(int x, int y, int width, int height, int startAngle, int arcAngle);
++    public abstract void drawPolygon(int[] xPoints, int[] yPoints, int nPoints);
++    public abstract void fillPolygon(int[] xPoints, int[] yPoints, int nPoints);
++    public abstract void drawString(String str, int x, int y);
++    public abstract void drawImage(Image img, int x, int y, Object observer);
++    public abstract void drawImage(Image img, int x, int y, int width, int height, Object observer);
++    public abstract void drawImage(Image img, AffineTransform xform, Object observer);
++}
+diff --git a/src/org/recompile/awt/Graphics2D.java b/src/org/recompile/awt/Graphics2D.java
+new file mode 100644
+index 0000000..00e8bd8
+--- /dev/null
++++ b/src/org/recompile/awt/Graphics2D.java
+@@ -0,0 +1,202 @@
++package org.recompile.awt;
++
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.PorterDuff;
++import android.graphics.PorterDuffXfermode;
++import android.graphics.Rect;
++import android.graphics.RectF;
++import org.recompile.awt.geom.AffineTransform;
++import org.recompile.awt.image.BufferedImage;
++
++public class Graphics2D extends Graphics {
++    private final Bitmap bitmap;
++    private final Canvas canvas;
++    private final Paint drawPaint = new Paint();
++    private final Paint textPaint = new Paint();
++    private final Paint clearPaint = new Paint();
++    private final Paint bitmapPaint = new Paint();
++    private final int baseSave;
++    private int tx = 0;
++    private int ty = 0;
++    private final Rect clipRect;
++    private Color background = new Color(0, 0, 0, 0);
++    private Font font = new Font(Font.SANS_SERIF, Font.PLAIN, 12);
++
++    public Graphics2D(Bitmap bitmap) {
++        this.bitmap = bitmap;
++        this.canvas = new Canvas(bitmap);
++        this.baseSave = this.canvas.save();
++        this.clipRect = new Rect(0, 0, bitmap.getWidth(), bitmap.getHeight());
++        this.drawPaint.setAntiAlias(false);
++        this.drawPaint.setStrokeWidth(1f);
++        this.textPaint.setAntiAlias(true);
++        this.clearPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
++        this.clearPaint.setColor(0);
++        this.bitmapPaint.setFilterBitmap(false);
++        this.bitmapPaint.setAntiAlias(false);
++        applyFont();
++    }
++
++    private void applyFont() {
++        textPaint.setTypeface(font.getTypeface());
++        textPaint.setTextSize(font.getSize());
++        textPaint.setUnderlineText(font.isUnderline());
++    }
++
++    private void applyStateToCanvas() {
++        canvas.restoreToCount(baseSave);
++        canvas.save();
++        canvas.clipRect(
++            clipRect.left + tx,
++            clipRect.top + ty,
++            clipRect.right + tx,
++            clipRect.bottom + ty
++        );
++        canvas.translate(tx, ty);
++    }
++
++    public void setBackground(Color color) {
++        this.background = color != null ? color : new Color(0, 0, 0, 0);
++        this.clearPaint.setColor(this.background.getRGB());
++    }
++
++    public void clearRect(int x, int y, int width, int height) {
++        canvas.drawRect(x, y, x + width, y + height, clearPaint);
++    }
++
++    public void setColor(Color color) {
++        int argb = color != null ? color.getRGB() : 0xFF000000;
++        drawPaint.setColor(argb);
++        textPaint.setColor(argb);
++    }
++
++    public void setFont(Font font) {
++        if (font != null) {
++            this.font = font;
++            applyFont();
++        }
++    }
++
++    public FontMetrics getFontMetrics() {
++        return new FontMetrics(textPaint);
++    }
++
++    public void setClip(int x, int y, int width, int height) {
++        int right = x + Math.max(0, width);
++        int bottom = y + Math.max(0, height);
++        clipRect.set(x, y, right, bottom);
++        applyStateToCanvas();
++    }
++
++    public void clipRect(int x, int y, int width, int height) {
++        Rect next = new Rect(x, y, x + Math.max(0, width), y + Math.max(0, height));
++        if (!clipRect.intersect(next)) {
++            clipRect.set(0, 0, 0, 0);
++        }
++        applyStateToCanvas();
++    }
++
++    public Rectangle getClipBounds() {
++        return new Rectangle(clipRect.left, clipRect.top, clipRect.width(), clipRect.height());
++    }
++
++    public void translate(int x, int y) {
++        tx += x;
++        ty += y;
++        clipRect.offset(-x, -y);
++        applyStateToCanvas();
++    }
++
++    public void drawLine(int x1, int y1, int x2, int y2) {
++        drawPaint.setStyle(Paint.Style.STROKE);
++        canvas.drawLine(x1, y1, x2, y2, drawPaint);
++    }
++
++    public void drawRect(int x, int y, int width, int height) {
++        if (width < 0 || height < 0) return;
++        drawPaint.setStyle(Paint.Style.STROKE);
++        canvas.drawRect(x, y, x + width, y + height, drawPaint);
++    }
++
++    public void fillRect(int x, int y, int width, int height) {
++        if (width <= 0 || height <= 0) return;
++        drawPaint.setStyle(Paint.Style.FILL);
++        canvas.drawRect(x, y, x + width, y + height, drawPaint);
++    }
++
++    public void drawRoundRect(int x, int y, int width, int height, int arcWidth, int arcHeight) {
++        if (width < 0 || height < 0) return;
++        drawPaint.setStyle(Paint.Style.STROKE);
++        canvas.drawRoundRect(new RectF(x, y, x + width, y + height), arcWidth / 2f, arcHeight / 2f, drawPaint);
++    }
++
++    public void fillRoundRect(int x, int y, int width, int height, int arcWidth, int arcHeight) {
++        if (width <= 0 || height <= 0) return;
++        drawPaint.setStyle(Paint.Style.FILL);
++        canvas.drawRoundRect(new RectF(x, y, x + width, y + height), arcWidth / 2f, arcHeight / 2f, drawPaint);
++    }
++
++    public void drawArc(int x, int y, int width, int height, int startAngle, int arcAngle) {
++        drawPaint.setStyle(Paint.Style.STROKE);
++        canvas.drawArc(new RectF(x, y, x + width, y + height), -startAngle, -arcAngle, false, drawPaint);
++    }
++
++    public void fillArc(int x, int y, int width, int height, int startAngle, int arcAngle) {
++        drawPaint.setStyle(Paint.Style.FILL);
++        canvas.drawArc(new RectF(x, y, x + width, y + height), -startAngle, -arcAngle, true, drawPaint);
++    }
++
++    public void drawPolygon(int[] xPoints, int[] yPoints, int nPoints) {
++        if (nPoints < 2) return;
++        drawPaint.setStyle(Paint.Style.STROKE);
++        Path p = new Path();
++        p.moveTo(xPoints[0], yPoints[0]);
++        for (int i = 1; i < nPoints; i++) p.lineTo(xPoints[i], yPoints[i]);
++        p.close();
++        canvas.drawPath(p, drawPaint);
++    }
++
++    public void fillPolygon(int[] xPoints, int[] yPoints, int nPoints) {
++        if (nPoints < 3) return;
++        drawPaint.setStyle(Paint.Style.FILL);
++        Path p = new Path();
++        p.moveTo(xPoints[0], yPoints[0]);
++        for (int i = 1; i < nPoints; i++) p.lineTo(xPoints[i], yPoints[i]);
++        p.close();
++        canvas.drawPath(p, drawPaint);
++    }
++
++    public void drawString(String str, int x, int y) {
++        if (str != null && !str.isEmpty()) {
++            canvas.drawText(str, x, y, textPaint);
++        }
++    }
++
++    public void drawImage(Image img, int x, int y, Object observer) {
++        if (img instanceof BufferedImage) {
++            Bitmap b = ((BufferedImage) img).getAndroidBitmap();
++            if (b != null) canvas.drawBitmap(b, x, y, bitmapPaint);
++        }
++    }
++
++    public void drawImage(Image img, int x, int y, int width, int height, Object observer) {
++        if (img instanceof BufferedImage) {
++            Bitmap b = ((BufferedImage) img).getAndroidBitmap();
++            if (b != null) {
++                canvas.drawBitmap(b, null, new Rect(x, y, x + width, y + height), bitmapPaint);
++            }
++        }
++    }
++
++    public void drawImage(Image img, AffineTransform xform, Object observer) {
++        if (img instanceof BufferedImage) {
++            Bitmap b = ((BufferedImage) img).getAndroidBitmap();
++            if (b != null) {
++                canvas.drawBitmap(b, xform != null ? xform.toAndroidMatrix() : new android.graphics.Matrix(), bitmapPaint);
++            }
++        }
++    }
++}
+diff --git a/src/org/recompile/awt/Image.java b/src/org/recompile/awt/Image.java
+new file mode 100644
+index 0000000..99c94bc
+--- /dev/null
++++ b/src/org/recompile/awt/Image.java
+@@ -0,0 +1,5 @@
++package org.recompile.awt;
++public abstract class Image {
++    public abstract int getWidth();
++    public abstract int getHeight();
++}
+diff --git a/src/org/recompile/awt/Rectangle.java b/src/org/recompile/awt/Rectangle.java
+new file mode 100644
+index 0000000..5090647
+--- /dev/null
++++ b/src/org/recompile/awt/Rectangle.java
+@@ -0,0 +1,15 @@
++package org.recompile.awt;
++
++public class Rectangle implements Shape {
++    public int x, y, width, height;
++
++    public Rectangle() {}
++    public Rectangle(int x, int y, int width, int height) {
++        this.x = x; this.y = y; this.width = width; this.height = height;
++    }
++
++    public double getX() { return x; }
++    public double getY() { return y; }
++    public double getWidth() { return width; }
++    public double getHeight() { return height; }
++}
+diff --git a/src/org/recompile/awt/Shape.java b/src/org/recompile/awt/Shape.java
+new file mode 100644
+index 0000000..3ff24e2
+--- /dev/null
++++ b/src/org/recompile/awt/Shape.java
+@@ -0,0 +1,2 @@
++package org.recompile.awt;
++public interface Shape {}
+diff --git a/src/org/recompile/awt/event/KeyEvent.java b/src/org/recompile/awt/event/KeyEvent.java
+new file mode 100644
+index 0000000..5c5b72e
+--- /dev/null
++++ b/src/org/recompile/awt/event/KeyEvent.java
+@@ -0,0 +1,2 @@
++package org.recompile.awt.event;
++public class KeyEvent {}
+diff --git a/src/org/recompile/awt/font/TextAttribute.java b/src/org/recompile/awt/font/TextAttribute.java
+new file mode 100644
+index 0000000..9b21871
+--- /dev/null
++++ b/src/org/recompile/awt/font/TextAttribute.java
+@@ -0,0 +1,9 @@
++package org.recompile.awt.font;
++
++public final class TextAttribute {
++    public static final TextAttribute UNDERLINE = new TextAttribute("underline");
++    public static final Integer UNDERLINE_ON = Integer.valueOf(0);
++    private final String name;
++    private TextAttribute(String name) { this.name = name; }
++    public String toString() { return name; }
++}
+diff --git a/src/org/recompile/awt/geom/AffineTransform.java b/src/org/recompile/awt/geom/AffineTransform.java
+new file mode 100644
+index 0000000..b4697b8
+--- /dev/null
++++ b/src/org/recompile/awt/geom/AffineTransform.java
+@@ -0,0 +1,23 @@
++package org.recompile.awt.geom;
++
++import android.graphics.Matrix;
++
++public class AffineTransform {
++    private final Matrix matrix = new Matrix();
++
++    public void translate(double tx, double ty) {
++        matrix.preTranslate((float) tx, (float) ty);
++    }
++
++    public void rotate(double theta) {
++        matrix.preRotate((float) Math.toDegrees(theta));
++    }
++
++    public void scale(double sx, double sy) {
++        matrix.preScale((float) sx, (float) sy);
++    }
++
++    public Matrix toAndroidMatrix() {
++        return matrix;
++    }
++}
+diff --git a/src/org/recompile/awt/image/BufferedImage.java b/src/org/recompile/awt/image/BufferedImage.java
+new file mode 100644
+index 0000000..9ee8dc3
+--- /dev/null
++++ b/src/org/recompile/awt/image/BufferedImage.java
+@@ -0,0 +1,72 @@
++package org.recompile.awt.image;
++
++import android.graphics.Bitmap;
++import org.recompile.awt.Graphics;
++import org.recompile.awt.Graphics2D;
++import org.recompile.awt.Image;
++
++public class BufferedImage extends Image {
++    public static final int TYPE_INT_RGB = 1;
++    public static final int TYPE_INT_ARGB = 2;
++
++    private final Bitmap bitmap;
++
++    public BufferedImage(int width, int height, int imageType) {
++        int w = Math.max(1, width);
++        int h = Math.max(1, height);
++        this.bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
++    }
++
++    public BufferedImage(Bitmap existing) {
++        if (existing.getConfig() != Bitmap.Config.ARGB_8888 || !existing.isMutable()) {
++            this.bitmap = existing.copy(Bitmap.Config.ARGB_8888, true);
++        } else {
++            this.bitmap = existing;
++        }
++    }
++
++    public Bitmap getAndroidBitmap() { return bitmap; }
++
++    public int getWidth() { return bitmap.getWidth(); }
++    public int getHeight() { return bitmap.getHeight(); }
++
++    public Graphics2D createGraphics() {
++        return new Graphics2D(bitmap);
++    }
++
++    public Graphics getGraphics() {
++        return createGraphics();
++    }
++
++    public BufferedImage getSubimage(int x, int y, int w, int h) {
++        int sx = Math.max(0, Math.min(x, bitmap.getWidth() - 1));
++        int sy = Math.max(0, Math.min(y, bitmap.getHeight() - 1));
++        int sw = Math.max(1, Math.min(w, bitmap.getWidth() - sx));
++        int sh = Math.max(1, Math.min(h, bitmap.getHeight() - sy));
++        Bitmap sub = Bitmap.createBitmap(bitmap, sx, sy, sw, sh);
++        return new BufferedImage(sub);
++    }
++
++    public int getRGB(int x, int y) {
++        if (x < 0 || y < 0 || x >= bitmap.getWidth() || y >= bitmap.getHeight()) return 0;
++        return bitmap.getPixel(x, y);
++    }
++
++    public int[] getRGB(int startX, int startY, int w, int h, int[] rgbArray, int offset, int scansize) {
++        if (rgbArray == null) {
++            rgbArray = new int[offset + h * scansize];
++        }
++        bitmap.getPixels(rgbArray, offset, scansize, startX, startY, w, h);
++        return rgbArray;
++    }
++
++    public void setRGB(int x, int y, int rgb) {
++        if (x >= 0 && y >= 0 && x < bitmap.getWidth() && y < bitmap.getHeight()) {
++            bitmap.setPixel(x, y, rgb);
++        }
++    }
++
++    public void setRGB(int startX, int startY, int w, int h, int[] rgbArray, int offset, int scansize) {
++        bitmap.setPixels(rgbArray, offset, scansize, startX, startY, w, h);
++    }
++}
+diff --git a/src/org/recompile/freej2me/Config.java b/src/org/recompile/freej2me/Config.java
+index b994923..5264e2e 100644
+--- a/src/org/recompile/freej2me/Config.java
++++ b/src/org/recompile/freej2me/Config.java
+@@ -18,7 +18,7 @@ package org.recompile.freej2me;
+ 
+ import java.util.ArrayList;
+ import java.util.HashMap;
+-import java.awt.image.BufferedImage;
++import org.recompile.awt.image.BufferedImage;
+ 
+ import java.io.File;
+ import java.io.BufferedReader;
+diff --git a/src/org/recompile/freej2me/Libretro.java b/src/org/recompile/freej2me/Libretro.java
+index de1017c..441ee3c 100644
+--- a/src/org/recompile/freej2me/Libretro.java
++++ b/src/org/recompile/freej2me/Libretro.java
+@@ -18,11 +18,11 @@ package org.recompile.freej2me;
+ 
+ import org.recompile.mobile.*;
+ 
+-import java.awt.Image;
+-import java.awt.Canvas;
+-import java.awt.Graphics;
+-import java.awt.Graphics2D;
+-import java.awt.image.BufferedImage;
++import org.recompile.awt.Image;
++import org.recompile.awt.Canvas;
++import org.recompile.awt.Graphics;
++import org.recompile.awt.Graphics2D;
++import org.recompile.awt.image.BufferedImage;
+ 
+ import java.util.Arrays;
+ import java.util.Timer;
+@@ -35,6 +35,16 @@ import java.net.URL;
+ 
+ public class Libretro
+ {
++	public static volatile InputStream retroIn = System.in;
++	public static volatile OutputStream retroOut = System.out;
++
++	public static void runAndroid(String args[], java.io.FileDescriptor inFd, java.io.FileDescriptor outFd, String dexCacheDir)
++	{
++		MIDletLoader.dexCacheDir = dexCacheDir;
++		retroIn = new java.io.FileInputStream(inFd);
++		retroOut = new java.io.FileOutputStream(outFd);
++		new Libretro(args);
++	}
+ 	private int lcdWidth;
+ 	private int lcdHeight;
+ 
+@@ -126,8 +136,7 @@ public class Libretro
+ 		
+ 		Mobile.getPlatform().setPainter(painter);
+ 
+-		System.out.println("+READY");
+-		System.out.flush();
++		try { retroOut.write("+READY\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII)); retroOut.flush(); } catch (Exception ignored) {}
+ 	}
+ 
+ 	private class LibretroIO
+@@ -163,8 +172,8 @@ public class Libretro
+ 				{
+ 					while(true)
+ 					{
+-						bin = System.in.read();
+-						if(bin==-1) { return; }
++						bin = retroIn.read();
++						if(bin==-1) { keytimer.cancel(); System.exit(0); return; }
+ 						//System.out.print(" "+bin);
+ 						din[count] = (int)(bin & 0xFF);
+ 						count++;
+@@ -249,7 +258,7 @@ public class Libretro
+ 									path = new StringBuilder();
+ 									for(int i=0; i<code; i++)
+ 									{
+-										bin = System.in.read();
++										bin = retroIn.read();
+ 										path.append((char)bin);
+ 									}
+ 													/* C side sends UTF-8 bytes; StringBuilder stored them as ISO-8859-1 chars */
+@@ -294,7 +303,7 @@ public class Libretro
+ 									path = new StringBuilder();
+ 									for(int i=0; i<code; i++)
+ 									{
+-										bin = System.in.read();
++										bin = retroIn.read();
+ 										path.append((char)bin);
+ 									}
+ 									Mobile.getPlatform().dataPath = new String(path.toString().getBytes(java.nio.charset.StandardCharsets.ISO_8859_1), java.nio.charset.StandardCharsets.UTF_8);
+@@ -305,7 +314,7 @@ public class Libretro
+ 									cfgs = new StringBuilder();
+ 									for(int i=0; i<code; i++)
+ 									{
+-										bin = System.in.read();
++										bin = retroIn.read();
+ 										cfgs.append((char)bin);
+ 									}
+ 									String cfgvars = cfgs.toString();
+@@ -368,9 +377,9 @@ public class Libretro
+ 										frameHeader[3] = (byte)((lcdHeight>>8)&0xFF);
+ 										frameHeader[4] = (byte)((lcdHeight)&0xFF);
+ 										//frameHeader[5] = rotate - set from config
+-										System.out.write(frameHeader, 0, 6);
+-										System.out.write(frameBuffer, 0, bufferLength);
+-										System.out.flush();
++										retroOut.write(frameHeader, 0, 6);
++										retroOut.write(frameBuffer, 0, bufferLength);
++										retroOut.flush();
+ 									}
+ 									catch (Exception e)
+ 									{
+diff --git a/src/org/recompile/freej2me/ScreenShot.java b/src/org/recompile/freej2me/ScreenShot.java
+index 13944d3..03bed34 100644
+--- a/src/org/recompile/freej2me/ScreenShot.java
++++ b/src/org/recompile/freej2me/ScreenShot.java
+@@ -20,7 +20,7 @@ import org.recompile.mobile.*;
+ 
+ import java.io.File;
+ import java.io.InputStream;
+-import javax.imageio.ImageIO;
++import org.recompile.imageio.ImageIO;
+ import java.lang.Exception;
+ import java.util.Date;
+ import java.text.SimpleDateFormat;
+diff --git a/src/org/recompile/imageio/ImageIO.java b/src/org/recompile/imageio/ImageIO.java
+new file mode 100644
+index 0000000..0b7f476
+--- /dev/null
++++ b/src/org/recompile/imageio/ImageIO.java
+@@ -0,0 +1,33 @@
++package org.recompile.imageio;
++
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import org.recompile.awt.image.BufferedImage;
++
++public final class ImageIO {
++    public static BufferedImage read(InputStream input) throws IOException {
++        if (input == null) return null;
++        ByteArrayOutputStream baos = new ByteArrayOutputStream();
++        byte[] buf = new byte[4096];
++        int n;
++        while ((n = input.read(buf)) >= 0) {
++            baos.write(buf, 0, n);
++        }
++        byte[] data = baos.toByteArray();
++        Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length);
++        if (bmp == null) return null;
++        return new BufferedImage(bmp);
++    }
++
++    public static boolean write(BufferedImage im, String formatName, File output) throws IOException {
++        if (im == null || output == null) return false;
++        try (FileOutputStream fos = new FileOutputStream(output)) {
++            return im.getAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, fos);
++        }
++    }
++}
+diff --git a/src/org/recompile/mobile/MIDletLoader.java b/src/org/recompile/mobile/MIDletLoader.java
+index 527bc3a..46e527e 100644
+--- a/src/org/recompile/mobile/MIDletLoader.java
++++ b/src/org/recompile/mobile/MIDletLoader.java
+@@ -66,7 +66,7 @@ public class MIDletLoader extends URLClassLoader
+ 
+ 	public MIDletLoader(URL urls[])
+ 	{
+-		super(urls);
++		super(urls, MIDletLoader.class.getClassLoader());
+ 
+ 		try
+ 		{
+@@ -105,7 +105,8 @@ public class MIDletLoader extends URLClassLoader
+ 
+ 		try
+ 		{
+-			mainClass = Class.forName(className, true, this);
++			initDexLoader();
++			mainClass = Class.forName(className, true, dexLoader != null ? dexLoader : this);
+ 
+ 			Constructor constructor;
+ 			constructor = mainClass.getConstructor();
+@@ -140,7 +141,7 @@ public class MIDletLoader extends URLClassLoader
+ 						throw e;
+ 					}
+ 
+-					mainClass = Class.forName(mainClass.getName(), true, this);
++					mainClass = Class.forName(mainClass.getName(), true, dexLoader != null ? dexLoader : this);
+ 				}
+ 			}
+ 		}
+@@ -357,13 +358,73 @@ public class MIDletLoader extends URLClassLoader
+ 	}
+ 
+ 
+-	protected Class findClass(String name) throws ClassNotFoundException
++
++	private ClassLoader dexLoader;
++	private final ThreadLocal<Boolean> inDexFind = new ThreadLocal<Boolean>();
++	public static String dexCacheDir = null;
++
++	private void initDexLoader() throws Exception
+ 	{
+-		InputStream stream;
+-		String resource;
+-		byte[] code;
++		if (dexLoader != null) return;
++		URL[] jarUrls = getURLs();
++		if (jarUrls == null || jarUrls.length == 0) return;
++		java.io.File jarFile = new java.io.File(jarUrls[0].toURI());
++		java.io.File cachedDex = null;
++		if (dexCacheDir != null && !dexCacheDir.isEmpty())
++		{
++			java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
++			try (java.io.FileInputStream fis = new java.io.FileInputStream(jarFile))
++			{
++				byte[] b = new byte[16384]; int n;
++				while ((n = fis.read(b)) > 0) md.update(b, 0, n);
++			}
++			StringBuilder sb = new StringBuilder();
++			for (byte by : md.digest()) sb.append(String.format("%02x", by));
++			java.io.File dir = new java.io.File(dexCacheDir); dir.mkdirs();
++			cachedDex = new java.io.File(dir, sb.toString() + ".dex");
++		}
++		byte[] dexBytes = null;
++		if (cachedDex != null && cachedDex.isFile() && cachedDex.length() > 0)
++		{
++			dexBytes = java.nio.file.Files.readAllBytes(cachedDex.toPath());
++		}
++		else
++		{
++			com.android.dx.command.dexer.DxContext dxCtx = new com.android.dx.command.dexer.DxContext();
++			com.android.dx.dex.DexOptions dexOpts = new com.android.dx.dex.DexOptions();
++			dexOpts.minSdkVersion = 26;
++			com.android.dx.dex.cf.CfOptions cfOpts = new com.android.dx.dex.cf.CfOptions();
++			cfOpts.strictNameCheck = false; cfOpts.localInfo = false; cfOpts.optimize = true; cfOpts.positionInfo = 1;
++			com.android.dx.dex.file.DexFile dexFile = new com.android.dx.dex.file.DexFile(dexOpts);
++			try (java.util.jar.JarFile jf = new java.util.jar.JarFile(jarFile))
++			{
++				java.util.Enumeration<java.util.jar.JarEntry> en = jf.entries();
++				while (en.hasMoreElements())
++				{
++					java.util.jar.JarEntry je = en.nextElement();
++					if (je.isDirectory() || !je.getName().endsWith(".class")) continue;
++					byte[] code;
++					try (InputStream cis = jf.getInputStream(je)) { code = instrument(cis); }
++					try
++					{
++						com.android.dx.cf.direct.DirectClassFile cf = new com.android.dx.cf.direct.DirectClassFile(code, je.getName(), false);
++						cf.setAttributeFactory(com.android.dx.cf.direct.StdAttributeFactory.THE_ONE);
++						dexFile.add(com.android.dx.dex.cf.CfTranslator.translate(dxCtx, cf, code, cfOpts, dexOpts, dexFile));
++					} catch (Throwable t) { System.out.println("DEX warn " + je.getName() + ": " + t); }
++				}
++			}
++			dexBytes = dexFile.toDex(null, false);
++			if (cachedDex != null && dexBytes != null && dexBytes.length > 0) java.nio.file.Files.write(cachedDex.toPath(), dexBytes);
++		}
++		dexLoader = new dalvik.system.InMemoryDexClassLoader(java.nio.ByteBuffer.wrap(dexBytes), this);
++	}
+ 
+-		//System.out.println("Load Class "+name);
++	protected Class findClass(String name) throws ClassNotFoundException
++	{
++		if (Boolean.TRUE.equals(inDexFind.get()))
++		{
++			throw new ClassNotFoundException(name);
++		}
+ 
+ 		if(
+ 			name.startsWith("java.") || name.startsWith("javax.") || name.startsWith("com.nokia") ||
+@@ -374,24 +435,28 @@ public class MIDletLoader extends URLClassLoader
+ 			throw new ClassNotFoundException(name);
+ 		}
+ 
+-		try
+-		{
+-			//System.out.println("Instrumenting Class "+name);
+-			resource = name.replace(".", "/") + ".class";
+-			stream = super.getResourceAsStream(resource);
+-			code = instrument(stream);
+-			return defineClass(name, code, 0, code.length);
+-		}
+-		catch (ClassNotFoundException e)
+-		{
+-			throw e;
+-		}
+-		catch (Exception e)
++		if (dexLoader != null)
+ 		{
+-			System.out.println("Error Adapting Class "+name);
+-			throw new ClassNotFoundException(name, e);
++			inDexFind.set(Boolean.TRUE);
++			try
++			{
++				return Class.forName(name, false, dexLoader);
++			}
++			catch (ClassNotFoundException e)
++			{
++				throw e;
++			}
++			catch (Exception e)
++			{
++				System.out.println("Error Adapting Class "+name);
++				throw new ClassNotFoundException(name, e);
++			}
++			finally
++			{
++				inDexFind.remove();
++			}
+ 		}
+-
++		throw new ClassNotFoundException(name);
+ 	}
+ 
+ 
+diff --git a/src/org/recompile/mobile/MobilePlatform.java b/src/org/recompile/mobile/MobilePlatform.java
+index 4fc4501..934b83e 100644
+--- a/src/org/recompile/mobile/MobilePlatform.java
++++ b/src/org/recompile/mobile/MobilePlatform.java
+@@ -19,7 +19,7 @@ package org.recompile.mobile;
+ import java.net.URL;
+ import java.io.InputStream;
+ 
+-import java.awt.event.KeyEvent;
++import org.recompile.awt.event.KeyEvent;
+ 
+ import javax.microedition.lcdui.Display;
+ import javax.microedition.lcdui.Canvas;
+@@ -27,7 +27,7 @@ import javax.microedition.lcdui.game.GameCanvas;
+ import javax.microedition.lcdui.Image;
+ import javax.microedition.m3g.Graphics3D;
+ 
+-import java.awt.image.BufferedImage;
++import org.recompile.awt.image.BufferedImage;
+ 
+ 
+ /*
+diff --git a/src/org/recompile/mobile/PlatformFont.java b/src/org/recompile/mobile/PlatformFont.java
+index a12fd99..44c57c2 100644
+--- a/src/org/recompile/mobile/PlatformFont.java
++++ b/src/org/recompile/mobile/PlatformFont.java
+@@ -18,9 +18,9 @@ package org.recompile.mobile;
+ 
+ import javax.microedition.lcdui.Font;
+ 
+-import java.awt.Graphics2D;
+-import java.awt.image.BufferedImage;
+-import java.awt.font.TextAttribute;
++import org.recompile.awt.Graphics2D;
++import org.recompile.awt.image.BufferedImage;
++import org.recompile.awt.font.TextAttribute;
+ 
+ import java.util.Hashtable;
+ import java.util.Map;
+@@ -29,15 +29,15 @@ public class PlatformFont
+ {
+ 	private Graphics2D gc;
+ 
+-	public java.awt.Font awtFont;
++	public org.recompile.awt.Font awtFont;
+ 
+ 	public PlatformFont(Font font)
+ 	{
+ 		// We'll use SansSerif for both SYSTEM and PROPORTIONAL
+-		String fontFace = java.awt.Font.SANS_SERIF;
+-		if(font.getFace() == Font.FACE_MONOSPACE) { fontFace = java.awt.Font.MONOSPACED; }
++		String fontFace = org.recompile.awt.Font.SANS_SERIF;
++		if(font.getFace() == Font.FACE_MONOSPACE) { fontFace = org.recompile.awt.Font.MONOSPACED; }
+ 
+-		awtFont = new java.awt.Font(fontFace, font.getStyle(), font.getPointSize());
++		awtFont = new org.recompile.awt.Font(fontFace, font.getStyle(), font.getPointSize());
+ 
+ 		// Standard java doesn't handle underlining the same way, so do it here
+ 		if((font.getStyle() & Font.STYLE_UNDERLINED) > 0)
+diff --git a/src/org/recompile/mobile/PlatformGraphics.java b/src/org/recompile/mobile/PlatformGraphics.java
+index 9586daf..a446e6b 100644
+--- a/src/org/recompile/mobile/PlatformGraphics.java
++++ b/src/org/recompile/mobile/PlatformGraphics.java
+@@ -24,10 +24,10 @@ import javax.microedition.lcdui.game.Sprite;
+ 
+ import com.nokia.mid.ui.DirectGraphics;
+ 
+-import java.awt.Color;
+-import java.awt.Graphics2D;
+-import java.awt.image.BufferedImage;
+-import java.awt.geom.AffineTransform;
++import org.recompile.awt.Color;
++import org.recompile.awt.Graphics2D;
++import org.recompile.awt.image.BufferedImage;
++import org.recompile.awt.geom.AffineTransform;
+ 
+ public class PlatformGraphics extends javax.microedition.lcdui.Graphics implements DirectGraphics
+ {
+diff --git a/src/org/recompile/mobile/PlatformImage.java b/src/org/recompile/mobile/PlatformImage.java
+index bd4e58f..5bd2524 100644
+--- a/src/org/recompile/mobile/PlatformImage.java
++++ b/src/org/recompile/mobile/PlatformImage.java
+@@ -27,10 +27,10 @@ import javax.microedition.lcdui.Graphics;
+ import javax.microedition.lcdui.game.Sprite;
+ import javax.microedition.lcdui.game.GameCanvas;
+ 
+-import javax.imageio.ImageIO;
+-import java.awt.Graphics2D;
+-import java.awt.image.BufferedImage;
+-import java.awt.geom.AffineTransform;
++import org.recompile.imageio.ImageIO;
++import org.recompile.awt.Graphics2D;
++import org.recompile.awt.image.BufferedImage;
++import org.recompile.awt.geom.AffineTransform;
+ 
+ public class PlatformImage extends javax.microedition.lcdui.Image
+ {
+diff --git a/src/org/recompile/mobile/PlatformPlayer.java b/src/org/recompile/mobile/PlatformPlayer.java
+index 6ece98d..7d333f8 100644
+--- a/src/org/recompile/mobile/PlatformPlayer.java
++++ b/src/org/recompile/mobile/PlatformPlayer.java
+@@ -20,12 +20,8 @@ import java.io.ByteArrayInputStream;
+ import java.io.InputStream;
+ import java.io.IOException;
+ import java.util.Vector;
+-import javax.sound.midi.MidiSystem;
+-import javax.sound.midi.Sequencer;
+-import javax.sound.sampled.AudioInputStream;
+-import javax.sound.sampled.AudioSystem;
+-import javax.sound.sampled.Clip;
+ 
++import org.recompile.sound.AndroidMediaPlayer;
+ import javax.microedition.media.Player;
+ import javax.microedition.media.PlayerListener;
+ 
+@@ -241,175 +237,101 @@ public class PlatformPlayer implements Player
+ 
+ 	private class midiPlayer extends audioplayer
+ 	{
+-		private Sequencer midi;
+-
+-		private int loops = 0;
+-
+-		private long tick = 0L;
++		private AndroidMediaPlayer media;
+ 
+ 		public midiPlayer(InputStream stream)
+ 		{
+-			try
+-			{
+-				midi = MidiSystem.getSequencer();
+-				midi.open();
+-				midi.setSequence(stream);
+-				state = Player.PREFETCHED;
+-			}
+-			catch (Exception e) 
+-			{ 
+-				System.out.println("Couldn't load MIDI file: " + e.getMessage());
+-				midi.close();
+-			}
++			media = new AndroidMediaPlayer(stream);
++			state = Player.PREFETCHED;
+ 		}
+ 
+ 		public void start()
+ 		{
+ 			if(isRunning()) { return; }
+-
+-			if(midi.getTickPosition() >= midi.getTickLength())
+-			{
+-				midi.setTickPosition(0);
+-			}
+-			tick = midi.getTickPosition();
+-			midi.start();
++			media.start();
+ 			state = Player.STARTED;
+-			notifyListeners(PlayerListener.STARTED, tick);
++			notifyListeners(PlayerListener.STARTED, media.getMediaTime());
+ 		}
+ 
+ 		public void stop()
+ 		{
+ 			if(!isRunning()) { return; }
+-			midi.stop();
++			media.stop();
+ 			state = Player.PREFETCHED;
+-			tick = midi.getTickPosition();
+-			notifyListeners(PlayerListener.STOPPED, tick);
++			notifyListeners(PlayerListener.STOPPED, media.getMediaTime());
+ 		}
++
+ 		public void deallocate()
+ 		{
+-			midi.close();
++			media.close();
+ 		}
+ 
+-		public void setLoopCount(int count)
+-		{
+-			loops = count;
+-			midi.setLoopCount(count);
+-		}
+-		public long setMediaTime(long now)
+-		{
+-			try
+-			{
+-				midi.setTickPosition(now);
+-			}
+-			catch (Exception e) { }
+-			return now;
+-		}
+-		public long getMediaTime()
+-		{
+-			return midi.getTickPosition();
+-		}
+-		public boolean isRunning()
+-		{
+-			return midi.isRunning();
+-		}
++		public void setLoopCount(int count) { media.setLoopCount(count); }
++		public long setMediaTime(long now) { return media.setMediaTime(now); }
++		public long getMediaTime() { return media.getMediaTime(); }
++		public boolean isRunning() { return media.isRunning(); }
+ 	}
+ 
+ 	private class wavPlayer extends audioplayer
+ 	{
+-		/* PCM WAV variables */
+-		private AudioInputStream wavStream;
+-		private Clip wavClip;
+-		/* IMA ADPCM WAV variables */
+ 		private WavImaAdpcmDecoder adpcmDec = new WavImaAdpcmDecoder();
+-		InputStream decodedStream;
+-		private int[] wavHeaderData = new int[4];
+-		
+-		/* Player control variables */
+-		private int loops = 0;
+-
+-		private long time = 0L;
++		private AndroidMediaPlayer media;
+ 
+ 		public wavPlayer(InputStream stream)
+ 		{
+ 			try
+ 			{
+-				/*
+-				 * A wav header is generally 44-bytes long, and it is what we need to read in order to get
+-				 * the stream's format, frame size, bit rate, number of channels, etc. which gives us information
+-				 * on the kind of codec needed to play or decode the incoming stream. The stream needs to be reset
+-				 * or else PCM files will be loaded without a header and it might cause issues with playback.
+-				 */
+-				stream.mark(48);
+-				wavHeaderData = adpcmDec.readHeader(stream);
+-				stream.reset();
+-
+-				/* We only check for IMA ADPCM at the moment. */
+-				if(wavHeaderData[0] != 17) /* If it's not IMA ADPCM we don't need to do anything to the stream. */
++				java.io.ByteArrayOutputStream rawBuf = new java.io.ByteArrayOutputStream();
++				byte[] tmp = new byte[4096];
++				int nr;
++				while ((nr = stream.read(tmp)) >= 0) rawBuf.write(tmp, 0, nr);
++				byte[] raw = rawBuf.toByteArray();
++				java.io.ByteArrayInputStream headerIn = new java.io.ByteArrayInputStream(raw);
++				headerIn.mark(48);
++				int[] wavHeaderData = adpcmDec.readHeader(headerIn);
++				headerIn.reset();
++				if (wavHeaderData[0] == 17)
+ 				{
+-					wavStream = AudioSystem.getAudioInputStream(stream);
+-					wavClip = AudioSystem.getClip();
+-					wavClip.open(wavStream);
+-					state = Player.PREFETCHED;
++					InputStream decodedStream = adpcmDec.decodeImaAdpcm(headerIn, wavHeaderData);
++					media = new AndroidMediaPlayer(decodedStream);
+ 				}
+-				else /* But if it is IMA ADPCM, we have to decode it manually. */
++				else
+ 				{
+-					decodedStream = adpcmDec.decodeImaAdpcm(stream, wavHeaderData);
+-					wavStream = AudioSystem.getAudioInputStream(decodedStream);
+-					wavClip = AudioSystem.getClip();
+-					wavClip.open(wavStream);
+-					state = Player.PREFETCHED;
++					media = new AndroidMediaPlayer(new java.io.ByteArrayInputStream(raw));
+ 				}
++				state = Player.PREFETCHED;
+ 			}
+-			catch (Exception e) 
+-			{ 
++			catch (Exception e)
++			{
+ 				System.out.println("Couldn't load wav file: " + e.getMessage());
+-				wavClip.close();
+ 			}
+ 		}
+ 
+ 		public void start()
+ 		{
+-			if(isRunning()) { return; }
+-			
+-			if(wavClip.getFramePosition() >= wavClip.getFrameLength())
+-			{
+-				wavClip.setFramePosition(0);
+-			}
+-			time = wavClip.getMicrosecondPosition();
+-			wavClip.start();
++			if(media == null || isRunning()) { return; }
++			media.start();
+ 			state = Player.STARTED;
+-			notifyListeners(PlayerListener.STARTED, time);
++			notifyListeners(PlayerListener.STARTED, media.getMediaTime());
+ 		}
+ 
+ 		public void stop()
+ 		{
+-			if(!isRunning()) { return; }
+-			wavClip.stop();
+-			time = wavClip.getMicrosecondPosition();
++			if(media == null || !isRunning()) { return; }
++			media.stop();
+ 			state = Player.PREFETCHED;
+-			notifyListeners(PlayerListener.STOPPED, time);
++			notifyListeners(PlayerListener.STOPPED, media.getMediaTime());
+ 		}
+ 
+-		public void setLoopCount(int count)
+-		{
+-			loops = count;
+-			wavClip.loop(count);
+-		}
+-
+-		public long setMediaTime(long now)
+-		{
+-			wavClip.setMicrosecondPosition(now);
+-			return now;
+-		}
+-		public long getMediaTime()
++		public void deallocate()
+ 		{
+-			return wavClip.getMicrosecondPosition();
++			if (media != null) media.close();
+ 		}
+ 
+-		public boolean isRunning()
+-		{
+-			return wavClip.isRunning();
+-		}
++		public void setLoopCount(int count) { if (media != null) media.setLoopCount(count); }
++		public long setMediaTime(long now) { return media != null ? media.setMediaTime(now) : now; }
++		public long getMediaTime() { return media != null ? media.getMediaTime() : 0L; }
++		public boolean isRunning() { return media != null && media.isRunning(); }
+ 	}
+ 
+ 	// Controls //
+diff --git a/src/org/recompile/sound/AndroidMediaPlayer.java b/src/org/recompile/sound/AndroidMediaPlayer.java
+new file mode 100644
+index 0000000..9f5a6e3
+--- /dev/null
++++ b/src/org/recompile/sound/AndroidMediaPlayer.java
+@@ -0,0 +1,126 @@
++package org.recompile.sound;
++
++import android.media.AudioAttributes;
++import android.media.MediaDataSource;
++import android.media.MediaPlayer;
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++
++public final class AndroidMediaPlayer {
++    private MediaPlayer mp;
++    private volatile boolean prepared = false;
++    private volatile int loopCount = 1;
++    private volatile boolean running = false;
++
++    public AndroidMediaPlayer(InputStream stream) {
++        if (stream == null) return;
++        try {
++            byte[] data = readAll(stream);
++            if (data.length == 0) return;
++            MediaPlayer player = new MediaPlayer();
++            player.setAudioAttributes(new AudioAttributes.Builder()
++                .setUsage(AudioAttributes.USAGE_GAME)
++                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
++                .build());
++            player.setDataSource(new ByteArrayMediaDataSource(data));
++            player.prepare();
++            player.setOnCompletionListener(new MediaPlayer.OnCompletionListener() { public void onCompletion(MediaPlayer p) { running = false; } });
++            this.mp = player;
++            this.prepared = true;
++        } catch (Throwable t) {
++            System.out.println("AndroidMediaPlayer init failed: " + t);
++            close();
++        }
++    }
++
++    private static byte[] readAll(InputStream in) throws IOException {
++        ByteArrayOutputStream out = new ByteArrayOutputStream();
++        byte[] buf = new byte[4096];
++        int n;
++        while ((n = in.read(buf)) >= 0) {
++            out.write(buf, 0, n);
++        }
++        return out.toByteArray();
++    }
++
++    public synchronized void start() {
++        if (!prepared || mp == null) return;
++        try {
++            if (!mp.isPlaying()) {
++                mp.setLooping(loopCount < 0);
++                mp.start();
++                running = true;
++            }
++        } catch (Throwable ignored) {}
++    }
++
++    public synchronized void stop() {
++        if (!prepared || mp == null) return;
++        try {
++            if (mp.isPlaying()) {
++                mp.pause();
++            }
++            running = false;
++        } catch (Throwable ignored) {}
++    }
++
++    public synchronized void setLoopCount(int count) {
++        this.loopCount = count;
++        if (prepared && mp != null) {
++            try {
++                mp.setLooping(count < 0);
++            } catch (Throwable ignored) {}
++        }
++    }
++
++    public synchronized long setMediaTime(long nowMicros) {
++        if (prepared && mp != null) {
++            try {
++                mp.seekTo((int) Math.max(0L, nowMicros / 1000L));
++            } catch (Throwable ignored) {}
++        }
++        return nowMicros;
++    }
++
++    public synchronized long getMediaTime() {
++        if (prepared && mp != null) {
++            try {
++                return (long) mp.getCurrentPosition() * 1000L;
++            } catch (Throwable ignored) {}
++        }
++        return 0L;
++    }
++
++    public synchronized boolean isRunning() {
++        if (!prepared || mp == null) return false;
++        try {
++            return mp.isPlaying();
++        } catch (Throwable ignored) {
++            return running;
++        }
++    }
++
++    public synchronized void close() {
++        prepared = false;
++        running = false;
++        if (mp != null) {
++            try { mp.stop(); } catch (Throwable ignored) {}
++            try { mp.release(); } catch (Throwable ignored) {}
++            mp = null;
++        }
++    }
++
++    private static final class ByteArrayMediaDataSource extends MediaDataSource {
++        private final byte[] data;
++        ByteArrayMediaDataSource(byte[] data) { this.data = data; }
++        @Override public int readAt(long position, byte[] buffer, int offset, int size) {
++            if (position >= data.length) return -1;
++            int avail = (int) Math.min(size, data.length - position);
++            System.arraycopy(data, (int) position, buffer, offset, avail);
++            return avail;
++        }
++        @Override public long getSize() { return data.length; }
++        @Override public void close() {}
++    }
++}

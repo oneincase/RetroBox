@@ -6,6 +6,10 @@
     *;
 }
 
+-keep class com.retrobox.j2me.** {
+    *;
+}
+
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }

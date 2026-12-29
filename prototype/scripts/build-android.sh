@@ -72,6 +72,7 @@ verify_archive() {
         mupen64plus_next ppsspp pcsx_rearmed melonds snes9x genesis_plus_gx fbneo
         picodrive mednafen_saturn mednafen_pcfx mame2003_plus
         flycast dolphin citra
+        pcsx2 cemu vita3k ruffle freej2me
     )
     local names=(retrobox_android)
     for core in "${cores[@]}"; do
@@ -194,6 +195,34 @@ verify_archive() {
         "${prefix}assets/licenses/citra/citra-libretro-resscale.patch" \
         "${prefix}assets/licenses/citra/build-cores-android.sh" \
         "${prefix}assets/licenses/citra/source.tgz" \
+        "${prefix}assets/licenses/pcsx2/COPYING.GPLv3" \
+        "${prefix}assets/licenses/pcsx2/build-cores-android.sh" \
+        "${prefix}assets/licenses/pcsx2/source.tgz" \
+        "${prefix}assets/licenses/cemu/LICENSE.txt" \
+        "${prefix}assets/licenses/cemu/SUBMODULES.txt" \
+        "${prefix}assets/licenses/cemu/cemu-libretro-04-addon-titles.patch" \
+        "${prefix}assets/licenses/cemu/cemu-libretro-06-runtime-mods.patch" \
+        "${prefix}assets/licenses/cemu/cemu-libretro-07-shader-warmup.patch" \
+        "${prefix}assets/licenses/cemu/build-cores-android.sh" \
+        "${prefix}assets/licenses/cemu/source.tgz" \
+        "${prefix}assets/licenses/vita3k/COPYING.txt" \
+        "${prefix}assets/licenses/vita3k/SUBMODULES.txt" \
+        "${prefix}assets/licenses/vita3k/vita3k-libretro-android.patch" \
+        "${prefix}assets/licenses/vita3k/build-cores-android.sh" \
+        "${prefix}assets/licenses/vita3k/source.tgz" \
+        "${prefix}assets/licenses/ruffle/LICENSE.txt" \
+        "${prefix}assets/licenses/ruffle/ruffle-libretro-wgpu-core-vulkan.patch" \
+        "${prefix}assets/licenses/ruffle/ruffle-libretro-navigator.patch" \
+        "${prefix}assets/licenses/ruffle/ruffle-libretro-audio.patch" \
+        "${prefix}assets/licenses/ruffle/ruffle-libretro-android.patch" \
+        "${prefix}assets/licenses/ruffle/build-cores-android.sh" \
+        "${prefix}assets/licenses/ruffle/source.tgz" \
+        "${prefix}assets/licenses/freej2me/LICENSE" \
+        "${prefix}assets/licenses/freej2me/freej2me-jdk9-compat.patch" \
+        "${prefix}assets/licenses/freej2me/freej2me-android.patch" \
+        "${prefix}assets/licenses/freej2me/build-cores-android.sh" \
+        "${prefix}assets/licenses/freej2me/source.tgz" \
+        "${prefix}assets/freej2me/freej2me-android.dex" \
         "${prefix}assets/dolphin-emu/Sys/totaldb.dsy" \
         "${prefix}assets/dolphin-emu/Sys/codehandler.bin" \
         "${prefix}assets/freebios/bios7.bin" \
@@ -264,6 +293,11 @@ if [[ $release_mode == 1 ]]; then
         'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libflycast_libretro.so.dbg' \
         'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libdolphin_libretro.so.dbg' \
         'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libcitra_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libpcsx2_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libcemu_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libvita3k_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libruffle_libretro.so.dbg' \
+        'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libfreej2me_libretro.so.dbg' \
         'BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map'
     if command -v bundletool >/dev/null 2>&1; then
         bundletool validate --bundle="$aab"

@@ -19,6 +19,7 @@ pub struct Progress {
     core_id: String,
     store: Store,
     battery: Option<Vec<u8>>,
+    supports_savestate: bool,
 }
 
 impl Progress {
@@ -33,6 +34,7 @@ impl Progress {
         let store = Store::open(root, platform, hash, identity)?;
         let mut warning = None;
         let mut battery = None;
+        let mut supports_savestate = unsafe { core.supports_save_state() };
         // The core has loaded the ROM but ownership has not yet moved to SimThread.
         unsafe {
             match store.load(BATTERY) {
@@ -46,54 +48,58 @@ impl Progress {
                 Ok(None) => {}
                 _ => warning = Some("原生存档异常，原件已保留".into()),
             }
-            let auto = if (0..=9).contains(&slot) {
-                Ok(Some(store.load(slot as u32)?.ok_or("该手动槽位没有存档")?))
-            } else if slot == -2 {
-                Ok(None)
-            } else if battery.is_some() && store.prefer_battery().unwrap_or(false) {
-                println!("RetroBox A5 starting with synced SRAM");
-                Ok(None)
-            } else {
-                store.load(AUTO_SLOT)
-            };
-            let loaded = auto.and_then(|state| {
-                if let Some(data) = state {
-                    // Dolphin 等重型核心在首次 retro_run 前尚未进入 Running 状态（retro_serialize_size == 0，
-                    // retro_unserialize 也会直接返回 false）；先推进一帧激活模拟线程后再读入即时档。
-                    if !core.supports_save_state() {
-                        let _ = core.run_frame();
-                    }
-                    let initial = if matches!(platform, "gc" | "3ds") {
-                        None
-                    } else {
-                        core.serialize_state().ok()
-                    };
-                    if core.unserialize_state(&data).is_err() {
-                        if let Some(ref init) = initial {
-                            let _ = core.unserialize_state(init);
-                        }
-                        return Err("核心拒绝".into());
-                    }
-                    if slot >= 0 {
-                        println!("RetroBox A4 restored slot={slot} {}", hash_bytes(&data));
-                    } else {
-                        println!("RetroBox A4 restored auto {}", hash_bytes(&data));
-                    }
-                }
-                Ok(())
-            });
-            if slot >= 0 && loaded.is_err() {
-                return Err("指定存档与核心不兼容".into());
+            if !supports_savestate && matches!(platform, "gc" | "3ds" | "ps2") {
+                // Dolphin/PCSX2 等核心在首次 retro_run 后才会初始化 retro_serialize_size。
+                let _ = core.run_frame();
+                supports_savestate = core.supports_save_state();
             }
-            if loaded.is_err() {
-                warning = Some(
-                    if battery.is_some() {
-                        "即时档不可用，已读取原生存档"
-                    } else {
-                        "即时档不兼容或损坏，原件已保留"
+            if supports_savestate {
+                let auto = if (0..=9).contains(&slot) {
+                    Ok(Some(store.load(slot as u32)?.ok_or("该手动槽位没有存档")?))
+                } else if slot == -2 {
+                    Ok(None)
+                } else if battery.is_some() && store.prefer_battery().unwrap_or(false) {
+                    println!("RetroBox A5 starting with synced SRAM");
+                    Ok(None)
+                } else {
+                    store.load(AUTO_SLOT)
+                };
+                let loaded = auto.and_then(|state| {
+                    if let Some(data) = state {
+                        let initial = if matches!(platform, "gc" | "3ds" | "ps2") {
+                            None
+                        } else {
+                            core.serialize_state().ok()
+                        };
+                        if core.unserialize_state(&data).is_err() {
+                            if let Some(ref init) = initial {
+                                let _ = core.unserialize_state(init);
+                            }
+                            return Err("核心拒绝".into());
+                        }
+                        if slot >= 0 {
+                            println!("RetroBox A4 restored slot={slot} {}", hash_bytes(&data));
+                        } else {
+                            println!("RetroBox A4 restored auto {}", hash_bytes(&data));
+                        }
                     }
-                    .into(),
-                );
+                    Ok(())
+                });
+                if slot >= 0 && loaded.is_err() {
+                    return Err("指定存档与核心不兼容".into());
+                }
+                if loaded.is_err() {
+                    warning = Some(
+                        if battery.is_some() {
+                            "即时档不可用，已读取原生存档"
+                        } else {
+                            "即时档不兼容或损坏，原件已保留"
+                        }
+                        .into(),
+                    );
+                }
+            } else if slot >= 0 {
+                return Err("该平台核心暂不支持即时存档".into());
             }
         }
         let sram_len = battery.as_ref().map(|b| b.len()).or_else(|| unsafe {
@@ -108,12 +114,20 @@ impl Progress {
                 core_id: identity.to_owned(),
                 store,
                 battery,
+                supports_savestate,
             },
             warning,
         ))
     }
 
+    pub fn supports_savestate(&self) -> bool {
+        self.supports_savestate
+    }
+
     pub fn save(&mut self, sim: &SimThread, slot: u32) -> Result<(), String> {
+        if !self.supports_savestate {
+            return Err("该平台核心暂不支持即时存档".into());
+        }
         let snapshot = sim.checkpoint()?;
         let sram_len = snapshot.sram.as_ref().map(|b| b.len());
         let state_len = Some(snapshot.state.len());
@@ -141,6 +155,9 @@ impl Progress {
     pub fn execute(&mut self, sim: &SimThread, cmd: Command) -> Result<String, String> {
         match cmd {
             Command::Load(slot) => {
+                if !self.supports_savestate {
+                    return Err("该平台核心暂不支持即时存档".into());
+                }
                 let data = self.store.load(slot)?.ok_or("该槽位暂无存档")?;
                 let digest = hash_bytes(&data);
                 sim.restore_checkpoint(data)?;
@@ -160,6 +177,9 @@ impl Progress {
                 Ok(format!("已切换到第 {} / {} 张光盘", idx + 1, num))
             }
             Command::Exit => {
+                if !self.supports_savestate {
+                    return Ok("已退出游戏".into());
+                }
                 self.save(sim, AUTO_SLOT)?;
                 Ok("退出前已保存".into())
             }

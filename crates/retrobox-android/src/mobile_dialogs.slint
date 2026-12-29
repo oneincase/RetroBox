@@ -229,10 +229,10 @@ export component MobileDialogs inherits Rectangle {
                 if root.kind == "import-mode" || root.kind == "bios-mode" : Rectangle {
                     width: parent.width; height: 136px;
                     for item[idx] in (root.kind == "import-mode" ? [
-                        { id: "file", icon: "pad", title: UiText.tx(root.is-english, "Import Single File", "导入单个游戏文件"), desc: UiText.tx(root.is-english, "Supports 23 platforms: ROM / CHD / Arcade / Disc / 3DS", "支持 23 平台单文件 ROM / 光盘 CHD / 街机包 / GC / 3DS") },
-                        { id: "folder", icon: "folder", title: UiText.tx(root.is-english, "Scan Folder (Batch)", "扫描文件夹批量导入"), desc: UiText.tx(root.is-english, "Recursively import ROMs & .cue/.m3u multi-disc sets", "递归导入目录内全部 ROM，支持 .cue/.bin 与 .m3u 多碟光盘") },
+                        { id: "file", icon: "pad", title: UiText.tx(root.is-english, "Import Single File", "导入单个游戏文件"), desc: UiText.tx(root.is-english, "Supports 28 platforms: ROM / CHD / Arcade / PS2 / PSV / Wii U / Flash / Java", "支持 28 平台单文件 ROM / CHD / 街机包 / PS2 / PSV / Wii U / Flash / Java") },
+                        { id: "folder", icon: "folder", title: UiText.tx(root.is-english, "Scan Folder (Batch)", "扫描文件夹批量导入"), desc: UiText.tx(root.is-english, "Recursively import ROMs, .cue/.m3u discs & PSV/Wii U title dirs", "递归导入目录内 ROM、.cue/.m3u 光盘与 PSV/Wii U 标题目录") },
                     ] : [
-                        { id: "bios-file", icon: "chip", title: UiText.tx(root.is-english, "Import Single BIOS File", "导入单个 BIOS 文件"), desc: UiText.tx(root.is-english, "Pick scph5501.bin / neogeo.zip / sega_101.bin / pcfx.rom", "选择 scph5501.bin / neogeo.zip / sega_101.bin / pcfx.rom 等") },
+                        { id: "bios-file", icon: "chip", title: UiText.tx(root.is-english, "Import Single BIOS File", "导入单个 BIOS 文件"), desc: UiText.tx(root.is-english, "Pick scph5501.bin / SCPH-70004.BIN / firmware.pup / keys.txt / neogeo.zip", "选择 scph5501.bin / SCPH-70004.BIN / firmware.pup / keys.txt / neogeo.zip 等") },
                         { id: "bios-folder", icon: "folder", title: UiText.tx(root.is-english, "Scan BIOS Folder", "扫描 BIOS 目录批量导入"), desc: UiText.tx(root.is-english, "Auto-detect & validate BIOS/firmware across folder", "自动识别目录内各平台匹配大小的 BIOS 与固件文件") },
                     ]) : Rectangle {
                         y: idx * 68px; height: 60px; width: parent.width; border-radius: 12px;

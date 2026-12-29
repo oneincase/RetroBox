@@ -45,7 +45,7 @@ impl<P: SyncProvider> Mobile<P> {
     fn validate(&self, a: &SaveArtifact) -> Result<(), SyncError> {
         self.check(&a.game_id, a.slot)?;
         if a.platform != self.platform
-            || a.core_id != self.identity()
+            || !retrobox_domain::save::matches_save_core(a.slot, &a.core_id, &self.identity())
             || a.bytes.len() != self.size
             || hash_bytes(&a.bytes) != a.content_hash
         {

@@ -118,6 +118,7 @@ slint::slint! {
         in-out property <bool> analog-active: true;
         in-out property <bool> touch-screen: false;
         in-out property <string> screen-mode: "";
+        in-out property <bool> can-savestate: true;
         in property <bool> waiting;
         in-out property <int> menu: 0;
         in-out property <int> size-index: 1;
@@ -404,7 +405,7 @@ slint::slint! {
             if k != 256 {return;}
             if root.menu == 1 {
                 if root.choice == 0 { root.show-menu(0); }
-                else if root.choice == 1 { root.show-menu(4); }
+                else if root.choice == 1 { if root.can-savestate { root.show-menu(4); } }
                 else if root.choice == 2 { root.show-menu(3); }
                 else if root.choice == 3 { root.open-core-options(); }
                 else if root.choice == 4 { root.open-gfx(-1); }
@@ -636,7 +637,7 @@ slint::slint! {
                     x: root.side; y: root.pad-top; width: root.pad-width;
                     height: root.pad-bottom - root.pad-top;
                     is-english: root.is-english;
-                    auto-ps-symbols: root.active-platform == "psp" || root.active-platform == "ps1";
+                    auto-ps-symbols: root.active-platform == "psp" || root.active-platform == "ps1" || root.active-platform == "ps2" || root.active-platform == "psv";
                     gc-z-label: root.active-platform == "gc";
                     unit: root.unit; mask: root.mask; pad-layout: root.pad-layout;
                     key-prompt-style: root.key-prompt-style;
@@ -715,7 +716,7 @@ slint::slint! {
                         x: 20px;
                         y: root.menu == 2 ? 20px : ((sheet.is-drawer ? root.top-edge : 14px) + 17px);
                         width: max(1px, parent.width - 20px - sheet.pad-r); height: 26px; overflow: elide;
-                        text: root.menu == 2 ? UiText.tx(root.is-english, "Save & Exit Game?", "保存并退出游戏？")
+                        text: root.menu == 2 ? (root.can-savestate ? UiText.tx(root.is-english, "Save & Exit Game?", "保存并退出游戏？") : UiText.tx(root.is-english, "Exit Game?", "退出游戏？"))
                             : root.menu == 3 ? UiText.tx(root.is-english, "Virtual Pad Tuning", "虚拟按键调整")
                             : root.menu == 4 ? UiText.tx(root.is-english, "Save / Load State", "即时存档 / 读档")
                             : (root.active-title != "" ? root.active-title : UiText.tx(root.is-english, "Game Paused", "游戏已暂停"));
@@ -726,7 +727,7 @@ slint::slint! {
                         y: root.menu == 2 ? 50px : ((sheet.is-drawer ? root.top-edge : 14px) + 42px);
                         width: max(1px, parent.width - 20px - sheet.pad-r); height: 18px; overflow: elide;
                         text: root.saving ? UiText.tx(root.is-english, "Processing…", "正在处理…")
-                            : root.menu == 2 ? UiText.tx(root.is-english, "Use Force Exit if the core freezes or fails to save", "异常或卡死无法写入时可点击「强制退出（不保存）」")
+                            : root.menu == 2 ? (root.can-savestate ? UiText.tx(root.is-english, "Use Force Exit if the core freezes or fails to save", "异常或卡死无法写入时可点击「强制退出（不保存）」") : UiText.tx(root.is-english, "Native saves from core storage remain preserved", "游戏内原生存档已保存在本地核心目录"))
                             : root.menu == 3 ? UiText.tx(root.is-english, "Changes apply immediately and save on return", "切换即时生效，返回后自动保存")
                             : root.notice == "" ? root.status : root.notice;
                         color: root.notice == "" ? Theme.status-info : Theme.status-ok;
@@ -752,8 +753,8 @@ slint::slint! {
                         PillButton {
                             x: 0px; y: 41px; width: (parent.width - 8px) / 2; height: 35px; font-size: 13px;
                             focused: root.pad-mode && root.choice == 1;
-                            label: UiText.tx(root.is-english, "Save / Load", "存档 / 读档");
-                            clicked => { root.show-menu(4); }
+                            label: root.can-savestate ? UiText.tx(root.is-english, "Save / Load", "存档 / 读档") : UiText.tx(root.is-english, "No Save State", "不支持即时档");
+                            clicked => { if root.can-savestate { root.show-menu(4); } }
                         }
                         PillButton {
                             x: (parent.width + 8px) / 2; y: 41px; width: (parent.width - 8px) / 2; height: 35px; font-size: 13px;
@@ -947,7 +948,7 @@ slint::slint! {
                         PillButton {
                             y: 0px; width: parent.width; height: 42px;
                             selected: true; focused: root.pad-mode && root.choice == 1;
-                            label: UiText.tx(root.is-english, "Save & Exit", "保存并退出");
+                            label: root.can-savestate ? UiText.tx(root.is-english, "Save & Exit", "保存并退出") : UiText.tx(root.is-english, "Exit Game", "退出游戏");
                             clicked => { root.save-action(2, 0); }
                         }
                         DangerPill {
@@ -1623,7 +1624,13 @@ fn android_main(app: slint::android::AndroidApp) {
             w.set_pad_layout(layout);
             w.set_touch_screen(touch_screen);
             let en = w.get_is_english();
-            w.set_screen_mode(if touch_screen {
+            w.set_can_savestate(!matches!(
+                game.platform.as_str(),
+                "psv" | "wiiu" | "flash" | "java"
+            ));
+            w.set_screen_mode(if game.platform == "wiiu" {
+                (if en { "TV" } else { "电视" }).into()
+            } else if matches!(game.platform.as_str(), "nds" | "3ds") {
                 (if en { "T/B" } else { "上下" }).into()
             } else {
                 "".into()
@@ -2153,7 +2160,7 @@ fn android_main(app: slint::android::AndroidApp) {
                 .map_or_else(|| scope.to_ascii_uppercase(), |p| format!("{} · {}", p.badge, p.core_name));
             w.set_input_scope_label(plat_label.into());
             w.set_input_scope_summary(if en { profile.summary_en } else { profile.summary_zh }.into());
-            w.set_input_scope_is_ps(matches!(scope, "ps1" | "psp"));
+            w.set_input_scope_is_ps(matches!(scope, "ps1" | "psp" | "ps2" | "psv"));
 
             let maps = host.input_maps.lock().unwrap();
             let style = match w.get_prompt_style() {

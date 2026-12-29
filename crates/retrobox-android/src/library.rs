@@ -13,7 +13,8 @@ use std::{
 };
 
 pub const ANDROID_BIOS_PLATFORMS: &[&str] = &[
-    "nes", "nds", "gba", "pce", "arcade", "ps1", "segacd", "saturn", "pcfx", "dreamcast", "psp", "3ds",
+    "nes", "nds", "gba", "pce", "arcade", "ps1", "segacd", "saturn", "pcfx", "dreamcast", "psp",
+    "3ds", "ps2", "psv", "wiiu",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +152,23 @@ pub fn parse_gdi_referenced_files(gdi_text: &str) -> Vec<String> {
     out
 }
 
+fn sanitize_rel_subpath(raw: &str) -> Option<String> {
+    let norm = raw.trim().replace('\\', "/");
+    let mut parts = Vec::new();
+    for seg in norm.split('/') {
+        let s = seg.trim();
+        if s.is_empty() || s == "." || s == ".." || s.chars().any(char::is_control) {
+            return None;
+        }
+        parts.push(s);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
 pub(crate) fn find_rom_in(dir: &Path, platform: &str) -> Option<(PathBuf, String)> {
     if matches!(platform, "ps1" | "segacd" | "saturn" | "pcfx" | "dreamcast") {
         if let Ok(entry_name) = fs::read_to_string(dir.join("entry")) {
@@ -170,6 +188,24 @@ pub(crate) fn find_rom_in(dir: &Path, platform: &str) -> Option<(PathBuf, String
             let zipped = dir.join("game.zip");
             if zipped.is_file() {
                 return Some((zipped, "zip".to_owned()));
+            }
+        }
+    }
+    if matches!(platform, "wiiu" | "psv") && dir.join("bundle").is_dir() {
+        if let Ok(entry_rel) = fs::read_to_string(dir.join("entry")) {
+            if let Some(clean_rel) = sanitize_rel_subpath(&entry_rel) {
+                let mut candidate = dir.join("bundle");
+                for seg in clean_rel.split('/') {
+                    candidate.push(seg);
+                }
+                if candidate.is_file() {
+                    let ext = candidate
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or(if platform == "psv" { "vpk" } else { "rpx" })
+                        .to_ascii_lowercase();
+                    return Some((candidate, ext));
+                }
             }
         }
     }
@@ -377,11 +413,18 @@ pub fn rom(root: &Path, hash: &str) -> PathBuf {
 
 fn dir_total_bytes(dir: &Path) -> u64 {
     let mut sum = 0u64;
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
-                    sum = sum.saturating_add(meta.len());
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        if let Ok(entries) = fs::read_dir(cur) {
+            for entry in entries.flatten() {
+                if let Ok(ft) = entry.file_type() {
+                    if ft.is_file() {
+                        if let Ok(meta) = entry.metadata() {
+                            sum = sum.saturating_add(meta.len());
+                        }
+                    } else if ft.is_dir() {
+                        stack.push(entry.path());
+                    }
                 }
             }
         }
@@ -395,6 +438,8 @@ fn metadata(dir: &Path, platform: &str, hash: String) -> io::Result<Game> {
         find_rom_in(dir, platform).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
     let bytes = if dir.join("disc").is_dir() {
         dir_total_bytes(&dir.join("disc")).max(fs::metadata(&rom_path)?.len())
+    } else if dir.join("bundle").is_dir() {
+        dir_total_bytes(&dir.join("bundle")).max(fs::metadata(&rom_path)?.len())
     } else if dir.join("chd").is_dir() {
         fs::metadata(&rom_path)?
             .len()
@@ -838,10 +883,25 @@ pub fn inspect_android_bios_i18n(root: &Path, english: bool) -> Vec<AndroidBiosR
         .collect()
 }
 
-pub fn is_known_bios_filename(filename: &str) -> bool {
-    let Some(clean) = sanitize_rel_filename(filename) else {
+fn is_ps2_bios_filename(lower: &str) -> bool {
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    if !matches!(ext, "bin" | "rom" | "mec" | "nvm") {
         return false;
-    };
+    }
+    ext == "mec"
+        || ext == "nvm"
+        || lower == "bios.bin"
+        || lower.starts_with("ps2")
+        || lower.starts_with("scph")
+        || matches!(
+            lower,
+            "rom0.bin" | "rom1.bin" | "rom2.bin" | "erom.bin" | "dvd.bin"
+        )
+}
+
+fn match_android_bios_spec(
+    clean: &str,
+) -> Option<(&'static retrobox_platform::bios::BiosRequirement, String)> {
     let lower = clean.to_ascii_lowercase();
     for spec in PLATFORM_BIOS {
         if !ANDROID_BIOS_PLATFORMS.contains(&spec.platform) {
@@ -854,12 +914,67 @@ pub fn is_known_bios_filename(filename: &str) -> bool {
             for cand in req.candidates {
                 let cand_file = cand.rsplit('/').next().unwrap_or(cand);
                 if cand_file.to_ascii_lowercase() == lower {
-                    return true;
+                    return Some((req, (*cand).to_owned()));
                 }
             }
         }
     }
-    retrobox_library::catalog::is_bios_file(Path::new(&clean))
+    if ANDROID_BIOS_PLATFORMS.contains(&"ps2") && is_ps2_bios_filename(&lower) {
+        if let Some(req) = PLATFORM_BIOS
+            .iter()
+            .find(|s| s.platform == "ps2")
+            .and_then(|s| s.requirements.first())
+        {
+            return Some((req, format!("pcsx2/bios/{clean}")));
+        }
+    }
+    None
+}
+
+pub fn is_known_bios_filename(filename: &str) -> bool {
+    let Some(clean) = sanitize_rel_filename(filename) else {
+        return false;
+    };
+    match_android_bios_spec(&clean).is_some()
+        || retrobox_library::catalog::is_bios_file(Path::new(&clean))
+}
+
+fn stream_bios_to_dest(
+    root: &Path,
+    canonical: &str,
+    clean: &str,
+    max_bios: u64,
+    sizes: &[u64],
+    mut source: impl Read,
+) -> Result<String, String> {
+    let dest = root.join(canonical);
+    let parent = dest.parent().unwrap_or(root);
+    fs::create_dir_all(parent).map_err(disk)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(disk)?;
+    let mut buf = vec![0u8; 65536];
+    let mut total = 0u64;
+    loop {
+        let n = source.read(&mut buf).map_err(disk)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bios {
+            return Err(format!("{clean} 大小无效"));
+        }
+        tmp.write_all(&buf[..n]).map_err(disk)?;
+    }
+    if total == 0 {
+        return Err(format!("{clean} 大小无效"));
+    }
+    if !sizes.is_empty() && !sizes.contains(&total) {
+        return Err(format!(
+            "{clean} 大小不匹配（实际 {total} B，期望 {sizes:?} B）",
+        ));
+    }
+    tmp.as_file().sync_all().map_err(disk)?;
+    tmp.persist(&dest).map_err(|e| disk(e.error))?;
+    Ok(canonical.to_owned())
 }
 
 /// Match `filename` against supported Android platform BIOS/firmware specs and install into `root` (`system_directory`).
@@ -867,56 +982,54 @@ pub fn is_known_bios_filename(filename: &str) -> bool {
 pub fn import_bios_file(
     root: &Path,
     filename: &str,
-    mut source: impl Read,
+    source: impl Read,
 ) -> Result<Option<String>, String> {
     let Some(clean) = sanitize_rel_filename(filename) else {
         return Ok(None);
     };
-    let lower = clean.to_ascii_lowercase();
-    let mut matched = None;
-    'outer: for spec in PLATFORM_BIOS {
-        if !ANDROID_BIOS_PLATFORMS.contains(&spec.platform) {
-            continue;
-        }
-        for req in spec.requirements {
-            if req.directory {
-                continue;
-            }
-            for cand in req.candidates {
-                let cand_file = cand.rsplit('/').next().unwrap_or(cand);
-                if cand_file.to_ascii_lowercase() == lower {
-                    matched = Some((req, *cand));
-                    break 'outer;
-                }
-            }
-        }
-    }
-    let Some((req, canonical)) = matched else {
+    let Some((req, canonical)) = match_android_bios_spec(&clean) else {
         return Ok(None);
     };
-    const MAX_BIOS: u64 = 16 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    source
-        .by_ref()
-        .take(MAX_BIOS + 1)
-        .read_to_end(&mut bytes)
-        .map_err(disk)?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_BIOS {
-        return Err(format!("{clean} 大小无效"));
+    let max_bios: u64 = if clean.to_ascii_lowercase().ends_with(".pup") {
+        256 * 1024 * 1024
+    } else {
+        16 * 1024 * 1024
+    };
+    stream_bios_to_dest(root, &canonical, &clean, max_bios, req.sizes, source).map(Some)
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn import_bios_in_dir(
+    root: &Path,
+    rel_dir: &str,
+    filename: &str,
+    source: impl Read,
+) -> Result<Option<String>, String> {
+    let Some(clean) = sanitize_rel_filename(filename) else {
+        return Ok(None);
+    };
+    if let Some((req, canonical)) = match_android_bios_spec(&clean) {
+        let max_bios: u64 = if clean.to_ascii_lowercase().ends_with(".pup") {
+            256 * 1024 * 1024
+        } else {
+            16 * 1024 * 1024
+        };
+        return stream_bios_to_dest(root, &canonical, &clean, max_bios, req.sizes, source)
+            .map(Some);
     }
-    if !req.sizes.is_empty() && !req.sizes.contains(&(bytes.len() as u64)) {
-        return Err(format!(
-            "{clean} 大小不匹配（实际 {} B，期望 {:?} B）",
-            bytes.len(),
-            req.sizes
-        ));
+    let rel_lower = rel_dir.trim().replace('\\', "/").to_ascii_lowercase();
+    let lower = clean.to_ascii_lowercase();
+    if rel_lower.ends_with("pcsx2/bios")
+        && matches!(
+            lower.rsplit('.').next(),
+            Some("bin" | "rom" | "mec" | "nvm")
+        )
+    {
+        let canonical = format!("pcsx2/bios/{clean}");
+        return stream_bios_to_dest(root, &canonical, &clean, 16 * 1024 * 1024, &[], source)
+            .map(Some);
     }
-    let dest = root.join(canonical);
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(disk)?;
-    }
-    atomic_write(&dest, &bytes).map_err(disk)?;
-    Ok(Some(canonical.to_owned()))
+    Ok(None)
 }
 
 pub fn mark_played(root: &Path, platform: &str, hash: &str) -> io::Result<()> {
@@ -963,7 +1076,13 @@ fn validate_nes_file(header: &[u8], size: u64) -> bool {
     prg > 0 && prg.saturating_add(chr).saturating_add(prefix) <= size
 }
 
-fn validate_rom(platform: &str, ext: &str, head: &[u8], size: u64) -> bool {
+fn validate_rom(
+    platform: &str,
+    ext: &str,
+    head: &[u8],
+    size: u64,
+    path: Option<&Path>,
+) -> bool {
     if head.is_empty() || size > platforms::max_rom_bytes(platform) {
         return false;
     }
@@ -980,7 +1099,15 @@ fn validate_rom(platform: &str, ext: &str, head: &[u8], size: u64) -> bool {
             && !head.starts_with(b"PK")
             && !head.starts_with(b"7z\xBC\xAF\x27\x1C");
     }
-    if matches!(platform, "pce" | "n64" | "nds" | "arcade" | "32x") && size < 4096 {
+    if platform == "flash" {
+        if size < 16 {
+            return false;
+        }
+    } else if platform == "java" {
+        if size < 64 {
+            return false;
+        }
+    } else if matches!(platform, "pce" | "n64" | "nds" | "arcade" | "32x") && size < 4096 {
         return false;
     }
     if platform == "32x"
@@ -1012,7 +1139,21 @@ fn validate_rom(platform: &str, ext: &str, head: &[u8], size: u64) -> bool {
     let Some(profile) = platforms::domain_profile(platform) else {
         return false;
     };
-    (profile.validator)(head)
+    if let Some(p) = path {
+        retrobox_domain::platform::valid_lazy_rom_path(profile, p, head)
+    } else {
+        (profile.validator)(head)
+    }
+}
+
+fn stream_limit_for_extension(ext: &str) -> u64 {
+    let lower = ext.to_ascii_lowercase();
+    platforms::all()
+        .iter()
+        .filter(|p| p.extensions.contains(&lower.as_str()))
+        .map(|p| platforms::max_rom_bytes(p.id))
+        .max()
+        .unwrap_or(LAZY_ROM_LIMIT)
 }
 
 fn disk(e: io::Error) -> String {
@@ -1032,8 +1173,7 @@ pub fn import(
 ) -> Result<(Game, bool), String> {
     let limit = name
         .rsplit_once('.')
-        .and_then(|(_, raw_ext)| platforms::by_extension(&raw_ext.to_ascii_lowercase()))
-        .map_or(LAZY_ROM_LIMIT, |plat| platforms::max_rom_bytes(plat.id));
+        .map_or(LAZY_ROM_LIMIT, |(_, raw_ext)| stream_limit_for_extension(raw_ext));
     import_checked(root, name, source, cancelled, limit, |f, bytes| {
         f.write_all(bytes)
     })
@@ -1052,8 +1192,11 @@ fn import_checked(
     if matches!(ext.as_str(), "cue" | "m3u" | "ccd" | "toc" | "gdi") {
         return Err("多轨或播放列表（.cue/.ccd/.toc/.gdi/.m3u）请点击「扫描文件夹」选择完整光盘目录，或导入 .chd / PS1 .zip".into());
     }
+    if ext == "tmd" {
+        return Err("Wii U NUS 目录（title.tmd + .app/.h3）请点击「扫描文件夹」选择游戏目录".into());
+    }
     let plat = platforms::by_extension(&ext).ok_or(
-        "仅支持 .nes/.gb/.gbc/.gba/.smc/.sfc/.md/.gen/.32x/.sms/.gg/.pce/.a26/.ws/.ngp/.nds/.n64/.z64/.v64/.chd/.img/.ecm/.iso/.cso/.pbp/.gdi/.cdi/.rvz/.gcm/.3ds/.cci/.zip/.7z 游戏",
+        "仅支持 .nes/.gb/.gbc/.gba/.smc/.sfc/.md/.gen/.32x/.sms/.gg/.pce/.a26/.ws/.ngp/.nds/.n64/.z64/.v64/.chd/.img/.mdf/.ecm/.iso/.cso/.pbp/.gdi/.cdi/.rvz/.gcm/.3ds/.cci/.cxi/.wua/.wud/.wux/.rpx/.vpk/.pkg/.swf/.jar/.zip/.7z 游戏",
     )?;
     if stem.trim().is_empty() {
         return Err("游戏文件名不能为空".into());
@@ -1073,6 +1216,7 @@ fn import_checked(
     let staged_file = staging.path().join(format!("game.{ext}"));
     let mut out = File::create(&staged_file).map_err(disk)?;
     let mut digest = Sha256::new();
+    let head_cap = retrobox_domain::platform::ROM_HEAD_BYTES as usize;
     let mut head = Vec::with_capacity(4096);
     let mut bytes = 0_u64;
     let mut buffer = vec![0; 65536];
@@ -1093,8 +1237,8 @@ fn import_checked(
                 "文件超过 128 MiB 上限".into()
             });
         }
-        if head.len() < 4096 {
-            let take = n.min(4096 - head.len());
+        if head.len() < head_cap {
+            let take = n.min(head_cap - head.len());
             head.extend_from_slice(&buffer[..take]);
         }
         write_chunk(&mut out, &buffer[..n]).map_err(disk)?;
@@ -1116,7 +1260,7 @@ fn import_checked(
                 ));
             }
         }
-    } else if matches!(ext.as_str(), "chd" | "img" | "mdf" | "ecm" | "iso") {
+    } else if matches!(ext.as_str(), "chd" | "img" | "mdf" | "ecm" | "iso" | "elf") {
         if let Some(sniffed) = retrobox_domain::platform::profile_for_path(&staged_file) {
             if let Some(found) = platforms::find(sniffed.id) {
                 actual_plat = found;
@@ -1132,7 +1276,15 @@ fn import_checked(
         }
     }
 
-    if !validate_rom(actual_plat.id, &ext, &head, bytes) {
+    if bytes > platforms::max_rom_bytes(actual_plat.id).min(limit) {
+        let cap = platforms::max_rom_bytes(actual_plat.id).min(limit);
+        return Err(if cap >= 1024 * 1024 * 1024 {
+            format!("文件超过 {} GiB 上限", cap / (1024 * 1024 * 1024))
+        } else {
+            "文件超过 128 MiB 上限".into()
+        });
+    }
+    if !validate_rom(actual_plat.id, &ext, &head, bytes, Some(&staged_file)) {
         return Err(format!(
             "不是有效的 {} 文件，或文件不完整",
             actual_plat.badge
@@ -1272,7 +1424,15 @@ pub fn import_disc_set<R: Read>(
     if total_bytes > platforms::max_rom_bytes(target_plat) {
         return Err("光盘总大小超过平台上限".into());
     }
-    if !saw_entry || !validate_rom(target_plat, &entry_ext, &entry_head, entry_bytes) {
+    if !saw_entry
+        || !validate_rom(
+            target_plat,
+            &entry_ext,
+            &entry_head,
+            entry_bytes,
+            Some(&disc_dir.join(&clean_entry)),
+        )
+    {
         return Err("不是有效的光盘目录或缺少入口文件".into());
     }
     let hash = format!("{:x}", digest.finalize());
@@ -1296,6 +1456,118 @@ pub fn import_disc_set<R: Read>(
             ext: entry_ext,
             hash,
             title,
+            bytes: total_bytes,
+            played: 0,
+            favorite: false,
+        },
+        true,
+    ))
+}
+
+/// Import a directory-based title bundle (Wii U Loadiine/NUS or PS Vita unpacked directory)
+/// into `<root>/<platform>/<hash>/bundle/...` with `entry` holding the relative entrypoint path.
+pub fn import_title_bundle<R: Read>(
+    root: &Path,
+    platform: &str,
+    title: &str,
+    entry_rel: &str,
+    mut files: Vec<(String, R)>,
+    cancelled: impl Fn() -> bool,
+) -> Result<(Game, bool), String> {
+    if !matches!(platform, "wiiu" | "psv") {
+        return Err(format!("平台 {platform} 不支持目录标题导入"));
+    }
+    let clean_entry = sanitize_rel_subpath(entry_rel).ok_or("游戏目录入口路径无效")?;
+    let entry_ext = clean_entry
+        .rsplit('.')
+        .next()
+        .unwrap_or(if platform == "psv" { "bin" } else { "rpx" })
+        .to_ascii_lowercase();
+    let clean_title: String = title
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect();
+    let clean_title = if clean_title.is_empty() {
+        platform.to_ascii_uppercase()
+    } else {
+        clean_title
+    };
+    let staging = tempfile::Builder::new()
+        .prefix(".import-")
+        .tempdir_in(root)
+        .map_err(disk)?;
+    let bundle_dir = staging.path().join("bundle");
+    fs::create_dir_all(&bundle_dir).map_err(disk)?;
+
+    let limit = platforms::max_rom_bytes(platform);
+    let mut total_bytes = 0u64;
+    let mut digest = Sha256::new();
+    digest.update(platform.as_bytes());
+    let mut buf = vec![0u8; 65536];
+    files.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+
+    let mut saw_entry = false;
+    for (rel, mut reader) in files {
+        if cancelled() {
+            return Err("已取消导入".into());
+        }
+        let clean_rel = sanitize_rel_subpath(&rel).ok_or("目录包含非法相对路径")?;
+        if clean_rel.eq_ignore_ascii_case(&clean_entry) {
+            saw_entry = true;
+        }
+        let mut out_path = bundle_dir.clone();
+        for seg in clean_rel.split('/') {
+            out_path.push(seg);
+        }
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(disk)?;
+        }
+        let mut out = File::create(&out_path).map_err(disk)?;
+        digest.update(&(clean_rel.len() as u32).to_le_bytes());
+        digest.update(clean_rel.as_bytes());
+        loop {
+            if cancelled() {
+                return Err("已取消导入".into());
+            }
+            let n = reader.read(&mut buf).map_err(|_| "读取游戏目录失败")?;
+            if n == 0 {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(n as u64);
+            if total_bytes > limit {
+                return Err("游戏目录大小超过上限".into());
+            }
+            out.write_all(&buf[..n]).map_err(disk)?;
+            digest.update(&buf[..n]);
+        }
+        out.sync_all().map_err(disk)?;
+    }
+    if !saw_entry {
+        return Err("游戏目录缺少入口文件".into());
+    }
+    let hash = format!("{:x}", digest.finalize());
+    let base = root.join(platform);
+    fs::create_dir_all(&base).map_err(disk)?;
+    let dest = base.join(&hash);
+    if dest.exists() {
+        return metadata(&dest, platform, hash)
+            .map(|g| (g, false))
+            .map_err(disk);
+    }
+    atomic_write(&staging.path().join("title"), clean_title.as_bytes()).map_err(disk)?;
+    atomic_write(&staging.path().join("entry"), clean_entry.as_bytes()).map_err(disk)?;
+    if cancelled() {
+        return Err("已取消导入".into());
+    }
+    fs::rename(staging.path(), dest).map_err(disk)?;
+    Ok((
+        Game {
+            platform: platform.to_owned(),
+            ext: entry_ext,
+            hash,
+            title: clean_title,
             bytes: total_bytes,
             played: 0,
             favorite: false,
@@ -1748,8 +2020,126 @@ mod tests {
         assert_eq!(ds3_game.ext, "3ds");
 
         // 4. Dreamcast & 3DS firmware entries appear in interactive BIOS audit
+        assert_eq!(
+            import_bios_in_dir(root, "bios/pcsx2/bios", "japan_v220.bin", &[0x78u8; 1024][..])
+                .unwrap(),
+            Some("pcsx2/bios/japan_v220.bin".to_owned())
+        );
         let rows = inspect_android_bios_i18n(root, true);
         assert!(rows.iter().any(|r| r.platform == "dreamcast"));
         assert!(rows.iter().any(|r| r.platform == "3ds"));
+        assert!(rows.iter().any(|r| r.platform == "ps2" && r.required));
+        assert!(rows.iter().any(|r| r.platform == "psv" && r.required));
+        assert!(rows.iter().any(|r| r.platform == "wiiu" && !r.required));
+    }
+
+    #[test]
+    fn parity_platforms_import_sniffing_title_bundles_and_bios_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // 1. Flash SWF & J2ME JAR
+        let mut swf = b"FWS\x09".to_vec();
+        swf.extend_from_slice(&[0u8; 64]);
+        let (f_game, added) = import(root, "kof18.swf", &swf[..], || false).unwrap();
+        assert!(added);
+        assert_eq!(f_game.platform, "flash");
+        assert_eq!(f_game.ext, "swf");
+
+        let mut jar = vec![0u8; 4096];
+        jar[..4].copy_from_slice(b"PK\x03\x04");
+        let (j_game, added) = import(root, "midlet.jar", &jar[..], || false).unwrap();
+        assert!(added);
+        assert_eq!(j_game.platform, "java");
+        assert_eq!(j_game.ext, "jar");
+
+        // 2. PSV VPK + decrypted folder bundle
+        let mut vpk = vec![0u8; 256];
+        vpk[..4].copy_from_slice(b"PK\x03\x04");
+        let (vpk_game, _) = import(root, "Homebrew.vpk", &vpk[..], || false).unwrap();
+        assert_eq!(vpk_game.platform, "psv");
+
+        let (psv_dir_game, _) = import_title_bundle(
+            root,
+            "psv",
+            "Ys Origin",
+            "eboot.bin",
+            vec![
+                ("eboot.bin".to_owned(), &b"SCE\0\x01\x02\x03\x04"[..]),
+                ("sce_sys/param.sfo".to_owned(), &b"\x00PSF"[..]),
+            ],
+            || false,
+        )
+        .unwrap();
+        assert_eq!(psv_dir_game.platform, "psv");
+        assert!(rom_for(root, "psv", &psv_dir_game.hash).ends_with("bundle/eboot.bin"));
+
+        // 3. Wii U Loadiine title bundle
+        let (wiiu_game, _) = import_title_bundle(
+            root,
+            "wiiu",
+            "Wind Waker HD",
+            "code/game.rpx",
+            vec![
+                ("code/game.rpx".to_owned(), &b"\x7fELF"[..]),
+                ("meta/meta.xml".to_owned(), &b"<menu/>"[..]),
+            ],
+            || false,
+        )
+        .unwrap();
+        assert_eq!(wiiu_game.platform, "wiiu");
+        assert_eq!(wiiu_game.ext, "rpx");
+        assert!(rom_for(root, "wiiu", &wiiu_game.hash).ends_with("bundle/code/game.rpx"));
+
+        // 4. PS2 BOOT2 ISO disambiguation vs PSP/GC
+        let mut ps2_iso = vec![0u8; 48 * 1024];
+        ps2_iso[0x8000..0x8013].copy_from_slice(b"\x01CD001\x01\x00PLAYSTATION");
+        let root_rec = 0x8000 + 156;
+        ps2_iso[root_rec] = 34;
+        ps2_iso[root_rec + 2..root_rec + 6].copy_from_slice(&18u32.to_le_bytes());
+        ps2_iso[root_rec + 10..root_rec + 14].copy_from_slice(&2048u32.to_le_bytes());
+        // Root directory at sector 18 (0x9000): ISO9660 record pointing to SYSTEM.CNF at sector 19 (0x9800)
+        let de = 18 * 2048;
+        let cnf_bytes = b"BOOT2 = cdrom0:\\SLUS_200.62;1\r\n";
+        let name = b"SYSTEM.CNF;1";
+        ps2_iso[de] = (33 + name.len() + (name.len() % 2 == 0) as usize) as u8;
+        ps2_iso[de + 2..de + 6].copy_from_slice(&19u32.to_le_bytes());
+        ps2_iso[de + 10..de + 14].copy_from_slice(&(cnf_bytes.len() as u32).to_le_bytes());
+        ps2_iso[de + 32] = name.len() as u8;
+        ps2_iso[de + 33..de + 33 + name.len()].copy_from_slice(name);
+        ps2_iso[19 * 2048..19 * 2048 + cnf_bytes.len()].copy_from_slice(cnf_bytes);
+        let (ps2_game, _) = import(root, "Bio4.iso", &ps2_iso[..], || false).unwrap();
+        assert_eq!(ps2_game.platform, "ps2");
+
+        // 5. PS2, PSV, and Wii U BIOS/firmware matching
+        assert!(is_known_bios_filename("SCPH-70004.BIN"));
+        assert!(is_known_bios_filename("bios.mec"));
+        assert!(is_known_bios_filename("firmware.pup"));
+        assert!(is_known_bios_filename("keys.txt"));
+        assert_eq!(
+            import_bios_file(root, "SCPH-70004.BIN", &[0x12u8; 1024][..]).unwrap(),
+            Some("pcsx2/bios/SCPH-70004.BIN".to_owned())
+        );
+        assert_eq!(
+            import_bios_file(root, "keys.txt", &b"0005000010143400 # key\n"[..]).unwrap(),
+            Some("Cemu/keys.txt".to_owned())
+        );
+        assert_eq!(
+            import_bios_file(root, "PSP2UPDAT.PUP", &[0x34u8; 2048][..]).unwrap(),
+            Some("vita3k/PSP2UPDAT.PUP".to_owned())
+        );
+        assert_eq!(
+            import_bios_file(root, "preinst.pup", &[0x56u8; 2048][..]).unwrap(),
+            Some("vita3k/preinst.pup".to_owned())
+        );
+        assert_eq!(
+            import_bios_in_dir(root, "bios/pcsx2/bios", "japan_v220.bin", &[0x78u8; 1024][..])
+                .unwrap(),
+            Some("pcsx2/bios/japan_v220.bin".to_owned())
+        );
+        let rows = inspect_android_bios_i18n(root, true);
+        assert!(rows.iter().any(|r| r.platform == "ps2" && r.ready));
+        assert!(rows.iter().any(|r| r.platform == "psv" && r.name == "vita3k/firmware.pup" && r.ready));
+        assert!(rows.iter().any(|r| r.platform == "wiiu" && r.ready));
     }
 }
