@@ -3,7 +3,7 @@ pub mod battery;
 mod rotation;
 use reqwest::blocking::Client;
 use retrobox_domain::save::hash_bytes;
-pub use rotation::rotation_pending;
+pub use rotation::{rotation_pending, MANUAL_PENDING};
 use std::{fs, io, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

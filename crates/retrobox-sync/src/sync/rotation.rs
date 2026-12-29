@@ -4,11 +4,12 @@ use crate::pairing;
 use retrobox_domain::{credentials::CredentialStore, save::hash_bytes};
 use std::{collections::BTreeSet, io::Read, path::Path};
 
+pub const MANUAL_PENDING: &str = "webdav-manual-migration-v1";
 const PENDING: &str = "lan-v2-rotation-pending";
 type Inventory = BTreeSet<(String, u32)>;
 
 pub fn rotation_pending(store: &dyn CredentialStore) -> Result<bool, String> {
-    store.get(PENDING).map(|v| v.is_some())
+    Ok(store.get(PENDING)?.is_some() || store.get(MANUAL_PENDING)?.is_some())
 }
 
 fn invalid_inventory() -> SyncError {
@@ -112,6 +113,72 @@ impl WebDavProvider {
         parse_inventory(&self.base_url, &xml)
     }
 
+    /// Verify every existing object before accepting a new account or writing
+    /// the first ciphertext. A resumed migration can contain both generations.
+    pub fn verify_account(&self) -> Result<(), String> {
+        let slots = self
+            .inventory()
+            .map_err(|_| "无法完整列出 WebDAV 存档，请检查 PROPFIND 权限")?;
+        for (id, slot) in slots {
+            self.verified_slot(&id, slot)
+                .map_err(|_| "云存档无法解密或校验失败，请确认账户与口令")?;
+        }
+        Ok(())
+    }
+
+    fn verified_slot(&self, id: &str, slot: u32) -> Result<Vec<u8>, SyncError> {
+        let a = self
+            .read_remote_http(id, slot)?
+            .ok_or_else(invalid_inventory)?;
+        if a.game_id != id || a.slot != slot || a.bytes.is_empty() {
+            return Err(invalid_inventory());
+        }
+        Ok(super::encode_artifact(&a))
+    }
+
+    pub fn migrate_passphrase(
+        &self,
+        next: &Self,
+        resuming: bool,
+        mark_pending: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.base_url != next.base_url || self.username != next.username {
+            return Err("不能跨账户迁移存档口令".into());
+        }
+        let _lock = super::LocalFolderProvider::lock_dir(&self.local.root)
+            .map_err(|_| "无法锁定同步目录")?;
+        let retry = "迁移未完成，已保留两代凭据。请在原账户再次保存配置以继续";
+        let slots = self.inventory().map_err(|_| "无法完整列出 WebDAV 存档")?;
+        let mut expected = Vec::new();
+        for (id, slot) in &slots {
+            let data = match self.verified_slot(id, *slot) {
+                Err(SyncError::Crypto(_)) if resuming => next.verified_slot(id, *slot),
+                result => result,
+            }
+            .map_err(|_| "无法验证现有云存档，已停止迁移")?;
+            expected.push(hash_bytes(&data));
+        }
+        mark_pending()?;
+        for ((id, slot), digest) in slots.iter().zip(expected) {
+            match self.verified_slot(id, *slot) {
+                Ok(data) if hash_bytes(&data) == digest => {
+                    let ciphertext = next.encryption.encrypt(&data).map_err(|_| retry)?;
+                    self.write_encrypted_remote_http(id, *slot, ciphertext)
+                        .map_err(|_| retry)?;
+                }
+                Err(SyncError::Crypto(_)) if resuming => {}
+                _ => return Err(retry.into()),
+            }
+            if hash_bytes(&next.verified_slot(id, *slot).map_err(|_| retry)?) != digest {
+                return Err(retry.into());
+            }
+        }
+        if self.inventory().map_err(|_| retry)? != slots {
+            return Err(retry.into());
+        }
+        Ok(())
+    }
+
     /// 先盘点远端（包括本机不存在的槽位），失败后重试同一候选密钥。
     /// 必须读回并验证每个对象，Cloud PUT 成功但响应丢失也能继续。
     pub fn rotate_pairing_key(
@@ -121,6 +188,9 @@ impl WebDavProvider {
         user: String,
         password: String,
     ) -> Result<usize, String> {
+        if store.get(MANUAL_PENDING)?.is_some() {
+            return Err("请先完成 WebDAV 口令迁移".into());
+        }
         let active = store.get(pairing::KEY)?.ok_or("缺少配对密钥")?;
         let old = Self::new(root, url, user.clone(), password.clone(), active.clone())
             .map_err(|_| "WebDAV 配置无效")?;

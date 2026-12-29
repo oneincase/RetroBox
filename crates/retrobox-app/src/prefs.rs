@@ -9,6 +9,9 @@ use retrobox_sync::sync::{LocalFolderProvider, SyncProvider, WebDavProvider};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
+mod account;
+pub(crate) use account::{account_inputs, save_account};
+static PREFS_DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -152,6 +155,7 @@ pub(crate) struct AppPrefs {
     pub(crate) local_sync_dir: Option<PathBuf>,
     pub(crate) webdav_url: String,
     pub(crate) webdav_user: String,
+    pub(crate) webdav_generation: Option<String>,
     pub(crate) bios_filter_mode: i32,
     #[serde(default = "default_prompt_style")]
     pub(crate) key_prompt_style: String,
@@ -213,6 +217,7 @@ impl Default for AppPrefs {
             local_sync_dir: None,
             webdav_url: String::new(),
             webdav_user: String::new(),
+            webdav_generation: None,
             bios_filter_mode: 0,
             key_prompt_style: default_prompt_style(),
             analog_deadzone: default_deadzone(),
@@ -319,17 +324,33 @@ impl AppPrefs {
     }
 
     pub(crate) fn save_atomic(&self, root: &Path) -> Result<(), String> {
-        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let _disk = PREFS_DISK.lock().map_err(|_| "prefs lock")?;
+        // A queued slider snapshot must never roll back a later credential commit.
+        let mut latest = self.clone();
+        if let Ok(json) = fs::read(Self::path(root)) {
+            if let Ok(current) = serde_json::from_slice::<Self>(&json) {
+                if current.webdav_generation != self.webdav_generation {
+                    latest.copy_account(&current);
+                }
+            }
+        }
+        latest.write_snapshot(root)
+    }
+
+    fn copy_account(&mut self, source: &Self) {
+        self.sync_mode.clone_from(&source.sync_mode);
+        self.webdav_url.clone_from(&source.webdav_url);
+        self.webdav_user.clone_from(&source.webdav_user);
+        self.webdav_generation.clone_from(&source.webdav_generation);
+    }
+
+    fn write_snapshot(&self, root: &Path) -> Result<(), String> {
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
-        let target = Self::path(root);
-        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = root.join(format!("app-prefs-v1.tmp.{}.{}", std::process::id(), seq));
-        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &target).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            e.to_string()
-        })?;
+        let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
+        serde_json::to_writer_pretty(&mut tmp, self).map_err(|e| e.to_string())?;
+        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+        tmp.persist(Self::path(root))
+            .map_err(|e| e.error.to_string())?;
         Ok(())
     }
 
@@ -448,19 +469,17 @@ pub(crate) fn resolve_webdav_params(
         if prefs.webdav_url.trim().is_empty() {
             return Err("config");
         }
-        let password = match env::var("RETROBOX_WEBDAV_PASSWORD") {
-            Ok(v) => v,
-            Err(_) => store
-                .get(SECRET_WEBDAV_PASSWORD)
-                .map_err(|_| "storage")?
-                .unwrap_or_default(),
-        };
-        let manual = match env::var("RETROBOX_SYNC_PASSWORD").ok().filter(|s| !s.trim().is_empty()) {
-            Some(value) => Some(value),
-            None => store.get(SECRET_SYNC_PASSPHRASE)
-                .map_err(|_| "storage")?
-                .filter(|s| !s.trim().is_empty()),
-        };
+        // A launch or bulk sync may have queued a snapshot before a switch.
+        if AppPrefs::load(default_root).webdav_generation != prefs.webdav_generation {
+            return Err("changed");
+        }
+        let (saved_password, saved_key) =
+            account::read_secrets(prefs, store).map_err(|_| "storage")?;
+        let password = env::var("RETROBOX_WEBDAV_PASSWORD").unwrap_or(saved_password);
+        let manual = env::var("RETROBOX_SYNC_PASSWORD")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or(saved_key);
         let (passphrase, uses_pairing_key) = match manual {
             Some(v) => (v, false),
             None => (

@@ -259,17 +259,10 @@ impl retrobox_domain::credentials::CredentialStore for TestStore {
     }
 }
 
-#[test]
-fn rotation_retries_lost_put_response_for_remote_only_slot_without_replacing_old_key_early() {
-    use retrobox_domain::credentials::CredentialStore;
-    let root = temp();
-    let store = TestStore::default();
-    let original = crate::pairing::new_key();
-    store.set(crate::pairing::KEY, &original).unwrap();
-    let artifact = SaveArtifact::new("remote-only", "nes", "core", 9, vec![2, 7, 1]);
-    let mut body = EnvelopeKey::from_password(&original)
-        .encrypt(&encode_artifact(&artifact))
-        .unwrap();
+fn lost_response_server(
+    mut body: Vec<u8>,
+    methods: &'static [&'static str],
+) -> (String, thread::JoinHandle<Vec<u8>>) {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/dav", socket.local_addr().unwrap());
     let worker = thread::spawn(move || {
@@ -277,15 +270,13 @@ fn rotation_retries_lost_put_response_for_remote_only_slot_without_replacing_old
             <D:response><D:href>/dav/</D:href><D:propstat><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
             <D:response><D:href>/dav/remote-only_slot9.sav</D:href><D:propstat><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
         </D:multistatus>"#;
-        for method in [
-            "propfind", "get", "put", "propfind", "get", "get", "propfind",
-        ] {
+        for method in methods {
             let (mut stream, _) = socket.accept().unwrap();
             let mut reader = BufReader::new(&mut stream);
             let mut headers = String::new();
             while reader.read_line(&mut headers).unwrap() > 0 && !headers.ends_with("\r\n\r\n") {}
             let headers = headers.to_ascii_lowercase();
-            assert!(headers.starts_with(method));
+            assert!(headers.starts_with(*method));
             let mut payload = vec![
                 0;
                 headers
@@ -295,12 +286,12 @@ fn rotation_retries_lost_put_response_for_remote_only_slot_without_replacing_old
                     .unwrap_or_default()
             ];
             reader.read_exact(&mut payload).unwrap();
-            if method == "put" {
+            if *method == "put" {
                 assert!(headers.contains("if-match: \"v1\""));
                 body = payload;
                 continue; // 已保存新密文，模拟响应到达客户端前断线
             }
-            let (code, data): (u16, &[u8]) = if method == "propfind" {
+            let (code, data): (u16, &[u8]) = if *method == "propfind" {
                 assert!(headers.contains("depth: 1"));
                 (207, inventory)
             } else {
@@ -312,6 +303,87 @@ fn rotation_retries_lost_put_response_for_remote_only_slot_without_replacing_old
         }
         body
     });
+    (url, worker)
+}
+
+#[test]
+fn manual_migration_does_not_stage_or_write_with_unreadable_later_slot() {
+    let root = temp();
+    let old = crate::pairing::new_key();
+    let a = SaveArtifact::new("first", "nes", "core", 1, vec![3, 5]);
+    let valid = EnvelopeKey::from_password(&old)
+        .encrypt(&encode_artifact(&a))
+        .unwrap();
+    let listing = br#"<D:multistatus xmlns:D="DAV:">
+        <D:response><D:href>/</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>
+        <D:response><D:href>/first_slot1.sav</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>
+        <D:response><D:href>/second_slot2.sav</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>
+    </D:multistatus>"#;
+    let (url, worker) = server(vec![
+        ("propfind", 207, listing.to_vec()),
+        ("get /first_slot1.sav", 200, valid),
+        ("get /second_slot2.sav", 200, vec![0; 24]),
+    ]);
+    let dav = |pass| WebDavProvider::new(&root, &url, "user".into(), "pw".into(), pass).unwrap();
+    let result = dav(old).migrate_passphrase(&dav(crate::pairing::new_key()), false, || {
+        panic!("premature write")
+    });
+    assert!(result.unwrap_err().contains("无法验证"));
+    worker.join().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn manual_migration_resumes_after_conditional_put_and_verifies_new_ciphertext() {
+    let root = temp();
+    let a = SaveArtifact::new("remote-only", "nes", "core", 9, vec![3, 5]);
+    let encoded = encode_artifact(&a);
+    let old = crate::pairing::new_key();
+    let next = crate::pairing::new_key();
+    let body = EnvelopeKey::from_password(&old).encrypt(&encoded).unwrap();
+    let (url, worker) = lost_response_server(
+        body,
+        &[
+            "propfind", "get", "get", "put", "propfind", "get", "get", "get", "get", "propfind",
+        ],
+    );
+    let dav = |pass| WebDavProvider::new(&root, &url, "user".into(), "pw".into(), pass).unwrap();
+    let before = dav(old);
+    let after = dav(next.clone());
+    let mut staged = false;
+    assert!(before
+        .migrate_passphrase(&after, false, || {
+            staged = true;
+            Ok(())
+        })
+        .is_err());
+    assert!(staged);
+    before.migrate_passphrase(&after, true, || Ok(())).unwrap();
+    let uploaded = worker.join().unwrap();
+    assert_eq!(
+        EnvelopeKey::from_password(next).decrypt(&uploaded).unwrap(),
+        encoded
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rotation_retries_lost_put_response_for_remote_only_slot_without_replacing_old_key_early() {
+    use retrobox_domain::credentials::CredentialStore;
+    let root = temp();
+    let store = TestStore::default();
+    let original = crate::pairing::new_key();
+    store.set(crate::pairing::KEY, &original).unwrap();
+    let artifact = SaveArtifact::new("remote-only", "nes", "core", 9, vec![2, 7, 1]);
+    let body = EnvelopeKey::from_password(&original)
+        .encrypt(&encode_artifact(&artifact))
+        .unwrap();
+    let (url, worker) = lost_response_server(
+        body,
+        &[
+            "propfind", "get", "put", "propfind", "get", "get", "propfind",
+        ],
+    );
     let rotate =
         || WebDavProvider::rotate_pairing_key(&store, &root, &url, "user".into(), "pw".into());
     assert!(rotate().is_err());

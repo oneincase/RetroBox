@@ -475,6 +475,22 @@ pub(super) fn bind_sync_and_pairing(
         let root = root.to_path_buf();
         move |url, user, password, passphrase| {
             let Some(ui) = weak.upgrade() else { return };
+            if matches!(ui.get_sync_status().as_str(), "syncing" | "conflict")
+                || matches!(
+                    ui.get_pairing_status().as_str(),
+                    "waiting" | "joining" | "rotating"
+                )
+            {
+                ui.set_toast(
+                    if ui.get_is_english() {
+                        "Finish syncing or pairing first"
+                    } else {
+                        "请先完成同步或配对"
+                    }
+                    .into(),
+                );
+                return;
+            }
             let url = url.trim().to_owned();
             let user = user.trim().to_owned();
             if url.is_empty() {
@@ -490,32 +506,16 @@ pub(super) fn bind_sync_and_pairing(
             submit(Task::SaveDav, move || {
                 let result = (|| -> Result<(), String> {
                     let _guard = crate::prefs::cloud_gate()?;
-                    let same_account = {
-                        let current = prefs.lock().unwrap();
-                        current.webdav_url.trim_end_matches('/') == url.trim_end_matches('/')
-                            && current.webdav_user == user
-                    };
-                    if sync::rotation_pending(&store)? && (!same_account || !passphrase.is_empty()) {
-                        return Err("请先使用原账户完成配对密钥轮换".into());
-                    }
-                    if !same_account && password.is_empty() && store.get(SECRET_WEBDAV_PASSWORD)?.is_some() {
-                        return Err("更换 WebDAV 地址或用户时请重新输入密码".into());
-                    }
-                    if !password.is_empty() {
-                        store.set(SECRET_WEBDAV_PASSWORD, &password)?;
-                    }
-                    if !passphrase.is_empty() {
-                        store.set(SECRET_SYNC_PASSPHRASE, &passphrase)?;
-                    }
-                    let mut guard = prefs.lock().unwrap();
-                    guard.sync_mode = "webdav".into();
-                    guard.webdav_url = url;
-                    guard.webdav_user = user;
-                    guard.save_async(root);
-                    Ok(())
+                    crate::prefs::save_account(
+                        &root, &prefs, &store, url, user, password, passphrase,
+                    )
                 })();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    if let Err(e) = result { return show_load_error(&ui, &e); }
+                    if let Err(e) = result {
+                        return show_load_error(&ui, &e);
+                    }
+                    ui.set_webdav_password("".into());
+                    ui.set_sync_passphrase("".into());
                     ui.set_sync_mode("webdav".into());
                     ui.set_webdav(true);
                     ui.set_toast(if ui.get_is_english() {
@@ -548,19 +548,13 @@ pub(super) fn bind_sync_and_pairing(
             let weak = ui.as_weak();
             submit(Task::TestDav, move || {
                 let res = (|| -> Result<(), String> {
-                    let pass = if pw_in.is_empty() && same_account {
-                        store.get(SECRET_WEBDAV_PASSWORD)?.unwrap_or_default()
-                    } else {
-                        pw_in
-                    };
-                    let key = if !pp_in.trim().is_empty() {
-                        pp_in
-                    } else if let Some(saved) = store.get(SECRET_SYNC_PASSPHRASE)?.filter(|s| !s.trim().is_empty()) {
-                        saved
-                    } else {
-                        store.get(pairing::KEY)?
-                            .ok_or_else(|| "Missing encryption passphrase or pairing key".to_owned())?
-                    };
+                    let (pass, key) = crate::prefs::account_inputs(
+                        &snapshot,
+                        &store,
+                        same_account,
+                        pw_in,
+                        pp_in,
+                    )?;
                     let dav = WebDavProvider::new(
                         snapshot.local_sync_dir.as_deref().unwrap_or(&root),
                         &snapshot.webdav_url,

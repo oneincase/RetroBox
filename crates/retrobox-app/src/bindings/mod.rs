@@ -15,7 +15,7 @@ use super::*;
 use crate::background::{submit, Task};
 use crate::prefs::{
     build_sync_provider, normalize_perf_position, resolve_webdav_params, AppPrefs,
-    SECRET_METADATA_TOKEN, SECRET_SYNC_PASSPHRASE, SECRET_WEBDAV_PASSWORD,
+    SECRET_METADATA_TOKEN,
 };
 use retrobox_emulator::keymap::{
     all_scope_ids, core_profile, scope_actions, ACTION_DEFAULTS, GAMEPAD_BUTTON_DEFAULTS,
