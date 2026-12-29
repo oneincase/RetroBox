@@ -503,7 +503,10 @@ impl SyncProvider for LocalFolderProvider {
             }
         }
         if let Some(previous) = self.read_local(&artifact.game_id, artifact.slot)? {
-            if previous.content_hash != artifact.content_hash {
+            if previous.core_id != artifact.core_id && matches!(artifact.slot, 0..=9 | retrobox_domain::save::AUTO_SLOT) {
+                // A rolling backup would lose the pre-upgrade save on the next exit.
+                self.backup_local(&previous)?;
+            } else if previous.content_hash != artifact.content_hash {
                 // Keep one previous generation per slot, including its original metadata.
                 self.write_to(self.backup_dir(), &previous)?;
             }
@@ -930,7 +933,8 @@ impl<P: SyncProvider> SyncEngine<P> {
                 || r.bytes.is_empty()
                 || local
                     .as_ref()
-                    .is_some_and(|l| l.platform != r.platform || l.core_id != r.core_id)
+                    .is_some_and(|l| l.platform != r.platform ||
+                        !retrobox_domain::save::matches_save_core(slot, &l.core_id, &r.core_id))
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -1037,6 +1041,26 @@ mod tests {
             [1]
         );
         assert!(p.read_local("nds-other", 0).unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn build_change_preserves_original_and_still_requires_conflict_resolution() {
+        let root = temp_root();
+        let engine = SyncEngine::new(LocalFolderProvider::new(&root).unwrap());
+        let state = |core, b| SaveArtifact::new("g", "nes", core, 99, vec![b]);
+        engine.save_local(&state("a@old", 1)).unwrap();
+        engine.provider.write_remote(&state("b@new", 2)).unwrap();
+        assert!(engine.sync("g", 99, None).is_err());
+        engine.provider.write_remote(&state("a@new", 2)).unwrap();
+        assert_eq!(engine.sync("g", 99, None).unwrap(), SyncStatus::Conflict);
+        assert_eq!(engine.load_local("g", 99).unwrap().unwrap().bytes, [1]);
+        engine.sync("g", 99, Some(ConflictChoice::UseRemote)).unwrap();
+        let original = engine.list_backups().pop().unwrap();
+        engine.save_local(&state("a@new", 3)).unwrap();
+        let restored = engine.restore_backup(&original.file_name).unwrap();
+        assert_eq!(restored.bytes, [1]);
+        assert_eq!(restored.core_id, "a@old");
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -13,6 +13,23 @@ pub const AUTO_SLOT: u32 = 99;
 /// 原生目录存档快照槽位号（供 PSV `ux0/user/00/savedata/<tid>` 与 Wii U `mlc01/usr/save/<tid>` 复用同步管线）
 pub const NATIVE_SAVE_SLOT: u32 = 100;
 
+/// Only savestates can be tried across builds of the same libretro library.
+/// This is a preflight check. The core still has to accept the serialized bytes.
+pub fn matches_save_core(slot: u32, saved: &str, current: &str) -> bool {
+    if saved == current {
+        return true;
+    }
+    if !matches!(slot, 0..=9 | AUTO_SLOT) {
+        return false;
+    }
+    fn library(identity: &str) -> Option<&str> {
+        let (name, build) = identity.split_once('@')?;
+        (!name.trim().is_empty() && !build.trim().is_empty() && !build.contains('@'))
+            .then_some(name)
+    }
+    matches!((library(saved), library(current)), (Some(a), Some(b)) if a == b)
+}
+
 /// 解码常见 XML 字符实体并折叠空白。
 pub fn decode_xml_entities(raw: &str) -> String {
     raw.replace("&amp;", "&")

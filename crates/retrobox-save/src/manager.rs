@@ -14,7 +14,9 @@ pub fn validate_state_compatibility(
     if state.game_id != expected_game_id
         || state.platform != expected_platform
         || (state.core_id != "libretro-core"
-            && Some(state.core_id.as_str()) != expected_core_id)
+            && !expected_core_id.is_some_and(|core| {
+                retrobox_domain::save::matches_save_core(state.slot, &state.core_id, core)
+            }))
     {
         return Err("incompatible");
     }
@@ -109,6 +111,20 @@ mod tests {
             validate_state_compatibility(&generic, "g1", "nes", Some("nestopia")),
             Ok(())
         );
+    }
+
+    #[test]
+    fn allow_same_library_across_builds_only_for_savestates() {
+        for slot in [0, 9, AUTO_SLOT, 100, 101] {
+            let a = SaveArtifact::new("g", "nes", "FCEUmm@(SVN) old", slot, vec![1]);
+            let check = |core| validate_state_compatibility(&a, "g", "nes", Some(core));
+            assert_eq!(check("FCEUmm@(SVN)new").is_ok(), slot <= AUTO_SLOT);
+            for other in ["FCEUmm", "FCEUmm@", "FCEUmmX@old", "Nestopia@old", "FCEUmm@v@bad"] {
+                assert!(check(other).is_err());
+            }
+            assert!(validate_state_compatibility(&a, "other", "nes", Some("FCEUmm@new")).is_err());
+            assert!(validate_state_compatibility(&a, "g", "gba", Some("FCEUmm@new")).is_err());
+        }
     }
 
     #[test]

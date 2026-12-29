@@ -85,12 +85,15 @@ impl LanIsolationConfig {
         static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
         let parent = temp_base.join("retrobox-lan-sessions");
         std::fs::create_dir_all(&parent)?;
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
+            let mut b = std::fs::DirBuilder::new();
+            b.mode(0o700);
+            b
+        };
+        #[cfg(not(unix))]
+        let builder = std::fs::DirBuilder::new();
         let isolated_root = loop {
             let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
             let candidate = parent.join(format!("{clean_id}-{id}-{}", std::process::id()));
