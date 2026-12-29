@@ -1,0 +1,1089 @@
+import { Theme } from "../theme.slint";
+import { Icon } from "../components/icon.slint";
+import { PillButton } from "../components/pill_button.slint";
+import { CoverFallback } from "../components/cover_fallback.slint";
+import {
+    LibraryGame, NetplaySeatInfo, NetplayRequestItem, NetplayRoomCard, NetplayRecommendGame,
+} from "../models.slint";
+import { UiText } from "../state/helpers.slint";
+
+/// Desktop primary LAN Netplay tab page with inline drill-down (`hub` -> `create` / `room`),
+/// obeying the single-modal-layer rule (0 nested dialogs).
+export component NetplayPage inherits Rectangle {
+    in property <bool> is-english;
+    in property <length> gutter: 36px;
+    in-out property <bool> text-edit-active: false;
+
+    in-out property <string> subview: "hub"; // "hub" | "create" | "room"
+    in property <string> role: "host";
+    in property <bool> active: false;
+    in property <string> phase: "idle";
+    in property <bool> in-single-player: false;
+
+    in property <LibraryGame> selected-game;
+    in property <string> arcade-label;
+    in property <string> next-core;
+    in property <bool> game-supported: false;
+    in property <string> rom-sha-short: "";
+    in property <string> selected-rom-path-hint: "";
+
+    in property <[NetplayRecommendGame]> recommended-games: [];
+    in property <[NetplayRoomCard]> nearby: [];
+    in property <bool> searching: false;
+    in property <bool> connecting: false;
+    in property <string> required-platform: "";
+    in property <bool> needs-game: false;
+    in-out property <bool> public-room: false;
+
+    in-out property <string> nickname: "Player";
+    in property <[string]> host-interfaces: [];
+    in property <int> host-iface-index: 0;
+    in-out property <int> delay-frames: 2;
+
+    in property <string> host-endpoint: "";
+    in property <string> host-fingerprint: "";
+    in property <string> invite-code: "";
+    in property <int> invite-seconds-left: 0;
+    in property <image> invite-qr;
+
+    in-out property <string> join-mode: "invite";
+    in-out property <string> join-invite-input: "";
+    in-out property <string> join-addr-input: "";
+    in-out property <string> join-fp-input: "";
+    in property <string> sas-code: "";
+
+    in property <bool> compat-checked: false;
+    in property <bool> compat-ok: false;
+    in property <string> compat-diffs: "";
+    in property <string> local-match-label: "";
+
+    in property <[NetplaySeatInfo]> seats: [];
+    in property <[NetplayRequestItem]> pending-requests: [];
+    in property <string> probe-status: "idle";
+    in property <string> probe-summary: "";
+    in property <bool> probe-warning: false;
+    in property <int> test-flash-seat: -1;
+    in property <bool> local-ready: false;
+    in property <bool> can-ready: false;
+    in property <bool> can-start: false;
+    in property <string> error-message: "";
+
+    callback refresh-rooms();
+    callback open-create();
+    callback quick-join(string, string);
+    callback select-recommended(string);
+    callback switch-arcade();
+    callback cycle-host-iface(int);
+    callback step-delay(int);
+    callback create-room();
+    callback refresh-invite();
+    callback revoke-invite();
+    callback copy-invite();
+    callback copy-endpoint();
+    callback paste-clipboard();
+    callback approve-request(int);
+    callback reject-request(int);
+    callback join-room();
+    callback pick-local-rom();
+    callback test-input();
+    callback swap-seats();
+    callback toggle-ready();
+    callback run-probe();
+    callback start-match();
+    callback leave-room();
+    callback exit-single-player-first();
+    callback focus-home();
+
+    property <bool> compact: root.width < 880px;
+    property <length> pad-x: max(18px, root.gutter);
+    property <string> eff-view: (root.active || root.connecting) ? "room" : root.subview;
+
+    Timer {
+        interval: 6s;
+        running: root.visible && root.eff-view == "hub" && !root.active && !root.connecting;
+        triggered => { root.refresh-rooms(); }
+    }
+
+    // ── Header Bar ──
+    Rectangle {
+        x: root.pad-x; y: 12px; width: parent.width - root.pad-x * 2; height: 50px;
+        border-radius: 14px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+
+        HorizontalLayout {
+            x: 14px; width: parent.width - 28px; height: parent.height; spacing: 10px;
+
+            if root.eff-view != "hub" : PillButton {
+                y: 8px; width: 108px; height: 34px; font-size: 12.5px;
+                label: root.active
+                    ? UiText.tx(is-english, "Leave", "退出房间")
+                    : UiText.tx(is-english, "← Lobby", "← 返回大厅");
+                clicked => {
+                    root.focus-home();
+                    if root.active { root.leave-room(); }
+                    else { root.subview = "hub"; root.refresh-rooms(); }
+                }
+            }
+
+            Icon { y: 15px; width: 20px; height: 20px; name: "network"; ink: Theme.status-info; }
+
+            Text {
+                horizontal-stretch: 1; height: parent.height; vertical-alignment: center; overflow: elide;
+                color: Theme.text-primary; font-size: 17px; font-weight: 800;
+                text: root.eff-view == "create" ? UiText.tx(is-english, "Create LAN Room", "创建联机房间")
+                    : root.eff-view == "room"
+                        ? (root.role == "host" ? UiText.tx(is-english, "Host Room", "房主房间") : UiText.tx(is-english, "Joined Room", "已进入房间"))
+                            + " · " + UiText.netplay-phase-label(is-english, root.phase)
+                    : UiText.tx(is-english, "LAN Netplay Lobby", "局域网联机大厅");
+            }
+
+            if root.eff-view == "hub" : HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    vertical-alignment: center; font-size: 12.5px; font-weight: 600;
+                    color: root.searching ? Theme.status-info : Theme.text-secondary;
+                    text: root.searching
+                        ? UiText.tx(is-english, "Scanning LAN…", "正在自动扫描局域网…")
+                        : UiText.tx(is-english, root.nearby.length + " rooms found", "已发现 " + root.nearby.length + " 个房间");
+                }
+                PillButton {
+                    y: 8px; width: 84px; height: 34px; font-size: 12px;
+                    label: root.searching ? UiText.tx(is-english, "Scanning", "扫描中") : UiText.tx(is-english, "Scan", "刷新");
+                    clicked => { root.refresh-rooms(); }
+                }
+                PillButton {
+                    y: 8px; width: 132px; height: 34px; font-size: 12.5px; accent: true;
+                    label: UiText.tx(is-english, "+ Create Room", "+ 创建房间");
+                    clicked => { root.focus-home(); root.open-create(); }
+                }
+            }
+        }
+    }
+
+    // ── Single-player conflict warning banner ──
+    if root.in-single-player : Rectangle {
+        x: root.pad-x; y: 70px; width: parent.width - root.pad-x * 2; height: 50px;
+        border-radius: 12px; background: #451A03EE; border-width: 1px; border-color: Theme.status-warn;
+        Text {
+            x: 14px; width: parent.width - 190px; height: parent.height; wrap: word-wrap; vertical-alignment: center;
+            color: #FDE68A; font-size: 12.5px; font-weight: 600;
+            text: UiText.tx(is-english,
+                "A single-player game is running. Save & exit it before hosting or joining LAN.",
+                "当前正在运行单机游戏，请先保存退出单机后再创建或加入联机房间。");
+        }
+        PillButton {
+            x: parent.width - 172px; y: 8px; width: 158px; height: 34px; accent: true; font-size: 12px;
+            label: UiText.tx(is-english, "Save & Leave Solo", "保存并退出单机");
+            clicked => { root.exit-single-player-first(); }
+        }
+    }
+
+    // ── Pending Path B SAS approval strip ──
+    if root.eff-view == "room" && root.role == "host" && root.pending-requests.length > 0 : VerticalLayout {
+        x: root.pad-x;
+        y: 70px + (root.in-single-player ? 58px : 0px);
+        width: parent.width - root.pad-x * 2; spacing: 6px;
+        for req in root.pending-requests : Rectangle {
+            width: parent.width; height: 50px; border-radius: 10px;
+            background: #173456FA; border-width: 1.5px; border-color: Theme.status-info;
+            Text {
+                x: 14px; y: 6px; width: parent.width - 196px; overflow: elide;
+                color: Theme.text-primary; font-size: 13px; font-weight: 800;
+                text: UiText.tx(is-english, "Join Request: ", "加入申请：") + req.guest-name + "  ·  SAS: " + req.sas-code;
+            }
+            Text {
+                x: 14px; y: 27px; width: parent.width - 196px; overflow: elide;
+                color: Theme.text-secondary; font-size: 11px;
+                text: UiText.tx(is-english, "Verify 6-digit SAS matches guest screen before approving", "核对对方屏幕 6 位 SAS 完全一致后再点击批准");
+            }
+            PillButton {
+                x: parent.width - 176px; y: 9px; width: 80px; height: 32px; font-size: 12px; accent: true;
+                label: UiText.tx(is-english, "Approve", "批准");
+                clicked => { root.approve-request(req.conn-id); }
+            }
+            PillButton {
+                x: parent.width - 88px; y: 9px; width: 76px; height: 32px; font-size: 12px;
+                label: UiText.tx(is-english, "Reject", "拒绝");
+                clicked => { root.reject-request(req.conn-id); }
+            }
+        }
+    }
+
+    property <length> body-top: 72px
+        + (root.in-single-player ? 58px : 0px)
+        + (root.eff-view == "room" && root.role == "host" && root.pending-requests.length > 0
+            ? (root.pending-requests.length * 56px + 4px) : 0px);
+    property <length> err-reserve: root.error-message != "" ? 56px : 14px;
+
+    // ═══════════════════════════════════════════════════════════════
+    // SUBVIEW 1: HUB (Auto-Scanned LAN Rooms + Invite / Direct Join)
+    // ═══════════════════════════════════════════════════════════════
+    if root.eff-view == "hub" : Rectangle {
+        x: root.pad-x; y: root.body-top;
+        width: parent.width - root.pad-x * 2;
+        height: max(180px, parent.height - self.y - root.err-reserve);
+
+        // Left: Nearby Public Rooms (Auto-discovered)
+        Rectangle {
+            x: 0px; y: 0px;
+            width: root.compact ? parent.width : (parent.width - 16px) * 0.58;
+            height: root.compact ? parent.height * 0.56 : parent.height;
+            border-radius: 16px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                x: 16px; y: 14px; width: parent.width - 32px; height: parent.height - 28px; spacing: 10px;
+                HorizontalLayout {
+                    height: 28px; spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1; vertical-alignment: center;
+                        color: Theme.text-primary; font-size: 15.5px; font-weight: 800;
+                        text: UiText.tx(is-english, "Discovered LAN Rooms", "局域网已创建房间") + " · " + root.nearby.length;
+                    }
+                    Text {
+                        vertical-alignment: center; color: Theme.text-tertiary; font-size: 11.5px;
+                        text: UiText.tx(is-english, "Auto-scans every 6s", "切换自动扫描 · 每6秒刷新");
+                    }
+                }
+
+                if root.nearby.length == 0 : Rectangle {
+                    vertical-stretch: 1; border-radius: 12px; background: Theme.bg-canvas;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    VerticalLayout {
+                        x: 24px; width: parent.width - 48px; spacing: 10px; alignment: center;
+                        Icon { x: (parent.width - 36px) / 2; width: 36px; height: 36px; name: "network"; ink: Theme.text-tertiary; }
+                        Text {
+                            horizontal-alignment: center; color: Theme.text-primary; font-size: 14.5px; font-weight: 700;
+                            text: root.searching
+                                ? UiText.tx(is-english, "Scanning local Wi-Fi / Ethernet for rooms…", "正在搜索局域网内的公开联机房间…")
+                                : UiText.tx(is-english, "No public LAN rooms found nearby", "暂未发现附近公开的联机房间");
+                        }
+                        Text {
+                            horizontal-alignment: center; wrap: word-wrap; color: Theme.text-secondary; font-size: 12.5px;
+                            text: UiText.tx(is-english,
+                                "Create a room on one device (with Visible on LAN enabled) or join using an invite code / IP on the right.",
+                                "在另一台设备上创建房间并开启「附近可见」即可自动出现在此处；或通过右侧邀请码 / 地址直连加入。");
+                        }
+                        HorizontalLayout {
+                            height: 36px; spacing: 10px; alignment: center;
+                            PillButton {
+                                width: 132px; height: 36px; accent: true; font-size: 12.5px;
+                                label: UiText.tx(is-english, "+ Create Room", "+ 创建房间");
+                                clicked => { root.open-create(); }
+                            }
+                            PillButton {
+                                width: 112px; height: 36px; font-size: 12.5px;
+                                label: UiText.tx(is-english, "Scan Again", "重新扫描");
+                                clicked => { root.refresh-rooms(); }
+                            }
+                        }
+                    }
+                }
+
+                if root.nearby.length > 0 : room-list := Flickable {
+                    mouse-drag-pan-enabled: true;
+                    vertical-stretch: 1; content-width: self.width;
+                    content-height: root.nearby.length * 88px;
+                    Rectangle {
+                        x: 0px; y: 0px; width: room-list.content-width; height: room-list.content-height;
+                        for room[idx] in root.nearby : Rectangle {
+                            y: idx * 88px; width: parent.width; height: 78px; border-radius: 12px;
+                            background: Theme.bg-canvas; border-width: 1px;
+                            border-color: room-ta.has-hover ? Theme.focus-ring : Theme.border-subtle;
+                            room-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.focus-home(); root.quick-join(room.endpoint, room.fingerprint); }
+                            }
+                            Rectangle {
+                                x: 12px; y: 14px; width: 62px; height: 50px; border-radius: 10px;
+                                background: #173456; border-width: 1px; border-color: #38BDF866;
+                                Text {
+                                    width: parent.width - 8px; x: 4px; height: parent.height;
+                                    horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                                    color: #7DD3FC; font-size: 12px; font-weight: 800;
+                                    text: room.platform;
+                                }
+                            }
+                            Text {
+                                x: 86px; y: 12px; width: parent.width - 216px; overflow: elide;
+                                color: Theme.text-primary; font-size: 15px; font-weight: 800;
+                                text: room.game-title;
+                            }
+                            Text {
+                                x: 86px; y: 35px; width: parent.width - 216px; overflow: elide;
+                                color: Theme.text-secondary; font-size: 12px; font-weight: 600;
+                                text: UiText.tx(is-english, "Host: ", "房主: ") + room.host-name
+                                    + (room.core-label != "" ? " · " + room.core-label : "");
+                            }
+                            Text {
+                                x: 86px; y: 54px; width: parent.width - 216px; overflow: elide;
+                                color: Theme.text-tertiary; font-size: 11px;
+                                text: room.endpoint + (room.fp-short != "" ? " · Cert " + room.fp-short : "");
+                            }
+                            PillButton {
+                                x: parent.width - 118px; y: 20px; width: 104px; height: 38px;
+                                accent: true; font-size: 12.5px;
+                                label: UiText.tx(is-english, "Quick Join", "快速加入");
+                                clicked => { root.focus-home(); root.quick-join(room.endpoint, room.fingerprint); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right: Nickname + Invite Code / Direct Path B Join
+        Rectangle {
+            x: root.compact ? 0px : (parent.width - 16px) * 0.58 + 16px;
+            y: root.compact ? parent.height * 0.56 + 12px : 0px;
+            width: root.compact ? parent.width : (parent.width - 16px) * 0.42;
+            height: root.compact ? parent.height * 0.44 - 12px : parent.height;
+            border-radius: 16px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                x: 16px; y: 14px; width: parent.width - 32px; height: parent.height - 28px; spacing: 10px; alignment: start;
+                Text {
+                    color: Theme.text-primary; font-size: 15.5px; font-weight: 800;
+                    text: UiText.tx(is-english, "Join by Invite or IP", "邀请码或直连加入");
+                }
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    Text {
+                        width: 72px; text: UiText.tx(is-english, "Nickname", "玩家昵称");
+                        color: Theme.text-secondary; font-size: 12.5px; vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 34px; border-radius: 9px;
+                        background: Theme.bg-input; border-width: 1px;
+                        border-color: nick-hub.has-focus ? Theme.focus-ring : Theme.border-subtle;
+                        nick-hub := TextInput {
+                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true;
+                            text <=> root.nickname;
+                            changed has-focus => { root.text-edit-active = self.has-focus; }
+                            key-pressed(ev) => {
+                                if ev.text == Key.Escape { root.focus-home(); return accept; }
+                                reject
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 32px; spacing: 8px;
+                    PillButton {
+                        horizontal-stretch: 1; height: 32px; font-size: 12px;
+                        selected: root.join-mode == "invite";
+                        label: UiText.tx(is-english, "Invite (rbnp1:)", "邀请码 (rbnp1:)");
+                        clicked => { root.join-mode = "invite"; }
+                    }
+                    PillButton {
+                        horizontal-stretch: 1; height: 32px; font-size: 12px;
+                        selected: root.join-mode == "manual";
+                        label: UiText.tx(is-english, "Direct IP (Path B)", "地址直连 (Path B)");
+                        clicked => { root.join-mode = "manual"; }
+                    }
+                }
+
+                if root.join-mode == "invite" : HorizontalLayout {
+                    height: 38px; spacing: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 38px; border-radius: 9px;
+                        background: Theme.bg-input; border-width: 1px;
+                        border-color: inv-hub.has-focus ? Theme.focus-ring : Theme.border-subtle;
+                        if inv-hub.text == "" && inv-hub.preedit-text == "" : Text {
+                            x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; overflow: elide;
+                            color: Theme.text-tertiary; font-size: 12px;
+                            text: UiText.tx(is-english, "Paste rbnp1:... invite code", "填入或点击「粘贴」rbnp1: 邀请码");
+                        }
+                        inv-hub := TextInput {
+                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            color: Theme.text-primary; font-size: 12.5px; vertical-alignment: center; single-line: true;
+                            text <=> root.join-invite-input;
+                            changed has-focus => { root.text-edit-active = self.has-focus; }
+                            key-pressed(ev) => {
+                                if ev.text == Key.Escape { root.focus-home(); return accept; }
+                                if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "v" || ev.text == "V") {
+                                    root.paste-clipboard(); return accept;
+                                }
+                                reject
+                            }
+                            accepted => { root.focus-home(); root.join-room(); }
+                        }
+                    }
+                    PillButton {
+                        width: 78px; height: 38px; font-size: 12px;
+                        label: UiText.tx(is-english, "Paste", "粘贴");
+                        clicked => { root.focus-home(); root.paste-clipboard(); }
+                    }
+                }
+
+                if root.join-mode == "manual" : VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        height: 36px; spacing: 6px;
+                        Rectangle {
+                            horizontal-stretch: 1; height: 34px; border-radius: 9px;
+                            background: Theme.bg-input; border-width: 1px; border-color: addr-hub.has-focus ? Theme.focus-ring : Theme.border-subtle;
+                            if addr-hub.text == "" && addr-hub.preedit-text == "" : Text {
+                                x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; overflow: elide;
+                                color: Theme.text-tertiary; font-size: 12px;
+                                text: UiText.tx(is-english, "Host IP:Port (e.g. 192.168.1.4:52345)", "房主 IP:端口（如 192.168.1.4:52345）");
+                            }
+                            addr-hub := TextInput {
+                                x: 10px; width: parent.width - 20px; height: parent.height;
+                                color: Theme.text-primary; font-size: 12.5px; vertical-alignment: center; single-line: true;
+                                text <=> root.join-addr-input;
+                                changed has-focus => { root.text-edit-active = self.has-focus; }
+                                key-pressed(ev) => {
+                                    if ev.text == Key.Escape { root.focus-home(); return accept; }
+                                    if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "v" || ev.text == "V") {
+                                        root.paste-clipboard(); return accept;
+                                    }
+                                    reject
+                                }
+                            }
+                        }
+                        PillButton {
+                            width: 78px; height: 34px; font-size: 11.5px;
+                            label: UiText.tx(is-english, "Paste", "智能粘贴");
+                            clicked => { root.focus-home(); root.paste-clipboard(); }
+                        }
+                    }
+                    Rectangle {
+                        height: 34px; border-radius: 9px; background: Theme.bg-input; border-width: 1px;
+                        border-color: fp-hub.has-focus ? Theme.focus-ring : Theme.border-subtle;
+                        if fp-hub.text == "" && fp-hub.preedit-text == "" : Text {
+                            x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; overflow: elide;
+                            color: Theme.text-tertiary; font-size: 11.5px;
+                            text: UiText.tx(is-english, "64-hex Host Cert Fingerprint", "房主 64 位证书指纹");
+                        }
+                        fp-hub := TextInput {
+                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            color: Theme.text-primary; font-size: 11.5px; vertical-alignment: center; single-line: true;
+                            text <=> root.join-fp-input;
+                            changed has-focus => { root.text-edit-active = self.has-focus; }
+                            key-pressed(ev) => {
+                                if ev.text == Key.Escape { root.focus-home(); return accept; }
+                                reject
+                            }
+                        }
+                    }
+                }
+
+                PillButton {
+                    width: parent.width; height: 42px;
+                    accent: !root.in-single-player && !root.connecting;
+                    label: root.connecting ? UiText.tx(is-english, "Connecting…", "正在连接…")
+                        : UiText.tx(is-english, "Join Room", "加入房间");
+                    clicked => { root.focus-home(); root.join-room(); }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1; border-radius: 12px; background: Theme.bg-canvas;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    VerticalLayout {
+                        x: 12px; y: 10px; width: parent.width - 24px; spacing: 6px;
+                        Text {
+                            color: Theme.status-info; font-size: 12.5px; font-weight: 700;
+                            text: UiText.tx(is-english, "Quick Tips", "联机提示");
+                        }
+                        Text {
+                            wrap: word-wrap; color: Theme.text-secondary; font-size: 12px;
+                            text: UiText.tx(is-english,
+                                "Clicking Quick Join on any discovered room uses QUIC TLS + 6-digit SAS mutual approval. Mobile devices can also scan the Host's QR code.",
+                                "点击左侧发现的房间可直接走 QUIC TLS + 6 位 SAS 核验快速加入；安卓手机也支持直接扫描房主屏幕二维码入房。个人存档零接触，本地库按摘要自动匹配。");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // SUBVIEW 2: CREATE ROOM DRILL-DOWN (Recommended Games + Pick ROM)
+    // ═══════════════════════════════════════════════════════════════
+    if root.eff-view == "create" : Rectangle {
+        x: root.pad-x; y: root.body-top;
+        width: parent.width - root.pad-x * 2;
+        height: max(180px, parent.height - self.y - root.err-reserve);
+
+        // Left Column: Host Room Config + Selected Game
+        Rectangle {
+            x: 0px; y: 0px;
+            width: root.compact ? parent.width : (parent.width - 16px) * 0.43;
+            height: root.compact ? 350px : parent.height;
+            border-radius: 16px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                x: 16px; y: 14px; width: parent.width - 32px; height: parent.height - 28px; spacing: 10px; alignment: start;
+
+                Text {
+                    color: Theme.text-primary; font-size: 15px; font-weight: 800;
+                    text: UiText.tx(is-english, "Room Configuration", "房间设置与已选游戏");
+                }
+
+                // Selected Game Card
+                game-preview := Rectangle {
+                    property <bool> can-switch: root.selected-game.game-id != "" && root.next-core != "";
+                    width: parent.width; height: 84px; border-radius: 12px;
+                    background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
+                    if root.selected-game.cover.width > 0 : Image {
+                        x: 8px; y: 8px; width: 68px; height: 68px;
+                        source: root.selected-game.cover; image-fit: contain;
+                        image-rendering: root.selected-game.cover.width <= 64 ? ImageRendering.pixelated : ImageRendering.smooth;
+                    }
+                    if root.selected-game.cover.width == 0 : CoverFallback {
+                        x: 8px; y: 8px; width: 68px; height: 68px;
+                        title: root.selected-game.title != "" ? root.selected-game.title : "LAN";
+                        platform: root.selected-game.platform;
+                        art-color: root.selected-game.game-id != "" ? root.selected-game.art-color : #263B59;
+                        show-title: false;
+                    }
+                    Text {
+                        x: 86px; y: 10px; width: parent.width - (game-preview.can-switch ? 196px : 96px);
+                        overflow: elide; color: Theme.text-primary; font-size: 14.5px; font-weight: 800;
+                        text: root.selected-game.title != ""
+                            ? root.selected-game.title
+                            : UiText.tx(is-english, "Choose from right or pick ROM", "请从右侧选游戏或单独指定 ROM");
+                    }
+                    Text {
+                        x: 86px; y: 34px; width: parent.width - (game-preview.can-switch ? 196px : 96px);
+                        overflow: elide; font-size: 12px; font-weight: 600;
+                        color: root.game-supported ? Theme.status-ok : Theme.status-warn;
+                        text: root.selected-game.game-id != ""
+                            ? (root.selected-game.platform == "ARCADE" && root.arcade-label != ""
+                                ? "LAN · L1 · " + root.arcade-label
+                                : UiText.netplay-tier-badge(is-english, root.selected-game.platform))
+                            : "NES · SNES · MD · PCE · 2600 · ARCADE";
+                    }
+                    Text {
+                        x: 86px; y: 55px; width: parent.width - (game-preview.can-switch ? 196px : 96px); overflow: elide;
+                        color: Theme.text-tertiary; font-size: 11px;
+                        text: (root.rom-sha-short != "" ? "SHA-256: " + root.rom-sha-short + " · " : "")
+                            + UiText.tx(is-english, "Isolated temp sandbox", "临时隔离沙盒 · 零个人存档");
+                    }
+                    if game-preview.can-switch : PillButton {
+                        x: parent.width - 102px; y: 24px; width: 92px; height: 34px; font-size: 11.5px;
+                        label: root.next-core == "..." ? UiText.tx(is-english, "Checking…", "检测中…") : root.next-core;
+                        clicked => { root.switch-arcade(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    Text { width: 82px; text: UiText.tx(is-english, "Nickname", "房主昵称"); color: Theme.text-secondary; font-size: 12.5px; vertical-alignment: center; }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 34px; border-radius: 9px;
+                        background: Theme.bg-input; border-width: 1px;
+                        border-color: nick-create.has-focus ? Theme.focus-ring : Theme.border-subtle;
+                        nick-create := TextInput {
+                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            color: Theme.text-primary; font-size: 13px; vertical-alignment: center; single-line: true;
+                            text <=> root.nickname;
+                            changed has-focus => { root.text-edit-active = self.has-focus; }
+                            key-pressed(ev) => {
+                                if ev.text == Key.Escape { root.focus-home(); return accept; }
+                                reject
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 34px; spacing: 8px;
+                    Text { width: 82px; text: UiText.tx(is-english, "LAN NIC", "监听网卡"); color: Theme.text-secondary; font-size: 12.5px; vertical-alignment: center; }
+                    PillButton { width: 34px; height: 32px; icon: "chevron-left"; clicked => { root.cycle-host-iface(-1); } }
+                    Text {
+                        horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: center; overflow: elide;
+                        color: Theme.text-primary; font-size: 12.5px; font-weight: 700;
+                        text: root.host-iface-index >= 0 && root.host-iface-index < root.host-interfaces.length
+                            ? root.host-interfaces[root.host-iface-index]
+                            : UiText.tx(is-english, "Detecting LAN…", "检测本地局域网卡…");
+                    }
+                    PillButton { width: 34px; height: 32px; icon: "chevron-right"; clicked => { root.cycle-host-iface(1); } }
+                }
+
+                HorizontalLayout {
+                    height: 34px; spacing: 8px;
+                    Text { width: 82px; text: UiText.tx(is-english, "Input Delay", "锁定延迟"); color: Theme.text-secondary; font-size: 12.5px; vertical-alignment: center; }
+                    PillButton { width: 34px; height: 32px; label: "−"; clicked => { root.step-delay(-1); } }
+                    Text {
+                        horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: center;
+                        color: Theme.text-primary; font-size: 12.5px; font-weight: 700;
+                        text: UiText.tx(is-english, root.delay-frames + " frames (16.7 ms/f)", root.delay-frames + " 帧（Wi-Fi 推荐 2–3 帧）");
+                    }
+                    PillButton { width: 34px; height: 32px; label: "+"; clicked => { root.step-delay(1); } }
+                }
+
+                PillButton {
+                    height: 34px; selected: root.public-room;
+                    label: root.public-room
+                        ? UiText.tx(is-english, "Visible on LAN · Auto-discoverable (SAS approval)", "附近可见 · 同网段自动扫描（入房需 SAS 核对）")
+                        : UiText.tx(is-english, "Private · Invite Code Only", "仅邀请码可见 · 点击开启附近自动发现");
+                    clicked => { root.public-room = !root.public-room; }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                PillButton {
+                    height: 44px;
+                    accent: root.game-supported && !root.in-single-player;
+                    label: UiText.tx(is-english, "Create Room & Open Lobby", "创建房间并进入大厅");
+                    clicked => { root.focus-home(); root.create-room(); }
+                }
+            }
+        }
+
+        // Right Column: Auto-Recommended Scanned Netplay Library Games + Standalone ROM Picker
+        Rectangle {
+            x: root.compact ? 0px : (parent.width - 16px) * 0.43 + 16px;
+            y: root.compact ? 362px : 0px;
+            width: root.compact ? parent.width : (parent.width - 16px) * 0.57;
+            height: root.compact ? max(180px, parent.height - 362px) : parent.height;
+            border-radius: 16px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                x: 16px; y: 14px; width: parent.width - 32px; height: parent.height - 28px; spacing: 10px;
+
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                        color: Theme.text-primary; font-size: 15px; font-weight: 800;
+                        text: UiText.tx(is-english, "Recommended Netplay Games", "推荐可联机游戏（游戏库）")
+                            + " · " + root.recommended-games.length;
+                    }
+                    PillButton {
+                        width: 154px; height: 34px; font-size: 12px; accent: root.recommended-games.length == 0;
+                        label: UiText.tx(is-english, "Pick Standalone ROM…", "单独指定 ROM…");
+                        clicked => { root.focus-home(); root.pick-local-rom(); }
+                    }
+                }
+
+                if root.recommended-games.length == 0 : Rectangle {
+                    vertical-stretch: 1; border-radius: 12px; background: Theme.bg-canvas;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    VerticalLayout {
+                        x: 24px; width: parent.width - 48px; spacing: 10px; alignment: center;
+                        Text {
+                            horizontal-alignment: center; color: Theme.text-primary; font-size: 14px; font-weight: 700;
+                            text: UiText.tx(is-english, "No netplay-ready games scanned in library yet", "游戏库中暂未扫描到已认证的可联机游戏");
+                        }
+                        Text {
+                            horizontal-alignment: center; wrap: word-wrap; color: Theme.text-secondary; font-size: 12px;
+                            text: UiText.tx(is-english,
+                                "Supported platforms: NES, SNES, MD, PCE, Atari 2600 & FBNeo/MAME arcade sets. You can pick any local ROM directly.",
+                                "支持 NES、SNES、MD、PCE、Atari 2600 及 FBNeo/MAME 街机包。可点击下方直接指定单个本地 ROM 建房。");
+                        }
+                        HorizontalLayout {
+                            height: 36px; alignment: center;
+                            PillButton {
+                                width: 176px; height: 36px; accent: true; font-size: 12.5px;
+                                label: UiText.tx(is-english, "Pick Standalone ROM…", "单独指定本地 ROM…");
+                                clicked => { root.focus-home(); root.pick-local-rom(); }
+                            }
+                        }
+                    }
+                }
+
+                if root.recommended-games.length > 0 : rec-scroll := Flickable {
+                    mouse-drag-pan-enabled: true;
+                    vertical-stretch: 1; content-width: self.width;
+                    content-height: root.recommended-games.length * 70px;
+                    Rectangle {
+                        x: 0px; y: 0px; width: rec-scroll.content-width; height: rec-scroll.content-height;
+                        for g[idx] in root.recommended-games : Rectangle {
+                            property <bool> is-selected: g.game-id == root.selected-game.game-id;
+                            y: idx * 70px; width: parent.width; height: 62px; border-radius: 12px;
+                            background: self.is-selected ? #163759 : Theme.bg-canvas;
+                            border-width: self.is-selected ? 2px : 1px;
+                            border-color: self.is-selected ? Theme.focus-ring
+                                : rec-ta.has-hover ? Theme.border-strong : Theme.border-subtle;
+                            rec-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.focus-home(); root.select-recommended(g.game-id); }
+                            }
+                            if g.cover.width > 0 : Image {
+                                x: 8px; y: 7px; width: 48px; height: 48px;
+                                source: g.cover; image-fit: contain;
+                            }
+                            if g.cover.width == 0 : CoverFallback {
+                                x: 8px; y: 7px; width: 48px; height: 48px;
+                                title: g.title; platform: g.platform; art-color: g.art-color; show-title: false;
+                            }
+                            Text {
+                                x: 66px; y: 10px; width: parent.width - 156px; overflow: elide;
+                                color: Theme.text-primary; font-size: 14px; font-weight: 750;
+                                text: g.title;
+                            }
+                            Text {
+                                x: 66px; y: 33px; width: parent.width - 156px; overflow: elide;
+                                color: Theme.text-secondary; font-size: 11.5px; font-weight: 600;
+                                text: g.badge + " · " + g.core-label;
+                            }
+                            Rectangle {
+                                property <bool> sel: parent.is-selected;
+                                x: parent.width - 82px; y: 17px; width: 70px; height: 28px; border-radius: 14px;
+                                background: self.sel ? Theme.focus-ring : #1E293B;
+                                Text {
+                                    width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center;
+                                    color: parent.sel ? #0A1223 : Theme.text-primary; font-size: 11.5px; font-weight: 750;
+                                    text: parent.sel ? UiText.tx(is-english, "Selected", "已选中")
+                                        : UiText.tx(is-english, "Use", "选用");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // SUBVIEW 3: ACTIVE ROOM LOBBY DRILL-DOWN (QR, SAS, Seats, Match)
+    // ═══════════════════════════════════════════════════════════════
+    if root.eff-view == "room" : droom-scroll := Flickable {
+        mouse-drag-pan-enabled: true;
+        x: root.pad-x; y: root.body-top;
+        width: parent.width - root.pad-x * 2;
+        height: max(180px, parent.height - self.y - root.err-reserve);
+        content-width: self.width;
+        content-height: root.compact ? 880px : max(self.height, 440px);
+
+        Rectangle {
+            x: 0px; y: 0px;
+            width: droom-scroll.content-width; height: droom-scroll.content-height;
+
+            // Left: Game Card + Pairing / QR / SAS Status
+            Rectangle {
+                x: 0px; y: 0px;
+                width: root.compact ? parent.width : (parent.width - 16px) / 2;
+                height: root.compact ? 426px : parent.height;
+                border-radius: 16px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    x: 16px; y: 14px; width: parent.width - 32px; height: parent.height - 28px; spacing: 10px; alignment: start;
+
+                    // Cartridge Info + Guest Missing ROM Picker
+                    Rectangle {
+                        width: parent.width; height: 84px; border-radius: 12px;
+                        background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
+                        if root.selected-game.cover.width > 0 : Image {
+                            x: 8px; y: 8px; width: 68px; height: 68px;
+                            source: root.selected-game.cover; image-fit: contain;
+                        }
+                        if root.selected-game.cover.width == 0 : CoverFallback {
+                            x: 8px; y: 8px; width: 68px; height: 68px;
+                            title: root.selected-game.title != "" ? root.selected-game.title : root.required-platform;
+                            platform: root.selected-game.platform != "" ? root.selected-game.platform : root.required-platform;
+                            art-color: root.selected-game.game-id != "" ? root.selected-game.art-color : #263B59;
+                            show-title: false;
+                        }
+                        Text {
+                            x: 86px; y: 10px; width: parent.width - (root.needs-game ? 202px : 96px); overflow: elide;
+                            color: Theme.text-primary; font-size: 14.5px; font-weight: 800;
+                            text: root.selected-game.title != ""
+                                ? root.selected-game.title
+                                : (root.needs-game
+                                    ? UiText.tx(is-english, "Pick matching ROM: ", "请选择匹配 ROM: ") + root.required-platform
+                                    : UiText.tx(is-english, "Matching room game…", "正在匹配房间游戏…"));
+                        }
+                        Text {
+                            x: 86px; y: 34px; width: parent.width - (root.needs-game ? 202px : 96px); overflow: elide;
+                            font-size: 12px; font-weight: 600;
+                            color: root.game-supported ? Theme.status-ok : Theme.status-warn;
+                            text: root.selected-game.game-id != ""
+                                ? (root.selected-game.platform == "ARCADE" && root.arcade-label != ""
+                                    ? "LAN · L1 · " + root.arcade-label
+                                    : UiText.netplay-tier-badge(is-english, root.selected-game.platform))
+                                : UiText.tx(is-english, "Auto-matched by SHA-256", "获准后按 SHA-256 自动匹配");
+                        }
+                        Text {
+                            x: 86px; y: 55px; width: parent.width - (root.needs-game ? 202px : 96px); overflow: elide;
+                            color: Theme.text-tertiary; font-size: 11px;
+                            text: (root.rom-sha-short != "" ? "SHA-256: " + root.rom-sha-short + " · " : "")
+                                + UiText.tx(is-english, "Isolated temp sandbox", "临时隔离沙盒");
+                        }
+                        if root.needs-game : PillButton {
+                            x: parent.width - 108px; y: 24px; width: 98px; height: 36px; accent: true; font-size: 12px;
+                            label: UiText.tx(is-english, "Pick ROM", "选本地 ROM");
+                            clicked => { root.pick-local-rom(); }
+                        }
+                    }
+
+                    // Host Invite QR + Endpoint Card
+                    if root.role == "host" : Rectangle {
+                        width: parent.width; height: 224px; border-radius: 12px;
+                        background: Theme.bg-canvas; border-width: 1px; border-color: Theme.border-subtle;
+                        if root.invite-qr.width > 0 : Rectangle {
+                            x: 10px; y: 10px; width: 128px; height: 128px; border-radius: 10px; background: #F8FAFC;
+                            Image {
+                                x: 8px; y: 8px; width: 112px; height: 112px;
+                                source: root.invite-qr; image-fit: contain; image-rendering: ImageRendering.pixelated;
+                            }
+                        }
+                        if root.invite-qr.width == 0 : Rectangle {
+                            x: 10px; y: 10px; width: 128px; height: 128px; border-radius: 10px;
+                            background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+                            Text {
+                                width: parent.width - 12px; x: 6px; height: parent.height; wrap: word-wrap;
+                                horizontal-alignment: center; vertical-alignment: center;
+                                color: Theme.text-tertiary; font-size: 11.5px;
+                                text: UiText.tx(is-english, "Invite revoked", "邀请已撤销");
+                            }
+                        }
+                        Text {
+                            x: 148px; y: 12px; width: parent.width - 158px; overflow: elide;
+                            color: Theme.text-primary; font-size: 12.5px; font-weight: 700;
+                            text: UiText.tx(is-english, "Endpoint: ", "直连: ") + root.host-endpoint;
+                        }
+                        Text {
+                            x: 148px; y: 36px; width: parent.width - 158px; overflow: elide;
+                            color: Theme.text-secondary; font-size: 11.5px;
+                            text: UiText.tx(is-english, "Cert: ", "指纹: ") + root.host-fingerprint;
+                        }
+                        Text {
+                            x: 148px; y: 60px; width: parent.width - 158px; overflow: elide;
+                            color: root.invite-code != ""
+                                ? (root.invite-seconds-left > 0 ? Theme.status-info : Theme.status-warn)
+                                : Theme.text-tertiary;
+                            font-size: 11.5px; font-weight: 700;
+                            text: root.invite-code != ""
+                                ? (root.invite-seconds-left > 0
+                                    ? UiText.tx(is-english, "Invite · ", "一次性邀请 · ")
+                                        + Math.floor(root.invite-seconds-left / 60) + ":"
+                                        + (Math.mod(root.invite-seconds-left, 60) < 10 ? "0" : "")
+                                        + Math.mod(root.invite-seconds-left, 60)
+                                    : UiText.tx(is-english, "Expired", "已过期"))
+                                : UiText.tx(is-english, "Generating…", "生成中…");
+                        }
+                        Text {
+                            x: 148px; y: 84px; width: parent.width - 158px; wrap: word-wrap;
+                            color: Theme.text-tertiary; font-size: 10.5px;
+                            text: UiText.tx(is-english, "Android RetroBox can scan this QR directly in the Netplay tab.", "安卓端可在「联机」页签直接扫码加入此房间。");
+                        }
+                        HorizontalLayout {
+                            x: 10px; y: 146px; width: parent.width - 20px; height: 32px; spacing: 8px;
+                            PillButton { horizontal-stretch: 1; height: 32px; font-size: 12px; accent: true; label: UiText.tx(is-english, "Copy Invite", "复制邀请码"); clicked => { root.copy-invite(); } }
+                            PillButton { horizontal-stretch: 1; height: 32px; font-size: 12px; label: UiText.tx(is-english, "Copy Endpoint", "复制直连信息"); clicked => { root.copy-endpoint(); } }
+                        }
+                        HorizontalLayout {
+                            x: 10px; y: 184px; width: parent.width - 20px; height: 32px; spacing: 8px;
+                            PillButton { horizontal-stretch: 1; height: 32px; font-size: 12px; label: UiText.tx(is-english, "New Invite", "刷新邀请"); clicked => { root.refresh-invite(); } }
+                            PillButton { horizontal-stretch: 1; height: 32px; font-size: 12px; label: UiText.tx(is-english, "Revoke", "撤销邀请"); clicked => { root.revoke-invite(); } }
+                        }
+                    }
+
+                    // Guest Connection / SAS Verification Card
+                    if root.role == "guest" : Rectangle {
+                        width: parent.width; height: max(124px, g-box.preferred-height + 24px);
+                        border-radius: 12px; background: Theme.bg-canvas; border-width: 1px;
+                        border-color: root.phase == "ended" ? #F87171 : (root.sas-code != "" ? Theme.status-info : Theme.border-subtle);
+                        g-box := VerticalLayout {
+                            x: 14px; y: 12px; width: parent.width - 28px; spacing: 8px;
+                            Text {
+                                color: Theme.text-primary; font-size: 15px; font-weight: 800;
+                                text: root.phase == "ended"
+                                    ? UiText.tx(is-english, "Connection Ended", "连接已断开或结束")
+                                    : (root.sas-code != ""
+                                        ? UiText.tx(is-english, "SAS Verification Code: ", "连接核验短码 (SAS): ") + root.sas-code
+                                        : UiText.tx(is-english, "QUIC TLS 1.3 Tunnel Active", "QUIC TLS 1.3 加密通道已建立"));
+                            }
+                            Text {
+                                wrap: word-wrap; color: Theme.text-secondary; font-size: 12.5px;
+                                text: root.phase == "ended"
+                                    ? UiText.tx(is-english, "Return to lobby to reconnect or pick another room.", "请点击下方按钮返回大厅重试或选择其他房间。")
+                                    : (root.phase == "authenticating"
+                                        ? UiText.tx(is-english, "Ask the host to confirm this 6-digit SAS code and click Approve…", "请让房主在房间顶部核对这 6 位 SAS 数字并点击批准…")
+                                        : root.compat-checked
+                                            ? (root.compat-ok
+                                                ? UiText.tx(is-english, "Game digest, core profile & timing match host.", "游戏摘要、核心版本与运行档案完全一致。")
+                                                : UiText.tx(is-english, "Incompatible: ", "不兼容差异：") + root.compat-diffs)
+                                            : root.needs-game
+                                                ? UiText.tx(is-english, "Matching ROM not found in library — use Pick ROM above.", "库内未找到相同 ROM，请点击上方「选本地 ROM」选择一致文件。")
+                                                : UiText.tx(is-english, "Matching local library…", "正在自动匹配本地游戏库…"));
+                            }
+                            if root.local-match-label != "" && root.phase != "ended" : Text {
+                                color: Theme.status-ok; font-size: 12px; font-weight: 700;
+                                text: UiText.tx(is-english, "Matched ROM: ", "已匹配 ROM: ") + root.local-match-label;
+                            }
+                            if root.phase == "ended" : PillButton {
+                                width: 150px; height: 34px; font-size: 12.5px; accent: true;
+                                label: UiText.tx(is-english, "Back to Lobby", "返回联机大厅");
+                                clicked => { root.leave-room(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right: Compatibility, 1P/2P Seats, RTT Probe, Ready & Start Match
+            Rectangle {
+                x: root.compact ? 0px : (parent.width - 16px) / 2 + 16px;
+                y: root.compact ? 438px : 0px;
+                width: root.compact ? parent.width : (parent.width - 16px) / 2;
+                height: root.compact ? 426px : parent.height;
+                border-radius: 16px; background: Theme.bg-surface; border-width: 1px; border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    x: 16px; y: 14px; width: parent.width - 32px; height: parent.height - 28px; spacing: 10px;
+
+                    HorizontalLayout {
+                        height: 28px; spacing: 8px;
+                        Rectangle {
+                            horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-canvas;
+                            border-width: 1px; border-color: root.compat-ok ? Theme.status-ok : Theme.border-subtle;
+                            Text {
+                                width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center;
+                                color: root.compat-ok ? Theme.status-ok : Theme.text-secondary; font-size: 11.5px; font-weight: 700;
+                                text: root.compat-checked
+                                    ? (root.compat-ok ? UiText.tx(is-english, "Content ✓", "内容一致 ✓") : UiText.tx(is-english, "Mismatch ✗", "版本不一致 ✗"))
+                                    : UiText.tx(is-english, "Content Pending", "内容待检");
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-canvas;
+                            border-width: 1px; border-color: root.game-supported ? Theme.status-ok : Theme.border-subtle;
+                            Text {
+                                width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center;
+                                color: root.game-supported ? Theme.status-ok : Theme.status-warn; font-size: 11.5px; font-weight: 700;
+                                text: root.game-supported ? UiText.tx(is-english, "Core L1 ✓", "核心兼容 ✓") : UiText.tx(is-english, "Pending", "核心待检");
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-canvas;
+                            border-width: 1px; border-color: Theme.status-ok;
+                            Text {
+                                width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center;
+                                color: Theme.status-ok; font-size: 11.5px; font-weight: 700;
+                                text: UiText.tx(is-english, "Temp Save ✓", "隔离存档 ✓");
+                            }
+                        }
+                    }
+
+                    Text {
+                        color: Theme.text-secondary; font-size: 12.5px; font-weight: 700;
+                        text: UiText.tx(is-english, "Seats & Controller Binding", "房间座位与手柄状态");
+                    }
+
+                    for s in root.seats : Rectangle {
+                        width: parent.width; height: 48px; border-radius: 10px;
+                        background: root.test-flash-seat == s.seat ? #173F5F : Theme.bg-canvas;
+                        border-width: 1.5px;
+                        border-color: root.test-flash-seat == s.seat ? Theme.focus-ring
+                            : s.ready ? Theme.status-ok
+                            : s.occupied ? Theme.border-strong : Theme.border-subtle;
+                        Text {
+                            x: 12px; y: 6px; width: 32px; height: 36px; vertical-alignment: center;
+                            color: Theme.status-info; font-size: 15px; font-weight: 900;
+                            text: (s.seat + 1) + "P";
+                        }
+                        Text {
+                            x: 48px; y: 6px; width: parent.width - 146px; overflow: elide;
+                            color: s.occupied ? Theme.text-primary : Theme.text-tertiary;
+                            font-size: 13.5px; font-weight: 700;
+                            text: s.occupied
+                                ? s.display-name + (s.is-host ? UiText.tx(is-english, " [Host]", " [房主]") : "")
+                                : UiText.tx(is-english, "Waiting for player…", "空座位");
+                        }
+                        Text {
+                            x: 48px; y: 26px; width: parent.width - 146px; overflow: elide;
+                            color: Theme.text-secondary; font-size: 11px;
+                            text: s.input-hint;
+                        }
+                        Rectangle {
+                            x: parent.width - 90px; y: 11px; width: 78px; height: 26px; border-radius: 13px;
+                            background: s.ready ? #14532D : Theme.bg-surface;
+                            border-width: 1px; border-color: s.ready ? Theme.status-ok : Theme.border-subtle;
+                            Text {
+                                width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center;
+                                color: s.ready ? Theme.status-ok : Theme.text-secondary; font-size: 11px; font-weight: 700;
+                                text: s.occupied
+                                    ? (s.ready ? UiText.tx(is-english, "Ready", "已准备") : UiText.tx(is-english, "Waiting", "待准备"))
+                                    : "—";
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: parent.width; height: 64px; border-radius: 12px;
+                        background: Theme.bg-canvas; border-width: 1px;
+                        border-color: root.probe-warning ? Theme.status-warn : Theme.border-subtle;
+                        Text {
+                            x: 12px; y: 8px; width: parent.width - 122px; overflow: elide;
+                            color: Theme.text-primary; font-size: 12.5px; font-weight: 700;
+                            text: root.probe-status == "probing"
+                                ? UiText.tx(is-english, "Probing RTT (10+60)…", "正在测算回环 RTT…")
+                                : (root.probe-summary != "" ? root.probe-summary
+                                    : UiText.tx(is-english, "Input Delay: ", "输入延迟: ") + root.delay-frames + UiText.tx(is-english, " frames", " 帧"));
+                        }
+                        Text {
+                            x: 12px; y: 29px; width: parent.width - 122px; wrap: word-wrap;
+                            color: root.probe-warning ? Theme.status-warn : Theme.text-secondary; font-size: 11px;
+                            text: root.probe-warning
+                                ? UiText.tx(is-english, "High RTT (>4 frames). Prefer wired or 5GHz Wi-Fi.", "延迟偏高（>4 帧），建议换用 5GHz Wi-Fi。")
+                                : UiText.tx(is-english, "Run RTT probe once both players are seated.", "双方入座后点击测速以推荐最优帧延迟 D。");
+                        }
+                        if root.active : PillButton {
+                            x: parent.width - 108px; y: 15px; width: 96px; height: 34px; font-size: 11.5px;
+                            label: root.probe-status == "probing"
+                                ? UiText.tx(is-english, "Probing…", "测速中…")
+                                : UiText.tx(is-english, "Run Probe", "开局测延迟");
+                            clicked => { root.run-probe(); }
+                        }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    if root.active : VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            height: 36px; spacing: 8px;
+                            PillButton {
+                                horizontal-stretch: 1; height: 36px; font-size: 12px;
+                                label: UiText.tx(is-english, "Test Input", "测试按键");
+                                clicked => { root.test-input(); }
+                            }
+                            if root.role == "host" : PillButton {
+                                horizontal-stretch: 1; height: 36px; font-size: 12px;
+                                label: UiText.tx(is-english, "Swap 1P/2P", "交换座位");
+                                clicked => { root.swap-seats(); }
+                            }
+                            PillButton {
+                                horizontal-stretch: 1; height: 36px; font-size: 12px;
+                                selected: root.local-ready;
+                                label: !root.can-ready ? UiText.tx(is-english, "Waiting", "等待匹配")
+                                    : root.local-ready ? UiText.tx(is-english, "Unready", "取消准备")
+                                    : UiText.tx(is-english, "Ready", "准备就绪");
+                                clicked => { if root.can-ready { root.toggle-ready(); } }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 40px; spacing: 8px;
+                            if root.role == "host" : PillButton {
+                                horizontal-stretch: 2; height: 40px; font-size: 13.5px;
+                                accent: root.can-start;
+                                label: UiText.tx(is-english, "Start LAN Match", "开始联机对战");
+                                clicked => { if root.can-start { root.start-match(); } }
+                            }
+                            PillButton {
+                                horizontal-stretch: 1; height: 40px; font-size: 13px;
+                                label: UiText.tx(is-english, "Leave Room", "退出房间");
+                                clicked => { root.leave-room(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Bottom Error / Diagnostic Bar ──
+    if root.error-message != "" : Rectangle {
+        x: root.pad-x; y: parent.height - 50px; width: parent.width - root.pad-x * 2; height: 40px;
+        border-radius: 10px; background: #2B0C10F5; border-width: 1px; border-color: #F87171;
+        Text {
+            x: 14px; width: parent.width - 28px; height: parent.height; wrap: word-wrap;
+            color: #FFD8C2; font-size: 12px; font-weight: 600; vertical-alignment: center;
+            text: root.error-message;
+        }
+    }
+}

@@ -10,11 +10,13 @@ import { PillButton } from "components/pill_button.slint";
 import {
     LibraryGame, LibraryGameRow, PlatformChip, PlatformCard, BiosFileInfo, CoreFileInfo,
     SaveSlotInfo, CoreOptionItem, PerfSample, SyncBackupItem, RomFolderItem, KeyBindingItem,
-    ConnectedPadItem, PortDeviceOption, WiiuModItem, NetplaySeatInfo, NetplayRequestItem
+    ConnectedPadItem, PortDeviceOption, WiiuModItem, NetplaySeatInfo, NetplayRequestItem,
+    NetplayRoomCard, NetplayRecommendGame
 } from "models.slint";
 import { UiText } from "state/helpers.slint";
 import { HomePage } from "pages/home_page.slint";
 import { LibraryPage } from "pages/library_page.slint";
+import { NetplayPage } from "pages/netplay_page.slint";
 import { PlayingPage } from "pages/playing_page.slint";
 import { SettingsPage } from "pages/settings_page.slint";
 import { ControllerMapper } from "components/controller_mapper.slint";
@@ -258,13 +260,19 @@ export component AppWindow inherits Window {
     // ── LAN 联机房间与局中 HUD 绑定契约（LAN-D） ──
     in-out property <bool> netplay-open: false;
     in-out property <bool> netplay-in-match: false;
+    in-out property <string> netplay-subview: "hub";
     in-out property <string> netplay-role: "host";
-    in-out property <[string]> netplay-nearby;
+    in-out property <[NetplayRoomCard]> netplay-nearby: [];
+    in-out property <[NetplayRecommendGame]> netplay-recommended: [];
     in-out property <bool> netplay-searching;
     in-out property <bool> netplay-public;
     in-out property <bool> netplay-connecting;
     in-out property <bool> netplay-needs-game;
+    callback netplay-enter-tab();
+    callback netplay-open-create();
     callback netplay-refresh-rooms();
+    callback netplay-quick-join(string, string);
+    callback netplay-select-recommended(string);
     in-out property <string> netplay-required-platform;
     in-out property <string> netplay-arcade-label;
     in-out property <string> netplay-next-core;
@@ -837,7 +845,7 @@ export component AppWindow inherits Window {
     // ── 焦点引擎：分区计数与移动 ──
     pure function zone-count(zone: int) -> int {
         if (drawer-open) { return zone == 0 ? 6 : 0; }
-        if (zone == 0) { return current-page == "settings" ? 1 : 7; }
+        if (zone == 0) { return current-page == "settings" ? 1 : 8; }
         if (current-page == "home") {
             return zone == 1 ? (recent-games.length == 0 ? 2 : recent-games.length)
                 : zone == 2 ? 2
@@ -1356,9 +1364,19 @@ export component AppWindow inherits Window {
     function page-at(direction: int) {
         if (current-page == "playing") { return; }
         if (direction < 0) {
-            navigate(current-page == "home" ? "favorites" : current-page == "library" ? "home" : "library");
+            navigate(
+                current-page == "home" ? "favorites"
+                : current-page == "library" ? "home"
+                : current-page == "netplay" ? "library"
+                : "netplay"
+            );
         } else {
-            navigate(current-page == "home" ? "library" : current-page == "library" ? "favorites" : "home");
+            navigate(
+                current-page == "home" ? "library"
+                : current-page == "library" ? "netplay"
+                : current-page == "netplay" ? "favorites"
+                : "home"
+            );
         }
     }
     function clear-filter() {
@@ -1378,10 +1396,12 @@ export component AppWindow inherits Window {
         if (drawer-open) { drawer-activate(index); return; }
         if (zone == 0) {
             if current-page == "settings" { navigate(before-settings); return; }
-            if index <= 2 { navigate(index == 0 ? "home" : index == 1 ? "library" : "favorites"); }
-            else if index == 3 { search-now(); }
-            else if index == 4 { open-settings-at(2); }
-            else if index == 5 { open-settings-at(5); }
+            if index <= 3 {
+                navigate(index == 0 ? "home" : index == 1 ? "library" : index == 2 ? "netplay" : "favorites");
+            }
+            else if index == 4 { search-now(); }
+            else if index == 5 { open-settings-at(2); }
+            else if index == 6 { open-settings-at(5); }
             else { open-settings-at(0); }
             return;
         }
@@ -1555,6 +1575,7 @@ export component AppWindow inherits Window {
         capturing-action = "";
         manual-open = false;
         if current-page != "library" { search-bar-open = false; }
+        if current-page == "netplay" { root.netplay-enter-tab(); }
         header-top-left-hover = false;
         playing-strip-hover = false;
         settings-back-hovered = false;
@@ -1656,7 +1677,7 @@ export component AppWindow inherits Window {
             }
 
             if current-page != "settings" : Rectangle {
-                property <length> tab-w: root.header-eff-width < 880px ? (is-english ? 74px : 68px) : (is-english ? 86px : 78px);
+                property <length> tab-w: root.header-eff-width < 880px ? (is-english ? 62px : 56px) : (is-english ? 76px : 68px);
                 property <length> left-bound: root.traffic-revealed ? 146px : (root.header-eff-width >= 960px ? gutter + 168px : gutter + 46px);
                 property <length> right-bound: right-toolbar.x - 10px;
                 property <bool> show-caps: (self.right-bound - self.left-bound) >= (self.width + 78px);
@@ -1668,11 +1689,11 @@ export component AppWindow inherits Window {
                     )
                 );
                 y: (parent.height - self.height) / 2;
-                width: self.tab-w * 3 + 6px; height: 42px; border-radius: 24px; background: #08142599;
+                width: self.tab-w * 4 + 6px; height: 42px; border-radius: 24px; background: #08142599;
                 TouchArea {}
                 if self.show-caps : KeyCap { x: -34px; y: (parent.height - self.height) / 2; label: UiText.prompt-cap(key-prompt-style, pad-input, "lb"); }
                 if self.show-caps : KeyCap { x: parent.width + 10px; y: (parent.height - self.height) / 2; label: UiText.prompt-cap(key-prompt-style, pad-input, "rb"); }
-                for tab[i] in [{id:"home", label:tx("Home","首页")}, {id:"library", label:tx("Library","游戏库")}, {id:"favorites", label:tx("Favorites","收藏")}] : HeaderPill {
+                for tab[i] in [{id:"home", label:tx("Home","首页")}, {id:"library", label:tx("Library","游戏库")}, {id:"netplay", label:tx("Netplay","联机")}, {id:"favorites", label:tx("Favorites","收藏")}] : HeaderPill {
                     x: 3px + i * parent.tab-w; y: 3px; width: parent.tab-w; label: tab.label;
                     active: current-page == tab.id; focused: ui-zone == 0 && !drawer-open && ui-index == i;
                     clicked => { focus-home(); navigate(tab.id); }
@@ -1690,7 +1711,7 @@ export component AppWindow inherits Window {
                 }
                 if current-page != "settings" : Rectangle {
                     width: 32px; height: 34px; y: 1px; border-radius: 10px;
-                    border-width: ui-zone == 0 && !drawer-open && ui-index == 3 ? 2px : 0px; border-color: Theme.focus-ring;
+                    border-width: ui-zone == 0 && !drawer-open && ui-index == 4 ? 2px : 0px; border-color: Theme.focus-ring;
                     background: search-btn.has-hover ? #FFFFFF1F : transparent;
                     Icon { x: 6px; y: 7px; name: "search"; width: 20px; height: 20px; }
                     search-btn := TouchArea { mouse-cursor: pointer; clicked => { search-now(); } }
@@ -1699,8 +1720,8 @@ export component AppWindow inherits Window {
                     property <bool> show-sync-txt: root.header-eff-width >= 1020px;
                     width: self.show-sync-txt ? Math.max(96px, sync-pill-txt.preferred-width + 44px) : 36px;
                     height: 34px; y: 1px; border-radius: 17px; background: Theme.glass;
-                    border-width: ui-zone == 0 && !drawer-open && ui-index == 4 ? 2px : 1px;
-                    border-color: ui-zone == 0 && !drawer-open && ui-index == 4 ? Theme.focus-ring : Theme.border-subtle;
+                    border-width: ui-zone == 0 && !drawer-open && ui-index == 5 ? 2px : 1px;
+                    border-color: ui-zone == 0 && !drawer-open && ui-index == 5 ? Theme.focus-ring : Theme.border-subtle;
                     Icon { name: UiText.sync-cloud-icon(sync-status); x: 8px; y: 7px; width: 20px; height: 20px; ink: UiText.sync-pill-color(sync-status); }
                     sync-pill-txt := Text {
                         visible: parent.show-sync-txt;
@@ -1711,14 +1732,14 @@ export component AppWindow inherits Window {
                 }
                 if current-page != "settings" && root.header-eff-width >= 1080px : Rectangle {
                     width: 32px; height: 34px; y: 1px; border-radius: 10px;
-                    border-width: ui-zone == 0 && !drawer-open && ui-index == 5 ? 2px : 0px; border-color: Theme.focus-ring;
+                    border-width: ui-zone == 0 && !drawer-open && ui-index == 6 ? 2px : 0px; border-color: Theme.focus-ring;
                     background: pad-btn.has-hover ? #FFFFFF1F : transparent;
                     Icon { x: 5px; y: 6px; name: "pad"; width: 22px; height: 22px; ink: gamepad-connected ? white : #A0B3C6; }
                     pad-btn := TouchArea { mouse-cursor: pointer; clicked => { open-settings-at(5); } }
                 }
                 if current-page != "settings" : Rectangle {
                     width: 32px; height: 34px; y: 1px; border-radius: 10px;
-                    border-width: ui-zone == 0 && !drawer-open && ui-index == 6 ? 2px : 0px; border-color: Theme.focus-ring;
+                    border-width: ui-zone == 0 && !drawer-open && ui-index == 7 ? 2px : 0px; border-color: Theme.focus-ring;
                     background: gear-btn.has-hover ? #FFFFFF1F : transparent;
                     Icon { x: 6px; y: 7px; name: "gear"; width: 20px; height: 20px; }
                     if !root.cores-complete || root.update-state == "available" || root.update-state == "ready" : Rectangle {
@@ -1838,6 +1859,83 @@ export component AppWindow inherits Window {
                 clear-filter => { root.clear-filter(); }
                 scan-library => { root.scan-library(); }
                 open-bios-settings(show-cores) => { root.settings-show-cores = show-cores; root.open-settings-at(4); }
+            }
+
+            if current-page == "netplay" : NetplayPage {
+                width: parent.width; height: parent.height;
+                is-english: root.is-english; gutter: root.gutter;
+                text-edit-active <=> root.text-edit-active;
+                subview <=> root.netplay-subview;
+                role: root.netplay-role;
+                active: root.netplay-active;
+                phase: root.netplay-phase;
+                in-single-player: root.netplay-in-single-player;
+                selected-game: root.netplay-game;
+                arcade-label: root.netplay-arcade-label;
+                next-core: root.netplay-next-core;
+                game-supported: root.netplay-game-supported;
+                rom-sha-short: root.netplay-rom-sha-short;
+                selected-rom-path-hint: root.netplay-rom-path-hint;
+                recommended-games: root.netplay-recommended;
+                nearby: root.netplay-nearby;
+                searching: root.netplay-searching;
+                connecting: root.netplay-connecting;
+                required-platform: root.netplay-required-platform;
+                needs-game: root.netplay-needs-game;
+                public-room <=> root.netplay-public;
+                nickname <=> root.netplay-nickname;
+                host-interfaces: root.netplay-interfaces;
+                host-iface-index: root.netplay-iface-index;
+                delay-frames <=> root.netplay-delay-frames;
+                host-endpoint: root.netplay-host-endpoint;
+                host-fingerprint: root.netplay-host-fingerprint;
+                invite-code: root.netplay-invite-code;
+                invite-seconds-left: root.netplay-invite-seconds-left;
+                invite-qr: root.netplay-invite-qr;
+                join-mode <=> root.netplay-join-mode;
+                join-invite-input <=> root.netplay-join-invite-input;
+                join-addr-input <=> root.netplay-join-addr-input;
+                join-fp-input <=> root.netplay-join-fp-input;
+                sas-code: root.netplay-sas-code;
+                compat-checked: root.netplay-compat-checked;
+                compat-ok: root.netplay-compat-ok;
+                compat-diffs: root.netplay-compat-diffs;
+                local-match-label: root.netplay-local-match-label;
+                seats: root.netplay-seats;
+                pending-requests: root.netplay-pending-requests;
+                probe-status: root.netplay-probe-status;
+                probe-summary: root.netplay-probe-summary;
+                probe-warning: root.netplay-probe-warning;
+                test-flash-seat: root.netplay-test-flash-seat;
+                local-ready: root.netplay-local-ready;
+                can-ready: root.netplay-can-ready;
+                can-start: root.netplay-can-start;
+                error-message: root.netplay-error-message;
+                refresh-rooms => { root.netplay-refresh-rooms(); }
+                open-create => { root.netplay-open-create(); }
+                quick-join(ep, fp) => { root.netplay-quick-join(ep, fp); }
+                select-recommended(gid) => { root.netplay-select-recommended(gid); }
+                switch-arcade => { root.netplay-switch-arcade(); }
+                cycle-host-iface(d) => { root.netplay-cycle-iface(d); }
+                step-delay(d) => { root.netplay-step-delay(d); }
+                create-room => { root.netplay-create-room(); }
+                refresh-invite => { root.netplay-refresh-invite(); }
+                revoke-invite => { root.netplay-revoke-invite(); }
+                copy-invite => { root.netplay-copy-invite(); }
+                copy-endpoint => { root.netplay-copy-endpoint(); }
+                paste-clipboard => { root.netplay-paste-clipboard(); }
+                approve-request(cid) => { root.netplay-approve-request(cid); }
+                reject-request(cid) => { root.netplay-reject-request(cid); }
+                join-room => { root.netplay-join-room(); }
+                pick-local-rom => { root.netplay-pick-local-rom(); }
+                test-input => { root.netplay-test-input(); }
+                swap-seats => { root.netplay-swap-seats(); }
+                toggle-ready => { root.netplay-toggle-ready(); }
+                run-probe => { root.netplay-run-probe(); }
+                start-match => { root.netplay-start-match(); }
+                leave-room => { root.netplay-leave-room(); }
+                exit-single-player-first => { root.netplay-exit-single-player-first(); }
+                focus-home => { root.focus-home(); }
             }
 
             if current-page == "playing" : PlayingPage {
@@ -2396,6 +2494,7 @@ export component AppWindow inherits Window {
             required-platform: root.netplay-required-platform;
             needs-game: root.netplay-needs-game;
             refresh-rooms => { root.netplay-refresh-rooms(); }
+            quick-join(ep, fp) => { root.netplay-quick-join(ep, fp); }
             active: root.netplay-active;
             phase: root.netplay-phase;
             in-single-player: root.netplay-in-single-player;

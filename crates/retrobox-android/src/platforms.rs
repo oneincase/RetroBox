@@ -20,6 +20,8 @@ pub enum PadLayout {
     ConsolePS1 = 5,
     /// GameCube & 3DS console/handheld with L/ZL(Z)/ZR/R, Analog Stick / D-Pad toggle, Nintendo ABXY diamond.
     ConsoleNintendo3D = 6,
+    /// Wii U / Switch Pro controller with asymmetric Left Stick + D-Pad, Nintendo X/Y/A/B + Right Stick, L/ZL/ZR/R, and L3/−/+/R3.
+    SwitchPro = 7,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -284,7 +286,7 @@ pub const PLATFORMS: &[MobilePlatform] = &[
         default_ext: "wua",
         extensions: &["wua", "wud", "wux", "iso", "rpx", "elf", "tmd"],
         search_terms: "wiiu wii u nintendo cemu",
-        pad_layout: PadLayout::ConsoleNintendo3D,
+        pad_layout: PadLayout::SwitchPro,
     },
     MobilePlatform {
         id: "psv",

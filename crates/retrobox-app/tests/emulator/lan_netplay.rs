@@ -2490,7 +2490,9 @@ fn exercise_guest_exit(
             continue;
         }
         if disconnected && !did_leave && ui.get_netplay_phase() == "ended" {
-            assert!(ui.get_netplay_open());
+            assert_eq!(ui.get_current_page(), "netplay");
+            assert_eq!(ui.get_netplay_subview(), "room");
+            assert!(!ui.get_netplay_open());
             assert!(!ui.get_netplay_in_match());
             assert!(!ui.get_netplay_error_message().is_empty());
             assert!(!runtime.borrow().is_lan_match());

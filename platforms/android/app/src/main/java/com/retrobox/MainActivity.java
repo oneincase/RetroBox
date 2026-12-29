@@ -27,6 +27,12 @@ import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
+import android.os.CpuHeadroomParams;
+import android.os.GpuHeadroomParams;
+import android.os.PowerManager;
+import android.os.health.SystemHealthManager;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.database.Cursor;
@@ -480,8 +486,51 @@ public final class MainActivity extends NativeActivity implements InputManager.I
 
     private static final int PICK_NES = 42;
     private static final int PICK_TREE = 43;
+    private static final int SCAN_QR = 44;
     private final ArrayBlockingQueue<Uri> results = new ArrayBlockingQueue<>(1);
+    private final ArrayBlockingQueue<String> qrResults = new ArrayBlockingQueue<>(1);
+    private android.net.wifi.WifiManager.MulticastLock multicastLock;
     private InputStream input;
+
+    public synchronized void setMulticastLock(boolean enabled) {
+        try {
+            if (enabled) {
+                if (multicastLock == null) {
+                    android.net.wifi.WifiManager wm =
+                            (android.net.wifi.WifiManager) getApplicationContext()
+                                    .getSystemService(Context.WIFI_SERVICE);
+                    if (wm != null) {
+                        multicastLock = wm.createMulticastLock("retrobox-mdns");
+                        multicastLock.setReferenceCounted(false);
+                    }
+                }
+                if (multicastLock != null && !multicastLock.isHeld()) {
+                    multicastLock.acquire();
+                }
+            } else if (multicastLock != null && multicastLock.isHeld()) {
+                multicastLock.release();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public String scanQrCode(boolean isEnglish) throws Exception {
+        qrResults.clear();
+        runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing()) {
+                qrResults.offer("");
+                return;
+            }
+            try {
+                Intent intent = new Intent(this, QrScannerActivity.class);
+                intent.putExtra(QrScannerActivity.EXTRA_IS_ENGLISH, isEnglish);
+                startActivityForResult(intent, SCAN_QR);
+            } catch (Throwable unavailable) {
+                qrResults.offer("");
+            }
+        });
+        String decoded = qrResults.take();
+        return decoded == null || decoded.isEmpty() ? null : decoded;
+    }
 
     // Called only from the serial Rust library worker. The main looper only
     // launches the picker and forwards its result. No persisted URI grant.
@@ -652,11 +701,17 @@ public final class MainActivity extends NativeActivity implements InputManager.I
         if (code == PICK_NES || code == PICK_TREE) {
             Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
             results.offer(uri == null ? Uri.EMPTY : uri);
+        } else if (code == SCAN_QR) {
+            String payload = result == RESULT_OK && data != null
+                    ? data.getStringExtra(QrScannerActivity.EXTRA_QR_PAYLOAD)
+                    : null;
+            qrResults.offer(payload == null ? "" : payload);
         }
     }
 
     @Override protected void onDestroy() {
         activityResumed = false;
+        setMulticastLock(false);
         orientationHandler.removeCallbacks(orientationFlipTask);
         if (orientationEventListener != null) {
             orientationEventListener.disable();
@@ -665,6 +720,7 @@ public final class MainActivity extends NativeActivity implements InputManager.I
             displayManager.unregisterDisplayListener(displayListener);
         }
         results.offer(Uri.EMPTY);
+        qrResults.offer("");
         getSystemService(InputManager.class).unregisterInputDeviceListener(this);
         super.onDestroy();
         if (j2meHost != null) {
@@ -780,8 +836,8 @@ public final class MainActivity extends NativeActivity implements InputManager.I
         }
     }
 
-    public void copyToClipboard(String text) {
-        if (text == null) return;
+    public boolean copyToClipboard(String text) {
+        if (text == null) return false;
         runOnUiThread(() -> {
             try {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -790,6 +846,7 @@ public final class MainActivity extends NativeActivity implements InputManager.I
                 }
             } catch (Throwable ignored) {}
         });
+        return true;
     }
 
     public String pasteFromClipboard() {
@@ -864,5 +921,121 @@ public final class MainActivity extends NativeActivity implements InputManager.I
         if (value != null && !value.isEmpty() && CredentialBridge.get(context, SERVICE, key) == null) {
             CredentialBridge.set(context, SERVICE, key, value);
         }
+    }
+
+    private long lastCpuHeadroomMs = 0L;
+    private long cachedCpuHeadroomBusyMilliPct = -1L;
+    private long lastGpuHeadroomMs = 0L;
+    private long cachedGpuHeadroomBusyMilliPct = -1L;
+    private int batteryChargeSign = 0;
+    private boolean batterySignLocked = false;
+
+    /**
+     * Sample system telemetry from background worker threads without blocking UI.
+     * Returns [cpuBusyMilliPct, gpuBusyMilliPct, powerMw, powerFlags, thermalStatus, sourceFlags].
+     */
+    public long[] samplePerfMetrics() {
+        long[] out = new long[] { -1L, -1L, -1L, 0L, -1L, 0L };
+        long nowMs = SystemClock.elapsedRealtime();
+
+        if (Build.VERSION.SDK_INT >= 36) {
+            try {
+                SystemHealthManager shm = getSystemService(SystemHealthManager.class);
+                if (shm != null) {
+                    long cpuInterval = Math.max(1000L, shm.getCpuHeadroomMinIntervalMillis());
+                    if (lastCpuHeadroomMs == 0L || nowMs - lastCpuHeadroomMs >= cpuInterval) {
+                        lastCpuHeadroomMs = nowMs;
+                        try {
+                            float headroom = shm.getCpuHeadroom(new CpuHeadroomParams.Builder().build());
+                            if (!Float.isNaN(headroom) && !Float.isInfinite(headroom)) {
+                                float busy = Math.max(0.0f, Math.min(100.0f, 100.0f - headroom));
+                                cachedCpuHeadroomBusyMilliPct = Math.round(busy * 1000.0f);
+                            } else {
+                                cachedCpuHeadroomBusyMilliPct = -1L;
+                            }
+                        } catch (Throwable ignored) {
+                            cachedCpuHeadroomBusyMilliPct = -1L;
+                        }
+                    }
+                    out[0] = cachedCpuHeadroomBusyMilliPct;
+
+                    long gpuInterval = Math.max(1000L, shm.getGpuHeadroomMinIntervalMillis());
+                    if (lastGpuHeadroomMs == 0L || nowMs - lastGpuHeadroomMs >= gpuInterval) {
+                        lastGpuHeadroomMs = nowMs;
+                        try {
+                            float headroom = shm.getGpuHeadroom(new GpuHeadroomParams.Builder().build());
+                            if (!Float.isNaN(headroom) && !Float.isInfinite(headroom)) {
+                                float busy = Math.max(0.0f, Math.min(100.0f, 100.0f - headroom));
+                                cachedGpuHeadroomBusyMilliPct = Math.round(busy * 1000.0f);
+                            } else {
+                                cachedGpuHeadroomBusyMilliPct = -1L;
+                            }
+                        } catch (Throwable ignored) {
+                            cachedGpuHeadroomBusyMilliPct = -1L;
+                        }
+                    }
+                    out[1] = cachedGpuHeadroomBusyMilliPct;
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        try {
+            BatteryManager bm = getSystemService(BatteryManager.class);
+            Intent batteryIntent = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            int voltageMv = batteryIntent != null ? batteryIntent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) : -1;
+            if (voltageMv > 0 && voltageMv < 20) {
+                voltageMv *= 1000;
+            }
+            int status = batteryIntent != null ? batteryIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1) : -1;
+            boolean chargingStatus = status == BatteryManager.BATTERY_STATUS_CHARGING
+                    || status == BatteryManager.BATTERY_STATUS_FULL;
+            int rawNow = bm != null ? bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) : Integer.MIN_VALUE;
+            int rawAvg = bm != null ? bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) : Integer.MIN_VALUE;
+            int currUa = (rawNow != Integer.MIN_VALUE && rawNow != 0) ? rawNow : rawAvg;
+            // AOSP specifies positive current for charging, whereas many Qualcomm/OEM gauges invert the sign.
+            if (status == BatteryManager.BATTERY_STATUS_DISCHARGING) {
+                int cal = (rawNow != Integer.MIN_VALUE && rawNow != 0) ? rawNow : rawAvg;
+                if (cal != Integer.MIN_VALUE && cal != 0) {
+                    batteryChargeSign = (cal < 0) ? 1 : -1;
+                    batterySignLocked = true;
+                }
+            } else if (status == BatteryManager.BATTERY_STATUS_CHARGING && !batterySignLocked && batteryChargeSign == 0) {
+                int cal = (rawAvg != Integer.MIN_VALUE && Math.abs(rawAvg) >= 50_000) ? rawAvg : rawNow;
+                if (cal != Integer.MIN_VALUE && Math.abs(cal) >= 50_000) {
+                    batteryChargeSign = (cal > 0) ? 1 : -1;
+                }
+            }
+            if (currUa != Integer.MIN_VALUE && voltageMv > 0) {
+                long powerMw = Math.round((Math.abs((double) currUa) * (double) voltageMv) / 1_000_000.0);
+                out[2] = powerMw;
+                long flags = 1L;
+                if (chargingStatus) {
+                    flags |= 2L;
+                    boolean netCharging = status == BatteryManager.BATTERY_STATUS_FULL
+                            || (batteryChargeSign != 0 && Integer.signum(currUa) == batteryChargeSign)
+                            || (batteryChargeSign == 0 && currUa > 0);
+                    if (netCharging) {
+                        flags |= 4L;
+                    }
+                }
+                out[3] = flags;
+            }
+        } catch (Throwable ignored) {}
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                PowerManager pm = getSystemService(PowerManager.class);
+                if (pm != null) {
+                    out[4] = pm.getCurrentThermalStatus();
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        long srcMask = 0L;
+        if (out[0] >= 0L) srcMask |= 1L;
+        if (out[1] >= 0L) srcMask |= 2L;
+        if (out[2] >= 0L) srcMask |= 4L;
+        out[5] = srcMask;
+        return out;
     }
 }

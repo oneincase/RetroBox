@@ -2,7 +2,7 @@ import { Theme } from "../theme.slint";
 import { Icon } from "../components/icon.slint";
 import { PillButton } from "../components/pill_button.slint";
 import { CoverFallback } from "../components/cover_fallback.slint";
-import { LibraryGame, NetplaySeatInfo, NetplayRequestItem } from "../models.slint";
+import { LibraryGame, NetplaySeatInfo, NetplayRequestItem, NetplayRoomCard } from "../models.slint";
 import { UiText } from "../state/helpers.slint";
 
 export component NetplayRoomOverlay inherits Rectangle {
@@ -58,13 +58,14 @@ export component NetplayRoomOverlay inherits Rectangle {
     in property <bool> can-start: false;
     in property <string> error-message: "";
 
-    in property <[string]> nearby;
+    in property <[NetplayRoomCard]> nearby;
     in property <bool> searching;
     in property <bool> connecting;
     in property <string> required-platform;
     in property <bool> needs-game;
     in-out property <bool> public-room;
     callback refresh-rooms();
+    callback quick-join(string, string);
     callback close();
     callback switch-role(string);
     callback cycle-host-iface(int);
@@ -362,7 +363,7 @@ export component NetplayRoomOverlay inherits Rectangle {
                                         color: Theme.text-secondary; font-size: 13px; vertical-alignment: center;
                                     }
                                     PillButton {
-                                        width: 34px; height: 32px; label: "◀"; font-size: 12px;
+                                        width: 34px; height: 32px; icon: "chevron-left"; font-size: 12px;
                                         clicked => { root.cycle-host-iface(-1); }
                                     }
                                     Rectangle {
@@ -377,7 +378,7 @@ export component NetplayRoomOverlay inherits Rectangle {
                                         }
                                     }
                                     PillButton {
-                                        width: 34px; height: 32px; label: "▶"; font-size: 12px;
+                                        width: 34px; height: 32px; icon: "chevron-right"; font-size: 12px;
                                         clicked => { root.cycle-host-iface(1); }
                                     }
                                 }
@@ -706,13 +707,13 @@ export component NetplayRoomOverlay inherits Rectangle {
                                 mouse-drag-pan-enabled: true;
                                 vertical-stretch: 1; content-width: self.width;
                                 content-height: root.nearby.length * 52px;
-                                for endpoint[index] in root.nearby : PillButton {
+                                for room[index] in root.nearby : PillButton {
                                     y: index * 52px; width: parent.width; height: 44px; font-size: 13px;
-                                    selected: root.join-mode == "manual" && root.join-addr-input == endpoint;
-                                    label: UiText.tx(is-english, "Room ", "房间 ") + (index + 1) + "    ·    " + endpoint + "   →";
+                                    selected: root.join-mode == "manual" && root.join-addr-input == room.endpoint;
+                                    label: room.platform + " · " + room.game-title + " · " + room.endpoint + " →";
                                     clicked => {
-                                        root.focus-home(); root.join-mode = "manual";
-                                        root.join-addr-input = endpoint; root.join-fp-input = "";
+                                        root.focus-home();
+                                        root.quick-join(room.endpoint, room.fingerprint);
                                     }
                                 }
                             }

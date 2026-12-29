@@ -48,7 +48,7 @@
 
 - **Android ARM64 全量追平 28 平台 / 26 核心并完成真机验收**：在原 21 核心基础上新增构建与适配 **PS2（`PCSX2`）**、**Wii U（`Cemu`）**、**PS Vita（`Vita3K`）**、**Flash（`Ruffle`）** 与 **Java J2ME（`FreeJ2ME`，独立 `:j2me` 服务进程）**，补齐 PS2 `VK_KHR_push_descriptor` → `GLES >= 3.1` → `SW` 协商、Vita3K 字体兼容补丁、Ruffle Bionic TLS 安全卸载及默认横屏锁定；已在 **小米 15（Android 17 / Adreno 830）** 完成推送 ROM/BIOS 后全 5 新增核心（含 PS2 硬件 Vulkan 60 FPS、`slot=99` 自动续档、Wii U `切屏·GamePad`）与 `am instrument OK (15 tests)` 实机闭环。
 - **桌面端渲染、色彩、插帧与音频加固**：接入 macOS Core Graphics / Windows WCS 显示器 `33³` 3D LUT SDR 校色及饱和度/对比度/伽马调节；升级 3 级金字塔 **Metal Flow 120Hz** 高刷插帧节律与静止 HUD 保护；新增 Wii U 图形包按游戏树形分类配置、3DS 出厂上下双屏与全平台无滤镜默认配置、桌面库/封面批量清理，以及 Ruffle 浮点限幅、PPSSPP 突跳平滑、Citra 突发缓冲与 Vita3K 纹理哈希校验。
-- **0.3.1 RC1 发行与联机基础**：延续 PSV/街机 ZIP 启动修复、同帧纹理复用、统一六包 Ed25519 签名清单，以及桌面与 Android 全 UI **局域网双人 QUIC 联机（LAN Netplay）**。
+- **0.3.1 RC1 发行与 v0.4 联机页面改造**：延续 PSV/街机 ZIP 启动修复、同帧纹理复用、统一六包 Ed25519 签名清单，并在桌面与 Android 对齐顶栏第 3 项 **`联机`** 主页签（自动扫描局域网房间、`+ 创建房间` 自动推荐可联机库游戏与单独指定 ROM、Android 离线 `Camera2`/相册扫码入房与严格 `<= 1` 单层弹框规范），已完成 Mac ↔ 小米 15 无线局域网实机发现、SAS 核对与锁步对战验证。
 
 [22 个核心的帧率与内存实测](./docs/core-performance-soak-v1.0.md) · [原始采样](./docs/core-performance-samples-v1.0.csv)
 

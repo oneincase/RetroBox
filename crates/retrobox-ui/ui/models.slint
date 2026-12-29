@@ -132,3 +132,25 @@ export struct NetplayRequestItem {
     guest-name: string,
     sas-code: string,
 }
+
+export struct NetplayRoomCard {
+    room-id: string,
+    endpoint: string,
+    host-name: string,
+    game-title: string,
+    platform: string,
+    core-label: string,
+    fingerprint: string,
+    fp-short: string,
+}
+
+export struct NetplayRecommendGame {
+    game-id: string,
+    library-index: int,
+    title: string,
+    platform: string,
+    badge: string,
+    core-label: string,
+    art-color: color,
+    cover: image,
+}

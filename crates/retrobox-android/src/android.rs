@@ -30,12 +30,16 @@ slint::slint! {
     import { PillButton } from "../retrobox-ui/ui/components/pill_button.slint";
     import { NesVirtualPad } from "../retrobox-ui/ui/components/virtual_pad.slint";
     import { CoreOptionsOverlay } from "../retrobox-ui/ui/pages/core_options_overlay.slint";
+    import { WiiuModsOverlay } from "../retrobox-ui/ui/pages/wiiu_mods_overlay.slint";
     import { GfxOverlay } from "../retrobox-ui/ui/pages/gfx_overlay.slint";
     import { NetplayRoomOverlay } from "../retrobox-ui/ui/pages/netplay_room_overlay.slint";
     import { NetplayHudOverlay } from "../retrobox-ui/ui/pages/netplay_hud_overlay.slint";
     import { UiText } from "../retrobox-ui/ui/state/helpers.slint";
     import { MobileInputOverlay, GamepadDeviceRow, PadActionRow } from "./src/mobile_input_overlay.slint";
-    import { CoreOptionItem, LibraryGame, NetplayRequestItem, NetplaySeatInfo } from "../retrobox-ui/ui/models.slint";
+    import {
+        CoreOptionItem, WiiuModItem, LibraryGame, NetplayRequestItem, NetplaySeatInfo,
+        NetplayRoomCard, NetplayRecommendGame,
+    } from "../retrobox-ui/ui/models.slint";
     component DangerPill inherits Rectangle {
         in property <string> label;
         in property <bool> highlighted;
@@ -63,6 +67,11 @@ slint::slint! {
         in property <string> perf-fps: "-- FPS";
         in property <string> perf-platform: "";
         in property <string> perf-res: "";
+        in property <string> perf-cpu: "";
+        in property <string> perf-gpu: "";
+        in property <string> perf-power: "";
+        in property <bool> perf-thermal-warn: false;
+        in property <bool> perf-power-charging: false;
         in property <bool> running;
         in property <bool> busy;
         in property <bool> importing;
@@ -89,6 +98,11 @@ slint::slint! {
         callback import-folder();
         callback import-bios();
         callback refresh-covers();
+        in-out property <int> bios-filter-mode: 0;
+        callback cycle-bios-filter(int);
+        callback clean-library();
+        callback remove-all-covers();
+        callback remove-all-games();
         in-out property <string> dialog-kind;
         in-out property <string> dialog-title;
         in-out property <string> dialog-detail;
@@ -99,10 +113,13 @@ slint::slint! {
         in-out property <int> dialog-slot: 101;
         callback dialog-cancel();
         callback dialog-submit(string, string, string);
-        changed tab => { root.filter(root.tab == 2,root.selected-platform,root.query,root.recent); }
-        changed selected-platform => { root.filter(root.tab == 2,root.selected-platform,root.query,root.recent); }
-        changed query => { root.filter(root.tab == 2,root.selected-platform,root.query,root.recent); }
-        changed recent => { root.filter(root.tab == 2,root.selected-platform,root.query,root.recent); }
+        changed tab => {
+            root.filter(root.tab == 3, root.selected-platform, root.query, root.recent);
+            if root.tab == 2 { root.netplay-enter-tab(); }
+        }
+        changed selected-platform => { root.filter(root.tab == 3, root.selected-platform, root.query, root.recent); }
+        changed query => { root.filter(root.tab == 3, root.selected-platform, root.query, root.recent); }
+        changed recent => { root.filter(root.tab == 3, root.selected-platform, root.query, root.recent); }
         in property <[bool]> slots;
         callback inspect(int);
         callback source(int) -> int;
@@ -150,7 +167,8 @@ slint::slint! {
         out property <length> pad-bottom: root.height - edge;
         out property <length> pad-top: max(top-edge + 52px, pad-bottom - 54px - 3 * unit - pad-extra - position-index * 18px);
         out property <length> view-x: root.wide ? root.side + 3 * root.unit : root.side;
-        out property <length> view-y: root.top-edge + (root.wide ? 0px : 74px);
+        private property <bool> perf-has-telemetry: root.perf-cpu != "" || root.perf-gpu != "" || root.perf-power != "";
+        out property <length> view-y: root.top-edge + (root.wide ? 0px : (self.perf-has-telemetry ? 90px : 74px));
         out property <length> view-w: max(1px, root.width - root.view-x * 2);
         out property <length> view-h: max(1px, (root.wide ? root.pad-bottom - 52px : root.pad-top - 14px) - root.view-y);
         in property <string> notice;
@@ -179,6 +197,7 @@ slint::slint! {
         in-out property <int> fast-forward: 1;
         in-out property <int> audio-volume: 100;
         in-out property <bool> audio-muted: false;
+        in-out property <bool> psv-rear-touch: false;
         in-out property <int> disc-index: 0;
         in-out property <int> disc-total: 0;
         in-out property <int> active-index: -1;
@@ -189,12 +208,19 @@ slint::slint! {
         in-out property <bool> netplay-open: false;
         in-out property <bool> netplay-in-match: false;
         in-out property <bool> netplay-text-editing: false;
+        in-out property <string> netplay-subview: "hub";
         in-out property <string> netplay-role: "host";
-        in-out property <[string]> netplay-nearby: [];
+        in-out property <[NetplayRoomCard]> netplay-nearby: [];
+        in-out property <[NetplayRecommendGame]> netplay-recommended: [];
         in-out property <bool> netplay-searching: false;
         in-out property <bool> netplay-public: false;
         in-out property <bool> netplay-connecting: false;
         in-out property <bool> netplay-needs-game: false;
+        callback netplay-enter-tab();
+        callback netplay-open-create();
+        callback netplay-scan-qr();
+        callback netplay-quick-join(string, string);
+        callback netplay-select-recommended(string);
         callback netplay-refresh-rooms();
         in-out property <string> netplay-required-platform: "";
         in-out property <string> netplay-arcade-label: "";
@@ -285,6 +311,8 @@ slint::slint! {
         callback cycle-speed();
         callback step-volume(int);
         callback toggle-mute();
+        callback toggle-psv-rear-touch();
+        callback restart-game();
         callback take-screenshot();
         callback capture-cover();
         callback cycle-disc();
@@ -292,6 +320,19 @@ slint::slint! {
         callback step-core-option(string, int);
         callback reset-core-options();
         callback filter-core-options(string, string);
+        in property <string> wiiu-mods-game-title: "";
+        in property <bool> wiiu-mods-in-session: false;
+        in-out property <bool> wiiu-mods-loading: false;
+        in property <[WiiuModItem]> wiiu-mods: [];
+        in property <string> wiiu-mods-session-summary: "";
+        in property <string> wiiu-mods-conflict-summary: "";
+        in property <string> wiiu-mods-jpja-hint: "";
+        in-out property <int> wiiu-mods-selected: 0;
+        callback open-wiiu-mods(int);
+        callback close-wiiu-mods();
+        callback toggle-wiiu-mod(string);
+        callback move-wiiu-mod(string, int);
+        callback rescan-wiiu-mods();
         callback open-gfx(int);
         callback graphics(int, int);
         callback adjust-graphics(int, int);
@@ -338,6 +379,19 @@ slint::slint! {
         callback navigate(int);
         navigate(k) => {
             root.pad-mode = true;
+            if root.menu == 8 {
+                if k == 1 { root.close-wiiu-mods(); return; }
+                let mod-n = root.wiiu-mods.length;
+                if mod-n == 0 { return; }
+                if k == 16 || k == 32 {
+                    root.wiiu-mods-selected = mod(root.wiiu-mods-selected + (k == 16 ? mod-n - 1 : 1), mod-n);
+                } else if k == 64 || k == 128 {
+                    root.move-wiiu-mod(root.wiiu-mods[root.wiiu-mods-selected].id, k == 64 ? -1 : 1);
+                } else if k == 256 {
+                    root.toggle-wiiu-mod(root.wiiu-mods[root.wiiu-mods-selected].id);
+                }
+                return;
+            }
             if root.menu == 7 {
                 if k == 1 {
                     if root.input-capturing { root.cancel-input-capture(); }
@@ -373,9 +427,15 @@ slint::slint! {
             if k == 1 {root.show-menu(root.menu == 1 ? 0 : 1);return;}
             if root.menu == 5 {
                 if k == 2048 || k == 4096 {
-                    root.core-opt-cat = k == 4096
-                        ? (root.core-opt-cat == "all" ? "video" : root.core-opt-cat == "video" ? "audio" : root.core-opt-cat == "audio" ? "input" : root.core-opt-cat == "input" ? "system" : "all")
-                        : (root.core-opt-cat == "all" ? "system" : root.core-opt-cat == "system" ? "input" : root.core-opt-cat == "input" ? "audio" : root.core-opt-cat == "audio" ? "video" : "all");
+                    if root.active-platform == "wiiu" {
+                        root.core-opt-cat = k == 4096
+                            ? (root.core-opt-cat == "all" ? "packs" : root.core-opt-cat == "packs" ? "video" : root.core-opt-cat == "video" ? "audio" : root.core-opt-cat == "audio" ? "input" : root.core-opt-cat == "input" ? "system" : "all")
+                            : (root.core-opt-cat == "all" ? "system" : root.core-opt-cat == "system" ? "input" : root.core-opt-cat == "input" ? "audio" : root.core-opt-cat == "audio" ? "video" : root.core-opt-cat == "video" ? "packs" : "all");
+                    } else {
+                        root.core-opt-cat = k == 4096
+                            ? (root.core-opt-cat == "all" ? "video" : root.core-opt-cat == "video" ? "audio" : root.core-opt-cat == "audio" ? "input" : root.core-opt-cat == "input" ? "system" : "all")
+                            : (root.core-opt-cat == "all" ? "system" : root.core-opt-cat == "system" ? "input" : root.core-opt-cat == "input" ? "audio" : root.core-opt-cat == "audio" ? "video" : "all");
+                    }
                     root.choice = 0;
                     root.filter-core-options(root.core-opt-cat, root.core-opt-query);
                     return;
@@ -391,7 +451,8 @@ slint::slint! {
                 }
                 return;
             }
-            let count = root.menu == 1 ? (root.disc-total > 1 ? 11 : 10) : (root.menu == 2 ? 3 : (root.menu == 3 ? 5 : 4));
+            let has-extra = root.disc-total > 1 || root.active-platform == "psv" || root.active-platform == "wiiu";
+            let count = root.menu == 1 ? (has-extra ? 12 : 11) : (root.menu == 2 ? 3 : (root.menu == 3 ? 5 : 4));
             if k == 64 || k == 128 || k == 16 || k == 32 {
                 if root.menu == 4 && root.choice == 0 && (k == 64 || k == 128) {
                     root.slot = mod(root.slot + (k == 64 ? 9 : 1),10);
@@ -413,7 +474,12 @@ slint::slint! {
                 else if root.choice == 6 { root.cycle-speed(); }
                 else if root.choice == 7 { root.take-screenshot(); }
                 else if root.choice == 8 { root.capture-cover(); }
-                else if root.choice == 9 && root.disc-total > 1 { root.cycle-disc(); }
+                else if root.choice == 9 { root.restart-game(); }
+                else if has-extra && root.choice == 10 {
+                    if root.disc-total > 1 { root.cycle-disc(); }
+                    else if root.active-platform == "wiiu" { root.open-wiiu-mods(-1); }
+                    else { root.toggle-psv-rear-touch(); }
+                }
                 else { root.show-menu(2); }
             } else if root.menu == 2 {
                 if root.choice == 0 {root.show-menu(1);}
@@ -444,18 +510,26 @@ slint::slint! {
         system-back => {
             if root.netplay-open { root.netplay-open = false; keys.focus(); return true; }
             if root.dialog-kind != "" { root.dialog-cancel(); keys.focus(); return true; }
+            if root.menu == 8 { root.close-wiiu-mods(); keys.focus(); return true; }
             if root.menu == 7 {
                 if root.input-capturing { root.cancel-input-capture(); }
                 else { root.close-input-mapper(); }
                 keys.focus(); return true;
             }
             if root.menu == 6 { root.graphics(12, 0); keys.focus(); return true; }
+            if root.menu == 5 && root.core-opt-editing { keys.focus(); return true; }
             if root.settings { root.settings = false; root.persist(); keys.focus(); return true; }
             if root.confirm != 0 { root.confirm = 0; keys.focus(); return true; }
             if root.detail >= 0 { root.detail = -1; keys.focus(); return true; }
-            if !root.running && root.search-open { root.search-open = false; keys.focus(); return true; }
-            if !root.running && root.query != "" { root.query = ""; keys.focus(); return true; }
-            if !root.running && !root.importing && root.tab != 0 { root.tab = 0; keys.focus(); return true; }
+            if !root.running && root.tab != 2 && root.search-open { root.search-open = false; keys.focus(); return true; }
+            if !root.running && root.tab != 2 && root.query != "" { root.query = ""; keys.focus(); return true; }
+            if !root.running && !root.importing && root.tab != 0 {
+                if root.tab == 2 && root.netplay-text-editing { keys.focus(); return true; }
+                if root.tab == 2 && root.netplay-subview == "create" && !root.netplay-active && !root.netplay-connecting {
+                    root.netplay-subview = "hub"; root.netplay-refresh-rooms(); keys.focus(); return true;
+                }
+                root.tab = 0; keys.focus(); return true;
+            }
             if root.importing { root.cancel-import(); keys.focus(); return true; }
             if root.running { root.show-menu(root.menu == 5 || root.menu == 3 || root.menu == 4 ? 1 : root.menu == 1 ? 2 : 1); keys.focus(); return true; }
             return false;
@@ -479,7 +553,7 @@ slint::slint! {
                 return reject;
             }
         shell := LibraryShell {
-            visible: !root.running && root.menu != 6 && root.menu != 7; pad-mode: root.pad-mode;
+            visible: !root.running && root.menu != 6 && root.menu != 7 && root.menu != 8; pad-mode: root.pad-mode;
             version-label: root.version-label;
             sync-state: root.sync-state;
             side: root.side; top-edge: root.top-edge; bottom-edge: root.edge;
@@ -492,6 +566,9 @@ slint::slint! {
             bios-rows: root.bios-rows;
             bios-ok-req: root.bios-ok-req;
             bios-total-req: root.bios-total-req;
+            audio-volume: root.audio-volume;
+            audio-muted: root.audio-muted;
+            bios-filter-mode <=> root.bios-filter-mode;
             arcade-core <=> root.arcade-core;
             prompt-style <=> root.prompt-style;
             deadzone-pct <=> root.deadzone-pct;
@@ -529,10 +606,88 @@ slint::slint! {
             import-bios => { if !root.busy && !root.importing { root.import-bios(); } }
             refresh-covers => { if !root.busy && !root.importing { root.refresh-covers(); } }
             open-gfx(i) => { root.open-gfx(i); }
+            open-wiiu-mods(i) => { root.open-wiiu-mods(i); }
             open-input-mapper(p) => { root.open-input-mapper(p); }
+            step-volume(d) => { root.step-volume(d); }
+            toggle-mute => { root.toggle-mute(); }
+            cycle-bios-filter(d) => { root.cycle-bios-filter(d); }
+            clean-library => { root.clean-library(); }
+            remove-all-covers => { root.remove-all-covers(); }
+            remove-all-games => { root.remove-all-games(); }
+            netplay-text-editing <=> root.netplay-text-editing;
+            netplay-subview <=> root.netplay-subview;
+            netplay-role: root.netplay-role;
             netplay-active: root.netplay-active;
+            netplay-phase: root.netplay-phase;
+            netplay-in-single-player: root.netplay-in-single-player;
+            netplay-game: root.netplay-game;
+            netplay-arcade-label: root.netplay-arcade-label;
+            netplay-next-core: root.netplay-next-core;
+            netplay-game-supported: root.netplay-game-supported;
+            netplay-rom-sha-short: root.netplay-rom-sha-short;
+            netplay-recommended: root.netplay-recommended;
+            netplay-nearby: root.netplay-nearby;
+            netplay-searching: root.netplay-searching;
+            netplay-connecting: root.netplay-connecting;
+            netplay-required-platform: root.netplay-required-platform;
+            netplay-needs-game: root.netplay-needs-game;
+            netplay-public <=> root.netplay-public;
+            netplay-nickname <=> root.netplay-nickname;
+            netplay-interfaces: root.netplay-interfaces;
+            netplay-iface-index: root.netplay-iface-index;
+            netplay-delay-frames <=> root.netplay-delay-frames;
+            netplay-host-endpoint: root.netplay-host-endpoint;
+            netplay-host-fingerprint: root.netplay-host-fingerprint;
+            netplay-invite-code: root.netplay-invite-code;
+            netplay-invite-seconds-left: root.netplay-invite-seconds-left;
+            netplay-invite-qr: root.netplay-invite-qr;
+            netplay-join-mode <=> root.netplay-join-mode;
+            netplay-join-invite-input <=> root.netplay-join-invite-input;
+            netplay-join-addr-input <=> root.netplay-join-addr-input;
+            netplay-join-fp-input <=> root.netplay-join-fp-input;
+            netplay-sas-code: root.netplay-sas-code;
+            netplay-compat-checked: root.netplay-compat-checked;
+            netplay-compat-ok: root.netplay-compat-ok;
+            netplay-compat-diffs: root.netplay-compat-diffs;
+            netplay-local-match-label: root.netplay-local-match-label;
+            netplay-seats: root.netplay-seats;
+            netplay-pending-requests: root.netplay-pending-requests;
+            netplay-probe-status: root.netplay-probe-status;
+            netplay-probe-summary: root.netplay-probe-summary;
+            netplay-probe-warning: root.netplay-probe-warning;
+            netplay-test-flash-seat: root.netplay-test-flash-seat;
+            netplay-local-ready: root.netplay-local-ready;
+            netplay-can-ready: root.netplay-can-ready;
+            netplay-can-start: root.netplay-can-start;
+            netplay-error-message: root.netplay-error-message;
             open-netplay-join => { root.open-netplay-join(); }
             open-netplay-host(i) => { root.open-netplay-for-detail(i); }
+            netplay-refresh-rooms => { root.netplay-refresh-rooms(); }
+            netplay-open-create => { root.netplay-open-create(); }
+            netplay-scan-qr => { root.netplay-scan-qr(); }
+            netplay-quick-join(ep, fp) => { root.netplay-quick-join(ep, fp); }
+            netplay-select-recommended(gid) => { root.netplay-select-recommended(gid); }
+            netplay-switch-arcade => { root.netplay-switch-arcade(); }
+            netplay-cycle-iface(d) => { root.netplay-cycle-iface(d); }
+            netplay-step-delay(d) => { root.netplay-step-delay(d); }
+            netplay-create-room => { root.netplay-create-room(); }
+            netplay-refresh-invite => { root.netplay-refresh-invite(); }
+            netplay-revoke-invite => { root.netplay-revoke-invite(); }
+            netplay-copy-invite => { root.netplay-copy-invite(); }
+            netplay-copy-endpoint => { root.netplay-copy-endpoint(); }
+            netplay-paste-clipboard => { root.netplay-paste-clipboard(); }
+            netplay-approve-request(c) => { root.netplay-approve-request(c); }
+            netplay-reject-request(c) => { root.netplay-reject-request(c); }
+            netplay-join-room => { root.netplay-join-room(); }
+            netplay-pick-local-rom => { root.netplay-pick-local-rom(); }
+            netplay-test-input => { root.netplay-test-input(); }
+            netplay-swap-seats => { root.netplay-swap-seats(); }
+            netplay-toggle-ready => { root.netplay-toggle-ready(); }
+            netplay-run-probe => { root.netplay-run-probe(); }
+            netplay-start-match => { root.netplay-start-match(); }
+            netplay-leave-room => { root.netplay-leave-room(); }
+            netplay-exit-single-player-first => { root.netplay-exit-single-player-first(); }
+            focus-shell-keys => { keys.focus(); }
         }
         if root.running: Rectangle {
             background: #0b0f18;
@@ -558,23 +713,28 @@ slint::slint! {
                 }
             }
             if root.menu == 0: Rectangle {
-                // 单行紧凑性能监控胶囊（顶部中央对齐，视觉对齐桌面端 PerfHud compact 模式）
+                // 紧凑性能监控胶囊（横屏单行居中；竖屏含 CPU/GPU/功耗 自动换行双行紧凑居中）
                 Rectangle {
                     x: (parent.width - self.width) / 2;
                     y: root.wide ? root.top-edge + 4px : root.top-edge + 46px;
                     width: min(
                         root.wide ? max(156px, parent.width - 2 * root.side - 296px) : (parent.width - 2 * root.side),
-                        max(96px, perf-row.preferred-width + 20px)
+                        max(96px, (root.wide ? perf-row.preferred-width : max(perf-row.preferred-width, perf-extra-row.preferred-width)) + 20px)
                     );
-                    height: 24px;
+                    height: (!root.wide && (root.perf-cpu != "" || root.perf-gpu != "" || root.perf-power != "")) ? 40px : 24px;
                     border-radius: 12px;
                     background: @linear-gradient(155deg, #070E1CD8 0%, #0B1528D0 55%, #0F1D32C8 100%);
                     border-width: 1px;
                     border-color: #FFFFFF26;
                     drop-shadow-blur: 14px;
                     drop-shadow-color: #00000066;
+                    clip: true;
+
                     perf-row := HorizontalLayout {
-                        x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
+                        x: 10px;
+                        y: 0px;
+                        width: parent.width - 20px;
+                        height: 24px;
                         spacing: 5px; alignment: center;
                         Rectangle {
                             y: (parent.height - 6px) / 2;
@@ -594,9 +754,46 @@ slint::slint! {
                             text: "· " + root.perf-res;
                             color: #E9D5FF; font-size: 10px; font-weight: 600; vertical-alignment: center;
                         }
+                        if root.wide && root.perf-cpu != "" : Text {
+                            text: "· " + root.perf-cpu;
+                            color: root.perf-thermal-warn ? #FB7185 : #FDE68A;
+                            font-size: 10px; font-weight: 700; vertical-alignment: center;
+                        }
+                        if root.wide && root.perf-gpu != "" : Text {
+                            text: "· " + root.perf-gpu;
+                            color: #67E8F9; font-size: 10px; font-weight: 700; vertical-alignment: center;
+                        }
+                        if root.wide && root.perf-power != "" : Text {
+                            text: "· " + root.perf-power;
+                            color: root.perf-power-charging ? #7DD3FC : #4ADE80;
+                            font-size: 10px; font-weight: 700; vertical-alignment: center;
+                        }
                         if root.fast-forward > 1 : Text {
                             text: "· " + root.fast-forward + "×";
                             color: #7DD3FC; font-size: 10px; font-weight: 800; vertical-alignment: center;
+                        }
+                    }
+
+                    perf-extra-row := HorizontalLayout {
+                        visible: !root.wide && (root.perf-cpu != "" || root.perf-gpu != "" || root.perf-power != "");
+                        x: 10px;
+                        y: 21px;
+                        width: parent.width - 20px;
+                        height: 17px;
+                        spacing: 6px; alignment: center;
+                        if root.perf-cpu != "" : Text {
+                            text: root.perf-cpu;
+                            color: root.perf-thermal-warn ? #FB7185 : #FDE68A;
+                            font-size: 9.5px; font-weight: 700; vertical-alignment: center;
+                        }
+                        if root.perf-gpu != "" : Text {
+                            text: (root.perf-cpu != "" ? "· " : "") + root.perf-gpu;
+                            color: #67E8F9; font-size: 9.5px; font-weight: 700; vertical-alignment: center;
+                        }
+                        if root.perf-power != "" : Text {
+                            text: ((root.perf-cpu != "" || root.perf-gpu != "") ? "· " : "") + root.perf-power;
+                            color: root.perf-power-charging ? #7DD3FC : #4ADE80;
+                            font-size: 9.5px; font-weight: 700; vertical-alignment: center;
                         }
                     }
                 }
@@ -688,7 +885,7 @@ slint::slint! {
                     property <bool> is-drawer: root.wide && root.menu == 1;
                     width: root.menu == 2 ? min(440px, root.pad-width) : min(392px, root.pad-width);
                     height: self.is-drawer ? parent.height
-                        : root.menu == 1 ? max(260px, min(root.disc-total > 1 ? 430px : 386px, root.height - root.top-edge - root.edge))
+                        : root.menu == 1 ? max(260px, min((root.disc-total > 1 || root.active-platform == "psv" || root.active-platform == "wiiu") ? 430px : 386px, root.height - root.top-edge - root.edge))
                         : root.menu == 2 ? max(248px, min(286px, root.height - root.top-edge - root.edge))
                         : root.menu == 3 ? max(268px, min(304px, root.height - root.top-edge - root.edge))
                         : max(236px, min(272px, root.height - root.top-edge - root.edge));
@@ -736,12 +933,13 @@ slint::slint! {
 
                     // Menu 1: PC DetailPauseOverlay-styled action list (Solo vs LAN Match)
                     if root.menu == 1 && !root.netplay-in-match : Flickable {
+                        property <bool> has-extra: root.disc-total > 1 || root.active-platform == "psv" || root.active-platform == "wiiu";
                         mouse-drag-pan-enabled: true;
                         x: 20px; y: sheet.body-y + 8px;
                         width: max(1px, parent.width - 20px - sheet.pad-r);
                         height: max(1px, parent.height - self.y - root.edge);
                         content-width: self.width;
-                        content-height: root.disc-total > 1 ? 286px : 244px;
+                        content-height: has-extra ? 326px : 286px;
 
                         PillButton {
                             y: 0px; width: parent.width; height: 36px;
@@ -765,7 +963,9 @@ slint::slint! {
                         PillButton {
                             x: 0px; y: 81px; width: (parent.width - 8px) / 2; height: 35px; font-size: 13px;
                             focused: root.pad-mode && root.choice == 3;
-                            label: UiText.tx(root.is-english, "Core Options", "核心选项");
+                            label: root.active-platform == "wiiu"
+                                ? UiText.tx(root.is-english, "Packs & Core", "图形包与核心")
+                                : UiText.tx(root.is-english, "Core Options", "核心选项");
                             clicked => { root.open-core-options(); }
                         }
                         PillButton {
@@ -818,21 +1018,42 @@ slint::slint! {
                         }
                         PillButton {
                             x: 0px; y: 202px;
-                            width: root.disc-total > 1 ? ((parent.width - 8px) / 2) : parent.width;
+                            width: (parent.width - 8px) / 2;
                             height: 35px; font-size: 13px;
                             focused: root.pad-mode && root.choice == 8;
                             label: UiText.tx(root.is-english, "Set Cover", "设为封面");
                             clicked => { root.capture-cover(); }
                         }
-                        if root.disc-total > 1 : PillButton {
+                        PillButton {
                             x: (parent.width + 8px) / 2; y: 202px; width: (parent.width - 8px) / 2; height: 35px; font-size: 13px;
                             focused: root.pad-mode && root.choice == 9;
+                            label: UiText.tx(root.is-english, "Restart", "重新开始");
+                            clicked => { root.restart-game(); }
+                        }
+                        if root.disc-total > 1 : PillButton {
+                            x: 0px; y: 242px; width: parent.width; height: 35px; font-size: 13px;
+                            focused: root.pad-mode && root.choice == 10;
                             label: UiText.tx(root.is-english, "Disc · ", "切盘 · ") + (root.disc-index + 1) + "/" + root.disc-total;
                             clicked => { root.cycle-disc(); }
                         }
+                        if root.disc-total <= 1 && root.active-platform == "psv" : PillButton {
+                            x: 0px; y: 242px; width: parent.width; height: 35px; font-size: 13px;
+                            selected: root.psv-rear-touch;
+                            focused: root.pad-mode && root.choice == 10;
+                            label: root.psv-rear-touch
+                                ? UiText.tx(root.is-english, "Rear Touch (L2): On", "背部触控 (L2)：已开")
+                                : UiText.tx(root.is-english, "Rear Touch (L2): Off", "背部触控 (L2)：已关");
+                            clicked => { root.toggle-psv-rear-touch(); }
+                        }
+                        if root.disc-total <= 1 && root.active-platform == "wiiu" : PillButton {
+                            x: 0px; y: 242px; width: parent.width; height: 35px; font-size: 13px;
+                            focused: root.pad-mode && root.choice == 10;
+                            label: UiText.tx(root.is-english, "Translations & Mods", "汉化包与 Mod");
+                            clicked => { root.open-wiiu-mods(-1); }
+                        }
                         PillButton {
-                            y: 242px; width: parent.width; height: 38px;
-                            focused: root.pad-mode && root.choice == (root.disc-total > 1 ? 10 : 9);
+                            y: parent.has-extra ? 282px : 242px; width: parent.width; height: 38px;
+                            focused: root.pad-mode && root.choice == (parent.has-extra ? 11 : 10);
                             accent: true; label: UiText.tx(root.is-english, "Exit Game", "退出游戏");
                             clicked => { root.show-menu(2); }
                         }
@@ -1065,6 +1286,7 @@ slint::slint! {
             CoreOptionsOverlay {
                 width: parent.width; height: parent.height;
                 is-english: root.is-english;
+                wiiu: root.active-platform == "wiiu";
                 open: root.menu == 5;
                 options: root.core-options;
                 total-count: root.core-opt-total;
@@ -1078,6 +1300,26 @@ slint::slint! {
                 focus-home() => { keys.focus(); }
                 close() => { root.show-menu(1); }
             }
+        }
+        // Menu 8: Shared PC WiiuModsOverlay (available both from Pause Drawer & Library Detail Drawer)
+        if root.menu == 8 : WiiuModsOverlay {
+            width: parent.width; height: parent.height;
+            top-inset: root.top-edge; bottom-inset: root.edge;
+            show-external-pickers: false;
+            is-english: root.is-english;
+            open: true;
+            game-title: root.wiiu-mods-game-title;
+            in-session: root.wiiu-mods-in-session;
+            loading: root.wiiu-mods-loading;
+            mods: root.wiiu-mods;
+            session-summary: root.wiiu-mods-session-summary;
+            conflict-summary: root.wiiu-mods-conflict-summary;
+            jpja-hint: root.wiiu-mods-jpja-hint;
+            selected-index <=> root.wiiu-mods-selected;
+            toggle-mod(id) => { root.toggle-wiiu-mod(id); }
+            move-mod(id, d) => { root.move-wiiu-mod(id, d); }
+            rescan() => { root.rescan-wiiu-mods(); }
+            close() => { root.close-wiiu-mods(); }
         }
         // Menu 6: Shared PC GfxOverlay (available both from Pause Drawer & Library Detail Drawer)
         if root.menu == 6 : GfxOverlay {
@@ -1186,6 +1428,7 @@ slint::slint! {
             public-room <=> root.netplay-public;
             switch-arcade => { root.netplay-switch-arcade(); }
             refresh-rooms => { root.netplay-refresh-rooms(); }
+            quick-join(ep, fp) => { root.netplay-quick-join(ep, fp); }
             close => { root.netplay-open = false; }
             switch-role(r) => { root.netplay-switch-role(r); }
             cycle-host-iface(d) => { root.netplay-cycle-iface(d); }
@@ -1588,6 +1831,42 @@ fn android_main(app: slint::android::AndroidApp) {
             catalog::submit(&control, &w, Command::RefreshCovers);
         }
     });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_cycle_bios_filter(move |delta| {
+        if let Some(w) = weak.upgrade() {
+            let next = (w.get_bios_filter_mode() + delta).rem_euclid(3);
+            w.set_bios_filter_mode(next);
+            let rows = control.bios_rows_cache.lock().unwrap().clone();
+            w.set_bios_rows(
+                std::rc::Rc::new(slint::VecModel::from(catalog::filtered_bios_rows(
+                    &rows, next,
+                )))
+                .into(),
+            );
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_clean_library(move || {
+        if let Some(w) = weak.upgrade() {
+            catalog::submit(&control, &w, Command::CleanLibrary);
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_remove_all_covers(move || {
+        if let Some(w) = weak.upgrade() {
+            catalog::submit(&control, &w, Command::RemoveAllCovers);
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_remove_all_games(move || {
+        if let Some(w) = weak.upgrade() {
+            catalog::submit(&control, &w, Command::RemoveAllGames);
+        }
+    });
     let control = host.clone();
     window.on_cancel_import(move || control.cancel.store(true, Ordering::Release));
     let weak = window.as_weak();
@@ -1624,13 +1903,17 @@ fn android_main(app: slint::android::AndroidApp) {
             w.set_pad_layout(layout);
             w.set_touch_screen(touch_screen);
             let en = w.get_is_english();
+            w.set_psv_rear_touch(false);
+            control.psv_rear_touch.store(false, Ordering::Release);
             w.set_can_savestate(!matches!(
                 game.platform.as_str(),
                 "psv" | "wiiu" | "flash" | "java"
             ));
             w.set_screen_mode(if game.platform == "wiiu" {
                 (if en { "TV" } else { "电视" }).into()
-            } else if matches!(game.platform.as_str(), "nds" | "3ds") {
+            } else if game.platform == "3ds" {
+                (if en { "T/B" } else { "双屏" }).into()
+            } else if game.platform == "nds" {
                 (if en { "T/B" } else { "上下" }).into()
             } else {
                 "".into()
@@ -1675,10 +1958,7 @@ fn android_main(app: slint::android::AndroidApp) {
                     w.set_active_platform(platform.into());
                     w.set_active_hash(hash.into());
                     w.set_active_title(title.into());
-                    w.set_perf_tone(0);
-                    w.set_perf_fps("-- FPS".into());
-                    w.set_perf_platform(badge.into());
-                    w.set_perf_res("".into());
+                    reset_perf_hud(&w, &badge, "");
                     w.set_menu(0);
                     w.set_running(true);
                     w.set_status(initial_status.into());
@@ -1738,6 +2018,39 @@ fn android_main(app: slint::android::AndroidApp) {
             .into(),
         );
         w.invoke_persist();
+    });
+    let control = host.clone();
+    let weak = window.as_weak();
+    window.on_toggle_psv_rear_touch(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let next = !w.get_psv_rear_touch();
+        w.set_psv_rear_touch(next);
+        control.psv_rear_touch.store(next, Ordering::Release);
+        let en = w.get_is_english();
+        w.set_notice(
+            (if next {
+                if en {
+                    "PS Vita Rear Touch (L2) enabled"
+                } else {
+                    "PS Vita 背部触控 (L2) 已开启"
+                }
+            } else if en {
+                "PS Vita Rear Touch (L2) disabled"
+            } else {
+                "PS Vita 背部触控 (L2) 已关闭"
+            })
+            .into(),
+        );
+    });
+    let control = host.clone();
+    let weak = window.as_weak();
+    window.on_restart_game(move || {
+        let Some(w) = weak.upgrade() else { return };
+        if !w.get_running() || w.get_saving() || w.get_netplay_in_match() {
+            return;
+        }
+        w.set_saving(true);
+        *control.operation.lock().unwrap() = Some(progress::Command::Restart);
     });
     let control = host.clone();
     let weak = window.as_weak();
@@ -1829,26 +2142,48 @@ fn android_main(app: slint::android::AndroidApp) {
         w.set_saving(true);
         *control.operation.lock().unwrap() = Some(progress::Command::CycleDisc);
     });
+    let expanded_pack_groups: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let weak = window.as_weak();
+    let control = host.clone();
+    let exp_open = Rc::clone(&expanded_pack_groups);
     window.on_open_core_options(move || {
         let Some(w) = weak.upgrade() else { return };
         if !w.get_running() {
             return;
         }
+        exp_open.borrow_mut().clear();
         w.set_core_opt_cat("all".into());
         w.set_core_opt_query("".into());
-        refresh_core_options_model(&w, "all", "");
+        refresh_core_options_model(&w, &control, &exp_open.borrow(), "all", "");
         w.set_menu(5);
     });
     let weak = window.as_weak();
+    let control = host.clone();
+    let exp_flt = Rc::clone(&expanded_pack_groups);
     window.on_filter_core_options(move |cat, query| {
         if let Some(w) = weak.upgrade() {
-            refresh_core_options_model(&w, &cat, &query);
+            refresh_core_options_model(&w, &control, &exp_flt.borrow(), &cat, &query);
         }
     });
     let weak = window.as_weak();
+    let control = host.clone();
+    let exp_step = Rc::clone(&expanded_pack_groups);
     window.on_step_core_option(move |key, delta| {
         let Some(w) = weak.upgrade() else { return };
+        if key.as_str().starts_with("pack-group/") {
+            {
+                let mut g = exp_step.borrow_mut();
+                if let Some(pos) = g.iter().position(|x| x == key.as_str()) {
+                    g.remove(pos);
+                } else {
+                    g.push(key.to_string());
+                }
+            }
+            let cat = w.get_core_opt_cat().to_string();
+            let query = w.get_core_opt_query().to_string();
+            refresh_core_options_model(&w, &control, &exp_step.borrow(), &cat, &query);
+            return;
+        }
         let entries = retrobox_emulator::libretro::core_option_entries();
         let Some(entry) = entries.into_iter().find(|e| e.key == key.as_str()) else {
             return;
@@ -1864,6 +2199,12 @@ fn android_main(app: slint::android::AndroidApp) {
         let len = entry.values.len() as i32;
         let next_idx = ((cur as i32 + delta).rem_euclid(len)) as usize;
         let next_raw = entry.values[next_idx].0.clone();
+        if entry.key.starts_with("cemu_zgp_") {
+            if let Err(err) = control.update_wiiu_pack_option(&entry.key, &next_raw) {
+                w.set_notice(err.into());
+                return;
+            }
+        }
         match retrobox_emulator::libretro::set_core_option(&entry.key, &next_raw) {
             Ok(()) => {
                 let en = w.get_is_english();
@@ -1873,18 +2214,22 @@ fn android_main(app: slint::android::AndroidApp) {
                 w.set_notice(format!("{title}{sep}{label}").into());
                 let cat = w.get_core_opt_cat().to_string();
                 let query = w.get_core_opt_query().to_string();
-                refresh_core_options_model(&w, &cat, &query);
+                refresh_core_options_model(&w, &control, &exp_step.borrow(), &cat, &query);
             }
             Err(e) => w.set_notice(e.into()),
         }
     });
     let weak = window.as_weak();
+    let control = host.clone();
+    let exp_rst = Rc::clone(&expanded_pack_groups);
     window.on_reset_core_options(move || {
         let Some(w) = weak.upgrade() else { return };
         retrobox_emulator::libretro::reset_core_options();
+        control.reset_wiiu_pack_options();
+        exp_rst.borrow_mut().clear();
         let cat = w.get_core_opt_cat().to_string();
         let query = w.get_core_opt_query().to_string();
-        refresh_core_options_model(&w, &cat, &query);
+        refresh_core_options_model(&w, &control, &exp_rst.borrow(), &cat, &query);
         let en = w.get_is_english();
         w.set_notice(
             (if en {
@@ -1902,6 +2247,239 @@ fn android_main(app: slint::android::AndroidApp) {
             let scale = w.window().scale_factor().max(1.0);
             control.set_viewport(vw, vh, scale);
         }
+    });
+    #[derive(Clone, Default)]
+    struct WiiuModsUiState {
+        rom_path: std::path::PathBuf,
+        hash: String,
+        return_menu: i32,
+        seq: u64,
+    }
+    let wiiu_mods_state = Arc::new(Mutex::new(WiiuModsUiState::default()));
+    let wiiu_mods_io_lock = Arc::new(Mutex::new(()));
+    let publish_wiiu_mods = |w: &StartupWindow,
+                             scan: &crate::mods::WiiuModScanResult,
+                             active_ids: &[String],
+                             select_id: Option<&str>| {
+        let en = w.get_is_english();
+        let (rows, session_summary, conflict_summary, jpja_hint) =
+            crate::mods::build_ui_presentation(scan, active_ids, en);
+        let sel = select_id
+            .and_then(|tid| rows.iter().position(|r| r.id == tid))
+            .unwrap_or_else(|| {
+                let prev = w.get_wiiu_mods_selected().max(0) as usize;
+                prev.min(rows.len().saturating_sub(1))
+            });
+        let items: Vec<WiiuModItem> = rows
+            .into_iter()
+            .map(|r| WiiuModItem {
+                id: r.id.into(),
+                name: r.name.into(),
+                format_badge: r.format_badge.into(),
+                summary: r.summary.into(),
+                path_hint: r.path_hint.into(),
+                enabled: r.enabled,
+                external: r.external,
+                active_now: r.active_now,
+                priority_label: r.priority_label.into(),
+                conflict_note: r.conflict_note.into(),
+            })
+            .collect();
+        w.set_wiiu_mods(std::rc::Rc::new(slint::VecModel::from(items)).into());
+        w.set_wiiu_mods_selected(sel as i32);
+        w.set_wiiu_mods_session_summary(session_summary.into());
+        w.set_wiiu_mods_conflict_summary(conflict_summary.into());
+        w.set_wiiu_mods_jpja_hint(jpja_hint.into());
+        w.set_wiiu_mods_loading(false);
+    };
+    let weak = window.as_weak();
+    let control = host.clone();
+    let st_open = Arc::clone(&wiiu_mods_state);
+    let lock_open = Arc::clone(&wiiu_mods_io_lock);
+    let pub_open = publish_wiiu_mods;
+    window.on_open_wiiu_mods(move |detail_idx| {
+        let Some(w) = weak.upgrade() else { return };
+        let (title, platform, hash, in_session, return_menu) = if detail_idx >= 0 {
+            let Some(game) = w.get_games().row_data(detail_idx as usize) else {
+                return;
+            };
+            (
+                game.title.to_string(),
+                game.platform.to_string(),
+                game.hash.to_string(),
+                false,
+                0,
+            )
+        } else {
+            if !w.get_running() {
+                return;
+            }
+            (
+                w.get_active_title().to_string(),
+                w.get_active_platform().to_string(),
+                w.get_active_hash().to_string(),
+                true,
+                1,
+            )
+        };
+        if platform != "wiiu" || hash.is_empty() {
+            return;
+        }
+        let Ok((rom_path, _guard)) = crate::library::launch_rom_path(&control.root, &platform, &hash)
+        else {
+            return;
+        };
+        let seq = {
+            let mut st = st_open.lock().unwrap();
+            st.rom_path = rom_path.clone();
+            st.hash = hash.clone();
+            st.return_menu = return_menu;
+            st.seq = st.seq.wrapping_add(1);
+            st.seq
+        };
+        w.set_wiiu_mods_game_title(title.into());
+        w.set_wiiu_mods_in_session(in_session);
+        w.set_wiiu_mods_loading(true);
+        w.set_wiiu_mods(std::rc::Rc::new(slint::VecModel::from(Vec::<WiiuModItem>::new())).into());
+        w.set_wiiu_mods_session_summary("".into());
+        w.set_wiiu_mods_conflict_summary("".into());
+        w.set_wiiu_mods_jpja_hint("".into());
+        w.set_wiiu_mods_selected(0);
+        w.set_menu(8);
+        let root = control.root.clone();
+        let active_ids = control.active_wiiu_mods.lock().unwrap().clone();
+        let ui_bg = weak.clone();
+        let st_check = Arc::clone(&st_open);
+        let io_lock = Arc::clone(&lock_open);
+        let _ = std::thread::Builder::new()
+            .name("retro-wiiu-mods".into())
+            .spawn(move || {
+                let _g = io_lock.lock().unwrap();
+                let scan = crate::mods::scan_mods_for_game(&root, &rom_path, &hash);
+                let _ = ui_bg.upgrade_in_event_loop(move |w| {
+                    if st_check.lock().unwrap().seq == seq {
+                        pub_open(&w, &scan, &active_ids, None);
+                    }
+                });
+            });
+    });
+    let weak = window.as_weak();
+    let st_close = Arc::clone(&wiiu_mods_state);
+    window.on_close_wiiu_mods(move || {
+        if let Some(w) = weak.upgrade() {
+            let return_menu = st_close.lock().unwrap().return_menu;
+            w.set_menu(return_menu);
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    let st_toggle = Arc::clone(&wiiu_mods_state);
+    let lock_toggle = Arc::clone(&wiiu_mods_io_lock);
+    let pub_toggle = publish_wiiu_mods;
+    window.on_toggle_wiiu_mod(move |mod_id| {
+        let Some(w) = weak.upgrade() else { return };
+        if w.get_wiiu_mods_loading() {
+            return;
+        }
+        let (rom_path, hash, seq) = {
+            let mut st = st_toggle.lock().unwrap();
+            if st.hash.is_empty() {
+                return;
+            }
+            st.seq = st.seq.wrapping_add(1);
+            (st.rom_path.clone(), st.hash.clone(), st.seq)
+        };
+        w.set_wiiu_mods_loading(true);
+        let target = mod_id.to_string();
+        let root = control.root.clone();
+        let active_ids = control.active_wiiu_mods.lock().unwrap().clone();
+        let ui_bg = weak.clone();
+        let st_check = Arc::clone(&st_toggle);
+        let io_lock = Arc::clone(&lock_toggle);
+        let _ = std::thread::Builder::new()
+            .name("retro-wiiu-mods".into())
+            .spawn(move || {
+                let _g = io_lock.lock().unwrap();
+                let scan = crate::mods::toggle_mod(&root, &rom_path, &hash, &target);
+                let _ = ui_bg.upgrade_in_event_loop(move |w| {
+                    if st_check.lock().unwrap().seq == seq {
+                        pub_toggle(&w, &scan, &active_ids, Some(&target));
+                    }
+                });
+            });
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    let st_move = Arc::clone(&wiiu_mods_state);
+    let lock_move = Arc::clone(&wiiu_mods_io_lock);
+    let pub_move = publish_wiiu_mods;
+    window.on_move_wiiu_mod(move |mod_id, delta| {
+        let Some(w) = weak.upgrade() else { return };
+        if w.get_wiiu_mods_loading() {
+            return;
+        }
+        let (rom_path, hash, seq) = {
+            let mut st = st_move.lock().unwrap();
+            if st.hash.is_empty() {
+                return;
+            }
+            st.seq = st.seq.wrapping_add(1);
+            (st.rom_path.clone(), st.hash.clone(), st.seq)
+        };
+        w.set_wiiu_mods_loading(true);
+        let target = mod_id.to_string();
+        let root = control.root.clone();
+        let active_ids = control.active_wiiu_mods.lock().unwrap().clone();
+        let ui_bg = weak.clone();
+        let st_check = Arc::clone(&st_move);
+        let io_lock = Arc::clone(&lock_move);
+        let _ = std::thread::Builder::new()
+            .name("retro-wiiu-mods".into())
+            .spawn(move || {
+                let _g = io_lock.lock().unwrap();
+                let scan = crate::mods::move_mod(&root, &rom_path, &hash, &target, delta);
+                let _ = ui_bg.upgrade_in_event_loop(move |w| {
+                    if st_check.lock().unwrap().seq == seq {
+                        pub_move(&w, &scan, &active_ids, Some(&target));
+                    }
+                });
+            });
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    let st_rescan = Arc::clone(&wiiu_mods_state);
+    let lock_rescan = Arc::clone(&wiiu_mods_io_lock);
+    let pub_rescan = publish_wiiu_mods;
+    window.on_rescan_wiiu_mods(move || {
+        let Some(w) = weak.upgrade() else { return };
+        if w.get_wiiu_mods_loading() {
+            return;
+        }
+        let (rom_path, hash, seq) = {
+            let mut st = st_rescan.lock().unwrap();
+            if st.hash.is_empty() {
+                return;
+            }
+            st.seq = st.seq.wrapping_add(1);
+            (st.rom_path.clone(), st.hash.clone(), st.seq)
+        };
+        w.set_wiiu_mods_loading(true);
+        let root = control.root.clone();
+        let active_ids = control.active_wiiu_mods.lock().unwrap().clone();
+        let ui_bg = weak.clone();
+        let st_check = Arc::clone(&st_rescan);
+        let io_lock = Arc::clone(&lock_rescan);
+        let _ = std::thread::Builder::new()
+            .name("retro-wiiu-mods".into())
+            .spawn(move || {
+                let _g = io_lock.lock().unwrap();
+                let scan = crate::mods::scan_mods_for_game(&root, &rom_path, &hash);
+                let _ = ui_bg.upgrade_in_event_loop(move |w| {
+                    if st_check.lock().unwrap().seq == seq {
+                        pub_rescan(&w, &scan, &active_ids, None);
+                    }
+                });
+            });
     });
     struct GfxEditState {
         draft: Profiles,
@@ -2413,10 +2991,7 @@ fn android_main(app: slint::android::AndroidApp) {
             w.set_frame_display_w(0.0);
             w.set_frame_display_h(0.0);
             w.set_running_nearest(true);
-            w.set_perf_tone(0);
-            w.set_perf_fps("-- FPS".into());
-            w.set_perf_platform("".into());
-            w.set_perf_res("".into());
+            reset_perf_hud(&w, "", "");
             w.set_status((if en { "Game session ended" } else { "游戏会话已结束" }).into());
             return;
         }
@@ -2487,6 +3062,9 @@ fn android_main(app: slint::android::AndroidApp) {
 }
 
 fn core_option_category(key: &str) -> &'static str {
+    if key.starts_with("cemu_zgp_") {
+        return "packs";
+    }
     let k = key.to_ascii_lowercase();
     if ["audio", "sound", "volume", "mic", "dsp", "aac", "mute", "reverb"]
         .iter()
@@ -2553,43 +3131,64 @@ fn core_option_category(key: &str) -> &'static str {
     "system"
 }
 
-fn refresh_core_options_model(w: &StartupWindow, cat: &str, query: &str) {
-    let wanted_cat = matches!(cat, "video" | "audio" | "input" | "system").then_some(cat);
+fn refresh_core_options_model(
+    w: &StartupWindow,
+    host: &session::Host,
+    expanded: &[String],
+    cat: &str,
+    query: &str,
+) {
     let q = query.trim().to_ascii_lowercase();
     let en = w.get_is_english();
     let entries = retrobox_emulator::libretro::core_option_entries();
     let total = entries.iter().filter(|e| !e.values.is_empty()).count() as i32;
-    let rows: Vec<CoreOptionItem> = entries
-        .into_iter()
-        .filter(|e| !e.values.is_empty())
-        .filter_map(|e| {
-            let category = core_option_category(&e.key);
-            if let Some(wc) = wanted_cat {
-                if category != wc {
-                    return None;
-                }
-            }
-            let desc = e.display_desc(en);
-            let info = e.display_info(en);
-            let current_label = e.display_value_label(&e.current_value, en);
-            if !q.is_empty()
-                && !desc.to_ascii_lowercase().contains(&q)
-                && !info.to_ascii_lowercase().contains(&q)
-                && !e.key.to_ascii_lowercase().contains(&q)
-                && !current_label.to_ascii_lowercase().contains(&q)
-            {
-                return None;
-            }
-            Some(CoreOptionItem {
-                key: e.key.into(),
-                desc: desc.into(),
-                info: info.into(),
-                current_value: e.current_value.into(),
-                current_label: current_label.into(),
+    let rows: Vec<CoreOptionItem> = if cat == "packs" {
+        let paths = host.pack_paths.lock().unwrap();
+        retrobox_emulator::wiiu_packs::build_pack_tree_rows(entries, &paths, expanded, &q, en)
+            .into_iter()
+            .map(|r| CoreOptionItem {
+                key: r.key.into(),
+                desc: r.desc.into(),
+                info: r.info.into(),
+                current_value: r.current_value.into(),
+                current_label: r.current_label.into(),
                 choices_text: String::new().into(),
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        let wanted_cat = matches!(cat, "video" | "audio" | "input" | "system").then_some(cat);
+        entries
+            .into_iter()
+            .filter(|e| !e.values.is_empty())
+            .filter_map(|e| {
+                let category = core_option_category(&e.key);
+                if let Some(wc) = wanted_cat {
+                    if category != wc {
+                        return None;
+                    }
+                }
+                let desc = e.display_desc(en);
+                let info = e.display_info(en);
+                let current_label = e.display_value_label(&e.current_value, en);
+                if !q.is_empty()
+                    && !desc.to_ascii_lowercase().contains(&q)
+                    && !info.to_ascii_lowercase().contains(&q)
+                    && !e.key.to_ascii_lowercase().contains(&q)
+                    && !current_label.to_ascii_lowercase().contains(&q)
+                {
+                    return None;
+                }
+                Some(CoreOptionItem {
+                    key: e.key.into(),
+                    desc: desc.into(),
+                    info: info.into(),
+                    current_value: e.current_value.into(),
+                    current_label: current_label.into(),
+                    choices_text: String::new().into(),
+                })
+            })
+            .collect()
+    };
     w.set_core_opt_total(total);
     w.set_core_options(std::rc::Rc::new(slint::VecModel::from(rows)).into());
 }
@@ -2612,4 +3211,83 @@ pub extern "system" fn Java_com_retrobox_CredentialBridgeInstrumentedTest_native
     let ok = store.set(key, "round-trip").is_ok()
         && matches!(store.get(key), Ok(Some(s)) if s == "round-trip");
     (store.delete(key).is_ok() && ok && matches!(store.get(key), Ok(None))).into()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_retrobox_QrScannerActivity_nativeDecodeQrLuma(
+    env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    y_plane: jni::objects::JByteArray<'_>,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+    row_stride: jni::sys::jint,
+) -> jni::sys::jstring {
+    let Ok(raw) = env.convert_byte_array(&y_plane) else {
+        return std::ptr::null_mut();
+    };
+    let (Ok(w), Ok(h), Ok(stride)) = (
+        usize::try_from(width),
+        usize::try_from(height),
+        usize::try_from(row_stride),
+    ) else {
+        return std::ptr::null_mut();
+    };
+    let Some(decoded) = retrobox_netplay::qr_decode::decode_qr_luma_strided(&raw, w, h, stride)
+    else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(decoded)
+        .map(jni::objects::JString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_retrobox_QrScannerActivity_nativeDecodeQrRgba(
+    env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    rgba: jni::objects::JByteArray<'_>,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+) -> jni::sys::jstring {
+    let Ok(raw) = env.convert_byte_array(&rgba) else {
+        return std::ptr::null_mut();
+    };
+    let (Ok(w), Ok(h)) = (usize::try_from(width), usize::try_from(height)) else {
+        return std::ptr::null_mut();
+    };
+    let Some(decoded) = retrobox_netplay::qr_decode::decode_qr_rgba(&raw, w, h) else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(decoded)
+        .map(jni::objects::JString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+pub(crate) fn reset_perf_hud(w: &StartupWindow, platform_badge: &str, res: &str) {
+    w.set_perf_tone(0);
+    w.set_perf_fps("-- FPS".into());
+    w.set_perf_platform(platform_badge.into());
+    w.set_perf_res(res.into());
+    w.set_perf_cpu("".into());
+    w.set_perf_gpu("".into());
+    w.set_perf_power("".into());
+    w.set_perf_thermal_warn(false);
+    w.set_perf_power_charging(false);
+}
+
+pub(crate) fn apply_perf_hud(
+    w: &StartupWindow,
+    tone: i32,
+    fps_text: &str,
+    res_text: &str,
+    tel: &crate::telemetry::PerfTelemetryText,
+) {
+    w.set_perf_tone(tone);
+    w.set_perf_fps(fps_text.into());
+    w.set_perf_res(res_text.into());
+    w.set_perf_cpu(tel.cpu.clone().into());
+    w.set_perf_gpu(tel.gpu.clone().into());
+    w.set_perf_power(tel.power.clone().into());
+    w.set_perf_thermal_warn(tel.thermal_warn);
+    w.set_perf_power_charging(tel.power_charging);
 }

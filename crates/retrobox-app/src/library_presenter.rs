@@ -470,7 +470,48 @@ pub(crate) fn refresh_library(
                 }
                 m
             };
+            // 推荐的可联机游戏（后台按近期游玩 / 收藏排序并解算封面，零阻塞 UI 线程）
+            let mut rec_entries: Vec<retrobox_library::catalog::GameEntry> = library_guard
+                .entries()
+                .iter()
+                .filter(|e| {
+                    retrobox_domain::netplay::lan_game_profile(&e.path)
+                        .is_some_and(|profile| profile.platform == e.platform)
+                })
+                .cloned()
+                .collect();
             drop(library_guard);
+            rec_entries.sort_by(|a, b| {
+                b.last_played_at
+                    .cmp(&a.last_played_at)
+                    .then_with(|| b.favorite.cmp(&a.favorite))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            });
+            rec_entries.truncate(36);
+            let recommended_rows: Vec<(
+                String,
+                String,
+                String,
+                String,
+                [u8; 3],
+                Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+            )> = rec_entries
+                .into_iter()
+                .map(|entry| {
+                    let digest = entry.sha256.as_bytes();
+                    let rgb = if digest.len() >= 3 {
+                        [digest[0], digest[1], digest[2]]
+                    } else {
+                        [0x3a, 0x4b, 0x62]
+                    };
+                    let plat_disp = platforms::display_for(&entry.platform).to_owned();
+                    let core_label = retrobox_domain::netplay::lan_game_profile(&entry.path)
+                        .map(|p| p.library_name.to_owned())
+                        .unwrap_or_default();
+                    let buf = decode_cover_buffer(entry.cover_path.as_deref());
+                    (entry.id, entry.title, plat_disp, core_label, rgb, buf)
+                })
+                .collect();
             let save_counts = recent_save_counts(&engine, &recent);
             let cover_paths: HashMap<String, PathBuf> = entries
                 .iter()
@@ -595,9 +636,9 @@ pub(crate) fn refresh_library(
                     active
                 }
             };
-            (rows, recent_rows, cards, chips, fallback, cover_paths)
+            (rows, recent_rows, cards, chips, fallback, cover_paths, recommended_rows)
         }));
-        let Ok((rows, recent_rows, cards, chips, fallback, cover_paths)) = work_res else {
+        let Ok((rows, recent_rows, cards, chips, fallback, cover_paths, recommended_rows)) = work_res else {
             eprintln!("[library-presenter] refresh_library worker panicked; cleared in-flight flag");
             return;
         };
@@ -644,6 +685,20 @@ pub(crate) fn refresh_library(
             GRID_INDEX.replace(indices);
             GRID_COVER_PATHS.replace(cover_paths);
             ui.set_library_games(ModelRc::new(VecModel::from(items)));
+            let rec_items: Vec<NetplayRecommendGame> = recommended_rows
+                .into_iter()
+                .map(|(game_id, title, plat_disp, core_label, rgb, buf)| NetplayRecommendGame {
+                    game_id: game_id.into(),
+                    library_index: -1,
+                    title: title.into(),
+                    platform: plat_disp.clone().into(),
+                    badge: plat_disp.into(),
+                    core_label: core_label.into(),
+                    art_color: Color::from_rgb_u8(rgb[0], rgb[1], rgb[2]),
+                    cover: buf.map(slint::Image::from_rgba8).unwrap_or_default(),
+                })
+                .collect();
+            ui.set_netplay_recommended(ModelRc::new(VecModel::from(rec_items)));
             rebuild_grid(&ui);
             let hero = ui
                 .get_recent_games()

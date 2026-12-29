@@ -1050,6 +1050,89 @@ pub fn remove(root: &Path, platform: &str, hash: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Remove cached box art across all platforms while keeping ROMs and saves untouched.
+pub fn remove_all_covers(root: &Path) -> io::Result<usize> {
+    let mut removed = 0usize;
+    for plat in platforms::all() {
+        let base = root.join(plat.id);
+        let Ok(dirs) = fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in dirs.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let hash = entry.file_name().to_string_lossy().into_owned();
+            if !valid_hash(&hash) {
+                continue;
+            }
+            let dir_cover = entry.path().join("cover.rgb");
+            if dir_cover.is_file() && fs::remove_file(&dir_cover).is_ok() {
+                removed += 1;
+                continue;
+            }
+            let rom_cover = rom_for(root, plat.id, &hash).with_file_name("cover.rgb");
+            if rom_cover != dir_cover && rom_cover.is_file() && fs::remove_file(&rom_cover).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// Remove all imported game entries (keeping saves, BIOS firmware, and preferences intact).
+pub fn remove_all_games(root: &Path) -> io::Result<usize> {
+    let mut removed = 0usize;
+    for plat in platforms::all() {
+        let base = root.join(plat.id);
+        let Ok(dirs) = fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in dirs.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let hash = entry.file_name().to_string_lossy().into_owned();
+            if valid_hash(&hash) && remove(root, plat.id, &hash).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// Clean orphaned temporary staging folders and broken library directories lacking title/ROM files.
+pub fn clean_library(root: &Path) -> io::Result<usize> {
+    let mut cleaned = 0usize;
+    for plat in platforms::all() {
+        let base = root.join(plat.id);
+        let Ok(dirs) = fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in dirs.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(".import-") || name.starts_with(".removed-") {
+                let res = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    fs::remove_dir_all(entry.path())
+                } else {
+                    fs::remove_file(entry.path())
+                };
+                if res.is_ok() {
+                    cleaned += 1;
+                }
+                continue;
+            }
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && (!valid_hash(&name) || metadata(&entry.path(), plat.id, name).is_err())
+                && fs::remove_dir_all(entry.path()).is_ok()
+            {
+                cleaned += 1;
+            }
+        }
+    }
+    Ok(cleaned)
+}
+
 fn bank_bytes(low: u8, high: u8, unit: u64) -> Option<u64> {
     if high == 15 {
         (1_u64 << (low >> 2)).checked_mul(u64::from(2 * (low & 3) + 1))
@@ -2141,5 +2224,20 @@ mod tests {
         assert!(rows.iter().any(|r| r.platform == "ps2" && r.ready));
         assert!(rows.iter().any(|r| r.platform == "psv" && r.name == "vita3k/firmware.pup" && r.ready));
         assert!(rows.iter().any(|r| r.platform == "wiiu" && r.ready));
+
+        // Cover removal keeps ROMs intact; clean_library drops malformed dirs; remove_all_games clears library.
+        set_cover_rgba(root, "flash", &f_game.hash, &[120u8; 16], 2, 2).unwrap();
+        assert!(cover(root, "flash", &f_game.hash).is_some());
+        assert!(remove_all_covers(root).unwrap() >= 1);
+        assert!(cover(root, "flash", &f_game.hash).is_none());
+        assert!(!scan(root).unwrap().is_empty());
+
+        let broken = root.join("nes").join("broken-entry");
+        fs::create_dir_all(&broken).unwrap();
+        assert_eq!(clean_library(root).unwrap(), 1);
+        assert!(!broken.exists());
+
+        assert!(remove_all_games(root).unwrap() >= 2);
+        assert!(scan(root).unwrap().is_empty());
     }
 }

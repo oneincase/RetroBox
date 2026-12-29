@@ -5,6 +5,7 @@ import { SettingsRow } from "../../retrobox-ui/ui/components/settings_row.slint"
 import { UiText } from "../../retrobox-ui/ui/state/helpers.slint";
 
 export struct BiosRow {
+    platform-id: string,
     platform: string,
     name: string,
     detail: string,
@@ -39,6 +40,9 @@ export component MobileSettings inherits Rectangle {
     in property <[BiosRow]> bios-rows;
     in property <int> bios-ok-req: 0;
     in property <int> bios-total-req: 0;
+    in property <int> audio-volume: 100;
+    in property <bool> audio-muted: false;
+    in-out property <int> bios-filter-mode: 0;
     in property <int> total;
     in property <bool> busy;
     callback close();
@@ -50,12 +54,21 @@ export component MobileSettings inherits Rectangle {
     callback refresh-covers();
     callback import-bios();
     callback open-input-mapper();
+    callback step-volume(int);
+    callback toggle-mute();
+    callback cycle-bios-filter(int);
+    callback clean-library();
+    callback remove-all-covers();
+    callback remove-all-games();
     callback browse();
 
     private property <length> inner-w: max(1px, self.width - 2 * root.side);
     private property <bool> split: root.inner-w > 540px;
-    private property <int> section;
+    in-out property <int> section: 0;
     private property <int> selection: -1;
+    private property <int> confirm-clear: 0;
+    changed visible => { if !self.visible { confirm-clear = 0; } }
+    changed section => { confirm-clear = 0; }
     private property <[string]> names: root.is-english
         ? ["General & Input", "Library & Covers", "Sync & Saves", "Cores & BIOS", "About"]
         : ["常规与操控", "游戏库与封面", "存档与云同步", "核心与 BIOS", "关于与说明"];
@@ -143,7 +156,7 @@ export component MobileSettings inherits Rectangle {
         "提交 e7a2498f · Vulkan/SW · MIT/Apache",
         "提交 eb4ac87e · MIDP · GPL-3.0",
     ];
-    private property <int> count: section == 3 ? (2 + root.bios-rows.length + 26) : (section == 0 ? 12 : (section == 1 ? 4 : (section == 4 ? 3 : 2)));
+    private property <int> count: section == 3 ? (3 + root.bios-rows.length + 26) : (section == 0 ? 13 : (section == 1 ? 7 : (section == 4 ? 3 : 2)));
     private property <[string]> titles:
         section == 0 ? (root.is-english ? [
             "Orientation Lock",
@@ -157,6 +170,7 @@ export component MobileSettings inherits Rectangle {
             "Rumble Feedback",
             "6-Axis Motion & Stick Tilt",
             "P1–P4 Ports & Per-Core Remap",
+            "Audio Volume & Mute",
             "Language · 界面语言",
         ] : [
             "屏幕方向锁定",
@@ -170,17 +184,18 @@ export component MobileSettings inherits Rectangle {
             "震动反馈（手柄 / 机身马达）",
             "6 轴体感与右摇杆倾斜",
             "手柄端口 P1–P4 与分核心重映射",
+            "音频输出音量与静音",
             "界面语言 · Language",
         ]) :
         section == 1 ? (root.is-english
-            ? ["Auto Fetch Covers", "Fill Missing Covers Now", "Scan Folder (Batch Import)", "Import Single Game"]
-            : ["自动补全游戏封面", "立即补全缺失封面", "扫描文件夹批量导入", "导入单个游戏"]) :
+            ? ["Auto Fetch Covers", "Fill Missing Covers Now", "Scan Folder (Batch Import)", "Import Single Game", "Clean Invalid Entries", "Remove All Covers", "Remove All Games"]
+            : ["自动补全游戏封面", "立即补全缺失封面", "扫描文件夹批量导入", "导入单个游戏", "清理失效条目与残留", "移除所有游戏封面", "移除库内全部游戏"]) :
         section == 2 ? (root.is-english
             ? ["Desktop Pairing, WebDAV & Library Sync", "Local Saves & Privacy Boundary"]
             : ["配对、WebDAV 与整库同步", "本地存档与隐私边界"]) :
         section == 3 ? (root.is-english
-            ? ["Import / Scan BIOS & Firmware", "Default Arcade Core"]
-            : ["导入 / 扫描系统 BIOS 与固件", "街机默认核心（Arcade）"]) :
+            ? ["Import / Scan BIOS & Firmware", "Default Arcade Core", "BIOS Audit Filter"]
+            : ["导入 / 扫描系统 BIOS 与固件", "街机默认核心（Arcade）", "BIOS 列表筛选"]) :
         (root.is-english
             ? ["RetroBox  ·  Android", "Privacy & Open-Source Licenses", "Gamepad & Touch Shortcuts"]
             : ["RetroBox  ·  Android", "隐私保护与开源许可", "手柄与触摸快捷键"]);
@@ -197,6 +212,7 @@ export component MobileSettings inherits Rectangle {
             "Trigger controller or phone linear motor haptics",
             "Accelerometer/gyro motion sensors and right-stick tilt",
             "Configure P1–P4 controllers, physical remap and test rumble",
+            "Step master volume (tap center to mute/unmute)",
             "Switch RetroBox UI & core language (English / 简体中文)"
         ] : [
             "锁定横或竖屏，反转手机时自动翻转",
@@ -210,28 +226,37 @@ export component MobileSettings inherits Rectangle {
             "游玩支持震动核心时触发手柄或机身线性马达",
             "支持 GBA/NDS 重力/陀螺仪感应及右摇杆模拟倾斜",
             "查看已连接手柄、分配 P1–P4 端口并按核心重映射实体按键",
+            "步进主音量（点击中间快速静音/恢复）",
             "切换应用界面及 Libretro 核心默认语言（简体中文 / English）"
         ]) :
         section == 1 ? (root.is-english ? [
             "Extract embedded icons and fetch missing box art online",
             "Backfill missing thumbnails in background",
             "Recursively import ROMs & .m3u/.cue multi-disc folders",
-            "Import a single ROM, disc image, or archive (2D ≤128 MiB / CD ≤2 GiB)"
+            "Import a single ROM, disc image, or archive (2D ≤128 MiB / CD ≤2 GiB)",
+            "Prune broken library folders & staging tempdirs (saves preserved)",
+            "Clear cached cover images across all games without deleting ROMs",
+            "Clear all imported games from library (saves & BIOS preserved)"
         ] : [
             "自动提取内嵌图标并联网检索缺失封面",
             "后台为缺少封面的游戏提取/下载缩略图",
             "批量递归导入目录内 ROM 及 .m3u/.cue 多碟光盘",
-            "导入单文件 ROM、光盘或压缩包（2D ≤128 MiB / CD ≤2 GiB）"
+            "导入单文件 ROM、光盘或压缩包（2D ≤128 MiB / CD ≤2 GiB）",
+            "清理残缺游戏目录与导入临时残留（保留存档）",
+            "清空全部游戏封面缓存，不删除 ROM 与存档",
+            "移除库内全部已导入游戏（保留本地存档与 BIOS）"
         ]) :
         section == 2 ? (root.is-english
             ? ["Manage desktop pairing, HTTPS WebDAV, full library sync & key rotation", "Android auto-backup & cloud device migration disabled"]
             : ["管理桌面配对、HTTPS WebDAV、整库同步与密钥轮换", "自动禁用 Android 系统备份与云端迁移"]) :
         section == 3 ? (root.is-english ? [
             "Supports scph5501 / bios_CD / sega_101 / pcfx.rom / bios7 / neogeo.zip; NDS freebios built-in",
-            "Auto prefers FBNeo; MAME-exclusive & CHD sets route to MAME 2003-Plus"
+            "Auto prefers FBNeo; MAME-exclusive & CHD sets route to MAME 2003-Plus",
+            "Filter BIOS list below by All, Missing/Bad, or Ready"
         ] : [
             "支持 scph5501 / bios_CD / sega_101 / pcfx.rom / bios7 / neogeo.zip；内置 NDS freebios",
-            "自动优先 FBNeo，MAME 独占与 CHD 游戏自动切换 MAME 2003-Plus"
+            "自动优先 FBNeo，MAME 独占与 CHD 游戏自动切换 MAME 2003-Plus",
+            "按全部、缺失或已有筛选下方 BIOS 巡检列表"
         ]) :
         (root.is-english
             ? [root.version-label, "Local-first · No cloud backup · Full core sources & licenses bundled", "LB / RB Switch Tab · A Launch · X Details · Y Favorite · Select Search · Swipe"]
@@ -251,17 +276,29 @@ export component MobileSettings inherits Rectangle {
             else if i == 8 { rumble-enabled = !rumble-enabled; root.persist-prefs(); }
             else if i == 9 { motion-enabled = !motion-enabled; root.persist-prefs(); }
             else if i == 10 { root.open-input-mapper(); }
-            else if i == 11 { is-english = !is-english; root.persist-prefs(); }
+            else if i == 11 { root.step-volume(d * 10); }
+            else if i == 12 { is-english = !is-english; root.persist-prefs(); }
         } else if section == 1 {
             if i == 0 { cover-auto = !cover-auto; root.persist-prefs(); }
-            else if i == 1 { root.refresh-covers(); }
-            else if i == 2 { root.import-folder(); }
-            else { root.import-file(); }
+            else if i == 1 { confirm-clear = 0; root.refresh-covers(); }
+            else if i == 2 { confirm-clear = 0; root.import-folder(); }
+            else if i == 3 { confirm-clear = 0; root.import-file(); }
+            else if i >= 4 && i <= 6 {
+                if confirm-clear != i {
+                    confirm-clear = i;
+                } else {
+                    confirm-clear = 0;
+                    if i == 4 { root.clean-library(); }
+                    else if i == 5 { root.remove-all-covers(); }
+                    else { root.remove-all-games(); }
+                }
+            }
         } else if section == 2 {
             if i == 0 { root.sync(); } else { root.browse(); }
         } else if section == 3 {
             if i == 1 { arcade-core = mod(arcade-core + d + 3, 3); root.persist-prefs(); }
-            else if i == 0 || (i >= 2 && i < 2 + root.bios-rows.length) { root.import-bios(); }
+            else if i == 2 { root.cycle-bios-filter(d); }
+            else if i == 0 || (i >= 3 && i < 3 + root.bios-rows.length) { root.import-bios(); }
         }
     }
     public function reset-focus() { selection = -1; }
@@ -408,7 +445,7 @@ export component MobileSettings inherits Rectangle {
         card := SettingsCard {
             x: 0px; y: 0px; width: parent.width;
             card-height: root.section == 3
-                ? (142px + (2 + root.bios-rows.length + 26) * 78px)
+                ? (142px + (3 + root.bios-rows.length + 26) * 78px)
                 : ((root.section == 4 ? 156px : 72px) + root.count * 78px);
             title: root.section == 3
                 ? (root.split ? UiText.tx(root.is-english, "All-Platform Cores & BIOS", "全平台核心与 BIOS") : UiText.tx(root.is-english, "Cores & BIOS", "核心与 BIOS"))
@@ -471,26 +508,38 @@ export component MobileSettings inherits Rectangle {
                         : i == 7 ? (root.ps-swap ? UiText.tx(root.is-english, "Swapped", "已互换") : UiText.tx(root.is-english, "Standard", "标准"))
                         : i == 8 ? (root.rumble-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
                         : i == 9 ? (root.motion-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
+                        : i == 11 ? (root.audio-muted ? UiText.tx(root.is-english, "Muted", "已静音") : (root.audio-volume + "%"))
                         : (root.is-english ? "English" : "简体中文")
                     ) : (root.cover-auto ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"));
                 action-label: (root.section == 0 && i == 10) ? UiText.tx(root.is-english, "Configure", "配置") :
                     root.section == 1 && i == 1 ? UiText.tx(root.is-english, "Fill", "补全") :
                     root.section == 1 && i == 2 ? UiText.tx(root.is-english, "Folder", "选目录") :
                     root.section == 1 && i == 3 ? UiText.tx(root.is-english, "File", "选文件") :
+                    root.section == 1 && i == 4 ? (root.confirm-clear == 4 ? UiText.tx(root.is-english, "Tap Again", "再次确认") : UiText.tx(root.is-english, "Clean", "清理")) :
+                    root.section == 1 && i == 5 ? (root.confirm-clear == 5 ? UiText.tx(root.is-english, "Tap Again", "再次确认") : UiText.tx(root.is-english, "Clear", "清空")) :
+                    root.section == 1 && i == 6 ? (root.confirm-clear == 6 ? UiText.tx(root.is-english, "Tap Again", "确认全删") : UiText.tx(root.is-english, "Remove", "移除")) :
                     root.section == 2 && i == 0 ? UiText.tx(root.is-english, "Sync Hub", "管理同步") :
                     root.section == 2 && i == 1 ? UiText.tx(root.is-english, "Library", "回游戏库") : "";
                 status-text: root.section == 1 && i == 2 ? (root.is-english ? (root.total + " games") : ("库内 " + root.total + " 款")) :
+                    (root.section == 1 && i >= 4 && root.confirm-clear == i) ? UiText.tx(root.is-english, "Confirm?", "请确认") :
                     root.section == 2 && i == 0 ? (root.sync-state == 3 ? UiText.tx(root.is-english, "Rotating", "轮换待续")
                         : root.sync-state == 2 ? UiText.tx(root.is-english, "Synced", "已同步")
                         : root.sync-state == 1 ? UiText.tx(root.is-english, "Paired", "已配对")
                         : UiText.tx(root.is-english, "Unpaired", "未配对")) :
                     root.section == 2 && i == 1 ? UiText.tx(root.is-english, "No Backup", "禁系统备份") :
                     root.section == 4 && i == 1 ? UiText.tx(root.is-english, "Sources OK", "含开源源码") : "";
-                status-color: (root.section == 2 && i == 0 && (root.sync-state == 1 || root.sync-state == 3)) ? Theme.status-warn
+                status-color: (root.section == 1 && i >= 4 && root.confirm-clear == i) ? Theme.status-danger
+                    : (root.section == 2 && i == 0 && (root.sync-state == 1 || root.sync-state == 3)) ? Theme.status-warn
                     : (root.section == 2 && i == 0 && root.sync-state == 0) ? Theme.text-secondary
                     : Theme.status-ok;
-                clicked => { root.activate(i, 1); }
-                step(d) => { root.activate(i, d); }
+                clicked => {
+                    if root.section == 0 && i == 11 { root.toggle-mute(); }
+                    else { root.activate(i, 1); }
+                }
+                step(d) => {
+                    if root.section == 0 && i == 11 { root.step-volume(d * 10); }
+                    else { root.activate(i, d); }
+                }
             }
 
             if root.section == 3 : Rectangle {
@@ -511,16 +560,28 @@ export component MobileSettings inherits Rectangle {
                     clicked => { root.activate(1, 1); }
                     step(d) => { root.activate(1, d); }
                 }
+                SettingsRow {
+                    x: 10px; width: parent.width - 20px; y: 218px;
+                    label: root.titles[2]; detail: root.descriptions[2]; focused: root.selection == 2;
+                    stepper: true;
+                    step-value: [
+                        UiText.tx(root.is-english, "All", "全部"),
+                        UiText.tx(root.is-english, "Missing", "缺失"),
+                        UiText.tx(root.is-english, "Ready", "已有"),
+                    ][root.bios-filter-mode];
+                    clicked => { root.activate(2, 1); }
+                    step(d) => { root.activate(2, d); }
+                }
                 Text {
-                    x: 16px; y: 224px; width: parent.width - 32px; height: 22px;
+                    x: 16px; y: 302px; width: parent.width - 32px; height: 22px;
                     text: UiText.tx(root.is-english, "BIOS / Firmware Audit (Tap missing items to import)", "BIOS / 固件巡检清单（点击缺失项即可导入）");
                     color: Theme.text-secondary; font-size: 12px; font-weight: 700; vertical-alignment: center;
                 }
                 for b[bi] in root.bios-rows : SettingsRow {
-                    x: 10px; width: parent.width - 20px; y: 252px + bi * 78px;
+                    x: 10px; width: parent.width - 20px; y: 330px + bi * 78px;
                     label: b.platform + "  ·  " + b.name;
                     detail: b.detail;
-                    focused: (2 + bi) == root.selection;
+                    focused: (3 + bi) == root.selection;
                     action-label: b.ready ? "" : UiText.tx(root.is-english, "Import", "导入");
                     status-text: b.ready ? UiText.tx(root.is-english, "Ready", "已就绪")
                         : (b.invalid ? UiText.tx(root.is-english, "Bad Size", "大小不匹配")
@@ -530,15 +591,15 @@ export component MobileSettings inherits Rectangle {
                     clicked => { root.import-bios(); }
                 }
                 Text {
-                    x: 16px; y: 258px + root.bios-rows.length * 78px; width: parent.width - 32px; height: 22px;
+                    x: 16px; y: 336px + root.bios-rows.length * 78px; width: parent.width - 32px; height: 22px;
                     text: UiText.tx(root.is-english, "Bundled ARM64 Native Cores (26 Cores · 28 Platforms)", "已打包 ARM64 原生核心（26 核心 · 28 平台）");
                     color: Theme.text-secondary; font-size: 12px; font-weight: 700; vertical-alignment: center;
                 }
                 for ct[ci] in root.core-titles : SettingsRow {
-                    x: 10px; width: parent.width - 20px; y: 286px + (root.bios-rows.length + ci) * 78px;
+                    x: 10px; width: parent.width - 20px; y: 364px + (root.bios-rows.length + ci) * 78px;
                     label: ct;
                     detail: root.core-descs[ci];
-                    focused: (2 + root.bios-rows.length + ci) == root.selection;
+                    focused: (3 + root.bios-rows.length + ci) == root.selection;
                     status-text: UiText.tx(root.is-english, "Ready", "核心就绪");
                     status-color: Theme.status-ok;
                 }

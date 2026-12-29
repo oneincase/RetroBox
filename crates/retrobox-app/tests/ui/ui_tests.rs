@@ -5278,8 +5278,15 @@ fn netplay_guest_path_b_compat_diff_and_in_match_pause_strip_flows() {
     snapshot(&ui, "netplay-in-match-pause-overlay");
     ui.invoke_netplay_request_pause();
     assert_eq!(sync_pause_calls.get(), 1);
-    ui.invoke_netplay_open_room();
+    // DetailPauseOverlay clicks "Room Info" -> closes pause-open before triggering netplay-open-room (<= 1 modal layer)
+    let pos = slint::LogicalPosition::new(980.0, 570.0);
+    let btn = slint::platform::PointerEventButton::Left;
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: pos });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position: pos, button: btn });
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: pos, button: btn });
+    settle();
     assert_eq!(open_room_calls.get(), 1);
+    assert!(!ui.get_pause_open());
 }
 
 #[test]
@@ -5320,16 +5327,88 @@ fn startup_confirm_guard_blocks_initial_confirm_and_disarms_on_navigation() {
 #[test]
 fn netplay_lobby_discovery_and_manual_game_fallback() {
     let ui = window();
-    ui.set_netplay_open(true);
-    ui.set_netplay_role("guest".into());
+    // 1) 主导航新增第 3 页签「联机」（home -> library -> netplay -> favorites）且零弹窗叠加
+    let navigated = Rc::new(RefCell::new(Vec::<String>::new()));
+    let nav_log = navigated.clone();
+    let ui_weak = ui.as_weak();
+    ui.on_navigate(move |page| {
+        nav_log.borrow_mut().push(page.to_string());
+        ui_weak.unwrap().set_current_page(page);
+    });
+    let enter_calls = Rc::new(Cell::new(0usize));
+    let ec = enter_calls.clone();
+    ui.on_netplay_enter_tab(move || ec.set(ec.get() + 1));
+    ui.set_current_page("library".into());
+    ui.invoke_ui_action("shoulder-right".into());
+    settle();
+    assert_eq!(ui.get_current_page(), "netplay");
+    assert!(!ui.get_netplay_open(), "lobby uses inline NetplayPage (0 modal layers)");
+    assert!(enter_calls.get() >= 1);
+    ui.invoke_ui_action("shoulder-right".into());
+    settle();
+    assert_eq!(ui.get_current_page(), "favorites");
+    ui.invoke_ui_action("shoulder-left".into());
+    settle();
+    assert_eq!(ui.get_current_page(), "netplay");
+
+    // 2) 联机大厅发现公开房间卡片与一键快速加入路由
     assert!(!ui.get_netplay_public());
     assert!(!ui.get_netplay_game_supported());
+    ui.set_netplay_subview("hub".into());
+    ui.set_netplay_nearby(ModelRc::new(VecModel::<NetplayRoomCard>::default()));
+    settle();
     snapshot(&ui, "lobby-empty");
+
+    let qj = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+    let qj_ref = qj.clone();
+    ui.on_netplay_quick_join(move |ep, fp| {
+        qj_ref.borrow_mut().push((ep.to_string(), fp.to_string()));
+    });
     ui.set_netplay_nearby(ModelRc::new(VecModel::from(vec![
-        SharedString::from("192.168.1.17:45233"),
-        SharedString::from("192.168.1.20:51230"),
+        NetplayRoomCard {
+            room_id: "rb-1".into(),
+            endpoint: "192.168.1.17:45233".into(),
+            host_name: "MacHost".into(),
+            game_title: "Super Contra".into(),
+            platform: "NES".into(),
+            core_label: "FCEUmm".into(),
+            fingerprint: "1122:3344:5566:7788:99AA:BBCC:DDEE:FF00:1122:3344:5566:7788:99AA:BBCC:DDEE:FF00".into(),
+            fp_short: "1122:3344".into(),
+        },
+        NetplayRoomCard {
+            room_id: "rb-2".into(),
+            endpoint: "192.168.1.20:51230".into(),
+            host_name: "Xiaomi15".into(),
+            game_title: "King of Fighters '97".into(),
+            platform: "ARCADE".into(),
+            core_label: "FBNeo · kof97".into(),
+            fingerprint: String::new().into(),
+            fp_short: String::new().into(),
+        },
     ])));
+    settle();
     snapshot(&ui, "lobby-nearby");
+
+    // 3) 创建房间下钻页：推荐可联机游戏列表 + 单独指定 ROM
+    ui.set_netplay_subview("create".into());
+    ui.set_netplay_role("host".into());
+    ui.set_netplay_public(true);
+    ui.set_netplay_recommended(ModelRc::new(VecModel::from(vec![NetplayRecommendGame {
+        game_id: "rec-nes-1".into(),
+        library_index: 0,
+        title: "Contra (USA)".into(),
+        platform: "NES".into(),
+        badge: "NES".into(),
+        core_label: "FCEUmm".into(),
+        art_color: slint::Color::from_rgb_u8(42, 68, 102),
+        cover: Default::default(),
+    }])));
+    settle();
+    snapshot(&ui, "netplay-create-recommended");
+
+    // 4) 兼容旧浮层（游玩中单层查房 & 客机缺卡补选提示）仍可渲染与切换平台
+    ui.set_netplay_open(true);
+    ui.set_netplay_role("guest".into());
     ui.set_netplay_active(true);
     ui.set_netplay_phase("checking".into());
     ui.set_netplay_needs_game(true);

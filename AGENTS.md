@@ -47,6 +47,11 @@ Slint 的 UI 线程只允许：属性读写、轻量逻辑、单条 UI 更新。
 
 后台结果回 UI 一律走 `upgrade_in_event_loop` / 事件循环回投。涉及新功能时，先问"这个回调每次执行做多少 IO"再合并代码。
 
+## 页面与弹框设计规范（硬性红线）
+
+- **最多只能一层弹框（禁止多层嵌套弹框，可使用下钻设计）**：任何时候界面上最多只允许存在 1 层模态弹框/浮层，严禁在一个弹框之上再打开第二层模态框（如确认框、二次选择器、子表单弹框）。
+- 多步骤创建、筛选、配对、二维码/直连/扫码加入与房间设置等流程优先放入一级页面（如独立导航页签）并用视图下钻（`返回` / 步进切换）承载；若必须以弹框触发（例如游玩态查看房间），打开新浮层前必须先关闭已有同级弹框，或在当前单层弹框内部通过状态切换/下钻完成交互。
+
 ## 文档同步规范
 
 ### 状态文档随代码演进
@@ -63,7 +68,7 @@ Slint 的 UI 线程只允许：属性读写、轻量逻辑、单条 UI 更新。
 | 结构拆分/重构推进 | `docs/kickoff-status-v1.0.md` + `docs/project-structure-optimization-plan-v1.0.md` |
 | backlog 任务完成 | `docs/final-development-backlog-v1.0.md`（`.md` 与 `.csv` 两个版本同步改） |
 | 同步/安全行为变化 | `docs/sync-design-v1.0.md` 的已实现章节 |
-| 界面结构变化 | `docs/slint-component-spec-v0.2.md` / `docs/ui-audit-and-optimization-v0.2.md` |
+| 界面结构变化 | `docs/slint-component-spec-v0.4.md` / `docs/ui-audit-and-optimization-v0.4.md` |
 | 核心接入或许可变化 | `prototype/CORES.md` / `prototype/NES_CORE.md` / `platforms/macos/THIRD_PARTY.md` |
 
 ### 文档版本纪律

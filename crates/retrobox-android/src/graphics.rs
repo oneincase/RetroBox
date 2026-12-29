@@ -127,7 +127,7 @@ pub fn format_values(
         crop_txt,
         internal_txt,
     ];
-    if p == "psp" {
+    if p == "psp" || matches!(p, "ps2" | "psv") {
         use retrobox_emulator::libretro::{PSP_AF, PSP_MSAA, PSP_UPSCALE};
         let off = if english { "Off" } else { "关闭" };
         let opt_label = |choices: &[&str], index: u32| -> String {
@@ -138,8 +138,10 @@ pub fn format_values(
             }
         };
         values.push(opt_label(&PSP_AF, o.anisotropy));
-        values.push(opt_label(&PSP_UPSCALE, o.upscale));
-        values.push(opt_label(&PSP_MSAA, o.msaa));
+        if p == "psp" {
+            values.push(opt_label(&PSP_UPSCALE, o.upscale));
+            values.push(opt_label(&PSP_MSAA, o.msaa));
+        }
     }
     values.extend(o.color.labels());
     values.push(reset_txt);
@@ -163,7 +165,13 @@ pub fn adjust_row(
     delta: i32,
 ) -> Options {
     let p = scope_platform(scope, platform).to_owned();
-    let reset_row = if p == "psp" { 14 } else { 11 };
+    let reset_row = if p == "psp" {
+        14
+    } else if matches!(p.as_str(), "ps2" | "psv") {
+        12
+    } else {
+        11
+    };
     if row == 0 {
         let scopes = available_scopes(platform, detail_scope);
         let cur = scopes.iter().position(|s| s == scope).unwrap_or(0);
@@ -176,7 +184,8 @@ pub fn adjust_row(
             1..=4 => Some(row),
             5..=7 => Some(row + 1),
             8..=10 if p == "psp" => Some(row + 5),
-            i if (reset_row-3..reset_row).contains(&i) => Some(22+i-reset_row),
+            8 if matches!(p.as_str(), "ps2" | "psv") => Some(13),
+            i if (reset_row - 3..reset_row).contains(&i) => Some(22 + i - reset_row),
             _ => None,
         };
         if let Some(opt_row) = mapped {
@@ -211,9 +220,11 @@ pub fn apply_runtime_core_options(platform: &str, opts: Options) {
             let _ = retrobox_emulator::libretro::set_internal_resolution(platform, o.internal);
         }
     }
+    if matches!(platform, "psp" | "ps2" | "psv") {
+        let _ = retrobox_emulator::libretro::set_anisotropic_filtering(platform, o.anisotropy);
+    }
     if platform == "psp" {
         use retrobox_emulator::libretro::{PSP_MSAA, PSP_UPSCALE};
-        let _ = retrobox_emulator::libretro::set_anisotropic_filtering(platform, o.anisotropy);
         let _ = retrobox_emulator::libretro::set_core_option(
             "ppsspp_texture_scaling_level",
             PSP_UPSCALE[o.upscale as usize],
@@ -469,5 +480,22 @@ mod tests {
         assert_eq!((ow, oh), (192, 144));
         assert!(onear);
         assert_ne!(orig_px.len(), 0);
+    }
+
+    #[test]
+    fn ps2_and_psv_expose_anisotropy_row_without_psp_extras() {
+        let mut profiles = Profiles::default();
+        for plat in ["ps2", "psv"] {
+            let mut scope = plat.to_owned();
+            let (vals, _) = format_values(&profiles, &scope, plat, true);
+            assert_eq!(vals.len(), 13);
+            let opts = adjust_row(&mut profiles, &mut scope, plat, None, 8, 2);
+            assert_eq!(opts.anisotropy, 2);
+            let (vals2, _) = format_values(&profiles, &scope, plat, true);
+            assert_eq!(vals2[8], "4x");
+            // Reset row is index 12 on ps2/psv
+            let reset_opts = adjust_row(&mut profiles, &mut scope, plat, None, 12, 1);
+            assert_eq!(reset_opts.anisotropy, 0);
+        }
     }
 }

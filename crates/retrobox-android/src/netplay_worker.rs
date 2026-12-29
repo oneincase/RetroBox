@@ -1017,7 +1017,10 @@ mod runtime_core {
                     let mut last_display_rev = host_bg.display_rev.load(Ordering::Acquire);
                     let mut cur_display = display;
                     let mut perf_since = Instant::now();
-                    let mut perf_frames = 0u64;
+                    let perf_delivered = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                    let mut perf_prev_delivered = 0u64;
+                    let mut prev_netplay_rgba: Option<(Arc<Vec<u8>>, u32, u32)> = None;
+                    let mut telemetry = crate::telemetry::SystemTelemetry::new();
                     let mut live_res = av.map_or((256, 224), |a| (a.base_width, a.base_height));
                     let mut next_deadline = Instant::now();
 
@@ -1055,10 +1058,7 @@ mod runtime_core {
                                     let r = init_res_str.clone();
                                     let near = !cur_display.linear;
                                     let _ = ui.upgrade_in_event_loop(move |w| {
-                                        w.set_perf_tone(0);
-                                        w.set_perf_fps("-- FPS".into());
-                                        w.set_perf_platform(b.into());
-                                        w.set_perf_res(r.into());
+                                        crate::android::reset_perf_hud(&w, &b, &r);
                                         w.set_running_nearest(near);
                                     });
                                 }
@@ -1215,9 +1215,14 @@ mod runtime_core {
                                     next_deadline += Duration::from_secs_f64(1.0 / target_fps);
                                 }
 
-                                perf_frames += 1;
-                                if perf_since.elapsed() >= Duration::from_secs(1) {
-                                    let fps = perf_frames as f64 / perf_since.elapsed().as_secs_f64();
+                                if perf_since.elapsed() >= Duration::from_millis(500) {
+                                    let now = Instant::now();
+                                    let cur_delivered = perf_delivered.load(Ordering::Relaxed);
+                                    let fps = (cur_delivered - perf_prev_delivered) as f64
+                                        / now.duration_since(perf_since).as_secs_f64();
+                                    let tel = telemetry.sample_with(|| {
+                                        crate::telemetry::poll_jni_perf(&host_bg.vm, &host_bg.activity)
+                                    });
                                     let (tone, fps_text, res_text) = crate::platforms::format_perf_pill(
                                         fps,
                                         target_fps,
@@ -1226,21 +1231,28 @@ mod runtime_core {
                                         live_res.1,
                                     );
                                     let _ = ui.upgrade_in_event_loop(move |w| {
-                                        w.set_perf_tone(tone);
-                                        w.set_perf_fps(fps_text.into());
-                                        w.set_perf_res(res_text.into());
+                                        crate::android::apply_perf_hud(&w, tone, &fps_text, &res_text, &tel);
                                     });
-                                    perf_since = Instant::now();
-                                    perf_frames = 0;
+                                    perf_since = now;
+                                    perf_prev_delivered = cur_delivered;
                                 }
 
                                 if let Some(vf) = video_opt {
                                     let (rgba, w_raw, h_raw, rot) = video_frame_to_rgba(vf);
                                     if w_raw > 0 && h_raw > 0 {
                                         live_res = (w_raw, h_raw);
-                                        if !pending.swap(true, Ordering::AcqRel) {
-                                            let rev = host_bg.display_rev.load(Ordering::Acquire);
-                                            if rev != last_display_rev {
+                                        let rev = host_bg.display_rev.load(Ordering::Acquire);
+                                        let display_changed = rev != last_display_rev;
+                                        let unchanged = !display_changed
+                                            && prev_netplay_rgba.as_ref().is_some_and(|(prev, pw, ph)| {
+                                                *pw == w_raw
+                                                    && *ph == h_raw
+                                                    && retrobox_video::vulkan_frontend::frames_identical(
+                                                        &rgba, prev,
+                                                    )
+                                            });
+                                        if !unchanged && !pending.swap(true, Ordering::AcqRel) {
+                                            if display_changed {
                                                 last_display_rev = rev;
                                                 cur_display = host_bg
                                                     .display_profiles
@@ -1261,6 +1273,7 @@ mod runtime_core {
                                                 raw_aspect
                                             };
                                             let rgba_arc = Arc::new(rgba);
+                                            prev_netplay_rgba = Some((Arc::clone(&rgba_arc), w_raw, h_raw));
                                             let (out_rgba, tw, th, disp_w, disp_h, nearest) =
                                                 frame_processor.process(
                                                     &rgba_arc,
@@ -1281,12 +1294,14 @@ mod runtime_core {
                                             let dw_log = disp_w as f32 / ui_scale;
                                             let dh_log = disp_h as f32 / ui_scale;
                                             let flag = Arc::clone(&pending);
+                                            let delivered_cnt = Arc::clone(&perf_delivered);
                                             if ui
                                                 .upgrade_in_event_loop(move |w| {
                                                     w.set_frame(Image::from_rgba8(pixels));
                                                     w.set_running_nearest(nearest);
                                                     w.set_frame_display_w(dw_log);
                                                     w.set_frame_display_h(dh_log);
+                                                    delivered_cnt.fetch_add(1, Ordering::Relaxed);
                                                     flag.store(false, Ordering::Release);
                                                 })
                                                 .is_err()

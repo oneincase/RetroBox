@@ -152,6 +152,28 @@ pub fn run(
     if let Some((platform, hash, title)) = &target {
         let choice = prompt(host, ui, "slots", title, "", &[])?;
         slot = choice[0].parse::<u32>().map_err(|_| CANCEL)?;
+        if choice.get(1).is_some_and(|s| s == "delete") {
+            if !matches!(slot, 0..=9 | AUTO_SLOT) {
+                return Err("不支持删除该槽位".into());
+            }
+            let deleted = crate::saves::delete_slot(&host.root, platform, hash, slot)?;
+            let updated_slots = super::catalog::slot_flags(&host.root, platform, hash);
+            let _ = ui.upgrade_in_event_loop(move |w| {
+                w.set_slots(std::rc::Rc::new(slint::VecModel::from(updated_slots)).into());
+            });
+            let en = host.is_english.load(Ordering::Acquire);
+            return Ok(if deleted {
+                if en {
+                    format!("Deleted local save slot {slot}")
+                } else {
+                    format!("已删除本地槽位 {slot}")
+                }
+            } else if en {
+                "No local save in that slot".to_owned()
+            } else {
+                "该槽位暂无本地存档".to_owned()
+            });
+        }
         if choice.get(1).is_some_and(|s| s == "backup") {
             if !matches!(slot, 0..=9 | AUTO_SLOT | BATTERY) {
                 return Err(CANCEL.into());

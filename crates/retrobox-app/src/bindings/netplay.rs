@@ -621,13 +621,39 @@ pub fn drive_netplay_main_loop(
                 state.listed = available;
                 let listing = Arc::clone(&state.listing);
                 let revision = listing.revision.fetch_add(1, Ordering::AcqRel) + 1;
-                let addr = snap.local_addr.filter(|_| available);
+                let meta_opt = snap
+                    .local_addr
+                    .zip(snap.cert_fingerprint)
+                    .filter(|_| available)
+                    .map(|(addr, cert_fp)| {
+                        let nick = ui.get_netplay_nickname().trim().to_owned();
+                        let g = state.selected_game.as_ref();
+                        let game_title = g.map(|x| x.title.clone()).unwrap_or_else(|| "LAN Match".into());
+                        let platform = g.map(|x| platforms::display_for(&x.platform).to_owned()).unwrap_or_else(|| "LAN".into());
+                        let core_label = g
+                            .and_then(|x| {
+                                x.fingerprint
+                                    .arcade_set()
+                                    .zip(x.fingerprint.arcade_route())
+                                    .map(|(set, route)| route.label(set).to_owned())
+                                    .or_else(|| x.fingerprint.profile().map(|p| p.library_name.to_owned()))
+                            })
+                            .unwrap_or_default();
+                        netplay_lobby::LanRoomMeta {
+                            addr,
+                            host_name: if nick.is_empty() { "Host".into() } else { nick },
+                            game_title,
+                            platform,
+                            core_label,
+                            cert_fp,
+                        }
+                    });
                 io.run(move || {
                     let mut handle = listing.handle.lock().unwrap();
                     if listing.revision.load(Ordering::Acquire) != revision { return Ok(()); }
                     *handle = None;
-                    if let Some(addr) = addr {
-                        *handle = Some(netplay_lobby::publish(addr)?);
+                    if let Some(meta) = meta_opt {
+                        *handle = Some(netplay_lobby::publish(meta)?);
                     }
                     Ok::<_, String>(())
                 }, |ui, _, result| {
@@ -663,9 +689,10 @@ pub fn drive_netplay_main_loop(
             state.entered_playing_epoch = 0;
             ui.set_netplay_in_match(false);
             ui.set_pause_open(false);
-            ui.set_current_page("home".into());
+            ui.set_netplay_open(false);
+            ui.set_netplay_subview("room".into());
+            ui.set_current_page("netplay".into());
             ui.set_game_frame(slint::Image::default());
-            ui.set_netplay_open(true);
             return;
         }
 
@@ -707,7 +734,7 @@ pub fn drive_netplay_main_loop(
                 ui.set_netplay_in_match(true);
                 ui.set_netplay_open(false);
                 ui.set_pause_open(false);
-                ui.set_return_page("home".into());
+                ui.set_return_page("netplay".into());
                 ui.set_current_page("playing".into());
                 ui.invoke_focus_home();
                 state.entered_playing_epoch = snap.epoch;
@@ -794,11 +821,12 @@ fn take_cleanup_handles(
         }
     };
 
-    let stay_open_for_retry =
+    let stay_in_room_for_retry =
         !ui.get_netplay_in_match() && ui.get_netplay_phase() == "ended" && ui.get_netplay_role() == "guest";
     ui.set_netplay_active(false);
     ui.set_netplay_in_match(false);
-    ui.set_netplay_open(stay_open_for_retry);
+    ui.set_netplay_open(false);
+    ui.set_netplay_subview(if stay_in_room_for_retry { "room" } else { "hub" }.into());
     ui.set_pause_open(false);
     ui.set_netplay_phase("idle".into());
     ui.set_netplay_invite_code("".into());
@@ -813,7 +841,10 @@ fn take_cleanup_handles(
     ui.set_current_can_save_state(true);
     if ui.get_current_page() == "playing" {
         let ret = ui.get_return_page();
-        ui.set_current_page(if ret.is_empty() { "home".into() } else { ret });
+        ui.set_current_page(if ret.is_empty() { "netplay".into() } else { ret });
+    }
+    if !stay_in_room_for_retry && ui.get_current_page() == "netplay" {
+        ui.invoke_netplay_refresh_rooms();
     }
     ui.invoke_focus_home();
     handles
@@ -863,7 +894,7 @@ pub fn bind_netplay_actions(
     io: &ui_io::UiIo,
     netplay: &SharedNetplayUi,
 ) {
-    ui.set_netplay_nearby(ModelRc::from(Rc::new(VecModel::<SharedString>::default())));
+    ui.set_netplay_nearby(ModelRc::from(Rc::new(VecModel::<NetplayRoomCard>::default())));
     // One bounded discovery worker per window. Waiting for multicast responses
     // must not delay clipboard reads, room joins, or library matching.
     let (refresh, requests) = std::sync::mpsc::sync_channel::<()>(1);
@@ -877,7 +908,7 @@ pub fn bind_netplay_actions(
                     use slint::Model;
                     ui.set_netplay_searching(false);
                     let model = ui.get_netplay_nearby();
-                    let Some(rows) = model.as_any().downcast_ref::<VecModel<SharedString>>() else {
+                    let Some(rows) = model.as_any().downcast_ref::<VecModel<NetplayRoomCard>>() else {
                         return;
                     };
                     let rooms = result.unwrap_or_else(|e| {
@@ -889,12 +920,30 @@ pub fn bind_netplay_actions(
                     while rows.row_count() > rooms.len() {
                         rows.remove(rows.row_count() - 1);
                     }
-                    for (i, endpoint) in rooms.into_iter().enumerate() {
-                        let label = SharedString::from(endpoint.to_string());
+                    for (i, room) in rooms.into_iter().enumerate() {
+                        let card = NetplayRoomCard {
+                            room_id: room.room_id.into(),
+                            endpoint: room.endpoint.to_string().into(),
+                            host_name: room.host_name.into(),
+                            game_title: room.game_title.into(),
+                            platform: room.platform.into(),
+                            core_label: room.core_label.into(),
+                            fingerprint: room.cert_fp_formatted.into(),
+                            fp_short: room.fp_short.into(),
+                        };
                         if i == rows.row_count() {
-                            rows.push(label);
-                        } else if rows.row_data(i).as_ref() != Some(&label) {
-                            rows.set_row_data(i, label);
+                            rows.push(card);
+                        } else {
+                            let same = rows.row_data(i).is_some_and(|old| {
+                                old.endpoint == card.endpoint
+                                    && old.game_title == card.game_title
+                                    && old.host_name == card.host_name
+                                    && old.platform == card.platform
+                                    && old.fingerprint == card.fingerprint
+                            });
+                            if !same {
+                                rows.set_row_data(i, card);
+                            }
                         }
                     }
                 }).is_err() {
@@ -911,6 +960,161 @@ pub fn bind_netplay_actions(
                 ui.set_netplay_searching(true);
             } else {
                 ui.set_netplay_error_message("附近房间搜索不可用，请使用邀请码".into());
+            }
+        }
+    });
+
+    ui.on_netplay_enter_tab({
+        let weak = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let io = io.clone();
+        let netplay = Arc::clone(netplay);
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let active = {
+                let st = netplay.lock().unwrap();
+                st.coordinator.is_active() || ui.get_netplay_connecting()
+            };
+            let has_solo = {
+                let rt = runtime.borrow();
+                rt.has_game() && !rt.is_lan_match()
+            };
+            ui.set_netplay_in_single_player(has_solo);
+            ui.set_netplay_open(false);
+            if active {
+                ui.set_netplay_subview("room".into());
+                return;
+            }
+            if ui.get_netplay_subview().is_empty() {
+                ui.set_netplay_subview("hub".into());
+            }
+            let np = Arc::clone(&netplay);
+            io.run(list_lan_bind_candidates, move |ui, _, ifaces| {
+                let mut st = np.lock().unwrap();
+                apply_interfaces_to_ui(ui, &mut st, ifaces);
+            });
+            if ui.get_netplay_subview() == "hub" {
+                ui.invoke_netplay_refresh_rooms();
+            }
+        }
+    });
+
+    ui.on_netplay_open_create({
+        let weak = ui.as_weak();
+        let runtime = Rc::clone(runtime);
+        let io = io.clone();
+        let netplay = Arc::clone(netplay);
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if netplay.lock().unwrap().coordinator.is_active() || ui.get_netplay_connecting() {
+                ui.set_netplay_subview("room".into());
+                return;
+            }
+            let has_solo = {
+                let rt = runtime.borrow();
+                rt.has_game() && !rt.is_lan_match()
+            };
+            ui.set_netplay_in_single_player(has_solo);
+            ui.set_netplay_role("host".into());
+            netplay.lock().unwrap().is_host_role = true;
+            ui.set_netplay_error_message("".into());
+            ui.set_netplay_subview("create".into());
+            if ui.get_netplay_game().game_id.is_empty() {
+                if let Some(first) = ui.get_netplay_recommended().row_data(0) {
+                    ui.invoke_netplay_select_recommended(first.game_id);
+                }
+            }
+            let np = Arc::clone(&netplay);
+            io.run(list_lan_bind_candidates, move |ui, _, ifaces| {
+                let has_lan = ifaces.iter().any(|i| !i.ip.is_loopback());
+                let mut st = np.lock().unwrap();
+                apply_interfaces_to_ui(ui, &mut st, ifaces);
+                if has_lan && !st.coordinator.is_active() {
+                    ui.set_netplay_public(true);
+                }
+            });
+        }
+    });
+
+    ui.on_netplay_select_recommended({
+        let weak = ui.as_weak();
+        let session = session.clone();
+        let io = io.clone();
+        let netplay = Arc::clone(netplay);
+        move |game_id| {
+            let Some(ui) = weak.upgrade() else { return };
+            let gid = game_id.to_string();
+            let generation = {
+                let mut st = netplay.lock().unwrap();
+                if st.coordinator.is_active() || st.op_in_flight { return; }
+                st.is_host_role = true;
+                ui.set_netplay_role("host".into());
+                ui.set_netplay_error_message("".into());
+                st.session_gen
+            };
+            let library = Arc::clone(&session.library);
+            let np = Arc::clone(&netplay);
+            io.run(
+                move || {
+                    let entry = library
+                        .lock()
+                        .unwrap()
+                        .entries()
+                        .iter()
+                        .find(|e| e.id == gid)
+                        .cloned()
+                        .ok_or_else(|| "未在游戏库找到该推荐游戏".to_owned())?;
+                    build_selected_game_from_path(
+                        entry.id,
+                        entry.title,
+                        &entry.platform,
+                        &entry.path,
+                        None,
+                        None,
+                    )
+                },
+                move |ui, _, res| {
+                    let mut st = np.lock().unwrap();
+                    if st.session_gen != generation || st.coordinator.is_active() { return; }
+                    match res {
+                        Ok(g) => apply_selected_game_to_ui(ui, &mut st, g),
+                        Err(e) => {
+                            ui.set_netplay_game_supported(false);
+                            ui.set_netplay_error_message(e.into());
+                        }
+                    }
+                },
+            );
+        }
+    });
+
+    ui.on_netplay_quick_join({
+        let weak = ui.as_weak();
+        let netplay = Arc::clone(netplay);
+        move |endpoint, fp| {
+            let Some(ui) = weak.upgrade() else { return };
+            if netplay.lock().unwrap().coordinator.is_active() || ui.get_netplay_connecting() {
+                ui.set_netplay_subview("room".into());
+                return;
+            }
+            ui.set_netplay_role("guest".into());
+            netplay.lock().unwrap().is_host_role = false;
+            ui.set_netplay_join_mode("manual".into());
+            ui.set_netplay_join_addr_input(endpoint);
+            ui.set_netplay_join_fp_input(fp.clone());
+            ui.set_netplay_error_message("".into());
+            if parse_fingerprint(fp.as_str()).is_ok() {
+                ui.set_netplay_subview("room".into());
+                ui.invoke_netplay_join_room();
+            } else {
+                ui.set_toast(
+                    if ui.get_is_english() {
+                        "Endpoint filled — paste host cert fingerprint or invite to join"
+                    } else {
+                        "已填入房间地址，请补全证书指纹或改用邀请码"
+                    }
+                    .into(),
+                );
             }
         }
     });
@@ -967,7 +1171,7 @@ pub fn bind_netplay_actions(
         }
     });
 
-    // 详情页 -> 打开房主联机界面（后台读库与校验联机卡带，绝不在 UI 线程做 IO）
+    // 详情页 -> 切至联机页签下钻建房视图（零嵌套弹框）
     ui.on_open_netplay_for_detail({
         let weak = ui.as_weak();
         let runtime = Rc::clone(runtime);
@@ -976,8 +1180,12 @@ pub fn bind_netplay_actions(
         let netplay = Arc::clone(netplay);
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            ui.set_detail_open(false);
+            ui.set_drawer_open(false);
+            ui.set_netplay_open(false);
             if netplay.lock().unwrap().coordinator.is_active() || ui.get_netplay_connecting() {
-                ui.set_netplay_open(true);
+                ui.set_netplay_subview("room".into());
+                ui.set_current_page("netplay".into());
                 return;
             }
             let detail = ui.get_detail();
@@ -989,7 +1197,8 @@ pub fn bind_netplay_actions(
             ui.set_netplay_in_single_player(has_solo);
             ui.set_netplay_role("host".into());
             ui.set_netplay_error_message("".into());
-            ui.set_netplay_open(true);
+            ui.set_netplay_subview("create".into());
+            ui.set_current_page("netplay".into());
             {
                 let mut st = netplay.lock().unwrap();
                 st.is_host_role = true;
@@ -1018,9 +1227,13 @@ pub fn bind_netplay_actions(
                     (ifaces, game_res)
                 },
                 move |ui, _, (ifaces, game_res)| {
+                    let has_lan = ifaces.iter().any(|i| !i.ip.is_loopback());
                     let mut st = np.lock().unwrap();
                     apply_interfaces_to_ui(ui, &mut st, ifaces);
                     if !st.is_host_role || st.op_in_flight || st.coordinator.is_active() { return; }
+                    if has_lan {
+                        ui.set_netplay_public(true);
+                    }
                     match game_res {
                         Some(Ok(g)) => apply_selected_game_to_ui(ui, &mut st, g),
                         Some(Err(err)) => {
@@ -1037,7 +1250,7 @@ pub fn bind_netplay_actions(
         }
     });
 
-    // 快捷菜单 -> 加入联机或返回当前房间
+    // 快捷菜单 / 代码入口 -> 跳转至联机页签大厅
     ui.on_open_netplay_join({
         let weak = ui.as_weak();
         let runtime = Rc::clone(runtime);
@@ -1050,15 +1263,21 @@ pub fn bind_netplay_actions(
                 let rt = runtime.borrow();
                 rt.has_game() && !rt.is_lan_match()
             };
+            ui.set_drawer_open(false);
+            ui.set_detail_open(false);
             ui.set_netplay_in_single_player(has_solo);
-            if !active {
-                ui.set_netplay_role("guest".into());
-                netplay.lock().unwrap().is_host_role = false;
+            ui.set_netplay_open(false);
+            if active {
+                ui.set_netplay_subview("room".into());
+                ui.set_current_page("netplay".into());
+                return;
             }
+            ui.set_netplay_role("guest".into());
+            netplay.lock().unwrap().is_host_role = false;
+            ui.set_netplay_subview("hub".into());
             ui.set_netplay_error_message("".into());
-            ui.set_netplay_open(true);
+            ui.set_current_page("netplay".into());
 
-            if active { return; }
             let np = Arc::clone(&netplay);
             io.run(list_lan_bind_candidates, move |ui, _, ifaces| {
                 apply_interfaces_to_ui(ui, &mut np.lock().unwrap(), ifaces);
@@ -1071,6 +1290,9 @@ pub fn bind_netplay_actions(
         let weak = ui.as_weak();
         move || {
             if let Some(ui) = weak.upgrade() {
+                ui.set_pause_open(false);
+                ui.set_detail_open(false);
+                ui.set_drawer_open(false);
                 ui.set_netplay_open(true);
             }
         }
@@ -1361,6 +1583,7 @@ pub fn bind_netplay_actions(
                                         Some(Arc::new(PersonalAccessAudit::default())),
                                     );
                                     ui.set_netplay_active(true);
+                                    ui.set_netplay_subview("room".into());
                                     publish_netplay_snapshot_to_ui(ui, &mut st, &init_snap);
                                     prev.map(Ok)
                                 }
@@ -1506,6 +1729,7 @@ pub fn bind_netplay_actions(
                                         Some(Arc::new(PersonalAccessAudit::default())),
                                     );
                                     ui.set_netplay_active(true);
+                                    ui.set_netplay_subview("room".into());
                                     publish_netplay_snapshot_to_ui(ui, &mut st, &init_snap);
                                     prev.map(Ok)
                                 }
@@ -1520,7 +1744,12 @@ pub fn bind_netplay_actions(
                                 |_, _, _| {},
                             );
                         }
-                        Some(Err(err)) => ui.set_netplay_error_message(err.into()),
+                        Some(Err(err)) => {
+                            if !ui.get_netplay_active() && ui.get_netplay_subview() == "room" {
+                                ui.set_netplay_subview("hub".into());
+                            }
+                            ui.set_netplay_error_message(err.into());
+                        }
                         None => {}
                     }
                 },

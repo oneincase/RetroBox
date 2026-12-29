@@ -139,9 +139,9 @@ pub fn default_gamepad_bit(raw: u32, layout: i32) -> u16 {
         1024 => 2,
         2048 => 1024,
         4096 if layout > 0 => 2048,
-        16384 if matches!(layout, 4 | 5 | 6) => 4096,
+        16384 if matches!(layout, 4 | 5 | 6 | 7) => 4096,
         16384 => 1024,
-        32768 if matches!(layout, 4 | 5 | 6) => 8192,
+        32768 if matches!(layout, 4 | 5 | 6 | 7) => 8192,
         32768 => 2048,
         65536 => 16384,  // L3 -> RetroPad L3 (1 << 14)
         131072 => 32768, // R3 -> RetroPad R3 (1 << 15)
@@ -612,23 +612,32 @@ pub enum HitResult {
     ToggleLeftMode,
 }
 
-pub fn left_stick_axes(x: f32, y: f32, unit: f32, extra: f32) -> (i16, i16) {
-    let cx = 1.5 * unit;
-    let cy = extra + 1.5 * unit;
-    let max_r = (1.15 * unit).max(1.0);
+fn radial_stick_axes(x: f32, y: f32, cx: f32, cy: f32, max_r: f32, dz_r: f32) -> (i16, i16) {
     let dx = x - cx;
     let dy = y - cy;
     let dist = dx.hypot(dy);
-    if dist < 0.08 * unit {
+    if dist < dz_r {
         return (0, 0);
     }
-    let scale = (dist / max_r).min(1.0) / dist;
+    let scale = (dist / max_r.max(1.0)).min(1.0) / dist;
     let nx = dx * scale;
     let ny = dy * scale;
     (
         (nx.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16,
         (ny.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16,
     )
+}
+
+pub fn left_stick_axes(x: f32, y: f32, unit: f32, extra: f32) -> (i16, i16) {
+    radial_stick_axes(x, y, 1.5 * unit, extra + 1.5 * unit, 1.15 * unit, 0.08 * unit)
+}
+
+pub fn left_stick_axes_for(layout: i32, x: f32, y: f32, unit: f32, extra: f32) -> (i16, i16) {
+    if layout == 7 {
+        radial_stick_axes(x, y, 0.86 * unit, extra + 0.78 * unit, 0.68 * unit, 0.08 * unit)
+    } else {
+        left_stick_axes(x, y, unit, extra)
+    }
 }
 
 pub fn n64_c_pad_axes(x: f32, y: f32, width: f32, unit: f32, extra: f32) -> (i16, i16) {
@@ -646,6 +655,105 @@ pub fn n64_c_pad_axes(x: f32, y: f32, width: f32, unit: f32, extra: f32) -> (i16
     }
 }
 
+pub fn right_stick_axes_for(
+    layout: i32,
+    x: f32,
+    y: f32,
+    width: f32,
+    unit: f32,
+    extra: f32,
+) -> (i16, i16) {
+    if layout == 7 {
+        radial_stick_axes(
+            x,
+            y,
+            width - 2.00 * unit,
+            extra + 2.02 * unit,
+            0.68 * unit,
+            0.08 * unit,
+        )
+    } else {
+        n64_c_pad_axes(x, y, width, unit, extra)
+    }
+}
+
+fn hit_switch_pro(x: f32, y: f32, width: f32, unit: f32, bottom: f32) -> HitResult {
+    let extra = 42.0;
+    if (0.0..=36.0).contains(&y) {
+        if (0.0..=1.25 * unit).contains(&x) {
+            return HitResult::Buttons(1024); // L
+        }
+        if (1.35 * unit..=2.60 * unit).contains(&x) {
+            return HitResult::Buttons(4096); // ZL
+        }
+        if (width - 2.60 * unit..=width - 1.35 * unit).contains(&x) {
+            return HitResult::Buttons(8192); // ZR
+        }
+        if (width - 1.25 * unit..=width).contains(&x) {
+            return HitResult::Buttons(2048); // R
+        }
+        return HitResult::Buttons(0);
+    }
+    if (bottom - 42.0..=bottom).contains(&y) {
+        let mid = x - width / 2.0;
+        if (-142.0..=-86.0).contains(&mid) {
+            return HitResult::Buttons(16384); // L3
+        }
+        if (-82.0..=-6.0).contains(&mid) {
+            return HitResult::Buttons(4); // − (SELECT)
+        }
+        if (6.0..=82.0).contains(&mid) {
+            return HitResult::Buttons(8); // + (START)
+        }
+        if (86.0..=142.0).contains(&mid) {
+            return HitResult::Buttons(32768); // R3
+        }
+    }
+    if (x - 0.86 * unit).hypot(y - (extra + 0.78 * unit)) <= 0.84 * unit {
+        let (lx, ly) = left_stick_axes_for(7, x, y, unit, extra);
+        return HitResult::LeftStick(lx, ly);
+    }
+    let dx = x - 2.02 * unit;
+    let dy = y - (extra + 1.98 * unit);
+    if dx.abs() <= 0.92 * unit && dy.abs() <= 0.92 * unit {
+        let h = if dx < -0.20 * unit {
+            64
+        } else if dx > 0.20 * unit {
+            128
+        } else {
+            0
+        };
+        let v = if dy < -0.20 * unit {
+            16
+        } else if dy > 0.20 * unit {
+            32
+        } else {
+            0
+        };
+        return HitResult::Buttons(h | v);
+    }
+    if (x - (width - 2.00 * unit)).hypot(y - (extra + 2.02 * unit)) <= 0.84 * unit {
+        let (rx, ry) = right_stick_axes_for(7, x, y, width, unit, extra);
+        return HitResult::RightStick(rx, ry);
+    }
+    // Nintendo X(512) / Y(2) / A(256) / B(1) diamond at upper-right
+    let fx = width - 1.00 * unit;
+    let fy = extra + 0.90 * unit;
+    let mut best: Option<(f32, u16)> = None;
+    for (bx, by, bit) in [
+        (fx, fy - 0.54 * unit, 512u16), // X (top)
+        (fx - 0.54 * unit, fy, 2u16),   // Y (left)
+        (fx + 0.54 * unit, fy, 256u16), // A (right)
+        (fx, fy + 0.54 * unit, 1u16),   // B (bottom)
+    ] {
+        let d = (x - bx).hypot(y - by);
+        if d <= 0.48 * unit && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, bit));
+        }
+    }
+    HitResult::Buttons(best.map_or(0, |(_, bit)| bit))
+}
+
 pub fn hit_layout_rich(
     x: f32,
     y: f32,
@@ -655,6 +763,9 @@ pub fn hit_layout_rich(
     layout: i32,
     left_analog_mode: bool,
 ) -> HitResult {
+    if layout == 7 {
+        return hit_switch_pro(x, y, width, unit, bottom);
+    }
     if layout <= 2 {
         return HitResult::Buttons(hit_layout(x, y, width, unit, bottom, layout));
     }
@@ -825,6 +936,24 @@ pub fn hit_layout(x: f32, y: f32, width: f32, unit: f32, bottom: f32, layout: i3
 #[allow(dead_code)]
 pub fn hit(x: f32, y: f32, width: f32, unit: f32, bottom: f32) -> u16 {
     hit_layout(x, y, width, unit, bottom, 0)
+}
+
+/// Returns whether touch-screen / stylus input should be forwarded for the current screen layout.
+/// Top-only (NDS/3DS) and TV-only (Wii U) modes suppress accidental touch presses.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn stylus_allowed_for_layout(platform: &str, preset_index: usize, cemu_layout: &str) -> bool {
+    match platform {
+        "nds" => preset_index != 1,
+        "3ds" => preset_index != 2,
+        "wiiu" => {
+            let v = cemu_layout.trim().to_ascii_lowercase();
+            !((v.starts_with("tv") || v == "default screen")
+                && !v.contains("both")
+                && !v.contains("gamepad")
+                && !v.contains("separated"))
+        }
+        _ => true,
+    }
 }
 
 /// Maps touch position inside the contain-fitted game viewport to Libretro pointer coordinates (-32767..=32767).
@@ -1212,5 +1341,80 @@ mod tests {
         let mut reset_maps = loaded.clone();
         reset_maps.reset_platform("nes");
         assert_eq!(reset_maps.resolve_android_mask("nes", 0, 256, false), 256);
+
+        // 6. Dual/top-only screen touch suppression aligns with PC desktop rules
+        assert!(!stylus_allowed_for_layout("nds", 1, ""));
+        assert!(stylus_allowed_for_layout("nds", 2, ""));
+        assert!(!stylus_allowed_for_layout("3ds", 2, ""));
+        assert!(stylus_allowed_for_layout("3ds", 3, ""));
+        assert!(!stylus_allowed_for_layout("wiiu", 0, "TV"));
+        assert!(!stylus_allowed_for_layout("wiiu", 0, "Default Screen"));
+        assert!(stylus_allowed_for_layout("wiiu", 0, "Both Screens"));
+        assert!(stylus_allowed_for_layout("wiiu", 0, "GamePad Screen"));
+    }
+
+    #[test]
+    fn switch_pro_layout_supports_asymmetric_sticks_dpad_nintendo_abxy_and_l3_r3() {
+        let w = 600.0;
+        let u = 50.0;
+        let bottom = 42.0 + 4.0 * u;
+        let extra = 42.0;
+
+        // Top bar: L / ZL / ZR / R
+        assert_eq!(hit_layout_rich(25.0, 18.0, w, u, bottom, 7, true), HitResult::Buttons(1024));
+        assert_eq!(hit_layout_rich(100.0, 18.0, w, u, bottom, 7, true), HitResult::Buttons(4096));
+        assert_eq!(hit_layout_rich(w - 100.0, 18.0, w, u, bottom, 7, true), HitResult::Buttons(8192));
+        assert_eq!(hit_layout_rich(w - 25.0, 18.0, w, u, bottom, 7, true), HitResult::Buttons(2048));
+
+        // Left Stick upper-left (0.86u, extra + 0.78u) + D-Pad lower-left (2.02u, extra + 1.98u) simultaneously
+        let HitResult::LeftStick(lx, ly) =
+            hit_layout_rich(0.86 * u + 0.68 * u, extra + 0.78 * u, w, u, bottom, 7, true)
+        else {
+            panic!("expected Switch Pro LeftStick");
+        };
+        assert_eq!((lx, ly), (i16::MAX, 0));
+        assert_eq!(
+            hit_layout_rich(2.02 * u, extra + 1.44 * u, w, u, bottom, 7, true),
+            HitResult::Buttons(16)
+        );
+        assert_eq!(
+            hit_layout_rich(2.02 * u, extra + 2.52 * u, w, u, bottom, 7, true),
+            HitResult::Buttons(32)
+        );
+        assert_eq!(
+            hit_layout_rich(1.48 * u, extra + 1.98 * u, w, u, bottom, 7, true),
+            HitResult::Buttons(64)
+        );
+        assert_eq!(
+            hit_layout_rich(2.56 * u, extra + 1.98 * u, w, u, bottom, 7, true),
+            HitResult::Buttons(128)
+        );
+
+        // Right upper Nintendo diamond X(512)/Y(2)/A(256)/B(1)
+        let fx = w - 1.00 * u;
+        let fy = extra + 0.90 * u;
+        assert_eq!(hit_layout_rich(fx, fy - 0.54 * u, w, u, bottom, 7, true), HitResult::Buttons(512));
+        assert_eq!(hit_layout_rich(fx - 0.54 * u, fy, w, u, bottom, 7, true), HitResult::Buttons(2));
+        assert_eq!(hit_layout_rich(fx + 0.54 * u, fy, w, u, bottom, 7, true), HitResult::Buttons(256));
+        assert_eq!(hit_layout_rich(fx, fy + 0.54 * u, w, u, bottom, 7, true), HitResult::Buttons(1));
+
+        // Right Stick lower-right (width - 2.00u, extra + 2.02u)
+        let HitResult::RightStick(rx, ry) =
+            hit_layout_rich(w - 2.00 * u, extra + 2.02 * u - 0.68 * u, w, u, bottom, 7, true)
+        else {
+            panic!("expected Switch Pro RightStick");
+        };
+        assert_eq!((rx, ry), (0, -i16::MAX));
+
+        // Bottom strip: L3 / - / + / R3
+        let by = bottom - 18.0;
+        assert_eq!(hit_layout_rich(w / 2.0 - 114.0, by, w, u, bottom, 7, true), HitResult::Buttons(16384));
+        assert_eq!(hit_layout_rich(w / 2.0 - 44.0, by, w, u, bottom, 7, true), HitResult::Buttons(4));
+        assert_eq!(hit_layout_rich(w / 2.0 + 44.0, by, w, u, bottom, 7, true), HitResult::Buttons(8));
+        assert_eq!(hit_layout_rich(w / 2.0 + 114.0, by, w, u, bottom, 7, true), HitResult::Buttons(32768));
+
+        // Physical gamepad L2/R2 map to ZL(4096)/ZR(8192) on Switch Pro layout
+        assert_eq!(default_gamepad_bit(16384, 7), 4096);
+        assert_eq!(default_gamepad_bit(32768, 7), 8192);
     }
 }

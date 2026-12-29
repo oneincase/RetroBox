@@ -10,11 +10,13 @@ use retrobox_domain::save::AUTO_SLOT;
 use retrobox_emulator::{
     libretro::{
         core_option_entries, port_rumble_states, set_core_language_english, set_core_option,
-        set_save_directory, set_system_directory, ControllerInput, LibretroCore, PointerInput,
-        MAX_CONTROLLER_PORTS, NEUTRAL_SENSOR_STATE,
+        set_save_directory, set_startup_progress_hook, set_system_directory,
+        set_warmup_progress_hook, ControllerInput, LibretroCore, PointerInput, MAX_CONTROLLER_PORTS,
+        NEUTRAL_SENSOR_STATE,
     },
     runtime::AudioOutput,
     sim_thread::SimThread,
+    wiiu_packs::{pack_paths, PackSettings},
 };
 use retrobox_video::graphics::Profiles;
 use slint::{android::AndroidApp, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
@@ -38,11 +40,12 @@ const NDS_LAYOUT_PRESETS: [(&str, &str, &str); 5] = [
     ("Hybrid Top", "Hyb", "主大"),
 ];
 
-const THREEDS_LAYOUT_PRESETS: [(&str, &str, &str); 4] = [
-    ("Default Top-Bottom Screen", "T/B", "上下"),
-    ("Single Screen Only", "One", "单屏"),
-    ("Large Screen, Small Screen", "Big", "一大一小"),
-    ("Side by Side", "L/R", "左右"),
+const THREEDS_LAYOUT_PRESETS: [(&str, &str, &str, &str); 5] = [
+    ("Default Top-Bottom Screen", "Top", "T/B", "双屏"),
+    ("Large Screen, Small Screen", "Top", "Big", "主大"),
+    ("Single Screen Only", "Top", "Top", "上屏"),
+    ("Single Screen Only", "Bottom", "Btm", "下屏"),
+    ("Side by Side", "Top", "L/R", "左右"),
 ];
 
 const FLASH_PAD_KEYS: [(u16, &str); 12] = [
@@ -97,8 +100,8 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 pub struct Host {
     pub(crate) root: PathBuf,
-    pub(super) vm: JavaVM,
-    pub(super) activity: GlobalRef,
+    pub(crate) vm: JavaVM,
+    pub(crate) activity: GlobalRef,
     pub cancel: AtomicBool,
     pub destroyed: AtomicBool,
     pub foreground: AtomicBool,
@@ -116,6 +119,7 @@ pub struct Host {
     pub ps_swap: AtomicBool,
     pub deadzone_pct: AtomicU32,
     pub is_english: AtomicBool,
+    pub psv_rear_touch: AtomicBool,
     nds_layout_idx: AtomicUsize,
     pub display_profiles: Mutex<Profiles>,
     pub display_rev: AtomicU64,
@@ -127,6 +131,11 @@ pub struct Host {
     pub motion_cal: Mutex<crate::input::MotionCalibration>,
     pub input: Mutex<crate::input::Snapshot>,
     pub dialog_reply: Mutex<Option<std::sync::mpsc::SyncSender<Option<Vec<String>>>>>,
+    pub pack_settings: Mutex<Option<PackSettings>>,
+    pub pack_paths: Mutex<std::collections::HashMap<String, String>>,
+    pub active_wiiu_mods: Mutex<Vec<String>>,
+    pack_save_lock: Arc<Mutex<()>>,
+    pub bios_rows_cache: Mutex<Vec<crate::library::AndroidBiosRow>>,
 }
 
 fn resolve_core(root: &Path, platform: &str, hash: &str) -> Result<(&'static str, &'static str), String> {
@@ -298,6 +307,7 @@ impl Host {
             ps_swap: AtomicBool::new(prefs.ps_swap),
             deadzone_pct: AtomicU32::new(prefs.deadzone_pct.into()),
             is_english: AtomicBool::new(prefs.is_english),
+            psv_rear_touch: AtomicBool::new(false),
             nds_layout_idx: AtomicUsize::new(0),
             display_profiles: Mutex::new(display_profiles),
             display_rev: AtomicU64::new(0),
@@ -309,6 +319,11 @@ impl Host {
             motion_cal: Mutex::default(),
             input: Mutex::default(),
             dialog_reply: Mutex::default(),
+            pack_settings: Mutex::default(),
+            pack_paths: Mutex::default(),
+            active_wiiu_mods: Mutex::default(),
+            pack_save_lock: Arc::new(Mutex::new(())),
+            bios_rows_cache: Mutex::default(),
         }))
     }
 
@@ -508,14 +523,16 @@ impl Host {
         } else if platform == "3ds" {
             let next =
                 (self.nds_layout_idx.load(Ordering::Acquire) + 1) % THREEDS_LAYOUT_PRESETS.len();
-            let (opt_val, label_en, label_zh) = THREEDS_LAYOUT_PRESETS[next];
-            if set_core_option("citra_layout_option", opt_val).is_ok() {
+            let (layout_val, swap_val, label_en, label_zh) = THREEDS_LAYOUT_PRESETS[next];
+            if set_core_option("citra_layout_option", layout_val).is_ok() {
+                let _ = set_core_option("citra_swap_screen", swap_val);
                 self.nds_layout_idx.store(next, Ordering::Release);
+                self.input.lock().unwrap().set_pointer(None);
                 if en { label_en } else { label_zh }.to_owned()
             } else {
                 let cur = THREEDS_LAYOUT_PRESETS
                     [self.nds_layout_idx.load(Ordering::Acquire) % THREEDS_LAYOUT_PRESETS.len()];
-                if en { cur.1 } else { cur.2 }.to_owned()
+                if en { cur.2 } else { cur.3 }.to_owned()
             }
         } else {
             let next =
@@ -523,12 +540,67 @@ impl Host {
             let (opt_val, label_en, label_zh) = NDS_LAYOUT_PRESETS[next];
             if set_core_option("melonds_screen_layout", opt_val).is_ok() {
                 self.nds_layout_idx.store(next, Ordering::Release);
+                self.input.lock().unwrap().set_pointer(None);
                 if en { label_en } else { label_zh }.to_owned()
             } else {
                 let cur = NDS_LAYOUT_PRESETS
                     [self.nds_layout_idx.load(Ordering::Acquire) % NDS_LAYOUT_PRESETS.len()];
                 if en { cur.1 } else { cur.2 }.to_owned()
             }
+        }
+    }
+
+    pub fn stylus_allowed(&self, platform: &str) -> bool {
+        let idx = self.nds_layout_idx.load(Ordering::Acquire);
+        let cemu_layout = if platform == "wiiu" {
+            core_option_entries()
+                .into_iter()
+                .find(|e| e.key == "cemu_screen_layout1")
+                .map(|e| e.current_value)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        crate::input::stylus_allowed_for_layout(platform, idx, &cemu_layout)
+    }
+
+    pub fn update_wiiu_pack_option(&self, key: &str, value: &str) -> Result<(), String> {
+        let entries = core_option_entries();
+        let snapshot = {
+            let mut guard = self.pack_settings.lock().unwrap();
+            if let Some(packs) = guard.as_mut() {
+                Some(packs.stage_change(key, value, &entries)?)
+            } else {
+                None
+            }
+        };
+        if let Some((path, map)) = snapshot {
+            let lock = Arc::clone(&self.pack_save_lock);
+            let _ = std::thread::Builder::new()
+                .name("retro-pack-save".into())
+                .spawn(move || {
+                    let _guard = lock.lock().unwrap();
+                    let _ = PackSettings::write_snapshot(&path, &map);
+                });
+        }
+        Ok(())
+    }
+
+    pub fn reset_wiiu_pack_options(&self) {
+        let snapshot = self
+            .pack_settings
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(PackSettings::stage_reset);
+        if let Some((path, map)) = snapshot {
+            let lock = Arc::clone(&self.pack_save_lock);
+            let _ = std::thread::Builder::new()
+                .name("retro-pack-save".into())
+                .spawn(move || {
+                    let _guard = lock.lock().unwrap();
+                    let _ = PackSettings::write_snapshot(&path, &map);
+                });
         }
     }
 
@@ -565,6 +637,18 @@ impl Host {
         }
         impl Drop for SessionExitGuard {
             fn drop(&mut self) {
+                set_startup_progress_hook(None);
+                set_warmup_progress_hook(None);
+                self.host.psv_rear_touch.store(false, Ordering::Release);
+                if let Ok(mut g) = self.host.pack_settings.lock() {
+                    *g = None;
+                }
+                if let Ok(mut g) = self.host.pack_paths.lock() {
+                    g.clear();
+                }
+                if let Ok(mut g) = self.host.active_wiiu_mods.lock() {
+                    g.clear();
+                }
                 self.host.session_alive.store(false, Ordering::Release);
                 self.host.ready.store(false, Ordering::Release);
                 if let Ok(mut frame) = self.host.last_frame.lock() {
@@ -578,6 +662,7 @@ impl Host {
                         w.set_saving(false);
                         w.set_waiting(false);
                         w.set_running(false);
+                        w.set_psv_rear_touch(false);
                         w.set_fast_forward(1);
                         w.set_disc_index(0);
                         w.set_disc_total(0);
@@ -585,10 +670,7 @@ impl Host {
                         w.set_frame_display_w(0.0);
                         w.set_frame_display_h(0.0);
                         w.set_running_nearest(true);
-                        w.set_perf_tone(0);
-                        w.set_perf_fps("-- FPS".into());
-                        w.set_perf_platform("".into());
-                        w.set_perf_res("".into());
+                        crate::android::reset_perf_hud(&w, "", "");
                         w.set_status("游戏会话异常中断，已安全退出".into());
                     });
                 }
@@ -654,14 +736,12 @@ impl Host {
                     w.set_saving(false);
                     w.set_waiting(false);
                     w.set_running(false);
+                    w.set_psv_rear_touch(false);
                     w.set_fast_forward(1);
                     w.set_disc_index(0);
                     w.set_disc_total(0);
                     w.set_frame(Image::default());
-                    w.set_perf_tone(0);
-                    w.set_perf_fps("-- FPS".into());
-                    w.set_perf_platform("".into());
-                    w.set_perf_res("".into());
+                    crate::android::reset_perf_hud(&w, "", "");
                     w.set_status(message.into());
                 });
             };
@@ -807,14 +887,112 @@ impl Host {
                 }
             }
         }
+        self.psv_rear_touch.store(false, Ordering::Release);
+        *self.pack_settings.lock().unwrap() = None;
+        self.pack_paths.lock().unwrap().clear();
+        let last_progress_tick = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
+        let ui_prog = ui.clone();
+        let en_prog = self.is_english.load(Ordering::Acquire);
+        let tick_prog = Arc::clone(&last_progress_tick);
+        set_startup_progress_hook(Some(Box::new(move |_step, pct, detail| {
+            let mut last = tick_prog.lock().unwrap();
+            if pct < 80 && last.elapsed() < Duration::from_millis(200) {
+                return;
+            }
+            *last = Instant::now();
+            let text = if detail.is_empty() {
+                if en_prog {
+                    format!("Preparing launch… {pct}%")
+                } else {
+                    format!("正在准备游戏… {pct}%")
+                }
+            } else if en_prog {
+                format!("Extracting archive {pct}% ({detail})")
+            } else {
+                format!("正在解包游戏镜像 {pct}%（{detail}）")
+            };
+            let _ = ui_prog.upgrade_in_event_loop(move |w| {
+                w.set_status(text.into());
+            });
+        })));
+        let ui_warm = ui.clone();
+        let tick_warm = Arc::clone(&last_progress_tick);
+        set_warmup_progress_hook(Some(Box::new(move |_stage, done, total| {
+            let mut last = tick_warm.lock().unwrap();
+            if done < total && last.elapsed() < Duration::from_millis(250) {
+                return;
+            }
+            *last = Instant::now();
+            let text = if total > 0 {
+                if en_prog {
+                    format!("Compiling Wii U shaders {done}/{total}…")
+                } else {
+                    format!("正在编译 Wii U 着色器 {done}/{total}…")
+                }
+            } else if en_prog {
+                "Compiling Wii U shaders…".to_owned()
+            } else {
+                "正在编译 Wii U 着色器…".to_owned()
+            };
+            let _ = ui_warm.upgrade_in_event_loop(move |w| {
+                if w.get_waiting() {
+                    w.set_status(text.into());
+                }
+            });
+        })));
+        let wiiu_pack_store = if platform == "wiiu" {
+            match PackSettings::open(&self.root.join("core-saves").join("wiiu"), &launch_rom) {
+                Ok(mut settings) => {
+                    if let Err(err) = settings.seed_android_botw_defaults_if_missing(&launch_rom) {
+                        eprintln!("[wiiu-packs] botw defaults seed failed: {err}");
+                    }
+                    Some(settings)
+                }
+                Err(err) => {
+                    eprintln!("[wiiu-packs] open failed: {err}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let _wiiu_mods_guard = if platform == "wiiu" {
+            let key = crate::mods::mods_storage_key(&launch_rom, hash);
+            match crate::mods::stage_and_arm_for_launch(
+                &self.root,
+                &launch_rom,
+                &key,
+                &self.root.join("cache"),
+            ) {
+                Ok((guard, active_ids)) => {
+                    *self.active_wiiu_mods.lock().unwrap() = active_ids;
+                    Some(guard)
+                }
+                Err(err) => {
+                    eprintln!("[wiiu-mods] stage failed: {err}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut core_guard = CoreCleanupGuard(
             Some(unsafe { LibretroCore::load(core_lib, profile)? }),
             pending_lib,
         );
+        if let Some(settings) = &wiiu_pack_store {
+            settings.seed();
+        }
+        *self.pack_settings.lock().unwrap() = wiiu_pack_store;
         let core = core_guard.0.as_mut().unwrap();
         let identity = core.identity.clone();
         println!("RetroBox A1 ABI {identity}");
         unsafe { core.load_rom_with_display(&launch_rom, cur_display)? };
+        set_startup_progress_hook(None);
+        if platform == "wiiu" {
+            let paths = pack_paths(&self.root, &core_option_entries());
+            *self.pack_paths.lock().unwrap() = paths;
+        }
         let mut last_ps1_analog = if platform == "ps1" {
             let analog = self.analog_mode.load(Ordering::Acquire);
             let _ = core.set_controller_port_device(0, if analog { 261 } else { 1 });
@@ -841,6 +1019,7 @@ impl Host {
             let _ = set_core_option("melonds_screen_layout", NDS_LAYOUT_PRESETS[0].0);
         } else if platform == "3ds" {
             let _ = set_core_option("citra_layout_option", THREEDS_LAYOUT_PRESETS[0].0);
+            let _ = set_core_option("citra_swap_screen", THREEDS_LAYOUT_PRESETS[0].1);
         }
         let (mut progress, warning) =
             Progress::open(&self.root, platform, hash, &identity, core, slot)?;
@@ -885,10 +1064,7 @@ impl Host {
             if let Some(m) = wiiu_mode {
                 w.set_screen_mode(m.into());
             }
-            w.set_perf_tone(0);
-            w.set_perf_fps("-- FPS".into());
-            w.set_perf_platform(init_badge.into());
-            w.set_perf_res(init_res.into());
+            crate::android::reset_perf_hud(&w, &init_badge, &init_res);
             w.set_running_nearest(init_nearest);
             w.set_frame_display_w(0.0);
             w.set_frame_display_h(0.0);
@@ -907,6 +1083,7 @@ impl Host {
         let delivered = Arc::new(AtomicU64::new(0));
         let mut last_frame = Instant::now();
         let mut first = true;
+        let mut telemetry = crate::telemetry::SystemTelemetry::new();
         let mut audio: Option<AudioOutput> = None;
         let mut focus = false;
         let mut paused = false;
@@ -1034,7 +1211,8 @@ impl Host {
                         health_check = start + Duration::from_secs(2);
                         last_frame = start;
                         report = 0;
-                        baseline = Some((start, sim.tick_count()));
+                        delivered.store(0, Ordering::Relaxed);
+                        baseline = Some((start, 0));
                         let _ = ui.upgrade_in_event_loop(|w| w.set_waiting(false));
                         println!("RetroBox A1 active");
                     }
@@ -1054,6 +1232,7 @@ impl Host {
                     if let Some(command) = command {
                         let exiting = matches!(command, Command::Exit | Command::ForceExit);
                         let saved = matches!(command, Command::Save(_));
+                        let restarted = matches!(command, Command::Restart);
                         let cycled = matches!(command, Command::CycleDisc);
                         let effective = if matches!(command, Command::Exit) && !played {
                             Command::ForceExit
@@ -1066,6 +1245,12 @@ impl Host {
                             forced_exit = is_force;
                             break;
                         }
+                        if restarted && result.is_ok() {
+                            self.input.lock().unwrap().update_full(0, 0, 0, 0, 0, true);
+                            if let Some(a) = &audio {
+                                a.flush();
+                            }
+                        }
                         let updated_slots = (saved && result.is_ok())
                             .then(|| super::catalog::slot_flags(&self.root, platform, hash));
                         let updated_disc = (cycled && result.is_ok()).then(|| sim.disc_status()).flatten();
@@ -1077,6 +1262,9 @@ impl Host {
                             if let Some((idx, total)) = updated_disc {
                                 w.set_disc_index(idx as i32);
                                 w.set_disc_total(total as i32);
+                            }
+                            if restarted && result.is_ok() {
+                                w.set_menu(0);
                             }
                             let msg = match result {
                                 Ok(s) => s,
@@ -1123,8 +1311,11 @@ impl Host {
                     );
                     let _ = env.exception_clear();
                 }
-                let (reset, ports_in, stylus) =
+                let (reset, mut ports_in, stylus) =
                     self.input.lock().unwrap().take_ports_with_pointer();
+                if platform == "psv" && self.psv_rear_touch.load(Ordering::Acquire) {
+                    ports_in[0].held |= 1u16 << retrobox_emulator::keymap::BIT_L2;
+                }
                 if reset {
                     sim.clear_ports();
                     if platform == "flash" && last_kb_mask != 0 {
@@ -1136,6 +1327,7 @@ impl Host {
                         last_kb_mask = 0;
                     }
                 }
+                let stylus = stylus.filter(|_| self.stylus_allowed(platform));
                 let pointer_input = stylus.map(|(x, y)| PointerInput { x, y, pressed: true });
                 let mut pulse = [ControllerInput::default(); MAX_CONTROLLER_PORTS];
                 let mut has_pulse = false;
@@ -1308,12 +1500,18 @@ impl Host {
                 } else {
                     output.pacing_offset_ns()
                 });
-                if let Some((since, ticks)) = baseline {
-                    if since.elapsed() >= Duration::from_secs(1) {
+                if let Some((since, prev_direct)) = baseline {
+                    if since.elapsed() >= Duration::from_millis(500) {
                         let now = Instant::now();
-                        let count = sim.tick_count();
-                        let fps = (count - ticks) as f64 / now.duration_since(since).as_secs_f64();
-                        println!("RetroBox A4 measured={fps:.2} target={:.2}", av.fps);
+                        let direct_count = delivered.load(Ordering::Relaxed);
+                        let fps = (direct_count - prev_direct) as f64 / now.duration_since(since).as_secs_f64();
+                        let tel = telemetry.sample_with(|| {
+                            crate::telemetry::poll_jni_perf(&self.vm, &self.activity)
+                        });
+                        println!(
+                            "RetroBox A4 measured={fps:.2} target={:.2} {} {} {}",
+                            av.fps, tel.cpu, tel.gpu, tel.power
+                        );
                         let (tone, fps_text, res_text) = crate::platforms::format_perf_pill(
                             fps,
                             av.fps,
@@ -1322,11 +1520,9 @@ impl Host {
                             live_res.1,
                         );
                         let _ = ui.upgrade_in_event_loop(move |w| {
-                            w.set_perf_tone(tone);
-                            w.set_perf_fps(fps_text.into());
-                            w.set_perf_res(res_text.into());
+                            crate::android::apply_perf_hud(&w, tone, &fps_text, &res_text, &tel);
                         });
-                        baseline = Some((now, count));
+                        baseline = Some((now, direct_count));
                     }
                 }
                 let elapsed = start.elapsed().as_secs();
@@ -1344,11 +1540,18 @@ impl Host {
                         (elapsed / 10 + 1) * 10
                     };
                 }
-                if frame.width == 0 || frame.height == 0 || pending.swap(true, Ordering::AcqRel) {
+                if frame.width == 0 || frame.height == 0 {
                     continue;
                 }
                 let rev = self.display_rev.load(Ordering::Acquire);
-                if rev != last_display_rev {
+                let display_changed = rev != last_display_rev;
+                if frame.duped && !first && !display_changed {
+                    continue;
+                }
+                if pending.swap(true, Ordering::AcqRel) {
+                    continue;
+                }
+                if display_changed {
                     last_display_rev = rev;
                     cur_display = self
                         .display_profiles
@@ -1358,6 +1561,7 @@ impl Host {
                         .normalize(platform == "nds");
                     frame_processor.reset();
                 }
+                let clear_status = first;
                 if first {
                     first = false;
                     if crate::library::mark_played(&self.root, platform, hash).is_ok() {
@@ -1389,13 +1593,19 @@ impl Host {
                 let dh_log = disp_h as f32 / ui_scale;
                 let flag = pending.clone();
                 let count = delivered.clone();
+                let count_direct = !frame.duped;
                 if ui
                     .upgrade_in_event_loop(move |w| {
                         w.set_frame(Image::from_rgba8(pixels));
                         w.set_running_nearest(nearest);
                         w.set_frame_display_w(dw_log);
                         w.set_frame_display_h(dh_log);
-                        count.fetch_add(1, Ordering::Relaxed);
+                        if clear_status {
+                            w.set_status("".into());
+                        }
+                        if count_direct {
+                            count.fetch_add(1, Ordering::Relaxed);
+                        }
                         flag.store(false, Ordering::Release);
                     })
                     .is_err()

@@ -1,0 +1,51 @@
+# RetroBox Slint UI 组件与外壳规格 v0.4
+
+> 继承 [`slint-component-spec-v0.3.md`](./slint-component-spec-v0.3.md) 及其前序版本中的全部有效组件契约、安全区约束、触摸滚动契约（`mouse-drag-pan-enabled: true` + `changed track-*`）与虚拟手柄多布局规格。
+
+## 1. 页面与弹框层级硬性规则（v0.4 新增）
+
+- **最多只能一层弹框（禁止多层嵌套弹框，可使用下钻设计）**：
+  1. 应用级核心页面通过顶栏主导航页签切换，直接平铺于主视口，不作为全屏弹框存在。
+  2. 复杂工作流（创建房间、选择已入库可联机游戏、单独指定 ROM、扫码/粘贴加入、查看房间与 SAS 审批）采用**页内下钻视图**（`hub -> create / room`）或在**唯一一层模态浮层**内部通过 `kind` / 步骤切换完成，禁止出现「弹框之上再弹框」。
+  3. 从详情抽屉（`DetailPauseOverlay` / `LibraryShell.detail`）或快捷抽屉（`DrawerOverlay`）触发「局域网联机 / LAN Netplay」时，先行关闭原抽屉并直接导航至主导航 `联机` 页签，不叠加额外模态浮层；游玩态开启「查看房间」时先关闭暂停菜单（`pause-open = false` / `menu = 0`）再显示单层 `NetplayRoomOverlay`。
+  4. 调用系统原生 Activity / FileChooser / QR Scanner（如桌面 `NSOpenPanel`、Android `SAF` / `QrScannerActivity`）属于操作系统托管界面，触发前不额外叠加 Slint 确认弹窗。
+
+## 2. 顶栏导航栏（桌面端与 Android 同步）
+
+- 主导航固定为四项顺序：**`首页 | 游戏库 | 联机 | 收藏`**（`Home | Library | Netplay | Favorites`）：
+  - **桌面端** [`app.slint`](../crates/retrobox-ui/ui/app.slint)：`current-page` 为 `"home"` / `"library"` / `"netplay"` / `"favorites"`（外加 `"playing"` 与 `"settings"`），`HeaderPill` 轨道同步扩容至 4 项，`zone == 0` 焦点索引顺序为 `0..=3`（四页签）与 `4..=7`（搜索、云同步、手柄、设置）。
+  - **Android 端** [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint)：顶部居中分段胶囊扩容至 4 项（`tab == 0` 首页、`tab == 1` 游戏库、`tab == 2` 联机、`tab == 3` 收藏），移除顶栏右侧冗余的独立 `LAN` 按钮以保证横竖屏与胶囊条间距充裕；游戏收藏过滤条件统一绑定至 `tab == 3`。
+
+## 3. 局域网联机一级页面与页内下钻（`NetplayPage` / `MobileNetplayPage`）
+
+- 桌面端 [`NetplayPage`](../crates/retrobox-ui/ui/pages/netplay_page.slint) 与 Android 端 [`MobileNetplayPage`](../crates/retrobox-android/src/mobile_netplay.slint) 对齐三态页内下钻结构（`subview`: `"hub"` / `"create"` / `"room"`，无嵌套弹框）：
+  1. **`hub`（大厅与快速加入）**：
+     - 切换至 `联机` 页签立即自动触发后台 mDNS `_retrobox._udp.local.` 扫描，并在停留期间每 6 秒自动增量刷新房间列表（离开页签即停止周期触发）。
+     - 房间卡片 `NetplayRoomCard` 展示房主昵称、游戏名、平台徽章、核心名称与直连端点（`IP:端口`）及证书短指纹；点击**「快速加入」**即自动填入端点与发布指纹，经 QUIC TLS 1.3 + Path B 6 位 SAS 双向确认加入房间并下钻至 `room` 视图。
+     - 同屏提供「邀请码加入（`rbnp1:` + 剪贴板粘贴）」与「地址直连（Path B）」切换；Android 端额外提供**「扫码便捷加入」**按钮直启原生 `Camera2` / 相册二维码扫描器，识别后自动填入并发起入房。
+  2. **`create`（创建房间下钻页）**：
+     - 顶部提供 `← 返回大厅` 导航与昵称、延迟 `D=0..6`、网卡选择、「附近可见（默认随私网网卡开启）」与**「创建房间」**操作。
+     - 下方自动展示从当前游戏库筛选出的**「推荐可联机游戏」**（`NetplayRecommendGame`，实时同步 `lan-supported` 条目，优先按近期游玩/平台排序），并紧邻提供**「单独指定 ROM…」**入口调用文件选择器导入单卡带，选中任意条目立即后台校验 SHA-256 与运行档案并更新顶部摘要。
+  3. **`room`（在房大厅下钻页）**：
+     - 房主与客机复用现有完整配对、QR 二维码、10 分钟有效期倒计时、Path B 待审 6 位 SAS 置顶横幅、客机库自动匹配/缺失 ROM 补选、`1P/2P` 席位、测输入/换座/RTT 测速/准备与开始联机对战功能（移动端竖屏 `room` 席位卡片区增高至 `436px` 以兼容多席位按钮不裁切）。
+- **跨端 `Flickable` 顶边对齐与矢量切网卡箭头约束**：
+  - 移动端/桌面端 `NetplayPage`、`MobileNetplayPage` 的可滚动面板内层包装节点须显式绑定 `x: 0px; y: 0px; width: <scroll>.content-width; height: <scroll>.content-height;`（避免 Slint `Flickable` 默认居中造成顶部大段空白）；移动端 `two-row-hdr` 仅在 `!root.wide && root.eff-view == "hub"` 时启用 `80px` 双行头，其余子视图保持 `40px` 紧凑单行头。
+  - [`PillButton`](../crates/retrobox-ui/ui/components/pill_button.slint) 新增可选 `icon` 属性；联机建房页网卡左右切换钮统一使用 `"chevron-left"` / `"chevron-right"` 矢量路径图标替代易在移动精简字库缺失的 `◀` / `▶`。
+
+## 4. Android 对齐细节与单层交互补充
+
+- **`GameRow` 与详情抽屉**：[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 中的 `GameRow` 与桌面端对齐新增 `lan-supported` 与 `bios-missing`：`局域网联机建房` 入口仅在 `lan-supported` 为真时展示；若所属平台缺失必需 BIOS，详情抽屉显示警告胶囊并一键关闭抽屉跳转 `MobileSettings` `section = 3`（保持零多层弹窗）。
+- **核心选项与画面设置复用**：[`CoreOptionsOverlay`](../crates/retrobox-ui/ui/pages/core_options_overlay.slint) 在 Android 端绑定 `wiiu: root.active-platform == "wiiu"` 与 `cemu_zgp_*` 折叠树；[`GfxOverlay`](../crates/retrobox-ui/ui/pages/gfx_overlay.slint) 对 `ps2`/`psv` 自动识别 13 行（含 `各向异性过滤` + 3 项色彩调节）渲染 `1` 项平台附加参数。
+- **暂停抽屉与移动端设置扩充**：[`android.rs`](../crates/retrobox-android/src/android.rs) 暂停抽屉新增单机 `重新开始`、Wii U `图形包与核心` 标题与 PSV `背部触控 (L2)` 开关；[`MobileDialogs`](../crates/retrobox-android/src/mobile_dialogs.slint) 的单层 `slots` 弹窗支持删除选中本地手动/自动槽位；[`MobileSettings`](../crates/retrobox-android/src/mobile_settings.slint) 常规区新增音量/静音调节、游戏库区新增二步确认「清理失效 / 清空封面 / 清空游戏」（无需二次弹窗）、BIOS 区新增「全部 / 缺失 / 已有」筛选行与 `BiosRow.platform-id` 精确匹配。
+
+## 5. Android 遥测胶囊、Wii U Switch Pro 按键与紧凑 Mod 浮层（2026-12-29 增补）
+
+- **顶栏紧凑性能监控胶囊（[`android.rs`](../crates/retrobox-android/src/android.rs#L718-L798)）**：
+  - 主指标区沿用与桌面端一致的直出核心帧率口径（`perf-fps` 与 `94%/76%` 健康色调 `perf-tone`）、`perf-platform`、`perf-res` 与 `fast-forward` 倍速徽标。
+  - 追加 Android 系统遥测三段（`perf-cpu` 含热态 `perf-thermal-warn` >= `Moderate` 变红并追加 `·热`、`perf-gpu` 负载百分比或 GPU 热敏温度°C、`perf-power` 电池功耗 `W` 及 `perf-power-charging` 充电蓝色标识）。
+  - 横屏保持 `24px` 单行居中；竖屏含遥测文本时切换 `40px` 双行胶囊（主行帧率/平台/分辨率，副行 `CPU · GPU · 功耗`），并将画面区起点 [`view-y`](../crates/retrobox-android/src/android.rs#L171) 自动让位至 `top-edge + 90px` 防止遮挡游戏内容。
+- **Wii U Switch Pro 虚拟手柄（[`NesVirtualPad`](../crates/retrobox-ui/ui/components/virtual_pad.slint#L358-L476) `Layout 7`）**：
+  - 对应 `PadLayout::SwitchPro = 7`（[`platforms.rs`](../crates/retrobox-android/src/platforms.rs#L23-L25)），面向 `wiiu` 默认启用：顶部四角 `L / ZL / ZR / R`，左区非对称左上 `L-Stick` + 左下十字键，右区右上任天堂 `X / Y / A / B` + 右下 `R-Stick`，底部 `L3 / − / + / R3` 功能栏，`use-switch` 自动切换 Nintendo 键标并保留 `切屏·电视 / GamePad` 入口。
+- **单层 [`WiiuModsOverlay`](../crates/retrobox-ui/ui/pages/wiiu_mods_overlay.slint#L7-L94)（Android `menu == 8`）**：
+  - 详情抽屉与游玩暂停抽屉触发 `open-wiiu-mods` 时均先收起原抽屉（`detail-index = -1` / `menu = 0 -> 8`），严格遵守最多一层弹框原则；Android 隐藏桌面本地文件选择器（`show-external-pickers: false`），专注启用/禁用、优先级上移/下移、覆盖冲突摘要与重新扫描。
+  - 新增 `short: self.height < 460px` 横屏矮视口布局（忽略顶部安全区额外留白并收紧表头至 `52px`、缩减列表行与间距），保证小米 15（`2670×1200`）横屏下摘要条、Mod 列表项与底部「重新扫描 / 完成」全量完整显示无裁切。

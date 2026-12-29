@@ -46,6 +46,9 @@ pub enum Command {
     RefreshCovers,
     Remove(usize, String, String),
     Erase(String, String),
+    CleanLibrary,
+    RemoveAllCovers,
+    RemoveAllGames,
 }
 
 type Job = (Arc<Host>, Weak<StartupWindow>, Command);
@@ -244,6 +247,15 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                         Command::Remove(index, p, hash) => library::remove(&host.root, &p, &hash)
                             .map(|_| Change::Removed(index))
                             .map_err(|_| "移除失败，请重试".to_string()),
+                        Command::CleanLibrary => library::clean_library(&host.root)
+                            .map(Change::Cleaned)
+                            .map_err(|e| format!("清理失败：{e}")),
+                        Command::RemoveAllCovers => library::remove_all_covers(&host.root)
+                            .map(Change::CoversCleared)
+                            .map_err(|e| format!("移除封面失败：{e}")),
+                        Command::RemoveAllGames => library::remove_all_games(&host.root)
+                            .map(Change::GamesCleared)
+                            .map_err(|e| format!("移除游戏失败：{e}")),
                     };
                     if let Some((online, announce)) = backfill {
                         schedule_cover_backfill(&host, &ui, online, announce);
@@ -282,6 +294,9 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
         Command::Import | Command::ImportFolder => "正在导入…",
         Command::ImportBios(_) => "正在扫描/导入 BIOS 固件…",
         Command::RefreshCovers => "正在启动封面补全…",
+        Command::CleanLibrary => "正在清理失效条目与残留…",
+        Command::RemoveAllCovers => "正在移除全部游戏封面…",
+        Command::RemoveAllGames => "正在清空游戏库条目…",
         _ => "正在更新游戏库…",
     };
     w.set_importing(importing);
@@ -330,15 +345,24 @@ enum Change {
         note: Option<String>,
     },
     Removed(usize),
+    Cleaned(usize),
+    CoversCleared(usize),
+    GamesCleared(usize),
     Message(&'static str),
 }
 
-fn bios_row_model(rows: Vec<AndroidBiosRow>) -> Vec<BiosRow> {
-    rows.into_iter()
+pub fn filtered_bios_rows(rows: &[AndroidBiosRow], mode: i32) -> Vec<BiosRow> {
+    rows.iter()
+        .filter(|r| match mode {
+            1 => !r.ready || r.invalid_size,
+            2 => r.ready,
+            _ => true,
+        })
         .map(|r| BiosRow {
+            platform_id: r.platform.into(),
             platform: r.platform_name.into(),
             name: r.name.into(),
-            detail: r.detail.into(),
+            detail: r.detail.clone().into(),
             ready: r.ready,
             required: r.required,
             invalid: r.invalid_size,
@@ -414,13 +438,23 @@ pub fn sync_platform_cards(w: &StartupWindow) {
     } else {
         w.set_platform_cards(std::rc::Rc::new(VecModel::from(cards)).into());
     }
+    super::netplay::refresh_recommended_games(w);
 }
 
-fn row(g: Game) -> GameRow {
+fn missing_bios_for(rows: &[AndroidBiosRow], platform: &str) -> bool {
+    rows.iter()
+        .any(|r| r.platform == platform && r.required && !r.ready)
+}
+
+fn row(g: Game, bios_missing: bool) -> GameRow {
     let badge = crate::platforms::display_badge(&g.platform, &g.ext);
     let icon = crate::platforms::icon_name(&g.platform);
     let core = crate::platforms::find(&g.platform).map_or("RetroBox", |p| p.core_name);
     let art_color = platform_art_color(&g.platform);
+    let lan_supported = super::netplay::is_lan_eligible_ext(
+        &g.platform,
+        &g.ext.to_ascii_lowercase(),
+    );
     let detail = format!("{badge}   ·   {} KiB   ·   {}", g.bytes.div_ceil(1024), &g.hash[..8]);
     GameRow {
         key: g.title.to_lowercase().into(),
@@ -432,6 +466,8 @@ fn row(g: Game) -> GameRow {
         core: core.into(),
         ext: g.ext.into(),
         favorite: g.favorite,
+        lan_supported,
+        bios_missing,
         art_color,
         cover: Default::default(),
         detail: detail.into(),
@@ -476,22 +512,26 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
             w.set_landscape(prefs.landscape);
             w.set_audio_volume(prefs.volume.min(100) as i32);
             w.set_audio_muted(prefs.muted);
+            let mode = w.get_bios_filter_mode();
+            let bios_ui_rows = filtered_bios_rows(&bios_rows, mode);
             w.set_bios_summary(bios_summary.into());
             w.set_bios_ok_req(bios_ok_req as i32);
             w.set_bios_total_req(bios_total_req as i32);
-            w.set_bios_rows(std::rc::Rc::new(VecModel::from(bios_row_model(bios_rows))).into());
-            host.set_volume(prefs.volume.min(100).into());
-            host.set_muted(prefs.muted);
             let rows = entries
                 .into_iter()
                 .map(|(g, p)| {
-                    let mut r = row(g);
+                    let miss = missing_bios_for(&bios_rows, &g.platform);
+                    let mut r = row(g, miss);
                     if let Some(p) = p {
                         r.cover = slint::Image::from_rgb8(p);
                     }
                     r
                 })
                 .collect::<Vec<_>>();
+            *host.bios_rows_cache.lock().unwrap() = bios_rows;
+            w.set_bios_rows(std::rc::Rc::new(VecModel::from(bios_ui_rows)).into());
+            host.set_volume(prefs.volume.min(100).into());
+            host.set_muted(prefs.muted);
             model.set_vec(rows);
             sync_platform_cards(w);
             String::new()
@@ -503,10 +543,22 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
             rows,
             report,
         }) => {
+            let mode = w.get_bios_filter_mode();
+            let bios_ui_rows = filtered_bios_rows(&rows, mode);
             w.set_bios_summary(summary.into());
             w.set_bios_ok_req(ok_req as i32);
             w.set_bios_total_req(total_req as i32);
-            w.set_bios_rows(std::rc::Rc::new(VecModel::from(bios_row_model(rows))).into());
+            for i in 0..model.row_count() {
+                if let Some(mut g) = model.row_data(i) {
+                    let miss = missing_bios_for(&rows, g.platform.as_str());
+                    if g.bios_missing != miss {
+                        g.bios_missing = miss;
+                        model.set_row_data(i, g);
+                    }
+                }
+            }
+            *host.bios_rows_cache.lock().unwrap() = rows;
+            w.set_bios_rows(std::rc::Rc::new(VecModel::from(bios_ui_rows)).into());
             report
         }
         Ok(Change::Favorite(i, v)) => {
@@ -555,10 +607,7 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
                     w.set_active_platform(platform.into());
                     w.set_active_hash(hash.into());
                     w.set_active_title(title.into());
-                    w.set_perf_tone(0);
-                    w.set_perf_fps("-- FPS".into());
-                    w.set_perf_platform(badge.into());
-                    w.set_perf_res("".into());
+                    crate::android::reset_perf_hud(&w, badge, "");
                     w.set_waiting(true);
                     w.set_running(true);
                     let notice = note.unwrap_or_default();
@@ -577,6 +626,48 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
             model.remove(index);
             sync_platform_cards(w);
             "已移除副本，保留存档".into()
+        }
+        Ok(Change::Cleaned(n)) => {
+            let en = w.get_is_english();
+            if en {
+                if n == 0 {
+                    "Library already clean".into()
+                } else {
+                    format!("Cleaned {n} invalid/temp entries")
+                }
+            } else if n == 0 {
+                "游戏库已清洁，未发现残留条目".into()
+            } else {
+                format!("已清理 {n} 项失效或残留条目")
+            }
+        }
+        Ok(Change::CoversCleared(n)) => {
+            for i in 0..model.row_count() {
+                if let Some(mut g) = model.row_data(i) {
+                    if g.cover.size().width > 0 {
+                        g.cover = Default::default();
+                        model.set_row_data(i, g);
+                    }
+                }
+            }
+            let en = w.get_is_english();
+            if en {
+                format!("Removed {n} cached covers")
+            } else {
+                format!("已移除 {n} 张缓存封面（保留 ROM 与存档）")
+            }
+        }
+        Ok(Change::GamesCleared(n)) => {
+            w.set_detail(-1);
+            w.set_confirm(0);
+            model.set_vec(Vec::new());
+            sync_platform_cards(w);
+            let en = w.get_is_english();
+            if en {
+                format!("Removed {n} games from library")
+            } else {
+                format!("已从库内移除 {n} 款游戏（保留存档与 BIOS）")
+            }
         }
         Ok(Change::Report(s)) => s,
         Ok(Change::Message(s)) => s.into(),
@@ -600,7 +691,13 @@ pub fn push_game_if_missing(w: &StartupWindow, game: Game) {
                 }
             }
         }
-        model.push(row(game));
+        let bios_cache = w.get_bios_rows();
+        let miss = (0..bios_cache.row_count()).any(|bi| {
+            bios_cache
+                .row_data(bi)
+                .is_some_and(|b| b.platform_id.as_str() == game.platform && b.required && !b.ready)
+        });
+        model.push(row(game, miss));
         sync_platform_cards(w);
     }
 }
@@ -614,6 +711,7 @@ pub fn update_cover_by_key(w: &StartupWindow, platform: &str, hash: &str, bytes:
                 if g.platform.as_str() == platform && g.hash.as_str() == hash {
                     g.cover = slint::Image::from_rgb8(pixels);
                     model.set_row_data(i, g);
+                    super::netplay::refresh_recommended_games(w);
                     break;
                 }
             }

@@ -1,6 +1,7 @@
 use super::{session::Host, StartupWindow};
 use crate::input::{
-    hit_layout_rich, left_stick_axes, map_viewport_pointer, n64_c_pad_axes, Controls, HitResult,
+    hit_layout_rich, left_stick_axes_for, map_viewport_pointer, right_stick_axes_for, Controls,
+    HitResult,
 };
 use slint::{
     platform::{Key, PointerEventButton, WindowEvent},
@@ -295,11 +296,11 @@ pub fn bind(w: &StartupWindow, host: &Arc<Host>) {
                         }
                     },
                     1 if c.owns_left_stick(id) => {
-                        let (lx, ly) = left_stick_axes(rx_rel, ry_rel, unit, 42.0);
+                        let (lx, ly) = left_stick_axes_for(layout, rx_rel, ry_rel, unit, 42.0);
                         c.touch_left_analog(id, Some((lx, ly)));
                     }
                     1 if c.owns_right_stick(id) => {
-                        let (rx, ry) = n64_c_pad_axes(rx_rel, ry_rel, pad_w, unit, 42.0);
+                        let (rx, ry) = right_stick_axes_for(layout, rx_rel, ry_rel, pad_w, unit, 42.0);
                         c.touch_right_analog(id, Some((rx, ry)));
                     }
                     1 if c.has(id) => match hit_layout_rich(rx_rel, ry_rel, pad_w, unit, pad_h, layout, analog_mode) {

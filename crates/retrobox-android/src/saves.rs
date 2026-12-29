@@ -36,6 +36,31 @@ pub fn erase(root: &Path, platform: &str, game: &str) -> Result<(), String> {
     fs::remove_dir_all(tombstone).map_err(disk)
 }
 
+pub fn delete_slot(root: &Path, platform: &str, game: &str, slot: u32) -> Result<bool, String> {
+    validate_key(platform, game)?;
+    if slot >= 10 && slot != AUTO_SLOT && slot != BATTERY {
+        return Ok(false);
+    }
+    let dir = root.join("saves").join(platform).join(game);
+    if !dir.try_exists().map_err(disk)? {
+        return Ok(false);
+    }
+    let base = match slot {
+        BATTERY => dir.join("battery"),
+        0..=9 | AUTO_SLOT => dir.join(format!("slot-{slot}")),
+        _ => return Ok(false),
+    };
+    let mut deleted = false;
+    for path in [base.clone(), base.with_extension("prev")] {
+        match fs::remove_file(&path) {
+            Ok(()) => deleted = true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(disk(e)),
+        }
+    }
+    Ok(deleted)
+}
+
 pub struct Store {
     dir: PathBuf,
     platform: String,
@@ -360,6 +385,11 @@ mod tests {
         let foreign = Store::open(dir.path(), "nes", &"b".repeat(64), "fceu@1").unwrap();
         fs::copy(db.path(0), foreign.path(0)).unwrap();
         assert!(foreign.load(0).is_err());
+
+        db.commit(2, vec![7, 8]).unwrap();
+        assert!(delete_slot(dir.path(), "nes", &"a".repeat(64), 2).unwrap());
+        assert_eq!(db.load(2).unwrap(), None);
+        assert!(!delete_slot(dir.path(), "nes", &"a".repeat(64), 2).unwrap());
     }
 
     #[test]

@@ -364,3 +364,10 @@ python3 -B prototype/scripts/lan_accept.py compare host.json guest.json --deskto
 - MAME 2003-Plus 457f5c7 的 PGM 机台在锁存日历时读取主机本地时间。隔离联机进程在装载游戏后、预热前，通过该版本的 16 位程序空间处理接口为 CPU 0 的 `0xc00006–0xc00007` 注册[模拟日历](../crates/retrobox-emulator/src/libretro/pgm_clock.rs)。从 2000-01-01 零时开始，每 60 个已执行帧推进一秒。等待、暂停和宿主时区不影响时钟。不改变系统时间、单机模式或其他机台。时钟版本计入机台选项摘要，缺少接口时停止加载。
 - 本地预检保留核心明确报告的缺件名称，最多显示六项，过滤路径。缺少 ROM 内部文件时仍要求使用完整匹配的归档，不补写占位内容。
 - 运行 `RETROBOX_MEDIA_SETS=kov,orlegend,mpatrolut,bonzeadv cargo test -p retrobox-app --test lan_netplay arcade_media_cold_start -- --ignored` 可复测。先设置 `RETROBOX_ARCADE_DIR` 指向自备归档。每个样本在两次冷启动之间比较依赖摘要、预热后的状态和 SRAM，随后注入两端投币与开始输入，每 60 帧检查一次，持续 600 帧。也可指定有完整依赖的 CHD 游戏集名。
+
+## v0.4 一级 `联机` 页签、跨端 mDNS 发现对齐与实机对战（2026-12-29）
+
+- **单层弹框与页内下钻**：桌面端 [`NetplayPage`](../crates/retrobox-ui/ui/pages/netplay_page.slint) 与 Android [`MobileNetplayPage`](../crates/retrobox-android/src/mobile_netplay.slint) 将联机大厅提升至主导航第 3 个页签（`首页 | 游戏库 | 联机 | 收藏`），以页内 `hub -> create -> room` 三态替代模态建房弹窗；详情页与快捷抽屉先关闭抽屉再切换至 `联机`，游玩态查看房间先关闭暂停层再展示单层 `NetplayRoomOverlay`（始终 `<= 1` 层模态）。
+- **自动扫描、推荐可联机游戏与单独指定 ROM**：进入 `联机` 页签立即后台扫描 `_retrobox._udp.local.` 并每 6 秒定时刷新；`create` 下钻自动推荐当前游戏库可联机条目并保留「单独指定 ROM…」文件/SAF 选择。两端通过共享 [`retrobox_netplay::lobby`](../crates/retrobox-netplay/src/lobby.rs)（`v=1`、`free=1`、`host`、`game`、`plat`、`core` 与仅用于 Path B 一键拨号的短期证书指纹 `fp`；绝不广播 ROM SHA-256 与邀请码）实现跨系统发现互通，Android [`MainActivity.java`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) 在浏览与建房期间申请 `WifiManager.MulticastLock`。
+- **Android 离线二维码扫码**：[`retrobox_netplay::qr_decode`](../crates/retrobox-netplay/src/qr_decode.rs)（纯 Rust 自适应二值化、单应矫正、BCH 格式纠错与 Ver 1–16 Reed-Solomon 解码，`4 passed`）配合 [`QrScannerActivity.java`](../platforms/android/app/src/main/java/com/retrobox/QrScannerActivity.java)（`Camera2` `YUV_420_888` 紧凑 Y 平面 + 相册选图兜底）实现纯本地离线扫码加入。
+- **Mac ↔ 小米 15 真实无线联机实测**：Mac（`192.168.1.4`）创建《最终幻想 1 - 黑暗篇》（`NES · FCEUmm`，SHA-256 `ffc36fcc05ba`）公开房，小米 15（`38a4fe3d` / `192.168.1.3`）经 `_retrobox._udp.local.` 自动发现并点击「加入」，双方核对 **Path B `SAS: 110555`** 批准后库内自动按摘要命中同一 ROM，RTT 探测 `p50 5.9 ms · p99 34.6 ms · D=2`，隔离对战实测推进至 **校验帧 `#9119`（`61.2 FPS`、零失步）** 并验证暂停查看房间与清洁离房。

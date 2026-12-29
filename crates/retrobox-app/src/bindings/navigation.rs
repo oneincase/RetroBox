@@ -758,8 +758,16 @@ pub(super) fn bind_navigation_and_settings(
                     rebuild_grid(&ui);
                 }
                 let nav_started = std::time::Instant::now();
+                if page == "netplay" && ui.get_netplay_subview().is_empty() {
+                    ui.set_netplay_subview("hub".into());
+                }
                 ui.set_current_page(page.clone());
                 ui.set_pause_open(false);
+                ui.set_detail_open(false);
+                ui.set_drawer_open(false);
+                if page == "netplay" {
+                    ui.invoke_netplay_enter_tab();
+                }
                 if refresh {
                     refresh_library(&ui, &library, &engine, &ui.get_library_query());
                 }

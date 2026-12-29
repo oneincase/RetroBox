@@ -77,7 +77,7 @@ export component MobileDialogs inherits Rectangle {
                 (root.kind == "conflict" || root.kind == "prelaunch-conflict") ? 276px :
                 (root.kind == "import-mode" || root.kind == "bios-mode") ? 216px :
                 root.kind == "sync-hub" ? 452px :
-                root.kind == "slots" ? 388px : 336px);
+                root.kind == "slots" ? 434px : 336px);
             x: (parent.width - self.width) / 2;
             y: root.has-text-input
                 ? max(root.top-inset + 12px, min((parent.height - self.height) * 0.28, parent.height - self.height - root.bottom-inset - 12px))
@@ -124,7 +124,7 @@ export component MobileDialogs inherits Rectangle {
                     : (root.kind == "conflict" || root.kind == "prelaunch-conflict") ? 198px
                     : (root.kind == "import-mode" || root.kind == "bios-mode") ? 136px
                     : root.kind == "sync-hub" ? 446px
-                    : root.kind == "slots" ? 312px
+                    : root.kind == "slots" ? 358px
                     : max(120px, root.backup-items.length * 56px + 56px);
 
                 if root.kind == "rename" : Rectangle {
@@ -336,7 +336,7 @@ export component MobileDialogs inherits Rectangle {
                 }
 
                 if root.kind == "slots" : Rectangle {
-                    width: parent.width; height: 312px;
+                    width: parent.width; height: 358px;
                     HorizontalLayout {
                         y: 0px; width: parent.width; height: 58px; spacing: 10px;
                         Rectangle {
@@ -399,6 +399,11 @@ export component MobileDialogs inherits Rectangle {
                             horizontal-stretch: 1; accent: true; label: UiText.tx(root.is-english, "Sync Selected", "立即同步所选");
                             clicked => { root.submit(root.chosen-slot + "", "", ""); }
                         }
+                    }
+                    if root.chosen-slot == 99 || (root.chosen-slot >= 0 && root.chosen-slot < 10 && root.slots.length == 10 && root.slots[root.chosen-slot]) : PillButton {
+                        y: 294px; width: parent.width; height: 40px;
+                        label: UiText.tx(root.is-english, "Delete Local Slot", "删除本机所选槽位存档");
+                        clicked => { root.submit(root.chosen-slot + "", "delete", ""); }
                     }
                 }
 

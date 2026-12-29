@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 pub enum Command {
     Save(u32),
     Load(u32),
+    Restart,
     CycleDisc,
     Exit,
     ForceExit,
@@ -167,6 +168,10 @@ impl Progress {
             Command::Save(slot) => {
                 self.save(sim, slot)?;
                 Ok(format!("已保存到槽位 {slot}"))
+            }
+            Command::Restart => {
+                sim.restart()?;
+                Ok("已重新开始游戏".into())
             }
             Command::CycleDisc => {
                 let Some((cur, total)) = sim.disc_status() else {
