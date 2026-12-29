@@ -771,6 +771,12 @@ fn build_selection(
             options.push(("cemu_render_ahead", "enabled"));
             options.push(("cemu_log_to_file", "disabled"));
             options.push(("cemu_audio_thread", "disabled"));
+            if matches!(host_os, HostOs::Android | HostOs::HarmonyOs) {
+                options.push(("cemu_cpu_mode", "multicore_recompiler"));
+                options.push(("cemu_thread_quantum", "100000"));
+                options.push(("cemu_gx2drawdone_sync", "disabled"));
+                options.push(("cemu_vk_accurate_barriers", "disabled"));
+            }
             match backend {
                 CoreRenderBackend::Metal => options.push(("cemu_gpu_api", "Metal")),
                 CoreRenderBackend::Vulkan => options.push(("cemu_gpu_api", "Vulkan")),

@@ -21,10 +21,9 @@ pub use instance::{
 pub use negotiation::new_with_negotiation;
 pub use queue_lock::QueueStats;
 pub use readback::{
-    advance_sync_index, install, installed_device_name, interface_pointer, queue_stats,
-    readback_current, readback_current_into, readback_current_or_repeat, take_frontend,
-    vulkan_available, FrontendSlot, ReadbackDelivery,
-    VulkanFrontend,
+    advance_sync_index, frames_identical, install, installed_device_name, interface_pointer,
+    queue_stats, readback_current, readback_current_into, readback_current_or_repeat,
+    take_frontend, vulkan_available, FrontendSlot, ReadbackDelivery, VulkanFrontend,
 };
 
 #[cfg(test)]
@@ -353,5 +352,22 @@ mod device_tests {
                 assert!(!error.reason.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn frames_identical_detects_diff_across_all_bytes_and_sizes() {
+        let a = vec![42u8; 4096];
+        let b = vec![42u8; 4096];
+        assert!(frames_identical(&a, &b));
+
+        let mut c = b.clone();
+        c[17] = 99;
+        assert!(!frames_identical(&a, &c));
+
+        let mut d = b.clone();
+        d[4095] = 0;
+        assert!(!frames_identical(&a, &d));
+
+        assert!(!frames_identical(&a, &b[..2048]));
     }
 }

@@ -21,6 +21,8 @@ pub struct FrameSlot {
     pub staging_size: vk::DeviceSize,
     /// 持久映射的 host-visible staging 指针（避免每帧重复 vkMapMemory/vkUnmapMemory）。
     pub mapped_ptr: *mut u8,
+    /// Staging buffer lacks `HOST_COHERENT_BIT` and must invalidate CPU caches before reads.
+    pub staging_needs_invalidate: bool,
     /// 上一帧提交时用的宽度/高度/格式（供 1 帧流水线异步回读复用）。
     pub width: u32,
     pub height: u32,
@@ -62,12 +64,19 @@ pub fn copy_bgra_to_rgba_opaque(src: &[u8], dst: &mut [u8]) {
     }
 }
 
-/// 单遍流式拷贝 RGBA8 → 不透明 RGBA8（alpha 强制 255）。
+/// 单遍流式拷贝 RGBA8 → 不透明 RGBA8（alpha 强制 255；双像素 64-bit 打包便于 ARM64/NEON 与 x64 SIMD 向量化）。
 pub fn copy_rgba_opaque(src: &[u8], dst: &mut [u8]) {
     let n = src.len().min(dst.len()) & !3;
-    for (s, d) in src[..n].chunks_exact(4).zip(dst[..n].chunks_exact_mut(4)) {
-        let px = u32::from_le_bytes([s[0], s[1], s[2], s[3]]) | 0xFF00_0000;
+    let pairs = n & !7;
+    for (s, d) in src[..pairs].chunks_exact(8).zip(dst[..pairs].chunks_exact_mut(8)) {
+        let px = u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
+            | 0xFF00_0000_FF00_0000;
         d.copy_from_slice(&px.to_le_bytes());
+    }
+    if pairs < n {
+        let px = u32::from_le_bytes([src[pairs], src[pairs + 1], src[pairs + 2], src[pairs + 3]])
+            | 0xFF00_0000;
+        dst[pairs..pairs + 4].copy_from_slice(&px.to_le_bytes());
     }
 }
 

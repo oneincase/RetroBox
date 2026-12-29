@@ -1,0 +1,28 @@
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -321,6 +321,9 @@
+ else
+    FLAGS += -O2 -DNDEBUG
+ endif
++ifneq ($(EXTRA_FLAGS),)
++   FLAGS += $(EXTRA_FLAGS)
++endif
+ 
+ ifneq ($(LTO),)
+    FLAGS   += $(LTO)
+diff --git a/src/libretro/CemuLibretro.cpp b/src/libretro/CemuLibretro.cpp
+--- a/src/libretro/CemuLibretro.cpp
++++ b/src/libretro/CemuLibretro.cpp
+@@ -7901,7 +7901,11 @@
+ 	// time, as standalone gives it (NNshi); waiting 72 % of it (the old fixed
+ 	// 12 ms at 60 Hz) measured no faster on a PC or a phone.
+ 	{
++#if defined(__ANDROID__)
++		const auto frameTime = std::chrono::microseconds((int64_t)((s_render_ahead ? 600000.0 : 1000000.0) / s_output_fps));
++#else
+ 		const auto frameTime = std::chrono::microseconds((int64_t)(1000000.0 / s_output_fps));
++#endif
+ #ifdef ENABLE_OPENGL
+ 		if (Latte_IsGpuCothread())
+ 		{

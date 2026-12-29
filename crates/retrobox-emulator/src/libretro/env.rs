@@ -51,6 +51,7 @@ pub(super) unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> 
         0x52425750 if !data.is_null() => {
             let [stage, done, total] = unsafe { data.cast::<[u32; 3]>().read_unaligned() };
             crate::runtime::core_process::report_warmup(stage, done, total);
+            super::callbacks::report_warmup(stage, done, total);
             true
         }
         ENV_GET_VARIABLE if !data.is_null() => {

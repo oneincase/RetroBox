@@ -1089,7 +1089,7 @@ build_cemu() {
     build=$(mktemp -d "$work/build.XXXXXX")
     trap 'rm -rf "$build"' RETURN
     tar -cf - -C "$cache" --exclude=".git" . | tar -xf - -C "$build"
-    for p in 04-addon-titles 06-runtime-mods 07-shader-warmup; do
+    for p in 04-addon-titles 06-runtime-mods 07-shader-warmup 08-android-perf; do
         patch -d "$build" -p1 < "$script_dir/cemu-libretro-$p.patch"
     done
     if [[ ! -f "$work/source-bundle.tgz" ]]; then
@@ -1102,9 +1102,9 @@ build_cemu() {
             .
         mv "$bundle_tmp" "$work/source-bundle.tgz"
     fi
-    local cemu_dbg=""
+    local cemu_dbg="-O3"
     if [[ ${RETROBOX_ANDROID_UNSTRIPPED_CORE:-0} == 1 ]]; then
-        cemu_dbg="-g"
+        cemu_dbg="-O2 -g"
     fi
     local ndk_prebuilt
     ndk_prebuilt=$(dirname "$llvm_bin")
@@ -1122,7 +1122,7 @@ build_cemu() {
         "$llvm_bin/llvm-strip" --strip-unneeded "$dst"
     fi
     cp "$build/LICENSE.txt" "$lic_dir/LICENSE.txt"
-    for p in 04-addon-titles 06-runtime-mods 07-shader-warmup; do
+    for p in 04-addon-titles 06-runtime-mods 07-shader-warmup 08-android-perf; do
         cp "$script_dir/cemu-libretro-$p.patch" "$lic_dir/"
     done
     cp "$script_dir/build-cores-android.sh" "$lic_dir/"

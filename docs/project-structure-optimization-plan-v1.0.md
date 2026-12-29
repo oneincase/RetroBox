@@ -213,3 +213,7 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
 1. 同步更新 `docs/kickoff-status-v1.0.md`（记录实际变更与当次 `cargo test --workspace` 实测数据）。
 2. 同步更新 `docs/final-development-plan-v1.0.md` §7「工程结构」差距表，以及本文对应阶段状态。
 3. 若涉及 `ARC-001`–`ARC-003` 或打包任务完结，同步更新 `docs/final-development-backlog-v1.0.md` 与 `.csv`。
+
+## 7. 跨端复用提取增量（2026-12-29）
+
+- 新增 [`crates/retrobox-emulator/src/wiiu_packs.rs`](../crates/retrobox-emulator/src/wiiu_packs.rs) 统一承载 Wii U `PackSettings`、`pack_paths` 与 `build_pack_tree_rows`，消除桌面 [`graphic_packs.rs`](../crates/retrobox-emulator/src/core_process/graphic_packs.rs)/[`pack_tree.rs`](../crates/retrobox-app/src/bindings/pack_tree.rs) 与 Android 宿主之间的重复实现；同步在 [`callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs) 抽取通用 `set_warmup_progress_hook` 与在 [`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs) 补齐 `SimThread::restart`。

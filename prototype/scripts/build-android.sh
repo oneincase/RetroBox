@@ -203,6 +203,7 @@ verify_archive() {
         "${prefix}assets/licenses/cemu/cemu-libretro-04-addon-titles.patch" \
         "${prefix}assets/licenses/cemu/cemu-libretro-06-runtime-mods.patch" \
         "${prefix}assets/licenses/cemu/cemu-libretro-07-shader-warmup.patch" \
+        "${prefix}assets/licenses/cemu/cemu-libretro-08-android-perf.patch" \
         "${prefix}assets/licenses/cemu/build-cores-android.sh" \
         "${prefix}assets/licenses/cemu/source.tgz" \
         "${prefix}assets/licenses/vita3k/COPYING.txt" \

@@ -203,6 +203,11 @@ pub fn readback_current_or_repeat(
     unsafe { frontend.readback_impl(width, height, dst, true) }
 }
 
+/// 快速探测 + 逐字节比对两帧 RGBA/RGBA8 像素缓冲是否完全一致。
+pub fn frames_identical(src: &[u8], previous: &[u8]) -> bool {
+    same_pixels(src, previous)
+}
+
 /// 先排除场景变化，最终必须逐字节一致才能省去转换和 IPC 拷贝。
 fn same_pixels(src: &[u8], previous: &[u8]) -> bool {
     if src.len() != previous.len() {
@@ -312,6 +317,7 @@ impl VulkanFrontend {
                 staging_memory: ash::vk::DeviceMemory::null(),
                 staging_size: 0,
                 mapped_ptr: std::ptr::null_mut(),
+                staging_needs_invalidate: false,
                 width: 0,
                 height: 0,
                 format: ash::vk::Format::UNDEFINED,
@@ -356,27 +362,46 @@ impl VulkanFrontend {
             .dev
             .instance
             .get_physical_device_memory_properties(self.dev.physical_device);
-        let desired_cached = ash::vk::MemoryPropertyFlags::HOST_VISIBLE
+        let desired_cached_coherent = ash::vk::MemoryPropertyFlags::HOST_VISIBLE
             | ash::vk::MemoryPropertyFlags::HOST_COHERENT
+            | ash::vk::MemoryPropertyFlags::HOST_CACHED;
+        let desired_cached = ash::vk::MemoryPropertyFlags::HOST_VISIBLE
             | ash::vk::MemoryPropertyFlags::HOST_CACHED;
         let desired_basic = ash::vk::MemoryPropertyFlags::HOST_VISIBLE
             | ash::vk::MemoryPropertyFlags::HOST_COHERENT;
+        let desired_visible = ash::vk::MemoryPropertyFlags::HOST_VISIBLE;
+        let mut found_cached_coherent = None;
         let mut found_cached = None;
         let mut found_basic = None;
+        let mut found_visible = None;
         for i in 0..mem_props.memory_type_count as usize {
             if req.memory_type_bits & (1 << i) == 0 {
                 continue;
             }
             let flags = mem_props.memory_types[i].property_flags;
+            if flags.contains(desired_cached_coherent) && found_cached_coherent.is_none() {
+                found_cached_coherent = Some(i as u32);
+                break;
+            }
             if flags.contains(desired_cached) && found_cached.is_none() {
                 found_cached = Some(i as u32);
-                break;
             }
             if flags.contains(desired_basic) && found_basic.is_none() {
                 found_basic = Some(i as u32);
             }
+            if flags.contains(desired_visible) && found_visible.is_none() {
+                found_visible = Some(i as u32);
+            }
         }
-        let Some(mem_index) = found_cached.or(found_basic) else {
+        let (mem_index, needs_invalidate) = if let Some(i) = found_cached_coherent {
+            (i, false)
+        } else if let Some(i) = found_cached {
+            (i, true)
+        } else if let Some(i) = found_basic {
+            (i, false)
+        } else if let Some(i) = found_visible {
+            (i, true)
+        } else {
             device.destroy_buffer(buffer, None);
             eprintln!("[vulkan] no host-visible memory type for staging");
             return;
@@ -422,6 +447,7 @@ impl VulkanFrontend {
         slot.staging_memory = memory;
         slot.staging_size = need;
         slot.mapped_ptr = mapped_ptr;
+        slot.staging_needs_invalidate = needs_invalidate;
     }
 
     /// 阶段 3：把核心最近一次 set_image 的图像读回为 RGBA。
@@ -670,10 +696,17 @@ impl VulkanFrontend {
                 slot_index
             }
         };
-        let (read_fence, read_in_flight, read_memory, read_mapped_ptr, read_format) = {
+        let (read_fence, read_in_flight, read_memory, read_mapped_ptr, read_format, read_needs_invalidate) = {
             let reader = self.reader.borrow();
             let s = &reader.slots[read_slot];
-            (s.fence, s.in_flight, s.staging_memory, s.mapped_ptr, s.format)
+            (
+                s.fence,
+                s.in_flight,
+                s.staging_memory,
+                s.mapped_ptr,
+                s.format,
+                s.staging_needs_invalidate,
+            )
         };
         let separate_queue = (!shared_queue).then_some(queue);
         if read_in_flight {
@@ -686,6 +719,14 @@ impl VulkanFrontend {
             self.reader.borrow_mut().slots[read_slot].in_flight = false;
         } else {
             drop(separate_queue);
+        }
+        if read_needs_invalidate {
+            let _ = device.invalidate_mapped_memory_ranges(&[ash::vk::MappedMemoryRange {
+                memory: read_memory,
+                offset: 0,
+                size: ash::vk::WHOLE_SIZE,
+                ..Default::default()
+            }]);
         }
 
         // 4) 单遍读 staging memory（优先持久映射 + HOST_CACHED）并直接转码写入目标缓冲

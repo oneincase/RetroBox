@@ -499,6 +499,7 @@ fn remote_try_frame_drains_in_strict_fifo_order() {
                 frame_seq: seq,
                 pts_ns: seq * 16_666_667,
                 speed_multiplier: 1,
+                duped: false,
             });
         }
     }

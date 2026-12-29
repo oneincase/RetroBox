@@ -54,6 +54,7 @@ pub enum SimCmd {
     /// 在模拟线程帧边界取快照，不在核心锁内读写磁盘。
     Checkpoint(mpsc::SyncSender<Result<Checkpoint, String>>),
     Restore(Vec<u8>, mpsc::SyncSender<Result<(), String>>),
+    Restart(mpsc::SyncSender<Result<(), String>>),
     ClearPorts,
     CancelTouch,
     /// 本帧的输入（全端口按键+双模拟摇杆、指针/触笔位置）。
@@ -89,6 +90,8 @@ pub struct SimFrame {
     pub frame_seq: u64,
     pub pts_ns: u64,
     pub speed_multiplier: u32,
+    /// 核心未产出新画面（`video_cb(NULL)` 或连续帧像素完全一致）时为 `true`，供直出帧率与呈现跳过复用。
+    pub duped: bool,
 }
 
 pub struct Checkpoint {
@@ -100,10 +103,9 @@ pub struct SimThread {
     cmd_tx: Sender<SimCmd>,
     /// 有界 frame queue（共享 VecDeque；见 `sim_loop` 的 capacity 逻辑）。
     frames: Arc<Mutex<VecDeque<SimFrame>>>,
-    /// 模拟线程累计产出的帧数（诊断/pacing 验收用，不受 UI 取帧频率影响）。
+    /// 模拟线程累计产出的非重复直出帧数（供直出帧率与诊断验收）。
     produced: Arc<AtomicU64>,
-    /// 模拟线程累计的 retro_run 调用次数（性能监控的 FPS：真实模拟速率；
-    /// 新视频帧数会因核心重复帧 video_cb(NULL) 而偏低）。
+    /// 模拟线程累计的 retro_run 调用次数。
     ticks: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     pacing_offset_ns: Arc<AtomicI64>,
@@ -258,6 +260,15 @@ impl SimThread {
             .map_err(|_| "换碟超时".to_owned())?
     }
 
+    pub fn restart(&self) -> Result<(), String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.cmd_tx
+            .send(SimCmd::Restart(tx))
+            .map_err(|_| "模拟已停止".to_owned())?;
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "重启核心超时".to_owned())?
+    }
+
     /// 非阻塞暂停/恢复模拟循环，避免 UI 弹出关闭确认框时同步 `join()` 死等卡住核心。
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Release);
@@ -269,13 +280,13 @@ impl SimThread {
         q.pop_front()
     }
 
-    /// 模拟线程累计产出的帧数（诊断用）。
+    /// 模拟线程累计产出的非重复视频帧数（与 PC 直出帧率口径一致）。
     #[allow(dead_code)] // 验收/诊断用（独立测试 crate 会读到）
     pub fn produced_frames(&self) -> u64 {
         self.produced.load(Ordering::Relaxed)
     }
 
-    /// 累计 retro_run 调用次数（每秒约=核心标称 fps）。性能监控 FPS 用。
+    /// 累计 retro_run 调用次数。
     pub fn tick_count(&self) -> u64 {
         self.ticks.load(Ordering::Relaxed)
     }
@@ -405,6 +416,19 @@ fn sim_loop(
                     frames.lock().unwrap().clear();
                     let _ = reply.send(result);
                 }
+                Ok(SimCmd::Restart(reply)) => {
+                    let core = core.lock().unwrap();
+                    unsafe {
+                        core.restart();
+                    }
+                    crate::libretro::clear_audio_samples();
+                    ports.clear();
+                    point = None;
+                    latched_tap = None;
+                    frames.lock().unwrap().clear();
+                    next_deadline = Instant::now();
+                    let _ = reply.send(Ok(()));
+                }
                 Ok(SimCmd::Inputs(p_in, p)) => {
                     ports.update(p_in);
                     if let Some(next) = p {
@@ -491,8 +515,11 @@ fn sim_loop(
         }
         let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
         if let Some(vf) = frame_opt {
-            produced.fetch_add(1, Ordering::Relaxed);
-            frame_seq = frame_seq.wrapping_add(1);
+            let duped = vf.is_duped();
+            if !duped {
+                produced.fetch_add(1, Ordering::Relaxed);
+                frame_seq = frame_seq.wrapping_add(1);
+            }
             let (delivered, rot) = crate::runtime::deliver_local_frame(vf);
             let (rgba, w, h, io_surface_id, io_surface_lease) = match delivered {
                 crate::runtime::DeliveredFrame::Rgba(pixels, w, h) => (pixels, w, h, 0, None),
@@ -518,6 +545,7 @@ fn sim_loop(
                 frame_seq,
                 pts_ns,
                 speed_multiplier: speed,
+                duped,
             }, capacity);
         } else if !audio.samples.is_empty() {
             // 无新视频帧（PCSX-ReARMed 等核心用 video_cb(NULL) 表示重复帧 /
@@ -539,6 +567,7 @@ fn sim_loop(
                 frame_seq,
                 pts_ns,
                 speed_multiplier: speed,
+                duped: true,
             }, capacity);
         }
 
@@ -613,6 +642,7 @@ mod tests {
             frame_seq: u64::from(tag),
             pts_ns: u64::from(tag) * 16_666_667,
             speed_multiplier: 1,
+            duped: false,
         }
     }
 
@@ -800,5 +830,22 @@ mod tests {
         assert_eq!(s104[0].buttons, 1 << 8);
         assert_eq!(s104_retry, s104);
         assert_eq!(buf.sample()[0].buttons, 0);
+    }
+
+    #[test]
+    fn duped_frames_preserve_audio_without_counting_as_direct_output() {
+        let mut q = VecDeque::new();
+        let mut f1 = frame(1);
+        f1.duped = false;
+        f1.audio = vec![10, 20];
+        let mut f2 = frame(2);
+        f2.duped = true;
+        f2.audio = vec![30, 40];
+        push_bounded(&mut q, f1, 4);
+        push_bounded(&mut q, f2, 4);
+        assert_eq!(q.len(), 2);
+        assert!(!q[0].duped);
+        assert!(q[1].duped);
+        assert_eq!(q[1].audio, vec![30, 40]);
     }
 }

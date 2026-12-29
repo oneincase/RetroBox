@@ -146,6 +146,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         inputs.file(new File(repo, "prototype/scripts/cemu-libretro-04-addon-titles.patch"))
         inputs.file(new File(repo, "prototype/scripts/cemu-libretro-06-runtime-mods.patch"))
         inputs.file(new File(repo, "prototype/scripts/cemu-libretro-07-shader-warmup.patch"))
+        inputs.file(new File(repo, "prototype/scripts/cemu-libretro-08-android-perf.patch"))
         inputs.file(new File(repo, "prototype/scripts/vita3k-libretro-android.patch"))
         inputs.file(new File(repo, "prototype/scripts/ruffle-libretro-wgpu-core-vulkan.patch"))
         inputs.file(new File(repo, "prototype/scripts/ruffle-libretro-navigator.patch"))

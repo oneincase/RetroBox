@@ -21,6 +21,24 @@ pub fn reset_rumble() {
     session().reset_rumble();
 }
 
+static WARMUP_PROGRESS_HOOK: Mutex<Option<Box<dyn Fn(u32, u32, u32) + Send + Sync>>> =
+    Mutex::new(None);
+
+/// 注册全局热身阶段回调（如 Cemu 着色器预编译进度，供无子进程的移动端会话更新 UI）。
+pub fn set_warmup_progress_hook(cb: Option<Box<dyn Fn(u32, u32, u32) + Send + Sync>>) {
+    if let Ok(mut guard) = WARMUP_PROGRESS_HOOK.lock() {
+        *guard = cb;
+    }
+}
+
+pub(crate) fn report_warmup(stage: u32, done: u32, total: u32) {
+    if let Ok(guard) = WARMUP_PROGRESS_HOOK.lock() {
+        if let Some(cb) = guard.as_ref() {
+            cb(stage, done, total);
+        }
+    }
+}
+
 /// Latest port-0 rumble motor strengths `(strong, weak)` reported by the core.
 pub fn rumble_state() -> (u16, u16) {
     let packed = session().port_rumble[0].load(Ordering::Relaxed);
@@ -112,6 +130,8 @@ pub(super) struct CallbackState {
     /// 最近一次 SW 帧元信息 `(width, height, pitch, format, rotation)`（供零拷贝直写 SHM 与 dupe 复用）。
     pub(super) sw_pending: Option<(u32, u32, usize, PixelFormat, u32)>,
     pub(super) last_sw_meta: Option<(u32, u32, usize, PixelFormat, u32)>,
+    /// 最近一次已转换的软件渲染帧 `(pixels, width, height)`（供 dupe/去重 O(1) Arc 复用）。
+    pub(super) last_sw_rgba: Option<(std::sync::Arc<Vec<u8>>, u32, u32)>,
     pub(super) audio_samples: Vec<i16>,
     psp_audio: super::psp_audio::PspAudio,
     pub(super) ports: [ControllerInput; MAX_CONTROLLER_PORTS],
@@ -124,6 +144,8 @@ pub(super) struct CallbackState {
     pub(super) hw_frame: Option<HwFrame>,
     /// 最近一次 HW 帧回读的 RGBA（仅进程内 run_frame dupe 复用，使用 Arc 避免正常帧拷贝）。
     pub(super) last_hw_rgba: Option<(std::sync::Arc<Vec<u8>>, u32, u32)>,
+    /// 进程内 Vulkan 回读复用缓冲池，避免每帧 1280×720 分配引发 Android bionic scudo mmap/零页缺页开销。
+    pub(super) hw_buf_pool: Vec<std::sync::Arc<Vec<u8>>>,
     /// 最近一次 HW 帧尺寸与旋转元信息 `(width, height, rotation)`（worker 进程 dupe 零拷贝复用）。
     pub(super) last_hw_meta: Option<(u32, u32, u32)>,
     /// 最近一次 macOS Metal `IOSurface` 零拷贝帧 ID（dupe 帧复用）。

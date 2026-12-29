@@ -1832,6 +1832,7 @@ fn actor_loop(
                         frame_seq: seq,
                         pts_ns,
                         speed_multiplier: speed,
+                        duped: false,
                     });
                     state.publish_frame(&mut q);
                 } else if let Some((rgba, w, h)) = reply.image {
@@ -1851,6 +1852,7 @@ fn actor_loop(
                         frame_seq: seq,
                         pts_ns,
                         speed_multiplier: speed,
+                        duped: false,
                     });
                     state.publish_frame(&mut q);
                 } else if !reply.audio.is_empty() {
@@ -1869,6 +1871,7 @@ fn actor_loop(
                         frame_seq: seq,
                         pts_ns,
                         speed_multiplier: speed,
+                        duped: true,
                     });
                     state.publish_frame(&mut q);
                 }

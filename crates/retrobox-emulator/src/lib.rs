@@ -12,3 +12,4 @@ pub mod libretro;
 pub mod runtime;
 pub mod sim_thread;
 pub mod wiiu_mods;
+pub mod wiiu_packs;

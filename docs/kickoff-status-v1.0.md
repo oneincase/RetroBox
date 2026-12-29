@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## Android Wii U 帧率与 Vulkan 回读优化（2026-12-29）
+
+- **Wii U《荒野之息》Android 帧率综合优化**：
+  - 新增 [`cemu-libretro-08-android-perf.patch`](../prototype/scripts/cemu-libretro-08-android-perf.patch) 并在 [`build-cores-android.sh`](../prototype/scripts/build-cores-android.sh) 以 `EXTRA_FLAGS=-O3` 编译 `libcemu_libretro.so`，同时在 Android `CemuLibretro` 开启 `s_render_ahead` 时采用 `60%` 帧周期等待预算（`600000.0 / s_output_fps` μs）。
+  - 优化宿主 Vulkan 回读与帧提交：[`readback.rs`](../crates/retrobox-video/src/vulkan_frontend/readback.rs) 增加 `HOST_CACHED` 缓存分配与 `invalidate_mapped_memory_ranges` + `u64` 步进 [`copy_rgba_opaque`](../crates/retrobox-video/src/vulkan_frame.rs)，[`core.rs`](../crates/retrobox-emulator/src/libretro/core.rs) 为硬件回读接入 6 槽 `hw_buf_pool` 零重复分配复用。
+  - 在 [`render_fit.rs`](../crates/retrobox-emulator/src/libretro/render_fit.rs) 为 Android/HarmonyOS `wiiu` 下发平衡默认核心选项（`cemu_cpu_mode=multicore_recompiler`、`cemu_thread_quantum=100000`、`cemu_gx2drawdone_sync=disabled`、`cemu_vk_accurate_barriers=disabled`），并在 [`wiiu_packs.rs`](../crates/retrobox-emulator/src/wiiu_packs.rs) 新增 `PackSettings::seed_android_botw_defaults_if_missing`，首次缺省 `.tsv` 时自动初始化《荒野之息》平衡预设（`FPS++` `60FPS Limit (Default)` + `Graphics` `Shadows="Low (50%)"` + `Anti-Aliasing="None"`，保持原生 `1280×720` 输出且不覆盖用户后续更改）。
+
 ## Android Flash（Ruffle）在线资源加载卡死修复（2026-12-29）
 
 - **根因定位**：[`ruffle-libretro-android.patch`](../prototype/scripts/ruffle-libretro-android.patch) 此前为了剥离桌面 `isahc`/libcurl 在 Android 上将 `src/backend/navigator.rs` 的 HTTP/HTTPS 请求直接硬编码返回 `Err(Error::FetchError("HTTP disabled on Android"))`；对依赖远端广告/配置或二次分片资源的 `.swf`（例如《拳皇18_fixed》通过 `MovieClipLoader` 请求 `cdn.comment.4399pk.com` 的 `ad_as2.swf` 与 `base_100005525.xml`），核心即在首屏就触发 `Load ad_as2 Error`，永远停留在「游戏加载中........」。

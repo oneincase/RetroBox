@@ -125,7 +125,7 @@ pub fn video_frame_to_rgba(frame: VideoFrame) -> (Vec<u8>, u32, u32, u32) {
 /// 返回已转正的帧和原始旋转值，后者用于校正显示宽高比。
 pub(crate) fn deliver_local_frame(frame: LocalFrame) -> (DeliveredFrame, u32) {
     match frame {
-        LocalFrame::SharedRgba { pixels, width, height, rotation } if rotation & 3 == 0 => {
+        LocalFrame::SharedRgba { pixels, width, height, rotation, .. } if rotation & 3 == 0 => {
             (DeliveredFrame::Rgba(pixels, width, height), rotation)
         }
         LocalFrame::Owned(vf) if vf.io_surface_id != 0 => (
@@ -137,7 +137,7 @@ pub(crate) fn deliver_local_frame(frame: LocalFrame) -> (DeliveredFrame, u32) {
             },
             vf.rotation,
         ),
-        LocalFrame::SharedRgba { pixels, width, height, rotation } => {
+        LocalFrame::SharedRgba { pixels, width, height, rotation, .. } => {
             let (rgba, w, h) = rotated_copy(&pixels, width, height, rotation);
             (DeliveredFrame::Rgba(Arc::new(rgba), w, h), rotation)
         }
@@ -1668,6 +1668,7 @@ fn shared_readback_reuses_cache_and_rotates_without_mutating_it() {
             width: 2,
             height: 1,
             rotation,
+            duped: false,
         })
     };
     let (DeliveredFrame::Rgba(frame, 2, 1), 0) = deliver(0) else { panic!() };

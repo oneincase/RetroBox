@@ -23,7 +23,7 @@ pub use callbacks::{
     hw_render_is_metal, hw_render_negotiation, hw_render_requested, hw_shared_context_requested,
     port_rumble_states, reset_rumble, retrobox_note_core_log, rumble_state, save_directory,
     send_keyboard_event, sensor_active_mask, set_disc_index, set_save_directory,
-    set_system_directory, take_core_message,
+    set_system_directory, set_warmup_progress_hook, take_core_message,
 };
 pub use core::{set_startup_progress_hook, DetachedCoreLibrary, LibretroCore};
 pub(crate) use core::{extract_zip_disc, zip_needs_extraction, LocalFrame, WorkerFrame};
