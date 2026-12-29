@@ -817,6 +817,20 @@ pub fn apply_tree_with_rollback(
             Err(e) => return Err(install_io(e)),
         }
     }
+    swap_with_backup(
+        staged_dir,
+        target_dir,
+        backup_dir,
+        inject_fail_before_commit,
+    )
+}
+
+fn swap_with_backup(
+    staged_dir: &Path,
+    target_dir: &Path,
+    backup_dir: &Path,
+    inject_fail_before_commit: bool,
+) -> Result<(), UpdateError> {
     fs::rename(target_dir, backup_dir).map_err(install_io)?;
     let commit = if inject_fail_before_commit {
         Err(io::Error::other("injected swap failure before commit"))
@@ -842,41 +856,31 @@ pub fn apply_single_file_with_rollback(
     backup_file: &Path,
     inject_fail_before_commit: bool,
 ) -> Result<(), UpdateError> {
-    if !staged_file.is_file() {
-        return Err(UpdateError::Io(format!(
-            "staged binary missing: {}",
-            staged_file.display()
-        )));
+    if !target_file.symlink_metadata().is_ok_and(|m| m.is_file())
+        || !staged_file
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        || backup_file.symlink_metadata().is_ok()
+    {
+        return Err(UpdateError::Io(
+            "invalid AppImage or occupied rollback path".into(),
+        ));
     }
-    if backup_file.exists() {
-        let _ = fs::remove_file(backup_file);
+    let parent = target_file
+        .parent()
+        .ok_or_else(|| UpdateError::Io("missing install parent".into()))?;
+    let stage = tempfile::Builder::new()
+        .prefix(".retrobox-stage-")
+        .tempdir_in(parent)
+        .map_err(install_io)?;
+    let staged = stage.path().join("new.AppImage");
+    copy_preserved(staged_file, &staged)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).map_err(install_io)?;
     }
-    if target_file.exists() {
-        fs::rename(target_file, backup_file).map_err(|e| UpdateError::Io(e.to_string()))?;
-    }
-    let res: Result<(), UpdateError> = (|| {
-        if inject_fail_before_commit {
-            return Err(UpdateError::Io("injected file swap failure".into()));
-        }
-        fs::copy(staged_file, target_file)
-            .map(|_| ())
-            .map_err(|e| UpdateError::Io(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(target_file, fs::Permissions::from_mode(0o755))
-                .map_err(|e| UpdateError::Io(e.to_string()))?;
-        }
-        Ok(())
-    })();
-    if let Err(err) = res {
-        let _ = fs::remove_file(target_file);
-        if backup_file.exists() {
-            let _ = fs::rename(backup_file, target_file);
-        }
-        return Err(err);
-    }
-    Ok(())
+    swap_with_backup(&staged, target_file, backup_file, inject_fail_before_commit)
 }
 
 fn find_app_bundle_in(root: &Path) -> Option<PathBuf> {
@@ -987,6 +991,15 @@ fn install_tree(
     current: &Path,
     preserve: &[&str],
 ) -> Result<(PathBuf, PathBuf), UpdateError> {
+    reserve_and_install(current, |backup| {
+        apply_tree_with_rollback(staged, current, backup, preserve, false)
+    })
+}
+
+fn reserve_and_install(
+    current: &Path,
+    install: impl FnOnce(&Path) -> Result<(), UpdateError>,
+) -> Result<(PathBuf, PathBuf), UpdateError> {
     let parent = current
         .parent()
         .ok_or_else(|| UpdateError::Io("missing install parent".into()))?;
@@ -996,7 +1009,7 @@ fn install_tree(
         .map_err(install_io)?
         .keep();
     let backup = recovery.join("previous");
-    if let Err(e) = apply_tree_with_rollback(staged, current, &backup, preserve, false) {
+    if let Err(e) = install(&backup) {
         // Only remove an empty reservation. A failed restore must keep its contents.
         let _ = fs::remove_dir(recovery);
         return Err(e);
@@ -1099,11 +1112,6 @@ pub fn apply_staged_package(
 
     match available.package_mode {
         DesktopPackageMode::MacAppBundle => {
-            let extracted = stage_root.join("extracted");
-            unpack_verified_archive(package_path, &available.artifact.kind, &extracted)?;
-            let staged_app = find_app_bundle_in(&extracted).ok_or_else(|| {
-                UpdateError::InvalidManifest("missing RetroBox.app inside update archive".into())
-            })?;
             let current_app = current_exe
                 .and_then(|exe| exe.parent())
                 .and_then(|p| p.parent())
@@ -1114,12 +1122,23 @@ pub fn apply_staged_package(
                         "current executable is not running inside a .app bundle".into(),
                     )
                 })?;
-            let backup_app = stage_root.join("RetroBox.app.rollback");
-            apply_tree_with_rollback(&staged_app, current_app, &backup_app, &[], false)?;
+            let parent = current_app
+                .parent()
+                .ok_or_else(|| UpdateError::Io("missing app parent".into()))?;
+            let stage = tempfile::Builder::new()
+                .prefix(".retrobox-stage-")
+                .tempdir_in(parent)
+                .map_err(install_io)?;
+            let extracted = stage.path().join("extracted");
+            unpack_verified_archive(package_path, &available.artifact.kind, &extracted)?;
+            let staged_app = find_app_bundle_in(&extracted).ok_or_else(|| {
+                UpdateError::InvalidManifest("missing RetroBox.app inside update archive".into())
+            })?;
+            let previous = install_tree(&staged_app, current_app, &[])?;
             Ok(ApplyReport {
                 version: available.manifest.version.clone(),
                 relaunch_target: Some(current_app.join("Contents/MacOS/retrobox")),
-                previous_install: None,
+                previous_install: Some(previous),
                 requires_external_helper: false,
             })
         }
@@ -1127,12 +1146,13 @@ pub fn apply_staged_package(
             let target = std::env::var_os("APPIMAGE")
                 .map(PathBuf::from)
                 .ok_or_else(|| UpdateError::UnsupportedPlatform("APPIMAGE env not set".into()))?;
-            let backup = stage_root.join("RetroBox.AppImage.rollback");
-            apply_single_file_with_rollback(package_path, &target, &backup, false)?;
+            let previous = reserve_and_install(&target, |backup| {
+                apply_single_file_with_rollback(package_path, &target, backup, false)
+            })?;
             Ok(ApplyReport {
                 version: available.manifest.version.clone(),
                 relaunch_target: Some(target),
-                previous_install: None,
+                previous_install: Some(previous),
                 requires_external_helper: false,
             })
         }
@@ -1261,11 +1281,14 @@ fn launch_installed(report: &ApplyReport, current_exe: Option<&Path>) -> Result<
         .and_then(|p| p.parent())
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
     {
-        std::process::Command::new("/usr/bin/open")
+        let status = std::process::Command::new("/usr/bin/open")
             .arg("-n")
             .arg(app_dir)
-            .spawn()
-            .map_err(|e| UpdateError::Io(e.to_string()))?;
+            .status()
+            .map_err(install_io)?;
+        if !status.success() {
+            return Err(UpdateError::Io(format!("open failed ({status})")));
+        }
         return Ok(());
     }
     std::process::Command::new(target)
@@ -1797,8 +1820,39 @@ mod tests {
         assert_eq!(fs::read(&img_target).unwrap(), b"old-appimage");
         apply_single_file_with_rollback(&img_staged, &img_target, &img_backup, false).unwrap();
         assert_eq!(fs::read(&img_target).unwrap(), b"new-appimage");
+        assert!(
+            apply_single_file_with_rollback(&img_staged, &img_target, &img_backup, false).is_err()
+        );
+        assert_eq!(fs::read(&img_backup).unwrap(), b"old-appimage");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mac_bundle_swap_keeps_sibling_backup_and_restores_on_launch_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let (_, _, mut available) = linux_fixture(dir.path());
+        available.package_mode = DesktopPackageMode::MacAppBundle;
+        available.artifact.kind = "app-zip".into();
+        let package = data.path().join("update.zip");
+        fs::write(&package, build_mock_app_zip("new")).unwrap();
+        let app = dir.path().join("RetroBox.app");
+        let binary = app.join("Contents/MacOS/retrobox");
+        fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        fs::write(&binary, b"original").unwrap();
+        let mut report =
+            apply_staged_package(data.path(), &available, &package, Some(&binary)).unwrap();
+        let backup = &report.previous_install.as_ref().unwrap().1;
+        assert_eq!(backup.ancestors().nth(2), Some(dir.path()));
+        assert_eq!(
+            fs::read(backup.join("Contents/MacOS/retrobox")).unwrap(),
+            b"original"
+        );
+        assert_ne!(fs::read(&binary).unwrap(), b"original");
+        report.relaunch_target = Some(dir.path().join("missing-launcher"));
+        assert!(spawn_relaunch_or_helper(&report, None).is_err());
+        assert_eq!(fs::read(&binary).unwrap(), b"original");
     }
 
     #[cfg(windows)]
