@@ -253,23 +253,56 @@ pub(crate) fn resolve_active_scoped_target(
     Some((path, hint))
 }
 
-fn write_sram_atomic(dir: &Path, game_id: &str, bytes: &[u8]) {
+fn write_sram_atomic(dir: &Path, game_id: &str, bytes: &[u8]) -> Result<(), String> {
+    commit_sram(dir, game_id, bytes, |src, dst| std::fs::rename(src, dst))
+}
+
+fn commit_sram(
+    dir: &Path,
+    game_id: &str,
+    bytes: &[u8],
+    replace: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    use std::io::Write;
     if bytes.is_empty() {
-        return;
+        return Ok(());
     }
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("create SRAM directory: {e}"))?;
     let target = sram_file(dir, game_id);
     if std::fs::read(&target).is_ok_and(|old| old == bytes) {
-        return;
+        return Ok(());
     }
-    let tmp = dir.join(format!("{game_id}.srm.tmp.{}", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &target);
+    let mut temp = tempfile::Builder::new()
+        .prefix(&format!(
+            "{}.pending-",
+            target.file_name().unwrap().to_string_lossy()
+        ))
+        .tempfile_in(dir)
+        .map_err(|e| format!("create SRAM temporary file: {e}"))?;
+    temp.write_all(bytes)
+        .map_err(|e| format!("write SRAM: {e}"))?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|e| format!("sync SRAM: {e}"))?;
+    let (file, pending) = temp.keep().map_err(|e| format!("retain SRAM: {e}"))?;
+    drop(file);
+    replace(&pending, &target)
+        .map_err(|e| format!("replace SRAM: {e}, recovery {}", pending.display()))
+}
+
+fn sram_exit_failed(ui: &AppWindow, error: String) {
+    ui.set_busy(false);
+    ui.set_transition_mode("".into());
+    ui.set_app_exit_confirm_open(false);
+    ui.set_pause_open(true);
+    ui.set_sync_status(status_name(SyncStatus::Failed));
+    ui.set_state_message("save-error".into());
+    let message = if ui.get_is_english() {
+        "Battery save failed. Check storage and retry exit."
     } else {
-        let _ = std::fs::remove_file(&tmp);
-    }
+        "电池存档失败，已暂停退出。请检查存储后重试。"
+    };
+    ui.set_toast(format!("{message} {error}").into());
 }
 
 fn restore(rt: &Runtime, state: SaveArtifact) -> Result<(), &'static str> {
@@ -1584,12 +1617,14 @@ impl Session {
                                 .to_owned(),
                                 String::new(),
                             );
-                            return None;
+                            return Ok(None);
                         }
                         if core.supports_sram && !core.is_core_lost() {
                             if let Some(id) = active_id.as_ref() {
                                 if let Some(bytes) = core.sram_snapshot() {
-                                    write_sram_atomic(&sram_dir, id, &bytes);
+                                    if let Err(error) = write_sram_atomic(&sram_dir, id, &bytes) {
+                                        return Err((core, error));
+                                    }
                                 }
                             }
                         }
@@ -1647,9 +1682,17 @@ impl Session {
                             .to_owned(),
                             String::new(),
                         );
-                        updated_id
+                        Ok(updated_id)
                     },
-                    move |ui, runtime, updated_id| {
+                    move |ui, runtime, result| {
+                        let updated_id = match result {
+                            Ok(id) => id,
+                            Err((core, error)) => {
+                                runtime.borrow_mut().remote = Some(core);
+                                sram_exit_failed(ui, error);
+                                return;
+                            }
+                        };
                         ui.set_busy(false);
                         session_done.finish_leave(ui, runtime, saved);
                         if let Some(gid) = updated_id {
@@ -1683,6 +1726,24 @@ impl Session {
                     },
                     "",
                 );
+            }
+            if let Some((id, bytes)) = sram_pair {
+                let session = self.clone();
+                let sram_dir = self.sram_dir.clone();
+                ui.set_busy(true);
+                self.io.run(
+                    move || write_sram_atomic(&sram_dir, &id, &bytes),
+                    move |ui, runtime, result| {
+                        if let Err(error) = result {
+                            sram_exit_failed(ui, error);
+                            return;
+                        }
+                        ui.set_busy(false);
+                        session.finish_leave(ui, runtime, saved);
+                        finish_exit_transition_smooth(ui);
+                    },
+                );
+                return;
             }
             self.finish_leave(ui, runtime, saved);
             finish_exit_transition_smooth(ui);
@@ -1744,12 +1805,14 @@ impl Session {
                         core.shutdown_and_wait();
                         clear_active_wiiu_mods();
                         let _ = iso.cleanup();
-                        return;
+                        return Ok(());
                     }
                     if core.supports_sram && !core.is_core_lost() {
                         if let Some(id) = id.as_ref() {
                             if let Some(bytes) = core.sram_snapshot() {
-                                write_sram_atomic(&sram_dir, id, &bytes);
+                                if let Err(error) = write_sram_atomic(&sram_dir, id, &bytes) {
+                                    return Err((core, error));
+                                }
                             }
                         }
                     }
@@ -1773,8 +1836,14 @@ impl Session {
                             }
                         }
                     }
+                    Ok(())
                 },
-                move |ui, runtime, ()| {
+                move |ui, runtime, result| {
+                    if let Err((core, error)) = result {
+                        runtime.borrow_mut().remote = Some(core);
+                        sram_exit_failed(ui, error);
+                        return;
+                    }
                     ui.set_busy(false);
                     ui.set_transition_mode("".into());
                     runtime.borrow_mut().unload_game();
@@ -1798,9 +1867,15 @@ impl Session {
                     },
                     "",
                 );
+                ui.set_busy(true);
                 self.io.run(
                     move || write_sram_atomic(&sram_dir, &id, &bytes),
-                    move |ui, runtime, ()| {
+                    move |ui, runtime, result| {
+                        if let Err(error) = result {
+                            sram_exit_failed(ui, error);
+                            return;
+                        }
+                        ui.set_busy(false);
                         ui.set_transition_mode("".into());
                         runtime.borrow_mut().unload_game();
                         runtime.borrow_mut().input.clear_desktop();
@@ -1820,16 +1895,6 @@ impl Session {
 
     fn finish_leave(&self, ui: &AppWindow, runtime: &Rc<RefCell<Runtime>>, saved: bool) {
         let lan_isolation = runtime.borrow().session_mode().lan_config().cloned();
-        let sram_pair = if lan_isolation.is_none() {
-            let rt_b = runtime.borrow();
-            rt_b.active_game_id.clone().zip(rt_b.sram_snapshot())
-        } else {
-            None
-        };
-        let sram_dir = self.sram_dir.clone();
-        if let Some((id, bytes)) = sram_pair {
-            self.io.run(move || write_sram_atomic(&sram_dir, &id, &bytes), |_, _, _| {});
-        }
         runtime.borrow_mut().unload_game();
         if let Some(iso) = lan_isolation {
             self.io.run_core(move || { let _ = iso.cleanup(); }, |_, _, _| {});
@@ -1888,6 +1953,38 @@ pub(crate) fn check_launch_readiness(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sram_replace_failure_keeps_old_save_and_unique_recovery_until_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let id = "game/slot";
+        let target = sram_file(dir, id);
+        write_sram_atomic(dir, id, b"old").unwrap();
+        for _ in 0..2 {
+            let error = commit_sram(dir, id, b"new", |_, _| {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            })
+            .unwrap_err();
+            assert!(error.contains("recovery"));
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        }
+        let pending: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|p| p.unwrap().path())
+            .filter(|p| p != &target)
+            .collect();
+        assert_eq!(pending.len(), 2);
+        for path in pending {
+            assert_eq!(std::fs::read(path).unwrap(), b"new");
+        }
+        write_sram_atomic(dir, id, b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        commit_sram(dir, id, b"new", |_, _| panic!("unchanged")).unwrap();
+        let err = write_sram_atomic(&target, id, b"blocked").unwrap_err();
+        assert!(err.contains("create SRAM directory"));
+        assert_eq!(std::fs::read(target).unwrap(), b"new");
+    }
 
     #[test]
     fn launch_readiness_rejects_missing_core_and_required_bios_cleanly() {
