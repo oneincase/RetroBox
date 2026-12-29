@@ -28,6 +28,10 @@
 
 - P1-08 手柄切换经现有核心队列执行，成功后才回写偏好。模拟等待期间连续切换及会话重置，确认只保留最后请求且旧会话无法清空新请求。待无响应核心实机验证交互和失败提示。 实机仍须单独验收。
 
+## Windows 主机上的 Android 存储回归（2026-12-29）
+
+[414063e 的 Windows 日志](https://github.com/oneincase/RetroBox/actions/runs/52532479338/job/162529362330) 已通过严格编译、便携更新原生复制与回滚、DX12 软件适配器视频重跑。Android 模块在游戏导入、存档和传输用例中有 17 项失败。导入提交前已释放标题文件句柄，存档与冲突副本在 Windows 刷新已提交文件，Android 继续同步父目录。macOS 本地全量 588 通过、0 失败、98 忽略。待 Windows 全量复跑，实体机读档仍须另验。
+
 ## 冻结候选前
 
 1. [修复前的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52524966353) 中 Linux 和文档通过，Windows 失败，macOS 取消。本轮将 [LAN 枚举](../crates/retrobox-android/src/netplay_lobby.rs#L40) 的可变变量限制在 Unix 分支，针对先前的 Windows unused_mut 报错。[复跑](https://github.com/oneincase/RetroBox/actions/runs/52529061505)中 macOS、Linux、文档通过，Windows 暴露桌面 netplay_session 四处同类告警，已补平台限定。P0-04 增加独立重跑。核对日志中适配器及 `upscale and MCFI verified`，若无后端提前返回则不计为 GPU 验收。[第二轮 Windows](https://github.com/oneincase/RetroBox/actions/runs/52531295164/job/162525144010) 独立重跑已见完成标记，使用 Microsoft Basic Render Driver（DX12、CPU）。全量检查在联机测试导入处失败，已限定 Unix。仍需串行全量和 Windows 实体 GPU 证据。

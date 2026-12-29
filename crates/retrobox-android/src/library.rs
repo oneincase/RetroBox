@@ -1385,6 +1385,8 @@ fn import_checked(
     let mut label = File::create(staging.path().join("title")).map_err(disk)?;
     label.write_all(title.as_bytes()).map_err(disk)?;
     label.sync_all().map_err(disk)?;
+    // Windows cannot rename a staging directory with an open child file.
+    drop(label);
     if actual_plat.id == "arcade" {
         let setname = arcade_set_stem(stem);
         let mut set_file = File::create(staging.path().join("setname")).map_err(disk)?;

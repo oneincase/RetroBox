@@ -11,6 +11,21 @@ use tempfile::NamedTempFile;
 const LIMIT: u64 = 512 * 1024 * 1024;
 pub use retrobox_sync::sync::battery::BATTERY_SLOT as BATTERY;
 
+// The payload has been flushed and verified before publication. Unix also
+// supports syncing the parent directory. Windows needs a writable file handle.
+fn persist_synced(tmp: NamedTempFile, path: &Path) -> Result<(), String> {
+    let published = tmp.persist(path).map_err(|e| disk(e.error))?;
+    #[cfg(unix)]
+    {
+        drop(published);
+        File::open(path.parent().unwrap())
+            .and_then(|dir| dir.sync_all())
+            .map_err(disk)
+    }
+    #[cfg(not(unix))]
+    published.sync_all().map_err(disk)
+}
+
 fn validate_key(platform: &str, game: &str) -> Result<(), String> {
     if crate::platforms::find(platform).is_none() {
         return Err(format!("不支持该平台存档: {platform}"));
@@ -209,10 +224,7 @@ impl Store {
         if self.read(slot, tmp.path())?.as_ref() != Some(&artifact.bytes) {
             return Err("冲突备份校验失败".into());
         }
-        tmp.persist(path).map_err(|e| disk(e.error))?;
-        File::open(&self.dir)
-            .and_then(|d| d.sync_all())
-            .map_err(disk)
+        persist_synced(tmp, &path)
     }
 
     pub fn conflicts(&self, slot: u32) -> Result<Vec<String>, String> {
@@ -371,10 +383,7 @@ impl Store {
             }
             copy.persist(backup).map_err(|e| disk(e.error))?;
         }
-        tmp.persist(path).map_err(|e| disk(e.error))?;
-        File::open(&self.dir)
-            .and_then(|d| d.sync_all())
-            .map_err(disk)
+        persist_synced(tmp, &path)
     }
 }
 
