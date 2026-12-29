@@ -318,45 +318,37 @@ pub fn detect_package_mode(
     }
 }
 
+impl DesktopPackageMode {
+    fn artifact_spec(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::MacAppBundle => ("macos", "app-zip", "app-zip"),
+            Self::WindowsInstaller => ("windows", "installer", "nsis-installer"),
+            Self::WindowsPortable => ("windows", "portable", "portable-zip"),
+            Self::LinuxAppImage => ("linux", "appimage", "appimage"),
+            Self::LinuxTarball => ("linux", "tar", "tar-gz"),
+        }
+    }
+}
+
 pub fn select_artifact_for_target(
     manifest: &ReleaseManifest,
     target_os: &str,
     target_arch: &str,
     mode: DesktopPackageMode,
 ) -> Option<(String, ReleaseArtifact)> {
-    let keys: Vec<String> = match (target_os, target_arch, mode) {
-        ("macos", arch, _) => vec![
-            format!("macos-{arch}-app-zip"),
-            format!("macos-{arch}"),
-        ],
-        ("windows", arch, DesktopPackageMode::WindowsInstaller) => vec![
-            format!("windows-{arch}-installer"),
-            format!("windows-{arch}-portable"),
-            format!("windows-{arch}"),
-        ],
-        ("windows", arch, _) => vec![
-            format!("windows-{arch}-portable"),
-            format!("windows-{arch}-installer"),
-            format!("windows-{arch}"),
-        ],
-        ("linux", arch, DesktopPackageMode::LinuxAppImage) => vec![
-            format!("linux-{arch}-appimage"),
-            format!("linux-{arch}"),
-            format!("linux-{arch}-tar"),
-        ],
-        ("linux", arch, _) => vec![
-            format!("linux-{arch}-tar"),
-            format!("linux-{arch}-appimage"),
-            format!("linux-{arch}"),
-        ],
-        _ => Vec::new(),
-    };
-    for key in keys {
-        if let Some(art) = manifest.artifacts.get(&key) {
-            return Some((key, art.clone()));
-        }
+    let (os, suffix, kind) = mode.artifact_spec();
+    if os != target_os {
+        return None;
     }
-    None
+    let legacy = format!("{os}-{target_arch}");
+    let key = format!("{legacy}-{suffix}");
+    let selected = if manifest.artifacts.contains_key(&key) {
+        key
+    } else {
+        legacy
+    };
+    let artifact = manifest.artifacts.get(&selected)?;
+    (artifact.kind == kind).then(|| (selected, artifact.clone()))
 }
 
 fn http_client() -> Result<reqwest::blocking::Client, UpdateError> {
@@ -1032,6 +1024,11 @@ pub fn apply_staged_package(
     package_path: &Path,
     current_exe: Option<&Path>,
 ) -> Result<ApplyReport, UpdateError> {
+    if available.artifact.kind != available.package_mode.artifact_spec().2 {
+        return Err(UpdateError::InvalidManifest(
+            "artifact kind does not match installation mode".into(),
+        ));
+    }
     let stage_root = data_dir
         .join("updates")
         .join(sanitize_version_dir(&available.manifest.version));
@@ -1860,6 +1857,42 @@ mod tests {
             package_mode: DesktopPackageMode::LinuxTarball,
         };
         (root, archive, available)
+    }
+
+    #[test]
+    fn update_requires_matching_platform_mode_and_kind_before_staging() {
+        use DesktopPackageMode::*;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, archive, mut update) = linux_fixture(dir.path());
+        for (os, suffix, kind, mode, other) in [
+            ("linux", "tar", "tar-gz", LinuxTarball, LinuxAppImage),
+            ("linux", "appimage", "appimage", LinuxAppImage, LinuxTarball),
+            ("windows", "installer", "nsis-installer", WindowsInstaller, WindowsPortable),
+            ("windows", "portable", "portable-zip", WindowsPortable, WindowsInstaller),
+            ("macos", "app-zip", "app-zip", MacAppBundle, WindowsPortable),
+        ] {
+            let mut manifest = update.manifest.clone();
+            manifest.artifacts.clear();
+            let mut art = update.artifact.clone();
+            art.kind = kind.into();
+            let key = format!("{os}-x86_64-{suffix}");
+            manifest.artifacts.insert(key.clone(), art.clone());
+            let select = |m: &ReleaseManifest, mode| select_artifact_for_target(m, os, "x86_64", mode);
+            assert_eq!(select(&manifest, mode).unwrap().0, key);
+            assert!(select(&manifest, other).is_none());
+            manifest.artifacts.insert(format!("{os}-x86_64"), art);
+            assert!(select(&manifest, other).is_none());
+            manifest.artifacts.get_mut(&key).unwrap().kind = "wrong".into();
+            assert!(select(&manifest, mode).is_none());
+            manifest.artifacts.remove(&key);
+            assert!(select(&manifest, mode).is_some());
+        }
+        update.package_mode = WindowsInstaller;
+        assert!(matches!(
+            apply_staged_package(dir.path(), &update, &archive, None),
+            Err(UpdateError::InvalidManifest(_))
+        ));
+        assert!(!dir.path().join("updates").exists());
     }
 
     #[test]

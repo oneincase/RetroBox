@@ -14,6 +14,8 @@
 
 **首跳迁移必须单独验收。** RC1 自己执行安装，且 Beta 也查稳定源。先留存旧包和独立备份，发布风险提示，验证新目录安装、复制数据、读档、回退。签名脚本的[最低更新器版本](../prototype/scripts/sign-release-manifest.py#L76)默认 0.2.0，工作流未覆盖。可在两个频道将最低版本设为首个已修复版本，实测 [RC1 拒绝自动升级](../crates/retrobox-app/src/updater.rs#L448)后再开放下载。旧版会报清单错误，须同时给出手动迁移说明，覆盖自定义镜像用户。
 
+- P1-03 更新清单按系统、架构、安装模式和包类型匹配，兼容同类型旧键。缺包、错包和安装前拦截已有回归。 正式签名包仍须单独验收。
+
 ## 冻结候选前
 
 1. [修复前的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52524966353) 中 Linux 和文档通过，Windows 失败，macOS 取消。本轮将 [LAN 枚举](../crates/retrobox-android/src/netplay_lobby.rs#L40) 的可变变量限制在 Unix 分支，针对先前的 Windows unused_mut 报错。[复跑](https://github.com/oneincase/RetroBox/actions/runs/52529061505)暴露桌面 netplay_session 四处同类告警，已补平台限定。待 Windows 再验及旧 P0-04 视频异常退出复核。
