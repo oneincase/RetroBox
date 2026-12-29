@@ -177,7 +177,7 @@ def inspect_package(platform, path):
                 subprocess.run(["hdiutil", "detach", name], check=True)
         if platform == "windows":
             subprocess.run(["7z", "x", "-y", "-o" + name, str(path)], check=True)
-            return inventory(platform, tmp / "cores")
+            return inventory(platform, tmp / "$PLUGINSDIR/payload/cores")
         subprocess.run([str(path.resolve()), "--appimage-extract", "usr/lib/retrobox/cores/*"],
                        cwd=tmp, check=True)
         return inventory(platform, tmp / "squashfs-root/usr/lib/retrobox/cores")

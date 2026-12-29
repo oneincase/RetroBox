@@ -73,6 +73,11 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Exercise Windows installer failures and retry
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./prototype/scripts/test-windows-install.ps1
+
       - name: Install Linux UI & audio build dependencies
         if: runner.os == 'Linux'
         run: |

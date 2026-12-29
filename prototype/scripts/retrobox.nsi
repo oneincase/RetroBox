@@ -26,10 +26,28 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
+Function .onInit
+  ReadEnvStr $0 "RB_DST"
+  StrCmp $0 "" +2
+  StrCpy $INSTDIR $0
+FunctionEnd
+
 Section "RetroBox" SecMain
-  SetOutPath "$INSTDIR"
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR\payload"
+  ClearErrors
   File /r "${STAGE_DIR}\*.*"
-  WriteUninstaller "$INSTDIR\uninstall.exe"
+  WriteUninstaller "$PLUGINSDIR\payload\uninstall.exe"
+  IfErrors failed
+  ExecWait '"$PLUGINSDIR\payload\install-helper.exe" installer "$INSTDIR" "${VERSION}"' $0
+  IfErrors failed
+  StrCmp $0 0 installed
+failed:
+  SetErrorLevel 1
+  MessageBox MB_OK|MB_ICONSTOP "Installation failed. Check .retrobox-rollback-* beside the installation folder before retrying." /SD IDOK
+  Abort
+installed:
+  SetOutPath "$INSTDIR"
   CreateDirectory "$SMPROGRAMS\RetroBox"
   CreateShortCut "$SMPROGRAMS\RetroBox\RetroBox.lnk" "$INSTDIR\RetroBox.exe"
   CreateShortCut "$SMPROGRAMS\RetroBox\Uninstall.lnk" "$INSTDIR\uninstall.exe"

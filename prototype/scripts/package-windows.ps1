@@ -28,6 +28,9 @@ try {
     $env:RETROBOX_RELEASE_VERSION = $previousVersion
 }
 
+& rustc --edition 2021 -Dwarnings -O (Join-Path $ScriptDir "windows_install.rs") -o (Join-Path $Stage "install-helper.exe")
+if ($LASTEXITCODE -ne 0) { throw "Windows update helper build failed" }
+
 # Portable ZIP includes portable.txt so all saves/library remain side-by-side in data/
 $PortableStage = Join-Path $Workspace "target\win-portable-stage"
 if (Test-Path $PortableStage) { Remove-Item -Recurse -Force $PortableStage }

@@ -1020,14 +1020,22 @@ fn reserve_and_install(
 }
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn build_windows_portable_apply_script(pid: u32) -> String {
-    // Pass paths via the Unicode environment, never interpolate user paths into cmd syntax.
+fn windows_wait_script(pid: u32, portable: bool) -> String {
+    let action = if portable {
+        r#""%RB_SRC%\install-helper.exe" portable "%RB_DST%" "%RB_VERSION%"
+if errorlevel 1 exit /b 1
+exit /b 0"#
+    } else {
+        r#"start "" "%RB_SRC%""#
+    };
     format!(
         r#"@echo off
 setlocal EnableExtensions DisableDelayedExpansion
 set /a _tries=0
 :wait_pid
-tasklist /NH /FI "PID eq {pid}" 2>nul | findstr /R /C:" {pid} " >nul
+tasklist /NH /FI "PID eq {pid}" >process.txt 2>nul || exit /b 1
+findstr /R /C:" {pid} " process.txt >nul
+if errorlevel 2 exit /b 1
 if not errorlevel 1 (
   set /a _tries+=1
   if %_tries% lss 60 (
@@ -1036,27 +1044,8 @@ if not errorlevel 1 (
   )
   exit /b 1
 )
-if not exist "%RB_DST%\portable.txt" exit /b 1
-if not exist "%RB_SRC%\portable.txt" exit /b 1
-if not exist "%RB_SRC%\RetroBox.exe" exit /b 1
-mkdir "%RB_BAK%" || exit /b 1
-robocopy "%RB_DST%" "%RB_BAK%" /E /XJ /R:2 /W:1 /XD data updates /XF portable.txt >nul
-if errorlevel 8 exit /b 1
-robocopy "%RB_SRC%" "%RB_DST%" /E /XJ /IS /IT /R:5 /W:1 /XD data updates /XF portable.txt >nul
-if errorlevel 8 goto do_rollback
-if not exist "%RB_DST%\RetroBox.exe" goto do_rollback
-ver >nul
-start "" "%RB_DST%\RetroBox.exe"
-if errorlevel 1 goto do_rollback
-exit /b 0
-:do_rollback
-robocopy "%RB_BAK%" "%RB_DST%" /E /XJ /IS /IT /R:5 /W:1 /XD data updates /XF portable.txt >nul
-if errorlevel 8 exit /b 2
-start "" "%RB_DST%\RetroBox.exe"
-exit /b 1
-"#
-    )
-    .replace('\n', "\r\n")
+{action}
+"#).replace('\n', "\r\n")
 }
 
 fn check_windows_portable(dir: &Path) -> Result<(), UpdateError> {
@@ -1073,27 +1062,6 @@ fn check_windows_portable(dir: &Path) -> Result<(), UpdateError> {
         ));
     }
     Ok(())
-}
-
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub(crate) fn build_windows_installer_wait_script(pid: u32, installer_path: &Path) -> String {
-    format!(
-        "@echo off\r\n\
-         set /a _tries=0\r\n\
-         :wait_pid\r\n\
-         tasklist /NH /FI \"PID eq {pid}\" 2>nul | findstr /R /C:\" {pid} \" >nul\r\n\
-         if not errorlevel 1 (\r\n\
-           set /a _tries+=1\r\n\
-           if %_tries% lss 60 (\r\n\
-             ping 127.0.0.1 -n 2 >nul\r\n\
-             goto wait_pid\r\n\
-           )\r\n\
-         )\r\n\
-         start \"\" \"{installer}\"\r\n\
-         del \"%~f0\" >nul 2>&1\r\n",
-        pid = pid,
-        installer = installer_path.display()
-    )
 }
 
 /// 生成供应用退出前执行、失败自动回滚并重启新版本的本地计划。
@@ -1184,18 +1152,31 @@ pub fn apply_staged_package(
                 requires_external_helper: false,
             })
         }
-        DesktopPackageMode::WindowsInstaller => Ok(ApplyReport {
-            version: available.manifest.version.clone(),
-            relaunch_target: Some(package_path.to_path_buf()),
-            previous_install: None,
-            requires_external_helper: true,
-        }),
+        DesktopPackageMode::WindowsInstaller => {
+            let dir = current_exe.and_then(Path::parent).ok_or_else(|| {
+                UpdateError::UnsupportedPlatform("missing installation".into())
+            })?;
+            if !has_windows_exe(dir) || !dir.join("uninstall.exe").is_file()
+                || dir.join("portable.txt").exists() || dir.join("unins000.exe").exists()
+            {
+                return Err(UpdateError::UnsupportedPlatform("unknown installer layout".into()));
+            }
+            Ok(ApplyReport {
+                version: available.manifest.version.clone(),
+                relaunch_target: Some(package_path.to_path_buf()),
+                previous_install: None,
+                requires_external_helper: true,
+            })
+        }
         DesktopPackageMode::WindowsPortable => {
             let install = current_exe.and_then(Path::parent).ok_or_else(|| {
                 UpdateError::UnsupportedPlatform("missing portable installation".into())
             })?;
             check_windows_portable(install)?;
-            let extracted = stage_root.join("extracted");
+            fs::create_dir_all(&stage_root).map_err(install_io)?;
+            let stage = tempfile::Builder::new().prefix("portable-")
+                .tempdir_in(&stage_root).map_err(install_io)?;
+            let extracted = stage.path().join("extracted");
             unpack_verified_archive(package_path, &available.artifact.kind, &extracted)?;
             let portable_root = find_portable_root_in(&extracted).ok_or_else(|| {
                 UpdateError::InvalidManifest(
@@ -1203,6 +1184,10 @@ pub fn apply_staged_package(
                 )
             })?;
             check_windows_portable(&portable_root)?;
+            if !portable_root.join("install-helper.exe").is_file() {
+                return Err(UpdateError::InvalidManifest("missing portable installer".into()));
+            }
+            let _ = stage.keep();
             Ok(ApplyReport {
                 version: available.manifest.version.clone(),
                 relaunch_target: Some(portable_root),
@@ -1251,49 +1236,28 @@ fn launch_installed(report: &ApplyReport, current_exe: Option<&Path>) -> Result<
     };
     #[cfg(target_os = "windows")]
     if report.requires_external_helper {
-        let pid = std::process::id();
-        let temp_dir = std::env::temp_dir();
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if target.is_dir() {
-            let install_dir = current_exe
-                .and_then(|p| p.parent())
-                .ok_or_else(|| UpdateError::Io("missing current exe parent".into()))?;
-            check_windows_portable(install_dir)?;
+        let install = current_exe.and_then(Path::parent)
+            .ok_or_else(|| UpdateError::Io("missing current exe parent".into()))?;
+        let portable = target.is_dir();
+        if portable {
+            check_windows_portable(install)?;
             check_windows_portable(target)?;
-            let recovery = tempfile::Builder::new()
-                .prefix(".retrobox-rollback-")
-                .tempdir_in(
-                    install_dir
-                        .parent()
-                        .ok_or_else(|| UpdateError::Io("missing installation parent".into()))?,
-                )
-                .map_err(install_io)?;
-            let script = recovery.path().join("apply.cmd");
-            fs::write(&script, build_windows_portable_apply_script(pid)).map_err(install_io)?;
-            std::process::Command::new("cmd")
-                .args(["/D", "/C", "apply.cmd"])
-                .current_dir(recovery.path())
-                .env("RB_SRC", target)
-                .env("RB_DST", install_dir)
-                .env("RB_BAK", recovery.path().join("previous"))
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| UpdateError::Io(e.to_string()))?;
-            let _ = recovery.keep();
-            return Ok(());
-        } else {
-            // NSIS 安装器：等待主进程退出释放文件锁后拉起安装向导
-            let script = temp_dir.join(format!("retrobox-installer-{pid}.cmd"));
-            let body = build_windows_installer_wait_script(pid, target);
-            fs::write(&script, body.as_bytes()).map_err(|e| UpdateError::Io(e.to_string()))?;
-            std::process::Command::new("cmd")
-                .args(["/C", &script.to_string_lossy()])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| UpdateError::Io(e.to_string()))?;
-            return Ok(());
         }
+        let work = tempfile::Builder::new().prefix("retrobox-install-")
+            .tempdir().map_err(install_io)?;
+        fs::write(work.path().join("apply.cmd"),
+            windows_wait_script(std::process::id(), portable)).map_err(install_io)?;
+        std::process::Command::new("cmd")
+            .args(["/D", "/C", "apply.cmd"])
+            .current_dir(work.path())
+            .env("RB_SRC", target)
+            .env("RB_DST", install)
+            .env("RB_VERSION", &report.version)
+            .creation_flags(0x0800_0000)
+            .spawn().map_err(install_io)?;
+        let _ = work.keep();
+        return Ok(());
     }
     let _ = current_exe;
     #[cfg(target_os = "macos")]
@@ -1885,7 +1849,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let src = dir.path().join("更新 包");
             let dst = dir.path().join("便携 游戏");
-            let backup = dir.path().join("previous");
+
             for root in [&src, &dst] {
                 fs::create_dir_all(root.join("data")).unwrap();
                 fs::write(root.join("portable.txt"), b"").unwrap();
@@ -1895,26 +1859,35 @@ mod tests {
             fs::write(src.join("data/save"), b"bad").unwrap();
             fs::write(dst.join("data/save"), b"latest").unwrap();
             fs::write(dst.join("extra.rom"), b"user").unwrap();
-            // Run real cmd and robocopy, substituting only the process launch.
-            let script = build_windows_portable_apply_script(999999).replace(
-                r#"start "" "%RB_DST%\RetroBox.exe""#,
-                if failure {
-                    "cmd /D /C exit 1"
-                } else {
-                    "cmd /D /C exit 0"
-                },
-            );
+            // Run the packaged transaction helper with a real Windows child process.
+            let helper = src.join("install-helper.exe");
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prototype/scripts/windows_install.rs");
+            assert!(std::process::Command::new("rustc").args(["--edition", "2021"]).arg(source)
+                .arg("-o").arg(&helper).status().unwrap().success());
+            let probe = dir.path().join("stub.rs");
+            fs::write(&probe, format!("fn main() {{ std::process::exit({}); }}", if failure { 1 } else { 42 })).unwrap();
+            assert!(std::process::Command::new("rustc").arg(&probe).arg("-o").arg(src.join("RetroBox.exe"))
+                .status().unwrap().success());
+            fs::remove_dir_all(src.join("data")).unwrap();
+            for file in ["install-helper.pdb", "RetroBox.pdb"] {
+                let _ = fs::remove_file(src.join(file));
+            }
+            let script = windows_wait_script(999999, true);
             fs::write(dir.path().join("apply.cmd"), script).unwrap();
             let status = std::process::Command::new("cmd")
                 .args(["/D", "/C", "apply.cmd"])
                 .current_dir(dir.path())
                 .env("RB_SRC", &src)
                 .env("RB_DST", &dst)
-                .env("RB_BAK", &backup)
+                .env("RB_VERSION", "0.3.1")
                 .status()
                 .unwrap();
             assert_eq!(status.code(), Some(i32::from(failure)));
-            let expected: &[u8] = if failure { b"previous version" } else { b"new" };
+            let backup = fs::read_dir(dir.path()).unwrap().flatten()
+                .find(|e| e.file_name().to_string_lossy().starts_with(".retrobox-rollback-"))
+                .unwrap().path().join("previous");
+            let new = fs::read(src.join("RetroBox.exe")).unwrap();
+            let expected: &[u8] = if failure { b"previous version" } else { &new };
             assert_eq!(fs::read(dst.join("RetroBox.exe")).unwrap(), expected);
             assert_eq!(
                 fs::read(backup.join("RetroBox.exe")).unwrap(),
@@ -1938,6 +1911,8 @@ mod tests {
             let opts = zip::write::SimpleFileOptions::default();
             zw.start_file("RetroBox/RetroBox.exe", opts).unwrap();
             zw.write_all(b"MZ-new").unwrap();
+            zw.start_file("RetroBox/install-helper.exe", opts).unwrap();
+            zw.write_all(b"helper").unwrap();
             zw.start_file("RetroBox/portable.txt", opts).unwrap();
             zw.write_all(b"portable").unwrap();
             zw.finish().unwrap();
@@ -1982,23 +1957,16 @@ mod tests {
         assert_eq!(staged_win_root.file_name().and_then(|s| s.to_str()), Some("RetroBox"));
         assert_eq!(fs::read(staged_win_root.join("RetroBox.exe")).unwrap(), b"MZ-new");
 
-        let cmd = build_windows_portable_apply_script(4242);
+        let cmd = windows_wait_script(4242, true);
         assert!(cmd.contains("PID eq 4242"));
-        assert!(cmd.contains("findstr /R /C:\" 4242 \""));
-        assert!(cmd.contains("do_rollback"));
-        for destructive in ["/PURGE", "/MIR", "rmdir", "del "] {
-            assert!(!cmd.contains(destructive));
-        }
-        assert!(cmd.contains("if errorlevel 1 goto do_rollback"));
-        assert!(cmd.contains("if errorlevel 8 exit /b 2"));
+        assert!(cmd.contains("install-helper.exe"));
+        assert!(cmd.contains("exit /b 1"));
         assert!(cmd.is_ascii());
-        assert!(cmd.contains("/XD data updates"));
-        assert!(cmd.contains("/XF portable.txt"));
-        assert!(cmd.contains("if errorlevel 8"));
-
-        let nsis_cmd = build_windows_installer_wait_script(4242, Path::new(r"C:\Temp\RetroBox-setup.exe"));
+        assert!(!cmd.contains("robocopy"));
+        let nsis_cmd = windows_wait_script(4242, false);
         assert!(nsis_cmd.contains("PID eq 4242"));
-        assert!(nsis_cmd.contains("RetroBox-setup.exe"));
+        assert!(nsis_cmd.contains("%RB_SRC%"));
+        assert!(nsis_cmd.contains("DisableDelayedExpansion"));
 
         // 2. Linux tarball with `RetroBox.AppDir/{AppRun, usr/bin/retrobox}` + portable `data/` inside AppDir
         let tar_path = root.join("linux.tar.gz");
