@@ -10,7 +10,7 @@ import sys
 import tempfile
 import zipfile
 
-from core_snapshot import SCRIPTS, download, inspect_zip, sources
+from core_snapshot import SCRIPTS, archive_url, download, inspect_zip, sources
 
 LOCK = SCRIPTS / "core-inputs-v1.json"
 CACHE = Path(os.environ.get("RETROBOX_CORE_CACHE", SCRIPTS.parents[1] / "target/core-inputs"))
@@ -58,7 +58,7 @@ def install(name, out=None, cache=CACHE):
     if not archive.exists():
         with tempfile.TemporaryDirectory(dir=cache) as tmp:
             candidate = Path(tmp) / (name + ".zip")
-            download(record["url"], candidate)
+            download(archive_url(record["url"], record["date"]), candidate)
             require(candidate, record["sha256"])
             candidate.replace(archive)
     require(archive, record["sha256"])

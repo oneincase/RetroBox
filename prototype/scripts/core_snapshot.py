@@ -8,6 +8,7 @@ import shutil
 import sys
 import subprocess
 import tempfile
+import time
 import zipfile
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -35,6 +36,13 @@ def download(url, target):
                     "15", "--max-time", "300", "-o", str(target), url], check=True)
 
 
+def archive_url(url, date):
+    # Separate nightly CDN entries. Only the lock digests establish identity.
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date):
+        raise ValueError("unexpected index date")
+    return f"{url}?retrobox={date}"
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -52,7 +60,7 @@ def snapshot(cache=None):
         url, name, date, crc = job
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / (name + ".zip")
-            download(url, path)
+            download(archive_url(url, date), path)
             actual, member = inspect_zip(path, name)
             if actual != crc:
                 raise ValueError(f"upstream index changed during snapshot: {name}")
@@ -68,7 +76,7 @@ def snapshot(cache=None):
     for base, names in sources():
         with tempfile.TemporaryDirectory() as tmp:
             index = Path(tmp) / "index"
-            download(base + ".index-extended", index)
+            download(base + f".index-extended?review={time.time_ns()}", index)
             entries = {item: (date, crc) for date, crc, item in
                        (line.split() for line in index.read_text().splitlines() if len(line.split()) == 3)}
             for name in names:

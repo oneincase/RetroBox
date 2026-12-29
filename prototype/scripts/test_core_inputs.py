@@ -27,9 +27,10 @@ class CoreInputs(unittest.TestCase):
         crc, _ = inputs.inspect_zip(path, name)
 
         def download(url, dest):
-            if url.endswith(".index-extended"):
+            if ".index-extended?review=" in url:
                 dest.write_text(f"2026-12-27 {crc} {name}.zip")
             else:
+                self.assertEqual(url, f"https://fixture/{name}.zip?retrobox=2026-12-27")
                 dest.write_bytes(path.read_bytes())
 
         with patch.object(snapshot, "sources", return_value=[("https://fixture/", [name])]), \
