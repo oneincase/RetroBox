@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
+import sys
 import subprocess
 import tempfile
 import zipfile
@@ -45,7 +47,7 @@ def inspect_zip(path, name):
         return f"{archive.getinfo(name).CRC:08x}", digest(data)
 
 
-def snapshot():
+def snapshot(cache=None):
     def fetch(job):
         url, name, date, crc = job
         with tempfile.TemporaryDirectory() as tmp:
@@ -55,7 +57,11 @@ def snapshot():
             if actual != crc:
                 raise ValueError(f"upstream index changed during snapshot: {name}")
             print(f"verified {date} {name}", flush=True)
-            return name, dict(url=url, date=date, crc32=crc, sha256=digest(path.read_bytes()),
+            checksum = digest(path.read_bytes())
+            if cache is not None:
+                cache.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, cache / (checksum + ".zip"))
+            return name, dict(url=url, date=date, crc32=crc, sha256=checksum,
                               member_sha256=member)
 
     jobs = []
@@ -74,4 +80,5 @@ def snapshot():
 
 if __name__ == "__main__":
     print("Refresh only after reviewing upstream changes and source availability.")
-    Path("core-inputs-v1.json").write_text(json.dumps(snapshot(), sort_keys=True, indent=2) + "\n")
+    cache = Path("target/core-inputs") if sys.argv[1:] == ["--keep-archives"] else None
+    Path("core-inputs-v1.json").write_text(json.dumps(snapshot(cache), sort_keys=True, indent=2) + "\n")

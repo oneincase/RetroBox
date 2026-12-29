@@ -46,8 +46,9 @@ def load_lock():
 
 
 def require(path, expected):
-    if sha(path) != expected:
-        raise ValueError(f"SHA-256 mismatch: {path.name}; restore pinned input or review a new snapshot")
+    actual = sha(path)
+    if actual != expected:
+        raise ValueError(f"SHA-256 mismatch: {path.name} expected {expected}, got {actual} ({path.stat().st_size} bytes)")
 
 
 def install(name, out=None, cache=CACHE):
@@ -91,7 +92,7 @@ def tool(name, out):
 if __name__ == "__main__":
     if sys.argv[1:] == ["prime"]:
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            list(pool.map(install, load_lock()))
+            list(pool.map(install, (name for _, names in sources() for name in names)))
     elif sys.argv[1] == "tool":
         tool(sys.argv[2], Path(sys.argv[3]))
     else:

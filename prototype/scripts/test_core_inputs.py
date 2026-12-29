@@ -1,5 +1,5 @@
 """Offline negative tests for the core input and release gates."""
-import io
+import core_snapshot as snapshot
 import json
 import os
 from pathlib import Path
@@ -18,6 +18,27 @@ class CoreInputs(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+
+    def test_snapshot_retains_exact_bytes_for_offline_verification(self):
+        name = "fixture_libretro.so"
+        path = self.root / "sample.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr(name, b"expected")
+        crc, _ = inputs.inspect_zip(path, name)
+
+        def download(url, dest):
+            if url.endswith(".index-extended"):
+                dest.write_text(f"2026-12-27 {crc} {name}.zip")
+            else:
+                dest.write_bytes(path.read_bytes())
+
+        with patch.object(snapshot, "sources", return_value=[("https://fixture/", [name])]), \
+                patch.object(snapshot, "download", download):
+            lock = snapshot.snapshot(self.root)
+        with patch.object(inputs, "load_lock", return_value=lock), \
+                patch.object(inputs, "download", side_effect=AssertionError):
+            inputs.install(name, self.root / "out", self.root)
+        self.assertEqual((self.root / "out" / name).read_bytes(), b"expected")
 
     def test_inventory_is_complete(self):
         self.assertEqual(len(inputs.load_lock()), 61)
