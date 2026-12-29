@@ -1,9 +1,9 @@
 {
   "citra_libretro.dll": {
-    "crc32": "930ce27f",
-    "date": "2026-12-27",
-    "member_sha256": "84d4886e90758a5111a32354f3c4851a284bb5e7a822ab1157aa0b9d10d9ebc1",
-    "sha256": "186932a72f44dd63574d8fdf55db51755dfb39455ee615df181a98756a3762ff",
+    "crc32": "dd49b0d5",
+    "date": "2026-12-29",
+    "member_sha256": "f76f77ce107eedec9e4f77cddd5044c92aab9699d8682c7f4d125cc59e743a42",
+    "sha256": "4fa18a67215067ef3eb9f916a329b151cf3f8b91a7aa513c9d801c7528567434",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/citra_libretro.dll.zip"
   },
   "citra_libretro.dylib": {
@@ -14,17 +14,17 @@
     "url": "https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/citra_libretro.dylib.zip"
   },
   "citra_libretro.so": {
-    "crc32": "7e958877",
-    "date": "2026-12-27",
-    "member_sha256": "f53f4bfb7e5066e3b6a33d0591bd84bb8eb26c9c4070faeb38f3bd2dd79355b7",
-    "sha256": "0ae75954a96125fcf0b2641548552b8b84fe4564b3cef960ac69f396940c399a",
+    "crc32": "6b9d6d41",
+    "date": "2026-12-29",
+    "member_sha256": "690fdd1abddfc467f50cadd817a9189f2bb80ddd08b565a5de8c8ffa0a30c10e",
+    "sha256": "d28912a268a2243cbc94a6e8a735d79a19391449762947ae75d94009f19b2140",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/citra_libretro.so.zip"
   },
   "dolphin_libretro.dll": {
-    "crc32": "87998bd6",
-    "date": "2026-12-28",
-    "member_sha256": "111ba2e1148e3bb3b5f7ba0168bcec55788316803bdfc52a5f01b5bcb9c3c95f",
-    "sha256": "328e599d71ecf20d8b68c5ada7b5522ec6f0e36e84294fea84dcc33f6dcd25d6",
+    "crc32": "2e06a7d6",
+    "date": "2026-12-29",
+    "member_sha256": "67953dee303feaf15725c1b6e1f17b99c86f066c17ab7178731721dbaa35cc04",
+    "sha256": "e447787f0fdff72380bad162eb76f10bb0d56152498b9ea46bc9e98353508d62",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/dolphin_libretro.dll.zip"
   },
   "dolphin_libretro.dylib": {
@@ -36,23 +36,23 @@
   },
   "dolphin_libretro.so": {
     "crc32": "6ed9945c",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "6a69e6cd02dc610e802706cb46026eb6ea08518f6ec80cd30c75c01c7be255a8",
-    "sha256": "98bb2fe14fe6290a202bf51a8ff27c879f5013edce986edf958292f21b85a6bd",
+    "sha256": "bd4f91dd8dadd78de29ff0d7459ae2cb0eb0c7e368ce41e65718638a3735b6b6",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/dolphin_libretro.so.zip"
   },
   "fbneo_libretro.dll": {
-    "crc32": "f03ff934",
-    "date": "2026-12-28",
-    "member_sha256": "326c914667a15c0eeb930a502b9398c6659f004480310aa9937e2262b57298d4",
-    "sha256": "a295dfb3cbfd44116e50e9391ef8a1e350543a907a3c1cf9384d1c4456ab57e4",
+    "crc32": "42428ea4",
+    "date": "2026-12-29",
+    "member_sha256": "f5e895e09eaf784287ac24c231b9dcd8750d21a8c849129bb6b0c28a40b67c06",
+    "sha256": "7c2eaada9bdc963ef950b6b3c0288099b3e62b60c995b773ca6d7743625282ba",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/fbneo_libretro.dll.zip"
   },
   "gambatte_libretro.dll": {
-    "crc32": "19fb30af",
-    "date": "2026-12-28",
-    "member_sha256": "9aba8b2027d09cdbf6043c24b88cfc6d9f4faa3c17612bf9f09ed99648fab3ab",
-    "sha256": "a45d65827b3329e70efe435992564c8c49c4f3ad2028a54ef6ad0ffa3eda8234",
+    "crc32": "4525d4cf",
+    "date": "2026-12-29",
+    "member_sha256": "dcf2f9513271e35ebb4db8e3f58a568f19f90e03386eeb9e71be235a0ed64c26",
+    "sha256": "e0da14e4f965d6b09bdd4d969978c660a64ae0697a18362b14afd68289441987",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/gambatte_libretro.dll.zip"
   },
   "gambatte_libretro.dylib": {
@@ -64,16 +64,16 @@
   },
   "gambatte_libretro.so": {
     "crc32": "3554630d",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "952b9998b07e4f9199e2a8c073f3719a87d2e9bd59ec343b9550a54abd7fe5d1",
-    "sha256": "b83ee551ed539cf4ef5cc140a617cfbcd568a1e41308430f9db1df2ac489edb0",
+    "sha256": "5153d6f3dd576aaed47fdeac1120d2dc656d7df4db9d0ae5f40f5391a6017341",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/gambatte_libretro.so.zip"
   },
   "genesis_plus_gx_libretro.dll": {
-    "crc32": "d8db3eef",
-    "date": "2026-12-28",
-    "member_sha256": "9056fab2b1926f8bb410a2ee60e34132e0db4064c93067465a08c0c1526e7b8e",
-    "sha256": "85bc44664662966387e981a12a38ca21350979230466d10786baa3c5aa573271",
+    "crc32": "d5a26717",
+    "date": "2026-12-29",
+    "member_sha256": "6adb07da78cbca8a0517b076da4f67b1ca7f5468b0442125b81b619492c9ff55",
+    "sha256": "3f7a778374785d8157f59db6bd429a40d635878a3d071c8bc55d23f7675d3d26",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/genesis_plus_gx_libretro.dll.zip"
   },
   "genesis_plus_gx_libretro.dylib": {
@@ -85,16 +85,16 @@
   },
   "genesis_plus_gx_libretro.so": {
     "crc32": "3c63187e",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "34825af80cd8325d4420af0aa7958d8ca10da2a3fb63c19234d34b7ab79a81d2",
-    "sha256": "dece19a1d6f2a27946619f855f2e9cfb63d0fbdcce5abc3ac8a6c27609d4382a",
+    "sha256": "fd06403364962184d198e1f879ba55ca6991d0a4979fb37841e9d09e8d0fee66",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/genesis_plus_gx_libretro.so.zip"
   },
   "mame2003_plus_libretro.dll": {
-    "crc32": "1594aa8e",
-    "date": "2026-12-28",
-    "member_sha256": "1e7bebaf2e016b2ae93c4cca3e6dcf044df81ada07fcb070a3025f21f43abfd1",
-    "sha256": "8c5898a9da5456980eed7113defb34926237e1c6bd9a121caf2601a918bcd4b4",
+    "crc32": "68dc4476",
+    "date": "2026-12-29",
+    "member_sha256": "7bb7608305ec06f603ffb72139e999e166ad11177b5c723606bccc079976335a",
+    "sha256": "c1e24610c6bf96220c8d40f10d4d69baadc18f62d56df352b5d7ee7a8b8fcae9",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/mame2003_plus_libretro.dll.zip"
   },
   "mame2003_plus_libretro.dylib": {
@@ -106,16 +106,16 @@
   },
   "mame2003_plus_libretro.so": {
     "crc32": "4cac2f1b",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "81eeeae447e7955d59b7bce05b099c6e626490b9288b97347e409f6b261dc18a",
-    "sha256": "18146b100e8e81f00a14dd9228353f18ff0d283717ce2c9296039b52513fef69",
+    "sha256": "26f5e526d0a5deddec1cd606f1ec7f0c5e08a780e0f9d38d583fc55c594f042d",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/mame2003_plus_libretro.so.zip"
   },
   "mednafen_ngp_libretro.dll": {
-    "crc32": "7bc6da96",
-    "date": "2026-12-28",
-    "member_sha256": "0dd8efc103a3f01539a91b720bf595d8e4c2c44e8a56a0576b3409b36b550835",
-    "sha256": "48c5c0ce832085c4fd199175677c09e7627b1a877c1dcc55cbb20fa8c09b1711",
+    "crc32": "886e9c89",
+    "date": "2026-12-29",
+    "member_sha256": "f0b37e291a420e6fcc494844c0c564cd6399ac3a7e1a26c7cf0834d2d39935bf",
+    "sha256": "8efa9a0f7a6e8de6877e1e3f95c8cef3f7d1cd49906cf26686b3bfe6db49ae45",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/mednafen_ngp_libretro.dll.zip"
   },
   "mednafen_ngp_libretro.dylib": {
@@ -127,16 +127,16 @@
   },
   "mednafen_ngp_libretro.so": {
     "crc32": "f3b6215e",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "76c214571948388493807f25966056058fda65450db666f10d58d2d084bab124",
-    "sha256": "3ff3fb573dd81fde365dd5f0cecde2f6ae93174f41e70475ab3337a2b96e988a",
+    "sha256": "c5ed17cd9296a5ec22196a9f7e6e9feaaa4632afdbc298b42beeaaf7f53ea366",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/mednafen_ngp_libretro.so.zip"
   },
   "mednafen_pce_libretro.dll": {
-    "crc32": "14d41982",
-    "date": "2026-12-28",
-    "member_sha256": "0f8ae1d6add3436af50a7228c88535d30c5c5c5c652df654c0b0873eb2bced2d",
-    "sha256": "d1ceb03dc6cae183d93d3c349f9db1b59c628453f7389e7c15f9edc9d5152418",
+    "crc32": "664efacd",
+    "date": "2026-12-29",
+    "member_sha256": "f21910fc35fd7f70d68a95eb3c0250b6f8eb159e3325283d6c67335490fad47e",
+    "sha256": "b7337b0290fc38e0a7ac23c85a3998567bf6046a6b440144fbbf824e989c1a0f",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/mednafen_pce_libretro.dll.zip"
   },
   "mednafen_pce_libretro.dylib": {
@@ -148,16 +148,16 @@
   },
   "mednafen_pce_libretro.so": {
     "crc32": "e67d7d43",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "d4d70cb87340a215c3e24643af97d03c64da4c9717e13526aea2183f4eb157a3",
-    "sha256": "0ea9ac5d014afb9b099bbb7303e94a858905dc19b5d5057d855f286647418dbc",
+    "sha256": "b01a435b2e18d66bbf473ba60815b8e7f460250eb5c1fb0c0b37bdf448c249b6",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/mednafen_pce_libretro.so.zip"
   },
   "mednafen_pcfx_libretro.dll": {
-    "crc32": "4cdc729f",
-    "date": "2026-12-28",
-    "member_sha256": "5399bc02f87c138f4ca32f59ef822a50eba96926c09cf295ebfd39886dc9d4b9",
-    "sha256": "51099fac8e57b71f27bc2fcb06c94914bd95489d25a02b3711da60ee11c63752",
+    "crc32": "0c7c72aa",
+    "date": "2026-12-29",
+    "member_sha256": "82907de5858b174026114098021acf5b35c3986f336bd209ba9bb3f16a660af1",
+    "sha256": "24daf9db47f15eeac33a2f35192323fe12136cfbdd342ad5f209afdeb324d016",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/mednafen_pcfx_libretro.dll.zip"
   },
   "mednafen_pcfx_libretro.dylib": {
@@ -169,16 +169,16 @@
   },
   "mednafen_pcfx_libretro.so": {
     "crc32": "74a6560c",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "4a75c7154d26b815858bf43676d6a1acbda3736e48b984b35795dd4b2deaf7c3",
-    "sha256": "f36bc3a7a5262073cfd61eada027623331a22397f421cc753f0b77db4419acc0",
+    "sha256": "efa05c30e5c21f3527cdbc4f2a6df3255642f066b467548edbd1c94c5170464e",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/mednafen_pcfx_libretro.so.zip"
   },
   "mednafen_saturn_libretro.dll": {
-    "crc32": "624d152f",
-    "date": "2026-12-28",
-    "member_sha256": "5f44462065d9bac3e50b7ef700d5f68ed38a3058c342dcfc777cfb43d6b64b5c",
-    "sha256": "0e1c6fd1723f05a95c1464369bf231821f62a4efb6db01dc771b4a8920a5f839",
+    "crc32": "bed9e54b",
+    "date": "2026-12-29",
+    "member_sha256": "90d13fd2e09a1aa164376d70d6ca6a2f2cf9ef70bfb9ea265810b8b6f1fae0ed",
+    "sha256": "68a1e94700f182e77a0c4acf9bc6a22216718b2ed1f223495831d8b9bc00175d",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/mednafen_saturn_libretro.dll.zip"
   },
   "mednafen_saturn_libretro.dylib": {
@@ -190,16 +190,16 @@
   },
   "mednafen_saturn_libretro.so": {
     "crc32": "6ecaac62",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "3b2dfd1544e1d02ac30c65e923081cdb38f9fc249aca9f1f698054ca3d1a69ef",
-    "sha256": "5b37bc0733b4c8d01ee52abc93d99e2a48fbe875fd36466662e39d05b04301ac",
+    "sha256": "a003cf0f3addddbe67d7c24b23c988ade22d8ccae483b38ad58846dbc337864f",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/mednafen_saturn_libretro.so.zip"
   },
   "mednafen_wswan_libretro.dll": {
-    "crc32": "1c6ff625",
-    "date": "2026-12-28",
-    "member_sha256": "2192d7ee909d32ff2f24a012a774486c2b84d61bfca0872068edea5cacedef3a",
-    "sha256": "3969080d9b677a7d953fd4543f5a3507379f0ff0f0edd1c7aafa669d327d4a21",
+    "crc32": "aea1086e",
+    "date": "2026-12-29",
+    "member_sha256": "c8139c08c5f1ed296e02b560d6235d134c8847e4f2474b67820c408523a17e7b",
+    "sha256": "a855965efd93fb8f6a1376938ff6f5fd283c313d1f74e81f51d6c1f317d8df40",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/mednafen_wswan_libretro.dll.zip"
   },
   "mednafen_wswan_libretro.dylib": {
@@ -211,16 +211,16 @@
   },
   "mednafen_wswan_libretro.so": {
     "crc32": "fe919249",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "3278bb96bddd24f3f6834c62df09ee24c3c77a57e5f1f76750ca11646eebf3d8",
-    "sha256": "3f6c0d5158b9310e43ea5c9049fb226ebbe4b060147bf517b3b678864c53c2a4",
+    "sha256": "e17ef10e2d9228333b3ecc6fcb427827c3e1cb1c543004d00543066f48045815",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/mednafen_wswan_libretro.so.zip"
   },
   "melonds_libretro.dll": {
-    "crc32": "5f185967",
-    "date": "2026-12-28",
-    "member_sha256": "93b582ebb0744ee9699bc838103e27b05e1a5cee159d09f67e23a2844faf5ff4",
-    "sha256": "51f91b6d21a484f9003a4c4d5a302fa71c290ae2b945617457287138023eeda7",
+    "crc32": "cb5459bf",
+    "date": "2026-12-29",
+    "member_sha256": "97090e438bd512c4b8ac6f15a1734115aa7fc1b1d92b70df43a803f7996d23e0",
+    "sha256": "736f620e951096e2a52d6c06b031494b978258cea5f402abd9fc0dbb3561d51f",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/melonds_libretro.dll.zip"
   },
   "melonds_libretro.dylib": {
@@ -232,16 +232,16 @@
   },
   "melonds_libretro.so": {
     "crc32": "02797695",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "4ef93f724ebd5bed60b20ff606c8c46a204aa3286bab91c4580f004ffe9cb387",
-    "sha256": "2cfcf4cc3ca19c72a24432da155404a107a3332ea5a575c87983fc047c3ab7b4",
+    "sha256": "5b4895e16389269c06a79fd82a4d8eb279a9f4dcef4a166bab7187aed7fffa60",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/melonds_libretro.so.zip"
   },
   "mgba_libretro.dll": {
-    "crc32": "14e0d7f1",
-    "date": "2026-12-28",
-    "member_sha256": "e11a8897eb29a45169ceed6b1a6fa727243ac05a718eb08f17d169108f75d7ae",
-    "sha256": "ea34fc868cc94f584ffbd2b486cf4e71fbf2ae11f0a5a78d75a781a0b5ec9be0",
+    "crc32": "e8169ae4",
+    "date": "2026-12-29",
+    "member_sha256": "6dcb169412f098179b95c9f99b920b988caeaed4fef83854fabdd2b43bad3a0c",
+    "sha256": "3b96b0f1c8873e15d7eb6507777b0d8a11eacc7cbf4cc0f750230c9a82ac443f",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/mgba_libretro.dll.zip"
   },
   "mgba_libretro.dylib": {
@@ -253,16 +253,16 @@
   },
   "mgba_libretro.so": {
     "crc32": "613c5f37",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "05bae7caf34760145239c315947a9c982780ea90e824a1017a965f9b1efc080a",
-    "sha256": "966252a18a70b3393b9da3ff97b8564b0f796cc759c27ee524b5c0f23401fe3a",
+    "sha256": "2a39b7571c241cbf07e39b798e467f3bb207de428048cc5a69b3ed44ab830b4d",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/mgba_libretro.so.zip"
   },
   "mupen64plus_next_libretro.dll": {
-    "crc32": "e4e9238d",
-    "date": "2026-12-28",
-    "member_sha256": "6ae08b516938ae1635dff0f1cdeab4420f6331dd234584a8938fb66071f76208",
-    "sha256": "d3aa8f61307262e04f3acb462b114a05865f4b919922264780c62fa1ccc9347a",
+    "crc32": "02d0f4c6",
+    "date": "2026-12-29",
+    "member_sha256": "4ff4d6e2dbadd3b244025da3bfcbaf53213ca17e4a2fc9fb86137fa6283e7a11",
+    "sha256": "ffc507adadf091f3a4c40cd4195ec6d56298ce956e13411e21769a157633ad22",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/mupen64plus_next_libretro.dll.zip"
   },
   "mupen64plus_next_libretro.dylib": {
@@ -274,16 +274,16 @@
   },
   "mupen64plus_next_libretro.so": {
     "crc32": "6c6200d6",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "f8cd37ebb40a614bb0a787dd9ab6e402ebe6966b44b45c936b71bbabbbdc7f41",
-    "sha256": "4e82ffaa3971289145db8250bb2caa61ebf431e097d7944705296eeb5f2a367d",
+    "sha256": "b0c43c020bcc587d8d5455aa48e1fd7af5b68e157c6857c191fa355cabc9be0a",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/mupen64plus_next_libretro.so.zip"
   },
   "parallel_dc_libretro.dll": {
-    "crc32": "8154f863",
-    "date": "2026-12-28",
-    "member_sha256": "ec1c703715de277554b7a7c60f5d39ca71bf97372d2752f6b97db033017ff4cc",
-    "sha256": "6d50ab06d09878bd7980e26beb29b1f7f1b2ae52683403fc574f34922bb58367",
+    "crc32": "18526164",
+    "date": "2026-12-29",
+    "member_sha256": "dea21bc7c54975746dd0b4d027f8d7e94873fdafc6d1ddda6842428f79b2699e",
+    "sha256": "fa226a6f9ee74feab01c4f6817a498a0b6ab13e1da0d46697767a6a976609c99",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/parallel_dc_libretro.dll.zip"
   },
   "parallel_dc_libretro.dylib": {
@@ -294,17 +294,17 @@
     "url": "https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/parallel_dc_libretro.dylib.zip"
   },
   "parallel_dc_libretro.so": {
-    "crc32": "8e313c50",
-    "date": "2026-12-28",
-    "member_sha256": "7f80c4db91195aee4bf39372fbb6caa9c6ff99436273d243d51290801769f603",
-    "sha256": "6dd94bdd3cfefbf0879280e96b047c43a4b9170eb14b920b9edb6ffa55d2dbca",
+    "crc32": "774a1820",
+    "date": "2026-12-29",
+    "member_sha256": "753cba367ed7d919661b21b812b722a831565e096951131c5d8b258dd82fcf94",
+    "sha256": "a2a1ab360a41d7d883e581b0d8673c36a94f1af2569c26275ef416448e616a59",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/parallel_dc_libretro.so.zip"
   },
   "pcsx2_libretro.dll": {
-    "crc32": "2e778ecc",
-    "date": "2026-12-28",
-    "member_sha256": "ec600f02b16736a62a866ff541a8453eb66f5b1a8b263959bb22f9357614a50d",
-    "sha256": "75e88421176d63c5f545af55a5ed535b74c005bcd6a72c811f9c3463a4bfd352",
+    "crc32": "5203e1ad",
+    "date": "2026-12-29",
+    "member_sha256": "97a329c746735b4cc774a2d7ae536df52ea367930eb67335da27f632b3fd64ca",
+    "sha256": "6608436fadaec2a67c8c8d9fd51f109f69686261efd2afe3827af2a18b01d9d5",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/pcsx2_libretro.dll.zip"
   },
   "pcsx2_libretro.dylib": {
@@ -315,17 +315,17 @@
     "url": "https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/pcsx2_libretro.dylib.zip"
   },
   "pcsx2_libretro.so": {
-    "crc32": "5292835c",
-    "date": "2026-12-28",
-    "member_sha256": "beebad2781ba2ea2bc7adfb02a6db5686115aebc9f467f4acdb1dc737e03abd9",
-    "sha256": "f53a60e93c9e0bb9837263f2744b143ebbd332a264acf31ad25f0bafc92700ab",
+    "crc32": "b785d4f7",
+    "date": "2026-12-29",
+    "member_sha256": "f6d4991f87b9e45488e058141721012c7ff17d7a728832b96354b3ae987435bd",
+    "sha256": "1431fcca4abc883876b523e02ef53b8262a1a0645867bd3d4bc817ee0bc09d53",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/pcsx2_libretro.so.zip"
   },
   "pcsx_rearmed_libretro.dll": {
-    "crc32": "b6fa27b5",
-    "date": "2026-12-28",
-    "member_sha256": "37145179d857a00626477d80ebf548a12c75de1882a335c575d1f490bc16de80",
-    "sha256": "e3496497a4af1304108e7b288f9e43c2cedea3c3a9d1f1da529c0fe3c5054add",
+    "crc32": "54956fca",
+    "date": "2026-12-29",
+    "member_sha256": "0a09b49907353aaafb538af144dd8ea85b9a4e28feb619b3406b74c31673416f",
+    "sha256": "7a83c9f940546ea8bcc462221a1f5db4a31342cf3e5b1485977da37e3a33df21",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/pcsx_rearmed_libretro.dll.zip"
   },
   "pcsx_rearmed_libretro.dylib": {
@@ -336,17 +336,17 @@
     "url": "https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/pcsx_rearmed_libretro.dylib.zip"
   },
   "pcsx_rearmed_libretro.so": {
-    "crc32": "cd200ae0",
-    "date": "2026-12-28",
-    "member_sha256": "4c600f78ea2d80513467298f59e58901d32ab656619f607b775f5fad0607b086",
-    "sha256": "03548ca2e566bddbe2e9f3c320d0f97da90b0cb6f6953c6ce3627f30d694d7aa",
+    "crc32": "bdb43a30",
+    "date": "2026-12-29",
+    "member_sha256": "3d387649a8ccf497f88d37edf5c0fc69d19a63d886c9872c7843cfcaa5c362b0",
+    "sha256": "83bfd631cabb4ead7222964a54ea8ffafb9f85f51bc1a7c2eb625a1b87904c2b",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/pcsx_rearmed_libretro.so.zip"
   },
   "picodrive_libretro.dll": {
-    "crc32": "2d848a3b",
-    "date": "2026-12-28",
-    "member_sha256": "6719caf83a96423fe8613eac79d35349d7d2b6f1cce2764f92a51375846c4142",
-    "sha256": "22f88e628240dbc9bff26d78026a4da708db55faaa8e31f603fd93346c5a5730",
+    "crc32": "365f5550",
+    "date": "2026-12-29",
+    "member_sha256": "70021069570fb937d22625b1fd3410bd6a5389913ccc813ca8853f6f5ce57d9e",
+    "sha256": "d1a8b88223165014d6ba48372504a8d3f188f95846bc4826f66f61a2f82383b0",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/picodrive_libretro.dll.zip"
   },
   "picodrive_libretro.dylib": {
@@ -358,16 +358,16 @@
   },
   "picodrive_libretro.so": {
     "crc32": "b769fa8e",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "4a81b67646873df65af119464b865959aa222292ac681c335271ddb7ab2c3e49",
-    "sha256": "d65b73fb72a0cc88d622cfe15acb1e3793d0cc857d2c24e59bf50fe669138f8b",
+    "sha256": "0df72c6fa9a60c942f80c633d837eba434a8e5f986947d46d3a2493d9fa5d89d",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/picodrive_libretro.so.zip"
   },
   "ppsspp_libretro.dll": {
-    "crc32": "a24baf2f",
-    "date": "2026-12-28",
-    "member_sha256": "1f51651ba9b5aa85161f631104c8ebf01f977f22e1ee77906b4c878fff9aa8a6",
-    "sha256": "c3ff1aec4b9ecf51872ed041b6e5aee02192bb9440192be3926933ff80f552bb",
+    "crc32": "a1bba30c",
+    "date": "2026-12-29",
+    "member_sha256": "7f8a6acae5069a41ccda44336458d9caf11367e7f66ea4c134bb965c6843b0d5",
+    "sha256": "8416b0c59e4f73856084da333798dceb830a264eb49250c4409439c2eb2a7122",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/ppsspp_libretro.dll.zip"
   },
   "ppsspp_libretro.dylib": {
@@ -378,17 +378,17 @@
     "url": "https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/ppsspp_libretro.dylib.zip"
   },
   "ppsspp_libretro.so": {
-    "crc32": "a498c69a",
-    "date": "2026-12-28",
-    "member_sha256": "90bb69bda75cc0aad3dfa72c831c3bc116faa0ac5b5577fb5ba6efc16a1cb45d",
-    "sha256": "5a2e23baa3193d565bb73dc60a160d3595c1aaa5105ab24d47f4f5721857c486",
+    "crc32": "463df084",
+    "date": "2026-12-29",
+    "member_sha256": "af2d4bc12a90139ebbdb44e84a869323390254a72f4df6cb5dfb49ead2bcf234",
+    "sha256": "e25b6c9cefbb59e5663ae0deba256638a0b95b7ff29984622bd20a06ffaac6c9",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/ppsspp_libretro.so.zip"
   },
   "snes9x_libretro.dll": {
-    "crc32": "d9b5b20b",
-    "date": "2026-12-28",
-    "member_sha256": "f0fe36f39933928daa3f263d639534832968a1214b4b494b6f08ac0b356b6223",
-    "sha256": "14a1cd63eb112b96f7d01f8583783e1cc2c20925b13a4ceaf7d586f6be725995",
+    "crc32": "8e66b473",
+    "date": "2026-12-29",
+    "member_sha256": "0897ebd355dead93f191700515f36fe5e409591334fde633b164d507c616432a",
+    "sha256": "8c4d48a6f07a254c41fa1ff8622c2a1e73d82e241772859ad6777a497599f951",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/snes9x_libretro.dll.zip"
   },
   "snes9x_libretro.dylib": {
@@ -400,16 +400,16 @@
   },
   "snes9x_libretro.so": {
     "crc32": "e0a1afea",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "ad83043f394df66d635b5e44c8038b2906ffbe737c8d0cef19fdf5d8c8edfcae",
-    "sha256": "a0a85bfabad83b76ebfe33e8032230bdb8917a2afb3ee64ce1681aa81532e3d1",
+    "sha256": "cf18b8441fd836b029777052c9b5902234366506949654529672b2829e708509",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/snes9x_libretro.so.zip"
   },
   "stella2014_libretro.dll": {
-    "crc32": "1463a818",
-    "date": "2026-12-28",
-    "member_sha256": "a1f2fac86b74cac4c9d2dca9d8cc333a58b4e2fd67ec6b4867096aa403fe3c96",
-    "sha256": "146e73a283c7951f90ec98400f711a3191d537da9ece79708661277155645325",
+    "crc32": "25d3854a",
+    "date": "2026-12-29",
+    "member_sha256": "cad700288356b670c533856dcb6c7ec9da48053f6961f3553c3a505b14c87608",
+    "sha256": "784c7be7e3ddb3dffd35c1f3bb9fb8c62fb6a573371fc00a4f7a4051881dfd5d",
     "url": "https://buildbot.libretro.com/nightly/windows/x86_64/latest/stella2014_libretro.dll.zip"
   },
   "stella2014_libretro.dylib": {
@@ -421,9 +421,9 @@
   },
   "stella2014_libretro.so": {
     "crc32": "4060e786",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "member_sha256": "d4ac4e8100e7be8363fc7293c28649f6ed4f4389ccfa20e352be9c244e7c9a47",
-    "sha256": "ddfb0f4c4fe8295218c6533a1d52c67077d54bb70c985ceb29ba7c397433552f",
+    "sha256": "cc586137e17f7f6e56f7ef0206e6c84172ad34d182de9ba6eec5eecd680a713f",
     "url": "https://buildbot.libretro.com/nightly/linux/x86_64/latest/stella2014_libretro.so.zip"
   }
 }

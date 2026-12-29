@@ -10,6 +10,8 @@
 
 ## P1-09 桌面核心来源固定
 
+[12 月 29 日锁更新](https://github.com/oneincase/RetroBox/actions/runs/52553984885)涉及 Windows 和 Linux 的 41 个输入，来源地址和核心集合不变。独立核对全部 61 项索引，并复取 Windows Citra、两端 Gambatte 和 Linux PCSX-ReARMed，4 个 ZIP 及其内部核心的 SHA-256 均一致。以下记录保留首次锁定和排错过程。
+
 [候选清单](https://github.com/oneincase/RetroBox/actions/runs/52550029077)覆盖三端 61 个 Buildbot ZIP。本机核对全部索引并抽查 6 个 ZIP 和核心摘要。按[维护步骤](../prototype/CORES.md)更新锁。上游 latest 变化且缓存缺失时必须中止，不能自动更新摘要。Linux 的 appimagetool、运行时和 LLVM 安装脚本也校验摘要。
 
 [门禁测试](../prototype/scripts/test_core_inputs.py) 8 项通过，覆盖留存原包后离线复核。[首次预热](https://github.com/oneincase/RetroBox/actions/runs/52552600041)拒绝摘要不符的 Windows Citra，本机复取也发现内部 DLL 已变化。[再取候选](https://github.com/oneincase/RetroBox/actions/runs/52553598733)发现 Linux PCSX-ReARMed 与索引不符。刷新索引请求并按索引日期区分下载缓存，仍需逐项核验摘要，另验证旧提交的成功运行被拒绝，并用本机 26 个核心临时组装 ZIP 回读比对。放行前在最终 SHA 对三端各两个真实发行包执行[回读检查](../prototype/scripts/core_provenance.py)，逐一对照 26 个核心、源码版本、补丁、许可和包摘要。macOS 以签名后暂存目录为比对基准，另核签名和公证。替换任一发行包应在签名前失败。真实六包尚未验收。
