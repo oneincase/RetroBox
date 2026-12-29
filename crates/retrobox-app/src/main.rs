@@ -47,5 +47,17 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         return Ok(());
     }
+    #[cfg(windows)]
+    if flag.as_deref() != Some(std::ffi::OsStr::new("--update-ui-probe"))
+        && std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join(".retrobox-pending-v1")))
+            .is_some_and(|marker| marker.try_exists().unwrap_or(true))
+    {
+        rfd::MessageDialog::new().set_title("RetroBox")
+            .set_description("升级中断。请重新运行同一安装包，便携版请使用原更新包的 install-helper.exe recover 恢复。\nUpdate interrupted. Rerun the same installer or use install-helper.exe recover from the portable update.")
+            .set_level(rfd::MessageLevel::Error).show();
+        std::process::exit(1);
+    }
     retrobox_app::run_desktop()
 }
