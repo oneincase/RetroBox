@@ -89,22 +89,34 @@ def test(root, args, server):
                 check("offline")
             finally:
                 adb("reverse","--no-rebind","tcp:38472","tcp:38472")
+            # The offline Android save is newer. Upload it without any conflict prompt.
+            check("sync")
+            check("sync",101)
             previous = dict(server.objects)
-            check("cancel")
+            check("sync")
+            check("sync",101)
             assert server.objects == previous
-            check("remote")
-            check("remote",101)
-            check("advance")
-            check("local")
-            check("local",101)
             assert len(server.objects)==2 and server.writes==4
             assert all(data.startswith(b"RBX1") for data,tag in server.objects.values())
+            def local_state():
+                data = private(f"cat {DIR}/saves/nes/{digest}/slot-0")
+                return hashlib.sha256(data.split(b"\n\n", 1)[1]).digest()
+            before = local_state()
             peer.stdin.write(b"pull\n")
             peer.stdin.flush()
             out=peer.communicate(timeout=60)[0]
             if peer.returncode or b"A5 desktop restored state and SRAM" not in out:
                 raise RuntimeError("Desktop restore failed")
-            print("PASS encrypted HTTPS round trip, desktop restored both slots")
+            # The desktop advanced the imported state. Read the new version on Android
+            # and actually run the core once more, without a manual winner decision.
+            assert server.writes >= 5
+            previous = dict(server.objects)
+            check("sync")
+            check("sync",101)
+            assert server.objects == previous
+            assert local_state() != before, "desktop progress was not downloaded"
+            check("advance")
+            print("PASS encrypted HTTPS desktop -> Android -> desktop -> Android")
         finally:
             if peer.poll() is None:
                 if not peer.stdin.closed:
@@ -115,7 +127,7 @@ def test(root, args, server):
 if __name__ == "__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rom",required=True,type=Path)
-    parser.add_argument("--core",required=True,type=Path,help="matching desktop FCEUmm build")
+    parser.add_argument("--core",required=True,type=Path,help="desktop FCEUmm build to test against Android")
     parser.add_argument("--desktop",type=Path,default=ROOT/"platforms/macos/fceumm_libretro.dylib")
     args=parser.parse_args()
     if adb("shell","getprop","ro.kernel.qemu").strip()!=b"1":

@@ -250,6 +250,7 @@ fn collect_scoped_files(
     cur: &Path,
     files: &mut Vec<(String, Vec<u8>)>,
     total_bytes: &mut usize,
+    latest: &mut u64,
 ) -> Result<(), ScopedSaveError> {
     let entries = fs::read_dir(cur)?;
     let mut children = Vec::new();
@@ -272,12 +273,13 @@ fn collect_scoped_files(
         }
         let path = entry.path();
         if ft.is_dir() {
-            collect_scoped_files(root, &path, files, total_bytes)?;
+            collect_scoped_files(root, &path, files, total_bytes, latest)?;
         } else if ft.is_file() {
             if files.len() >= MAX_ENTRIES {
                 return Err(ScopedSaveError::LimitExceeded("too many files"));
             }
             let meta = entry.metadata()?;
+            *latest = (*latest).max(retrobox_domain::save::save_time(meta.modified()?));
             if meta.len() > MAX_FILE_BYTES as u64 {
                 return Err(ScopedSaveError::LimitExceeded("single file exceeds 32 MiB"));
             }
@@ -307,12 +309,16 @@ fn collect_scoped_files(
 
 /// 将作用域目录确定性打包为 `RBDS` v1 二进制块（目录不存在或无有效存档文件时返回 `Ok(None)`）。
 pub fn encode_scoped_dir(dir: &Path) -> Result<Option<Vec<u8>>, ScopedSaveError> {
-    if !dir.is_dir() {
+    encode_with_time(dir, &mut 0)
+}
+
+fn encode_with_time(dir: &Path, latest: &mut u64) -> Result<Option<Vec<u8>>, ScopedSaveError> {
+    if !dir.try_exists()? {
         return Ok(None);
     }
     let mut files = Vec::new();
     let mut total_bytes = 0usize;
-    collect_scoped_files(dir, dir, &mut files, &mut total_bytes)?;
+    collect_scoped_files(dir, dir, &mut files, &mut total_bytes, latest)?;
     if files.is_empty() {
         return Ok(None);
     }
@@ -411,16 +417,13 @@ pub fn snapshot_scoped_save_dir(
     let Some(save_dir) = scoped_save_dir(core_save_dir, platform, &title_id) else {
         return Ok(None);
     };
-    let Some(bytes) = encode_scoped_dir(&save_dir)? else {
+    let mut latest = 0;
+    let Some(bytes) = encode_with_time(&save_dir, &mut latest)? else {
         return Ok(None);
     };
-    Ok(Some(SaveArtifact::new(
-        game_id,
-        platform,
-        core_id,
-        NATIVE_SAVE_SLOT,
-        bytes,
-    )))
+    let mut artifact = SaveArtifact::new(game_id, platform, core_id, NATIVE_SAVE_SLOT, bytes);
+    artifact.updated_at = latest;
+    Ok(Some(artifact))
 }
 
 /// 将 `SaveArtifact` 原生存档快照原子恢复回作用域目录（先写临时目录再替换，失败回滚）。
@@ -493,7 +496,7 @@ pub fn restore_scoped_save_dir(
     if had_existing {
         let _ = fs::remove_dir_all(&backup);
     }
-    let _ = write_marker(core_save_dir, &artifact.game_id, &artifact.content_hash);
+    write_marker(core_save_dir, &artifact.game_id, &artifact.content_hash)?;
     Ok(files.len())
 }
 
@@ -551,11 +554,11 @@ pub fn flush_disk_scoped_save_to_engine<P: SyncProvider>(
     let disk_dirty = marker.as_deref() != Some(disk_art.content_hash.as_str()) || existing.is_none();
     if disk_dirty && existing_hash != Some(disk_art.content_hash.as_str()) {
         engine.save_local(&disk_art)?;
-        let _ = write_marker(core_save_dir, game_id, &disk_art.content_hash);
+        write_marker(core_save_dir, game_id, &disk_art.content_hash)?;
         return Ok(true);
     }
-    if marker.is_none() {
-        let _ = write_marker(core_save_dir, game_id, &disk_art.content_hash);
+    if marker.as_deref() != Some(&disk_art.content_hash) {
+        write_marker(core_save_dir, game_id, &disk_art.content_hash)?;
     }
     Ok(false)
 }
@@ -586,8 +589,18 @@ pub fn prepare_scoped_save_before_launch<P: SyncProvider>(
     )?
     .map(|a| a.content_hash);
     if disk_hash.as_deref() == Some(stored.content_hash.as_str()) {
-        let _ = write_marker(core_save_dir, game_id, &stored.content_hash);
+        write_marker(core_save_dir, game_id, &stored.content_hash)?;
         return Ok(false);
+    }
+    if stored.platform != platform || stored.core_id != core_id {
+        return Err(ScopedSaveError::InvalidArchive(
+            "wrong native platform or core",
+        ));
+    }
+    if let Some(hash) = disk_hash {
+        if read_marker(core_save_dir, game_id).as_deref() != Some(&hash) {
+            return Err(ScopedSaveError::InvalidArchive("unsaved native progress"));
+        }
     }
     restore_scoped_save_dir(core_save_dir, rom_path, container_hint, &stored)?;
     Ok(true)
@@ -619,11 +632,11 @@ pub fn capture_scoped_save_after_exit<P: SyncProvider>(
     };
     let existing = engine.load_local(game_id, NATIVE_SAVE_SLOT)?;
     if existing.as_ref().map(|a| a.content_hash.as_str()) == Some(disk_art.content_hash.as_str()) {
-        let _ = write_marker(core_save_dir, game_id, &disk_art.content_hash);
+        write_marker(core_save_dir, game_id, &disk_art.content_hash)?;
         return Ok(false);
     }
     engine.save_local(&disk_art)?;
-    let _ = write_marker(core_save_dir, game_id, &disk_art.content_hash);
+    write_marker(core_save_dir, game_id, &disk_art.content_hash)?;
     Ok(true)
 }
 

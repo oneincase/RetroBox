@@ -90,6 +90,10 @@ impl Progress {
                     return Err("指定存档与核心不兼容".into());
                 }
                 if loaded.is_err() {
+                    // Never let the first auto-save after a rejected load destroy the only copy.
+                    if let Ok(Some(original)) = store.primary(AUTO_SLOT) {
+                        store.preserve(AUTO_SLOT, original)?;
+                    }
                     warning = Some(
                         if battery.is_some() {
                             "即时档不可用，已读取原生存档"

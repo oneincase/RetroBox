@@ -108,7 +108,7 @@ pub(super) fn slot_info(dir: &Path, game: &str) -> Option<LocalSlotRef> {
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
+        .map(|d| d.as_micros() as u64)
         .unwrap_or(0);
     Some(LocalSlotRef {
         game_id: game.to_owned(),
@@ -133,16 +133,21 @@ pub(super) fn read(dir: &Path, game: &str) -> Result<Option<SaveArtifact>, SyncE
     if !path.try_exists()? {
         return Ok(None);
     }
-    if !(1..=2_097_152).contains(&fs::metadata(&path)?.len()) {
+    let mut file = fs::File::open(path)?;
+    if !(1..=2_097_152).contains(&file.metadata()?.len()) {
         return Err(invalid());
     }
-    Ok(Some(SaveArtifact::new(
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes)?;
+    let mut artifact = SaveArtifact::new(
         game,
         platform,
         &battery_core_id(platform),
         BATTERY_SLOT,
-        fs::read(path)?,
-    )))
+        bytes,
+    );
+    artifact.updated_at = retrobox_domain::save::save_time(file.metadata()?.modified()?);
+    Ok(Some(artifact))
 }
 pub fn replace(
     directory: &Path,
@@ -169,6 +174,9 @@ pub fn replace(
     fs::create_dir_all(dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     temp.write_all(&a.bytes)?;
+    let stamp = std::time::Duration::from_micros(retrobox_domain::save::save_micros(a.updated_at));
+    temp.as_file()
+        .set_modified(UNIX_EPOCH.checked_add(stamp).ok_or_else(invalid)?)?;
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|e| e.error)?;
     Ok(())

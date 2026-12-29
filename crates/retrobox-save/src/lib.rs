@@ -19,3 +19,28 @@ pub use slots::{
     ALL_SLOTS, MANUAL_SLOTS, SaveAvailability, SlotDetail, collect_save_counts,
     delete_local_slot, inspect_game_slots, is_manual_slot, probe_game_saves, resolve_slot,
 };
+
+/// Validate directory snapshots before either side is replaced, even on first download.
+pub fn sync_latest<P: retrobox_sync::sync::SyncProvider>(
+    engine: &retrobox_sync::sync::SyncEngine<P>,
+    game: &str,
+    slot: u32,
+) -> Result<retrobox_sync::sync::SyncStatus, retrobox_sync::sync::SyncError> {
+    use std::io::{Error, ErrorKind};
+    if slot != retrobox_domain::save::NATIVE_SAVE_SLOT {
+        return engine.sync_latest(game, slot);
+    }
+    engine.sync_latest_checked(game, slot, |a| {
+        if !matches!(
+            (a.platform.as_str(), a.core_id.as_str()),
+            ("wiiu", "cemu") | ("psv", "vita3k")
+        ) || !game.starts_with(&format!("{}-", a.platform))
+            || decode_scoped_dir(&a.bytes)
+                .map_err(|_| Error::new(ErrorKind::InvalidData, "invalid native archive"))?
+                .is_empty()
+        {
+            return Err(Error::new(ErrorKind::InvalidData, "invalid native save").into());
+        }
+        Ok(())
+    })
+}

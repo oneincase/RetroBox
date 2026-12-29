@@ -196,7 +196,7 @@ export component MobileDialogs inherits Rectangle {
                         {
                             id: "all", icon: "cloud",
                             title: UiText.tx(root.is-english, "Sync Entire Library", "整库同步存档"),
-                            desc: UiText.tx(root.is-english, "Compare & sync auto + SRAM saves for all games", "批量比对并同步本机已有游戏的自动档与原生存档"), danger: false
+                            desc: UiText.tx(root.is-english, "Sync latest manual, auto and native saves", "双向同步手动、自动与原生存档，保留最新进度"), danger: false
                         },
                         {
                             id: "remove", icon: "trash",
@@ -344,7 +344,7 @@ export component MobileDialogs inherits Rectangle {
                             background: root.chosen-slot == 101 ? #1D3554 : Theme.bg-canvas;
                             border-width: root.chosen-slot == 101 ? 2px : 1px;
                             border-color: root.chosen-slot == 101 ? Theme.status-info : Theme.border-subtle;
-                            Text { x: 12px; y: 9px; width: parent.width - 24px; text: UiText.tx(root.is-english, "Battery SRAM", "原生存档 SRAM"); color: Theme.text-primary; font-size: 14px; font-weight: 750; overflow: elide; }
+                            Text { x: 12px; y: 9px; width: parent.width - 24px; text: UiText.tx(root.is-english, "Native save", "原生存档"); color: Theme.text-primary; font-size: 14px; font-weight: 750; overflow: elide; }
                             Text { x: 12px; y: 31px; width: parent.width - 24px; text: UiText.tx(root.is-english, "Cross-core safe", "跨核心推荐同步"); color: Theme.status-info; font-size: 11.5px; overflow: elide; }
                             TouchArea { clicked => { root.chosen-slot = 101; } }
                         }
@@ -384,7 +384,7 @@ export component MobileDialogs inherits Rectangle {
                     Text {
                         y: 208px; width: parent.width; height: 20px; overflow: elide;
                         text: UiText.tx(root.is-english, "Selected: ", "已选择：")
-                            + (root.chosen-slot == 101 ? UiText.tx(root.is-english, "Battery SRAM", "原生存档 SRAM")
+                            + (root.chosen-slot == 101 ? UiText.tx(root.is-english, "Native save", "原生存档")
                             : root.chosen-slot == 99 ? UiText.tx(root.is-english, "Auto Save State", "自动即时档")
                             : (UiText.tx(root.is-english, "Slot ", "手动槽位 ") + root.chosen-slot));
                         color: Theme.text-primary; font-size: 12.5px; font-weight: 700;

@@ -4,10 +4,12 @@
 
 - 仅在 Unix 分支使用可变的网卡集合，修复 Windows 在禁止告警时的两处 unused_mut。待远端 Windows 原生检查。
 
-## 0.3.1 发布复核与待完成项（2026-12-29）
+## 0.3.1 跨端存档修复与待完成项（2026-12-29）
 
-- 代码基线 `e700041`。本机 `CARGO_INCREMENTAL=0 cargo test --locked --workspace --no-fail-fast` 570 通过、0 失败、98 忽略。发布门禁脚本测试 4 项通过。详见[发布复审](release-review-0.3.1-v1.0.md)。
-- **待完成，阻断放行**。按[跨端存档验收方案](cross-platform-save-acceptance-v1.0.md)补齐 Android 与桌面原生目录档、跨核心版本双向续玩和最新有效版本自动胜出。当前冲突仍需手选。另须关闭 Linux 升级、原生存档覆盖、稳定频道及 Windows CI 风险。
+- SYNC-004、SYNC-006。Android 和桌面单槽、批量与启动同步按保存时间自动选择，保留被替换内容。即时档保留来源核心和时间，允许同名核心不同构建尝试读回。Android 补入 Wii U / PSV 原生目录槽 100。桌面刷新失败时停止恢复旧目录。
+- 本机 `CARGO_INCREMENTAL=0 cargo test --locked --workspace --no-fail-fast` 576 通过、0 失败、98 忽略。Gradle 离线构建 Debug 与 AndroidTest 成功。回环 HTTPS 密钥轮换的初始化、中断和恢复均通过。
+- [跨端验收](cross-platform-save-acceptance-v1.0.md)单列环境测试。macOS 与 Android ARM64 硬件 GPU 模拟器完成 FCEUmm 同版及跨版本的双向即时档、SRAM 往返及第三个空目录读档。Wii U 和 PSV 合成目录测试通过。
+- **待完成，阻断放行**。物理手机与三端实机、独立离线设备时钟偏差、其他核心和目录档实际续玩、存档失败提示、Linux 升级、稳定频道及三端 CI 见[发布复审](release-review-0.3.1-v1.0.md)。
 
 ## Android 性能遥测、Switch Pro 按键、Wii U 汉化/Mod 与《荒野之息》帧率优化（2026-12-29）
 

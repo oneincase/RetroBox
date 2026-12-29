@@ -10,7 +10,7 @@ use retrobox_sync::{
     pairing,
     sync::{
         battery::{nes_id, BATTERY_SLOT},
-        ConflictChoice, SyncEngine, SyncStatus, WebDavProvider,
+        SyncEngine, SyncStatus, WebDavProvider,
     },
 };
 use std::{
@@ -70,17 +70,7 @@ fn desktop_peer() {
         core
     };
     let sync = |slot| {
-        let s = engine.sync(&id, slot, None).unwrap();
-        if s == SyncStatus::Conflict {
-            assert_eq!(
-                engine
-                    .sync(&id, slot, Some(ConflictChoice::UseRemote))
-                    .unwrap(),
-                SyncStatus::Synced
-            )
-        } else {
-            assert_eq!(s, SyncStatus::Synced)
-        }
+        assert_eq!(engine.sync_latest(&id, slot).unwrap(), SyncStatus::Synced);
     };
     unsafe {
         let core = load("RB_A5_CORE");
@@ -115,9 +105,24 @@ fn desktop_peer() {
         let state = engine.load_local(&id, 0).unwrap().unwrap();
         assert_ne!(state.bytes, data);
         let core = load("RB_A5_CORE");
-        assert_eq!(state.core_id, core.identity);
+        assert!(retrobox_domain::save::matches_save_core(
+            0,
+            &state.core_id,
+            &core.identity
+        ));
+        eprintln!(
+            "A5 builds: macOS {} / Android {}",
+            core.identity, state.core_id
+        );
         core.unserialize_state(&state.bytes).unwrap();
         assert!(core.run_frame().0.is_some());
+        for _ in 0..90 {
+            core.run_frame();
+        }
+        let resumed = core.serialize_state().unwrap();
+        assert_ne!(resumed, state.bytes);
+        let resumed_ram = core.sram_snapshot().unwrap();
+        let next = SaveArtifact::new(&id, "nes", &core.identity, 0, resumed);
         drop(core);
         sync(BATTERY_SLOT);
         let restored = fs::read(dir.join(format!("sram/{id}.srm"))).unwrap();
@@ -129,6 +134,41 @@ fn desktop_peer() {
         assert!(desktop.restore_sram(&restored));
         assert_eq!(desktop.sram_snapshot().unwrap(), restored);
         assert!(desktop.run_frame().0.is_some());
+        drop(desktop);
+        engine.save_local(&next).unwrap();
+        sync(0);
+        if resumed_ram != restored {
+            fs::write(dir.join(format!("sram/{id}.srm")), resumed_ram).unwrap();
+        }
+        sync(BATTERY_SLOT);
+        // Verify the published payload from an empty data root, independent of both caches.
+        let clean = dir.join("clean");
+        let fresh = SyncEngine::new(
+            WebDavProvider::loopback_fixture(
+                &clean,
+                38472,
+                &fs::read(dir.join("ca.pem")).unwrap(),
+                store.get(pairing::KEY).unwrap().unwrap(),
+            )
+            .unwrap()
+            .with_nes_battery(clean.join("sram")),
+        );
+        for slot in [0, BATTERY_SLOT] {
+            assert!(fresh.load_local(&id, slot).unwrap().is_none());
+            assert_eq!(fresh.sync_latest(&id, slot).unwrap(), SyncStatus::Synced);
+            let downloaded = fresh.load_local(&id, slot).unwrap().unwrap();
+            let expected = engine.load_local(&id, slot).unwrap().unwrap();
+            assert_eq!(downloaded.bytes, expected.bytes);
+            assert_eq!(downloaded.updated_at, expected.updated_at);
+            let core = load("RB_A5_CORE");
+            if slot == BATTERY_SLOT {
+                assert!(core.restore_sram(&downloaded.bytes));
+            } else {
+                core.unserialize_state(&downloaded.bytes).unwrap();
+            }
+            assert!(core.run_frame().0.is_some());
+        }
+        eprintln!("A5 cold download: state and SRAM restored from empty directory");
         println!("A5 desktop restored state and SRAM");
     }
 }

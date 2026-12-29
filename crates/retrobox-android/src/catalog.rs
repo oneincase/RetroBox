@@ -191,9 +191,7 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                             ext,
                             slot,
                             title,
-                        } => match super::cloud::prelaunch_sync(
-                            &host, &ui, &platform, &hash, &title, slot,
-                        ) {
+                        } => match super::cloud::prelaunch_sync(&host, &platform, &hash, slot) {
                             Ok(note) => Ok(Change::Launch {
                                 index,
                                 platform,

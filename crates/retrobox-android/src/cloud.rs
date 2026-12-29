@@ -7,14 +7,11 @@ use crate::{
 use jni::objects::JValue;
 use retrobox_domain::{
     credentials::CredentialStore,
-    save::{hash_file, AUTO_SLOT},
+    save::{hash_file, AUTO_SLOT, NATIVE_SAVE_SLOT},
 };
 use retrobox_sync::{
     pairing,
-    sync::{
-        battery::{battery_game_id, supports_battery_platform},
-        ConflictChoice, SyncEngine, SyncError, SyncStatus, WebDavProvider,
-    },
+    sync::{battery::supports_battery_platform, SyncEngine, SyncError, SyncStatus, WebDavProvider},
 };
 use slint::{ModelRc, SharedString, VecModel, Weak};
 use std::{
@@ -325,19 +322,12 @@ pub fn run(
         serde_json::from_str(&encoded).map_err(|_| LOCKED)?,
         secret,
     )?;
-    let Some((platform, hash, title)) = target else {
+    let Some((platform, hash, _)) = target else {
         remote.test_connection().map_err(message)?;
         return Ok("WebDAV 连接成功".into());
     };
 
-    sync_slot(&host.root, remote, &platform, &hash, slot, || {
-        let choice = prompt(host, ui, "conflict", &title, &title, &[])?;
-        match choice[0].as_str() {
-            "remote" => Ok(ConflictChoice::UseRemote),
-            "local" => Ok(ConflictChoice::KeepLocal),
-            _ => Err(CANCEL.into()),
-        }
-    })
+    sync_slot(&host.root, remote, &platform, &hash, slot)
 }
 
 fn sync_all_games(
@@ -357,49 +347,55 @@ fn sync_all_games(
     let _ = provider(sync_root, remote_creds.clone(), secret.clone())?;
     let games = crate::library::scan(&host.root).map_err(|_| "无法读取游戏库".to_owned())?;
     let mut synced = 0usize;
-    let mut conflicts = 0usize;
     let mut skipped = 0usize;
     for game in games {
         if host.destroyed.load(Ordering::Acquire) {
             break;
         }
+        let rom = crate::library::rom_for(&host.root, &game.platform, &game.hash);
+        if hash_file(&rom).ok().as_deref() != Some(&game.hash) {
+            skipped += 1;
+            continue;
+        }
         let mut slots = Vec::new();
-        if supports_battery_platform(&game.platform) {
+        if retrobox_save::uses_scoped_save_dir(&game.platform) {
+            slots.push(NATIVE_SAVE_SLOT);
+        } else if supports_battery_platform(&game.platform) {
             slots.push(BATTERY);
         }
         if !matches!(game.platform.as_str(), "psv" | "wiiu" | "flash" | "java") {
+            slots.extend(0..=9);
             slots.push(AUTO_SLOT);
         }
         for slot in slots {
+            if host.destroyed.load(Ordering::Acquire) {
+                break;
+            }
             let Ok(remote) = provider(sync_root, remote_creds.clone(), secret.clone()) else {
                 skipped += 1;
                 continue;
             };
-            let mut hit_conflict = false;
-            match sync_slot_inner(&host.root, remote, &game.platform, &game.hash, slot, || {
-                hit_conflict = true;
-                Err("__conflict__".to_owned())
-            }) {
+            match sync_verified_slot(&host.root, remote, &game.platform, &game.hash, slot, &rom) {
                 Ok(SyncStatus::Synced) => synced += 1,
                 Ok(SyncStatus::LocalOnly) => {}
                 Ok(_) => {}
-                Err(_) if hit_conflict => conflicts += 1,
+                Err(e @ (SyncError::Network(_) | SyncError::Unauthorized)) => {
+                    return Err(message(e))
+                }
                 Err(_) => skipped += 1,
             }
         }
     }
     Ok(format!(
-        "整库同步完成：同步 {synced} 项，跳过冲突 {conflicts} 项，未就绪/跳过 {skipped} 项"
+        "整库同步完成：同步 {synced} 项，未就绪/跳过 {skipped} 项"
     ))
 }
 
 /// Pre-launch cloud sync check (`SYNC-006`): checks WebDAV when configured; never blocks offline play.
 pub(super) fn prelaunch_sync(
     host: &Host,
-    ui: &Weak<StartupWindow>,
     platform: &str,
     hash: &str,
-    title: &str,
     launch_slot: i32,
 ) -> Result<Option<String>, String> {
     let Ok(mut env) = host.vm.attach_current_thread() else {
@@ -433,6 +429,8 @@ pub(super) fn prelaunch_sync(
     let mut targets = Vec::new();
     if (0..=9).contains(&launch_slot) {
         targets.push(launch_slot as u32);
+    } else if retrobox_save::uses_scoped_save_dir(platform) {
+        targets.push(NATIVE_SAVE_SLOT);
     } else if launch_slot == -2 {
         if supports_battery_platform(platform) {
             targets.push(BATTERY);
@@ -446,76 +444,21 @@ pub(super) fn prelaunch_sync(
         }
     }
 
+    if targets.is_empty() {
+        return Ok(None);
+    }
+    let rom = crate::library::rom_for(&host.root, platform, hash);
+    if hash_file(&rom).map_err(|_| "无法校验本地副本")? != hash {
+        return Err("游戏内容已变化，请重新导入".into());
+    }
     let mut synced_any = false;
     for slot in targets {
-        let mut skip_local = false;
-        let mut conflict_cancelled = false;
-        let res = (|| -> Result<SyncStatus, SyncError> {
-            let Some(id) = battery_game_id(platform, hash) else {
-                return Ok(SyncStatus::LocalOnly);
-            };
-            let rom = crate::library::rom_for(&host.root, platform, hash);
-            if hash_file(&rom).map_err(|_| SyncError::Io(std::io::Error::other("missing rom")))? != hash {
-                return Err(SyncError::Changed);
-            }
-            let Ok((core, size)) =
-                super::session::probe_slot_cached(&host.root, platform, hash, slot == BATTERY)
-            else {
-                return Ok(SyncStatus::LocalOnly);
-            };
-            let local = Store::open(&host.root, platform, hash, &core)
-                .map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
-            let remote = provider(&sync_root, creds.clone(), secret.clone())
-                .map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
-            let engine = SyncEngine::new(Mobile {
-                remote,
-                local,
-                platform: platform.into(),
-                game: hash.into(),
-                core,
-                slot,
-                size,
-            });
-            let mut status = engine.sync(&id, slot, None)?;
-            if status == SyncStatus::Conflict {
-                let choice = match prompt(host, ui, "prelaunch-conflict", title, title, &[]) {
-                    Ok(c) => match c[0].as_str() {
-                        "remote" => ConflictChoice::UseRemote,
-                        "local" => ConflictChoice::KeepLocal,
-                        "skip" => {
-                            skip_local = true;
-                            return Ok(SyncStatus::LocalOnly);
-                        }
-                        _ => {
-                            conflict_cancelled = true;
-                            return Ok(SyncStatus::Failed);
-                        }
-                    },
-                    Err(_) => {
-                        conflict_cancelled = true;
-                        return Ok(SyncStatus::Failed);
-                    }
-                };
-                status = engine.sync(&id, slot, Some(choice))?;
-            }
-            Ok(status)
-        })();
-        if conflict_cancelled {
-            return Err("已取消启动".into());
-        }
-        if skip_local {
-            return Ok(Some("已跳过云同步，使用本地存档启动".into()));
-        }
-        match res {
+        let remote = provider(&sync_root, creds.clone(), secret.clone())?;
+        match sync_verified_slot(&host.root, remote, platform, hash, slot, &rom) {
             Ok(SyncStatus::Synced) => synced_any = true,
-            Ok(SyncStatus::LocalOnly) => {}
             Ok(_) => {}
-            Err(SyncError::Network(_)) => {
-                return Ok(Some("云端离线，已使用本地存档启动".into()));
-            }
-            Err(e) => {
-                return Ok(Some(format!("{}，已使用本地存档启动", message(e))));
-            }
+            Err(SyncError::Network(_)) => return Ok(Some("云端离线，已使用本地存档启动".into())),
+            Err(e) => return Err(message(e)),
         }
     }
     Ok(synced_any.then(|| "已同步云端最新存档".to_owned()))
@@ -527,12 +470,11 @@ pub(super) fn sync_slot(
     platform: &str,
     hash: &str,
     slot: u32,
-    resolve: impl FnOnce() -> Result<ConflictChoice, String>,
 ) -> Result<String, String> {
-    let status = sync_slot_inner(root, remote, platform, hash, slot, resolve)?;
+    let status = sync_slot_inner(root, remote, platform, hash, slot).map_err(message)?;
     Ok(match status {
         SyncStatus::LocalOnly => "两端都没有该存档",
-        SyncStatus::Synced if slot == BATTERY => "原生存档已同步",
+        SyncStatus::Synced if matches!(slot, BATTERY | NATIVE_SAVE_SLOT) => "原生存档已同步",
         SyncStatus::Synced if slot == AUTO_SLOT => "自动档已同步",
         SyncStatus::Synced => "已同步，进入游戏后可从暂停页读档",
         _ => "同步未完成",
@@ -546,22 +488,44 @@ fn sync_slot_inner(
     platform: &str,
     hash: &str,
     slot: u32,
-    resolve: impl FnOnce() -> Result<ConflictChoice, String>,
-) -> Result<SyncStatus, String> {
-    if !matches!(slot, 0..=9 | AUTO_SLOT | BATTERY) {
-        return Err(CANCEL.into());
-    }
-    if slot == BATTERY && !supports_battery_platform(platform) {
-        return Err("该平台暂不支持原生存档同步".into());
-    }
-    let id = battery_game_id(platform, hash).ok_or("该平台暂不支持云同步")?;
+) -> Result<SyncStatus, SyncError> {
+    let invalid = || SyncError::Io(std::io::Error::other("unsupported save"));
     let rom = crate::library::rom_for(root, platform, hash);
-    if hash_file(&rom).map_err(|_| "本地游戏不可用")? != hash {
-        return Err("游戏内容已变化".into());
+    if hash_file(&rom).map_err(|_| invalid())? != hash {
+        return Err(SyncError::Changed);
     }
-    let (core, size) = super::session::probe_slot_cached(root, platform, hash, slot == BATTERY)?;
-    let local = Store::open(root, platform, hash, &core)?;
-    let engine = SyncEngine::new(Mobile {
+    sync_verified_slot(root, remote, platform, hash, slot, &rom)
+}
+
+fn sync_verified_slot(
+    root: &Path,
+    remote: WebDavProvider,
+    platform: &str,
+    hash: &str,
+    slot: u32,
+    rom: &Path,
+) -> Result<SyncStatus, SyncError> {
+    let invalid = || SyncError::Io(std::io::Error::other("unsupported save"));
+    let id = crate::transfer::game_id(platform, hash).ok_or_else(invalid)?;
+    if slot == NATIVE_SAVE_SLOT
+        || (slot == BATTERY && retrobox_save::uses_scoped_save_dir(platform))
+    {
+        return crate::transfer::sync_native(root, rom, platform, hash, remote);
+    }
+    if !matches!(slot, 0..=9 | AUTO_SLOT | BATTERY)
+        || (slot == BATTERY && !supports_battery_platform(platform))
+    {
+        return Err(invalid());
+    }
+    let (core, size) =
+        match super::session::probe_slot_cached(root, platform, hash, slot == BATTERY) {
+            Ok(probe) => probe,
+            Err(_) if slot == BATTERY || slot == AUTO_SLOT => return Ok(SyncStatus::LocalOnly),
+            Err(_) => return Err(invalid()),
+        };
+    let local = Store::open(root, platform, hash, &core)
+        .map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
+    SyncEngine::new(Mobile {
         remote,
         local,
         platform: platform.into(),
@@ -569,10 +533,6 @@ fn sync_slot_inner(
         core,
         slot,
         size,
-    });
-    let mut status = engine.sync(&id, slot, None).map_err(message)?;
-    if status == SyncStatus::Conflict {
-        status = engine.sync(&id, slot, Some(resolve()?)).map_err(message)?;
-    }
-    Ok(status)
+    })
+    .sync_latest(&id, slot)
 }

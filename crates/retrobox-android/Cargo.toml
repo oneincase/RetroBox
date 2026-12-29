@@ -22,6 +22,7 @@ retrobox-domain = { path = "../retrobox-domain" }
 retrobox-library = { path = "../retrobox-library" }
 retrobox-netplay = { path = "../retrobox-netplay" }
 retrobox-platform = { path = "../retrobox-platform" }
+retrobox-save = { path = "../retrobox-save" }
 retrobox-sync = { path = "../retrobox-sync" }
 retrobox-video = { path = "../retrobox-video" }
 serde = { version = "1", features = ["derive"] }

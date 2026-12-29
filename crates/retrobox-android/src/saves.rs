@@ -115,7 +115,7 @@ impl Store {
         }
     }
 
-    fn decode(&self, slot: u32, data: &[u8]) -> Result<Vec<u8>, String> {
+    fn decode(&self, slot: u32, data: &[u8]) -> Result<SaveArtifact, String> {
         let split = data
             .windows(2)
             .position(|x| x == b"\n\n")
@@ -125,8 +125,14 @@ impl Store {
         let mut lines = meta.lines();
         if lines.next() != Some(&format!("game_id={}", self.game))
             || lines.next() != Some(&format!("platform={}", self.platform))
-            || !lines.next().and_then(|line| line.strip_prefix("core_id="))
-                .is_some_and(|saved| retrobox_domain::save::matches_save_core(slot, saved, &self.identity(slot)))
+        {
+            return Err("存档游戏或平台不匹配".into());
+        }
+        let core = lines
+            .next()
+            .and_then(|line| line.strip_prefix("core_id="))
+            .ok_or("存档损坏")?;
+        if !retrobox_domain::save::matches_save_core(slot, core, &self.identity(slot))
             || lines.next() != Some(&format!("slot={slot}"))
         {
             return Err("存档不兼容，已保留原件".into());
@@ -135,10 +141,31 @@ impl Store {
         {
             return Err("存档校验失败".into());
         }
-        Ok(bytes.to_vec())
+        let updated_at = lines
+            .next()
+            .and_then(|line| line.strip_prefix("updated_at="))
+            .and_then(|s| s.parse().ok())
+            .ok_or("存档时间损坏")?;
+        Ok(SaveArtifact {
+            game_id: self.game.clone(),
+            platform: self.platform.clone(),
+            core_id: core.into(),
+            slot,
+            bytes: bytes.to_vec(),
+            content_hash: hash_bytes(bytes),
+            updated_at,
+        })
     }
 
     fn read(&self, slot: u32, path: &Path) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.read_artifact(slot, path)?.map(|a| a.bytes))
+    }
+
+    pub fn artifact(&self, slot: u32) -> Result<Option<SaveArtifact>, String> {
+        self.read_artifact(slot, &self.path(slot))
+    }
+
+    fn read_artifact(&self, slot: u32, path: &Path) -> Result<Option<SaveArtifact>, String> {
         match fs::metadata(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(disk(e)),
@@ -225,6 +252,13 @@ impl Store {
 
     pub fn prefer_battery(&self) -> Result<bool, String> {
         let marker = self.dir.join("cloud-battery");
+        if let (Some(battery), Ok(Some(auto))) = (self.artifact(BATTERY)?, self.artifact(AUTO_SLOT))
+        {
+            let saved = retrobox_domain::save::save_micros;
+            if saved(battery.updated_at) != saved(auto.updated_at) {
+                return Ok(saved(battery.updated_at) > saved(auto.updated_at));
+            }
+        }
         if !marker.try_exists().map_err(disk)? {
             return Ok(false);
         }
@@ -235,20 +269,39 @@ impl Store {
     }
 
     pub fn import_cloud(&self, slot: u32, bytes: Vec<u8>) -> Result<(), String> {
+        self.import_artifact(&SaveArtifact::new(
+            &self.game,
+            &self.platform,
+            &self.identity(slot),
+            slot,
+            bytes,
+        ))
+    }
+
+    pub fn import_artifact(&self, incoming: &SaveArtifact) -> Result<(), String> {
+        let slot = incoming.slot;
         if slot == BATTERY {
             // Bind the preference to the new battery. A failed write cannot
             // suppress the old automatic state on the next launch.
             let mut tmp = NamedTempFile::with_prefix_in(".pending-", &self.dir).map_err(disk)?;
-            tmp.write_all(hash_bytes(&bytes).as_bytes()).map_err(disk)?;
+            tmp.write_all(incoming.content_hash.as_bytes())
+                .map_err(disk)?;
             tmp.as_file().sync_all().map_err(disk)?;
             tmp.persist(self.dir.join("cloud-battery"))
                 .map_err(|e| disk(e.error))?;
         }
-        self.commit(slot, bytes)
+        let mut artifact = incoming.clone();
+        artifact.game_id = self.game.clone();
+        self.persist(&artifact, |f, b| f.write_all(b))?;
+        self.update_preference(slot)
     }
 
     pub fn commit(&self, slot: u32, bytes: Vec<u8>) -> Result<(), String> {
         self.write(slot, bytes, |f, b| f.write_all(b))?;
+        self.update_preference(slot)
+    }
+
+    fn update_preference(&self, slot: u32) -> Result<(), String> {
         if slot == AUTO_SLOT {
             let marker = self.dir.join("cloud-battery");
             if marker.try_exists().map_err(disk)? {
@@ -264,20 +317,32 @@ impl Store {
         bytes: Vec<u8>,
         writer: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
     ) -> Result<(), String> {
-        let path = self.path(slot);
-        let old = self.read(slot, &path);
-        if let Ok(Some(ref existing)) = old {
-            if *existing == bytes {
-                return Ok(());
-            }
-        }
-        let artifact = SaveArtifact::new(
+        let mut artifact = SaveArtifact::new(
             &self.game,
             &self.platform,
             &self.identity(slot),
             slot,
             bytes,
         );
+        if let Ok(Some(old)) = self.artifact(slot) {
+            if old.content_hash == artifact.content_hash {
+                return Ok(());
+            }
+            artifact.updated_at = artifact
+                .updated_at
+                .max(retrobox_domain::save::save_micros(old.updated_at).saturating_add(1));
+        }
+        self.persist(&artifact, writer)
+    }
+
+    fn persist(
+        &self,
+        artifact: &SaveArtifact,
+        writer: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+    ) -> Result<(), String> {
+        let slot = artifact.slot;
+        let path = self.path(slot);
+        let old = self.read(slot, &path);
         let mut tmp = tempfile::Builder::new()
             .prefix(".pending-")
             .tempfile_in(&self.dir)

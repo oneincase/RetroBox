@@ -421,7 +421,10 @@ impl SyncProvider for LocalFolderProvider {
                 core_id,
             });
         }
-        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out.sort_by(|a, b| {
+            retrobox_domain::save::save_micros(b.updated_at)
+                .cmp(&retrobox_domain::save::save_micros(a.updated_at))
+        });
         out
     }
     fn list_backups(&self) -> Vec<BackupEntry> {
@@ -462,7 +465,10 @@ impl SyncProvider for LocalFolderProvider {
                 size_bytes,
             });
         }
-        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out.sort_by(|a, b| {
+            retrobox_domain::save::save_micros(b.updated_at)
+                .cmp(&retrobox_domain::save::save_micros(a.updated_at))
+        });
         out
     }
     fn restore_backup(&self, file_name: &str) -> Result<SaveArtifact, SyncError> {
@@ -918,6 +924,72 @@ impl<P: SyncProvider> SyncEngine<P> {
     pub fn restore_backup(&self, file_name: &str) -> Result<SaveArtifact, SyncError> {
         self.provider.restore_backup(file_name)
     }
+    /// App policy. Keep the explicit conflict API for manual recovery and legacy callers.
+    pub fn sync_latest(&self, game: &str, slot: u32) -> Result<SyncStatus, SyncError> {
+        self.sync_latest_checked(game, slot, |_| Ok(()))
+    }
+
+    pub fn sync_latest_checked(
+        &self,
+        game: &str,
+        slot: u32,
+        validate: impl Fn(&SaveArtifact) -> Result<(), SyncError>,
+    ) -> Result<SyncStatus, SyncError> {
+        use retrobox_domain::save::{matches_save_core, save_micros};
+        for _ in 0..3 {
+            // Observe a save made while the GET was in flight before choosing a winner.
+            let remote = self.provider.read_remote(game, slot)?;
+            let local = self.provider.read_local(game, slot)?;
+            for a in local.iter().chain(remote.iter()) {
+                if a.game_id != game
+                    || a.slot != slot
+                    || a.bytes.is_empty()
+                    || a.content_hash != hash_bytes(&a.bytes)
+                    || game.rsplit_once('-').is_some_and(|(platform, suffix)| {
+                        suffix.len() == 16 && platform != a.platform
+                    })
+                {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid save").into());
+                }
+                validate(a)?;
+            }
+            let result = match (&local, &remote) {
+                (None, None) => return Ok(SyncStatus::LocalOnly),
+                (Some(a), None) => self.provider.write_remote(a),
+                (None, Some(b)) => self.provider.write_local(b),
+                (Some(a), Some(b)) => {
+                    if a.platform != b.platform || !matches_save_core(slot, &a.core_id, &b.core_id)
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "incompatible save",
+                        )
+                        .into());
+                    }
+                    let left = (save_micros(a.updated_at), &a.content_hash);
+                    let right = (save_micros(b.updated_at), &b.content_hash);
+                    if left == right {
+                        return Ok(SyncStatus::Synced);
+                    }
+                    let (winner, loser) = if left > right { (a, b) } else { (b, a) };
+                    if winner.content_hash != loser.content_hash {
+                        self.provider.backup_local(loser)?;
+                    }
+                    if left > right {
+                        self.provider.write_remote(a)
+                    } else {
+                        self.provider.write_local(b)
+                    }
+                }
+            };
+            match result {
+                Err(SyncError::Changed) => continue, // WebDAV 412: re-read both sides and compare again.
+                other => return other.map(|_| SyncStatus::Synced),
+            }
+        }
+        Err(SyncError::Changed)
+    }
+
     pub fn sync(
         &self,
         game_id: &str,

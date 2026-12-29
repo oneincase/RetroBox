@@ -62,7 +62,12 @@ pub fn save_local_slot<P: SyncProvider>(
     slot: u32,
     bytes: Vec<u8>,
 ) -> Result<(), SyncError> {
-    let artifact = SaveArtifact::new(game_id, platform, core_id, slot, bytes);
+    let mut artifact = SaveArtifact::new(game_id, platform, core_id, slot, bytes);
+    if let Some(previous) = engine.local_slot_info(game_id, slot) {
+        // An edit made after importing a save must be newer even after clock rollback.
+        let previous = retrobox_domain::save::save_micros(previous.updated_at);
+        artifact.updated_at = artifact.updated_at.max(previous.saturating_add(1));
+    }
     engine.save_local(&artifact)
 }
 

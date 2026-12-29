@@ -466,3 +466,58 @@ fn https_rotation_restart() {
         _ => panic!("unknown fixture stage"),
     }
 }
+
+#[test]
+fn latest_rechecks_after_412_and_preserves_local_progress() {
+    let root = tempfile::tempdir().unwrap();
+    let mut local = SaveArtifact::new("game", "nes", "core@new", 0, vec![2]);
+    local.updated_at = 1_700_000_000_000_001;
+    let remote = |v| {
+        let mut state = SaveArtifact::new("game", "nes", "core@old", 0, vec![v]);
+        state.updated_at = local.updated_at - 2 + u64::from(v);
+        EnvelopeKey::from_password("shared")
+            .encrypt(&encode_artifact(&state))
+            .unwrap()
+    };
+    let (url, worker) = server(vec![
+        ("get ", 200, remote(1)),
+        ("if-match: \"v1\"", 412, vec![]),
+        ("get ", 200, remote(3)),
+    ]);
+    let engine = client(root.path(), &url, "shared");
+    engine.save_local(&local).unwrap();
+    assert_eq!(engine.sync_latest("game", 0).unwrap(), SyncStatus::Synced);
+    worker.join().unwrap();
+    assert_eq!(engine.load_local("game", 0).unwrap().unwrap().bytes, [3]);
+    assert!(engine
+        .list_backups()
+        .iter()
+        .any(|b| b.updated_at == local.updated_at));
+}
+
+#[test]
+fn latest_tie_is_stable_in_both_directions() {
+    let mut a = SaveArtifact::new("game", "nes", "core@old", 0, vec![7]);
+    let mut b = SaveArtifact::new("game", "nes", "core@new", 0, vec![8]);
+    a.updated_at = 1_700_000_000;
+    b.updated_at = 1_700_000_000_000_000;
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = LocalFolderProvider::new(dir.path()).unwrap();
+        provider.write_local(left).unwrap();
+        provider.write_remote(right).unwrap();
+        let engine = SyncEngine::new(provider.clone());
+        for _ in 0..3 {
+            engine.sync_latest("game", 0).unwrap();
+            let winner = provider.read_remote("game", 0).unwrap().unwrap();
+            assert_eq!(
+                winner.content_hash,
+                a.content_hash.clone().max(b.content_hash.clone())
+            );
+            assert_eq!(
+                provider.read_local("game", 0).unwrap().unwrap().bytes,
+                winner.bytes
+            );
+        }
+    }
+}

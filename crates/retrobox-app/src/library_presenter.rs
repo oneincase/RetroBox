@@ -338,9 +338,15 @@ fn to_library_item(row: &GameRowData) -> LibraryGame {
 }
 
 fn format_slot_detail(updated_at: u64, size_bytes: u64, core_id: &str) -> String {
-    let time = chrono::DateTime::from_timestamp(updated_at as i64, 0)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
-        .unwrap_or_default();
+    let time = chrono::DateTime::from_timestamp_micros(retrobox_domain::save::save_micros(
+        updated_at,
+    ) as i64)
+    .map(|dt| {
+        dt.with_timezone(&chrono::Local)
+            .format("%m-%d %H:%M")
+            .to_string()
+    })
+    .unwrap_or_default();
     let size = if size_bytes >= 1024 * 1024 {
         format!("{:.1} MB", size_bytes as f64 / (1024.0 * 1024.0))
     } else if size_bytes >= 1024 {

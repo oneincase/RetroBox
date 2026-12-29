@@ -4,10 +4,7 @@ use jni::{
     JNIEnv,
 };
 use retrobox_platform::credentials::{default_store, CredentialStore};
-use retrobox_sync::{
-    pairing,
-    sync::{ConflictChoice, WebDavProvider},
-};
+use retrobox_sync::{pairing, sync::WebDavProvider};
 use std::{fs, path::Path, time::Duration};
 
 fn metadata(root: &Path, endpoint: &str, ok: bool) -> Result<(), String> {
@@ -163,23 +160,11 @@ fn run(store: &dyn CredentialStore, root: &Path, op: &str, arg: &str) -> Result<
     let key = TestKeys(store).get(pairing::KEY)?.ok_or("unpaired")?;
     let dav = WebDavProvider::loopback_fixture(&dir, 38472, &ca, key).map_err(|_| "client")?;
     let slot = arg.parse().map_err(|_| "slot")?;
-    let mut conflict = false;
-    let result = super::cloud::sync_slot(&dir, dav, "nes", hash.trim(), slot, || {
-        conflict = true;
-        match op {
-            "remote" => Ok(ConflictChoice::UseRemote),
-            "local" => Ok(ConflictChoice::KeepLocal),
-            _ => Err("cancelled".into()),
-        }
-    });
+    let result = super::cloud::sync_slot(&dir, dav, "nes", hash.trim(), slot);
     match op {
-        "reject" if result.as_ref().is_err_and(|e| e.contains("未授权")) && !conflict => Ok(()),
-        "offline" if result.as_ref().is_err_and(|e| e.contains("连接失败")) && !conflict => {
-            Ok(())
-        }
-        "cancel" if conflict && result.is_err() => Ok(()),
-        "sync" if !conflict && result.is_ok() => Ok(()),
-        "remote" | "local" if conflict && result.is_ok() => Ok(()),
+        "reject" if result.as_ref().is_err_and(|e| e.contains("未授权")) => Ok(()),
+        "offline" if result.as_ref().is_err_and(|e| e.contains("连接失败")) => Ok(()),
+        "sync" if result.is_ok() => Ok(()),
         _ => Err(result.err().unwrap_or("unexpected result".into())),
     }
 }

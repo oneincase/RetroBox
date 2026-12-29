@@ -5073,6 +5073,7 @@ dependencies = [
  "retrobox-library",
  "retrobox-netplay",
  "retrobox-platform",
+ "retrobox-save",
  "retrobox-sync",
  "retrobox-video",
  "serde",

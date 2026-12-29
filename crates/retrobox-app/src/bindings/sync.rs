@@ -38,9 +38,15 @@ pub fn format_backup_row_with_title(
     title: Option<&str>,
     en: bool,
 ) -> SyncBackupItem {
-    let time = chrono::DateTime::from_timestamp(b.updated_at as i64, 0)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default();
+    let time = chrono::DateTime::from_timestamp_micros(retrobox_domain::save::save_micros(
+        b.updated_at,
+    ) as i64)
+    .map(|dt| {
+        dt.with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+    })
+    .unwrap_or_default();
     let kb = (b.size_bytes / 1024).max(1);
     let display = title.filter(|t| !t.trim().is_empty()).unwrap_or(&b.game_id);
     let slot_label = if b.slot == retrobox_domain::save::NATIVE_SAVE_SLOT {
@@ -165,7 +171,7 @@ pub(crate) fn launch_game_with_sync_check(
             }
         };
         let sync_eng = Engine::new(provider);
-        match sync_eng.sync(game_id, target_slot, None) {
+        match retrobox_save::sync_latest(&sync_eng, game_id, target_slot) {
             Ok(SyncStatus::Conflict) => ui_io::PreLaunchSyncResult::Conflict(sync_eng),
             Ok(SyncStatus::Synced) | Ok(SyncStatus::LocalOnly) => {
                 ui_io::PreLaunchSyncResult::Proceed(None)
@@ -275,7 +281,7 @@ pub(super) fn bind_sync_and_pairing(
                         {
                             let platform_save_dir =
                                 ui_io::core_save_dir_for(&session_sync.sram_dir, &platform);
-                            let _ = retrobox_save::flush_disk_scoped_save_to_engine(
+                            retrobox_save::flush_disk_scoped_save_to_engine(
                                 &session_sync.engine.lock().unwrap(),
                                 &platform_save_dir,
                                 &platform,
@@ -283,7 +289,8 @@ pub(super) fn bind_sync_and_pairing(
                                 hint.as_deref(),
                                 &id,
                                 ui_io::scoped_core_id(&platform),
-                            );
+                            )
+                            .map_err(|_| "failed")?;
                         }
                     }
                     let engine = if decision.is_some() {
@@ -293,8 +300,7 @@ pub(super) fn bind_sync_and_pairing(
                         let provider = build_sync_provider(&root, &prefs_snapshot, &store)?;
                         Engine::new(provider)
                     };
-                    let status = engine
-                        .sync(&id, slot, decision)
+                    let status = retrobox_save::sync_latest(&engine, &id, slot)
                         .map_err(|err| map_sync_error_code(&err))?;
                     if status == SyncStatus::Conflict {
                         *pending.lock().unwrap() = Some(engine);
@@ -338,11 +344,13 @@ pub(super) fn bind_sync_and_pairing(
                 let weak_done = weak.clone();
                 let session_done = session.clone();
                 submit(Task::Resolve, move || {
-                    let res = pending
-                        .engine
-                        .sync(&pending.game_id, pending.sync_slot, Some(conflict_choice))
-                        .map(|s| s.as_str())
-                        .map_err(|err| map_sync_error_code(&err));
+                    let res = retrobox_save::sync_latest(
+                        &pending.engine,
+                        &pending.game_id,
+                        pending.sync_slot,
+                    )
+                    .map(|s| s.as_str())
+                    .map_err(|err| map_sync_error_code(&err));
                     match res {
                         Ok(status) => {
                             let session_launch = session_done.clone();
@@ -600,53 +608,94 @@ pub(super) fn bind_sync_and_pairing(
                 root.clone(),
             );
             submit(Task::SyncAll, move || {
-                let slots = engine.lock().unwrap().list_local_slots();
-                let total = slots.len();
+                // Include devices with an empty save library. Never hold the catalog
+                // lock across network requests or scan unrelated SRAM directories.
+                let games: Vec<_> = library_all
+                    .lock()
+                    .unwrap()
+                    .entries()
+                    .iter()
+                    .map(|e| {
+                        (
+                            e.id.clone(),
+                            e.platform.clone(),
+                            e.sha256.clone(),
+                            e.path.clone(),
+                        )
+                    })
+                    .collect();
+                let mut slots: std::collections::BTreeSet<_> = engine
+                    .lock()
+                    .unwrap()
+                    .list_local_slots()
+                    .into_iter()
+                    .map(|s| (s.game_id, s.slot))
+                    .collect();
                 let mut ok = 0usize;
-                let mut conflicts = 0usize;
                 let mut failed = 0usize;
+                for (id, platform, hash, path) in games {
+                    if retrobox_save::uses_scoped_save_dir(&platform) {
+                        let hint =
+                            retrobox_library::catalog::extract_scoped_title_id(&path, &platform);
+                        let dir = ui_io::core_save_dir_for(&root.join("sram"), &platform);
+                        let key = (id.clone(), retrobox_domain::save::NATIVE_SAVE_SLOT);
+                        if retrobox_save::flush_disk_scoped_save_to_engine(
+                            &engine.lock().unwrap(),
+                            &dir,
+                            &platform,
+                            &path,
+                            hint.as_deref(),
+                            &id,
+                            ui_io::scoped_core_id(&platform),
+                        )
+                        .is_err()
+                        {
+                            slots.remove(&key);
+                            failed += 1;
+                        } else {
+                            slots.insert(key);
+                        }
+                    } else if sync::battery::battery_game_id(&platform, &hash).as_deref()
+                        == Some(&id)
+                    {
+                        slots.insert((id.clone(), sync::battery::BATTERY_SLOT));
+                    }
+                    if !matches!(platform.as_str(), "psv" | "wiiu" | "java" | "flash") {
+                        slots.extend(retrobox_save::ALL_SLOTS.map(|slot| (id.clone(), slot)));
+                    }
+                }
                 match build_sync_provider(&root, &snapshot, &store) {
                     Ok(provider) => {
                         let sync_eng = Engine::new(provider);
-                        for entry in slots {
-                            match sync_eng.sync(&entry.game_id, entry.slot, None) {
-                                Ok(SyncStatus::Synced) | Ok(SyncStatus::LocalOnly) => ok += 1,
-                                Ok(SyncStatus::Conflict) => conflicts += 1,
+                        for (id, slot) in slots {
+                            match retrobox_save::sync_latest(&sync_eng, &id, slot) {
+                                Ok(SyncStatus::Synced) => ok += 1,
+                                Ok(SyncStatus::LocalOnly) => {}
+                                Err(
+                                    sync::SyncError::Network(_) | sync::SyncError::Unauthorized,
+                                ) => {
+                                    failed += 1;
+                                    break;
+                                }
                                 _ => failed += 1,
                             }
                         }
                     }
-                    Err(_) => failed = total.max(1),
+                    Err(_) => failed += 1,
                 }
                 let status_str = if failed > 0 {
                     "failed"
-                } else if conflicts > 0 {
-                    "conflict-summary"
-                } else if total == 0 {
+                } else if ok == 0 {
                     "idle"
                 } else {
                     "synced"
                 };
-                let summary_en =
-                    format!("Total {total}: {ok} synced · {conflicts} conflict · {failed} failed");
-                let summary_zh =
-                    format!("共 {total} 项：{ok} 成功 · {conflicts} 冲突 · {failed} 失败");
+                let summary_en = format!("{ok} synced · {failed} failed");
+                let summary_zh = format!("同步成功 {ok} 项，失败 {failed} 项");
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_sync_status(status_str.into());
                     let en = ui.get_is_english();
-                    ui.set_batch_sync_summary(
-                        if en { summary_en } else { summary_zh }.into(),
-                    );
-                    if conflicts > 0 {
-                        ui.set_toast(
-                            if en {
-                                format!("{conflicts} save conflict(s) found — open the game to choose local or remote")
-                            } else {
-                                format!("发现 {conflicts} 处存档冲突，启动对应游戏即可选择保留版本")
-                            }
-                            .into(),
-                        );
-                    }
+                    ui.set_batch_sync_summary(if en { summary_en } else { summary_zh }.into());
                     refresh_backups_into_ui(&ui, &engine, &library_all);
                 });
             });

@@ -261,6 +261,9 @@ fn write_sram_atomic(dir: &Path, game_id: &str, bytes: &[u8]) {
         return;
     }
     let target = sram_file(dir, game_id);
+    if std::fs::read(&target).is_ok_and(|old| old == bytes) {
+        return;
+    }
     let tmp = dir.join(format!("{game_id}.srm.tmp.{}", std::process::id()));
     if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, &target);
@@ -839,7 +842,7 @@ impl Session {
                     if let Some(a) = &audit {
                         a.personal_scoped_flushes.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                     }
-                    let _ = retrobox_save::flush_disk_scoped_save_to_engine(
+                    retrobox_save::flush_disk_scoped_save_to_engine(
                         &engine.lock().unwrap(),
                         &platform_save_dir,
                         &entry.platform,
@@ -847,7 +850,7 @@ impl Session {
                         hint.as_deref(),
                         &entry.id,
                         scoped_core_id(&entry.platform),
-                    );
+                    ).map_err(|err| format!("原生存档入库失败，已停止启动：{err}"))?;
                     hint
                 } else {
                     None
@@ -919,10 +922,7 @@ impl Session {
                         &entry.id,
                         scoped_core_id(&entry.platform),
                     ) {
-                        eprintln!(
-                            "[scoped-save] pre-launch restore skipped for {}: {err}",
-                            entry.id
-                        );
+                        return Err(format!("原生存档恢复失败，已停止启动：{err}"));
                     }
                 }
                 let prefs_root = sram_dir.parent().unwrap_or(&sram_dir);

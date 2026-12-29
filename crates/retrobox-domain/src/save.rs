@@ -311,6 +311,21 @@ pub fn now_seconds() -> u64 {
         .as_secs()
 }
 
+/// Older manifests stored Unix seconds. New saves preserve subsecond order on the wire.
+pub fn save_micros(value: u64) -> u64 {
+    if value < 100_000_000_000 {
+        value * 1_000_000
+    } else {
+        value
+    }
+}
+
+pub fn save_time(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64
+}
+
 #[derive(Clone, Debug)]
 pub struct SaveArtifact {
     pub game_id: String,
@@ -330,7 +345,7 @@ impl SaveArtifact {
             core_id: core_id.to_owned(),
             slot,
             content_hash: hash_bytes(&bytes),
-            updated_at: now_seconds(),
+            updated_at: save_time(SystemTime::now()),
             bytes,
         }
     }
