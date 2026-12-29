@@ -270,14 +270,13 @@ pub(crate) fn wait_for_active_save_reapers(dir: &Path, timeout: Duration) -> boo
     let mut count = lock.lock().unwrap();
     let deadline = Instant::now() + timeout;
     while *count > 0 {
-        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-            return false;
-        };
-        let (next, res) = cvar.wait_timeout(count, rem).unwrap();
-        count = next;
-        if res.timed_out() && *count > 0 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return false;
         }
+        // A platform timeout may be rounded to timer ticks. Recheck both the
+        // predicate and the monotonic deadline even after a reported timeout.
+        count = cvar.wait_timeout(count, remaining).unwrap().0;
     }
     true
 }
