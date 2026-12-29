@@ -4,12 +4,12 @@
 
 ## 先保护旧版用户
 
-公开 RC1 对应 `68ba877a`。本次在 `c9a925a` 上复核并修复存档路径。[更新器](../crates/retrobox-app/src/updater.rs) 未改，Linux 两条升级风险仍阻断放行。所有故障注入均在临时样本上进行。
+公开 RC1 对应 `68ba877a`。本次在 `c9a925a` 上复核并修复存档路径。[更新器](../crates/retrobox-app/src/updater.rs) 已修复下列 Linux 路径，实包与首跳迁移仍阻断放行。所有故障注入均在临时样本上进行。
 
 | 风险 | 本轮代码证据 | 关闭条件 |
 |---|---|---|
-| P0-01 Linux 便携升级丢档 | [程序同级识别](../crates/retrobox-app/src/app_context.rs#L115)可落在 usr/bin，[目录替换](../crates/retrobox-app/src/updater.rs#L1042)仅保留顶层 data 和 portable.txt，随后清理外部备份 | 统一解析数据根。覆盖 usr/bin、顶层、内部自定义目录、外盘和 XDG。中断和重启失败后仍可恢复，逐字节比对存档 |
-| P0-03 Linux 误搬共享目录 | [路径推断](../crates/retrobox-app/src/updater.rs#L906)仍可把整个 prefix 当成安装目录，连带搬走其他应用 | 只更新可证明独占的 AppDir。未知布局写入前拒绝，旁边的文件保持原位 |
+| P0-01 Linux 便携升级丢档 | 顶层及 usr/bin 下的 data 和 portable.txt 在替换前复制校验，保留完整旧目录。重复升级、启动命令失败恢复、外部数据与冲突中止均已回归 | 实测外盘、XDG、断电恢复与进程启动后崩溃，重启读档并逐字节核对 |
+| P0-03 Linux 误搬共享目录 | 限定 RetroBox.AppDir/usr/bin/retrobox 并检查启动器和桌面文件。共享前缀、内部自定义根和链接拒绝用例通过 | 用发行包验证独立目录、系统共享目录与同级文件不受损 |
 | P0-02 Wii U / PSV 旧档覆盖 | [启动刷新](../crates/retrobox-app/src/ui_io.rs#L843)失败时停止启动。[恢复前](../crates/retrobox-save/src/scoped_dir.rs)核对上次入库摘要，拒绝覆盖未提交进度。Wii U 注入备份目录不可写后保住新档并成功重试 | 修复路径已回归。仍需验收退出捕获失败的用户提示、PSV 故障注入和真实双机读档 |
 
 **首跳迁移必须单独验收。** RC1 自己执行安装，且 Beta 也查稳定源。先留存旧包和独立备份，发布风险提示，验证新目录安装、复制数据、读档、回退。签名脚本的[最低更新器版本](../prototype/scripts/sign-release-manifest.py#L76)默认 0.2.0，工作流未覆盖。可在两个频道将最低版本设为首个已修复版本，实测 [RC1 拒绝自动升级](../crates/retrobox-app/src/updater.rs#L448)后再开放下载。旧版会报清单错误，须同时给出手动迁移说明，覆盖自定义镜像用户。

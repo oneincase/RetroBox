@@ -165,6 +165,8 @@ pub struct ApplyReport {
     pub version: String,
     pub relaunch_target: Option<PathBuf>,
     pub requires_external_helper: bool,
+    // The previous tree must survive a failed process launch and subsequent retries.
+    previous_install: Option<(PathBuf, PathBuf)>,
 }
 
 pub fn default_pubkey_bytes() -> Result<Vec<u8>, UpdateError> {
@@ -701,7 +703,46 @@ pub fn unpack_verified_archive(archive_path: &Path, kind: &str, dest_dir: &Path)
     Ok(())
 }
 
-/// 事务性目录替换与自动回滚（保留 `preserve_names`，覆盖失败时自动还原 `backup_dir -> target_dir`）。
+fn install_io(err: io::Error) -> UpdateError {
+    UpdateError::Io(err.to_string())
+}
+
+/// Copy user files into the unpublished tree. Never move a save out of the rollback copy.
+fn copy_preserved(src: &Path, dest: &Path) -> Result<(), UpdateError> {
+    let meta = fs::symlink_metadata(src).map_err(install_io)?;
+    if meta.is_dir() {
+        fs::create_dir(dest).map_err(install_io)?;
+        for child in fs::read_dir(src).map_err(install_io)? {
+            let child = child.map_err(install_io)?;
+            copy_preserved(&child.path(), &dest.join(child.file_name()))?;
+        }
+        fs::set_permissions(dest, meta.permissions()).map_err(install_io)?;
+    } else if meta.is_file() {
+        let mut input = File::open(src).map_err(install_io)?;
+        let mut output = File::create_new(dest).map_err(install_io)?;
+        io::copy(&mut input, &mut output).map_err(install_io)?;
+        output
+            .set_permissions(meta.permissions())
+            .map_err(install_io)?;
+        output
+            .set_modified(meta.modified().map_err(install_io)?)
+            .map_err(install_io)?;
+        output.sync_all().map_err(install_io)?;
+        if sha256_file_hex(src)? != sha256_file_hex(dest)? {
+            return Err(UpdateError::Io(format!(
+                "data changed while copying {}",
+                src.display()
+            )));
+        }
+    } else {
+        return Err(UpdateError::UnsupportedPlatform(format!(
+            "linked or special portable data requires manual migration: {}",
+            src.display()
+        )));
+    }
+    Ok(())
+}
+
 pub fn apply_tree_with_rollback(
     staged_dir: &Path,
     target_dir: &Path,
@@ -709,55 +750,39 @@ pub fn apply_tree_with_rollback(
     preserve_names: &[&str],
     inject_fail_before_commit: bool,
 ) -> Result<(), UpdateError> {
-    if !staged_dir.is_dir() {
-        return Err(UpdateError::Io(format!(
-            "staged dir missing: {}",
-            staged_dir.display()
-        )));
+    if !staged_dir.is_dir() || !target_dir.is_dir() || backup_dir.symlink_metadata().is_ok() {
+        return Err(UpdateError::Io(
+            "missing update tree or rollback path already occupied".into(),
+        ));
     }
-    if backup_dir.exists() {
-        let _ = fs::remove_dir_all(backup_dir);
+    for name in preserve_names {
+        let src = target_dir.join(name);
+        let dest = staged_dir.join(name);
+        if dest.symlink_metadata().is_ok() {
+            return Err(UpdateError::InvalidManifest(format!(
+                "payload contains user path {name}"
+            )));
+        }
+        match src.symlink_metadata() {
+            Ok(_) => copy_preserved(&src, &dest)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(install_io(e)),
+        }
     }
-    if let Some(parent) = backup_dir.parent() {
-        fs::create_dir_all(parent).map_err(|e| UpdateError::Io(e.to_string()))?;
-    }
-
-    if target_dir.exists() {
-        fs::rename(target_dir, backup_dir).map_err(|e| UpdateError::Io(e.to_string()))?;
-    }
-
-    let apply_res: Result<(), UpdateError> = (|| {
-        if inject_fail_before_commit {
-            return Err(UpdateError::Io("injected swap failure before commit".into()));
-        }
-        fs::rename(staged_dir, target_dir).or_else(|_| copy_dir_recursive(staged_dir, target_dir))?;
-        // 把便携目录等受保护的用户数据从备份迁回（绝不丢失 ROM/存档/配置）。
-        for name in preserve_names {
-            let old_item = backup_dir.join(name);
-            let new_item = target_dir.join(name);
-            if old_item.exists() && !new_item.exists() {
-                if fs::rename(&old_item, &new_item).is_err() {
-                    if old_item.is_dir() {
-                        copy_dir_recursive(&old_item, &new_item)?;
-                    } else {
-                        fs::copy(&old_item, &new_item)
-                            .map(|_| ())
-                            .map_err(|e| UpdateError::Io(e.to_string()))?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = apply_res {
-        if target_dir.exists() {
-            let _ = fs::remove_dir_all(target_dir);
-        }
-        if backup_dir.exists() {
-            let _ = fs::rename(backup_dir, target_dir);
-        }
-        return Err(err);
+    fs::rename(target_dir, backup_dir).map_err(install_io)?;
+    let commit = if inject_fail_before_commit {
+        Err(io::Error::other("injected swap failure before commit"))
+    } else {
+        fs::rename(staged_dir, target_dir)
+    };
+    if let Err(error) = commit {
+        fs::rename(backup_dir, target_dir).map_err(|restore| {
+            UpdateError::Io(format!(
+                "{error}; rollback failed ({restore}); original preserved at {}",
+                backup_dir.display()
+            ))
+        })?;
+        return Err(install_io(error));
     }
     Ok(())
 }
@@ -806,32 +831,6 @@ pub fn apply_single_file_with_rollback(
     Ok(())
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), UpdateError> {
-    fs::create_dir_all(dst).map_err(|e| UpdateError::Io(e.to_string()))?;
-    for entry in fs::read_dir(src).map_err(|e| UpdateError::Io(e.to_string()))? {
-        let entry = entry.map_err(|e| UpdateError::Io(e.to_string()))?;
-        let ty = entry.file_type().map_err(|e| UpdateError::Io(e.to_string()))?;
-        let target = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else if ty.is_symlink() {
-            #[cfg(unix)]
-            {
-                let link_target =
-                    fs::read_link(entry.path()).map_err(|e| UpdateError::Io(e.to_string()))?;
-                let _ = std::os::unix::fs::symlink(link_target, target);
-            }
-        } else {
-            fs::copy(entry.path(), &target).map_err(|e| UpdateError::Io(e.to_string()))?;
-            #[cfg(unix)]
-            if let Ok(meta) = fs::metadata(entry.path()) {
-                let _ = fs::set_permissions(&target, meta.permissions());
-            }
-        }
-    }
-    Ok(())
-}
-
 fn find_app_bundle_in(root: &Path) -> Option<PathBuf> {
     let direct = root.join("RetroBox.app");
     if direct.join("Contents/MacOS/retrobox").is_file() {
@@ -867,59 +866,94 @@ pub(crate) fn find_portable_root_in(root: &Path) -> Option<PathBuf> {
     None
 }
 
-fn has_linux_tree(dir: &Path) -> bool {
-    dir.join("AppRun").is_file()
-        || dir.join("usr/bin/retrobox").is_file()
-        || dir.join("bin/retrobox").is_file()
-}
+const LINUX_USER_PATHS: &[&str] = &[
+    "data",
+    "portable.txt",
+    "usr/bin/data",
+    "usr/bin/portable.txt",
+];
 
-pub(crate) fn find_linux_tar_root_in(root: &Path) -> Option<PathBuf> {
-    if has_linux_tree(root) {
-        return Some(root.to_path_buf());
+fn check_linux_appdir(root: &Path) -> Result<(), UpdateError> {
+    let unsupported = || {
+        UpdateError::UnsupportedPlatform(
+            "only an intact, dedicated RetroBox.AppDir can update in place".into(),
+        )
+    };
+    if root.file_name() != Some(std::ffi::OsStr::new("RetroBox.AppDir")) {
+        return Err(unsupported());
     }
-    let entries = fs::read_dir(root).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() && has_linux_tree(&path) {
-            return Some(path);
+    for dir in ["", "usr", "usr/bin"] {
+        let path = if dir.is_empty() {
+            root.to_owned()
+        } else {
+            root.join(dir)
+        };
+        if !path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return Err(unsupported());
         }
     }
-    None
+    for name in ["AppRun", "usr/bin/retrobox", "retrobox.desktop"] {
+        if !root
+            .join(name)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Err(unsupported());
+        }
+    }
+    let desktop = fs::read_to_string(root.join("retrobox.desktop")).map_err(install_io)?;
+    if !desktop.lines().any(|l| l == "Name=RetroBox")
+        || !desktop.lines().any(|l| l == "Exec=retrobox %F")
+    {
+        return Err(unsupported());
+    }
+    Ok(())
 }
 
-fn prepare_linux_tar_apply(
-    extracted_root: &Path,
-    current_exe: Option<&Path>,
+fn linux_install_root(exe: Option<&Path>, data: &Path) -> Result<PathBuf, UpdateError> {
+    let unsupported = || {
+        UpdateError::UnsupportedPlatform(
+            "unknown Linux installation or embedded custom data directory; migrate manually".into(),
+        )
+    };
+    let exe = exe.ok_or_else(unsupported)?;
+    let root = exe.ancestors().nth(3).ok_or_else(unsupported)?;
+    if !root.is_absolute() || exe != root.join("usr/bin/retrobox") {
+        return Err(unsupported());
+    }
+    check_linux_appdir(root)?;
+    let canonical = root.canonicalize().map_err(install_io)?;
+    let data = data.canonicalize().map_err(install_io)?;
+    if let Ok(relative) = data.strip_prefix(&canonical) {
+        if !relative.starts_with("data") && !relative.starts_with("usr/bin/data") {
+            return Err(unsupported());
+        }
+    }
+    Ok(root.to_owned())
+}
+
+/// Reserve a unique rollback directory on the installation volume. It must not
+/// be cleaned by TempDir::drop if this process exits midway through the swap.
+fn install_tree(
+    staged: &Path,
+    current: &Path,
+    preserve: &[&str],
 ) -> Result<(PathBuf, PathBuf), UpdateError> {
-    let staged_root = find_linux_tar_root_in(extracted_root).ok_or_else(|| {
-        UpdateError::InvalidManifest("missing RetroBox Linux payload inside tarball".into())
-    })?;
-    let exe = current_exe.ok_or_else(|| {
-        UpdateError::UnsupportedPlatform("unable to determine current Linux executable".into())
-    })?;
-    let exe_dir = exe.parent().ok_or_else(|| {
-        UpdateError::UnsupportedPlatform("unable to determine Linux executable parent".into())
-    })?;
-    let parent2 = exe_dir.parent().ok_or_else(|| {
-        UpdateError::UnsupportedPlatform("unable to determine Linux install root".into())
-    })?;
-    let parent3 = parent2.parent();
-
-    // `package-linux.sh` lays out `RetroBox.AppDir/{AppRun, usr/bin/retrobox}` so
-    // replacing the `.AppDir` keeps both `AppRun` and `usr/` atomic together.
-    if let Some(appdir) = parent3.filter(|p| {
-        p.join("AppRun").is_file()
-            || p.extension().and_then(|e| e.to_str()) == Some("AppDir")
-            || parent2.file_name().and_then(|n| n.to_str()) == Some("usr")
-    }) {
-        return Ok((staged_root, appdir.to_path_buf()));
+    let parent = current
+        .parent()
+        .ok_or_else(|| UpdateError::Io("missing install parent".into()))?;
+    let recovery = tempfile::Builder::new()
+        .prefix(".retrobox-rollback-")
+        .tempdir_in(parent)
+        .map_err(install_io)?
+        .keep();
+    let backup = recovery.join("previous");
+    if let Err(e) = apply_tree_with_rollback(staged, current, &backup, preserve, false) {
+        // Only remove an empty reservation. A failed restore must keep its contents.
+        let _ = fs::remove_dir(recovery);
+        return Err(e);
     }
-
-    // Fallback for `<prefix>/bin/retrobox` layout when tarball holds `<AppDir>/usr/...`.
-    if !parent2.join("usr").exists() && staged_root.join("usr/bin/retrobox").is_file() {
-        return Ok((staged_root.join("usr"), parent2.to_path_buf()));
-    }
-    Ok((staged_root, parent2.to_path_buf()))
+    Ok((current.to_owned(), backup))
 }
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -1024,6 +1058,7 @@ pub fn apply_staged_package(
             Ok(ApplyReport {
                 version: available.manifest.version.clone(),
                 relaunch_target: Some(current_app.join("Contents/MacOS/retrobox")),
+                previous_install: None,
                 requires_external_helper: false,
             })
         }
@@ -1036,58 +1071,34 @@ pub fn apply_staged_package(
             Ok(ApplyReport {
                 version: available.manifest.version.clone(),
                 relaunch_target: Some(target),
+                previous_install: None,
                 requires_external_helper: false,
             })
         }
         DesktopPackageMode::LinuxTarball => {
-            let extracted = stage_root.join("extracted");
+            let root = linux_install_root(current_exe, data_dir)?;
+            let stage = tempfile::Builder::new()
+                .prefix(".retrobox-stage-")
+                .tempdir_in(root.parent().unwrap())
+                .map_err(install_io)?;
+            let extracted = stage.path().join("extracted");
             unpack_verified_archive(package_path, &available.artifact.kind, &extracted)?;
-            let (mut staged_root, install_root) =
-                prepare_linux_tar_apply(&extracted, current_exe)?;
-            // If portable mode places `data/updates` inside `install_root`, keep staging/backup
-            // outside `install_root` so atomic directory swap cannot rename a folder into itself.
-            let external_root = std::env::temp_dir().join(format!(
-                "retrobox-linux-upd-{}-{}",
-                std::process::id(),
-                sanitize_version_dir(&available.manifest.version)
-            ));
-            let backup = if stage_root.starts_with(&install_root) {
-                let relocated = external_root.join("staged");
-                if external_root.exists() {
-                    let _ = fs::remove_dir_all(&external_root);
-                }
-                copy_dir_recursive(&staged_root, &relocated)?;
-                staged_root = relocated;
-                external_root.join("install.rollback")
-            } else {
-                stage_root.join("install.rollback")
-            };
-            apply_tree_with_rollback(
-                &staged_root,
-                &install_root,
-                &backup,
-                &["data", "portable.txt"],
-                false,
-            )?;
-            let _ = fs::remove_dir_all(&external_root);
-            let relaunch_target = if install_root.join("AppRun").is_file() {
-                Some(install_root.join("AppRun"))
-            } else {
-                current_exe.map(Path::to_path_buf)
-            };
+            let payload = extracted.join("RetroBox.AppDir");
+            check_linux_appdir(&payload)?;
+            let previous = install_tree(&payload, &root, LINUX_USER_PATHS)?;
             Ok(ApplyReport {
                 version: available.manifest.version.clone(),
-                relaunch_target,
+                relaunch_target: Some(root.join("AppRun")),
+                previous_install: Some(previous),
                 requires_external_helper: false,
             })
         }
-        DesktopPackageMode::WindowsInstaller => {
-            Ok(ApplyReport {
-                version: available.manifest.version.clone(),
-                relaunch_target: Some(package_path.to_path_buf()),
-                requires_external_helper: true,
-            })
-        }
+        DesktopPackageMode::WindowsInstaller => Ok(ApplyReport {
+            version: available.manifest.version.clone(),
+            relaunch_target: Some(package_path.to_path_buf()),
+            previous_install: None,
+            requires_external_helper: true,
+        }),
         DesktopPackageMode::WindowsPortable => {
             let extracted = stage_root.join("extracted");
             unpack_verified_archive(package_path, &available.artifact.kind, &extracted)?;
@@ -1099,6 +1110,7 @@ pub fn apply_staged_package(
             Ok(ApplyReport {
                 version: available.manifest.version.clone(),
                 relaunch_target: Some(portable_root),
+                previous_install: None,
                 requires_external_helper: true,
             })
         }
@@ -1110,6 +1122,22 @@ pub fn spawn_relaunch_or_helper(
     report: &ApplyReport,
     current_exe: Option<&Path>,
 ) -> Result<(), UpdateError> {
+    let result = launch_installed(report, current_exe);
+    if let (Err(error), Some((current, previous))) = (&result, &report.previous_install) {
+        let rejected = previous.with_file_name("failed-launch");
+        fs::rename(current, &rejected)
+            .and_then(|_| fs::rename(previous, current))
+            .map_err(|restore| {
+                UpdateError::Io(format!(
+                    "{error}; rollback failed ({restore}); original preserved at {}",
+                    previous.display()
+                ))
+            })?;
+    }
+    result
+}
+
+fn launch_installed(report: &ApplyReport, current_exe: Option<&Path>) -> Result<(), UpdateError> {
     let Some(target) = report.relaunch_target.as_ref() else {
         return Ok(());
     };
@@ -1631,6 +1659,9 @@ mod tests {
         assert_eq!(fs::read(target.join("retrobox.exe")).unwrap(), b"old-exe");
         assert_eq!(fs::read(target.join("data/saves/ff7.srm")).unwrap(), b"KEEP_ME");
 
+        // A fresh extraction is used on retry. The failed staging tree is disposable.
+        fs::remove_dir_all(staged.join("data")).unwrap();
+        fs::remove_file(staged.join("portable.txt")).unwrap();
         // 正常提交：替换二进制，保留 portable.txt 与 data/
         apply_tree_with_rollback(&staged, &target, &backup, &["data", "portable.txt"], false)
             .unwrap();
@@ -1723,8 +1754,21 @@ mod tests {
             let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
             let mut builder = tar::Builder::new(enc);
             for (rel, body, mode) in [
-                ("RetroBox.AppDir/AppRun", b"#!/bin/sh\necho new\n".as_slice(), 0o755),
-                ("RetroBox.AppDir/usr/bin/retrobox", b"ELF-new".as_slice(), 0o755),
+                (
+                    "RetroBox.AppDir/retrobox.desktop",
+                    include_bytes!("../../../platforms/linux/retrobox.desktop").as_slice(),
+                    0o644,
+                ),
+                (
+                    "RetroBox.AppDir/AppRun",
+                    b"#!/bin/sh\necho new\n".as_slice(),
+                    0o755,
+                ),
+                (
+                    "RetroBox.AppDir/usr/bin/retrobox",
+                    b"ELF-new".as_slice(),
+                    0o755,
+                ),
             ] {
                 let mut hdr = tar::Header::new_gnu();
                 hdr.set_size(body.len() as u64);
@@ -1737,6 +1781,11 @@ mod tests {
         let appdir = root.join("RetroBox.AppDir");
         fs::create_dir_all(appdir.join("usr/bin")).unwrap();
         fs::create_dir_all(appdir.join("data/saves")).unwrap();
+        fs::write(
+            appdir.join("retrobox.desktop"),
+            include_bytes!("../../../platforms/linux/retrobox.desktop"),
+        )
+        .unwrap();
         fs::write(appdir.join("AppRun"), b"#!/bin/sh\necho old\n").unwrap();
         fs::write(appdir.join("usr/bin/retrobox"), b"ELF-old").unwrap();
         fs::write(appdir.join("portable.txt"), b"keep").unwrap();
@@ -1766,5 +1815,186 @@ mod tests {
         assert!(appdir.join("portable.txt").is_file());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn linux_fixture(parent: &Path) -> (PathBuf, PathBuf, UpdateAvailable) {
+        let root = parent.join("RetroBox.AppDir");
+        let exe = root.join("usr/bin/retrobox");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"old").unwrap();
+        fs::write(root.join("AppRun"), b"old launcher").unwrap();
+        fs::write(
+            root.join("retrobox.desktop"),
+            include_bytes!("../../../platforms/linux/retrobox.desktop"),
+        )
+        .unwrap();
+        let archive = parent.join("release.tar.gz");
+        let gz = flate2::write::GzEncoder::new(
+            File::create(&archive).unwrap(),
+            flate2::Compression::default(),
+        );
+        let mut tar = tar::Builder::new(gz);
+        fs::write(&exe, b"new").unwrap();
+        tar.append_dir_all("RetroBox.AppDir", &root).unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+        fs::write(&exe, b"old").unwrap();
+        let available = UpdateAvailable {
+            manifest: ReleaseManifest {
+                schema: 1,
+                version: "0.3.1".into(),
+                channel: "stable".into(),
+                published_at: String::new(),
+                notes_en: String::new(),
+                notes_zh: String::new(),
+                min_updater_version: String::new(),
+                artifacts: BTreeMap::new(),
+                signature_ed25519: String::new(),
+            },
+            artifact_key: "linux-x86_64-tar".into(),
+            artifact: ReleaseArtifact {
+                url: "https://example.invalid/linux.tar.gz".into(),
+                sha256: String::new(),
+                size_bytes: 0,
+                kind: "tar-gz".into(),
+            },
+            package_mode: DesktopPackageMode::LinuxTarball,
+        };
+        (root, archive, available)
+    }
+
+    #[test]
+    fn linux_rejects_shared_prefix_and_custom_embedded_root_before_unpacking() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, archive, update) = linux_fixture(dir.path());
+        let data = dir.path().join("xdg");
+        fs::create_dir(&data).unwrap();
+        for layout in [
+            "custom/bin/retrobox",
+            "custom/usr/bin/retrobox",
+            "custom/RetroBox.AppDir/usr/bin/retrobox",
+        ] {
+            let exe = dir.path().join(layout);
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::write(&exe, b"old").unwrap();
+            let neighbor = dir.path().join("custom/other-app");
+            fs::write(&neighbor, b"untouched").unwrap();
+            assert!(matches!(
+                apply_staged_package(&data, &update, &archive, Some(&exe)),
+                Err(UpdateError::UnsupportedPlatform(_))
+            ));
+            assert_eq!(fs::read(&neighbor).unwrap(), b"untouched");
+            assert_eq!(fs::read(exe).unwrap(), b"old");
+        }
+        let custom = root.join("usr/private");
+        fs::create_dir(&custom).unwrap();
+        fs::write(custom.join("slot"), b"user").unwrap();
+        let exe = root.join("usr/bin/retrobox");
+        for path in [&custom, &root] {
+            assert!(apply_staged_package(path, &update, &archive, Some(&exe)).is_err());
+        }
+        assert_eq!(fs::read(exe).unwrap(), b"old");
+        assert_eq!(fs::read(custom.join("slot")).unwrap(), b"user");
+        assert!(!data.join("updates").exists());
+        assert!(!custom.join("updates").exists());
+    }
+
+    #[test]
+    fn linux_real_portable_layout_survives_repeat_update_and_launch_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, archive, update) = linux_fixture(dir.path());
+        let bin = root.join("usr/bin");
+        let exe = bin.join("retrobox");
+        let data = bin.join("data");
+        fs::create_dir_all(data.join("updates/0.3.1")).unwrap();
+        fs::create_dir_all(data.join("saves")).unwrap();
+        let package = data.join("updates/0.3.1/package.tar.gz");
+        fs::rename(archive, &package).unwrap();
+        fs::write(bin.join("portable.txt"), b"portable").unwrap();
+        for name in ["saves/slot-7", "library-v1.tsv", "prefs.tsv"] {
+            fs::write(data.join(name), name).unwrap();
+        }
+        let run = || apply_staged_package(&data, &update, &package, Some(&exe)).unwrap();
+        let report = run();
+        assert_eq!(fs::read(&exe).unwrap(), b"new");
+        let backup = &report.previous_install.as_ref().unwrap().1;
+        assert_eq!(fs::read(backup.join("usr/bin/retrobox")).unwrap(), b"old");
+        for tree in [&root, backup] {
+            assert_eq!(
+                fs::read(tree.join("usr/bin/portable.txt")).unwrap(),
+                b"portable"
+            );
+            for name in ["saves/slot-7", "library-v1.tsv", "prefs.tsv"] {
+                assert_eq!(
+                    fs::read(tree.join("usr/bin/data").join(name)).unwrap(),
+                    name.as_bytes()
+                );
+            }
+        }
+        fs::remove_file(root.join("AppRun")).unwrap();
+        assert!(spawn_relaunch_or_helper(&report, Some(&exe)).is_err());
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        assert_eq!(
+            fs::read(data.join("saves/slot-7")).unwrap(),
+            b"saves/slot-7"
+        );
+        let retry = run();
+        let previous = &retry.previous_install.as_ref().unwrap().1;
+        assert_ne!(previous, backup);
+        assert_eq!(fs::read(previous.join("usr/bin/retrobox")).unwrap(), b"old");
+        assert_eq!(fs::read(exe).unwrap(), b"new");
+    }
+
+    #[test]
+    fn linux_external_data_is_not_part_of_the_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, archive, update) = linux_fixture(dir.path());
+        let xdg = tempfile::tempdir().unwrap();
+        let slot = xdg.path().join("save");
+        fs::write(&slot, b"original").unwrap();
+        let exe = root.join("usr/bin/retrobox");
+        apply_staged_package(xdg.path(), &update, &archive, Some(&exe)).unwrap();
+        assert_eq!(fs::read(exe).unwrap(), b"new");
+        assert_eq!(fs::read(slot).unwrap(), b"original");
+        assert!(!root.join("data").exists());
+    }
+
+    #[test]
+    fn late_portable_collision_cannot_remove_first_save_or_existing_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old");
+        let stage = dir.path().join("stage");
+        let backup = dir.path().join("backup");
+        fs::create_dir_all(old.join("data")).unwrap();
+        fs::create_dir(&stage).unwrap();
+        fs::write(old.join("data/save"), b"saved").unwrap();
+        fs::write(old.join("portable.txt"), b"user").unwrap();
+        fs::write(stage.join("portable.txt"), b"collision").unwrap();
+        assert!(apply_tree_with_rollback(&stage, &old, &backup, LINUX_USER_PATHS, false).is_err());
+        assert_eq!(fs::read(old.join("data/save")).unwrap(), b"saved");
+        assert_eq!(fs::read(old.join("portable.txt")).unwrap(), b"user");
+        assert!(!backup.exists());
+        fs::create_dir(&backup).unwrap();
+        fs::write(backup.join("previous"), b"keep").unwrap();
+        assert!(apply_tree_with_rollback(&stage, &old, &backup, &[], false).is_err());
+        assert_eq!(fs::read(backup.join("previous")).unwrap(), b"keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_refuses_symlinked_data_and_executable() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let (root, archive, update) = linux_fixture(dir.path());
+        let external = dir.path().join("external");
+        fs::create_dir(&external).unwrap();
+        let exe = root.join("usr/bin/retrobox");
+        symlink(&external, root.join("data")).unwrap();
+        assert!(apply_staged_package(&external, &update, &archive, Some(&exe)).is_err());
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        fs::remove_file(root.join("data")).unwrap();
+        fs::rename(&exe, external.join("binary")).unwrap();
+        symlink(external.join("binary"), &exe).unwrap();
+        assert!(apply_staged_package(&external, &update, &archive, Some(&exe)).is_err());
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
     }
 }

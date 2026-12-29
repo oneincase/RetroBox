@@ -42,6 +42,8 @@
 - **Linux**　为 AppImage 添加执行权限后运行。若无法挂载，解压 tar.gz 并运行 `RetroBox.AppDir/AppRun`。
 - **Android**　`main` 分支已完成 **26 核心 / 28 平台**全量追平并在真机实测通过；暂未随 `0.3.1-rc.1` 上传预编译签名 APK，可在 `RetroBox Android ARM64` 工作流或本地运行 [`build-android.sh`](./prototype/scripts/build-android.sh) 构建安装。
 
+**Linux tar.gz 版从 RC1 升级时请手动迁移。** 退出程序，独立备份实际数据目录，在新目录解压新版，复制原有数据和便携标记，验证读档后再清理旧版。请勿用 RC1 原地更新。新版更新器仅支持独立的 `RetroBox.AppDir`，保留顶层和 `usr/bin` 下的 `data` 与 `portable.txt`。原地升级前请预留复制空间。需回退时先退出并备份最新进度，移开新目录，核对同级隐藏目录 `.retrobox-rollback-*/previous` 的版本和数据，再将对应的 `previous` 移回并改名为 `RetroBox.AppDir`。
+
 首次使用时，在游戏库添加游戏目录（Android 支持文件与目录批量扫描导入，含 Wii U NUS / Loadiine 与 PS Vita 标题目录），并在核心设置中检查 BIOS。安装包不含商业游戏、商业 BIOS 或密钥。PS Vita 固件位于 BIOS 目录下 `vita3k/firmware.pup`、`vita3k/preinst.pup` 与可选 `vita3k/font.pup`；PS2 BIOS 置于 `pcsx2/bios/`，Wii U 光盘密钥置于 `Cemu/keys.txt`。
 
 ### 近期主线更新重点（Desktop + Android）

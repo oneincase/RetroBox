@@ -310,9 +310,9 @@ pub(super) fn bind_software_updater(
                                     ui.set_update_state("error".into());
                                     ui.set_update_status_text(
                                         if en {
-                                            format!("Install rolled back cleanly: {err}")
+                                            format!("Update could not finish: {err}")
                                         } else {
-                                            format!("安装已安全回滚：{err}")
+                                            format!("更新未完成：{err}")
                                         }
                                         .into(),
                                     );
