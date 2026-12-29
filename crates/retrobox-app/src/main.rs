@@ -4,6 +4,22 @@
 fn main() -> Result<(), slint::PlatformError> {
     let mut args = std::env::args_os().skip(1);
     let flag = args.next();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if flag.as_deref() == Some(std::ffi::OsStr::new("--restore-update")) {
+        let (Some(current), Some(recovery), None) = (args.next(), args.next(), args.next()) else {
+            eprintln!(
+                "usage: retrobox --restore-update ABSOLUTE_INSTALL ABSOLUTE_ROLLBACK_DIRECTORY"
+            );
+            std::process::exit(2);
+        };
+        if let Err(error) =
+            retrobox_app::updater::restore_update(current.as_ref(), recovery.as_ref())
+        {
+            eprintln!("Recovery failed: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if flag.as_deref() == Some(std::ffi::OsStr::new("--migrate-rc1-data")) {
         let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next())
         else {

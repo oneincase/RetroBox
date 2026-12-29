@@ -16,6 +16,14 @@
 
 [门禁测试](../prototype/scripts/test_core_inputs.py) 8 项通过，覆盖留存原包后离线复核。[首次预热](https://github.com/oneincase/RetroBox/actions/runs/52552600041)拒绝摘要不符的 Windows Citra，本机复取也发现内部 DLL 已变化。[再取候选](https://github.com/oneincase/RetroBox/actions/runs/52553598733)发现 Linux PCSX-ReARMed 与索引不符。刷新索引请求并按索引日期区分下载缓存，仍需逐项核验摘要，另验证旧提交的成功运行被拒绝，并用本机 26 个核心临时组装 ZIP 回读比对。放行前在最终 SHA 对三端各两个真实发行包执行[回读检查](../prototype/scripts/core_provenance.py)，逐一对照 26 个核心、源码版本、补丁、许可和包摘要。macOS 以签名后暂存目录为比对基准，另核签名和公证。替换任一发行包应在签名前失败。真实六包尚未验收。
 
+## P1-04 中断和低空间恢复
+
+Linux AppDir、AppImage 和 macOS 应用包先在安装同卷准备完整候选，刷新文件并记录原件与候选的设备号和 inode，再通过一次系统交换切换。文件系统不支持时停止，不退回到分两次移动。解包、复制便携数据及 AppImage 前检查目标卷可用空间，预留 16 MiB 给元数据，实际写入仍可能因配额或其他程序占用而失败。
+
+中断后先退出应用，另存新进度。使用独立的新版可执行文件运行 `retrobox --restore-update "/绝对路径/RetroBox.AppDir" "/绝对路径/.retrobox-rollback-本次编号"`。AppImage 传文件本身，macOS 传 .app 目录。两个参数必须同级，恢复目录需含 exchange-v1 和 previous。按原件身份确认交换方向，尚未切换或已恢复时保持原状，身份不符则拒绝。恢复后候选留在 previous，勿按目录名称盲目覆盖。
+
+本机模拟交换前后中断、重复恢复和旧记录误用。另在临时目录交换后对测试进程发出 SIGKILL，用实际调试程序连续恢复两次，两份样本都完整。仍须在发行包和独立测试卷上验证物理断电、写入中途 ENOSPC、外盘及重新读档。
+
 ## 先保护旧版用户
 
 公开 RC1 对应 `68ba877a`。本次在 `c9a925a` 上复核并修复存档路径。[更新器](../crates/retrobox-app/src/updater.rs) 已修复下列 Linux 路径，实包与首跳迁移仍阻断放行。所有故障注入均在临时样本上进行。

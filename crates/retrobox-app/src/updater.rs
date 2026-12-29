@@ -9,6 +9,8 @@
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod exchange;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use exchange::restore_update;
 mod migration;
 mod probe;
 mod space;
@@ -682,6 +684,13 @@ pub fn unpack_verified_archive(archive_path: &Path, kind: &str, dest_dir: &Path)
     match kind {
         "app-tar-gz" | "tar-gz" => {
             let file = File::open(archive_path).map_err(|e| UpdateError::Io(e.to_string()))?;
+            let mut check = tar::Archive::new(flate2::read::GzDecoder::new(file));
+            let mut bytes = 0u64;
+            for item in check.entries().map_err(install_io)? {
+                bytes = bytes.saturating_add(item.map_err(install_io)?.size());
+            }
+            space::require(dest_dir, bytes).map_err(install_io)?;
+            let file = File::open(archive_path).map_err(install_io)?;
             let gz = flate2::read::GzDecoder::new(file);
             let mut tar = tar::Archive::new(gz);
             tar.unpack(dest_dir)
@@ -691,6 +700,12 @@ pub fn unpack_verified_archive(archive_path: &Path, kind: &str, dest_dir: &Path)
             let file = File::open(archive_path).map_err(|e| UpdateError::Io(e.to_string()))?;
             let mut zip =
                 zip::ZipArchive::new(file).map_err(|e| UpdateError::Io(format!("zip open failed: {e}")))?;
+            let mut bytes = 0u64;
+            for idx in 0..zip.len() {
+                let entry = zip.by_index_raw(idx).map_err(|e| UpdateError::Io(e.to_string()))?;
+                bytes = bytes.saturating_add(entry.size());
+            }
+            space::require(dest_dir, bytes).map_err(install_io)?;
             #[cfg(unix)]
             let mut links = Vec::new();
             for idx in 0..zip.len() {
@@ -810,6 +825,16 @@ pub fn apply_tree_with_rollback(
             "missing update tree or rollback path already occupied".into(),
         ));
     }
+    let mut bytes = 0u64;
+    for name in preserve_names {
+        let path = target_dir.join(name);
+        match space::size(&path) {
+            Ok(n) => bytes = bytes.saturating_add(n),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(install_io(e)),
+        }
+    }
+    space::require(staged_dir, bytes).map_err(install_io)?;
     for name in preserve_names {
         let src = target_dir.join(name);
         let dest = staged_dir.join(name);
@@ -832,6 +857,20 @@ pub fn apply_tree_with_rollback(
     )
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn swap_with_backup(
+    stage: &Path,
+    current: &Path,
+    previous: &Path,
+    inject_fail_before_commit: bool,
+) -> Result<(), UpdateError> {
+    if inject_fail_before_commit {
+        return Err(UpdateError::Io("injected swap failure before commit".into()));
+    }
+    exchange::install(stage, current, previous).map_err(install_io)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn swap_with_backup(
     staged_dir: &Path,
     target_dir: &Path,
@@ -880,6 +919,7 @@ pub fn apply_single_file_with_rollback(
         .prefix(".retrobox-stage-")
         .tempdir_in(parent)
         .map_err(install_io)?;
+    space::require(parent, fs::metadata(staged_file).map_err(install_io)?.len()).map_err(install_io)?;
     let staged = stage.path().join("new.AppImage");
     copy_preserved(staged_file, &staged)?;
     #[cfg(unix)]
@@ -1220,10 +1260,13 @@ pub fn spawn_relaunch_or_helper(
         launch_installed(report, current_exe)
     })();
     if let (Err(error), Some((current, previous))) = (&result, &report.previous_install) {
-        let rejected = previous.with_file_name("failed-launch");
         let _ = fs::write(previous.with_file_name("phase"), "restoring");
-        fs::rename(current, &rejected)
-            .and_then(|_| fs::rename(previous, current))
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let restore = restore_update(current, previous.parent().unwrap());
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let restore = fs::rename(current, previous.with_file_name("failed-launch"))
+            .and_then(|_| fs::rename(previous, current));
+        restore
             .map_err(|restore| {
                 UpdateError::Io(format!(
                     "{error}; rollback failed ({restore}); original preserved at {}",
