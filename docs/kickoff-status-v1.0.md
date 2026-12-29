@@ -1,5 +1,10 @@
 # RetroBox 开工状态 v1.0
 
+## 0.3.1 发布复核与待完成项（2026-12-29）
+
+- 代码基线 `e700041`。本机 `CARGO_INCREMENTAL=0 cargo test --locked --workspace --no-fail-fast` 570 通过、0 失败、98 忽略。发布门禁脚本测试 4 项通过。详见[发布复审](release-review-0.3.1-v1.0.md)。
+- **待完成，阻断放行**。按[跨端存档验收方案](cross-platform-save-acceptance-v1.0.md)补齐 Android 与桌面原生目录档、跨核心版本双向续玩和最新有效版本自动胜出。当前冲突仍需手选。另须关闭 Linux 升级、原生存档覆盖、稳定频道及 Windows CI 风险。
+
 ## Android 性能遥测、Switch Pro 按键、Wii U 汉化/Mod 与《荒野之息》帧率优化（2026-12-29）
 
 - **直出核心 FPS 口径对齐桌面端 + Android 系统性能遥测**：
