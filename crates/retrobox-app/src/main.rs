@@ -3,7 +3,24 @@
 
 fn main() -> Result<(), slint::PlatformError> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("--verify-release-build")) {
+    let flag = args.next();
+    if flag.as_deref() == Some(std::ffi::OsStr::new("--migrate-rc1-data")) {
+        let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next())
+        else {
+            eprintln!(
+                "usage: retrobox --migrate-rc1-data ABSOLUTE_SOURCE ABSOLUTE_NEW_DESTINATION"
+            );
+            std::process::exit(2);
+        };
+        if let Err(error) =
+            retrobox_app::updater::migrate_rc1_data(source.as_ref(), destination.as_ref())
+        {
+            eprintln!("RC1 migration failed: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if flag.as_deref() == Some(std::ffi::OsStr::new("--verify-release-build")) {
         let version = args.next().unwrap_or_default();
         let key = args.next().unwrap_or_default();
         if !retrobox_app::updater::verify_release_build(

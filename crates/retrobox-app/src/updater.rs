@@ -7,7 +7,12 @@
 //! - 安装替换采用「旧版本备份 → 原子替换/安装 → 失败自动回滚」，绝不触碰用户 ROM、存档或配置文件；
 //! - 绝不在 UI 线程执行网络 IO、哈希或磁盘解包。
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod exchange;
+mod migration;
 mod probe;
+mod space;
+pub use migration::migrate_rc1_data;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use ring::signature::{UnparsedPublicKey, ED25519};
