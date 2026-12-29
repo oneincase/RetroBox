@@ -14,15 +14,15 @@
 
 **首跳迁移必须单独验收。** RC1 自己执行安装，且 Beta 也查稳定源。先留存旧包和独立备份，发布风险提示，验证新目录安装、复制数据、读档、回退。签名脚本的[最低更新器版本](../prototype/scripts/sign-release-manifest.py#L76)默认 0.2.0，工作流未覆盖。可在两个频道将最低版本设为首个已修复版本，实测 [RC1 拒绝自动升级](../crates/retrobox-app/src/updater.rs#L448)后再开放下载。旧版会报清单错误，须同时给出手动迁移说明，覆盖自定义镜像用户。
 
-- P1-03 更新清单按系统、架构、安装模式和包类型匹配，兼容同类型旧键。缺包、错包和安装前拦截已有回归。 正式签名包仍须单独验收。
+- P1-03 更新清单按系统、架构、安装模式和包类型匹配，兼容同类型旧键。缺包、错包和安装前拦截已有回归。正式签名包仍须单独验收。
 
-- P1-01 使用系统 ditto 打包的模拟应用已验证 MoltenVK 链接与内容，拒绝越界、绝对路径和便携 ZIP 链接。 正式签名包仍须单独验收。
+- P1-01 使用系统 ditto 打包的模拟应用已验证 MoltenVK 链接与内容，拒绝越界、绝对路径和便携 ZIP 链接。正式签名包仍须单独验收。
 
-- P1-02 拒绝缺少便携标记或混有卸载程序的目录。移除清理命令，保留同卷备份，启动命令失败时尝试恢复。已验证脚本结构，新增 Windows 原生复制回归，待远端执行及实包文件占用测试。 正式签名包仍须单独验收。
+- P1-02 拒绝缺少便携标记或混有卸载程序的目录。移除清理命令，保留同卷备份，启动命令失败时尝试恢复。已验证脚本结构，新增 Windows 原生复制回归，待远端执行及实包文件占用测试。正式签名包仍须单独验收。
 
 ## 冻结候选前
 
-1. [修复前的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52524966353) 中 Linux 和文档通过，Windows 失败，macOS 取消。本轮将 [LAN 枚举](../crates/retrobox-android/src/netplay_lobby.rs#L40) 的可变变量限制在 Unix 分支，针对先前的 Windows unused_mut 报错。[复跑](https://github.com/oneincase/RetroBox/actions/runs/52529061505)暴露桌面 netplay_session 四处同类告警，已补平台限定。待 Windows 再验及旧 P0-04 视频异常退出复核。
+1. [修复前的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52524966353) 中 Linux 和文档通过，Windows 失败，macOS 取消。本轮将 [LAN 枚举](../crates/retrobox-android/src/netplay_lobby.rs#L40) 的可变变量限制在 Unix 分支，针对先前的 Windows unused_mut 报错。[复跑](https://github.com/oneincase/RetroBox/actions/runs/52529061505)中 macOS、Linux、文档通过，Windows 暴露桌面 netplay_session 四处同类告警，已补平台限定。P0-04 增加独立重跑。核对日志中适配器及 `upscale and MCFI verified`，若无后端提前返回则不计为 GPU 验收。仍需 Windows 实体 GPU 证据。
 2. 在最终发布 SHA 上复跑三端 CI，Beta 工作流会跳过内置桌面 CI，需独立核验。不能用本机通过代替远端结果。
 3. GitHub [公开 RC1](https://github.com/oneincase/RetroBox/releases/tag/beta-latest) 为 Latest、prerelease=false，另有空的同名草稿。实取[稳定清单](https://github.com/oneincase/RetroBox/releases/latest/download/release-v1.json)返回 beta / 0.3.1-rc.1，[稳定客户端会拒绝](../crates/retrobox-app/src/updater.rs#L369)。先归档 RC1，核对两条 Release 的 ID 和标签指向，修正预发布标记，复验无稳定版时的提示。下一轮 Beta 核对标签实际 SHA 和资产。正式版只从验收 SHA 创建 v0.3.1 草稿，签收后再设 Latest。
 4. [原审计第 3 节](pre-release-code-audit-v1.0.md)逐项补关闭证据。P1-01 至 04 覆盖 macOS ZIP 软链接、Windows 便携目录清理、安装模式严格匹配和回滚失败。P1-05 至 09 覆盖 SRAM 写入报错、旧核心保存完成、同步账户切换一致性、手柄切换 UI 等待及核心来源固定。未逐项重做故障注入。

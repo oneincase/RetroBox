@@ -431,7 +431,7 @@ mod tests {
         let mut registry = BackendRegistry::with_default_host();
         registry.register(Arc::new(portable::PortableWgpuBackend::new()));
         if registry.available_caps().is_empty() {
-            // 无可用 wgpu adapter（无头容器）时跳过 GPU 路径
+            eprintln!("portable.wgpu: GPU path NOT executed, backend unavailable");
             return;
         }
         let mut pipe = EnhancementPipeline::new(registry);
@@ -465,6 +465,7 @@ mod tests {
         assert_eq!(out1.frames.len(), 2);
         assert_eq!(out1.telemetry.active_sr_backend, "portable.wgpu");
         assert_eq!(out1.telemetry.active_fg_backend, "portable.wgpu");
+        eprintln!("portable.wgpu: upscale and MCFI verified");
     }
 
     #[test]

@@ -57,13 +57,19 @@ fn compute_flow_dims(w: u32, h: u32) -> [u32; 2] {
 
 impl SharedWgpuEngine {
     fn new() -> Result<Self, String> {
+        #[cfg(test)]
+        eprintln!("portable.wgpu: requesting adapter");
         let adapter = pollster::block_on(
             Instance::default().request_adapter(&RequestAdapterOptions::default()),
         )
         .ok_or_else(|| "no wgpu adapter available".to_owned())?;
+        #[cfg(test)]
+        eprintln!("portable.wgpu: requesting device on {:?}", adapter.get_info());
         let (device, queue) =
             pollster::block_on(adapter.request_device(&DeviceDescriptor::default(), None))
                 .map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        eprintln!("portable.wgpu: device ready, compiling shader");
         device.push_error_scope(ErrorFilter::Validation);
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("enhance.wgsl"),
@@ -383,6 +389,8 @@ impl SharedWgpuEngine {
         let result = self.spatial.encode(&self.device, &self.queue, &mut encoder, &b.dst,
             [dw, dh, retro.effect, retro.strength, retro.vis_width, retro.vis_height, retro.time.step, retro.time.phase],retro.time.regions);
         encoder.copy_buffer_to_buffer(result, 0, &b.read, 0, dst_bytes);
+        #[cfg(test)]
+        eprintln!("portable.wgpu: submitting compute commands");
         self.queue.submit([encoder.finish()]);
         self.readback_dst(self.buffers.as_ref().unwrap())
     }
