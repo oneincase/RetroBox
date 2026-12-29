@@ -248,11 +248,17 @@ ROM 头校验、采样率回退和能力标志（触摸、驻留卸载）都在�
   提交空音频样本。实测游戏「拳皇18.swf」的 CWS 压缩流在文件尾被截断
   （zlib incomplete）→ 需完整文件；把解压部分重建为 FWS 的
   `拳皇18_fixed.swf` 可加载运行（120 帧冒烟通过）。
-  **navigator（v0.5.58）**：ruffle_libretro 的 navigator 后端默认被注释，
+  **navigator（v0.5.58 + Android HTTP）**：ruffle_libretro 的 navigator 后端默认被注释，
   导致 loadXML/loadMovie 等 fetch future 永不完成、加载器类游戏卡在加载
   界面。`ruffle-libretro-navigator.patch` 接回 RetroNavigatorBackend 并在
-  on_run 每帧用 futures LocalPool 驱动（`nav_rx` 的任务）。`拳皇18_fixed`
-  经此从加载画面进入游戏更新界面。
+  on_run 每帧用 futures LocalPool 驱动（`nav_rx` 的任务）。桌面端使用
+  `isahc` 发起请求；Android 端此前在 `ruffle-libretro-android.patch` 中停用
+  `isahc` 并返回 `HTTP disabled on Android`，导致依赖 `ad_as2.swf`/XML 配
+  置等在线资源的 SWF 卡死在加载中，现已在 Android 端补齐基于 `ureq`（`rustls`
+  + 内置根证书）的异步有界线程池（最多 4 worker、连接 8s / 总超时 30s、
+  128 MiB 上限、`Waker` 非阻塞唤醒、`upgrade_to_https` 失败自动回退原 `http://`
+  及卸载期 800ms 有界停池防 Bionic `dlclose` 竞态）。`拳皇18_fixed` 经此从加
+  载画面进入《闪翼拳皇1.8》主界面。
   **键盘**：ruffle 的 Flash 按键走 keyboard callback（不走 joypad
   input_state）——`libretro::send_keyboard_event` 在 InputPoller 更新
   joypad 位的同时派发 RETROK keycode。

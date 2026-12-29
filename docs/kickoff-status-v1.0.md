@@ -1,5 +1,14 @@
 # RetroBox 开工状态 v1.0
 
+## Android Flash（Ruffle）在线资源加载卡死修复（2026-12-29）
+
+- **根因定位**：[`ruffle-libretro-android.patch`](../prototype/scripts/ruffle-libretro-android.patch) 此前为了剥离桌面 `isahc`/libcurl 在 Android 上将 `src/backend/navigator.rs` 的 HTTP/HTTPS 请求直接硬编码返回 `Err(Error::FetchError("HTTP disabled on Android"))`；对依赖远端广告/配置或二次分片资源的 `.swf`（例如《拳皇18_fixed》通过 `MovieClipLoader` 请求 `cdn.comment.4399pk.com` 的 `ad_as2.swf` 与 `base_100005525.xml`），核心即在首屏就触发 `Load ad_as2 Error`，永远停留在「游戏加载中........」。
+- **异步 HTTP/HTTPS 与生命周期修复**：在 [`ruffle-libretro-android.patch`](../prototype/scripts/ruffle-libretro-android.patch) 的 Android 依赖中接入纯 RustLS HTTP 客户端 `ureq = "3"`，并在 `src/backend/navigator.rs` 实现 `android_http::AndroidHttpPool`（`MAX_HTTP_WORKERS = 4`、`Mutex<QueueState> + Condvar`、连接 8s / 总超时 30s、上限 128 MiB、支持 GET/POST、`Waker` 驱动异步 Future 不阻塞 `retro_run` 帧循环）；当 `upgrade_to_https` 将 `http://` 改写为 `https://` 遭遇传输/TLS 错误时自动回退原 `http://`；`Drop` 在 `800 ms` 有界等待窗口内唤醒并回收所有工作线程，避免早于 Bionic `dlclose` 悬空导致 `SIGSEGV` 或触发 `SimThread::stop_and_unload_detaching` 2s 超时；同步更新 [`CORES.md`](../prototype/CORES.md) 说明。
+- **验证结果（全部在最终改动后完成）**：
+  - 全量重编与打包校验：[`build-android.sh --offline`](../prototype/scripts/build-android.sh) 全程构建并验收 `platforms/android/app/build/outputs/apk/debug/app-debug.apk`（`1,051,572,653 B`，27 枚 ARM64 `.so` 满足 `0x4000` 16 KiB 页对齐、133 项许可证与构建资产校验零错误）。
+  - **`RetroBoxA0`（`-no-window -gpu host`）AVD 实测**：安装官方 `app-debug.apk` 后复测《拳皇18_fixed》，日志实证成功发起并完成 `GET https://cdn.comment.4399pk.com/baseconfig/base_100005525.xml`（`200 OK`）及不可达广告库 HTTPS→HTTP 回退，读秒至 `广告播放时间：10` → `EventListener,remove ad.` 后顺利清除「4399 游戏加载中」，进入《闪翼拳皇1.8》更新说明页（`59.9 FPS`）及开场动画（`60.4 FPS`）；退出返回游戏库无崩溃且立即复开《摩尔庄园 梦想建筑师》（`60.2 FPS • 960×560`）正常。
+  - 主机与 NDK 回归：`RUSTFLAGS="-D warnings" cargo check --locked --offline --workspace --all-targets`、`cargo ndk -t arm64-v8a --platform 26 check --locked --offline -p retrobox-android -p retrobox-platform`、`gradle --offline compileDebugJavaWithJavac -x cargoDebug -x coresDebug` 全部零告警通过。
+
 ## Android 全平台追平：26 核心 / 28 平台补齐与 5 平台 AVD 实测（2026-12-29）
 
 - **26 核心 / 28 平台与桌面端全面追平**：

@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 538a4fe..d050809 100644
+index 538a4fe..0ccb7a0 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -10,14 +10,12 @@ crate_type = ["cdylib"]
@@ -25,7 +25,7 @@ index 538a4fe..d050809 100644
  wgpu = { version = "0.16", features = [ "angle", "expose-ids" ] }
  wgpu-core = { version = "0.16", features = ["vulkan", "gles"] }
  wgpu-hal = { version = "0.16", features = ["gles", "vulkan"] }
-@@ -73,4 +70,9 @@ opt-level = 3
+@@ -73,4 +70,12 @@ opt-level = 3
  opt-level = 3
  
  [build-dependencies]
@@ -37,8 +37,11 @@ index 538a4fe..d050809 100644
 +arboard = "3.2.0"
 +isahc = "1.7.2"
 +webbrowser = "0.8.2"
++
++[target.'cfg(target_os = "android")'.dependencies]
++ureq = "3"
 diff --git a/src/backend/navigator.rs b/src/backend/navigator.rs
-index aa0fd34..f62211e 100644
+index aa0fd34..3629064 100644
 --- a/src/backend/navigator.rs
 +++ b/src/backend/navigator.rs
 @@ -1,5 +1,6 @@
@@ -48,15 +51,296 @@ index aa0fd34..f62211e 100644
  use isahc::{
      config::RedirectPolicy, prelude::*, AsyncReadResponseExt, HttpClient, Request as IsahcRequest,
  };
-@@ -26,6 +27,7 @@ pub struct RetroNavigatorBackend {
+@@ -8,12 +9,277 @@ use ruffle_core::backend::navigator::{
+ };
+ use ruffle_core::indexmap::IndexMap;
+ use ruffle_core::loader::Error;
++#[cfg(not(target_os = "android"))]
+ use std::rc::Rc;
+ use std::sync::mpsc::Sender;
+ //use rust_libretro::contexts::GenericContext;
+ use rust_libretro_sys::retro_game_info;
+ use url::Url;
+ 
++#[cfg(target_os = "android")]
++mod android_http {
++    use ruffle_core::backend::navigator::Response;
++    use ruffle_core::loader::Error;
++    use std::collections::VecDeque;
++    use std::future::Future;
++    use std::pin::Pin;
++    use std::sync::{Arc, Condvar, Mutex};
++    use std::task::{Context, Poll, Waker};
++    use std::thread;
++    use std::time::{Duration, Instant};
++
++    const MAX_HTTP_WORKERS: usize = 4;
++    const MAX_RESPONSE_BYTES: u64 = 128 * 1024 * 1024;
++    const DROP_JOIN_BUDGET: Duration = Duration::from_millis(800);
++
++    #[derive(Clone, Copy)]
++    pub(super) enum HttpMethod {
++        Get,
++        Post,
++    }
++
++    pub(super) struct HttpJobSpec {
++        pub(super) method: HttpMethod,
++        pub(super) primary_url: String,
++        pub(super) fallback_url: Option<String>,
++        pub(super) body: Option<(Vec<u8>, String)>,
++    }
++
++    struct HttpResultSlot {
++        value: Option<Result<(String, Vec<u8>), String>>,
++        waker: Option<Waker>,
++    }
++
++    struct HttpJob {
++        spec: HttpJobSpec,
++        result: Arc<Mutex<HttpResultSlot>>,
++    }
++
++    pub(super) struct HttpJobFuture {
++        state: Arc<Mutex<HttpResultSlot>>,
++    }
++
++    impl Future for HttpJobFuture {
++        type Output = Result<Response, Error>;
++
++        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
++            let mut slot = self.state.lock().unwrap();
++            if let Some(res) = slot.value.take() {
++                return Poll::Ready(
++                    res.map(|(url, body)| Response { url, body })
++                        .map_err(Error::FetchError),
++                );
++            }
++            slot.waker = Some(cx.waker().clone());
++            Poll::Pending
++        }
++    }
++
++    struct QueueState {
++        jobs: VecDeque<HttpJob>,
++        alive: usize,
++        waiting: usize,
++        closing: bool,
++    }
++
++    struct PoolInner {
++        agent: ureq::Agent,
++        queue: Mutex<QueueState>,
++        cv: Condvar,
++        done_cv: Condvar,
++    }
++
++    pub(super) struct AndroidHttpPool {
++        inner: Arc<PoolInner>,
++    }
++
++    impl AndroidHttpPool {
++        pub(super) fn new() -> Self {
++            let config = ureq::Agent::config_builder()
++                .timeout_connect(Some(Duration::from_secs(8)))
++                .timeout_global(Some(Duration::from_secs(30)))
++                .max_redirects(10)
++                .http_status_as_error(false)
++                .build();
++            Self {
++                inner: Arc::new(PoolInner {
++                    agent: config.into(),
++                    queue: Mutex::new(QueueState {
++                        jobs: VecDeque::new(),
++                        alive: 0,
++                        waiting: 0,
++                        closing: false,
++                    }),
++                    cv: Condvar::new(),
++                    done_cv: Condvar::new(),
++                }),
++            }
++        }
++
++        pub(super) fn fetch(&self, spec: HttpJobSpec) -> HttpJobFuture {
++            let state = Arc::new(Mutex::new(HttpResultSlot {
++                value: None,
++                waker: None,
++            }));
++            let job = HttpJob {
++                spec,
++                result: Arc::clone(&state),
++            };
++            let mut st = self.inner.queue.lock().unwrap();
++            if st.closing {
++                drop(st);
++                let closed = Arc::new(Mutex::new(HttpResultSlot {
++                    value: Some(Err("HTTP navigator closed".to_string())),
++                    waker: None,
++                }));
++                return HttpJobFuture { state: closed };
++            }
++            let need_worker = st.jobs.len() + 1 > st.waiting && st.alive < MAX_HTTP_WORKERS;
++            st.jobs.push_back(job);
++            if need_worker {
++                st.alive += 1;
++                let worker_inner = Arc::clone(&self.inner);
++                drop(st);
++                if thread::Builder::new()
++                    .name("ruffle-http".to_string())
++                    .spawn(move || run_http_worker(worker_inner))
++                    .is_err()
++                {
++                    let mut st = self.inner.queue.lock().unwrap();
++                    st.alive = st.alive.saturating_sub(1);
++                    if st.alive == 0 {
++                        while let Some(dropped_job) = st.jobs.pop_front() {
++                            let mut slot = dropped_job.result.lock().unwrap();
++                            slot.value = Some(Err("Failed to spawn HTTP worker".to_string()));
++                            let waker = slot.waker.take();
++                            drop(slot);
++                            if let Some(waker) = waker {
++                                waker.wake();
++                            }
++                        }
++                        self.inner.done_cv.notify_all();
++                    }
++                }
++            } else {
++                drop(st);
++            }
++            self.inner.cv.notify_one();
++            HttpJobFuture { state }
++        }
++    }
++
++    impl Drop for AndroidHttpPool {
++        fn drop(&mut self) {
++            let deadline = Instant::now() + DROP_JOIN_BUDGET;
++            let mut st = self.inner.queue.lock().unwrap();
++            st.closing = true;
++            st.jobs.clear();
++            self.inner.cv.notify_all();
++            while st.alive > 0 {
++                let rem = deadline.saturating_duration_since(Instant::now());
++                if rem.is_zero() {
++                    break;
++                }
++                let (next, res) = self.inner.done_cv.wait_timeout(st, rem).unwrap();
++                st = next;
++                if res.timed_out() {
++                    break;
++                }
++            }
++        }
++    }
++
++    fn run_http_worker(inner: Arc<PoolInner>) {
++        loop {
++            let job = {
++                let mut st = inner.queue.lock().unwrap();
++                st.waiting += 1;
++                while st.jobs.is_empty() && !st.closing {
++                    st = inner.cv.wait(st).unwrap();
++                }
++                st.waiting -= 1;
++                if st.closing {
++                    st.alive = st.alive.saturating_sub(1);
++                    inner.done_cv.notify_all();
++                    return;
++                }
++                st.jobs.pop_front()
++            };
++            if let Some(job) = job {
++                let result = execute_http_job(&inner.agent, job.spec);
++                let mut slot = job.result.lock().unwrap();
++                slot.value = Some(result);
++                let waker = slot.waker.take();
++                drop(slot);
++                if let Some(waker) = waker {
++                    waker.wake();
++                }
++            }
++        }
++    }
++
++    fn execute_http_job(agent: &ureq::Agent, spec: HttpJobSpec) -> Result<(String, Vec<u8>), String> {
++        log::debug!("Android HTTP fetch {}", spec.primary_url);
++        match send_once(agent, spec.method, &spec.primary_url, &spec.body) {
++            Ok(res) => res,
++            Err(err) => {
++                if let Some(fallback) = spec.fallback_url {
++                    log::warn!(
++                        "HTTPS fetch failed for {} ({err}), retrying HTTP fallback {}",
++                        spec.primary_url,
++                        fallback
++                    );
++                    match send_once(agent, spec.method, &fallback, &spec.body) {
++                        Ok(res) => res,
++                        Err(fallback_err) => Err(fallback_err.to_string()),
++                    }
++                } else {
++                    Err(err.to_string())
++                }
++            }
++        }
++    }
++
++    fn send_once(
++        agent: &ureq::Agent,
++        method: HttpMethod,
++        url: &str,
++        body: &Option<(Vec<u8>, String)>,
++    ) -> Result<Result<(String, Vec<u8>), String>, ureq::Error> {
++        use ureq::ResponseExt;
++        let mut response = match method {
++            HttpMethod::Get => agent.get(url).header("Accept", "*/*").call()?,
++            HttpMethod::Post => {
++                let req = agent.post(url).header("Accept", "*/*");
++                if let Some((data, mime)) = body {
++                    let req = if !mime.is_empty() {
++                        req.header("Content-Type", mime.as_str())
++                    } else {
++                        req
++                    };
++                    req.send(data.as_slice())?
++                } else {
++                    req.send_empty()?
++                }
++            }
++        };
++        if !response.status().is_success() {
++            return Ok(Err(format!(
++                "HTTP status is not ok, got {}",
++                response.status()
++            )));
++        }
++        let effective_url = response.get_uri().to_string();
++        let bytes = response
++            .body_mut()
++            .with_config()
++            .limit(MAX_RESPONSE_BYTES)
++            .read_to_vec()
++            .map_err(|e| e.to_string());
++        Ok(bytes.map(|body| (effective_url, body)))
++    }
++}
++
+ /// Implementation of `NavigatorBackend` for non-web environments that can call
+ /// out to a web browser.
+ pub struct RetroNavigatorBackend {
+@@ -26,7 +292,10 @@ pub struct RetroNavigatorBackend {
      base_url: Url,
  
      // Client to use for network requests
 +    #[cfg(not(target_os = "android"))]
      client: Option<Rc<HttpClient>>,
++    #[cfg(target_os = "android")]
++    http_pool: android_http::AndroidHttpPool,
  
      upgrade_to_https: bool,
-@@ -41,12 +43,16 @@ impl RetroNavigatorBackend {
+ }
+@@ -41,12 +310,17 @@ impl RetroNavigatorBackend {
          proxy: Option<Url>,
          upgrade_to_https: bool,
      ) -> Self {
@@ -76,18 +360,22 @@ index aa0fd34..f62211e 100644
 +        };
 +        #[cfg(target_os = "android")]
 +        let _ = proxy;
++        let _ = game_info;
          let mut base_url = movie_url;
  
          // Force replace the last segment with empty. //
-@@ -60,6 +66,7 @@ impl RetroNavigatorBackend {
+@@ -60,7 +334,10 @@ impl RetroNavigatorBackend {
  
          Self {
              channel,
 +            #[cfg(not(target_os = "android"))]
              client,
++            #[cfg(target_os = "android")]
++            http_pool: android_http::AndroidHttpPool::new(),
              base_url,
              upgrade_to_https,
-@@ -108,10 +115,13 @@ impl NavigatorBackend for RetroNavigatorBackend {
+         }
+@@ -108,10 +385,13 @@ impl NavigatorBackend for RetroNavigatorBackend {
  
          let processed_url = self.pre_process_url(modified_url);
  
@@ -101,20 +389,42 @@ index aa0fd34..f62211e 100644
      }
  
      fn fetch(&self, request: Request) -> OwnedFuture<Response, Error> {
-@@ -126,6 +136,7 @@ impl NavigatorBackend for RetroNavigatorBackend {
+@@ -124,8 +404,14 @@ impl NavigatorBackend for RetroNavigatorBackend {
+             }
+         };
  
++        let original_http_url = if full_url.scheme() == "http" && self.upgrade_to_https {
++            Some(full_url.clone())
++        } else {
++            None
++        };
          let processed_url = self.pre_process_url(full_url);
  
 +        #[cfg(not(target_os = "android"))]
          let client = self.client.clone();
  
          match processed_url.scheme() {
-@@ -162,6 +173,9 @@ impl NavigatorBackend for RetroNavigatorBackend {
+@@ -162,6 +448,24 @@ impl NavigatorBackend for RetroNavigatorBackend {
  
                  Ok(Response { url, body })
              }),
 +            #[cfg(target_os = "android")]
-+            _ => Box::pin(async move { Err(Error::FetchError("HTTP disabled on Android".to_string())) }),
++            _ => {
++                let fallback_url = original_http_url
++                    .filter(|u| u.as_str() != processed_url.as_str())
++                    .map(|u| u.to_string());
++                let method = match request.method() {
++                    NavigationMethod::Get => android_http::HttpMethod::Get,
++                    NavigationMethod::Post => android_http::HttpMethod::Post,
++                };
++                let spec = android_http::HttpJobSpec {
++                    method,
++                    primary_url: processed_url.to_string(),
++                    fallback_url,
++                    body: request.body().clone(),
++                };
++                Box::pin(self.http_pool.fetch(spec))
++            }
 +            #[cfg(not(target_os = "android"))]
              _ => Box::pin(async move {
                  let client =
