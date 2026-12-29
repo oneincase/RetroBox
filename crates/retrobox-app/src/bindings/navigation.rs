@@ -709,6 +709,103 @@ pub(crate) fn apply_bios_report(
     ui.set_bios_files(ModelRc::new(VecModel::from(files)));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PortRequest {
+    epoch: u64,
+    device: u32,
+}
+
+#[derive(Clone, Default)]
+struct PortQueue(Arc<Mutex<Option<PortRequest>>>);
+
+impl PortQueue {
+    fn pending(&self, epoch: u64) -> Option<u32> {
+        self.0
+            .lock()
+            .unwrap()
+            .filter(|r| r.epoch == epoch)
+            .map(|r| r.device)
+    }
+
+    fn enqueue(&self, request: PortRequest) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .replace(request)
+            .is_none_or(|r| r.epoch != request.epoch)
+    }
+
+    fn complete(&self, attempted: PortRequest) -> Option<PortRequest> {
+        let mut pending = self.0.lock().unwrap();
+        if pending.is_some_and(|r| r.epoch == attempted.epoch) {
+            return pending.take().filter(|r| r.device != attempted.device);
+        }
+        None
+    }
+}
+
+#[derive(Clone)]
+struct PortChange {
+    queue: PortQueue,
+    io: ui_io::UiIo,
+    prefs: SharedPrefs,
+    root: PathBuf,
+    scope: String,
+    port: usize,
+}
+
+impl PortChange {
+    fn submit(self, rt: &Runtime, request: PortRequest) {
+        if !self.queue.enqueue(request) {
+            return;
+        }
+        let apply = rt.controller_port_task(self.port as u32);
+        let queue = self.queue.clone();
+        self.io.clone().run_core(
+            move || {
+                let device = queue.pending(request.epoch)?;
+                Some((PortRequest { device, ..request }, apply(device)))
+            },
+            move |ui, runtime, result| {
+                let Some((attempted, success)) = result else {
+                    return;
+                };
+                let next = self.queue.complete(attempted);
+                let rt = runtime.borrow();
+                if rt.current_reset_epoch() != attempted.epoch
+                    || !rt.has_game()
+                    || rt.platform != self.scope
+                    || rt.is_lan_match()
+                {
+                    return;
+                }
+                if success {
+                    let mut prefs = self.prefs.lock().unwrap();
+                    prefs
+                        .scoped_inputs
+                        .entry(self.scope.clone())
+                        .or_default()
+                        .port_devices[self.port] = Some(attempted.device);
+                    prefs.save_async(self.root.clone());
+                    publish_key_bindings(ui, &prefs, Some(&rt));
+                } else if next.is_none() {
+                    ui.set_toast(
+                        if ui.get_is_english() {
+                            "Controller change failed. Try again."
+                        } else {
+                            "手柄类型切换失败，请重试"
+                        }
+                        .into(),
+                    );
+                }
+                if let Some(next) = next {
+                    self.submit(&rt, next);
+                }
+            },
+        );
+    }
+}
+
 /// 按平台档案遍历 `RETROBOX_<PLATFORM>_ROM`，返回 `(boot_catalog_update, isolated_boot)`。
 
 #[allow(clippy::too_many_arguments)]
@@ -1347,6 +1444,8 @@ pub(super) fn bind_navigation_and_settings(
         let runtime = Rc::clone(runtime);
         let prefs = Arc::clone(prefs);
         let root = root.to_path_buf();
+        let io = io.clone();
+        let queues: [PortQueue; 4] = std::array::from_fn(|_| PortQueue::default());
         move |port, delta| {
             let Some(ui) = ui_handle.upgrade() else { return };
             let Ok(p_idx) = usize::try_from(port) else { return };
@@ -1364,18 +1463,44 @@ pub(super) fn bind_navigation_and_settings(
             if opts.is_empty() {
                 return;
             }
-            let cfg = guard.scoped_inputs.entry(scope.clone()).or_default();
-            let cur_id = cfg.port_devices[p_idx].unwrap_or(opts[0].id as u32);
-            let cur_pos = opts
-                .iter()
-                .position(|o| o.id as u32 == cur_id)
-                .unwrap_or(0) as i32;
+            let active = rt.has_game() && rt.platform == scope;
+            if active && (rt.is_lan_match() || ui.get_busy()) {
+                return;
+            }
+            let epoch = rt.current_reset_epoch();
+            let cur_id = queues[p_idx]
+                .pending(epoch)
+                .filter(|_| active)
+                .or_else(|| {
+                    guard
+                        .scoped_inputs
+                        .get(&scope)
+                        .and_then(|cfg| cfg.port_devices[p_idx])
+                })
+                .unwrap_or(opts[0].id as u32);
+            let cur_pos = opts.iter().position(|o| o.id as u32 == cur_id).unwrap_or(0) as i32;
             let next_pos = (cur_pos + delta).rem_euclid(opts.len() as i32) as usize;
             let next_dev = opts[next_pos].id as u32;
-            cfg.port_devices[p_idx] = Some(next_dev);
-            if rt.has_game() && rt.platform == scope {
-                let _ = rt.set_controller_port_device(p_idx as u32, next_dev);
+            if active {
+                drop(guard);
+                PortChange {
+                    queue: queues[p_idx].clone(),
+                    io: io.clone(),
+                    prefs: prefs.clone(),
+                    root: root.clone(),
+                    scope,
+                    port: p_idx,
+                }
+                .submit(
+                    &rt,
+                    PortRequest {
+                        epoch,
+                        device: next_dev,
+                    },
+                );
+                return;
             }
+            guard.scoped_inputs.entry(scope).or_default().port_devices[p_idx] = Some(next_dev);
             publish_key_bindings(&ui, &guard, Some(&rt));
             guard.save_async(root.clone());
         }
@@ -1405,6 +1530,38 @@ pub(super) fn bind_navigation_and_settings(
             }
         }
     });
+}
+
+#[test]
+fn controller_changes_coalesce_during_stalled_call_and_ignore_old_sessions() {
+    let queue = PortQueue::default();
+    let first = PortRequest {
+        epoch: 2,
+        device: 1,
+    };
+    assert!(queue.enqueue(first));
+    let worker = queue.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stalled = std::thread::spawn(move || {
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        worker.complete(first)
+    });
+    for device in 2..=32 {
+        assert!(!queue.enqueue(PortRequest { device, ..first }));
+    }
+    tx.send(()).unwrap();
+    let latest = stalled.join().unwrap().unwrap();
+    assert_eq!(latest.device, 32);
+    assert!(queue.enqueue(latest));
+    let new_game = PortRequest {
+        epoch: 3,
+        device: 4,
+    };
+    assert!(queue.enqueue(new_game));
+    assert_eq!(queue.complete(latest), None);
+    assert_eq!(queue.pending(3), Some(4));
+    assert_eq!(queue.complete(new_game), None);
+    assert_eq!(queue.pending(3), None);
 }
 
 #[test]

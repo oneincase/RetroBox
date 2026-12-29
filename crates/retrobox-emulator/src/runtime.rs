@@ -998,19 +998,27 @@ impl Runtime {
         crate::libretro::sensor_active_mask()
     }
 
-    pub fn set_controller_port_device(&self, port: u32, device_id: u32) -> bool {
-        if self.is_lan_match() {
-            return false;
-        }
-        if let Some(remote) = &self.remote {
-            return remote.set_controller_port_device(port, device_id);
-        }
-        if let Some(core) = self.active_core() {
-            if let Ok(guard) = Self::lock_core_bounded(&core, Duration::from_millis(250)) {
-                return guard.set_controller_port_device(port, device_id);
+    /// Snapshot the target on the event loop, then wait for IPC or the local core on the worker.
+    pub fn controller_port_task(&self, port: u32) -> impl FnOnce(u32) -> bool + Send + 'static {
+        let isolated = self.is_lan_match();
+        let remote = self.remote.clone();
+        let local = self.active_core();
+        move |device_id| {
+            if isolated {
+                return false;
             }
+            if let Some(remote) = remote {
+                return remote.set_controller_port_device(port, device_id);
+            }
+            local.is_some_and(|core| {
+                Self::lock_core_bounded(&core, Duration::from_millis(250))
+                    .is_ok_and(|guard| guard.set_controller_port_device(port, device_id))
+            })
         }
-        false
+    }
+
+    pub fn set_controller_port_device(&self, port: u32, device_id: u32) -> bool {
+        self.controller_port_task(port)(device_id)
     }
 
     /// 性能监控：真实模拟 tick 计数（Remote 与 SimThread 统一口径）。
