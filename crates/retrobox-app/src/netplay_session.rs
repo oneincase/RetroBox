@@ -11,7 +11,7 @@ use retrobox_domain::netplay::{
 use retrobox_emulator::runtime::core_process::Remote;
 use retrobox_emulator::runtime::Runtime;
 use retrobox_netplay::compat::{FieldPresenceDigest, SessionFingerprint};
-use retrobox_netplay::invite::{detect_lan_ipv4, is_allowed_lan_ip};
+use retrobox_netplay::invite::detect_lan_ipv4;
 use retrobox_netplay::live::{
     LiveCommand, LiveMatchRunner, LiveStatusSnapshot, NetplayWorkerControl, WorkerFactory,
 };
@@ -32,6 +32,7 @@ pub struct LanBindInterface {
     pub ip: IpAddr,
 }
 
+#[cfg(unix)]
 fn is_virtual_or_tunnel_iface(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n.starts_with("lo")
@@ -53,12 +54,15 @@ fn is_virtual_or_tunnel_iface(name: &str) -> bool {
 
 /// 枚举本机适合局域网联机的私网/回环网卡地址（仅筛选 `is_allowed_lan_ip`，不含公网或未指定地址）。
 pub fn list_lan_bind_candidates() -> Vec<LanBindInterface> {
-    let mut phys = Vec::<LanBindInterface>::new();
-    let mut seen = std::collections::BTreeSet::<IpAddr>::new();
+    #[cfg(not(unix))]
+    let (phys, seen) = (Vec::<LanBindInterface>::new(), std::collections::BTreeSet::<IpAddr>::new());
 
     #[cfg(unix)]
-    {
+    let (phys, seen) = {
+        use retrobox_netplay::invite::is_allowed_lan_ip;
         use std::ffi::CStr;
+        let mut phys = Vec::<LanBindInterface>::new();
+        let mut seen = std::collections::BTreeSet::<IpAddr>::new();
         unsafe {
             let mut ptr: *mut libc::ifaddrs = std::ptr::null_mut();
             if libc::getifaddrs(&mut ptr) == 0 && !ptr.is_null() {
@@ -103,7 +107,8 @@ pub fn list_lan_bind_candidates() -> Vec<LanBindInterface> {
                 libc::freeifaddrs(ptr);
             }
         }
-    }
+        (phys, seen)
+    };
 
     let mut out = Vec::<LanBindInterface>::new();
     let mut final_seen = std::collections::BTreeSet::<IpAddr>::new();
