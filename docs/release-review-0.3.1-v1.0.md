@@ -16,6 +16,8 @@
 
 - P1-03 更新清单按系统、架构、安装模式和包类型匹配，兼容同类型旧键。缺包、错包和安装前拦截已有回归。 正式签名包仍须单独验收。
 
+- P1-01 使用系统 ditto 打包的模拟应用已验证 MoltenVK 链接与内容，拒绝越界、绝对路径和便携 ZIP 链接。 正式签名包仍须单独验收。
+
 ## 冻结候选前
 
 1. [修复前的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52524966353) 中 Linux 和文档通过，Windows 失败，macOS 取消。本轮将 [LAN 枚举](../crates/retrobox-android/src/netplay_lobby.rs#L40) 的可变变量限制在 Unix 分支，针对先前的 Windows unused_mut 报错。[复跑](https://github.com/oneincase/RetroBox/actions/runs/52529061505)暴露桌面 netplay_session 四处同类告警，已补平台限定。待 Windows 再验及旧 P0-04 视频异常退出复核。

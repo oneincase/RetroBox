@@ -643,6 +643,29 @@ fn artifact_extension(kind: &str) -> &'static str {
     }
 }
 
+#[cfg(unix)]
+fn validate_bundle_link(path: &Path, target: &Path) -> Result<(), UpdateError> {
+    use std::path::Component;
+    let invalid = || UpdateError::InvalidManifest("unsafe app bundle link".into());
+    let rel = path.strip_prefix("RetroBox.app").map_err(|_| invalid())?;
+    let parent = rel.parent().ok_or_else(invalid)?;
+    if !rel.components().all(|c| matches!(c, Component::Normal(_))) || target.as_os_str().is_empty() {
+        return Err(invalid());
+    }
+    // Only leading parent steps are safe. A later '..' could follow another link.
+    let mut depth = parent.components().count();
+    let mut descended = false;
+    for part in target.components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(_) => descended = true,
+            Component::ParentDir if !descended && depth > 0 => depth -= 1,
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(())
+}
+
 pub fn unpack_verified_archive(archive_path: &Path, kind: &str, dest_dir: &Path) -> Result<(), UpdateError> {
     if dest_dir.exists() {
         fs::remove_dir_all(dest_dir).map_err(|e| UpdateError::Io(e.to_string()))?;
@@ -661,6 +684,8 @@ pub fn unpack_verified_archive(archive_path: &Path, kind: &str, dest_dir: &Path)
             let file = File::open(archive_path).map_err(|e| UpdateError::Io(e.to_string()))?;
             let mut zip =
                 zip::ZipArchive::new(file).map_err(|e| UpdateError::Io(format!("zip open failed: {e}")))?;
+            #[cfg(unix)]
+            let mut links = Vec::new();
             for idx in 0..zip.len() {
                 let mut entry = zip
                     .by_index(idx)
@@ -668,6 +693,24 @@ pub fn unpack_verified_archive(archive_path: &Path, kind: &str, dest_dir: &Path)
                 let Some(rel) = entry.enclosed_name().map(PathBuf::from) else {
                     return Err(UpdateError::InvalidManifest("unsafe path inside archive".into()));
                 };
+                if entry.is_symlink() {
+                    #[cfg(not(unix))]
+                    return Err(UpdateError::InvalidManifest("unexpected ZIP link".into()));
+                    #[cfg(unix)]
+                    {
+                        if kind != "app-zip" || entry.size() > 4096 {
+                            return Err(UpdateError::InvalidManifest("unexpected ZIP link".into()));
+                        }
+                        let mut target = String::new();
+                        entry.take(4097).read_to_string(&mut target).map_err(install_io)?;
+                        let target = PathBuf::from(target);
+                        validate_bundle_link(&rel, &target)?;
+                        let path = dest_dir.join(rel);
+                        fs::create_dir_all(path.parent().unwrap()).map_err(install_io)?;
+                        links.push((path, target));
+                        continue;
+                    }
+                }
                 let out_path = dest_dir.join(rel);
                 if entry.is_dir() {
                     fs::create_dir_all(&out_path).map_err(|e| UpdateError::Io(e.to_string()))?;
@@ -682,6 +725,19 @@ pub fn unpack_verified_archive(archive_path: &Path, kind: &str, dest_dir: &Path)
                     if let Some(mode) = entry.unix_mode() {
                         use std::os::unix::fs::PermissionsExt;
                         let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(mode));
+                    }
+                }
+            }
+            // Create links last so no archive entry can write through them.
+            #[cfg(unix)]
+            if !links.is_empty() {
+                let bundle = dest_dir.join("RetroBox.app").canonicalize().map_err(install_io)?;
+                for (path, target) in &links {
+                    std::os::unix::fs::symlink(target, path).map_err(install_io)?;
+                }
+                for (path, _) in links {
+                    if !path.canonicalize().map_err(install_io)?.starts_with(&bundle) {
+                        return Err(UpdateError::InvalidManifest("link escapes app bundle".into()));
                     }
                 }
             }
@@ -1216,6 +1272,56 @@ mod tests {
         let payload = canonical_signing_bytes(manifest);
         let sig = key_pair.sign(&payload);
         manifest.signature_ed25519 = B64.encode(sig.as_ref());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zip_rejects_links_outside_the_bundle_and_portable_links() {
+        for (kind, target) in [
+            ("app-zip", "../../../outside"),
+            ("app-zip", "/tmp/outside"),
+            ("app-zip", "other/../outside"),
+            ("portable-zip", "local"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let zip = dir.path().join("update.zip");
+            let mut writer = zip::ZipWriter::new(File::create(&zip).unwrap());
+            writer.add_symlink(
+                "RetroBox.app/Contents/Resources/lib",
+                target,
+                zip::write::SimpleFileOptions::default(),
+            ).unwrap();
+            writer.finish().unwrap();
+            assert!(matches!(
+                unpack_verified_archive(&zip, kind, &dir.path().join("stage")),
+                Err(UpdateError::InvalidManifest(_))
+            ));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ditto_zip_preserves_moltenvk_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("RetroBox.app");
+        let library = "Contents/Frameworks/libMoltenVK.dylib";
+        let link = "Contents/Resources/libMoltenVK.dylib";
+        let target = Path::new("../Frameworks/libMoltenVK.dylib");
+        fs::create_dir_all(app.join("Contents/Frameworks")).unwrap();
+        fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+        fs::write(app.join(library), b"library").unwrap();
+        std::os::unix::fs::symlink(target, app.join(link)).unwrap();
+        let zip = dir.path().join("update.zip");
+        assert!(std::process::Command::new("/usr/bin/ditto")
+            .args(["-c", "-k", "--keepParent"])
+            .arg(&app)
+            .arg(&zip)
+            .status().unwrap().success());
+        let stage = dir.path().join("stage");
+        unpack_verified_archive(&zip, "app-zip", &stage).unwrap();
+        let restored = stage.join("RetroBox.app").join(link);
+        assert_eq!(fs::read_link(&restored).unwrap(), target);
+        assert_eq!(fs::read(restored).unwrap(), b"library");
     }
 
     fn build_mock_app_zip(version: &str) -> Vec<u8> {
