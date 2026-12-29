@@ -20,7 +20,11 @@ echo "Created $TAR_OUT"
 
 APPIMAGETOOL="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
 if [[ -n "$APPIMAGETOOL" ]]; then
-  ARCH=x86_64 "$APPIMAGETOOL" --no-appstream "$APPDIR" "$APPIMAGE_OUT"
+  runtime_args=()
+  if [[ -n "${APPIMAGE_RUNTIME:-}" ]]; then
+    runtime_args=(--runtime-file "$APPIMAGE_RUNTIME")
+  fi
+  ARCH=x86_64 "$APPIMAGETOOL" --no-appstream "${runtime_args[@]}" "$APPDIR" "$APPIMAGE_OUT"
   chmod 755 "$APPIMAGE_OUT"
   (cd "$TARGET_DIR" && sha256sum "$(basename "$APPIMAGE_OUT")" > "${APPIMAGE_OUT}.sha256")
   echo "Created $APPIMAGE_OUT"

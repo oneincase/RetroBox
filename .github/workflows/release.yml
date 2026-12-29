@@ -46,6 +46,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-cryptography
+      - name: Verify requested core run and all three artifact identities
+        if: inputs.cores_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORES_RUN_ID: ${{ inputs.cores_run_id }}
+        run: python3 prototype/scripts/core_provenance.py preflight all
       - name: Validate release metadata & signing config
         id: meta
         env:
@@ -97,6 +103,10 @@ jobs:
           pattern: release-*
           path: dist-all
           merge-multiple: true
+      - name: Validate all six final package digests before signing
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: python3 prototype/scripts/core_provenance.py release "$VERSION"
       - name: Install signing dependencies
         run: |
           sudo apt-get update

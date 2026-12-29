@@ -84,7 +84,6 @@ if [[ -f "$SCRIPT_DIR/freej2me-hide-dock.patch" ]] && ! grep -q "#ifdef __APPLE_
   exit 1
 fi
 
-BUILDBOT_BASE="https://buildbot.libretro.com/nightly/linux/x86_64/latest"
 BUILDBOT_CORES=(
   melonds_libretro.so
   gambatte_libretro.so
@@ -114,14 +113,11 @@ if [[ "$FILTER" == all || "$FILTER" == fceumm || "$FILTER" == fceumm_libretro.so
 fi
 
 if [[ "$FETCH_BUILDBOT" == "1" ]]; then
-  echo "[cores-linux] Fetching nightly x86_64 cores from Libretro buildbot -> $OUT_DIR"
+  echo "[cores-linux] Verifying pinned x86_64 cores from Libretro buildbot -> $OUT_DIR"
   for so in "${BUILDBOT_CORES[@]}"; do
     [[ "$FILTER" != "all" && "$so" != *"$FILTER"* ]] && continue
     [[ "$so" == "citra_libretro.so" && "$BUILD_CITRA_VULKAN" == "1" ]] && continue
-    tmp="/tmp/${so}.zip"
-    retry_cmd curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 300 "$BUILDBOT_BASE/${so}.zip" -o "$tmp"
-    unzip -oq "$tmp" -d "$OUT_DIR"
-    rm -f "$tmp"
+    python3 "$SCRIPT_DIR/core_inputs.py" "$so" "$OUT_DIR"
     echo "  + $so"
   done
 fi
@@ -316,7 +312,7 @@ done
 cat > "$LIC_OUT/CORES-PROVENANCE.txt" <<'EOF'
 RetroBox Linux x86_64 core provenance (26 cores / 28 platforms):
 - FCEUmm: libretro/libretro-fceumm (see fceumm/build.txt and source.tgz)
-- Other Buildbot nightly cores: https://buildbot.libretro.com/nightly/linux/x86_64/latest/
+- Buildbot cores pinned by prototype/scripts/core-inputs-v1.json: https://buildbot.libretro.com/nightly/linux/x86_64/latest/
 - Citra fork base: https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
   Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds,resscale}.patch
 - FBNeo: https://github.com/libretro/FBNeo (+ fbneo-neomahjong-dip-offset.patch)

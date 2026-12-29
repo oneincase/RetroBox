@@ -107,7 +107,6 @@ if (Test-Path $FreeJ2mePatch) {
     }
 }
 
-$BuildbotBase = "https://buildbot.libretro.com/nightly/windows/x86_64/latest"
 $BuildbotCores = @(
     "melonds_libretro.dll",
     "gambatte_libretro.dll",
@@ -146,17 +145,12 @@ if ($Filter -in @("all", "fceumm", "fceumm_libretro.dll")) {
 }
 
 if ($FetchBuildbot) {
-    Write-Host "[cores-win] Fetching nightly x86_64 cores from Libretro buildbot -> $OutDir"
+    Write-Host "[cores-win] Verifying pinned x86_64 cores from Libretro buildbot -> $OutDir"
     foreach ($dll in $BuildbotCores) {
         if ($Filter -ne "all" -and ($dll -notlike "*$Filter*")) { continue }
         if ($BuildCitraVulkan -and $dll -eq "citra_libretro.dll") { continue }
-        $zipUrl = "$BuildbotBase/$dll.zip"
-        $zipTmp = Join-Path $env:TEMP "$dll.zip"
-        Invoke-Retry -Label "download $dll.zip" -Action {
-            Invoke-WebRequest -Uri $zipUrl -OutFile $zipTmp -UseBasicParsing
-        }
-        Expand-Archive -Path $zipTmp -DestinationPath $OutDir -Force
-        Remove-Item -Force $zipTmp -ErrorAction SilentlyContinue
+        & python (Join-Path $ScriptDir "core_inputs.py") $dll $OutDir
+        if ($LASTEXITCODE -ne 0) { throw "Core verification failed: $dll" }
         Write-Host "  + $dll"
     }
 }
@@ -471,7 +465,7 @@ foreach ($repo in Get-ChildItem -Path $SrcRoot -Directory -ErrorAction SilentlyC
 Set-Content -Path (Join-Path $LicOut "CORES-PROVENANCE.txt") -Encoding Ascii -Value @"
 RetroBox Windows x86_64 core provenance (26 cores / 28 platforms):
 - FCEUmm: libretro/libretro-fceumm (see fceumm/build.txt and source.tgz)
-- Other Buildbot nightly cores: https://buildbot.libretro.com/nightly/windows/x86_64/latest/
+- Buildbot cores pinned by prototype/scripts/core-inputs-v1.json: https://buildbot.libretro.com/nightly/windows/x86_64/latest/
 - Citra fork base: https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
   Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds,resscale}.patch
 - Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch, ruffle-libretro-audio.patch)

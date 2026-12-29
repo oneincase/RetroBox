@@ -8,6 +8,12 @@
 
 放行前仍需在系统密钥库和 HTTPS WebDAV 上切换两个账户。分别在凭据写入后、迁移中、偏好替换后强制退出。重启确认只使用完整配置，迁移中普通同步被暂停，原账户留空凭据重新保存可继续。另一台设备更新口令后逐槽读档。未执行真实密钥库破坏性测试。
 
+## P1-09 桌面核心来源固定
+
+[候选清单](https://github.com/oneincase/RetroBox/actions/runs/52550029077)覆盖三端 61 个 Buildbot ZIP。本机核对全部索引并抽查 6 个 ZIP 和核心摘要。按[维护步骤](../prototype/CORES.md)更新锁。上游 latest 变化且缓存缺失时必须中止，不能自动更新摘要。Linux 的 appimagetool、运行时和 LLVM 安装脚本也校验摘要。
+
+[门禁测试](../prototype/scripts/test_core_inputs.py) 7 项通过，另验证旧提交的成功运行被拒绝，并用本机 26 个核心临时组装 ZIP 回读比对。放行前在最终 SHA 对三端各两个真实发行包执行[回读检查](../prototype/scripts/core_provenance.py)，逐一对照 26 个核心、源码版本、补丁、许可和包摘要。macOS 以签名后暂存目录为比对基准，另核签名和公证。替换任一发行包应在签名前失败。真实六包尚未验收。
+
 ## 先保护旧版用户
 
 公开 RC1 对应 `68ba877a`。本次在 `c9a925a` 上复核并修复存档路径。[更新器](../crates/retrobox-app/src/updater.rs) 已修复下列 Linux 路径，实包与首跳迁移仍阻断放行。所有故障注入均在临时样本上进行。

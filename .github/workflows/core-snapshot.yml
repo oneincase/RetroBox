@@ -1,6 +1,11 @@
 name: Review desktop core inputs
 on:
   workflow_dispatch:
+    inputs:
+      prime:
+        description: Verify locked inputs and populate the shared build cache
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,8 +18,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify locked archives and Linux tools
+        if: inputs.prime
+        run: |
+          python3 prototype/scripts/core_inputs.py prime
+          for tool in appimagetool runtime llvm.sh; do
+            python3 prototype/scripts/core_inputs.py tool "$tool" "$RUNNER_TEMP/$tool"
+          done
+      - uses: actions/cache/save@v4
+        if: inputs.prime
+        with:
+          path: target/core-inputs
+          enableCrossOsArchive: true
+          key: core-inputs-v1-${{ hashFiles('prototype/scripts/core-inputs-v1.json') }}
       - run: python3 prototype/scripts/core_snapshot.py
+        if: ${{ !inputs.prime }}
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.prime }}
         with:
           name: candidate-core-inputs
           path: core-inputs-v1.json

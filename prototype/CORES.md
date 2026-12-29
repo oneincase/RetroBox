@@ -1,5 +1,11 @@
 # Libretro 核心接入（多平台）
 
+## 桌面核心来源锁
+
+1. 手动运行 Review desktop core inputs，保持 prime 关闭。复核生成的候选清单与上游索引、变更核心、许可及对应源码，独立抽查 ZIP 和内部库的 SHA-256，审核后提交[来源锁](scripts/core-inputs-v1.json)。工作流不会自动改锁。
+2. 提交后用 prime 模式验证全部输入并保存共享缓存。本机可运行 `python3 prototype/scripts/core_inputs.py prime`。默认目录为 `target/core-inputs`，可用 `RETROBOX_CORE_CACHE` 指定保留副本的目录。缓存按压缩包 SHA-256 命名为 `<摘要>.zip`，每次使用均重新校验。Buildbot 的 latest 地址会变，缓存也可能被清理。若上游已替换文件，从留存副本恢复原包或重新走审核流程。
+3. 完整构建记录 `licenses/core-build-v1.json`，包含提交、来源锁、源码版本、脚本与补丁、许可文件和产出核心的摘要。复用只接受本仓库同提交成功的 cores-ci 制品，下载后先核验摘要。发行时将两种包内的核心与暂存目录逐项比对，生成各平台 `core-provenance-<平台>-v1.json`，签名前复核六包摘要。来源记录不能替代许可审核。
+
 ## FCEUmm 发行构建
 
 macOS、Linux、Windows 和 Android 共用[固定源码与编译参数](scripts/build-fceumm.sh)。版本、归档校验值见下表 NES 行。桌面构建须通过 660 帧状态与音画探针，Android 可通过真机逐字节复核。完整打包校验产物与来源，详见 [NES 核心说明](NES_CORE.md#lan-e5-发行核心)。其他核心的获取方式保持不变。

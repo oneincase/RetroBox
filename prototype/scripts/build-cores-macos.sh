@@ -83,7 +83,6 @@ clone_pinned_repo() {
   )
 }
 
-BUILDBOT_BASE="https://buildbot.libretro.com/nightly/apple/osx/arm64/latest"
 BUILDBOT_CORES=(
   melonds_libretro.dylib
   gambatte_libretro.dylib
@@ -113,14 +112,11 @@ if [[ "$FILTER" == all || "$FILTER" == fceumm || "$FILTER" == fceumm_libretro.dy
 fi
 
 if [[ "$FETCH_BUILDBOT" == "1" ]]; then
-  echo "[cores-macos] Fetching nightly arm64 cores from Libretro buildbot -> $OUT_DIR"
+  echo "[cores-macos] Verifying pinned arm64 cores from Libretro buildbot -> $OUT_DIR"
   for dylib in "${BUILDBOT_CORES[@]}"; do
     [[ "$FILTER" != "all" && "$dylib" != *"$FILTER"* ]] && continue
     [[ "$dylib" == "citra_libretro.dylib" && "$BUILD_CITRA_VULKAN" == "1" ]] && continue
-    tmp="/tmp/${dylib}.zip"
-    retry_cmd curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 300 "$BUILDBOT_BASE/${dylib}.zip" -o "$tmp"
-    unzip -oq "$tmp" -d "$OUT_DIR"
-    rm -f "$tmp"
+    python3 "$SCRIPT_DIR/core_inputs.py" "$dylib" "$OUT_DIR"
     strip -x "$OUT_DIR/$dylib" >/dev/null 2>&1 || true
     codesign -f -s - "$OUT_DIR/$dylib" >/dev/null 2>&1 || true
     echo "  + $dylib"
@@ -326,7 +322,7 @@ done
 cat > "$LIC_OUT/CORES-PROVENANCE.txt" <<'EOF'
 RetroBox macOS arm64 core provenance (26 cores / 28 platforms):
 - FCEUmm: libretro/libretro-fceumm (see fceumm/build.txt and source.tgz)
-- Other Buildbot nightly cores: https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/
+- Buildbot cores pinned by prototype/scripts/core-inputs-v1.json: https://buildbot.libretro.com/nightly/apple/osx/arm64/latest/
 - Citra (Vulkan patches): https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
   Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds,resscale}.patch
 - FBNeo: https://github.com/libretro/FBNeo (+ fbneo-neomahjong-dip-offset.patch)

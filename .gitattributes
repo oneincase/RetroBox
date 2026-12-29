@@ -1,3 +1,5 @@
 # Shared by the Windows MSYS2, macOS, Linux and NDK core builders.
 prototype/scripts/build-fceumm.sh text eol=lf
 prototype/scripts/fceumm-state-probe.c text eol=lf
+# Release lock is hashed byte-for-byte again on the signing host.
+prototype/scripts/core-inputs-v1.json text eol=lf

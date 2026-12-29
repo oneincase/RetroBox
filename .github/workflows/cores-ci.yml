@@ -77,6 +77,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 env:
+  CORES_RUN_ID: ${{ inputs.cores_run_id || '' }}
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
 
@@ -100,7 +101,12 @@ jobs:
           citra_vulkan="${{ format('{0}', inputs.build_citra_vulkan) == 'false' && '0' || '1' }}"
           pkg_release="${{ format('{0}', inputs.package_release) == 'true' && 'true' || 'false' }}"
           force_rebuild="${{ format('{0}', inputs.force_rebuild_cores) == 'true' && 'true' || 'false' }}"
-          cores_run_id="$(printf '%s' '${{ inputs.cores_run_id }}' | tr -d '[:space:]')"
+          cores_run_id="$CORES_RUN_ID"
+          if [[ -n "$cores_run_id" ]]; then
+            [[ "$cores_run_id" =~ ^[1-9][0-9]*$ && "$force_rebuild" != true ]] || exit 1
+          elif [[ "$pkg_release" == true ]]; then
+            force_rebuild=true
+          fi
           cache_epoch="${{ vars.CORES_CACHE_EPOCH || 'v1' }}"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "core_filter=${{ inputs.core_filter || 'all' }}" >> "$GITHUB_OUTPUT"
@@ -110,14 +116,20 @@ jobs:
           echo "cores_run_id=$cores_run_id" >> "$GITHUB_OUTPUT"
           echo "cache_epoch=$cache_epoch" >> "$GITHUB_OUTPUT"
 
-      - name: Reuse core bundle from specified workflow run
+      - name: Verify and extract same-commit core artifact
         if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id != '' }}
-        uses: actions/download-artifact@v4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_CITRA_VULKAN: ${{ steps.cfg.outputs.build_citra_vulkan }}
+        run: python3 prototype/scripts/core_provenance.py reuse macos
+
+      - name: Restore content-addressed Buildbot inputs
+        if: ${{ steps.cfg.outputs.cores_run_id == '' }}
+        uses: actions/cache/restore@v4
         with:
-          name: cores-macos-arm64
-          path: platforms/macos
-          run-id: ${{ steps.cfg.outputs.cores_run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: target/core-inputs
+          enableCrossOsArchive: true
+          key: core-inputs-v1-${{ hashFiles('prototype/scripts/core-inputs-v1.json') }}
 
       - name: Restore cached macOS core bundle
         if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id == '' && steps.cfg.outputs.force_rebuild != 'true' }}
@@ -126,12 +138,13 @@ jobs:
           path: |
             platforms/macos/*_libretro.dylib
             platforms/macos/libMoltenVK.dylib
+            platforms/macos/MoltenVK-LICENSE
             platforms/macos/freej2me-lr.jar
             platforms/macos/jre
             platforms/macos/PPSSPP
             platforms/macos/licenses
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
-          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-
+          key: cores-bin-${{ github.sha }}-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/core-inputs-v1.json', 'prototype/scripts/core_*.py', 'prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          restore-keys: cores-bin-${{ github.sha }}-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/core-inputs-v1.json', 'prototype/scripts/core_*.py', 'prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-
 
       - name: Check reusable macOS core bundle completeness
         id: cores-state
@@ -212,6 +225,13 @@ jobs:
           VITA3K_USE_LTO: "0"
         run: bash prototype/scripts/build-cores-macos.sh "${{ steps.cfg.outputs.core_filter }}"
 
+      - name: Verify core provenance before loading binaries
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
+        env:
+          REBUILT: ${{ steps.cores-state.outputs.rebuilt }}
+          BUILD_CITRA_VULKAN: ${{ steps.cfg.outputs.build_citra_vulkan }}
+        run: python3 prototype/scripts/core_provenance.py record macos
+
       - name: Verify all 28 platform cores load cleanly & export Libretro ABI
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
@@ -223,11 +243,12 @@ jobs:
           path: |
             platforms/macos/*_libretro.dylib
             platforms/macos/libMoltenVK.dylib
+            platforms/macos/MoltenVK-LICENSE
             platforms/macos/freej2me-lr.jar
             platforms/macos/jre
             platforms/macos/PPSSPP
             platforms/macos/licenses
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          key: cores-bin-${{ github.sha }}-${{ steps.cfg.outputs.cache_epoch }}-macos-arm64-citravk-${{ steps.cfg.outputs.build_citra_vulkan }}-${{ hashFiles('prototype/scripts/core-inputs-v1.json', 'prototype/scripts/core_*.py', 'prototype/scripts/build-cores-macos.sh', 'prototype/scripts/build-citra-vulkan.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
 
       - name: Verify macOS app bundle with all 26 cores
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
@@ -263,6 +284,13 @@ jobs:
           test -f "dist/RetroBox-${VERSION}-macos-arm64.app.zip"
           test -f "dist/RetroBox-${VERSION}-macos-arm64.dmg"
 
+      - name: Check both final packages against staged core inventory
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.package_release == 'true' }}
+        env:
+          VERSION: ${{ steps.cfg.outputs.version }}
+          BUILD_CITRA_VULKAN: ${{ steps.cfg.outputs.build_citra_vulkan }}
+        run: python3 prototype/scripts/core_provenance.py packages macos
+
       - name: Upload reusable macOS core bundle artifact
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         uses: actions/upload-artifact@v4
@@ -273,6 +301,7 @@ jobs:
           path: |
             platforms/macos/*_libretro.dylib
             platforms/macos/libMoltenVK.dylib
+            platforms/macos/MoltenVK-LICENSE
             platforms/macos/freej2me-lr.jar
             platforms/macos/jre
             platforms/macos/PPSSPP
@@ -304,7 +333,12 @@ jobs:
           $citraVulkan = if ("${{ format('{0}', inputs.build_citra_vulkan) }}" -eq "false") { "0" } else { "1" }
           $pkgRelease = if ("${{ format('{0}', inputs.package_release) }}" -eq "true") { "true" } else { "false" }
           $forceRebuild = if ("${{ format('{0}', inputs.force_rebuild_cores) }}" -eq "true") { "true" } else { "false" }
-          $coresRunId = "${{ inputs.cores_run_id }}".Trim()
+          $coresRunId = $env:CORES_RUN_ID
+          if ($coresRunId) {
+            if ($coresRunId -notmatch '^[1-9][0-9]*$' -or $forceRebuild -eq "true") { throw "Invalid reuse request" }
+          } elseif ($pkgRelease -eq "true") {
+            $forceRebuild = "true"
+          }
           $cacheEpoch = "${{ vars.CORES_CACHE_EPOCH || 'v1' }}"
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "core_filter=${{ inputs.core_filter || 'all' }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
@@ -314,22 +348,28 @@ jobs:
           "cores_run_id=$coresRunId" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "cache_epoch=$cacheEpoch" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Reuse core bundle from specified workflow run
+      - name: Verify and extract same-commit core artifact
         if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id != '' }}
-        uses: actions/download-artifact@v4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_CITRA_VULKAN: ${{ steps.cfg.outputs.build_citra_vulkan }}
+        run: python prototype/scripts/core_provenance.py reuse windows
+
+      - name: Restore content-addressed Buildbot inputs
+        if: ${{ steps.cfg.outputs.cores_run_id == '' }}
+        uses: actions/cache/restore@v4
         with:
-          name: cores-windows-x86_64
-          path: platforms/windows-x86_64
-          run-id: ${{ steps.cfg.outputs.cores_run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: target/core-inputs
+          enableCrossOsArchive: true
+          key: core-inputs-v1-${{ hashFiles('prototype/scripts/core-inputs-v1.json') }}
 
       - name: Restore cached Windows core bundle
         if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id == '' && steps.cfg.outputs.force_rebuild != 'true' }}
         uses: actions/cache/restore@v4
         with:
           path: platforms/windows-x86_64
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
-          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-
+          key: cores-bin-${{ github.sha }}-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/core-inputs-v1.json', 'prototype/scripts/core_*.py', 'prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          restore-keys: cores-bin-${{ github.sha }}-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/core-inputs-v1.json', 'prototype/scripts/core_*.py', 'prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-
 
       - name: Check reusable Windows core bundle completeness
         id: cores-state
@@ -464,6 +504,13 @@ jobs:
             -Filter "${{ steps.cfg.outputs.core_filter }}" `
             -FetchBuildbot -BuildVita3k -BuildCemu -CleanBuildDirs
 
+      - name: Verify core provenance before loading binaries
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
+        env:
+          REBUILT: ${{ steps.cores-state.outputs.rebuilt }}
+          BUILD_CITRA_VULKAN: ${{ steps.cfg.outputs.build_citra_vulkan }}
+        run: python prototype/scripts/core_provenance.py record windows
+
       - name: Verify all 28 platform cores load cleanly & export Libretro ABI
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
@@ -473,7 +520,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: platforms/windows-x86_64
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          key: cores-bin-${{ github.sha }}-${{ steps.cfg.outputs.cache_epoch }}-windows-x86_64-${{ hashFiles('prototype/scripts/core-inputs-v1.json', 'prototype/scripts/core_*.py', 'prototype/scripts/build-cores-windows.ps1', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
 
       - name: Verify Windows staging & release packages with all 26 cores
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
@@ -509,6 +556,13 @@ jobs:
             Copy-Item target\*.sha256 dist\ -ErrorAction SilentlyContinue
           }
 
+      - name: Check both final packages against staged core inventory
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.package_release == 'true' }}
+        env:
+          VERSION: ${{ steps.cfg.outputs.version }}
+          BUILD_CITRA_VULKAN: ${{ steps.cfg.outputs.build_citra_vulkan }}
+        run: python prototype/scripts/core_provenance.py packages windows
+
       - name: Upload reusable Windows core bundle artifact
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         uses: actions/upload-artifact@v4
@@ -542,7 +596,12 @@ jobs:
           fi
           pkg_release="${{ format('{0}', inputs.package_release) == 'true' && 'true' || 'false' }}"
           force_rebuild="${{ format('{0}', inputs.force_rebuild_cores) == 'true' && 'true' || 'false' }}"
-          cores_run_id="$(printf '%s' '${{ inputs.cores_run_id }}' | tr -d '[:space:]')"
+          cores_run_id="$CORES_RUN_ID"
+          if [[ -n "$cores_run_id" ]]; then
+            [[ "$cores_run_id" =~ ^[1-9][0-9]*$ && "$force_rebuild" != true ]] || exit 1
+          elif [[ "$pkg_release" == true ]]; then
+            force_rebuild=true
+          fi
           cache_epoch="${{ vars.CORES_CACHE_EPOCH || 'v1' }}"
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "core_filter=${{ inputs.core_filter || 'all' }}" >> "$GITHUB_OUTPUT"
@@ -551,22 +610,28 @@ jobs:
           echo "cores_run_id=$cores_run_id" >> "$GITHUB_OUTPUT"
           echo "cache_epoch=$cache_epoch" >> "$GITHUB_OUTPUT"
 
-      - name: Reuse core bundle from specified workflow run
+      - name: Verify and extract same-commit core artifact
         if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id != '' }}
-        uses: actions/download-artifact@v4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_CITRA_VULKAN: ${{ steps.cfg.outputs.build_citra_vulkan }}
+        run: python3 prototype/scripts/core_provenance.py reuse linux
+
+      - name: Restore content-addressed Buildbot inputs
+        if: ${{ steps.cfg.outputs.cores_run_id == '' }}
+        uses: actions/cache/restore@v4
         with:
-          name: cores-linux-x86_64
-          path: platforms/linux-x86_64
-          run-id: ${{ steps.cfg.outputs.cores_run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: target/core-inputs
+          enableCrossOsArchive: true
+          key: core-inputs-v1-${{ hashFiles('prototype/scripts/core-inputs-v1.json') }}
 
       - name: Restore cached Linux core bundle
         if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.cores_run_id == '' && steps.cfg.outputs.force_rebuild != 'true' }}
         uses: actions/cache/restore@v4
         with:
           path: platforms/linux-x86_64
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
-          restore-keys: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-
+          key: cores-bin-${{ github.sha }}-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/core-inputs-v1.json', 'prototype/scripts/core_*.py', 'prototype/scripts/build-cores-linux.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          restore-keys: cores-bin-${{ github.sha }}-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/core-inputs-v1.json', 'prototype/scripts/core_*.py', 'prototype/scripts/build-cores-linux.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-
 
       - name: Check reusable Linux core bundle completeness
         id: cores-state
@@ -664,7 +729,7 @@ jobs:
             sleep 5
           done
           for attempt in 1 2 3; do
-            if wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh && sudo bash /tmp/llvm.sh 20; then
+            if python3 prototype/scripts/core_inputs.py tool llvm.sh /tmp/llvm.sh && sudo bash /tmp/llvm.sh 20; then
               break
             fi
             [[ "$attempt" -lt 3 ]] || exit 1
@@ -676,8 +741,9 @@ jobs:
       - name: Install appimagetool (FUSE-free extracted)
         if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.package_release == 'true' }}
         run: |
-          curl -fsSL --retry 4 --retry-all-errors --retry-delay 3 -o /tmp/appimagetool.AppImage \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          python3 prototype/scripts/core_inputs.py tool appimagetool /tmp/appimagetool.AppImage
+          python3 prototype/scripts/core_inputs.py tool runtime /tmp/runtime-x86_64
+          echo "APPIMAGE_RUNTIME=/tmp/runtime-x86_64" >> "$GITHUB_ENV"
           chmod +x /tmp/appimagetool.AppImage
           (cd /tmp && ./appimagetool.AppImage --appimage-extract >/dev/null)
           echo "APPIMAGETOOL=/tmp/squashfs-root/AppRun" >> "$GITHUB_ENV"
@@ -708,6 +774,13 @@ jobs:
           done
           echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
 
+      - name: Verify core provenance before loading binaries
+        if: ${{ steps.cfg.outputs.core_filter == 'all' }}
+        env:
+          REBUILT: ${{ steps.cores-state.outputs.rebuilt }}
+          BUILD_CITRA_VULKAN: ${{ steps.cfg.outputs.build_citra_vulkan }}
+        run: python3 prototype/scripts/core_provenance.py record linux
+
       - name: Verify all 28 platform cores load cleanly & export Libretro ABI
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
         run: cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
@@ -717,7 +790,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: platforms/linux-x86_64
-          key: cores-bin-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/build-cores-linux.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
+          key: cores-bin-${{ github.sha }}-${{ steps.cfg.outputs.cache_epoch }}-linux-x86_64-${{ hashFiles('prototype/scripts/core-inputs-v1.json', 'prototype/scripts/core_*.py', 'prototype/scripts/build-cores-linux.sh', 'prototype/scripts/build-fceumm.sh', 'prototype/scripts/fceumm-state-probe.c', 'prototype/scripts/*.patch') }}-${{ github.run_id }}
 
       - name: Verify Linux AppDir bundle with all 26 cores & Xvfb smoke
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
@@ -754,6 +827,13 @@ jobs:
             mkdir -p dist
             cp "$tar_path" "$appimg_path" target/*.sha256 dist/
           fi
+
+      - name: Check both final packages against staged core inventory
+        if: ${{ steps.cfg.outputs.core_filter == 'all' && steps.cfg.outputs.package_release == 'true' }}
+        env:
+          VERSION: ${{ steps.cfg.outputs.version }}
+          BUILD_CITRA_VULKAN: ${{ steps.cfg.outputs.build_citra_vulkan }}
+        run: python3 prototype/scripts/core_provenance.py packages linux
 
       - name: Upload reusable Linux core bundle artifact
         if: ${{ steps.cfg.outputs.core_filter == 'all' }}
