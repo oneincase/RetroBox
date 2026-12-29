@@ -107,7 +107,13 @@ jobs:
         if: runner.os == 'Windows' && !cancelled()
         env:
           RUST_MIN_STACK: "8388608"
-        run: cargo test --locked -p retrobox-video --lib portable_wgpu_pipeline_executes_upscale_and_mcfi -- --test-threads=1 --nocapture
+        shell: pwsh
+        run: |
+          foreach ($pass in 1..3) {
+            Write-Host "Windows wgpu replay $pass"
+            cargo test --locked -p retrobox-video --lib portable_wgpu_pipeline_executes_upscale_and_mcfi -- --test-threads=1 --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Check Windows GUI icon export with spaces in the path
         if: runner.os == 'Windows'

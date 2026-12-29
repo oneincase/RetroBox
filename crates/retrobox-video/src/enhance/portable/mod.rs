@@ -35,6 +35,7 @@ struct SharedWgpuEngine {
     sr_pipeline: ComputePipeline,
     spatial: crate::graphics::spatial::SpatialPass,
     flow_coarse_pipeline: ComputePipeline,
+    batch_flow: bool,
     flow_smooth_pipeline: ComputePipeline,
     warp_present_pipeline: ComputePipeline,
     buffers: Option<GpuBuffers>,
@@ -173,6 +174,7 @@ impl SharedWgpuEngine {
             sr_pipeline,
             spatial,
             flow_coarse_pipeline,
+            batch_flow: adapter.get_info().device_type == DeviceType::Cpu,
             flow_smooth_pipeline,
             warp_present_pipeline,
             buffers: None,
@@ -445,11 +447,32 @@ impl SharedWgpuEngine {
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if self.fi_flow_dirty && alpha < 0.999 {
-            {
+            // Software adapters execute up to 120 block comparisons per flow cell.
+            // Bound each submission without reducing the search radius or resolution.
+            let encode_coarse = |encoder: &mut CommandEncoder, rows: u32| {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 pass.set_pipeline(&self.flow_coarse_pipeline);
                 pass.set_bind_group(0, &b.bind, &[]);
-                pass.dispatch_workgroups(flow_dims[0].div_ceil(8), flow_dims[1].div_ceil(8), 1);
+                pass.dispatch_workgroups(flow_dims[0].div_ceil(8), rows.div_ceil(8), 1);
+            };
+            if self.batch_flow {
+                const ROWS: u32 = 16;
+                // EnhanceParams.flow_start_y immediately follows the two flow dimensions.
+                const OFFSET: u64 = 14 * 4;
+                for y in (0..flow_dims[1]).step_by(ROWS as usize) {
+                    self.queue.write_buffer(&b.params, OFFSET, &y.to_le_bytes());
+                    let mut batch = self.device.create_command_encoder(&Default::default());
+                    encode_coarse(&mut batch, ROWS.min(flow_dims[1] - y));
+                    #[cfg(test)]
+                    eprintln!("portable.wgpu: coarse flow starting at row {y}");
+                    let submission = self.queue.submit([batch.finish()]);
+                    self.device
+                        .poll(Maintain::WaitForSubmissionIndex(submission));
+                }
+                self.queue
+                    .write_buffer(&b.params, OFFSET, &0u32.to_le_bytes());
+            } else {
+                encode_coarse(&mut encoder, flow_dims[1]);
             }
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -468,9 +491,44 @@ impl SharedWgpuEngine {
         let result = self.spatial.encode(&self.device, &self.queue, &mut encoder, &b.dst,
             [w, h, retro.effect, retro.strength, retro.vis_width, retro.vis_height, retro.time.step, retro.time.phase],retro.time.regions);
         encoder.copy_buffer_to_buffer(result, 0, &b.read, 0, bytes);
+        #[cfg(test)]
+        eprintln!("portable.wgpu: submitting warp and readback");
         self.queue.submit([encoder.finish()]);
         self.readback_dst(self.buffers.as_ref().unwrap())
     }
+}
+
+#[test]
+fn batched_flow_matches_single_dispatch_across_partial_rows() {
+    let mut engine = match SharedWgpuEngine::new() {
+        Ok(engine) => engine,
+        Err(e) if e == "no wgpu adapter available" => return,
+        Err(e) => panic!("{e}"),
+    };
+    let (w, h) = (39u32, 37u32);
+    for offset in [0, 2] {
+        let pixels: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let value = if (14..20).contains(&(i % w + offset)) {
+                    220
+                } else {
+                    20
+                };
+                [value, (i / w) as u8, 10, 255]
+            })
+            .collect();
+        engine.push_fi_keyframe(&pixels, w, h).unwrap();
+    }
+    let mut render = |batch| {
+        engine.batch_flow = batch;
+        engine.fi_flow_dirty = true;
+        engine
+            .dispatch_fi(w, h, 0.5, 0, RetroFilterSpec::default())
+            .unwrap()
+    };
+    let single = render(false);
+    assert!(single.chunks_exact(4).any(|p| p[0] > 100));
+    assert_eq!(render(true), single);
 }
 
 pub struct PortableWgpuBackend {

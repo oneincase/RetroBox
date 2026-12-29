@@ -18,7 +18,7 @@ struct EnhanceParams {
     retro_strength: u32,
     retro_vis: vec2<u32>,
     flow_dims: vec2<u32>,
-    pad0: u32,
+    flow_start_y: u32,
     pad1: u32,
 }
 
@@ -253,7 +253,8 @@ fn sample_luma_curr(pos_full: vec2<i32>, min_y: i32, max_y: i32) -> f32 {
 }
 
 @compute @workgroup_size(8, 8)
-fn main_flow_coarse(@builtin(global_invocation_id) id: vec3<u32>) {
+fn main_flow_coarse(@builtin(global_invocation_id) local_id: vec3<u32>) {
+    let id = local_id + vec3<u32>(0u, p.flow_start_y, 0u);
     if any(id.xy >= p.flow_dims) {
         return;
     }
