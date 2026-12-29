@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import sys
 
 
@@ -73,7 +74,8 @@ def main() -> int:
     ap.add_argument("--base-url", required=True)
     ap.add_argument("--notes-en", default="RetroBox desktop release")
     ap.add_argument("--notes-zh", default="RetroBox 桌面版更新")
-    ap.add_argument("--min-updater", default="0.2.0")
+
+    ap.add_argument("--min-updater", default="0.3.1-rc.2")
     ap.add_argument(
         "--artifact",
         action="append",
@@ -85,6 +87,10 @@ def main() -> int:
     ap.add_argument("--output", required=True)
     args = ap.parse_args()
 
+    # Both feeds must keep the RC1 updater away from in-place replacements.
+    minimum = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.([1-9][0-9]*))?", args.min_updater)
+    if not minimum or tuple(map(int, minimum.groups()[:3])) < (0, 3, 1) or args.min_updater == "0.3.1-rc.1":
+        ap.error("Minimum updater must be 0.3.1-rc.2 or newer")
     artifacts = {}
     base = args.base_url.rstrip("/")
     for spec in args.artifact:

@@ -63,6 +63,10 @@ class ReleaseGateTests(unittest.TestCase):
             manifest = json.loads(output.read_text())
             self.assertEqual(manifest["artifacts"]["macos-aarch64-dmg"]["size_bytes"], 6)
             self.assertTrue(manifest["signature_ed25519"])
+            self.assertEqual(manifest["min_updater_version"], "0.3.1-rc.2")
+            for old in ("0.2.0", "0.3.1-rc.1", ""):
+                self.assertNotEqual(subprocess.run(cmd + ["--min-updater", old], env=env,
+                                                    capture_output=True).returncode, 0)
             env["RETROBOX_UPDATE_PUBKEY_B64"] = keys()[0]
             self.assertNotEqual(subprocess.run(cmd, env=env, capture_output=True).returncode, 0)
 

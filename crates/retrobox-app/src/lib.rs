@@ -146,6 +146,19 @@ pub fn run_desktop() -> Result<(), slint::PlatformError> {
         let args: Vec<std::ffi::OsString> = env::args_os().skip(2).collect();
         std::process::exit(netplay_probe::run_cli(&args));
     }
+    // Probe the actual desktop backend before opening preferences, sync or save stores.
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--update-ui-probe")) {
+        use slint::ComponentHandle;
+        if env::args().nth(2).as_deref() != Some(updater::CURRENT_APP_VERSION) {
+            std::process::exit(1);
+        }
+        configure_platform_ui_backend();
+        let ui = AppWindow::new()?;
+        ui.show()?;
+        slint::Timer::single_shot(Duration::from_millis(300), || std::process::exit(42));
+        slint::run_event_loop()?;
+        std::process::exit(1);
+    }
     install_panic_log_hook();
     configure_platform_ui_backend();
     let ui = AppWindow::new()?;

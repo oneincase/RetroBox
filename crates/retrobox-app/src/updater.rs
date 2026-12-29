@@ -7,6 +7,8 @@
 //! - 安装替换采用「旧版本备份 → 原子替换/安装 → 失败自动回滚」，绝不触碰用户 ROM、存档或配置文件；
 //! - 绝不在 UI 线程执行网络 IO、哈希或磁盘解包。
 
+mod probe;
+
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use semver::Version;
@@ -1106,6 +1108,14 @@ pub fn apply_staged_package(
             "artifact kind does not match installation mode".into(),
         ));
     }
+    // The download may have been replaced since verification, including after a restart.
+    let (digest, size) = sha256_file_hex(package_path)?;
+    if !digest.eq_ignore_ascii_case(&available.artifact.sha256)
+        || size != available.artifact.size_bytes
+        || !package_path.symlink_metadata().is_ok_and(|m| m.is_file())
+    {
+        return Err(UpdateError::InvalidManifest("staged package changed, download again".into()));
+    }
     let stage_root = data_dir
         .join("updates")
         .join(sanitize_version_dir(&available.manifest.version));
@@ -1208,9 +1218,20 @@ pub fn spawn_relaunch_or_helper(
     report: &ApplyReport,
     current_exe: Option<&Path>,
 ) -> Result<(), UpdateError> {
-    let result = launch_installed(report, current_exe);
+    let result = (|| {
+        if let Some((_, previous)) = &report.previous_install {
+            let path = previous.with_file_name("phase");
+            fs::write(&path, "checking-ui").map_err(install_io)?;
+            let target = report.relaunch_target.as_deref()
+                .ok_or_else(|| UpdateError::Io("missing launch target".into()))?;
+            probe::verify(target, &report.version).map_err(install_io)?;
+            fs::write(path, "ui-verified").map_err(install_io)?;
+        }
+        launch_installed(report, current_exe)
+    })();
     if let (Err(error), Some((current, previous))) = (&result, &report.previous_install) {
         let rejected = previous.with_file_name("failed-launch");
+        let _ = fs::write(previous.with_file_name("phase"), "restoring");
         fs::rename(current, &rejected)
             .and_then(|_| fs::rename(previous, current))
             .map_err(|restore| {
@@ -1219,6 +1240,7 @@ pub fn spawn_relaunch_or_helper(
                     previous.display()
                 ))
             })?;
+        let _ = fs::write(previous.with_file_name("phase"), "restored");
     }
     result
 }
@@ -1837,6 +1859,7 @@ mod tests {
         available.artifact.kind = "app-zip".into();
         let package = data.path().join("update.zip");
         fs::write(&package, build_mock_app_zip("new")).unwrap();
+        (available.artifact.sha256, available.artifact.size_bytes) = sha256_file_hex(&package).unwrap();
         let app = dir.path().join("RetroBox.app");
         let binary = app.join("Contents/MacOS/retrobox");
         fs::create_dir_all(binary.parent().unwrap()).unwrap();
@@ -1934,8 +1957,8 @@ mod tests {
             artifact_key: "windows-x86_64-portable".into(),
             artifact: ReleaseArtifact {
                 url: "https://example.invalid/win.zip".into(),
-                sha256: String::new(),
-                size_bytes: 0,
+                sha256: sha256_file_hex(&win_zip).unwrap().0,
+                size_bytes: fs::metadata(&win_zip).unwrap().len(),
                 kind: "portable-zip".into(),
             },
             package_mode: DesktopPackageMode::WindowsPortable,
@@ -2024,8 +2047,8 @@ mod tests {
         let linux_avail = UpdateAvailable {
             artifact: ReleaseArtifact {
                 url: "https://example.invalid/linux.tar.gz".into(),
-                sha256: String::new(),
-                size_bytes: 0,
+                sha256: sha256_file_hex(&tar_path).unwrap().0,
+                size_bytes: fs::metadata(&tar_path).unwrap().len(),
                 kind: "tar-gz".into(),
             },
             package_mode: DesktopPackageMode::LinuxTarball,
@@ -2083,8 +2106,8 @@ mod tests {
             artifact_key: "linux-x86_64-tar".into(),
             artifact: ReleaseArtifact {
                 url: "https://example.invalid/linux.tar.gz".into(),
-                sha256: String::new(),
-                size_bytes: 0,
+                sha256: sha256_file_hex(&archive).unwrap().0,
+                size_bytes: fs::metadata(&archive).unwrap().len(),
                 kind: "tar-gz".into(),
             },
             package_mode: DesktopPackageMode::LinuxTarball,
@@ -2208,6 +2231,37 @@ mod tests {
         assert_ne!(previous, backup);
         assert_eq!(fs::read(previous.join("usr/bin/retrobox")).unwrap(), b"old");
         assert_eq!(fs::read(exe).unwrap(), b"new");
+    }
+
+    #[test]
+    fn changed_download_is_rejected_before_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, archive, update) = linux_fixture(dir.path());
+        let exe = root.join("usr/bin/retrobox");
+        let mut changed = fs::read(&archive).unwrap();
+        changed[0] ^= 1;
+        fs::write(&archive, changed).unwrap();
+        assert!(matches!(apply_staged_package(dir.path(), &update, &archive, Some(&exe)),
+            Err(UpdateError::InvalidManifest(_))));
+        assert_eq!(fs::read(exe).unwrap(), b"old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn successful_spawn_without_ui_receipt_restores_previous_install() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (root, archive, update) = linux_fixture(dir.path());
+        let exe = root.join("usr/bin/retrobox");
+        let report = apply_staged_package(dir.path(), &update, &archive, Some(&exe)).unwrap();
+        let script = root.join("AppRun");
+        fs::write(&script, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let err = spawn_relaunch_or_helper(&report, None).unwrap_err();
+        assert!(err.to_string().contains("UI probe failed"));
+        assert_eq!(fs::read(exe).unwrap(), b"old");
+        let phase = report.previous_install.unwrap().1.with_file_name("phase");
+        assert_eq!(fs::read_to_string(phase).unwrap(), "restored");
     }
 
     #[test]
