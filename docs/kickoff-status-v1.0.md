@@ -1,5 +1,9 @@
 # RetroBox 开工状态 v1.0
 
+## Windows 局域网接口枚举（2026-12-29）
+
+- 仅在 Unix 分支使用可变的网卡集合，修复 Windows 在禁止告警时的两处 unused_mut。待远端 Windows 原生检查。
+
 ## 0.3.1 发布复核与待完成项（2026-12-29）
 
 - 代码基线 `e700041`。本机 `CARGO_INCREMENTAL=0 cargo test --locked --workspace --no-fail-fast` 570 通过、0 失败、98 忽略。发布门禁脚本测试 4 项通过。详见[发布复审](release-review-0.3.1-v1.0.md)。

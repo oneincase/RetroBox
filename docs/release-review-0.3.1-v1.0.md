@@ -16,8 +16,8 @@
 
 ## 冻结候选前
 
-1. [main 的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52478102772) 中 Linux 和文档通过，Windows 在检查阶段失败，macOS 取消。[Android 共享代码](../crates/retrobox-android/src/netplay_lobby.rs#L40)的 phys 和 seen 仅在 Unix 分支修改，Windows 将两处 unused_mut 当作错误。按平台拆开初始化并重跑三端。旧 P0-04 视频异常退出需单独复测，当前失败发生在测试之前。
-2. 本轮此前未跟踪的联机页、共享 lobby、扫码、Wii U 图形包和 Cemu 补丁均已纳入版本控制。代码基线为 `e700041`。上条 Windows 告警所在的两个声明仍存在。放行前须查最终发布 SHA 的三端 CI，不能沿用旧结果。Beta 工作流会跳过内置桌面 CI，需独立核验。
+1. [修复前的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52524966353) 中 Linux 和文档通过，Windows 失败，macOS 取消。本轮将 [LAN 枚举](../crates/retrobox-android/src/netplay_lobby.rs#L40) 的可变变量限制在 Unix 分支，针对先前的 Windows unused_mut 报错。尚未在 Windows 验证，也未关闭旧 P0-04 视频异常退出。
+2. 在最终发布 SHA 上复跑三端 CI，Beta 工作流会跳过内置桌面 CI，需独立核验。不能用本机通过代替远端结果。
 3. GitHub [公开 RC1](https://github.com/oneincase/RetroBox/releases/tag/beta-latest) 为 Latest、prerelease=false，另有空的同名草稿。实取[稳定清单](https://github.com/oneincase/RetroBox/releases/latest/download/release-v1.json)返回 beta / 0.3.1-rc.1，[稳定客户端会拒绝](../crates/retrobox-app/src/updater.rs#L369)。先归档 RC1，核对两条 Release 的 ID 和标签指向，修正预发布标记，复验无稳定版时的提示。下一轮 Beta 核对标签实际 SHA 和资产。正式版只从验收 SHA 创建 v0.3.1 草稿，签收后再设 Latest。
 4. [原审计第 3 节](pre-release-code-audit-v1.0.md)逐项补关闭证据。P1-01 至 04 覆盖 macOS ZIP 软链接、Windows 便携目录清理、安装模式严格匹配和回滚失败。P1-05 至 09 覆盖 SRAM 写入报错、旧核心保存完成、同步账户切换一致性、手柄切换 UI 等待及核心来源固定。未逐项重做故障注入。
 

@@ -38,11 +38,12 @@ fn is_virtual_or_tunnel_iface(name: &str) -> bool {
 
 /// Enumerates local RFC1918/ULA LAN interfaces and loopback fallback (strictly filtered by `is_allowed_lan_ip`).
 pub fn list_lan_bind_candidates() -> Vec<LanBindInterface> {
-    let mut phys = Vec::<LanBindInterface>::new();
-    let mut seen = BTreeSet::<IpAddr>::new();
-
+    #[cfg(not(unix))]
+    let (phys, seen) = (Vec::<LanBindInterface>::new(), BTreeSet::<IpAddr>::new());
     #[cfg(unix)]
-    {
+    let (phys, seen) = {
+        let mut phys = Vec::<LanBindInterface>::new();
+        let mut seen = BTreeSet::<IpAddr>::new();
         use std::ffi::CStr;
         unsafe {
             let mut ptr: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -88,7 +89,8 @@ pub fn list_lan_bind_candidates() -> Vec<LanBindInterface> {
                 libc::freeifaddrs(ptr);
             }
         }
-    }
+        (phys, seen)
+    };
 
     let mut out = Vec::<LanBindInterface>::new();
     let mut final_seen = BTreeSet::<IpAddr>::new();
