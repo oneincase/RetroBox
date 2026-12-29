@@ -798,6 +798,37 @@ fn quit_grace_window_extends_for_save_flushing_cores() {
     );
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn launch_times_out_before_spawning_while_last_save_ticket_is_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let first = acquire_save_reaper_ticket(path);
+    let last = acquire_save_reaper_ticket(&path.join("."));
+    drop(first);
+    let start = Instant::now();
+    // The missing worker would produce a spawn error if launch passed the barrier.
+    let err = Remote::start_with_dirs(
+        &path.join("missing-worker"),
+        &path.join("fixture.nes"),
+        path,
+        Some(path),
+        "nes",
+        DisplayOptions::default(),
+    )
+    .err()
+    .expect("a pending save must block launch");
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(start.elapsed() >= Duration::from_secs(4));
+    assert!(wait_for_active_save_reapers(
+        &path.join("other"),
+        Duration::ZERO
+    ));
+    drop(last);
+    assert!(wait_for_active_save_reapers(path, Duration::ZERO));
+    assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);
+}
+
 #[test]
 fn save_reaper_barrier_waits_until_ticket_dropped() {
     let dir = std::env::temp_dir().join(format!(

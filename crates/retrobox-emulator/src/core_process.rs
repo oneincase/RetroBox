@@ -2377,7 +2377,12 @@ impl Remote {
         }
         let profile = platforms::profile_for(platform).ok_or_else(invalid)?;
         if let Some(dir) = save_dir {
-            let _ = wait_for_active_save_reapers(dir, Duration::from_secs(4));
+            if !wait_for_active_save_reapers(dir, Duration::from_secs(4)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "上一核心仍在保存进度，请稍后重试",
+                ));
+            }
         }
         let (mut socket, client) = Stream::pair()?;
         socket.set_read_timeout(Some(startup_timeout_with_addons(platform, rom, addon_hints)))?;
@@ -2669,7 +2674,12 @@ impl Remote {
         use std::process::{Command, Stdio};
         let _profile = platforms::profile_for(platform).ok_or_else(invalid)?;
         if let Some(dir) = save_dir {
-            let _ = wait_for_active_save_reapers(dir, Duration::from_secs(4));
+            if !wait_for_active_save_reapers(dir, Duration::from_secs(4)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "上一核心仍在保存进度，请稍后重试",
+                ));
+            }
         }
         let accept = win_backend::PendingPipeAccept::bind()?;
         let job = win_backend::WinJob::create().ok();

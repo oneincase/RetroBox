@@ -20,6 +20,8 @@
 
 - P1-02 拒绝缺少便携标记或混有卸载程序的目录。移除清理命令，保留同卷备份，启动命令失败时尝试恢复。已验证脚本结构，新增 Windows 原生复制回归，待远端执行及实包文件占用测试。正式签名包仍须单独验收。
 
+- P1-06 Unix 和 Windows 的核心启动入口在等待旧核心保存超时后返回可重试错误。修正最后一个回收任务退出与新任务注册的竞态。双任务占用同目录满四秒触发超时，其他目录及释放后重试通过。 实机仍须单独验收。
+
 ## 冻结候选前
 
 1. [修复前的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52524966353) 中 Linux 和文档通过，Windows 失败，macOS 取消。本轮将 [LAN 枚举](../crates/retrobox-android/src/netplay_lobby.rs#L40) 的可变变量限制在 Unix 分支，针对先前的 Windows unused_mut 报错。[复跑](https://github.com/oneincase/RetroBox/actions/runs/52529061505)中 macOS、Linux、文档通过，Windows 暴露桌面 netplay_session 四处同类告警，已补平台限定。P0-04 增加独立重跑。核对日志中适配器及 `upscale and MCFI verified`，若无后端提前返回则不计为 GPU 验收。仍需 Windows 实体 GPU 证据。

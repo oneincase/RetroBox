@@ -225,18 +225,17 @@ pub(super) struct SaveReaperTicket {
 impl Drop for SaveReaperTicket {
     fn drop(&mut self) {
         let map = ACTIVE_SAVE_REAPERS.get_or_init(|| Mutex::new(HashMap::new()));
+        // Registration and last-ticket removal both lock the map before the counter.
+        let mut guard = map.lock().unwrap();
         let (lock, cvar) = &*self.gate;
         let mut count = lock.lock().unwrap();
         *count = count.saturating_sub(1);
-        if *count == 0 {
-            if let Ok(mut guard) = map.lock() {
-                if guard
-                    .get(&self.key)
-                    .is_some_and(|cur| Arc::ptr_eq(cur, &self.gate))
-                {
-                    guard.remove(&self.key);
-                }
-            }
+        if *count == 0
+            && guard
+                .get(&self.key)
+                .is_some_and(|cur| Arc::ptr_eq(cur, &self.gate))
+        {
+            guard.remove(&self.key);
         }
         cvar.notify_all();
     }
@@ -246,15 +245,12 @@ impl Drop for SaveReaperTicket {
 pub(super) fn acquire_save_reaper_ticket(dir: &Path) -> SaveReaperTicket {
     let key = normalize_save_dir_key(dir);
     let map = ACTIVE_SAVE_REAPERS.get_or_init(|| Mutex::new(HashMap::new()));
-    let gate = {
-        let mut guard = map.lock().unwrap();
-        guard
-            .entry(key.clone())
-            .or_insert_with(|| Arc::new((Mutex::new(0), Condvar::new())))
-            .clone()
-    };
-    let (lock, _) = &*gate;
-    *lock.lock().unwrap() += 1;
+    let mut guard = map.lock().unwrap();
+    let gate = guard
+        .entry(key.clone())
+        .or_insert_with(|| Arc::new((Mutex::new(0), Condvar::new())))
+        .clone();
+    *gate.0.lock().unwrap() += 1;
     SaveReaperTicket { key, gate }
 }
 
