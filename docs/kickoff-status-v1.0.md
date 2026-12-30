@@ -1,5 +1,20 @@
 # RetroBox 开工状态 v1.0
 
+## 独立核心仓 `RetroBoxCore` 拆分与双仓联动及发布前验收加固（2026-12-30）
+
+- 在同级目录新建独立仓库 `../RetroBoxCore`（初始提交 `c5621d1`）统一维护全 26 个 Libretro 核心（覆盖 28 平台、macOS arm64 / Windows x86_64 / Linux x86_64 / Android arm64-v8a 四端）：挂载 27 个 pinned Git submodules（含 `parallel-gx2` / `parallel-ps2` / `citra` / `vita3k` / `ruffle` 等）、迁入 30 个跨平台补丁、`manifests/cores.json`、`manifests/core-inputs-v1.json` 锁（61 项 Buildbot 输入与 97 MB macOS 缓存）、`probes/fceumm-state-probe.c`、`assets/freebios/`、预编译 `dist/{macos,windows-x86_64,android}/` 与 4 端 GitHub Actions workflows（`lint` / `core-snapshot` / `cores-ci` / `release-cores`）。
+- 独立仓库围绕锁定提交 `0f1b4dc9fb37d1fb2966a97d5b99d9b77e89bb11` 完成四端核心物闭环：`cores-v2026.12.30-rc.1` 草稿（保持 `isDraft: true` 未公开）已上传并核验 Android ARM64（run 复用包）、macOS ARM64、Linux x86_64（run `52672004723`，恢复 `.so` 与内置 JRE 可执行权限）及 Windows x86_64（run `52671999771`，26 枚 `.dll` + JRE + FreeJ2ME）；[版本锁](../prototype/scripts/core-release-v1.json) 现已锁定全部 4 端 SHA-256 摘要，并实测通过 [`core_release.py`](../prototype/scripts/core_release.py) 分块 `Range` 并行下载（含超时与瞬断重试）、四端全回下载校验及 `--check-lock --check-remote --require-all` 门禁。
+- 完成发布前验收流程与工作流加固：
+  - [`core_release.py`](../prototype/scripts/core_release.py) 新增 `--check-lock` / `--check-remote` / `--require-all`、GitHub API 查询重试与分块传输超时保护；
+  - [`sign-release-manifest.py`](../prototype/scripts/sign-release-manifest.py) 新增 `--verify` / `--dist-dir` / `--require-all-artifacts` 清单与 7 产物全量验签校验，并在 [`release.yml`](../.github/workflows/release.yml) `preflight` 与 `publish-signed-manifest` 阶段强制门禁（本地实测线上 `beta-latest` 清单：Ed25519 签名对 `0.3.1-rc.1` 有效但 `--verify` 正确拒绝其 `min_updater_version=0.2.0` 及缺少的 Android 产物）；
+  - [`ci-macos-local.sh`](../prototype/scripts/ci-macos-local.sh) 将 `core_release.py macos` 暂存提前至 `cargo check` / `cargo test` 之前，保障清理隔离工作树内 `freebios` 锚点断言通过；
+  - 新增统一预发布验收入口 [`pre_release_accept.py`](../prototype/scripts/pre_release_accept.py) 与单测 [`test_pre_release_accept.py`](../prototype/scripts/test_pre_release_accept.py)，在 [`ci.yml`](../.github/workflows/ci.yml) 一并纳入 `test_lan_accept.py` 与 `test_pre_release_accept.py`。
+- 本轮最新实测（修改后统一回归，详见[发布复审](release-review-0.3.1-v1.0.md)和[存档验收](cross-platform-save-acceptance-v1.0.md)）：
+  - `cargo check --locked --workspace --all-targets`（`-D warnings`）与 `cargo test --locked --workspace --no-fail-fast`：**603 passed, 0 failed, 99 ignored**（37 个测试二进制）；
+  - Python 门禁与验收脚本单测（5 套件 **43 项全通**）：`test_core_inputs.py` 11 项、`test_core_release.py` 8 项、`test_release_gate.py` 5 项、`test_lan_accept.py` 13 项、`test_pre_release_accept.py` 6 项；`check-docs.py` **66 篇 Markdown 0 断链**、21 份 `.sh` 语法、`actionlint`、`git diff --check` 全部通过；
+  - 运行时与发布产物：`core_provenance` / `pre_release_accept.py --mode full` 通过 macOS 26 核心 ABI/加载探针、WebDAV HTTPS 密钥轮换三阶段（3/4/5 累计写入）、macOS `0.3.1` 预览包溯源/MoltenVK 软链接/`codesign` 校验（26 核，预览包未注公证与发行公钥）；Android `0.3.1`（`versionCode 11`）正式签名 APK/AAB 验签（固定证书 `5557c8b4f3c1...`、AAB 27 份调试符号、27 枚 `0x4000` 对齐 ELF、126 项许可资源）与 `RetroBoxQA` 硬件 GPU 模拟器 `10 -> 11` 原地升级保档实测（`slot-0` / `slot-99` / `battery` SHA-256 逐字节一致、`slot-0` 成功读入、设置页显示 `核心 26/26`）。
+- **待完成（阻断正式放行）**：无实体 Android 手机接入，尚未完成真机覆盖升级；Windows / Linux 原生真机交互开局、升级回滚及双机联机待补测；macOS Developer ID 公证、`RETROBOX_UPDATE_PUBKEY_B64` 实装签名构建及最终提交签收前暂不对外公开草稿与正式 Release。
+
 ## 本机 macOS 验收（2026-12-30）
 
 - 本机打包支持从 GitHub 缓存恢复已审核的 61 个核心输入，继续核对归档与成员摘要。来源与交接脚本 11 项通过，含缺档、额外文件、篡改拒绝及保留原件。

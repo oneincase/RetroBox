@@ -1,0 +1,11 @@
+{
+  "version": "2026.12.30-rc.1",
+  "commit": "0f1b4dc9fb37d1fb2966a97d5b99d9b77e89bb11",
+  "manifest": "4d9779cb5d2d3f5bdba6858877ac515ad8af69d1ad6549d8270a6acaa25f8297",
+  "archives": {
+    "android-arm64": "36350b75b77b290c2615c283b5a4e64ff2384f0796cbedf4e1f4522793b7c5db",
+    "macos-arm64": "69946af99f8a9b6734374b697412376c478346d2759e00af388e6cfcdf27e563",
+    "linux-x86_64": "9ac3daf3f0ec732414a238c3bbd8a7ba62841568d21d38e00e8b854248005712",
+    "windows-x86_64": "5fca82540f9905803775c886cbdb524aa0b1ab25ed4440375a40d45cffca4e17"
+  }
+}

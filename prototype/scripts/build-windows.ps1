@@ -12,13 +12,43 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Workspace = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
 $Stage     = Join-Path $Workspace "target\win-dist"
-$CoreSrc   = Join-Path $Workspace "platforms\windows-x86_64"
-$FreeBios  = Join-Path $Workspace "platforms\macos\freebios"
+$CoreRepo = $null
+if ($env:RETROBOX_CORE_DIR) {
+    $CoreRepo = (Resolve-Path $env:RETROBOX_CORE_DIR).Path
+} else {
+    $SiblingCoreRepo = Join-Path (Split-Path -Parent $Workspace) "RetroBoxCore"
+    if (Test-Path $SiblingCoreRepo) {
+        $CoreRepo = (Resolve-Path $SiblingCoreRepo).Path
+    }
+}
+if ($CoreRepo -and ($env:RETROBOX_CORE_DIR -or (Test-Path (Join-Path $CoreRepo "dist\windows-x86_64")))) {
+    $CoreSrc      = Join-Path $CoreRepo "dist\windows-x86_64"
+    $VerifyScript = Join-Path $CoreRepo "scripts\verify-fceumm-windows.ps1"
+} else {
+    $CoreSrc      = Join-Path $Workspace "platforms\windows-x86_64"
+    $VerifyScript = Join-Path $ScriptDir "verify-fceumm-windows.ps1"
+}
+if ($CoreRepo -and (Test-Path (Join-Path $CoreRepo "assets\freebios"))) {
+    $FreeBios = Join-Path $CoreRepo "assets\freebios"
+} else {
+    $FreeBios = Join-Path $Workspace "platforms\macos\freebios"
+}
 
 Push-Location $Workspace
 try {
     if (-not $AllowPartialCores) {
-        & (Join-Path $ScriptDir "verify-fceumm-windows.ps1")
+        $prevOutDir = $env:OUT_DIR
+        try {
+            $env:OUT_DIR = $CoreSrc
+            if ($env:RETROBOX_CORE_RELEASE -eq "1") {
+                python "$ScriptDir/core_release.py" --verify windows "$CoreSrc"
+                if ($LASTEXITCODE -ne 0) { throw "Invalid RetroBoxCore release" }
+            } else {
+                & $VerifyScript
+            }
+        } finally {
+            $env:OUT_DIR = $prevOutDir
+        }
     }
     $Exe = Join-Path $Workspace "target\release\retrobox.exe"
     $IconSvg = Join-Path $Workspace "crates\retrobox-ui\assets\retrobox-icon.svg"

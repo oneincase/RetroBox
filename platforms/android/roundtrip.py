@@ -129,9 +129,19 @@ if __name__ == "__main__":
     parser.add_argument("--rom",required=True,type=Path)
     parser.add_argument("--core",required=True,type=Path,help="desktop FCEUmm build to test against Android")
     parser.add_argument("--desktop",type=Path,default=ROOT/"platforms/macos/fceumm_libretro.dylib")
+    parser.add_argument("--physical-serial", help="explicit ADB serial of a dedicated test phone with the Debug APK and test APK")
     args=parser.parse_args()
-    if adb("shell","getprop","ro.kernel.qemu").strip()!=b"1":
-        parser.error("Use a dedicated emulator")
+    if args.physical_serial:
+        os.environ["ANDROID_SERIAL"] = args.physical_serial
+        if adb("get-serialno").decode().strip() != args.physical_serial:
+            parser.error("Wrong ADB target")
+    emulated = any(adb("shell", "getprop", prop).strip() == b"1"
+                   for prop in ("ro.kernel.qemu", "ro.boot.qemu"))
+    if emulated == bool(args.physical_serial):
+        parser.error("Use --physical-serial only for a dedicated physical test device")
+    if not emulated and adb("shell", "ps", "-A", "-o", "NAME").splitlines().count(PACKAGE.encode()):
+        parser.error("Close the debug app before isolated testing")
+    print("Debug instrumentation:", "emulator" if emulated else "physical phone", flush=True)
     with tempfile.TemporaryDirectory(prefix="a5-") as temp, http.server.HTTPServer(("127.0.0.1",38472),Endpoint) as server:
         root=Path(temp)
         server.socket=helpers["certificates"](root).wrap_socket(server.socket,server_side=True)
@@ -140,7 +150,7 @@ if __name__ == "__main__":
         server.denied=server.drop_next=False
         threading.Thread(target=server.serve_forever,daemon=True).start()
         ports=[]
-        private(f"mkdir {DIR}")
+        private(f"mkdir -p files && mkdir {DIR}")
         try:
             for port in ("tcp:38471","tcp:38472"):
                 adb("reverse","--no-rebind",port,port)

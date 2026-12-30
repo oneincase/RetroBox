@@ -1,10 +1,12 @@
 # RetroBox 0.3.1 发布复审 v1.0
 
-2026-12-29 · **暂缓正式版和扩大 Beta 分发。** 0.3.1 的桌面三端与 Android ARM64 [联合放行](desktop-release-readiness-v1.0.md)。本文记录检查时的证据，进度仍以[状态文档](kickoff-status-v1.0.md)为准。[原审计](pre-release-code-audit-v1.0.md)和[桌面放行计划](desktop-release-readiness-v1.0.md)的验收要求继续适用。
+2026-12-30 · **暂缓正式版和扩大 Beta 分发。** 0.3.1 的桌面三端与 Android ARM64 [联合放行](desktop-release-readiness-v1.0.md)。本文记录检查时的证据，进度仍以[状态文档](kickoff-status-v1.0.md)为准。[原审计](pre-release-code-audit-v1.0.md)和[桌面放行计划](desktop-release-readiness-v1.0.md)的验收要求继续适用。
 
 ## Android 联合构建（2026-12-30）
 
-本机 ARM64 单核心 APK、测试 APK 验签通过，测试版本 0.3.1 / 10。在只读 RetroBoxA0 使用 `-gpu host`，仪器报告 OK (15 tests)，其中 2 项需要 playback 或 isolated 参数，未执行对应分支。[0d15b85 四端 CI](https://github.com/oneincase/RetroBox/actions/runs/52661709860) 全部通过，含 macOS 26。在全新只读 ARM64 AVD 上用宿主 GPU 复测该次远端产物。下载归档 SHA-256 匹配，两个 APK 均验签并安装成功。仪器逐项结果 13 通过、0 失败、2 项按前置条件跳过。临时测试密钥验证了签名脚本的 APK 和 JAR 测试样本及错误指纹拦截。长期私钥已在本机通过证书请求测试。七项清单用临时文件验证缺 APK 时拒绝签名。以上均不替代全量发布包及实体设备验收。
+本机 ARM64 单核心 APK、测试 APK 验签通过，测试版本 0.3.1 / 10。在只读 RetroBoxA0 使用 `-gpu host`，仪器报告 OK (15 tests)，其中 2 项需要 playback 或 isolated 参数，未执行对应分支。[0d15b85 四端 CI](https://github.com/oneincase/RetroBox/actions/runs/52661709860) 全部通过，含 macOS 26。在全新只读 ARM64 AVD 上用宿主 GPU 复测该次远端产物。下载归档 SHA-256 匹配，两个 APK 均验签并安装成功。仪器逐项结果 13 通过、0 失败、2 项按前置条件跳过。临时测试密钥验证了签名脚本的 APK 和 JAR 测试样本及错误指纹拦截。长期私钥已在本机通过证书请求测试。七项清单用临时文件验证缺 APK 时拒绝签名。
+
+2026-12-30 进一步在本机完成锁定 `2026.12.30-rc.1` 的正式签名 26 核心 Android 构建（`0.3.1` / `versionCode 11`）：产出全量签名 `app-release.apk` 与 `app-release.aab`、`mapping.txt` 与 `native-debug-symbols.zip`（27 份原生调试符号），核验通过固定发行证书 `5557c8b4f3c10bd99ac20d7011e0c16cb1e91b611cd8b192e196d858e0fad4c8`、`jarsigner`、27 枚 `arm64-v8a` ELF `0x4000` 页对齐与 126 项许可资源。随后在只读硬件 GPU 模拟器 `RetroBoxQA`（`-gpu host`）上使用基线 `0.3.1-rc.2`（`versionCode 10`）导入 `qasave.nes` 生成 `slot-0` / `slot-99` / `battery` / `probe.meta`，经 [`verify_upgrade.py`](../platforms/android/verify_upgrade.py) 完成 `10 -> 11` 同签名同 UID 原地覆盖升级并核对全部存档 SHA-256 逐字节一致，升级后成功载入 `slot-0` 且设置页确认 `核心 26/26`。现场仍未连接物理 Android 手机（`adb devices` 仅模拟器），真机覆盖升级与 16 KiB 内核页真机实测尚未完成。
 
 ## P1-07 账户切换与手动口令迁移
 
@@ -116,8 +118,8 @@ RC1 用户先退出程序，独立备份整个数据目录（含便携标记、�
 - Android 在主 CI 验证单核心调试 APK 和仪器测试 APK。发布流程按桌面版本名覆盖本地默认值，以基数加发布运行序号生成版本码，独立构建并校验 26 核心 APK 和 AAB，签名清单加入 APK。单独调用 Gradle 时[默认版本](../platforms/android/app/build.gradle#L3)仍为 9 / 0.3.1-a6-rc.1。按已分发最高版本递增，确认长期签名与旧证书兼容性。已配置[签名作业](../.github/workflows/android.yml)所需三项 Secrets 与证书摘要。旧本地 QA 包证书不同，不能直接覆盖。先备份并验证可恢复，切勿卸载唯一存档所在的测试包。用最终 26 核心签名 APK/AAB 验证升级、符号和许可，已有小米 15 Debug 包 Wii U 汉化、Mod、虚拟按键及性能抽测记录。签名包仍须补 16 KiB 页真机、相机拒权和双向扫码、Wii U 回归、3DS / PSV 操作及长时热稳。
 - Android [Ruffle 网络补丁](../prototype/scripts/ruffle-libretro-android.patch#L267)对原为 HTTP、尝试升级 HTTPS 的请求，在传输错误时可用原方法及请求体重试明文 HTTP，并记录完整 URL。建议禁止 POST 自动降级和重发，默认关闭明文回退，日志移除参数，测试断网和证书错误。此项为静态发现。
 
-## 本轮验证范围
+## 本轮验证范围（2026-12-30 更新）
 
-- 本机 `CARGO_INCREMENTAL=0 cargo test --locked --workspace --no-fail-fast` 共 576 通过、0 失败、98 忽略。另行运行 Android ARM64 Debug 构建、真实核心往返和 HTTPS 密钥轮换中断恢复。按 [验收记录](cross-platform-save-acceptance-v1.0.md) 单独计证。
-- 前次线上核对用仓库配置的更新公钥验证线上 RC1 清单签名通过，六项 URL、大小、SHA-256 和 GitHub 资产元数据一致。未重新下载六个二进制文件或执行安装。
-- 上轮全仓格式检查未通过，两份核心补丁的上下文空白已单独核查。此次修复的 git diff --check 通过，尚未重建正式签名包。
+- 核心归档与门禁：`RetroBoxCore` 草稿 `cores-v2026.12.30-rc.1`（`isDraft: true`，未公开，提交 `0f1b4dc9fb37d1fb2966a97d5b99d9b77e89bb11`）已齐备 `android-arm64`、`macos-arm64`、`linux-x86_64`（run `52672004723`）与 `windows-x86_64`（run `52671999771`）四端归档并更新[版本锁](../prototype/scripts/core-release-v1.json)；四端均已通过 [`core_release.py`](../prototype/scripts/core_release.py) 分块 `Range` 并发回下载、checksum 与包内清单核验，并通过 `--check-lock --check-remote --require-all` 门禁。
+- 统一预发布验收：新增 [`pre_release_accept.py`](../prototype/scripts/pre_release_accept.py) 串接核心锁/草稿校验、5 项 Python 门禁测试、`check-docs.py`、Shell/`actionlint`/`git diff --check`、`-D warnings` 工作区检查与测试、macOS 26 核 ABI 探针、WebDAV HTTPS 三阶段轮换、macOS 预览包（DMG/ZIP/软链接/`codesign`/溯源）与 Android `0.3.1 / 11` 签名成品校验。全量复验结果：`cargo test --locked --workspace --no-fail-fast` **603 passed, 0 failed, 99 ignored**（37 个测试二进制）；Python 门禁 **43 passed**（11+8+5+13+6）；`check-docs.py` **66 篇 Markdown 0 断链**；macOS 26 核心 ABI 探针、WebDAV HTTPS 轮换（3/4/5 次写入）、macOS 预览包校验与 Android `0.3.1 / 11` 成品校验均通过；`ci-macos-local.sh` 已修复并在独立 `RETROBOX_CORE_DIR` 暂存路径验证 `freebios` 锚点断言通过。
+- 线上 `beta-latest` 实查：仍指向公开 `0.3.1-rc.1`（仅含桌面 6 包、无 Android APK）；使用仓库更新公钥核对原始 Ed25519 签名有效，同时实测 `sign-release-manifest.py --verify` 按新门禁正确拒绝其 `min_updater_version=0.2.0` 与缺项清单。待完成物理手机、Windows/Linux 原生实机与 macOS 公证/正式密钥构建后，方进入下一轮发布。

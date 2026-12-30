@@ -23,12 +23,30 @@ pub fn search_paths() -> Vec<String> {
             );
         }
     }
-    // 开发仓平台资源目录的 MoltenVK：与 Citra core 的 @loader_path 引用共用
+    // 开发仓或同级 RetroBoxCore 的 MoltenVK：与 Citra core 的 @loader_path 引用共用
     // 同一份副本，避免同进程加载两份 MoltenVK 触发 ObjC 类重复警告
     // （objc: Class MVKBlockObserver is implemented in both ...，2026-12-23）。
     // 打包后该编译期路径不存在，自动落到下一个候选。
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Some(core_dir) = std::env::var_os("RETROBOX_CORE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+    {
+        out.push(
+            core_dir
+                .join("dist/macos/libMoltenVK.dylib")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
     out.push(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        manifest_dir
+            .join("../../../RetroBoxCore/dist/macos/libMoltenVK.dylib")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    out.push(
+        manifest_dir
             .join("../../platforms/macos/libMoltenVK.dylib")
             .to_string_lossy()
             .into_owned(),

@@ -9,6 +9,12 @@
 # 产物 platforms/macos/citra_libretro.dylib（@loader_path/libMoltenVK.dylib + ad-hoc 签名）。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+if [[ "${RETROBOX_FORCE_LOCAL_CORES:-0}" != "1" ]]; then
+  _core_repo="${RETROBOX_CORE_DIR:-$(cd "$ROOT/.." && pwd)/RetroBoxCore}"
+  if [[ -f "$_core_repo/scripts/build-citra-vulkan.sh" ]]; then
+    exec bash "$_core_repo/scripts/build-citra-vulkan.sh" "$@"
+  fi
+fi
 SRC="$ROOT/cores-src/citra-libretro"
 OUT="$ROOT/platforms/macos"
 CLEAN_CORE_BUILD_DIRS="${CLEAN_CORE_BUILD_DIRS:-0}"

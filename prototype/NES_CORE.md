@@ -6,7 +6,7 @@ FCEUmm 沿用独立的联机临时目录和双手柄配置。加载卡带后检�
 
 ## LAN-E5 发行核心
 
-四端共享 [FCEUmm 构建脚本](scripts/build-fceumm.sh)。来源、提交、归档校验值见下节。桌面不再从滚动 nightly 获取该核心。统一启用 NTSC 和 32 位前端像素格式，关闭 HD Pack，使用有符号 char，禁用 fast-math 和浮点收缩。桌面使用 GNU C17 和上游发行优化，Android 仍使用 NDK release、API 26 和 ARM64 ABI。未要求不同 ABI 的库文件本身相同。
+四端共享 [FCEUmm 构建脚本](scripts/build-fceumm.sh)（当存在 `RETROBOX_CORE_DIR` 或同级 `../RetroBoxCore` 时自动委托到 `RetroBoxCore/scripts/build-fceumm.sh`）。来源、提交、归档校验值见下节。桌面不再从滚动 nightly 获取该核心。统一启用 NTSC 和 32 位前端像素格式，关闭 HD Pack，使用有符号 char，禁用 fast-math 和浮点收缩。桌面使用 GNU C17 和上游发行优化，Android 仍使用 NDK release、API 26 和 ARM64 ABI。未要求不同 ABI 的库文件本身相同。
 
 在仓库根目录按本机平台运行一条命令。
 

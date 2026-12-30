@@ -3,6 +3,14 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$script_dir/../.." && pwd)
+if [[ "${RETROBOX_FORCE_LOCAL_CORES:-0}" != "1" ]]; then
+  _core_repo="${RETROBOX_CORE_DIR:-$(cd "$root/.." && pwd)/RetroBoxCore}"
+  if [[ -f "$_core_repo/scripts/build-fceumm.sh" ]]; then
+    if [[ "${4:-}" != "--verify" || "${2:-}" == "$_core_repo"* || -n "${RETROBOX_CORE_DIR:-}" ]]; then
+      exec bash "$_core_repo/scripts/build-fceumm.sh" "$@"
+    fi
+  fi
+fi
 rev=e13f3b02101e8e2a73633dd4f86c5a2ee2def8df
 sha=1db43e7982549d60460e821f48532d140cdf3268658ee68aadea96cd1e27a17a
 target=${1:?macos, linux, windows or android}

@@ -1800,8 +1800,12 @@ mod frontend_tests {
     #[ignore = "needs compiled cemu_libretro via RETROBOX_WIIU_CORE (or platforms/macos/cemu_libretro.dylib)"]
     fn cemu_core_exposes_metal_gpu_api_and_passes_abi() {
         let _guard = globals_guard();
-        let default_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../platforms/macos/cemu_libretro.dylib");
+        let default_path = retrobox_domain::platform::dev_core_dir_for_workspace(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        )
+        .join("cemu_libretro.dylib");
         let path = std::env::var_os("RETROBOX_WIIU_CORE")
             .map(std::path::PathBuf::from)
             .unwrap_or(default_path);

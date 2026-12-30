@@ -229,13 +229,19 @@ mod tests {
     use retrobox_platform::cores::dev_core_dir;
     use std::collections::HashMap;
 
-    /// 防回归：dev_core_dir 必须指向仓库根的 platforms/<os> 目录。
+    /// 防回归：dev_core_dir 必须指向同级 `RetroBoxCore/dist/<os>` 或仓内 `platforms/<os>` 目录。
     /// 二进制核心由用户构建提供，缺失时跳过加载断言。
     #[test]
     fn dev_core_dir_resolves_bundled_cores() {
         let dev = dev_core_dir();
         assert!(
-            dev.parent().is_some_and(|p| p.ends_with("platforms")),
+            dev.parent().is_some_and(|p| {
+                p.ends_with("platforms")
+                    || (p.ends_with("dist")
+                        && p.parent()
+                            .is_some_and(|r| r.ends_with("RetroBoxCore")))
+                    || std::env::var_os("RETROBOX_CORE_DIR").is_some_and(|_| p.ends_with("dist"))
+            }),
             "dev_core_dir 指向错误: {}",
             dev.display()
         );

@@ -15,6 +15,10 @@ import core_provenance as gate
 
 class CoreInputs(unittest.TestCase):
     def setUp(self):
+        pin = patch.object(gate.core_release, "PIN")
+        pin.start().read_text.return_value = json.dumps({
+            "commit": "c" * 40, "archives": dict.fromkeys(gate.core_release.TARGET.values(), "a" * 64)})
+        self.addCleanup(pin.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -80,7 +84,7 @@ class CoreInputs(unittest.TestCase):
             for name in gate.expected("macos"):
                 z.writestr("RetroBox.app/Contents/Resources/" + name, original)
         (self.root / dmg).write_bytes(b"disk image")
-        record = dict(commit="candidate", platform="macos", lock=gate.sha(gate.LOCK),
+        record = dict(commit="candidate", core_commit="c" * 40, core_archive="a" * 64, platform="macos", lock=gate.sha(gate.LOCK),
                       staged=dict.fromkeys(gate.expected("macos"), gate.hashlib.sha256(original).hexdigest()),
                       packages={n: gate.sha(self.root / n) for n in (archive, dmg)})
         manifest = "core-provenance-macos-v1.json"
@@ -224,7 +228,7 @@ class CoreInputs(unittest.TestCase):
     def test_signing_rechecks_all_six_files(self):
         version = "0.3.1"
         for platform in gate.TARGETS:
-            record = dict(commit="candidate", platform=platform, lock=gate.sha(gate.LOCK),
+            record = dict(commit="candidate", core_commit="c" * 40, core_archive="a" * 64, platform=platform, lock=gate.sha(gate.LOCK),
                           staged=dict.fromkeys(gate.expected(platform), "1"*64), packages={})
             for name in gate.filenames(platform, version):
                 path = self.root / name

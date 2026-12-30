@@ -29,20 +29,15 @@ if [[ "$mode" == stage ]]; then
     [[ "$VERSION" == "$base" || ( "$VERSION" == "$base"-* && "${VERSION#"$base"-}" =~ ^(beta|rc)\.[1-9][0-9]*$ ) ]]
     export VERSION
     # Build from the named commit, never from ignored development dylibs.
-    export RETROBOX_CORE_CACHE="$PWD/target/core-inputs"
-    unset CARGO_TARGET_DIR
+    unset CARGO_TARGET_DIR RETROBOX_FORCE_LOCAL_CORES
     work=$(mktemp -d)
     trap 'rm -r "$work"' EXIT
-    if ! python3 prototype/scripts/core_inputs.py check-mac-cache; then
-        url=$(gh workflow run core-snapshot.yml --repo "$repo" --ref main -f export_locked=true)
-        run_id=${url##*/}
-        [[ "$run_id" =~ ^[0-9]+$ ]]
-        gh run watch "$run_id" --repo "$repo" --exit-status --interval 10
-        gh run download "$run_id" --repo "$repo" --name reviewed-core-inputs --dir "$work/archives"
-        python3 prototype/scripts/core_inputs.py import-locked "$work/archives"
-    fi
+    export RETROBOX_CORE_ARCHIVES="${RETROBOX_CORE_ARCHIVES:-$PWD/target/core-releases}"
+    export RETROBOX_CORE_DIR="$work/RetroBoxCore" RETROBOX_CORE_RELEASE=1
     git archive "$GITHUB_SHA" | tar -x -C "$work"
     cd "$work"
+    # Stage the pinned release cores + freebios before cargo test so freebios anchor checks pass in $work.
+    python3 prototype/scripts/core_release.py macos "$RETROBOX_CORE_DIR/dist/macos"
 fi
 report() {
     gh api -X POST "repos/$repo/statuses/$GITHUB_SHA" -f context='macOS ARM64 / local' \
@@ -61,13 +56,10 @@ if [[ "$mode" == status ]]; then
 fi
 if [[ "$mode" != stage ]]; then exit 0; fi
 
-export BUILD_VITA3K=1 BUILD_CEMU=1 BUILD_CITRA_VULKAN=1 VITA3K_JOBS=4 VITA3K_USE_LTO=0
-export STRICT_CORES=1 CLEAN_CORE_BUILD_DIRS=1
+export STRICT_CORES=1
 RETROBOX_UPDATE_PUBKEY_B64=$(gh variable get RETROBOX_UPDATE_PUBKEY_B64 --repo "$repo")
 export RETROBOX_UPDATE_PUBKEY_B64
 : "${RETROBOX_UPDATE_PUBKEY_B64:?}"
-bash prototype/scripts/build-cores-macos.sh all
-REBUILT=true python3 prototype/scripts/core_provenance.py record macos
 cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
 bash prototype/scripts/package-dmg.sh
 app=target/RetroBox.app

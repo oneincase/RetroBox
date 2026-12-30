@@ -1,5 +1,13 @@
 #!/bin/bash
 # 从 libretro 上游源码编译 S 级平台核心（macOS arm64）。
+# 优先委托给 RETROBOX_CORE_DIR 或同级 ../RetroBoxCore/scripts/build-cores.sh（可通过 RETROBOX_FORCE_LOCAL_CORES=1 禁用）。
+_retrobox_root="$(cd "$(dirname "$0")/../.." && pwd)"
+if [[ "${RETROBOX_FORCE_LOCAL_CORES:-0}" != "1" ]]; then
+  _core_repo="${RETROBOX_CORE_DIR:-$(cd "$_retrobox_root/.." && pwd)/RetroBoxCore}"
+  if [[ -f "$_core_repo/scripts/build-cores.sh" ]]; then
+    exec bash "$_core_repo/scripts/build-cores.sh" "$@"
+  fi
+fi
 # 用法：scripts/build-cores.sh [核心名...]（默认全部）
 # 产物放入 platforms/macos/（*.dylib 已被 .gitignore 排除，不入库）。
 # 源码克隆到仓库根目录 cores-src/（同样不入库）。

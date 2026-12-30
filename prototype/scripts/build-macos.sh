@@ -33,8 +33,30 @@ for sz in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICON_TMP/RetroBox.iconset" -o "$APP/Contents/Resources/RetroBox.icns"
 rm -rf "$ICON_TMP"
-# 打包全部平台核心：默认取 platforms/macos/ 下的预编译 dylib，可用 RETROBOX_<P>_CORE_SOURCE 覆盖。
-# 核心由 prototype/scripts/build-cores.sh 从上游源码编译（见 platforms/macos/THIRD_PARTY.md 许可证清单）。
+# 打包全部平台核心：优先 RETROBOX_CORE_DIR 或同级 ../RetroBoxCore/dist/macos/，
+# 缺失时回退仓内 platforms/macos/，可用 RETROBOX_<P>_CORE_SOURCE 覆盖。
+resolve_core_repo() {
+  if [[ -n "${RETROBOX_CORE_DIR:-}" ]]; then
+    (cd "${RETROBOX_CORE_DIR}" && pwd)
+  elif [[ -d "$WORKSPACE/../RetroBoxCore" ]]; then
+    (cd "$WORKSPACE/../RetroBoxCore" && pwd)
+  fi
+}
+CORE_REPO="$(resolve_core_repo || true)"
+if [[ -n "$CORE_REPO" && ( -n "${RETROBOX_CORE_DIR:-}" || -d "$CORE_REPO/dist/macos" ) ]]; then
+  CORE_DIST="$CORE_REPO/dist/macos"
+  CORE_SCRIPTS="$CORE_REPO/scripts"
+else
+  CORE_DIST="$WORKSPACE/platforms/macos"
+  CORE_SCRIPTS="$ROOT/scripts"
+fi
+if [[ -n "$CORE_REPO" && -d "$CORE_REPO/assets/freebios" ]]; then
+  FREEBIOS_DIR="$CORE_REPO/assets/freebios"
+elif [[ -d "$CORE_DIST/freebios" ]]; then
+  FREEBIOS_DIR="$CORE_DIST/freebios"
+else
+  FREEBIOS_DIR="$WORKSPACE/platforms/macos/freebios"
+fi
 CORES=(
   "NES:fceumm_libretro.dylib"
   "NDS:melonds_libretro.dylib"
@@ -66,9 +88,13 @@ CORES=(
 )
 STRICT_CORES="${STRICT_CORES:-0}"
 if [[ "$STRICT_CORES" == 1 ]]; then
-  bash "$ROOT/scripts/build-fceumm.sh" macos "$WORKSPACE/platforms/macos" "$WORKSPACE/platforms/macos/licenses" --verify
+  if [[ "${RETROBOX_CORE_RELEASE:-0}" == 1 ]]; then
+    python3 "$WORKSPACE/prototype/scripts/core_release.py" --verify macos "$CORE_DIST"
+  else
+    bash "$CORE_SCRIPTS/build-fceumm.sh" macos "$CORE_DIST" "$CORE_DIST/licenses" --verify
+  fi
   if [[ -n "${RETROBOX_NES_CORE_SOURCE:-}" ]]; then
-    cmp "$RETROBOX_NES_CORE_SOURCE" "$WORKSPACE/platforms/macos/fceumm_libretro.dylib"
+    cmp "$RETROBOX_NES_CORE_SOURCE" "$CORE_DIST/fceumm_libretro.dylib"
   fi
 fi
 missing_cores=0
@@ -76,7 +102,7 @@ for entry in "${CORES[@]}"; do
   platform="${entry%%:*}"
   dylib="${entry#*:}"
   override_var="RETROBOX_${platform}_CORE_SOURCE"
-  source_path="${!override_var:-$WORKSPACE/platforms/macos/$dylib}"
+  source_path="${!override_var:-$CORE_DIST/$dylib}"
   if [[ -f "$source_path" ]]; then
     cp "$source_path" "$APP/Contents/Resources/$dylib"
     chmod +x "$APP/Contents/Resources/$dylib"
@@ -91,11 +117,11 @@ if [[ "$missing_cores" -gt 0 && "$STRICT_CORES" == "1" ]]; then
 fi
 # PPSSPP and the frontend both look in Contents/Frameworks first; symlink in
 # Resources shares the exact same binary with cores linked to @loader_path.
-if [[ -f "$WORKSPACE/platforms/macos/libMoltenVK.dylib" ]]; then
+if [[ -f "$CORE_DIST/libMoltenVK.dylib" ]]; then
   mkdir -p "$APP/Contents/Frameworks" "$APP/Contents/Resources"
-  cp "$WORKSPACE/platforms/macos/libMoltenVK.dylib" "$APP/Contents/Frameworks/"
+  cp "$CORE_DIST/libMoltenVK.dylib" "$APP/Contents/Frameworks/"
   ln -sf ../Frameworks/libMoltenVK.dylib "$APP/Contents/Resources/libMoltenVK.dylib"
-  cp "$WORKSPACE/platforms/macos/MoltenVK-LICENSE" "$APP/Contents/Resources/"
+  cp "$CORE_DIST/MoltenVK-LICENSE" "$APP/Contents/Resources/"
 fi
 if [[ -f "$WORKSPACE/platforms/THIRD_PARTY.md" ]]; then
   mkdir -p "$APP/Contents/Resources/licenses"
@@ -106,30 +132,30 @@ if [[ -f "$WORKSPACE/LICENSE" ]]; then
   mkdir -p "$APP/Contents/Resources/licenses"
   cp "$WORKSPACE/LICENSE" "$APP/Contents/Resources/licenses/RetroBox-LICENSE"
 fi
-if [[ -d "$WORKSPACE/platforms/macos/licenses" ]]; then
+if [[ -d "$CORE_DIST/licenses" ]]; then
   mkdir -p "$APP/Contents/Resources/licenses"
-  cp -R "$WORKSPACE/platforms/macos/licenses/"* "$APP/Contents/Resources/licenses/" 2>/dev/null || true
+  cp -R "$CORE_DIST/licenses/"* "$APP/Contents/Resources/licenses/" 2>/dev/null || true
 fi
-if [[ -d "$WORKSPACE/platforms/macos/freebios" ]]; then
+if [[ -d "$FREEBIOS_DIR" ]]; then
   mkdir -p "$APP/Contents/Resources/bios"
-  cp "$WORKSPACE/platforms/macos/freebios/bios7.bin" "$APP/Contents/Resources/bios/bios7.bin"
-  cp "$WORKSPACE/platforms/macos/freebios/bios9.bin" "$APP/Contents/Resources/bios/bios9.bin"
-  cp "$WORKSPACE/platforms/macos/freebios/README.txt" "$APP/Contents/Resources/bios/README.txt"
+  cp "$FREEBIOS_DIR/bios7.bin" "$APP/Contents/Resources/bios/bios7.bin"
+  cp "$FREEBIOS_DIR/bios9.bin" "$APP/Contents/Resources/bios/bios9.bin"
+  cp "$FREEBIOS_DIR/README.txt" "$APP/Contents/Resources/bios/README.txt"
 fi
-if [[ -f "$WORKSPACE/platforms/macos/jre/bin/java" ]]; then
+if [[ -f "$CORE_DIST/jre/bin/java" ]]; then
   rm -rf "$APP/Contents/Resources/jre"
-  cp -R "$WORKSPACE/platforms/macos/jre" "$APP/Contents/Resources/jre"
+  cp -R "$CORE_DIST/jre" "$APP/Contents/Resources/jre"
   chmod +x "$APP/Contents/Resources/jre/bin/"* 2>/dev/null || true
   find "$APP/Contents/Resources/jre" -type f \( -name '*.dylib' -o -name 'jspawnhelper' -o -name 'jexec' \) -exec chmod +x {} + 2>/dev/null || true
 fi
-if [[ -f "$WORKSPACE/platforms/macos/freej2me-lr.jar" ]]; then
+if [[ -f "$CORE_DIST/freej2me-lr.jar" ]]; then
   mkdir -p "$APP/Contents/Resources/bios"
-  cp "$WORKSPACE/platforms/macos/freej2me-lr.jar" "$APP/Contents/Resources/bios/freej2me-lr.jar"
+  cp "$CORE_DIST/freej2me-lr.jar" "$APP/Contents/Resources/bios/freej2me-lr.jar"
 fi
-if [[ -d "$WORKSPACE/platforms/macos/PPSSPP/assets" ]]; then
+if [[ -d "$CORE_DIST/PPSSPP/assets" ]]; then
   mkdir -p "$APP/Contents/Resources/bios/PPSSPP"
   rm -rf "$APP/Contents/Resources/bios/PPSSPP/assets"
-  cp -R "$WORKSPACE/platforms/macos/PPSSPP/assets" "$APP/Contents/Resources/bios/PPSSPP/assets"
+  cp -R "$CORE_DIST/PPSSPP/assets" "$APP/Contents/Resources/bios/PPSSPP/assets"
 fi
 chmod +x "$APP/Contents/MacOS/retrobox"
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then

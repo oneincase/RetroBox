@@ -12,6 +12,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE="$(cd "$SCRIPT_DIR/../.." && pwd)"
+if [[ "${RETROBOX_FORCE_LOCAL_CORES:-0}" != "1" ]]; then
+  _core_repo="${RETROBOX_CORE_DIR:-$(cd "$WORKSPACE/.." && pwd)/RetroBoxCore}"
+  if [[ -f "$_core_repo/scripts/build-cores-macos.sh" ]]; then
+    exec bash "$_core_repo/scripts/build-cores-macos.sh" "$@"
+  fi
+fi
 SRC_ROOT="$WORKSPACE/cores-src"
 OUT_DIR="$WORKSPACE/platforms/macos"
 JRE_OUT="$OUT_DIR/jre"

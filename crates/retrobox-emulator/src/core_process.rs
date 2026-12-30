@@ -736,17 +736,12 @@ pub fn uses_isolated_worker(platform: &str) -> bool {
 }
 
 fn dev_core_dir() -> PathBuf {
-    let subdir = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", _) => "macos",
-        ("windows", "aarch64") => "windows-aarch64",
-        ("windows", _) => "windows-x86_64",
-        ("linux", "aarch64") => "linux-aarch64",
-        ("linux", _) => "linux-x86_64",
-        _ => "macos",
-    };
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../platforms")
-        .join(subdir)
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    retrobox_domain::platform::dev_core_dir_for_workspace(
+        &repo_root,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
 }
 
 /// 按子进程 `exe` 解析该核心预期加载路径旁边的 `libMoltenVK.dylib` sidecar，

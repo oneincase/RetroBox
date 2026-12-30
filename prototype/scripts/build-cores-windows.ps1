@@ -18,6 +18,14 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Workspace = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
+if ($env:RETROBOX_FORCE_LOCAL_CORES -ne "1") {
+    $CoreRepo = if ($env:RETROBOX_CORE_DIR) { $env:RETROBOX_CORE_DIR } else { Join-Path (Split-Path -Parent $Workspace) "RetroBoxCore" }
+    $RemoteScript = Join-Path $CoreRepo "scripts\build-cores-windows.ps1"
+    if (Test-Path $RemoteScript) {
+        & $RemoteScript @PSBoundParameters
+        exit $LASTEXITCODE
+    }
+}
 $SrcRoot   = Join-Path $Workspace "cores-src"
 $OutDir    = Join-Path $Workspace "platforms\windows-x86_64"
 $JreOut    = Join-Path $OutDir "jre"

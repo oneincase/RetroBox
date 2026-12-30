@@ -14,14 +14,6 @@ on:
         type: choice
         options: [stable, beta]
         default: beta
-      force_rebuild_cores:
-        description: "Bypass cached cores and rebuild/refetch from scratch"
-        type: boolean
-        default: false
-      cores_run_id:
-        description: "Optional cores-ci run ID to reuse uploaded cores-<os> artifacts"
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -59,23 +51,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-cryptography
-      - name: Verify requested core run and Windows and Linux artifact identities
-        if: inputs.cores_run_id != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CORES_RUN_ID: ${{ inputs.cores_run_id }}
-        run: python3 prototype/scripts/core_provenance.py preflight remote
       - name: Validate release metadata & signing config
         id: meta
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_CHANNEL: ${{ inputs.channel }}
-          CORES_RUN_ID: ${{ inputs.cores_run_id }}
           RETROBOX_UPDATE_PUBKEY_B64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 }}
           RETROBOX_RELEASE_SIGNING_KEY: ${{ secrets.RETROBOX_RELEASE_SIGNING_KEY }}
         run: |
           python3 prototype/scripts/check-docs.py
           for script in prototype/scripts/*.sh; do bash -n "$script" || exit 1; done
+          python3 prototype/scripts/core_release.py --check-lock --require-all
           /usr/bin/python3 prototype/scripts/release_gate.py
 
   macos-local:
@@ -115,6 +101,7 @@ jobs:
       version_name: ${{ needs.preflight.outputs.version }}
       version_code: ${{ needs.preflight.outputs.android_code }}
     secrets:
+      RETROBOX_CORE_TOKEN: ${{ secrets.RETROBOX_CORE_TOKEN }}
       RETROBOX_ANDROID_KEYSTORE_B64: ${{ secrets.RETROBOX_ANDROID_KEYSTORE_B64 }}
       RETROBOX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.RETROBOX_ANDROID_KEYSTORE_PASSWORD }}
       RETROBOX_ANDROID_KEY_ALIAS: ${{ secrets.RETROBOX_ANDROID_KEY_ALIAS }}
@@ -124,14 +111,9 @@ jobs:
     needs: [preflight, macos-local]
     uses: ./.github/workflows/cores-ci.yml
     with:
-      platform: remote
-      core_filter: all
       version: ${{ needs.preflight.outputs.version }}
-      package_release: true
-      build_citra_vulkan: true
-      force_rebuild_cores: ${{ github.event_name == 'workflow_dispatch' && inputs.force_rebuild_cores == true }}
-      cores_run_id: ${{ github.event_name == 'workflow_dispatch' && inputs.cores_run_id || '' }}
-      update_pubkey_b64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 || '' }}
+    secrets:
+      RETROBOX_CORE_TOKEN: ${{ secrets.RETROBOX_CORE_TOKEN }}
 
   publish-signed-manifest:
     needs: [preflight, macos-local, desktop-ci, build-and-verify, android-release]
@@ -206,6 +188,9 @@ jobs:
           /usr/bin/python3 prototype/scripts/sign-release-manifest.py \
             --version "$VERSION" --channel "$CHANNEL" --base-url "$BASE_URL" \
             "${ARGS[@]}" --output dist-all/release-v1.json
+          /usr/bin/python3 prototype/scripts/sign-release-manifest.py \
+            --verify dist-all/release-v1.json --version "$VERSION" --channel "$CHANNEL" \
+            --base-url "$BASE_URL" --dist-dir dist-all --require-all-artifacts
       - name: Create stable draft for acceptance
         if: needs.preflight.outputs.channel == 'stable'
         env:

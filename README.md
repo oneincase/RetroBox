@@ -11,7 +11,7 @@
 独立核心进程隔离 · 硬件渲染 / 120Hz 插帧与色彩管理 · 局域网双人联机 · 端到端加密云同步 · 28 平台 / 26 核心全端覆盖
 
 [![Desktop CI](https://github.com/oneincase/RetroBox/actions/workflows/ci.yml/badge.svg)](https://github.com/oneincase/RetroBox/actions/workflows/ci.yml)
-[![Cores CI](https://github.com/oneincase/RetroBox/actions/workflows/cores-ci.yml/badge.svg)](https://github.com/oneincase/RetroBox/actions/workflows/cores-ci.yml)
+[![Cores CI](https://github.com/oneincase/RetroBoxCore/actions/workflows/cores-ci.yml/badge.svg)](https://github.com/oneincase/RetroBoxCore/actions/workflows/cores-ci.yml)
 [![Android CI](https://github.com/oneincase/RetroBox/actions/workflows/android.yml/badge.svg)](https://github.com/oneincase/RetroBox/actions/workflows/android.yml)
 [![Release](https://github.com/oneincase/RetroBox/actions/workflows/release.yml/badge.svg)](https://github.com/oneincase/RetroBox/actions/workflows/release.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](./LICENSE)
@@ -133,26 +133,23 @@
 - **Windows**：Visual Studio Build Tools（MSVC x64）、MSYS2 `MINGW64`、`ant`、`ninja`、Strawberry Perl、NASM、NSIS、JDK 21
 - **Linux**：Ubuntu 22.04+，OpenGL / EGL / Vulkan / ALSA / udev / D-Bus / X11 / libusb / libssl 开发包、Python 3.12+、`clang-20` + `lld-20`、`ant`、JDK 21
 
-### 本地编译核心与运行（或直接复用 CI 核心）
+### 复用核心包与本地运行
 
-> **可直接复用 CI 产物**：在 Actions 的 `Cores CI` 成功运行页下载 `cores-macos-arm64` / `cores-windows-x86_64` / `cores-linux-x86_64`（例如 `gh run download <run-id> -n cores-macos-arm64 -D platforms/macos`），即可跳过耗时核心编译。
+[RetroBoxCore](https://github.com/oneincase/RetroBoxCore) 负责构建和维护核心。本仓发布流程按[版本锁](prototype/scripts/core-release-v1.json)取包，核验 SHA-256、核心仓提交、来源和许可。缺包、缺少草稿读取权限或校验失败都会中止。离线复用方式见[核心接入](prototype/CORES.md)。
 
 ```bash
-# 1. 拉取或源码编译当前平台全 26 枚核心 + 精简 JRE + PPSSPP/FreeJ2ME 资产
-# macOS (Apple Silicon):
-BUILD_VITA3K=1 BUILD_CEMU=1 BUILD_CITRA_VULKAN=1 bash prototype/scripts/build-cores-macos.sh all
-# Windows (PowerShell):
-# ./prototype/scripts/build-cores-windows.ps1 -Filter all -FetchBuildbot -BuildVita3k -BuildCemu -CleanBuildDirs
-# Linux (x86_64):
-# FETCH_BUILDBOT=1 BUILD_VITA3K=1 BUILD_CEMU=1 bash prototype/scripts/build-cores-linux.sh all
+# 1. Apple Silicon 示例，使用全新目录。开发时也可指向同级核心仓。
+export RETROBOX_CORE_DIR="$PWD/target/RetroBoxCore"
+python3 prototype/scripts/core_release.py macos "$RETROBOX_CORE_DIR/dist/macos"
 
 # 2. 编译并启动开发版桌面应用
 cargo run --locked -p retrobox-app
 
-# 3. 运行工作区测试、28 平台核心 ABI/加载探针与文档校验
+# 3. 运行工作区测试、28 平台核心 ABI/加载探针、文档校验与统一发布前验收
 RUSTFLAGS="-D warnings" cargo test --locked --workspace -- --test-threads=1
 cargo test --locked -p retrobox-app --test runtime_smoke all_bundled_cores_pass_abi_and_loader_probe -- --ignored --nocapture
 python3 prototype/scripts/check-docs.py
+python3 prototype/scripts/pre_release_accept.py --mode quick --with-remote
 
 # 4. Android ARM64 全 26 核心与 APK 构建（需 ANDROID_HOME / NDK 30 / cargo-ndk）
 # bash prototype/scripts/build-cores-android.sh all
@@ -167,10 +164,10 @@ python3 prototype/scripts/check-docs.py
 
 | 工作流 | 触发方式 | 职责与核心复用策略 |
 |---|---|---|
-| [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) | `push (main)` / `pull_request` / 手动 | Rust `-D warnings` 静态检查、全工作区单元测试（含 `retrobox-ui` 测试）、Shell / YAML / Markdown 断链校验；**不编译核心**。 |
-| [`.github/workflows/cores-ci.yml`](./.github/workflows/cores-ci.yml) | **`cores-*` 标签** / `release.yml` 调用 / 手动 | 三端（`macos-15` / `windows-2022` / `ubuntu-22.04`）核心构建、`all_bundled_cores_pass_abi_and_loader_probe` 与包体冒烟。<br/>• **缓存复用**：`actions/cache/restore` + `save` 按 `build-cores-*` 与 `*.patch` 哈希缓存 26 核心 + JRE + PPSSPP/FreeJ2ME 资产 + `licenses/`，命中并校验完整即跳过编译器安装与编译，直接跑当前代码 ABI 探针与打包（支持 `force_rebuild_cores=true` 强制重建）。<br/>• **产物复用**：每次全核运行上传 30 天保留的 `cores-macos-arm64`、`cores-windows-x86_64`、`cores-linux-x86_64`，可供本地下载或传入 `cores_run_id` 跨运行直接复用。 |
+| [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) | `push (main)` / `pull_request` / 手动 | Rust `-D warnings` 静态检查、全工作区单元测试（含 `retrobox-ui` 测试）、5 项 Python 门禁测试与 Shell / YAML / Markdown 断链校验；**不编译核心**。 |
+| [`.github/workflows/cores-ci.yml`](./.github/workflows/cores-ci.yml) | 由 `release.yml` 调用 | Windows、Linux 复用锁定核心包并核对成品。macOS 在本机打包。 |
 | [`.github/workflows/android.yml`](./.github/workflows/android.yml) | 手动（`debug` / `release`） | 编齐 Android ARM64 全 26 枚 `.so`、`freej2me-android.dex` 与完整 APK/AAB，校验 `0x4000` 对齐、ABI 符号与许可归档。 |
-| [`.github/workflows/release.yml`](./.github/workflows/release.yml) | **`v*.*.*` 标签** / 手动 | 校验版本、频道和签名密钥，核对三端程序内置版本与公钥，签名覆盖六包。Beta / RC 发布至 `beta-latest`，正式版还需同提交 Desktop CI 通过，只创建待验收草稿。[发布步骤](./docs/desktop-release-readiness-v1.0.md) |
+| [`.github/workflows/release.yml`](./.github/workflows/release.yml) | **`v*.*.*` 标签** / 手动 | 校验四端核心锁、版本、频道和签名密钥，核对程序内置版本与公钥，签名并复验覆盖桌面六包 + Android APK 的七项清单。Beta / RC 发布至 `beta-latest`，正式版还需同提交 Desktop CI 通过，只创建待验收草稿。[发布步骤](./docs/desktop-release-readiness-v1.0.md) |
 | [`.github/workflows/pages.yml`](./.github/workflows/pages.yml) | 手动选择 `main` | 将官网页面、样式、脚本及截图部署到 [GitHub Pages](https://oneincase.github.io/RetroBox/)。 |
 
 ---
@@ -178,10 +175,10 @@ python3 prototype/scripts/check-docs.py
 ## 仓库结构与文档索引
 
 ```text
-RetroBox/
+RetroBox/ (与同级 RetroBoxCore/ 配合维护全 26 枚 Libretro 核心)
 ├── crates/retrobox-{app,ui,domain,emulator,library,platform,save,sync,video}/
-├── platforms/{macos,windows,linux,android}/   # 打包清单、开源 freebios 与本地核心放置目录
-├── prototype/scripts/                         # 三端拉核/编译/补丁/打包/签名与文档检查脚本
+├── platforms/{macos,windows,linux,android}/   # 打包清单、开源 freebios 与本地回退核心目录
+├── prototype/scripts/                         # 优先委托 ../RetroBoxCore/scripts/，缺失时本地回退
 ├── .github/workflows/{ci,cores-ci,release,pages}.yml
 └── docs/                                      # 架构、状态、规格与开发计划文档
 ```

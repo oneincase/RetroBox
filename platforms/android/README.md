@@ -36,7 +36,7 @@ RETROBOX_ANDROID_KEY_ALIAS=... \
 
 `--release` 模式使用 `[profile.mobile-release]`（`opt-level = 3` / `lto = "thin"`）与 R8 混淆裁剪（`proguard-rules.pro` 保留 JNI 宿主回调），禁止关闭调试签名校验，并将 R8 `mapping.txt`、独立 `native-debug-symbols.zip` 与包内 `BUNDLE-METADATA/com.android.tools.build.debugsymbols/` 完整原生符号一并归档；同时关闭 `checks.rs` 与所有 `InstrumentedTest` JNI 导出。
 
-[多核心脚本](../../prototype/scripts/build-cores-android.sh)（内部调用 [FCEUmm 脚本](../../prototype/scripts/build-fceumm-android.sh)）首次从上游拉取 26 个核心固定提交的源码归档（含 PPSSPP 子模块与 `assets/PPSSPP/assets`、`dolphin-emu/Sys/{totaldb.dsy,codehandler.bin}`、`assets/freebios/{bios7.bin,bios9.bin}`、`assets/freej2me/freej2me-android.dex` 及 `fbneo`/`citra`/`cemu`/`vita3k`/`ruffle`/`freej2me` 补丁），按 SHA-256 校验后缓存。Gradle 的 --offline 只控制 Gradle 自身；首次拉取缺失源码需联网，已缓存后支持全离线构建。APK 与 AAB 向 `arm64-v8a` 目录写入宿主与全部 26 个核心 `.so`（共 27 枚 ELF，零 `libc++_shared.so` 依赖），并在 `assets/licenses/` 下打包 `RetroBox-LICENSE`、`THIRD_PARTY.md`、`PRIVACY.md`、`NES_CORE.md`、`CORES.md`、`freebios-README.txt`、`build-android.sh`、`build-cores-android.sh` 与各核心子目录的源码/脚本/许可。构建脚本检查全部 27 个 ELF 的架构、`0x4000` LOAD 对齐、NativeActivity 入口、全 26 核心 ABI 符号、全量许可/DEX/资产归档（134 项）、ZIP 对齐、apksigner v2/v3 签名、清单 `allowBackup=false`、非 debuggable 标志及 AAB 全部 26 枚核心与宿主原生 `.so.dbg` 符号目录。[手动 CI](../../.github/workflows/android.yml) 通过 `workflow_dispatch` 的 `build_mode=debug|release` 复用同一脚本；全 26 核心已于 `RetroBoxA0`（`-gpu host`）及 **小米 15（`24129PN74C` / Android 17 / Adreno 830）** 完成仪器测试（`OK (15 tests)`）与实机运行验证，静态检查不能替代 `16 KiB` 内核页真机与长时间热控测试。
+完整构建从 [RetroBoxCore](https://github.com/oneincase/RetroBoxCore) 获取经[版本锁](../../prototype/scripts/core-release-v1.json)审核的 Android ARM64 归档。离线时先按[核心说明](../../prototype/CORES.md)准备原包，Gradle 的 `--offline` 只作用于 Gradle。调试用 `--ci-smoke` 单独编译 FCEUmm，不能用于发布。APK 与 AAB 向 `arm64-v8a` 目录写入宿主与全部 26 个核心 `.so`（共 27 枚 ELF，零 `libc++_shared.so` 依赖），并在 `assets/licenses/` 下打包 `RetroBox-LICENSE`、`THIRD_PARTY.md`、`PRIVACY.md`、`NES_CORE.md`、`CORES.md`、`freebios-README.txt`、`build-android.sh`、`build-cores-android.sh` 与各核心子目录的源码/脚本/许可。构建脚本检查全部 27 个 ELF 的架构、`0x4000` LOAD 对齐、NativeActivity 入口、全 26 核心 ABI 符号、全量许可/DEX/资产归档（134 项）、ZIP 对齐、apksigner v2/v3 签名、清单 `allowBackup=false`、非 debuggable 标志及 AAB 全部 26 枚核心与宿主原生 `.so.dbg` 符号目录。[手动 CI](../../.github/workflows/android.yml) 通过 `workflow_dispatch` 的 `build_mode=debug|release` 复用同一脚本；全 26 核心已于 `RetroBoxA0`（`-gpu host`）及 **小米 15（`24129PN74C` / Android 17 / Adreno 830）** 完成仪器测试（`OK (15 tests)`）与实机运行验证，静态检查不能替代 `16 KiB` 内核页真机与长时间热控测试。
 
 ## 离线导入与移除
 
@@ -123,4 +123,16 @@ python3 platforms/android/roundtrip.py --rom "$NES_ROM" --core platforms/macos/f
 python3 prototype/scripts/verify-webdav-https.py
 ```
 
-往返脚本仅在模拟器运行。使用独立目录和测试凭据，通过 adb reverse 将 38471、38472 端口连接到主机回环服务。脚本结束时清理测试目录与端口转发。轮换脚本独立验证桌面中断恢复。
+往返脚本默认使用模拟器。专用测试手机安装调试包与测试 APK 后，关闭调试应用，显式传入 `--physical-serial "$ANDROID_SERIAL"`。不能用调试包代替正式包验收。使用独立目录和测试凭据，通过 adb reverse 将 38471、38472 端口连接到主机回环服务。脚本结束时清理测试目录与端口转发。轮换脚本独立验证桌面中断恢复。
+
+
+### 同签名覆盖升级
+
+专用测试设备先通过 ADB 授权。两份 APK 必须是非调试的单体包。证书摘要来自已复核的发布证书，不能从待验 APK 反推。执行前关闭应用。
+
+```bash
+python3 platforms/android/verify_upgrade.py --serial "$ANDROID_SERIAL" \
+  --cert-sha256 "$RETROBOX_ANDROID_CERT_SHA256" --baseline "$OLD_APK" --apk "$NEW_APK"
+```
+
+空设备会先安装基线。已有旧包时核对其摘要，签名不符或目标版本号未递增即停止。脚本只做覆盖安装，检查 UID、首次安装时间、安装后 APK 内容和启动。要验证真实进度，先在旧包保存可辨认的关卡，再执行升级，离线读档并按[跨端方案](../../docs/cross-platform-save-acceptance-v1.0.md)回传。

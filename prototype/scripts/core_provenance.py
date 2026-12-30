@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import zipfile
 
+import core_release
 from core_inputs import LOCK, SCRIPTS, TOOLS, load_lock, require, sha
 
 TARGETS = {
@@ -37,8 +38,33 @@ def inventory(platform, directory):
     return found
 
 
+def core_repo_root():
+    if os.environ.get("RETROBOX_FORCE_LOCAL_CORES", "0") == "1":
+        return None
+    env_dir = os.environ.get("RETROBOX_CORE_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    sibling = Path(__file__).resolve().parents[3] / "RetroBoxCore"
+    if sibling.is_dir() and (sibling / "manifests/cores.json").is_file():
+        return sibling
+    return None
+
+
 def platform_dir(platform):
-    return Path("platforms") / ("macos" if platform == "macos" else TARGETS[platform][0])
+    subdir = "macos" if platform == "macos" else TARGETS[platform][0]
+    root = core_repo_root()
+    if root is not None:
+        ext = root / "dist" / subdir
+        if os.environ.get("RETROBOX_CORE_DIR", "").strip() or ext.is_dir():
+            return ext
+    return Path("platforms") / subdir
+
+
+def _is_within(path, parent):
+    try:
+        return os.path.commonpath([os.path.realpath(path), os.path.realpath(parent)]) == os.path.realpath(parent)
+    except ValueError:
+        return False
 
 
 def build_record(platform, directory):
@@ -73,6 +99,29 @@ def build_record(platform, directory):
 
 
 def check_record(platform, directory, create=False):
+    root = core_repo_root()
+    if os.environ.get("RETROBOX_CORE_RELEASE") == "1":
+        pin = json.loads(core_release.PIN.read_text())
+        record = core_release.verify(platform, Path(directory), pin)
+        record["core_commit"] = record["commit"]
+        record["core_archive"] = pin["archives"][core_release.TARGET[platform]]
+        record["commit"] = os.environ["GITHUB_SHA"]
+        return record
+    if root is not None and _is_within(directory, root) and (root / "scripts/core_provenance.py").is_file():
+        env = os.environ.copy()
+        env["REBUILT"] = "true" if create else "false"
+        core_sha = env.get("RETROBOX_CORE_SHA", "").strip()
+        if not core_sha:
+            core_sha = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+        env["GITHUB_SHA"] = core_sha
+        subprocess.run([sys.executable, str(root / "scripts/core_provenance.py"), "record", platform], cwd=root, env=env, check=True)
+        record = json.loads((Path(directory) / "licenses/core-build-v1.json").read_text(encoding="utf-8"))
+        if record.get("cores") != inventory(platform, Path(directory)):
+            raise ValueError("external RetroBoxCore bundle inventory mismatch")
+        if "GITHUB_SHA" in os.environ:
+            record["core_commit"] = record.get("commit")
+            record["commit"] = os.environ["GITHUB_SHA"]
+        return record
     record = build_record(platform, directory)
     target = directory / "licenses/core-build-v1.json"
     if create:
@@ -242,9 +291,12 @@ def fetch_macos(version):
 
 
 def check_dist(dist, version, platforms=TARGETS):
+    pin = json.loads(core_release.PIN.read_text())
     for platform in platforms:
         record = json.loads((dist / f"core-provenance-{platform}-v1.json").read_text(encoding="utf-8"))
         if (record["commit"] != os.environ["GITHUB_SHA"] or record["lock"] != sha(LOCK)
+                or record.get("core_commit") != core_release.revision(pin, platform)
+                or record.get("core_archive") != pin["archives"][core_release.TARGET[platform]]
                 or record["platform"] != platform or set(record["staged"]) != expected(platform)
                 or set(record["packages"]) != set(filenames(platform, version))):
             raise ValueError("wrong release provenance")

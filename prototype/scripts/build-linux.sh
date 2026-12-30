@@ -7,13 +7,33 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$WORKSPACE/target}"
 APPDIR="$TARGET_DIR/RetroBox.AppDir"
-CORES_SRC="$WORKSPACE/platforms/linux-x86_64"
-FREEBIOS="$WORKSPACE/platforms/macos/freebios"
+CORE_REPO=""
+if [[ -n "${RETROBOX_CORE_DIR:-}" ]]; then
+  CORE_REPO="$(cd "${RETROBOX_CORE_DIR}" && pwd)"
+elif [[ -d "$WORKSPACE/../RetroBoxCore" ]]; then
+  CORE_REPO="$(cd "$WORKSPACE/../RetroBoxCore" && pwd)"
+fi
+if [[ -n "$CORE_REPO" && ( -n "${RETROBOX_CORE_DIR:-}" || -d "$CORE_REPO/dist/linux-x86_64" ) ]]; then
+  CORES_SRC="$CORE_REPO/dist/linux-x86_64"
+  CORE_SCRIPTS="$CORE_REPO/scripts"
+else
+  CORES_SRC="$WORKSPACE/platforms/linux-x86_64"
+  CORE_SCRIPTS="$SCRIPT_DIR"
+fi
+if [[ -n "$CORE_REPO" && -d "$CORE_REPO/assets/freebios" ]]; then
+  FREEBIOS="$CORE_REPO/assets/freebios"
+else
+  FREEBIOS="$WORKSPACE/platforms/macos/freebios"
+fi
 ALLOW_PARTIAL_CORES="${ALLOW_PARTIAL_CORES:-0}"
 
 cd "$WORKSPACE"
 if [[ "$ALLOW_PARTIAL_CORES" != 1 ]]; then
-  bash "$SCRIPT_DIR/build-fceumm.sh" linux "$CORES_SRC" "$CORES_SRC/licenses" --verify
+  if [[ "${RETROBOX_CORE_RELEASE:-0}" == 1 ]]; then
+    python3 "$WORKSPACE/prototype/scripts/core_release.py" --verify linux "$CORES_SRC"
+  else
+    bash "$CORE_SCRIPTS/build-fceumm.sh" linux "$CORES_SRC" "$CORES_SRC/licenses" --verify
+  fi
 fi
 cargo build --release -p retrobox-app --bin retrobox
 

@@ -6,6 +6,12 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$script_dir/../.." && pwd)
+if [[ "${RETROBOX_FORCE_LOCAL_CORES:-0}" != "1" ]]; then
+  _core_repo="${RETROBOX_CORE_DIR:-$(cd "$root/.." && pwd)/RetroBoxCore}"
+  if [[ -f "$_core_repo/scripts/build-cores-android.sh" ]]; then
+    exec bash "$_core_repo/scripts/build-cores-android.sh" "$@"
+  fi
+fi
 out=${1:?output jniLibs parent directory (e.g. build/jniLibs)}
 assets=${2:?assets directory (for licenses/<core>)}
 shift 2

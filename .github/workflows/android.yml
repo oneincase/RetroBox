@@ -15,6 +15,8 @@ on:
         required: true
         type: string
     secrets:
+      RETROBOX_CORE_TOKEN:
+        required: false
       RETROBOX_ANDROID_KEYSTORE_B64:
         required: true
       RETROBOX_ANDROID_KEYSTORE_PASSWORD:
@@ -51,12 +53,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Prepare full core build
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build nasm libclang-dev
-          rustup toolchain install 1.97.1 --profile minimal
-          df -h .
+      - name: Prepare Android toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+      - name: Download verified RetroBoxCore archive
+        env:
+          GH_TOKEN: ${{ secrets.RETROBOX_CORE_TOKEN || github.token }}
+        run: python3 prototype/scripts/core_release.py android
       - name: Build and check the full Android package without signing credentials
         env:
           BUILD_MODE: ${{ inputs.build_mode }}
@@ -110,7 +112,7 @@ jobs:
           path: unsigned
       - name: Prepare APK tools
         if: inputs.build_mode == 'release'
-        run: sdkmanager 'build-tools;36.0.0'
+        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'build-tools;36.0.0'
       - name: Verify the pinned identity and sign on an isolated runner
         id: package
         env:

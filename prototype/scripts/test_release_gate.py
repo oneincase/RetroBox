@@ -79,6 +79,28 @@ class ReleaseGateTests(unittest.TestCase):
             self.assertEqual(artifacts["android-arm64-apk"], dict(
                 kind="apk", url=f"https://example.invalid/{apk.name}",
                 size_bytes=7, sha256=hashlib.sha256(b"android").hexdigest()))
+            verify_cmd = [
+                sys.executable, str(Path(__file__).with_name("sign-release-manifest.py")),
+                "--verify", str(output),
+                "--version", "0.3.1",
+                "--channel", "stable",
+                "--base-url", "https://example.invalid",
+                "--dist-dir", folder,
+                "--require-all-artifacts",
+            ]
+            subprocess.run(verify_cmd, env=env, check=True)
+            apk.write_bytes(b"tampered")
+            self.assertNotEqual(subprocess.run(verify_cmd, env=env, capture_output=True).returncode, 0)
+            apk.write_bytes(b"android")
+            tampered = json.loads(output.read_text())
+            tampered["min_updater_version"] = "0.3.1-rc.1"
+            output.write_text(json.dumps(tampered))
+            self.assertNotEqual(subprocess.run(verify_cmd, env=env, capture_output=True).returncode, 0)
+            self.assertNotEqual(
+                subprocess.run(verify_cmd, env=dict(env, RETROBOX_UPDATE_PUBKEY_B64=keys()[0]),
+                               capture_output=True).returncode,
+                0,
+            )
 
     def test_manifest_round_trip(self):
         public, private = keys()

@@ -131,6 +131,7 @@ abstract class BundleComplianceAssets extends DefaultTask {
     @TaskAction
     void generate() {
         File destDir = complianceOutput.dir('licenses').get().asFile
+        project.delete(destDir)
         if (!destDir.exists()) {
             destDir.mkdirs()
         }
@@ -145,47 +146,64 @@ abstract class BundleComplianceAssets extends DefaultTask {
     }
 }
 
+def coreRepoEnv = System.getenv('RETROBOX_CORE_DIR')
+def siblingCoreRepo = new File(repo.parentFile, 'RetroBoxCore')
+def coreRepo = (coreRepoEnv && !coreRepoEnv.trim().isEmpty())
+        ? file(coreRepoEnv.trim())
+        : (siblingCoreRepo.isDirectory() ? siblingCoreRepo : null)
+def useExternalCoreRepo = coreRepo != null && new File(coreRepo, 'scripts/build-cores-android.sh').isFile()
+def androidCoreScript = useExternalCoreRepo
+        ? new File(coreRepo, 'scripts/build-cores-android.sh')
+        : new File(repo, 'prototype/scripts/build-cores-android.sh')
+def freebiosDir = (useExternalCoreRepo && new File(coreRepo, 'assets/freebios').isDirectory())
+        ? new File(coreRepo, 'assets/freebios')
+        : new File(repo, 'platforms/macos/freebios')
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def sdk = androidComponents.sdkComponents.sdkDirectory.get().asFile
     def isRelease = variant.buildType == 'release'
+    def fixture = smoke && !isRelease
     def core = tasks.register("cores${variant.name.capitalize()}", BuildCores) {
         workingDir repo
-        inputs.file(new File(repo, "prototype/scripts/build-cores-android.sh"))
-        inputs.file(new File(repo, "prototype/scripts/build-fceumm-android.sh"))
-        inputs.file(new File(repo, "prototype/scripts/build-fceumm.sh"))
-        inputs.file(new File(repo, "prototype/scripts/fbneo-neomahjong-dip-offset.patch"))
-        inputs.file(new File(repo, "prototype/scripts/cemu-libretro-04-addon-titles.patch"))
-        inputs.file(new File(repo, "prototype/scripts/cemu-libretro-06-runtime-mods.patch"))
-        inputs.file(new File(repo, "prototype/scripts/cemu-libretro-07-shader-warmup.patch"))
-        inputs.file(new File(repo, "prototype/scripts/cemu-libretro-08-android-perf.patch"))
-        inputs.file(new File(repo, "prototype/scripts/vita3k-libretro-android.patch"))
-        inputs.file(new File(repo, "prototype/scripts/ruffle-libretro-wgpu-core-vulkan.patch"))
-        inputs.file(new File(repo, "prototype/scripts/ruffle-libretro-navigator.patch"))
-        inputs.file(new File(repo, "prototype/scripts/ruffle-libretro-audio.patch"))
-        inputs.file(new File(repo, "prototype/scripts/ruffle-libretro-android.patch"))
-        inputs.file(new File(repo, "prototype/scripts/freej2me-jdk9-compat.patch"))
-        inputs.file(new File(repo, "prototype/scripts/freej2me-android.patch"))
-        inputs.dir(new File(repo, "platforms/macos/freebios"))
-        environment "ANDROID_NDK_HOME", new File(sdk, "ndk/30.0.16248370")
-        environment "RETROBOX_ANDROID_UNSTRIPPED_CORE", isRelease ? '1' : '0'
-        doFirst {
-            commandLine 'bash', 'prototype/scripts/build-cores-android.sh',
-                    jniOutput.get().asFile, sourceAssets.get().asFile
-            if (smoke && !isRelease) args "fceumm"
+        if (fixture) {
+            inputs.file(androidCoreScript)
+            inputs.dir(freebiosDir)
+            environment "ANDROID_NDK_HOME", new File(sdk, "ndk/30.0.16248370")
+            doFirst {
+                commandLine 'bash', androidCoreScript.absolutePath,
+                        jniOutput.get().asFile, sourceAssets.get().asFile, 'fceumm'
+            }
+        } else {
+            inputs.files(fileTree(new File(repo, 'prototype/scripts')) {
+                include 'core_release.py', 'core-release-v1.json', 'core_inputs.py', 'core-inputs-v1.json'
+            })
+            def bundle = new File(temporaryDir, 'android')
+            commandLine 'python3', 'prototype/scripts/core_release.py', 'android', bundle
+            doFirst { project.delete(bundle) }
+            doLast {
+                project.sync {
+                    from new File(bundle, 'jniLibs')
+                    into jniOutput
+                }
+                project.sync {
+                    from new File(bundle, 'assets')
+                    into sourceAssets
+                }
+                project.delete(bundle)
+            }
         }
     }
     variant.sources.jniLibs.addGeneratedSourceDirectory(core, { it.jniOutput })
     variant.sources.assets.addGeneratedSourceDirectory(core, { it.sourceAssets })
 
     def legal = tasks.register("licenses${variant.name.capitalize()}", BundleComplianceAssets) {
+        if (fixture) {
+            sourceFiles.from(new File(repo, 'LICENSE'), new File(repo, 'platforms/THIRD_PARTY.md'), androidCoreScript)
+        }
         sourceFiles.from(
-                new File(repo, 'LICENSE'),
-                new File(repo, 'platforms/THIRD_PARTY.md'),
                 new File(repo, 'platforms/android/PRIVACY.md'),
                 new File(repo, 'prototype/NES_CORE.md'),
                 new File(repo, 'prototype/CORES.md'),
                 new File(repo, 'prototype/scripts/build-android.sh'),
-                new File(repo, 'prototype/scripts/build-cores-android.sh'),
         )
         nameMapping.set([
                 'LICENSE': 'RetroBox-LICENSE',

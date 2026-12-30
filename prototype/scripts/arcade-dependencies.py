@@ -5,12 +5,21 @@ No ROMs, disk data, checksums or host paths are included. The MAME structures
 mirror driver.h and common.h of 457f5c7. Review those layouts on upgrades.
 """
 import ctypes as c
+import os
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "crates/retrobox-emulator/src/core_process/arcade-deps.tsv"
+
+if os.environ.get("RETROBOX_FORCE_LOCAL_CORES", "0") != "1":
+    _core_repo = Path(os.environ.get("RETROBOX_CORE_DIR") or (ROOT.parent / "RetroBoxCore"))
+    _remote = _core_repo / "scripts/arcade-dependencies.py"
+    if _remote.is_file():
+        args = [sys.executable, str(_remote)] + (sys.argv[1:] if len(sys.argv) > 1 else [str(OUT)])
+        os.execv(sys.executable, args)
 
 
 class SystemInfo(c.Structure):

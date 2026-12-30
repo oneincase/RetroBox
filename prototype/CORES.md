@@ -1,10 +1,16 @@
 # Libretro 核心接入（多平台）
 
+## 应用使用独立仓库的核心发布物
+
+在 [RetroBoxCore](https://github.com/oneincase/RetroBoxCore) 维护源码、补丁、依赖与许可。复核发布物后，将版本号、完整提交号、清单与各归档 SHA-256 写入[版本锁](scripts/core-release-v1.json)。应用与核心仓提交号分开记录。平台重建如需使用另一提交，在 `platform_commits` 单独固定该平台。不得从 latest、工作区散库或上游夜版自动补缺。当前 `2026.12.30-rc.1` 已在 `RetroBoxCore` 草稿及[版本锁](scripts/core-release-v1.json)完整固定 `android-arm64`、`macos-arm64`、`linux-x86_64` 与 `windows-x86_64` 四端归档（草稿保持未公开，待联合签收后随发布流程切换）。
+
+从应用仓库根目录执行 `python3 prototype/scripts/core_release.py android` 可预取已批准归档（下载阶段使用并发分块 `Range` 传输、API 重试与分段超时保护）。支持 `android`、`macos`、`windows`、`linux`，追加空缺的目标目录可校验、解压并安装；运行 `python3 prototype/scripts/core_release.py --check-lock --check-remote --require-all` 可一口气复核四端摘要锁与远端草稿匹配性，`python3 prototype/scripts/pre_release_accept.py --mode full` 则串联发布前全套检查。缓存默认为 `target/core-releases`，可用 `RETROBOX_CORE_ARCHIVES` 指向已有原包目录。首次联网需要 gh，草稿需要有权限的账号。跨仓 CI 如需验收草稿，使用范围仅含核心仓的 `RETROBOX_CORE_TOKEN`，不在日志或仓库保存凭据。公开后可用默认工作流令牌。正式包的核心均来自归档。开发运行可指定 `RETROBOX_CORE_DIR` 指向含 `dist/<平台>` 的根目录，或使用同级 `../RetroBoxCore`。下列源码构建说明供开发排查和复核原始输入使用。
+
 ## 桌面核心来源锁
 
 1. 手动运行 Review desktop core inputs，保持 prime 关闭。复核生成的候选清单与上游索引、变更核心、许可及对应源码，独立抽查 ZIP 和内部库的 SHA-256，审核后提交[来源锁](scripts/core-inputs-v1.json)。工作流不会自动改锁。
 2. 候选与已提交的锁逐字节一致时，工作流直接复验同一批原包并保存共享缓存。也可在提交后用 prime 模式重新下载和验证全部输入。本机可运行 `python3 prototype/scripts/core_inputs.py prime`。默认目录为 `target/core-inputs`，可用 `RETROBOX_CORE_CACHE` 指定保留副本的目录。缓存按压缩包 SHA-256 命名为 `<摘要>.zip`，每次使用均重新校验。索引请求跳过旧缓存，ZIP 请求带索引日期以区分每日缓存，日期参数不能保证获得历史版本。Buildbot 的 latest 地址会变，缓存也可能被清理。若上游已替换文件，从留存副本恢复原包或重新走审核流程。
-3. 完整构建记录 `licenses/core-build-v1.json`，包含提交、来源锁、源码版本、脚本与补丁、许可文件和产出核心的摘要。复用只接受本仓库同提交成功的 cores-ci 制品，下载后先核验摘要。发行时将两种包内的核心与暂存目录逐项比对，生成各平台 `core-provenance-<平台>-v1.json`，签名前复核六包摘要。来源记录不能替代许可审核。
+3. 完整构建记录 `licenses/core-build-v1.json`，包含提交、来源锁、源码版本、脚本与补丁、许可文件和产出核心的摘要。复用需要匹配版本锁和包内来源记录。发行时将两种包内的核心与暂存目录逐项比对，生成各平台 `core-provenance-<平台>-v1.json`，签名前复核六包摘要。来源记录不能替代许可审核。
 
 ## FCEUmm 发行构建
 

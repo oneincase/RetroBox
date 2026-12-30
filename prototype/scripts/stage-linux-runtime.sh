@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # Extract the Jammy C++ runtime without changing the host's installed toolchain.
 set -euo pipefail
-dst="$(cd "$(dirname "$0")/../.." && pwd)/platforms/linux-x86_64"
+_root="$(cd "$(dirname "$0")/../.." && pwd)"
+if [[ "${RETROBOX_FORCE_LOCAL_CORES:-0}" != "1" ]]; then
+  _core_repo="${RETROBOX_CORE_DIR:-$(cd "$_root/.." && pwd)/RetroBoxCore}"
+  if [[ -f "$_core_repo/scripts/stage-linux-runtime.sh" ]]; then
+    exec bash "$_core_repo/scripts/stage-linux-runtime.sh" "$@"
+  fi
+fi
+dst="$_root/platforms/linux-x86_64"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"

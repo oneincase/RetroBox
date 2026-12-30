@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Tests for the pre-release acceptance runner."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pre_release_accept as accept
+
+
+class PreReleaseAcceptTests(unittest.TestCase):
+    def test_repo_version_parses_cargo_toml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "crates/retrobox-app").mkdir(parents=True)
+            (root / "crates/retrobox-app/Cargo.toml").write_text(
+                '[package]\nname = "retrobox-app"\nversion = "0.3.1"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(accept.repo_version(root), "0.3.1")
+
+    def test_hygiene_rejects_forbidden_untracked_rom(self):
+        def fake_run(cmd, cwd=accept.ROOT, env=None, capture=False):
+            if cmd[:2] == [sys.executable, "prototype/scripts/check-docs.py"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="OK", stderr="")
+            if cmd[:2] == ["bash", "-n"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[:3] == ["git", "diff", "--check"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if cmd[:2] == ["git", "status"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="?? leak/test.nes\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with patch.object(accept, "run_cmd", side_effect=fake_run):
+            with self.assertRaisesRegex(RuntimeError, r"Forbidden untracked artifact\(s\): leak/test.nes"):
+                accept.check_docs_scripts_hygiene(False)
+
+    def test_run_acceptance_writes_json_and_tracks_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "report.json"
+            args = accept.build_parser().parse_args([
+                "--mode", "quick",
+                "--allow-partial-lock",
+                "--json-out", str(report_path),
+            ])
+            with patch.object(accept, "check_core_lock_and_remote", return_value=("PASS", "lock-only")), \
+                 patch.object(accept, "check_python_suites", return_value=("PASS", "4 suites")), \
+                 patch.object(accept, "check_docs_scripts_hygiene", return_value=("PASS", "ok")), \
+                 patch.object(accept, "check_rust", return_value=("PASS", "cargo check")), \
+                 patch.object(accept, "run_cmd", return_value=subprocess.CompletedProcess(["git"], 0, stdout="deadbeef\n", stderr="")):
+                code = accept.run_acceptance(args)
+            self.assertEqual(code, 0)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(report["git_head"], "deadbeef")
+            statuses = {item["name"]: item["status"] for item in report["results"]}
+            self.assertEqual(statuses["core-lock"], "PASS")
+            self.assertEqual(statuses["macos-dist"], "PENDING")
+            self.assertEqual(statuses["android-release"], "PENDING")
+            self.assertEqual(statuses["android-upgrade"], "PENDING")
+            self.assertEqual(statuses["release-manifest"], "PENDING")
+            self.assertEqual(statuses["cross-platform-physical-signoff"], "PENDING")
+
+    def test_macos_dist_rejects_dereferenced_symlink_and_bad_commit(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            app_zip = dist / "RetroBox-0.3.1-macos-arm64.app.zip"
+            app_zip.write_bytes(b"zip")
+            (dist / "RetroBox-0.3.1-macos-arm64.dmg").write_bytes(b"dmg")
+            (dist / "core-provenance-macos-v1.json").write_text(
+                json.dumps({"commit": "local-preview-123"}), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(RuntimeError, "Strict commit required"):
+                accept.check_macos_dist(dist, "0.3.1", strict_commit=True)
+
+            fake_app = dist / "unpack"
+            res_dir = fake_app / "RetroBox.app/Contents/Resources"
+            res_dir.mkdir(parents=True)
+            (fake_app / "RetroBox.app/Contents/MacOS").mkdir(parents=True)
+            # Plain file instead of symlink for libMoltenVK.dylib -> must fail P1-01 check
+            (res_dir / "libMoltenVK.dylib").write_text("../Frameworks/libMoltenVK.dylib", encoding="utf-8")
+
+            class FakeProv:
+                @staticmethod
+                def check_dist(*_a, **_kw):
+                    return None
+
+            def fake_run(cmd, cwd=accept.ROOT, env=None, capture=False):
+                if cmd[0] == "ditto":
+                    dst = Path(cmd[-1]) / "RetroBox.app/Contents/Resources"
+                    dst.mkdir(parents=True, exist_ok=True)
+                    (dst / "libMoltenVK.dylib").write_text("../Frameworks/libMoltenVK.dylib", encoding="utf-8")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with patch.object(accept, "_load_core_provenance", return_value=FakeProv()), \
+                 patch.object(accept, "run_cmd", side_effect=fake_run):
+                with self.assertRaisesRegex(RuntimeError, "MoltenVK symlink"):
+                    accept.check_macos_dist(dist, "0.3.1")
+
+    def test_android_release_checks_files_and_cert(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with self.assertRaisesRegex(RuntimeError, "Missing or empty Android release"):
+                accept.check_android_release(base, accept.PINNED_ANDROID_CERT_SHA256)
+            for name in ("app-release.apk", "app-release.aab", "mapping.txt", "native-debug-symbols.zip"):
+                (base / name).write_bytes(b"data")
+
+            def fake_run(cmd, cwd=accept.ROOT, env=None, capture=False):
+                if Path(cmd[0]).name == "apksigner":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="Signer #1 SHA-256 digest: deadbeef\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with patch.object(accept, "find_tool", return_value=Path("/usr/bin/apksigner")), \
+                 patch.object(accept, "run_cmd", side_effect=fake_run):
+                with self.assertRaisesRegex(RuntimeError, "APK certificate SHA-256 mismatch"):
+                    accept.check_android_release(base, accept.PINNED_ANDROID_CERT_SHA256)
+
+    def test_summarize_cargo_test_output(self):
+        sample = (
+            "test result: ok. 120 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out\n"
+            "test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\n"
+        )
+        self.assertEqual(accept.summarize_cargo_test_output(sample), (2, 125, 0, 4))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -217,3 +217,9 @@ RetroBox 已于 v0.5.15–v0.5.28 建立 Cargo workspace，将核心领域、游
 ## 7. 跨端复用提取增量（2026-12-29）
 
 - 新增 [`crates/retrobox-emulator/src/wiiu_packs.rs`](../crates/retrobox-emulator/src/wiiu_packs.rs) 统一承载 Wii U `PackSettings`、`pack_paths` 与 `build_pack_tree_rows`，消除桌面 [`graphic_packs.rs`](../crates/retrobox-emulator/src/core_process/graphic_packs.rs)/[`pack_tree.rs`](../crates/retrobox-app/src/bindings/pack_tree.rs) 与 Android 宿主之间的重复实现；同步在 [`callbacks.rs`](../crates/retrobox-emulator/src/libretro/callbacks.rs) 抽取通用 `set_warmup_progress_hook` 与在 [`sim_thread.rs`](../crates/retrobox-emulator/src/sim_thread.rs) 补齐 `SimThread::restart`。
+
+## 8. 独立核心维护仓 `RetroBoxCore` 拆分与双仓联动（2026-12-30）
+
+- 在同级目录新建独立仓库 `../RetroBoxCore`，统一通过 Git submodules（`cores/*`，27 个核心仓库）、`manifests/cores.json`、`manifests/core-inputs-v1.json`、`patches/`、`probes/`、`scripts/` 与 `.github/workflows/{lint,core-snapshot,cores-ci,release-cores}.yml` 维护全 26 核心 / 28 平台在 macOS / Windows / Linux / Android 四端的构建、补丁与溯源。
+- `RetroBox` 通过 [`retrobox-domain/src/platform/resolve.rs`](../crates/retrobox-domain/src/platform/resolve.rs) 中的 `dev_core_dir_for_workspace` / `dev_freebios_dir_for_workspace`、[`retrobox-platform/src/cores.rs`](../crates/retrobox-platform/src/cores.rs)、[`core_process.rs`](../crates/retrobox-emulator/src/core_process.rs)、[`vulkan_platform/macos.rs`](../crates/retrobox-video/src/vulkan_platform/macos.rs)、[`prototype/scripts/`](../prototype/scripts/) 与 [`platforms/android/app/build.gradle`](../platforms/android/app/build.gradle) 支持 `RETROBOX_CORE_DIR` 与同级 `../RetroBoxCore` 优先解析及脚本委托，同时完整保留仓内回退路径（`RETROBOX_FORCE_LOCAL_CORES=1` 或未检出 `RetroBoxCore` 时）。
+- 应用发布与核心构建分离。移动端完整包和桌面发布流水线使用 [core_release.py](../prototype/scripts/core_release.py) 安装锁定的独立仓库归档，保留开发路径解析和单核心调试夹具。

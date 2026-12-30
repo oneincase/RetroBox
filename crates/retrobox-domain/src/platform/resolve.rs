@@ -116,6 +116,96 @@ pub fn resolve_core_path_with_exe(
     None
 }
 
+/// 返回目标平台 / 架构对应的核心子目录名（如 `macos`、`windows-x86_64`、`linux-x86_64`）。
+pub fn dev_core_subdir(target_os: &str, target_arch: &str) -> &'static str {
+    match (target_os, target_arch) {
+        ("macos", _) => "macos",
+        ("windows", "aarch64") => "windows-aarch64",
+        ("windows", _) => "windows-x86_64",
+        ("linux", "aarch64") => "linux-aarch64",
+        ("linux", _) => "linux-x86_64",
+        _ => "macos",
+    }
+}
+
+fn sibling_retrobox_core_root(repo_root: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(repo_root).ok();
+    let base = canonical.as_deref().unwrap_or(repo_root);
+    let sibling = base.parent()?.join("RetroBoxCore");
+    sibling.is_dir().then_some(sibling)
+}
+
+/// 可测试的开发仓核心目录解析：优先 `RETROBOX_CORE_DIR` 环境变量，其次同级 `../RetroBoxCore/dist/<subdir>`，
+/// 最后回退到当前仓库内的 `platforms/<subdir>`。
+pub fn dev_core_dir_for_workspace_with_env(
+    repo_root: &Path,
+    target_os: &str,
+    target_arch: &str,
+    env_core_dir: Option<&str>,
+) -> PathBuf {
+    let subdir = dev_core_subdir(target_os, target_arch);
+    if let Some(explicit) = env_core_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(explicit).join("dist").join(subdir);
+    }
+    let in_repo = repo_root.join("platforms").join(subdir);
+    if let Some(sibling) = sibling_retrobox_core_root(repo_root) {
+        let external = sibling.join("dist").join(subdir);
+        if external.is_dir() || (!in_repo.is_dir() && sibling.join("manifests/cores.json").is_file()) {
+            return external;
+        }
+    }
+    in_repo
+}
+
+/// 解析当前开发工作区的预编译 libretro 核心目录（`RETROBOX_CORE_DIR` → 同级 `RetroBoxCore/dist/<os>` → `platforms/<os>`）。
+pub fn dev_core_dir_for_workspace(
+    repo_root: &Path,
+    target_os: &str,
+    target_arch: &str,
+) -> PathBuf {
+    let env_core_dir = std::env::var("RETROBOX_CORE_DIR").ok();
+    dev_core_dir_for_workspace_with_env(repo_root, target_os, target_arch, env_core_dir.as_deref())
+}
+
+/// 可测试的开发仓随仓开源 NDS BIOS 目录解析：优先 `RETROBOX_CORE_DIR`、其次同级 `RetroBoxCore/assets/freebios`，
+/// 回退到仓内 `platforms/common/freebios/` 与 `platforms/macos/freebios/`。
+pub fn dev_freebios_dir_for_workspace_with_env(
+    repo_root: &Path,
+    env_core_dir: Option<&str>,
+) -> PathBuf {
+    if let Some(explicit) = env_core_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let root = PathBuf::from(explicit);
+        let assets = root.join("assets/freebios");
+        if assets.is_dir() {
+            return assets;
+        }
+        let dist = root.join("dist/macos/freebios");
+        if dist.is_dir() {
+            return dist;
+        }
+        return assets;
+    }
+    if let Some(sibling) = sibling_retrobox_core_root(repo_root) {
+        let assets = sibling.join("assets/freebios");
+        if assets.is_dir() {
+            return assets;
+        }
+    }
+    let platforms_root = repo_root.join("platforms");
+    let common = platforms_root.join("common/freebios");
+    if common.exists() {
+        common
+    } else {
+        platforms_root.join("macos/freebios")
+    }
+}
+
+/// 解析当前开发工作区的随仓开源 NDS BIOS 播种源目录。
+pub fn dev_freebios_dir_for_workspace(repo_root: &Path) -> PathBuf {
+    let env_core_dir = std::env::var("RETROBOX_CORE_DIR").ok();
+    dev_freebios_dir_for_workspace_with_env(repo_root, env_core_dir.as_deref())
+}
+
 /// 核心动态库解析入口：环境变量 → 当前可执行文件对应的三端打包布局 → 开发目录锚点。
 pub fn resolve_core_path_in(
     profile: &PlatformProfile,
@@ -130,6 +220,59 @@ mod tests {
     use super::*;
     use crate::platform::profile_for;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn workspace_core_and_freebios_prefer_env_then_sibling_then_in_repo() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("retrobox-core-ws-{stamp}"));
+        let retrobox = root.join("RetroBox");
+        let core_repo = root.join("RetroBoxCore");
+        std::fs::create_dir_all(retrobox.join("platforms/macos/freebios")).unwrap();
+
+        // 1. 仅 RetroBox 仓存在：回退到 platforms/<subdir>
+        assert_eq!(
+            dev_core_dir_for_workspace_with_env(&retrobox, "macos", "aarch64", None),
+            retrobox.join("platforms/macos")
+        );
+        assert_eq!(
+            dev_freebios_dir_for_workspace_with_env(&retrobox, None),
+            retrobox.join("platforms/macos/freebios")
+        );
+
+        // 2. 同级 RetroBoxCore 就绪：优先 RetroBoxCore/dist/<subdir> 与 assets/freebios
+        //    同时验证含未规范化 `..` 的 CARGO_MANIFEST_DIR 风格路径也能正确定位同级目录
+        std::fs::create_dir_all(core_repo.join("dist/macos")).unwrap();
+        std::fs::create_dir_all(core_repo.join("assets/freebios")).unwrap();
+        std::fs::create_dir_all(retrobox.join("crates/retrobox-platform")).unwrap();
+        let nested_repo_root = retrobox.join("crates/retrobox-platform/../..");
+        let expected_core_dir = std::fs::canonicalize(core_repo.join("dist/macos")).unwrap();
+        let expected_bios_dir = std::fs::canonicalize(core_repo.join("assets/freebios")).unwrap();
+        assert_eq!(
+            dev_core_dir_for_workspace_with_env(&nested_repo_root, "macos", "aarch64", None),
+            expected_core_dir
+        );
+        assert_eq!(
+            dev_freebios_dir_for_workspace_with_env(&nested_repo_root, None),
+            expected_bios_dir
+        );
+
+        // 3. RETROBOX_CORE_DIR 显式覆盖最高优先级
+        let custom = root.join("CustomCore");
+        assert_eq!(
+            dev_core_dir_for_workspace_with_env(
+                &retrobox,
+                "linux",
+                "x86_64",
+                Some(custom.to_str().unwrap())
+            ),
+            custom.join("dist/linux-x86_64")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn strip_windows_verbatim_handles_drive_unc_and_regular_paths() {

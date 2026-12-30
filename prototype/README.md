@@ -50,7 +50,7 @@ RETROBOX_DATA_DIR=/path/to/shared-folder cargo run -p retrobox-app --bin retrobo
 
 - `remote/` 是共享文件夹的本地模拟，不是网络服务
 - 没有账号服务、S3 Provider、系统安全存储或 Wi-Fi 自动发现
-- 未提供或未配置对应核心动态库时，无法启动真实游戏核心
+- 未提供或未配置对应核心动态库时，无法启动真实游戏核心（全核心源码与构建已收敛至同级 `../RetroBoxCore`，本仓保留 `prototype/scripts/` 委托入口与独立回退）
 - 未加载 ROM 时 UI 使用占位游戏封面和画面
 
 ## WebDAV / Wi-Fi 配置

@@ -1,41 +1,32 @@
-//! 模拟器核心与随仓开源 BIOS 的开发目录解析：按目标平台与架构统一收敛
-//! `CARGO_MANIFEST_DIR` 锚点（`platforms/<os>/`），打包运行走应用内置目录分支。
+//! 模拟器核心与随仓开源 BIOS 的开发目录解析：优先 `RETROBOX_CORE_DIR` 与同级
+//! `../RetroBoxCore/dist/<os>/`，缺失时回退仓内 `platforms/<os>/`，打包运行走应用内置目录分支。
 
-use retrobox_domain::platform::{resolve_core_path_in, PlatformProfile};
+use retrobox_domain::platform::{
+    dev_core_dir_for_workspace, dev_freebios_dir_for_workspace, resolve_core_path_in,
+    PlatformProfile,
+};
 use std::path::{Path, PathBuf};
 
-/// 按目标 OS / 架构解析开发仓预编译核心目录名。
-pub fn dev_core_dir_for(target_os: &str, target_arch: &str) -> PathBuf {
-    let subdir = match (target_os, target_arch) {
-        ("macos", _) => "macos",
-        ("windows", "aarch64") => "windows-aarch64",
-        ("windows", _) => "windows-x86_64",
-        ("linux", "aarch64") => "linux-aarch64",
-        ("linux", _) => "linux-x86_64",
-        _ => "macos",
-    };
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../platforms")
-        .join(subdir)
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// 开发仓内预编译 libretro 核心动态库目录（`platforms/<os>/`）。
+/// 按目标 OS / 架构解析开发仓预编译核心目录。
+pub fn dev_core_dir_for(target_os: &str, target_arch: &str) -> PathBuf {
+    dev_core_dir_for_workspace(&repo_root(), target_os, target_arch)
+}
+
+/// 开发仓内预编译 libretro 核心动态库目录（优先 `RETROBOX_CORE_DIR` / `../RetroBoxCore/dist/<os>/`，回退 `platforms/<os>/`）。
 pub fn dev_core_dir() -> PathBuf {
     dev_core_dir_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
-/// 开发仓内随仓开源 NDS BIOS 播种源（优先 `platforms/common/freebios/`，回退 `platforms/macos/freebios/`）。
+/// 开发仓内随仓开源 NDS BIOS 播种源（优先 `RETROBOX_CORE_DIR` / `../RetroBoxCore/assets/freebios/`，回退 `platforms/`）。
 pub fn dev_freebios_dir() -> PathBuf {
-    let platforms_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../platforms");
-    let common = platforms_root.join("common/freebios");
-    if common.exists() {
-        common
-    } else {
-        platforms_root.join("macos/freebios")
-    }
+    dev_freebios_dir_for_workspace(&repo_root())
 }
 
-/// 核心动态库解析顺序：环境变量 → 打包内置核心目录 → 开发仓 `platforms/<os>/`。
+/// 核心动态库解析顺序：环境变量 → 打包内置核心目录 → `../RetroBoxCore` / `platforms/<os>/`。
 pub fn resolve_core_path(profile: &PlatformProfile) -> Option<PathBuf> {
     resolve_core_path_in(profile, &dev_core_dir())
 }
@@ -137,9 +128,20 @@ mod tests {
 
     #[test]
     fn dev_core_dir_maps_desktop_platforms_and_freebios_anchor() {
-        assert!(dev_core_dir_for("macos", "aarch64").ends_with("platforms/macos"));
-        assert!(dev_core_dir_for("windows", "x86_64").ends_with("platforms/windows-x86_64"));
-        assert!(dev_core_dir_for("linux", "x86_64").ends_with("platforms/linux-x86_64"));
+        let mac = dev_core_dir_for("macos", "aarch64");
+        let win = dev_core_dir_for("windows", "x86_64");
+        let linux = dev_core_dir_for("linux", "x86_64");
+        assert!(mac.ends_with("macos"), "unexpected mac dir: {}", mac.display());
+        assert!(
+            win.ends_with("windows-x86_64"),
+            "unexpected win dir: {}",
+            win.display()
+        );
+        assert!(
+            linux.ends_with("linux-x86_64"),
+            "unexpected linux dir: {}",
+            linux.display()
+        );
         assert!(
             dev_freebios_dir().join("bios7.bin").exists(),
             "freebios 锚点失效: {}",

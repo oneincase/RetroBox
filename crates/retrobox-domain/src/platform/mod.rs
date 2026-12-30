@@ -20,7 +20,9 @@ pub use profiles::{
     SUPPORTED_EXTENSIONS,
 };
 pub use resolve::{
-    core_dir_hint_for_os, missing_core_message, resolve_core_path_in, resolve_core_path_with_exe,
+    core_dir_hint_for_os, dev_core_dir_for_workspace, dev_core_dir_for_workspace_with_env,
+    dev_core_subdir, dev_freebios_dir_for_workspace, dev_freebios_dir_for_workspace_with_env,
+    missing_core_message, resolve_core_path_in, resolve_core_path_with_exe,
     strip_windows_verbatim_prefix,
 };
 
