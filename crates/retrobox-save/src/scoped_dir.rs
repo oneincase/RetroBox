@@ -11,7 +11,7 @@ use retrobox_domain::save::{
 use retrobox_sync::sync::{SyncEngine, SyncError, SyncProvider};
 use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -444,6 +444,9 @@ pub fn restore_scoped_save_dir(
     let target = scoped_save_dir(core_save_dir, &artifact.platform, &title_id)
         .ok_or(ScopedSaveError::MissingTitleId)?;
     let files = decode_scoped_dir(&artifact.bytes)?;
+    if files.is_empty() {
+        return Err(ScopedSaveError::InvalidArchive("empty native snapshot"));
+    }
 
     let parent = target
         .parent()
@@ -457,10 +460,20 @@ pub fn restore_scoped_save_dir(
     let pid = std::process::id();
     let staging = parent.join(format!(".rb_staging.{dir_name}.{pid}.{seq}"));
     let backup = parent.join(format!(".rb_old.{dir_name}.{pid}.{seq}"));
-    let _ = fs::remove_dir_all(&staging);
-    let _ = fs::remove_dir_all(&backup);
-
-    fs::create_dir_all(&staging)?;
+    // PIDs can be reused after a crash. Never remove an older recovery copy.
+    let had_existing = match target.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => true,
+        Ok(_) => return Err(ScopedSaveError::InvalidArchive("invalid existing native directory")),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err.into()),
+    };
+    if backup.symlink_metadata().is_ok() {
+        return Err(ScopedSaveError::Io(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("recovery copy exists: {}", backup.display()),
+        )));
+    }
+    fs::create_dir(&staging)?;
     let write_res = (|| -> io::Result<()> {
         for (rel, data) in &files {
             let mut dest = staging.clone();
@@ -470,7 +483,9 @@ pub fn restore_scoped_save_dir(
             if let Some(p) = dest.parent() {
                 fs::create_dir_all(p)?;
             }
-            fs::write(dest, data)?;
+            let mut file = fs::File::create_new(dest)?;
+            file.write_all(data)?;
+            file.sync_all()?;
         }
         Ok(())
     })();
@@ -479,16 +494,30 @@ pub fn restore_scoped_save_dir(
         return Err(ScopedSaveError::Io(err));
     }
 
-    let had_existing = target.exists();
     if had_existing {
         if let Err(err) = fs::rename(&target, &backup) {
             let _ = fs::remove_dir_all(&staging);
             return Err(ScopedSaveError::Io(err));
         }
     }
+    let rollback_error = |original: &io::Error, restore: io::Error| {
+        ScopedSaveError::Io(io::Error::other(format!(
+            "{original}; restore failed ({restore}); check {} and {}",
+            target.display(), backup.display()
+        )))
+    };
     if let Err(err) = fs::rename(&staging, &target) {
         if had_existing {
-            let _ = fs::rename(&backup, &target);
+            fs::rename(&backup, &target).map_err(|e| rollback_error(&err, e))?;
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(ScopedSaveError::Io(err));
+    }
+    // A failed marker commit must not leave new data associated with the old hash.
+    if let Err(err) = write_marker(core_save_dir, &artifact.game_id, &artifact.content_hash) {
+        fs::rename(&target, &staging).map_err(|e| rollback_error(&err, e))?;
+        if had_existing {
+            fs::rename(&backup, &target).map_err(|e| rollback_error(&err, e))?;
         }
         let _ = fs::remove_dir_all(&staging);
         return Err(ScopedSaveError::Io(err));
@@ -496,7 +525,6 @@ pub fn restore_scoped_save_dir(
     if had_existing {
         let _ = fs::remove_dir_all(&backup);
     }
-    write_marker(core_save_dir, &artifact.game_id, &artifact.content_hash)?;
     Ok(files.len())
 }
 
@@ -522,9 +550,16 @@ fn write_marker(core_save_dir: &Path, game_id: &str, hash: &str) -> io::Result<(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    fs::write(&tmp, hash.as_bytes())?;
-    fs::rename(tmp, path)
+    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+    let mut file = fs::File::create_new(&tmp)?;
+    let result = file.write_all(hash.as_bytes()).and_then(|_| file.sync_all());
+    drop(file);
+    let result = result.and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 /// 将磁盘作用域目录中的增量修改刷新到 `SyncEngine`（供云同步预检使用）。
@@ -653,6 +688,55 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn empty_native_snapshot_cannot_clear_a_valid_title() {
+        let root = temp_dir("empty-native");
+        let title = "PCSA00017";
+        let dir = scoped_save_dir(&root, "psv", title).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let slot = dir.join("progress.bin");
+        fs::write(&slot, b"keep").unwrap();
+        let empty = SaveArtifact::new(
+            "game", "psv", "vita3k", NATIVE_SAVE_SLOT, b"RBDS\x01\0\0\0\0\0".to_vec(),
+        );
+        assert!(decode_scoped_dir(&empty.bytes).unwrap().is_empty());
+        assert!(restore_scoped_save_dir(&root, &root, Some(title), &empty).is_err());
+        assert_eq!(fs::read(slot).unwrap(), b"keep");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_marker_failure_restores_previous_directory_then_retries() {
+        for (platform, title, core) in [
+            ("psv", "PCSA00017", "vita3k"),
+            ("wiiu", "0005000010123400", "cemu"),
+        ] {
+            let root = temp_dir("marker-failure");
+            let dir = scoped_save_dir(&root, platform, title).unwrap();
+            let rom = root.join("game");
+            fs::create_dir_all(&dir).unwrap();
+            let slot = dir.join("progress.bin");
+            fs::write(&slot, b"new").unwrap();
+            let artifact = snapshot_scoped_save_dir(&root, platform, &rom, Some(title), "game", core)
+                .unwrap().unwrap();
+            fs::write(&slot, b"old").unwrap();
+            let original = dir.join("extra.bin");
+            fs::write(&original, b"keep").unwrap();
+            // A directory at the marker path makes the final rename fail on all three OSes.
+            let marker = marker_path(&root, "game");
+            fs::create_dir_all(&marker).unwrap();
+            let restore = || restore_scoped_save_dir(&root, &rom, Some(title), &artifact);
+            assert!(matches!(restore(), Err(ScopedSaveError::Io(_))));
+            assert_eq!(fs::read(&slot).unwrap(), b"old");
+            assert_eq!(fs::read(&original).unwrap(), b"keep");
+            fs::remove_dir(&marker).unwrap();
+            assert_eq!(restore().unwrap(), 1);
+            assert_eq!(fs::read(&slot).unwrap(), b"new");
+            assert_eq!(read_marker(&root, "game"), Some(artifact.content_hash));
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     fn fake_sfo_with_title_id(title_id: &str, title: &str) -> Vec<u8> {

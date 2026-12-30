@@ -290,6 +290,46 @@ fn commit_sram(
         .map_err(|e| format!("replace SRAM: {e}, recovery {}", pending.display()))
 }
 
+// Battery failures happen while the paused worker is still available. A native
+// snapshot is captured only after the worker has closed its files and exited.
+enum ExitFailure<T> {
+    Battery(T, String),
+    Native(String),
+}
+
+fn capture_closed_native_save(
+    library: &Arc<Mutex<GameLibrary>>,
+    engine: &Arc<Mutex<Engine>>,
+    sram_dir: &Path,
+    platform: &str,
+    id: Option<String>,
+) -> Result<Option<String>, String> {
+    let id = id.ok_or("Missing game ID")?;
+    let (rom, hint) = resolve_active_scoped_target(library, &id, platform)
+        .ok_or("Missing game path")?;
+    let save_dir = core_save_dir_for(sram_dir, platform);
+    retrobox_save::capture_scoped_save_after_exit(
+        &engine.lock().unwrap(), &save_dir, platform, &rom, hint.as_deref(), &id,
+        scoped_core_id(platform),
+    )
+    .map(|changed| changed.then_some(id))
+    .map_err(|e| e.to_string())
+}
+
+fn native_exit_failed(ui: &AppWindow, error: String) {
+    ui.set_busy(false);
+    ui.set_transition_mode("".into());
+    ui.set_app_exit_confirm_open(false);
+    ui.set_sync_status(status_name(SyncStatus::Failed));
+    ui.set_state_message("save-error".into());
+    let message = if ui.get_is_english() {
+        "Native save import failed. Check storage, then reopen the game to retry."
+    } else {
+        "原生存档入库失败。请检查存储空间和权限，再打开游戏重试。"
+    };
+    ui.set_toast(format!("{message} {error}").into());
+}
+
 fn sram_exit_failed(ui: &AppWindow, error: String) {
     ui.set_busy(false);
     ui.set_transition_mode("".into());
@@ -1623,7 +1663,7 @@ impl Session {
                             if let Some(id) = active_id.as_ref() {
                                 if let Some(bytes) = core.sram_snapshot() {
                                     if let Err(error) = write_sram_atomic(&sram_dir, id, &bytes) {
-                                        return Err((core, error));
+                                        return Err(ExitFailure::Battery(core, error));
                                     }
                                 }
                             }
@@ -1645,30 +1685,13 @@ impl Session {
                         }
                         core.shutdown_and_wait();
                         clear_active_wiiu_mods();
-                        let mut updated_id = None;
-                        if scoped_save {
-                            if let Some(id) = active_id {
-                                if let Some((rom_path, hint)) =
-                                    resolve_active_scoped_target(&library, &id, &platform)
-                                {
-                                    let platform_save_dir = core_save_dir_for(&sram_dir, &platform);
-                                    if matches!(
-                                        retrobox_save::capture_scoped_save_after_exit(
-                                            &engine.lock().unwrap(),
-                                            &platform_save_dir,
-                                            &platform,
-                                            &rom_path,
-                                            hint.as_deref(),
-                                            &id,
-                                            scoped_core_id(&platform),
-                                        ),
-                                        Ok(true)
-                                    ) {
-                                        updated_id = Some(id);
-                                    }
-                                }
-                            }
-                        }
+                        let updated_id = if scoped_save {
+                            capture_closed_native_save(
+                                &library, &engine, &sram_dir, &platform, active_id,
+                            ).map_err(ExitFailure::Native)?
+                        } else {
+                            None
+                        };
                         post_transition_update(
                             &weak_progress,
                             "exiting",
@@ -1687,7 +1710,12 @@ impl Session {
                     move |ui, runtime, result| {
                         let updated_id = match result {
                             Ok(id) => id,
-                            Err((core, error)) => {
+                            Err(ExitFailure::Native(error)) => {
+                                session_done.finish_leave(ui, runtime, false);
+                                native_exit_failed(ui, error);
+                                return;
+                            }
+                            Err(ExitFailure::Battery(core, error)) => {
                                 runtime.borrow_mut().remote = Some(core);
                                 sram_exit_failed(ui, error);
                                 return;
@@ -1779,6 +1807,7 @@ impl Session {
         if let Some(core) = remote {
             let engine = self.engine.clone();
             let library = self.library.clone();
+            let session_done = self.clone();
             let en = ui.get_is_english();
             ui.set_app_exit_confirm_open(false);
             ui.set_busy(true);
@@ -1811,7 +1840,7 @@ impl Session {
                         if let Some(id) = id.as_ref() {
                             if let Some(bytes) = core.sram_snapshot() {
                                 if let Err(error) = write_sram_atomic(&sram_dir, id, &bytes) {
-                                    return Err((core, error));
+                                    return Err(ExitFailure::Battery(core, error));
                                 }
                             }
                         }
@@ -1819,30 +1848,24 @@ impl Session {
                     core.shutdown_and_wait();
                     clear_active_wiiu_mods();
                     if retrobox_save::uses_scoped_save_dir(&platform) {
-                        if let Some(id) = id.as_ref() {
-                            if let Some((rom_path, hint)) =
-                                resolve_active_scoped_target(&library, id, &platform)
-                            {
-                                let platform_save_dir = core_save_dir_for(&sram_dir, &platform);
-                                let _ = retrobox_save::capture_scoped_save_after_exit(
-                                    &engine.lock().unwrap(),
-                                    &platform_save_dir,
-                                    &platform,
-                                    &rom_path,
-                                    hint.as_deref(),
-                                    id,
-                                    scoped_core_id(&platform),
-                                );
-                            }
-                        }
+                        capture_closed_native_save(&library, &engine, &sram_dir, &platform, id)
+                            .map_err(ExitFailure::Native)?;
                     }
                     Ok(())
                 },
                 move |ui, runtime, result| {
-                    if let Err((core, error)) = result {
-                        runtime.borrow_mut().remote = Some(core);
-                        sram_exit_failed(ui, error);
-                        return;
+                    match result {
+                        Err(ExitFailure::Native(error)) => {
+                            session_done.finish_leave(ui, runtime, false);
+                            native_exit_failed(ui, error);
+                            return;
+                        }
+                        Err(ExitFailure::Battery(core, error)) => {
+                            runtime.borrow_mut().remote = Some(core);
+                            sram_exit_failed(ui, error);
+                            return;
+                        }
+                        Ok(()) => {}
                     }
                     ui.set_busy(false);
                     ui.set_transition_mode("".into());
@@ -1953,6 +1976,30 @@ pub(crate) fn check_launch_readiness(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_capture_error_clears_exit_and_reports_failure_in_both_languages() {
+        use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+        slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("software".into()),
+        }))).unwrap();
+        let ui = AppWindow::new().unwrap();
+        for (english, text) in [(true, "Native save import failed"), (false, "原生存档入库失败")] {
+            ui.set_is_english(english);
+            ui.set_busy(true);
+            ui.set_app_exit_confirm_open(true);
+            ui.set_transition_mode("exiting".into());
+            native_exit_failed(&ui, "disk full".into());
+            assert!(!ui.get_busy());
+            assert!(!ui.get_app_exit_confirm_open());
+            assert!(ui.get_transition_mode().is_empty());
+            assert_eq!(ui.get_state_message(), "save-error");
+            assert!(ui.get_toast().contains(text));
+            assert!(ui.get_toast().contains("disk full"));
+        }
+    }
 
     #[test]
     fn sram_replace_failure_keeps_old_save_and_unique_recovery_until_retry() {

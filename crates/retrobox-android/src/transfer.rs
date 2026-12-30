@@ -325,11 +325,21 @@ mod tests {
 
     #[test]
     fn failed_native_capture_never_replaces_dirty_wiiu_directory() {
+        check_capture_failure("wiiu", "0005000010123400", "cemu");
+    }
+
+    #[test]
+    fn failed_native_capture_never_replaces_dirty_psv_directory() {
+        check_capture_failure("psv", "PCSA00017", "vita3k");
+    }
+
+    fn check_capture_failure(platform: &str, title: &str, core: &str) {
+        let id = format!("{platform}-test");
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("core-saves");
         let rom = tmp.path().join("test.wua");
-        let hint = Some("0005000010123400");
-        let folder = retrobox_save::scoped_save_dir(&dir, "wiiu", hint.unwrap()).unwrap();
+        let hint = Some(title);
+        let folder = retrobox_save::scoped_save_dir(&dir, platform, title).unwrap();
         let engine = SyncEngine::new(LocalFolderProvider::new(tmp.path().join("sync")).unwrap());
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("progress");
@@ -338,11 +348,11 @@ mod tests {
             retrobox_save::flush_disk_scoped_save_to_engine(
                 &engine,
                 &dir,
-                "wiiu",
+                platform,
                 &rom,
                 hint,
-                "wiiu-test",
-                "cemu",
+                &id,
+                core,
             )
         };
         assert!(capture().unwrap());
@@ -354,16 +364,21 @@ mod tests {
         assert!(retrobox_save::prepare_scoped_save_before_launch(
             &engine,
             &dir,
-            "wiiu",
+            platform,
             &rom,
             hint,
-            "wiiu-test",
-            "cemu"
+            &id,
+            core
         )
         .is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"second");
         std::fs::remove_file(&backups).unwrap();
         std::fs::create_dir(&backups).unwrap();
         assert!(capture().unwrap());
+        std::fs::remove_file(&file).unwrap();
+        assert!(retrobox_save::prepare_scoped_save_before_launch(
+            &engine, &dir, platform, &rom, hint, &id, core
+        ).unwrap());
+        assert_eq!(std::fs::read(file).unwrap(), b"second");
     }
 }
