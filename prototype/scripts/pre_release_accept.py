@@ -295,7 +295,10 @@ def check_macos_dist(dist_dir, version, pubkey_b64="", rc1_app=None, nes_rom=Non
     if not prov_path.is_file():
         raise RuntimeError(f"Missing core provenance manifest: {prov_path}")
     rec = json.loads(prov_path.read_text(encoding="utf-8"))
-    target_commit = app_commit or os.environ.get("GITHUB_SHA") or rec.get("commit", "")
+    rec_commit = str(rec.get("commit", ""))
+    if strict_commit and rec_commit.startswith("local-preview-"):
+        raise RuntimeError(f"Strict commit required, found preview commit: {rec_commit}")
+    target_commit = app_commit or os.environ.get("GITHUB_SHA") or rec_commit
     if not target_commit:
         raise RuntimeError("Missing app commit in provenance manifest and environment")
     if strict_commit and target_commit.startswith("local-preview-"):

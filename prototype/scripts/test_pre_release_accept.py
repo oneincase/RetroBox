@@ -67,7 +67,6 @@ class PreReleaseAcceptTests(unittest.TestCase):
             self.assertEqual(statuses["cross-platform-physical-signoff"], "PENDING")
 
     def test_macos_dist_rejects_dereferenced_symlink_and_bad_commit(self):
-        import zipfile
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp)
             app_zip = dist / "RetroBox-0.3.1-macos-arm64.app.zip"
@@ -76,8 +75,9 @@ class PreReleaseAcceptTests(unittest.TestCase):
             (dist / "core-provenance-macos-v1.json").write_text(
                 json.dumps({"commit": "local-preview-123"}), encoding="utf-8"
             )
-            with self.assertRaisesRegex(RuntimeError, "Strict commit required"):
-                accept.check_macos_dist(dist, "0.3.1", strict_commit=True)
+            with patch.dict(os.environ, {"GITHUB_SHA": "deadbeef"}):
+                with self.assertRaisesRegex(RuntimeError, "Strict commit required"):
+                    accept.check_macos_dist(dist, "0.3.1", strict_commit=True)
 
             fake_app = dist / "unpack"
             res_dir = fake_app / "RetroBox.app/Contents/Resources"
