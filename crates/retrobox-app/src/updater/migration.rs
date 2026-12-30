@@ -31,6 +31,7 @@ pub fn migrate_rc1_data(source: &Path, destination: &Path) -> Result<(), UpdateE
         || ![
             "library.tsv",
             "app-prefs-v1.json",
+            "local",
             "core-saves",
             "sram",
             "saves",
@@ -98,6 +99,26 @@ mod tests {
         assert!(migrate_rc1_data(&old, &new).is_err());
         assert_eq!(fs::read(new.join("library.tsv")).unwrap(), b"newer");
         assert_eq!(fs::read(old.join("library.tsv")).unwrap(), b"library.tsv");
+    }
+
+    #[test]
+    fn rc1_slot_only_backup_is_a_valid_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("rc1");
+        let new = dir.path().join("new");
+        fs::create_dir_all(old.join("local")).unwrap();
+        for ext in ["sav", "meta"] {
+            fs::write(old.join(format!("local/nes-game_slot1.{ext}")), ext).unwrap();
+        }
+        migrate_rc1_data(&old, &new).unwrap();
+        assert_eq!(
+            fs::read(new.join("local/nes-game_slot1.sav")).unwrap(),
+            b"sav"
+        );
+        assert_eq!(
+            fs::read(new.join("local/nes-game_slot1.meta")).unwrap(),
+            b"meta"
+        );
     }
 
     #[cfg(unix)]

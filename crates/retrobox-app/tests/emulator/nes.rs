@@ -46,3 +46,7 @@ fn legal_ines_header_is_the_runtime_load_boundary() {
     assert_eq!(&fs::read(&path).unwrap()[..4], b"NES\x1a");
     let _ = fs::remove_file(path);
 }
+
+#[cfg(target_os = "macos")]
+#[path = "rc1_migration.rs"]
+mod rc1_migration;

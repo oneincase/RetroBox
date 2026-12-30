@@ -28,3 +28,16 @@ $p.ExitCode
 ## 验收与退回
 
 离线启动新版，确认库数量、游戏路径、偏好、SRAM、即时槽及 Wii U / PSV 原生存档。读最新档后另存，完全退出并重启读档。确认无误后再恢复账号和同步。失败时退出新版，单独保存新进度，恢复旧环境变量并用旧版打开未修改的原数据。不要用旧进度覆盖云端新档。
+
+## 公开 RC1 核心进程复验（2026-12-30）
+
+从 [beta-latest](https://github.com/oneincase/RetroBox/releases/tag/beta-latest) 取得 macOS arm64 的 0.3.1-rc.1 应用 ZIP（Release ID 499231045，提交 68ba877a），SHA-256 为 `035e7d771d3eade3db914462ef69a94fc1b90666a12ef4056f77968f8d8f621b`。核对发布摘要并通过本机 codesign 严格检查。使用解压后的原程序及随包 FCEUmm 2423a0b 运行游戏，新版使用本机调试程序及 FCEUmm e13f3b0210。
+
+| 本机 NES 样本 | 即时状态字节 | 电池存档字节 | 迁移读档与重启复读 |
+|---|---:|---:|---|
+| Nova the Squirrel | 58092 | 32768 | 通过 |
+| BabelBlox | 574726 | 524800 | 通过 |
+
+[验收用例](../crates/retrobox-app/tests/emulator/rc1_migration.rs)用公开程序的核心子进程运行 480 帧，取即时状态与电池快照。测试按旧版的 local 槽位、秒级时间戳和 sram 格式写入隔离目录。通过新版迁移命令、槽位兼容性校验和核心恢复后，电池内容逐字节一致，首帧与旧版继续运行的同一帧一致。另运行 90 帧，保存到槽 2，重启核心进程并再次比对画面。原槽和电池文件保持不变。未通过旧版 GUI 点击保存，未验证最终签名新版安装界面。
+
+复测时指定 `RETROBOX_RC1_APP` 为校验后的 .app 绝对路径，`RETROBOX_NES_ROM` 为本机合法游戏路径，取消 `RETROBOX_NES_CORE` 覆盖，准备好新版开发核心。运行 `cargo test --locked -p retrobox-app --test nes_runtime public_worker_to_current_restart -- --ignored --nocapture`。游戏和存档均不入库。
