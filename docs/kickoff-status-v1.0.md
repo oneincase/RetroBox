@@ -1,5 +1,13 @@
 # RetroBox 开工状态 v1.0
 
+## `0.3.1-rc.2` 公开预发布与官网/文档同步（2026-12-30）
+
+- **公开预发布物与核心归档对齐**：
+  - 核心仓库 `oneincase/RetroBoxCore` [`cores-v2026.12.30-rc.1`](https://github.com/oneincase/RetroBoxCore/releases/tag/cores-v2026.12.30-rc.1)（提交 `0f1b4dc9fb37d1fb2966a97d5b99d9b77e89bb11`）已由 Draft 切换为**公开预发布（`isDraft: false, isPrerelease: true`）**并更新四端 26 核心归档说明与 SHA-256 摘要表。
+  - 主仓库提交 `7a6bc937a7e9b5437deb210129d5622707024e6f` 通过本机 macOS ARM64 私签暂存（[`ci-macos-local.sh`](../prototype/scripts/ci-macos-local.sh) `stage 0.3.1-rc.2`）与远端 [`release.yml` 运行 `52697524856`](https://github.com/oneincase/RetroBox/actions/runs/52697524856) 构建并验证全 7 项分发包（macOS arm64 DMG/app.zip 本机私签、Windows x86_64 NSIS/便携 ZIP、Linux x86_64 AppImage/tar.gz 及 Android ARM64 `versionCode 13` 正式签名 APK，签名指纹 `5557c8b4f3c1...`）；清理旧 RC1 资产、空草稿及内部交接草稿后公开发布至 [`beta-latest`](https://github.com/oneincase/RetroBox/releases/tag/beta-latest)（`isDraft: false, isPrerelease: true`，Git 标签 `refs/tags/beta-latest` 同步修正为 `7a6bc93`）。
+  - 下载并实测校验 [`release-v1.json`](https://github.com/oneincase/RetroBox/releases/download/beta-latest/release-v1.json)（Ed25519 签名、`channel: "beta"`, `min_updater_version: "0.3.1-rc.2"`）与全部 7 个公开 URL 的 HTTP 200、`Content-Length` 及 SHA-256（`sign-release-manifest.py --verify` 7 产物全通）；同时保持 `/releases/latest` 暂不挂载预发布版本（符合 `updater.rs` 稳定频道规则）。
+- **官网与文档同步更新**：同步更新 [README](../README.md)、[静态官网](index.html)（升级 Hero 徽章、7 产物下载链接、Android 官方签名 APK 卡片、`?v=rc2-1` 参数、RC1 迁移提示与 macOS 私签说明）、[官网部署说明](website-deployment-v1.0.md)、[发布复审](release-review-0.3.1-v1.0.md)、[最终开发计划](final-development-plan-v1.0.md) 与 [核心说明](../prototype/CORES.md)，随后在合入 `main` 后运行 [`pages.yml`](../.github/workflows/pages.yml) 更新线上 GitHub Pages。
+
 ## 主页「最近游玩」上限收口与同游戏去重修复（2026-12-30）
 
 - 抽离桌面端与 Android 共用的主页最近游玩领域模块 [`retrobox-domain::recent`](../crates/retrobox-domain/src/recent.rs)（`HOME_RECENT_LIMIT = 20`、`canonical_game_title`、`select_home_recent_indices`）：
@@ -24,7 +32,7 @@
   - **Windows x86_64（`0.3.1`交叉编译 + CrossOver `RetroBoxQA` 隔离瓶验证）**：使用 `cargo xwin`（`WinSDK 10.0.22621`）产出的 `RetroBox.exe`（52M PE32+）搭配锁定 `cores-v2026.12.30-rc.1` 26 枚 `.dll` 与便携布局实测通过：`--verify-release-build` 验签退出码 0；1280×720 GUI 启动渲染（Apple M5 Vulkan + Slint 软件后备，识别 `核心 28/28` 与 `FreeBIOS`）；`runtime_smoke.exe` 全 26 枚 Windows `.dll`（29 平台探测）通过 ABI 探针；`windows_install_tests.exe` `1 passed, 0 failed, 1 ignored`（`interrupted_upgrade` 通过、`ntfs_disk_full` 忽略）；`updater::tests` `12 passed, 1 failed`（仅 `portable_helper_preserves_user_files_and_restores_on_launch_error` 因 Wine 瓶内未装 `rustc` 报 `NotFound`）；实核与即时档往返通过 `fceumm`、`melonds`、`gambatte`、`mgba`、`snes9x`、`genesis_plus_gx`、`ruffle`（Wine 下 Apple M5 Vulkan）及内嵌 `Temurin-21.0.13.1+2-LTS`；**已知限定**：`freej2me` 经 `javaw` 读取 `Status 1` 后在无头 Wine Java AWT 管道阻塞超时，macOS 本机 `makensis` 打包 160 MB 载荷发生 `std::bad_alloc`（本轮 Windows 验收基于便携目录执行）；
   - **Linux x86_64**：本轮已按用户明确要求跳过本机测试验证（`pre_release_accept.py --skip-linux` 记为 `SKIP`；四端核心锁 `cores-v2026.12.30-rc.1` 与 CI 编译链路先前回合已通过）；
   - **WebDAV HTTPS 轮换**：三阶段累计写入 3/4/5 次全部通过。
-- **待完成（阻断正式放行）**：实体 `16 KiB` 内核页 Android 机型实测与真机跨端同步（`SAVE-01..05`）；Windows 实体硬件 NSIS 安装包制作/回滚与 `freej2me` Windows 原生交互；Linux 实机交互验收（本轮已跳过）；最终发布提交签收、7 产物 `release-v1.json` 验签及按需决定是否补齐 macOS 公证前，`cores-v2026.12.30-rc.1` 草稿与正式 Release 暂不对外公开。
+- **待完成（阻断正式 `v0.3.1` / `Latest` 放行；`cores-v2026.12.30-rc.1` 与 `beta-latest` `0.3.1-rc.2` 现已作为公开预发布版本对外开放）**：实体 `16 KiB` 内核页 Android 机型实测与真机跨端同步（`SAVE-01..05`）；Windows 实体硬件 NSIS 安装包制作/回滚与 `freej2me` Windows 原生交互；Linux 实机交互验收（本轮已跳过）；最终 `v0.3.1` 提交签收、7 产物 `release-v1.json` 稳定频道验签及按需决定是否补齐 macOS 公证。
 
 ## 本机 macOS 验收（2026-12-30）
 

@@ -4,9 +4,9 @@
 
 # RetroBox
 
-[![进入 RetroBox 官网](https://img.shields.io/badge/RetroBox-进入官网%20↗-ff855c?style=for-the-badge)](https://oneincase.github.io/RetroBox/) [![下载 RC1](https://img.shields.io/badge/下载-0.3.1%20RC1-75dfcc?style=for-the-badge)](https://oneincase.github.io/RetroBox/#download)
+[![进入 RetroBox 官网](https://img.shields.io/badge/RetroBox-进入官网%20↗-ff855c?style=for-the-badge)](https://oneincase.github.io/RetroBox/) [![下载 RC2](https://img.shields.io/badge/下载-0.3.1%20RC2-75dfcc?style=for-the-badge)](https://oneincase.github.io/RetroBox/#download)
 
-**Rust + Slint 跨平台复古游戏模拟器 · 0.3.1 RC1（桌面端）/ Android ARM64 全平台对齐**
+**Rust + Slint 跨平台复古游戏模拟器 · 0.3.1 RC2（桌面三端 + Android ARM64 全量核心公测）**
 
 独立核心进程隔离 · 硬件渲染 / 120Hz 插帧与色彩管理 · 局域网双人联机 · 端到端加密云同步 · 28 平台 / 26 核心全端覆盖
 
@@ -28,21 +28,21 @@
 
 ## 下载安装
 
-**[0.3.1-rc.1 发布说明](https://github.com/oneincase/RetroBox/releases/tag/beta-latest)** · Beta 频道候选版。每个平台任选一个安装包。升级前请在游戏内保存进度，退出 RetroBox 并备份重要存档。
+**[0.3.1-rc.2 发布说明](https://github.com/oneincase/RetroBox/releases/tag/beta-latest)** · Beta 频道公测候选版（含全 7 产物、[Ed25519 签名更新清单 `release-v1.json`](https://github.com/oneincase/RetroBox/releases/download/beta-latest/release-v1.json) 与公开核心归档 [`RetroBoxCore 2026.12.30-rc.1`](https://github.com/oneincase/RetroBoxCore/releases/tag/cores-v2026.12.30-rc.1)）。每个平台任选一个安装包；升级前请在游戏内保存进度，退出 RetroBox 并备份重要存档。
 
-| 系统 | 推荐下载 | 其他格式 |
+| 系统 | 推荐下载 | 其他格式 / 说明 |
 |---|---|---|
-| macOS · Apple Silicon | [DMG](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-macos-arm64.dmg) | [应用 ZIP](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-macos-arm64.app.zip) |
-| Windows · x86_64 | [安装版 EXE](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-windows-x86_64-setup.exe) | [便携版 ZIP](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-windows-x86_64-portable.zip) |
-| Linux · x86_64 | [AppImage](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-linux-x86_64.AppImage) | [tar.gz](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-linux-x86_64.tar.gz) |
-| Android · ARM64 | [Actions 工作流构建](https://github.com/oneincase/RetroBox/actions/workflows/android.yml) | [本地源码构建指南](./platforms/android/README.md) |
+| macOS · Apple Silicon | [DMG](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-macos-arm64.dmg) | [应用 ZIP](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-macos-arm64.app.zip) |
+| Windows · x86_64 | [安装版 EXE](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-windows-x86_64-setup.exe) | [便携版 ZIP](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-windows-x86_64-portable.zip) |
+| Linux · x86_64 | [AppImage](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-linux-x86_64.AppImage) | [tar.gz](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-linux-x86_64.tar.gz) |
+| Android · ARM64 | [官方签名 APK（versionCode 13）](https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-android-arm64.apk) | [Actions 工作流构建](https://github.com/oneincase/RetroBox/actions/workflows/android.yml) · [本地构建指南](./platforms/android/README.md) |
 
-- **macOS**　打开 DMG，将 RetroBox 拖入“应用程序”。本次仅支持 M 系列芯片。
-- **Windows**　便携版请完整解压到可写目录，运行 `RetroBox.exe`。升级时保留 `data` 和 `portable.txt`。
-- **Linux**　为 AppImage 添加执行权限后运行。若无法挂载，解压 tar.gz 并运行 `RetroBox.AppDir/AppRun`。
-- **Android**　`main` 分支已完成 **26 核心 / 28 平台**全量追平并在真机实测通过；暂未随 `0.3.1-rc.1` 上传预编译签名 APK，可在 `RetroBox Android ARM64` 工作流或本地运行 [`build-android.sh`](./prototype/scripts/build-android.sh) 构建安装。
+- **macOS**　打开 DMG，将 RetroBox 拖入“应用程序”。仅支持 Apple Silicon（M 系列芯片）。当前包为本机私签（`adhoc`，未含 Apple Developer ID 公证）；若系统拦截，请在“系统设置 → 隐私与安全性”允许运行，或执行 `xattr -dr com.apple.quarantine`。
+- **Windows**　支持安装版 EXE 与便携版 ZIP；便携版请完整解压到可写目录并运行 `RetroBox.exe`，升级时保留 `data` 和 `portable.txt`。
+- **Linux**　为 AppImage 添加执行权限后运行。若无法挂载，解压 `tar.gz` 并运行 `RetroBox.AppDir/AppRun`（本轮通过 CI 构建与核心溯源校验，物理机交互验收跳过）。
+- **Android**　随 `0.3.1-rc.2` 首次公开发布全 **26 核心 / 28 平台**官方签名 APK（`com.retrobox`、`versionCode 13`，发行证书 SHA-256：`5557c8b4f3c10bd99ac20d7011e0c16cb1e91b611cd8b192e196d858e0fad4c8`）。同证书正式包可直接覆盖升级保档；旧测试证书构建包不可直接覆盖，需保留存档或单独安装。
 
-**Linux tar.gz 版从 RC1 升级时请手动迁移。** 退出程序，独立备份实际数据目录，在新目录解压新版，复制原有数据和便携标记，验证读档后再清理旧版。请勿用 RC1 原地更新。新版更新器仅支持独立的 `RetroBox.AppDir`，保留顶层和 `usr/bin` 下的 `data` 与 `portable.txt`。原地升级前请预留复制空间。需回退时先退出并备份最新进度，移开新目录，核对同级隐藏目录 `.retrobox-rollback-*/previous` 的版本和数据，再将对应的 `previous` 移回并改名为 `RetroBox.AppDir`。
+**桌面端从 `0.3.1-rc.1` 升级请手动迁移。** `0.3.1-rc.2` 起将签名清单的 `min_updater_version` 设为 `0.3.1-rc.2`，旧版 `0.3.1-rc.1` 会拒绝自动原地更新。请先退出程序并独立备份完整数据目录，下载 `0.3.1-rc.2` 到独立目录后按 [`docs/rc1-migration-v1.0.md`](./docs/rc1-migration-v1.0.md) 恢复原数据，确认读档正常后再清理旧版；Linux `tar.gz` 请勿用 RC1 原地更新，新版更新器仅支持独立的 `RetroBox.AppDir`，回退可核对 `.retrobox-rollback-*/previous` 目录。
 
 首次使用时，在游戏库添加游戏目录（Android 支持文件与目录批量扫描导入，含 Wii U NUS / Loadiine 与 PS Vita 标题目录），并在核心设置中检查 BIOS。安装包不含商业游戏、商业 BIOS 或密钥。PS Vita 固件位于 BIOS 目录下 `vita3k/firmware.pup`、`vita3k/preinst.pup` 与可选 `vita3k/font.pup`；PS2 BIOS 置于 `pcsx2/bios/`，Wii U 光盘密钥置于 `Cemu/keys.txt`。
 
@@ -50,7 +50,7 @@
 
 - **Android ARM64 全量追平 28 平台 / 26 核心并完成真机验收**：在原 21 核心基础上新增构建与适配 **PS2（`PCSX2`）**、**Wii U（`Cemu`）**、**PS Vita（`Vita3K`）**、**Flash（`Ruffle`）** 与 **Java J2ME（`FreeJ2ME`，独立 `:j2me` 服务进程）**，补齐 PS2 `VK_KHR_push_descriptor` → `GLES >= 3.1` → `SW` 协商、Vita3K 字体兼容补丁、Ruffle Bionic TLS 安全卸载及默认横屏锁定；已在 **小米 15（Android 17 / Adreno 830）** 完成推送 ROM/BIOS 后全 5 新增核心（含 PS2 硬件 Vulkan 60 FPS、`slot=99` 自动续档、Wii U `切屏·GamePad`）与 `am instrument OK (15 tests)` 实机闭环。
 - **桌面端渲染、色彩、插帧与音频加固**：接入 macOS Core Graphics / Windows WCS 显示器 `33³` 3D LUT SDR 校色及饱和度/对比度/伽马调节；升级 3 级金字塔 **Metal Flow 120Hz** 高刷插帧节律与静止 HUD 保护；新增 Wii U 图形包按游戏树形分类配置、3DS 出厂上下双屏与全平台无滤镜默认配置、桌面库/封面批量清理，以及 Ruffle 浮点限幅、PPSSPP 突跳平滑、Citra 突发缓冲与 Vita3K 纹理哈希校验。
-- **0.3.1 RC1 发行与 v0.4 联机页面改造**：延续 PSV/街机 ZIP 启动修复、同帧纹理复用、统一六包 Ed25519 签名清单，并在桌面与 Android 对齐顶栏第 3 项 **`联机`** 主页签（自动扫描局域网房间、`+ 创建房间` 自动推荐可联机库游戏与单独指定 ROM、Android 离线 `Camera2`/相册扫码入房与严格 `<= 1` 单层弹框规范），已完成 Mac ↔ 小米 15 无线局域网实机发现、SAS 核对与锁步对战验证。
+- **0.3.1 RC2 公测发行、四端 7 产物签名清单与主页「最近游玩」修复**：公开发布 [`RetroBoxCore 2026.12.30-rc.1`](https://github.com/oneincase/RetroBoxCore/releases/tag/cores-v2026.12.30-rc.1) 四端全量 26 核心归档，完成 `0.3.1-rc.2`（`beta-latest`）桌面六包 + Android 正式签名 APK 全 7 产物 Ed25519 签名清单、`min_updater_version = 0.3.1-rc.2` 与 Unix 原子交换文件锁瞬态重试加固；桌面与 Android 主页统一通过 `retrobox-domain::recent` 将「最近游玩」限制在 20 条并按同游戏最新记录去重；延续顶栏第 3 项 **`联机`** 主页签、局域网房间自动发现/建房、`Camera2`/相册离线扫码及 Mac ↔ 小米 15 无线锁步对战闭环。
 
 [22 个核心的帧率与内存实测](./docs/core-performance-soak-v1.0.md) · [原始采样](./docs/core-performance-samples-v1.0.csv)
 
@@ -92,10 +92,10 @@
 
 | 目标端 | 运行与打包形态 | 状态 |
 |---|---|---|
-| **macOS (Apple Silicon arm64)** | `.app` + `.dmg`（Metal / Vulkan via MoltenVK + 内置 JRE） | 桌面与打包 CI 通过，已完成[部分核心十分钟实测](./docs/core-performance-soak-v1.0.md) |
-| **Windows (x86_64)** | 便携 `.zip` + NSIS `.exe`（D3D11 / Vulkan + 内置 JRE） | 桌面与打包 CI 通过，实机验收待完成 |
-| **Linux (x86_64)** | `.tar.gz` + `.AppImage`（OpenGL / Vulkan + 内置 JRE） | 桌面与打包 CI 通过，实机验收待完成 |
-| **Android (ARM64 arm64-v8a)** | Debug/Release APK & AAB（OpenGL ES 3.2 / Vulkan + `:j2me` 隔离服务） | 源码构建与 CI 就绪，**全 26 核心 / 28 平台对齐**并已在 `RetroBoxA0` 与 **小米 15（Adreno 830）** 完成实机验证；`16 KiB` 页真机与正式签名发行包待完成（[Android 指南](./platforms/android/README.md)） |
+| **macOS (Apple Silicon arm64)** | `.app` + `.dmg`（Metal / Vulkan via MoltenVK + 内置 JRE） | `0.3.1-rc.2` 本机私签发布包（未公证）已公开，已完成[部分核心十分钟实测](./docs/core-performance-soak-v1.0.md) |
+| **Windows (x86_64)** | 便携 `.zip` + NSIS `.exe`（D3D11 / Vulkan + 内置 JRE） | CI 与打包发布已通过，CrossOver 完成便携阶段、26 核心 ABI 与 7 核心读档实测；物理机 NSIS 与原生 FreeJ2ME 待补验 |
+| **Linux (x86_64)** | `.tar.gz` + `.AppImage`（OpenGL / Vulkan + 内置 JRE） | CI 编译、`GLIBC <= 2.35` 与包体发布通过，本轮按计划跳过物理机实测 |
+| **Android (ARM64 arm64-v8a)** | 签名 APK + AAB（OpenGL ES 3.2 / Vulkan + `:j2me` 隔离服务） | **`0.3.1-rc.2`（`versionCode 13`）正式签名 APK 已随 Release 公开发布**；全 26 核心 / 28 平台已在 `RetroBoxA0` 与 **小米 15（Adreno 830）** 完成实机验证与 `10 -> 11` 同签名保档升级，物理 `16 KiB` 页真机回归待补齐（[Android 指南](./platforms/android/README.md)） |
 | **iOS** | 保留跨平台内核与同步接口 | 规划于 `v0.4+` |
 
 <details>
@@ -185,7 +185,7 @@ RetroBox/ (与同级 RetroBoxCore/ 配合维护全 26 枚 Libretro 核心)
 
 - **进度与规范**：[项目分析与改进建议](./docs/project-analysis-and-recommendations-v1.0.md) · [开工状态](./docs/kickoff-status-v1.0.md) · [最终开发计划](./docs/final-development-plan-v1.0.md) · [开发任务 Backlog](./docs/final-development-backlog-v1.0.md)
 - **平台与核心**：[核心说明](./prototype/CORES.md) · [Android 指南](./platforms/android/README.md) · [第三方组件许可](./platforms/THIRD_PARTY.md) · [v0.3 平台适配](./docs/platform-adaptation-plan-v0.3.md) · [PSV / Cemu 接入](./docs/v0.3-psv-cemu-integration-plan-v1.0.md) · [渲染后端适配](./docs/rendering-backend-fit-v1.0.md)
-- **界面与同步**：[Slint UI 规格 v0.3](./docs/slint-component-spec-v0.3.md) · [端到端加密云同步设计](./docs/sync-design-v1.0.md)
+- **界面与同步**：[Slint UI 规格 v0.4](./docs/slint-component-spec-v0.4.md) · [Slint UI 规格 v0.3](./docs/slint-component-spec-v0.3.md) · [端到端加密云同步设计](./docs/sync-design-v1.0.md)
 
 ## 开源许可
 

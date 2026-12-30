@@ -7,8 +7,8 @@
   <meta name="description" content="RetroBox 是开源的跨平台复古游戏模拟器，覆盖 macOS、Windows、Linux 与 Android ARM64 的 28 个平台 / 26 枚核心，支持独立隔离、高刷插帧、色彩管理与端到端加密同步。">
   <title>RetroBox · 跨平台复古游戏模拟器</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2036%2028%22%3E%3Cpath%20fill%3D%22%23ff8057%22%20d%3D%22M6%202h8v3h8V2h8v3h3v6h3v14h-3v3h-6v-3h-3v-3H12v3H9v3H3v-3H0V11h3V5h3z%22/%3E%0A%20%20%20%20%3Cpath%20fill%3D%22%2316172e%22%20d%3D%22M8%209h3v3h3v3h-3v3H8v-3H5v-3h3zm14%205h4v4h-4zm5-5h4v4h-4z%22/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="site.css?v=rc1-3">
-  <script src="site.js?v=rc1-3" defer></script>
+  <link rel="stylesheet" href="site.css?v=rc2-1">
+  <script src="site.js?v=rc2-1" defer></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -39,7 +39,7 @@
   </header>
   <main class="wrap hero">
     <div class="intro">
-      <a class="label release" href="https://github.com/oneincase/RetroBox/releases/tag/beta-latest"><i></i>开源跨平台模拟器 <small>0.3.1 RC1 · 28 平台 ↗</small></a>
+      <a class="label release" href="https://github.com/oneincase/RetroBox/releases/tag/beta-latest"><i></i>开源跨平台模拟器 <small>0.3.1 RC2 · 28 平台 ↗</small></a>
       <h1>经典游戏，<br><em>随时接着玩。</em></h1>
       <p>把 28 个平台的游戏装进一个游戏库。<br>即时存档、高刷插帧与色彩管理，桌面与 Android 都能继续。</p>
       <div class="buttons">
@@ -120,7 +120,7 @@
 <section id="faq" class="wrap block">
   <div class="label">03 / FAQ</div><h2>常见问题</h2>
   <details><summary>安装后，如何开始游戏？</summary><p>桌面端在游戏库中添加目录，Android 端通过系统文件选择器或「扫描文件夹」批量导入（支持 Wii U NUS / Loadiine 与 PS Vita 标题目录）。RetroBox 不附带商业 ROM 或商业 BIOS，请自行准备有权使用的文件，并在核心设置中检查必需固件。</p></details>
-  <details><summary>支持 Android 手机与平板吗？如何安装？</summary><p>支持。Android ARM64 现已与桌面端对齐全部 28 平台 / 26 核心（含 PS2、Wii U、PS Vita、Flash 与 Java J2ME），支持触屏虚拟按键、外接手柄与局域网联机，并在旗舰真机完成全核实测。可通过 GitHub Actions 手动运行 <code>RetroBox Android ARM64</code> 工作流或参照文档源码编译安装 APK。</p></details>
+  <details><summary>支持 Android 手机与平板吗？如何安装？</summary><p>支持。Android ARM64 现已与桌面端对齐全部 28 平台 / 26 核心（含 PS2、Wii U、PS Vita、Flash 与 Java J2ME），支持触屏虚拟按键、外接手柄与局域网联机，并在旗舰真机完成实测。现可在下方下载区直接获取 <code>0.3.1-rc.2</code> 官方签名 APK，也可通过 GitHub Actions 手动运行 <code>RetroBox Android ARM64</code> 或按文档源码构建。</p></details>
   <details><summary>PS Vita、PS2 与 Wii U 的固件放在哪里？</summary><p>在 BIOS 目录下分别放入：<code>vita3k/firmware.pup</code> 与 <code>vita3k/preinst.pup</code>（可选字体包 <code>vita3k/font.pup</code>）、PS2 BIOS 文件至 <code>pcsx2/bios/</code>，以及 Wii U 密钥文件至 <code>Cemu/keys.txt</code>。Android 端可在设置「核心与 BIOS」直接导入并实时体检。</p></details>
   <details><summary>可以在电脑之间或与手机继续同一个进度吗？</summary><p>可以。两台设备配置同一个 WebDAV 存储并完成配对后，先在原设备同步存档，再在另一台设备同步并载入；也支持同局域网快速扫码配对与 QUIC 双人联机。即时存档依赖模拟核心，跨端建议优先同步电池/记忆卡等原生存档。</p></details>
   <details><summary>所有游戏都支持即时存档和多人游玩吗？</summary><p>即时存档取决于核心支持（例如 Java J2ME 与部分平台仅保留原生存档或禁用即时档）。桌面与 Android 均支持 P1–P4 手柄指派，实际可游玩人数取决于游戏本身，且每个平台均可独立定制键盘与手柄映射。</p></details>
@@ -130,35 +130,37 @@
   <div class="wrap">
     <div class="label">04 / DOWNLOAD</div>
     <h2>获取 RetroBox</h2>
-    <p>桌面端提供 0.3.1 RC1 六格式候选安装包；主分支另已更新 Android ARM64 全 26 核心追平、显示器 SDR 校色与 Metal Flow 120Hz 插帧。<br>升级前请退出应用并备份存档，已安装的桌面用户可在 Beta 频道检查更新。</p>
+    <p>全端公开发布 0.3.1 RC2 七项签名候选包（桌面六包 + Android ARM64 APK），26 枚核心对齐 28 个平台并附 Ed25519 签名清单（含显示器 SDR 校色、Metal Flow 120Hz 插帧与最近游玩 20 条去重优化）。<br>升级前请退出应用并备份存档；0.3.1 RC1 桌面旧版需手动下载新版按迁移说明覆盖，Android 同证书包可直接覆盖保档。</p>
     <ul class="downloads">
       <li>
-        <h3><svg viewBox="0 0 24 24"><path d="M18 1q-5 .4-5.5 5Q17 6 18 1M20 8c-3-4-6-1-8-1S6 4 3.5 9s2 14 5 14c2 0 2-1 4-1s3 1 4 1q3 0 5-6c-4-2-5-6-1.5-9"/></svg>macOS</h3><span>Apple Silicon · 0.3.1 RC1</span>
-        <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-macos-arm64.dmg" aria-label="下载 macOS DMG"><svg aria-hidden="true"><use href="#get"/></svg>DMG</a>
-        <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-macos-arm64.app.zip" aria-label="下载 macOS 应用 ZIP">应用 ZIP ↓</a>
-        <p>打开 DMG，将 RetroBox 拖入“应用程序”。本次仅支持 M 系列芯片。</p>
+        <h3><svg viewBox="0 0 24 24"><path d="M18 1q-5 .4-5.5 5Q17 6 18 1M20 8c-3-4-6-1-8-1S6 4 3.5 9s2 14 5 14c2 0 2-1 4-1s3 1 4 1q3 0 5-6c-4-2-5-6-1.5-9"/></svg>macOS</h3><span>Apple Silicon · 0.3.1 RC2</span>
+        <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-macos-arm64.dmg" aria-label="下载 macOS DMG"><svg aria-hidden="true"><use href="#get"/></svg>DMG</a>
+        <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-macos-arm64.app.zip" aria-label="下载 macOS 应用 ZIP">应用 ZIP ↓</a>
+        <p>打开 DMG，将 RetroBox 拖入“应用程序”。仅支持 M 系列芯片；当前为本机私签（未公证），首次打开如遇拦截请在“隐私与安全性”允许运行。</p>
       </li>
       <li>
-        <h3><svg viewBox="0 0 24 24"><path d="M1 4l9-1.3V11H1zm11-1.6L23 1v10H12zM1 13h9v8.3L1 20zm11 0h11v10l-11-1.5z"/></svg>Windows</h3><span>x86_64 · 0.3.1 RC1</span>
-        <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-windows-x86_64-setup.exe" aria-label="下载 Windows 安装版 EXE"><svg aria-hidden="true"><use href="#get"/></svg>安装版 EXE</a>
-        <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-windows-x86_64-portable.zip" aria-label="下载 Windows 便携版 ZIP">便携版 ZIP ↓</a>
-        <p>便携版请完整解压到可写目录，运行 <code>RetroBox.exe</code>。升级时保留 <code>data</code> 和 <code>portable.txt</code>。</p>
+        <h3><svg viewBox="0 0 24 24"><path d="M1 4l9-1.3V11H1zm11-1.6L23 1v10H12zM1 13h9v8.3L1 20zm11 0h11v10l-11-1.5z"/></svg>Windows</h3><span>x86_64 · 0.3.1 RC2</span>
+        <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-windows-x86_64-setup.exe" aria-label="下载 Windows 安装版 EXE"><svg aria-hidden="true"><use href="#get"/></svg>安装版 EXE</a>
+        <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-windows-x86_64-portable.zip" aria-label="下载 Windows 便携版 ZIP">便携版 ZIP ↓</a>
+        <p>安装版支持向导安装与回滚恢复；便携版请完整解压到可写目录并运行 <code>RetroBox.exe</code>，升级时保留 <code>data</code> 和 <code>portable.txt</code>。</p>
       </li>
       <li>
-        <h3><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 0C5 0 9 6 5 11l-3 6 2-1-3 5 6 2 3-1h4l3 1 6-2-3-5 2 1-3-6c-4-5 0-11-7-11M9 5h2v2H9zm4 0h2v2h-2zm-4 4 3-1 3 1-3 2zm0 2 3 1 3-1 2 6-3 3h-4l-3-3z"/></svg>Linux</h3><span>x86_64 · 0.3.1 RC1</span>
-        <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-linux-x86_64.AppImage" aria-label="下载 Linux AppImage"><svg aria-hidden="true"><use href="#get"/></svg>AppImage</a>
-        <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.1-linux-x86_64.tar.gz" aria-label="下载 Linux tar.gz">tar.gz ↓</a>
-        <p>为 AppImage 添加执行权限后运行。若无法挂载，解压 tar.gz 并运行 <code>RetroBox.AppDir/AppRun</code>。</p>
+        <h3><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 0C5 0 9 6 5 11l-3 6 2-1-3 5 6 2 3-1h4l3 1 6-2-3-5 2 1-3-6c-4-5 0-11-7-11M9 5h2v2H9zm4 0h2v2h-2zm-4 4 3-1 3 1-3 2zm0 2 3 1 3-1 2 6-3 3h-4l-3-3z"/></svg>Linux</h3><span>x86_64 · 0.3.1 RC2</span>
+        <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-linux-x86_64.AppImage" aria-label="下载 Linux AppImage"><svg aria-hidden="true"><use href="#get"/></svg>AppImage</a>
+        <a class="link" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-linux-x86_64.tar.gz" aria-label="下载 Linux tar.gz">tar.gz ↓</a>
+        <p>为 AppImage 添加执行权限后运行；若无法挂载，解压 tar.gz 并运行 <code>RetroBox.AppDir/AppRun</code>（RC1 用户请按迁移说明手动迁移）。</p>
       </li>
       <li>
-        <h3><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2m0 3v12h10V5zm4 14h2v1.5h-2z"/></svg>Android</h3><span>ARM64 · 26 核心全对齐</span>
-        <a class="button primary" href="https://github.com/oneincase/RetroBox/actions/workflows/android.yml" aria-label="前往 Android 构建工作流">Actions 构建 ↗</a>
+        <h3><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2m0 3v12h10V5zm4 14h2v1.5h-2z"/></svg>Android</h3><span>ARM64 · 0.3.1 RC2</span>
+        <a class="button primary" href="https://github.com/oneincase/RetroBox/releases/download/beta-latest/RetroBox-0.3.1-rc.2-android-arm64.apk" aria-label="下载 Android ARM64 官方签名 APK"><svg aria-hidden="true"><use href="#get"/></svg>签名 APK</a>
         <a class="link" href="https://github.com/oneincase/RetroBox/blob/main/platforms/android/README.md" aria-label="查看 Android 构建指南">源码与真机指南 ↗</a>
-        <p>主分支已对齐全 28 平台并在小米 15（Adreno 830 Vulkan）完成实测；暂未发布预编译签名 APK，可由 CI 或 <code>build-android.sh</code> 生成。</p>
+        <p>内置全 26 核心（versionCode 13），同签名正式包可直接覆盖保档，旧调试包需另装；亦支持 <a class="link" href="https://github.com/oneincase/RetroBox/actions/workflows/android.yml">Actions</a> 自行构建。</p>
       </li>
     </ul>
     <div class="release-links">
-      <a class="link" href="https://github.com/oneincase/RetroBox/releases/tag/beta-latest">桌面 RC1 发布说明与已知问题 ↗</a>
+      <a class="link" href="https://github.com/oneincase/RetroBox/releases/tag/beta-latest">0.3.1 RC2 发布说明与 SHA-256 ↗</a>
+      <a class="link" href="https://github.com/oneincase/RetroBox/blob/main/docs/rc1-migration-v1.0.md">RC1 数据迁移指南 ↗</a>
+      <a class="link" href="https://github.com/oneincase/RetroBoxCore/releases/tag/cores-v2026.12.30-rc.1">RetroBoxCore 四端核心归档 ↗</a>
       <a class="link" href="https://github.com/oneincase/RetroBox/blob/main/docs/core-performance-soak-v1.0.md">22 个核心性能实测 ↗</a>
       <a class="link" href="https://github.com/oneincase/RetroBox/blob/main/docs/kickoff-status-v1.0.md">最新开发与真机实测进度 ↗</a>
       <a class="link" href="https://github.com/oneincase/RetroBox#快速开始">从源码构建 ↗</a>

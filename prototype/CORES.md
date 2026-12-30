@@ -2,7 +2,7 @@
 
 ## 应用使用独立仓库的核心发布物
 
-在 [RetroBoxCore](https://github.com/oneincase/RetroBoxCore) 维护源码、补丁、依赖与许可。复核发布物后，将版本号、完整提交号、清单与各归档 SHA-256 写入[版本锁](scripts/core-release-v1.json)。应用与核心仓提交号分开记录。平台重建如需使用另一提交，在 `platform_commits` 单独固定该平台。不得从 latest、工作区散库或上游夜版自动补缺。当前 `2026.12.30-rc.1` 已在 `RetroBoxCore` 草稿及[版本锁](scripts/core-release-v1.json)完整固定 `android-arm64`、`macos-arm64`、`linux-x86_64` 与 `windows-x86_64` 四端归档（草稿保持未公开，待联合签收后随发布流程切换）。
+在 [RetroBoxCore](https://github.com/oneincase/RetroBoxCore) 维护源码、补丁、依赖与许可。复核发布物后，将版本号、完整提交号、清单与各归档 SHA-256 写入[版本锁](scripts/core-release-v1.json)。应用与核心仓提交号分开记录。平台重建如需使用另一提交，在 `platform_commits` 单独固定该平台。不得从 latest、工作区散库或上游夜版自动补缺。当前 [`cores-v2026.12.30-rc.1`](https://github.com/oneincase/RetroBoxCore/releases/tag/cores-v2026.12.30-rc.1) 已在 `RetroBoxCore` 公开发布为预发布归档（`isDraft: false, isPrerelease: true`），并在[版本锁](scripts/core-release-v1.json)完整固定 `android-arm64`、`macos-arm64`、`linux-x86_64` 与 `windows-x86_64` 四端摘要，正由主仓库 `0.3.1-rc.2` 联合预发布直接复用；`v0.3.1` 正式版切出前仍需按需推进剩余真机门禁。
 
 从应用仓库根目录执行 `python3 prototype/scripts/core_release.py android` 可预取已批准归档（下载阶段使用并发分块 `Range` 传输、API 重试与分段超时保护）。支持 `android`、`macos`、`windows`、`linux`，追加空缺的目标目录可校验、解压并安装；运行 `python3 prototype/scripts/core_release.py --check-lock --check-remote --require-all` 可一口气复核四端摘要锁与远端草稿匹配性，`python3 prototype/scripts/pre_release_accept.py --mode full` 则串联发布前全套检查。缓存默认为 `target/core-releases`，可用 `RETROBOX_CORE_ARCHIVES` 指向已有原包目录。首次联网需要 gh，草稿需要有权限的账号。跨仓 CI 如需验收草稿，使用范围仅含核心仓的 `RETROBOX_CORE_TOKEN`，不在日志或仓库保存凭据。公开后可用默认工作流令牌。正式包的核心均来自归档。开发运行可指定 `RETROBOX_CORE_DIR` 指向含 `dist/<平台>` 的根目录，或使用同级 `../RetroBoxCore`。下列源码构建说明供开发排查和复核原始输入使用。
 
