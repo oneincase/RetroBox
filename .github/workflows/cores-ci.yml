@@ -9,9 +9,9 @@ on:
   workflow_call:
     inputs:
       platform:
-        description: "Desktop platform(s) to build cores and verify bundles"
+        description: "remote = Windows + Linux; all also requests hosted macOS"
         type: string
-        default: all
+        default: remote
       core_filter:
         description: "Core filter ('all' or single core such as 'vita3k', 'cemu', 'ruffle')"
         type: string
@@ -43,10 +43,10 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: "Desktop platform(s) to build cores and verify bundles"
+        description: "remote = Windows + Linux; all also requests hosted macOS"
         type: choice
-        options: [all, macos, windows, linux]
-        default: all
+        options: [remote, all, macos, windows, linux]
+        default: remote
       core_filter:
         description: "Core filter ('all' or single core such as 'vita3k', 'cemu', 'ruffle')"
         type: string
@@ -83,7 +83,7 @@ env:
 
 jobs:
   macos-arm64:
-    if: ${{ (inputs.platform || 'all') == 'all' || inputs.platform == 'macos' }}
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' }}
     name: macOS arm64 Cores & Bundle
     runs-on: macos-15
     timeout-minutes: 90
@@ -314,7 +314,7 @@ jobs:
           path: dist/*
 
   windows-x86_64:
-    if: ${{ (inputs.platform || 'all') == 'all' || inputs.platform == 'windows' }}
+    if: ${{ (inputs.platform || 'remote') == 'remote' || inputs.platform == 'all' || inputs.platform == 'windows' }}
     name: Windows x86_64 Cores & Bundle
     runs-on: windows-2022
     timeout-minutes: 120
@@ -579,7 +579,7 @@ jobs:
           path: dist/*
 
   linux-x86_64:
-    if: ${{ (inputs.platform || 'all') == 'all' || inputs.platform == 'linux' }}
+    if: ${{ (inputs.platform || 'remote') == 'remote' || inputs.platform == 'all' || inputs.platform == 'linux' }}
     name: Linux x86_64 Cores & Bundle
     runs-on: ubuntu-22.04
     timeout-minutes: 120

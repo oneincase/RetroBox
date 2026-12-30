@@ -19,6 +19,71 @@ class CoreInputs(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    def test_local_mac_draft_requires_commit_version_and_all_digests(self):
+        version, commit = "0.3.1", "a" * 40
+        assets = [dict(name=name, state="uploaded", size=10, id=i, digest="sha256:" + "1"*64)
+                  for i, name in enumerate(gate.filenames("macos", version) + ["core-provenance-macos-v1.json"], 1)]
+        draft = dict(tag_name=f"stage-macos-{version}-{commit}", draft=True,
+                     target_commitish=commit, assets=assets)
+        self.assertEqual(gate.macos_stage([draft], version, commit), assets)
+        for changes in [dict(draft=False), dict(target_commitish="main"), dict(tag_name="beta-latest"),
+                        dict(assets=assets[1:]), dict(assets=assets + [assets[0]]),
+                        dict(assets=[dict(assets[0], digest=None)] + assets[1:]),
+                        dict(assets=[dict(assets[0], name="../foo")] + assets[1:])]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                gate.macos_stage([dict(draft, **changes)], version, commit)
+        with self.assertRaises(ValueError):
+            gate.macos_stage([draft, draft], version, commit)
+
+    @patch.dict(os.environ, GITHUB_SHA="candidate", GITHUB_REPOSITORY="owner/test")
+    def test_local_mac_import_rechecks_zip_against_staged_inventory(self):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def chdir(path):
+            old = Path.cwd()
+            try:
+                os.chdir(path)
+                yield
+            finally:
+                os.chdir(old)
+
+        version = "0.3.1"
+        archive, dmg = gate.filenames("macos", version)
+        original = b"core"
+        with zipfile.ZipFile(self.root / archive, "w") as z:
+            for name in gate.expected("macos"):
+                z.writestr("RetroBox.app/Contents/Resources/" + name, original)
+        (self.root / dmg).write_bytes(b"disk image")
+        record = dict(commit="candidate", platform="macos", lock=gate.sha(gate.LOCK),
+                      staged=dict.fromkeys(gate.expected("macos"), gate.hashlib.sha256(original).hexdigest()),
+                      packages={n: gate.sha(self.root / n) for n in (archive, dmg)})
+        manifest = "core-provenance-macos-v1.json"
+        files = [archive, dmg, manifest]
+
+        def download(cmd, check, stdout):
+            index = int(cmd[2].split("/")[-1])
+            stdout.write((self.root / files[index]).read_bytes())
+
+        for case in ("good", "wrong-core"):
+            run = self.root / case
+            run.mkdir()
+            if case == "wrong-core":
+                record["staged"][next(iter(record["staged"]))] = "0" * 64
+            (self.root / manifest).write_text(json.dumps(record))
+            assets = [dict(name=n, state="uploaded", size=(self.root / n).stat().st_size, id=i,
+                           digest="sha256:" + gate.sha(self.root / n)) for i, n in enumerate(files)]
+            draft = dict(tag_name=f"stage-macos-{version}-candidate", draft=True,
+                         target_commitish="candidate", assets=assets)
+            with chdir(run), patch.object(gate.subprocess, "check_output", return_value=json.dumps([[draft]])), \
+                    patch.object(gate.subprocess, "run", side_effect=download):
+                if case == "good":
+                    gate.fetch_macos(version)
+                    self.assertEqual(set(files), {p.name for p in Path("dist").iterdir()})
+                else:
+                    with self.assertRaisesRegex(ValueError, "inventory mismatch"):
+                        gate.fetch_macos(version)
+
     def test_snapshot_retains_exact_bytes_for_offline_verification(self):
         name = "fixture_libretro.so"
         path = self.root / "sample.zip"

@@ -7,7 +7,7 @@ on:
     inputs:
       include_macos:
         type: boolean
-        default: true
+        default: false
   pull_request:
   workflow_dispatch:
     inputs:
@@ -19,7 +19,7 @@ on:
       include_macos:
         description: "Run macOS Rust check/test job on manual dispatch"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -158,7 +158,7 @@ jobs:
         run: ./prototype/scripts/export-windows-icon.ps1 -Executable target/debug/retrobox.exe -Destination "target/icon test/desktop.png"
 
   macos-check-and-test:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_macos }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.include_macos }}
     name: macOS arm64
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 35

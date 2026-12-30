@@ -203,8 +203,46 @@ def packages(platform, version, dist):
     (dist / f"core-provenance-{platform}-v1.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
 
 
-def check_dist(dist, version):
-    for platform in TARGETS:
+def macos_stage(releases, version, commit):
+    tag = f"stage-macos-{version}-{commit}"
+    matches = [r for r in releases if r["tag_name"] == tag]
+    if len(matches) != 1 or not matches[0]["draft"] or matches[0]["target_commitish"] != commit:
+        raise ValueError(f"Missing unique matching macOS draft. Run ci-macos-local.sh stage {version} on the release Mac")
+    assets = matches[0]["assets"]
+    files = set(filenames("macos", version)) | {"core-provenance-macos-v1.json"}
+    if len(assets) != len(files) or {a["name"] for a in assets} != files:
+        raise ValueError("Unexpected macOS draft contents")
+    for asset in assets:
+        if (asset["state"] != "uploaded" or asset["size"] <= 0 or type(asset["id"]) is not int
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", asset.get("digest") or "")):
+            raise ValueError("Invalid macOS draft asset")
+    return assets
+
+
+def fetch_macos(version):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    endpoint = f"repos/{repo}/releases"
+    pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", endpoint + "?per_page=100"]))
+    assets = macos_stage([r for page in pages for r in page], version, os.environ["GITHUB_SHA"])
+    dist = Path("dist")
+    dist.mkdir()
+    for asset in assets:
+        path = dist / asset["name"]
+        with path.open("xb") as out:
+            subprocess.run(["gh", "api", f"{endpoint}/assets/{asset['id']}",
+                            "-H", "Accept: application/octet-stream"], check=True, stdout=out)
+        require(path, asset["digest"].split(":")[1])
+        if path.stat().st_size != asset["size"]:
+            raise ValueError("Truncated macOS package")
+    check_dist(dist, version, ("macos",))
+    record = json.loads((dist / "core-provenance-macos-v1.json").read_text())
+    archive = next(dist.glob("*.app.zip"))
+    if inspect_package("macos", archive) != record["staged"]:
+        raise ValueError("macOS ZIP core inventory mismatch")
+
+
+def check_dist(dist, version, platforms=TARGETS):
+    for platform in platforms:
         record = json.loads((dist / f"core-provenance-{platform}-v1.json").read_text(encoding="utf-8"))
         if (record["commit"] != os.environ["GITHUB_SHA"] or record["lock"] != sha(LOCK)
                 or record["platform"] != platform or set(record["staged"]) != expected(platform)
@@ -216,8 +254,10 @@ def check_dist(dist, version):
 
 if __name__ == "__main__":
     action, argument = sys.argv[1:]
-    if action == "preflight":
-        for platform in TARGETS:
+    if action == "fetch-macos":
+        fetch_macos(argument)
+    elif action == "preflight":
+        for platform in (("windows", "linux") if argument == "remote" else TARGETS):
             verified_artifact(platform)
     elif action == "reuse":
         reuse(argument)

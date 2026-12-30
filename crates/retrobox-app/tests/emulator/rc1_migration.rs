@@ -24,7 +24,12 @@ fn public_worker_to_current_restart() {
         hash_file(&shipped).unwrap(),
         "1d79ef3c5d12ef14c781ea89b65fa0f0c928b51e8c4eb0cf43c706f91f68ac80"
     );
-    let current = Path::new(env!("CARGO_BIN_EXE_retrobox"));
+    let packaged = env::var_os("RETROBOX_TEST_BINARY");
+    let current = packaged
+        .as_deref()
+        .map(Path::new)
+        .unwrap_or_else(|| Path::new(env!("CARGO_BIN_EXE_retrobox")));
+    assert!(current.is_absolute() && current.is_file());
     let id = nes_id(&hash_file(&rom).unwrap()).unwrap();
     let store = |dir: &Path| SyncEngine::new(LocalFolderProvider::new(dir).unwrap());
     let boot = |exe: &Path, dir: &Path| {

@@ -4,7 +4,7 @@
 
 ## Android 联合构建（2026-12-30）
 
-本机 ARM64 单核心 APK、测试 APK 验签通过，测试版本 0.3.1 / 10。在只读 RetroBoxA0 使用 `-gpu host`，仪器报告 OK (15 tests)，其中 2 项需要 playback 或 isolated 参数，未执行对应分支。临时测试密钥验证了签名脚本的 APK 和 JAR 测试样本及错误指纹拦截。长期私钥已在本机通过证书请求测试。七项清单用临时文件验证缺 APK 时拒绝签名。以上均不替代全量发布包及实体设备验收。
+本机 ARM64 单核心 APK、测试 APK 验签通过，测试版本 0.3.1 / 10。在只读 RetroBoxA0 使用 `-gpu host`，仪器报告 OK (15 tests)，其中 2 项需要 playback 或 isolated 参数，未执行对应分支。[0d15b85 四端 CI](https://github.com/oneincase/RetroBox/actions/runs/52661709860) 全部通过，含 macOS 26。在全新只读 ARM64 AVD 上用宿主 GPU 复测该次远端产物。下载归档 SHA-256 匹配，两个 APK 均验签并安装成功。仪器逐项结果 13 通过、0 失败、2 项按前置条件跳过。临时测试密钥验证了签名脚本的 APK 和 JAR 测试样本及错误指纹拦截。长期私钥已在本机通过证书请求测试。七项清单用临时文件验证缺 APK 时拒绝签名。以上均不替代全量发布包及实体设备验收。
 
 ## P1-07 账户切换与手动口令迁移
 
@@ -84,9 +84,13 @@ RC1 用户先退出程序，独立备份整个数据目录（含便携标记、�
 
 [414063e 的 Windows 日志](https://github.com/oneincase/RetroBox/actions/runs/52532479338/job/162529362330) 已通过严格编译、便携更新原生复制与回滚、DX12 软件适配器视频重跑。Android 模块在游戏导入、存档和传输用例中有 17 项失败。导入提交前已释放标题文件句柄，存档与冲突副本在 Windows 刷新已提交文件，Android 继续同步父目录。macOS 本地全量 588 通过、0 失败、98 忽略。待 Windows 全量复跑，实体机读档仍须另验。
 
+## 本机 macOS 与远端 CI 分工（2026-12-30）
+
+按[本机交接步骤](desktop-release-readiness-v1.0.md)执行。默认推送和发布不再占用 GitHub 托管 Mac。对错误版本、目标提交、草稿状态、资产集合、摘要和 ZIP 内核心不一致均有拒绝测试。实际仓库中的旧 Beta 草稿也未被选中。[本机 DMG 与 app.zip](rc1-migration-v1.0.md) 用现有核心和 ad hoc 签名完成 4 组跨版本读档，尚未用最终候选草稿验收交接。[Android 远端证书检查](https://github.com/oneincase/RetroBox/actions/runs/52661715015)已用新密钥生成证书请求并核对指纹，未发布安装包。
+
 ## 三端回归复核（2026-12-30）
 
-[2a63809 桌面 CI](https://github.com/oneincase/RetroBox/actions/runs/52654976755) 的 Windows、Linux、文档通过。macOS 15 因托管 ARM64 容量不足取消，未执行测试。手动调度可指定 macos_runner 为 macos-26，保留 ARM64、Rust 版本、拒绝警告、全目标检查和全工作区测试。默认推送与发行检查仍为 macos-15。不得将排队取消视为通过。
+[2a63809 桌面 CI](https://github.com/oneincase/RetroBox/actions/runs/52654976755) 的 Windows、Linux、文档通过。macOS 15 因托管 ARM64 容量不足取消，未执行测试。手动调度可指定 macos_runner 为 macos-26，保留 ARM64、Rust 版本、拒绝警告、全目标检查和全工作区测试。当时默认推送与发行检查仍为 macos-15。不得将排队取消视为通过。
 
 [48f35d9 的 macOS 26 作业](https://github.com/oneincase/RetroBox/actions/runs/52657246745/job/162956566173)严格编译通过，测试仅模拟线程停止一项超过 120 ms。同期 Windows、Linux、文档通过。将 [模拟线程测试](../crates/retrobox-emulator/src/sim_thread.rs)的墙钟上限改为调用返回后才释放模拟核心，5 秒看门狗防止死锁，检查等待至少 30 ms、发送 Quit、移交句柄及随后完成。生产逻辑不变。本机连续 50 次通过，未据此认定 UI 响应时间达标。
 
@@ -97,7 +101,7 @@ RC1 用户先退出程序，独立备份整个数据目录（含便携标记、�
 ## 冻结候选前
 
 1. [修复前的 Desktop CI](https://github.com/oneincase/RetroBox/actions/runs/52524966353) 中 Linux 和文档通过，Windows 失败，macOS 取消。本轮将 [LAN 枚举](../crates/retrobox-android/src/netplay_lobby.rs#L40) 的可变变量限制在 Unix 分支，针对先前的 Windows unused_mut 报错。[复跑](https://github.com/oneincase/RetroBox/actions/runs/52529061505)中 macOS、Linux、文档通过，Windows 暴露桌面 netplay_session 四处同类告警，已补平台限定。P0-04 增加独立重跑。核对日志中适配器及 `upscale and MCFI verified`，若无后端提前返回则不计为 GPU 验收。[第二轮 Windows](https://github.com/oneincase/RetroBox/actions/runs/52531295164/job/162525144010) 独立重跑已见完成标记，使用 Microsoft Basic Render Driver（DX12、CPU）。全量检查在联机测试导入处失败，已限定 Unix。仍需串行全量和 Windows 实体 GPU 证据。
-2. 在最终发布 SHA 上复跑三端 CI，Beta 工作流会跳过内置桌面 CI，需独立核验。不能用本机通过代替远端结果。
+2. 最终发布 SHA 上核对本机 macOS 结果及 Windows、Linux、Android 远端 CI。Beta 跳过内置桌面 CI，仍需独立核验。
 3. GitHub [公开 RC1](https://github.com/oneincase/RetroBox/releases/tag/beta-latest) 为 Latest、prerelease=false，另有空的同名草稿。实取[稳定清单](https://github.com/oneincase/RetroBox/releases/latest/download/release-v1.json)返回 beta / 0.3.1-rc.1，[稳定客户端会拒绝](../crates/retrobox-app/src/updater.rs#L369)。先归档 RC1，核对两条 Release 的 ID 和标签指向，修正预发布标记，复验无稳定版时的提示。下一轮 Beta 核对标签实际 SHA 和资产。正式版只从验收 SHA 创建 v0.3.1 草稿，签收后再设 Latest。
 4. [原审计第 3 节](pre-release-code-audit-v1.0.md)逐项补关闭证据。P1-01 至 04 覆盖 macOS ZIP 软链接、Windows 便携目录清理、安装模式严格匹配和回滚失败。P1-05 至 09 覆盖 SRAM 写入报错、旧核心保存完成、同步账户切换一致性、手柄切换 UI 等待及核心来源固定。未逐项重做故障注入。
 

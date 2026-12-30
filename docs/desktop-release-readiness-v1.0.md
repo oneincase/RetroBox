@@ -4,10 +4,17 @@
 
 ## 1. Beta 出包当天先决定能否扩大测试
 
-1. 发布负责人核对 [Release](../.github/workflows/release.yml) 的 preflight 输出、最终发布步骤及 GitHub 下载页。手动 Beta 应为 `beta-latest`、预发布、清单频道 `beta`，不应占用稳定版入口。首轮旧流程允许手动跳过签名，后续流程强制验签，必须实际下载并用内置公钥验证 `release-v1.json`。同时确认同一提交的 [CI](../.github/workflows/ci.yml) 桌面三端及 Android ARM64 通过。
+1. 发布负责人核对 [Release](../.github/workflows/release.yml) 的 preflight 输出、最终发布步骤及 GitHub 下载页。手动 Beta 应为 `beta-latest`、预发布、清单频道 `beta`，不应占用稳定版入口。首轮旧流程允许手动跳过签名，后续流程强制验签，必须实际下载并用内置公钥验证 `release-v1.json`。核对同一提交的本机 macOS 状态和 [CI](../.github/workflows/ci.yml) Windows、Linux、Android ARM64 结果。
 2. **优先验证版本号。** 首轮旧包按 `0.3.0` 比较版本，保持原签名密钥。后续手动发布选择 `beta`，依次使用 `0.3.1-beta.1`、`0.3.1-rc.1`，正式版选 `stable` 和 `0.3.1`。核对应用内版本、清单与包名。旧包默认查稳定频道，需要提前试用时手动切到 Beta。新版 Beta 默认源同时检查正式版，自定义镜像只查指定地址。
 3. 留存桌面六包和 Android ARM64 签名 APK 共七个安装文件的 SHA-256、大小、构建 SHA、核心来源及运行编号。公开 RC1 清单六项，本次清单七项，逐项核对下载地址、大小与摘要。新清单须包含 DMG，应用内 macOS 更新仍选 app.zip。保留本轮测试包，避免下一轮覆盖 `beta-latest` 后失去升级起点。
 4. 建立反馈模板，收集系统与架构、版本、安装方式、核心、渲染后端、复现步骤、预期与实际结果、脱敏日志。禁止上传游戏、商业 BIOS、凭据和原始用户存档。发现存档丢失、启动崩溃、更新错误时暂停扩大测试。
+
+### 本机 macOS 验收与发布包交接
+
+1. 在可信的 Apple Silicon 主分支检出上运行 [ci-macos-local.sh](../prototype/scripts/ci-macos-local.sh)。默认只在本机执行 Rust 1.97.1 严格检查和全量测试。推送后用 `prototype/scripts/ci-macos-local.sh status` 将结果写回同一提交。没有常驻自托管运行器，外部 PR 不在个人 Mac 执行。
+2. 冻结提交后、触发标签或手动发布前，在本机运行 `prototype/scripts/ci-macos-local.sh stage 0.3.1`。Beta 使用对应完整版本名。确保本机有 JDK 21、Xcode 工具、MoltenVK、Ant、CMake、Ninja、OpenSSL 和 glslang，已登录 gh。脚本在独立源码副本运行验收、按锁定来源重建核心、核对 ABI、更新公钥、版本与签名，检查 DMG 和 app.zip 内的 26 个核心。另核对实际证书与公证状态。
+3. 脚本将两个包与来源记录存入 `stage-macos-版本-完整提交号` 草稿。该草稿仅用于交接，禁止公开。发布任务在 Linux 上核对唯一草稿、目标提交、三个文件名、长度、SHA-256、锁文件和 ZIP 核心清单。缺包或不匹配立即报告失败。Windows 与 Linux 的核心可用同提交的 cores_run_id。发布完成且复核后清理交接草稿。
+4. 推送、PR 和联合发布均不请求托管 Mac。只有手动选择 CI 的 include_macos 或核心任务的 macos、all 才会请求托管 Mac，默认 remote 只构建 Windows 和 Linux 核心。
 
 ### Android 联合放行
 

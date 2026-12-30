@@ -41,3 +41,9 @@ $p.ExitCode
 [验收用例](../crates/retrobox-app/tests/emulator/rc1_migration.rs)用公开程序的核心子进程运行 480 帧，取即时状态与电池快照。测试按旧版的 local 槽位、秒级时间戳和 sram 格式写入隔离目录。通过新版迁移命令、槽位兼容性校验和核心恢复后，电池内容逐字节一致，首帧与旧版继续运行的同一帧一致。另运行 90 帧，保存到槽 2，重启核心进程并再次比对画面。原槽和电池文件保持不变。未通过旧版 GUI 点击保存，未验证最终签名新版安装界面。
 
 复测时指定 `RETROBOX_RC1_APP` 为校验后的 .app 绝对路径，`RETROBOX_NES_ROM` 为本机合法游戏路径，取消 `RETROBOX_NES_CORE` 覆盖，准备好新版开发核心。运行 `cargo test --locked -p retrobox-app --test nes_runtime public_worker_to_current_restart -- --ignored --nocapture`。游戏和存档均不入库。
+
+### macOS 本机两种试包复验（2026-12-30）
+
+用 0d15b85 和本机已有的 26 个核心构建 0.3.1 Release 配置。DMG 只读挂载，app.zip 用 ditto 解包，分别运行包内程序。两个包的核心摘要与暂存目录一致，深度严格验签通过。签名为 ad hoc，未做 Developer ID 和公证验收。旧程序来自更新器实际解包的公开 RC1。
+
+在前述用例中将 `RETROBOX_TEST_BINARY` 分别设为两份应用中 `Contents/MacOS/retrobox` 的绝对路径。两款游戏在两种包内均通过迁移、读档、续玩和重启复读，共 4 组通过。未设置该变量时使用 Cargo 测试构建。此项不覆盖 Finder 安装、Gatekeeper 或正式包的全量核心重建。

@@ -59,12 +59,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-cryptography
-      - name: Verify requested core run and all three artifact identities
+      - name: Verify requested core run and Windows and Linux artifact identities
         if: inputs.cores_run_id != ''
         env:
           GH_TOKEN: ${{ github.token }}
           CORES_RUN_ID: ${{ inputs.cores_run_id }}
-        run: python3 prototype/scripts/core_provenance.py preflight all
+        run: python3 prototype/scripts/core_provenance.py preflight remote
       - name: Validate release metadata & signing config
         id: meta
         env:
@@ -78,15 +78,37 @@ jobs:
           for script in prototype/scripts/*.sh; do bash -n "$script" || exit 1; done
           /usr/bin/python3 prototype/scripts/release_gate.py
 
+  macos-local:
+    name: Verify staged Apple Silicon packages
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write  # GitHub draft releases are visible only to writers.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check matching draft, source record, package hashes and ZIP inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: python3 prototype/scripts/core_provenance.py fetch-macos "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: dist/*
+          if-no-files-found: error
+
   desktop-ci:
     needs: preflight
     if: needs.preflight.outputs.channel == 'stable'
     uses: ./.github/workflows/ci.yml
     with:
-      include_macos: true
+      include_macos: false
 
   android-release:
-    needs: preflight
+    needs: [preflight, macos-local]
     uses: ./.github/workflows/android.yml
     with:
       build_mode: release
@@ -99,10 +121,10 @@ jobs:
       RETROBOX_ANDROID_KEY_PASSWORD: ${{ secrets.RETROBOX_ANDROID_KEY_PASSWORD }}
 
   build-and-verify:
-    needs: [preflight]
+    needs: [preflight, macos-local]
     uses: ./.github/workflows/cores-ci.yml
     with:
-      platform: all
+      platform: remote
       core_filter: all
       version: ${{ needs.preflight.outputs.version }}
       package_release: true
@@ -112,10 +134,10 @@ jobs:
       update_pubkey_b64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 || '' }}
 
   publish-signed-manifest:
-    needs: [preflight, desktop-ci, build-and-verify, android-release]
+    needs: [preflight, macos-local, desktop-ci, build-and-verify, android-release]
     if: >-
       ${{ !cancelled() && needs.preflight.result == 'success' &&
-          needs.build-and-verify.result == 'success' && needs.android-release.result == 'success' &&
+          needs.macos-local.result == 'success' && needs.build-and-verify.result == 'success' && needs.android-release.result == 'success' &&
           (needs.desktop-ci.result == 'success' ||
            (needs.preflight.outputs.channel == 'beta' && needs.desktop-ci.result == 'skipped')) }}
     runs-on: ubuntu-22.04
