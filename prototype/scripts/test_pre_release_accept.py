@@ -61,10 +61,31 @@ class PreReleaseAcceptTests(unittest.TestCase):
             statuses = {item["name"]: item["status"] for item in report["results"]}
             self.assertEqual(statuses["core-lock"], "PASS")
             self.assertEqual(statuses["macos-dist"], "PENDING")
+            self.assertEqual(statuses["windows-crossover"], "PENDING")
+            self.assertEqual(statuses["linux-native"], "PENDING")
             self.assertEqual(statuses["android-release"], "PENDING")
             self.assertEqual(statuses["android-upgrade"], "PENDING")
             self.assertEqual(statuses["release-manifest"], "PENDING")
             self.assertEqual(statuses["cross-platform-physical-signoff"], "PENDING")
+
+    def test_skip_linux_records_skip_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "report.json"
+            args = accept.build_parser().parse_args([
+                "--mode", "quick",
+                "--skip-linux",
+                "--json-out", str(report_path),
+            ])
+            with patch.object(accept, "check_core_lock_and_remote", return_value=("PASS", "lock-only")), \
+                 patch.object(accept, "check_python_suites", return_value=("PASS", "5 suites")), \
+                 patch.object(accept, "check_docs_scripts_hygiene", return_value=("PASS", "ok")), \
+                 patch.object(accept, "check_rust", return_value=("PASS", "cargo check")), \
+                 patch.object(accept, "run_cmd", return_value=subprocess.CompletedProcess(["git"], 0, stdout="deadbeef\n", stderr="")):
+                code = accept.run_acceptance(args)
+            self.assertEqual(code, 0)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            statuses = {item["name"]: item["status"] for item in report["results"]}
+            self.assertEqual(statuses["linux-native"], "SKIP")
 
     def test_macos_dist_rejects_dereferenced_symlink_and_bad_commit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,6 +149,97 @@ class PreReleaseAcceptTests(unittest.TestCase):
             "test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out\n"
         )
         self.assertEqual(accept.summarize_cargo_test_output(sample), (2, 125, 0, 4))
+
+    def test_macos_signing_private_vs_notarized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            (dist / "RetroBox-0.3.1-macos-arm64.app.zip").write_bytes(b"zip")
+            (dist / "RetroBox-0.3.1-macos-arm64.dmg").write_bytes(b"dmg")
+            (dist / "core-provenance-macos-v1.json").write_text(
+                json.dumps({"commit": "52005488af4b2cf3"}), encoding="utf-8"
+            )
+
+            class FakeProv:
+                @staticmethod
+                def check_dist(*_a, **_kw):
+                    return None
+
+            def fake_run(cmd, cwd=accept.ROOT, env=None, capture=False):
+                if cmd[0] == "ditto":
+                    app = Path(cmd[-1]) / "RetroBox.app"
+                    res = app / "Contents/Resources"
+                    fw = app / "Contents/Frameworks"
+                    mac = app / "Contents/MacOS"
+                    res.mkdir(parents=True, exist_ok=True)
+                    fw.mkdir(parents=True, exist_ok=True)
+                    mac.mkdir(parents=True, exist_ok=True)
+                    (fw / "libMoltenVK.dylib").write_bytes(b"mvk")
+                    (res / "libMoltenVK.dylib").symlink_to("../Frameworks/libMoltenVK.dylib")
+                    for idx in range(26):
+                        (res / f"core{idx}_libretro.dylib").write_bytes(b"core")
+                    (mac / "retrobox").write_bytes(b"bin")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if cmd[:2] == ["codesign", "-dv"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="Signature=adhoc\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with patch.object(accept, "_load_core_provenance", return_value=FakeProv()), \
+                 patch.object(accept, "run_cmd", side_effect=fake_run):
+                status, detail = accept.check_macos_dist(
+                    dist, "0.3.1", pubkey_b64="TESTKEY", app_commit="52005488af4b2cf3",
+                    strict_commit=True, macos_signing="private",
+                )
+                self.assertEqual(status, "PASS")
+                self.assertIn("signing=private(adhoc)", detail)
+                self.assertIn("release-pubkey=verified", detail)
+                with self.assertRaisesRegex(RuntimeError, "Notarized macOS signing required"):
+                    accept.check_macos_dist(
+                        dist, "0.3.1", app_commit="52005488af4b2cf3",
+                        strict_commit=True, macos_signing="notarized",
+                    )
+
+    def test_host_path_to_wine_and_crossover_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cx_bin = root / "cx/bin"
+            bottles = root / "bottles"
+            bottle = bottles / "RetroBoxQA"
+            win_dir = bottle / "drive_c/RetroBox"
+            (win_dir / "cores").mkdir(parents=True)
+            cx_bin.mkdir(parents=True)
+            (cx_bin / "wine").write_text("#!/bin/sh\n", encoding="utf-8")
+            (win_dir / "RetroBox.exe").write_bytes(b"MZ")
+            (win_dir / "runtime_smoke.exe").write_bytes(b"MZ")
+            for idx in range(26):
+                (win_dir / "cores" / f"core{idx}_libretro.dll").write_bytes(b"MZ")
+
+            self.assertEqual(accept.host_path_to_wine(win_dir / "RetroBox.exe", bottle), "C:\\RetroBox\\RetroBox.exe")
+            self.assertEqual(accept.host_path_to_wine(root / "external/foo.dll", bottle), f"Z:{str((root / 'external/foo.dll').resolve()).replace('/', chr(92))}")
+
+            calls = []
+
+            def fake_cx(_cx_bin, _bottle, _bottle_dir, cmd_args, extra_env=None, timeout=180):
+                calls.append((cmd_args, extra_env))
+                if cmd_args[0].endswith("runtime_smoke.exe"):
+                    return subprocess.CompletedProcess(
+                        cmd_args, 0,
+                        stdout="test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n",
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(cmd_args, 0, stdout="", stderr="")
+
+            with patch.object(accept.py_platform, "system", return_value="Darwin"), \
+                 patch.object(accept, "_run_crossover_cmd", side_effect=fake_cx), \
+                 patch.object(accept, "_stop_crossover_bottle"):
+                status, detail = accept.check_windows_crossover(
+                    win_dir, "0.3.1", pubkey_b64="PUBKEY", bottle="RetroBoxQA",
+                    cx_bin=cx_bin, bottles_root=bottles,
+                )
+            self.assertEqual(status, "PASS")
+            self.assertIn("26 DLLs", detail)
+            self.assertIn("release-pubkey=verified", detail)
+            self.assertIn("abi-probe=ok", detail)
+            self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":

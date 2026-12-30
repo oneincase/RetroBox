@@ -18,6 +18,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 PINNED_ANDROID_CERT_SHA256 = "5557c8b4f3c10bd99ac20d7011e0c16cb1e91b611cd8b192e196d858e0fad4c8"
+CROSSOVER_BIN = Path("/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin")
+CROSSOVER_BOTTLES_ROOT = Path.home() / "Library/Application Support/CrossOver/Bottles"
 FORBIDDEN_UNTRACKED_SUFFIXES = (
     ".nes", ".fds", ".nds", ".gba", ".gbc", ".gb", ".sfc", ".smc",
     ".z64", ".n64", ".v64", ".iso", ".cso", ".rvz", ".chd", ".3ds",
@@ -287,7 +289,7 @@ def _load_core_provenance():
 
 
 def check_macos_dist(dist_dir, version, pubkey_b64="", rc1_app=None, nes_rom=None,
-                     app_commit=None, strict_commit=False):
+                     app_commit=None, strict_commit=False, macos_signing="private"):
     dist = Path(dist_dir)
     if not dist.is_dir():
         raise RuntimeError(f"macOS dist directory not found: {dist}")
@@ -332,7 +334,27 @@ def check_macos_dist(dist_dir, version, pubkey_b64="", rc1_app=None, nes_rom=Non
         sign = run_cmd(["codesign", "--verify", "--deep", "--strict", str(app)], capture=True)
         if sign.returncode != 0:
             raise RuntimeError(f"codesign --verify failed: {sign.stderr.strip()}")
-        notes = [f"provenance({target_commit[:16]})+dmg+zip ok, {len(cores)} cores, symlink+codesign ok"]
+        sign_info = run_cmd(["codesign", "-dv", "--verbose=4", str(app)], capture=True)
+        if sign_info.returncode != 0:
+            raise RuntimeError(f"codesign -dv failed: {(sign_info.stderr or sign_info.stdout).strip()}")
+        sign_text = f"{sign_info.stdout}\n{sign_info.stderr}"
+        is_adhoc = "Signature=adhoc" in sign_text
+        authorities = [
+            line.split("=", 1)[1].strip()
+            for line in sign_text.splitlines()
+            if line.startswith("Authority=")
+        ]
+        if macos_signing == "notarized":
+            if is_adhoc or not authorities:
+                raise RuntimeError("Notarized macOS signing required, found ad-hoc/unsigned bundle")
+            spctl = run_cmd(["spctl", "-a", "-vvv", "-t", "install", str(app)], capture=True)
+            if spctl.returncode != 0:
+                raise RuntimeError(f"spctl Gatekeeper check failed: {(spctl.stderr or spctl.stdout).strip()}")
+            signing_note = f"signing=notarized({authorities[0]})"
+        else:
+            ident = "adhoc" if is_adhoc else (authorities[0] if authorities else "custom")
+            signing_note = f"signing=private({ident})"
+        notes = [f"provenance({target_commit[:16]})+dmg+zip ok, {len(cores)} cores, symlink+codesign ok, {signing_note}"]
         exe = app / "Contents/MacOS/retrobox"
         if pubkey_b64:
             vr = run_cmd([str(exe), "--verify-release-build", version, pubkey_b64], capture=True)
@@ -357,6 +379,101 @@ def check_macos_dist(dist_dir, version, pubkey_b64="", rc1_app=None, nes_rom=Non
             if rc1.returncode != 0:
                 raise RuntimeError((rc1.stderr or rc1.stdout)[-2000:])
             notes.append("rc1-migration=ok")
+    return "PASS", ", ".join(notes)
+
+
+def host_path_to_wine(host_path, bottle_dir):
+    resolved = Path(host_path).expanduser().resolve()
+    drive_c = (Path(bottle_dir).expanduser().resolve() / "drive_c").resolve()
+    try:
+        rel = resolved.relative_to(drive_c)
+        return "C:\\" + "\\".join(rel.parts) if rel.parts else "C:\\"
+    except ValueError:
+        return "Z:\\" + str(resolved).lstrip("/").replace("/", "\\")
+
+
+def _run_crossover_cmd(cx_bin, bottle, bottle_dir, cmd_args, extra_env=None, timeout=180):
+    env = os.environ.copy()
+    env["CX_BOTTLE"] = bottle
+    env["WINEPREFIX"] = str(Path(bottle_dir).expanduser().resolve())
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        [str(Path(cx_bin) / "wine"), *cmd_args],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def _stop_crossover_bottle(cx_bin, bottle, bottle_dir):
+    wineserver = Path(cx_bin) / "wineserver"
+    if not wineserver.is_file():
+        return
+    env = os.environ.copy()
+    env["CX_BOTTLE"] = bottle
+    env["WINEPREFIX"] = str(Path(bottle_dir).expanduser().resolve())
+    try:
+        subprocess.run([str(wineserver), "-k"], env=env, capture_output=True, timeout=15)
+    except Exception:  # noqa: BLE001 - best-effort cleanup
+        pass
+
+
+def check_windows_crossover(win_dir, version, pubkey_b64="", bottle="RetroBoxQA",
+                            cx_bin=CROSSOVER_BIN, bottles_root=CROSSOVER_BOTTLES_ROOT):
+    if py_platform.system() != "Darwin":
+        return "PENDING", f"CrossOver runner requires macOS; current host is {py_platform.system()}"
+    win_path = Path(win_dir).expanduser().resolve()
+    exe = win_path / "RetroBox.exe"
+    if not exe.is_file():
+        raise RuntimeError(f"Missing RetroBox.exe in Windows stage dir: {win_path}")
+    dlls = list((win_path / "cores").glob("*_libretro.dll"))
+    if len(dlls) != 26:
+        raise RuntimeError(f"Expected 26 Windows *_libretro.dll cores in {win_path / 'cores'}, found {len(dlls)}")
+    wine_bin = Path(cx_bin) / "wine"
+    bottle_dir = Path(bottles_root).expanduser().resolve() / bottle
+    if not wine_bin.is_file():
+        raise RuntimeError(f"CrossOver wine binary not found: {wine_bin}")
+    if not bottle_dir.is_dir():
+        raise RuntimeError(f"CrossOver bottle directory not found: {bottle_dir}")
+
+    win_exe = host_path_to_wine(exe, bottle_dir)
+    win_root = host_path_to_wine(win_path, bottle_dir)
+    notes = [f"bottle={bottle}", f"{len(dlls)} DLLs"]
+    try:
+        if pubkey_b64:
+            vr = _run_crossover_cmd(
+                cx_bin, bottle, bottle_dir,
+                [win_exe, "--verify-release-build", version, pubkey_b64],
+                timeout=120,
+            )
+            if vr.returncode != 0:
+                raise RuntimeError(f"Windows --verify-release-build failed: {(vr.stderr or vr.stdout)[-1000:]}")
+            notes.append("release-pubkey=verified")
+        else:
+            notes.append("release-pubkey=not-checked")
+
+        smoke_exe = win_path / "runtime_smoke.exe"
+        if smoke_exe.is_file():
+            win_smoke = host_path_to_wine(smoke_exe, bottle_dir)
+            smoke = _run_crossover_cmd(
+                cx_bin, bottle, bottle_dir,
+                [win_smoke, "all_bundled_cores_pass_abi_and_loader_probe", "--ignored", "--nocapture"],
+                extra_env={"RETROBOX_CORE_DIR": win_root},
+                timeout=180,
+            )
+            if smoke.returncode != 0:
+                raise RuntimeError(f"CrossOver runtime_smoke failed: {(smoke.stderr or smoke.stdout)[-1500:]}")
+            _, passed, failed, _ = summarize_cargo_test_output(smoke.stdout)
+            if passed < 1 or failed != 0:
+                raise RuntimeError(f"Unexpected CrossOver runtime_smoke summary: passed={passed}, failed={failed}")
+            notes.append("abi-probe=ok")
+        else:
+            notes.append("abi-probe=skipped(no runtime_smoke.exe)")
+    finally:
+        _stop_crossover_bottle(cx_bin, bottle, bottle_dir)
     return "PASS", ", ".join(notes)
 
 
@@ -495,9 +612,20 @@ def run_acceptance(args):
     if args.macos_dist:
         _record(results, "macos-dist", lambda: check_macos_dist(
             args.macos_dist, version, args.pubkey_b64, args.rc1_app, args.nes_rom,
-            args.app_commit, args.strict_commit))
+            args.app_commit, args.strict_commit, args.macos_signing))
     else:
         results.append(GateResult("macos-dist", "PENDING", 0.0, "pass --macos-dist to verify packaged .app.zip/.dmg"))
+
+    if args.windows_crossover_dir:
+        _record(results, "windows-crossover", lambda: check_windows_crossover(
+            args.windows_crossover_dir, version, args.pubkey_b64, args.windows_crossover_bottle))
+    else:
+        results.append(GateResult("windows-crossover", "PENDING", 0.0, "pass --windows-crossover-dir to verify Windows stage via CrossOver"))
+
+    if args.skip_linux:
+        results.append(GateResult("linux-native", "SKIP", 0.0, "skipped by user (--skip-linux)"))
+    else:
+        results.append(GateResult("linux-native", "PENDING", 0.0, "run Linux AppImage/AppDir QA natively or pass --skip-linux"))
 
     if args.android_dir:
         _record(results, "android-release", lambda: check_android_release(
@@ -522,11 +650,18 @@ def run_acceptance(args):
     else:
         results.append(GateResult("release-manifest", "PENDING", 0.0, "pass --manifest to verify signed release-v1.json"))
 
+    remaining = []
+    if not args.android_serial:
+        remaining.append("re-attach Android device for automated --android-upgrade")
+    remaining.append("native Windows hardware gameplay/NSIS installer")
+    remaining.append("Linux skipped (--skip-linux)" if args.skip_linux else "native Linux gameplay/AppImage")
+    if args.macos_signing != "notarized":
+        remaining.append("Apple Developer ID notarization (private signing enabled)")
     results.append(GateResult(
         "cross-platform-physical-signoff",
         "PENDING",
         0.0,
-        "physical Android phone upgrade, Windows/Linux native gameplay/upgrade, Apple Developer ID notarization still manual",
+        "; ".join(remaining),
     ))
 
     if args.json_out:
@@ -564,11 +699,15 @@ def build_parser():
     ap.add_argument("--require-actionlint", action="store_true")
     ap.add_argument("--macos-core-dir", type=Path)
     ap.add_argument("--macos-dist", type=Path)
+    ap.add_argument("--macos-signing", choices=["private", "notarized"], default="private")
     ap.add_argument("--app-commit")
     ap.add_argument("--strict-commit", action="store_true")
     ap.add_argument("--pubkey-b64", default=os.getenv("RETROBOX_UPDATE_PUBKEY_B64", ""))
     ap.add_argument("--rc1-app", type=Path)
     ap.add_argument("--nes-rom", type=Path)
+    ap.add_argument("--windows-crossover-dir", type=Path)
+    ap.add_argument("--windows-crossover-bottle", default="RetroBoxQA")
+    ap.add_argument("--skip-linux", action="store_true")
     ap.add_argument("--android-dir", type=Path)
     ap.add_argument("--android-apk", type=Path)
     ap.add_argument("--android-baseline", type=Path)
