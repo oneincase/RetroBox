@@ -19,6 +19,31 @@ class CoreInputs(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    def test_transfer_is_offline_and_rejects_tampered_archives(self):
+        key = "fixture_libretro.so"
+        source = self.root / "cache"
+        source.mkdir()
+        (source / "extra.zip").write_bytes(b"unrelated")
+        target = self.root / "export"
+        tmp = self.root / "core.zip"
+        with zipfile.ZipFile(tmp, "w") as z:
+            z.writestr(key, b"core")
+        crc, member = inputs.inspect_zip(tmp, key)
+        checksum = inputs.sha(tmp)
+        path = source / (checksum + ".zip")
+        lock = {key: dict(sha256=checksum, crc32=crc, member_sha256=member)}
+        with patch.object(inputs, "load_lock", return_value=lock), patch.object(inputs, "download") as fetch:
+            with self.assertRaisesRegex(ValueError, "missing locked"):
+                inputs.transfer_locked(source, target)
+            tmp.rename(path)
+            inputs.transfer_locked(source, target)
+            self.assertEqual([p.name for p in target.iterdir()], [path.name])
+            path.write_bytes(b"bad")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                inputs.transfer_locked(source, target)
+            self.assertEqual(inputs.sha(target / path.name), checksum)
+            fetch.assert_not_called()
+
     def test_local_mac_draft_requires_commit_version_and_all_digests(self):
         version, commit = "0.3.1", "a" * 40
         assets = [dict(name=name, state="uploaded", size=10, id=i, digest="sha256:" + "1"*64)

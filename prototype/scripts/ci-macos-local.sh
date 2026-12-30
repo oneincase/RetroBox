@@ -33,6 +33,14 @@ if [[ "$mode" == stage ]]; then
     unset CARGO_TARGET_DIR
     work=$(mktemp -d)
     trap 'rm -r "$work"' EXIT
+    if ! python3 prototype/scripts/core_inputs.py check-mac-cache; then
+        url=$(gh workflow run core-snapshot.yml --repo "$repo" --ref main -f export_locked=true)
+        run_id=${url##*/}
+        [[ "$run_id" =~ ^[0-9]+$ ]]
+        gh run watch "$run_id" --repo "$repo" --exit-status --interval 10
+        gh run download "$run_id" --repo "$repo" --name reviewed-core-inputs --dir "$work/archives"
+        python3 prototype/scripts/core_inputs.py import-locked "$work/archives"
+    fi
     git archive "$GITHUB_SHA" | tar -x -C "$work"
     cd "$work"
 fi

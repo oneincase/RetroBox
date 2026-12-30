@@ -12,7 +12,7 @@
 ### 本机 macOS 验收与发布包交接
 
 1. 在可信的 Apple Silicon 主分支检出上运行 [ci-macos-local.sh](../prototype/scripts/ci-macos-local.sh)。默认只在本机执行 Rust 1.97.1 严格检查和全量测试。推送后用 `prototype/scripts/ci-macos-local.sh status` 将结果写回同一提交。没有常驻自托管运行器，外部 PR 不在个人 Mac 执行。
-2. 冻结提交后、触发标签或手动发布前，在本机运行 `prototype/scripts/ci-macos-local.sh stage 0.3.1`。Beta 使用对应完整版本名。确保本机有 JDK 21、Xcode 工具、MoltenVK、Ant、CMake、Ninja、OpenSSL 和 glslang，已登录 gh。脚本在独立源码副本运行验收、按锁定来源重建核心、核对 ABI、更新公钥、版本与签名，检查 DMG 和 app.zip 内的 26 个核心。另核对实际证书与公证状态。
+2. 冻结提交后、触发标签或手动发布前，在本机运行 `prototype/scripts/ci-macos-local.sh stage 0.3.1`。Beta 使用对应完整版本名。确保本机有 JDK 21、Xcode 工具、MoltenVK、Ant、CMake、Ninja、OpenSSL 和 glslang，已登录 gh。本地缺少已审核的 Buildbot 归档时，脚本调用 [缓存导出](../.github/workflows/core-snapshot.yml) 取回锁定的原件，逐项校验归档及核心摘要。导出产物保留一天，保留本地 target/core-inputs 供复用。缓存失效时只能恢复相同摘要的备份或重新审核来源。脚本在独立源码副本运行验收、按锁定来源重建核心、核对 ABI、更新公钥、版本与签名，检查 DMG 和 app.zip 内的 26 个核心。另核对实际证书与公证状态。
 3. 脚本将两个包与来源记录存入 `stage-macos-版本-完整提交号` 草稿。该草稿仅用于交接，禁止公开。发布任务在 Linux 上核对唯一草稿、目标提交、三个文件名、长度、SHA-256、锁文件和 ZIP 核心清单。缺包或不匹配立即报告失败。Windows 与 Linux 的核心可用同提交的 cores_run_id。发布完成且复核后清理交接草稿。
 4. 推送、PR 和联合发布均不请求托管 Mac。只有手动选择 CI 的 include_macos 或核心任务的 macos、all 才会请求托管 Mac，默认 remote 只构建 Windows 和 Linux 核心。
 

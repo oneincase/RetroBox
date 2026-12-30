@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,24 @@ def install(name, out=None, cache=CACHE):
     print("verified", name, flush=True)
 
 
+def transfer_locked(source, dest):
+    # Strictly offline. Never export extra cache entries or replace the lock.
+    paths = []
+    for name, rec in load_lock().items():
+        path = source / (rec["sha256"] + ".zip")
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"missing locked archive: {name}")
+        install(name, cache=source)
+        paths.append((path, rec["sha256"]))
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest) as staging:
+        for path, digest in paths:
+            copied = Path(staging) / path.name
+            shutil.copyfile(path, copied)
+            require(copied, digest)
+            copied.replace(dest / path.name)
+
+
 def tool(name, out):
     repo, asset, checksum = TOOLS[name]
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
@@ -93,6 +112,16 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["prime"]:
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             list(pool.map(install, (name for _, names in sources() for name in names)))
+    elif sys.argv[1] == "check-mac-cache":
+        for name, rec in load_lock().items():
+            if name.endswith(".dylib") and name != "citra_libretro.dylib":
+                if not (CACHE / (rec["sha256"] + ".zip")).is_file():
+                    sys.exit("missing reviewed archive: " + name)
+                install(name)
+    elif sys.argv[1] == "export-locked":
+        transfer_locked(CACHE, Path(sys.argv[2]))
+    elif sys.argv[1] == "import-locked":
+        transfer_locked(Path(sys.argv[2]), CACHE)
     elif sys.argv[1] == "tool":
         tool(sys.argv[2], Path(sys.argv[3]))
     else:

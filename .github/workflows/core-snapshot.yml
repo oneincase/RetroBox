@@ -2,6 +2,10 @@ name: Review desktop core inputs
 on:
   workflow_dispatch:
     inputs:
+      export_locked:
+        description: "Export verified locked archives for local release builds"
+        type: boolean
+        default: false
       prime:
         description: Verify locked inputs and populate the shared build cache
         type: boolean
@@ -11,7 +15,32 @@ permissions:
   contents: read
 
 jobs:
+  export-locked:
+    if: inputs.export_locked
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: target/core-inputs
+          enableCrossOsArchive: true
+          key: core-inputs-v1-${{ hashFiles('prototype/scripts/core-inputs-v1.json') }}
+          fail-on-cache-miss: true
+      - name: Recheck each archive and its core before export
+        run: python3 prototype/scripts/core_inputs.py export-locked target/locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-core-inputs
+          path: target/locked/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   snapshot:
+    if: ${{ !inputs.export_locked }}
     runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
