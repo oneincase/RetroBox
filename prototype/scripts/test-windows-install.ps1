@@ -15,6 +15,7 @@ $env:RB_DST = $dst
 if ($LASTEXITCODE -ne 0) { throw "recovery test build failed" }
 & "$root\recovery-tests.exe"
 if ($LASTEXITCODE -ne 0) { throw "interrupted installation recovery failed" }
+& "$PSScriptRoot\test-windows-ntfs.ps1" -TestExe "$root\recovery-tests.exe"
 & rustc --edition 2021 -Dwarnings "$PSScriptRoot\windows_install.rs" -o "$src\install-helper.exe"
 if ($LASTEXITCODE -ne 0) { throw "helper build failed" }
 @'

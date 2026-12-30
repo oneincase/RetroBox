@@ -140,6 +140,7 @@ fn install(
         }
         space::require(work, bytes)?;
     }
+    let _reserve = windows_recovery::Reserve::allocate(work)?;
     let next = work.join("next");
     let previous = work.join("previous");
     fs::create_dir(&next)?;
@@ -271,6 +272,74 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires isolated NTFS image from test-windows-ntfs.ps1"]
+    fn ntfs_disk_full() {
+        let root = PathBuf::from(env::var_os("RB_VHD_ROOT").unwrap());
+        assert!(root.is_absolute() && root.is_dir());
+        let src = root.join("payload");
+        let dst = root.join("RetroBox");
+        let work = root.join(".retrobox-rollback-20-1");
+        let filler = root.join("fill.bin");
+        if env::var("RB_VHD_PHASE").unwrap() == "interrupt" {
+            fs::create_dir(&work).unwrap();
+            for dir in [&src, &dst] {
+                fs::create_dir_all(dir.join("cores")).unwrap();
+                fs::write(dir.join("portable.txt"), b"portable").unwrap();
+            }
+            fs::write(src.join("RetroBox.exe"), b"new").unwrap();
+            fs::write(src.join("cores/extra.dll"), b"added").unwrap();
+            fs::write(dst.join("RetroBox.exe"), b"previous").unwrap();
+            fs::create_dir(dst.join("data")).unwrap();
+            fs::write(dst.join("data/slot"), b"player").unwrap();
+            install(
+                &src,
+                &dst,
+                &work,
+                true,
+                || {
+                    assert_eq!(fs::read(dst.join("RetroBox.exe")).unwrap(), b"new");
+                    let mut output = fs::File::create_new(&filler).unwrap();
+                    let block = vec![0xa5u8; 64 * 1024];
+                    // Hard cap even if a test configuration is broken.
+                    for _ in 0..(161 * 16) {
+                        if let Err(e) = output.write_all(&block) {
+                            assert_eq!(e.raw_os_error(), Some(112));
+                            drop(output);
+                            std::process::exit(33);
+                        }
+                    }
+                    panic!("volume did not report ERROR_DISK_FULL");
+                },
+                || Ok(()),
+            )
+            .unwrap();
+            unreachable!();
+        }
+        assert_eq!(env::var("RB_VHD_PHASE").unwrap(), "restore");
+        assert!(dst.join(PENDING).is_file());
+        assert!(work.join("rollback-space").is_file());
+        assert!(fs::metadata(&filler).unwrap().len() > 0);
+        let mut files = Vec::new();
+        collect(&src, Path::new(""), &mut files).unwrap();
+        files.sort();
+        recover(&dst, &files).unwrap();
+        recover(&dst, &files).unwrap();
+        assert_eq!(fs::read(dst.join("RetroBox.exe")).unwrap(), b"previous");
+        assert!(!dst.join("cores/extra.dll").exists());
+        assert!(!dst.join(PENDING).exists());
+        assert!(!work.join("rollback-space").exists());
+        assert_eq!(fs::read(dst.join("data/slot")).unwrap(), b"player");
+        fs::remove_file(filler).unwrap();
+        let retry = root.join(".retrobox-rollback-20-2");
+        fs::create_dir(&retry).unwrap();
+        install(&src, &dst, &retry, true, || Ok(()), || Ok(())).unwrap();
+        assert_eq!(fs::read(dst.join("RetroBox.exe")).unwrap(), b"new");
+        assert_eq!(fs::read(dst.join("data/slot")).unwrap(), b"player");
+        fs::write(root.join("verified"), b"ok").unwrap();
+    }
+
     #[test]
     fn interrupted_upgrade() {
         let child = env::var_os("RB_RECOVERY_TEST_ROOT");

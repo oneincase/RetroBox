@@ -1,6 +1,29 @@
 use super::{fs, invalid, io, metadata, Path, PathBuf};
 pub const PENDING: &str = ".retrobox-pending-v1";
 
+// Allocate real clusters before publication. Metadata operations during a
+// rollback must have room even if another process fills the destination.
+pub struct Reserve(PathBuf);
+impl Reserve {
+    pub fn allocate(work: &Path) -> io::Result<Self> {
+        let path = work.join("rollback-space");
+        let mut file = fs::File::create_new(&path)?;
+        let reserve = Self(path);
+        use std::io::Write;
+        let buffer = [0x5au8; 65536];
+        for _ in 0..32 {
+            file.write_all(&buffer)?;
+        }
+        file.sync_all()?;
+        Ok(reserve)
+    }
+}
+impl Drop for Reserve {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 pub fn flush_copy(from: &Path, to: &Path) -> io::Result<()> {
     fs::copy(from, to)?;
     fs::OpenOptions::new().write(true).open(to)?.sync_all()
@@ -74,6 +97,10 @@ pub fn recover(dst: &Path, files: &[PathBuf]) -> io::Result<()> {
     }
     if lines.next() != Some("applying") {
         return Err(invalid("wrong or incomplete recovery inventory"));
+    }
+    let reserve = work.join("rollback-space");
+    if metadata(&reserve)?.is_some_and(|m| m.is_file()) {
+        fs::remove_file(reserve)?;
     }
     for (rel, existing) in files.iter().zip(&replace).rev() {
         let live = dst.join(rel);
