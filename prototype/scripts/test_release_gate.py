@@ -1,5 +1,6 @@
 """Offline release checks. All keys are ephemeral."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -45,6 +46,39 @@ class ReleaseGateTests(unittest.TestCase):
         for pair in [(public, ""), ("", private)]:
             with self.assertRaises(ValueError):
                 verify_keys(*pair)
+
+    def test_joint_release_requires_all_seven_packages(self):
+        public, private = keys()
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "release-v1.json"
+            cmd = [sys.executable, str(Path(__file__).with_name("sign-release-manifest.py")),
+                   "--version", "0.3.1", "--base-url", "https://example.invalid",
+                   "--output", str(output)]
+            env = dict(os.environ, RETROBOX_UPDATE_PUBKEY_B64=public,
+                       RETROBOX_RELEASE_SIGNING_KEY=private)
+            from core_provenance import TARGETS, filenames
+            packages = {name for platform in TARGETS for name in filenames(platform, "0.3.1")}
+            apk = Path(folder) / "RetroBox-0.3.1-android-arm64.apk"
+            workflow = Path(__file__).resolve().parents[2] / ".github/workflows/release.yml"
+            for line in workflow.read_text().splitlines():
+                if not line.strip().startswith('--artifact "'):
+                    continue
+                spec = line.split('"')[1].replace("${VERSION}", "0.3.1")
+                key, kind, path = spec.split("=")
+                file = Path(folder) / Path(path).name
+                if file != apk:
+                    packages.remove(file.name)
+                    file.write_bytes(b"desktop")
+                cmd.extend(["--artifact", f"{key}={kind}={file}"])
+            self.assertFalse(packages)
+            self.assertNotEqual(subprocess.run(cmd, env=env, capture_output=True).returncode, 0)
+            apk.write_bytes(b"android")
+            subprocess.run(cmd, env=env, check=True)
+            artifacts = json.loads(output.read_text())["artifacts"]
+            self.assertEqual(len(artifacts), 7)
+            self.assertEqual(artifacts["android-arm64-apk"], dict(
+                kind="apk", url=f"https://example.invalid/{apk.name}",
+                size_bytes=7, sha256=hashlib.sha256(b"android").hexdigest()))
 
     def test_manifest_round_trip(self):
         public, private = keys()

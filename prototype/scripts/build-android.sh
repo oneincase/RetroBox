@@ -10,14 +10,28 @@ tools="$PWD/target/android-tools"
 
 setup_tools=0
 release_mode=0
+unsigned_ci=0
+smoke=0
 gradle_args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --ci-smoke)
+            smoke=1
+            shift
+            ;;
         --setup)
             setup_tools=1
             shift
             ;;
+        --unsigned-ci)
+            if [[ $release_mode == 1 ]]; then exit 2; fi
+            unsigned_ci=1
+            release_mode=1
+            gradle_args+=(-PretroboxUnsignedCi)
+            shift
+            ;;
         --release)
+            if [[ $unsigned_ci == 1 ]]; then exit 2; fi
             release_mode=1
             shift
             ;;
@@ -28,6 +42,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ $smoke == 1 && $release_mode == 1 ]]; then
+    echo "CI smoke and release are mutually exclusive" >&2
+    exit 2
+fi
 if [[ $setup_tools == 1 ]]; then
     rustup target add aarch64-linux-android
     if [[ "$(cargo ndk --version 2>/dev/null || true)" != 'cargo-ndk 4.1.2' ]]; then
@@ -74,6 +92,7 @@ verify_archive() {
         flycast dolphin citra
         pcsx2 cemu vita3k ruffle freej2me
     )
+    if [[ $smoke == 1 ]]; then cores=(fceumm); fi
     local names=(retrobox_android)
     for core in "${cores[@]}"; do
         names+=("${core}_libretro")
@@ -111,7 +130,9 @@ verify_archive() {
         "${prefix}assets/licenses/fceumm/build-fceumm-android.sh" \
         "${prefix}assets/licenses/fceumm/build-fceumm.sh" \
         "${prefix}assets/licenses/fceumm/build.txt" \
-        "${prefix}assets/licenses/fceumm/source.tgz" \
+        "${prefix}assets/licenses/fceumm/source.tgz"
+    if [[ $smoke == 1 ]]; then return; fi
+    unzip -tq "$archive" \
         "${prefix}assets/licenses/gambatte/COPYING" \
         "${prefix}assets/licenses/gambatte/build-cores-android.sh" \
         "${prefix}assets/licenses/gambatte/source.tgz" \
@@ -247,10 +268,11 @@ mkdir -p "$tools"
 if [[ $release_mode == 1 ]]; then
     "$gradle_bin" -p platforms/android :app:assembleRelease :app:bundleRelease ${gradle_args[@]+"${gradle_args[@]}"}
     apk=platforms/android/app/build/outputs/apk/release/app-release.apk
+    if [[ $unsigned_ci == 1 ]]; then apk="${apk%.apk}-unsigned.apk"; fi
     aab=platforms/android/app/build/outputs/bundle/release/app-release.aab
 
     "$bt/zipalign" -c -P 16 4 "$apk"
-    "$bt/apksigner" verify --verbose "$apk"
+    if [[ $unsigned_ci == 0 ]]; then "$bt/apksigner" verify --verbose "$apk"; fi
 
     local_badging=$("$bt/aapt2" dump badging "$apk")
     echo "$local_badging" | grep -F "package: name='com.retrobox'" >/dev/null
@@ -305,15 +327,23 @@ if [[ $release_mode == 1 ]]; then
     fi
 
     rel_out="$tools/release-artifacts"
+    if [[ $unsigned_ci == 1 ]]; then rel_out="$tools/unsigned-artifacts"; fi
     mkdir -p "$rel_out"
     cp -f platforms/android/app/build/outputs/mapping/release/mapping.txt "$rel_out/mapping.txt"
     cp -f platforms/android/app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip "$rel_out/native-debug-symbols.zip"
-    cp -f "$apk" "$rel_out/app-release.apk"
+    cp -f "$apk" "$rel_out/"
     cp -f "$aab" "$rel_out/app-release.aab"
     wc -c "$apk" "$aab" "$rel_out/native-debug-symbols.zip"
 else
+    build=platforms/android/app/build
+    if [[ $smoke == 1 ]]; then
+        gradle_args+=(-PretroboxCiSmoke)
+        build="$build/ci-smoke"
+    fi
     "$gradle_bin" -p platforms/android :app:assembleDebug :app:assembleDebugAndroidTest ${gradle_args[@]+"${gradle_args[@]}"}
-    apk=platforms/android/app/build/outputs/apk/debug/app-debug.apk
+    apk="$build/outputs/apk/debug/app-debug.apk"
+    "$bt/apksigner" verify "$apk"
+    "$bt/apksigner" verify "$build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
     "$bt/zipalign" -c -P 16 4 "$apk"
     verify_archive "$apk" "" 0
     wc -c "$apk"

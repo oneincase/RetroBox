@@ -1,6 +1,10 @@
 # RetroBox 0.3.1 发布复审 v1.0
 
-2026-12-29 · **暂缓正式版和扩大 Beta 分发。** 以桌面 0.3.1 为主，Android 单独放行。本文记录检查时的证据，进度仍以[状态文档](kickoff-status-v1.0.md)为准。[原审计](pre-release-code-audit-v1.0.md)和[桌面放行计划](desktop-release-readiness-v1.0.md)的验收要求继续适用。
+2026-12-29 · **暂缓正式版和扩大 Beta 分发。** 0.3.1 的桌面三端与 Android ARM64 [联合放行](desktop-release-readiness-v1.0.md)。本文记录检查时的证据，进度仍以[状态文档](kickoff-status-v1.0.md)为准。[原审计](pre-release-code-audit-v1.0.md)和[桌面放行计划](desktop-release-readiness-v1.0.md)的验收要求继续适用。
+
+## Android 联合构建（2026-12-30）
+
+本机 ARM64 单核心 APK、测试 APK 验签通过，测试版本 0.3.1 / 10。在只读 RetroBoxA0 使用 `-gpu host`，仪器报告 OK (15 tests)，其中 2 项需要 playback 或 isolated 参数，未执行对应分支。临时测试密钥验证了签名脚本的 APK 和 JAR 测试样本及错误指纹拦截。长期私钥已在本机通过证书请求测试。七项清单用临时文件验证缺 APK 时拒绝签名。以上均不替代全量发布包及实体设备验收。
 
 ## P1-07 账户切换与手动口令迁移
 
@@ -102,8 +106,8 @@ RC1 用户先退出程序，独立备份整个数据目录（含便携标记、�
 - **部分通过，仍阻断放行**。见[Android 与 PC 跨端存档验收](cross-platform-save-acceptance-v1.0.md)。Android 模拟器与 macOS 的 NES 同版和跨版往返通过，自动胜出和原生目录槽 100 已有回归。Windows、Linux、物理手机、独立离线时钟偏差及其余平台实机读档待验收。
 
 - 桌面六包逐包验证全新安装、覆盖、失败恢复和重启读档。包括 macOS 签名与公证状态、Windows 普通用户中文路径、Linux Wayland/X11。核对 26 核心 ABI、来源摘要、许可、对应源码及包内敏感文件。按计划完成三端各 28 平台每项至少 10 分钟，共至少 14 设备小时。补双机 HTTPS WebDAV 冲突与恢复、实体手柄和音频、真实库冷启动、跨端联机及高风险核心回归。
-- [README](../README.md) 和[官网](index.html)仍固定 RC1。准备中英文说明、已知问题、迁移和反馈入口。建议候选观察 48 小时。发布后重下六包，复验签名、摘要、两个频道、启动与读档。
-- Android 发包前，[默认版本](../platforms/android/app/build.gradle#L3)仍为 9 / 0.3.1-a6-rc.1。按已分发最高版本递增，确认长期签名与旧证书兼容性。仓库级 Secrets 未见[工作流](../.github/workflows/android.yml#L33)要求的三项 Android 签名配置，另核实可用签名渠道。用最终 26 核心签名 APK/AAB 验证升级、符号和许可，已有小米 15 Debug 包 Wii U 汉化、Mod、虚拟按键及性能抽测记录。签名包仍须补 16 KiB 页真机、相机拒权和双向扫码、Wii U 回归、3DS / PSV 操作及长时热稳。
+- [README](../README.md) 和[官网](index.html)仍固定 RC1。准备中英文说明、已知问题、迁移和反馈入口。建议候选观察 48 小时。发布后重下七包，复验签名、摘要、两个频道、启动与读档。
+- Android 在主 CI 验证单核心调试 APK 和仪器测试 APK。发布流程按桌面版本名覆盖本地默认值，以基数加发布运行序号生成版本码，独立构建并校验 26 核心 APK 和 AAB，签名清单加入 APK。单独调用 Gradle 时[默认版本](../platforms/android/app/build.gradle#L3)仍为 9 / 0.3.1-a6-rc.1。按已分发最高版本递增，确认长期签名与旧证书兼容性。已配置[签名作业](../.github/workflows/android.yml)所需三项 Secrets 与证书摘要。旧本地 QA 包证书不同，不能直接覆盖。先备份并验证可恢复，切勿卸载唯一存档所在的测试包。用最终 26 核心签名 APK/AAB 验证升级、符号和许可，已有小米 15 Debug 包 Wii U 汉化、Mod、虚拟按键及性能抽测记录。签名包仍须补 16 KiB 页真机、相机拒权和双向扫码、Wii U 回归、3DS / PSV 操作及长时热稳。
 - Android [Ruffle 网络补丁](../prototype/scripts/ruffle-libretro-android.patch#L267)对原为 HTTP、尝试升级 HTTPS 的请求，在传输错误时可用原方法及请求体重试明文 HTTP，并记录完整 URL。建议禁止 POST 自动降级和重发，默认关闭明文回退，日志移除参数，测试断网和证书错误。此项为静态发现。
 
 ## 本轮验证范围

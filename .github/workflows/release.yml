@@ -1,4 +1,4 @@
-name: RetroBox Desktop Release
+name: RetroBox Desktop + Android Release
 
 on:
   push:
@@ -38,10 +38,23 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      android_code: ${{ steps.android.outputs.code }}
       channel: ${{ steps.meta.outputs.channel }}
       tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check Android signing and allocate a monotonic versionCode
+        id: android
+        env:
+          SIGNING_READY: ${{ secrets.RETROBOX_ANDROID_KEYSTORE_B64 != '' && secrets.RETROBOX_ANDROID_KEYSTORE_PASSWORD != '' && secrets.RETROBOX_ANDROID_KEY_ALIAS != '' }}
+          CERT: ${{ vars.RETROBOX_ANDROID_CERT_SHA256 }}
+          BASE: ${{ vars.RETROBOX_ANDROID_VERSION_BASE || '9' }}
+        run: |
+          [[ "$SIGNING_READY" == true && "$CERT" =~ ^[a-f0-9]{64}$ ]] || { echo "::error::Missing Android signing configuration"; exit 1; }
+          [[ "$BASE" =~ ^[1-9][0-9]{0,9}$ && "$BASE" -ge 9 ]]
+          code=$((BASE + GITHUB_RUN_NUMBER))
+          (( code <= 2100000000 ))
+          echo "code=$code" >> "$GITHUB_OUTPUT"
       - name: Install signing dependencies
         run: |
           sudo apt-get update
@@ -72,6 +85,19 @@ jobs:
     with:
       include_macos: true
 
+  android-release:
+    needs: preflight
+    uses: ./.github/workflows/android.yml
+    with:
+      build_mode: release
+      version_name: ${{ needs.preflight.outputs.version }}
+      version_code: ${{ needs.preflight.outputs.android_code }}
+    secrets:
+      RETROBOX_ANDROID_KEYSTORE_B64: ${{ secrets.RETROBOX_ANDROID_KEYSTORE_B64 }}
+      RETROBOX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.RETROBOX_ANDROID_KEYSTORE_PASSWORD }}
+      RETROBOX_ANDROID_KEY_ALIAS: ${{ secrets.RETROBOX_ANDROID_KEY_ALIAS }}
+      RETROBOX_ANDROID_KEY_PASSWORD: ${{ secrets.RETROBOX_ANDROID_KEY_PASSWORD }}
+
   build-and-verify:
     needs: [preflight]
     uses: ./.github/workflows/cores-ci.yml
@@ -86,10 +112,10 @@ jobs:
       update_pubkey_b64: ${{ vars.RETROBOX_UPDATE_PUBKEY_B64 || '' }}
 
   publish-signed-manifest:
-    needs: [preflight, desktop-ci, build-and-verify]
+    needs: [preflight, desktop-ci, build-and-verify, android-release]
     if: >-
       ${{ !cancelled() && needs.preflight.result == 'success' &&
-          needs.build-and-verify.result == 'success' &&
+          needs.build-and-verify.result == 'success' && needs.android-release.result == 'success' &&
           (needs.desktop-ci.result == 'success' ||
            (needs.preflight.outputs.channel == 'beta' && needs.desktop-ci.result == 'skipped')) }}
     runs-on: ubuntu-22.04
@@ -107,6 +133,18 @@ jobs:
         env:
           VERSION: ${{ needs.preflight.outputs.version }}
         run: python3 prototype/scripts/core_provenance.py release "$VERSION"
+      - uses: actions/download-artifact@v4
+        with:
+          name: retrobox-android-arm64-release
+          path: android-package
+      - name: Include only the verified signed APK
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          EXPECTED: ${{ needs.android-release.outputs.apk_sha256 }}
+        run: |
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          echo "$EXPECTED  android-package/app-release.apk" | sha256sum --check -
+          cp android-package/app-release.apk "dist-all/RetroBox-${VERSION}-android-arm64.apk"
       - name: Install signing dependencies
         run: |
           sudo apt-get update
@@ -135,6 +173,7 @@ jobs:
             fi
           done
           ARGS=(
+            --artifact "android-arm64-apk=apk=dist-all/RetroBox-${VERSION}-android-arm64.apk"
             --artifact "macos-aarch64-dmg=dmg=dist-all/RetroBox-${VERSION}-macos-arm64.dmg"
             --artifact "macos-aarch64-app-zip=app-zip=dist-all/RetroBox-${VERSION}-macos-arm64.app.zip"
             --artifact "windows-x86_64-portable=portable-zip=dist-all/RetroBox-${VERSION}-windows-x86_64-portable.zip"

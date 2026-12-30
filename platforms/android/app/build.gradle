@@ -1,5 +1,13 @@
 plugins { id 'com.android.application' }
 
+// Keep the single-core CI fixture separate from both distributable variants.
+def smoke = providers.gradleProperty('retroboxCiSmoke').isPresent()
+if (smoke) {
+    layout.buildDirectory.set(layout.projectDirectory.dir('build/ci-smoke'))
+}
+
+def unsignedCi = providers.gradleProperty('retroboxUnsignedCi').isPresent()
+
 def resolvedVersionCode = (findProperty('retroboxVersionCode')
         ?: System.getenv('RETROBOX_ANDROID_VERSION_CODE')
         ?: '9').toInteger()
@@ -50,7 +58,7 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.release
+            if (!unsignedCi) signingConfig signingConfigs.release
             ndk { debugSymbolLevel = 'FULL' }
         }
     }
@@ -61,7 +69,10 @@ gradle.taskGraph.whenReady { graph ->
         def n = it.name.toLowerCase(Locale.ROOT)
         it.project == project && n.contains('release')
     }
-    if (buildingRelease) {
+    if (buildingRelease && smoke) {
+        throw new GradleException('CI smoke mode cannot build a release')
+    }
+    if (buildingRelease && !unsignedCi) {
         if (!keystorePath || !file(keystorePath).isFile() || !keystorePassword || !keyAliasValue) {
             throw new GradleException(
                     'Release build requires keystore credentials via RETROBOX_ANDROID_KEYSTORE_PATH, ' +
@@ -160,6 +171,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         doFirst {
             commandLine 'bash', 'prototype/scripts/build-cores-android.sh',
                     jniOutput.get().asFile, sourceAssets.get().asFile
+            if (smoke && !isRelease) args "fceumm"
         }
     }
     variant.sources.jniLibs.addGeneratedSourceDirectory(core, { it.jniOutput })
