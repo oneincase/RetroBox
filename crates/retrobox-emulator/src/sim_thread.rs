@@ -693,14 +693,17 @@ mod tests {
 
     #[test]
     fn stop_with_timeout_detaches_without_blocking_caller_when_sim_stuck() {
-        let (cmd_tx, _cmd_rx) = mpsc::channel::<SimCmd>();
-        let (_done_tx, done_rx) = mpsc::sync_channel::<()>(1);
-        let gate = Arc::new(AtomicBool::new(true));
-        let gate_thread = Arc::clone(&gate);
+        let (cmd_tx, cmd_rx) = mpsc::channel::<SimCmd>();
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let (release, gate) = mpsc::channel();
+        let (finished, observed) = mpsc::channel();
+        let watchdog = Duration::from_secs(5);
         let join = thread::spawn(move || {
-            while gate_thread.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(5));
-            }
+            // Only the caller can release the simulated core. A blocking join
+            // trips the watchdog and disconnects the gate before release.
+            let released = gate.recv_timeout(watchdog).is_ok();
+            let _ = done_tx.send(());
+            let _ = finished.send(released);
         });
         let sim = SimThread {
             cmd_tx,
@@ -713,11 +716,14 @@ mod tests {
             done_rx: Mutex::new(Some(done_rx)),
             join: Mutex::new(Some(join)),
         };
-        let t0 = Instant::now();
-        let exited = sim.stop_with_timeout(Duration::from_millis(30));
-        assert!(!exited);
-        assert!(t0.elapsed() < Duration::from_millis(120));
-        gate.store(false, Ordering::Release);
+        let timeout = Duration::from_millis(30);
+        let start = Instant::now();
+        assert!(!sim.stop_with_timeout(timeout));
+        assert!(start.elapsed() >= timeout, "stop skipped its grace period");
+        assert!(matches!(cmd_rx.try_recv(), Ok(SimCmd::Quit)));
+        assert!(sim.join.lock().unwrap().is_none());
+        release.send(()).expect("stop waited for the stuck core");
+        assert!(observed.recv_timeout(watchdog).unwrap());
     }
 
     #[test]

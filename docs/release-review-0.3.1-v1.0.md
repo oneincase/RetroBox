@@ -84,6 +84,8 @@ RC1 用户先退出程序，独立备份整个数据目录（含便携标记、�
 
 [2a63809 桌面 CI](https://github.com/oneincase/RetroBox/actions/runs/52654976755) 的 Windows、Linux、文档通过。macOS 15 因托管 ARM64 容量不足取消，未执行测试。手动调度可指定 macos_runner 为 macos-26，保留 ARM64、Rust 版本、拒绝警告、全目标检查和全工作区测试。默认推送与发行检查仍为 macos-15。不得将排队取消视为通过。
 
+[48f35d9 的 macOS 26 作业](https://github.com/oneincase/RetroBox/actions/runs/52657246745/job/162956566173)严格编译通过，测试仅模拟线程停止一项超过 120 ms。同期 Windows、Linux、文档通过。将 [模拟线程测试](../crates/retrobox-emulator/src/sim_thread.rs)的墙钟上限改为调用返回后才释放模拟核心，5 秒看门狗防止死锁，检查等待至少 30 ms、发送 Quit、移交句柄及随后完成。生产逻辑不变。本机连续 50 次通过，未据此认定 UI 响应时间达标。
+
 本机 ARM64 严格编译和全量测试通过。实际加载 26 个核心库，检查 28 个平台及街机备选路由。开发库复验不替代最终发行包。
 
 在 48f35d9 的 macOS ARM64 开发核心上分别运行 `measured_worker_soak` 600 秒。BabelBlox 固定按键序列接收 36,057 帧，画面变化 9,451 次，平均接收 60.09 FPS，队列缺帧 0，进程 RSS 峰值 15,680 KiB。Nova the Squirrel 无输入接收 36,058 帧，平均 60.10 FPS，队列缺帧 0，画面只变化 1 次，仅作静置样本。两组仅测核心进程，未测窗口呈现、音频及实体手柄。
