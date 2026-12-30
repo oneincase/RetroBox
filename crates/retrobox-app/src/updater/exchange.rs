@@ -113,7 +113,20 @@ pub fn restore_update(current: &Path, recovery: &Path) -> io::Result<()> {
         ));
     }
     let record = fs::File::open(recovery.join("exchange-v1"))?;
-    record.try_lock()?;
+    let mut attempts = 0u32;
+    loop {
+        match record.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if attempts < 100 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock));
+            }
+            Err(fs::TryLockError::Error(err)) => return Err(err),
+        }
+    }
     let saved = std::io::read_to_string(&record)?;
     let previous = recovery.join("previous");
     let live = identity(current)?;
