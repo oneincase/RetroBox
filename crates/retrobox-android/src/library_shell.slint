@@ -55,6 +55,7 @@ export component LibraryShell inherits Rectangle {
     in property <length> bottom-edge: 18px;
 
     in property <[GameRow]> games;
+    in property <[int]> home-indices;
     in property <[GameRow]> results;
     in property <[PlatformStat]> platform-cards;
     in-out property <string> query;
@@ -113,8 +114,13 @@ export component LibraryShell inherits Rectangle {
     private property <length> head: root.top-edge + (root.wide ? 44px : 92px);
     private property <length> body: max(1px, self.height - root.head - root.bottom-edge);
     private property <[GameRow]> items: tab == 0 ? games : results;
-    private property <int> index: hero < games.length ? hero : 0;
-    private property <bool> has-backdrop-cover: (root.games.length > 0 && root.games[root.index].cover.width > 0)
+    private property <int> home-count: root.home-indices.length;
+    private property <int> index: hero >= 0 && hero < root.home-count ? hero : 0;
+    pure function home-source-of(pos: int) -> int {
+        return (pos >= 0 && pos < root.home-indices.length) ? root.home-indices[pos] : -1;
+    }
+    private property <int> hero-source: root.home-source-of(root.index);
+    private property <bool> has-backdrop-cover: (root.hero-source >= 0 && root.hero-source < root.games.length && root.games[root.hero-source].cover.width > 0)
         || (root.results.length > 0 && root.results[0].cover.width > 0);
     in property <[bool]> slots;
     callback inspect(int);
@@ -302,7 +308,8 @@ export component LibraryShell inherits Rectangle {
             return;
         }
         if tab == 2 { return; }
-        if items.length == 0 {
+        let nav-count = tab == 0 ? root.home-indices.length : items.length;
+        if nav-count == 0 {
             if k == 256 {
                 if query != "" { query = ""; root.search-open = false; }
                 else if tab == 3 { tab = 1; } else { root.pick(); }
@@ -310,7 +317,7 @@ export component LibraryShell inherits Rectangle {
             return;
         }
         if k == 64 || k == 128 || k == 16 || k == 32 {
-            if tab == 0 { hero = mod(index + (k == 64 || k == 16 ? items.length - 1 : 1), items.length); }
+            if tab == 0 { hero = mod(index + (k == 64 || k == 16 ? nav-count - 1 : 1), nav-count); }
             else {
                 let delta = k == 64 ? -1 : k == 128 ? 1 : k == 16 ? -columns : columns;
                 cursor = clamp(current + delta, 0, items.length - 1);
@@ -318,7 +325,7 @@ export component LibraryShell inherits Rectangle {
             }
             return;
         }
-        let selected = tab == 0 ? index : root.source(current);
+        let selected = tab == 0 ? root.hero-source : root.source(current);
         if selected < 0 { return; }
         if k == 256 { root.start(selected, -1); }
         else if k == 512 { root.open(selected); }
@@ -336,8 +343,8 @@ export component LibraryShell inherits Rectangle {
         width: parent.width; height: parent.height; clip: true;
         background: @linear-gradient(155deg, #102038, Theme.bg-canvas 62%);
         if root.has-backdrop-cover : Image {
-            source: root.games.length > 0 && root.games[root.index].cover.width > 0
-                ? root.games[root.index].cover
+            source: (root.hero-source >= 0 && root.hero-source < root.games.length && root.games[root.hero-source].cover.width > 0)
+                ? root.games[root.hero-source].cover
                 : root.results[0].cover;
             image-fit: ImageFit.cover;
             width: parent.width * 1.18;
@@ -489,8 +496,9 @@ export component LibraryShell inherits Rectangle {
     }
 
     // ── HOME PAGE: Populated (PC `HomePage` fixed viewport — zero vertical scroll) ──
-    if root.tab == 0 && root.games.length > 0 : home-col := Rectangle {
-        property <GameRow> game: root.games[root.index];
+    if root.tab == 0 && root.home-indices.length > 0 : home-col := Rectangle {
+        property <int> src-index: (root.hero-source >= 0 && root.hero-source < root.games.length) ? root.hero-source : root.home-indices[0];
+        property <GameRow> game: root.games[src-index];
         x: 0px; y: root.head; width: parent.width; height: root.body; clip: true;
 
         // Band 1: Recent Carousel Header
@@ -505,7 +513,7 @@ export component LibraryShell inherits Rectangle {
         carousel := Flickable {
             mouse-drag-pan-enabled: true;
             x: 0px; y: root.compact-h ? 20px : 38px; width: parent.width; height: root.home-track + 6px;
-            content-width: max(self.width, root.side * 2 + (root.games.length - 1) * root.home-pitch + root.home-large);
+            content-width: max(self.width, root.side * 2 + (root.home-indices.length - 1) * root.home-pitch + root.home-large);
             content-height: self.height;
             property <int> track-hero: root.index;
             changed track-hero => {
@@ -513,7 +521,8 @@ export component LibraryShell inherits Rectangle {
                 let max-x = max(0px, self.content-width - self.width);
                 self.content-x = -min(max-x, target);
             }
-            for g[i] in root.games : GameCard {
+            for src-idx[i] in root.home-indices : GameCard {
+                property <GameRow> g: root.games[src-idx];
                 x: root.side + i * root.home-pitch + (i > root.index ? root.home-large - root.home-normal : 0px);
                 y: (parent.height - self.height) / 2;
                 width: self.expanded ? root.home-large : root.home-normal;
@@ -524,11 +533,11 @@ export component LibraryShell inherits Rectangle {
                 recent: true; expanded: i == root.index;
                 focused: self.expanded && !root.settings && root.detail < 0 && root.dialog-kind == "";
                 clicked => {
-                    if i == root.index { root.start(i, -1); }
+                    if i == root.index { root.start(src-idx, -1); }
                     else { root.hero = i; }
                 }
-                details => { root.hero = i; root.open(i); }
-                favorite-clicked => { if !root.busy { root.change(i, false); } }
+                details => { root.hero = i; root.open(src-idx); }
+                favorite-clicked => { if !root.busy { root.change(src-idx, false); } }
             }
         }
 
@@ -569,7 +578,7 @@ export component LibraryShell inherits Rectangle {
                     color: white; font-size: root.compact-h ? 13.5px : 15px; font-weight: 750;
                     vertical-alignment: center; overflow: elide;
                 }
-                play-cta := TouchArea { clicked => { root.start(root.index, -1); } }
+                play-cta := TouchArea { clicked => { root.start(home-col.src-index, -1); } }
             }
             Rectangle {
                 width: root.wide ? (root.compact-h ? 124px : 148px) : (parent.width - 10px) / 2;
@@ -582,7 +591,7 @@ export component LibraryShell inherits Rectangle {
                     font-size: root.compact-h ? 13.5px : 15px; font-weight: 700;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
-                det-cta := TouchArea { clicked => { root.open(root.index); } }
+                det-cta := TouchArea { clicked => { root.open(home-col.src-index); } }
             }
         }
 
@@ -1270,7 +1279,9 @@ export component LibraryShell inherits Rectangle {
         bios-filter-mode <=> root.bios-filter-mode;
         has-backdrop-cover: root.has-backdrop-cover;
         backdrop-art: root.has-backdrop-cover
-            ? (root.games.length > 0 && root.games[root.index].cover.width > 0 ? root.games[root.index].cover : root.results[0].cover)
+            ? ((root.hero-source >= 0 && root.hero-source < root.games.length && root.games[root.hero-source].cover.width > 0)
+                ? root.games[root.hero-source].cover
+                : root.results[0].cover)
             : @image-url("../../retrobox-ui/assets/retrobox-icon.svg");
         landscape: root.landscape;
         size-index <=> root.size-index; position-index <=> root.position-index;

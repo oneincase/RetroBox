@@ -1,5 +1,12 @@
 # RetroBox 开工状态 v1.0
 
+## 主页「最近游玩」上限收口与同游戏去重修复（2026-12-30）
+
+- 抽离桌面端与 Android 共用的主页最近游玩领域模块 [`retrobox-domain::recent`](../crates/retrobox-domain/src/recent.rs)（`HOME_RECENT_LIMIT = 20`、`canonical_game_title`、`select_home_recent_indices`）：
+  - **数量上限固定 20 条**：Android 端 [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 首页轮播原直接绑定全量 `root.games` 无限制展示，现改为通过 [`catalog.rs`](../crates/retrobox-android/src/catalog.rs) `sync_home_recent` 同步的去重受限索引 `home-indices` 映射到 `root.games`（`StartupWindow`、`LibraryShell` 触控与手柄导航同步适配，不影响库/收藏完整视图）；桌面端 [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) 从原硬编码 `6` 统一调整为 `home_recent_entries(HOME_RECENT_LIMIT)`，并移除 [`view_model::recent_save_counts`](../crates/retrobox-app/src/view_model.rs) 原 `.take(8)` 截断以覆盖全部 20 条存档徽章。
+  - **同一游戏仅保留最新一条**：同平台条目按规范化游戏名分组（剥离括号地区/版本/语言/重复 `(1)` 与 `Disc N` 后缀，保留数字续作差异），优先保留最近游玩时间戳最高条目（未游玩回落至更新时间与干净文件名）。
+- **验证**：`CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets`、`cargo test --locked --workspace --no-fail-fast`（**607 passed, 0 failed, 99 ignored across 37 binaries**，含 `retrobox-domain::recent`、`GameLibrary::home_recent_entries`、`recent_save_counts`、`scale_tests` 20 条上限与 Android `library` 同游戏去重/上限单测）、Android ARM64 `cargo ndk -t arm64-v8a check -p retrobox-android` 及 `check-docs.py` 全部通过（Android 实机真包点击/滑动交互待下一轮上机或 CI APK 回归）。
+
 ## 独立核心仓 `RetroBoxCore` 拆分与双仓联动及发布前验收加固（2026-12-30）
 
 - 在同级目录新建独立仓库 `../RetroBoxCore`（初始提交 `c5621d1`）统一维护全 26 个 Libretro 核心（覆盖 28 平台、macOS arm64 / Windows x86_64 / Linux x86_64 / Android arm64-v8a 四端）：挂载 27 个 pinned Git submodules（含 `parallel-gx2` / `parallel-ps2` / `citra` / `vita3k` / `ruffle` 等）、迁入 30 个跨平台补丁、`manifests/cores.json`、`manifests/core-inputs-v1.json` 锁（61 项 Buildbot 输入与 97 MB macOS 缓存）、`probes/fceumm-state-probe.c`、`assets/freebios/`、预编译 `dist/{macos,windows-x86_64,android}/` 与 4 端 GitHub Actions workflows（`lint` / `core-snapshot` / `cores-ci` / `release-cores`）。

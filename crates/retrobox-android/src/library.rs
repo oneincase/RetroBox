@@ -1665,6 +1665,20 @@ pub fn import_title_bundle<R: Read>(
 mod tests {
     use super::*;
     use std::cell::Cell;
+    fn select_home_recent_game_indices(games: &[Game], limit: usize) -> Vec<usize> {
+        retrobox_domain::recent::select_home_recent_indices(games, limit, |game| {
+            retrobox_domain::recent::HomeRecentMeta {
+                platform: &game.platform,
+                title: &game.title,
+                last_played: game.played,
+                updated_at: 0,
+                unique_hint: &game.hash,
+                numbered_duplicate: retrobox_domain::recent::has_numbered_duplicate_title(
+                    &game.title,
+                ),
+            }
+        })
+    }
     fn sample() -> Vec<u8> {
         let mut data = vec![0; 16400];
         data[..5].copy_from_slice(b"NES\x1a\x01");
@@ -1737,6 +1751,28 @@ mod tests {
         assert_eq!(games.len(), 2);
         assert_eq!(games[0].hash, second.hash);
         assert!(games[0].played > 0);
+        // 主页「最近游玩」去重：两个同平台同名 NES 副本只保留最新游玩的 second
+        assert_eq!(
+            select_home_recent_game_indices(&games, retrobox_domain::recent::HOME_RECENT_LIMIT),
+            vec![0]
+        );
+        // 主页最多展示 20 条，不随库规模无限增长
+        let many: Vec<Game> = (0..35)
+            .map(|i| Game {
+                platform: "nes".into(),
+                ext: "nes".into(),
+                hash: format!("{i:064x}"),
+                title: format!("Game {i:02}"),
+                bytes: 16384,
+                played: 100 + i as u128,
+                favorite: false,
+            })
+            .collect();
+        let capped =
+            select_home_recent_game_indices(&many, retrobox_domain::recent::HOME_RECENT_LIMIT);
+        assert_eq!(capped.len(), 20);
+        assert_eq!(capped[0], 34);
+        assert_eq!(capped[19], 15);
         fs::write(root.join("save"), b"keep").unwrap();
         remove(root, "nes", &second.hash).unwrap();
         assert_eq!(scan(root).unwrap(), vec![first]);

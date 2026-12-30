@@ -49,3 +49,8 @@
 - **单层 [`WiiuModsOverlay`](../crates/retrobox-ui/ui/pages/wiiu_mods_overlay.slint#L7-L94)（Android `menu == 8`）**：
   - 详情抽屉与游玩暂停抽屉触发 `open-wiiu-mods` 时均先收起原抽屉（`detail-index = -1` / `menu = 0 -> 8`），严格遵守最多一层弹框原则；Android 隐藏桌面本地文件选择器（`show-external-pickers: false`），专注启用/禁用、优先级上移/下移、覆盖冲突摘要与重新扫描。
   - 新增 `short: self.height < 460px` 横屏矮视口布局（忽略顶部安全区额外留白并收紧表头至 `52px`、缩减列表行与间距），保证小米 15（`2670×1200`）横屏下摘要条、Mod 列表项与底部「重新扫描 / 完成」全量完整显示无裁切。
+
+## 6. 主页「最近游玩」上限 20 与同游戏去重契约（2026-12-30 增补）
+
+- **跨端统一上限与去重策略（[`recent.rs`](../crates/retrobox-domain/src/recent.rs)）**：桌面 [`HomePage`](../crates/retrobox-ui/ui/pages/home_page.slint)（`recent-games` 由 [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) 调用 `home_recent_entries(HOME_RECENT_LIMIT)` 生成）与 Android [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 首页轮播均严格限制最多显示 **`20`** 项（`HOME_RECENT_LIMIT = 20`），且同一平台下同一游戏（经 `canonical_game_title` 归一化版本/地区/分盘后缀）仅保留游玩时间戳最新的一条记录，完整副本仍保留于「游戏库」与「收藏」视图。
+- **Android 零拷贝索引映射（[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) `home-indices`）**：`LibraryShell` 首页改为按 `home-indices: [int]` 下标遍历并映射至 `root.games[src-idx]`，在保持封面/收藏/改名实时联动的前提下避免复制整行结构或图像缓冲，所有首页启动、详情与手柄导航操作统一换算回原 `root.games` 下标。

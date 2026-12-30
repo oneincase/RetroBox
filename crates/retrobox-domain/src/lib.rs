@@ -11,6 +11,7 @@ pub mod credentials;
 pub mod input;
 pub mod netplay;
 pub mod platform;
+pub mod recent;
 pub mod save;
 
 /// 不区分大小写地查找目录下的直接子项（Windows/Linux/macOS 大小写混合镜像通用）。

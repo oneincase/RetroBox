@@ -76,6 +76,7 @@ slint::slint! {
         in property <bool> busy;
         in property <bool> importing;
         in property <[GameRow]> games;
+        in property <[int]> home-indices;
         in property <[GameRow]> results;
         in property <[PlatformStat]> platform-cards;
         in-out property <bool> recent;
@@ -558,7 +559,7 @@ slint::slint! {
             sync-state: root.sync-state;
             side: root.side; top-edge: root.top-edge; bottom-edge: root.edge;
             width: parent.width; height: parent.height;
-            games: root.games; results: root.results;
+            games: root.games; home-indices: root.home-indices; results: root.results;
             platform-cards: root.platform-cards;
             query <=> root.query; recent <=> root.recent; cover-auto <=> root.cover-auto;
             landscape <=> root.landscape; is-english <=> root.is-english; selected-platform <=> root.selected-platform;
@@ -1576,6 +1577,7 @@ fn android_main(app: slint::android::AndroidApp) {
     let netplay_state: netplay::SharedAndroidNetplay = Arc::new(Mutex::new(netplay::NetplayUiState::new()));
     netplay::bind_netplay_actions(&window, &host, &netplay_state, &np_pool);
     window.set_games(std::rc::Rc::new(slint::VecModel::<GameRow>::default()).into());
+    window.set_home_indices(std::rc::Rc::new(slint::VecModel::<i32>::default()).into());
     catalog::sync_platform_cards(&window);
     use slint::ModelExt;
     // The view owns just an index mapping. Never reorder the recents or copy cover data.

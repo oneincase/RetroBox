@@ -403,6 +403,35 @@ fn platform_art_color(platform: &str) -> slint::Color {
     slint::Color::from_rgb_u8(r, g, b)
 }
 
+pub fn sync_home_recent(w: &StartupWindow) {
+    let games = w.get_games();
+    let rows: Vec<GameRow> = (0..games.row_count())
+        .filter_map(|i| games.row_data(i))
+        .collect();
+    let indices: Vec<i32> = retrobox_domain::recent::select_home_recent_indices(
+        &rows,
+        retrobox_domain::recent::HOME_RECENT_LIMIT,
+        |g| retrobox_domain::recent::HomeRecentMeta {
+            platform: g.platform.as_str(),
+            title: g.title.as_str(),
+            last_played: g.last.as_str().parse::<u128>().unwrap_or(0),
+            updated_at: 0,
+            unique_hint: g.hash.as_str(),
+            numbered_duplicate: retrobox_domain::recent::has_numbered_duplicate_title(
+                g.title.as_str(),
+            ),
+        },
+    )
+    .into_iter()
+    .map(|idx| idx as i32)
+    .collect();
+    if let Some(model) = w.get_home_indices().as_any().downcast_ref::<VecModel<i32>>() {
+        model.set_vec(indices);
+    } else {
+        w.set_home_indices(std::rc::Rc::new(VecModel::from(indices)).into());
+    }
+}
+
 pub fn sync_platform_cards(w: &StartupWindow) {
     let mut counts: HashMap<String, i32> = HashMap::new();
     let games = w.get_games();
@@ -483,6 +512,7 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
                 g.key = title.to_lowercase().into();
                 g.title = title.into();
                 model.set_row_data(i, g);
+                sync_home_recent(w);
             }
             "游戏已改名".into()
         }
@@ -531,6 +561,7 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
             host.set_volume(prefs.volume.min(100).into());
             host.set_muted(prefs.muted);
             model.set_vec(rows);
+            sync_home_recent(w);
             sync_platform_cards(w);
             String::new()
         }
@@ -622,6 +653,7 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
         Ok(Change::Removed(index)) => {
             // While busy, neither playback nor another mutation can reorder rows.
             model.remove(index);
+            sync_home_recent(w);
             sync_platform_cards(w);
             "已移除副本，保留存档".into()
         }
@@ -659,6 +691,7 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
             w.set_detail(-1);
             w.set_confirm(0);
             model.set_vec(Vec::new());
+            sync_home_recent(w);
             sync_platform_cards(w);
             let en = w.get_is_english();
             if en {
@@ -696,6 +729,7 @@ pub fn push_game_if_missing(w: &StartupWindow, game: Game) {
                 .is_some_and(|b| b.platform_id.as_str() == game.platform && b.required && !b.ready)
         });
         model.push(row(game, miss));
+        sync_home_recent(w);
         sync_platform_cards(w);
     }
 }
@@ -736,6 +770,7 @@ pub fn played(w: &StartupWindow, index: usize) {
             model.remove(index);
             model.insert(0, game);
         }
+        sync_home_recent(w);
     }
 }
 

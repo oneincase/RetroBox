@@ -70,6 +70,10 @@ fn library_scale_refresh_and_search() {
         refresh_library(&ui, &library, &engine, "");
         wait_until_ready(&ui);
         assert_eq!(ui.get_library_games().row_count(), count);
+        assert_eq!(
+            ui.get_recent_games().row_count(),
+            count.min(retrobox_domain::recent::HOME_RECENT_LIMIT)
+        );
         let ready = start.elapsed();
         let frame = ui.window().take_snapshot().unwrap();
         assert_eq!(frame.width(), 1280);

@@ -366,6 +366,23 @@ impl GameLibrary {
             .collect()
     }
 
+    /// 返回主页「最近游玩」列表：同平台同一游戏仅保留最新条目，并限制最多 `limit` 条。
+    pub fn home_recent_entries(&self, limit: usize) -> Vec<GameEntry> {
+        retrobox_domain::recent::select_home_recent_indices(&self.entries, limit, |entry| {
+            retrobox_domain::recent::HomeRecentMeta {
+                platform: &entry.platform,
+                title: &entry.title,
+                last_played: u128::from(entry.last_played_at),
+                updated_at: entry.modified_at,
+                unique_hint: &entry.id,
+                numbered_duplicate: is_numbered_duplicate(&entry.path),
+            }
+        })
+        .into_iter()
+        .map(|i| self.entries[i].clone())
+        .collect()
+    }
+
     pub fn wiiu_addons(&self) -> &[WiiuAddonEntry] {
         &self.wiiu_addons
     }
@@ -2204,6 +2221,94 @@ mod tests {
         for limit in [0, 1, 6, 18, 100, usize::MAX] {
             assert_eq!(library.recent_entries(limit), sorted[..limit.min(sorted.len())]);
         }
+    }
+
+    #[test]
+    fn home_recent_deduplicates_same_game_and_caps_at_limit() {
+        let mut entries = vec![
+            GameEntry {
+                id: "nes-old".into(),
+                title: "Nova the Squirrel (USA)".into(),
+                platform: "nes".into(),
+                path: PathBuf::from("/roms/Nova (USA).nes"),
+                sha256: "aa".into(),
+                size: 1,
+                modified_at: 200,
+                cover_path: None,
+                favorite: false,
+                last_played_at: 100,
+            },
+            GameEntry {
+                id: "nes-new".into(),
+                title: "Nova the Squirrel (CN)".into(),
+                platform: "nes".into(),
+                path: PathBuf::from("/roms/Nova (CN).nes"),
+                sha256: "bb".into(),
+                size: 1,
+                modified_at: 150,
+                cover_path: None,
+                favorite: false,
+                last_played_at: 500,
+            },
+            GameEntry {
+                id: "nes-dup-unplayed".into(),
+                title: "Contra (1)".into(),
+                platform: "nes".into(),
+                path: PathBuf::from("/roms/Contra (1).nes"),
+                sha256: "cc".into(),
+                size: 1,
+                modified_at: 10,
+                cover_path: None,
+                favorite: false,
+                last_played_at: 0,
+            },
+            GameEntry {
+                id: "nes-clean-unplayed".into(),
+                title: "Contra".into(),
+                platform: "nes".into(),
+                path: PathBuf::from("/roms/Contra.nes"),
+                sha256: "dd".into(),
+                size: 1,
+                modified_at: 10,
+                cover_path: None,
+                favorite: false,
+                last_played_at: 0,
+            },
+        ];
+        for i in 0..25 {
+            entries.push(GameEntry {
+                id: format!("g-{i:02}"),
+                title: format!("Unique Game {i:02}"),
+                platform: "gba".into(),
+                path: PathBuf::from(format!("/roms/u{i:02}.gba")),
+                sha256: format!("{i:064x}"),
+                size: 1,
+                modified_at: i as u64,
+                cover_path: None,
+                favorite: false,
+                last_played_at: 1000 + i as u64,
+            });
+        }
+        let lib = GameLibrary {
+            removed_covers: Default::default(),
+            index_path: PathBuf::new(),
+            entries,
+            wiiu_addons: Vec::new(),
+        };
+        let home = lib.home_recent_entries(retrobox_domain::recent::HOME_RECENT_LIMIT);
+        assert_eq!(home.len(), 20);
+        assert!(home.iter().all(|e| e.id != "nes-old"));
+        assert!(home.iter().all(|e| e.id != "nes-dup-unplayed"));
+
+        let small = GameLibrary {
+            removed_covers: Default::default(),
+            index_path: PathBuf::new(),
+            entries: lib.entries[..4].to_vec(),
+            wiiu_addons: Vec::new(),
+        }
+        .home_recent_entries(retrobox_domain::recent::HOME_RECENT_LIMIT);
+        let ids: Vec<_> = small.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["nes-new", "nes-clean-unplayed"]);
     }
 
     #[test]

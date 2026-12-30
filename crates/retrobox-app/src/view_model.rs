@@ -84,7 +84,7 @@ pub fn recent_save_counts(
 ) -> std::collections::HashMap<String, (i32, bool)> {
     // 底层通过 `has_local`（只 stat 文件）探测槽位，避免读文件与 SHA-256 校验开销。
     let guard = engine.lock().unwrap();
-    retrobox_save::collect_save_counts(&guard, entries.iter().take(8).map(|e| e.id.as_str()))
+    retrobox_save::collect_save_counts(&guard, entries.iter().map(|e| e.id.as_str()))
         .into_iter()
         .map(|(id, avail)| (id, (avail.count, avail.has_auto)))
         .collect()
@@ -176,35 +176,30 @@ mod tests {
             .unwrap()
             .save_local(&SaveArtifact::new("g1", "nes", "fceumm", AUTO_SLOT, vec![2]))
             .unwrap();
-        let entries = vec![
-            library::GameEntry {
-                id: "g1".into(),
-                title: "Game 1".into(),
+        engine
+            .lock()
+            .unwrap()
+            .save_local(&SaveArtifact::new("g19", "nes", "fceumm", 1, vec![3]))
+            .unwrap();
+        let mut entries: Vec<library::GameEntry> = (0..20)
+            .map(|i| library::GameEntry {
+                id: format!("g{i}"),
+                title: format!("Game {i}"),
                 platform: "nes".into(),
-                path: std::path::PathBuf::from("g1.nes"),
+                path: std::path::PathBuf::from(format!("g{i}.nes")),
                 sha256: "0000".into(),
                 size: 0,
                 modified_at: 0,
                 cover_path: None,
                 favorite: false,
-                last_played_at: 10,
-            },
-            library::GameEntry {
-                id: "g2".into(),
-                title: "Game 2".into(),
-                platform: "nes".into(),
-                path: std::path::PathBuf::from("g2.nes"),
-                sha256: "0000".into(),
-                size: 0,
-                modified_at: 0,
-                cover_path: None,
-                favorite: false,
-                last_played_at: 5,
-            },
-        ];
+                last_played_at: (20 - i) as u64,
+            })
+            .collect();
+        entries[1].id = "g1".into();
         let counts = recent_save_counts(&engine, &entries);
         assert_eq!(counts.get("g1"), Some(&(2, true)));
         assert_eq!(counts.get("g2"), Some(&(0, false)));
+        assert_eq!(counts.get("g19"), Some(&(1, false)));
         let _ = std::fs::remove_dir_all(root);
     }
 }

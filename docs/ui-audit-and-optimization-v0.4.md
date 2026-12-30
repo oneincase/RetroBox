@@ -30,3 +30,10 @@
 - **Android 遥测胶囊防遮挡审计**：将 [`telemetry.rs`](../crates/retrobox-android/src/telemetry.rs) + [`MainActivity.samplePerfMetrics`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java#L935-L1040) 的 CPU / GPU / 电池净功耗 / 热警告并入游玩顶栏紧凑胶囊，竖屏自动转为 `40px` 双行并将游戏视口 [`view-y`](../crates/retrobox-android/src/android.rs#L171) 下移至 `top-edge + 90px`，避免竖屏顶部信息重影或裁切；高通/OEM 负号充电电流由 `batteryChargeSign` 依充放电工况自动校准方向，零值平稳回落 `--W`。
 - **Wii U 虚拟手柄升级 Switch Pro 布局（`PadLayout::SwitchPro = 7`）**：在 [`virtual_pad.slint`](../crates/retrobox-ui/ui/components/virtual_pad.slint#L358-L476) 为 `wiiu` 提供左摇杆上置/右摇杆下置的非对称双摇杆布局（`L/ZL/ZR/R` + Nintendo `X/Y/A/B` + `L3/−/+/R3`），解决原 `ConsoleNintendo3D` 单摇杆无法同时控制移动与视角的问题。
 - **`WiiuModsOverlay` 横屏矮视口适配**：真机横屏（`2670×1200`，逻辑高度 `< 460px`）实拍发现按 `580px` 桌面比例居中加安全区留白会压扁或裁切列表与底部按钮；于 [`WiiuModsOverlay`](../crates/retrobox-ui/ui/pages/wiiu_mods_overlay.slint#L22-L94) 引入 `short: self.height < 460px` 条件收紧内边距与顶底距，复测小米 15 横屏暂停 →「汉化包与 Mod」（单层 `menu == 8`）后，已挂载摘要、4 处覆盖冲突提示、优先级列表及底部「重新扫描 / 完成」全数清晰居中无截断。
+
+## 6. 主页「最近游玩」无限制与同游戏重复条目缺陷修复（2026-12-30）
+
+- **缺陷定位**：
+  1. Android [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 首页轮播原直接循环全量 `root.games`，库内有多少款游戏便平铺多少张卡片（无上限）；桌面端 [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) 原硬编码上限 `6` 且 [`recent_save_counts`](../crates/retrobox-app/src/view_model.rs) 仅探查前 `8` 项存档。
+  2. 两端最近游玩列表均未按「同一游戏」归并，导致多版本/地区/分盘/重复导入副本会在首页同时出现多张卡片。
+- **整改措施**：抽离共用领域逻辑 [`retrobox-domain::recent`](../crates/retrobox-domain/src/recent.rs)，两端首页统一限制最多 `20` 项且同一游戏只保留最新一条；Android 端新增 `home-indices` 映射（在 `Initial`/`Added`/`Removed`/`Renamed`/`GamesCleared`/`played` 时实时同步），桌面端补齐 20 项存档徽章统计。
