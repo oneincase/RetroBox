@@ -11,6 +11,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: "Apple Silicon image for the same Rust checks during capacity incidents"
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
       include_macos:
         description: "Run macOS Rust check/test job on manual dispatch"
         type: boolean
@@ -129,7 +134,7 @@ jobs:
   macos-check-and-test:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_macos }}
     name: macOS arm64
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4

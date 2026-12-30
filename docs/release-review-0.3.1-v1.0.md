@@ -26,9 +26,9 @@ Linux AppDir、AppImage 和 macOS 应用包先在安装同卷准备完整候选�
 
 Windows 构建在安装卷预检候选和旧文件备份容量。逐文件刷新副本后才发布 `.retrobox-pending-v1`。发现标记先退出应用，保留同级回滚目录和原更新包。安装版重新运行同一安装包并选择相同目录，助手会先恢复未完成的操作。便携版把同一个 ZIP 解压到另一空目录，从新解压的 RetroBox 目录执行 `install-helper.exe recover "D:\RetroBox"`（参数为中断的绝对安装路径），等待返回 0 后检查旧程序和存档，再重新升级。不要直接删除标记。助手只按与包清单吻合的相对路径恢复，用移动和硬链接复用已落盘的原件，未通过核对时停止。若原包不匹配或备份丢失，应保留现场并从独立备份迁移。
 
-[Windows NTFS 写满验收](../prototype/scripts/test-windows-ntfs.ps1)在 Windows CI 新建 160 MiB VHD，限定磁盘 ID、容量、盘符与唯一卷标。助手在替换前实际写入并刷新 2 MiB 恢复预留文件，恢复时先验证日志和清单再释放预留。测试在替换完成后写到系统报告 ERROR_DISK_FULL（112），进程退出前不执行清理。卸载并重新挂载卷后由新进程恢复两次，要求旧程序和用户档一致、新增 DLL 撤销、待恢复标记清除，移除填充文件后能再次升级。须核对 CI 中两条 NTFS 成功记录。该场景未切断物理供电，仍需断电和真实签名包验证。
+[Windows NTFS 写满验收](../prototype/scripts/test-windows-ntfs.ps1)在 Windows CI 新建 160 MiB VHD，限定磁盘 ID、容量、盘符与唯一卷标。助手在替换前实际写入并刷新 2 MiB 恢复预留文件，恢复时先验证日志和清单再释放预留。测试在替换完成后写到系统报告 ERROR_DISK_FULL（112），进程退出前不执行清理。卸载并重新挂载卷后由新进程恢复两次，要求旧程序和用户档一致、新增 DLL 撤销、待恢复标记清除，移除填充文件后能再次升级。[Windows 原生作业](https://github.com/oneincase/RetroBox/actions/runs/52654976755/job/162949147839)已核对错误 112、卷重挂载、两次恢复、数据核验和再次升级成功，NSIS 与便携回归均通过。该场景未切断物理供电，仍需断电和真实签名包验证。
 
-[助手回归](../prototype/scripts/windows_install.rs)覆盖未完成提交的进程退出、错误清单、恢复中断、重复恢复与注入 StorageFull。签名版仍须复测系统盘实际写满、断电及被占用文件。
+[助手回归](../prototype/scripts/windows_install.rs)覆盖未完成提交的进程退出、错误清单、恢复中断、重复恢复与注入 StorageFull。签名版仍须在隔离设备复测系统卷写满、断电及被占用文件。
 
 ## 先保护旧版用户
 
@@ -77,6 +77,12 @@ RC1 用户先退出程序，独立备份整个数据目录（含便携标记、�
 ## Windows 主机上的 Android 存储回归（2026-12-29）
 
 [414063e 的 Windows 日志](https://github.com/oneincase/RetroBox/actions/runs/52532479338/job/162529362330) 已通过严格编译、便携更新原生复制与回滚、DX12 软件适配器视频重跑。Android 模块在游戏导入、存档和传输用例中有 17 项失败。导入提交前已释放标题文件句柄，存档与冲突副本在 Windows 刷新已提交文件，Android 继续同步父目录。macOS 本地全量 588 通过、0 失败、98 忽略。待 Windows 全量复跑，实体机读档仍须另验。
+
+## 三端回归复核（2026-12-30）
+
+[2a63809 桌面 CI](https://github.com/oneincase/RetroBox/actions/runs/52654976755) 的 Windows、Linux、文档通过。macOS 15 因托管 ARM64 容量不足取消，未执行测试。手动调度可指定 macos_runner 为 macos-26，保留 ARM64、Rust 版本、拒绝警告、全目标检查和全工作区测试。默认推送与发行检查仍为 macos-15。不得将排队取消视为通过。
+
+本机 ARM64 严格编译和全量测试通过。实际加载 26 个核心库，检查 28 个平台及街机备选路由。开发库复验不替代最终发行包。
 
 ## 冻结候选前
 
