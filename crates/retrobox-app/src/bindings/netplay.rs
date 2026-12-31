@@ -380,6 +380,29 @@ pub(crate) fn publish_netplay_snapshot_to_ui(
     ui.set_netplay_desynced(is_desynced);
     ui.set_netplay_desync_frame(desync_frame);
     ui.set_netplay_has_trace(snap.exported_trace_bytes.is_some());
+    ui.set_perf_netplay_rtt_ms(
+        if matches!(
+            snap.phase,
+            Some(
+                SessionPhase::Preparing
+                    | SessionPhase::Running
+                    | SessionPhase::Paused { .. }
+                    | SessionPhase::Stalled
+            )
+        ) {
+            snap.telemetry
+                .live_rtt_ms
+                .map(|v| v as i32)
+                .or_else(|| {
+                    snap.probe_summary
+                        .as_ref()
+                        .map(|p| (p.p50_us.saturating_add(500) / 1000).min(9_999) as i32)
+                })
+                .unwrap_or(-1)
+        } else {
+            -1
+        },
+    );
     ui.set_netplay_hud_summary(
         format_live_hud_banner(snap, en)
             .unwrap_or_default()
@@ -829,6 +852,7 @@ fn take_cleanup_handles(
     ui.set_netplay_subview(if stay_in_room_for_retry { "room" } else { "hub" }.into());
     ui.set_pause_open(false);
     ui.set_netplay_phase("idle".into());
+    ui.set_perf_netplay_rtt_ms(-1);
     ui.set_netplay_invite_code("".into());
     ui.set_netplay_invite_qr(slint::Image::default());
     ui.set_netplay_sas_code("".into());

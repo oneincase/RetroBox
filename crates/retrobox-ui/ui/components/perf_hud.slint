@@ -22,8 +22,9 @@ export component PerfHud inherits Rectangle {
     in property <string> chart-summary: "";
     in property <[PerfSample]> history: [];
     in property <float> target-ratio: 0.72;
+    in property <int> netplay-rtt-ms: -1;
 
-    width: root.compact ? Math.min(400px, Math.max(180px, compact-row.preferred-width + 36px)) : 306px;
+    width: root.compact ? Math.min(440px, Math.max(180px, compact-row.preferred-width + 36px)) : 306px;
     height: root.compact ? 34px : 218px;
     border-radius: root.compact ? 17px : 14px;
     background: @linear-gradient(155deg, #070E1CB8 0%, #0B1528B0 55%, #0F1D32A6 100%);
@@ -56,6 +57,25 @@ export component PerfHud inherits Rectangle {
         if root.speed-badge != "" && root.speed-badge != "1×" : Text {
             text: root.speed-badge;
             color: #7DD3FC; font-size: 11px; font-weight: 800; vertical-alignment: center;
+        }
+        if root.netplay-rtt-ms >= 0 : Rectangle {
+            width: crtt-txt.preferred-width + 12px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: root.netplay-rtt-ms >= 90 ? #FB718528 : root.netplay-rtt-ms >= 40 ? #F59E0B28 : #10B98128;
+            border-width: 1px;
+            border-color: root.netplay-rtt-ms >= 90 ? #FB718566 : root.netplay-rtt-ms >= 40 ? #FBBF2458 : #34D39958;
+            crtt-txt := Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.netplay-rtt-ms + " ms";
+                color: root.netplay-rtt-ms >= 90 ? #FDA4AF : root.netplay-rtt-ms >= 40 ? #FDE68A : #6EE7B7;
+                font-size: 11px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
     }
 
@@ -100,12 +120,31 @@ export component PerfHud inherits Rectangle {
         }
 
         HorizontalLayout {
-            x: 120px;
+            x: 102px;
             y: 2px;
-            width: parent.width - 122px;
+            width: parent.width - 104px;
             height: 18px;
             alignment: end;
             spacing: 5px;
+
+            if root.netplay-rtt-ms >= 0 : Rectangle {
+                width: rtt-txt.preferred-width + 12px;
+                height: 18px;
+                border-radius: 6px;
+                background: root.netplay-rtt-ms >= 90 ? #FB718528 : root.netplay-rtt-ms >= 40 ? #F59E0B28 : #10B98128;
+                border-width: 1px;
+                border-color: root.netplay-rtt-ms >= 90 ? #FB718566 : root.netplay-rtt-ms >= 40 ? #FBBF2458 : #34D39958;
+                rtt-txt := Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.netplay-rtt-ms + " ms";
+                    color: root.netplay-rtt-ms >= 90 ? #FDA4AF : root.netplay-rtt-ms >= 40 ? #FDE68A : #6EE7B7;
+                    font-size: 9px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
 
             if root.renderer-badge != "" : Rectangle {
                 width: rb-txt.preferred-width + 12px;

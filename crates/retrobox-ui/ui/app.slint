@@ -85,6 +85,7 @@ export component AppWindow inherits Window {
     in property <string> perf-chart-summary: "";
     in property <[PerfSample]> perf-history: [];
     in property <float> perf-target-ratio: 0.72;
+    in property <int> perf-netplay-rtt-ms: -1;
     in-out property <bool> pause-open: false;
     in-out property <string> sync-status: "idle";
     in-out property <int> conflict-focus: 0;
@@ -2024,6 +2025,7 @@ export component AppWindow inherits Window {
                 perf-chart-summary: root.perf-chart-summary;
                 perf-history: root.perf-history;
                 perf-target-ratio: root.perf-target-ratio;
+                perf-netplay-rtt-ms: root.perf-netplay-rtt-ms;
                 maximized <=> root.maximized; full-screen: root.full-screen;
                 muted: root.audio-muted; fast-forward: root.fast-forward;
                 touch-controls: root.touch-controls; touch-opacity: root.touch-opacity / 100.0;

@@ -5750,6 +5750,28 @@ fn ui_defect_fixes_single_layer_modal_occlusion_navigation_and_responsive_layout
 }
 
 #[test]
+fn perf_hud_displays_netplay_rtt_ms_and_compact_layout() {
+    let ui = window();
+    ui.set_current_page("playing".into());
+    ui.set_perf_enabled(true);
+    ui.set_perf_fps_value("60.0".into());
+    ui.set_perf_fps_meta("16.7 ms".into());
+    ui.set_perf_render_res("512×448".into());
+    ui.set_perf_upscale_res("1920×1080".into());
+    ui.set_perf_cpu_text("CPU 8%".into());
+    ui.set_perf_renderer_badge("Vulkan".into());
+    ui.set_perf_speed_badge("1×".into());
+    ui.set_perf_netplay_rtt_ms(14);
+    settle();
+    snapshot(&ui, "playing-perf-hud-netplay-rtt");
+
+    // Compact small-window / touch layout also includes only `14 ms` badge
+    ui.window().set_size(slint::PhysicalSize::new(780, 480));
+    settle();
+    snapshot(&ui, "playing-perf-hud-compact-rtt");
+}
+
+#[test]
 fn launch_exit_overlay_and_translucent_card_render_cleanly() {
     let ui = window();
     let mut pix = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(120, 160);

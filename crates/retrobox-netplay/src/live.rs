@@ -25,7 +25,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const PING_KEEPALIVE_INTERVAL_MS: u64 = 2_500;
+const PING_KEEPALIVE_INTERVAL_MS: u64 = 1_000;
 const LOOP_POLL_ACTIVE_MS: u64 = 1;
 const LOOP_POLL_IDLE_MS: u64 = 8;
 const MAX_PENDING_HANDSHAKES: usize = 16;
@@ -940,8 +940,10 @@ fn run_host_loop(
                     host_processing_us,
                 } = msg
                 {
+                    let mut consumed_by_probe = false;
                     if let (Some(probe), Some(chan)) = (active_probe.as_mut(), channels.get(&cid)) {
                         if probe.target_cid == cid {
+                            consumed_by_probe = true;
                             if let Some(res) = probe.on_pong(
                                 ping_id,
                                 echoed_mono_us,
@@ -953,11 +955,23 @@ fn run_host_loop(
                                 match res {
                                     Ok(sum) => {
                                         if let Some(s) = sum {
+                                            session.telemetry.record_rtt_us(s.p50_us);
                                             probe_last = Some(s);
                                         }
                                     }
                                     Err(e) => last_err = Some(e),
                                 }
+                            }
+                        }
+                    }
+                    if !consumed_by_probe {
+                        let now_us = started.elapsed().as_micros() as u64;
+                        if echoed_mono_us > 0 && echoed_mono_us <= now_us {
+                            let rtt_us = now_us
+                                .saturating_sub(echoed_mono_us)
+                                .saturating_sub(u64::from(host_processing_us));
+                            if rtt_us <= 10_000_000 {
+                                session.telemetry.record_rtt_us(rtt_us);
                             }
                         }
                     }
@@ -1147,10 +1161,14 @@ fn run_host_loop(
             last_err = Some("delay probe timed out".into());
         }
 
-        if matches!(session.phase, SessionPhase::Preparing | SessionPhase::Paused { .. })
+        if matches!(
+            session.phase,
+            SessionPhase::Lobby | SessionPhase::Preparing | SessionPhase::Running | SessionPhase::Paused { .. }
+        ) && !channels.is_empty()
             && now_ms.saturating_sub(last_ping_ms) >= PING_KEEPALIVE_INTERVAL_MS
         {
             last_ping_ms = now_ms;
+            let sent_us = started.elapsed().as_micros() as u64;
             for (&_cid, chan) in &channels {
                 let _ = chan.try_send(
                     StreamKind::Control,
@@ -1162,8 +1180,8 @@ fn run_host_loop(
                         seq: 0,
                     },
                     NetMessage::Ping {
-                        ping_id: now_ms,
-                        sent_mono_us: now_ms * 1000,
+                        ping_id: now_ms.max(1),
+                        sent_mono_us: sent_us,
                         probe_frame: 0,
                     },
                 );
@@ -1226,6 +1244,11 @@ fn run_host_loop(
             snap.retained_samples = session.host_sample_buf.cached_count();
             snap.telemetry = session.telemetry.clone();
             snap.telemetry.pre_match_probe_p99_us = probe_last.as_ref().map(|p| p.p99_us);
+            if snap.telemetry.live_rtt_ms.is_none() {
+                snap.telemetry.live_rtt_ms = probe_last
+                    .as_ref()
+                    .map(|p| (p.p50_us.saturating_add(500) / 1000).min(9_999) as u32);
+            }
             snap.invite_revision = invitation.revision;
             snap.last_invite_code = invitation.current.as_ref().map(|(_, code)| code.clone());
             snap.last_invite_expires_unix_s = invitation.current.as_ref().map(|(i, _)| i.expires_unix_s);
@@ -1600,10 +1623,21 @@ fn run_guest_loop<F: Into<Option<SessionFingerprint>>>(
                         match res {
                             Ok(sum) => {
                                 if let Some(s) = sum {
+                                    session.telemetry.record_rtt_us(s.p50_us);
                                     probe_last = Some(s);
                                 }
                             }
                             Err(e) => last_err = Some(e),
+                        }
+                    }
+                } else {
+                    let now_us = started.elapsed().as_micros() as u64;
+                    if echoed_mono_us > 0 && echoed_mono_us <= now_us {
+                        let rtt_us = now_us
+                            .saturating_sub(echoed_mono_us)
+                            .saturating_sub(u64::from(host_processing_us));
+                        if rtt_us <= 10_000_000 {
+                            session.telemetry.record_rtt_us(rtt_us);
                         }
                     }
                 }
@@ -1820,10 +1854,13 @@ fn run_guest_loop<F: Into<Option<SessionFingerprint>>>(
             last_err = Some("delay probe timed out".into());
         }
 
-        if matches!(session.phase, SessionPhase::Preparing | SessionPhase::Paused { .. })
-            && now_ms.saturating_sub(last_ping_ms) >= PING_KEEPALIVE_INTERVAL_MS
+        if matches!(
+            session.phase,
+            SessionPhase::Lobby | SessionPhase::Preparing | SessionPhase::Running | SessionPhase::Paused { .. }
+        ) && now_ms.saturating_sub(last_ping_ms) >= PING_KEEPALIVE_INTERVAL_MS
         {
             last_ping_ms = now_ms;
+            let sent_us = started.elapsed().as_micros() as u64;
             let _ = chan.try_send(
                 StreamKind::Control,
                 WireHeader {
@@ -1834,8 +1871,8 @@ fn run_guest_loop<F: Into<Option<SessionFingerprint>>>(
                     seq: 0,
                 },
                 NetMessage::Ping {
-                    ping_id: now_ms,
-                    sent_mono_us: now_ms * 1000,
+                    ping_id: now_ms.max(1),
+                    sent_mono_us: sent_us,
                     probe_frame: 0,
                 },
             );
@@ -1896,6 +1933,11 @@ fn run_guest_loop<F: Into<Option<SessionFingerprint>>>(
             snap.retained_samples = session.sample_buf.cached_count();
             snap.telemetry = session.telemetry.clone();
             snap.telemetry.pre_match_probe_p99_us = probe_last.as_ref().map(|p| p.p99_us);
+            if snap.telemetry.live_rtt_ms.is_none() {
+                snap.telemetry.live_rtt_ms = probe_last
+                    .as_ref()
+                    .map(|p| (p.p50_us.saturating_add(500) / 1000).min(9_999) as u32);
+            }
             snap.last_error = last_err.clone();
             if matches!(session.phase, SessionPhase::Desynced { .. }) {
                 snap.exported_trace_bytes = frozen;

@@ -126,6 +126,7 @@ pub struct MatchTelemetry {
     pub initial_digest_mismatch: bool,
     pub first_failed_digest_frame: Option<u64>,
     pub pre_match_probe_p99_us: Option<u64>,
+    pub live_rtt_ms: Option<u32>,
     pub wait_commit_count: u64,
     /// Completed gate waits, including brief waits below the stall threshold.
     pub gate_wait: GateWaitStats,
@@ -143,6 +144,7 @@ impl Default for MatchTelemetry {
             initial_digest_mismatch: false,
             first_failed_digest_frame: None,
             pre_match_probe_p99_us: None,
+            live_rtt_ms: None,
             wait_commit_count: 0,
             gate_wait: GateWaitStats::default(),
             max_stall_ms: 0,
@@ -155,8 +157,19 @@ impl Default for MatchTelemetry {
 impl MatchTelemetry {
     pub fn reset_for_new_match(&mut self) {
         let probe_p99 = self.pre_match_probe_p99_us;
+        let live_rtt_ms = self.live_rtt_ms;
         *self = Self::default();
         self.pre_match_probe_p99_us = probe_p99;
+        self.live_rtt_ms = live_rtt_ms;
+    }
+
+    /// 记录一次往返延迟样本（微秒 -> 四舍五入整数毫秒平滑值，仅供 HUD 展示）。
+    pub fn record_rtt_us(&mut self, rtt_us: u64) {
+        let ms = (rtt_us.saturating_add(500) / 1000).min(9_999) as u32;
+        self.live_rtt_ms = Some(match self.live_rtt_ms {
+            Some(prev) => (prev * 3 + ms + 2) / 4,
+            None => ms,
+        });
     }
 
     pub fn record_stall(&mut self, duration_ms: u64) {
@@ -265,6 +278,19 @@ mod tests {
         assert!(text.contains("waits=1"));
         assert!(text.contains("max_stall_ms=18"));
         assert!(text.contains("underruns=2"));
+    }
+
+    #[test]
+    fn match_telemetry_records_and_preserves_live_rtt_ms() {
+        let mut m = MatchTelemetry::default();
+        assert_eq!(m.live_rtt_ms, None);
+        m.record_rtt_us(12_400);
+        assert_eq!(m.live_rtt_ms, Some(12));
+        // Smoothing + clamping
+        m.record_rtt_us(20_000);
+        assert_eq!(m.live_rtt_ms, Some(14));
+        m.reset_for_new_match();
+        assert_eq!(m.live_rtt_ms, Some(14));
     }
 }
 

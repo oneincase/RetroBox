@@ -37,6 +37,7 @@ export component PlayingPage inherits Rectangle {
     in property <string> perf-chart-summary: "";
     in property <[PerfSample]> perf-history: [];
     in property <float> perf-target-ratio: 0.72;
+    in property <int> perf-netplay-rtt-ms: -1;
     in-out property <bool> maximized;
     in property <bool> full-screen;
     in property <bool> muted: false;
@@ -244,6 +245,7 @@ export component PlayingPage inherits Rectangle {
         chart-summary: root.perf-chart-summary;
         history: root.perf-history;
         target-ratio: root.perf-target-ratio;
+        netplay-rtt-ms: root.perf-netplay-rtt-ms;
         animate x { duration: Theme.anim-fast; }
         animate y { duration: Theme.anim-fast; }
     }
