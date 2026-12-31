@@ -7,6 +7,7 @@ import { UiText } from "../state/helpers.slint";
 export component DetailPauseOverlay inherits Rectangle {
     in property <bool> is-english;
     in property <int> now-unix;
+    in property <bool> occluded: false;
     in-out property <bool> detail-open;
     in property <bool> pause-open;
     in property <bool> can-save-state: true;
@@ -133,7 +134,7 @@ export component DetailPauseOverlay inherits Rectangle {
     in-out property <length> list-scroll-y: 0px;
     property <bool> has-plat-quick: pause-open
         && (UiText.supports-screen-switch(current-game-platform) || current-game-platform == "PSV");
-    property <length> footer-reserve: detail-open ? (detail.lan-supported ? 186px : 142px) : (netplay-in-match ? 236px : (has-plat-quick ? 182px : 144px));
+    property <length> footer-reserve: detail-open ? (detail.lan-supported ? 186px : 142px) : (netplay-in-match ? (has-plat-quick ? 286px : 248px) : (has-plat-quick ? 182px : 144px));
 
     changed menu-index => {
         if (detail-open || pause-open) && menu-index >= 0 && menu-index < 10 {
@@ -148,9 +149,9 @@ export component DetailPauseOverlay inherits Rectangle {
         }
     }
 
-    if detail-open || pause-open : Rectangle {
+    if (detail-open || pause-open) && !occluded : Rectangle {
         background: Theme.scrim;
-        TouchArea { clicked => { if detail-open { detail-open = false; } } }
+        TouchArea { clicked => { if pending-action >= 0 { pending-action = -1; } else if detail-open { detail-open = false; } } }
         Rectangle {
             x: parent.width - self.width + menu-offset; width: 400px; height: parent.height;
             background: Theme.bg-surface;
@@ -235,7 +236,7 @@ export component DetailPauseOverlay inherits Rectangle {
                     }
                 }
             }
-            if pause-open : Text {
+            if pause-open && pending-action < 0 : Text {
                 x: 24px; y: 74px; width: 352px; height: 40px; wrap: word-wrap; font-size: Theme.font-small;
                 color: state-message == "saved" || state-message == "loaded" || state-message == "auto-loaded" || state-message == "cover-updated" ? Theme.status-ok : Theme.status-warn;
                 text: !can-save-state && state-message == ""
@@ -245,8 +246,48 @@ export component DetailPauseOverlay inherits Rectangle {
                     : UiText.state-label(is-english, state-message, slot);
             }
 
+            // ── 单层抽屉内联二次确认下钻视图（消除嵌套第二层弹框） ──
+            if pause-open && pending-action >= 0 : Rectangle {
+                x: 24px; y: 88px; width: 352px; height: Math.max(196px, confirm-body.preferred-height + 148px);
+                border-radius: 14px; background: Theme.bg-canvas;
+                border-width: 1.5px; border-color: Theme.status-warn;
+                Rectangle {
+                    x: 16px; y: 16px; width: confirm-badge.preferred-width + 16px; height: 22px;
+                    border-radius: 11px; background: #451A03E8; border-width: 1px; border-color: Theme.status-warn;
+                    confirm-badge := Text {
+                        text: UiText.tx(is-english, "CONFIRM ACTION", "请确认操作");
+                        color: #FDE68A; font-size: 11px; font-weight: 800;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                confirm-body := Text {
+                    x: 16px; y: 50px; width: parent.width - 32px; wrap: word-wrap;
+                    color: Theme.text-primary; font-size: 15px; font-weight: 600;
+                    text: pending-action == 2
+                        ? UiText.tx(is-english, "Write to slot ", "写入槽位 ") + (slot + 1) + UiText.tx(is-english, " and replace any existing save?", " 并覆盖已有存档？")
+                        : pending-action == 7 ? UiText.tx(is-english, "Exit without saving?", "放弃当前进度并退出？")
+                        : pending-action == 5 ? UiText.tx(is-english, "Discard progress and restart?", "放弃当前进度并重启？")
+                        : UiText.tx(is-english, "Replace current progress with this save?", "用所选存档替换当前进度？");
+                }
+                HorizontalLayout {
+                    x: 16px; y: parent.height - 58px; width: parent.width - 32px; height: 42px; spacing: 10px;
+                    PillButton {
+                        horizontal-stretch: 1; height: 42px;
+                        label: UiText.tx(is-english, "Cancel (Esc)", "取消 (Esc)");
+                        focused: confirm-focus == 0;
+                        clicked => { pending-action = -1; }
+                    }
+                    PillButton {
+                        horizontal-stretch: 1; height: 42px; accent: true;
+                        label: UiText.tx(is-english, "Confirm (Enter)", "确认 (Enter)");
+                        focused: confirm-focus == 1;
+                        clicked => { confirm-action(); }
+                    }
+                }
+            }
+
             // ── 主操作列表（0..5 详情 / 0..8 暂停：索引顺序保持向后兼容，小窗可滚动防裁切） ──
-            Flickable {
+            if !(pause-open && pending-action >= 0) : Flickable {
                 x: 24px;
                 y: detail-open ? 188px : 114px;
                 width: 352px;
@@ -316,43 +357,52 @@ export component DetailPauseOverlay inherits Rectangle {
                     PillButton { horizontal-stretch: 1; height: 36px; focused: menu-index == 15; label: UiText.tx(is-english, "Remove", "移出库"); clicked => { root.remove-from-library(); } }
                 }
             }
-            if detail-open && rename-editing : HorizontalLayout {
-                x: 24px; y: parent.height - 104px; width: 352px; height: 42px; spacing: 8px;
-                Rectangle {
-                    horizontal-stretch: 1; height: 40px; border-radius: 10px;
-                    background: Theme.bg-input; border-width: 1px; border-color: Theme.focus-ring;
-                    rename-input := TextInput {
-                        x: 10px; width: parent.width - 20px; height: parent.height;
-                        color: Theme.text-primary; font-size: Theme.font-body; vertical-alignment: center; single-line: true;
-                        text <=> rename-draft;
-                        init => { self.focus(); text-edit-active = true; }
-                        changed has-focus => { text-edit-active = self.has-focus; }
-                        key-pressed(event) => {
-                            if event.text == Key.Escape {
+            if detail-open && rename-editing : VerticalLayout {
+                x: 24px; y: parent.height - 122px; width: 352px; height: 68px; spacing: 6px;
+                Text {
+                    height: 18px;
+                    text: UiText.tx(is-english, "Rename game (Enter to save · Esc to cancel)", "重命名游戏（Enter 保存 · Esc 取消）");
+                    color: Theme.text-secondary; font-size: 12px; font-weight: 600;
+                }
+                HorizontalLayout {
+                    width: parent.width; height: 40px; spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 40px; border-radius: 10px;
+                        background: Theme.bg-input; border-width: 1px; border-color: Theme.focus-ring;
+                        rename-input := TextInput {
+                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            color: Theme.text-primary; font-size: Theme.font-body; vertical-alignment: center; single-line: true;
+                            text <=> rename-draft;
+                            init => { self.focus(); text-edit-active = true; }
+                            changed has-focus => { text-edit-active = self.has-focus; }
+                            key-pressed(event) => {
+                                if event.text == Key.Escape {
+                                    rename-editing = false;
+                                    text-edit-active = false;
+                                    root.focus-home();
+                                    return accept;
+                                }
+                                reject
+                            }
+                            accepted => {
                                 rename-editing = false;
                                 text-edit-active = false;
                                 root.focus-home();
-                                return accept;
+                                root.rename-game-prompt(rename-draft);
                             }
-                            reject
-                        }
-                        accepted => {
-                            rename-editing = false;
-                            text-edit-active = false;
-                            root.focus-home();
-                            root.rename-game-prompt(rename-draft);
                         }
                     }
+                    PillButton { width: 68px; height: 40px; label: UiText.tx(is-english, "Cancel", "取消"); clicked => { rename-editing = false; text-edit-active = false; root.focus-home(); } }
+                    PillButton { width: 68px; height: 40px; accent: true; label: UiText.tx(is-english, "Save", "保存"); clicked => { rename-editing = false; text-edit-active = false; root.focus-home(); root.rename-game-prompt(rename-draft); } }
                 }
-                PillButton { width: 84px; height: 40px; accent: true; label: UiText.tx(is-english, "Save", "保存"); clicked => { rename-editing = false; text-edit-active = false; root.focus-home(); root.rename-game-prompt(rename-draft); } }
             }
 
             // ── 联机对局专属暂停控制条（不阻塞远程推进） ──
-            if pause-open && netplay-in-match : VerticalLayout {
+            if pause-open && pending-action < 0 && netplay-in-match : VerticalLayout {
                 x: 24px;
-                y: parent.height - root.footer-reserve + 8px;
+                y: parent.height - (has-plat-quick ? 278px : 240px);
                 width: 352px;
-                height: 84px;
+                height: 94px;
                 spacing: 6px;
                 Text {
                     width: parent.width; height: 18px; overflow: elide;
@@ -390,7 +440,7 @@ export component DetailPauseOverlay inherits Rectangle {
             }
 
             // ── 暂停页快捷扩展工具栏（支持 menu-index 10..17 键盘/手柄可达） ──
-            if pause-open : VerticalLayout {
+            if pause-open && pending-action < 0 : VerticalLayout {
                 x: 24px;
                 y: parent.height - (has-plat-quick ? 174px : 136px);
                 width: 352px;
@@ -443,7 +493,9 @@ export component DetailPauseOverlay inherits Rectangle {
 
             Text {
                 x: 24px; y: parent.height - 38px; width: 352px; overflow: elide; color: Theme.text-secondary; font-size: 13px;
-                text: menu-index >= 10
+                text: pause-open && pending-action >= 0
+                    ? UiText.tx(is-english, "← → Choose    Enter / A Confirm    Esc / B Cancel", "← → 选择    Enter / A 确认    Esc / B 取消")
+                    : menu-index >= 10
                     ? UiText.tx(is-english, "← → Tool    Enter / A Select    Esc / B Back", "← → 工具    Enter / A 确认    Esc / B 返回")
                     : (pause-open && current-game-platform == "PSV"
                         ? UiText.tx(is-english, "Click Touch · L2+Click Rear · Esc / B Back", "点击前触控 · L2+点击背触 · Esc / B 返回")
@@ -454,36 +506,6 @@ export component DetailPauseOverlay inherits Rectangle {
                                 : (can-save-state
                                     ? UiText.tx(is-english, "← → Slot    Enter / A Select    Esc / B Back", "← → 槽位    Enter / A 确认    Esc / B 返回")
                                     : UiText.tx(is-english, "↑ ↓ Move    Enter / A Select    Esc / B Back", "↑ ↓ 选择    Enter / A 确认    Esc / B 返回")))));
-            }
-        }
-    }
-
-    if pending-action >= 0 : Rectangle {
-        background: Theme.scrim; TouchArea {}
-        Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: 470px; height: 176px; border-radius: 18px; background: Theme.bg-surface;
-            border-width: 1px; border-color: Theme.border-subtle;
-            Text {
-                x: 24px; y: 32px; width: 422px; wrap: word-wrap; color: Theme.text-primary;
-                text: pending-action == 2
-                    ? UiText.tx(is-english, "Write to slot ", "写入槽位 ") + (slot + 1) + UiText.tx(is-english, " and replace any existing save?", " 并覆盖已有存档？")
-                    : pending-action == 7 ? UiText.tx(is-english, "Exit without saving?", "放弃当前进度并退出？")
-                    : pending-action == 5 ? UiText.tx(is-english, "Discard progress and restart?", "放弃当前进度并重启？")
-                    : UiText.tx(is-english, "Replace current progress with this save?", "用所选存档替换当前进度？");
-            }
-            PillButton {
-                x: 24px; y: 104px; width: 194px;
-                label: UiText.tx(is-english, "Cancel (Esc)", "取消 (Esc)");
-                focused: confirm-focus == 0;
-                clicked => { pending-action = -1; }
-            }
-            PillButton {
-                x: 248px; y: 104px; width: 194px; accent: true;
-                label: UiText.tx(is-english, "Confirm (Enter)", "确认 (Enter)");
-                focused: confirm-focus == 1;
-                clicked => { confirm-action(); }
             }
         }
     }

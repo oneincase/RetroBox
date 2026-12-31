@@ -16,6 +16,7 @@ export component LaunchExitOverlay inherits Rectangle {
     in property <int> progress-percent: -1;
     in property <bool> reduce-motion: false;
 
+    property <bool> compact: root.height < 520px || root.width < 420px;
     property <bool> is-launch: mode == "launching" || mode == "warmup";
     property <bool> is-exit: mode == "exiting";
     property <bool> is-square-art: root.cover.width > 0
@@ -97,19 +98,25 @@ export component LaunchExitOverlay inherits Rectangle {
         // 2. 中心视觉焦点区
         col := VerticalLayout {
             x: (parent.width - self.width) / 2;
-            y: Math.max(24px, (parent.height - self.height) / 2);
-            width: Math.min(540px, parent.width - 48px);
-            spacing: 16px;
+            y: Math.max(12px, (parent.height - self.height) / 2);
+            width: Math.min(540px, parent.width - 36px);
+            spacing: root.compact ? 10px : 16px;
             alignment: center;
 
             // 游戏封面卡片焦点框
             Rectangle {
-                height: root.is-square-art ? 176px : 208px;
+                height: root.compact
+                    ? (root.is-square-art ? 124px : 142px)
+                    : (root.is-square-art ? 176px : 208px);
                 background: transparent;
 
                 Rectangle {
-                    property <length> card-w: root.is-square-art ? 176px : 156px;
-                    property <length> card-h: root.is-square-art ? 176px : 208px;
+                    property <length> card-w: root.compact
+                        ? (root.is-square-art ? 124px : 108px)
+                        : (root.is-square-art ? 176px : 156px);
+                    property <length> card-h: root.compact
+                        ? (root.is-square-art ? 124px : 142px)
+                        : (root.is-square-art ? 176px : 208px);
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     width: card-w * (root.reduce-motion ? 1.0 : (0.99 + 0.02 * root.pulse-01));
@@ -201,7 +208,7 @@ export component LaunchExitOverlay inherits Rectangle {
                 width: parent.width;
                 text: root.title;
                 color: Theme.text-primary;
-                font-size: 26px;
+                font-size: root.compact ? 20px : 26px;
                 font-weight: 800;
                 horizontal-alignment: center;
                 overflow: elide;
@@ -210,7 +217,7 @@ export component LaunchExitOverlay inherits Rectangle {
             // 三段式步骤指示条
             HorizontalLayout {
                 alignment: center;
-                spacing: 8px;
+                spacing: root.compact ? 6px : 8px;
                 for label[idx] in (root.is-exit ? [
                     root.is-english ? "1. Save State" : "1. 保存进度",
                     root.is-english ? "2. Flush Sync" : "2. 存档落盘",
@@ -226,9 +233,9 @@ export component LaunchExitOverlay inherits Rectangle {
                 ]) : Rectangle {
                     property <bool> done: idx < root.step-index;
                     property <bool> active: idx == root.step-index;
-                    width: Math.max(96px, st-txt.preferred-width + 24px);
-                    height: 28px;
-                    border-radius: 14px;
+                    width: Math.max(root.compact ? 78px : 96px, st-txt.preferred-width + (root.compact ? 16px : 24px));
+                    height: root.compact ? 24px : 28px;
+                    border-radius: root.compact ? 12px : 14px;
                     background: active
                         ? root.theme-glow.with-alpha(0.24)
                         : (done ? #22C55E24 : #FFFFFF0B);

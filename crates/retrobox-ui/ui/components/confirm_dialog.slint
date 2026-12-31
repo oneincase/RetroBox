@@ -23,7 +23,7 @@ export component ConfirmDialog inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: Math.min(480px, parent.width - 48px);
-            height: 204px;
+            height: Math.min(parent.height - 48px, Math.max(204px, 146px + body-txt.preferred-height));
             border-radius: 18px;
             background: Theme.bg-surface;
             border-width: 1.5px;
@@ -37,8 +37,8 @@ export component ConfirmDialog inherits Rectangle {
                 text: root.title;
                 color: Theme.text-primary; font-size: 20px; font-weight: 800;
             }
-            Text {
-                x: 24px; y: 60px; width: parent.width - 48px; height: 64px; wrap: word-wrap;
+            body-txt := Text {
+                x: 24px; y: 60px; width: parent.width - 48px; wrap: word-wrap;
                 text: root.body;
                 color: Theme.text-secondary; font-size: Theme.font-body;
             }

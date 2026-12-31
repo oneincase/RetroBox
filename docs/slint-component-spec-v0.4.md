@@ -55,3 +55,14 @@
 - **跨端统一上限与去重策略（[`recent.rs`](../crates/retrobox-domain/src/recent.rs)）**：桌面 [`HomePage`](../crates/retrobox-ui/ui/pages/home_page.slint)（`recent-games` 由 [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) 调用 `home_recent_entries(HOME_RECENT_LIMIT)` 生成）与 Android [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 首页轮播均严格限制最多显示 **`20`** 项（`HOME_RECENT_LIMIT = 20`），且同一平台下同一游戏（经 `canonical_game_title` 归一化版本/地区/分盘后缀）仅保留游玩时间戳最新的一条记录，完整副本仍保留于「游戏库」与「收藏」视图。
 - **Android 零拷贝索引映射（[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) `home-indices`）**：`LibraryShell` 首页改为按 `home-indices: [int]` 下标遍历并映射至 `root.games[src-idx]`，在保持封面/收藏/改名实时联动的前提下避免复制整行结构或图像缓冲，所有首页启动、详情与手柄导航操作统一换算回原 `root.games` 下标。
 - **批量导入** 逐条追加游戏行。后台 [HomeIndex](../crates/retrobox-android/src/home_index.rs) 在本次导入结束或取消时合并计算，UI 按差异更新首页索引、平台计数及最多 36 条联机推荐。标题仅移除已知的地区、语言、版本、分盘与副本编号后缀，保留 `(Part I)`、`(Part II)` 等章节。
+
+## 7. 桌面端单层弹框遮蔽、Flash 键盘直连与组件健壮性增补（2026-12-30 增补）
+
+- **单层弹框可视化遮蔽契约（[`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint)）**：
+  - `AppWindow` 按事件优先级定义 `modal-top-*` 布尔链，确保任意时刻至多渲染 1 层模态浮层与 1 层 `Theme.scrim`（高层激活时仅视觉隐藏底层并保留其打开状态，关闭高层即自动复现）。
+  - `DetailPauseOverlay` 的 `pending-action >= 0` 二次确认以内联下钻视图直接替代暂停列表渲染于 400px 抽屉内部，不再叠加全屏居中二次弹窗；联机对局控制条按 `has-plat-quick` 动态预留 `286px / 248px` 底距杜绝与快捷栏重叠。
+- **Flash 默认键盘直连与全键路由契约（[`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) / [`controller_mapper.slint`](../crates/retrobox-ui/ui/components/controller_mapper.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - `app.slint` `game-key()` 扩展规范化 `Shift/Control/Alt/CapsLock/Delete/Insert/Home/End/PageUp/PageDown/F1–F12` 供 `keyboard-input` 透传至支持键盘回调的核心（Flash 默认 `keyboard-passthrough: true`，直连态跳过 `F7/F8` 体感热键劫持）。
+  - `PlayingPage` 在 `scope-supports-kb-callback == true` 时在顶部控制带展示实时「键盘直连: 开/关」胶囊，并在窄窗 `avail-w < 64px` 时自动隐藏居中标题；`ControllerMapper` 键盘视图同步展示直连态提示横幅、按平台原生语义渲染按键徽标、修复菱形四键方位与单摇杆 3D 摇杆栏展示，多手柄头部在 `stage-w < 620px` 自动切换双行布局。
+- **首页/设置页/通用弹窗健壮性契约**：
+  - [`HomePage`](../crates/retrobox-ui/ui/pages/home_page.slint) 英雄区基于 `carousel-y + carousel-h` 相对锚定并补齐 `recent-scroll-x` 与左右滚动箭标；[`SettingsPage`](../crates/retrobox-ui/ui/pages/settings_page.slint) 分类 3 独占 `pairing-scroll-y`，分类 4 右上双胶囊采用动态 `preferred-width` + `title-reserve`，全部文本输入占位符统一增加 `preedit-text == ""` 守卫；[`ConfirmDialog`](../crates/retrobox-ui/ui/components/confirm_dialog.slint) 与 [`ExitConfirmOverlay`](../crates/retrobox-ui/ui/pages/exit_confirm_overlay.slint) 按正文 `preferred-height` 自适应卡片高度并限宽。

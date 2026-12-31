@@ -931,6 +931,13 @@ export component AppWindow inherits Window {
         return k;
     }
 
+    pure function header-item-visible(idx: int) -> bool {
+        if current-page == "settings" { return idx == 0; }
+        if idx == 5 { return !scan-active || header-eff-width > 1120px; }
+        if idx == 6 { return header-eff-width >= 1080px; }
+        return idx >= 0 && idx < 8;
+    }
+
     keyboard-focus := FocusScope {
         focus-lost(reason) => { root.clear-controls(); }
         key-pressed(event) => {
@@ -1255,7 +1262,7 @@ export component AppWindow inherits Window {
                 if action == "up" && ui-index < grid-cols && show-search { search-now(); return; }
                 if action == "up" && ui-index < grid-cols {
                     ui-zone = current-page == "favorites" ? 0 : 1;
-                    ui-index = ui-zone == 0 ? 2 : chip-index;
+                    ui-index = ui-zone == 0 ? 3 : chip-index;
                     return;
                 }
                 if library-games.length == 0 && action == "confirm" {
@@ -1354,9 +1361,23 @@ export component AppWindow inherits Window {
         } else if (action == "down") {
             if (ui-zone < zone-max()) { ui-zone += 1; ui-index = 0; }
         } else if (action == "left") {
-            ui-index = ui-index > 0 ? ui-index - 1 : Math.max(0, zone-count(ui-zone) - 1);
+            let cnt = zone-count(ui-zone);
+            if ui-zone == 0 && cnt > 1 {
+                let n1 = ui-index > 0 ? ui-index - 1 : cnt - 1;
+                let n2 = header-item-visible(n1) ? n1 : (n1 > 0 ? n1 - 1 : cnt - 1);
+                ui-index = header-item-visible(n2) ? n2 : (n2 > 0 ? n2 - 1 : cnt - 1);
+            } else {
+                ui-index = ui-index > 0 ? ui-index - 1 : Math.max(0, cnt - 1);
+            }
         } else if (action == "right") {
-            ui-index = zone-count(ui-zone) > 0 ? Math.mod(ui-index + 1, zone-count(ui-zone)) : 0;
+            let cnt = zone-count(ui-zone);
+            if ui-zone == 0 && cnt > 1 {
+                let n1 = Math.mod(ui-index + 1, cnt);
+                let n2 = header-item-visible(n1) ? n1 : Math.mod(n1 + 1, cnt);
+                ui-index = header-item-visible(n2) ? n2 : Math.mod(n2 + 1, cnt);
+            } else {
+                ui-index = cnt > 0 ? Math.mod(ui-index + 1, cnt) : 0;
+            }
         } else if (action == "confirm") {
             activate(ui-zone, ui-index);
         } else if (action == "back") {
@@ -1365,6 +1386,10 @@ export component AppWindow inherits Window {
                 if current-page == "library" && library-query == "" { search-bar-open = false; }
             }
             else if (current-page == "library" && search-bar-open && library-query == "") { search-bar-open = false; }
+            else if (current-page == "netplay" && netplay-subview == "create" && !netplay-active) {
+                netplay-subview = "hub";
+                netplay-refresh-rooms();
+            }
             else if (current-page == "settings") { navigate(before-settings); }
             else if (current-page != "home") { navigate("home"); }
             else { request-app-exit(); }
@@ -1606,9 +1631,25 @@ export component AppWindow inherits Window {
         root.clear-controls();
         drawer-open = false; detail-open = false;
         if current-page != "library" || !text-edit-active { focus-home(); }
-        ui-zone = current-page == "favorites" || current-page == "library" ? 2 : 1;
-        ui-index = ui-zone == 2 ? grid-index : current-page == "home" ? hero-index : current-page == "settings" ? settings-category : 0;
+        ui-zone = current-page == "favorites" || current-page == "library" ? 2
+            : current-page == "netplay" ? 0 : 1;
+        ui-index = ui-zone == 2 ? grid-index
+            : current-page == "netplay" ? 2
+            : current-page == "home" ? hero-index
+            : current-page == "settings" ? settings-category : 0;
     }
+
+    // ── 单层弹框可视化裁决（保证任一时刻至多仅渲染 1 层模态浮层，绝不叠两层蒙版） ──
+    property <bool> modal-top-exit: app-exit-confirm-open;
+    property <bool> modal-top-confirm: modal-top-exit || confirm-dialog-open;
+    property <bool> modal-top-about: modal-top-confirm || about-open;
+    property <bool> modal-top-sync: modal-top-about || sync-status == "syncing" || sync-status == "conflict";
+    property <bool> modal-top-picker: modal-top-sync || picker-index >= 0;
+    property <bool> modal-top-pause-input: modal-top-picker || pause-input-open;
+    property <bool> modal-top-netplay: modal-top-pause-input || netplay-open;
+    property <bool> modal-top-wiiu-mods: modal-top-netplay || wiiu-mods-open;
+    property <bool> modal-top-core-opts: modal-top-wiiu-mods || core-options-open;
+    property <bool> modal-top-gfx: modal-top-core-opts || gfx-open;
 
     pure function hint-text() -> string {
         if drawer-open { return tx("↑↓ Select · Enter / A Confirm · Esc / B Close", "↑↓ 选择 · Enter / A 确认 · Esc / B 关闭"); }
@@ -1807,7 +1848,7 @@ export component AppWindow inherits Window {
             border-radius: 20px; border-width: 1px; border-color: search-box.has-focus ? Theme.focus-ring : Theme.border-subtle;
             background: #0B192DD9;
             TouchArea { x: 0; width: parent.width - 88px; mouse-cursor: text; clicked => { search-box.focus(); } }
-            if library-query == "" : Text { x: 16px; text: tx("Search games", "搜索游戏"); color: Theme.text-secondary; vertical-alignment: center; }
+            if library-query == "" && search-box.preedit-text == "" : Text { x: 16px; text: tx("Search games", "搜索游戏"); color: Theme.text-secondary; vertical-alignment: center; }
             Text { x: parent.width - 80px; text: library-games.length + "   ×"; color: Theme.text-secondary; vertical-alignment: center; }
             TouchArea { x: parent.width - 88px; width: 88px; mouse-cursor: pointer; clicked => { focus-home(); search-bar-open = false; library-query = ""; search-library(""); } }
         }
@@ -2147,7 +2188,7 @@ export component AppWindow inherits Window {
                 focus-home => { root.focus-home(); }
             }
 
-            if drawer-open : DrawerOverlay {
+            if drawer-open && !root.modal-top-gfx && !detail-open && !pause-open : DrawerOverlay {
                 width: parent.width; height: parent.height;
                 is-english: root.is-english; ui-index: root.ui-index;
                 close-drawer => { root.close-drawer-restore(); }
@@ -2238,6 +2279,11 @@ export component AppWindow inherits Window {
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("About & Info","关于与说明") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "back"), pair:"", t:tx("Back","返回") }
                     ])
+                    : current-page == "netplay" ? [
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "lb"), pair:UiText.prompt-cap(key-prompt-style, pad-input, "rb"), t:root.compact-footer ? tx("Tab","切页") : tx("Switch","切换分类") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("Menu","菜单") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "back"), pair:"", t:netplay-subview == "create" && !netplay-active ? tx("Lobby","返回大厅") : tx("Home","返回首页") }
+                    ]
                     : (ui-zone == 0 || (current-page == "home" && ui-zone == 3) ? [
                         { k:"←", pair:"→", t:tx("Select","选择") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "confirm"), pair:"", t:tx("Open","进入") },
@@ -2262,6 +2308,7 @@ export component AppWindow inherits Window {
         detail-pause := DetailPauseOverlay {
             width: parent.width; height: parent.height;
             is-english: root.is-english; now-unix: root.now-unix;
+            occluded: root.modal-top-gfx;
             detail-open <=> root.detail-open; pause-open: root.pause-open;
             can-save-state: root.current-can-save-state;
             text-edit-active <=> root.text-edit-active;
@@ -2310,7 +2357,7 @@ export component AppWindow inherits Window {
             focus-home => { root.focus-home(); }
         }
 
-        if pause-input-open : Rectangle {
+        if pause-input-open && !root.modal-top-picker : Rectangle {
             width: parent.width; height: parent.height;
             background: Theme.scrim;
             TouchArea {}
@@ -2407,7 +2454,7 @@ export component AppWindow inherits Window {
             }
         }
 
-        if gfx-open : GfxOverlay {
+        if gfx-open && !root.modal-top-core-opts : GfxOverlay {
             width: parent.width; height: parent.height;
             is-english: root.is-english;
             key-prompt-style: root.key-prompt-style; pad-input: root.pad-input;
@@ -2422,6 +2469,7 @@ export component AppWindow inherits Window {
         }
 
         core-opts-overlay := CoreOptionsOverlay {
+            visible: !root.modal-top-wiiu-mods;
             width: parent.width; height: parent.height;
             is-english: root.is-english;
             open <=> root.core-options-open;
@@ -2440,6 +2488,7 @@ export component AppWindow inherits Window {
         }
 
         wiiu-mods-overlay := WiiuModsOverlay {
+            visible: !root.modal-top-netplay;
             width: parent.width; height: parent.height;
             is-english: root.is-english;
             open <=> root.wiiu-mods-open;
@@ -2461,6 +2510,7 @@ export component AppWindow inherits Window {
         }
 
         SyncOverlays {
+            visible: !root.modal-top-about;
             width: parent.width; height: parent.height;
             is-english: root.is-english; webdav: root.webdav;
             sync-status <=> root.sync-status; conflict-focus <=> root.conflict-focus;
@@ -2469,6 +2519,7 @@ export component AppWindow inherits Window {
         }
 
         AboutOverlay {
+            visible: !root.modal-top-confirm;
             width: parent.width; height: parent.height;
             is-english: root.is-english;
             app-version: root.app-version;
@@ -2507,6 +2558,7 @@ export component AppWindow inherits Window {
         }
 
         netplay-room := NetplayRoomOverlay {
+            visible: !root.modal-top-pause-input;
             width: parent.width; height: parent.height;
             is-english: root.is-english;
             open <=> root.netplay-open;
@@ -2582,7 +2634,7 @@ export component AppWindow inherits Window {
             focus-home => { root.focus-home(); }
         }
 
-        if picker-index >= 0 : Rectangle {
+        if picker-index >= 0 && !root.modal-top-sync : Rectangle {
             width: parent.width; height: parent.height; background: Theme.scrim;
             TouchArea { clicked => { root.picker-index = -1; } }
             Rectangle {
@@ -2628,7 +2680,7 @@ export component AppWindow inherits Window {
         ConfirmDialog {
             width: parent.width; height: parent.height;
             is-english: root.is-english;
-            open: root.confirm-dialog-open;
+            open: root.confirm-dialog-open && !root.modal-top-exit;
             danger: root.confirm-dialog-kind != "swap-binding";
             title: root.confirm-dialog-title;
             body: root.confirm-dialog-body;
@@ -2655,7 +2707,7 @@ export component AppWindow inherits Window {
         }
 
         if toast != "" : Rectangle {
-            property <length> avail-w: (pause-open || detail-open) && parent.width >= 720px ? parent.width - 400px : parent.width;
+            property <length> avail-w: (pause-open || detail-open) && !root.modal-top-gfx && parent.width >= 720px ? parent.width - 400px : parent.width;
             x: Math.max(16px, (self.avail-w - self.width) / 2);
             y: parent.height - 108px;
             width: Math.min(self.avail-w - 32px, Math.max(200px, toast-txt.preferred-width + 36px));

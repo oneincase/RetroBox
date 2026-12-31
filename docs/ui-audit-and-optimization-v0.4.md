@@ -38,3 +38,19 @@
   2. 两端最近游玩列表均未按「同一游戏」归并，导致多版本/地区/分盘/重复导入副本会在首页同时出现多张卡片。
 - **整改措施**：抽离共用领域逻辑 [`retrobox-domain::recent`](../crates/retrobox-domain/src/recent.rs)，两端首页统一限制最多 `20` 项且同一游戏只保留最新一条；Android 端新增 `home-indices` 映射（在 `Initial`/`Added`/`Removed`/`Renamed`/`GamesCleared`/`played` 时实时同步），桌面端补齐 20 项存档徽章统计。
 - **批量导入回归** 每次新增都会触发整库标题归一化、排序与模型重建。现由后台按导入批次计算，保留逐行入库反馈，完成或取消时仅回投一次索引结果。回归测试覆盖 2,000 条记录及索引重排，标题测试覆盖同名不同章节。
+
+## 7. PC 键鼠/手柄映射升级与桌面端 UI 缺陷全量审计整改（2026-12-30）
+
+- **单层弹框与叠加蒙版整改**：
+  1. **暂停抽屉内联下钻确认（[`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint)）**：原 `pending-action >= 0` 在 400px 暂停抽屉之上再叠一层居中 `470×176` 弹窗与全屏 `Theme.scrim`（双层弹框、双倍压暗），现改为在单层抽屉内部切换为琥珀描边内联确认视图（支持 `Esc/B` 取消与 `Enter/A` 确认），消除嵌套弹窗。
+  2. **全应用高层弹框自动遮蔽底层浮层（[`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：新增 `modal-top-*` 可视化裁决链，对 `DetailPauseOverlay`（`occluded`）、`DrawerOverlay`、`GfxOverlay`、`CoreOptionsOverlay`、`WiiuModsOverlay`、`NetplayRoomOverlay`、`pause-input-open`、`picker-index`、`SyncOverlays`、`AboutOverlay`、`ConfirmDialog` 实施自顶向下单层可见性控制，关闭高层后自动恢复底层视图，彻底消除双层蒙版。
+- **`ControllerMapper` 与游玩顶栏缺陷修复**：
+  1. 修复 [`controller_mapper.slint`](../crates/retrobox-ui/ui/components/controller_mapper.slint) Pro 手柄蓝图右侧四键（北/西/东/南）与 RetroPad/UI 动作位错配问题，按作用域切换原生键标（PS `×/○/□/△`、街机 `LP/MP/HP/LK/MK/HK`、世嘉 `A/B/C/X/Y/Z`、PCE `I–VI`、N64 `Z/C↑↓←→`、Flash `SPC/Z/X/C/A/S/ENT/P`）。
+  2. 修复单摇杆 3D 平台（`psp`/`dreamcast`）缺失快捷摇杆条与空列表误显摇杆条问题；为 Flash 新增青色「键盘直连已开启」提示胶囊与「键盘直连：已开/关闭」切换；将体感控制条拆为双行、多手柄顶栏在 `< 620px` 响应式换行、修复键盘聚焦滚动总高。
+  3. [`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint) 在支持键盘回调的核心（如 Flash）顶栏新增一键「键盘直连: 开/关」开关，并修正窄窗标题 `avail-w < 64px` 自动隐去避免与保存退出键及窗口按钮碰撞。
+- **页面布局、滚动隔离、IME 与焦点导航缺陷修复**：
+  1. [`detail_pause_overlay.slint`](../crates/retrobox-ui/ui/pages/detail_pause_overlay.slint)：修正联机暂停条 `94px` 子项塞入 `84px` 容器并与底部快捷工具栏重叠问题；详情内联改名增加标题提示与显式「取消」按钮。
+  2. [`home_page.slint`](../crates/retrobox-ui/ui/pages/home_page.slint)：改用基于轮播底边 `hero-y` 相对锚定与 `compact-h < 480px` 消除中等高度窗体组件碰撞；将「最近游玩」改为双向绑定 `recent-scroll-x` 并补齐左右浮动翻页箭标。
+  3. [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint)：为分类 3（局域网配对）独立出 `pairing-scroll-y` 防止隐藏面板与其他分类共享 `cat-scroll-y` 冲突；分类 4（核心与 BIOS）右上双胶囊改为动态宽与动态 `title-reserve`；全页 9 处 `TextInput` 及 [`app.slint`](../crates/retrobox-ui/ui/app.slint) 搜索框补齐 `preedit-text == ""` 防止中文输入法占位重叠。
+  4. [`confirm_dialog.slint`](../crates/retrobox-ui/ui/components/confirm_dialog.slint) 与 [`exit_confirm_overlay.slint`](../crates/retrobox-ui/ui/pages/exit_confirm_overlay.slint) 升级为正文自适应高度与窄窗限宽弹性按钮。
+  5. [`app.slint`](../crates/retrobox-ui/ui/app.slint)：修复收藏页顶行按 `Up` 错落至第 2 号联机页签（应为第 3 号收藏页签）、联机页默认落入无项区与 `create -> hub` 返回路径、`Backspace` 返回别名、以及窄窗顶栏 `zone == 0` 自动跳过隐藏的同步/手柄图标。

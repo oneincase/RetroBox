@@ -5573,3 +5573,232 @@ fn flash_direct_keyboard_passthrough_routes_full_pc_keys_and_strip_toggle() {
     settle();
     snapshot(&ui, "playing-flash-direct-kb-narrow");
 }
+
+#[test]
+fn ui_defect_fixes_single_layer_modal_occlusion_navigation_and_responsive_layouts() {
+    let ui = window();
+
+    // 1) 单层弹框验证：Pause 内联二次确认不叠第二层蒙版，高层 ConfirmDialog 遮蔽底层抽屉
+    let white = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+        &vec![255u8; 64 * 64 * 4],
+        64,
+        64,
+    );
+    ui.set_game_frame(slint::Image::from_rgba8(white));
+    ui.set_display_w(1280.0);
+    ui.set_display_h(720.0);
+    ui.set_current_page("playing".into());
+    ui.set_current_game_title("Super Metroid".into());
+    ui.set_current_game_platform("SNES".into());
+    ui.set_pause_open(true);
+    ui.set_pending_action(-1);
+    settle();
+    let base_snap = ui.window().take_snapshot().unwrap();
+    let base_canvas_px = base_snap.as_slice()[360 * 1280 + 400];
+
+    ui.set_pending_action(2);
+    settle();
+    let confirm_snap = ui.window().take_snapshot().unwrap();
+    let confirm_canvas_px = confirm_snap.as_slice()[360 * 1280 + 400];
+    assert_eq!(
+        base_canvas_px, confirm_canvas_px,
+        "Inline pause confirmation drill-down must not paint a nested second scrim or center modal"
+    );
+    snapshot(&ui, "pause-inline-confirm-drilldown");
+
+    // Higher-priority ConfirmDialog visually occludes DetailPauseOverlay drawer while preserving pause_open
+    ui.set_pending_action(-1);
+    ui.set_confirm_dialog_title("Reset?".into());
+    ui.set_confirm_dialog_body("Reset controls for this core to defaults.\nSecond line details.".into());
+    ui.set_confirm_dialog_open(true);
+    settle();
+    let occluded_snap = ui.window().take_snapshot().unwrap();
+    let left_scrim_px = occluded_snap.as_slice()[100 * 1280 + 200];
+    let right_drawer_area_px = occluded_snap.as_slice()[100 * 1280 + 1100];
+    assert_eq!(
+        left_scrim_px, right_drawer_area_px,
+        "Lower pause drawer must be completely occluded when ConfirmDialog is open"
+    );
+    assert!(ui.get_pause_open());
+    ui.set_confirm_dialog_open(false);
+    ui.set_pause_open(false);
+    settle();
+
+    // 2) Favorites 顶部按 Up 应跳至第 3 号页签（Favorites）而非第 2 号（Netplay）
+    ui.set_current_page("favorites".into());
+    ui.set_library_games(ModelRc::new(VecModel::from(vec![LibraryGame {
+        game_id: "fav-1".into(),
+        title: "Chrono Trigger".into(),
+        platform: "SNES".into(),
+        favorite: true,
+        ..Default::default()
+    }])));
+    ui.set_ui_zone(2);
+    ui.set_ui_index(0);
+    settle();
+    ui.invoke_ui_action("up".into());
+    settle();
+    assert_eq!(ui.get_ui_zone(), 0);
+    assert_eq!(
+        ui.get_ui_index(),
+        3,
+        "Up from top row in Favorites must focus tab index 3 (Favorites), not 2 (Netplay)"
+    );
+
+    // 3) Netplay 页默认焦点落到顶栏联机页签，create 子视图按 Back 先回 hub 再回首页
+    let refreshes = Rc::new(Cell::new(0u32));
+    ui.on_netplay_refresh_rooms({
+        let r = refreshes.clone();
+        move || r.set(r.get() + 1)
+    });
+    ui.set_current_page("netplay".into());
+    settle();
+    assert_eq!(ui.get_ui_zone(), 0);
+    assert_eq!(ui.get_ui_index(), 2);
+    ui.set_netplay_subview("create".into());
+    ui.set_netplay_active(false);
+    ui.invoke_ui_action("back".into());
+    settle();
+    assert_eq!(ui.get_current_page(), "netplay");
+    assert_eq!(ui.get_netplay_subview(), "hub");
+    assert_eq!(refreshes.get(), 1);
+    ui.invoke_ui_action("back".into());
+    settle();
+    assert_eq!(ui.get_current_page(), "home");
+
+    // 4) 默认 ui_key_b == "escape" 时 Backspace 触发返回导航
+    ui.set_current_page("library".into());
+    settle();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: Key::Backspace.into() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: Key::Backspace.into() });
+    settle();
+    assert_eq!(ui.get_current_page(), "home");
+
+    // 5) 窄窗顶栏焦点跳过被隐藏的 Pad 按钮（index 6 在 <1080px 隐藏）
+    ui.window().set_size(slint::PhysicalSize::new(900, 560));
+    ui.set_current_page("home".into());
+    ui.set_ui_zone(0);
+    ui.set_ui_index(5);
+    settle();
+    ui.invoke_ui_action("right".into());
+    settle();
+    assert_eq!(
+        ui.get_ui_index(),
+        7,
+        "Narrow header right-step from sync pill (5) must skip hidden pad icon (6) to settings (7)"
+    );
+    ui.invoke_ui_action("left".into());
+    settle();
+    assert_eq!(
+        ui.get_ui_index(),
+        5,
+        "Narrow header left-step from settings (7) must skip hidden pad icon (6) back to sync (5)"
+    );
+
+    // 6) HomePage 多卡片滚动（含左右箭标）与中等/紧凑窗口无碰撞渲染，以及 Flash Mapper 直连提示条
+    let recents: Vec<LibraryGame> = (0..6)
+        .map(|i| LibraryGame {
+            game_id: format!("g-{i}").into(),
+            title: format!("Classic Game {i}").into(),
+            platform: "SNES".into(),
+            art_color: slint::Color::from_rgb_u8(36 + i as u8 * 14, 72, 118),
+            ..Default::default()
+        })
+        .collect();
+    ui.set_recent_games(ModelRc::new(VecModel::from(recents)));
+    ui.set_platform_cards(ModelRc::new(VecModel::from(vec![
+        PlatformCard {
+            id: "snes".into(),
+            label: "SNES".into(),
+            count: 6,
+            ..Default::default()
+        },
+        PlatformCard {
+            id: "flash".into(),
+            label: "FLASH".into(),
+            count: 2,
+            ..Default::default()
+        },
+    ])));
+    ui.window().set_size(slint::PhysicalSize::new(1024, 560));
+    settle();
+    snapshot(&ui, "home-medium-560h-carousel");
+
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(5);
+    ui.set_input_platform("flash".into());
+    ui.set_input_platform_label("Flash".into());
+    ui.set_scope_supports_kb_callback(true);
+    ui.set_keyboard_passthrough(true);
+    let flash_rows: Vec<KeyBindingItem> = retrobox_emulator::keymap::core_profile("flash")
+        .actions
+        .iter()
+        .map(|a| KeyBindingItem {
+            action: a.action.into(),
+            label: a.label_zh.into(),
+            hint: "".into(),
+            key_name: a.default_key.to_ascii_uppercase().into(),
+        })
+        .collect();
+    ui.set_key_bindings(ModelRc::new(VecModel::from(flash_rows)));
+    ui.set_controller_mapper_view(1);
+    ui.window().set_size(slint::PhysicalSize::new(760, 480));
+    settle();
+    snapshot(&ui, "mapper-flash-direct-kb-760x480");
+}
+
+#[test]
+fn launch_exit_overlay_and_translucent_card_render_cleanly() {
+    let ui = window();
+    let mut pix = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(120, 160);
+    for (idx, p) in pix.make_mut_slice().iter_mut().enumerate() {
+        let y = (idx / 120) as u8;
+        let x = (idx % 120) as u8;
+        *p = slint::Rgb8Pixel::new(
+            40u8.saturating_add(x.saturating_mul(2)).min(245),
+            70u8.saturating_add(y).min(230),
+            180u8.saturating_sub(y / 2),
+        );
+    }
+    let game = LibraryGame {
+        game_id: "gba-aria".into(),
+        title: "Castlevania: Aria of Sorrow".into(),
+        platform: "GBA".into(),
+        cover: slint::Image::from_rgb8(pix),
+        art_color: slint::Color::from_rgb_u8(56, 62, 116),
+        ..Default::default()
+    };
+    ui.set_library_games(ModelRc::new(VecModel::from(vec![game.clone()])));
+    ui.set_grid_cols(4);
+    ui.set_grid_window_rows(ModelRc::new(VecModel::from(vec![LibraryGameRow {
+        row_index: 0,
+        games: ModelRc::new(VecModel::from(vec![game])),
+    }])));
+    ui.set_touch_controls(true);
+    ui.set_current_page("library".into());
+    settle();
+    snapshot(&ui, "library-translucent-card-title");
+
+    // Compact short viewport (modeling landscape phone height) with LaunchExitOverlay active
+    ui.window().set_size(slint::PhysicalSize::new(800, 380));
+    ui.set_transition_title("The Legend of Zelda: Breath of the Wild".into());
+    ui.set_transition_platform("WIIU".into());
+    ui.set_transition_core_name("Cemu".into());
+    ui.set_transition_phase("正在预热着色器".into());
+    ui.set_transition_detail("412 / 781".into());
+    ui.set_transition_step(1);
+    ui.set_transition_progress(52);
+    ui.set_transition_mode("warmup".into());
+    settle();
+    snapshot(&ui, "launch-exit-overlay-compact");
+
+    ui.set_transition_mode("exiting".into());
+    ui.set_transition_step(2);
+    ui.set_transition_progress(85);
+    ui.set_transition_phase("正在安全释放核心与音频…".into());
+    ui.set_transition_detail("".into());
+    settle();
+    snapshot(&ui, "launch-exit-overlay-exiting");
+}

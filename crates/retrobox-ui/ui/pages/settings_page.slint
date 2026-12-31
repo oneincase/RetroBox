@@ -447,8 +447,8 @@ export component SettingsPage inherits Rectangle {
                                 padding: 10px; spacing: 10px;
                                 Rectangle {
                                     horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
-                                    if root.update-mirror-url == "" : Text { x: 10px; text: UiText.tx(is-english, "Custom update manifest HTTPS URL / mirror (optional)", "自定义更新清单 HTTPS 地址 / 镜像源（留空走官方 GitHub）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                    TextInput {
+                                    if root.update-mirror-url == "" && mirror-input.preedit-text == "" : Text { x: 10px; text: UiText.tx(is-english, "Custom update manifest HTTPS URL / mirror (optional)", "自定义更新清单 HTTPS 地址 / 镜像源（留空走官方 GitHub）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                    mirror-input := TextInput {
                                         x: 10px; width: parent.width - 20px; height: parent.height;
                                         color: white; single-line: true; vertical-alignment: center;
                                         text <=> root.update-mirror-url;
@@ -550,8 +550,8 @@ export component SettingsPage inherits Rectangle {
                                 padding: 8px; spacing: 8px;
                                 Rectangle {
                                     horizontal-stretch: 2; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
-                                    if root.metadata-url == "" : Text { x: 10px; text: UiText.tx(is-english, "Metadata service URL (https://…)", "元数据服务地址 (https://…)"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                    TextInput {
+                                    if root.metadata-url == "" && meta-url-input.preedit-text == "" : Text { x: 10px; text: UiText.tx(is-english, "Metadata service URL (https://…)", "元数据服务地址 (https://…)"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                    meta-url-input := TextInput {
                                         x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center;
                                         text <=> root.metadata-url;
                                         changed has-focus => { text-edit-active = self.has-focus; }
@@ -561,8 +561,8 @@ export component SettingsPage inherits Rectangle {
                                 }
                                 Rectangle {
                                     horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
-                                    if root.metadata-token == "" : Text { x: 10px; text: UiText.tx(is-english, "Bearer Token", "鉴权 Token"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                    TextInput {
+                                    if root.metadata-token == "" && meta-token-input.preedit-text == "" : Text { x: 10px; text: UiText.tx(is-english, "Bearer Token", "鉴权 Token"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                    meta-token-input := TextInput {
                                         x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center;
                                         text <=> root.metadata-token;
                                         changed has-focus => { text-edit-active = self.has-focus; }
@@ -653,8 +653,8 @@ export component SettingsPage inherits Rectangle {
                                     height: 38px; spacing: 8px;
                                     Rectangle {
                                         horizontal-stretch: 2; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
-                                        if root.webdav-url == "" : Text { x: 10px; text: UiText.tx(is-english, "WebDAV HTTPS URL", "WebDAV HTTPS 地址"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                        TextInput {
+                                        if root.webdav-url == "" && dav-url-input.preedit-text == "" : Text { x: 10px; text: UiText.tx(is-english, "WebDAV HTTPS URL", "WebDAV HTTPS 地址"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                        dav-url-input := TextInput {
                                             x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center;
                                             text <=> root.webdav-url;
                                             changed has-focus => { text-edit-active = self.has-focus; }
@@ -664,8 +664,8 @@ export component SettingsPage inherits Rectangle {
                                     }
                                     Rectangle {
                                         horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
-                                        if root.webdav-user == "" : Text { x: 10px; text: UiText.tx(is-english, "Username", "用户名"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                        TextInput {
+                                        if root.webdav-user == "" && dav-user-input.preedit-text == "" : Text { x: 10px; text: UiText.tx(is-english, "Username", "用户名"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                        dav-user-input := TextInput {
                                             x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; vertical-alignment: center;
                                             text <=> root.webdav-user;
                                             changed has-focus => { text-edit-active = self.has-focus; }
@@ -678,8 +678,8 @@ export component SettingsPage inherits Rectangle {
                                     height: 38px; spacing: 8px;
                                     Rectangle {
                                         horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
-                                        if root.webdav-password == "" : Text { x: 10px; text: UiText.tx(is-english, "WebDAV Password (Keychain)", "WebDAV 密码（存钥匙串）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                        TextInput {
+                                        if root.webdav-password == "" && dav-pw-input.preedit-text == "" : Text { x: 10px; text: UiText.tx(is-english, "WebDAV Password (Keychain)", "WebDAV 密码（存钥匙串）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                        dav-pw-input := TextInput {
                                             x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; input-type: password; vertical-alignment: center;
                                             text <=> root.webdav-password;
                                             changed has-focus => { text-edit-active = self.has-focus; }
@@ -689,8 +689,8 @@ export component SettingsPage inherits Rectangle {
                                     }
                                     Rectangle {
                                         horizontal-stretch: 1; border-radius: 8px; background: Theme.bg-input; border-width: 1px; border-color: Theme.border-subtle;
-                                        if root.sync-passphrase == "" : Text { x: 10px; text: UiText.tx(is-english, "Encryption Passphrase (optional if paired)", "加密口令（已配对可留空）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
-                                        TextInput {
+                                        if root.sync-passphrase == "" && dav-pp-input.preedit-text == "" : Text { x: 10px; text: UiText.tx(is-english, "Encryption Passphrase (optional if paired)", "加密口令（已配对可留空）"); color: Theme.text-tertiary; font-size: Theme.font-small; vertical-alignment: center; }
+                                        dav-pp-input := TextInput {
                                             x: 10px; width: parent.width - 20px; height: parent.height; color: white; single-line: true; input-type: password; vertical-alignment: center;
                                             text <=> root.sync-passphrase;
                                             changed has-focus => { text-edit-active = self.has-focus; }
@@ -900,10 +900,10 @@ export component SettingsPage inherits Rectangle {
             // ── 4. 全平台核心与 BIOS / 固件 ──
             if settings-category == 4 : SettingsCard {
                 width: parent.width; card-height: parent.height;
-                title-reserve: 256px;
+                title-reserve: core-bios-tabs.width + 36px;
                 title: UiText.tx(is-english, "Cores & BIOS Setup", "全平台核心与 BIOS");
-                HorizontalLayout {
-                    x: parent.width - 246px; y: 16px; width: 228px; height: 30px; spacing: 6px; alignment: end;
+                core-bios-tabs := HorizontalLayout {
+                    x: parent.width - self.width - 18px; y: 16px; width: self.preferred-width; height: 30px; spacing: 6px; alignment: end;
                     Rectangle {
                         width: core-tab-txt.preferred-width + 18px; height: 30px; border-radius: 15px;
                         background: root.settings-show-cores

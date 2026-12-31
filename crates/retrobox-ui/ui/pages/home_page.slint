@@ -23,6 +23,7 @@ export component HomePage inherits Rectangle {
     in property <bool> library-loading;
     in property <bool> scan-active;
     in property <string> library-status;
+    in-out property <length> recent-scroll-x: 0px;
     in-out property <length> platform-scroll-x: 0px;
 
     callback launch-game(string);
@@ -33,14 +34,32 @@ export component HomePage inherits Rectangle {
     callback choose-rom();
     callback open-platform(string);
 
-    property <bool> compact-h: self.height < 430px;
-    property <length> track: compact-h ? Math.max(106px, Math.min(126px, self.height * 0.31)) : Math.max(120px, self.height * 0.37);
+    property <bool> compact-h: self.height < 480px;
+    property <length> carousel-y: compact-h ? 28px : Math.min(44px, self.height * 0.072);
+    property <length> track: compact-h ? Math.max(100px, Math.min(134px, self.height * 0.30)) : Math.max(136px, Math.min(230px, self.height * 0.36));
+    property <length> carousel-h: root.track + (compact-h ? 8px : 12px);
+    property <length> hero-y: carousel-y + carousel-h + (compact-h ? 2px : 6px);
     property <length> normal: Math.min(win-width * 0.224, track * 1.44);
     property <length> large: Math.min(win-width * 0.30, track * 1.9);
     property <length> pitch: normal + 20px;
+    property <length> recent-content-w: recent-games.length > 0
+        ? Math.max(self.width, gutter * 2 + (recent-games.length - 1) * root.pitch + root.large)
+        : self.width;
     property <LibraryGame> hero: recent-games[selected-recent];
+    property <length> plat-bar-h: compact-h ? 58px : Math.max(68px, Math.min(96px, self.height * 0.155));
+    property <length> plat-bar-y: self.height - plat-bar-h - (compact-h ? 4px : 8px);
+    property <length> plat-lbl-y: plat-bar-y - (compact-h ? 24px : 28px);
     property <length> sys-step: Math.max(156px, (win-width - 2 * gutter + 20px) / (win-width < 920px ? 3 : 4));
     property <length> sys-content-w: Math.max(self.width, 2 * gutter + platform-cards.length * sys-step - 20px);
+
+    changed selected-recent => {
+        if recent-games.length > 0 {
+            let max-s = Math.max(0px, recent-content-w - self.width);
+            recent-scroll-x = -Math.min(max-s, selected-recent * root.pitch);
+        } else {
+            recent-scroll-x = 0px;
+        }
+    }
 
     changed ui-index => {
         if ui-zone == 3 && platform-cards.length > 0 {
@@ -60,9 +79,9 @@ export component HomePage inherits Rectangle {
             color: Theme.text-primary; font-size: compact-h ? 16px : Theme.font-headline; font-weight: 750;
         }
         Flickable {
-            x: 0; y: compact-h ? 28px : parent.height * 0.072; width: parent.width; height: root.track + (compact-h ? 8px : 12px);
-            content-width: Math.max(self.width, gutter * 2 + (recent-games.length - 1) * root.pitch + root.large);
-            content-x: -Math.min(self.content-width - self.width, selected-recent * root.pitch);
+            x: 0; y: root.carousel-y; width: parent.width; height: root.carousel-h;
+            content-width: root.recent-content-w;
+            content-x <=> root.recent-scroll-x;
             for game[i] in root.recent-games : GameCard {
                 x: gutter + i * root.pitch + (i > selected-recent ? root.large - root.normal : 0px);
                 y: (parent.height - self.height) / 2;
@@ -81,12 +100,27 @@ export component HomePage inherits Rectangle {
                 favorite-clicked => { toggle-favorite(game.game-id); }
             }
         }
-        Text {
-            x: gutter; y: compact-h ? (38px + root.track) : parent.height * 0.465; width: parent.width - 2 * gutter; overflow: elide;
-            text: root.hero.title; color: Theme.text-primary; font-size: compact-h ? 20px : Math.min(36px, Math.max(22px, parent.height * 0.058)); font-weight: 800;
+        if root.recent-content-w > root.width + 2px && root.recent-scroll-x < -2px : Rectangle {
+            x: 6px; y: root.carousel-y + (root.carousel-h - 40px) / 2; width: 34px; height: 40px; border-radius: 20px;
+            background: #0A1120CC; border-width: 1px; border-color: Theme.border-subtle;
+            Icon { x: 7px; y: 10px; width: 20px; height: 20px; name: "chevron-left"; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.recent-scroll-x = Math.min(0px, root.recent-scroll-x + root.pitch * 2); } }
+        }
+        if root.recent-content-w > root.width + 2px && root.recent-scroll-x > root.width - root.recent-content-w + 2px : Rectangle {
+            x: parent.width - 40px; y: root.carousel-y + (root.carousel-h - 40px) / 2; width: 34px; height: 40px; border-radius: 20px;
+            background: #0A1120CC; border-width: 1px; border-color: Theme.border-subtle;
+            Icon { x: 7px; y: 10px; width: 20px; height: 20px; name: "chevron-right"; }
+            TouchArea { mouse-cursor: pointer; clicked => {
+                let max-s = Math.max(0px, root.recent-content-w - root.width);
+                root.recent-scroll-x = Math.max(-max-s, root.recent-scroll-x - root.pitch * 2);
+            } }
         }
         Text {
-            x: gutter; y: compact-h ? (64px + root.track) : parent.height * 0.545; width: parent.width - 2 * gutter; overflow: elide;
+            x: gutter; y: root.hero-y; width: parent.width - 2 * gutter; overflow: elide;
+            text: root.hero.title; color: Theme.text-primary; font-size: compact-h ? 20px : Math.min(34px, Math.max(22px, parent.height * 0.055)); font-weight: 800;
+        }
+        Text {
+            x: gutter; y: root.hero-y + (compact-h ? 28px : 44px); width: parent.width - 2 * gutter; overflow: elide;
             color: Theme.status-info; font-size: compact-h ? 13px : 15px;
             text: root.hero.platform
                 + (root.hero.last-played-at > 0 ? "  ·  " + UiText.tx(is-english, "Last played ", "上次游玩 ") + UiText.relative-time(is-english, now-unix, root.hero.last-played-at) : "")
@@ -99,12 +133,12 @@ export component HomePage inherits Rectangle {
                 + (root.hero.bios-missing ? "  ·  " + UiText.tx(is-english, "BIOS required", "缺少必需 BIOS") : "");
         }
         if !(root.hero.core-missing || root.hero.bios-missing) : Text {
-            x: gutter; y: compact-h ? (84px + root.track) : parent.height * 0.595; color: Theme.text-secondary; font-size: compact-h ? 12px : 14px;
+            x: gutter; y: root.hero-y + (compact-h ? 49px : 70px); color: Theme.text-secondary; font-size: compact-h ? 12px : 14px;
             text: root.hero.has-auto ? UiText.tx(is-english, "Auto save available", "可从自动存档继续")
                 : root.hero.last-played-at == 0 ? UiText.tx(is-english, "Not played yet", "尚未游玩") : "";
         }
         if root.hero.core-missing || root.hero.bios-missing : Rectangle {
-            x: gutter; y: compact-h ? (83px + root.track) : parent.height * 0.592; width: Math.min(parent.width - 2 * gutter, hero-warn-txt.preferred-width + 22px); height: compact-h ? 22px : 24px;
+            x: gutter; y: root.hero-y + (compact-h ? 48px : 68px); width: Math.min(parent.width - 2 * gutter, hero-warn-txt.preferred-width + 22px); height: compact-h ? 22px : 24px;
             border-radius: 7px;
             background: hero-warn-ta.has-hover
                 ? (root.hero.core-missing ? #991B1B : #92400E)
@@ -127,7 +161,7 @@ export component HomePage inherits Rectangle {
             }
         }
         HorizontalLayout {
-            x: gutter; y: compact-h ? (110px + root.track) : parent.height * 0.655; width: Math.min(420px, parent.width - 2 * gutter); height: compact-h ? 36px : 46px; spacing: 14px; alignment: start;
+            x: gutter; y: root.hero-y + (compact-h ? 77px : 102px); width: Math.min(420px, parent.width - 2 * gutter); height: compact-h ? 36px : 46px; spacing: 14px; alignment: start;
             for action[i] in [
                 root.hero.has-auto ? UiText.tx(is-english, "Continue", "继续游戏") : UiText.tx(is-english, "Play", "开始游戏"),
                 UiText.tx(is-english, "Details & saves", "详情与存档")
@@ -182,11 +216,11 @@ export component HomePage inherits Rectangle {
     }
 
     if platform-cards.length > 0 : Text {
-        x: gutter; y: compact-h ? parent.height - 86px : parent.height * 0.785;
+        x: gutter; y: root.plat-lbl-y;
         text: UiText.tx(is-english, "By platform", "按平台进入"); color: Theme.text-primary; font-size: compact-h ? 15px : 18px; font-weight: 750;
     }
     if platform-cards.length > 0 : systems := Flickable {
-        x: 0; y: compact-h ? parent.height - 62px : parent.height * 0.84; width: parent.width; height: compact-h ? 58px : Math.max(66px, parent.height * 0.155);
+        x: 0; y: root.plat-bar-y; width: parent.width; height: root.plat-bar-h;
         content-width: root.sys-content-w;
         content-x <=> root.platform-scroll-x;
         for card[i] in root.platform-cards : Rectangle {
@@ -224,13 +258,13 @@ export component HomePage inherits Rectangle {
         }
     }
     if root.sys-content-w > root.width + 2px && root.platform-scroll-x < -2px : Rectangle {
-        x: 6px; y: (compact-h ? parent.height - 62px : parent.height * 0.84) + 11px; width: 32px; height: 36px; border-radius: 18px;
+        x: 6px; y: root.plat-bar-y + (root.plat-bar-h - 36px) / 2; width: 32px; height: 36px; border-radius: 18px;
         background: #0A1120CC; border-width: 1px; border-color: Theme.border-subtle;
         Icon { x: 6px; y: 8px; width: 20px; height: 20px; name: "chevron-left"; }
         TouchArea { mouse-cursor: pointer; clicked => { root.platform-scroll-x = Math.min(0px, root.platform-scroll-x + root.sys-step * 2); } }
     }
     if root.sys-content-w > root.width + 2px && root.platform-scroll-x > root.width - root.sys-content-w + 2px : Rectangle {
-        x: parent.width - 38px; y: (compact-h ? parent.height - 62px : parent.height * 0.84) + 11px; width: 32px; height: 36px; border-radius: 18px;
+        x: parent.width - 38px; y: root.plat-bar-y + (root.plat-bar-h - 36px) / 2; width: 32px; height: 36px; border-radius: 18px;
         background: #0A1120CC; border-width: 1px; border-color: Theme.border-subtle;
         Icon { x: 6px; y: 8px; width: 20px; height: 20px; name: "chevron-right"; }
         TouchArea { mouse-cursor: pointer; clicked => {
