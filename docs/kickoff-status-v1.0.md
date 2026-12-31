@@ -8,6 +8,21 @@
 - [更新恢复](../crates/retrobox-app/src/updater/exchange.rs) 覆盖文件锁释放、重试耗尽、非争用错误及等待期间安装对象被替换。
 - 本地验证通过 `cargo test --locked`、Android ARM64 `cargo ndk` mobile 编译检查与 5 套 Python 测试。设备性能、真实 CrossOver 产物和 Apple 公证仍需实机验收。
 
+## 跨端联机延迟监控、Android 设置/平台对齐与已配对设备管理（2026-12-31）
+
+- **联机延迟毫秒数进入 HUD 性能监控 + Android 全局性能监控开关**：
+  - [`diagnostics.rs`](../crates/retrobox-netplay/src/diagnostics.rs) 在 `MatchTelemetry` 新增平滑 `live_rtt_ms` 与 `record_rtt_us`；[`live.rs`](../crates/retrobox-netplay/src/live.rs) 将对局 `Lobby`/`Preparing`/`Running`/`Paused` 心跳周期缩短至 `1 s` 并对所有 `Pong`（含预热探测中位数与局中持续心跳）统计 RTT 毫秒值。
+  - [`perf_hud.slint`](../crates/retrobox-ui/ui/components/perf_hud.slint)（桌面完整卡与紧凑行）、[`playing_page.slint`](../crates/retrobox-ui/ui/pages/playing_page.slint)、[`app.slint`](../crates/retrobox-ui/ui/app.slint) 与 [`android.rs`](../crates/retrobox-android/src/android.rs) 横/竖屏 HUD 胶囊仅在性能监控浮层内以纯毫秒数标签（如 `14 ms`）展示实时联机延迟；[`MobilePrefs`](../crates/retrobox-android/src/library.rs) 新增持久化 `perf_enabled`（默认开启）与 `reduce_motion` 并在 [`mobile_settings.slint`](../crates/retrobox-android/src/mobile_settings.slint) 开放开关控制全游态性能监控可见性。
+- **Android 游戏库平台排序与桌面对齐（[`platforms.rs`](../crates/retrobox-android/src/platforms.rs) / [`catalog.rs`](../crates/retrobox-android/src/catalog.rs) / [`library_shell.slint`](../crates/retrobox-android/src/library_shell.slint)）**：
+  - 废除 Android 固定硬编码筛选列表，改为经 `ordered_platforms_pc()` / `display_label_pc()` 与桌面 `ordered_profiles_alphabetical()` 严格一致的 `display_name` 字母序生成动态 `platform-chips` 与 `platform-cards`（同步优先展示有游戏平台）。
+- **局域网已配对设备列表、实时在线状态与单设备移除（[`pairing.rs`](../crates/retrobox-sync/src/pairing.rs) / [`bindings/sync.rs`](../crates/retrobox-app/src/bindings/sync.rs) / [`cloud.rs`](../crates/retrobox-android/src/cloud.rs)）**：
+  - SPAKE2 配对升级支持 `serve_with_meta` / `join_with_meta` 加密交换设备标识、名称、系统平台与在位端口，持久化至 `paired-devices-v1.tsv`；后台启动 `PresenceServer` 与 `probe_paired_devices`（UDP 端口 `38472` 基于当前共享配对密钥 `ChaCha20-Poly1305` 双向鉴权），在桌面 [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) 第 3 类与 Android [`mobile_settings.slint`](../crates/retrobox-android/src/mobile_settings.slint) 第 2 类展示设备列表、在线/离线与延迟及最后活跃时间，支持单选设备二次确认移除并按 `SYNC-009` 立即轮换密钥及迁移 WebDAV 云存档。
+- **Android 首页/游戏库半透明标题容器、设置对齐与 PC 启动/退出加载过渡复用**：
+  - [`game_card.slint`](../crates/retrobox-ui/ui/components/game_card.slint) 在移动端 `touch-controls == true` 模式下将封面延伸至卡片全高，并将非展开卡片（含首页轮播未聚焦项与游戏库/收藏网格卡片）底部游戏名背景容器切换为半透明渐变玻璃遮罩与顶部微描线；桌面卡片保持原不透明底栏不变。
+  - Android [`mobile_settings.slint`](../crates/retrobox-android/src/mobile_settings.slint) 与桌面 8 类设置能力全面对齐（保留移动专属全屏/虚拟手柄调节的同时补齐 `全局性能监控`、`减少界面动效`、`右摇杆模拟体感倾斜`、`全局画面与着色器` 入口、直达式 `配对 / WebDAV / 整库同步 / 密钥轮换 / 解绑` 与已配对设备清单）。
+  - Android 接入共享 [`LaunchExitOverlay`](../crates/retrobox-ui/ui/pages/launch_exit_overlay.slint)（新增轻量窄矮屏幕响应式布局 `compact: root.height < 520px || root.width < 420px`）并在 [`android.rs`](../crates/retrobox-android/src/android.rs)、[`catalog.rs`](../crates/retrobox-android/src/catalog.rs)、[`session.rs`](../crates/retrobox-android/src/session.rs) 贯通启动预检、镜像解包百分比、Wii U 着色器预热进度、退出落盘释放阶段及警告/失焦遮蔽守护。
+- **验证**：`CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets` 与 `cargo ndk -t arm64-v8a --platform 26 check --locked -p retrobox-android` 零告警通过；`cargo test --locked --workspace --no-fail-fast` 全工作区 **633 passed, 0 failed, 99 ignored across 37 test suites**（含新增 HUD 延迟、平台序一致、`PresenceServer` 在线与轮换/单设备移除、桌面/移动端 UI 快照回归）；`./prototype/scripts/build-android.sh --ci-smoke` 构建并在硬件 GPU 模拟器 `RetroBoxA0`（`-no-window -gpu host`）通过 **`am instrument` 15 passed, 0 failed (`4.403s`)** 与首页/游戏库/设置页实拍核验。
+
 ## 局域网配对监听网卡切换（2026-12-31）
 
 - **问题背景**：原先 [`pairing::Invitation::new`](../crates/retrobox-sync/src/pairing.rs) 仅靠单次默认路由探测绑定唯一 IPv4，在存在 VPN/代理虚拟网卡或 Wi-Fi/有线多网卡共存时易选错网段，且设置页无从切换监听接口。
@@ -22,6 +37,25 @@
 - **修复与清理**：
   - [`disc.rs`](../crates/retrobox-domain/src/platform/disc.rs) 与 [`profiles.rs`](../crates/retrobox-domain/src/platform/profiles.rs) 新增 [`is_companion_iso_file`](../crates/retrobox-domain/src/platform/disc.rs)（屏蔽同目录下被 `.cue` / `.toc` / `.ccd` 引用的 `.iso` 附属轨道）与 [`is_non_psp_iso_head`](../crates/retrobox-domain/src/platform/disc.rs) / `sniff_non_psp_disc_iso`（拦截 `SEGADISCSYSTEM`、`SEGA SEGASATURN`、`SEGA SEGAKATANA`、`PC-FX:Hu_CD-ROM`、`PC Engine CD-ROM SYSTEM`、`PLAYSTATION`、3DO/CD-i 以及携带非 `PSP GAME` `system_identifier` 且根目录无 `PSP_GAME` / `UMD_DATA.BIN` 的数据/系统 ISO，同步保留重打包无 `PSP GAME` 标签但含 `PSP_GAME` 根目录的改版 PSP ISO）；[`validators.rs`](../crates/retrobox-domain/src/platform/validators.rs) `valid_psp_rom` 同步接入 [`is_non_psp_iso_head`](../crates/retrobox-domain/src/platform/disc.rs)。
   - Android 单文件导入 [`library.rs`](../crates/retrobox-android/src/library.rs) 在 `.iso` / `.elf` 经 [`profile_for_path`](../crates/retrobox-domain/src/platform/profiles.rs) 判定为 `None` 时显式拒绝而非回退 `psp`；桌面端 [`ReconcilePlan::compute`](../crates/retrobox-library/src/catalog.rs) 启动及重扫时自动清理历史 `library.tsv` 中的误扫 `psp-*` 条目。
+
+## Android 全屏沉浸渲染、分平台人体工学虚拟手柄与所见即所得布局编辑器落地（2026-12-30）
+
+- **全屏沉浸视口与横竖屏自适应布局（[`MainActivity.java`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) / [`graphics.rs`](../crates/retrobox-android/src/graphics.rs) / [`android.rs`](../crates/retrobox-android/src/android.rs)）**：
+  - Android API 30+ 全面屏刘海适配切换为 `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`（`setGameplayImmersive` 在游玩态同步隐藏状态栏与手势导航栏）；[`android.rs`](../crates/retrobox-android/src/android.rs) 将原先对称裁切的双边保留改为非对称四边安全区（`inset-left/right/top/bottom`），配合游玩态紧凑浮标 HUD（横屏宽度仅占紧凑右角 `<= 4%`），并在无系统栏挡屏的前提下动态向系统注册左主控/摇杆区域手势豁免矩形（`setSystemGestureExclusions`）。
+  - [`graphics.rs`](../crates/retrobox-android/src/graphics.rs) 新增 `mobile_viewport` 与 `FrameProcessor::process_for_mobile`，提供 **4 档画面填充模式**（默认 **`0=智能满屏`**：4:3/近方屏核心采用 `100% H` 等比顶天立地、宽屏 `aspect >= 1.48`（如 GBA/PSP/3DS 左右分屏/Wii U）全屏铺满叠加半透手柄，同时移除 `gb` 旧 `zoom=1` 缩小规则；`1=严格等比`、`2=微裁切铺满 (<=6%)`、`3=全屏拉伸`）；竖屏游玩采用 GBA-SP 三段式无遮挡布局（上屏等比满宽 + 36px 独立信息与切屏控制条 + 下半区人体工学操控台）。
+- **28 平台数据驱动人体工学虚拟手柄与 10 指状态机（[`pad_spec.rs`](../crates/retrobox-android/src/pad_spec.rs) / [`pad_engine.rs`](../crates/retrobox-android/src/pad_engine.rs) / [`pad_prefs.rs`](../crates/retrobox-android/src/pad_prefs.rs) / [`virtual_pad.slint`](../crates/retrobox-ui/ui/components/virtual_pad.slint)）**：
+  - 用 15 套高精度几何模板（`PadTemplateId`）全面替换旧固定布局，覆盖全 28 个 Android 平台并严格校准 Libretro 按键位与键盘键值：
+    - 3D 单/双摇杆平台横屏同时呈现左摇杆与十字键（含 `ps2`/`psv`/`wiiu`、`n64` 标志八角框与 4 枚 C 键、`gc` 大绿 A / 腰果形 X·Y / 黄 C-Stick / 紫 Z 键）、6 键平台（街机 / MD / Saturn / PCE / PC-FX）弧形 2×3 拳脚键、`wonderswan` 双十字键、`atari2600` 单大红开火键，以及 `flash`（Ruffle）/`java`（FreeJ2ME `0–9`/`*`/`#`/软键 + 系统输入法软键盘按钮 `showSoftInput`）专属按键条（空白中央区域触控穿透至 SWF/双屏触屏）。
+    - 肩键提供默认「拇指友好弧位」与「四指爪式」(`claw_shoulders`) 实时切换，并在 `all_28_platforms_fit_bounds_and_never_overlap_across_viewports` 单测中遍历 5 类横竖屏视口 × 28 平台 × 两种肩键姿势校验零越界、零碰撞。
+  - [`TouchPadEngine`](../crates/retrobox-android/src/pad_engine.rs) 实现 10 指独立状态机：极坐标 D-Pad 连续滑移 8 向输入与 3 档斜角容差、可切换浮动/固定圆心摇杆、相邻双面键弦桥接（Combo Bridge）、快击锁存/长按松开肩键（L2/R2/PSV 背触/Turbo）、缓存式振动反馈分级（`triggerTouchHaptic`）、3 秒无操作自动淡出至 `45%` 透明度，并与 [`Controls::set_touch_snapshot`](../crates/retrobox-android/src/input.rs) 及 [`events.rs`](../crates/retrobox-android/src/events.rs) / [`session.rs`](../crates/retrobox-android/src/session.rs) 贯通。
+  - 保留桌面端 `VirtualPad` 完全不变，新增 `MobilePadControl` 与数据驱动 `NesVirtualPad`（支持高透/极简轮廓/实心 3 套皮肤、PS 几何符号/十字键箭头/`ToggleSoftKeyboard`/`ToggleFlashBar`、`NDS`/`3DS` 横屏自动默认 `Hybrid` 焦点布局）。
+- **单层所见即所得布局编辑器与快速调节抽屉（[`android.rs`](../crates/retrobox-android/src/android.rs) / [`mobile_settings.slint`](../crates/retrobox-android/src/mobile_settings.slint)）**：
+  - 暂停菜单「虚拟按键」打开单层右侧快调抽屉 `menu == 3`（不叠加多层模态），支持即时切换填充模式、皮肤、肩键姿势、全屏叠加、震动分级、浮动圆心、连滑桥接、大小与实体手柄自动隐藏（`hasHardwareGamepad`）。
+  - 点击「自定义分组布局」即切入无遮罩透明画布 **`menu == 9` 所见即所得分组编辑器**，直接拖拽六大分组合（左/右主控、左/右肩键、功能栏、辅助区）并微调缩放（`70%–140%`）、组透明度与显隐，由后台线程原子持久化至 `pad-layouts-v1.json`。
+- **实测验证**：
+  - `ANDROID_HOME="$HOME/Library/Android/sdk" ANDROID_JAR="$HOME/Library/Android/sdk/platforms/android-37.0/android.jar" RUSTFLAGS="-D warnings" cargo ndk -t arm64-v8a --platform 26 check -p retrobox-android` 零告警通过；
+  - `RUSTFLAGS="-D warnings" cargo check --workspace --all-targets` 与 `cargo test --workspace` 全工作区 **`623 passed, 0 failed, 99 ignored`**（37 个测试套件，含 `retrobox-android` 56 passed）；
+  - `./prototype/scripts/build-android.sh --ci-smoke` 打包并在 `RetroBoxA0`（`2160×1080`、`-gpu host`）运行 `am instrument -w -e playback 1 com.retrobox.debug.test/androidx.test.runner.AndroidJUnitRunner` **15/15 全通（`4.461s`）**，同步修正 `GameInputInstrumentedTest#landscapeP1` 适配 `LibraryShell` Spotlight「继续游戏」坐标并用 `screencap` 目检确认横屏 `100% H` 满高渲染、竖屏三段式、`Menu 3` 完整无裁切及 `Menu 9` 拖拽缩放实时效果。
 
 ## PC 端默认手柄/键盘映射优化、Flash 默认键盘直连与桌面 UI 缺陷集中整改（2026-12-30）
 

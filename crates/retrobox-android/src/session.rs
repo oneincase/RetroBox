@@ -19,7 +19,7 @@ use retrobox_emulator::{
     wiiu_packs::{pack_paths, PackSettings},
 };
 use retrobox_video::graphics::Profiles;
-use slint::{android::AndroidApp, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
+use slint::{android::AndroidApp, Rgba8Pixel, SharedPixelBuffer, Weak};
 use std::{
     fs,
     io::Cursor,
@@ -98,6 +98,11 @@ pub extern "system" fn Java_com_retrobox_GameInputInstrumentedTest_sentMask(
 static POISONED: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 
+pub fn monotonic_ms() -> u64 {
+    static BOOT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    BOOT.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
 pub struct Host {
     pub(crate) root: PathBuf,
     pub(crate) vm: JavaVM,
@@ -119,15 +124,40 @@ pub struct Host {
     pub ps_swap: AtomicBool,
     pub deadzone_pct: AtomicU32,
     pub is_english: AtomicBool,
+    pub hardware_pad_present: AtomicBool,
+    pub fullscreen_overlay: AtomicBool,
+    pub avoid_cutout: AtomicBool,
+    pub auto_hide_pad: AtomicBool,
+    pub screen_fill_mode: AtomicU32,
+    pub floating_stick: AtomicBool,
+    pub claw_shoulders: AtomicBool,
+    pub chord_bridge: AtomicBool,
+    pub haptic_level: AtomicU32,
+    pub idle_fade: AtomicBool,
+    pub pad_theme: AtomicU32,
+    pub diagonal_bias: AtomicU32,
+    pub perf_enabled: AtomicBool,
     pub psv_rear_touch: AtomicBool,
-    nds_layout_idx: AtomicUsize,
+    pub landscape_lock: AtomicBool,
+    pub turbo_armed: AtomicBool,
+    pub turbo_mask: AtomicU32,
+    pub flash_collapsed: AtomicBool,
+    pub soft_ime_open: AtomicBool,
+    pub nds_layout_idx: AtomicUsize,
     pub display_profiles: Mutex<Profiles>,
     pub display_rev: AtomicU64,
     pub viewport_phys: Mutex<(u32, u32, f32)>,
+    pub ui_scale_hint: Mutex<f32>,
     pub last_frame: Mutex<Option<(u32, u32, Arc<Vec<u8>>)>>,
     pub operation: Mutex<Option<Command>>,
     pub controls: Mutex<crate::input::Controls>,
     pub input_maps: Mutex<crate::input::InputMaps>,
+    pub touch_engine: Mutex<crate::pad_engine::TouchPadEngine>,
+    pub solved_layout: Mutex<Option<crate::pad_spec::SolvedPadLayout>>,
+    pub pad_layouts: Mutex<crate::pad_prefs::PadLayoutStore>,
+    pad_save_lock: Arc<Mutex<()>>,
+    pub held_vkeys: Mutex<Vec<&'static str>>,
+    pub text_key_events: Mutex<Vec<(bool, String)>>,
     pub motion_cal: Mutex<crate::input::MotionCalibration>,
     pub input: Mutex<crate::input::Snapshot>,
     pub dialog_reply: Mutex<Option<std::sync::mpsc::SyncSender<Option<Vec<String>>>>>,
@@ -135,6 +165,7 @@ pub struct Host {
     pub pack_paths: Mutex<std::collections::HashMap<String, String>>,
     pub active_wiiu_mods: Mutex<Vec<String>>,
     pack_save_lock: Arc<Mutex<()>>,
+    haptic_tx: std::sync::OnceLock<std::sync::mpsc::SyncSender<(u8, u8)>>,
     pub home_index: Mutex<crate::home_index::HomeIndex>,
     pub bios_rows_cache: Mutex<Vec<crate::library::AndroidBiosRow>>,
 }
@@ -285,6 +316,12 @@ impl Host {
         let prefs = crate::library::load_prefs(&root);
         let display_profiles = crate::graphics::load_profiles(&root);
         let input_maps = crate::input::load_input_maps(&root);
+        let pad_layouts = crate::pad_prefs::load_store(&root);
+        let mut touch_engine = crate::pad_engine::TouchPadEngine::default();
+        touch_engine.floating_stick = prefs.floating_stick;
+        touch_engine.chord_bridge = prefs.chord_bridge;
+        touch_engine.deadzone_pct = prefs.deadzone_pct;
+        touch_engine.diagonal_bias = prefs.diagonal_bias;
         let mut controls = crate::input::Controls::default();
         controls.set_deadzone_pct(prefs.deadzone_pct);
         Ok(Arc::new(Self {
@@ -308,15 +345,40 @@ impl Host {
             ps_swap: AtomicBool::new(prefs.ps_swap),
             deadzone_pct: AtomicU32::new(prefs.deadzone_pct.into()),
             is_english: AtomicBool::new(prefs.is_english),
+            hardware_pad_present: AtomicBool::new(false),
+            fullscreen_overlay: AtomicBool::new(prefs.fullscreen_overlay),
+            avoid_cutout: AtomicBool::new(prefs.avoid_cutout),
+            auto_hide_pad: AtomicBool::new(prefs.auto_hide_pad),
+            screen_fill_mode: AtomicU32::new(prefs.screen_fill_mode.into()),
+            floating_stick: AtomicBool::new(prefs.floating_stick),
+            claw_shoulders: AtomicBool::new(prefs.claw_shoulders),
+            chord_bridge: AtomicBool::new(prefs.chord_bridge),
+            haptic_level: AtomicU32::new(prefs.haptic_level.into()),
+            idle_fade: AtomicBool::new(prefs.idle_fade),
+            pad_theme: AtomicU32::new(prefs.pad_theme.into()),
+            diagonal_bias: AtomicU32::new(prefs.diagonal_bias.into()),
+            perf_enabled: AtomicBool::new(prefs.perf_enabled),
             psv_rear_touch: AtomicBool::new(false),
+            landscape_lock: AtomicBool::new(prefs.landscape),
+            turbo_armed: AtomicBool::new(false),
+            turbo_mask: AtomicU32::new(0),
+            flash_collapsed: AtomicBool::new(false),
+            soft_ime_open: AtomicBool::new(false),
             nds_layout_idx: AtomicUsize::new(0),
             display_profiles: Mutex::new(display_profiles),
             display_rev: AtomicU64::new(0),
             viewport_phys: Mutex::new((1280, 720, 2.0)),
+            ui_scale_hint: Mutex::new(2.0),
             last_frame: Mutex::default(),
             operation: Mutex::default(),
             controls: Mutex::new(controls),
             input_maps: Mutex::new(input_maps),
+            touch_engine: Mutex::new(touch_engine),
+            solved_layout: Mutex::default(),
+            pad_layouts: Mutex::new(pad_layouts),
+            pad_save_lock: Arc::new(Mutex::new(())),
+            held_vkeys: Mutex::default(),
+            text_key_events: Mutex::default(),
             motion_cal: Mutex::default(),
             input: Mutex::default(),
             dialog_reply: Mutex::default(),
@@ -324,6 +386,7 @@ impl Host {
             pack_paths: Mutex::default(),
             active_wiiu_mods: Mutex::default(),
             pack_save_lock: Arc::new(Mutex::new(())),
+            haptic_tx: std::sync::OnceLock::new(),
             home_index: Mutex::default(),
             bios_rows_cache: Mutex::default(),
         }))
@@ -363,6 +426,136 @@ impl Host {
         let live_ids: Vec<i32> = out.iter().map(|(id, _)| *id).collect();
         self.controls.lock().unwrap().sync_connected_ids(&live_ids);
         out
+    }
+
+    pub fn default_dual_layout_idx(platform: &str, landscape: bool) -> usize {
+        if !landscape {
+            return 0;
+        }
+        match platform {
+            "nds" => 4, // Hybrid Top（主大）
+            // 3DS prebuilt Vulkan core reliably matches startup 400×480 layout without Adreno viewport crop; user can still cycle modes live.
+            "3ds" => 0,
+            _ => 0,
+        }
+    }
+
+    pub fn initial_screen_mode_label(platform: &str, landscape: bool, english: bool) -> &'static str {
+        let idx = Self::default_dual_layout_idx(platform, landscape);
+        match platform {
+            "wiiu" => if english { "TV" } else { "电视" },
+            "3ds" => {
+                let row = THREEDS_LAYOUT_PRESETS[idx % THREEDS_LAYOUT_PRESETS.len()];
+                if english { row.2 } else { row.3 }
+            }
+            "nds" => {
+                let row = NDS_LAYOUT_PRESETS[idx % NDS_LAYOUT_PRESETS.len()];
+                if english { row.1 } else { row.2 }
+            }
+            _ => "",
+        }
+    }
+
+    pub fn set_gameplay_immersive(&self, enabled: bool) {
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            let _ = env.call_method(
+                &self.activity,
+                "setGameplayImmersive",
+                "(Z)V",
+                &[jni::objects::JValue::Bool(u8::from(enabled))],
+            );
+            let _ = env.exception_clear();
+        }
+    }
+
+    pub fn trigger_touch_haptic(&self, level: u8, kind: u8) {
+        if level == 0 {
+            return;
+        }
+        let tx = self.haptic_tx.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(u8, u8)>(4);
+            let vm_ptr = self.vm.get_java_vm_pointer() as usize;
+            let activity = self.activity.clone();
+            let _ = thread::Builder::new()
+                .name("retro-haptic".into())
+                .spawn(move || {
+                    let Ok(vm) = (unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }) else {
+                        return;
+                    };
+                    let Ok(mut env) = vm.attach_current_thread() else {
+                        return;
+                    };
+                    while let Ok((lvl, k)) = rx.recv() {
+                        let _ = env.call_method(
+                            &activity,
+                            "triggerTouchHaptic",
+                            "(II)V",
+                            &[
+                                jni::objects::JValue::Int(i32::from(lvl)),
+                                jni::objects::JValue::Int(i32::from(k)),
+                            ],
+                        );
+                        let _ = env.exception_clear();
+                    }
+                });
+            tx
+        });
+        let _ = tx.try_send((level, kind));
+    }
+
+    pub fn set_system_gesture_exclusions(&self, rects: &[[i32; 4]]) {
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            let flat: Vec<i32> = rects.iter().flat_map(|r| r.iter().copied()).collect();
+            if let Ok(jarr) = env.new_int_array(flat.len() as i32) {
+                if env.set_int_array_region(&jarr, 0, &flat).is_ok() {
+                    let obj: jni::objects::JObject = jarr.into();
+                    let _ = env.call_method(
+                        &self.activity,
+                        "setSystemGestureExclusions",
+                        "([I)V",
+                        &[jni::objects::JValue::Object(&obj)],
+                    );
+                }
+            }
+            let _ = env.exception_clear();
+        }
+    }
+
+    pub fn show_soft_input(&self, show: bool) {
+        self.soft_ime_open.store(show, Ordering::Release);
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            let _ = env.call_method(
+                &self.activity,
+                "showSoftInput",
+                "(Z)V",
+                &[jni::objects::JValue::Bool(u8::from(show))],
+            );
+            let _ = env.exception_clear();
+        }
+    }
+
+    pub fn query_hardware_gamepad(&self) -> bool {
+        let mut present = false;
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            if let Ok(val) = env.call_method(&self.activity, "hasHardwareGamepad", "()Z", &[]) {
+                present = val.z().unwrap_or(false);
+            }
+            let _ = env.exception_clear();
+        }
+        self.hardware_pad_present.store(present, Ordering::Release);
+        present
+    }
+
+    pub fn save_pad_layouts_async(&self) {
+        let snapshot = self.pad_layouts.lock().unwrap().clone();
+        let root = self.root.clone();
+        let lock = Arc::clone(&self.pad_save_lock);
+        let _ = thread::Builder::new()
+            .name("retro-pad-save".into())
+            .spawn(move || {
+                let _guard = lock.lock().unwrap();
+                let _ = crate::pad_prefs::save_store(&root, &snapshot);
+            });
     }
 
     pub fn trigger_rumble(&self, device_id: i32, strong: u16, weak: u16) {
@@ -407,6 +600,7 @@ impl Host {
         let pw = (logical_w * s).round().clamp(120.0, 4096.0) as u32;
         let ph = (logical_h * s).round().clamp(120.0, 4096.0) as u32;
         *self.viewport_phys.lock().unwrap() = (pw, ph, s);
+        *self.ui_scale_hint.lock().unwrap() = s;
     }
 
     pub fn set_speed(&self, speed: u32) {
@@ -422,6 +616,7 @@ impl Host {
     }
 
     pub fn set_landscape(&self, landscape: bool) {
+        self.landscape_lock.store(landscape, Ordering::Release);
         if let Ok(mut env) = self.vm.attach_current_thread() {
             let _ = env.call_method(
                 &self.activity,
@@ -433,12 +628,27 @@ impl Host {
         }
     }
 
+    fn refresh_snapshot_for_capture(&self) -> Option<(u32, u32, Arc<Vec<u8>>)> {
+        if let Some((w, h, rgba)) = crate::gles_presenter::take_snapshot() {
+            let guard = (w, h, rgba.clone());
+            *self.last_frame.lock().unwrap() = Some((w, h, rgba));
+            return Some(guard);
+        }
+        crate::gles_presenter::request_snapshot();
+        for _ in 0..12 {
+            thread::sleep(Duration::from_millis(10));
+            if let Some((w, h, rgba)) = crate::gles_presenter::take_snapshot() {
+                let guard = (w, h, rgba.clone());
+                *self.last_frame.lock().unwrap() = Some((w, h, rgba));
+                return Some(guard);
+            }
+        }
+        self.last_frame.lock().unwrap().clone()
+    }
+
     pub fn capture_screenshot(&self, title: &str) -> Result<String, String> {
         let frame = self
-            .last_frame
-            .lock()
-            .unwrap()
-            .clone()
+            .refresh_snapshot_for_capture()
             .ok_or_else(|| "尚未渲染出有效画面，无法截图".to_owned())?;
         let (w, h, rgba) = frame;
         let img = image::RgbaImage::from_raw(w, h, (*rgba).clone())
@@ -487,10 +697,7 @@ impl Host {
 
     pub fn capture_cover(&self, platform: &str, hash: &str) -> Result<Vec<u8>, String> {
         let frame = self
-            .last_frame
-            .lock()
-            .unwrap()
-            .clone()
+            .refresh_snapshot_for_capture()
             .ok_or_else(|| "尚未渲染出有效画面，无法设为封面".to_owned())?;
         let (w, h, rgba) = frame;
         crate::library::set_cover_rgba(&self.root, platform, hash, &rgba, w, h)
@@ -642,6 +849,14 @@ impl Host {
                 set_startup_progress_hook(None);
                 set_warmup_progress_hook(None);
                 self.host.psv_rear_touch.store(false, Ordering::Release);
+                self.host.turbo_armed.store(false, Ordering::Release);
+                self.host.flash_collapsed.store(false, Ordering::Release);
+                self.host.touch_engine.lock().unwrap().clear_all();
+                self.host.held_vkeys.lock().unwrap().clear();
+                self.host.text_key_events.lock().unwrap().clear();
+                self.host.set_system_gesture_exclusions(&[]);
+                self.host.set_gameplay_immersive(false);
+                self.host.show_soft_input(false);
                 if let Ok(mut g) = self.host.pack_settings.lock() {
                     *g = None;
                 }
@@ -668,11 +883,9 @@ impl Host {
                         w.set_fast_forward(1);
                         w.set_disc_index(0);
                         w.set_disc_total(0);
-                        w.set_frame(Image::default());
-                        w.set_frame_display_w(0.0);
-                        w.set_frame_display_h(0.0);
-                        w.set_running_nearest(true);
+                        crate::android::clear_game_frame(&w);
                         crate::android::reset_perf_hud(&w, "", "");
+                        crate::android::clear_transition(&w);
                         w.set_status("游戏会话异常中断，已安全退出".into());
                     });
                 }
@@ -742,8 +955,9 @@ impl Host {
                     w.set_fast_forward(1);
                     w.set_disc_index(0);
                     w.set_disc_total(0);
-                    w.set_frame(Image::default());
+                    crate::android::clear_game_frame(&w);
                     crate::android::reset_perf_hud(&w, "", "");
+                    crate::android::finish_exit_transition_smooth(&w);
                     w.set_status(message.into());
                 });
             };
@@ -841,7 +1055,10 @@ impl Host {
                 &[jni::objects::JValue::Object(&arg)],
             )
             .map_err(|e| e.to_string())?;
-            self.nds_layout_idx.store(0, Ordering::Release);
+            self.nds_layout_idx.store(
+                Self::default_dual_layout_idx("nds", self.landscape_lock.load(Ordering::Acquire)),
+                Ordering::Release,
+            );
         }
         if platform == "gc" {
             let dolphin_sys = self.root.join("dolphin-emu").join("Sys");
@@ -857,7 +1074,10 @@ impl Host {
             .map_err(|e| e.to_string())?;
         }
         if matches!(platform, "3ds" | "wiiu") {
-            self.nds_layout_idx.store(0, Ordering::Release);
+            self.nds_layout_idx.store(
+                Self::default_dual_layout_idx(platform, self.landscape_lock.load(Ordering::Acquire)),
+                Ordering::Release,
+            );
         }
         set_system_directory(&self.root)?;
         set_save_directory(saves)?;
@@ -869,6 +1089,8 @@ impl Host {
             .effective(&game_scope, platform)
             .normalize(platform == "nds");
         let mut last_display_rev = self.display_rev.load(Ordering::Acquire);
+        let mut last_ctx_gen = crate::gles_presenter::context_gen();
+        let mut last_present_ts = Instant::now();
         let mut frame_processor = crate::graphics::FrameProcessor::default();
         let (launch_rom, _launch_guard) =
             crate::library::launch_rom_path(&self.root, platform, hash)?;
@@ -913,13 +1135,34 @@ impl Host {
             } else {
                 format!("正在解包游戏镜像 {pct}%（{detail}）")
             };
+            let phase_txt = if en_prog {
+                if detail.is_empty() {
+                    "Preparing game assets…"
+                } else {
+                    "Extracting & syncing image"
+                }
+            } else if detail.is_empty() {
+                "正在准备游戏数据…"
+            } else {
+                "正在解包同步镜像"
+            }
+            .to_owned();
+            let detail_txt = detail.to_owned();
+            let pct_i = pct.min(100) as i32;
             let _ = ui_prog.upgrade_in_event_loop(move |w| {
                 w.set_status(text.into());
+                if w.get_transition_mode() != "exiting" {
+                    w.set_transition_mode("launching".into());
+                    w.set_transition_step(1);
+                    w.set_transition_progress(pct_i);
+                    w.set_transition_phase(phase_txt.into());
+                    w.set_transition_detail(detail_txt.into());
+                }
             });
         })));
         let ui_warm = ui.clone();
         let tick_warm = Arc::clone(&last_progress_tick);
-        set_warmup_progress_hook(Some(Box::new(move |_stage, done, total| {
+        set_warmup_progress_hook(Some(Box::new(move |stage, done, total| {
             let mut last = tick_warm.lock().unwrap();
             if done < total && last.elapsed() < Duration::from_millis(250) {
                 return;
@@ -936,9 +1179,39 @@ impl Host {
             } else {
                 "正在编译 Wii U 着色器…".to_owned()
             };
+            let pct_i = if total > 0 && done <= total {
+                ((u64::from(done) * 100) / u64::from(total)) as i32
+            } else {
+                -1
+            };
+            let phase_txt = if stage >= 2 {
+                if en_prog {
+                    "Compiling graphics pipelines"
+                } else {
+                    "正在编译图形管线"
+                }
+            } else if en_prog {
+                "Warming up shaders"
+            } else {
+                "正在预热着色器"
+            }
+            .to_owned();
+            let detail_txt = if total > 0 {
+                format!("{done} / {total}")
+            } else {
+                String::new()
+            };
+            let step_i = if stage >= 2 { 2 } else { 1 };
             let _ = ui_warm.upgrade_in_event_loop(move |w| {
                 if w.get_waiting() {
                     w.set_status(text.into());
+                }
+                if w.get_transition_mode() != "exiting" {
+                    w.set_transition_mode("warmup".into());
+                    w.set_transition_step(step_i);
+                    w.set_transition_progress(pct_i);
+                    w.set_transition_phase(phase_txt.into());
+                    w.set_transition_detail(detail_txt.into());
                 }
             });
         })));
@@ -987,8 +1260,29 @@ impl Host {
         }
         *self.pack_settings.lock().unwrap() = wiiu_pack_store;
         let core = core_guard.0.as_mut().unwrap();
+        *self.last_frame.lock().unwrap() = None;
+        crate::gles_presenter::reset_session();
         let identity = core.identity.clone();
         println!("RetroBox A1 ABI {identity}");
+        {
+            let boot_en = self.is_english.load(Ordering::Acquire);
+            let _ = ui.upgrade_in_event_loop(move |w| {
+                if w.get_transition_mode() != "exiting" {
+                    w.set_transition_mode("launching".into());
+                    w.set_transition_step(2);
+                    w.set_transition_progress(-1);
+                    w.set_transition_phase(
+                        if boot_en {
+                            "Booting core & video pipeline…"
+                        } else {
+                            "正在启动核心与视频管线…"
+                        }
+                        .into(),
+                    );
+                    w.set_transition_detail("".into());
+                }
+            });
+        }
         unsafe { core.load_rom_with_display(&launch_rom, cur_display)? };
         set_startup_progress_hook(None);
         if platform == "wiiu" {
@@ -1017,12 +1311,15 @@ impl Host {
             );
             let _ = env.exception_clear();
         }
+        let init_dual = self.nds_layout_idx.load(Ordering::Acquire);
         if platform == "nds" {
-            let _ = set_core_option("melonds_screen_layout", NDS_LAYOUT_PRESETS[0].0);
+            let _ = set_core_option("melonds_screen_layout", NDS_LAYOUT_PRESETS[init_dual % NDS_LAYOUT_PRESETS.len()].0);
         } else if platform == "3ds" {
-            let _ = set_core_option("citra_layout_option", THREEDS_LAYOUT_PRESETS[0].0);
-            let _ = set_core_option("citra_swap_screen", THREEDS_LAYOUT_PRESETS[0].1);
+            let p = THREEDS_LAYOUT_PRESETS[init_dual % THREEDS_LAYOUT_PRESETS.len()];
+            let _ = set_core_option("citra_layout_option", p.0);
+            let _ = set_core_option("citra_swap_screen", p.1);
         }
+        self.set_gameplay_immersive(true);
         let (mut progress, warning) =
             Progress::open(&self.root, platform, hash, &identity, core, slot)?;
         let can_savestate = progress.supports_savestate();
@@ -1038,6 +1335,7 @@ impl Host {
         if let Some(message) = warning {
             self.paused.store(true, Ordering::Release);
             let _ = ui.upgrade_in_event_loop(move |w| {
+                crate::android::clear_transition(&w);
                 w.set_menu(1);
                 w.set_notice(message.into());
             });
@@ -1052,6 +1350,23 @@ impl Host {
             4,
             true,
         );
+        let retro_session_tid = unsafe { libc::gettid() } as i32;
+        let sim_tid = sim.worker_tid().unwrap_or(0);
+        let mut adpf = crate::adpf::AdpfSession::try_new(
+            &[retro_session_tid, sim_tid],
+            crate::adpf::target_work_ns_for_fps_speed(av.fps, 1),
+        );
+        println!(
+            "RetroBox ADPF session active={} tids=[{retro_session_tid}, {sim_tid}]",
+            adpf.is_some()
+        );
+        let mut thermal_gov = retrobox_video::enhance::ThermalGovernor::default();
+        let mut current_tier = retrobox_video::enhance::EnhanceTier::Full;
+        let mut effective_display = crate::graphics::apply_thermal_tier(cur_display, current_tier, platform);
+        let mut last_thermal_poll = Instant::now();
+        let mut thermal_status_cur = -1i32;
+        let adpf_target_budget_s = (1.0 / av.fps.clamp(15.0, 120.0)) as f32;
+        let mut last_work_budget_ratio = 0.0f32;
         let init_disc = sim.disc_status();
         let init_badge = badge.to_owned();
         let init_res = if av.base_width > 0 && av.base_height > 0 {
@@ -1083,8 +1398,10 @@ impl Host {
         let mut last_muted = self.audio_muted.load(Ordering::Acquire);
         let pending = Arc::new(AtomicBool::new(false));
         let delivered = Arc::new(AtomicU64::new(0));
+        let emulated = Arc::new(AtomicU64::new(0));
         let mut last_frame = Instant::now();
         let mut first = true;
+        let mut last_render_path = "";
         let mut telemetry = crate::telemetry::SystemTelemetry::new();
         let mut audio: Option<AudioOutput> = None;
         let mut focus = false;
@@ -1098,6 +1415,9 @@ impl Host {
         let mut recovered = false;
         let mut last_ports = [(0u16, 0i16, 0i16, 0i16, 0i16); MAX_CONTROLLER_PORTS];
         let mut last_kb_mask = 0u16;
+        let mut last_held_vkeys: Vec<&'static str> = Vec::new();
+        let mut frame_tick: u64 = 0;
+        let mut last_idle_faded = false;
         let mut last_stylus = None;
         let mut last_rumble = [(0u16, 0u16); MAX_CONTROLLER_PORTS];
         let mut rumble_refresh = Instant::now();
@@ -1156,6 +1476,12 @@ impl Host {
                             }
                             last_kb_mask = 0;
                         }
+                        if !last_held_vkeys.is_empty() {
+                            for k in last_held_vkeys.drain(..) {
+                                sim.send_keyboard_event(false, k);
+                            }
+                        }
+                        self.held_vkeys.lock().unwrap().clear();
                         last_ports = [(0, 0, 0, 0, 0); MAX_CONTROLLER_PORTS];
                         last_stylus = None;
                         if last_rumble.iter().any(|&(s, w)| s > 0 || w > 0) {
@@ -1179,6 +1505,9 @@ impl Host {
                         println!("RetroBox A1 paused");
                         let _ = ui.upgrade_in_event_loop(move |w| {
                             w.invoke_raw(8, 0, 0., 0.);
+                            if !was_active {
+                                crate::android::clear_transition(&w);
+                            }
                             if w.get_menu() == 0 && was_active {
                                 w.set_menu(1);
                             }
@@ -1214,6 +1543,7 @@ impl Host {
                         last_frame = start;
                         report = 0;
                         delivered.store(0, Ordering::Relaxed);
+                        emulated.store(0, Ordering::Relaxed);
                         baseline = Some((start, 0));
                         let _ = ui.upgrade_in_event_loop(|w| w.set_waiting(false));
                         println!("RetroBox A1 active");
@@ -1222,6 +1552,12 @@ impl Host {
                 let want_speed = self.fast_forward.load(Ordering::Acquire).clamp(1, 4);
                 if want_speed != last_speed {
                     sim.set_speed(want_speed);
+                    if let Some(a) = adpf.as_mut() {
+                        a.update_target_ns(crate::adpf::target_work_ns_for_fps_speed(
+                            av.fps,
+                            want_speed,
+                        ));
+                    }
                     if want_speed == 1 && last_speed > 1 {
                         if let Some(a) = &audio {
                             a.flush();
@@ -1242,10 +1578,45 @@ impl Host {
                             command
                         };
                         let is_force = matches!(effective, Command::ForceExit);
+                        if exiting {
+                            let exit_en = self.is_english.load(Ordering::Acquire);
+                            let _ = ui.upgrade_in_event_loop(move |w| {
+                                crate::android::begin_exit_transition(
+                                    &w,
+                                    1,
+                                    55,
+                                    if exit_en {
+                                        "Flushing save data to storage…"
+                                    } else {
+                                        "正在写入存档并校验落盘…"
+                                    },
+                                    "",
+                                );
+                            });
+                        }
                         let result = progress.execute(&sim, effective);
                         if exiting && result.is_ok() {
+                            let exit_en = self.is_english.load(Ordering::Acquire);
+                            let _ = ui.upgrade_in_event_loop(move |w| {
+                                crate::android::begin_exit_transition(
+                                    &w,
+                                    2,
+                                    85,
+                                    if exit_en {
+                                        "Releasing core & audio…"
+                                    } else {
+                                        "正在安全释放核心与音频…"
+                                    },
+                                    "",
+                                );
+                            });
                             forced_exit = is_force;
                             break;
+                        }
+                        if exiting && result.is_err() {
+                            let _ = ui.upgrade_in_event_loop(move |w| {
+                                crate::android::clear_transition(&w);
+                            });
                         }
                         if restarted && result.is_ok() {
                             self.input.lock().unwrap().update_full(0, 0, 0, 0, 0, true);
@@ -1313,10 +1684,27 @@ impl Host {
                     );
                     let _ = env.exception_clear();
                 }
+                frame_tick = frame_tick.wrapping_add(1);
+                if frame_tick.is_multiple_of(15) {
+                    let want_fade = self.idle_fade.load(Ordering::Acquire);
+                    let faded = self.touch_engine.lock().unwrap().is_idle_faded(monotonic_ms(), want_fade);
+                    if faded != last_idle_faded {
+                        last_idle_faded = faded;
+                        let _ = ui.upgrade_in_event_loop(move |w| w.set_pad_idle_faded(faded));
+                    }
+                }
                 let (reset, mut ports_in, stylus) =
                     self.input.lock().unwrap().take_ports_with_pointer();
                 if platform == "psv" && self.psv_rear_touch.load(Ordering::Acquire) {
                     ports_in[0].held |= 1u16 << retrobox_emulator::keymap::BIT_L2;
+                }
+                if self.turbo_armed.load(Ordering::Acquire) {
+                    let tm = self.turbo_mask.load(Ordering::Acquire) as u16;
+                    ports_in[0].held = crate::pad_engine::TouchPadEngine::apply_turbo_mask(
+                        ports_in[0].held,
+                        tm,
+                        frame_tick,
+                    );
                 }
                 if reset {
                     sim.clear_ports();
@@ -1327,6 +1715,34 @@ impl Host {
                             }
                         }
                         last_kb_mask = 0;
+                    }
+                    if !last_held_vkeys.is_empty() {
+                        for k in last_held_vkeys.drain(..) {
+                            sim.send_keyboard_event(false, k);
+                        }
+                    }
+                }
+                if matches!(platform, "flash" | "java") {
+                    let cur_vkeys = self.held_vkeys.lock().unwrap().clone();
+                    if cur_vkeys != last_held_vkeys {
+                        for &k in &last_held_vkeys {
+                            if !cur_vkeys.contains(&k) {
+                                sim.send_keyboard_event(false, k);
+                            }
+                        }
+                        for &k in &cur_vkeys {
+                            if !last_held_vkeys.contains(&k) {
+                                sim.send_keyboard_event(true, k);
+                            }
+                        }
+                        last_held_vkeys = cur_vkeys;
+                    }
+                    let queued_txt: Vec<(bool, String)> = {
+                        let mut g = self.text_key_events.lock().unwrap();
+                        if g.is_empty() { Vec::new() } else { std::mem::take(&mut *g) }
+                    };
+                    for (down, key) in queued_txt {
+                        sim.send_keyboard_event(down, &key);
                     }
                 }
                 let stylus = stylus.filter(|_| self.stylus_allowed(platform));
@@ -1469,7 +1885,7 @@ impl Host {
                     recovered = false;
                     last_callbacks = callbacks;
                 }
-                let Some(frame) = sim.try_frame() else {
+                let Some(frame) = sim.wait_frame(Duration::from_millis(16)) else {
                     let stall_limit = if !played
                         && matches!(platform, "gc" | "3ds" | "ps2" | "wiiu" | "psv" | "java")
                     {
@@ -1480,7 +1896,6 @@ impl Host {
                     if last_frame.elapsed() > stall_limit {
                         return Err("核心已停止输出，请重试".into());
                     }
-                    thread::sleep(Duration::from_millis(2));
                     continue;
                 };
                 played = true;
@@ -1493,6 +1908,7 @@ impl Host {
                     }
                 }
                 last_frame = Instant::now();
+                let frame_work_started = last_frame;
                 if frame.width > 0 && frame.height > 0 {
                     live_res = (frame.width, frame.height);
                 }
@@ -1502,14 +1918,28 @@ impl Host {
                 } else {
                     output.pacing_offset_ns()
                 });
-                if let Some((since, prev_direct)) = baseline {
-                    if since.elapsed() >= Duration::from_millis(500) {
+                let mut evaluate_thermal = false;
+                if let Some((since, prev_emulated)) = baseline {
+                    if !self.perf_enabled.load(Ordering::Relaxed) {
+                        if since.elapsed() >= Duration::from_millis(500) {
+                            baseline = Some((Instant::now(), emulated.load(Ordering::Relaxed)));
+                        }
+                        if last_thermal_poll.elapsed() >= Duration::from_secs(3) {
+                            last_thermal_poll = Instant::now();
+                            thermal_status_cur =
+                                crate::telemetry::poll_jni_thermal_status(&self.vm, &self.activity);
+                            evaluate_thermal = true;
+                        }
+                    } else if since.elapsed() >= Duration::from_millis(500) {
                         let now = Instant::now();
-                        let direct_count = delivered.load(Ordering::Relaxed);
-                        let fps = (direct_count - prev_direct) as f64 / now.duration_since(since).as_secs_f64();
+                        let emu_count = emulated.load(Ordering::Relaxed);
+                        let fps = (emu_count - prev_emulated) as f64 / now.duration_since(since).as_secs_f64();
                         let tel = telemetry.sample_with(|| {
                             crate::telemetry::poll_jni_perf(&self.vm, &self.activity)
                         });
+                        thermal_status_cur = telemetry.last_thermal_status();
+                        last_thermal_poll = now;
+                        evaluate_thermal = true;
                         println!(
                             "RetroBox A4 measured={fps:.2} target={:.2} {} {} {}",
                             av.fps, tel.cpu, tel.gpu, tel.power
@@ -1524,16 +1954,32 @@ impl Host {
                         let _ = ui.upgrade_in_event_loop(move |w| {
                             crate::android::apply_perf_hud(&w, tone, &fps_text, &res_text, &tel);
                         });
-                        baseline = Some((now, direct_count));
+                        baseline = Some((now, emu_count));
+                    }
+                }
+                if evaluate_thermal {
+                    let next_tier = thermal_gov.evaluate(
+                        crate::telemetry::map_android_thermal_level(thermal_status_cur),
+                        retrobox_video::enhance::PowerMode::BatteryBalanced,
+                        retrobox_video::enhance::ThermalPolicy::AutoAdapt,
+                        last_work_budget_ratio,
+                        monotonic_ms(),
+                    );
+                    if next_tier != current_tier {
+                        current_tier = next_tier;
+                        effective_display =
+                            crate::graphics::apply_thermal_tier(cur_display, current_tier, platform);
+                        crate::graphics::apply_runtime_core_options(platform, effective_display);
                     }
                 }
                 let elapsed = start.elapsed().as_secs();
                 if elapsed >= report {
                     let audible = output.audible_frames();
+                    let ticks = sim.tick_count();
                     let frames = sim.produced_frames();
                     let shown = delivered.load(Ordering::Relaxed);
                     println!(
-                        "RetroBox A1 t={elapsed} frames={frames} ui={shown} submitted={} callbacks={} audible={audible} underruns={} overruns={}",
+                        "RetroBox A1 t={elapsed} ticks={ticks} frames={frames} ui={shown} submitted={} callbacks={} audible={audible} underruns={} overruns={}",
                         output.submitted_frames(), output.callback_frames(), output.underruns(), output.overruns()
                     );
                     report = if elapsed < 2 {
@@ -1543,16 +1989,23 @@ impl Host {
                     };
                 }
                 if frame.width == 0 || frame.height == 0 {
+                    if frame.duped && live_res.0 > 0 {
+                        emulated.fetch_add(1, Ordering::Relaxed);
+                    }
                     continue;
                 }
                 let rev = self.display_rev.load(Ordering::Acquire);
                 let display_changed = rev != last_display_rev;
-                if frame.duped && !first && !display_changed {
+                let ctx_gen = crate::gles_presenter::context_gen();
+                let ctx_changed = ctx_gen != last_ctx_gen;
+                if frame.duped && !first && !display_changed && !ctx_changed {
+                    emulated.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
                 if pending.swap(true, Ordering::AcqRel) {
                     continue;
                 }
+                last_ctx_gen = ctx_gen;
                 if display_changed {
                     last_display_rev = rev;
                     cur_display = self
@@ -1561,6 +2014,8 @@ impl Host {
                         .unwrap()
                         .effective(&game_scope, platform)
                         .normalize(platform == "nds");
+                    effective_display =
+                        crate::graphics::apply_thermal_tier(cur_display, current_tier, platform);
                     frame_processor.reset();
                 }
                 let clear_status = first;
@@ -1583,45 +2038,181 @@ impl Host {
                         eprintln!("RetroBox A2 failed to persist recent game");
                     }
                 }
-                *self.last_frame.lock().unwrap() =
-                    Some((frame.width, frame.height, Arc::clone(&frame.rgba)));
+                if let Some((sw, sh, snap)) = crate::gles_presenter::take_snapshot() {
+                    *self.last_frame.lock().unwrap() = Some((sw, sh, snap));
+                } else if !frame.rgba.is_empty() {
+                    *self.last_frame.lock().unwrap() =
+                        Some((frame.width, frame.height, Arc::clone(&frame.rgba)));
+                }
                 let (avail_w, avail_h, ui_scale) = *self.viewport_phys.lock().unwrap();
-                let (out_rgba, tw, th, disp_w, disp_h, nearest) = frame_processor.process(
-                    &frame.rgba,
-                    frame.width,
-                    frame.height,
-                    [avail_w, avail_h],
-                    av.aspect_ratio,
-                    cur_display,
-                    last_speed,
-                    false,
-                );
-                let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                    out_rgba.as_slice(),
-                    tw,
-                    th,
-                );
-                let dw_log = disp_w as f32 / ui_scale;
-                let dh_log = disp_h as f32 / ui_scale;
+                let fill_mode = self.screen_fill_mode.load(Ordering::Acquire) as u8;
+                let touch_locked = matches!(platform, "nds" | "3ds" | "wiiu");
+                let step_us = last_present_ts.elapsed().as_micros().clamp(1, 1_000_000) as u64;
+                last_present_ts = frame_work_started;
                 let flag = pending.clone();
                 let count = delivered.clone();
+                let emu_count = emulated.clone();
                 let count_direct = !frame.duped;
-                if ui
-                    .upgrade_in_event_loop(move |w| {
-                        w.set_frame(Image::from_rgba8(pixels));
-                        w.set_running_nearest(nearest);
-                        w.set_frame_display_w(dw_log);
-                        w.set_frame_display_h(dh_log);
+                let frame_aspect = if frame.aspect.is_finite() && frame.aspect > 0.0 {
+                    frame.aspect
+                } else {
+                    av.aspect_ratio
+                };
+
+                let upgrade_res = if frame.ahb_ptr != 0
+                    && frame.io_surface_lease.is_some()
+                    && crate::gles_presenter::ahb_import_available()
+                {
+                    if last_render_path != "ahb-zero-copy" {
+                        last_render_path = "ahb-zero-copy";
+                        println!("RetroBox A1 render_path=ahb-zero-copy {}x{}", frame.width, frame.height);
+                    }
+                    let ahb_ptr = frame.ahb_ptr;
+                    let Some(lease) = frame.io_surface_lease else {
+                        pending.store(false, Ordering::Release);
+                        continue;
+                    };
+                    let src_w = frame.width;
+                    let src_h = frame.height;
+                    let (extra_cut_y, [disp_w, disp_h]) = crate::graphics::mobile_viewport(
+                        [src_w, src_h],
+                        [avail_w, avail_h],
+                        effective_display,
+                        frame_aspect,
+                        fill_mode,
+                        touch_locked,
+                    );
+                    let dw_log = disp_w as f32 / ui_scale;
+                    let dh_log = disp_h as f32 / ui_scale;
+                    let work_elapsed = frame_work_started.elapsed();
+                    last_work_budget_ratio =
+                        (work_elapsed.as_secs_f32() / adpf_target_budget_s.max(0.001)).clamp(0.0, 2.0);
+                    if let Some(a) = adpf.as_ref() {
+                        a.report_work_ns(crate::adpf::clamp_actual_work_ns(work_elapsed.as_nanos()));
+                    }
+                    ui.upgrade_in_event_loop(move |w| {
+                        let shown = crate::android::apply_game_frame_ahb_or_skip(
+                            &w,
+                            ahb_ptr,
+                            lease,
+                            [src_w, src_h],
+                            [disp_w, disp_h],
+                            effective_display,
+                            last_speed,
+                            extra_cut_y,
+                            step_us,
+                            dw_log,
+                            dh_log,
+                        );
+                        if shown {
+                            if clear_status {
+                                w.set_status("".into());
+                                crate::android::clear_transition(&w);
+                            }
+                            emu_count.fetch_add(1, Ordering::Relaxed);
+                            if count_direct {
+                                count.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                        flag.store(false, Ordering::Release);
+                    })
+                } else if frame.rgba.is_empty() {
+                    pending.store(false, Ordering::Release);
+                    continue;
+                } else if crate::gles_presenter::available() {
+                    if last_render_path != "gles-gpu" {
+                        last_render_path = "gles-gpu";
+                        println!("RetroBox A1 render_path=gles-gpu {}x{}", frame.width, frame.height);
+                    }
+                    let (extra_cut_y, [disp_w, disp_h]) = crate::graphics::mobile_viewport(
+                        [frame.width, frame.height],
+                        [avail_w, avail_h],
+                        effective_display,
+                        frame_aspect,
+                        fill_mode,
+                        touch_locked,
+                    );
+                    let dw_log = disp_w as f32 / ui_scale;
+                    let dh_log = disp_h as f32 / ui_scale;
+                    let work_elapsed = frame_work_started.elapsed();
+                    last_work_budget_ratio =
+                        (work_elapsed.as_secs_f32() / adpf_target_budget_s.max(0.001)).clamp(0.0, 2.0);
+                    if let Some(a) = adpf.as_ref() {
+                        a.report_work_ns(crate::adpf::clamp_actual_work_ns(work_elapsed.as_nanos()));
+                    }
+                    let rgba_arc = Arc::clone(&frame.rgba);
+                    let src_w = frame.width;
+                    let src_h = frame.height;
+                    ui.upgrade_in_event_loop(move |w| {
+                        crate::android::apply_game_frame_gpu_or_fallback(
+                            &w,
+                            &rgba_arc,
+                            [src_w, src_h],
+                            [disp_w, disp_h],
+                            effective_display,
+                            last_speed,
+                            extra_cut_y,
+                            step_us,
+                            dw_log,
+                            dh_log,
+                        );
                         if clear_status {
                             w.set_status("".into());
+                            crate::android::clear_transition(&w);
                         }
+                        emu_count.fetch_add(1, Ordering::Relaxed);
                         if count_direct {
                             count.fetch_add(1, Ordering::Relaxed);
                         }
                         flag.store(false, Ordering::Release);
                     })
-                    .is_err()
-                {
+                } else {
+                    if last_render_path != "cpu-fallback" {
+                        last_render_path = "cpu-fallback";
+                        println!("RetroBox A1 render_path=cpu-fallback {}x{}", frame.width, frame.height);
+                    }
+                    let (out_rgba, tw, th, disp_w, disp_h, nearest, clip) =
+                        frame_processor.process_for_mobile_clipped(
+                            &frame.rgba,
+                            frame.width,
+                            frame.height,
+                            [avail_w, avail_h],
+                            frame_aspect,
+                            effective_display,
+                            last_speed,
+                            false,
+                            fill_mode,
+                            touch_locked,
+                        );
+                    let work_elapsed = frame_work_started.elapsed();
+                    last_work_budget_ratio =
+                        (work_elapsed.as_secs_f32() / adpf_target_budget_s.max(0.001)).clamp(0.0, 2.0);
+                    if let Some(a) = adpf.as_ref() {
+                        a.report_work_ns(crate::adpf::clamp_actual_work_ns(work_elapsed.as_nanos()));
+                    }
+                    let pixels = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                        out_rgba.as_slice(),
+                        tw,
+                        th,
+                    );
+                    let dw_log = disp_w as f32 / ui_scale;
+                    let dh_log = disp_h as f32 / ui_scale;
+                    ui.upgrade_in_event_loop(move |w| {
+                        crate::android::apply_game_frame_cpu(
+                            &w, pixels, clip, dw_log, dh_log, nearest,
+                        );
+                        if clear_status {
+                            w.set_status("".into());
+                            crate::android::clear_transition(&w);
+                        }
+                        emu_count.fetch_add(1, Ordering::Relaxed);
+                        if count_direct {
+                            count.fetch_add(1, Ordering::Relaxed);
+                        }
+                        flag.store(false, Ordering::Release);
+                    })
+                };
+                if upgrade_res.is_err() {
                     break;
                 }
             }
@@ -1671,6 +2262,8 @@ impl Host {
         if let Ok(mut g) = pending_lib.lock() {
             *g = Some(detached);
         }
+        *self.last_frame.lock().unwrap() = None;
+        crate::gles_presenter::reset_session();
         result.map(|()| {
             if forced_exit {
                 "已强制退出游戏"

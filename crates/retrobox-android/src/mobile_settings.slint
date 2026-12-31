@@ -2,7 +2,9 @@ import { Theme } from "../../retrobox-ui/ui/theme.slint";
 import { Icon } from "../../retrobox-ui/ui/components/icon.slint";
 import { SettingsCard } from "../../retrobox-ui/ui/components/settings_card.slint";
 import { SettingsRow } from "../../retrobox-ui/ui/components/settings_row.slint";
+import { PillButton } from "../../retrobox-ui/ui/components/pill_button.slint";
 import { UiText } from "../../retrobox-ui/ui/state/helpers.slint";
+import { PairedDeviceItem } from "../../retrobox-ui/ui/models.slint";
 
 export struct BiosRow {
     platform-id: string,
@@ -28,12 +30,29 @@ export component MobileSettings inherits Rectangle {
     in-out property <int> size-index;
     in-out property <int> position-index;
     in-out property <int> opacity-index;
+    in-out property <bool> fullscreen-overlay: true;
+    in-out property <bool> avoid-cutout: false;
+    in-out property <bool> auto-hide-pad: true;
+    in-out property <int> screen-fill-mode: 0;
+    in-out property <bool> floating-stick: true;
+    in-out property <bool> claw-shoulders: false;
+    in-out property <bool> chord-bridge: true;
+    in-out property <int> diagonal-bias: 1;
+    in-out property <bool> idle-fade: true;
+    in-out property <int> haptic-level: 1;
+    in-out property <int> pad-theme: 1;
     in-out property <int> arcade-core: 0;
     in-out property <int> prompt-style: 0;
     in-out property <int> deadzone-pct: 15;
     in-out property <bool> ps-swap: false;
     in-out property <bool> rumble-enabled: true;
     in-out property <bool> motion-enabled: true;
+    in-out property <bool> stick-motion: true;
+    in-out property <bool> perf-enabled: true;
+    in-out property <bool> reduce-motion: false;
+    in property <[PairedDeviceItem]> paired-devices: [];
+    in-out property <string> selected-paired-device-id: "";
+    in property <bool> paired-devices-probing: false;
     in-out property <bool> recent;
     in-out property <bool> cover-auto: true;
     in property <string> bios-summary;
@@ -49,11 +68,15 @@ export component MobileSettings inherits Rectangle {
     callback persist-prefs();
     callback toggle-landscape();
     callback sync();
+    callback sync-action(string);
+    callback refresh-paired-devices();
+    callback remove-paired-device(string);
     callback import-file();
     callback import-folder();
     callback refresh-covers();
     callback import-bios();
     callback open-input-mapper();
+    callback open-gfx();
     callback step-volume(int);
     callback toggle-mute();
     callback cycle-bios-filter(int);
@@ -67,11 +90,20 @@ export component MobileSettings inherits Rectangle {
     in-out property <int> section: 0;
     private property <int> selection: -1;
     private property <int> confirm-clear: 0;
-    changed visible => { if !self.visible { confirm-clear = 0; } }
-    changed section => { confirm-clear = 0; }
+    private property <string> confirm-remove-peer-id: "";
+    changed visible => {
+        if !self.visible { confirm-clear = 0; confirm-remove-peer-id = ""; }
+        else if section == 2 { root.refresh-paired-devices(); }
+    }
+    changed section => {
+        confirm-clear = 0;
+        confirm-remove-peer-id = "";
+        if section == 2 { root.refresh-paired-devices(); }
+    }
+    changed selected-paired-device-id => { confirm-remove-peer-id = ""; }
     private property <[string]> names: root.is-english
-        ? ["General & Input", "Library & Covers", "Sync & Saves", "Cores & BIOS", "About"]
-        : ["常规与操控", "游戏库与封面", "存档与云同步", "核心与 BIOS", "关于与说明"];
+        ? ["General & Input", "Library & Covers", "Pairing & Cloud Sync", "Cores & BIOS", "About"]
+        : ["常规与操控", "游戏库与封面", "配对与云同步", "核心与 BIOS", "关于与说明"];
     private property <[string]> icons: ["gear", "folder", "cloud", "chip", "info"];
     private property <[string]> core-titles: [
         "NES  ·  FCEUmm",
@@ -156,33 +188,65 @@ export component MobileSettings inherits Rectangle {
         "提交 e7a2498f · Vulkan/SW · MIT/Apache",
         "提交 eb4ac87e · MIDP · GPL-3.0",
     ];
-    private property <int> count: section == 3 ? (3 + root.bios-rows.length + 26) : (section == 0 ? 13 : (section == 1 ? 7 : (section == 4 ? 3 : 2)));
+    private property <int> count: section == 3
+        ? (3 + root.bios-rows.length + 26)
+        : (section == 0 ? 28 : (section == 1 ? 7 : (section == 2 ? 6 : 3)));
     private property <[string]> titles:
         section == 0 ? (root.is-english ? [
             "Orientation Lock",
+            "Fullscreen Overlay",
+            "Screen Fill Mode",
+            "Avoid Camera Cutout",
+            "Auto-Hide Pad on Gamepad",
+            "Virtual Pad Skin",
             "Touch Pad Size",
             "Touch Pad Height",
             "Touch Opacity",
-            "Default Sort",
+            "Shoulder Ergonomics",
+            "Floating Dynamic Stick",
+            "Face Chord Bridge",
+            "D-Pad 8-Way Diagonal",
+            "3s Idle Auto-Fade",
+            "Touch Haptic Feedback",
+            "Performance Monitor HUD",
+            "Reduce Motion",
+            "Display & Shaders",
             "Button Prompt Style",
             "Analog Deadzone",
             "PS × ↔ ○ Confirm Swap",
             "Rumble Feedback",
-            "6-Axis Motion & Stick Tilt",
+            "6-Axis Motion Sensor",
+            "Right-Stick Motion Tilt",
+            "Default Sort",
             "P1–P4 Ports & Per-Core Remap",
             "Audio Volume & Mute",
             "Language · 界面语言",
         ] : [
             "屏幕方向锁定",
+            "横屏全屏沉浸",
+            "画面填充策略",
+            "挖孔安全区避让",
+            "外接手柄隐藏触控",
+            "虚拟手柄皮肤",
             "虚拟按键大小",
             "虚拟按键位置",
             "按键透明度",
-            "默认列表排序",
+            "肩键指法布局",
+            "浮动动态摇杆",
+            "双键连滑弦桥接",
+            "十字键八向斜角",
+            "3秒闲置自动淡出",
+            "虚拟按键触感震动",
+            "全局性能监控浮层",
+            "减少界面动效",
+            "全局画面与着色器",
             "按键提示图标风格",
             "手柄摇杆死区",
             "PlayStation × ↔ ○ 确认互换",
             "震动反馈（手柄 / 机身马达）",
-            "6 轴体感与右摇杆倾斜",
+            "6 轴体感输入",
+            "右摇杆模拟体感倾斜",
+            "默认列表排序",
             "手柄端口 P1–P4 与分核心重映射",
             "音频输出音量与静音",
             "界面语言 · Language",
@@ -190,9 +254,21 @@ export component MobileSettings inherits Rectangle {
         section == 1 ? (root.is-english
             ? ["Auto Fetch Covers", "Fill Missing Covers Now", "Scan Folder (Batch Import)", "Import Single Game", "Clean Invalid Entries", "Remove All Covers", "Remove All Games"]
             : ["自动补全游戏封面", "立即补全缺失封面", "扫描文件夹批量导入", "导入单个游戏", "清理失效条目与残留", "移除所有游戏封面", "移除库内全部游戏"]) :
-        section == 2 ? (root.is-english
-            ? ["Desktop Pairing, WebDAV & Library Sync", "Local Saves & Privacy Boundary"]
-            : ["配对、WebDAV 与整库同步", "本地存档与隐私边界"]) :
+        section == 2 ? (root.is-english ? [
+            "Pair with Desktop (LAN IP + Code)",
+            "Configure HTTPS WebDAV",
+            "Sync All Saves Now",
+            "Rotate Encryption Key (SYNC-009)",
+            "Unpair This Device",
+            "Local Saves & Privacy Boundary"
+        ] : [
+            "配对桌面设备（局域网 IP + 配对码）",
+            "配置 HTTPS WebDAV 账户",
+            "全库存档一键同步",
+            "轮换加密密钥（SYNC-009）",
+            "解除本机配对",
+            "本地存档与隐私边界"
+        ]) :
         section == 3 ? (root.is-english
             ? ["Import / Scan BIOS & Firmware", "Default Arcade Core", "BIOS Audit Filter"]
             : ["导入 / 扫描系统 BIOS 与固件", "街机默认核心（Arcade）", "BIOS 列表筛选"]) :
@@ -202,29 +278,59 @@ export component MobileSettings inherits Rectangle {
     private property <[string]> descriptions:
         section == 0 ? (root.is-english ? [
             "Keep H/V lock; flip 180° on turn",
+            "Fill full display horizontally with translucent controls overlay",
+            "Smart keeps 4:3 crisp at 100%H and fills 16:9/3:2; Crop fills wider (<=6%)",
+            "Shift landscape game canvas away from side notch/hole-punch cutout",
+            "Automatically hide on-screen controls when a physical controller connects",
+            "Visual style for touch controls (Minimal Outline recommended)",
             "Adjust virtual D-pad, face and shoulder button size",
             "Adjust vertical offset of virtual controls",
             "Adjust opacity of on-screen touch controls",
-            "Applies to both Library and Favorites sorting",
+            "Thumb Arc (relaxed thumbs) or 4-Finger Claw (upper edge L/R)",
+            "Center analog stick on your initial touch to eliminate zero-point jump",
+            "Swipe between Y+B / B+A / LP+LK bridges to trigger chords effortlessly",
+            "Cardinal vs diagonal capture cone angle for 8-way D-pad sweeps",
+            "Gently fade touch pad to ~45% after 3s without touch input",
+            "Short crisp linear motor tick on button press and diagonal sweep",
+            "Show FPS, resolution, CPU/GPU/power & netplay latency ms in HUD",
+            "Disable card pulse and transition sweep animations",
+            "Scale, CRT/LCD filters & aspect presets · Global or per-platform",
             "Applies to touch pad and HUD glyphs (Auto/Xbox/PS/Switch)",
             "Filter analog stick drift near center",
             "Quickly swap Japanese ○ and Western × confirmation (PS1/PSP)",
             "Trigger controller or phone linear motor haptics",
-            "Accelerometer/gyro motion sensors and right-stick tilt",
+            "Accelerometer and gyroscope input for GBA/NDS/Wii U/3DS",
+            "Map right analog stick to motion tilt when core supports sensors",
+            "Applies to both Library and Favorites sorting",
             "Configure P1–P4 controllers, physical remap and test rumble",
             "Step master volume (tap center to mute/unmute)",
             "Switch RetroBox UI & core language (English / 简体中文)"
         ] : [
             "锁定横或竖屏，反转手机时自动翻转",
+            "游戏画面铺满全面屏并与半透明虚拟手柄叠放（关闭时两侧留黑）",
+            "智能满屏保留 4:3 原比占满屏高并铺满宽屏；微裁切至多裁 6% 拓宽画面",
+            "横屏游戏画面主动缩进以避让单侧挖孔或刘海（虚拟按键始终避让）",
+            "连接蓝牙或 USB 手柄后自动隐藏虚拟按键，还原纯净全面屏",
+            "选择虚拟手柄视觉主题（极简轮廓最不遮挡画面）",
             "调整虚拟方向键、动作键与肩键尺寸",
             "调整虚拟手柄相对底边高度",
             "调整游玩界面按键不透明度",
-            "同时作用于游戏库与收藏排序",
+            "拇指弧位贴近主手区；四指爪式将 L/R 置顶角供食指点按",
+            "摇杆随落指点动态定心，起步零跳变（八角摇杆同步支持）",
+            "滑过 Y+B / B+A / LP+LK 两键连线中段即可同时双键并发",
+            "调节八向十字键斜角扇区角度（紧凑防误触 / 均衡 / 格斗宽斜）",
+            "连续 3 秒无触摸操作后柔和淡出至 45% 透明度，触碰即亮",
+            "按下与八向滑向切换时触发超短线性马达轻震",
+            "在游玩期 HUD 实时显示 FPS、分辨率、功耗温控及联机延迟（ms）",
+            "关闭卡片波纹与启动/退出加载页面的光晕扫光动效",
+            "倍率、采样、SDR 色彩与复古滤镜 · 支持全局或按平台调整",
             "同步作用于虚拟按键与界面提示徽章（自动/Xbox/PS/Switch）",
-            "过滤硬件摇杆零点微漂移，减小误触发",
+            "过滤硬件及虚拟摇杆零点微漂移，减小误触发",
             "日版 ○ 确认与欧美版 × 确认快速切换（PS1 / PSP）",
             "游玩支持震动核心时触发手柄或机身线性马达",
-            "支持 GBA/NDS 重力/陀螺仪感应及右摇杆模拟倾斜",
+            "启用加速度计与陀螺仪体感（支持 GBA / NDS / Wii U / 3DS）",
+            "支持传感器核心下允许右摇杆快速模拟倾斜角度",
+            "同时作用于游戏库与收藏排序",
             "查看已连接手柄、分配 P1–P4 端口并按核心重映射实体按键",
             "步进主音量（点击中间快速静音/恢复）",
             "切换应用界面及 Libretro 核心默认语言（简体中文 / English）"
@@ -246,9 +352,21 @@ export component MobileSettings inherits Rectangle {
             "清空全部游戏封面缓存，不删除 ROM 与存档",
             "移除库内全部已导入游戏（保留本地存档与 BIOS）"
         ]) :
-        section == 2 ? (root.is-english
-            ? ["Manage desktop pairing, HTTPS WebDAV, full library sync & key rotation", "Android auto-backup & cloud device migration disabled"]
-            : ["管理桌面配对、HTTPS WebDAV、整库同步与密钥轮换", "自动禁用 Android 系统备份与云端迁移"]) :
+        section == 2 ? (root.is-english ? [
+            "Enter desktop LAN IPv4 & 6-digit code via SPAKE2 encrypted handshake",
+            "Save HTTPS server credentials encrypted via AndroidKeyStore AES-GCM",
+            "Sync all eligible local & native saves without opening each game",
+            "Re-encrypt cloud saves with a fresh key and revoke old devices",
+            "Clear local pairing key & WebDAV account while keeping local saves",
+            "Android auto-backup disabled; ROMs & covers never leave your device"
+        ] : [
+            "通过局域网 IPv4 与 6 位一次性配对码进行 SPAKE2 加密配对",
+            "使用 AndroidKeyStore AES-GCM 硬件级加密存储 WebDAV 账户密码",
+            "无需逐一打开游戏，在后台批量同步库内全部本地与原生存档",
+            "生成新加密密钥并重加密校验云端存档，作废旧设备密钥权限",
+            "仅清除本机配对密钥与云端账户，保留全部本地游戏与存档",
+            "已禁用 Android 系统云备份；ROM 与封面图片永不上传外发"
+        ]) :
         section == 3 ? (root.is-english ? [
             "Supports scph5501 / bios_CD / sega_101 / pcfx.rom / bios7 / neogeo.zip; NDS freebios built-in",
             "Auto prefers FBNeo; MAME-exclusive & CHD sets route to MAME 2003-Plus",
@@ -266,18 +384,33 @@ export component MobileSettings inherits Rectangle {
         if root.busy { return; }
         if section == 0 {
             if i == 0 { root.toggle-landscape(); }
-            else if i == 1 { size-index = mod(size-index + d + 3, 3); root.persist-prefs(); }
-            else if i == 2 { position-index = mod(position-index + d + 3, 3); root.persist-prefs(); }
-            else if i == 3 { opacity-index = mod(opacity-index + d + 3, 3); root.persist-prefs(); }
-            else if i == 4 { recent = !recent; root.persist-prefs(); }
-            else if i == 5 { prompt-style = mod(prompt-style + d + 4, 4); root.persist-prefs(); }
-            else if i == 6 { deadzone-pct = clamp(deadzone-pct + d * 5, 10, 50); root.persist-prefs(); }
-            else if i == 7 { ps-swap = !ps-swap; root.persist-prefs(); }
-            else if i == 8 { rumble-enabled = !rumble-enabled; root.persist-prefs(); }
-            else if i == 9 { motion-enabled = !motion-enabled; root.persist-prefs(); }
-            else if i == 10 { root.open-input-mapper(); }
-            else if i == 11 { root.step-volume(d * 10); }
-            else if i == 12 { is-english = !is-english; root.persist-prefs(); }
+            else if i == 1 { fullscreen-overlay = !fullscreen-overlay; root.persist-prefs(); }
+            else if i == 2 { screen-fill-mode = mod(screen-fill-mode + d + 4, 4); root.persist-prefs(); }
+            else if i == 3 { avoid-cutout = !avoid-cutout; root.persist-prefs(); }
+            else if i == 4 { auto-hide-pad = !auto-hide-pad; root.persist-prefs(); }
+            else if i == 5 { pad-theme = mod(pad-theme + d + 3, 3); root.persist-prefs(); }
+            else if i == 6 { size-index = mod(size-index + d + 3, 3); root.persist-prefs(); }
+            else if i == 7 { position-index = mod(position-index + d + 3, 3); root.persist-prefs(); }
+            else if i == 8 { opacity-index = mod(opacity-index + d + 3, 3); root.persist-prefs(); }
+            else if i == 9 { claw-shoulders = !claw-shoulders; root.persist-prefs(); }
+            else if i == 10 { floating-stick = !floating-stick; root.persist-prefs(); }
+            else if i == 11 { chord-bridge = !chord-bridge; root.persist-prefs(); }
+            else if i == 12 { diagonal-bias = mod(diagonal-bias + d + 3, 3); root.persist-prefs(); }
+            else if i == 13 { idle-fade = !idle-fade; root.persist-prefs(); }
+            else if i == 14 { haptic-level = mod(haptic-level + d + 3, 3); root.persist-prefs(); }
+            else if i == 15 { perf-enabled = !perf-enabled; root.persist-prefs(); }
+            else if i == 16 { reduce-motion = !reduce-motion; root.persist-prefs(); }
+            else if i == 17 { root.open-gfx(); }
+            else if i == 18 { prompt-style = mod(prompt-style + d + 4, 4); root.persist-prefs(); }
+            else if i == 19 { deadzone-pct = clamp(deadzone-pct + d * 5, 10, 50); root.persist-prefs(); }
+            else if i == 20 { ps-swap = !ps-swap; root.persist-prefs(); }
+            else if i == 21 { rumble-enabled = !rumble-enabled; root.persist-prefs(); }
+            else if i == 22 { motion-enabled = !motion-enabled; root.persist-prefs(); }
+            else if i == 23 { stick-motion = !stick-motion; root.persist-prefs(); }
+            else if i == 24 { recent = !recent; root.persist-prefs(); }
+            else if i == 25 { root.open-input-mapper(); }
+            else if i == 26 { root.step-volume(d * 10); }
+            else if i == 27 { is-english = !is-english; root.persist-prefs(); }
         } else if section == 1 {
             if i == 0 { cover-auto = !cover-auto; root.persist-prefs(); }
             else if i == 1 { confirm-clear = 0; root.refresh-covers(); }
@@ -294,7 +427,16 @@ export component MobileSettings inherits Rectangle {
                 }
             }
         } else if section == 2 {
-            if i == 0 { root.sync(); } else { root.browse(); }
+            if i == 0 { confirm-clear = 0; root.sync-action(root.sync-state >= 1 ? "rejoin" : "pair"); }
+            else if i == 1 { confirm-clear = 0; root.sync-action("account"); }
+            else if i == 2 { confirm-clear = 0; root.sync-action("all"); }
+            else if i == 3 {
+                if confirm-clear != 10 { confirm-clear = 10; }
+                else { confirm-clear = 0; root.sync-action("rotate"); }
+            } else if i == 4 {
+                if confirm-clear != 11 { confirm-clear = 11; }
+                else { confirm-clear = 0; root.sync-action("remove-now"); }
+            } else { confirm-clear = 0; root.browse(); }
         } else if section == 3 {
             if i == 1 { arcade-core = mod(arcade-core + d + 3, 3); root.persist-prefs(); }
             else if i == 2 { root.cycle-bios-filter(d); }
@@ -446,7 +588,9 @@ export component MobileSettings inherits Rectangle {
             x: 0px; y: 0px; width: parent.width;
             card-height: root.section == 3
                 ? (142px + (3 + root.bios-rows.length + 26) * 78px)
-                : ((root.section == 4 ? 156px : 72px) + root.count * 78px);
+                : root.section == 2
+                    ? (166px + root.count * 78px + (root.paired-devices.length == 0 ? 58px : root.paired-devices.length * 64px + 44px))
+                    : ((root.section == 4 ? 156px : 72px) + root.count * 78px);
             title: root.section == 3
                 ? (root.split ? UiText.tx(root.is-english, "All-Platform Cores & BIOS", "全平台核心与 BIOS") : UiText.tx(root.is-english, "Cores & BIOS", "核心与 BIOS"))
                 : root.names[root.section];
@@ -496,49 +640,218 @@ export component MobileSettings inherits Rectangle {
             for n[i] in (root.section != 3 ? root.count : 0) : SettingsRow {
                 x: 10px; width: parent.width - 20px; y: (root.section == 4 ? 148px : 62px) + i * 78px;
                 label: root.titles[i]; detail: root.descriptions[i]; focused: i == root.selection;
-                stepper: (root.section == 0 && i != 10) || (root.section == 1 && i == 0);
+                stepper: (root.section == 0 && i != 17 && i != 25) || (root.section == 1 && i == 0);
                 step-value: root.section == 0 ? (
                         i == 0 ? (root.landscape ? UiText.tx(root.is-english, "Landscape", "横屏锁定") : UiText.tx(root.is-english, "Portrait", "竖屏锁定"))
-                        : i == 1 ? (root.is-english ? ["Small", "Med", "Large"][root.size-index] : ["小", "中", "大"][root.size-index])
-                        : i == 2 ? (root.is-english ? ["Low", "Med", "High"][root.position-index] : ["低", "中", "高"][root.position-index])
-                        : i == 3 ? (50 + 25 * root.opacity-index) + "%"
-                        : i == 4 ? (root.recent ? UiText.tx(root.is-english, "Recent", "最近") : UiText.tx(root.is-english, "Title", "名称"))
-                        : i == 5 ? [UiText.tx(root.is-english, "Auto", "自动"), "Xbox", "PS", "Switch"][root.prompt-style]
-                        : i == 6 ? (root.deadzone-pct + "%")
-                        : i == 7 ? (root.ps-swap ? UiText.tx(root.is-english, "Swapped", "已互换") : UiText.tx(root.is-english, "Standard", "标准"))
-                        : i == 8 ? (root.rumble-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
-                        : i == 9 ? (root.motion-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
-                        : i == 11 ? (root.audio-muted ? UiText.tx(root.is-english, "Muted", "已静音") : (root.audio-volume + "%"))
+                        : i == 1 ? (root.fullscreen-overlay ? UiText.tx(root.is-english, "Fullscreen", "全屏沉浸") : UiText.tx(root.is-english, "Side Reserve", "两侧留边"))
+                        : i == 2 ? (root.is-english
+                            ? ["Smart Full", "Exact Fit", "Crop <=6%", "Stretch"][root.screen-fill-mode]
+                            : ["智能满屏", "严格等比", "微裁切铺满", "全屏拉伸"][root.screen-fill-mode])
+                        : i == 3 ? (root.avoid-cutout ? UiText.tx(root.is-english, "Avoid", "避让挖孔") : UiText.tx(root.is-english, "Edge-to-Edge", "全屏铺满"))
+                        : i == 4 ? (root.auto-hide-pad ? UiText.tx(root.is-english, "Auto-Hide", "自动隐藏") : UiText.tx(root.is-english, "Always Show", "始终显示"))
+                        : i == 5 ? (root.is-english
+                            ? ["Glass", "Minimal Rim", "Classic Solid"][root.pad-theme]
+                            : ["高透玻璃", "极简轮廓", "经典实心"][root.pad-theme])
+                        : i == 6 ? (root.is-english ? ["Small", "Med", "Large"][root.size-index] : ["小", "中", "大"][root.size-index])
+                        : i == 7 ? (root.is-english ? ["Low", "Med", "High"][root.position-index] : ["低", "中", "高"][root.position-index])
+                        : i == 8 ? (50 + 25 * root.opacity-index) + "%"
+                        : i == 9 ? (root.claw-shoulders ? UiText.tx(root.is-english, "4-Finger Claw", "四指爪式") : UiText.tx(root.is-english, "Thumb Arc", "拇指弧位"))
+                        : i == 10 ? (root.floating-stick ? UiText.tx(root.is-english, "Floating", "浮动圆心") : UiText.tx(root.is-english, "Fixed", "固定圆心"))
+                        : i == 11 ? (root.chord-bridge ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
+                        : i == 12 ? (root.is-english
+                            ? ["Narrow 30°", "Balanced 45°", "Wide 52°"][root.diagonal-bias]
+                            : ["紧凑 30°", "均衡 45°", "格斗 52°"][root.diagonal-bias])
+                        : i == 13 ? (root.idle-fade ? UiText.tx(root.is-english, "On (45%)", "开启 (45%)") : UiText.tx(root.is-english, "Off", "关闭"))
+                        : i == 14 ? (root.is-english
+                            ? ["Off", "Light", "Standard"][root.haptic-level]
+                            : ["关闭", "轻触", "标准"][root.haptic-level])
+                        : i == 15 ? (root.perf-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
+                        : i == 16 ? (root.reduce-motion ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
+                        : i == 18 ? [UiText.tx(root.is-english, "Auto", "自动"), "Xbox", "PS", "Switch"][root.prompt-style]
+                        : i == 19 ? (root.deadzone-pct + "%")
+                        : i == 20 ? (root.ps-swap ? UiText.tx(root.is-english, "Swapped", "已互换") : UiText.tx(root.is-english, "Standard", "标准"))
+                        : i == 21 ? (root.rumble-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
+                        : i == 22 ? (root.motion-enabled ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
+                        : i == 23 ? (root.stick-motion ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"))
+                        : i == 24 ? (root.recent ? UiText.tx(root.is-english, "Recent", "最近") : UiText.tx(root.is-english, "Title", "名称"))
+                        : i == 26 ? (root.audio-muted ? UiText.tx(root.is-english, "Muted", "已静音") : (root.audio-volume + "%"))
                         : (root.is-english ? "English" : "简体中文")
                     ) : (root.cover-auto ? UiText.tx(root.is-english, "On", "开启") : UiText.tx(root.is-english, "Off", "关闭"));
-                action-label: (root.section == 0 && i == 10) ? UiText.tx(root.is-english, "Configure", "配置") :
+                action-label: (root.section == 0 && i == 17) ? UiText.tx(root.is-english, "Preview", "预览调整") :
+                    (root.section == 0 && i == 25) ? UiText.tx(root.is-english, "Configure", "配置") :
                     root.section == 1 && i == 1 ? UiText.tx(root.is-english, "Fill", "补全") :
                     root.section == 1 && i == 2 ? UiText.tx(root.is-english, "Folder", "选目录") :
                     root.section == 1 && i == 3 ? UiText.tx(root.is-english, "File", "选文件") :
                     root.section == 1 && i == 4 ? (root.confirm-clear == 4 ? UiText.tx(root.is-english, "Tap Again", "再次确认") : UiText.tx(root.is-english, "Clean", "清理")) :
                     root.section == 1 && i == 5 ? (root.confirm-clear == 5 ? UiText.tx(root.is-english, "Tap Again", "再次确认") : UiText.tx(root.is-english, "Clear", "清空")) :
                     root.section == 1 && i == 6 ? (root.confirm-clear == 6 ? UiText.tx(root.is-english, "Tap Again", "确认全删") : UiText.tx(root.is-english, "Remove", "移除")) :
-                    root.section == 2 && i == 0 ? UiText.tx(root.is-english, "Sync Hub", "管理同步") :
-                    root.section == 2 && i == 1 ? UiText.tx(root.is-english, "Library", "回游戏库") : "";
+                    root.section == 2 && i == 0 ? (root.sync-state >= 1 ? UiText.tx(root.is-english, "Re-Pair", "更换配对") : UiText.tx(root.is-english, "Pair", "去配对")) :
+                    root.section == 2 && i == 1 ? UiText.tx(root.is-english, "Account", "配置账户") :
+                    root.section == 2 && i == 2 ? UiText.tx(root.is-english, "Sync All", "全部同步") :
+                    root.section == 2 && i == 3 ? (root.confirm-clear == 10 ? UiText.tx(root.is-english, "Tap Again", "再次确认") : UiText.tx(root.is-english, "Rotate", "轮换密钥")) :
+                    root.section == 2 && i == 4 ? (root.confirm-clear == 11 ? UiText.tx(root.is-english, "Tap Again", "确认解除") : UiText.tx(root.is-english, "Unpair", "解除配对")) :
+                    root.section == 2 && i == 5 ? UiText.tx(root.is-english, "Library", "回游戏库") : "";
                 status-text: root.section == 1 && i == 2 ? (root.is-english ? (root.total + " games") : ("库内 " + root.total + " 款")) :
                     (root.section == 1 && i >= 4 && root.confirm-clear == i) ? UiText.tx(root.is-english, "Confirm?", "请确认") :
+                    (root.section == 2 && ((i == 3 && root.confirm-clear == 10) || (i == 4 && root.confirm-clear == 11))) ? UiText.tx(root.is-english, "Confirm?", "请确认") :
                     root.section == 2 && i == 0 ? (root.sync-state == 3 ? UiText.tx(root.is-english, "Rotating", "轮换待续")
                         : root.sync-state == 2 ? UiText.tx(root.is-english, "Synced", "已同步")
                         : root.sync-state == 1 ? UiText.tx(root.is-english, "Paired", "已配对")
                         : UiText.tx(root.is-english, "Unpaired", "未配对")) :
-                    root.section == 2 && i == 1 ? UiText.tx(root.is-english, "No Backup", "禁系统备份") :
+                    root.section == 2 && i == 5 ? UiText.tx(root.is-english, "No Backup", "禁系统备份") :
                     root.section == 4 && i == 1 ? UiText.tx(root.is-english, "Sources OK", "含开源源码") : "";
-                status-color: (root.section == 1 && i >= 4 && root.confirm-clear == i) ? Theme.status-danger
+                status-color: ((root.section == 1 && i >= 4 && root.confirm-clear == i)
+                        || (root.section == 2 && ((i == 3 && root.confirm-clear == 10) || (i == 4 && root.confirm-clear == 11)))) ? Theme.status-danger
                     : (root.section == 2 && i == 0 && (root.sync-state == 1 || root.sync-state == 3)) ? Theme.status-warn
                     : (root.section == 2 && i == 0 && root.sync-state == 0) ? Theme.text-secondary
                     : Theme.status-ok;
                 clicked => {
-                    if root.section == 0 && i == 11 { root.toggle-mute(); }
+                    if root.section == 0 && i == 26 { root.toggle-mute(); }
                     else { root.activate(i, 1); }
                 }
                 step(d) => {
-                    if root.section == 0 && i == 11 { root.step-volume(d * 10); }
+                    if root.section == 0 && i == 26 { root.step-volume(d * 10); }
                     else { root.activate(i, d); }
+                }
+            }
+
+            if root.section == 2 : Rectangle {
+                x: 10px;
+                y: 62px + root.count * 78px;
+                width: parent.width - 20px;
+                height: 92px + (root.paired-devices.length == 0 ? 58px : root.paired-devices.length * 64px + 44px);
+                border-radius: 12px;
+                background: #0F1A2DB8;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                Text {
+                    x: 14px; y: 12px;
+                    width: parent.width - 128px; height: 22px; overflow: elide;
+                    text: UiText.tx(root.is-english, "Paired Devices (", "已配对设备 (") + root.paired-devices.length + ")";
+                    color: Theme.text-primary; font-size: 14.5px; font-weight: 750; vertical-alignment: center;
+                }
+                Text {
+                    x: 14px; y: 34px;
+                    width: parent.width - 128px; height: 18px; overflow: elide;
+                    text: root.paired-devices-probing
+                        ? UiText.tx(root.is-english, "Checking LAN presence…", "正在探测局域网在线状态…")
+                        : UiText.tx(root.is-english, "Tap a device to select for removal & key rotation", "点选一台设备即可单独移除并自动轮换密钥");
+                    color: root.paired-devices-probing ? Theme.status-info : Theme.text-tertiary;
+                    font-size: 11px; vertical-alignment: center;
+                }
+                PillButton {
+                    x: parent.width - 104px; y: 13px; width: 92px; height: 34px;
+                    font-size: Theme.font-small;
+                    label: root.paired-devices-probing
+                        ? UiText.tx(root.is-english, "Checking", "检测中")
+                        : UiText.tx(root.is-english, "Refresh", "刷新");
+                    clicked => { root.refresh-paired-devices(); }
+                }
+
+                if root.paired-devices.length == 0 : Rectangle {
+                    x: 12px; y: 62px; width: parent.width - 24px; height: 50px;
+                    border-radius: 10px; background: #09122099;
+                    border-width: 1px; border-color: Theme.border-subtle;
+                    Text {
+                        x: 12px; width: parent.width - 24px; height: parent.height;
+                        text: UiText.tx(root.is-english,
+                            "No paired device recorded yet. Tap Pair above to connect to your desktop.",
+                            "暂无已记录的配对设备；完成一次桌面端局域网配对后将在此展示在线状态。");
+                        color: Theme.text-secondary; font-size: 11.5px;
+                        vertical-alignment: center; wrap: word-wrap;
+                    }
+                }
+
+                for dev[di] in root.paired-devices : Rectangle {
+                    property <bool> is-sel: root.selected-paired-device-id == dev.device-id;
+                    x: 12px; y: 62px + di * 64px;
+                    width: parent.width - 24px; height: 56px;
+                    border-radius: 10px;
+                    background: is-sel ? #163052E6 : #09122099;
+                    border-width: is-sel ? 2px : 1px;
+                    border-color: is-sel ? Theme.focus-ring : Theme.border-subtle;
+                    TouchArea {
+                        clicked => { root.selected-paired-device-id = dev.device-id; }
+                    }
+                    Rectangle {
+                        x: 12px; y: 23.5px; width: 9px; height: 9px; border-radius: 4.5px;
+                        background: dev.online ? #34D399 : #64748B;
+                    }
+                    Text {
+                        x: 28px; y: 8px;
+                        width: max(60px, parent.width - 140px);
+                        text: dev.device-name + " · " + dev.platform;
+                        color: Theme.text-primary; font-size: 13px; font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 28px; y: 29px;
+                        width: max(60px, parent.width - 140px);
+                        text: dev.detail-text;
+                        color: Theme.text-tertiary; font-size: 11px;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        x: parent.width - self.width - 10px; y: 15px;
+                        width: p-st.preferred-width + 16px; height: 26px; border-radius: 13px;
+                        background: dev.online ? #0D2D24 : #1E293B;
+                        border-width: 1px;
+                        border-color: dev.online ? #34D39977 : #FFFFFF22;
+                        p-st := Text {
+                            width: parent.width; height: parent.height;
+                            text: dev.status-text;
+                            color: dev.online ? #6EE7B7 : Theme.text-secondary;
+                            font-size: 11px; font-weight: 700;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if root.paired-devices.length > 0 : Rectangle {
+                    x: 12px; y: 66px + root.paired-devices.length * 64px;
+                    width: parent.width - 24px; height: 36px;
+                    Rectangle {
+                        x: 0px; y: 0px; width: max(60px, parent.width - 144px); height: 36px;
+                        Text {
+                            width: parent.width; height: parent.height;
+                            text: root.selected-paired-device-id != ""
+                                ? (root.confirm-remove-peer-id == root.selected-paired-device-id
+                                    ? UiText.tx(root.is-english, "Tap again to remove & rotate keys", "再次点击确认移除并轮换密钥")
+                                    : UiText.tx(root.is-english, "Removal revokes old key (SYNC-009)", "移除将作废旧同步密钥 (SYNC-009)"))
+                                : UiText.tx(root.is-english, "Tap a device above to select", "点选上方设备即可单独移除");
+                            color: Theme.text-secondary; font-size: 11.5px; vertical-alignment: center; overflow: elide;
+                        }
+                    }
+                    Rectangle {
+                        x: parent.width - 136px; y: 0px; width: 136px; height: 36px;
+                        border-radius: 10px;
+                        opacity: root.selected-paired-device-id != "" ? 1.0 : 0.42;
+                        background: root.confirm-remove-peer-id == root.selected-paired-device-id && root.selected-paired-device-id != ""
+                            ? #991B1B : #3B1219D8;
+                        border-width: 1px;
+                        border-color: root.confirm-remove-peer-id == root.selected-paired-device-id && root.selected-paired-device-id != ""
+                            ? #FDA4AF : #FB718588;
+                        Text {
+                            width: parent.width; height: parent.height;
+                            text: root.confirm-remove-peer-id == root.selected-paired-device-id && root.selected-paired-device-id != ""
+                                ? UiText.tx(root.is-english, "Confirm Remove", "确认移除")
+                                : UiText.tx(root.is-english, "Remove Device", "移除选中设备");
+                            color: white; font-size: 12px; font-weight: 700;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea {
+                            enabled: root.selected-paired-device-id != "" && !root.busy;
+                            clicked => {
+                                if root.confirm-remove-peer-id != root.selected-paired-device-id {
+                                    root.confirm-remove-peer-id = root.selected-paired-device-id;
+                                } else {
+                                    root.confirm-remove-peer-id = "";
+                                    root.remove-paired-device(root.selected-paired-device-id);
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

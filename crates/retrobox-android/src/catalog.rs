@@ -12,13 +12,15 @@ use retrobox_library::{
     metadata::{MetadataQueue, MetadataResult},
 };
 use slint::{ComponentHandle, Model, VecModel, Weak};
+#[cfg(unix)]
+use std::os::unix::io::FromRawFd;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::File,
     io::{self, Cursor, Read},
     sync::{
         atomic::Ordering,
-        mpsc, Arc, OnceLock,
+        mpsc, Arc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant},
@@ -30,6 +32,8 @@ pub enum Command {
     Rename(usize, String, String, String),
     Inspect(String, String),
     Cloud(Option<(String, String, String)>),
+    CloudAction(String),
+    RemovePairedDevice(String),
     Prelaunch {
         index: usize,
         platform: String,
@@ -145,6 +149,8 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                         Command::Scan => {
                             seed_freebios_once(&host);
                             library::cleanup_stale_sessions(&host.root);
+                            super::cloud::refresh_presence_key(&host);
+                            super::cloud::schedule_paired_probe(&host, &ui);
                             let prefs = library::load_prefs(&host.root);
                             host.set_landscape(prefs.landscape);
                             host.is_english.store(prefs.is_english, Ordering::Release);
@@ -160,6 +166,27 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                                     if needs_backfill {
                                         backfill = Some((prefs.cover_auto, false));
                                     }
+                                    let mut eager_keys: HashSet<(String, String)> = HashSet::new();
+                                    let mut sorted_by_recent: Vec<&crate::library::Game> =
+                                        entries.iter().filter(|g| g.played > 0).collect();
+                                    sorted_by_recent.sort_by(|a, b| b.played.cmp(&a.played));
+                                    for g in sorted_by_recent
+                                        .into_iter()
+                                        .take(retrobox_domain::recent::HOME_RECENT_LIMIT)
+                                    {
+                                        eager_keys.insert((g.platform.clone(), g.hash.clone()));
+                                    }
+                                    let mut by_title: Vec<&crate::library::Game> =
+                                        entries.iter().collect();
+                                    by_title.sort_by(|a, b| {
+                                        a.title
+                                            .to_lowercase()
+                                            .cmp(&b.title.to_lowercase())
+                                            .then_with(|| a.hash.cmp(&b.hash))
+                                    });
+                                    for g in by_title.into_iter().take(24) {
+                                        eager_keys.insert((g.platform.clone(), g.hash.clone()));
+                                    }
                                     Change::Initial {
                                         prefs,
                                         bios_summary,
@@ -169,12 +196,20 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                                         entries: entries
                                             .into_iter()
                                             .map(|g| {
-                                                let cover = library::cover(
-                                                    &host.root,
-                                                    &g.platform,
-                                                    &g.hash,
-                                                )
-                                                .map(cover_pixels);
+                                                let eager = eager_keys.contains(&(
+                                                    g.platform.clone(),
+                                                    g.hash.clone(),
+                                                ));
+                                                let cover = if eager {
+                                                    library::cover(
+                                                        &host.root,
+                                                        &g.platform,
+                                                        &g.hash,
+                                                    )
+                                                    .map(cover_pixels)
+                                                } else {
+                                                    None
+                                                };
                                                 (g, cover)
                                             })
                                             .collect(),
@@ -184,6 +219,13 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                         }
                         Command::Cloud(target) => {
                             super::cloud::run(&host, &ui, target).map(Change::Report)
+                        }
+                        Command::CloudAction(action) => {
+                            super::cloud::run_direct_action(&host, &ui, &action).map(Change::Report)
+                        }
+                        Command::RemovePairedDevice(device_id) => {
+                            super::cloud::remove_paired_peer(&host, &ui, &device_id)
+                                .map(Change::Report)
                         }
                         Command::Prelaunch {
                             index,
@@ -312,7 +354,8 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
         Command::Import | Command::ImportFolder | Command::ImportBios(_)
     );
     let status_text = match &cmd {
-        Command::Cloud(_) => "正在处理同步…",
+        Command::Cloud(_) | Command::CloudAction(_) => "正在处理同步…",
+        Command::RemovePairedDevice(_) => "正在移除已配对设备并轮换密钥…",
         Command::Prelaunch { .. } => "正在检查云端存档…",
         Command::Import | Command::ImportFolder => "正在导入…",
         Command::ImportBios(_) => "正在扫描/导入 BIOS 固件…",
@@ -335,6 +378,209 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
 type Pixels = slint::SharedPixelBuffer<slint::Rgb8Pixel>;
 fn cover_pixels(bytes: Vec<u8>) -> Pixels {
     Pixels::clone_from_slice(&bytes, library::COVER_W, library::COVER_H)
+}
+
+const ANDROID_COVER_CACHE_LIMIT: usize = 96;
+
+#[derive(Default)]
+struct AndroidCoverLru {
+    map: HashMap<(String, String), Pixels>,
+    order: VecDeque<(String, String)>,
+}
+
+impl AndroidCoverLru {
+    fn get(&mut self, key: &(String, String)) -> Option<Pixels> {
+        let p = self.map.get(key)?.clone();
+        self.order.retain(|k| k != key);
+        self.order.push_back(key.clone());
+        Some(p)
+    }
+
+    fn insert(&mut self, key: (String, String), val: Pixels) {
+        if self.map.contains_key(&key) {
+            self.map.insert(key.clone(), val);
+            self.order.retain(|k| k != &key);
+            self.order.push_back(key);
+            return;
+        }
+        while self.order.len() >= ANDROID_COVER_CACHE_LIMIT {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.map.insert(key, val);
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+}
+
+static ANDROID_COVER_LRU: OnceLock<Mutex<AndroidCoverLru>> = OnceLock::new();
+static ATTACHED_GRID_COVERS: OnceLock<Mutex<VecDeque<(String, String)>>> = OnceLock::new();
+
+fn android_cover_lru() -> &'static Mutex<AndroidCoverLru> {
+    ANDROID_COVER_LRU.get_or_init(|| Mutex::new(AndroidCoverLru::default()))
+}
+
+fn attached_grid_covers() -> &'static Mutex<VecDeque<(String, String)>> {
+    ATTACHED_GRID_COVERS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn record_attached_cover(w: &StartupWindow, platform: &str, hash: &str) {
+    let key = (platform.to_owned(), hash.to_owned());
+    let home_model = w.get_home_indices();
+    let games = w.get_games();
+    let mut home_keys = HashSet::new();
+    for idx in 0..home_model.row_count() {
+        if let Some(src_idx) = home_model.row_data(idx) {
+            if let Some(row) = games.row_data(src_idx.max(0) as usize) {
+                home_keys.insert((row.platform.to_string(), row.hash.to_string()));
+            }
+        }
+    }
+    let mut evict_keys = Vec::new();
+    {
+        let mut q = attached_grid_covers().lock().unwrap();
+        q.retain(|k| k != &key);
+        q.push_back(key);
+        while q.len() > ANDROID_COVER_CACHE_LIMIT {
+            if let Some(old) = q.pop_front() {
+                if !home_keys.contains(&old) {
+                    evict_keys.push(old);
+                }
+            }
+        }
+    }
+    if evict_keys.is_empty() {
+        return;
+    }
+    if let Some(model) = games.as_any().downcast_ref::<VecModel<GameRow>>() {
+        for i in 0..model.row_count() {
+            if let Some(mut g) = model.row_data(i) {
+                if g.cover.size().width > 0
+                    && evict_keys
+                        .iter()
+                        .any(|(p, h)| p == g.platform.as_str() && h == g.hash.as_str())
+                {
+                    g.cover = Default::default();
+                    model.set_row_data(i, g);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn trim_covers_for_gameplay(w: &StartupWindow) {
+    android_cover_lru().lock().unwrap().clear();
+    let home_model = w.get_home_indices();
+    let mut home_indices = HashSet::new();
+    for idx in 0..home_model.row_count() {
+        if let Some(src_idx) = home_model.row_data(idx) {
+            if src_idx >= 0 {
+                home_indices.insert(src_idx as usize);
+            }
+        }
+    }
+    let games = w.get_games();
+    if let Some(model) = games.as_any().downcast_ref::<VecModel<GameRow>>() {
+        for i in 0..model.row_count() {
+            if home_indices.contains(&i) {
+                continue;
+            }
+            if let Some(mut g) = model.row_data(i) {
+                if g.cover.size().width > 0 {
+                    g.cover = Default::default();
+                    model.set_row_data(i, g);
+                }
+            }
+        }
+    }
+    attached_grid_covers().lock().unwrap().clear();
+}
+
+type VisibleCoverRequest = (Arc<Host>, Weak<StartupWindow>, Vec<(usize, String, String)>);
+static VISIBLE_COVER_WORKER: OnceLock<mpsc::SyncSender<VisibleCoverRequest>> = OnceLock::new();
+
+pub(crate) fn sync_visible_covers(host: &Arc<Host>, w: &StartupWindow, start: i32, end: i32) {
+    let results = w.get_results();
+    let total = results.row_count();
+    if total == 0 {
+        return;
+    }
+    let s = start.max(0) as usize;
+    let e = (end.max(start).min(total as i32)) as usize;
+    let games = w.get_games();
+    let mut missing = Vec::new();
+    for pos in s..e {
+        let src_idx = w.invoke_source(pos as i32);
+        if src_idx < 0 {
+            continue;
+        }
+        let src_u = src_idx as usize;
+        if let Some(g) = games.row_data(src_u) {
+            if g.cover.size().width == 0 {
+                missing.push((src_u, g.platform.to_string(), g.hash.to_string()));
+            }
+        }
+    }
+    if missing.is_empty() {
+        return;
+    }
+    let tx = VISIBLE_COVER_WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<VisibleCoverRequest>(1);
+        thread::Builder::new()
+            .name("retro-vis-covers".into())
+            .spawn(move || {
+                while let Ok(mut next) = rx.recv() {
+                    // 取最新滚动视口需求：队列里若还有 newer 视口任务，直接跳到最新的。
+                    while let Ok(newer) = rx.try_recv() {
+                        next = newer;
+                    }
+                    let (host, ui, items) = next;
+                    let mut decoded = Vec::new();
+                    for (src_idx, plat, hash) in items {
+                        if host.destroyed.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let key = (plat.clone(), hash.clone());
+                        let cached = android_cover_lru().lock().unwrap().get(&key);
+                        let px = cached.or_else(|| {
+                            library::cover(&host.root, &plat, &hash).map(|bytes| {
+                                let p = cover_pixels(bytes);
+                                android_cover_lru().lock().unwrap().insert(key.clone(), p.clone());
+                                p
+                            })
+                        });
+                        if let Some(p) = px {
+                            decoded.push((src_idx, plat, hash, p));
+                        }
+                    }
+                    if decoded.is_empty() || host.destroyed.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let _ = ui.upgrade_in_event_loop(move |w| {
+                        let games = w.get_games();
+                        if let Some(model) = games.as_any().downcast_ref::<VecModel<GameRow>>() {
+                            for (src_idx, plat, hash, p) in decoded {
+                                if let Some(mut g) = model.row_data(src_idx) {
+                                    if g.platform.as_str() == plat && g.hash.as_str() == hash {
+                                        g.cover = slint::Image::from_rgb8(p);
+                                        model.set_row_data(src_idx, g);
+                                        record_attached_cover(&w, &plat, &hash);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            })
+            .expect("visible cover worker");
+        tx
+    });
+    let _ = tx.try_send((host.clone(), w.as_weak(), missing));
 }
 
 enum Change {
@@ -452,30 +698,53 @@ pub(super) fn patch_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, ro
 }
 
 pub fn sync_platform_cards(w: &StartupWindow, counts: HashMap<String, i32>) {
-    let mut stats: Vec<(usize, i32, PlatformStat)> = crate::platforms::PLATFORMS
+    let ordered = crate::platforms::ordered_platforms_pc();
+    let active: Vec<PlatformStat> = ordered
         .iter()
-        .enumerate()
-        .map(|(idx, p)| {
+        .filter_map(|p| {
             let count = counts.get(p.id).copied().unwrap_or(0);
-            let icon = crate::platforms::icon_name(p.id);
-            (
-                idx,
+            (count > 0).then(|| PlatformStat {
+                id: p.id.into(),
+                label: crate::platforms::display_label_pc(p.id).into(),
+                icon: crate::platforms::icon_name(p.id).into(),
                 count,
-                PlatformStat {
-                    id: p.id.into(),
-                    label: p.badge.into(),
-                    icon: icon.into(),
-                    count,
-                },
-            )
+            })
         })
         .collect();
-    stats.sort_by(|a, b| (b.1 > 0).cmp(&(a.1 > 0)).then_with(|| b.1.cmp(&a.1)).then_with(|| a.0.cmp(&b.0)));
-    let cards: Vec<PlatformStat> = stats.into_iter().map(|(_, _, card)| card).collect();
+    let all_ordered = || -> Vec<PlatformStat> {
+        ordered
+            .iter()
+            .map(|p| PlatformStat {
+                id: p.id.into(),
+                label: crate::platforms::display_label_pc(p.id).into(),
+                icon: crate::platforms::icon_name(p.id).into(),
+                count: counts.get(p.id).copied().unwrap_or(0),
+            })
+            .collect()
+    };
+    let cards = if active.is_empty() {
+        all_ordered()
+    } else {
+        active.clone()
+    };
+    let chips = if active.is_empty() {
+        all_ordered()
+    } else {
+        active
+    };
+    let selected = w.get_selected_platform().to_string();
+    if !selected.is_empty() && counts.get(&selected).copied().unwrap_or(0) == 0 {
+        w.set_selected_platform("".into());
+    }
     if let Some(model) = w.get_platform_cards().as_any().downcast_ref::<VecModel<PlatformStat>>() {
         patch_rows(model, cards);
     } else {
         w.set_platform_cards(std::rc::Rc::new(VecModel::from(cards)).into());
+    }
+    if let Some(model) = w.get_platform_chips().as_any().downcast_ref::<VecModel<PlatformStat>>() {
+        patch_rows(model, chips);
+    } else {
+        w.set_platform_chips(std::rc::Rc::new(VecModel::from(chips)).into());
     }
 }
 
@@ -553,6 +822,19 @@ fn apply(
             w.set_recent(prefs.recent);
             w.set_cover_auto(prefs.cover_auto);
             w.set_landscape(prefs.landscape);
+            w.set_fullscreen_overlay(prefs.fullscreen_overlay);
+            w.set_avoid_cutout(prefs.avoid_cutout);
+            w.set_auto_hide_pad(prefs.auto_hide_pad);
+            w.set_screen_fill_mode(prefs.screen_fill_mode.into());
+            w.set_floating_stick(prefs.floating_stick);
+            w.set_claw_shoulders(prefs.claw_shoulders);
+            w.set_chord_bridge(prefs.chord_bridge);
+            w.set_haptic_level(prefs.haptic_level.into());
+            w.set_idle_fade(prefs.idle_fade);
+            w.set_pad_theme(prefs.pad_theme.into());
+            w.set_diagonal_bias(prefs.diagonal_bias.into());
+            w.set_perf_enabled(prefs.perf_enabled);
+            w.set_reduce_motion(prefs.reduce_motion);
             w.set_audio_volume(prefs.volume.min(100) as i32);
             w.set_audio_muted(prefs.muted);
             let mode = w.get_bios_filter_mode();
@@ -575,6 +857,7 @@ fn apply(
             w.set_bios_rows(std::rc::Rc::new(VecModel::from(bios_ui_rows)).into());
             host.set_volume(prefs.volume.min(100).into());
             host.set_muted(prefs.muted);
+            host.perf_enabled.store(prefs.perf_enabled, Ordering::Release);
             model.set_vec(rows);
             String::new()
         }
@@ -637,9 +920,22 @@ fn apply(
         }) => {
             w.set_busy(false);
             w.set_importing(false);
+            let en = w.get_is_english();
+            if w.get_transition_mode() == "launching" {
+                w.set_transition_step(1);
+                w.set_transition_phase(
+                    if en {
+                        "Preparing core & assets…"
+                    } else {
+                        "正在准备核心与运行资源…"
+                    }
+                    .into(),
+                );
+            }
             let badge = crate::platforms::display_badge(&platform, &ext);
             match host.start(w.as_weak(), platform.clone(), hash.clone(), ext, index, slot) {
                 Ok(()) => {
+                    trim_covers_for_gameplay(w);
                     w.set_menu(0);
                     w.set_can_savestate(!matches!(
                         platform.as_str(),
@@ -660,7 +956,10 @@ fn apply(
                     }
                     return;
                 }
-                Err(e) => e,
+                Err(e) => {
+                    crate::android::clear_transition(w);
+                    e
+                }
             }
         }
         Ok(Change::Removed(index)) => {
@@ -717,6 +1016,9 @@ fn apply(
         apply_home(w, update);
     }
     println!("RetroBox A2 library={} {msg}", model.row_count());
+    if matches!(w.get_transition_mode().as_str(), "launching" | "warmup") {
+        crate::android::clear_transition(w);
+    }
     w.set_status(msg.into());
     w.set_busy(false);
     w.set_importing(false);
@@ -889,10 +1191,10 @@ fn run_cover_backfill(
     }
 }
 
-struct Document<'a, 'j> {
+pub(super) struct Document<'a, 'j> {
     env: &'a mut JNIEnv<'j>,
     activity: &'a JObject<'static>,
-    buffer: &'a JByteArray<'j>,
+    buffer: JByteArray<'j>,
 }
 
 impl Read for Document<'_, '_> {
@@ -904,7 +1206,7 @@ impl Read for Document<'_, '_> {
                 "readNes",
                 "([BI)I",
                 &[
-                    JValue::Object(self.buffer),
+                    JValue::Object(&self.buffer),
                     JValue::Int(bytes.len().min(1_048_576) as i32),
                 ],
             )
@@ -920,14 +1222,58 @@ impl Read for Document<'_, '_> {
         let signed =
             unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<i8>(), n as usize) };
         self.env
-            .get_byte_array_region(self.buffer, 0, signed)
+            .get_byte_array_region(&self.buffer, 0, signed)
             .map_err(io::Error::other)?;
         Ok(n as usize)
     }
 }
 
+pub(super) enum PickedReader<'a, 'j> {
+    #[cfg(unix)]
+    Fd(File),
+    Stream(Document<'a, 'j>),
+}
+
+impl Read for PickedReader<'_, '_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        match self {
+            #[cfg(unix)]
+            Self::Fd(f) => f.read(bytes),
+            Self::Stream(d) => d.read(bytes),
+        }
+    }
+}
+
+/// 优先零拷贝接管 Android `ParcelFileDescriptor`，不可用时自动回退 JNI `readNes` 流。
+pub(super) fn open_picked_reader<'a, 'j>(
+    env: &'a mut JNIEnv<'j>,
+    activity: &'a JObject<'static>,
+) -> Result<PickedReader<'a, 'j>, String> {
+    #[cfg(unix)]
+    {
+        let fd = env
+            .call_method(activity, "takePickedFd", "()I", &[])
+            .and_then(|v| v.i())
+            .unwrap_or(-1);
+        let _ = env.exception_clear();
+        if fd >= 0 {
+            return Ok(PickedReader::Fd(unsafe { File::from_raw_fd(fd) }));
+        }
+    }
+    let buffer = env
+        .new_byte_array(65536)
+        .map_err(|_| "无法创建文件缓冲区".to_owned())?;
+    Ok(PickedReader::Stream(Document {
+        env,
+        activity,
+        buffer,
+    }))
+}
+
 enum LazySource {
     Inline(Cursor<Vec<u8>>),
+    #[cfg(unix)]
+    Fd(File),
     Uri {
         host: Arc<Host>,
         uri: String,
@@ -959,6 +1305,8 @@ impl LazySource {
         match self {
             Self::Uri { host, .. } => Ok(host),
             Self::Inline(_) => unreachable!(),
+            #[cfg(unix)]
+            Self::Fd(_) => unreachable!(),
         }
     }
 
@@ -966,6 +1314,8 @@ impl LazySource {
         match self {
             Self::Uri { host, .. } => host.activity.as_obj(),
             Self::Inline(_) => unreachable!(),
+            #[cfg(unix)]
+            Self::Fd(_) => unreachable!(),
         }
     }
 }
@@ -982,6 +1332,8 @@ impl Read for LazySource {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Inline(cursor) => cursor.read(out),
+            #[cfg(unix)]
+            Self::Fd(file) => file.read(out),
             Self::Uri {
                 host,
                 uri,
@@ -995,6 +1347,28 @@ impl Read for LazySource {
                 let mut env = host.vm.attach_current_thread().map_err(io::Error::other)?;
                 let activity = host.activity.as_obj();
                 if !*opened {
+                    #[cfg(unix)]
+                    {
+                        let fd = env
+                            .with_local_frame(8, |env| -> Result<i32, jni::errors::Error> {
+                                let arg = env.new_string(uri.as_str())?;
+                                env.call_method(
+                                    activity,
+                                    "detachReadableFd",
+                                    "(Ljava/lang/String;)I",
+                                    &[JValue::Object(&arg)],
+                                )?
+                                .i()
+                            })
+                            .unwrap_or(-1);
+                        let _ = env.exception_clear();
+                        if fd >= 0 {
+                            let file = unsafe { File::from_raw_fd(fd) };
+                            drop(env);
+                            *self = Self::Fd(file);
+                            return self.read(out);
+                        }
+                    }
                     env.with_local_frame(8, |env| -> Result<(), jni::errors::Error> {
                         let arg = env.new_string(uri.as_str())?;
                         env.call_method(
@@ -1808,14 +2182,7 @@ fn pick_bios(host: &Arc<Host>, folder: bool) -> Result<Change, String> {
             }
             let jname = JString::from(name_obj);
             let name = String::from(env.get_string(&jname).map_err(|_| "无法读取文件名")?);
-            let buf = env
-                .new_byte_array(65536)
-                .map_err(|_| "无法创建文件缓冲区".to_owned())?;
-            let stream = Document {
-                env: &mut env,
-                activity,
-                buffer: &buf,
-            };
+            let stream = open_picked_reader(&mut env, activity)?;
             match library::import_bios_file(&host.root, &name, stream)? {
                 Some(canonical) => {
                     let en = host.is_english.load(Ordering::Acquire);
@@ -1928,14 +2295,7 @@ fn pick(host: &Arc<Host>, cover: Option<(usize, String, String)>) -> Result<Chan
         }
         let name = JString::from(name);
         let name = String::from(env.get_string(&name).map_err(|_| "无法读取文件名")?);
-        let buffer = env
-            .new_byte_array(65536)
-            .map_err(|_| "无法创建文件缓冲区")?;
-        let stream = Document {
-            env: &mut env,
-            activity,
-            buffer: &buffer,
-        };
+        let stream = open_picked_reader(&mut env, activity)?;
         if let Some((index, platform, hash)) = cover {
             return library::set_cover(&host.root, &platform, &hash, stream)
                 .map(|pixels| Change::Cover(index, cover_pixels(pixels)));

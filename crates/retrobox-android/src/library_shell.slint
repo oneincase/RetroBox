@@ -7,7 +7,7 @@ import { PillButton } from "../../retrobox-ui/ui/components/pill_button.slint";
 import { Icon } from "../../retrobox-ui/ui/components/icon.slint";
 import { UiText } from "../../retrobox-ui/ui/state/helpers.slint";
 import {
-    LibraryGame, NetplaySeatInfo, NetplayRequestItem, NetplayRoomCard, NetplayRecommendGame,
+    LibraryGame, PairedDeviceItem, NetplaySeatInfo, NetplayRequestItem, NetplayRoomCard, NetplayRecommendGame,
 } from "../../retrobox-ui/ui/models.slint";
 
 export { BiosRow }
@@ -58,6 +58,7 @@ export component LibraryShell inherits Rectangle {
     in property <[int]> home-indices;
     in property <[GameRow]> results;
     in property <[PlatformStat]> platform-cards;
+    in property <[PlatformStat]> platform-chips;
     in-out property <string> query;
     in-out property <bool> recent;
     in-out property <bool> cover-auto: true;
@@ -75,6 +76,17 @@ export component LibraryShell inherits Rectangle {
     in-out property <int> size-index;
     in-out property <int> position-index;
     in-out property <int> opacity-index;
+    in-out property <bool> fullscreen-overlay: true;
+    in-out property <bool> avoid-cutout: false;
+    in-out property <bool> auto-hide-pad: true;
+    in-out property <int> screen-fill-mode: 0;
+    in-out property <bool> floating-stick: true;
+    in-out property <bool> claw-shoulders: false;
+    in-out property <bool> chord-bridge: true;
+    in-out property <int> diagonal-bias: 1;
+    in-out property <bool> idle-fade: true;
+    in-out property <int> haptic-level: 1;
+    in-out property <int> pad-theme: 1;
     in-out property <int> arcade-core: 0;
     in-out property <int> prompt-style: 0;
     in-out property <int> deadzone-pct: 15;
@@ -82,10 +94,18 @@ export component LibraryShell inherits Rectangle {
     in-out property <bool> rumble-enabled: true;
     in-out property <bool> motion-enabled: true;
     in-out property <bool> stick-motion: true;
+    in-out property <bool> perf-enabled: true;
+    in-out property <bool> reduce-motion: false;
+    in property <[PairedDeviceItem]> paired-devices: [];
+    in-out property <string> selected-paired-device-id: "";
+    in property <bool> paired-devices-probing: false;
     callback persist();
     callback edit-text(int);
     callback toggle-landscape();
     callback cancel-import();
+    callback sync-action(string);
+    callback refresh-paired-devices();
+    callback remove-paired-device(string);
     in property <string> status;
     in property <bool> busy;
     in property <bool> importing;
@@ -126,6 +146,7 @@ export component LibraryShell inherits Rectangle {
     callback inspect(int);
     callback launch(int, int);
     callback source(int) -> int;
+    callback sync-visible-covers(int, int);
     callback change(int, bool);
     callback remove(int, bool);
     callback cloud(int);
@@ -709,60 +730,49 @@ export component LibraryShell inherits Rectangle {
         strip-shell := Rectangle {
             x: 0px; y: 0px; width: max(120px, parent.width - 130px); height: 38px;
             border-radius: 19px; background: #091728B8; border-width: 1px; border-color: Theme.border-subtle;
-            property <[ { label: string, id: string } ]> lib-chips: [
-                { label: UiText.tx(root.is-english, "All", "全部"), id: "" },
-                { label: "NES", id: "nes" },
-                { label: "SNES", id: "snes" },
-                { label: "MD", id: "megadrive" },
-                { label: "CD", id: "segacd" },
-                { label: "32X", id: "32x" },
-                { label: "SS", id: "saturn" },
-                { label: "PC-FX", id: "pcfx" },
-                { label: "SMS", id: "sms" },
-                { label: "GG", id: "gg" },
-                { label: "GB/C", id: "gb" },
-                { label: "GBA", id: "gba" },
-                { label: "PCE", id: "pce" },
-                { label: "2600", id: "atari2600" },
-                { label: "WS", id: "wonderswan" },
-                { label: "NGP", id: "ngp" },
-                { label: UiText.tx(root.is-english, "Arcade", "街机"), id: "arcade" },
-                { label: "PS1", id: "ps1" },
-                { label: "NDS", id: "nds" },
-                { label: "N64", id: "n64" },
-                { label: "PSP", id: "psp" },
-                { label: "DC", id: "dreamcast" },
-                { label: "GC", id: "gc" },
-                { label: "3DS", id: "3ds" },
-                { label: "PS2", id: "ps2" },
-                { label: "Wii U", id: "wiiu" },
-                { label: "PSV", id: "psv" },
-                { label: "Flash", id: "flash" },
-                { label: "Java", id: "java" },
-            ];
-            property <length> pill-w: 58px;
-            property <length> all-w: 64px;
-            property <length> chip-gap: 4px;
-            property <length> strip-w: 8px + all-w + 28 * (pill-w + chip-gap);
             strip-flick := Flickable {
                 mouse-drag-pan-enabled: true;
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
-                content-width: max(self.width, strip-shell.strip-w);
+                content-width: max(self.width, chips-row.preferred-width);
                 content-height: parent.height;
-                for p[i] in strip-shell.lib-chips : Rectangle {
-                    property <bool> active: root.selected-platform == p.id;
-                    x: i == 0 ? 4px : (4px + strip-shell.all-w + strip-shell.chip-gap + (i - 1) * (strip-shell.pill-w + strip-shell.chip-gap));
-                    y: 3px; width: i == 0 ? strip-shell.all-w : strip-shell.pill-w; height: 32px;
-                    border-radius: 16px;
-                    background: active ? Theme.accent : (chip-ta.has-hover ? #FFFFFF1E : transparent);
-                    animate background { duration: Theme.anim-fast; }
-                    Text {
-                        width: parent.width - 8px; x: 4px; height: parent.height;
-                        text: p.label; font-size: 13px; font-weight: 700;
-                        color: active ? white : Theme.text-secondary;
-                        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                chips-row := HorizontalLayout {
+                    height: parent.height;
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    spacing: 4px;
+                    alignment: LayoutAlignment.start;
+
+                    Rectangle {
+                        property <bool> active: root.selected-platform == "";
+                        width: 64px; height: 32px;
+                        border-radius: 16px;
+                        background: active ? Theme.accent : (all-chip-ta.has-hover ? #FFFFFF1E : transparent);
+                        animate background { duration: Theme.anim-fast; }
+                        Text {
+                            width: parent.width - 8px; x: 4px; height: parent.height;
+                            text: UiText.tx(root.is-english, "All", "全部");
+                            font-size: 13px; font-weight: 700;
+                            color: active ? white : Theme.text-secondary;
+                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                        }
+                        all-chip-ta := TouchArea { clicked => { root.selected-platform = ""; } }
                     }
-                    chip-ta := TouchArea { clicked => { root.selected-platform = p.id; } }
+                    for p[i] in root.platform-chips : Rectangle {
+                        property <bool> active: root.selected-platform == p.id;
+                        width: max(58px, chip-lbl.preferred-width + 20px); height: 32px;
+                        border-radius: 16px;
+                        background: active ? Theme.accent : (chip-ta.has-hover ? #FFFFFF1E : transparent);
+                        animate background { duration: Theme.anim-fast; }
+                        chip-lbl := Text {
+                            x: 10px; height: parent.height;
+                            text: p.label; font-size: 13px; font-weight: 700;
+                            color: active ? white : Theme.text-secondary;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        chip-ta := TouchArea { clicked => { root.selected-platform = p.id; } }
+                    }
                 }
             }
             Rectangle {
@@ -771,7 +781,7 @@ export component LibraryShell inherits Rectangle {
                 background: @linear-gradient(90deg, #091728EE 0%, #09172800 100%);
             }
             Rectangle {
-                visible: strip-flick.content-x > strip-flick.width - strip-shell.strip-w + 1px;
+                visible: strip-flick.content-x > strip-flick.width - max(strip-flick.width, chips-row.preferred-width) + 1px;
                 x: parent.width - self.width; width: 32px; height: parent.height; border-radius: 19px;
                 background: @linear-gradient(90deg, #09172800 0%, #091728EE 100%);
             }
@@ -924,20 +934,27 @@ export component LibraryShell inherits Rectangle {
         }
     }
 
-    // ── PC-aligned Game Grid (touch-scrollable Flickable) ──
+    // ── PC-aligned Game Grid (viewport-virtualized Flickable) ──
     if (root.tab == 1 || root.tab == 3) && root.items.length > 0 : grid := Rectangle {
         x: root.side; y: root.head + 46px + root.search-band; width: root.inner-w;
         height: max(1px, root.body - 46px - root.search-band - (root.pad-mode ? 34px : 0px));
         property <int> cols: root.columns;
         property <length> pitch: (self.width + 14px) / self.cols;
+        property <int> total-rows: ceil(root.items.length / grid.cols);
+        property <int> first-vis-row: max(0, min(max(0, total-rows - 1), floor((-root.scroll) / root.row-height) - 1));
+        property <int> vis-rows: min(max(0, total-rows - first-vis-row), max(1, ceil(self.height / root.row-height)) + 3);
+        changed first-vis-row => {
+            root.sync-visible-covers(self.first-vis-row * grid.cols, (self.first-vis-row + self.vis-rows) * grid.cols);
+        }
 
         Flickable {
             mouse-drag-pan-enabled: true;
             width: parent.width; height: parent.height;
             content-width: self.width;
-            content-height: max(self.height, ceil(root.items.length / grid.cols) * root.row-height);
+            content-height: max(self.height, grid.total-rows * root.row-height);
             content-y <=> root.scroll;
-            for row[r] in ceil(root.items.length / parent.cols) : Rectangle {
+            for offset in grid.vis-rows : Rectangle {
+                property <int> r: grid.first-vis-row + offset;
                 y: r * root.row-height; width: parent.width; height: root.row-height;
                 for col[c] in grid.cols : Rectangle {
                     property <int> pos: r * grid.cols + c;
@@ -1286,6 +1303,17 @@ export component LibraryShell inherits Rectangle {
         landscape: root.landscape;
         size-index <=> root.size-index; position-index <=> root.position-index;
         opacity-index <=> root.opacity-index; recent <=> root.recent;
+        fullscreen-overlay <=> root.fullscreen-overlay;
+        avoid-cutout <=> root.avoid-cutout;
+        auto-hide-pad <=> root.auto-hide-pad;
+        screen-fill-mode <=> root.screen-fill-mode;
+        floating-stick <=> root.floating-stick;
+        claw-shoulders <=> root.claw-shoulders;
+        chord-bridge <=> root.chord-bridge;
+        diagonal-bias <=> root.diagonal-bias;
+        idle-fade <=> root.idle-fade;
+        haptic-level <=> root.haptic-level;
+        pad-theme <=> root.pad-theme;
         cover-auto <=> root.cover-auto;
         arcade-core <=> root.arcade-core;
         prompt-style <=> root.prompt-style;
@@ -1293,14 +1321,24 @@ export component LibraryShell inherits Rectangle {
         ps-swap <=> root.ps-swap;
         rumble-enabled <=> root.rumble-enabled;
         motion-enabled <=> root.motion-enabled;
+        stick-motion <=> root.stick-motion;
+        perf-enabled <=> root.perf-enabled;
+        reduce-motion <=> root.reduce-motion;
+        paired-devices: root.paired-devices;
+        selected-paired-device-id <=> root.selected-paired-device-id;
+        paired-devices-probing: root.paired-devices-probing;
         close => { root.dismiss-settings(); }
         persist-prefs => { root.persist(); }
         toggle-landscape => { root.toggle-landscape(); }
+        sync-action(act) => { root.sync-action(act); }
+        refresh-paired-devices => { root.refresh-paired-devices(); }
+        remove-paired-device(id) => { root.remove-paired-device(id); }
         browse => { root.dismiss-settings(); root.tab = 1; root.query = ""; root.search-open = false; }
         import-file => { root.dismiss-settings(); root.pick(); }
         import-folder => { root.dismiss-settings(); root.import-folder(); }
         refresh-covers => { root.refresh-covers(); }
         open-input-mapper => { root.open-input-mapper(root.selected-platform); }
+        open-gfx => { root.open-gfx(-2); }
         step-volume(d) => { root.step-volume(d); }
         toggle-mute => { root.toggle-mute(); }
         cycle-bios-filter(d) => { root.cycle-bios-filter(d); }

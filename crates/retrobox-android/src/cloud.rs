@@ -16,12 +16,251 @@ use retrobox_sync::{
 use slint::{ModelRc, SharedString, VecModel, Weak};
 use std::{
     path::Path,
-    sync::{atomic::Ordering, mpsc},
+    sync::{atomic::Ordering, mpsc, Mutex, OnceLock},
+    time::Duration,
 };
+use super::PairedDeviceItem;
 
 const ACCOUNT: &str = "android-webdav-v1";
 const LOCKED: &str = "安全存储不可用，请解锁设备后重试";
 const CANCEL: &str = "已取消，同步未执行";
+
+static PRESENCE_SERVER: OnceLock<Mutex<Option<pairing::PresenceServer>>> = OnceLock::new();
+static LOCAL_META: OnceLock<Mutex<Option<pairing::PeerMeta>>> = OnceLock::new();
+static PROBE_QUEUE: OnceLock<mpsc::SyncSender<(std::sync::Arc<Host>, Weak<StartupWindow>)>> =
+    OnceLock::new();
+
+fn device_model_name(host: &Host) -> String {
+    if let Ok(mut env) = host.vm.attach_current_thread() {
+        if let Ok(val) = env.get_static_field("android/os/Build", "MODEL", "Ljava/lang/String;") {
+            if let Ok(obj) = val.l() {
+                if !obj.is_null() {
+                    if let Ok(jstr) = env.get_string((&obj).into()) {
+                        let s: String = jstr.into();
+                        if !s.trim().is_empty() {
+                            return s.trim().chars().take(40).collect();
+                        }
+                    }
+                }
+            }
+        }
+        let _ = env.exception_clear();
+    }
+    "RetroBox Android".to_owned()
+}
+
+fn read_pairing_key_hex(host: &Host) -> Option<String> {
+    let mut env = host.vm.attach_current_thread().ok()?;
+    let store = match retrobox_platform::credentials::default_store(&mut env, host.activity.as_obj()) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = env.exception_clear();
+            return None;
+        }
+    };
+    store
+        .get(pairing::KEY)
+        .ok()
+        .flatten()
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn ensure_presence_and_meta(host: &Host) -> (pairing::PeerMeta, Option<String>) {
+    let active_key = read_pairing_key_hex(host);
+    let sync_dir = host.root.join("sync");
+    let srv_lock = PRESENCE_SERVER.get_or_init(|| Mutex::new(None));
+    let meta_lock = LOCAL_META.get_or_init(|| Mutex::new(None));
+    let mut srv_guard = srv_lock.lock().unwrap();
+    let mut meta_guard = meta_lock.lock().unwrap();
+    if srv_guard.is_none() {
+        let model = device_model_name(host);
+        let seed = pairing::ensure_local_identity(
+            &sync_dir,
+            &model,
+            "Android",
+            pairing::PRESENCE_PORT,
+        );
+        if let Some(srv) = pairing::PresenceServer::start(
+            seed.clone(),
+            active_key.clone(),
+            pairing::PRESENCE_PORT,
+        ) {
+            *meta_guard = Some(pairing::PeerMeta {
+                presence_port: srv.port(),
+                ..seed
+            });
+            *srv_guard = Some(srv);
+        } else {
+            *meta_guard = Some(seed);
+        }
+    } else if let Some(srv) = srv_guard.as_ref() {
+        srv.update_key(active_key.clone());
+    }
+    let meta = meta_guard.clone().unwrap_or_else(|| {
+        pairing::ensure_local_identity(&sync_dir, "RetroBox Android", "Android", pairing::PRESENCE_PORT)
+    });
+    (meta, active_key)
+}
+
+pub(super) fn refresh_presence_key(host: &Host) {
+    let _ = ensure_presence_and_meta(host);
+}
+
+fn format_last_seen_mobile(unix_s: u64, en: bool) -> String {
+    if unix_s == 0 {
+        return if en { "Just paired".into() } else { "刚刚配对".into() };
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let delta = now.saturating_sub(unix_s);
+    if delta < 45 {
+        if en { "Just now".into() } else { "刚刚".into() }
+    } else if delta < 3_600 {
+        let m = (delta / 60).max(1);
+        if en { format!("{m}m ago") } else { format!("{m} 分钟前") }
+    } else if delta < 86_400 {
+        let h = (delta / 3_600).max(1);
+        if en { format!("{h}h ago") } else { format!("{h} 小时前") }
+    } else {
+        let d = (delta / 86_400).max(1);
+        if en { format!("{d}d ago") } else { format!("{d} 天前") }
+    }
+}
+
+pub(super) fn publish_paired_devices_blocking(host: &Host, ui: &Weak<StartupWindow>) {
+    let sync_dir = host.root.join("sync");
+    let (meta, active_key) = ensure_presence_and_meta(host);
+    let mut records = pairing::load_paired_devices(&sync_dir);
+    let statuses = pairing::probe_paired_devices(
+        &meta.device_id,
+        active_key.as_deref(),
+        &mut records,
+        Duration::from_millis(380),
+    );
+    if statuses.iter().any(|s| s.online) {
+        let _ = pairing::save_paired_devices(&sync_dir, &records);
+    }
+    let _ = ui.upgrade_in_event_loop(move |w| {
+        let en = w.get_is_english();
+        let items: Vec<PairedDeviceItem> = statuses
+            .iter()
+            .map(|st| {
+                let status_text = if st.online {
+                    match st.rtt_ms {
+                        Some(ms) => if en { format!("Online · {ms} ms") } else { format!("在线 · {ms} ms") },
+                        None => if en { "Online".into() } else { "在线".into() },
+                    }
+                } else if en {
+                    "Offline".into()
+                } else {
+                    "离线".into()
+                };
+                let ip = if st.record.last_ip.is_empty() {
+                    if en { "LAN".into() } else { "局域网".into() }
+                } else {
+                    st.record.last_ip.clone()
+                };
+                let detail_text = format!(
+                    "{ip} · {} {}",
+                    if en { "Active" } else { "活跃" },
+                    format_last_seen_mobile(st.record.last_seen_unix_s, en)
+                );
+                PairedDeviceItem {
+                    device_id: st.record.device_id.clone().into(),
+                    device_name: st.record.device_name.clone().into(),
+                    platform: st.record.platform.clone().into(),
+                    last_ip: st.record.last_ip.clone().into(),
+                    role: st.record.role.clone().into(),
+                    status_text: status_text.into(),
+                    detail_text: detail_text.into(),
+                    online: st.online,
+                    rtt_ms: st.rtt_ms.map(|v| v as i32).unwrap_or(-1),
+                }
+            })
+            .collect();
+        let sel = w.get_selected_paired_device_id().to_string();
+        if !items.iter().any(|i| i.device_id.as_str() == sel) {
+            w.set_selected_paired_device_id(
+                items.first().map(|i| i.device_id.clone()).unwrap_or_default(),
+            );
+        }
+        w.set_paired_devices(ModelRc::new(VecModel::from(items)));
+        w.set_paired_devices_probing(false);
+    });
+}
+
+pub(super) fn schedule_paired_probe(host: &std::sync::Arc<Host>, ui: &Weak<StartupWindow>) {
+    let tx = PROBE_QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<(std::sync::Arc<Host>, Weak<StartupWindow>)>(1);
+        let _ = std::thread::Builder::new()
+            .name("retro-pair-probe".into())
+            .spawn(move || {
+                for (h, w) in rx {
+                    if h.destroyed.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    publish_paired_devices_blocking(&h, &w);
+                }
+            });
+        tx
+    });
+    let _ = tx.try_send((host.clone(), ui.clone()));
+}
+
+pub(super) fn remove_paired_peer(
+    host: &Host,
+    ui: &Weak<StartupWindow>,
+    device_id: &str,
+) -> Result<String, String> {
+    let mut env = host.vm.attach_current_thread().map_err(|_| LOCKED)?;
+    let store = retrobox_platform::credentials::default_store(&mut env, host.activity.as_obj())
+        .map_err(|_| {
+            let _ = env.exception_clear();
+            LOCKED
+        })?;
+    let root = host.root.join("sync");
+    let (removed, _remaining) = pairing::remove_paired_device(&root, device_id)?;
+    let name = removed
+        .as_ref()
+        .map(|d| d.device_name.clone())
+        .unwrap_or_else(|| device_id.to_owned());
+    let mut rotated_saves = None;
+    if store.get(pairing::KEY).ok().flatten().is_some() {
+        if let Ok(Some(encoded)) = store.get(ACCOUNT) {
+            if let Ok([url, user, password]) = serde_json::from_str::<[String; 3]>(&encoded) {
+                rotated_saves = Some(WebDavProvider::rotate_pairing_key(
+                    &store, &root, &url, user, password,
+                )?);
+            }
+        }
+        if rotated_saves.is_none() {
+            if retrobox_sync::sync::rotation_pending(&store).map_err(|_| LOCKED)? {
+                return Err("请先配置原 WebDAV 并完成密钥轮换".into());
+            }
+            pairing::rotate_key(&store)?;
+        }
+    }
+    publish_paired_devices_blocking(host, ui);
+    let en = host.is_english.load(Ordering::Acquire);
+    Ok(match rotated_saves {
+        Some(n) => {
+            if en {
+                format!("Removed {name} · key rotated ({n} cloud saves verified)")
+            } else {
+                format!("已移除「{name}」并轮换密钥（已校验 {n} 份云存档）")
+            }
+        }
+        None => {
+            if en {
+                format!("Removed {name} · sync key rotated")
+            } else {
+                format!("已移除「{name}」并轮换同步密钥")
+            }
+        }
+    })
+}
 
 fn set_secure_window(host: &Host, secure: bool) {
     let Ok(mut env) = host.vm.attach_current_thread() else {
@@ -145,6 +384,23 @@ pub fn run(
     ui: &Weak<StartupWindow>,
     target: Option<(String, String, String)>,
 ) -> Result<String, String> {
+    run_with_action(host, ui, target, None)
+}
+
+pub(super) fn run_direct_action(
+    host: &Host,
+    ui: &Weak<StartupWindow>,
+    action: &str,
+) -> Result<String, String> {
+    run_with_action(host, ui, None, Some(action))
+}
+
+fn run_with_action(
+    host: &Host,
+    ui: &Weak<StartupWindow>,
+    target: Option<(String, String, String)>,
+    direct_action: Option<&str>,
+) -> Result<String, String> {
     let mut slot = 0;
     if let Some((platform, hash, title)) = &target {
         let choice = prompt(host, ui, "slots", title, "", &[])?;
@@ -204,19 +460,31 @@ pub fn run(
         })?;
     let root = host.root.join("sync");
     if target.is_none() {
-        let action = prompt(host, ui, "sync-hub", "", "", &[])?;
-        match action[0].as_str() {
+        let action_choice = match direct_action {
+            Some(act) => act.to_owned(),
+            None => prompt(host, ui, "sync-hub", "", "", &[])?
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+        };
+        let (local_meta, _) = ensure_presence_and_meta(host);
+        match action_choice.as_str() {
             "pair" => {
                 let form = prompt(host, ui, "pair", "", "", &[])?;
                 if form.len() != 3 {
                     return Err(CANCEL.into());
                 }
-                pairing::join(form[0].trim(), form[2].trim(), &store).map_err(|e| match e {
-                    "storage" => LOCKED,
-                    "different" => "已配对其他设备，请点击「更新桌面配对码」或先解除本机配对",
-                    _ => "配对失败，请检查局域网地址和配对码",
-                })?;
+                let rec = pairing::join_with_meta(form[0].trim(), form[2].trim(), &store, &local_meta)
+                    .map_err(|e| match e {
+                        "storage" => LOCKED,
+                        "different" => "已配对其他设备，请点击「更新桌面配对码」或先解除本机配对",
+                        _ => "配对失败，请检查局域网地址和配对码",
+                    })?;
                 key(&store)?;
+                if let Some(rec) = rec {
+                    let _ = pairing::upsert_paired_device(&root, rec);
+                }
+                publish_paired_devices_blocking(host, ui);
                 return Ok("已配对，请配置 WebDAV".into());
             }
             "rejoin" => {
@@ -251,12 +519,16 @@ pub fn run(
                     }
                 }
                 let temp = EphemeralStore::default();
-                pairing::join(form[0].trim(), form[2].trim(), &temp).map_err(|_| {
-                    "更新配对失败，原配对密钥已保留，请检查地址与配对码"
-                })?;
+                let rec = pairing::join_with_meta(form[0].trim(), form[2].trim(), &temp, &local_meta)
+                    .map_err(|_| "更新配对失败，原配对密钥已保留，请检查地址与配对码")?;
                 let next_key = temp.get(pairing::KEY).map_err(|_| LOCKED)?.ok_or(LOCKED)?;
                 pairing::unpair(&store).map_err(|_| LOCKED)?;
                 store.set(pairing::KEY, &next_key).map_err(|_| LOCKED)?;
+                let _ = pairing::clear_paired_devices(&root);
+                if let Some(rec) = rec {
+                    let _ = pairing::upsert_paired_device(&root, rec);
+                }
+                publish_paired_devices_blocking(host, ui);
                 return Ok("已更新桌面配对密钥".into());
             }
             "rotate" => {
@@ -268,12 +540,22 @@ pub fn run(
                 let [url, user, password]: [String; 3] =
                     serde_json::from_str(&encoded).map_err(|_| LOCKED)?;
                 let count = WebDavProvider::rotate_pairing_key(&store, &root, &url, user, password)?;
+                publish_paired_devices_blocking(host, ui);
                 return Ok(format!("配对密钥轮换完成，已校验 {count} 份云存档"));
             }
             "remove" => {
                 prompt(host, ui, "remove", "", "", &[])?;
                 store.delete(ACCOUNT).map_err(|_| LOCKED)?;
                 pairing::unpair(&store).map_err(|_| LOCKED)?;
+                let _ = pairing::clear_paired_devices(&root);
+                publish_paired_devices_blocking(host, ui);
+                return Ok("本机已解除配对，保留本地存档".into());
+            }
+            "remove-now" => {
+                store.delete(ACCOUNT).map_err(|_| LOCKED)?;
+                pairing::unpair(&store).map_err(|_| LOCKED)?;
+                let _ = pairing::clear_paired_devices(&root);
+                publish_paired_devices_blocking(host, ui);
                 return Ok("本机已解除配对，保留本地存档".into());
             }
             "account" => {

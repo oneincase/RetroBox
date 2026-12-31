@@ -1,7 +1,7 @@
 //! 移动端画面与着色器管线：复用 `retrobox_video::graphics`（`display-v2.json`、
 //! 14 种复古着色器、比例/整数缩放、最近邻/双线性及 3D 核心内部分辨率与 PSP 参数）。
 use crate::platforms;
-use retrobox_video::graphics::{self, cpu_render, effects, test_card, Job, Options, Picture, Profiles};
+use retrobox_video::graphics::{cpu_render, effects, test_card, Job, Options, Picture, Profiles};
 use std::{io, path::Path, sync::Arc};
 
 const DISPLAY_FILE: &str = "display-v2.json";
@@ -55,7 +55,103 @@ pub fn save_profiles(root: &Path, profiles: &Profiles) -> io::Result<()> {
     profiles.write(&root.join(DISPLAY_FILE))
 }
 
-/// 移动端无桌面 超分辨率/插帧 选项，PSP 共 15 行（含各向异性/xBRZ/MSAA），其余平台共 12 行。
+/// Android 端视口填充计算：`0=智能满屏(4:3等比占满高/宽屏全铺)`, `1=严格等比`, `2=微裁切铺满(<=6%)`, `3=全屏拉伸`。
+/// 返回 `(额外上下裁切总像素, [display_w, display_h])`。
+pub fn mobile_viewport(
+    src: [u32; 2],
+    area: [u32; 2],
+    o: Options,
+    aspect: f32,
+    fill_mode: u8,
+    touch_locked: bool,
+) -> (u32, [u32; 2]) {
+    let aw = area[0].max(1);
+    let ah = area[1].max(1);
+    let w = src[0].saturating_sub(2 * o.crop).max(1) as f32;
+    let h = src[1].saturating_sub(2 * o.crop).max(1) as f32;
+    let area_ratio = aw as f32 / ah as f32;
+    let core_dar = if aspect.is_finite() && aspect > 0.0 {
+        aspect
+    } else {
+        w / h
+    };
+
+    if o.aspect == 3 || fill_mode == 3 {
+        return (0, [aw, ah]);
+    }
+
+    let base_dar = match o.aspect {
+        1 => core_dar,
+        2 => 4.0 / 3.0,
+        0 => w / h,
+        _ => core_dar.max(w / h),
+    };
+
+    if fill_mode == 0 && o.aspect == 4 && o.zoom < 2 && !touch_locked && area_ratio >= 1.25 && base_dar >= 1.48 {
+        return (0, [aw, ah]);
+    }
+
+    let mut extra_crop_y = 0u32;
+    let mut eff_h = h;
+    let mut target_w = h * base_dar;
+
+    if fill_mode == 2 && !touch_locked && o.zoom < 2 && w > h && area_ratio > base_dar {
+        // 最多裁切上下合计 6% 像素，使 4:3/16:9 画面在全面屏进一步拓宽而不变形
+        let desired_h = (target_w / area_ratio).max(1.0);
+        let min_h = (h * 0.94).max(1.0);
+        let clamped_h = desired_h.clamp(min_h, h);
+        let cut = ((h - clamped_h).floor() as u32) & !1;
+        if cut >= 2 && (h as u32) > cut + 8 {
+            extra_crop_y = cut;
+            eff_h = (h as u32 - cut) as f32;
+        }
+    }
+
+    if fill_mode == 1 && o.aspect == 4 && o.zoom == 1 {
+        // 严格等比模式下若未显式切倍率，同样以等比占满可用边为目标
+        let fit = (aw as f32 / target_w).min(ah as f32 / eff_h);
+        return (
+            extra_crop_y,
+            [
+                (target_w * fit).round().max(1.0) as u32,
+                (eff_h * fit).round().max(1.0) as u32,
+            ],
+        );
+    }
+
+    if o.aspect == 4 && o.zoom <= 1 {
+        let fit = (aw as f32 / target_w).min(ah as f32 / eff_h);
+        return (
+            extra_crop_y,
+            [
+                (target_w * fit).round().max(1.0) as u32,
+                (eff_h * fit).round().max(1.0) as u32,
+            ],
+        );
+    }
+
+    target_w = match o.aspect {
+        1 => core_dar * eff_h,
+        2 => (4.0 / 3.0) * eff_h,
+        _ => eff_h * base_dar,
+    };
+    let fit = (aw as f32 / target_w).min(ah as f32 / eff_h);
+    let scale = match o.zoom {
+        0 => fit,
+        _ if fit < 1.0 => fit,
+        1 => fit.floor(),
+        n => fit.floor().min((n - 1) as f32),
+    };
+    (
+        extra_crop_y,
+        [
+            (target_w * scale).round().max(1.0) as u32,
+            (eff_h * scale).round().max(1.0) as u32,
+        ],
+    )
+}
+
+    /// 移动端无桌面 超分辨率/插帧 选项，PSP 共 15 行（含各向异性/xBRZ/MSAA），其余平台共 12 行。
 pub fn format_values(
     profiles: &Profiles,
     scope: &str,
@@ -72,9 +168,9 @@ pub fn format_values(
         platforms::find(p).map_or_else(|| p.to_ascii_uppercase(), |m| m.badge.to_owned())
     };
     let ratios = if english {
-        ["Original", "Core", "4:3", "Stretch", "Wide Fill"]
+        ["Original", "Core", "4:3", "Stretch", "Smart Full"]
     } else {
-        ["原始比例", "核心推荐", "4:3", "拉伸铺满", "横屏铺满"]
+        ["原始比例", "核心推荐", "4:3", "拉伸铺满", "智能满屏"]
     };
     let zoom_txt = match o.zoom {
         0 => if english { "Fit" } else { "适应窗口" }.to_owned(),
@@ -206,6 +302,34 @@ pub fn adjust_row(
     draft.effective(scope, next_p).normalize(next_p == "nds")
 }
 
+/// 根据热控档位渐进式收敛滤镜与 3D 渲染分辨率，防止高温持续降频抖动。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn apply_thermal_tier(
+    mut opts: Options,
+    tier: retrobox_video::enhance::EnhanceTier,
+    platform: &str,
+) -> Options {
+    use retrobox_video::enhance::EnhanceTier;
+    match tier {
+        EnhanceTier::Full => {}
+        EnhanceTier::SrOnly => {
+            if effects::temporal(opts.effect) {
+                opts.effect = 0;
+            }
+        }
+        EnhanceTier::Lightweight => {
+            opts.effect = 0;
+            opts.internal = opts.internal.min(1);
+        }
+        EnhanceTier::SafeBaseline => {
+            opts.effect = 0;
+            opts.linear = false;
+            opts.internal = 1;
+        }
+    }
+    opts.normalize(platform == "nds")
+}
+
 /// 将 `Options` 中的 PSP / N64 / PS1 / PCE 核心内部画质设置热写入当前全局选项表（游戏重开或支持热刷新时生效）。
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn apply_runtime_core_options(platform: &str, opts: Options) {
@@ -240,6 +364,7 @@ pub fn apply_runtime_core_options(platform: &str, opts: Options) {
 pub struct FrameProcessor {
     generation: u64,
     last_effect: u32,
+    buf_pool: Vec<Arc<Vec<u8>>>,
 }
 
 impl FrameProcessor {
@@ -247,6 +372,96 @@ impl FrameProcessor {
     pub fn reset(&mut self) {
         self.generation = 0;
         self.last_effect = 0;
+        self.buf_pool.clear();
+    }
+
+    fn take_pooled_buf(&mut self, need: usize) -> Vec<u8> {
+        let mut pooled_idx = None;
+        for (idx, arc) in self.buf_pool.iter().enumerate() {
+            if Arc::strong_count(arc) == 1 {
+                pooled_idx = Some(idx);
+                break;
+            }
+        }
+        let mut buf = pooled_idx
+            .map(|idx| self.buf_pool.swap_remove(idx))
+            .and_then(|arc| Arc::try_unwrap(arc).ok())
+            .unwrap_or_default();
+        if buf.len() != need {
+            buf.resize(need, 0);
+        }
+        buf
+    }
+
+    fn finish_pooled_buf(&mut self, buf: Vec<u8>) -> Arc<Vec<u8>> {
+        let arc = Arc::new(buf);
+        if self.buf_pool.len() < 4 {
+            self.buf_pool.push(Arc::clone(&arc));
+        }
+        arc
+    }
+
+    /// 计算裁剪后的可见矩形 `(x0, y0, vis_w, vis_h)`，不分配任何像素缓冲。
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn compute_crop_rect(w: u32, h: u32, crop: u32, extra_cut_y: u32) -> (u32, u32, u32, u32) {
+        let has_xy_crop = crop > 0 && w > 2 * crop && h > 2 * crop;
+        let vw = if has_xy_crop { w - 2 * crop } else { w };
+        let vh0 = if has_xy_crop { h - 2 * crop } else { h };
+        let has_vert = extra_cut_y >= 2 && vh0 > extra_cut_y + 4;
+        let x0 = if has_xy_crop { crop } else { 0 };
+        let y0 = (if has_xy_crop { crop } else { 0 })
+            + if has_vert { extra_cut_y / 2 } else { 0 };
+        let vh = if has_vert { vh0 - extra_cut_y } else { vh0 };
+        (x0, y0, vw, vh)
+    }
+
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn crop_clip_rect(
+        w: u32,
+        h: u32,
+        crop: u32,
+        extra_cut_y: u32,
+    ) -> [i32; 4] {
+        let (x0, y0, vw, vh) = compute_crop_rect(w, h, crop, extra_cut_y);
+        if (x0, y0, vw, vh) != (0, 0, w, h) {
+            [x0 as i32, y0 as i32, vw as i32, vh as i32]
+        } else {
+            [0, 0, 0, 0]
+        }
+    }
+
+    fn crop_combined_raw(
+        &mut self,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        crop: u32,
+        extra_cut_y: u32,
+    ) -> Option<(Vec<u8>, u32, u32)> {
+        if rgba.len() != w as usize * h as usize * 4 {
+            return None;
+        }
+        let (x0_u, y0_u, vw, vh) = compute_crop_rect(w, h, crop, extra_cut_y);
+        if (x0_u, y0_u, vw, vh) == (0, 0, w, h) {
+            return None;
+        }
+        let x0 = x0_u as usize;
+        let y0 = y0_u as usize;
+        let need = vw as usize * vh as usize * 4;
+        let mut out = self.take_pooled_buf(need);
+        if x0 == 0 && vw == w {
+            let start = y0 * vw as usize * 4;
+            out.copy_from_slice(&rgba[start..start + need]);
+        } else {
+            let src_stride = w as usize * 4;
+            let dst_stride = vw as usize * 4;
+            for row in 0..vh as usize {
+                let s = (y0 + row) * src_stride + x0 * 4;
+                let d = row * dst_stride;
+                out[d..d + dst_stride].copy_from_slice(&rgba[s..s + dst_stride]);
+            }
+        }
+        Some((out, vw, vh))
     }
 
     /// 处理单帧游戏像素：应用裁剪与复古着色器，并输出视口目标尺寸及采样标志。
@@ -262,32 +477,124 @@ impl FrameProcessor {
         speed: u32,
         original: bool,
     ) -> (Arc<Vec<u8>>, u32, u32, u32, u32, bool) {
-        let (mut buf, w, h, dw, dh, nearest) = self.render(rgba, src_w, src_h, area, aspect, opts, speed, original);
-        if !original && opts.color != Default::default() {
-            opts.color.apply(Arc::make_mut(&mut buf).as_mut_slice());
-        }
-        (buf, w, h, dw, dh, nearest)
+        self.process_for_mobile(rgba, src_w, src_h, area, aspect, opts, speed, original, 1, false)
     }
 
-    fn render(
-        &mut self, rgba: &Arc<Vec<u8>>, src_w: u32, src_h: u32, area: [u32; 2],
-        aspect: f32, opts: Options, speed: u32, original: bool,
+    pub fn process_for_mobile(
+        &mut self,
+        rgba: &Arc<Vec<u8>>,
+        src_w: u32,
+        src_h: u32,
+        area: [u32; 2],
+        aspect: f32,
+        opts: Options,
+        speed: u32,
+        original: bool,
+        fill_mode: u8,
+        touch_locked: bool,
     ) -> (Arc<Vec<u8>>, u32, u32, u32, u32, bool) {
+        let (buf, w, h, dw, dh, near, _) = self.process_for_mobile_inner(
+            rgba, src_w, src_h, area, aspect, opts, speed, original, fill_mode, touch_locked, false,
+        );
+        (buf, w, h, dw, dh, near)
+    }
+
+    /// 带 Slint `source-clip` 零拷贝矩形的移动帧处理：当 `effect == 0 && color == Default` 时
+    /// 直接透传原始像素与 `[clip_x, clip_y, clip_w, clip_h]`，跳过 CPU 裁切逐行拷贝。
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn process_for_mobile_clipped(
+        &mut self,
+        rgba: &Arc<Vec<u8>>,
+        src_w: u32,
+        src_h: u32,
+        area: [u32; 2],
+        aspect: f32,
+        opts: Options,
+        speed: u32,
+        original: bool,
+        fill_mode: u8,
+        touch_locked: bool,
+    ) -> (Arc<Vec<u8>>, u32, u32, u32, u32, bool, [i32; 4]) {
+        self.process_for_mobile_inner(
+            rgba, src_w, src_h, area, aspect, opts, speed, original, fill_mode, touch_locked, true,
+        )
+    }
+
+    fn process_for_mobile_inner(
+        &mut self,
+        rgba: &Arc<Vec<u8>>,
+        src_w: u32,
+        src_h: u32,
+        area: [u32; 2],
+        aspect: f32,
+        opts: Options,
+        speed: u32,
+        original: bool,
+        fill_mode: u8,
+        touch_locked: bool,
+        allow_clip: bool,
+    ) -> (Arc<Vec<u8>>, u32, u32, u32, u32, bool, [i32; 4]) {
         if src_w == 0 || src_h == 0 || rgba.is_empty() {
-            return (Arc::clone(rgba), src_w, src_h, area[0].max(1), area[1].max(1), true);
+            return (
+                Arc::clone(rgba),
+                src_w,
+                src_h,
+                area[0].max(1),
+                area[1].max(1),
+                true,
+                [0, 0, 0, 0],
+            );
         }
         let crop = if original { 0 } else { opts.crop };
-        let (cropped, vw, vh) = graphics::crop_rgba_bytes(rgba, src_w, src_h, crop);
-        let [disp_w, disp_h] = graphics::viewport(
+        let (extra_cut_y, [disp_w, disp_h]) = mobile_viewport(
             [src_w, src_h],
             area,
             Options { crop, ..opts },
             aspect,
+            fill_mode,
+            touch_locked,
         );
+        let cut_y = if original { 0 } else { extra_cut_y };
+        let apply_color = !original && opts.color != Default::default();
         let nearest = original || !opts.linear;
         let temporal_disabled = effects::temporal(opts.effect) && speed > 1;
-        if original || opts.effect == 0 || opts.strength == 0 || temporal_disabled {
-            return (cropped, vw, vh, disp_w, disp_h, nearest);
+        let shader_inactive = original || opts.effect == 0 || opts.strength == 0 || temporal_disabled;
+
+        if shader_inactive && !apply_color && allow_clip {
+            let clip = crop_clip_rect(src_w, src_h, crop, cut_y);
+            return (
+                Arc::clone(rgba),
+                src_w,
+                src_h,
+                disp_w,
+                disp_h,
+                nearest,
+                clip,
+            );
+        }
+
+        let cropped_raw = self.crop_combined_raw(rgba, src_w, src_h, crop, cut_y);
+        let (vw, vh) = cropped_raw
+            .as_ref()
+            .map_or((src_w, src_h), |(_, w, h)| (*w, *h));
+
+        if shader_inactive {
+            let out_arc = match cropped_raw {
+                Some((mut cropped, _, _)) => {
+                    if apply_color {
+                        opts.color.apply(&mut cropped);
+                    }
+                    self.finish_pooled_buf(cropped)
+                }
+                None if apply_color => {
+                    let mut pooled = self.take_pooled_buf(rgba.len());
+                    pooled.copy_from_slice(rgba);
+                    opts.color.apply(&mut pooled);
+                    self.finish_pooled_buf(pooled)
+                }
+                None => Arc::clone(rgba),
+            };
+            return (out_arc, vw, vh, disp_w, disp_h, nearest, [0, 0, 0, 0]);
         }
 
         // 选择兼具清晰度与帧率的着色器网格尺寸（限制 <= 512k 像素以保障手机 60fps）。
@@ -301,9 +608,31 @@ impl FrameProcessor {
             rh = ((rh as f64 * ratio).round() as u32).max(vh.min(disp_h)).max(1);
         }
 
-        if !effects::active(opts.effect, opts.strength, [vw, vh], [rw, rh]) {
-            return (cropped, vw, vh, disp_w, disp_h, nearest);
-        }
+        let cropped_arc = match cropped_raw {
+            Some((mut cropped, _, _)) => {
+                if !effects::active(opts.effect, opts.strength, [vw, vh], [rw, rh]) {
+                    if apply_color {
+                        opts.color.apply(&mut cropped);
+                    }
+                    return (self.finish_pooled_buf(cropped), vw, vh, disp_w, disp_h, nearest, [0, 0, 0, 0]);
+                }
+                self.finish_pooled_buf(cropped)
+            }
+            None => {
+                if !effects::active(opts.effect, opts.strength, [vw, vh], [rw, rh]) {
+                    let out_arc = if apply_color {
+                        let mut pooled = self.take_pooled_buf(rgba.len());
+                        pooled.copy_from_slice(rgba);
+                        opts.color.apply(&mut pooled);
+                        self.finish_pooled_buf(pooled)
+                    } else {
+                        Arc::clone(rgba)
+                    };
+                    return (out_arc, vw, vh, disp_w, disp_h, nearest, [0, 0, 0, 0]);
+                }
+                Arc::clone(rgba)
+            }
+        };
 
         if self.last_effect != opts.effect {
             self.generation = 0;
@@ -312,7 +641,7 @@ impl FrameProcessor {
         self.generation = self.generation.wrapping_add(1);
 
         let job = Job {
-            data: Arc::clone(&cropped),
+            data: Arc::clone(&cropped_arc),
             params: [
                 vw,
                 vh,
@@ -326,12 +655,35 @@ impl FrameProcessor {
             generation: self.generation,
         };
         match cpu_render(&job) {
-            Some(pixels) if pixels.len() == rw as usize * rh as usize * 4 => {
-                (Arc::new(pixels), rw, rh, disp_w, disp_h, nearest)
+            Some(mut pixels) if pixels.len() == rw as usize * rh as usize * 4 => {
+                if apply_color {
+                    opts.color.apply(&mut pixels);
+                }
+                (self.finish_pooled_buf(pixels), rw, rh, disp_w, disp_h, nearest, [0, 0, 0, 0])
             }
-            _ => (cropped, vw, vh, disp_w, disp_h, nearest),
+            _ => {
+                let out_arc = if apply_color {
+                    let mut pooled = self.take_pooled_buf(cropped_arc.len());
+                    pooled.copy_from_slice(&cropped_arc);
+                    opts.color.apply(&mut pooled);
+                    self.finish_pooled_buf(pooled)
+                } else {
+                    cropped_arc
+                };
+                (out_arc, vw, vh, disp_w, disp_h, nearest, [0, 0, 0, 0])
+            }
         }
     }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn compute_crop_rect(w: u32, h: u32, crop: u32, extra_cut_y: u32) -> (u32, u32, u32, u32) {
+    FrameProcessor::compute_crop_rect(w, h, crop, extra_cut_y)
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn crop_clip_rect(w: u32, h: u32, crop: u32, extra_cut_y: u32) -> [i32; 4] {
+    FrameProcessor::crop_clip_rect(w, h, crop, extra_cut_y)
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -368,6 +720,7 @@ pub fn render_preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use retrobox_video::graphics;
 
     #[test]
     fn mobile_display_profiles_round_trip_and_adjust_rows() {
@@ -497,5 +850,88 @@ mod tests {
             let reset_opts = adjust_row(&mut profiles, &mut scope, plat, None, 12, 1);
             assert_eq!(reset_opts.anisotropy, 0);
         }
+    }
+
+    #[test]
+    fn mobile_smart_fullscreen_preserves_classic_aspect_and_fills_widescreen() {
+        let smart = graphics::platform_default("nes");
+        // 20:9 手机横屏，NES 256x240 (4:3 DAR=1.333) 默认 100% 占满高度等比呈现，不被拉伸为 20:9
+        let (cut, [w, h]) = mobile_viewport([256, 240], [2400, 1080], smart, 4.0 / 3.0, 0, false);
+        assert_eq!(cut, 0);
+        assert_eq!(h, 1080);
+        assert!((w as i32 - 1440).abs() <= 2);
+
+        // GB 160x144 默认即使带有 zoom=1，智能满屏下也占满高度而非缩成小方块
+        let gb_def = graphics::platform_default("gb");
+        let (_, [gw, gh]) = mobile_viewport([160, 144], [2400, 1080], gb_def, 10.0 / 9.0, 0, false);
+        assert_eq!(gh, 1080);
+        assert!((gw as i32 - 1200).abs() <= 2);
+
+        // 16:9 / 3:2 宽屏平台 (PSP 480x272 / GBA 240x160) 默认全屏铺满
+        let psp_def = graphics::platform_default("psp");
+        let (_, [pw, ph]) = mobile_viewport([480, 272], [2400, 1080], psp_def, 16.0 / 9.0, 0, false);
+        assert_eq!((pw, ph), (2400, 1080));
+        let gba_def = graphics::platform_default("gba");
+        let (_, [aw, ah]) = mobile_viewport([240, 160], [2400, 1080], gba_def, 1.5, 0, false);
+        assert_eq!((aw, ah), (2400, 1080));
+
+        // Micro-Crop Fill (<=6%) 在不拉伸的前提下放大宽度，裁切不超过 6%
+        let mut proc = FrameProcessor::default();
+        let src = Arc::new(vec![128u8; 320 * 240 * 4]);
+        let (cropped_px, cw, ch, dw, dh, _) =
+            proc.process_for_mobile(&src, 320, 240, [2400, 1080], 4.0 / 3.0, smart, 1, false, 2, false);
+        assert_eq!(cw, 320);
+        assert!(ch < 240 && ch >= 225);
+        assert_eq!(cropped_px.len(), cw as usize * ch as usize * 4);
+        assert_eq!(dh, 1080);
+        assert!(dw > 1440);
+        // 严格等比模式下不裁切、不拉伸
+        let (_, _, ch_exact, dw_exact, dh_exact, _) =
+            proc.process_for_mobile(&src, 320, 240, [2400, 1080], 4.0 / 3.0, smart, 1, false, 1, false);
+        assert_eq!(ch_exact, 240);
+        assert_eq!((dw_exact, dh_exact), (1440, 1080));
+        // 强制拉伸直接铺满
+        let (_, _, _, dw_str, dh_str, _) =
+            proc.process_for_mobile(&src, 320, 240, [2400, 1080], 4.0 / 3.0, smart, 1, false, 3, false);
+        assert_eq!((dw_str, dh_str), (2400, 1080));
+    }
+
+    #[test]
+    fn thermal_tier_gradually_steps_down_shaders_and_internal_resolution() {
+        use retrobox_video::enhance::EnhanceTier;
+        let base = Options {
+            effect: 13,
+            strength: 80,
+            linear: true,
+            internal: 3,
+            ..Options::default()
+        };
+        assert_eq!(apply_thermal_tier(base, EnhanceTier::Full, "psp"), base);
+        let sr = apply_thermal_tier(base, EnhanceTier::SrOnly, "psp");
+        assert_eq!(sr.effect, 0);
+        assert_eq!(sr.internal, 3);
+        let light = apply_thermal_tier(base, EnhanceTier::Lightweight, "psp");
+        assert_eq!(light.effect, 0);
+        assert_eq!(light.internal, 1);
+        let safe = apply_thermal_tier(base, EnhanceTier::SafeBaseline, "psp");
+        assert_eq!((safe.effect, safe.linear, safe.internal), (0, false, 1));
+    }
+
+    #[test]
+    fn clipped_mobile_path_skips_crop_copy_when_unfiltered() {
+        let mut proc = FrameProcessor::default();
+        let src = Arc::new(vec![128u8; 320 * 240 * 4]);
+        let opts = Options {
+            crop: 6,
+            ..graphics::platform_default("nes")
+        };
+        let (out, w, h, _, _, _, clip) =
+            proc.process_for_mobile_clipped(&src, 320, 240, [2400, 1080], 4.0 / 3.0, opts, 1, false, 2, false);
+        assert!(Arc::ptr_eq(&out, &src));
+        assert_eq!((w, h), (320, 240));
+        assert_eq!(clip[0], 6);
+        assert!(clip[1] >= 6);
+        assert_eq!(clip[2], 308);
+        assert!(clip[3] < 228);
     }
 }

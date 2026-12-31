@@ -358,6 +358,27 @@ pub fn icon_name(id: &str) -> &'static str {
     find(id).map_or("NES", |p| p.badge)
 }
 
+/// 与 PC 端 `PlatformProfile::display_name` 完全一致的平台显示标签。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn display_label_pc(id: &str) -> &'static str {
+    domain_profile(id)
+        .map(|p| p.display_name)
+        .unwrap_or_else(|| find(id).map_or("NES", |p| p.badge))
+}
+
+/// 按 PC 端 `ordered_profiles_alphabetical` 完全一致的顺序返回全部平台定义。
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn ordered_platforms_pc() -> Vec<&'static MobilePlatform> {
+    let mut list: Vec<&'static MobilePlatform> = PLATFORMS.iter().collect();
+    list.sort_by(|a, b| {
+        display_label_pc(a.id)
+            .to_ascii_lowercase()
+            .cmp(&display_label_pc(b.id).to_ascii_lowercase())
+            .then_with(|| a.id.cmp(b.id))
+    });
+    list
+}
+
 pub fn domain_profile(id: &str) -> Option<&'static PlatformProfile> {
     find(id)?;
     profile_for(id)
@@ -571,5 +592,20 @@ mod tests {
             format_perf_pill(0.0, 59.94, 1, 256, 240),
             (0, "-- FPS".to_owned(), "256×240".to_owned())
         );
+    }
+
+    #[test]
+    fn ordered_platforms_pc_matches_alphabetical_domain_order() {
+        let ordered = ordered_platforms_pc();
+        assert_eq!(ordered.len(), 28);
+        let labels: Vec<&str> = ordered.iter().map(|p| display_label_pc(p.id)).collect();
+        let mut domain_sorted: Vec<&str> = retrobox_domain::platform::PROFILES
+            .iter()
+            .map(|p| p.display_name)
+            .collect();
+        domain_sorted.sort_by_key(|s| s.to_ascii_lowercase());
+        assert_eq!(labels, domain_sorted);
+        assert_eq!(labels.first().copied(), Some("2600"));
+        assert_eq!(labels.last().copied(), Some("WS"));
     }
 }

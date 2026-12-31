@@ -473,12 +473,12 @@ mod runtime_core {
         MAX_CONTROLLER_PORTS,
     };
     use retrobox_emulator::runtime::core_process::{arcade, md_digest};
-    use retrobox_emulator::runtime::{video_frame_to_rgba, AudioOutput};
+    use retrobox_emulator::runtime::AudioOutput;
     use retrobox_netplay::compat::FieldPresenceDigest;
     use retrobox_netplay::live::{NetplayWorkerControl, WorkerFactory};
     use retrobox_netplay::session::NetplayFrameGate;
     use retrobox_video::graphics::Options as DisplayOptions;
-    use slint::{Image, Rgba8Pixel, SharedPixelBuffer, Weak};
+    use slint::{Rgba8Pixel, SharedPixelBuffer, Weak};
     use std::fs;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{mpsc, Mutex};
@@ -1015,11 +1015,15 @@ mod runtime_core {
                     let mut last_vol = host_bg.audio_volume.load(Ordering::Acquire).min(100);
                     let mut last_muted = host_bg.audio_muted.load(Ordering::Acquire);
                     let mut last_display_rev = host_bg.display_rev.load(Ordering::Acquire);
+                    let mut last_ctx_gen = crate::gles_presenter::context_gen();
+                    let mut last_present_ts = Instant::now();
                     let mut cur_display = display;
                     let mut perf_since = Instant::now();
                     let perf_delivered = Arc::new(std::sync::atomic::AtomicU64::new(0));
                     let mut perf_prev_delivered = 0u64;
                     let mut prev_netplay_rgba: Option<(Arc<Vec<u8>>, u32, u32)> = None;
+                    let mut netplay_scratch: Vec<u8> = Vec::new();
+                    let mut netplay_pool: Vec<Arc<Vec<u8>>> = Vec::with_capacity(4);
                     let mut telemetry = crate::telemetry::SystemTelemetry::new();
                     let mut live_res = av.map_or((256, 224), |a| (a.base_width, a.base_height));
                     let mut next_deadline = Instant::now();
@@ -1218,32 +1222,51 @@ mod runtime_core {
                                 if perf_since.elapsed() >= Duration::from_millis(500) {
                                     let now = Instant::now();
                                     let cur_delivered = perf_delivered.load(Ordering::Relaxed);
-                                    let fps = (cur_delivered - perf_prev_delivered) as f64
-                                        / now.duration_since(perf_since).as_secs_f64();
-                                    let tel = telemetry.sample_with(|| {
-                                        crate::telemetry::poll_jni_perf(&host_bg.vm, &host_bg.activity)
-                                    });
-                                    let (tone, fps_text, res_text) = crate::platforms::format_perf_pill(
-                                        fps,
-                                        target_fps,
-                                        1,
-                                        live_res.0,
-                                        live_res.1,
-                                    );
-                                    let _ = ui.upgrade_in_event_loop(move |w| {
-                                        crate::android::apply_perf_hud(&w, tone, &fps_text, &res_text, &tel);
-                                    });
+                                    if host_bg.perf_enabled.load(Ordering::Relaxed) {
+                                        let fps = (cur_delivered - perf_prev_delivered) as f64
+                                            / now.duration_since(perf_since).as_secs_f64();
+                                        let tel = telemetry.sample_with(|| {
+                                            crate::telemetry::poll_jni_perf(&host_bg.vm, &host_bg.activity)
+                                        });
+                                        let (tone, fps_text, res_text) = crate::platforms::format_perf_pill(
+                                            fps,
+                                            target_fps,
+                                            1,
+                                            live_res.0,
+                                            live_res.1,
+                                        );
+                                        let _ = ui.upgrade_in_event_loop(move |w| {
+                                            crate::android::apply_perf_hud(&w, tone, &fps_text, &res_text, &tel);
+                                        });
+                                    }
                                     perf_since = now;
                                     perf_prev_delivered = cur_delivered;
                                 }
 
                                 if let Some(vf) = video_opt {
-                                    let (rgba, w_raw, h_raw, rot) = video_frame_to_rgba(vf);
+                                    if netplay_scratch.is_empty() {
+                                        if let Some(idx) = netplay_pool
+                                            .iter()
+                                            .position(|a| Arc::strong_count(a) == 1)
+                                        {
+                                            if let Ok(raw) = Arc::try_unwrap(netplay_pool.swap_remove(idx)) {
+                                                netplay_scratch = raw;
+                                            }
+                                        }
+                                    }
+                                    let (rgba, w_raw, h_raw, rot) =
+                                        retrobox_emulator::runtime::video_frame_into_rgba_buf(
+                                            vf,
+                                            &mut netplay_scratch,
+                                        );
                                     if w_raw > 0 && h_raw > 0 {
                                         live_res = (w_raw, h_raw);
                                         let rev = host_bg.display_rev.load(Ordering::Acquire);
                                         let display_changed = rev != last_display_rev;
+                                        let ctx_gen = crate::gles_presenter::context_gen();
+                                        let ctx_changed = ctx_gen != last_ctx_gen;
                                         let unchanged = !display_changed
+                                            && !ctx_changed
                                             && prev_netplay_rgba.as_ref().is_some_and(|(prev, pw, ph)| {
                                                 *pw == w_raw
                                                     && *ph == h_raw
@@ -1251,7 +1274,10 @@ mod runtime_core {
                                                         &rgba, prev,
                                                     )
                                             });
-                                        if !unchanged && !pending.swap(true, Ordering::AcqRel) {
+                                        if unchanged || pending.swap(true, Ordering::AcqRel) {
+                                            netplay_scratch = rgba;
+                                        } else {
+                                            last_ctx_gen = ctx_gen;
                                             if display_changed {
                                                 last_display_rev = rev;
                                                 cur_display = host_bg
@@ -1273,39 +1299,74 @@ mod runtime_core {
                                                 raw_aspect
                                             };
                                             let rgba_arc = Arc::new(rgba);
+                                            if netplay_pool.len() < 4 {
+                                                netplay_pool.push(Arc::clone(&rgba_arc));
+                                            }
                                             prev_netplay_rgba = Some((Arc::clone(&rgba_arc), w_raw, h_raw));
-                                            let (out_rgba, tw, th, disp_w, disp_h, nearest) =
-                                                frame_processor.process(
-                                                    &rgba_arc,
-                                                    w_raw,
-                                                    h_raw,
-                                                    [avail_w, avail_h],
-                                                    aspect,
-                                                    cur_display,
-                                                    1,
-                                                    false,
-                                                );
-                                            let pixels =
-                                                SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                                                    out_rgba.as_slice(),
-                                                    tw,
-                                                    th,
-                                                );
-                                            let dw_log = disp_w as f32 / ui_scale;
-                                            let dh_log = disp_h as f32 / ui_scale;
+                                            let step_us = last_present_ts.elapsed().as_micros().clamp(1, 1_000_000) as u64;
+                                            last_present_ts = Instant::now();
                                             let flag = Arc::clone(&pending);
                                             let delivered_cnt = Arc::clone(&perf_delivered);
-                                            if ui
-                                                .upgrade_in_event_loop(move |w| {
-                                                    w.set_frame(Image::from_rgba8(pixels));
-                                                    w.set_running_nearest(nearest);
-                                                    w.set_frame_display_w(dw_log);
-                                                    w.set_frame_display_h(dh_log);
+                                            let upgrade_res = if crate::gles_presenter::available() {
+                                                let (extra_cut_y, [disp_w, disp_h]) =
+                                                    crate::graphics::mobile_viewport(
+                                                        [w_raw, h_raw],
+                                                        [avail_w, avail_h],
+                                                        cur_display,
+                                                        aspect,
+                                                        1,
+                                                        false,
+                                                    );
+                                                let dw_log = disp_w as f32 / ui_scale;
+                                                let dh_log = disp_h as f32 / ui_scale;
+                                                let gpu_rgba = Arc::clone(&rgba_arc);
+                                                ui.upgrade_in_event_loop(move |w| {
+                                                    crate::android::apply_game_frame_gpu_or_fallback(
+                                                        &w,
+                                                        &gpu_rgba,
+                                                        [w_raw, h_raw],
+                                                        [disp_w, disp_h],
+                                                        cur_display,
+                                                        1,
+                                                        extra_cut_y,
+                                                        step_us,
+                                                        dw_log,
+                                                        dh_log,
+                                                    );
                                                     delivered_cnt.fetch_add(1, Ordering::Relaxed);
                                                     flag.store(false, Ordering::Release);
                                                 })
-                                                .is_err()
-                                            {
+                                            } else {
+                                                let (out_rgba, tw, th, disp_w, disp_h, nearest, clip) =
+                                                    frame_processor.process_for_mobile_clipped(
+                                                        &rgba_arc,
+                                                        w_raw,
+                                                        h_raw,
+                                                        [avail_w, avail_h],
+                                                        aspect,
+                                                        cur_display,
+                                                        1,
+                                                        false,
+                                                        1,
+                                                        false,
+                                                    );
+                                                let pixels =
+                                                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                                                        out_rgba.as_slice(),
+                                                        tw,
+                                                        th,
+                                                    );
+                                                let dw_log = disp_w as f32 / ui_scale;
+                                                let dh_log = disp_h as f32 / ui_scale;
+                                                ui.upgrade_in_event_loop(move |w| {
+                                                    crate::android::apply_game_frame_cpu(
+                                                        &w, pixels, clip, dw_log, dh_log, nearest,
+                                                    );
+                                                    delivered_cnt.fetch_add(1, Ordering::Relaxed);
+                                                    flag.store(false, Ordering::Release);
+                                                })
+                                            };
+                                            if upgrade_res.is_err() {
                                                 pending.store(false, Ordering::Release);
                                                 break 'worker;
                                             }

@@ -528,6 +528,10 @@ fn default_deadzone() -> u8 {
     15
 }
 
+fn default_one() -> u8 {
+    1
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct MobilePrefs {
@@ -560,6 +564,45 @@ pub struct MobilePrefs {
     pub stick_motion: bool,
     /// 界面语言切换（`false` = 简体中文、`true` = English）
     pub is_english: bool,
+    /// 横屏全屏渲染（画面全屏铺展，虚拟手柄半透明悬浮其上）；关闭时预留左右实体把手区
+    #[serde(default = "default_true")]
+    pub fullscreen_overlay: bool,
+    /// 避让挖孔/刘海安全区（仅当画面被裁切遮挡时开启）
+    #[serde(default)]
+    pub avoid_cutout: bool,
+    /// 外接实体手柄时自动隐藏虚拟按键
+    #[serde(default = "default_true")]
+    pub auto_hide_pad: bool,
+    /// 移动端画面填充策略：`0=智能满屏(4:3等比占满高/16:9铺满)`, `1=严格等比`, `2=微裁切铺满(<=6%)`, `3=全屏拉伸`
+    #[serde(default)]
+    pub screen_fill_mode: u8,
+    /// 浮动摇杆动态圆心（手指落点即圆心）
+    #[serde(default = "default_true")]
+    pub floating_stick: bool,
+    /// 四指爪式肩键布局（`false` = 拇指友好弧位，`true` = 上沿四指爪式）
+    #[serde(default)]
+    pub claw_shoulders: bool,
+    /// ABXY/XYAB 连滑触发双键桥接
+    #[serde(default = "default_true")]
+    pub chord_bridge: bool,
+    /// 虚拟按键触感反馈等级：`0=关闭`, `1=轻触(推荐)`, `2=标准`
+    #[serde(default = "default_one")]
+    pub haptic_level: u8,
+    /// 无触摸 3 秒后虚拟手柄自动淡出至 ~45% 透明度
+    #[serde(default = "default_true")]
+    pub idle_fade: bool,
+    /// 虚拟手柄视觉皮肤：`0=高透玻璃`, `1=极简轮廓(推荐)`, `2=经典实心`
+    #[serde(default = "default_one")]
+    pub pad_theme: u8,
+    /// 十字键八向斜角容差：`0=紧凑30°`, `1=均衡45°(推荐)`, `2=格斗52°`
+    #[serde(default = "default_one")]
+    pub diagonal_bias: u8,
+    /// 全局性能监控浮层开关（包含 FPS/分辨率/CPU/功耗及联机实时延迟毫秒数）
+    #[serde(default = "default_true")]
+    pub perf_enabled: bool,
+    /// 减少动效（简化卡片及加载/退出转场动画）
+    #[serde(default)]
+    pub reduce_motion: bool,
 }
 
 impl Default for MobilePrefs {
@@ -581,6 +624,19 @@ impl Default for MobilePrefs {
             motion_enabled: true,
             stick_motion: true,
             is_english: false,
+            fullscreen_overlay: true,
+            avoid_cutout: false,
+            auto_hide_pad: true,
+            screen_fill_mode: 0,
+            floating_stick: true,
+            claw_shoulders: false,
+            chord_bridge: true,
+            haptic_level: 1,
+            idle_fade: true,
+            pad_theme: 1,
+            diagonal_bias: 1,
+            perf_enabled: true,
+            reduce_motion: false,
         }
     }
 }
@@ -594,6 +650,10 @@ impl MobilePrefs {
         self.arcade_core = self.arcade_core.min(2);
         self.deadzone_pct = self.deadzone_pct.clamp(10, 50);
         self.prompt_style = self.prompt_style.min(3);
+        self.screen_fill_mode = self.screen_fill_mode.min(3);
+        self.haptic_level = self.haptic_level.min(2);
+        self.pad_theme = self.pad_theme.min(2);
+        self.diagonal_bias = self.diagonal_bias.min(2);
         self
     }
 
@@ -1353,6 +1413,11 @@ fn import_checked(
                     sniffed.display_name
                 ));
             }
+        } else if matches!(ext.as_str(), "iso" | "elf") {
+            return Err(
+                "该 .iso / .elf 不是受支持的 PSP / GC / PS2 / Wii U 游戏；多轨光盘（如 Sega CD / PS1 / Saturn / PC-FX）请改用「扫描文件夹」导入 .cue + .iso 或 .chd"
+                    .into(),
+            );
         } else if ext == "chd" && actual_plat.id == "segacd" {
             // Unrecognized raw/synthetic optical CHD falls back to PS1.
             actual_plat = platforms::find("ps1").unwrap_or(actual_plat);
@@ -1944,6 +2009,54 @@ mod tests {
         };
         save_prefs(root, updated).unwrap();
         assert_eq!(load_prefs(root), updated);
+        // 新版全屏与虚拟手柄默认项向后兼容老 JSON（缺失字段回落推荐默认）
+        fs::write(
+            root.join("mobile-prefs-v2.json"),
+            r#"{"size_index":1,"landscape":true,"deadzone_pct":20}"#,
+        )
+        .unwrap();
+        let legacy_json = load_prefs(root);
+        assert!(legacy_json.fullscreen_overlay);
+        assert!(!legacy_json.avoid_cutout);
+        assert!(legacy_json.auto_hide_pad);
+        assert_eq!(legacy_json.screen_fill_mode, 0);
+        assert!(legacy_json.floating_stick);
+        assert!(!legacy_json.claw_shoulders);
+        assert!(legacy_json.chord_bridge);
+        assert_eq!(legacy_json.haptic_level, 1);
+        assert!(legacy_json.idle_fade);
+        assert_eq!(legacy_json.pad_theme, 1);
+        assert_eq!(legacy_json.diagonal_bias, 1);
+        save_prefs(
+            root,
+            MobilePrefs {
+                fullscreen_overlay: false,
+                avoid_cutout: true,
+                auto_hide_pad: false,
+                screen_fill_mode: 9,
+                floating_stick: false,
+                claw_shoulders: true,
+                chord_bridge: false,
+                haptic_level: 9,
+                idle_fade: false,
+                pad_theme: 9,
+                diagonal_bias: 9,
+                ..legacy_json
+            },
+        )
+        .unwrap();
+        let clamped_new = load_prefs(root);
+        assert!(!clamped_new.fullscreen_overlay);
+        assert!(clamped_new.avoid_cutout);
+        assert!(!clamped_new.auto_hide_pad);
+        assert_eq!(clamped_new.screen_fill_mode, 3);
+        assert!(!clamped_new.floating_stick);
+        assert!(clamped_new.claw_shoulders);
+        assert!(!clamped_new.chord_bridge);
+        assert_eq!(clamped_new.haptic_level, 2);
+        assert!(!clamped_new.idle_fade);
+        assert_eq!(clamped_new.pad_theme, 2);
+        assert_eq!(clamped_new.diagonal_bias, 2);
         cleanup_stale_sessions(root);
 
         // 2. PS1 .zip sniffing routes to ps1 instead of arcade
@@ -2124,13 +2237,17 @@ mod tests {
         assert_eq!(dc_game.ext, "gdi");
         assert!(rom_for(root, "dreamcast", &dc_game.hash).ends_with("disc/Sonic Adventure.gdi"));
 
-        // 2. GameCube .iso magic disambiguation vs PSP .iso
+        // 2. GameCube .iso magic disambiguation vs PSP .iso, and reject Sega CD/non-PSP .iso masquerading as PSP
         let mut gc_iso = vec![0u8; 4096];
         gc_iso[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
         let (gc_game, added) = import(root, "Melee.iso", &gc_iso[..], || false).unwrap();
         assert!(added);
         assert_eq!(gc_game.platform, "gc");
         assert_eq!(gc_game.ext, "iso");
+
+        let mut scd_iso = vec![0u8; 0x9000];
+        scd_iso[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        assert!(import(root, "BADAPPLE.ISO", &scd_iso[..], || false).is_err());
 
         // 3. Nintendo 3DS .3ds NCSD import
         let mut ncsd = vec![0u8; 8192];
@@ -2277,5 +2394,16 @@ mod tests {
 
         assert!(remove_all_games(root).unwrap() >= 2);
         assert!(scan(root).unwrap().is_empty());
+
+        let prefs = MobilePrefs {
+            perf_enabled: false,
+            reduce_motion: true,
+            ..MobilePrefs::default()
+        };
+        save_prefs(root, prefs).unwrap();
+        let loaded = load_prefs(root);
+        assert!(!loaded.perf_enabled);
+        assert!(loaded.reduce_motion);
+        assert!(MobilePrefs::default().perf_enabled);
     }
 }

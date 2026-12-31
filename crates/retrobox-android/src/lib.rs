@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(any(target_os = "android", test))]
+mod adpf;
 #[cfg(target_os = "android")]
 mod j2me;
 #[cfg(any(target_os = "android", test))]
@@ -18,7 +20,19 @@ mod platforms;
 mod input;
 
 #[cfg(any(target_os = "android", test))]
+mod pad_prefs;
+
+#[cfg(any(target_os = "android", test))]
+mod pad_spec;
+
+#[cfg(any(target_os = "android", test))]
+mod pad_engine;
+
+#[cfg(any(target_os = "android", test))]
 mod graphics;
+
+#[cfg(any(target_os = "android", test))]
+mod gles_presenter;
 
 #[cfg(any(target_os = "android", test))]
 mod saves;

@@ -54,3 +54,26 @@
   3. [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint)：为分类 3（局域网配对）独立出 `pairing-scroll-y` 防止隐藏面板与其他分类共享 `cat-scroll-y` 冲突；分类 4（核心与 BIOS）右上双胶囊改为动态宽与动态 `title-reserve`；全页 9 处 `TextInput` 及 [`app.slint`](../crates/retrobox-ui/ui/app.slint) 搜索框补齐 `preedit-text == ""` 防止中文输入法占位重叠。
   4. [`confirm_dialog.slint`](../crates/retrobox-ui/ui/components/confirm_dialog.slint) 与 [`exit_confirm_overlay.slint`](../crates/retrobox-ui/ui/pages/exit_confirm_overlay.slint) 升级为正文自适应高度与窄窗限宽弹性按钮。
   5. [`app.slint`](../crates/retrobox-ui/ui/app.slint)：修复收藏页顶行按 `Up` 错落至第 2 号联机页签（应为第 3 号收藏页签）、联机页默认落入无项区与 `create -> hub` 返回路径、`Backspace` 返回别名、以及窄窗顶栏 `zone == 0` 自动跳过隐藏的同步/手柄图标。
+
+## 8. Android 全屏渲染、人体工学虚拟手柄与布局编辑器审计整改（2026-12-30）
+
+- **全屏视口与非对称安全区（[`MainActivity.java`](../platforms/android/app/src/main/java/com/retrobox/MainActivity.java) / [`graphics.rs`](../crates/retrobox-android/src/graphics.rs) / [`android.rs`](../crates/retrobox-android/src/android.rs)）**：
+  - 将原 `LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES` 与双边对称预留替换为 API 30+ `ALWAYS` + 左右上下独立安全区（`inset-left/right/top/bottom`），避免单侧挖孔造成对称面积浪费；游玩态隐藏双系统栏并动态下发左主控系统手势豁免区；新增 4 档填充模式（`智能满屏` 对 4:3 等比 `100% H`、宽屏 `>=1.48` 全屏叠加并修复 `gb` 历史缩小比例），竖屏保持「上画面 + 36px 控制条 + 下手柄台」零遮挡三段式。
+- **28 平台数据驱动虚拟手柄与多指交互（[`pad_spec.rs`](../crates/retrobox-android/src/pad_spec.rs) / [`pad_engine.rs`](../crates/retrobox-android/src/pad_engine.rs) / [`virtual_pad.slint`](../crates/retrobox-ui/ui/components/virtual_pad.slint)）**：
+  - 以 15 模板数据驱动模型取代静态手写定位，默认使用「极简轮廓 + 3s 无操作自动淡出 `45%` + 拇指友好弧位肩键（可切 4 指爪式）」；3D 平台横屏同屏提供左摇杆与十字键；10 指状态机补充 D-Pad 极坐标斜角连续滑移、浮动圆心摇杆、相邻面键弦桥接与锁存肩键；针对零刘海 `2160×1080` 与真机刘海屏共同校准 D-Pad 捕获边界（`0.56 * w`）并收窄桥接中心谷区（`t in [0.35, 0.65]`）避免边界误并键。
+- **`Menu 3` 抽屉视口裁切修复与 `Menu 9` 单层所见即所得编辑器（[`android.rs`](../crates/retrobox-android/src/android.rs)）**：
+  - `RetroBoxA0` 截图复核发现早期 `Menu 3` 高度固定 `304px` 会截断底部开关及「完成返回」按钮；随即改为横屏随 Pause 抽屉同高右侧边栏（`is-drawer`）、行高收紧至 `33px`（`content-height: 318px`）实现全 8 行一屏无滚动完整展示；「自定义分组布局」切入透明单层画布 `menu == 9`（遵循 `<= 1` 层模态规范），实拍确认组框高亮、拖拽移动与 `+` 实时缩放（`100% -> 105%`）顺畅生效。
+
+## 9. 局域网配对页面监听网卡选择（2026-12-31）
+
+- **桌面端「局域网配对」卡片补充多网卡切换（[`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint) / [`sync.rs`](../crates/retrobox-app/src/bindings/sync.rs)）**：
+  - 在设置第 3 类「本机配对码」卡片下缘增设对称对齐的「监听网卡」选择行（`◀` / 当前网卡与 IPv4 / `▶` / `↻` 刷新），状态概览卡同步收紧为简洁状态提示（扩展与收起态总高更紧凑，不触发窄窗或 `manual-open` 按钮遮挡）；后台线程增量枚举局域网 IPv4（排除 `utun`/`bridge` 等虚拟通道），配对码处于 `waiting` 监听期时对切换与刷新显式提示退订后再换网卡，并与键盘/手柄焦点步进对齐。
+
+## 10. 联机延迟监控、已配对设备在线管理与 Android 端视觉/设置/转场对齐（2026-12-31）
+
+- **联机延迟毫秒数收敛至性能监控 HUD + Android 全局性能开关**：桌面 [`PerfHud`](../crates/retrobox-ui/ui/components/perf_hud.slint)（完整卡片右上区与紧凑单行模式）及 Android 游玩页横/竖屏性能监控胶囊均仅以纯净毫秒数值胶囊（`14 ms`，按 `<40 / 40..89 / >=90 ms` 绿/琥珀/红阶色标识）呈现对局实时往返延迟，不增加多余状态冗余；Android 新增 `perf-enabled` 全局开关与偏好持久化控制整局性能胶囊显隐。
+- **Android 游戏库平台筛选排序、半透明标题框、设置对齐与启退加载页面**：
+  - [`library_shell.slint`](../crates/retrobox-android/src/library_shell.slint) 游戏库平台筛选条与首页「按平台进入」卡片统一消费由 `catalog.rs` 按桌面 `display_name` 字母序排序发布的动态 `platform-chips` / `platform-cards`；
+  - [`game_card.slint`](../crates/retrobox-ui/ui/components/game_card.slint) 在移动端（`touch-controls: true`）将封面拉通至卡片全高，使首页轮播非展开卡与游戏库/收藏网格卡的底部标题容器呈现细腻半透明磨砂渐变（`@linear-gradient(180deg, #0810204A 0%, #0A132499 100%)`）；
+  - [`mobile_settings.slint`](../crates/retrobox-android/src/mobile_settings.slint) 在保留移动端全部视口/触控专属项的基础上补全 `全局性能监控`、`减少动效`、`右摇杆体感倾斜`、`全局画面与着色器（open-gfx)`、第 2 类完整 `配对 / WebDAV / 整库同步 / 密钥轮换 / 解除配对 / 已配对设备在线状态与单设备移除` 卡片；桌面与移动端配对移除均在设置列表内 inline 二次确认，严格遵守单层弹框纪律；
+  - [`LaunchExitOverlay`](../crates/retrobox-ui/ui/pages/launch_exit_overlay.slint) 接入移动端紧凑断点并挂入 Android [`StartupWindow`](../crates/retrobox-android/src/android.rs) 顶层，覆盖游戏启动环境校验、压缩包解压进度、Wii U 着色器预热、安全退出写盘与资源释放全周期，同时受 `menu == 0 && dialog-kind == ""` 保护防止遮挡警告或系统弹窗。

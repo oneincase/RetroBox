@@ -83,6 +83,31 @@ pub fn poll_jni_perf(vm: &jni::JavaVM, activity: &jni::objects::GlobalRef) -> Ra
     out
 }
 
+/// 低开销热状态单整数轮询：当性能面板关闭时供后台 `ThermalGovernor` 低频读取。
+#[cfg(target_os = "android")]
+pub fn poll_jni_thermal_status(vm: &jni::JavaVM, activity: &jni::objects::GlobalRef) -> i32 {
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return -1;
+    };
+    let status = env
+        .call_method(activity, "currentThermalStatus", "()I", &[])
+        .and_then(|v| v.i())
+        .unwrap_or(-1);
+    let _ = env.exception_clear();
+    status
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn map_android_thermal_level(status: i32) -> retrobox_video::enhance::ThermalLevel {
+    use retrobox_video::enhance::ThermalLevel;
+    match status {
+        2 => ThermalLevel::Fair,
+        3 => ThermalLevel::Serious,
+        s if s >= 4 => ThermalLevel::Critical,
+        _ => ThermalLevel::Nominal,
+    }
+}
+
 pub(crate) fn parse_gpu_busy_str(raw: &str) -> Option<f64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -190,6 +215,11 @@ impl SystemTelemetry {
         }
     }
 
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn last_thermal_status(&self) -> i32 {
+        self.cached_raw.thermal_status
+    }
+
     pub fn sample_with<F>(&mut self, jni_fn: F) -> PerfTelemetryText
     where
         F: FnOnce() -> RawAndroidPerf,
@@ -291,6 +321,26 @@ mod tests {
         assert_eq!(parse_thermal_celsius("51700\n"), Some(51.7));
         assert_eq!(parse_thermal_celsius("48.5"), Some(48.5));
         assert_eq!(parse_thermal_celsius("-9"), None);
+    }
+
+    #[test]
+    fn maps_android_thermal_statuses_into_governor_tiers() {
+        use retrobox_video::enhance::{EnhanceTier, PowerMode, ThermalGovernor, ThermalLevel, ThermalPolicy};
+        assert_eq!(map_android_thermal_level(-1), ThermalLevel::Nominal);
+        assert_eq!(map_android_thermal_level(1), ThermalLevel::Nominal);
+        assert_eq!(map_android_thermal_level(2), ThermalLevel::Fair);
+        assert_eq!(map_android_thermal_level(3), ThermalLevel::Serious);
+        assert_eq!(map_android_thermal_level(4), ThermalLevel::Critical);
+
+        let mut gov = ThermalGovernor::new(10_000);
+        assert_eq!(
+            gov.evaluate(map_android_thermal_level(3), PowerMode::BatteryBalanced, ThermalPolicy::AutoAdapt, 0.8, 1_000),
+            EnhanceTier::Lightweight
+        );
+        assert_eq!(
+            gov.evaluate(map_android_thermal_level(4), PowerMode::BatteryBalanced, ThermalPolicy::AutoAdapt, 0.8, 2_000),
+            EnhanceTier::SafeBaseline
+        );
     }
 
     #[test]

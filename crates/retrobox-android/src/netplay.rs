@@ -393,47 +393,19 @@ fn pick_lan_rom_via_saf(host: &Host, generation: u64) -> Result<(String, PathBuf
         return Err("文件名无效".into());
     }
 
-    let jbuf = env.new_byte_array(65536).map_err(|e| e.to_string())?;
+    let reader = super::catalog::open_picked_reader(&mut env, host.activity.as_obj())?;
     let mut data = Vec::<u8>::new();
-    let mut raw = vec![0u8; 65536];
-    let read_res = (|| -> Result<(), String> {
-        loop {
-            let n = env
-                .call_method(
-                    &host.activity,
-                    "readNes",
-                    "([BI)I",
-                    &[
-                        jni::objects::JValue::Object(&jbuf),
-                        jni::objects::JValue::Int(raw.len() as i32),
-                    ],
-                )
-                .and_then(|v| v.i())
-                .map_err(|e| {
-                    let _ = env.exception_clear();
-                    format!("读取所选文件失败：{e}")
-                })?;
-            if n == -1 {
-                break;
-            }
-            if n <= 0 || n as usize > raw.len() {
-                return Err("读取 ROM 流返回无效长度".into());
-            }
-            if (data.len() as u64) + (n as u64) > MAX_LAN_PICK_BYTES {
-                return Err("所选联机文件超过 64 MiB 限制".into());
-            }
-            let signed = unsafe {
-                std::slice::from_raw_parts_mut(raw.as_mut_ptr().cast::<i8>(), n as usize)
-            };
-            env.get_byte_array_region(&jbuf, 0, signed)
-                .map_err(|e| format!("读取缓冲失败：{e}"))?;
-            data.extend_from_slice(&raw[..n as usize]);
-        }
-        Ok(())
-    })();
+    use std::io::Read as _;
+    let read_res = reader
+        .take(MAX_LAN_PICK_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| format!("读取所选文件失败：{e}"));
     let _ = env.call_method(&host.activity, "closeNes", "()V", &[]);
     let _ = env.exception_clear();
     read_res?;
+    if (data.len() as u64) > MAX_LAN_PICK_BYTES {
+        return Err("所选联机文件超过 64 MiB 限制".into());
+    }
 
     let dir = host.root.join("lan-picked").join(format!("g{generation}"));
     fs::create_dir_all(&dir).map_err(|e| format!("创建临时选卡目录失败：{e}"))?;
@@ -524,6 +496,29 @@ fn publish_netplay_snapshot_to_ui(
     ui.set_netplay_desynced(is_desynced);
     ui.set_netplay_desync_frame(desync_frame);
     ui.set_netplay_has_trace(snap.exported_trace_bytes.is_some());
+    ui.set_perf_netplay_rtt_ms(
+        if matches!(
+            snap.phase,
+            Some(
+                SessionPhase::Preparing
+                    | SessionPhase::Running
+                    | SessionPhase::Paused { .. }
+                    | SessionPhase::Stalled
+            )
+        ) {
+            snap.telemetry
+                .live_rtt_ms
+                .map(|v| v as i32)
+                .or_else(|| {
+                    snap.probe_summary
+                        .as_ref()
+                        .map(|p| (p.p50_us.saturating_add(500) / 1000).min(9_999) as i32)
+                })
+                .unwrap_or(-1)
+        } else {
+            -1
+        },
+    );
     ui.set_netplay_hud_summary(
         format_live_hud_banner(snap, en).unwrap_or_default().into(),
     );
@@ -802,6 +797,7 @@ fn take_cleanup_handles(
         ui.invoke_netplay_refresh_rooms();
     }
     ui.set_netplay_phase("idle".into());
+    ui.set_perf_netplay_rtt_ms(-1);
     ui.set_netplay_invite_code("".into());
     ui.set_netplay_invite_qr(Image::default());
     ui.set_netplay_sas_code("".into());

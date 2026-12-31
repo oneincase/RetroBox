@@ -177,301 +177,225 @@ export component VirtualPad inherits Rectangle {
     }
 }
 
-// Multi-layout virtual controller visuals. Android owns pointer IDs and hit testing.
+export struct MobilePadControl {
+    kind: int,          // 0=circle, 1=pill, 2=cross_dpad, 3=stick, 4=octagon_stick, 5=kidney_bean, 6=phone_key
+    group: int,         // 0..=5
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    label: string,
+    accent: color,
+    opacity-scale: float,
+    pressed: bool,
+    latched: bool,
+    octagon: bool,
+    vx: float,
+    vy: float,
+    ring-dx: length,
+    ring-dy: length,
+}
+
+// 统一数据驱动的移动端虚拟手柄渲染器：直接消费 Rust TouchPadEngine 的求解结果与逐帧状态，1:1 坐标对齐。
 export component NesVirtualPad inherits Rectangle {
-    in property <bool> is-english: false;
-    in property <string> key-prompt-style: "auto";
-    in property <bool> auto-ps-symbols: true;
-    in property <bool> gc-z-label: false;
-    in property <length> unit;
-    in property <int> mask;
-    in property <float> pad-opacity;
-    in property <int> pad-layout: 0;
-    in property <int> lx: 0;
-    in property <int> ly: 0;
-    in property <int> rx: 0;
-    in property <int> ry: 0;
-    in property <bool> analog-active: true;
-    private property <length> extra: root.pad-layout > 0 ? 42px : 0px;
-    private property <bool> use-ps: root.key-prompt-style == "ps" || (root.key-prompt-style == "auto" && root.auto-ps-symbols && (root.pad-layout == 3 || root.pad-layout == 5));
-    private property <bool> use-switch: root.key-prompt-style == "switch" || (root.key-prompt-style == "auto" && (root.pad-layout == 6 || root.pad-layout == 7));
-    pure function held(bit: int) -> bool { return mod(floor(root.mask / bit), 2) == 1; }
+    in property <[MobilePadControl]> controls;
+    in property <float> pad-opacity: 0.75;
+    in property <int> pad-theme: 1; // 0=高透玻璃, 1=极简轮廓, 2=经典实心
+    in property <bool> editor-mode: false;
+    in property <int> selected-group: 0;
+    background: transparent;
+    animate opacity { duration: 240ms; easing: ease-out; }
 
-    // Top shoulder bar:
-    // - Layouts 1/2: L (1024) + R (2048)
-    // - Layout 3 (PSP / DC): L (1024) + [摇杆/十字] toggle + R (2048)
-    // - Layout 4 (N64): L (1024) + Z (4096) + [摇杆/十字] toggle + R (2048)
-    // - Layout 5 (PS1): L1 (1024) + L2 (4096) + [摇杆/十字] toggle + R2 (8192) + R1 (2048)
-    // - Layout 6 (GC / 3DS): L (1024) + ZL/Z (4096) + [摇杆/十字] toggle + ZR (8192) + R (2048)
-    // - Layout 7 (Switch Pro / Wii U): L/ZL/ZR/R + 左上摇杆 + 左下十字 + 右上 X/Y/A/B + 右下右摇杆 + 底部 L3/−/+/R3
-    if root.pad-layout > 0 && root.pad-layout != 5 && root.pad-layout != 6 && root.pad-layout != 7 : VirtualPadButton {
-        x: 0px; y: 0px;
-        width: root.pad-layout == 4 ? 1.5 * root.unit : 2 * root.unit;
-        height: 36px; compact: true;
-        passive: true; label: "L"; held: root.held(1024); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 4 : VirtualPadButton {
-        x: 1.65 * root.unit; y: 0px; width: 1.4 * root.unit; height: 36px; compact: true;
-        passive: true; label: "Z"; held: root.held(4096); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 3 || root.pad-layout == 4 : VirtualPadButton {
-        x: root.pad-layout == 4 ? parent.width - 3.3 * root.unit : 2.15 * root.unit;
-        y: 0px;
-        width: root.pad-layout == 4 ? 1.55 * root.unit : 1.5 * root.unit;
-        height: 36px; compact: true;
-        passive: true;
-        label: root.analog-active ? UiText.tx(root.is-english, "Stick", "摇杆") : UiText.tx(root.is-english, "D-Pad", "十字");
-        held: root.analog-active;
-        circular: false;
-        pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout > 0 && root.pad-layout != 5 && root.pad-layout != 6 && root.pad-layout != 7 : VirtualPadButton {
-        x: root.pad-layout == 4 ? parent.width - 1.5 * root.unit : parent.width - 2 * root.unit;
-        y: 0px;
-        width: root.pad-layout == 4 ? 1.5 * root.unit : 2 * root.unit;
-        height: 36px; compact: true;
-        passive: true; label: "R"; held: root.held(2048); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 5 || root.pad-layout == 6 : VirtualPadButton {
-        x: 0px; y: 0px; width: 1.02 * root.unit; height: 36px; compact: true;
-        passive: true; label: root.pad-layout == 6 ? "L" : "L1"; held: root.held(1024); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 5 || root.pad-layout == 6 : VirtualPadButton {
-        x: 1.10 * root.unit; y: 0px; width: 0.98 * root.unit; height: 36px; compact: true;
-        passive: true; label: root.pad-layout == 6 ? (root.gc-z-label ? "Z" : "ZL") : "L2"; held: root.held(4096); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 5 || root.pad-layout == 6 : VirtualPadButton {
-        x: 2.16 * root.unit; y: 0px; width: 1.18 * root.unit; height: 36px; compact: true;
-        passive: true;
-        label: root.analog-active ? UiText.tx(root.is-english, "Stick", "摇杆") : UiText.tx(root.is-english, "D-Pad", "十字");
-        held: root.analog-active;
-        circular: false;
-        pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 5 || root.pad-layout == 6 : VirtualPadButton {
-        x: parent.width - 2.08 * root.unit; y: 0px; width: 0.98 * root.unit; height: 36px; compact: true;
-        passive: true; label: root.pad-layout == 6 ? "ZR" : "R2"; held: root.held(8192); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 5 || root.pad-layout == 6 : VirtualPadButton {
-        x: parent.width - 1.02 * root.unit; y: 0px; width: 1.02 * root.unit; height: 36px; compact: true;
-        passive: true; label: root.pad-layout == 6 ? "R" : "R1"; held: root.held(2048); circular: false; pad-opacity: root.pad-opacity;
-    }
+    for c in root.controls : Rectangle {
+        x: c.x;
+        y: c.y;
+        width: c.w;
+        height: c.h;
+        background: transparent;
 
-    // Left zone: virtual analog thumbstick when layout >= 3 (excluding Switch Pro 7) and analog-active, else D-Pad
-    if root.pad-layout >= 3 && root.pad-layout != 7 && root.analog-active : Rectangle {
-        x: 0.1 * root.unit; y: root.extra + 0.1 * root.unit;
-        width: 2.8 * root.unit; height: self.width;
-        border-radius: self.width / 2;
-        background: #101A2C88;
-        border-width: 1.5px;
-        border-color: (root.lx != 0 || root.ly != 0) ? Theme.focus-ring : #FFFFFF44;
-        opacity: root.pad-opacity;
-        Rectangle {
-            width: 1.15 * root.unit; height: self.width; border-radius: self.width / 2;
-            x: (parent.width - self.width) / 2 + (root.lx / 32767.0) * 0.78 * root.unit;
-            y: (parent.height - self.height) / 2 + (root.ly / 32767.0) * 0.78 * root.unit;
-            background: (root.lx != 0 || root.ly != 0) ? #ff637d : #3b4b6b;
-            border-width: 1.5px;
-            border-color: (root.lx != 0 || root.ly != 0) ? Theme.focus-ring : #FFFFFF66;
-        }
-    }
-    if root.pad-layout < 3 || (!root.analog-active && root.pad-layout != 7) : VirtualPadButton {
-        x: 1 * root.unit + 1px; y: root.extra + 0 * root.unit + 1px; width: root.unit - 2px; height: self.width;
-        passive: true; label: "▲"; held: root.held(16); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout < 3 || (!root.analog-active && root.pad-layout != 7) : VirtualPadButton {
-        x: 1 * root.unit + 1px; y: root.extra + 2 * root.unit + 1px; width: root.unit - 2px; height: self.width;
-        passive: true; label: "▼"; held: root.held(32); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout < 3 || (!root.analog-active && root.pad-layout != 7) : VirtualPadButton {
-        x: 0 * root.unit + 1px; y: root.extra + 1 * root.unit + 1px; width: root.unit - 2px; height: self.width;
-        passive: true; label: "◀"; held: root.held(64); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout < 3 || (!root.analog-active && root.pad-layout != 7) : VirtualPadButton {
-        x: 2 * root.unit + 1px; y: root.extra + 1 * root.unit + 1px; width: root.unit - 2px; height: self.width;
-        passive: true; label: "▶"; held: root.held(128); circular: false; pad-opacity: root.pad-opacity;
-    }
+        property <float> eff-op: clamp(root.pad-opacity * c.opacity-scale, 0.08, 1.0);
+        property <bool> is-selected: root.editor-mode && c.group == root.selected-group;
+        property <bool> is-ps: c.label == "△" || c.label == "□" || c.label == "○" || c.label == "×";
+        property <bool> is-arrow: c.label == "▲" || c.label == "▼" || c.label == "◀" || c.label == "▶";
 
-    // Right side for Layouts 0 & 1: B/A
-    if root.pad-layout < 2 : VirtualPadButton {
-        x: parent.width - 2.7 * root.unit; y: root.extra + 1.25 * root.unit; width: 1.3 * root.unit; height: self.width;
-        passive: true; label: "B"; held: root.held(1); circular: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout < 2 : VirtualPadButton {
-        x: parent.width - 1.3 * root.unit; y: root.extra + 0.45 * root.unit; width: 1.3 * root.unit; height: self.width;
-        passive: true; label: "A"; held: root.held(256); circular: true; pad-opacity: root.pad-opacity;
-    }
-
-    // Right side for Layout 2 (PCE/WS/SNES/MD/NDS) and Layout 3/5/6 (PSP/DC/PS1/GC/3DS face diamond)
-    if root.pad-layout == 2 || root.pad-layout == 3 || root.pad-layout == 5 || root.pad-layout == 6 : VirtualPadButton {
-        x: parent.width - 1.85 * root.unit; y: root.extra + 0.25 * root.unit; width: 1.0 * root.unit; height: self.width; compact: true;
-        passive: true; label: root.use-ps ? "△" : (root.use-switch ? "X" : "X"); held: root.held(512); circular: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 2 || root.pad-layout == 3 || root.pad-layout == 5 || root.pad-layout == 6 : VirtualPadButton {
-        x: parent.width - 2.60 * root.unit; y: root.extra + 1.00 * root.unit; width: 1.0 * root.unit; height: self.width; compact: true;
-        passive: true; label: root.use-ps ? "□" : (root.use-switch ? "Y" : "Y"); held: root.held(2); circular: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 2 || root.pad-layout == 3 || root.pad-layout == 5 || root.pad-layout == 6 : VirtualPadButton {
-        x: parent.width - 1.10 * root.unit; y: root.extra + 1.00 * root.unit; width: 1.0 * root.unit; height: self.width; compact: true;
-        passive: true; label: root.use-ps ? "○" : (root.use-switch ? "A" : "A"); held: root.held(256); circular: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 2 || root.pad-layout == 3 || root.pad-layout == 5 || root.pad-layout == 6 : VirtualPadButton {
-        x: parent.width - 1.85 * root.unit; y: root.extra + 1.75 * root.unit; width: 1.0 * root.unit; height: self.width; compact: true;
-        passive: true; label: root.use-ps ? "×" : (root.use-switch ? "B" : "B"); held: root.held(1); circular: true; pad-opacity: root.pad-opacity;
-    }
-
-    // Right side for Layout 4 (N64 C-Pad diamond + B + A)
-    if root.pad-layout == 4 : Rectangle {
-        x: parent.width - 2.29 * root.unit; y: root.extra + 0.06 * root.unit;
-        width: 1.48 * root.unit; height: self.width;
-        border-radius: self.width / 2;
-        background: #2C2711B0;
-        border-width: 1.5px;
-        border-color: (root.rx != 0 || root.ry != 0) ? #FACC15 : #EAB30877;
-        opacity: root.pad-opacity;
-        Path { x: (parent.width - 9px) / 2; y: 3px; width: 9px; height: 9px; viewbox-width: 24; viewbox-height: 24; fill: root.ry < -8000 ? #FDE047 : #FDE047AA; commands: "M12 4L21 20H3Z"; }
-        Path { x: (parent.width - 9px) / 2; y: parent.height - 12px; width: 9px; height: 9px; viewbox-width: 24; viewbox-height: 24; fill: root.ry > 8000 ? #FDE047 : #FDE047AA; commands: "M12 20L3 4H21Z"; }
-        Path { x: 3px; y: (parent.height - 9px) / 2; width: 9px; height: 9px; viewbox-width: 24; viewbox-height: 24; fill: root.rx < -8000 ? #FDE047 : #FDE047AA; commands: "M4 12L20 3V21Z"; }
-        Path { x: parent.width - 12px; y: (parent.height - 9px) / 2; width: 9px; height: 9px; viewbox-width: 24; viewbox-height: 24; fill: root.rx > 8000 ? #FDE047 : #FDE047AA; commands: "M20 12L4 21V3Z"; }
-        Text { width: parent.width; height: parent.height; text: "C"; font-size: 13px; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; color: (root.rx != 0 || root.ry != 0) ? #FEF08A : #FACC15CC; }
-    }
-    if root.pad-layout == 4 : VirtualPadButton {
-        x: parent.width - 2.81 * root.unit; y: root.extra + 1.72 * root.unit; width: 1.12 * root.unit; height: self.width; compact: true;
-        passive: true; label: "B"; held: root.held(2); circular: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 4 : VirtualPadButton {
-        x: parent.width - 1.41 * root.unit; y: root.extra + 1.56 * root.unit; width: 1.12 * root.unit; height: self.width; compact: true;
-        passive: true; label: "A"; held: root.held(1); circular: true; pad-opacity: root.pad-opacity;
-    }
-
-    if root.pad-layout != 4 && root.pad-layout != 7 : VirtualPadButton {
-        x: parent.width/2 - 84px; y: parent.height - 44px; width: 78px; height: 44px; compact: true;
-        passive: true; label: "SELECT"; held: root.held(4); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout != 7 : VirtualPadButton {
-        x: root.pad-layout == 4 ? parent.width/2 - 45px : parent.width/2 + 6px;
-        y: parent.height - 44px;
-        width: root.pad-layout == 4 ? 90px : 78px; height: 44px; compact: true;
-        passive: true; label: "START"; held: root.held(8); circular: false; pad-opacity: root.pad-opacity;
-    }
-
-    // ── Layout 7: Switch Pro Controller (Wii U 默认：肩键 L/ZL/ZR/R + 非对称双摇杆/十字 + 右上 Nintendo X/Y/A/B + 底部 L3/−/+/R3) ──
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: 0px; y: 0px; width: 1.25 * root.unit; height: 36px; compact: true;
-        passive: true; label: "L"; held: root.held(1024); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: 1.35 * root.unit; y: 0px; width: 1.25 * root.unit; height: 36px; compact: true;
-        passive: true; label: "ZL"; held: root.held(4096); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: parent.width - 2.60 * root.unit; y: 0px; width: 1.25 * root.unit; height: 36px; compact: true;
-        passive: true; label: "ZR"; held: root.held(8192); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: parent.width - 1.25 * root.unit; y: 0px; width: 1.25 * root.unit; height: 36px; compact: true;
-        passive: true; label: "R"; held: root.held(2048); circular: false; pad-opacity: root.pad-opacity;
-    }
-
-    // Switch Pro 左上摇杆 (cx = 0.86u, cy = extra + 0.78u)
-    if root.pad-layout == 7 : Rectangle {
-        x: 0.12 * root.unit; y: root.extra + 0.04 * root.unit;
-        width: 1.48 * root.unit; height: self.width;
-        border-radius: self.width / 2;
-        background: #101A2C88;
-        border-width: 1.5px;
-        border-color: (root.lx != 0 || root.ly != 0 || root.held(16384)) ? Theme.focus-ring : #FFFFFF44;
-        opacity: root.pad-opacity;
-        Text {
+        // 1. 连续一体化十字键 (CrossDpad)
+        if c.kind == 2 : Rectangle {
             width: parent.width; height: parent.height;
-            text: "L"; font-size: 11px; font-weight: 800;
-            color: #FFFFFF33; horizontal-alignment: center; vertical-alignment: center;
+            opacity: eff-op;
+            background: transparent;
+
+            if is-selected : Rectangle {
+                x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
+                border-radius: 14px; border-width: 1.5px; border-color: #38BDF8CC; background: #38BDF818;
+            }
+            Rectangle {
+                width: parent.width * 0.94; height: parent.height * 0.94;
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                border-radius: self.width / 2;
+                background: root.pad-theme == 2 ? #0F172A55 : #080E1A18;
+                border-width: c.octagon ? 0px : (root.pad-theme == 1 ? 1.2px : 1px);
+                border-color: c.pressed ? c.accent.with-alpha(0.75) : #FFFFFF24;
+
+                if c.octagon : Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-width: 100; viewbox-height: 100;
+                    fill: transparent;
+                    stroke: c.pressed ? c.accent : #FFFFFF44;
+                    stroke-width: 2px;
+                    commands: "M50 4 L83 17 L96 50 L83 83 L50 96 L17 83 L4 50 L17 17 Z";
+                }
+            }
+            Rectangle {
+                width: parent.width * 0.34; height: parent.height * 0.88;
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: root.pad-theme == 2 ? #1E293BC8 : root.pad-theme == 1 ? #0B122026 : #101A2C77;
+                border-width: 1.2px;
+                border-color: c.pressed ? c.accent.with-alpha(0.80) : #FFFFFF3A;
+            }
+            Rectangle {
+                width: parent.width * 0.88; height: parent.height * 0.34;
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: root.pad-theme == 2 ? #1E293BC8 : root.pad-theme == 1 ? #0B122026 : #101A2C77;
+                border-width: 1.2px;
+                border-color: c.pressed ? c.accent.with-alpha(0.80) : #FFFFFF3A;
+            }
+            Rectangle {
+                width: parent.width * 0.16; height: parent.height * 0.16;
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                border-radius: self.width / 2;
+                background: c.pressed ? c.accent.with-alpha(0.45) : #FFFFFF18;
+            }
+            Path {
+                width: parent.width * 0.17; height: self.width;
+                x: (parent.width - self.width) / 2; y: parent.height * 0.10;
+                viewbox-width: 24; viewbox-height: 24;
+                fill: c.vy < -0.2 ? c.accent : #FFFFFF77;
+                commands: "M12 4L21 20H3Z";
+            }
+            Path {
+                width: parent.width * 0.17; height: self.width;
+                x: (parent.width - self.width) / 2; y: parent.height * 0.90 - self.height;
+                viewbox-width: 24; viewbox-height: 24;
+                fill: c.vy > 0.2 ? c.accent : #FFFFFF77;
+                commands: "M12 20L3 4H21Z";
+            }
+            Path {
+                width: parent.width * 0.17; height: self.width;
+                x: parent.width * 0.10; y: (parent.height - self.height) / 2;
+                viewbox-width: 24; viewbox-height: 24;
+                fill: c.vx < -0.2 ? c.accent : #FFFFFF77;
+                commands: "M4 12L20 3V21Z";
+            }
+            Path {
+                width: parent.width * 0.17; height: self.width;
+                x: parent.width * 0.90 - self.width; y: (parent.height - self.height) / 2;
+                viewbox-width: 24; viewbox-height: 24;
+                fill: c.vx > 0.2 ? c.accent : #FFFFFF77;
+                commands: "M20 12L4 21V3Z";
+            }
         }
-        Rectangle {
-            width: 0.64 * root.unit; height: self.width; border-radius: self.width / 2;
-            x: (parent.width - self.width) / 2 + (root.lx / 32767.0) * 0.40 * root.unit;
-            y: (parent.height - self.height) / 2 + (root.ly / 32767.0) * 0.40 * root.unit;
-            background: (root.lx != 0 || root.ly != 0) ? #ff637d : #3b4b6b;
-            border-width: 1.5px;
-            border-color: (root.lx != 0 || root.ly != 0) ? Theme.focus-ring : #FFFFFF66;
-        }
-    }
 
-    // Switch Pro 左下十字键 (cx = 2.02u, cy = extra + 1.98u)
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: 1.69 * root.unit; y: root.extra + 1.11 * root.unit; width: 0.66 * root.unit; height: 0.66 * root.unit;
-        passive: true; label: "▲"; held: root.held(16); circular: false; compact: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: 1.69 * root.unit; y: root.extra + 2.19 * root.unit; width: 0.66 * root.unit; height: 0.66 * root.unit;
-        passive: true; label: "▼"; held: root.held(32); circular: false; compact: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: 1.15 * root.unit; y: root.extra + 1.65 * root.unit; width: 0.66 * root.unit; height: 0.66 * root.unit;
-        passive: true; label: "◀"; held: root.held(64); circular: false; compact: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: 2.23 * root.unit; y: root.extra + 1.65 * root.unit; width: 0.66 * root.unit; height: 0.66 * root.unit;
-        passive: true; label: "▶"; held: root.held(128); circular: false; compact: true; pad-opacity: root.pad-opacity;
-    }
-
-    // Switch Pro 右上动作键 Nintendo X/Y/A/B (cx = width - 1.00u, cy = extra + 0.90u)
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: parent.width - 1.34 * root.unit; y: root.extra + 0.02 * root.unit; width: 0.68 * root.unit; height: 0.68 * root.unit;
-        passive: true; label: root.use-ps ? "△" : "X"; held: root.held(512); circular: true; compact: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: parent.width - 1.88 * root.unit; y: root.extra + 0.56 * root.unit; width: 0.68 * root.unit; height: 0.68 * root.unit;
-        passive: true; label: root.use-ps ? "□" : "Y"; held: root.held(2); circular: true; compact: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: parent.width - 0.80 * root.unit; y: root.extra + 0.56 * root.unit; width: 0.68 * root.unit; height: 0.68 * root.unit;
-        passive: true; label: root.use-ps ? "○" : "A"; held: root.held(256); circular: true; compact: true; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: parent.width - 1.34 * root.unit; y: root.extra + 1.10 * root.unit; width: 0.68 * root.unit; height: 0.68 * root.unit;
-        passive: true; label: root.use-ps ? "×" : "B"; held: root.held(1); circular: true; compact: true; pad-opacity: root.pad-opacity;
-    }
-
-    // Switch Pro 右下右摇杆 (cx = width - 2.00u, cy = extra + 2.02u)
-    if root.pad-layout == 7 : Rectangle {
-        x: parent.width - 2.74 * root.unit; y: root.extra + 1.28 * root.unit;
-        width: 1.48 * root.unit; height: self.width;
-        border-radius: self.width / 2;
-        background: #101A2C88;
-        border-width: 1.5px;
-        border-color: (root.rx != 0 || root.ry != 0 || root.held(32768)) ? Theme.focus-ring : #FFFFFF44;
-        opacity: root.pad-opacity;
-        Text {
+        // 2. 浮动模拟摇杆 / 八角门限摇杆 (JoystickRing / OctagonStick)
+        if c.kind == 3 || c.kind == 4 : Rectangle {
             width: parent.width; height: parent.height;
-            text: "R"; font-size: 11px; font-weight: 800;
-            color: #FFFFFF33; horizontal-alignment: center; vertical-alignment: center;
-        }
-        Rectangle {
-            width: 0.64 * root.unit; height: self.width; border-radius: self.width / 2;
-            x: (parent.width - self.width) / 2 + (root.rx / 32767.0) * 0.40 * root.unit;
-            y: (parent.height - self.height) / 2 + (root.ry / 32767.0) * 0.40 * root.unit;
-            background: (root.rx != 0 || root.ry != 0) ? #38BDF8 : #3b4b6b;
-            border-width: 1.5px;
-            border-color: (root.rx != 0 || root.ry != 0) ? Theme.focus-ring : #FFFFFF66;
-        }
-    }
+            opacity: eff-op;
+            background: transparent;
 
-    // Switch Pro 底部功能条 L3 / − / + / R3
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: parent.width / 2 - 138px; y: parent.height - 42px; width: 48px; height: 38px; compact: true;
-        passive: true; label: "L3"; held: root.held(16384); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: parent.width / 2 - 80px; y: parent.height - 42px; width: 72px; height: 38px; compact: true;
-        passive: true; label: "−"; held: root.held(4); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: parent.width / 2 + 8px; y: parent.height - 42px; width: 72px; height: 38px; compact: true;
-        passive: true; label: "+"; held: root.held(8); circular: false; pad-opacity: root.pad-opacity;
-    }
-    if root.pad-layout == 7 : VirtualPadButton {
-        x: parent.width / 2 + 90px; y: parent.height - 42px; width: 48px; height: 38px; compact: true;
-        passive: true; label: "R3"; held: root.held(32768); circular: false; pad-opacity: root.pad-opacity;
+            if is-selected : Rectangle {
+                x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
+                border-radius: self.width / 2; border-width: 1.5px; border-color: #38BDF8CC; background: #38BDF818;
+            }
+            Rectangle {
+                x: c.ring-dx; y: c.ring-dy;
+                width: parent.width; height: parent.height;
+                border-radius: self.width / 2;
+                background: root.pad-theme == 2 ? #141E30AA : root.pad-theme == 1 ? #060B1418 : #0B14245C;
+                border-width: c.kind == 4 ? 0px : (c.pressed ? 1.8px : 1.3px);
+                border-color: c.pressed ? c.accent : #FFFFFF44;
+
+                if c.kind == 4 : Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-width: 100; viewbox-height: 100;
+                    fill: transparent;
+                    stroke: c.pressed ? c.accent : #FFFFFF55;
+                    stroke-width: 2.2px;
+                    commands: "M50 4 L83 17 L96 50 L83 83 L50 96 L17 83 L4 50 L17 17 Z";
+                }
+                if c.label != "" : Text {
+                    width: parent.width; height: parent.height;
+                    text: c.label; font-size: 11px; font-weight: 800;
+                    color: #FFFFFF3A; horizontal-alignment: center; vertical-alignment: center;
+                }
+                Rectangle {
+                    width: parent.width * 0.44; height: self.width;
+                    border-radius: self.width / 2;
+                    x: (parent.width - self.width) / 2 + c.vx * (parent.width * 0.25);
+                    y: (parent.height - self.height) / 2 + c.vy * (parent.height * 0.25);
+                    background: c.pressed ? c.accent.with-alpha(0.82) : (root.pad-theme == 2 ? #334155E0 : #1E293B88);
+                    border-width: 1.6px;
+                    border-color: c.pressed ? #FFFFFFE0 : c.accent.with-alpha(0.68);
+                }
+            }
+        }
+
+        // 3. 圆形 / 胶囊 / 腰果 / 手机按键 (Circle / Pill / KidneyBean / PhoneKey)
+        if c.kind == 0 || c.kind == 1 || c.kind == 5 || c.kind == 6 : Rectangle {
+            width: parent.width; height: parent.height;
+            opacity: eff-op;
+            border-radius: c.kind == 0 ? min(self.width, self.height) / 2
+                : c.kind == 1 ? self.height / 2
+                : c.kind == 5 ? min(self.width, self.height) * 0.48
+                : 8px;
+            background: (c.pressed || c.latched) ? c.accent.with-alpha(0.72)
+                : root.pad-theme == 2 ? #1E293BCC
+                : root.pad-theme == 1 ? #080E1A1E
+                : #101A2C72;
+            border-width: is-selected ? 2.2px : (c.latched ? 2.0px : (root.pad-theme == 1 ? 1.5px : 1.3px));
+            border-color: is-selected ? #38BDF8
+                : c.latched ? #FBBF24
+                : c.pressed ? #FFFFFFEE
+                : root.pad-theme == 1 ? c.accent.with-alpha(0.65)
+                : #FFFFFF44;
+
+            if is-ps : Path {
+                width: min(16px, parent.width * 0.44);
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-width: 24; viewbox-height: 24;
+                fill: transparent;
+                stroke: (c.pressed || c.latched) ? #FFFFFF : c.accent;
+                stroke-width: 2.3px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                commands: c.label == "△" ? "M12 5L20 19H4Z"
+                    : c.label == "□" ? "M5 5H19V19H5Z"
+                    : c.label == "○" ? "M12 4A8 8 0 1 1 11.99 4Z"
+                    : "M6 6L18 18M18 6L6 18";
+            }
+            if is-arrow : Path {
+                width: min(14px, parent.width * 0.40);
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-width: 24; viewbox-height: 24;
+                fill: (c.pressed || c.latched) ? #FFFFFF : Theme.text-primary;
+                commands: c.label == "▲" ? "M12 5L20 18H4Z"
+                    : c.label == "▼" ? "M12 19L4 6H20Z"
+                    : c.label == "◀" ? "M5 12L18 4V20Z"
+                    : "M19 12L6 20V4Z";
+            }
+            if !is-ps && !is-arrow : Text {
+                width: parent.width; height: parent.height;
+                text: c.label;
+                color: (c.pressed || c.latched) ? #FFFFFF : Theme.text-primary;
+                font-size: c.kind == 1 ? 10.5px : (c.kind == 6 ? 12px : 13.5px);
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
     }
 }

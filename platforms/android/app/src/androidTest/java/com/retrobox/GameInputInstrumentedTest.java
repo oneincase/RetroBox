@@ -100,8 +100,8 @@ public class GameInputInstrumentedTest {
         navigate(KeyEvent.KEYCODE_BUTTON_START,4);
         navigate(KeyEvent.KEYCODE_BUTTON_B,1);
         navigate(KeyEvent.KEYCODE_BUTTON_L1,0);
-        touch(MotionEvent.ACTION_DOWN, 280, 216);
-        touch(MotionEvent.ACTION_UP, 280, 216);
+        touch(MotionEvent.ACTION_DOWN, 110, 256);
+        touch(MotionEvent.ACTION_UP, 110, 256);
         SystemClock.sleep(1500);
         touch(MotionEvent.ACTION_DOWN, 174, 215);
         expect(144);

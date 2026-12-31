@@ -297,6 +297,9 @@ pub fn build_sensor_state(
 
 pub struct Controls {
     fingers: BTreeMap<i32, u16>,
+    engine_bits: u16,
+    engine_left: (i16, i16),
+    engine_right: (i16, i16),
     devices: BTreeMap<i32, (u16, u16)>,
     raw_pad_keys: BTreeMap<i32, u32>,
     device_left_axes: BTreeMap<i32, (i16, i16)>,
@@ -312,6 +315,9 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             fingers: BTreeMap::new(),
+            engine_bits: 0,
+            engine_left: (0, 0),
+            engine_right: (0, 0),
             devices: BTreeMap::new(),
             raw_pad_keys: BTreeMap::new(),
             device_left_axes: BTreeMap::new(),
@@ -394,6 +400,7 @@ impl Controls {
         }
         -1
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn touch(&mut self, id: i32, buttons: Option<u16>) {
         if let Some(mask) = buttons {
             self.fingers.insert(id, mask);
@@ -404,6 +411,7 @@ impl Controls {
         self.touch_right_axes.remove(&id);
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn touch_left_analog(&mut self, id: i32, axes: Option<(i16, i16)>) {
         self.fingers.remove(&id);
         self.touch_right_axes.remove(&id);
@@ -414,6 +422,7 @@ impl Controls {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn touch_right_analog(&mut self, id: i32, axes: Option<(i16, i16)>) {
         self.fingers.remove(&id);
         self.touch_left_axes.remove(&id);
@@ -424,22 +433,35 @@ impl Controls {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn has(&self, id: i32) -> bool {
         self.fingers.contains_key(&id)
             || self.touch_left_axes.contains_key(&id)
             || self.touch_right_axes.contains_key(&id)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn owns_left_stick(&self, id: i32) -> bool {
         self.touch_left_axes.contains_key(&id)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn owns_right_stick(&self, id: i32) -> bool {
         self.touch_right_axes.contains_key(&id)
     }
 
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn set_touch_snapshot(&mut self, bits: u16, lx: i16, ly: i16, rx: i16, ry: i16) {
+        self.engine_bits = bits;
+        self.engine_left = (lx, ly);
+        self.engine_right = (rx, ry);
+    }
+
     pub fn cancel(&mut self) {
         self.fingers.clear();
+        self.engine_bits = 0;
+        self.engine_left = (0, 0);
+        self.engine_right = (0, 0);
         self.touch_left_axes.clear();
         self.touch_right_axes.clear();
     }
@@ -506,6 +528,9 @@ impl Controls {
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn clear_live_inputs(&mut self) {
         self.fingers.clear();
+        self.engine_bits = 0;
+        self.engine_left = (0, 0);
+        self.engine_right = (0, 0);
         self.devices.clear();
         self.raw_pad_keys.clear();
         self.device_left_axes.clear();
@@ -515,7 +540,7 @@ impl Controls {
     }
 
     pub fn mask(&self) -> u16 {
-        let touch = self.fingers.values().fold(0, |m, b| m | b);
+        let touch = self.fingers.values().fold(self.engine_bits, |m, b| m | b);
         self.devices.values().fold(touch, |m, (k, a)| m | k | a)
     }
 
@@ -555,8 +580,11 @@ impl Controls {
         ps_swap: bool,
     ) -> [(u16, i16, i16, i16, i16); 4] {
         let mut out = [(0u16, 0i16, 0i16, 0i16, 0i16); 4];
-        out[0].0 = self.fingers.values().fold(0, |m, b| m | b);
-        if let Some((lx, ly)) = self
+        out[0].0 = self.fingers.values().fold(self.engine_bits, |m, b| m | b);
+        if self.engine_left != (0, 0) {
+            out[0].1 = self.engine_left.0;
+            out[0].2 = self.engine_left.1;
+        } else if let Some((lx, ly)) = self
             .touch_left_axes
             .values()
             .copied()
@@ -565,7 +593,10 @@ impl Controls {
             out[0].1 = lx;
             out[0].2 = ly;
         }
-        if let Some((rx, ry)) = self
+        if self.engine_right != (0, 0) {
+            out[0].3 = self.engine_right.0;
+            out[0].4 = self.engine_right.1;
+        } else if let Some((rx, ry)) = self
             .touch_right_axes
             .values()
             .copied()
@@ -605,6 +636,7 @@ impl Controls {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub enum HitResult {
     Buttons(u16),
     LeftStick(i16, i16),
@@ -612,6 +644,7 @@ pub enum HitResult {
     ToggleLeftMode,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn radial_stick_axes(x: f32, y: f32, cx: f32, cy: f32, max_r: f32, dz_r: f32) -> (i16, i16) {
     let dx = x - cx;
     let dy = y - cy;
@@ -628,10 +661,12 @@ fn radial_stick_axes(x: f32, y: f32, cx: f32, cy: f32, max_r: f32, dz_r: f32) ->
     )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn left_stick_axes(x: f32, y: f32, unit: f32, extra: f32) -> (i16, i16) {
     radial_stick_axes(x, y, 1.5 * unit, extra + 1.5 * unit, 1.15 * unit, 0.08 * unit)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn left_stick_axes_for(layout: i32, x: f32, y: f32, unit: f32, extra: f32) -> (i16, i16) {
     if layout == 7 {
         radial_stick_axes(x, y, 0.86 * unit, extra + 0.78 * unit, 0.68 * unit, 0.08 * unit)
@@ -640,6 +675,7 @@ pub fn left_stick_axes_for(layout: i32, x: f32, y: f32, unit: f32, extra: f32) -
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn n64_c_pad_axes(x: f32, y: f32, width: f32, unit: f32, extra: f32) -> (i16, i16) {
     let cx = width - 1.55 * unit;
     let cy = extra + 0.80 * unit;
@@ -655,6 +691,7 @@ pub fn n64_c_pad_axes(x: f32, y: f32, width: f32, unit: f32, extra: f32) -> (i16
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn right_stick_axes_for(
     layout: i32,
     x: f32,
@@ -677,6 +714,7 @@ pub fn right_stick_axes_for(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn hit_switch_pro(x: f32, y: f32, width: f32, unit: f32, bottom: f32) -> HitResult {
     let extra = 42.0;
     if (0.0..=36.0).contains(&y) {
@@ -754,6 +792,7 @@ fn hit_switch_pro(x: f32, y: f32, width: f32, unit: f32, bottom: f32) -> HitResu
     HitResult::Buttons(best.map_or(0, |(_, bit)| bit))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn hit_layout_rich(
     x: f32,
     y: f32,
@@ -869,6 +908,7 @@ pub fn hit_layout_rich(
 // layout: 0 = Classic (D-pad, B/A, Select/Start)
 //         1 = Shoulders (L/R strip above D-pad & B/A)
 //         2 = Extended (L/R strip + 4 face diamond X/Y/B/A)
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn hit_layout(x: f32, y: f32, width: f32, unit: f32, bottom: f32, layout: i32) -> u16 {
     let extra = if layout > 0 { 42.0 } else { 0.0 };
     if layout > 0 && (0.0..=36.0).contains(&y) {

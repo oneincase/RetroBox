@@ -28,18 +28,20 @@ slint::slint! {
     import { Icon } from "../retrobox-ui/ui/components/icon.slint";
     import { Theme } from "../retrobox-ui/ui/theme.slint";
     import { PillButton } from "../retrobox-ui/ui/components/pill_button.slint";
-    import { NesVirtualPad } from "../retrobox-ui/ui/components/virtual_pad.slint";
+    import { NesVirtualPad, MobilePadControl } from "../retrobox-ui/ui/components/virtual_pad.slint";
     import { CoreOptionsOverlay } from "../retrobox-ui/ui/pages/core_options_overlay.slint";
     import { WiiuModsOverlay } from "../retrobox-ui/ui/pages/wiiu_mods_overlay.slint";
     import { GfxOverlay } from "../retrobox-ui/ui/pages/gfx_overlay.slint";
     import { NetplayRoomOverlay } from "../retrobox-ui/ui/pages/netplay_room_overlay.slint";
     import { NetplayHudOverlay } from "../retrobox-ui/ui/pages/netplay_hud_overlay.slint";
+    import { LaunchExitOverlay } from "../retrobox-ui/ui/pages/launch_exit_overlay.slint";
     import { UiText } from "../retrobox-ui/ui/state/helpers.slint";
     import { MobileInputOverlay, GamepadDeviceRow, PadActionRow } from "./src/mobile_input_overlay.slint";
     import {
-        CoreOptionItem, WiiuModItem, LibraryGame, NetplayRequestItem, NetplaySeatInfo,
+        CoreOptionItem, WiiuModItem, PairedDeviceItem, LibraryGame, NetplayRequestItem, NetplaySeatInfo,
         NetplayRoomCard, NetplayRecommendGame,
     } from "../retrobox-ui/ui/models.slint";
+    export { PairedDeviceItem }
     component DangerPill inherits Rectangle {
         in property <string> label;
         in property <bool> highlighted;
@@ -63,6 +65,26 @@ slint::slint! {
         in property <int> sync-state: 0;
         in property <image> frame;
         in property <string> status;
+        in-out property <bool> perf-enabled: true;
+        in-out property <bool> reduce-motion: false;
+        changed reduce-motion => { Theme.reduce-motion = self.reduce-motion; }
+        in property <[PairedDeviceItem]> paired-devices: [];
+        in-out property <string> selected-paired-device-id: "";
+        in property <bool> paired-devices-probing: false;
+        in-out property <string> transition-mode: "";
+        in-out property <string> transition-title: "";
+        in-out property <string> transition-platform: "";
+        in-out property <color> transition-art-color: #3A4B62;
+        in-out property <image> transition-cover;
+        in-out property <image> transition-backdrop;
+        in-out property <string> transition-core-name: "";
+        in-out property <string> transition-phase: "";
+        in-out property <string> transition-detail: "";
+        in-out property <int> transition-step: 0;
+        in-out property <int> transition-progress: -1;
+        callback sync-action(string);
+        callback refresh-paired-devices();
+        callback remove-paired-device(string);
         in property <int> perf-tone: 0;
         in property <string> perf-fps: "-- FPS";
         in property <string> perf-platform: "";
@@ -70,6 +92,7 @@ slint::slint! {
         in property <string> perf-cpu: "";
         in property <string> perf-gpu: "";
         in property <string> perf-power: "";
+        in property <int> perf-netplay-rtt-ms: -1;
         in property <bool> perf-thermal-warn: false;
         in property <bool> perf-power-charging: false;
         in property <bool> running;
@@ -79,6 +102,7 @@ slint::slint! {
         in property <[int]> home-indices;
         in property <[GameRow]> results;
         in property <[PlatformStat]> platform-cards;
+        in property <[PlatformStat]> platform-chips;
         in-out property <bool> recent;
         in-out property <bool> cover-auto: true;
         in-out property <bool> landscape: true;
@@ -124,6 +148,7 @@ slint::slint! {
         in property <[bool]> slots;
         callback inspect(int);
         callback source(int) -> int;
+        callback sync-visible-covers(int, int);
         callback change(int,bool);
         in-out property <int> tab;
         in-out property <int> detail: -1;
@@ -142,6 +167,26 @@ slint::slint! {
         in-out property <int> size-index: 1;
         in-out property <int> position-index: 0;
         in-out property <int> opacity-index: 1;
+        in-out property <bool> fullscreen-overlay: true;
+        in-out property <bool> avoid-cutout: false;
+        in-out property <bool> auto-hide-pad: true;
+        in-out property <int> screen-fill-mode: 0;
+        in-out property <bool> floating-stick: true;
+        in-out property <bool> claw-shoulders: false;
+        in-out property <bool> chord-bridge: true;
+        in-out property <int> diagonal-bias: 1;
+        in-out property <bool> idle-fade: true;
+        in-out property <int> haptic-level: 1;
+        in-out property <int> pad-theme: 1;
+        in-out property <[MobilePadControl]> pad-controls;
+        in-out property <bool> pad-idle-faded: false;
+        in-out property <bool> hardware-pad-present: false;
+        out property <bool> pad-visible: (!root.auto-hide-pad || !root.hardware-pad-present) || root.menu == 9;
+        in-out property <int> pad-editor-group: 0;
+        in-out property <string> pad-editor-group-label: "";
+        in-out property <int> pad-editor-scale-pct: 100;
+        in-out property <int> pad-editor-opacity-pct: 100;
+        in-out property <bool> pad-editor-hidden: false;
         in-out property <int> prompt-style: 0;
         in-out property <int> deadzone-pct: 15;
         in-out property <bool> ps-swap: false;
@@ -158,20 +203,45 @@ slint::slint! {
         in-out property <string> input-cap-action: "";
         in-out property <string> input-cap-label: "";
         in-out property <int> pad-layout: 0;
-        out property <length> side: max(18px, max(root.safe-area-insets.left, root.safe-area-insets.right));
-        out property <length> pad-width: root.width - 2 * root.side;
-        private property <length> edge: max(14px, root.safe-area-insets.bottom);
-        private property <length> top-edge: root.wide ? max(14px, root.safe-area-insets.top) : max(18px, root.safe-area-insets.top);
-        private property <bool> wide: root.width > root.height;
+        // 独立非对称安全区：挖孔仅避让有挖孔那一侧，绝不对称浪费另一侧宽度
+        out property <length> inset-left: max(12px, root.safe-area-insets.left);
+        out property <length> inset-right: max(12px, root.safe-area-insets.right);
+        out property <length> inset-top: root.wide ? max(10px, root.safe-area-insets.top) : max(14px, root.safe-area-insets.top);
+        out property <length> inset-bottom: max(12px, root.safe-area-insets.bottom);
+        out property <length> side: max(root.inset-left, root.inset-right);
+        out property <length> pad-width: max(1px, root.width - root.inset-left - root.inset-right);
+        private property <length> edge: root.inset-bottom;
+        private property <length> top-edge: root.inset-top;
+        out property <bool> wide: root.width > root.height;
         private property <length> pad-extra: root.pad-layout > 0 ? 42px : 0px;
         out property <length> unit: max(1px, min(44px + 6px * size-index, pad-width / 5.8, (root.height - edge - top-edge - 110px - pad-extra) / 3));
-        out property <length> pad-bottom: root.height - edge;
+        out property <length> pad-bottom: root.height - root.inset-bottom;
         out property <length> pad-top: max(top-edge + 52px, pad-bottom - 54px - 3 * unit - pad-extra - position-index * 18px);
-        out property <length> view-x: root.wide ? root.side + 3 * root.unit : root.side;
-        private property <bool> perf-has-telemetry: root.perf-cpu != "" || root.perf-gpu != "" || root.perf-power != "";
-        out property <length> view-y: root.top-edge + (root.wide ? 0px : (self.perf-has-telemetry ? 90px : 74px));
-        out property <length> view-w: max(1px, root.width - root.view-x * 2);
-        out property <length> view-h: max(1px, (root.wide ? root.pad-bottom - 52px : root.pad-top - 14px) - root.view-y);
+        private property <length> reserve-side: max(18px, max(root.inset-left, root.inset-right)) + 3 * root.unit;
+        private property <length> portrait-view-h: max(180px, (root.height - root.inset-top - root.inset-bottom) * 0.48);
+        out property <length> view-x: root.wide
+            ? (root.fullscreen-overlay ? (root.avoid-cutout ? root.inset-left : 0px) : self.reserve-side)
+            : (root.avoid-cutout ? root.inset-left : 0px);
+        out property <length> view-y: root.wide
+            ? (root.fullscreen-overlay ? 0px : root.top-edge)
+            : root.inset-top;
+        out property <length> view-w: max(1px, root.wide
+            ? (root.fullscreen-overlay ? (root.avoid-cutout ? root.width - root.inset-left - root.inset-right : root.width) : (root.width - root.view-x * 2))
+            : (root.avoid-cutout ? root.width - root.inset-left - root.inset-right : root.width));
+        out property <length> view-h: max(1px, root.wide
+            ? (root.fullscreen-overlay ? root.height : (root.pad-bottom - root.top-edge))
+            : self.portrait-view-h);
+        out property <float> pad-canvas-w: root.width / 1px;
+        out property <float> pad-canvas-h: root.height / 1px;
+        out property <float> inset-left-val: root.inset-left / 1px;
+        out property <float> inset-right-val: root.inset-right / 1px;
+        out property <float> inset-top-val: root.inset-top / 1px;
+        out property <float> inset-bottom-val: root.inset-bottom / 1px;
+        out property <float> view-x-val: root.view-x / 1px;
+        out property <float> view-y-val: root.view-y / 1px;
+        out property <float> view-w-val: root.view-w / 1px;
+        out property <float> view-h-val: root.view-h / 1px;
+        out property <float> portrait-pad-top-val: (root.view-y + root.view-h + 44px) / 1px;
         in property <string> notice;
         in property <bool> saving;
         private property <int> slot: 0;
@@ -195,6 +265,10 @@ slint::slint! {
         in property <bool> running-nearest: true;
         in property <float> frame-display-w: 0;
         in property <float> frame-display-h: 0;
+        in property <int> frame-clip-x: 0;
+        in property <int> frame-clip-y: 0;
+        in property <int> frame-clip-w: 0;
+        in property <int> frame-clip-h: 0;
         in-out property <int> fast-forward: 1;
         in-out property <int> audio-volume: 100;
         in-out property <bool> audio-muted: false;
@@ -349,9 +423,34 @@ slint::slint! {
         callback reset-input-scope();
         callback test-rumble(int);
         callback recenter-motion();
+        callback sync-pad-layout();
+        callback enter-pad-editor();
+        callback pad-editor-select-group(int);
+        callback pad-editor-pick-point(float, float);
+        callback pad-editor-drag-group(float, float);
+        callback pad-editor-step-scale(int);
+        callback pad-editor-step-opacity(int);
+        callback pad-editor-toggle-hidden();
+        callback pad-editor-reset();
+        callback pad-editor-save(bool);
         changed gfx-original => { if root.menu == 6 { root.graphics(13, root.gfx-original ? 1 : 0); } }
-        changed view-w => { root.viewport-resized(root.view-w / 1px, root.view-h / 1px); }
-        changed view-h => { root.viewport-resized(root.view-w / 1px, root.view-h / 1px); }
+        changed view-w => { root.viewport-resized(root.view-w / 1px, root.view-h / 1px); if root.running { root.sync-pad-layout(); } }
+        changed view-h => { root.viewport-resized(root.view-w / 1px, root.view-h / 1px); if root.running { root.sync-pad-layout(); } }
+        changed pad-canvas-w => { if root.running { root.sync-pad-layout(); } }
+        changed pad-canvas-h => { if root.running { root.sync-pad-layout(); } }
+        changed size-index => { if root.running { root.sync-pad-layout(); } }
+        changed position-index => { if root.running { root.sync-pad-layout(); } }
+        changed claw-shoulders => { if root.running { root.sync-pad-layout(); } }
+        changed screen-fill-mode => { root.persist(); }
+        changed fullscreen-overlay => { root.persist(); }
+        changed avoid-cutout => { root.persist(); }
+        changed pad-theme => { root.persist(); }
+        changed floating-stick => { root.persist(); }
+        changed chord-bridge => { root.persist(); }
+        changed haptic-level => { root.persist(); }
+        changed idle-fade => { root.persist(); }
+        changed auto-hide-pad => { root.persist(); if root.running { root.sync-pad-layout(); } }
+        changed diagonal-bias => { root.persist(); }
         callback raw(int, int, float, float);
         callback pause-game(bool);
         function show-menu(next: int) {
@@ -425,7 +524,11 @@ slint::slint! {
                 if k == 8192 || (k == 4096 && root.pad-layout == 0) {root.show-menu(1);}
                 return;
             }
-            if k == 1 {root.show-menu(root.menu == 1 ? 0 : 1);return;}
+            if k == 1 {
+                if root.menu == 9 { root.pad-editor-save(false); return; }
+                root.show-menu(root.menu == 1 ? 0 : 1);
+                return;
+            }
             if root.menu == 5 {
                 if k == 2048 || k == 4096 {
                     if root.active-platform == "wiiu" {
@@ -487,11 +590,11 @@ slint::slint! {
                 else if root.choice == 1 {root.save-action(2,0);}
                 else {root.save-action(4,0);}
             } else if root.menu == 3 {
-                if root.choice == 0 {root.size-index = mod(root.size-index+1,3);}
-                if root.choice == 1 {root.position-index = mod(root.position-index+1,3);}
-                if root.choice == 2 {root.opacity-index = mod(root.opacity-index+1,3);}
-                if root.choice == 3 {root.show-menu(1);}
-                if root.choice == 4 {root.open-input-mapper(root.active-platform);}
+                if root.choice == 0 { root.enter-pad-editor(); }
+                else if root.choice == 1 { root.screen-fill-mode = mod(root.screen-fill-mode + 1, 4); }
+                else if root.choice == 2 { root.pad-theme = mod(root.pad-theme + 1, 3); }
+                else if root.choice == 3 { root.claw-shoulders = !root.claw-shoulders; }
+                else { root.open-input-mapper(root.active-platform); }
             } else if root.menu == 4 {
                 if root.choice == 0 {root.slot = mod(root.slot+1,10);}
                 else if root.choice == 3 {root.show-menu(1);}
@@ -511,6 +614,7 @@ slint::slint! {
         system-back => {
             if root.netplay-open { root.netplay-open = false; keys.focus(); return true; }
             if root.dialog-kind != "" { root.dialog-cancel(); keys.focus(); return true; }
+            if root.menu == 9 { root.pad-editor-save(false); keys.focus(); return true; }
             if root.menu == 8 { root.close-wiiu-mods(); keys.focus(); return true; }
             if root.menu == 7 {
                 if root.input-capturing { root.cancel-input-capture(); }
@@ -561,6 +665,7 @@ slint::slint! {
             width: parent.width; height: parent.height;
             games: root.games; home-indices: root.home-indices; results: root.results;
             platform-cards: root.platform-cards;
+            platform-chips: root.platform-chips;
             query <=> root.query; recent <=> root.recent; cover-auto <=> root.cover-auto;
             landscape <=> root.landscape; is-english <=> root.is-english; selected-platform <=> root.selected-platform;
             bios-summary: root.bios-summary;
@@ -577,11 +682,30 @@ slint::slint! {
             rumble-enabled <=> root.rumble-enabled;
             motion-enabled <=> root.motion-enabled;
             stick-motion <=> root.stick-motion;
+            perf-enabled <=> root.perf-enabled;
+            reduce-motion <=> root.reduce-motion;
+            paired-devices: root.paired-devices;
+            selected-paired-device-id <=> root.selected-paired-device-id;
+            paired-devices-probing: root.paired-devices-probing;
             settings <=> root.settings; search-open <=> root.search-open;
             size-index <=> root.size-index; opacity-index <=> root.opacity-index; position-index <=> root.position-index;
+            fullscreen-overlay <=> root.fullscreen-overlay;
+            avoid-cutout <=> root.avoid-cutout;
+            auto-hide-pad <=> root.auto-hide-pad;
+            screen-fill-mode <=> root.screen-fill-mode;
+            floating-stick <=> root.floating-stick;
+            claw-shoulders <=> root.claw-shoulders;
+            chord-bridge <=> root.chord-bridge;
+            diagonal-bias <=> root.diagonal-bias;
+            idle-fade <=> root.idle-fade;
+            haptic-level <=> root.haptic-level;
+            pad-theme <=> root.pad-theme;
             persist => {root.persist();}
             toggle-landscape => {root.toggle-landscape();}
             cancel-import => {root.cancel-import();}
+            sync-action(act) => { root.sync-action(act); }
+            refresh-paired-devices => { root.refresh-paired-devices(); }
+            remove-paired-device(id) => { root.remove-paired-device(id); }
             edit-text(i) => {root.edit-text(i);}
             tab <=> root.tab; detail <=> root.detail; confirm <=> root.confirm;
             status: root.status; busy: root.busy; importing: root.importing;
@@ -598,6 +722,7 @@ slint::slint! {
             dialog-submit(a, b, c) => { root.dialog-submit(a, b, c); }
             inspect(i) => { root.inspect(i); }
             source(i) => { return root.source(i); }
+            sync-visible-covers(s, e) => { root.sync-visible-covers(s, e); }
             launch(i,s) => { root.play(i,s); }
             change(i,c) => { root.change(i,c); }
             remove(i,e) => { root.remove(i,e); }
@@ -691,19 +816,23 @@ slint::slint! {
             focus-shell-keys => { keys.focus(); }
         }
         if root.running: Rectangle {
-            background: #0b0f18;
+            background: #02050a;
             Rectangle {
                 x: root.view-x;
                 y: root.view-y;
                 width: root.view-w;
                 height: root.view-h;
-                background: #05070b;
+                background: #03060c;
                 if root.frame.width > 0: Image {
                     width: root.frame-display-w > 0 ? min(parent.width, root.frame-display-w * 1px) : parent.width;
                     height: root.frame-display-h > 0 ? min(parent.height, root.frame-display-h * 1px) : parent.height;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     source: root.frame;
+                    source-clip-x: root.frame-clip-w > 0 ? root.frame-clip-x : 0;
+                    source-clip-y: root.frame-clip-h > 0 ? root.frame-clip-y : 0;
+                    source-clip-width: root.frame-clip-w > 0 ? root.frame-clip-w : root.frame.width;
+                    source-clip-height: root.frame-clip-h > 0 ? root.frame-clip-h : root.frame.height;
                     image-fit: root.frame-display-w > 0 ? ImageFit.fill : ImageFit.contain;
                     image-rendering: root.running-nearest ? ImageRendering.pixelated : ImageRendering.smooth;
                 }
@@ -713,135 +842,182 @@ slint::slint! {
                     horizontal-alignment: center; vertical-alignment: center;
                 }
             }
-            if root.menu == 0: Rectangle {
-                // 紧凑性能监控胶囊（横屏单行居中；竖屏含 CPU/GPU/功耗 自动换行双行紧凑居中）
-                Rectangle {
+
+            // 虚拟手柄全画布悬浮层（正常游玩与单层布局编辑器共享完全一致的 1:1 数据驱动坐标）
+            if root.pad-visible && (root.menu == 0 || root.menu == 9) : NesVirtualPad {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                controls: root.pad-controls;
+                pad-theme: root.pad-theme;
+                editor-mode: root.menu == 9;
+                selected-group: root.pad-editor-group;
+                pad-opacity: root.menu == 9 ? 0.94
+                    : (root.pad-idle-faded ? 0.45 : (0.50 + 0.25 * root.opacity-index));
+            }
+
+            // 游玩期 HUD（横屏极简顶部胶囊与角标；竖屏置于屏下中置工具条）
+            if root.menu == 0 : Rectangle {
+                background: transparent;
+                // 横屏顶部极简性能监控胶囊
+                if root.wide && root.perf-enabled : Rectangle {
                     x: (parent.width - self.width) / 2;
-                    y: root.wide ? root.top-edge + 4px : root.top-edge + 46px;
+                    y: root.inset-top + 2px;
                     width: min(
-                        root.wide ? max(156px, parent.width - 2 * root.side - 296px) : (parent.width - 2 * root.side),
-                        max(96px, (root.wide ? perf-row.preferred-width : max(perf-row.preferred-width, perf-extra-row.preferred-width)) + 20px)
+                        max(140px, parent.width - root.inset-left - root.inset-right - 220px),
+                        max(88px, perf-row.preferred-width + 18px)
                     );
-                    height: (!root.wide && (root.perf-cpu != "" || root.perf-gpu != "" || root.perf-power != "")) ? 40px : 24px;
-                    border-radius: 12px;
-                    background: @linear-gradient(155deg, #070E1CD8 0%, #0B1528D0 55%, #0F1D32C8 100%);
+                    height: 20px;
+                    border-radius: 10px;
+                    opacity: (root.pad-idle-faded && !root.perf-thermal-warn) ? 0.36 : 0.88;
+                    background: #070E1CC4;
                     border-width: 1px;
-                    border-color: #FFFFFF26;
-                    drop-shadow-blur: 14px;
-                    drop-shadow-color: #00000066;
+                    border-color: #FFFFFF22;
                     clip: true;
 
                     perf-row := HorizontalLayout {
-                        x: 10px;
-                        y: 0px;
-                        width: parent.width - 20px;
-                        height: 24px;
-                        spacing: 5px; alignment: center;
+                        x: 9px; y: 0px; width: parent.width - 18px; height: 20px;
+                        spacing: 4px; alignment: center;
                         Rectangle {
-                            y: (parent.height - 6px) / 2;
-                            width: 6px; height: 6px; border-radius: 3px;
+                            y: (parent.height - 5px) / 2; width: 5px; height: 5px; border-radius: 2.5px;
                             background: root.perf-tone == 3 ? #FB7185 : root.perf-tone == 2 ? #FBBF24 : root.perf-tone == 1 ? #34D399 : #94A3B8;
                         }
                         Text {
                             text: root.perf-fps;
                             color: root.perf-tone == 3 ? #FB7185 : root.perf-tone == 2 ? #FBBF24 : root.perf-tone == 1 ? #34D399 : #E2E8F0;
-                            font-size: 10.5px; font-weight: 800; vertical-alignment: center;
+                            font-size: 9.5px; font-weight: 800; vertical-alignment: center;
                         }
                         if root.perf-platform != "" : Text {
-                            text: "· " + root.perf-platform;
-                            color: #93C5FD; font-size: 10px; font-weight: 700; vertical-alignment: center;
+                            text: "· " + root.perf-platform; color: #93C5FD; font-size: 9px; font-weight: 700; vertical-alignment: center;
                         }
                         if root.perf-res != "" : Text {
-                            text: "· " + root.perf-res;
-                            color: #E9D5FF; font-size: 10px; font-weight: 600; vertical-alignment: center;
+                            text: "· " + root.perf-res; color: #E9D5FF; font-size: 9px; font-weight: 600; vertical-alignment: center;
                         }
-                        if root.wide && root.perf-cpu != "" : Text {
-                            text: "· " + root.perf-cpu;
-                            color: root.perf-thermal-warn ? #FB7185 : #FDE68A;
-                            font-size: 10px; font-weight: 700; vertical-alignment: center;
-                        }
-                        if root.wide && root.perf-gpu != "" : Text {
-                            text: "· " + root.perf-gpu;
-                            color: #67E8F9; font-size: 10px; font-weight: 700; vertical-alignment: center;
-                        }
-                        if root.wide && root.perf-power != "" : Text {
-                            text: "· " + root.perf-power;
-                            color: root.perf-power-charging ? #7DD3FC : #4ADE80;
-                            font-size: 10px; font-weight: 700; vertical-alignment: center;
-                        }
-                        if root.fast-forward > 1 : Text {
-                            text: "· " + root.fast-forward + "×";
-                            color: #7DD3FC; font-size: 10px; font-weight: 800; vertical-alignment: center;
-                        }
-                    }
-
-                    perf-extra-row := HorizontalLayout {
-                        visible: !root.wide && (root.perf-cpu != "" || root.perf-gpu != "" || root.perf-power != "");
-                        x: 10px;
-                        y: 21px;
-                        width: parent.width - 20px;
-                        height: 17px;
-                        spacing: 6px; alignment: center;
                         if root.perf-cpu != "" : Text {
-                            text: root.perf-cpu;
-                            color: root.perf-thermal-warn ? #FB7185 : #FDE68A;
-                            font-size: 9.5px; font-weight: 700; vertical-alignment: center;
+                            text: "· " + root.perf-cpu; color: root.perf-thermal-warn ? #FB7185 : #FDE68A; font-size: 9px; font-weight: 700; vertical-alignment: center;
                         }
                         if root.perf-gpu != "" : Text {
-                            text: (root.perf-cpu != "" ? "· " : "") + root.perf-gpu;
-                            color: #67E8F9; font-size: 9.5px; font-weight: 700; vertical-alignment: center;
+                            text: "· " + root.perf-gpu; color: #67E8F9; font-size: 9px; font-weight: 700; vertical-alignment: center;
                         }
                         if root.perf-power != "" : Text {
-                            text: ((root.perf-cpu != "" || root.perf-gpu != "") ? "· " : "") + root.perf-power;
-                            color: root.perf-power-charging ? #7DD3FC : #4ADE80;
-                            font-size: 9.5px; font-weight: 700; vertical-alignment: center;
+                            text: "· " + root.perf-power; color: root.perf-power-charging ? #7DD3FC : #4ADE80; font-size: 9px; font-weight: 700; vertical-alignment: center;
+                        }
+                        if root.fast-forward > 1 : Text {
+                            text: "· " + root.fast-forward + "×"; color: #7DD3FC; font-size: 9px; font-weight: 800; vertical-alignment: center;
+                        }
+                        if root.perf-netplay-rtt-ms >= 0 : Rectangle {
+                            y: (parent.height - 14px) / 2;
+                            width: artt-txt.preferred-width + 8px; height: 14px; border-radius: 5px;
+                            background: root.perf-netplay-rtt-ms >= 90 ? #FB71852E : root.perf-netplay-rtt-ms >= 40 ? #F59E0B2E : #10B9812E;
+                            border-width: 1px;
+                            border-color: root.perf-netplay-rtt-ms >= 90 ? #FB718566 : root.perf-netplay-rtt-ms >= 40 ? #FBBF2458 : #34D39958;
+                            artt-txt := Text {
+                                width: parent.width; height: parent.height;
+                                text: root.perf-netplay-rtt-ms + " ms";
+                                color: root.perf-netplay-rtt-ms >= 90 ? #FDA4AF : root.perf-netplay-rtt-ms >= 40 ? #FDE68A : #34D399;
+                                font-size: 8.5px; font-weight: 800;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
                         }
                     }
                 }
-                if root.touch-screen && root.screen-mode != "": Rectangle {
-                    x: root.wide ? root.side : parent.width - root.side - 228px;
-                    y: root.wide ? root.top-edge + 44px : root.top-edge;
-                    width: root.wide ? max(96px, min(140px, 3 * root.unit - 10px)) : 84px;
-                    height: root.wide ? 36px : 42px;
-                    border-radius: self.height / 2;
-                    background: screen-hit.pressed ? #3B82F6 : #141E30D8;
+
+                // 横屏右上角极简角标组（占角部 <4% 屏幕，远离画面焦点）
+                if root.wide && root.touch-screen && root.screen-mode != "" : Rectangle {
+                    x: parent.width - root.inset-right - 148px; y: root.inset-top + 2px;
+                    width: 68px; height: 34px; border-radius: 17px;
+                    opacity: root.pad-idle-faded ? 0.45 : 0.88;
+                    background: wsplit-hit.pressed ? #3B82F6 : #0B1424B8;
                     border-width: 1px; border-color: Theme.border-strong;
                     Text {
-                        x: 8px; width: parent.width - 16px; height: parent.height;
-                        text: UiText.tx(root.is-english, "Split·", "切屏·") + root.screen-mode;
-                        color: Theme.text-primary; font-size: 12px; font-weight: 750;
+                        x: 6px; width: parent.width - 12px; height: parent.height;
+                        text: root.screen-mode;
+                        color: Theme.text-primary; font-size: 11px; font-weight: 750;
                         horizontal-alignment: center; vertical-alignment: center; overflow: elide;
                     }
-                    screen-hit := TouchArea { clicked => { root.cycle-screen-mode(); } }
+                    wsplit-hit := TouchArea { clicked => { root.cycle-screen-mode(); } }
                 }
-                Rectangle {
-                    x: parent.width - root.side - 136px; y: root.top-edge;
-                    width: 40px; height: 42px; border-radius: 21px;
-                    background: rot-hit.pressed ? #3B82F6 : #141E30D8;
+                if root.wide : Rectangle {
+                    x: parent.width - root.inset-right - 74px; y: root.inset-top + 2px;
+                    width: 34px; height: 34px; border-radius: 17px;
+                    opacity: root.pad-idle-faded ? 0.45 : 0.88;
+                    background: wrot-hit.pressed ? #3B82F6 : #0B1424B8;
                     border-width: 1px; border-color: Theme.border-strong;
-                    Icon { width: 18px; height: 18px; name: "rotate"; ink: !root.landscape ? Theme.status-info : Theme.text-primary; }
-                    rot-hit := TouchArea { clicked => { root.toggle-landscape(); } }
+                    Icon { width: 16px; height: 16px; name: "rotate"; ink: !root.landscape ? Theme.status-info : Theme.text-primary; }
+                    wrot-hit := TouchArea { clicked => { root.toggle-landscape(); } }
                 }
-                Rectangle {
-                    x: parent.width - root.side - 90px; y: root.top-edge;
-                    width: 90px; height: 42px; border-radius: 21px;
-                    background: pause-hit.pressed ? #FF455E : #141E30D8;
+                if root.wide : Rectangle {
+                    x: parent.width - root.inset-right - 34px; y: root.inset-top + 2px;
+                    width: 34px; height: 34px; border-radius: 17px;
+                    opacity: root.pad-idle-faded ? 0.45 : 0.88;
+                    background: wpause-hit.pressed ? #FF455E : #0B1424B8;
                     border-width: 1px; border-color: Theme.border-strong;
-                    Icon { x: 14px; width: 16px; height: 16px; name: "pause"; }
-                    Text { x: 35px; width: 46px; height: parent.height; text: UiText.tx(root.is-english, "Pause", "暂停"); color: Theme.text-primary; font-size: 14px; font-weight: 750; vertical-alignment: center; }
-                    pause-hit := TouchArea { clicked => { root.show-menu(1); } }
+                    Icon { width: 15px; height: 15px; name: "pause"; }
+                    wpause-hit := TouchArea { clicked => { root.show-menu(1); } }
                 }
-                NesVirtualPad {
-                    x: root.side; y: root.pad-top; width: root.pad-width;
-                    height: root.pad-bottom - root.pad-top;
-                    is-english: root.is-english;
-                    auto-ps-symbols: root.active-platform == "psp" || root.active-platform == "ps1" || root.active-platform == "ps2" || root.active-platform == "psv";
-                    gc-z-label: root.active-platform == "gc";
-                    unit: root.unit; mask: root.mask; pad-layout: root.pad-layout;
-                    key-prompt-style: root.key-prompt-style;
-                    lx: root.lx; ly: root.ly; rx: root.rx; ry: root.ry;
-                    analog-active: root.analog-active;
-                    pad-opacity: 0.5 + 0.25 * root.opacity-index;
+
+                // 竖屏中置功能条（位于屏下 38px 独立带，绝不遮挡画面也绝不与手柄抢空间）
+                if !root.wide : Rectangle {
+                    x: root.inset-left;
+                    y: root.view-y + root.view-h + 4px;
+                    width: root.pad-width;
+                    height: 36px;
+                    border-radius: 18px;
+                    background: #08101FE0;
+                    border-width: 1px;
+                    border-color: #FFFFFF22;
+
+                    if root.perf-enabled : Rectangle {
+                        x: 10px; y: 0px;
+                        width: max(60px, parent.width - ((root.touch-screen && root.screen-mode != "") ? 168px : 100px));
+                        height: 36px; clip: true;
+                        HorizontalLayout {
+                            width: parent.width; height: 36px; spacing: 5px;
+                            Rectangle {
+                                y: 15px; width: 6px; height: 6px; border-radius: 3px;
+                                background: root.perf-tone == 3 ? #FB7185 : root.perf-tone == 2 ? #FBBF24 : root.perf-tone == 1 ? #34D399 : #94A3B8;
+                            }
+                            Text {
+                                text: root.perf-fps + (root.perf-res != "" ? (" · " + root.perf-res) : "")
+                                    + (root.perf-cpu != "" ? (" · " + root.perf-cpu) : "")
+                                    + (root.perf-power != "" ? (" · " + root.perf-power) : "")
+                                    + (root.perf-netplay-rtt-ms >= 0 ? (" · " + root.perf-netplay-rtt-ms + " ms") : "");
+                                color: Theme.text-primary; font-size: 10.5px; font-weight: 700;
+                                vertical-alignment: center; overflow: elide;
+                            }
+                        }
+                    }
+                    if !root.perf-enabled : Text {
+                        x: 12px; y: 0px;
+                        width: max(60px, parent.width - ((root.touch-screen && root.screen-mode != "") ? 170px : 102px));
+                        height: 36px;
+                        text: root.active-title != "" ? root.active-title : "RETROBOX";
+                        color: Theme.text-secondary; font-size: 11px; font-weight: 700;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    if root.touch-screen && root.screen-mode != "" : Rectangle {
+                        x: parent.width - 154px; y: 4px; width: 64px; height: 28px; border-radius: 14px;
+                        background: psplit-hit.pressed ? #3B82F6 : #14223AE8;
+                        border-width: 1px; border-color: Theme.border-subtle;
+                        Text {
+                            width: parent.width; height: parent.height;
+                            text: root.screen-mode; color: Theme.text-primary; font-size: 11px; font-weight: 750;
+                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                        }
+                        psplit-hit := TouchArea { clicked => { root.cycle-screen-mode(); } }
+                    }
+                    Rectangle {
+                        x: parent.width - 84px; y: 4px; width: 32px; height: 28px; border-radius: 14px;
+                        background: prot-hit.pressed ? #3B82F6 : #14223AE8;
+                        border-width: 1px; border-color: Theme.border-subtle;
+                        Icon { width: 15px; height: 15px; name: "rotate"; ink: !root.landscape ? Theme.status-info : Theme.text-primary; }
+                        prot-hit := TouchArea { clicked => { root.toggle-landscape(); } }
+                    }
+                    Rectangle {
+                        x: parent.width - 46px; y: 4px; width: 42px; height: 28px; border-radius: 14px;
+                        background: ppause-hit.pressed ? #FF455E : #1E293BE8;
+                        border-width: 1px; border-color: Theme.border-strong;
+                        Icon { width: 14px; height: 14px; name: "pause"; }
+                        ppause-hit := TouchArea { clicked => { root.show-menu(1); } }
+                    }
                 }
             }
             if root.netplay-in-match && root.menu == 0 && !root.netplay-open : NetplayHudOverlay {
@@ -883,12 +1059,12 @@ slint::slint! {
                     }
                 }
                 sheet := Rectangle {
-                    property <bool> is-drawer: root.wide && root.menu == 1;
+                    property <bool> is-drawer: root.wide && (root.menu == 1 || root.menu == 3);
                     width: root.menu == 2 ? min(440px, root.pad-width) : min(392px, root.pad-width);
                     height: self.is-drawer ? parent.height
                         : root.menu == 1 ? max(260px, min((root.disc-total > 1 || root.active-platform == "psv" || root.active-platform == "wiiu") ? 430px : 386px, root.height - root.top-edge - root.edge))
                         : root.menu == 2 ? max(248px, min(286px, root.height - root.top-edge - root.edge))
-                        : root.menu == 3 ? max(268px, min(304px, root.height - root.top-edge - root.edge))
+                        : root.menu == 3 ? max(320px, min(432px, root.height - root.top-edge - root.edge))
                         : max(236px, min(272px, root.height - root.top-edge - root.edge));
                     x: self.is-drawer ? parent.width - self.width : (parent.width - self.width) / 2;
                     y: self.is-drawer ? 0px : (parent.height - self.height) / 2;
@@ -1187,45 +1363,98 @@ slint::slint! {
                         }
                     }
 
-                    // Menu 3: Virtual Pad Tuning + Controller Mapper Link
-                    if root.menu == 3 : Rectangle {
-                        x: 20px; y: sheet.body-y + 12px;
-                        width: max(1px, parent.width - 20px - sheet.pad-r); height: 190px;
+                    // Menu 3: 全面屏与虚拟手柄快调抽屉（可下钻进入单层 WYSIWYG 布局编辑器 menu == 9）
+                    if root.menu == 3 : Flickable {
+                        mouse-drag-pan-enabled: true;
+                        x: 20px; y: sheet.body-y + 8px;
+                        width: max(1px, parent.width - 20px - sheet.pad-r);
+                        height: max(1px, parent.height - self.y - root.edge);
+                        content-width: self.width;
+                        content-height: 318px;
+
                         PillButton {
-                            y: 0px; width: parent.width; height: 42px;
-                            focused: root.pad-mode && root.choice == 0;
-                            label: UiText.tx(root.is-english, "Pad Size  ·  ", "按键大小  ·  ")
-                                + (root.size-index == 0 ? UiText.tx(root.is-english, "S", "小")
-                                    : root.size-index == 1 ? UiText.tx(root.is-english, "M", "中")
-                                    : UiText.tx(root.is-english, "L", "大"));
+                            y: 0px; width: parent.width; height: 36px;
+                            accent: true; focused: root.pad-mode && root.choice == 0;
+                            label: UiText.tx(root.is-english, "Customize Layout (Drag & Scale Groups)", "自定义分组布局（拖拽 / 缩放 / 隐藏）");
+                            clicked => { root.enter-pad-editor(); }
+                        }
+                        PillButton {
+                            y: 41px; width: parent.width; height: 33px; font-size: 12.5px;
+                            focused: root.pad-mode && root.choice == 1;
+                            label: UiText.tx(root.is-english, "Fill · ", "画面填充 · ")
+                                + (root.is-english
+                                    ? ["Smart Full (4:3 H)", "Exact Aspect", "Crop <=6%", "Stretch"][root.screen-fill-mode]
+                                    : ["智能满屏", "严格等比", "微裁切铺满", "全屏拉伸"][root.screen-fill-mode]);
+                            clicked => { root.screen-fill-mode = mod(root.screen-fill-mode + 1, 4); }
+                        }
+                        PillButton {
+                            x: 0px; y: 79px; width: (parent.width - 8px) / 2; height: 33px; font-size: 12px;
+                            focused: root.pad-mode && root.choice == 2;
+                            label: UiText.tx(root.is-english, "Skin · ", "皮肤 · ")
+                                + (root.is-english
+                                    ? ["Glass", "Minimal", "Solid"][root.pad-theme]
+                                    : ["高透", "极简轮廓", "实心"][root.pad-theme]);
+                            clicked => { root.pad-theme = mod(root.pad-theme + 1, 3); }
+                        }
+                        PillButton {
+                            x: (parent.width + 8px) / 2; y: 79px; width: (parent.width - 8px) / 2; height: 33px; font-size: 12px;
+                            focused: root.pad-mode && root.choice == 3;
+                            label: root.claw-shoulders
+                                ? UiText.tx(root.is-english, "Shoulders · Claw", "肩键 · 四指爪式")
+                                : UiText.tx(root.is-english, "Shoulders · Thumb", "肩键 · 拇指弧位");
+                            clicked => { root.claw-shoulders = !root.claw-shoulders; }
+                        }
+                        PillButton {
+                            x: 0px; y: 117px; width: (parent.width - 8px) / 2; height: 33px; font-size: 12px;
+                            label: UiText.tx(root.is-english, "Canvas · ", "横屏 · ")
+                                + (root.fullscreen-overlay ? UiText.tx(root.is-english, "Fullscreen", "全屏沉浸") : UiText.tx(root.is-english, "Side Gutters", "两侧留边"));
+                            clicked => { root.fullscreen-overlay = !root.fullscreen-overlay; }
+                        }
+                        PillButton {
+                            x: (parent.width + 8px) / 2; y: 117px; width: (parent.width - 8px) / 2; height: 33px; font-size: 12px;
+                            label: UiText.tx(root.is-english, "Haptic · ", "震动 · ")
+                                + (root.is-english ? ["Off", "Light", "Std"][root.haptic-level] : ["关", "轻触", "标准"][root.haptic-level]);
+                            clicked => { root.haptic-level = mod(root.haptic-level + 1, 3); }
+                        }
+                        PillButton {
+                            x: 0px; y: 155px; width: (parent.width - 8px) / 2; height: 33px; font-size: 12px;
+                            label: root.floating-stick
+                                ? UiText.tx(root.is-english, "Stick · Floating", "摇杆 · 浮动圆心")
+                                : UiText.tx(root.is-english, "Stick · Fixed", "摇杆 · 固定圆心");
+                            clicked => { root.floating-stick = !root.floating-stick; }
+                        }
+                        PillButton {
+                            x: (parent.width + 8px) / 2; y: 155px; width: (parent.width - 8px) / 2; height: 33px; font-size: 12px;
+                            label: root.chord-bridge
+                                ? UiText.tx(root.is-english, "Chords · On", "连滑桥接 · 开")
+                                : UiText.tx(root.is-english, "Chords · Off", "连滑桥接 · 关");
+                            clicked => { root.chord-bridge = !root.chord-bridge; }
+                        }
+                        PillButton {
+                            x: 0px; y: 193px; width: (parent.width - 8px) / 2; height: 33px; font-size: 12px;
+                            label: UiText.tx(root.is-english, "Size · ", "大小 · ")
+                                + (root.size-index == 0 ? "S" : root.size-index == 1 ? "M" : "L")
+                                + " / " + (50 + 25 * root.opacity-index) + "%";
                             clicked => { root.size-index = mod(root.size-index + 1, 3); }
                         }
                         PillButton {
-                            y: 48px; width: parent.width; height: 42px;
-                            focused: root.pad-mode && root.choice == 1;
-                            label: UiText.tx(root.is-english, "Vertical Pos  ·  ", "垂直位置  ·  ")
-                                + (root.position-index == 0 ? UiText.tx(root.is-english, "Low", "低")
-                                    : root.position-index == 1 ? UiText.tx(root.is-english, "Mid", "中")
-                                    : UiText.tx(root.is-english, "High", "高"));
-                            clicked => { root.position-index = mod(root.position-index + 1, 3); }
+                            x: (parent.width + 8px) / 2; y: 193px; width: (parent.width - 8px) / 2; height: 33px; font-size: 12px;
+                            label: root.auto-hide-pad
+                                ? UiText.tx(root.is-english, "Pad Hide · Auto", "实体手柄隐触 · 开")
+                                : UiText.tx(root.is-english, "Pad Hide · Always", "实体手柄隐触 · 关");
+                            clicked => { root.auto-hide-pad = !root.auto-hide-pad; }
                         }
                         PillButton {
-                            x: 0px; y: 96px; width: parent.width * 0.62 - 4px; height: 42px;
-                            focused: root.pad-mode && root.choice == 2;
-                            label: UiText.tx(root.is-english, "Opacity · ", "透明度 · ") + (50 + 25 * root.opacity-index) + "%";
-                            clicked => { root.opacity-index = mod(root.opacity-index + 1, 3); }
-                        }
-                        PillButton {
-                            x: parent.width * 0.62 + 4px; y: 96px; width: parent.width * 0.38 - 4px; height: 42px;
-                            accent: true; focused: root.pad-mode && root.choice == 3;
-                            label: UiText.tx(root.is-english, "Done", "完成");
-                            clicked => { root.show-menu(1); }
-                        }
-                        PillButton {
-                            y: 144px; width: parent.width; height: 40px;
+                            y: 231px; width: parent.width; height: 33px; font-size: 12px;
                             focused: root.pad-mode && root.choice == 4;
                             label: UiText.tx(root.is-english, "Controllers / Per-Core Remap / Motion", "手柄端口 / 分核心重映射 / 体感");
                             clicked => { root.open-input-mapper(root.active-platform); }
+                        }
+                        PillButton {
+                            y: 270px; width: parent.width; height: 36px;
+                            accent: true;
+                            label: UiText.tx(root.is-english, "Done", "完成返回");
+                            clicked => { root.show-menu(1); }
                         }
                     }
 
@@ -1300,6 +1529,143 @@ slint::slint! {
                 filter-changed() => { root.filter-core-options(root.core-opt-cat, root.core-opt-query); }
                 focus-home() => { keys.focus(); }
                 close() => { root.show-menu(1); }
+            }
+        }
+        // Menu 9: 单层所见即所得可视化虚拟手柄布局编辑器（无遮罩、点击选中并直接拖拽移动分组）
+        if root.running && root.menu == 9 : Rectangle {
+            width: parent.width; height: parent.height;
+            background: transparent;
+
+            drag-layer := TouchArea {
+                property <float> anchor-x: 0;
+                property <float> anchor-y: 0;
+                property <bool> dragging: false;
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.down {
+                        anchor-x = self.mouse-x / 1px;
+                        anchor-y = self.mouse-y / 1px;
+                        dragging = true;
+                        root.pad-editor-pick-point(anchor-x, anchor-y);
+                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                        dragging = false;
+                    }
+                }
+                moved => {
+                    if self.dragging {
+                        let nx = self.mouse-x / 1px;
+                        let ny = self.mouse-y / 1px;
+                        let dx = nx - self.anchor-x;
+                        let dy = ny - self.anchor-y;
+                        self.anchor-x = nx;
+                        self.anchor-y = ny;
+                        if dx != 0 || dy != 0 {
+                            root.pad-editor-drag-group(dx, dy);
+                        }
+                    }
+                }
+            }
+
+            // 紧凑单层悬浮条（调节上方肩键组时自动避让到底部居中，绝不挡住高亮控件）
+            editor-bar := Rectangle {
+                property <bool> dodge-top: root.pad-editor-group == 2 || root.pad-editor-group == 3;
+                width: min(540px, parent.width - 2 * root.side);
+                height: 82px;
+                x: (parent.width - self.width) / 2;
+                y: self.dodge-top ? (parent.height - root.inset-bottom - 90px) : (root.inset-top + 8px);
+                border-radius: 16px;
+                background: #08112AE6;
+                border-width: 1px;
+                border-color: #38BDF888;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: #00000088;
+                TouchArea {}
+
+                // 第一行：< 分组切换 > | 缩放 -/+ | 透明度 -/+ | 显示/隐藏
+                HorizontalLayout {
+                    x: 8px; y: 6px; width: parent.width - 16px; height: 32px; spacing: 5px;
+                    Rectangle {
+                        width: 28px; height: 32px; border-radius: 16px;
+                        background: gprev.pressed ? #3B82F6 : #142238;
+                        Text { text: "◀"; color: white; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        gprev := TouchArea { clicked => { root.pad-editor-select-group(-1); } }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 32px; border-radius: 16px; background: #142238;
+                        Text {
+                            width: parent.width; height: parent.height;
+                            text: root.pad-editor-group-label; color: #7DD3FC; font-size: 11.5px; font-weight: 800;
+                            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                        }
+                        TouchArea { clicked => { root.pad-editor-select-group(1); } }
+                    }
+                    Rectangle {
+                        width: 28px; height: 32px; border-radius: 16px;
+                        background: gnext.pressed ? #3B82F6 : #142238;
+                        Text { text: "▶"; color: white; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        gnext := TouchArea { clicked => { root.pad-editor-select-group(1); } }
+                    }
+                    Rectangle {
+                        width: 28px; height: 32px; border-radius: 16px; background: sdec.pressed ? #3B82F6 : #142238;
+                        Text { text: "−"; color: white; font-size: 14px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                        sdec := TouchArea { clicked => { root.pad-editor-step-scale(-5); } }
+                    }
+                    Rectangle {
+                        width: 52px; height: 32px; border-radius: 16px; background: #0E192B;
+                        Text { text: root.pad-editor-scale-pct + "%"; color: white; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                    Rectangle {
+                        width: 28px; height: 32px; border-radius: 16px; background: sinc.pressed ? #3B82F6 : #142238;
+                        Text { text: "+"; color: white; font-size: 14px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                        sinc := TouchArea { clicked => { root.pad-editor-step-scale(5); } }
+                    }
+                    Rectangle {
+                        width: 56px; height: 32px; border-radius: 16px;
+                        background: root.pad-editor-hidden ? #7F1D1D : #142238;
+                        Text {
+                            text: root.pad-editor-hidden
+                                ? UiText.tx(root.is-english, "Hidden", "已隐藏")
+                                : UiText.tx(root.is-english, "Visible", "显示中");
+                            color: white; font-size: 11px; font-weight: 750;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { root.pad-editor-toggle-hidden(); } }
+                    }
+                }
+
+                // 第二行：分组透明度 | 皮肤 | 重置 | 保存继续游玩
+                HorizontalLayout {
+                    x: 8px; y: 44px; width: parent.width - 16px; height: 32px; spacing: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1; height: 32px; border-radius: 16px; background: #142238;
+                        Text {
+                            text: UiText.tx(root.is-english, "Group Op · ", "组透明 · ") + root.pad-editor-opacity-pct + "%";
+                            color: white; font-size: 11px; font-weight: 700;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { root.pad-editor-step-opacity(15); } }
+                    }
+                    Rectangle {
+                        width: 82px; height: 32px; border-radius: 16px; background: #142238;
+                        Text {
+                            text: root.is-english
+                                ? ["Glass", "Minimal", "Solid"][root.pad-theme]
+                                : ["高透", "极简轮廓", "实心"][root.pad-theme];
+                            color: white; font-size: 11px; font-weight: 700;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea { clicked => { root.pad-theme = mod(root.pad-theme + 1, 3); } }
+                    }
+                    Rectangle {
+                        width: 68px; height: 32px; border-radius: 16px; background: rst-ta.pressed ? #991B1B : #273248;
+                        Text { text: UiText.tx(root.is-english, "Reset", "重置"); color: white; font-size: 11px; font-weight: 750; horizontal-alignment: center; vertical-alignment: center; }
+                        rst-ta := TouchArea { clicked => { root.pad-editor-reset(); } }
+                    }
+                    Rectangle {
+                        width: 96px; height: 32px; border-radius: 16px; background: done-ta.pressed ? #1D4ED8 : #256CEB;
+                        Text { text: UiText.tx(root.is-english, "Save & Play", "保存并继续"); color: white; font-size: 11.5px; font-weight: 850; horizontal-alignment: center; vertical-alignment: center; }
+                        done-ta := TouchArea { clicked => { root.pad-editor-save(true); } }
+                    }
+                }
             }
         }
         // Menu 8: Shared PC WiiuModsOverlay (available both from Pause Drawer & Library Detail Drawer)
@@ -1453,6 +1819,24 @@ slint::slint! {
             exit-single-player-first => { root.netplay-exit-single-player-first(); }
             focus-home => { keys.focus(); }
         }
+        LaunchExitOverlay {
+            visible: root.menu == 0 && root.dialog-kind == "";
+            width: parent.width;
+            height: parent.height;
+            is-english: root.is-english;
+            mode: root.transition-mode;
+            title: root.transition-title;
+            platform: root.transition-platform;
+            art-color: root.transition-art-color;
+            cover: root.transition-cover;
+            backdrop: root.transition-backdrop;
+            core-name: root.transition-core-name;
+            phase-label: root.transition-phase;
+            detail-label: root.transition-detail;
+            step-index: root.transition-step;
+            progress-percent: root.transition-progress;
+            reduce-motion: root.reduce-motion;
+        }
         }
     }
 }
@@ -1572,6 +1956,28 @@ fn android_main(app: slint::android::AndroidApp) {
     window.set_ui_font(ui_font.into());
     let version = option_env!("RETROBOX_ANDROID_VERSION_NAME").unwrap_or(env!("CARGO_PKG_VERSION"));
     window.set_version_label(format!("{version}  ·  ARM64").into());
+    let notifier_ui = window.as_weak();
+    let _ = window.window().set_rendering_notifier(move |state, api| match state {
+        slint::RenderingState::RenderingSetup => {
+            if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
+                crate::gles_presenter::setup(get_proc_address);
+            }
+        }
+        slint::RenderingState::BeforeRendering => {
+            crate::gles_presenter::flush();
+        }
+        slint::RenderingState::RenderingTeardown => {
+            crate::gles_presenter::teardown();
+            if let Some(w) = notifier_ui.upgrade() {
+                w.set_frame(slint::Image::default());
+                w.set_frame_clip_x(0);
+                w.set_frame_clip_y(0);
+                w.set_frame_clip_w(0);
+                w.set_frame_clip_h(0);
+            }
+        }
+        _ => {}
+    });
     events::bind(&window, &host);
     let np_pool = netplay::BgPool::start("retro-np-io");
     let netplay_state: netplay::SharedAndroidNetplay = Arc::new(Mutex::new(netplay::NetplayUiState::new()));
@@ -1614,6 +2020,15 @@ fn android_main(app: slint::android::AndroidApp) {
             -1
         }
     });
+    let weak_covers = window.as_weak();
+    let host_covers = host.clone();
+    window.on_sync_visible_covers(move |start, end| {
+        if let Some(w) = weak_covers.upgrade() {
+            catalog::sync_visible_covers(&host_covers, &w, start, end);
+        }
+    });
+    let weak_filter = window.as_weak();
+    let host_filter = host.clone();
     window.on_filter(move |fav, plat, q, by_recent| {
         let next = (fav, plat.trim().to_owned(), q.trim().to_lowercase());
         let changed = *filter.borrow() != next;
@@ -1622,6 +2037,11 @@ fn android_main(app: slint::android::AndroidApp) {
             rows.source_model().reset();
         } else if changed {
             rows.reset();
+        }
+        if let Some(w) = weak_filter.upgrade() {
+            if matches!(w.get_tab(), 1 | 3) {
+                catalog::sync_visible_covers(&host_filter, &w, 0, 24);
+            }
         }
     });
     let weak = window.as_weak();
@@ -1686,12 +2106,36 @@ fn android_main(app: slint::android::AndroidApp) {
             let english = w.get_is_english();
             let prev_english = control.is_english.swap(english, Ordering::AcqRel);
             retrobox_emulator::libretro::set_core_language_english(english);
+            let fullscreen_overlay = w.get_fullscreen_overlay();
+            let avoid_cutout = w.get_avoid_cutout();
+            let auto_hide_pad = w.get_auto_hide_pad();
+            let screen_fill_mode = w.get_screen_fill_mode().clamp(0, 3) as u8;
+            let floating_stick = w.get_floating_stick();
+            let claw_shoulders = w.get_claw_shoulders();
+            let chord_bridge = w.get_chord_bridge();
+            let haptic_level = w.get_haptic_level().clamp(0, 2) as u8;
+            let idle_fade = w.get_idle_fade();
+            let pad_theme = w.get_pad_theme().clamp(0, 2) as u8;
+            let diagonal_bias = w.get_diagonal_bias().clamp(0, 2) as u8;
             control.deadzone_pct.store(dz.into(), Ordering::Release);
             control.controls.lock().unwrap().set_deadzone_pct(dz);
             control.ps_swap.store(ps_swap, Ordering::Release);
             control.rumble_enabled.store(rumble, Ordering::Release);
             control.motion_enabled.store(motion, Ordering::Release);
             control.stick_motion.store(stick_m, Ordering::Release);
+            control.fullscreen_overlay.store(fullscreen_overlay, Ordering::Release);
+            control.avoid_cutout.store(avoid_cutout, Ordering::Release);
+            control.auto_hide_pad.store(auto_hide_pad, Ordering::Release);
+            control.screen_fill_mode.store(screen_fill_mode.into(), Ordering::Release);
+            control.floating_stick.store(floating_stick, Ordering::Release);
+            control.claw_shoulders.store(claw_shoulders, Ordering::Release);
+            control.chord_bridge.store(chord_bridge, Ordering::Release);
+            control.haptic_level.store(haptic_level.into(), Ordering::Release);
+            control.idle_fade.store(idle_fade, Ordering::Release);
+            control.pad_theme.store(pad_theme.into(), Ordering::Release);
+            control.diagonal_bias.store(diagonal_bias.into(), Ordering::Release);
+            let perf_enabled = w.get_perf_enabled();
+            control.perf_enabled.store(perf_enabled, Ordering::Release);
             let prefs = crate::library::MobilePrefs {
                 size_index: w.get_size_index().max(0) as u8,
                 position_index: w.get_position_index().max(0) as u8,
@@ -1709,8 +2153,24 @@ fn android_main(app: slint::android::AndroidApp) {
                 motion_enabled: motion,
                 stick_motion: stick_m,
                 is_english: english,
+                fullscreen_overlay,
+                avoid_cutout,
+                auto_hide_pad,
+                screen_fill_mode,
+                floating_stick,
+                claw_shoulders,
+                chord_bridge,
+                haptic_level,
+                idle_fade,
+                pad_theme,
+                diagonal_bias,
+                perf_enabled: w.get_perf_enabled(),
+                reduce_motion: w.get_reduce_motion(),
             };
             catalog::submit(&control, &w, Command::Preferences(prefs));
+            if w.get_running() {
+                events::sync_pad_layout(&w, &control);
+            }
             if prev_english != english {
                 catalog::submit(&control, &w, Command::RefreshBiosLocale(english));
             }
@@ -1790,6 +2250,31 @@ fn android_main(app: slint::android::AndroidApp) {
                 ))
             };
             catalog::submit(&control, &w, Command::Cloud(target));
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_sync_action(move |action| {
+        if let Some(w) = weak.upgrade() {
+            catalog::submit(&control, &w, Command::CloudAction(action.to_string()));
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_refresh_paired_devices(move || {
+        if let Some(w) = weak.upgrade() {
+            w.set_paired_devices_probing(true);
+            cloud::schedule_paired_probe(&control, &weak);
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_remove_paired_device(move |device_id| {
+        if let Some(w) = weak.upgrade() {
+            let id = device_id.trim().to_owned();
+            if !id.is_empty() {
+                catalog::submit(&control, &w, Command::RemovePairedDevice(id));
+            }
         }
     });
     let weak = window.as_weak();
@@ -1898,10 +2383,11 @@ fn android_main(app: slint::android::AndroidApp) {
             let Some(game) = w.get_games().row_data(i as usize) else {
                 return;
             };
-            let layout = crate::platforms::find(&game.platform).map_or(0, |p| p.pad_layout as i32);
+            let layout = crate::pad_spec::template_for_platform(&game.platform).legacy_pad_layout();
             let touch_screen = crate::platforms::domain_profile(&game.platform).is_some_and(|p| p.touch);
             let analog_default = !matches!(layout, 0..=2 | 5);
             control.analog_mode.store(analog_default, Ordering::Release);
+            control.flash_collapsed.store(false, Ordering::Release);
             w.set_pad_layout(layout);
             w.set_touch_screen(touch_screen);
             let en = w.get_is_english();
@@ -1911,16 +2397,13 @@ fn android_main(app: slint::android::AndroidApp) {
                 game.platform.as_str(),
                 "psv" | "wiiu" | "flash" | "java"
             ));
-            w.set_screen_mode(if game.platform == "wiiu" {
-                (if en { "TV" } else { "电视" }).into()
-            } else if game.platform == "3ds" {
-                (if en { "T/B" } else { "双屏" }).into()
-            } else if game.platform == "nds" {
-                (if en { "T/B" } else { "上下" }).into()
-            } else {
-                "".into()
-            });
+            w.set_screen_mode(
+                session::Host::initial_screen_mode_label(&game.platform, w.get_landscape(), en)
+                    .into(),
+            );
             w.set_analog_active(analog_default);
+            w.set_hardware_pad_present(control.query_hardware_gamepad());
+            w.set_pad_idle_faded(false);
             w.set_lx(0);
             w.set_ly(0);
             w.set_rx(0);
@@ -1930,6 +2413,12 @@ fn android_main(app: slint::android::AndroidApp) {
             let hash = game.hash.to_string();
             let ext = game.ext.to_string();
             let title = game.title.to_string();
+            begin_launch_transition(
+                &w,
+                &game,
+                0,
+                if en { "Checking ROM & saves…" } else { "正在校验运行环境与存档…" },
+            );
             if w.get_sync_state() >= 2 {
                 catalog::submit(
                     &control,
@@ -1963,9 +2452,13 @@ fn android_main(app: slint::android::AndroidApp) {
                     reset_perf_hud(&w, &badge, "");
                     w.set_menu(0);
                     w.set_running(true);
+                    events::sync_pad_layout(&w, &control);
                     w.set_status(initial_status.into());
                 }
-                Err(e) => w.set_status(e.into()),
+                Err(e) => {
+                    clear_transition(&w);
+                    w.set_status(e.into());
+                }
             }
         }
     });
@@ -2080,6 +2573,8 @@ fn android_main(app: slint::android::AndroidApp) {
             return;
         }
         w.set_saving(true);
+        crate::gles_presenter::request_snapshot();
+        w.window().request_redraw();
         let title = w.get_active_title().to_string();
         let host_bg = control.clone();
         let ui_bg = weak.clone();
@@ -2107,6 +2602,8 @@ fn android_main(app: slint::android::AndroidApp) {
             return;
         }
         w.set_saving(true);
+        crate::gles_presenter::request_snapshot();
+        w.window().request_redraw();
         let en = w.get_is_english();
         let host_bg = control.clone();
         let ui_bg = weak.clone();
@@ -2589,7 +3086,11 @@ fn android_main(app: slint::android::AndroidApp) {
     let pub_open = publish_gfx.clone();
     window.on_open_gfx(move |detail_idx| {
         let Some(w) = weak.upgrade() else { return };
-        let (platform, detail_scope, source, return_menu, from_lib) = if detail_idx >= 0 {
+        let (platform, detail_scope, source, return_menu, from_lib) = if detail_idx == -2 {
+            let sel = w.get_selected_platform().to_string();
+            let p = if sel.is_empty() { "nes".to_owned() } else { sel };
+            (p, None, None, 0, true)
+        } else if detail_idx >= 0 {
             let Some(game) = w.get_games().row_data(detail_idx as usize) else {
                 return;
             };
@@ -2615,7 +3116,7 @@ fn android_main(app: slint::android::AndroidApp) {
         };
         let scope = detail_scope
             .clone()
-            .unwrap_or_else(|| if platform.is_empty() { "*".to_owned() } else { platform.clone() });
+            .unwrap_or_else(|| if detail_idx == -2 || platform.is_empty() { "*".to_owned() } else { platform.clone() });
         let draft = control.display_profiles.lock().unwrap().clone();
         {
             let mut st = st_open.borrow_mut();
@@ -2779,6 +3280,165 @@ fn android_main(app: slint::android::AndroidApp) {
                 let _ = crate::input::save_input_maps(&root, &maps);
             });
     };
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_sync_pad_layout(move || {
+        if let Some(w) = weak.upgrade() {
+            events::sync_pad_layout(&w, &control);
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_enter_pad_editor(move || {
+        if let Some(w) = weak.upgrade() {
+            let plat = w.get_active_platform().to_string();
+            let tpl = crate::pad_spec::template_for_platform(&plat);
+            let en = w.get_is_english();
+            w.set_notice(
+                (if en {
+                    format!("Editing: {}", tpl.display_name(true))
+                } else {
+                    format!("布局编辑：{}", tpl.display_name(false))
+                })
+                .into(),
+            );
+            w.set_pad_editor_group(0);
+            w.set_menu(9);
+            w.invoke_pause_game(true);
+            events::sync_pad_layout(&w, &control);
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_pad_editor_select_group(move |delta| {
+        let Some(w) = weak.upgrade() else { return };
+        let next = (w.get_pad_editor_group() + delta).rem_euclid(6);
+        w.set_pad_editor_group(next);
+        events::sync_pad_editor_readouts(&w, &control);
+        events::sync_pad_visuals(&w, &control);
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_pad_editor_pick_point(move |px, py| {
+        let Some(w) = weak.upgrade() else { return };
+        let picked = {
+            let solved = control.solved_layout.lock().unwrap();
+            solved.as_ref().and_then(|s| {
+                s.controls
+                    .iter()
+                    .filter(|c| (px - c.cx).abs() <= c.w * 0.75 + 14.0 && (py - c.cy).abs() <= c.h * 0.75 + 14.0)
+                    .min_by(|a, b| {
+                        let da = (px - a.cx).hypot(py - a.cy);
+                        let db = (px - b.cx).hypot(py - b.cy);
+                        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|c| i32::from(c.group))
+            })
+        };
+        if let Some(g) = picked {
+            w.set_pad_editor_group(g);
+            events::sync_pad_editor_readouts(&w, &control);
+            events::sync_pad_visuals(&w, &control);
+        }
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_pad_editor_drag_group(move |dx, dy| {
+        let Some(w) = weak.upgrade() else { return };
+        let cw = w.get_pad_canvas_w().max(320.0);
+        let ch = w.get_pad_canvas_h().max(320.0);
+        let plat = w.get_active_platform().to_string();
+        let tpl_key = crate::pad_spec::template_for_platform(&plat).key();
+        let landscape = cw > ch;
+        let g_idx = w.get_pad_editor_group().clamp(0, 5) as usize;
+        {
+            let mut store = control.pad_layouts.lock().unwrap();
+            let mut layout = store.get(tpl_key, landscape);
+            layout.groups[g_idx].dx_norm += dx / cw;
+            layout.groups[g_idx].dy_norm += dy / ch;
+            store.set(tpl_key, landscape, layout);
+        }
+        events::sync_pad_layout(&w, &control);
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_pad_editor_step_scale(move |delta_pct| {
+        let Some(w) = weak.upgrade() else { return };
+        let cw = w.get_pad_canvas_w().max(320.0);
+        let ch = w.get_pad_canvas_h().max(320.0);
+        let plat = w.get_active_platform().to_string();
+        let tpl_key = crate::pad_spec::template_for_platform(&plat).key();
+        let landscape = cw > ch;
+        let g_idx = w.get_pad_editor_group().clamp(0, 5) as usize;
+        {
+            let mut store = control.pad_layouts.lock().unwrap();
+            let mut layout = store.get(tpl_key, landscape);
+            layout.groups[g_idx].scale += (delta_pct as f32) / 100.0;
+            store.set(tpl_key, landscape, layout);
+        }
+        events::sync_pad_layout(&w, &control);
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_pad_editor_step_opacity(move |delta_pct| {
+        let Some(w) = weak.upgrade() else { return };
+        let cw = w.get_pad_canvas_w().max(320.0);
+        let ch = w.get_pad_canvas_h().max(320.0);
+        let plat = w.get_active_platform().to_string();
+        let tpl_key = crate::pad_spec::template_for_platform(&plat).key();
+        let landscape = cw > ch;
+        let g_idx = w.get_pad_editor_group().clamp(0, 5) as usize;
+        {
+            let mut store = control.pad_layouts.lock().unwrap();
+            let mut layout = store.get(tpl_key, landscape);
+            let next = layout.groups[g_idx].opacity + (delta_pct as f32) / 100.0;
+            layout.groups[g_idx].opacity = if next > 1.04 { 0.35 } else { next };
+            store.set(tpl_key, landscape, layout);
+        }
+        events::sync_pad_layout(&w, &control);
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_pad_editor_toggle_hidden(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let cw = w.get_pad_canvas_w().max(320.0);
+        let ch = w.get_pad_canvas_h().max(320.0);
+        let plat = w.get_active_platform().to_string();
+        let tpl_key = crate::pad_spec::template_for_platform(&plat).key();
+        let landscape = cw > ch;
+        let g_idx = w.get_pad_editor_group().clamp(0, 5) as usize;
+        {
+            let mut store = control.pad_layouts.lock().unwrap();
+            let mut layout = store.get(tpl_key, landscape);
+            layout.groups[g_idx].hidden = !layout.groups[g_idx].hidden;
+            store.set(tpl_key, landscape, layout);
+        }
+        events::sync_pad_layout(&w, &control);
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_pad_editor_reset(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let cw = w.get_pad_canvas_w().max(320.0);
+        let ch = w.get_pad_canvas_h().max(320.0);
+        let plat = w.get_active_platform().to_string();
+        let tpl_key = crate::pad_spec::template_for_platform(&plat).key();
+        let landscape = cw > ch;
+        control.pad_layouts.lock().unwrap().reset(tpl_key, landscape);
+        control.save_pad_layouts_async();
+        events::sync_pad_layout(&w, &control);
+    });
+    let weak = window.as_weak();
+    let control = host.clone();
+    window.on_pad_editor_save(move |resume| {
+        let Some(w) = weak.upgrade() else { return };
+        control.save_pad_layouts_async();
+        w.invoke_persist();
+        let next = if resume { 0 } else { 3 };
+        w.set_menu(next);
+        w.invoke_pause_game(next != 0);
+        events::sync_pad_layout(&w, &control);
+    });
     let weak = window.as_weak();
     let control = host.clone();
     let sc_open = input_scope.clone();
@@ -2986,19 +3646,25 @@ fn android_main(app: slint::android::AndroidApp) {
             w.set_waiting(false);
             w.set_running(false);
             w.set_menu(0);
+            clear_transition(&w);
             w.set_fast_forward(1);
             w.set_disc_index(0);
             w.set_disc_total(0);
-            w.set_frame(slint::Image::default());
-            w.set_frame_display_w(0.0);
-            w.set_frame_display_h(0.0);
-            w.set_running_nearest(true);
+            clear_game_frame(&w);
             reset_perf_hud(&w, "", "");
             w.set_status((if en { "Game session ended" } else { "游戏会话已结束" }).into());
             return;
         }
         if op == 4 {
             w.set_saving(true);
+            w.set_menu(0);
+            begin_exit_transition(
+                &w,
+                0,
+                25,
+                if en { "Force exiting…" } else { "正在强制停止核心并退出…" },
+                "",
+            );
             w.set_notice((if en { "Force exiting…" } else { "正在强制退出…" }).into());
             *control.operation.lock().unwrap() = Some(progress::Command::ForceExit);
             control.stop.store(true, Ordering::Release);
@@ -3022,13 +3688,11 @@ fn android_main(app: slint::android::AndroidApp) {
                                 w.set_waiting(false);
                                 w.set_running(false);
                                 w.set_menu(0);
+                                clear_transition(&w);
                                 w.set_fast_forward(1);
                                 w.set_disc_index(0);
                                 w.set_disc_total(0);
-                                w.set_frame(slint::Image::default());
-                                w.set_frame_display_w(0.0);
-                                w.set_frame_display_h(0.0);
-                                w.set_running_nearest(true);
+                                clear_game_frame(&w);
                                 w.set_status(
                                     (if en {
                                         "Core shutdown timed out; forced detach (restart app recommended)"
@@ -3049,7 +3713,17 @@ fn android_main(app: slint::android::AndroidApp) {
         let command = match op {
             0 if (0..=9).contains(&slot) => progress::Command::Save(slot as u32),
             1 if (0..=9).contains(&slot) => progress::Command::Load(slot as u32),
-            2 => progress::Command::Exit,
+            2 => {
+                w.set_menu(0);
+                begin_exit_transition(
+                    &w,
+                    0,
+                    20,
+                    if en { "Saving progress cleanly…" } else { "正在捕获并保存游戏进度…" },
+                    "",
+                );
+                progress::Command::Exit
+            }
             3 => progress::Command::CycleDisc,
             _ => return,
         };
@@ -3292,4 +3966,190 @@ pub(crate) fn apply_perf_hud(
     w.set_perf_power(tel.power.clone().into());
     w.set_perf_thermal_warn(tel.thermal_warn);
     w.set_perf_power_charging(tel.power_charging);
+}
+
+pub(crate) fn begin_launch_transition(w: &StartupWindow, game: &GameRow, step: i32, phase: &str) {
+    w.set_transition_title(game.title.clone());
+    w.set_transition_platform(game.badge.clone());
+    w.set_transition_core_name(game.core.clone());
+    w.set_transition_art_color(game.art_color);
+    w.set_transition_cover(game.cover.clone());
+    w.set_transition_backdrop(game.cover.clone());
+    w.set_transition_step(step);
+    w.set_transition_progress(-1);
+    w.set_transition_phase(phase.into());
+    w.set_transition_detail("".into());
+    w.set_transition_mode("launching".into());
+}
+
+pub(crate) fn begin_exit_transition(
+    w: &StartupWindow,
+    step: i32,
+    progress: i32,
+    phase: &str,
+    detail: &str,
+) {
+    if w.get_transition_mode().as_str() != "exiting" {
+        let idx = w.get_active_index();
+        if idx >= 0 {
+            if let Some(g) = w.get_games().row_data(idx as usize) {
+                w.set_transition_title(g.title.clone());
+                w.set_transition_platform(g.badge.clone());
+                w.set_transition_core_name(g.core.clone());
+                w.set_transition_art_color(g.art_color);
+                w.set_transition_cover(g.cover.clone());
+                w.set_transition_backdrop(g.cover);
+            }
+        }
+        if w.get_transition_title().is_empty() {
+            w.set_transition_title(w.get_active_title());
+        }
+    }
+    w.set_transition_step(step);
+    w.set_transition_progress(progress);
+    w.set_transition_phase(phase.into());
+    w.set_transition_detail(detail.into());
+    w.set_transition_mode("exiting".into());
+}
+
+pub(crate) fn finish_exit_transition_smooth(w: &StartupWindow) {
+    if w.get_transition_mode().is_empty() {
+        return;
+    }
+    let en = w.get_is_english();
+    w.set_transition_step(3);
+    w.set_transition_progress(100);
+    w.set_transition_phase(
+        if en {
+            "Progress saved safely"
+        } else {
+            "已安全保存并返回"
+        }
+        .into(),
+    );
+    w.set_transition_detail("".into());
+    if w.get_reduce_motion() {
+        clear_transition(w);
+        return;
+    }
+    let weak = w.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
+        if let Some(w) = weak.upgrade() {
+            if w.get_transition_mode() == "exiting" && !w.get_running() {
+                clear_transition(&w);
+            }
+        }
+    });
+}
+
+pub(crate) fn clear_transition(w: &StartupWindow) {
+    w.set_transition_mode("".into());
+    w.set_transition_progress(-1);
+    w.set_transition_detail("".into());
+}
+
+pub(crate) fn clear_game_frame(w: &StartupWindow) {
+    w.set_frame(slint::Image::default());
+    w.set_frame_clip_x(0);
+    w.set_frame_clip_y(0);
+    w.set_frame_clip_w(0);
+    w.set_frame_clip_h(0);
+    w.set_frame_display_w(0.0);
+    w.set_frame_display_h(0.0);
+    w.set_running_nearest(true);
+}
+
+pub(crate) fn apply_game_frame_cpu(
+    w: &StartupWindow,
+    pixels: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    clip: [i32; 4],
+    dw_log: f32,
+    dh_log: f32,
+    nearest: bool,
+) {
+    w.set_frame(slint::Image::from_rgba8(pixels));
+    w.set_frame_clip_x(clip[0]);
+    w.set_frame_clip_y(clip[1]);
+    w.set_frame_clip_w(clip[2]);
+    w.set_frame_clip_h(clip[3]);
+    w.set_running_nearest(nearest);
+    w.set_frame_display_w(dw_log);
+    w.set_frame_display_h(dh_log);
+}
+
+pub(crate) fn apply_game_frame_gpu_or_fallback(
+    w: &StartupWindow,
+    rgba: &Arc<Vec<u8>>,
+    src_dims: [u32; 2],
+    disp_dims: [u32; 2],
+    opts: retrobox_video::graphics::Options,
+    speed: u32,
+    extra_cut_y: u32,
+    step_us: u64,
+    dw_log: f32,
+    dh_log: f32,
+) {
+    let [sw, sh] = src_dims;
+    if let Some((img, clip)) = crate::gles_presenter::stage_rgba(
+        rgba,
+        src_dims,
+        disp_dims,
+        opts,
+        speed,
+        extra_cut_y,
+        step_us,
+    ) {
+        w.set_frame(img);
+        w.set_frame_clip_x(clip[0]);
+        w.set_frame_clip_y(clip[1]);
+        w.set_frame_clip_w(clip[2]);
+        w.set_frame_clip_h(clip[3]);
+        w.set_running_nearest(!opts.linear);
+        w.set_frame_display_w(dw_log);
+        w.set_frame_display_h(dh_log);
+    } else {
+        let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            rgba.as_slice(),
+            sw,
+            sh,
+        );
+        let clip = crate::graphics::crop_clip_rect(sw, sh, opts.crop, extra_cut_y);
+        apply_game_frame_cpu(w, pixels, clip, dw_log, dh_log, !opts.linear);
+    }
+}
+
+pub(crate) fn apply_game_frame_ahb_or_skip(
+    w: &StartupWindow,
+    ahb_ptr: usize,
+    lease: Arc<retrobox_video::enhance::NativeSurfaceLease>,
+    src_dims: [u32; 2],
+    disp_dims: [u32; 2],
+    opts: retrobox_video::graphics::Options,
+    speed: u32,
+    extra_cut_y: u32,
+    step_us: u64,
+    dw_log: f32,
+    dh_log: f32,
+) -> bool {
+    let Some(img) = crate::gles_presenter::stage_ahb(
+        ahb_ptr,
+        lease,
+        src_dims,
+        disp_dims,
+        opts,
+        speed,
+        extra_cut_y,
+        step_us,
+    ) else {
+        return false;
+    };
+    w.set_frame(img);
+    w.set_frame_clip_x(0);
+    w.set_frame_clip_y(0);
+    w.set_frame_clip_w(0);
+    w.set_frame_clip_h(0);
+    w.set_running_nearest(!opts.linear);
+    w.set_frame_display_w(dw_log);
+    w.set_frame_display_h(dh_log);
+    true
 }

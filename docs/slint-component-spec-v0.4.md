@@ -66,3 +66,28 @@
   - `PlayingPage` 在 `scope-supports-kb-callback == true` 时在顶部控制带展示实时「键盘直连: 开/关」胶囊，并在窄窗 `avail-w < 64px` 时自动隐藏居中标题；`ControllerMapper` 键盘视图同步展示直连态提示横幅、按平台原生语义渲染按键徽标、修复菱形四键方位与单摇杆 3D 摇杆栏展示，多手柄头部在 `stage-w < 620px` 自动切换双行布局。
 - **首页/设置页/通用弹窗健壮性契约**：
   - [`HomePage`](../crates/retrobox-ui/ui/pages/home_page.slint) 英雄区基于 `carousel-y + carousel-h` 相对锚定并补齐 `recent-scroll-x` 与左右滚动箭标；[`SettingsPage`](../crates/retrobox-ui/ui/pages/settings_page.slint) 分类 3 独占 `pairing-scroll-y`，分类 4 右上双胶囊采用动态 `preferred-width` + `title-reserve`，全部文本输入占位符统一增加 `preedit-text == ""` 守卫；[`ConfirmDialog`](../crates/retrobox-ui/ui/components/confirm_dialog.slint) 与 [`ExitConfirmOverlay`](../crates/retrobox-ui/ui/pages/exit_confirm_overlay.slint) 按正文 `preferred-height` 自适应卡片高度并限宽。
+
+## 8. Android 数据驱动 `MobilePadControl` 与单层分组布局编辑器（2026-12-30 增补）
+
+- **数据驱动虚拟手柄组件（[`virtual_pad.slint`](../crates/retrobox-ui/ui/components/virtual_pad.slint) `MobilePadControl` / `NesVirtualPad`）**：
+  - 保留桌面端 `VirtualPad` 不变；Android 运行态由 [`events.rs::sync_pad_layout`](../crates/retrobox-android/src/events.rs) / `sync_pad_visuals` 通过 [`pad_spec::solve_layout`](../crates/retrobox-android/src/pad_spec.rs) 计算并增量刷新 `pad-controls: [MobilePadControl]` 模型（支持十字键 `CrossDpad`、圆形/浮动摇杆环 `JoystickRing`/`OctagonStick`、圆钮 `Circle`、胶囊肩键/功能键 `Pill`、腰果面键 `KidneyBean`、手机九宫/软键 `PhoneKey` 几何类型），叠加 `pad-theme`（高透/极简轮廓/实心）、`pad-idle-faded`（3 秒静止平滑动画降为 `45%` 不透明度）与编辑选中高亮框（`editor-mode && c.group == editor-group`）。
+- **单层安全区画布与快调/编辑器契约（[`android.rs`](../crates/retrobox-android/src/android.rs) / [`mobile_settings.slint`](../crates/retrobox-android/src/mobile_settings.slint)）**：
+  - `StartupWindow` 提供 `inset-left/right/top/bottom` 四边独立安全区与横屏 `fullscreen-overlay` / `avoid-cutout`（紧凑右下/右上悬浮态 + `<= 4%` HUD 条），竖屏锁定上部画面 + `36px` 中间状态切换带（`view-y + view-h` 与 `portrait-pad-top-val` 间）+ 底部操控区；`MobileSettings` 常规页增补满屏策略、外观皮肤、肩键姿势、摇杆模式、连滑桥接、震动分级、自动隐触与 3s 淡出控制行。
+  - `menu == 3`（虚拟按键调整）复用右侧边栏抽屉契约（横屏全高 `318px` 内容区零裁剪，竖屏最高 `432px`）；点击「自定义分组布局」切换 `menu = 9`（同步关闭 `menu = 3` 保持严格单层），仅在顶部放置浮动分组选择器（`◀ 组名 ▶` / `−/+` 缩放 / 显隐 / 组透明 / 皮肤 / 重置 / 保存并继续），全屏画布 `drag-layer` 支持点击选组与实时拖拽偏移动画。
+
+## 9. 桌面端局域网配对多网卡切换控件（2026-12-31 增补）
+
+- **`SettingsPage` 第 3 类配对卡片扩充（[`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`app.slint`](../crates/retrobox-ui/ui/app.slint)）**：
+  - 新增 `pairing-interfaces: [string]`、`pairing-iface-index: int` 及 `cycle-pairing-iface(int)` / `refresh-pairing-interfaces()`；状态卡收紧至 `96px / 108px`，「本机配对码」卡片（`158px`）底部内嵌「监听网卡」居中控制带（网格图标 + 标签 + 左右箭头 + 刷新钮）。
+  - `detail-focus-count()` 在 `settings-category == 3` 增至 `5`（收起态末尾索引 `4`）/ `8`（展开态末尾索引 `7`），进入分类 3 时自动触发后台网卡刷新，且在 `settings-stepper` 与底栏提示中纳入网卡步进（`← / → 切换网卡`）的同时兼容既往 `0..=6` 索引契约。
+
+## 10. 性能监控延迟、已配对设备列表、半透明卡片与移动端转场对齐（2026-12-31 增补）
+
+- **`PerfHud` 与 Android 游玩期 HUD（[`perf_hud.slint`](../crates/retrobox-ui/ui/components/perf_hud.slint) / [`android.rs`](../crates/retrobox-android/src/android.rs)）**：
+  - 新增 `perf-netplay-rtt-ms: int`（默认 `-1`）；`>= 0` 时分别在桌面完整头栏与紧凑行及 Android 横/竖屏 HUD 胶囊仅输出 `"{n} ms"` 延迟标签，受 `perf-enabled`（桌面/Android 持久化设置）统一控制。
+- **已配对设备契约（[`models.slint`](../crates/retrobox-ui/ui/models.slint) `PairedDeviceItem` / [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) / [`mobile_settings.slint`](../crates/retrobox-android/src/mobile_settings.slint)）**：
+  - 导出 `paired-devices: [PairedDeviceItem]`、`selected-paired-device-id: string`、`paired-devices-probing: bool` 与 `refresh-paired-devices()` / `remove-paired-device(string)`；两套设置 UI 在行内采用选中高亮框与二次确认按钮触发单设备撤销与密钥轮换，避免多层弹框。
+- **`GameCard`、`LibraryShell` 与 `LaunchExitOverlay` 跨端对齐（[`game_card.slint`](../crates/retrobox-ui/ui/components/game_card.slint) / [`library_shell.slint`](../crates/retrobox-android/src/library_shell.slint) / [`launch_exit_overlay.slint`](../crates/retrobox-ui/ui/pages/launch_exit_overlay.slint)）**：
+  - `GameCard` 在 `touch-controls == true` 模式下使艺术区域铺满全卡并使用半透明渐变底部标题区；
+  - `LibraryShell` 绑定动态 `platform-chips: [PlatformStat]` 与 PC 同序排列并采用居中胶囊带；
+  - `LaunchExitOverlay` 新增 `compact: root.height < 520px || root.width < 420px` 紧凑比例并在 `StartupWindow` 受 `menu == 0 && dialog-kind == ""` 保护驱动启/预热/退出转场，配合 `MobileSettings` 第 0/2 类对齐选项及 `open-gfx(-2)` 全局入口保持单一弹窗层次。

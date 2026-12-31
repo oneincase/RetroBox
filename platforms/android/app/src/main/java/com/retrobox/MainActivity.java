@@ -22,6 +22,8 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.inputmethod.InputMethodManager;
+import android.graphics.Rect;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
@@ -31,6 +33,7 @@ import android.content.IntentFilter;
 import android.os.BatteryManager;
 import android.os.CpuHeadroomParams;
 import android.os.GpuHeadroomParams;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.os.health.SystemHealthManager;
 import android.content.pm.ActivityInfo;
@@ -69,11 +72,22 @@ public final class MainActivity extends NativeActivity implements InputManager.I
     private static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3,
             PRESS = 4, RELEASE = 5, AXES = 6, REMOVE = 7, RESET = 8, BACK = 9, R_AXES = 10;
 
+    private volatile boolean gameplayImmersive = false;
+    private int lastPickedFd = -1;
+    private Vibrator cachedTouchVibrator;
+
     @SuppressWarnings("deprecation")
     private void applyImmersiveStatusBar() {
         Window window = getWindow();
         if (window == null) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowManager.LayoutParams lp = window.getAttributes();
+            int mode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            if (lp.layoutInDisplayCutoutMode != mode) {
+                lp.layoutInDisplayCutoutMode = mode;
+                window.setAttributes(lp);
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = window.getAttributes();
             if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
                 lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -86,17 +100,122 @@ public final class MainActivity extends NativeActivity implements InputManager.I
             window.setDecorFitsSystemWindows(false);
             WindowInsetsController controller = window.getInsetsController();
             if (controller != null) {
-                controller.hide(WindowInsets.Type.statusBars());
+                if (gameplayImmersive) {
+                    controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                } else {
+                    controller.hide(WindowInsets.Type.statusBars());
+                    controller.show(WindowInsets.Type.navigationBars());
+                }
                 controller.setSystemBarsBehavior(
                         WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             }
         } else {
-            decor.setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            if (gameplayImmersive) {
+                flags |= View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+            }
+            decor.setSystemUiVisibility(flags);
         }
+    }
+
+    public void setGameplayImmersive(boolean enabled) {
+        gameplayImmersive = enabled;
+        runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing()) return;
+            applyImmersiveStatusBar();
+            View decor = getWindow() != null ? getWindow().getDecorView() : null;
+            if (decor != null) {
+                if (!enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    decor.setSystemGestureExclusionRects(java.util.Collections.emptyList());
+                }
+                decor.requestApplyInsets();
+            }
+        });
+    }
+
+    public void setSystemGestureExclusions(int[] xywh) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
+        final int[] copy = xywh != null ? xywh.clone() : new int[0];
+        runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing()) return;
+            Window window = getWindow();
+            View decor = window != null ? window.getDecorView() : null;
+            if (decor == null) return;
+            if (copy.length < 4 || !gameplayImmersive) {
+                decor.setSystemGestureExclusionRects(java.util.Collections.emptyList());
+                return;
+            }
+            int maxW = Math.max(1, decor.getWidth());
+            int maxH = Math.max(1, decor.getHeight());
+            ArrayList<Rect> rects = new ArrayList<>();
+            for (int i = 0; i + 3 < copy.length; i += 4) {
+                int l = Math.max(0, Math.min(maxW, copy[i]));
+                int t = Math.max(0, Math.min(maxH, copy[i + 1]));
+                int r = Math.max(l, Math.min(maxW, copy[i] + copy[i + 2]));
+                int b = Math.max(t, Math.min(maxH, copy[i + 1] + copy[i + 3]));
+                if (r > l && b > t) {
+                    rects.add(new Rect(l, t, r, b));
+                }
+            }
+            decor.setSystemGestureExclusionRects(rects);
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private Vibrator getTouchVibrator() {
+        Vibrator v = cachedTouchVibrator;
+        if (v != null) return v;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) v = vm.getDefaultVibrator();
+            } else {
+                v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (v != null && !v.hasVibrator()) v = null;
+        } catch (Throwable ignored) {
+            v = null;
+        }
+        cachedTouchVibrator = v;
+        return v;
+    }
+
+    @SuppressWarnings("deprecation")
+    public void triggerTouchHaptic(int level, int kind) {
+        if (level <= 0) return;
+        try {
+            Vibrator v = getTouchVibrator();
+            if (v == null) return;
+            boolean strong = kind > 0;
+            int ms = level >= 2 ? (strong ? 18 : 13) : (strong ? 12 : 8);
+            int amp = level >= 2 ? (strong ? 190 : 140) : (strong ? 120 : 75);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.vibrate(VibrationEffect.createOneShot(ms, amp));
+            } else {
+                v.vibrate(ms);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public void showSoftInput(boolean show) {
+        runOnUiThread(() -> {
+            if (isDestroyed() || isFinishing()) return;
+            try {
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                View decor = getWindow() != null ? getWindow().getDecorView() : null;
+                if (imm == null || decor == null) return;
+                if (show) {
+                    decor.requestFocus();
+                    imm.showSoftInput(decor, InputMethodManager.SHOW_IMPLICIT);
+                } else {
+                    imm.hideSoftInputFromWindow(decor.getWindowToken(), 0);
+                }
+            } catch (Throwable ignored) {}
+        });
     }
 
     private final OrientationLockHelper orientationLock = new OrientationLockHelper();
@@ -328,9 +447,23 @@ public final class MainActivity extends NativeActivity implements InputManager.I
         syncOrientationListener();
     }
 
+    public boolean hasHardwareGamepad() {
+        try {
+            for (int id : InputDevice.getDeviceIds()) {
+                InputDevice dev = InputDevice.getDevice(id);
+                if (dev == null || dev.isVirtual()) continue;
+                int src = dev.getSources();
+                boolean isPad = (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                        || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+                if (isPad) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     @Override public void onInputDeviceAdded(int id) { onInputDeviceRemoved(id); }
     @Override public void onInputDeviceChanged(int id) { onInputDeviceRemoved(id); }
-    @Override public void onInputDeviceRemoved(int id) { nativeEvent(REMOVE, id, 0, 0); }
+    @Override public void onInputDeviceRemoved(int id) { nativeEvent(REMOVE, id, hasHardwareGamepad() ? 1.0f : 0.0f, 0); }
 
     @Override public void onWindowFocusChanged(boolean focused) {
         if (focused) {
@@ -557,9 +690,32 @@ public final class MainActivity extends NativeActivity implements InputManager.I
                 throw new IOException("Missing display name");
             String name = cursor.getString(0);
             closeNes();
+            try {
+                ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
+                if (pfd != null) {
+                    lastPickedFd = pfd.detachFd();
+                    return name;
+                }
+            } catch (Throwable ignored) {}
             input = getContentResolver().openInputStream(uri);
             if (input == null) throw new IOException("No stream");
             return name;
+        }
+    }
+
+    public int takePickedFd() {
+        int fd = lastPickedFd;
+        lastPickedFd = -1;
+        return fd;
+    }
+
+    public int detachReadableFd(String uriStr) {
+        if (uriStr == null || uriStr.isEmpty()) return -1;
+        try {
+            ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(Uri.parse(uriStr), "r");
+            return pfd != null ? pfd.detachFd() : -1;
+        } catch (Throwable ignored) {
+            return -1;
         }
     }
 
@@ -691,6 +847,13 @@ public final class MainActivity extends NativeActivity implements InputManager.I
     }
 
     public void closeNes() throws IOException {
+        int fd = lastPickedFd;
+        lastPickedFd = -1;
+        if (fd >= 0) {
+            try {
+                ParcelFileDescriptor.adoptFd(fd).close();
+            } catch (Throwable ignored) {}
+        }
         InputStream stream = input;
         input = null;
         if (stream != null) stream.close();
@@ -777,11 +940,12 @@ public final class MainActivity extends NativeActivity implements InputManager.I
     // Unpack bundled open PPSSPP assets (fonts, flash0, shaders) lazily onto private storage.
     // Must only be called from the background retro-session worker thread.
     public void copyPpssppAssets(String destDir) throws IOException {
-        File sentinel = new File(destDir, "ppge_atlas.zim");
+        File dir = new File(destDir);
+        File sentinel = new File(dir, "ppge_atlas.zim");
         if (sentinel.isFile()) {
             return;
         }
-        copyAssetTree(getAssets(), "PPSSPP/assets", new File(destDir));
+        copyAssetTreeWithSentinel(getAssets(), "PPSSPP/assets", dir, "ppge_atlas.zim");
     }
 
     // Seed bundled open-source NDS freebios (bios7.bin / bios9.bin) lazily into system dir.
@@ -791,17 +955,18 @@ public final class MainActivity extends NativeActivity implements InputManager.I
         if (new File(dir, "bios7.bin").isFile() && new File(dir, "bios9.bin").isFile()) {
             return;
         }
-        copyAssetTree(getAssets(), "freebios", dir);
+        copyAssetTreeWithSentinel(getAssets(), "freebios", dir, "bios9.bin");
     }
 
     // Seed bundled Dolphin GameCube Sys assets (shaders, GameSettings, fonts) lazily into system dir.
     // Must only be called from the background retro-session worker thread.
     public void copyDolphinAssets(String destDir) throws IOException {
-        File sentinel = new File(destDir, "totaldb.dsy");
+        File dir = new File(destDir);
+        File sentinel = new File(dir, "totaldb.dsy");
         if (sentinel.isFile()) {
             return;
         }
-        copyAssetTree(getAssets(), "dolphin-emu/Sys", new File(destDir));
+        copyAssetTreeWithSentinel(getAssets(), "dolphin-emu/Sys", dir, "totaldb.dsy");
     }
 
     private final java.util.Map<android.view.Surface, android.graphics.SurfaceTexture> offscreenVulkanSurfaces =
@@ -873,32 +1038,58 @@ public final class MainActivity extends NativeActivity implements InputManager.I
         }
     }
 
-    private static void copyAssetTree(AssetManager assets, String assetPath, File target) throws IOException {
+    private static void copyAssetFile(AssetManager assets, String assetPath, File target, boolean sync) throws IOException {
+        File parent = target.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw new IOException("mkdir failed: " + parent);
+        }
+        try (InputStream in = assets.open(assetPath);
+             FileOutputStream out = new FileOutputStream(target)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            if (sync) {
+                out.getFD().sync();
+            }
+        }
+    }
+
+    private static void copyAssetTreeWithSentinel(AssetManager assets, String assetRoot, File dir, String sentinelName) throws IOException {
+        copyAssetTree(assets, assetRoot, dir, sentinelName);
+        File sentinel = new File(dir, sentinelName);
+        File tmp = new File(dir, sentinelName + ".tmp");
+        if (tmp.exists()) {
+            tmp.delete();
+        }
+        copyAssetFile(assets, assetRoot + "/" + sentinelName, tmp, true);
+        if (sentinel.exists() && !sentinel.delete()) {
+            throw new IOException("replace failed: " + sentinel);
+        }
+        if (!tmp.renameTo(sentinel)) {
+            throw new IOException("rename failed: " + tmp + " -> " + sentinel);
+        }
+    }
+
+    private static void copyAssetTree(AssetManager assets, String assetPath, File target, String deferRootFile) throws IOException {
         String[] children = assets.list(assetPath);
         if (children == null || children.length == 0) {
-            File parent = target.getParentFile();
-            if (parent != null && !parent.exists() && !parent.mkdirs()) {
-                throw new IOException("mkdir failed: " + parent);
+            if (deferRootFile != null && target.getName().equals(deferRootFile)) {
+                return;
             }
             if (target.isFile()) {
                 return;
             }
-            try (InputStream in = assets.open(assetPath);
-                 FileOutputStream out = new FileOutputStream(target)) {
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                }
-                out.getFD().sync();
-            }
+            copyAssetFile(assets, assetPath, target, false);
             return;
         }
         if (!target.exists() && !target.mkdirs()) {
             throw new IOException("mkdir failed: " + target);
         }
         for (String child : children) {
-            copyAssetTree(assets, assetPath + "/" + child, new File(target, child));
+            String nextDefer = (deferRootFile != null && child.equals(deferRootFile)) ? deferRootFile : null;
+            copyAssetTree(assets, assetPath + "/" + child, new File(target, child), nextDefer);
         }
     }
 
@@ -1037,5 +1228,18 @@ public final class MainActivity extends NativeActivity implements InputManager.I
         if (out[2] >= 0L) srcMask |= 4L;
         out[5] = srcMask;
         return out;
+    }
+
+    /** Fast single-integer thermal poll for background ThermalGovernor when perf HUD is off. */
+    public int currentThermalStatus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                PowerManager pm = getSystemService(PowerManager.class);
+                if (pm != null) {
+                    return pm.getCurrentThermalStatus();
+                }
+            } catch (Throwable ignored) {}
+        }
+        return -1;
     }
 }
