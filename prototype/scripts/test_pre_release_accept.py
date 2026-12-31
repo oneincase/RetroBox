@@ -249,7 +249,7 @@ class PreReleaseAcceptTests(unittest.TestCase):
 
             with patch.object(accept.py_platform, "system", return_value="Darwin"), \
                  patch.object(accept, "_run_crossover_cmd", side_effect=fake_cx), \
-                 patch.object(accept, "_stop_crossover_bottle"):
+                 patch.object(accept.subprocess, "run") as other_process:
                 status, detail = accept.check_windows_crossover(
                     win_dir, "0.3.1", pubkey_b64="PUBKEY", bottle="RetroBoxQA",
                     cx_bin=cx_bin, bottles_root=bottles,
@@ -259,6 +259,7 @@ class PreReleaseAcceptTests(unittest.TestCase):
             self.assertIn("release-pubkey=verified", detail)
             self.assertIn("abi-probe=ok", detail)
             self.assertEqual(len(calls), 2)
+            other_process.assert_not_called()
 
 
 if __name__ == "__main__":

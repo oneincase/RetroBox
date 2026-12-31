@@ -408,19 +408,6 @@ def _run_crossover_cmd(cx_bin, bottle, bottle_dir, cmd_args, extra_env=None, tim
     )
 
 
-def _stop_crossover_bottle(cx_bin, bottle, bottle_dir):
-    wineserver = Path(cx_bin) / "wineserver"
-    if not wineserver.is_file():
-        return
-    env = os.environ.copy()
-    env["CX_BOTTLE"] = bottle
-    env["WINEPREFIX"] = str(Path(bottle_dir).expanduser().resolve())
-    try:
-        subprocess.run([str(wineserver), "-k"], env=env, capture_output=True, timeout=15)
-    except Exception:  # noqa: BLE001 - best-effort cleanup
-        pass
-
-
 def check_windows_crossover(win_dir, version, pubkey_b64="", bottle="RetroBoxQA",
                             cx_bin=CROSSOVER_BIN, bottles_root=CROSSOVER_BOTTLES_ROOT):
     if py_platform.system() != "Darwin":
@@ -442,38 +429,36 @@ def check_windows_crossover(win_dir, version, pubkey_b64="", bottle="RetroBoxQA"
     win_exe = host_path_to_wine(exe, bottle_dir)
     win_root = host_path_to_wine(win_path, bottle_dir)
     notes = [f"bottle={bottle}", f"{len(dlls)} DLLs"]
-    try:
-        if pubkey_b64:
-            vr = _run_crossover_cmd(
-                cx_bin, bottle, bottle_dir,
-                [win_exe, "--verify-release-build", version, pubkey_b64],
-                timeout=120,
-            )
-            if vr.returncode != 0:
-                raise RuntimeError(f"Windows --verify-release-build failed: {(vr.stderr or vr.stdout)[-1000:]}")
-            notes.append("release-pubkey=verified")
-        else:
-            notes.append("release-pubkey=not-checked")
+    # The bottle may already host other programs. Only wait for our own processes.
+    if pubkey_b64:
+        vr = _run_crossover_cmd(
+            cx_bin, bottle, bottle_dir,
+            [win_exe, "--verify-release-build", version, pubkey_b64],
+            timeout=120,
+        )
+        if vr.returncode != 0:
+            raise RuntimeError(f"Windows --verify-release-build failed: {(vr.stderr or vr.stdout)[-1000:]}")
+        notes.append("release-pubkey=verified")
+    else:
+        notes.append("release-pubkey=not-checked")
 
-        smoke_exe = win_path / "runtime_smoke.exe"
-        if smoke_exe.is_file():
-            win_smoke = host_path_to_wine(smoke_exe, bottle_dir)
-            smoke = _run_crossover_cmd(
-                cx_bin, bottle, bottle_dir,
-                [win_smoke, "all_bundled_cores_pass_abi_and_loader_probe", "--ignored", "--nocapture"],
-                extra_env={"RETROBOX_CORE_DIR": win_root},
-                timeout=180,
-            )
-            if smoke.returncode != 0:
-                raise RuntimeError(f"CrossOver runtime_smoke failed: {(smoke.stderr or smoke.stdout)[-1500:]}")
-            _, passed, failed, _ = summarize_cargo_test_output(smoke.stdout)
-            if passed < 1 or failed != 0:
-                raise RuntimeError(f"Unexpected CrossOver runtime_smoke summary: passed={passed}, failed={failed}")
-            notes.append("abi-probe=ok")
-        else:
-            notes.append("abi-probe=skipped(no runtime_smoke.exe)")
-    finally:
-        _stop_crossover_bottle(cx_bin, bottle, bottle_dir)
+    smoke_exe = win_path / "runtime_smoke.exe"
+    if smoke_exe.is_file():
+        win_smoke = host_path_to_wine(smoke_exe, bottle_dir)
+        smoke = _run_crossover_cmd(
+            cx_bin, bottle, bottle_dir,
+            [win_smoke, "all_bundled_cores_pass_abi_and_loader_probe", "--ignored", "--nocapture"],
+            extra_env={"RETROBOX_CORE_DIR": win_root},
+            timeout=180,
+        )
+        if smoke.returncode != 0:
+            raise RuntimeError(f"CrossOver runtime_smoke failed: {(smoke.stderr or smoke.stdout)[-1500:]}")
+        _, passed, failed, _ = summarize_cargo_test_output(smoke.stdout)
+        if passed < 1 or failed != 0:
+            raise RuntimeError(f"Unexpected CrossOver runtime_smoke summary: passed={passed}, failed={failed}")
+        notes.append("abi-probe=ok")
+    else:
+        notes.append("abi-probe=skipped(no runtime_smoke.exe)")
     return "PASS", ", ".join(notes)
 
 
