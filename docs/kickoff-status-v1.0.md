@@ -8,6 +8,14 @@
 - [更新恢复](../crates/retrobox-app/src/updater/exchange.rs) 覆盖文件锁释放、重试耗尽、非争用错误及等待期间安装对象被替换。
 - 本地验证通过 `cargo test --locked`、Android ARM64 `cargo ndk` mobile 编译检查与 5 套 Python 测试。设备性能、真实 CrossOver 产物和 Apple 公证仍需实机验收。
 
+## 局域网配对监听网卡切换（2026-12-31）
+
+- **问题背景**：原先 [`pairing::Invitation::new`](../crates/retrobox-sync/src/pairing.rs) 仅靠单次默认路由探测绑定唯一 IPv4，在存在 VPN/代理虚拟网卡或 Wi-Fi/有线多网卡共存时易选错网段，且设置页无从切换监听接口。
+- **实现方案**：
+  - [`pairing.rs`](../crates/retrobox-sync/src/pairing.rs) 新增 [`Invitation::bind_ip`](../crates/retrobox-sync/src/pairing.rs) 支持按选定私有/回环 IPv4 地址建立监听并拒绝公网地址。
+  - [`netplay_session.rs`](../crates/retrobox-app/src/netplay_session.rs) 提取 `list_lan_ipv4_candidates` 复用既有的非虚拟私有网卡过滤与去重逻辑；[`bindings/sync.rs`](../crates/retrobox-app/src/bindings/sync.rs) 通过单并发在飞行保护（`retrobox-pair-nics`）在后台刷新网卡列表，支持循环切换、刷新及在活跃配对 `waiting` 态拦截误切提示。
+  - [`app.slint`](../crates/retrobox-ui/ui/app.slint) 与 [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) 在第 3 类「本机配对码」卡片内增设「监听网卡」切换与刷新条（同步接入底部手柄/键盘步进提示、焦点高亮与自动滚动，保持现有焦点下标与测试断言兼容）。
+
 ## 光盘 `.iso` 误归类 PSP 修复（Sega CD `.cue + .iso` 与非 PSP ISO 屏蔽，2026-12-31）
 
 - **问题根因**：部分多轨光盘镜像（如 Sega CD `.cue + .iso` 套装中的 `BADAPPLE.ISO`、`Blackjack CD - PAL.iso`、`emutosmd-U.iso`）及带有 `SEGADISCSYSTEM` / `LINUX` / `SEGA_CD` 等非 PSP PVD 标识的 `.iso` 在旧版 [`profile_for_path`](../crates/retrobox-domain/src/platform/profiles.rs) 中未命中 GC/PS2/PS1(标准 PVD)/Wii U 后统一兜底落入 `psp`，导致同时存在 `segacd` `.cue` 与误扫 `psp` `.iso` 条目。

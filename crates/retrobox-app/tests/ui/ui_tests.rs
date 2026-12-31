@@ -5750,6 +5750,108 @@ fn ui_defect_fixes_single_layer_modal_occlusion_navigation_and_responsive_layout
 }
 
 #[test]
+fn pairing_category_supports_nic_switching_and_refresh() {
+    let ui = window();
+    let cycles = Rc::new(RefCell::new(Vec::<i32>::new()));
+    let refreshed = Rc::new(Cell::new(0u32));
+    ui.on_cycle_pairing_iface({
+        let c = Rc::clone(&cycles);
+        move |d| c.borrow_mut().push(d)
+    });
+    ui.on_refresh_pairing_interfaces({
+        let r = Rc::clone(&refreshed);
+        move || r.set(r.get() + 1)
+    });
+
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(3);
+    settle();
+    assert!(refreshed.get() >= 1, "entering settings cat 3 should trigger NIC refresh");
+
+    ui.set_pairing_interfaces(ModelRc::new(VecModel::from(vec![
+        SharedString::from("en0 · 192.168.1.24"),
+        SharedString::from("en7 · 10.0.0.8"),
+        SharedString::from("Loopback · 127.0.0.1"),
+    ])));
+    ui.set_pairing_iface_index(1);
+    settle();
+    snapshot(&ui, "settings-pairing-nic");
+
+    // Keyboard stepper row (collapsed index 4)
+    ui.set_ui_zone(2);
+    ui.set_ui_index(4);
+    ui.invoke_ui_action("right".into());
+    ui.invoke_ui_action("left".into());
+    ui.invoke_ui_action("confirm".into());
+    assert_eq!(*cycles.borrow(), vec![1, -1, 1]);
+
+    // Expanded manual_open stepper row (index 7) also steps NIC without breaking 2..=6
+    ui.set_manual_open(true);
+    ui.set_ui_index(7);
+    ui.invoke_ui_action("left".into());
+    assert_eq!(*cycles.borrow(), vec![1, -1, 1, -1]);
+    snapshot(&ui, "settings-pairing-nic-manual");
+}
+
+#[test]
+fn pairing_category_lists_paired_devices_selects_and_removes_individually() {
+    let ui = window();
+    let refreshed = Rc::new(Cell::new(0u32));
+    let removed = Rc::new(RefCell::new(Vec::<String>::new()));
+    ui.on_refresh_pairing_interfaces(|| {});
+    ui.on_refresh_paired_devices({
+        let r = Rc::clone(&refreshed);
+        move || r.set(r.get() + 1)
+    });
+    ui.on_remove_paired_device({
+        let rem = Rc::clone(&removed);
+        move |id| rem.borrow_mut().push(id.to_string())
+    });
+
+    ui.set_current_page("settings".into());
+    ui.set_settings_category(3);
+    settle();
+    assert!(refreshed.get() >= 1, "entering pairing settings refreshes paired devices");
+
+    ui.set_paired_devices(ModelRc::new(VecModel::from(vec![
+        PairedDeviceItem {
+            device_id: "dev-phone-1".into(),
+            device_name: "Pixel 9 Pro".into(),
+            platform: "Android".into(),
+            last_ip: "192.168.1.48".into(),
+            role: "peer".into(),
+            status_text: "在线 · 4 ms".into(),
+            detail_text: "192.168.1.48 · 活跃 刚刚".into(),
+            online: true,
+            rtt_ms: 4,
+        },
+        PairedDeviceItem {
+            device_id: "dev-mac-2".into(),
+            device_name: "Mac mini".into(),
+            platform: "macOS".into(),
+            last_ip: "192.168.1.19".into(),
+            role: "peer".into(),
+            status_text: "离线".into(),
+            detail_text: "192.168.1.19 · 活跃 2 小时前".into(),
+            online: false,
+            rtt_ms: -1,
+        },
+    ])));
+    ui.set_selected_paired_device_id("dev-phone-1".into());
+    ui.window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(820.0, 460.0),
+            delta_x: 0.0,
+            delta_y: -300.0,
+        });
+    settle();
+    snapshot(&ui, "settings-pairing-devices");
+
+    ui.invoke_remove_paired_device("dev-phone-1".into());
+    assert_eq!(&*removed.borrow(), &["dev-phone-1".to_string()]);
+}
+
+#[test]
 fn perf_hud_displays_netplay_rtt_ms_and_compact_layout() {
     let ui = window();
     ui.set_current_page("playing".into());

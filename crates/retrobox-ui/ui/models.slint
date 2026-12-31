@@ -81,6 +81,18 @@ export struct SyncBackupItem {
     detail: string,
 }
 
+export struct PairedDeviceItem {
+    device-id: string,
+    device-name: string,
+    platform: string,
+    last-ip: string,
+    role: string,
+    status-text: string,
+    detail-text: string,
+    online: bool,
+    rtt-ms: int,
+}
+
 export struct RomFolderItem {
     path: string,
     name: string,

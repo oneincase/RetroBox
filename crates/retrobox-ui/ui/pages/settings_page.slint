@@ -4,7 +4,10 @@ import { PillButton } from "../components/pill_button.slint";
 import { SettingsCard } from "../components/settings_card.slint";
 import { SettingsRow } from "../components/settings_row.slint";
 import { ControllerMapper } from "../components/controller_mapper.slint";
-import { BiosFileInfo, ConnectedPadItem, CoreFileInfo, KeyBindingItem, PortDeviceOption, RomFolderItem, SyncBackupItem } from "../models.slint";
+import {
+    BiosFileInfo, ConnectedPadItem, CoreFileInfo, KeyBindingItem, PairedDeviceItem,
+    PortDeviceOption, RomFolderItem, SyncBackupItem
+} from "../models.slint";
 import { UiText } from "../state/helpers.slint";
 
 export component SettingsPage inherits Rectangle {
@@ -61,6 +64,12 @@ export component SettingsPage inherits Rectangle {
     // 配对
     in property <string> pairing-status;
     in property <string> local-address;
+    in property <[string]> pairing-interfaces: [];
+    in-out property <int> pairing-iface-index: 0;
+    in property <[PairedDeviceItem]> paired-devices: [];
+    in-out property <string> selected-paired-device-id: "";
+    in property <bool> paired-devices-probing: false;
+    private property <string> confirm-remove-peer-id: "";
     in property <string> pairing-code;
     in property <int> pairing-seconds-left: 0;
 
@@ -113,6 +122,7 @@ export component SettingsPage inherits Rectangle {
     in-out property <int> pairing-focus-request: -1;
     in-out property <length> firmware-scroll-y: 0px;
     in-out property <length> cores-scroll-y: 0px;
+    in-out property <length> pairing-scroll-y: 0px;
     in-out property <length> cat-scroll-y: 0px;
 
     callback open-graphics();
@@ -149,6 +159,11 @@ export component SettingsPage inherits Rectangle {
     callback restore-backup(string);
     callback rotate-pairing-key();
     callback unpair-device();
+    callback cycle-pairing-iface(int);
+    callback refresh-pairing-interfaces();
+    callback select-paired-device(string);
+    callback refresh-paired-devices();
+    callback remove-paired-device(string);
     callback choose-bios();
     callback open-bios-folder();
     callback open-cores-folder();
@@ -184,7 +199,8 @@ export component SettingsPage inherits Rectangle {
     callback settings-activate(int);
     callback focus-home();
 
-    changed settings-category => { cat-scroll-y = 0px; firmware-scroll-y = 0px; cores-scroll-y = 0px; }
+    changed settings-category => { cat-scroll-y = 0px; pairing-scroll-y = 0px; firmware-scroll-y = 0px; cores-scroll-y = 0px; confirm-remove-peer-id = ""; }
+    changed selected-paired-device-id => { confirm-remove-peer-id = ""; }
 
     changed ui-index => {
         if ui-zone != 2 { return; }
@@ -233,19 +249,20 @@ export component SettingsPage inherits Rectangle {
             root.cat-scroll-y = -Math.max(0px, Math.min(max-s, target));
         } else if settings-category == 3 {
             let view-h = Math.max(80px, self.height);
-            let top-h = manual-open ? 124px : 174px;
-            let row-y = ui-index == 0 ? top-h
-                : ui-index == 1 ? top-h + 134px
-                : (manual-open && ui-index <= 4 ? top-h + 134px + 42px : top-h + 134px + (manual-open ? 138px : 64px));
-            let row-h = ui-index == 0 ? 122px
+            let top-h = manual-open ? 108px : 120px;
+            let nic-idx = manual-open ? 7 : 4;
+            let row-y = (ui-index == 0 || ui-index == nic-idx) ? top-h
+                : ui-index == 1 ? top-h + 170px
+                : (manual-open && ui-index <= 4 ? top-h + 170px + 42px : top-h + 170px + (manual-open ? 138px : 64px));
+            let row-h = (ui-index == 0 || ui-index == nic-idx) ? 158px
                 : ui-index == 1 ? (manual-open ? 126px : 52px)
                 : 44px;
-            let total-h = top-h + 134px + (manual-open ? 138px : 64px) + 50px;
-            let cur = -root.cat-scroll-y;
+            let total-h = top-h + 170px + (manual-open ? 138px : 64px) + 50px;
+            let cur = -root.pairing-scroll-y;
             let target = row-y < cur ? row-y
                 : (row-y + row-h > cur + view-h ? row-y + row-h - view-h : cur);
             let max-s = Math.max(0px, total-h - view-h);
-            root.cat-scroll-y = -Math.max(0px, Math.min(max-s, target));
+            root.pairing-scroll-y = -Math.max(0px, Math.min(max-s, target));
         } else if settings-category == 4 && ui-index >= 3 {
             let row = ui-index - 3;
             let row-y = 6px + row * 52px;
@@ -744,20 +761,20 @@ export component SettingsPage inherits Rectangle {
                 width: parent.width; height: parent.height;
                 content-width: self.width;
                 content-height: Math.max(self.height, cat3-col.preferred-height + 8px);
-                content-y <=> root.cat-scroll-y;
+                content-y <=> root.pairing-scroll-y;
                 cat3-col := VerticalLayout {
                     width: parent.width; spacing: 12px; alignment: start;
                     Rectangle {
                         width: parent.width;
-                        height: manual-open ? 112px : 162px;
+                        height: manual-open ? 96px : 108px;
                         background: Theme.glass;
                         border-radius: Theme.radius-card;
                         border-width: 1px; border-color: Theme.border-subtle;
-                        Text { x: 20px; y: 14px; width: parent.width - 40px; overflow: elide; text: UiText.tx(is-english, "LAN Pairing & Key Security", "局域网配对与密钥安全"); color: Theme.text-primary; font-size: 19px; font-weight: 800; }
-                        Rectangle { x: 20px; y: 46px; width: parent.width - 40px; height: 1px; background: Theme.border-subtle; }
+                        Text { x: 20px; y: 12px; width: parent.width - 40px; overflow: elide; text: UiText.tx(is-english, "LAN Pairing & Key Security", "局域网配对与密钥安全"); color: Theme.text-primary; font-size: 19px; font-weight: 800; }
+                        Rectangle { x: 20px; y: 42px; width: parent.width - 40px; height: 1px; background: Theme.border-subtle; }
                         Text {
-                            x: 20px; y: 54px; width: parent.width - 40px;
-                            wrap: word-wrap;
+                            x: 20px; y: 50px; width: parent.width - 40px; height: parent.height - 56px;
+                            wrap: word-wrap; overflow: elide;
                             text:
                                 pairing-status == "paired" ? UiText.tx(is-english, "Sync key saved in Keychain", "同步密钥已保存到钥匙串") :
                                 pairing-status == "waiting" ? UiText.tx(is-english, "Enter this IP and code on the other device within 5 minutes", "请在 5 分钟内在另一台设备输入下方地址和一次性配对码") :
@@ -777,39 +794,72 @@ export component SettingsPage inherits Rectangle {
                             color: pairing-status == "invalid" || pairing-status == "expired" || pairing-status == "network" ? Theme.status-warn : Theme.text-secondary;
                             font-size: Theme.font-body;
                         }
-                        if !manual-open : Rectangle {
-                            x: 20px; y: parent.height - 62px; width: parent.width - 40px; height: 58px;
-                            Rectangle { y: 0; height: 1px; width: parent.width; background: Theme.border-subtle; }
-                            Icon { x: 0; y: 15px; name: "network"; width: 26px; height: 26px; ink: Theme.text-secondary; }
-                            Text { x: 42px; y: 8px; font-size: 16px; font-weight: 650; color: white; text: UiText.tx(is-english, "This device", "本机"); }
-                            Text {
-                                x: 42px; y: 32px; width: parent.width - 44px; overflow: elide; font-size: 13px; color: Theme.text-secondary;
-                                text: pairing-status == "waiting" ? local-address : UiText.tx(is-english, "Both devices must be on the same LAN.", "两台设备需在同一局域网内。");
-                            }
-                        }
                     }
                     Rectangle {
-                        width: parent.width; height: 122px;
+                        width: parent.width; height: 158px;
                         border-radius: 14px; background: Theme.glass;
                         border-width: ui-zone == 2 && ui-index == 0 ? 2px : 1px;
                         border-color: ui-zone == 2 && ui-index == 0 ? Theme.focus-ring : #FFFFFF33;
-                        Text { x: 21px; y: 12px; text: UiText.tx(is-english, "Local pairing code", "本机配对码"); color: white; font-size: 17px; font-weight: 700; }
+                        Text { x: 21px; y: 10px; text: UiText.tx(is-english, "Local pairing code", "本机配对码"); color: white; font-size: 17px; font-weight: 700; }
                         Text {
-                            x: 21px; y: 36px; width: parent.width - 180px; overflow: elide;
+                            x: 21px; y: 33px; width: parent.width - 180px; overflow: elide;
                             text: pairing-status == "waiting"
-                                ? (manual-open ? local-address + " · " : "") + Math.floor(pairing-seconds-left / 60) + ":" + (Math.mod(pairing-seconds-left, 60) < 10 ? "0" : "") + Math.mod(pairing-seconds-left, 60)
+                                ? (local-address != "" ? local-address + " · " : "") + Math.floor(pairing-seconds-left / 60) + ":" + (Math.mod(pairing-seconds-left, 60) < 10 ? "0" : "") + Math.mod(pairing-seconds-left, 60)
                                 : UiText.tx(is-english, "Single use · Expires in 5 minutes", "在其他设备输入此码，5 分钟内有效");
                             color: pairing-status == "waiting" ? Theme.status-info : Theme.text-secondary;
                             font-size: 13px;
                         }
-                        Text { x: 21px; y: parent.height - 52px; text: pairing-status == "waiting" ? pairing-code : "– – –  – – –"; color: white; font-size: 30px; font-weight: 800; letter-spacing: 5px; }
+                        Text { x: 21px; y: 55px; text: pairing-status == "waiting" ? pairing-code : "– – –  – – –"; color: white; font-size: 30px; font-weight: 800; letter-spacing: 5px; }
                         PillButton {
-                            x: parent.width - 150px; y: parent.height - 54px;
+                            x: parent.width - 150px; y: 52px;
                             label: (pairing-status == "waiting" ? UiText.tx(is-english, "Cancel", "取消") : UiText.tx(is-english, "Create", "生成配对码"))
                                 + "  " + UiText.prompt-cap(key-prompt-style, pad-input, "secondary");
                             width: 128px; height: 40px; border-radius: 11px;
                             accent: ui-zone == 2 && ui-index == 0; focused: ui-zone == 2 && ui-index == 0;
                             clicked => { ui-zone = 2; ui-index = 0; settings-activate(0); }
+                        }
+                        Rectangle { x: 21px; y: 105px; width: parent.width - 42px; height: 1px; background: Theme.border-subtle; }
+                        Rectangle {
+                            property <bool> nic-focused: ui-zone == 2 && ui-index == (manual-open ? 7 : 4);
+                            x: 15px; y: 111px; width: parent.width - 30px; height: 38px;
+                            border-radius: 9px;
+                            background: nic-focused ? #0F233C70 : transparent;
+                            border-width: nic-focused ? 1.5px : 0px;
+                            border-color: Theme.focus-ring;
+                            HorizontalLayout {
+                                x: 6px; width: parent.width - 12px; height: parent.height; spacing: 8px; padding-top: 4px; padding-bottom: 4px;
+                                Rectangle {
+                                    width: 16px; height: parent.height;
+                                    Icon { y: (parent.height - self.height) / 2; width: 16px; height: 16px; name: "network"; ink: Theme.text-secondary; }
+                                }
+                                Text {
+                                    width: 68px; text: UiText.tx(is-english, "LAN NIC", "监听网卡");
+                                    color: Theme.text-secondary; font-size: 12.5px; font-weight: 650; vertical-alignment: center;
+                                }
+                                PillButton {
+                                    width: 32px; height: 30px; icon: "chevron-left";
+                                    opacity: pairing-status == "waiting" ? 0.42 : 1.0;
+                                    clicked => { ui-zone = 2; ui-index = manual-open ? 7 : 4; root.cycle-pairing-iface(-1); }
+                                }
+                                Text {
+                                    horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: center; overflow: elide;
+                                    color: pairing-status == "waiting" ? Theme.status-info : Theme.text-primary;
+                                    font-size: 13px; font-weight: 700;
+                                    text: pairing-interfaces.length > 0 && pairing-iface-index >= 0 && pairing-iface-index < pairing-interfaces.length
+                                        ? pairing-interfaces[pairing-iface-index]
+                                        : (local-address != "" ? local-address : UiText.tx(is-english, "Detecting LAN…", "检测本地局域网卡…"));
+                                }
+                                PillButton {
+                                    width: 32px; height: 30px; icon: "chevron-right";
+                                    opacity: pairing-status == "waiting" ? 0.42 : 1.0;
+                                    clicked => { ui-zone = 2; ui-index = manual-open ? 7 : 4; root.cycle-pairing-iface(1); }
+                                }
+                                PillButton {
+                                    width: 32px; height: 30px; icon: "restart";
+                                    opacity: pairing-status == "waiting" ? 0.42 : 1.0;
+                                    clicked => { root.refresh-pairing-interfaces(); }
+                                }
+                            }
                         }
                     }
 
@@ -834,7 +884,7 @@ export component SettingsPage inherits Rectangle {
                                     background: #0A172895;
                                     border-width: host-input.has-focus || (ui-zone == 2 && ui-index == 2) ? 2px : 1px;
                                     border-color: host-input.has-focus || (ui-zone == 2 && ui-index == 2) ? white : Theme.border-subtle;
-                                    if host-input.text == "" : Text { x: 13px; text: UiText.tx(is-english, "Host IPv4", "主机 IPv4 地址"); color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
+                                    if host-input.text == "" && host-input.preedit-text == "" : Text { x: 13px; text: UiText.tx(is-english, "Host IPv4", "主机 IPv4 地址"); color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
                                     host-input := TextInput {
                                         x: 12px; width: parent.width - 24px; height: parent.height;
                                         single-line: true; color: white; font-size: 16px; vertical-alignment: center;
@@ -852,7 +902,7 @@ export component SettingsPage inherits Rectangle {
                                     background: #0A172895;
                                     border-width: pin-input.has-focus || (ui-zone == 2 && ui-index == 3) ? 2px : 1px;
                                     border-color: pin-input.has-focus || (ui-zone == 2 && ui-index == 3) ? white : Theme.border-subtle;
-                                    if pin-input.text == "" : Text { x: 13px; text: UiText.tx(is-english, "6-digit code", "六位配对码"); color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
+                                    if pin-input.text == "" && pin-input.preedit-text == "" : Text { x: 13px; text: UiText.tx(is-english, "6-digit code", "六位配对码"); color: Theme.text-secondary; font-size: 14px; vertical-alignment: center; }
                                     pin-input := TextInput {
                                         x: 12px; width: parent.width - 24px; height: parent.height;
                                         single-line: true; color: white; font-size: 16px; vertical-alignment: center;
@@ -892,6 +942,208 @@ export component SettingsPage inherits Rectangle {
                             label: UiText.tx(is-english, "Unpair device", "解除配对");
                             focused: ui-zone == 2 && ((manual-open && ui-index == 6) || (!manual-open && ui-index == 3));
                             clicked => { root.unpair-device(); }
+                        }
+                    }
+
+                    // 已配对设备与实时在线状态（支持单选设备并移除/轮换密钥）
+                    Rectangle {
+                        width: parent.width;
+                        border-radius: 14px;
+                        background: Theme.glass;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                height: 34px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: UiText.tx(is-english, "Paired Devices (", "已配对设备 (") + paired-devices.length + ")";
+                                        color: Theme.text-primary;
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: paired-devices-probing
+                                            ? UiText.tx(is-english, "Checking LAN presence…", "正在探测局域网在线状态…")
+                                            : UiText.tx(is-english, "Tap a device to select it for individual removal & key rotation", "点选一台设备即可单独移除并自动轮换加密密钥");
+                                        color: paired-devices-probing ? Theme.status-info : Theme.text-tertiary;
+                                        font-size: 11.5px;
+                                        overflow: elide;
+                                    }
+                                }
+                                PillButton {
+                                    width: 112px;
+                                    height: 34px;
+                                    font-size: Theme.font-small;
+                                    label: paired-devices-probing
+                                        ? UiText.tx(is-english, "Checking…", "检测中…")
+                                        : UiText.tx(is-english, "Refresh", "刷新状态");
+                                    clicked => { root.refresh-paired-devices(); }
+                                }
+                            }
+
+                            if paired-devices.length == 0 : Rectangle {
+                                height: 52px;
+                                border-radius: 10px;
+                                background: #0A162880;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+                                Text {
+                                    x: 14px; width: parent.width - 28px; height: parent.height;
+                                    text: UiText.tx(is-english,
+                                        "No paired peer recorded on this device yet. Pair with another device to see its live LAN status here.",
+                                        "当前暂无已记录的对端设备；完成一次局域网配对后将在此展示设备名称与实时在线状态。");
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            for dev in paired-devices : Rectangle {
+                                property <bool> is-selected: root.selected-paired-device-id == dev.device-id;
+                                height: 52px;
+                                border-radius: 11px;
+                                background: is-selected ? #163052E6 : (dev-ta.has-hover ? Theme.bg-surface-hover : #0A162888);
+                                border-width: is-selected ? 2px : 1px;
+                                border-color: is-selected ? Theme.focus-ring : Theme.border-subtle;
+                                dev-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.selected-paired-device-id = dev.device-id;
+                                        root.select-paired-device(dev.device-id);
+                                    }
+                                }
+                                Rectangle {
+                                    x: 14px;
+                                    y: (parent.height - 9px) / 2;
+                                    width: 9px;
+                                    height: 9px;
+                                    border-radius: 4.5px;
+                                    background: dev.online ? #34D399 : #64748B;
+                                }
+                                Text {
+                                    x: 32px;
+                                    y: 9px;
+                                    width: Math.min(260px, parent.width - 210px);
+                                    text: dev.device-name;
+                                    color: Theme.text-primary;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                Rectangle {
+                                    x: 32px + Math.min(260px, name-measure.preferred-width) + 8px;
+                                    y: 10px;
+                                    width: plat-chip-txt.preferred-width + 12px;
+                                    height: 18px;
+                                    border-radius: 5px;
+                                    background: #FFFFFF14;
+                                    border-width: 1px;
+                                    border-color: #FFFFFF22;
+                                    visible: parent.width > 360px;
+                                    plat-chip-txt := Text {
+                                        width: parent.width; height: parent.height;
+                                        text: dev.platform;
+                                        color: Theme.text-secondary;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                name-measure := Text {
+                                    visible: false;
+                                    text: dev.device-name;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    x: 32px;
+                                    y: 31px;
+                                    width: parent.width - 170px;
+                                    text: dev.detail-text;
+                                    color: Theme.text-tertiary;
+                                    font-size: 11.5px;
+                                    overflow: elide;
+                                }
+                                Rectangle {
+                                    x: parent.width - self.width - 12px;
+                                    y: (parent.height - 26px) / 2;
+                                    width: status-pill-txt.preferred-width + 18px;
+                                    height: 26px;
+                                    border-radius: 13px;
+                                    background: dev.online ? #0D2D24 : #1E293B;
+                                    border-width: 1px;
+                                    border-color: dev.online ? #34D39977 : #FFFFFF22;
+                                    status-pill-txt := Text {
+                                        width: parent.width; height: parent.height;
+                                        text: dev.status-text;
+                                        color: dev.online ? #6EE7B7 : Theme.text-secondary;
+                                        font-size: 11.5px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            if paired-devices.length > 0 : HorizontalLayout {
+                                height: 38px;
+                                spacing: 10px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    color: root.selected-paired-device-id != "" ? Theme.text-secondary : Theme.text-tertiary;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    text: root.selected-paired-device-id != ""
+                                        ? (root.confirm-remove-peer-id == root.selected-paired-device-id
+                                            ? UiText.tx(is-english, "Click again to confirm removing this device and rotating keys", "再次点击确认移除该设备并立即轮换共享密钥")
+                                            : UiText.tx(is-english, "Selected device ready to remove (rotates key per SYNC-009)", "已选中设备：移除将撤销其同步密钥访问权限"))
+                                        : UiText.tx(is-english, "Select a device row above to remove individually", "点选上方任意设备即可单独移除");
+                                }
+                                Rectangle {
+                                    width: 156px;
+                                    height: 36px;
+                                    border-radius: 10px;
+                                    opacity: root.selected-paired-device-id != "" ? 1.0 : 0.42;
+                                    background: root.confirm-remove-peer-id == root.selected-paired-device-id && root.selected-paired-device-id != ""
+                                        ? #991B1B
+                                        : (rm-peer-ta.has-hover ? #7F1D1DE8 : #3B1219D8);
+                                    border-width: 1px;
+                                    border-color: root.confirm-remove-peer-id == root.selected-paired-device-id && root.selected-paired-device-id != ""
+                                        ? #FDA4AF : #FB718588;
+                                    Text {
+                                        width: parent.width; height: parent.height;
+                                        text: root.confirm-remove-peer-id == root.selected-paired-device-id && root.selected-paired-device-id != ""
+                                            ? UiText.tx(is-english, "Confirm Remove", "确认移除")
+                                            : UiText.tx(is-english, "Remove Selected", "移除选中设备");
+                                        color: white;
+                                        font-size: 12.5px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    rm-peer-ta := TouchArea {
+                                        enabled: root.selected-paired-device-id != "";
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            if root.confirm-remove-peer-id != root.selected-paired-device-id {
+                                                root.confirm-remove-peer-id = root.selected-paired-device-id;
+                                            } else {
+                                                root.confirm-remove-peer-id = "";
+                                                root.remove-paired-device(root.selected-paired-device-id);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

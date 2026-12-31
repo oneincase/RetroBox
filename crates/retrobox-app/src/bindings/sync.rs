@@ -32,6 +32,63 @@ fn wiiu_warmup_uses_stage_counts_and_elapsed_time() {
     assert_eq!(warmup_detail(u32::MAX - 1, u32::MAX, 2, true).0, 99);
 }
 
+fn format_last_seen(unix_s: u64, en: bool) -> String {
+    if unix_s == 0 {
+        return if en { "Just paired".into() } else { "刚刚配对".into() };
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let delta = now.saturating_sub(unix_s);
+    if delta < 45 {
+        if en { "Just now".into() } else { "刚刚".into() }
+    } else if delta < 3_600 {
+        let m = (delta / 60).max(1);
+        if en { format!("{m}m ago") } else { format!("{m} 分钟前") }
+    } else if delta < 86_400 {
+        let h = (delta / 3_600).max(1);
+        if en { format!("{h}h ago") } else { format!("{h} 小时前") }
+    } else {
+        let d = (delta / 86_400).max(1);
+        if en { format!("{d}d ago") } else { format!("{d} 天前") }
+    }
+}
+
+fn format_paired_device_item(st: &pairing::PairedDeviceStatus, en: bool) -> PairedDeviceItem {
+    let status_text = if st.online {
+        match st.rtt_ms {
+            Some(ms) => if en { format!("Online · {ms} ms") } else { format!("在线 · {ms} ms") },
+            None => if en { "Online".into() } else { "在线".into() },
+        }
+    } else if en {
+        "Offline".into()
+    } else {
+        "离线".into()
+    };
+    let ip_part = if st.record.last_ip.is_empty() {
+        if en { "LAN".into() } else { "局域网".into() }
+    } else {
+        st.record.last_ip.clone()
+    };
+    let detail_text = format!(
+        "{ip_part} · {} {}",
+        if en { "Last seen" } else { "活跃" },
+        format_last_seen(st.record.last_seen_unix_s, en)
+    );
+    PairedDeviceItem {
+        device_id: st.record.device_id.clone().into(),
+        device_name: st.record.device_name.clone().into(),
+        platform: st.record.platform.clone().into(),
+        last_ip: st.record.last_ip.clone().into(),
+        role: st.record.role.clone().into(),
+        status_text: status_text.into(),
+        detail_text: detail_text.into(),
+        online: st.online,
+        rtt_ms: st.rtt_ms.map(|v| v as i32).unwrap_or(-1),
+    }
+}
+
 #[doc(hidden)]
 pub fn format_backup_row_with_title(
     b: &sync::BackupEntry,
@@ -769,11 +826,181 @@ pub(super) fn bind_sync_and_pairing(
         }
     });
 
+    let presence_server: Arc<Mutex<Option<pairing::PresenceServer>>> =
+        Arc::new(Mutex::new(None));
+    let local_peer_meta: Arc<Mutex<Option<pairing::PeerMeta>>> = Arc::new(Mutex::new(None));
+    let refresh_paired = {
+        let weak = ui.as_weak();
+        let store = store.clone();
+        let root = root.to_path_buf();
+        let presence_server = Arc::clone(&presence_server);
+        let local_peer_meta = Arc::clone(&local_peer_meta);
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_paired_devices_probing(true);
+            }
+            let weak = weak.clone();
+            let store = store.clone();
+            let root = root.clone();
+            let presence_server = Arc::clone(&presence_server);
+            let local_peer_meta = Arc::clone(&local_peer_meta);
+            submit(Task::PairedDevices, move || {
+                let mut meta_guard = local_peer_meta.lock().unwrap();
+                let mut srv_guard = presence_server.lock().unwrap();
+                let active_key = store.get(pairing::KEY).ok().flatten();
+                if srv_guard.is_none() {
+                    let seed = pairing::ensure_local_identity(
+                        &root,
+                        &pairing::default_device_name(),
+                        pairing::current_platform_tag(),
+                        pairing::PRESENCE_PORT,
+                    );
+                    if let Some(srv) = pairing::PresenceServer::start(
+                        seed.clone(),
+                        active_key.clone(),
+                        pairing::PRESENCE_PORT,
+                    ) {
+                        *meta_guard = Some(pairing::PeerMeta {
+                            presence_port: srv.port(),
+                            ..seed
+                        });
+                        *srv_guard = Some(srv);
+                    } else {
+                        *meta_guard = Some(seed);
+                    }
+                } else if let Some(srv) = srv_guard.as_ref() {
+                    srv.update_key(active_key.clone());
+                }
+                let local_id = meta_guard
+                    .as_ref()
+                    .map(|m| m.device_id.clone())
+                    .unwrap_or_default();
+                drop(srv_guard);
+                drop(meta_guard);
+
+                let mut records = pairing::load_paired_devices(&root);
+                let statuses = pairing::probe_paired_devices(
+                    &local_id,
+                    active_key.as_deref(),
+                    &mut records,
+                    Duration::from_millis(380),
+                );
+                if statuses.iter().any(|s| s.online) {
+                    let _ = pairing::save_paired_devices(&root, &records);
+                }
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    let en = ui.get_is_english();
+                    let items: Vec<PairedDeviceItem> = statuses
+                        .iter()
+                        .map(|s| format_paired_device_item(s, en))
+                        .collect();
+                    let current_sel = ui.get_selected_paired_device_id().to_string();
+                    let keep_sel = items.iter().any(|i| i.device_id.as_str() == current_sel);
+                    if !keep_sel {
+                        let next_sel = items
+                            .first()
+                            .map(|i| i.device_id.clone())
+                            .unwrap_or_default();
+                        ui.set_selected_paired_device_id(next_sel);
+                    }
+                    ui.set_paired_devices(ModelRc::new(VecModel::from(items)));
+                    ui.set_paired_devices_probing(false);
+                });
+            });
+        }
+    };
+    refresh_paired();
+    ui.on_refresh_paired_devices({
+        let refresh_paired = refresh_paired.clone();
+        move || refresh_paired()
+    });
+    ui.on_select_paired_device({
+        let weak = ui.as_weak();
+        move |device_id| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_selected_paired_device_id(device_id);
+            }
+        }
+    });
+    ui.on_remove_paired_device({
+        let weak = ui.as_weak();
+        let store = store.clone();
+        let prefs = Arc::clone(prefs);
+        let root = root.to_path_buf();
+        let presence_server = Arc::clone(&presence_server);
+        let refresh_paired = refresh_paired.clone();
+        move |device_id| {
+            let Some(ui) = weak.upgrade() else { return };
+            let target_id = device_id.to_string();
+            if target_id.is_empty()
+                || matches!(ui.get_pairing_status().as_str(), "waiting" | "joining" | "rotating")
+                || matches!(ui.get_sync_status().as_str(), "syncing" | "conflict")
+            {
+                return;
+            }
+            ui.set_pairing_status("rotating".into());
+            let store = store.clone();
+            let weak = weak.clone();
+            let snapshot = prefs.lock().unwrap().clone();
+            let root = root.clone();
+            let presence_server = Arc::clone(&presence_server);
+            let refresh_paired = refresh_paired.clone();
+            submit(Task::Rotate, move || {
+                let result = (|| -> Result<(String, usize), String> {
+                    let _guard = crate::prefs::cloud_gate()?;
+                    let (removed, _remaining) = pairing::remove_paired_device(&root, &target_id)?;
+                    let removed_name = removed
+                        .as_ref()
+                        .map(|d| d.device_name.clone())
+                        .unwrap_or_else(|| target_id.clone());
+                    let params = resolve_webdav_params(&root, &snapshot, &store)
+                        .map_err(|_| "请检查 WebDAV 与密钥库配置后重试")?;
+                    let rotated_saves = if let Some(p) = params.filter(|p| p.uses_pairing_key) {
+                        WebDavProvider::rotate_pairing_key(
+                            &store, &p.local_root, &p.url, p.username, p.password,
+                        )?
+                    } else if sync::rotation_pending(&store)? {
+                        return Err("请恢复原 WebDAV 配置并继续上次轮换".into());
+                    } else if store.get(pairing::KEY)?.is_some() {
+                        pairing::rotate_key(&store)?;
+                        0
+                    } else {
+                        0
+                    };
+                    if let Some(srv) = presence_server.lock().unwrap().as_ref() {
+                        srv.update_key(store.get(pairing::KEY).ok().flatten());
+                    }
+                    Ok((removed_name, rotated_saves))
+                })();
+                let paused = sync::rotation_pending(&store).unwrap_or(true);
+                let _ = weak.upgrade_in_event_loop(move |ui| match result {
+                    Ok((removed_name, count)) => {
+                        ui.set_selected_paired_device_id("".into());
+                        ui.set_pairing_status("rotated".into());
+                        ui.set_toast(if ui.get_is_english() {
+                            format!("Removed {removed_name} · key rotated ({count} cloud saves verified)")
+                        } else {
+                            format!("已移除「{removed_name}」并轮换密钥（已核验 {count} 份云存档）")
+                        }.into());
+                        refresh_paired();
+                    }
+                    Err(e) => {
+                        ui.set_pairing_status(if paused { "rotation-pending" } else { "storage" }.into());
+                        show_load_error(&ui, &e);
+                        refresh_paired();
+                    }
+                });
+            });
+        }
+    });
+
     ui.on_rotate_pairing_key({
         let weak = ui.as_weak();
         let store = store.clone();
         let prefs = Arc::clone(prefs);
         let root = root.to_path_buf();
+        let presence_server = Arc::clone(&presence_server);
+        let refresh_paired = refresh_paired.clone();
         move || {
             let Some(ui) = weak.upgrade() else { return };
             if matches!(ui.get_pairing_status().as_str(), "waiting" | "joining" | "rotating")
@@ -785,20 +1012,28 @@ pub(super) fn bind_sync_and_pairing(
             let weak = weak.clone();
             let snapshot = prefs.lock().unwrap().clone();
             let root = root.clone();
+            let presence_server = Arc::clone(&presence_server);
+            let refresh_paired = refresh_paired.clone();
             submit(Task::Rotate, move || {
                 let result = (|| -> Result<usize, String> {
                     let _guard = crate::prefs::cloud_gate()?;
                     let params = resolve_webdav_params(&root, &snapshot, &store)
                         .map_err(|_| "请检查 WebDAV 与密钥库配置后重试")?;
-                    if let Some(p) = params.filter(|p| p.uses_pairing_key) {
-                        return WebDavProvider::rotate_pairing_key(
+                    let res = if let Some(p) = params.filter(|p| p.uses_pairing_key) {
+                        WebDavProvider::rotate_pairing_key(
                             &store, &p.local_root, &p.url, p.username, p.password,
-                        );
+                        )
+                    } else if sync::rotation_pending(&store)? {
+                        Err("请恢复原 WebDAV 配置并继续上次轮换".into())
+                    } else {
+                        pairing::rotate_key(&store).map(|_| 0)
+                    };
+                    if res.is_ok() {
+                        if let Some(srv) = presence_server.lock().unwrap().as_ref() {
+                            srv.update_key(store.get(pairing::KEY).ok().flatten());
+                        }
                     }
-                    if sync::rotation_pending(&store)? {
-                        return Err("请恢复原 WebDAV 配置并继续上次轮换".into());
-                    }
-                    pairing::rotate_key(&store).map(|_| 0)
+                    res
                 })();
                 let paused = sync::rotation_pending(&store).unwrap_or(true);
                 let _ = weak.upgrade_in_event_loop(move |ui| match result {
@@ -809,6 +1044,7 @@ pub(super) fn bind_sync_and_pairing(
                         } else {
                             format!("配对密钥已轮换，已验证 {count} 份云存档")
                         }.into());
+                        refresh_paired();
                     }
                     Err(e) => {
                         ui.set_pairing_status(if paused { "rotation-pending" } else { "storage" }.into());
@@ -822,15 +1058,31 @@ pub(super) fn bind_sync_and_pairing(
     ui.on_unpair_device({
         let weak = ui.as_weak();
         let store = store.clone();
+        let root = root.to_path_buf();
+        let presence_server = Arc::clone(&presence_server);
+        let refresh_paired = refresh_paired.clone();
         move || {
             let store = store.clone();
             let weak = weak.clone();
+            let root = root.clone();
+            let presence_server = Arc::clone(&presence_server);
+            let refresh_paired = refresh_paired.clone();
             submit(Task::Unpair, move || {
                 let res = sync::rotation_pending(&store).and_then(|pending| {
-                    if pending { Err("请先完成密钥轮换".to_owned()) } else { pairing::unpair(&store) }
+                    if pending {
+                        Err("请先完成密钥轮换".to_owned())
+                    } else {
+                        pairing::unpair(&store)?;
+                        let _ = pairing::clear_paired_devices(&root);
+                        if let Some(srv) = presence_server.lock().unwrap().as_ref() {
+                            srv.update_key(None);
+                        }
+                        Ok(())
+                    }
                 });
                 let _ = weak.upgrade_in_event_loop(move |ui| match res {
                     Ok(()) => {
+                        ui.set_selected_paired_device_id("".into());
                         ui.set_pairing_status("unpaired".into());
                         ui.set_toast(
                             if ui.get_is_english() {
@@ -840,10 +1092,100 @@ pub(super) fn bind_sync_and_pairing(
                             }
                             .into(),
                         );
+                        refresh_paired();
                     }
                     Err(e) => show_load_error(&ui, &e),
                 });
             });
+        }
+    });
+
+    let pairing_interfaces: Arc<Mutex<Vec<(String, std::net::Ipv4Addr)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let nic_refresh_in_flight = Arc::new(AtomicBool::new(false));
+    let refresh_nics = {
+        let weak = ui.as_weak();
+        let nics = Arc::clone(&pairing_interfaces);
+        let in_flight = Arc::clone(&nic_refresh_in_flight);
+        move || {
+            if in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return;
+            }
+            let weak = weak.clone();
+            let nics = Arc::clone(&nics);
+            let in_flight = Arc::clone(&in_flight);
+            let _ = std::thread::Builder::new()
+                .name("retrobox-pair-nics".into())
+                .spawn(move || {
+                    let list = crate::netplay_session::list_lan_ipv4_candidates();
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        let prev_ip = {
+                            let guard = nics.lock().unwrap();
+                            let idx = ui.get_pairing_iface_index();
+                            if idx >= 0 {
+                                guard.get(idx as usize).map(|(_, ip)| *ip)
+                            } else {
+                                None
+                            }
+                        };
+                        let next_idx = prev_ip
+                            .and_then(|ip| list.iter().position(|(_, cand)| *cand == ip))
+                            .unwrap_or(0) as i32;
+                        let labels: Vec<SharedString> =
+                            list.iter().map(|(lbl, _)| SharedString::from(lbl)).collect();
+                        *nics.lock().unwrap() = list;
+                        ui.set_pairing_interfaces(ModelRc::new(VecModel::from(labels)));
+                        ui.set_pairing_iface_index(next_idx);
+                    });
+                    in_flight.store(false, Ordering::Release);
+                });
+        }
+    };
+    refresh_nics();
+    ui.on_refresh_pairing_interfaces({
+        let weak = ui.as_weak();
+        let refresh_nics = refresh_nics.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                if ui.get_pairing_status().as_str() == "waiting" {
+                    ui.set_toast(
+                        if ui.get_is_english() {
+                            "Cancel the active pairing code before refreshing NICs"
+                        } else {
+                            "请先取消当前配对码再刷新网卡列表"
+                        }
+                        .into(),
+                    );
+                    return;
+                }
+            }
+            refresh_nics();
+        }
+    });
+    ui.on_cycle_pairing_iface({
+        let weak = ui.as_weak();
+        let nics = Arc::clone(&pairing_interfaces);
+        move |delta| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_pairing_status().as_str() == "waiting" {
+                ui.set_toast(
+                    if ui.get_is_english() {
+                        "Cancel the active pairing code before switching NIC"
+                    } else {
+                        "请先取消当前配对码再切换网卡"
+                    }
+                    .into(),
+                );
+                return;
+            }
+            let len = nics.lock().unwrap().len() as i32;
+            if len > 0 {
+                let next = (ui.get_pairing_iface_index() + delta).rem_euclid(len);
+                ui.set_pairing_iface_index(next);
+            }
         }
     });
 
@@ -860,6 +1202,11 @@ pub(super) fn bind_sync_and_pairing(
         let weak = ui.as_weak();
         let store = store.clone();
         let pairing_deadline = Arc::clone(pairing_deadline);
+        let nics = Arc::clone(&pairing_interfaces);
+        let root_buf = root.to_path_buf();
+        let presence_server = Arc::clone(&presence_server);
+        let local_peer_meta = Arc::clone(&local_peer_meta);
+        let refresh_paired = refresh_paired.clone();
         move |peer: Option<(String, String)>| {
             let Some(ui) = weak.upgrade() else { return };
             if matches!(ui.get_pairing_status().as_str(), "waiting" | "joining") {
@@ -887,38 +1234,92 @@ pub(super) fn bind_sync_and_pairing(
                 ui.set_pairing_status("override".into());
                 return;
             }
+            let selected_ip = if peer.is_none() {
+                let guard = nics.lock().unwrap();
+                let idx = ui.get_pairing_iface_index();
+                if idx >= 0 {
+                    guard.get(idx as usize).map(|(_, ip)| *ip)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let cancelled = Arc::new(AtomicBool::new(false));
             *cancel.borrow_mut() = Some(cancelled.clone());
             ui.set_pairing_status(if peer.is_none() { "waiting" } else { "joining" }.into());
-            let (weak, store, pairing_deadline) =
-                (weak.clone(), store.clone(), Arc::clone(&pairing_deadline));
+            let (weak, store, pairing_deadline, root, presence_server, local_peer_meta, refresh_paired) = (
+                weak.clone(),
+                store.clone(),
+                Arc::clone(&pairing_deadline),
+                root_buf.clone(),
+                Arc::clone(&presence_server),
+                Arc::clone(&local_peer_meta),
+                refresh_paired.clone(),
+            );
             submit(Task::Pair, move || {
                 let result = (|| {
                     if !store.is_native_keyring_available() || sync::rotation_pending(&store).unwrap_or(true) {
                         return Err("storage");
                     }
                     if cancelled.load(Ordering::Acquire) { return Err("cancelled"); }
-                    if let Some((address, code)) = peer {
-                        return pairing::join(&address, &code, &store);
+                    let local_meta = {
+                        let mut guard = local_peer_meta.lock().unwrap();
+                        if let Some(ref existing) = *guard {
+                            existing.clone()
+                        } else {
+                            let port = presence_server
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .map(|s| s.port())
+                                .unwrap_or(pairing::PRESENCE_PORT);
+                            let created = pairing::ensure_local_identity(
+                                &root,
+                                &pairing::default_device_name(),
+                                pairing::current_platform_tag(),
+                                port,
+                            );
+                            *guard = Some(created.clone());
+                            created
+                        }
+                    };
+                    let peer_rec = if let Some((address, code)) = peer {
+                        pairing::join_with_meta(&address, &code, &store, &local_meta)?
+                    } else {
+                        let mut invite = match selected_ip {
+                            Some(ip) => pairing::Invitation::bind_ip(ip)?,
+                            None => pairing::Invitation::new()?,
+                        };
+                        invite.cancelled = cancelled;
+                        let address = invite.address.clone();
+                        let code = invite.code.clone();
+                        *pairing_deadline.lock().unwrap() = Some(std::time::Instant::now() + Duration::from_secs(300));
+                        weak.upgrade_in_event_loop(move |ui| {
+                            ui.set_pairing_seconds_left(300);
+                            ui.set_local_address(address.into());
+                            ui.set_pairing_code(code.into());
+                        }).map_err(|_| "cancelled")?;
+                        invite.serve_with_meta(&store, &local_meta)?
+                    };
+                    if let Some(rec) = peer_rec {
+                        let _ = pairing::upsert_paired_device(&root, rec);
                     }
-                    let mut invite = pairing::Invitation::new()?;
-                    invite.cancelled = cancelled;
-                    let address = invite.address.clone();
-                    let code = invite.code.clone();
-                    *pairing_deadline.lock().unwrap() = Some(std::time::Instant::now() + Duration::from_secs(300));
-                    weak.upgrade_in_event_loop(move |ui| {
-                        ui.set_pairing_seconds_left(300);
-                        ui.set_local_address(address.into());
-                        ui.set_pairing_code(code.into());
-                    }).map_err(|_| "cancelled")?;
-                    invite.serve(&store)
+                    if let Some(srv) = presence_server.lock().unwrap().as_ref() {
+                        srv.update_key(store.get(pairing::KEY).ok().flatten());
+                    }
+                    Ok(())
                 })();
+                let paired_ok = result.is_ok();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     *pairing_deadline.lock().unwrap() = None;
                     ui.set_pairing_seconds_left(0);
                     ui.set_local_address("".into());
                     ui.set_pairing_code("".into());
                     ui.set_pairing_status(result.err().unwrap_or("paired").into());
+                    if paired_ok {
+                        refresh_paired();
+                    }
                 });
             });
         }

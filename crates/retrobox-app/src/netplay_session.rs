@@ -137,6 +137,17 @@ pub fn list_lan_bind_candidates() -> Vec<LanBindInterface> {
     out
 }
 
+/// 枚举可用于局域网配对（IPv4）的局域网绑定网卡列表。
+pub fn list_lan_ipv4_candidates() -> Vec<(String, Ipv4Addr)> {
+    list_lan_bind_candidates()
+        .into_iter()
+        .filter_map(|cand| match cand.ip {
+            IpAddr::V4(v4) => Some((cand.label, v4)),
+            IpAddr::V6(_) => None,
+        })
+        .collect()
+}
+
 /// 将短字符串写入系统剪贴板（由后台线程池调用，严禁直接在 Slint UI 线程同步阻塞调用）。
 pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     use std::io::Write;

@@ -10,7 +10,7 @@ import { PillButton } from "components/pill_button.slint";
 import {
     LibraryGame, LibraryGameRow, PlatformChip, PlatformCard, BiosFileInfo, CoreFileInfo,
     SaveSlotInfo, CoreOptionItem, PerfSample, SyncBackupItem, RomFolderItem, KeyBindingItem,
-    ConnectedPadItem, PortDeviceOption, WiiuModItem, NetplaySeatInfo, NetplayRequestItem,
+    ConnectedPadItem, PortDeviceOption, WiiuModItem, PairedDeviceItem, NetplaySeatInfo, NetplayRequestItem,
     NetplayRoomCard, NetplayRecommendGame
 } from "models.slint";
 import { UiText } from "state/helpers.slint";
@@ -94,6 +94,11 @@ export component AppWindow inherits Window {
     in-out property <string> state-message;
     in-out property <string> pairing-status: "unpaired";
     in property <string> local-address;
+    in property <[string]> pairing-interfaces: [];
+    in-out property <int> pairing-iface-index: 0;
+    in property <[PairedDeviceItem]> paired-devices: [];
+    in-out property <string> selected-paired-device-id: "";
+    in property <bool> paired-devices-probing: false;
     in-out property <bool> manual-open;
     in-out property <string> pairing-code: "------";
     in-out property <int> pairing-seconds-left: 0;
@@ -188,6 +193,7 @@ export component AppWindow inherits Window {
     private property <bool> settings-stepper: current-page == "settings" && ui-zone == 2 && (
         (settings-category == 0 && (ui-index == 2 || ui-index == 4 || ui-index == 6))
         || (settings-category == 1 && ui-index == 2)
+        || (settings-category == 3 && ui-index == (manual-open ? 7 : 4))
         || (settings-category == 5 && (ui-index == 2 || ui-index == 3 + key-bindings.length || ui-index == 4 + key-bindings.length || ui-index == 7 + key-bindings.length))
     );
     in-out property <string> before-settings: "home";
@@ -821,6 +827,11 @@ export component AppWindow inherits Window {
     callback create-pairing;
     callback cancel-pairing;
     callback accept-pairing(string,string);
+    callback cycle-pairing-iface(int);
+    callback refresh-pairing-interfaces();
+    callback select-paired-device(string);
+    callback refresh-paired-devices();
+    callback remove-paired-device(string);
     in property <bool> webdav;
     callback choose-rom;
     callback choose-bios;
@@ -871,7 +882,7 @@ export component AppWindow inherits Window {
         }
         if (settings-category == 1) { return 7 + rom-folders.length; }
         if (settings-category == 2) { return (sync-mode == "webdav" ? 6 : 4) + sync-backups.length; }
-        if (settings-category == 3) { return manual-open ? 7 : 4; }
+        if (settings-category == 3) { return manual-open ? 8 : 5; }
         if (settings-category == 4) { return settings-show-cores ? (3 + core-files.length) : (3 + bios-files.length); }
         if (settings-category == 5) { return 8 + key-bindings.length; }
         if (settings-category == 7) { return 1; }
@@ -1327,12 +1338,14 @@ export component AppWindow inherits Window {
                 }
             }
             if action == "left" && ui-zone == 2 && settings-category == 3 {
+                if ui-index == (manual-open ? 7 : 4) { cycle-pairing-iface(-1); return; }
                 if manual-open && ui-index >= 3 && ui-index <= 4 { ui-index -= 1; return; }
                 if manual-open && ui-index == 6 { ui-index = 5; return; }
                 if !manual-open && ui-index == 3 { ui-index = 2; return; }
                 ui-zone = 1; ui-index = settings-category; return;
             }
             if action == "right" && ui-zone == 2 && settings-category == 3 {
+                if ui-index == (manual-open ? 7 : 4) { cycle-pairing-iface(1); return; }
                 if manual-open && ui-index >= 2 && ui-index <= 3 { ui-index += 1; return; }
                 if manual-open && ui-index == 5 { ui-index = 6; return; }
                 if !manual-open && ui-index == 2 { ui-index = 3; return; }
@@ -1558,6 +1571,7 @@ export component AppWindow inherits Window {
             else if manual-open && index == 4 { accept-pairing(pairing-host, pairing-pin); }
             else if (manual-open && index == 5) || (!manual-open && index == 2) { ask-confirm-rotate-key(); }
             else if (manual-open && index == 6) || (!manual-open && index == 3) { ask-confirm-unpair(); }
+            else if (manual-open && index == 7) || (!manual-open && index == 4) { cycle-pairing-iface(1); }
         } else if settings-category == 4 {
             if settings-show-cores {
                 if index == 0 { open-cores-folder(); }
@@ -1616,7 +1630,14 @@ export component AppWindow inherits Window {
         else if (index == 5) { open-netplay-join(); }
     }
 
-    changed settings-category => { if settings-category != 5 { capturing-action = ""; picker-index = -1; } manual-open = false; focus-home(); }
+    changed settings-category => {
+        if settings-category != 5 { capturing-action = ""; picker-index = -1; }
+        if settings-category == 3 {
+            root.refresh-pairing-interfaces();
+            root.refresh-paired-devices();
+        }
+        manual-open = false; focus-home();
+    }
     changed current-page => {
         if current-page != "playing" { warmup-stage = -1; }
         picker-index = -1;
@@ -1624,6 +1645,10 @@ export component AppWindow inherits Window {
         manual-open = false;
         if current-page != "library" { search-bar-open = false; }
         if current-page == "netplay" { root.netplay-enter-tab(); }
+        if current-page == "settings" && settings-category == 3 {
+            root.refresh-pairing-interfaces();
+            root.refresh-paired-devices();
+        }
         header-top-left-hover = false;
         playing-strip-hover = false;
         settings-back-hovered = false;
@@ -2088,6 +2113,11 @@ export component AppWindow inherits Window {
                 sync-status: root.sync-status; batch-sync-summary: root.batch-sync-summary;
                 sync-backups: root.sync-backups;
                 pairing-status: root.pairing-status; local-address: root.local-address; pairing-code: root.pairing-code;
+                pairing-interfaces: root.pairing-interfaces;
+                pairing-iface-index <=> root.pairing-iface-index;
+                paired-devices: root.paired-devices;
+                selected-paired-device-id <=> root.selected-paired-device-id;
+                paired-devices-probing: root.paired-devices-probing;
                 pairing-seconds-left: root.pairing-seconds-left;
                 bios-path: root.bios-path; bios-complete: root.bios-complete;
                 bios-ok-count: root.bios-ok-count; bios-total: root.bios-total;
@@ -2154,6 +2184,11 @@ export component AppWindow inherits Window {
                 restore-backup(f) => { root.ask-confirm-restore-backup(f); }
                 rotate-pairing-key => { root.ask-confirm-rotate-key(); }
                 unpair-device => { root.ask-confirm-unpair(); }
+                cycle-pairing-iface(d) => { root.cycle-pairing-iface(d); }
+                refresh-pairing-interfaces => { root.refresh-pairing-interfaces(); }
+                select-paired-device(id) => { root.select-paired-device(id); }
+                refresh-paired-devices => { root.refresh-paired-devices(); }
+                remove-paired-device(id) => { root.remove-paired-device(id); }
                 choose-bios => { root.choose-bios(); }
                 open-bios-folder => { root.open-bios-folder(); }
                 open-cores-folder => { root.open-cores-folder(); }
@@ -2261,7 +2296,11 @@ export component AppWindow inherits Window {
             if !drawer-open && !(current-page == "home" && recent-games.length == 0) && !(current-page == "library" && ui-zone == 1) : HorizontalLayout {
                 alignment: center; spacing: root.compact-footer ? 8px : 14px; height: 22px;
                 for hint[i] in (current-page == "settings"
-                    ? (settings-category == 3 ? [
+                    ? (settings-category == 3 && root.settings-stepper ? [
+                        { k:"←", pair:"→", t:tx("Switch NIC","切换网卡") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "secondary"), pair:"", t:tx("Pairing code","配对码") },
+                        { k:UiText.prompt-cap(key-prompt-style, pad-input, "back"), pair:"", t:tx("Back","返回") }
+                    ] : settings-category == 3 ? [
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "confirm"), pair:"", t:tx("Confirm","确认") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "menu"), pair:"", t:tx("About","关于与说明") },
                         { k:UiText.prompt-cap(key-prompt-style, pad-input, "secondary"), pair:"", t:tx("Pairing code","配对码") },

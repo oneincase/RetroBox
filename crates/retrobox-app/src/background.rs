@@ -24,6 +24,7 @@ pub(crate) enum Task {
     Covers,
     CoverMode,
     Metadata,
+    PairedDevices,
 }
 
 #[derive(Default)]
@@ -37,7 +38,7 @@ impl Queue {
         if self.active == Some(task)
             && matches!(
                 task,
-                Task::Rotate | Task::TestDav | Task::Unpair | Task::Covers
+                Task::Rotate | Task::TestDav | Task::Unpair | Task::Covers | Task::PairedDevices
             )
         {
             return;

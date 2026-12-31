@@ -154,7 +154,7 @@ Wii U 与 PSV 恢复时拒绝空目录快照，暂存文件写入并刷盘后再
 
 - 远端清单上限 8 MiB，单份密文上限 64 MiB。需要完整的 DAV 清单与条件写入支持。请在轮换期间暂停其他设备同步，清单比对无法检测最后一次校验后发生的同名对象替换。本机解绑不撤销服务端登录权限。
 
-- SYNC-009。使用配对密钥的 WebDAV 由 `WebDavProvider::rotate_pairing_key` 执行。以 Depth 1 PROPFIND 盘点远端，包含仅存在于云端的槽位。候选密钥只写系统凭据库，记录绑定服务地址、用户名与原密钥摘要。对旧密文以强 ETag 和 If-Match 条件写入，逐个用候选密钥读回核对。再次比对对象名清单和本机活动密钥后才提交并移除待处理记录。
+- SYNC-009。使用配对密钥的 WebDAV 由 `WebDavProvider::rotate_pairing_key` 执行。以 Depth 1 PROPFIND 盘点远端，包含仅存在于云端的槽位。候选密钥只写系统凭据库，记录绑定服务地址、用户名与原密钥摘要。对旧密文以强 ETag 和 If-Match 条件写入，逐个用候选密钥读回核对。再次比对对象名清单和本机活动密钥后才提交并移除待处理记录。[`pairing.rs`](../crates/retrobox-sync/src/pairing.rs) 同步维护已配对设备清单 `paired-devices-v1.tsv` 与本机持久化设备标识 `pairing-device-id-v1.txt`，在配对完成时通过 `serve_with_meta` / `join_with_meta` 经 SPAKE2 派生会话通道加密交换设备名称、平台与在位端口，并由后台 `PresenceServer` / `probe_paired_devices`（UDP `38472` 基于当前活动共享密钥执行 `ChaCha20-Poly1305` 双向鉴权）实时探测局域网在线状态与延迟；桌面 [`settings_page.slint`](../crates/retrobox-ui/ui/pages/settings_page.slint) 与 Android [`mobile_settings.slint`](../crates/retrobox-android/src/mobile_settings.slint) 支持在「已配对设备」清单中单选任一设备移除（从清单剔除并立即触发上述 `SYNC-009` 密钥轮换与 WebDAV 云存档重加密以撤销该设备权限）。
 
 - SAVE-002、SYNC-004。按目录加锁，分别写入并同步 `.sav.tmp` 和 `.meta.tmp`，再依次改名。如果只完成数据改名，读取或列举时核对目标文件名、槽位、时间和内容哈希，再补交元数据。保留本地前先把远端工件连同元数据写入备份目录。已有本地上一代备份使用不同名称。缺少可信元数据的历史文件保留原样。
 
@@ -165,7 +165,7 @@ Wii U 与 PSV 恢复时拒绝空目录快照，暂存文件写入并刷盘后再
 - Argon2id 密码派生
 - ChaCha20-Poly1305 加密存档封装
 - 服务端只保存加密后的对象内容
-- `PairingManager` 生成、校验和过期配对码（含 UI 5 分钟倒计时及手动 IPv4 + 6 位数字 PIN 校验）
+- `PairingManager` 生成、校验和过期配对码（含 UI 5 分钟倒计时、手动 IPv4 + 6 位数字 PIN 校验、以及桌面端 [`Invitation::bind_ip`](../crates/retrobox-sync/src/pairing.rs) 多网卡监听选择与后台网卡刷新）
 - 配对码派生的共享加密密钥
 - WebDAV Provider 的加密编码路径、配对和冲突回归测试
 - v0.5.96 新增：`WebDavProvider::test_connection` 与设置页 HTTPS WebDAV 表单配置（密码与加密口令入系统钥匙串，不落明文 JSON）、`SyncEngine::{list_local_slots, list_backups, restore_backup}` 支持设置页全库批量同步与备份列表恢复、`pairing::{unpair, rotate_key}`（SYNC-009）支持本机设备移除与密钥轮换及冲突弹窗三选一键盘/手柄焦点操作
