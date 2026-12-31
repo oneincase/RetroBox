@@ -103,7 +103,7 @@ pub(crate) fn retain_iosurface_lease(
     }))
 }
 
-/// UI 呈现通道收到的单帧输出（兼容 CPU RGBA 共享缓冲与 macOS 跨进程 `IOSurfaceID` 零拷贝）。
+/// UI 呈现通道收到的单帧输出（兼容 CPU RGBA 共享缓冲、macOS `IOSurfaceID` 与 Android `AHardwareBuffer`）。
 #[derive(Debug)]
 pub enum DeliveredFrame {
     Rgba(Arc<Vec<u8>>, u32, u32),
@@ -113,6 +113,41 @@ pub enum DeliveredFrame {
         height: u32,
         lease: Option<std::sync::Arc<retrobox_video::enhance::NativeSurfaceLease>>,
     },
+    NativeAhb {
+        ahb_ptr: usize,
+        width: u32,
+        height: u32,
+        lease: std::sync::Arc<retrobox_video::enhance::NativeSurfaceLease>,
+    },
+}
+
+/// 复用的帧转换目标写入，减少重采样与旋转时的临时分配。
+pub fn video_frame_into_rgba_buf(frame: VideoFrame, reuse: &mut Vec<u8>) -> (Vec<u8>, u32, u32, u32) {
+    let rotation = frame.rotation;
+    if frame.io_surface_id == 0 && (rotation & 3) == 0 {
+        match frame.format {
+            PixelFormat::Xrgb8888 | PixelFormat::Rgb565 => {
+                let need = frame.width as usize * frame.height as usize * 4;
+                if reuse.len() != need {
+                    reuse.resize(need, 0);
+                }
+                let ok = convert_sw_to_rgba_into(
+                    &frame.pixels,
+                    frame.width,
+                    frame.height,
+                    frame.pitch,
+                    frame.format,
+                    reuse,
+                );
+                if ok {
+                    return (std::mem::take(reuse), frame.width, frame.height, rotation);
+                }
+            }
+            PixelFormat::Rgba8 => {}
+        }
+    }
+    let (rgba, w, h) = frame_into_rgba(frame);
+    (rgba, w, h, rotation)
 }
 
 /// 将单帧 `VideoFrame` 转为已转正的 RGBA8888 缓冲，返回 `(rgba, width, height, orig_rotation)`。
@@ -137,6 +172,22 @@ pub(crate) fn deliver_local_frame(frame: LocalFrame) -> (DeliveredFrame, u32) {
             },
             vf.rotation,
         ),
+        LocalFrame::NativeAhb {
+            ptr,
+            lease,
+            width,
+            height,
+            rotation,
+            ..
+        } => (
+            DeliveredFrame::NativeAhb {
+                ahb_ptr: ptr,
+                width,
+                height,
+                lease,
+            },
+            rotation,
+        ),
         LocalFrame::SharedRgba { pixels, width, height, rotation, .. } => {
             let (rgba, w, h) = rotated_copy(&pixels, width, height, rotation);
             (DeliveredFrame::Rgba(Arc::new(rgba), w, h), rotation)
@@ -156,19 +207,27 @@ fn rotate_rgba(rgba: &mut Vec<u8>, width: u32, height: u32, rotation: u32) -> (V
     rotated_copy(rgba, width, height, rotation)
 }
 
-/// 从原帧直接写出旋转结果，无需复制共享的输入缓冲。
+/// 从原帧直接写出旋转结果，90°/270° 采用 8×8 缓存分块转置以减少跨步缓存未命中。
 fn rotated_copy(rgba: &[u8], width: u32, height: u32, rotation: u32) -> (Vec<u8>, u32, u32) {
     let (w, h) = (width as usize, height as usize);
+    const TILE: usize = 8;
     match rotation & 3 {
         0 => unreachable!("unrotated frames reuse the original buffer"),
         1 => {
             // 90° CCW：新尺寸 h×w；out[W-1-x][y] = in[y][x]
             let mut output = vec![0u8; w * h * 4];
-            for y in 0..h {
-                for x in 0..w {
-                    let source = (y * w + x) * 4;
-                    let target = ((w - 1 - x) * h + y) * 4;
-                    output[target..target + 4].copy_from_slice(&rgba[source..source + 4]);
+            for by in (0..h).step_by(TILE) {
+                let y_end = (by + TILE).min(h);
+                for bx in (0..w).step_by(TILE) {
+                    let x_end = (bx + TILE).min(w);
+                    for x in bx..x_end {
+                        let dst_col_base = (w - 1 - x) * h;
+                        for y in by..y_end {
+                            let source = (y * w + x) * 4;
+                            let target = (dst_col_base + y) * 4;
+                            output[target..target + 4].copy_from_slice(&rgba[source..source + 4]);
+                        }
+                    }
                 }
             }
             (output, height, width)
@@ -176,26 +235,53 @@ fn rotated_copy(rgba: &[u8], width: u32, height: u32, rotation: u32) -> (Vec<u8>
         2 => {
             // 180°：out[H-1-y][W-1-x] = in[y][x]（按像素交换，不能按字节 reverse）
             let mut output = vec![0u8; w * h * 4];
-            for index in 0..w * h {
-                let source = index * 4;
-                let target = (w * h - 1 - index) * 4;
-                output[target..target + 4].copy_from_slice(&rgba[source..source + 4]);
+            let total = w * h * 4;
+            for (src, dst) in rgba[..total].chunks_exact(4).zip(output.chunks_exact_mut(4).rev()) {
+                dst.copy_from_slice(src);
             }
             (output, width, height)
         }
         _ => {
             // 270° CCW（= 90° CW）：out[x][H-1-y] = in[y][x]
             let mut output = vec![0u8; w * h * 4];
-            for y in 0..h {
-                for x in 0..w {
-                    let source = (y * w + x) * 4;
-                    let target = (x * h + (h - 1 - y)) * 4;
-                    output[target..target + 4].copy_from_slice(&rgba[source..source + 4]);
+            for by in (0..h).step_by(TILE) {
+                let y_end = (by + TILE).min(h);
+                for bx in (0..w).step_by(TILE) {
+                    let x_end = (bx + TILE).min(w);
+                    for x in bx..x_end {
+                        let dst_col_base = x * h;
+                        for y in by..y_end {
+                            let source = (y * w + x) * 4;
+                            let target = (dst_col_base + (h - 1 - y)) * 4;
+                            output[target..target + 4].copy_from_slice(&rgba[source..source + 4]);
+                        }
+                    }
                 }
             }
             (output, height, width)
         }
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn xrgb8888_row_neon(source: &[u8], destination: &mut [u8]) -> usize {
+    use std::arch::aarch64::{uint8x16x4_t, vdupq_n_u8, vld4q_u8, vst4q_u8};
+    let n = source.len().min(destination.len()) & !63;
+    if n == 0 {
+        return 0;
+    }
+    unsafe {
+        let alpha = vdupq_n_u8(255);
+        let sp = source.as_ptr();
+        let dp = destination.as_mut_ptr();
+        let mut i = 0usize;
+        while i < n {
+            let v = vld4q_u8(sp.add(i));
+            vst4q_u8(dp.add(i), uint8x16x4_t(v.2, v.1, v.0, alpha));
+            i += 64;
+        }
+    }
+    n
 }
 
 fn xrgb8888_to_rgba_into(
@@ -217,7 +303,14 @@ fn xrgb8888_to_rgba_into(
             return false;
         };
         let destination = &mut output[y * row_bytes..(y + 1) * row_bytes];
-        for (src, dst) in source.chunks_exact(4).zip(destination.chunks_exact_mut(4)) {
+        #[cfg(target_arch = "aarch64")]
+        let done = xrgb8888_row_neon(source, destination);
+        #[cfg(not(target_arch = "aarch64"))]
+        let done = 0usize;
+        for (src, dst) in source[done..]
+            .chunks_exact(4)
+            .zip(destination[done..].chunks_exact_mut(4))
+        {
             let px = u32::from_le_bytes([src[0], src[1], src[2], src[3]]);
             let out = (px & 0x0000_FF00)
                 | ((px & 0x00FF_0000) >> 16)
@@ -239,6 +332,41 @@ fn xrgb8888_to_rgba(frame: &VideoFrame) -> Vec<u8> {
         &mut output,
     );
     output
+}
+
+#[cfg(target_arch = "aarch64")]
+fn rgb565_row_neon(source: &[u8], destination: &mut [u8]) -> usize {
+    use std::arch::aarch64::{
+        uint8x16x4_t, vandq_u8, vdupq_n_u8, vld2q_u8, vorrq_u8, vshlq_n_u8, vshrq_n_u8, vst4q_u8,
+    };
+    let px = (source.len() / 2).min(destination.len() / 4) & !15;
+    if px == 0 {
+        return 0;
+    }
+    unsafe {
+        let f8 = vdupq_n_u8(0xf8);
+        let mask1c = vdupq_n_u8(0x1c);
+        let mask03 = vdupq_n_u8(0x03);
+        let mask07 = vdupq_n_u8(0x07);
+        let alpha = vdupq_n_u8(255);
+        let sp = source.as_ptr();
+        let dp = destination.as_mut_ptr();
+        let mut p = 0usize;
+        while p < px {
+            let v = vld2q_u8(sp.add(p * 2));
+            let lo = v.0;
+            let hi = v.1;
+            let r = vorrq_u8(vandq_u8(hi, f8), vshrq_n_u8::<5>(hi));
+            let g = vorrq_u8(
+                vorrq_u8(vshlq_n_u8::<5>(hi), vandq_u8(vshrq_n_u8::<3>(lo), mask1c)),
+                vandq_u8(vshrq_n_u8::<1>(hi), mask03),
+            );
+            let b = vorrq_u8(vshlq_n_u8::<3>(lo), vandq_u8(vshrq_n_u8::<2>(lo), mask07));
+            vst4q_u8(dp.add(p * 4), uint8x16x4_t(r, g, b, alpha));
+            p += 16;
+        }
+    }
+    px
 }
 
 fn rgb565_to_rgba_into(
@@ -263,7 +391,14 @@ fn rgb565_to_rgba_into(
             continue;
         }
         let source = &pixels[row..src_end];
-        for (src, dst) in source.chunks_exact(2).zip(destination.chunks_exact_mut(4)) {
+        #[cfg(target_arch = "aarch64")]
+        let done_px = rgb565_row_neon(source, destination);
+        #[cfg(not(target_arch = "aarch64"))]
+        let done_px = 0usize;
+        for (src, dst) in source[done_px * 2..]
+            .chunks_exact(2)
+            .zip(destination[done_px * 4..].chunks_exact_mut(4))
+        {
             // 小端 RGB565 分成两个字节，保持 8 位通道运算，便于 SIMD 并行展开。
             let lo = src[0];
             let hi = src[1];
@@ -356,6 +491,7 @@ pub struct Runtime {
     pub loader: fn(&platforms::PlatformProfile) -> Result<LibretroCore, String>,
     /// 阶段 4：后台模拟线程（有活跃游戏时存在）。UI 线程不再同步 retro_run。
     pub sim: Option<crate::sim_thread::SimThread>,
+    frame_wakeup: Option<Arc<dyn Fn() + Send + Sync>>,
     speed: u32,
     session_mode: SessionMode,
     reset_epoch: std::sync::atomic::AtomicU64,
@@ -421,6 +557,7 @@ impl Runtime {
             input,
             loader,
             sim: None,
+            frame_wakeup: None,
             speed: 1,
             session_mode: SessionMode::Local,
             reset_epoch: std::sync::atomic::AtomicU64::new(1),
@@ -1052,12 +1189,24 @@ impl Runtime {
         (fps > 1.0 && fps < 1000.0).then_some(fps)
     }
 
+    /// 注册新帧就绪事件循环唤醒回调，并绑定到当前及后续启动的 `SimThread` / `Remote`。
+    pub fn set_frame_wakeup(&mut self, wakeup: Option<Arc<dyn Fn() + Send + Sync>>) {
+        self.frame_wakeup = wakeup;
+        if let Some(remote) = &self.remote {
+            remote.set_frame_wakeup(self.frame_wakeup.clone());
+        }
+        if let Some(sim) = &self.sim {
+            sim.set_frame_wakeup(self.frame_wakeup.clone());
+        }
+    }
+
     /// 阶段 4：主计时器每次进入「可游玩」状态时调用——没 sim 就起一个并恢复运行。
     pub fn ensure_sim(&mut self) {
         if !self.has_game() {
             return;
         }
         if let Some(remote) = &self.remote {
+            remote.set_frame_wakeup(self.frame_wakeup.clone());
             if self.is_lan_match() {
                 if !remote.is_sim_active() {
                     remote.start_sim();
@@ -1073,6 +1222,7 @@ impl Runtime {
             return;
         }
         if let Some(sim) = &self.sim {
+            sim.set_frame_wakeup(self.frame_wakeup.clone());
             sim.set_paused(false);
         } else {
             self.start_sim();
@@ -1098,6 +1248,7 @@ impl Runtime {
             return;
         }
         if let Some(remote) = &self.remote {
+            remote.set_frame_wakeup(self.frame_wakeup.clone());
             remote.set_speed(self.speed);
             remote.start_sim();
             return;
@@ -1109,6 +1260,7 @@ impl Runtime {
             return;
         };
         let sim = crate::sim_thread::SimThread::spawn(core, FRAME_QUEUE_CAPACITY);
+        sim.set_frame_wakeup(self.frame_wakeup.clone());
         sim.set_speed(self.speed);
         sim.set_paused(false);
         self.sim = Some(sim);
@@ -1162,6 +1314,15 @@ impl Runtime {
                     height: frame.height,
                     lease,
                 })
+            } else if frame.ahb_ptr != 0 {
+                frame
+                    .io_surface_lease
+                    .map(|lease| DeliveredFrame::NativeAhb {
+                        ahb_ptr: frame.ahb_ptr,
+                        width: frame.width,
+                        height: frame.height,
+                        lease,
+                    })
             } else {
                 Some(DeliveredFrame::Rgba(frame.rgba, frame.width, frame.height))
             }
@@ -1196,6 +1357,7 @@ impl Runtime {
                 surface_id, width, height,
             )
             .map(|rgba| (rgba, width, height)),
+            Some(DeliveredFrame::NativeAhb { .. }) => None,
             None => None,
         })
     }
@@ -1212,6 +1374,58 @@ impl Runtime {
         } else {
             self.input.netplay_port_inputs(&self.platform)
         }
+    }
+
+    fn drain_remote_frames(&mut self, remote: &core_process::Remote) -> Option<DeliveredFrame> {
+        let lan_match = self.is_lan_match();
+        if !remote.has_lan_audio() {
+            if lan_match && remote.is_paused() {
+                self.audio.flush();
+                remote.set_pacing_offset_ns(0);
+            } else {
+                remote.set_pacing_offset_ns(self.audio.pacing_offset_ns());
+            }
+        }
+        let mut picture = None;
+        let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
+        let reset_epoch = self.current_reset_epoch();
+        while let Some(frame) = remote.try_frame() {
+            if let Some(pic) = self.consume_sim_frame(frame, nominal_fps, reset_epoch) {
+                picture = Some(pic);
+            }
+        }
+        picture
+    }
+
+    fn drain_sim_frames(&mut self, sim: &crate::sim_thread::SimThread) -> Option<DeliveredFrame> {
+        sim.set_pacing_offset_ns(self.audio.pacing_offset_ns());
+        let mut picture = None;
+        let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
+        let reset_epoch = self.current_reset_epoch();
+        while let Some(frame) = sim.try_frame() {
+            if let Some(pic) = self.consume_sim_frame(frame, nominal_fps, reset_epoch) {
+                picture = Some(pic);
+            }
+        }
+        picture
+    }
+
+    /// 仅排空后台模拟队列中已就绪的帧（由 `frame_wakeup` 驱动，避免轮询抖动）。
+    pub fn drain_delivered(&mut self) -> Option<DeliveredFrame> {
+        if !self.has_game() {
+            return None;
+        }
+        if let Some(remote) = self.remote.clone() {
+            if remote.is_sim_active() {
+                return self.drain_remote_frames(&remote);
+            }
+        }
+        if let Some(sim) = self.sim.take() {
+            let picture = self.drain_sim_frames(&sim);
+            self.sim = Some(sim);
+            return picture;
+        }
+        None
     }
 
     /// 阶段 4：UI 线程的每 tick 入口（零拷贝 `IOSurfaceID` 或 RGBA 缓冲）。
@@ -1246,22 +1460,7 @@ impl Runtime {
                         remote.set_sensors(&sensors);
                     }
                 }
-                if !remote.has_lan_audio() {
-                    if lan_match && remote.is_paused() {
-                        self.audio.flush();
-                        remote.set_pacing_offset_ns(0);
-                    } else {
-                        remote.set_pacing_offset_ns(self.audio.pacing_offset_ns());
-                    }
-                }
-                let mut picture = None;
-                let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
-                let reset_epoch = self.current_reset_epoch();
-                while let Some(frame) = remote.try_frame() {
-                    if let Some(pic) = self.consume_sim_frame(frame, nominal_fps, reset_epoch) {
-                        picture = Some(pic);
-                    }
-                }
+                let picture = self.drain_remote_frames(&remote);
                 self.input.set_port_rumbles(remote.port_rumbles());
                 return Ok(picture);
             }
@@ -1275,15 +1474,7 @@ impl Runtime {
                 let sensors = self.input.step_motion();
                 sim.send_sensors(sensors);
             }
-            sim.set_pacing_offset_ns(self.audio.pacing_offset_ns());
-            let mut picture = None;
-            let nominal_fps = self.core_fps().unwrap_or(60.0) as f32;
-            let reset_epoch = self.current_reset_epoch();
-            while let Some(frame) = sim.try_frame() {
-                if let Some(pic) = self.consume_sim_frame(frame, nominal_fps, reset_epoch) {
-                    picture = Some(pic);
-                }
-            }
+            let picture = self.drain_sim_frames(&sim);
             self.sim = Some(sim);
             self.input
                 .set_port_rumbles(crate::libretro::port_rumble_states());
@@ -1325,7 +1516,8 @@ impl Runtime {
         Ok(frame.map(|frame| {
             let (width, height) = match &frame {
                 LocalFrame::Owned(vf) => (vf.width, vf.height),
-                LocalFrame::SharedRgba { width, height, .. } => (*width, *height),
+                LocalFrame::SharedRgba { width, height, .. }
+                | LocalFrame::NativeAhb { width, height, .. } => (*width, *height),
             };
             let (delivered, rotation) = deliver_local_frame(frame);
             self.display_aspect = if rotation % 2 == 1 && aspect > 0. { 1. / aspect } else { aspect };
@@ -1702,4 +1894,54 @@ fn shared_readback_reuses_cache_and_rotates_without_mutating_it() {
     let (DeliveredFrame::Rgba(rotated, 1, 2), 1) = deliver(1) else { panic!() };
     assert_eq!(rotated.as_slice(), &[4, 5, 6, 255, 1, 2, 3, 255]);
     assert_eq!(cache.as_slice(), &[1, 2, 3, 255, 4, 5, 6, 255]);
+}
+
+#[test]
+fn tiled_rotation_and_xrgb_neon_match_odd_dimensions_and_tails() {
+    let (w, h) = (19u32, 13u32);
+    let pitch = w as usize * 4 + 8;
+    let mut xrgb = vec![0u8; pitch * h as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let p = y * pitch + x * 4;
+            xrgb[p] = (x * 11) as u8;
+            xrgb[p + 1] = (y * 17) as u8;
+            xrgb[p + 2] = ((x + y) * 7) as u8;
+            xrgb[p + 3] = ((x ^ y) as u8) & 0x7f;
+        }
+    }
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    assert!(convert_sw_to_rgba_into(
+        &xrgb,
+        w,
+        h,
+        pitch,
+        PixelFormat::Xrgb8888,
+        &mut rgba
+    ));
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let sp = y * pitch + x * 4;
+            let dp = (y * w as usize + x) * 4;
+            assert_eq!(
+                &rgba[dp..dp + 4],
+                &[xrgb[sp + 2], xrgb[sp + 1], xrgb[sp], 255]
+            );
+        }
+    }
+
+    let (r90, w90, h90) = rotated_copy(&rgba, w, h, 1);
+    assert_eq!((w90, h90), (h, w));
+    let (r180, w180, h180) = rotated_copy(&rgba, w, h, 2);
+    assert_eq!((w180, h180), (w, h));
+    let (r270, w270, h270) = rotated_copy(&rgba, w, h, 3);
+    assert_eq!((w270, h270), (h, w));
+    // 90° + 270° == identity, 180° + 180° == identity
+    let (back_from_90, bw, bh) = rotated_copy(&r90, w90, h90, 3);
+    assert_eq!((bw, bh), (w, h));
+    assert_eq!(back_from_90, rgba);
+    let (back_from_180, _, _) = rotated_copy(&r180, w180, h180, 2);
+    assert_eq!(back_from_180, rgba);
+    let (r90_via_270, _, _) = rotated_copy(&r270, w270, h270, 2);
+    assert_eq!(r90_via_270, r90);
 }

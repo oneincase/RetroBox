@@ -1587,11 +1587,22 @@ pub(crate) enum LocalFrame {
         rotation: u32,
         duped: bool,
     },
+    NativeAhb {
+        ptr: usize,
+        lease: Arc<retrobox_video::enhance::NativeSurfaceLease>,
+        width: u32,
+        height: u32,
+        rotation: u32,
+        duped: bool,
+    },
 }
 
 impl LocalFrame {
     pub(crate) fn is_duped(&self) -> bool {
-        matches!(self, Self::SharedRgba { duped: true, .. })
+        matches!(
+            self,
+            Self::SharedRgba { duped: true, .. } | Self::NativeAhb { duped: true, .. }
+        )
     }
 
     pub(crate) fn into_owned(self) -> VideoFrame {
@@ -1604,6 +1615,15 @@ impl LocalFrame {
                 format: PixelFormat::Rgba8,
                 rotation,
                 pixels: Arc::unwrap_or_clone(pixels),
+                io_surface_id: 0,
+            },
+            Self::NativeAhb { width, height, rotation, .. } => VideoFrame {
+                width,
+                height,
+                pitch: 0,
+                format: PixelFormat::Rgba8,
+                rotation,
+                pixels: Vec::new(),
                 io_surface_id: 0,
             },
         }
@@ -2183,6 +2203,7 @@ impl LibretroCore {
             st.last_hw_rgba = None;
             st.last_hw_meta = None;
             st.last_hw_iosurface = None;
+            st.last_hw_ahb = None;
             st.frame_dims = self
                 .av_info
                 .map(|a| (a.base_width, a.base_height))
@@ -2386,6 +2407,7 @@ impl LibretroCore {
         st.last_hw_rgba = None;
         st.last_hw_meta = None;
         st.last_hw_iosurface = None;
+        st.last_hw_ahb = None;
         st.sw_pending = None;
         st.last_sw_meta = None;
         st.last_sw_rgba = None;
@@ -2439,6 +2461,7 @@ impl LibretroCore {
         state.sw_pending = None;
         state.sw_duped = false;
         state.hw_frame = None;
+        let _cb_scope = super::callbacks::enter_frame_callback_scope(&state);
         // Do NOT clear `state.audio_samples` here: cores with background execution threads
         // (such as PPSSPP with `useEmuThread` on GLES) emit `audio_sample_batch` between frames.
         drop(state);
@@ -2473,6 +2496,7 @@ impl LibretroCore {
             return (None, AudioChunk { samples: Vec::new() });
         }
         let mut state = callbacks().lock().unwrap();
+        super::callbacks::finish_frame_callback_scope(_cb_scope, &mut state.audio_samples);
         state.mouse_delta = (0, 0);
         let hw_frame = state.hw_frame.take();
         let sw_pending = state.sw_pending.take();
@@ -2535,6 +2559,21 @@ impl LibretroCore {
                         return (Some(surface(id, w, h)), audio);
                     }
                 }
+                if !hw_render_is_gl() {
+                    if let Some((ptr, ref lease, w, h)) = state.last_hw_ahb {
+                        return (
+                            Some(LocalFrame::NativeAhb {
+                                ptr,
+                                lease: Arc::clone(lease),
+                                width: w,
+                                height: h,
+                                rotation,
+                                duped: true,
+                            }),
+                            audio,
+                        );
+                    }
+                }
                 if let Some((pixels, width, height)) = &state.last_hw_rgba {
                     return (Some(LocalFrame::SharedRgba {
                         pixels: Arc::clone(pixels),
@@ -2561,26 +2600,60 @@ impl LibretroCore {
                         mf.io_surface_id, mf.width, mf.height,
                     ).map(|rgba| (rgba, mf.width, mf.height))
                 } else if hw_render_is_gl() {
-                    retrobox_video::gl_frontend::read_opaque_pixels(0, hw.width, hw.height)
-                        .map(|rgba| (rgba, hw.width, hw.height))
-                } else {
                     let need = (hw.width as usize)
                         .saturating_mul(hw.height as usize)
                         .saturating_mul(4);
-                    let mut pooled_idx = None;
-                    for (idx, arc) in state.hw_buf_pool.iter().enumerate() {
-                        if std::sync::Arc::strong_count(arc) == 1 {
-                            pooled_idx = Some(idx);
-                            break;
+                    if need > 0 {
+                        let mut reusable = take_pooled_hw_buf(&mut state.hw_buf_pool, need);
+                        if retrobox_video::gl_frontend::read_opaque_pixels_into(
+                            0,
+                            hw.width,
+                            hw.height,
+                            &mut reusable,
+                        ) {
+                            Some((reusable, hw.width, hw.height))
+                        } else {
+                            if state.hw_buf_pool.len() < 6 {
+                                state.hw_buf_pool.push(Arc::new(reusable));
+                            }
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    #[cfg(target_os = "android")]
+                    if (rotation & 3) == 0
+                        && !std::env::var_os("RETROBOX_DISABLE_AHB")
+                            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    {
+                        if let Some((ptr, lease, w, h)) =
+                            retrobox_video::vulkan_frontend::readback_current_ahb(
+                                hw.width, hw.height,
+                            )
+                        {
+                            state.last_hw_iosurface = None;
+                            state.last_hw_rgba = None;
+                            state.last_hw_ahb = Some((ptr, Arc::clone(&lease), w, h));
+                            state.last_hw_meta = Some((w, h, rotation));
+                            return (
+                                Some(LocalFrame::NativeAhb {
+                                    ptr,
+                                    lease,
+                                    width: w,
+                                    height: h,
+                                    rotation,
+                                    duped: false,
+                                }),
+                                audio,
+                            );
                         }
                     }
-                    let mut reusable = pooled_idx
-                        .map(|idx| state.hw_buf_pool.swap_remove(idx))
-                        .and_then(|arc| std::sync::Arc::try_unwrap(arc).ok())
-                        .unwrap_or_default();
-                    if reusable.len() != need {
-                        reusable.resize(need, 0);
-                    }
+                    state.last_hw_ahb = None;
+                    let need = (hw.width as usize)
+                        .saturating_mul(hw.height as usize)
+                        .saturating_mul(4);
+                    let mut reusable = take_pooled_hw_buf(&mut state.hw_buf_pool, need);
                     let can_repeat = need > 0
                         && matches!(self.profile_id.as_str(), "psv" | "wiiu" | "flash")
                         && state.last_hw_meta == Some((hw.width, hw.height, rotation))
@@ -2719,6 +2792,7 @@ impl LibretroCore {
             audio_buffer.extend_from_slice(&state.audio_samples);
             state.audio_samples = audio_buffer;
         }
+        let _cb_scope = super::callbacks::enter_frame_callback_scope(&state);
         drop(state);
 
         let _gl_guard = if hw_render_is_gl() {
@@ -2753,6 +2827,7 @@ impl LibretroCore {
         }
 
         let mut state = callbacks().lock().unwrap();
+        super::callbacks::finish_frame_callback_scope(_cb_scope, &mut state.audio_samples);
         state.mouse_delta = (0, 0);
         let hw_frame = state.hw_frame.take();
         let sw_pending = state.sw_pending.take();
@@ -3132,6 +3207,24 @@ impl Drop for LibretroCore {
             self.unload_rom_impl(true);
         }
     }
+}
+
+fn take_pooled_hw_buf(pool: &mut Vec<Arc<Vec<u8>>>, need: usize) -> Vec<u8> {
+    let mut pooled_idx = None;
+    for (idx, arc) in pool.iter().enumerate() {
+        if Arc::strong_count(arc) == 1 {
+            pooled_idx = Some(idx);
+            break;
+        }
+    }
+    let mut buf = pooled_idx
+        .map(|idx| pool.swap_remove(idx))
+        .and_then(|arc| Arc::try_unwrap(arc).ok())
+        .unwrap_or_default();
+    if buf.len() != need {
+        buf.resize(need, 0);
+    }
+    buf
 }
 
 fn dedup_sw_rgba(

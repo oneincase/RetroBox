@@ -2011,6 +2011,7 @@ fn exercise_host_route(name: String, rom_bytes: Vec<u8>, route: Option<retrobox_
                             rt.pending_picture = None;
                             rt.pending_io_surface = Some((surface_id, width, height, lease));
                         }
+                        retrobox_emulator::runtime::DeliveredFrame::NativeAhb { .. } => {}
                     }
                 }
             }
@@ -2385,6 +2386,7 @@ fn exercise_guest_exit(
                         rt.pending_picture = None;
                         rt.pending_io_surface = Some((surface_id, width, height, lease));
                     }
+                    retrobox_emulator::runtime::DeliveredFrame::NativeAhb { .. } => {}
                 }
             }
         }

@@ -14,8 +14,8 @@ use crate::libretro::{
 };
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -83,6 +83,7 @@ pub struct SimFrame {
     pub height: u32,
     pub rgba: Arc<Vec<u8>>,
     pub io_surface_id: u32,
+    pub ahb_ptr: usize,
     pub io_surface_lease: Option<Arc<retrobox_video::enhance::NativeSurfaceLease>>,
     pub aspect: f32,
     pub audio: Vec<i16>,
@@ -103,12 +104,16 @@ pub struct SimThread {
     cmd_tx: Sender<SimCmd>,
     /// 有界 frame queue（共享 VecDeque；见 `sim_loop` 的 capacity 逻辑）。
     frames: Arc<Mutex<VecDeque<SimFrame>>>,
+    frame_ready: Arc<Condvar>,
+    stopped: Arc<AtomicBool>,
+    frame_wakeup: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     /// 模拟线程累计产出的非重复直出帧数（供直出帧率与诊断验收）。
     produced: Arc<AtomicU64>,
     /// 模拟线程累计的 retro_run 调用次数。
     ticks: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     pacing_offset_ns: Arc<AtomicI64>,
+    worker_tid: Arc<AtomicI32>,
     core: Mutex<Option<Arc<Mutex<LibretroCore>>>>,
     done_rx: Mutex<Option<Receiver<()>>>,
     join: Mutex<Option<JoinHandle<()>>>,
@@ -141,8 +146,14 @@ impl SimThread {
         let (cmd_tx, cmd_rx) = mpsc::channel::<SimCmd>();
         let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
         let frames = Arc::new(Mutex::new(VecDeque::<SimFrame>::new()));
+        let frame_ready = Arc::new(Condvar::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let frame_wakeup: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>> =
+            Arc::new(Mutex::new(None));
         let capacity = frame_queue.max(1);
         let thread_frames = Arc::clone(&frames);
+        let thread_ready = Arc::clone(&frame_ready);
+        let thread_wakeup = Arc::clone(&frame_wakeup);
         let produced = Arc::new(AtomicU64::new(0));
         let thread_produced = Arc::clone(&produced);
         let ticks = Arc::new(AtomicU64::new(0));
@@ -151,14 +162,27 @@ impl SimThread {
         let thread_paused = Arc::clone(&paused);
         let pacing_offset_ns = Arc::new(AtomicI64::new(0));
         let thread_pacing = Arc::clone(&pacing_offset_ns);
+        let worker_tid = Arc::new(AtomicI32::new(0));
+        let thread_tid = Arc::clone(&worker_tid);
+        #[cfg(target_os = "android")]
+        let (tid_tx, tid_rx) = mpsc::sync_channel::<()>(1);
         let retained_core = Arc::clone(&core);
         let join = thread::Builder::new()
             .name("retrobox-sim".to_owned())
             .spawn(move || {
+                #[cfg(target_os = "android")]
+                {
+                    thread_tid.store(unsafe { libc::gettid() } as i32, Ordering::Release);
+                    let _ = tid_tx.try_send(());
+                }
+                #[cfg(not(target_os = "android"))]
+                let _ = &thread_tid;
                 sim_loop(
                     core,
                     cmd_rx,
                     thread_frames,
+                    thread_ready,
+                    thread_wakeup,
                     thread_produced,
                     thread_ticks,
                     thread_paused,
@@ -173,13 +197,19 @@ impl SimThread {
                 let _ = done_tx.send(());
             })
             .expect("spawn sim thread");
+        #[cfg(target_os = "android")]
+        let _ = tid_rx.recv_timeout(Duration::from_millis(50));
         SimThread {
             cmd_tx,
             frames,
+            frame_ready,
+            stopped,
+            frame_wakeup,
             produced,
             ticks,
             paused,
             pacing_offset_ns,
+            worker_tid,
             core: Mutex::new(Some(retained_core)),
             done_rx: Mutex::new(Some(done_rx)),
             join: Mutex::new(Some(join)),
@@ -205,6 +235,13 @@ impl SimThread {
 
     pub fn set_pacing_offset_ns(&self, offset_ns: i64) {
         self.pacing_offset_ns.store(offset_ns, Ordering::Relaxed);
+    }
+
+    /// 返回模拟线程内核 TID（Android 上用于注册 ADPF `APerformanceHintSession`）。
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn worker_tid(&self) -> Option<i32> {
+        let tid = self.worker_tid.load(Ordering::Acquire);
+        (tid > 0).then_some(tid)
     }
 
     pub fn send_input(&self, buttons: u16, point: Option<PointerInput>) {
@@ -272,11 +309,37 @@ impl SimThread {
     /// 非阻塞暂停/恢复模拟循环，避免 UI 弹出关闭确认框时同步 `join()` 死等卡住核心。
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Release);
+        self.frame_ready.notify_all();
+    }
+
+    /// 注册或清除新帧入队后的事件唤醒回调（在锁外触发，供桌面 UI 事件循环零轮询滞后取帧）。
+    pub fn set_frame_wakeup(&self, wakeup: Option<Arc<dyn Fn() + Send + Sync>>) {
+        if let Ok(mut slot) = self.frame_wakeup.lock() {
+            *slot = wakeup;
+        }
     }
 
     /// UI tick 调用：按 FIFO 顺序非阻塞地取最早未消费的一帧（供 `while let` 逐帧排空、保序音画）。
     pub fn try_frame(&self) -> Option<SimFrame> {
         let mut q = self.frames.lock().ok()?;
+        q.pop_front()
+    }
+
+    /// 阻塞等待下一帧（带超时），消除后台轮询线程固定 sleep 延迟与无效唤醒。
+    pub fn wait_frame(&self, timeout: Duration) -> Option<SimFrame> {
+        let mut q = self.frames.lock().ok()?;
+        if let Some(frame) = q.pop_front() {
+            return Some(frame);
+        }
+        if timeout.is_zero() || self.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        let (mut q, _) = self
+            .frame_ready
+            .wait_timeout_while(q, timeout, |q| {
+                q.is_empty() && !self.stopped.load(Ordering::Acquire)
+            })
+            .ok()?;
         q.pop_front()
     }
 
@@ -320,7 +383,9 @@ impl SimThread {
     }
 
     fn stop_core_join(&self, timeout: Duration) -> (bool, Option<Arc<Mutex<LibretroCore>>>) {
+        self.stopped.store(true, Ordering::Release);
         self.paused.store(true, Ordering::Release);
+        self.frame_ready.notify_all();
         let _ = self.cmd_tx.send(SimCmd::Quit);
         let join = self.join.lock().ok().and_then(|mut g| g.take());
         let done_rx = self.done_rx.lock().ok().and_then(|mut g| g.take());
@@ -358,12 +423,15 @@ fn sim_loop(
     core: Arc<Mutex<LibretroCore>>,
     cmd_rx: Receiver<SimCmd>,
     frames: Arc<Mutex<VecDeque<SimFrame>>>,
+    frame_ready: Arc<Condvar>,
+    frame_wakeup: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     produced: Arc<AtomicU64>,
     ticks: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     pacing_offset_ns: Arc<AtomicI64>,
     capacity: usize,
 ) {
+    let pacer = crate::pacing::FramePacer::new();
     let av = core.lock().ok().and_then(|c| c.av_info());
     let mut fps = av
         .map(|a| a.fps)
@@ -514,6 +582,7 @@ fn sim_loop(
             frame_time = Duration::from_secs_f64(1.0 / fps);
         }
         let pts_ns = ((tick_idx as f64) * (1_000_000_000.0 / fps)) as u64;
+        let mut frame_published = false;
         if let Some(vf) = frame_opt {
             let duped = vf.is_duped();
             if !duped {
@@ -521,11 +590,14 @@ fn sim_loop(
                 frame_seq = frame_seq.wrapping_add(1);
             }
             let (delivered, rot) = crate::runtime::deliver_local_frame(vf);
-            let (rgba, w, h, io_surface_id, io_surface_lease) = match delivered {
-                crate::runtime::DeliveredFrame::Rgba(pixels, w, h) => (pixels, w, h, 0, None),
+            let (rgba, w, h, io_surface_id, ahb_ptr, io_surface_lease) = match delivered {
+                crate::runtime::DeliveredFrame::Rgba(pixels, w, h) => (pixels, w, h, 0, 0, None),
                 crate::runtime::DeliveredFrame::NativeIOSurface {
                     surface_id, width, height, lease,
-                } => (Arc::new(Vec::new()), width, height, surface_id, lease),
+                } => (Arc::new(Vec::new()), width, height, surface_id, 0, lease),
+                crate::runtime::DeliveredFrame::NativeAhb {
+                    ahb_ptr, width, height, lease,
+                } => (Arc::new(Vec::new()), width, height, 0, ahb_ptr, Some(lease)),
             };
             let mut q = frames.lock().unwrap();
             push_bounded(&mut q, SimFrame {
@@ -534,6 +606,7 @@ fn sim_loop(
                 height: h,
                 rgba,
                 io_surface_id,
+                ahb_ptr,
                 io_surface_lease,
                 aspect: if rot % 2 == 1 && live_aspect > 0.0 {
                     1.0 / live_aspect
@@ -547,6 +620,7 @@ fn sim_loop(
                 speed_multiplier: speed,
                 duped,
             }, capacity);
+            frame_published = true;
         } else if !audio.samples.is_empty() {
             // 无新视频帧（PCSX-ReARMed 等核心用 video_cb(NULL) 表示重复帧 /
             // duped frame）：这一轮的音频仍要送给 UI。之前只在 Some(frame) 时
@@ -560,6 +634,7 @@ fn sim_loop(
                 height: 0,
                 rgba: Arc::new(Vec::new()),
                 io_surface_id: 0,
+                ahb_ptr: 0,
                 io_surface_lease: None,
                 aspect: live_aspect,
                 audio: audio.samples,
@@ -569,27 +644,25 @@ fn sim_loop(
                 speed_multiplier: speed,
                 duped: true,
             }, capacity);
+            frame_published = true;
+        }
+        if frame_published {
+            frame_ready.notify_one();
+            let cb = frame_wakeup.lock().ok().and_then(|g| g.clone());
+            if let Some(wake) = cb {
+                wake();
+            }
         }
 
-        // 3) frame pacing：按音频时钟偏移 + deadline 排程（支持 1×/2×/4× 快进；最后 300µs 自旋补准降低空转 CPU）。
+        // 3) frame pacing：按音频时钟偏移 + deadline 排程（支持 1×/2×/4× 快进；Windows 使用高精度 waitable timer）。
         next_deadline += compute_paced_frame_duration(
             frame_time,
             speed,
             pacing_offset_ns.load(Ordering::Relaxed),
         );
-        let now = Instant::now();
-        if next_deadline > now {
-            let wait = next_deadline - now;
-            let spin = Duration::from_micros(300);
-            if wait > spin {
-                thread::sleep(wait - spin);
-            }
-            while Instant::now() < next_deadline {
-                std::hint::spin_loop();
-            }
-        } else {
+        if !pacer.sleep_until(next_deadline, crate::pacing::DEFAULT_SPIN) {
             // 落后了：重置 deadline，不追帧（不要累积积压），并让出时间片避免饥饿 UI/主线程等 core 锁。
-            next_deadline = now;
+            next_deadline = Instant::now();
             thread::yield_now();
         }
     }
@@ -635,6 +708,7 @@ mod tests {
             height: 1,
             rgba: Arc::new(vec![tag as u8; 4]),
             io_surface_id: 0,
+            ahb_ptr: 0,
             io_surface_lease: None,
             aspect: 1.0,
             audio: vec![],
@@ -708,10 +782,14 @@ mod tests {
         let sim = SimThread {
             cmd_tx,
             frames: Arc::new(Mutex::new(VecDeque::new())),
+            frame_ready: Arc::new(Condvar::new()),
+            stopped: Arc::new(AtomicBool::new(false)),
+            frame_wakeup: Arc::new(Mutex::new(None)),
             produced: Arc::new(AtomicU64::new(0)),
             ticks: Arc::new(AtomicU64::new(0)),
             paused: Arc::new(AtomicBool::new(false)),
             pacing_offset_ns: Arc::new(AtomicI64::new(0)),
+            worker_tid: Arc::new(AtomicI32::new(0)),
             core: Mutex::new(None),
             done_rx: Mutex::new(Some(done_rx)),
             join: Mutex::new(Some(join)),
@@ -755,10 +833,14 @@ mod tests {
         let sim = SimThread {
             cmd_tx,
             frames,
+            frame_ready: Arc::new(Condvar::new()),
+            stopped: Arc::new(AtomicBool::new(false)),
+            frame_wakeup: Arc::new(Mutex::new(None)),
             produced: Arc::new(AtomicU64::new(3)),
             ticks: Arc::new(AtomicU64::new(3)),
             paused: Arc::new(AtomicBool::new(false)),
             pacing_offset_ns: Arc::new(AtomicI64::new(0)),
+            worker_tid: Arc::new(AtomicI32::new(0)),
             core: Mutex::new(None),
             done_rx: Mutex::new(None),
             join: Mutex::new(None),
@@ -767,6 +849,36 @@ mod tests {
         assert_eq!(sim.try_frame().unwrap().frame_seq, 2);
         assert_eq!(sim.try_frame().unwrap().frame_seq, 3);
         assert!(sim.try_frame().is_none());
+    }
+
+    #[test]
+    fn wait_frame_wakes_immediately_on_condvar_push() {
+        let (cmd_tx, _cmd_rx) = mpsc::channel::<SimCmd>();
+        let frames = Arc::new(Mutex::new(VecDeque::new()));
+        let frame_ready = Arc::new(Condvar::new());
+        let sim = SimThread {
+            cmd_tx,
+            frames: Arc::clone(&frames),
+            frame_ready: Arc::clone(&frame_ready),
+            stopped: Arc::new(AtomicBool::new(false)),
+            frame_wakeup: Arc::new(Mutex::new(None)),
+            produced: Arc::new(AtomicU64::new(0)),
+            ticks: Arc::new(AtomicU64::new(0)),
+            paused: Arc::new(AtomicBool::new(false)),
+            pacing_offset_ns: Arc::new(AtomicI64::new(0)),
+            worker_tid: Arc::new(AtomicI32::new(0)),
+            core: Mutex::new(None),
+            done_rx: Mutex::new(None),
+            join: Mutex::new(None),
+        };
+        let pusher = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(5));
+            push_bounded(&mut frames.lock().unwrap(), frame(42), 3);
+            frame_ready.notify_one();
+        });
+        let got = sim.wait_frame(Duration::from_millis(500)).unwrap();
+        assert_eq!(got.frame_seq, 42);
+        pusher.join().unwrap();
     }
 
     #[test]

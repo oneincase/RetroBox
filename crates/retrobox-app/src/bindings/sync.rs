@@ -1381,7 +1381,6 @@ pub(super) fn start_main_loop(
     io: ui_io::UiIo,
     display: Rc<RefCell<graphics::Display>>,
     pairing_deadline: Arc<Mutex<Option<std::time::Instant>>>,
-    vsync_active: Arc<AtomicBool>,
     netplay: super::netplay::SharedNetplayUi,
 ) -> Rc<slint::Timer> {
     let timer = Rc::new(slint::Timer::default());
@@ -1389,6 +1388,62 @@ pub(super) fn start_main_loop(
     let timer_weak = Rc::downgrade(&timer);
     let mut current_interval_ms = 16u64;
     let metadata_dirty_batches = Arc::new(AtomicU32::new(0));
+    let runtime_wake_pending = Arc::new(AtomicBool::new(false));
+    {
+        let uh = ui.as_weak();
+        let wake_flag = Arc::clone(&runtime_wake_pending);
+        runtime.borrow_mut().set_frame_wakeup(Some(Arc::new(move || {
+            if !wake_flag.swap(true, Ordering::AcqRel) {
+                let flag = Arc::clone(&wake_flag);
+                let _ = uh.upgrade_in_event_loop(move |ui| {
+                    flag.store(false, Ordering::Release);
+                    ui.invoke_flush_runtime();
+                });
+            }
+        })));
+    }
+    {
+        let uh = ui.as_weak();
+        let rt_rc = Rc::clone(&runtime);
+        let disp = Rc::clone(&display);
+        let wake_flag = Arc::clone(&runtime_wake_pending);
+        ui.on_flush_runtime(move || {
+            wake_flag.store(false, Ordering::Release);
+            let Some(ui) = uh.upgrade() else { return };
+            let overlay_open = ui.get_pause_open() || ui.get_app_exit_confirm_open();
+            let is_playing = ui.get_current_page() == "playing" && !ui.get_busy();
+            if !is_playing {
+                return;
+            }
+            let Ok(mut rt) = rt_rc.try_borrow_mut() else {
+                return;
+            };
+            if !(rt.is_lan_match() || !overlay_open) {
+                return;
+            }
+            if let Some(delivered) = rt.drain_delivered() {
+                match delivered {
+                    retrobox_emulator::runtime::DeliveredFrame::Rgba(rgba, w, h) => {
+                        rt.pending_io_surface = None;
+                        rt.pending_picture = Some((rgba, w, h));
+                    }
+                    retrobox_emulator::runtime::DeliveredFrame::NativeIOSurface {
+                        surface_id,
+                        width,
+                        height,
+                        lease,
+                    } => {
+                        rt.pending_picture = None;
+                        rt.pending_io_surface = Some((surface_id, width, height, lease));
+                    }
+                    retrobox_emulator::runtime::DeliveredFrame::NativeAhb { .. } => {}
+                }
+                if let Ok(mut d) = disp.try_borrow_mut() {
+                    d.update(&ui, &mut rt);
+                }
+            }
+        });
+    }
     {
         let uh = ui.as_weak();
         let disp = Rc::clone(&display);
@@ -1403,6 +1458,7 @@ pub(super) fn start_main_loop(
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), {
         let ui_handle = ui.as_weak();
         let mut last_clock_at = std::time::Instant::now() - Duration::from_secs(2);
+        let mut last_clock_text = SharedString::default();
         let mut last_pairing_at = std::time::Instant::now();
         let mut last_metadata_at = std::time::Instant::now();
         let mut last_auto_cycle_at = std::time::Instant::now();
@@ -1508,8 +1564,14 @@ pub(super) fn start_main_loop(
             }
             if clock_due {
                 last_clock_at = std::time::Instant::now();
-                ui.set_clock_text(now_hhmm().into());
-                ui.set_now_unix(now_unix());
+                let next_clock: SharedString = now_hhmm().into();
+                if next_clock != last_clock_text {
+                    last_clock_text = next_clock.clone();
+                    ui.set_clock_text(next_clock);
+                }
+                if ui.get_current_page() != "playing" {
+                    ui.set_now_unix(now_unix());
+                }
                 let mut rt = runtime.borrow_mut();
                 ui.set_gamepad_connected(rt.input.has_gamepad());
                 ui.set_gamepad_name(rt.input.gamepad_name().unwrap_or_default().into());
@@ -1689,6 +1751,7 @@ pub(super) fn start_main_loop(
                         rt.pending_picture = None;
                         rt.pending_io_surface = Some((surface_id, width, height, lease));
                     }
+                    Some(retrobox_emulator::runtime::DeliveredFrame::NativeAhb { .. }) => {}
                     None => {}
                 }
                 drop(rt);
@@ -1757,9 +1820,10 @@ pub(super) fn start_main_loop(
                 || ui.get_scan_active()
                 || netplay_active
                 || auto_cycle;
-            let (desired_interval_ms, continuous_vsync) = if playing_unpaused {
+            let (loop_interval_ms, continuous_vsync) = if playing_unpaused {
                 let disp = display.borrow();
-                (disp.desired_tick_interval_ms(), disp.wants_continuous_vsync())
+                // 新帧已由 `frame_wakeup` + `flush_display` + `pace_timer` 事件唤醒，主轮询稳守 16 ms 兜底输入与遥测。
+                (compute_loop_interval_ms(true, 16, active_ui), disp.wants_continuous_vsync())
             } else {
                 (compute_loop_interval_ms(false, 16, active_ui), false)
             };
@@ -1769,15 +1833,6 @@ pub(super) fn start_main_loop(
                 }
             } else {
                 pace_timer.stop();
-            }
-            let loop_interval_ms = if playing_unpaused && continuous_vsync {
-                desired_interval_ms.min(4)
-            } else {
-                desired_interval_ms
-            };
-            vsync_active.store(continuous_vsync, Ordering::Release);
-            if continuous_vsync {
-                ui.window().request_redraw();
             }
             if loop_interval_ms != current_interval_ms {
                 current_interval_ms = loop_interval_ms;

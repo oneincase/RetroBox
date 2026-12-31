@@ -633,6 +633,7 @@ struct RemoteState {
     input_descriptors: Mutex<Vec<CoreInputDescriptor>>,
     controller_info: Mutex<[Vec<CoreControllerType>; MAX_CONTROLLER_PORTS]>,
     frames: Mutex<VecDeque<SimFrame>>,
+    frame_wakeup: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     lan_audio: OnceLock<super::audio::LanAudioFeed>,
     key_events: Mutex<VecDeque<(bool, String)>>,
     frame_seq: AtomicU64,
@@ -656,6 +657,13 @@ impl RemoteState {
                 let offset = feed.submit(frame.frame_seq, &frame.audio, frame.sample_rate);
                 self.pacing_offset_ns.store(offset, Ordering::Relaxed);
             }
+        }
+    }
+
+    fn notify_frame_ready(&self) {
+        let cb = self.frame_wakeup.lock().ok().and_then(|g| g.clone());
+        if let Some(wake) = cb {
+            wake();
         }
     }
 
@@ -1577,6 +1585,18 @@ fn flush_key_events(
     Ok(())
 }
 
+fn format_worker_comm_error(context: &str, err: &io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+            format!("{context} timed out ({err})")
+        }
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe => {
+            format!("{context} disconnected ({err})")
+        }
+        _ => format!("{context} failed: {err}"),
+    }
+}
+
 #[cfg(any(unix, windows))]
 fn actor_loop(
     raw_s: Stream,
@@ -1601,6 +1621,7 @@ fn actor_loop(
         ..Default::default()
     };
     let mut first_video_seen = false;
+    let pacer = crate::pacing::FramePacer::new();
 
     while state.running.load(Ordering::Acquire) {
         // 1) 优先处理全部排队控制请求（读/写档、换碟、核心选项、退出）
@@ -1724,13 +1745,15 @@ fn actor_loop(
         if netplay_gate_step.is_none() {
             if let Err(err) = flush_key_events(&mut s, &state, &mut scratch.last_timeout) {
                 if state.running.load(Ordering::Acquire) {
-                    *state.worker_lost.lock().unwrap() = Some(err.to_string());
+                    *state.worker_lost.lock().unwrap() =
+                        Some(format_worker_comm_error("key event RPC", &err));
                 }
                 return;
             }
             if let Err(err) = flush_sensors(&mut s, &state, &mut scratch.last_timeout) {
                 if state.running.load(Ordering::Acquire) {
-                    *state.worker_lost.lock().unwrap() = Some(err.to_string());
+                    *state.worker_lost.lock().unwrap() =
+                        Some(format_worker_comm_error("sensor RPC", &err));
                 }
                 return;
             }
@@ -1787,7 +1810,8 @@ fn actor_loop(
                             }),
                             Err(err) => {
                                 if state.running.load(Ordering::Acquire) {
-                                    *state.worker_lost.lock().unwrap() = Some(err.to_string());
+                                    *state.worker_lost.lock().unwrap() =
+                                        Some(format_worker_comm_error("digest RPC", &err));
                                 }
                                 return;
                             }
@@ -1813,62 +1837,74 @@ fn actor_loop(
                 if let Some((sid, w, h)) = reply.io_surface {
                     first_video_seen = true;
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                    let mut q = state.frames.lock().unwrap();
-                    q.push_back(SimFrame {
-                        queued_at: Instant::now(),
-                        width: w,
-                        height: h,
-                        rgba: Arc::new(Vec::new()),
-                        io_surface_id: sid,
-                        io_surface_lease: reply.io_surface_lease,
-                        aspect: reply.aspect,
-                        audio: reply.audio,
-                        sample_rate: rate,
-                        frame_seq: seq,
-                        pts_ns,
-                        speed_multiplier: speed,
-                        duped: false,
-                    });
-                    state.publish_frame(&mut q);
+                    {
+                        let mut q = state.frames.lock().unwrap();
+                        q.push_back(SimFrame {
+                            queued_at: Instant::now(),
+                            width: w,
+                            height: h,
+                            rgba: Arc::new(Vec::new()),
+                            io_surface_id: sid,
+                            ahb_ptr: 0,
+                            io_surface_lease: reply.io_surface_lease,
+                            aspect: reply.aspect,
+                            audio: reply.audio,
+                            sample_rate: rate,
+                            frame_seq: seq,
+                            pts_ns,
+                            speed_multiplier: speed,
+                            duped: false,
+                        });
+                        state.publish_frame(&mut q);
+                    }
+                    state.notify_frame_ready();
                 } else if let Some((rgba, w, h)) = reply.image {
                     first_video_seen = true;
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                    let mut q = state.frames.lock().unwrap();
-                    q.push_back(SimFrame {
-                        queued_at: Instant::now(),
-                        width: w,
-                        height: h,
-                        rgba,
-                        io_surface_id: 0,
-                        io_surface_lease: None,
-                        aspect: reply.aspect,
-                        audio: reply.audio,
-                        sample_rate: rate,
-                        frame_seq: seq,
-                        pts_ns,
-                        speed_multiplier: speed,
-                        duped: false,
-                    });
-                    state.publish_frame(&mut q);
+                    {
+                        let mut q = state.frames.lock().unwrap();
+                        q.push_back(SimFrame {
+                            queued_at: Instant::now(),
+                            width: w,
+                            height: h,
+                            rgba,
+                            io_surface_id: 0,
+                            ahb_ptr: 0,
+                            io_surface_lease: None,
+                            aspect: reply.aspect,
+                            audio: reply.audio,
+                            sample_rate: rate,
+                            frame_seq: seq,
+                            pts_ns,
+                            speed_multiplier: speed,
+                            duped: false,
+                        });
+                        state.publish_frame(&mut q);
+                    }
+                    state.notify_frame_ready();
                 } else if !reply.audio.is_empty() {
                     let seq = state.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                    let mut q = state.frames.lock().unwrap();
-                    q.push_back(SimFrame {
-                        queued_at: Instant::now(),
-                        width: 0,
-                        height: 0,
-                        rgba: Arc::new(Vec::new()),
-                        io_surface_id: 0,
-                        io_surface_lease: None,
-                        aspect: reply.aspect,
-                        audio: reply.audio,
-                        sample_rate: rate,
-                        frame_seq: seq,
-                        pts_ns,
-                        speed_multiplier: speed,
-                        duped: true,
-                    });
-                    state.publish_frame(&mut q);
+                    {
+                        let mut q = state.frames.lock().unwrap();
+                        q.push_back(SimFrame {
+                            queued_at: Instant::now(),
+                            width: 0,
+                            height: 0,
+                            rgba: Arc::new(Vec::new()),
+                            io_surface_id: 0,
+                            ahb_ptr: 0,
+                            io_surface_lease: None,
+                            aspect: reply.aspect,
+                            audio: reply.audio,
+                            sample_rate: rate,
+                            frame_seq: seq,
+                            pts_ns,
+                            speed_multiplier: speed,
+                            duped: true,
+                        });
+                        state.publish_frame(&mut q);
+                    }
+                    state.notify_frame_ready();
                 }
                 if reply.shutdown_requested {
                     return;
@@ -1876,13 +1912,14 @@ fn actor_loop(
             }
             Err(err) => {
                 if state.running.load(Ordering::Acquire) {
-                    *state.worker_lost.lock().unwrap() = Some(err.to_string());
+                    *state.worker_lost.lock().unwrap() =
+                        Some(format_worker_comm_error("frame RPC", &err));
                 }
                 return;
             }
         }
 
-        // 精确节奏同步（结合音频时钟偏移并保证不累积迟滞；收窄自旋尾至 300µs 减少空转 CPU）
+        // 精确节奏同步（结合音频时钟偏移并保证不累积迟滞；Windows 使用高精度 waitable timer）。
         let step = compute_paced_frame_duration(
             frame_time,
             speed,
@@ -1894,19 +1931,9 @@ fn actor_loop(
             next_deadline += step;
             next_deadline
         };
-        let now = Instant::now();
-        if wake > now {
-            let wait = wake - now;
-            let spin = Duration::from_micros(300);
-            if wait > spin {
-                thread::sleep(wait - spin);
-            }
-            while Instant::now() < wake {
-                std::hint::spin_loop();
-            }
-        } else {
+        if !pacer.sleep_until(wake, crate::pacing::DEFAULT_SPIN) {
             if authorized_at.is_none() {
-                next_deadline = now;
+                next_deadline = Instant::now();
             }
             thread::yield_now();
         }
@@ -2063,6 +2090,7 @@ fn build_remote_from_stream(
         input_descriptors: Mutex::new(hs.input_descriptors),
         controller_info: Mutex::new(hs.controller_info),
         frames: Mutex::new(VecDeque::with_capacity(FRAME_QUEUE_CAPACITY)),
+        frame_wakeup: Mutex::new(None),
         lan_audio: OnceLock::new(),
         key_events: Mutex::new(VecDeque::new()),
         frame_seq: AtomicU64::new(0),
@@ -3022,6 +3050,13 @@ impl Remote {
             if q.len() < 64 {
                 q.push_back((down, key.to_owned()));
             }
+        }
+    }
+
+    /// 注册或清除新帧到达后的事件循环唤醒回调。
+    pub fn set_frame_wakeup(&self, wakeup: Option<Arc<dyn Fn() + Send + Sync>>) {
+        if let Ok(mut slot) = self.state.frame_wakeup.lock() {
+            *slot = wakeup;
         }
     }
 

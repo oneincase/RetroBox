@@ -146,6 +146,9 @@ fn clear_perf_hud(ui: &AppWindow) {
     ui.set_perf_cpu_text("--".into());
     ui.set_perf_renderer_badge("".into());
     ui.set_perf_chart_summary("".into());
+    if !ui.get_netplay_in_match() {
+        ui.set_perf_netplay_rtt_ms(-1);
+    }
 }
 
 type SharedPrefs = Arc<Mutex<AppPrefs>>;
@@ -338,9 +341,7 @@ pub(crate) fn run(ui: AppWindow) -> Result<(), slint::PlatformError> {
     ui.set_native_frame(native_frame);
     crate::window_shell::configure_frameless_window(&ui, native_frame);
     ui.set_busy(true);
-    let vsync_active = Arc::new(AtomicBool::new(false));
     let notifier_ui = ui.as_weak();
-    let notifier_vsync = Arc::clone(&vsync_active);
     let corner_mask: RefCell<Option<crate::gl_corner_mask::GlCornerMask>> = RefCell::new(None);
     let _ = ui.window().set_rendering_notifier(move |state, api| match state {
         slint::RenderingState::RenderingSetup => {
@@ -380,9 +381,6 @@ pub(crate) fn run(ui: AppWindow) -> Result<(), slint::PlatformError> {
                         }
                     }
                 }
-                if notifier_vsync.load(Ordering::Acquire) {
-                    ui.window().request_redraw();
-                }
             }
         }
         slint::RenderingState::RenderingTeardown => {
@@ -409,7 +407,7 @@ pub(crate) fn run(ui: AppWindow) -> Result<(), slint::PlatformError> {
         let Ok(result) = rx.try_recv() else { return };
         ui.set_busy(false);
         match result {
-            Ok(startup) => *current.borrow_mut() = Some(bind_desktop(ui, startup, vsync_active.clone())),
+            Ok(startup) => *current.borrow_mut() = Some(bind_desktop(ui, startup)),
             Err(message) => {
                 show_load_error(&ui, &message);
                 ui.on_request_app_exit(|| { let _ = slint::quit_event_loop(); });
@@ -435,7 +433,7 @@ pub(crate) fn run(ui: AppWindow) -> Result<(), slint::PlatformError> {
     result
 }
 
-fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) -> DesktopSession {
+fn bind_desktop(ui: AppWindow, startup: Startup) -> DesktopSession {
     let Startup { ctx, prefs: initial_prefs, perf_on, pairing_status, owned, recent } = startup;
     let crate::AppContext {
         root,
@@ -678,7 +676,6 @@ fn bind_desktop(ui: AppWindow, startup: Startup, vsync_active: Arc<AtomicBool>) 
         io,
         display,
         pairing_deadline,
-        vsync_active,
         netplay,
     );
 

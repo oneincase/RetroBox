@@ -45,8 +45,9 @@ use windows_sys::Win32::{
             PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
         },
         Threading::{
-            CreateEventW, GetCurrentProcess, GetProcessTimes, OpenProcess, TerminateProcess,
-            WaitForMultipleObjects, WaitForSingleObject, CREATE_NO_WINDOW, INFINITE,
+            CreateEventW, GetCurrentProcess, GetProcessTimes, OpenProcess, ResetEvent,
+            TerminateProcess, WaitForMultipleObjects, WaitForSingleObject, CREATE_NO_WINDOW,
+            INFINITE,
         },
     },
 };
@@ -124,8 +125,15 @@ impl WinPipeCancel {
     }
 }
 
+fn create_manual_reset_event() -> io::Result<SafeHandle> {
+    let raw_ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    SafeHandle::from_nullable(raw_ev).ok_or_else(io::Error::last_os_error)
+}
+
 pub(super) struct WinPipeStream {
     inner: Arc<WinPipeInner>,
+    read_event: SafeHandle,
+    write_event: SafeHandle,
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
 }
@@ -249,6 +257,8 @@ impl PendingPipeAccept {
         self.completed = true;
         Ok(WinPipeStream {
             inner: Arc::clone(&self.inner),
+            read_event: create_manual_reset_event()?,
+            write_event: create_manual_reset_event()?,
             read_timeout: None,
             write_timeout: None,
         })
@@ -292,6 +302,8 @@ impl WinPipeStream {
                 handle,
                 closed: AtomicBool::new(false),
             }),
+            read_event: create_manual_reset_event()?,
+            write_event: create_manual_reset_event()?,
             read_timeout: None,
             write_timeout: None,
         })
@@ -384,10 +396,11 @@ impl Read for WinPipeStream {
         if self.inner.closed.load(Ordering::Acquire) {
             return Ok(0);
         }
-        let raw_ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-        let ev = SafeHandle::from_nullable(raw_ev).ok_or_else(io::Error::last_os_error)?;
+        unsafe {
+            let _ = ResetEvent(self.read_event.raw());
+        }
         let mut ov = OVERLAPPED::default();
-        ov.hEvent = ev.raw();
+        ov.hEvent = self.read_event.raw();
 
         let len = buf.len().min(u32::MAX as usize) as u32;
         let ok = unsafe {
@@ -408,7 +421,7 @@ impl Read for WinPipeStream {
                 Err(io::Error::last_os_error())
             }
         } else {
-            self.overlapped_wait(&ev, &mut ov, self.read_timeout)
+            self.overlapped_wait(&self.read_event, &mut ov, self.read_timeout)
                 .map(|n| n as usize)
         };
         match res {
@@ -430,10 +443,11 @@ impl Write for WinPipeStream {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe shutdown"));
         }
-        let raw_ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-        let ev = SafeHandle::from_nullable(raw_ev).ok_or_else(io::Error::last_os_error)?;
+        unsafe {
+            let _ = ResetEvent(self.write_event.raw());
+        }
         let mut ov = OVERLAPPED::default();
-        ov.hEvent = ev.raw();
+        ov.hEvent = self.write_event.raw();
 
         let len = buf.len().min(u32::MAX as usize) as u32;
         let ok = unsafe {
@@ -454,7 +468,7 @@ impl Write for WinPipeStream {
                 Err(io::Error::last_os_error())
             }
         } else {
-            self.overlapped_wait(&ev, &mut ov, self.write_timeout)
+            self.overlapped_wait(&self.write_event, &mut ov, self.write_timeout)
                 .map(|n| n as usize)
         };
         match res {

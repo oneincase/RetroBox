@@ -150,6 +150,13 @@ pub(super) struct CallbackState {
     pub(super) last_hw_meta: Option<(u32, u32, u32)>,
     /// 最近一次 macOS Metal `IOSurface` 零拷贝帧 ID（dupe 帧复用）。
     pub(super) last_hw_iosurface: Option<(u32, u32, u32)>,
+    /// 最近一次 Android Vulkan AHardwareBuffer 零拷贝句柄与租约（dupe 帧复用）。
+    pub(super) last_hw_ahb: Option<(
+        usize,
+        std::sync::Arc<retrobox_video::enhance::NativeSurfaceLease>,
+        u32,
+        u32,
+    )>,
     /// 软件渲染核心经 GET_CAN_DUPE 发送 `NULL` 时标记重复上一帧。
     pub(super) sw_duped: bool,
 }
@@ -829,8 +836,97 @@ pub(super) unsafe extern "C" fn video_refresh(
 }
 
 const MAX_CALLBACK_AUDIO_SAMPLES: usize = 48_000 * 2 * 2;
+const TL_AUDIO_BATCH_FLOATS: usize = 128; // 64 stereo frames per Mutex flush
+
+struct FrameCallbackTls {
+    active: bool,
+    pointer: Option<PointerInput>,
+    mouse_delta: (i32, i32),
+    ports: [ControllerInput; MAX_CONTROLLER_PORTS],
+    independent_dpad: bool,
+    audio_buf: [i16; TL_AUDIO_BATCH_FLOATS],
+    audio_len: usize,
+}
+
+impl Default for FrameCallbackTls {
+    fn default() -> Self {
+        Self {
+            active: false,
+            pointer: None,
+            mouse_delta: (0, 0),
+            ports: [ControllerInput::default(); MAX_CONTROLLER_PORTS],
+            independent_dpad: false,
+            audio_buf: [0; TL_AUDIO_BATCH_FLOATS],
+            audio_len: 0,
+        }
+    }
+}
+
+thread_local! {
+    static FRAME_CALLBACK_TLS: std::cell::RefCell<FrameCallbackTls> =
+        std::cell::RefCell::new(FrameCallbackTls::default());
+}
+
+pub(super) struct FrameCallbackGuard;
+
+impl Drop for FrameCallbackGuard {
+    fn drop(&mut self) {
+        let rem = FRAME_CALLBACK_TLS.with(|cell| {
+            let mut tls = cell.borrow_mut();
+            tls.active = false;
+            if tls.audio_len > 0 {
+                let len = tls.audio_len;
+                tls.audio_len = 0;
+                Some((tls.audio_buf, len))
+            } else {
+                None
+            }
+        });
+        if let Some((buf, len)) = rem {
+            if let Ok(mut st) = callbacks().lock() {
+                push_bounded_audio(&mut st.audio_samples, &buf[..len]);
+            }
+        }
+    }
+}
+
+pub(super) fn enter_frame_callback_scope(st: &CallbackState) -> FrameCallbackGuard {
+    FRAME_CALLBACK_TLS.with(|cell| {
+        let mut tls = cell.borrow_mut();
+        tls.active = true;
+        tls.pointer = st.pointer;
+        tls.mouse_delta = st.mouse_delta;
+        tls.ports = st.ports;
+        tls.independent_dpad = st.independent_dpad;
+        tls.audio_len = 0;
+    });
+    FrameCallbackGuard
+}
+
+pub(super) fn finish_frame_callback_scope(
+    _guard: FrameCallbackGuard,
+    audio_samples: &mut Vec<i16>,
+) {
+    let rem = FRAME_CALLBACK_TLS.with(|cell| {
+        let mut tls = cell.borrow_mut();
+        tls.active = false;
+        let len = tls.audio_len;
+        tls.audio_len = 0;
+        if len > 0 {
+            Some((tls.audio_buf, len))
+        } else {
+            None
+        }
+    });
+    if let Some((buf, len)) = rem {
+        push_bounded_audio(audio_samples, &buf[..len]);
+    }
+}
 
 pub(crate) fn clear_audio_samples() {
+    FRAME_CALLBACK_TLS.with(|cell| {
+        cell.borrow_mut().audio_len = 0;
+    });
     if let Ok(mut st) = callbacks().lock() {
         st.clear_audio();
     }
@@ -853,30 +949,75 @@ fn push_bounded_audio(samples: &mut Vec<i16>, incoming: &[i16]) {
 }
 
 pub(super) unsafe extern "C" fn audio_sample(left: i16, right: i16) {
-    let mut st = callbacks().lock().unwrap();
-    push_bounded_audio(&mut st.audio_samples, &[left, right]);
+    let full_batch = FRAME_CALLBACK_TLS.with(|cell| {
+        let mut tls = cell.borrow_mut();
+        if !tls.active {
+            return Err(());
+        }
+        let len = tls.audio_len;
+        if len + 2 <= TL_AUDIO_BATCH_FLOATS {
+            tls.audio_buf[len] = left;
+            tls.audio_buf[len + 1] = right;
+            tls.audio_len = len + 2;
+        }
+        if tls.audio_len >= TL_AUDIO_BATCH_FLOATS {
+            let chunk = tls.audio_buf;
+            tls.audio_len = 0;
+            Ok(Some(chunk))
+        } else {
+            Ok(None)
+        }
+    });
+    match full_batch {
+        Ok(None) => {}
+        Ok(Some(chunk)) => {
+            let mut st = callbacks().lock().unwrap();
+            push_bounded_audio(&mut st.audio_samples, &chunk);
+        }
+        Err(()) => {
+            let mut st = callbacks().lock().unwrap();
+            push_bounded_audio(&mut st.audio_samples, &[left, right]);
+        }
+    }
 }
 
 pub(super) unsafe extern "C" fn audio_sample_batch(data: *const i16, frames: usize) -> usize {
     if data.is_null() {
         return 0;
     }
+    let pending_tl = FRAME_CALLBACK_TLS.with(|cell| {
+        let mut tls = cell.borrow_mut();
+        if tls.active && tls.audio_len > 0 {
+            let len = tls.audio_len;
+            tls.audio_len = 0;
+            Some((tls.audio_buf, len))
+        } else {
+            None
+        }
+    });
     let slice = std::slice::from_raw_parts(data, frames.saturating_mul(2));
     let mut st = callbacks().lock().unwrap();
+    if let Some((buf, len)) = pending_tl {
+        push_bounded_audio(&mut st.audio_samples, &buf[..len]);
+    }
     push_bounded_audio(&mut st.audio_samples, slice);
     frames
 }
 
 pub(super) unsafe extern "C" fn input_poll() {}
 
-pub(super) unsafe extern "C" fn input_state(
+fn eval_input_state(
     port: u32,
     device: u32,
-    _index: u32,
+    index: u32,
     id: u32,
+    pointer: Option<PointerInput>,
+    mouse_delta: (i32, i32),
+    ports: &[ControllerInput; MAX_CONTROLLER_PORTS],
+    independent_dpad: bool,
 ) -> i16 {
-    if port == 0 && device == DEVICE_POINTER && _index == 0 {
-        return match (callbacks().lock().unwrap().pointer, id) {
+    if port == 0 && device == DEVICE_POINTER && index == 0 {
+        return match (pointer, id) {
             // Citra MouseTracker 在 X 与 Y 同时为 0 时会跳过更新，正中点微偏 1 避开该判定。
             (Some(p), 0) => if p.x == 0 && p.y == 0 { 1 } else { p.x },
             (Some(p), 1) => p.y,
@@ -884,22 +1025,18 @@ pub(super) unsafe extern "C" fn input_state(
             _ => 0,
         };
     }
-    if port == 0 && device == DEVICE_MOUSE && _index == 0 {
-        let st = callbacks().lock().unwrap();
+    if port == 0 && device == DEVICE_MOUSE && index == 0 {
         return match id {
-            0 => st.mouse_delta.0.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-            1 => st.mouse_delta.1.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-            2 => i16::from(st.pointer.is_some_and(|p| p.pressed)),
+            0 => mouse_delta.0.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            1 => mouse_delta.1.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            2 => i16::from(pointer.is_some_and(|p| p.pressed)),
             _ => 0,
         };
     }
     if port as usize >= MAX_CONTROLLER_PORTS {
         return 0;
     }
-    let (ctrl, independent_dpad) = {
-        let state = callbacks().lock().unwrap();
-        (state.ports[port as usize], state.independent_dpad)
-    };
+    let ctrl = ports[port as usize];
     match device {
         DEVICE_JOYPAD => {
             if id == DEVICE_ID_JOYPAD_MASK {
@@ -919,7 +1056,7 @@ pub(super) unsafe extern "C" fn input_state(
                     0
                 }
             };
-            match (_index, id) {
+            match (index, id) {
                 (RETRO_DEVICE_ID_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) => {
                     if independent_dpad || ctrl.lx != 0 || ctrl.ly != 0 {
                         ctrl.lx
@@ -942,6 +1079,42 @@ pub(super) unsafe extern "C" fn input_state(
         }
         _ => 0,
     }
+}
+
+pub(super) unsafe extern "C" fn input_state(
+    port: u32,
+    device: u32,
+    _index: u32,
+    id: u32,
+) -> i16 {
+    if let Some(ans) = FRAME_CALLBACK_TLS.with(|cell| {
+        let tls = cell.borrow();
+        tls.active.then(|| {
+            eval_input_state(
+                port,
+                device,
+                _index,
+                id,
+                tls.pointer,
+                tls.mouse_delta,
+                &tls.ports,
+                tls.independent_dpad,
+            )
+        })
+    }) {
+        return ans;
+    }
+    let st = callbacks().lock().unwrap();
+    eval_input_state(
+        port,
+        device,
+        _index,
+        id,
+        st.pointer,
+        st.mouse_delta,
+        &st.ports,
+        st.independent_dpad,
+    )
 }
 
 #[cfg(test)]
@@ -980,6 +1153,37 @@ mod arcade_error_tests {
         assert_eq!(taken, batch);
     }
 
+    #[test]
+    fn frame_callback_scope_batches_audio_and_serves_input_without_reacquire() {
+        clear_audio_samples();
+        let st_guard_guard = enter_frame_callback_scope(&CallbackState {
+            ports: [
+                ControllerInput {
+                    buttons: 0x00A5,
+                    lx: 1234,
+                    ..Default::default()
+                },
+                ControllerInput::default(),
+                ControllerInput::default(),
+                ControllerInput::default(),
+            ],
+            ..Default::default()
+        });
+        unsafe {
+            assert_eq!(input_state(0, DEVICE_JOYPAD, 0, DEVICE_ID_JOYPAD_MASK), 0x00A5i16);
+            assert_eq!(input_state(0, DEVICE_ANALOG, RETRO_DEVICE_ID_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X), 1234);
+            for i in 0..70i16 {
+                audio_sample(i, -i);
+            }
+        }
+        let mut out = Vec::new();
+        finish_frame_callback_scope(st_guard_guard, &mut out);
+        let mut locked = callbacks().lock().unwrap();
+        let mut all = std::mem::take(&mut locked.audio_samples);
+        all.extend_from_slice(&out);
+        assert_eq!(all.len(), 140);
+        assert_eq!((all[0], all[1], all[138], all[139]), (0, 0, 69, -69));
+    }
 
     #[test]
     fn keyboard_callback_maps_full_pc_keys_for_flash() {

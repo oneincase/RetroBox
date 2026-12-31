@@ -127,6 +127,7 @@ export component AppWindow inherits Window {
     out property <float> canvas-h: root.height / 1px - (gfx-open ? 194 : (current-page == "playing" ? 0 : 76));
     callback graphics(int,int);
     callback flush-display();
+    callback flush-runtime();
     function open-graphics() {
         focus-home();
         gfx-index = 1; gfx-original = false; gfx-open = true;
