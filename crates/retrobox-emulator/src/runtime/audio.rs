@@ -1437,6 +1437,53 @@ mod tests {
         assert!(out.audible_frames() > 400000);
     }
 
+    // 仅用于生产者退出后的 48 kHz 同采样率测试。DRC 最多减速 0.5%，
+    // 每两次回调至少消费一帧，超出预算说明读取没有进展。
+    fn drain_spsc_tail(consumer: &mut AudioConsumer) -> usize {
+        let mut audible = 0;
+        for _ in 0..consumer.ring.len() * 2 {
+            let remaining = consumer.ring.len();
+            // 生产者已退出，欠载后不足恢复阈值的尾帧不会再被消费。
+            if remaining < 2 || (consumer.rebuffering && remaining < consumer.playback_target(48_000.0) as usize) {
+                return audible;
+            }
+            let (s, _) = consumer.next_frame(48_000.0);
+            assert_eq!(s[0], -s[1]);
+            if s != [0, 0] {
+                audible += 1;
+            }
+        }
+        assert!(
+            consumer.ring.len() < 2,
+            "SPSC drain stalled with {} frames",
+            consumer.ring.len()
+        );
+        audible
+    }
+
+    #[test]
+    fn spsc_drain_stops_on_short_tail_after_starvation_and_resumes_at_target() {
+        let (out, _) = mk_harness(48_000.0, false, LocalTiming::Standard, false);
+        let mut consumer = out.test_consumer.as_ref().unwrap().lock().unwrap();
+        let ring = &out.ring;
+        ring.push_samples(&[100, -100, 200, -200], RING_CAP);
+        assert_eq!(consumer.next_frame(48_000.0).0, [100, -100]);
+        consumer.next_frame(48_000.0);
+        assert!(consumer.rebuffering);
+
+        // 最后一批到达时已有插值所需的两帧，但不足以结束重新缓冲。
+        ring.push_samples(&[300, -300], RING_CAP);
+        assert_eq!(ring.len(), 2);
+        assert_eq!(drain_spsc_tail(&mut consumer), 0);
+        assert_eq!(ring.len(), 2);
+
+        let target = consumer.playback_target(48_000.0) as usize;
+        ring.push_samples(&[400, -400].repeat(target - 2), RING_CAP);
+        assert!(drain_spsc_tail(&mut consumer) > 0);
+        assert!(!consumer.rebuffering);
+        assert_eq!(ring.len(), 1);
+    }
+
     #[test]
     fn lock_free_spsc_concurrent_producer_consumer_preserves_monotonic_samples() {
         let ring = Arc::new(StereoRing::new());
@@ -1472,11 +1519,7 @@ mod tests {
             }
         }
         prod.join().unwrap();
-        while ring.len() >= 2 {
-            let (s, _) = consumer.next_frame(48_000.0);
-            assert_eq!(s[0], -s[1]);
-            samples_read += 1;
-        }
+        samples_read += drain_spsc_tail(&mut consumer);
         assert!(samples_read > 0);
     }
 
