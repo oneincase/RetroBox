@@ -34,6 +34,7 @@ unsafe extern "C" {
         out_sid: *mut u32,
     ) -> usize;
     fn rb_macos_iosurface_release(ptr: usize);
+    fn rb_macos_iosurface_wait_ready(ptr: usize) -> bool;
     fn rb_macos_iosurface_readback(ptr: usize, w: u32, h: u32, out_rgba: *mut u8) -> bool;
     fn rb_macos_upscale(
         raw: *mut c_void,
@@ -126,6 +127,11 @@ pub fn lookup_iosurface_id(io_surface_id: u32) -> usize {
 /// 释放持有的 `IOSurfaceRef`。
 pub unsafe fn release_iosurface_ptr(ptr: usize) {
     rb_macos_iosurface_release(ptr);
+}
+
+/// 等待目标 `IOSurface` 关联的异步 Metal 渲染命令完成（若已完成立即返回 true）。
+pub fn wait_iosurface_ready(ptr: usize) -> bool {
+    unsafe { rb_macos_iosurface_wait_ready(ptr) }
 }
 
 /// 提供给 `NativeSurfaceLease` 的 C ABI 释放回调。

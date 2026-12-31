@@ -163,7 +163,7 @@ pub(super) struct Management {
     pub cube: Option<Cube>,
     id: usize,
     last_probe: Option<Instant>,
-    last_request: Option<Instant>,
+    requested_id: Option<usize>,
     worker: Option<(
         mpsc::SyncSender<usize>,
         mpsc::Receiver<(usize, Option<Cube>)>,
@@ -191,14 +191,10 @@ impl Management {
         let id = monitor(ui);
         if id != self.id {
             self.id = id;
-            self.last_request = None;
+            self.requested_id = None;
             changed |= self.cube.take().is_some();
         }
-        if id == 0
-            || self
-                .last_request
-                .is_some_and(|v| v.elapsed() < Duration::from_secs(5))
-        {
+        if id == 0 || self.requested_id == Some(id) {
             return changed;
         }
         let (tx, _) = self.worker.get_or_insert_with(|| {
@@ -214,7 +210,7 @@ impl Management {
             (tx, rx)
         });
         if tx.try_send(id).is_ok() {
-            self.last_request = Some(Instant::now());
+            self.requested_id = Some(id);
         }
         changed
     }

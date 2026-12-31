@@ -120,6 +120,7 @@ pub(crate) fn flush_pending_iosurface_blit() {
             Err(_) => return,
         };
         for job in pending.into_iter().flatten() {
+            let _ = retrobox_video::enhance::macos::wait_iosurface_ready(job.io_surface_ptr);
             let ok = unsafe {
                 rb_gl_iosurface_blit(job.io_surface_ptr, job.width, job.height, job.slot)
             };

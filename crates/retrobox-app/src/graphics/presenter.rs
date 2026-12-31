@@ -27,6 +27,7 @@ impl Display {
         Regions::resolve(&rt.platform, &option(key)?, bottom, size, crop)
     }
 
+    #[cfg(test)]
     pub(crate) fn wants_high_refresh_tick(&self) -> bool {
         self.telemetry.as_ref().is_some_and(|t| {
             t.effective_fg != FrameGenMode::Off
@@ -43,6 +44,7 @@ impl Display {
                 .is_some_and(|t| t.effective_fg != FrameGenMode::Off && t.interp_factor >= 2)
     }
 
+    #[cfg(test)]
     pub(crate) fn desired_tick_interval_ms(&self) -> u64 {
         if self.wants_high_refresh_tick() {
             6
@@ -256,7 +258,10 @@ impl Display {
             }
         } else if !frame.rgba.is_empty() {
             if !needs_color {
-                Some(image_from_rgba(bw, bh, &frame.rgba))
+                Some(
+                    color_gl::present_rgba(&frame.rgba, frame.dims, linear)
+                        .unwrap_or_else(|| image_from_rgba(bw, bh, &frame.rgba)),
+                )
             } else if let Some(img) = colored(&frame.rgba, None) {
                 Some(img)
             } else {
@@ -677,7 +682,10 @@ impl Display {
             self.last = None;
             self.last_io_surface = None;
             self.last_meta = None;
+            self.viewport_guard_key = None;
             self.params = [0; 8];
+            self.generation += 1;
+            let _ = self.tx.try_send(EnhanceJob::release_sentinel(self.generation));
             self.invalidate_output();
             ui.set_gfx_info("".into());
         }
@@ -685,6 +693,9 @@ impl Display {
             self.showing_sample = false;
             let key = game_key(rt);
             if self.current != key {
+                if self.current.is_empty() {
+                    crate::cover_cache::trim_for_gameplay();
+                }
                 self.software.invalidate();
                 self.current = key;
                 self.invalidate_output();
@@ -710,6 +721,9 @@ impl Display {
             self.showing_sample = false;
             let key = game_key(rt);
             if self.current != key {
+                if self.current.is_empty() {
+                    crate::cover_cache::trim_for_gameplay();
+                }
                 // 换游戏：上一游戏未取回的处理结果全部作废
                 self.software.invalidate();
                 self.current = key;
@@ -769,11 +783,6 @@ impl Display {
                 });
             if let Some((w, h)) = src_dims {
                 let editing = ui.get_gfx_open();
-                let scope = if editing {
-                    self.scope.clone()
-                } else {
-                    self.render_scope(rt)
-                };
                 let platform = if editing {
                     self.platform(rt)
                 } else if rt.has_game() {
@@ -781,11 +790,50 @@ impl Display {
                 } else {
                     self.platform(rt)
                 };
-                let nds = platform == "nds";
-                let o = self.draft.effective(&scope, platform).normalize(nds);
-                let expected = graphics::viewport([w, h], area, o, rt.display_aspect);
-                if expected != [self.params[2], self.params[3]] {
-                    self.dirty = true;
+                let aspect_bits = rt.display_aspect.to_bits();
+                let fast_scope = if editing {
+                    Some(self.scope.as_str())
+                } else if rt.has_game() && !self.current.is_empty() {
+                    Some(self.current.as_str())
+                } else if !rt.has_game() {
+                    Some("*")
+                } else {
+                    None
+                };
+                let cache_hit = fast_scope.is_some_and(|scope_ref| {
+                    self.viewport_guard_key.as_ref().is_some_and(|k| {
+                        k.editing == editing
+                            && k.draft_rev == self.draft_rev
+                            && k.aspect_bits == aspect_bits
+                            && k.area == area
+                            && k.src_dims == [w, h]
+                            && k.platform == platform
+                            && k.scope == scope_ref
+                    })
+                });
+                if !cache_hit {
+                    let scope = if editing {
+                        self.scope.clone()
+                    } else {
+                        self.render_scope(rt)
+                    };
+                    let nds = platform == "nds";
+                    let o = self.draft.effective(&scope, platform).normalize(nds);
+                    let expected = graphics::viewport([w, h], area, o, rt.display_aspect);
+                    if expected != [self.params[2], self.params[3]] {
+                        self.dirty = true;
+                        self.viewport_guard_key = None;
+                    } else {
+                        self.viewport_guard_key = Some(ViewportGuardKey {
+                            editing,
+                            scope,
+                            platform: platform.to_owned(),
+                            draft_rev: self.draft_rev,
+                            aspect_bits,
+                            area,
+                            src_dims: [w, h],
+                        });
+                    }
                 }
             }
         }

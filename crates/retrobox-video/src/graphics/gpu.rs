@@ -6,7 +6,8 @@ struct Buffers {
     size: [u64; 2],
     input: Buffer,
     output: Buffer,
-    read: Buffer,
+    read: [Buffer; 2],
+    read_idx: usize,
     params: Buffer,
     bind: BindGroup,
 }
@@ -40,7 +41,10 @@ impl Renderer {
         let make=|size,usage|self.device.create_buffer(&BufferDescriptor{label:None,size,usage,mapped_at_creation:false});
         let input=make(size[0],BufferUsages::STORAGE|BufferUsages::COPY_DST);
         let output=make(size[1],BufferUsages::STORAGE|BufferUsages::COPY_SRC);
-        let read=make(size[1],BufferUsages::MAP_READ|BufferUsages::COPY_DST);
+        let read=[
+            make(size[1],BufferUsages::MAP_READ|BufferUsages::COPY_DST),
+            make(size[1],BufferUsages::MAP_READ|BufferUsages::COPY_DST),
+        ];
         let params=make(32,BufferUsages::UNIFORM|BufferUsages::COPY_DST);
         let bind=self.device.create_bind_group(&BindGroupDescriptor{
             label:None,layout:&self.pipeline.get_bind_group_layout(0),
@@ -50,7 +54,7 @@ impl Renderer {
                 BindGroupEntry{binding:2,resource:params.as_entire_binding()},
             ],
         });
-        Buffers{size,input,output,read,params,bind}
+        Buffers{size,input,output,read,read_idx:0,params,bind}
     }
     #[cfg(test)]
     fn render(&mut self,job:&Job)->Result<Vec<u8>,String>{
@@ -64,9 +68,14 @@ impl Renderer {
             self.spatial.reset_source();
             self.buffers=Some(self.allocate(size));
         }
-        let b=self.buffers.as_ref().unwrap();
+        let b=self.buffers.as_mut().unwrap();
+        let read_idx=b.read_idx & 1;
+        b.read_idx=read_idx ^ 1;
         self.queue.write_buffer(&b.input,0,&job.data);
-        let bytes:Vec<_>=job.params.iter().flat_map(|v|v.to_le_bytes()).collect();
+        let mut bytes=[0u8;32];
+        for (dst,v) in bytes.chunks_exact_mut(4).zip(job.params) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
         self.queue.write_buffer(&b.params,0,&bytes);
         let mut encoder=self.device.create_command_encoder(&Default::default());
         {
@@ -79,16 +88,17 @@ impl Renderer {
         let vis = [sw,sh].map(|v| v.saturating_sub(2 * crop).max(1));
         let result = self.spatial.encode(&self.device, &self.queue, &mut encoder, &b.output,
             [w,h,mode,strength,vis[0],vis[1],time.step,time.phase],time.regions);
-        encoder.copy_buffer_to_buffer(result,0,&b.read,0,size[1]);
+        let read_buf = &b.read[read_idx];
+        encoder.copy_buffer_to_buffer(result,0,read_buf,0,size[1]);
         self.queue.submit([encoder.finish()]);
-        let slice=b.read.slice(..);
+        let slice=read_buf.slice(..);
         let (tx,rx)=mpsc::channel();
         slice.map_async(MapMode::Read,move|r|{let _=tx.send(r);});
         // 仅专用渲染线程等待映射，UI 不等待 GPU。
         self.device.poll(Maintain::Wait);
         rx.recv().map_err(|e|e.to_string())?.map_err(|e|e.to_string())?;
         let result=slice.get_mapped_range().to_vec();
-        b.read.unmap();
+        read_buf.unmap();
         Ok(result)
     }
 }
@@ -109,6 +119,14 @@ pub(super) fn timed_worker(input:impl IntoIterator<Item=(Job,DisplayParams)>,out
     let mut history = History::default();
     let mut gpu=std::panic::catch_unwind(Renderer::new).ok().and_then(|r|r.map_err(|e|eprintln!("Display GPU: {e}")).ok());
     for (job,time) in input {
+        if job.data.is_empty() && job.params == [0; 8] {
+            if let Some(g) = gpu.as_mut() {
+                g.spatial.reset_source();
+                g.buffers = None;
+            }
+            history = History::default();
+            continue;
+        }
         let mut from_gpu=false;
         let mut pixels = match gpu.as_mut() {
             Some(g) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||g.render_timed(&job,time))).ok().and_then(Result::ok) {

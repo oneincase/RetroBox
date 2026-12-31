@@ -81,4 +81,11 @@ impl BackendRegistry {
     pub fn current_platform(&self) -> TargetPlatform {
         self.host.platform()
     }
+
+    /// 释放所有已注册后端持有的空闲 GPU/CPU 中间缓冲，降低游戏退出后的常驻占用。
+    pub fn release_all_resources(&self) {
+        for (backend, _) in &self.backends {
+            backend.release_resources();
+        }
+    }
 }

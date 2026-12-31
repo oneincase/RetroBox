@@ -70,6 +70,9 @@ pub trait EnhancementBackend: Send + Sync {
             "native underlay presenter not implemented for this backend".into(),
         ))
     }
+
+    /// 退出游戏回到列表等空闲场景时释放缓存缓冲与中间纹理，控制常驻内存/显存占用。
+    fn release_resources(&self) {}
 }
 
 /// 有状态超分辨率处理 Pass。
@@ -105,12 +108,25 @@ pub trait FrameInterpPass: Send {
     fn push_keyframe(&mut self, frame: &FramePayload, meta: &FrameMeta)
         -> Result<(), EnhanceError>;
 
-    /// 在最近两帧之间生成归一化相位 `alpha ∈ (0.0, 1.0)` 的中间帧。
+    /// 在最近两帧之间生成归一化相位 `alpha ∈ (0.0, 1.0]` 的中间帧。
     fn generate_intermediate(
         &mut self,
         alpha: f32,
         output: &mut FrameTarget,
     ) -> Result<PassMetrics, EnhanceError>;
+
+    /// 批量生成多组相位帧，允许后端在多个 staging 读回缓冲间交叠提交 GPU 命令。
+    fn generate_intermediates(
+        &mut self,
+        alphas: &[f32],
+        outputs: &mut [FrameTarget],
+    ) -> Vec<Result<PassMetrics, EnhanceError>> {
+        alphas
+            .iter()
+            .zip(outputs.iter_mut())
+            .map(|(&alpha, target)| self.generate_intermediate(alpha, target))
+            .collect()
+    }
 
     fn reset_history(&mut self);
 }

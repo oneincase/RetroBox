@@ -146,6 +146,16 @@ impl EnhancementPipeline {
         }
     }
 
+    /// 退出游戏进入空闲态时释放所有后端 pass 与中间渲染缓冲，收回 VRAM/RSS。
+    pub fn release_resources(&mut self) {
+        self.reset_all_history();
+        self.sr_pass = None;
+        self.sr_spec = None;
+        self.fi_pass = None;
+        self.fi_spec = None;
+        self.registry.release_all_resources();
+    }
+
     fn handle_lifecycle_events(&mut self) {
         for ev in self.registry.host().drain_lifecycle_events() {
             match ev {
@@ -639,9 +649,16 @@ impl EnhancementPipeline {
                     !prefer_native,
                     &mut telemetry,
                 )
-            } else if let Some((rgba, w, h)) = input.as_cpu_rgba() {
+            } else if let FramePayload::CpuBuffer {
+                data,
+                width,
+                height,
+                layout: PixelLayout::Rgba8Unorm,
+                ..
+            } = input
+            {
                 self.last_sr_cache = None;
-                (Arc::new(rgba.to_vec()), w, h, None, None, false)
+                (Arc::clone(data), *width, *height, None, None, false)
             } else if let FramePayload::GpuTexture {
                 handle,
                 width,
@@ -723,32 +740,78 @@ impl EnhancementPipeline {
                     let mut fg_us_sum = 0u64;
                     let mut key_pushed_via_gpu = false;
                     let mut start = 0.;
+                    let mut batch_alphas = Vec::with_capacity(phases.len() + 1);
+                    let mut batch_targets = Vec::with_capacity(phases.len() + 1);
                     for &alpha in &phases {
-                        let mut stage2_retro = stage2_retro;
-                        let mut retro = retro;
-                        retro.time = retro.time.segment(start, alpha);
-                        stage2_retro.time = retro.time;
+                        let mut seg_stage2 = stage2_retro;
+                        let mut seg_retro = retro;
+                        seg_retro.time = seg_retro.time.segment(start, alpha);
+                        seg_stage2.time = seg_retro.time;
                         start = alpha;
-                        let mut interp_target = if stage2_native {
-                            FrameTarget::new_native(sr_w, sr_h, stage2_retro)
+                        let target = if stage2_native {
+                            FrameTarget::new_native(sr_w, sr_h, seg_stage2)
                         } else {
                             let mut t = FrameTarget::new_rgba(sr_w, sr_h);
-                            t.retro = stage2_retro;
+                            t.retro = seg_stage2;
                             t
                         };
-                        if let Ok(metrics) =
-                            self.fi_pass.as_mut().unwrap().generate_intermediate(alpha, &mut interp_target)
-                        {
-                            if interp_target.native_handle.is_some()
-                                || !interp_target.rgba_out.is_empty()
-                            {
+                        batch_alphas.push(alpha);
+                        batch_targets.push(target);
+                    }
+                    let key_needs_fi_pass = stage2_retro.effect > 0
+                        || (stage2_native
+                            && (eff_sr == SuperResMode::Off || sr_native.is_none()));
+                    let include_key_in_batch = !needs_post_scale
+                        && key_needs_fi_pass
+                        && fg_backend != "portable.cpu";
+                    if include_key_in_batch {
+                        let mut seg_stage2 = stage2_retro;
+                        let mut seg_retro = retro;
+                        seg_retro.time = seg_retro.time.segment(start, 1.);
+                        seg_stage2.time = seg_retro.time;
+                        let key_target = if stage2_native {
+                            FrameTarget::new_native(sr_w, sr_h, seg_stage2)
+                        } else {
+                            let mut t = FrameTarget::new_rgba(sr_w, sr_h);
+                            t.retro = seg_stage2;
+                            t
+                        };
+                        batch_alphas.push(1.0);
+                        batch_targets.push(key_target);
+                    }
+
+                    let batch_metrics = self
+                        .fi_pass
+                        .as_mut()
+                        .unwrap()
+                        .generate_intermediates(&batch_alphas, &mut batch_targets);
+                    let phases_len = phases.len();
+                    for (idx, ((&alpha, target), res)) in batch_alphas
+                        .iter()
+                        .zip(batch_targets.into_iter())
+                        .zip(batch_metrics.into_iter())
+                        .enumerate()
+                    {
+                        if let Ok(metrics) = res {
+                            if target.native_handle.is_some() || !target.rgba_out.is_empty() {
                                 fg_us_sum += metrics.pass_us;
                                 telemetry.used_gpu |= metrics.used_gpu;
                                 telemetry.used_zero_copy |= metrics.used_zero_copy;
-                                telemetry.retro_applied_on_gpu |= interp_target.retro_applied_on_gpu;
-                                if needs_post_scale {
+                                telemetry.retro_applied_on_gpu |= target.retro_applied_on_gpu;
+                                if idx == phases_len && include_key_in_batch {
+                                    scheduled.push(ScheduledFrame {
+                                        alpha: 1.0,
+                                        rgba: Arc::new(target.rgba_out),
+                                        width: sr_w,
+                                        height: sr_h,
+                                        native_handle: target.native_handle,
+                                        retro_applied_on_gpu: target.retro_applied_on_gpu,
+                                        native_lease: target.native_lease,
+                                    });
+                                    key_pushed_via_gpu = true;
+                                } else if needs_post_scale {
                                     let inter_payload = FramePayload::from_rgba(
-                                        Arc::new(interp_target.rgba_out),
+                                        Arc::new(target.rgba_out),
                                         sr_w,
                                         sr_h,
                                     );
@@ -783,60 +846,19 @@ impl EnhancementPipeline {
                                 } else {
                                     scheduled.push(ScheduledFrame {
                                         alpha,
-                                        rgba: Arc::new(interp_target.rgba_out),
+                                        rgba: Arc::new(target.rgba_out),
                                         width: sr_w,
                                         height: sr_h,
-                                        native_handle: interp_target.native_handle,
-                                        retro_applied_on_gpu: interp_target.retro_applied_on_gpu,
-                                        native_lease: interp_target.native_lease,
+                                        native_handle: target.native_handle,
+                                        retro_applied_on_gpu: target.retro_applied_on_gpu,
+                                        native_lease: target.native_lease,
                                     });
                                 }
                             }
                         }
                     }
 
-                    let mut stage2_retro = stage2_retro;
-                    let mut retro = retro;
-                    retro.time = retro.time.segment(start, 1.);
-                    stage2_retro.time = retro.time;
-                    // 对齐 Stage 3：若需要 GPU 复古掩膜或 Stage 1 尚未产出可安全持有的零拷贝表面（如直接透传源 IOSurface），
-                    // 再通过 alpha=1.0 输出当前关键帧；当 Stage 1 超分已安全产出无掩膜零拷贝 IOSurface 时直接复用，省去一次全屏拷贝与同步等待。
-                    let key_needs_fi_pass = stage2_retro.effect > 0
-                        || (stage2_native
-                            && (eff_sr == SuperResMode::Off || sr_native.is_none()));
-                    if !needs_post_scale
-                        && key_needs_fi_pass
-                        && fg_backend != "portable.cpu"
-                    {
-                        let mut key_target = if stage2_native {
-                            FrameTarget::new_native(sr_w, sr_h, stage2_retro)
-                        } else {
-                            let mut t = FrameTarget::new_rgba(sr_w, sr_h);
-                            t.retro = stage2_retro;
-                            t
-                        };
-                        if let Ok(metrics) =
-                            self.fi_pass.as_mut().unwrap().generate_intermediate(1.0, &mut key_target)
-                        {
-                            if key_target.native_handle.is_some() || !key_target.rgba_out.is_empty()
-                            {
-                                fg_us_sum += metrics.pass_us;
-                                telemetry.used_gpu |= metrics.used_gpu;
-                                telemetry.used_zero_copy |= metrics.used_zero_copy;
-                                telemetry.retro_applied_on_gpu |= key_target.retro_applied_on_gpu;
-                                scheduled.push(ScheduledFrame {
-                                    alpha: 1.0,
-                                    rgba: Arc::new(key_target.rgba_out),
-                                    width: sr_w,
-                                    height: sr_h,
-                                    native_handle: key_target.native_handle,
-                                    retro_applied_on_gpu: key_target.retro_applied_on_gpu,
-                                    native_lease: key_target.native_lease,
-                                });
-                                key_pushed_via_gpu = true;
-                            }
-                        }
-                    } else if needs_post_scale {
+                    if needs_post_scale {
                         let key_payload =
                             build_stage_payload(&sr_rgba, sr_w, sr_h, sr_native, &sr_lease);
                         let post_spec = SuperResInputSpec {

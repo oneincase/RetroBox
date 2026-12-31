@@ -50,6 +50,8 @@ impl Display {
             dirty_labels:true,
             submitted:None,
             presented:None,
+            draft_rev: 0,
+            viewport_guard_key: None,
             direct_frames: 0,
             presented_frames: 0,
             last_present_at: None,
@@ -80,6 +82,8 @@ impl Display {
     #[doc(hidden)]
     pub fn open_for_detail(&mut self, ui: &AppWindow, rt: &Runtime, platform_display: &str, game_id: &str) {
         self.draft = self.profiles.clone();
+        self.draft_rev = self.draft_rev.wrapping_add(1);
+        self.viewport_guard_key = None;
         let pid = platforms::PROFILES
             .iter()
             .find(|p| p.display_name == platform_display || p.id.eq_ignore_ascii_case(platform_display))
@@ -194,6 +198,8 @@ impl Display {
         match row {
             10=>{
                 self.draft=self.profiles.clone();
+                self.draft_rev = self.draft_rev.wrapping_add(1);
+                self.viewport_guard_key = None;
                 self.detail_scope=None;
                 self.scope=if rt.has_game(){game_key(rt)}else{"*".into()};
             }
@@ -213,8 +219,13 @@ impl Display {
                 else{scopes.extend(PROFILES.iter().map(|p|p.id.to_owned()));}
                 let i=scopes.iter().position(|p|p==&self.scope).unwrap_or_default();
                 self.scope=scopes[(i as i32+d).rem_euclid(scopes.len() as i32) as usize].clone();
+                self.viewport_guard_key = None;
             }
-            9=>{self.draft.entries.remove(&self.scope);}
+            9=>{
+                self.draft.entries.remove(&self.scope);
+                self.draft_rev = self.draft_rev.wrapping_add(1);
+                self.viewport_guard_key = None;
+            }
             1..=8 | 13..=21=>{
                 let p=self.platform(rt).to_owned();
                 if row == 13 && !matches!(p.as_str(), "psp" | "ps2" | "psv") { return; }
@@ -226,6 +237,8 @@ impl Display {
                     .map(|cap| cap.values.len() as u32).unwrap_or(1);
                 o.adjust(row,d,internal_count);
                 self.draft.entries.insert(self.scope.clone(),o);
+                self.draft_rev = self.draft_rev.wrapping_add(1);
+                self.viewport_guard_key = None;
                 if row == 8 && p != "psp" {
                     let _ = rt.set_internal_resolution(&p, o.internal);
                 } else if row == 13 && matches!(p.as_str(), "ps2" | "psv") {
@@ -437,6 +450,8 @@ impl Display {
     /// B 取消：草稿回滚到已提交配置并关闭面板；若运行中曾试调核心内部分辨率或动态各向异性过滤，一并还原。
     pub(super) fn cancel(&mut self,ui:&AppWindow,rt:&Runtime){
         self.draft = self.profiles.clone();
+        self.draft_rev = self.draft_rev.wrapping_add(1);
+        self.viewport_guard_key = None;
         self.detail_scope = None;
         self.restore_live_core_options(rt);
         if !rt.has_game() && self.showing_sample {
@@ -456,6 +471,8 @@ impl Display {
     pub(crate) fn reset_all(&mut self, _ui: &AppWindow, rt: &mut Runtime) {
         self.profiles = Profiles::default();
         self.draft = Profiles::default();
+        self.draft_rev = self.draft_rev.wrapping_add(1);
+        self.viewport_guard_key = None;
         rt.display_profiles = Arc::new(self.profiles.clone());
         self.restore_live_core_options(rt);
         let (profiles, path) = (self.profiles.clone(), self.path.clone());

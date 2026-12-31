@@ -174,6 +174,16 @@ pub(super) fn resolve_captured_rgba(captured: CapturedFrame) -> Option<(Arc<Vec<
 }
 
 
+pub(super) struct ViewportGuardKey {
+    editing: bool,
+    scope: String,
+    platform: String,
+    draft_rev: u64,
+    aspect_bits: u32,
+    area: [u32; 2],
+    src_dims: [u32; 2],
+}
+
 pub struct Display {
     color: display_color::Management,
     software: display_color::Software,
@@ -215,6 +225,8 @@ pub struct Display {
     pub(super) dirty_labels: bool,
     pub(super) submitted: Option<SubmittedState>,
     pub(super) presented: Option<PresentedState>,
+    pub(super) draft_rev: u64,
+    pub(super) viewport_guard_key: Option<ViewportGuardKey>,
     pub(super) direct_frames: u64,
     pub(super) presented_frames: u64,
     pub(super) last_present_at: Option<Instant>,
@@ -271,8 +283,16 @@ pub(super) fn render_surface(
 
 pub fn bind(ui:&AppWindow,io:&UiIo,runtime:Rc<RefCell<Runtime>>,path:PathBuf)->Rc<RefCell<Display>>{
     let weak_wake = ui.as_weak();
+    let wake_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wake_flag = Arc::clone(&wake_pending);
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-        let _ = weak_wake.upgrade_in_event_loop(|ui| ui.invoke_flush_display());
+        if !wake_flag.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let flag = Arc::clone(&wake_flag);
+            let _ = weak_wake.upgrade_in_event_loop(move |ui| {
+                flag.store(false, std::sync::atomic::Ordering::Release);
+                ui.invoke_flush_display();
+            });
+        }
     });
     let mut display = Display::new_with_wakeup(Some(wake));
     display.path = path.clone();

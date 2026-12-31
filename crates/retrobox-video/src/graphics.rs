@@ -167,6 +167,28 @@ pub struct EnhanceJob {
     pub generation: u64,
 }
 
+impl EnhanceJob {
+    /// 空闲资源释放哨兵任务：不触发输出，仅通知增强/GPU 工作线程释放中间缓冲。
+    pub fn release_sentinel(generation: u64) -> Self {
+        Self {
+            regions: Default::default(),
+            data: Arc::new(Vec::new()),
+            io_surface_id: 0,
+            meta: Default::default(),
+            display_ns: None,
+            params: [0; 8],
+            enhance: Default::default(),
+            bypass_enhance: true,
+            zero_copy_present: false,
+            generation,
+        }
+    }
+
+    pub fn is_release_sentinel(&self) -> bool {
+        self.params == [0; 8] && self.io_surface_id == 0 && self.data.is_empty()
+    }
+}
+
 #[derive(Clone)]
 pub struct EnhanceOutput {
     pub job: EnhanceJob,
@@ -341,6 +363,20 @@ pub fn spawn_enhance_worker_with_wakeup(
             let mut history = temporal::History::default();
             let mut mask_cache: Option<RetroMaskCache> = None;
             for job in jobs {
+                if job.is_release_sentinel() {
+                    pipeline.release_resources();
+                    mask_cache = None;
+                    history = temporal::History::default();
+                    let _ = legacy_tx.try_send((
+                        Job {
+                            data: Arc::new(Vec::new()),
+                            params: [0; 8],
+                            generation: job.generation,
+                        },
+                        temporal::DisplayParams::default(),
+                    ));
+                    continue;
+                }
                 let [sw, sh, dw, dh, effect, strength, linear, crop] = job.params;
                 let effect = if job.bypass_enhance || strength == 0 || (effects::temporal(effect) && job.meta.speed_multiplier != 1) {
                     0
@@ -533,24 +569,24 @@ pub fn spawn_enhance_worker_with_wakeup(
                             {
                                 continue;
                             }
-                            let src_ref = Arc::clone(&frame.rgba);
-                            let mut buf = (*frame.rgba).clone();
-                            if effects::spatial(effect) {
-                                spatial::apply_regions(&mut buf,[vw,vh],[frame.width,frame.height],effect,strength,job.regions);
-                            } else {
-                                apply_retro_mask_in_place(
-                                    &mut buf,
-                                    vw,
-                                    vh,
-                                    frame.width,
-                                    frame.height,
-                                    effect,
-                                    strength,
-                                );
-                            }
-                            let masked = Arc::new(buf);
-                            frame.rgba = Arc::clone(&masked);
                             if single_frame {
+                                let src_ref = Arc::clone(&frame.rgba);
+                                let mut buf = (*frame.rgba).clone();
+                                if effects::spatial(effect) {
+                                    spatial::apply_regions(&mut buf,[vw,vh],[frame.width,frame.height],effect,strength,job.regions);
+                                } else {
+                                    apply_retro_mask_in_place(
+                                        &mut buf,
+                                        vw,
+                                        vh,
+                                        frame.width,
+                                        frame.height,
+                                        effect,
+                                        strength,
+                                    );
+                                }
+                                let masked = Arc::new(buf);
+                                frame.rgba = Arc::clone(&masked);
                                 mask_cache = Some(RetroMaskCache {
                                     regions: job.regions,
                                     src_rgba: src_ref,
@@ -562,6 +598,21 @@ pub fn spawn_enhance_worker_with_wakeup(
                                     strength,
                                     masked_rgba: masked,
                                 });
+                            } else {
+                                let buf = Arc::make_mut(&mut frame.rgba);
+                                if effects::spatial(effect) {
+                                    spatial::apply_regions(buf,[vw,vh],[frame.width,frame.height],effect,strength,job.regions);
+                                } else {
+                                    apply_retro_mask_in_place(
+                                        buf,
+                                        vw,
+                                        vh,
+                                        frame.width,
+                                        frame.height,
+                                        effect,
+                                        strength,
+                                    );
+                                }
                             }
                         }
                     }

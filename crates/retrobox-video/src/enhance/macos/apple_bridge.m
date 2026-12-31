@@ -9,6 +9,7 @@
 #import <AppKit/AppKit.h>
 #import <IOSurface/IOSurface.h>
 #import <objc/message.h>
+#import <os/lock.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -17,6 +18,109 @@
 #include <time.h>
 
 #define RB_IOSURFACE_SLOTS 16
+#define RB_TRACKED_SLOTS 64
+
+typedef struct {
+    uintptr_t surf;
+    uintptr_t cmdTag;
+    CFTypeRef cmdRef;
+} RbTrackedSurfaceCmd;
+
+static os_unfair_lock g_rbCmdLock = OS_UNFAIR_LOCK_INIT;
+static RbTrackedSurfaceCmd g_rbTrackedCmds[RB_TRACKED_SLOTS];
+
+static bool rb_iosurface_is_busy(uintptr_t surf) {
+    if (!surf) return false;
+    bool busy = false;
+    os_unfair_lock_lock(&g_rbCmdLock);
+    for (int i = 0; i < RB_TRACKED_SLOTS; ++i) {
+        if (g_rbTrackedCmds[i].surf == surf && g_rbTrackedCmds[i].cmdRef != NULL) {
+            busy = true;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&g_rbCmdLock);
+    return busy;
+}
+
+static void rb_track_iosurface_cmd(uintptr_t surf, id<MTLCommandBuffer> cmd) {
+    if (!surf || !cmd) return;
+    CFTypeRef retained = CFBridgingRetain(cmd);
+    uintptr_t tag = (uintptr_t)(__bridge void *)cmd;
+    CFTypeRef replaced = NULL;
+    os_unfair_lock_lock(&g_rbCmdLock);
+    int freeIdx = -1;
+    for (int i = 0; i < RB_TRACKED_SLOTS; ++i) {
+        if (g_rbTrackedCmds[i].surf == surf) {
+            replaced = g_rbTrackedCmds[i].cmdRef;
+            g_rbTrackedCmds[i].cmdTag = tag;
+            g_rbTrackedCmds[i].cmdRef = retained;
+            freeIdx = -2;
+            break;
+        }
+        if (freeIdx == -1 && g_rbTrackedCmds[i].surf == 0) {
+            freeIdx = i;
+        }
+    }
+    if (freeIdx >= 0) {
+        g_rbTrackedCmds[freeIdx].surf = surf;
+        g_rbTrackedCmds[freeIdx].cmdTag = tag;
+        g_rbTrackedCmds[freeIdx].cmdRef = retained;
+    } else if (freeIdx == -1) {
+        replaced = g_rbTrackedCmds[0].cmdRef;
+        g_rbTrackedCmds[0].surf = surf;
+        g_rbTrackedCmds[0].cmdTag = tag;
+        g_rbTrackedCmds[0].cmdRef = retained;
+    }
+    os_unfair_lock_unlock(&g_rbCmdLock);
+    if (replaced != NULL) {
+        id<MTLCommandBuffer> oldCmd = CFBridgingRelease(replaced);
+        [oldCmd waitUntilCompleted];
+    }
+}
+
+static void rb_untrack_iosurface_cmd(uintptr_t surf, uintptr_t tag) {
+    if (!surf || !tag) return;
+    CFTypeRef toRelease = NULL;
+    os_unfair_lock_lock(&g_rbCmdLock);
+    for (int i = 0; i < RB_TRACKED_SLOTS; ++i) {
+        if (g_rbTrackedCmds[i].surf == surf && g_rbTrackedCmds[i].cmdTag == tag) {
+            toRelease = g_rbTrackedCmds[i].cmdRef;
+            g_rbTrackedCmds[i].surf = 0;
+            g_rbTrackedCmds[i].cmdTag = 0;
+            g_rbTrackedCmds[i].cmdRef = NULL;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&g_rbCmdLock);
+    if (toRelease != NULL) {
+        CFRelease(toRelease);
+    }
+}
+
+bool rb_macos_iosurface_wait_ready(uintptr_t io_surface_ptr) {
+    if (!io_surface_ptr) return true;
+    CFTypeRef toWait = NULL;
+    os_unfair_lock_lock(&g_rbCmdLock);
+    for (int i = 0; i < RB_TRACKED_SLOTS; ++i) {
+        if (g_rbTrackedCmds[i].surf == io_surface_ptr) {
+            toWait = g_rbTrackedCmds[i].cmdRef;
+            g_rbTrackedCmds[i].surf = 0;
+            g_rbTrackedCmds[i].cmdTag = 0;
+            g_rbTrackedCmds[i].cmdRef = NULL;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&g_rbCmdLock);
+    if (toWait != NULL) {
+        id<MTLCommandBuffer> cmd = CFBridgingRelease(toWait);
+        if (cmd.status < MTLCommandBufferStatusCompleted) {
+            [cmd waitUntilCompleted];
+        }
+        return cmd.status == MTLCommandBufferStatusCompleted;
+    }
+    return true;
+}
 
 static NSString *const kRetroBoxMetalMsl =
 @"#include <metal_stdlib>\n"
@@ -1110,19 +1214,33 @@ static bool rb_acquire_io_slot(RbMacosCtx *ctx, uint32_t w, uint32_t h, int *out
     if (!rb_ensure_io_ring(ctx, w, h)) {
         return false;
     }
-    int slot = (int)(ctx.ioCursor % RB_IOSURFACE_SLOTS);
+    int slot = -1;
     for (uint32_t probe = 0; probe < RB_IOSURFACE_SLOTS; ++probe) {
         int cand = (int)((ctx.ioCursor + probe) % RB_IOSURFACE_SLOTS);
         IOSurfaceRef s = [ctx ioSurfaceAtSlot:cand];
-        if (s != NULL && CFGetRetainCount(s) <= 1) {
+        if (s != NULL && CFGetRetainCount(s) <= 1 && !rb_iosurface_is_busy((uintptr_t)s)) {
             slot = cand;
             break;
+        }
+    }
+    if (slot < 0) {
+        slot = (int)(ctx.ioCursor % RB_IOSURFACE_SLOTS);
+        for (uint32_t probe = 0; probe < RB_IOSURFACE_SLOTS; ++probe) {
+            int cand = (int)((ctx.ioCursor + probe) % RB_IOSURFACE_SLOTS);
+            IOSurfaceRef s = [ctx ioSurfaceAtSlot:cand];
+            if (s != NULL && CFGetRetainCount(s) <= 1) {
+                slot = cand;
+                break;
+            }
         }
     }
     ctx.ioCursor = (uint32_t)((slot + 1) % RB_IOSURFACE_SLOTS);
     *outSlot = slot;
     *outTex = ctx.ioTextures[slot];
     *outSurf = [ctx ioSurfaceAtSlot:slot];
+    if (*outSurf != NULL) {
+        rb_macos_iosurface_wait_ready((uintptr_t)*outSurf);
+    }
     return (*outTex != nil && *outSurf != NULL);
 }
 
@@ -1355,6 +1473,12 @@ void rb_macos_ctx_destroy(void *raw) {
         RbMacosCtx *ctx = (__bridge_transfer RbMacosCtx *)raw;
         if (ctx.fiPendingCmd0) [ctx.fiPendingCmd0 waitUntilCompleted];
         if (ctx.fiPendingCmd1) [ctx.fiPendingCmd1 waitUntilCompleted];
+        for (int i = 0; i < RB_IOSURFACE_SLOTS; ++i) {
+            IOSurfaceRef s = [ctx ioSurfaceAtSlot:i];
+            if (s != NULL) {
+                rb_macos_iosurface_wait_ready((uintptr_t)s);
+            }
+        }
         [ctx releaseIoSurfaces];
         ctx.spatialScalerObj = nil;
         ctx.spatialScalerBgraObj = nil;
@@ -1447,6 +1571,7 @@ uintptr_t rb_macos_create_global_iosurface_bgra(
 
 void rb_macos_iosurface_release(uintptr_t ptr) {
     if (ptr != 0) {
+        rb_macos_iosurface_wait_ready(ptr);
         CFRelease((IOSurfaceRef)(void *)ptr);
     }
 }
@@ -1455,6 +1580,7 @@ bool rb_macos_iosurface_readback(uintptr_t ptr, uint32_t w, uint32_t h, uint8_t 
     if (ptr == 0 || !out_rgba || w == 0 || h == 0) {
         return false;
     }
+    rb_macos_iosurface_wait_ready(ptr);
     IOSurfaceRef surf = (IOSurfaceRef)(void *)ptr;
     if (IOSurfaceGetWidth(surf) < w || IOSurfaceGetHeight(surf) < h) {
         return false;
@@ -1623,25 +1749,30 @@ static bool rb_run_sr_command(
     }
     if (!prefer_native) {
         rb_readback_tex(cmd, finalTex, ctx.srReadbackBuf, out_w, out_h);
-    } else if (!ctx.device.hasUnifiedMemory) {
-        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-        [blit synchronizeResource:ioTex];
-        [blit endEncoding];
-    }
-    [cmd commit];
-    [cmd waitUntilCompleted];
-    if (cmd.status != MTLCommandBufferStatusCompleted) {
-        return false;
-    }
-
-    if (prefer_native) {
-        CFRetain(ioSurf);
-        if (out_io_surface) *out_io_surface = (uintptr_t)ioSurf;
-        if (out_io_slot) *out_io_slot = (uint32_t)ioSlot;
-    } else {
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) {
+            return false;
+        }
         memcpy(out_rgba, [ctx.srReadbackBuf contents], (size_t)out_w * (size_t)out_h * 4);
         if (out_io_surface) *out_io_surface = 0;
         if (out_io_slot) *out_io_slot = 0;
+    } else {
+        if (!ctx.device.hasUnifiedMemory) {
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            [blit synchronizeResource:ioTex];
+            [blit endEncoding];
+        }
+        uintptr_t trackedSurf = (uintptr_t)ioSurf;
+        uintptr_t cmdTag = (uintptr_t)(__bridge void *)cmd;
+        rb_track_iosurface_cmd(trackedSurf, cmd);
+        [cmd addCompletedHandler:^(__unused id<MTLCommandBuffer> done) {
+            rb_untrack_iosurface_cmd(trackedSurf, cmdTag);
+        }];
+        [cmd commit];
+        CFRetain(ioSurf);
+        if (out_io_surface) *out_io_surface = (uintptr_t)ioSurf;
+        if (out_io_slot) *out_io_slot = (uint32_t)ioSlot;
     }
     if (out_used_metalfx) *out_used_metalfx = usedMetalFx;
     return true;
@@ -2092,27 +2223,36 @@ bool rb_macos_fi_interp(
 
         if (!prefer_native) {
             rb_readback_tex(cmd, dstTex, ctx.fiReadbackBuf, w, h);
-        } else if (!ctx.device.hasUnifiedMemory) {
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-            [blit synchronizeResource:ioTex];
-            [blit endEncoding];
-        }
-        [cmd commit];
-        [cmd waitUntilCompleted];
-        if (cmd.status != MTLCommandBufferStatusCompleted) {
-            return false;
-        }
-        if (didEncodeFlow) {
-            ctx.fiFlowDirty = NO;
-        }
-        if (prefer_native) {
-            CFRetain(ioSurf);
-            if (out_io_surface) *out_io_surface = (uintptr_t)ioSurf;
-            if (out_io_slot) *out_io_slot = (uint32_t)ioSlot;
-        } else {
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            if (cmd.status != MTLCommandBufferStatusCompleted) {
+                return false;
+            }
+            if (didEncodeFlow) {
+                ctx.fiFlowDirty = NO;
+            }
             memcpy(out_rgba, [ctx.fiReadbackBuf contents], (size_t)w * (size_t)h * 4);
             if (out_io_surface) *out_io_surface = 0;
             if (out_io_slot) *out_io_slot = 0;
+        } else {
+            if (!ctx.device.hasUnifiedMemory) {
+                id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                [blit synchronizeResource:ioTex];
+                [blit endEncoding];
+            }
+            uintptr_t trackedSurf = (uintptr_t)ioSurf;
+            uintptr_t cmdTag = (uintptr_t)(__bridge void *)cmd;
+            rb_track_iosurface_cmd(trackedSurf, cmd);
+            [cmd addCompletedHandler:^(__unused id<MTLCommandBuffer> done) {
+                rb_untrack_iosurface_cmd(trackedSurf, cmdTag);
+            }];
+            [cmd commit];
+            if (didEncodeFlow) {
+                ctx.fiFlowDirty = NO;
+            }
+            CFRetain(ioSurf);
+            if (out_io_surface) *out_io_surface = (uintptr_t)ioSurf;
+            if (out_io_slot) *out_io_slot = (uint32_t)ioSlot;
         }
         return true;
     }
@@ -2159,6 +2299,7 @@ bool rb_macos_iosurface_probe_64x64(
         if (!ctx.probePixelBuf || !ctx.probeLumaBuf) return false;
 
         IOSurfaceRef surf = (IOSurfaceRef)io_surface_ptr;
+        rb_macos_iosurface_wait_ready(io_surface_ptr);
         id<MTLTexture> inTex = rb_wrap_iosurface_bgra_read(ctx.device, surf, w, h);
         if (!inTex) return false;
 

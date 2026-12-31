@@ -34,6 +34,11 @@ enum Source {
     Upload(Arc<Vec<u8>>),
     Native(gl::NativeTexture),
 }
+struct DirectJob {
+    src: Arc<Vec<u8>>,
+    dims: [i32; 2],
+    linear: bool,
+}
 struct Job {
     src: Source,
     dims: [i32; 2],
@@ -55,6 +60,11 @@ struct Pass {
     current: usize,
     cached: Option<Cube>,
     pending: Option<Job>,
+    direct: [gl::NativeTexture; 2],
+    direct_dims: [[i32; 2]; 2],
+    direct_linear: [bool; 2],
+    direct_idx: usize,
+    pending_direct: Option<DirectJob>,
 }
 thread_local! { static PASS:RefCell<Option<Pass>>=const{RefCell::new(None)}; }
 
@@ -79,11 +89,47 @@ pub(super) fn available() -> bool {
 pub(crate) fn flush() {
     PASS.with(|p| {
         if let Some(pass) = p.borrow_mut().as_mut() {
+            if let Some(djob) = pass.pending_direct.take() {
+                unsafe { pass.draw_direct(djob) }
+            }
             if let Some(job) = pass.pending.take() {
                 unsafe { pass.draw(job) }
             }
         }
     });
+}
+
+/// 桌面 Windows / Linux / 软解路径共用的持久化双纹理 GL 直呈，消除逐帧 `SharedPixelBuffer` 拷贝与纹理重建。
+pub(super) fn present_rgba(
+    data: &Arc<Vec<u8>>,
+    dims: [u32; 2],
+    linear: bool,
+) -> Option<slint::Image> {
+    let [w, h] = dims;
+    if w == 0 || h == 0 || w > i32::MAX as u32 || h > i32::MAX as u32 {
+        return None;
+    }
+    if data.len() < (w as usize).checked_mul(h as usize)?.checked_mul(4)? {
+        return None;
+    }
+    PASS.with(|p| {
+        let mut state = p.borrow_mut();
+        let pass = state.as_mut()?;
+        pass.pending = None;
+        pass.pending_direct = Some(DirectJob {
+            src: Arc::clone(data),
+            dims: [w as i32, h as i32],
+            linear,
+        });
+        let tex = pass.direct[1 - pass.direct_idx];
+        Some(
+            unsafe {
+                slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(tex.0, dims.into())
+            }
+            .origin(slint::BorrowedOpenGLTextureOrigin::TopLeft)
+            .build(),
+        )
+    })
 }
 
 pub(super) fn image(
@@ -111,6 +157,7 @@ pub(super) fn image(
     PASS.with(|p| {
         let mut state = p.borrow_mut();
         let pass = state.as_mut()?;
+        pass.pending_direct = None;
         pass.pending = Some(Job {
             src,
             dims: [w as i32, h as i32],
@@ -167,12 +214,85 @@ impl Pass {
             upload: g.create_texture()?,
             lut: g.create_texture()?,
             output: [g.create_texture()?, g.create_texture()?],
+            direct: [g.create_texture()?, g.create_texture()?],
+            direct_dims: [[0; 2]; 2],
+            direct_linear: [false, false],
+            direct_idx: 0,
+            pending_direct: None,
             g,
             dims: [[0; 2]; 2],
             current: 0,
             cached: None,
             pending: None,
         })
+    }
+
+    unsafe fn draw_direct(&mut self, job: DirectJob) {
+        let g = &self.g;
+        let get = |key| NonZeroU32::new(g.get_parameter_i32(key) as u32);
+        let active = g.get_parameter_i32(gl::ACTIVE_TEXTURE) as u32;
+        g.active_texture(gl::TEXTURE0);
+        let old2 = get(gl::TEXTURE_BINDING_2D).map(gl::NativeTexture);
+        let pbo = get(gl::PIXEL_UNPACK_BUFFER_BINDING).map(gl::NativeBuffer);
+        g.bind_buffer(gl::PIXEL_UNPACK_BUFFER, None);
+        let unpack = [
+            gl::UNPACK_ALIGNMENT,
+            gl::UNPACK_ROW_LENGTH,
+            gl::UNPACK_SKIP_PIXELS,
+            gl::UNPACK_SKIP_ROWS,
+            gl::UNPACK_IMAGE_HEIGHT,
+            gl::UNPACK_SKIP_IMAGES,
+        ];
+        let previous = unpack.map(|param| g.get_parameter_i32(param));
+        for key in unpack {
+            g.pixel_store_i32(key, if key == gl::UNPACK_ALIGNMENT { 1 } else { 0 })
+        }
+
+        self.direct_idx = 1 - self.direct_idx;
+        let slot = self.direct_idx;
+        let dst = self.direct[slot];
+        let [w, h] = job.dims;
+        g.bind_texture(gl::TEXTURE_2D, Some(dst));
+        if self.direct_dims[slot] != job.dims || self.direct_linear[slot] != job.linear {
+            let filter = if job.linear { gl::LINEAR } else { gl::NEAREST } as i32;
+            g.tex_parameter_i32(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, filter);
+            g.tex_parameter_i32(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, filter);
+            g.tex_parameter_i32(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE as i32);
+            g.tex_parameter_i32(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE as i32);
+            self.direct_linear[slot] = job.linear;
+        }
+        if self.direct_dims[slot] == job.dims {
+            g.tex_sub_image_2d(
+                gl::TEXTURE_2D,
+                0,
+                0,
+                0,
+                w,
+                h,
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                gl::PixelUnpackData::Slice(&job.src),
+            );
+        } else {
+            g.tex_image_2d(
+                gl::TEXTURE_2D,
+                0,
+                gl::RGBA8 as i32,
+                w,
+                h,
+                0,
+                gl::RGBA,
+                gl::UNSIGNED_BYTE,
+                Some(&job.src),
+            );
+            self.direct_dims[slot] = job.dims;
+        }
+        g.bind_texture(gl::TEXTURE_2D, old2);
+        g.active_texture(active);
+        g.bind_buffer(gl::PIXEL_UNPACK_BUFFER, pbo);
+        for (key, v) in unpack.into_iter().zip(previous) {
+            g.pixel_store_i32(key, v);
+        }
     }
 
     unsafe fn draw(&mut self, job: Job) {
@@ -343,7 +463,14 @@ impl Pass {
 impl Drop for Pass {
     fn drop(&mut self) {
         unsafe {
-            for t in [self.lut, self.upload, self.output[0], self.output[1]] {
+            for t in [
+                self.lut,
+                self.upload,
+                self.output[0],
+                self.output[1],
+                self.direct[0],
+                self.direct[1],
+            ] {
                 self.g.delete_texture(t)
             }
             self.g.delete_framebuffer(self.fbo);
@@ -422,6 +549,19 @@ fn gl_color_upload_and_native_texture_match() {
         assert_eq!(gray[0], gray[1]);
         assert_eq!(gray[1], gray[2]);
         assert_eq!(gray[3], 255);
+
+        let raw = Arc::new(vec![11u8, 22, 33, 255, 44, 55, 66, 255, 77, 88, 99, 255, 110, 120, 130, 255]);
+        pass.draw_direct(DirectJob {
+            src: raw.clone(),
+            dims: [2, 2],
+            linear: false,
+        });
+        pass.draw_direct(DirectJob {
+            src: raw,
+            dims: [2, 2],
+            linear: true,
+        });
+        assert_eq!(pass.g.get_error(), gl::NO_ERROR);
     }
     gl_frontend::take_frontend_and_teardown();
 }
