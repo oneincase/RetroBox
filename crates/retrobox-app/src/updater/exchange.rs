@@ -113,21 +113,29 @@ pub fn restore_update(current: &Path, recovery: &Path) -> io::Result<()> {
         ));
     }
     let record = fs::File::open(recovery.join("exchange-v1"))?;
-    let mut attempts = 0u32;
-    loop {
-        match record.try_lock() {
-            Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) if attempts < 100 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(5));
+    retry_lock(|| record.try_lock(), std::thread::sleep)?;
+    restore_locked(current, recovery, &record)
+}
+
+fn retry_lock(
+    mut try_lock: impl FnMut() -> Result<(), fs::TryLockError>,
+    mut wait: impl FnMut(std::time::Duration),
+) -> io::Result<()> {
+    for attempt in 0..=100 {
+        match try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) if attempt < 100 => {
+                wait(std::time::Duration::from_millis(5));
             }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(io::Error::from(io::ErrorKind::WouldBlock));
-            }
+            Err(fs::TryLockError::WouldBlock) => return Err(io::ErrorKind::WouldBlock.into()),
             Err(fs::TryLockError::Error(err)) => return Err(err),
         }
     }
-    let saved = std::io::read_to_string(&record)?;
+    unreachable!()
+}
+
+fn restore_locked(current: &Path, recovery: &Path, record: &fs::File) -> io::Result<()> {
+    let saved = std::io::read_to_string(record)?;
     let previous = recovery.join("previous");
     let live = identity(current)?;
     let other = identity(&previous)?;
@@ -142,6 +150,83 @@ pub fn restore_update(current: &Path, recovery: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retries_only_contention_and_stops_at_budget() {
+        let mut waits = 0;
+        let err = retry_lock(
+            || Err(fs::TryLockError::WouldBlock),
+            |delay| {
+                assert_eq!(delay, std::time::Duration::from_millis(5));
+                waits += 1;
+            },
+        )
+        .unwrap_err();
+        assert_eq!(waits, 100);
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        let err = retry_lock(
+            || {
+                Err(fs::TryLockError::Error(
+                    io::ErrorKind::PermissionDenied.into(),
+                ))
+            },
+            |_| panic!("unexpected retry"),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn releases_contended_record_and_rechecks_identity_after_wait() {
+        for replace in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let current = root.path().join("live");
+            let recovery = root.path().join(".retrobox-rollback-test");
+            let previous = recovery.join("previous");
+            fs::create_dir(&recovery).unwrap();
+            fs::write(&current, b"new").unwrap();
+            fs::write(&previous, b"old").unwrap();
+            let path = recovery.join("exchange-v1");
+            fs::write(
+                &path,
+                format!(
+                    "{} {}\n",
+                    identity(&previous).unwrap(),
+                    identity(&current).unwrap()
+                ),
+            )
+            .unwrap();
+            let owner = fs::File::open(&path).unwrap();
+            owner.try_lock().unwrap();
+            let record = fs::File::open(&path).unwrap();
+            let mut waited = false;
+            retry_lock(
+                || record.try_lock(),
+                |_| {
+                    assert!(!waited);
+                    waited = true;
+                    if replace {
+                        fs::rename(&current, root.path().join("moved")).unwrap();
+                        fs::write(&current, b"other").unwrap();
+                    }
+                    owner.unlock().unwrap();
+                },
+            )
+            .unwrap();
+            assert!(waited);
+            let result = restore_locked(&current, &recovery, &record);
+            if replace {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("installation changed"));
+                assert_eq!(fs::read(current).unwrap(), b"other");
+            } else {
+                result.unwrap();
+                assert_eq!(fs::read(current).unwrap(), b"old");
+            }
+        }
+    }
+
     #[test]
     fn interruption_either_side_of_exchange_is_recoverable_once() {
         for swapped in [false, true] {
