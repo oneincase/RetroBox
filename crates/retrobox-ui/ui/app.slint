@@ -880,10 +880,31 @@ export component AppWindow inherits Window {
     public function focus-home() { keyboard-focus.focus(); text-edit-active = false; }
 
     pure function game-key(k: string) -> string {
-        return k == Key.Return ? "enter" : k == Key.Backspace ? "backspace" :
-            k == Key.Space ? "space" : k == Key.Tab ? "tab" :
-            k == Key.UpArrow ? "up" : k == Key.DownArrow ? "down" :
-            k == Key.LeftArrow ? "left" : k == Key.RightArrow ? "right" : k;
+        return k == Key.Return ? "enter"
+            : k == Key.Backspace ? "backspace"
+            : k == Key.Space ? "space"
+            : k == Key.Tab ? "tab"
+            : k == Key.UpArrow ? "up"
+            : k == Key.DownArrow ? "down"
+            : k == Key.LeftArrow ? "left"
+            : k == Key.RightArrow ? "right"
+            : k == Key.Shift ? "shift"
+            : k == Key.ShiftR ? "rshift"
+            : k == Key.Control ? "ctrl"
+            : k == Key.ControlR ? "rctrl"
+            : k == Key.Alt ? "alt"
+            : k == Key.AltGr ? "ralt"
+            : k == Key.CapsLock ? "capslock"
+            : k == Key.Delete ? "delete"
+            : k == Key.Insert ? "insert"
+            : k == Key.Home ? "home"
+            : k == Key.End ? "end"
+            : k == Key.PageUp ? "pageup"
+            : k == Key.PageDown ? "pagedown"
+            : k == Key.F1 ? "f1" : k == Key.F2 ? "f2" : k == Key.F3 ? "f3" : k == Key.F4 ? "f4"
+            : k == Key.F5 ? "f5" : k == Key.F6 ? "f6" : k == Key.F7 ? "f7" : k == Key.F8 ? "f8"
+            : k == Key.F9 ? "f9" : k == Key.F10 ? "f10" : k == Key.F11 ? "f11" : k == Key.F12 ? "f12"
+            : k;
     }
 
     pure function key-name(k: string) -> string {
@@ -903,6 +924,7 @@ export component AppWindow inherits Window {
         if low == root.ui-key-l2 { return "trigger-left"; }
         if low == root.ui-key-r2 { return "trigger-right"; }
         if root.ui-key-a == "enter" && k == Key.Space { return "confirm"; }
+        if root.ui-key-b == "escape" && k == Key.Backspace { return "back"; }
         if root.ui-key-x == "x" && low == "f" { return "secondary"; }
         if root.ui-key-y == "v" && low == "y" { return "tertiary"; }
         if k == Key.Backspace { return "backspace"; }
@@ -1968,6 +1990,8 @@ export component AppWindow inherits Window {
                 psv-rear-touch: root.psv-rear-touch;
                 core-has-motion: root.core-has-motion;
                 right-stick-tilt-active: root.right-stick-tilt-active;
+                scope-supports-kb-callback: root.scope-supports-kb-callback;
+                keyboard-passthrough: root.keyboard-passthrough;
                 external-strip-hover: root.mac-lights-hovered;
                 use-mac-traffic-lights: root.use-mac-traffic-lights;
                 strip-hovered <=> root.playing-strip-hover;
@@ -1975,6 +1999,7 @@ export component AppWindow inherits Window {
                 set-mouse-motion(x, y, on) => { root.set-mouse-motion(x, y, on); }
                 trigger-motion-shake => { root.trigger-motion-shake(); }
                 toggle-right-stick-tilt => { root.toggle-right-stick-tilt(); }
+                toggle-keyboard-passthrough => { root.toggle-keyboard-passthrough(); }
                 virtual-input(bit, down) => { root.virtual-input(bit, down); }
                 focus-game => { keyboard-focus.focus(); }
                 toggle-pause => { root.toggle-pause(); }

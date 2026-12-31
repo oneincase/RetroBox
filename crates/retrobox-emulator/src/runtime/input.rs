@@ -295,6 +295,9 @@ pub struct InputPoller {
     scoped_keys: BTreeMap<String, BTreeMap<String, String>>,
     scoped_pads: BTreeMap<String, BTreeMap<String, String>>,
     active_platform: String,
+    keyboard_passthrough: bool,
+    flash_pad_keys: std::collections::BTreeSet<String>,
+    last_p1_pad_virt_buttons: u16,
     motion: MotionEngine,
     rumble_enabled: bool,
     suppress_keyboard_callback: bool,
@@ -325,6 +328,9 @@ impl InputPoller {
             scoped_keys: BTreeMap::new(),
             scoped_pads: BTreeMap::new(),
             active_platform: String::new(),
+            keyboard_passthrough: false,
+            flash_pad_keys: std::collections::BTreeSet::new(),
+            last_p1_pad_virt_buttons: 0,
             motion: MotionEngine::default(),
             rumble_enabled: true,
             suppress_keyboard_callback: false,
@@ -357,6 +363,9 @@ impl InputPoller {
             scoped_keys: BTreeMap::new(),
             scoped_pads: BTreeMap::new(),
             active_platform: String::new(),
+            keyboard_passthrough: false,
+            flash_pad_keys: std::collections::BTreeSet::new(),
+            last_p1_pad_virt_buttons: 0,
             motion: MotionEngine::default(),
             rumble_enabled: true,
             suppress_keyboard_callback: false,
@@ -368,6 +377,14 @@ impl InputPoller {
 
     pub fn set_suppress_keyboard_callback(&mut self, suppress: bool) {
         self.suppress_keyboard_callback = suppress;
+    }
+
+    pub fn set_keyboard_passthrough(&mut self, enabled: bool) {
+        self.keyboard_passthrough = enabled;
+    }
+
+    pub fn keyboard_passthrough(&self) -> bool {
+        self.keyboard_passthrough
     }
 
     pub fn set_rumble_enabled(&mut self, enabled: bool) {
@@ -610,6 +627,10 @@ impl InputPoller {
 
     pub fn set_active_platform(&mut self, platform: impl Into<String>) {
         self.active_platform = platform.into();
+        self.keyboard_passthrough =
+            crate::keymap::default_keyboard_passthrough(&self.active_platform);
+        self.flash_pad_keys.clear();
+        self.last_p1_pad_virt_buttons = 0;
     }
 
     pub fn set_virtual_button(&mut self, bit: u8, pressed: bool) {
@@ -938,8 +959,15 @@ impl InputPoller {
             for key in self.held_keys.keys() {
                 crate::libretro::send_keyboard_event(false, key);
             }
+            for key in &self.flash_pad_keys {
+                if !self.held_keys.contains_key(key) {
+                    crate::libretro::send_keyboard_event(false, key);
+                }
+            }
         }
         self.held_keys.clear();
+        self.flash_pad_keys.clear();
+        self.last_p1_pad_virt_buttons = 0;
         self.virtual_buttons = 0;
         self.pending_kb = 0;
         self.pending_virt = 0;
@@ -1011,26 +1039,97 @@ impl InputPoller {
         self.clear_desktop();
     }
 
-    /// 纯单核心键盘映射（互不继承全局/其它核心），并在允许时同步直传 core keyboard callback。
-    pub fn set_keyboard_key_for(&mut self, platform: &str, key: &str, pressed: bool) {
-        let key = key.to_ascii_lowercase();
-        if pressed {
+    fn resolve_keyboard_callback_key(&self, platform: &str, raw_key: &str) -> String {
+        if platform == "flash" {
+            if self.keyboard_passthrough {
+                if raw_key.len() == 1 && raw_key.is_ascii() {
+                    return raw_key.to_owned();
+                }
+                return raw_key.to_ascii_lowercase();
+            }
             let overrides = self
                 .scoped_keys
                 .get(platform)
                 .unwrap_or_else(|| empty_binding_map());
-            let bit = crate::keymap::keyboard_mask(platform, &key, overrides);
-            self.pending_kb |= bit;
-            if !self.suppress_keyboard_callback {
-                crate::libretro::send_keyboard_event(true, &key);
-            }
-            self.held_keys.insert(key, bit);
-        } else {
-            self.held_keys.remove(&key);
-            if !self.suppress_keyboard_callback {
-                crate::libretro::send_keyboard_event(false, &key);
+            if let Some(mapped) = crate::keymap::resolve_flash_mapped_key(raw_key, overrides) {
+                return mapped.to_owned();
             }
         }
+        raw_key.to_ascii_lowercase()
+    }
+
+    /// 纯单核心键盘映射（互不继承全局/其它核心），并在允许时同步直传 core keyboard callback。
+    /// 返回实际派发给核心键盘回调的归一化键名。
+    pub fn set_keyboard_key_for(&mut self, platform: &str, key: &str, pressed: bool) -> String {
+        let cb_key = self.resolve_keyboard_callback_key(platform, key);
+        let lookup_key = key.to_ascii_lowercase();
+        let passthrough_flash = platform == "flash" && self.keyboard_passthrough;
+        if pressed {
+            let bit = if passthrough_flash {
+                0
+            } else {
+                let overrides = self
+                    .scoped_keys
+                    .get(platform)
+                    .unwrap_or_else(|| empty_binding_map());
+                crate::keymap::keyboard_mask(platform, &lookup_key, overrides)
+            };
+            self.pending_kb |= bit;
+            if !self.suppress_keyboard_callback {
+                crate::libretro::send_keyboard_event(true, &cb_key);
+            }
+            self.held_keys.insert(cb_key.clone(), bit);
+        } else {
+            self.held_keys.remove(&cb_key);
+            if !self.suppress_keyboard_callback {
+                crate::libretro::send_keyboard_event(false, &cb_key);
+            }
+        }
+        cb_key
+    }
+
+    /// 将 Flash 平台上的物理手柄 / 虚拟按键状态边沿转换为 Ruffle 可识别的键盘事件列表。
+    pub(crate) fn sync_flash_pad_keys(&mut self) -> Vec<(bool, String)> {
+        let overrides = self
+            .scoped_keys
+            .get("flash")
+            .unwrap_or_else(|| empty_binding_map());
+        let mut desired = std::collections::BTreeSet::new();
+        let buttons = self.last_p1_pad_virt_buttons;
+        for bit in 0..16u8 {
+            if (buttons & (1u16 << bit)) != 0 {
+                if let Some(k) = crate::keymap::flash_key_for_bit(bit, overrides) {
+                    desired.insert(k);
+                }
+            }
+        }
+        let mut events = Vec::new();
+        for old in &self.flash_pad_keys {
+            if !desired.contains(old)
+                && !self
+                    .held_keys
+                    .keys()
+                    .any(|hk| hk.eq_ignore_ascii_case(old))
+            {
+                events.push((false, old.clone()));
+            }
+        }
+        for next in &desired {
+            if !self.flash_pad_keys.contains(next)
+                && !self
+                    .held_keys
+                    .keys()
+                    .any(|hk| hk.eq_ignore_ascii_case(next))
+            {
+                events.push((true, next.clone()));
+            }
+        }
+        self.flash_pad_keys = desired;
+        events
+    }
+
+    pub(crate) fn drain_flash_pad_keys(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.flash_pad_keys).into_iter().collect()
     }
 
     pub fn netplay_port_inputs(
@@ -1085,18 +1184,35 @@ impl InputPoller {
             .fold(std::mem::take(&mut self.pending_kb), |mask, bit| mask | bit);
         let virt_extra = self.virtual_buttons | std::mem::take(&mut self.pending_virt);
         let right_stick_as_motion = self.motion.right_stick_as_motion();
+        let analog_to_dpad = !crate::keymap::core_profile(platform).has_analog_sticks;
+        let stick_dz = self.deadzone.clamp(0.05, 0.85);
         let mut out =
             [crate::libretro::ControllerInput::default(); MAX_CONTROLLER_PORTS];
         for (idx, dst) in out.iter_mut().enumerate() {
             let slot = &mut self.pad_slots[idx];
             let raw = slot.raw_buttons | std::mem::take(&mut slot.pending_buttons);
-            let pad_bits = resolve_gamepad_bits(platform, raw, pad_overrides);
+            let mut pad_bits = resolve_gamepad_bits(platform, raw, pad_overrides);
+            if analog_to_dpad {
+                if slot.lx <= -stick_dz {
+                    pad_bits |= 1 << crate::keymap::BIT_LEFT;
+                } else if slot.lx >= stick_dz {
+                    pad_bits |= 1 << crate::keymap::BIT_RIGHT;
+                }
+                if slot.ly >= stick_dz {
+                    pad_bits |= 1 << crate::keymap::BIT_UP;
+                } else if slot.ly <= -stick_dz {
+                    pad_bits |= 1 << crate::keymap::BIT_DOWN;
+                }
+            }
             let kb_for_port = if self.keyboard_port == Some(idx as u8) {
                 kb_extra
             } else {
                 0
             };
             let virt_for_port = if idx == 0 { virt_extra } else { 0 };
+            if idx == 0 {
+                self.last_p1_pad_virt_buttons = pad_bits | virt_for_port;
+            }
             dst.buttons = pad_bits | (kb_for_port as u16) | virt_for_port;
             dst.lx = normalize_axis_with_deadzone(slot.lx, self.deadzone, false);
             dst.ly = normalize_axis_with_deadzone(slot.ly, self.deadzone, true);
@@ -1424,21 +1540,82 @@ fn quick_pad_tap_survives_both_sampling_stages_without_leaking_pause_chord() {
     slot.press(Button::South, true, false);
     slot.raw_buttons = 0;
     slot.lx = 1.0;
-    buffer.update(input.poll_ports("nes"));
+    buffer.update(input.poll_ports("wiiu"));
     input.pad_slots[2].lx = 0.0;
-    buffer.update(input.poll_ports("nes"));
+    buffer.update(input.poll_ports("wiiu"));
     let frame = buffer.sample();
     assert_eq!(frame[0].buttons, 0);
     assert_eq!(frame[2].buttons, 1);
     assert_eq!(frame[2].lx, 0);
     assert_eq!(buffer.sample()[2].buttons, 0);
     input.pad_slots[1].press(Button::East, true, false);
-    buffer.update(input.poll_ports("nes"));
+    buffer.update(input.poll_ports("wiiu"));
     assert_eq!(buffer.sample()[1].buttons, 1 << 8);
-    buffer.update(input.poll_ports("nes"));
+    buffer.update(input.poll_ports("wiiu"));
     input.clear_desktop();
-    buffer.update(input.poll_ports("nes"));
+    buffer.update(input.poll_ports("wiiu"));
     assert_eq!(buffer.sample()[1].buttons, 0);
+}
+
+#[test]
+fn left_stick_synthesizes_dpad_only_on_non_analog_platforms() {
+    let mut poller = InputPoller::new_headless();
+    poller.pad_slots[0].lx = 0.9;
+    poller.pad_slots[0].ly = 0.9; // gilrs up = +1.0
+    // NES / Arcade (no analog sticks): Left Stick drives D-Pad Up + Right
+    let nes = poller.poll_ports("nes")[0];
+    assert_eq!(
+        nes.buttons,
+        (1 << crate::keymap::BIT_UP) | (1 << crate::keymap::BIT_RIGHT)
+    );
+    let arcade = poller.poll_ports("arcade")[0];
+    assert_eq!(
+        arcade.buttons,
+        (1 << crate::keymap::BIT_UP) | (1 << crate::keymap::BIT_RIGHT)
+    );
+    // Wii U / PS2 (analog sticks): Left Stick stays purely analog, zero D-Pad leak
+    let wiiu = poller.poll_ports("wiiu")[0];
+    assert_eq!(wiiu.buttons, 0);
+    assert!(wiiu.lx > 20_000 && wiiu.ly < -20_000);
+}
+
+#[test]
+fn flash_defaults_to_direct_keyboard_and_synthesizes_gamepad_keys() {
+    let mut poller = InputPoller::new_headless();
+    poller.set_active_platform("flash");
+    assert!(poller.keyboard_passthrough());
+
+    // Direct keyboard passthrough: Shift & uppercase pass through verbatim without retro joypad bits
+    assert_eq!(poller.set_keyboard_key_for("flash", "shift", true), "shift");
+    assert_eq!(poller.set_keyboard_key_for("flash", "A", true), "A");
+    assert_eq!(poller.poll_ports("flash")[0].buttons, 0);
+    assert_eq!(poller.set_keyboard_key_for("flash", "A", false), "A");
+    assert_eq!(poller.set_keyboard_key_for("flash", "shift", false), "shift");
+
+    // Gamepad on Flash: Left Stick Up + South -> emits ("up", "space") key events
+    poller.pad_slots[0].ly = 0.9;
+    poller.pad_slots[0].raw_buttons = button_bit(Button::South);
+    let _ = poller.poll_ports("flash");
+    let pressed = poller.sync_flash_pad_keys();
+    assert!(pressed.contains(&(true, "up".to_owned())));
+    assert!(pressed.contains(&(true, "space".to_owned())));
+
+    // Releasing gamepad emits matching key-up events
+    poller.pad_slots[0].ly = 0.0;
+    poller.pad_slots[0].raw_buttons = 0;
+    let _ = poller.poll_ports("flash");
+    let released = poller.sync_flash_pad_keys();
+    assert!(released.contains(&(false, "up".to_owned())));
+    assert!(released.contains(&(false, "space".to_owned())));
+
+    // Turning off direct keyboard translates custom Flash remaps to canonical Flash keys
+    poller.set_keyboard_passthrough(false);
+    poller.set_scoped_bindings(
+        BTreeMap::from([("flash".into(), BTreeMap::from([("up".into(), "w".into())]))]),
+        BTreeMap::new(),
+    );
+    assert_eq!(poller.set_keyboard_key_for("flash", "w", true), "up");
+    assert_eq!(poller.set_keyboard_key_for("flash", "w", false), "up");
 }
 
 #[test]

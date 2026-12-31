@@ -5489,3 +5489,87 @@ fn small_pack_list_reaches_last_row_and_reclaims_space_on_collapse() {
     click(164.);
     assert_eq!(*hit.borrow(), "pack-group/0");
 }
+
+#[test]
+fn flash_direct_keyboard_passthrough_routes_full_pc_keys_and_strip_toggle() {
+    let ui = window();
+    let keys = Rc::new(RefCell::new(Vec::<(String, bool)>::new()));
+    ui.on_keyboard_input({
+        let keys = keys.clone();
+        move |k, down| keys.borrow_mut().push((k.to_string(), down))
+    });
+    let shakes = Rc::new(Cell::new(0u32));
+    ui.on_trigger_motion_shake({
+        let shakes = shakes.clone();
+        move || shakes.set(shakes.get() + 1)
+    });
+    let kb_toggles = Rc::new(Cell::new(0u32));
+    ui.on_toggle_keyboard_passthrough({
+        let weak = ui.as_weak();
+        let c = kb_toggles.clone();
+        move || {
+            c.set(c.get() + 1);
+            let ui = weak.unwrap();
+            ui.set_keyboard_passthrough(!ui.get_keyboard_passthrough());
+        }
+    });
+
+    ui.set_current_page("playing".into());
+    ui.set_current_game_title("Alien Hominid (Flash)".into());
+    ui.set_current_game_platform("FLASH".into());
+    ui.set_scope_supports_kb_callback(true);
+    ui.set_keyboard_passthrough(true);
+    ui.set_core_has_motion(true);
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(500.0, 16.0),
+    });
+    settle();
+    snapshot(&ui, "playing-flash-direct-kb-strip");
+
+    let send_key = |k: SharedString| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: k.clone() });
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text: k });
+    };
+    send_key(Key::Shift.into());
+    send_key(Key::Control.into());
+    send_key(Key::Alt.into());
+    send_key(Key::Delete.into());
+    send_key(Key::Home.into());
+    send_key(Key::End.into());
+    send_key(Key::PageUp.into());
+    send_key(Key::PageDown.into());
+    send_key(Key::F1.into());
+    send_key(Key::F7.into());
+    send_key(Key::F12.into());
+    settle();
+
+    let pressed: Vec<String> = keys
+        .borrow()
+        .iter()
+        .filter(|(_, down)| *down)
+        .map(|(k, _)| k.clone())
+        .collect();
+    assert_eq!(
+        pressed,
+        vec![
+            "shift", "ctrl", "alt", "delete", "home", "end", "pageup", "pagedown", "f1", "f7",
+            "f12"
+        ],
+        "PlayingPage must forward full PC keys verbatim and skip F7 motion hijack in direct KB mode"
+    );
+    assert_eq!(
+        shakes.get(),
+        0,
+        "F7 must not hijack Flash keyboard passthrough for motion shake"
+    );
+
+    // Toggling Direct KB from playing state updates state cleanly
+    ui.invoke_toggle_keyboard_passthrough();
+    assert_eq!(kb_toggles.get(), 1);
+    assert!(!ui.get_keyboard_passthrough());
+
+    // Narrow playing window hides center title cleanly without overlapping controls
+    ui.window().set_size(slint::PhysicalSize::new(760, 480));
+    settle();
+    snapshot(&ui, "playing-flash-direct-kb-narrow");
+}

@@ -48,6 +48,8 @@ export component PlayingPage inherits Rectangle {
     in property <bool> psv-rear-touch: false;
     in property <bool> core-has-motion: false;
     in property <bool> right-stick-tilt-active: false;
+    in property <bool> scope-supports-kb-callback: false;
+    in property <bool> keyboard-passthrough: false;
     in property <bool> external-strip-hover: false;
     in property <bool> use-mac-traffic-lights: true;
     in-out property <bool> strip-hovered: false;
@@ -56,6 +58,7 @@ export component PlayingPage inherits Rectangle {
     callback set-mouse-motion(float, float, bool);
     callback trigger-motion-shake();
     callback toggle-right-stick-tilt();
+    callback toggle-keyboard-passthrough();
     callback virtual-input(int, bool);
     callback focus-game();
     callback toggle-pause();
@@ -73,6 +76,7 @@ export component PlayingPage inherits Rectangle {
 
     property <bool> caption-hovered: false;
     property <bool> screen-btn-hovered: false;
+    property <bool> kb-btn-hovered: false;
     property <bool> shake-btn-hovered: false;
     property <bool> tilt-btn-hovered: false;
     property <bool> motion-btn-hovered: root.shake-btn-hovered || root.tilt-btn-hovered;
@@ -85,6 +89,7 @@ export component PlayingPage inherits Rectangle {
         || mute-btn.has-hover
         || speed-btn.has-hover
         || shot-btn.has-hover
+        || kb-btn-hovered
         || screen-btn-hovered
         || motion-btn-hovered
         || save-exit-btn.has-hover
@@ -290,6 +295,24 @@ export component PlayingPage inherits Rectangle {
                     Icon { x: 8px; y: 8px; width: 18px; height: 18px; name: "camera"; }
                     shot-btn := TouchArea { mouse-cursor: pointer; clicked => { root.take-screenshot(); } }
                 }
+                if root.scope-supports-kb-callback : Rectangle {
+                    width: kb-btn-lbl.preferred-width + 18px; height: 34px; border-radius: 10px;
+                    background: root.keyboard-passthrough ? #06B6D430 : (kb-btn-ta.has-hover ? #FFFFFF24 : #FFFFFF12);
+                    border-width: 1px; border-color: root.keyboard-passthrough ? #22D3EE : Theme.border-subtle;
+                    kb-btn-lbl := Text {
+                        x: 9px; height: parent.height;
+                        text: root.keyboard-passthrough
+                            ? UiText.tx(is-english, "Direct KB: ON", "键盘直连: 开")
+                            : UiText.tx(is-english, "Direct KB: OFF", "键盘直连: 关");
+                        color: root.keyboard-passthrough ? #67E8F9 : Theme.text-secondary;
+                        font-size: Theme.font-meta; font-weight: 700; vertical-alignment: center;
+                    }
+                    kb-btn-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { root.kb-btn-hovered = self.has-hover; }
+                        clicked => { root.focus-game(); root.toggle-keyboard-passthrough(); }
+                    }
+                }
                 if UiText.supports-screen-switch(root.current-game-platform) : Rectangle {
                     width: Math.max(76px, screen-btn-lbl.preferred-width + 20px); height: 34px; border-radius: 10px;
                     background: screen-layout-btn.has-hover ? #FFFFFF24 : #FFFFFF12;
@@ -343,8 +366,12 @@ export component PlayingPage inherits Rectangle {
                 }
             }
             Text {
-                x: Math.max(root.use-mac-traffic-lights ? 344px : 260px, left-controls.x + left-controls.width + 16px);
-                width: Math.max(40px, parent.width - (root.use-mac-traffic-lights ? 64px : 172px) - self.x);
+                property <length> title-x: Math.max(root.use-mac-traffic-lights ? 344px : 260px, left-controls.x + left-controls.width + 16px);
+                property <length> right-reserve: root.use-mac-traffic-lights ? 64px : 172px;
+                property <length> avail-w: parent.width - self.right-reserve - self.title-x;
+                visible: self.avail-w >= 64px;
+                x: self.title-x;
+                width: Math.max(0px, self.avail-w);
                 height: parent.height;
                 text: root.current-game-title + (root.current-game-platform != "" ? "  ·  " + root.current-game-platform : "");
                 color: Theme.text-secondary; font-size: Theme.font-small; font-weight: 600;

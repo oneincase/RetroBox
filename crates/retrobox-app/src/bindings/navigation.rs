@@ -95,14 +95,19 @@ pub(super) fn sync_input_runtime(rt: &mut Runtime, prefs: &AppPrefs) {
     rt.input.set_keyboard_port(prefs.keyboard_port);
     rt.input.set_ui_pad_scope(&prefs.ui_pad_scope);
     if !rt.platform.is_empty() {
+        let profile = core_profile(&rt.platform);
         let cfg = prefs.scoped_inputs.get(&rt.platform);
         let mode = cfg
             .and_then(|c| c.motion_mode.as_deref())
             .map(MotionInputMode::from_str)
             .unwrap_or(MotionInputMode::MouseHotkey);
         let sens = cfg.and_then(|c| c.motion_sensitivity).unwrap_or(100) as f32 / 100.0;
+        let kb_passthrough = cfg
+            .and_then(|c| c.keyboard_passthrough)
+            .unwrap_or(profile.default_keyboard_passthrough);
         rt.input.set_motion_mode(mode);
         rt.input.set_motion_sensitivity(sens);
+        rt.input.set_keyboard_passthrough(kb_passthrough);
     }
 }
 
@@ -582,7 +587,10 @@ pub(crate) fn publish_key_bindings(
     ui.set_scope_supports_motion(profile.supports_motion || runtime_motion);
     ui.set_scope_has_rumble(profile.supports_rumble);
     ui.set_scope_supports_kb_callback(profile.supports_keyboard_callback);
-    ui.set_keyboard_passthrough(cfg.and_then(|c| c.keyboard_passthrough).unwrap_or(false));
+    ui.set_keyboard_passthrough(
+        cfg.and_then(|c| c.keyboard_passthrough)
+            .unwrap_or(profile.default_keyboard_passthrough),
+    );
     ui.set_scope_is_ps(matches!(scope.as_str(), "ps1" | "ps2" | "psp" | "psv"));
     ui.set_motion_mode(
         cfg.and_then(|c| c.motion_mode.as_deref())
@@ -1428,13 +1436,58 @@ pub(super) fn bind_navigation_and_settings(
         let root = root.to_path_buf();
         move || {
             let Some(ui) = ui_handle.upgrade() else { return };
-            let scope = scope_id(&ui);
+            let in_live_play = ui.get_current_page() == "playing" && !ui.get_pause_input_open();
+            let scope = if in_live_play {
+                let plat = runtime.borrow().platform.clone();
+                if plat.is_empty() { scope_id(&ui) } else { plat }
+            } else {
+                scope_id(&ui)
+            };
+            let profile = core_profile(&scope);
+            let default_on = profile.default_keyboard_passthrough;
             let mut guard = prefs.lock().unwrap();
-            let cfg = guard.scoped_inputs.entry(scope.clone()).or_default();
-            let next = !cfg.keyboard_passthrough.unwrap_or(false);
-            cfg.keyboard_passthrough = Some(next);
-            let rt = runtime.borrow();
-            publish_key_bindings(&ui, &guard, Some(&rt));
+            let cur = guard
+                .scoped_inputs
+                .get(&scope)
+                .and_then(|c| c.keyboard_passthrough)
+                .unwrap_or(default_on);
+            let next = !cur;
+            if next == default_on {
+                if let Some(cfg) = guard.scoped_inputs.get_mut(&scope) {
+                    cfg.keyboard_passthrough = None;
+                    if cfg.is_default_clean() {
+                        guard.scoped_inputs.remove(&scope);
+                    }
+                }
+            } else {
+                guard
+                    .scoped_inputs
+                    .entry(scope.clone())
+                    .or_default()
+                    .keyboard_passthrough = Some(next);
+            }
+            let mut rt = runtime.borrow_mut();
+            sync_input_runtime(&mut rt, &guard);
+            if in_live_play {
+                ui.set_keyboard_passthrough(next);
+                let en = ui.get_is_english();
+                ui.set_toast(
+                    if next {
+                        if en {
+                            "Direct keyboard: ON (Esc opens menu)"
+                        } else {
+                            "键盘直连已开启（按 Esc 打开菜单）"
+                        }
+                    } else if en {
+                        "Direct keyboard: OFF (custom mappings active)"
+                    } else {
+                        "键盘直连已关闭（按自定义键位映射）"
+                    }
+                    .into(),
+                );
+            } else {
+                publish_key_bindings(&ui, &guard, Some(&rt));
+            }
             guard.save_async(root.clone());
         }
     });
@@ -1652,4 +1705,37 @@ fn mapper_previews_swaps_before_saving_and_resets_only_the_selected_device() {
     assert_eq!((p.buttons, p.ry), (0, 32767));
     ui.invoke_reset_key_bindings();
     assert!(!prefs.lock().unwrap().scoped_inputs.contains_key("wiiu"));
+
+    // Flash 默认开启键盘直连（keyboard_passthrough == true），且支持完整 12 键映射与运行时同步
+    rt.borrow_mut().clear_controls();
+    rt.borrow_mut().platform = "flash".into();
+    sync_input_runtime(&mut rt.borrow_mut(), &prefs.lock().unwrap());
+    ui.set_input_platform("flash".into());
+    {
+        let rt_ref = rt.borrow();
+        publish_key_bindings(&ui, &prefs.lock().unwrap(), Some(&rt_ref));
+    }
+    assert!(ui.get_scope_supports_kb_callback());
+    assert!(
+        ui.get_keyboard_passthrough(),
+        "Flash must default to direct keyboard passthrough ON"
+    );
+    assert!(rt.borrow().input.keyboard_passthrough());
+    assert_eq!(ui.get_key_bindings().row_count(), 12);
+    assert!(!ui.get_input_platform_customized());
+
+    // 切换回非默认直连开关时会落盘，切回默认 true 时自动清理冗余项
+    {
+        let mut guard = prefs.lock().unwrap();
+        guard
+            .scoped_inputs
+            .entry("flash".into())
+            .or_default()
+            .keyboard_passthrough = Some(false);
+        sync_input_runtime(&mut rt.borrow_mut(), &guard);
+        assert!(!rt.borrow().input.keyboard_passthrough());
+        guard.scoped_inputs.remove("flash");
+        sync_input_runtime(&mut rt.borrow_mut(), &guard);
+        assert!(rt.borrow().input.keyboard_passthrough());
+    }
 }

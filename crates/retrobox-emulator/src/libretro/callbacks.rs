@@ -623,37 +623,102 @@ pub fn apply_sensor_states(sensors: &[SensorState; MAX_CONTROLLER_PORTS]) {
 /// 把桌面键盘事件派发给核心注册的键盘回调（RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK）。
 /// ruffle 的 Flash Key 事件只走这个回调（不走 joypad input_state），不派发则
 /// 游戏有画面但按键无反应。未注册回调（多数核心）时是 no-op。
-pub fn send_keyboard_event(down: bool, key: &str) {
-    // RETROK_*（与 SDL keycode 一致）
+pub fn map_key_to_retrok(key: &str) -> Option<(u32, u32, u16)> {
+    // RETROK_*（与 SDL / libretro.h keycode 一致）
     const RETROK_BACKSPACE: u32 = 8;
     const RETROK_TAB: u32 = 9;
     const RETROK_RETURN: u32 = 13;
     const RETROK_ESCAPE: u32 = 27;
     const RETROK_SPACE: u32 = 32;
+    const RETROK_DELETE: u32 = 127;
     const RETROK_UP: u32 = 273;
     const RETROK_DOWN: u32 = 274;
     const RETROK_RIGHT: u32 = 275;
     const RETROK_LEFT: u32 = 276;
+    const RETROK_INSERT: u32 = 277;
+    const RETROK_HOME: u32 = 278;
+    const RETROK_END: u32 = 279;
+    const RETROK_PAGEUP: u32 = 280;
+    const RETROK_PAGEDOWN: u32 = 281;
+    const RETROK_F1: u32 = 282;
+    const RETROK_F2: u32 = 283;
+    const RETROK_F3: u32 = 284;
+    const RETROK_F4: u32 = 285;
+    const RETROK_F5: u32 = 286;
+    const RETROK_F6: u32 = 287;
+    const RETROK_F7: u32 = 288;
+    const RETROK_F8: u32 = 289;
+    const RETROK_F9: u32 = 290;
+    const RETROK_F10: u32 = 291;
+    const RETROK_F11: u32 = 292;
+    const RETROK_F12: u32 = 293;
+    const RETROK_CAPSLOCK: u32 = 301;
+    const RETROK_RSHIFT: u32 = 303;
+    const RETROK_LSHIFT: u32 = 304;
+    const RETROK_RCTRL: u32 = 305;
+    const RETROK_LCTRL: u32 = 306;
+    const RETROK_RALT: u32 = 307;
+    const RETROK_LALT: u32 = 308;
+    const RETROKMOD_SHIFT: u16 = 0x0001;
+
     let lower = key.to_ascii_lowercase();
-    let (code, character): (u32, u32) = match lower.as_str() {
-        "up" => (RETROK_UP, 0),
-        "down" => (RETROK_DOWN, 0),
-        "left" => (RETROK_LEFT, 0),
-        "right" => (RETROK_RIGHT, 0),
-        "enter" => (RETROK_RETURN, b'\n' as u32),
-        "backspace" => (RETROK_BACKSPACE, 0),
-        "tab" => (RETROK_TAB, b'\t' as u32),
-        "escape" => (RETROK_ESCAPE, 0),
-        "space" | " " => (RETROK_SPACE, RETROK_SPACE),
+    let mapped = match lower.as_str() {
+        "up" => (RETROK_UP, 0, 0),
+        "down" => (RETROK_DOWN, 0, 0),
+        "left" => (RETROK_LEFT, 0, 0),
+        "right" => (RETROK_RIGHT, 0, 0),
+        "enter" | "return" => (RETROK_RETURN, b'\n' as u32, 0),
+        "backspace" => (RETROK_BACKSPACE, 0, 0),
+        "tab" => (RETROK_TAB, b'\t' as u32, 0),
+        "escape" | "esc" => (RETROK_ESCAPE, 0, 0),
+        "space" | " " => (RETROK_SPACE, RETROK_SPACE, 0),
+        "delete" | "del" => (RETROK_DELETE, 0, 0),
+        "insert" => (RETROK_INSERT, 0, 0),
+        "home" => (RETROK_HOME, 0, 0),
+        "end" => (RETROK_END, 0, 0),
+        "pageup" => (RETROK_PAGEUP, 0, 0),
+        "pagedown" => (RETROK_PAGEDOWN, 0, 0),
+        "capslock" => (RETROK_CAPSLOCK, 0, 0),
+        "shift" | "lshift" => (RETROK_LSHIFT, 0, RETROKMOD_SHIFT),
+        "rshift" => (RETROK_RSHIFT, 0, RETROKMOD_SHIFT),
+        "ctrl" | "control" | "lctrl" => (RETROK_LCTRL, 0, 0),
+        "rctrl" => (RETROK_RCTRL, 0, 0),
+        "alt" | "lalt" => (RETROK_LALT, 0, 0),
+        "ralt" | "altgr" => (RETROK_RALT, 0, 0),
+        "f1" => (RETROK_F1, 0, 0),
+        "f2" => (RETROK_F2, 0, 0),
+        "f3" => (RETROK_F3, 0, 0),
+        "f4" => (RETROK_F4, 0, 0),
+        "f5" => (RETROK_F5, 0, 0),
+        "f6" => (RETROK_F6, 0, 0),
+        "f7" => (RETROK_F7, 0, 0),
+        "f8" => (RETROK_F8, 0, 0),
+        "f9" => (RETROK_F9, 0, 0),
+        "f10" => (RETROK_F10, 0, 0),
+        "f11" => (RETROK_F11, 0, 0),
+        "f12" => (RETROK_F12, 0, 0),
         other if other.len() == 1 => {
-            let ch = other.as_bytes()[0] as u32;
-            (ch, ch)
+            let orig = key.as_bytes()[0];
+            let low = other.as_bytes()[0];
+            let mods = if orig.is_ascii_uppercase() {
+                RETROKMOD_SHIFT
+            } else {
+                0
+            };
+            (low as u32, orig as u32, mods)
         }
-        _ => return,
+        _ => return None,
+    };
+    Some(mapped)
+}
+
+pub fn send_keyboard_event(down: bool, key: &str) {
+    let Some((code, character, mods)) = map_key_to_retrok(key) else {
+        return;
     };
     let cb = *session().keyboard_callback.lock().unwrap();
     if let Some(f) = cb {
-        unsafe { f(down, code, character, 0) };
+        unsafe { f(down, code, character, mods) };
     }
 }
 
@@ -913,5 +978,21 @@ mod arcade_error_tests {
         assert_eq!(accepted, 2);
         let taken = std::mem::take(&mut callbacks().lock().unwrap().audio_samples);
         assert_eq!(taken, batch);
+    }
+
+
+    #[test]
+    fn keyboard_callback_maps_full_pc_keys_for_flash() {
+        assert_eq!(map_key_to_retrok("shift"), Some((304, 0, 0x0001)));
+        assert_eq!(map_key_to_retrok("rshift"), Some((303, 0, 0x0001)));
+        assert_eq!(map_key_to_retrok("ctrl"), Some((306, 0, 0)));
+        assert_eq!(map_key_to_retrok("alt"), Some((308, 0, 0)));
+        assert_eq!(map_key_to_retrok("delete"), Some((127, 0, 0)));
+        assert_eq!(map_key_to_retrok("home"), Some((278, 0, 0)));
+        assert_eq!(map_key_to_retrok("f1"), Some((282, 0, 0)));
+        assert_eq!(map_key_to_retrok("f12"), Some((293, 0, 0)));
+        assert_eq!(map_key_to_retrok("A"), Some((b'a' as u32, b'A' as u32, 0x0001)));
+        assert_eq!(map_key_to_retrok("a"), Some((b'a' as u32, b'a' as u32, 0)));
+        assert_eq!(map_key_to_retrok("space"), Some((32, 32, 0)));
     }
 }

@@ -657,13 +657,20 @@ impl Runtime {
 
     /// 失焦、暂停或重置时同时释放核心直通键和两条模拟路径的待采样按键。
     pub fn clear_controls(&mut self) {
+        let flash_keys = self.input.drain_flash_pad_keys();
         if let Some(remote) = &self.remote {
             for key in self.input.held_keys() {
+                remote.push_key_event(false, key);
+            }
+            for key in &flash_keys {
                 remote.push_key_event(false, key);
             }
             remote.clear_ports();
         }
         if let Some(sim) = &self.sim {
+            for key in &flash_keys {
+                sim.send_keyboard_event(false, key);
+            }
             sim.clear_ports();
         }
         self.input.clear_desktop();
@@ -671,10 +678,10 @@ impl Runtime {
 
     /// 当前平台的默认键盘键位（基线 + 平台专属键）。
     pub fn set_keyboard_key(&mut self, key: &str, pressed: bool) {
-        self.input.set_keyboard_key_for(&self.platform, key, pressed);
+        let cb_key = self.input.set_keyboard_key_for(&self.platform, key, pressed);
         if !self.is_lan_match() {
             if let Some(remote) = &self.remote {
-                remote.push_key_event(pressed, key);
+                remote.push_key_event(pressed, &cb_key);
             }
         }
     }
@@ -1217,6 +1224,11 @@ impl Runtime {
         }
         let lan_match = self.is_lan_match();
         let ports = self.input.poll_ports(&self.platform);
+        let flash_key_events = if self.platform == "flash" && !lan_match {
+            self.input.sync_flash_pad_keys()
+        } else {
+            Vec::new()
+        };
         let point = if lan_match {
             None
         } else {
@@ -1225,6 +1237,9 @@ impl Runtime {
         if let Some(remote) = self.remote.clone() {
             if remote.is_sim_active() {
                 if !lan_match {
+                    for (down, key) in &flash_key_events {
+                        remote.push_key_event(*down, key);
+                    }
                     remote.send_inputs(&ports, point);
                     if remote.sensor_active_mask() != 0 {
                         let sensors = self.input.step_motion();
@@ -1252,6 +1267,9 @@ impl Runtime {
             }
         }
         if let Some(sim) = self.sim.take() {
+            for (down, key) in &flash_key_events {
+                sim.send_keyboard_event(*down, key);
+            }
             sim.send_inputs(ports, point);
             if crate::libretro::sensor_active_mask() != 0 {
                 let sensors = self.input.step_motion();

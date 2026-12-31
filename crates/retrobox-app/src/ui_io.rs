@@ -1309,22 +1309,25 @@ impl Session {
                     None
                 };
                 {
+                    let profile = retrobox_emulator::keymap::core_profile(&entry.platform);
                     let cfg = input_config.as_ref();
                     let mode = cfg
                         .and_then(|c| c.motion_mode.as_deref())
                         .map(retrobox_emulator::runtime::MotionInputMode::from_str)
                         .unwrap_or(retrobox_emulator::runtime::MotionInputMode::MouseHotkey);
                     let sens = cfg.and_then(|c| c.motion_sensitivity).unwrap_or(100) as f32 / 100.0;
+                    let kb_passthrough = cfg
+                        .and_then(|c| c.keyboard_passthrough)
+                        .unwrap_or(profile.default_keyboard_passthrough);
                     let mut rt = runtime.borrow_mut();
                     rt.input.set_motion_mode(mode);
                     rt.input.set_motion_sensitivity(sens);
-                    ui.set_keyboard_passthrough(
-                        cfg.and_then(|c| c.keyboard_passthrough).unwrap_or(false),
-                    );
+                    rt.input.set_keyboard_passthrough(kb_passthrough);
+                    ui.set_scope_supports_kb_callback(profile.supports_keyboard_callback);
+                    ui.set_keyboard_passthrough(kb_passthrough);
                     ui.set_right_stick_tilt_active(rt.input.is_right_stick_tilt_active());
                     ui.set_core_has_motion(
-                        retrobox_emulator::keymap::core_profile(&entry.platform).supports_motion
-                            || rt.sensor_active_mask() != 0,
+                        profile.supports_motion || rt.sensor_active_mask() != 0,
                     );
                 }
                 ui.set_game_frame(slint::Image::default());
