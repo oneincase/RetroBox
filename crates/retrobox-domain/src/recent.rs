@@ -16,28 +16,89 @@ pub struct HomeRecentMeta<'a> {
     pub numbered_duplicate: bool,
 }
 
-/// 剥离标题中的括号附注（如地区、版本、语言、分盘、重复编号 `(USA)`、`[v1.2]`、`（汉化）`、`(1)`）。
-fn strip_bracketed_groups(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut stack: Vec<char> = Vec::new();
-    for ch in raw.chars() {
-        match ch {
-            '(' => stack.push(')'),
-            '[' => stack.push(']'),
-            '{' => stack.push('}'),
-            '（' => stack.push('）'),
-            '【' => stack.push('】'),
-            ')' | ']' | '}' | '）' | '】' if stack.last() == Some(&ch) => {
-                stack.pop();
-            }
-            _ if stack.is_empty() => out.push(ch),
-            _ => {}
+// Only known suffixes are metadata. Keep subtitles, chapters and unknown groups.
+fn is_metadata(raw: &str) -> bool {
+    let tag = raw.trim().to_ascii_lowercase();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let version = |s: &str| s.split('.').all(digits);
+    if tag.len() <= 2 && digits(&tag) && tag != "0" {
+        return true;
+    }
+    if ["rev ", "version ", "ver ", "v"]
+        .iter()
+        .any(|prefix| tag.strip_prefix(prefix).is_some_and(version))
+    {
+        return true;
+    }
+    if let Some((name, n)) = tag.split_once(' ') {
+        if matches!(name, "disc" | "disk" | "cd" | "side") && is_disc_index_token(n) {
+            return true;
         }
     }
-    if stack.is_empty() {
-        out
-    } else {
-        raw.to_owned()
+    is_combined_disc_token(&tag)
+        || tag.split([',', '/']).all(|part| {
+            matches!(
+                part.trim(),
+                "usa"
+                    | "us"
+                    | "europe"
+                    | "eu"
+                    | "japan"
+                    | "jp"
+                    | "world"
+                    | "china"
+                    | "cn"
+                    | "korea"
+                    | "kr"
+                    | "asia"
+                    | "taiwan"
+                    | "tw"
+                    | "uk"
+                    | "australia"
+                    | "en"
+                    | "ja"
+                    | "zh"
+                    | "fr"
+                    | "de"
+                    | "es"
+                    | "it"
+                    | "ko"
+                    | "pt"
+                    | "ru"
+                    | "中文版"
+                    | "中文"
+                    | "汉化"
+                    | "汉化版"
+                    | "简体中文"
+                    | "繁体中文"
+                    | "日版"
+                    | "美版"
+                    | "欧版"
+            )
+        })
+}
+
+fn strip_metadata_suffixes(mut title: &str) -> &str {
+    loop {
+        title = title.trim_end();
+        let Some((open, close)) = [
+            ('(', ')'),
+            ('[', ']'),
+            ('{', '}'),
+            ('（', '）'),
+            ('【', '】'),
+        ]
+        .into_iter()
+        .find(|&(_, close)| title.ends_with(close)) else {
+            return title;
+        };
+        let Some((base, tag)) = title.strip_suffix(close).unwrap().rsplit_once(open) else {
+            return title;
+        };
+        if base.trim().is_empty() || !is_metadata(tag) {
+            return title;
+        }
+        title = base;
     }
 }
 
@@ -97,8 +158,8 @@ fn strip_trailing_disc_tokens(tokens: &mut Vec<String>) {
 
 /// 生成用于主页同游戏去重的规范化标题键（保留数字续作差异，忽略括号版本/地区/分盘后缀）。
 pub fn canonical_game_title(title: &str) -> String {
-    let stripped = strip_bracketed_groups(title);
-    let mut tokens = normalize_tokens(&stripped);
+    let stripped = strip_metadata_suffixes(title);
+    let mut tokens = normalize_tokens(stripped);
     strip_trailing_disc_tokens(&mut tokens);
     if tokens.is_empty() {
         tokens = normalize_tokens(title);
@@ -198,7 +259,7 @@ pub fn select_home_recent_indices<T>(
         }
     }
     let mut winners: Vec<Candidate<'_>> = best_by_game.into_values().collect();
-    winners.sort_by(|a, b| {
+    let order = |a: &Candidate, b: &Candidate| {
         b.meta
             .last_played
             .cmp(&a.meta.last_played)
@@ -206,8 +267,12 @@ pub fn select_home_recent_indices<T>(
             .then_with(|| a.meta.title.cmp(b.meta.title))
             .then_with(|| a.meta.unique_hint.cmp(b.meta.unique_hint))
             .then_with(|| a.index.cmp(&b.index))
-    });
-    winners.truncate(limit);
+    };
+    if winners.len() > limit {
+        winners.select_nth_unstable_by(limit, order);
+        winners.truncate(limit);
+    }
+    winners.sort_unstable_by(order);
     winners.into_iter().map(|c| c.index).collect()
 }
 
@@ -335,6 +400,23 @@ mod tests {
             small_ids,
             vec!["mario-new", "mario-gb", "zelda-unplayed-new"]
         );
+    }
+
+    #[test]
+    fn preserve_subtitles_and_only_strip_known_suffixes() {
+        for (a, b) in [
+            ("Game (Part I)", "Game (Part II)"),
+            ("Game [DLC]", "Game"),
+            ("Game（外传）", "Game"),
+            ("Game (USA) Story", "Game Story"),
+        ] {
+            assert_ne!(canonical_game_title(a), canonical_game_title(b));
+        }
+        assert_eq!(
+            canonical_game_title("Game (Part I) (USA) [v1.2] (Disc 2)"),
+            "game part i"
+        );
+        assert_eq!(canonical_game_title("Game (En,Fr)（汉化） (1)"), "game");
     }
 
     #[test]
