@@ -29,8 +29,8 @@
 | 架构层 | 负责模块 | 最优选择准则 | UI 展示口径 |
 |---|---|---|---|
 | **1. 核心渲染层（Core）** | `retrobox-emulator` ([`render_fit.rs`](../crates/retrobox-emulator/src/libretro/render_fit.rs)) | 由 `(platform_id, HostOs, 运行时能力探针)` 选择最适配的图形后端与核心选项，避免盲目应答核心不支持的接口 | `PerfHud` 主徽标区分 `Vulkan`、`OpenGL`、`软渲染 · Metal` / `软渲染 · wgpu` / `软件` |
-| **2. 显示与增强层（Enhance）** | `retrobox-video` ([`enhance/mod.rs`](../crates/retrobox-video/src/enhance/mod.rs)、[`graphics/gpu.rs`](../crates/retrobox-video/src/graphics/gpu.rs)) | macOS/iOS 优先 `MacosEnhancementBackend`（MetalFX Spatial + Metal 光流/像素艺术）；Windows/Linux 保持 `PortableWgpuBackend` 原生选卡（Win 保留 DX12/Vulkan 自动择优，不强锁单一后端） | 增强子徽标独立展示 `MetalFX` / `Metal Pixel` / `wgpu SR` / `CPU SR` / `原生缩放` |
-| **3. UI 合成层（UI）** | `retrobox-app` ([`main.rs`](../crates/retrobox-app/src/main.rs)) + `Slint` | Windows 按 `WGL 3.3 -> 4.1 -> 软件` 探测保护；macOS/Linux 走平台稳定合成路径 | — |
+| **2. 显示与增强层（Enhance）** | `retrobox-video` ([`enhance/mod.rs`](../crates/retrobox-video/src/enhance/mod.rs)、[`graphics/gpu.rs`](../crates/retrobox-video/src/graphics/gpu.rs)) + Android [`gles_presenter.rs`](../crates/retrobox-android/src/gles_presenter.rs) | macOS 优先 `MacosEnhancementBackend`（MetalFX + 异步 `IOSurface` 命令跟踪）；Win/Linux `PortableWgpuBackend`（双 `MAP_READ` staging 异步流水 + 缓冲池）；Android 优先 FemtoVG OpenGL ES `#version 100` FBO/直呈（含 `AHardwareBuffer` `EGLImageKHR` 直采）+ 退游 `release_sentinel` 回收 | 增强子徽标独立展示 `MetalFX` / `Metal Pixel` / `wgpu SR` / `CPU SR` / `原生缩放` |
+| **3. UI 合成层（UI）** | `retrobox-app` ([`main.rs`](../crates/retrobox-app/src/main.rs)、[`color_gl.rs`](../crates/retrobox-app/src/graphics/color_gl.rs)) / `retrobox-android` + `Slint` | Windows 按 `WGL 3.3 -> 4.1 -> 软件` 探测保护，无色彩变换走双纹理 `glTexSubImage2D` 直呈；macOS 走 `IOSurface` blit；Android 走 FemtoVG GLES 借用纹理直呈与 `source-clip-*` 零拷贝回退 | — |
 
 ---
 
@@ -38,11 +38,11 @@
 
 | 宿主 OS | 核心侧可用硬件后端 | 显示增强最优栈 | 特殊环境与加载约束 |
 |---|---|---|---|
-| **macOS** | `Metal (cemu 离屏 IOSurface)`、`Vulkan (MoltenVK)`、`OpenGL Core <= 4.1`、`OpenGL 2.1 Compat` | Metal / MetalFX (`apple.metalfx`) | 1. OpenGL 封顶 `4.1`，**严禁**对需 GL `4.2+`（PCSX2）或 GLSL `430`/`4.3+`（Citra）的核心返回 OpenGL 上下文；<br>2. `--retrobox-core-worker` 必须随 `RETROBOX_VULKAN_LIBRARY` 同步向 `DYLD_FALLBACK_LIBRARY_PATH` 注入 sidecar `libMoltenVK.dylib` 所在目录，保证自行 `dlopen("libMoltenVK.dylib")` 的核心（如 PCSX2 `Vulkan` / PPSSPP）复用同一份 MoltenVK 镜像；<br>3. Cemu 原生 Metal 经 `SHM_SLOT_IOSURFACE_ID=0xFE` 零拷贝透传，保留 `RETROBOX_WIIU_METAL_SHM=1`（Step 2 SHM）与 `RETROBOX_WIIU_BACKEND=vulkan` 回退 |
-| **Windows** | `Vulkan`、`OpenGL Core (按需 3.3/4.2/4.3)`、`OpenGL Compat` *(未来可选扩展 `D3D11/D3D12`)* | `wgpu` 原生优先 `DX12 > Vulkan` | WGL 启动严格探测 `wglCreateContextAttribsARB`，拒绝静默降级至 Legacy WGL 2.1 满足 Core 请求 |
-| **Linux** | `Vulkan (Mesa/NVK)`、`OpenGL Core/Compat`（动态 `libEGL.so.1`） | `wgpu`（Vulkan） | `probe_modern_egl_context` 必须严格绑定 `EGL_OPENGL_API` 并校验 `GL_MAJOR_VERSION/MINOR_VERSION`，禁止静默退到 GLES 误导桌面 Core 选型 |
+| **macOS** | `Metal (cemu 离屏 IOSurface)`、`Vulkan (MoltenVK)`、`OpenGL Core <= 4.1`、`OpenGL 2.1 Compat` | Metal / MetalFX (`apple.metalfx`) | 1. OpenGL 封顶 `4.1`，**严禁**对需 GL `4.2+`（PCSX2）或 GLSL `430`/`4.3+`（Citra）的核心返回 OpenGL 上下文；<br>2. `--retrobox-core-worker` 必须随 `RETROBOX_VULKAN_LIBRARY` 同步向 `DYLD_FALLBACK_LIBRARY_PATH` 注入 sidecar `libMoltenVK.dylib` 所在目录，保证自行 `dlopen("libMoltenVK.dylib")` 的核心（如 PCSX2 `Vulkan` / PPSSPP）复用同一份 MoltenVK 镜像；<br>3. Cemu 原生 Metal 经 `SHM_SLOT_IOSURFACE_ID=0xFE` 零拷贝透传，`prefer_native` 走命令跟踪表 + `rb_macos_iosurface_wait_ready` 异步完成 |
+| **Windows** | `Vulkan`、`OpenGL Core (按需 3.3/4.2/4.3)`、`OpenGL Compat` *(未来可选扩展 `D3D11/D3D12`)* | `wgpu` 原生优先 `DX12 > Vulkan` + `color_gl` 双纹理直呈 | WGL 启动严格探测 `wglCreateContextAttribsARB`，拒绝静默降级至 Legacy WGL 2.1；`gl_frontend` 启用双 PBO 异步回读；Win32 高精度定时 + 重叠管道事件 |
+| **Linux** | `Vulkan (Mesa/NVK)`、`OpenGL Core/Compat`（动态 `libEGL.so.1`） | `wgpu`（Vulkan 双 staging 异步）+ `color_gl` 双纹理直呈 | `probe_modern_egl_context` 必须严格绑定 `EGL_OPENGL_API` 并校验 `GL_MAJOR_VERSION/MINOR_VERSION`，禁止静默退到 GLES 误导桌面 Core 选型；`gl_frontend` 启用双 PBO 异步回读 |
 | **iOS (v0.3)** | `Vulkan (MoltenVK)` | Metal / MetalFX | 无桌面 OpenGL Core；无 Vulkan 仅走支持 SW 的核心 |
-| **Android / HarmonyOS (v0.3)** | `Vulkan`、`OpenGL ES 3.x` | 平台原生增强（`SGSR` / `AFME` / `XEngine`）+ `wgpu` / CPU | 按核心权重配置（例：N64 默认优先 GLES / GLideN64，高端 Vulkan 设备可切 ParaLLEl-RDP） |
+| **Android / HarmonyOS** | `Vulkan`（支持 `AHardwareBuffer` 零拷贝）、`OpenGL ES 3.x`（双 PBO 异步） | OpenGL ES `#version 100` FBO（14 种滤镜/UV 裁切/色彩 + `EGL_image_external` 直采）+ `source-clip-*` 回退 | Vulkan 协商优先尝试开启 `VK_ANDROID_external_memory_android_hardware_buffer`，4 槽 AHB 环经 `vkCmdCopyImage` / `vkCmdBlitImage` + `NativeSurfaceLease` 直交 Slint GLES 上屏，保留 CPU `hw_buf_pool` + AArch64 NEON 与 ADPF + `ThermalGovernor` 分级回退 |
 
 ---
 
