@@ -217,6 +217,46 @@ class PreReleaseAcceptTests(unittest.TestCase):
                     accept.check_macos_dist(dist, "0.3.1", macos_signing="notarized",
                                             app_commit="52005488af4b2cf3")
 
+    def test_crossover_requires_both_checks_and_never_kills_bottle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "cores").mkdir()
+            (root / "Shared").mkdir()
+            for name in ["wine", "wineserver", "RetroBox.exe"]:
+                (root / name).write_bytes(b"MZ")
+            for i in range(26):
+                (root / "cores" / f"{i}_libretro.dll").write_bytes(b"MZ")
+
+            def check(key="KEY", strict=False):
+                return accept.check_windows_crossover(root, "0.3.1", key, "Shared", root, root, strict)
+
+            with patch.object(accept.py_platform, "system", return_value="Darwin"), patch.object(
+                    accept.subprocess, "run") as run:
+                for key in ["", "KEY"]:
+                    self.assertEqual(check(key)[0], "PENDING")
+                    self.assertEqual(check(key, True)[0], "FAIL")
+                smoke = root / "runtime_smoke.exe"
+                smoke.write_bytes(b"MZ")
+                self.assertEqual(check(" ")[0], "PENDING")
+                self.assertEqual(check("", True)[0], "FAIL")
+                for artifact in [root / "RetroBox.exe", root / "cores/1_libretro.dll", smoke]:
+                    artifact.write_bytes(b"")
+                    with self.assertRaisesRegex(RuntimeError, "Empty"):
+                        check()
+                    artifact.write_bytes(b"MZ")
+                run.assert_not_called()
+                ok = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+                bad = subprocess.CompletedProcess([], 1, stdout="", stderr="error")
+                for results, message in [([bad], "verify-release-build"), ([ok, bad], "runtime_smoke"),
+                                         ([ok, ok], "summary")]:
+                    run.reset_mock()
+                    run.side_effect = results
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        check()
+                    self.assertEqual(run.call_count, len(results))
+                    for call in run.call_args_list:
+                        self.assertEqual(call.args[0][0], str(root / "wine"))
+
     def test_host_path_to_wine_and_crossover_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

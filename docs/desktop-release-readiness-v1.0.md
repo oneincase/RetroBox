@@ -13,7 +13,7 @@
 
 1. 在可信的 Apple Silicon 主分支检出上运行 [ci-macos-local.sh](../prototype/scripts/ci-macos-local.sh)。默认只在本机执行 Rust 1.97.1 严格检查和全量测试。推送后用 `prototype/scripts/ci-macos-local.sh status` 将结果写回同一提交。没有常驻自托管运行器，外部 PR 不在个人 Mac 执行。
 2. 冻结提交后、触发标签或手动发布前，在本机运行统一预发布验收入口 `python3 prototype/scripts/pre_release_accept.py --mode full`（校验四端 [核心版本锁](../prototype/scripts/core-release-v1.json) 完整性与草稿可用性、5 项 Python 门禁测试、`check-docs.py`、Shell/`actionlint`、Rust `-D warnings` 检查与全量测试、macOS 26 核心 ABI 探针、WebDAV HTTPS 轮换，并支持 `--macos-dist`、`--macos-signing private|notarized`、`--windows-crossover-dir`、`--skip-linux`、`--android-dir`、`--android-serial` 与 `--manifest` 串接成品包与升级验签），再运行 `prototype/scripts/ci-macos-local.sh stage 0.3.1`（先由 `core_release.py macos` 暂存锁定的 macOS 核心与 `freebios`，再执行严格检查与打包，Beta 使用完整版本名）。要求 Apple Silicon、Rust、Xcode 命令行工具、gh 和已锁定的 macOS 核心归档。脚本从干净提交打包并校验两个成品、内置更新公钥及签名，发布清单再由 [`sign-release-manifest.py`](../prototype/scripts/sign-release-manifest.py) `--verify --dist-dir ... --require-all-artifacts` 复验七项产物。另核对实际证书与公证状态（当前私签构建通过 `--macos-signing private`）。
-   - 验收结束不会关闭整个 Bottle。
+   - 指定 `--windows-crossover-dir` 时，暂存目录需包含非空的 `RetroBox.exe`、26 个核心 DLL 和 `runtime_smoke.exe`。通过 `--pubkey-b64` 或 `RETROBOX_UPDATE_PUBKEY_B64` 提供公钥。缺公钥或探针时，快速模式记录 `PENDING`，完整模式记录 `FAIL`。两项验证均通过才记为 `PASS`。验收结束不会关闭整个 Bottle。
    - `--macos-signing notarized` 对解包的应用执行 `spctl -a -vvv -t execute`。发布签收仍需核对实际公证记录。
 3. 脚本将两个包与来源记录存入 `stage-macos-版本-完整提交号` 草稿。该草稿仅用于交接，禁止公开。发布任务在 Linux 上核对唯一草稿、目标提交、三个文件名、长度、SHA-256、锁文件和 ZIP 核心清单。缺包或不匹配立即报告失败。Windows 与 Linux 直接复用 [RetroBoxCore 归档](../prototype/CORES.md)，核对核心提交和归档摘要。发布完成且复核后清理交接草稿。
 4. 推送、PR 和联合发布均不请求托管 Mac。只有手动选择 CI 的 include_macos 或核心任务的 macos、all 才会请求托管 Mac，默认 remote 只构建 Windows 和 Linux 核心。

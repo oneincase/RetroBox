@@ -409,7 +409,7 @@ def _run_crossover_cmd(cx_bin, bottle, bottle_dir, cmd_args, extra_env=None, tim
 
 
 def check_windows_crossover(win_dir, version, pubkey_b64="", bottle="RetroBoxQA",
-                            cx_bin=CROSSOVER_BIN, bottles_root=CROSSOVER_BOTTLES_ROOT):
+                            cx_bin=CROSSOVER_BIN, bottles_root=CROSSOVER_BOTTLES_ROOT, strict=False):
     if py_platform.system() != "Darwin":
         return "PENDING", f"CrossOver runner requires macOS; current host is {py_platform.system()}"
     win_path = Path(win_dir).expanduser().resolve()
@@ -419,6 +419,20 @@ def check_windows_crossover(win_dir, version, pubkey_b64="", bottle="RetroBoxQA"
     dlls = list((win_path / "cores").glob("*_libretro.dll"))
     if len(dlls) != 26:
         raise RuntimeError(f"Expected 26 Windows *_libretro.dll cores in {win_path / 'cores'}, found {len(dlls)}")
+    for path in [exe, *dlls]:
+        if not path.is_file() or not path.stat().st_size:
+            raise RuntimeError(f"Empty or invalid Windows artifact: {path}")
+    smoke_exe = win_path / "runtime_smoke.exe"
+    missing = []
+    if not pubkey_b64.strip():
+        missing.append("--pubkey-b64")
+    if not smoke_exe.is_file():
+        missing.append("runtime_smoke.exe")
+    elif not smoke_exe.stat().st_size:
+        raise RuntimeError("Empty runtime_smoke.exe")
+    if missing:
+        return ("FAIL" if strict else "PENDING"), "CrossOver requires " + " and ".join(missing)
+
     wine_bin = Path(cx_bin) / "wine"
     bottle_dir = Path(bottles_root).expanduser().resolve() / bottle
     if not wine_bin.is_file():
@@ -430,35 +444,28 @@ def check_windows_crossover(win_dir, version, pubkey_b64="", bottle="RetroBoxQA"
     win_root = host_path_to_wine(win_path, bottle_dir)
     notes = [f"bottle={bottle}", f"{len(dlls)} DLLs"]
     # The bottle may already host other programs. Only wait for our own processes.
-    if pubkey_b64:
-        vr = _run_crossover_cmd(
-            cx_bin, bottle, bottle_dir,
-            [win_exe, "--verify-release-build", version, pubkey_b64],
-            timeout=120,
-        )
-        if vr.returncode != 0:
-            raise RuntimeError(f"Windows --verify-release-build failed: {(vr.stderr or vr.stdout)[-1000:]}")
-        notes.append("release-pubkey=verified")
-    else:
-        notes.append("release-pubkey=not-checked")
+    vr = _run_crossover_cmd(
+        cx_bin, bottle, bottle_dir,
+        [win_exe, "--verify-release-build", version, pubkey_b64],
+        timeout=120,
+    )
+    if vr.returncode != 0:
+        raise RuntimeError(f"Windows --verify-release-build failed: {(vr.stderr or vr.stdout)[-1000:]}")
+    notes.append("release-pubkey=verified")
 
-    smoke_exe = win_path / "runtime_smoke.exe"
-    if smoke_exe.is_file():
-        win_smoke = host_path_to_wine(smoke_exe, bottle_dir)
-        smoke = _run_crossover_cmd(
-            cx_bin, bottle, bottle_dir,
-            [win_smoke, "all_bundled_cores_pass_abi_and_loader_probe", "--ignored", "--nocapture"],
-            extra_env={"RETROBOX_CORE_DIR": win_root},
-            timeout=180,
-        )
-        if smoke.returncode != 0:
-            raise RuntimeError(f"CrossOver runtime_smoke failed: {(smoke.stderr or smoke.stdout)[-1500:]}")
-        _, passed, failed, _ = summarize_cargo_test_output(smoke.stdout)
-        if passed < 1 or failed != 0:
-            raise RuntimeError(f"Unexpected CrossOver runtime_smoke summary: passed={passed}, failed={failed}")
-        notes.append("abi-probe=ok")
-    else:
-        notes.append("abi-probe=skipped(no runtime_smoke.exe)")
+    win_smoke = host_path_to_wine(smoke_exe, bottle_dir)
+    smoke = _run_crossover_cmd(
+        cx_bin, bottle, bottle_dir,
+        [win_smoke, "all_bundled_cores_pass_abi_and_loader_probe", "--ignored", "--nocapture"],
+        extra_env={"RETROBOX_CORE_DIR": win_root},
+        timeout=180,
+    )
+    if smoke.returncode != 0:
+        raise RuntimeError(f"CrossOver runtime_smoke failed: {(smoke.stderr or smoke.stdout)[-1500:]}")
+    _, passed, failed, _ = summarize_cargo_test_output(smoke.stdout)
+    if passed < 1 or failed != 0:
+        raise RuntimeError(f"Unexpected CrossOver runtime_smoke summary: passed={passed}, failed={failed}")
+    notes.append("abi-probe=ok")
     return "PASS", ", ".join(notes)
 
 
@@ -603,7 +610,7 @@ def run_acceptance(args):
 
     if args.windows_crossover_dir:
         _record(results, "windows-crossover", lambda: check_windows_crossover(
-            args.windows_crossover_dir, version, args.pubkey_b64, args.windows_crossover_bottle))
+            args.windows_crossover_dir, version, args.pubkey_b64, args.windows_crossover_bottle, strict=full))
     else:
         results.append(GateResult("windows-crossover", "PENDING", 0.0, "pass --windows-crossover-dir to verify Windows stage via CrossOver"))
 
