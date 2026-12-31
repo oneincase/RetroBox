@@ -253,6 +253,7 @@ fn install_negotiated_device(
     early_name: String,
     section: &RetroVulkanContext,
     negotiation_surface: ash::vk::SurfaceKHR,
+    foreign_queue_supported: bool,
     stage: &'static str,
 ) -> Result<(), FrontendError> {
     let mut guard = FRONTEND.lock().unwrap();
@@ -268,6 +269,7 @@ fn install_negotiated_device(
         });
     };
     let negotiated_device = unsafe { ash::Device::load(instance.fp_v1_0(), section.device) };
+    let ahb_supported = super::device::detect_ahb_support(&instance, section.device);
     frontend.negotiation_surface = negotiation_surface;
     let old_dev = std::mem::replace(
         &mut frontend.dev,
@@ -284,6 +286,8 @@ fn install_negotiated_device(
             readback_queue: section.queue,
             queue_family_index: section.queue_family_index,
             device_name: early_name,
+            ahb_supported,
+            foreign_queue_supported,
         },
     );
     // 销毁占位用的临时 device/instance（ash 无 Drop，需手动）。
@@ -420,20 +424,88 @@ pub fn new_with_negotiation(
     );
     let mut section = RetroVulkanContext::default();
     let default_features = ash::vk::PhysicalDeviceFeatures::default();
-    let ok = unsafe {
-        create_device_cb(
-            &mut section,
-            instance.handle(),
-            gpu,
-            negotiation_surface,
-            Some(negotiation_get_instance_proc_addr),
-            std::ptr::null(),
-            0,
-            std::ptr::null(),
-            0,
-            &default_features,
-        )
+    #[cfg(target_os = "android")]
+    let (ok, foreign_queue_supported) = {
+        use std::ffi::CString;
+        let device_exts = unsafe { instance.enumerate_device_extension_properties(gpu) }
+            .unwrap_or_default();
+        let avail: Vec<String> = device_exts
+            .iter()
+            .map(|p| {
+                p.extension_name_as_c_str()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let wanted_owned: Vec<CString> = [
+            "VK_ANDROID_external_memory_android_hardware_buffer",
+            "VK_EXT_queue_family_foreign",
+            "VK_KHR_sampler_ycbcr_conversion",
+        ]
+        .into_iter()
+        .filter(|w| avail.iter().any(|a| a == w))
+        .filter_map(|w| CString::new(w).ok())
+        .collect();
+        let wanted_ptrs: Vec<*const std::ffi::c_char> =
+            wanted_owned.iter().map(|s| s.as_ptr()).collect();
+        let has_foreign = avail.iter().any(|a| a == "VK_EXT_queue_family_foreign");
+        let ok_ext = if !wanted_ptrs.is_empty() {
+            unsafe {
+                create_device_cb(
+                    &mut section,
+                    instance.handle(),
+                    gpu,
+                    negotiation_surface,
+                    Some(negotiation_get_instance_proc_addr),
+                    wanted_ptrs.as_ptr(),
+                    wanted_ptrs.len() as u32,
+                    std::ptr::null(),
+                    0,
+                    &default_features,
+                )
+            }
+        } else {
+            false
+        };
+        if ok_ext && section.device != ash::vk::Device::null() {
+            (true, has_foreign)
+        } else {
+            section = RetroVulkanContext::default();
+            let ok_base = unsafe {
+                create_device_cb(
+                    &mut section,
+                    instance.handle(),
+                    gpu,
+                    negotiation_surface,
+                    Some(negotiation_get_instance_proc_addr),
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    &default_features,
+                )
+            };
+            (ok_base, false)
+        }
     };
+    #[cfg(not(target_os = "android"))]
+    let (ok, foreign_queue_supported) = (
+        unsafe {
+            create_device_cb(
+                &mut section,
+                instance.handle(),
+                gpu,
+                negotiation_surface,
+                Some(negotiation_get_instance_proc_addr),
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                &default_features,
+            )
+        },
+        false,
+    );
     if !ok || section.device == ash::vk::Device::null() {
         let _ = take_frontend();
         unsafe {
@@ -453,6 +525,7 @@ pub fn new_with_negotiation(
         early_name,
         &section,
         negotiation_surface,
+        foreign_queue_supported,
         "negotiation_create_device",
     )
 }
@@ -462,6 +535,7 @@ pub fn new_with_negotiation(
 struct V2NegotiationCtx {
     entry: ash::Entry,
     instance: ash::vk::Instance,
+    foreign_queue_supported: std::sync::atomic::AtomicBool,
 }
 
 /// 核心调 create_instance_wrapper 时，用核心给的 create_info 造 VkInstance；
@@ -537,6 +611,62 @@ unsafe extern "C" fn v2_create_device_wrapper(
     }
     let ctx = &*(opaque as *const V2NegotiationCtx);
     let instance = ash::Instance::load(ctx.entry.static_fn(), ctx.instance);
+    #[cfg(target_os = "android")]
+    {
+        use std::ffi::{CStr, CString};
+        let ci = &*create_info;
+        let mut names: Vec<*const std::ffi::c_char> = Vec::new();
+        let mut owned: Vec<CString> = Vec::new();
+        if !ci.pp_enabled_extension_names.is_null() {
+            for i in 0..ci.enabled_extension_count as usize {
+                names.push(*ci.pp_enabled_extension_names.add(i));
+            }
+        }
+        let avail = instance
+            .enumerate_device_extension_properties(gpu)
+            .unwrap_or_default();
+        let avail_names: Vec<String> = avail
+            .iter()
+            .map(|p| {
+                p.extension_name_as_c_str()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        for wanted in [
+            "VK_ANDROID_external_memory_android_hardware_buffer",
+            "VK_EXT_queue_family_foreign",
+            "VK_KHR_sampler_ycbcr_conversion",
+        ] {
+            let already = names
+                .iter()
+                .any(|p| CStr::from_ptr(*p).to_str().is_ok_and(|s| s == wanted));
+            if !already && avail_names.iter().any(|n| n == wanted) {
+                if let Ok(c) = CString::new(wanted) {
+                    names.push(c.as_ptr());
+                    owned.push(c);
+                }
+            }
+        }
+        let has_foreign = names.iter().any(|p| {
+            CStr::from_ptr(*p)
+                .to_str()
+                .is_ok_and(|s| s == "VK_EXT_queue_family_foreign")
+        });
+        let mut merged = *ci;
+        merged.enabled_extension_count = names.len() as u32;
+        merged.pp_enabled_extension_names = if names.is_empty() {
+            std::ptr::null()
+        } else {
+            names.as_ptr()
+        };
+        if let Ok(dev) = instance.create_device(gpu, &merged, None) {
+            ctx.foreign_queue_supported
+                .store(has_foreign, std::sync::atomic::Ordering::Release);
+            let _ = &owned;
+            return dev.handle();
+        }
+    }
     match instance.create_device(gpu, &*create_info, None) {
         Ok(dev) => dev.handle(),
         Err(e) => {
@@ -572,6 +702,7 @@ fn new_with_negotiation_v2(
     let mut ctx = Box::new(V2NegotiationCtx {
         entry: entry.clone(),
         instance: ash::vk::Instance::null(),
+        foreign_queue_supported: std::sync::atomic::AtomicBool::new(false),
     });
     let opaque = (&mut *ctx as *mut V2NegotiationCtx).cast::<c_void>();
 
@@ -651,6 +782,9 @@ fn new_with_negotiation_v2(
         });
     }
 
+    let foreign_queue = ctx
+        .foreign_queue_supported
+        .load(std::sync::atomic::Ordering::Acquire);
     install_negotiated_device(
         entry,
         ash_instance,
@@ -658,6 +792,7 @@ fn new_with_negotiation_v2(
         early_name,
         &section,
         negotiation_surface,
+        foreign_queue,
         "negotiation_create_device2",
     )
 }

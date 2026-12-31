@@ -7,6 +7,7 @@
 //! - `negotiation`: v1/v2 context negotiation 与 headless Metal surface 协商；
 //! - `readback`: 全局前端槽位、回读命令缓冲分配与 GPU→CPU 图像回读。
 
+pub(crate) mod ahb;
 mod device;
 mod instance;
 mod negotiation;
@@ -21,9 +22,10 @@ pub use instance::{
 pub use negotiation::new_with_negotiation;
 pub use queue_lock::QueueStats;
 pub use readback::{
-    advance_sync_index, frames_identical, install, installed_device_name, interface_pointer,
-    queue_stats, readback_current, readback_current_into, readback_current_or_repeat,
-    take_frontend, vulkan_available, FrontendSlot, ReadbackDelivery, VulkanFrontend,
+    advance_sync_index, ahb_presentation_ready, frames_identical, install, installed_device_name,
+    interface_pointer, queue_stats, readback_current, readback_current_ahb, readback_current_into,
+    readback_current_or_repeat, set_ahb_presentation_ready, take_frontend, vulkan_available,
+    FrontendSlot, ReadbackDelivery, VulkanFrontend,
 };
 
 #[cfg(test)]

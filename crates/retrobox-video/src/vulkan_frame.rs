@@ -51,10 +51,96 @@ pub fn format_layout(format: vk::Format) -> Option<(u8, bool)> {
     }
 }
 
-/// 单遍流式拷贝 BGRA8 → 不透明 RGBA8（32-bit 字位操作利于 LLVM SIMD 向量化，避免先拷贝再原地二次遍历）。
+#[cfg(target_arch = "aarch64")]
+fn copy_bgra_to_rgba_opaque_neon(src: &[u8], dst: &mut [u8]) -> usize {
+    use std::arch::aarch64::{uint8x16x4_t, vdupq_n_u8, vld4q_u8, vst4q_u8};
+    let n = src.len().min(dst.len()) & !63;
+    if n == 0 {
+        return 0;
+    }
+    unsafe {
+        let alpha = vdupq_n_u8(255);
+        let sp = src.as_ptr();
+        let dp = dst.as_mut_ptr();
+        let mut i = 0usize;
+        while i < n {
+            let v = vld4q_u8(sp.add(i));
+            vst4q_u8(dp.add(i), uint8x16x4_t(v.2, v.1, v.0, alpha));
+            i += 64;
+        }
+    }
+    n
+}
+
+#[cfg(target_arch = "aarch64")]
+fn copy_rgba_opaque_neon(src: &[u8], dst: &mut [u8]) -> usize {
+    use std::arch::aarch64::{vld1q_u8, vorrq_u8, vst1q_u8};
+    let n = src.len().min(dst.len()) & !15;
+    if n == 0 {
+        return 0;
+    }
+    const ALPHA_LANE: [u8; 16] = [
+        0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255,
+    ];
+    unsafe {
+        let mask = vld1q_u8(ALPHA_LANE.as_ptr());
+        let sp = src.as_ptr();
+        let dp = dst.as_mut_ptr();
+        let mut i = 0usize;
+        let n64 = n & !63;
+        while i < n64 {
+            let v0 = vorrq_u8(vld1q_u8(sp.add(i)), mask);
+            let v1 = vorrq_u8(vld1q_u8(sp.add(i + 16)), mask);
+            let v2 = vorrq_u8(vld1q_u8(sp.add(i + 32)), mask);
+            let v3 = vorrq_u8(vld1q_u8(sp.add(i + 48)), mask);
+            vst1q_u8(dp.add(i), v0);
+            vst1q_u8(dp.add(i + 16), v1);
+            vst1q_u8(dp.add(i + 32), v2);
+            vst1q_u8(dp.add(i + 48), v3);
+            i += 64;
+        }
+        while i < n {
+            vst1q_u8(dp.add(i), vorrq_u8(vld1q_u8(sp.add(i)), mask));
+            i += 16;
+        }
+    }
+    n
+}
+
+#[cfg(target_arch = "aarch64")]
+fn copy_a2b10g10r10_to_rgba_opaque_neon(src: &[u8], dst: &mut [u8]) -> usize {
+    use std::arch::aarch64::{
+        uint8x16x4_t, vdupq_n_u8, vld4q_u8, vorrq_u8, vshlq_n_u8, vshrq_n_u8, vst4q_u8,
+    };
+    let n = src.len().min(dst.len()) & !63;
+    if n == 0 {
+        return 0;
+    }
+    unsafe {
+        let alpha = vdupq_n_u8(255);
+        let sp = src.as_ptr();
+        let dp = dst.as_mut_ptr();
+        let mut i = 0usize;
+        while i < n {
+            let v = vld4q_u8(sp.add(i));
+            let r = vorrq_u8(vshrq_n_u8::<2>(v.0), vshlq_n_u8::<6>(v.1));
+            let g = vorrq_u8(vshrq_n_u8::<4>(v.1), vshlq_n_u8::<4>(v.2));
+            let b = vorrq_u8(vshrq_n_u8::<6>(v.2), vshlq_n_u8::<2>(v.3));
+            vst4q_u8(dp.add(i), uint8x16x4_t(r, g, b, alpha));
+            i += 64;
+        }
+    }
+    n
+}
+
+/// 单遍流式拷贝 BGRA8 → 不透明 RGBA8（ARM64 NEON 与标量兜底，避免先拷贝再原地二次遍历）。
 pub fn copy_bgra_to_rgba_opaque(src: &[u8], dst: &mut [u8]) {
     let n = src.len().min(dst.len()) & !3;
-    for (s, d) in src[..n].chunks_exact(4).zip(dst[..n].chunks_exact_mut(4)) {
+    #[cfg(target_arch = "aarch64")]
+    let done = copy_bgra_to_rgba_opaque_neon(&src[..n], &mut dst[..n]);
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0usize;
+    for (s, d) in src[done..n].chunks_exact(4).zip(dst[done..n].chunks_exact_mut(4)) {
         let px = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
         let out = (px & 0x0000_FF00)
             | ((px & 0x00FF_0000) >> 16)
@@ -64,26 +150,40 @@ pub fn copy_bgra_to_rgba_opaque(src: &[u8], dst: &mut [u8]) {
     }
 }
 
-/// 单遍流式拷贝 RGBA8 → 不透明 RGBA8（alpha 强制 255；双像素 64-bit 打包便于 ARM64/NEON 与 x64 SIMD 向量化）。
+/// 单遍流式拷贝 RGBA8 → 不透明 RGBA8（alpha 强制 255；ARM64 NEON 与双像素 64-bit 兜底）。
 pub fn copy_rgba_opaque(src: &[u8], dst: &mut [u8]) {
     let n = src.len().min(dst.len()) & !3;
-    let pairs = n & !7;
-    for (s, d) in src[..pairs].chunks_exact(8).zip(dst[..pairs].chunks_exact_mut(8)) {
+    #[cfg(target_arch = "aarch64")]
+    let done = copy_rgba_opaque_neon(&src[..n], &mut dst[..n]);
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0usize;
+    let rem = &src[done..n];
+    let dst_rem = &mut dst[done..n];
+    let pairs = rem.len() & !7;
+    for (s, d) in rem[..pairs].chunks_exact(8).zip(dst_rem[..pairs].chunks_exact_mut(8)) {
         let px = u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
             | 0xFF00_0000_FF00_0000;
         d.copy_from_slice(&px.to_le_bytes());
     }
-    if pairs < n {
-        let px = u32::from_le_bytes([src[pairs], src[pairs + 1], src[pairs + 2], src[pairs + 3]])
-            | 0xFF00_0000;
-        dst[pairs..pairs + 4].copy_from_slice(&px.to_le_bytes());
+    if pairs < rem.len() {
+        let px = u32::from_le_bytes([
+            rem[pairs],
+            rem[pairs + 1],
+            rem[pairs + 2],
+            rem[pairs + 3],
+        ]) | 0xFF00_0000;
+        dst_rem[pairs..pairs + 4].copy_from_slice(&px.to_le_bytes());
     }
 }
 
 /// 单遍流式拷贝 `VK_FORMAT_A2B10G10R10_UNORM_PACK32` → 不透明 RGBA8（Dolphin GC Vulkan 路径）。
 pub fn copy_a2b10g10r10_to_rgba_opaque(src: &[u8], dst: &mut [u8]) {
     let n = src.len().min(dst.len()) & !3;
-    for (s, d) in src[..n].chunks_exact(4).zip(dst[..n].chunks_exact_mut(4)) {
+    #[cfg(target_arch = "aarch64")]
+    let done = copy_a2b10g10r10_to_rgba_opaque_neon(&src[..n], &mut dst[..n]);
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0usize;
+    for (s, d) in src[done..n].chunks_exact(4).zip(dst[done..n].chunks_exact_mut(4)) {
         // 小端打包的 R/G/B 高八位分别从 bit 2、12、22 开始。
         // 直接拼相邻字节，便于编译器按 8 位通道向量化。
         let r = (s[0] >> 2) | (s[1] << 6);
@@ -228,5 +328,26 @@ mod tests {
     fn frame_reader_allocates_requested_slots() {
         let r = FrameReader::new(4);
         assert_eq!(r.slots.capacity(), 4);
+    }
+
+    #[test]
+    fn simd_copy_kernels_match_scalar_across_odd_pixel_tails() {
+        let src: Vec<u8> = (0..(75 * 4) + 1)
+            .map(|i| ((i * 37 + 13) & 0xff) as u8)
+            .collect();
+        for pixels in [1usize, 3, 15, 16, 17, 31, 33, 63, 75] {
+            let bytes = pixels * 4;
+            let s = &src[1..1 + bytes];
+            let mut dst = vec![0u8; bytes + 1];
+            copy_bgra_to_rgba_opaque(s, &mut dst[1..]);
+            let mut exp_bgra = s.to_vec();
+            bgra_to_rgba_in_place(&mut exp_bgra);
+            assert_eq!(&dst[1..1 + bytes], exp_bgra.as_slice());
+
+            copy_rgba_opaque(s, &mut dst[1..]);
+            let mut exp_rgba = s.to_vec();
+            force_opaque(&mut exp_rgba);
+            assert_eq!(&dst[1..1 + bytes], exp_rgba.as_slice());
+        }
     }
 }

@@ -114,6 +114,7 @@ pub struct VulkanFrontend {
     pub reader: std::cell::RefCell<crate::vulkan_frame::FrameReader>,
     /// 是否已经创建回读槽位的设备资源。
     reader_ready: std::cell::Cell<bool>,
+    pub(super) ahb_pool: std::cell::RefCell<super::ahb::AhbPool>,
     // 已交付给调用方的上一帧。区别于 last_slot（最近提交、可能仍在飞行）。
     delivered_slot: std::cell::Cell<Option<usize>>,
 }
@@ -186,6 +187,82 @@ pub fn readback_current_into(width: u32, height: u32, dst: &mut [u8]) -> Option<
     unsafe { frontend.readback_into(width, height, dst) }
 }
 
+static AHB_PRESENTATION_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 供渲染前端（如 Android EGL OES 管线）通知底层 `AHardwareBuffer` 直通采样已就绪或已卸载。
+pub fn set_ahb_presentation_ready(ready: bool) {
+    AHB_PRESENTATION_READY.store(ready, std::sync::atomic::Ordering::Release);
+}
+
+pub fn ahb_presentation_ready() -> bool {
+    AHB_PRESENTATION_READY.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Android AHardwareBuffer 零拷贝传输：把核心提交的 `VkImage` 在 GPU 内直接复制/重排至 AHB。
+/// 若设备未启用 AHB 扩展或格式暂不支持，安全保留 pending image 供调用方回退 CPU staging 回读。
+pub fn readback_current_ahb(
+    width: u32,
+    height: u32,
+) -> Option<(
+    usize,
+    std::sync::Arc<crate::enhance::NativeSurfaceLease>,
+    u32,
+    u32,
+)> {
+    #[cfg(target_os = "android")]
+    {
+        if !ahb_presentation_ready() {
+            return None;
+        }
+        let guard = FRONTEND.lock().ok()?;
+        let frontend = guard.0.as_ref()?;
+        if !frontend.dev.ahb_supported
+            || frontend.ahb_pool.borrow().is_disabled()
+            || width == 0
+            || height == 0
+        {
+            return None;
+        }
+        let _queue = frontend.callbacks.queue.readback();
+        let mut img_guard = frontend.callbacks.image.lock().ok()?;
+        let img = img_guard.as_ref()?;
+        if super::ahb::ahb_copy_strategy(img.format) == super::ahb::AhbCopyKind::Unsupported
+            || img.image == ash::vk::Image::null()
+        {
+            return None;
+        }
+        let image = img_guard.take()?;
+        drop(img_guard);
+        let res = unsafe {
+            frontend.ahb_pool.borrow_mut().readback_ahb(
+                &frontend.dev,
+                image.image,
+                image.layout,
+                image.format,
+                width,
+                height,
+            )
+        };
+        if let Some(out) = res {
+            frontend.delivered_slot.set(None);
+            Some(out)
+        } else {
+            if let Ok(mut back) = frontend.callbacks.image.lock() {
+                if back.is_none() {
+                    *back = Some(image);
+                }
+            }
+            None
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (width, height);
+        None
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadbackDelivery {
     Written,
@@ -250,6 +327,7 @@ pub(super) fn build_frontend(dev: VulkanDevice, sync_mask: u32) -> Box<VulkanFro
         negotiation_surface: ash::vk::SurfaceKHR::null(),
         reader: std::cell::RefCell::new(crate::vulkan_frame::FrameReader::new(0)),
         reader_ready: std::cell::Cell::new(false),
+        ahb_pool: std::cell::RefCell::new(super::ahb::AhbPool::new()),
         delivered_slot: std::cell::Cell::new(None),
     });
     let handle = std::ptr::from_ref(&*frontend.callbacks).cast_mut().cast();
@@ -822,6 +900,9 @@ impl Drop for VulkanFrontend {
                     device.destroy_command_pool(slot.command_pool, None);
                 }
             }
+        }
+        unsafe {
+            self.ahb_pool.borrow_mut().destroy(&self.dev.device);
         }
         unsafe { self.dev.device.destroy_device(None) };
         unsafe {

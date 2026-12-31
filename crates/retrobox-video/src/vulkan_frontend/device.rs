@@ -18,6 +18,24 @@ pub struct VulkanDevice {
     pub readback_queue: ash::vk::Queue,
     pub queue_family_index: u32,
     pub device_name: String,
+    pub ahb_supported: bool,
+    pub foreign_queue_supported: bool,
+}
+
+pub(super) fn detect_ahb_support(instance: &ash::Instance, device: ash::vk::Device) -> bool {
+    #[cfg(target_os = "android")]
+    unsafe {
+        let p1 = instance
+            .get_device_proc_addr(device, c"vkGetAndroidHardwareBufferPropertiesANDROID".as_ptr());
+        let p2 = instance
+            .get_device_proc_addr(device, c"vkGetMemoryAndroidHardwareBufferANDROID".as_ptr());
+        p1.is_some() && p2.is_some()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (instance, device);
+        false
+    }
 }
 
 /// 判断设备类型或名称是否属于软件光栅化器（如 lavapipe / llvmpipe / SwiftShader / WARP）。
@@ -147,7 +165,21 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
             device_enabled.push((*wanted).to_owned());
         }
     }
-    let _ = &device_ext_names;
+    #[cfg(target_os = "android")]
+    for opt in [
+        "VK_ANDROID_external_memory_android_hardware_buffer",
+        "VK_EXT_queue_family_foreign",
+        "VK_KHR_sampler_ycbcr_conversion",
+    ] {
+        if device_ext_names.iter().any(|n| n == opt)
+            && !device_enabled.iter().any(|n| n == opt)
+        {
+            device_enabled.push(opt.to_owned());
+        }
+    }
+    let foreign_queue_supported = device_enabled
+        .iter()
+        .any(|n| n == "VK_EXT_queue_family_foreign");
     let device_enabled_c: Vec<std::ffi::CString> = device_enabled
         .iter()
         .map(|n| std::ffi::CString::new(n.as_str()).unwrap())
@@ -180,6 +212,7 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
             });
         }
     };
+    let ahb_supported = detect_ahb_support(&instance, device.handle());
     let queue = unsafe { device.get_device_queue(queue_family_index, 0) };
     let readback_queue =
         unsafe { device.get_device_queue(queue_family_index, readback_queue_index) };
@@ -193,5 +226,7 @@ pub fn create_device() -> Result<VulkanDevice, FrontendError> {
         readback_queue,
         queue_family_index,
         device_name,
+        ahb_supported,
+        foreign_queue_supported,
     })
 }
