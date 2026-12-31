@@ -411,14 +411,101 @@ pub(crate) fn refresh_library(
     engine: &Arc<Mutex<Engine>>,
     query: &str,
 ) {
-    if REFRESH_IN_FLIGHT.load(Ordering::SeqCst) {
-        REFRESH_PENDING.store(true, Ordering::SeqCst);
-        return;
-    }
-    REFRESH_IN_FLIGHT.store(true, Ordering::SeqCst);
-    ui.set_library_loading(true);
+    enqueue_library_refresh(ui, library, engine, query, false);
+}
 
-    // UI 属性只能在 UI 线程读取，取值后移交后台线程
+/// 轻量筛选/排序刷新：仅重算 `library_games` 视图与网格切片，跳过推荐联机封面解码与近期存档查询。
+pub(crate) fn refresh_library_filter(
+    ui: &AppWindow,
+    library: &Arc<Mutex<GameLibrary>>,
+    engine: &Arc<Mutex<Engine>>,
+    query: &str,
+) {
+    enqueue_library_refresh(ui, library, engine, query, true);
+}
+
+struct LibraryRefreshTask {
+    ui: slint::Weak<AppWindow>,
+    library: Arc<Mutex<GameLibrary>>,
+    engine: Arc<Mutex<Engine>>,
+    query: String,
+    platform_filter: String,
+    favorites_only: bool,
+    sort_mode: i32,
+    missing_bios: HashSet<String>,
+    filter_only: bool,
+}
+
+static LAST_SAVE_COUNTS: OnceLock<Mutex<HashMap<String, (i32, bool)>>> = OnceLock::new();
+
+fn last_save_counts() -> &'static Mutex<HashMap<String, (i32, bool)>> {
+    LAST_SAVE_COUNTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct LibraryRefreshState {
+    pending: Option<LibraryRefreshTask>,
+    in_flight: bool,
+}
+
+struct LibraryRefreshWorker {
+    state: Mutex<LibraryRefreshState>,
+    cv: Condvar,
+}
+
+static LIBRARY_REFRESH_WORKER: OnceLock<LibraryRefreshWorker> = OnceLock::new();
+
+fn library_refresh_worker() -> &'static LibraryRefreshWorker {
+    LIBRARY_REFRESH_WORKER.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("retrobox-library-refresh".to_owned())
+            .spawn(|| loop {
+                let task = {
+                    let w = library_refresh_worker();
+                    let mut guard = w.state.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        if guard.in_flight {
+                            if let Some(t) = guard.pending.take() {
+                                break t;
+                            }
+                        }
+                        guard = w.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    }
+                };
+                execute_library_refresh_task(task);
+            });
+        LibraryRefreshWorker {
+            state: Mutex::new(LibraryRefreshState {
+                pending: None,
+                in_flight: false,
+            }),
+            cv: Condvar::new(),
+        }
+    })
+}
+
+fn finish_library_refresh_cycle(check_pending: bool) {
+    let worker = library_refresh_worker();
+    let mut guard = worker.state.lock().unwrap_or_else(|e| e.into_inner());
+    if check_pending && guard.pending.is_some() {
+        REFRESH_PENDING.store(false, Ordering::SeqCst);
+        REFRESH_IN_FLIGHT.store(true, Ordering::SeqCst);
+        guard.in_flight = true;
+        worker.cv.notify_one();
+    } else {
+        guard.in_flight = false;
+        REFRESH_PENDING.store(false, Ordering::SeqCst);
+        REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
+}
+
+fn enqueue_library_refresh(
+    ui: &AppWindow,
+    library: &Arc<Mutex<GameLibrary>>,
+    engine: &Arc<Mutex<Engine>>,
+    query: &str,
+    filter_only: bool,
+) {
+    ui.set_library_loading(true);
     let favorites_only = ui.get_library_favorites_only();
     let platform_filter = if favorites_only {
         "all".to_string()
@@ -431,42 +518,85 @@ pub(crate) fn refresh_library(
         query.to_owned()
     };
     let sort_mode = ui.get_sort_mode();
-    let ui_handle = ui.as_weak();
-    let library = Arc::clone(library);
-    let engine = Arc::clone(engine);
     let missing_bios = missing_bios_set()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    std::thread::spawn(move || {
-        struct RefreshGuard {
-            ui: slint::Weak<AppWindow>,
-            completed: bool,
-        }
-        impl Drop for RefreshGuard {
-            fn drop(&mut self) {
-                if !self.completed {
-                    REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
-                    let _ = self.ui.upgrade_in_event_loop(|ui| ui.set_library_loading(false));
-                }
+    let task = LibraryRefreshTask {
+        ui: ui.as_weak(),
+        library: Arc::clone(library),
+        engine: Arc::clone(engine),
+        query,
+        platform_filter,
+        favorites_only,
+        sort_mode,
+        missing_bios,
+        filter_only,
+    };
+
+    let worker = library_refresh_worker();
+    let mut guard = worker.state.lock().unwrap_or_else(|e| e.into_inner());
+    let merged_filter_only = guard
+        .pending
+        .as_ref()
+        .map_or(task.filter_only, |prev| prev.filter_only && task.filter_only);
+    guard.pending = Some(LibraryRefreshTask {
+        filter_only: merged_filter_only,
+        ..task
+    });
+    if guard.in_flight {
+        REFRESH_PENDING.store(true, Ordering::SeqCst);
+        return;
+    }
+    guard.in_flight = true;
+    REFRESH_IN_FLIGHT.store(true, Ordering::SeqCst);
+    worker.cv.notify_one();
+}
+
+fn execute_library_refresh_task(task: LibraryRefreshTask) {
+    let LibraryRefreshTask {
+        ui: ui_handle,
+        library,
+        engine,
+        query,
+        platform_filter,
+        favorites_only,
+        sort_mode,
+        missing_bios,
+        filter_only,
+    } = task;
+    struct RefreshGuard {
+        ui: slint::Weak<AppWindow>,
+        completed: bool,
+    }
+    impl Drop for RefreshGuard {
+        fn drop(&mut self) {
+            if !self.completed {
+                finish_library_refresh_cycle(false);
+                let _ = self.ui.upgrade_in_event_loop(|ui| ui.set_library_loading(false));
             }
         }
-        let guard = RefreshGuard {
-            ui: ui_handle.clone(),
-            completed: false,
-        };
-        let build_started = std::time::Instant::now();
-        let work_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let library_guard = library.lock().unwrap_or_else(|e| e.into_inner());
-            let mut entries =
-                library_guard.filter(&query, Some(&platform_filter), favorites_only, sort_mode == 1);
-            if sort_mode == 2 {
-                entries.sort_by(|a, b| {
-                    a.platform
-                        .cmp(&b.platform)
-                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-                });
-            }
+    }
+    let guard = RefreshGuard {
+        ui: ui_handle.clone(),
+        completed: false,
+    };
+    let build_started = std::time::Instant::now();
+    let work_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let library_guard = library.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries =
+            library_guard.filter(&query, Some(&platform_filter), favorites_only, sort_mode == 1);
+        if sort_mode == 2 {
+            entries.sort_by(|a, b| {
+                a.platform
+                    .cmp(&b.platform)
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            });
+        }
+        let (recent, counts, recommended_rows) = if filter_only {
+            drop(library_guard);
+            (Vec::new(), HashMap::new(), Vec::new())
+        } else {
             let recent =
                 library_guard.home_recent_entries(retrobox_domain::recent::HOME_RECENT_LIMIT);
             // 平台计数直接借用 entries，不再 clone 整表（键用 owned 便于 drop）。
@@ -519,70 +649,80 @@ pub(crate) fn refresh_library(
                     (entry.id, entry.title, plat_disp, core_label, rgb, buf)
                 })
                 .collect();
-            let save_counts = recent_save_counts(&engine, &recent);
-            let cover_paths: HashMap<String, PathBuf> = entries
-                .iter()
-                .filter_map(|e| e.cover_path.clone().map(|p| (e.id.clone(), p)))
-                .collect();
-            let to_row = |entry: &library::GameEntry, eager_decode: bool| {
-                let (save_count, has_auto) =
-                    save_counts.get(&entry.id).copied().unwrap_or_default();
-                let digest = entry.sha256.as_bytes();
-                let rgb = if digest.len() >= 3 {
-                    [digest[0], digest[1], digest[2]]
-                } else {
-                    [0x3a, 0x4b, 0x62]
-                };
-                let buffer = if eager_decode {
-                    decode_cover_buffer(entry.cover_path.as_deref())
-                } else {
-                    peek_cached_cover_buffer(entry.cover_path.as_deref())
-                };
-                GameRowData {
-                    game_id: entry.id.clone(),
-                    lan_supported: retrobox_domain::netplay::lan_game_profile(&entry.path)
-                        .is_some_and(|profile| profile.platform == entry.platform),
-                    title: entry.title.clone(),
-                    platform: platforms::display_for(&entry.platform),
-                    rgb,
-                    buffer,
-                    backdrop: None,
-                    favorite: entry.favorite,
-                    last_played_at: entry.last_played_at as i32,
-                    save_count,
-                    has_auto,
-                    bios_missing: missing_bios.contains(&entry.platform),
-                    core_missing: is_platform_core_missing(&entry.platform),
-                }
-            };
-            // 首屏前 36 条热解码，其余条仅命中内存 LRU 缓存并在视口滚动时懒加载解码。
-            let indexed_entries: Vec<(usize, &library::GameEntry)> =
-                entries.iter().enumerate().collect();
-            let rows: Vec<GameRowData> = if indexed_entries.len() < 32 {
-                indexed_entries
-                    .iter()
-                    .map(|(i, e)| to_row(e, *i < EAGER_GRID_COVER_LIMIT))
-                    .collect()
+            (recent, counts, recommended_rows)
+        };
+        let save_counts = if filter_only {
+            last_save_counts().lock().unwrap_or_else(|e| e.into_inner()).clone()
+        } else {
+            let sc = recent_save_counts(&engine, &recent);
+            *last_save_counts().lock().unwrap_or_else(|e| e.into_inner()) = sc.clone();
+            sc
+        };
+        let cover_paths: HashMap<String, PathBuf> = entries
+            .iter()
+            .filter_map(|e| e.cover_path.clone().map(|p| (e.id.clone(), p)))
+            .collect();
+        let to_row = |entry: &library::GameEntry, eager_decode: bool| {
+            let (save_count, has_auto) = save_counts.get(&entry.id).copied().unwrap_or_default();
+            let digest = entry.sha256.as_bytes();
+            let rgb = if digest.len() >= 3 {
+                [digest[0], digest[1], digest[2]]
             } else {
-                let chunk_size = indexed_entries.len().div_ceil(4);
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = indexed_entries
-                        .chunks(chunk_size)
-                        .map(|chunk| {
-                            scope.spawn(|| {
-                                chunk
-                                    .iter()
-                                    .map(|(i, e)| to_row(e, *i < EAGER_GRID_COVER_LIMIT))
-                                    .collect::<Vec<_>>()
-                            })
-                        })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .flat_map(|handle| handle.join().unwrap())
-                        .collect()
-                })
+                [0x3a, 0x4b, 0x62]
             };
+            let buffer = if eager_decode {
+                decode_cover_buffer(entry.cover_path.as_deref())
+            } else {
+                peek_cached_cover_buffer(entry.cover_path.as_deref())
+            };
+            GameRowData {
+                game_id: entry.id.clone(),
+                lan_supported: retrobox_domain::netplay::lan_game_profile(&entry.path)
+                    .is_some_and(|profile| profile.platform == entry.platform),
+                title: entry.title.clone(),
+                platform: platforms::display_for(&entry.platform),
+                rgb,
+                buffer,
+                backdrop: None,
+                favorite: entry.favorite,
+                last_played_at: entry.last_played_at as i32,
+                save_count,
+                has_auto,
+                bios_missing: missing_bios.contains(&entry.platform),
+                core_missing: is_platform_core_missing(&entry.platform),
+            }
+        };
+        // 首屏前 36 条热解码，其余条仅命中内存 LRU 缓存并在视口滚动时懒加载解码。
+        let indexed_entries: Vec<(usize, &library::GameEntry)> =
+            entries.iter().enumerate().collect();
+        let rows: Vec<GameRowData> = if indexed_entries.len() < 32 {
+            indexed_entries
+                .iter()
+                .map(|(i, e)| to_row(e, *i < EAGER_GRID_COVER_LIMIT))
+                .collect()
+        } else {
+            let chunk_size = indexed_entries.len().div_ceil(4);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = indexed_entries
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        scope.spawn(|| {
+                            chunk
+                                .iter()
+                                .map(|(i, e)| to_row(e, *i < EAGER_GRID_COVER_LIMIT))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .flat_map(|handle| handle.join().unwrap())
+                    .collect()
+            })
+        };
+        let (recent_rows, cards, chips, fallback) = if filter_only {
+            (Vec::new(), Vec::new(), Vec::new(), None)
+        } else {
             let recent_rows: Vec<GameRowData> = recent
                 .iter()
                 .map(|e| {
@@ -643,55 +783,72 @@ pub(crate) fn refresh_library(
                     active
                 }
             };
-            (rows, recent_rows, cards, chips, fallback, cover_paths, recommended_rows)
-        }));
-        let Ok((rows, recent_rows, cards, chips, fallback, cover_paths, recommended_rows)) = work_res else {
-            eprintln!("[library-presenter] refresh_library worker panicked; cleared in-flight flag");
-            return;
+            (recent_rows, cards, chips, fallback)
         };
-        eprintln!(
-            "[nav-timing] background build done in {:?} ({} rows)",
-            build_started.elapsed(),
-            rows.len()
-        );
-        let indices = rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| (row.game_id.clone(), i))
-            .collect();
-        let _ = ui_handle.upgrade_in_event_loop(move |ui| {
-            let mut guard = guard;
-            if REFRESH_PENDING.swap(false, Ordering::SeqCst) {
+        (
+            rows,
+            recent_rows,
+            cards,
+            chips,
+            fallback,
+            cover_paths,
+            recommended_rows,
+        )
+    }));
+    let Ok((rows, recent_rows, cards, chips, fallback, cover_paths, recommended_rows)) = work_res
+    else {
+        eprintln!("[library-presenter] refresh_library worker panicked; cleared in-flight flag");
+        return;
+    };
+    eprintln!(
+        "[nav-timing] background build done in {:?} ({} rows, filter_only={})",
+        build_started.elapsed(),
+        rows.len(),
+        filter_only
+    );
+    let indices = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (row.game_id.clone(), i))
+        .collect();
+    let _ = ui_handle.upgrade_in_event_loop(move |ui| {
+        let mut guard = guard;
+        if REFRESH_PENDING.swap(false, Ordering::SeqCst) {
+            let worker = library_refresh_worker();
+            let has_pending = worker.state.lock().unwrap_or_else(|e| e.into_inner()).pending.is_some();
+            if has_pending {
                 guard.completed = true;
-                REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
-                refresh_library(&ui, &library, &engine, &ui.get_library_query());
+                finish_library_refresh_cycle(true);
                 return;
             }
-            let ui_started = std::time::Instant::now();
-            let items: Vec<LibraryGame> = rows.iter().map(to_library_item).collect();
+        }
+        let ui_started = std::time::Instant::now();
+        let items: Vec<LibraryGame> = rows.iter().map(to_library_item).collect();
+        let old_index = ui.get_grid_index().max(0) as usize;
+        let restoring = !ui.get_anchor_id().is_empty();
+        let old_id = ui
+            .get_library_games()
+            .row_data(old_index)
+            .map(|g| g.game_id)
+            .unwrap_or_else(|| ui.get_anchor_id());
+        let index = items
+            .iter()
+            .position(|g| g.game_id == old_id)
+            .unwrap_or_else(|| old_index.min(items.len().saturating_sub(1)))
+            as i32;
+        ui.set_anchor_id("".into());
+        ui.set_grid_index(index);
+        if matches!(ui.get_current_page().as_str(), "library" | "favorites")
+            && ui.get_ui_zone() == 2
+        {
+            ui.set_ui_index(index);
+        }
+        GRID_INDEX.replace(indices);
+        GRID_COVER_PATHS.replace(cover_paths);
+        ui.set_library_games(ModelRc::new(VecModel::from(items)));
+        rebuild_grid(&ui);
+        if !filter_only {
             let recent_items: Vec<LibraryGame> = recent_rows.iter().map(to_library_item).collect();
-            let old_index = ui.get_grid_index().max(0) as usize;
-            let restoring = !ui.get_anchor_id().is_empty();
-            let old_id = ui
-                .get_library_games()
-                .row_data(old_index)
-                .map(|g| g.game_id)
-                .unwrap_or_else(|| ui.get_anchor_id());
-            let index = items
-                .iter()
-                .position(|g| g.game_id == old_id)
-                .unwrap_or_else(|| old_index.min(items.len().saturating_sub(1)))
-                as i32;
-            ui.set_anchor_id("".into());
-            ui.set_grid_index(index);
-            if matches!(ui.get_current_page().as_str(), "library" | "favorites")
-                && ui.get_ui_zone() == 2
-            {
-                ui.set_ui_index(index);
-            }
-            GRID_INDEX.replace(indices);
-            GRID_COVER_PATHS.replace(cover_paths);
-            ui.set_library_games(ModelRc::new(VecModel::from(items)));
             let rec_items: Vec<NetplayRecommendGame> = recommended_rows
                 .into_iter()
                 .map(|(game_id, title, plat_disp, core_label, rgb, buf)| NetplayRecommendGame {
@@ -706,7 +863,6 @@ pub(crate) fn refresh_library(
                 })
                 .collect();
             ui.set_netplay_recommended(ModelRc::new(VecModel::from(rec_items)));
-            rebuild_grid(&ui);
             let hero = ui
                 .get_recent_games()
                 .row_data(ui.get_hero_index().max(0) as usize);
@@ -729,17 +885,17 @@ pub(crate) fn refresh_library(
             if let Some(pixels) = fallback {
                 ui.set_fallback_background(slint::Image::from_rgba8(pixels));
             }
-            ui.set_library_loading(false);
-            if (restoring || index as usize != old_index)
-                && ui.get_ui_zone() == 2
-                && matches!(ui.get_current_page().as_str(), "library" | "favorites")
-            {
-                ui.invoke_follow_grid();
-            }
-            eprintln!("[nav-timing] ui apply cost {:?}", ui_started.elapsed());
-            guard.completed = true;
-            REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
-        });
+        }
+        ui.set_library_loading(false);
+        if (restoring || index as usize != old_index)
+            && ui.get_ui_zone() == 2
+            && matches!(ui.get_current_page().as_str(), "library" | "favorites")
+        {
+            ui.invoke_follow_grid();
+        }
+        eprintln!("[nav-timing] ui apply cost {:?}", ui_started.elapsed());
+        guard.completed = true;
+        finish_library_refresh_cycle(true);
     });
 }
 

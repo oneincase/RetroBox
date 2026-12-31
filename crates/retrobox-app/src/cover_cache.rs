@@ -24,49 +24,73 @@ pub(crate) struct GameRowData {
     pub(crate) core_missing: bool,
 }
 
-/// 轻量通用定界 LRU 缓存（无额外外部依赖；O(1) 哈希查找 + 尾部提升）。
+/// 轻量通用定界 LRU 缓存（同时约束条目数与字节总量，O(1) 哈希查找 + 尾部提升）。
 #[derive(Debug)]
 pub(crate) struct BoundedLru<K, V> {
     cap: usize,
-    map: HashMap<K, V>,
+    max_bytes: usize,
+    total_bytes: usize,
+    map: HashMap<K, (V, usize)>,
     order: VecDeque<K>,
 }
 
 impl<K: Eq + Hash + Clone, V: Clone> BoundedLru<K, V> {
-    pub(crate) fn new(cap: usize) -> Self {
+    pub(crate) fn new(cap: usize, max_bytes: usize) -> Self {
         Self {
             cap: cap.max(1),
+            max_bytes: max_bytes.max(1),
+            total_bytes: 0,
             map: HashMap::new(),
             order: VecDeque::new(),
         }
     }
 
     pub(crate) fn get(&mut self, key: &K) -> Option<V> {
-        let val = self.map.get(key)?.clone();
+        let val = self.map.get(key)?.0.clone();
         self.touch_back(key);
         Some(val)
     }
 
-    pub(crate) fn insert(&mut self, key: K, val: V) {
-        if self.map.contains_key(&key) {
-            self.map.insert(key.clone(), val);
+    pub(crate) fn insert_with_bytes(&mut self, key: K, val: V, bytes: usize) {
+        if let Some(old) = self.map.get_mut(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.1).saturating_add(bytes);
+            *old = (val, bytes);
             self.touch_back(&key);
+            self.evict_excess();
             return;
         }
-        while self.order.len() >= self.cap {
-            if let Some(oldest) = self.order.pop_front() {
-                self.map.remove(&oldest);
+        self.order.push_back(key.clone());
+        self.map.insert(key, (val, bytes));
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.evict_excess();
+    }
+
+    pub(crate) fn trim_to(&mut self, max_items: usize, max_bytes: usize) {
+        while self.order.len() > max_items || self.total_bytes > max_bytes {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some((_, b)) = self.map.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(b);
             }
         }
-        self.order.push_back(key.clone());
-        self.map.insert(key, val);
+    }
+
+    fn evict_excess(&mut self) {
+        let cap = self.cap;
+        let max_bytes = self.max_bytes;
+        self.trim_to(cap, max_bytes);
     }
 
     pub(crate) fn remove_if(&mut self, mut pred: impl FnMut(&K) -> bool) {
+        let map = &mut self.map;
+        let total = &mut self.total_bytes;
         self.order.retain(|k| {
             let rm = pred(k);
             if rm {
-                self.map.remove(k);
+                if let Some((_, b)) = map.remove(k) {
+                    *total = total.saturating_sub(b);
+                }
             }
             !rm
         });
@@ -81,26 +105,44 @@ impl<K: Eq + Hash + Clone, V: Clone> BoundedLru<K, V> {
     }
 }
 
-/// 封面解码缓存上限：按路径复用已解码缓冲（与 UI 模型共享同一份像素），超出后 LRU 淘汰。
+/// 封面解码缓存上限：按条目与 64 MiB 字节预算共同约束。
 const COVER_CACHE_LIMIT: usize = 320;
+const COVER_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+const GAMEPLAY_COVER_LIMIT: usize = 48;
+const GAMEPLAY_COVER_BYTES: usize = 16 * 1024 * 1024;
 static COVER_BUFFER_CACHE: OnceLock<
     Mutex<BoundedLru<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>>,
 > = OnceLock::new();
 
 fn cover_cache(
 ) -> &'static Mutex<BoundedLru<String, slint::SharedPixelBuffer<slint::Rgba8Pixel>>> {
-    COVER_BUFFER_CACHE.get_or_init(|| Mutex::new(BoundedLru::new(COVER_CACHE_LIMIT)))
+    COVER_BUFFER_CACHE
+        .get_or_init(|| Mutex::new(BoundedLru::new(COVER_CACHE_LIMIT, COVER_CACHE_MAX_BYTES)))
 }
 
-/// backdrop 模糊缓冲缓存：按 `(封面路径, 修改时间戳)` 缓存并按 LRU 淘汰（最多 64 条）。
+/// backdrop 模糊缓冲缓存：按 `(封面路径, 修改时间戳)` 缓存并按 LRU 淘汰（最多 64 条 / 16 MiB）。
 const BACKDROP_CACHE_LIMIT: usize = 64;
+const BACKDROP_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 static BACKDROP_CACHE: OnceLock<
     Mutex<BoundedLru<(String, u64), slint::SharedPixelBuffer<slint::Rgba8Pixel>>>,
 > = OnceLock::new();
 
 fn backdrop_cache(
 ) -> &'static Mutex<BoundedLru<(String, u64), slint::SharedPixelBuffer<slint::Rgba8Pixel>>> {
-    BACKDROP_CACHE.get_or_init(|| Mutex::new(BoundedLru::new(BACKDROP_CACHE_LIMIT)))
+    BACKDROP_CACHE
+        .get_or_init(|| Mutex::new(BoundedLru::new(BACKDROP_CACHE_LIMIT, BACKDROP_CACHE_MAX_BYTES)))
+}
+
+/// 游戏启动时收紧桌面封面缓存字节预算，保留近期条目而不重复占满游戏态内存。
+pub(crate) fn trim_for_gameplay() {
+    cover_cache()
+        .lock()
+        .unwrap()
+        .trim_to(GAMEPLAY_COVER_LIMIT, GAMEPLAY_COVER_BYTES);
+    backdrop_cache()
+        .lock()
+        .unwrap()
+        .trim_to(16, BACKDROP_CACHE_MAX_BYTES / 4);
 }
 
 pub(crate) fn clear_cover_cache() {
@@ -159,7 +201,11 @@ pub(crate) fn backdrop_cached(
             return hit;
         }
         let result = backdrop(cover);
-        backdrop_cache().lock().unwrap().insert(key, result.clone());
+        let bytes = result.as_bytes().len();
+        backdrop_cache()
+            .lock()
+            .unwrap()
+            .insert_with_bytes(key, result.clone(), bytes);
         return result;
     }
     backdrop(cover)
@@ -173,7 +219,7 @@ pub(crate) fn peek_cached_cover_buffer(
     cover_cache().lock().unwrap().get(&key)
 }
 
-/// 解码封面并在后台线程缩放到 320 宽，带全局 LRU 缓存（同路径只解码一次）。
+/// 解码封面并在后台线程缩放到至多 320×480，带字节预算 LRU 缓存（同路径只解码一次）。
 #[doc(hidden)]
 pub fn decode_cover_buffer(
     path: Option<&Path>,
@@ -184,8 +230,8 @@ pub fn decode_cover_buffer(
         return Some(buffer);
     }
     let img = image::open(path).ok()?;
-    let img = if img.width() > 320 {
-        img.resize(320, u32::MAX, image::imageops::FilterType::Triangle)
+    let img = if img.width() > 320 || img.height() > 480 {
+        img.resize(320, 480, image::imageops::FilterType::Triangle)
     } else {
         img
     };
@@ -193,7 +239,11 @@ pub fn decode_cover_buffer(
     let mut buffer =
         slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(rgba.width(), rgba.height());
     buffer.make_mut_bytes().copy_from_slice(rgba.as_raw());
-    cover_cache().lock().unwrap().insert(key, buffer.clone());
+    let bytes = buffer.as_bytes().len();
+    cover_cache()
+        .lock()
+        .unwrap()
+        .insert_with_bytes(key, buffer.clone(), bytes);
     Some(buffer)
 }
 
@@ -218,11 +268,11 @@ mod tests {
 
     #[test]
     fn bounded_lru_evicts_least_recently_used_after_promotion() {
-        let mut cache = BoundedLru::new(2);
-        cache.insert("a".to_owned(), 1u8);
-        cache.insert("b".to_owned(), 2u8);
+        let mut cache = BoundedLru::new(2, 1024);
+        cache.insert_with_bytes("a".to_owned(), 1u8, 1);
+        cache.insert_with_bytes("b".to_owned(), 2u8, 1);
         assert_eq!(cache.get(&"a".to_owned()), Some(1));
-        cache.insert("c".to_owned(), 3u8);
+        cache.insert_with_bytes("c".to_owned(), 3u8, 1);
         assert_eq!(cache.get(&"b".to_owned()), None);
         assert_eq!(cache.get(&"a".to_owned()), Some(1));
         assert_eq!(cache.get(&"c".to_owned()), Some(3));
@@ -230,13 +280,27 @@ mod tests {
 
     #[test]
     fn bounded_lru_remove_if_drops_matching_entries() {
-        let mut cache = BoundedLru::new(4);
-        cache.insert(("p1".to_owned(), 10), 1u8);
-        cache.insert(("p1".to_owned(), 20), 2u8);
-        cache.insert(("p2".to_owned(), 10), 3u8);
+        let mut cache = BoundedLru::new(4, 1024);
+        cache.insert_with_bytes(("p1".to_owned(), 10), 1u8, 1);
+        cache.insert_with_bytes(("p1".to_owned(), 20), 2u8, 1);
+        cache.insert_with_bytes(("p2".to_owned(), 10), 3u8, 1);
         cache.remove_if(|(p, _)| p == "p1");
         assert_eq!(cache.get(&("p1".to_owned(), 10)), None);
         assert_eq!(cache.get(&("p1".to_owned(), 20)), None);
         assert_eq!(cache.get(&("p2".to_owned(), 10)), Some(3));
+    }
+
+    #[test]
+    fn bounded_lru_enforces_byte_budget_and_trim_to() {
+        let mut cache = BoundedLru::new(16, 100);
+        cache.insert_with_bytes("k1".to_owned(), 1u8, 45);
+        cache.insert_with_bytes("k2".to_owned(), 2u8, 45);
+        cache.insert_with_bytes("k3".to_owned(), 3u8, 45);
+        assert_eq!(cache.get(&"k1".to_owned()), None);
+        assert_eq!(cache.get(&"k2".to_owned()), Some(2));
+        assert_eq!(cache.get(&"k3".to_owned()), Some(3));
+        cache.trim_to(16, 50);
+        assert_eq!(cache.get(&"k2".to_owned()), None);
+        assert_eq!(cache.get(&"k3".to_owned()), Some(3));
     }
 }

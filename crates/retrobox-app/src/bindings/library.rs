@@ -581,7 +581,7 @@ pub(super) fn bind_library_actions(
                     Duration::from_millis(160),
                     move || {
                         if let Some(ui) = weak.upgrade() {
-                            refresh_library(
+                            refresh_library_filter(
                                 &ui,
                                 &session.library,
                                 &session.engine,
@@ -603,7 +603,7 @@ pub(super) fn bind_library_actions(
                 let next = (ui.get_sort_mode() + 1).rem_euclid(3);
                 ui.set_sort_mode(next);
                 ui.invoke_reset_grid();
-                refresh_library(
+                refresh_library_filter(
                     &ui,
                     &session.library,
                     &session.engine,
@@ -627,7 +627,7 @@ pub(super) fn bind_library_actions(
                         .map_or(0, |i| i as i32 + 1),
                 );
                 ui.set_library_platform(platform.clone());
-                refresh_library(&ui, &library, &engine, &ui.get_library_query());
+                refresh_library_filter(&ui, &library, &engine, &ui.get_library_query());
             }
         }
     });
