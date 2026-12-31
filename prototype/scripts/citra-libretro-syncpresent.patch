@@ -1,0 +1,52 @@
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+index 6f563e6..f0c38bd 100644
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -301,6 +301,11 @@ void UpdateSettings() {
+     Settings::values.use_disk_shader_cache =
+         LibRetro::FetchVariable("citra_use_hw_shader_cache", "enabled") == "enabled";
+     Settings::values.use_vsync_new = 1;
++    // LibRetro runs Core::System::RunLoop() inside `while (!HasSubmittedFrame())`.
++    // Upstream async_presentation moves CopyToSwapchain + SwapBuffers off to
++    // VulkanPresent, letting the CPU loop ahead by 1.5-3+ VBlanks (~800-1760
++    // audio frames/tick) during heavy frames and starving DRC pacing to ~41 FPS.
++    Settings::values.async_presentation = false;
+     Settings::values.render_3d = Settings::StereoRenderOption::Off;
+     Settings::values.factor_3d = 0;
+     Settings::values.bg_red = 0;
+diff --git a/src/citra_libretro/emu_window/libretro_window.cpp b/src/citra_libretro/emu_window/libretro_window.cpp
+index d9cc0a8..120f559 100644
+--- a/src/citra_libretro/emu_window/libretro_window.cpp
++++ b/src/citra_libretro/emu_window/libretro_window.cpp
+@@ -221,9 +221,7 @@ bool EmuWindow_LibRetro::NeedsClearing() const {
+ }
+ 
+ bool EmuWindow_LibRetro::HasSubmittedFrame() {
+-    bool state = submittedFrame;
+-    submittedFrame = false;
+-    return state;
++    return submittedFrame.exchange(false, std::memory_order_acq_rel);
+ }
+ 
+ void EmuWindow_LibRetro::CreateContext() {
+diff --git a/src/citra_libretro/emu_window/libretro_window.h b/src/citra_libretro/emu_window/libretro_window.h
+index 7996815..924699f 100644
+--- a/src/citra_libretro/emu_window/libretro_window.h
++++ b/src/citra_libretro/emu_window/libretro_window.h
+@@ -6,6 +6,7 @@
+ 
+ #include <glad/glad.h>
+ 
++#include <atomic>
+ #include <memory>
+ #include <utility>
+ #include "core/frontend/emu_window.h"
+@@ -61,7 +62,7 @@ private:
+     int width;
+     int height;
+ 
+-    bool submittedFrame = false;
++    std::atomic<bool> submittedFrame{false};
+ 
+     // Hack to ensure stuff runs on the main thread
+     bool doCleanFrame = false;

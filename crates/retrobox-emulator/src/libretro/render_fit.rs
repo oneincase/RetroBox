@@ -737,6 +737,7 @@ fn build_selection(
         }
         "3ds" => {
             options.push(("citra_use_hw_shaders", "enabled"));
+            options.push(("citra_async_shaders", "enabled"));
             options.push(("citra_layout_option", "Default Top-Bottom Screen"));
             options.push(("citra_swap_screen", "Top"));
             // Citra 磁盘 Vulkan pipeline cache 在 load_rom 阶段同步编译全部缓存管线，
@@ -1256,6 +1257,7 @@ mod tests {
 
         let citra = resolve_backend("3ds", HostOs::MacOs, &caps, None, None);
         assert!(citra.options.contains(&("citra_use_hw_shaders", "enabled")));
+        assert!(citra.options.contains(&("citra_async_shaders", "enabled")));
         assert!(citra.options.contains(&("citra_layout_option", "Default Top-Bottom Screen")));
         assert!(citra.options.contains(&("citra_swap_screen", "Top")));
         assert!(citra.options.contains(&("citra_use_hw_shader_cache", "disabled")));

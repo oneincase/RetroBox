@@ -55,7 +55,7 @@ For full macOS historical build notes see [`platforms/macos/THIRD_PARTY.md`](./m
 | MAME 2003-Plus | Arcade (Alt) | libretro/mame2003-plus-libretro | MAME 2003-Plus Custom (non-commercial) | Allowed under non-commercial positioning |
 | PCSX-ReARMed | PS1 | libretro/pcsx_rearmed | GPL-3.0 | Source offer compliant |
 | PPSSPP | PSP | libretro/ppsspp | GPL-2.0-or-later | Ships required open `PPSSPP/assets` |
-| Citra (fork) | 3DS | libretro/citra @ `ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3` | GPL-2.0+ | Patched with `citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds}.patch` in [`prototype/scripts/`](../prototype/scripts/); source offer via upstream commit + repo patch series |
+| Citra (fork) | 3DS | libretro/citra @ `ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3` | GPL-2.0+ | Patched with `citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds,resscale,hwasync,syncpresent}.patch` in [`prototype/scripts/`](../prototype/scripts/); source offer via upstream commit + repo patch series |
 | Beetle WonderSwan | WonderSwan / Color | libretro/beetle-wswan-libretro | GPL-2.0 | Source offer compliant |
 | Beetle NeoPop | Neo Geo Pocket / Color | libretro/beetle-ngp-libretro | GPL-2.0 | Source offer compliant |
 | Beetle PC-FX | PC-FX | libretro/beetle-pcfx-libretro | GPL-2.0 | Requires user PC-FX BIOS |

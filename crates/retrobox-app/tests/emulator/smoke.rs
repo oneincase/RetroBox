@@ -641,6 +641,7 @@ fn worker_verifies_3ds_defaults_gc_speed_and_ps2_psv_live_af() {
                 .map(|o| o.current_value.as_str())
         };
         assert_eq!(val("citra_use_hw_shaders"), Some("enabled"));
+        assert_eq!(val("citra_async_shaders"), Some("enabled"));
         assert_eq!(val("citra_layout_option"), Some("Default Top-Bottom Screen"));
         assert_eq!(val("citra_swap_screen"), Some("Top"));
         assert_eq!(val("citra_use_hw_shader_cache"), Some("disabled"));

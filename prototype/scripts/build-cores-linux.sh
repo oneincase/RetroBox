@@ -133,8 +133,8 @@ if [[ "$BUILD_CITRA_VULKAN" == "1" && ( "$FILTER" == "all" || "$FILTER" == "citr
   clone_pinned_repo https://github.com/libretro/citra.git "$citra_dir" ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3 --recursive --depth=1
   (
     cd "$citra_dir"
-    if ! git apply --reverse --check "$SCRIPT_DIR/citra-libretro-resscale.patch" >/dev/null 2>&1; then
-      for name in macos-vulkan queue validation savestate devicelost d16rg8 swshaders reload3ds resscale; do
+    if ! git apply --reverse --check "$SCRIPT_DIR/citra-libretro-syncpresent.patch" >/dev/null 2>&1; then
+      for name in macos-vulkan queue validation savestate devicelost d16rg8 swshaders reload3ds resscale hwasync syncpresent; do
         patch="$SCRIPT_DIR/citra-libretro-$name.patch"
         if ! git apply --reverse --check "$patch" >/dev/null 2>&1; then
           git apply "$patch"
@@ -320,7 +320,7 @@ RetroBox Linux x86_64 core provenance (26 cores / 28 platforms):
 - FCEUmm: libretro/libretro-fceumm (see fceumm/build.txt and source.tgz)
 - Buildbot cores pinned by prototype/scripts/core-inputs-v1.json: https://buildbot.libretro.com/nightly/linux/x86_64/latest/
 - Citra fork base: https://github.com/libretro/citra @ ffd1281b76c0bc1ef3f71c711eed8f2a2b8d1ad3
-  Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds,resscale}.patch
+  Patches: prototype/scripts/citra-libretro-{macos-vulkan,queue,validation,savestate,devicelost,d16rg8,swshaders,reload3ds,resscale,hwasync,syncpresent}.patch
 - FBNeo: https://github.com/libretro/FBNeo (+ fbneo-neomahjong-dip-offset.patch)
 - Ruffle: https://github.com/JesseTG/ruffle_libretro (+ ruffle-libretro-wgpu-core-vulkan.patch, ruffle-libretro-navigator.patch, ruffle-libretro-audio.patch)
 - FreeJ2ME: https://github.com/hex007/freej2me (+ freej2me-jdk9-compat.patch, freej2me-hide-dock.patch)

@@ -1,0 +1,295 @@
+diff --git a/src/citra_libretro/citra_libretro.cpp b/src/citra_libretro/citra_libretro.cpp
+index 481b231..6f563e6 100644
+--- a/src/citra_libretro/citra_libretro.cpp
++++ b/src/citra_libretro/citra_libretro.cpp
+@@ -138,6 +138,7 @@ void LibRetro::OnConfigureEnvironment() {
+         {"citra_cpu_scale", cpuScale.c_str()},
+         {"citra_use_shader_jit", "Enable shader JIT; enabled|disabled"},
+         {"citra_use_hw_shaders", "Enable hardware shaders; enabled|disabled"},
++        {"citra_async_shaders", "Enable async shader compilation; enabled|disabled"},
+         {"citra_use_hw_shader_cache", "Save hardware shader cache to disk; enabled|disabled"},
+         {"citra_use_acc_geo_shaders", "Enable accurate geometry shaders (only for H/W shaders); enabled|disabled"},
+         {"citra_use_acc_mul", "Enable accurate shaders multiplication (only for H/W shaders); enabled|disabled"},
+@@ -267,6 +268,8 @@ void UpdateSettings() {
+ 
+     Settings::values.use_hw_shader =
+             LibRetro::FetchVariable("citra_use_hw_shaders", "enabled") == "enabled";
++    Settings::values.async_shader_compilation =
++        LibRetro::FetchVariable("citra_async_shaders", "enabled") == "enabled";
+     Settings::values.use_shader_jit =
+         LibRetro::FetchVariable("citra_use_shader_jit", "enabled") == "enabled";
+     Settings::values.shaders_accurate_mul =
+diff --git a/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+index 5ef3eb5..3442af1 100644
+--- a/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
++++ b/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+@@ -272,13 +272,20 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+         pipeline_info.flags |= vk::PipelineCreateFlagBits::eFailOnPipelineCompileRequiredEXT;
+     }
+ 
+-    auto result = device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+-    if (result.result == vk::Result::eSuccess) {
+-        pipeline = std::move(result.value);
+-    } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT) {
++    try {
++        auto result = device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
++        if (result.result == vk::Result::eSuccess) {
++            pipeline = std::move(result.value);
++        } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT) {
++            return false;
++        } else {
++            UNREACHABLE_MSG("Graphics pipeline creation failed!");
++        }
++    } catch (const vk::DeviceLostError& err) {
++        LOG_CRITICAL(Render_Vulkan, "Device lost during graphics pipeline creation: {}",
++                     err.what());
++        MarkDone();
+         return false;
+-    } else {
+-        UNREACHABLE_MSG("Graphics pipeline creation failed!");
+     }
+ 
+     MarkDone();
+diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
+index 3c53db0..684c082 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.cpp
++++ b/src/video_core/renderer_vulkan/vk_instance.cpp
+@@ -486,7 +486,9 @@ bool Instance::CreateDevice() {
+     const bool has_custom_border_color =
+         add_extension(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, is_qualcomm,
+                       "it is broken on most Qualcomm driver versions");
+-    const bool has_index_type_uint8 = add_extension(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME);
++    const bool has_index_type_uint8 =
++        add_extension(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME, is_moltenvk,
++                      "MoltenVK emulates it by splitting render passes with compute dispatches");
+     const bool has_fragment_shader_interlock =
+         add_extension(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, is_nvidia,
+                       "it is broken on Nvidia drivers");
+diff --git a/src/video_core/renderer_vulkan/vk_master_semaphore.cpp b/src/video_core/renderer_vulkan/vk_master_semaphore.cpp
+index ab4fd93..aef152f 100644
+--- a/src/video_core/renderer_vulkan/vk_master_semaphore.cpp
++++ b/src/video_core/renderer_vulkan/vk_master_semaphore.cpp
+@@ -38,6 +38,9 @@ void MasterSemaphoreTimeline::Refresh() {
+ }
+ 
+ void MasterSemaphoreTimeline::Wait(u64 tick) {
++    if (device_lost.load(std::memory_order_acquire)) {
++        throw vk::DeviceLostError("Device lost");
++    }
+     // No need to wait if the GPU is ahead of the tick
+     if (IsFree(tick)) {
+         return;
+@@ -55,8 +58,19 @@ void MasterSemaphoreTimeline::Wait(u64 tick) {
+         .pValues = &tick,
+     };
+ 
+-    while (instance.GetDevice().waitSemaphoresKHR(&wait_info, WAIT_TIMEOUT) !=
+-           vk::Result::eSuccess) {
++    while (true) {
++        const vk::Result result = instance.GetDevice().waitSemaphoresKHR(&wait_info, WAIT_TIMEOUT);
++        if (result == vk::Result::eSuccess) {
++            break;
++        }
++        if (result == vk::Result::eTimeout) {
++            continue;
++        }
++        device_lost.store(true, std::memory_order_release);
++        gpu_tick.store(std::numeric_limits<u64>::max(), std::memory_order_release);
++        LOG_CRITICAL(Render_Vulkan, "Device lost during timeline semaphore wait: {}",
++                     vk::to_string(result));
++        throw vk::DeviceLostError("waitSemaphoresKHR");
+     }
+     Refresh();
+ }
+@@ -100,6 +114,8 @@ void MasterSemaphoreTimeline::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
+         LibRetro::Vulkan::QueueGuard queue_guard;
+         instance.GetGraphicsQueue().submit(submit_info);
+     } catch (vk::DeviceLostError& err) {
++        device_lost.store(true, std::memory_order_release);
++        gpu_tick.store(std::numeric_limits<u64>::max(), std::memory_order_release);
+         LOG_CRITICAL(Render_Vulkan, "Device lost during submit: {}", err.what());
+         return;
+     }
+@@ -121,6 +137,9 @@ void MasterSemaphoreFence::Refresh() {}
+ 
+ void MasterSemaphoreFence::Wait(u64 tick) {
+     while (true) {
++        if (device_lost.load(std::memory_order_acquire)) {
++            throw vk::DeviceLostError("Device lost");
++        }
+         u64 current_value = gpu_tick.load(std::memory_order_relaxed);
+         if (current_value >= tick) {
+             return;
+@@ -155,6 +174,9 @@ void MasterSemaphoreFence::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore wa
+         LibRetro::Vulkan::QueueGuard queue_guard;
+         instance.GetGraphicsQueue().submit(submit_info, *fence);
+     } catch (vk::DeviceLostError& err) {
++        device_lost.store(true, std::memory_order_release);
++        gpu_tick.store(std::numeric_limits<u64>::max(), std::memory_order_release);
++        gpu_tick.notify_all();
+         LOG_CRITICAL(Render_Vulkan, "Device lost during submit: {}", err.what());
+         return;
+     }
+@@ -183,8 +205,11 @@ void MasterSemaphoreFence::WaitThread(std::stop_token token) {
+ 
+         const vk::Result result = device.waitForFences(*fence.handle, true, WAIT_TIMEOUT);
+         if (result != vk::Result::eSuccess) {
+-            LOG_CRITICAL(Render_Vulkan, "Fence wait failed with error {}", vk::to_string(result));
+-            UNREACHABLE();
++            device_lost.store(true, std::memory_order_release);
++            gpu_tick.store(std::numeric_limits<u64>::max(), std::memory_order_release);
++            gpu_tick.notify_all();
++            LOG_CRITICAL(Render_Vulkan, "Device lost during fence wait: {}", vk::to_string(result));
++            return;
+         }
+         device.resetFences(*fence.handle);
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_master_semaphore.h b/src/video_core/renderer_vulkan/vk_master_semaphore.h
+index 875e1b8..ab27e11 100644
+--- a/src/video_core/renderer_vulkan/vk_master_semaphore.h
++++ b/src/video_core/renderer_vulkan/vk_master_semaphore.h
+@@ -48,6 +48,7 @@ public:
+ protected:
+     std::atomic<u64> gpu_tick{0};     ///< Current known GPU tick.
+     std::atomic<u64> current_tick{1}; ///< Current logical tick.
++    std::atomic<bool> device_lost{false};
+ };
+ 
+ class MasterSemaphoreTimeline : public MasterSemaphore {
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 62eac33..0d98cc2 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -361,6 +361,9 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
+             if (!pipeline->IsDone()) {
+                 pipeline->WaitDone();
+             }
++            if (!pipeline->Handle()) {
++                throw vk::DeviceLostError("GraphicsPipeline creation failed");
++            }
+             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
+         }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_present_window.cpp b/src/video_core/renderer_vulkan/vk_present_window.cpp
+index 33d3301..d644642 100644
+--- a/src/video_core/renderer_vulkan/vk_present_window.cpp
++++ b/src/video_core/renderer_vulkan/vk_present_window.cpp
+@@ -268,6 +268,10 @@ Frame* PresentWindow::GetRenderFrame() {
+         if (result == vk::Result::eErrorInitializationFailed) {
+             continue;
+         }
++
++        LOG_CRITICAL(Render_Vulkan, "Device lost while waiting for present frame: {}",
++                     vk::to_string(result));
++        throw vk::DeviceLostError("waitForFences");
+     }
+ 
+     device.resetFences(frame->present_done);
+@@ -277,7 +281,12 @@ Frame* PresentWindow::GetRenderFrame() {
+ void PresentWindow::Present(Frame* frame) {
+     if (!use_present_thread) {
+         scheduler.WaitWorker();
+-        CopyToSwapchain(frame);
++        try {
++            CopyToSwapchain(frame);
++        } catch (const vk::DeviceLostError& err) {
++            LOG_CRITICAL(Render_Vulkan, "Device lost during present: {}", err.what());
++            return;
++        }
+         free_queue.push(frame);
+         return;
+     }
+@@ -327,7 +336,12 @@ void PresentWindow::PresentThread(std::stop_token token) {
+         // lock in WaitPresent is guaranteed to occur after here.
+         std::exchange(lock, std::unique_lock{swapchain_mutex});
+ 
+-        CopyToSwapchain(frame);
++        try {
++            CopyToSwapchain(frame);
++        } catch (const vk::DeviceLostError& err) {
++            LOG_CRITICAL(Render_Vulkan, "Device lost during present: {}", err.what());
++            return;
++        }
+ 
+         // Free the frame for reuse
+         std::scoped_lock fl{free_mutex};
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 401c801..e15886d 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -384,7 +384,7 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
+         SetupIndexArray();
+     }
+ 
+-    const bool wait_built = !async_shaders || regs.pipeline.num_vertices <= 6;
++    const bool wait_built = !Settings::values.async_shader_compilation.GetValue();
+     if (!pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
+         return true;
+     }
+@@ -532,9 +532,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+     bool succeeded = true;
+     if (accelerate) {
+         succeeded = AccelerateDrawBatchInternal(is_indexed);
+-    } else {
+-        pipeline_cache.BindPipeline(pipeline_info, true);
+-
++    } else if (pipeline_cache.BindPipeline(
++                   pipeline_info, !Settings::values.async_shader_compilation.GetValue())) {
+         const u64 vertex_size = vertex_batch.size() * sizeof(HardwareVertex);
+         const u32 vertex_count = static_cast<u32>(vertex_batch.size());
+         const auto [buffer, offset, _] = stream_buffer.Map(vertex_size, sizeof(HardwareVertex));
+diff --git a/src/video_core/renderer_vulkan/vk_shader_util.cpp b/src/video_core/renderer_vulkan/vk_shader_util.cpp
+index ba5c5f8..ab89594 100644
+--- a/src/video_core/renderer_vulkan/vk_shader_util.cpp
++++ b/src/video_core/renderer_vulkan/vk_shader_util.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the license.txt file included.
+ 
++#include <mutex>
+ #include <SPIRV/GlslangToSpv.h>
+ #include <glslang/Include/ResourceLimits.h>
+ #include <glslang/Public/ShaderLang.h>
+@@ -140,21 +141,17 @@ EShLanguage ToEshShaderStage(vk::ShaderStageFlagBits stage) {
+ }
+ 
+ bool InitializeCompiler() {
+-    static bool glslang_initialized = false;
+-
+-    if (glslang_initialized) {
+-        return true;
+-    }
+-
+-    if (!glslang::InitializeProcess()) {
+-        LOG_CRITICAL(Render_Vulkan, "Failed to initialize glslang shader compiler");
+-        return false;
+-    }
+-
+-    std::atexit([]() { glslang::FinalizeProcess(); });
+-
+-    glslang_initialized = true;
+-    return true;
++    static std::once_flag init_flag;
++    static bool initialized = false;
++    std::call_once(init_flag, []() {
++        if (!glslang::InitializeProcess()) {
++            LOG_CRITICAL(Render_Vulkan, "Failed to initialize glslang shader compiler");
++            return;
++        }
++        std::atexit([]() { glslang::FinalizeProcess(); });
++        initialized = true;
++    });
++    return initialized;
+ }
+ } // Anonymous namespace
+ 
+@@ -223,6 +220,9 @@ vk::ShaderModule CompileSPV(std::span<const u32> code, vk::Device device) {
+ 
+     try {
+         return device.createShaderModule(shader_info);
++    } catch (const vk::DeviceLostError& err) {
++        LOG_CRITICAL(Render_Vulkan, "Device lost during shader module creation: {}", err.what());
++        return {};
+     } catch (vk::SystemError& err) {
+         UNREACHABLE_MSG("{}", err.what());
+     }

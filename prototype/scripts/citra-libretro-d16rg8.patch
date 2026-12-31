@@ -102,9 +102,9 @@ index 4af2f0a..878753d 100644
  
 +bool BlitHelper::ConvertD16ToRG8(Surface& source, Surface& dest,
 +                                      const VideoCore::TextureCopy& copy) {
-+    LOG_INFO(Render_Vulkan, "ConvertD16ToRG8: src {}x{} dst {}x{} extent {}x{}",
-+             source.GetScaledWidth(), source.GetScaledHeight(), dest.GetScaledWidth(),
-+             dest.GetScaledHeight(), copy.extent.width, copy.extent.height);
++    LOG_DEBUG(Render_Vulkan, "ConvertD16ToRG8: src {}x{} dst {}x{} extent {}x{}",
++              source.GetScaledWidth(), source.GetScaledHeight(), dest.GetScaledWidth(),
++              dest.GetScaledHeight(), copy.extent.width, copy.extent.height);
 +    std::array<DescriptorData, 3> textures{};
 +    textures[0].image_info = vk::DescriptorImageInfo{
 +        .imageView = source.DepthView(),

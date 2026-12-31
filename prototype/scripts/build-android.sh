@@ -214,6 +214,8 @@ verify_archive() {
         "${prefix}assets/licenses/citra/citra-libretro-swshaders.patch" \
         "${prefix}assets/licenses/citra/citra-libretro-reload3ds.patch" \
         "${prefix}assets/licenses/citra/citra-libretro-resscale.patch" \
+        "${prefix}assets/licenses/citra/citra-libretro-hwasync.patch" \
+        "${prefix}assets/licenses/citra/citra-libretro-syncpresent.patch" \
         "${prefix}assets/licenses/citra/build-cores-android.sh" \
         "${prefix}assets/licenses/citra/source.tgz" \
         "${prefix}assets/licenses/pcsx2/COPYING.GPLv3" \

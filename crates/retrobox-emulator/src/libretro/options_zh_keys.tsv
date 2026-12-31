@@ -84,6 +84,7 @@ cemu_uninstall_titles	卸载当前游戏升级补丁与 DLC	退出后从 mlc01 �
 cemu_vk_accurate_barriers	精确 Vulkan 内存屏障	增强多通道纹理屏障同步，关闭可提速但部分游戏可能花屏
 cemu_wua_output_dir	.wua 转换输出目录	指定转换为单文件 .wua 归档时的磁盘写入目标目录
 citra_analog_function	右摇杆功能映射	指定手柄右摇杆模拟 New 3DS C-Stick 或下屏触控指针
+citra_async_shaders	启用异步着色器编译	在后台线程异步编译首次遇到的着色器与渲染管线，缓解首次加载卡顿
 citra_cpu_scale	CPU 主频倍率	调整 3DS ARM11 处理器模拟时钟速率百分比
 citra_custom_textures	加载自定义高清纹理包	从系统纹理目录加载替换游戏高清材质
 citra_deadzone	模拟指针死区 (%)	调节虚拟触控指针移动的中心死区百分比
