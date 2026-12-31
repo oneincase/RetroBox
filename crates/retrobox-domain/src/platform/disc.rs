@@ -200,7 +200,7 @@ pub(super) fn sniff_playstation_iso(path: &Path) -> bool {
 /// - `SEGA SEGAKATANA` → dreamcast
 /// - `PC-FX:Hu_CD-ROM` → pcfx
 /// - `PLAYSTATION` → ps1
-fn sniff_disc_magic(bytes: &[u8]) -> Option<&'static str> {
+pub(super) fn sniff_disc_magic(bytes: &[u8]) -> Option<&'static str> {
     if bytes.windows(14).any(|w| w == b"SEGADISCSYSTEM") {
         Some("segacd")
     } else if bytes.windows(15).any(|w| w == b"SEGA SEGASATURN") {
@@ -1372,6 +1372,154 @@ pub(super) fn sniff_ps2_iso(path: &Path) -> bool {
     }
     let n = file.read(&mut cnf).unwrap_or(0);
     cnf[..n].windows(5).any(|w| w == b"BOOT2")
+}
+
+/// 仅凭已知头缓冲区判定 `.iso` 是否明确属于非 PSP 镜像或数据/操作系统光盘。
+/// （对全 0 合成测试镜像及未命中 ISO9660/非 PSP 魔数的切片保持 `false`，保留历史合成测试兼容。）
+pub(super) fn is_non_psp_iso_head(head: &[u8], file: Option<&mut std::fs::File>) -> bool {
+    use std::io::{Seek, SeekFrom};
+    const PVD: usize = 0x8000;
+    const SECTOR: u64 = 2048;
+
+    let scan_len = head.len().min(64 * 1024);
+    let prefix = &head[..scan_len];
+    if sniff_disc_magic(prefix).is_some()
+        || prefix.windows(24).any(|w| w == b"PC Engine CD-ROM SYSTEM")
+        || prefix.starts_with(b"\x01ZZZZZ\x01")
+        || prefix.windows(7).any(|w| w == b"CD-RTOS")
+    {
+        return true;
+    }
+
+    if head.len() < PVD + 190 || &head[PVD + 1..PVD + 6] != b"CD001" {
+        return false;
+    }
+    let sys_id_raw = &head[PVD + 8..PVD + 40];
+    let sys_end = sys_id_raw
+        .iter()
+        .rposition(|&b| b != b' ' && b != 0)
+        .map_or(0, |i| i + 1);
+    let sys_id = &sys_id_raw[..sys_end];
+    if sys_id.starts_with(b"PSP GAME") {
+        return false;
+    }
+    if sys_id.is_empty() {
+        return false;
+    }
+
+    // 有非 PSP system_identifier（如 LINUX / SEGA_CD / WIN32 等）时，复核根目录是否存在 PSP_GAME 或 UMD_DATA.BIN
+    let rec = &head[PVD + 156..PVD + 156 + 34];
+    let root_lba = u32::from_le_bytes([rec[2], rec[3], rec[4], rec[5]]) as u64;
+    let root_size = u32::from_le_bytes([rec[10], rec[11], rec[12], rec[13]]) as usize;
+    if root_lba == 0 || root_size == 0 {
+        return true;
+    }
+    let dir_len = root_size.clamp(SECTOR as usize, 8 * SECTOR as usize);
+    let off = (root_lba * SECTOR) as usize;
+    let mut owned_dir = Vec::new();
+    let dir_slice: &[u8] = if off < head.len() && off + dir_len <= head.len() {
+        &head[off..off + dir_len]
+    } else if let Some(f) = file {
+        owned_dir.resize(dir_len, 0);
+        if f.seek(SeekFrom::Start(root_lba * SECTOR)).is_err() {
+            return true;
+        }
+        let n = f.read(&mut owned_dir).unwrap_or(0);
+        &owned_dir[..n]
+    } else {
+        return true;
+    };
+    dir_entry_lba(dir_slice, b"PSP_GAME").is_none()
+        && dir_entry_lba(dir_slice, b"UMD_DATA.BIN").is_none()
+}
+
+/// 检测同目录下是否由 `.cue` / `.toc` / `.ccd` 光盘清单引用该 `.iso` 作为音视频/数据轨道，
+/// 防止将多轨光盘（如 Sega CD `.cue + .iso`）重复或误归类为 PSP。
+pub(super) fn is_companion_iso_file(path: &Path) -> bool {
+    if !path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("iso"))
+        || !path.is_file()
+    {
+        return false;
+    }
+    let Some(target_name) = path.file_name().and_then(|n| n.to_str()).map(str::to_ascii_lowercase)
+    else {
+        return false;
+    };
+    let target_stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return false;
+    };
+    let matches_name = |raw: &str| -> bool {
+        let leaf = raw
+            .trim()
+            .trim_matches('"')
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("");
+        !leaf.is_empty() && leaf.to_ascii_lowercase() == target_name
+    };
+    for entry in entries.flatten() {
+        let sibling = entry.path();
+        let Some(ext) = sibling
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+        else {
+            continue;
+        };
+        if !matches!(ext.as_str(), "cue" | "toc" | "ccd") {
+            continue;
+        }
+        if ext == "ccd"
+            && sibling
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.to_ascii_lowercase() == target_stem)
+        {
+            return true;
+        }
+        if entry.metadata().is_ok_and(|m| m.len() <= 256 * 1024) {
+            if let Ok(text) = std::fs::read_to_string(&sibling) {
+                if ext == "ccd" {
+                    if text.lines().any(|l| {
+                        let t = l.trim();
+                        let lower = t.to_ascii_lowercase();
+                        (lower.starts_with("file=") || lower.starts_with("image="))
+                            && t.split_once('=').is_some_and(|(_, v)| matches_name(v))
+                    }) {
+                        return true;
+                    }
+                } else if parse_cue_files(&text).iter().any(|f| matches_name(f)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 读取首 64 KiB 检测 `.iso` 是否属于 Sega CD / Saturn / Dreamcast / PC-FX / PCE-CD /
+/// raw PS1 / Linux 等非 PSP 光盘。
+pub(super) fn sniff_non_psp_disc_iso(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = vec![0u8; 64 * 1024];
+    let n = read_up_to(&mut file, &mut head);
+    if n == 0 {
+        return false;
+    }
+    is_non_psp_iso_head(&head[..n], Some(&mut file))
 }
 
 /// 从 cue/toc 文本里按出现顺序提取去重后的 `FILE "..."` 文件名。

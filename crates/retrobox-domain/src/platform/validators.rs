@@ -1,6 +1,6 @@
 //! 各平台 ROM 头魔数与容器格式校验器。
 
-use super::disc::chd_head_is_non_optical;
+use super::disc::{chd_head_is_non_optical, is_non_psp_iso_head};
 
 /// NES iNES 魔数
 pub(super) fn valid_nes_rom(rom: &[u8]) -> bool {
@@ -110,7 +110,10 @@ pub(super) fn valid_psp_rom(rom: &[u8]) -> bool {
     if looks_like_archive(rom) {
         return false;
     }
-    rom.starts_with(b"CISO") || rom.starts_with(b"\0PBP") || rom.len() >= 4096
+    if rom.starts_with(b"CISO") || rom.starts_with(b"\0PBP") {
+        return true;
+    }
+    rom.len() >= 4096 && !is_non_psp_iso_head(rom, None)
 }
 
 /// 光盘镜像通用弱校验（cue/chd/ccd/toc/m3u 等）：同 valid_psx_rom 的形态判定。

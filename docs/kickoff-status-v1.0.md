@@ -8,6 +8,13 @@
 - [更新恢复](../crates/retrobox-app/src/updater/exchange.rs) 覆盖文件锁释放、重试耗尽、非争用错误及等待期间安装对象被替换。
 - 本地验证通过 `cargo test --locked`、Android ARM64 `cargo ndk` mobile 编译检查与 5 套 Python 测试。设备性能、真实 CrossOver 产物和 Apple 公证仍需实机验收。
 
+## 光盘 `.iso` 误归类 PSP 修复（Sega CD `.cue + .iso` 与非 PSP ISO 屏蔽，2026-12-31）
+
+- **问题根因**：部分多轨光盘镜像（如 Sega CD `.cue + .iso` 套装中的 `BADAPPLE.ISO`、`Blackjack CD - PAL.iso`、`emutosmd-U.iso`）及带有 `SEGADISCSYSTEM` / `LINUX` / `SEGA_CD` 等非 PSP PVD 标识的 `.iso` 在旧版 [`profile_for_path`](../crates/retrobox-domain/src/platform/profiles.rs) 中未命中 GC/PS2/PS1(标准 PVD)/Wii U 后统一兜底落入 `psp`，导致同时存在 `segacd` `.cue` 与误扫 `psp` `.iso` 条目。
+- **修复与清理**：
+  - [`disc.rs`](../crates/retrobox-domain/src/platform/disc.rs) 与 [`profiles.rs`](../crates/retrobox-domain/src/platform/profiles.rs) 新增 [`is_companion_iso_file`](../crates/retrobox-domain/src/platform/disc.rs)（屏蔽同目录下被 `.cue` / `.toc` / `.ccd` 引用的 `.iso` 附属轨道）与 [`is_non_psp_iso_head`](../crates/retrobox-domain/src/platform/disc.rs) / `sniff_non_psp_disc_iso`（拦截 `SEGADISCSYSTEM`、`SEGA SEGASATURN`、`SEGA SEGAKATANA`、`PC-FX:Hu_CD-ROM`、`PC Engine CD-ROM SYSTEM`、`PLAYSTATION`、3DO/CD-i 以及携带非 `PSP GAME` `system_identifier` 且根目录无 `PSP_GAME` / `UMD_DATA.BIN` 的数据/系统 ISO，同步保留重打包无 `PSP GAME` 标签但含 `PSP_GAME` 根目录的改版 PSP ISO）；[`validators.rs`](../crates/retrobox-domain/src/platform/validators.rs) `valid_psp_rom` 同步接入 [`is_non_psp_iso_head`](../crates/retrobox-domain/src/platform/disc.rs)。
+  - Android 单文件导入 [`library.rs`](../crates/retrobox-android/src/library.rs) 在 `.iso` / `.elf` 经 [`profile_for_path`](../crates/retrobox-domain/src/platform/profiles.rs) 判定为 `None` 时显式拒绝而非回退 `psp`；桌面端 [`ReconcilePlan::compute`](../crates/retrobox-library/src/catalog.rs) 启动及重扫时自动清理历史 `library.tsv` 中的误扫 `psp-*` 条目。
+
 ## `0.3.1-rc.2` 公开预发布与官网/文档同步（2026-12-30）
 
 - **公开预发布物与核心归档对齐**：

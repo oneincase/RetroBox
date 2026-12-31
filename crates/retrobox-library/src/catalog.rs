@@ -3170,4 +3170,45 @@ mod tests {
         );
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn cue_companion_iso_never_enters_psp_and_reconcile_prunes_legacy_entries() {
+        let root = temp_dir();
+        let scd_dir = root.join("segacd/BadApple");
+        fs::create_dir_all(&scd_dir).unwrap();
+        let iso_path = scd_dir.join("BADAPPLE.ISO");
+        let mut scd_bytes = vec![0u8; 0x9000];
+        scd_bytes[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        scd_bytes[0x8000] = 1;
+        scd_bytes[0x8001..0x8006].copy_from_slice(b"CD001");
+        scd_bytes[0x8008..0x8015].copy_from_slice(b"SEGA_CD      ");
+        fs::write(&iso_path, &scd_bytes).unwrap();
+        let cue_path = scd_dir.join("BADAPPLE.cue");
+        fs::write(
+            &cue_path,
+            "FILE \"BADAPPLE.ISO\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+
+        let mut lib = GameLibrary::open(root.join("index.tsv")).unwrap();
+        // 模拟历史库中残留的误归类 PSP 条目
+        lib.upsert_entry(GameEntry {
+            id: "psp-1fe57e79ef8fabe6".into(),
+            title: "BADAPPLE".into(),
+            platform: "psp".into(),
+            path: iso_path.clone(),
+            sha256: "1fe57e79ef8fabe60000".into(),
+            size: scd_bytes.len() as u64,
+            modified_at: 1,
+            cover_path: None,
+            favorite: false,
+            last_played_at: 0,
+        });
+        let added = lib.scan_and_upsert(&root).unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(lib.entries().len(), 1);
+        assert_eq!(lib.entries()[0].platform, "segacd");
+        assert_eq!(lib.entries()[0].path, cue_path);
+        let _ = fs::remove_dir_all(root);
+    }
 }

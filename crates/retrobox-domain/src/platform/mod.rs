@@ -1081,4 +1081,87 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn cue_companion_iso_and_non_psp_iso_headers_are_excluded_from_psp() {
+        let dir = std::env::temp_dir().join(format!("retrobox-non-psp-iso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Sega CD .cue + .ISO（哪怕大小写不同且 ISO9660 sys_id 为 LINUX / SEGA_CD / 无 PVD）：
+        // .cue 识别为 segacd，同目录 .ISO 作为附属轨道不得再入库为 psp。
+        let scd_dir = dir.join("BadApple_SCD");
+        std::fs::create_dir_all(&scd_dir).unwrap();
+        let scd_iso = scd_dir.join("BADAPPLE.ISO");
+        let mut scd_bytes = vec![0u8; 0x9000];
+        scd_bytes[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        scd_bytes[0x8000] = 1;
+        scd_bytes[0x8001..0x8006].copy_from_slice(b"CD001");
+        scd_bytes[0x8008..0x8015].copy_from_slice(b"SEGA_CD      ");
+        std::fs::write(&scd_iso, &scd_bytes).unwrap();
+        let scd_cue = scd_dir.join("BADAPPLE.cue");
+        std::fs::write(
+            &scd_cue,
+            "FILE \"BADAPPLE.ISO\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        assert_eq!(profile_for_path(&scd_cue).map(|p| p.id), Some("segacd"));
+        assert!(profile_for_path(&scd_iso).is_none());
+
+        // 2. 即使不存在 .cue，Sega CD / Linux / Saturn / Raw PS1 .iso 也绝不能落入 PSP，且被 valid_psp_rom 拒绝。
+        let mut lone_scd = vec![0u8; 0x9000];
+        lone_scd[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        let lone_scd_path = dir.join("Blackjack_solo.iso");
+        std::fs::write(&lone_scd_path, &lone_scd).unwrap();
+        assert!(profile_for_path(&lone_scd_path).is_none());
+        assert!(!valid_psp_rom(&lone_scd));
+
+        let mut linux_iso = vec![0u8; 0xA000];
+        linux_iso[0x8000] = 1;
+        linux_iso[0x8001..0x8006].copy_from_slice(b"CD001");
+        linux_iso[0x8008..0x8015].copy_from_slice(b"LINUX        ");
+        let linux_path = dir.join("emutos_solo.iso");
+        std::fs::write(&linux_path, &linux_iso).unwrap();
+        assert!(profile_for_path(&linux_path).is_none());
+        assert!(!valid_psp_rom(&linux_iso));
+
+        // 3. 标准 PSP UMD 与仅含 PSP_GAME 根目录的自制/改版 PSP ISO 仍保持归属 psp。
+        let mut real_psp = vec![0u8; 0x9800];
+        real_psp[0x8000] = 1;
+        real_psp[0x8001..0x8006].copy_from_slice(b"CD001");
+        real_psp[0x8008..0x8010].copy_from_slice(b"PSP GAME");
+        let real_psp_path = dir.join("gow.iso");
+        std::fs::write(&real_psp_path, &real_psp).unwrap();
+        assert_eq!(profile_for_path(&real_psp_path).map(|p| p.id), Some("psp"));
+        assert!(valid_psp_rom(&real_psp));
+
+        let mut repacked_psp = vec![0u8; 0xA000];
+        repacked_psp[0x8000] = 1;
+        repacked_psp[0x8001..0x8006].copy_from_slice(b"CD001");
+        repacked_psp[0x8008..0x8015].copy_from_slice(b"UMDGEN       ");
+        let rec = 0x8000 + 156;
+        repacked_psp[rec] = 34;
+        repacked_psp[rec + 2..rec + 6].copy_from_slice(&18u32.to_le_bytes());
+        repacked_psp[rec + 10..rec + 14].copy_from_slice(&2048u32.to_le_bytes());
+        let root_dir = 18 * 2048;
+        let name = b"PSP_GAME";
+        repacked_psp[root_dir] = (33 + name.len()) as u8;
+        repacked_psp[root_dir + 2..root_dir + 6].copy_from_slice(&20u32.to_le_bytes());
+        repacked_psp[root_dir + 10..root_dir + 14].copy_from_slice(&2048u32.to_le_bytes());
+        repacked_psp[root_dir + 32] = name.len() as u8;
+        repacked_psp[root_dir + 33..root_dir + 33 + name.len()].copy_from_slice(name);
+        let repacked_path = dir.join("mod_psp.iso");
+        std::fs::write(&repacked_path, &repacked_psp).unwrap();
+        assert_eq!(profile_for_path(&repacked_path).map(|p| p.id), Some("psp"));
+        assert!(valid_psp_rom(&repacked_psp));
+
+        // 4. 被其他 .cue 引用但文件名大小写不同、即使内容空洞的附属 .iso 也不得单独扫描
+        let orphan_cue = dir.join("Disc.cue");
+        let orphan_iso = dir.join("Disc.iso");
+        std::fs::write(&orphan_iso, vec![0u8; 8192]).unwrap();
+        std::fs::write(&orphan_cue, "FILE \"disc.ISO\" BINARY\n  TRACK 01 MODE1/2048\n").unwrap();
+        assert!(profile_for_path(&orphan_iso).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

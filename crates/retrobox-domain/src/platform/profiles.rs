@@ -1,9 +1,10 @@
 //! 平台档案表及扩展名/路径查找接口。
 
 use super::disc::{
-    is_non_console_chd, is_vita_title_dir, is_wiiu_addon_or_system_path, shared_disc_extension,
-    sniff_disc_platform, sniff_elf_platform, sniff_gamecube_iso, sniff_playstation_iso,
-    sniff_ps2_iso, sniff_wiiu_iso, sniff_wua_file, sniff_zip_platform,
+    is_companion_iso_file, is_non_console_chd, is_vita_title_dir, is_wiiu_addon_or_system_path,
+    shared_disc_extension, sniff_disc_platform, sniff_elf_platform, sniff_gamecube_iso,
+    sniff_non_psp_disc_iso, sniff_playstation_iso, sniff_ps2_iso, sniff_wiiu_iso, sniff_wua_file,
+    sniff_zip_platform,
 };
 use super::validators::*;
 use std::path::Path;
@@ -507,8 +508,11 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())?;
-    // GameCube 的 .iso 与 PSP 共用扩展名：按 GC 盘头魔数（0x1C）消歧，不命中回退 PSP 归属。
+    // GameCube 的 .iso 与 PSP 共用扩展名：先剔除 cue/toc/ccd 附属轨道与非 PSP 光盘镜像，再按魔数消歧。
     if extension == "iso" {
+        if is_companion_iso_file(path) {
+            return None;
+        }
         if let Some(id) = sniff_gamecube_iso(path) {
             if let Some(profile) = profile_for(id) {
                 return Some(profile);
@@ -526,6 +530,9 @@ pub fn profile_for_path(path: &Path) -> Option<&'static PlatformProfile> {
         }
         if sniff_wiiu_iso(path) {
             return profile_for("wiiu");
+        }
+        if sniff_non_psp_disc_iso(path) {
+            return None;
         }
     }
     if extension == "wua" {
