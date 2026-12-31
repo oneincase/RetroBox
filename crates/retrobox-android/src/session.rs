@@ -135,6 +135,7 @@ pub struct Host {
     pub pack_paths: Mutex<std::collections::HashMap<String, String>>,
     pub active_wiiu_mods: Mutex<Vec<String>>,
     pack_save_lock: Arc<Mutex<()>>,
+    pub home_index: Mutex<crate::home_index::HomeIndex>,
     pub bios_rows_cache: Mutex<Vec<crate::library::AndroidBiosRow>>,
 }
 
@@ -323,6 +324,7 @@ impl Host {
             pack_paths: Mutex::default(),
             active_wiiu_mods: Mutex::default(),
             pack_save_lock: Arc::new(Mutex::new(())),
+            home_index: Mutex::default(),
             bios_rows_cache: Mutex::default(),
         }))
     }
@@ -1565,8 +1567,18 @@ impl Host {
                 if first {
                     first = false;
                     if crate::library::mark_played(&self.root, platform, hash).is_ok() {
-                        let _ =
-                            ui.upgrade_in_event_loop(move |w| super::catalog::played(&w, index));
+                        let stamp = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos();
+                        let update = {
+                            let mut home = self.home_index.lock().unwrap();
+                            home.played(index, stamp);
+                            home.flush()
+                        };
+                        let _ = ui.upgrade_in_event_loop(move |w| {
+                            super::catalog::played(&w, index, stamp, update);
+                        });
                     } else {
                         eprintln!("RetroBox A2 failed to persist recent game");
                     }

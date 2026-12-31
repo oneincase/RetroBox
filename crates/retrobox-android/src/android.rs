@@ -1578,7 +1578,7 @@ fn android_main(app: slint::android::AndroidApp) {
     netplay::bind_netplay_actions(&window, &host, &netplay_state, &np_pool);
     window.set_games(std::rc::Rc::new(slint::VecModel::<GameRow>::default()).into());
     window.set_home_indices(std::rc::Rc::new(slint::VecModel::<i32>::default()).into());
-    catalog::sync_platform_cards(&window);
+    catalog::sync_platform_cards(&window, Default::default());
     use slint::ModelExt;
     // The view owns just an index mapping. Never reorder the recents or copy cover data.
     use std::{

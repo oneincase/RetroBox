@@ -37,3 +37,4 @@
   1. Android [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 首页轮播原直接循环全量 `root.games`，库内有多少款游戏便平铺多少张卡片（无上限）；桌面端 [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) 原硬编码上限 `6` 且 [`recent_save_counts`](../crates/retrobox-app/src/view_model.rs) 仅探查前 `8` 项存档。
   2. 两端最近游玩列表均未按「同一游戏」归并，导致多版本/地区/分盘/重复导入副本会在首页同时出现多张卡片。
 - **整改措施**：抽离共用领域逻辑 [`retrobox-domain::recent`](../crates/retrobox-domain/src/recent.rs)，两端首页统一限制最多 `20` 项且同一游戏只保留最新一条；Android 端新增 `home-indices` 映射（在 `Initial`/`Added`/`Removed`/`Renamed`/`GamesCleared`/`played` 时实时同步），桌面端补齐 20 项存档徽章统计。
+- **批量导入回归** 每次新增都会触发整库标题归一化、排序与模型重建。现由后台按导入批次计算，保留逐行入库反馈，完成或取消时仅回投一次索引结果。回归测试覆盖 2,000 条记录及索引重排，标题测试覆盖同名不同章节。

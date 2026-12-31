@@ -8,6 +8,8 @@ mod j2me;
 #[cfg(any(target_os = "android", test))]
 mod library;
 #[cfg(any(target_os = "android", test))]
+mod home_index;
+#[cfg(any(target_os = "android", test))]
 mod mods;
 #[cfg(any(target_os = "android", test))]
 mod platforms;

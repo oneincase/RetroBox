@@ -178,30 +178,28 @@ fn scan_qr_via_android(host: &Host, is_english: bool) -> Result<Option<String>, 
     Ok(if s.is_empty() { None } else { Some(s) })
 }
 
-pub(crate) fn is_lan_eligible_ext(platform: &str, ext: &str) -> bool {
-    match platform {
-        "nes" => matches!(ext, "nes" | "unf" | "unif"),
-        "snes" => matches!(ext, "sfc" | "smc"),
-        "megadrive" => matches!(ext, "md" | "gen"),
-        "pce" => ext == "pce",
-        "atari2600" => ext == "a26",
-        "arcade" => matches!(ext, "zip" | "7z"),
-        _ => false,
+// Ranking is computed on the worker. Cover updates only touch already visible rows.
+pub fn refresh_recommended_games(w: &StartupWindow) {
+    let games = w.get_games();
+    let items = w.get_netplay_recommended();
+    for i in 0..items.row_count() {
+        let Some(mut item) = items.row_data(i) else { continue };
+        let Some(row) = games.row_data(item.library_index as usize) else { continue };
+        if item.cover != row.cover {
+            item.cover = row.cover;
+            items.set_row_data(i, item);
+        }
     }
 }
 
-/// Filters scanned Android library `GameRow` entries into sorted netplay recommendations (no disk IO).
-pub fn refresh_recommended_games(w: &StartupWindow) {
+pub fn apply_recommendations(w: &StartupWindow, indices: Vec<usize>) {
     let games = w.get_games();
-    let mut recs: Vec<(bool, String, String, NetplayRecommendGame)> = Vec::new();
-    for i in 0..games.row_count() {
+    let items = w.get_netplay_recommended();
+    let model = items.as_any().downcast_ref::<VecModel<NetplayRecommendGame>>().unwrap();
+    let mut rows = Vec::with_capacity(indices.len());
+    for i in indices {
         let Some(row) = games.row_data(i) else { continue };
-        let plat = row.platform.as_str();
-        let ext_lower = row.ext.as_str().to_ascii_lowercase();
-        let Some(profile) = netplay_profile_for(plat) else { continue };
-        if !is_lan_eligible_ext(plat, &ext_lower) {
-            continue;
-        }
+        let Some(profile) = netplay_profile_for(row.platform.as_str()) else { continue };
         let item = NetplayRecommendGame {
             game_id: format!("{}/{}", row.platform, row.hash).into(),
             library_index: i as i32,
@@ -212,15 +210,9 @@ pub fn refresh_recommended_games(w: &StartupWindow) {
             art_color: row.art_color,
             cover: row.cover,
         };
-        recs.push((row.favorite, row.last.to_string(), item.title.to_lowercase(), item));
+        rows.push(item);
     }
-    recs.sort_by(|a, b| {
-        b.1.cmp(&a.1)
-            .then_with(|| b.0.cmp(&a.0))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-    let items: Vec<NetplayRecommendGame> = recs.into_iter().take(36).map(|(_, _, _, it)| it).collect();
-    w.set_netplay_recommended(ModelRc::from(std::rc::Rc::new(VecModel::from(items))));
+    super::catalog::patch_rows(model, rows);
 }
 
 fn game_to_library_item(g: &AndroidLanSelectedGame, cover: Image, art: Color) -> LibraryGame {

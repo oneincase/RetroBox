@@ -1,5 +1,6 @@
 //! One serial worker for provider reads, filesystem changes and startup recovery.
 use super::{session::Host, BiosRow, GameRow, PlatformStat, StartupWindow};
+use crate::home_index::HomeUpdate;
 use crate::library::{self, AndroidBiosRow, Game, MobilePrefs};
 use jni::{
     objects::{GlobalRef, JByteArray, JObject, JObjectArray, JString, JValue},
@@ -129,7 +130,7 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                         _ => None,
                     };
                     let mut backfill = None;
-                    let result = match cmd {
+                    let mut result = match cmd {
                         Command::Preferences(_) => unreachable!(),
                         Command::Rename(i, platform, hash, title) => {
                             match super::cloud::prompt(&host, &ui, "rename", &title, &title, &[]) {
@@ -255,6 +256,30 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                             .map(Change::GamesCleared)
                             .map_err(|e| format!("移除游戏失败：{e}")),
                     };
+                    // The library worker owns mutations while busy. Live folder rows were
+                    // already indexed as they arrived, including those before cancellation.
+                    let update = {
+                        let mut home = host.home_index.lock().unwrap();
+                        match &result {
+                            Ok(Change::Initial { entries, .. }) => {
+                                home.reset();
+                                for (g, _) in entries {
+                                    home.append(g);
+                                }
+                            }
+                            Ok(Change::Added(g)) => {
+                                if !home.append(g) {
+                                    result = Ok(Change::Message("游戏已在库中，未重复导入"));
+                                }
+                            }
+                            Ok(Change::Renamed(i, title)) => home.rename(*i, title),
+                            Ok(Change::Favorite(i, value)) => home.favorite(*i, *value),
+                            Ok(Change::Removed(i)) => home.remove(*i),
+                            Ok(Change::GamesCleared(_)) => home.reset(),
+                            _ => {}
+                        }
+                        home.flush()
+                    };
                     if let Some((online, announce)) = backfill {
                         schedule_cover_backfill(&host, &ui, online, announce);
                     }
@@ -267,7 +292,7 @@ pub fn submit(host: &Arc<Host>, w: &StartupWindow, cmd: Command) {
                             if let Some(s) = slots {
                                 w.set_slots(std::rc::Rc::new(VecModel::from(s)).into());
                             }
-                            apply(&host_for_ui, &w, result)
+                            apply(&host_for_ui, &w, result, update)
                         });
                     }
                 }
@@ -403,43 +428,30 @@ fn platform_art_color(platform: &str) -> slint::Color {
     slint::Color::from_rgb_u8(r, g, b)
 }
 
-pub fn sync_home_recent(w: &StartupWindow) {
-    let games = w.get_games();
-    let rows: Vec<GameRow> = (0..games.row_count())
-        .filter_map(|i| games.row_data(i))
-        .collect();
-    let indices: Vec<i32> = retrobox_domain::recent::select_home_recent_indices(
-        &rows,
-        retrobox_domain::recent::HOME_RECENT_LIMIT,
-        |g| retrobox_domain::recent::HomeRecentMeta {
-            platform: g.platform.as_str(),
-            title: g.title.as_str(),
-            last_played: g.last.as_str().parse::<u128>().unwrap_or(0),
-            updated_at: 0,
-            unique_hint: g.hash.as_str(),
-            numbered_duplicate: retrobox_domain::recent::has_numbered_duplicate_title(
-                g.title.as_str(),
-            ),
-        },
-    )
-    .into_iter()
-    .map(|idx| idx as i32)
-    .collect();
-    if let Some(model) = w.get_home_indices().as_any().downcast_ref::<VecModel<i32>>() {
-        model.set_vec(indices);
-    } else {
-        w.set_home_indices(std::rc::Rc::new(VecModel::from(indices)).into());
+fn apply_home(w: &StartupWindow, update: HomeUpdate) {
+    if let Some(counts) = update.counts {
+        sync_platform_cards(w, counts);
+    }
+    super::netplay::apply_recommendations(w, update.recommended);
+    let home = w.get_home_indices();
+    let model = home.as_any().downcast_ref::<VecModel<i32>>().unwrap();
+    patch_rows(model, update.recent);
+}
+
+pub(super) fn patch_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+    while model.row_count() > rows.len() {
+        model.remove(model.row_count() - 1);
+    }
+    for (i, row) in rows.into_iter().enumerate() {
+        match model.row_data(i) {
+            None => model.push(row),
+            Some(old) if old != row => model.set_row_data(i, row),
+            _ => {}
+        }
     }
 }
 
-pub fn sync_platform_cards(w: &StartupWindow) {
-    let mut counts: HashMap<String, i32> = HashMap::new();
-    let games = w.get_games();
-    for i in 0..games.row_count() {
-        if let Some(g) = games.row_data(i) {
-            *counts.entry(g.platform.to_string()).or_insert(0) += 1;
-        }
-    }
+pub fn sync_platform_cards(w: &StartupWindow, counts: HashMap<String, i32>) {
     let mut stats: Vec<(usize, i32, PlatformStat)> = crate::platforms::PLATFORMS
         .iter()
         .enumerate()
@@ -461,11 +473,10 @@ pub fn sync_platform_cards(w: &StartupWindow) {
     stats.sort_by(|a, b| (b.1 > 0).cmp(&(a.1 > 0)).then_with(|| b.1.cmp(&a.1)).then_with(|| a.0.cmp(&b.0)));
     let cards: Vec<PlatformStat> = stats.into_iter().map(|(_, _, card)| card).collect();
     if let Some(model) = w.get_platform_cards().as_any().downcast_ref::<VecModel<PlatformStat>>() {
-        model.set_vec(cards);
+        patch_rows(model, cards);
     } else {
         w.set_platform_cards(std::rc::Rc::new(VecModel::from(cards)).into());
     }
-    super::netplay::refresh_recommended_games(w);
 }
 
 fn missing_bios_for(rows: &[AndroidBiosRow], platform: &str) -> bool {
@@ -478,7 +489,7 @@ fn row(g: Game, bios_missing: bool) -> GameRow {
     let icon = crate::platforms::icon_name(&g.platform);
     let core = crate::platforms::find(&g.platform).map_or("RetroBox", |p| p.core_name);
     let art_color = platform_art_color(&g.platform);
-    let lan_supported = super::netplay::is_lan_eligible_ext(
+    let lan_supported = crate::home_index::is_lan_eligible_ext(
         &g.platform,
         &g.ext.to_ascii_lowercase(),
     );
@@ -503,7 +514,12 @@ fn row(g: Game, bios_missing: bool) -> GameRow {
     }
 }
 
-fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
+fn apply(
+    host: &Arc<Host>,
+    w: &StartupWindow,
+    change: Result<Change, String>,
+    update: Option<HomeUpdate>,
+) {
     let games = w.get_games();
     let model = games.as_any().downcast_ref::<VecModel<GameRow>>().unwrap();
     let msg: String = match change {
@@ -512,7 +528,6 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
                 g.key = title.to_lowercase().into();
                 g.title = title.into();
                 model.set_row_data(i, g);
-                sync_home_recent(w);
             }
             "游戏已改名".into()
         }
@@ -561,8 +576,6 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
             host.set_volume(prefs.volume.min(100).into());
             host.set_muted(prefs.muted);
             model.set_vec(rows);
-            sync_home_recent(w);
-            sync_platform_cards(w);
             String::new()
         }
         Ok(Change::Bios {
@@ -610,7 +623,7 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
             "已更换封面".into()
         }
         Ok(Change::Added(game)) => {
-            push_game_if_missing(w, game);
+            push_game(w, game);
             "已导入本地副本".into()
         }
         Ok(Change::Launch {
@@ -653,8 +666,6 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
         Ok(Change::Removed(index)) => {
             // While busy, neither playback nor another mutation can reorder rows.
             model.remove(index);
-            sync_home_recent(w);
-            sync_platform_cards(w);
             "已移除副本，保留存档".into()
         }
         Ok(Change::Cleaned(n)) => {
@@ -691,8 +702,6 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
             w.set_detail(-1);
             w.set_confirm(0);
             model.set_vec(Vec::new());
-            sync_home_recent(w);
-            sync_platform_cards(w);
             let en = w.get_is_english();
             if en {
                 format!("Removed {n} games from library")
@@ -704,24 +713,18 @@ fn apply(host: &Arc<Host>, w: &StartupWindow, change: Result<Change, String>) {
         Ok(Change::Message(s)) => s.into(),
         Err(s) => s,
     };
+    if let Some(update) = update {
+        apply_home(w, update);
+    }
     println!("RetroBox A2 library={} {msg}", model.row_count());
     w.set_status(msg.into());
     w.set_busy(false);
     w.set_importing(false);
 }
 
-pub fn push_game_if_missing(w: &StartupWindow, game: Game) {
+fn push_game(w: &StartupWindow, game: Game) {
     let games = w.get_games();
     if let Some(model) = games.as_any().downcast_ref::<VecModel<GameRow>>() {
-        for i in 0..model.row_count() {
-            if let Some(existing) = model.row_data(i) {
-                if existing.platform.as_str() == game.platform
-                    && existing.hash.as_str() == game.hash
-                {
-                    return;
-                }
-            }
-        }
         let bios_cache = w.get_bios_rows();
         let miss = (0..bios_cache.row_count()).any(|bi| {
             bios_cache
@@ -729,8 +732,6 @@ pub fn push_game_if_missing(w: &StartupWindow, game: Game) {
                 .is_some_and(|b| b.platform_id.as_str() == game.platform && b.required && !b.ready)
         });
         model.push(row(game, miss));
-        sync_home_recent(w);
-        sync_platform_cards(w);
     }
 }
 
@@ -751,26 +752,21 @@ pub fn update_cover_by_key(w: &StartupWindow, platform: &str, hash: &str, bytes:
     }
 }
 
-pub fn played(w: &StartupWindow, index: usize) {
+pub fn played(w: &StartupWindow, index: usize, stamp: u128, update: Option<HomeUpdate>) {
     let games = w.get_games();
     let model = games.as_any().downcast_ref::<VecModel<GameRow>>().unwrap();
     if let Some(mut game) = model.row_data(index) {
         game.played = true;
-        game.last = format!(
-            "{:039}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        )
-        .into();
+        game.last = format!("{stamp:039}").into();
         if index == 0 {
             model.set_row_data(0, game);
         } else {
             model.remove(index);
             model.insert(0, game);
         }
-        sync_home_recent(w);
+        if let Some(update) = update {
+            apply_home(w, update);
+        }
     }
 }
 
@@ -1277,7 +1273,9 @@ fn pick_folder_games(host: &Arc<Host>, ui: &Weak<StartupWindow>) -> Result<Chang
         let _ = ui.upgrade_in_event_loop(move |w| w.set_status(text.into()));
     };
     let push_live_game = |game: Game| {
-        let _ = ui.upgrade_in_event_loop(move |w| push_game_if_missing(&w, game));
+        if host.home_index.lock().unwrap().append(&game) {
+            let _ = ui.upgrade_in_event_loop(move |w| push_game(&w, game));
+        }
     };
 
     let collect_subtree_bundle = |root_dir: &str| {

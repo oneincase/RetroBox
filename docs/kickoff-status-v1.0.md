@@ -2,6 +2,7 @@
 
 ## 近期提交审计修复与回归（2026-12-31）
 
+- Android 的 [首页索引](../crates/retrobox-android/src/home_index.rs) 在后台维护游戏元数据。文件夹导入逐行显示游戏，结束或取消后合并计算首页、平台统计与联机推荐，UI 只更新变化的行。覆盖 2,000 条批量追加、重复导入、改名、游玩、移除、收藏与清空。
 - [跨端标题去重](../crates/retrobox-domain/src/recent.rs) 仅剥离已知附注后缀，保留章节、外传等标题差异。只对入选的候选项排序。
 - [更新恢复](../crates/retrobox-app/src/updater/exchange.rs) 覆盖文件锁释放、重试耗尽、非争用错误及等待期间安装对象被替换。
 
@@ -16,7 +17,7 @@
 ## 主页「最近游玩」上限收口与同游戏去重修复（2026-12-30）
 
 - 抽离桌面端与 Android 共用的主页最近游玩领域模块 [`retrobox-domain::recent`](../crates/retrobox-domain/src/recent.rs)（`HOME_RECENT_LIMIT = 20`、`canonical_game_title`、`select_home_recent_indices`）：
-  - **数量上限固定 20 条**：Android 端 [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 首页轮播原直接绑定全量 `root.games` 无限制展示，现改为通过 [`catalog.rs`](../crates/retrobox-android/src/catalog.rs) `sync_home_recent` 同步的去重受限索引 `home-indices` 映射到 `root.games`（`StartupWindow`、`LibraryShell` 触控与手柄导航同步适配，不影响库/收藏完整视图）；桌面端 [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) 从原硬编码 `6` 统一调整为 `home_recent_entries(HOME_RECENT_LIMIT)`，并移除 [`view_model::recent_save_counts`](../crates/retrobox-app/src/view_model.rs) 原 `.take(8)` 截断以覆盖全部 20 条存档徽章。
+  - **数量上限固定 20 条**：Android 端 [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 首页轮播原直接绑定全量 `root.games` 无限制展示，现改为通过 [`catalog.rs`](../crates/retrobox-android/src/catalog.rs) `apply_home` 同步的去重受限索引 `home-indices` 映射到 `root.games`（`StartupWindow`、`LibraryShell` 触控与手柄导航同步适配，不影响库/收藏完整视图）；桌面端 [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) 从原硬编码 `6` 统一调整为 `home_recent_entries(HOME_RECENT_LIMIT)`，并移除 [`view_model::recent_save_counts`](../crates/retrobox-app/src/view_model.rs) 原 `.take(8)` 截断以覆盖全部 20 条存档徽章。
   - **同一游戏仅保留最新一条**：同平台条目按规范化游戏名分组（剥离括号地区/版本/语言/重复 `(1)` 与 `Disc N` 后缀，保留数字续作差异），优先保留最近游玩时间戳最高条目（未游玩回落至更新时间与干净文件名）。
 - **验证**：`CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --locked --workspace --all-targets`、`cargo test --locked --workspace --no-fail-fast`（**607 passed, 0 failed, 99 ignored across 37 binaries**，含 `retrobox-domain::recent`、`GameLibrary::home_recent_entries`、`recent_save_counts`、`scale_tests` 20 条上限与 Android `library` 同游戏去重/上限单测）、[`updater::exchange`](../crates/retrobox-app/src/updater/exchange.rs) 瞬态 `WouldBlock` 重试加固、Android ARM64 `cargo ndk -t arm64-v8a check -p retrobox-android` 及 `check-docs.py` 全部通过（Android 实机真包点击/滑动交互待下一轮上机或 CI APK 回归）。
 

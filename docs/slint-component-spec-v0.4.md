@@ -54,3 +54,4 @@
 
 - **跨端统一上限与去重策略（[`recent.rs`](../crates/retrobox-domain/src/recent.rs)）**：桌面 [`HomePage`](../crates/retrobox-ui/ui/pages/home_page.slint)（`recent-games` 由 [`library_presenter.rs`](../crates/retrobox-app/src/library_presenter.rs) 调用 `home_recent_entries(HOME_RECENT_LIMIT)` 生成）与 Android [`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) 首页轮播均严格限制最多显示 **`20`** 项（`HOME_RECENT_LIMIT = 20`），且同一平台下同一游戏（经 `canonical_game_title` 归一化版本/地区/分盘后缀）仅保留游玩时间戳最新的一条记录，完整副本仍保留于「游戏库」与「收藏」视图。
 - **Android 零拷贝索引映射（[`LibraryShell`](../crates/retrobox-android/src/library_shell.slint) `home-indices`）**：`LibraryShell` 首页改为按 `home-indices: [int]` 下标遍历并映射至 `root.games[src-idx]`，在保持封面/收藏/改名实时联动的前提下避免复制整行结构或图像缓冲，所有首页启动、详情与手柄导航操作统一换算回原 `root.games` 下标。
+- **批量导入** 逐条追加游戏行。后台 [HomeIndex](../crates/retrobox-android/src/home_index.rs) 在本次导入结束或取消时合并计算，UI 按差异更新首页索引、平台计数及最多 36 条联机推荐。标题仅移除已知的地区、语言、版本、分盘与副本编号后缀，保留 `(Part I)`、`(Part II)` 等章节。
