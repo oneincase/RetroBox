@@ -164,6 +164,9 @@ class PreReleaseAcceptTests(unittest.TestCase):
                 def check_dist(*_a, **_kw):
                     return None
 
+            signature = "Signature=adhoc\n"
+            gatekeeper = []
+
             def fake_run(cmd, cwd=accept.ROOT, env=None, capture=False):
                 if cmd[0] == "ditto":
                     app = Path(cmd[-1]) / "RetroBox.app"
@@ -180,7 +183,10 @@ class PreReleaseAcceptTests(unittest.TestCase):
                     (mac / "retrobox").write_bytes(b"bin")
                     return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
                 if cmd[:2] == ["codesign", "-dv"]:
-                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="Signature=adhoc\n")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr=signature)
+                if cmd[0] == "spctl":
+                    gatekeeper.append(cmd)
+                    return subprocess.CompletedProcess(cmd, gate_result, stdout="", stderr="")
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             with patch.object(accept, "_load_core_provenance", return_value=FakeProv()), \
@@ -197,6 +203,19 @@ class PreReleaseAcceptTests(unittest.TestCase):
                         dist, "0.3.1", app_commit="52005488af4b2cf3",
                         strict_commit=True, macos_signing="notarized",
                     )
+
+                signature = "Authority=Developer ID Application: RetroBox\n"
+                gate_result = 0
+                status, detail = accept.check_macos_dist(dist, "0.3.1", macos_signing="notarized",
+                                                         app_commit="52005488af4b2cf3")
+                self.assertEqual(status, "PASS")
+                self.assertIn("signing=notarized", detail)
+                self.assertEqual(gatekeeper[0][:-1], ["spctl", "-a", "-vvv", "-t", "execute"])
+                self.assertEqual(Path(gatekeeper[0][-1]).name, "RetroBox.app")
+                gate_result = 1
+                with self.assertRaisesRegex(RuntimeError, "Gatekeeper"):
+                    accept.check_macos_dist(dist, "0.3.1", macos_signing="notarized",
+                                            app_commit="52005488af4b2cf3")
 
     def test_host_path_to_wine_and_crossover_check(self):
         with tempfile.TemporaryDirectory() as tmp:

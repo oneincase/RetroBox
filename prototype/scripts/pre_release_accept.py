@@ -347,7 +347,7 @@ def check_macos_dist(dist_dir, version, pubkey_b64="", rc1_app=None, nes_rom=Non
         if macos_signing == "notarized":
             if is_adhoc or not authorities:
                 raise RuntimeError("Notarized macOS signing required, found ad-hoc/unsigned bundle")
-            spctl = run_cmd(["spctl", "-a", "-vvv", "-t", "install", str(app)], capture=True)
+            spctl = run_cmd(["spctl", "-a", "-vvv", "-t", "execute", str(app)], capture=True)
             if spctl.returncode != 0:
                 raise RuntimeError(f"spctl Gatekeeper check failed: {(spctl.stderr or spctl.stdout).strip()}")
             signing_note = f"signing=notarized({authorities[0]})"

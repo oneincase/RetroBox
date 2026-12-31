@@ -4,6 +4,7 @@
 
 - Android 的 [首页索引](../crates/retrobox-android/src/home_index.rs) 在后台维护游戏元数据。文件夹导入逐行显示游戏，结束或取消后合并计算首页、平台统计与联机推荐，UI 只更新变化的行。覆盖 2,000 条批量追加、重复导入、改名、游玩、移除、收藏与清空。
 - [跨端标题去重](../crates/retrobox-domain/src/recent.rs) 仅剥离已知附注后缀，保留章节、外传等标题差异。只对入选的候选项排序。
+- [预发布验收](../prototype/scripts/pre_release_accept.py) macOS 应用包按执行策略评估。
 - [更新恢复](../crates/retrobox-app/src/updater/exchange.rs) 覆盖文件锁释放、重试耗尽、非争用错误及等待期间安装对象被替换。
 
 ## `0.3.1-rc.2` 公开预发布与官网/文档同步（2026-12-30）
